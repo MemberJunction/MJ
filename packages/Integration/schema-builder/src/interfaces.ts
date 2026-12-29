@@ -106,6 +106,8 @@ export interface ExistingTableInfo {
     Columns: ExistingColumnInfo[];
     /** Existing index names on the table (optional; used to skip already-present indexes in diffs). */
     Indexes?: string[];
+    /** Current soft/physical primary key column names on the existing table (optional; used to detect re-keying). */
+    PrimaryKeyFields?: string[];
 }
 
 /** Describes an existing column in a target table. */
@@ -116,6 +118,17 @@ export interface ExistingColumnInfo {
     MaxLength: number | null;
     Precision: number | null;
     Scale: number | null;
+}
+
+/** Options controlling how SchemaEvolution handles differences on existing columns. */
+export interface SchemaDiffOptions {
+    /**
+     * When true, allow safe same-family widening and nullability ALTER COLUMN statements
+     * on existing non-PK columns. Defaults to false (add-only evolution) so deliberate
+     * admin column type/nullability fixes are preserved unless explicitly opted in.
+     * Invalid platform types and cross-family conversions are always skipped.
+     */
+    AllowColumnModifications?: boolean;
 }
 
 /** Result of diffing source schema against existing table. */
@@ -130,6 +143,12 @@ export interface SchemaDiff {
     Warnings: string[];
     /** Soft PK, Soft FK, and Organic Key indexes to ensure on the table. */
     AddedIndexes?: Array<{ IndexName: string; Columns: string[] }>;
+    /** Existing indexes that must be dropped before recreating or altering (e.g. stale soft-PK indexes on re-key). */
+    DroppedIndexes?: string[];
+    /** Column names omitted from AddedColumns by the dialect row-size or column-count budget. */
+    DeferredColumns?: string[];
+    /** Existing-column type/nullability differences withheld from ModifiedColumns (e.g. add-only default). */
+    SkippedModifications?: ColumnModification[];
 }
 
 /** Describes a column type/nullability change. */
@@ -209,6 +228,11 @@ export interface SchemaBuilderInput {
     ExistingTables: ExistingTableInfo[];
     /** EntitySettings for any __mj target entities (keyed by entity name). */
     EntitySettingsForTargets: Record<string, Array<{ Name: string; Value: string }>>;
+    /**
+     * Optional map of schemaName → EntityNamePrefix to register idempotently in `__mj.SchemaInfo`
+     * right after `CREATE SCHEMA` (used for 'Per Instance' schemas so entity names stay distinct across instances).
+     */
+    SchemaInfoPrefixes?: Record<string, string>;
 }
 
 /** Complete output of the SchemaBuilder orchestrator. */

@@ -17,7 +17,8 @@
           "LabelWindowDays": 31,
           "LabelGapDays": 0,
           "Censoring": { "rule": "exclude-unresolved", "cutoff": { "kind": "now" } },
-          "GroupKey": "<the column a member's rows share, if any>"
+          "GroupKey": "<the column a member's rows share, if any>",
+          "AdverseClass": "0"
         }
       }
     }

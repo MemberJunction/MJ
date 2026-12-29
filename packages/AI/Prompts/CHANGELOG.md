@@ -1,5 +1,345 @@
 # @memberjunction/ai-prompts
 
+## 6.3.0-edge.7
+
+### Minor Changes
+
+- 567e89a: Add the metadata-driven `OpenAICompatibleLLM` driver inside `@memberjunction/ai-openai` (with `LLM.OpenAICompatible` configuration schema in `@memberjunction/ai`, `MJ: Credentials` + per-vendor `APIKeyEnvSuffix` resolution in `@memberjunction/ai-prompts` and `@memberjunction/aiengine`), and onboard **SubQ Savant 1.5** (`subq-savant-1.5`, 4M-token context window) under the `Subquadratic` vendor as its first metadata-driven user.
+- 5fdec2c: `Default Decision` now asks Gemini Decision 2 (Google) first, then Jev, then LLM Decision. A new prompt, `Calibrated Decision` (Jev, then LLM Decision), serves the features that act on fitted calibrations: conversation routing, agent discovery, the Memory Manager note gate and duplicate detection. Gemini Decision 2 has no calibrations yet.
+
+  On a host with a Google credential for `GeminiDecision` (for example `AI_VENDOR_API_KEY__GEMINIDECISION`), every other decision use (Run Decision, inline agent decisions, flow Decision steps, rubrics, content tagging, the decision reranker, the wake gate) is now answered by Gemini Decision 2. On text-only work it costs about twice what Jev does. The runner also counts a credential bound to the Google vendor, or a default `API Key` credential, as a Google credential. If that default key belongs to another vendor, each decision tries Google first, fails, and then moves to Jev; set a Google key or deactivate the Gemini Decision 2 binding in that case. Hosts with no such credential still get Jev, then LLM Decision; only the order of the power-matched fallbacks after them changes.
+
+  New loop agent prompt param `calibratedDecisionPromptName` (default `Calibrated Decision`). `decisionPromptName` no longer changes the prompt used by agent discovery or the note gate.
+
+  Applications outside this repo that compare a decision probability to a calibrated threshold must ask `Calibrated Decision`. BizApps Collaboration's space chat routing needs that change before a host takes this release.
+
+- f122ec3: Record model thinking/reasoning tokens separately across AI prompt runs and agent runs (`TokensThinking`, `TokensThinkingRollup`, and `TotalThinkingTokensUsed`).
+  - Adds optional `ModelUsage.thinkingTokens?: number` (left `undefined` when unreported so unreported stays distinguishable from an explicit `0`), documented as a **subset** of `completionTokens` (not added to `totalTokens` or `cost`).
+  - Extracts reported thinking/reasoning token counts in both non-streaming and streaming paths across Gemini, Vertex (inherited), OpenAI (and inheriting gateways including OpenRouter), Inception, Azure, Groq, Cerebras, Anthropic (`usage.output_tokens_details.thinking_tokens`), and Bedrock (`usage.output_tokens_details.thinking_tokens`).
+  - Persists `TokensThinking` / `TokensThinkingRollup` on `MJ: AI Prompt Runs` (including validation retries, consolidated parallel parents, parallel child leaves, decision/media runners, reranker rollups, and harness turns) and rolls up `TotalThinkingTokensUsed` on `MJ: AI Agent Runs`, preserving `null` when no child run reported thinking tokens separately. Related to #6807.
+
+### Patch Changes
+
+- c4d4cf1: Implement Contract B Slice B/S-2 for live production AI canary experiments:
+  - Add browser-safe `IAIExperimentInterceptor` contract, `AIExperimentContextManager`, `AIExperimentInterceptorRegistry`, origin-exclusion helpers, and error-code sanitization to `@memberjunction/ai-core-plus` (100% model-agnostic, zero hardcoded models).
+  - Instrument root `AgentRunner.RunAgent()` and `AIPromptRunner.ExecutePrompt()` to invoke the optional interceptor cleanly (preserving normal behavior when absent, excluding nested/child/test executions, and swallowing telemetry failures without blocking production AI runs).
+  - Install `NodeAsyncAIExperimentContextTracker` (`AsyncLocalStorage`) and `ServerAIExperimentInterceptor` in `@memberjunction/server` with authoritative `BypassCache: true` kill-switch checks and `ServerOperationScopeManager.Instance.RunWithAuthority(...)` for all `MJ: Split Test Run Observations` writes.
+  - Register `Testing.CreateCanaryDraft` and `Testing.ControlCanary` as `BaseRemotableOperation` classes in `@memberjunction/server` (`DisallowMagicLinkScope: true`, explicit `Authorize()`, fail-closed `GetScopeResourceIds()`, zero custom GraphQL resolvers).
+
+- 8c84f53: Prevent rate-limit (429) and quota (`NoCredit`, `insufficient_quota`, `quota_exceeded`) failover from silently routing `SelectionStrategy='Specific'` prompts to unlisted `power-match-fallback` models or vendors, and record unlisted fallback usage in `ModelSelection` / `FailoverErrors` when a non-429/non-quota failover lands on one (#6402).
+- Updated dependencies [ca889af]
+- Updated dependencies [26782a4]
+- Updated dependencies [567e89a]
+- Updated dependencies [a9792ef]
+- Updated dependencies [08ca097]
+- Updated dependencies [1670552]
+- Updated dependencies [602d647]
+- Updated dependencies [64cfd03]
+- Updated dependencies [4d21f51]
+- Updated dependencies [e6e8007]
+- Updated dependencies [fa8f4e4]
+- Updated dependencies [22fe5de]
+- Updated dependencies [ab2d896]
+- Updated dependencies [1e799b1]
+- Updated dependencies [931edf2]
+- Updated dependencies [b9e6492]
+- Updated dependencies [8edf32e]
+- Updated dependencies [f7ef7ab]
+- Updated dependencies [f598ef7]
+- Updated dependencies [99824b9]
+- Updated dependencies [1056b62]
+- Updated dependencies [e75317f]
+- Updated dependencies [44f9588]
+- Updated dependencies [6365e92]
+- Updated dependencies [c4d4cf1]
+- Updated dependencies [fd477ef]
+- Updated dependencies [93c5def]
+- Updated dependencies [cefd3c7]
+- Updated dependencies [7a6fce5]
+- Updated dependencies [7416ce8]
+- Updated dependencies [66f3be5]
+- Updated dependencies [19cfc3a]
+- Updated dependencies [9289779]
+- Updated dependencies [5fdec2c]
+- Updated dependencies [2bbabad]
+- Updated dependencies [15b8d88]
+- Updated dependencies [f690c3d]
+- Updated dependencies [bdedecb]
+- Updated dependencies [f1a0831]
+- Updated dependencies [3c97651]
+- Updated dependencies [a8a7f80]
+- Updated dependencies [a6f9b2d]
+- Updated dependencies [26d8f46]
+- Updated dependencies [d25b154]
+- Updated dependencies [f64e92d]
+- Updated dependencies [e2c3f43]
+- Updated dependencies [22ac2f9]
+- Updated dependencies [dc2c3ae]
+- Updated dependencies [40b434c]
+- Updated dependencies [f122ec3]
+- Updated dependencies [65c2745]
+- Updated dependencies [8dfd21b]
+- Updated dependencies [d760c66]
+  - @memberjunction/core@6.3.0-edge.7
+  - @memberjunction/ai@6.3.0-edge.7
+  - @memberjunction/core-entities@6.3.0-edge.7
+  - @memberjunction/aiengine@6.3.0-edge.7
+  - @memberjunction/ai-core-plus@6.3.0-edge.7
+  - @memberjunction/ai-engine-base@6.3.0-edge.7
+  - @memberjunction/global@6.3.0-edge.7
+  - @memberjunction/credentials@6.3.0-edge.7
+  - @memberjunction/templates@6.3.0-edge.7
+  - @memberjunction/templates-base-types@6.3.0-edge.7
+
+## 6.3.0-edge.6
+
+### Minor Changes
+
+- e8f3172: Add AI Configuration ranked vendor preference (`VendorPreferenceOrder`, `VendorPreferenceMode`, and `OverridePinnedVendors` with `ParentID` inheritance), keyless/explicit-opt-in LLM driver capabilities (`RequiresAPIKey`, `RequiresExplicitVendorOptIn`), the `@memberjunction/ai-cli-harnesses` provider package for local CLI subscription harnesses (Antigravity CLI, Claude Code CLI, Codex CLI, Grok Build CLI) with immediate vendor-level failover to cloud APIs, corresponding declarative AI metadata, server bootstrap registrations, and deterministic integration test bundle `IT239` (`ai-config-vendor-ranking`).
+
+### Patch Changes
+
+- b7aacb7: Security: `uuid` is raised to `^13.0.1`, which fixes CVE-2026-41907 (missing buffer bounds check in `v3`, `v5` and `v6`).
+- Updated dependencies [b4d5e33]
+- Updated dependencies [e8f3172]
+- Updated dependencies [d7f90b5]
+- Updated dependencies [4924d0b]
+- Updated dependencies [60404be]
+- Updated dependencies [b7c2a8a]
+- Updated dependencies [9455f9c]
+- Updated dependencies [8c2b191]
+- Updated dependencies [2e1e780]
+- Updated dependencies [5cdce8f]
+- Updated dependencies [1f4ce82]
+- Updated dependencies [1f4ce82]
+- Updated dependencies [b183e15]
+- Updated dependencies [23a7a6c]
+- Updated dependencies [5f53d0e]
+- Updated dependencies [434a681]
+- Updated dependencies [976e255]
+- Updated dependencies [4763f00]
+- Updated dependencies [f0507b7]
+- Updated dependencies [303c70b]
+- Updated dependencies [94409e7]
+- Updated dependencies [7335284]
+- Updated dependencies [950a469]
+- Updated dependencies [3f9dda5]
+- Updated dependencies [bcdf4ca]
+- Updated dependencies [57a3e8c]
+- Updated dependencies [efc5416]
+- Updated dependencies [910f3e1]
+- Updated dependencies [b7aacb7]
+- Updated dependencies [e055a4f]
+- Updated dependencies [83a7e6a]
+- Updated dependencies [0c72686]
+- Updated dependencies [5305047]
+- Updated dependencies [daf4f82]
+- Updated dependencies [1d34911]
+- Updated dependencies [b1f263f]
+  - @memberjunction/core@6.3.0-edge.6
+  - @memberjunction/core-entities@6.3.0-edge.6
+  - @memberjunction/ai@6.3.0-edge.6
+  - @memberjunction/ai-engine-base@6.3.0-edge.6
+  - @memberjunction/aiengine@6.3.0-edge.6
+  - @memberjunction/ai-core-plus@6.3.0-edge.6
+  - @memberjunction/credentials@6.3.0-edge.6
+  - @memberjunction/global@6.3.0-edge.6
+  - @memberjunction/templates-base-types@6.3.0-edge.6
+  - @memberjunction/templates@6.3.0-edge.6
+
+## 6.3.0-edge.5
+
+### Patch Changes
+
+- 30e7f45: Fix AI Prompt Run saves failing for UI, Developer and Integration users (MJ#7634). Row-level security hides standalone prompt runs from these roles while letting them insert one, so a prompt run saved as the user was inserted, could not be read back ("no rows returned from SQL"), and every retry hit the primary key. Prompt-run log rows are now written as the system user through the new `GetPromptRunLogEntityObject` (`@memberjunction/ai-core-plus`); `UserID` still records who ran the prompt, and what each user may read is unchanged. A new source guard (`PromptRunWriterCompliance`, part of `check:guards` and CI's Source guards job) fails any server code that builds a prompt run to write with a bare `GetEntityObject`. Loads of an existing prompt run by a caller-supplied ID (the realtime usage, message and finalize updates) stay on the caller's identity, so permissions and RLS still refuse a run the caller does not own, and a `Metadata` wrapper passed as the provider is unwrapped so parallel-child and judge runs also resolve the system user.
+- Updated dependencies [d1ee189]
+- Updated dependencies [0d6674c]
+- Updated dependencies [cdbe74b]
+- Updated dependencies [7bb2acf]
+- Updated dependencies [c3d8b49]
+- Updated dependencies [8d98e72]
+- Updated dependencies [8bd7a1d]
+- Updated dependencies [0dff249]
+- Updated dependencies [1084584]
+- Updated dependencies [8032d59]
+- Updated dependencies [26f4e93]
+- Updated dependencies [b2d3c8e]
+- Updated dependencies [f1a1e37]
+- Updated dependencies [a49cb28]
+- Updated dependencies [57852d7]
+- Updated dependencies [1ec9030]
+- Updated dependencies [ff4f26e]
+- Updated dependencies [30e7f45]
+- Updated dependencies [c61bb75]
+- Updated dependencies [7ef1ce4]
+- Updated dependencies [f683a69]
+- Updated dependencies [e8ca954]
+- Updated dependencies [d445f8c]
+- Updated dependencies [7ba0ca6]
+- Updated dependencies [c72a3e3]
+- Updated dependencies [8ac2001]
+- Updated dependencies [3d22d7c]
+- Updated dependencies [5623123]
+- Updated dependencies [ed2e38b]
+- Updated dependencies [529da2b]
+- Updated dependencies [57852d7]
+- Updated dependencies [20fe755]
+- Updated dependencies [57852d7]
+- Updated dependencies [8894a30]
+  - @memberjunction/core@6.3.0-edge.5
+  - @memberjunction/global@6.3.0-edge.5
+  - @memberjunction/core-entities@6.3.0-edge.5
+  - @memberjunction/ai@6.3.0-edge.5
+  - @memberjunction/ai-core-plus@6.3.0-edge.5
+  - @memberjunction/templates@6.3.0-edge.5
+  - @memberjunction/ai-engine-base@6.3.0-edge.5
+  - @memberjunction/aiengine@6.3.0-edge.5
+  - @memberjunction/credentials@6.3.0-edge.5
+  - @memberjunction/templates-base-types@6.3.0-edge.5
+
+## 6.3.0-edge.4
+
+### Minor Changes
+
+- 5a7e203: Polish agent model routing, native implicit scratchpad/inline-write ergonomics, and Mermaid diagram action clarity:
+  - Normalize UUID case in `BaseModelRunner.sortPromptModelsForSpecificStrategy` and `AIEngineBase.GetConfigurationChain`, treat falsy `ConfigurationID` consistently as universal fallback in `BaseModelRunner.filterPromptModelsByConfiguration`, inherit `ModelSelectionMode` from prompt-owning ancestors for derived personal instances carrying the untouched SQL default `'Agent Type'`, and copy `ModelSelectionMode` in `Manage My Agent Instance`.
+  - Allow zero-turn inline write tools (`scratchpad_write`, `memory_write`, `emit_ui_commands`) to execute inline on the same turn as `ask_user` and `complete_task` in strict `NativeImplicit` mode (while continuing to reject Actions, Sub-Agents, Loop controls, `payload_change_request`, and inline read tools alongside them), and proactively instruct multi-step Loop agents to maintain a scratchpad `taskList` and working `data`.
+  - Clarify in `Create Mermaid Diagram` metadata and runtime output (while populating the declared `SVG` output parameter) that the action returns raw SVG text for server/pipeline/file use and does not display in chat UI, directing agents to use fenced ` ```mermaid ` blocks or governed artifacts for chat display.
+
+- 0a2afc0: Add Workstream D normalized transcript and pluggable Notetaker runtime (Wave 7): diarized `BaseSpeechToText` / `AISpeechToTextRunner` with OpenAI diarization and `LocalWhisperSpeechToText` driver + benchmark, `BaseNotetaker` / `StandardNotetaker` with mandatory disclosure enforcement, dual-track `MJOPUS1` shard assembly and immediate default retention purge, `NotetakerArtifactPermissionDelegate`, `NotetakerAudioRetentionJanitorDriver` (shipped Disabled), `DesktopNotetakerController` (menu-bar/tray pulse, floating scratchpad HUD, global shortcut, meeting-start notifications, `mj://notetaker/:sessionId` deep links, `ElectronAudioCaptureHost`), `MobileNotetakerController` + `EncryptedOfflineShardQueue`, and `NotetakerBrowserCaptureSession`.
+- 32469cb: Enable `ModelConfiguration.LLM.DefaultToNativeToolCalling: true` on all 22 active frontier native-tool-capable LLMs (Gemini 4 Argon/Carbon/Neon/Hydrogen, Gemini 3.8/3.5 Flash, GPT-6.2/6.1/6, Claude 5.2/5.1/5.5/5) and set `PromptConfiguration.LLM.UseNativeToolCalling: true` on `Chief of Staff - System Prompt` so Loop agents use the unified Native Tool Control Plane (`#7438`) by default on capable models/vendors while preserving vendor-level capability hard-gates.
+- 8c7acb8: Add Google Gemini speech-to-text (`GeminiSpeechToText`) driver support in `@memberjunction/ai-gemini`, register it in the server bootstrap manifests, add active Google Gemini STT catalog models (`Gemini 3.8 Flash (Speech to Text)` and `Gemini 3.5 Flash-Lite (Speech to Text)`), and wire `Gemini 3.8 Flash (Speech to Text)` as the top-priority candidate in the `Default Speech To Text` prompt with automatic failover to Groq and OpenAI Whisper.
+
+### Patch Changes
+
+- 23f0b1d: Harden meeting transcript sources, meeting providers, and notetaker server operations (F22–F26):
+  - **F22**: Enforce verified identity matching and invited-attendee authorization across Zoom (manual-approval registrants only, paginated; excluding auto-approval self-registrants, PMI, and unpinned recurring series), Microsoft Teams, and Google Meet (authoritative joined-participant Calendar lookup with ±2h occurrence window); derive Google delegation subject strictly server-side from `contextUser` and connected accounts; enforce non-Owner immutability on `MJ: Users.Email`; export `RunHostOwnedScheduledTranscriptFetch` library entry point ready for scheduled-job wiring.
+  - **F23**: Expose `Notetaker.*` lifecycle entry points (`StartSession`, `IngestShard`, `AppendScratchpadAnchor`, `FinalizeAndTranscribe`, `GenerateEnhancedNotes`, `PublishNoteToArtifact`) as typed `BaseRemotableOperation` Remote Operations (`RequiredScope = 'entity:update'`, `DisallowMagicLinkScope = true`, sanitized non-policy errors), register them in `ServerBootstrap` and `ServerBootstrapLite`, and restrict transitions past `'Preparing'` to authorized server operations. `Notetaker.StartSession` is the sole create path for new `MJ: Notetaker Sessions` records.
+  - **F24**: Protect `OwnerUserID`, `AudioRetentionPolicy`, and `VisibilityScope` on `MJNotetakerSessionEntityServer`, fail closed when user context is missing on `MJNotetakerRecordingShardEntityServer`, enforce entity server guards independent of provider type, and add an opt-in `EnforceSyncValidateOnTransactionVariable` hook on `BaseEntity` (enabled only on `MJUserEntityServer`, `MJNotetakerSessionEntityServer`, and `MJNotetakerRecordingShardEntityServer`) so `TransactionVariable` substitution cannot bypass synchronous server invariants without adding repo-wide transaction-group overhead.
+  - **F25**: Verify `contextUser` Read permission on target `(HostEntityID, HostRecordID)` records using shared `BuildValidatedHostRecordWhereClause` in `@memberjunction/core` before linking transcripts or starting notetaker sessions (validating initial participants prior to persisting a `'Recording'` session).
+  - **F26**: Validate `LocalWhisperSpeechToText` loopback hosts at call time and label local STT runs accurately; bound client-supplied `DisclosurePostedAt`, shard `RecordedAt`, and `AudioDeleteAfterAt` (90-day ceiling) against server time; redact raw upstream HTTP error bodies from caller-facing errors; withhold `StartURL` when an Owner creates a meeting on behalf of another host; deduplicate attached-file transcript imports; consolidate shared provider parsing and retry helpers into base classes.
+
+- 191bae5: Fix four interrelated bugs around empty/thought-only LLM completions, retry/failover handling, agent loop bounds, and user-facing pause messages:
+  - `@memberjunction/ai-gemini`: treat empty/thought-only responses (zero visible text and zero tool calls) as retriable failures (`success: false`) in both non-streaming and streaming paths, preserving token usage and rich `modelSpecificResponseDetails` diagnostics (`finishReason`, `thinkingOnly`, `thoughtsTokenCount`, `candidatesTokenCount`).
+  - `@memberjunction/ai-prompts`: normalize empty completions (no visible text and no tool calls) to retriable failures so model failover engages, retry empty completions across all `ValidationBehavior` modes (including `Warn` and `None`), and never return internal validation wrapper objects on failed runs.
+  - `@memberjunction/ai-agents`: guard `LoopAgentType.DetermineNextStep` against empty prompt results, cap consecutive empty/missing-`nextStep` loop failures cleanly at 2 turns instead of spinning into `ProgressStalled`, and format paused runaway-governance runs as friendly plain-English chat messages via `FormatUserFacingPauseMessage` while retaining full diagnostic telemetry on `AIAgentRun` and checkpoints.
+  - `@memberjunction/server`: surface the friendly plain-English pause message on client-facing serialized agent run payloads and task-graph continuation replies while keeping raw telemetry in DB records and logs.
+- a116cdc: Fix Gemini `MALFORMED_FUNCTION_CALL` / non-JSON failures on Loop agent prompts by inheriting `modelSelectionPrompt.ResponseFormat` (e.g. `'JSON'`) in `AIPromptRunner` when the executing system prompt uses `'Any'`, guarding against combining JSON/structured response formats with native tools (`NativeImplicit` in `AIPromptRunner`, `responseMimeType`/`responseSchema`/`responseJsonSchema` + `tools` in `GeminiLLM`, and `response_format` + `tools` in `GroqLLM` and `OpenRouterLLM` via `OpenAILLM.SupportsResponseFormatWithTools`), and adding a single cache-preserving non-streaming recovery retry in `GeminiLLM` when a no-tools request terminates with `MALFORMED_FUNCTION_CALL` or `UNEXPECTED_TOOL_CALL`.
+- f5cef60: Fix a `BaseModelRunner.FinalizeRunRecord` race where an in-flight `MJ: AI Prompt Runs` INSERT under `saveReturnMode: 'datestamps_only'` can leave finalized fields clean (`Dirty === false`) before the chained UPDATE runs — either when finalize lands before `GenerateSaveSQL` reads fields (e.g., while an async `PreSave` hook awaits, so `MJAIPromptRunEntityServer.ShouldCalculateCost()` ran on INSERT entry with `CompletedAt = null` while the INSERT wrote and settled the finalized values) or between `GenerateSaveSQL` and `capturePreSaveValues()`. Restoring `OldValue` to the pre-finalize baseline when a changed field is no longer dirty ensures the queued UPDATE sees `CompletedAt` dirty and runs cost calculation.
+- Updated dependencies [7df23fc]
+- Updated dependencies [5ef6e11]
+- Updated dependencies [7bbef32]
+- Updated dependencies [662eb16]
+- Updated dependencies [5a7e203]
+- Updated dependencies [b1d94ee]
+- Updated dependencies [2206a9d]
+- Updated dependencies [e0a9b18]
+- Updated dependencies [89d161b]
+- Updated dependencies [63a0a01]
+- Updated dependencies [44c3aa4]
+- Updated dependencies [2ae81c7]
+- Updated dependencies [d9e5bb0]
+- Updated dependencies [432accc]
+- Updated dependencies [029bb81]
+- Updated dependencies [8600c9c]
+- Updated dependencies [24fdcd5]
+- Updated dependencies [1b0908b]
+- Updated dependencies [0d74614]
+- Updated dependencies [27ecc39]
+- Updated dependencies [e75d0be]
+- Updated dependencies [825c48c]
+- Updated dependencies [9ccfb50]
+- Updated dependencies [bed927d]
+- Updated dependencies [f7bacaf]
+- Updated dependencies [9c7c6f9]
+- Updated dependencies [8d49a6c]
+- Updated dependencies [8953400]
+- Updated dependencies [879b310]
+- Updated dependencies [b09a7c5]
+- Updated dependencies [05b3c73]
+- Updated dependencies [23f0b1d]
+- Updated dependencies [dbba158]
+- Updated dependencies [8092e61]
+- Updated dependencies [67d5c39]
+- Updated dependencies [6e30e7a]
+- Updated dependencies [0a2afc0]
+- Updated dependencies [2226ab6]
+- Updated dependencies [eb9ec88]
+- Updated dependencies [c42ab64]
+- Updated dependencies [1cab9bb]
+- Updated dependencies [145b3d3]
+- Updated dependencies [5dbb9bf]
+- Updated dependencies [e384333]
+- Updated dependencies [b122654]
+- Updated dependencies [d764d60]
+- Updated dependencies [5553c61]
+- Updated dependencies [87241a9]
+- Updated dependencies [b770f6c]
+- Updated dependencies [7394157]
+- Updated dependencies [8a333a1]
+- Updated dependencies [6f3880c]
+- Updated dependencies [01848f5]
+- Updated dependencies [41f9a49]
+- Updated dependencies [1aa7a89]
+- Updated dependencies [31b3b9c]
+- Updated dependencies [2e2c80e]
+- Updated dependencies [14efaa9]
+- Updated dependencies [a6ae336]
+- Updated dependencies [8c7acb8]
+- Updated dependencies [de0e568]
+- Updated dependencies [f0e2e42]
+- Updated dependencies [312ea76]
+- Updated dependencies [1b9337e]
+- Updated dependencies [f208eb1]
+- Updated dependencies [a02f882]
+- Updated dependencies [311bca9]
+- Updated dependencies [8e8b713]
+- Updated dependencies [8b89d4c]
+- Updated dependencies [590017c]
+- Updated dependencies [35a7a9b]
+- Updated dependencies [cb62cb6]
+- Updated dependencies [68b4778]
+- Updated dependencies [f0cea80]
+- Updated dependencies [8755efd]
+- Updated dependencies [b063e05]
+- Updated dependencies [10e23d3]
+- Updated dependencies [e7dcc1d]
+- Updated dependencies [611f4a4]
+- Updated dependencies [8d1a878]
+- Updated dependencies [9745fa2]
+- Updated dependencies [8713092]
+- Updated dependencies [272c84c]
+- Updated dependencies [29f39b5]
+- Updated dependencies [569a39a]
+- Updated dependencies [eed908a]
+- Updated dependencies [4ba07bc]
+- Updated dependencies [7f8082b]
+- Updated dependencies [286b142]
+- Updated dependencies [35eb436]
+- Updated dependencies [aec9c43]
+- Updated dependencies [0cea10e]
+- Updated dependencies [d2c20d6]
+- Updated dependencies [33cdef4]
+- Updated dependencies [f58e880]
+- Updated dependencies [87c7784]
+- Updated dependencies [7ae044e]
+- Updated dependencies [b9cb4a1]
+- Updated dependencies [b3f7d63]
+- Updated dependencies [f4d0a03]
+- Updated dependencies [3ffb4e4]
+- Updated dependencies [93c92f6]
+- Updated dependencies [4abeff5]
+  - @memberjunction/core@6.3.0-edge.4
+  - @memberjunction/ai-engine-base@6.3.0-edge.4
+  - @memberjunction/aiengine@6.3.0-edge.4
+  - @memberjunction/core-entities@6.3.0-edge.4
+  - @memberjunction/ai-core-plus@6.3.0-edge.4
+  - @memberjunction/ai@6.3.0-edge.4
+  - @memberjunction/credentials@6.3.0-edge.4
+  - @memberjunction/templates-base-types@6.3.0-edge.4
+  - @memberjunction/templates@6.3.0-edge.4
+  - @memberjunction/global@6.3.0-edge.4
+
 ## 6.3.0-edge.3
 
 ### Minor Changes

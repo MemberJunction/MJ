@@ -197,6 +197,60 @@ describe('SearchService visibility scope', () => {
     return typeof filter === 'string' ? filter : '';
   };
 
+  it.each([
+    { filter: 'conversations', entity: 'MJ: Conversations', type: 'conversation' },
+    { filter: 'artifacts', entity: 'MJ: Artifacts', type: 'artifact' },
+    { filter: 'collections', entity: 'MJ: Collections', type: 'collection' },
+    { filter: 'tasks', entity: 'MJ: Tasks', type: 'task' },
+  ] as const)('projects the fields used by $filter without counting the full result', async ({ filter, entity, type }) => {
+    const created = new Date('2026-01-01T12:34:56Z');
+    const common = ['ID', 'Name', 'Description', '__mj_CreatedAt'];
+    rows[entity] = Array.from({ length: 100 }, (_, i) => ({
+      ID: 'result-' + i, Name: 'Poem ' + i, Description: i === 0 ? null : 'a poem',
+      __mj_CreatedAt: created, ...(type === 'artifact' ? { Type: 'Report' } : {}),
+    }));
+    service.SetSearchFilter(filter);
+    const results = await service.Search('poem', 'env-1', USER);
+    const request = queriesFor(entity).find(q => q.MaxRows === 100);
+    expect(request).toMatchObject({
+      Fields: type === 'artifact' ? [...common, 'Type'] : common,
+      OrderBy: '__mj_UpdatedAt DESC', ResultType: 'simple', SkipTotalRowCount: true,
+    });
+    expect(results.total).toBe(100);
+    expect(results[filter][0]).toMatchObject({
+      id: 'result-0', type, title: 'Poem 0', preview: 'No description', relevanceScore: 10, createdAt: created,
+    });
+    expect(results[filter][99]).toMatchObject({ id: 'result-99', relevanceScore: 15, preview: 'a poem' });
+    if (type === 'conversation') expect(results.conversations[0].conversationId).toBe('result-0');
+    if (type === 'collection') expect(results.collections[0].collectionId).toBe('result-0');
+    if (type === 'artifact') expect(results.artifacts[0].artifactType).toBe('Report');
+  });
+
+  it('shares conversation visibility within one search and checks again for the next environment', async () => {
+    const visible = vi.mocked(ConversationEngine.Instance.GetVisibleConversationsFilter);
+    visible.mockImplementation(async env => "EnvironmentID='" + env + "'");
+    service.SetSearchFilter('all');
+    await Promise.all([service.Search('poem', 'env-1', USER), service.Search('poem', 'env-2', USER)]);
+
+    expect(visible).toHaveBeenCalledTimes(2);
+    for (const env of ['env-1', 'env-2']) {
+      expect(visible).toHaveBeenCalledWith(env, USER);
+      const filters = queriesFor('MJ: Conversations').map(q => q.ExtraFilter);
+      const clause = "EnvironmentID='" + env + "'";
+      expect(filters).toContain(clause);
+      expect(filters).toContainEqual(expect.stringContaining(clause + ' AND (LOWER(Name)'));
+    }
+  });
+
+  it('checks visibility again after a rejected lookup', async () => {
+    const visible = vi.mocked(ConversationEngine.Instance.GetVisibleConversationsFilter);
+    visible.mockRejectedValueOnce(new Error('visibility unavailable'));
+    service.SetSearchFilter('all');
+    await expect(service.Search('poem', 'env-1', USER)).rejects.toThrow('visibility unavailable');
+    await expect(service.Search('poem', 'env-1', USER)).resolves.toMatchObject({ total: 0 });
+    expect(visible).toHaveBeenCalledTimes(2);
+  });
+
   it('searches only conversations the user can see', async () => {
     service.SetSearchFilter('conversations');
 
@@ -298,6 +352,7 @@ describe('SearchService visibility scope', () => {
 
     const messageQuery = queriesFor('MJ: Conversation Details')[0];
     expect(messageQuery.ResultType).toBe('simple');
+    expect(messageQuery.SkipTotalRowCount).toBe(true);
     expect(messageQuery.Fields).toEqual(expect.arrayContaining(['ID', 'ConversationID', 'Conversation', 'Message', 'BranchID', 'Sequence', '__mj_CreatedAt']));
   });
 

@@ -1,13 +1,16 @@
 import { IndexByUUID, MJGlobal, RegisterClass, UUIDsEqual } from '@memberjunction/global';
 import { LogError, LogStatus, RunView, UserInfo } from '@memberjunction/core';
-import { BaseAgent } from '@memberjunction/ai-agents';
+import { AgentRunLifecycleOutcome, BaseAgent } from '@memberjunction/ai-agents';
 import { TemplateEngineServer } from '@memberjunction/templates';
+import { CredentialEngine } from '@memberjunction/credentials';
 import {
     AIPromptParams,
     AIPromptRunResult,
     BaseAgentNextStep,
     ChildPromptParam,
     ExecuteAgentParams,
+    GetPromptRunLogEntityObject,
+    MJAIAgentRunStepEntityExtended,
     MJAIPromptRunEntityExtended,
     ResolvePromptRunUserID,
 } from '@memberjunction/ai-core-plus';
@@ -37,12 +40,15 @@ import {
     HarnessAccountPoolService,
 } from './HarnessAccountPoolService.js';
 import { ClassifyHarnessQuotaError } from './HarnessQuotaClassifier.js';
-import { ISandboxProvider, SandboxHandle, SandboxWorkspaceOptions, WorkspaceKey } from './sandbox/ISandboxProvider.js';
+import { ISandboxProvider, SandboxConfig, SandboxCheckpointResult, SandboxHandle, SandboxWorkspaceOptions, WorkspaceKey } from './sandbox/ISandboxProvider.js';
 import { LocalDirectorySandboxProvider } from './sandbox/LocalDirectorySandboxProvider.js';
 import { DockerSandboxProvider } from './sandbox/DockerSandboxProvider.js';
 import { CloudSandboxProvider } from './sandbox/CloudSandboxProvider.js';
+import { SubstrateSandboxProvider } from './sandbox/SubstrateSandboxProvider.js';
+import { SUBSTRATE_SECRET_PLACEHOLDER } from './substrate/SubstrateControlClient.js';
 import {
     CloudSandboxOptions,
+    SubstrateSandboxOptions,
     HarnessAccountPoolExecutionOptions,
     HarnessActivityHeartbeatCallback,
     HarnessActivityHeartbeatInfo,
@@ -162,8 +168,11 @@ export interface HarnessAgentConfig {
         image?: string;
         workspaceScope?: HarnessWorkspaceScope;
         networkPolicy?: HarnessNetworkPolicy;
+        allowedHosts?: string[];
         cloud?: CloudSandboxOptions;
+        substrate?: SubstrateSandboxOptions;
         workspace?: SandboxWorkspaceOptions;
+        concurrency?: SandboxConfig['Concurrency'];
     };
     mcpServerUrl?: string;
     mcpCredential?: string;
@@ -260,11 +269,183 @@ export function BuildCrossAccountContinuityHandoff(context: CrossAccountHandoffC
  * `AIPromptRun.PromptID`, `.ModelID` and `.VendorID` are all NOT NULL, and every one is resolved to a
  * REAL catalog row rather than a placeholder — see {@link resolveAccountingIds}.
  */
+/** Key inside `AIAgentRun.Data` JSON holding the latest confirmed Substrate sandbox checkpoint. */
+export const SUBSTRATE_CHECKPOINT_RUN_DATA_KEY = '__substrateCheckpoint';
+/** Separate run-data key for step-boundary checkpoints so completed runs never pollute feedback-resume lineage. */
+export const SUBSTRATE_STEP_CHECKPOINT_RUN_DATA_KEY = '__substrateStepCheckpoint';
+
+/** Key inside `AIAgentRun.Data` JSON recording a failed hibernation checkpoint transition. */
+export const SUBSTRATE_CHECKPOINT_ERROR_RUN_DATA_KEY = '__substrateCheckpointError';
+
+/** Persisted checkpoint reference attached to a resumable `AIAgentRun.Data` payload. */
+export type SubstrateCheckpointReference = SandboxCheckpointResult;
+
+/** Attaches a hibernation checkpoint error detail onto `AIAgentRun.Data` JSON for diagnostics. */
+export function AttachSubstrateCheckpointErrorToRunData(
+    existingDataJson: string | null | undefined,
+    errorMessage: string,
+): string {
+    let base: Record<string, unknown> = {};
+    if (existingDataJson) {
+        try {
+            const parsed = JSON.parse(existingDataJson) as unknown;
+            if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+                base = { ...(parsed as Record<string, unknown>) };
+            }
+        } catch {
+            // Replace malformed JSON cleanly.
+        }
+    }
+    base[SUBSTRATE_CHECKPOINT_ERROR_RUN_DATA_KEY] = {
+        Error: errorMessage,
+        RecordedAt: new Date().toISOString(),
+    };
+    return JSON.stringify(base);
+}
+
+/** Attaches a confirmed {@link SubstrateCheckpointReference} onto `AIAgentRun.Data` JSON. */
+export function AttachSubstrateCheckpointToRunData(
+    existingDataJson: string | null | undefined,
+    checkpoint: SubstrateCheckpointReference,
+): string {
+    let parsed: Record<string, unknown> = {};
+    if (typeof existingDataJson === 'string' && existingDataJson.trim().length > 0) {
+        try {
+            const candidate = JSON.parse(existingDataJson) as unknown;
+            if (candidate && typeof candidate === 'object' && !Array.isArray(candidate)) {
+                parsed = { ...(candidate as Record<string, unknown>) };
+            }
+        } catch {
+            // Preserve valid JSON output even if prior Data was non-JSON.
+        }
+    }
+    parsed[SUBSTRATE_CHECKPOINT_RUN_DATA_KEY] = checkpoint;
+    return JSON.stringify(parsed);
+}
+
+/** Extracts a persisted {@link SubstrateCheckpointReference} from `AIAgentRun.Data` JSON, if present. */
+/** Removes `__substrateCheckpoint` from `AIAgentRun.Data` JSON once consumed by a waking continuation run. */
+export function RemoveSubstrateCheckpointFromRunData(
+    existingDataJson: string | null | undefined,
+): string | null {
+    if (!existingDataJson) {
+        return existingDataJson ?? null;
+    }
+    try {
+        const parsed = JSON.parse(existingDataJson) as unknown;
+        if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+            return existingDataJson;
+        }
+        const record = { ...(parsed as Record<string, unknown>) };
+        if (!(SUBSTRATE_CHECKPOINT_RUN_DATA_KEY in record)) {
+            return existingDataJson;
+        }
+        delete record[SUBSTRATE_CHECKPOINT_RUN_DATA_KEY];
+        return JSON.stringify(record);
+    } catch {
+        return existingDataJson;
+    }
+}
+
+export function AttachSubstrateStepCheckpointToRunData(
+    existingDataJson: string | null | undefined,
+    checkpoint: SubstrateCheckpointReference,
+): string {
+    let base: Record<string, unknown> = {};
+    if (typeof existingDataJson === 'string' && existingDataJson.trim().length > 0) {
+        try {
+            const parsed = JSON.parse(existingDataJson);
+            if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+                base = parsed as Record<string, unknown>;
+            }
+        } catch {
+            // Replace malformed JSON with structured object containing the step checkpoint.
+        }
+    }
+    return JSON.stringify({
+        ...base,
+        [SUBSTRATE_STEP_CHECKPOINT_RUN_DATA_KEY]: checkpoint,
+    });
+}
+
+export function ExtractSubstrateCheckpointFromRunData(
+    dataJson: string | null | undefined,
+): SubstrateCheckpointReference | null {
+    if (typeof dataJson !== 'string' || dataJson.trim().length === 0) {
+        return null;
+    }
+    try {
+        const parsed = JSON.parse(dataJson) as Record<string, unknown>;
+        const raw = parsed?.[SUBSTRATE_CHECKPOINT_RUN_DATA_KEY];
+        if (!raw || typeof raw !== 'object' || Array.isArray(raw)) {
+            return null;
+        }
+        const rec = raw as Record<string, unknown>;
+        if (
+            typeof rec.Atespace === 'string' &&
+            typeof rec.ActorName === 'string' &&
+            typeof rec.TagName === 'string' &&
+            typeof rec.Revision === 'number' &&
+            Number.isFinite(rec.Revision) &&
+            typeof rec.CreatedAt === 'string'
+        ) {
+            const out: SubstrateCheckpointReference = {
+                Atespace: rec.Atespace,
+                ActorName: rec.ActorName,
+                TagName: rec.TagName,
+                Revision: rec.Revision,
+                CreatedAt: rec.CreatedAt,
+            };
+            if (typeof rec.Generation === 'number' && Number.isFinite(rec.Generation)) {
+                out.Generation = rec.Generation;
+            }
+            if (typeof rec.OriginalEphemeral === 'boolean') {
+                out.OriginalEphemeral = rec.OriginalEphemeral;
+            }
+            if (rec.OriginalScope === 'run' || rec.OriginalScope === 'agent' || rec.OriginalScope === 'agent-user') {
+                out.OriginalScope = rec.OriginalScope;
+            }
+            if (typeof rec.ActorUid === 'string') {
+                out.ActorUid = rec.ActorUid;
+            }
+            if (typeof rec.ActorVersion === 'number' && Number.isFinite(rec.ActorVersion) && Number.isInteger(rec.ActorVersion)) {
+                out.ActorVersion = rec.ActorVersion;
+            } else if (typeof rec.ActorVersion === 'string' && /^-?\d+$/.test(rec.ActorVersion.trim())) {
+                out.ActorVersion = rec.ActorVersion.trim();
+            }
+            if (typeof rec.IsFork === 'boolean') {
+                out.IsFork = rec.IsFork;
+            }
+            if (typeof rec.SourceTagAtespace === 'string') {
+                out.SourceTagAtespace = rec.SourceTagAtespace;
+            }
+            if (typeof rec.SourceTagName === 'string') {
+                out.SourceTagName = rec.SourceTagName;
+            }
+            if (typeof rec.ForkTagRefId === 'string') {
+                out.ForkTagRefId = rec.ForkTagRefId;
+            }
+            return out;
+        }
+    } catch {
+        return null;
+    }
+    return null;
+}
+
 @RegisterClass(BaseAgent, 'HarnessAgentType')
+
 export class HarnessAgentBase extends BaseAgent {
     protected adapter: BaseHarnessAdapter | null = null;
     protected sandboxProvider: ISandboxProvider | null = null;
     protected sandboxHandle: SandboxHandle | null = null;
+    protected lastSandboxCheckpointError: string | null = null;
+    private pendingSupersededTagReclaim: (() => Promise<void>) | null = null;
+
+    /** Latest sandbox hibernation/step checkpoint error encountered during this run, if any. */
+    public get LastSandboxCheckpointError(): string | null {
+        return this.lastSandboxCheckpointError;
+    }
     protected harnessRow: MJAIAgentHarnessEntity | null = null;
     protected sessionEnvironment: Record<string, string> = {};
     protected baseSessionEnvironment: Record<string, string> = {};
@@ -423,9 +604,6 @@ export class HarnessAgentBase extends BaseAgent {
             );
         }
 
-        this.adapter = this.resolveAdapter(harness);
-        this.sandboxProvider = this.createSandboxProvider(config);
-
         const resolvedWorkspacePath = this.resolveWorkspacePathFromConfig(config, promptParams);
         const key: WorkspaceKey = {
             Scope: config.sandbox?.workspaceScope ?? 'agent-user',
@@ -433,39 +611,65 @@ export class HarnessAgentBase extends BaseAgent {
             UserId: contextUser?.ID,
             RunId: this._agentRunId(),
         };
-        this.sandboxHandle = await this.sandboxProvider.Provision(key, {
-            provider: config.sandbox?.provider,
-            NetworkPolicy: networkPolicy,
-            Image: config.sandbox?.image,
-            cloud: config.sandbox?.cloud,
-            workspace: config.sandbox?.workspace,
-            resolvedWorkspacePath,
-            resolvedAdditionalDirectories: config.sandbox?.workspace?.additionalDirectories,
-        });
+        const persistedCheckpoint = ExtractSubstrateCheckpointFromRunData(this.AgentRun?.Data);
 
-        const baseEnvironment = await this.resolveGrantedEnvironment(contextUser, config);
-        this.baseSessionEnvironment = { ...baseEnvironment };
-
-        const poolOpts = this.resolveAccountPoolOptions(config);
-        const poolServiceOpts = this.buildPoolServiceOptions(poolOpts);
-        this.activePoolServiceOptions = poolServiceOpts;
-        const vendor = DriverClassToHarnessPoolVendor(harness.DriverClass);
-        const effectiveEnvironment = this.acquireInitialAccountLeaseIfApplicable(
-            vendor,
-            baseEnvironment,
-            poolOpts,
-            poolServiceOpts,
-        );
-        this.sessionEnvironment = effectiveEnvironment;
+        let provisionedInThisCall = false;
+        let provider = this.sandboxProvider;
+        let handle = this.sandboxHandle;
+        if (!provider || !handle) {
+            provider = this.createSandboxProvider(config);
+            this.sandboxProvider = provider;
+            try {
+                handle = await provider.Provision(key, {
+                    provider: config.sandbox?.provider,
+                    NetworkPolicy: networkPolicy,
+                    Image: config.sandbox?.image,
+                    cloud: config.sandbox?.cloud,
+                    substrate: config.sandbox?.substrate,
+                    Concurrency: config.sandbox?.concurrency,
+                    ResumeCheckpoint: persistedCheckpoint ?? undefined,
+                    SourceSnapshotTag: persistedCheckpoint?.TagName,
+                    workspace: config.sandbox?.workspace,
+                    resolvedWorkspacePath,
+                    resolvedAdditionalDirectories: config.sandbox?.workspace?.additionalDirectories,
+                    AbortSignal: promptParams.cancellationToken,
+                });
+                this.sandboxHandle = handle;
+                provisionedInThisCall = true;
+            } catch (provisionErr) {
+                this.sandboxProvider = null;
+                this.sandboxHandle = null;
+                this.adapter = null;
+                throw provisionErr;
+            }
+        }
 
         try {
-            // Permissions are declared in agent metadata and applied BEFORE the session starts, so
-            // adapters can fold them into launch flags. Runtime overrides arrive through the same
-            // TypeConfiguration merge as every other harness setting, so a caller can loosen or tighten
-            // a single run without editing the agent.
+            // Consume inherited checkpoint once so normal completion does not leave a stale tag.
+            if (provisionedInThisCall && persistedCheckpoint && this.AgentRun) {
+                this.AgentRun.Data = RemoveSubstrateCheckpointFromRunData(this.AgentRun.Data);
+            }
+
+            const baseEnvironment = await this.resolveGrantedEnvironment(contextUser, config);
+            this.baseSessionEnvironment = { ...baseEnvironment };
+
+            const poolOpts = this.resolveAccountPoolOptions(config);
+            const poolServiceOpts = this.buildPoolServiceOptions(poolOpts);
+            this.activePoolServiceOptions = poolServiceOpts;
+            const vendor = DriverClassToHarnessPoolVendor(harness.DriverClass);
+            const effectiveEnvironment = await this.acquireInitialAccountLeaseIfApplicable(
+                vendor,
+                baseEnvironment,
+                poolOpts,
+                poolServiceOpts,
+            );
+            this.sessionEnvironment = effectiveEnvironment;
+
+            const nextAdapter = this.resolveAdapter(harness);
+            this.adapter = nextAdapter;
             const policy = this.resolvePermissionPolicy(config);
             this.lastPermissionPolicy = policy;
-            this.adapter.ApplyPermissionPolicy(policy);
+            nextAdapter.ApplyPermissionPolicy(policy);
             this.warnOnUnenforceablePolicy(harness.Name, policy);
 
             const resumeSessionId = await this.findResumableSession(harness, key.Scope, contextUser);
@@ -485,33 +689,55 @@ export class HarnessAgentBase extends BaseAgent {
                 toPersistedEffortNumber(promptParams.effortLevel) ??
                 toPersistedEffortNumber(promptParams.prompt?.EffortLevel);
 
-            if (resolvedEffort && isEffortConfigurableAdapter(this.adapter)) {
-                this.adapter.SetEffort(resolvedEffort);
+            if (resolvedEffort && isEffortConfigurableAdapter(nextAdapter)) {
+                nextAdapter.SetEffort(resolvedEffort);
             }
 
             const baseStartConfig: Omit<HarnessSessionConfig, 'Environment' | 'ResumeSessionId'> = {
                 PermissionPolicy: policy,
-                Executor: this.sandboxHandle.Executor,
-                WorkspacePath: this.sandboxHandle.WorkspacePath,
+                Executor: handle.Executor,
+                WorkspacePath: handle.WorkspacePath,
                 AdditionalDirectories:
-                    this.sandboxHandle.AdditionalDirectories ?? config.sandbox?.workspace?.additionalDirectories,
+                    handle.AdditionalDirectories ?? config.sandbox?.workspace?.additionalDirectories,
                 AuthMode: this.effectiveAuthMode,
                 McpServerUrl: mcpBinding.mcpServerUrl,
                 McpCredential: mcpBinding.mcpCredential,
                 Model: resolvedModel,
                 CancellationToken: promptParams.cancellationToken,
                 CloudOptions: config.sandbox?.cloud,
-                SandboxMetadata: this.sandboxHandle.Metadata,
+                SandboxMetadata: handle.Metadata,
             };
             this.lastSessionStartBaseConfig = baseStartConfig;
 
-            await this.adapter.StartSession({
+            await nextAdapter.StartSession({
                 ...baseStartConfig,
                 ResumeSessionId: resumeSessionId,
                 Environment: effectiveEnvironment,
             });
         } catch (err) {
+            if (this.activeAccountLease) {
+                this.triedAccountSlotIds.delete(this.activeAccountLease.slotId);
+            }
             this.releaseActiveAccountLease();
+            this.adapter = null;
+            this.lastSessionStartBaseConfig = null;
+            this.sessionEnvironment = {};
+            this.baseSessionEnvironment = {};
+            this.activePoolVendor = null;
+            this.activePoolServiceOptions = undefined;
+            // A sandbox resumed from a checkpoint stays attached: a retry reuses it, or finalizeRun finalizes it.
+            if (provisionedInThisCall && !persistedCheckpoint) {
+                this.sandboxHandle = null;
+                this.sandboxProvider = null;
+                try {
+                    await provider.Finalize(handle, 'failure');
+                } catch (finalizeErr) {
+                    LogError(`Failed finalizing sandbox after startup error: ${describeError(finalizeErr)}`);
+                    if (provider.ReleaseLease) {
+                        await provider.ReleaseLease(handle);
+                    }
+                }
+            }
             throw err;
         }
 
@@ -532,18 +758,18 @@ export class HarnessAgentBase extends BaseAgent {
      * Acquires an account pool lease when running in `cli-login` mode on a pooled CLI vendor and
      * merges `lease.envOverrides` into the spawn environment while preserving API-key stripping.
      */
-    private acquireInitialAccountLeaseIfApplicable(
+    private async acquireInitialAccountLeaseIfApplicable(
         vendor: HarnessPoolVendor | null,
         baseEnvironment: Record<string, string>,
         poolOpts: HarnessAccountPoolExecutionOptions | undefined,
         poolServiceOpts: HarnessAccountPoolOptions | undefined,
-    ): Record<string, string> {
+    ): Promise<Record<string, string>> {
         if (this.effectiveAuthMode !== 'cli-login' || !vendor || poolOpts?.enabled === false) {
             return { ...baseEnvironment };
         }
 
         const poolService = HarnessAccountPoolService.Instance;
-        const lease = poolService.AcquireSlotLease(
+        const lease = await poolService.AcquireSlotLeaseAsync(
             {
                 vendor,
                 strategy: poolOpts?.strategy,
@@ -608,11 +834,11 @@ export class HarnessAgentBase extends BaseAgent {
         }
 
         const poolService = HarnessAccountPoolService.Instance;
-        poolService.MarkSlotCooldown(previousLease.slotId, reason, cooldownUntilIso, poolServiceOpts);
+        await poolService.MarkSlotCooldownAsync(previousLease.slotId, reason, cooldownUntilIso, poolServiceOpts);
         poolService.ReleaseSlotLease(previousLease.leaseId, poolServiceOpts);
         this.activeAccountLease = null;
 
-        const nextLease = poolService.AcquireSlotLease(
+        const nextLease = await poolService.AcquireSlotLeaseAsync(
             {
                 vendor,
                 strategy: poolOpts?.strategy,
@@ -639,7 +865,16 @@ export class HarnessAgentBase extends BaseAgent {
         // config dir / server session and must be cleared before starting on the new account.
         this.clearExternalSessionId();
 
-        await this.restartAdapterForAccountSwitch(nextLease, config);
+        try {
+            await this.restartAdapterForAccountSwitch(nextLease, config);
+        } catch (err) {
+            this.releaseActiveAccountLease();
+            this.triedAccountSlotIds.delete(nextLease.slotId);
+            this.accountSwitchesThisRun = Math.max(0, this.accountSwitchesThisRun - 1);
+            // The next session is new, so its first turn carries the system prompt.
+            this.turnIndex = 0;
+            throw err;
+        }
 
         LogStatus(
             `Cross-account failover (${this.accountSwitchesThisRun}): switched '${vendor}' ` +
@@ -657,8 +892,10 @@ export class HarnessAgentBase extends BaseAgent {
         nextLease: HarnessAccountLease,
         _config: HarnessAgentConfig,
     ): Promise<void> {
+        const previousAdapter = this.adapter;
+        this.adapter = null;
         try {
-            await this.adapter?.EndSession();
+            await previousAdapter?.EndSession();
         } catch (err) {
             LogError(`Failed ending adapter session prior to account failover: ${describeError(err)}`);
         }
@@ -670,38 +907,40 @@ export class HarnessAgentBase extends BaseAgent {
         StripHarnessApiKeyEnvironment(nextEnv);
         this.sessionEnvironment = nextEnv;
 
-        if (!this.adapter && this.harnessRow) {
-            this.adapter = this.resolveAdapter(this.harnessRow);
+        let nextAdapter: BaseHarnessAdapter | null = previousAdapter;
+        if (!nextAdapter && this.harnessRow) {
+            nextAdapter = this.resolveAdapter(this.harnessRow);
         } else if (this.harnessRow) {
             try {
-                this.adapter = this.resolveAdapter(this.harnessRow);
+                nextAdapter = this.resolveAdapter(this.harnessRow);
             } catch {
-                // Keep existing adapter instance (e.g., when injected directly by a unit test)
+                // Keep existing adapter instance when directly injected in tests
             }
         }
 
-        if (!this.adapter) {
+        if (!nextAdapter) {
             return;
         }
 
         if (this.lastPermissionPolicy) {
-            this.adapter.ApplyPermissionPolicy(this.lastPermissionPolicy);
+            nextAdapter.ApplyPermissionPolicy(this.lastPermissionPolicy);
         }
-        if (this.configuredEffort && isEffortConfigurableAdapter(this.adapter)) {
-            this.adapter.SetEffort(this.configuredEffort);
+        if (this.configuredEffort && isEffortConfigurableAdapter(nextAdapter)) {
+            nextAdapter.SetEffort(this.configuredEffort);
         }
         if (this.lastSystemPrompt) {
-            this.adapter.SetSystemPrompt(this.lastSystemPrompt);
+            nextAdapter.SetSystemPrompt(this.lastSystemPrompt);
         }
 
         const baseConfig = this.lastSessionStartBaseConfig;
         if (baseConfig) {
-            await this.adapter.StartSession({
+            await nextAdapter.StartSession({
                 ...baseConfig,
                 ResumeSessionId: undefined,
                 Environment: nextEnv,
             });
         }
+        this.adapter = nextAdapter;
     }
 
     private buildCombinedActivityHeartbeat(
@@ -1219,8 +1458,8 @@ export class HarnessAgentBase extends BaseAgent {
                 return undefined;
             }
 
-            const md = this.ProviderToUse;
-            const run = await md.GetEntityObject<MJAIPromptRunEntityExtended>('MJ: AI Prompt Runs', promptParams.contextUser);
+            // Written as the system user so the INSERT can read its row back under RLS (MJ#7634).
+            const run = await GetPromptRunLogEntityObject(this.ProviderToUse, promptParams.contextUser);
             run.NewRecord();
             run.PromptID = ids.PromptID;
             const reportedId = await this.resolveReportedModelId(turn.ReportedModel, promptParams);
@@ -1255,6 +1494,13 @@ export class HarnessAgentBase extends BaseAgent {
             run.TokensPrompt = turn.InputTokens;
             run.TokensCompletion = turn.OutputTokens;
             run.TokensUsed = turn.InputTokens + turn.OutputTokens;
+            // Recorded separately without altering TokensCompletion, TokensUsed, or TotalCost.
+            // Adapters normalize ThinkingTokens as a subset of OutputTokens:
+            // ClaudeCodeCloudAdapter and CodexCloudAdapter report thinking/reasoning inside
+            // output_tokens, and AntigravityCliAdapter/AntigravityCloudAdapter fold Gemini
+            // thoughts_token_count into OutputTokens when candidates_token_count is present
+            // (without altering CostUsd).
+            run.TokensThinking = turn.ThinkingTokens ?? null;
             // The ROLLUP columns are what BaseAgent.calculateTokenStats actually sums — the non-rollup
             // ones are ignored by it entirely. Setting only TokensUsed left every harness run
             // reporting zero tokens while its cost was correct, which is a confusing half-truth: it
@@ -1263,6 +1509,7 @@ export class HarnessAgentBase extends BaseAgent {
             run.TokensPromptRollup = turn.InputTokens;
             run.TokensCompletionRollup = turn.OutputTokens;
             run.TokensUsedRollup = turn.InputTokens + turn.OutputTokens;
+            run.TokensThinkingRollup = turn.ThinkingTokens ?? null;
             if (turn.CostUsd !== undefined) {
                 run.TotalCost = turn.CostUsd;
             }
@@ -1414,6 +1661,7 @@ export class HarnessAgentBase extends BaseAgent {
         config?: HarnessAgentConfig,
     ): Promise<Record<string, string>> {
         const environment: Record<string, string> = {};
+        const isSubstrateSandbox = config?.sandbox?.provider === 'substrate';
         let hasExplicitApiKeyGrant = false;
         try {
             const rv = new RunView();
@@ -1437,16 +1685,35 @@ export class HarnessAgentBase extends BaseAgent {
                     // inject generically.
                     continue;
                 }
-                const secret = await this.loadCredentialValue(
+                if (isSubstrateSandbox) {
+                    // Zero-credential sandbox mode: never load plaintext secret bytes into the
+                    // Substrate Actor environment. Place a non-secret placeholder that
+                    // atenet-egress replaces on the wire via MJSubstrateCredentialProvider.
+                    environment[grant.EnvVariableName] = SUBSTRATE_SECRET_PLACEHOLDER;
+                    if (IsHarnessApiKeyEnvVar(grant.EnvVariableName)) {
+                        hasExplicitApiKeyGrant = true;
+                    }
+                    continue;
+                }
+                const credOutcome = await this.loadCredentialValueWithStatus(
                     grant.CredentialID,
                     contextUser,
                     grant.EnvVariableName,
                 );
-                if (secret) {
-                    environment[grant.EnvVariableName] = secret;
+                if (credOutcome.status === 'resolved') {
+                    environment[grant.EnvVariableName] = credOutcome.value;
                     if (IsHarnessApiKeyEnvVar(grant.EnvVariableName)) {
                         hasExplicitApiKeyGrant = true;
                     }
+                    continue;
+                }
+                if (credOutcome.status === 'rejected') {
+                    // Fail closed: an inactive or expired credential grant MUST NOT silently fall
+                    // back to MJAPI's server environment variable of the same name.
+                    LogStatus(
+                        `Harness credential '${grant.EnvVariableName}' (${grant.CredentialID}) was rejected ` +
+                            `(${credOutcome.reason}); skipping without falling back to the server environment.`,
+                    );
                     continue;
                 }
                 const fromEnv = process.env[grant.EnvVariableName];
@@ -1529,7 +1796,7 @@ export class HarnessAgentBase extends BaseAgent {
                     `(subscription; indicator=${resolvedAuthIndicator ?? 'detected'}); ` +
                     `skipping API-key fallback and stripping provider API-key env vars.`,
             );
-        } else if (Object.keys(environment).length === 0) {
+        } else if (Object.keys(environment).length === 0 && !isSubstrateSandbox) {
             this.applyVendorKeyFallback(environment);
         } else if (
             driverClass === 'AntigravityCliAdapter' ||
@@ -1544,9 +1811,11 @@ export class HarnessAgentBase extends BaseAgent {
             // personal 3LO GitHub credential (UserOAuth3LO:GitHub:<userId>) scoped strictly to them.
             let isUserDelegatedGitHub = false;
             if (!environment.GH_TOKEN && !environment.GITHUB_TOKEN && contextUser?.ID) {
-                const delegatedToken = await this.resolveUserDelegatedGitHubToken(rv, contextUser);
+                const delegatedToken = await this.resolveUserDelegatedGitHubToken(contextUser);
                 if (delegatedToken) {
-                    environment.GH_TOKEN = delegatedToken;
+                    environment.GH_TOKEN = isSubstrateSandbox
+                        ? SUBSTRATE_SECRET_PLACEHOLDER
+                        : delegatedToken;
                     isUserDelegatedGitHub = true;
                 }
             }
@@ -1569,37 +1838,23 @@ export class HarnessAgentBase extends BaseAgent {
     }
 
     /**
-     * Resolves the calling user's personal 3LO GitHub token (`UserOAuth3LO:GitHub:<userId>`)
-     * when present and active, enforcing strict `ownerUserId === contextUser.ID` isolation.
+     * Resolves the calling user's own 3LO GitHub token (`UserOAuth3LO:GitHub:<userId>`) through
+     * `CredentialEngine`, which reads credentials as the server and returns a delegated token only
+     * to the user who owns it.
      */
-    private async resolveUserDelegatedGitHubToken(
-        rv: RunView,
-        contextUser: UserInfo,
-    ): Promise<string | null> {
-        if (!contextUser?.ID || !/^[0-9a-fA-F-]{36}$/.test(contextUser.ID.trim())) {
+    private async resolveUserDelegatedGitHubToken(contextUser: UserInfo): Promise<string | null> {
+        try {
+            const engine = CredentialEngine.Instance;
+            await engine.Config(false, contextUser);
+            const resolved = await engine.GetUserDelegatedCredential('GitHub', contextUser);
+            if (!resolved?.credential) {
+                return null;
+            }
+            return await this.usableCredentialSecret(resolved.credential, contextUser, 'GH_TOKEN');
+        } catch (e) {
+            LogError(`Failed to resolve the delegated GitHub token: ${describeError(e)}`);
             return null;
         }
-        const credName = `UserOAuth3LO:GitHub:${contextUser.ID.trim().toLowerCase()}`;
-        const res = await rv.RunView<MJCredentialEntity>(
-            {
-                EntityName: 'MJ: Credentials',
-                ExtraFilter: `Name='${credName}' AND IsActive=1`,
-                MaxRows: 1,
-                ResultType: 'entity_object',
-            },
-            contextUser,
-        );
-        const cred = res.Success ? res.Results?.[0] : undefined;
-        if (!cred) {
-            return null;
-        }
-        if (cred.ExpiresAt && new Date(cred.ExpiresAt).getTime() <= Date.now()) {
-            return null;
-        }
-        return ExtractHarnessCredentialSecret(cred.Values, {
-            EnvVariableName: 'GH_TOKEN',
-            ContextUserId: contextUser.ID,
-        });
     }
 
     /**
@@ -1635,39 +1890,85 @@ export class HarnessAgentBase extends BaseAgent {
     }
 
     /**
-     * Reads a credential's value, extracts scalar secrets from JSON `Values`, or mints a short-lived
-     * GitHub App installation token when the credential is a `GitHub App`.
-     *
-     * Custody stays in `MJ: Credentials` — this only reads what the agent was granted, and does not
-     * cache it beyond the session.
+     * Reads a granted credential through `CredentialEngine`, which reads credentials as the server,
+     * logs the access, and refuses a user-delegated credential that belongs to another user.
+     * Callers pass only credential IDs from the agent's active grants.
      */
-    private async loadCredentialValue(
+    private async loadCredentialValueWithStatus(
         credentialId: string,
         contextUser?: UserInfo,
         envVariableName?: string,
-    ): Promise<string | null> {
+    ): Promise<
+        | { status: 'resolved'; value: string }
+        | { status: 'rejected'; reason: 'inactive' | 'expired' }
+        | { status: 'missing' }
+    > {
         try {
-            const md = this.ProviderToUse;
-            const credential = await md.GetEntityObject<MJCredentialEntity>('MJ: Credentials', contextUser);
-            if (!(await credential.Load(credentialId))) {
-                return null;
-            }
-            if (credential.IsActive === false) {
-                LogStatus(`Harness credential ${credentialId} is inactive; skipping.`);
-                return null;
-            }
-            if (credential.ExpiresAt && new Date(credential.ExpiresAt).getTime() <= Date.now()) {
-                LogStatus(`Harness credential ${credentialId} has expired; skipping.`);
-                return null;
-            }
-            return await ExtractHarnessCredentialSecret(credential.Values, {
-                EnvVariableName: envVariableName,
-                ContextUserId: contextUser?.ID,
+            const engine = CredentialEngine.Instance;
+            await engine.Config(false, contextUser);
+            const resolved = await engine.GetCredential(credentialId, {
+                credentialId,
+                contextUser,
+                subsystem: 'AgentHarness',
             });
+            if (!resolved.credential) {
+                return { status: 'missing' };
+            }
+            return await this.usableCredentialSecretWithStatus(
+                resolved.credential,
+                contextUser,
+                envVariableName,
+            );
         } catch (e) {
             LogError(`Failed to load credential ${credentialId}: ${describeError(e)}`);
-            return null;
+            return { status: 'missing' };
         }
+    }
+
+    /**
+     * Evaluates whether a credential is active and unexpired, returning a tagged outcome so
+     * callers can fail closed on inactive or expired grants instead of falling back to `process.env`.
+     */
+    private async usableCredentialSecretWithStatus(
+        credential: MJCredentialEntity,
+        contextUser: UserInfo | undefined,
+        envVariableName: string | undefined,
+    ): Promise<
+        | { status: 'resolved'; value: string }
+        | { status: 'rejected'; reason: 'inactive' | 'expired' }
+        | { status: 'missing' }
+    > {
+        if (credential.IsActive === false) {
+            LogStatus(`Harness credential ${credential.ID} is inactive; skipping.`);
+            return { status: 'rejected', reason: 'inactive' };
+        }
+        if (credential.ExpiresAt && new Date(credential.ExpiresAt).getTime() <= Date.now()) {
+            LogStatus(`Harness credential ${credential.ID} has expired; skipping.`);
+            return { status: 'rejected', reason: 'expired' };
+        }
+        const secret = await ExtractHarnessCredentialSecret(credential.Values, {
+            EnvVariableName: envVariableName,
+            ContextUserId: contextUser?.ID,
+        });
+        return secret ? { status: 'resolved', value: secret } : { status: 'missing' };
+    }
+
+    /**
+     * Returns the secret of an active, unexpired credential: a scalar from JSON `Values`, or a
+     * short-lived GitHub App installation token when the credential is a `GitHub App`. Not cached
+     * beyond the session.
+     */
+    private async usableCredentialSecret(
+        credential: MJCredentialEntity,
+        contextUser: UserInfo | undefined,
+        envVariableName: string | undefined,
+    ): Promise<string | null> {
+        const outcome = await this.usableCredentialSecretWithStatus(
+            credential,
+            contextUser,
+            envVariableName,
+        );
+        return outcome.status === 'resolved' ? outcome.value : null;
     }
 
     /** Loads the harness registry row this agent selected by name. */
@@ -1716,16 +2017,23 @@ export class HarnessAgentBase extends BaseAgent {
         return instance;
     }
 
-    /** Chooses a sandbox provider from the agent's configuration. */
+    /** Chooses a sandbox provider from the agent's configuration. Fails loudly on unknown providers. */
     protected createSandboxProvider(config: HarnessAgentConfig): ISandboxProvider {
-        switch (config.sandbox?.provider) {
+        const provider = config.sandbox?.provider;
+        switch (provider) {
             case 'cloud':
-                return new CloudSandboxProvider(config.sandbox.cloud);
+                return new CloudSandboxProvider(config.sandbox?.cloud);
             case 'docker':
                 return new DockerSandboxProvider({ defaultImage: config.sandbox?.image });
+            case 'substrate':
+                return new SubstrateSandboxProvider({ defaults: config.sandbox?.substrate });
             case 'local':
-            default:
+            case undefined:
                 return new LocalDirectorySandboxProvider();
+            default:
+                throw new Error(
+                    `Unknown sandbox.provider '${String(provider)}'. Supported providers: 'local', 'docker', 'cloud', 'substrate'.`,
+                );
         }
     }
 
@@ -1776,7 +2084,7 @@ export class HarnessAgentBase extends BaseAgent {
     }
 
     /** Reads and parses the harness block from the agent's TypeConfiguration. */
-    private readHarnessConfig(): HarnessAgentConfig {
+    protected readHarnessConfig(): HarnessAgentConfig {
         const raw = this._agentTypeConfiguration();
         if (!raw) {
             return {};
@@ -2055,6 +2363,10 @@ export class HarnessAgentBase extends BaseAgent {
     ): AIPromptRunResult {
         const endTime = new Date();
         const chatResult = new ChatResult(!turn.ErrorMessage, startTime, endTime);
+        const usage = new ModelUsage(turn.InputTokens, turn.OutputTokens);
+        if (typeof turn.ThinkingTokens === 'number' && Number.isFinite(turn.ThinkingTokens)) {
+            usage.thinkingTokens = turn.ThinkingTokens;
+        }
         chatResult.data = {
             choices: [
                 {
@@ -2063,7 +2375,7 @@ export class HarnessAgentBase extends BaseAgent {
                     index: 0,
                 },
             ],
-            usage: new ModelUsage(turn.InputTokens, turn.OutputTokens),
+            usage,
         };
         chatResult.statusText = turn.ErrorMessage ?? 'OK';
         if (turn.ErrorMessage) {
@@ -2113,28 +2425,107 @@ export class HarnessAgentBase extends BaseAgent {
     }
 
     /**
+     * Captures a step-boundary checkpoint ONLY AFTER `ProcessNextStep` validation, Plan Mode, and
+     * execution guardrails accept the step (never when validation/guardrails rewrite to `Retry` or `Failed`).
+     */
+    protected override async processNextStep<P>(
+        nextStep: BaseAgentNextStep<P>,
+        params: ExecuteAgentParams,
+        agentType: MJAIAgentTypeEntity,
+        promptResult: AIPromptRunResult,
+        currentPayload: P,
+        currentStep: MJAIAgentRunStepEntityExtended,
+    ): Promise<BaseAgentNextStep<P>> {
+        const processed = await super.processNextStep(
+            nextStep,
+            params,
+            agentType,
+            promptResult,
+            currentPayload,
+            currentStep,
+        );
+        if (
+            promptResult?.success &&
+            Boolean(promptResult.promptRun?.Success) &&
+            processed.step !== 'Failed' &&
+            processed.step !== 'Retry'
+        ) {
+            await this.checkpointStepIfConfigured();
+        }
+        return processed;
+    }
+
+    /**
      * Wires {@link EndHarnessSession} into `BaseAgent.Execute()`'s per-run teardown. `Execute()`
      * calls this exactly once per call, from its top-level `finally` block, regardless of outcome —
      * without it, `startHarnessSession()`'s provisioned sandbox (a live Docker container or a
      * workspace directory) is never finalized and leaks for the life of the host process.
      */
-    protected override async finalizeRun(outcome: 'success' | 'failure' | 'cancelled'): Promise<void> {
+    protected override async finalizeRun(outcome: AgentRunLifecycleOutcome): Promise<void> {
         await this.EndHarnessSession(outcome);
     }
 
-    /** Tears the session and sandbox down on every exit path. */
-    public async EndHarnessSession(outcome: 'success' | 'failure' | 'cancelled'): Promise<void> {
+    /** Reclaims any deferred superseded hibernation tag ONLY after terminal AwaitingFeedback save succeeds. */
+    protected override async onPausePersistenceConfirmed(): Promise<void> {
+        const reclaim = this.pendingSupersededTagReclaim;
+        this.pendingSupersededTagReclaim = null;
+        if (reclaim) {
+            await reclaim();
+        }
+    }
+
+    /** Tears the session and sandbox down (or hibernates with a persisted checkpoint on `awaiting_feedback`). */
+    public async EndHarnessSession(outcome: AgentRunLifecycleOutcome): Promise<void> {
+        this.lastSandboxCheckpointError = null;
+        this.pendingSupersededTagReclaim = null;
         try {
             await this.adapter?.EndSession();
         } catch (e) {
             LogError(`Harness adapter teardown failed: ${describeError(e)}`);
         }
+        const provider = this.sandboxProvider;
+        const handle = this.sandboxHandle;
         try {
-            if (this.sandboxProvider && this.sandboxHandle) {
-                await this.sandboxProvider.Finalize(this.sandboxHandle, outcome);
+            if (provider && handle) {
+                if (outcome === 'awaiting_feedback' && provider.CreateHibernationCheckpoint) {
+                    let checkpointPersisted = false;
+                    try {
+                        const checkpoint = await provider.CreateHibernationCheckpoint(handle);
+                        await this.persistSubstrateCheckpoint(checkpoint);
+                        checkpointPersisted = true;
+                    } catch (checkpointError) {
+                        const detail = describeError(checkpointError);
+                        this.lastSandboxCheckpointError = detail;
+                        LogError(`Harness hibernation checkpoint failed: ${detail}`);
+                        await this.recordCheckpointFailureOnRun(detail);
+                        // Guarantee workspace lease recovery while preserving any suspended remote actor
+                        // for retry/operator recovery instead of stranding the lease.
+                        if (provider.ReleaseLease) {
+                            await provider.ReleaseLease(handle);
+                        } else {
+                            await provider.Finalize(handle, 'failure');
+                        }
+                    }
+                    if (checkpointPersisted) {
+                        await provider.Finalize(handle, 'awaiting_feedback', {
+                            DeferSupersededTagReclamation: true,
+                        });
+                        if (provider.ReclaimPendingSupersededTag) {
+                            this.pendingSupersededTagReclaim = async () => {
+                                await provider.ReclaimPendingSupersededTag!(handle);
+                            };
+                        }
+                    }
+                } else {
+                    await provider.Finalize(handle, outcome);
+                }
             }
         } catch (e) {
-            LogError(`Harness sandbox finalize failed: ${describeError(e)}`);
+            const detail = describeError(e);
+            LogError(`Harness sandbox finalize failed: ${detail}`);
+            if (provider?.ReleaseLease && handle) {
+                await provider.ReleaseLease(handle);
+            }
         }
         this.releaseActiveAccountLease();
         this.adapter = null;
@@ -2162,6 +2553,91 @@ export class HarnessAgentBase extends BaseAgent {
     // ---- narrow accessors over BaseAgent internals -------------------------------------------
     // Kept as small named methods so the coupling to BaseAgent's private state is visible in one
     // place rather than scattered through the class.
+
+    /** Captures and persists a step-boundary checkpoint when `sandbox.substrate.checkpointOnStep` is enabled. */
+    protected async checkpointStepIfConfigured(): Promise<string | null> {
+        const config = this.readHarnessConfig();
+        if (!config.sandbox?.substrate?.checkpointOnStep || !this.sandboxProvider?.CheckpointStep || !this.sandboxHandle) {
+            return null;
+        }
+        const tag = await this.sandboxProvider.CheckpointStep(this.sandboxHandle, `turn-${this.turnIndex}`, {
+            ResumeAfterCheckpoint: true,
+        });
+        const cleanup = this.sandboxHandle.CleanupToken
+            ? (JSON.parse(this.sandboxHandle.CleanupToken) as { atespace?: string; actorName?: string })
+            : {};
+        await this.persistSubstrateStepCheckpoint({
+            Atespace: cleanup.atespace ?? config.sandbox.substrate.atespace ?? 'mj-default',
+            ActorName: cleanup.actorName ?? this._agentRunId(),
+            TagName: tag,
+            Revision: this.turnIndex,
+            CreatedAt: new Date().toISOString(),
+        });
+        return tag;
+    }
+
+    /** Persists step-boundary recovery metadata under `__substrateStepCheckpoint` (distinct from feedback hibernation). */
+    protected async persistSubstrateStepCheckpoint(checkpoint: SubstrateCheckpointReference): Promise<void> {
+        if (!this.AgentRun) {
+            return;
+        }
+        this.AgentRun.Data = AttachSubstrateStepCheckpointToRunData(this.AgentRun.Data, checkpoint);
+        if (typeof this.AgentRun.Save === 'function') {
+            const saved = await this.AgentRun.Save();
+            if (!saved) {
+                const detail = this.AgentRun.LatestResult?.CompleteMessage || 'AgentRun.Save() returned false';
+                throw new Error(`Failed to save AgentRun step checkpoint metadata: ${detail}`);
+            }
+        }
+    }
+
+    /**
+     * Persists a confirmed checkpoint reference into `AIAgentRun.Data` so wake restores it.
+     * Checks `AgentRun.Save()` return value and throws on failure so callers never mark a pause
+     * transition confirmed when durable persistence failed.
+     */
+    protected async persistSubstrateCheckpoint(checkpoint: SubstrateCheckpointReference): Promise<void> {
+        if (!this.AgentRun) {
+            return;
+        }
+        this.AgentRun.Data = AttachSubstrateCheckpointToRunData(this.AgentRun.Data, checkpoint);
+        if (typeof this.AgentRun.Save === 'function') {
+            const saved = await this.AgentRun.Save();
+            if (!saved) {
+                const detail = this.AgentRun.LatestResult?.CompleteMessage || 'AgentRun.Save() returned false';
+                throw new Error(`Failed to save AgentRun checkpoint metadata: ${detail}`);
+            }
+        }
+    }
+
+    /** Records a failed hibernation checkpoint explicitly on the run row so AwaitingFeedback is never misleading. */
+    protected async recordCheckpointFailureOnRun(errorMessage: string): Promise<void> {
+        if (!this.AgentRun) {
+            return;
+        }
+        this.AgentRun.Data = AttachSubstrateCheckpointErrorToRunData(this.AgentRun.Data, errorMessage);
+        this.AgentRun.Status = 'Failed';
+        this.AgentRun.Success = false;
+        this.AgentRun.ErrorMessage = this.AgentRun.ErrorMessage
+            ? `${this.AgentRun.ErrorMessage}
+
+Sandbox checkpoint failed: ${errorMessage}`
+            : `Sandbox checkpoint failed: ${errorMessage}`;
+        if (typeof this.AgentRun.Save === 'function') {
+            try {
+                const saved = await this.AgentRun.Save();
+                if (!saved) {
+                    const detail = this.AgentRun.LatestResult?.CompleteMessage || 'AgentRun.Save() returned false';
+                    this.lastSandboxCheckpointError = `${errorMessage}; additionally failed to persist Failed status: ${detail}`;
+                    LogError(`Failed to persist checkpoint failure status on AgentRun: ${detail}`);
+                }
+            } catch (saveErr) {
+                const detail = describeError(saveErr);
+                this.lastSandboxCheckpointError = `${errorMessage}; additionally failed to persist Failed status: ${detail}`;
+                LogError(`Failed to persist checkpoint failure status on AgentRun: ${detail}`);
+            }
+        }
+    }
 
     protected _agentRunId(): string {
         return (this as unknown as { _agentRun?: { ID?: string } })._agentRun?.ID ?? 'unknown-run';

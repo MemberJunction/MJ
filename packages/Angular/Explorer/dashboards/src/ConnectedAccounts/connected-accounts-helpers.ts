@@ -1,4 +1,10 @@
 import {
+    ParseStrictBindingAllowedScopes,
+    type BindingTargetDescriptor,
+    type ConnectedAccountDescriptor,
+    type TargetBindingState,
+} from '@memberjunction/connected-accounts-core';
+import {
     FORBIDDEN_PROTOTYPE_KEYS,
     MJUserConnectedAccountBindingEntity,
     MJUserConnectedAccountEntity,
@@ -12,7 +18,7 @@ import {
     ValidateConnectedAccountIconClass,
     ValidateConnectedAccountLogoUrl,
 } from '@memberjunction/core-entities';
-import { SafeJSONParse, UUIDMap, UUIDsEqual } from '@memberjunction/global';
+import { GroupByUUID, SafeJSONParse, UUIDMap, UUIDsEqual } from '@memberjunction/global';
 import { BoundNameList } from '../shared/agent-tool-validation';
 
 /** Standard OAuth consent popup window width in CSS pixels. */
@@ -76,9 +82,16 @@ export interface ConnectedAccountTypeCatalogItem {
     AuthFlow: ConnectedAccountAuthFlow;
     AllowMultiplePerUser: boolean;
     EnabledForOrg: boolean;
+    /** False when org-level communication/provider policy blocks user delegated OAuth even though `EnabledForOrg` is true. */
+    PolicyAllowed?: boolean;
+    /** Sanitized explanation from server connect-policy evaluation when `EnabledForOrg` is true and `PolicyAllowed` is false. */
+    PolicyBlockedReason?: string | null;
     Configured: boolean;
     Available: boolean;
+    /** True when live server availability was fetched from `/oauth/connected-accounts/providers`; false on metadata-only fallback. */
+    ServerAvailabilityKnown?: boolean;
     FieldSchema: ConnectedAccountFieldSchema | null;
+    DefaultScopes?: readonly string[];
     AvailableScopes: readonly ConnectedAccountScopeOption[];
     Status: ConnectedAccountTypeStatus;
     SetupHint: ConnectedAccountSetupHint | null;
@@ -98,9 +111,12 @@ export interface RawConnectedAccountProviderAvailability {
     authFlow?: ConnectedAccountAuthFlow;
     allowMultiplePerUser?: boolean;
     enabledForOrg?: boolean;
+    policyAllowed?: boolean;
+    policyBlockedReason?: string | null;
     configured?: boolean;
     available?: boolean;
     fieldSchema?: ConnectedAccountFieldSchema | null;
+    defaultScopes?: string | null;
     availableScopes?: ConnectedAccountScopeOption[];
 }
 
@@ -124,6 +140,10 @@ export interface ConnectedAccountBindingTargetOption {
     Name: string;
     Subtitle: string | null;
     IconClass: string;
+    IsPersonal?: boolean;
+    OwnerUserID?: string | null;
+    ActionNames?: readonly string[];
+    SkillNames?: readonly string[];
 }
 
 /** Returns a sanitized Font Awesome class string, or `fallback` when the input fails strict token validation. */
@@ -239,6 +259,53 @@ export interface OAuthConsentPopupResult {
     error?: string | null;
 }
 
+/** Context used by {@link ExecuteConnectedAccountFetch} to format actionable, sanitized network/CORS errors. */
+export interface ConnectedAccountFetchContext {
+    BaseUrl: string;
+    Token: string;
+    ActionDescription: string;
+}
+
+/** Replaces any literal occurrence of `secret` in `detail` with `[redacted]`. */
+export function RedactConnectedAccountSecret(detail: string, secret: string): string {
+    const trimmed = secret.trim();
+    if (!trimmed) {
+        return detail;
+    }
+    return detail.split(trimmed).join('[redacted]');
+}
+
+function getCurrentBrowserOrigin(): string | null {
+    if (typeof window === 'undefined' || !window.location?.origin || window.location.origin === 'null') {
+        return null;
+    }
+    return window.location.origin;
+}
+
+/** Formats a clear, sanitized error message when `fetch()` fails due to network unreachability or CORS rejection. */
+export function FormatConnectedAccountNetworkError(context: ConnectedAccountFetchContext): string {
+    const safeBaseUrl = RedactConnectedAccountSecret(context.BaseUrl, context.Token) || 'configured MJAPI endpoint';
+    const currentOrigin = getCurrentBrowserOrigin();
+    const originClause = currentOrigin ? ` from ${RedactConnectedAccountSecret(currentOrigin, context.Token)}` : '';
+    return (
+        `Unable to ${context.ActionDescription}: could not reach MJAPI (${safeBaseUrl})${originClause}. ` +
+        `Check that MJAPI is running and that this Explorer origin is allowed via MJ_EXPLORER_URL or cors.allowedOrigins in MJAPI configuration.`
+    );
+}
+
+/** Executes a connected-account REST `fetch()` and converts raw network/CORS rejections into actionable errors. */
+export async function ExecuteConnectedAccountFetch(
+    url: string,
+    init: RequestInit,
+    context: ConnectedAccountFetchContext
+): Promise<Response> {
+    try {
+        return await fetch(url, init);
+    } catch {
+        throw new Error(FormatConnectedAccountNetworkError(context));
+    }
+}
+
 /** Completes an authenticated (`H-1`) OAuth callback via `POST /oauth/connected-accounts/:typeCode/complete`. */
 export async function CompleteOAuthPendingConnection(params: {
     BaseUrl: string;
@@ -252,15 +319,21 @@ export async function CompleteOAuthPendingConnection(params: {
     ExternalEmail: string | null;
     ErrorMessage?: string;
 }> {
-    const resp = await fetch(
+    const resp = await ExecuteConnectedAccountFetch(
         `${params.BaseUrl}/oauth/connected-accounts/${encodeURIComponent(params.TypeCode)}/complete`,
         {
             method: 'POST',
+            credentials: 'include',
             headers: {
                 'Content-Type': 'application/json',
                 Authorization: `Bearer ${params.Token}`,
             },
             body: JSON.stringify({ code: params.Code, state: params.State }),
+        },
+        {
+            BaseUrl: params.BaseUrl,
+            Token: params.Token,
+            ActionDescription: `complete ${params.TypeCode} connection`,
         }
     );
     const data = (await resp.json().catch(() => ({}))) as {
@@ -274,7 +347,9 @@ export async function CompleteOAuthPendingConnection(params: {
             Success: false,
             ConnectedAccountId: null,
             ExternalEmail: null,
-            ErrorMessage: data.errorMessage,
+            ErrorMessage: data.errorMessage
+                ? RedactConnectedAccountSecret(data.errorMessage, params.Token)
+                : undefined,
         };
     }
     return {
@@ -443,6 +518,121 @@ export function FormatAccountIdentityBadge(
     return expiry ? `${prefix} · ${expiry}` : prefix;
 }
 
+/** Identity/refresh OAuth scopes that should remain selected on reconnect when present in defaults. */
+const REQUIRED_IDENTITY_DEFAULT_SCOPES = new Set<string>([
+    'openid',
+    'profile',
+    'email',
+    'offline_access',
+    'user.read',
+    'user:read',
+]);
+
+/** Splits a space- or comma-delimited OAuth scope string (or array) into deduplicated tokens. */
+export function ParseOAuthScopeTokens(raw: string | readonly string[] | null | undefined): string[] {
+    if (!raw) {
+        return [];
+    }
+    const parts = Array.isArray(raw) ? raw : String(raw).split(/[\s,]+/);
+    const seen = new Set<string>();
+    const tokens: string[] = [];
+    for (const part of parts) {
+        const trimmed = typeof part === 'string' ? part.trim() : '';
+        if (!trimmed) {
+            continue;
+        }
+        const lower = trimmed.toLowerCase();
+        if (!seen.has(lower)) {
+            seen.add(lower);
+            tokens.push(trimmed);
+        }
+    }
+    return tokens;
+}
+
+/**
+ * Returns non-toggleable base OAuth scopes (e.g. `openid`, `profile`, `email`, `offline_access`)
+ * that are present in `DefaultScopes` but not listed as checkboxes in `AvailableScopes`.
+ */
+export function ExtractRequiredBaseOAuthScopes(
+    type: Pick<ConnectedAccountTypeCatalogItem, 'DefaultScopes' | 'AvailableScopes'>
+): string[] {
+    const availableLower = new Set(type.AvailableScopes.map((opt) => opt.scope.trim().toLowerCase()));
+    return ParseOAuthScopeTokens(type.DefaultScopes).filter((s) => !availableLower.has(s.toLowerCase()));
+}
+
+/** Extracts a lowercase lookup set of currently granted OAuth scopes from an existing account record. */
+export function ExtractCurrentlyGrantedScopeSet(
+    existingAccount: Pick<MJUserConnectedAccountEntity, 'GrantedScopes'> | null | undefined
+): Set<string> {
+    return new Set(ParseOAuthScopeTokens(existingAccount?.GrantedScopes).map((s) => s.toLowerCase()));
+}
+
+/**
+ * Computes the initial checked subset of `AvailableScopes` for the OAuth Connect / Reconnect wizard:
+ * - On reconnect (when `existingAccount.GrantedScopes` has known scopes): union of currently granted
+ *   scopes and required identity defaults (`User.Read`, `user:read`), preserving canonical casing.
+ * - On new connect (or when `GrantedScopes` is empty): `DefaultScopes` intersecting `AvailableScopes`,
+ *   falling back to all `AvailableScopes` if no defaults are configured.
+ */
+export function BuildInitialSelectedOAuthScopes(
+    type: Pick<ConnectedAccountTypeCatalogItem, 'DefaultScopes' | 'AvailableScopes'>,
+    existingAccount?: Pick<MJUserConnectedAccountEntity, 'GrantedScopes'> | null
+): string[] {
+    if (type.AvailableScopes.length === 0) {
+        return [];
+    }
+    const availableByLower = new Map<string, string>();
+    for (const opt of type.AvailableScopes) {
+        const clean = opt.scope.trim();
+        if (clean && !availableByLower.has(clean.toLowerCase())) {
+            availableByLower.set(clean.toLowerCase(), clean);
+        }
+    }
+
+    const defaultTokens = ParseOAuthScopeTokens(type.DefaultScopes);
+    const grantedTokens = ParseOAuthScopeTokens(existingAccount?.GrantedScopes);
+    const matchedGranted = grantedTokens
+        .map((s) => availableByLower.get(s.toLowerCase()))
+        .filter((s): s is string => Boolean(s));
+
+    if (existingAccount && matchedGranted.length > 0) {
+        const selected = new Set<string>(matchedGranted);
+        for (const def of defaultTokens) {
+            const lower = def.toLowerCase();
+            const canonical = availableByLower.get(lower);
+            if (canonical && REQUIRED_IDENTITY_DEFAULT_SCOPES.has(lower)) {
+                selected.add(canonical);
+            }
+        }
+        return Array.from(selected);
+    }
+
+    const matchedDefaults = defaultTokens
+        .map((s) => availableByLower.get(s.toLowerCase()))
+        .filter((s): s is string => Boolean(s));
+    if (matchedDefaults.length > 0) {
+        return matchedDefaults;
+    }
+
+    return Array.from(availableByLower.values());
+}
+
+/**
+ * Combines required non-toggleable base scopes (`openid`, `profile`, `email`, `offline_access`)
+ * with the user's selected `AvailableScopes` into the final ordered scope list sent to `/start`.
+ */
+export function BuildSubmittedOAuthScopes(
+    type: Pick<ConnectedAccountTypeCatalogItem, 'DefaultScopes' | 'AvailableScopes'>,
+    selectedAvailableScopes: readonly string[]
+): string[] {
+    if (type.AvailableScopes.length === 0) {
+        return [];
+    }
+    const baseScopes = ExtractRequiredBaseOAuthScopes(type);
+    return ParseOAuthScopeTokens([...baseScopes, ...selectedAvailableScopes]);
+}
+
 /** Safely parses `MJUserConnectedAccountBindingEntity.AllowedScopesJSON` into a string array (empty => no scopes). */
 export function ParseBindingAllowedScopes(raw: string | null | undefined): string[] {
     if (!raw || !raw.trim()) {
@@ -455,6 +645,18 @@ export function ParseBindingAllowedScopes(raw: string | null | undefined): strin
     return parsed
         .filter((item): item is string => typeof item === 'string' && item.trim().length > 0)
         .map((item) => item.trim());
+}
+
+/**
+ * Parses `AllowedScopesJSON` strictly with exact parity to backend `ParseBindingAllowedScopesStrict`:
+ * - `null` / blank -> `null` (all account scopes permitted)
+ * - `'[]'` -> `[]` (explicit fail-closed zero permitted scopes)
+ * - Valid JSON string array -> cleaned custom allowlist
+ * - Corrupt / invalid JSON that the backend denies -> `[]` (fail-closed; NEVER widens to `null`)
+ */
+export function ParseBindingAllowedScopesNullable(raw: string | null | undefined): string[] | null {
+    const parsed = ParseStrictBindingAllowedScopes(raw);
+    return parsed.Valid ? parsed.Scopes : [];
 }
 
 /**
@@ -567,9 +769,18 @@ export function MergeConnectedAccountTypeCatalog(
         const fieldSchema =
             server?.fieldSchema ??
             (e.FieldSchemaJSON ? SafeJSONParse<ConnectedAccountFieldSchema>(e.FieldSchemaJSON) ?? null : null);
+        const defaultScopes = ParseOAuthScopeTokens(server?.defaultScopes ?? oauthCfg?.defaultScopes);
         const availableScopes =
             server?.availableScopes ?? oauthCfg?.availableScopes ?? fieldSchema?.availableScopes ?? [];
         const enabledForOrg = server?.enabledForOrg ?? Boolean(e.IsEnabledForOrg);
+        const policyAllowed = server?.policyAllowed ?? true;
+        const policyBlockedReason =
+            enabledForOrg &&
+            !policyAllowed &&
+            typeof server?.policyBlockedReason === 'string' &&
+            server.policyBlockedReason.trim()
+                ? server.policyBlockedReason.trim()
+                : null;
         const configured =
             server?.configured ??
             (IsSecretAuthFlow(e.AuthFlow) ? Boolean(fieldSchema?.fields?.length) : false);
@@ -584,9 +795,13 @@ export function MergeConnectedAccountTypeCatalog(
             AuthFlow: e.AuthFlow,
             AllowMultiplePerUser: Boolean(e.AllowMultiplePerUser),
             EnabledForOrg: enabledForOrg,
+            PolicyAllowed: policyAllowed,
+            PolicyBlockedReason: policyBlockedReason,
             Configured: configured,
-            Available: server?.available ?? (enabledForOrg && configured),
+            Available: server?.available ?? (enabledForOrg && policyAllowed && configured),
+            ServerAvailabilityKnown: Boolean(server),
             FieldSchema: fieldSchema,
+            DefaultScopes: defaultScopes,
             AvailableScopes: availableScopes,
             Status: e.Status,
             SetupHint: ExtractConnectedAccountTypeSetupHint(e),
@@ -605,6 +820,8 @@ export interface ConnectedAccountsAgentContextInput {
     ActiveAccounts: readonly MJUserConnectedAccountEntity[];
     AttentionAccountCount?: number;
     EnabledBindingCount: number;
+    EnabledWorkSurfaceCount?: number;
+    TotalWorkSurfaceCount?: number;
     VisibleTypeNames: readonly string[];
     SelectedAccountForBindingsLabel: string | null;
 }
@@ -633,6 +850,8 @@ export function BuildConnectedAccountsAgentContext(
         ConnectedAccountCount: input.ActiveAccounts.length,
         AttentionAccountCount: input.AttentionAccountCount ?? 0,
         EnabledBindingCount: input.EnabledBindingCount,
+        EnabledWorkSurfaceCount: input.EnabledWorkSurfaceCount ?? 0,
+        TotalWorkSurfaceCount: input.TotalWorkSurfaceCount ?? 0,
         VisibleTypes: visibleTypes,
         VisibleTypesTruncated: input.VisibleTypeNames.length > visibleTypes.length,
         ConnectedAccounts: connectedNames,
@@ -664,6 +883,7 @@ export function FindBindingForTarget(
 export interface SimpleAgentBindingRow {
     ID: string;
     Name?: string | null;
+    Description?: string | null;
     ParentID?: string | null;
     BaseAgentID?: string | null;
     OwnerUserID?: string | null;
@@ -685,11 +905,40 @@ export function BuildBindingTargetOptions(params: {
     AiAgentsEntityId: string | null;
     ApplicationsEntityId: string | null;
     CurrentUserId: string | null;
+    AgentActionsByAgentId?: UUIDMap<string[]>;
+    AgentSkillsByAgentId?: UUIDMap<string[]>;
 }): {
     AgentTargets: ConnectedAccountBindingTargetOption[];
     ApplicationTargets: ConnectedAccountBindingTargetOption[];
 } {
-    const { Agents, Applications, AiAgentsEntityId, ApplicationsEntityId, CurrentUserId } = params;
+    const {
+        Agents,
+        Applications,
+        AiAgentsEntityId,
+        ApplicationsEntityId,
+        CurrentUserId,
+        AgentActionsByAgentId,
+        AgentSkillsByAgentId,
+    } = params;
+    const collectCapabilityNames = (
+        map: UUIDMap<string[]> | undefined,
+        agent: SimpleAgentBindingRow
+    ): string[] => {
+        if (!map) {
+            return [];
+        }
+        const combined = new Set<string>();
+        for (const item of map.Get(agent.ID) ?? []) {
+            combined.add(item);
+        }
+        if (agent.BaseAgentID) {
+            for (const item of map.Get(agent.BaseAgentID) ?? []) {
+                combined.add(item);
+            }
+        }
+        return Array.from(combined);
+    };
+
     const agentTargets: ConnectedAccountBindingTargetOption[] = AiAgentsEntityId
         ? Agents.filter((a) => a.ParentID == null || Boolean(a.BaseAgentID))
               .sort((a, b) => {
@@ -702,13 +951,23 @@ export function BuildBindingTargetOptions(params: {
               })
               .map((a) => {
                   const isPersonal = Boolean(CurrentUserId && a.OwnerUserID && UUIDsEqual(a.OwnerUserID, CurrentUserId));
+                  const trimmedDesc = a.Description?.trim() || null;
+                  const subtitle = trimmedDesc
+                      ? trimmedDesc.slice(0, MAX_APPLICATION_DESCRIPTION_PREVIEW_CHARS)
+                      : isPersonal
+                        ? 'Personal agent'
+                        : 'Shared agent';
                   return {
                       EntityName: 'MJ: AI Agents' as const,
                       EntityID: AiAgentsEntityId,
                       RecordID: a.ID,
                       Name: a.Name?.trim() || 'Unnamed Agent',
-                      Subtitle: isPersonal ? 'Personal agent' : 'Shared agent',
+                      Subtitle: subtitle,
                       IconClass: SanitizeConnectedAccountIconClass(a.IconClass, DEFAULT_AGENT_ICON_CLASS),
+                      IsPersonal: isPersonal,
+                      OwnerUserID: a.OwnerUserID ?? null,
+                      ActionNames: collectCapabilityNames(AgentActionsByAgentId, a),
+                      SkillNames: collectCapabilityNames(AgentSkillsByAgentId, a),
                   };
               })
         : [];
@@ -725,4 +984,139 @@ export function BuildBindingTargetOptions(params: {
         : [];
 
     return { AgentTargets: agentTargets, ApplicationTargets: appTargets };
+}
+
+
+/** Projects a `ConnectedAccountBindingTargetOption` into an L0 `BindingTargetDescriptor`. */
+export function MapTargetOptionToDescriptor(
+    target: ConnectedAccountBindingTargetOption
+): BindingTargetDescriptor {
+    const isAgent = target.EntityName === 'MJ: AI Agents';
+    return {
+        Id: target.RecordID,
+        Kind: isAgent ? 'agent' : 'application',
+        Name: target.Name,
+        Subtitle: target.Subtitle,
+        BadgeLabel: isAgent ? (target.IsPersonal ? 'My Agent' : 'Shared') : 'Application',
+        IsPersonal: Boolean(target.IsPersonal),
+        OwnerUserId: target.OwnerUserID ?? null,
+        IconClass: target.IconClass,
+        ActionNames: target.ActionNames ?? [],
+        SkillNames: target.SkillNames ?? [],
+    };
+}
+
+/** Minimal read-only account-type metadata shape shared by catalog items and simple RunView projections. */
+export interface ConnectedAccountTypeLike {
+    ID?: string | null;
+    TypeId?: string | null;
+    Name: string;
+    Code: string;
+    Category?: string | null;
+    IconClass?: string | null;
+    LogoURL?: string | null;
+    AvailableScopes?: readonly ConnectedAccountScopeOption[];
+    OAuthConfigJSON?: string | null;
+    FieldSchemaJSON?: string | null;
+}
+
+/** Extracts selectable OAuth scope options from either a catalog item or raw type JSON columns. */
+export function ExtractAccountTypeAvailableScopes(
+    accountType: ConnectedAccountTypeLike | null | undefined
+): readonly ConnectedAccountScopeOption[] {
+    if (!accountType) {
+        return [];
+    }
+    if (accountType.AvailableScopes && accountType.AvailableScopes.length > 0) {
+        return accountType.AvailableScopes;
+    }
+    const oauthCfg = accountType.OAuthConfigJSON
+        ? SafeJSONParse<ConnectedAccountOAuthConfig>(accountType.OAuthConfigJSON)
+        : null;
+    if (oauthCfg?.availableScopes?.length) {
+        return oauthCfg.availableScopes;
+    }
+    const fieldSchema = accountType.FieldSchemaJSON
+        ? SafeJSONParse<ConnectedAccountFieldSchema>(accountType.FieldSchemaJSON)
+        : null;
+    return fieldSchema?.availableScopes ?? [];
+}
+
+/** Projects a connected account entity + optional account-type descriptor into an L0 `ConnectedAccountDescriptor`. */
+export function MapAccountToDescriptor(
+    account: MJUserConnectedAccountEntity,
+    accountType: ConnectedAccountTypeLike | null
+): ConnectedAccountDescriptor {
+    const identity =
+        account.ExternalEmail?.trim() ||
+        account.DisplayName?.trim() ||
+        account.ExternalAccountID?.trim() ||
+        FormatAccountIdentityBadge(account);
+    const availableScopes = ExtractAccountTypeAvailableScopes(accountType);
+    return {
+        AccountId: account.ID,
+        AccountTypeId: accountType?.TypeId ?? accountType?.ID ?? account.TypeID ?? null,
+        ProviderName: accountType?.Name || account.Type || 'Connected Account',
+        ProviderCode: accountType?.Code || account.Type || '',
+        ProviderCategory: accountType?.Category ?? null,
+        Label: account.Label?.trim() || null,
+        IdentitySummary: identity,
+        Status: account.Status || 'Connected',
+        IconClass: SanitizeConnectedAccountIconClass(accountType?.IconClass),
+        LogoUrl: accountType?.LogoURL ?? null,
+        AvailableScopes: availableScopes.map((opt) => ({
+            Scope: opt.scope,
+            Label: opt.label,
+            Description: opt.description ?? null,
+        })),
+    };
+}
+
+/** Projects committed binding rows for a single connected account into L0 `TargetBindingState[]` using UUIDMap indexing. */
+export function MapAccountBindingsToTargetStates(
+    accountId: string,
+    bindings: readonly MJUserConnectedAccountBindingEntity[],
+    agentTargets: readonly ConnectedAccountBindingTargetOption[],
+    applicationTargets: readonly ConnectedAccountBindingTargetOption[]
+): TargetBindingState[] {
+    const bindingsByAccount = GroupByUUID(bindings, (b) => b.UserConnectedAccountID);
+    const accountBindings = bindingsByAccount.Get(accountId) ?? [];
+    const bindingsByTargetRecord = GroupByUUID(accountBindings, (b) => b.TargetRecordID);
+
+    const states: TargetBindingState[] = [];
+    const appendForList = (
+        targets: readonly ConnectedAccountBindingTargetOption[],
+        kind: 'agent' | 'application'
+    ): void => {
+        for (const target of targets) {
+            const candidates = bindingsByTargetRecord.Get(target.RecordID);
+            if (!candidates || candidates.length === 0) {
+                continue;
+            }
+            const match = FindBindingForTarget(
+                candidates,
+                accountId,
+                target.EntityID,
+                target.EntityName,
+                target.RecordID
+            );
+            if (!match) {
+                continue;
+            }
+            const parsed = ParseStrictBindingAllowedScopes(match.AllowedScopesJSON);
+            states.push({
+                AccountId: accountId,
+                TargetId: target.RecordID,
+                Kind: kind,
+                BindingId: match.ID,
+                IsBound: true,
+                IsEnabled: Boolean(match.IsEnabled),
+                AllowedScopes: parsed.Valid ? parsed.Scopes : [],
+                HasInvalidScopes: !parsed.Valid,
+            });
+        }
+    };
+    appendForList(agentTargets, 'agent');
+    appendForList(applicationTargets, 'application');
+    return states;
 }

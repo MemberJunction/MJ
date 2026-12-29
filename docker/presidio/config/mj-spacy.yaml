@@ -1,0 +1,15 @@
+# The stock English model ships in the distroless Analyzer. Keep ORG enabled.
+nlp_engine_name: spacy
+models:
+  - {lang_code: en, model_name: en_core_web_lg}
+ner_model_configuration:
+  model_to_presidio_entity_mapping:
+    PERSON: PERSON
+    NORP: NRP
+    FAC: LOCATION
+    GPE: LOCATION
+    LOC: LOCATION
+    ORG: ORGANIZATION
+    DATE: DATE_TIME
+    TIME: DATE_TIME
+  labels_to_ignore: [CARDINAL, EVENT, LANGUAGE, LAW, MONEY, ORDINAL, PERCENT, PRODUCT, QUANTITY, WORK_OF_ART]

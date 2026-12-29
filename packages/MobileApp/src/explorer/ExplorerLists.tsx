@@ -3,7 +3,8 @@ import { useMemo, useState } from 'react';
 import { Pressable, ScrollView, StyleSheet, Text, TextInput, View } from 'react-native';
 import { Icons } from '@/components/Icon';
 import { useDashboards, useEntities, useQueries } from '@/hooks/useExplorer';
-import { Colors, Radius, Shadow, Type } from '@/theme/tokens';
+import { UseTheme, UseThemedStyles } from '@/theme/ThemeContext';
+import { Radius, Shadow, Type, type MobileColorPalette } from '@/theme/tokens';
 
 /**
  * @fileoverview Data Explorer's three lists, without any screen chrome.
@@ -22,6 +23,8 @@ import { Colors, Radius, Shadow, Type } from '@/theme/tokens';
 
 /** Searchable list of MJ entities; tapping one browses its records. */
 export function EntityList() {
+    const { Colors } = UseTheme();
+    const styles = UseThemedStyles(createStyles);
     const entities = useEntities();
     const [search, setSearch] = useState('');
 
@@ -58,6 +61,8 @@ export function EntityList() {
 
 /** Searchable list of approved saved queries; tapping one runs it. */
 export function QueryList() {
+    const { Colors } = UseTheme();
+    const styles = UseThemedStyles(createStyles);
     const queries = useQueries();
     const [search, setSearch] = useState('');
 
@@ -100,6 +105,8 @@ export function QueryList() {
  * user has not built one yet, not that theirs were filtered away.
  */
 export function DashboardList() {
+    const { Colors } = UseTheme();
+    const styles = UseThemedStyles(createStyles);
     const dashboards = useDashboards();
 
     return (
@@ -137,6 +144,8 @@ function SearchBox({
     OnChange: (v: string) => void;
     Placeholder: string;
 }) {
+    const { Colors } = UseTheme();
+    const styles = UseThemedStyles(createStyles);
     return (
         <View style={styles.search}>
             <Icons.Search size={16} color={Colors.ink3} />
@@ -164,6 +173,8 @@ function Row({
     Icon: React.ReactNode;
     OnPress: () => void;
 }) {
+    const { Colors } = UseTheme();
+    const styles = UseThemedStyles(createStyles);
     return (
         <Pressable style={styles.row} accessibilityRole="button" onPress={OnPress}>
             <View style={styles.rowIcon}>{Icon}</View>
@@ -180,7 +191,7 @@ function Row({
     );
 }
 
-const styles = StyleSheet.create({
+const createStyles = (Colors: MobileColorPalette) => StyleSheet.create({
     body: { flex: 1 },
     search: {
         margin: 16,

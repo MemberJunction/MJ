@@ -22,6 +22,17 @@ export * from './browser/HeadlessBrowserEngine.js';
 export * from './browser/NavigationGuard.js';
 export * from './browser/selector-resolution.js';
 export * from './browser/connect-endpoint.js';
+export * from './desktop/DesktopControlBackend.js';
+export * from './desktop/DesktopControlBrowserAdapter.js';
+export {
+    ELEMENTATPOINTPROBE,
+    INTERACTIVITYPROBE,
+    INTERACTIVITY_PROBE,
+    MapRawToInteractiveElement,
+    ProbeDomInteractiveElements,
+    ResolveDomSelector,
+    type RawInteractiveElement,
+} from './browser-probe/index.js';
 
 // ─── Auth Exports ──────────────────────────────────────────
 export * from './auth/AuthHandler.js';
@@ -35,6 +46,13 @@ export * from './judge/HybridJudge.js';
 // ─── Prompt Exports ────────────────────────────────────────
 export * from './prompts/default-judge.js';
 export * from './prompts/default-controller.js';
+
+// ─── Grounding & Safety Exports ────────────────────────────
+export * from './grounding/BaseUITreeProvider.js';
+export * from './grounding/PlaywrightDomTreeProvider.js';
+export * from './grounding/control-synonyms.js';
+export * from './grounding/LogprobElementSelector.js';
+export * from './grounding/VetoOnlySafetyGate.js';
 
 // ─── Engine Exports ─────────────────────────────────────────
 export * from './engine/RunContext.js';
@@ -51,3 +69,8 @@ export * from './tools/ToolProvider.js';
 
 // ─── Utility Exports ───────────────────────────────────────
 export * from './utils/perceptual-hash.js';
+
+// ─── Shared Contracts, Controls & Sanitized Diagnostics ────
+export * from './contracts/index.js';
+export * from './controls/index.js';
+export * from './diagnostics/SanitizedTrajectoryWriter.js';

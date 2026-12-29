@@ -2,6 +2,7 @@ import {
     DatabaseProviderBase,
     IMetadataProvider,
     LogError,
+    Metadata,
     UserInfo,
     WellKnownUserSource,
 } from '@memberjunction/core';
@@ -55,9 +56,13 @@ export class DatabaseWellKnownUserSource extends WellKnownUserSource {
      * callers degrade rather than crash.
      */
     public override async GetSystemUser(provider: IMetadataProvider): Promise<UserInfo | null> {
+        // Many callers pass `new Metadata()`, a wrapper that delegates to the global provider. Taken
+        // as it is, it fails the check below and the caller silently keeps the restricted user (#7634).
+        const source = provider instanceof Metadata ? Metadata.Provider : provider; // global-provider-ok: a Metadata wrapper already delegates to this same global provider
+
         // Only a database provider can answer this; anything else (a Network provider that
         // somehow reached us in a hybrid process) has no connection to query.
-        if (!(provider instanceof DatabaseProviderBase)) {
+        if (!(source instanceof DatabaseProviderBase)) {
             return null;
         }
 
@@ -68,7 +73,7 @@ export class DatabaseWellKnownUserSource extends WellKnownUserSource {
             return cached;
         }
 
-        return this.querySystemUser(provider);
+        return this.querySystemUser(source);
     }
 
     /**

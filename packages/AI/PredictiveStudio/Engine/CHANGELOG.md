@@ -1,5 +1,409 @@
 # @memberjunction/predictive-studio
 
+## 6.3.0-edge.7
+
+### Minor Changes
+
+- 7a6fce5: Extract 10 P1 runtime prompt/directive/judge sites (12 `MJ: AI Prompts` records and Nunjucks `.template.md` files, including `OutputExample` JSON for `Content Pipeline - Answer Eval Pairwise Judge`) into declarative `metadata/prompts/` with a shared synchronous `AIEngine` lookup/render helper (`RenderMetadataPromptTemplate` / `ResolveActivePromptTemplate`), minimal DB-less fallbacks, and byte-for-byte parity unit tests. Four architecturally constrained items (`ai-bridge-base`, `ai-bridge-server`, `ai-openai`, and Layer-1 `computer-use` default header) are documented as intentionally deferred.
+
+### Patch Changes
+
+- Updated dependencies [ca889af]
+- Updated dependencies [26782a4]
+- Updated dependencies [567e89a]
+- Updated dependencies [a9792ef]
+- Updated dependencies [08ca097]
+- Updated dependencies [1670552]
+- Updated dependencies [602d647]
+- Updated dependencies [64cfd03]
+- Updated dependencies [4d21f51]
+- Updated dependencies [e6e8007]
+- Updated dependencies [fa8f4e4]
+- Updated dependencies [22fe5de]
+- Updated dependencies [820e9c0]
+- Updated dependencies [ab2d896]
+- Updated dependencies [1e799b1]
+- Updated dependencies [931edf2]
+- Updated dependencies [b9e6492]
+- Updated dependencies [8edf32e]
+- Updated dependencies [f7ef7ab]
+- Updated dependencies [f598ef7]
+- Updated dependencies [99824b9]
+- Updated dependencies [1056b62]
+- Updated dependencies [6856ece]
+- Updated dependencies [e75317f]
+- Updated dependencies [44f9588]
+- Updated dependencies [6365e92]
+- Updated dependencies [c4d4cf1]
+- Updated dependencies [fd477ef]
+- Updated dependencies [93c5def]
+- Updated dependencies [cefd3c7]
+- Updated dependencies [7a6fce5]
+- Updated dependencies [7416ce8]
+- Updated dependencies [66f3be5]
+- Updated dependencies [19cfc3a]
+- Updated dependencies [f3daadc]
+- Updated dependencies [9289779]
+- Updated dependencies [5fdec2c]
+- Updated dependencies [2bbabad]
+- Updated dependencies [15b8d88]
+- Updated dependencies [f690c3d]
+- Updated dependencies [bdedecb]
+- Updated dependencies [0d93e87]
+- Updated dependencies [f1a0831]
+- Updated dependencies [3c97651]
+- Updated dependencies [a8a7f80]
+- Updated dependencies [6ca8d5d]
+- Updated dependencies [3668d44]
+- Updated dependencies [a6f9b2d]
+- Updated dependencies [0205a1a]
+- Updated dependencies [26d8f46]
+- Updated dependencies [d25b154]
+- Updated dependencies [42f4c6a]
+- Updated dependencies [f64e92d]
+- Updated dependencies [5b7ece6]
+- Updated dependencies [e2c3f43]
+- Updated dependencies [40f3897]
+- Updated dependencies [ae3ac16]
+- Updated dependencies [52d9ee3]
+- Updated dependencies [22ac2f9]
+- Updated dependencies [dc2c3ae]
+- Updated dependencies [ae0b66c]
+- Updated dependencies [40b434c]
+- Updated dependencies [f122ec3]
+- Updated dependencies [65c2745]
+- Updated dependencies [29987c6]
+- Updated dependencies [d374cd5]
+- Updated dependencies [8dfd21b]
+- Updated dependencies [d760c66]
+  - @memberjunction/core@6.3.0-edge.7
+  - @memberjunction/ai@6.3.0-edge.7
+  - @memberjunction/core-entities@6.3.0-edge.7
+  - @memberjunction/ai-core-plus@6.3.0-edge.7
+  - @memberjunction/generic-database-provider@6.3.0-edge.7
+  - @memberjunction/ai-agents@6.3.0-edge.7
+  - @memberjunction/global@6.3.0-edge.7
+  - @memberjunction/feature-pipelines@6.3.0-edge.7
+  - @memberjunction/actions@6.3.0-edge.7
+  - @memberjunction/testing-engine@6.3.0-edge.7
+  - @memberjunction/record-set-processor@6.3.0-edge.7
+  - @memberjunction/scheduling-engine@6.3.0-edge.7
+  - @memberjunction/actions-base@6.3.0-edge.7
+  - @memberjunction/storage@6.3.0-edge.7
+  - @memberjunction/record-set-processor-base@6.3.0-edge.7
+  - @memberjunction/predictive-studio-core@6.3.0-edge.7
+  - @memberjunction/scheduling-base-types@6.3.0-edge.7
+  - @memberjunction/predictive-studio-sidecar@6.3.0-edge.7
+
+## 6.3.0-edge.6
+
+### Patch Changes
+
+- Updated dependencies [b4d5e33]
+- Updated dependencies [e8f3172]
+- Updated dependencies [d7f90b5]
+- Updated dependencies [4924d0b]
+- Updated dependencies [60404be]
+- Updated dependencies [b7c2a8a]
+- Updated dependencies [d953084]
+- Updated dependencies [9455f9c]
+- Updated dependencies [57a3e8c]
+- Updated dependencies [8c2b191]
+- Updated dependencies [2e1e780]
+- Updated dependencies [5cdce8f]
+- Updated dependencies [1f4ce82]
+- Updated dependencies [1f4ce82]
+- Updated dependencies [b183e15]
+- Updated dependencies [23a7a6c]
+- Updated dependencies [d8116b5]
+- Updated dependencies [5f53d0e]
+- Updated dependencies [434a681]
+- Updated dependencies [976e255]
+- Updated dependencies [4763f00]
+- Updated dependencies [f0507b7]
+- Updated dependencies [303c70b]
+- Updated dependencies [94409e7]
+- Updated dependencies [7335284]
+- Updated dependencies [eaa1a53]
+- Updated dependencies [950a469]
+- Updated dependencies [3f9dda5]
+- Updated dependencies [bcdf4ca]
+- Updated dependencies [2e247ea]
+- Updated dependencies [57a3e8c]
+- Updated dependencies [efc5416]
+- Updated dependencies [2ce2a05]
+- Updated dependencies [7764e64]
+- Updated dependencies [910f3e1]
+- Updated dependencies [5c6de41]
+- Updated dependencies [b7aacb7]
+- Updated dependencies [e055a4f]
+- Updated dependencies [83a7e6a]
+- Updated dependencies [0c72686]
+- Updated dependencies [5305047]
+- Updated dependencies [daf4f82]
+- Updated dependencies [1d34911]
+- Updated dependencies [b1f263f]
+  - @memberjunction/core@6.3.0-edge.6
+  - @memberjunction/core-entities@6.3.0-edge.6
+  - @memberjunction/generic-database-provider@6.3.0-edge.6
+  - @memberjunction/ai@6.3.0-edge.6
+  - @memberjunction/ai-core-plus@6.3.0-edge.6
+  - @memberjunction/ai-agents@6.3.0-edge.6
+  - @memberjunction/scheduling-engine@6.3.0-edge.6
+  - @memberjunction/testing-engine@6.3.0-edge.6
+  - @memberjunction/global@6.3.0-edge.6
+  - @memberjunction/predictive-studio-sidecar@6.3.0-edge.6
+  - @memberjunction/feature-pipelines@6.3.0-edge.6
+  - @memberjunction/actions-base@6.3.0-edge.6
+  - @memberjunction/actions@6.3.0-edge.6
+  - @memberjunction/storage@6.3.0-edge.6
+  - @memberjunction/record-set-processor-base@6.3.0-edge.6
+  - @memberjunction/record-set-processor@6.3.0-edge.6
+  - @memberjunction/predictive-studio-core@6.3.0-edge.6
+  - @memberjunction/scheduling-base-types@6.3.0-edge.6
+
+## 6.3.0-edge.5
+
+### Patch Changes
+
+- 8ac2001: Preserve each HTTP request’s timing context during shared compression. Share one input reservation per distinct response, stream oversized responses when a worker is free, and reduce compression effort when both budgets fill. Discard late responses for disconnected clients before hashing or compressing them. Starting or stopping diagnostics no longer cancels dataset loads.
+
+  Reuse columnar JSON for repeated reads of the same protected, frozen result. Check date values on reuse and charge retained payloads against a per-process allowance. Set `cacheSettings.columnarMemoMB` to zero to disable reuse.
+
+  Avoid initializing the Gantt chart after its view has been destroyed.
+
+  Limit list membership reads to the current user’s lists for the selected entity. Batch large selections, reuse list counts, and allow retry after a failed lookup. Detect the Add All limit in one read.
+
+  Skip the changed-row and deleted-ID queries when a stale page or aggregate needs a full refresh. Keep the existing cache check for current clients and incremental refresh for unbounded results.
+
+  Order background scans consistently from the first page, skip unnecessary counts, and preserve the first count for record set progress. Skip the protected-table scan when enforcement is off with empty overrides.
+
+- Updated dependencies [d1ee189]
+- Updated dependencies [0d6674c]
+- Updated dependencies [fb118b7]
+- Updated dependencies [cdbe74b]
+- Updated dependencies [7bb2acf]
+- Updated dependencies [c3d8b49]
+- Updated dependencies [8d98e72]
+- Updated dependencies [8bd7a1d]
+- Updated dependencies [0dff249]
+- Updated dependencies [1084584]
+- Updated dependencies [8032d59]
+- Updated dependencies [26f4e93]
+- Updated dependencies [b2d3c8e]
+- Updated dependencies [f1a1e37]
+- Updated dependencies [a49cb28]
+- Updated dependencies [57852d7]
+- Updated dependencies [1ec9030]
+- Updated dependencies [ff4f26e]
+- Updated dependencies [30e7f45]
+- Updated dependencies [c61bb75]
+- Updated dependencies [7ef1ce4]
+- Updated dependencies [f683a69]
+- Updated dependencies [95a8dfe]
+- Updated dependencies [e8ca954]
+- Updated dependencies [d445f8c]
+- Updated dependencies [7ba0ca6]
+- Updated dependencies [c72a3e3]
+- Updated dependencies [8ac2001]
+- Updated dependencies [3d22d7c]
+- Updated dependencies [5623123]
+- Updated dependencies [3889157]
+- Updated dependencies [ed2e38b]
+- Updated dependencies [69ab07b]
+- Updated dependencies [529da2b]
+- Updated dependencies [57852d7]
+- Updated dependencies [20fe755]
+- Updated dependencies [57852d7]
+- Updated dependencies [8894a30]
+  - @memberjunction/core@6.3.0-edge.5
+  - @memberjunction/global@6.3.0-edge.5
+  - @memberjunction/generic-database-provider@6.3.0-edge.5
+  - @memberjunction/core-entities@6.3.0-edge.5
+  - @memberjunction/ai@6.3.0-edge.5
+  - @memberjunction/record-set-processor-base@6.3.0-edge.5
+  - @memberjunction/record-set-processor@6.3.0-edge.5
+  - @memberjunction/ai-agents@6.3.0-edge.5
+  - @memberjunction/actions-base@6.3.0-edge.5
+  - @memberjunction/storage@6.3.0-edge.5
+  - @memberjunction/ai-core-plus@6.3.0-edge.5
+  - @memberjunction/actions@6.3.0-edge.5
+  - @memberjunction/scheduling-engine@6.3.0-edge.5
+  - @memberjunction/feature-pipelines@6.3.0-edge.5
+  - @memberjunction/testing-engine@6.3.0-edge.5
+  - @memberjunction/predictive-studio-core@6.3.0-edge.5
+  - @memberjunction/scheduling-base-types@6.3.0-edge.5
+  - @memberjunction/predictive-studio-sidecar@6.3.0-edge.5
+
+## 6.3.0-edge.4
+
+### Minor Changes
+
+- 63a0a01: Clear all 47 PostgreSQL deterministic integration KnownFailures to zero:
+  - Add PG-only metadata and view parity migration (`V202612081030__v6.3.x__PG_Metadata_And_View_Parity.pg-only.sql`) restoring the 12 recursive hierarchy views/fields, 7 missing virtual fields (including `vwIdentityClaims` with `LEFT OUTER JOIN` and `security_invoker`/`security_barrier`), `MJ: AI Personas.Name` length parity, removing the stale v5 `MJ: System Events` metadata row, and matching SQL Server's `trgUpdateCommunicationLog` `__mj_UpdatedAt` guard (and updating `PostgreSQLCodeGenProvider.generateTimestampTrigger` so CodeGen preserves explicit `__mj_UpdatedAt` updates going forward).
+  - Add the 10 missing PostgreSQL `.pg.sql` query variants for Predictive Studio (`metadata/queries/SQL/predictive-studio-*.pg.sql`, using `MATERIALIZED` CTE + `CROSS JOIN LATERAL` in `LockPipeline`/`LockModel` so the advisory lock runs unconditionally) and add `SHARE` to `PostgreSQLQuotingKeywords` in `@memberjunction/sql-dialect` so `FOR SHARE` row locks are not auto-quoted.
+  - Isolate lock retries inside nested `BeginEntityTransaction()` savepoints in `PublishLocks.Acquire` and `FeatureValueLocks.Acquire` when inside an ambient transaction (`IsInTransaction === true`) so PostgreSQL lock-contention errors never poison retries with `25P02`.
+  - Default `-c jit=off` in `PGConnectionManager` and `MJServer.ToPGPoolConfig` (`BuildPGStartupOptions`) to avoid PostgreSQL 16 LLVM JIT compilation timeouts on complex multi-view RLS queries such as `GetAgentRunTree`.
+  - Add PostgreSQL branches to `V2SendService.tryAtomicClaimLog` and `claimDueDeferredLogs`, and serialize per-provider concurrent `HandoffOfferRegistry.ResolveForUser` calls so savepoints never interleave non-LIFO or leave PostgreSQL transactions aborted.
+  - Port dual-dialect integration checks (`predictive-shadow-drift`, `ps-prediction-serving`, `scope-enforcement`, `comms-v2-send`, `fls-*`, `materialized-entity-read`, `materialized-read`, `rubrics`, `realtime-deterministic`), allowlist genuinely SQL-Server-only T-SQL/RxJS skips (`NT9`, `EF16`–`EF19`), and clear `.github/integration-known-failures/postgresql.json` to `{}`.
+
+- eed908a: Predictive Studio PR 5: the agent as a drafter, and Feature Pipelines as a Predictive Studio input.
+- 4ba07bc: Predictive Studio ship-readiness (PR 6): the plan card can be approved in Chat (the approve answer is matched to the card it answers, guarded so only the person's own save can approve, claimed once, and resumed without a second run); readiness checks for storage and the ML sidecar with setup guidance; the landing page lists trained models that are not yet published; the approval card renders every hashed plan slice; orchestrator time caps; guard-removal tests; the agent eval suite with its oracles and pass^k verdict; Model Development Agent prompt and metadata fixes; documentation of setup and known issues.
+
+### Patch Changes
+
+- Updated dependencies [7df23fc]
+- Updated dependencies [5ef6e11]
+- Updated dependencies [7bbef32]
+- Updated dependencies [662eb16]
+- Updated dependencies [5a7e203]
+- Updated dependencies [b1d94ee]
+- Updated dependencies [2206a9d]
+- Updated dependencies [cf964fe]
+- Updated dependencies [e0a9b18]
+- Updated dependencies [89d161b]
+- Updated dependencies [63a0a01]
+- Updated dependencies [44c3aa4]
+- Updated dependencies [2ae81c7]
+- Updated dependencies [d9e5bb0]
+- Updated dependencies [432accc]
+- Updated dependencies [029bb81]
+- Updated dependencies [8600c9c]
+- Updated dependencies [24fdcd5]
+- Updated dependencies [1b0908b]
+- Updated dependencies [0d74614]
+- Updated dependencies [27ecc39]
+- Updated dependencies [e75d0be]
+- Updated dependencies [825c48c]
+- Updated dependencies [b2939c5]
+- Updated dependencies [9ccfb50]
+- Updated dependencies [d14a61c]
+- Updated dependencies [bed927d]
+- Updated dependencies [de214d8]
+- Updated dependencies [f7bacaf]
+- Updated dependencies [9c7c6f9]
+- Updated dependencies [8d49a6c]
+- Updated dependencies [8953400]
+- Updated dependencies [879b310]
+- Updated dependencies [b09a7c5]
+- Updated dependencies [05b3c73]
+- Updated dependencies [23f0b1d]
+- Updated dependencies [dbba158]
+- Updated dependencies [8092e61]
+- Updated dependencies [b473051]
+- Updated dependencies [67d5c39]
+- Updated dependencies [6e30e7a]
+- Updated dependencies [7322840]
+- Updated dependencies [0a2afc0]
+- Updated dependencies [2226ab6]
+- Updated dependencies [eb9ec88]
+- Updated dependencies [c42ab64]
+- Updated dependencies [1cab9bb]
+- Updated dependencies [145b3d3]
+- Updated dependencies [5dbb9bf]
+- Updated dependencies [e384333]
+- Updated dependencies [a1b86fd]
+- Updated dependencies [b122654]
+- Updated dependencies [26982e7]
+- Updated dependencies [ada1a82]
+- Updated dependencies [d764d60]
+- Updated dependencies [5553c61]
+- Updated dependencies [89009c8]
+- Updated dependencies [87241a9]
+- Updated dependencies [191bae5]
+- Updated dependencies [b770f6c]
+- Updated dependencies [7394157]
+- Updated dependencies [8a333a1]
+- Updated dependencies [f6745b1]
+- Updated dependencies [1bcdb52]
+- Updated dependencies [2e9a707]
+- Updated dependencies [6f3880c]
+- Updated dependencies [01848f5]
+- Updated dependencies [e82070d]
+- Updated dependencies [41f9a49]
+- Updated dependencies [1aa7a89]
+- Updated dependencies [31b3b9c]
+- Updated dependencies [ed086a0]
+- Updated dependencies [2e2c80e]
+- Updated dependencies [14efaa9]
+- Updated dependencies [a6ae336]
+- Updated dependencies [8c7acb8]
+- Updated dependencies [de0e568]
+- Updated dependencies [f0e2e42]
+- Updated dependencies [312ea76]
+- Updated dependencies [1b9337e]
+- Updated dependencies [f208eb1]
+- Updated dependencies [a02f882]
+- Updated dependencies [311bca9]
+- Updated dependencies [8e8b713]
+- Updated dependencies [8b89d4c]
+- Updated dependencies [f97a902]
+- Updated dependencies [590017c]
+- Updated dependencies [35a7a9b]
+- Updated dependencies [395ee43]
+- Updated dependencies [cb62cb6]
+- Updated dependencies [68b4778]
+- Updated dependencies [070a396]
+- Updated dependencies [840d915]
+- Updated dependencies [0107be8]
+- Updated dependencies [f0cea80]
+- Updated dependencies [8755efd]
+- Updated dependencies [b063e05]
+- Updated dependencies [10e23d3]
+- Updated dependencies [e7dcc1d]
+- Updated dependencies [611f4a4]
+- Updated dependencies [8d1a878]
+- Updated dependencies [9745fa2]
+- Updated dependencies [25291eb]
+- Updated dependencies [8713092]
+- Updated dependencies [272c84c]
+- Updated dependencies [29f39b5]
+- Updated dependencies [e531f28]
+- Updated dependencies [569a39a]
+- Updated dependencies [eed908a]
+- Updated dependencies [4ba07bc]
+- Updated dependencies [7f8082b]
+- Updated dependencies [286b142]
+- Updated dependencies [35eb436]
+- Updated dependencies [aec9c43]
+- Updated dependencies [9d8af7d]
+- Updated dependencies [0cea10e]
+- Updated dependencies [d2c20d6]
+- Updated dependencies [33cdef4]
+- Updated dependencies [f58e880]
+- Updated dependencies [87c7784]
+- Updated dependencies [7ae044e]
+- Updated dependencies [b9cb4a1]
+- Updated dependencies [54f98c8]
+- Updated dependencies [b3f7d63]
+- Updated dependencies [f4d0a03]
+- Updated dependencies [5119df4]
+- Updated dependencies [8902dfc]
+- Updated dependencies [3ffb4e4]
+- Updated dependencies [9240cb4]
+- Updated dependencies [6cc2e49]
+- Updated dependencies [7b46cd2]
+- Updated dependencies [93c92f6]
+- Updated dependencies [4abeff5]
+  - @memberjunction/core@6.3.0-edge.4
+  - @memberjunction/ai-agents@6.3.0-edge.4
+  - @memberjunction/scheduling-engine@6.3.0-edge.4
+  - @memberjunction/core-entities@6.3.0-edge.4
+  - @memberjunction/ai-core-plus@6.3.0-edge.4
+  - @memberjunction/feature-pipelines@6.3.0-edge.4
+  - @memberjunction/generic-database-provider@6.3.0-edge.4
+  - @memberjunction/testing-engine@6.3.0-edge.4
+  - @memberjunction/ai@6.3.0-edge.4
+  - @memberjunction/actions-base@6.3.0-edge.4
+  - @memberjunction/storage@6.3.0-edge.4
+  - @memberjunction/predictive-studio-core@6.3.0-edge.4
+  - @memberjunction/predictive-studio-sidecar@6.3.0-edge.4
+  - @memberjunction/actions@6.3.0-edge.4
+  - @memberjunction/record-set-processor-base@6.3.0-edge.4
+  - @memberjunction/record-set-processor@6.3.0-edge.4
+  - @memberjunction/global@6.3.0-edge.4
+  - @memberjunction/scheduling-base-types@6.3.0-edge.4
+
 ## 6.3.0-edge.3
 
 ### Patch Changes

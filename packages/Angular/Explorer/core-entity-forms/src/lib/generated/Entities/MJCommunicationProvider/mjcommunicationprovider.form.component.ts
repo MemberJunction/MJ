@@ -31,7 +31,8 @@ export class MJCommunicationProviderFormComponent extends BaseFormComponent {
             { sectionKey: 'mJCommunicationSendingDomains', sectionName: 'Communication Sending Domains', isExpanded: false },
             { sectionKey: 'mJCommunicationSenders', sectionName: 'Communication Senders', isExpanded: false },
             { sectionKey: 'mJCommunicationSubscriptions', sectionName: 'Communication Subscriptions', isExpanded: false },
-            { sectionKey: 'mJAIAgentUserPolicyCommunicationChannels', sectionName: 'AI Agent User Policy Communication Channels', isExpanded: false }
+            { sectionKey: 'mJAIAgentUserPolicyCommunicationChannels', sectionName: 'AI Agent User Policy Communication Channels', isExpanded: false },
+            { sectionKey: 'mJMessagingApps', sectionName: 'Messaging Apps', isExpanded: false }
         ]);
     }
 }

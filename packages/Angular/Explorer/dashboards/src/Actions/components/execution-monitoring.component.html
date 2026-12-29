@@ -34,7 +34,7 @@
 
   <!-- Metrics Summary -->
   <mj-surface class="em-kpi-surface" Level="bare" [Frameless]="true" Padding="none" aria-label="Execution metrics summary">
-    <div class="metrics-summary">
+    <div class="metrics-summary" data-mj-tour-anchor="actions.monitor.metrics">
       <mj-stat-tile
         class="metric-card total clickable"
         Label="Total Executions"
@@ -149,7 +149,7 @@
   </mj-card>
 
   <!-- Execution List -->
-  <mj-card class="executions-section" Level="elevated" Elevation="sm" Padding="md" Gap="sm">
+  <mj-card class="executions-section" data-mj-tour-anchor="actions.monitor.executions" Level="elevated" Elevation="sm" Padding="md" Gap="sm">
     <div class="section-header">
       <h4><i class="fa-solid fa-list"></i> Recent Executions</h4>
       <mj-badge class="results-count" Tone="neutral" Variant="subtle" Size="sm" Pill>{{ filteredExecutions.length }} executions</mj-badge>

@@ -1,12 +1,13 @@
 import { useRef, useState } from 'react';
-import { Pressable, StyleSheet, Text, TextInput, View } from 'react-native';
+import { Platform, Pressable, StyleSheet, Text, TextInput, View } from 'react-native';
 import { router } from 'expo-router';
 import { Icons } from '@/components/Icon';
 import { AttachmentChip } from '@/components/AttachmentChip';
 import { AttachmentPicker } from '@/components/AttachmentPicker';
 import { ComposeMessageWithAttachment, type CapturedAttachment } from '@/data/services/attachments';
 import { GetDefaultAgentId } from '@/data/preferences';
-import { ChatColors, Colors, Radius, Type } from '@/theme/tokens';
+import { UseTheme, UseThemedStyles } from '@/theme/ThemeContext';
+import { Radius, Shadow, Type, type MobileChatColorPalette, type MobileColorPalette } from '@/theme/tokens';
 import {
     FindActiveTrigger,
     ApplyMention,
@@ -54,6 +55,8 @@ export type MJComposerProps = {
     EnableAttachments?: boolean;
     /** Show the voice-call launcher. */
     EnableRealtime?: boolean;
+    /** Show the Notetaker capture launcher. */
+    EnableNotetaker?: boolean;
     /**
      * When Return sends instead of inserting a newline. Defaults to `hardware-keyboard`, which
      * matches the desktop composer wherever a real keyboard is attached without stranding a
@@ -85,9 +88,13 @@ export function MJComposer({
     EnableSkillCommands = true,
     EnableAttachments = true,
     EnableRealtime = true,
+    EnableNotetaker = true,
     SubmitOnEnter = 'hardware-keyboard',
 }: MJComposerProps) {
+    const { Colors } = UseTheme();
+    const styles = UseThemedStyles(createStyles);
     const [text, setText] = useState('');
+    const [focused, setFocused] = useState(false);
     const [attachment, setAttachment] = useState<CapturedAttachment | null>(null);
     const [pickerVisible, setPickerVisible] = useState(false);
     // Caret position, tracked because a trigger is resolved against what is LEFT of the caret —
@@ -218,17 +225,19 @@ export function MJComposer({
                     OnResults={setSuggestions}
                 />
             ) : null}
-            {attachment ? (
-                <View style={styles.attachRow}>
-                    <AttachmentChip Attachment={attachment} OnRemove={() => setAttachment(null)} />
-                </View>
-            ) : null}
-            <View style={styles.composer}>
+            <View style={[styles.composerCard, focused && styles.composerCardFocused]}>
+                {attachment ? (
+                    <View style={styles.attachRow}>
+                        <AttachmentChip Attachment={attachment} OnRemove={() => setAttachment(null)} />
+                    </View>
+                ) : null}
                 <TextInput
                     placeholder={Placeholder}
                     placeholderTextColor={Colors.ink3}
                     style={styles.composerInput}
                     multiline
+                    onFocus={() => setFocused(true)}
+                    onBlur={() => setFocused(false)}
                     onChangeText={(t) => {
                         // Only assume "caret at the end" when the text actually GREW at the end —
                         // i.e. the user appended. The event order between onChangeText and
@@ -277,67 +286,82 @@ export function MJComposer({
                       */}
                     <ChipText Text={text} Mentions={inserted} />
                 </TextInput>
-            </View>
-            {/*
-              * The action strip sits BELOW the input, as it does on the web — 32x32 icon buttons on
-              * a 34px pitch with a 36x36 send at the end. Order matches Explorer exactly (skills,
-              * plan mode, attach, voice, send) so muscle memory carries across.
-              */}
-            <View style={styles.composerActions}>
-                {EnableSkillCommands ? (
-                <Pressable
-                    style={styles.actionBtn}
-                    onPress={() => insertTrigger('/')}
-                    disabled={Disabled}
-                    accessibilityRole="button"
-                    accessibilityLabel="Skills"
-                >
-                    <Icons.Sparkle size={18} color={Colors.ink2} strokeWidth={2} />
-                </Pressable>
-                ) : null}
-                {EnableMentions ? (
-                <Pressable
-                    style={styles.actionBtn}
-                    onPress={() => insertTrigger('@')}
-                    disabled={Disabled}
-                    accessibilityRole="button"
-                    accessibilityLabel="Mention an agent"
-                >
-                    <Icons.AtSign size={18} color={Colors.ink2} strokeWidth={2} />
-                </Pressable>
-                ) : null}
-                {EnableAttachments ? (
-                <Pressable
-                    style={styles.actionBtn}
-                    onPress={() => setPickerVisible(true)}
-                    disabled={Disabled}
-                    accessibilityRole="button"
-                    accessibilityLabel="Attach a file"
-                >
-                    <Icons.Paperclip size={18} color={Colors.ink2} strokeWidth={2} />
-                </Pressable>
-                ) : null}
-                {EnableRealtime ? (
-                <Pressable
-                    style={styles.actionBtn}
-                    onPress={() => router.push({ pathname: '/voice-mode', params: { conversationId: ConversationID } })}
-                    disabled={Disabled}
-                    accessibilityRole="button"
-                    accessibilityLabel="Start a voice call"
-                >
-                    <Icons.Mic size={18} color={Colors.ink2} strokeWidth={2} />
-                </Pressable>
-                ) : null}
-                <View style={{ flex: 1 }} />
-                <Pressable
-                    style={[styles.sendBtn, !canSend && styles.sendBtnDisabled]}
-                    onPress={submit}
-                    disabled={!canSend}
-                    accessibilityRole="button"
-                    accessibilityLabel="Send"
-                >
-                    <Icons.Send size={17} color={canSend ? Colors.inverse : Colors.ink3} strokeWidth={2.2} />
-                </Pressable>
+                {/*
+                  * Unified bottom action rail inside the elevated composer card: skills, mentions,
+                  * attachments, voice, notetaker on the left; circular high-contrast Send button
+                  * on the right.
+                  */}
+                <View style={styles.composerActions}>
+                    {EnableSkillCommands ? (
+                    <Pressable
+                        style={({ pressed }) => [styles.actionBtn, pressed && styles.actionBtnPressed]}
+                        onPress={() => insertTrigger('/')}
+                        disabled={Disabled}
+                        accessibilityRole="button"
+                        accessibilityLabel="Skills"
+                    >
+                        <Icons.Sparkle size={18} color={Colors.ink2} strokeWidth={2} />
+                    </Pressable>
+                    ) : null}
+                    {EnableMentions ? (
+                    <Pressable
+                        style={({ pressed }) => [styles.actionBtn, pressed && styles.actionBtnPressed]}
+                        onPress={() => insertTrigger('@')}
+                        disabled={Disabled}
+                        accessibilityRole="button"
+                        accessibilityLabel="Mention an agent"
+                    >
+                        <Icons.AtSign size={18} color={Colors.ink2} strokeWidth={2} />
+                    </Pressable>
+                    ) : null}
+                    {EnableAttachments ? (
+                    <Pressable
+                        style={({ pressed }) => [styles.actionBtn, pressed && styles.actionBtnPressed]}
+                        onPress={() => setPickerVisible(true)}
+                        disabled={Disabled}
+                        accessibilityRole="button"
+                        accessibilityLabel="Attach a file"
+                    >
+                        <Icons.Paperclip size={18} color={Colors.ink2} strokeWidth={2} />
+                    </Pressable>
+                    ) : null}
+                    {EnableRealtime ? (
+                    <Pressable
+                        style={({ pressed }) => [styles.actionBtn, pressed && styles.actionBtnPressed]}
+                        onPress={() => router.push({ pathname: '/voice-mode', params: { conversationId: ConversationID } })}
+                        disabled={Disabled}
+                        accessibilityRole="button"
+                        accessibilityLabel="Start a voice call"
+                    >
+                        <Icons.Mic size={18} color={Colors.ink2} strokeWidth={2} />
+                    </Pressable>
+                    ) : null}
+                    {EnableNotetaker ? (
+                    <Pressable
+                        style={({ pressed }) => [styles.actionBtn, pressed && styles.actionBtnPressed]}
+                        onPress={() => router.push({ pathname: '/notetaker', params: ConversationID ? { conversationId: ConversationID } : {} })}
+                        disabled={Disabled}
+                        accessibilityRole="button"
+                        accessibilityLabel="Open Notetaker"
+                    >
+                        <Icons.FileText size={18} color={Colors.ink2} strokeWidth={2} />
+                    </Pressable>
+                    ) : null}
+                    <View style={{ flex: 1 }} />
+                    <Pressable
+                        style={({ pressed }) => [
+                            styles.sendBtn,
+                            !canSend && styles.sendBtnDisabled,
+                            canSend && pressed && styles.sendBtnPressed,
+                        ]}
+                        onPress={submit}
+                        disabled={!canSend}
+                        accessibilityRole="button"
+                        accessibilityLabel="Send"
+                    >
+                        <Icons.ArrowUp size={18} color={canSend ? Colors.inverse : Colors.ink3} strokeWidth={2.5} />
+                    </Pressable>
+                </View>
             </View>
             <AttachmentPicker
                 Visible={pickerVisible}
@@ -348,23 +372,70 @@ export function MJComposer({
     );
 }
 
-const styles = StyleSheet.create({
-    composerWrap: { paddingHorizontal: 12, paddingBottom: 10, paddingTop: 4, backgroundColor: Colors.bg },
-    attachRow: { paddingBottom: 6 },
-    // Explorer's composer is a plain bordered box, not a pill.
-    composer: {
-        backgroundColor: ChatColors.composerBg,
-        borderRadius: Radius.composer,
+const createStyles = (Colors: MobileColorPalette, ChatColors: MobileChatColorPalette) => StyleSheet.create({
+    composerWrap: {
         paddingHorizontal: 12,
-        paddingTop: 10,
-        paddingBottom: 4,
+        paddingTop: 8,
+        paddingBottom: Platform.OS === 'ios' ? 10 : 12,
+        backgroundColor: Colors.bg,
+        borderTopWidth: StyleSheet.hairlineWidth,
+        borderTopColor: Colors.line2,
+    },
+    composerCard: {
+        backgroundColor: ChatColors.composerBg,
+        borderRadius: 22,
         borderWidth: 1,
         borderColor: ChatColors.composerBorder,
-        minHeight: 56,
+        paddingTop: 10,
+        paddingBottom: 8,
+        paddingHorizontal: 10,
+        ...Shadow.card,
     },
-    composerInput: { fontSize: Type.body, color: Colors.ink, maxHeight: 120, paddingTop: 2, paddingBottom: 6 },
-    composerActions: { flexDirection: 'row', alignItems: 'center', gap: 2, paddingHorizontal: 2, paddingTop: 4 },
-    actionBtn: { width: 32, height: 32, alignItems: 'center', justifyContent: 'center', borderRadius: Radius.md },
-    sendBtn: { width: 36, height: 36, borderRadius: Radius.md, backgroundColor: Colors.brand, alignItems: 'center', justifyContent: 'center' },
-    sendBtnDisabled: { backgroundColor: Colors.line2 },
+    composerCardFocused: {
+        borderColor: Colors.brand,
+    },
+    attachRow: {
+        paddingHorizontal: 4,
+        paddingBottom: 8,
+    },
+    composerInput: {
+        fontSize: 15.5,
+        lineHeight: 22,
+        color: Colors.ink,
+        minHeight: 38,
+        maxHeight: 128,
+        paddingHorizontal: 6,
+        paddingTop: 2,
+        paddingBottom: 8,
+    },
+    composerActions: {
+        flexDirection: 'row',
+        alignItems: 'center',
+        gap: 2,
+        paddingTop: 4,
+    },
+    actionBtn: {
+        width: 34,
+        height: 34,
+        alignItems: 'center',
+        justifyContent: 'center',
+        borderRadius: Radius.pill,
+    },
+    actionBtnPressed: {
+        backgroundColor: Colors.surface2,
+    },
+    sendBtn: {
+        width: 34,
+        height: 34,
+        borderRadius: 17,
+        backgroundColor: Colors.brand,
+        alignItems: 'center',
+        justifyContent: 'center',
+    },
+    sendBtnPressed: {
+        opacity: 0.85,
+    },
+    sendBtnDisabled: {
+        backgroundColor: Colors.surface2,
+    },
 });

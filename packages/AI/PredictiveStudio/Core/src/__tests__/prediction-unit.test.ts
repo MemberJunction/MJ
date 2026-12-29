@@ -106,3 +106,38 @@ describe('ParseActor', () => {
     expect(PredictionUnit.ParseActor({ kind: 'system', component: 'auto-train' })).toEqual({ Ok: true, Value: { kind: 'system', component: 'auto-train' } });
   });
 });
+
+describe('Task 14b: "column is set" and "column equals" labels (a binary 0/1 outcome read from one column)', () => {
+  const orders = JSON.stringify({ kind: 'grain', grainEntity: 'PS Truth: C1OrderHeader', decisionDate: { kind: 'column', column: 'OrderDate' }, filter: [] });
+  const binary01 = JSON.stringify({ kind: 'binary', classOrder: ['0', '1'], adverseIndex: 1 });
+
+  it('parses {kind:"column-is-set", column} and describes it in words', () => {
+    const r = PredictionUnit.ParsePredictionUnitRow(c1Row({ UnitRows: orders, LabelRule: JSON.stringify({ kind: 'column-is-set', column: 'ReversedOn' }), TaskType: binary01, LabelWindowDays: 1 }));
+    expect(r.Ok).toBe(true);
+    if (!r.Ok) return;
+    expect(r.Value.label.rule).toEqual({ kind: 'column-is-set', column: 'ReversedOn' });
+    expect(PredictionUnit.DescribeLabelRule(r.Value)).toBe('ReversedOn is set within 1 days');
+    expect(PredictionUnit.UnitReferencedFields(r.Value)).toContainEqual({ entity: 'PS Truth: C1OrderHeader', field: 'ReversedOn' });
+  });
+
+  it('parses {kind:"column-equals", column, values} and describes it in words', () => {
+    const r = PredictionUnit.ParsePredictionUnitRow(c1Row({ UnitRows: orders, LabelRule: JSON.stringify({ kind: 'column-equals', column: 'Status', values: ['Voided'] }), TaskType: binary01, LabelWindowDays: 1 }));
+    expect(r.Ok).toBe(true);
+    if (!r.Ok) return;
+    expect(r.Value.label.rule).toEqual({ kind: 'column-equals', column: 'Status', values: ['Voided'] });
+    expect(PredictionUnit.DescribeLabelRule(r.Value)).toBe('Status is Voided within 1 days');
+    expect(PredictionUnit.UnitReferencedFields(r.Value)).toContainEqual({ entity: 'PS Truth: C1OrderHeader', field: 'Status' });
+  });
+
+  it('refuses a column-equals rule with no values', () => {
+    const r = PredictionUnit.ParsePredictionUnitRow(c1Row({ UnitRows: orders, LabelRule: JSON.stringify({ kind: 'column-equals', column: 'Status', values: [] }), TaskType: binary01 }));
+    expect(r.Ok).toBe(false);
+  });
+
+  it('refuses either rule unless the task is binary over the classes "0" and "1" (the only labels it writes)', () => {
+    const multi = JSON.stringify({ kind: 'multiclass', classOrder: ['a', 'b', 'c'], adverseIndices: [] });
+    const r = PredictionUnit.ParsePredictionUnitRow(c1Row({ UnitRows: orders, LabelRule: JSON.stringify({ kind: 'column-is-set', column: 'ReversedOn' }), TaskType: multi }));
+    expect(r.Ok).toBe(false);
+    if (!r.Ok) expect(r.Errors).toContain('LabelRule column-is-set writes the labels "0" and "1": its task must be binary with classOrder "0", "1"');
+  });
+});

@@ -291,6 +291,7 @@ export class PredictiveStudioAgentNotePolicy {
     if (scope) filters.push(PredictiveStudioAgentNotePolicy.scopeFilter(scope));
     const r = await RunView.FromMetadataProvider(ctx.Provider).RunView<MJAIAgentNoteEntity>({
       EntityName: PredictiveStudioAgentNotePolicy.EntityName, ExtraFilter: filters.join(' AND '), AfterKey: after,
+      OrderBy: 'ID ASC', SkipTotalRowCount: true,
       MaxRows: PredictiveStudioAgentNotePolicy.SWEEP_PAGE_SIZE, ResultType: 'entity_object', BypassCache: true,
     }, ctx.ContextUser);
     if (!r.Success) throw new Error(`Reading Predictive Studio agent notes failed: ${r.ErrorMessage || 'unknown error'}`);

@@ -3,7 +3,7 @@
 import '@angular/compiler';
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { Subject } from 'rxjs';
-import { BaseEntity, IMetadataProvider, RunView, RunViewResult } from '@memberjunction/core';
+import { BaseEntity, IMetadataProvider, RunView, RunViewResult, UserInfo } from '@memberjunction/core';
 import { MJGlobal, MJEventType, UUIDMap } from '@memberjunction/global';
 import { MJNotificationService } from '@memberjunction/ng-notifications';
 import {
@@ -327,10 +327,12 @@ describe('ChiefOfStaffGovernanceComponent — generation token, agent mismatch g
         const channelsInternal = channelsRaw as {
             cdr: { markForCheck: () => void };
             publishAgentContext: () => void;
+            UpdateQueryParams: (params: Record<string, string | null>) => void;
             LoadMessagesForChannel: (id: string) => Promise<void>;
         };
         channelsInternal.cdr = { markForCheck: vi.fn() };
         channelsInternal.publishAgentContext = vi.fn();
+        channelsInternal.UpdateQueryParams = vi.fn();
         channelsInternal.LoadMessagesForChannel = vi.fn(async () => undefined);
         channelsComp.MobileShowingDetail = false;
 
@@ -432,5 +434,100 @@ describe('ChiefOfStaffGovernanceComponent — generation token, agent mismatch g
         overviewComp.ToggleOverviewPanel('channels');
         expect(overviewComp.StripDensity).toBe('compact');
         expect(overviewComp.IsOverviewPanelCollapsed('channels')).toBe(true);
+    });
+
+    it('gates Shared roster Create Instance button on CanUserInstantiateAgentSync (CanRun=1, CanInstantiate=0 hides button on L1 while allowing L2)', () => {
+        const { component } = createGovernanceHarness();
+        const L1_ID = 'A0000000-0000-0000-0000-000000000101';
+        const L2_ID = 'A0000000-0000-0000-0000-000000000102';
+        const ALICE = new UserInfo(undefined, { ID: 'U0000000-0000-0000-0000-000000000101', UserRoles: [] });
+
+        const l1Entity = { ID: L1_ID, Name: 'Chief of Staff', BaseAgentID: null, InstantiationMode: 'Optional' };
+        const l2Entity = { ID: L2_ID, Name: 'Acme Chief of Staff', BaseAgentID: L1_ID, InstantiationMode: 'Required' };
+
+        Object.defineProperty(component, 'ProviderToUse', {
+            get: () => ({ CurrentUser: ALICE }) as Partial<IMetadataProvider> as IMetadataProvider,
+            configurable: true,
+        });
+        component.GetAgentById = vi.fn((id: string) =>
+            (id === L1_ID ? l1Entity : id === L2_ID ? l2Entity : null) as ReturnType<ChiefOfStaffGovernanceComponent['GetAgentById']>
+        );
+        const canInstantiateMock = vi.fn((entity: { ID: string }) => entity.ID === L2_ID);
+        Object.defineProperty(component, 'aiEngine', {
+            get: () => ({ CanUserInstantiateAgentSync: canInstantiateMock }),
+            configurable: true,
+        });
+
+        // L1 has CanRun=1, CanInstantiate=0 -> Create Instance button MUST be hidden
+        expect(
+            component.CanCreateInstanceFromSharedRosterItem({
+                ID: L1_ID,
+                Name: 'Chief of Staff',
+                InstantiationMode: 'Optional',
+            })
+        ).toBe(false);
+
+        // L2 has CanRun=1, CanInstantiate=1 -> Create Instance button MUST be shown
+        expect(
+            component.CanCreateInstanceFromSharedRosterItem({
+                ID: L2_ID,
+                Name: 'Acme Chief of Staff',
+                InstantiationMode: 'Required',
+            })
+        ).toBe(true);
+
+        expect(canInstantiateMock).toHaveBeenCalledTimes(2);
+    });
+
+    it('preserves explicit ?tab=connected-accounts and ?tab=governance deep-links over saved/default preferences on initial load and when already open', async () => {
+        const { component, internal } = createGovernanceHarness();
+        const governanceInternal = component as unknown as {
+            GetQueryParams: () => Record<string, string>;
+            OnPageInit: () => void;
+            OnDashboardPreferencesLoaded: (prefs: ReturnType<typeof ParseMyAgentsDashboardPreferences>) => void;
+            DashboardPrefs: ReturnType<typeof ParseMyAgentsDashboardPreferences>;
+            persistDashboardPreferences: ReturnType<typeof vi.fn>;
+            requestAgentSwitch: ReturnType<typeof vi.fn>;
+        };
+
+        governanceInternal.DashboardPrefs = ParseMyAgentsDashboardPreferences(null);
+        governanceInternal.persistDashboardPreferences = vi.fn();
+        governanceInternal.requestAgentSwitch = vi.fn().mockResolvedValue(true);
+
+        // 1. First open via 1-click chat CTA: ?agent=<AGENT_SF>&tab=connected-accounts
+        governanceInternal.GetQueryParams = () => ({
+            agent: AGENT_SF.ID,
+            tab: 'connected-accounts',
+        });
+        governanceInternal.OnPageInit();
+        expect(component.ActiveSubTab).toBe('connected-accounts');
+
+        // Preferences subsequently finish loading with default/saved 'activity' -> MUST NOT overwrite explicit deep-link tab
+        governanceInternal.OnDashboardPreferencesLoaded(
+            ParseMyAgentsDashboardPreferences(JSON.stringify({ activeAgentSubTab: 'activity' }))
+        );
+        expect(component.ActiveSubTab).toBe('connected-accounts');
+
+        // 2. Page already open on 'activity' -> deep-link arrives for ?agent=<AGENT_SF>&tab=governance
+        component.SetActiveSubTab('activity');
+        expect(component.ActiveSubTab).toBe('activity');
+
+        internal.OnQueryParamsChanged({ agent: AGENT_SF.ID, tab: 'governance' }, 'deeplink');
+        expect(component.ActiveSubTab).toBe('governance');
+        expect(governanceInternal.DashboardPrefs.activeAgentSubTab).toBe('governance');
+
+        // Simulated preference save-event reload from switching agent MUST keep 'governance'
+        governanceInternal.OnDashboardPreferencesLoaded(
+            ParseMyAgentsDashboardPreferences(JSON.stringify({ activeAgentSubTab: 'activity' }))
+        );
+        expect(component.ActiveSubTab).toBe('governance');
+
+        // 3. Manual user click on another tab clears the deep-link override so normal preference sync resumes
+        component.SetActiveSubTab('persona');
+        expect(component.ActiveSubTab).toBe('persona');
+        governanceInternal.OnDashboardPreferencesLoaded(
+            ParseMyAgentsDashboardPreferences(JSON.stringify({ activeAgentSubTab: 'activity' }))
+        );
+        expect(component.ActiveSubTab).toBe('activity');
     });
 });

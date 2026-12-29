@@ -8,6 +8,7 @@ import {
   DockerComposeArgs,
   IsInsideMonorepo,
   ResolveStandaloneCompose,
+  RunComposeWaitFor,
   SpawnInherit,
 } from '../../../lib/regression/docker-helpers.js';
 
@@ -27,6 +28,16 @@ export default class TestRegressionUp extends Command {
 
   static flags = {
     detach: Flags.boolean({ char: 'd', description: 'Run containers in the background (docker compose up -d).', default: false }),
+    'abort-on-container-exit': Flags.boolean({
+      description: 'Stop all containers when any container exits (docker compose up --abort-on-container-exit). Cannot be combined with --detach.',
+      default: false,
+    }),
+    'exit-code-from': Flags.string({
+      description: 'Return the exit code of the named service container (docker compose up --exit-code-from <service>).',
+    }),
+    'wait-for': Flags.string({
+      description: 'Clean up (down -v), start detached (up -d), stream logs, wait for the named service container to exit, return its exit code, and tear down (down -v). Cannot be combined with --detach, --abort-on-container-exit, or --exit-code-from.',
+    }),
     bacpac: Flags.string({ description: 'Path to a .bacpac of a real MJ database to import and test against.' }),
     'bacpac-no-upgrade': Flags.boolean({
       description: 'Import the bacpac as-is — skip migrate/codegen. Only safe at the current MJ version. Requires --bacpac.',
@@ -47,10 +58,6 @@ export default class TestRegressionUp extends Command {
     const { flags } = await this.parse(TestRegressionUp);
     if ((flags['bacpac-no-upgrade'] || flags.metadata) && !flags.bacpac) {
       this.error('--bacpac-no-upgrade and --metadata require --bacpac.');
-    }
-    const withComma = (flags.test ?? []).filter((name) => name.includes(','));
-    if (withComma.length > 0) {
-      this.error(`--test names cannot contain a comma, because TEST_NAMES is comma-separated: ${withComma.join('; ')}`);
     }
     if (IsInsideMonorepo()) {
       await this.runInMonorepo(flags);
@@ -83,12 +90,26 @@ export default class TestRegressionUp extends Command {
     if (flags.suite) { childEnv.TEST_SUITE_NAME = flags.suite as string; this.log(`  Suite: ${flags.suite}`); }
     const testNames = (flags.test as string[] | undefined) ?? [];
     if (testNames.length > 0) {
-      childEnv.TEST_NAMES = testNames.join(',');
+      childEnv.TEST_NAMES = JSON.stringify(testNames);
       this.log(`  Tests: ${testNames.join(', ')}`);
     }
 
+    if (flags.detach && flags['abort-on-container-exit']) {
+      this.error('--detach cannot be combined with --abort-on-container-exit.');
+    }
+    if (flags['wait-for']) {
+      if (flags.detach || flags['abort-on-container-exit'] || flags['exit-code-from']) {
+        this.error('--wait-for cannot be combined with --detach, --abort-on-container-exit, or --exit-code-from.');
+      }
+      const baseComposeArgs = DockerComposeArgs('full', [], overlays);
+      const code = await RunComposeWaitFor(baseComposeArgs, flags['wait-for'] as string, childEnv);
+      if (code !== 0) this.exit(code);
+      return;
+    }
     const composeArgs = DockerComposeArgs('full', ['up'], overlays);
     if (flags.detach) composeArgs.push('-d');
+    if (flags['abort-on-container-exit']) composeArgs.push('--abort-on-container-exit');
+    if (flags['exit-code-from']) composeArgs.push('--exit-code-from', flags['exit-code-from'] as string);
     const code = await SpawnInherit('docker', composeArgs, { env: childEnv });
     if (code !== 0) this.exit(code);
   }
@@ -132,6 +153,14 @@ export default class TestRegressionUp extends Command {
       'that is a separate workstream). If it cannot be pulled, the explorer service will fail to start.',
     );
     this.log(`▶ docker compose (bacpac-standalone) — bacpac=${abs} upgrade=${childEnv.BACPAC_UPGRADE}`);
+    if (flags['wait-for']) {
+      if (flags.detach || flags['abort-on-container-exit'] || flags['exit-code-from']) {
+        this.error('--wait-for cannot be combined with --detach, --abort-on-container-exit, or --exit-code-from.');
+      }
+      const code = await RunComposeWaitFor(['compose', '-f', compose], flags['wait-for'] as string, childEnv);
+      if (code !== 0) this.exit(code);
+      return;
+    }
     const code = await SpawnInherit(
       'docker',
       ['compose', '-f', compose, 'up', '--abort-on-container-exit', '--exit-code-from', 'test-runner'],

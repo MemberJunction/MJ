@@ -178,12 +178,12 @@ export type SchemaOutputOverrideConfig = z.infer<typeof schemaOutputOverrideSche
 
 const rlsEnforcementConfigSchema = z.object({
   /**
-   * Rollout mode for database-level RLS enforcement DDL generation (W1).
-   * Upgrades / unspecified configs default to `'off'` so existing installs do not unexpectedly
-   * gain policies until opted in (`mj rls reconcile --mode sensitive`); new installs scaffolded
-   * by MJInstaller set `'sensitive'` explicitly.
+   * Rollout mode for database-level RLS enforcement DDL generation.
+   * Defaults to `'sensitive'` so all sensitive core entities (`SENSITIVE_RLS_ENTITY_NAMES`)
+   * are enforced natively at the database layer out of the box; set `'off'` explicitly as
+   * an opt-out escape hatch (`mj rls reconcile --mode off`).
    */
-  mode: z.enum(['off', 'sensitive', 'all']).default('off'),
+  mode: z.enum(['off', 'sensitive', 'all']).default('sensitive'),
   /** Optional per-entity override (`'on'` or `'off'`) keyed by entity name. */
   entityOverrides: z.record(z.string(), z.enum(['on', 'off'])).optional(),
   /** Must be explicitly true to allow database RLS on cold-boot bootstrap entities (`MJ: Users`, `MJ: User Roles`). */
@@ -193,7 +193,7 @@ const rlsEnforcementConfigSchema = z.object({
   /** Re-classify all RowLevelSecurityFilter records on each CodeGen run. Default true. */
   classifyFilters: z.boolean().default(true),
 }).default({
-  mode: 'off',
+  mode: 'sensitive',
   allowBootstrapEntities: false,
   bypassRoleName: 'mj_rls_bypass',
   classifyFilters: true,
@@ -583,6 +583,25 @@ const newEntityPermissionDefaultsSchema = z.object({
  */
 export type NewEntityPermissionDefaults = z.infer<typeof newEntityPermissionDefaultsSchema>;
 
+const permissionDefaultsBySchemaSchema = z.object({
+  SchemaName: z.string(),
+  /**
+   * Optional per-schema toggle overriding `PermissionDefaults.AutoAddPermissionsForNewEntities`.
+   * When omitted, inherits the global setting.
+   */
+  AutoAddPermissionsForNewEntities: z.boolean().optional(),
+  /**
+   * Optional per-schema role permission list replacing `PermissionDefaults.Permissions`
+   * for new entities in this schema. When omitted, inherits the global list.
+   */
+  Permissions: entityPermissionSchema.array().optional(),
+});
+
+/**
+ * Per-schema override for default entity permissions applied when CodeGen creates a new entity.
+ */
+export type PermissionDefaultsBySchema = z.infer<typeof permissionDefaultsBySchemaSchema>;
+
 
 export type EntityNameRulesBySchema = z.infer<typeof newEntityNameRulesBySchema>;
 const newEntityNameRulesBySchema = z.object({
@@ -612,6 +631,15 @@ const newEntityDefaultsSchema = z.object({
   AddToApplicationWithSchemaName: z.boolean().default(true),
   IncludeFirstNFieldsAsDefaultInView: z.number().default(5),
   PermissionDefaults: newEntityPermissionDefaultsSchema,
+  /**
+   * Per-schema overrides for `PermissionDefaults`. When CodeGen creates a new
+   * entity (table-backed or virtual), the schema is matched (case-insensitive)
+   * against this list and any specified fields win over the global
+   * `PermissionDefaults`. Schema names support the `${mj_core_schema}` placeholder.
+   * Defaults to empty so core/system schemas and unconfigured schemas keep the
+   * global read-only `UI` role default.
+   */
+  PermissionDefaultsBySchema: permissionDefaultsBySchemaSchema.array().default([]),
   NameRulesBySchema: newEntityNameRulesBySchema.array().default([]),
   /**
    * Per-schema overrides for the AllowCaching default. When CodeGen creates a new
@@ -642,8 +670,8 @@ export type NewEntityDefaults = z.infer<typeof newEntityDefaultsSchema>;
 /**
  * Main configuration object containing all CodeGen settings
  */
-export type ConfigInfo = z.infer<typeof configInfoSchema>;
-const configInfoSchema = z.object({
+export type ConfigInfo = z.infer<typeof ConfigInfoSchema>;
+export const ConfigInfoSchema = z.object({
   newUserSetup: newUserSetupSchema.nullish(),
   settings: settingInfoSchema.array().default([
     { name: 'mj_core_schema', value: '__mj' },
@@ -721,9 +749,38 @@ const configInfoSchema = z.object({
    * stale row is logged as a warning and kept. True: the stale rows are deleted (#2071).
    */
   cleanupStaleRelationships: z.boolean().default(false),
+  /**
+   * Global default for CodeGen-managed system user-audit columns (`__mj_CreatedByUserID` and
+   * `__mj_UpdatedByUserID`) populated from database session context (`mj.user_id`).
+   * Defaults to `false` so existing installations emit zero diffs unless opted in globally
+   * or per-entity via `Entity.Configuration.TrackUserAuditColumns`. `MJ: Record Changes` is
+   * permanently excluded (already carries `UserID`).
+   *
+   * Opting a table in adds two `LEFT JOIN`s to `User` in its base view (`__mj_CreatedByUser` /
+   * `__mj_UpdatedByUser`) and two `ON DELETE NO ACTION` FKs (blocking deletion of a `User`
+   * referenced by audited rows; never cascades). Automatic FK indexes and reverse `MJ: Users`
+   * `EntityRelationship` rows are skipped for user-audit columns. Opting out (`true -> false`)
+   * drops the session-user `DEFAULT`, relaxes `NOT NULL` to `NULL`, and stops SP/trigger/runtime
+   * attribution while preserving existing columns and historical data.
+   */
+  trackUserAuditColumns: z.boolean().default(false),
+  /**
+   * Global default nullability for CodeGen-managed system user-audit columns
+   * (`__mj_CreatedByUserID` and `__mj_UpdatedByUserID`).
+   * - `true` (default): columns are nullable (`NULL`); writes without `mj.user_id` safely store `NULL`.
+   * - `false`: columns are `NOT NULL`; writes without `mj.user_id` are hard-rejected by the DB.
+   *   NOTE: Global `userAuditColumnsNullable: false` is ignored for `mjCoreSchema` (e.g. `__mj`)
+   *   so CodeGen's own raw metadata writes and MJ release migrations are never broken; individual
+   *   entities (including core entities if desired) can still opt into `NOT NULL` per-entity via
+   *   `Entity.Configuration.UserAuditColumnsNullable: false`. On populated tables, adopt `NOT NULL`
+   *   in two steps: enable nullable, backfill existing rows with valid `User.ID`s, then set `false`.
+   */
+  userAuditColumnsNullable: z.boolean().default(true),
   excludeTables: excludeTableEntrySchema.array().default([
     { schema: '%', table: 'sys%' },
-    { schema: '%', table: 'flyway_schema_history' }
+    { schema: '%', table: 'flyway_schema_history' },
+    { schema: '%', table: 'UserEffectivePrincipal' },
+    { schema: '%', table: 'SystemEvent' }
   ]),
   /**
    * File-emit behaviour for entity subclasses and GraphQL resolvers.
@@ -732,7 +789,7 @@ const configInfoSchema = z.object({
   fileEmit: fileEmitSchema,
   /**
    * Database-level Row-Level Security enforcement classification and rollout settings.
-   * Ships switched off (`mode: 'off'`) by default.
+   * Defaults to `'sensitive'` rollout enforcement across `SENSITIVE_RLS_ENTITY_NAMES`; set `mode: 'off'` explicitly as an opt-out (`mj rls reconcile --mode off`).
    */
   rlsEnforcement: rlsEnforcementConfigSchema,
   /**
@@ -1104,6 +1161,8 @@ export const DEFAULT_CODEGEN_CONFIG: Partial<ConfigInfo> = {
   graphqlPort: 4000,
   verboseOutput: false,
   metadataDirectory: './metadata',
+  trackUserAuditColumns: false,
+  userAuditColumnsNullable: true,
 
   settings: [
     { name: 'mj_core_schema', value: '__mj' },
@@ -1139,6 +1198,7 @@ export const DEFAULT_CODEGEN_CONFIG: Partial<ConfigInfo> = {
         { RoleName: 'Integration', CanRead: true, CanCreate: true, CanUpdate: true, CanDelete: true },
       ],
     },
+    PermissionDefaultsBySchema: [],
     NameRulesBySchema: [
       {
         SchemaName: '${mj_core_schema}',
@@ -1168,7 +1228,9 @@ export const DEFAULT_CODEGEN_CONFIG: Partial<ConfigInfo> = {
   excludeSchemas: ['sys', 'staging', '__mj'],
   excludeTables: [
     { schema: '%', table: 'sys%' },
-    { schema: '%', table: 'flyway_schema_history' }
+    { schema: '%', table: 'flyway_schema_history' },
+    { schema: '%', table: 'UserEffectivePrincipal' },
+    { schema: '%', table: 'SystemEvent' }
   ],
   customSQLScripts: [],
   dbSchemaJSONOutput: {
@@ -1231,7 +1293,7 @@ const mergedConfig = configSearchResult?.config
   : DEFAULT_CODEGEN_CONFIG;
 
 /** Parse and validate the merged configuration */
-const configParsing = configInfoSchema.safeParse(mergedConfig);
+const configParsing = ConfigInfoSchema.safeParse(mergedConfig);
 // Don't log errors at module load - commands that need config will validate explicitly
 // if (!configParsing.success) {
 //   LogError('Error parsing config file', null, JSON.stringify(configParsing.error.issues, null, 2));
@@ -1269,7 +1331,7 @@ export function InitializeConfig(cwd: string): ConfigInfo {
     ? mergeConfigs(DEFAULT_CODEGEN_CONFIG, userConfigResult.config)
     : DEFAULT_CODEGEN_CONFIG;
 
-  const maybeConfig = configInfoSchema.safeParse(mergedConfig);
+  const maybeConfig = ConfigInfoSchema.safeParse(mergedConfig);
   if (!maybeConfig.success) {
     // Surface schema-validation failures so misconfiguration doesn't silently
     // fall through to an empty configInfo (which then crashes downstream with

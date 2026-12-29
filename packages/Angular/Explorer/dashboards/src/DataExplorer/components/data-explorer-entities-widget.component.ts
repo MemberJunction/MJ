@@ -56,7 +56,7 @@ export interface DataExplorerEntityItem {
  * Standalone compiled Angular dashboard widget surfacing accessible Data Explorer
  * record types and schema counts for rapid navigation on Home and Dashboard surfaces.
  */
-@RegisterClass(BaseDashboardPart, DATA_EXPLORER_ENTITIES_WIDGET_CLASS)
+@RegisterClass(BaseDashboardPart, 'DataExplorerEntitiesWidget')
 @Component({
   standalone: true,
   selector: 'mj-data-explorer-entities-widget',

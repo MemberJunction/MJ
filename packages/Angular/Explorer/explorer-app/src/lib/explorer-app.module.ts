@@ -17,8 +17,8 @@ import { MJExplorerAppComponent } from './explorer-app.component';
 import { MJLoginSlotDirective } from './login-slot.directive';
 import { MJLoginPickerComponent, MJLoginRegionComponent } from '@memberjunction/ng-auth-services';
 import { MJEnvironmentConfig, MJ_ENVIRONMENT, MJ_STARTUP_VALIDATION } from '@memberjunction/ng-bootstrap/types';
-import { ShellModule, StartupValidationService, SystemValidationBannerComponent, ServerConnectivityBannerComponent, TemplateUserBannerComponent } from '@memberjunction/ng-explorer-core';
-import { ConversationsModule } from '@memberjunction/ng-conversations';
+import { GUEST_MEETING_ENDPOINT_CONFIG, ShellModule, StartupValidationService, SystemValidationBannerComponent, ServerConnectivityBannerComponent, TemplateUserBannerComponent } from '@memberjunction/ng-explorer-core';
+import { BrowserTabControlHost, ConversationsModule, MJ_SHARED_SURFACE_CONTROL_HOST } from '@memberjunction/ng-conversations';
 import { FeedbackModule } from '@memberjunction/ng-feedback';
 import { MJServiceWorkerModule, UpdateNotificationComponent } from '@memberjunction/ng-explorer-service-worker';
 
@@ -98,8 +98,24 @@ export class MJExplorerAppModule {
       ngModule: MJExplorerAppModule,
       providers: [
         {
+          provide: MJ_SHARED_SURFACE_CONTROL_HOST,
+          useFactory: () => new BrowserTabControlHost({
+            NavigationSelector: [
+              'mj-app-nav .nav-item', 'button.nav-bar-app-btn', 'mj-app-switcher .app-switcher-button',
+              'mj-app-switcher .app-card', '.rail-view-item[role="button"]', '.rail-shortcut-item[role="button"]',
+              'button.studio-pill',
+            ].join(','),
+            CardSelector: 'mj-card.studio-view-card,mj-card.view-library-card',
+            CardTitleSelector: '.svc-title,.vlc-title',
+          }),
+        },
+        {
           provide: MJ_ENVIRONMENT,
           useValue: environment
+        },
+        {
+          provide: GUEST_MEETING_ENDPOINT_CONFIG,
+          useValue: { GRAPHQL_URI: environment.GRAPHQL_URI }
         },
         {
           provide: MJ_STARTUP_VALIDATION,

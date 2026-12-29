@@ -31,6 +31,14 @@ import { fileURLToPath } from 'url';
 import nunjucks from 'nunjucks';
 import { LOOP_NEXT_STEP_TYPES } from '../agent-types/loop-agent-response-type';
 import { ASK_USER_TOOL, COMPLETE_TASK_TOOL, PAYLOAD_CHANGE_TOOL, SUB_AGENT_TOOL_PREFIX } from '../native-tools/control-tools';
+import {
+    ACTIVATE_SKILL_TOOL, EMIT_UI_COMMANDS_TOOL, EXPAND_MESSAGE_TOOL, HANDOFF_CONVERSATION_TOOL,
+    RUN_CLIENT_TOOLS_TOOL, RUN_FOREACH_TOOL, RUN_PIPELINE_TOOL, RUN_WHILE_TOOL,
+    SUBMIT_PLAN_TOOL, SUBMIT_TASK_GRAPH_TOOL,
+} from '../native-tools/loop-control-tools';
+import {
+    ARTIFACT_TOOL, CONVERSATION_TOOL, DECISION_TOOL, MEMORY_WRITE_TOOL, SCRATCHPAD_TOOL,
+} from '../native-tools/framework-tools';
 import { type AgentHandoffRequest, FormatValidationErrors, ValidateTaskGraphSpec } from '@memberjunction/ai-core-plus';
 
 const __dirname_ = dirname(fileURLToPath(import.meta.url));
@@ -285,33 +293,78 @@ describe('OutputExample files', () => {
     });
 });
 
-describe('Loop system prompt — implicit-mode section matches the code', () => {
-    const template = readFileSync(join(TEMPLATES_DIR, 'system/loop-agent-type-system-prompt.template.md'), 'utf8');
-    const start = template.indexOf("_NATIVE_TOOL_CALLING and _NATIVE_CONTROL_FLOW == 'implicit' %}\n## How you act in this mode");
-    const end = template.indexOf('{%- elif actionCount > 0 and _NATIVE_TOOL_CALLING %}', start);
-    const section = start >= 0 && end > start ? template.slice(start, end) : '';
+describe('Loop system prompt — unified implicit-mode control plane matches the code', () => {
+    const templatePath = join(TEMPLATES_DIR, 'system/loop-agent-type-system-prompt.template.md');
+    const resolveIncludes = (filePath: string): string =>
+        readFileSync(filePath, 'utf8').replace(/\{@include\s+([^}]+)\}/g, (_match, rawRelPath: string) =>
+            resolveIncludes(join(filePath, '..', rawRelPath.trim()))
+        );
+    const fullTemplate = resolveIncludes(templatePath);
+    const rawTemplate = readFileSync(templatePath, 'utf8');
+    const start = rawTemplate.indexOf('{% if _IMPLICIT -%}\n# How You Act');
+    const end = rawTemplate.indexOf('{% else -%}\n# Response Format', start);
+    const section = start >= 0 && end > start ? rawTemplate.slice(start, end) : '';
+    const env = new nunjucks.Environment(null, { autoescape: false, throwOnUndefined: false, trimBlocks: false, lstripBlocks: false });
+    const renderedImplicit = env.renderString(fullTemplate, {
+        agentName: 'Implicit Agent',
+        agentDescription: 'Unified implicit control plane test.',
+        agentSpecificPrompt: 'Execute user tasks reliably.',
+        parentAgentName: '',
+        actionCount: 2,
+        subAgentCount: 1,
+        skillCount: 1,
+        skillsCatalog: '- Skill A',
+        clientToolDetails: '- OpenTab',
+        _ARTIFACT_MANIFEST: '[[MANIFEST — envelope]]',
+        _ARTIFACT_MANIFEST_NATIVE: '[[MANIFEST — native]]',
+        _ARTIFACT_TOOLS: '[[ARTIFACT TOOLS]]',
+        _CONVERSATION_TOOLS: '[[CONVERSATION TOOLS — envelope]]',
+        _CONVERSATION_TOOLS_NATIVE: '[[CONVERSATION TOOLS — native]]',
+        _PIPELINE_TOOLS: '[[PIPELINE TOOLS — envelope]]',
+        _PIPELINE_TOOLS_NATIVE: '[[PIPELINE TOOLS — native]]',
+        _MEMORY_WRITES_ENABLED: true,
+        _ARTIFACTS_ENABLED: true,
+        _NATIVE_TOOL_CALLING: true,
+        _NATIVE_CONTROL_FLOW: 'implicit',
+        _NATIVE_CONTROL: { Terminal: 'tool', PayloadChangeTool: true, AskUser: true },
+        planModeActive: true,
+        planApproved: false,
+        __agentTypePromptParams: {
+            includeResponseTypeDefinition: { tasks: true, handoff: true },
+        },
+    });
 
-    it('has an implicit-mode section', () => { expect(section.length).toBeGreaterThan(200); });
-    it('names the control tools the code exports', () => {
-        expect(section).toContain(`\`${ASK_USER_TOOL}\``);
-        expect(section).toContain(`\`${PAYLOAD_CHANGE_TOOL}\``);
+    it('has a unified # How You Act section covering _IMPLICIT', () => { expect(section.length).toBeGreaterThan(500); });
+    it('names all control, framework, and Loop step-transition tools the code exports', () => {
+        for (const tool of [
+            ASK_USER_TOOL, PAYLOAD_CHANGE_TOOL, COMPLETE_TASK_TOOL,
+            SCRATCHPAD_TOOL, MEMORY_WRITE_TOOL, ARTIFACT_TOOL, CONVERSATION_TOOL, DECISION_TOOL,
+            ACTIVATE_SKILL_TOOL, SUBMIT_PLAN_TOOL, RUN_FOREACH_TOOL, RUN_WHILE_TOOL,
+            RUN_PIPELINE_TOOL, SUBMIT_TASK_GRAPH_TOOL, HANDOFF_CONVERSATION_TOOL,
+            RUN_CLIENT_TOOLS_TOOL, EXPAND_MESSAGE_TOOL, EMIT_UI_COMMANDS_TOOL,
+        ]) {
+            expect(section).toContain(`\`${tool}\``);
+            expect(renderedImplicit).toContain(`\`${tool}\``);
+        }
         expect(section).toContain(SUB_AGENT_TOOL_PREFIX);
     });
-    it('tells the model plain text ends the turn', () => { expect(section).toMatch(/plain text/i); });
+    it('tells the model plain text ends the turn', () => { expect(renderedImplicit).toMatch(/plain text/i); });
     it('tells the model complete_task stores the result and finishes in one call', () => {
-        expect(section).toContain(`\`${COMPLETE_TASK_TOOL}\``);
-        expect(section).toMatch(/only call on its turn/i);
+        expect(renderedImplicit).toContain(`\`${COMPLETE_TASK_TOOL}\``);
+        expect(renderedImplicit).toMatch(/Inline write tools .* may share this turn, but finish all Actions, sub-agents, step-transition tools, and read tools first/i);
     });
-    it('tells the model not to ask when a sub-agent or Action can supply the answer (Plan B, Task 2)', () => {
-        expect(section).toMatch(/never for work a sub-agent or an Action can do/i);
+    it('tells the model not to ask when a sub-agent or Action can supply the answer', () => {
+        expect(renderedImplicit).toMatch(/never for work a sub-agent or an Action can do/i);
     });
-    it('never instructs an envelope step the implicit protocol removed', () => {
-        for (const forbidden of ['"type": "Sub-Agent"', "type: 'Sub-Agent'", '"type": "Chat"', "type: 'Chat'", "type: 'Actions'"]) {
-            expect(section).not.toContain(forbidden);
+    it('rendered _IMPLICIT prompt eliminates the JSON envelope entirely (no LoopAgentResponse, taskComplete, nextStep, or finishIf instructions)', () => {
+        for (const forbidden of ['LoopAgentResponse', '"taskComplete"', '"nextStep"', 'type: "Sub-Agent"', 'type: "Chat"', '## Finishing after an action or sub-agent', 'nextStep.finishIf']) {
+            expect(renderedImplicit, forbidden).not.toContain(forbidden);
         }
+        expect(renderedImplicit).toContain('[[PIPELINE TOOLS — native]]');
+        expect(renderedImplicit).not.toContain('[[PIPELINE TOOLS — envelope]]');
     });
     it('drops Sub-Agent and Chat from the nextStep.type union in implicit mode', () => {
-        expect(template).toContain("{% if _NATIVE_CONTROL_FLOW != 'implicit' %}'Sub-Agent' | 'Chat' | {% endif %}");
+        expect(rawTemplate).toContain("{% if _NATIVE_CONTROL_FLOW != 'implicit' %}'Sub-Agent' | 'Chat' | {% endif %}");
     });
 });
 

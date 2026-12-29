@@ -4,7 +4,7 @@ import 'reflect-metadata';
 
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import type { IMetadataProvider, UserInfo } from '@memberjunction/core';
-import type { MJAIAgentSessionEntity } from '@memberjunction/core-entities';
+import { ArtifactPermissionEngine, ConversationEngine, type MJAIAgentSessionEntity } from '@memberjunction/core-entities';
 import type { BridgeDisconnectReason } from '@memberjunction/ai-bridge-base';
 import type { AgentRoomSession, StartAgentRoomSessionParams } from '@memberjunction/livekit-room-server';
 
@@ -26,7 +26,21 @@ const h = vi.hoisted(() => ({
   setAgentVisionResolver: vi.fn(),
   setFailedStartRecorder: vi.fn(),
   getBridgeRuntime: vi.fn(),
-  stopRecording: vi.fn(async () => ({ EgressID: 'eg-1', RoomName: 'room-1', Status: 'EGRESS_COMPLETE' })),
+  stopRecording: vi.fn(async () => ({ EgressID: 'eg-1', RoomName: 'room-1', Status: 'EGRESS_COMPLETE', OutputLocation: 'room-1/seg-1.mp4', OutputDurationMs: 32_000 })),
+  pauseMeetingRecording: vi.fn(async (roomName: string, egressID?: string) => ({
+    EgressID: egressID ?? 'eg-1',
+    RoomName: roomName,
+    Status: 'EGRESS_COMPLETE',
+    OutputLocation: `${roomName}/seg-1.mp4`,
+    OutputSizeBytes: 2048,
+    OutputDurationMs: 28_000,
+    SegmentID: 'seg-1',
+    SegmentIndex: 1,
+    RecordingMode: 'Composite',
+    Paused: true,
+  })),
+  setRoomE2EE: vi.fn(async () => null),
+  updateRoomE2EEState: vi.fn(async () => ({ Success: true })),
   setAgentVision: vi.fn(async (): Promise<{ Success: boolean; NotInRoom?: boolean; ErrorMessage?: string }> => ({ Success: true })),
   writeConsentAudit: vi.fn(async () => undefined),
   getRoomForEgress: vi.fn(async (_id: string): Promise<string | undefined> => 'room-1'),
@@ -34,12 +48,18 @@ const h = vi.hoisted(() => ({
   stopAllAgentsInRoom: vi.fn(async (_roomName: string, _reason?: BridgeDisconnectReason): Promise<number> => 1),
   getRoomForBridge: vi.fn((_id: string): string | undefined => 'room-1'),
   sessionClosedHook: vi.fn(async () => undefined),
+  broadcastModerationEvent: vi.fn(async () => ({ Success: true })),
+  broadcastCallControlEvent: vi.fn(async (): Promise<{ Success: boolean; ErrorMessage?: string }> => ({ Success: true })),
+  getAgentsInRoom: vi.fn((_roomName: string): Array<Record<string, unknown>> => []),
 }));
 
 // These two are instantiated with `new` by the resolver, so they must be constructible. They were
 // `vi.fn(() => ({...}))`, which vitest 3 tolerated as a constructor but vitest 4 rejects with
 // "is not a constructor" — classes express the intent and work under both.
-vi.mock('@memberjunction/livekit-room-server', () => ({
+vi.mock('@memberjunction/livekit-room-server', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('@memberjunction/livekit-room-server')>();
+  return {
+  ...actual,
   LiveKitTokenService: class {
     MintClientToken = h.mintClientToken;
   },
@@ -55,6 +75,7 @@ vi.mock('@memberjunction/livekit-room-server', () => ({
       StopAgentRoomSession: h.stopAgentRoomSession,
       StopAllAgentsInRoom: h.stopAllAgentsInRoom,
       GetRoomForBridge: h.getRoomForBridge,
+      GetAgentsInRoom: h.getAgentsInRoom,
     },
   },
   LiveKitUserIdentity: (id: string) => `user-${id}`.toLowerCase(),
@@ -82,8 +103,21 @@ vi.mock('@memberjunction/livekit-room-server', () => ({
   })(),
   LiveKitParticipantService: class {
     SetAgentVision = h.setAgentVision;
+    RemoveParticipant = vi.fn(async () => ({ Success: true }));
+    BroadcastModerationEvent = h.broadcastModerationEvent;
+    BroadcastCallControlEvent = h.broadcastCallControlEvent;
+    UpdateRoomE2EEState = h.updateRoomE2EEState;
+    IsConfigured = true;
   },
-}));
+  LiveKitRoomRegistryService: {
+    Instance: {
+      GetTurnState: vi.fn(async () => null),
+      AdjustSessionBridgeCount: vi.fn(async () => null),
+      SetRoomE2EE: h.setRoomE2EE,
+    },
+  },
+  };
+});
 
 // Mock the consent audit writer so the thin resolver is tested in isolation. Its own behavior is covered by
 // agentVisionConsentAudit.test.ts.
@@ -95,6 +129,7 @@ vi.mock('../resolvers/agentVisionConsentAudit', () => ({
 // into this thin resolver test (the binding only needs the symbol to exist).
 vi.mock('@memberjunction/ai-agents', () => ({
   CreateBridgeRealtimeSession: vi.fn(),
+  CreateBridgeSessionTranscriptSink: vi.fn((opts: unknown) => ({ _sinkOpts: opts })),
   FinalizeBridgeCoAgentRuns: vi.fn(),
   GetRealtimeModelVoices: vi.fn(),
   CreateBridgeRoomTranscriptSink: vi.fn(),
@@ -123,13 +158,16 @@ vi.mock('../resolvers/meetingRecordingRegistration', () => ({
 // meetingRecordingStorage.test.ts.
 vi.mock('../resolvers/meetingRecordingStorage', () => ({
   StartMeetingRoomRecording: vi.fn(async (roomName: string, _user: unknown, _provider: unknown, layout?: string) => h.startRecording({ RoomName: roomName, Layout: layout })),
+  PauseMeetingRoomRecording: vi.fn(async (roomName: string, egressID?: string) => h.pauseMeetingRecording(roomName, egressID)),
+  ResumeMeetingRoomRecording: vi.fn(async (roomName: string, _user: unknown, _provider: unknown, opts?: unknown) => h.startRecording({ RoomName: roomName, Options: opts })),
 }));
 
 import { buildSchema, Query, Resolver } from 'type-graphql';
 import type { GraphQLObjectType } from 'graphql';
 import { GetRealtimeModelVoices } from '@memberjunction/ai-agents';
+import { RegisterMeetingRecordingFile } from '../resolvers/meetingRecordingRegistration';
 import { StartMeetingRoomRecording } from '../resolvers/meetingRecordingStorage';
-import { RealtimeBridgeResolver, MintLiveKitClientTokenInput, LiveKitRecordingInput, SetLiveKitAgentVisionInput, StartLiveKitAgentRoomSessionInput, RealtimeModelVoicesResult } from '../resolvers/RealtimeBridgeResolver';
+import { RealtimeBridgeResolver, LiveKitRoomAgentInfo, MintLiveKitClientTokenInput, LiveKitRecordingInput, PauseLiveKitRecordingInput, SetLiveKitAgentVisionInput, StartLiveKitAgentRoomSessionInput, RealtimeModelVoicesResult } from '../resolvers/RealtimeBridgeResolver';
 import { RoomAuthorizationService } from '@memberjunction/livekit-room-server';
 import type { AppContext } from '../types.js';
 import type { SessionManager } from '../agentSessions/SessionManager.js';
@@ -277,7 +315,11 @@ describe('RealtimeBridgeResolver', () => {
       expect(result.Success).toBe(true);
       expect(result.EgressID).toBe('eg-1');
       expect(result.Status).toBe('EGRESS_ACTIVE');
-      expect(StartMeetingRoomRecording).toHaveBeenCalledWith('room-1', resolver.user, null, 'grid'); // this suite's context has no provider
+      expect(StartMeetingRoomRecording).toHaveBeenCalledWith('room-1', resolver.user, null, {
+        Layout: 'grid',
+        RecordingMode: 'Composite',
+        E2EEEnabled: undefined,
+      }); // this suite's context has no provider
     });
 
     it('stops a recording, registers the MP4, and returns the RecordingFileID', async () => {
@@ -311,6 +353,81 @@ describe('RealtimeBridgeResolver', () => {
       const result = await resolver.StartLiveKitRecording(input, ctx);
       expect(result.Success).toBe(false);
       expect(result.ErrorMessage).toMatch(/current user/i);
+    });
+
+    it('P0-1: refuses cross-room PauseLiveKitRoomRecording with FORBIDDEN and never registers victim file', async () => {
+      vi.mocked(RegisterMeetingRecordingFile).mockClear();
+      h.pauseMeetingRecording.mockRejectedValueOnce(new Error("FORBIDDEN: Recording egress 'eg-victim' does not belong to room 'room-attacker'."));
+
+      const input = Object.assign(new PauseLiveKitRecordingInput(), { RoomName: 'room-attacker', EgressID: 'eg-victim' });
+      const result = await resolver.PauseLiveKitRoomRecording(input, ctx);
+      expect(result.Success).toBe(false);
+      expect(result.ErrorMessage).toMatch(/FORBIDDEN/);
+      expect(RegisterMeetingRecordingFile).not.toHaveBeenCalled();
+    });
+
+    it('P0-1: refuses StopLiveKitRecording with FORBIDDEN when LiveKit egress room disagrees with MeetingRecordingSegment room', async () => {
+      h.getRoomForEgress.mockResolvedValueOnce('room-livekit-a');
+      h.stopRecording.mockClear();
+      const mismatchProvider = {
+        RunView: vi.fn(async (params: { EntityName: string }) => {
+          if (params.EntityName === 'MJ: Meeting Recording Segments') {
+            return { Success: true, Results: [{ MeetingID: 'mtg-b' }] };
+          }
+          if (params.EntityName === 'MJ: Meetings') {
+            return { Success: true, Results: [{ RoomName: 'room-segment-b' }] };
+          }
+          return { Success: true, Results: [] };
+        }),
+      } as unknown as IMetadataProvider;
+      const providerCtx = { providers: [{ type: 'Read-Write', provider: mismatchProvider }] } as unknown as AppContext;
+
+      const res = await resolver.StopLiveKitRecording('eg-mismatch', providerCtx);
+      expect(res.Success).toBe(false);
+      expect(res.ErrorMessage).toMatch(/FORBIDDEN/);
+      expect(h.stopRecording).not.toHaveBeenCalled();
+    });
+
+    it('P2: authorizeHostRecordingMutation fails closed when meeting lookup fails or meeting load returns null', async () => {
+      const failingProvider = {
+        RunView: vi.fn(async () => ({ Success: false, Results: [], ErrorMessage: 'DB timeout' })),
+      } as unknown as IMetadataProvider;
+      const failCtx = { providers: [{ type: 'Read-Write', provider: failingProvider }] } as unknown as AppContext;
+
+      const input = Object.assign(new LiveKitRecordingInput(), { RoomName: 'mj-mtg-fail-closed' });
+      const res = await resolver.StartLiveKitRecording(input, failCtx);
+      expect(res.Success).toBe(false);
+      expect(res.ErrorMessage).toMatch(/FORBIDDEN|Unable to verify/i);
+    });
+
+    it('P1-3: forwards OutputDurationMs from PauseLiveKitRoomRecording and StopLiveKitRecording into RegisterMeetingRecordingFile', async () => {
+      vi.mocked(RegisterMeetingRecordingFile).mockClear();
+      const pauseInput = Object.assign(new PauseLiveKitRecordingInput(), { RoomName: 'room-1', EgressID: 'eg-1' });
+      const pauseRes = await resolver.PauseLiveKitRoomRecording(pauseInput, ctx);
+      expect(pauseRes.Success).toBe(true);
+      expect(RegisterMeetingRecordingFile).toHaveBeenCalledWith(
+        expect.objectContaining({ EgressID: 'eg-1', OutputDurationMs: 28_000, OutputSizeBytes: 2048 }),
+        resolver.user,
+        null,
+      );
+
+      vi.mocked(RegisterMeetingRecordingFile).mockClear();
+      const stopRes = await resolver.StopLiveKitRecording('eg-1', ctx);
+      expect(stopRes.Success).toBe(true);
+      expect(RegisterMeetingRecordingFile).toHaveBeenCalledWith(
+        expect.objectContaining({ EgressID: 'eg-1', OutputDurationMs: 32_000 }),
+        resolver.user,
+        null,
+      );
+    });
+
+    it('P1-4: persists server-authoritative E2EE state when MintLiveKitClientToken receives E2EEEnabled: true', async () => {
+      h.setRoomE2EE.mockClear();
+      const mintInput = Object.assign(new MintLiveKitClientTokenInput(), { RoomName: 'room-e2ee-mint', E2EEEnabled: true });
+      const mintRes = await resolver.MintLiveKitClientToken(mintInput, ctx);
+      expect(mintRes.Success).toBe(true);
+      expect(h.setRoomE2EE).toHaveBeenCalledWith('room-e2ee-mint', true, expect.anything(), null);
+      expect(h.updateRoomE2EEState).toHaveBeenCalledWith('room-e2ee-mint', true);
     });
   });
 
@@ -395,6 +512,23 @@ describe('RealtimeBridgeResolver', () => {
         expect.objectContaining({ RoomName: 'room-h', AgentID: 'target-agent', AgentName: 'Sage', CallerLabel: 'Amith', RealtimeVoice: 'echo' }),
       );
       expect(h.startAgentRoomSession).not.toHaveBeenCalled();
+    });
+
+    it('forwards the caller-picked PreferredAvatarId to the handoff-capable starter', async () => {
+      const starter = vi.fn(async () => ({ SessionBridgeID: 'bridge-h' }));
+      h.handoffDeps.AgentStarter = starter;
+      await resolver.StartLiveKitAgentRoomSession(input({ EnableHandoff: true, PreferredAvatarId: 'Avery' }), ctx);
+      expect(starter).toHaveBeenCalledWith(expect.objectContaining({ PreferredAvatarId: 'Avery' }));
+    });
+
+    it('forwards the caller-picked PreferredAvatarId to the standard coordinator start', async () => {
+      await resolver.StartLiveKitAgentRoomSession(input({ PreferredAvatarId: 'Avery' }), ctx);
+      expect(h.startAgentRoomSession).toHaveBeenCalledWith(expect.objectContaining({ PreferredAvatarId: 'Avery' }));
+    });
+
+    it('leaves PreferredAvatarId unset when the caller picked none (the agent keeps its own avatar)', async () => {
+      await resolver.StartLiveKitAgentRoomSession(input(), ctx);
+      expect(h.startAgentRoomSession.mock.calls[0][0].PreferredAvatarId).toBeUndefined();
     });
 
     it('falls back to the standard room start when handoff is requested but the server cannot do it', async () => {
@@ -738,6 +872,126 @@ describe('RealtimeBridgeResolver', () => {
       expect(result.ErrorMessage).toBe('User is not authorized for this room.');
       expect(h.startRecording).not.toHaveBeenCalled();
     });
+
+    it('A-P0-1: applies @RefuseScopeLimitedPrincipals() middleware to MintLiveKitClientToken and StartLiveKitAgentRoomSession', async () => {
+      const { IsRefusedToScopeLimitedPrincipals } = await import('../auth/scopeLimitedAccess.js');
+      expect(IsRefusedToScopeLimitedPrincipals(RealtimeBridgeResolver, 'MintLiveKitClientToken')).toBe(true);
+      expect(IsRefusedToScopeLimitedPrincipals(RealtimeBridgeResolver, 'StartLiveKitAgentRoomSession')).toBe(true);
+    });
+
+    it('B-P1-4 & B-P0-1: stamps host role on MintLiveKitClientToken when IsMeetingHost is true and broadcasts RecordingStopped on StopLiveKitRecording', async () => {
+      RoomAuthorizationService.Instance.SetAuthorizerForTesting(async () => ({
+        Authorized: true,
+        IsMeetingHost: true,
+      }));
+      const mintInput = Object.assign(new MintLiveKitClientTokenInput(), { RoomName: 'host-room' });
+      const mintRes = await resolver.MintLiveKitClientToken(mintInput, ctx);
+      expect(mintRes.Success).toBe(true);
+      expect(h.mintClientToken).toHaveBeenCalledWith('host-room', expect.any(String), expect.any(String), undefined, 'host');
+
+      h.broadcastModerationEvent.mockClear();
+      const stopRes = await resolver.StopLiveKitRecording('eg-1', ctx);
+      expect(stopRes.Success).toBe(true);
+      expect(h.broadcastModerationEvent).toHaveBeenCalledWith(
+        'room-1',
+        expect.objectContaining({ Action: 'RecordingStopped' }),
+      );
+    });
+  });
+
+  describe('GetLiveKitRoomAgents', () => {
+    type BridgeRow = { ID: string; AgentSessionID: string; BotParticipantID: string | null };
+    type SessionRow = { ID: string; Agent: string | null };
+    const providerCtx = (bridges: BridgeRow[], sessions: SessionRow[], bridgeSuccess = true) => {
+      const runView = vi.fn(async (params: { EntityName: string; ExtraFilter?: string }) => {
+        if (params.EntityName === 'MJ: AI Agent Session Bridges') {
+          return { Success: bridgeSuccess, Results: bridgeSuccess ? bridges : [], ErrorMessage: bridgeSuccess ? undefined : 'DB down' };
+        }
+        if (params.EntityName === 'MJ: AI Agent Sessions') {
+          return { Success: true, Results: sessions };
+        }
+        return { Success: true, Results: [] };
+      });
+      const provider = { RunView: runView } as unknown as IMetadataProvider;
+      return { runView, context: { providers: [{ type: 'Read-Write', provider }] } as unknown as AppContext };
+    };
+
+    beforeEach(() => {
+      h.getAgentsInRoom.mockReset();
+      h.getAgentsInRoom.mockReturnValue([]);
+    });
+
+    it('types TargetAgentID as a nullable string and the rest as required strings', async () => {
+      const schema = await buildSchema({ resolvers: [RoomAgentsProbeResolver], validate: false });
+      const fields = (schema.getType('LiveKitRoomAgentInfo') as GraphQLObjectType).getFields();
+      expect(String(fields['SessionBridgeID'].type)).toBe('String!');
+      expect(String(fields['AgentSessionID'].type)).toBe('String!');
+      expect(String(fields['Name'].type)).toBe('String!');
+      expect(String(fields['BotIdentity'].type)).toBe('String!');
+      expect(String(fields['TargetAgentID'].type)).toBe('String');
+    });
+
+    it("returns this instance's live roster with the voiced target agent", async () => {
+      h.getAgentsInRoom.mockReturnValue([
+        { SessionBridgeID: 'b1', AgentSessionID: 's1', Names: ['Sage', 'sage'], BotIdentity: 'bot-s1', TargetAgentID: 't1' },
+      ]);
+      const { context } = providerCtx([], []);
+      const result = await resolver.GetLiveKitRoomAgents('room-1', context);
+      expect(h.getAgentsInRoom).toHaveBeenCalledWith('room-1');
+      expect(result).toEqual([{ SessionBridgeID: 'b1', AgentSessionID: 's1', Name: 'Sage', BotIdentity: 'bot-s1', TargetAgentID: 't1' }]);
+    });
+
+    it('adds agents hosted by another instance from the durable bridge rows, named from their sessions, without duplicating local ones', async () => {
+      h.getAgentsInRoom.mockReturnValue([{ SessionBridgeID: 'B1', AgentSessionID: 's1', Names: ['Sage'], BotIdentity: 'bot-s1', TargetAgentID: 't1' }]);
+      const { context, runView } = providerCtx(
+        [
+          { ID: 'b1', AgentSessionID: 's1', BotParticipantID: 'bot-s1' }, // same bridge as the local one, different case
+          { ID: 'b2', AgentSessionID: 's2', BotParticipantID: 'bot-s2' },
+          { ID: 'b3', AgentSessionID: 's3', BotParticipantID: null },
+        ],
+        [{ ID: 's2', Agent: 'Demo' }],
+      );
+      const result = await resolver.GetLiveKitRoomAgents("room-'1", context);
+
+      expect(result.map((a) => a.SessionBridgeID)).toEqual(['B1', 'b2', 'b3']);
+      expect(result[1]).toEqual({ SessionBridgeID: 'b2', AgentSessionID: 's2', Name: 'Demo', BotIdentity: 'bot-s2' });
+      expect(result[2].Name).toBe('Agent');
+      expect(result[2].BotIdentity.length).toBeGreaterThan(0);
+      const bridgeQuery = runView.mock.calls.find((c) => c[0].EntityName === 'MJ: AI Agent Session Bridges')?.[0];
+      expect(bridgeQuery?.ExtraFilter).toContain("ExternalConnectionID = 'room-''1'");
+      expect(bridgeQuery?.ExtraFilter).toContain("Status IN ('Connected','Connecting')");
+    });
+
+    it('still returns the local roster when the durable bridge lookup fails', async () => {
+      h.getAgentsInRoom.mockReturnValue([{ SessionBridgeID: 'b1', AgentSessionID: 's1', Names: ['Sage'], BotIdentity: 'bot-s1' }]);
+      const { context } = providerCtx([], [], false);
+      const result = await resolver.GetLiveKitRoomAgents('room-1', context);
+      expect(result.map((a) => a.SessionBridgeID)).toEqual(['b1']);
+    });
+
+    it('returns [] for an unauthenticated caller', async () => {
+      resolver.user = undefined;
+      const { context, runView } = providerCtx([{ ID: 'b2', AgentSessionID: 's2', BotParticipantID: null }], []);
+      expect(await resolver.GetLiveKitRoomAgents('room-1', context)).toEqual([]);
+      expect(runView).not.toHaveBeenCalled();
+    });
+
+    it('returns [] for a caller not authorized for the room, without reading the roster', async () => {
+      RoomAuthorizationService.Instance.SetAuthorizerForTesting(async () => ({ Authorized: false, Reason: 'nope' }));
+      h.getAgentsInRoom.mockReturnValue([{ SessionBridgeID: 'b1', AgentSessionID: 's1', Names: ['Sage'] }]);
+      const { context, runView } = providerCtx([{ ID: 'b2', AgentSessionID: 's2', BotParticipantID: null }], []);
+      expect(await resolver.GetLiveKitRoomAgents('private-room', context)).toEqual([]);
+      expect(h.getAgentsInRoom).not.toHaveBeenCalled();
+      expect(runView).not.toHaveBeenCalled();
+    });
+
+    it('returns [] instead of throwing when the lookup errors', async () => {
+      h.getAgentsInRoom.mockImplementation(() => {
+        throw new Error('boom');
+      });
+      const { context } = providerCtx([], []);
+      expect(await resolver.GetLiveKitRoomAgents('room-1', context)).toEqual([]);
+    });
   });
 
   describe('GetRealtimeModelVoices', () => {
@@ -769,6 +1023,358 @@ describe('RealtimeBridgeResolver', () => {
       expect(await resolver.GetRealtimeModelVoices(ctx)).toEqual(models);
     });
   });
+
+  describe('ConversationID context/ownership and opt-in bridged L0 call-control tools (F-4..F-8 / F-10)', () => {
+    afterEach(() => {
+      vi.useRealTimers();
+    });
+
+    it('rejects a ConversationID owned by a different user without starting the agent', async () => {
+      const convProvider = {
+        GetEntityObject: async (entityName: string) => {
+          if (entityName === 'MJ: Conversations') {
+            return {
+              UserID: 'someone-else',
+              Load: async () => true,
+            };
+          }
+          throw new Error(`Unexpected entity ${entityName}`);
+        },
+      } as unknown as IMetadataProvider;
+      const convCtx = { providers: [{ type: 'Read-Write', provider: convProvider }] } as unknown as AppContext;
+      const createSessionSpy = vi.spyOn(sessionManagerOf(resolver), 'CreateSession');
+      h.startAgentRoomSession.mockClear();
+
+      const res = await resolver.StartLiveKitAgentRoomSession(
+        Object.assign(new StartLiveKitAgentRoomSessionInput(), {
+          AgentID: 'co-agent',
+          TargetAgentID: 'target-agent',
+          ConversationID: 'conv-foreign-1',
+        }),
+        convCtx,
+      );
+
+      expect(res.Success).toBe(false);
+      expect(res.ErrorMessage).toMatch(/unauthorized or invalid conversationid/i);
+      expect(createSessionSpy).not.toHaveBeenCalled();
+      expect(h.startAgentRoomSession).not.toHaveBeenCalled();
+    });
+
+    it('does not expose L0 call-control tools when EnableCallControl is absent or false (F-5)', async () => {
+      vi.spyOn(sessionManagerOf(resolver), 'CreateSession').mockResolvedValueOnce({ ID: 'AS-web-1' } as unknown as MJAIAgentSessionEntity);
+      h.startAgentRoomSession.mockResolvedValueOnce({
+        SessionBridgeID: 'bridge-web-1',
+        RoomName: 'mj-web-room',
+        ServerUrl: 'wss://lk.example',
+      });
+
+      const res = await resolver.StartLiveKitAgentRoomSession(
+        Object.assign(new StartLiveKitAgentRoomSessionInput(), {
+          AgentID: 'co-agent',
+          TargetAgentID: 'target-agent',
+          // RoomName omitted (as web Explorer does) and EnableCallControl omitted
+        }),
+        ctx,
+      );
+
+      expect(res.Success).toBe(true);
+      const passedParams = h.startAgentRoomSession.mock.calls.at(-1)?.[0] as {
+        Host?: {
+          HostTools?: Array<{ Name: string }>;
+          HostFraming?: string;
+          OnModelSession?: (session: object) => void;
+        };
+      };
+      expect(passedParams.Host?.HostTools).toBeUndefined();
+      expect(passedParams.Host?.HostFraming).toBeUndefined();
+      expect(passedParams.Host?.OnModelSession).toBeUndefined();
+    });
+
+    it('passes verified ConversationID to CreateSession and hydrates prior history + artifacts into Host (F-4 / F-6)', async () => {
+      vi.spyOn(ConversationEngine, 'BranchPathFilterFresh').mockResolvedValueOnce("ConversationID='conv-owned-1'");
+      vi.spyOn(ArtifactPermissionEngine.Instance, 'ResolvePermissions').mockResolvedValueOnce({
+        CanRead: true,
+        CanEdit: false,
+        CanShare: false,
+        CanDelete: false,
+      } as never);
+
+      const convProvider = {
+        GetEntityObject: async (entityName: string) => {
+          if (entityName === 'MJ: Conversations') {
+            return {
+              UserID: 'u1', // lowercase to verify UUIDsEqual case-insensitivity against 'U1'
+              Load: async (id: string) => id === 'conv-owned-1',
+            };
+          }
+          throw new Error(`Unexpected entity ${entityName}`);
+        },
+        RunView: vi.fn(async (params: { EntityName: string }) => {
+          if (params.EntityName === 'MJ: Conversation Details') {
+            return {
+              Success: true,
+              Results: [
+                { ID: 'd1', Role: 'User', Message: 'Review Q4 revenue', HiddenToUser: false, AgentSessionID: null },
+                { ID: 'd2', Role: 'AI', Message: 'Internal scratchpad', HiddenToUser: true, AgentSessionID: null },
+                { ID: 'd3', Role: 'AI', Message: 'Q4 revenue is up 18%.', HiddenToUser: false, AgentSessionID: null },
+              ],
+            };
+          }
+          if (params.EntityName === 'MJ: Conversation Detail Artifacts') {
+            return {
+              Success: true,
+              Results: [{ ConversationDetailID: 'd3', ArtifactVersionID: 'ver-1' }],
+            };
+          }
+          if (params.EntityName === 'MJ: Artifact Versions') {
+            return {
+              Success: true,
+              Results: [{ ID: 'ver-1', ArtifactID: 'art-1', VersionNumber: 2, Name: 'Q4 Deck v2' }],
+            };
+          }
+          if (params.EntityName === 'MJ: Artifacts') {
+            return {
+              Success: true,
+              Results: [{ ID: 'art-1', Name: 'Q4 Revenue Deck', Type: 'Slides' }],
+            };
+          }
+          return { Success: true, Results: [] };
+        }),
+      } as unknown as IMetadataProvider;
+      const convCtx = { providers: [{ type: 'Read-Write', provider: convProvider }] } as unknown as AppContext;
+      const createSessionSpy = vi
+        .spyOn(sessionManagerOf(resolver), 'CreateSession')
+        .mockResolvedValueOnce({ ID: 'AS-owned-1' } as unknown as MJAIAgentSessionEntity);
+      h.startAgentRoomSession.mockResolvedValueOnce({
+        SessionBridgeID: 'bridge-owned-1',
+        RoomName: 'mj-generated',
+        ServerUrl: 'wss://lk.example',
+      });
+
+      const res = await resolver.StartLiveKitAgentRoomSession(
+        Object.assign(new StartLiveKitAgentRoomSessionInput(), {
+          AgentID: 'co-agent',
+          TargetAgentID: 'target-agent',
+          ConversationID: 'conv-owned-1',
+          EnableCallControl: true,
+        }),
+        convCtx,
+      );
+
+      expect(res.Success).toBe(true);
+      expect(createSessionSpy).toHaveBeenCalledWith(
+        expect.objectContaining({
+          agentID: 'co-agent',
+          userID: 'U1',
+          conversationID: 'conv-owned-1',
+          conversationOwnershipVerified: true,
+        }),
+        expect.anything(),
+        convProvider,
+      );
+
+      const passedParams = h.startAgentRoomSession.mock.calls.at(-1)?.[0] as {
+        Host?: {
+          ConversationID?: string;
+          ConversationMessages?: Array<{ role: string; content: string }>;
+          ConversationArtifacts?: Array<{ ArtifactID: string; Name: string; Type?: string; LatestVersionID?: string; LatestVersionNumber?: number }>;
+          TranscriptSink?: unknown;
+          HostTools?: Array<{ Name: string; Description: string }>;
+          HostFraming?: string;
+        };
+      };
+      expect(passedParams.Host?.ConversationID).toBe('conv-owned-1');
+      expect(passedParams.Host?.ConversationMessages).toEqual([
+        { role: 'user', content: 'Review Q4 revenue' },
+        { role: 'assistant', content: 'Q4 revenue is up 18%.' },
+      ]);
+      expect(passedParams.Host?.ConversationArtifacts).toEqual([
+        {
+          ArtifactID: 'art-1',
+          Name: 'Q4 Revenue Deck',
+          Type: 'Slides',
+          LatestVersionID: 'ver-1',
+          LatestVersionNumber: 2,
+        },
+      ]);
+      expect(passedParams.Host?.TranscriptSink).toEqual({
+        _sinkOpts: {
+          ConversationID: 'conv-owned-1',
+          AgentSessionID: 'AS-owned-1',
+          AgentID: 'target-agent',
+        },
+      });
+      expect(passedParams.Host?.HostTools?.map((t) => t.Name)).toEqual(['EndVoiceCall', 'StopScreenShare', 'StopCamera']);
+      // Tool description and HostFraming agree on calling EndVoiceCall first, then saying goodbye (F-7).
+      const endTool = passedParams.Host?.HostTools?.find((t) => t.Name === 'EndVoiceCall');
+      expect(endTool?.Description).toMatch(/call EndVoiceCall first, then say a brief goodbye/i);
+      expect(passedParams.Host?.HostFraming).toMatch(/call EndVoiceCall first and then say a brief goodbye/i);
+    });
+
+    it('executes bound OnModelSession handler for EndVoiceCall, StopCamera, StopScreenShare, handles failures, and schedules delayed StopAgentRoomSession (F-7 / F-8)', async () => {
+      vi.useFakeTimers();
+      h.broadcastCallControlEvent.mockClear();
+      h.stopAgentRoomSession.mockClear();
+
+      vi.spyOn(sessionManagerOf(resolver), 'CreateSession').mockResolvedValueOnce({ ID: 'AS-cc-1' } as unknown as MJAIAgentSessionEntity);
+      h.startAgentRoomSession.mockResolvedValueOnce({
+        SessionBridgeID: 'bridge-cc-1',
+        RoomName: 'room-cc-1',
+        ServerUrl: 'wss://lk.example',
+      });
+
+      const res = await resolver.StartLiveKitAgentRoomSession(
+        Object.assign(new StartLiveKitAgentRoomSessionInput(), {
+          AgentID: 'co-agent',
+          TargetAgentID: 'target-agent',
+          RoomName: 'room-cc-1',
+          EnableCallControl: true,
+        }),
+        ctx,
+      );
+      expect(res.Success).toBe(true);
+
+      const passedParams = h.startAgentRoomSession.mock.calls.at(-1)?.[0] as {
+        Host?: { OnModelSession?: (session: object) => void };
+      };
+      expect(passedParams.Host?.OnModelSession).toBeTypeOf('function');
+
+      let installedHandler: { Handles(name: string): boolean; Execute(call: { ToolName: string; Arguments: string }): Promise<string> } | undefined;
+      const modelSession = { id: 'ms-cc-1' };
+      h.getBridgeRuntime.mockReturnValue({
+        SetLocalToolHandler: (handler: typeof installedHandler) => {
+          installedHandler = handler;
+        },
+      });
+
+      passedParams.Host!.OnModelSession!(modelSession);
+      expect(installedHandler).toBeDefined();
+      expect(installedHandler!.Handles('EndVoiceCall')).toBe(true);
+      expect(installedHandler!.Handles('StopCamera')).toBe(true);
+      expect(installedHandler!.Handles('StopScreenShare')).toBe(true);
+      expect(installedHandler!.Handles('NotACallControlTool')).toBe(false);
+
+      // StopCamera success
+      h.broadcastCallControlEvent.mockResolvedValueOnce({ Success: true });
+      const camRes = JSON.parse(await installedHandler!.Execute({ ToolName: 'StopCamera', Arguments: '{}' })) as Record<string, unknown>;
+      expect(camRes).toEqual({ success: true, action: 'StopCamera', dispatched: true });
+      expect(h.broadcastCallControlEvent).toHaveBeenLastCalledWith(
+        'room-cc-1',
+        { Action: 'StopCamera', Reason: undefined },
+        ['user-u1'],
+      );
+      expect(h.stopAgentRoomSession).not.toHaveBeenCalled();
+
+      // StopScreenShare failure propagation
+      h.broadcastCallControlEvent.mockResolvedValueOnce({ Success: false, ErrorMessage: 'room not found' });
+      const screenRes = JSON.parse(await installedHandler!.Execute({ ToolName: 'StopScreenShare', Arguments: '{}' })) as Record<string, unknown>;
+      expect(screenRes).toEqual({ success: false, action: 'StopScreenShare', dispatched: false });
+      expect(h.broadcastCallControlEvent).toHaveBeenLastCalledWith(
+        'room-cc-1',
+        { Action: 'StopScreenShare', Reason: undefined },
+        ['user-u1'],
+      );
+
+      // EndVoiceCall broadcasts targeted packet and schedules StopAgentRoomSession after drain window (5000ms)
+      h.broadcastCallControlEvent.mockResolvedValueOnce({ Success: true });
+      const endRes = JSON.parse(await installedHandler!.Execute({ ToolName: 'EndVoiceCall', Arguments: '{}' })) as Record<string, unknown>;
+      expect(endRes).toMatchObject({ success: true, action: 'EndVoiceCall', dispatched: true });
+      expect(h.broadcastCallControlEvent).toHaveBeenLastCalledWith(
+        'room-cc-1',
+        { Action: 'EndVoiceCall', Reason: 'Agent ended the call' },
+        ['user-u1'],
+      );
+
+      // Not stopped yet before the 5000ms drain window elapses
+      await vi.advanceTimersByTimeAsync(4_900);
+      expect(h.stopAgentRoomSession).not.toHaveBeenCalled();
+
+      // Stopped once the 5000ms drain window elapses
+      await vi.advanceTimersByTimeAsync(200);
+      expect(h.stopAgentRoomSession).toHaveBeenCalledWith('bridge-cc-1', 'Explicit', expect.objectContaining({ ID: 'U1' }), null);
+    });
+
+    it('composes CallControl and TurnTaking local tool handlers in both binding orders (F-8)', async () => {
+      expect(installedTurnToolBinder).toBeTypeOf('function');
+      h.broadcastCallControlEvent.mockResolvedValue({ Success: true });
+
+      const startWithCallControl = async (roomName: string) => {
+        vi.spyOn(sessionManagerOf(resolver), 'CreateSession').mockResolvedValueOnce({ ID: `AS-${roomName}` } as unknown as MJAIAgentSessionEntity);
+        h.startAgentRoomSession.mockResolvedValueOnce({
+          SessionBridgeID: `bridge-${roomName}`,
+          RoomName: roomName,
+          ServerUrl: 'wss://lk.example',
+        });
+        await resolver.StartLiveKitAgentRoomSession(
+          Object.assign(new StartLiveKitAgentRoomSessionInput(), {
+            AgentID: 'co-agent',
+            RoomName: roomName,
+            EnableCallControl: true,
+          }),
+          ctx,
+        );
+        const passedParams = h.startAgentRoomSession.mock.calls.at(-1)?.[0] as {
+          Host?: { OnModelSession?: (session: object) => void };
+        };
+        return passedParams.Host!.OnModelSession!;
+      };
+
+      type LocalHandler = { Handles(name: string): boolean; Execute(call: { ToolName: string; Arguments: string }): Promise<string> };
+
+      // Order A: OnModelSession (CallControl) first, then TurnToolBinder (TurnTaking) second
+      {
+        const onModelSession = await startWithCallControl('room-order-a');
+        const sessionA = { id: 'order-a' };
+        let activeA: LocalHandler | undefined;
+        h.getBridgeRuntime.mockReturnValue({
+          SetLocalToolHandler: (handler: LocalHandler) => {
+            activeA = handler;
+          },
+        });
+        const turnExecA = vi.fn(async () => JSON.stringify({ floor: 'granted' }));
+        onModelSession(sessionA);
+        installedTurnToolBinder!(sessionA, {
+          Handles: (name: string) => name === 'i_am_addressed',
+          Execute: turnExecA,
+        });
+
+        expect(activeA!.Handles('StopCamera')).toBe(true);
+        expect(activeA!.Handles('i_am_addressed')).toBe(true);
+        expect(activeA!.Handles('unknown_tool')).toBe(false);
+        const camOut = JSON.parse(await activeA!.Execute({ ToolName: 'StopCamera', Arguments: '{}' })) as Record<string, unknown>;
+        expect(camOut).toMatchObject({ success: true, action: 'StopCamera' });
+        const turnOut = JSON.parse(await activeA!.Execute({ ToolName: 'i_am_addressed', Arguments: '{}' })) as Record<string, unknown>;
+        expect(turnOut).toEqual({ floor: 'granted' });
+        expect(turnExecA).toHaveBeenCalledTimes(1);
+      }
+
+      // Order B: TurnToolBinder (TurnTaking) first, then OnModelSession (CallControl) second
+      {
+        const onModelSession = await startWithCallControl('room-order-b');
+        const sessionB = { id: 'order-b' };
+        let activeB: LocalHandler | undefined;
+        h.getBridgeRuntime.mockReturnValue({
+          SetLocalToolHandler: (handler: LocalHandler) => {
+            activeB = handler;
+          },
+        });
+        const turnExecB = vi.fn(async () => JSON.stringify({ floor: 'yielded' }));
+        installedTurnToolBinder!(sessionB, {
+          Handles: (name: string) => name === 'yield_turn',
+          Execute: turnExecB,
+        });
+        onModelSession(sessionB);
+
+        expect(activeB!.Handles('StopScreenShare')).toBe(true);
+        expect(activeB!.Handles('yield_turn')).toBe(true);
+        const screenOut = JSON.parse(await activeB!.Execute({ ToolName: 'StopScreenShare', Arguments: '{}' })) as Record<string, unknown>;
+        expect(screenOut).toMatchObject({ success: true, action: 'StopScreenShare' });
+        const turnOut = JSON.parse(await activeB!.Execute({ ToolName: 'yield_turn', Arguments: '{}' })) as Record<string, unknown>;
+        expect(turnOut).toEqual({ floor: 'yielded' });
+        expect(turnExecB).toHaveBeenCalledTimes(1);
+      }
+    });
+  });
 });
 
 /** Exposes the voice-picker result type in a schema of its own, so the test reads the type the client queries. */
@@ -776,6 +1382,15 @@ describe('RealtimeBridgeResolver', () => {
 class VoiceProbeResolver {
   @Query(() => [RealtimeModelVoicesResult])
   RealtimeVoices(): RealtimeModelVoicesResult[] {
+    return [];
+  }
+}
+
+/** Exposes the room-roster result type in a schema of its own, so the test reads the type the client queries. */
+@Resolver()
+class RoomAgentsProbeResolver {
+  @Query(() => [LiveKitRoomAgentInfo])
+  RoomAgents(): LiveKitRoomAgentInfo[] {
     return [];
   }
 }

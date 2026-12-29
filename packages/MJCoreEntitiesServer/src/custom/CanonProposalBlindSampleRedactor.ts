@@ -252,6 +252,11 @@ export class MJAIAgentProposalBlindReviewEntityServer extends MJAIAgentProposalB
         return false;
     }
 
+    public override async Load(ID: string, EntityRelationshipsToLoad?: string[]): Promise<boolean> {
+        const key = CompositeKey.FromID(ID); // first-pk-ok: 'MJ: AI Agent Proposal Blind Reviews' has single GUID PK 'ID'
+        return this.InnerLoad(key, EntityRelationshipsToLoad);
+    }
+
     public override async InnerLoad(
         compositeKey: CompositeKey,
         EntityRelationshipsToLoad?: string[],

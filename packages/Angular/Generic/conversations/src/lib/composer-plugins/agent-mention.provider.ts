@@ -1,5 +1,7 @@
+import { IMetadataProvider, UserInfo } from '@memberjunction/core';
 import { RegisterClass } from '@memberjunction/global';
 import { ComposerTriggerProvider } from '@memberjunction/ng-composer';
+import { MentionAutocompleteService } from '../services/mention-autocomplete.service';
 import { BaseConversationMentionProvider } from './base-conversation-mention.provider';
 
 /**
@@ -16,4 +18,20 @@ export class AgentMentionProvider extends BaseConversationMentionProvider {
   public override readonly TriggerChar: string = '@';
   public override readonly Key: string = 'agent-mentions';
   public override readonly Priority: number = 10;
+
+  /**
+   * Evaluates whether the current '@' scope contains at least one personal derived agent
+   * independently of any typed search query or max-suggestions truncation.
+   */
+  public async HasMyAgentsInScope(
+    contextUser: UserInfo | null,
+    provider: IMetadataProvider | null
+  ): Promise<boolean> {
+    if (!contextUser) {
+      return false;
+    }
+    const engine = MentionAutocompleteService.Instance;
+    await engine.initialize(contextUser, provider ?? undefined);
+    return engine.HasMyAgentsInScope(this.Scope?.AllowedAgentIDs);
+  }
 }

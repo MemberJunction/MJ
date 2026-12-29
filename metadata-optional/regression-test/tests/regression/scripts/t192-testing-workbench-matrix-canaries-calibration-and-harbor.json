@@ -1,0 +1,523 @@
+{
+  "TestId": "64073E28-0ACA-4410-BEA5-27426FC99B34",
+  "AppBuildHash": "",
+  "AppVersion": "",
+  "GoalHash": "caf42e59",
+  "RecordedAt": "2026-12-27T00:10:57.257Z",
+  "Viewport": {
+    "Width": 1280,
+    "Height": 720
+  },
+  "Variables": [],
+  "Steps": [
+    {
+      "Instruction": "There is a Welcome to MemberJunction tour modal blocking the page. I will click 'Not now' (index 44) to dismiss it.",
+      "UrlBefore": "http://localhost:4200/app/home/Home",
+      "Action": {
+        "Method": "click",
+        "Button": "left",
+        "ClickCount": 1,
+        "Target": {
+          "Role": "button",
+          "Name": "Not now",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/mj-tour-host[1]/mj-tour-overlay-presenter[1]/div[2]/div[1]/mj-tour-modal-step[1]/div[1]/div[2]/div[2]/button[2]",
+          "Scope": "dialog:Welcome to MemberJunction",
+          "BoundingBox": {
+            "XMin": 604,
+            "YMin": 461,
+            "XMax": 692,
+            "YMax": 505
+          }
+        }
+      },
+      "Precondition": {
+        "WaitForTarget": true,
+        "ReadyBeacon": false,
+        "UrlPattern": "http://localhost:4200/app/home/Home"
+      }
+    },
+    {
+      "Instruction": "The welcome modal is dismissed. I will click the application switcher button (index 2) to open the dropdown and find the Testing app.",
+      "UrlBefore": "http://localhost:4200/app/home/Home",
+      "Action": {
+        "Method": "click",
+        "Button": "left",
+        "ClickCount": 1,
+        "Target": {
+          "Role": "button",
+          "Name": "Switch application — current: Home",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/header[1]/mj-app-switcher[1]/div[1]/div[1]",
+          "BoundingBox": {
+            "XMin": 62,
+            "YMin": 12,
+            "XMax": 172,
+            "YMax": 48
+          }
+        }
+      },
+      "Precondition": {
+        "WaitForTarget": true,
+        "ReadyBeacon": false,
+        "UrlPattern": "http://localhost:4200/app/home/Home"
+      }
+    },
+    {
+      "Instruction": "The application switcher modal is open and the 'Testing' app link is at index 40. I will click it to open the Testing app.",
+      "UrlBefore": "http://localhost:4200/app/home/Home",
+      "Action": {
+        "Method": "click",
+        "Button": "left",
+        "ClickCount": 1,
+        "Target": {
+          "Role": "link",
+          "Name": "Testing",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/header[1]/mj-app-switcher[1]/div[1]/dialog[1]/div[2]/div[2]/div[35]",
+          "Scope": "group:All applications",
+          "BoundingBox": {
+            "XMin": 502,
+            "YMin": 1180,
+            "XMax": 778,
+            "YMax": 1259
+          }
+        }
+      },
+      "Precondition": {
+        "WaitForTarget": true,
+        "ReadyBeacon": false,
+        "UrlPattern": "http://localhost:4200/app/home/Home"
+      },
+      "Postcondition": {
+        "UrlPattern": "http://localhost:4200/app/testing/Overview"
+      }
+    },
+    {
+      "Instruction": "The Testing Workbench Overview page has finished rendering. I will click the 'Runs' tab (index 6) as the only action of this step to open the Runs and Evidence view.",
+      "UrlBefore": "http://localhost:4200/app/testing/Overview",
+      "Action": {
+        "Method": "click",
+        "Button": "left",
+        "ClickCount": 1,
+        "Target": {
+          "Role": "link",
+          "Name": "Runs",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/header[1]/mj-app-nav[1]/nav[1]/div[3]",
+          "BoundingBox": {
+            "XMin": 503,
+            "YMin": 13,
+            "XMax": 595,
+            "YMax": 47
+          }
+        }
+      },
+      "Precondition": {
+        "WaitForTarget": true,
+        "ReadyBeacon": false,
+        "UrlPattern": "http://localhost:4200/app/testing/Overview"
+      },
+      "Postcondition": {
+        "UrlPattern": "http://localhost:4200/app/testing/Runs"
+      }
+    },
+    {
+      "Instruction": "The Test Runs page has loaded, but a 'Working with a Record' guided tour popup is blocking the center of the screen. I will click 'Not now' (index 61) to dismiss it, and then inspect the 'More 4' navi",
+      "UrlBefore": "http://localhost:4200/app/testing/Runs?range=month",
+      "Action": {
+        "Method": "click",
+        "Button": "left",
+        "ClickCount": 1,
+        "Target": {
+          "Role": "button",
+          "Name": "Not now",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/mj-tour-host[1]/aside[1]/div[2]/button[2]",
+          "Scope": "region:Suggested guided tour",
+          "BoundingBox": {
+            "XMin": 572,
+            "YMin": 648,
+            "XMax": 656,
+            "YMax": 681
+          }
+        }
+      },
+      "Precondition": {
+        "WaitForTarget": true,
+        "ReadyBeacon": false,
+        "UrlPattern": "http://localhost:4200/app/testing/Runs?range=month"
+      }
+    },
+    {
+      "Instruction": "The guided tour modal is dismissed. I will click the 'More 4' navigation button (index 7) to see the remaining tabs in the Testing app (Runs and Evidence, Matrix, Live Canaries, Judges and Calibration",
+      "UrlBefore": "http://localhost:4200/app/testing/Runs?range=month",
+      "Action": {
+        "Method": "click",
+        "Button": "left",
+        "ClickCount": 1,
+        "Target": {
+          "Role": "button",
+          "Name": "More navigation items",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/header[1]/mj-app-nav[1]/nav[1]/div[4]",
+          "BoundingBox": {
+            "XMin": 599,
+            "YMin": 13,
+            "XMax": 717,
+            "YMax": 47
+          }
+        }
+      },
+      "Precondition": {
+        "WaitForTarget": true,
+        "ReadyBeacon": false,
+        "UrlPattern": "http://localhost:4200/app/testing/Runs?range=month"
+      }
+    },
+    {
+      "Instruction": "The 'More 4' dropdown is open, showing Benchmarks (8), Analytics (9), Review & Judges (10), and Canaries (11). I will click 'Canaries' (index 11) to inspect the Live Canaries view.",
+      "UrlBefore": "http://localhost:4200/app/testing/Runs?range=month",
+      "Action": {
+        "Method": "click",
+        "Button": "left",
+        "ClickCount": 1,
+        "Target": {
+          "Role": "link",
+          "Name": "Canaries",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/header[1]/mj-app-nav[1]/div[1]/div[4]",
+          "BoundingBox": {
+            "XMin": 573,
+            "YMin": 174,
+            "XMax": 771,
+            "YMax": 212
+          }
+        }
+      },
+      "Precondition": {
+        "WaitForTarget": true,
+        "ReadyBeacon": false,
+        "UrlPattern": "http://localhost:4200/app/testing/Runs?range=month"
+      },
+      "Postcondition": {
+        "UrlPattern": "http://localhost:4200/app/testing/Canaries"
+      }
+    },
+    {
+      "Instruction": "The Live Canaries page has loaded and shows the honest empty state 'No AI canary experiments configured'. I will now click the 'More 4' navigation button (index 7) to open the dropdown and visit Revie",
+      "UrlBefore": "http://localhost:4200/app/testing/Canaries",
+      "Action": {
+        "Method": "click",
+        "Button": "left",
+        "ClickCount": 1,
+        "Target": {
+          "Role": "button",
+          "Name": "More navigation items",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/header[1]/mj-app-nav[1]/nav[1]/div[4]",
+          "BoundingBox": {
+            "XMin": 599,
+            "YMin": 13,
+            "XMax": 717,
+            "YMax": 47
+          }
+        }
+      },
+      "Precondition": {
+        "WaitForTarget": true,
+        "ReadyBeacon": false,
+        "UrlPattern": "http://localhost:4200/app/testing/Canaries"
+      }
+    },
+    {
+      "Instruction": "The 'More 4' dropdown is open, showing Review & Judges at index 10. I will click it to inspect the Judges and Calibration view.",
+      "UrlBefore": "http://localhost:4200/app/testing/Canaries",
+      "Action": {
+        "Method": "click",
+        "Button": "left",
+        "ClickCount": 1,
+        "Target": {
+          "Role": "link",
+          "Name": "Review & Judges",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/header[1]/mj-app-nav[1]/div[1]/div[3]",
+          "BoundingBox": {
+            "XMin": 573,
+            "YMin": 136,
+            "XMax": 771,
+            "YMax": 174
+          }
+        }
+      },
+      "Precondition": {
+        "WaitForTarget": true,
+        "ReadyBeacon": false,
+        "UrlPattern": "http://localhost:4200/app/testing/Canaries"
+      },
+      "Postcondition": {
+        "UrlPattern": "http://localhost:4200/app/testing/Review%20&%20Judges?view=queue"
+      }
+    },
+    {
+      "Instruction": "I am on the Review & Judges page. I will click the 'Judges & Calibration' sub-tab (index 16) as the only action of this step to verify the Judge Calibration widget, Rubric Comparison Matrix, and Rubri",
+      "UrlBefore": "http://localhost:4200/app/testing/Review%20&%20Judges?view=queue",
+      "Action": {
+        "Method": "click",
+        "Button": "left",
+        "ClickCount": 1,
+        "Target": {
+          "Role": "button",
+          "Name": "Judges & Calibration",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[1]/div[1]/mj-testing-review-resource[1]/app-testing-review[1]/mj-page-layout[1]/mj-page-body[1]/div[1]/div[1]/div[1]/button[3]",
+          "BoundingBox": {
+            "XMin": 312,
+            "YMin": 359,
+            "XMax": 514,
+            "YMax": 398
+          }
+        }
+      },
+      "Precondition": {
+        "WaitForTarget": true,
+        "ReadyBeacon": false,
+        "UrlPattern": "http://localhost:4200/app/testing/Review%20&%20Judges?view=queue"
+      },
+      "Postcondition": {
+        "UrlPattern": "http://localhost:4200/app/testing/Review%20&%20Judges?view=judges"
+      }
+    },
+    {
+      "Instruction": "The Judges & Calibration sub-tab has loaded, showing the Judge Calibration widget ('Insufficient Data', Balanced Agreement 100.0%, Mean |Δ| 0.20) and the Rubric Comparison Matrix ('No submitted evalua",
+      "UrlBefore": "http://localhost:4200/app/testing/Review%20&%20Judges?view=judges",
+      "Action": {
+        "Method": "scroll",
+        "DeltaX": 0,
+        "DeltaY": 360
+      },
+      "Precondition": {
+        "WaitForTarget": false,
+        "ReadyBeacon": false,
+        "UrlPattern": "http://localhost:4200/app/testing/Review%20&%20Judges?view=judges"
+      }
+    },
+    {
+      "Instruction": "I see the Confusion Matrix (N=1) and Disagreement Queue (1) under Judge Calibration. I will scroll down further to check the Rubric Version Board.",
+      "UrlBefore": "http://localhost:4200/app/testing/Review%20&%20Judges?view=judges",
+      "Action": {
+        "Method": "scroll",
+        "DeltaX": 0,
+        "DeltaY": 432
+      },
+      "Precondition": {
+        "WaitForTarget": false,
+        "ReadyBeacon": false,
+        "UrlPattern": "http://localhost:4200/app/testing/Review%20&%20Judges?view=judges"
+      }
+    },
+    {
+      "Instruction": "The Rubric Version Board is visible with real loaded entries (1.0.0 Published Initial rubrics), completing verification of the Judges and Calibration tab. Next, I will click the 'More 4' navigation bu",
+      "UrlBefore": "http://localhost:4200/app/testing/Review%20&%20Judges?view=judges",
+      "Action": {
+        "Method": "click",
+        "Button": "left",
+        "ClickCount": 1,
+        "Target": {
+          "Role": "button",
+          "Name": "More navigation items",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/header[1]/mj-app-nav[1]/nav[1]/div[4]",
+          "BoundingBox": {
+            "XMin": 599,
+            "YMin": 13,
+            "XMax": 717,
+            "YMax": 47
+          }
+        }
+      },
+      "Precondition": {
+        "WaitForTarget": true,
+        "ReadyBeacon": false,
+        "UrlPattern": "http://localhost:4200/app/testing/Review%20&%20Judges?view=judges"
+      }
+    },
+    {
+      "Instruction": "The 'More 4' dropdown is open. I will click 'Benchmarks' (index 8) to check for the Harbor Import Preview or Matrix views.",
+      "UrlBefore": "http://localhost:4200/app/testing/Review%20&%20Judges?view=judges",
+      "Action": {
+        "Method": "click",
+        "Button": "left",
+        "ClickCount": 1,
+        "Target": {
+          "Role": "link",
+          "Name": "Benchmarks",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/header[1]/mj-app-nav[1]/div[1]/div[1]",
+          "BoundingBox": {
+            "XMin": 573,
+            "YMin": 60,
+            "XMax": 771,
+            "YMax": 98
+          }
+        }
+      },
+      "Precondition": {
+        "WaitForTarget": true,
+        "ReadyBeacon": false,
+        "UrlPattern": "http://localhost:4200/app/testing/Review%20&%20Judges?view=judges"
+      },
+      "Postcondition": {
+        "UrlPattern": "http://localhost:4200/app/testing/Benchmarks"
+      }
+    },
+    {
+      "Instruction": "The Benchmarks page has loaded with 'Leaderboard & Heatmap' showing an honest empty state. I will click the 'Suite Matrix & Pareto' tab (index 16) to inspect the Matrix view (Pareto Frontier widget an",
+      "UrlBefore": "http://localhost:4200/app/testing/Benchmarks",
+      "Action": {
+        "Method": "click",
+        "Button": "left",
+        "ClickCount": 1,
+        "Target": {
+          "Role": "tab",
+          "Name": "Suite Matrix & Pareto",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[1]/div[1]/mj-testing-benchmarks-resource[1]/app-testing-benchmarks[1]/mj-page-layout[1]/mj-page-body[1]/div[1]/div[1]/div[1]/button[2]",
+          "BoundingBox": {
+            "XMin": 248,
+            "YMin": 186,
+            "XMax": 418,
+            "YMax": 213
+          }
+        }
+      },
+      "Precondition": {
+        "WaitForTarget": true,
+        "ReadyBeacon": false,
+        "UrlPattern": "http://localhost:4200/app/testing/Benchmarks"
+      }
+    },
+    {
+      "Instruction": "The Suite Matrix & Pareto tab has loaded with the Cost vs. Accuracy Pareto Frontier widget (1 Optimal, 0 Dominated, Run · Dec 26 at 96.0% accuracy) and the Test Results Matrix rows are present in the ",
+      "UrlBefore": "http://localhost:4200/app/testing/Benchmarks",
+      "Action": {
+        "Method": "click",
+        "Button": "left",
+        "ClickCount": 1,
+        "Target": {
+          "Role": "button",
+          "Name": "Import JSON",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[1]/div[1]/mj-testing-benchmarks-resource[1]/app-testing-benchmarks[1]/mj-page-layout[1]/mj-page-header[1]/header[1]/div[1]/div[2]/div[1]/button[1]",
+          "BoundingBox": {
+            "XMin": 1013,
+            "YMin": 84,
+            "XMax": 1144,
+            "YMax": 117
+          }
+        }
+      },
+      "Precondition": {
+        "WaitForTarget": true,
+        "ReadyBeacon": false,
+        "UrlPattern": "http://localhost:4200/app/testing/Benchmarks"
+      }
+    },
+    {
+      "Instruction": "Clicking 'Import JSON' opened the 'Import Offline Benchmark JSON' panel (textarea for latest.json/history.json and Load Artifact button). Next, I will click the 'More 4' navigation button (index 7) to",
+      "UrlBefore": "http://localhost:4200/app/testing/Benchmarks",
+      "Action": {
+        "Method": "click",
+        "Button": "left",
+        "ClickCount": 1,
+        "Target": {
+          "Role": "button",
+          "Name": "More navigation items",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/header[1]/mj-app-nav[1]/nav[1]/div[4]",
+          "BoundingBox": {
+            "XMin": 599,
+            "YMin": 13,
+            "XMax": 717,
+            "YMax": 47
+          }
+        }
+      },
+      "Precondition": {
+        "WaitForTarget": true,
+        "ReadyBeacon": false,
+        "UrlPattern": "http://localhost:4200/app/testing/Benchmarks"
+      }
+    },
+    {
+      "Instruction": "The 'More 4' menu only contains Benchmarks, Analytics, Review & Judges, and Canaries (no separate Harbor tab). I have already verified the Suite Matrix & Pareto view and the 'Import Offline Benchmark ",
+      "UrlBefore": "http://localhost:4200/app/testing/Benchmarks",
+      "Action": {
+        "Method": "click",
+        "Button": "left",
+        "ClickCount": 1,
+        "Target": {
+          "Role": "link",
+          "Name": "Runs",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/header[1]/mj-app-nav[1]/nav[1]/div[3]",
+          "BoundingBox": {
+            "XMin": 503,
+            "YMin": 13,
+            "XMax": 595,
+            "YMax": 47
+          }
+        }
+      },
+      "Precondition": {
+        "WaitForTarget": true,
+        "ReadyBeacon": false,
+        "UrlPattern": "http://localhost:4200/app/testing/Benchmarks"
+      },
+      "Postcondition": {
+        "UrlPattern": "http://localhost:4200/app/testing/Runs?range=month"
+      }
+    },
+    {
+      "Instruction": "Following the judge's feedback, I will click the 'View details' (eye icon) button on the first run row (index 25) to see if it opens the Run Tape Viewer panel with the run picker dropdown, Replay Diff",
+      "UrlBefore": "http://localhost:4200/app/testing/Runs?range=month",
+      "Action": {
+        "Method": "click",
+        "Button": "left",
+        "ClickCount": 1,
+        "Target": {
+          "Role": "button",
+          "Name": "View details",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[1]/div[1]/mj-testing-runs-resource[1]/app-testing-runs[1]/mj-page-layout[1]/mj-page-body[1]/div[1]/div[2]/div[2]/div[7]/button[1]",
+          "BoundingBox": {
+            "XMin": 1154,
+            "YMin": 480,
+            "XMax": 1186,
+            "YMax": 512
+          }
+        }
+      },
+      "Precondition": {
+        "WaitForTarget": true,
+        "ReadyBeacon": false,
+        "UrlPattern": "http://localhost:4200/app/testing/Runs?range=month"
+      }
+    },
+    {
+      "Instruction": "The run details drawer is open on the right showing tabs: Details, Run Tape, Replay Diff, and Promote. Following the feedback, I will click the 'Run Tape' tab (index 61) to display and verify the Run ",
+      "UrlBefore": "http://localhost:4200/app/testing/Runs?range=month",
+      "Action": {
+        "Method": "click",
+        "Button": "left",
+        "ClickCount": 1,
+        "Target": {
+          "Role": "tab",
+          "Name": "Run Tape",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[1]/div[1]/mj-testing-runs-resource[1]/app-testing-runs[1]/mj-page-layout[1]/mj-page-body[1]/div[1]/div[4]/div[2]/button[2]",
+          "BoundingBox": {
+            "XMin": 863,
+            "YMin": 101,
+            "XMax": 959,
+            "YMax": 129
+          }
+        }
+      },
+      "Precondition": {
+        "WaitForTarget": true,
+        "ReadyBeacon": false,
+        "UrlPattern": "http://localhost:4200/app/testing/Runs?range=month"
+      }
+    }
+  ],
+  "GoalPostconditions": [
+    {
+      "Kind": "url",
+      "UrlPattern": "http://localhost:4200/app/testing/Runs?range=month",
+      "Description": "final URL of the passing run"
+    }
+  ]
+}

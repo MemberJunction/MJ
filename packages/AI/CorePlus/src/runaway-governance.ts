@@ -18,6 +18,8 @@ import type { ForEachOperation, LoopBodyActionStep } from './foreach-operation';
 import type { WhileOperation } from './while-operation';
 import type { AgentResponseForm } from './response-forms';
 import type { MJAIAgentRunEntityExtended } from './MJAIAgentRunEntityExtended';
+import type { AgentTaintedSource } from './agent-types';
+import { ParseTaskSecurityEnvelope, type TaskSecurityEnvelope } from './task-graph/task-security-envelope';
 
 /** Schema version tag embedded in every persisted {@link RunawayCheckpointState}. */
 export const RUNAWAY_CHECKPOINT_SCHEMA_VERSION = 'mj-runaway-checkpoint/v1' as const;
@@ -363,8 +365,33 @@ export interface CheckpointMessageRecord {
     Content: string;
 }
 
+/** Trust/taint boundary state persisted onto a paused checkpoint and restored on resume. */
+export interface RunawayCheckpointTrustState {
+    UntrustedExternalSender?: boolean;
+    ParentRunTainted?: boolean;
+    SecurityEnvelope?: TaskSecurityEnvelope;
+    TaintedSources?: AgentTaintedSource[];
+}
+
+/** Returns only the set trust/taint fields to merge onto a persisted {@link RunawayCheckpointState}. */
+export function BuildCheckpointTrustStatePatch(
+    trustState?: RunawayCheckpointTrustState
+): Partial<RunawayCheckpointTrustState> {
+    if (!trustState) {
+        return {};
+    }
+    return {
+        ...(trustState.UntrustedExternalSender === true ? { UntrustedExternalSender: true } : {}),
+        ...(trustState.ParentRunTainted === true ? { ParentRunTainted: true } : {}),
+        ...(trustState.SecurityEnvelope ? { SecurityEnvelope: trustState.SecurityEnvelope } : {}),
+        ...(trustState.TaintedSources && trustState.TaintedSources.length > 0
+            ? { TaintedSources: trustState.TaintedSources.map((s) => ({ ...s })) }
+            : {}),
+    };
+}
+
 /** Complete, persisted, non-destructive resumable checkpoint for a paused agent run. */
-export interface RunawayCheckpointState {
+export interface RunawayCheckpointState extends RunawayCheckpointTrustState {
     SchemaVersion: typeof RUNAWAY_CHECKPOINT_SCHEMA_VERSION;
     CheckpointID: string;
     AgentRunID: string;
@@ -665,7 +692,10 @@ function parseScratchpadSnapshot(raw: RunawayJsonValue | undefined): ScratchpadS
             }
         }
     }
-    return { notes, tasks };
+    const rawData = raw['data'];
+    const normalizedData = isRunawayObject(rawData) ? ToRunawayJsonValue(rawData) : undefined;
+    const data = isRunawayObject(normalizedData) ? normalizedData : undefined;
+    return { notes, tasks, ...(data && Object.keys(data).length > 0 ? { data } : {}) };
 }
 
 function parseLoopCursorState(raw: RunawayJsonValue | undefined): PendingLoopCursorState | null {
@@ -795,7 +825,12 @@ function parseLoopPrompt(raw: RunawayJsonValue | undefined): ForEachOperation['p
 }
 
 function parseForEachOperation(raw: RunawayJsonValue | undefined): ForEachOperation | undefined {
-    if (!isRunawayObject(raw) || typeof raw['collectionPath'] !== 'string') {
+    if (!isRunawayObject(raw)) {
+        return undefined;
+    }
+    const hasCollectionPath = typeof raw['collectionPath'] === 'string';
+    const hasInlineItems = Array.isArray(raw['items']);
+    if (!hasCollectionPath && !hasInlineItems) {
         return undefined;
     }
     const action = parseLoopAction(raw['action']);
@@ -803,7 +838,8 @@ function parseForEachOperation(raw: RunawayJsonValue | undefined): ForEachOperat
     const subAgent = parseLoopSubAgent(raw['subAgent']);
     const prompt = parseLoopPrompt(raw['prompt']);
     return {
-        collectionPath: raw['collectionPath'],
+        collectionPath: hasCollectionPath ? (raw['collectionPath'] as string) : '',
+        ...(hasInlineItems ? { items: (raw['items'] as RunawayJsonValue[]).map((el) => ToRunawayJsonValue(el)) } : {}),
         ...(typeof raw['itemVariable'] === 'string' ? { itemVariable: raw['itemVariable'] } : {}),
         ...(typeof raw['indexVariable'] === 'string' ? { indexVariable: raw['indexVariable'] } : {}),
         ...(typeof raw['maxIterations'] === 'number' ? { maxIterations: raw['maxIterations'] } : {}),
@@ -971,6 +1007,78 @@ function parseFastJudgeDiagnosticEntries(raw: RunawayJsonValue | undefined): Fas
     return entries;
 }
 
+function parseCheckpointTaintedSources(
+    raw: RunawayJsonValue | undefined
+): AgentTaintedSource[] | undefined | null {
+    if (raw === undefined || raw === null) {
+        return undefined;
+    }
+    if (!Array.isArray(raw)) {
+        return null;
+    }
+    const sources: AgentTaintedSource[] = [];
+    for (const item of raw) {
+        if (!isRunawayObject(item)) {
+            return null;
+        }
+        const stepNumber = item['stepNumber'];
+        const sourceName = item['sourceName'];
+        const trustLevel = item['trustLevel'];
+        if (
+            typeof stepNumber !== 'number' ||
+            !Number.isFinite(stepNumber) ||
+            typeof sourceName !== 'string' ||
+            sourceName.trim().length === 0 ||
+            (trustLevel !== 'SemiTrusted' && trustLevel !== 'Untrusted')
+        ) {
+            return null;
+        }
+        sources.push({ stepNumber, sourceName, trustLevel });
+    }
+    return sources;
+}
+
+function parseCheckpointSecurityEnvelope(
+    raw: RunawayJsonValue | undefined
+): TaskSecurityEnvelope | undefined | null {
+    if (raw === undefined || raw === null) {
+        return undefined;
+    }
+    if (!isRunawayObject(raw)) {
+        return null;
+    }
+    const parsed = ParseTaskSecurityEnvelope(JSON.stringify(raw));
+    if (parsed.Status !== 'Valid') {
+        return null;
+    }
+    return parsed.Envelope;
+}
+
+function parseCheckpointTrustState(raw: RunawayJsonObject): RunawayCheckpointTrustState | null {
+    const rawUntrustedSender = raw['UntrustedExternalSender'];
+    if (rawUntrustedSender !== undefined && typeof rawUntrustedSender !== 'boolean') {
+        return null;
+    }
+    const rawParentTainted = raw['ParentRunTainted'];
+    if (rawParentTainted !== undefined && typeof rawParentTainted !== 'boolean') {
+        return null;
+    }
+    const securityEnvelope = parseCheckpointSecurityEnvelope(raw['SecurityEnvelope']);
+    if (securityEnvelope === null) {
+        return null;
+    }
+    const taintedSources = parseCheckpointTaintedSources(raw['TaintedSources']);
+    if (taintedSources === null) {
+        return null;
+    }
+    return {
+        ...(rawUntrustedSender === true ? { UntrustedExternalSender: true } : {}),
+        ...(rawParentTainted === true ? { ParentRunTainted: true } : {}),
+        ...(securityEnvelope ? { SecurityEnvelope: securityEnvelope } : {}),
+        ...(taintedSources && taintedSources.length > 0 ? { TaintedSources: taintedSources } : {}),
+    };
+}
+
 /**
  * Validates and hydrates an object into {@link RunawayCheckpointState}.
  */
@@ -990,7 +1098,8 @@ export function ValidateRunawayCheckpoint(raw: RunawayJsonValue | undefined): Ru
     }
     const ledger = parseCumulativeBudgetLedger(raw['CumulativeLedger']);
     const approval = parseHumanResumeApproval(raw['HumanApproval']);
-    if (!ledger || !approval) {
+    const trustState = parseCheckpointTrustState(raw);
+    if (!ledger || !approval || !trustState) {
         return null;
     }
     const pendingDecision = parsePendingStepDecision(raw['PendingStepDecision']);
@@ -1020,6 +1129,7 @@ export function ValidateRunawayCheckpoint(raw: RunawayJsonValue | undefined): Ru
         Evidence: parsePauseEvidence(raw['Evidence']),
         CumulativeLedger: ledger,
         HumanApproval: approval,
+        ...BuildCheckpointTrustStatePatch(trustState),
     };
 }
 

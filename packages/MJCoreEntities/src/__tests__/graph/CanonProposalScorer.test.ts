@@ -3,7 +3,6 @@
  */
 import { describe, expect, it, vi } from 'vitest';
 import { ServerOperationScopeManager, UserInfo, WellKnownUserSource, type IMetadataProvider, type RunViewParams } from '@memberjunction/core';
-import type { MJGraphAuthorityTierEntity } from '../../generated/entity_subclasses';
 import {
     ComputeProposalImpactAndConfidence,
     ExtractPreservedAssertedScoringSignals,
@@ -29,8 +28,8 @@ import {
     INTERNAL_DOMAIN_WRITER_VERIFIED_SCHEMA_KEY,
     RunInDomainProposalWriterScope,
 } from '../../graph/canonProposalInternalScopes';
-import { GraphEngine } from '../../graph/GraphEngine';
 import {
+    ResolveGraphOverlayActivationState,
     ResolveGraphOverlaySourcePolicy,
     ValidateGraphOverlayConfigShape,
 } from '../../graph/GraphOverlayConfig';
@@ -909,6 +908,307 @@ describe('Slice 5.1 end-to-end wiring & Findings 625, 626, 627, 630', () => {
         } finally {
             sysSpy.mockRestore();
             errSpy.mockRestore();
+        }
+    });
+
+    it('H1 / Q3 / C2 (Slice 5): rejects disabled/cross-graph Content Sources, clears conflicting multi-source AuthorityTiers, and clamps Taxonomy Import SourceTrustCeiling monotonically', async () => {
+        const sysSpy = vi.spyOn(WellKnownUserSource.Instance, 'GetSystemUser').mockResolvedValue(sysUser);
+        const targetGraph = '11111111-1111-4111-8111-111111111111';
+        const otherGraph = '11111111-1111-4111-8111-999999999999';
+        const chunkA = '33333333-3333-4333-8333-333333333301';
+        const chunkB = '33333333-3333-4333-8333-333333333302';
+
+        const makeH1Provider = (opts: {
+            readonly disabledSource?: boolean;
+            readonly unconfiguredSource?: boolean;
+            readonly crossGraphSource?: boolean;
+            readonly conflictingMultiSourceTiers?: boolean;
+            readonly inactiveTier?: boolean;
+        }): IMetadataProvider => {
+            const runViewFn = async (params: RunViewParams) => {
+                const filter = String(params.ExtraFilter ?? '');
+                if (params.EntityName === 'MJ: Content Item Chunks') {
+                    return {
+                        Success: true,
+                        Results: [
+                            { ID: chunkA, ContentItemID: 'item-a' },
+                            { ID: chunkB, ContentItemID: 'item-b' },
+                        ],
+                    };
+                }
+                if (params.EntityName === 'MJ: Content Items') {
+                    return {
+                        Success: true,
+                        Results: [
+                            { ID: 'item-a', ContentSourceID: 'cs-a' },
+                            { ID: 'item-b', ContentSourceID: 'cs-b' },
+                        ],
+                    };
+                }
+                if (params.EntityName === 'MJ: Content Sources') {
+                    return {
+                        Success: true,
+                        Results: [
+                            {
+                                ID: 'cs-a',
+                                GraphID: opts.crossGraphSource ? otherGraph : targetGraph,
+                                Configuration: opts.unconfiguredSource
+                                    ? null
+                                    : JSON.stringify({
+                                          GraphOverlay: {
+                                              Enabled: opts.disabledSource ? false : true,
+                                              TargetGraphs: [{ GraphID: opts.crossGraphSource ? otherGraph : targetGraph }],
+                                              SourceKind: 'OrganizingPolicy',
+                                              SourceTrustTier: 'Approved Canon',
+                                              AuthorityTier: 'Bylaws',
+                                          },
+                                      }),
+                            },
+                            ...(opts.conflictingMultiSourceTiers
+                                ? [
+                                      {
+                                          ID: 'cs-b',
+                                          GraphID: targetGraph,
+                                          Configuration: JSON.stringify({
+                                              GraphOverlay: {
+                                                  Enabled: true,
+                                                  TargetGraphs: [{ GraphID: targetGraph }],
+                                                  SourceKind: 'ProcessDocumentation',
+                                                  SourceTrustTier: 'Verified Active',
+                                                  AuthorityTier: 'Executive SOP',
+                                              },
+                                          }),
+                                      },
+                                  ]
+                                : []),
+                        ],
+                    };
+                }
+                if (params.EntityName === 'MJ: Graph Authority Tiers') {
+                    return {
+                        Success: true,
+                        Results: [
+                            {
+                                ID: 'tier-bylaws',
+                                Name: 'Bylaws',
+                                Rank: 100,
+                                Status: opts.inactiveTier ? 'Inactive' : 'Active',
+                            },
+                            { ID: 'tier-sop', Name: 'Executive SOP', Rank: 60, Status: 'Active' },
+                        ].filter((t) => filter.includes(t.Name) || filter.includes(t.ID)),
+                    };
+                }
+                return { Success: true, Results: [] };
+            };
+            return {
+                Entities: [{ ID: 'e-MJ: Graphs', Name: 'MJ: Graphs' }],
+                EntityByID: () => undefined,
+                EntityByName: (name: string) => ({ ID: `e-${name}`, Name: name }),
+                RunView: runViewFn,
+                RunViews: async (ps: RunViewParams[]) => Promise.all(ps.map(runViewFn)),
+            } as unknown as IMetadataProvider;
+        };
+
+        try {
+            // Disabled GraphOverlay cannot grant document backing or Bylaws tier for Taxonomy Import
+            const disabledFacts = await ResolveAuthoritativeProposalFacts(
+                {
+                    ProposalType: 'Create Canon Concept',
+                    GraphID: targetGraph,
+                    SamplerStrategy: 'Taxonomy Import',
+                    PendingSources: [{ Kind: 'Record', EntityID: 'e-MJ: Content Item Chunks', RecordID: chunkA }],
+                    ProposerUser: proposerUser,
+                },
+                makeH1Provider({ disabledSource: true }),
+            );
+            expect(disabledFacts.HasDocumentSource).toBe(false);
+            expect(disabledFacts.SourceKind).toBe('EmployeeStatement');
+            expect(disabledFacts.SourceAuthorityTierID).toBeNull();
+            expect(disabledFacts.DerivedSourceTrustCeiling).toBe('Untrusted External');
+
+            // 1333 gate verification: non-Taxonomy-Import (pipeline / ProcessDocumentation) retains document backing
+            const pipelineDisabledFacts = await ResolveAuthoritativeProposalFacts(
+                {
+                    ProposalType: 'Create Canon Concept',
+                    GraphID: targetGraph,
+                    SamplerStrategy: 'Document Extraction',
+                    PendingSources: [{ Kind: 'Record', EntityID: 'e-MJ: Content Item Chunks', RecordID: chunkA }],
+                    ProposerUser: proposerUser,
+                },
+                makeH1Provider({ disabledSource: true }),
+            );
+            expect(pipelineDisabledFacts.HasDocumentSource).toBe(true);
+            expect(pipelineDisabledFacts.SourceKind).toBe('OrganizingPolicy');
+
+            // Cross-graph Content Source (TargetGraphIDs=[otherGraph]) cannot grant backing in targetGraph on Taxonomy Import
+            const crossGraphFacts = await ResolveAuthoritativeProposalFacts(
+                {
+                    ProposalType: 'Create Canon Concept',
+                    GraphID: targetGraph,
+                    SamplerStrategy: 'Taxonomy Import',
+                    PendingSources: [{ Kind: 'Record', EntityID: 'e-MJ: Content Item Chunks', RecordID: chunkA }],
+                    ProposerUser: proposerUser,
+                },
+                makeH1Provider({ crossGraphSource: true }),
+            );
+            expect(crossGraphFacts.HasDocumentSource).toBe(false);
+            expect(crossGraphFacts.SourceKind).toBe('EmployeeStatement');
+            expect(crossGraphFacts.SourceAuthorityTierID).toBeNull();
+
+            // Multi-source tier conflict (Bylaws vs Executive SOP) clears SourceAuthorityTierID to null on Taxonomy Import
+            const conflictFacts = await ResolveAuthoritativeProposalFacts(
+                {
+                    ProposalType: 'Create Canon Concept',
+                    GraphID: targetGraph,
+                    SamplerStrategy: 'Taxonomy Import',
+                    PendingSources: [
+                        { Kind: 'Record', EntityID: 'e-MJ: Content Item Chunks', RecordID: chunkA },
+                        { Kind: 'Record', EntityID: 'e-MJ: Content Item Chunks', RecordID: chunkB },
+                    ],
+                    ProposerUser: proposerUser,
+                },
+                makeH1Provider({ conflictingMultiSourceTiers: true }),
+            );
+            expect(conflictFacts.HasDocumentSource).toBe(true);
+            expect(conflictFacts.SourceAuthorityTierID).toBeNull();
+            expect(conflictFacts.DerivedSourceTrustCeiling).toBe('Verified Active');
+
+            // 1333 gate verification: pipeline multi-source keeps first-seen tier rather than nulling it
+            const pipelineMultiFacts = await ResolveAuthoritativeProposalFacts(
+                {
+                    ProposalType: 'Create Canon Concept',
+                    GraphID: targetGraph,
+                    SamplerStrategy: 'Document Extraction',
+                    PendingSources: [
+                        { Kind: 'Record', EntityID: 'e-MJ: Content Item Chunks', RecordID: chunkA },
+                        { Kind: 'Record', EntityID: 'e-MJ: Content Item Chunks', RecordID: chunkB },
+                    ],
+                    ProposerUser: proposerUser,
+                },
+                makeH1Provider({ conflictingMultiSourceTiers: true }),
+            );
+            expect(pipelineMultiFacts.HasDocumentSource).toBe(true);
+            expect(pipelineMultiFacts.SourceAuthorityTierID).toBe('tier-bylaws');
+
+            // Inactive AuthorityTier row is rejected when resolving Content Source tier
+            const inactiveTierFacts = await ResolveAuthoritativeProposalFacts(
+                {
+                    ProposalType: 'Create Canon Concept',
+                    GraphID: targetGraph,
+                    SamplerStrategy: 'Taxonomy Import',
+                    PendingSources: [{ Kind: 'Record', EntityID: 'e-MJ: Content Item Chunks', RecordID: chunkA }],
+                    ProposerUser: proposerUser,
+                },
+                makeH1Provider({ inactiveTier: true }),
+            );
+            expect(inactiveTierFacts.SourceAuthorityTierID).toBeNull();
+
+            // C2: Verified Content Source still gets monotonically clamped by caller format ceiling ('Untrusted External')
+            const clampedFacts = await ResolveAuthoritativeProposalFacts(
+                {
+                    ProposalType: 'Create Canon Concept',
+                    GraphID: targetGraph,
+                    SamplerStrategy: 'Taxonomy Import',
+                    SourceTrustCeiling: 'Untrusted External',
+                    PendingSources: [{ Kind: 'Record', EntityID: 'e-MJ: Content Item Chunks', RecordID: chunkA }],
+                    ProposerUser: proposerUser,
+                },
+                makeH1Provider({}),
+            );
+            expect(clampedFacts.DerivedSourceTrustCeiling).toBe('Untrusted External');
+            expect(clampedFacts.SourceAuthorityTierID).toBe('tier-bylaws');
+
+            // Unconfigured Content Source (Configuration = null, e.g. manual document citations in W4L1-W4L3):
+            // counts as readable document backing at Untrusted External / GeneralReference without elevated policy
+            expect(ResolveGraphOverlayActivationState(null)).toBe('unconfigured');
+            expect(ResolveGraphOverlayActivationState({ GraphOverlay: { Enabled: false } })).toBe('disabled');
+            expect(ResolveGraphOverlayActivationState({ GraphOverlay: { Enabled: true } })).toBe('enabled');
+            expect(ResolveGraphOverlayActivationState('{bad json')).toBe('invalid');
+
+            const unconfiguredDocFacts = await ResolveAuthoritativeProposalFacts(
+                {
+                    ProposalType: 'Create Canon Concept',
+                    GraphID: targetGraph,
+                    PendingSources: [{ Kind: 'Record', EntityID: 'e-MJ: Content Item Chunks', RecordID: chunkA }],
+                    ProposerUser: proposerUser,
+                },
+                makeH1Provider({ unconfiguredSource: true }),
+            );
+            expect(unconfiguredDocFacts.HasDocumentSource).toBe(true);
+            expect(unconfiguredDocFacts.SourceKind).toBe('GeneralReference');
+            expect(unconfiguredDocFacts.SourceAuthorityTierID).toBeNull();
+            expect(unconfiguredDocFacts.DerivedSourceTrustCeiling).toBe('Untrusted External');
+
+            // Q4 defense: an unconfigured Content Source MUST NOT grant document backing on Taxonomy Import
+            const unconfiguredImportFacts = await ResolveAuthoritativeProposalFacts(
+                {
+                    ProposalType: 'Create Canon Concept',
+                    GraphID: targetGraph,
+                    SamplerStrategy: 'Taxonomy Import',
+                    PendingSources: [{ Kind: 'Record', EntityID: 'e-MJ: Content Item Chunks', RecordID: chunkA }],
+                    ProposerUser: proposerUser,
+                },
+                makeH1Provider({ unconfiguredSource: true }),
+            );
+            expect(unconfiguredImportFacts.HasDocumentSource).toBe(false);
+            expect(unconfiguredImportFacts.SourceKind).toBe('EmployeeStatement');
+            expect(unconfiguredImportFacts.DerivedSourceTrustCeiling).toBe('Untrusted External');
+
+            // Finding #3 (Slice 5): SKOS format string 'SKOS' clamps SourceTrustCeiling to 'Untrusted External'
+            // even without an explicit SourceTrustCeiling param or persisted SourceTrustCeiling column
+            const skosDefaultClampFacts = await ResolveAuthoritativeProposalFacts(
+                {
+                    ProposalType: 'Create Canon Concept',
+                    GraphID: targetGraph,
+                    SamplerStrategy: 'Taxonomy Import',
+                    ProposedPayload: { importFormat: 'SKOS' },
+                    PendingSources: [{ Kind: 'Record', EntityID: 'e-MJ: Content Item Chunks', RecordID: chunkA }],
+                    ProposerUser: proposerUser,
+                },
+                makeH1Provider({}),
+            );
+            expect(skosDefaultClampFacts.DerivedSourceTrustCeiling).toBe('Untrusted External');
+
+            // Finding #4 (Slice 5): ValidateGraphOverlayConfigShape validates nested TargetGraphs[] policy fields
+            // and ResolveGraphOverlaySourcePolicy resolves TargetGraphs[] per-graph overrides (incl. null clears)
+            expect(
+                ValidateGraphOverlayConfigShape({
+                    GraphOverlay: {
+                        Enabled: true,
+                        TargetGraphs: [{ GraphID: targetGraph, SourceKind: 'BogusKind' }],
+                    },
+                }).Valid,
+            ).toBe(false);
+            const multiGraphConfig = {
+                GraphOverlay: {
+                    Enabled: true,
+                    SourceKind: 'OrganizingPolicy',
+                    SourceTrustTier: 'Approved Canon',
+                    AuthorityTier: 'Bylaws',
+                    TargetGraphs: [
+                        {
+                            GraphID: targetGraph,
+                            SourceKind: 'ProcessDocumentation',
+                            SourceTrustTier: 'Verified Active',
+                            AuthorityTierID: null,
+                        },
+                        {
+                            GraphID: otherGraph,
+                        },
+                    ],
+                },
+            };
+            expect(ValidateGraphOverlayConfigShape(multiGraphConfig).Valid).toBe(true);
+            const targetSpecificPolicy = ResolveGraphOverlaySourcePolicy(multiGraphConfig, targetGraph);
+            expect(targetSpecificPolicy.SourceKind).toBe('ProcessDocumentation');
+            expect(targetSpecificPolicy.SourceTrustTier).toBe('Verified Active');
+            expect(targetSpecificPolicy.AuthorityTierID).toBeNull();
+            expect(targetSpecificPolicy.AuthorityTier).toBeNull();
+            const fallbackPolicy = ResolveGraphOverlaySourcePolicy(multiGraphConfig, otherGraph);
+            expect(fallbackPolicy.SourceKind).toBe('OrganizingPolicy');
+            expect(fallbackPolicy.AuthorityTier).toBe('Bylaws');
+        } finally {
+            sysSpy.mockRestore();
         }
     });
 });

@@ -35,6 +35,7 @@ import { EntityFieldInfo, ValidationErrorInfo, ValidationErrorType, ValidationRe
 import type { EntitySaveOptions, IEntityDataProvider, IMetadataProvider, IRunViewProvider } from './interfaces';
 import type { UserInfo } from './securityInfo';
 import { LogError } from './logging';
+import { ReadRelatedRecords } from './relatedRecordReader';
 import { AssertClientInputWritableForUser, OmitFieldsUnreadableByActiveUser } from './entityValueFieldSecurity';
 
 /**
@@ -577,30 +578,7 @@ export class RelatedRecordCollection<T extends BaseEntity = BaseEntity> extends 
             throw new Error(`RelatedRecordCollection '${this.Name}': owner has no provider; cannot load.`);
         }
 
-        const parentKey = this.Owner.FirstPrimaryKey?.Value; // first-pk-ok: RelatedEntityJoinField is one FK column, so the parent key it holds is single-column by design
-        const result = await provider.RunView<T>(
-            {
-                EntityName: this.RelatedEntityName,
-                ExtraFilter: `${this.options.RelatedEntityJoinField} = '${String(parentKey).replace(/'/g, "''")}'`,
-                OrderBy: this.options.OrderBy,
-                ResultType: 'entity_object',
-            },
-            this.Owner.ContextCurrentUser,
-        );
-
-        if (!result.Success) {
-            throw new Error(
-                `RelatedRecordCollection '${this.Name}': failed to load ${this.RelatedEntityName} for ` +
-                `${this.Owner.EntityInfo?.Name} ${String(parentKey)}: ${result.ErrorMessage ?? 'unknown error'}`,
-            );
-        }
-
-        // A copy: a RunView served from a cache slot can hand back a frozen array, and the
-        // collection appends to and removes from its own list.
-        this.items = [...(result.Results ?? [])];
-        this.removed = [];
-        this.loaded = true;
-        this.sharesEngineInstances = false;
+        await ReadRelatedRecords([this], provider, this.Owner.ContextCurrentUser);
     }
 
     /** @inheritdoc */
@@ -613,8 +591,10 @@ export class RelatedRecordCollection<T extends BaseEntity = BaseEntity> extends 
     /**
      * Replaces the collection's contents with rows already fetched elsewhere.
      *
-     * Used by `RunView`'s batched child loading, which issues one `WHERE fk IN (...)` for an entire
-     * result set and distributes the rows — turning what would be N+1 queries into 1 + K.
+     * Used by the related-record reader (`relatedRecordReader.ts`), which serves `Load()`,
+     * `BaseEntity.LoadRelatedRecords()` and `RunView`'s batched child loading: it issues one
+     * `WHERE fk IN (...)` per collection and hands each parent its own rows — turning what would be
+     * N+1 queries into 1 + K.
      *
      * @param items - The children belonging to this parent.
      */
@@ -1235,6 +1215,144 @@ export class RelatedRecordCollection<T extends BaseEntity = BaseEntity> extends 
     }
 
     /** @inheritdoc */
+    public override CapturePreRpcSnapshot(): unknown {
+        const items = new Map<T, { index: number; pkKey: string; fields: Map<string, unknown> }>();
+        this.items.forEach((item, index) => {
+            items.set(item, {
+                index,
+                pkKey: this.itemLookupKey(item),
+                fields: new Map(item.Fields.map(f => [f.Name, f.Value])),
+            });
+        });
+        return {
+            items,
+            removed: new Set<T>(this.removed),
+        };
+    }
+
+    /** @inheritdoc */
+    public override AcceptChangesAfterRpc(preRpcSnapshot?: unknown): void {
+        const snap = preRpcSnapshot as {
+            items: Map<T, { index: number; pkKey: string; fields: Map<string, unknown> }>;
+            removed: Set<T>;
+        } | undefined;
+        if (!snap) {
+            this.AcceptChanges();
+            return;
+        }
+        this.removed = this.removed.filter(r => !snap.removed.has(r));
+        if (this.options.ClearAfterSave) {
+            this.items = this.items.filter(i => !snap.items.has(i));
+            if (this.items.length === 0) {
+                this.loaded = false;
+            }
+        }
+    }
+
+    /** @inheritdoc */
+    public override async PrepareResultDeserialize(
+        data: RelatedRecordCollectionWire,
+        preRpcSnapshot?: unknown,
+    ): Promise<() => void> {
+        const provider = this.Owner.ProviderToUse as unknown as IMetadataProvider;
+        if (!provider) {
+            throw new Error(`RelatedRecordCollection '${this.Name}': owner has no provider; cannot deserialize.`);
+        }
+
+        const rehydrated = await this.rehydrateItems(provider, data?.Items ?? [], 'result');
+        return () => {
+            const snap = preRpcSnapshot as {
+                items: Map<T, { index: number; pkKey: string; fields: Map<string, unknown> }>;
+                removed: Set<T>;
+            } | undefined;
+
+            if (!snap) {
+                this.items = rehydrated;
+                this.removed = [];
+                this.loaded = true;
+                this.sharesEngineInstances = false;
+                return;
+            }
+
+            const currentSet = new Set<T>(this.items);
+            const addedDuringRpc = this.items.filter(i => !snap.items.has(i));
+            const removedDuringRpc = this.removed.filter(r => !snap.removed.has(r));
+
+            const removedKeys = new Set<string>();
+            const removedIndices = new Set<number>();
+            for (const [sentItem, meta] of snap.items.entries()) {
+                if (!currentSet.has(sentItem)) {
+                    if (meta.pkKey) {
+                        removedKeys.add(meta.pkKey);
+                    }
+                    removedIndices.add(meta.index);
+                }
+            }
+            for (const r of removedDuringRpc) {
+                const k = this.itemLookupKey(r);
+                if (k) {
+                    removedKeys.add(k);
+                }
+            }
+
+            const editsByKey = new Map<string, Array<{ name: string; value: unknown }>>();
+            const editsByIndex = new Map<number, Array<{ name: string; value: unknown }>>();
+            for (const item of this.items) {
+                const meta = snap.items.get(item);
+                if (!meta) {
+                    continue;
+                }
+                const edits: Array<{ name: string; value: unknown }> = [];
+                for (const f of item.Fields) {
+                    const prev = meta.fields.get(f.Name);
+                    if (!rrcFieldValuesEqual(f.Value, prev)) {
+                        edits.push({ name: f.Name, value: f.Value });
+                    }
+                }
+                if (edits.length > 0) {
+                    if (meta.pkKey) {
+                        editsByKey.set(meta.pkKey, edits);
+                    } else {
+                        editsByIndex.set(meta.index, edits);
+                    }
+                }
+            }
+
+            const merged: T[] = [];
+            rehydrated.forEach((item, index) => {
+                const key = this.itemLookupKey(item);
+                if ((key && removedKeys.has(key)) || (!key && removedIndices.has(index))) {
+                    return;
+                }
+                const edits = (key ? editsByKey.get(key) : undefined) ?? editsByIndex.get(index);
+                if (edits) {
+                    for (const edit of edits) {
+                        item.Set(edit.name, edit.value);
+                    }
+                }
+                merged.push(item);
+            });
+
+            this.items = [...merged, ...addedDuringRpc];
+            this.removed = removedDuringRpc;
+            this.loaded = true;
+            this.sharesEngineInstances = false;
+        };
+    }
+
+    private itemLookupKey(child: T): string {
+        const pks = child.EntityInfo?.PrimaryKeys ?? [];
+        if (pks.length === 0) {
+            return '';
+        }
+        const record: Record<string, unknown> = {};
+        for (const pk of pks) {
+            record[pk.Name] = child.Get(pk.Name);
+        }
+        return normalizePrimaryKeyLookup(pks, record);
+    }
+
+    /** @inheritdoc */
     public override async Serialize(mode: EntityCompanionDeserializeMode = 'request'): Promise<RelatedRecordCollectionWire | null> {
         // A read-only collection ships nothing, for the same reason it contributes no save work:
         // it is a projection over records this parent does not own. Serializing it put the donor
@@ -1695,4 +1813,11 @@ function normalizePrimaryKeyLookup(pks: EntityFieldInfo[], record: Record<string
             return (pk.IsUniqueIdentifier || UUID_PATTERN.test(str)) ? NormalizeUUID(str) : str;
         })
         .join('\u0000');
+}
+
+function rrcFieldValuesEqual(a: unknown, b: unknown): boolean {
+    if (a === b) return true;
+    if (a instanceof Date && b instanceof Date) return a.getTime() === b.getTime();
+    if (a == null && b == null) return true;
+    return false;
 }

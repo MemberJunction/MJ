@@ -89,11 +89,12 @@ export class AgentDecisionLog {
   }
 
   /**
-   * The session `run` belongs to (D5-24): the session of the nearest run of its `LastRunID` chain that wrote rows, when
-   * that session's newest row is not terminal; else `run`'s own ID (it starts a session).
+   * The session `run` belongs to (D5-24): the session of the nearest run of its session walk
+   * ({@link BuildApprovalResolver.SessionRuns}: its `LastRunID` chain, or for a chat turn its conversation's presenting
+   * run and that run's chain) that wrote rows, when that session's newest row is not terminal; else `run`'s own ID (it
+   * starts a session).
    */
   public static async SessionOf(run: MJAIAgentRunEntity, provider: IMetadataProvider, contextUser: UserInfo): Promise<string> {
-    if (!run.LastRunID) return run.ID;
     const chain = (await BuildApprovalResolver.SessionRuns(run, provider, contextUser)).map((r) => r.ID).filter((id) => !UUIDsEqual(id, run.ID));
     if (chain.length === 0) return run.ID;
     const written = await AgentDecisionLog.read(`AgentRunID IN (${AgentDecisionLog.inList(chain)})`, provider, contextUser);

@@ -20,6 +20,7 @@ import {
     type AgentConfigJsonObject,
     type IAgentInstantiationConfig,
 } from './agent-instantiation';
+import { ValidateAgentUserPolicySettingsSchema } from './AgentUserPolicySettingsSchema';
 import type { IAgentConfiguration } from './JSONType-interfaces/IAgentConfiguration';
 
 export * from './JSONType-interfaces/IAgentConfiguration';
@@ -315,6 +316,7 @@ const OBJECT_SECTION_KEYS: ReadonlyArray<keyof IAgentConfiguration> = [
     'recording',
     'instantiation',
     'promptDefaults',
+    'UserPolicySettingsSchema',
 ];
 
 function parseJsonStringArray(raw: string | null | undefined): string[] | null {
@@ -575,6 +577,28 @@ export function BuildAgentConfigurationFromLegacyFields(
     }
 
     return cfg;
+}
+
+/**
+ * True when `configuration` has the key that mirrors the legacy column `field`, an explicit `null` included.
+ *
+ * @param value The column's value, used to find the key it maps to.
+ */
+export function AgentConfigurationHasLegacyField<K extends keyof LegacyAIAgentConfigColumns>(
+    configuration: IAgentConfiguration | null,
+    field: K,
+    value: LegacyAIAgentConfigColumns[K]
+): boolean {
+    if (!configuration) {
+        return false;
+    }
+    const column: Partial<LegacyAIAgentConfigColumns> = {};
+    column[field] = value;
+    const sections = new Map<string, unknown>(Object.entries(configuration));
+    return Object.entries(BuildAgentConfigurationFromLegacyFields(column)).some(([section, mirrored]) => {
+        const stored = new Map<string, unknown>(Object.entries(sections.get(section) ?? {}));
+        return Object.keys(mirrored ?? {}).some((key) => stored.get(key) !== undefined);
+    });
 }
 
 /**
@@ -867,6 +891,14 @@ export function ValidateAgentConfigurationJson(
                 }
             }
         }
+    }
+    if (IsPlainObject(obj.UserPolicySettingsSchema)) {
+        errors.push(
+            ...ValidateAgentUserPolicySettingsSchema(
+                obj.UserPolicySettingsSchema,
+                `${fieldLabel}.UserPolicySettingsSchema`
+            )
+        );
     }
     return errors;
 }

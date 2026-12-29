@@ -17,7 +17,7 @@
  *    and every edit to frozen business fields is refused outside settlement (`Applied`/`Rejected`),
  *    explicit server withdraw (`Rolled Back`), or target-delete FK detachment.
  * 6. **Immutable audit ledger (Finding 451):** `Delete()` is unconditionally refused.
- * 7. **Direct-load visibility (`InnerLoad`):** Delegates to {@link EnforceProposalDirectLoadVisibility}.
+ * 7. **Direct-load visibility (`Load` / `InnerLoad`):** Delegates to {@link EnforceProposalDirectLoadVisibility}.
  *
  * @module @memberjunction/core-entities-server
  */
@@ -40,6 +40,7 @@ import {
 import { EscapeSQLString, RegisterClass, UUIDsEqual } from '@memberjunction/global';
 import {
     AGENT_REQUESTS_ENTITY,
+    BuildCanonProposalClaimHashScope,
     ComputeCanonProposalClaimHash,
     GetActiveLedgerCreatedApprovalRequestID,
     GRAPH_PROPOSAL_BIND_APPROVAL_REQUEST_OPERATION,
@@ -75,10 +76,13 @@ import {
     IsInProposalScoreStampScope,
     IsInProposalVerificationStampScope,
     IsInProposalWithdrawScope,
+    IsProposalVerificationFieldAtDefault,
     IsPureScoreStampUpdate,
     IsPureTargetDetachUpdate,
     PROPOSAL_SCORE_RELEVANT_DRAFT_FIELDS,
     PROPOSAL_SCORE_SERVER_ONLY_FIELDS,
+    PROPOSAL_VERIFICATION_DEFAULT_VALUES,
+    PROPOSAL_VERIFICATION_SERVER_ONLY_FIELDS,
     ValidateAuthoritativeAIReviewStampInDbAsync,
     ValidateCreateServerOnlyProposalFields,
     ValidateUpdateServerOnlyProposalFields,
@@ -117,11 +121,14 @@ interface TargetGraphResolution {
  */
 export const PROPOSAL_FROZEN_FIELDS_AWAITING_APPROVAL = [
     'ProposalType',
+    'ProblemKey',
     'Title',
     'Claim',
     'TestablePrediction',
     'ProposedPayload',
     'ClaimHash',
+    'TargetAgentID',
+    'CompanyID',
     'PrimaryScopeEntityID',
     'PrimaryScopeRecordID',
     'SecondaryScopes',
@@ -188,10 +195,16 @@ export function IsInProposalDetachTargetScope(proposalId: string | null | undefi
 @RegisterClass(BaseEntity, LEARNING_CYCLE_PROPOSALS_ENTITY)
 export class MJAIAgentLearningCycleProposalEntityServer extends MJAIAgentLearningCycleProposalEntity {
     private _lastServerScoredSnapshot: ServerScoredProposalSnapshot | null = null;
+    private _serverClearedVerification = false;
     private _inSystemUnredactedSave = false;
 
     public override get DefaultSkipAsyncValidation(): boolean {
         return false;
+    }
+
+    public override async Load(ID: string, EntityRelationshipsToLoad?: string[]): Promise<boolean> {
+        const key = CompositeKey.FromID(ID); // first-pk-ok: 'MJ: AI Agent Learning Cycle Proposals' has single GUID PK 'ID'
+        return this.InnerLoad(key, EntityRelationshipsToLoad);
     }
 
     public override async InnerLoad(
@@ -233,7 +246,11 @@ export class MJAIAgentLearningCycleProposalEntityServer extends MJAIAgentLearnin
                     const governanceErrors = await this.evaluateProposalGovernanceErrorsAsync();
                     if (governanceErrors.length > 0) { return this.refuseOperation('update', governanceErrors[0].Message); }
                 }
-                return await super.Save(options);
+                const saved = await super.Save(options);
+                if (saved) {
+                    this._serverClearedVerification = false;
+                }
+                return saved;
             } finally {
                 this._inSystemUnredactedSave = false;
                 ReapplyRestrictedContradictionProposalRedaction(this);
@@ -243,7 +260,11 @@ export class MJAIAgentLearningCycleProposalEntityServer extends MJAIAgentLearnin
             const governanceErrors = await this.evaluateProposalGovernanceErrorsAsync();
             if (governanceErrors.length > 0) { return this.refuseOperation(this.IsSaved ? 'update' : 'create', governanceErrors[0].Message); }
         }
-        return super.Save(options);
+        const saved = await super.Save(options);
+        if (saved) {
+            this._serverClearedVerification = false;
+        }
+        return saved;
     }
 
     /** Finding 451: proposals are an immutable governance audit ledger and cannot be deleted. */
@@ -257,11 +278,11 @@ export class MJAIAgentLearningCycleProposalEntityServer extends MJAIAgentLearnin
     private async evaluateProposalGovernanceErrorsAsync(): Promise<ValidationErrorInfo[]> {
         const errors: ValidationErrorInfo[] = [];
 
-        if (IsSetByTransactionVariable(this, ['Status', 'UserID', 'ApprovalRequestID', 'ClaimHash'])) {
+        if (IsSetByTransactionVariable(this, ['Status', 'UserID', 'ApprovalRequestID', 'ClaimHash', 'SamplerStrategy'])) {
             errors.push(
                 new ValidationErrorInfo(
                     'Status',
-                    'Status, UserID, ApprovalRequestID, and ClaimHash on MJ: AI Agent Learning Cycle Proposals cannot be bound via transaction variables.',
+                    'Status, UserID, ApprovalRequestID, ClaimHash, and SamplerStrategy on MJ: AI Agent Learning Cycle Proposals cannot be bound via transaction variables.',
                     this.Status,
                     ValidationErrorType.Failure,
                 ),
@@ -398,7 +419,12 @@ export class MJAIAgentLearningCycleProposalEntityServer extends MJAIAgentLearnin
         const inDetachTarget = IsInProposalDetachTargetScope(this.ID);
         const inScoreStamp = IsInProposalScoreStampScope(this.ID, this.ContextCurrentUser);
 
-        const serverFieldCheck = ValidateUpdateServerOnlyProposalFields(this, inSettlement, this._lastServerScoredSnapshot);
+        const serverFieldCheck = ValidateUpdateServerOnlyProposalFields(
+            this,
+            inSettlement,
+            this._lastServerScoredSnapshot,
+            this._serverClearedVerification,
+        );
         if (serverFieldCheck.Errors.length > 0) {
             errors.push(...serverFieldCheck.Errors);
             return errors;
@@ -655,25 +681,61 @@ export class MJAIAgentLearningCycleProposalEntityServer extends MJAIAgentLearnin
         errors: ValidationErrorInfo[],
     ): Promise<void> {
         const scopeOrTargetDirty = [
+            'TargetAgentID',
+            'CompanyID',
             'PrimaryScopeEntityID',
             'PrimaryScopeRecordID',
             'AppliedGraphConceptID',
             'AppliedGraphEdgeID',
+            'AppliedNoteID',
             'ProposedPayload',
+            'EvidenceSummary',
         ].some((f) => this.GetFieldByName(f)?.Dirty === true);
         const claimFieldDirty = [
             'ProposalType',
             'ProblemKey',
             'Claim',
+            'TargetAgentID',
+            'CompanyID',
             'PrimaryScopeEntityID',
             'PrimaryScopeRecordID',
             'AppliedGraphConceptID',
             'AppliedGraphEdgeID',
+            'AppliedNoteID',
+        ].some((f) => this.GetFieldByName(f)?.Dirty === true);
+        const verificationFingerprintFieldDirty = [
+            'Title',
+            'Rationale',
+            'TestablePrediction',
+            'SecondaryScopes',
+            'AppliedSkillID',
+            'AppliedEntityID',
+            'AppliedRecordID',
         ].some((f) => this.GetFieldByName(f)?.Dirty === true);
         const scoreFieldDirty = PROPOSAL_SCORE_RELEVANT_DRAFT_FIELDS.some((f) => this.GetFieldByName(f)?.Dirty === true);
         const leavingDraft = storedStatus === 'Draft' && statusChanged && nextStatus !== 'Draft';
-        if (!(scopeOrTargetDirty || claimFieldDirty || scoreFieldDirty || leavingDraft) || inSettlement || inWithdraw) {
+        if (!(scopeOrTargetDirty || claimFieldDirty || verificationFingerprintFieldDirty || scoreFieldDirty || leavingDraft) || inSettlement || inWithdraw) {
             return;
+        }
+        // Astra R15-H11 + Opus R16-H1: Editing any fingerprint-relevant field on a verified Draft
+        // resets non-default verification fields to their exact SQL schema defaults (1, false,
+        // 'None', 0, 0, 0 for NOT NULL columns; null for nullable columns) BEFORE D29 rescoring so
+        // stale ReplayWinDelta or falsifier verdicts never carry forward on SQL Server OR violate
+        // NOT NULL constraints on PostgreSQL. Unverified Drafts already at defaults are untouched.
+        if (storedStatus === 'Draft' && (scopeOrTargetDirty || claimFieldDirty || verificationFingerprintFieldDirty)) {
+            const hasExistingVerification = PROPOSAL_VERIFICATION_SERVER_ONLY_FIELDS.some((f) => {
+                const field = this.GetFieldByName(f);
+                return field != null && !IsProposalVerificationFieldAtDefault(f, field.Value, true);
+            });
+            if (hasExistingVerification) {
+                for (const fieldName of PROPOSAL_VERIFICATION_SERVER_ONLY_FIELDS) {
+                    const field = this.GetFieldByName(fieldName);
+                    if (field && !IsProposalVerificationFieldAtDefault(fieldName, field.Value, false)) {
+                        field.Value = PROPOSAL_VERIFICATION_DEFAULT_VALUES[fieldName];
+                    }
+                }
+                this._serverClearedVerification = true;
+            }
         }
         const targetConceptErr = CheckRequiredRelationalConceptTarget(this);
         if (targetConceptErr) {
@@ -700,8 +762,8 @@ export class MJAIAgentLearningCycleProposalEntityServer extends MJAIAgentLearnin
                 errors.push(claimHashError);
             }
         }
-        // Findings 623, 636, 639: recompute D29 score (preserving asserted signals) & enforce D61 on Draft edit/submit.
-        if (errors.length === 0 && (scoreFieldDirty || leavingDraft) && this.ProposalType) {
+        // Findings 623, 636, 639 + Astra R15-H11: recompute D29 score (preserving asserted signals) & enforce D61 on Draft edit/submit or verification invalidation.
+        if (errors.length === 0 && (scoreFieldDirty || leavingDraft || this._serverClearedVerification) && this.ProposalType) {
             const scored = await ComputeAndStampServerScoreAsync(this, derivedGraphId, provider);
             if (scored.Error) {
                 errors.push(scored.Error);
@@ -723,7 +785,14 @@ export class MJAIAgentLearningCycleProposalEntityServer extends MJAIAgentLearnin
         if (!proposalType || (problemKey.length === 0 && claim.length === 0)) {
             return null;
         }
-        return ComputeCanonProposalClaimHash(proposalType, derivedGraphId, `${problemKey}|${claim}`);
+        const nonGraphScope = BuildCanonProposalClaimHashScope({
+            GraphID: derivedGraphId,
+            TargetAgentID: this.TargetAgentID,
+            CompanyID: this.CompanyID,
+            PrimaryScopeEntityID: this.PrimaryScopeEntityID,
+            PrimaryScopeRecordID: this.PrimaryScopeRecordID,
+        });
+        return ComputeCanonProposalClaimHash(proposalType, derivedGraphId, `${problemKey}|${claim}`, nonGraphScope);
     }
 
     private async recomputeClaimHashAndCheckD68Async(derivedGraphId: string | null): Promise<ValidationErrorInfo | null> {
@@ -736,9 +805,19 @@ export class MJAIAgentLearningCycleProposalEntityServer extends MJAIAgentLearnin
         }
         const provider = isMetadataProvider(this.ProviderToUse) ? this.ProviderToUse : null;
         if (provider && this.ContextCurrentUser) {
-            // D68 duplicate rejection check (Finding 1244): always re-check authoritatively inside
-            // ValidateAsync/transaction so concurrent rejections cannot slip through.
-            const alreadyRejected = await HasRejectedProposalWithClaimHash(computedHash, this.ContextCurrentUser, provider);
+            // D68 duplicate rejection check (Finding 1244 + Opus R3-L4): check canonical scoped hash
+            // AND legacy unscoped non-graph hash so prior rejections stay suppressed after scope expansion.
+            let alreadyRejected = await HasRejectedProposalWithClaimHash(computedHash, this.ContextCurrentUser, provider);
+            if (!alreadyRejected && !derivedGraphId && this.ProposalType) {
+                const legacyHash = await ComputeCanonProposalClaimHash(
+                    this.ProposalType,
+                    null,
+                    `${this.ProblemKey?.trim() ?? ''}|${this.Claim?.trim() ?? ''}`,
+                );
+                if (legacyHash !== computedHash) {
+                    alreadyRejected = await HasRejectedProposalWithClaimHash(legacyHash, this.ContextCurrentUser, provider);
+                }
+            }
             if (alreadyRejected) {
                 return new ValidationErrorInfo(
                     'ClaimHash',

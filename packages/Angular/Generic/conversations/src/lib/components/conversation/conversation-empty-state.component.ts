@@ -397,6 +397,10 @@ export class ConversationEmptyStateComponent {
     return this.messageInput.InsertAgentMention(agentName, focus);
   }
 
+  public EditFailedSend(text: string, attachments: PendingAttachment[]): boolean {
+    return this.messageInput?.EditFailedSend(text, attachments) ?? false;
+  }
+
   public FocusInput(): void {
     setTimeout(() => {
       if (this.messageInput) {

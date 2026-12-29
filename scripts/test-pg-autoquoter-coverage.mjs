@@ -50,83 +50,83 @@ const QUERIES = [
   // ── Conversations area ───────────────────────────────────────────────
   {
     label: 'Conversations: list (basic)',
-    q: `query { RunMJConversationDynamicView(input: { EntityName: "MJ: Conversations", OrderBy: "Name DESC" }) { Success ErrorMessage TotalRowCount Results { ID Name Description Status UserID } } }`,
+    q: `query { RunDynamicView(input: { EntityName: "MJ: Conversations", OrderBy: "Name DESC", Fields: ["ID", "Name", "Description", "Status", "UserID"] }) { Success ErrorMessage TotalRowCount Results { Data } } }`,
   },
   {
     label: 'Conversations: filter by IsArchived',
-    q: `query { RunMJConversationDynamicView(input: { EntityName: "MJ: Conversations", ExtraFilter: "IsArchived = false", OrderBy: "__mj_UpdatedAt DESC" }) { Success ErrorMessage TotalRowCount } }`,
+    q: `query { RunDynamicView(input: { EntityName: "MJ: Conversations", ExtraFilter: "IsArchived = false", OrderBy: "__mj_UpdatedAt DESC" }) { Success ErrorMessage TotalRowCount } }`,
   },
   {
     label: 'ConversationDetails: filter by ConversationID',
-    q: `query { RunMJConversationDetailDynamicView(input: { EntityName: "MJ: Conversation Details", ExtraFilter: "Role = 'User'", OrderBy: "__mj_CreatedAt ASC" }) { Success ErrorMessage TotalRowCount } }`,
+    q: `query { RunDynamicView(input: { EntityName: "MJ: Conversation Details", ExtraFilter: "Role = 'User'", OrderBy: "__mj_CreatedAt ASC" }) { Success ErrorMessage TotalRowCount } }`,
   },
   {
     label: 'ConversationArtifacts: list',
-    q: `query { RunMJConversationArtifactDynamicView(input: { EntityName: "MJ: Conversation Artifacts", OrderBy: "Name ASC" }) { Success ErrorMessage TotalRowCount } }`,
+    q: `query { RunDynamicView(input: { EntityName: "MJ: Conversation Artifacts", OrderBy: "Name ASC" }) { Success ErrorMessage TotalRowCount } }`,
   },
   // ── AI Agent Runs area ───────────────────────────────────────────────
   {
     label: 'AI Agent Runs: list',
-    q: `query { RunMJAIAgentRunDynamicView(input: { EntityName: "MJ: AI Agent Runs", OrderBy: "StartedAt DESC" }) { Success ErrorMessage TotalRowCount Results { ID Status TotalCost TotalTokensUsed } } }`,
+    q: `query { RunDynamicView(input: { EntityName: "MJ: AI Agent Runs", OrderBy: "StartedAt DESC", Fields: ["ID", "Status", "TotalCost", "TotalTokensUsed"] }) { Success ErrorMessage TotalRowCount Results { Data } } }`,
   },
   {
     label: 'AI Agent Runs: filter by Status',
-    q: `query { RunMJAIAgentRunDynamicView(input: { EntityName: "MJ: AI Agent Runs", ExtraFilter: "Status = 'Complete'" }) { Success ErrorMessage TotalRowCount } }`,
+    q: `query { RunDynamicView(input: { EntityName: "MJ: AI Agent Runs", ExtraFilter: "Status = 'Complete'" }) { Success ErrorMessage TotalRowCount } }`,
   },
   {
     label: 'AI Agent Run Steps: list ordered by StepNumber',
-    q: `query { RunMJAIAgentRunStepDynamicView(input: { EntityName: "MJ: AI Agent Run Steps", OrderBy: "StepNumber ASC" }) { Success ErrorMessage TotalRowCount } }`,
+    q: `query { RunDynamicView(input: { EntityName: "MJ: AI Agent Run Steps", OrderBy: "StepNumber ASC" }) { Success ErrorMessage TotalRowCount } }`,
   },
   {
     label: 'AI Prompt Runs: list',
-    q: `query { RunMJAIPromptRunDynamicView(input: { EntityName: "MJ: AI Prompt Runs", OrderBy: "RunAt DESC" }) { Success ErrorMessage TotalRowCount Results { ID TokensUsed TotalCost } } }`,
+    q: `query { RunDynamicView(input: { EntityName: "MJ: AI Prompt Runs", OrderBy: "RunAt DESC", Fields: ["ID", "TokensUsed", "TotalCost"] }) { Success ErrorMessage TotalRowCount Results { Data } } }`,
   },
   {
     label: 'AI Prompt Runs: filter by ModelID present',
-    q: `query { RunMJAIPromptRunDynamicView(input: { EntityName: "MJ: AI Prompt Runs", ExtraFilter: "ModelID IS NOT NULL", OrderBy: "TotalCost DESC" }) { Success ErrorMessage TotalRowCount } }`,
+    q: `query { RunDynamicView(input: { EntityName: "MJ: AI Prompt Runs", ExtraFilter: "ModelID IS NOT NULL", OrderBy: "TotalCost DESC" }) { Success ErrorMessage TotalRowCount } }`,
   },
   {
     label: 'AI Agents: list',
-    q: `query { RunMJAIAgentDynamicView(input: { EntityName: "MJ: AI Agents", OrderBy: "Name ASC" }) { Success ErrorMessage TotalRowCount Results { ID Name TypeID } } }`,
+    q: `query { RunDynamicView(input: { EntityName: "MJ: AI Agents", OrderBy: "Name ASC", Fields: ["ID", "Name", "TypeID"] }) { Success ErrorMessage TotalRowCount Results { Data } } }`,
   },
   {
     label: 'AI Agent Prompts: filter by ConfigurationID null',
-    q: `query { RunMJAIAgentPromptDynamicView(input: { EntityName: "MJ: AI Agent Prompts", ExtraFilter: "ConfigurationID IS NULL" }) { Success ErrorMessage TotalRowCount } }`,
+    q: `query { RunDynamicView(input: { EntityName: "MJ: AI Agent Prompts", ExtraFilter: "ConfigurationID IS NULL" }) { Success ErrorMessage TotalRowCount } }`,
   },
   // ── Dashboards area ──────────────────────────────────────────────────
   {
     label: 'Dashboards: list',
-    q: `query { RunMJDashboardDynamicView(input: { EntityName: "Dashboards", OrderBy: "Name ASC" }) { Success ErrorMessage TotalRowCount Results { ID Name UIConfigDetails CategoryID } } }`,
+    q: `query { RunDynamicView(input: { EntityName: "MJ: Dashboards", OrderBy: "Name ASC", Fields: ["ID", "Name", "UIConfigDetails", "CategoryID"] }) { Success ErrorMessage TotalRowCount Results { Data } } }`,
   },
   {
     label: 'Dashboard Categories: list',
-    q: `query { RunMJDashboardCategoryDynamicView(input: { EntityName: "MJ: Dashboard Categories", OrderBy: "Name ASC" }) { Success ErrorMessage TotalRowCount } }`,
+    q: `query { RunDynamicView(input: { EntityName: "MJ: Dashboard Categories", OrderBy: "Name ASC" }) { Success ErrorMessage TotalRowCount } }`,
   },
   {
     label: 'Dashboard User Preferences: list',
-    q: `query { RunMJDashboardUserPreferenceDynamicView(input: { EntityName: "MJ: Dashboard User Preferences" }) { Success ErrorMessage TotalRowCount } }`,
+    q: `query { RunDynamicView(input: { EntityName: "MJ: Dashboard User Preferences" }) { Success ErrorMessage TotalRowCount } }`,
   },
   {
     label: 'Dashboard User States: list',
-    q: `query { RunMJDashboardUserStateDynamicView(input: { EntityName: "MJ: Dashboard User States" }) { Success ErrorMessage TotalRowCount } }`,
+    q: `query { RunDynamicView(input: { EntityName: "MJ: Dashboard User States" }) { Success ErrorMessage TotalRowCount } }`,
   },
   // ── Metadata views (heavy autoQuoter targets) ────────────────────────
   {
     label: 'Entities: list with PascalCase fields',
-    q: `query { RunMJEntityDynamicView(input: { EntityName: "Entities", OrderBy: "DisplayName ASC", ExtraFilter: "IncludeInAPI = true" }) { Success ErrorMessage TotalRowCount Results { ID Name BaseTable BaseView SchemaName IncludeInAPI AllowAllRowsAPI } } }`,
+    q: `query { RunDynamicView(input: { EntityName: "MJ: Entities", OrderBy: "DisplayName ASC", ExtraFilter: "IncludeInAPI = true", Fields: ["ID", "Name", "BaseTable", "BaseView", "SchemaName", "IncludeInAPI", "AllowAllRowsAPI"] }) { Success ErrorMessage TotalRowCount Results { Data } } }`,
   },
   {
     label: 'Entity Fields: filter by AllowUpdateAPI',
-    q: `query { RunMJEntityFieldDynamicView(input: { EntityName: "Entity Fields", ExtraFilter: "AllowUpdateAPI = true", OrderBy: "Sequence ASC" }) { Success ErrorMessage TotalRowCount } }`,
+    q: `query { RunDynamicView(input: { EntityName: "MJ: Entity Fields", ExtraFilter: "AllowUpdateAPI = true", OrderBy: "Sequence ASC" }) { Success ErrorMessage TotalRowCount } }`,
   },
   {
     label: 'Entity Permissions: list',
-    q: `query { RunMJEntityPermissionDynamicView(input: { EntityName: "Entity Permissions", OrderBy: "RoleName ASC" }) { Success ErrorMessage TotalRowCount Results { ID RoleName CanRead CanCreate CanUpdate CanDelete } } }`,
+    q: `query { RunDynamicView(input: { EntityName: "MJ: Entity Permissions", OrderBy: "RoleName ASC", Fields: ["ID", "RoleName", "CanRead", "CanCreate", "CanUpdate", "CanDelete"] }) { Success ErrorMessage TotalRowCount Results { Data } } }`,
   },
-  // ── Single-record fetch (uses hand-written SQL with QuoteIdentifier) ──
+  // ── Single-record fetch (uses generic GetEntityRecord) ──
   {
     label: 'Single User by ID',
-    q: `query { MJUser(ID: "ecafccec-6a37-ef11-86d4-000d3a4e707e") { ID Name Email Type IsActive } }`,
+    q: `query { GetEntityRecord(EntityName: "MJ: Users", PrimaryKey: [{ FieldName: "ID", Value: "ecafccec-6a37-ef11-86d4-000d3a4e707e" }]) { EntityID EntityName Data } }`,
   },
 ];
 

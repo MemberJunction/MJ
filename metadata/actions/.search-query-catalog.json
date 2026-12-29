@@ -2,6 +2,9 @@
   {
     "fields": {
       "Name": "Search Query Catalog",
+      "Config": {
+        "sideEffectLevel": "read"
+      },
       "Description": "Searches the saved query catalog using vector-based semantic search. Takes a natural language description of what data is needed and returns ranked matching queries with similarity scores. Use this to find existing queries before writing ad-hoc SQL.",
       "DriverClass": "Search Query Catalog",
       "Type": "Custom",
@@ -113,7 +116,7 @@
             "Type": "Input",
             "ValueType": "Scalar",
             "IsArray": false,
-            "Description": "If true, include the SQL text of each matching query in results. Useful for composition planning. Default: false.",
+            "Description": "If true, include the SQL text of each matching query in results (subject to MJ: Queries FLS). Default: false.",
             "IsRequired": false
           },
           "primaryKey": {
@@ -127,11 +130,25 @@
         {
           "fields": {
             "ActionID": "@parent:ID",
+            "Name": "ViewTypeName",
+            "Type": "Input",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "Description": "Optional built-in ViewType filter (e.g. 'Grid', 'Chart', 'Gantt', 'Graph', 'Hierarchy').",
+            "IsRequired": false
+          },
+          "primaryKey": {
+            "ID": "E25FDD7A-1A9E-4604-97D0-F9CB03A528A0"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
             "Name": "Results",
             "Type": "Output",
             "ValueType": "Other",
             "IsArray": true,
-            "Description": "Array of matching queries with QueryID, Name, Description, Category, Similarity score, Status, Reusable flag, and optionally SQL.",
+            "Description": "Array of permission-filtered matching queries with QueryID, Name, Description, Category, Similarity score, Status, Reusable flag, ViewTypeID, ViewType, FLS-scrubbed DisplayState, and optionally SQL.",
             "IsRequired": false
           },
           "primaryKey": {
@@ -228,8 +245,8 @@
       "ID": "BBE6D9BF-BDF6-46AB-9D67-12EBBEBE24DC"
     },
     "sync": {
-      "lastModified": "2026-03-14T01:23:52.967Z",
-      "checksum": "ffa0b476edf4408c5e7b6cc6af1a6566c067eb4bf6ff929fbfb0aa631f34863e"
+      "lastModified": "2026-12-10T03:03:53.190Z",
+      "checksum": "cee38238f8d6e42cb533e71796dd38b3f7f9757c2c9073fa61e417228453b0c0"
     }
   }
 ]

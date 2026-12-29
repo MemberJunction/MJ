@@ -28,7 +28,7 @@ Every AI capability is represented by an abstract base class. Provider packages 
 | `BaseReranker` | Document reranking for retrieval | `Rerank()` |
 | `BaseDecision` | Typed decisions (Likelihood, Choice, Score) with a probability per answer, about a text state and optional media (`DecisionParams.Media`: images, audio, video, PDFs). A driver declares the media it reads in `SupportedMediaTypes` (none by default); a request carrying other media is refused before the call | `Decide()`, `DescribeUnsupportedMedia()` |
 | `BaseSystemOneDecision` | A `BaseDecision` for APIs that speak the System One decisions format (`noul` / `choice` / `score`): it builds the request, maps the answers, renormalises the distributions and records usage. A subclass supplies the endpoint, headers, model name, response unwrapping and a configuration check through protected hooks, and `SendRequest` is its one network call. `ParseSystemOneCredential` reads the key: an AI Credential's JSON gives its `apiKey`, `endpoint` and `accountId`, a raw key is used as given. Extended by `OpenRouterDecision` (Jev, Kev-4B, Mercury Decide and Gemini Decision 1 on OpenRouter), `CloudflareDecision` (Clef), `SystemOneDecision` (any `/v1/systemone` server) and `BaseHostedSystemOneDecision`. `ReadSystemOneErrorMessage` reads a vendor's message out of an error body (FastAPI's `detail` as a string, a list or SubQ's `{ error_type, message }` object, or an OpenAI-style `error.message`), `RedactSecret` removes the API key from it, and the `GetHTTPErrorType` hook lets a driver classify a status whose `ErrorAnalyzer` reading is wrong for its API, as a failover-eligible error | `Decide()` |
-| `BaseHostedSystemOneDecision` | A `BaseSystemOneDecision` for a hosted System One API at one fixed URL that requires an API key. It owns the endpoint (the constructor's, else the credential's, else the vendor's default), the vendor's error message and the missing-key check; a subclass supplies its service name, defaults, key description and legacy key variable. Extended by `PerplexityDecision` (Perplexity's Decider), `SubQDecision` (SubQ Snap), `InceptionDecision` (Mercury Decide, in `@memberjunction/ai-inception`) and `GeminiDecision` (Gemini Decision 1, in `@memberjunction/ai-gemini`) | `Decide()` |
+| `BaseHostedSystemOneDecision` | A `BaseSystemOneDecision` for a hosted System One API at one fixed URL that requires an API key. It owns the endpoint (the constructor's, else the credential's, else the vendor's default), the vendor's error message and the missing-key check; a subclass supplies its service name, defaults, key description and legacy key variable. Extended by `PerplexityDecision` (Perplexity's Decider), `SubQDecision` (SubQ Snap), `InceptionDecision` (Mercury Decide, in `@memberjunction/ai-inception`) and `GeminiDecision` (Gemini Decision 1 and 2, in `@memberjunction/ai-gemini`) | `Decide()` |
 | `BaseRealtimeModel` | Live, full-duplex, tool-calling realtime sessions (voice, and video where the model sends or takes it) | `StartSession()`, `CreateClientSession()`, `SupportsAvatarOutput()` |
 
 All inherit from `BaseModel`, which manages API key storage and provides the `@RegisterClass` integration point.
@@ -45,11 +45,30 @@ The server half of MJ's realtime contract lives here; the browser half is `BaseR
 |---|---|
 | `BaseRealtimeModel` | A server driver. `StartSession(params)` opens a server-side session; `CreateClientSession(params)` mints a browser session when `SupportsClientDirect` is true; `SupportsAvatarOutput(model)` says whether the model renders a live avatar on the endpoint the driver serves (default `false`). Its doc header holds the 8 driver obligations |
 | `RealtimeSessionParams` | What a session is opened with: model, system prompt, tools, initial context, the open config bag, and `Avatar` (`RealtimeAvatarSettings`) when the session asks for a live avatar |
-| `IRealtimeSession` | The live session: `SendInput` (typed `RealtimeInputFrame`s with a media kind), `OnOutput` (audio), `OnVideoFrame` (the model's video as `RealtimeVideoFrame`s), `OnTranscript`, `OnToolCall`, `OnInterruption`, `OnUsage`, `OnError`, `Capabilities` (`RealtimeSessionCapabilities`, including the supported inbound and outbound tracks) and `AvatarStatus`. `OnVideoOutput` (untyped video bytes) is deprecated in favor of `OnVideoFrame` |
+| `IRealtimeSession` | The live session: `SendInput` (typed `RealtimeInputFrame`s with a media kind), `WaitForReady?` (optional readiness gate with `timeoutMs` and `AbortSignal`), `OnOutput` (audio), `OnVideoFrame` (the model's video as `RealtimeVideoFrame`s), `OnTranscript`, `OnToolCall`, `OnInterruption`, `OnUsage`, `OnError`, `Capabilities` (`RealtimeSessionCapabilities`, including the supported inbound and outbound tracks) and `AvatarStatus`. `OnVideoOutput` (untyped video bytes) is deprecated in favor of `OnVideoFrame` |
+| `RealtimeReadinessGate` | Reusable per-waiter readiness gate used by `BaseRealtimeSession.WaitForReady(timeoutMs?, signal?)` so drivers with async handshakes can coordinate readiness, timeouts, `AbortSignal` cancellation, and deterministic timer/listener cleanup |
 | `ClientRealtimeSessionConfig` | What a browser session is minted with: `Provider`, `Model`, `EphemeralToken`, `ExpiresAt`, the private `SessionConfig` pact, `AvatarStatus`, and how the browser reaches the provider: `Transport` (`'direct'`, the default, or `'relay'`) and `RelayUrl`. A relay session's `EphemeralToken` is empty, and its `RelayUrl` carries the relay ticket, so it is never logged. `ParseRealtimeClientTransport` reads the transport from untyped data |
 | `RealtimeAvatarSettings` | An avatar request: `AvatarID` (the vendor's avatar id), `Kind` (`'preset'` or `'custom'`), `Resolution`, `Background`, `PersonaName`, `Source`, and `Delivery` (`'room'` when a server-side session's host publishes the avatar into a meeting room) |
 | `RealtimeAvatarStatus`, `RealtimeAvatarUnavailableReason` | What became of a request: `Requested`, `Granted`, and why not (`endpoint`, `bridged`, `custom-disabled`, `unknown-avatar`, `no-binding`, `host`, `browser`, `decoder-missing`, `decoder-failed`, `publish-failed`). `ParseRealtimeAvatarStatus` reads the JSON form the mint result carries, accepting only reasons it knows |
 | `RealtimeUsage`, `RealtimeUsageModalityDetail` | A usage update: token amounts plus a per-modality split (`TextTokens`, `AudioTokens`, `ImageTokens`, `VideoTokens`, `CachedTokens`). Inbound `VideoFrames` and `VideoSeconds` are running totals for telemetry; outbound `VideoSeconds` is the seconds of video the model generated since the last update, which consumers add up |
+
+### Readiness (`WaitForReady`)
+
+Drivers whose handshake or initial session configuration completes asynchronously after `StartSession` returns implement `IRealtimeSession.WaitForReady?(timeoutMs?: number, signal?: AbortSignal): Promise<void>`. Legacy drivers that omit `WaitForReady` are treated as immediately ready; callers feature-detect with optional chaining:
+
+```typescript
+const session = await model.StartSession(params);
+const controller = new AbortController();
+await session.WaitForReady?.(5000, controller.signal);
+```
+
+`BaseRealtimeSession` implements `WaitForReady` via `RealtimeReadinessGate` (defaulting to `'ready'` unless a subclass calls `deferReadiness()`, then `markReady()` or `failReadiness(error)`):
+
+- **Immediate resolution:** Resolves immediately when already ready without arming timers or attaching `AbortSignal` listeners.
+- **Timeout rejection:** Rejects with an `Error` (`"<subject> did not become ready within <timeoutMs>ms"`) when `timeoutMs` expires (or immediately while pending if `timeoutMs <= 0`), and rejects with a `RangeError` if `timeoutMs` is `NaN`.
+- **Cancellation:** Rejects with an `AbortError` when `signal` is already aborted or aborts mid-wait.
+- **Failure / close:** Rejects all pending and subsequent callers with the failure error if `failReadiness(error)` fires or `Close()` / `DisposeReconnectTimers()` tears down a pending session.
+- **Cleanup:** Always clears per-waiter timers and removes `abort` listeners on every settlement path.
 
 ### The model's video output
 
@@ -79,6 +98,12 @@ Pure (no DOM, no Node APIs), so the browser and the meeting bot read avatar piec
 - **Still frames to the model** (`realtimeVideoFrames.ts`): `RealtimeVideoFrameIntervalMs`, `RealtimeMinVideoFrameSpacingMs` and `ScaleRealtimeVideoFrame`, the rate and size math the browser's frame sampler and the meeting bot share.
 - **Meeting attributes**: `realtimeAgentVision.ts` (`mj.agentCanSee` and `mj.agentWatches`: `AllowsAgentVision`, `IsAgentWatching`, `AgentVisionAttributes`, `AgentWatchesAttributes`; only `'true'` counts as consent) and `realtimeAgentAvatar.ts` (`REALTIME_AGENT_AVATAR_TRACK_NAME`, the `agent-avatar` camera track a meeting bot shows the avatar on, and `mj.agentAvatar`: `AgentAvatarAttributes`, `AgentAvatarAudioOnlyAttributes`, `ReadAgentAvatarAttribute`).
 - **Resumption** (`realtimeSessionResumption.ts`): `RealtimeSessionResumption` moves a session to a new connection with the provider's handle when the provider says the connection is ending or it drops, with retries and a deadline.
+
+### Realtime event processing
+
+`BaseRealtimeEventProcessor<TFrame, TResult>` owns the state shared by realtime adapters. A driver creates one processor per logical call and feeds it frames through `Receive`. The provider subclass chooses the stream IDs and the boundaries at which speech becomes final. Starting a stream leaves every other stream open. Use `Flush()` at the last speech boundary and `Reset()` before reusing a processor for a different call.
+
+The protected helpers emit incremental transcript fragments and a single complete final per stream, track tool calls by ID, and convert cumulative usage counters to increments. Use the total for elapsed time and increments for token counts. Providers that already deliver per-response token counts can pass them through. The driver owns the connection, microphone, playback, and credentials.
 
 ### MJAPI's realtime proxy and relay (`realtimeProxyRegistry.ts`)
 

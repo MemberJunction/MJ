@@ -53,7 +53,12 @@ export class DDLGenerator {
 
     // Columns participating in Soft PK, Soft FK, or Organic Key indexes may need type capping
     // (e.g. SQL Server NVARCHAR(MAX) or NVARCHAR(>450) → NVARCHAR(450)) so CREATE INDEX succeeds.
+    const softPKIndexCols =
+      def.SoftPrimaryKeyIndexColumns && def.SoftPrimaryKeyIndexColumns.length > 0
+        ? def.SoftPrimaryKeyIndexColumns
+        : def.SoftPrimaryKeys;
     const indexedColSet = new Set<string>([
+      ...(softPKIndexCols ?? []).map(f => f.toLowerCase()),
       ...(def.SoftPrimaryKeys ?? []).map(f => f.toLowerCase()),
       ...(def.ForeignKeys?.filter(f => f.IsSoft).map(f => f.ColumnName.toLowerCase()) ?? []),
       ...(def.OrganicKeys ?? []).flat().map(f => f.toLowerCase()),
@@ -84,9 +89,9 @@ export class DDLGenerator {
     // and views, but NOT enforced by a hard DB constraint. We emit idempotent NON-UNIQUE indexes for
     // SoftPrimaryKeys, Soft ForeignKeys, and OrganicKeys so point lookups and joins use Index Seek.
     const softIndexes: string[] = [];
-    if (def.SoftPrimaryKeys && def.SoftPrimaryKeys.length > 0) {
-      def.SoftPrimaryKeys.forEach((f) => ValidateIdentifier(f, 'soft-pk column'));
-      const tupleKey = def.SoftPrimaryKeys.map(f => f.toLowerCase()).join(',');
+    if (softPKIndexCols && softPKIndexCols.length > 0) {
+      softPKIndexCols.forEach((f) => ValidateIdentifier(f, 'soft-pk column'));
+      const tupleKey = softPKIndexCols.map(f => f.toLowerCase()).join(',');
       if (!indexedTuples.has(tupleKey)) {
         indexedTuples.add(tupleKey);
         const ixName = `IX_${def.SchemaName}_${def.TableName}_PK`;
@@ -95,7 +100,7 @@ export class DDLGenerator {
             schema: def.SchemaName,
             tableName: def.TableName,
             indexName: ixName,
-            columns: def.SoftPrimaryKeys,
+            columns: softPKIndexCols,
             unique: false,
           }),
         );

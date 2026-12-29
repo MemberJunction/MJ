@@ -58,7 +58,7 @@ export abstract class BaseAgentContextBase extends BaseAgentDeprecatedDelegates 
     public abstract PromoteMediaOutputs(mediaOutputs: MediaOutput[]): void;
     protected abstract filterAvailableSkills(skills: MJAISkillEntity[], purpose: SkillAvailabilityPurpose, agent: MJAIAgentEntityExtended, contextUser?: UserInfo): Promise<MJAISkillEntity[]>;
     protected abstract checkExecutionGuardrails<P>(params: ExecuteAgentParams, nextStep: BaseAgentNextStep<P>, currentPayload: P, agentRun: MJAIAgentRunEntityExtended, currentStep: MJAIAgentRunStepEntityExtended): Promise<BaseAgentNextStep<P>>;
-    protected abstract hasExceededAgentRunGuardrails(params: ExecuteAgentParams, agentRun: MJAIAgentRunEntityExtended): Promise<GuardrailVerdict>;
+    protected abstract hasExceededAgentRunGuardrails(params: ExecuteAgentParams, agentRun: MJAIAgentRunEntityExtended, currentPayload?: unknown): Promise<GuardrailVerdict>;
     protected abstract incrementExecutionCount(itemId: string): void;
     protected abstract mapWithConcurrency<T, R>(items: T[], limit: number, worker: (item: T, index: number) => Promise<R>): Promise<R[]>;
     protected abstract contentToString(content: ChatMessageContent): string;
@@ -77,7 +77,7 @@ export abstract class BaseAgentContextBase extends BaseAgentDeprecatedDelegates 
             BuildHierarchicalStep: (currentStep, parentSteps) => self.buildHierarchicalStep(currentStep, parentSteps),
             CreateStepEntity: (params) => self.createStepEntity(params),
             FinalizeStepEntity: (stepEntity, success, errorMessage, outputData) => self.finalizeStepEntity(stepEntity, success, errorMessage, outputData),
-            QueueStepSave: (stepEntity, applyMutation) => self.queueStepSave(stepEntity, applyMutation),
+            QueueStepSave: (stepEntity, applyMutation, prerequisite) => self.queueStepSave(stepEntity, applyMutation, prerequisite),
             SerializePayloadAtStart: (payload) => self.serializePayloadAtStart(payload),
             SerializePayloadAtEnd: (payload) => self.serializePayloadAtEnd(payload),
             HasDefaultPayloadSerializers: () => self.hasDefaultPayloadSerializers(),
@@ -200,7 +200,7 @@ export abstract class BaseAgentContextBase extends BaseAgentDeprecatedDelegates 
             NotifyDroppedSkillRequests: (droppedIds, params) => self.notifyDroppedSkillRequests(droppedIds, params),
             ActivateRequestedSkills: (newlyActivated, params) => self.activateRequestedSkills(newlyActivated, params),
             MergeSkillIDs: (explicit, persisted) => self.mergeSkillIDs(explicit, persisted),
-            HasExceededAgentRunGuardrails: (params, agentRun) => self.hasExceededAgentRunGuardrails(params, agentRun),
+            HasExceededAgentRunGuardrails: (params, agentRun, currentPayload) => self.hasExceededAgentRunGuardrails(params, agentRun, currentPayload),
             CheckTreeBudgetLimit: (params) => self.checkTreeBudgetLimit(params),
             GetActionExecutionCount: (agentRunId, actionId) => self.getActionExecutionCount(agentRunId, actionId),
             GetSubAgentExecutionCount: (agentRunId, subAgentId) => self.getSubAgentExecutionCount(agentRunId, subAgentId),
@@ -351,6 +351,7 @@ export abstract class BaseAgentContextBase extends BaseAgentDeprecatedDelegates 
             ExecuteSkillStep: (params, config, previousDecision, stepCount) => self.executeSkillStep(params, config, previousDecision, stepCount),
             ExecuteWhileLoop: (params, config, previousDecision) => self.executeWhileLoop(params, config, previousDecision),
             FinalizeRun: (outcome) => self.finalizeRun(outcome),
+            OnPausePersistenceConfirmed: () => self.onPausePersistenceConfirmed(),
             FinishAfterSubAgent: (params, decision, result) => self.finishAfterSubAgent(params, decision, result),
             FlushPendingCheckpointPersistence: (agentRunId, provider) => self.FlushPendingCheckpointPersistence(agentRunId, provider),
             GetStorageAccountID: (params) => self.getStorageAccountID(params),
@@ -417,6 +418,14 @@ export abstract class BaseAgentContextBase extends BaseAgentDeprecatedDelegates 
             get StepSaveQueue() { return self._stepSaveQueue; },
             get PromptRunner() { return self._promptRunner; },
             get BudgetTracker() { return self._budgetTracker; },
+            get TreePersistence() { return self._treePersistence; },
+            set TreePersistence(v) { self._treePersistence = v; },
+            get OwnsTreePersistence() { return self._ownsTreePersistence; },
+            set OwnsTreePersistence(v) { self._ownsTreePersistence = v; },
+            get RunInsertQueued() { return self._runInsertQueued; },
+            set RunInsertQueued(v) { self._runInsertQueued = v; },
+            get RunFinalized() { return self._runFinalized; },
+            set RunFinalized(v) { self._runFinalized = v; },
             get FeedbackCoordinator() { return self._feedbackCoordinator; },
             get AgentHierarchy() { return self._agentHierarchy; },
             set AgentHierarchy(v) { self._agentHierarchy = v; },
@@ -441,6 +450,10 @@ export abstract class BaseAgentContextBase extends BaseAgentDeprecatedDelegates 
             set FeedbackRequestId(v) { self._feedbackRequestId = v; },
             get MediaOutputs() { return self._mediaOutputs; },
             set MediaOutputs(v) { self._mediaOutputs = v; },
+            get QueuedActionableCommands() { return self._queuedActionableCommands; },
+            set QueuedActionableCommands(v) { self._queuedActionableCommands = v; },
+            get QueuedAutomaticCommands() { return self._queuedAutomaticCommands; },
+            set QueuedAutomaticCommands(v) { self._queuedAutomaticCommands = v; },
             get PayloadManager() { return self._payloadManager; },
             get AgentDecisionService() { return self._agentDecisionService; },
             get HeldCompletionChanges() { return self._heldCompletionChanges; },
@@ -554,6 +567,8 @@ export abstract class BaseAgentContextBase extends BaseAgentDeprecatedDelegates 
             set EffectiveActions(v) { self._effectiveActions = v; },
             get EffectiveCatalogComputed() { return self._effectiveCatalogComputed; },
             set EffectiveCatalogComputed(v) { self._effectiveCatalogComputed = v; },
+            get ActiveToolPolicy() { return self._activeToolPolicy; },
+            set ActiveToolPolicy(v) { self._activeToolPolicy = v; },
             get DynamicActionLimits() { return self._dynamicActionLimits; },
             set DynamicActionLimits(v) { self._dynamicActionLimits = v; },
             get AgentTypePromptParams() { return self._agentTypePromptParams; },
@@ -582,6 +597,8 @@ export abstract class BaseAgentContextBase extends BaseAgentDeprecatedDelegates 
             set CanonContext(v) { self._canonContext = v; },
             get OpeningRequest() { return self._openingRequest; },
             set OpeningRequest(v) { self._openingRequest = v; },
+            get RawOpeningRequest() { return self._rawOpeningRequest; },
+            set RawOpeningRequest(v) { self._rawOpeningRequest = v ?? ''; },
             get IsOpeningTurn() { return self._isOpeningTurn; },
             set IsOpeningTurn(v) { self._isOpeningTurn = v; },
             get EffectiveSubAgents() { return self._effectiveSubAgents; },

@@ -368,7 +368,7 @@ module.exports = {
 | Value | Backend |
 |---|---|
 | `'sqlserver'` (default) | Microsoft SQL Server |
-| `'postgresql'` | PostgreSQL 14+ |
+| `'postgresql'` | PostgreSQL 16+ |
 
 The same vocabulary is used by `@memberjunction/cli`, `@memberjunction/server`, and every other MJ package that needs to branch on platform. There is **one** name (`dbPlatform`) and **one** pair of values (`'sqlserver'`, `'postgresql'`) — no aliases (`'mssql'`, `'postgres'`, `'pg'`) are recognized in config or env vars.
 
@@ -1062,11 +1062,11 @@ Generates Angular form components, section components, and Angular modules.
 
 ### GraphQLServerGeneratorBase
 
-Generates TypeGraphQL resolver and type definitions.
+Generates TypeGraphQL `@ObjectType()` definitions, `@InputType()` definitions, and `Create`/`Update`/`Delete` mutation resolvers per entity. Legacy per-entity read queries (`All<E>s`, `Find<E>ByID`, `Run<E>ViewByID`, `Run<E>ViewByName`, `Run<E>DynamicView`) are no longer emitted; all entity reads route through the generic `RunView*`, `RunViews`, `RunViewsWithCacheCheck`, and `GetEntityRecord` operations in `@memberjunction/server`.
 
 | Method | Description |
 |--------|-------------|
-| `generateGraphQLServerCode(entities, dir, lib, exclude)` | Generate GraphQL resolvers for all entities. |
+| `generateGraphQLServerCode(entities, dir, lib, exclude)` | Generate GraphQL types and mutation resolvers for all entities. |
 
 ### generateClassRegistrationsManifest
 
@@ -1315,6 +1315,38 @@ VALUES (..., (SELECT COALESCE(MAX([Sequence]), 0) + 1 FROM ...), 'SummaryID', 1,
 ```
 
 Both statements go to the CodeGen_Run capture, so a migration replays them with the same entity ID. The entity is then added to its schema's application, gets the default permissions, and joins the new-entity list so its class, GraphQL type and form are generated in the same run.
+
+### Default Entity Permissions (and Per-Schema Overrides)
+
+When CodeGen creates a new table-backed or virtual entity, it seeds `EntityPermission` rows from `newEntityDefaults.PermissionDefaults`. Out of the box the `UI` role is **read-only** (`CanRead: true`, `CanCreate: false`, `CanUpdate: false`, `CanDelete: false`), while `Developer` and `Integration` receive full CRUD access. This conservative global default protects core/system schemas (`${mj_core_schema}`) and any schema that has not opted into broader access.
+
+To give an application schema its own baseline without widening core/system entities, configure `newEntityDefaults.PermissionDefaultsBySchema` in `mj.config.cjs` (matched case-insensitively; supports the `${mj_core_schema}` placeholder):
+
+```javascript
+newEntityDefaults: {
+  PermissionDefaultsBySchema: [
+    {
+      SchemaName: 'orders',
+      Permissions: [
+        { RoleName: 'UI', CanRead: true, CanCreate: true, CanUpdate: true, CanDelete: false },
+        { RoleName: 'Developer', CanRead: true, CanCreate: true, CanUpdate: true, CanDelete: true },
+        { RoleName: 'Integration', CanRead: true, CanCreate: true, CanUpdate: true, CanDelete: true },
+      ],
+    },
+    {
+      SchemaName: 'internal_audit',
+      AutoAddPermissionsForNewEntities: false,
+    },
+  ],
+}
+```
+
+Precedence (highest to lowest):
+1. Per-table `"AutoAddPermissions": false` in `additionalSchemaInfo` (suppresses all default permission inserts for that table)
+2. Matching entry in `newEntityDefaults.PermissionDefaultsBySchema` (omitted fields inherit from global `PermissionDefaults`)
+3. Global `newEntityDefaults.PermissionDefaults`
+
+Materialized query virtual entities honor the schema's resolved role list while remaining strictly read-only and intersected across all source entities' read permissions.
 
 If another entity already uses the `EntityName` (compared without case, like `UQ_Entity_Name`), the entry is skipped with an error before anything is written, so the capture never holds an INSERT that fails. A name derived from `ViewName` gets a `__<schema>` suffix instead, like a table-backed entity.
 

@@ -1,5 +1,337 @@
 # @memberjunction/integration-engine
 
+## 6.3.0-edge.7
+
+### Minor Changes
+
+- 300cb66: Guard `spClaimCompanyIntegrationRun` (SQL Server and PostgreSQL) so completed, failed, and cancelled `CompanyIntegrationRun` rows cannot be re-claimed, and prevent `RunOwnershipService` from firing `onLost` or `onCancelRequested` when an in-flight heartbeat renewal settles after `Release()`, stopping the heartbeat timer before invoking `onLost`.
+
+### Patch Changes
+
+- 20453db: Read the full per-connection catalog and choose a stable primary key during discovery.
+  - Catalog reads (`CatalogScope`, `CatalogWriter`, `CompanyIntegrationCatalogStore`), the entity-map load of a sync, and the catalog reads of `IntegrationDeleteConnection` pass `IgnoreMaxRows: true`, so a connection with more than 1,000 objects, fields, or entity maps is not cut off by `UserViewMaxRows`.
+  - `PickKeyFromStats` and the soft key pick order columns of equal distinct count by name (`DefaultPkNameRank`): the object's own `<objectName>id`, then a source `ID`/`Id`/`id`/`uuid`/`guid`/`pk` in any letter case, then other id-suffixed columns. The name never overrides the distinct count, and the order does not depend on column order or host locale.
+  - The content-hash `ID` that the REST connector adds to a record without a key is marked, so discovery uses it as the key only when no source column qualifies and never as a parent key.
+  - A key that discovery names replaces an earlier discovered key instead of joining it in a composite key.
+  - Connectors can override `DiscoveryPkOptions` to supply their own key-pick options.
+
+- 7702655: Clamp future `Timestamp` pull watermarks to the entity map's sync start time when they exceed current wall-clock time by more than 5 minutes (`DEFAULT_FUTURE_WATERMARK_TOLERANCE_MS`), preserving explicit numeric UTC offsets and emitting a `WATERMARK_FUTURE_CLAMPED` warning once per object. Also parses zoneless ISO timestamps as UTC consistently across `ClampFutureWatermark`, `SubtractWatermarkSeconds`, and full-sync watermark comparisons, and anchors full-sync and empty-fetch fallback watermarks to the map's sync start time.
+
+  Note for operators: if `WATERMARK_FUTURE_CLAMPED` fires on a stored watermark on the first run after upgrading, clamping stops further skipping going forward, but rows modified while the watermark was previously in the future were skipped and require a full sync to recover.
+
+- e87e567: Fixes live integration sync progress reporting across the engine, ownership persistence, GraphQL layer, and Explorer dashboard:
+  - Adds `SyncProgressAggregator` to aggregate per-map, per-phase (`Pull` and `Push`) totals, count `EntityMapsCompleted` strictly from completed maps, format multi-map `CurrentEntity` labels, and persist bounded `Maps` summaries in `ProgressJSON`.
+  - Serializes `RunOwnershipService.WriteProgress` with leading/trailing coalesced flushes, drains in-flight progress writes and heartbeat renewals via `FlushProgress()` before terminal saves, and preserves `ProgressJSON` across full-row entity saves.
+  - Seeds resumed runs from completed map entries without double-counting interrupted maps, preserves `StartedAt` and prior `TotalRecords`, wires `SyncLogger`/`IntegrationProgressEmitter`/run recorder on resume, and reports progress from PeerSync (`MemberJunctionConnector.RunPipeline`).
+  - Exposes `RunID`, `Status`, `RecordsDeleted`, and `Maps` on `IntegrationGetSyncProgress` / `IntegrationGetActiveOperations` and adds typed `GetSyncProgress` and `GetActiveOperations` methods to `GraphQLIntegrationClient`. Note for external API consumers: `GetSyncProgressAsync` and `IntegrationGetSyncProgress` now return `IsRunning: true` with `Status: 'Queued'` for queued runs (measuring elapsed time from enqueue `StartedAt`).
+  - Enriches only `In Progress` runs with `ProgressJSON` in Explorer's `IntegrationDataService` and `ActivityComponent` so live record counts display without downloading `ProgressJSON` for historical runs.
+
+- Updated dependencies [ca889af]
+- Updated dependencies [26782a4]
+- Updated dependencies [567e89a]
+- Updated dependencies [a9792ef]
+- Updated dependencies [1670552]
+- Updated dependencies [602d647]
+- Updated dependencies [64cfd03]
+- Updated dependencies [4d21f51]
+- Updated dependencies [e6e8007]
+- Updated dependencies [fa8f4e4]
+- Updated dependencies [22fe5de]
+- Updated dependencies [ab2d896]
+- Updated dependencies [1e799b1]
+- Updated dependencies [931edf2]
+- Updated dependencies [b9e6492]
+- Updated dependencies [8edf32e]
+- Updated dependencies [f7ef7ab]
+- Updated dependencies [f598ef7]
+- Updated dependencies [99824b9]
+- Updated dependencies [1056b62]
+- Updated dependencies [e75317f]
+- Updated dependencies [44f9588]
+- Updated dependencies [6365e92]
+- Updated dependencies [fd477ef]
+- Updated dependencies [93c5def]
+- Updated dependencies [cefd3c7]
+- Updated dependencies [7a6fce5]
+- Updated dependencies [7416ce8]
+- Updated dependencies [66f3be5]
+- Updated dependencies [19cfc3a]
+- Updated dependencies [9289779]
+- Updated dependencies [5fdec2c]
+- Updated dependencies [2bbabad]
+- Updated dependencies [15b8d88]
+- Updated dependencies [f690c3d]
+- Updated dependencies [bdedecb]
+- Updated dependencies [f1a0831]
+- Updated dependencies [3c97651]
+- Updated dependencies [a8a7f80]
+- Updated dependencies [a6f9b2d]
+- Updated dependencies [26d8f46]
+- Updated dependencies [d25b154]
+- Updated dependencies [e2c3f43]
+- Updated dependencies [22ac2f9]
+- Updated dependencies [dc2c3ae]
+- Updated dependencies [40b434c]
+- Updated dependencies [f122ec3]
+- Updated dependencies [65c2745]
+- Updated dependencies [8dfd21b]
+- Updated dependencies [d760c66]
+  - @memberjunction/core@6.3.0-edge.7
+  - @memberjunction/core-entities@6.3.0-edge.7
+  - @memberjunction/global@6.3.0-edge.7
+  - @memberjunction/health@6.3.0-edge.7
+  - @memberjunction/integration-engine-base@6.3.0-edge.7
+  - @memberjunction/integration-pk-classifier@6.3.0-edge.7
+  - @memberjunction/integration-progress-artifacts@6.3.0-edge.7
+  - @memberjunction/network-utils@6.3.0-edge.7
+
+## 6.3.0-edge.6
+
+### Minor Changes
+
+- 8c2b191: Record what a connector did during each sync run and store it on the run row.
+  - `ConnectorRunRecorder` and `ClassifyFailureCause` collect the HTTP calls, the result of each object and the schema drift of one run, and give each failure one cause (credential, vendor, configuration, platform, connector or unknown), so that a failure rate can show the part that the connector is responsible for.
+  - The integration engine makes one recorder for each sync run. It records each object and direction, including an object whose sync throws, and returns the summary as `SyncResult.Analytics`.
+  - `BaseRESTIntegrationConnector.AttachRunRecorder` records each HTTP call of a REST connector: status, response time, retries and `Retry-After` headers.
+  - New column `CompanyIntegrationRun.AnalyticsJSON` (typed as `IConnectorRunAnalytics`) holds the summary. The engine writes it when the run ends, and when the run fails, with the cause of the failure. It holds no URL, no record ID, no query text and no record data. The summary itself stays on the install. With consent, the share layer sends rows made from it (one row for each run), as `docs/telemetry-shareable-schema.md` describes in "Connector runs".
+  - New package `@memberjunction/ng-integration-analytics`: functions that turn `AnalyticsJSON` into table rows and totals, the access rule, and two widgets (`mj-connector-run-table`, `mj-connector-run-detail`).
+  - New "Connector analytics" page in the Integrations app. It shows the runs that have a summary, with filters for integration and date range, the connector success rate, and the detail of one run (HTTP status counts, retries, response times, one row for each object, undeclared fields and objects). Only Owner users and users with the `Diagnostics: Run Sessions` or `System Administrator` authorization see the runs.
+  - Shared telemetry can carry the metadata IDs of integrations, integration objects and integration object fields, and the new `Integration` telemetry category.
+  - New tables `TelemetryConfig`, `TelemetryWatermark`, `TelemetryOutboundQueue` and `TelemetryAuditLog` hold the telemetry consent tier, the last window sent for each section, the signed packages waiting to be sent and one audit row for each delivery attempt. New credential type `Telemetry Signing Key`, authorization `Telemetry: Manage Consent` and API scopes `telemetry` and `telemetry:manage`.
+  - Run records also hold the connector version and the trigger of the run (`Scheduled`, `Manual` or `Webhook`).
+  - The share layer has payload providers. Each provider adds one section of tables to the package. The first provider adds the `ConnectorRuns` section: tables `Runs`, `Objects` and `MissingFields`.
+  - New Blue Cypress product sink. It sends signed packages to the Blue Cypress receiver.
+  - New hourly scheduled job `Telemetry Share`. It builds, queues and sends the packages. It ships `Disabled`. Selecting a consent tier other than `Off` turns it on. When the environment variables `MJ_TELEMETRY_SHARE_TIER`, `MJ_TELEMETRY_INSTALL_ID` and `MJ_TELEMETRY_SIGNING_KEY` are set, they give the consent and it cannot be set on the install. At server start, the server applies that consent and sets the job status to match.
+  - New consent store and two remote operations, `Telemetry.GetConsent` and `Telemetry.SetConsent`, that read and set the consent tier. After the caller is authorized, they read and write as the system user. A tier change saves the tier and the job status in one transaction.
+  - Only the server's own telemetry code writes the telemetry tables, as the system user. Server entity classes in `@memberjunction/core-entities-server` refuse other writers, audit rows cannot be updated or deleted, and only one config row can exist. The `UI` role does not read the config, queue or audit log rows.
+  - The send job checks each queued package against its stored SHA-256 and its schemas before it signs it, and does not send a package that fails. The receiver address must be https (http only for localhost, 127.0.0.1 and ::1). `MJ_TELEMETRY_ENDPOINT_URL` sets the address in place of the config row.
+  - Sending starts at consent time: when the tier rises, each section that the new tier includes starts at the time of the change, so nothing recorded before consent is sent. Connector versions are sent as major.minor.patch only.
+  - New "Telemetry sharing" page in Admin > Monitoring. It shows the consent tier and lets an administrator change it.
+  - New "Preview what sharing sends" button on the Connector analytics page. It shows the connector rows that sharing would send.
+
+- 950a469: Add multi-instance connector support (`InstanceCode` and `StorageMode` on `CompanyIntegration`), allowing a single integration connector to run multiple isolated connections in one MemberJunction installation using either `Shared` storage mode (composite Soft PK `(natural_pk, __mj_integration_InstanceCode)`) or `Per Instance` storage mode (dedicated `<integration>_<instanceCode>` schema with distinct `SchemaInfo` entity-name prefixes).
+
+  Note: A fail-closed guard (`LEGACY_SHARED_TABLE_CONFLICT`) prevents a second active connection of the same integration from syncing into legacy single-PK tables in that integration's derived schema until those tables are migrated to a composite key or the second connection uses `'Per Instance'` storage mode.
+
+### Patch Changes
+
+- 9db0caf: Fix legacy multi-connection Shared table guard (#7865) to ignore inactive sibling connections (`CompanyIntegration.IsActive = 0`), grandfather pre-#7592 `NULL`-code connection pairs sharing single-PK mirror tables with a warning, and add `mj integrations upgrade-shared` + `BuildSharedMultiInstanceUpgradePlan` for in-place composite-PK upgrades without a full re-sync.
+- Updated dependencies [b4d5e33]
+- Updated dependencies [e8f3172]
+- Updated dependencies [d7f90b5]
+- Updated dependencies [4924d0b]
+- Updated dependencies [60404be]
+- Updated dependencies [b7c2a8a]
+- Updated dependencies [9455f9c]
+- Updated dependencies [8c2b191]
+- Updated dependencies [2e1e780]
+- Updated dependencies [5cdce8f]
+- Updated dependencies [1f4ce82]
+- Updated dependencies [1f4ce82]
+- Updated dependencies [b183e15]
+- Updated dependencies [23a7a6c]
+- Updated dependencies [5f53d0e]
+- Updated dependencies [434a681]
+- Updated dependencies [976e255]
+- Updated dependencies [4763f00]
+- Updated dependencies [f0507b7]
+- Updated dependencies [303c70b]
+- Updated dependencies [94409e7]
+- Updated dependencies [7335284]
+- Updated dependencies [950a469]
+- Updated dependencies [3f9dda5]
+- Updated dependencies [bcdf4ca]
+- Updated dependencies [efc5416]
+- Updated dependencies [910f3e1]
+- Updated dependencies [b7aacb7]
+- Updated dependencies [83a7e6a]
+- Updated dependencies [0c72686]
+- Updated dependencies [5305047]
+- Updated dependencies [daf4f82]
+- Updated dependencies [1d34911]
+- Updated dependencies [b1f263f]
+  - @memberjunction/core@6.3.0-edge.6
+  - @memberjunction/core-entities@6.3.0-edge.6
+  - @memberjunction/integration-engine-base@6.3.0-edge.6
+  - @memberjunction/health@6.3.0-edge.6
+  - @memberjunction/global@6.3.0-edge.6
+  - @memberjunction/integration-pk-classifier@6.3.0-edge.6
+  - @memberjunction/integration-progress-artifacts@6.3.0-edge.6
+  - @memberjunction/network-utils@6.3.0-edge.6
+
+## 6.3.0-edge.5
+
+### Minor Changes
+
+- ff4f26e: Reads of per-user data now follow the records they describe. A read of one record by ID, through GraphQL, REST, the MCP entity tools or the A2A entity operations, runs the same read hooks as a view read, and a record the hooks remove is reported as not found; an update or delete of such a record through any of these paths, or as an item of a transaction group, changes nothing and is reported as not found. A mapped list of records leaves out each record the hooks remove. When `MJ: Files` is not already row-filtered for a caller, a file linked to records is readable only when the caller can read at least one of those records; files with no links and callers whose `MJ: Files` read is already row-filtered are unchanged. Record attachments store the full key of a record with a composite key. Peer sync refuses to page the change history of an entity unless the sync user is the system user or can read every record of that entity; a run records that refusal as a failure of that entity and continues with the other entities. The UI role metadata permissions scope reads to the caller's own diagnostic session chunks, agent run media, prompt run media, and own or shared agent examples, scope updates to the caller's own agent run media, and remove read access to diagnostic sender registrations. New core helpers `ParseStoredRecordKey`, `RecordKeyText`, `UserReadsEveryRecord`, `ReadableRecordKeyTexts`, `RecordPassesReadHooks`, `RowsPassingReadHooks` and `LoadRecordPassingReadHooks` check which stored record keys a user can read.
+
+### Patch Changes
+
+- 0d6674c: Skip unused row totals when paging through integration maps, archives, vector inputs and graph data. Group list members in a single pass, preserve the caller's selection order and keep distinct record keys separate in the membership cache.
+
+  Build Top-N charts once per refresh while preserving totals and drill-downs when a real category shares the overflow label.
+
+  Avoid allocating regular expressions for SQL string values that contain neither quotes nor null bytes.
+
+- e8ca954: Failed entity saves and deletes no longer hand the executed SQL to the caller. Before, a caller not restricted by field-level security received the provider's full error, including the generated statement, its literal values and the audit-trail JSON; the SQL is now removed for every caller (the server log keeps the original). Unique-key and foreign-key violations become plain messages built from metadata, for example "A User with this Email already exists." (with the key fields in `LatestResult.Errors`, so a form can highlight them) and "This Role can't be deleted because other records still reference it (User Roles via Role).", on the direct, delete and transaction-group paths. In a failed transaction group only the item a violation concerns is told about it; the others read that their change was rolled back. MJServer's Apollo server also removes provider SQL from any GraphQL error message as a last line of defence.
+
+  Code that reacts to a violation now reads a typed field instead of the message: `BaseEntityResult.ConstraintViolation` (`{ Kind: 'unique' | 'referenced' | 'missing-reference', EntityName, FieldNames, RelatedEntityName }`, no constraint name, value or SQL), checked with `IsUniqueViolation()` / `IsConstraintViolation()`. It reaches browser code through the GraphQL error's `extensions.constraintViolation`, a transaction group's serialized result and a remote graph save. The unique-key race recoveries (OAuth connected accounts and tokens, note promotion links, artifact version restore, inbound mailbox de-duplication), the integration engine's `DUPLICATE_KEY` / `FK_CONSTRAINT_VIOLATION` classification, the CRUD and scheduled-job delete actions, metadata-sync's troubleshooting tips and the credential and Theme Studio duplicate-name checks all use it.
+
+- 83d9aea: Add flat non-paginated HTTP ETag conditional GET (`If-None-Match` → `304 Not Modified`) with engine-side `ChangeToken` watermark persistence, and incremental-only `GetParentExtraFilter` / `Configuration.parentExtraFilter` parent filtering skipped during full syncs.
+- 0d6674c: Keep dataset status checks on their originating provider and combine duplicate requests within a batch. Stream documents as storage delivers them and preserve exact byte ranges.
+
+  Batch outbound peer-sync mapping reads before saving the cursor. Limit the built-in Add All to List fetch to record keys and a readable label while preserving full-record events for custom consumers.
+
+- Updated dependencies [d1ee189]
+- Updated dependencies [0d6674c]
+- Updated dependencies [cdbe74b]
+- Updated dependencies [7bb2acf]
+- Updated dependencies [c3d8b49]
+- Updated dependencies [8d98e72]
+- Updated dependencies [8bd7a1d]
+- Updated dependencies [0dff249]
+- Updated dependencies [1084584]
+- Updated dependencies [8032d59]
+- Updated dependencies [26f4e93]
+- Updated dependencies [b2d3c8e]
+- Updated dependencies [f1a1e37]
+- Updated dependencies [a49cb28]
+- Updated dependencies [57852d7]
+- Updated dependencies [1ec9030]
+- Updated dependencies [ff4f26e]
+- Updated dependencies [30e7f45]
+- Updated dependencies [c61bb75]
+- Updated dependencies [7ef1ce4]
+- Updated dependencies [f683a69]
+- Updated dependencies [e8ca954]
+- Updated dependencies [d445f8c]
+- Updated dependencies [7ba0ca6]
+- Updated dependencies [c72a3e3]
+- Updated dependencies [8ac2001]
+- Updated dependencies [3d22d7c]
+- Updated dependencies [5623123]
+- Updated dependencies [ed2e38b]
+- Updated dependencies [529da2b]
+- Updated dependencies [57852d7]
+- Updated dependencies [20fe755]
+- Updated dependencies [57852d7]
+- Updated dependencies [8894a30]
+  - @memberjunction/core@6.3.0-edge.5
+  - @memberjunction/global@6.3.0-edge.5
+  - @memberjunction/core-entities@6.3.0-edge.5
+  - @memberjunction/integration-engine-base@6.3.0-edge.5
+  - @memberjunction/integration-pk-classifier@6.3.0-edge.5
+  - @memberjunction/integration-progress-artifacts@6.3.0-edge.5
+  - @memberjunction/network-utils@6.3.0-edge.5
+
+## 6.3.0-edge.4
+
+### Patch Changes
+
+- Updated dependencies [7df23fc]
+- Updated dependencies [5ef6e11]
+- Updated dependencies [7bbef32]
+- Updated dependencies [5a7e203]
+- Updated dependencies [b1d94ee]
+- Updated dependencies [2206a9d]
+- Updated dependencies [e0a9b18]
+- Updated dependencies [89d161b]
+- Updated dependencies [63a0a01]
+- Updated dependencies [44c3aa4]
+- Updated dependencies [2ae81c7]
+- Updated dependencies [d9e5bb0]
+- Updated dependencies [432accc]
+- Updated dependencies [029bb81]
+- Updated dependencies [8600c9c]
+- Updated dependencies [24fdcd5]
+- Updated dependencies [1b0908b]
+- Updated dependencies [0d74614]
+- Updated dependencies [27ecc39]
+- Updated dependencies [e75d0be]
+- Updated dependencies [825c48c]
+- Updated dependencies [9ccfb50]
+- Updated dependencies [f7bacaf]
+- Updated dependencies [9c7c6f9]
+- Updated dependencies [8d49a6c]
+- Updated dependencies [8953400]
+- Updated dependencies [879b310]
+- Updated dependencies [05b3c73]
+- Updated dependencies [23f0b1d]
+- Updated dependencies [dbba158]
+- Updated dependencies [8092e61]
+- Updated dependencies [67d5c39]
+- Updated dependencies [6e30e7a]
+- Updated dependencies [2226ab6]
+- Updated dependencies [eb9ec88]
+- Updated dependencies [c42ab64]
+- Updated dependencies [1cab9bb]
+- Updated dependencies [145b3d3]
+- Updated dependencies [5dbb9bf]
+- Updated dependencies [e384333]
+- Updated dependencies [b122654]
+- Updated dependencies [d764d60]
+- Updated dependencies [5553c61]
+- Updated dependencies [87241a9]
+- Updated dependencies [b770f6c]
+- Updated dependencies [7394157]
+- Updated dependencies [8a333a1]
+- Updated dependencies [6f3880c]
+- Updated dependencies [01848f5]
+- Updated dependencies [41f9a49]
+- Updated dependencies [1aa7a89]
+- Updated dependencies [31b3b9c]
+- Updated dependencies [2e2c80e]
+- Updated dependencies [14efaa9]
+- Updated dependencies [a6ae336]
+- Updated dependencies [8c7acb8]
+- Updated dependencies [de0e568]
+- Updated dependencies [f0e2e42]
+- Updated dependencies [312ea76]
+- Updated dependencies [1b9337e]
+- Updated dependencies [f208eb1]
+- Updated dependencies [311bca9]
+- Updated dependencies [8e8b713]
+- Updated dependencies [8b89d4c]
+- Updated dependencies [cb62cb6]
+- Updated dependencies [68b4778]
+- Updated dependencies [f0cea80]
+- Updated dependencies [8755efd]
+- Updated dependencies [b063e05]
+- Updated dependencies [10e23d3]
+- Updated dependencies [e7dcc1d]
+- Updated dependencies [611f4a4]
+- Updated dependencies [8d1a878]
+- Updated dependencies [9745fa2]
+- Updated dependencies [8713092]
+- Updated dependencies [272c84c]
+- Updated dependencies [29f39b5]
+- Updated dependencies [569a39a]
+- Updated dependencies [eed908a]
+- Updated dependencies [4ba07bc]
+- Updated dependencies [7f8082b]
+- Updated dependencies [286b142]
+- Updated dependencies [35eb436]
+- Updated dependencies [aec9c43]
+- Updated dependencies [0cea10e]
+- Updated dependencies [d2c20d6]
+- Updated dependencies [33cdef4]
+- Updated dependencies [f58e880]
+- Updated dependencies [87c7784]
+- Updated dependencies [7ae044e]
+- Updated dependencies [b9cb4a1]
+- Updated dependencies [b3f7d63]
+- Updated dependencies [f4d0a03]
+- Updated dependencies [3ffb4e4]
+- Updated dependencies [93c92f6]
+- Updated dependencies [4abeff5]
+  - @memberjunction/core@6.3.0-edge.4
+  - @memberjunction/core-entities@6.3.0-edge.4
+  - @memberjunction/integration-engine-base@6.3.0-edge.4
+  - @memberjunction/integration-pk-classifier@6.3.0-edge.4
+  - @memberjunction/integration-progress-artifacts@6.3.0-edge.4
+  - @memberjunction/global@6.3.0-edge.4
+  - @memberjunction/network-utils@6.3.0-edge.4
+
 ## 6.3.0-edge.3
 
 ### Minor Changes

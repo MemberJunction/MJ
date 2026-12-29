@@ -2,6 +2,7 @@
   {
     "_comments": [
       "Canon Graph Concepts — Entity Document for vectorizing MJ: Graph Concepts into Canon's shared vector space (D65).",
+      "Type 'Canon' keeps it out of the Entity Vector Sync job and of Provider.SearchEntity, which use 'Search' documents.",
       "VectorDatabaseID, VectorIndexID, and AIModelID are intentionally null: nothing hardcodes a vector vendor or embedding",
       "model in metadata, and without Canon embedding configuration (canon.embedding.vectorIndexId) this document is not",
       "auto-synced and nothing is spent. At runtime Canon's configured writable vector index governs both target DB and model."
@@ -9,7 +10,7 @@
     "fields": {
       "Name": "Canon Graph Concepts",
       "EntityID": "@lookup:MJ: Entities.Name=MJ: Graph Concepts",
-      "TypeID": "@lookup:MJ: Entity Document Types.Name=Search",
+      "TypeID": "@lookup:MJ: Entity Document Types.Name=Canon",
       "Status": "Active",
       "VectorDatabaseID": null,
       "VectorIndexID": null,
@@ -36,9 +37,6 @@
               "included": true
             }
           }
-        },
-        "scheduling": {
-          "enabled": false
         }
       }
     },
@@ -46,8 +44,8 @@
       "ID": "5BC953B7-DF0F-46E1-AF91-56B374BE569B"
     },
     "sync": {
-      "lastModified": "2026-12-02T00:03:00.732Z",
-      "checksum": "4f1b02d786ca254ea7396df9b88fffb6f37529d7d717ec2ce60559150caec126"
+      "lastModified": "2026-12-22T19:06:10.929Z",
+      "checksum": "0d2cad530a727981db6367d7fc8ced048d46170fe7d40e114752c642853487ce"
     }
   }
 ]

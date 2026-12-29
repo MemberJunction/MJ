@@ -26,7 +26,6 @@ import {
     GetRegisteredGraphExpansionService,
     GraphEngine,
     MJCompanyEntity,
-    MJEntityPermissionEntity,
     MJGraphConceptEntity,
     MJGraphEdgeEntity,
     MJGraphEntity,
@@ -43,6 +42,7 @@ import {
 import { ActionEngineServer } from '@memberjunction/actions';
 import { RunActionParams } from '@memberjunction/actions-base';
 import { SearchEngine } from '@memberjunction/search-engine';
+import { CanonApplicationSettingsRlsChecks } from './canon-application-settings-rls.checks';
 import { EscapeSQLString, GroupByUUID, UUIDsEqual } from '@memberjunction/global';
 import { Assert, AssertEqual, IntegrationCheckRegistry } from '@memberjunction/testing-integration';
 import type { IntegrationCheckContext, NamedCheck } from '@memberjunction/testing-integration';
@@ -51,6 +51,7 @@ import {
     DeleteRecordChangesForEntityRecord,
     DeleteRecordChangesForUser,
     ExecDialectSQL,
+    GrantTemporaryEntityPermissions,
     IsPostgresProvider,
     QuoteIdent,
     QuoteTable,
@@ -65,6 +66,7 @@ import {
     GetWave3SeededIds,
     InstallWave3SecurityHooks,
     MakeConceptSearchHit,
+    PrepareWave3ArtifactRlsReconcile,
     RunWave3Cleanups,
     ShareArtifactWithUser,
     W3_STANDARD_READ_ENTITIES,
@@ -115,12 +117,14 @@ export const CanonWave3AccessControlChecks: NamedCheck[] = [
                     ? `"ID" = '${EscapeSQLString(hostVisible.ID)}'`
                     : `[ID] = '${EscapeSQLString(hostVisible.ID)}'`;
 
+                const syncArtifactRls = await PrepareWave3ArtifactRlsReconcile(ctx, cleanups);
                 const alice = await CreateRestrictedRoleAndUser(ctx, cleanups, {
                     Tag: `w3a1_alice_${suffix}`,
                     ReadEntities: W3_STANDARD_READ_ENTITIES,
                     RlsFiltersByEntity: { 'MJ: Companies': companyRlsFilter },
                     GraphGrantIDs: [graph.ID],
                 });
+                await syncArtifactRls();
 
                 const companiesEntity = ctx.Provider.EntityByName('MJ: Companies')!;
                 const artPrivate = await CreateArtifactWithChunk(ctx, seeds, srcID, `W3 Private Doc ${suffix}`, cleanups);
@@ -495,6 +499,7 @@ export const CanonWave3AccessControlChecks: NamedCheck[] = [
                 const graph = await CreateWave3Graph(ctx, 'Knowledge', `w3a2-${suffix}`, cleanups);
                 const srcID = await CreateWave3ContentSource(ctx, seeds, `w3a2-${suffix}`, cleanups);
 
+                const syncArtifactRls = await PrepareWave3ArtifactRlsReconcile(ctx, cleanups);
                 const alice = await CreateRestrictedRoleAndUser(ctx, cleanups, {
                     Tag: `w3a2_alice_${suffix}`,
                     ReadEntities: W3_STANDARD_READ_ENTITIES,
@@ -505,6 +510,7 @@ export const CanonWave3AccessControlChecks: NamedCheck[] = [
                     ReadEntities: W3_STANDARD_READ_ENTITIES,
                     GraphGrantIDs: [graph.ID],
                 });
+                await syncArtifactRls();
 
                 const artAlice = await CreateArtifactWithChunk(ctx, seeds, srcID, `W3 Alice Only ${suffix}`, cleanups);
                 const artBob = await CreateArtifactWithChunk(ctx, seeds, srcID, `W3 Bob Only ${suffix}`, cleanups);
@@ -645,31 +651,27 @@ export const CanonWave3AccessControlChecks: NamedCheck[] = [
                     'MJ: Graph Edge Type Endpoints',
                     'MJ: Record Changes',
                 ];
-                for (const entName of roleEntities) {
-                    const ent = ctx.Provider.EntityByName(entName)!;
-                    const ep = await ctx.Provider.GetEntityObject<MJEntityPermissionEntity>('MJ: Entity Permissions', ctx.User);
-                    ep.NewRecord();
-                    ep.EntityID = ent.ID;
-                    ep.RoleID = role.ID;
-                    ep.CanRead = true;
-                    const isWritableGraph = entName === 'MJ: Graph Concepts' || entName === 'MJ: Graph Edges' || entName === 'MJ: Graph Links';
-                    ep.CanCreate = isWritableGraph;
-                    ep.CanUpdate = isWritableGraph;
-                    ep.CanDelete = isWritableGraph;
-                    const rlsId = rlsByEntity[entName];
-                    if (rlsId) {
-                        ep.ReadRLSFilterID = rlsId;
-                        if (isWritableGraph) {
-                            ep.UpdateRLSFilterID = rlsId;
-                            ep.DeleteRLSFilterID = rlsId;
-                        }
-                    }
-                    Assert(await ep.Save(), `Failed creating EntityPermission on '${entName}': ${ep.LatestResult?.CompleteMessage}`);
-                    cleanups.push(async () => {
-                        await DeleteRecordChangesForEntityRecord(ctx, 'MJ: Entity Permissions', ep.ID);
-                        await ep.Delete();
-                    });
-                }
+                await GrantTemporaryEntityPermissions(
+                    ctx,
+                    cleanups,
+                    role.ID,
+                    roleEntities.map((entName) => {
+                        const isWritableGraph =
+                            entName === 'MJ: Graph Concepts' || entName === 'MJ: Graph Edges' || entName === 'MJ: Graph Links';
+                        const rlsId = rlsByEntity[entName];
+                        return {
+                            EntityName: entName,
+                            CanRead: true,
+                            CanCreate: isWritableGraph,
+                            CanUpdate: isWritableGraph,
+                            CanDelete: isWritableGraph,
+                            ReadRLSFilterID: rlsId,
+                            UpdateRLSFilterID: isWritableGraph ? rlsId : undefined,
+                            DeleteRLSFilterID: isWritableGraph ? rlsId : undefined,
+                        };
+                    }),
+                    { RoleName: role.Name, UseOrmForRlsFiltered: false },
+                );
 
                 const createRoleUser = async (tag: string): Promise<UserInfo> => {
                     const u = await ctx.Provider.GetEntityObject<MJUserEntity>('MJ: Users', ctx.User);
@@ -1154,26 +1156,17 @@ export const CanonWave3AccessControlChecks: NamedCheck[] = [
                 ];
 
                 const bindRolePermissions = async (roleId: string, roleName: string, applyRls = true): Promise<void> => {
-                    for (const entName of roleEntities) {
-                        const ent = ctx.Provider.EntityByName(entName)!;
-                        const ep = await ctx.Provider.GetEntityObject<MJEntityPermissionEntity>('MJ: Entity Permissions', ctx.User);
-                        ep.NewRecord();
-                        ep.EntityID = ent.ID;
-                        ep.RoleID = roleId;
-                        ep.CanRead = true;
-                        ep.CanCreate = false;
-                        ep.CanUpdate = false;
-                        ep.CanDelete = false;
-                        const rlsId = applyRls ? rlsByEntity[entName] : undefined;
-                        if (rlsId) {
-                            ep.ReadRLSFilterID = rlsId;
-                        }
-                        Assert(await ep.Save(), `W3A5: failed saving EntityPermission '${entName}' for '${roleName}': ${ep.LatestResult?.CompleteMessage}`);
-                        cleanups.push(async () => {
-                            await DeleteRecordChangesForEntityRecord(ctx, 'MJ: Entity Permissions', ep.ID);
-                            await ep.Delete();
-                        });
-                    }
+                    await GrantTemporaryEntityPermissions(
+                        ctx,
+                        cleanups,
+                        roleId,
+                        roleEntities.map((entName) => ({
+                            EntityName: entName,
+                            CanRead: true,
+                            ReadRLSFilterID: applyRls ? rlsByEntity[entName] : undefined,
+                        })),
+                        { RoleName: roleName, UseOrmForRlsFiltered: false },
+                    );
                 };
 
                 const createRoleWithPermissions = async (name: string, applyRls = true): Promise<MJRoleEntity> => {
@@ -1648,6 +1641,7 @@ export const CanonWave3AccessControlChecks: NamedCheck[] = [
             }
         },
     },
+    ...CanonApplicationSettingsRlsChecks,
 ];
 
 for (const check of CanonWave3AccessControlChecks) {

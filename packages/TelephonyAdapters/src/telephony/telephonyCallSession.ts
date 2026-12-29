@@ -30,6 +30,7 @@ import {
     DIRECTION_CONFIG_KEY,
     FROM_NUMBER_CONFIG_KEY,
     INBOUND_CALL_ID_CONFIG_KEY,
+    type BridgeConfiguration,
     type BridgeDisconnectReason,
     type BridgeNativeSdkBinding,
 } from '@memberjunction/ai-bridge-base';
@@ -82,7 +83,7 @@ export interface TelephonyCallStartArgs {
     /** The other party's number: the caller (inbound) or the number being dialled (outbound). */
     RemoteNumber: string;
     /** The driver configuration — build it with {@link BuildTelephonyCallConfiguration}. */
-    Configuration: Record<string, unknown>;
+    Configuration: BridgeConfiguration;
     /** Binds the carrier's real SDK onto the driver. */
     BindSdk: BridgeNativeSdkBinding;
     ContextUser: UserInfo;
@@ -108,7 +109,7 @@ export interface CallConfigurationInput {
     /** Inbound only: the carrier's id for the call being answered. */
     InboundCallId?: string;
     /** Carrier-specific extra keys (e.g. RingCentral's negotiated carrier sample rate). */
-    Extra?: Record<string, unknown>;
+    Extra?: BridgeConfiguration;
 }
 
 /**
@@ -116,8 +117,8 @@ export interface CallConfigurationInput {
  * own number and the caller's number kept apart: the driver's `Address` is the agent's DID, and the caller's
  * number rides in {@link CALLER_NUMBER_CONFIG_KEY}.
  */
-export function BuildTelephonyCallConfiguration(input: CallConfigurationInput): Record<string, unknown> {
-    const config: Record<string, unknown> = { ...(input.Extra ?? {}), [DIRECTION_CONFIG_KEY]: input.Direction };
+export function BuildTelephonyCallConfiguration(input: CallConfigurationInput): BridgeConfiguration {
+    const config: BridgeConfiguration = { ...(input.Extra ?? {}), [DIRECTION_CONFIG_KEY]: input.Direction };
     if (input.AgentNumber) {
         config[FROM_NUMBER_CONFIG_KEY] = input.AgentNumber;
     }
@@ -230,7 +231,8 @@ export class TelephonyCallSessionStarter {
             return await this.startWithSession(args, carrier, coAgentID, agentSession, ref, interaction?.ID);
         } catch (e) {
             args.Lease.Release();
-            await this.closeFailedStartSession(ref.Initial, e);
+            const startErrorMessage = e instanceof Error ? e.message : String(e);
+            await this.closeFailedStartSession(ref.Initial, startErrorMessage);
             if (agentSession) {
                 await this.closeAgentSession(agentSession.ID, 'Error', args.ContextUser, args.MetadataProvider);
             }
@@ -430,12 +432,12 @@ export class TelephonyCallSessionStarter {
      * failed with the start's error: the close alone would finalize that run as completed. Neither step throws; a failure
      * is logged, so the caller still sees why the start failed.
      */
-    private async closeFailedStartSession(session: IRealtimeSession | undefined, startError: unknown): Promise<void> {
+    private async closeFailedStartSession(session: IRealtimeSession | undefined, startErrorMessage: string): Promise<void> {
         if (!session) {
             return;
         }
         try {
-            await GetBridgeRealtimeRuntime(session)?.Finalize(false, startError instanceof Error ? startError.message : String(startError));
+            await GetBridgeRealtimeRuntime(session)?.Finalize(false, startErrorMessage);
         } catch (e) {
             LogError(`[Telephony] recording a failed start on the call's agent run failed: ${e instanceof Error ? e.message : String(e)}`);
         }

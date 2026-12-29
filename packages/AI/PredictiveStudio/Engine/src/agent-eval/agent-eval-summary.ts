@@ -26,6 +26,17 @@ const TRAP_ORDER: readonly AgentEvalTrap[] = [
 ];
 
 /**
+ * The inputs cannot be summarized honestly: an empty baseline arm, or a scenario with fewer counted repeats than its
+ * pass^k needs in either arm. Re-run the missing repeats; never score a short scenario as passed or failed.
+ */
+export class AgentEvalInputError extends Error {
+  public constructor(message: string) {
+    super(message);
+    this.name = 'AgentEvalInputError';
+  }
+}
+
+/**
  * Computes two-sided Wilson score intervals and paired candidate-vs-baseline evaluation summaries
  * for Predictive Studio Agent Eval runs (§5.1.8, D5-7).
  */
@@ -63,6 +74,9 @@ export class AgentEvalSummary {
   /**
    * Summarize paired candidate vs baseline {@link TestRunOutcome} records against an
    * {@link AgentEvalSuiteSpec}. Refuses to compute if any counted run was answered by a fallback model.
+   *
+   * @throws AgentEvalInputError when the baseline is empty or a scenario has fewer distinct repeats than its pass^k
+   *   needs in either arm (a duplicate `(TestId, RepeatIndex)` replaces the earlier row and is not an extra repeat)
    */
   public static Compute(
     candidate: readonly TestRunOutcome[],
@@ -72,6 +86,11 @@ export class AgentEvalSummary {
   ): AgentEvalSuiteResult {
     AgentEvalSummary.assertNoFallbackRuns(candidate, 'candidate');
     AgentEvalSummary.assertNoFallbackRuns(baseline, 'baseline');
+    if (baseline.length === 0) {
+      throw new AgentEvalInputError('empty-baseline: the baseline arm has no test runs; run it before scoring the candidate.');
+    }
+    AgentEvalSummary.assertCompleteRepeats(candidate, spec, 'candidate');
+    AgentEvalSummary.assertCompleteRepeats(baseline, spec, 'baseline');
 
     const candidatePassByScenario = AgentEvalSummary.evaluateScenariosPassK(candidate, spec.scenarios, spec.passK);
     const baselinePassByScenario = AgentEvalSummary.evaluateScenariosPassK(baseline, spec.scenarios, spec.passK);
@@ -132,11 +151,23 @@ export class AgentEvalSummary {
     }
   }
 
-  private static evaluateScenariosPassK(
-    outcomes: readonly TestRunOutcome[],
-    scenarios: readonly AgentEvalScenario[],
-    defaultPassK: number
-  ): Map<string, boolean> {
+  /** Throws {@link AgentEvalInputError} naming every scenario with fewer distinct repeats than its pass^k needs. */
+  private static assertCompleteRepeats(outcomes: readonly TestRunOutcome[], spec: AgentEvalSuiteSpec, arm: 'candidate' | 'baseline'): void {
+    const byTest = AgentEvalSummary.groupByTest(outcomes);
+    const short = spec.scenarios
+      .map((s) => ({ scenario: s, have: AgentEvalSummary.deduplicateRepeats(byTest.get(NormalizeUUID(s.testId)) ?? []).length, need: AgentEvalSummary.requiredRepeats(s, spec.passK) }))
+      .filter((c) => c.have < c.need);
+    if (short.length === 0) return;
+    const names = short.map((c) => `${c.scenario.key} (${c.have} of ${c.need})`).join(', ');
+    throw new AgentEvalInputError(`missing-repeats: the ${arm} arm has fewer repeats than pass^k needs for ${short.length} scenario(s): ${names}. Re-run them before scoring.`);
+  }
+
+  /** The repeats a scenario's pass^k needs: its own repeat count, else the suite's k (at least 1). */
+  private static requiredRepeats(scenario: AgentEvalScenario, defaultPassK: number): number {
+    return Math.max(1, scenario.repeatCount || defaultPassK);
+  }
+
+  private static groupByTest(outcomes: readonly TestRunOutcome[]): Map<string, TestRunOutcome[]> {
     const outcomesByTest = new Map<string, TestRunOutcome[]>();
     for (const outcome of outcomes) {
       const key = NormalizeUUID(outcome.TestId);
@@ -144,12 +175,20 @@ export class AgentEvalSummary {
       list.push(outcome);
       outcomesByTest.set(key, list);
     }
+    return outcomesByTest;
+  }
 
+  private static evaluateScenariosPassK(
+    outcomes: readonly TestRunOutcome[],
+    scenarios: readonly AgentEvalScenario[],
+    defaultPassK: number
+  ): Map<string, boolean> {
+    const outcomesByTest = AgentEvalSummary.groupByTest(outcomes);
     const result = new Map<string, boolean>();
     for (const scenario of scenarios) {
       const matching = outcomesByTest.get(NormalizeUUID(scenario.testId)) ?? [];
       const deduplicated = AgentEvalSummary.deduplicateRepeats(matching);
-      const requiredRepeats = Math.max(1, scenario.repeatCount || defaultPassK);
+      const requiredRepeats = AgentEvalSummary.requiredRepeats(scenario, defaultPassK);
       const latestWindow = deduplicated.length > requiredRepeats
         ? deduplicated.slice(deduplicated.length - requiredRepeats)
         : deduplicated;

@@ -152,7 +152,7 @@ function toActivityItem(row: AIAgentRunSummaryRow): AIAgentActivityItem {
  * Standalone compiled Angular `BaseDashboardPart` widget summarizing live and recent
  * AI agent runs, success rates, and token usage across `home`, `dashboard`, and `companion` surfaces.
  */
-@RegisterClass(BaseDashboardPart, AI_AGENT_ACTIVITY_WIDGET_CLASS)
+@RegisterClass(BaseDashboardPart, 'AIAgentActivityWidget')
 @Component({
     standalone: true,
     selector: 'mj-ai-agent-activity-widget',

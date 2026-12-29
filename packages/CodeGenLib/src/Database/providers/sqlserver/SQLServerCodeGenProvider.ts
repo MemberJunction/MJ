@@ -1,5 +1,6 @@
-import { EntityInfo, EntityFieldInfo, CodeNameFromString, ResolveStartupMode } from '@memberjunction/core';
+import { EntityInfo, EntityFieldInfo, CodeNameFromString, ResolveStartupMode, IsDatestampsOnlyReturnMode } from '@memberjunction/core';
 import {
+    BuildBoundedConstraintName,
     CodeGenDatabaseProvider,
     CRUDType,
     BaseViewGenerationContext,
@@ -18,6 +19,7 @@ import { logError, logStatus, LogWarning, StartSpinner, SucceedSpinner } from '.
 import { SQLServerDataProvider, SQLServerProviderConfigData, setupSQLServerClient } from '@memberjunction/sqlserver-dataprovider';
 import { UserCache, GetServerPrincipal } from '@memberjunction/generic-database-provider';
 import { SQLServerCodeGenConnection } from './SQLServerCodeGenConnection';
+import { BuildExcludeSchemasSQLPredicate } from '../../schema-filters';
 import { ClassifySQLServerDefaultValue } from './sqlServerDefaultValues';
 import { DescribeSQLBatchObject, NormalizeSQLServerRoutineDefinition, SplitSQLServerBatches } from './sqlServerScriptText';
 import * as fs from 'fs';
@@ -40,6 +42,93 @@ const ssDialect = new SQLServerDialect();
 export class SQLServerCodeGenProvider extends CodeGenDatabaseProvider {
     /** Widest key SQL Server accepts for a nonclustered index without failing later writes. */
     private static readonly MAX_NONCLUSTERED_INDEX_KEY_BYTES = 1700;
+    /** SQL Server sysname identifier maximum character length. */
+    private static readonly MAX_IDENTIFIER_LENGTH = 128; // SQL Server sysname identifier limit
+    /** Default SQL Server collation matching MJ's baseline and migration-string-collation standard (MJ#6111). */
+    private static readonly DEFAULT_STRING_COLLATION = 'SQL_Latin1_General_CP1_CI_AS';
+    /** Safe SQL Server expression extracting `mj.user_id` as UNIQUEIDENTIFIER (NULL when unset/invalid). */
+    private static readonly SESSION_USER_EXPRESSION =
+        `TRY_CONVERT(UNIQUEIDENTIFIER, NULLIF(CONVERT(NVARCHAR(36), SESSION_CONTEXT(N'mj.user_id')), N''))`;
+
+    /** @inheritdoc */
+    public override get SessionUserExpression(): string {
+        return SQLServerCodeGenProvider.SESSION_USER_EXPRESSION;
+    }
+
+    /** @inheritdoc */
+    public override get UserAuditColumnType(): string {
+        return 'UNIQUEIDENTIFIER';
+    }
+
+    /** @inheritdoc */
+    public override IsSessionUserDefaultEquivalent(actualDefault: string | null | undefined): boolean {
+        if (!actualDefault) return false;
+        const normalized = actualDefault.toLowerCase().replace(/\s+/g, '');
+        return (
+            normalized.includes("session_context(n'mj.user_id')") &&
+            (normalized.includes('try_convert') || normalized.includes('try_cast')) &&
+            normalized.includes('uniqueidentifier') &&
+            normalized.includes('nullif')
+        );
+    }
+
+    /** @inheritdoc */
+    public override AddUserAuditColumnSQL(schema: string, tableName: string, columnName: string, nullable: boolean): string {
+        const nullClause = nullable ? 'NULL' : 'NOT NULL';
+        const dfName = BuildBoundedConstraintName(
+            `DF_${schema}`,
+            tableName,
+            columnName,
+            SQLServerCodeGenProvider.MAX_IDENTIFIER_LENGTH
+        );
+        return `ALTER TABLE [${schema}].[${tableName}] ADD [${columnName}] UNIQUEIDENTIFIER ${nullClause} CONSTRAINT [${dfName}] DEFAULT (${this.SessionUserExpression})`;
+    }
+
+    /** @inheritdoc */
+    public override AddUserAuditForeignKeySQL(schema: string, tableName: string, columnName: string, mjCoreSchema: string): string {
+        const fkName = BuildBoundedConstraintName(
+            'FK',
+            tableName,
+            columnName,
+            SQLServerCodeGenProvider.MAX_IDENTIFIER_LENGTH
+        );
+        return `ALTER TABLE [${schema}].[${tableName}] ADD CONSTRAINT [${fkName}] FOREIGN KEY ([${columnName}]) REFERENCES [${mjCoreSchema}].[User]([ID]) ON DELETE NO ACTION`;
+    }
+
+    /** @inheritdoc */
+    public override TableHasRowsSQL(schema: string, tableName: string): string {
+        return `SELECT TOP 1 1 AS HasRow FROM [${schema}].[${tableName}]`;
+    }
+
+    /** @inheritdoc */
+    public override ColumnHasNullValuesSQL(schema: string, tableName: string, columnName: string): string {
+        return `SELECT TOP 1 1 AS HasNull FROM [${schema}].[${tableName}] WHERE [${columnName}] IS NULL`;
+    }
+
+    /** @inheritdoc */
+    public override GetUserAuditForeignKeysSQL(
+        entities: ReadonlyArray<{ SchemaName: string; BaseTable: string }>,
+        mjCoreSchema: string
+    ): string {
+        const tableFilter = entities
+            .map(e => `(s.name = '${EscapeSQLString(e.SchemaName)}' AND t.name = '${EscapeSQLString(e.BaseTable)}')`)
+            .join(' OR ');
+        const escapedCore = EscapeSQLString(mjCoreSchema);
+        return `SELECT s.name AS [TABLE_SCHEMA], t.name AS [TABLE_NAME], pc.name AS [COLUMN_NAME]
+FROM sys.foreign_keys fk
+INNER JOIN sys.foreign_key_columns fkc ON fkc.constraint_object_id = fk.object_id
+INNER JOIN sys.tables t ON t.object_id = fkc.parent_object_id
+INNER JOIN sys.schemas s ON s.schema_id = t.schema_id
+INNER JOIN sys.columns pc ON pc.object_id = fkc.parent_object_id AND pc.column_id = fkc.parent_column_id
+INNER JOIN sys.tables rt ON rt.object_id = fkc.referenced_object_id
+INNER JOIN sys.schemas rs ON rs.schema_id = rt.schema_id
+INNER JOIN sys.columns rc ON rc.object_id = fkc.referenced_object_id AND rc.column_id = fkc.referenced_column_id
+WHERE (${tableFilter})
+  AND pc.name IN ('${EntityInfo.CreatedByUserIDFieldName}', '${EntityInfo.UpdatedByUserIDFieldName}')
+  AND rs.name = '${escapedCore}'
+  AND rt.name = 'User'
+  AND rc.name = 'ID'`;
+    }
 
     /** @inheritdoc */
     get Dialect(): SQLDialect {
@@ -128,15 +217,14 @@ export class SQLServerCodeGenProvider extends CodeGenDatabaseProvider {
         const entity = context.entity;
         const viewName = entity.GeneratedViewName;
         const alias = entity.BaseTableCodeName.charAt(0).toLowerCase();
-        const whereClause = entity.DeleteType === 'Soft'
-            ? `WHERE\n    ${alias}.[${EntityInfo.DeletedAtFieldName}] IS NULL\n`
-            : '';
+        const whereClause = this.buildSoftDeleteWhereClause(entity, alias, Boolean(context.parentJoins));
         // `alias.*` unless this entity has a configured base-view column exclusion, in which case the
         // base-table columns are enumerated instead. See baseTableSelectList / ExcludedBaseViewFieldNames.
         const baseTableSelect = this.baseTableSelectList(
             entity,
             alias,
-            ExcludedBaseViewFieldNames(entity.Name, configInfo?.baseViewExcludedFields ?? [])
+            ExcludedBaseViewFieldNames(entity.Name, configInfo?.baseViewExcludedFields ?? []),
+            context.extraBaseTableColumns
         );
 
         return `
@@ -176,7 +264,9 @@ ${whereClause}GO`;
         // untrusted source (e.g. an external entity's remote field names) can't break out of its quoting — the
         // same hardening the refresh path applies via escId. SQLType is metadata-controlled (not an identifier).
         const esc = (n: string) => n.replace(/\]/g, ']]');
-        const colLines = columns.map((c) => `        [${esc(c.Name)}] ${c.SQLType} ${c.Nullable ? 'NULL' : 'NOT NULL'}`);
+        const colLines = columns.map(
+            (c) => `        [${esc(c.Name)}] ${SQLServerCodeGenProvider.appendDefaultStringCollation(c.SQLType)} ${c.Nullable ? 'NULL' : 'NOT NULL'}`,
+        );
         const pkCols = columns.filter((c) => c.IsPrimaryKey).map((c) => c.Name);
         const pkClause = pkCols.length
             ? `,\n        CONSTRAINT [PK_${esc(tableName)}] PRIMARY KEY (${pkCols.map((n) => `[${esc(n)}]`).join(', ')})`
@@ -321,7 +411,8 @@ ${this.trimStatementTerminator(selectSQL)}`;
                 additionalFieldList = '';
                 additionalValueList = '';
                 outputCode = '';
-                selectInsertedRecord = this.buildCRUDReturnSelect(entity, `[${firstKey.Name}] = (SELECT [${firstKey.Name}] FROM @InsertedRow)`);
+                selectInsertedRecord = `DECLARE @__mj_InsertedID UNIQUEIDENTIFIER = (SELECT TOP (1) [${firstKey.Name}] FROM @InsertedRow);\n    ` +
+                    this.buildCRUDReturnSelect(entity, `[${firstKey.Name}] = @__mj_InsertedID`);
             } else {
                 // UUID without DB default: generate via ISNULL(@PK, NEWID()).
                 // PK is added via additionalFieldList; no leading comma — the
@@ -423,9 +514,9 @@ GO${permissions}
      *   directly from `[schema].[BaseTable]`, avoiding the post-write `BaseView` joins and large
      *   payload columns while still returning DB-generated key and timestamp values.
      */
-    protected buildCRUDReturnSelect(entity: EntityInfo, whereClause: string, topZero: boolean = false): string {
+    protected buildCRUDReturnSelect(entity: EntityInfo, whereClause: string, topZero: boolean = false, isCreate: boolean = true): string {
         const topPrefix = topZero ? 'TOP 0 ' : '';
-        if (entity.SaveReturnMode === 'datestamps_only') {
+        if (IsDatestampsOnlyReturnMode(entity.SaveReturnMode, isCreate)) {
             const cols = entity.DatestampReturnFields.map(f => `[${f.Name}]`).join(', ');
             return `SELECT ${topPrefix}${cols} FROM [${entity.SchemaName}].[${entity.BaseTable}] WHERE ${whereClause}`;
         }
@@ -446,12 +537,15 @@ GO${permissions}
         const efParamString = this.generateCRUDParamString(entity.Fields, true);
         const permissions = this.generateCRUDPermissions(entity, spName, 'Update');
         const hasUpdatedAtField = entity.Fields.find(f => f.Name.toLowerCase().trim() === EntityInfo.UpdatedAtFieldName.trim().toLowerCase()) !== undefined;
-        const updatedAtTrigger = hasUpdatedAtField ? this.generateTimestampTrigger(entity) : '';
-        const updateFields = this.generateUpdateFieldString(entity.Fields);
+        const hasActiveUpdatedByField =
+            this.IsUserAuditTrackingEnabledForEntity(entity) &&
+            entity.Fields.some(f => !f.IsVirtual && f.Name.toLowerCase().trim() === EntityInfo.UpdatedByUserIDFieldName.trim().toLowerCase());
+        const updatedAtTrigger = (hasUpdatedAtField || hasActiveUpdatedByField) ? this.generateTimestampTrigger(entity) : '';
+        const updateFields = this.generateUpdateFieldString(entity.Fields, entity);
         const pkWhereClause = entity.PrimaryKeys.map(k => `[${k.Name}] = @${k.CodeName}`).join(' AND ');
-        const isDatestampsOnly = entity.SaveReturnMode === 'datestamps_only';
+        const isDatestampsOnly = IsDatestampsOnlyReturnMode(entity.SaveReturnMode, false);
         const selectUpdatedRecord = isDatestampsOnly
-            ? this.buildCRUDReturnSelect(entity, pkWhereClause)
+            ? this.buildCRUDReturnSelect(entity, pkWhereClause, false, false)
             : `SELECT
                                         *
                                     FROM
@@ -459,7 +553,7 @@ GO${permissions}
                                     WHERE
                                         ${pkWhereClause}
                                     `;
-        const selectEmptyRecord = this.buildCRUDReturnSelect(entity, '1=0', true);
+        const selectEmptyRecord = this.buildCRUDReturnSelect(entity, '1=0', true, false);
 
         // PK-only entities (e.g. junction tables with only PK + __mj timestamp columns)
         // have no updatable fields. Generate a no-op SP that just returns the existing row
@@ -529,7 +623,12 @@ ${updatedAtTrigger}
         ${entity.PrimaryKeys.map(k => `[${k.Name}] = @${k.CodeName}`).join(' AND ')}
 `;
         if (entity.DeleteType === 'Hard') {
-            deleteCode = `    DELETE FROM
+            const softISADescendants = this.getSoftISADescendantsBottomUp(entity);
+            const softDescendantPurgeSQL = softISADescendants.map(desc => {
+                const descWhere = entity.PrimaryKeys.map(k => `[${k.Name}] = @${k.CodeName}`).join(' AND ');
+                return `    -- Mixed IS-A family (Hard parent -> Soft child): purge soft-deleted child row so Hard parent delete wins (#6805)\n    DELETE FROM\n        [${desc.SchemaName}].[${desc.BaseTable}]\n    WHERE\n        ${descWhere}\n        AND [${EntityInfo.DeletedAtFieldName}] IS NOT NULL;\n\n`;
+            }).join('');
+            deleteCode = `${softDescendantPurgeSQL}    DELETE FROM
         [${entity.SchemaName}].[${entity.BaseTable}]
 ${deleteCode}`;
         } else {
@@ -583,9 +682,15 @@ GO${permissions}
      */
     generateTimestampTrigger(entity: EntityInfo): string {
         const updatedAtField = entity.Fields.find(f => f.Name.toLowerCase().trim() === EntityInfo.UpdatedAtFieldName.toLowerCase().trim());
-        if (!updatedAtField) return '';
+        const updatedByField = this.IsUserAuditTrackingEnabledForEntity(entity)
+            ? entity.Fields.find(f => !f.IsVirtual && f.Name.toLowerCase().trim() === EntityInfo.UpdatedByUserIDFieldName.toLowerCase().trim())
+            : undefined;
+        if (!updatedAtField && !updatedByField) return '';
 
-        return `
+        const pkJoin = entity.PrimaryKeys.map(k => `_organicTable.[${k.Name}] = I.[${k.Name}]`).join(' AND ');
+
+        if (updatedAtField && !updatedByField) {
+            return `
 ------------------------------------------------------------
 ----- TRIGGER FOR ${EntityInfo.UpdatedAtFieldName} field for the ${entity.BaseTable} table
 ------------------------------------------------------------
@@ -608,8 +713,81 @@ BEGIN
             [${entity.SchemaName}].[${entity.BaseTable}] AS _organicTable
         INNER JOIN
             INSERTED AS I ON
-            ${entity.PrimaryKeys.map(k => `_organicTable.[${k.Name}] = I.[${k.Name}]`).join(' AND ')};
+            ${pkJoin};
     END
+END;
+GO`;
+        }
+
+        const headerFields: string[] = [];
+        if (updatedAtField) {
+            headerFields.push(EntityInfo.UpdatedAtFieldName);
+        }
+        if (updatedByField) {
+            headerFields.push(EntityInfo.UpdatedByUserIDFieldName);
+        }
+        const userMismatchWhere = `(I.[${EntityInfo.UpdatedByUserIDFieldName}] IS NULL AND @__mj_SessionUserID IS NOT NULL)
+            OR (I.[${EntityInfo.UpdatedByUserIDFieldName}] IS NOT NULL AND @__mj_SessionUserID IS NULL)
+            OR I.[${EntityInfo.UpdatedByUserIDFieldName}] <> @__mj_SessionUserID`;
+
+        const triggerBody = updatedAtField
+            ? `    DECLARE @__mj_SessionUserID UNIQUEIDENTIFIER = ${this.SessionUserExpression};
+    IF NOT UPDATE([${EntityInfo.UpdatedAtFieldName}])
+    BEGIN
+        UPDATE
+            [${entity.SchemaName}].[${entity.BaseTable}]
+        SET
+            ${EntityInfo.UpdatedAtFieldName} = GETUTCDATE(),
+            [${EntityInfo.UpdatedByUserIDFieldName}] = @__mj_SessionUserID
+        FROM
+            [${entity.SchemaName}].[${entity.BaseTable}] AS _organicTable
+        INNER JOIN
+            INSERTED AS I ON
+            ${pkJoin};
+    END
+    ELSE
+    BEGIN
+        UPDATE
+            [${entity.SchemaName}].[${entity.BaseTable}]
+        SET
+            [${EntityInfo.UpdatedByUserIDFieldName}] = @__mj_SessionUserID
+        FROM
+            [${entity.SchemaName}].[${entity.BaseTable}] AS _organicTable
+        INNER JOIN
+            INSERTED AS I ON
+            ${pkJoin}
+        WHERE
+            ${userMismatchWhere};
+    END`
+            : `    DECLARE @__mj_SessionUserID UNIQUEIDENTIFIER = ${this.SessionUserExpression};
+    UPDATE
+        [${entity.SchemaName}].[${entity.BaseTable}]
+    SET
+        [${EntityInfo.UpdatedByUserIDFieldName}] = @__mj_SessionUserID
+    FROM
+        [${entity.SchemaName}].[${entity.BaseTable}] AS _organicTable
+    INNER JOIN
+        INSERTED AS I ON
+        ${pkJoin}
+    WHERE
+        ${userMismatchWhere};`;
+
+        return `
+------------------------------------------------------------
+----- TRIGGER FOR ${headerFields.join(' / ')} field(s) for the ${entity.BaseTable} table
+------------------------------------------------------------
+IF OBJECT_ID('[${entity.SchemaName}].[trgUpdate${entity.BaseTableCodeName}]', 'TR') IS NOT NULL
+    DROP TRIGGER [${entity.SchemaName}].[trgUpdate${entity.BaseTableCodeName}];
+GO
+CREATE TRIGGER [${entity.SchemaName}].trgUpdate${entity.BaseTableCodeName}
+ON [${entity.SchemaName}].[${entity.BaseTable}]
+AFTER UPDATE
+AS
+BEGIN
+    SET NOCOUNT ON;
+    IF TRIGGER_NESTLEVEL(@@PROCID) > 1
+        RETURN;
+${triggerBody}
 END;
 GO`;
     }
@@ -1286,14 +1464,33 @@ GO
         targetSchemaName: string,
         targetViewName: string,
     ): string {
-        let sOutput = '';
+        const deniedRoles = new Set<string>();
+        for (const ep of entity.Permissions) {
+            if (ep.RoleSQLName && ep.RoleSQLName.length > 0 && ep.IsDeny && ep.CanRead === true) {
+                deniedRoles.add(ep.RoleSQLName.toLowerCase());
+            }
+        }
+
+        const grantedRoles: string[] = [];
+        const seenRoles = new Set<string>();
         for (const ep of entity.Permissions) {
             if (ep.RoleSQLName && ep.RoleSQLName.length > 0) {
-                sOutput += (sOutput === '' ? `GRANT SELECT ON [${targetSchemaName}].[${targetViewName}] TO ` : ', ') + `[${ep.RoleSQLName}]`;
+                if (ep.IsDeny || ep.CanRead === false) {
+                    continue;
+                }
+                const key = ep.RoleSQLName.toLowerCase();
+                if (!deniedRoles.has(key) && !seenRoles.has(key)) {
+                    seenRoles.add(key);
+                    grantedRoles.push(`[${ep.RoleSQLName}]`);
+                }
             } else {
                 this.logAppTierOnlyRoleSkip(ep.Role);
             }
         }
+
+        const sOutput = grantedRoles.length > 0
+            ? `GRANT SELECT ON [${targetSchemaName}].[${targetViewName}] TO ${grantedRoles.join(', ')}`
+            : '';
         // Order matters: wipe (REVOKE within the managed scope) → assert grants → assert
         // field-security DENYs. The whole body executes every run via applyPermissions.
         const revokes = this.generateManagedPermissionRevokes(targetSchemaName, targetViewName);
@@ -1336,21 +1533,36 @@ GO
      * preceded by the managed-scope reconciliation REVOKEs (see generateManagedPermissionRevokes).
      */
     generateCRUDPermissions(entity: EntityInfo, routineName: string, type: CRUDType): string {
-        let sOutput = '';
+        const matchesCrud = (ep: EntityInfo['Permissions'][number]): boolean =>
+            (type === 'Create' && ep.CanCreate) ||
+            (type === 'Update' && ep.CanUpdate) ||
+            (type === 'Delete' && ep.CanDelete);
+
+        const deniedRoles = new Set<string>();
+        for (const ep of entity.Permissions) {
+            if (ep.RoleSQLName && ep.RoleSQLName.length > 0 && ep.IsDeny && matchesCrud(ep)) {
+                deniedRoles.add(ep.RoleSQLName.toLowerCase());
+            }
+        }
+
+        const grantedRoles: string[] = [];
+        const seenRoles = new Set<string>();
         for (const ep of entity.Permissions) {
             if (ep.RoleSQLName && ep.RoleSQLName.length > 0) {
-                const hasPermission =
-                    (type === 'Create' && ep.CanCreate) ||
-                    (type === 'Update' && ep.CanUpdate) ||
-                    (type === 'Delete' && ep.CanDelete);
-
-                if (hasPermission) {
-                    sOutput += (sOutput === '' ? `GRANT EXECUTE ON [${entity.SchemaName}].[${routineName}] TO ` : ', ') + `[${ep.RoleSQLName}]`;
+                if (!ep.IsDeny && matchesCrud(ep)) {
+                    const key = ep.RoleSQLName.toLowerCase();
+                    if (!deniedRoles.has(key) && !seenRoles.has(key)) {
+                        seenRoles.add(key);
+                        grantedRoles.push(`[${ep.RoleSQLName}]`);
+                    }
                 }
             } else {
                 this.logAppTierOnlyRoleSkip(ep.Role);
             }
         }
+        const sOutput = grantedRoles.length > 0
+            ? `GRANT EXECUTE ON [${entity.SchemaName}].[${routineName}] TO ${grantedRoles.join(', ')}`
+            : '';
         const revokes = this.generateManagedPermissionRevokes(entity.SchemaName, routineName);
         return revokes + (sOutput === '' ? '' : '\n') + sOutput;
     }
@@ -1503,7 +1715,7 @@ GO
         // Then, add all updateable fields with the same prefix
         const sortedFields = SortBySequenceAndCreatedAt(entity.Fields);
         for (const ef of sortedFields) {
-            if (!ef.IsPrimaryKey && !ef.IsVirtual && ef.AllowUpdateAPI && !ef.AutoIncrement && !ef.IsSpecialDateField) {
+            if (!ef.IsPrimaryKey && !ef.IsVirtual && ef.AllowUpdateAPI && !ef.AutoIncrement && !ef.IsSpecialDateField && !ef.IsSpecialUserAuditField) {
                 if (declarations !== '')
                     declarations += '\n    ';
                 declarations += `DECLARE @${varPrefix}_${ef.CodeName} ${ef.SQLFullType}`;
@@ -1566,6 +1778,36 @@ GO
 FROM sys.procedures p
 INNER JOIN sys.schemas s ON s.schema_id = p.schema_id
 WHERE s.name IN (${inList})`;
+    }
+
+    /** @inheritdoc */
+    public override GetIndexNamesBySchemaSQL(schemas: string[]): string {
+        if (schemas.length === 0) return '';
+        const inList = schemas.map(s => `'${s.replace(/'/g, "''")}'`).join(', ');
+        return `SELECT s.name AS schema_name,
+       t.name AS table_name,
+       i.name AS index_name,
+       i.has_filter AS has_filter,
+       i.is_disabled AS is_disabled,
+       i.is_hypothetical AS is_hypothetical,
+       CAST(ic.key_ordinal AS INT) AS key_ordinal,
+       c.name AS column_name
+FROM sys.indexes i
+INNER JOIN sys.tables t ON t.object_id = i.object_id
+INNER JOIN sys.schemas s ON s.schema_id = t.schema_id
+LEFT JOIN sys.index_columns ic
+       ON ic.object_id = i.object_id
+      AND ic.index_id = i.index_id
+      AND ic.is_included_column = 0
+      AND ic.key_ordinal > 0
+LEFT JOIN sys.columns c
+       ON c.object_id = ic.object_id
+      AND c.column_id = ic.column_id
+WHERE i.type > 0
+  AND i.is_hypothetical = 0
+  AND i.name IS NOT NULL
+  AND s.name IN (${inList})
+ORDER BY s.name, t.name, i.name, ic.key_ordinal`;
     }
 
     /** @inheritdoc */
@@ -1642,7 +1884,7 @@ WHERE s.name IN (${inList})`;
     override GeneratePreInsertDefaultAssignments(entity: EntityInfo): string {
         const lines: string[] = [];
         for (const ef of entity.Fields) {
-            if (ef.IsPrimaryKey || ef.IsVirtual || !ef.AllowUpdateAPI || ef.AutoIncrement || ef.IsSpecialDateField) {
+            if (ef.IsPrimaryKey || ef.IsVirtual || ef.IsComputed || !ef.AllowUpdateAPI || ef.AutoIncrement || ef.IsSpecialDateField || ef.IsSpecialUserAuditField) {
                 continue;
             }
             if (!ef.HasDefaultValue || !this.isPreInsertDefault(ef)) {
@@ -1829,8 +2071,25 @@ WHERE s.name IN (${inList})`;
 
     // ─── METADATA MANAGEMENT: DDL OPERATIONS ─────────────────────────
 
+    /**
+     * Appends `COLLATE SQL_Latin1_General_CP1_CI_AS` to SQL Server character-family column types
+     * (`NVARCHAR`, `VARCHAR`, `NCHAR`, `CHAR`) that do not already declare a `COLLATE` clause, so
+     * CodeGen-emitted DDL matches the baseline and the `migration-string-collation` standard (MJ#6111).
+     */
+    private static appendDefaultStringCollation(dataType: string): string {
+        const trimmed = dataType.trim();
+        if (!trimmed || /\bCOLLATE\b/i.test(trimmed)) {
+            return dataType;
+        }
+        if (/^\[?(?:N?VARCHAR|N?CHAR)\]?(?![\w])/i.test(trimmed)) {
+            return `${trimmed} COLLATE ${SQLServerCodeGenProvider.DEFAULT_STRING_COLLATION}`;
+        }
+        return dataType;
+    }
+
     /** @inheritdoc */
     addColumnSQL(schema: string, tableName: string, columnName: string, dataType: string, nullable: boolean, defaultExpression?: string): string {
+        const typedDataType = SQLServerCodeGenProvider.appendDefaultStringCollation(dataType);
         const nullClause = nullable ? 'NULL' : 'NOT NULL';
         const defaultClause = defaultExpression ? ` DEFAULT ${defaultExpression}` : '';
 
@@ -1843,25 +2102,31 @@ WHERE s.name IN (${inList})`;
             // to ensure CodeGen output is portable across environments.
             const constraintName = `DF_${schema}_${CodeNameFromString(tableName)}_${columnName}`;
             return [
-                `ALTER TABLE [${schema}].[${tableName}] ADD [${columnName}] ${dataType} NULL`,
+                `ALTER TABLE [${schema}].[${tableName}] ADD [${columnName}] ${typedDataType} NULL`,
                 `UPDATE [${schema}].[${tableName}] SET [${columnName}] = ${defaultExpression} WHERE [${columnName}] IS NULL`,
-                `ALTER TABLE [${schema}].[${tableName}] ALTER COLUMN [${columnName}] ${dataType} NOT NULL`,
+                `ALTER TABLE [${schema}].[${tableName}] ALTER COLUMN [${columnName}] ${typedDataType} NOT NULL`,
                 `ALTER TABLE [${schema}].[${tableName}] ADD CONSTRAINT [${constraintName}] DEFAULT ${defaultExpression} FOR [${columnName}]`,
             ].join(';\n');
         }
 
-        return `ALTER TABLE [${schema}].[${tableName}] ADD [${columnName}] ${dataType} ${nullClause}${defaultClause}`;
+        return `ALTER TABLE [${schema}].[${tableName}] ADD [${columnName}] ${typedDataType} ${nullClause}${defaultClause}`;
     }
 
     /** @inheritdoc */
     alterColumnTypeAndNullabilitySQL(schema: string, tableName: string, columnName: string, dataType: string, nullable: boolean): string {
+        const typedDataType = SQLServerCodeGenProvider.appendDefaultStringCollation(dataType);
         const nullClause = nullable ? 'NULL' : 'NOT NULL';
-        return `ALTER TABLE [${schema}].[${tableName}] ALTER COLUMN [${columnName}] ${dataType} ${nullClause}`;
+        return `ALTER TABLE [${schema}].[${tableName}] ALTER COLUMN [${columnName}] ${typedDataType} ${nullClause}`;
     }
 
     /** @inheritdoc */
     addDefaultConstraintSQL(schema: string, tableName: string, columnName: string, defaultExpression: string): string {
-        const constraintName = `DF_${schema}_${CodeNameFromString(tableName)}_${columnName}`;
+        const constraintName = BuildBoundedConstraintName(
+            `DF_${schema}`,
+            tableName,
+            columnName,
+            SQLServerCodeGenProvider.MAX_IDENTIFIER_LENGTH
+        );
         return `ALTER TABLE [${schema}].[${tableName}] ADD CONSTRAINT [${constraintName}] DEFAULT ${defaultExpression} FOR [${columnName}]`;
     }
 
@@ -2149,9 +2414,9 @@ WHERE EXISTS (
         // includeSchemas is compiled into excludeSchemas before this query runs. Without this
         // filter, Pass 1 (unscoped entityIDs) inserts pending fields for EVERY schema in the
         // database — e.g. a Forms CodeGen run emitted Common Activity Files EntityField rows.
-        const schemaFilter = excludeSchemas && excludeSchemas.length > 0
-            ? `AND e.SchemaName NOT IN (${excludeSchemas.map(s => `'${s.replace(/'/g, "''")}'`).join(',')})`
-            : '';
+        // M9: Use the shared dialect-aware predicate so wildcard patterns (e.g. `APP_%`) and
+        // literal `_` / `[` escaping match every other CodeGen phase.
+        const schemaFilter = BuildExcludeSchemasSQLPredicate('e.SchemaName', excludeSchemas, false).trimStart();
         return `WITH MaxSequences AS (
    SELECT
       EntityID,
@@ -2178,9 +2443,11 @@ NumberedRows AS (
       sf.AllowsNull,
       sf.DefaultValue,
       sf.AutoIncrement,
-      IIF(sf.IsVirtual = 1, 0, IIF(sf.FieldName = '${EntityInfo.CreatedAtFieldName}' OR
+      IIF(sf.IsVirtual = 1 OR sf.IsComputed = 1, 0, IIF(sf.FieldName = '${EntityInfo.CreatedAtFieldName}' OR
                                    sf.FieldName = '${EntityInfo.UpdatedAtFieldName}' OR
                                    sf.FieldName = '${EntityInfo.DeletedAtFieldName}' OR
+                                   sf.FieldName = '${EntityInfo.CreatedByUserIDFieldName}' OR
+                                   sf.FieldName = '${EntityInfo.UpdatedByUserIDFieldName}' OR
                                    pk.ColumnName IS NOT NULL, 0, 1)) AllowUpdateAPI,
       sf.IsVirtual,
       sf.IsComputed,
@@ -2238,11 +2505,11 @@ DROP TABLE #__mj__CodeGen__vwTableUniqueKeys;
 
     /** @inheritdoc */
     getCheckConstraintsSchemaFilter(excludeSchemas: string[]): string {
-        if (!excludeSchemas || excludeSchemas.length === 0) {
+        const predicate = BuildExcludeSchemasSQLPredicate('SchemaName', excludeSchemas, false);
+        if (!predicate) {
             return '';
         }
-        const quotedSchemas = excludeSchemas.map(s => `'${s}'`).join(',');
-        return ` WHERE SchemaName NOT IN (${quotedSchemas})`;
+        return ` WHERE ${predicate.replace(/^\s*AND\s+/i, '')}`;
     }
 
     /** @inheritdoc */
@@ -2251,7 +2518,7 @@ DROP TABLE #__mj__CodeGen__vwTableUniqueKeys;
     }
 
     /** @inheritdoc */
-    getFixVirtualFieldNullabilitySQL(_mjCoreSchema: string): string {
+    getFixVirtualFieldNullabilitySQL(_mjCoreSchema: string, _excludeSchemas?: string[]): string {
         return '';
     }
 

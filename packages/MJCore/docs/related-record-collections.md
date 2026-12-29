@@ -556,6 +556,13 @@ Merging was rejected: it invents an ordering and can duplicate. Refusing is the 
 collection makes everywhere else — a load that would produce quietly wrong data throws rather than
 returning something plausible.
 
+**A load returns every child, or throws.** Every database load — `Load()`, `LoadRelatedRecords()`
+and `IncludeRelatedRecords` — reads all of a parent's children. The child entity's `UserViewMaxRows`
+(1000 by default) is a limit for list views and never truncates a collection: a parent's children
+are one unit of work, and a "replace the children" rebuild that saw only some of them would queue
+deletes for only those and then collide with the rest on the child table's unique key. A failed read
+throws from all three and leaves the collections as they were.
+
 ### Read-only collections
 
 Cache-sourced collections default to read-only, and say so clearly when you try:

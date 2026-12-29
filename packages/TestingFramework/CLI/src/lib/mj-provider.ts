@@ -1,4 +1,4 @@
-import { SetProvider, Metadata, StartupManager, UserInfo, type IMetadataProvider } from '@memberjunction/core';
+import { SetProvider, Metadata, StartupManager, UserInfo, type IMetadataProvider, type RLSEnforcementRolloutConfig } from '@memberjunction/core';
 import { UUIDsEqual } from '@memberjunction/global';
 import { setupSQLServerClient, SQLServerProviderConfigData } from '@memberjunction/sqlserver-dataprovider';
 // `UserCache` moved to generic-database-provider upstream (dialect-neutral Refresh); the rest of
@@ -9,6 +9,8 @@ import dotenv from 'dotenv';
 import path from 'path';
 import { LoadMJConfig, type MJConfig } from '../utils/config-loader';
 import { DiscoverMJConfig, EffectiveProcessId, LoadDynamicPackages, StderrDynamicPackagesLogger } from '@memberjunction/dynamic-packages';
+import { LoadMJComputerUse } from '@memberjunction/computer-use-engine';
+import { LoadTestRequestTimeout } from '@memberjunction/testing-integration/registry';
 
 // Load environment variables from .env file.
 // `override` is deliberately FALSE so an explicitly-set variable wins over `.env`
@@ -29,6 +31,10 @@ let activeProvider: IMetadataProvider | null = null;
 let pgProvider: { Close?: () => Promise<void> } | null = null;
 
 export async function InitializeMJProvider(): Promise<void> {
+  // Ensure built-in ComputerUseTestDriver is registered with ClassFactory before any
+  // `mj test run` / `mj test suite` / `mj test scripts` execution (no NODE_OPTIONS needed).
+  LoadMJComputerUse();
+
   if (isInitialized) {
     return;
   }
@@ -111,6 +117,8 @@ For security, use environment variables:
   }`);
     }
 
+    const rlsEnforcementRolloutConfig = resolveRLSEnforcementRolloutConfig(raw.config);
+
     // Which backend? mj.config.cjs wins; DB_PLATFORM is the fallback for configs predating the
     // key. Every other MJ entry point (MJCLI, MetadataSync, MJServer, CodeGenLib) resolves the
     // platform this way — until now the testing CLI was the one that did not, which is why
@@ -118,7 +126,7 @@ For security, use environment variables:
     const platform = config.dbPlatform ?? resolveDbPlatformFromEnv() ?? 'sqlserver';
 
     if (platform === 'postgresql') {
-      await initializePostgresProvider({ dbName, dbHost, dbPort, dbUsername, dbPassword, dbSchema });
+      await initializePostgresProvider({ dbName, dbHost, dbPort, dbUsername, dbPassword, dbSchema, rlsEnforcementRolloutConfig });
     } else {
       // Create SQL Server connection
       console.log(`Connecting to database: ${dbName} on ${dbHost || 'localhost'}`);
@@ -128,6 +136,7 @@ For security, use environment variables:
         database: dbName,
         user: dbUsername,
         password: dbPassword,
+        requestTimeout: LoadTestRequestTimeout(),
         options: {
           encrypt: true,
           trustServerCertificate: true,
@@ -148,6 +157,7 @@ For security, use environment variables:
         dbSchema || '__mj',
         180000
       );
+      providerConfig.RLSEnforcementRolloutConfig = rlsEnforcementRolloutConfig;
 
       const startupOptions = process.env.MJ_INTEGRATION_TEST === '1' ? { awaitDeferred: true } : undefined;
       await setupSQLServerClient(providerConfig, startupOptions);
@@ -220,7 +230,28 @@ type ResolvedDbConfig = {
   dbUsername?: string;
   dbPassword?: string;
   dbSchema?: string;
+  rlsEnforcementRolloutConfig: RLSEnforcementRolloutConfig;
 };
+
+interface RawRLSEnforcementSection {
+  mode?: RLSEnforcementRolloutConfig['Mode'];
+  entityOverrides?: Record<string, 'on' | 'off'>;
+  allowBootstrapEntities?: boolean;
+}
+
+/**
+ * Resolves the native RLS rollout config for the testing CLI from `mj.config.cjs`'s
+ * `rlsEnforcement` block, defaulting to `Mode: 'sensitive'` so CLI test runs stamp
+ * `SESSION_CONTEXT` / `set_config` on non-exempt logins just like MJServer.
+ */
+function resolveRLSEnforcementRolloutConfig(rawConfig: Record<string, unknown> | undefined): RLSEnforcementRolloutConfig {
+  const section = rawConfig?.rlsEnforcement as RawRLSEnforcementSection | undefined;
+  return {
+    Mode: section?.mode ?? 'sensitive',
+    EntityOverrides: section?.entityOverrides,
+    AllowBootstrapEntities: section?.allowBootstrapEntities ?? false,
+  };
+}
 
 /**
  * PostgreSQL provider setup for the testing CLI.
@@ -236,7 +267,7 @@ async function initializePostgresProvider(cfg: ResolvedDbConfig): Promise<void> 
   console.log(`Connecting to PostgreSQL database: ${cfg.dbName} on ${cfg.dbHost || 'localhost'}`);
 
   const provider = new PostgreSQLDataProvider();
-  await provider.Config(new PostgreSQLProviderConfigData(
+  const pgConfigData = new PostgreSQLProviderConfigData(
     {
       Host: cfg.dbHost || 'localhost',
       Port: typeof cfg.dbPort === 'string' ? parseInt(cfg.dbPort) : (cfg.dbPort || 5432),
@@ -248,7 +279,9 @@ async function initializePostgresProvider(cfg: ResolvedDbConfig): Promise<void> 
     },
     coreSchema,
     1, // must be > 0 or PostgreSQLDataProvider skips the initial metadata load
-  ));
+  );
+  pgConfigData.RLSEnforcementRolloutConfig = cfg.rlsEnforcementRolloutConfig;
+  await provider.Config(pgConfigData);
   activeProvider = provider as unknown as IMetadataProvider;
   SetProvider(activeProvider);
   pgProvider = provider as unknown as { Close?: () => Promise<void> };

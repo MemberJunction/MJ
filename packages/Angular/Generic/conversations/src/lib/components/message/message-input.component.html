@@ -1,4 +1,4 @@
-<div class="message-input-wrapper" cdkOverlayOrigin #pickerOrigin="cdkOverlayOrigin">
+<div class="message-input-wrapper" data-mj-tour-anchor="core.chat.composer" cdkOverlayOrigin #pickerOrigin="cdkOverlayOrigin">
   <!-- Processing Indicator Overlay -->
   @if (isProcessing) {
     <div class="processing-indicator">
@@ -77,10 +77,12 @@
             [Conversation]="Conversation"
             [CurrentUser]="currentUser"
             [AllowedAgentIDs]="AllowedAgentIDs"
+            [ActiveAgentID]="CurrentRouteAgent?.ID ?? null"
+            [ActiveAgentName]="CurrentRouteAgent?.Name ?? null"
             [Disabled]="ReadOnly"
             Appearance="ghost"
             Placement="above"
-            (AgentChanged)="ConversationAgentChanged.emit($event)">
+            (AgentChanged)="OnComposerAgentPicked($event)">
           </mj-conversation-agent-picker>
         }
         @if (ShowComposerModePicker) {

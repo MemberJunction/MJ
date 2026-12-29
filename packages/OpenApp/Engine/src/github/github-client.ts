@@ -7,9 +7,9 @@
  * shell-outs — mirroring the Octokit usage in `@memberjunction/schema-engine`'s
  * RuntimeSchemaManager.
  */
-import { writeFileSync, mkdirSync, existsSync } from 'node:fs';
+import { writeFileSync, mkdirSync, existsSync, openSync, writeSync, closeSync, rmSync, rmdirSync } from 'node:fs';
 import { join, dirname } from 'node:path';
-import { gunzipSync } from 'node:zlib';
+import { createGunzip, gunzipSync } from 'node:zlib';
 import { Octokit } from '@octokit/rest';
 // Already a dependency of this package (package.json) and already used by
 // install/install-orchestrator.ts. Version parsing, precedence and prerelease detection all come
@@ -99,6 +99,8 @@ export interface MigrationDownloadResult {
     Files?: string[];
     /** Error message if the download failed */
     ErrorMessage?: string;
+    /** True when the requested directory did not exist or contained no `.sql` files */
+    NotFound?: boolean;
 }
 
 /**
@@ -831,9 +833,18 @@ function ParsePaxHeader(paxBuf: Buffer): { Path?: string; Size?: number } {
     let pos = 0;
     while (pos < paxBuf.length) {
         const spaceIdx = paxBuf.indexOf(0x20, pos);
-        if (spaceIdx < 0) break;
+        if (spaceIdx < 0) {
+            throw new Error('Corrupt tar archive: malformed PAX header record');
+        }
         const recordLen = parseInt(paxBuf.subarray(pos, spaceIdx).toString('ascii'), 10);
-        if (!Number.isFinite(recordLen) || recordLen <= 0 || pos + recordLen > paxBuf.length) break;
+        if (
+            !Number.isFinite(recordLen)
+            || recordLen <= spaceIdx - pos + 1
+            || pos + recordLen > paxBuf.length
+            || paxBuf[pos + recordLen - 1] !== 0x0a
+        ) {
+            throw new Error('Corrupt tar archive: malformed PAX header record');
+        }
         const body = paxBuf.subarray(spaceIdx + 1, pos + recordLen - 1).toString('utf-8');
         const eqIdx = body.indexOf('=');
         if (eqIdx > 0) {
@@ -869,90 +880,311 @@ function ToTarballBuffer(data: unknown): Buffer {
     throw new Error('Unexpected tarball response data type from GitHub API');
 }
 
+/** Maximum decompressed tar stream size (4 GB) to bound decompression work against corrupt or hostile archives. */
+const MAX_TAR_STREAM_BYTES = 4 * 1024 * 1024 * 1024;
+/** Maximum total bytes written across extracted `.sql` files (512 MB) to bound disk usage during migration downloads. */
+const MAX_EXTRACTED_SQL_BYTES = 512 * 1024 * 1024;
+/** Maximum number of `.sql` file entries extracted from a single archive to bound file creation. */
+const MAX_EXTRACTED_SQL_FILES = 10_000;
+/** Maximum PAX or GNU long-path metadata block size (1 MB) to avoid unbounded header buffering. */
+const MAX_TAR_METADATA_BYTES = 1024 * 1024;
+
 /**
- * Extracts all `.sql` files under `cleanPath` from a `.tar.gz` repository archive buffer
- * and writes them into `localDir`, preserving subdirectory structure relative to `cleanPath`.
- *
- * GitHub tarballs wrap all files in a single top-level `<owner>-<repo>-<sha>/` directory,
- * which is stripped before matching against `cleanPath`.
+ * Ensures `dirPath` exists and records any newly created directories in creation order
+ * so a failure rollback can remove only what was created.
  */
-export function ExtractSqlFilesFromTarGz(
-    tarGzBuffer: Buffer,
-    cleanPath: string,
-    localDir: string,
-): string[] {
-    const tarBuffer = gunzipSync(tarGzBuffer, { maxOutputLength: 512 * 1024 * 1024 });
-    const normalizedRoot = TrimSlashes(cleanPath);
-    const rootPrefix = normalizedRoot ? `${normalizedRoot}/` : '';
-    const extractedFiles: string[] = [];
+function EnsureDirTracked(dirPath: string, createdDirs: string[]): void {
+    const missing: string[] = [];
+    let current = dirPath;
+    while (!existsSync(current)) {
+        missing.push(current);
+        const parent = dirname(current);
+        if (parent === current) break;
+        current = parent;
+    }
+    if (missing.length > 0) {
+        mkdirSync(dirPath, { recursive: true });
+        for (let i = missing.length - 1; i >= 0; i--) {
+            createdDirs.push(missing[i]);
+        }
+    }
+}
 
-    let offset = 0;
-    let paxPathOverride: string | undefined;
-    let paxSizeOverride: number | undefined;
-    let gnuLongPathOverride: string | undefined;
+/**
+ * Removes files and empty directories recorded during a partial download or extraction.
+ */
+function CleanupWrittenPaths(writtenFiles: Set<string>, createdDirs: string[]): void {
+    for (const filePath of writtenFiles) {
+        try {
+            rmSync(filePath, { force: true });
+        } catch {
+            // Best-effort cleanup during failure rollback
+        }
+    }
+    for (let i = createdDirs.length - 1; i >= 0; i--) {
+        try {
+            rmdirSync(createdDirs[i]);
+        } catch {
+            // Ignore non-empty or already-removed directories
+        }
+    }
+    writtenFiles.clear();
+    createdDirs.length = 0;
+}
 
-    while (offset + 512 <= tarBuffer.length) {
-        const header = tarBuffer.subarray(offset, offset + 512);
-        offset += 512;
+/**
+ * Incremental tar parser that extracts `.sql` files under a target directory prefix
+ * directly to disk without buffering the full uncompressed archive in memory.
+ */
+class TarSqlStreamExtractor {
+    private readonly normalizedRoot: string;
+    private readonly rootPrefix: string;
+    private readonly localDir: string;
+    private readonly extractedFiles: string[] = [];
+    private readonly extractedFileSet = new Set<string>();
+    private readonly writtenFilePaths = new Set<string>();
+    private readonly createdDirPaths: string[] = [];
 
-        if (IsZeroBlock(header)) {
-            break;
+    private readonly headerBuf = Buffer.allocUnsafe(512);
+    private headerFilled = 0;
+
+    private mode: 'header' | 'metadata' | 'extract' | 'skip' | 'done' = 'header';
+    private dataRemaining = 0;
+    private paddingRemaining = 0;
+
+    private metaKind: 'x' | 'L' | undefined;
+    private metaBuf: Buffer | undefined;
+    private metaOffset = 0;
+
+    private activeFd: number | undefined;
+    private activeRelativePath: string | undefined;
+
+    private paxPathOverride: string | undefined;
+    private paxSizeOverride: number | undefined;
+    private gnuLongPathOverride: string | undefined;
+
+    private totalStreamBytes = 0;
+    private totalExtractedBytes = 0;
+    private extractedEntryCount = 0;
+
+    constructor(cleanPath: string, localDir: string) {
+        this.normalizedRoot = TrimSlashes(cleanPath);
+        this.rootPrefix = this.normalizedRoot ? `${this.normalizedRoot}/` : '';
+        this.localDir = localDir;
+    }
+
+    public Write(chunk: Buffer): void {
+        this.totalStreamBytes += chunk.length;
+        if (this.totalStreamBytes > MAX_TAR_STREAM_BYTES) {
+            throw new Error(`Tar archive exceeds maximum uncompressed size of ${MAX_TAR_STREAM_BYTES} bytes`);
         }
 
-        const typeFlagByte = header[156];
+        let cursor = 0;
+        while (cursor < chunk.length && this.mode !== 'done') {
+            if (this.mode === 'header') {
+                const take = Math.min(512 - this.headerFilled, chunk.length - cursor);
+                chunk.copy(this.headerBuf, this.headerFilled, cursor, cursor + take);
+                this.headerFilled += take;
+                cursor += take;
+
+                if (this.headerFilled === 512) {
+                    this.headerFilled = 0;
+                    this.processHeader();
+                }
+                continue;
+            }
+
+            if (this.mode === 'metadata') {
+                const take = Math.min(this.dataRemaining, chunk.length - cursor);
+                chunk.copy(this.metaBuf!, this.metaOffset, cursor, cursor + take);
+                this.metaOffset += take;
+                this.dataRemaining -= take;
+                cursor += take;
+
+                if (this.dataRemaining === 0) {
+                    this.applyMetadata();
+                    this.transitionAfterData();
+                }
+                continue;
+            }
+
+            if (this.mode === 'extract') {
+                const take = Math.min(this.dataRemaining, chunk.length - cursor);
+                this.writeAllSync(this.activeFd!, chunk, cursor, take);
+                this.dataRemaining -= take;
+                cursor += take;
+
+                if (this.dataRemaining === 0) {
+                    closeSync(this.activeFd!);
+                    this.activeFd = undefined;
+                    this.recordExtractedFile(this.activeRelativePath!);
+                    this.activeRelativePath = undefined;
+                    this.transitionAfterData();
+                }
+                continue;
+            }
+
+            if (this.mode === 'skip') {
+                if (this.dataRemaining > 0) {
+                    const take = Math.min(this.dataRemaining, chunk.length - cursor);
+                    this.dataRemaining -= take;
+                    cursor += take;
+                    if (this.dataRemaining === 0 && this.paddingRemaining === 0) {
+                        this.mode = 'header';
+                    }
+                } else {
+                    const take = Math.min(this.paddingRemaining, chunk.length - cursor);
+                    this.paddingRemaining -= take;
+                    cursor += take;
+                    if (this.paddingRemaining === 0) {
+                        this.mode = 'header';
+                    }
+                }
+            }
+        }
+    }
+
+    public Finish(): string[] {
+        if (this.mode !== 'done' && (this.dataRemaining > 0 || this.paddingRemaining > 0 || this.headerFilled > 0)) {
+            throw new Error('Corrupt tar archive: entry extends past end of buffer');
+        }
+        if (
+            this.paxPathOverride !== undefined
+            || this.paxSizeOverride !== undefined
+            || this.gnuLongPathOverride !== undefined
+        ) {
+            throw new Error('Corrupt tar archive: metadata header not followed by entry');
+        }
+        return this.extractedFiles;
+    }
+
+    public Dispose(): void {
+        if (this.activeFd !== undefined) {
+            try {
+                closeSync(this.activeFd);
+            } catch {
+                // Ignore close error during cleanup
+            }
+            this.activeFd = undefined;
+        }
+    }
+
+    /** Closes any open file handle and removes all files and subdirectories created by this extractor. */
+    public Rollback(): void {
+        this.Dispose();
+        CleanupWrittenPaths(this.writtenFilePaths, this.createdDirPaths);
+    }
+
+    private writeAllSync(fd: number, chunk: Buffer, offset: number, length: number): void {
+        let pos = offset;
+        let remaining = length;
+        while (remaining > 0) {
+            const written = writeSync(fd, chunk, pos, remaining);
+            if (written <= 0) {
+                throw new Error('Failed to write extracted migration file data');
+            }
+            pos += written;
+            remaining -= written;
+        }
+    }
+
+    private recordExtractedFile(relativePath: string): void {
+        if (!this.extractedFileSet.has(relativePath)) {
+            this.extractedFileSet.add(relativePath);
+            this.extractedFiles.push(relativePath);
+        }
+    }
+
+    private transitionAfterData(): void {
+        if (this.paddingRemaining > 0) {
+            this.mode = 'skip';
+        } else {
+            this.mode = 'header';
+        }
+    }
+
+    private applyMetadata(): void {
+        if (this.metaKind === 'x') {
+            const parsedPax = ParsePaxHeader(this.metaBuf!);
+            if (parsedPax.Path !== undefined) this.paxPathOverride = parsedPax.Path;
+            if (parsedPax.Size !== undefined) this.paxSizeOverride = parsedPax.Size;
+        } else if (this.metaKind === 'L') {
+            this.gnuLongPathOverride = ReadNullTerminatedString(this.metaBuf!);
+        }
+        this.metaBuf = undefined;
+        this.metaKind = undefined;
+        this.metaOffset = 0;
+    }
+
+    private processHeader(): void {
+        if (IsZeroBlock(this.headerBuf)) {
+            this.mode = 'done';
+            return;
+        }
+
+        const typeFlagByte = this.headerBuf[156];
         const typeFlag = typeFlagByte === 0 ? '0' : String.fromCharCode(typeFlagByte);
-        const entrySize = paxSizeOverride ?? ParseTarSize(header.subarray(124, 136));
+        const headerSize = ParseTarSize(this.headerBuf.subarray(124, 136));
+
+        if (typeFlag === 'x' || typeFlag === 'L') {
+            if (headerSize > MAX_TAR_METADATA_BYTES) {
+                throw new Error(`Corrupt tar archive: metadata entry exceeds ${MAX_TAR_METADATA_BYTES} bytes`);
+            }
+            const metaPadding = (512 - (headerSize % 512)) % 512;
+            this.metaKind = typeFlag;
+            this.metaBuf = Buffer.allocUnsafe(headerSize);
+            this.metaOffset = 0;
+            this.dataRemaining = headerSize;
+            this.paddingRemaining = metaPadding;
+            if (headerSize === 0) {
+                this.applyMetadata();
+                this.transitionAfterData();
+            } else {
+                this.mode = 'metadata';
+            }
+            return;
+        }
+
+        if (typeFlag === 'g' || typeFlag === 'K') {
+            const metaPadding = (512 - (headerSize % 512)) % 512;
+            this.startSkip(headerSize, metaPadding);
+            return;
+        }
+
+        const entrySize = this.paxSizeOverride ?? headerSize;
         if (!Number.isSafeInteger(entrySize) || entrySize < 0) {
             throw new Error(`Corrupt tar archive: invalid entry size ${entrySize}`);
         }
-        const dataOffset = offset;
-        const paddedSize = Math.ceil(entrySize / 512) * 512;
-        offset += paddedSize;
+        const padding = (512 - (entrySize % 512)) % 512;
 
-        if (dataOffset + entrySize > tarBuffer.length) {
-            throw new Error('Corrupt tar archive: entry extends past end of buffer');
-        }
-
-        // PAX extended header for the next entry ('x')
-        if (typeFlag === 'x') {
-            const parsedPax = ParsePaxHeader(tarBuffer.subarray(dataOffset, dataOffset + entrySize));
-            if (parsedPax.Path !== undefined) paxPathOverride = parsedPax.Path;
-            if (parsedPax.Size !== undefined) paxSizeOverride = parsedPax.Size;
-            continue;
-        }
-
-        // GNU long path header for the next entry ('L')
-        if (typeFlag === 'L') {
-            gnuLongPathOverride = ReadNullTerminatedString(tarBuffer.subarray(dataOffset, dataOffset + entrySize));
-            continue;
-        }
-
-        // Global PAX header ('g') or GNU long linkname ('K') — skip without clearing next-entry path overrides
-        if (typeFlag === 'g' || typeFlag === 'K') {
-            continue;
-        }
-
-        const rawEntryPath = paxPathOverride ?? gnuLongPathOverride ?? ReadUstarPath(header);
-        paxPathOverride = undefined;
-        paxSizeOverride = undefined;
-        gnuLongPathOverride = undefined;
+        const rawEntryPath = this.paxPathOverride ?? this.gnuLongPathOverride ?? ReadUstarPath(this.headerBuf);
+        this.paxPathOverride = undefined;
+        this.paxSizeOverride = undefined;
+        this.gnuLongPathOverride = undefined;
 
         if (typeFlag !== '0') {
-            continue;
+            this.startSkip(entrySize, padding);
+            return;
         }
 
         const firstSlash = rawEntryPath.indexOf('/');
         if (firstSlash < 0) {
-            continue;
+            this.startSkip(entrySize, padding);
+            return;
         }
         const repoRelativePath = rawEntryPath.slice(firstSlash + 1);
-        if (!repoRelativePath.startsWith(rootPrefix) || !repoRelativePath.endsWith('.sql')) {
-            continue;
+        if (!repoRelativePath.startsWith(this.rootPrefix) || !repoRelativePath.endsWith('.sql')) {
+            this.startSkip(entrySize, padding);
+            return;
         }
 
-        const relativePath = TrimLeadingSlashes(repoRelativePath.slice(rootPrefix.length));
+        const relativePath = TrimLeadingSlashes(repoRelativePath.slice(this.rootPrefix.length));
         if (!relativePath) {
-            continue;
+            this.startSkip(entrySize, padding);
+            return;
+        }
+        if (relativePath.includes('\0')) {
+            throw new Error(`Refusing to extract migration path with null byte: '${relativePath}'`);
         }
         if (relativePath.includes('\\')) {
             throw new Error(`Refusing to extract migration path with backslash separator: '${relativePath}'`);
@@ -966,21 +1198,121 @@ export function ExtractSqlFilesFromTarGz(
         const depth = segments.length - 1;
         if (depth > MAX_MIGRATION_DIRECTORY_DEPTH) {
             throw new Error(
-                `Migration directory nesting exceeds ${MAX_MIGRATION_DIRECTORY_DEPTH} levels under '${normalizedRoot}' — `
+                `Migration directory nesting exceeds ${MAX_MIGRATION_DIRECTORY_DEPTH} levels under '${this.normalizedRoot}' — `
                 + `refusing to walk further. No real migration layout is this deep.`,
             );
         }
 
-        const target = join(localDir, ...segments);
-        const targetDir = dirname(target);
-        if (!existsSync(targetDir)) {
-            mkdirSync(targetDir, { recursive: true });
+        if (this.extractedEntryCount >= MAX_EXTRACTED_SQL_FILES) {
+            throw new Error(`Extracted migration files exceed maximum file count of ${MAX_EXTRACTED_SQL_FILES}`);
         }
-        writeFileSync(target, tarBuffer.subarray(dataOffset, dataOffset + entrySize));
-        extractedFiles.push(segments.join('/'));
+        this.extractedEntryCount++;
+
+        if (this.totalExtractedBytes + entrySize > MAX_EXTRACTED_SQL_BYTES) {
+            throw new Error(`Extracted migration files exceed maximum total size of ${MAX_EXTRACTED_SQL_BYTES} bytes`);
+        }
+        this.totalExtractedBytes += entrySize;
+
+        const target = join(this.localDir, ...segments);
+        const targetDir = dirname(target);
+        EnsureDirTracked(targetDir, this.createdDirPaths);
+        this.writtenFilePaths.add(target);
+
+        if (entrySize === 0) {
+            writeFileSync(target, Buffer.alloc(0));
+            this.recordExtractedFile(segments.join('/'));
+            this.startSkip(0, padding);
+            return;
+        }
+
+        this.activeFd = openSync(target, 'w');
+        this.activeRelativePath = segments.join('/');
+        this.dataRemaining = entrySize;
+        this.paddingRemaining = padding;
+        this.mode = 'extract';
     }
 
-    return extractedFiles;
+    private startSkip(dataBytes: number, paddingBytes: number): void {
+        this.dataRemaining = dataBytes;
+        this.paddingRemaining = paddingBytes;
+        this.mode = (dataBytes > 0 || paddingBytes > 0) ? 'skip' : 'header';
+    }
+}
+
+/**
+ * Extracts all `.sql` files under `cleanPath` from a `.tar.gz` repository archive buffer
+ * and writes them into `localDir`, preserving subdirectory structure relative to `cleanPath`.
+ *
+ * GitHub tarballs wrap all files in a single top-level `<owner>-<repo>-<sha>/` directory,
+ * which is stripped before matching against `cleanPath`.
+ *
+ * @deprecated Use {@link ExtractSqlFilesFromTarGzStreaming} instead. Synchronous extraction
+ * decompresses the full archive into memory and is limited to 512 MB of uncompressed tar data.
+ */
+export function ExtractSqlFilesFromTarGz(
+    tarGzBuffer: Buffer,
+    cleanPath: string,
+    localDir: string,
+): string[] {
+    const tarBuffer = gunzipSync(tarGzBuffer, { maxOutputLength: MAX_EXTRACTED_SQL_BYTES });
+    const extractor = new TarSqlStreamExtractor(cleanPath, localDir);
+    try {
+        extractor.Write(tarBuffer);
+        return extractor.Finish();
+    } catch (err) {
+        extractor.Rollback();
+        throw err;
+    } finally {
+        extractor.Dispose();
+    }
+}
+
+/**
+ * Streams decompression of a `.tar.gz` repository archive buffer and extracts all `.sql` files
+ * under `cleanPath` directly to disk, avoiding buffering the full uncompressed tarball in memory.
+ */
+export async function ExtractSqlFilesFromTarGzStreaming(
+    tarGzBuffer: Buffer,
+    cleanPath: string,
+    localDir: string,
+): Promise<string[]> {
+    const extractor = new TarSqlStreamExtractor(cleanPath, localDir);
+    const gunzip = createGunzip();
+
+    return new Promise<string[]>((resolve, reject) => {
+        let settled = false;
+        const fail = (err: unknown): void => {
+            if (settled) return;
+            settled = true;
+            extractor.Rollback();
+            gunzip.destroy();
+            reject(err);
+        };
+
+        gunzip.on('data', (chunk: Buffer) => {
+            if (settled) return;
+            try {
+                extractor.Write(chunk);
+            } catch (err) {
+                fail(err);
+            }
+        });
+
+        gunzip.on('end', () => {
+            if (settled) return;
+            try {
+                const files = extractor.Finish();
+                settled = true;
+                extractor.Dispose();
+                resolve(files);
+            } catch (err) {
+                fail(err);
+            }
+        });
+
+        gunzip.on('error', fail);
+        gunzip.end(tarGzBuffer);
+    });
 }
 
 /**
@@ -1054,6 +1386,9 @@ async function DownloadMigrationsAtResolvedRef(
     const cleanPath = ComposeRepoPath(effectiveSubpath, migrationsPath);
     const octokit = CreateOctokit(repoUrl, options);
 
+    const writtenFiles = new Set<string>();
+    const createdDirs: string[] = [];
+
     try {
         let downloadedFiles: string[];
         const canDownloadTarball = typeof (octokit.repos as { downloadTarballArchive?: unknown }).downloadTarballArchive === 'function';
@@ -1063,7 +1398,7 @@ async function DownloadMigrationsAtResolvedRef(
             // extracts all `.sql` files under `cleanPath` locally. Avoids 60+ per-file Contents/Blob
             // API calls (which hit unauthenticated rate limits and fail on >30-95 MB seed SQL files).
             const tarGzBuffer = await FetchRepoTarball(octokit, repoUrl, parsed, ref, options);
-            downloadedFiles = ExtractSqlFilesFromTarGz(tarGzBuffer, cleanPath, localDir);
+            downloadedFiles = await ExtractSqlFilesFromTarGzStreaming(tarGzBuffer, cleanPath, localDir);
         } else {
             // Fallback for test harnesses that stub only `octokit.repos.getContent`.
             const sqlFiles = await listSqlFilesRecursive(octokit, parsed.Owner, parsed.Repo, cleanPath, ref);
@@ -1071,10 +1406,8 @@ async function DownloadMigrationsAtResolvedRef(
             for (const file of sqlFiles) {
                 const content = await FetchFileContent(octokit, parsed.Owner, parsed.Repo, file.path, ref);
                 const target = join(localDir, file.relativePath);
-                const targetDir = dirname(target);
-                if (!existsSync(targetDir)) {
-                    mkdirSync(targetDir, { recursive: true });
-                }
+                EnsureDirTracked(dirname(target), createdDirs);
+                writtenFiles.add(target);
                 writeFileSync(target, content, 'utf-8');
                 downloadedFiles.push(file.relativePath);
             }
@@ -1085,6 +1418,7 @@ async function DownloadMigrationsAtResolvedRef(
             // declared migrations; an app that says it has migrations and ships none is a defect.
             return {
                 Success: false,
+                NotFound: true,
                 ErrorMessage: `No .sql files found under '${cleanPath}' (ref: ${ref ?? 'default branch'}). `
                     + `The manifest declares a migrations directory, so an empty download is a defect — `
                     + `check 'migrations.directory' in mj-app.json and that the ref's tree contains it.`,
@@ -1094,12 +1428,14 @@ async function DownloadMigrationsAtResolvedRef(
         return { Success: true, LocalPath: localDir, Files: downloadedFiles };
     }
     catch (error: unknown) {
+        CleanupWrittenPaths(writtenFiles, createdDirs);
         const message = error instanceof Error ? error.message : String(error);
         if (OctokitStatus(error) === 404) {
             // `repoUrl` is the manifest's declared repository, which may differ from the install
             // source that already proved readable — so a 404 here can still be an unreadable repo.
             return {
                 Success: false,
+                NotFound: true,
                 ErrorMessage: await DescribeNotFound(repoUrl, parsed, options, () =>
                     `Failed to download migrations: ${message} (${cleanPath} in ${parsed.Owner}/${parsed.Repo} at ref ${ref ?? 'default branch'})`),
             };

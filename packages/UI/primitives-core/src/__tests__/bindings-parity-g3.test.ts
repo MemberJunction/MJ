@@ -1,7 +1,7 @@
 import { Component, signal } from '@angular/core'; // mj-ui-layers-allow: G3 parity test exercises ./angular tracer binding
 import { TestBed } from '@angular/core/testing'; // mj-ui-layers-allow: G3 parity test exercises ./angular tracer binding
 import { cleanup, fireEvent as domFireEvent, render as renderReact } from '@testing-library/react';
-import { createElement } from 'react';
+import { createElement } from 'react'; // mj-ui-layers-allow: G3 parity test exercises ./react and ./component-spec tracer bindings
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
   MJBadgeComponent,
@@ -465,6 +465,9 @@ describe('Gate G3 Cross-Surface Parity (Angular, Web React, ComponentSpec primit
       [reactView.getByTestId('spec-icon'), expectedIcon],
     ] as const) {
       expect(Array.from(el.classList).sort()).toEqual([...exp.Classes].sort());
+      for (const [cssVar, cssVal] of Object.entries(exp.CssVars)) {
+        expect(el.style.getPropertyValue(cssVar)).toBe(cssVal);
+      }
     }
 
     expect(ngIcon.getAttribute('role')).toBe('img');

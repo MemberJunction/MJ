@@ -1,0 +1,24 @@
+{
+  "fields": {
+    "TypeID": "@lookup:MJ: Test Types.Name=Integration Test",
+    "Name": "IT253 - Chief of Staff Live Governed Inbox Management Skill Execution",
+    "Description": "Live-model verification of a derived personal Chief of Staff agent instance executing governed Unified Inbox Management skill actions across synthetic Email and Microsoft Teams threads with ZERO direct MS Email/Teams OAuth accounts bound to Chief of Staff: COSIB1 verifies Inbox Management skill activation and Search/Get across unread Email + Teams without ACCOUNT_NOT_CONNECTED; COSIB2 verifies Categorize & Tag Inbox Thread + Draft Inbox Reply persistence with zero sent messages; COSIB3 verifies DraftOnly and 3-tier external-approval governance block unapproved external email sends cleanly.",
+    "InputDefinition": {},
+    "ExpectedOutcomes": {
+      "summary": "COSIB1-COSIB3 pass with terminal AgentRun/Step trees, Inbox Management skill activation, Email + Teams reads without direct OAuth, Urgent tag + draft persistence with zero sends, and clean governance refusal on external send."
+    },
+    "Configuration": {
+      "tier": "live-model",
+      "transport": "server",
+      "checks": [
+        {
+          "type": "cos-inbox-skill-live"
+        }
+      ]
+    },
+    "Status": "Active"
+  },
+  "primaryKey": {
+    "ID": "9814514E-B5EE-4FEE-A613-69A51B538650"
+  }
+}

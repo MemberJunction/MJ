@@ -23,6 +23,7 @@ export class MJContentItemChunkFormComponent extends BaseFormComponent {
             { sectionKey: 'lifecycleTimestamps', sectionName: 'Lifecycle Timestamps', isExpanded: true },
             { sectionKey: 'provenance', sectionName: 'Provenance', isExpanded: true },
             { sectionKey: 'processingState', sectionName: 'Processing State', isExpanded: true },
+            { sectionKey: 'details', sectionName: 'Details', isExpanded: true },
             { sectionKey: 'systemMetadata', sectionName: 'System Metadata', isExpanded: false },
             { sectionKey: 'mJContentItemChunks', sectionName: 'Content Item Chunks', isExpanded: false }
         ]);

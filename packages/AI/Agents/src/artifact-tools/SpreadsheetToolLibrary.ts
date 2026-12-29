@@ -1,3 +1,4 @@
+import { IsSpreadsheetChartType, ParseSpreadsheetChartSelectors } from '@memberjunction/artifacts-core';
 import { AsyncLocalStorage } from 'node:async_hooks';
 import { randomUUID } from 'node:crypto';
 import { RegisterClass, UUIDsEqual } from '@memberjunction/global';
@@ -27,7 +28,6 @@ import {
     SpreadsheetCellStyleSpec,
     SpreadsheetCellValue,
     SpreadsheetChartSpec,
-    SpreadsheetChartType,
     SpreadsheetConditionalFormatRuleSpec,
     SpreadsheetEmbeddedArtifactSpec,
     SpreadsheetEngine,
@@ -677,7 +677,7 @@ export class SpreadsheetToolLibrary extends BaseArtifactToolLibrary {
             },
             {
                 name: 'delete_live_table',
-                description: 'Removes a bound LiveTable definition from a worksheet by tableId (optionally clearing its cells).',
+                description: 'Removes a bound LiveTable definition from a worksheet by tableId and clears its generated cells.',
                 inputSchema: {
                     type: 'object',
                     properties: {
@@ -685,7 +685,7 @@ export class SpreadsheetToolLibrary extends BaseArtifactToolLibrary {
                         tableId: { type: 'string', description: 'LiveTable TableID to delete.' },
                         clearCells: {
                             type: 'boolean',
-                            description: 'When true, also clears materialized cells belonging to this table.'
+                            description: 'Deprecated. Generated cells are always removed, even when false.'
                         },
                         expectedRevisionHash: { type: 'string', description: 'Optional concurrency revision hash.' }
                     },
@@ -929,10 +929,11 @@ export class SpreadsheetToolLibrary extends BaseArtifactToolLibrary {
             },
             {
                 name: 'upsert_named_range',
-                description: 'Creates or updates a workbook-level named range and recalculates dependent formulas.',
+                description: 'Creates or updates a named range in the specified worksheet scope or workbook scope by default.',
                 inputSchema: {
                     type: 'object',
                     properties: {
+                        scopeSheetId: { type: 'string', description: 'Worksheet ID or name defining local visibility, independent of the target sheet.' },
                         name: { type: 'string', description: 'Formula identifier (e.g. "TaxRate").' },
                         sheet: { type: 'string', description: 'Sheet name or SheetID owning the range.' },
                         range: { type: 'string', description: 'A1 cell or rectangular range (e.g. "B2:B10").' },
@@ -944,10 +945,11 @@ export class SpreadsheetToolLibrary extends BaseArtifactToolLibrary {
             },
             {
                 name: 'delete_named_range',
-                description: 'Removes a workbook-level named range by name.',
+                description: 'Removes a named range in the requested scope. Without a scope, selects the workbook name or the sole unambiguous local name.',
                 inputSchema: {
                     type: 'object',
                     properties: {
+                        scopeSheetId: { type: 'string', description: 'Worksheet ID or name defining local visibility, independent of the target sheet.' },
                         name: { type: 'string', description: 'Named range identifier to remove.' },
                         expectedRevisionHash: { type: 'string', description: 'Optional revision hash for concurrency control.' }
                     },
@@ -1083,9 +1085,15 @@ export class SpreadsheetToolLibrary extends BaseArtifactToolLibrary {
                 case 'set_sheet_layout':
                     return this.handleSetSheetLayout(workbook, input, context);
                 case 'upsert_live_table':
-                    return this.handleUpsertLiveTable(workbook, input, context);
                 case 'refresh_live_tables':
-                    return this.handleRefreshLiveTables(workbook, input, context);
+                    try {
+                        // This invocation owns an isolated workbook. Publish only a successfully validated result.
+                        return toolName === 'upsert_live_table'
+                            ? await this.handleUpsertLiveTable(workbook, input, context)
+                            : await this.handleRefreshLiveTables(workbook, input, context);
+                    } catch (err) {
+                        return this.errorResult(err instanceof Error ? err.message : 'Unable to materialize live tables.');
+                    }
                 case 'delete_live_table':
                     return this.handleDeleteLiveTable(workbook, input, context);
                 case 'upsert_chart':
@@ -1978,6 +1986,9 @@ export class SpreadsheetToolLibrary extends BaseArtifactToolLibrary {
                 RowID: nextRowId,
                 ColumnID: nextColId,
                 Style: cell.Style ? { ...cell.Style } : undefined,
+                LiveOrigin: cell.LiveOrigin ? {
+                    ...cell.LiveOrigin, TableID: tableIdMap.get(cell.LiveOrigin.TableID) ?? cell.LiveOrigin.TableID
+                } : undefined,
                 LiveTableID: cell.LiveTableID ? (tableIdMap.get(cell.LiveTableID) ?? cell.LiveTableID) : cell.LiveTableID
             };
         }
@@ -2326,52 +2337,15 @@ export class SpreadsheetToolLibrary extends BaseArtifactToolLibrary {
             }
         }
 
-        const prevLiveTables = [...sheet.LiveTables];
-        const prevCells = { ...sheet.Cells };
-        const prevRows = [...sheet.Rows];
-        const prevColumns = [...sheet.Columns];
-
-        const existingIdx = sheet.LiveTables.findIndex((t) => t.TableID === tableId);
-        if (existingIdx >= 0) {
-            sheet.LiveTables[existingIdx] = spec;
-        } else {
-            sheet.LiveTables.push(spec);
-        }
-
+        const previous = sheet.LiveTables.find(table => UUIDsEqual(table.TableID, tableId));
         let materializedSummary = this.buildUnmaterializedTableSummary(sheet, spec);
         if (context?.contextUser && context?.provider) {
             const engine = SpreadsheetEngine.Instance;
             const refreshResults = await engine.RefreshLiveTables(workbook, context.contextUser, context.provider, {
-                TableID: spec.TableID
+                Replacement: { Sheet: sheet, Previous: previous, Proposed: spec },
+                EditContext: editCtx, HostArtifactID: context.artifactId
             });
-            const tblRes = refreshResults[spec.TableID];
-            if (tblRes && (tblRes.AccessDenied || !tblRes.Success)) {
-                sheet.LiveTables = prevLiveTables;
-                sheet.Cells = prevCells;
-                sheet.Rows = prevRows;
-                sheet.Columns = prevColumns;
-                return this.errorResult(
-                    tblRes.ErrorMessage || `Access denied or failed to materialize live table '${spec.TableID}'.`
-                );
-            }
-            const materializedBounds =
-                this.getLiveTableCellBounds(sheet, spec.TableID) ??
-                this.computeLiveTableResultBounds(spec, tblRes);
-            if (materializedBounds) {
-                const matProtErr = checkBoundsProtection(
-                    sheet,
-                    materializedBounds,
-                    editCtx,
-                    `materialize live table '${tableId}'`
-                );
-                if (matProtErr) {
-                    sheet.LiveTables = prevLiveTables;
-                    sheet.Cells = prevCells;
-                    sheet.Rows = prevRows;
-                    sheet.Columns = prevColumns;
-                    return this.errorResult(matProtErr);
-                }
-            }
+            if (!refreshResults[spec.TableID]?.Success) return this.errorResult('The live table changed during refresh.');
             await engine.EvaluateMjCustomFunctions(workbook, context.contextUser, context.provider, {
                 HostArtifactID: context.artifactId,
                 BypassCache: true
@@ -2379,6 +2353,14 @@ export class SpreadsheetToolLibrary extends BaseArtifactToolLibrary {
             await engine.EvaluateWorkbookIsolated(workbook);
             const refreshedSheet = engine.GetWorksheet(workbook, sheet.SheetID) ?? sheet;
             materializedSummary = this.summarizeMaterializedLiveTable(refreshedSheet, spec, refreshResults[spec.TableID]);
+        } else {
+            // With no provider only a new descriptor can be staged. Never publish a replacement of unknown extent.
+            if (previous) return this.errorResult('Updating a live table requires a viewer and provider to validate the destination.');
+            const anchor = sheet.Cells[anchorCell];
+            if (anchor && (anchor.RawValue != null || anchor.Formula || anchor.SpilledFrom || anchor.LiveTableID)) {
+                return this.errorResult('The live table anchor is occupied.');
+            }
+            sheet.LiveTables.push(spec);
         }
 
         return this.buildMutationSuccess(workbook, {
@@ -2443,7 +2425,7 @@ export class SpreadsheetToolLibrary extends BaseArtifactToolLibrary {
         }));
 
         const refreshResults = await engine.RefreshLiveTables(workbook, context.contextUser, context.provider, {
-            TableID: targetTableId
+            TableID: targetTableId, EditContext: editCtx, HostArtifactID: context.artifactId
         });
 
         for (const ws of workbook.Worksheets) {
@@ -2527,26 +2509,11 @@ export class SpreadsheetToolLibrary extends BaseArtifactToolLibrary {
         if (!tableId) {
             return this.errorResult('Parameter "tableId" is required.');
         }
-        const idx = sheet.LiveTables.findIndex((t) => t.TableID === tableId);
-        if (idx < 0) {
-            return this.errorResult(`LiveTable '${tableId}' was not found on worksheet '${sheet.Name}'.`);
+        try {
+            SpreadsheetEngine.Instance.RemoveLiveTable(workbook, sheet.SheetID, tableId, this.extractCellEditContext(context));
+        } catch (err) {
+            return this.errorResult(err instanceof Error ? err.message : 'Failed to remove live table.');
         }
-
-        if (input.clearCells === true) {
-            const editCtx = this.extractCellEditContext(context);
-            const tableCells = Object.values(sheet.Cells).filter((c) => c.LiveTableID === tableId);
-            for (const cell of tableCells) {
-                const perm = SpreadsheetEngine.Instance.CheckCellWritePermission(sheet, cell.Address, editCtx);
-                if (!perm.Allowed) {
-                    return this.errorResult(perm.Reason || `Cell '${cell.Address}' is inside a protected range.`);
-                }
-            }
-            for (const cell of tableCells) {
-                SpreadsheetEngine.Instance.ClearRange(workbook, sheet.SheetID, cell.Address, false, editCtx);
-            }
-        }
-
-        sheet.LiveTables.splice(idx, 1);
         return this.buildMutationSuccess(workbook, {
             sheetId: sheet.SheetID,
             deletedTableId: tableId,
@@ -2699,14 +2666,15 @@ export class SpreadsheetToolLibrary extends BaseArtifactToolLibrary {
             typeof input.chartId === 'string' && input.chartId.trim()
                 ? input.chartId.trim()
                 : `chart-${sheet.Charts.length + 1}`;
-        const existingIdx = sheet.Charts.findIndex((c) => c.ChartID === chartId);
+        const existingIdx = sheet.Charts.findIndex(c => UUIDsEqual(c.ChartID, chartId));
         const existing = existingIdx >= 0 ? sheet.Charts[existingIdx] : undefined;
 
-        const chartTypeRaw = typeof input.chartType === 'string' ? input.chartType.toLowerCase() : existing?.ChartType ?? 'bar';
-        const chartType: SpreadsheetChartType =
-            chartTypeRaw === 'line' || chartTypeRaw === 'pie' || chartTypeRaw === 'area'
-                ? chartTypeRaw
-                : 'bar';
+        const chartType = input.chartType === undefined
+            ? existing?.ChartType ?? 'bar'
+            : typeof input.chartType === 'string' ? input.chartType.trim().toLowerCase() : '';
+        if (!IsSpreadsheetChartType(chartType)) {
+            return this.errorResult('Unsupported chartType. Choose bar, line, pie or area.');
+        }
 
         const placement: 'dock' | 'sheet' | undefined =
             input.placement === 'sheet' || input.placement === 'dock' ? input.placement : existing?.Placement;
@@ -2718,13 +2686,11 @@ export class SpreadsheetToolLibrary extends BaseArtifactToolLibrary {
             input.seriesOrientation === 'rows' || input.seriesOrientation === 'columns'
                 ? input.seriesOrientation
                 : existing?.SeriesOrientation;
-        const categoryColumnIndex =
-            typeof input.categoryColumnIndex === 'number' && Number.isInteger(input.categoryColumnIndex) && input.categoryColumnIndex >= 0
-                ? input.categoryColumnIndex
-                : existing?.CategoryColumnIndex;
-        const includedSeriesIndices = Array.isArray(input.includedSeriesIndices)
-            ? input.includedSeriesIndices.filter((n): n is number => typeof n === 'number' && Number.isInteger(n) && n >= 0)
-            : existing?.IncludedSeriesIndices;
+        const selectors = ParseSpreadsheetChartSelectors(
+            input.categoryColumnIndex === undefined ? existing?.CategoryColumnIndex : input.categoryColumnIndex,
+            input.includedSeriesIndices === undefined ? existing?.IncludedSeriesIndices : input.includedSeriesIndices
+        );
+        if (typeof selectors === 'string') return this.errorResult(selectors);
 
         const chartSpec: SpreadsheetChartSpec = {
             ...(existing ?? {}),
@@ -2742,25 +2708,24 @@ export class SpreadsheetToolLibrary extends BaseArtifactToolLibrary {
             ShowLegend: typeof input.showLegend === 'boolean' ? input.showLegend : existing?.ShowLegend ?? true,
             HasHeaderRow: hasHeaderRow,
             SeriesOrientation: seriesOrientation,
-            CategoryColumnIndex: categoryColumnIndex,
-            IncludedSeriesIndices: includedSeriesIndices,
+            ...selectors,
             ShowDataLabels: typeof input.showDataLabels === 'boolean' ? input.showDataLabels : existing?.ShowDataLabels
         };
 
+        const engine = SpreadsheetEngine.Instance;
+        const invalid = engine.ValidateChartSource(workbook, sheet, chartSpec);
+        if (invalid) return this.errorResult(invalid);
+        await engine.EvaluateWorkbookIsolated(workbook);
+        let diagnostic = 'Invalid sourceRange. Choose a valid worksheet range containing numeric data.';
+        const dataset = engine.ExtractChartDataset(workbook, sheet.SheetID, chartId, chartSpec, {
+            SkipEvaluate: true, OnError: message => { diagnostic = message; },
+        });
+        if (!dataset) return this.errorResult(diagnostic);
         if (existingIdx >= 0) {
             sheet.Charts[existingIdx] = chartSpec;
         } else {
             sheet.Charts.push(chartSpec);
         }
-
-        await SpreadsheetEngine.Instance.EvaluateWorkbookIsolated(workbook);
-        const dataset = SpreadsheetEngine.Instance.ExtractChartDataset(
-            workbook,
-            sheet.SheetID,
-            chartId,
-            undefined,
-            { SkipEvaluate: true }
-        );
 
         return this.buildMutationSuccess(
             workbook,
@@ -3705,6 +3670,14 @@ export class SpreadsheetToolLibrary extends BaseArtifactToolLibrary {
         });
     }
 
+    private namedRangeScope(workbook: WorkbookSpec, input: ArtifactToolArgs): WorksheetSpec | null | undefined {
+        const fields = [input.scopeSheetId, input.scopeSheetID, input.ScopeSheetID].filter(value => value !== undefined);
+        if (!fields.length) return undefined;
+        const [scope] = fields;
+        if (fields.length !== 1 || typeof scope !== 'string' || !scope.trim()) return null;
+        return this.resolveSheet(workbook, scope);
+    }
+
     private async handleUpsertNamedRange(
         workbook: WorkbookSpec,
         input: ArtifactToolArgs,
@@ -3732,7 +3705,10 @@ export class SpreadsheetToolLibrary extends BaseArtifactToolLibrary {
         if (protErr) {
             return this.errorResult(protErr);
         }
+        const scope = this.namedRangeScope(workbook, input);
+        if (scope === null) return this.errorResult('Unknown named range scopeSheetId.');
         const spec: SpreadsheetNamedRangeSpec = {
+            ScopeSheetID: scope?.SheetID,
             Name: name,
             SheetID: sheet.SheetID,
             Range: range,
@@ -3754,11 +3730,16 @@ export class SpreadsheetToolLibrary extends BaseArtifactToolLibrary {
         if (!name) {
             return this.errorResult('Parameter "name" is required.');
         }
-        const existing = workbook.NamedRanges.find((n) => n.Name.toLowerCase() === name.toLowerCase());
+        const scope = this.namedRangeScope(workbook, input);
+        if (scope === null) return this.errorResult('Unknown named range scopeSheetId.');
+        const matches = workbook.NamedRanges.filter(n => n.Name.trim().toLowerCase() === name.toLowerCase());
+        const existing = matches.find(n => UUIDsEqual(n.ScopeSheetID, scope?.SheetID))
+            ?? (!scope && matches.length === 1 ? matches[0] : undefined);
+        if (!scope && !existing && matches.length > 1) return this.errorResult('Specify scopeSheetId for this ambiguous named range.');
         if (!existing) {
             return this.errorResult(`Named range '${name}' was not found.`);
         }
-        const targetSheet = workbook.Worksheets.find((w) => w.SheetID === existing.SheetID);
+        const targetSheet = SpreadsheetEngine.Instance.GetWorksheet(workbook, existing.SheetID);
         const parsed = ParseRangeAddress(existing.Range);
         if (targetSheet && parsed) {
             const protErr = checkBoundsProtection(
@@ -3771,7 +3752,9 @@ export class SpreadsheetToolLibrary extends BaseArtifactToolLibrary {
                 return this.errorResult(protErr);
             }
         }
-        SpreadsheetEngine.Instance.RemoveNamedRange(workbook, existing.Name, false);
+        if (!SpreadsheetEngine.Instance.RemoveNamedRange(workbook, existing.Name, false, existing.ScopeSheetID)) {
+            return this.errorResult(`Named range '${name}' was not removed from the selected scope.`);
+        }
         return this.buildMutationSuccess(workbook, {
             deletedName: existing.Name,
             namedRangeCount: workbook.NamedRanges.length

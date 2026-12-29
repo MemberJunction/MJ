@@ -6,8 +6,13 @@
  * @module @memberjunction/ai-agents
  */
 
+import {
+    ResolveCumulativeWorkflowCostUsd,
+    ResolveEffectiveWorkflowCostCap,
+} from '@memberjunction/ai-core-plus';
 import type {
     AgentChatMessage,
+    AgentTreeBudget,
     AgentConfiguration,
     AgentDecisionRequest,
     AgentScratchpad,
@@ -29,13 +34,16 @@ import type {
     MJAIVendorEntity,
     MJTemplateEntityExtended,
 } from '@memberjunction/core-entities';
-import { NormalizeUUID } from '@memberjunction/global';
+import { NormalizeUUID, UUIDsEqual } from '@memberjunction/global';
 import { TemplateEngineServer } from '@memberjunction/templates';
+import { GetProviderScopedAIEngine, IsEngineBoundToProvider } from '../../learning/CanonLearningPromptUtils';
+import { LoadSecondaryProviderTemplateText } from '../../learning/CanonProviderSecondaryTemplate';
 import type { LoopAgentTypePromptParams } from '../../agent-types/loop-agent-prompt-params';
 import type { ArtifactToolCall } from '../../ArtifactToolManager';
 import { BindingsForAction, UnboundParams } from '../../bound-action-params';
 import { WrapUntrustedExternalData } from '../../client-tool-results';
 import { CURRENT_PAYLOAD_PLACEHOLDER, RUNTIME_STATE_TAG, VOLATILE_TEMPLATE_MARKERS } from '../../constants';
+import type { RuntimeStateMeter } from '../../runtime-state-fragment';
 import {
     ConversationToolNames,
     GetMaxConversationToolCallsPerTurn,
@@ -43,6 +51,7 @@ import {
 } from '../../ConversationToolManager';
 import type { MemoryWriteRequest } from '../../MemoryWriteManager';
 import { BuildActionToolSet, FilterDeclarableActions } from '../../native-tools/action-tool-builder';
+import { IsUntrustedExternalSenderRun } from '../actions/AgentActionPolicyHelper';
 import type { AgentToolDefinition, AgentToolResult } from '../../native-tools/agent-tools';
 import { BuildNativeToolSet, COMPLETE_TASK_TOOL } from '../../native-tools/control-tools';
 import { LooksLikeLoopEnvelope } from '../../native-tools/dual-channel';
@@ -51,6 +60,11 @@ import {
     type FrameworkToolAvailability,
     type FrameworkToolHost,
 } from '../../native-tools/framework-tools';
+import {
+    BuildEmitUICommandsTool,
+    BuildLoopControlTools,
+    type LoopControlToolAvailability,
+} from '../../native-tools/loop-control-tools';
 import {
     NATIVE_CONTROL_TEMPLATE_DATA,
     NATIVE_ONLY_TEMPLATE_FLAG,
@@ -173,20 +187,40 @@ export class AgentNativeToolsAndPrefixCacheHelper {
         const subAgents = ctx.Hooks.GetEffectiveSubAgentsForValidation(params.agent.ID);
         const agentTools = ctx.Hooks.GetAgentTools(params);
         const control = ctx.Hooks.GetNativeControlConfig(params);
-        if (actions.length === 0 && subAgents.length === 0 && agentTools.length === 0 && !control.NativeOnly) {
-            return;
-        }
         try {
+            const frameworkTools = BuildFrameworkTools(
+                this.FrameworkToolHost(ctx, promptHelper, params),
+                this.FrameworkToolAvailability(ctx, promptHelper, promptParams, params)
+            );
+            const loopAvailability = this.LoopControlToolAvailability(ctx, promptParams, actions.length, control);
+            const loopControlTools = BuildLoopControlTools(loopAvailability);
+            const emitUICommandsTool = loopAvailability.Commands
+                ? BuildEmitUICommandsTool((actionable, automatic) => {
+                      if (!Array.isArray(ctx.QueuedActionableCommands)) ctx.QueuedActionableCommands = [];
+                      if (!Array.isArray(ctx.QueuedAutomaticCommands)) ctx.QueuedAutomaticCommands = [];
+                      ctx.QueuedActionableCommands.push(...actionable);
+                      ctx.QueuedAutomaticCommands.push(...automatic);
+                      return `Queued UI commands (${actionable.length} actionable, ${automatic.length} automatic).`;
+                  })
+                : undefined;
+
+            const hasAnyNonControl = actions.length > 0 || subAgents.length > 0 || agentTools.length > 0;
+            const hasAnyUnifiedControl =
+                frameworkTools.length > 0 ||
+                loopControlTools.length > 0 ||
+                Boolean(emitUICommandsTool) ||
+                control.NativeOnly;
+            if (!hasAnyNonControl && !hasAnyUnifiedControl) {
+                return;
+            }
+
             const paramsByAction = new Map(
                 actions.map((a) => [a.ID, UnboundParams(a.Params.Items, BindingsForAction(params.boundActionParams, a.ID))])
             );
             const actionSet = BuildActionToolSet(actions, paramsByAction);
-            const frameworkTools = control.NativeOnly
-                ? BuildFrameworkTools(
-                      this.FrameworkToolHost(ctx, promptHelper, params),
-                      this.FrameworkToolAvailability(ctx, promptHelper, promptParams, params)
-                  )
-                : [];
+            const activeProvider = ctx?.ProviderToUse ?? ctx?.ActiveProvider;
+            const isSecondaryProvider = Boolean(activeProvider && !IsEngineBoundToProvider(AIEngine.Instance, activeProvider));
+            const scopedEngine = isSecondaryProvider ? GetProviderScopedAIEngine(activeProvider, params.contextUser) : AIEngine.Instance;
             const toolSet = BuildNativeToolSet(
                 actionSet,
                 subAgents,
@@ -194,18 +228,23 @@ export class AgentNativeToolsAndPrefixCacheHelper {
                 agentTools,
                 frameworkTools,
                 (sa) => {
-                    const presetNames = (AIEngine.Instance.GetAgentConfigurationPresets?.(sa.ID, true) ?? []).map((p) => p.Name);
+                    const presetNames = (scopedEngine.GetAgentConfigurationPresets?.(sa.ID, true) ?? []).map((p) => p.Name);
                     return {
                         consultEnabled: ctx.Hooks.IsSubAgentConsultEnabledForSubAgent(params.agent, sa),
                         ...(presetNames.length > 0 ? { presetNames } : {}),
                     };
                 },
                 {
-                    IncludeArtifactDirective: control.NativeOnly && ctx.Hooks.IsArtifactSupportEnabled(params.agent),
+                    IncludeArtifactDirective: ctx.Hooks.IsArtifactSupportEnabled(params.agent),
+                    IncludeCommands: loopAvailability.Commands,
+                    InlineControlTools: emitUICommandsTool ? [emitUICommandsTool] : undefined,
+                    LoopControlTools: loopControlTools,
                 }
             );
-            if (control.NativeOnly && promptParams.data) {
-                promptParams.data[NATIVE_ONLY_TEMPLATE_FLAG] = true;
+            if (promptParams.data) {
+                if (control.NativeOnly) {
+                    promptParams.data[NATIVE_ONLY_TEMPLATE_FLAG] = true;
+                }
                 promptParams.data[NATIVE_CONTROL_TEMPLATE_DATA] = {
                     Terminal: control.Terminal,
                     PayloadChangeTool: control.PayloadChangeTool,
@@ -223,6 +262,50 @@ export class AgentNativeToolsAndPrefixCacheHelper {
         }
     }
 
+    public LoopControlToolAvailability(
+        ctx: AgentRunContext,
+        promptParams: AIPromptParams,
+        declarableActionCount: number,
+        control: NativeControlConfig
+    ): LoopControlToolAvailability {
+        if (control.NativeOnly) {
+            return {
+                ActivateSkill: false,
+                ForEach: false,
+                While: false,
+                Pipeline: false,
+                Tasks: false,
+                Handoff: false,
+                Plan: false,
+                ClientTools: false,
+                ExpandMessage: false,
+                Commands: false,
+            };
+        }
+        const d = promptParams.data;
+        const p = d?.__agentTypePromptParams as Record<string, unknown> | undefined;
+        const rt = p?.includeResponseTypeDefinition as Record<string, unknown> | undefined;
+        const hasPipelineSources =
+            Boolean(d?._PIPELINE_TOOLS) ||
+            declarableActionCount > 0 ||
+            ctx.ArtifactToolManager.GetAvailableToolNames().length > 0;
+        const planModeActive = d?.planModeActive === true || ctx.PlanModeActive === true;
+        const planApproved = d?.planApproved === true || ctx.PlanApproved === true;
+
+        return {
+            ActivateSkill: typeof d?.skillCount === 'number' && d.skillCount > 0,
+            ForEach: rt?.forEach !== false && p?.includeForEachDocs !== false,
+            While: rt?.while !== false && p?.includeWhileDocs !== false,
+            Pipeline: rt?.pipeline !== false && p?.includePipelineDocs !== false && hasPipelineSources,
+            Tasks: p?.enableTaskGraphs === true && rt?.tasks !== false,
+            Handoff: p?.enableHandoff === true && rt?.handoff !== false,
+            Plan: planModeActive && !planApproved,
+            ClientTools: typeof d?.clientToolDetails === 'string' && d.clientToolDetails.trim().length > 0,
+            ExpandMessage: p?.includeMessageExpansionDocs !== false,
+            Commands: rt?.commands !== false && p?.includeCommandDocs !== false,
+        };
+    }
+
     public GetAgentTools(_params: ExecuteAgentParams): AgentToolDefinition[] {
         return [];
     }
@@ -237,7 +320,10 @@ export class AgentNativeToolsAndPrefixCacheHelper {
         return {
             Scratchpad: p?.includeScratchpadDocs !== false,
             MemoryWrites: p?.includeMemoryWritesDocs !== false && promptHelper.MemoryWriteSkip(ctx, params) === null,
-            ArtifactTools: p?.includeArtifactToolsDocs !== false && ctx.ArtifactToolManager.IsWorkspaceEnabled(),
+            ArtifactTools:
+                p?.includeArtifactToolsDocs !== false &&
+                ctx.ArtifactToolManager.IsWorkspaceEnabled() &&
+                !IsUntrustedExternalSenderRun(params),
             ConversationTools: p?.includeConversationToolsDocs !== false && ctx.ConversationToolManager.IsAvailable,
             Decisions: ctx.Hooks.DecisionsEnabled(p) && p?.includeDecisionsDocs !== false,
         };
@@ -250,6 +336,7 @@ export class AgentNativeToolsAndPrefixCacheHelper {
     ): FrameworkToolHost {
         return {
             ApplyScratchpad: (changes) => this.ApplyScratchpadFromTool(ctx, changes),
+            GetScratchpadTasks: () => ctx.ScratchpadManager.GetTasks(),
             WriteMemory: (note, type, scopeHint) => this.WriteMemoryFromTool(ctx, promptHelper, { note, type, scopeHint }, params),
             RunArtifactTool: (artifactId, tool, input) => ctx.Hooks.ExecuteNativeArtifactTool({ artifactId, tool, input }),
             RunConversationTool: (tool, input) => this.RunConversationToolFromTool(ctx, tool, input),
@@ -273,8 +360,14 @@ export class AgentNativeToolsAndPrefixCacheHelper {
         if (skip) {
             return { Content: `Not saved: ${skip.Told}.`, IsError: true };
         }
+        if (ctx.RunInsertQueued && ctx.TreePersistence && ctx.AgentRun?.ID) {
+            await ctx.TreePersistence.WaitForRunInsert(ctx.AgentRun.ID);
+        }
         const result = await ctx.MemoryWriteManager.ExecuteWrite(write, promptHelper.MemoryWriteOptions(ctx, params));
-        const failed = result.disposition === 'error' || result.disposition === 'rejected-type';
+        const failed =
+            result.disposition === 'error' ||
+            result.disposition === 'rejected-type' ||
+            result.disposition === 'rejected-untrusted';
         return { Content: `${result.disposition}${result.reason ? `: ${result.reason}` : ''}`, IsError: failed };
     }
 
@@ -372,19 +465,30 @@ export class AgentNativeToolsAndPrefixCacheHelper {
             candidates.push(params.agent.MaxIterationsPerRun);
         }
         try {
-            if (params.agent?.BaseAgentID && typeof AIEngine.Instance?.GetAgentByID === 'function') {
-                let curId: string | null | undefined = params.agent.BaseAgentID;
-                const seen = new Set<string>([params.agent.ID.toLowerCase()]);
-                while (curId) {
-                    const key = curId.toLowerCase();
-                    if (seen.has(key)) break;
-                    seen.add(key);
-                    const anc = AIEngine.Instance.GetAgentByID(curId);
-                    if (!anc) break;
-                    if (typeof anc.MaxIterationsPerRun === 'number' && anc.MaxIterationsPerRun > 0) {
-                        candidates.push(anc.MaxIterationsPerRun);
+            if (params.agent?.BaseAgentID) {
+                const activeProvider = ctx?.ProviderToUse ?? ctx?.ActiveProvider;
+                const isSecondary = Boolean(activeProvider && !IsEngineBoundToProvider(AIEngine.Instance, activeProvider));
+                if (isSecondary) {
+                    const chain = GetProviderScopedAIEngine(activeProvider, params.contextUser).GetAgentInheritanceChain?.(params.agent.ID) ?? [];
+                    for (const anc of chain) {
+                        if (!UUIDsEqual(anc.ID, params.agent.ID) && typeof anc.MaxIterationsPerRun === 'number' && anc.MaxIterationsPerRun > 0) {
+                            candidates.push(anc.MaxIterationsPerRun);
+                        }
                     }
-                    curId = anc.BaseAgentID;
+                } else if (typeof AIEngine.Instance?.GetAgentByID === 'function') {
+                    let curId: string | null | undefined = params.agent.BaseAgentID;
+                    const seen = new Set<string>([params.agent.ID.toLowerCase()]);
+                    while (curId) {
+                        const key = curId.toLowerCase();
+                        if (seen.has(key)) break;
+                        seen.add(key);
+                        const anc = AIEngine.Instance.GetAgentByID(curId);
+                        if (!anc) break;
+                        if (typeof anc.MaxIterationsPerRun === 'number' && anc.MaxIterationsPerRun > 0) {
+                            candidates.push(anc.MaxIterationsPerRun);
+                        }
+                        curId = anc.BaseAgentID;
+                    }
                 }
             }
         } catch {
@@ -589,9 +693,16 @@ export class AgentNativeToolsAndPrefixCacheHelper {
         }
 
         if (promptParams.override?.modelId) {
-            const model = AIEngine.Instance?.ModelsByID?.get(NormalizeUUID(promptParams.override.modelId));
+            const activeProvider = ctx?.ProviderToUse ?? ctx?.ActiveProvider;
+            const isSecondary = Boolean(activeProvider && !IsEngineBoundToProvider(AIEngine.Instance, activeProvider));
+            const scoped = isSecondary ? GetProviderScopedAIEngine(activeProvider, ctx?.ExecuteParams?.contextUser) : null;
+            const model = scoped
+                ? (scoped.Models ?? []).find((m) => UUIDsEqual(m.ID, promptParams.override!.modelId!))
+                : AIEngine.Instance?.ModelsByID?.get(NormalizeUUID(promptParams.override.modelId));
             const vendor = promptParams.override.vendorId
-                ? AIEngine.Instance?.VendorsByID?.get(NormalizeUUID(promptParams.override.vendorId))
+                ? scoped
+                    ? (scoped.Vendors ?? []).find((v) => UUIDsEqual(v.ID, promptParams.override!.vendorId!))
+                    : AIEngine.Instance?.VendorsByID?.get(NormalizeUUID(promptParams.override.vendorId))
                 : undefined;
             if (vendor || ctx.Hooks.ResolvePrefixPromptCache(model, undefined)) {
                 return ctx.Hooks.ResolveAppendOnlyState(model, vendor);
@@ -627,7 +738,9 @@ export class AgentNativeToolsAndPrefixCacheHelper {
         model: MJAIModelEntityExtended | undefined,
         vendor: MJAIVendorEntity | undefined
     ): boolean {
-        return ctx.ContextAssembler.DriverRequiresStableReasoningPrefix(model, vendor);
+        const p = ctx?.ProviderToUse ?? ctx?.ActiveProvider;
+        const scoped = p && !IsEngineBoundToProvider(AIEngine.Instance, p) ? GetProviderScopedAIEngine(p, ctx?.ExecuteParams?.contextUser) : undefined;
+        return ctx.ContextAssembler.DriverRequiresStableReasoningPrefix(model, vendor, scoped);
     }
 
     public ResolvePrefixPromptCache(
@@ -635,7 +748,9 @@ export class AgentNativeToolsAndPrefixCacheHelper {
         model: MJAIModelEntityExtended | undefined,
         vendor: MJAIVendorEntity | undefined
     ): boolean {
-        return ctx.ContextAssembler.ResolvePrefixPromptCache(model, vendor);
+        const p = ctx?.ProviderToUse ?? ctx?.ActiveProvider;
+        const scoped = p && !IsEngineBoundToProvider(AIEngine.Instance, p) ? GetProviderScopedAIEngine(p, ctx?.ExecuteParams?.contextUser) : undefined;
+        return ctx.ContextAssembler.ResolvePrefixPromptCache(model, vendor, scoped);
     }
 
     public async BuildVolatileStateMessage<P>(
@@ -672,6 +787,11 @@ export class AgentNativeToolsAndPrefixCacheHelper {
         const includeDateTime = agentTypePromptParams?.includeDateTimeInPrompt !== false;
         const includeScratchpad = agentTypePromptParams?.includeScratchpadDocs !== false;
         const includePayload = agentTypePromptParams?.includePayloadInPrompt !== false;
+        const includeMeter =
+            agentTypePromptParams?.includeRuntimeMeter === true ||
+            process.env.MJ_AGENT_RUNTIME_METER === '1';
+
+        const meter = includeMeter ? this.buildRuntimeMeter(ctx, promptParams) : null;
 
         const specialization = await ctx.Hooks.ResolveRelocatedSpecialization(
             promptParams,
@@ -688,6 +808,7 @@ export class AgentNativeToolsAndPrefixCacheHelper {
             Scratchpad: includeScratchpad ? ctx.Hooks.ReadScratchpadFromTemplateData(data) : null,
             Payload: payload || {},
             IncludePayload: includePayload,
+            Meter: meter,
             Specialization: specialization,
         });
         if (!fragment) {
@@ -699,6 +820,39 @@ export class AgentNativeToolsAndPrefixCacheHelper {
             params
         );
         return { role: 'user', content: fragment, metadata: { volatileState: true, turnAdded: ctx.PromptTurnCount } };
+    }
+
+    private buildRuntimeMeter(ctx: AgentRunContext, promptParams: AIPromptParams): RuntimeStateMeter {
+        const budget: AgentTreeBudget | undefined = ctx.TreeBudget;
+        const runCost = budget ? ResolveCumulativeWorkflowCostUsd(budget) : undefined;
+        const effectiveCostCap = budget ? ResolveEffectiveWorkflowCostCap(budget) : undefined;
+        const budgetRemaining =
+            runCost !== undefined && effectiveCostCap !== undefined
+                ? Math.max(0, effectiveCostCap - runCost)
+                : undefined;
+        const startedAtMs = budget?.workflowStartedAtMs ?? budget?.startedAtMs;
+        const elapsedSeconds =
+            typeof startedAtMs === 'number' && startedAtMs > 0
+                ? Math.max(0, (Date.now() - startedAtMs) / 1000)
+                : undefined;
+        const conversationMessages = promptParams.conversationMessages;
+        const contextTokens =
+            Array.isArray(conversationMessages) && conversationMessages.length > 0
+                ? ctx.Hooks.EstimateConversationTokens(conversationMessages)
+                : undefined;
+        const treeTokens =
+            typeof budget?.totalTokens === 'number' && Number.isFinite(budget.totalTokens) && budget.totalTokens > 0
+                ? budget.totalTokens
+                : undefined;
+
+        return {
+            TurnNumber: ctx.PromptTurnCount + 1,
+            ...(contextTokens !== undefined ? { ContextTokens: contextTokens } : {}),
+            ...(treeTokens !== undefined ? { TreeTokens: treeTokens } : {}),
+            ...(runCost !== undefined ? { RunCostUsd: runCost } : {}),
+            ...(budgetRemaining !== undefined ? { BudgetRemainingUsd: budgetRemaining } : {}),
+            ...(elapsedSeconds !== undefined ? { ElapsedSeconds: elapsedSeconds } : {}),
+        };
     }
 
     public async ResolveRelocatedSpecialization(
@@ -782,6 +936,16 @@ export class AgentNativeToolsAndPrefixCacheHelper {
             return null;
         }
         try {
+            const effectiveProvider = ctx?.ProviderToUse ?? ctx?.ActiveProvider;
+            // Opus R13-H1: IsEngineBoundToProvider unwraps TemplateEngineServer -> TemplateEngineBase.Instance
+            // so ordinary single-DB runs are never misclassified as secondary providers.
+            if (
+                effectiveProvider &&
+                (!IsEngineBoundToProvider(TemplateEngineServer.Instance, effectiveProvider) ||
+                    !IsEngineBoundToProvider(AIEngine.Instance, effectiveProvider))
+            ) {
+                return await LoadSecondaryProviderTemplateText(effectiveProvider, contextUser, prompt.TemplateID);
+            }
             await ctx.Hooks.EnsureTemplateEngineConfigured(contextUser);
             const templates = TemplateEngineServer.Instance.Templates;
             if (!templates) {
@@ -808,11 +972,7 @@ export class AgentNativeToolsAndPrefixCacheHelper {
         }
     }
 
-    public LoadChildPromptTemplateText(
-        ctx: AgentRunContext,
-        childPrompt: MJAIPromptEntityExtended,
-        contextUser: UserInfo
-    ): Promise<string | null> {
+    public LoadChildPromptTemplateText(ctx: AgentRunContext, childPrompt: MJAIPromptEntityExtended, contextUser: UserInfo): Promise<string | null> {
         return ctx.Hooks.LoadPromptTemplateText(childPrompt, contextUser);
     }
 
@@ -826,10 +986,7 @@ export class AgentNativeToolsAndPrefixCacheHelper {
         });
     }
 
-    public ReadScratchpadFromTemplateData(
-        ctx: AgentRunContext,
-        data: Record<string, unknown>
-    ): RuntimeStateScratchpad | null {
+    public ReadScratchpadFromTemplateData(ctx: AgentRunContext, data: Record<string, unknown>): RuntimeStateScratchpad | null {
         return ctx.ContextAssembler.ReadScratchpadFromTemplateData(data);
     }
 }

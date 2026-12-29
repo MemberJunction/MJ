@@ -1259,3 +1259,126 @@
     background: color-mix(in srgb, var(--mj-brand-primary) 14%, var(--mj-bg-surface));
     color: var(--mj-brand-primary);
 }
+
+/* ---- PII Redaction Modes Catalog Card ---- */
+
+.pii-modes-card {
+    margin-top: 1.5rem;
+    padding: 1rem 1.25rem;
+    background: var(--mj-bg-surface-card);
+    border: 1px solid var(--mj-border-subtle);
+    border-radius: 10px;
+}
+
+.pii-modes-header {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 1rem;
+    margin-bottom: 0.85rem;
+}
+
+.pii-modes-title-group {
+    display: flex;
+    align-items: center;
+    gap: 0.75rem;
+}
+
+.pii-modes-icon {
+    font-size: 1.1rem;
+    color: var(--mj-brand-primary);
+}
+
+.pii-modes-title {
+    margin: 0;
+    font-size: 0.92rem;
+    font-weight: 600;
+    color: var(--mj-text-primary);
+}
+
+.pii-modes-count {
+    font-size: 0.75rem;
+    font-weight: 600;
+    padding: 3px 10px;
+    border-radius: 999px;
+    background: color-mix(in srgb, var(--mj-brand-primary) 10%, var(--mj-bg-surface));
+    color: var(--mj-brand-primary);
+    white-space: nowrap;
+}
+
+.pii-modes-empty {
+    font-size: 0.82rem;
+    color: var(--mj-text-muted);
+    padding: 0.5rem 0;
+}
+
+.pii-modes-list {
+    display: flex;
+    flex-direction: column;
+    gap: 0.5rem;
+}
+
+.pii-mode-row {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 0.75rem;
+    padding: 0.6rem 0.85rem;
+    background: var(--mj-bg-surface);
+    border: 1px solid var(--mj-border-subtle);
+    border-radius: 8px;
+}
+
+.pii-mode-lead {
+    display: flex;
+    align-items: center;
+    gap: 0.65rem;
+    min-width: 0;
+}
+
+.pii-mode-row-icon {
+    color: var(--mj-text-secondary);
+    font-size: 0.9rem;
+    width: 18px;
+    text-align: center;
+    flex-shrink: 0;
+}
+
+.pii-mode-info {
+    display: flex;
+    flex-direction: column;
+    min-width: 0;
+}
+
+.pii-mode-name {
+    font-size: 0.85rem;
+    font-weight: 600;
+    color: var(--mj-text-primary);
+}
+
+.pii-mode-driver {
+    font-size: 0.73rem;
+    color: var(--mj-text-muted);
+    font-family: monospace;
+}
+
+.pii-mode-badges {
+    display: flex;
+    align-items: center;
+    gap: 0.45rem;
+    flex-shrink: 0;
+}
+
+.pii-mode-badge {
+    font-size: 0.72rem;
+    font-weight: 600;
+    padding: 3px 8px;
+    border-radius: 999px;
+    background: var(--mj-bg-surface-sunken);
+    color: var(--mj-text-secondary);
+}
+
+.pii-mode-badge--reversible {
+    background: color-mix(in srgb, var(--mj-status-info) 14%, var(--mj-bg-surface));
+    color: var(--mj-status-info-text);
+}

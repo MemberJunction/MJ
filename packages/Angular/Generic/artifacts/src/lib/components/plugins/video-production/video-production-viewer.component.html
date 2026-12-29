@@ -1,5 +1,23 @@
 <div class="vp-viewer">
-  @if (!Spec) {
+  @if (IsUnifiedMediaSpec) {
+    <mj-media-studio
+      [Provider]="Provider"
+      [ArtifactVersion]="artifactVersion"
+      [ArtifactTypeName]="ArtifactTypeName"
+      [Readonly]="readonly"
+      [BrandKitName]="BrandKitName"
+      [ViewMode]="SyncViewMode || 'edit'"
+      [NavigationAnchor]="NavigationAnchor"
+      [ShowOpenInStudioButton]="ShowOpenInStudioButton"
+      [CanRunGeneration]="CanRunGeneration !== null ? CanRunGeneration : GenerationRequested.observed"
+      (ContentCommitted)="ContentCommitted.emit($event)"
+      (SelectionChanged)="OnStudioSelectionChanged($event)"
+      (OpenInVideoStudio)="OnOpenInVideoStudio($event)"
+      (Published)="Published.emit($event)"
+      (GenerationRequested)="GenerationRequested.emit($event)"
+      (OpenEntityRecord)="OpenEntityRecord?.emit($event)"
+    ></mj-media-studio>
+  } @else if (!Spec) {
     <mj-empty-state
       Variant="warning"
       Icon="fa-solid fa-triangle-exclamation"
@@ -15,6 +33,9 @@
               <mj-storage-media-player
                 [FileID]="video.FileID"
                 [PosterFileID]="Spec.Output?.PosterFileID ?? null"
+                [CaptionsFileID]="CaptionsFileID"
+                [CaptionsLang]="CaptionsLang"
+                [CaptionsDefault]="CaptionsDefault"
                 [Provider]="ProviderToUse"
                 [ShowTranscript]="false"
                 [ShowTranscriptToggle]="false"

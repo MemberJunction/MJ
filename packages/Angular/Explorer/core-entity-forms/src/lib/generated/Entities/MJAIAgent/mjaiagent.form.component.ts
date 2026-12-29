@@ -23,6 +23,7 @@ export class MJAIAgentFormComponent extends BaseFormComponent {
             { sectionKey: 'contextCompression', sectionName: 'Context Compression', isExpanded: true },
             { sectionKey: 'payloadDataFlow', sectionName: 'Payload & Data Flow', isExpanded: true },
             { sectionKey: 'contextMemoryManagement', sectionName: 'Context & Memory Management', isExpanded: true },
+            { sectionKey: 'details', sectionName: 'Details', isExpanded: true },
             { sectionKey: 'systemMetadata', sectionName: 'System Metadata', isExpanded: false },
             { sectionKey: 'mJAIAgentActions', sectionName: 'AIAgent Actions', isExpanded: false },
             { sectionKey: 'mJAIAgentArtifactTypes', sectionName: 'AI Agent Artifact Types', isExpanded: false },
@@ -72,7 +73,12 @@ export class MJAIAgentFormComponent extends BaseFormComponent {
             { sectionKey: 'mJAIAgentUserPolicies', sectionName: 'AI Agent User Policies', isExpanded: false },
             { sectionKey: 'mJAIAgentSuggestions', sectionName: 'AI Agent Suggestions', isExpanded: false },
             { sectionKey: 'mJAIAgentsBaseAgentID', sectionName: 'AI Agents (Base Agent ID)', isExpanded: false },
-            { sectionKey: 'mJAIAgentLearningCycleProposals', sectionName: 'AI Agent Learning Cycle Proposals', isExpanded: false }
+            { sectionKey: 'mJAIAgentLearningCycleProposals', sectionName: 'AI Agent Learning Cycle Proposals', isExpanded: false },
+            { sectionKey: 'mJTours', sectionName: 'Tours', isExpanded: false },
+            { sectionKey: 'mJMeetingChatMessages', sectionName: 'Meeting Chat Messages', isExpanded: false },
+            { sectionKey: 'mJWorkflowEnrollments', sectionName: 'Workflow Enrollments', isExpanded: false },
+            { sectionKey: 'mJMessagingAppAgents', sectionName: 'Messaging App Agents', isExpanded: false },
+            { sectionKey: 'mJInboxAgentExtensions', sectionName: 'Inbox Agent Extensions', isExpanded: false }
         ]);
     }
 }

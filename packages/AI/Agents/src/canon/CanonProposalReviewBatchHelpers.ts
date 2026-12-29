@@ -5,7 +5,9 @@
  * @module @memberjunction/ai-agents
  */
 
+import crypto from 'node:crypto';
 import {
+    CompositeKey,
     LogError,
     LogWarning,
     RunInEntityTransaction,
@@ -14,18 +16,23 @@ import {
     type IMetadataProvider,
     type UserInfo,
 } from '@memberjunction/core';
+import { AssertCanonOperationNotAborted, CanonGovernanceError } from './CanonGovernanceError';
 import {
     BuildBlindReviewHoldoutJSON,
     GRAPH_PROPOSAL_AI_REVIEW_STAMP_OPERATION,
     InsertBlindReviewInTx,
     LockAndReadProposalRowInTx,
+    ProcessExpiredProvisionalNoteProposals,
+    ProcessExpiredProvisionalProposals,
     PROPOSAL_BLIND_REVIEW_ENTITY,
     PROPOSAL_LEDGER_ENTITY,
     PROPOSAL_SOURCE_ENTITY,
+    PROVISIONAL_NOTES_SWEEP_SCOPE_ID,
     ReadCanonFleetHistoryCapPerGraph,
     ReadKnowledgeHubSettingsWithSystemAuthority,
     RedactUnsettledBlindReviewBrief,
     RunWithInMemoryProposalLock,
+    type ExpiredProvisionalProcessingResult,
     type MJAIAgentLearningCycleProposalEntity,
     type MJAIAgentLearningCycleProposalSourceEntity,
     type MJGraphConceptEntity,
@@ -33,12 +40,81 @@ import {
 } from '@memberjunction/core-entities';
 import { EscapeSQLString, IndexByUUID, SafeJSONParse, UUIDMap, UUIDSet, UUIDsEqual } from '@memberjunction/global';
 import {
+    AssertProposalReviewClaimTokenMatches,
+    AcquireCanonProposalReviewClaim,
+    CountAuthoritativePendingReviewProposals,
+    CountExcludedUnreviewedProposals,
+    IsProposalActivelyClaimedForReview,
+    ParseActiveProposalReviewClaim,
+    PROPOSAL_REVIEW_CLAIM_PREFIX,
+    ReadCanonReviewRotationCursor,
+    ReleaseCanonProposalReviewClaim,
+    SaveCanonReviewRotationCursor,
+    type CanonProposalReviewClaimHandle,
+    type CanonReviewKeysetCursor,
+} from './CanonProposalReviewClaims';
+export {
+    AcquireCanonProposalReviewClaim,
+    AssertProposalReviewClaimTokenMatches,
+    CountAuthoritativePendingReviewProposals,
+    CountExcludedUnreviewedProposals,
+    IsProposalActivelyClaimedForReview,
+    ParseActiveProposalReviewClaim,
+    PROPOSAL_REVIEW_CLAIM_PREFIX,
+    ReadCanonReviewRotationCursor,
+    ReleaseCanonProposalReviewClaim,
+    SaveCanonReviewRotationCursor,
+    type CanonProposalReviewClaimHandle,
+    type CanonReviewKeysetCursor,
+};
+import {
+    ApplyAutomaticProposalPromotion,
+    type AutomaticProposalPromotionResult,
+} from '@memberjunction/core-entities';
+
+/** Auto-promotes non-blind approved graph proposals after AI review stamping (Slice 5.3 / Finding 753). */
+export async function TryAutoPromoteAfterAIReview(params: {
+    readonly Proposal: MJAIAgentLearningCycleProposalEntity;
+    readonly Brief: CanonReviewBrief;
+    readonly Decision: CanonAIReviewerDecisionValue;
+    readonly SaveProposal?: boolean;
+    readonly AutoPromoteAfterReview?: boolean;
+    readonly ReviewedAt?: Date;
+    readonly ContextUser: UserInfo;
+    readonly Provider?: IMetadataProvider;
+}): Promise<AutomaticProposalPromotionResult | null> {
+    if (params.Brief.IsRecommendationHidden || params.SaveProposal === false || params.AutoPromoteAfterReview !== true) {
+        return null;
+    }
+    const providerForAuto = params.Provider;
+    const providerSupportsEntityTx =
+        providerForAuto != null &&
+        'SupportsEntityTransactions' in providerForAuto &&
+        (providerForAuto as { SupportsEntityTransactions?: boolean }).SupportsEntityTransactions === true &&
+        'BeginEntityTransaction' in providerForAuto;
+    if (
+        params.Decision !== 'Approve' ||
+        params.Proposal.Status !== 'Awaiting Approval' ||
+        (!params.Proposal.AppliedGraphConceptID && !params.Proposal.AppliedGraphEdgeID) ||
+        !providerSupportsEntityTx ||
+        !providerForAuto
+    ) {
+        return null;
+    }
+    return ApplyAutomaticProposalPromotion(
+        { Proposal: params.Proposal, Now: params.ReviewedAt },
+        params.ContextUser,
+        providerForAuto,
+    );
+}
+import {
     type CanonAIReviewerDecisionValue,
     type CanonReviewBrief,
     type CanonReviewBriefDependent,
+    type CanonReviewBriefEvidenceHighlight,
     type CanonReviewBriefEvidenceLink,
 } from './CanonReviewBriefBuilder';
-import { HydrateCanonProposalEvidenceExcerpts } from './CanonProposalEvidenceHydrator';
+import { HydrateCanonProposalEvidenceExcerpts, type CanonEvidenceFocus } from './CanonProposalEvidenceHydrator';
 
 const GRAPH_CONCEPTS_ENTITY = 'MJ: Graph Concepts';
 const GRAPH_EDGES_ENTITY = 'MJ: Graph Edges';
@@ -178,7 +254,12 @@ export async function LoadProposalEvidenceLinksForReview(
     maxEvidenceLinks: number,
     contextUser: UserInfo,
     provider: IMetadataProvider,
-    options?: { readonly TargetGraphID?: string | null; readonly ProposerUserID?: string | null },
+    options?: {
+        readonly TargetGraphID?: string | null;
+        readonly ProposerUserID?: string | null;
+        /** The proposal's own edge/concept, so located extraction evidence can be highlighted in its chunks. */
+        readonly Focus?: CanonEvidenceFocus;
+    },
 ): Promise<{
     readonly Links: CanonReviewBriefEvidenceLink[];
     readonly Truncated: boolean;
@@ -232,13 +313,14 @@ export async function LoadProposalEvidenceLinksForReview(
     const entitiesById = IndexByUUID(provider.Entities ?? []);
     const targetGraphId = options?.TargetGraphID?.trim() ?? '';
     const excerpts = targetGraphId
-        ? await HydrateCanonProposalEvidenceExcerpts(rows, entitiesById, targetGraphId, options?.ProposerUserID, contextUser, provider)
+        ? await HydrateCanonProposalEvidenceExcerpts(rows, entitiesById, targetGraphId, options?.ProposerUserID, contextUser, provider, options?.Focus)
         : {
               ChunkExcerpts: new UUIDMap<string>(),
               ItemExcerpts: new UUIDMap<string>(),
               ConceptExcerpts: new UUIDMap<string>(),
               EdgeExcerpts: new UUIDMap<string>(),
               NoteExcerpts: new UUIDMap<string>(),
+              ChunkHighlights: new UUIDMap<CanonReviewBriefEvidenceHighlight>(),
               ExcerptsWithheld: rows.length > 0,
               ExcerptsWithheldReason: rows.length > 0 ? 'Target graph ID was not supplied; excerpts withheld.' : null,
           };
@@ -252,7 +334,15 @@ export async function LoadProposalEvidenceLinksForReview(
                     : entName === CONTENT_ITEMS_ENTITY
                       ? (excerpts.ItemExcerpts.Get(s.SourceRecordID) ?? null)
                       : null;
-            return { SourceEntityName: entName, SourceRecordID: s.SourceRecordID, Label: `${entName} (${s.Role})`, AuthorityTier: s.TrustTierAtSnapshot, Excerpt: excerpt };
+            const highlight = entName === CONTENT_ITEM_CHUNKS_ENTITY ? excerpts.ChunkHighlights.Get(s.SourceRecordID) : undefined;
+            return {
+                SourceEntityName: entName,
+                SourceRecordID: s.SourceRecordID,
+                Label: `${entName} (${s.Role})`,
+                AuthorityTier: s.TrustTierAtSnapshot,
+                Excerpt: excerpt,
+                ...(highlight ? { Highlight: highlight } : {}),
+            };
         }
         if (s.SourceGraphConceptID) {
             return { SourceEntityName: GRAPH_CONCEPTS_ENTITY, SourceRecordID: s.SourceGraphConceptID, Label: `Graph Concept (${s.Role})`, AuthorityTier: s.TrustTierAtSnapshot, Excerpt: excerpts.ConceptExcerpts.Get(s.SourceGraphConceptID) ?? null };
@@ -397,6 +487,9 @@ export async function PersistCanonAIReviewStampAtomically(params: {
     readonly ReviewedAt: Date;
     readonly ContextUser: UserInfo;
     readonly Provider: IMetadataProvider | undefined;
+    readonly AbortSignal?: AbortSignal;
+    readonly ExpectedClaimToken?: string;
+    readonly ClaimNow?: () => Date;
 }): Promise<void> {
     const { Proposal: proposal, Brief: brief, ContextUser: contextUser } = params;
     const resolvedProvider = params.Provider ?? contextUser?.OwningProvider;
@@ -426,6 +519,7 @@ export async function PersistCanonAIReviewStampAtomically(params: {
         : JSON.stringify(brief);
 
     const executeInLock = async (): Promise<void> => {
+        AssertCanonOperationNotAborted(params.AbortSignal, 'PersistCanonAIReviewStampAtomically');
         // Finding 807: fail closed when provider lacks ExecuteSQL instead of skipping the row lock.
         if (typeof (resolvedProvider as { ExecuteSQL?: unknown }).ExecuteSQL !== 'function') {
             throw new Error(
@@ -433,6 +527,7 @@ export async function PersistCanonAIReviewStampAtomically(params: {
             );
         }
         const stored = await LockAndReadProposalRowInTx(proposal.ID, contextUser, resolvedProvider, 'AI review');
+        AssertCanonOperationNotAborted(params.AbortSignal, 'PersistCanonAIReviewStampAtomically');
         if (stored.Status !== 'Awaiting Approval') {
             throw new Error(
                 `CanonProposalAIReviewer: proposal '${proposal.ID}' changed status to '${stored.Status}' concurrently and cannot be stamped (Finding 754).`,
@@ -472,29 +567,71 @@ export async function PersistCanonAIReviewStampAtomically(params: {
                 });
             }
 
-            proposal.AIReviewerModelID = params.EffectiveReviewerModelID;
-            proposal.AIReviewerDecision = isBlind ? null : params.Decision;
-            proposal.AIReviewerRationale = isBlind ? null : params.Rationale;
-            proposal.AIReviewerConfidence = isBlind ? null : params.CalibratedConfidence;
-            proposal.AIReviewedAt = params.ReviewedAt;
-            proposal.ReviewBrief = ledgerBriefJson;
-            proposal.AIReviewState = 'Completed';
-            proposal.AIReviewLastError = null;
+            // Opus R5-M5 / Astra R5-H9, R6-H6: When a durable claim was acquired, ALWAYS reload a fresh
+            // proposal entity inside the lock transaction and verify our live claim token — fail closed
+            // if reload fails instead of falling through to stamping a stale entity!
+            let targetEntity = proposal;
+            let loadedFresh = false;
+            if (params.ExpectedClaimToken) {
+                if (typeof resolvedProvider.GetEntityObject !== 'function') {
+                    throw new Error(
+                        `ReviewCanonProposalWithAI: cannot verify durable review lease on proposal '${proposal.ID}' because provider lacks GetEntityObject (Astra R6-H6).`,
+                    );
+                }
+                const fresh = await resolvedProvider.GetEntityObject<MJAIAgentLearningCycleProposalEntity>(
+                    PROPOSAL_LEDGER_ENTITY,
+                    contextUser,
+                );
+                if (!(await fresh.InnerLoad(CompositeKey.FromID(proposal.ID)))) { // first-pk-ok: MJ: AI Agent Learning Cycle Proposals single PK ID
+                    throw new Error(
+                        `ReviewCanonProposalWithAI: failed reloading proposal '${proposal.ID}' to verify durable review lease; refusing stale stamp (Astra R6-H6).`,
+                    );
+                }
+                AssertProposalReviewClaimTokenMatches(
+                    proposal.ID,
+                    fresh.AIReviewState,
+                    fresh.AIReviewLastError,
+                    params.ExpectedClaimToken,
+                    (params.ClaimNow?.() ?? new Date()).getTime(),
+                );
+                targetEntity = fresh;
+                loadedFresh = true;
+            }
+
+            targetEntity.AIReviewerModelID = params.EffectiveReviewerModelID;
+            targetEntity.AIReviewerDecision = isBlind ? null : params.Decision;
+            targetEntity.AIReviewerRationale = isBlind ? null : params.Rationale;
+            targetEntity.AIReviewerConfidence = isBlind ? null : params.CalibratedConfidence;
+            targetEntity.AIReviewedAt = params.ReviewedAt;
+            targetEntity.ReviewBrief = ledgerBriefJson;
+            targetEntity.AIReviewState = 'Completed';
+            targetEntity.AIReviewLastError = null;
+            AssertCanonOperationNotAborted(params.AbortSignal, 'PersistCanonAIReviewStampAtomically');
 
             const saved = await ServerOperationScopeManager.Instance.RunWithAuthority(
                 {
                     operationKey: GRAPH_PROPOSAL_AI_REVIEW_STAMP_OPERATION,
                     source: 'ServerEngine',
                     allowedEntities: [PROPOSAL_LEDGER_ENTITY],
-                    userId: proposal.ContextCurrentUser?.ID ?? contextUser.ID,
-                    targetRecordId: proposal.ID,
+                    userId: targetEntity.ContextCurrentUser?.ID ?? contextUser.ID,
+                    targetRecordId: targetEntity.ID,
                 },
-                () => proposal.Save(),
+                () => targetEntity.Save(),
             );
             if (!saved) {
                 throw new Error(
-                    `ReviewCanonProposalWithAI: failed saving proposal '${proposal.ID}': ${proposal.LatestResult?.CompleteMessage ?? 'unknown error'}`,
+                    `ReviewCanonProposalWithAI: failed saving proposal '${targetEntity.ID}': ${targetEntity.LatestResult?.CompleteMessage ?? 'unknown error'}`,
                 );
+            }
+            if (loadedFresh) {
+                proposal.AIReviewerModelID = targetEntity.AIReviewerModelID;
+                proposal.AIReviewerDecision = targetEntity.AIReviewerDecision;
+                proposal.AIReviewerRationale = targetEntity.AIReviewerRationale;
+                proposal.AIReviewerConfidence = targetEntity.AIReviewerConfidence;
+                proposal.AIReviewedAt = targetEntity.AIReviewedAt;
+                proposal.ReviewBrief = targetEntity.ReviewBrief;
+                proposal.AIReviewState = targetEntity.AIReviewState;
+                proposal.AIReviewLastError = targetEntity.AIReviewLastError;
             }
         } catch (err: unknown) {
             proposal.AIReviewerModelID = prevSnapshot.AIReviewerModelID;
@@ -515,4 +652,282 @@ export async function PersistCanonAIReviewStampAtomically(params: {
         `Proposal '${proposal.ID}' is already being reviewed or settled concurrently.`,
         () => RunInEntityTransaction(txProvider, executeInLock),
     );
+}
+
+/**
+ * Atomically increments `AIReviewAttemptCount` and updates `AIReviewState` (`'Retrying'` or
+ * `'Failed'` at cap) under a locked read + entity transaction, honoring cooperative cancellation
+ * immediately before saving (Findings 755 & 769, Astra M4).
+ */
+export async function RecordFailedCanonReviewAttemptOnProposal(params: {
+    readonly ProposalID: string;
+    readonly FallbackPriorAttempts: number;
+    readonly MaxAttempts: number;
+    readonly ErrorMessage: string;
+    readonly BlindFailureMessage: string;
+    readonly IsBlindFailure?: boolean;
+    readonly ContextUser: UserInfo;
+    readonly Provider: IMetadataProvider;
+    readonly AbortSignal?: AbortSignal;
+    readonly ExpectedClaimToken?: string;
+    readonly ClaimNow?: () => Date;
+}): Promise<{ readonly AttemptCount: number; readonly CapReached: boolean; readonly ConcurrentlySettled?: boolean; readonly SaveError?: string }> {
+    const { ProposalID: proposalId, FallbackPriorAttempts: fallbackPriorAttempts, MaxAttempts: maxAttempts, ContextUser: contextUser, Provider: provider } = params;
+    let durablePriorAttempts = fallbackPriorAttempts;
+    let nextAttempt = fallbackPriorAttempts + 1;
+    let capReached = nextAttempt >= maxAttempts;
+    let concurrentlySettled = false;
+
+    const persistAttempt = async (): Promise<void> => {
+        AssertCanonOperationNotAborted(params.AbortSignal, 'RecordFailedCanonReviewAttemptOnProposal');
+        if (typeof (provider as { ExecuteSQL?: unknown }).ExecuteSQL === 'function') {
+            const locked = await LockAndReadProposalRowInTx(proposalId, contextUser, provider, 'AI review attempt');
+            durablePriorAttempts = Math.max(0, Math.floor(Number(locked.AIReviewAttemptCount ?? 0)));
+            if (locked.Status !== 'Awaiting Approval' || locked.AIReviewedAt != null) {
+                concurrentlySettled = true;
+                return;
+            }
+            nextAttempt = durablePriorAttempts + 1;
+            capReached = nextAttempt >= maxAttempts;
+        }
+        const fresh = await provider.GetEntityObject<MJAIAgentLearningCycleProposalEntity>(PROPOSAL_LEDGER_ENTITY, contextUser);
+        if (!(await fresh.InnerLoad(CompositeKey.FromID(proposalId)))) { // first-pk-ok: MJ: AI Agent Learning Cycle Proposals single PK ID
+            throw new Error(`Could not reload proposal '${proposalId}' to record failed AI review attempt.`);
+        }
+        if (fresh.Status !== 'Awaiting Approval' || fresh.AIReviewedAt != null) {
+            durablePriorAttempts = Math.max(0, Math.floor(Number(fresh.AIReviewAttemptCount ?? durablePriorAttempts)));
+            concurrentlySettled = true;
+            return;
+        }
+        AssertProposalReviewClaimTokenMatches(
+            proposalId,
+            fresh.AIReviewState,
+            fresh.AIReviewLastError,
+            params.ExpectedClaimToken,
+            (params.ClaimNow?.() ?? new Date()).getTime(),
+        );
+        if (typeof (provider as { ExecuteSQL?: unknown }).ExecuteSQL !== 'function') {
+            durablePriorAttempts = Math.max(fallbackPriorAttempts, Math.floor(Number(fresh.AIReviewAttemptCount ?? 0)));
+            nextAttempt = durablePriorAttempts + 1;
+            capReached = nextAttempt >= maxAttempts;
+        }
+        AssertCanonOperationNotAborted(params.AbortSignal, 'RecordFailedCanonReviewAttemptOnProposal');
+        fresh.AIReviewAttemptCount = nextAttempt;
+        fresh.AIReviewState = capReached ? 'Failed' : 'Retrying';
+        fresh.AIReviewLastError = params.IsBlindFailure
+            ? params.BlindFailureMessage
+            : params.ErrorMessage.slice(0, 1000);
+        const saved = await ServerOperationScopeManager.Instance.RunWithAuthority(
+            {
+                operationKey: GRAPH_PROPOSAL_AI_REVIEW_STAMP_OPERATION,
+                source: 'ServerEngine',
+                allowedEntities: [PROPOSAL_LEDGER_ENTITY],
+                userId: contextUser.ID,
+                targetRecordId: fresh.ID,
+            },
+            () => fresh.Save(),
+        );
+        if (!saved) {
+            throw new Error(fresh.LatestResult?.CompleteMessage ?? 'proposal.Save() returned false');
+        }
+    };
+
+    try {
+        const txProvider = toTransactableProvider(provider);
+        if (txProvider) {
+            await RunWithInMemoryProposalLock(
+                proposalId,
+                provider,
+                `Proposal '${proposalId}' is locked while recording AI review attempt failure.`,
+                () => RunInEntityTransaction(txProvider, persistAttempt),
+            );
+        } else {
+            await RunWithInMemoryProposalLock(
+                proposalId,
+                provider,
+                `Proposal '${proposalId}' is locked while recording AI review attempt failure.`,
+                persistAttempt,
+            );
+        }
+        if (concurrentlySettled) {
+            // Astra R9-M6: Proposal settled concurrently — return durable count with CapReached=false so batch skips fictitious failure metrics.
+            return { AttemptCount: durablePriorAttempts, CapReached: false, ConcurrentlySettled: true };
+        }
+        return { AttemptCount: nextAttempt, CapReached: capReached, ConcurrentlySettled: false };
+    } catch (saveErr: unknown) {
+        if (params.AbortSignal?.aborted || (saveErr instanceof Error && saveErr.name === 'CanonGovernanceError')) {
+            throw saveErr;
+        }
+        const saveMsg = saveErr instanceof Error ? saveErr.message : String(saveErr);
+        LogError(`RecordFailedCanonReviewAttemptOnProposal: failed recording attempt state for proposal '${proposalId}': ${saveMsg}`);
+        // Astra R8-M6: On save failure, report the durable prior attempt count (NEVER the uncommitted increment)
+        // so the batch runner treats the proposal as retryable and triggers an authoritative backlog recount.
+        return { AttemptCount: durablePriorAttempts, CapReached: durablePriorAttempts >= maxAttempts, SaveError: saveMsg };
+    }
+}
+
+/**
+ * Drains expired D28 Provisional concepts and edges across authorized graphs up to the configured
+ * page cap (Findings 783, 833 & 869), respecting cooperative `AbortSignal`.
+ */
+export async function ExecuteCanonProvisionalExpiryStage(
+    uniqueGraphIds: readonly string[],
+    now: Date,
+    maxExpiryPagesPerGraph: number,
+    contextUser: UserInfo,
+    provider: IMetadataProvider,
+    abortSignal?: AbortSignal,
+): Promise<{
+    readonly Results: ExpiredProvisionalProcessingResult[];
+    readonly Errors: Array<{ readonly GraphID: string; readonly ErrorMessage: string }>;
+}> {
+    const results: ExpiredProvisionalProcessingResult[] = [];
+    const errors: Array<{ readonly GraphID: string; readonly ErrorMessage: string }> = [];
+    for (const gid of uniqueGraphIds) {
+        AssertCanonOperationNotAborted(abortSignal, 'RunCanonProposalReviewBatch.ProvisionalExpiry');
+        try {
+            let startRow = 0;
+            let checkedTotal = 0;
+            let expiredTotal = 0;
+            let skippedTotal = 0;
+            let maxRowsCap = 100;
+            let hasMore = false;
+            let stoppedOnNoAdvance = false;
+            const raisedProposalIDs: string[] = [];
+            const raisedApprovalRequestIDs: string[] = [];
+
+            for (let pageIndex = 0; pageIndex < maxExpiryPagesPerGraph; pageIndex++) {
+                AssertCanonOperationNotAborted(abortSignal, 'RunCanonProposalReviewBatch.ProvisionalExpiry');
+                const pageRes = await ProcessExpiredProvisionalProposals(gid, contextUser, provider, {
+                    Now: now,
+                    StartRow: startRow,
+                    AbortSignal: abortSignal,
+                });
+                checkedTotal += pageRes.CheckedCount;
+                expiredTotal += pageRes.ExpiredCount;
+                skippedTotal += pageRes.SkippedAlreadyOpenCount;
+                maxRowsCap = pageRes.MaxRowsCap;
+                raisedProposalIDs.push(...pageRes.RaisedProposalIDs);
+                raisedApprovalRequestIDs.push(...pageRes.RaisedApprovalRequestIDs);
+                for (const itemErr of pageRes.FailedItemErrors ?? []) {
+                    errors.push({
+                        GraphID: gid,
+                        ErrorMessage: `Provisional target '${itemErr.TargetID}': ${itemErr.Error}`,
+                    });
+                }
+                hasMore = pageRes.HasMore;
+                if (!pageRes.HasMore) {
+                    break;
+                }
+                const nextStart = pageRes.NextStartRow ?? startRow + pageRes.MaxRowsCap;
+                if (nextStart <= startRow) {
+                    stoppedOnNoAdvance = true;
+                    errors.push({
+                        GraphID: gid,
+                        ErrorMessage: `Provisional expiry paging stopped: StartRow did not advance past ${startRow} while HasMore remained true.`,
+                    });
+                    break;
+                }
+                startRow = nextStart;
+            }
+            if (hasMore && !stoppedOnNoAdvance) {
+                errors.push({
+                    GraphID: gid,
+                    ErrorMessage: `Provisional expiry reached maximum page cap (${maxExpiryPagesPerGraph}) while more due items remained (Finding 783/833).`,
+                });
+            }
+            results.push({
+                GraphID: gid,
+                CheckedCount: checkedTotal,
+                ExpiredCount: expiredTotal,
+                RaisedProposalIDs: raisedProposalIDs,
+                RaisedApprovalRequestIDs: raisedApprovalRequestIDs,
+                SkippedAlreadyOpenCount: skippedTotal,
+                HasMore: hasMore,
+                MaxRowsCap: maxRowsCap,
+            });
+        } catch (err: unknown) {
+            if (err instanceof CanonGovernanceError && err.Code === 'CANCELLED') {
+                throw err;
+            }
+            const msg = err instanceof Error ? err.message : String(err);
+            LogError(`RunCanonProposalReviewBatch: ProcessExpiredProvisionalProposals failed on graph '${gid}': ${msg}`);
+            errors.push({ GraphID: gid, ErrorMessage: msg });
+        }
+    }
+
+    // Opus R12-M9: Also sweep graphless Provisional notes (e.g., Supersede Notes / Create Note
+    // capped at Provisional by the monotonic trust ceiling) so they enter D28 ratification & retirement.
+    if (provider.EntityByName?.('MJ: AI Agent Notes')) {
+        AssertCanonOperationNotAborted(abortSignal, 'RunCanonProposalReviewBatch.ProvisionalExpiryNotes');
+        try {
+            let startRow = 0;
+            let checkedTotal = 0;
+            let expiredTotal = 0;
+            let skippedTotal = 0;
+            let maxRowsCap = 100;
+            let hasMore = false;
+            let stoppedOnNoAdvance = false;
+            const raisedProposalIDs: string[] = [];
+            const raisedApprovalRequestIDs: string[] = [];
+            for (let pageIndex = 0; pageIndex < maxExpiryPagesPerGraph; pageIndex++) {
+                AssertCanonOperationNotAborted(abortSignal, 'RunCanonProposalReviewBatch.ProvisionalExpiryNotes');
+                const pageRes = await ProcessExpiredProvisionalNoteProposals(contextUser, provider, {
+                    Now: now,
+                    StartRow: startRow,
+                    AbortSignal: abortSignal,
+                });
+                checkedTotal += pageRes.CheckedCount;
+                expiredTotal += pageRes.ExpiredCount;
+                skippedTotal += pageRes.SkippedAlreadyOpenCount;
+                maxRowsCap = pageRes.MaxRowsCap;
+                raisedProposalIDs.push(...pageRes.RaisedProposalIDs);
+                raisedApprovalRequestIDs.push(...pageRes.RaisedApprovalRequestIDs);
+                for (const itemErr of pageRes.FailedItemErrors ?? []) {
+                    errors.push({
+                        GraphID: PROVISIONAL_NOTES_SWEEP_SCOPE_ID,
+                        ErrorMessage: `Provisional note '${itemErr.TargetID}': ${itemErr.Error}`,
+                    });
+                }
+                hasMore = pageRes.HasMore;
+                if (!pageRes.HasMore) break;
+                const nextStart = pageRes.NextStartRow ?? startRow + pageRes.MaxRowsCap;
+                if (nextStart <= startRow) {
+                    stoppedOnNoAdvance = true;
+                    errors.push({
+                        GraphID: PROVISIONAL_NOTES_SWEEP_SCOPE_ID,
+                        ErrorMessage: `Provisional note expiry paging stopped: StartRow did not advance past ${startRow} while HasMore remained true.`,
+                    });
+                    break;
+                }
+                startRow = nextStart;
+            }
+            if (hasMore && !stoppedOnNoAdvance) {
+                errors.push({
+                    GraphID: PROVISIONAL_NOTES_SWEEP_SCOPE_ID,
+                    ErrorMessage: `Provisional note expiry reached maximum page cap (${maxExpiryPagesPerGraph}) while more due items remained.`,
+                });
+            }
+            if (checkedTotal > 0 || expiredTotal > 0 || raisedProposalIDs.length > 0) {
+                results.push({
+                    GraphID: PROVISIONAL_NOTES_SWEEP_SCOPE_ID,
+                    CheckedCount: checkedTotal,
+                    ExpiredCount: expiredTotal,
+                    RaisedProposalIDs: raisedProposalIDs,
+                    RaisedApprovalRequestIDs: raisedApprovalRequestIDs,
+                    SkippedAlreadyOpenCount: skippedTotal,
+                    HasMore: hasMore,
+                    MaxRowsCap: maxRowsCap,
+                });
+            }
+        } catch (err: unknown) {
+            if (err instanceof CanonGovernanceError && err.Code === 'CANCELLED') {
+                throw err;
+            }
+            const msg = err instanceof Error ? err.message : String(err);
+            LogError(`RunCanonProposalReviewBatch: ProcessExpiredProvisionalNoteProposals failed: ${msg}`);
+            errors.push({ GraphID: PROVISIONAL_NOTES_SWEEP_SCOPE_ID, ErrorMessage: msg });
+        }
+    }
+    return { Results: results, Errors: errors };
 }

@@ -8,6 +8,9 @@
 
 import {
     AgentUserPolicyEngine,
+    ResolveAgentUserPolicySettingsSchemaFromChain,
+    ResolveEffectiveAgentUserPolicySettings,
+    SafeReadPolicyField,
     type ActionChange,
     type AgentContextData,
     type BoundActionParams,
@@ -16,7 +19,7 @@ import {
     type MJAIAgentRunStepEntityExtended,
     type SubAgentChange,
 } from '@memberjunction/ai-core-plus';
-import type { MJActionEntityExtended } from '@memberjunction/actions-base';
+import { IsReadOnlyAction, type MJActionEntityExtended } from '@memberjunction/actions-base';
 import { ActionEngineServer } from '@memberjunction/actions';
 import type { DecisionQuestion } from '@memberjunction/ai';
 import { AIEngine } from '@memberjunction/aiengine';
@@ -30,6 +33,15 @@ import type {
 } from '@memberjunction/core-entities';
 import { IndexByUUID, UUIDSet, UUIDsEqual } from '@memberjunction/global';
 import { AgentDecisionService } from '../../AgentDecisionService';
+import { GetFlowStepActionsForProvider } from '../../agent-types/flow-graph-adapters';
+import {
+    GetProviderScopedAIEngine,
+    GetProviderScopedAgentTypes,
+    IsEngineBoundToProvider,
+    ResolveProviderScopedEffectiveAgentProperties,
+    type AgentBaseCatalogEngine,
+} from '../../learning/CanonLearningPromptUtils';
+import { ResolveProviderScopedAgentInheritanceChain } from '../../learning/CanonProviderAgentCascade';
 import {
     ApplyCatalogNarrowing,
     BuildCatalogNarrowingQuestions,
@@ -50,6 +62,7 @@ import {
     type CatalogNarrowingOutcome,
 } from '../../catalog-narrowing';
 import { FinishIfModeWarnings } from '../../finish-if-mode-warnings';
+import { FindChatHandlingRelationship } from '../../agent-relationship-lookup';
 import type { AgentRunContext } from '../AgentRunContext';
 import { AgentStepTypeRegistry } from '../steps/AgentStepTypeRegistry';
 import type { AgentBaseCatalog, PromptWithholding } from '../base-agent-types';
@@ -83,11 +96,25 @@ export class AgentPromptCatalogAndNarrowingHelper {
             : (parentRun ?? withholdingOrParentRun);
         try {
             const engine = AIEngine.Instance;
+            const activeProvider = ctx?.ProviderToUse ?? ctx?.ActiveProvider;
+            const effectiveUser = _contextUser ?? ctx?.ExecuteParams?.contextUser;
+            const isSecondaryProvider = Boolean(activeProvider && !IsEngineBoundToProvider(engine, activeProvider));
+            const catalogEngine: AgentBaseCatalogEngine = isSecondaryProvider
+                ? GetProviderScopedAIEngine(activeProvider, effectiveUser)
+                : engine;
 
-            let catalog = engine.GetAgentBaseCatalog<AgentBaseCatalog>(agent.ID);
-            if (!catalog) {
-                catalog = ctx.Hooks.BuildAgentBaseCatalog(agent, engine);
-                engine.SetAgentBaseCatalog(agent.ID, catalog);
+            // Astra R11-H5: Never read or write the unkeyed process-wide AIEngine base catalog when
+            // running on a secondary provider (provider- or principal-scoped actions/subagents must
+            // stay isolated per provider and principal).
+            let catalog: AgentBaseCatalog | undefined;
+            if (isSecondaryProvider) {
+                catalog = ctx.Hooks.BuildAgentBaseCatalog(agent, catalogEngine);
+            } else {
+                catalog = engine.GetAgentBaseCatalog<AgentBaseCatalog>(agent.ID);
+                if (!catalog) {
+                    catalog = ctx.Hooks.BuildAgentBaseCatalog(agent, engine);
+                    engine.SetAgentBaseCatalog(agent.ID, catalog);
+                }
             }
 
             const isRoot = ctx.Depth === 0;
@@ -101,7 +128,7 @@ export class AgentPromptCatalogAndNarrowingHelper {
                     subAgentChanges,
                     agent.ID,
                     isRoot,
-                    engine
+                    catalogEngine
                 );
                 subAgentCount = uniqueActiveSubAgents.length;
                 subAgentDetails = this.FormatSubAgentDetails(ctx, uniqueActiveSubAgents);
@@ -120,19 +147,20 @@ export class AgentPromptCatalogAndNarrowingHelper {
                     actionDetails = ctx.ActionsHelper.FormatActionDetails(ctx, activeActions, boundActionParams);
                 }
             }
+            if (ctx.ActiveToolPolicy === 'read-only') {
+                activeActions = activeActions.filter((a) => IsReadOnlyAction(a));
+                actionDetails = ctx.ActionsHelper.FormatActionDetails(ctx, activeActions, boundActionParams);
+            }
             ctx.EffectiveActions = activeActions;
             ctx.EffectiveSubAgents = uniqueActiveSubAgents;
             ctx.EffectiveCatalogComputed = true;
 
             const runtimePromptParamOverrides = extraData?.__agentTypePromptParams as Record<string, unknown> | undefined;
-            const effectiveProps =
-                typeof engine.ResolveEffectiveAgentProperties === 'function'
-                    ? engine.ResolveEffectiveAgentProperties(agent)
-                    : null;
+            const effectiveProps = ResolveProviderScopedEffectiveAgentProperties(agent, activeProvider, effectiveUser);
             let agentTypePromptParams: Record<string, unknown>;
             if (runtimePromptParamOverrides) {
                 const effectiveTypeID = effectiveProps?.TypeID ?? agent.TypeID;
-                const agentType = engine.AgentTypes.find((at) => UUIDsEqual(at.ID, effectiveTypeID));
+                const agentType = GetProviderScopedAgentTypes(activeProvider, effectiveUser).find((at) => UUIDsEqual(at.ID, effectiveTypeID));
                 agentTypePromptParams = ctx.Hooks.BuildAgentTypePromptParams(agentType, agent, runtimePromptParamOverrides);
             } else {
                 agentTypePromptParams = { ...catalog.baseAgentTypePromptParams };
@@ -145,8 +173,11 @@ export class AgentPromptCatalogAndNarrowingHelper {
             }
             ctx.AgentTypePromptParams = agentTypePromptParams;
 
+            const autoSkills = isSecondaryProvider
+                ? []
+                : engine.GetAutoActivatableSkillsForAgent(agent, _contextUser);
             const availableSkills = await ctx.Hooks.AvailableSkills(
-                engine.GetAutoActivatableSkillsForAgent(agent, _contextUser),
+                autoSkills,
                 'catalog',
                 agent,
                 _contextUser
@@ -186,51 +217,54 @@ export class AgentPromptCatalogAndNarrowingHelper {
             const subAgentConsultEnabled = uniqueActiveSubAgents.some((sa) =>
                 ctx.Hooks.IsSubAgentConsultEnabledForSubAgent(agent, sa)
             );
-            const subAgentPresetsAvailable = uniqueActiveSubAgents.some(
-                (sa) => AIEngine.Instance.GetAgentConfigurationPresets(sa.ID, true).length > 0
+            const subAgentPresetsAvailable = uniqueActiveSubAgents.some((sa) =>
+                isSecondaryProvider
+                    ? (catalogEngine.GetAgentConfigurationPresets?.(sa.ID, true) ?? []).length > 0
+                    : AIEngine.Instance.GetAgentConfigurationPresets(sa.ID, true).length > 0
             );
 
             let parentConsults = false;
             const effectiveParentRun = resolvedParentRun ?? ctx.ExecuteParams?.parentRun;
             if (!isRoot && effectiveParentRun?.AgentID) {
-                const parentAgent = (engine.Agents ?? []).find((a) => UUIDsEqual(a.ID, effectiveParentRun.AgentID));
+                const parentAgent = (catalogEngine.Agents ?? []).find((a) => UUIDsEqual(a.ID, effectiveParentRun.AgentID));
                 if (parentAgent) {
-                    const isDirectChild = agent.ParentID != null && UUIDsEqual(agent.ParentID, parentAgent.ID);
-                    const relationship = isDirectChild
-                        ? undefined
-                        : (engine.AgentRelationships ?? []).find(
-                              (r) =>
-                                  UUIDsEqual(r.AgentID, parentAgent.ID) &&
-                                  UUIDsEqual(r.SubAgentID, agent.ID) &&
-                                  r.Status === 'Active'
-                          );
+                    const relationship = FindChatHandlingRelationship(parentAgent, agent, catalogEngine);
                     parentConsults = ctx.Hooks.ResolveSubAgentChatHandlingOption(parentAgent, relationship) === 'Consult';
                 }
             }
 
-            const inheritanceChain =
-                typeof engine.GetAgentInheritanceChain === 'function' ? engine.GetAgentInheritanceChain(agent.ID) : [agent];
-            const cachedUserPolicy = _contextUser?.ID
-                ? agent.BaseAgentID && inheritanceChain.length > 1
-                    ? AgentUserPolicyEngine.Instance.GetCachedEffectivePolicyForAgentChain(
-                          inheritanceChain.map((a) => a.ID),
-                          _contextUser.ID
-                      )
-                    : AgentUserPolicyEngine.Instance.GetCachedPolicy(agent.ID, _contextUser.ID)
-                : null;
+            const inheritanceChain = isSecondaryProvider
+                ? ResolveProviderScopedAgentInheritanceChain(agent.ID, catalogEngine.Agents ?? [])
+                : typeof engine.GetAgentInheritanceChain === 'function'
+                  ? engine.GetAgentInheritanceChain(agent.ID)
+                  : [agent];
+            const cachedUserPolicy =
+                !isSecondaryProvider && _contextUser?.ID
+                    ? agent.BaseAgentID && inheritanceChain.length > 1
+                        ? AgentUserPolicyEngine.Instance.GetCachedEffectivePolicyForAgentChain(
+                              inheritanceChain.map((a) => a.ID),
+                              _contextUser.ID
+                          )
+                        : AgentUserPolicyEngine.Instance.GetCachedPolicy(agent.ID, _contextUser.ID)
+                    : null;
 
             const agentIsDerivedInstance = Boolean(agent.BaseAgentID);
             const baseAgentEntity = agent.BaseAgentID
-                ? engine.Agents.find((a) => UUIDsEqual(a.ID, agent.BaseAgentID))
+                ? (catalogEngine.Agents ?? []).find((a) => UUIDsEqual(a.ID, agent.BaseAgentID))
                 : undefined;
-            const agentBaseAgentName = baseAgentEntity?.Name ?? '';
+            // Base agents fall back to agent.Name so required template params referenced inside
+            // `{% if agentIsDerivedInstance %}` blocks remain non-empty; derived instances whose
+            // base record is unavailable use a neutral fallback instead of claiming self-derivation.
+            const agentBaseAgentName = agentIsDerivedInstance
+                ? (baseAgentEntity?.Name || 'base agent')
+                : agent.Name;
             const effectiveAgentName = agentIsDerivedInstance
                 ? agent.Name
                 : cachedUserPolicy?.DisplayNameOverride?.trim() || agent.Name;
             const activeConversationId = ctx.ExecuteParams?.conversationId ?? ctx.AgentRun?.ConversationID ?? '';
 
             const runnableAgentDirectory =
-                typeof engine.GetUserRunnableAgentDirectory === 'function'
+                !isSecondaryProvider && typeof engine.GetUserRunnableAgentDirectory === 'function'
                     ? engine.GetUserRunnableAgentDirectory(_contextUser)
                     : [];
             const maxPreloadedAgents = 25; // cap preloaded directory entries in prompt context
@@ -266,12 +300,29 @@ export class AgentPromptCatalogAndNarrowingHelper {
                 appContext: appContext,
             };
 
+            const agentPolicySettingsSchema =
+                !isSecondaryProvider && typeof engine.GetEffectiveAgentUserPolicySettingsSchema === 'function'
+                    ? engine.GetEffectiveAgentUserPolicySettingsSchema(agent.ID)
+                    : ResolveAgentUserPolicySettingsSchemaFromChain(inheritanceChain);
+            const rawPolicySettings = cachedUserPolicy
+                ? SafeReadPolicyField(cachedUserPolicy, 'Settings', null)
+                : null;
+            const resolvedUserPolicySettings =
+                agentPolicySettingsSchema || rawPolicySettings
+                    ? ResolveEffectiveAgentUserPolicySettings(agentPolicySettingsSchema, rawPolicySettings, {
+                          Strict: Boolean(agentPolicySettingsSchema),
+                      })
+                    : null;
+
             const result: AgentContextData & Record<string, unknown> = {
                 ...contextData,
+                // Always supply a non-empty agentBaseAgentName (falling back to agent.Name on base agents) because
+                // MJTemplateEntityExtended.ValidateTemplateInput treats '' as missing for required params referenced
+                // inside `{% if agentIsDerivedInstance %}` blocks (e.g. Chief of Staff - System Prompt).
+                agentBaseAgentName,
                 ...(agentIsDerivedInstance
                     ? {
                           agentIsDerivedInstance: true,
-                          agentBaseAgentName,
                           agentInstanceID: agent.ID,
                       }
                     : {}),
@@ -281,9 +332,13 @@ export class AgentPromptCatalogAndNarrowingHelper {
                     ? {
                           userPolicyContext: AgentUserPolicyEngine.Instance.BuildPromptPolicyContextBlock(
                               cachedUserPolicy,
-                              _contextUser
+                              _contextUser,
+                              { agentSchema: agentPolicySettingsSchema }
                           ),
                       }
+                    : {}),
+                ...(resolvedUserPolicySettings && Object.keys(resolvedUserPolicySettings).length > 0
+                    ? { userPolicySettings: resolvedUserPolicySettings }
                     : {}),
             };
 
@@ -400,13 +455,18 @@ export class AgentPromptCatalogAndNarrowingHelper {
                 .filter((aa) => (aa.MinExecutionsPerRun ?? 0) > 0)
                 .map((aa) => aa.ActionID)
         );
+        const effectiveProvider = ctx.ProviderToUse ?? ctx.ActiveProvider;
+        const catalogEngine = GetProviderScopedAIEngine(effectiveProvider, ctx.ExecuteParams?.contextUser);
+        const isSecondary = Boolean(effectiveProvider && !IsEngineBoundToProvider(AIEngine.Instance, effectiveProvider));
         const chainIdSet = new UUIDSet(
-            typeof AIEngine.Instance.GetAgentInheritanceChain === 'function'
-                ? AIEngine.Instance.GetAgentInheritanceChain(agent.ID).map((a) => a.ID)
-                : [agent.ID]
+            isSecondary
+                ? ResolveProviderScopedAgentInheritanceChain(agent.ID, catalogEngine.Agents ?? []).map((a) => a.ID)
+                : typeof AIEngine.Instance.GetAgentInheritanceChain === 'function'
+                  ? AIEngine.Instance.GetAgentInheritanceChain(agent.ID).map((a) => a.ID)
+                  : [agent.ID]
         );
         const assignedSkillIDs = new UUIDSet(
-            (AIEngine.Instance.AgentSkills ?? [])
+            (catalogEngine.AgentSkills ?? [])
                 .filter((as) => chainIdSet.Has(as.AgentID) && as.Status === 'Active')
                 .map((as) => as.SkillID)
         );
@@ -423,9 +483,7 @@ export class AgentPromptCatalogAndNarrowingHelper {
             Pinned: pinned,
         });
         const subAgentMinExec = (s: MJAIAgentEntityExtended): number =>
-            (typeof AIEngine.Instance?.ResolveEffectiveAgentProperties === 'function'
-                ? AIEngine.Instance.ResolveEffectiveAgentProperties(s).MinExecutionsPerRun
-                : s.MinExecutionsPerRun) ?? 0;
+            (ResolveProviderScopedEffectiveAgentProperties(s, effectiveProvider, ctx.ExecuteParams?.contextUser)?.MinExecutionsPerRun ?? s.MinExecutionsPerRun) ?? 0;
         return [
             ...actions.map((a) => candidate('action', a, IsAlwaysShownAction(a.Name) || requiredActionIds.Has(a.ID))),
             ...subAgents.filter((s) => !!s).map((s) => candidate('agent', s, subAgentMinExec(s) > 0)),
@@ -517,6 +575,7 @@ export class AgentPromptCatalogAndNarrowingHelper {
                 PromptName: promptName,
                 CancellationToken: controller.signal,
                 ExecutionScope: ctx.RunExecutionScope,
+                Provider: ctx.ProviderToUse,
             });
             const result = await Promise.race([ask, stopped]);
             if (result === stoppedResult) {
@@ -654,7 +713,7 @@ export class AgentPromptCatalogAndNarrowingHelper {
     // Base Catalog, SubAgent Changes & Agent-Type Prompt Params
     // -------------------------------------------------------------------------
 
-    public BuildAgentBaseCatalog(ctx: AgentRunContext, agent: MJAIAgentEntityExtended, engine: AIEngine): AgentBaseCatalog {
+    public BuildAgentBaseCatalog(ctx: AgentRunContext, agent: MJAIAgentEntityExtended, engine: AgentBaseCatalogEngine): AgentBaseCatalog {
         const chainIDs =
             agent.BaseAgentID && typeof engine.GetAgentInheritanceChain === 'function'
                 ? engine.GetAgentInheritanceChain(agent.ID).map((a) => a.ID)
@@ -694,19 +753,18 @@ export class AgentPromptCatalogAndNarrowingHelper {
             .map((id) => agentsById.Get(id))
             .filter((a): a is MJAIAgentEntityExtended => !!a && a.Status === 'Active');
 
+        const activeProvider = ctx?.ProviderToUse ?? ctx?.ActiveProvider;
+        const effectiveUser = ctx?.ExecuteParams?.contextUser;
         const agentActions = ctx.Hooks.GetEffectiveAgentActions(agent.ID);
         const agentActionIds = new UUIDSet(agentActions.map((aa) => aa.ActionID));
-        const baseActionsRaw: MJActionEntityExtended[] = ActionEngineServer.Instance.Actions.filter((a) =>
+        const baseActionsRaw: MJActionEntityExtended[] = GetFlowStepActionsForProvider(activeProvider, effectiveUser).filter((a) =>
             agentActionIds.Has(a.ID)
         );
         const activeActions = baseActionsRaw.filter((a) => a.Status === 'Active');
 
-        const effectiveProps =
-            typeof engine.ResolveEffectiveAgentProperties === 'function'
-                ? engine.ResolveEffectiveAgentProperties(agent)
-                : null;
+        const effectiveProps = ResolveProviderScopedEffectiveAgentProperties(agent, activeProvider, effectiveUser);
         const effectiveTypeID = effectiveProps?.TypeID ?? agent.TypeID;
-        const agentType = engine.AgentTypes.find((at) => UUIDsEqual(at.ID, effectiveTypeID));
+        const agentType = GetProviderScopedAgentTypes(activeProvider, effectiveUser).find((at) => UUIDsEqual(at.ID, effectiveTypeID));
         const baseAgentTypePromptParams = ctx.Hooks.BuildAgentTypePromptParams(agentType, agent, undefined);
 
         return {
@@ -726,7 +784,7 @@ export class AgentPromptCatalogAndNarrowingHelper {
         subAgentChanges: SubAgentChange[],
         agentId: string,
         isRoot: boolean,
-        engine: AIEngine
+        engine: AgentBaseCatalogEngine
     ): MJAIAgentEntityExtended[] {
         let subAgents = [...baseSubAgents];
         const presentIds = new UUIDSet(subAgents.map((a) => a.ID));
@@ -793,16 +851,14 @@ export class AgentPromptCatalogAndNarrowingHelper {
         const schemaDefaults = ctx.Hooks.ExtractSchemaDefaults(schemaJson);
 
         // Resolve effective AgentTypePromptParams / promptDefaults across the full 3-table cascade
-        // for BOTH root and derived agents (AgentType.DefaultAgentConfiguration -> Category tree -> BaseAgent chain -> Agent).
+        // using the provider-scoped catalog so secondary providers never read primary metadata (Astra R13-H5).
         const effectiveProps = (() => {
             try {
-                if (typeof AIEngine.Instance?.ResolveEffectiveAgentProperties === 'function') {
-                    return AIEngine.Instance.ResolveEffectiveAgentProperties(agent);
-                }
+                return ResolveProviderScopedEffectiveAgentProperties(agent, ctx.ProviderToUse ?? ctx.ActiveProvider, ctx.ExecuteParams?.contextUser);
             } catch {
                 // Uninitialized engine in unit tests
+                return null;
             }
-            return null;
         })();
         const agentParamsJson = effectiveProps?.AgentTypePromptParams ?? agent.AgentTypePromptParams;
         let agentParams: Record<string, unknown> = {};
@@ -879,7 +935,8 @@ export class AgentPromptCatalogAndNarrowingHelper {
     }
 
     public FormatSubAgentDetails(ctx: AgentRunContext, subAgents: MJAIAgentEntityExtended[]): string {
-        return ctx.ContextAssembler.FormatSubAgentDetails(subAgents);
+        const activeProvider = ctx?.ProviderToUse ?? ctx?.ActiveProvider;
+        return ctx.ContextAssembler.FormatSubAgentDetails(subAgents, activeProvider, ctx?.ExecuteParams?.contextUser);
     }
 
     public FormatSkillsCatalog(ctx: AgentRunContext, skills: MJAISkillEntity[]): string {

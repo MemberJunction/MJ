@@ -1,5 +1,6 @@
 <mj-page-layout>
   <mj-page-header
+    data-mj-tour-anchor="kh.config.header"
     Title="Knowledge Hub Configuration"
     Icon="fa-solid fa-cogs"
     Subtitle="Pipeline, vector store, search, and automation settings">
@@ -32,6 +33,7 @@
 } @else {
     <div class="config-layout">
         <mj-left-nav
+            data-mj-tour-anchor="kh.config.nav"
             MobileTitle="Settings"
             [Sections]="navSections"
             [ActiveId]="ActiveSection"
@@ -79,6 +81,44 @@
                             </div>
                             <input type="number" [(ngModel)]="PipelineSettings.MaxConcurrentJobs" (input)="OnSettingChanged()" class="config-input config-input-number" min="1" max="10" />
                         </div>
+                    </div>
+
+                    <!-- Platform PII Redaction Modes Catalog -->
+                    <div class="pii-modes-card">
+                        <div class="pii-modes-header">
+                            <div class="pii-modes-title-group">
+                                <i class="fa-solid fa-user-shield pii-modes-icon"></i>
+                                <div>
+                                    <h4 class="pii-modes-title">PII Redaction Modes</h4>
+                                    <span class="config-hint">Active platform redaction plugins applied automatically by Content Pipeline — Extract (Extract &rarr; ScrubPII) when set on a Content Source or Content Type, and by Feature Pipelines before caching or LLM execution</span>
+                                </div>
+                            </div>
+                            <span class="pii-modes-count">{{ RedactionModes.length }} active</span>
+                        </div>
+
+                        @if (RedactionModes.length === 0) {
+                            <div class="pii-modes-empty">No active redaction modes registered.</div>
+                        } @else {
+                            <div class="pii-modes-list">
+                                @for (mode of RedactionModes; track mode.ID) {
+                                    <div class="pii-mode-row">
+                                        <div class="pii-mode-lead">
+                                            <i [class]="(mode.IconClass || 'fa-solid fa-shield-halved') + ' pii-mode-row-icon'"></i>
+                                            <div class="pii-mode-info">
+                                                <span class="pii-mode-name">{{ mode.Name }}</span>
+                                                <span class="pii-mode-driver">{{ mode.DriverClass }}</span>
+                                            </div>
+                                        </div>
+                                        <div class="pii-mode-badges">
+                                            <span class="pii-mode-badge" [class.pii-mode-badge--reversible]="mode.IsReversible">
+                                                {{ mode.IsReversible ? 'Reversible' : 'Irreversible' }}
+                                            </span>
+                                            <span class="config-status-badge config-status-active">{{ mode.Status }}</span>
+                                        </div>
+                                    </div>
+                                }
+                            </div>
+                        }
                     </div>
                 </div>
             }
@@ -424,7 +464,7 @@
             <!-- Search Scopes Section -->
             @if (ActiveSection === 'search-scopes') {
                 <div class="config-section">
-                    <div class="scope-manager">
+                    <div class="scope-manager" data-mj-tour-anchor="kh.config.search-scopes">
                         <!-- Scope list -->
                         <aside class="scope-manager-list">
                             <div class="scope-manager-list-header">
@@ -802,14 +842,14 @@
             @if (HasUnsavedChanges) {
                 <div class="config-save-bar">
                     <span class="config-save-text">You have unsaved changes</span>
-                    <button class="config-save-btn" (click)="SaveConfiguration()" [disabled]="IsSaving">
+                    <button type="button" mjButton variant="primary" class="config-save-btn" (click)="SaveConfiguration()" [disabled]="IsSaving">
                         @if (IsSaving) {
                             <i class="fa-solid fa-spinner fa-spin"></i> Saving...
                         } @else {
                             <i class="fa-solid fa-save"></i> Save Changes
                         }
                     </button>
-                    <button class="config-reset-btn" (click)="ResetConfiguration()" [disabled]="IsSaving">
+                    <button type="button" mjButton variant="outline" class="config-reset-btn" (click)="ResetConfiguration()" [disabled]="IsSaving">
                         Reset
                     </button>
                 </div>

@@ -253,7 +253,9 @@ export class HoldoutCarve {
       case 'missing-carve-date': return `Row ${r.rowId} has no ${r.column}; the holdout is carved on that column.`;
       case 'no-development-rows': return `No row is dated before the cutoff ${r.cutoff}; nothing would be left to train on. Choose a later cutoff.`;
       case 'no-holdout-rows': return `No row is dated on or after the cutoff ${r.cutoff}${r.holdoutEnd === null ? '' : ` and before ${r.holdoutEnd}`}; there is nothing to test on. Choose an earlier cutoff.`;
-      case 'seeded-random-side-empty': return r.side === 'development'
+      case 'seeded-random-side-empty':
+        if (r.rows === 0) return 'The unit resolved no row to carve: its entity holds no row whose outcome is known. Target the entity that holds the rows the request is about, and leave a snapshot of a stored outcome without a label window or censoring.';
+        return r.side === 'development'
         ? `A seeded-random holdout of fraction ${r.fraction} puts all ${r.rows} rows in the holdout; nothing would be left to train on. Choose a smaller fraction or train on more rows.`
         : `A seeded-random holdout of fraction ${r.fraction} puts none of the ${r.rows} rows in the holdout; there is nothing to test on. Choose a larger fraction or train on more rows.`;
       case 'too-few-periods': return `${r.periods} periods cannot hold ${r.origins} origins of ${r.horizonPeriods} periods and a gap of ${r.gapPeriods} periods after ${r.minTrainPeriods} training periods.`;

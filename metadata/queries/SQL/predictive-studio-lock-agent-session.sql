@@ -7,5 +7,5 @@
 -- (PublishLocks.Acquire). Returns the row with the database clock, DbNow, which liveness is measured on (never the
 -- process clock, D5-43). SQL Server; PostgreSQL runs predictive-studio-lock-agent-session.pg.sql (D5-65).
 SELECT ID, SYSUTCDATETIME() AS DbNow
-FROM [__mj].AIAgentRun WITH (UPDLOCK, HOLDLOCK, NOWAIT)
+FROM [__mj].[vwAIAgentRuns] WITH (UPDLOCK, HOLDLOCK, NOWAIT)
 WHERE ID = {{ SessionRunID | sqlString }}

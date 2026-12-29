@@ -399,6 +399,7 @@ export class DuplicateDetectionResourceComponent extends BaseResourceComponent i
     public ToggleDisplayMode(): void {
         this.DisplayMode = this.DisplayMode === 'kanban' ? 'table' : 'kanban';
         this.CurrentPage = 0;
+        this.UpdateQueryParams({ view: this.DisplayMode });
         this.cdr.detectChanges();
     }
 
@@ -406,6 +407,7 @@ export class DuplicateDetectionResourceComponent extends BaseResourceComponent i
     public FilterByEntity(entityName: string): void {
         this.SelectedEntityFilter = entityName;
         this.Filters.EntityName = entityName;
+        this.UpdateQueryParams({ entity: entityName || null });
         this.applyFilters();
     }
 
@@ -477,6 +479,7 @@ export class DuplicateDetectionResourceComponent extends BaseResourceComponent i
 
     async ngAfterViewInit(): Promise<void> {
         this.setupFilterDebounce();
+        this.applyQueryParams(this.GetQueryParams());
         await this.LoadData();
         // When embedded in a parent shell, that host owns agent reporting.
         if (!this.HideToolbar) {
@@ -484,6 +487,23 @@ export class DuplicateDetectionResourceComponent extends BaseResourceComponent i
             this.registerAgentTools();
         }
         this.NotifyLoadComplete();
+    }
+
+    protected override OnQueryParamsChanged(params: Record<string, string>, _source: 'popstate' | 'deeplink'): void {
+        this.applyQueryParams(params);
+        this.applyFilters();
+        this.cdr.detectChanges();
+    }
+
+    private applyQueryParams(params: Record<string, string>): void {
+        const view = params['view'];
+        if (view === 'kanban' || view === 'table') {
+            this.DisplayMode = view;
+        }
+        if (typeof params['entity'] === 'string') {
+            this.SelectedEntityFilter = params['entity'];
+            this.Filters.EntityName = params['entity'];
+        }
     }
 
     // ════════════════════════════════════════════
@@ -700,7 +720,7 @@ export class DuplicateDetectionResourceComponent extends BaseResourceComponent i
     private async loadEntityDocuments(): Promise<void> {
         const engine = KnowledgeHubMetadataEngine.Instance;
         await engine.Config(false);
-        this.buildEntityDocumentOptionsFromEngine(engine.GetActiveEntityDocuments());
+        this.buildEntityDocumentOptionsFromEngine(engine.GetVectorBackedEntityDocuments());
     }
 
     /**

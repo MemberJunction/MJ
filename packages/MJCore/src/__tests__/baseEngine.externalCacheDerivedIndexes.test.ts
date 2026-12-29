@@ -259,12 +259,11 @@ describe('BaseEngine.OnExternalCacheChange — derived-index rebuild', () => {
     });
 
     it('does not rebuild when a newer refresh supersedes this event', async () => {
-        // Claim a newer generation mid-flight so the event is dropped as stale.
+        // Supersede and commit a newer generation so the event cannot commit.
         const internals = engine as unknown as {
-            beginConfigRefresh: (p: string) => number;
-            isLatestConfigRefresh: (p: string, g: number) => boolean;
+            mayCommitConfigRefresh: (p: string, g: number, s: boolean) => boolean;
         };
-        vi.spyOn(internals, 'isLatestConfigRefresh').mockReturnValue(false);
+        vi.spyOn(internals, 'mayCommitConfigRefresh').mockReturnValue(false);
 
         await engine.OnExternalCacheChangeForTest(makeModelsConfig(), makeEvent(MODEL_ROWS));
 

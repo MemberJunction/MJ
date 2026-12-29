@@ -127,20 +127,20 @@
 
 .btn-confirm.btn-primary {
   background: var(--mj-brand-primary);
-  color: var(--mj-text-inverse);
+  color: var(--mj-brand-on-primary);
 }
 
 .btn-confirm.btn-primary:hover {
-  background: var(--mj-color-info-600);
+  background: var(--mj-brand-primary-hover);
 }
 
 .btn-confirm.btn-danger {
   background: var(--mj-status-error);
-  color: var(--mj-text-inverse);
+  color: var(--mj-status-on-error);
 }
 
 .btn-confirm.btn-danger:hover {
-  background: var(--mj-status-error-text);
+  background: var(--mj-status-error-hover);
 }
 
 .btn-cancel {

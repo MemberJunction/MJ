@@ -14,6 +14,7 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 import Ajv from 'ajv';
 import addFormats from 'ajv-formats';
+import type { IMetadataProvider, UserInfo } from '@memberjunction/core';
 
 // We test the logic that CredentialEngine uses internally
 // by testing the same Ajv validation patterns directly
@@ -244,5 +245,65 @@ describe('CredentialEngine Per-User Delegated OAuth (3LO) OwnerUserID Isolation'
         expect(err.OwnerUserID).toBe(aliceId);
         expect(err.RequestingUserID).toBe(bobId);
         expect(err.message).toContain('Cross-user access to delegated OAuth credentials is forbidden');
+    });
+});
+
+describe('CredentialEngine writes through a given provider', () => {
+    const SP_TYPE_ID = '00000000-0000-0000-0000-0000000000A2';
+    const CRED_ID = '00000000-0000-0000-0000-0000000000C3';
+    const user = { ID: '00000000-0000-0000-0000-0000000000F1', Name: 'Tester' } as unknown as UserInfo;
+
+    interface FakeCredential { ID: string; Name: string; CredentialTypeID: string; Values: string; NewRecord: () => void; Load: (id: string) => Promise<boolean>; Save: () => Promise<boolean> }
+
+    /** A provider whose entity objects record their saves. */
+    function makeMockProvider() {
+        const credential: FakeCredential = {
+            ID: CRED_ID, Name: 'Teams app: Old', CredentialTypeID: SP_TYPE_ID, Values: '{}',
+            NewRecord: vi.fn(), Load: vi.fn().mockResolvedValue(true), Save: vi.fn().mockResolvedValue(true),
+        };
+        const auditLog = { NewRecord: vi.fn(), Save: vi.fn().mockResolvedValue(true) };
+        const GetEntityObject = vi.fn(async (name: string) => (name === 'MJ: Credentials' ? credential : auditLog));
+        return { provider: { GetEntityObject } as unknown as IMetadataProvider, GetEntityObject, credential, auditLog };
+    }
+
+    async function seedEngine() {
+        const { CredentialEngine } = await import('../CredentialEngine');
+        const engine = CredentialEngine.Instance;
+        const internals = engine as unknown as { _isLoaded: boolean; _credentialTypes: Array<{ ID: string; Name: string; FieldSchema: string }> };
+        internals._isLoaded = true;
+        internals._credentialTypes = [{ ID: SP_TYPE_ID, Name: 'Azure Service Principal', FieldSchema: '' }];
+        const engineProvider = makeMockProvider();
+        Object.defineProperty(engine, 'ProviderToUse', { configurable: true, get: () => engineProvider.provider });
+        const refresh = vi.spyOn(engine as unknown as { RefreshItem: (name: string) => Promise<void> }, 'RefreshItem');
+        return { engine, engineProvider, refresh };
+    }
+
+    it('StoreCredential saves through the given provider and does not refresh inside the call', async () => {
+        const { engine, engineProvider, refresh } = await seedEngine();
+        const tx = makeMockProvider();
+        await engine.StoreCredential('Azure Service Principal', 'Teams app: Sage',
+            { tenantId: 't', clientId: 'c', clientSecret: 's' }, { provider: tx.provider }, user);
+        expect(tx.GetEntityObject).toHaveBeenCalledWith('MJ: Credentials', user);
+        expect(tx.GetEntityObject).toHaveBeenCalledWith('MJ: Audit Logs', user);
+        expect(engineProvider.GetEntityObject).not.toHaveBeenCalled();
+        expect(refresh).not.toHaveBeenCalled();
+    });
+
+    it('UpdateCredential renames the credential when options.name is set', async () => {
+        const { engine, engineProvider } = await seedEngine();
+        await engine.UpdateCredential(CRED_ID, { tenantId: 't', clientId: 'c', clientSecret: 's' }, user, { name: 'Teams app: New' });
+        expect(engineProvider.credential.Name).toBe('Teams app: New');
+        expect(engineProvider.credential.Save).toHaveBeenCalled();
+    });
+
+    it('UpdateCredential uses options.provider for the load and the save', async () => {
+        const { engine, engineProvider, refresh } = await seedEngine();
+        const tx = makeMockProvider();
+        await engine.UpdateCredential(CRED_ID, { tenantId: 't', clientId: 'c', clientSecret: 's' }, user, { provider: tx.provider });
+        expect(tx.credential.Load).toHaveBeenCalledWith(CRED_ID);
+        expect(tx.credential.Save).toHaveBeenCalled();
+        expect(tx.GetEntityObject).toHaveBeenCalledWith('MJ: Audit Logs', user);
+        expect(engineProvider.GetEntityObject).not.toHaveBeenCalled();
+        expect(refresh).not.toHaveBeenCalled();
     });
 });

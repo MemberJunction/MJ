@@ -10,9 +10,15 @@
  * open row" and let two writers open two rows — and is retried with backoff until the deadline, when
  * `FeatureValueLockTimeoutError` is thrown and the record fails with nothing written. An error `RunQuery` throws (a
  * lost connection) is not a lock conflict and is rethrown at once.
+ * On PostgreSQL, any SQL error inside an ambient transaction (`22P02` from the advisory-lock miss or `55P03` from
+ * `FOR UPDATE NOWAIT`) aborts the transaction (`25P02`) until rolled back to a savepoint. When `provider` is a
+ * transactional provider currently inside an ambient transaction (`IsInTransaction === true`), each lock attempt runs
+ * inside a nested `BeginEntityTransaction()` savepoint: a succeeded attempt commits (releases) the savepoint so its
+ * advisory and row locks stay held for the outer transaction, while a failed attempt rolls back to the savepoint so
+ * retries run in a healthy transaction.
  * @module @memberjunction/feature-pipelines
  */
-import { RunQuery, type IMetadataProvider, type IRunQueryProvider, type UserInfo } from '@memberjunction/core';
+import { RunQuery, type IMetadataProvider, type IRunQueryProvider, type RunQueryResult, type UserInfo } from '@memberjunction/core';
 import { MetadataProviderCapabilities, type TransactionalMetadataProvider } from '@memberjunction/record-set-processor-base';
 
 /** The clock the lock wait reads and sleeps on; tests pass one that advances without waiting. */
@@ -97,6 +103,53 @@ export class FeatureValueLocks {
     }
 
     /**
+     * True when `provider` is inside an ambient transaction where a failed SQL lock attempt would otherwise abort the
+     * enclosing transaction (PostgreSQL `25P02`) unless guarded by a nested savepoint.
+     */
+    private static shouldGuardAttemptWithSavepoint<T extends IMetadataProvider>(provider: T): provider is T & TransactionalMetadataProvider {
+        return MetadataProviderCapabilities.IsTransactionalProvider(provider)
+            && provider.SupportsEntityTransactions === true
+            && 'IsInTransaction' in provider
+            && provider.IsInTransaction === true;
+    }
+
+    /**
+     * Executes one lock-query attempt, isolating it inside a nested savepoint when inside an ambient transaction that
+     * marks the transaction aborted on SQL errors.
+     */
+    private static async runLockAttempt(
+        queryName: string,
+        params: Record<string, string | readonly string[]>,
+        provider: IMetadataProvider & IRunQueryProvider,
+        contextUser: UserInfo,
+    ): Promise<RunQueryResult> {
+        const execute = (): Promise<RunQueryResult> => new RunQuery(provider).RunQuery(
+            { QueryName: queryName, CategoryPath: FEATURE_VALUE_LOCK_QUERIES.CategoryPath, Parameters: { ...params } },
+            contextUser,
+        );
+        if (!FeatureValueLocks.shouldGuardAttemptWithSavepoint(provider)) {
+            return execute();
+        }
+        const savepoint = await provider.BeginEntityTransaction();
+        try {
+            const result = await execute();
+            if (result.Success) {
+                await savepoint.Commit();
+            } else {
+                await savepoint.Rollback();
+            }
+            return result;
+        } catch (error) {
+            try {
+                await savepoint.Rollback();
+            } catch {
+                // Keep the original RunQuery error when rollback also fails (e.g., lost connection).
+            }
+            throw error;
+        }
+    }
+
+    /**
      * Runs a lock Query until it succeeds or {@link LOCK_WAIT_MS} has passed since the first attempt, sleeping
      * {@link FIRST_BACKOFF_MS} doubling to {@link MAX_BACKOFF_MS} between attempts (never past the deadline).
      * @returns the locked open rows
@@ -111,7 +164,7 @@ export class FeatureValueLocks {
         const deadline = clock.Now() + FeatureValueLocks.LOCK_WAIT_MS;
         let backoff = FeatureValueLocks.FIRST_BACKOFF_MS;
         for (let attempt = 1; ; attempt++) {
-            const result = await new RunQuery(provider).RunQuery({ QueryName: queryName, CategoryPath: FEATURE_VALUE_LOCK_QUERIES.CategoryPath, Parameters: { ...params } }, contextUser);
+            const result = await FeatureValueLocks.runLockAttempt(queryName, params, provider, contextUser);
             if (result.Success) {
                 return result.Results;
             }

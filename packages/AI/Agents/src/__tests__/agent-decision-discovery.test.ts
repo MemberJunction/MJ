@@ -80,6 +80,7 @@ vi.mock('@memberjunction/ai-engine-base', () => ({
         HasPermission: async (): Promise<boolean> => true,
         FilterRunnableAgents: async <T extends { ID: string }>(agents: T[], user: UserInfo): Promise<T[]> => {
             harness.filterCalls.push({ AgentIDs: agents.map(a => a.ID), UserID: user.ID });
+            harness.onFilter?.();
             return agents.filter(a => harness.runnableIDs.has(a.ID));
         },
         IsDirectlyDiscoverable: (agent: { ID: string }): boolean => !harness.subAgentIDs.has(agent.ID),
@@ -300,6 +301,7 @@ class DiscoveryHarness {
     public runnableIDs = new Set<string>([SELF_ID, RESEARCH.ID, BILLING.ID, MARKETING.ID, HELPER.ID, BLANK.ID, LATECOMER.ID]);
     public subAgentIDs = new Set<string>([HELPER.ID]);
     public filterCalls: Array<{ AgentIDs: string[]; UserID: string }> = [];
+    public onFilter?: () => void;
     public promptModels: PromptModelRow[] = [];
     public modelConfigCalls: Array<{ ModelID: string; ModelVendorID: string | undefined }> = [];
     public maxChoiceOptions: number | null = null;
@@ -333,7 +335,7 @@ class DiscoveryHarness {
             Prompts: [
                 { ID: SYS_PROMPT_ID, Name: 'Loop System Prompt', EffortLevel: null },
                 { ID: CHILD_PROMPT_ID, Name: 'Agent Child Prompt', EffortLevel: null },
-                { ID: DECISION_PROMPT_ID, Name: 'Default Decision', EffortLevel: null },
+                { ID: DECISION_PROMPT_ID, Name: 'Calibrated Decision', EffortLevel: null },
             ],
             PromptModels: this.promptModels,
             ModelVendors: [{ ID: DECISION_MODEL_VENDOR_ID, ModelID: DECISION_MODEL_ID, VendorID: DECISION_VENDOR_ID }],
@@ -635,7 +637,7 @@ describe('decision discovery — the options', () => {
         expect(ask).toHaveBeenCalledTimes(1);
         const asked = ask.mock.calls[0][0];
         expect(asked.State).toBe(OPENING_REQUEST);
-        expect(asked.PromptName).toBe('Default Decision');
+        expect(asked.PromptName).toBe('Calibrated Decision');
         expect(asked.AgentID).toBe(SELF_ID);
         expect(asked.CancellationToken).toBeInstanceOf(AbortSignal);
         // Not the running agent, not SECRET (not runnable), not HELPER (a Sub-Agent), not BLANK (no description).
@@ -718,13 +720,23 @@ describe('decision discovery — the options', () => {
     });
 
     it('reads the decision prompt name from the prompt params', async () => {
-        harness.self = makeSelf({ ...ON, decisionPromptName: 'Routing Decision' });
+        harness.self = makeSelf({ ...ON, calibratedDecisionPromptName: 'Routing Decision' });
         const ask = vi.spyOn(AgentDecisionService.prototype, 'Ask').mockImplementation(answering(BILLING, 0.9, 0.95));
         const { agent } = makeAgent();
 
         await agent.Execute(makeParams());
 
         expect(ask.mock.calls[0][0].PromptName).toBe('Routing Decision');
+    });
+
+    it('ignores decisionPromptName, which drives only the uncalibrated decisions', async () => {
+        harness.self = makeSelf({ ...ON, decisionPromptName: 'Something Else' });
+        const ask = vi.spyOn(AgentDecisionService.prototype, 'Ask').mockImplementation(answering(BILLING, 0.9, 0.95));
+        const { agent } = makeAgent();
+
+        await agent.Execute(makeParams());
+
+        expect(ask.mock.calls[0][0].PromptName).toBe('Calibrated Decision');
     });
 
     it.each([
@@ -817,7 +829,7 @@ describe('decision discovery — what reaches the prompt', () => {
         expect(steps[0].Status).toBe('Completed');
         expect(JSON.parse(steps[0].InputData ?? '{}')).toMatchObject({
             request: OPENING_REQUEST,
-            promptName: 'Default Decision',
+            promptName: 'Calibrated Decision',
             minConfidence: DECISION_DISCOVERY_MIN_CONFIDENCE,
             timeoutMS: DECISION_DISCOVERY_TIMEOUT_MS,
         });
@@ -1084,6 +1096,26 @@ describe('decision discovery — a catalog over the option cap', () => {
     beforeEach(() => {
         harness.self = makeSelf(ON);
         harness.promptModels = [{ PromptID: DECISION_PROMPT_ID, ModelID: DECISION_MODEL_ID, VendorID: DECISION_VENDOR_ID, Status: 'Active' }];
+    });
+
+    it('does not start the index read or embedding if the run was cancelled during permission checks', async () => {
+        const run = new AbortController();
+        harness.onFilter = () => run.abort('user cancelled');
+        harness.maxChoiceOptions = 3;
+        harness.catalog.push(LATECOMER);
+        const searches: SearchEntityParams[] = [];
+        const params = makeParams({ cancellationToken: run.signal });
+        Object.assign(params.provider!, harness.searchingProvider([BILLING.ID, MARKETING.ID, RESEARCH.ID], searches));
+        const ask = vi.spyOn(AgentDecisionService.prototype, 'Ask');
+        const { agent, runner } = makeAgent();
+
+        const result = await agent.Execute(params);
+
+        expect(result.success).toBe(false);
+        expect(harness.filterCalls).toHaveLength(1);
+        expect(searches).toHaveLength(0);
+        expect(ask).not.toHaveBeenCalled();
+        expect(suggestionsInFirstPrompt(runner)).toHaveLength(0);
     });
 
     it('offers the whole catalog when it fits the cap, and runs no search', async () => {

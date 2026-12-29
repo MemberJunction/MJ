@@ -315,7 +315,7 @@ Register the callback URI `<MJAPI_PUBLIC_URL>/oauth/connected-accounts/<typeCode
 
 | Connector (`typeCode`) | Redirect URI | Credential Lookup Names (`MJ: Credentials`) or Env Prefix | Provider Portal Notes |
 |---|---|---|---|
-| **Microsoft 365** (`microsoft365`) | `https://<api>/oauth/connected-accounts/microsoft365/callback` | `OAuth - Microsoft 365`, `ConnectedAccount:Microsoft 365`, `OAuth:microsoft365` · `OAUTH_MICROSOFT365_*` | Entra ID App Registration (Web redirect URI). Delegated Graph permissions: `User.Read`, `Mail.ReadWrite`, `Calendars.ReadWrite`, `OnlineMeetings.ReadWrite`, `OnlineMeetingTranscript.Read.All`, `ChannelMessage.Read.All`, plus `offline_access`. Use `TENANT_ID=common` for multi-tenant SaaS (and restrict via `MJ: Communication Providers.AllowedOAuthTenantIDs`), or pin a single directory GUID. |
+| **Microsoft 365** (`microsoft365`) | `https://<api>/oauth/connected-accounts/microsoft365/callback` | `OAuth - Microsoft 365`, `ConnectedAccount:Microsoft 365`, `OAuth:microsoft365` · `OAUTH_MICROSOFT365_*` | Entra ID App Registration (Web redirect URI). Delegated Microsoft Graph permissions: **Default** (`openid`, `profile`, `email`, `offline_access`, `User.Read`, `User.ReadBasic.All` for colleague profiles/photos via `GET /v1.0/users/{id}/photo/$value`, `Mail.ReadWrite`, `Calendars.ReadWrite`) plus **Optional / Incremental** (`Mail.Read`, `Mail.Send`, `Mail.ReadWrite.Shared`, `Mail.Send.Shared`, `Calendars.Read`, `OnlineMeetings.ReadWrite`, `OnlineMeetingTranscript.Read.All`, `Team.ReadBasic.All`, `Channel.ReadBasic.All`, `ChannelMessage.Read.All`, `ChannelMessage.Send`, `Chat.Read`, `Chat.ReadWrite`, `ChatMessage.Send`). Use `TENANT_ID=common` for multi-tenant SaaS (and restrict via `MJ: Communication Providers.AllowedOAuthTenantIDs`), or pin a single directory GUID. |
 | **Google** (`google`) | `https://<api>/oauth/connected-accounts/google/callback` | `OAuth - Google`, `ConnectedAccount:Google`, `OAuth:google` · `OAUTH_GOOGLE_*` | Google Cloud Console OAuth 2.0 Web Client. Enable Gmail, Google Calendar, and Google Meet REST APIs; `extraAuthorizeParams` requests `access_type=offline&prompt=consent` for refresh tokens. |
 | **Slack** (`slack`) | `https://<api>/oauth/connected-accounts/slack/callback` | `OAuth - Slack`, `ConnectedAccount:Slack`, `OAuth:slack` · `OAUTH_SLACK_*` | Slack App OAuth & Permissions. Grant User Token Scopes (`channels:read`, `channels:history`, `users:read`). |
 | **Zoom** (`zoom`) | `https://<api>/oauth/connected-accounts/zoom/callback` | `OAuth - Zoom`, `ConnectedAccount:Zoom`, `OAuth:zoom` · `OAUTH_ZOOM_*` | Zoom Marketplace General/OAuth App (`basic` token auth). Add `user:read`, `meeting:read`, `meeting:write`, `cloud_recording:read`. |
@@ -324,7 +324,7 @@ Register the callback URI `<MJAPI_PUBLIC_URL>/oauth/connected-accounts/<typeCode
 
 ### Step 3 — Enable Account Types & Communication Provider Opt-Ins
 
-1. Users holding **`Connected Accounts: Manage Organization Connectors`** (granted to **`Developer`** by default), `Owner`, or `System` can enable connectors directly in **My Connected Accounts → Organization Connectors** (`POST /oauth/connected-accounts/:typeCode/org-enabled` with `{ "enabled": true }`), whereas direct entity-level edits to `MJ: User Connected Account Types.IsEnabledForOrg` require an **`Owner`** admin (or `System`).
+1. Users holding **`Connected Accounts: Manage Organization Connectors`** (granted to **`Developer`** by default), `Owner`, or `System` can enable connectors directly in **My Connected Accounts → Organization Connectors** (`POST /oauth/connected-accounts/:typeCode/org-enabled` with `{ "enabled": true }`), whereas direct entity-level edits to `MJ: User Connected Account Types.IsEnabledForOrg` require an **`Owner`** admin (or `System`). Both `IsEnabledForOrg` and `AllowMultiplePerUser` are omitted from `metadata/user-connected-account-types/.user-connected-account-types.json` (relying on database `DEFAULT 0` for fresh installs) so `mj sync push` and release upgrades never overwrite live organization connector toggles.
 2. For personal delegated **Mail & Calendar** execution, inspect the target `MJ: Communication Providers` record (such as `Microsoft Graph` or `Gmail`) and explicitly opt in:
    - Set **`AllowUserDelegatedOAuth = 1`**.
    - Configure **`AllowedEmailDomains`** (comma-separated corporate domains; `IsDelegatedEmailDomainAllowed` splits on commas only) and, for Microsoft Entra ID, **`AllowedOAuthTenantIDs`** if external personal accounts should be blocked.
@@ -356,7 +356,19 @@ To add an internal or third-party connector (such as Salesforce, Notion, Jira, o
 
 ## Companion Guides
 
+- **[MemberJunction Unified Inbox Guide](UNIFIED_INBOX_GUIDE.md)** — Multi-channel inbox workspace, deterministic Front Door context, Personal Context Graph, pre-filtered semantic search, `BaseInboxMessageAction`, and the unbypassable entity-layer Agent Binding Guard.
+- **[Extensible Inbox Triage & Automation Guide](INBOX_EXTENSIBLE_TRIAGE_GUIDE.md)** — Org safety ceilings, declarative provider actions, compiled `MJ: Inbox Rules`, and Conversational Coach.
 - **[MemberJunction Chief of Staff Guide](CHIEF_OF_STAFF_GUIDE.md)** — Executive overview, `My Agents`, inbound channels, Field Suggestions, Work Surfaces, and rollout playbook.
 - **[Notetaker, Transcript & Meeting Provider Architecture Guide](NOTETAKER_AND_TRANSCRIPT_ARCHITECTURE_GUIDE.md)** — How meeting providers and transcript sources consume per-user connected accounts before `OrgCredentialID`.
 - **[Native Database Row-Level Security (RLS) Guide](NATIVE_RLS_GUIDE.md)** — SQL Server and PostgreSQL native RLS across `MJ: User Connected Accounts`, `Tokens`, and `Bindings`.
 - **[Unified Permissions Guide](UNIFIED_PERMISSIONS_GUIDE.md)** — Authorizations, Entity Permissions / RLS, and per-record permissions across MemberJunction.
+
+---
+
+## Related Guides & Package References
+
+- [User and Role Administration Guide](USER_AND_ROLE_ADMINISTRATION_GUIDE.md) — User identity and lifecycle
+- [Unified Permissions Guide](UNIFIED_PERMISSIONS_GUIDE.md) — Access control for connected account actions
+- [External Data Sources Guide](EXTERNAL_DATA_SOURCES_GUIDE.md) — Using user credentials against external systems
+- [`packages/Credentials/Engine/README.md`](../packages/Credentials/Engine/README.md) — Credential storage and retrieval engine
+- [`packages/Encryption/README.md`](../packages/Encryption/README.md) — At-rest encryption for OAuth tokens and secrets

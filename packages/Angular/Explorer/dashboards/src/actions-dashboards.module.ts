@@ -40,7 +40,6 @@ import { ActionsOverviewComponent } from './Actions/components/actions-overview.
 import { ActionExecutionMonitoringComponent } from './Actions/components/execution-monitoring.component';
 import { CodeManagementComponent } from './Actions/components/code-management.component';
 import { EntityIntegrationComponent } from './Actions/components/entity-integration.component';
-import { SecurityPermissionsComponent } from './Actions/components/security-permissions.component';
 import { ActionsListViewComponent } from './Actions/components/actions-list-view.component';
 import { ExecutionsListViewComponent } from './Actions/components/executions-list-view.component';
 import { CategoriesListViewComponent } from './Actions/components/categories-list-view.component';
@@ -69,7 +68,6 @@ import {
     ActionExecutionMonitoringComponent,
     CodeManagementComponent,
     EntityIntegrationComponent,
-    SecurityPermissionsComponent,
     ActionsListViewComponent,
     ExecutionsListViewComponent,
     CategoriesListViewComponent,
@@ -121,7 +119,6 @@ import {
     ActionExecutionMonitoringComponent,
     CodeManagementComponent,
     EntityIntegrationComponent,
-    SecurityPermissionsComponent,
     ActionExplorerComponent,
     ActionTreePanelComponent,
     ActionBreadcrumbComponent,

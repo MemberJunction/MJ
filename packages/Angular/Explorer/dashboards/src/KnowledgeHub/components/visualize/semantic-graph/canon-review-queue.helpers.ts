@@ -19,6 +19,18 @@ import { NormalizeUUID, SafeJSONParse } from '@memberjunction/global';
 
 export const DEFAULT_FLEET_DECISION_CLASS_MODE: MJGraphDecisionClassEntity['Mode'] = 'Review';
 
+/**
+ * The passage of a cited chunk that the extraction quoted as evidence, split around the quote so the review
+ * panel can highlight it (`CanonReviewBriefEvidenceHighlight` in `@memberjunction/ai-agents`).
+ */
+export interface ParsedReviewBriefEvidenceHighlight {
+    readonly Status: string;
+    readonly Quote: string | null;
+    readonly Before: string;
+    readonly Match: string;
+    readonly After: string;
+}
+
 /** Structured evidence link inside a parsed Canon ReviewBrief (Slice 5.2 / D33). */
 export interface ParsedReviewBriefEvidenceLink {
     readonly SourceEntityName: string;
@@ -26,6 +38,103 @@ export interface ParsedReviewBriefEvidenceLink {
     readonly Label: string;
     readonly AuthorityTier: string | null;
     readonly Excerpt: string | null;
+    /** The supporting passage with the quote marked, when the extraction recorded located evidence. */
+    readonly Highlight: ParsedReviewBriefEvidenceHighlight | null;
+}
+
+/** Shape of a highlight as stored in the brief JSON, before validation. */
+interface RawEvidenceHighlight {
+    Status?: string;
+    Quote?: string | null;
+    Before?: string;
+    Match?: string;
+    After?: string;
+}
+
+/** Validates a highlight read from brief JSON; returns `null` unless it has a non-empty match and string context. */
+export function ParseEvidenceHighlight(raw: RawEvidenceHighlight | null | undefined): ParsedReviewBriefEvidenceHighlight | null {
+    if (!raw || typeof raw !== 'object' || typeof raw.Match !== 'string' || raw.Match.trim().length === 0) {
+        return null;
+    }
+    return {
+        Status: typeof raw.Status === 'string' ? raw.Status : 'Exact',
+        Quote: typeof raw.Quote === 'string' ? raw.Quote : null,
+        Before: typeof raw.Before === 'string' ? raw.Before : '',
+        Match: raw.Match,
+        After: typeof raw.After === 'string' ? raw.After : '',
+    };
+}
+
+const MAX_PROVENANCE_SNIPPET_CHARS = 600; // Caps rendered provenance quote in the graph explorer drawer
+
+/**
+ * Text shown for a concept's `SourcedFrom` chunk in the graph explorer.
+ *
+ * Security: verbatim source text MUST come strictly from `readableChunkText` (loaded via `RunView`
+ * on `MJ: Content Item Chunks` as the viewing user so entity permissions, RLS, and FLS apply).
+ * When `readableChunkText` is absent or the viewer cannot read the chunk, returns only the neutral
+ * chunk reference + confidence — never reading unverified verbatim text off the graph edge.
+ */
+export function BuildProvenanceSnippet(
+    attributesJson: string | null | undefined,
+    chunkID: string,
+    confidence: number | null | undefined,
+    readableChunkText?: string | null,
+): string {
+    const passage = readEvidencePassageFromReadableChunk(attributesJson, readableChunkText);
+    if (passage) {
+        return `\u201C${passage}\u201D`;
+    }
+    return `Chunk ${chunkID.slice(0, 8)} (Confidence: ${Math.round((confidence ?? 1) * 100)}%)`;
+}
+
+function readEvidencePassageFromReadableChunk(
+    attributesJson: string | null | undefined,
+    readableChunkText: string | null | undefined,
+): string | null {
+    if (!attributesJson || typeof readableChunkText !== 'string' || readableChunkText.length === 0) {
+        return null;
+    }
+    const parsed = SafeJSONParse<{
+        Evidence?: { Status?: string; StartOffset?: number | null; EndOffset?: number | null; SourceText?: string | null };
+    }>(attributesJson);
+    const evidence = parsed?.Evidence;
+    const grounded = evidence?.Status === 'Exact' || evidence?.Status === 'Normalized' || evidence?.Status === 'Fuzzy';
+    if (!grounded) {
+        return null;
+    }
+    const start = typeof evidence?.StartOffset === 'number' && Number.isInteger(evidence.StartOffset) ? evidence.StartOffset : null;
+    const end = typeof evidence?.EndOffset === 'number' && Number.isInteger(evidence.EndOffset) ? evidence.EndOffset : null;
+    let slice = '';
+    if (start !== null && end !== null && start >= 0 && end > start && end <= readableChunkText.length) {
+        slice = readableChunkText.slice(start, end).trim();
+    } else if (typeof evidence?.SourceText === 'string' && evidence.SourceText.length > 0) {
+        // Legacy edge fallback: only display if the exact passage actually exists in the viewer-readable chunk text.
+        const idx = readableChunkText.indexOf(evidence.SourceText);
+        if (idx >= 0) {
+            slice = readableChunkText.slice(idx, idx + evidence.SourceText.length).trim();
+        }
+    }
+    if (!slice) {
+        return null;
+    }
+    return slice.length > MAX_PROVENANCE_SNIPPET_CHARS
+        ? `${slice.slice(0, MAX_PROVENANCE_SNIPPET_CHARS - 1).trimEnd()}\u2026`
+        : slice;
+}
+
+/** Plain-language label for how an extraction's quote was found in the source text. */
+export function DescribeEvidenceMatch(status: string): string {
+    switch (status) {
+        case 'Exact':
+            return 'Quoted verbatim from the source';
+        case 'Normalized':
+            return 'Quoted from the source (formatting differs)';
+        case 'Fuzzy':
+            return 'Close match in the source (some words differ)';
+        default:
+            return 'Supporting passage';
+    }
 }
 
 /** Dependent record impacted by a proposed Canon change. */
@@ -190,6 +299,7 @@ interface RawReviewBriefShape {
         Label?: string;
         AuthorityTier?: string | null;
         Excerpt?: string | null;
+        Highlight?: RawEvidenceHighlight | null;
     }>;
     ExcerptsWithheld?: boolean;
     ExcerptsWithheldReason?: string | null;
@@ -282,6 +392,7 @@ export function ParseCanonReviewBrief(
                 Label: e.Label ?? e.SourceRecordID ?? 'Evidence',
                 AuthorityTier: e.AuthorityTier ?? null,
                 Excerpt: e.Excerpt ?? null,
+                Highlight: ParseEvidenceHighlight(e.Highlight),
             })),
             ExcerptsWithheld: parsed.ExcerptsWithheld === true,
             ExcerptsWithheldReason: typeof parsed.ExcerptsWithheldReason === 'string' && parsed.ExcerptsWithheldReason.trim().length > 0

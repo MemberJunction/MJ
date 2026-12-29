@@ -128,7 +128,8 @@ export class BaseAgentMessagingHelper {
     public QueueStepSave(
         _ctx: AgentRunContext,
         _stepEntity: MJAIAgentRunStepEntityExtended,
-        _applyMutation?: (stepEntity: MJAIAgentRunStepEntityExtended) => void
+        _applyMutation?: (stepEntity: MJAIAgentRunStepEntityExtended) => void,
+        _prerequisite?: MJAIAgentRunStepEntityExtended
     ): void {
         throw new Error('BaseAgentMessagingHelper.QueueStepSave must be implemented by a registered subclass.');
     }

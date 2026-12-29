@@ -303,6 +303,36 @@ export class ConversationAgentPickerComponent implements OnInit {
     @Input() Placement: 'above' | 'below' = 'below';
 
     /**
+     * Active replying/routed agent ID for the next composer turn (e.g. from `@Agent` tag or
+     * mid-thread continuity). When set, the pill syncs its displayed label, icon, and selection
+     * indicator to this active agent instead of staying stuck on `Conversation.DefaultAgentID`.
+     */
+    @Input()
+    set ActiveAgentID(value: string | null) {
+        if (this._activeAgentId === value) {
+            return;
+        }
+        this._activeAgentId = value ?? null;
+        this.cdr.markForCheck();
+    }
+    get ActiveAgentID(): string | null {
+        return this._activeAgentId;
+    }
+
+    /** Optional display name fallback for `ActiveAgentID` when the agent is not yet in the local catalog. */
+    @Input()
+    set ActiveAgentName(value: string | null) {
+        if (this._activeAgentName === value) {
+            return;
+        }
+        this._activeAgentName = value ?? null;
+        this.cdr.markForCheck();
+    }
+    get ActiveAgentName(): string | null {
+        return this._activeAgentName;
+    }
+
+    /**
      * The agents the chat allows (the chat area's `AllowedAgentIDs`). Only these can be pinned.
      * Null (the default) offers every eligible agent.
      */
@@ -338,6 +368,8 @@ export class ConversationAgentPickerComponent implements OnInit {
     private readonly notifications = inject(MJNotificationService);
     private readonly agentService = inject(ConversationAgentService, { optional: true });
     private _allowedAgentIDs: readonly string[] | null = null;
+    private _activeAgentId: string | null = null;
+    private _activeAgentName: string | null = null;
     /** Every top-level, active agent, before the allowed list narrows it. */
     private catalogAgents: MJAIAgentEntityExtended[] = [];
 
@@ -451,33 +483,57 @@ export class ConversationAgentPickerComponent implements OnInit {
         this.cdr.markForCheck();
     }
 
+    private isPersonalOwnedInstance(agent: MJAIAgentEntityExtended): boolean {
+        const currentUserId = this.CurrentUser?.ID;
+        return (
+            Boolean(agent.BaseAgentID) &&
+            (agent.InstantiationMode ?? 'None') === 'None' &&
+            Boolean(currentUserId && agent.OwnerUserID && UUIDsEqual(agent.OwnerUserID, currentUserId))
+        );
+    }
+
     public get MyEligibleAgents(): MJAIAgentEntityExtended[] {
-        return this.EligibleAgents.filter(a => Boolean(a.BaseAgentID));
+        return this.EligibleAgents.filter(a => this.isPersonalOwnedInstance(a));
     }
 
     public get CatalogEligibleAgents(): MJAIAgentEntityExtended[] {
-        return this.EligibleAgents.filter(a => !a.BaseAgentID);
+        return this.EligibleAgents.filter(a => !this.isPersonalOwnedInstance(a));
     }
 
     private get currentPinnedAgent(): MJAIAgentEntityExtended | undefined {
         const id = this.Conversation?.DefaultAgentID;
         if (!id) return undefined;
+        return this.findAgentById(id);
+    }
+
+    private get effectiveDisplayedAgent(): MJAIAgentEntityExtended | undefined {
+        if (this._activeAgentId) {
+            return this.findAgentById(this._activeAgentId);
+        }
+        return this.currentPinnedAgent;
+    }
+
+    private findAgentById(id: string): MJAIAgentEntityExtended | undefined {
         return this.EligibleAgents.find(a => UUIDsEqual(a.ID, id))
             ?? (AIEngineBase.Instance.ReadableAgents ?? []).find(a => UUIDsEqual(a.ID, id));
     }
 
     public get CurrentAgentLabel(): string {
+        if (this._activeAgentId) {
+            return this.effectiveDisplayedAgent?.Name ?? this._activeAgentName?.trim() ?? 'Agent';
+        }
         if (!this.Conversation?.DefaultAgentID) return 'Auto';
         return this.currentPinnedAgent?.Name ?? 'Pinned agent';
     }
 
     public get CurrentAgentLogoUrl(): string | null {
-        const url = this.currentPinnedAgent?.LogoURL?.trim();
+        const url = this.effectiveDisplayedAgent?.LogoURL?.trim();
         return url ? url : null;
     }
 
     public get CurrentAgentIconClass(): string {
-        return this.currentPinnedAgent ? this.IconClassFor(this.currentPinnedAgent) : 'fa-solid fa-robot';
+        const agent = this.effectiveDisplayedAgent;
+        return agent ? this.IconClassFor(agent) : 'fa-solid fa-robot';
     }
 
     public BaseAgentNameFor(agent: MJAIAgentEntityExtended): string | null {
@@ -486,6 +542,9 @@ export class ConversationAgentPickerComponent implements OnInit {
     }
 
     public get ButtonTitle(): string {
+        if (this._activeAgentId) {
+            return `Replying to ${this.CurrentAgentLabel}. Click to change.`;
+        }
         return this.Conversation?.DefaultAgentID
             ? `This conversation routes to ${this.CurrentAgentLabel}. Click to change.`
             : 'No agent pinned — messages route via the standard rules. Click to pin an agent.';
@@ -501,6 +560,9 @@ export class ConversationAgentPickerComponent implements OnInit {
     }
 
     public IsSelected(agent: MJAIAgentEntityExtended): boolean {
+        if (this._activeAgentId) {
+            return UUIDsEqual(agent.ID, this._activeAgentId);
+        }
         return !!this.Conversation?.DefaultAgentID
             && UUIDsEqual(agent.ID, this.Conversation.DefaultAgentID);
     }
@@ -521,7 +583,13 @@ export class ConversationAgentPickerComponent implements OnInit {
         const conv = this.Conversation;
         if (!conv) return;
         const newId = agent?.ID ?? null;
-        if (conv.DefaultAgentID === newId) {
+        const defaultUnchanged =
+            (conv.DefaultAgentID == null && newId == null) ||
+            (conv.DefaultAgentID != null && newId != null && UUIDsEqual(conv.DefaultAgentID, newId));
+        if (defaultUnchanged) {
+            if (this._activeAgentId && (!newId || !UUIDsEqual(this._activeAgentId, newId))) {
+                this.AgentChanged.emit(newId);
+            }
             this.cdr.markForCheck();
             return;
         }

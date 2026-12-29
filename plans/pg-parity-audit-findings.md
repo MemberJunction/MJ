@@ -25,7 +25,7 @@ bug** (F10) and **1 SQL-Server CI gate hole** (F3) discovered along the way.
 
 
 Branch: `feat/pg-runtime-parity` = origin/next (dbf033cb38) + #3697 + #3590 + #3351 (all merged clean).
-Worktree: /Users/madhav/Projects/MJ-pg-audit · DB: postgres:17 container `mj-pg-audit` :5455
+Worktree: <worktrees>/MJ-pg-audit · DB: postgres:17 container `mj-pg-audit` :5455
 Build: exit 0, 0 TS errors.
 
 ---

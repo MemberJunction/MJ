@@ -824,6 +824,98 @@ describe('AssemblyAIRealtimeSession guard rails', () => {
         expect(resumedPrompt).not.toContain('step 2');
         await session.Close();
     });
+
+    describe('WaitForReady(timeoutMs, signal) contract', () => {
+        beforeEach(() => {
+            vi.useFakeTimers();
+        });
+
+        afterEach(() => {
+            vi.useRealTimers();
+        });
+
+        it('rejects with timeout when session.ready does not arrive within timeoutMs and cleans up timer', async () => {
+            const session = new AssemblyAIRealtimeSession({ system_prompt: 'p' });
+            const controller = new AbortController();
+            const removeSpy = vi.spyOn(controller.signal, 'removeEventListener');
+
+            const waitPromise = session.WaitForReady(200, controller.signal);
+            const assertion = expect(waitPromise).rejects.toThrow(/within 200ms/);
+
+            await vi.advanceTimersByTimeAsync(200);
+            await assertion;
+            expect(vi.getTimerCount()).toBe(0);
+            expect(removeSpy).toHaveBeenCalledTimes(1);
+        });
+
+        it('rejects immediately on pre-aborted AbortSignal and cancels cleanly on mid-wait abort', async () => {
+            const session = new AssemblyAIRealtimeSession({ system_prompt: 'p' });
+            const preAborted = new AbortController();
+            preAborted.abort('cancelled upfront');
+
+            await expect(session.WaitForReady(5000, preAborted.signal)).rejects.toMatchObject({ name: 'AbortError' });
+            expect(vi.getTimerCount()).toBe(0);
+
+            const midAbort = new AbortController();
+            const removeSpy = vi.spyOn(midAbort.signal, 'removeEventListener');
+            const waitPromise = session.WaitForReady(5000, midAbort.signal);
+            expect(vi.getTimerCount()).toBe(1);
+
+            midAbort.abort('cancelled mid-wait');
+            await expect(waitPromise).rejects.toMatchObject({ name: 'AbortError' });
+            expect(vi.getTimerCount()).toBe(0);
+            expect(removeSpy).toHaveBeenCalledTimes(1);
+        });
+
+        it('resolves when session.ready arrives and resolves immediately on subsequent WaitForReady(0)', async () => {
+            const socket = new FakeSocket();
+            const session = new AssemblyAIRealtimeSession({ system_prompt: 'p' });
+            session.AttachSocket(socket);
+            session.SendSessionUpdate();
+
+            const controller = new AbortController();
+            const removeSpy = vi.spyOn(controller.signal, 'removeEventListener');
+            const waitPromise = session.WaitForReady(5000, controller.signal);
+            expect(vi.getTimerCount()).toBe(1);
+
+            session.HandleServerEvent(readyEvent(), socket);
+            await expect(waitPromise).resolves.toBeUndefined();
+            expect(vi.getTimerCount()).toBe(0);
+            expect(removeSpy).toHaveBeenCalledTimes(1);
+
+            await expect(session.WaitForReady(0)).resolves.toBeUndefined();
+            await session.Close();
+        });
+
+        it('rejects in-flight and subsequent WaitForReady when sendFrame throws during Reconnect', async () => {
+            vi.useRealTimers();
+            const driver = new TestAssemblyAIRealtime('fake-api-key');
+            const session = (await startSession(driver, { SystemPrompt: 'Base prompt.' })) as AssemblyAIRealtimeSession;
+
+            const brokenSocket = new FakeSocket();
+            brokenSocket.send = () => {
+                throw new Error('socket send exploded during reconnect');
+            };
+            driver.Socket = brokenSocket;
+
+            let inFlightWait: Promise<void> | null = null;
+            brokenSocket.send = () => {
+                // Capture an untimed WaitForReady() right while Reconnect has deferred readiness
+                inFlightWait = session.WaitForReady();
+                inFlightWait.catch(() => undefined);
+                throw new Error('socket send exploded during reconnect');
+            };
+
+            const reconnectPromise = session.TriggerReconnect('duration-expiry');
+            await flushAsync();
+            expect(inFlightWait).not.toBeNull();
+            await expect(inFlightWait!).rejects.toThrow(/socket send exploded during reconnect/);
+            await expect(session.WaitForReady()).rejects.toThrow(/socket send exploded during reconnect/);
+            expect(brokenSocket.Closed).toBe(true);
+            await session.Close();
+            await expect(reconnectPromise).resolves.toBe(false);
+        });
+    });
 });
 
 

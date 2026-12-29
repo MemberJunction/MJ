@@ -2,6 +2,9 @@
   {
     "fields": {
       "Name": "Get Entity Schema For Form",
+      "Config": {
+        "sideEffectLevel": "read"
+      },
       "Description": "Read-only action consumed by the Form Builder agent. Returns the curated form-relevant schema for an entity: field list with normalised types (string | number | boolean | datetime | enum | foreign-key), FK references resolved to {entity, displayField}, value-list fields annotated with allowedValues, and audit / virtual / computed fields stripped. The shape matches the CuratedFormSchema type in @memberjunction/interactive-component-types/forms.",
       "DriverClass": "__GetEntitySchemaForForm",
       "Type": "Custom",
@@ -111,13 +114,16 @@
       "ID": "8A783A32-9A9F-4EBC-A7B9-CCA32F440827"
     },
     "sync": {
-      "lastModified": "2026-05-29T19:48:52.417Z",
-      "checksum": "7d82aa05a8cc5955aaaab7c9bdbb80c84a7d98431ca7ef7ce6f5edeff16ce8d7"
+      "lastModified": "2026-12-10T03:03:50.426Z",
+      "checksum": "05041bbcd6dd5ece6cdd6ec1cee197f5460a4ce4e4f46a62621b404d991a54ad"
     }
   },
   {
     "fields": {
       "Name": "Get Default Form Scaffold For Entity",
+      "Config": {
+        "sideEffectLevel": "read"
+      },
       "Description": "Read-only action that produces a working form-role ComponentSpec scaffolded from an entity's CodeGen metadata (Category, GeneratedFormSectionType, Sequence, FK relationships, value lists, EntitySetting icons). Mirrors the default Angular form layout. Agents call this first when authoring a net-new form, then modify the scaffold per user requirements — far fewer lint failures than writing JSX from scratch.",
       "DriverClass": "__GetDefaultFormScaffoldForEntity",
       "Type": "Custom",
@@ -227,13 +233,16 @@
       "ID": "3D01B77D-E8A5-4826-8DAA-CB71466C2003"
     },
     "sync": {
-      "lastModified": "2026-05-29T19:48:52.446Z",
-      "checksum": "546577dae6879936e099d884ee29825bb330b07980736c81f1f25e632a8419df"
+      "lastModified": "2026-12-10T03:03:50.439Z",
+      "checksum": "21ab49c003057f2b6601499139c62f430d54524f56409a5d5e489ec974c14a29"
     }
   },
   {
     "fields": {
       "Name": "Get Active Form For Entity",
+      "Config": {
+        "sideEffectLevel": "read"
+      },
       "Description": "Read-only action returning the currently-resolved interactive-form override (if any) for the (entity, requesting user) pair plus the full list of applicable variants. Returns null Active + empty Variants when no override exists. On an identity or permission entity (MJ: Users, Roles, Authorizations, API Keys and the like) only the caller's own User overrides apply, as on the form. Used by the Form Builder agent to decide between Create (no override exists) and Modify (an override already exists).",
       "DriverClass": "__GetActiveFormForEntity",
       "Type": "Custom",
@@ -371,8 +380,8 @@
       "ID": "BED1E6E0-D1B6-4D7D-B84A-851B8440EAAA"
     },
     "sync": {
-      "lastModified": "2026-10-06T20:21:42.875Z",
-      "checksum": "275cc1d31aa08615874c9cbcefcb6b516111c7bb0a2bf6a037c64296265f80d4"
+      "lastModified": "2026-12-10T03:03:50.455Z",
+      "checksum": "a215fdaeb97509264d68872b9520bd85d15f703b8edc7b7df1c829bf8990ecbe"
     }
   },
   {

@@ -18,6 +18,8 @@ import type {
 } from '@memberjunction/ai-core-plus';
 import type { ChatMessage } from '@memberjunction/ai';
 import { AIEngine } from '@memberjunction/aiengine';
+import { GetProviderScopedAIEngine, IsEngineBoundToProvider } from '../../learning/CanonProviderCatalogCache';
+import { ResolveProviderScopedAgentInheritanceChain } from '../../learning/CanonProviderAgentCascade';
 import { IsVerboseLoggingEnabled, LogError } from '@memberjunction/core';
 import type { MJAIAgentRelationshipEntity } from '@memberjunction/core-entities';
 import { GroupByUUID, IndexByUUID, UUIDSet, UUIDsEqual } from '@memberjunction/global';
@@ -27,7 +29,6 @@ import { BuildToolResultTurn } from '../../native-tools/tool-result-turns';
 import {
     FormatResponseFormSummary,
     GetMaxSubAgentConsultRounds,
-    type SubAgentConsultRecord,
 } from '../../sub-agent-consult';
 import type { AgentRunContext } from '../AgentRunContext';
 import { SafeResolveEffectiveAgentProperties } from '../AgentHelperResolver';
@@ -36,12 +37,14 @@ import {
     type ParallelSubAgentDispatch,
     type ParallelSubAgentExecution,
 } from '../base-agent-types';
+import { AgentParallelSubAgentChatHelper } from './AgentParallelSubAgentChatHelper';
 import type { BaseAgentSubAgentHelper } from './BaseAgentSubAgentHelper';
 
 /**
  * Collaborator handling sub-agent routing, resolution, and bounded parallel fan-out.
  */
 export class AgentParallelSubAgentHelper {
+    private readonly _chatHelper = new AgentParallelSubAgentChatHelper();
     public async ProcessSubAgentStep<SC = unknown, SR = unknown>(
         ctx: AgentRunContext,
         subAgentHelper: BaseAgentSubAgentHelper,
@@ -144,12 +147,16 @@ export class AgentParallelSubAgentHelper {
         allowAnyActiveAgent: boolean = false
     ): { subAgentEntity: MJAIAgentEntityExtended; relationship?: MJAIAgentRelationshipEntity } | undefined {
         const normalized = name.trim().toLowerCase();
-        const chainIDs =
-            typeof AIEngine.Instance.GetAgentInheritanceChain === 'function'
-                ? AIEngine.Instance.GetAgentInheritanceChain(params.agent.ID).map((a) => a.ID).reverse()
-                : [params.agent.ID];
+        const effectiveProvider = params.provider ?? ctx.ProviderToUse ?? ctx.ActiveProvider;
+        const catalog = GetProviderScopedAIEngine(effectiveProvider, params.contextUser);
+        const isSecondary = Boolean(effectiveProvider && !IsEngineBoundToProvider(AIEngine.Instance, effectiveProvider));
+        const chainIDs = isSecondary
+            ? ResolveProviderScopedAgentInheritanceChain(params.agent.ID, catalog.Agents ?? []).map((a) => a.ID).reverse()
+            : typeof catalog.GetAgentInheritanceChain === 'function'
+              ? catalog.GetAgentInheritanceChain(params.agent.ID).map((a) => a.ID).reverse()
+              : [params.agent.ID];
         const chainIdSet = new UUIDSet(chainIDs);
-        const activeAgents = AIEngine.Instance.Agents.filter((a) => a.Status === 'Active');
+        const activeAgents = (catalog.Agents ?? []).filter((a) => a.Status === 'Active');
         const activeChildAgents = activeAgents.filter((a) => a.ParentID != null && chainIdSet.Has(a.ParentID));
         const childAgent =
             activeChildAgents.find((a) => a.Name.trim().toLowerCase() === normalized) ??
@@ -160,7 +167,7 @@ export class AgentParallelSubAgentHelper {
 
         // Walk leaf-first across BaseAgentID inheritance chain using O(1) UUID indexes
         const activeRelationshipsByAgent = GroupByUUID(
-            AIEngine.Instance.AgentRelationships.filter((ar) => ar.Status === 'Active'),
+            (catalog.AgentRelationships ?? []).filter((ar) => ar.Status === 'Active'),
             (ar) => ar.AgentID
         );
         const activeAgentsById = IndexByUUID(activeAgents, (a) => a.ID);
@@ -304,7 +311,8 @@ export class AgentParallelSubAgentHelper {
                 ctx,
                 parentPayload as Record<string, unknown>,
                 contextPaths,
-                params
+                params,
+                subAgentEntity.ID
             );
             return { initialPayload, contextMessage, upstreamPaths: [] };
         }
@@ -366,7 +374,7 @@ export class AgentParallelSubAgentHelper {
                 runningPayload as Record<string, unknown>,
                 execution.relationship.SubAgentOutputMapping
             );
-            if (!payloadChange || !payloadChange.updateElements) {
+            if (!payloadChange) {
                 return { mergedPayload: runningPayload, stepPayloadAtEnd: execution.result.payload };
             }
             const mergeResult = ctx.PayloadManager.applyAgentChangeRequest<SR>(
@@ -393,12 +401,18 @@ export class AgentParallelSubAgentHelper {
                 effectiveScope
             ) as SR;
         }
+        const childStartBaseline = execution.baselinePayload != null
+            ? (effectiveScope
+                ? ctx.PayloadManager.reversePayloadScope(execution.baselinePayload, effectiveScope)
+                : execution.baselinePayload)
+            : undefined;
         const mergeResult = ctx.PayloadManager.mergeUpstreamPayload(
             execution.request.name,
             runningPayload,
             resultPayloadForMerge,
             execution.upstreamPaths,
-            params.verbose === true || IsVerboseLoggingEnabled()
+            params.verbose === true || IsVerboseLoggingEnabled(),
+            childStartBaseline as Partial<SR> | undefined
         );
         return { mergedPayload: mergeResult.result, stepPayloadAtEnd: resultPayloadForMerge };
     }
@@ -502,6 +516,9 @@ export class AgentParallelSubAgentHelper {
             previousDecision,
             subAgentPayloadOverride
         );
+        const baselinePayload = !relationship && initialPayload != null
+            ? ctx.Hooks.CloneSubAgentPayload(initialPayload)
+            : undefined;
         const result = await ctx.Hooks.ExecuteSubAgent(
             params,
             request as AgentSubAgentRequest<SC>,
@@ -511,7 +528,7 @@ export class AgentParallelSubAgentHelper {
             contextMessage ?? undefined,
             stepCount
         );
-        return { request, result, subAgentEntity, relationship, stepEntity, upstreamPaths };
+        return { request, result, subAgentEntity, relationship, stepEntity, upstreamPaths, baselinePayload };
     }
 
     public SynthesizeUnresolvedSubAgentExecution<SR>(
@@ -561,34 +578,7 @@ export class AgentParallelSubAgentHelper {
             if (execution.result.fileOutputs?.length) ctx.FileOutputs.push(...execution.result.fileOutputs);
 
             if (execution.result.agentRun?.FinalStep === 'Chat') {
-                const resolvedOption = ctx.Hooks.ResolveSubAgentChatHandlingOption(
-                    params.agent,
-                    execution.relationship
-                );
-                if (subAgentHelper.IsSubAgentConsultActive(ctx, resolvedOption, params)) {
-                    const round = (ctx.SubAgentConsultRounds.get(execution.subAgentEntity.ID) ?? 0) + 1;
-                    ctx.SubAgentConsultRounds.set(execution.subAgentEntity.ID, round);
-                    const maxRounds =
-                        SafeResolveEffectiveAgentProperties(params.agent)?.MaxSubAgentConsultRounds ??
-                        params.agent.MaxSubAgentConsultRounds ??
-                        GetMaxSubAgentConsultRounds();
-                    if (round <= maxRounds) {
-                        const childRunId = execution.result.agentRun?.ID || '';
-                        const question = execution.result.agentRun?.Message || null;
-                        const consultRecord: SubAgentConsultRecord = {
-                            childRunId,
-                            subAgentId: execution.subAgentEntity.ID,
-                            subAgentName: execution.request.name,
-                            round,
-                            question,
-                        };
-                        if (childRunId) {
-                            ctx.OpenSubAgentConsults.set(childRunId, consultRecord);
-                        }
-                        execution.consult = consultRecord;
-                        execution.maxConsultRounds = maxRounds;
-                    }
-                }
+                this._chatHelper.RecordParallelConsultState(ctx, subAgentHelper, params, execution);
             }
 
             const { mergedPayload: newMerged, stepPayloadAtEnd } = this.MergeParallelSubAgentResult(
@@ -612,6 +602,7 @@ export class AgentParallelSubAgentHelper {
     ): Promise<void> {
         if (!execution.stepEntity) return;
         execution.stepEntity.PayloadAtEnd = ctx.Hooks.SerializePayloadAtEnd(stepPayloadAtEnd);
+        const consultRecord = execution.consult ?? execution.EscalatedConsult;
         const shouldTerminate = execution.request.terminateAfter === true && !execution.consult;
         const execError = execution.result.agentRun?.ErrorMessage || execution.result.errorMessage;
         await ctx.Hooks.FinalizeStepEntity(
@@ -627,7 +618,7 @@ export class AgentParallelSubAgentHelper {
                 },
                 shouldTerminate,
                 nextStep: shouldTerminate ? 'success' : 'retry',
-                ...(execution.consult && { consult: execution.consult }),
+                ...(consultRecord && { consult: consultRecord }),
             }
         );
     }
@@ -722,7 +713,25 @@ export class AgentParallelSubAgentHelper {
             };
         }
 
-        const shouldTerminateParent = allExecutions.some((e) => e.request.terminateAfter === true && !e.consult);
+        const chatOutcome = await this._chatHelper.ResolveParallelChatOutcome<SC, SR>(
+            ctx,
+            subAgentHelper,
+            params,
+            previousDecision,
+            allExecutions,
+            mergedPayload,
+            anyFailure
+        );
+        if (chatOutcome) {
+            return chatOutcome;
+        }
+
+        const hasActiveConsult = allExecutions.some((e) => Boolean(e.consult));
+        const shouldTerminateParent =
+            !hasActiveConsult &&
+            allExecutions.some(
+                (e) => e.request.terminateAfter === true && e.ValidatedChatStep?.step !== 'Retry'
+            );
         const subAgentNames = allExecutions.map((e) => e.request.name).join(', ');
         return {
             step: anyFailure ? 'Failed' : shouldTerminateParent ? 'Success' : 'Retry',

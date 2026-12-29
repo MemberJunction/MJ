@@ -36,6 +36,7 @@ import type {
 import type { ActionResult, MJActionEntityExtended } from '@memberjunction/actions-base';
 import type { ChatMessage, ChatToolChoice, DecisionQuestion } from '@memberjunction/ai';
 import type { AIEngine } from '@memberjunction/aiengine';
+import type { AgentBaseCatalogEngine } from '../../learning/CanonLearningPromptUtils';
 import type { AIDecisionRunResult } from '@memberjunction/ai-prompts';
 import type { UserInfo } from '@memberjunction/core';
 import type {
@@ -141,12 +142,12 @@ export class AgentPromptHelper extends BaseAgentPromptHelper {
         return this._contextAndDiscovery.InjectContextMemory(ctx, input, agent, userId, companyId, contextUser, conversationMessages, primaryScopeEntityId, primaryScopeRecordId, secondaryScopes, secondaryScopeConfig, sharedOnly);
     }
 
-    public override GetEffectiveAgentPrompts(_ctx: AgentRunContext, agentId: string): MJAIAgentPromptEntity[] {
-        return this._contextAndDiscovery.GetEffectiveAgentPrompts(agentId);
+    public override GetEffectiveAgentPrompts(ctx: AgentRunContext, agentId: string): MJAIAgentPromptEntity[] {
+        return this._contextAndDiscovery.GetEffectiveAgentPrompts(agentId, ctx?.ProviderToUse, ctx?.ExecuteParams?.contextUser);
     }
 
-    public override GetEffectiveAgentActions(_ctx: AgentRunContext, agentId: string): MJAIAgentActionEntity[] {
-        return this._contextAndDiscovery.GetEffectiveAgentActions(agentId);
+    public override GetEffectiveAgentActions(ctx: AgentRunContext, agentId: string): MJAIAgentActionEntity[] {
+        return this._contextAndDiscovery.GetEffectiveAgentActions(agentId, ctx?.ProviderToUse, ctx?.ExecuteParams?.contextUser);
     }
 
     public override IndexEffectiveAgentActions(ctx: AgentRunContext, agentId: string): ReturnType<typeof ActionLifecycleResolver.IndexEffectiveAgentActions> {
@@ -193,8 +194,8 @@ export class AgentPromptHelper extends BaseAgentPromptHelper {
         return this._contextAndDiscovery.RunDecisionDiscovery(ctx, this, agent, contextUser, promptParams, hostAllowedIDs, rawEdgeHint);
     }
 
-    public override BoundDecisionDiscovery(ctx: AgentRunContext, discover: (signal: AbortSignal) => Promise<DecisionDiscoveryOutcome>, step?: MJAIAgentRunStepEntityExtended): Promise<DecisionDiscoveryOutcome> {
-        return this._contextAndDiscovery.BoundDecisionDiscovery(ctx, this, discover, step);
+    public override BoundDecisionDiscovery(ctx: AgentRunContext, discover: (signal: AbortSignal) => Promise<DecisionDiscoveryOutcome>, step?: MJAIAgentRunStepEntityExtended, timeoutMS?: number): Promise<DecisionDiscoveryOutcome> {
+        return this._contextAndDiscovery.BoundDecisionDiscovery(ctx, this, discover, step, timeoutMS);
     }
 
     public override DiscoverAgent(ctx: AgentRunContext, agent: MJAIAgentEntityExtended, contextUser: UserInfo, promptName: string, hostAllowedIDs: string[] | undefined, rawEdgeHint: unknown, signal: AbortSignal): Promise<DecisionDiscoveryOutcome> {
@@ -205,8 +206,8 @@ export class AgentPromptHelper extends BaseAgentPromptHelper {
         return this._contextAndDiscovery.DecisionDiscoveryOptionSet(ctx, agent, contextUser, promptName, hostAllowedIDs, runnableAgents, declaredCap, preferredCandidateIDs);
     }
 
-    public override StartDecisionDiscoveryStep(ctx: AgentRunContext, contextUser: UserInfo, promptName: string): Promise<MJAIAgentRunStepEntityExtended | undefined> {
-        return this._contextAndDiscovery.StartDecisionDiscoveryStep(ctx, contextUser, promptName);
+    public override StartDecisionDiscoveryStep(ctx: AgentRunContext, contextUser: UserInfo, promptName: string, timeoutMS?: number): Promise<MJAIAgentRunStepEntityExtended | undefined> {
+        return this._contextAndDiscovery.StartDecisionDiscoveryStep(ctx, contextUser, promptName, timeoutMS);
     }
 
     public override FinishDecisionDiscoveryStep(ctx: AgentRunContext, step: MJAIAgentRunStepEntityExtended | undefined, outcome: DecisionDiscoveryOutcome): Promise<void> {
@@ -413,11 +414,11 @@ export class AgentPromptHelper extends BaseAgentPromptHelper {
         return this._catalogAndNarrowing.NarrowedCatalogSection(ctx, kind, items, full, format);
     }
 
-    public override BuildAgentBaseCatalog(ctx: AgentRunContext, agent: MJAIAgentEntityExtended, engine: AIEngine): AgentBaseCatalog {
+    public override BuildAgentBaseCatalog(ctx: AgentRunContext, agent: MJAIAgentEntityExtended, engine: AgentBaseCatalogEngine): AgentBaseCatalog {
         return this._catalogAndNarrowing.BuildAgentBaseCatalog(ctx, agent, engine);
     }
 
-    public override ApplySubAgentChanges(ctx: AgentRunContext, baseSubAgents: MJAIAgentEntityExtended[], subAgentChanges: SubAgentChange[], agentId: string, isRoot: boolean, engine: AIEngine): MJAIAgentEntityExtended[] {
+    public override ApplySubAgentChanges(ctx: AgentRunContext, baseSubAgents: MJAIAgentEntityExtended[], subAgentChanges: SubAgentChange[], agentId: string, isRoot: boolean, engine: AgentBaseCatalogEngine): MJAIAgentEntityExtended[] {
         return this._catalogAndNarrowing.ApplySubAgentChanges(ctx, baseSubAgents, subAgentChanges, agentId, isRoot, engine);
     }
 
@@ -529,8 +530,8 @@ export class AgentPromptHelper extends BaseAgentPromptHelper {
         return this._decisions.AllotDecisionCalls(ctx, requests, finalPayload, agentTypePromptParams, budget, params);
     }
 
-    public override DecisionCallsWanted(_ctx: AgentRunContext, request: AgentDecisionRequest, finalPayload: unknown, agentTypePromptParams: Record<string, unknown> | undefined): number {
-        return this._decisions.DecisionCallsWanted(request, finalPayload, agentTypePromptParams);
+    public override DecisionCallsWanted(ctx: AgentRunContext, request: AgentDecisionRequest, finalPayload: unknown, agentTypePromptParams: Record<string, unknown> | undefined): number {
+        return this._decisions.DecisionCallsWanted(request, finalPayload, agentTypePromptParams, ctx.ScratchpadManager?.GetData());
     }
 
     public override OverBudgetDecisionResult(_ctx: AgentRunContext, request: AgentDecisionRequest, index: number, budget: number): AgentDecisionResult {
@@ -573,8 +574,8 @@ export class AgentPromptHelper extends BaseAgentPromptHelper {
         this._decisions.LinkLateDecisionPromptRun(ctx, step, late);
     }
 
-    public override ResolveDecisionState(_ctx: AgentRunContext, state: string | undefined, finalPayload: unknown): { State: string } | { Error: string } {
-        return this._decisions.ResolveDecisionState(state, finalPayload);
+    public override ResolveDecisionState(ctx: AgentRunContext, state: string | undefined, finalPayload: unknown): { State: string } | { Error: string } {
+        return this._decisions.ResolveDecisionState(state, finalPayload, ctx.ScratchpadManager?.GetData());
     }
 
     public override ResolvePayloadPath(_ctx: AgentRunContext, path: string, finalPayload: unknown): unknown {

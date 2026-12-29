@@ -256,3 +256,10 @@
     border-color: var(--mj-brand-primary);
     color: var(--mj-brand-primary);
 }
+
+.mj-record-tags-embedded {
+    display: block;
+    height: 100%;
+    overflow: auto;
+    background: var(--mj-bg-surface);
+}

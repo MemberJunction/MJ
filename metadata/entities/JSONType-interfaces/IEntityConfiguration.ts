@@ -25,8 +25,12 @@
  *   `__mj_UpdatedAt` (when present on the entity) directly from `<BaseTable>`, avoiding the
  *   expensive `BaseView` JOINs and large column reads while still returning exact DB-generated
  *   keys and timestamps for optimistic concurrency / inconsistency checks.
+ * - `'datestamps_only_on_update'`: Returns the full `<BaseView>` row on `Create` (so virtual
+ *   joined display fields and computed columns hydrate cleanly on initial insert), while returning
+ *   only the primary key(s) plus `__mj_CreatedAt` / `__mj_UpdatedAt` from `<BaseTable>` on
+ *   `Update` (skipping expensive multi-JOIN / recursive-CTE view re-reads on updates).
  */
-export type EntitySaveReturnMode = 'full' | 'datestamps_only';
+export type EntitySaveReturnMode = 'full' | 'datestamps_only' | 'datestamps_only_on_update';
 
 export interface IEntityConfiguration {
     /**
@@ -61,6 +65,8 @@ export interface IEntityConfiguration {
      * - `'full'` (default when omitted): Re-queries `SELECT * FROM <BaseView>` after `INSERT`/`UPDATE`.
      * - `'datestamps_only'`: Selects only the primary key(s) and `__mj_CreatedAt`/`__mj_UpdatedAt`
      *   directly from `<BaseTable>`, preserving in-memory field values on the saved entity.
+     * - `'datestamps_only_on_update'`: Returns full `<BaseView>` on `Create` and datestamps-only
+     *   from `<BaseTable>` on `Update`, preserving hydrated virtual fields in memory across updates.
      */
     SaveReturnMode?: EntitySaveReturnMode;
 
@@ -79,6 +85,47 @@ export interface IEntityConfiguration {
      * Optional declarative cross-entity parent-state lock policies evaluated with transaction/batch memoization.
      */
     CrossEntityPolicies?: IDeclarativeParentStateLockConfiguration[];
+
+    /**
+     * Optional per-entity override controlling CodeGen-managed system user-audit columns
+     * (`__mj_CreatedByUserID` and `__mj_UpdatedByUserID`):
+     * - `true`: opts this entity IN even when global `trackUserAuditColumns` is `false`.
+     * - `false`: opts this entity OUT even when global `trackUserAuditColumns` is `true`.
+     * - omitted / `null`: inherits global `trackUserAuditColumns` (`false` by default).
+     *
+     * **Opt-out behavior (`true` -> `false`):** CodeGen stops generating SP/trigger session-user
+     * assignments, drops the session-user `DEFAULT` constraint, relaxes `NOT NULL` columns back
+     * to `NULL`, and disables runtime session stamping for this entity (`HasUserAuditFields`
+     * returns `false`), while preserving the existing columns and historical values intact.
+     * Note: turning off only the global `trackUserAuditColumns` flag (leaving per-entity
+     * `TrackUserAuditColumns` unset) drops the `DEFAULT` and relaxes `NOT NULL` at CodeGen time,
+     * while runtime `HasUserAuditFields` remains `true` for remaining physical columns unless
+     * `Entity.Configuration.TrackUserAuditColumns: false` is set explicitly.
+     *
+     * **Schema/runtime notes:** Opting in adds two `LEFT JOIN`s to `User` in the base view
+     * (`__mj_CreatedByUser` / `__mj_UpdatedByUser`) and two `ON DELETE NO ACTION` foreign keys
+     * (deleting a `User` referenced by audited rows is blocked by the DB and never cascades).
+     * Automatic FK indexes and reverse `MJ: Users` `EntityRelationship` rows are skipped for
+     * user-audit columns to avoid per-update index overhead and User form/resolver bloat.
+     * Both ID and joined name columns remain restrictable via field-level security.
+     */
+    TrackUserAuditColumns?: boolean;
+
+    /**
+     * Optional per-entity nullability override for CodeGen-managed user-audit columns
+     * (`__mj_CreatedByUserID` and `__mj_UpdatedByUserID`):
+     * - `true` (default): columns are nullable (`NULL`); writes without a stamped `mj.user_id`
+     *   session context safely record `NULL`.
+     * - `false`: columns are `NOT NULL`; writes without a stamped `mj.user_id` session context
+     *   are hard-rejected by the database `NOT NULL` constraint. On tables that already contain
+     *   rows, adopt `NOT NULL` in two steps: (1) enable tracking with `UserAuditColumnsNullable: true`
+     *   and run CodeGen, (2) backfill all `NULL` rows with a valid `User.ID`, then (3) set
+     *   `UserAuditColumnsNullable: false` and re-run CodeGen.
+     * - omitted / `null`: inherits global `userAuditColumnsNullable` (`true` by default; note
+     *   that global `userAuditColumnsNullable: false` is ignored for the core `__mj` schema —
+     *   core entities must opt in per-entity via `UserAuditColumnsNullable: false` if desired).
+     */
+    UserAuditColumnsNullable?: boolean;
 }
 
 /**

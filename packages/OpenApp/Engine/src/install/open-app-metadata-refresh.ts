@@ -13,7 +13,9 @@
  * the app schema.
  * PostgreSQL: restar layered outer views (`spRebindLayeredOuterViewsInSchema`)
  * so `g.*` re-expands, then run the field-heal functions (orphans, AllowsNull,
- * Sequence from catalog). No `spRecompileAllViews` — PG has none.
+ * Sequence from catalog). No `spRecompileAllViews`: on PostgreSQL it cannot
+ * rebuild a view (it only warns about base views missing columns), and the
+ * restar above is the repair an app schema's layered views need.
  */
 
 import { GetDialect, type DatabasePlatform } from '@memberjunction/sql-dialect';
@@ -136,10 +138,13 @@ function buildPostgresRefreshSQL(coreSchema: string, appSchema: string, otherEnt
     const fieldExcluded = sqlStr(BuildFieldProcExcludedSchemaNames(appSchema, otherEntitySchemas));
     const app = sqlStr(appSchema);
 
-    // Mirrors migrations-pg/v5/R__RefreshMetadata.pg-only.sql (AllowsNull + orphan prune)
-    // PLUS spUpdateExistingEntityFieldsFromSchema so MAX+N / shifted view ordinals
-    // get rewritten from the live catalog. Layered outers are restarred first so
-    // Sequence heal reads the re-expanded g.* column list.
+    // The field-heal routines of migrations-pg/v5/R__RefreshMetadata.pg-only.sql, run for the
+    // app schema, so MAX+N / shifted view ordinals get rewritten from the live catalog. Layered
+    // outers are restarred first so the Sequence heal reads the re-expanded g.* column list.
+    //
+    // The AllowsNull UPDATE skips virtual entities: their "base table" is a view, and PostgreSQL
+    // reports every view column as nullable, so the update would set AllowsNull = true on NOT NULL
+    // fields (#6570). The field sync skips virtual entities for the same reason.
     //
     // Disable nested-loop joins for this refresh batch: on migrations-only PostgreSQL
     // databases (where `mj codegen` has not run to install the materialized support
@@ -160,6 +165,7 @@ function buildPostgresRefreshSQL(coreSchema: string, appSchema: string, otherEnt
         `   AND c.table_name = e."BaseTable"`,
         `   AND c.column_name = ef."Name"`,
         `   AND ef."IsVirtual" = false`,
+        `   AND e."VirtualEntity" = false`,
         `   AND e."SchemaName" = ${app}`,
         `   AND ef."AllowsNull" <> (c.is_nullable = 'YES');`,
         `SELECT * FROM ${core}."spUpdateExistingEntitiesFromSchema"(${fieldExcluded});`,

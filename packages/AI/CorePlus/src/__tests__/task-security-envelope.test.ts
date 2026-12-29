@@ -3,6 +3,7 @@ import type { TenantContext } from '@memberjunction/core';
 import {
     ApplyTaskSecurityEnvelopeToParams,
     BuildTaskSecurityEnvelope,
+    CallerAPIKeyScopeOf,
     MergeTaskSecurityEnvelopes,
     ParseTaskSecurityEnvelope,
     SerializeTaskSecurityEnvelope,
@@ -137,5 +138,56 @@ describe('ApplyTaskSecurityEnvelopeToParams', () => {
     it("never applies one action's bindings to another action", () => {
         const result = ApplyTaskSecurityEnvelopeToParams({ Note: 'x' }, env, ACTION_B);
         expect(result.Params).toEqual({ Note: 'x' });
+    });
+});
+
+describe('CallerAPIKeyScope — the caller\'s API-key restrictions travel with the graph (H7)', () => {
+    const BINDING = { EntityID: 'EEEEEEEE-0000-4000-8000-000000000001', PermissionType: 'Read' as const, FilterID: 'FFFFFFFF-0000-4000-8000-000000000001' };
+    const SCOPE = { RowFilters: [BINDING], ActingContext: { ActingPersonID: 'P1', ActingCompanyIDs: ['C1', 'C2'] } };
+
+    it('builds, serializes and parses back exactly', () => {
+        const built = BuildTaskSecurityEnvelope({ CallerAPIKeyScope: SCOPE });
+        expect(built).toEqual(envelope({ CallerAPIKeyScope: SCOPE }));
+        expect(ParseTaskSecurityEnvelope(SerializeTaskSecurityEnvelope(built))).toEqual({ Status: 'Valid', Envelope: built });
+    });
+
+    it('captures a request user\'s scope as a COPY, and nothing for an unscoped user', () => {
+        const filters = [{ ...BINDING }];
+        const captured = CallerAPIKeyScopeOf({ APIKeyRowFilters: filters, APIKeyActingContext: { ActingPersonID: 'P1' } });
+        expect(captured).toEqual({ RowFilters: [BINDING], ActingContext: { ActingPersonID: 'P1' } });
+        filters[0].FilterID = 'changed';
+        expect(captured?.RowFilters?.[0].FilterID).toBe(BINDING.FilterID);
+        expect(CallerAPIKeyScopeOf({})).toBeUndefined();
+        expect(CallerAPIKeyScopeOf(null)).toBeUndefined();
+        // An API key with NO bindings is still a scoped key — the empty list travels.
+        expect(CallerAPIKeyScopeOf({ APIKeyRowFilters: [] })).toEqual({ RowFilters: [] });
+    });
+
+    it('fails closed on a malformed stored scope', () => {
+        const bad: unknown[] = [
+            'nope',
+            {},
+            { RowFilters: 'x' },
+            { RowFilters: [{ ...BINDING, PermissionType: 'Admin' }] },
+            { RowFilters: [{ ...BINDING, Extra: 1 }] },
+            { RowFilters: [{ EntityID: '', PermissionType: 'Read', FilterID: 'f' }] },
+            { ActingContext: { ActingPersonID: 7 } },
+            { ActingContext: { ActingCompanyIDs: [1] } },
+            { ActingContext: { Unknown: 'x' } },
+            { Other: true },
+        ];
+        for (const scope of bad) {
+            const parsed = ParseTaskSecurityEnvelope(JSON.stringify({ Version: TASK_SECURITY_ENVELOPE_VERSION, IsRunTainted: false, CallerAPIKeyScope: scope }));
+            expect(parsed.Status, JSON.stringify(scope)).toBe('Invalid');
+        }
+    });
+
+    it('merges an identical scope, keeps a one-sided one, and refuses two different scopes', () => {
+        const a = envelope({ CallerAPIKeyScope: SCOPE });
+        expect(MergeTaskSecurityEnvelopes(a, envelope({ CallerAPIKeyScope: SCOPE }))).toEqual({ Success: true, Envelope: a });
+        const oneSided = MergeTaskSecurityEnvelopes(envelope({ IsRunTainted: true }), a);
+        expect(oneSided.Success && oneSided.Envelope?.CallerAPIKeyScope).toEqual(SCOPE);
+        const other = MergeTaskSecurityEnvelopes(a, envelope({ CallerAPIKeyScope: { ActingContext: { ActingPersonID: 'P2' } } }));
+        expect(other).toEqual({ Success: false, Reason: 'the envelopes name different caller API-key scopes' });
     });
 });

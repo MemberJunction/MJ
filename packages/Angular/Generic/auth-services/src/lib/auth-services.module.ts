@@ -79,7 +79,14 @@ export class AuthServicesModule {
 
     // The catalog resolves which provider this load uses; it never overrides an active
     // magic-link session, which is a property of THIS page load rather than a configured choice.
-    const resolution = resolvedCatalog.length ? AuthProviderCatalog.Resolve(resolvedCatalog) : NO_CATALOG_RESOLUTION;
+    const catalogResolution = resolvedCatalog.length ? AuthProviderCatalog.Resolve(resolvedCatalog) : NO_CATALOG_RESOLUTION;
+    // A magic-link load never starts the catalog provider's login: DI wires the magic-link
+    // provider, whose login() only signs the guest out, so auto-login would strand them.
+    const resolution = magicLinkActive ? { ...catalogResolution, autoLogin: false } : catalogResolution;
+    // This is the one place that hands the resolution to the app, so it is the one place that
+    // consumes the one-shot picker state. `Resolve()` is a pure read: the preload resolved the
+    // same catalog moments ago and must not have used up `autoLogin` (MJ #7633).
+    AuthProviderCatalog.SettleStoredState(resolution);
     providers.push({ provide: MJ_AUTH_PROVIDER_RESOLUTION, useValue: resolution });
     providers.push({
       provide: MJ_PUBLIC_API_BASE_URL,

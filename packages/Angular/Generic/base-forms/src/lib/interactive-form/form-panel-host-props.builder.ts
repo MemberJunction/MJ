@@ -1,7 +1,7 @@
 import { EntityInfo, type BaseEntity, type CompositeKey, type PlatformSQL } from '@memberjunction/core';
 import { SimpleEntityFieldInfo } from '@memberjunction/interactive-component-types';
 import type { FormContributionSlot, FormPanelHostProps } from '@memberjunction/interactive-component-types/forms';
-import type { BaseFormComponent } from '../base-form-component';
+import type { IFormPanelHost } from '../panel-slot/form-panel-host.interface';
 import type { FormPanelSlot } from '../panel-slot/base-form-panel';
 import type { FormContributionRegistration } from '../panel-slot/form-contribution';
 import { StripJoinFieldBrackets } from '../panel-slot/form-contribution';
@@ -17,7 +17,7 @@ export interface BuildFormPanelHostPropsInput {
      * Null when previewing outside a form (artifact viewer). Permissions then read false; a
      * related claim still gets its view params, which come from the record.
      */
-    FormComponent: BaseFormComponent | null;
+    FormComponent: IFormPanelHost | null;
     Contribution: FormContributionRegistration;
     SectionKey: string;
     Layout: 'accordion' | 'left-nav';
@@ -109,10 +109,9 @@ function relatedPanelProps(record: BaseEntity, relatedEntity: string, joinField:
  * Flatten a `string | PlatformSQL` fragment to the string the panel receives.
  *
  * A plain string passes through. For a `PlatformSQL` value the `sqlserver` variant is taken when
- * present, else `default`: the same choice a browser-side provider makes, since it does not know
- * the server's platform and `ProviderBase.PlatformKey` defaults to SQL Server. On a PostgreSQL
- * server a fragment with a different `postgresql` variant would therefore be the wrong one. The
- * relationship filters built here are plain strings.
+ * present, else `default` (note that `GraphQLDataProvider.PlatformKey` now reports the server's
+ * real platform, so callers that need dialect-aware flattening should read `ResolvePlatformKey`
+ * from the active provider instead). The relationship filters built here are plain strings.
  */
 function plainSQL(value: string | PlatformSQL | undefined): string | undefined {
     if (value === undefined || value === null) return undefined;

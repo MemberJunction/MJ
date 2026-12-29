@@ -134,6 +134,15 @@
         <mj-form-field 
             [Record]="record"
             [ShowLabel]="true"
+            FieldName="DefaultRedactionModeID"
+            Type="textbox"
+            [EditMode]="EditMode"
+            [FormContext]="formContext"
+            LinkType="Record"
+        ></mj-form-field>
+        <mj-form-field 
+            [Record]="record"
+            [ShowLabel]="true"
             FieldName="ParentIDDepth"
             Type="textbox"
             [EditMode]="EditMode"
@@ -492,6 +501,31 @@
                 [ShowToolbar]="true"
                 (Navigate)="OnFormNavigate($event)"
                 (AfterDataLoad)="SetSectionRowCount('mJGraphExtractionEvaluationRuns', $event.totalRowCount)"
+                >
+            </mj-explorer-entity-data-grid>
+        </div>
+        }
+    </mj-collapsible-panel>
+
+    <!-- Graph Contradiction Sweep Verdicts Section -->
+    <mj-collapsible-panel
+        SectionKey="mJGraphContradictionSweepVerdicts"
+        SectionName="Graph Contradiction Sweep Verdicts"
+        Icon="fa-solid fa-table"
+        Variant="related-entity"
+        [Form]="this"
+        [FormContext]="formContext"
+        [BadgeCount]="GetSectionRowCount('mJGraphContradictionSweepVerdicts')"
+        [DefaultExpanded]="false">
+        @if (record.IsSaved) {
+        <div>
+            <mj-explorer-entity-data-grid
+                [Params]="BuildRelationshipViewParamsByEntityName('MJ: Graph Contradiction Sweep Verdicts','AIConfigurationID')"
+                [NewRecordValues]="NewRecordValues('MJ: Graph Contradiction Sweep Verdicts','AIConfigurationID')"
+                [AllowLoad]="IsSectionExpanded('mJGraphContradictionSweepVerdicts')"
+                [ShowToolbar]="true"
+                (Navigate)="OnFormNavigate($event)"
+                (AfterDataLoad)="SetSectionRowCount('mJGraphContradictionSweepVerdicts', $event.totalRowCount)"
                 >
             </mj-explorer-entity-data-grid>
         </div>

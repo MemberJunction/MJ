@@ -12,8 +12,8 @@
  * complete MJ Explorer experience.
  */
 
-// Explicit CSS cascade layer order ensuring Explorer resets never collide with @layer primitives
-@layer reset, tokens, primitives, components, utilities;
+// Explicit CSS cascade layer order ensuring Explorer resets and @layer foundation tokens stay beneath @layer primitives
+@layer reset, foundation, tokens, primitives, components, utilities;
 
 // Design tokens (must be first - provides CSS custom properties)
 @import '@memberjunction/ng-shared-generic/dist/lib/tokens';
@@ -23,6 +23,7 @@
 // without requiring consuming apps like MJExplorer to declare @memberjunction/ui-primitives-core directly)
 @import './styles/ui-primitives/tokens';
 @import './styles/ui-primitives/primitives';
+@import './styles/record-preview/styles';
 
 // Global reset
 [hidden] { display: none !important; }
@@ -35,9 +36,6 @@
 // (omitting the .css extension lets Sass inline the stylesheet and Angular CLI rebase
 // ../webfonts/* relative to dist/styles/fontawesome/css/ without any MJExplorer package.json edit)
 @import './styles/fontawesome/css/all.min';
-
-// Import dhtmlx-gantt CSS for Gantt chart components
-@import 'dhtmlx-gantt/codebase/dhtmlxgantt.css';
 
 // Import Golden Layout CSS for tab management (required for mj-shell).
 // ONLY the structural base — the stock light theme (hardcoded grays, PNG
@@ -176,7 +174,7 @@
 .item.active,
 .employee.active {
     background-color: var(--mj-status-error);
-    color: var(--mj-text-inverse, white);
+    color: var(--mj-status-on-error);
     border-color: var(--mj-status-error);
     z-index: 10;
 }

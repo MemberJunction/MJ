@@ -1,0 +1,66 @@
+{
+  "$schema": "../../schemas/native-brand-app.v1.schema.json",
+  "slug": "acme-member-hub",
+  "displayName": "Acme Member Hub",
+  "brandKitId": null,
+  "distributionTier": "client-store",
+  "api": {
+    "defaultServerUrl": "https://api.acme-assoc.org",
+    "allowServerSwitching": false,
+    "authDiscoveryMode": "catalog"
+  },
+  "identity": {
+    "urlScheme": "acmemembers",
+    "associatedDomains": [
+      "app.acme-assoc.org"
+    ],
+    "ios": {
+      "bundleIdentifier": "org.acmeassoc.members",
+      "appleTeamId": "ACME123456",
+      "appStoreId": "1234567890"
+    },
+    "android": {
+      "package": "org.acmeassoc.members"
+    },
+    "desktop": {
+      "appId": "org.acmeassoc.desktop",
+      "productName": "Acme Member Hub",
+      "executableName": "acme-member-hub",
+      "linuxDesktopName": "Acme Member Hub"
+    }
+  },
+  "assets": {
+    "iconSourceSvgOrPng": "./icon.svg",
+    "adaptiveForeground": "./adaptive-fg.svg",
+    "splashBackgroundColor": "#0F2A44",
+    "trayTemplateIcon": "./trayTemplate.svg"
+  },
+  "themeFallback": {
+    "primary": "#0F2A44",
+    "accent": "#E86F3A",
+    "neutralChroma": 0.025,
+    "radius": 10
+  },
+  "capabilities": {
+    "tabs": [
+      "home",
+      "chats",
+      "apps",
+      "you"
+    ],
+    "desktopControlEnabled": false,
+    "realtimeVoiceEnabled": true,
+    "wearables": {
+      "watchOS": false,
+      "wearOS": false,
+      "carPlay": false,
+      "androidAuto": false
+    }
+  },
+  "updates": {
+    "mobileChannel": "acme-member-hub-prod",
+    "desktopFeedUrl": "https://updates.acme-assoc.org/desktop",
+    "desktopChannel": "latest"
+  },
+  "openApps": []
+}

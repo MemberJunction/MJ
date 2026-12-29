@@ -3,9 +3,12 @@ import {
     CanUserManageOrganizationConnectors,
     MJUserConnectedAccountBindingEntity,
     MJUserConnectedAccountEntity,
+    MJUserWorkSurfacePreferenceEntity,
+    MJWorkSurfaceTypeEntity,
 } from '@memberjunction/core-entities';
 import { RegisterClass, UUIDsEqual } from '@memberjunction/global';
-import { BaseResourceComponent } from '@memberjunction/ng-shared';
+import { MJNotificationService } from '@memberjunction/ng-notifications';
+import { BaseResourceComponent, FlushPendingUserJsonSetting, ReadUserJsonSetting, WriteUserJsonSettingDebounced } from '@memberjunction/ng-shared';
 import type { FilterFieldConfig, TabConfig } from '@memberjunction/ng-ui-components';
 import type {
     ConnectWizardOAuthSubmitEvent,
@@ -17,6 +20,7 @@ import {
     DisconnectConnectedAccount,
     LoadConnectedAccountsDashboardData,
     ResolveConnectedAccountsApiConnection,
+    SaveWorkSurfacePreferenceToggle,
     SetConnectedAccountOrgEnabled,
     StartConnectedAccountOAuth,
     SubmitConnectedAccountSecret,
@@ -33,9 +37,7 @@ import {
     IsSecretAuthFlow,
     LaunchOAuthConsentPopup,
     type MyAccountsStatusFilter,
-    ParseBindingAllowedScopes,
     ParseUrlOriginSafe,
-    SerializeBindingAllowedScopes,
 } from './connected-accounts-helpers';
 import {
     type AdminConnectorCategoryGroup,
@@ -49,6 +51,17 @@ import {
     type MyConnectedAccountsResult,
     ParseConnectedAccountsQueryState,
 } from './connected-accounts-view-models';
+import {
+    type AccountWorkSurfaceControlItem,
+    BuildWorkSurfaceBusyKey,
+    FormatWorkSurfaceProvenanceDate,
+} from './connected-accounts-work-surfaces.helpers';
+
+/** Confirmation payload shown before turning an active Work Surface off and purging its recorded activity. */
+export interface PendingWorkSurfaceDisable {
+    Account: MJUserConnectedAccountEntity;
+    Surface: AccountWorkSurfaceControlItem;
+}
 
 /**
  * Top-level **My Connected Accounts** Explorer resource (`ConnectedAccountsResource`).
@@ -75,12 +88,16 @@ import {
     changeDetection: ChangeDetectionStrategy.OnPush,
 })
 export class ConnectedAccountsResourceComponent extends BaseResourceComponent implements OnInit, OnDestroy {
+    private static readonly PREFS_SETTING = 'mj.connectedAccounts.prefs.v1';
+    private static readonly SUCCESS_TOAST_DURATION_MS = 3500; // Auto-hide duration for Explorer shell success toasts
+    private static readonly ERROR_TOAST_DURATION_MS = 6000; // Auto-hide duration for Explorer shell action error toasts
+
     private readonly cdr = inject(ChangeDetectorRef);
     private cleanupOAuthPopup: (() => void) | null = null;
+    private loadSequence = 0;
 
     public IsLoading = false;
     public ErrorMessage: string | null = null;
-    public SuccessMessage: string | null = null;
 
     public ActiveTab: ConnectedAccountsTab = 'accounts';
     public SearchText = '';
@@ -91,6 +108,8 @@ export class ConnectedAccountsResourceComponent extends BaseResourceComponent im
     public AccountTypes: ConnectedAccountTypeCatalogItem[] = [];
     public ConnectedAccounts: MJUserConnectedAccountEntity[] = [];
     public AccountBindings: MJUserConnectedAccountBindingEntity[] = [];
+    public WorkSurfaceTypes: MJWorkSurfaceTypeEntity[] = [];
+    public WorkSurfacePreferences: MJUserWorkSurfacePreferenceEntity[] = [];
     public MyAccountsResult: MyConnectedAccountsResult = {
         Items: [],
         AllCount: 0,
@@ -99,6 +118,9 @@ export class ConnectedAccountsResourceComponent extends BaseResourceComponent im
     };
     public AdminCategoryGroups: AdminConnectorCategoryGroup[] = [];
     public BusyKeys = new Set<string>();
+
+    // Work Surface turn-off confirmation state
+    public PendingSurfaceDisable: PendingWorkSurfaceDisable | null = null;
 
     // Admin filter popover schema
     public AdminFilterFields: FilterFieldConfig[] = [];
@@ -180,11 +202,15 @@ export class ConnectedAccountsResourceComponent extends BaseResourceComponent im
     }
 
     public get AdminReadyCount(): number {
-        return this.AccountTypes.filter((t) => t.Status === 'Active' && t.EnabledForOrg && t.Configured).length;
+        return this.AccountTypes.filter(
+            (t) => t.Status === 'Active' && t.EnabledForOrg && t.PolicyAllowed !== false && t.Configured
+        ).length;
     }
 
     public get AdminNeedsSetupCount(): number {
-        return this.AccountTypes.filter((t) => t.Status === 'Active' && t.EnabledForOrg && !t.Configured).length;
+        return this.AccountTypes.filter(
+            (t) => t.Status === 'Active' && t.EnabledForOrg && (t.PolicyAllowed === false || !t.Configured)
+        ).length;
     }
 
     public get ConnectedAccountCount(): number {
@@ -193,6 +219,10 @@ export class ConnectedAccountsResourceComponent extends BaseResourceComponent im
 
     public get EnabledBindingCount(): number {
         return this.AccountBindings.filter((b) => b.IsEnabled).length;
+    }
+
+    public get EnabledWorkSurfaceCount(): number {
+        return this.WorkSurfacePreferences.filter((p) => p.IsEnabled).length;
     }
 
     public override async GetResourceDisplayName(): Promise<string> {
@@ -205,6 +235,7 @@ export class ConnectedAccountsResourceComponent extends BaseResourceComponent im
 
     public async ngOnInit(): Promise<void> {
         super.ngOnInit();
+        this.loadPreferences();
         this.applyQueryParams(this.GetQueryParams());
         this.rebuildAdminFilterFields();
         this.registerAgentTools();
@@ -220,22 +251,34 @@ export class ConnectedAccountsResourceComponent extends BaseResourceComponent im
     }
 
     public override ngOnDestroy(): void {
+        void FlushPendingUserJsonSetting(ConnectedAccountsResourceComponent.PREFS_SETTING);
         this.cleanupOAuthPopupListener();
         super.ngOnDestroy();
     }
 
-    public async LoadData(): Promise<void> {
-        this.IsLoading = true;
-        this.ErrorMessage = null;
-        this.cdr.markForCheck();
+    public async LoadData(background = false): Promise<void> {
+        const seq = ++this.loadSequence;
+        if (!background) {
+            this.IsLoading = true;
+            this.ErrorMessage = null;
+            this.cdr.markForCheck();
+        }
 
         try {
             const loaded = await LoadConnectedAccountsDashboardData(this.ProviderToUse);
+            if (seq !== this.loadSequence) {
+                return;
+            }
             this.AccountTypes = loaded.AccountTypes;
             this.ConnectedAccounts = loaded.ConnectedAccounts;
             this.AccountBindings = loaded.AccountBindings;
             this.AgentTargets = loaded.AgentTargets;
             this.ApplicationTargets = loaded.ApplicationTargets;
+            this.WorkSurfaceTypes = loaded.WorkSurfaceTypes;
+            this.WorkSurfacePreferences = loaded.WorkSurfacePreferences;
+            if (loaded.ProviderCatalogError) {
+                this.ErrorMessage = loaded.ProviderCatalogError;
+            }
 
             // Fail closed: ensure unauthorized callers can never land on the Admin tab
             if (!this.CanManageOrgConnectors && this.ActiveTab === 'admin') {
@@ -248,10 +291,14 @@ export class ConnectedAccountsResourceComponent extends BaseResourceComponent im
             this.recomputeViewModels();
             this.publishAgentContext();
         } catch (error) {
-            this.ErrorMessage = error instanceof Error ? error.message : String(error);
+            if (seq === this.loadSequence) {
+                this.ErrorMessage = error instanceof Error ? error.message : String(error);
+            }
         } finally {
-            this.IsLoading = false;
-            this.cdr.markForCheck();
+            if (seq === this.loadSequence) {
+                this.IsLoading = false;
+                this.cdr.markForCheck();
+            }
         }
     }
 
@@ -347,7 +394,7 @@ export class ConnectedAccountsResourceComponent extends BaseResourceComponent im
     }
 
     public async OnWizardSubmitOAuth(event: ConnectWizardOAuthSubmitEvent): Promise<void> {
-        await this.launchOAuthPopup(event.Type, event.ExistingAccount, event.Label || null, true);
+        await this.launchOAuthPopup(event.Type, event.ExistingAccount, event.Label || null, true, event.Scopes);
     }
 
     public async OnWizardSubmitSecret(event: ConnectWizardSecretSubmitEvent): Promise<void> {
@@ -433,10 +480,10 @@ export class ConnectedAccountsResourceComponent extends BaseResourceComponent im
     }
 
     public async ReconnectItem(item: MyConnectedAccountItem): Promise<void> {
-        if (!item.Type || !item.Type.Available) {
+        if (!item.CanReconnect || !item.Type) {
             return;
         }
-        if (IsSecretAuthFlow(item.Type.AuthFlow)) {
+        if (IsSecretAuthFlow(item.Type.AuthFlow) || IsOAuthAuthFlow(item.Type.AuthFlow)) {
             this.WizardVisible = true;
             this.WizardStep = 'configure';
             this.WizardCanChangeType = false;
@@ -447,10 +494,6 @@ export class ConnectedAccountsResourceComponent extends BaseResourceComponent im
             this.WizardIsBusy = false;
             this.WizardErrorMessage = null;
             this.cdr.markForCheck();
-            return;
-        }
-        if (IsOAuthAuthFlow(item.Type.AuthFlow)) {
-            await this.launchOAuthPopup(item.Type, item.Account, item.Account.Label ?? null, false);
         }
     }
 
@@ -465,8 +508,7 @@ export class ConnectedAccountsResourceComponent extends BaseResourceComponent im
         const typeCode = item.Type?.Code || item.Account.Type || '';
         const typeName = item.TypeName;
         if (!typeCode) {
-            this.ErrorMessage = `Cannot disconnect ${typeName}: account type metadata is missing.`;
-            this.cdr.markForCheck();
+            this.notifyError(`Cannot disconnect ${typeName}: account type metadata is missing.`);
             return;
         }
         await this.runBusyAction(`disconnect:${item.Account.ID}`, async () => {
@@ -475,7 +517,7 @@ export class ConnectedAccountsResourceComponent extends BaseResourceComponent im
                 throw new Error(`API connection is unavailable to disconnect ${typeName} securely.`);
             }
             await DisconnectConnectedAccount(conn, typeCode, typeName, item.Account.ID);
-            this.SuccessMessage = `Disconnected ${typeName} account and purged stored credentials.`;
+            this.notifySuccess(`Disconnected ${typeName} account and purged stored credentials.`);
             await this.LoadData();
         });
     }
@@ -489,11 +531,15 @@ export class ConnectedAccountsResourceComponent extends BaseResourceComponent im
             return;
         }
         const previousEnabled = type.EnabledForOrg;
+        const previousPolicyAllowed = type.PolicyAllowed;
+        const previousPolicyBlockedReason = type.PolicyBlockedReason;
         type.EnabledForOrg = nextEnabled;
-        type.Available = nextEnabled && type.Configured;
+        if (nextEnabled) {
+            type.PolicyAllowed = true;
+            type.PolicyBlockedReason = null;
+        }
+        type.Available = nextEnabled && type.PolicyAllowed !== false && type.Configured;
         this.BusyKeys = new Set(this.BusyKeys).add(key);
-        this.ErrorMessage = null;
-        this.SuccessMessage = null;
         this.recomputeViewModels();
         this.cdr.markForCheck();
 
@@ -503,13 +549,15 @@ export class ConnectedAccountsResourceComponent extends BaseResourceComponent im
                 throw new Error('API connection is unavailable.');
             }
             const confirmed = await SetConnectedAccountOrgEnabled(conn, type.Code, type.Name, nextEnabled);
-            this.SuccessMessage = `${type.Name} ${confirmed ? 'enabled' : 'disabled'} for your organization.`;
+            this.notifySuccess(`${type.Name} ${confirmed ? 'enabled' : 'disabled'} for your organization.`);
             await this.LoadData();
         } catch (error) {
             type.EnabledForOrg = previousEnabled;
-            type.Available = previousEnabled && type.Configured;
+            type.PolicyAllowed = previousPolicyAllowed;
+            type.PolicyBlockedReason = previousPolicyBlockedReason;
+            type.Available = previousEnabled && type.PolicyAllowed !== false && type.Configured;
             this.recomputeViewModels();
-            this.ErrorMessage = error instanceof Error ? error.message : String(error);
+            this.notifyError(error instanceof Error ? error.message : String(error));
         } finally {
             this.clearBusyKey(key);
             this.cdr.markForCheck();
@@ -535,67 +583,110 @@ export class ConnectedAccountsResourceComponent extends BaseResourceComponent im
         this.cdr.markForCheck();
     }
 
-    public async OnDrawerToggleTargetBinding(event: {
-        Account: MJUserConnectedAccountEntity;
-        Target: ConnectedAccountBindingTargetOption;
-    }): Promise<void> {
-        await this.runBusyAction(`bind:${event.Account.ID}:${event.Target.RecordID}`, async () => {
-            await ToggleAccountTargetBindingRecord(
-                this.ProviderToUse,
-                this.AccountBindings,
-                event.Account,
-                event.Target
-            );
-            await this.LoadData();
-        });
-    }
-
-    public async OnDrawerToggleBindingEnabled(binding: MJUserConnectedAccountBindingEntity): Promise<void> {
-        await this.runBusyAction(`toggle:${binding.ID}`, async () => {
-            binding.IsEnabled = !binding.IsEnabled;
-            const saved = await binding.Save();
-            if (!saved) {
-                throw new Error(binding.LatestResult?.CompleteMessage || 'Failed to update binding status.');
-            }
-            await this.LoadData();
-        });
-    }
-
-    public async OnDrawerToggleBindingScope(event: {
-        Binding: MJUserConnectedAccountBindingEntity;
-        Scope: string;
-    }): Promise<void> {
-        await this.runBusyAction(`scope:${event.Binding.ID}`, async () => {
-            const set = new Set(ParseBindingAllowedScopes(event.Binding.AllowedScopesJSON));
-            if (set.has(event.Scope)) {
-                set.delete(event.Scope);
-            } else {
-                set.add(event.Scope);
-            }
-            event.Binding.AllowedScopesJSON = SerializeBindingAllowedScopes(Array.from(set), false);
-            const saved = await event.Binding.Save();
-            if (!saved) {
-                throw new Error(event.Binding.LatestResult?.CompleteMessage || 'Failed to update allowed scopes.');
-            }
-            await this.LoadData();
-        });
-    }
-
-    public async OnDrawerResetBindingScopes(binding: MJUserConnectedAccountBindingEntity): Promise<void> {
-        await this.runBusyAction(`scope:${binding.ID}`, async () => {
-            binding.AllowedScopesJSON = SerializeBindingAllowedScopes([], true);
-            const saved = await binding.Save();
-            if (!saved) {
-                throw new Error(binding.LatestResult?.CompleteMessage || 'Failed to reset allowed scopes.');
-            }
-            await this.LoadData();
-        });
+    public async OnDrawerBindingsCommitted(): Promise<void> {
+        await this.LoadData(true);
     }
 
     public DismissBanner(): void {
         this.ErrorMessage = null;
-        this.SuccessMessage = null;
         this.cdr.markForCheck();
+    }
+
+    public IsWorkSurfaceBusy(accountId: string, surfaceTypeId: string): boolean {
+        return this.BusyKeys.has(BuildWorkSurfaceBusyKey(accountId, surfaceTypeId));
+    }
+
+    public FormatSurfaceDate(value: Date | string | null | undefined): string | null {
+        return FormatWorkSurfaceProvenanceDate(value);
+    }
+
+    public HasSurfaceMetaBadges(surface: AccountWorkSurfaceControlItem): boolean {
+        return (
+            surface.ExclusionsCount > 0 ||
+            (surface.SupportsChannelSelection && surface.SelectedChannelsCount > 0) ||
+            (surface.IsEnabled && Boolean(surface.AdminOptedInAt || surface.AdminOptedInByName)) ||
+            (!surface.IsEnabled && Boolean(surface.UserOptedOutAt))
+        );
+    }
+
+    public OnWorkSurfaceToggle(item: MyConnectedAccountItem, surface: AccountWorkSurfaceControlItem): void {
+        if (surface.IsActiveOnOtherAccount || this.IsWorkSurfaceBusy(item.Account.ID, surface.SurfaceTypeId)) {
+            return;
+        }
+        if (surface.IsEnabled) {
+            this.PendingSurfaceDisable = { Account: item.Account, Surface: surface };
+            this.cdr.markForCheck();
+            return;
+        }
+        void this.saveWorkSurfaceState(
+            item.Account,
+            surface,
+            true,
+            undefined,
+            `Enabled ${surface.Name} work surface.`
+        );
+    }
+
+    public CancelPendingSurfaceDisable(): void {
+        this.PendingSurfaceDisable = null;
+        this.cdr.markForCheck();
+    }
+
+    public async ConfirmPendingSurfaceDisable(): Promise<void> {
+        const pending = this.PendingSurfaceDisable;
+        this.PendingSurfaceDisable = null;
+        this.cdr.markForCheck();
+        if (!pending) {
+            return;
+        }
+        await this.saveWorkSurfaceState(
+            pending.Account,
+            pending.Surface,
+            false,
+            false,
+            `Turned off ${pending.Surface.Name} and cleared recorded activity.`
+        );
+    }
+
+    public async OnWorkSurfaceDirectMessagesToggle(
+        item: MyConnectedAccountItem,
+        surface: AccountWorkSurfaceControlItem
+    ): Promise<void> {
+        if (
+            !surface.SupportsDirectMessages ||
+            surface.IsActiveOnOtherAccount ||
+            this.IsWorkSurfaceBusy(item.Account.ID, surface.SurfaceTypeId)
+        ) {
+            return;
+        }
+        const nextIncludeDMs = !surface.IncludeDirectMessages;
+        const nextEnabled = nextIncludeDMs ? true : surface.IsEnabled;
+        const message = nextIncludeDMs
+            ? surface.IsEnabled
+                ? `Enabled Direct Messages for ${surface.Name}.`
+                : `Enabled ${surface.Name} and Direct Messages.`
+            : `Disabled Direct Messages for ${surface.Name} and cleared recorded DM activity.`;
+        await this.saveWorkSurfaceState(item.Account, surface, nextEnabled, nextIncludeDMs, message);
+    }
+
+    private async saveWorkSurfaceState(
+        account: MJUserConnectedAccountEntity,
+        surface: AccountWorkSurfaceControlItem,
+        isEnabled: boolean,
+        includeDirectMessages: boolean | undefined,
+        successMessage: string
+    ): Promise<void> {
+        const key = BuildWorkSurfaceBusyKey(account.ID, surface.SurfaceTypeId);
+        await this.runBusyAction(key, async () => {
+            await SaveWorkSurfacePreferenceToggle(this.ProviderToUse, {
+                Account: account,
+                Surface: surface,
+                IsEnabled: isEnabled,
+                IncludeDirectMessages: includeDirectMessages,
+            });
+            this.notifySuccess(successMessage);
+            await this.LoadData();
+        });
     }
 
     private async runBusyAction(key: string, fn: () => Promise<void>): Promise<void> {
@@ -605,13 +696,12 @@ export class ConnectedAccountsResourceComponent extends BaseResourceComponent im
         const nextBusy = new Set(this.BusyKeys);
         nextBusy.add(key);
         this.BusyKeys = nextBusy;
-        this.ErrorMessage = null;
         this.cdr.markForCheck();
 
         try {
             await fn();
         } catch (error) {
-            this.ErrorMessage = error instanceof Error ? error.message : String(error);
+            this.notifyError(error instanceof Error ? error.message : String(error));
         } finally {
             this.clearBusyKey(key);
             this.cdr.markForCheck();
@@ -622,7 +712,8 @@ export class ConnectedAccountsResourceComponent extends BaseResourceComponent im
         type: ConnectedAccountTypeCatalogItem,
         existingAccount: MJUserConnectedAccountEntity | null,
         customLabel: string | null,
-        fromWizard: boolean
+        fromWizard: boolean,
+        selectedScopes?: readonly string[]
     ): Promise<void> {
         const key = `connect:${type.Code}`;
         if (this.BusyKeys.has(key)) {
@@ -640,18 +731,18 @@ export class ConnectedAccountsResourceComponent extends BaseResourceComponent im
         if (fromWizard) {
             this.WizardIsBusy = true;
             this.WizardErrorMessage = null;
-        } else {
-            this.ErrorMessage = null;
-            this.SuccessMessage = null;
         }
         this.cdr.markForCheck();
 
         try {
             const resolvedLabel = customLabel !== null ? customLabel.trim() || null : existingAccount?.Label ?? null;
+            const scopesString =
+                selectedScopes && selectedScopes.length > 0 ? selectedScopes.join(' ') : null;
             const startResult = await StartConnectedAccountOAuth(conn, type.Code, type.Name, {
                 Origin: window.location.origin,
                 AccountId: existingAccount?.ID ?? null,
                 Label: resolvedLabel,
+                Scopes: scopesString,
             });
             const expectedOrigin = ParseUrlOriginSafe(conn.BaseUrl);
             if (!expectedOrigin) {
@@ -743,7 +834,7 @@ export class ConnectedAccountsResourceComponent extends BaseResourceComponent im
             this.transitionWizardToBindAgents(type, connectedAccountId, externalEmail);
             return;
         }
-        this.SuccessMessage = `${type.Name} account connected${externalEmail ? ` (${externalEmail})` : ''}.`;
+        this.notifySuccess(`${type.Name} account connected${externalEmail ? ` (${externalEmail})` : ''}.`);
         this.cdr.markForCheck();
     }
 
@@ -773,7 +864,7 @@ export class ConnectedAccountsResourceComponent extends BaseResourceComponent im
             this.WizardStep = 'bind-agents';
         } else {
             this.WizardVisible = false;
-            this.SuccessMessage = `${type.Name} account connected${externalEmail ? ` (${externalEmail})` : ''}.`;
+            this.notifySuccess(`${type.Name} account connected${externalEmail ? ` (${externalEmail})` : ''}.`);
         }
         this.cdr.markForCheck();
     }
@@ -783,9 +874,25 @@ export class ConnectedAccountsResourceComponent extends BaseResourceComponent im
             this.WizardIsBusy = false;
             this.WizardErrorMessage = message;
         } else {
-            this.ErrorMessage = message;
+            this.notifyError(message);
         }
         this.cdr.markForCheck();
+    }
+
+    private notifySuccess(message: string): void {
+        MJNotificationService.Instance.CreateSimpleNotification(
+            message,
+            'success',
+            ConnectedAccountsResourceComponent.SUCCESS_TOAST_DURATION_MS
+        );
+    }
+
+    private notifyError(message: string): void {
+        MJNotificationService.Instance.CreateSimpleNotification(
+            message,
+            'error',
+            ConnectedAccountsResourceComponent.ERROR_TOAST_DURATION_MS
+        );
     }
 
     private clearBusyKey(key: string): void {
@@ -808,10 +915,54 @@ export class ConnectedAccountsResourceComponent extends BaseResourceComponent im
     }
 
     private applyFilterStateChange(): void {
+        this.savePreferences();
         this.syncQueryParams();
         this.recomputeViewModels();
         this.publishAgentContext();
         this.cdr.markForCheck();
+    }
+
+    private loadPreferences(): void {
+        const prefs = ReadUserJsonSetting<{
+            ActiveTab?: ConnectedAccountsTab;
+            MyStatusFilter?: MyAccountsStatusFilter;
+            AdminCategoryFilter?: string;
+            AdminStatusFilter?: AdminConnectorsStatusFilter;
+        }>(ConnectedAccountsResourceComponent.PREFS_SETTING, {}, (obj) => {
+            const out: {
+                ActiveTab?: ConnectedAccountsTab;
+                MyStatusFilter?: MyAccountsStatusFilter;
+                AdminCategoryFilter?: string;
+                AdminStatusFilter?: AdminConnectorsStatusFilter;
+            } = {};
+            if (obj['ActiveTab'] === 'accounts' || (obj['ActiveTab'] === 'admin' && this.CanManageOrgConnectors)) {
+                out.ActiveTab = obj['ActiveTab'];
+            }
+            if (obj['MyStatusFilter'] === 'all' || obj['MyStatusFilter'] === 'active' || obj['MyStatusFilter'] === 'attention') {
+                out.MyStatusFilter = obj['MyStatusFilter'];
+            }
+            if (typeof obj['AdminCategoryFilter'] === 'string' && obj['AdminCategoryFilter'].length > 0) {
+                out.AdminCategoryFilter = obj['AdminCategoryFilter'];
+            }
+            if (obj['AdminStatusFilter'] === 'all' || obj['AdminStatusFilter'] === 'ready' || obj['AdminStatusFilter'] === 'needs-setup' || obj['AdminStatusFilter'] === 'disabled') {
+                out.AdminStatusFilter = obj['AdminStatusFilter'];
+            }
+            return out;
+        });
+        if (prefs.ActiveTab) this.ActiveTab = prefs.ActiveTab;
+        if (prefs.MyStatusFilter) this.MyStatusFilter = prefs.MyStatusFilter;
+        if (prefs.AdminCategoryFilter) this.AdminCategoryFilter = prefs.AdminCategoryFilter;
+        if (prefs.AdminStatusFilter) this.AdminStatusFilter = prefs.AdminStatusFilter;
+        this.AdminFilterValues = { category: this.AdminCategoryFilter, status: this.AdminStatusFilter };
+    }
+
+    private savePreferences(): void {
+        WriteUserJsonSettingDebounced(ConnectedAccountsResourceComponent.PREFS_SETTING, {
+            ActiveTab: this.ActiveTab,
+            MyStatusFilter: this.MyStatusFilter,
+            AdminCategoryFilter: this.AdminCategoryFilter,
+            AdminStatusFilter: this.AdminStatusFilter,
+        });
     }
 
     private rebuildAdminFilterFields(): void {
@@ -827,6 +978,8 @@ export class ConnectedAccountsResourceComponent extends BaseResourceComponent im
             {
                 SearchText: this.SearchText,
                 StatusFilter: this.MyStatusFilter,
+                WorkSurfaceTypes: this.WorkSurfaceTypes,
+                WorkSurfacePreferences: this.WorkSurfacePreferences,
             }
         );
         this.AdminCategoryGroups = this.CanManageOrgConnectors
@@ -905,6 +1058,8 @@ export class ConnectedAccountsResourceComponent extends BaseResourceComponent im
                 ActiveAccounts: activeAccounts,
                 AttentionAccountCount: this.MyAccountsResult.AttentionCount,
                 EnabledBindingCount: this.EnabledBindingCount,
+                EnabledWorkSurfaceCount: this.EnabledWorkSurfaceCount,
+                TotalWorkSurfaceCount: this.WorkSurfaceTypes.length,
                 VisibleTypeNames: visibleTypeNames,
                 SelectedAccountForBindingsLabel: selectedLabel,
             })

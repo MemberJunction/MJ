@@ -92,6 +92,8 @@ export interface RunCanonRetrospectiveProposalsResult {
     readonly SkippedReason: string | null;
     readonly ProposedCount: number;
     readonly SkippedCount: number;
+    /** Number of batched `MJ: AI Agent Context Items` queries that failed and were skipped (0 when complete). */
+    readonly SkippedContextItemBatchCount: number;
     readonly Outcomes: readonly RetrospectiveProposalOutcome[];
 }
 
@@ -169,6 +171,7 @@ export async function RunCanonRetrospectiveProposals(
             SkippedReason: 'Canon retrospective proposals are disabled (set Knowledge Hub setting canon.retrospective.enabled = true to enable).',
             ProposedCount: 0,
             SkippedCount: 0,
+            SkippedContextItemBatchCount: 0,
             Outcomes: [],
         };
     }
@@ -214,9 +217,19 @@ export async function RunCanonRetrospectiveProposals(
         },
         contextUser,
     );
-    const concepts = conceptsRes.Success && Array.isArray(conceptsRes.Results) ? conceptsRes.Results : [];
-    const conceptById = new Map(concepts.map((c) => [c.ID.toLowerCase(), c]));
-    const conceptIds = new UUIDSet(concepts.map((c) => c.ID));
+    const concepts = (conceptsRes.Success && Array.isArray(conceptsRes.Results) ? conceptsRes.Results : []).filter(
+        (c) => typeof c.ID === 'string' && c.ID.trim().length > 0,
+    );
+    const conceptById = new Map(concepts.map((c) => [c.ID.trim().toLowerCase(), c]));
+    const conceptIds = new UUIDSet();
+    const allConceptIds: string[] = [];
+    for (const c of concepts) {
+        const trimmed = c.ID.trim();
+        if (!conceptIds.Has(trimmed)) {
+            conceptIds.Add(trimmed);
+            allConceptIds.push(trimmed);
+        }
+    }
 
     // Load context items in window for Cases 1 & 2
     interface ContextExposureStats {
@@ -226,23 +239,46 @@ export async function RunCanonRetrospectiveProposals(
         ContextItemIDs: string[];
     }
     const exposureByConcept = new Map<string, ContextExposureStats>();
-    if (provider.EntityByName(CONTEXT_ITEMS_ENTITY) && concepts.length > 0) {
-        const ctxRes = await rv.RunView<{
-            ID: string;
-            AgentRunID: string | null;
-            GraphConceptID: string | null;
-            EventType: string | null;
-        }>(
-            {
+    let skippedContextItemBatchCount = 0;
+    if (provider.EntityByName(CONTEXT_ITEMS_ENTITY) && allConceptIds.length > 0) {
+        // Chunk SQL IN clauses to keep query plans bounded and avoid scanning context items across other graphs/tenants.
+        const CONCEPT_IN_BATCH_SIZE = 200; // Fits well under SQL Server/PG IN-clause limits while minimizing round-trips.
+        const batchParams = [];
+        for (let i = 0; i < allConceptIds.length; i += CONCEPT_IN_BATCH_SIZE) {
+            const chunk = allConceptIds.slice(i, i + CONCEPT_IN_BATCH_SIZE);
+            const inList = chunk.map((id) => `'${EscapeSQLString(id)}'`).join(',');
+            batchParams.push({
                 EntityName: CONTEXT_ITEMS_ENTITY,
-                ExtraFilter: `[GraphConceptID] IS NOT NULL AND [__mj_CreatedAt] >= '${EscapeSQLString(cutoffIso)}'`,
+                ExtraFilter: `[GraphConceptID] IN (${inList}) AND [__mj_CreatedAt] >= '${EscapeSQLString(cutoffIso)}'`,
                 Fields: ['ID', 'AgentRunID', 'GraphConceptID', 'EventType'],
-                ResultType: 'simple',
+                ResultType: 'simple' as const,
                 IgnoreMaxRows: true,
-            },
-            contextUser,
-        );
-        if (ctxRes.Success && Array.isArray(ctxRes.Results)) {
+            });
+        }
+        const ctxBatches =
+            batchParams.length === 0
+                ? []
+                : batchParams.length === 1
+                  ? [await rv.RunView<{
+                        ID: string;
+                        AgentRunID: string | null;
+                        GraphConceptID: string | null;
+                        EventType: string | null;
+                    }>(batchParams[0], contextUser)]
+                  : await rv.RunViews<{
+                        ID: string;
+                        AgentRunID: string | null;
+                        GraphConceptID: string | null;
+                        EventType: string | null;
+                    }>(batchParams, contextUser);
+        for (const ctxRes of ctxBatches) {
+            if (!ctxRes.Success || !Array.isArray(ctxRes.Results)) {
+                skippedContextItemBatchCount += 1;
+                LogWarning(
+                    `CanonRetrospectiveProposer: failed loading ${CONTEXT_ITEMS_ENTITY} batch for graph '${graph.ID}': ${ctxRes.ErrorMessage || 'unknown error'}`,
+                );
+                continue;
+            }
             for (const row of ctxRes.Results) {
                 if (!row.GraphConceptID || !conceptIds.Has(row.GraphConceptID)) {
                     continue;
@@ -547,6 +583,7 @@ export async function RunCanonRetrospectiveProposals(
         SkippedReason: null,
         ProposedCount: proposedCount,
         SkippedCount: skippedCount,
+        SkippedContextItemBatchCount: skippedContextItemBatchCount,
         Outcomes: outcomes,
     };
 }

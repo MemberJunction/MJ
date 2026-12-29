@@ -93,3 +93,29 @@ table tr.dirty-row {
     border: 1px solid var(--mj-border-default);
 }
 
+
+/* Outcome of the last save; pre-line keeps one refused row per line. */
+.save-status {
+  display: block;
+  margin-top: var(--mj-space-2);
+  white-space: pre-line;
+}
+
+/* Deny rows: a checked box here refuses the operation, so the row reads differently from grants. */
+.deny-row td {
+    background: var(--mj-status-error-bg);
+}
+
+.deny-pill {
+    display: inline-block;
+    margin-left: 8px;
+    padding: 1px 8px;
+    border: 1px solid var(--mj-status-error-border);
+    border-radius: var(--mj-radius-full, 9999px);
+    background: var(--mj-status-error-bg);
+    color: var(--mj-status-error-text);
+    font-size: var(--mj-text-xs, 0.75rem);
+    font-weight: var(--mj-font-semibold, 600);
+    text-transform: uppercase;
+    letter-spacing: 0.04em;
+}

@@ -28,6 +28,7 @@ import {
     DashboardPartDialogComponent,
     DashboardPropertiesDialogComponent,
     PropertyDefaultEditorComponent,
+    WidgetNamespaceBrowserComponent,
 } from '@memberjunction/ng-dashboard-viewer';
 import type {
     CardGridLayoutConfig,
@@ -52,6 +53,7 @@ import {
     StubLoadingComponent,
     Text,
 } from '@memberjunction/ng-test-utils';
+import { IsDashboardSectionVisible } from './dashboard-section-access';
 import { DashboardEditorComponent } from './dashboard-editor.component';
 import { DashboardLayerBarComponent } from './dashboard-layer-bar.component';
 import { DashboardViewerFactory } from './dashboard-viewer-factory';
@@ -246,6 +248,8 @@ function createCardGridViewerDouble() {
             currentConfig = val?.UIConfigDetails ? (JSON.parse(val.UIConfigDetails) as DashboardConfig) : null;
         },
         IsEditing: false,
+        AutoSave: false,
+        isLoading: false,
         CanEdit: false,
         ShowToolbar: true,
         ShowBreadcrumb: true,
@@ -407,6 +411,7 @@ describe('DashboardEditorComponent Card Grid & Override Layer UX (DOM)', () => {
         };
 
         const engine = {
+            get ProviderToUse() { return baseProvider; },
             Config: vi.fn(async () => undefined),
             Dashboards: [dashboard],
             DashboardCategories: [],
@@ -488,6 +493,7 @@ describe('DashboardEditorComponent Card Grid & Override Layer UX (DOM)', () => {
                 MJEmptyStateComponent,
                 StubLoadingComponent,
                 DashboardLayerBarComponent,
+                WidgetNamespaceBrowserComponent,
             ],
             declarations: [
                 DashboardEditorComponent,
@@ -524,6 +530,7 @@ describe('DashboardEditorComponent Card Grid & Override Layer UX (DOM)', () => {
         return {
             fixture,
             editor: fixture.componentInstance,
+            engine,
             dashboard,
             viewer,
             userStates,
@@ -533,6 +540,136 @@ describe('DashboardEditorComponent Card Grid & Override Layer UX (DOM)', () => {
             captureThumbnailSpy,
         };
     }
+
+    describe('SectionToolHost', () => {
+        it('denies discovery and editing without edit permission, including personal customization', async () => {
+            const { editor, viewer, runViewSpy } = await setupEditor({ canEdit: false });
+            const host = editor.SectionToolHost;
+            expect(host.Read()).toBeNull();
+            expect(host.BeginEdit()).toBe(false);
+            runViewSpy.mockClear();
+            expect(await host.Catalog()).toEqual([]);
+            expect(runViewSpy).not.toHaveBeenCalled();
+            editor.TogglePersonalCustomizeMode();
+            expect(host.Read()).toBeNull();
+            expect(() => host.Commit({})).toThrow();
+            expect(viewer.HasUnsavedChanges).toBe(false);
+        });
+
+        it('enters Org Default without changing the layout and updates only the in-memory draft on commit', async () => {
+            const { editor, dashboard, viewer, userStates } = await setupEditor({ userRoleIds: [ROLE_SALES_ID] });
+            const host = editor.SectionToolHost;
+            const saved = dashboard.UIConfigDetails;
+            const original = structuredClone(viewer.getConfig()?.cardGrid);
+            expect(host.Read()).toMatchObject({ DashboardID: DASHBOARD_ID, Target: 'global', RoleID: null, Editing: false });
+            expect(await host.Catalog()).toContainEqual(expect.objectContaining({ WidgetId: SAMPLE_COMPILED_WIDGET.WidgetId }));
+            expect(() => host.Commit({})).toThrow();
+            expect(host.BeginEdit()).toBe(true);
+            const snapshot = host.Read();
+            if (!snapshot?.CardGrid.globalLayout) throw new Error('Expected global layout');
+            snapshot.CardGrid.globalLayout.placements.pop();
+            expect(viewer.getConfig()?.cardGrid).toEqual(original);
+            expect(viewer.HasUnsavedChanges).toBe(false);
+            const changed = vi.fn();
+            editor.ConfigChanged.subscribe(changed);
+            host.Commit(snapshot.CardGrid);
+            expect(changed).toHaveBeenCalledOnce();
+            expect(viewer.HasUnsavedChanges).toBe(true);
+            expect(viewer.getConfig()?.cardGrid?.globalLayout?.placements).toHaveLength(2);
+            expect(dashboard.UIConfigDetails).toBe(saved);
+            expect(dashboard.Save).not.toHaveBeenCalled();
+            expect(userStates).toHaveLength(0);
+        });
+
+        it('rechecks both permissions after entry and ignores stale cached editor rights', async () => {
+            const { editor, engine, viewer } = await setupEditor();
+            const host = editor.SectionToolHost;
+            expect(host.BeginEdit()).toBe(true);
+            for (const permission of ['CanRead', 'CanEdit'] as const) {
+                engine.GetDashboardPermissions.mockReturnValue({ ...editor.Permissions, [permission]: false });
+                expect(host.Read()).toBeNull();
+                expect(host.BeginEdit()).toBe(false);
+                expect(() => host.Commit({})).toThrow();
+            }
+            expect(engine.GetDashboardPermissions).toHaveBeenCalledWith(DASHBOARD_ID, USER_ID);
+            expect(viewer.HasUnsavedChanges).toBe(false);
+        });
+
+        it('refuses a replaced provider, changed viewer or conflicting saved layout', async () => {
+            const { editor, viewer } = await setupEditor();
+            const host = editor.SectionToolHost;
+            const original = editor.Provider;
+            editor.Provider = CreateFakeProvider();
+            expect(host.Read()).toBeNull();
+            editor.Provider = original;
+            viewer.HasNewerSavedLayout.mockReturnValue(true);
+            expect(host.BeginEdit()).toBe(false);
+            viewer.HasNewerSavedLayout.mockReturnValue(false);
+            viewer.Dashboard = createDashboardDouble(createCardGridConfig(), 'another-dashboard');
+            expect(host.Read()).toBeNull();
+        });
+
+        it('withholds the catalog if rights are lost during discovery', async () => {
+            const { editor, engine } = await setupEditor();
+            const pending = editor.SectionToolHost.Catalog();
+            engine.GetDashboardPermissions.mockReturnValue({ ...editor.Permissions, CanRead: false });
+            expect(await pending).toEqual([]);
+        });
+
+        it('does not expose a mounted editor through a hidden ancestor', async () => {
+            const { editor } = await setupEditor();
+            const body = editor.BodyElement;
+            const container = body.parentElement;
+            if (!container) throw new Error('Expected a mounted editor');
+            expect(IsDashboardSectionVisible(body)).toBe(true);
+            container.style.display = 'none';
+            expect(IsDashboardSectionVisible(body)).toBe(false);
+            expect(editor.SectionToolHost.Read()).toBeNull();
+        });
+
+        it('excludes loading, autosave, saving, hidden and detached editors', async () => {
+            const { editor, viewer } = await setupEditor();
+            const host = editor.SectionToolHost;
+            viewer.isLoading = true;
+            expect(host.Read()).toBeNull();
+            viewer.isLoading = false;
+            viewer.AutoSave = true;
+            expect(host.BeginEdit()).toBe(false);
+            viewer.AutoSave = false;
+            editor.IsSaving = true;
+            expect(host.Read()).toBeNull();
+            editor.IsSaving = false;
+            editor.BodyElement.hidden = true;
+            expect(host.BeginEdit()).toBe(false);
+            editor.BodyElement.hidden = false;
+            expect(host.BeginEdit()).toBe(true);
+            editor.BodyElement.remove();
+            expect(host.Read()).toBeNull();
+            expect(() => host.Commit({})).toThrow();
+        });
+
+        it('allows an existing role without replacing another layer or entering personal edits', async () => {
+            const { editor, viewer } = await setupEditor();
+            const host = editor.SectionToolHost;
+            expect(host.BeginEdit()).toBe(true);
+            await flushMicrotasks();
+            editor.OnEditTargetChange('role');
+            editor.OnRoleSelected(ROLE_EXEC_ID);
+            expect(host.Read()).toBeNull();
+            editor.OnRoleSelected(ROLE_SALES_ID);
+            const state = host.Read();
+            expect(state).toMatchObject({ Target: 'role', RoleID: ROLE_SALES_ID, Editing: true });
+            if (!state?.CardGrid.roleLayouts?.length) throw new Error('Expected role layout');
+            state.CardGrid.roleLayouts[0].placements.pop();
+            state.CardGrid.globalLayout = undefined;
+            host.Commit(state.CardGrid);
+            expect(viewer.getConfig()?.cardGrid?.roleLayouts?.[0].placements).toHaveLength(1);
+            expect(viewer.getConfig()?.cardGrid?.globalLayout?.placements).toHaveLength(3);
+            editor.OnEditTargetChange('personal');
+            expect(host.Read()).toBeNull();
+            expect(() => host.Commit(state.CardGrid)).toThrow();
+        });
+    });
 
     it('switches a Golden Layout dashboard into Card Grid Canvas mode, scaffolds globalLayout, saves, and switches back non-destructively', async () => {
         const { fixture, editor, dashboard, viewer } = await setupEditor({
@@ -632,38 +769,50 @@ describe('DashboardEditorComponent Card Grid & Override Layer UX (DOM)', () => {
         fixture.detectChanges();
         const galleryModal = Query(fixture, '.dashboard-editor-gallery');
         expect(galleryModal).not.toBeNull();
-        expect(galleryModal?.getAttribute('role')).toBe('dialog');
-        expect(galleryModal?.getAttribute('aria-modal')).toBe('true');
-        expect(galleryModal?.getAttribute('aria-label')).toBe('Part Gallery');
-        expect(Query(fixture, '.gallery-title')?.textContent).toContain('Part Gallery');
+        const galleryDialog = Query(fixture, '.dashboard-editor-gallery [role="dialog"]');
+        expect(galleryDialog).not.toBeNull();
+        expect(galleryDialog?.getAttribute('aria-modal')).toBe('true');
+        expect(galleryDialog?.getAttribute('aria-label')).toBe('Part Gallery');
+        expect(Query(fixture, '.wnb-title')?.textContent).toContain('Part Gallery');
         expect(Query(fixture, '.gallery-modal-backdrop')).not.toBeNull();
-        expect(Query(fixture, '.gallery-advanced-row')).toBeNull();
-        expect(QueryAll(fixture, '.gallery-app-pill').length).toBeGreaterThanOrEqual(2);
-        // 4 built-in Data & Views parts + 1 discovered app widget = 5 cards in the Unified Part Gallery
-        expect(QueryAll(fixture, '.gallery-card[data-part-kind="data-view"]')).toHaveLength(4);
-        expect(QueryAll(fixture, '.gallery-card[data-widget-id]')).toHaveLength(1);
-        expect(QueryAll(fixture, '.gallery-card')).toHaveLength(5);
+        expect(Query(fixture, '[role="tree"]')).not.toBeNull();
+        // 4 built-in Data & Views parts + 1 discovered app widget = 5 cards in the Namespace-aware Part Gallery
+        expect(QueryAll(fixture, 'article.wnb-card[data-part-kind="data-view"]')).toHaveLength(4);
+        expect(QueryAll(fixture, 'article.wnb-card[data-widget-id]')).toHaveLength(1);
+        expect(QueryAll(fixture, 'article.wnb-card')).toHaveLength(5);
 
-        // Toggle subtle Advanced Filters button to reveal All Types | Compiled | Runtime
-        Click(fixture, '.gallery-advanced-btn');
+        // Filter by execution mode dropdown (All / Compiled / Runtime / Data & Views)
+        const modeSelect = Query(fixture, 'select[data-testid="wnb-kind-filter"]') as HTMLSelectElement;
+        expect(modeSelect).not.toBeNull();
+        modeSelect.value = 'compiled-angular';
+        modeSelect.dispatchEvent(new Event('change'));
         fixture.detectChanges();
-        expect(Query(fixture, '.gallery-advanced-row')).not.toBeNull();
-        expect(QueryAll(fixture, '.gallery-type-pill')).toHaveLength(3);
-        Click(fixture, '.gallery-advanced-btn');
+        expect(QueryAll(fixture, 'article.wnb-card')).toHaveLength(1);
+        modeSelect.value = 'all';
+        modeSelect.dispatchEvent(new Event('change'));
         fixture.detectChanges();
-        expect(Query(fixture, '.gallery-advanced-row')).toBeNull();
 
-        Click(fixture, '.gallery-card[data-widget-id] .gallery-add-btn');
+        Click(fixture, 'article.wnb-card[data-widget-id] .wnb-add-btn');
         await flushMicrotasks();
         fixture.detectChanges();
         expect(editor.OverrideBreakdown.AddedCount).toBe(1);
-        expect(Text(fixture, '.gallery-added-btn')).toContain('Added');
+        expect(Text(fixture, '.wnb-added-btn')).toContain('Added');
 
         // Pressing Escape closes the Widget Gallery modal cleanly
         document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape' }));
         await flushMicrotasks();
         fixture.detectChanges();
         expect(Query(fixture, '.dashboard-editor-gallery')).toBeNull();
+
+        // Open the collapsible Dashboard Studio left-rail Parts Palette and verify click-to-add & collapse
+        Click(fixture, 'button.dashboard-editor-palette-toggle');
+        await flushMicrotasks();
+        fixture.detectChanges();
+        expect(Query(fixture, 'aside.dashboard-editor-palette')).not.toBeNull();
+        expect(Query(fixture, '[data-testid="wnb-palette"]')).not.toBeNull();
+        Click(fixture, '.wnb-palette-collapse-btn');
+        fixture.detectChanges();
+        expect(Query(fixture, 'aside.dashboard-editor-palette')).toBeNull();
 
         // Drop another widget directly onto canvas via CardGridWidgetDropped
         viewer.CardGridWidgetDropped.emit({ widgetId: SAMPLE_COMPILED_WIDGET.WidgetId, targetIndex: 2 });

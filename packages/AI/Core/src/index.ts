@@ -22,6 +22,7 @@ export * from './generic/baseRealtime';
 export * from './generic/realtimeUsage';
 export * from './generic/turnDetectionSettings';
 export * from './generic/modelConfiguration';
+export * from './generic/modelCostTiers';
 export * from './generic/transcriptContinuation';
 export * from './generic/realtimeDroppedInputReporter';
 export * from './generic/realtimeTurnDetection';
@@ -29,6 +30,7 @@ export * from './generic/realtimeProxyRegistry';
 export * from './generic/baseRealtimeChannelServer';
 export * from './generic/errorTypes';
 export * from './generic/errorAnalyzer';
+export * from './generic/jsonDetection';
 export * from './generic/aiTransportManager';
 export {
     ConfigureLongRunningAIFetch,
@@ -51,3 +53,4 @@ export * from './generic/realtimeAgentAvatar';
 export * from './generic/realtimeVideoFrames';
 export * from './generic/realtimeVideoOutput';
 export * from './generic/fmp4Reader';
+export * from './generic/baseRealtimeEventProcessor';

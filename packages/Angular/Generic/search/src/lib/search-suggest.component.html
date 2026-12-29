@@ -69,8 +69,14 @@
                                 <i [class]="result.EntityIcon || result.SourceIcon || 'fa-solid fa-database'"></i>
                             </div>
                             <div class="suggest-result-body">
-                                <div class="suggest-result-title">{{ result.RecordName || result.Title }}</div>
-                                <div class="suggest-result-entity">{{ result.EntityDisplayName || result.EntityName }}</div>
+                                <div class="suggest-result-title">{{ GetResultTitle(result) }}</div>
+                                <div class="suggest-result-meta-line">
+                                    <span class="suggest-result-entity">{{ result.EntityDisplayName || result.EntityName }}</span>
+                                    @if (GetResultSnippet(result); as snippet) {
+                                        <span class="suggest-result-sep" aria-hidden="true">·</span>
+                                        <span class="suggest-result-snippet">{{ snippet }}</span>
+                                    }
+                                </div>
                             </div>
                             @if (GetMatchChip(result); as chip) {
                                 <span [class]="'suggest-match-chip suggest-match-chip-' + chip.Kind" [title]="chip.Title">{{ chip.Label }}</span>

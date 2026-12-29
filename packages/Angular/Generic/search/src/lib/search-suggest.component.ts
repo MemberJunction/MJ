@@ -338,6 +338,52 @@ export class SearchSuggestComponent implements OnInit, OnDestroy {
         return MatchChipsFor(result)[0] ?? null;
     }
 
+    /**
+     * Resolve the cleanest display title for a preview result.
+     * Prefers a real record name/title over raw schema-qualified `<EntityName> Record` placeholders.
+     */
+    public GetResultTitle(result: SearchResultItem): string {
+        const rawSentinel = `${result.EntityName} Record`;
+        const friendlyFallback = `${result.EntityDisplayName || result.EntityName} Record`;
+        const candidates = [result.Title, result.RecordName];
+        for (const candidate of candidates) {
+            const trimmed = candidate?.trim() ?? '';
+            if (trimmed.length > 0 && trimmed !== rawSentinel) {
+                return trimmed;
+            }
+        }
+        return friendlyFallback;
+    }
+
+    /**
+     * Return a concise snippet preview when meaningful (omitting empty or generic
+     * `"Matched from index ..."` / `"Matched in ..."` placeholder strings).
+     */
+    public GetResultSnippet(result: SearchResultItem): string | null {
+        const snippet = result.Snippet?.replace(/\s+/g, ' ').trim() ?? '';
+        if (snippet.length === 0) return null;
+        if (snippet.startsWith('Matched from index ') || snippet.startsWith('Matched in ')) {
+            return null;
+        }
+        const title = this.GetResultTitle(result);
+        if (snippet.toLowerCase() === title.toLowerCase()) return null;
+        const entityLabel = (result.EntityDisplayName || result.EntityName).trim();
+        if (snippet.toLowerCase() === entityLabel.toLowerCase()) return null;
+        return snippet;
+    }
+
+    /** Format a score value as a percentage */
+    public FormatScore(score: number): string {
+        return `${Math.round(score * 100)}%`;
+    }
+
+    /** Get the CSS class for a score value: high (green), medium (amber), low (gray) */
+    public GetScoreClass(score: number): string {
+        if (score >= 0.40) return 'suggest-score-high';
+        if (score >= 0.15) return 'suggest-score-medium';
+        return 'suggest-score-low';
+    }
+
     /** Toggle the filter popover */
     public ToggleFilter(event: MouseEvent): void {
         event.stopPropagation();

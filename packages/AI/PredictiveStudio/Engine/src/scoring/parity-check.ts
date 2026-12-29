@@ -201,6 +201,7 @@ export class ParityCheck {
     const read = await RunView.FromMetadataProvider(ctx.Provider).RunView<StoredRowFields>({
       EntityName: 'MJ: Feature Values', Fields: ['ID', 'RecordID', 'MLModelID', 'EffectiveAsOf', 'ValueNumeric'], ResultType: 'simple', BypassCache: true,
       ExtraFilter: `MLModelScoringBindingID='${binding}' AND MLModelID='${EscapeSQLString(filter.ModelID)}' AND Source='Model' AND Role='Champion' AND ValueNumeric IS NOT NULL AND EffectiveAsOf IS NOT NULL`,
+      OrderBy: 'ID ASC', SkipTotalRowCount: true,
       MaxRows: ParityCheck.PageSize, ...(after ? { AfterKey: after } : {}),
     }, ctx.ContextUser);
     if (!read.Success) throw new Error(`ParityCheck: reading the stored predictions of binding '${filter.BindingID}' failed: ${read.ErrorMessage}`);

@@ -2,12 +2,13 @@ import fs from 'fs-extra';
 import path from 'path';
 import fastGlob from 'fast-glob';
 import chalk from 'chalk';
-import { BaseEntity, Metadata, UserInfo, EntitySaveOptions, IsVerboseLoggingEnabled, DatabaseProviderBase, IEntityDataProvider, IMetadataProvider, RelatedRecordLoadMode, RelatedRecordRemovalMode } from '@memberjunction/core';
+import { BaseEntity, type BaseEntityResult, CompositeKey, LocalCacheManager, Metadata, UserInfo, EntitySaveOptions, IsVerboseLoggingEnabled, DatabaseProviderBase, IEntityDataProvider, IMetadataProvider, RelatedRecordLoadMode, RelatedRecordRemovalMode } from '@memberjunction/core';
 import { UUIDsEqual } from '@memberjunction/global';
-import { RunAsMetadataPush } from '@memberjunction/core-entities-server';
+import { RunAsMetadataPush, SetMetadataPushStatedFields } from '@memberjunction/core-entities-server';
 import { IsStringSQLType } from '@memberjunction/sql-dialect';
 import { SyncEngine, RecordData, DeferrableLookupError, SyncResolutionCollector, BatchContext } from '../lib/sync-engine';
-import { SyncMetadataEngine } from '../lib/sync-metadata-engine';
+import { SyncMetadataEngine, type CachedFile } from '../lib/sync-metadata-engine';
+import { LaterFolderValues } from '../lib/later-folder-values';
 import { BatchContextIndex, BatchContextStub } from '../lib/batch-context-index';
 import { loadEntityConfig, EntityConfig, SyncConfig } from '../config';
 import { FileBackupManager } from '../lib/file-backup-manager';
@@ -40,7 +41,13 @@ import { ComposeStatementTransforms, LookupSqlLog } from '../lib/lookup-sql';
 import { ResolveSchemaPlaceholders } from '../lib/schema-placeholders';
 import { DatabaseNaturalKeyReader, NaturalKeyConflictMessage, NaturalKeyPreflight, UniqueKeyColumns } from '../lib/natural-key-preflight';
 import { CreatedRecordKeyFields, IsKeyReference, KeyFieldValue } from '../lib/created-record-key';
-import { EntityFieldName, RecordFieldNames } from '../lib/entity-field-names';
+import {
+  EntityFieldName,
+  IsEntityFieldEntityName,
+  IsEntityFieldInsertColumn,
+  RecordFieldNames,
+} from '../lib/entity-field-names';
+import { InsertEntityFieldRow } from '../lib/entity-field-create';
 import { METADATA_KEYWORDS } from '../constants/metadata-keywords';
 import { DEFAULT_RECORD_FILE_PATTERN, RECORD_FILE_GLOB_OPTIONS } from '../lib/record-file-glob';
 import { FileMayHaveDeletions, RecordsHaveDeletions, TextHasInclude } from '../lib/deletion-prescan';
@@ -199,6 +206,19 @@ interface ProcessRecordResult {
   deferredRecord?: DeferredRecord;
   /** Warnings accumulated during processing */
   warnings?: string[];
+  /** Records of the graph, already counted as unchanged, whose held-back fields this record's write saved */
+  resumedRecords?: FlattenedRecord[];
+}
+
+/**
+ * A record whose row keeps the values a later folder will set again. Its own folder's values are
+ * saved only when another record of its graph is written (see `holdBackFields`).
+ */
+interface HeldBackRecord {
+  Record: FlattenedRecord;
+  Entity: BaseEntity;
+  /** This folder's values, by field name. */
+  Fields: ReadonlyMap<string, unknown>;
 }
 
 /** Everything one push run needs, passed between the phase helpers. */
@@ -268,6 +288,34 @@ function committedStatusOf(result: ProcessRecordResult): CommittedWrite['status'
   return undefined;
 }
 
+const REFERENCED_RECORD_TIP = 'This record is referenced by other records and cannot be deleted. Consider deleting dependent records first.';
+
+/**
+ * A troubleshooting tip for a save or delete the database refused on a unique-key or foreign-key
+ * constraint, read from the result's typed violation (the message itself is a sentence for people,
+ * not the driver's text); null for any other failure.
+ */
+function constraintViolationTip(result: BaseEntityResult | null | undefined): string | null {
+  switch (result?.ConstraintViolation?.Kind) {
+    case 'unique':
+      return 'Duplicate key violation. A record with these values already exists.';
+    case 'missing-reference':
+      return 'Foreign key constraint violation. Check that referenced records exist.';
+    case 'referenced':
+      return REFERENCED_RECORD_TIP;
+    default:
+      return null;
+  }
+}
+
+/** True when a stored value and a file's value are the same. A UUID matches in either case. */
+function sameStoredValue(stored: unknown, value: unknown, isUuid: boolean): boolean {
+  if (stored === null || stored === undefined || value === null || value === undefined) {
+    return (stored ?? null) === (value ?? null);
+  }
+  return isUuid ? UUIDsEqual(String(stored), String(value)) : String(stored) === String(value);
+}
+
 export class PushService {
   private syncEngine: SyncEngine;
   private contextUser: UserInfo;
@@ -309,6 +357,10 @@ export class PushService {
   private pendingChecksums: Map<string, string> = new Map();
   private pushedEntityDirs: string[] = [];
   private skippedDirectories: SkippedDirectory[] = [];
+  /** Values that later folders of this push set again through their `overrides`. */
+  private laterFolderValues = new LaterFolderValues();
+  /** Records of the file being processed that hold fields back, by graph. */
+  private heldBackRecords = new Map<string, HeldBackRecord[]>();
   /** Errors whose record was already sent to onRecordError, so a caller does not report it twice. */
   private reportedRecordErrors = new WeakSet<Error>();
 
@@ -485,6 +537,7 @@ export class PushService {
       await this.applyWritePlan(entityDirs, options, callbacks);
 
       await this.preloadMetadata(entityDirs, options, callbacks);
+      this.laterFolderValues = await this.indexLaterFolderValues(entityDirs);
 
       if (options.verbose) {
         callbacks?.onLog?.(`Found ${entityDirs.length} entity ${entityDirs.length === 1 ? 'directory' : 'directories'} to process`);
@@ -708,6 +761,37 @@ export class PushService {
       }
       callbacks?.onLog?.('✓ Preload completed successfully\n');
     }
+  }
+
+  /** Reads the values that folders of this push set again on an earlier folder's records. */
+  private async indexLaterFolderValues(entityDirs: string[]): Promise<LaterFolderValues> {
+    const index = new LaterFolderValues();
+    const earlierDirectories = new Set<string>();
+    for (const entityDir of entityDirs) {
+      const config = await loadEntityConfig(entityDir);
+      if (config?.overrides) {
+        const files = await fastGlob(config.filePattern || DEFAULT_RECORD_FILE_PATTERN, { ...RECORD_FILE_GLOB_OPTIONS, cwd: entityDir });
+        const contents = await Promise.all(files.map((file) => this.readRecordFile(file)));
+        index.Add({ Directory: entityDir, Config: config, Records: contents.flatMap(({ fileData }) => fileData as RecordData | RecordData[]) }, earlierDirectories);
+      }
+      earlierDirectories.add(path.resolve(entityDir));
+    }
+    return index;
+  }
+
+  /** A record file as written and with its `@include`s resolved, from the preload cache when it is there. */
+  private async readRecordFile(filePath: string): Promise<CachedFile> {
+    const cached = this.syncMetadataEngine.getCachedFile(filePath);
+    if (cached) {
+      return cached;
+    }
+    // Fallback (e.g. if not preloaded)
+    const rawData: unknown = await fs.readJson(filePath);
+    const jsonString = JSON.stringify(rawData);
+    const hasIncludes = jsonString.includes('"@include"') || jsonString.includes('"@include.');
+    const fileData: unknown = hasIncludes ? await new JsonPreprocessor().processFile(filePath) : rawData;
+    this.syncMetadataEngine.cacheFile(filePath, rawData, fileData);
+    return { rawData, fileData };
   }
 
   /** The user declined the deletion prompt: drop an empty SQL log and say nothing happened. */
@@ -1150,26 +1234,7 @@ export class PushService {
         }
         
         // Check if file is already cached to avoid double I/O
-        let rawFileData: any;
-        let fileData: any;
-        const cachedFile = this.syncMetadataEngine.getCachedFile(filePath);
-        
-        if (cachedFile) {
-          rawFileData = cachedFile.rawData;
-          fileData = cachedFile.fileData;
-        } else {
-          // Fallback (e.g. if not preloaded)
-          rawFileData = await fs.readJson(filePath);
-          fileData = rawFileData;
-          
-          const jsonString = JSON.stringify(rawFileData);
-          const hasIncludes = jsonString.includes('"@include"') || jsonString.includes('"@include.');
-          if (hasIncludes) {
-            const jsonPreprocessor = new JsonPreprocessor();
-            fileData = await jsonPreprocessor.processFile(filePath);
-          }
-          this.syncMetadataEngine.cacheFile(filePath, rawFileData, fileData);
-        }
+        const { rawData: rawFileData, fileData } = await this.readRecordFile(filePath);
 
         // Keep unprocessed data to write back (preserves @file: references)
         const unprocessedRecords = Array.isArray(rawFileData) ? rawFileData : [rawFileData];
@@ -1229,6 +1294,9 @@ export class PushService {
           if (result.warnings) {
             this.warnings.push(...result.warnings);
           }
+          const resumed = result.resumedRecords?.length ?? 0;
+          updated += resumed;
+          unchanged -= resumed;
           if (result.isDeletedRecord) return;
           if (result.isDuplicate) {
             skipped++;
@@ -1325,6 +1393,7 @@ export class PushService {
     const pendingWrites = new Map<string, CommittedWrite[]>();
     const pool = this.createGraphPool(pendingWrites, run.callbacks);
     pool.noteLevels(run.levels);
+    this.heldBackRecords.clear();
 
     let runError: unknown;
     try {
@@ -1453,20 +1522,26 @@ export class PushService {
     if (!status) {
       return;
     }
-    const write: CommittedWrite = {
+    const newWrites: CommittedWrite[] = (outcome.result.resumedRecords ?? []).map((resumed) => ({
+      filePath,
+      entityName: resumed.entityName,
+      recordPath: resumed.path,
+      status: 'updated',
+    }));
+    newWrites.push({
       filePath,
       entityName: outcome.record.entityName,
       recordPath: outcome.record.path,
       status,
-    };
+    });
     if (outcome.settled) {
       // Committed as it was saved. Reporting it now means a later rollback of the graph's leftover
       // depth cannot make this write disappear from the report while its row is in the database.
-      this.committedWrites.push(write);
+      this.committedWrites.push(...newWrites);
       return;
     }
     const writes = pendingWrites.get(outcome.graphId) ?? [];
-    writes.push(write);
+    writes.push(...newWrites);
     pendingWrites.set(outcome.graphId, writes);
   }
 
@@ -1675,6 +1750,19 @@ export class PushService {
       }
     }
 
+    // Fields left alone for now because the row already holds the value a later folder sets again
+    const heldBack = new Map<string, unknown>();
+    const setField = (name: string, value: unknown): void => {
+      if (!isNew && this.isRestoredByLaterFolder(entityDir, flattenedRecord, entity, name, value)) {
+        heldBack.set(name, value);
+      } else {
+        entity.Set(name, value);
+      }
+    };
+
+    // Track fields set by record.fields or folder defaults (used by direct EntityField inserts)
+    const appliedDefaultFieldNames = new Set<string>();
+
     // Apply defaults if entityConfig is provided
     if (entityConfig) {
       const defaultsCollector: SyncResolutionCollector = { notes: [], fieldPrefix: 'fields', EnvFields: new Map() };
@@ -1701,7 +1789,8 @@ export class PushService {
       for (const [field, value] of Object.entries(defaults)) {
         const name = EntityFieldName(entity, field) ?? (field in entity ? field : undefined);
         if (name && !recordFields.Has(name)) {
-          entity.Set(name, value);
+          setField(name, value);
+          appliedDefaultFieldNames.add(name.toLowerCase());
           const variables = defaultsCollector.EnvFields?.get(field);
           if (variables) {
             resolutionCollector.EnvFields?.set(name, variables);
@@ -1779,7 +1868,7 @@ export class PushService {
           // Same UUID, different case — leave the field alone so Dirty
           // stays false and this record stays in the Unchanged bucket.
         } else {
-          entity.Set(fieldName, valueToSet);
+          setField(fieldName, valueToSet);
         }
       } catch (fieldError: unknown) {
         if (fieldError instanceof EnvVariableNotSetError) {
@@ -1877,11 +1966,21 @@ export class PushService {
       recordProvider
     );
 
+    const alwaysPush = this.syncConfig?.push?.alwaysPush ?? false;
+    // The deferred retry (allowDefer false) runs after the later folder, whose values are then final
+    if (heldBack.size > 0 && allowDefer) {
+      // A record with @env: values is saved the usual way, which hides them in the change log and SQL log
+      if (entity.Dirty || alwaysPush || hasDeferrableLookupError || !envMask.IsEmpty) {
+        heldBack.forEach((value, name) => entity.Set(name, value));
+      } else {
+        this.holdBackFields({ Record: flattenedRecord, Entity: entity, Fields: heldBack });
+      }
+    }
+
     // Check if the record is actually dirty before considering it changed
     let isDirty = entity.Dirty;
     
     // Force dirty state if alwaysPush is enabled
-    const alwaysPush = this.syncConfig?.push?.alwaysPush ?? false;
     if (alwaysPush && !isNew) {
       isDirty = true;
     }
@@ -1898,6 +1997,12 @@ export class PushService {
       }
     }
     
+    // This record is about to be written, so its graph takes this folder's values first (for example
+    // Draft, before a step of an Active tour changes). The later folder then sets its values again.
+    const resumedRecords = allowDefer && (isNew || entity.Dirty || alwaysPush)
+      ? await this.saveHeldBackFields(flattenedRecord.graphId, options, entityConfig)
+      : [];
+
     // If updating an existing record that's dirty, capture what changed for the
     // end-of-run recap. The inline diff is verbose-only now: the recap is the default
     // surface, and emitting the diff mid-spinner previously garbled the spinner line.
@@ -1969,7 +2074,7 @@ export class PushService {
       const batchContextEntry = { key: lookupKey, entity };
       if (exists) {
         callbacks?.onLog?.(`[DRY RUN] Would update ${entityName} record`);
-        return { status: 'updated', batchContextEntry, warnings: localWarnings.length > 0 ? localWarnings : undefined };
+        return { status: 'updated', batchContextEntry, resumedRecords, warnings: localWarnings.length > 0 ? localWarnings : undefined };
       } else {
         callbacks?.onLog?.(`[DRY RUN] Would create ${entityName} record`);
         // A real push records the create after Save; a dry run records it here so the
@@ -1985,7 +2090,7 @@ export class PushService {
           Operation: 'created',
           fields: [],
         });
-        return { status: 'created', batchContextEntry, warnings: localWarnings.length > 0 ? localWarnings : undefined };
+        return { status: 'created', batchContextEntry, resumedRecords, warnings: localWarnings.length > 0 ? localWarnings : undefined };
       }
     }
     
@@ -2011,7 +2116,19 @@ export class PushService {
       if (entityConfig?.push?.skipGeoCoding) saveOptions.SkipGeoCoding = true;
       // A metadata push writes seeded content under D55, not an edit: each save runs inside the explicit
       // server operation the approval code checks, so the pre-edit fingerprint recording is skipped for it.
-      saveResult = await RunAsMetadataPush(() => entity.Save(saveOptions));
+      if (isNew && IsEntityFieldEntityName(entityName)) {
+        const explicitFieldNames = new Set<string>(appliedDefaultFieldNames);
+        for (const fieldName of Object.keys(record.fields ?? {})) {
+          explicitFieldNames.add(fieldName.trim().toLowerCase());
+        }
+        const created = await RunAsMetadataPush(() =>
+          this.createEntityFieldRecord(entity, explicitFieldNames, saveOptions, recordProvider)
+        );
+        saveResult = created.Saved;
+        entity = created.Entity;
+      } else {
+        saveResult = await this.savePushedEntity(entity, [...Object.keys(record.fields), ...appliedDefaultFieldNames], saveOptions);
+      }
     } catch (saveError: any) {
       // Helper to log to both console and callbacks
       const logError = (msg: string) => {
@@ -2136,6 +2253,10 @@ export class PushService {
       }
       if (errorMessage.includes('transaction')) {
         callbacks?.onError?.(`   ⚠️  Transaction error detected. The database transaction may be corrupted.`);
+      }
+      const constraintTip = constraintViolationTip(entity.LatestResult);
+      if (constraintTip) {
+        callbacks?.onError?.(`   ⚠️  ${constraintTip}`);
       }
       
       // Structured, single-shot error for machine-readable consumers.
@@ -2263,6 +2384,7 @@ export class PushService {
       isDuplicate: false,
       batchContextEntry,
       deferredRecord,
+      resumedRecords,
       warnings: localWarnings.length > 0 ? localWarnings : undefined,
     };
 
@@ -2280,6 +2402,62 @@ export class PushService {
       ...resultBase,
       status: isNew ? 'created' : (isDirty ? 'updated' : 'unchanged'),
     };
+  }
+
+  /**
+   * True when setting this field would change a row that already holds the value a later folder of
+   * this push sets it to, so the change would only be undone.
+   */
+  private isRestoredByLaterFolder(entityDir: string, flattened: FlattenedRecord, entity: BaseEntity, fieldName: string, value: unknown): boolean {
+    const laterValue = this.laterFolderValues.Get(entityDir, flattened.entityName, flattened.record.primaryKey, fieldName);
+    if (laterValue === undefined) {
+      return false;
+    }
+    const stored: unknown = entity.Get(fieldName);
+    const isUuid = entity.GetFieldByName(fieldName)?.IsUniqueIdentifier === true;
+    return sameStoredValue(stored, laterValue, isUuid) && !sameStoredValue(stored, value, isUuid);
+  }
+
+  /** Saves a record as push content, naming the fields its file states. */
+  private savePushedEntity(entity: BaseEntity, statedFields: string[], saveOptions: EntitySaveOptions): Promise<boolean> {
+    SetMetadataPushStatedFields(entity, statedFields);
+    return RunAsMetadataPush(() => entity.Save(saveOptions));
+  }
+
+  /** Leaves a record's fields as they are until another record of its graph is written. */
+  private holdBackFields(held: HeldBackRecord): void {
+    const records = this.heldBackRecords.get(held.Record.graphId) ?? [];
+    records.push(held);
+    this.heldBackRecords.set(held.Record.graphId, records);
+  }
+
+  /** Saves the fields a graph's records hold back. Returns the records it saved (would save, in a dry run). */
+  private async saveHeldBackFields(graphId: string, options: PushOptions, entityConfig?: EntityConfig): Promise<FlattenedRecord[]> {
+    const heldRecords = this.heldBackRecords.get(graphId) ?? [];
+    this.heldBackRecords.delete(graphId);
+    for (const { Record: flattened, Entity: entity, Fields: fields } of heldRecords) {
+      this.changeDetails.push({
+        entityName: flattened.entityName,
+        primaryKey: entity.PrimaryKeys.map((pk) => `${pk.Name}: ${String(entity.Get(pk.Name))}`).join(', '),
+        Operation: 'updated',
+        fields: Array.from(fields, ([field, value]) => ({
+          field,
+          oldValue: this.formatFieldValue(entity.Get(field)),
+          newValue: this.formatFieldValue(value),
+        })),
+      });
+      fields.forEach((value, name) => entity.Set(name, value));
+      if (options.dryRun) {
+        continue;
+      }
+      entity.SkipEmbeddings = true;
+      const saveOptions = new EntitySaveOptions();
+      if (entityConfig?.push?.skipGeoCoding) saveOptions.SkipGeoCoding = true;
+      if (!(await this.savePushedEntity(entity, Object.keys(flattened.record.fields), saveOptions))) {
+        throw new Error(`Failed to save ${flattened.entityName} record at ${flattened.path}: ${entity.LatestResult?.CompleteMessage || 'Unknown error'}`);
+      }
+    }
+    return heldRecords.map((held) => held.Record);
   }
 
   /**
@@ -2552,10 +2730,14 @@ export class PushService {
       console.error(`   Primary Key: {${primaryKeyDisplay.join(', ')}}`);
       console.error(`   Error: ${errorTextMask.MaskText(String(deleteError.message || deleteError))}`);
       
-      // Check for specific error patterns
-      if (deleteError.message?.includes('FOREIGN KEY constraint')) {
-        console.error(`   Tip: This record is referenced by other records and cannot be deleted.`);
-        console.error(`   Consider deleting dependent records first.`);
+      // Check for specific error patterns. A delete that returned false reports a blocking
+      // reference through LatestResult's typed violation (its message is a sentence for people);
+      // an error thrown out of Delete() keeps the driver's own wording.
+      const deleteConstraintTip = constraintViolationTip(existingEntity.LatestResult);
+      if (deleteConstraintTip) {
+        console.error(`   Tip: ${deleteConstraintTip}`);
+      } else if (deleteError.message?.includes('FOREIGN KEY constraint')) {
+        console.error(`   Tip: ${REFERENCED_RECORD_TIP}`);
       } else if (deleteError.message?.includes('permission')) {
         console.error(`   Tip: You may not have permission to delete this record.`);
       }
@@ -2630,6 +2812,84 @@ export class PushService {
   /** The provider that owns the push transaction, as the metadata provider a read joins it through. */
   private transactionProvider(): IMetadataProvider {
     return this.hostProvider();
+  }
+
+  /**
+   * Creates a new `MJ: Entity Fields` row in two steps inside the active push transaction (#4769):
+   * 1. Parameterized `INSERT` for PK + schema-reflected columns omitted by `spCreateEntityField`.
+   * 2. Reload the inserted row and save any remaining business-level columns through `spUpdateEntityField`.
+   */
+  private async createEntityFieldRecord(
+    draftEntity: BaseEntity,
+    explicitFieldNames: ReadonlySet<string>,
+    saveOptions: EntitySaveOptions,
+    recordProvider?: IMetadataProvider
+  ): Promise<{ Saved: boolean; Entity: BaseEntity }> {
+    const sqlProvider = recordProvider && 'ExecuteSQL' in recordProvider && typeof recordProvider.ExecuteSQL === 'function'
+      ? (recordProvider as DatabaseProviderBase)
+      : this.hostProvider();
+
+    const inserted = await InsertEntityFieldRow(sqlProvider, draftEntity, explicitFieldNames, this.contextUser);
+    // The raw INSERT bypasses BaseEntity events, so invalidate cached RunView entries for
+    // MJ: Entity Fields (including the empty existence check cached by processRecord).
+    await LocalCacheManager.Instance.InvalidateEntityCaches('MJ: Entity Fields', sqlProvider);
+
+    // Reload directly by PK via InnerLoad instead of SyncEngine.loadEntity (which reads through
+    // RunView and can receive the cached empty existence check when TrustLocalCacheCompletely is true).
+    const loadProvider = recordProvider ?? this.hostProvider();
+    const loaded = await loadProvider.GetEntityObject('MJ: Entity Fields', this.contextUser);
+    if (!loaded) {
+      throw new Error(`Inserted MJ: Entity Fields row ${inserted.Id} (${inserted.Name}), but failed to create entity object to reload it.`);
+    }
+    if (recordProvider) {
+      loaded.BindProvider(recordProvider as unknown as IEntityDataProvider);
+    }
+    const didLoad = await loaded.InnerLoad(CompositeKey.FromID(inserted.Id));
+    if (!didLoad) {
+      throw new Error(
+        `Inserted MJ: Entity Fields row ${inserted.Id} (${inserted.Name}), but failed to reload it to apply business-level columns.`
+      );
+    }
+    loaded.SkipEmbeddings = true;
+
+    let deferredAutoUpdateDescription: { Name: string; Value: unknown } | null = null;
+    for (const sourceField of draftEntity.Fields) {
+      const lowerName = sourceField.Name.toLowerCase();
+      if (!explicitFieldNames.has(lowerName) || IsEntityFieldInsertColumn(sourceField.Name)) {
+        continue;
+      }
+      const fieldInfo = sourceField.EntityFieldInfo;
+      if (!fieldInfo || fieldInfo.IsPrimaryKey || fieldInfo.IsVirtual || !fieldInfo.AllowUpdateAPI || sourceField.Name.startsWith('__mj_')) {
+        continue;
+      }
+      if (lowerName === 'autoupdatedescription') {
+        deferredAutoUpdateDescription = { Name: sourceField.Name, Value: sourceField.Value };
+        continue;
+      }
+      const currentValue = loaded.Get(sourceField.Name);
+      const isUuid = fieldInfo.IsUniqueIdentifier === true;
+      if (isUuid && typeof sourceField.Value === 'string' && typeof currentValue === 'string' && UUIDsEqual(currentValue, sourceField.Value)) {
+        continue;
+      }
+      if (!Object.is(currentValue, sourceField.Value)) {
+        loaded.Set(sourceField.Name, sourceField.Value);
+      }
+    }
+
+    // Apply AutoUpdateDescription after Description so an explicit true is not overwritten by
+    // MJEntityFieldEntityExtended.Set('Description', ...).
+    if (deferredAutoUpdateDescription) {
+      const currentValue = loaded.Get(deferredAutoUpdateDescription.Name);
+      if (!Object.is(currentValue, deferredAutoUpdateDescription.Value)) {
+        loaded.Set(deferredAutoUpdateDescription.Name, deferredAutoUpdateDescription.Value);
+      }
+    }
+
+    if (!loaded.Dirty) {
+      return { Saved: true, Entity: loaded };
+    }
+    const saved = await loaded.Save(saveOptions);
+    return { Saved: saved, Entity: loaded };
   }
 
   /**

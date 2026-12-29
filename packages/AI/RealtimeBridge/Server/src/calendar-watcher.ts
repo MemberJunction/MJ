@@ -221,12 +221,16 @@ export class CalendarWatcher {
         try {
             const cursor = this.cursorStore.Get(identity.ID);
             const poll = await source.ListUpcomingInvites(identity.IdentityValue, cursor);
-            if (poll.NextCursor) {
-                this.cursorStore.Set(identity.ID, poll.NextCursor);
-            }
+            let allSucceeded = true;
             for (const invite of poll.Invites) {
                 result.InvitesSeen++;
-                await this.processInvite(identity, invite, result);
+                const ok = await this.processInvite(identity, invite, result);
+                if (!ok) {
+                    allSucceeded = false;
+                }
+            }
+            if (allSucceeded && poll.NextCursor) {
+                this.cursorStore.Set(identity.ID, poll.NextCursor);
             }
         } catch (err) {
             result.IdentitiesFailed++;
@@ -250,27 +254,28 @@ export class CalendarWatcher {
         identity: MJAIBridgeAgentIdentityEntity,
         invite: NormalizedCalendarInvite,
         result: CalendarSweepResult,
-    ): Promise<void> {
+    ): Promise<boolean> {
         if (!this.isAttendee(identity, invite.Attendees)) {
-            return; // the agent isn't actually invited — ignore (defensive against over-broad sources).
+            return true;
         }
         if (!invite.JoinUrl || invite.JoinUrl.trim().length === 0) {
-            return; // nothing to bridge to (not an online meeting).
+            return true;
         }
         if (this.isPast(invite)) {
-            return; // the meeting already ended/started in the past — don't schedule a stale join.
+            return true;
         }
 
         const provider = ResolveProviderFromJoinUrl(invite.JoinUrl, this.engine.Providers);
         if (!provider) {
             result.Unroutable++;
-            return; // platform unrecognised or no active provider configured for it.
+            return true;
         }
 
         try {
-            if (await this.bridgeExistsForEvent(invite.ExternalEventID)) {
+            const dedupe = await this.bridgeExistsForEvent(invite.ExternalEventID);
+            if (dedupe.Exists) {
                 result.Duplicates++;
-                return; // idempotent — already scheduled this invite.
+                return !dedupe.Error;
             }
             await this.createScheduledBridge(identity, invite, provider);
             result.BridgesCreated++;
@@ -278,11 +283,13 @@ export class CalendarWatcher {
                 `[CalendarWatcher] Scheduled bridge for invite '${invite.Subject ?? invite.ExternalEventID}' ` +
                     `→ ${provider.Name} at ${invite.StartTime.toISOString()} (agent ${identity.AgentID}).`,
             );
+            return true;
         } catch (err) {
             LogError(
                 `[CalendarWatcher] Failed to schedule bridge for invite ${invite.ExternalEventID}: ` +
                     `${err instanceof Error ? err.message : String(err)}`,
             );
+            return false;
         }
     }
 
@@ -311,7 +318,7 @@ export class CalendarWatcher {
      * @param externalEventID The invite's platform event id.
      * @returns `true` when a bridge already exists for the event.
      */
-    private async bridgeExistsForEvent(externalEventID: string): Promise<boolean> {
+    private async bridgeExistsForEvent(externalEventID: string): Promise<{ Exists: boolean; Error: boolean }> {
         const rv = RunView.FromMetadataProvider(this.metadataProvider);
         const escaped = externalEventID.replace(/'/g, "''");
         const existing = await rv.RunView<MJAIAgentSessionBridgeEntity>(
@@ -324,20 +331,16 @@ export class CalendarWatcher {
             },
             this.contextUser,
         );
-        // On a read failure, treat as "not existing" would risk a duplicate; instead fail safe by
-        // reporting existence so we skip creation and log — a missed join is recoverable, a double
-        // bridge is noisier. But a failed RunView usually means a transient issue; we surface it.
         if (!existing.Success) {
             LogError(`[CalendarWatcher] Dedupe check failed: ${existing.ErrorMessage}`);
-            return true; // fail safe: skip creating to avoid a possible duplicate.
+            return { Exists: true, Error: true };
         }
-        return existing.Results.length > 0;
+        return { Exists: existing.Results.length > 0, Error: false };
     }
 
     /**
      * Creates the linked `AIAgentSession` and the `Scheduled` `AIAgentSessionBridge` for an invite.
-     * The session is the durable record the bridge attaches to (mirroring the on-demand path); the
-     * bridge row carries everything the {@link ScheduledBridgeRunner} needs to start it at its time.
+     * Deletes the created `AIAgentSession` if the subsequent bridge save fails.
      *
      * @param identity The agent identity invited.
      * @param invite The normalized invite.
@@ -350,44 +353,67 @@ export class CalendarWatcher {
         invite: NormalizedCalendarInvite,
         provider: MJAIBridgeProviderEntity,
     ): Promise<MJAIAgentSessionBridgeEntity> {
-        const agentSessionID = await this.createAgentSession(identity);
+        const session = await this.createAgentSession(identity);
 
-        const row = await this.metadataProvider.GetEntityObject<MJAIAgentSessionBridgeEntity>(
-            SESSION_BRIDGE_ENTITY,
-            this.contextUser,
-        );
-        row.NewRecord();
-        row.AgentSessionID = agentSessionID;
-        row.ProviderID = provider.ID;
-        row.Direction = 'Inbound';
-        row.JoinMethod = 'Invite';
-        row.TurnMode = 'Passive';
-        row.TurnAddressing = 'Regex';
-        row.Status = 'Scheduled';
-        row.ScheduledStartTime = invite.StartTime;
-        row.Address = invite.JoinUrl ?? null;
-        // Stamp the calendar event id as the external connection id — this is the dedupe key.
-        row.ExternalConnectionID = invite.ExternalEventID;
+        try {
+            const row = await this.metadataProvider.GetEntityObject<MJAIAgentSessionBridgeEntity>(
+                SESSION_BRIDGE_ENTITY,
+                this.contextUser,
+            );
+            row.NewRecord();
+            row.AgentSessionID = session.ID;
+            row.ProviderID = provider.ID;
+            row.Direction = 'Inbound';
+            row.JoinMethod = 'Invite';
+            row.TurnMode = 'Passive';
+            row.TurnAddressing = 'Regex';
+            row.Status = 'Scheduled';
+            row.ScheduledStartTime = invite.StartTime;
+            row.Address = invite.JoinUrl ?? null;
+            row.ExternalConnectionID = invite.ExternalEventID;
 
-        const saved = await row.Save();
-        if (!saved) {
-            throw new Error(
-                `Failed to create Scheduled AIAgentSessionBridge: ${row.LatestResult?.CompleteMessage ?? 'unknown error'}`,
+            const saved = await row.Save();
+            if (!saved) {
+                throw new Error(
+                    `Failed to create Scheduled AIAgentSessionBridge: ${row.LatestResult?.CompleteMessage ?? 'unknown error'}`,
+                );
+            }
+            return row;
+        } catch (err) {
+            await this.cleanupOrphanedAgentSession(session);
+            throw err;
+        }
+    }
+
+    /** Deletes an `AIAgentSession` row when creating its linked `Scheduled` bridge fails. */
+    private async cleanupOrphanedAgentSession(session: MJAIAgentSessionEntity): Promise<void> {
+        if (typeof session.Delete !== 'function') {
+            return;
+        }
+        try {
+            const deleted = await session.Delete();
+            if (!deleted) {
+                LogError(
+                    `[CalendarWatcher] Failed to delete orphaned AIAgentSession ${session.ID}: ` +
+                        `${session.LatestResult?.CompleteMessage ?? 'unknown error'}`,
+                );
+            }
+        } catch (err) {
+            LogError(
+                `[CalendarWatcher] Failed to delete orphaned AIAgentSession ${session.ID}: ` +
+                    `${err instanceof Error ? err.message : String(err)}`,
             );
         }
-        return row;
     }
 
     /**
-     * Creates the `AIAgentSession` the scheduled bridge attaches to, in the pre-active `Idle` state
-     * (it is fully hydrated when the {@link ScheduledBridgeRunner} actually starts the bridge at its
-     * time). Owned + audited by the watcher's context user. Returns the new session id.
+     * Creates the `AIAgentSession` the scheduled bridge attaches to, in the pre-active `Idle` state.
      *
      * @param identity The agent identity (carries the `AgentID`).
-     * @returns The new agent-session id.
+     * @returns The saved agent-session entity.
      * @throws When the session row cannot be saved.
      */
-    private async createAgentSession(identity: MJAIBridgeAgentIdentityEntity): Promise<string> {
+    private async createAgentSession(identity: MJAIBridgeAgentIdentityEntity): Promise<MJAIAgentSessionEntity> {
         const session = await this.metadataProvider.GetEntityObject<MJAIAgentSessionEntity>(
             AGENT_SESSION_ENTITY,
             this.contextUser,
@@ -395,7 +421,7 @@ export class CalendarWatcher {
         session.NewRecord();
         session.AgentID = identity.AgentID;
         session.UserID = this.contextUser.ID;
-        session.Status = 'Idle'; // pre-active — the runner brings it Active when it connects the bridge.
+        session.Status = 'Idle';
 
         const saved = await session.Save();
         if (!saved) {
@@ -404,6 +430,6 @@ export class CalendarWatcher {
                     `${session.LatestResult?.CompleteMessage ?? 'unknown error'}`,
             );
         }
-        return session.ID;
+        return session;
     }
 }

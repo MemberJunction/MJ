@@ -57,7 +57,11 @@ jobs:
           # Full history: the scope and shape checks below diff against the base branch, and
           # a shallow clone has no merge base to diff from.
           fetch-depth: 0
-          filter: blob:none
+          # Sparse checkout fetches blobs on demand. Include releases so a changed
+          # file cannot look like a deletion to the shape checker.
+          sparse-checkout: |
+            .github
+            releases
 
       - name: Check scope and shape
         env:
@@ -77,7 +81,8 @@ jobs:
             exit 1
           }
 
-          CHANGED=$(git diff --name-only "origin/$BASE_REF...HEAD")
+          # Count both sides of a move and avoid fetching blobs for rename detection.
+          CHANGED=$(git diff --no-renames --name-only "origin/$BASE_REF...HEAD")
 
           NOTES=()
           OTHERS=()

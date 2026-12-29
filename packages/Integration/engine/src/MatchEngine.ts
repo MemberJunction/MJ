@@ -1,7 +1,9 @@
 import { DatabaseProviderBase, IMetadataProvider, Metadata, RunView, type RunViewParams, type RunViewResult, type UserInfo } from '@memberjunction/core';
 import type { ICompanyIntegrationFieldMap, ICompanyIntegrationEntityMap } from './entity-types.js';
 import type { MappedRecord, ConflictResolution } from './types.js';
+import { SelectPullKeyFieldMaps } from './FieldMapEligibility.js';
 import { SerializeKeyValue } from './KeySerialization.js';
+import { INSTANCE_CODE_COLUMN } from './ContentHash.js';
 import { QuoteTextLiteral } from './prefetchFilter.js';
 import { TrimTrailingChars } from '@memberjunction/global';
 
@@ -55,7 +57,7 @@ export function ParseMatchStrategy(
  */
 interface MatchCriteria {
     Fields: string[];
-    Values: string[];
+    Values: Array<string | null>;
 }
 
 /** Batch-resolved record-map lookups. See {@link MatchEngine.PrefetchRecordMapEntries}. */
@@ -144,7 +146,8 @@ export class MatchEngine {
      *
      * @param records - Mapped records with preliminary change types
      * @param entityMap - The entity map configuration for this object
-     * @param fieldMaps - Active field maps for identifying key fields
+     * @param fieldMaps - The entity map's field maps, push-only ones included: a key with a push-only part
+     *   cannot be matched on (see {@link SelectPullKeyFieldMaps}), and that shows only with all of them here
      * @param contextUser - User context for data access
      * @returns Updated mapped records with resolved ChangeType and MatchedMJRecordID
      */
@@ -153,11 +156,13 @@ export class MatchEngine {
         entityMap: ICompanyIntegrationEntityMap,
         fieldMaps: ICompanyIntegrationFieldMap[],
         contextUser: UserInfo,
-        provider?: IMetadataProvider
+        provider?: IMetadataProvider,
+        instanceCode?: string | null
     ): Promise<MappedRecord[]> {
         if (provider) this._provider = provider;
-        const keyFields = fieldMaps.filter(fm => fm.IsKeyField && fm.Status === 'Active');
+        const keyFields = SelectPullKeyFieldMaps(fieldMaps);
         const conflictResolution = entityMap.ConflictResolution as ConflictResolution;
+        const resolvedInstanceCode = instanceCode?.trim() || null;
 
         // Resolve the batch's lookups up front instead of one query per record (tasks.md PR 2
         // item 5). Every record consults the record map — on the deleted path directly, on the
@@ -169,7 +174,7 @@ export class MatchEngine {
         // them, which is exactly what RunViews is for — issuing them separately (or as a
         // Promise.all of RunView calls) pays a round trip per leg for no reason.
         const { MapIndex: mapIndex, KeyIndex: keyIndex } = await this.prefetchBatchLookups(
-            records, entityMap, keyFields, contextUser
+            records, entityMap, keyFields, contextUser, resolvedInstanceCode
         );
 
         const results: MappedRecord[] = [];
@@ -181,7 +186,8 @@ export class MatchEngine {
                 conflictResolution,
                 contextUser,
                 mapIndex,
-                keyIndex
+                keyIndex,
+                resolvedInstanceCode
             );
             results.push(resolved);
         }
@@ -204,10 +210,11 @@ export class MatchEngine {
         records: MappedRecord[],
         entityMap: ICompanyIntegrationEntityMap,
         keyFields: ICompanyIntegrationFieldMap[],
-        contextUser: UserInfo
+        contextUser: UserInfo,
+        instanceCode?: string | null
     ): Promise<{ MapIndex: RecordMapIndex | null; KeyIndex: KeyMatchIndex | null }> {
         const mapParams = this.buildRecordMapViewParams(records, entityMap);
-        const keyGroups = this.buildKeyMatchGroups(records, keyFields);
+        const keyGroups = this.buildKeyMatchGroups(records, keyFields, instanceCode);
 
         const emptyMapIndex: RecordMapIndex = { Exact: new Map(), Normalized: new Map(), Ambiguous: new Set() };
         const emptyKeyIndex: KeyMatchIndex = { Matched: new Map(), AmbiguousCandidates: new Map(), Unmatched: new Set() };
@@ -339,14 +346,15 @@ export class MatchEngine {
         conflictResolution: ConflictResolution,
         contextUser: UserInfo,
         mapIndex?: RecordMapIndex | null,
-        keyIndex?: KeyMatchIndex | null
+        keyIndex?: KeyMatchIndex | null,
+        instanceCode?: string | null
     ): Promise<MappedRecord> {
         if (record.ExternalRecord.IsDeleted) {
             return this.resolveDeletedRecord(record, entityMap, contextUser, mapIndex);
         }
 
         const existingMatch = await this.findExistingRecordWithAmbiguity(
-            record, entityMap, keyFields, contextUser, mapIndex, keyIndex
+            record, entityMap, keyFields, contextUser, mapIndex, keyIndex, instanceCode
         );
 
         if (existingMatch.AmbiguousCandidateIDs && existingMatch.AmbiguousCandidateIDs.length > 1) {
@@ -433,10 +441,11 @@ export class MatchEngine {
         keyFields: ICompanyIntegrationFieldMap[],
         contextUser: UserInfo,
         mapIndex?: RecordMapIndex | null,
-        keyIndex?: KeyMatchIndex | null
+        keyIndex?: KeyMatchIndex | null,
+        instanceCode?: string | null
     ): Promise<{ MatchedID: string | null; AmbiguousCandidateIDs?: string[] }> {
-        if (keyFields.length > 0 || this.hasCompleteMappedPrimaryKey(record)) {
-            const keyLookup = await this.lookupByKeyFields(record, keyFields, contextUser, keyIndex);
+        if (keyFields.length > 0 || this.hasCompleteMappedPrimaryKey(record, instanceCode)) {
+            const keyLookup = await this.lookupByKeyFields(record, keyFields, contextUser, keyIndex, instanceCode);
             if (keyLookup.MatchedID) return keyLookup;
         }
 
@@ -458,10 +467,11 @@ export class MatchEngine {
         record: MappedRecord,
         keyFields: ICompanyIntegrationFieldMap[],
         contextUser: UserInfo,
-        keyIndex?: KeyMatchIndex | null
+        keyIndex?: KeyMatchIndex | null,
+        instanceCode?: string | null
     ): Promise<{ MatchedID: string | null; AmbiguousCandidateIDs?: string[] }> {
         if (keyIndex) {
-            const criteria = this.buildMatchCriteria(record, keyFields);
+            const criteria = this.buildMatchCriteria(record, keyFields, instanceCode);
             if (criteria) {
                 const key = this.criteriaKey(criteria.Fields, criteria.Values);
                 const matched = keyIndex.Matched.get(key);
@@ -472,7 +482,7 @@ export class MatchEngine {
                 if (keyIndex.Unmatched.has(key)) return { MatchedID: null };
             }
         }
-        return this.findByKeyFields(record, keyFields, contextUser);
+        return this.findByKeyFields(record, keyFields, contextUser, instanceCode);
     }
 
     /**
@@ -485,11 +495,19 @@ export class MatchEngine {
         return entityInfo?.PrimaryKeys ?? [];
     }
 
-    /** True when the mapped data carries a value for EVERY PK field — i.e. it asserts an identity. */
-    private hasCompleteMappedPrimaryKey(record: MappedRecord): boolean {
+    /** True when the mapped data carries a non-empty value for EVERY PK field (or asserts IS NULL for __mj_integration_InstanceCode on a legacy NULL-code connection). */
+    private hasCompleteMappedPrimaryKey(record: MappedRecord, instanceCode?: string | null): boolean {
         const pkFields = this.primaryKeyFieldsFor(record.MJEntityName);
         if (pkFields.length === 0) return false;
-        return pkFields.every(f => record.MappedFields[f.Name] != null);
+        const effectiveInstanceCode =
+            instanceCode?.trim() ||
+            (record.MappedFields[INSTANCE_CODE_COLUMN] != null
+                ? String(record.MappedFields[INSTANCE_CODE_COLUMN]).trim() || null
+                : null);
+        return pkFields.every(f => {
+            if (SerializeKeyValue(record.MappedFields[f.Name]) !== '') return true;
+            return f.Name.toLowerCase() === INSTANCE_CODE_COLUMN.toLowerCase() && effectiveInstanceCode === null;
+        });
     }
 
     /**
@@ -507,18 +525,28 @@ export class MatchEngine {
      * and then be written to another — or match a row whose PK then collides on save. When the
      * PK is absent or partial (e.g. mapping external records onto pre-existing MJ rows keyed by
      * a server-assigned UUID), fall back to the configured key fields, plus whatever PK parts
-     * ARE present to narrow the result.
+     * ARE present to narrow the result. The configured key must be complete too: with a part
+     * missing it identifies nothing, and the record map decides.
      *
      * The returned ID is always the PK values in `PrimaryKeys` order, '|'-joined — the same
      * format `ExternalID`/`EntityRecordID` use — so the caller can load the row directly.
      */
+    private entityHasInstanceCodeColumn(mjEntityName: string): boolean {
+        const entityInfo = this.ProviderToUse.EntityByName(mjEntityName);
+        if (!entityInfo) return false;
+        return entityInfo.Fields.some(
+            f => !f.IsVirtual && f.Name.toLowerCase() === INSTANCE_CODE_COLUMN.toLowerCase()
+        );
+    }
+
     private async findByKeyFields(
         record: MappedRecord,
         keyFields: ICompanyIntegrationFieldMap[],
-        contextUser: UserInfo
+        contextUser: UserInfo,
+        instanceCode?: string | null
     ): Promise<{ MatchedID: string | null; AmbiguousCandidateIDs?: string[] }> {
         const pkFields = this.primaryKeyFieldsFor(record.MJEntityName);
-        const match = this.buildMatchCriteria(record, keyFields);
+        const match = this.buildMatchCriteria(record, keyFields, instanceCode);
         if (!match) return { MatchedID: null };
 
         const rv = new RunView();
@@ -549,49 +577,86 @@ export class MatchEngine {
 
     /**
      * Builds the field/value criteria that identify a record, applying the item-3 identity rule:
-     * a COMPLETE primary key matches on the PK alone; otherwise the configured key fields plus
-     * whatever PK parts are present. Returns null when nothing can be matched on.
+     * a COMPLETE primary key matches on the PK alone; otherwise the COMPLETE configured key plus
+     * whatever PK parts are present. Returns null when neither key is complete: half a key matches rows
+     * that belong to other records, and would do so ahead of the record's own record map.
      *
      * Field/value pairs (rather than pre-rendered SQL) so the same criteria can be rendered as a
      * filter clause AND used as a local lookup key when a whole batch is resolved in one query.
      */
     private buildMatchCriteria(
         record: MappedRecord,
-        keyFields: ICompanyIntegrationFieldMap[]
+        keyFields: ICompanyIntegrationFieldMap[],
+        instanceCode?: string | null
     ): MatchCriteria | null {
         const pkFields = this.primaryKeyFieldsFor(record.MJEntityName);
         if (pkFields.length === 0) return null;
 
+        const effectiveInstanceCode =
+            instanceCode?.trim() ||
+            (record.MappedFields[INSTANCE_CODE_COLUMN] != null
+                ? String(record.MappedFields[INSTANCE_CODE_COLUMN]).trim() || null
+                : null);
+        const pkHasInstanceCol = pkFields.some(
+            f => f.Name.toLowerCase() === INSTANCE_CODE_COLUMN.toLowerCase()
+        );
+        const shouldScopeByInstance =
+            effectiveInstanceCode !== null && this.entityHasInstanceCodeColumn(record.MJEntityName);
+        const shouldScopeNullInstance = effectiveInstanceCode === null && pkHasInstanceCol;
+
         // serializeKeyValue mirrors the write-side coercion (objects → JSON, not "[object Object]")
-        // so an object-valued key filters against the value actually stored in the column.
+        // so an object-valued key filters against the value actually stored in the column. An empty string is
+        // its way of saying the part is missing: null, undefined and '' identify nothing, 0 and false do.
         const pk: MatchCriteria = { Fields: [], Values: [] };
         for (const pkField of pkFields) {
-            const value = record.MappedFields[pkField.Name];
-            if (value == null) continue;
+            const value = SerializeKeyValue(record.MappedFields[pkField.Name]);
+            if (value === '') {
+                if (pkField.Name.toLowerCase() === INSTANCE_CODE_COLUMN.toLowerCase() && shouldScopeNullInstance) {
+                    pk.Fields.push(pkField.Name);
+                    pk.Values.push(null);
+                }
+                continue;
+            }
             pk.Fields.push(pkField.Name);
-            pk.Values.push(SerializeKeyValue(value));
+            pk.Values.push(value);
         }
 
-        // Complete PK → identity match, on the PK alone. Configured key fields are deliberately
-        // NOT and-ed in here: a key field that disagrees with the PK would turn a correct
-        // identity match into a miss, and a miss becomes a duplicate INSERT downstream.
-        if (pk.Fields.length === pkFields.length) return pk;
+        // Complete PK → identity match, on the PK alone (plus instance code when the table carries it).
+        if (pk.Fields.length === pkFields.length) {
+            if (
+                shouldScopeByInstance &&
+                !pk.Fields.some(f => f.toLowerCase() === INSTANCE_CODE_COLUMN.toLowerCase())
+            ) {
+                pk.Fields.push(INSTANCE_CODE_COLUMN);
+                pk.Values.push(effectiveInstanceCode);
+            }
+            return pk;
+        }
 
         // Partial/absent PK → key fields first, then the PK parts we do have, to narrow.
         // A field can be both a key field and a PK part; `A='x' AND A='x'` is noise, so dedup
         // by name (both read the same MappedFields entry, so the values cannot disagree).
         const merged: MatchCriteria = { Fields: [], Values: [] };
-        const add = (field: string, value: string) => {
-            if (merged.Fields.includes(field)) return;
+        const add = (field: string, value: string | null) => {
+            if (merged.Fields.some(f => f.toLowerCase() === field.toLowerCase())) return;
             merged.Fields.push(field);
             merged.Values.push(value);
         };
         for (const kf of keyFields) {
-            const value = record.MappedFields[kf.DestinationFieldName];
-            if (value == null) continue;
-            add(kf.DestinationFieldName, SerializeKeyValue(value));
+            const value = SerializeKeyValue(record.MappedFields[kf.DestinationFieldName]);
+            if (value === '') {
+                // The instance code is scoped below, where a connection without one asserts NULL.
+                if (kf.DestinationFieldName.toLowerCase() === INSTANCE_CODE_COLUMN.toLowerCase()) continue;
+                return null;
+            }
+            add(kf.DestinationFieldName, value);
         }
         for (let i = 0; i < pk.Fields.length; i++) add(pk.Fields[i], pk.Values[i]);
+        if (merged.Fields.length > 0 && shouldScopeByInstance) {
+            add(INSTANCE_CODE_COLUMN, effectiveInstanceCode);
+        } else if (merged.Fields.length > 0 && shouldScopeNullInstance) {
+            add(INSTANCE_CODE_COLUMN, null);
+        }
 
         return merged.Fields.length > 0 ? merged : null;
     }
@@ -627,7 +692,10 @@ export class MatchEngine {
      */
     private criteriaToSQL(criteria: MatchCriteria): string {
         return criteria.Fields
-            .map((f, i) => `"${f}" = ${this.quoteLiteral(criteria.Values[i])}`)
+            .map((f, i) => {
+                const v = criteria.Values[i];
+                return v === null ? `"${f}" IS NULL` : `"${f}" = ${this.quoteLiteral(v)}`;
+            })
             .join(' AND ');
     }
 
@@ -639,11 +707,11 @@ export class MatchEngine {
      * = `C` and field `A` = `B C` both render `A B C` — and since this key is what decides which
      * row answers which criteria, a collision attributes a row to the wrong record.
      */
-    private criteriaKey(fields: string[], values: string[]): string {
+    private criteriaKey(fields: string[], values: Array<string | null>): string {
         return fields
             .map((f, i) => [f, values[i]] as const)
             .sort((a, b) => (a[0] < b[0] ? -1 : a[0] > b[0] ? 1 : 0))
-            .map(([f, v]) => `${f}\0${v}`)
+            .map(([f, v]) => `${f}\0${v === null ? '\x01NULL' : v}`)
             .join('\0');
     }
 
@@ -670,13 +738,14 @@ export class MatchEngine {
      */
     private buildKeyMatchGroups(
         records: MappedRecord[],
-        keyFields: ICompanyIntegrationFieldMap[]
+        keyFields: ICompanyIntegrationFieldMap[],
+        instanceCode?: string | null
     ): KeyMatchGroup[] {
         const bySignature = new Map<string, { EntityName: string; Criteria: MatchCriteria[] }>();
         for (const record of records) {
             if (record.ExternalRecord.IsDeleted) continue;
-            if (keyFields.length === 0 && !this.hasCompleteMappedPrimaryKey(record)) continue;
-            const criteria = this.buildMatchCriteria(record, keyFields);
+            if (keyFields.length === 0 && !this.hasCompleteMappedPrimaryKey(record, instanceCode)) continue;
+            const criteria = this.buildMatchCriteria(record, keyFields, instanceCode);
             if (!criteria) continue;
             // `\0`-delimited for the same reason CriteriaKey is: entity `AB` + field `C` and
             // entity `A` + field `BC` would otherwise share a signature, merging two entities
@@ -734,7 +803,7 @@ export class MatchEngine {
             for (const row of rows) {
                 const rowKey = this.criteriaKey(
                     group.LookupFields,
-                    group.LookupFields.map(f => SerializeKeyValue(row[f]))
+                    group.LookupFields.map(f => (row[f] == null ? null : SerializeKeyValue(row[f])))
                 );
                 const pkVal = group.PKFields.map(f => (row[f.Name] as string | null) ?? '').join('|');
                 const existingFirst = index.Matched.get(rowKey);

@@ -1,0 +1,52 @@
+{
+  "primaryKey": {
+    "ID": "CAEEE3A9-0C7C-4E61-A416-78BE8246602B"
+  },
+  "fields": {
+    "Name": "Diagram Spec Reference - Lifecycle",
+    "Description": "Authoring reference guide for MJ lifecycle diagram specs (kind: 'lifecycle'). Resolved by GetArchitectureDiagramReferenceAction in @memberjunction/core-actions with fallback to @memberjunction/ai-diagrams.",
+    "UserID": "@lookup:MJ: Users.Name=System",
+    "IsActive": true
+  },
+  "relatedEntities": {
+    "MJ: Template Contents": [
+      {
+        "primaryKey": {
+          "ID": "85EC0682-386C-4BE1-BEF1-8D1D099AE620"
+        },
+        "fields": {
+          "TemplateID": "@parent:ID",
+          "TypeID": "@lookup:MJ: Template Content Types.Name=Text",
+          "TemplateText": "@file:templates/diagram-spec-lifecycle.template.md",
+          "Priority": 100,
+          "IsActive": true
+        },
+        "sync": {
+          "lastModified": "2026-12-22T19:06:04.218Z",
+          "checksum": "1ccbb62c75ebf6009e9778f692cad60c8f7eefd5cfa31a8db7186dc58f305b1d"
+        }
+      }
+    ],
+    "MJ: Template Params": [
+      {
+        "primaryKey": {
+          "ID": "86949641-B1E9-46E6-9E7C-3B7F73143961"
+        },
+        "fields": {
+          "TemplateID": "@parent:ID",
+          "Name": "limitsLine",
+          "Type": "Scalar",
+          "Description": "Markdown line describing diagram spec node, edge, card, ID, and label limits."
+        },
+        "sync": {
+          "lastModified": "2026-12-22T19:06:04.229Z",
+          "checksum": "c3dac1576c59853e1f9d0095934b5fdd1cf262dd8e431d39151bcbea562921e7"
+        }
+      }
+    ]
+  },
+  "sync": {
+    "lastModified": "2026-12-22T19:06:03.105Z",
+    "checksum": "f1dc2e63642898b2183470224c4d7743772784c7ea13bf0da14ae73808577d14"
+  }
+}

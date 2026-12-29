@@ -403,9 +403,17 @@ function buildOfflineChanges(
  * @param load   The active edit load.
  * @param values The edited form values.
  */
-function queueOfflineEdit(load: RecordEditLoad, values: Record<string, FieldValue>): void {
+function queueOfflineEdit(load: RecordEditLoad, values: Record<string, FieldValue>, contextUser?: UserInfo): void {
     const { changedFields, primaryKey } = buildOfflineChanges(load, values);
-    enqueue({ entityName: load.entity.Name, primaryKey, changedFields, op: 'update' });
+    const providerUser = Metadata.Provider?.CurrentUser;  // global-provider-ok: single-provider mobile client
+    const ownerUserId = contextUser?.ID ?? load.Record.ContextCurrentUser?.ID ?? providerUser?.ID;
+    enqueue({
+        entityName: load.entity.Name,
+        primaryKey,
+        changedFields,
+        op: 'update',
+        ...(ownerUserId ? { UserID: ownerUserId } : {}),
+    });
 }
 
 /**
@@ -447,7 +455,7 @@ export async function SaveRecord(
         }
         return { success: true };
     } catch {
-        queueOfflineEdit(load, values);
+        queueOfflineEdit(load, values, contextUser);
         return { success: true, Queued: true };
     }
 }

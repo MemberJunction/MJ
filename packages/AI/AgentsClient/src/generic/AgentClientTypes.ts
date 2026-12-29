@@ -71,7 +71,7 @@ export interface AgentMessage {
 }
 
 /**
- * A request from the server to execute a client-side tool.
+ * A subscription or local request to execute a client-side tool.
  */
 export interface ClientToolRequest {
     /** Unique request ID for correlation with the response */
@@ -80,7 +80,7 @@ export interface ClientToolRequest {
     ToolName: string;
     /** Parameters to pass to the tool handler */
     Params: Record<string, unknown>;
-    /** Maximum time in ms the server will wait for a response */
+    /** Maximum time in ms to wait for a result */
     TimeoutMs: number;
 }
 
@@ -195,9 +195,9 @@ export type ClientToolDecorator = (
  *
  * **Cancel semantics:** the host's RxJS subscriber runs synchronously inside the
  * `Subject.next()` call. After the synchronous notify completes,
- * {@link AgentClientSession.handleToolRequest} reads `event.Cancel`; if `true`,
+ * the session reads `event.Cancel`; if `true`,
  * the tool handler is NOT executed, {@link AgentClientSession.ToolExecuted$} does
- * NOT fire, and a failure result is sent back to the server with
+ * NOT fire, and the caller receives a failure result with
  * `Tool dispatch canceled by host[: <CancelReason>]` as the error message.
  *
  * **Use cases:** permission/role gates, destructive-action confirmation dialogs,
@@ -206,14 +206,14 @@ export type ClientToolDecorator = (
  * `Cancel` at its default `false`.
  */
 export interface ClientToolRequestEvent {
-    /** The raw request from the server */
+    /** The request being dispatched */
     Request: ClientToolRequest;
     /** The agent run that triggered this request */
     AgentRunID: string;
     /**
      * When set to `true` by any synchronous subscriber, the session will short-circuit
      * dispatch: no tool handler runs, `ToolExecuted$` is NOT emitted, and a failure
-     * response is sent to the server. Defaults to `false` (proceed with dispatch).
+     * result is returned to the caller. Defaults to `false` (proceed with dispatch).
      */
     Cancel: boolean;
     /**

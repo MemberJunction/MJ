@@ -4,7 +4,9 @@ Comprehensive Angular dashboard components for MemberJunction Explorer, providin
 
 ## Overview
 
-This package provides a rich collection of dashboard components registered as `BaseResourceComponent` subclasses. Each dashboard is loaded dynamically within the Explorer shell based on application navigation configuration. Dashboards follow MemberJunction's engine-class pattern for data access (no Angular services for data) and use getter/setter state management for reactivity.
+This package provides a rich collection of dashboard components registered as `BaseResourceComponent` subclasses. Each dashboard is loaded dynamically within the Explorer shell based on application navigation configuration. Dashboards resolve data with `RunView.FromMetadataProvider(...)` and `BaseEngine` singletons, persist user preferences via `UserInfoEngine.Instance` (`MJ: User Settings`), synchronize state cleanly to URL query parameters, expose `SetAgentContext` / `SetAgentClientTools` metadata, and follow semantic `--mj-*` CSS design tokens.
+
+- **Appearance Studio & Admin Consolidation**: Brand theming (`ThemeStudioResource`, `ThemeManagerResource`) and sign-in page design (`LoginStudioResource`) sit together under `Appearance Studio`, while `AdminIdentityAccessComponent` exposes Permissions (`User Access`, `Resource Access`, `Audit Log`) and Credentials sections directly under `Admin → Identity & Access`. `RubricDriftResourceComponent` resides under `Rubrics/`, and compliance admin resides under `Communication/compliance/`.
 
 ```mermaid
 graph TD
@@ -75,12 +77,13 @@ graph TD
 
 ### Data Explorer
 - **Navigation Panel**: Tree-based entity browser
-- **View Selector**: Switch between entity views with filtering
-- **Filter Dialog**: Dynamic filter construction
+- **View Workspace & Pluggable View Types**: Delegates saved view management, `MJ: User View Categories` grouping, `<mj-view-sharing-panel>` resource permissions, Alternate Base View switching, and pluggable renderers (Grid, Cards, Timeline, Map, Calendar, Kanban, Chart, Pivot) to `<mj-view-workspace>`
+- **Pin to Home & Add to Dashboard**: Pins saved views to Home (`PinUserViewToHome`) and inserts `'View'` parts onto accessible dashboards (`AddViewToDashboardDialogComponent` / `AddUserViewToDashboard`)
+- **Filter Dialog**: Dynamic filter construction and AI Smart Filter previews
 
 ### Communication Dashboard
 - Monitor, logs, providers, runs, and template management for entity communications
-- **Compliance & Admin** (`CommunicationComplianceAdminResource`, `CommunicationsAdminDashboardComponent`): administration for [Communications V2](../../../../guides/COMMUNICATIONS_V2_GUIDE.md), in six tabs:
+- **Compliance & Admin** (`CommunicationComplianceAdminResource`, `CommunicationsAdminDashboardComponent`): administration for [Communications](../../../../guides/COMMUNICATIONS_GUIDE.md), in six tabs:
   - **Gate Simulator**: run the compliance gate for a sender, recipient, preference and message class without sending
   - **Senders & Permissions**: `MJ: Communication Senders` and who may send as each
   - **Regimes & Jurisdictions**: enable or disable compliance regimes and review their rules and jurisdictions
@@ -194,7 +197,7 @@ Agent context and client tools (open page / search / refresh only — no mutatio
 - **Version History**: Labels, diffs, restore, and graph visualization
 - **Query Browser / Dashboard Browser**: Browse and manage queries and dashboards
 - **Lists**: List management with categories, operations, and Venn diagrams
-- **Home**: Default landing dashboard (`HomeDashboardComponent`) supporting both the classic overview and the unified **Layered Card Grid** experience via `@memberjunction/ng-dashboard-viewer` (`src/Home/home-layered-layout.ts`), Gate G11 validation with compiled Angular default parts (`HomeQuickAccessWidgetComponent`, `HomePinnedShortcutsWidgetComponent`, `HomeNotificationsSummaryWidgetComponent`), the Unified Part Gallery (`All`, `Data & Views`, App pills, `Custom`), unified Part Configuration (`<mj-dashboard-part-dialog>`) & Properties/Event Wires (`<mj-dashboard-properties-dialog>`), and `MJ: Dashboard User States` persistence with named versions & auto-snapshots. See [`src/Home/README.md`](src/Home/README.md).
+- **Home**: Default landing dashboard (`HomeDashboardComponent`) supporting both the classic overview and the unified **Layered Card Grid** experience via `@memberjunction/ng-dashboard-viewer` (`src/Home/home-layered-layout.ts`), Gate G11 validation with compiled Angular default parts (`HomePinnedShortcutsWidgetComponent`, `HomeQuickAccessWidgetComponent`) plus the opt-in `HomeNotificationsSummaryWidgetComponent` in the Unified Part Gallery (`All`, `Data & Views`, App pills, `Custom`), unified Part Configuration (`<mj-dashboard-part-dialog>`) & Properties/Event Wires (`<mj-dashboard-properties-dialog>`), and `MJ: Dashboard User States` persistence with named versions & auto-snapshots. See [`src/Home/README.md`](src/Home/README.md).
 
 ## Installation
 
@@ -270,7 +273,7 @@ See [/plans/interactive-forms/phase-2-runtime-loop.md](../../../../plans/interac
   - Picking an **App / Custom** part adds it directly to the active canvas (automatically opening `<mj-dashboard-part-dialog>` if the part declares required properties without defaults).
 - **One Unified Part Configuration & Properties/Event Wires**: Both Card Grid (via the card customize bar's `fa-sliders` button and the Customize header/floating bar `Properties` button) and Golden Layout open the exact same `<mj-dashboard-part-dialog>` (with `PartInputsEditor`) and `<mj-dashboard-properties-dialog>`, updating live without page reload.
 - **3-Tier Layering & `MJ: Dashboard User States` Persistence (`dashboard-user-state-storage.ts`, `dashboard-layer-state.ts`)**: Card Grid dashboards resolve **Org Default → Highest-Priority Role → Personal Overlay** (`MJ: Dashboard User States`, never `localStorage`), storing per-user layout overrides, personal part config overrides, personal properties/wires, named versions, automatic pre-reset snapshots, and last-render thumbnails.
-- **Core Home Card Grid & Compiled Default Parts (`src/Home/`)**: Composes `@memberjunction/ui-primitives-core/angular` primitives (`<mj-surface>`, `<mj-card>`, `<mj-stat-tile>`, `<mj-badge>`, `<mj-row>`, `<mj-icon>`) with `HomePinnedShortcutsWidgetComponent`, `HomeQuickAccessWidgetComponent`, and `HomeNotificationsSummaryWidgetComponent` (registered in `MJ: Components` under `metadata/applications/.home-application.json`). See [Home README](src/Home/README.md).
+- **Core Home Card Grid & Compiled Home Parts (`src/Home/`)**: Composes `@memberjunction/ui-primitives-core/angular` primitives (`<mj-surface>`, `<mj-card>`, `<mj-stat-tile>`, `<mj-badge>`, `<mj-row>`, `<mj-icon>`) with default parts `HomePinnedShortcutsWidgetComponent` and `HomeQuickAccessWidgetComponent`, plus the opt-in `HomeNotificationsSummaryWidgetComponent` available via the Part Gallery (all registered in `MJ: Components` under `metadata/applications/.home-application.json`). See [Home README](src/Home/README.md).
 
 ## Core Ops Primitives Adoption & Pluggable Widgets
 
@@ -303,3 +306,9 @@ cd packages/Angular/Explorer/dashboards && npm run build
 ## License
 
 Business Source License 1.1 — see [LICENSE](../../../../LICENSE) for details.
+
+## Related Guides
+
+- [Dashboard Best Practices](../../../../guides/DASHBOARD_BEST_PRACTICES.md)
+- [Home App & Dashboards Guide](../../../../guides/HOME_APP_AND_DASHBOARDS_GUIDE.md)
+- [Agent-Aware UI Guide](../../../../guides/AGENT_AWARE_UI_GUIDE.md)

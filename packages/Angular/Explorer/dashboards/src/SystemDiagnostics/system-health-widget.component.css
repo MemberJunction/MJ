@@ -90,3 +90,9 @@
 .sh-signal-badge {
   flex-shrink: 0;
 }
+
+.sh-error {
+  margin: 0;
+  font-size: var(--mj-text-sm);
+  color: var(--mj-status-error-text);
+}

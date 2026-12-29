@@ -19,8 +19,17 @@ Whenever the `performance-benchmark` bundle executes (either as part of the full
 - `MJ_PERF_STRICT_TIMING=1`: Treat timing variances exceeding `+25%` (`1.25x`) over the active profile in `wave4-baseline.json` as hard `FAIL` assertions in `PB18`. By default:
   - **Per-metric timing**: `> 1.25x` (`+25%`, delta `> 5 ms`) emits a `WARN` + GitHub Actions `::warning::` annotation; **`> 2.0x` (`+100%`)** triggers a hard `FAIL`.
   - **Aggregate Suite Slowness Factors**: `Aggregate Primitives & Wave 4 Suite` warns at **`> 1.25x`** and fails hard at **`> 1.60x`**; `Aggregate Deterministic Agent Framework Overhead` warns at **`> 1.25x`** and fails hard at **`> 1.75x`**.
+  - **Calibrated ratios (the hard CI gate)**: PB4, PB13 and PB16 fail above **`1.60x`** and PB7, PB8 and PB9 above **`1.75x`** of their stored `metric_ms / calibration_ms` ratio. See [How PB18 decides](#how-pb18-decides).
   - **Relative Speedup Ratios & Structural Invariants**: Enforced as 100% deterministic hard `FAIL`s in both local and CI runs.
 - `RUN_AGENT_TESTS=1`: Include live-model agent benchmarks (`PB10`–`PB12`) in addition to the deterministic primitive (`PB1`–`PB6`, `PB13`–`PB18`) and deterministic `TestLLM` multi-turn agent (`PB7`–`PB9`) benchmarks.
+
+## How PB18 decides
+
+1. **Divide by a calibration.** Each gated time is divided by a fixed workload timed in the same run, so a slow runner does not look like a regression.
+2. **Allow for time that does not depend on the runner.** On SQL Server CI, each statement larger than one 4 KB packet waits about 40 ms on a TCP timer (Nagle's algorithm plus delayed ACK over loopback). PB13 and PB16 are almost entirely that wait. A faster runner shrinks the calibration but not the wait, which raises the ratio although nothing got slower. `Gates.RunnerIndependentShare` in `wave4-baseline.json` holds the fixed share per metric, and PB18 raises or lowers the expected ratio to match. A metric without an entry scales fully with the runner.
+3. **Measure again before failing.** A metric over its limit is measured up to two more times, each with fresh calibration. PB4, PB13 and PB16 are cleared only if a repeat lands within the **warn** limit (`1.25x`), and PB7, PB8 and PB9 only if a repeat is no slower than the baseline. A repeat that merely drops under the fail limit does not count, because repeats run with warm caches; a repeated agent run took between about half and all of the first run's time when measured. Every repeat is logged as `IT128 Re-measured <metric>` and saved under `Remeasurements` in the JSON report.
+
+If the 40 ms wait is ever removed (for example by turning on `TCP_NODELAY` in the SQL Server driver), refresh `CIBaseline` and delete its `RunnerIndependentShare` entries in the same change. `perf:update-baseline` refuses a report in which a repeat cleared a metric (`ClearedByRepeat`), because it holds the stalled timing next to ratios taken from the repeat. A metric that stayed slow on every repeat can be used, so an accepted slowdown can still be recorded.
 
 ## Resetting / Updating Baselines (Build Engineer Utility)
 
@@ -56,7 +65,7 @@ npm run perf:update-baseline -- --target local --archive-as Wave5
 | **PB10** | Live Model Agent | **Sage** live LLM execution — wall time, LLM inference vs. framework overhead, and SQL step storage bytes |
 | **PB11** | Live Model Agent | **Query Builder** live LLM execution — wall time, LLM inference vs. framework overhead, and SQL step storage bytes |
 | **PB12** | Live Model Agent | **Research Agent** live LLM execution — wall time, LLM inference vs. framework overhead, and SQL step storage bytes |
-| **PB13** | DB Save Wire Protocol | `SaveReturnMode: 'datestamps_only'` catalog audit (verifying all configured entities across core `__mj` and OpenApps) + 10x 32 KB `MJ: Error Logs` save roundtrip benchmark |
+| **PB13** | DB Save Wire Protocol | `SaveReturnMode: 'datestamps_only'` catalog audit (verifying all configured entities across core `__mj` and OpenApps) + median of three batches of 10 consecutive `MJ: Error Logs` saves with a 120-frame stack payload. The JSON report includes all three timings in `DatestampsOnly10SavesSamplesMs`. |
 | **PB14** | Phase 2 Guards | Lazy `BaseEntity` `_raw` hydration on `RunView` `entity_object` (`_fieldsHydrated === false` during read-only access) & runtime `options.SaveReturnMode = 'datestamps_only'` on full-SP entities |
 | **PB15** | Wave 4 Cache & Engine | `LocalCacheManager.ApplyRowChanges` CoW (`50` updates on `5,000` rows), `BaseEngine` `PKMap` O(1) delta merge (`100` deltas on `2,000` rows), `GetEntityObjectWithOptions({ SkipNewRecord: true })` (`500` calls), & `UserCache.UserByEmail` secondary index (`10,000` lookups across `500` users) |
 | **PB16** | Wave 4 SQL & Views | `RunView` narrow `Fields: ['ID', 'Name']` + `UserSearchString` SQL column projection (`2` columns vs. `37`) & `CanCountFromBaseTable` base-table `COUNT(*)` compilation on `MJ: Record Changes` |

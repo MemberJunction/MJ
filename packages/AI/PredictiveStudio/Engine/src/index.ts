@@ -15,7 +15,7 @@ import type { ModelingPlanSpec } from '@memberjunction/predictive-studio-core';
 import { PredictiveStudioEvidenceGuard, PredictiveStudioPublishRecordGuard, PredictiveStudioStatusGuard } from './registry';
 import { PredictiveStudioScoringBindingGuard } from './governance';
 import { FeatureValueEffectiveRangeGuard } from './feature-values/effective-range-guard';
-import { AgentDecisionLog, BuildApprovalClaims, BuildApprovalResolver, PredictiveStudioAgentNotePolicy } from './agent';
+import { AgentDecisionLog, BuildApprovalClaims, BuildApprovalResolver, PlanAnswerAuthorshipGuard, PredictiveStudioAgentNotePolicy } from './agent';
 
 // The self-managing Python-sidecar client `MLSidecar` lives in its own package,
 // `@memberjunction/predictive-studio-sidecar` — import it directly from there.
@@ -81,6 +81,8 @@ AgentDecisionLog.Register();
 // The agent memory policy (PR 5, A5): Predictive Studio agent notes are created Pending, never Provisional, and made
 // Active only by the automated activation rule (source model Published with a publish record, unflagged; user or company).
 PredictiveStudioAgentNotePolicy.Register();
+// PR 6: only the person may write a plan card's approve answer into a conversation (chat approval, D-090).
+PlanAnswerAuthorshipGuard.Register();
 
 // Scoring — MLModelInferenceProcessor (Record Set Processing work type) + write-back (§10), and the daily prediction
 // retention job's driver (PredictiveStudioPredictionRetentionJobDriver, registered with BaseScheduledJob on load).

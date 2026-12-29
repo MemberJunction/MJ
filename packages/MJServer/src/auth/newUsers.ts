@@ -1,4 +1,5 @@
 import { ApplicationInfo, CompositeKey, EntitySaveOptions, IMetadataProvider, LogError, LogStatus, RunView, RunViewResult, UserInfo } from "@memberjunction/core";
+import { ExecuteConfiguredFlowWorkflow } from "@memberjunction/ai-agents";
 import { RecordCloneEngine } from "@memberjunction/record-cloning";
 import { RegisterClass } from "@memberjunction/global";
 import { ResolveConfiguredPrincipal } from "./principals.js";
@@ -29,7 +30,10 @@ export class NewUserBase {
             const template = configInfo?.userHandling?.newUserTemplate;
             if (template?.email) {
                 const fromTemplate = await this.createFromTemplate(provider, contextUser, template.email, template.preset, firstName, lastName, email, linkedRecordType, linkedEntityId, linkedEntityRecordId);
-                if (fromTemplate) return fromTemplate;
+                if (fromTemplate) {
+                    this.dispatchPostCreationOnboarding(provider, contextUser, fromTemplate, 'TemplateClone');
+                    return fromTemplate;
+                }
                 LogError(`Could not create ${email} from template user ${template.email}; creating a plain user instead`);
             }
 
@@ -162,11 +166,71 @@ export class NewUserBase {
                 return null;
             }
 
+            this.dispatchPostCreationOnboarding(provider, contextUser, user, 'UserCreated');
             return user;
         }
         catch (e) {
             LogError(e);
             return undefined;
+        }
+    }
+
+    /**
+     * Asynchronously triggers the org-pluggable post-creation onboarding Flow workflow
+     * (`Users.OnboardingWorkflow` -> `'Users: Post-Creation Onboarding Workflow'`) AFTER the core
+     * user creation transaction commits. Fire-and-forget and error-isolated so a welcome notice
+     * or downstream profile-linking issue never blocks user sign-in.
+     */
+    protected dispatchPostCreationOnboarding(
+        provider: IMetadataProvider,
+        contextUser: UserInfo,
+        user: MJUserEntity,
+        triggerSource: 'UserCreated' | 'TemplateClone',
+    ): void {
+        if (!user?.ID) {
+            return;
+        }
+        void this.runPostCreationOnboardingAsync(provider, contextUser, user, triggerSource).catch((err: unknown) => {
+            LogError(
+                `Post-creation onboarding workflow failed for user ${user.ID}: ${err instanceof Error ? err.message : String(err)}`,
+            );
+        });
+    }
+
+    /** Runs the resolved post-creation onboarding Flow workflow (overrideable for host customization or testing). */
+    protected async runPostCreationOnboardingAsync(
+        provider: IMetadataProvider,
+        contextUser: UserInfo,
+        user: MJUserEntity,
+        triggerSource: 'UserCreated' | 'TemplateClone',
+    ): Promise<void> {
+        const res = await ExecuteConfiguredFlowWorkflow({
+            Provider: provider,
+            ContextUser: contextUser,
+            SettingName: 'Users.OnboardingWorkflow',
+            DefaultWorkflowName: 'Users: Post-Creation Onboarding Workflow',
+            Payload: {
+                UserID: user.ID,
+                LinkedRecordType: user.LinkedRecordType ?? 'None',
+                LinkedEntityID: user.LinkedEntityID ?? undefined,
+                LinkedEntityRecordID: user.LinkedEntityRecordID ?? undefined,
+                TriggerSource: triggerSource,
+                SendWelcomeEmail: true,
+                DryRun: false,
+            },
+            TriggerSummary: `Post-creation onboarding for newly created user ${user.ID} (${triggerSource}).`,
+            // When the canonical onboarding Flow is unseeded (e.g. minimal DB or unit test),
+            // degrade silently without logging an error on user login. Misconfigured custom
+            // settings still fail loudly via ExecuteConfiguredFlowWorkflow!
+            OnUnseededFallback: async () => ({
+                UserID: user.ID,
+                OnboardingFinalized: false,
+            }),
+        });
+        if (!res.Success && !res.DisabledBySetting) {
+            LogError(
+                `Post-creation onboarding workflow did not succeed for user ${user.ID} (${res.ErrorCode ?? 'UNKNOWN'}): ${res.ErrorMessage ?? 'unknown error'}`,
+            );
         }
     }
 

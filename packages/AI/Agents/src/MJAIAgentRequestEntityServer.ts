@@ -67,7 +67,7 @@ import {
 import { MJAIAgentEntityExtended, ExecuteAgentParams, ResolveHumanTaskProvider, SameHumanTaskProvider, TASK_GRAPH_RUNTIME_SECURITY_OPERATION } from '@memberjunction/ai-core-plus';
 import { ChatMessage } from '@memberjunction/ai';
 import { ComposeAgentRequestUserMessage } from './helpers/AgentApprovalFormBridgeHelper';
-import { ValidateBoundApprovalIntegrity } from './helpers/BoundApprovalRequestHelper';
+import { ContainsApprovalBindingMarker, ValidateBoundApprovalIntegrity } from './helpers/BoundApprovalRequestHelper';
 import { AgentRunner } from './AgentRunner';
 import { AgentWakeTriggerService } from './AgentWakeTriggerService';
 import {
@@ -128,6 +128,12 @@ class InnerAgentRequestSaveFailedError extends Error {
 
 @RegisterClass(BaseEntity, 'MJ: AI Agent Requests')
 export class MJAIAgentRequestEntityServer extends MJAIAgentRequestEntity {
+    private answeredByProviderForSave = false;
+
+    public override get EnforceSyncValidateOnTransactionVariable(): boolean {
+        return true;
+    }
+
     public override Validate(): ValidationResult {
         const result = super.Validate();
         this.validateOwnership(result);
@@ -137,9 +143,19 @@ export class MJAIAgentRequestEntityServer extends MJAIAgentRequestEntity {
         const storedStatus = this.IsSaved
             ? (this.storedStringField('Status') as MJAIAgentRequestEntity['Status'] | null)
             : null;
-        ValidateBoundApprovalIntegrity(this, storedStatus, result);
+        ValidateBoundApprovalIntegrity(this, storedStatus, result, {
+            AnsweredByHumanTaskProvider: this.answeredByProviderForSave,
+        });
         result.Success = result.Success && result.Errors.length === 0;
         return result;
+    }
+
+    private isContentBoundApprovalRequest(): boolean {
+        const requestField = this.GetFieldByName('Request');
+        const commentsField = this.GetFieldByName('Comments');
+        const storedReq = this.IsSaved ? (requestField?.OldValue ?? this.Request) : this.Request;
+        const storedComments = this.IsSaved ? (commentsField?.OldValue ?? this.Comments) : this.Comments;
+        return ContainsApprovalBindingMarker(storedReq) || ContainsApprovalBindingMarker(storedComments);
     }
 
     /** Whether this save answers the request: moves it into a responded status, a create included. */
@@ -457,6 +473,7 @@ export class MJAIAgentRequestEntityServer extends MJAIAgentRequestEntity {
         const canonFamily = this.canonGovernanceFamily();
         const isNonWakingCanon = canonFamily !== 'none';
         const isProposalSettlement = canonFamily === 'proposal_settlement';
+        const isContentBound = this.isContentBoundApprovalRequest();
         const providerAnswer = ConsumeAgentRequestProviderAnswer(this);
         const answeredByProvider = providerAnswer != null && SameHumanTaskProvider(providerAnswer.ProviderKey, this.storedStringField('HumanTaskProvider'));
 
@@ -464,6 +481,13 @@ export class MJAIAgentRequestEntityServer extends MJAIAgentRequestEntity {
         this.validateCanonGovernanceRequest(canonPreCheck);
         if (canonPreCheck.Errors.length > 0) {
             this.recordSettlementSaveFailure(canonPreCheck.Errors[0].Message);
+            return false;
+        }
+
+        if (!wasNewRecord && isContentBound && wasRequested && this.Status === 'Approved' && !isDirectClientCrud && !answeredByProvider) {
+            this.recordSettlementSaveFailure(
+                'Content-bound approval requests can only be approved by a direct human client request or a verified human-task provider response.'
+            );
             return false;
         }
 
@@ -495,7 +519,7 @@ export class MJAIAgentRequestEntityServer extends MJAIAgentRequestEntity {
             if (isAutoPromotionClose) {
                 this.ResponseByUserID = null;
             } else {
-                this.stampResponseByUserId(isDirectClientCrud, isNonWakingCanon, isProposalSettlement, answeredByProvider, providerAnswer, actingUserResult.User, directSettlementUserId);
+                this.stampResponseByUserId(isDirectClientCrud, isNonWakingCanon, isProposalSettlement, isContentBound, answeredByProvider, providerAnswer, actingUserResult.User, directSettlementUserId);
             }
         }
 
@@ -508,7 +532,14 @@ export class MJAIAgentRequestEntityServer extends MJAIAgentRequestEntity {
             if (handled !== null) return handled;
         }
 
-        if (!(await super.Save(options))) return false;
+        this.answeredByProviderForSave = answeredByProvider;
+        let baseSaved = false;
+        try {
+            baseSaved = await super.Save(options);
+        } finally {
+            this.answeredByProviderForSave = false;
+        }
+        if (!baseSaved) return false;
         if (wasRequested && isNowResponded && this.HumanTaskProvider && !answeredByProvider) this.withdrawProviderTask();
         if (isNonWakingCanon) return true;
 
@@ -534,6 +565,7 @@ export class MJAIAgentRequestEntityServer extends MJAIAgentRequestEntity {
         isDirectClientCrud: boolean,
         isNonWakingCanon: boolean,
         isProposalSettlement: boolean,
+        isContentBound: boolean,
         answeredByProvider: boolean,
         providerAnswer: ProviderAnswerMark | null,
         governanceActingUser: UserInfo | null,
@@ -546,7 +578,7 @@ export class MJAIAgentRequestEntityServer extends MJAIAgentRequestEntity {
         } else if (providerAnswer?.RespondingUserID && this.OriginatingTaskID == null) {
             this.ResponseByUserID = providerAnswer.RespondingUserID;
         } else {
-            const requiresHumanBoundary = this.OriginatingTaskID != null || isProposalSettlement;
+            const requiresHumanBoundary = this.OriginatingTaskID != null || isProposalSettlement || isContentBound;
             this.ResponseByUserID = isDirectClientCrud || !requiresHumanBoundary ? (this.ContextCurrentUser?.ID ?? null) : null;
         }
     }

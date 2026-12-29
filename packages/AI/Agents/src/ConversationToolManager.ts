@@ -20,6 +20,10 @@
 import { CODE_FALLBACK_LIMITS, IMetadataProvider, LimitsConfigResolver, UserInfo } from '@memberjunction/core';
 import { ConversationBranchRow, ConversationEngine, ConversationWindowSourceRow } from '@memberjunction/core-entities';
 import { FormatSequencedHistoryLine } from './conversation-history-format';
+import {
+    CONVERSATION_TOOL_DOCS_TEMPLATE_NAME,
+    RenderAgentDocTemplate,
+} from './helpers/agent-doc-templates';
 
 /**
  * The conversation-tool name vocabulary — single source of truth. The LLM is taught these
@@ -263,6 +267,27 @@ export class ConversationToolManager {
                 ? 'Example: call `conversation_tool` with `{ "tool": "searchConversation", "input": { "query": "budget approval" } }`'
                 : 'Example: `"conversationToolCalls": [{ "tool": "searchConversation", "input": { "query": "budget approval" } }]`'
         ].join('\n');
+    }
+
+    /**
+     * Renders conversation-history tool documentation from the seeded
+     * `Agent Tool Docs - Conversation History` metadata template when available,
+     * falling back to {@link GetToolDocumentation}.
+     */
+    public async GetToolDocumentationAsync(nativeTools: boolean = false, contextUser?: UserInfo): Promise<string> {
+        const rendered = await RenderAgentDocTemplate(
+            CONVERSATION_TOOL_DOCS_TEMPLATE_NAME,
+            {
+                nativeTools,
+                hasHistoryFloor: Boolean(this.historyFrom),
+                maxRangeMessages: MAX_RANGE_MESSAGES,
+                defaultSearchResults: DEFAULT_SEARCH_RESULTS,
+                maxSummarizeRangeMessages: MAX_SUMMARIZE_RANGE_MESSAGES,
+                maxConversationToolCallsPerTurn: MAX_CONVERSATION_TOOL_CALLS_PER_TURN,
+            },
+            { contextUser: contextUser ?? this.contextUser ?? undefined, autoescape: false }
+        );
+        return rendered ?? this.GetToolDocumentation(nativeTools);
     }
 
     /** Routes a call to its tool implementation. */

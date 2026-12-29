@@ -6,6 +6,7 @@
  * and how its result, or a transport failure, comes back to the component.
  */
 import { describe, it, expect, vi, beforeEach } from 'vitest';
+import { Metadata } from '@memberjunction/core';
 import type { SimpleDecideParams } from '@memberjunction/interactive-component-types';
 
 const { MockGraphQLDataProvider, mockProviderInstance, mockRunDecision } = vi.hoisted(() => {
@@ -14,7 +15,7 @@ const { MockGraphQLDataProvider, mockProviderInstance, mockRunDecision } = vi.ho
     AI = { RunDecision: runDecision, ExecuteSimplePrompt: vi.fn(), EmbedText: vi.fn() };
   }
   return {
-    // `BaseEntity.Provider instanceof GraphQLDataProvider` must hold for the AI tools to be built.
+    // The global provider is deliberately distinct from the component-scoped providers.
     MockGraphQLDataProvider,
     mockProviderInstance: new MockGraphQLDataProvider(),
     mockRunDecision: runDecision
@@ -26,7 +27,7 @@ vi.mock('@memberjunction/core', async (importOriginal) => {
   return {
     ...actual,
     LogError: vi.fn(),
-    BaseEntity: { Provider: mockProviderInstance },
+    BaseEntity: { get Provider() { throw new Error('Unexpected global entity provider access'); } },
     Metadata: Object.assign(
       class {
         Entities = [];
@@ -93,6 +94,43 @@ describe('RuntimeUtilities — utilities.ai.Decide', () => {
   beforeEach(() => {
     vi.spyOn(console, 'log').mockImplementation(() => {});
     mockRunDecision.mockReset();
+  });
+
+  it('builds data-only utilities without evaluating the optional AI client', async () => {
+    const getAI = vi.fn(() => undefined);
+    const provider = { ...Metadata.Provider, get AI() { return getAI(); } };
+    const utilities = new RuntimeUtilities().BuildUtilities(false, provider);
+    expect(utilities.rv.RunView).toBeTypeOf('function');
+    expect(getAI).not.toHaveBeenCalled();
+
+    const ai = utilities.ai!;
+    const prompt = await ai.ExecutePrompt({ systemPrompt: 'test' });
+    expect(prompt.success).toBe(false);
+    expect(prompt.result).toContain('does not support ExecuteSimplePrompt');
+    await expect(ai.EmbedText({ textToEmbed: 'test', modelSize: 'small' })).rejects.toThrow('does not support EmbedText');
+    const decision = await ai.Decide!(PARAMS);
+    expect(decision.Success).toBe(false);
+    expect(decision.ErrorMessage).toContain('does not support RunDecision');
+    expect(mockRunDecision).not.toHaveBeenCalled();
+  });
+
+  it('calls only the requested method on the scoped client across provider class identities', async () => {
+    const runtime = new RuntimeUtilities();
+    const RunDecision = vi.fn().mockResolvedValue({ Success: true, Answers: {}, ModelName: 'scoped' });
+    const provider = { ...Metadata.Provider, AI: { RunDecision } };
+    expect(provider).not.toBeInstanceOf(MockGraphQLDataProvider);
+    const first = runtime.BuildUtilities(false, provider);
+    const ExecuteSimplePrompt = vi.fn().mockResolvedValue({ success: true, result: 'ok' });
+    const EmbedText = vi.fn().mockResolvedValue({ embeddings: [1], vectorDimensions: 1 });
+    const other = { ...Metadata.Provider, AI: { ExecuteSimplePrompt, EmbedText } };
+    const second = runtime.BuildUtilities(false, other);
+
+    expect((await first.ai!.Decide!(PARAMS)).ModelName).toBe('scoped');
+    expect(RunDecision).toHaveBeenCalledOnce();
+    expect(mockRunDecision).not.toHaveBeenCalled();
+    expect((await second.ai!.ExecutePrompt({ systemPrompt: 'test' })).result).toBe('ok');
+    expect((await second.ai!.EmbedText({ textToEmbed: 'test', modelSize: 'small' })).result).toEqual([1]);
+    expect((await second.ai!.Decide!(PARAMS)).Success).toBe(false);
   });
 
   it('sends the state, the typed questions, the prompt name and the timeout to RunDecision', async () => {

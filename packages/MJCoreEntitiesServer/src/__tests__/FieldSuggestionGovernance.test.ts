@@ -15,6 +15,7 @@ import {
     BUILT_IN_COMMENT_TYPE_IDS,
     BUILT_IN_CONVERSATION_TYPE_IDS,
     MJFieldSuggestionEntity,
+    ResourcePermissionEngine,
 } from '@memberjunction/core-entities';
 import { AgentUserPolicyEngine } from '@memberjunction/ai-core-plus';
 import {
@@ -1286,6 +1287,220 @@ describe('MJFieldSuggestionEntityServer Wave 4b Governance, Grouping, Provenance
             superSaveSpy.mockRestore();
             superValidateAsyncSpy.mockRestore();
             superValidateSpy.mockRestore();
+        }
+    });
+
+    it('P6a: scopes field suggestion in-flight authorization strictly to AsyncLocalStorage and exact entity chain so concurrent async contexts cannot inherit it', async () => {
+        const targetEntityInfo = makeEntityInfo(TARGET_ENTITY_ID, 'MJ: Tasks');
+        const hoursFieldState = { Name: 'HoursEstimated', Value: 4 as number | null };
+        const authorUser = makeUser(OTHER_USER_ID);
+        const reviewerUser = makeUser(USER_ID);
+        const concurrentUser = makeUser('bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb');
+
+        let releaseAcceptTargetSave!: () => void;
+        let markAcceptTargetSaveEntered!: () => void;
+        const acceptTargetSaveEntered = new Promise<void>((resolve) => {
+            markAcceptTargetSaveEntered = resolve;
+        });
+        const acceptTargetSaveGate = new Promise<void>((resolve) => {
+            releaseAcceptTargetSave = resolve;
+        });
+
+        const targetRecord = {
+            EntityInfo: targetEntityInfo,
+            InnerLoad: vi.fn(async () => true),
+            GetFieldByName: (name: string) =>
+                name === 'HoursEstimated' ? (hoursFieldState as ReturnType<BaseEntity['GetFieldByName']>) : null,
+            Save: vi.fn(async () => {
+                markAcceptTargetSaveEntered();
+                await acceptTargetSaveGate;
+                return true;
+            }),
+            LatestResult: null,
+        } as Partial<BaseEntity> as BaseEntity;
+
+        const dbProvider = {
+            ProviderType: 'Database',
+            Entities: [targetEntityInfo],
+            EntityByID: (id: string) => (id === TARGET_ENTITY_ID ? targetEntityInfo : undefined),
+            GetEntityObject: vi.fn(async () => targetRecord),
+            RunView: vi.fn(async () => ({
+                Success: true,
+                Results: [{ ID: TARGET_RECORD_ID }],
+            })),
+        } as Partial<IMetadataProvider> as IMetadataProvider;
+
+        const buildSavedConversation = (actingUser: UserInfo): {
+            conv: MJConversationEntityServer;
+            results: Array<{ Message: string }>;
+        } => {
+            const conv = Object.create(MJConversationEntityServer.prototype) as MJConversationEntityServer;
+            const convResults: Array<{ Message: string }> = [];
+            Object.defineProperties(conv, {
+                ID: { get: () => SUGGESTION_ID },
+                IsSaved: { get: () => true },
+                TypeID: { get: () => BUILT_IN_CONVERSATION_TYPE_IDS.COMMENT, set: () => undefined },
+                UserID: { get: () => authorUser.ID },
+                ParentID: { get: () => null },
+                LinkedEntityID: { get: () => null },
+                LinkedRecordID: { get: () => null },
+                AnchorType: { get: () => null },
+                AnchorKey: { get: () => null },
+                AnchorMetadata: { get: () => null },
+                AnchorMetadataObject: { get: () => null },
+                ProviderToUse: { get: () => dbProvider },
+                ContextCurrentUser: { get: () => actingUser },
+                GetFieldByName: {
+                    value: (name: string) => {
+                        if (name === 'UserID') {
+                            return { Name: 'UserID', OldValue: authorUser.ID, Value: authorUser.ID, Dirty: false };
+                        }
+                        if (name === 'Name') {
+                            return { Name: 'Name', OldValue: 'Original', Value: 'Updated', Dirty: true };
+                        }
+                        return null;
+                    },
+                },
+                RegisterResultHistoryEntry: {
+                    value: (entry: { Message: string }) => {
+                        convResults.push(entry);
+                    },
+                },
+            });
+            return { conv, results: convResults };
+        };
+
+        const authorizedParentConv = buildSavedConversation(reviewerUser);
+        const unrelatedConcurrentConv = buildSavedConversation(concurrentUser);
+
+        const { entity: suggestion } = buildServerSuggestion(dbProvider, reviewerUser, {
+            ID: SUGGESTION_ID,
+            IsSaved: true,
+            UserID: authorUser.ID,
+            PreviousOutcome: null,
+            Outcome: 'Accepted',
+            SuggestedValue: '10',
+            ISAParent: authorizedParentConv.conv,
+        });
+
+        const permEngineStub = {
+            Config: vi.fn(async () => true),
+            Permissions: [],
+        } as unknown as ResourcePermissionEngine;
+        const permEngineSpy = vi
+            .spyOn(ResourcePermissionEngine, 'GetProviderInstance')
+            .mockReturnValue(permEngineStub);
+        const convSuperSaveSpy = vi
+            .spyOn(Object.getPrototypeOf(MJConversationEntityServer.prototype) as BaseEntity, 'Save')
+            .mockResolvedValue(true);
+        const suggestionSuperSaveSpy = vi
+            .spyOn(Object.getPrototypeOf(MJFieldSuggestionEntityServer.prototype) as BaseEntity, 'Save')
+            .mockImplementation(async () => authorizedParentConv.conv.Save());
+
+        try {
+            // Start Context A (legitimate reviewer accept), which pauses inside targetRecord.Save()
+            const acceptPromise = suggestion.Save();
+            await acceptTargetSaveEntered;
+
+            // Context B: an unrelated concurrent async context saving the SAME conversation ID
+            // while Context A is mid-accept MUST be refused (must NOT inherit Context A's in-flight state).
+            const concurrentSaved = await new Promise<boolean>((resolve, reject) => {
+                setImmediate(() => {
+                    unrelatedConcurrentConv.conv.Save().then(resolve, reject);
+                });
+            });
+            expect(concurrentSaved).toBe(false);
+            expect(unrelatedConcurrentConv.results[0]?.Message).toMatch(/do not have permission to edit this conversation/i);
+
+            // Resume Context A: its own authorized IS-A parent conversation save MUST succeed.
+            releaseAcceptTargetSave();
+            expect(await acceptPromise).toBe(true);
+            expect(authorizedParentConv.results).toHaveLength(0);
+            expect(hoursFieldState.Value).toBe(10);
+        } finally {
+            suggestionSuperSaveSpy.mockRestore();
+            convSuperSaveSpy.mockRestore();
+            permEngineSpy.mockRestore();
+        }
+    });
+
+    it('P6b: refuses Auto Applied transitions for an executing agent under SystemUser without trusted auto-apply scope, while allowing trusted scope', async () => {
+        const targetEntityInfo = makeEntityInfo(TARGET_ENTITY_ID, 'MJ: Tasks');
+        const hoursFieldState = { Name: 'HoursEstimated', Value: 4 as number | null };
+        const systemUser = makeUser('cccccccc-cccc-4ccc-8ccc-cccccccccccc');
+
+        const targetRecord = {
+            EntityInfo: targetEntityInfo,
+            InnerLoad: vi.fn(async () => true),
+            GetFieldByName: (name: string) =>
+                name === 'HoursEstimated' ? (hoursFieldState as ReturnType<BaseEntity['GetFieldByName']>) : null,
+            Save: vi.fn(async () => true),
+            LatestResult: null,
+        } as Partial<BaseEntity> as BaseEntity;
+
+        const provider = {
+            ProviderType: 'Database',
+            Entities: [targetEntityInfo],
+            EntityByID: (id: string) => (id === TARGET_ENTITY_ID ? targetEntityInfo : undefined),
+            GetEntityObject: vi.fn(async () => targetRecord),
+            RunView: vi.fn(async () => ({
+                Success: true,
+                Results: [{ ID: TARGET_RECORD_ID }],
+            })),
+        } as Partial<IMetadataProvider> as IMetadataProvider;
+
+        const isSystemSpy = vi.spyOn(WellKnownUserSource.Instance, 'IsSystemUser').mockReturnValue(true);
+        const activeAgentSpy = vi.spyOn(AgentUserPolicyEngine.Instance, 'GetActiveExecutingAgentID').mockReturnValue(AGENT_ID);
+        const superSaveSpy = vi
+            .spyOn(Object.getPrototypeOf(MJFieldSuggestionEntityServer.prototype) as BaseEntity, 'Save')
+            .mockResolvedValue(true);
+
+        try {
+            // 1. Pending -> 'Auto Applied' by an executing agent under SystemUser WITHOUT trusted scope MUST be refused
+            const pendingAutoApply = buildServerSuggestion(provider, systemUser, {
+                IsSaved: true,
+                PreviousOutcome: null,
+                Outcome: 'Auto Applied',
+                SuggestedValue: '9',
+            });
+            expect(await pendingAutoApply.entity.Save()).toBe(false);
+            expect(pendingAutoApply.results[0]?.Message).toMatch(/server-trusted auto-apply policy evaluation/i);
+
+            // 2. Create with Outcome = 'Auto Applied' by an executing agent under SystemUser WITHOUT trusted scope MUST be refused
+            const createAutoApply = buildServerSuggestion(provider, systemUser, {
+                IsSaved: false,
+                PreviousOutcome: null,
+                Outcome: 'Auto Applied',
+                SuggestedValue: '9',
+            });
+            expect(await createAutoApply.entity.Save()).toBe(false);
+            expect(createAutoApply.results[0]?.Message).toMatch(/server-trusted auto-apply policy evaluation/i);
+
+            // 3. Create with Outcome = 'Accepted' by an executing agent under SystemUser MUST be refused
+            const createAccepted = buildServerSuggestion(provider, systemUser, {
+                IsSaved: false,
+                PreviousOutcome: null,
+                Outcome: 'Accepted',
+                SuggestedValue: '9',
+            });
+            expect(await createAccepted.entity.Save()).toBe(false);
+
+            // 4. Legitimate trusted auto-apply scope MUST succeed even while executing agent + SystemUser are active
+            const trustedPendingAutoApply = buildServerSuggestion(provider, systemUser, {
+                IsSaved: true,
+                PreviousOutcome: null,
+                Outcome: 'Auto Applied',
+                SuggestedValue: '9',
+            });
+            const trustedSaved = await RunWithTrustedSuggestionAutoApply(trustedPendingAutoApply.entity, () =>
+                trustedPendingAutoApply.entity.Save()
+            );
+            expect(trustedSaved).toBe(true);
+            expect(hoursFieldState.Value).toBe(9);
+        } finally {
+            superSaveSpy.mockRestore();
+            activeAgentSpy.mockRestore();
+            isSystemSpy.mockRestore();
         }
     });
 });

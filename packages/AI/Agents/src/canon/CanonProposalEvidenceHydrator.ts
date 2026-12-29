@@ -8,7 +8,7 @@
  * @module @memberjunction/ai-agents
  */
 
-import { RunView, UserInfo, type IMetadataProvider } from '@memberjunction/core';
+import { LogError, RunView, UserInfo, type IMetadataProvider } from '@memberjunction/core';
 import {
     GraphEngine,
     type MJAIAgentLearningCycleProposalSourceEntity,
@@ -23,7 +23,8 @@ import {
     type MJUserRoleEntity,
 } from '@memberjunction/core-entities';
 import { EscapeSQLString, SafeJSONParse, UUIDMap, UUIDSet, UUIDsEqual } from '@memberjunction/global';
-import { DEFAULT_MAX_REVIEW_BRIEF_EXCERPT_CHARS } from './CanonReviewBriefBuilder';
+import { DEFAULT_MAX_REVIEW_BRIEF_EXCERPT_CHARS, type CanonReviewBriefEvidenceHighlight } from './CanonReviewBriefBuilder';
+import { BuildEvidenceHighlight, ParseStoredEdgeEvidence, type StoredEdgeEvidence } from './CanonEvidenceHighlight';
 
 const GRAPH_CONCEPTS_ENTITY = 'MJ: Graph Concepts';
 const GRAPH_EDGES_ENTITY = 'MJ: Graph Edges';
@@ -41,8 +42,19 @@ export interface HydratedCanonEvidenceExcerpts {
     readonly ConceptExcerpts: UUIDMap<string>;
     readonly EdgeExcerpts: UUIDMap<string>;
     readonly NoteExcerpts: UUIDMap<string>;
+    /** Per cited chunk, the passage the proposal's extraction quoted, when it recorded located evidence. */
+    readonly ChunkHighlights: UUIDMap<CanonReviewBriefEvidenceHighlight>;
     readonly ExcerptsWithheld: boolean;
     readonly ExcerptsWithheldReason: string | null;
+}
+
+/**
+ * What the proposal is about, so the hydrator can find the extraction evidence for it: the proposed edge itself,
+ * and for a concept the `SourcedFrom` edges that tie it to the cited chunks.
+ */
+export interface CanonEvidenceFocus {
+    readonly GraphEdgeID?: string | null;
+    readonly GraphConceptID?: string | null;
 }
 
 function clampExcerpt(raw: string | null | undefined): string | null {
@@ -205,6 +217,7 @@ export async function HydrateCanonProposalEvidenceExcerpts(
     proposerUserId: string | null | undefined,
     contextUser: UserInfo,
     provider: IMetadataProvider,
+    focus?: CanonEvidenceFocus,
 ): Promise<HydratedCanonEvidenceExcerpts> {
     const chunkIds = new UUIDSet();
     const itemIds = new UUIDSet();
@@ -245,6 +258,7 @@ export async function HydrateCanonProposalEvidenceExcerpts(
             ConceptExcerpts,
             EdgeExcerpts,
             NoteExcerpts,
+            ChunkHighlights: new UUIDMap<CanonReviewBriefEvidenceHighlight>(),
             ExcerptsWithheld: hasHydratableSources,
             ExcerptsWithheldReason: hasHydratableSources
                 ? 'Evidence excerpts withheld because proposer read access on the target graph could not be verified.'
@@ -368,13 +382,18 @@ export async function HydrateCanonProposalEvidenceExcerpts(
         const ex = clampExcerpt(it.Text ?? it.Description ?? it.Name ?? null);
         if (ex) ItemExcerpts.Set(it.ID, ex);
     }
+    const readableChunkText = new UUIDMap<string>();
     for (const r of chunkRows) {
         const ch = r as Partial<MJContentItemChunkEntity>;
         const srcId = ch.ContentItemID ? itemSourceById.Get(ch.ContentItemID) : undefined;
         if (!ch.ID || !srcId || !allowedSourceIds.Has(srcId)) { withheldCount++; continue; }
         const ex = clampExcerpt(typeof ch.Text === 'string' ? ch.Text : null);
         if (ex) ChunkExcerpts.Set(ch.ID, ex);
+        if (typeof ch.Text === 'string') readableChunkText.Set(ch.ID, ch.Text);
     }
+
+    const focusEvidence = await loadFocusEdgeEvidence(focus, readableChunkText, targetGraphId, authorizedProposer, provider);
+    const ChunkHighlights = BuildChunkHighlights(readableChunkText, focusEvidence);
 
     return {
         ChunkExcerpts,
@@ -382,10 +401,107 @@ export async function HydrateCanonProposalEvidenceExcerpts(
         ConceptExcerpts,
         EdgeExcerpts,
         NoteExcerpts,
+        ChunkHighlights,
         ExcerptsWithheld: withheldCount > 0,
         ExcerptsWithheldReason:
             withheldCount > 0
                 ? `${withheldCount} evidence excerpt(s) were withheld due to graph or scope access boundaries.`
                 : null,
     };
+}
+
+/** Located evidence from one focus edge, and the chunk its offsets point into when the edge targets a chunk. */
+export interface FocusEdgeEvidence {
+    readonly TargetChunkID: string | null;
+    readonly Evidence: StoredEdgeEvidence;
+}
+
+/**
+ * Loads the stored extraction evidence for the proposal's own edge and, for a concept, its `SourcedFrom` edges to
+ * the cited chunks. Reads run as the authorized proposer and are restricted to the target graph; a failed read
+ * leaves the brief without highlights rather than failing the review.
+ */
+async function loadFocusEdgeEvidence(
+    focus: CanonEvidenceFocus | undefined,
+    readableChunkText: UUIDMap<string>,
+    targetGraphId: string,
+    authorizedProposer: UserInfo,
+    provider: IMetadataProvider,
+): Promise<FocusEdgeEvidence[]> {
+    const edgeFilter = buildFocusEdgeFilter(focus, readableChunkText);
+    const edgesMeta = provider.EntityByName?.(GRAPH_EDGES_ENTITY);
+    if (!edgeFilter || !edgesMeta) {
+        return [];
+    }
+    // Same tolerance as loadRowsOrWithhold: check Read when the metadata exposes permissions.
+    if (typeof edgesMeta.GetUserPermisions === 'function' && !edgesMeta.GetUserPermisions(authorizedProposer).CanRead) {
+        return [];
+    }
+    const res = await RunView.FromMetadataProvider(provider).RunView<Pick<MJGraphEdgeEntity, 'ID' | 'GraphID' | 'TargetRecordID' | 'Attributes'>>(
+        {
+            EntityName: GRAPH_EDGES_ENTITY,
+            Fields: ['ID', 'GraphID', 'TargetRecordID', 'Attributes'],
+            ExtraFilter: `[GraphID] = '${EscapeSQLString(targetGraphId)}' AND (${edgeFilter})`,
+            OrderBy: 'ID ASC',
+            MaxRows: readableChunkText.Size + 1,
+            ResultType: 'simple',
+            BypassCache: true,
+        },
+        authorizedProposer,
+    );
+    if (!res.Success) {
+        LogError(`Canon review brief: could not load evidence for focus edges: ${res.ErrorMessage ?? 'unknown error'}`);
+        return [];
+    }
+    const out: FocusEdgeEvidence[] = [];
+    for (const row of res.Results ?? []) {
+        const evidence = ParseStoredEdgeEvidence(row.Attributes);
+        if (evidence) {
+            const target = row.TargetRecordID && readableChunkText.Has(row.TargetRecordID) ? row.TargetRecordID : null;
+            out.push({ TargetChunkID: target, Evidence: evidence });
+        }
+    }
+    return out;
+}
+
+/** `ID = <edge>` and/or `SourceRecordID = <concept> AND TargetRecordID IN (<cited chunks>)`; null when there is nothing to load. */
+function buildFocusEdgeFilter(focus: CanonEvidenceFocus | undefined, readableChunkText: UUIDMap<string>): string | null {
+    if (!focus || readableChunkText.Size === 0) {
+        return null;
+    }
+    const clauses: string[] = [];
+    const edgeId = focus.GraphEdgeID?.trim();
+    if (edgeId) {
+        clauses.push(`[ID] = '${EscapeSQLString(edgeId)}'`);
+    }
+    const conceptId = focus.GraphConceptID?.trim();
+    if (conceptId) {
+        const chunkList = Array.from(readableChunkText.Keys()).map((id) => `'${EscapeSQLString(id)}'`).join(',');
+        clauses.push(`([SourceRecordID] = '${EscapeSQLString(conceptId)}' AND [TargetRecordID] IN (${chunkList}))`);
+    }
+    return clauses.length > 0 ? clauses.join(' OR ') : null;
+}
+
+/**
+ * Pairs focus evidence with readable chunk text. Evidence on an edge that targets a chunk applies to that chunk;
+ * evidence on any other edge (for example a `RelatedTo` between two concepts) applies to whichever cited chunk
+ * actually contains its passage. Only the first highlight per chunk is kept.
+ */
+export function BuildChunkHighlights(
+    readableChunkText: UUIDMap<string>,
+    focusEvidence: readonly FocusEdgeEvidence[],
+): UUIDMap<CanonReviewBriefEvidenceHighlight> {
+    const highlights = new UUIDMap<CanonReviewBriefEvidenceHighlight>();
+    for (const item of focusEvidence) {
+        const candidates = item.TargetChunkID ? [item.TargetChunkID] : Array.from(readableChunkText.Keys());
+        for (const chunkId of candidates) {
+            if (highlights.Has(chunkId)) continue;
+            const highlight = BuildEvidenceHighlight(readableChunkText.Get(chunkId), item.Evidence);
+            if (highlight) {
+                highlights.Set(chunkId, highlight);
+                break;
+            }
+        }
+    }
+    return highlights;
 }

@@ -67,7 +67,7 @@ class ScopeTestProvider extends GenericDatabaseProviderTestBase {
     }
     override async ExecuteSQLBatch(queries: string[]): Promise<Record<string, unknown>[][]> {
         this.ItemStatements.push(...queries);
-        return queries.map(() => [{ ID: 'row-1', UpdateDate: '2026-02-01T00:00:00.000Z', TheRowCount: 1 }]);
+        return queries.map(() => [{ ID: 'row-1', d: '2026-02-01T00:00:00.000Z', n: 1 }]);
     }
 
     private trustCache = false;

@@ -25,6 +25,7 @@ import {
     ServerOperationScopeManager,
     WellKnownUserSource,
     type IMetadataProvider,
+    type ImpersonationScopeMode,
     type PlatformSQL,
     type PostRunViewHook,
     type PreDeleteHook,
@@ -78,6 +79,7 @@ export interface ImpersonationSessionInfo {
     readonly actorUserId: string | null;
     readonly targetUserId: string;
     readonly expiresAtMs?: number;
+    readonly scopeMode?: ImpersonationScopeMode;
 }
 
 export interface ParsedImpersonationKeyLabel {
@@ -119,6 +121,7 @@ export const IMPERSONATION_FORBIDDEN_ENTITY_NAMES: ReadonlyArray<string> = Objec
     'MJ: O Auth Auth Server Metadata Caches',
     'MJ: User Connected Accounts',
     'MJ: User Connected Account Tokens',
+    'MJ: User Push Devices',
     'MJ: User Work Surface Preferences',
     'MJ: Work Activities',
     // Audit Trail & Full Record-Change History (captures snapshots of forbidden entities)
@@ -150,6 +153,8 @@ export const IMPERSONATION_FORBIDDEN_ENTITY_NAMES: ReadonlyArray<string> = Objec
     'MJ: Magic Link Redemptions',
     'MJ: Artifact Guest Share Links',
     'MJ: Public Links',
+    'MJ: Public Endpoints',
+    'MJ: Page Domains',
     'MJ: List Invitations',
 ]);
 
@@ -181,7 +186,7 @@ const WRITE_FORBIDDEN_ENTITY_LOWER_SET: ReadonlySet<string> = new Set(
  * explicitly listed in {@link IMPERSONATION_FORBIDDEN_ENTITY_NAMES}.
  */
 const SENSITIVE_ENTITY_NAME_PATTERN =
-    /(?:^|:\s*)(?:api\s*keys?|api\s*key\s*(?:scopes?|applications?|usage\s*logs?)|credentials?|credential\s*(?:types?|categories?)|encryption\s*keys?|o\s*auth\s*(?:tokens?|client\s*registrations?|authorization\s*states?)|magic\s*link\s*(?:invites?|redemptions?)|public\s*links?|access\s*control\s*rules?|row\s*level\s*security\s*filters?)$/i;
+    /(?:^|:\s*)(?:api\s*keys?|api\s*key\s*(?:scopes?|applications?|usage\s*logs?)|credentials?|credential\s*(?:types?|categories?)|encryption\s*keys?|o\s*auth\s*(?:tokens?|client\s*registrations?|authorization\s*states?)|magic\s*link\s*(?:invites?|redemptions?)|public\s*(?:links?|endpoints?)|access\s*control\s*rules?|row\s*level\s*security\s*filters?)$/i;
 
 /**
  * Strict field-name pattern for real credential/secret columns (excludes LLM token counters,
@@ -315,50 +320,46 @@ function isAsyncIterable<T>(value: unknown): value is AsyncIterable<T> {
     );
 }
 
+/**
+ * graphql-ws cancels the operation result itself, including while next() is
+ * pending. Expose return() on that same object and use the exact iterator
+ * that owns the PubSub listener. An async generator would queue cancellation
+ * behind a pending read and could wait forever on a quiet topic.
+ */
+function scopedSubscriptionIterator<T>(
+    iterable: AsyncIterable<T>,
+    runInScope: <R>(step: () => R) => R
+): AsyncIterableIterator<T> {
+    const inner = runInScope(() => iterable[Symbol.asyncIterator]());
+    const wrapped: AsyncIterableIterator<T> = {
+        [Symbol.asyncIterator]() {
+            return this;
+        },
+        next: (...args) => runInScope(() => inner.next(...args)),
+    };
+    if (inner.return) {
+        const finish = inner.return.bind(inner);
+        wrapped.return = (...args) => runInScope(() => finish(...args));
+    }
+    if (inner.throw) {
+        const fail = inner.throw.bind(inner);
+        wrapped.throw = (...args) => runInScope(() => fail(...args));
+    }
+    return wrapped;
+}
+
 function wrapAsyncIterableWithImpersonationSession<T>(
     iterable: AsyncIterable<T>,
     session: ImpersonationSessionInfo
-): AsyncIterable<T> {
-    return {
-        [Symbol.asyncIterator](): AsyncIterator<T> {
-            const inner = iterable[Symbol.asyncIterator]();
-            const wrapped: AsyncIterator<T> = {
-                next: (...args) => RunWithImpersonationSession(session, () => inner.next(...args)),
-            };
-            if (inner.return) {
-                const innerReturn = inner.return.bind(inner);
-                wrapped.return = (...args) => RunWithImpersonationSession(session, () => innerReturn(...args));
-            }
-            if (inner.throw) {
-                const innerThrow = inner.throw.bind(inner);
-                wrapped.throw = (...args) => RunWithImpersonationSession(session, () => innerThrow(...args));
-            }
-            return wrapped;
-        },
-    };
+): AsyncIterableIterator<T> {
+    return scopedSubscriptionIterator(iterable, step => RunWithImpersonationSession(session, step));
 }
 
 function wrapAsyncIterableWithUser<T>(
     iterable: AsyncIterable<T>,
     user: UserInfo | null
-): AsyncIterable<T> {
-    return {
-        [Symbol.asyncIterator](): AsyncIterator<T> {
-            const inner = iterable[Symbol.asyncIterator]();
-            const wrapped: AsyncIterator<T> = {
-                next: (...args) => RLSSessionContext.Instance.RunWithUser(user, () => inner.next(...args)),
-            };
-            if (inner.return) {
-                const innerReturn = inner.return.bind(inner);
-                wrapped.return = (...args) => RLSSessionContext.Instance.RunWithUser(user, () => innerReturn(...args));
-            }
-            if (inner.throw) {
-                const innerThrow = inner.throw.bind(inner);
-                wrapped.throw = (...args) => RLSSessionContext.Instance.RunWithUser(user, () => innerThrow(...args));
-            }
-            return wrapped;
-        },
-    };
+): AsyncIterableIterator<T> {
+    return scopedSubscriptionIterator(iterable, step => RLSSessionContext.Instance.RunWithUser(user, step));
 }
 
 /**
@@ -587,11 +588,19 @@ export function StampImpersonationSession(
         readonly actorUserId: string | null;
         readonly targetUserId: string;
         readonly expiresAtMs?: number;
+        readonly scopeMode?: ImpersonationScopeMode;
+        readonly actorUser?: UserInfo;
     }
 ): ImpersonationSessionInfo {
     const writesCurrentlyPermitted = IsUserImpersonationWritesEnabled();
     const effectiveReadOnly = input.readOnly || input.mode !== 'ActAs' || !writesCurrentlyPermitted;
     const effectiveMode: ImpersonationMode = effectiveReadOnly ? 'ViewAs' : 'ActAs';
+    const effectiveScopeMode: ImpersonationScopeMode = input.scopeMode ?? 'target';
+    if (effectiveScopeMode === 'targetWithinActor' && (!input.actorUser || input.actorUser.ImpersonationContext)) {
+        throw new Error(
+            "StampImpersonationSession requires an un-impersonated actorUser when scopeMode is 'targetWithinActor'."
+        );
+    }
     const frozen: ImpersonationSessionInfo = Object.freeze({
         isImpersonating: true,
         apiKeyId: input.apiKeyId,
@@ -600,6 +609,7 @@ export function StampImpersonationSession(
         actorUserId: input.actorUserId ? NormalizeUUID(input.actorUserId) : null,
         targetUserId: NormalizeUUID(input.targetUserId),
         ...(input.expiresAtMs !== undefined ? { expiresAtMs: input.expiresAtMs } : {}),
+        ...(effectiveScopeMode === 'targetWithinActor' ? { scopeMode: 'targetWithinActor' as const } : {}),
     });
     impersonationByUser.set(userRecord, frozen);
     userRecord.ImpersonationContext = Object.freeze({
@@ -607,7 +617,10 @@ export function StampImpersonationSession(
         TargetUserID: frozen.targetUserId,
         APIKeyID: frozen.apiKeyId,
         Mode: frozen.mode,
+        ...(effectiveScopeMode === 'targetWithinActor' ? { ScopeMode: 'targetWithinActor' as const } : {}),
     });
+    userRecord.ImpersonationActorUser =
+        effectiveScopeMode === 'targetWithinActor' ? input.actorUser : undefined;
     return frozen;
 }
 
@@ -623,7 +636,10 @@ export function CopyImpersonationSessionToClone(source: UserInfo, clone: UserInf
             TargetUserID: existing.targetUserId,
             APIKeyID: existing.apiKeyId,
             Mode: existing.mode,
+            ...(existing.scopeMode ? { ScopeMode: existing.scopeMode } : {}),
         });
+        clone.ImpersonationActorUser =
+            existing.scopeMode === 'targetWithinActor' ? source.ImpersonationActorUser : undefined;
     }
 }
 
@@ -764,6 +780,10 @@ export function IsEntityForbiddenDuringImpersonation(
         return false;
     }
     if (FORBIDDEN_ENTITY_LOWER_SET.has(normalized)) {
+        return true;
+    }
+    const additionalBlocked = ResolveUserImpersonationConfig().additionalBlockedEntities;
+    if (additionalBlocked.some((entry) => entry.toLowerCase() === normalized)) {
         return true;
     }
     if (SENSITIVE_ENTITY_NAME_PATTERN.test(trimmed)) {
@@ -1022,9 +1042,20 @@ export function IsSavedQueryForbiddenDuringImpersonation(
     if (!queryInfo) {
         return false;
     }
+    // Dynamically union SAVED_QUERY_SECRET_ENTITY_LOWER_SET with host-configured
+    // additionalBlockedEntities on every call. 'mj: users' stays exempt ONLY when
+    // the host did NOT explicitly list 'MJ: Users' in additionalBlockedEntities.
+    const additionalLower = ResolveUserImpersonationConfig().additionalBlockedEntities
+        .map((name) => name.trim().toLowerCase())
+        .filter(Boolean);
+    const effectiveForbiddenSet =
+        additionalLower.length > 0
+            ? new Set<string>([...SAVED_QUERY_SECRET_ENTITY_LOWER_SET, ...additionalLower])
+            : SAVED_QUERY_SECRET_ENTITY_LOWER_SET;
+
     for (const qe of queryInfo.Entities ?? []) {
         const nameLower = (qe.Entity ?? '').trim().toLowerCase();
-        if (nameLower && SAVED_QUERY_SECRET_ENTITY_LOWER_SET.has(nameLower)) {
+        if (nameLower && effectiveForbiddenSet.has(nameLower)) {
             return true;
         }
     }
@@ -1042,7 +1073,7 @@ export function IsSavedQueryForbiddenDuringImpersonation(
 
     for (const ent of allEntities ?? []) {
         const entNameLower = ent.Name.trim().toLowerCase();
-        if (!SAVED_QUERY_SECRET_ENTITY_LOWER_SET.has(entNameLower)) {
+        if (!effectiveForbiddenSet.has(entNameLower)) {
             continue;
         }
         const baseView = (ent.BaseView ?? '').trim().toLowerCase();
@@ -1546,6 +1577,58 @@ export function CreateImpersonationApolloPlugin(): ApolloServerPlugin<AppContext
  * against impersonation session expiry, live key revocation, kill switch, and Read-Only mutation guards.
  * Strictly fails closed if the GraphQL document cannot be parsed or its target operation cannot be resolved.
  */
+export interface ImpersonationActorStatusResult {
+    readonly allowed: boolean;
+    readonly code?: 'UNAUTHENTICATED' | 'FORBIDDEN';
+    readonly reason?: string;
+}
+
+/**
+ * Verifies that an impersonating operator account exists, is active, and still holds
+ * the required `User Impersonation` authorization (plus direct `ActAs` write authorization
+ * when `readOnly` is `false`). Shared by HTTP (`context.ts`) and WebSocket subscribe checks.
+ */
+export function EvaluateImpersonationActorActive(
+    actor: UserInfo | null | undefined,
+    readOnly: boolean,
+    md: Pick<IMetadataProvider, 'Authorizations' | 'AuthorizationRoles'> | null | undefined,
+    opts?: { readonly requireConfiguredAuthorizations?: boolean }
+): ImpersonationActorStatusResult {
+    if (!actor || actor.IsActive === false) {
+        return {
+            allowed: false,
+            code: 'UNAUTHENTICATED',
+            reason: 'Impersonating operator account is missing or inactive',
+        };
+    }
+    const actorRoleIds = new Set(
+        (actor.UserRoles ?? [])
+            .map((ur) => (ur.RoleID ? NormalizeUUID(ur.RoleID) : ''))
+            .filter(Boolean)
+    );
+    const auths = md?.Authorizations ?? [];
+    const authRoles = md?.AuthorizationRoles ?? [];
+    const shouldCheck = opts?.requireConfiguredAuthorizations !== false || auths.length > 0;
+    if (!shouldCheck) {
+        return { allowed: true };
+    }
+    if (!DoRolesHoldImpersonationReadAuthorization(actorRoleIds, auths, authRoles, actor).Allowed) {
+        return {
+            allowed: false,
+            code: 'FORBIDDEN',
+            reason: 'Impersonating operator no longer holds User Impersonation authorization',
+        };
+    }
+    if (!readOnly && !DoRolesHoldImpersonationWriteAuthorization(actorRoleIds, auths, authRoles).Allowed) {
+        return {
+            allowed: false,
+            code: 'FORBIDDEN',
+            reason: 'Impersonating operator no longer holds ActAs write authorization',
+        };
+    }
+    return { allowed: true };
+}
+
 export async function ValidateImpersonationWebSocketSubscribe(
     userPayload: UserPayload | undefined,
     query: string | undefined,
@@ -1576,6 +1659,22 @@ export async function ValidateImpersonationWebSocketSubscribe(
                     }),
                 ];
             }
+        }
+    }
+
+    // Re-verify the impersonating operator still holds User Impersonation authorization (and Write auth for ActAs).
+    if (session.actorUserId) {
+        const actor = UserCache.Instance.UserByID(session.actorUserId);
+        const md = Metadata.Provider; // global-provider-ok: WS auth guard fallback
+        const actorStatus = EvaluateImpersonationActorActive(actor, session.readOnly, md, {
+            requireConfiguredAuthorizations: false,
+        });
+        if (!actorStatus.allowed) {
+            return [
+                new GraphQLError(`${actorStatus.reason ?? 'Impersonating operator is not authorized'}.`, {
+                    extensions: { code: actorStatus.code ?? 'FORBIDDEN' },
+                }),
+            ];
         }
     }
 
@@ -1754,8 +1853,134 @@ interface ConversationOwnershipRow {
     AnchorType?: string | null;
 }
 
+/**
+ * Direct child entities of `MJ: Conversations` keyed by `ConversationID`.
+ * Mirrors `CONVERSATION_DIRECT_CHILD_ENTITIES` in `ConversationChildReadHelpers.ts`.
+ */
+export const IMPERSONATION_CONVERSATION_DIRECT_CHILD_ENTITIES: ReadonlyArray<string> = Object.freeze([
+    'MJ: Conversation Details',
+    'MJ: Conversation Artifacts',
+    'MJ: Conversation Branches',
+    'MJ: Conversation Skills',
+]);
+
+/**
+ * Grandchild entities keyed by `ConversationDetailID` -> `MJ: Conversation Details.ConversationID`.
+ * Mirrors `CONVERSATION_DETAIL_CHILD_ENTITIES` in `ConversationChildReadHelpers.ts`.
+ */
+export const IMPERSONATION_CONVERSATION_DETAIL_CHILD_ENTITIES: ReadonlyArray<string> = Object.freeze([
+    'MJ: Conversation Detail Attachments',
+    'MJ: Conversation Detail Artifacts',
+    'MJ: Conversation Detail Ratings',
+]);
+
+const CONVERSATION_DIRECT_CHILD_LOWER_SET: ReadonlySet<string> = new Set(
+    IMPERSONATION_CONVERSATION_DIRECT_CHILD_ENTITIES.map((n) => n.trim().toLowerCase())
+);
+const CONVERSATION_DETAIL_CHILD_LOWER_SET: ReadonlySet<string> = new Set(
+    IMPERSONATION_CONVERSATION_DETAIL_CHILD_ENTITIES.map((n) => n.trim().toLowerCase())
+);
+
 interface ConversationDetailOwnershipRow {
+    ID?: string;
     ConversationID?: string | null;
+}
+
+interface ConversationDetailChildOwnershipRow {
+    ConversationDetailID?: string | null;
+}
+
+/** True when `entityName` is a direct child entity keyed by `ConversationID`. */
+export function IsConversationDirectChildEntity(entityName: string | null | undefined): boolean {
+    return typeof entityName === 'string' && CONVERSATION_DIRECT_CHILD_LOWER_SET.has(entityName.trim().toLowerCase());
+}
+
+/** True when `entityName` is a grandchild entity keyed by `ConversationDetailID`. */
+export function IsConversationDetailChildEntity(entityName: string | null | undefined): boolean {
+    return typeof entityName === 'string' && CONVERSATION_DETAIL_CHILD_LOWER_SET.has(entityName.trim().toLowerCase());
+}
+
+function quoteViewRefForProvider(
+    provider: IMetadataProvider | undefined,
+    entityName: string
+): string | null {
+    const info = provider?.EntityByName?.(entityName);
+    const baseView = info?.BaseView?.trim();
+    if (!baseView) {
+        return null;
+    }
+    const schema = info?.SchemaName?.trim() || '__mj';
+    const platformKey = (provider as { PlatformKey?: string } | undefined)?.PlatformKey?.toLowerCase();
+    const isPg = platformKey === 'postgresql';
+    if (isPg) {
+        return `"${schema.replace(/"/g, '""')}"."${baseView.replace(/"/g, '""')}"`;
+    }
+    return `[${schema.replace(/\]/g, ']]')}].[${baseView.replace(/\]/g, ']]')}]`;
+}
+
+function buildConversationChildFilter(
+    entityLower: string,
+    targetUserId: string,
+    blockUnanchored: boolean,
+    provider: IMetadataProvider | undefined
+): string | null {
+    const platform = (provider as { PlatformKey?: string } | undefined)?.PlatformKey?.toLowerCase();
+    const nonEmptyAnchor =
+        platform === 'postgresql'
+            ? "(AnchorType IS NOT NULL AND BTRIM(AnchorType, E' \t\r\n') <> '')"
+            : platform === 'sqlserver'
+              ? "(AnchorType IS NOT NULL AND LTRIM(RTRIM(REPLACE(REPLACE(REPLACE(AnchorType, CHAR(9), ' '), CHAR(10), ' '), CHAR(13), ' '))) <> '')"
+              : "(AnchorType IS NOT NULL AND LTRIM(RTRIM(AnchorType)) <> '')";
+    const convPredicate = blockUnanchored
+        ? nonEmptyAnchor
+        : `(${nonEmptyAnchor} OR UserID = '${EscapeSQLString(targetUserId)}')`;
+
+    if (entityLower === 'mj: conversations') {
+        return convPredicate;
+    }
+    if (!blockUnanchored) {
+        return null;
+    }
+    if (CONVERSATION_DIRECT_CHILD_LOWER_SET.has(entityLower)) {
+        const convView = quoteViewRefForProvider(provider, 'MJ: Conversations');
+        if (!convView) {
+            return '(1=0)';
+        }
+        return `(ConversationID IN (SELECT ID FROM ${convView} WHERE ${nonEmptyAnchor}))`;
+    }
+    if (CONVERSATION_DETAIL_CHILD_LOWER_SET.has(entityLower)) {
+        const convView = quoteViewRefForProvider(provider, 'MJ: Conversations');
+        const detailView = quoteViewRefForProvider(provider, 'MJ: Conversation Details');
+        if (!convView || !detailView) {
+            return '(1=0)';
+        }
+        return `(ConversationDetailID IN (SELECT ID FROM ${detailView} WHERE ConversationID IN (SELECT ID FROM ${convView} WHERE ${nonEmptyAnchor})))`;
+    }
+    return null;
+}
+
+/**
+ * Shared ownership/privacy check for `MJ: Conversations` rows during impersonation.
+ * - Anchored conversations (`AnchorType` non-empty) remain governed by normal entity RLS.
+ * - Unanchored 1:1 conversations are blocked completely when
+ *   `userImpersonation.blockUnanchoredConversations` is `true`; otherwise restricted strictly
+ *   to `UserID = targetUserId` (existing default).
+ */
+export function IsConversationAllowedDuringImpersonation(
+    conversation: { readonly UserID?: string | null; readonly AnchorType?: string | null } | null | undefined,
+    targetUserId: string,
+    blockUnanchored: boolean = ResolveUserImpersonationConfig().blockUnanchoredConversations
+): boolean {
+    if (!conversation || typeof conversation !== 'object') {
+        return false;
+    }
+    if (typeof conversation.AnchorType === 'string' && conversation.AnchorType.trim().length > 0) {
+        return true;
+    }
+    if (blockUnanchored) {
+        return false;
+    }
+    return Boolean(conversation.UserID && UUIDsEqual(conversation.UserID, targetUserId));
 }
 
 function appendClauseToSqlFilter(
@@ -1848,6 +2073,16 @@ export const ImpersonationPreRunViewHook: PreRunViewHook = (
         );
     }
 
+    if (
+        session.scopeMode === 'targetWithinActor' &&
+        (contextUser?.ImpersonationContext?.ScopeMode !== 'targetWithinActor' ||
+            !contextUser?.ImpersonationActorUser)
+    ) {
+        throw new AuthorizationError(
+            "Impersonation actor ceiling context is missing for 'targetWithinActor' RunView."
+        );
+    }
+
     const entityName = resolveRunViewTargetEntityName(params);
     if (!entityName) {
         throw new AuthorizationError(
@@ -1866,16 +2101,24 @@ export const ImpersonationPreRunViewHook: PreRunViewHook = (
         nextParams = { ...nextParams, SaveViewResults: false };
     }
 
-    // Isolate personal 1:1 unanchored conversations to the impersonated target user only.
-    if (
-        entityName.trim().toLowerCase() === 'mj: conversations' &&
-        IsValidUUID(session.targetUserId)
-    ) {
-        const ownerClause = `(AnchorType IS NOT NULL OR UserID = '${EscapeSQLString(session.targetUserId)}')`;
-        nextParams = {
-            ...nextParams,
-            ExtraFilter: appendClauseToSqlFilter(nextParams.ExtraFilter, ownerClause),
-        };
+    // Isolate personal 1:1 unanchored conversations and (when opted in) ALL direct/detail children
+    // via SQL subquery predicates so count_only and aggregates cannot leak private row counts.
+    if (IsValidUUID(session.targetUserId)) {
+        const entityLower = entityName.trim().toLowerCase();
+        const blockUnanchored = ResolveUserImpersonationConfig().blockUnanchoredConversations;
+        const filterProvider = contextUser?.OwningProvider ?? Metadata.Provider; // global-provider-ok: server security hook fallback
+        const ownerClause = buildConversationChildFilter(
+            entityLower,
+            session.targetUserId,
+            blockUnanchored,
+            filterProvider
+        );
+        if (ownerClause) {
+            nextParams = {
+                ...nextParams,
+                ExtraFilter: appendClauseToSqlFilter(nextParams.ExtraFilter, ownerClause),
+            };
+        }
     }
 
     return nextParams;
@@ -1897,16 +2140,11 @@ export const ImpersonationPostRunViewHook: PostRunViewHook = async (
 
     const entityLower = resolveRunViewTargetEntityName(params).toLowerCase();
     if (entityLower === 'mj: conversations') {
+        const blockUnanchored = ResolveUserImpersonationConfig().blockUnanchoredConversations;
         const rows = results.Results as ConversationOwnershipRow[];
-        const permitted = rows.filter((row) => {
-            if (!row || typeof row !== 'object') {
-                return false;
-            }
-            if (row.AnchorType) {
-                return true;
-            }
-            return Boolean(row.UserID && UUIDsEqual(row.UserID, session.targetUserId));
-        });
+        const permitted = rows.filter((row) =>
+            IsConversationAllowedDuringImpersonation(row, session.targetUserId, blockUnanchored)
+        );
         if (permitted.length === rows.length) {
             return results;
         }
@@ -1919,78 +2157,224 @@ export const ImpersonationPostRunViewHook: PostRunViewHook = async (
         };
     }
 
-    if (entityLower === 'mj: conversation details') {
-        const detailRows = results.Results as ConversationDetailOwnershipRow[];
-        const convIds = Array.from(
-            new Set(
-                detailRows
-                    .map((r) => (typeof r?.ConversationID === 'string' ? r.ConversationID.trim() : ''))
-                    .filter((id) => IsValidUUID(id))
-                    .map((id) => NormalizeUUID(id))
-            )
+    const blockUnanchored = ResolveUserImpersonationConfig().blockUnanchoredConversations;
+    const isDirectChild = CONVERSATION_DIRECT_CHILD_LOWER_SET.has(entityLower);
+    const isDetailChild = CONVERSATION_DETAIL_CHILD_LOWER_SET.has(entityLower);
+    if (isDirectChild && (entityLower === 'mj: conversation details' || blockUnanchored)) {
+        const directRows = results.Results as ConversationDetailOwnershipRow[];
+        const allowedConvIds = await loadAllowedConversationIds(
+            directRows.map((r) => r?.ConversationID),
+            session.targetUserId,
+            blockUnanchored,
+            provider ?? contextUser?.OwningProvider ?? Metadata.Provider // global-provider-ok: server security hook fallback
         );
-        if (convIds.length === 0) {
-            return results;
-        }
-        const md = provider ?? contextUser?.OwningProvider ?? Metadata.Provider; // global-provider-ok: server security hook fallback
-        const systemUser =
-            UserCache.Instance.GetSystemUser() ??
-            (md ? await WellKnownUserSource.Instance.GetSystemUser(md) : undefined);
-        if (!md || !systemUser) {
-            // Fail closed if parent conversation ownership cannot be verified.
+        if (!allowedConvIds) {
             return { ...results, Results: [], RowCount: 0, TotalRowCount: 0 };
         }
-        const inList = convIds.map((id) => `'${EscapeSQLString(id)}'`).join(',');
-        const lookupParams: RunViewParams = {
-            EntityName: 'MJ: Conversations',
-            ExtraFilter: `ID IN (${inList})`,
-            Fields: ['ID', 'UserID', 'AnchorType'],
-            SkipTotalRowCount: true,
-            ResultType: 'simple',
-        };
-        INTERNAL_SECURITY_LOOKUP_PARAMS.add(lookupParams);
-        const convRes = await RunView.FromMetadataProvider(md).RunView<ConversationOwnershipRow>(
-            lookupParams,
-            systemUser
-        );
-        if (!convRes.Success) {
-            return { ...results, Results: [], RowCount: 0, TotalRowCount: 0 };
-        }
-        const allowedConvIds = new Set<string>();
-        for (const conv of convRes.Results ?? []) {
-            if (!conv.ID) {
-                continue;
-            }
-            if (conv.AnchorType || (conv.UserID && UUIDsEqual(conv.UserID, session.targetUserId))) {
-                allowedConvIds.add(NormalizeUUID(conv.ID));
-            }
-        }
-        const permittedDetails = detailRows.filter((row) => {
+        const permitted = directRows.filter((row) => {
             const cid = typeof row?.ConversationID === 'string' ? row.ConversationID.trim() : '';
             return IsValidUUID(cid) && allowedConvIds.has(NormalizeUUID(cid));
         });
-        if (permittedDetails.length === detailRows.length) {
+        if (permitted.length === directRows.length) {
             return results;
         }
-        const removed = detailRows.length - permittedDetails.length;
+        const removed = directRows.length - permitted.length;
         return {
             ...results,
-            Results: permittedDetails,
-            RowCount: permittedDetails.length,
-            TotalRowCount: Math.max(
-                permittedDetails.length,
-                (results.TotalRowCount ?? detailRows.length) - removed
-            ),
+            Results: permitted,
+            RowCount: permitted.length,
+            TotalRowCount: Math.max(permitted.length, (results.TotalRowCount ?? directRows.length) - removed),
+        };
+    }
+
+    if (isDetailChild && blockUnanchored) {
+        const grandChildRows = results.Results as ConversationDetailChildOwnershipRow[];
+        const allowedDetailIds = await loadAllowedConversationDetailIds(
+            grandChildRows.map((r) => r?.ConversationDetailID),
+            session.targetUserId,
+            blockUnanchored,
+            provider ?? contextUser?.OwningProvider ?? Metadata.Provider // global-provider-ok: server security hook fallback
+        );
+        if (!allowedDetailIds) {
+            return { ...results, Results: [], RowCount: 0, TotalRowCount: 0 };
+        }
+        const permitted = grandChildRows.filter((row) => {
+            const did = typeof row?.ConversationDetailID === 'string' ? row.ConversationDetailID.trim() : '';
+            return IsValidUUID(did) && allowedDetailIds.has(NormalizeUUID(did));
+        });
+        if (permitted.length === grandChildRows.length) {
+            return results;
+        }
+        const removed = grandChildRows.length - permitted.length;
+        return {
+            ...results,
+            Results: permitted,
+            RowCount: permitted.length,
+            TotalRowCount: Math.max(permitted.length, (results.TotalRowCount ?? grandChildRows.length) - removed),
         };
     }
 
     return results;
 };
 
-export const ImpersonationPreSaveHook: PreSaveHook = (
+async function loadAllowedConversationIds(
+    rawIds: ReadonlyArray<string | null | undefined>,
+    targetUserId: string,
+    blockUnanchored: boolean,
+    md: IMetadataProvider | undefined
+): Promise<Set<string> | null> {
+    const convIds = Array.from(
+        new Set(
+            rawIds
+                .map((id) => (typeof id === 'string' ? id.trim() : ''))
+                .filter((id) => IsValidUUID(id))
+                .map((id) => NormalizeUUID(id))
+        )
+    );
+    if (convIds.length === 0) {
+        return new Set<string>();
+    }
+    const systemUser =
+        UserCache.Instance.GetSystemUser() ??
+        (md ? await WellKnownUserSource.Instance.GetSystemUser(md) : undefined);
+    if (!md || !systemUser) {
+        return null;
+    }
+    const inList = convIds.map((id) => `'${EscapeSQLString(id)}'`).join(',');
+    const lookupParams: RunViewParams = {
+        EntityName: 'MJ: Conversations',
+        ExtraFilter: `ID IN (${inList})`,
+        Fields: ['ID', 'UserID', 'AnchorType'],
+        SkipTotalRowCount: true,
+        ResultType: 'simple',
+    };
+    INTERNAL_SECURITY_LOOKUP_PARAMS.add(lookupParams);
+    const convRes = await RunView.FromMetadataProvider(md).RunView<ConversationOwnershipRow>(
+        lookupParams,
+        systemUser
+    );
+    if (!convRes.Success) {
+        return null;
+    }
+    const allowed = new Set<string>();
+    for (const conv of convRes.Results ?? []) {
+        if (conv.ID && IsConversationAllowedDuringImpersonation(conv, targetUserId, blockUnanchored)) {
+            allowed.add(NormalizeUUID(conv.ID));
+        }
+    }
+    return allowed;
+}
+
+async function loadAllowedConversationDetailIds(
+    rawDetailIds: ReadonlyArray<string | null | undefined>,
+    targetUserId: string,
+    blockUnanchored: boolean,
+    md: IMetadataProvider | undefined
+): Promise<Set<string> | null> {
+    const detailIds = Array.from(
+        new Set(
+            rawDetailIds
+                .map((id) => (typeof id === 'string' ? id.trim() : ''))
+                .filter((id) => IsValidUUID(id))
+                .map((id) => NormalizeUUID(id))
+        )
+    );
+    if (detailIds.length === 0) {
+        return new Set<string>();
+    }
+    const systemUser =
+        UserCache.Instance.GetSystemUser() ??
+        (md ? await WellKnownUserSource.Instance.GetSystemUser(md) : undefined);
+    if (!md || !systemUser) {
+        return null;
+    }
+    const inList = detailIds.map((id) => `'${EscapeSQLString(id)}'`).join(',');
+    const detailLookup: RunViewParams = {
+        EntityName: 'MJ: Conversation Details',
+        ExtraFilter: `ID IN (${inList})`,
+        Fields: ['ID', 'ConversationID'],
+        SkipTotalRowCount: true,
+        ResultType: 'simple',
+    };
+    INTERNAL_SECURITY_LOOKUP_PARAMS.add(detailLookup);
+    const detailRes = await RunView.FromMetadataProvider(md).RunView<ConversationDetailOwnershipRow>(
+        detailLookup,
+        systemUser
+    );
+    if (!detailRes.Success) {
+        return null;
+    }
+    const detailRows = detailRes.Results ?? [];
+    const allowedConvIds = await loadAllowedConversationIds(
+        detailRows.map((d) => d.ConversationID),
+        targetUserId,
+        blockUnanchored,
+        md
+    );
+    if (!allowedConvIds) {
+        return null;
+    }
+    const allowed = new Set<string>();
+    for (const d of detailRows) {
+        if (d.ID && d.ConversationID && IsValidUUID(d.ConversationID) && allowedConvIds.has(NormalizeUUID(d.ConversationID))) {
+            allowed.add(NormalizeUUID(d.ID));
+        }
+    }
+    return allowed;
+}
+
+async function checkConversationChildMutationAllowed(
+    entity: BaseEntity,
+    entityLower: string,
+    targetUserId: string,
+    actionVerb: 'Modifying' | 'Deleting',
+    contextUser: UserInfo | undefined
+): Promise<boolean | string> {
+    if (!ResolveUserImpersonationConfig().blockUnanchoredConversations) {
+        return true;
+    }
+    if (entityLower === 'mj: conversations') {
+        const anchorState = readEntityFieldValueAndDirty(entity, 'AnchorType');
+        if (!anchorState.value || !anchorState.value.trim()) {
+            return `${actionVerb} unanchored private 'MJ: Conversations' is prohibited during user impersonation sessions.`;
+        }
+        if (entity.IsSaved && anchorState.dirty && (!anchorState.oldValue || !anchorState.oldValue.trim())) {
+            return `${actionVerb} unanchored private 'MJ: Conversations' is prohibited during user impersonation sessions.`;
+        }
+        return true;
+    }
+    const md = contextUser?.OwningProvider ?? Metadata.Provider; // global-provider-ok: server security hook fallback
+    if (CONVERSATION_DIRECT_CHILD_LOWER_SET.has(entityLower)) {
+        const convState = readEntityFieldValueAndDirty(entity, 'ConversationID');
+        const convId = convState.value?.trim() ?? '';
+        if (!IsValidUUID(convId)) {
+            return `${actionVerb} '${entity.EntityInfo?.Name ?? entityLower}' without a valid anchored ConversationID is prohibited during user impersonation sessions.`;
+        }
+        const allowed = await loadAllowedConversationIds([convId], targetUserId, true, md);
+        if (!allowed || !allowed.has(NormalizeUUID(convId))) {
+            return `${actionVerb} child records of an unanchored private 'MJ: Conversations' is prohibited during user impersonation sessions.`;
+        }
+        return true;
+    }
+    if (CONVERSATION_DETAIL_CHILD_LOWER_SET.has(entityLower)) {
+        const detailState = readEntityFieldValueAndDirty(entity, 'ConversationDetailID');
+        const detailId = detailState.value?.trim() ?? '';
+        if (!IsValidUUID(detailId)) {
+            return `${actionVerb} '${entity.EntityInfo?.Name ?? entityLower}' without a valid anchored ConversationDetailID is prohibited during user impersonation sessions.`;
+        }
+        const allowed = await loadAllowedConversationDetailIds([detailId], targetUserId, true, md);
+        if (!allowed || !allowed.has(NormalizeUUID(detailId))) {
+            return `${actionVerb} detail child records of an unanchored private 'MJ: Conversations' is prohibited during user impersonation sessions.`;
+        }
+        return true;
+    }
+    return true;
+}
+
+export const ImpersonationPreSaveHook: PreSaveHook = async (
     entity: BaseEntity,
     contextUser: UserInfo | undefined
-): boolean | string => {
+): Promise<boolean | string> => {
     const entityName = entity.EntityInfo?.Name ?? '';
     const entityLower = entityName.trim().toLowerCase();
 
@@ -2055,16 +2439,24 @@ export const ImpersonationPreSaveHook: PreSaveHook = (
         return true;
     }
 
+    if (
+        session.scopeMode === 'targetWithinActor' &&
+        (contextUser?.ImpersonationContext?.ScopeMode !== 'targetWithinActor' ||
+            !contextUser?.ImpersonationActorUser)
+    ) {
+        return "Impersonation actor ceiling context is missing for 'targetWithinActor' mutation.";
+    }
+
     if (IsEntityWriteForbiddenDuringImpersonation(entityName, contextUser, entity.EntityInfo)) {
         return `Modifying '${entityName}' is prohibited during user impersonation sessions.`;
     }
-    return true;
+    return checkConversationChildMutationAllowed(entity, entityLower, session.targetUserId, 'Modifying', contextUser);
 };
 
-export const ImpersonationPreDeleteHook: PreDeleteHook = (
+export const ImpersonationPreDeleteHook: PreDeleteHook = async (
     entity: BaseEntity,
     contextUser: UserInfo | undefined
-): boolean | string => {
+): Promise<boolean | string> => {
     const session = GetImpersonationSession(contextUser);
     if (!session) {
         return true;
@@ -2075,11 +2467,24 @@ export const ImpersonationPreDeleteHook: PreDeleteHook = (
     if (session.readOnly) {
         return "Delete operations are disabled during Read-Only ('View As User') impersonation sessions.";
     }
+    if (
+        session.scopeMode === 'targetWithinActor' &&
+        (contextUser?.ImpersonationContext?.ScopeMode !== 'targetWithinActor' ||
+            !contextUser?.ImpersonationActorUser)
+    ) {
+        return "Impersonation actor ceiling context is missing for 'targetWithinActor' deletion.";
+    }
     const entityName = entity.EntityInfo?.Name ?? '';
     if (IsEntityWriteForbiddenDuringImpersonation(entityName, contextUser, entity.EntityInfo)) {
         return `Deleting '${entityName}' is prohibited during user impersonation sessions.`;
     }
-    return true;
+    return checkConversationChildMutationAllowed(
+        entity,
+        entityName.trim().toLowerCase(),
+        session.targetUserId,
+        'Deleting',
+        contextUser
+    );
 };
 
 /**
@@ -2096,7 +2501,12 @@ export function EnsureImpersonationDataHooksRegistered(): void {
     RegisterDataHook('PreSave', ImpersonationPreSaveHook);
     RegisterDataHook('PreDelete', ImpersonationPreDeleteHook);
     RegisterPostRunViewProtectedEntity('MJ: Conversations');
-    RegisterPostRunViewProtectedEntity('MJ: Conversation Details');
+    for (const childEntity of IMPERSONATION_CONVERSATION_DIRECT_CHILD_ENTITIES) {
+        RegisterPostRunViewProtectedEntity(childEntity);
+    }
+    for (const detailChildEntity of IMPERSONATION_CONVERSATION_DETAIL_CHILD_ENTITIES) {
+        RegisterPostRunViewProtectedEntity(detailChildEntity);
+    }
     if (store) {
         store[IMPERSONATION_HOOKS_REGISTERED_KEY] = true;
     }

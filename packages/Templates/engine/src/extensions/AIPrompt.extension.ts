@@ -1,9 +1,18 @@
+import nunjucks from "nunjucks";
 import { LogError, UserInfo } from "@memberjunction/core";
 import { MJGlobal, RegisterClass, SafeJSONParse } from "@memberjunction/global";
 import { NunjucksCallback, TemplateExtensionBase } from "./TemplateExtensionBase";
 import { AIEngine } from "@memberjunction/aiengine";
 import { BaseLLM, GetAIAPIKey } from "@memberjunction/ai";
 import { MJAIModelEntityExtended } from "@memberjunction/ai-core-plus";
+
+/** Seeded `MJ: AI Prompts` name for the inline `{% AIPrompt %}` system wrapper. */
+export const INLINE_AI_PROMPT_WRAPPER_PROMPT_NAME = 'Template Engine - Inline AIPrompt System Wrapper';
+
+const inlinePromptTemplateEnv = new nunjucks.Environment(null, {
+    autoescape: false,
+    throwOnUndefined: false,
+});
 // TODO: Add type defs based on nunjucks classes used for extensions
 type Parser = any;
 type Nodes = any;
@@ -146,6 +155,30 @@ export class AIPromptExtension extends TemplateExtensionBase {
     }
 
     /**
+     * Resolves the system instruction wrapper from `MJ: AI Prompts` cache when available,
+     * falling back to the built-in wrapper for DB-less tests or un-synced deployments.
+     */
+    protected resolveSystemWrapperPrompt(allowFormatting: boolean): string {
+        try {
+            const wanted = INLINE_AI_PROMPT_WRAPPER_PROMPT_NAME.toLowerCase();
+            const row = (AIEngine.Instance.Prompts ?? []).find(
+                (p) => p.Name?.trim().toLowerCase() === wanted && p.Status === 'Active',
+            );
+            if (row?.TemplateText?.trim()) {
+                return inlinePromptTemplateEnv.renderString(row.TemplateText, {
+                    allowFormatting,
+                    allowFormattingText: this.AllowFormattingText,
+                });
+            }
+        } catch {
+            // Fall back cleanly when AIEngine metadata is unavailable.
+        }
+        return `Background: The output from this will be DIRECTLY inserted into a messaging template going to a recipient. For this reason whenever
+                                          you are prompted to provide a result, do not preface it with any text, just provide the result itself. ${allowFormatting ? "" : this.AllowFormattingText }  Assume that the text you are generating will go directly into a message.
+                              <IMPORTANT>ONLY PROVIDE THE RESPONSE REQUESTED FOR THE MESSAGE - **** DO NOT ADD ANYTHING ELSE ****</IMPORTANT>`;
+    }
+
+    /**
      * Runs the prompt as `contextUser` and returns the model's reply. Rejects when the AI engine cannot be
      * configured, no model is found, or the model call does not succeed.
      */
@@ -157,9 +190,7 @@ export class AIPromptExtension extends TemplateExtensionBase {
             messages: [
                 {
                     role: 'system',
-                    content: `Background: The output from this will be DIRECTLY inserted into a messaging template going to a recipient. For this reason whenever
-                                          you are prompted to provide a result, do not preface it with any text, just provide the result itself. ${config.AllowFormatting ? "" : this.AllowFormattingText }  Assume that the text you are generating will go directly into a message.
-                              <IMPORTANT>ONLY PROVIDE THE RESPONSE REQUESTED FOR THE MESSAGE - **** DO NOT ADD ANYTHING ELSE ****</IMPORTANT>`,
+                    content: this.resolveSystemWrapperPrompt(Boolean(config.AllowFormatting)),
                 },
                 {
                     role: 'user',

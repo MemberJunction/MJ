@@ -2,7 +2,11 @@
  * @fileoverview Client Registry for Dynamic Client Registration (RFC 7591)
  *
  * Manages dynamically registered OAuth clients for the MCP Server OAuth proxy.
- * Clients are stored in memory with configurable TTL for cleanup.
+ *
+ * With a signing secret, a registration lives in the client ID itself (see
+ * `SignedClientRegistration.ts`): nothing is stored, so it survives restarts and redeploys and
+ * does not expire unless a lifetime is configured. Without one, clients are stored in memory with
+ * a TTL and are lost when the process stops.
  *
  * @module @memberjunction/ai-mcp-server/auth/ClientRegistry
  */
@@ -13,13 +17,25 @@ import type {
   ClientRegistrationResponse,
   RegisteredClient,
 } from './OAuthProxyTypes.js';
+import { ClientRegistrationSigner } from './SignedClientRegistration.js';
+
+/** How long an in-memory registration lasts when no lifetime is configured. */
+const DEFAULT_IN_MEMORY_CLIENT_TTL_MS = 24 * 60 * 60 * 1000;
 
 /**
  * Configuration options for the ClientRegistry.
  */
 export interface ClientRegistryOptions {
-  /** TTL for registered clients in milliseconds (default: 24 hours) */
+  /**
+   * Lifetime of a registration in milliseconds; `0` means it never expires. When unset, a signed
+   * registration never expires and an in-memory one lasts 24 hours.
+   */
   clientTtlMs?: number;  // case-violation-ok-legacy-back-compat: the Model Context Protocol wire shape — these field names ARE the protocol, serialized to every MCP client
+  /**
+   * The server's secret. When set, registrations are carried in signed client IDs and nothing is
+   * stored; every server instance that shares the secret accepts them.
+   */
+  SigningSecret?: string;
   /** Interval for cleanup of expired clients in milliseconds (default: 1 hour) */
   cleanupIntervalMs?: number;  // case-violation-ok-legacy-back-compat: the Model Context Protocol wire shape — these field names ARE the protocol, serialized to every MCP client
   /** Whether client secrets expire (default: false for MCP clients) */
@@ -31,18 +47,18 @@ export interface ClientRegistryOptions {
 /**
  * Default configuration values.
  */
-const DEFAULT_OPTIONS: Required<ClientRegistryOptions> = {
-  clientTtlMs: 24 * 60 * 60 * 1000, // 24 hours
+const DEFAULT_OPTIONS = {
   cleanupIntervalMs: 60 * 60 * 1000, // 1 hour
   secretsExpire: false,
   secretTtlMs: 0,
 };
 
 /**
- * In-memory registry for dynamically registered OAuth clients.
+ * Registry for dynamically registered OAuth clients.
  *
- * Implements RFC 7591 Dynamic Client Registration for MCP clients.
- * Clients are stored with TTL and automatically cleaned up.
+ * Implements RFC 7591 Dynamic Client Registration for MCP clients. Registrations are signed into
+ * the client ID when a signing secret is configured, and otherwise stored in memory with a TTL
+ * and cleaned up automatically.
  *
  * @example
  * ```typescript
@@ -65,11 +81,19 @@ const DEFAULT_OPTIONS: Required<ClientRegistryOptions> = {
  */
 export class ClientRegistry {
   private clients: Map<string, RegisteredClient> = new Map();
-  private options: Required<ClientRegistryOptions>;
+  private options: Required<Omit<ClientRegistryOptions, 'SigningSecret'>>;
+  private readonly signer: ClientRegistrationSigner | null;
   private cleanupTimer: NodeJS.Timeout | null = null;
 
   constructor(options: ClientRegistryOptions = {}) {
-    this.options = { ...DEFAULT_OPTIONS, ...options };
+    this.signer = options.SigningSecret ? new ClientRegistrationSigner(options.SigningSecret) : null;
+    this.options = {
+      cleanupIntervalMs: options.cleanupIntervalMs ?? DEFAULT_OPTIONS.cleanupIntervalMs,
+      secretsExpire: options.secretsExpire ?? DEFAULT_OPTIONS.secretsExpire,
+      secretTtlMs: options.secretTtlMs ?? DEFAULT_OPTIONS.secretTtlMs,
+      // A signed registration costs the server nothing to keep, so by default it does not expire.
+      clientTtlMs: options.clientTtlMs ?? (this.signer ? 0 : DEFAULT_IN_MEMORY_CLIENT_TTL_MS),
+    };
     this.startCleanupTimer();
   }
 
@@ -78,8 +102,13 @@ export class ClientRegistry {
    *
    * @param request - The client registration request
    * @returns The registration response with client_id and client_secret
+   * @throws ClientRegistrationTooLargeError when a signed registration does not fit in a client ID
    */
   RegisterClient(request: ClientRegistrationRequest): ClientRegistrationResponse {
+    if (this.signer) {
+      return this.registerSignedClient(this.signer, request);
+    }
+
     // Generate unique client ID
     const clientId = this.generateClientId();
 
@@ -160,6 +189,10 @@ export class ClientRegistry {
    * @returns The registered client, or undefined if not found or expired
    */
   GetClient(clientId: string): RegisteredClient | undefined {
+    if (this.signer && ClientRegistrationSigner.LooksSigned(clientId)) {
+      return this.readSignedClient(this.signer, clientId);
+    }
+
     const client = this.clients.get(clientId);
     if (!client) {
       return undefined;
@@ -292,6 +325,70 @@ export class ClientRegistry {
   }
 
   /**
+   * Registers a client by signing its registration into the client ID. Nothing is stored.
+   */
+  private registerSignedClient(signer: ClientRegistrationSigner, request: ClientRegistrationRequest): ClientRegistrationResponse {
+    const now = Date.now();
+    // The registration body is only cast, not validated, so keep what has the right shape.
+    const grantTypes = Array.isArray(request.grant_types) && request.grant_types.every((g) => typeof g === 'string')
+      ? request.grant_types
+      : ['authorization_code'];
+    const tokenEndpointAuthMethod = typeof request.token_endpoint_auth_method === 'string'
+      ? request.token_endpoint_auth_method
+      : 'client_secret_basic';
+    const clientId = signer.Encode({
+      RedirectUris: request.redirect_uris.filter((uri) => typeof uri === 'string'),
+      ClientName: typeof request.client_name === 'string' ? request.client_name : undefined,
+      GrantTypes: grantTypes,
+      TokenEndpointAuthMethod: tokenEndpointAuthMethod,
+      IssuedAtMs: now,
+    });
+
+    // Same sanitizing as the in-memory path below; see the comment there.
+    const safeClientName = String(request.client_name ?? 'unnamed').replace(/\n|\r/g, '').replace(/[\u2028\u2029]/g, '');
+    console.log(`OAuth Proxy: Registered client ${clientId.slice(0, 16)}… (${safeClientName})`);
+
+    return {
+      client_id: clientId,
+      client_secret: signer.SecretFor(clientId),
+      client_id_issued_at: Math.floor(now / 1000),
+      client_secret_expires_at: 0,
+      redirect_uris: request.redirect_uris,
+      client_name: request.client_name,
+      client_uri: request.client_uri,
+      logo_uri: request.logo_uri,
+      grant_types: grantTypes,
+      response_types: request.response_types ?? ['code'],
+      token_endpoint_auth_method: tokenEndpointAuthMethod,
+      scope: request.scope,
+    };
+  }
+
+  /**
+   * Rebuilds a client from its signed client ID.
+   *
+   * @returns undefined when this server's key did not sign the ID, or the registration has expired
+   */
+  private readSignedClient(signer: ClientRegistrationSigner, clientId: string): RegisteredClient | undefined {
+    const registration = signer.Decode(clientId);
+    if (!registration) {
+      return undefined;
+    }
+    const client: RegisteredClient = {
+      clientId,
+      clientSecretHash: this.hashSecret(signer.SecretFor(clientId)),
+      registeredAt: registration.IssuedAtMs,
+      secretExpiresAt: 0,
+      redirectUris: registration.RedirectUris,
+      clientName: registration.ClientName,
+      grantTypes: registration.GrantTypes,
+      responseTypes: ['code'],
+      tokenEndpointAuthMethod: registration.TokenEndpointAuthMethod,
+    };
+    return this.isClientExpired(client) ? undefined : client;
+  }
+
+  /**
    * Generates a unique client ID.
    */
   private generateClientId(): string {
@@ -316,9 +413,12 @@ export class ClientRegistry {
   }
 
   /**
-   * Checks if a client has expired based on TTL.
+   * Checks if a client has expired based on TTL. A TTL of 0 means registrations never expire.
    */
   private isClientExpired(client: RegisteredClient): boolean {
+    if (this.options.clientTtlMs <= 0) {
+      return false;
+    }
     const expirationTime = client.registeredAt + this.options.clientTtlMs;
     return Date.now() > expirationTime;
   }

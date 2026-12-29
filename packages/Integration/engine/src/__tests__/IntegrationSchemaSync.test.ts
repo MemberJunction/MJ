@@ -377,6 +377,11 @@ describe('decidePKPromotion', () => {
             expect(DecidePKPromotion({ objectHasDeclaredPK: false, fieldIsDiscovered: false, existingIsPrimaryKey: true, discoveredIsPrimaryKey: undefined }))
                 .toEqual({ value: true, winner: 'Declared' });
         });
+        it('a key that discovery names replaces an earlier discovered key (no composite of old and new)', () => {
+            // account: `versionnumber` was the discovered key, and this discovery names `accountid`.
+            expect(DecidePKPromotion({ objectHasDeclaredPK: false, fieldIsDiscovered: true, existingIsPrimaryKey: true, discoveredIsPrimaryKey: undefined, discoveryNamedKey: true }))
+                .toEqual({ value: false, winner: 'Discovered' });
+        });
     });
 
     describe('declared PK exists — either/or (declared wins)', () => {

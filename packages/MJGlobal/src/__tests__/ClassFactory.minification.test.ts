@@ -1,4 +1,5 @@
 import { describe, it, expect, beforeEach, vi } from 'vitest';
+import { BaseSingleton } from '../BaseSingleton';
 import { ClassFactory } from '../ClassFactory';
 import {
     GetClassName,
@@ -253,6 +254,93 @@ describe('ClassFactory Minification Safety', () => {
             const reg = MJGlobal.Instance.ClassFactory.GetRegistration(DecoratorBase, 'explicit-key');
             expect(reg).not.toBeNull();
             expect(reg?.SubClass).toBe(DecoratorSub);
+        });
+
+        it('isolates distinct unstamped base classes whose minified names collide in a mangled build', () => {
+            const originalSingletonName = BaseSingleton.name;
+            Object.defineProperty(BaseSingleton, 'name', { value: 'Q', configurable: true });
+            try {
+                const mangledFactory = new ClassFactory();
+
+                class FormBase {}
+                class PageForm extends FormBase {
+                    constructor() {
+                        super();
+                        throw new Error('NG0203: inject() must be called from an injection context');
+                    }
+                }
+                class LookupStrategyBase {}
+                class PageLookupStrategy extends LookupStrategyBase {}
+
+                // Simulate esbuild minifying two unrelated unstamped base classes in different chunks to 'e'
+                Object.defineProperty(FormBase, 'name', { value: 'e', configurable: true });
+                Object.defineProperty(LookupStrategyBase, 'name', { value: 'e', configurable: true });
+
+                mangledFactory.Register(FormBase, PageForm, 'MJ: Pages', 0, true, false, { slot: 'form' });
+                mangledFactory.Register(LookupStrategyBase, PageLookupStrategy, 'MJ: Pages', 0, true, false, { slot: 'lookup' });
+
+                expect(mangledFactory.GetRegistration(FormBase, 'MJ: Pages')?.SubClass).toBe(PageForm);
+                expect(mangledFactory.GetRegistration(LookupStrategyBase, 'MJ: Pages')?.SubClass).toBe(PageLookupStrategy);
+
+                expect(mangledFactory.GetAllRegistrations(FormBase).map((r) => r.SubClass)).toEqual([PageForm]);
+                expect(mangledFactory.GetAllRegistrations(LookupStrategyBase).map((r) => r.SubClass)).toEqual([PageLookupStrategy]);
+
+                expect(mangledFactory.GetAllRegistrationsByKeyPrefix(FormBase, 'MJ:').map((r) => r.SubClass)).toEqual([PageForm]);
+                expect(mangledFactory.GetAllRegistrationsByKeyPrefix(LookupStrategyBase, 'MJ:').map((r) => r.SubClass)).toEqual([PageLookupStrategy]);
+
+                expect(mangledFactory.GetAllRegistrationsByKeyPattern(FormBase, /^MJ:/).map((r) => r.SubClass)).toEqual([PageForm]);
+                expect(mangledFactory.GetAllRegistrationsByKeyPattern(LookupStrategyBase, /^MJ:/).map((r) => r.SubClass)).toEqual([PageLookupStrategy]);
+
+                expect(mangledFactory.GetAllRegistrationsByMetadata(FormBase, () => true).map((r) => r.SubClass)).toEqual([PageForm]);
+                expect(mangledFactory.GetAllRegistrationsByMetadata(LookupStrategyBase, () => true).map((r) => r.SubClass)).toEqual([PageLookupStrategy]);
+
+                expect(mangledFactory.GetRegistrationsByRootClass(FormBase).map((r) => r.SubClass)).toEqual([PageForm]);
+                expect(mangledFactory.GetRegistrationsByRootClass(LookupStrategyBase).map((r) => r.SubClass)).toEqual([PageLookupStrategy]);
+            } finally {
+                Object.defineProperty(BaseSingleton, 'name', { value: originalSingletonName, configurable: true });
+            }
+        });
+
+        it('keeps name-keyed duplicate-copy sharing in unminified esbuild bundles where ClassFactory.name is _ClassFactory', () => {
+            const originalFactoryName = ClassFactory.name;
+            Object.defineProperty(ClassFactory, 'name', { value: '_ClassFactory', configurable: true });
+            try {
+                const factory = new ClassFactory();
+                const makeCopy = () => {
+                    class SharedBase {}
+                    return SharedBase;
+                };
+                const BaseCopyA = makeCopy();
+                const BaseCopyB = makeCopy();
+                class SubImpl extends BaseCopyA {}
+
+                factory.Register(BaseCopyA, SubImpl, 'Users', 0, true);
+                expect(factory.GetRegistration(BaseCopyB, 'Users')?.SubClass).toBe(SubImpl);
+            } finally {
+                Object.defineProperty(ClassFactory, 'name', { value: originalFactoryName, configurable: true });
+            }
+        });
+
+        it('keeps stamped base classes name-keyed across distinct constructors even in a mangled build', () => {
+            const originalSingletonName = BaseSingleton.name;
+            Object.defineProperty(BaseSingleton, 'name', { value: 'Q', configurable: true });
+            try {
+                const factory = new ClassFactory();
+                const makeCopy = () => {
+                    class StampedSharedBase {}
+                    StampClassName(StampedSharedBase, 'StampedSharedBase');
+                    Object.defineProperty(StampedSharedBase, 'name', { value: 'e', configurable: true });
+                    return StampedSharedBase;
+                };
+                const CopyA = makeCopy();
+                const CopyB = makeCopy();
+                class SubImpl extends CopyA {}
+
+                factory.Register(CopyA, SubImpl, 'Users', 0, true);
+                expect(factory.GetRegistration(CopyB, 'Users')?.SubClass).toBe(SubImpl);
+            } finally {
+                Object.defineProperty(BaseSingleton, 'name', { value: originalSingletonName, configurable: true });
+            }
         });
     });
 });

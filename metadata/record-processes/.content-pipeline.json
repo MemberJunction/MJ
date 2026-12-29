@@ -68,7 +68,7 @@
   {
     "fields": {
       "Name": "Content Pipeline — Extract",
-      "Description": "Fetches each pending Content Item and reads its text, opening a session first when its source needs one. An artifact that is not text keeps its bytes as an MJ File and routes to the multi-modal path instead.",
+      "Description": "Fetches each pending Content Item and reads its text, opening a session first when its source needs one, then runs ScrubPII to apply any RedactionModeID configured on the item's Content Source or Content Type (passing through untouched when no mode is set). An artifact that is not text keeps its bytes as an MJ File and routes to the multi-modal path instead.",
       "EntityID": "@lookup:MJ: Entities.Name=MJ: Content Items",
       "Status": "Active",
       "WorkType": "Pipeline Stage",
@@ -83,7 +83,8 @@
       "MaxConcurrency": 4,
       "Configuration": {
         "Stages": [
-          "Extract"
+          "Extract",
+          "ScrubPII"
         ],
         "Options": {
           "Tuning": {
@@ -96,10 +97,6 @@
     },
     "primaryKey": {
       "ID": "95A91363-74BB-4532-A109-4E6F45EEC100"
-    },
-    "sync": {
-      "lastModified": "2026-11-16T14:55:30.735Z",
-      "checksum": "a34dd8bbd8805e1051442f544fe70095e9d70c821810480aa868661d4eb19ecb"
     }
   },
   {
@@ -190,6 +187,41 @@
     "sync": {
       "lastModified": "2026-11-16T14:55:30.757Z",
       "checksum": "b4919a3db45c2bd64fb58c6db4115c2419be789e24ea85bd675a5757396367c6"
+    }
+  },
+  {
+    "fields": {
+      "Name": "Content Pipeline — Section Summary",
+      "Description": "Writes a short summary of each document section onto the section's first Content Item Chunk (Description + LastSummarizedAt), so a document outline shows what each section says. Opt-in: Segment leaves SummaryStatus NULL unless the source, type, or run sets SectionSummaries.Enabled to true, in which case headed chunks start Pending. Continuation chunks, short sections, and empty model replies settle to Skipped so they are never re-polled. Delegates summarization to a registered BaseSectionSummarizer (default ManagedPrompt). Re-segmenting an item mints new chunks, so changed sections are summarized again.",
+      "EntityID": "@lookup:MJ: Entities.Name=MJ: Content Item Chunks",
+      "Status": "Active",
+      "WorkType": "Pipeline Stage",
+      "ScopeType": "Filter",
+      "ScopeFilter": "(SummaryStatus = 'Pending') AND (DeleteStatus IS NULL) AND (RetryAfter IS NULL OR RetryAfter <= GETUTCDATE())",
+      "OnChangeEnabled": false,
+      "ScheduleEnabled": false,
+      "OnDemandEnabled": true,
+      "SkipUnchanged": false,
+      "WatermarkStrategy": "Checksum",
+      "BatchSize": 50,
+      "MaxConcurrency": 2,
+      "Configuration": {
+        "Stages": [
+          "SectionSummary"
+        ],
+        "Options": {
+          "MinSectionCharacters": 400,
+          "MaxInputCharacters": 12000,
+          "MaxWords": 60
+        }
+      }
+    },
+    "primaryKey": {
+      "ID": "BB5CFFD0-B694-4F00-A1F0-DE5BB274E373"
+    },
+    "sync": {
+      "lastModified": "2026-12-17T18:27:27.174Z",
+      "checksum": "5d2ff28e6f57843d67c725a9e14003d6241af0d65a51fc198fe93d40d6bc77e5"
     }
   },
   {

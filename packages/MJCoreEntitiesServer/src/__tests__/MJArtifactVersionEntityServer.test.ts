@@ -1,3 +1,4 @@
+import { createHash } from 'crypto';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
     BaseEntity,
@@ -17,6 +18,9 @@ import {
     RoleInfo,
     RunViewParams,
     RunViewResult,
+    TransactionGroupBase,
+    TransactionItem,
+    type TransactionResult,
     UserInfo,
     WellKnownUserSource
 } from '@memberjunction/core';
@@ -634,6 +638,13 @@ class TestServerVersionProvider extends DatabaseProviderBase {
                 'Collection',
                 'vwCollections',
                 ['OwnerID', 'ParentID']
+            ),
+            buildSupportEntityInfo(
+                '9798ecc2-6361-409a-9ec2-ab49aa9dcf6a',
+                'MJ: Record Artifacts',
+                'RecordArtifact',
+                'vwRecordArtifacts',
+                ['Role', 'PinnedArtifactVersionID']
             ),
             buildSupportEntityInfo(
                 '88888888-8888-4888-8888-888888888888',
@@ -1568,6 +1579,23 @@ describe('R5-1 & R5-2: Concurrency security, fail-closed lookups, and TrustLocal
             expect(saved3).toBe(true);
             expect(capturedEvents).toHaveLength(3);
             expect(capturedEvents[2]?.IsRestore).toBe(false);
+
+            // A rolled-back save discards the queued task. Only the surviving commit runs it.
+            const token = { Epoch: 1, FrameIds: [1] };
+            vi.spyOn(provider, 'CapturePostCommitToken').mockReturnValue(token);
+            const pending: Array<() => Promise<void>> = [];
+            const schedule = vi.spyOn(provider, 'ScheduleAfterCommit').mockImplementation((_key, task) => { pending.push(task); });
+            expect(await entity.Save()).toBe(true);
+            expect(schedule).toHaveBeenCalledWith(expect.stringContaining(ARTIFACT_VERSION_SAVED_EVENT_CODE),
+                expect.any(Function), ARTIFACT_VERSION_SAVED_EVENT_CODE, token);
+            expect(capturedEvents).toHaveLength(3);
+            pending.length = 0;
+            entity.Content = 'Committed version';
+            expect(await entity.Save()).toBe(true);
+            expect(capturedEvents).toHaveLength(3);
+            await pending[0]();
+            expect(capturedEvents).toHaveLength(4);
+            expect(capturedEvents[3].Content).toBe('Committed version');
         } finally {
             sub.unsubscribe();
             superSaveSpy.mockRestore();
@@ -1787,6 +1815,44 @@ describe('R5-1 & R5-2: Concurrency security, fail-closed lookups, and TrustLocal
                 provider
             )
         ).rejects.toThrow(/does not match/);
+    });
+
+    it.each(['{"Kind":', '{"Kind":"Flow","SchemaVersion":1}'])('refuses malformed Workflow content even for system compaction (%s)', async content => {
+        const provider = new TestServerVersionProvider(async params => {
+            expect(params.EntityName).toBe('MJ: Artifacts');
+            expect(params.Parameters).toMatchObject({ id: targetArtifactId });
+            return { Success: true, Results: [{ Type: 'Workflow' }], RowCount: 1, TotalRowCount: 1, ExecutionTime: 1, ErrorMessage: '' };
+        });
+        const actor = makeRoleUser(systemUserId, 'sys@example.com', provider);
+        vi.spyOn(UserCache.Instance, 'GetSystemUser').mockReturnValue(actor);
+        const persist = vi.spyOn(BaseEntity.prototype, 'Save').mockResolvedValue(true);
+        const version: MJArtifactVersionEntityServer = Object.create(MJArtifactVersionEntityServer.prototype, {
+            ResultHistory: { value: [] }, IsSaved: { value: false }, ArtifactID: { value: targetArtifactId },
+            Content: { value: content }, ContextCurrentUser: { value: actor }, ProviderToUse: { value: provider },
+            GetFieldByName: { value: (name: string) => ({ Dirty: name === 'Content' }) }
+        });
+        MarkTrustedCompactionVersionSave(version);
+        expect(await version.Save()).toBe(false);
+        expect(version.ResultHistory[0]?.Message).toContain('Invalid Workflow draft content');
+        expect(persist).not.toHaveBeenCalled();
+    });
+
+    it.each(['Content','ContentHash'])('refuses direct %s edits and deletion of a pinned workflow receipt', async field => {
+        const provider = new TestServerVersionProvider(async params => {
+            expect(params.EntityName).toBe('MJ: Record Artifacts');
+            expect(params.Parameters).toMatchObject({id:targetVersionId});
+            return { Success:true, Results:[{ID:targetArtifactId}], RowCount:1, TotalRowCount:1, ExecutionTime:1, ErrorMessage:'' };
+        });
+        const actor = makeRoleUser(ownerUserId, 'claire.dubois@icf.example', provider);
+        const receipt: MJArtifactVersionEntityServer = Object.create(MJArtifactVersionEntityServer.prototype,{
+            ResultHistory:{value:[]}, IsSaved:{value:true}, ID:{value:targetVersionId}, ArtifactID:{value:targetArtifactId},
+            ContextCurrentUser:{value:actor}, ProviderToUse:{value:provider},
+            GetFieldByName:{value:(name:string)=>({Dirty:name===field,OldValue:'ICF'})}
+        });
+        expect(await receipt.Save()).toBe(false);
+        expect(receipt.ResultHistory[0]?.Message).toContain('workflow receipts are immutable');
+        expect(await receipt.Delete()).toBe(false);
+        expect(receipt.ResultHistory[1]?.Message).toContain('workflow receipts cannot be deleted');
     });
 
     it('B3 / S8: enforces locks & UserID/hash/version immutability on Save() and cascades guest share links on Delete()', async () => {
@@ -2322,5 +2388,760 @@ describe('R5-1 & R5-2: Concurrency security, fail-closed lookups, and TrustLocal
             RegisterWorkingStateContentDeserializer(null);
             superSaveSpy.mockRestore();
         }
+    });
+});
+
+describe('MJArtifactVersionEntityServer — Video Production transaction rollback & atomic delete cascades (Round 3 H1 + H2 + M1)', () => {
+    afterEach(() => {
+        vi.restoreAllMocks();
+    });
+
+    it('restores IsSaved=false and Dirty=true when standalone Video Production Save() rolls back after link reconciliation failure so retry performs a real write (Round 3 H1)', async () => {
+        const owner = new UserInfo(null, {
+            ID: '11111111-1111-4111-8111-111111111111',
+            Name: 'owner@example.com',
+            Email: 'owner@example.com',
+            IsActive: true,
+            Type: 'User',
+            UserRoles: [{ RoleID: CACHE_ROLE_ID, Role: 'Developer' }],
+        });
+        const systemUser = makeUser('22222222-2222-4222-8222-222222222222', 'system@example.com');
+        const artifactId = '33333333-3333-4333-8333-333333333333';
+        const mp4FileId = '44444444-4444-4444-8444-444444444444';
+        const versionId = '55555555-5555-4555-8555-555555555555';
+        const specJson = JSON.stringify({ Output: { Videos: { '16:9': { FileID: mp4FileId } } } });
+
+        vi.spyOn(WellKnownUserSource.Instance, 'GetSystemUser').mockResolvedValue(systemUser);
+        vi.spyOn(ArtifactPermissionEngine.Instance, 'ResolvePermissions').mockResolvedValue({
+            ArtifactID: artifactId,
+            CanRead: true,
+            CanEdit: true,
+            CanShare: true,
+            CanDelete: true,
+            Source: 'Owner',
+            Reason: 'Artifact owner',
+        });
+
+        let providerSaveCount = 0;
+        let linkSaveAttempts = 0;
+        let rollbackCount = 0;
+        let commitCount = 0;
+
+        const provider = new TestServerVersionProvider(async (params) => {
+            if (params.EntityName === 'MJ: Artifacts') {
+                return {
+                    Success: true,
+                    Results: [{ ID: artifactId, Type: 'Video Production', UserID: owner.ID }],
+                    RowCount: 1,
+                    TotalRowCount: 1,
+                    ExecutionTime: 1,
+                    ErrorMessage: '',
+                };
+            }
+            if (params.EntityName === 'MJ: Files') {
+                return {
+                    Success: true,
+                    Results: [{ ID: mp4FileId }],
+                    RowCount: 1,
+                    TotalRowCount: 1,
+                    ExecutionTime: 1,
+                    ErrorMessage: '',
+                };
+            }
+            return {
+                Success: true,
+                Results: [],
+                RowCount: 0,
+                TotalRowCount: 0,
+                ExecutionTime: 1,
+                ErrorMessage: '',
+            };
+        });
+
+        // Add MJ: Artifacts, MJ: Files, and MJ: File Entity Record Links metadata to test provider
+        const extraEntities = new Map<string, EntityInfo>([
+            [
+                'mj: artifacts',
+                new EntityInfo({
+                    ID: '66666666-6666-4666-8666-666666666666',
+                    Name: 'MJ: Artifacts',
+                    Status: 'Active',
+                    IncludeInAPI: true,
+                }),
+            ],
+            [
+                'mj: files',
+                new EntityInfo({
+                    ID: '77777777-7777-4777-8777-777777777777',
+                    Name: 'MJ: Files',
+                    Status: 'Active',
+                    IncludeInAPI: true,
+                }),
+            ],
+            [
+                'mj: file entity record links',
+                new EntityInfo({
+                    ID: '88888888-8888-4888-8888-888888888888',
+                    Name: 'MJ: File Entity Record Links',
+                    Status: 'Active',
+                    IncludeInAPI: true,
+                }),
+            ],
+        ]);
+        const origEntityByName = provider.EntityByName.bind(provider);
+        vi.spyOn(provider, 'EntityByName').mockImplementation(
+            (name: string) => extraEntities.get(name.trim().toLowerCase()) ?? origEntityByName(name),
+        );
+
+        vi.spyOn(provider, 'BeginEntityTransaction').mockImplementation(async () => ({
+            IsNested: false,
+            Commit: async () => {
+                commitCount += 1;
+            },
+            Rollback: async () => {
+                rollbackCount += 1;
+            },
+        }));
+
+        const savedPayloads: Array<{ Content: string | null; Configuration: string | null; ContentSizeBytes: number | null; ContentHash: string | null }> = [];
+        vi.spyOn(provider, 'Save').mockImplementation(async (entity) => {
+            providerSaveCount += 1;
+            const ver = entity as MJArtifactVersionEntityServer;
+            const snap = {
+                Content: ver.Content ?? null,
+                Configuration: ver.Configuration ?? null,
+                ContentSizeBytes: ver.ContentSizeBytes ?? null,
+                ContentHash: ver.ContentHash ?? null,
+            };
+            savedPayloads.push(snap);
+            if (entity.TransactionGroup) {
+                entity.TransactionGroup.AddTransaction(
+                    new TransactionItem(entity, 'Update', 'EXEC spUpdateArtifactVersion', snap, {}, () => undefined),
+                );
+            }
+            return {
+                ID: (entity as Partial<MJArtifactVersionEntity>).ID || versionId,
+                ArtifactID: artifactId,
+                VersionNumber: 1,
+                Content: snap.Content ?? specJson,
+                Configuration: snap.Configuration,
+                ContentHash: snap.ContentHash,
+                ContentSizeBytes: snap.ContentSizeBytes,
+            };
+        });
+
+        vi.spyOn(provider, 'GetEntityObject').mockImplementation((async (entityName: string) => {
+            if (entityName === 'MJ: File Entity Record Links') {
+                return {
+                    FileID: '',
+                    EntityID: '',
+                    RecordID: '',
+                    TransactionGroup: null,
+                    NewRecord: vi.fn(),
+                    LatestResult: { CompleteMessage: 'Simulated transient link DB error' },
+                    Save: vi.fn(async () => {
+                        linkSaveAttempts += 1;
+                        return linkSaveAttempts >= 2;
+                    }),
+                    Delete: vi.fn().mockResolvedValue(true),
+                };
+            }
+            throw new Error(`Unexpected GetEntityObject: ${entityName}`);
+        }) as IMetadataProvider['GetEntityObject']);
+
+        const versionMeta = new EntityInfo({
+            ID: VERSION_ENTITY_ID,
+            Name: 'MJ: Artifact Versions',
+            SchemaName: '__mj',
+            BaseTable: 'ArtifactVersion',
+            BaseView: 'vwArtifactVersions',
+            AllowCreateAPI: true,
+            AllowUpdateAPI: true,
+            AllowDeleteAPI: true,
+            IncludeInAPI: true,
+            Status: 'Active',
+            EntityFields: [
+                { ID: 'f-id', EntityID: VERSION_ENTITY_ID, Name: 'ID', CodeName: 'ID', Type: 'uniqueidentifier', IsPrimaryKey: true, Sequence: 1, Status: 'Active' },
+                { ID: 'f-art', EntityID: VERSION_ENTITY_ID, Name: 'ArtifactID', CodeName: 'ArtifactID', Type: 'uniqueidentifier', Sequence: 2, Status: 'Active' },
+                { ID: 'f-ver', EntityID: VERSION_ENTITY_ID, Name: 'VersionNumber', CodeName: 'VersionNumber', Type: 'int', Sequence: 3, Status: 'Active' },
+                { ID: 'f-content', EntityID: VERSION_ENTITY_ID, Name: 'Content', CodeName: 'Content', Type: 'nvarchar', Sequence: 4, Status: 'Active' },
+                { ID: 'f-config', EntityID: VERSION_ENTITY_ID, Name: 'Configuration', CodeName: 'Configuration', Type: 'nvarchar', Sequence: 5, Status: 'Active' },
+                { ID: 'f-mime', EntityID: VERSION_ENTITY_ID, Name: 'MimeType', CodeName: 'MimeType', Type: 'nvarchar', Sequence: 6, Status: 'Active' },
+                { ID: 'f-mode', EntityID: VERSION_ENTITY_ID, Name: 'ContentMode', CodeName: 'ContentMode', Type: 'nvarchar', Sequence: 7, Status: 'Active' },
+                { ID: 'f-file', EntityID: VERSION_ENTITY_ID, Name: 'FileID', CodeName: 'FileID', Type: 'uniqueidentifier', Sequence: 8, Status: 'Active' },
+                { ID: 'f-user', EntityID: VERSION_ENTITY_ID, Name: 'UserID', CodeName: 'UserID', Type: 'uniqueidentifier', Sequence: 9, Status: 'Active' },
+                { ID: 'f-hash', EntityID: VERSION_ENTITY_ID, Name: 'ContentHash', CodeName: 'ContentHash', Type: 'nvarchar', Sequence: 10, Status: 'Active', AllowUpdateAPI: true },
+                { ID: 'f-bytes', EntityID: VERSION_ENTITY_ID, Name: 'ContentSizeBytes', CodeName: 'ContentSizeBytes', Type: 'int', Sequence: 11, Status: 'Active', AllowUpdateAPI: true },
+            ],
+            EntityPermissions: [
+                { ID: 'p-dev', EntityID: VERSION_ENTITY_ID, RoleID: CACHE_ROLE_ID, CanRead: true, CanCreate: true, CanUpdate: true, CanDelete: true },
+            ],
+        });
+        const ent = new MJArtifactVersionEntityServer(versionMeta);
+        Object.defineProperty(ent, 'ProviderToUse', { value: provider, configurable: true });
+        ent.ContextCurrentUser = owner;
+        ent.NewRecord();
+        ent.ID = versionId;
+        ent.ArtifactID = artifactId;
+        ent.VersionNumber = 1;
+        ent.Content = specJson;
+        vi.spyOn(ent, 'Validate').mockReturnValue({ Success: true, Errors: [] });
+
+        // First save fails during link reconciliation -> transaction rolls back AND entity state reverts!
+        expect(await ent.Save()).toBe(false);
+        expect(rollbackCount).toBe(1);
+        expect(commitCount).toBe(0);
+        expect(ent.IsSaved).toBe(false);
+        expect(ent.Dirty).toBe(true);
+        expect(providerSaveCount).toBe(1);
+
+        // Retry on the SAME entity instance (like SaveEntityWithTransientRetry) MUST perform a fresh DB write!
+        expect(await ent.Save()).toBe(true);
+        expect(providerSaveCount).toBe(2);
+        expect(commitCount).toBe(1);
+        expect(ent.IsSaved).toBe(true);
+
+        // Round 6 H1: Load persisted '{}', queue an update with video spec in a TransactionGroup, then
+        // restore Content back to '{}' (Dirty === false!) and save again with IgnoreDirtyState: true ->
+        // Save() MUST still reconcile and call group.CancelPendingTransaction()!
+        for (const field of versionMeta.Fields) {
+            if (field.Name === 'Content' || field.Name === 'Configuration') {
+                field.AllowUpdateAPI = true;
+            }
+        }
+        await ent.LoadFromData(
+            { ID: versionId, ArtifactID: artifactId, VersionNumber: 1, Content: '{}', Configuration: null },
+            true,
+        );
+        const group = new (class extends TransactionGroupBase {
+            protected async HandleSubmit(): Promise<TransactionResult[]> {
+                return [];
+            }
+        })();
+        ent.TransactionGroup = group;
+        const cancelSpy = vi.spyOn(group, 'CancelPendingTransaction');
+
+        for (const content of [specJson, '{}']) {
+            ent.Content = content;
+            MarkTrustedCompactionVersionSave(ent);
+            expect(await ent.Save({ IgnoreDirtyState: true })).toBe(true);
+        }
+        expect(cancelSpy).toHaveBeenCalledOnce();
+
+        // Round 7 H1 + Round 8 H1: System-user grouped ordinary Save() (without IgnoreDirtyState)
+        // restoring persisted '{}' on a null-MIME Text-mode version MUST coalesce superseded queued
+        // version update(s), recompute ContentHash/ContentSizeBytes (2 bytes for '{}'), invoke
+        // provider.Save twice, and cancel the queued link creation so submitted content matches links!
+        vi.spyOn(UserCache.Instance, 'GetSystemUser').mockReturnValue(owner);
+        vi.mocked(WellKnownUserSource.Instance.GetSystemUser).mockResolvedValue(owner);
+        await ent.LoadFromData(
+            { ID: versionId, ArtifactID: artifactId, VersionNumber: 1, Content: '{}', Configuration: null, MimeType: null },
+            true,
+        );
+        const sysGroup = new (class extends TransactionGroupBase {
+            protected async HandleSubmit(): Promise<TransactionResult[]> {
+                return [];
+            }
+        })();
+        ent.TransactionGroup = sysGroup;
+        const sysCancelSpy = vi.spyOn(sysGroup, 'CancelPendingTransaction');
+        const sysCancelItemsSpy = vi.spyOn(sysGroup, 'CancelPendingItems');
+        vi.mocked(provider.Save).mockClear();
+        savedPayloads.length = 0;
+
+        for (const content of [specJson, '{}']) {
+            ent.Content = content;
+            MarkTrustedCompactionVersionSave(ent);
+            expect(await ent.Save()).toBe(true);
+        }
+        expect(sysCancelSpy).toHaveBeenCalledOnce();
+        expect(sysCancelItemsSpy).toHaveBeenCalledOnce();
+        expect(provider.Save).toHaveBeenCalledTimes(2);
+        expect(sysGroup.GetPendingItemsForEntity(ent)).toHaveLength(1);
+        expect(savedPayloads[1]?.Content).toBe('{}');
+        expect(savedPayloads[1]?.Configuration).toBeNull();
+        expect(savedPayloads[1]?.ContentSizeBytes).toBe(2);
+        expect(savedPayloads[1]?.ContentHash).toBe(
+            createHash('sha256').update('{}', 'utf8').digest('hex'),
+        );
+
+        // Round 9 H1: Coalescing a grouped replacement MUST preserve ConcurrencyCheck: 'enforce'
+        // (never forcing IgnoreDirtyState: true!).
+        ent.Content = '{"Status":"Final"}';
+        MarkTrustedCompactionVersionSave(ent);
+        expect(await ent.Save({ ConcurrencyCheck: 'enforce' })).toBe(true);
+        const lastSaveOptions = vi.mocked(provider.Save).mock.calls.at(-1)?.[2];
+        expect(lastSaveOptions?.IgnoreDirtyState).not.toBe(true);
+        expect(lastSaveOptions?.ConcurrencyCheck).toBe('enforce');
+
+        // Round 9 H3: A failed grouped Save() MUST leave zero executable pending statements in the group!
+        linkSaveAttempts = 0;
+        const failedGroup = new (class extends TransactionGroupBase {
+            protected async HandleSubmit(): Promise<TransactionResult[]> {
+                return [];
+            }
+        })();
+        ent.TransactionGroup = failedGroup;
+        ent.Content = specJson;
+        MarkTrustedCompactionVersionSave(ent);
+        expect(await ent.Save()).toBe(false);
+        expect(failedGroup.GetPendingItemsForEntity(ent)).toHaveLength(0);
+
+        // Round 10 H3, H4, H6: Failed replacement save preserves concurrent sibling AND previously
+        // accepted link insert; external CancelPendingTransaction(ent) cancels dependent link inserts!
+        for (const cancel of [true, false]) {
+            const g = new (class extends TransactionGroupBase {
+                protected async HandleSubmit(): Promise<TransactionResult[]> {
+                    return [];
+                }
+            })();
+
+            const b = '19999999-9999-4999-8999-999999999999';
+            const before = JSON.stringify({
+                Output: { PosterFileID: mp4FileId, CaptionsFileID: b },
+            });
+            const oldLink = { FileID: b, Delete: async () => false };
+
+            vi.spyOn(provider, 'RunView').mockImplementation(async (p) => ({
+                Success: true,
+                Results:
+                    p.EntityName === 'MJ: File Entity Record Links'
+                        ? [oldLink]
+                        : p.EntityName === 'MJ: Files'
+                          ? [{ ID: mp4FileId }, { ID: b }]
+                          : p.EntityName === 'MJ: Artifacts'
+                            ? [{ Type: 'Video Production' }]
+                            : [],
+                RowCount: 0,
+                TotalRowCount: 0,
+                ExecutionTime: 1,
+                ErrorMessage: '',
+            }));
+
+            await ent.LoadFromData(
+                {
+                    ID: versionId,
+                    ArtifactID: artifactId,
+                    VersionNumber: 1,
+                    Content: before,
+                    Configuration: JSON.stringify({ managedVideoFileIds: [b] }),
+                },
+                true,
+            );
+
+            ent.TransactionGroup = g;
+            const linkRow = new MJArtifactVersionEntityServer(versionMeta);
+            vi.spyOn(linkRow, 'NewRecord').mockReturnValue(true);
+            vi.spyOn(linkRow, 'Save').mockImplementation(async () => {
+                g.AddTransaction(
+                    new TransactionItem(linkRow, 'Create', 'LINK', {}, {}, () => {}),
+                );
+                return true;
+            });
+            vi.mocked(provider.GetEntityObject).mockResolvedValue(linkRow);
+
+            const save = (content: string) => {
+                ent.Content = content;
+                MarkTrustedCompactionVersionSave(ent);
+                return ent.Save();
+            };
+
+            expect(await save(before + ' ')).toBe(true);
+            const sibling = new MJArtifactVersionEntityServer(versionMeta);
+
+            oldLink.Delete = async () => {
+                g.AddTransaction(
+                    new TransactionItem(sibling, 'Update', 'SIBLING', {}, {}, () => {}),
+                );
+                return false;
+            };
+
+            if (cancel) {
+                // R11-H4: Re-saving the same content (coalescing) and THEN cancelling the replacement
+                // MUST still cancel the carried-forward dependent link insert!
+                expect(await save(before + '  ')).toBe(true);
+                expect(g.CancelPendingTransaction(ent)).toBe(true);
+                expect(g.GetPendingItemsForEntity(linkRow)).toHaveLength(0);
+                g.Abort();
+                continue;
+            }
+
+            expect(await save('{}')).toBe(false);
+            expect(g.GetPendingItemsForEntity(sibling)).toHaveLength(1);
+            expect(g.GetPendingItemsForEntity(linkRow)).toHaveLength(1);
+            g.Abort();
+        }
+
+        // R11-H5 + R11-H7 + R11-H8:
+        // (1) Throwing GetEntityObject on 2nd link rolls back 1st queued link insert (zero leak).
+        // (2) Saving a second clean entity instance of the same version cancels instance A's queued update & link.
+        // (3) Mutating Content while super.Save() awaits does not diverge reconciliation from persisted Content.
+        const gExtra = new (class extends TransactionGroupBase {
+            protected async HandleSubmit(): Promise<TransactionResult[]> {
+                return [];
+            }
+        })();
+        const f1 = '18888888-8888-4888-8888-888888888881';
+        const f2 = '18888888-8888-4888-8888-888888888882';
+        vi.spyOn(provider, 'RunView').mockImplementation(async (p) => ({
+            Success: true,
+            Results:
+                p.EntityName === 'MJ: Files'
+                    ? [{ ID: f1 }, { ID: f2 }]
+                    : p.EntityName === 'MJ: Artifacts'
+                      ? [{ Type: 'Video Production' }]
+                      : [],
+            RowCount: 0,
+            TotalRowCount: 0,
+            ExecutionTime: 1,
+            ErrorMessage: '',
+        }));
+        await ent.LoadFromData(
+            { ID: versionId, ArtifactID: artifactId, VersionNumber: 1, Content: '{}', Configuration: null },
+            true,
+        );
+        ent.TransactionGroup = gExtra;
+        let getLinkCalls = 0;
+        const firstLinkRow = new MJArtifactVersionEntityServer(versionMeta);
+        vi.spyOn(firstLinkRow, 'NewRecord').mockReturnValue(true);
+        vi.spyOn(firstLinkRow, 'Save').mockImplementation(async () => {
+            gExtra.AddTransaction(new TransactionItem(firstLinkRow, 'Create', 'LINK1', {}, {}, () => {}));
+            return true;
+        });
+        vi.mocked(provider.GetEntityObject).mockImplementation((async () => {
+            getLinkCalls++;
+            if (getLinkCalls === 1) {
+                return firstLinkRow;
+            }
+            throw new Error('Simulated GetEntityObject throw on 2nd link');
+        }) as IMetadataProvider['GetEntityObject']);
+        ent.Content = JSON.stringify({ Output: { PosterFileID: f1, CaptionsFileID: f2 } });
+        MarkTrustedCompactionVersionSave(ent);
+        await expect(ent.Save()).rejects.toThrow(/Simulated GetEntityObject throw/);
+        // R11-H5: Both the version item AND the 1st queued link insert MUST be rolled back!
+        expect(gExtra.GetAllPendingItemsSnapshot()).toHaveLength(0);
+
+        // R11-H7: Instance A queues an update adding f1; clean Instance B for the SAME versionId reverts it!
+        vi.mocked(provider.GetEntityObject).mockResolvedValue(firstLinkRow);
+        ent.Content = JSON.stringify({ Output: { PosterFileID: f1 } });
+        MarkTrustedCompactionVersionSave(ent);
+        expect(await ent.Save()).toBe(true);
+        expect(gExtra.GetPendingItemsForEntity(ent)).toHaveLength(1);
+        expect(gExtra.GetPendingItemsForEntity(firstLinkRow)).toHaveLength(1);
+
+        const entB = new MJArtifactVersionEntityServer(versionMeta);
+        Object.defineProperty(entB, 'ProviderToUse', { value: provider, configurable: true });
+        entB.ContextCurrentUser = owner;
+        await entB.LoadFromData(
+            {
+                ID: versionId,
+                ArtifactID: artifactId,
+                VersionNumber: 1,
+                Content: '{}',
+                Configuration: null,
+                ContentHash: createHash('sha256').update('{}', 'utf8').digest('hex'),
+                ContentSizeBytes: 2,
+            },
+            true,
+        );
+        vi.spyOn(entB, 'Validate').mockReturnValue({ Success: true, Errors: [] });
+        entB.TransactionGroup = gExtra;
+        MarkTrustedCompactionVersionSave(entB);
+        expect(await entB.Save()).toBe(true);
+        // Instance A's queued update AND f1's link insert MUST BOTH be cancelled!
+        expect(gExtra.GetPendingItemsForEntity(ent)).toHaveLength(0);
+        expect(gExtra.GetPendingItemsForEntity(firstLinkRow)).toHaveLength(0);
+        expect(gExtra.GetAllPendingItemsSnapshot()).toHaveLength(0);
+        gExtra.Abort();
+
+        // R12-H2 (Astra reproducer): Version A creates a pending link, Version B reuses it,
+        // cancelling A retains the link for B, and THEN cancelling B MUST cancel the shared link!
+        const gShared = new (class extends TransactionGroupBase {
+            protected async HandleSubmit(): Promise<TransactionResult[]> {
+                return [];
+            }
+        })();
+        const sharedLinkRow = new MJArtifactVersionEntityServer(versionMeta);
+        vi.spyOn(sharedLinkRow, 'NewRecord').mockReturnValue(true);
+        vi.spyOn(sharedLinkRow, 'Save').mockImplementation(async () => {
+            gShared.AddTransaction(new TransactionItem(sharedLinkRow, 'Create', 'SHARED_LINK', {}, {}, () => {}));
+            return true;
+        });
+        vi.mocked(provider.GetEntityObject).mockResolvedValue(sharedLinkRow);
+        await ent.LoadFromData(
+            { ID: versionId, ArtifactID: artifactId, VersionNumber: 1, Content: '{}', Configuration: null },
+            true,
+        );
+        ent.TransactionGroup = gShared;
+        ent.Content = JSON.stringify({ Output: { PosterFileID: f1 } });
+        MarkTrustedCompactionVersionSave(ent);
+        expect(await ent.Save()).toBe(true);
+        expect(gShared.GetPendingItemsForEntity(sharedLinkRow)).toHaveLength(1);
+
+        const otherVersion = new MJArtifactVersionEntityServer(versionMeta);
+        Object.defineProperty(otherVersion, 'ProviderToUse', { value: provider, configurable: true });
+        otherVersion.ContextCurrentUser = owner;
+        await otherVersion.LoadFromData(
+            { ID: '28888888-8888-4888-8888-888888888882', ArtifactID: artifactId, VersionNumber: 2, Content: '{}', Configuration: null },
+            true,
+        );
+        vi.spyOn(otherVersion, 'Validate').mockReturnValue({ Success: true, Errors: [] });
+        otherVersion.TransactionGroup = gShared;
+        otherVersion.Content = JSON.stringify({ Output: { PosterFileID: f1 } });
+        MarkTrustedCompactionVersionSave(otherVersion);
+        expect(await otherVersion.Save()).toBe(true);
+
+        expect(gShared.CancelPendingTransaction(ent)).toBe(true);
+        expect(gShared.GetPendingItemsForEntity(sharedLinkRow)).toHaveLength(1);
+        expect(gShared.CancelPendingTransaction(otherVersion)).toBe(true);
+        expect(gShared.GetPendingItemsForEntity(sharedLinkRow)).toHaveLength(0);
+        gShared.Abort();
+
+        // R12-H3 (Astra reproducer): Mutating Content during BeginEntityTransaction() MUST reject
+        // Save() and roll back instead of persisting '{}' while creating links for prior Content!
+        ent.TransactionGroup = null;
+        await ent.LoadFromData(
+            { ID: versionId, ArtifactID: artifactId, VersionNumber: 1, Content: '{}', Configuration: null },
+            true,
+        );
+        ent.Content = JSON.stringify({ Output: { PosterFileID: f1 } });
+        MarkTrustedCompactionVersionSave(ent);
+        let h3RolledBack = false;
+        let h3LinkSaves = 0;
+        const h3LinkRow = new MJArtifactVersionEntityServer(versionMeta);
+        vi.spyOn(h3LinkRow, 'NewRecord').mockReturnValue(true);
+        vi.spyOn(h3LinkRow, 'Save').mockImplementation(async () => {
+            h3LinkSaves++;
+            return true;
+        });
+        vi.mocked(provider.GetEntityObject).mockResolvedValue(h3LinkRow);
+        vi.mocked(provider.BeginEntityTransaction).mockImplementationOnce(async () => {
+            ent.Content = '{}';
+            return {
+                IsNested: false,
+                Commit: async () => {},
+                Rollback: async () => {
+                    h3RolledBack = true;
+                },
+            };
+        });
+        expect(await ent.Save()).toBe(false);
+        expect(h3RolledBack).toBe(true);
+        expect(h3LinkSaves).toBe(0);
+
+        // R13-H1: Lowercase caller ArtifactID/FileID with UPPERCASE database return row (SQL Server
+        // casing) + DB-default ContentMode='Text' MUST NOT trigger a false concurrent-mutation rollback!
+        const lowerArtifactId = 'aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee';
+        const upperArtifactId = lowerArtifactId.toUpperCase();
+        const lowerFileId = '11111111-aaaa-4bbb-8ccc-222222222222';
+        const upperFileId = lowerFileId.toUpperCase();
+        vi.spyOn(ArtifactPermissionEngine.Instance, 'ResolvePermissions').mockResolvedValue({
+            ArtifactID: lowerArtifactId,
+            CanRead: true,
+            CanEdit: true,
+            CanShare: true,
+            CanDelete: true,
+            Source: 'Owner',
+            Reason: 'Artifact owner',
+        });
+        vi.spyOn(provider, 'RunView').mockImplementation(async (p) => ({
+            Success: true,
+            Results:
+                p.EntityName === 'MJ: Files'
+                    ? [{ ID: upperFileId }]
+                    : p.EntityName === 'MJ: Artifacts'
+                      ? [{ Type: 'Video Production' }]
+                      : [],
+            RowCount: 0,
+            TotalRowCount: 0,
+            ExecutionTime: 1,
+            ErrorMessage: '',
+        }));
+        vi.mocked(provider.Save).mockImplementationOnce(async (e: BaseEntity) => {
+            const v = e as MJArtifactVersionEntityServer;
+            return {
+                ID: v.ID,
+                ArtifactID: upperArtifactId,
+                VersionNumber: v.VersionNumber,
+                Content: v.Content,
+                Configuration: v.Configuration,
+                ContentMode: 'Text',
+                FileID: upperFileId,
+                ContentHash: v.ContentHash,
+                ContentSizeBytes: v.ContentSizeBytes,
+            };
+        });
+        const casingEnt = new MJArtifactVersionEntityServer(versionMeta);
+        Object.defineProperty(casingEnt, 'ProviderToUse', { value: provider, configurable: true });
+        casingEnt.ContextCurrentUser = owner;
+        casingEnt.NewRecord();
+        casingEnt.ID = '99999999-aaaa-4bbb-8ccc-888888888888';
+        casingEnt.ArtifactID = lowerArtifactId;
+        casingEnt.VersionNumber = 1;
+        casingEnt.FileID = lowerFileId;
+        casingEnt.Content = JSON.stringify({ Output: { PosterFileID: lowerFileId } });
+        vi.spyOn(casingEnt, 'Validate').mockReturnValue({ Success: true, Errors: [] });
+        expect(await casingEnt.Save()).toBe(true);
+        expect(casingEnt.ArtifactID).toBe(upperArtifactId);
+    });
+
+    it('validates persisted before-image and parent artifact BEFORE cascading deletes on version Delete() (Round 3 H2 + M1)', async () => {
+        const owner = makeUser('11111111-1111-4111-8111-111111111111', 'owner@example.com');
+        const systemUser = makeUser('22222222-2222-4222-8222-222222222222', 'system@example.com');
+        const artifactId = '33333333-3333-4333-8333-333333333333';
+        const versionId = '55555555-5555-4555-8555-555555555555';
+        const attrDeleteSpy = vi.fn().mockResolvedValue(true);
+        const guestLinkDeleteSpy = vi.fn().mockResolvedValue(true);
+
+        vi.spyOn(WellKnownUserSource.Instance, 'GetSystemUser').mockResolvedValue(systemUser);
+        vi.spyOn(ArtifactPermissionEngine.Instance, 'ResolvePermissions').mockResolvedValue({
+            ArtifactID: artifactId,
+            CanRead: true,
+            CanEdit: true,
+            CanShare: true,
+            CanDelete: true,
+            Source: 'Owner',
+            Reason: 'Artifact owner',
+        });
+
+        let parentRows: Array<{ ID: string; Type: string }> = [];
+        let versionRows: Array<{ ID: string; ArtifactID: string | null; Content: string; Configuration: null; MimeType: string | null }> = [];
+
+        const provider = new TestServerVersionProvider(async (params) => {
+            if (params.EntityName === 'MJ: Artifact Versions') {
+                return {
+                    Success: true,
+                    Results: versionRows,
+                    RowCount: versionRows.length,
+                    TotalRowCount: versionRows.length,
+                    ExecutionTime: 1,
+                    ErrorMessage: '',
+                };
+            }
+            if (params.EntityName === 'MJ: Artifacts') {
+                return {
+                    Success: true,
+                    Results: parentRows,
+                    RowCount: parentRows.length,
+                    TotalRowCount: parentRows.length,
+                    ExecutionTime: 1,
+                    ErrorMessage: '',
+                };
+            }
+            if (params.EntityName === 'MJ: Artifact Version Attributes') {
+                return {
+                    Success: true,
+                    Results: [{ ID: '77777777-7777-4777-8777-777777777777' }],
+                    RowCount: 1,
+                    TotalRowCount: 1,
+                    ExecutionTime: 1,
+                    ErrorMessage: '',
+                };
+            }
+            if (params.EntityName === 'MJ: Artifact Guest Share Links') {
+                return {
+                    Success: true,
+                    Results: [{ ID: '88888888-8888-4888-8888-888888888888', MagicLinkInviteID: null }],
+                    RowCount: 1,
+                    TotalRowCount: 1,
+                    ExecutionTime: 1,
+                    ErrorMessage: '',
+                };
+            }
+            return {
+                Success: true,
+                Results: [],
+                RowCount: 0,
+                TotalRowCount: 0,
+                ExecutionTime: 1,
+                ErrorMessage: '',
+            };
+        });
+
+        vi.spyOn(provider, 'GetEntityObject').mockImplementation((async (entityName: string) => {
+            if (entityName === 'MJ: Artifact Version Attributes') {
+                return { Load: vi.fn().mockResolvedValue(true), Delete: attrDeleteSpy, LatestResult: { Message: '' } };
+            }
+            if (entityName === 'MJ: Artifact Guest Share Links') {
+                return { Load: vi.fn().mockResolvedValue(true), Delete: guestLinkDeleteSpy, LatestResult: { Message: '' } };
+            }
+            throw new Error(`Unexpected GetEntityObject: ${entityName}`);
+        }) as IMetadataProvider['GetEntityObject']);
+
+        const superDeleteSpy = vi.spyOn(BaseEntity.prototype, 'Delete').mockResolvedValue(true);
+
+        const buildDeleteTarget = () => {
+            const ent = Object.create(MJArtifactVersionEntityServer.prototype) as MJArtifactVersionEntityServer;
+            const hist: Array<{ Message?: string }> = [];
+            Object.defineProperty(ent, 'ID', { value: versionId, writable: true });
+            Object.defineProperty(ent, 'ArtifactID', { value: artifactId, writable: true });
+            Object.defineProperty(ent, 'ContextCurrentUser', { value: owner, writable: true });
+            Object.defineProperty(ent, 'ProviderToUse', { value: provider, configurable: true });
+            Object.defineProperty(ent, 'ResultHistory', { value: hist, writable: true });
+            return ent;
+        };
+
+        // Case 1 (H2): Missing persisted version before-image -> Delete returns false AND ZERO dependent records deleted!
+        versionRows = [];
+        parentRows = [{ ID: artifactId, Type: 'Video Production' }];
+        expect(await buildDeleteTarget().Delete()).toBe(false);
+        expect(attrDeleteSpy).not.toHaveBeenCalled();
+        expect(guestLinkDeleteSpy).not.toHaveBeenCalled();
+        expect(superDeleteSpy).not.toHaveBeenCalled();
+
+        // Case 2 (M1): Persisted version exists, but parent MJ: Artifacts lookup returns 0 rows -> Delete returns false AND ZERO dependent records deleted!
+        versionRows = [{ ID: versionId, ArtifactID: artifactId, Content: '{}', Configuration: null, MimeType: null }];
+        parentRows = [];
+        expect(await buildDeleteTarget().Delete()).toBe(false);
+        expect(attrDeleteSpy).not.toHaveBeenCalled();
+        expect(guestLinkDeleteSpy).not.toHaveBeenCalled();
+        expect(superDeleteSpy).not.toHaveBeenCalled();
+
+        // Case 3 (R4-H1): Empty parent lookup with Video Production MIME type MUST still fail closed!
+        versionRows = [{ ID: versionId, ArtifactID: artifactId, Content: '{}', Configuration: null, MimeType: 'application/vnd.mj.video-production+json' }];
+        parentRows = [];
+        expect(await buildDeleteTarget().Delete()).toBe(false);
+        expect(attrDeleteSpy).not.toHaveBeenCalled();
+        expect(guestLinkDeleteSpy).not.toHaveBeenCalled();
+        expect(superDeleteSpy).not.toHaveBeenCalled();
+
+        // Case 4 (R4-H1): Persisted version missing ArtifactID MUST fail closed without falling back to in-memory ArtifactID!
+        versionRows = [{ ID: versionId, ArtifactID: null, Content: '{}', Configuration: null, MimeType: null }];
+        parentRows = [{ ID: artifactId, Type: 'Video Production' }];
+        expect(await buildDeleteTarget().Delete()).toBe(false);
+        expect(attrDeleteSpy).not.toHaveBeenCalled();
+        expect(guestLinkDeleteSpy).not.toHaveBeenCalled();
+        expect(superDeleteSpy).not.toHaveBeenCalled();
+
+        // Case 5 (R4-H1): Persisted ArtifactID differing from authorized artifact MUST fail closed!
+        parentRows = [{ ID: artifactId, Type: 'Video Production' }];
+        versionRows = [{ ID: versionId, ArtifactID: systemUser.ID, Content: '{}', Configuration: null, MimeType: null }];
+        expect(await buildDeleteTarget().Delete()).toBe(false);
+        expect(attrDeleteSpy).not.toHaveBeenCalled();
+        expect(guestLinkDeleteSpy).not.toHaveBeenCalled();
+        expect(superDeleteSpy).not.toHaveBeenCalled();
+
+        // Case 6 (R5-H1): Mutating this.ArtifactID during async permission resolution MUST NOT bypass
+        // persisted-vs-authorized ArtifactID validation!
+        const mutatedTarget = buildDeleteTarget();
+        const otherArtifactId = '99999999-9999-4999-8999-999999999999';
+        parentRows = [{ ID: otherArtifactId, Type: 'Video Production' }];
+        versionRows = [{ ID: versionId, ArtifactID: otherArtifactId, Content: '{}', Configuration: null, MimeType: null }];
+        vi.spyOn(ArtifactPermissionEngine.Instance, 'ResolvePermissions').mockImplementationOnce(async () => {
+            mutatedTarget.ArtifactID = otherArtifactId;
+            return {
+                ArtifactID: artifactId,
+                CanRead: true,
+                CanEdit: true,
+                CanShare: true,
+                CanDelete: true,
+                Source: 'Owner',
+                Reason: 'Artifact owner',
+            };
+        });
+        expect(await mutatedTarget.Delete()).toBe(false);
+        expect(attrDeleteSpy).not.toHaveBeenCalled();
+        expect(guestLinkDeleteSpy).not.toHaveBeenCalled();
+        expect(superDeleteSpy).not.toHaveBeenCalled();
     });
 });

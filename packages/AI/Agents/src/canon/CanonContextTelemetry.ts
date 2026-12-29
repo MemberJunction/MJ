@@ -30,6 +30,7 @@ import { IndexByUUID, NormalizeUUID, UUIDMap, UUIDSet } from '@memberjunction/gl
 import type {
     CanonAmbiguousTerm,
     CanonCitationRecordResult,
+    CanonConceptOriginRoute,
     CanonContextItemDetails,
     CanonContextItemType,
     CanonResolvedConceptItem,
@@ -213,6 +214,13 @@ function buildHoldoutDetailsFragment(
     };
 }
 
+/** Maps in-memory `CanonConceptOriginRoute` to the entity-derived `IAgentContextItemDetails.OriginRoute` union. */
+function toTelemetryOriginRoute(
+    route: CanonConceptOriginRoute,
+): NonNullable<CanonContextItemDetails['OriginRoute']> {
+    return route === 'Clarified' ? 'Seed' : route;
+}
+
 function buildAllowedConceptPayload(
     concept: CanonResolvedConceptItem,
     eventType: 'Retrieved' | 'Injected',
@@ -229,7 +237,7 @@ function buildAllowedConceptPayload(
         IsCanonicalAtInjection: concept.Status === 'Approved',
         VisibilityOutcome: 'Allowed',
         GraphID: concept.GraphID,
-        OriginRoute: concept.OriginRoute,
+        OriginRoute: toTelemetryOriginRoute(concept.OriginRoute),
         ...(eventType === 'Injected' ? buildHoldoutDetailsFragment(holdout) : {}),
     };
     return {
@@ -288,7 +296,7 @@ function buildConceptContextItemPayloads(
             VisibilityOutcome: w.VisibilityOutcome,
             WithholdReason: 'Permission',
             GraphID: w.GraphID,
-            OriginRoute: w.OriginRoute,
+            OriginRoute: toTelemetryOriginRoute(w.OriginRoute),
         };
         withheld.push({
             Kind: 'Concept',
@@ -322,7 +330,7 @@ function buildConceptContextItemPayloads(
                 WithholdReason: 'Random Holdout',
                 ...holdoutFragment,
                 GraphID: c.GraphID,
-                OriginRoute: c.OriginRoute,
+                OriginRoute: toTelemetryOriginRoute(c.OriginRoute),
             };
             withheld.push({
                 Kind: 'Concept',
@@ -568,25 +576,29 @@ export async function RecordCitedCanonConcepts(
     const citedStructuralNodes: CanonStructuralNodeItem[] = [];
     const seenCitedStructural = new Set<string>();
 
+    const recordConceptCitation = (recordId: string, displayName: string): void => {
+        const injected = injectedById.Get(recordId);
+        if (injected) {
+            if (!seenCited.Has(injected.ConceptID)) {
+                seenCited.Add(injected.ConceptID);
+                citedIds.push(injected.ConceptID);
+            }
+            return;
+        }
+        const unknownKey = NormalizeUUID(recordId);
+        if (!seenUnknown.has(unknownKey)) {
+            seenUnknown.add(unknownKey);
+            unapprovedOrUnknown.push({ RecordID: recordId, DisplayName: displayName });
+        }
+    };
+
     for (const link of links) {
         const entityLower = link.EntityName.trim().toLowerCase();
         const recordId = link.RecordID.trim();
         if (!recordId) continue;
 
         if (entityLower === GRAPH_CONCEPTS_ENTITY_LOWER) {
-            const injected = injectedById.Get(recordId);
-            if (injected) {
-                if (!seenCited.Has(injected.ConceptID)) {
-                    seenCited.Add(injected.ConceptID);
-                    citedIds.push(injected.ConceptID);
-                }
-            } else {
-                const unknownKey = NormalizeUUID(recordId);
-                if (!seenUnknown.has(unknownKey)) {
-                    seenUnknown.add(unknownKey);
-                    unapprovedOrUnknown.push({ RecordID: recordId, DisplayName: link.DisplayName });
-                }
-            }
+            recordConceptCitation(recordId, link.DisplayName);
             continue;
         }
 
@@ -597,6 +609,13 @@ export async function RecordCitedCanonConcepts(
                 seenCitedStructural.add(sKey);
                 citedStructuralNodes.push(matchedStructural);
             }
+        }
+    }
+
+    if (Array.isArray(params.ExplicitCitedConceptIDs)) {
+        for (const rawExplicitId of params.ExplicitCitedConceptIDs) {
+            const recordId = typeof rawExplicitId === 'string' ? rawExplicitId.trim() : '';
+            if (recordId) recordConceptCitation(recordId, recordId);
         }
     }
 
@@ -628,7 +647,7 @@ export async function RecordCitedCanonConcepts(
                 CitationSource: citationSource,
                 VisibilityOutcome: 'Allowed',
                 GraphID: concept.GraphID,
-                OriginRoute: concept.OriginRoute,
+                OriginRoute: toTelemetryOriginRoute(concept.OriginRoute),
             };
             const id = await saveConceptContextItem(provider, writer, {
                 AgentRunID: params.AgentRunID ?? null,

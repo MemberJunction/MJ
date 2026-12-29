@@ -2,6 +2,7 @@
   "fields": {
     "TypeID": "@lookup:MJ: Test Types.Name=Integration Test",
     "Name": "IT223 - Canon Wave 5 Live-Model Contradiction Sweep",
+    "MaxExecutionTimeMS": 600000,
     "Description": "Live-model post-approval contradiction sweep verification (W5CL1) for Wave 5 Slice 5.6 (D37 / D63 / Findings 605 & 1216): ingests all 7 committed Slice 4.4 CWRS invented-document corpus files through the real 4-stage Content Pipeline (SegmentStage -> TagStage -> EmbedStage -> GraphStage), approves extracted concepts verbatim without editing, runs RunCanonContradictionSweep over the real Canon vector index with Knowledge Hub defaults, asserts vector narrowing (CandidatePairsEvaluated < AllPairsCount) and persisted MJ: Audit Logs run record, and reports honest recall on the 2 planted BP-2026-01 vs SOP-404 contradictions.",
     "InputDefinition": {},
     "ExpectedOutcomes": {

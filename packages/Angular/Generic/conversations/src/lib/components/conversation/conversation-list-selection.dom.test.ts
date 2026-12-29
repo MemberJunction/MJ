@@ -9,7 +9,6 @@ import type { MJConversationEntity, MJProjectEntity } from '@memberjunction/core
 import { renderComponentFixture, query, queryAll } from '@memberjunction/ng-test-utils';
 import { ConversationListComponent } from './conversation-list.component';
 import { DialogService } from '../../services/dialog.service';
-import { NotificationService } from '../../services/notification.service';
 import { ActiveTasksService } from '../../services/active-tasks.service';
 
 /**
@@ -96,7 +95,6 @@ const render = (
     declarations: [ConversationListComponent, StubNotificationBadgeComponent, StubShareDialogComponent],
     providers: [
       { provide: DialogService, useValue: {} },
-      { provide: NotificationService, useValue: { markConversationAsRead: () => {} } },
       { provide: ActiveTasksService, useValue: { conversationIdsWithTasks$: { subscribe: () => {} } } },
       { provide: MJDialogService, useValue: {} },
     ],
@@ -319,7 +317,6 @@ describe('ConversationListComponent (DOM) — bulk move and pin', () => {
       declarations: [ConversationListComponent, StubNotificationBadgeComponent, StubShareDialogComponent],
       providers: [
         { provide: DialogService, useValue: { alert, ...providerOverrides } },
-        { provide: NotificationService, useValue: { markConversationAsRead: () => {} } },
         { provide: ActiveTasksService, useValue: { conversationIdsWithTasks$: { subscribe: () => {} } } },
         { provide: MJDialogService, useValue: {} },
       ],
@@ -450,7 +447,6 @@ describe('ConversationListComponent (DOM) — dragging a whole selection', () =>
       declarations: [ConversationListComponent, StubNotificationBadgeComponent, StubShareDialogComponent],
       providers: [
         { provide: DialogService, useValue: { alert: vi.fn().mockResolvedValue(undefined) } },
-        { provide: NotificationService, useValue: { markConversationAsRead: () => {} } },
         { provide: ActiveTasksService, useValue: { conversationIdsWithTasks$: { subscribe: () => {} } } },
         { provide: MJDialogService, useValue: {} },
       ],
@@ -639,7 +635,6 @@ describe('ConversationListComponent (DOM) — dropping onto a conversation adopt
       declarations: [ConversationListComponent, StubNotificationBadgeComponent, StubShareDialogComponent],
       providers: [
         { provide: DialogService, useValue: { alert: vi.fn().mockResolvedValue(undefined) } },
-        { provide: NotificationService, useValue: { markConversationAsRead: () => {} } },
         { provide: ActiveTasksService, useValue: { conversationIdsWithTasks$: { subscribe: () => {} } } },
         { provide: MJDialogService, useValue: {} },
       ],

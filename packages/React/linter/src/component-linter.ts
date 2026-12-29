@@ -7,6 +7,7 @@ import * as t from '@babel/types';
 type TraverseModule = typeof _traverse & { default?: typeof _traverse };
 const traverse = (((_traverse as TraverseModule).default) ?? _traverse) as typeof _traverse;
 import {
+  ComponentLanguage,
   ComponentSpec,
   ComponentQueryDataRequirement,
   SimpleEntityFieldInfo,
@@ -58,11 +59,42 @@ export const TSX_SKIPPED_TYPE_RULES: ReadonlySet<string> = new Set([
   'datagrid-field-validation',
 ]);
 
-function isTsxComponentSpec(componentSpec?: ComponentSpec): boolean {
+/**
+ * Additional React UI / component-lifecycle rules skipped when linting non-visual
+ * pure-TS utility modules (`language === 'ts'`), while TypeScript strict type-checking
+ * (`TypeCheckTsxComponentSpec` with `erasableSyntaxOnly: true`) and security rules remain active.
+ */
+export const TS_UTILITY_SKIPPED_RULES: ReadonlySet<string> = new Set([
+  ...TSX_SKIPPED_TYPE_RULES,
+  'component-name-mismatch',
+  'react-component-naming',
+  'react-hooks-rules',
+  'pass-standard-props',
+  'saved-user-settings-pattern',
+  'overflow-hidden-on-layout-container',
+  'prefer-jsx-syntax',
+  'no-data-prop',
+  'use-function-declaration',
+  'no-return-component',
+  'component-not-in-dependencies',
+  'component-usage-without-destructuring',
+  'no-child-implementation',
+  'no-react-destructuring',
+  'prop-state-sync',
+  'useeffect-unstable-dependencies',
+  'no-use-reducer',
+  'runview-call-validation',
+  'runquery-call-validation',
+  'search-call-validation',
+  'required-queries-not-called',
+  'server-reload-on-client-operation',
+]);
+
+function resolveComponentSpecLanguage(componentSpec?: ComponentSpec): ComponentLanguage {
   if (!componentSpec || typeof componentSpec !== 'object') {
-    return false;
+    return 'jsx';
   }
-  return ResolveTsxLanguageInfo(componentSpec).isTsx;
+  return ResolveTsxLanguageInfo(componentSpec).language;
 }
 
 export interface LintResult {
@@ -242,17 +274,20 @@ export class ComponentLinter {
 
       // Continue with existing linting logic
       const ast = parseResult;
-      const isTsx = isTsxComponentSpec(componentSpec);
+      const specLanguage = resolveComponentSpecLanguage(componentSpec);
+      const isTsx = specLanguage === 'tsx';
+      const isTsUtility = specLanguage === 'ts';
+      const usesTsTypeCheck = isTsx || isTsUtility;
 
       // ═══════════════════════════════════════════════════════════════════════════
       // PHASE 1 REFACTOR: Run Type Inference ONCE before all rules (JSX mode only).
-      // TSX specs delegate type checking to TypeCheckTsxComponentSpec and skip
+      // TSX and pure-TS specs delegate type checking to TypeCheckTsxComponentSpec and skip
       // legacy JS type inference completely.
       // ═══════════════════════════════════════════════════════════════════════════
       let typeEngine: TypeInferenceEngine | undefined;
       let controlFlowAnalyzer: ControlFlowAnalyzer | undefined;
       let typeContext: TypeContext | undefined;
-      if (!isTsx) {
+      if (!usesTsTypeCheck) {
         typeEngine = new TypeInferenceEngine(componentSpec, contextUser);
         controlFlowAnalyzer = new ControlFlowAnalyzer(ast, componentSpec);
         await typeEngine.analyze(ast);
@@ -268,20 +303,25 @@ export class ComponentLinter {
         if (instance) allRules.push(instance);
       }
 
-      // Filter rules based on component type and JSX/TSX mode
+      // Filter rules based on component type and JSX/TSX/TS mode
       const scopeFilteredRules = isRootComponent
         ? allRules.filter(rule => rule.AppliesTo === 'all' || rule.AppliesTo === 'root')
         : allRules.filter(rule => rule.AppliesTo === 'all' || rule.AppliesTo === 'child');
 
-      const applicableRules = isTsx
-        ? scopeFilteredRules.filter(rule => !TSX_SKIPPED_TYPE_RULES.has(rule.Name))
+      const skippedRuleSet = isTsUtility
+        ? TS_UTILITY_SKIPPED_RULES
+        : isTsx
+          ? TSX_SKIPPED_TYPE_RULES
+          : undefined;
+      const applicableRules = skippedRuleSet
+        ? scopeFilteredRules.filter(rule => !skippedRuleSet.has(rule.Name))
         : scopeFilteredRules;
 
       const violations: Violation[] = [];
       let tsxContractHash: string | undefined;
 
-      // In TSX mode, run Gate G8 TypeScript compiler verification unless caller opted out
-      if (isTsx && componentSpec && !options?.skipTsxTypeCheck) {
+      // In TSX and pure-TS mode, run Gate G8 TypeScript compiler verification unless caller opted out
+      if (usesTsTypeCheck && componentSpec && !options?.skipTsxTypeCheck) {
         const tsxSpec: ComponentSpec = { ...componentSpec, name: componentName, code };
         const tsxResult = TypeCheckTsxComponentSpec(tsxSpec, {
           entityMetadata: options?.entityMetadata,
@@ -309,7 +349,7 @@ export class ComponentLinter {
       // ═══════════════════════════════════════════════════════════════════════════
       // PHASE 1 REFACTOR: Run new TypeCompatibilityRule with shared context (JSX only)
       // ═══════════════════════════════════════════════════════════════════════════
-      if (!isTsx && typeContext && typeEngine && controlFlowAnalyzer) {
+      if (!usesTsTypeCheck && typeContext && typeEngine && controlFlowAnalyzer) {
         try {
           const typeCompatRule = new TypeCompatibilityRule();
           const lintContext: TypeRuleLintContext = {
@@ -331,31 +371,33 @@ export class ComponentLinter {
       }
 
       // ═══════════════════════════════════════════════════════════════════════════
-      // PHASE 3 REFACTOR: Run ComponentPropRule (prop types in JSX; semantic constraints in both JSX & TSX)
+      // PHASE 3 REFACTOR: Run ComponentPropRule (prop types in JSX; semantic constraints in TSX; skipped for TS utilities)
       // ═══════════════════════════════════════════════════════════════════════════
-      try {
-        const componentPropRule = new ComponentPropRule();
-        const lintContext: PropRuleLintContext = {
-          componentName,
-          componentSpec,
-          typeContext: typeContext ?? null,
-          typeEngine: typeEngine ?? null,
-          controlFlowAnalyzer: controlFlowAnalyzer ?? null,
-          sqlDialect: ComponentLinter._sqlDialect,
-          componentResolver: options?.componentResolver,
-          skipPropTypeChecks: isTsx,
-        };
-        const propViolations = componentPropRule.validate(ast, lintContext);
-        violations.push(...propViolations);
-      } catch (error) {
-        console.warn('ComponentPropRule failed during execution:', error instanceof Error ? error.message : error);
-        if (debugMode) {
-          console.error('Full error:', error);
+      if (!isTsUtility) {
+        try {
+          const componentPropRule = new ComponentPropRule();
+          const lintContext: PropRuleLintContext = {
+            componentName,
+            componentSpec,
+            typeContext: typeContext ?? null,
+            typeEngine: typeEngine ?? null,
+            controlFlowAnalyzer: controlFlowAnalyzer ?? null,
+            sqlDialect: ComponentLinter._sqlDialect,
+            componentResolver: options?.componentResolver,
+            skipPropTypeChecks: isTsx,
+          };
+          const propViolations = componentPropRule.validate(ast, lintContext);
+          violations.push(...propViolations);
+        } catch (error) {
+          console.warn('ComponentPropRule failed during execution:', error instanceof Error ? error.message : error);
+          if (debugMode) {
+            console.error('Full error:', error);
+          }
         }
       }
 
       // Add data requirements validation if componentSpec is provided
-      if (componentSpec?.dataRequirements?.entities) {
+      if (!isTsUtility && componentSpec?.dataRequirements?.entities) {
         try {
           const dataViolations = this.validateDataRequirements(ast, componentSpec, options);
           violations.push(...dataViolations);

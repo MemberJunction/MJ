@@ -41,6 +41,7 @@
  */
 
 import type { JSONObject, RealtimeToolDefinition } from '@memberjunction/ai';
+import type { RealtimeHostChannelNarrowing } from './realtime-host-narrowing';
 import { IsPlainObject } from '@memberjunction/global';
 import { ReadConfiguredMaxExposure, ResolvePolicyExposure, type RealtimeExposureLimit } from './realtime-channel-exposure';
 import type {
@@ -346,6 +347,8 @@ export type RealtimeChannelExclusionReason =
     | 'inactive-registry-row'
     /** An agent/app layer excluded it. */
     | 'excluded-by-config'
+    /** The embedding host narrowed it out via `HostNarrowing` (`Only` / `Exclude`). */
+    | 'excluded-by-host'
     /** It is `'opt-in'` and nobody asked for it. */
     | 'opt-in-not-included'
     /** It has no registry row and no host declared it. */
@@ -379,6 +382,12 @@ export interface RealtimeChannelScopeInput {
      * means no agent requirement applies there (the agent's configuration is the server's too).
      */
     ModelHasZeroDataRetention?: boolean;
+    /**
+     * Optional post-layer narrowing imposed by the embedding host surface (`Only` allow-list and/or
+     * `Exclude` block-list). Strictly monotonic: can only veto channels that survived registry and
+     * agent/app policy layers, never lift a prior exclusion.
+     */
+    HostNarrowing?: RealtimeHostChannelNarrowing | null;
 }
 
 /** Looks up a case-insensitive key in a keyed record, returning the first match. */
@@ -399,6 +408,26 @@ function lookupByKey<T>(record: Record<string, T> | undefined, key: string): T |
 function listHasKey(list: ReadonlyArray<string> | undefined, key: string): boolean {
     const id = NormalizeChannelKey(key);
     return (list ?? []).some((k) => NormalizeChannelKey(k) === id);
+}
+
+/**
+ * Post-layer non-widening host narrowing veto: returns `true` when `key` is excluded by
+ * `hostNarrowing.Exclude` or omitted from a non-empty `hostNarrowing.Only` allow-list.
+ */
+function isExcludedByHostNarrowing(
+    key: string,
+    hostNarrowing: RealtimeHostChannelNarrowing | null | undefined
+): boolean {
+    if (!hostNarrowing) {
+        return false;
+    }
+    if (listHasKey(hostNarrowing.Exclude, key)) {
+        return true;
+    }
+    if (hostNarrowing.Only && hostNarrowing.Only.length > 0 && !listHasKey(hostNarrowing.Only, key)) {
+        return true;
+    }
+    return false;
 }
 
 /** Decides whether one candidate is in the session; returns its exclusion reason, or its `Source`. */
@@ -470,6 +499,10 @@ export function ResolveRealtimeChannelScope(input: RealtimeChannelScopeInput): R
         const decision = decideCandidate(candidate, config);
         if ('Reason' in decision) {
             result.Excluded.push({ Key: candidate.Key, Reason: decision.Reason });
+            continue;
+        }
+        if (isExcludedByHostNarrowing(candidate.Key, input.HostNarrowing)) {
+            result.Excluded.push({ Key: candidate.Key, Reason: 'excluded-by-host' });
             continue;
         }
         const resolved: ResolvedRealtimeChannel = {

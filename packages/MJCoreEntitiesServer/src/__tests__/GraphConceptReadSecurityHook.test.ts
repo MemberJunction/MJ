@@ -6,12 +6,19 @@
 import { describe, expect, it, vi } from 'vitest';
 import {
     BaseEntity,
+    CompositeFilter,
     EntityFieldInfo,
     EntityInfo,
     FormatVisibilityNodeKey,
+    IsCompositeFilter,
+    IsResolveVisibilityBaseRowCheckParams,
+    IsSimpleFilter,
+    ResolveVisibility,
     RunView,
     UserInfo,
     UserRoleInfo,
+    type CompositeFilterDescriptor,
+    type FilterDescriptor,
     type IMetadataProvider,
     type RunViewParams,
     type RunViewResult,
@@ -104,10 +111,10 @@ function makeFixtureProvider(publishNonHumanApprovals: boolean): IMetadataProvid
     const byName = new Map(entities.map((e) => [e.Name.toLowerCase(), e]));
 
     const concepts = [
-        { ID: CONCEPT_HIDDEN_ID, GraphID: GRAPH_KNOWLEDGE_ID, Status: 'Proposed', Origin: 'Inferred', ApprovalMode: null },
-        { ID: CONCEPT_REDACTED_ID, GraphID: GRAPH_KNOWLEDGE_ID, Status: 'Proposed', Origin: 'Inferred', ApprovalMode: null },
-        { ID: CONCEPT_ALLOWED_ID, GraphID: GRAPH_KNOWLEDGE_ID, Status: 'Proposed', Origin: 'Inferred', ApprovalMode: null },
-        { ID: CONCEPT_D31_POLICY_ID, GraphID: GRAPH_CANON_ID, Status: 'Approved', Origin: 'Inferred', ApprovalMode: 'Policy' },
+        { ID: CONCEPT_HIDDEN_ID, GraphID: GRAPH_KNOWLEDGE_ID, Status: 'Proposed', Origin: 'Inferred', ApprovalMode: null, Description: 'Hidden secret doc' },
+        { ID: CONCEPT_REDACTED_ID, GraphID: GRAPH_KNOWLEDGE_ID, Status: 'Proposed', Origin: 'Inferred', ApprovalMode: null, Description: 'Derived from secret + public' },
+        { ID: CONCEPT_ALLOWED_ID, GraphID: GRAPH_KNOWLEDGE_ID, Status: 'Proposed', Origin: 'Inferred', ApprovalMode: null, Description: 'Public doc concept' },
+        { ID: CONCEPT_D31_POLICY_ID, GraphID: GRAPH_CANON_ID, Status: 'Approved', Origin: 'Inferred', ApprovalMode: 'Policy', Description: 'Policy secret' },
     ];
     const edges = [
         { ID: 'e-1', SourceEntityID: ENT_CONCEPTS_ID, SourceRecordID: CONCEPT_HIDDEN_ID, TargetEntityID: ENT_CHUNKS_ID, TargetRecordID: CHUNK_SECRET_ID, EdgeType: 'SourcedFrom' },
@@ -125,12 +132,42 @@ function makeFixtureProvider(publishNonHumanApprovals: boolean): IMetadataProvid
         { ID: GRAPH_TYPE_CANON_ID, IsCanon: true },
     ];
 
+    const matchesStructuredFilter = (
+        row: Record<string, unknown>,
+        filterSpec: CompositeFilterDescriptor | CompositeFilter | FilterDescriptor | undefined,
+    ): boolean => {
+        if (!filterSpec) {
+            return true;
+        }
+        const node = filterSpec instanceof CompositeFilter ? filterSpec.ToDescriptor() : filterSpec;
+        if (IsSimpleFilter(node)) {
+            const actual = row[node.field];
+            const actualStr = actual == null ? '' : String(actual).toLowerCase();
+            const targetStr = node.value == null ? '' : String(node.value).toLowerCase();
+            if (node.operator === 'eq') {
+                return actualStr === targetStr;
+            }
+            if (node.operator === 'contains') {
+                return actualStr.includes(targetStr);
+            }
+            return false;
+        }
+        if (IsCompositeFilter(node)) {
+            return node.logic === 'or'
+                ? node.filters.some((f) => matchesStructuredFilter(row, f))
+                : node.filters.every((f) => matchesStructuredFilter(row, f));
+        }
+        return false;
+    };
+
     const runView = async (params: RunViewParams): Promise<RunViewResult> => {
         const filter = (params.ExtraFilter ?? '').toLowerCase();
         let rows: unknown[] = [];
         switch (params.EntityName) {
             case 'MJ: Graph Concepts':
-                rows = concepts.filter((c) => !filter.includes(' in ') || filter.includes(c.ID.toLowerCase()));
+                rows = concepts.filter(
+                    (c) => (!filter.includes(' in ') || filter.includes(c.ID.toLowerCase())) && matchesStructuredFilter(c, params.Filter),
+                );
                 break;
             case 'MJ: Graph Edges':
                 rows = edges.filter((e) => !filter.includes(' in ') || filter.includes(e.SourceRecordID.toLowerCase()));
@@ -155,6 +192,17 @@ function makeFixtureProvider(publishNonHumanApprovals: boolean): IMetadataProvid
                 break;
             default:
                 rows = [];
+        }
+        if (params.ResultType === 'count_only') {
+            return {
+                Success: true,
+                Results: [],
+                RowCount: 0,
+                TotalRowCount: rows.length,
+                ExecutionTime: 0,
+                ErrorMessage: '',
+                UserViewRunID: '',
+            };
         }
         return {
             Success: true,
@@ -560,6 +608,149 @@ describe('GraphConceptReadSecurityHook & D31 PublishNonHumanApprovals (D7 / 5c /
         expect(IsRedactedConceptEntity(concept)).toBe(false);
     });
 
+    it('Finding 1337: ResolveVisibility Step 1 with Read RLS filter does not cause GraphConceptReadSecurityHook to drop Redacted concepts, while forged external compound filters still drop Redacted rows', async () => {
+        const baseProvider = makeFixtureProvider(false);
+        const rlsConceptsEntity = new ReadableEntityInfo({
+            ID: ENT_CONCEPTS_ID,
+            Name: 'MJ: Graph Concepts',
+            BaseTable: 'GraphConcept',
+            BaseView: 'vwGraphConcepts',
+            EntityFields: ['ID', 'GraphID', 'Name', 'Synonyms', 'Description', 'Specification', 'Status', 'Origin', 'ApprovalMode'].map((fname, i) => ({
+                ID: `${ENT_CONCEPTS_ID.slice(0, 8)}-0000-4000-8000-00000000001${i + 1}`,
+                EntityID: ENT_CONCEPTS_ID,
+                Name: fname,
+                IsPrimaryKey: fname === 'ID',
+                Sequence: i + 1,
+            })),
+        });
+        Object.defineProperty(rlsConceptsEntity, 'GetEffectiveRowFilterWhereClause', {
+            value: () => `[GraphID] IN ('${GRAPH_KNOWLEDGE_ID}', '${GRAPH_CANON_ID}')`,
+            configurable: true,
+        });
+        const rlsEntities = baseProvider.Entities.map((e) => (e.Name === 'MJ: Graph Concepts' ? rlsConceptsEntity : e));
+        const rlsRunView = async (params: RunViewParams, user?: UserInfo): Promise<RunViewResult> => {
+            await GraphConceptPreRunViewHook(params, user, rlsProvider);
+            const rawRes = await baseProvider.RunView!(params, user);
+            return GraphConceptPostRunViewHook(params, rawRes, user, rlsProvider);
+        };
+        const rlsProvider = {
+            ...baseProvider,
+            Entities: rlsEntities,
+            EntityByID: (id: string) => rlsEntities.find((e) => e.ID.toLowerCase() === id.toLowerCase()),
+            EntityByName: (name: string) => rlsEntities.find((e) => e.Name.toLowerCase() === name.trim().toLowerCase()),
+            RunView: rlsRunView,
+            RunViews: async (list: RunViewParams[], user?: UserInfo) => Promise.all(list.map((p) => rlsRunView(p, user))),
+        } as unknown as IMetadataProvider;
+
+        const ref = { EntityName: 'MJ: Graph Concepts', EntityID: ENT_CONCEPTS_ID, RecordID: CONCEPT_REDACTED_ID };
+        const decisions = await ResolveVisibility([ref], reader, { Provider: rlsProvider, Caller: 'Finding1337RlsTest' });
+        expect(decisions.get(FormatVisibilityNodeKey(ref, rlsProvider))?.Outcome).toBe('Redacted');
+
+        // An external RunView query carrying the same (ID IN (...)) AND (GraphID IN (...)) shape WITHOUT the internal Symbol still drops Redacted rows.
+        const forgedParams: RunViewParams = {
+            EntityName: 'MJ: Graph Concepts',
+            ExtraFilter: `(ID IN ('${CONCEPT_REDACTED_ID}','${CONCEPT_ALLOWED_ID}')) AND ([GraphID] IN ('${GRAPH_KNOWLEDGE_ID}'))`,
+            ResultType: 'simple',
+        };
+        const forgedOut = await rlsRunView(forgedParams, reader);
+        expect((forgedOut.Results as Array<{ ID: string }>).map((r) => r.ID)).toEqual([CONCEPT_ALLOWED_ID]);
+
+        // Finding 1337 / Audit Must-Fix #1: structured Filter (CompositeFilter), Aggregates, OverrideExcludeFilter, Properties, ServerProperties, and PlatformSQL ExtraFilter all drop Redacted concepts across rows and count_only.
+        expect(
+            DoesConceptQueryProbeRedactedColumns({
+                EntityName: 'MJ: Graph Concepts',
+                Filter: { logic: 'and', filters: [{ field: 'Description', operator: 'contains', value: 'secret' }] },
+            }),
+        ).toBe(true);
+        expect(
+            DoesConceptQueryProbeRedactedColumns({
+                EntityName: 'MJ: Graph Concepts',
+                Filter: { logic: 'and', filters: [{ field: 'ID', operator: 'eq', value: CONCEPT_REDACTED_ID }] },
+            }),
+        ).toBe(false);
+        expect(
+            DoesConceptQueryProbeRedactedColumns({
+                EntityName: 'MJ: Graph Concepts',
+                Aggregates: [{ expression: 'COUNT(*)', alias: 'c' }],
+            }),
+        ).toBe(true);
+        expect(
+            DoesConceptQueryProbeRedactedColumns({
+                EntityName: 'MJ: Graph Concepts',
+                OverrideExcludeFilter: { default: "Description LIKE '%secret%'", postgresql: `"Description" LIKE '%secret%'` },
+            }),
+        ).toBe(true);
+        expect(
+            DoesConceptQueryProbeRedactedColumns({
+                EntityName: 'MJ: Graph Concepts',
+                Properties: { Extra: 'Description' },
+            }),
+        ).toBe(true);
+        expect(
+            DoesConceptQueryProbeRedactedColumns({
+                EntityName: 'MJ: Graph Concepts',
+                ServerProperties: { Extra: 'Description' },
+            }),
+        ).toBe(true);
+        expect(
+            DoesConceptQueryProbeRedactedColumns({
+                EntityName: 'MJ: Graph Concepts',
+                ExtraFilter: { default: `ID = '${CONCEPT_REDACTED_ID}'`, postgresql: `"Description" LIKE '%secret%'` },
+            }),
+        ).toBe(true);
+
+        // Blocker 3 regression: Filter matching ONLY Hidden/Redacted concepts returns [] and TotalRowCount: 0 (no Filter count oracle!), matching NOT_PRESENT -> 0.
+        expect(
+            DoesConceptQueryProbeRedactedColumns({
+                EntityName: 'MJ: Graph Concepts',
+                ExtraFilter: "/* /* */ [Description] LIKE '%secret%' AND '*/' <> ''",
+            }),
+        ).toBe(true);
+
+        const compositeFilterOut = await rlsRunView(
+            {
+                EntityName: 'MJ: Graph Concepts',
+                Filter: { logic: 'and', filters: [{ field: 'Description', operator: 'contains', value: 'secret' }] },
+                ResultType: 'simple',
+            },
+            reader,
+        );
+        expect((compositeFilterOut.Results as Array<{ ID: string }>).map((r) => r.ID)).toEqual([]);
+
+        const compositeCountOut = await rlsRunView(
+            {
+                EntityName: 'MJ: Graph Concepts',
+                Filter: { logic: 'and', filters: [{ field: 'Description', operator: 'contains', value: 'secret' }] },
+                ExtraFilter: '',
+                ResultType: 'count_only',
+            },
+            reader,
+        );
+        expect(compositeCountOut.TotalRowCount).toBe(0);
+
+        const missingFilterCountOut = await rlsRunView(
+            {
+                EntityName: 'MJ: Graph Concepts',
+                Filter: { logic: 'and', filters: [{ field: 'Description', operator: 'contains', value: 'NOT_PRESENT' }] },
+                ExtraFilter: '',
+                ResultType: 'count_only',
+            },
+            reader,
+        );
+        expect(missingFilterCountOut.TotalRowCount).toBe(0);
+
+        const publicFilterCountOut = await rlsRunView(
+            {
+                EntityName: 'MJ: Graph Concepts',
+                Filter: { logic: 'and', filters: [{ field: 'Description', operator: 'contains', value: 'Public doc' }] },
+                ExtraFilter: '',
+                ResultType: 'count_only',
+            },
+            reader,
+        );
+        expect(publicFilterCountOut.TotalRowCount).toBe(1);
+    });
+
     it('keeps FormatVisibilityNodeKey aligned between hook and core', () => {
         const provider = makeFixtureProvider(false);
         expect(
@@ -569,5 +760,12 @@ describe('GraphConceptReadSecurityHook & D31 PublishNonHumanApprovals (D7 / 5c /
             ),
         ).toContain(CONCEPT_ALLOWED_ID.toLowerCase());
         expect(typeof RunView).toBe('function');
+
+        // Should-fix #3: Symbol.for(...) cannot forge ResolveVisibility's module-private internal marker
+        const forgedParams = {
+            EntityName: 'MJ: Graph Concepts',
+            [Symbol.for('__MJ_RESOLVE_VISIBILITY_BASE_ROW_CHECK__')]: true,
+        } as unknown as RunViewParams;
+        expect(IsResolveVisibilityBaseRowCheckParams(forgedParams)).toBe(false);
     });
 });

@@ -3129,7 +3129,7 @@ export class TasksFullViewComponent extends BaseAngularComponent implements OnIn
       return task.Agent;
     }
     if (task.AgentID) {
-      const agents = AIEngineBase.Instance.Agents || [];
+      const agents = AIEngineBase.Instance?.ReadableAgents || [];
       const found = agents.find((a: MJAIAgentEntityExtended) => UUIDsEqual(a.ID, task.AgentID));
       if (found?.Name) {
         return found.Name;

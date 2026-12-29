@@ -205,6 +205,38 @@ describe('LocalCacheManager entity-event batches', () => {
         expect(await rows(UNFILTERED)).toBeNull();
     });
 
+    it('omits pending slots before storage even when a batch closes during a mixed read', async () => {
+        const owner = newOwner();
+        const other = 'Gadgets|_|_|-1|0|_|_';
+        await manager.SetRunViewResult(other, { EntityName: 'Gadgets' } as RunViewParams, [{ ID: 'g' }], '');
+        const get = vi.spyOn(storage, 'GetItems');
+        manager.BeginEntityEventBatch(owner);
+        raise(owner, 'save', { ID: '3', Name: 'three' });
+        const read = manager.GetRunViewResults([UNFILTERED, other, UNFILTERED]);
+        await manager.EndEntityEventBatch(owner, true);
+        const hits = await read;
+        expect(hits.get(UNFILTERED)).toBeNull();
+        expect(hits.get(other)?.results).toEqual([{ ID: 'g' }]);
+        expect([...hits.keys()]).toEqual([UNFILTERED, other]);
+        expect(get.mock.calls[0][0]).toEqual([other]);
+    });
+
+    it('rechecks newly pending slots and counts one miss per distinct key', async () => {
+        const owner = newOwner();
+        const before = manager.GetStats().misses;
+        const read = manager.GetRunViewResults([UNFILTERED, UNFILTERED]);
+        manager.BeginEntityEventBatch(owner);
+        raise(owner, 'save', { ID: '3', Name: 'three' });
+        const result = await read;
+        expect(result.get(UNFILTERED)).toBeNull();
+        expect(manager.GetStats().misses).toBe(before + 1);
+        const get = vi.spyOn(storage, 'GetItems');
+        expect((await manager.GetRunViewResults([UNFILTERED, UNFILTERED])).get(UNFILTERED)).toBeNull();
+        expect(get).not.toHaveBeenCalled();
+        expect(manager.GetStats().misses).toBe(before + 2);
+        await manager.EndEntityEventBatch(owner, true);
+    });
+
     it('while a batch holds changes for an entity, its slots read as misses and fills are not stored', async () => {
         const owner = newOwner();
         manager.BeginEntityEventBatch(owner);
@@ -352,6 +384,24 @@ describe('an owner released with a batch still open', () => {
 
         expect(manager.IsBatchingEntityEvents(provider)).toBe(false);
         // The entity is no longer pending, so the cache works again for it.
+        await manager.SetRunViewResult(UNFILTERED, PARAMS, [{ ID: '1', Name: 'one' }], '');
+        expect(await manager.GetRunViewResult(UNFILTERED)).not.toBeNull();
+    });
+
+    it('closes the batch and still reports the error when the rollback and the reset both fail', async () => {
+        class DeadConnectionProvider extends ReleasableProvider {
+            public override async ResetTransactionState(): Promise<void> { throw new Error('reset failed too'); }
+        }
+        const provider = new DeadConnectionProvider();
+        manager.BeginEntityEventBatch(provider);
+        raise(provider, 'save', { ID: '2', Name: 'unknown outcome' });
+        await settle();
+        expect(manager.IsBatchingEntityEvents(provider)).toBe(true);
+
+        await expect(provider.ReleaseIndependentInstance()).rejects.toThrow('reset failed too');
+        await settle();
+
+        expect(manager.IsBatchingEntityEvents(provider)).toBe(false);
         await manager.SetRunViewResult(UNFILTERED, PARAMS, [{ ID: '1', Name: 'one' }], '');
         expect(await manager.GetRunViewResult(UNFILTERED)).not.toBeNull();
     });

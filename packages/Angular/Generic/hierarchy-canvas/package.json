@@ -1,0 +1,49 @@
+{
+  "name": "@memberjunction/ng-hierarchy-canvas",
+  "version": "6.3.0-edge.7",
+  "description": "MemberJunction: Pure standalone Angular interactive hierarchy & org-chart canvas (L1A, zero MJ runtime) powered by HierarchyLayoutEngine with top-down, left-to-right, and radial layouts, path search, subtree focus, cancelable drag & keyboard reparenting, zoom persistence, TemplateRef slots, and WCAG 2.1 AA accessibility.",
+  "main": "./dist/public-api.js",
+  "typings": "./dist/public-api.d.ts",
+  "files": [
+    "/dist"
+  ],
+  "scripts": {
+    "build": "ngc",
+    "test": "vitest run",
+    "test:types": "tsc --noEmit -p tsconfig.spec.json",
+    "test:watch": "vitest"
+  },
+  "keywords": [
+    "angular",
+    "hierarchy",
+    "org-chart",
+    "taxonomy",
+    "radial",
+    "standalone",
+    "memberjunction"
+  ],
+  "author": "MemberJunction.com",
+  "license": "BUSL-1.1",
+  "devDependencies": {
+    "@angular/compiler": "21.2.22",
+    "@angular/compiler-cli": "21.2.22",
+    "@memberjunction/ng-test-utils": "6.3.0-edge.7",
+    "vitest": "^4.0.18"
+  },
+  "peerDependencies": {
+    "@angular/common": "^21.2.22",
+    "@angular/core": "^21.2.22",
+    "@angular/forms": "^21.2.22"
+  },
+  "dependencies": {
+    "@memberjunction/display-core": "6.3.0-edge.7",
+    "rxjs": "^7.8.2",
+    "tslib": "^2.8.1"
+  },
+  "sideEffects": false,
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/MemberJunction/MJ"
+  },
+  "mjUILayer": "L1A"
+}

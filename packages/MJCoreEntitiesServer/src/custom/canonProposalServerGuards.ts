@@ -49,9 +49,10 @@ export const PROPOSAL_SCORE_SERVER_ONLY_FIELDS = [
     'ConfidenceInputs',
 ] as const;
 
-/** Ledger metadata columns derived authoritatively from stored sources by server code (Findings 589, 634, 636). */
+/** Ledger metadata columns derived authoritatively from stored sources by server code (Findings 589, 634, 636; Astra R14-H8). */
 export const PROPOSAL_LEDGER_META_SERVER_ONLY_FIELDS = [
     'ProposingModelID',
+    'GeneratorMetadata',
     'SourceTrustCeiling',
     'DistinctUserCount',
 ] as const;
@@ -71,6 +72,66 @@ export const PROPOSAL_VERIFICATION_SERVER_ONLY_FIELDS = [
     'QueryCheckPassed',
     'VerificationEvidence',
 ] as const;
+
+export type ProposalVerificationServerOnlyFieldName = (typeof PROPOSAL_VERIFICATION_SERVER_ONLY_FIELDS)[number];
+
+/**
+ * Schema-accurate default/reset values for every column in {@link PROPOSAL_VERIFICATION_SERVER_ONLY_FIELDS}
+ * (Opus R16-H1). Six columns are `NOT NULL DEFAULT` in both SQL Server and PostgreSQL; resetting
+ * them to `null` breaks PostgreSQL `NOT NULL` constraints and lets SQL Server's `ISNULL(@X, [X])`
+ * preserve stale verification results.
+ */
+export const PROPOSAL_VERIFICATION_DEFAULT_VALUES: Readonly<
+    Record<ProposalVerificationServerOnlyFieldName, number | boolean | string | null>
+> = {
+    CrossModelAgreementCount: 1,
+    IsSingleModelOutlier: false,
+    GateProbability: null,
+    FalsifierVerdict: null,
+    FalsifierCritique: null,
+    VerificationMethod: 'None',
+    ReplayTrialsCount: 0,
+    ReplayWinsCount: 0,
+    ReplayLossesCount: 0,
+    ReplayWinDelta: null,
+    QueryCheckPassed: null,
+    VerificationEvidence: null,
+};
+
+/**
+ * Returns `true` when `value` matches the schema default for `fieldName` (Opus R16-H1).
+ * When `allowNullForNotNullDefault` is `true` (used on create before DB defaults materialize),
+ * `null`/`undefined` on a `NOT NULL DEFAULT` column is also accepted.
+ */
+export function IsProposalVerificationFieldAtDefault(
+    fieldName: ProposalVerificationServerOnlyFieldName,
+    value: unknown,
+    allowNullForNotNullDefault = false,
+): boolean {
+    const defaultValue = PROPOSAL_VERIFICATION_DEFAULT_VALUES[fieldName];
+    if (defaultValue === null) {
+        return value == null;
+    }
+    if (value == null) {
+        return allowNullForNotNullDefault;
+    }
+    if (typeof defaultValue === 'number') {
+        return typeof value === 'number'
+            ? value === defaultValue
+            : typeof value === 'string' && value.trim().length > 0 && Number(value) === defaultValue;
+    }
+    if (typeof defaultValue === 'boolean') {
+        if (typeof value === 'boolean') return value === defaultValue;
+        if (typeof value === 'number') return (value !== 0) === defaultValue;
+        if (typeof value === 'string') {
+            const norm = value.trim().toLowerCase();
+            if (norm === 'false' || norm === '0') return defaultValue === false;
+            if (norm === 'true' || norm === '1') return defaultValue === true;
+        }
+        return false;
+    }
+    return typeof value === 'string' && value === defaultValue;
+}
 
 /** AI Reviewer columns writable ONLY inside `GRAPH_PROPOSAL_AI_REVIEW_STAMP_OPERATION` (or settlement reveal / review reset, Findings 589, 752, 755 & 756). */
 export const PROPOSAL_AI_REVIEWER_SERVER_ONLY_FIELDS = [
@@ -297,10 +358,10 @@ function matchesLastServerScoredSnapshot(
 
 /** Refuses transaction-variable bindings on any server-only proposal field (Findings 589 & 638). */
 export function CheckServerOnlyProposalTxVars(entity: MJAIAgentLearningCycleProposalEntity): ValidationErrorInfo | null {
-    if (IsSetByTransactionVariable(entity, [...ALL_PROPOSAL_SERVER_ONLY_FIELDS])) {
+    if (IsSetByTransactionVariable(entity, [...ALL_PROPOSAL_SERVER_ONLY_FIELDS, 'SamplerStrategy'])) {
         return new ValidationErrorInfo(
             'ImpactLevel',
-            'Server-computed scoring, verification, AI reviewer, trust, and routing fields on MJ: AI Agent Learning Cycle Proposals cannot be bound via transaction variables.',
+            'Server-computed scoring, verification, AI reviewer, trust, SamplerStrategy, and routing fields on MJ: AI Agent Learning Cycle Proposals cannot be bound via transaction variables.',
             entity.ImpactLevel,
             ValidationErrorType.Failure,
         );
@@ -400,7 +461,7 @@ export function ValidateCreateServerOnlyProposalFields(
         }
     }
     const attemptField = entity.GetFieldByName('AIReviewAttemptCount');
-    if (attemptField && attemptField.Dirty && Number(attemptField.Value ?? 0) !== 0) {
+    if (attemptField && attemptField.Value != null && Number(attemptField.Value) !== 0) {
         errors.push(
             new ValidationErrorInfo(
                 'AIReviewAttemptCount',
@@ -411,19 +472,21 @@ export function ValidateCreateServerOnlyProposalFields(
         );
     }
 
-    // Verification columns (Finding 638) cannot be explicitly populated by clients on create (allow untouched DB defaults).
+    // Verification columns (Finding 638 + Opus R3-H4 + Opus R16-H1): reject ANY non-default value
+    // on create regardless of `field.Dirty` (SetMany on a new record does not mark fields dirty).
     for (const fieldName of PROPOSAL_VERIFICATION_SERVER_ONLY_FIELDS) {
         const field = entity.GetFieldByName(fieldName);
-        if (field && field.Dirty && field.Value != null) {
-            errors.push(
-                new ValidationErrorInfo(
-                    fieldName,
-                    `Field "${fieldName}" on MJ: AI Agent Learning Cycle Proposals is server-computed and cannot be written directly by clients.`,
-                    field.Value,
-                    ValidationErrorType.Failure,
-                ),
-            );
+        if (!field || IsProposalVerificationFieldAtDefault(fieldName, field.Value, true)) {
+            continue;
         }
+        errors.push(
+            new ValidationErrorInfo(
+                fieldName,
+                `Field "${fieldName}" on MJ: AI Agent Learning Cycle Proposals is server-computed and cannot be written directly by clients.`,
+                field.Value,
+                ValidationErrorType.Failure,
+            ),
+        );
     }
 
     if (!inScoreScope && !alreadyServerScored) {
@@ -440,9 +503,19 @@ export function ValidateCreateServerOnlyProposalFields(
                 );
             }
         }
+        // Opus R4-M7: reject client-supplied ledger meta & PromotionRoute on create regardless of
+        // `field.Dirty` (`SetMany` on a new record leaves `Dirty === false`). Only allow untouched
+        // schema default `SourceTrustCeiling = 'Untrusted External'`.
         for (const fieldName of [...PROPOSAL_LEDGER_META_SERVER_ONLY_FIELDS, 'PromotionRoute'] as const) {
             const field = entity.GetFieldByName(fieldName);
-            if (field && field.Dirty && field.Value != null) {
+            if (!field || field.Value == null) {
+                continue;
+            }
+            const isUntouchedSchemaDefault =
+                fieldName === 'SourceTrustCeiling' &&
+                String(field.Value) === 'Untrusted External' &&
+                !field.Dirty;
+            if (!isUntouchedSchemaDefault) {
                 errors.push(
                     new ValidationErrorInfo(
                         fieldName,
@@ -466,6 +539,7 @@ export function ValidateUpdateServerOnlyProposalFields(
     entity: MJAIAgentLearningCycleProposalEntity,
     inSettlement: boolean,
     lastScoredSnapshot: ServerScoredProposalSnapshot | null,
+    serverClearedVerification = false,
 ): {
     readonly Errors: ValidationErrorInfo[];
     readonly IsPureAuthorizedAIReviewUpdate: boolean;
@@ -538,8 +612,14 @@ export function ValidateUpdateServerOnlyProposalFields(
 
     checkGroup(PROPOSAL_SCORE_SERVER_ONLY_FIELDS, inScoreScope || matchesServerScore);
     checkGroup(['SourceTrustCeiling', 'DistinctUserCount'], inScoreScope || matchesServerScore);
-    checkGroup(['ProposingModelID'], inScoreScope);
-    checkGroup(PROPOSAL_VERIFICATION_SERVER_ONLY_FIELDS, inVerificationScope);
+    checkGroup(['ProposingModelID', 'GeneratorMetadata'], inScoreScope);
+    const matchesServerClearedVerification =
+        serverClearedVerification &&
+        PROPOSAL_VERIFICATION_SERVER_ONLY_FIELDS.every((f) => {
+            const field = entity.GetFieldByName(f);
+            return !field || IsProposalVerificationFieldAtDefault(f, field.Value, false);
+        });
+    checkGroup(PROPOSAL_VERIFICATION_SERVER_ONLY_FIELDS, inVerificationScope || matchesServerClearedVerification);
     // Decision A50 (Finding 752): allow settlement transaction to copy revealed blind review fields onto the ledger row.
     checkGroup(PROPOSAL_AI_REVIEW_SETTLEMENT_REVEAL_FIELDS, inAIReviewScope || inSettlement);
     checkGroup(['AIReviewerModelID', 'AIReviewedAt'], inAIReviewScope);
@@ -713,6 +793,7 @@ export async function ComputeAndStampServerScoreAsync(
                 ProposalID: entity.IsSaved ? entity.ID : null,
                 ProposalType: entity.ProposalType,
                 GraphID: derivedGraphId,
+                SamplerStrategy: entity.SamplerStrategy ?? null,
                 AppliedGraphConceptID: entity.AppliedGraphConceptID ?? null,
                 AppliedGraphEdgeID: entity.AppliedGraphEdgeID ?? null,
                 ProposedPayload: entity.ProposedPayload ?? null,

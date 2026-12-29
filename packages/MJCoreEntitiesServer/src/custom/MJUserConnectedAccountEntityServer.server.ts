@@ -354,6 +354,14 @@ export async function PurgeBindingsForConnectedAccount(
  */
 @RegisterClass(BaseEntity, USER_CONNECTED_ACCOUNT_ENTITY_NAME)
 export class MJUserConnectedAccountEntityServer extends MJUserConnectedAccountEntity {
+    public override async Load(
+        ID: string,
+        EntityRelationshipsToLoad?: string[]
+    ): Promise<boolean> {
+        const key = CompositeKey.FromID(ID); // first-pk-ok: 'MJ: User Connected Accounts' has the single key ID
+        return this.InnerLoad(key, EntityRelationshipsToLoad);
+    }
+
     public override async InnerLoad(
         CompositeKey: CompositeKey,
         EntityRelationshipsToLoad?: string[]
@@ -425,15 +433,35 @@ export class MJUserConnectedAccountEntityServer extends MJUserConnectedAccountEn
 
         if (transitioningToPurgeState && !PRE_PURGED_ON_DISCONNECT_ACCOUNTS.has(this)) {
             const isOwnerDisconnect = !isSystemUser && Boolean(user && UUIDsEqual(this.UserID, user.ID));
-            await RevokeConnectedAccountTokensBestEffort(provider, [
-                { ID: this.ID, TypeID: this.TypeID, Type: this.Type },
-            ]);
             try {
-                await PurgeConnectedAccountTokens(provider, this.ID);
-                await PurgeWorkSurfacesForConnectedAccount(provider, this.ID, this.UserID, {
+                const actingUser =
+                    user ?? (await resolveStrictSystemUser(provider, `disconnecting account ${this.ID}`));
+                const disconnectResult = await DisconnectUserConnectedAccounts(provider, actingUser, {
+                    ConnectedAccountID: this.ID,
+                    TargetAccount: this,
                     MarkUserOptedOut: isOwnerDisconnect,
+                    FinalizeAccountInTransaction: async () => {
+                        if (!this.DisconnectedAt) {
+                            this.DisconnectedAt = new Date();
+                        }
+                        const saved = await super.Save(options);
+                        if (!saved) {
+                            throw new Error(
+                                this.LatestResult?.CompleteMessage ||
+                                    `Failed to persist connected account ${this.ID} transition to '${this.Status}'.`
+                            );
+                        }
+                    },
                 });
-                await PurgeBindingsForConnectedAccount(provider, this.ID);
+                if (!disconnectResult.Success) {
+                    this.recordDenied(
+                        disconnectResult.ErrorMessage ??
+                            'Unable to purge connected account tokens, bindings, and followed surface data during disconnect.',
+                        'update'
+                    );
+                    return false;
+                }
+                return true;
             } catch (error) {
                 const msg = redactSensitiveRevocationError(error instanceof Error ? error.message : String(error));
                 LogError(
@@ -444,7 +472,20 @@ export class MJUserConnectedAccountEntityServer extends MJUserConnectedAccountEn
             }
         } else if (externalIdentityChanged) {
             try {
-                await PurgeBindingsForConnectedAccount(provider, this.ID);
+                await RunInEntityTransaction(
+                    provider as Parameters<typeof RunInEntityTransaction>[0],
+                    async () => {
+                        await PurgeBindingsForConnectedAccount(provider, this.ID);
+                        const saved = await super.Save(options);
+                        if (!saved) {
+                            throw new Error(
+                                this.LatestResult?.CompleteMessage ||
+                                    `Failed to persist connected account ${this.ID} during identity change.`
+                            );
+                        }
+                    }
+                );
+                return true;
             } catch (error) {
                 const msg = redactSensitiveRevocationError(error instanceof Error ? error.message : String(error));
                 LogError(
@@ -478,15 +519,32 @@ export class MJUserConnectedAccountEntityServer extends MJUserConnectedAccountEn
 
         if (this.IsSaved && this.ID && !PRE_PURGED_ON_DISCONNECT_ACCOUNTS.has(this)) {
             const isOwnerDelete = !isSystemUser && Boolean(user && UUIDsEqual(this.UserID, user.ID));
-            await RevokeConnectedAccountTokensBestEffort(provider, [
-                { ID: this.ID, TypeID: this.TypeID, Type: this.Type },
-            ]);
             try {
-                await PurgeConnectedAccountTokens(provider, this.ID);
-                await PurgeWorkSurfacesForConnectedAccount(provider, this.ID, this.UserID, {
+                const actingUser =
+                    user ?? (await resolveStrictSystemUser(provider, `deleting connected account ${this.ID}`));
+                const disconnectResult = await DisconnectUserConnectedAccounts(provider, actingUser, {
+                    ConnectedAccountID: this.ID,
+                    TargetAccount: this,
                     MarkUserOptedOut: isOwnerDelete,
+                    FinalizeAccountInTransaction: async () => {
+                        const deleted = await super.Delete(options);
+                        if (!deleted) {
+                            throw new Error(
+                                this.LatestResult?.CompleteMessage ||
+                                    `Failed to delete connected account ${this.ID}.`
+                            );
+                        }
+                    },
                 });
-                await PurgeBindingsForConnectedAccount(provider, this.ID);
+                if (!disconnectResult.Success) {
+                    this.recordDenied(
+                        disconnectResult.ErrorMessage ??
+                            'Unable to purge connected account tokens and followed surface data before deletion.',
+                        'delete'
+                    );
+                    return false;
+                }
+                return true;
             } catch (error) {
                 const msg = redactSensitiveRevocationError(error instanceof Error ? error.message : String(error));
                 LogError(
@@ -523,6 +581,10 @@ export interface DisconnectUserConnectedAccountParams {
     readonly DeleteHomeThreadNotes?: boolean;
     /** Optional flag forwarded to downstream work-surface cleanup hooks (`#7264` integration). */
     readonly MarkUserOptedOut?: boolean;
+    /** Optional preloaded connected-account entity instance (used by direct entity Save/Delete routing). */
+    readonly TargetAccount?: MJUserConnectedAccountEntity;
+    /** Optional in-transaction finalizer replacing the default Status='Disconnected' Save (used by direct entity Save/Delete). */
+    readonly FinalizeAccountInTransaction?: (account: MJUserConnectedAccountEntity) => Promise<void>;
     /** Optional in-transaction hook executed right after core token/surface purge for each disconnected account. */
     readonly AfterPurgeInTransaction?: (ctx: {
         Provider: IMetadataProvider;
@@ -657,7 +719,7 @@ export async function DisconnectUserConnectedAccounts(
     const targetTypeOrProvider = params.Type?.trim() || params.Provider?.trim() || '';
     const requestedUserId = params.UserID?.trim() || '';
 
-    if (!targetAccountId && !targetTypeId && !targetTypeOrProvider) {
+    if (!params.TargetAccount && !targetAccountId && !targetTypeId && !targetTypeOrProvider) {
         throw new Error('Either ConnectedAccountID, TypeID, Type, or Provider must be supplied to disconnect an account.');
     }
     if (requestedUserId && !isSystemCaller && !UUIDsEqual(requestedUserId, actingUser.ID)) {
@@ -669,7 +731,23 @@ export async function DisconnectUserConnectedAccounts(
     const rv = RunView.FromMetadataProvider(provider);
 
     let accounts: MJUserConnectedAccountEntity[] = [];
-    if (targetAccountId) {
+    if (params.TargetAccount) {
+        if (!isSystemCaller && !UUIDsEqual(params.TargetAccount.UserID, actingUser.ID)) {
+            return {
+                Success: false,
+                DisconnectedCount: 0,
+                PurgedTokenCount: 0,
+                RevocationAttempted: false,
+                DisabledPreferences: 0,
+                DeletedActivities: 0,
+                RemainingActivities: -1,
+                SubscriptionsRemoved: 0,
+                DeletedHomeThreadNotes: 0,
+                ErrorMessage: 'Connected account not found or access denied.',
+            };
+        }
+        accounts = [params.TargetAccount];
+    } else if (targetAccountId) {
         const lookup = await rv.RunView<MJUserConnectedAccountEntity>(
             {
                 EntityName: USER_CONNECTED_ACCOUNT_ENTITY_NAME,
@@ -785,7 +863,14 @@ export async function DisconnectUserConnectedAccounts(
                     });
                 }
 
-                if (account.Status !== 'Disconnected') {
+                if (params.FinalizeAccountInTransaction) {
+                    PRE_PURGED_ON_DISCONNECT_ACCOUNTS.add(account);
+                    try {
+                        await params.FinalizeAccountInTransaction(account);
+                    } finally {
+                        PRE_PURGED_ON_DISCONNECT_ACCOUNTS.delete(account);
+                    }
+                } else if (account.Status !== 'Disconnected') {
                     account.Status = 'Disconnected';
                     account.DisconnectedAt = account.DisconnectedAt ?? new Date();
                     account.LastError = null;

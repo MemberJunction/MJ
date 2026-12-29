@@ -130,6 +130,54 @@ describe('VerifyOpenAISipWebhook (Standard-Webhooks HMAC)', () => {
         });
         expect(replay).toBe(false);
     });
+
+    it('does not poison replayCache when an invalid signature arrives before the authentic webhook', () => {
+        const payload = '{"type":"live.transport.incoming","data":{"session_id":"sess_1"}}';
+        const id = 'msg_poison_target';
+        const timestamp = Math.floor(Date.now() / 1000).toString();
+
+        const signedPayload = `${id}.${timestamp}.${payload}`;
+        const validSig = createHmac('sha256', Buffer.from(base64Secret, 'base64')).update(signedPayload).digest('base64');
+        const replayCache = new Set<string>();
+
+        const spoofed = VerifyOpenAISipWebhook({
+            rawPayload: payload,
+            headers: {
+                'webhook-id': id,
+                'webhook-timestamp': timestamp,
+                'webhook-signature': 'v1,invalid_forged_signature_value',
+            },
+            secret: whsecSecret,
+            replayCache,
+        });
+        expect(spoofed).toBe(false);
+        expect(replayCache.has(id)).toBe(false);
+
+        const authentic = VerifyOpenAISipWebhook({
+            rawPayload: payload,
+            headers: {
+                'webhook-id': id,
+                'webhook-timestamp': timestamp,
+                'webhook-signature': `v1,${validSig}`,
+            },
+            secret: whsecSecret,
+            replayCache,
+        });
+        expect(authentic).toBe(true);
+        expect(replayCache.has(id)).toBe(true);
+
+        const replay = VerifyOpenAISipWebhook({
+            rawPayload: payload,
+            headers: {
+                'webhook-id': id,
+                'webhook-timestamp': timestamp,
+                'webhook-signature': `v1,${validSig}`,
+            },
+            secret: whsecSecret,
+            replayCache,
+        });
+        expect(replay).toBe(false);
+    });
 });
 
 describe('OpenAISipBridge', () => {
@@ -238,5 +286,135 @@ describe('OpenAISipBridge', () => {
         await bridge.Disconnect('Explicit');
         expect(mockRest.hungUp).toEqual(['sess_hangup_1']);
         expect(ended).toBe(true);
+        expect(bridge.IsReady).toBe(false);
+        await expect(bridge.WaitForReady()).rejects.toThrow(/disconnected/i);
+    });
+
+    it('OpenAISipBridge is ready after a successful Connect', async () => {
+        const rest: IOpenAISipRestClient = {
+            accept: async () => undefined,
+            reject: async () => undefined,
+            hangup: async () => undefined,
+            refer: async () => undefined,
+        };
+        const bridge = new OpenAISipBridge(rest);
+        expect(bridge.IsReady).toBe(false);
+
+        await bridge.Connect({
+            Features: { AudioIn: true, AudioOut: true },
+            ProviderName: 'OpenAI SIP',
+            Address: '+15550100',
+            Configuration: { InboundCallId: 'sess-1' },
+        });
+        expect(bridge.IsReady).toBe(true);
+        await expect(bridge.WaitForReady(0)).resolves.toBeUndefined();
+    });
+
+    it('waits asynchronously while restClient.accept is pending and fails WaitForReady on Disconnect/error', async () => {
+        let resolveAccept: (() => void) | null = null;
+        const slowRest: IOpenAISipRestClient = {
+            accept: () =>
+                new Promise<void>((resolve) => {
+                    resolveAccept = resolve;
+                }),
+            reject: async () => undefined,
+            refer: async () => undefined,
+            hangup: async () => undefined,
+        };
+
+        const bridge = new OpenAISipBridge(slowRest);
+        const connectPromise = bridge.Connect({
+            Features: { AudioIn: true, AudioOut: true },
+            ProviderName: 'OpenAI SIP',
+            Address: '+15550100',
+            Configuration: {
+                InboundCallId: 'sess-slow',
+                session: { model: 'gpt-realtime' },
+            },
+        });
+        let ready = false;
+        const waitPromise = bridge.WaitForReady(2000).then(() => {
+            ready = true;
+        });
+
+        await Promise.resolve();
+        expect(ready).toBe(false);
+        expect(bridge.IsReady).toBe(false);
+
+        resolveAccept?.();
+        await connectPromise;
+        await waitPromise;
+        expect(ready).toBe(true);
+        expect(bridge.IsReady).toBe(true);
+
+        let resolveAccept2: (() => void) | null = null;
+        const abortRest: IOpenAISipRestClient = {
+            accept: () =>
+                new Promise<void>((resolve) => {
+                    resolveAccept2 = resolve;
+                }),
+            reject: async () => undefined,
+            refer: async () => undefined,
+            hangup: async () => undefined,
+        };
+        const disconnectedBridge = new OpenAISipBridge(abortRest);
+        const pendingConnect = disconnectedBridge.Connect({
+            Features: { AudioIn: true, AudioOut: true },
+            ProviderName: 'OpenAI SIP',
+            Address: '+15550100',
+            Configuration: {
+                InboundCallId: 'sess-disc',
+                session: { model: 'gpt-realtime' },
+            },
+        });
+        const pendingWait = disconnectedBridge.WaitForReady(2000);
+        await disconnectedBridge.Disconnect('Explicit');
+        await expect(pendingWait).rejects.toThrow(/disconnected|ended before becoming ready/i);
+
+        resolveAccept2?.();
+        await expect(pendingConnect).rejects.toThrow(/superseded by disconnect/i);
+        expect(disconnectedBridge.IsReady).toBe(false);
+    });
+
+    it('issues compensating hangup and keeps _accepted false when Disconnect races an in-flight accept', async () => {
+        let resolveAccept: (() => void) | null = null;
+        const acceptedIds: string[] = [];
+        const hungUpIds: string[] = [];
+        const rest: IOpenAISipRestClient = {
+            accept: (sessionId) => {
+                acceptedIds.push(sessionId);
+                return new Promise<void>((resolve) => {
+                    resolveAccept = resolve;
+                });
+            },
+            reject: async () => undefined,
+            refer: async () => undefined,
+            hangup: async (sessionId) => {
+                hungUpIds.push(sessionId);
+            },
+        };
+
+        const bridge = new OpenAISipBridge(rest);
+        const pendingConnect = bridge.Connect({
+            Features: { AudioIn: true, AudioOut: true },
+            ProviderName: 'OpenAI SIP',
+            Address: '+15550100',
+            Configuration: {
+                InboundCallId: 'sess-race-1',
+                session: { model: 'gpt-realtime' },
+            },
+        });
+
+        await Promise.resolve();
+        await bridge.Disconnect('Explicit');
+        // Disconnect sent initial hangup while accept was still in flight.
+        expect(hungUpIds).toEqual(['sess-race-1']);
+
+        // Now accept completes remotely — Connect must issue a compensating hangup and NOT leave _accepted=true.
+        resolveAccept?.();
+        await expect(pendingConnect).rejects.toThrow(/superseded by disconnect/i);
+        expect(hungUpIds).toEqual(['sess-race-1', 'sess-race-1']);
+        expect((bridge as unknown as { _accepted: boolean })._accepted).toBe(false);
+        expect((bridge as unknown as { _sessionId: string })._sessionId).toBe('');
     });
 });

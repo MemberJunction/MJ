@@ -308,6 +308,7 @@ describe('Impersonation Resolver Refusals — Item 8 (Side-Effecting Queries) & 
                 'RunTemplateResolver.ts',
                 'AutotagPipelineResolver.ts',
                 'SqlLoggingConfigResolver.ts',
+                'MetadataOverrideResolver.ts',
             ];
             for (const file of classLevelFiles) {
                 const { classHas } = hasDecoratorOnClassOrMethod(file, 'RefuseImpersonationSessions');

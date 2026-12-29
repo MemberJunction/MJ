@@ -22,12 +22,13 @@ session (the transport seam, bot lifecycle, janitor, the `LoopbackBridge`) lives
 
 | Export | Purpose |
 |---|---|
-| `BaseRealtimeBridge` | The abstract driver. A concrete driver (`ZoomBridge`, `TwilioBridge`, …) implements only the irreducibly platform-specific primitives (`Connect` / `Disconnect` / `SendMedia` / `OnMedia`) and overrides the capability-gated virtuals (`GetParticipants`, `SendDTMF`, `TransferCall`, `StartRecording`, …) its platform supports. Drivers self-register via `@RegisterClass(BaseRealtimeBridge, '<X>Bridge')`. |
+| `BaseRealtimeBridge` | The abstract driver. A concrete driver (`ZoomBridge`, `TwilioBridge`, …) implements only the irreducibly platform-specific primitives (`Connect` / `Disconnect` / `SendMedia` / `OnMedia`), exposes `WaitForReady(timeoutMs?, signal?)` + `IsReady`, and overrides the capability-gated virtuals (`GetParticipants`, `SendDTMF`, `TransferCall`, `StartRecording`, …) its platform supports. Drivers self-register via `@RegisterClass(BaseRealtimeBridge, '<X>Bridge')`. |
+| `BridgeReadinessGate` | Reusable per-waiter readiness gate coordinating `WaitForReady(timeoutMs?, signal?)` across immediate ready, async ready, timeout rejection, `AbortSignal` cancellation, and deterministic timer/listener cleanup. |
 | `AIBridgeEngineBase` | A `BaseEngine` singleton caching the bridge registry — providers + capability flags, agent identities, the provider→channel junction — with synchronous resolution helpers (`ProviderByName`, `ProviderByDriverClass`, `IdentityByValue`, `ChannelsForProvider`, …). No execution. |
 | `TurnTakingPolicy` + `RegexAddressedMatcher` | Pure, platform-agnostic turn-taking (`Passive` / `Active` / `Hybrid`) with injected matcher/scorer/clock — fully unit-testable, no I/O. |
 | `BridgeCapabilityNotSupportedError` | The defense-in-depth error thrown when a capability-gated method is called on a driver that doesn't support it (carries `FeatureName` + `ProviderName`). |
 | Media-track types | `BridgeMediaFrame`, `BridgeMediaTrackKind` (`audio-in` … `screen-out`), `BridgeParticipantInfo`, `BridgeParticipantRole` — the typed, directional, **media-agnostic** transport payloads. `BridgeVideoSourceEnd` and `BridgeAvatarFailure` are what a driver reports when a camera or screen stops or the agent's avatar can't be shown (see [Video on the bridge](#video-on-the-bridge)). |
-| Driver contract types | `RealtimeBridgeContext`, `BridgeConnectResult`, `BridgeDisconnectReason`, `IBridgeProviderFeatures` (typed alias of the generated `MJ: AI Bridge Providers.SupportedFeatures` shape). |
+| Driver contract types | `RealtimeBridgeContext`, `BridgeConfiguration`, `BridgeConfigurationValue`, `BridgeConnectResult`, `BridgeDisconnectReason`, `IBridgeProviderFeatures` (typed alias of the generated `MJ: AI Bridge Providers.SupportedFeatures` shape). |
 
 ## Installation
 
@@ -51,11 +52,25 @@ npm install @memberjunction/ai-bridge-base
   layer for when a metadata flag lies or a caller bypasses the gate.
 
 Protected helpers for driver authors: `applyContext(ctx)` (capture features + provider name — call it
-first in `Connect`), `RequireFeature(flag)` (re-assert a flag at the top of an overriding method), and
-`notSupported(name)` (build the standard error).
+first in `Connect`), `RequireFeature(flag)` (re-assert a flag at the top of an overriding method),
+`notSupported(name)` (build the standard error), and the readiness lifecycle helpers
+(`beginConnectAttempt()`, `isCurrentConnectAttempt(generation)`, `completeConnectAttempt(generation)`,
+`endConnectAttempt(reason?, generation?)`, `markReady()`, `failReady(error)`, `resetReadiness()`) backing
+`WaitForReady(timeoutMs?, signal?)`.
 
-Outside the two tiers, a few hooks are no-ops by default and not capability-gated. The two for video,
-`OnVideoSourceEnded` and `OnAvatarUnavailable`, are described below.
+**Required driver obligation:** `BaseRealtimeBridge` starts in `'pending'` readiness (`IsReady === false`),
+so every concrete subclass MUST bracket `Connect`, `Disconnect`, and endpoint-ended callbacks with
+`beginConnectAttempt()`, `completeConnectAttempt(generation)` (throwing a `'superseded by disconnect'`
+error when it returns `false`), and `endConnectAttempt(reason?, generation?)`. `endConnectAttempt` moves
+both `'pending'` and `'ready'` gates to `'failed'` (with a `'disconnected'` error on post-ready
+teardown), while `beginConnectAttempt()` is the only lifecycle hook that resets readiness to `'pending'`.
+
+Calling `bridge.WaitForReady(timeoutMs?, signal?)` resolves immediately when `IsReady` is `true`,
+waits asynchronously while `Connect` is establishing, and rejects cleanly when `timeoutMs` expires,
+`signal` (`AbortSignal`) aborts, or the bridge disconnects/fails before or after becoming ready — always
+cleaning up timers and `AbortSignal` listeners on settlement.
+
+Outside the two tiers, a few hooks are no-ops by default and not capability-gated: `SendChatMessage(text)` publishes a chat message on chat-capable bridges (default `false`), `SetAgentState(state)` advertises conversational state (`'idle' | 'initializing' | 'listening' | 'thinking' | 'speaking'`, default no-op), and the two video hooks, `OnVideoSourceEnded` and `OnAvatarUnavailable`, are described below.
 
 ## Video on the bridge
 
@@ -108,11 +123,21 @@ export class EchoBridge extends BaseRealtimeBridge {
     private inbound?: (frame: BridgeMediaFrame) => void;
 
     public async Connect(ctx: RealtimeBridgeContext): Promise<BridgeConnectResult> {
-        this.applyContext(ctx);                       // capture features + provider name (do this first)
-        return { BotParticipantId: 'echo-bot', ExternalConnectionId: `echo:${ctx.Address}` };
+        const generation = this.beginConnectAttempt();
+        try {
+            this.applyContext(ctx);                       // capture features + provider name (do this first)
+            if (!this.completeConnectAttempt(generation)) {
+                throw new Error('EchoBridge connection attempt was superseded by disconnect');
+            }
+            return { BotParticipantId: 'echo-bot', ExternalConnectionId: `echo:${ctx.Address}` };
+        } catch (err) {
+            this.endConnectAttempt(err instanceof Error ? err : new Error(String(err)), generation);
+            throw err;
+        }
     }
 
     public async Disconnect(_reason: BridgeDisconnectReason): Promise<void> {
+        this.endConnectAttempt(this.IsReady ? 'EchoBridge disconnected' : 'EchoBridge disconnected before becoming ready');
         this.inbound = undefined;
     }
 

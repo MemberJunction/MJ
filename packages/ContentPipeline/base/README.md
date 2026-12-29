@@ -106,3 +106,43 @@ future Record Set Processing → Work Queue bridge is an adapter, not a change t
 - **Detection helpers** (`extract/`): byte signatures and file-type resolution over rules loaded from
   `MJ: Content File Types`, plus the fail-closed object-key template for durable copies.
 - **Tuning** (`PipelineTuning`): operational knobs a run may set under `Options.Tuning`.
+
+## Document outlines (`outline/`)
+
+A long document is easier to search, cite and read when you know its sections and pages. Segment
+already records them on every chunk — `SegmentTitle`, `ParentChunkID` (the first chunk of the
+enclosing section) and `PageNumber` — so an outline is built from the chunks, with no extra storage.
+
+- **`BuildDocumentOutline(rows, { PreviewChars })`** — pure. Turns chunk rows (`OutlineChunkRow`) into a
+  `DocumentOutline`: sections in reading order, each with a 1-based `Number`, `Title`, `HeadingPath`
+  (titles from the top down, joined by `" > "`), `Depth`, `ParentSectionID`, its own `ChunkIDs`, a page
+  range, `Summary`, `Preview` and `Children`. A chunk continues the section before it when it has the
+  same title and parent; untitled text before the first heading is its own untitled section, and a
+  document with no headings is one untitled section (`HasHeadings: false`). A section's `SectionID` is
+  its first chunk's ID. Its `StartPage`/`EndPage` cover its subsections too. `Summary` is the first
+  chunk's `Description`, written by the opt-in Section Summary stage; `Preview` is the first
+  `PreviewChars` characters (default `DEFAULT_OUTLINE_PREVIEW_CHARS`, 240) of the section's own text.
+- **`BuildHeadingPaths(rows)`** — each chunk's heading path, keyed by chunk ID (`UUIDMap`). A chunk in an
+  untitled section gets its nearest titled ancestor's path; one under no heading at all gets none.
+- **`FindOutlineSection(outline, idOrNumber)`** — a section by its number, its section ID, or any of its
+  chunk IDs.
+- **`SectionChunkIDs(section, includeSubsections)`** — the chunk IDs to read, in order.
+
+Two readers load an item's live chunks (`DeleteStatus IS NULL`) **as the calling user** through
+`RunView`, so row-level and field-level security apply and an item the user cannot read is reported as
+not found:
+
+- **`LoadDocumentOutline(provider, user, contentItemID, { IncludePreviews })`** — the item and its
+  chunks' structure fields in one `RunViews`, then, unless `IncludePreviews` is false, the text of each
+  section's first chunk for previews. Because only first chunks are read, `CharacterCount` is null on
+  this path.
+- **`ReadDocumentSection(provider, user, request)`** — the text of one section (by number, section ID or
+  chunk ID, with or without subsections) or of a page range, in reading order, up to `MaxCharacters`.
+  The first chunk is always returned even when it alone exceeds the budget. When the budget stops the
+  read, `Truncated` is true and `LastChunkID` names where to resume (`StartAfterChunkID` on the next call).
+
+Content-shaped problems throw `DocumentOutlineReadError` with a `Code`: `ITEM_NOT_FOUND`, `NO_CHUNKS`
+(not segmented yet, or no readable chunks), `SECTION_NOT_FOUND` (also when neither a section nor a page
+range is given), `NO_PAGES` (a page range on a document without page numbers) and `READ_FAILED`. The
+`Get Document Outline` and `Read Document Section` actions in `@memberjunction/core-actions` return
+these codes as their result codes.

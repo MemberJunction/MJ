@@ -232,7 +232,7 @@ export class BaseAgentSubAgentHelper {
         throw new Error('BaseAgentSubAgentHelper.ApplySubAgentInputMapping must be implemented by a registered subclass.');
     }
 
-    public PrepareRelatedSubAgentContextMessage(_ctx: AgentRunContext, _parentPayload: Record<string, unknown>, _contextPaths: string[], _params?: ExecuteAgentParams): ChatMessage | null {
+    public PrepareRelatedSubAgentContextMessage(_ctx: AgentRunContext, _parentPayload: Record<string, unknown>, _contextPaths: string[], _params?: ExecuteAgentParams, _subAgentId?: string): ChatMessage | null {
         throw new Error('BaseAgentSubAgentHelper.PrepareRelatedSubAgentContextMessage must be implemented by a registered subclass.');
     }
 
@@ -240,7 +240,7 @@ export class BaseAgentSubAgentHelper {
         throw new Error('BaseAgentSubAgentHelper.ExecuteTasksStep must be implemented by a registered subclass.');
     }
 
-    public SubAgentTaint(_ctx: AgentRunContext, _params: ExecuteAgentParams): Pick<ExecuteAgentParams, 'SecurityEnvelope' | 'ParentRunTainted'> {
+    public SubAgentTaint(_ctx: AgentRunContext, _params: ExecuteAgentParams): Pick<ExecuteAgentParams, 'SecurityEnvelope' | 'ParentRunTainted' | 'UntrustedExternalSender'> {
         throw new Error('BaseAgentSubAgentHelper.SubAgentTaint must be implemented by a registered subclass.');
     }
 

@@ -36,7 +36,11 @@ import {
     type CanonMemberRecord,
     type CanonState,
 } from './BaseCanonMemberAdapter';
-import { CanonMemberAdapterRegistry, type CoreCanonMemberAdapterEntry } from './CanonMemberAdapterRegistry';
+import {
+    CanonMemberAdapterRegistry,
+    MarkCoreCanonMemberAdapter,
+    type CoreCanonMemberAdapterEntry,
+} from './CanonMemberAdapterRegistry';
 
 function readString(row: CanonMemberFieldBag, key: string): string | null {
     const val = row[key];
@@ -864,6 +868,13 @@ export class GraphEdgeCanonMemberAdapter extends BaseCanonMemberAdapter {
 export const AI_AGENT_NOTE_CANON_PROMOTION_OPERATION = 'Canon.AIAgentNote.PromoteOrDemote';
 
 /**
+ * Server-only `ServerOperationScopeManager` operation key authorizing initial server stamping of
+ * `OriginProposalID` on `MJ: AI Agent Notes` during proposal creation or settlement (Astra R5-H1 /
+ * Opus R5-M6). Once stamped, `OriginProposalID` is immutable.
+ */
+export const AI_AGENT_NOTE_PROPOSAL_LINK_OPERATION = 'Canon.AIAgentNote.LinkProposal';
+
+/**
  * Canon member adapter for `MJ: AI Agent Notes` (`Status`: Pending / Active / Provisional / Archived / Revoked,
  * plus governed canonical approval columns `IsCanonical`, `CanonApprovedByUserID`, `CanonApprovedAt`).
  *
@@ -986,6 +997,10 @@ export const CORE_CANON_MEMBER_ADAPTERS: readonly CoreCanonMemberAdapterEntry[] 
     { EntityName: 'MJ: AI Agent Notes', AdapterClass: AIAgentNoteCanonMemberAdapter },
     { EntityName: 'MJ: AI Agent Examples', AdapterClass: AIAgentExampleCanonMemberAdapter },
 ];
+
+for (const entry of CORE_CANON_MEMBER_ADAPTERS) {
+    MarkCoreCanonMemberAdapter(entry.AdapterClass, entry.EntityName);
+}
 
 /**
  * Tree-shaking retention anchor registering and locking all 11 built-in core

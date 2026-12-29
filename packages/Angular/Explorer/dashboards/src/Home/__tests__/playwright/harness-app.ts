@@ -321,7 +321,7 @@ function createFakeNavigationService(): NavigationService {
         OpenQuery: (_queryId: string, _queryName: string) => 'query-tab',
         OpenView: (_viewId: string, _viewName: string) => 'view-tab',
         OpenDynamicView: (_entityName: string, _extraFilter?: string) => 'dyn-tab',
-        SwitchToApp: async () => undefined,
+        SwitchToApp: async () => true,
         SetAgentContext: () => undefined,
         SetAgentClientTools: () => undefined,
     };

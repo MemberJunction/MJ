@@ -36,6 +36,7 @@ import {
 import {
     AgentUserPolicyEngine,
     EvaluateFieldSuggestionAutoApplyPolicy,
+    UNTRUSTED_SENDER_ACTION_BLOCKED,
 } from '@memberjunction/ai-core-plus';
 import { EscapeSQLString, NormalizeUUID, RegisterClass, UUIDsEqual } from '@memberjunction/global';
 
@@ -52,6 +53,15 @@ type EntityTransactionCapableProvider = IMetadataProvider &
 
 interface ActionRunContext {
     AgentID?: string;
+    UntrustedExternalSender?: boolean;
+    SenderTrustLevel?: string;
+}
+
+function isUntrustedExternalSenderContext(context: ActionRunContext | null | undefined): boolean {
+    if (!context || typeof context !== 'object') {
+        return false;
+    }
+    return context.UntrustedExternalSender === true || context.SenderTrustLevel === 'untrusted_external';
 }
 
 function readStringParam(params: RunActionParams, name: string): string | undefined {
@@ -688,6 +698,7 @@ export class SuggestFieldChangeAction extends BaseAction {
                     };
                 }
 
+                const untrustedOrigin = isUntrustedExternalSenderContext(params.Context as ActionRunContext | undefined);
                 const verifiedAutoApply = resolveVerifiedConfidenceForAutoApply(
                     targetEntityInfo,
                     recordId,
@@ -695,7 +706,7 @@ export class SuggestFieldChangeAction extends BaseAction {
                     confidence,
                     aiPromptRunId
                 );
-                if (activeContextAgentId && verifiedAutoApply) {
+                if (activeContextAgentId && verifiedAutoApply && !untrustedOrigin) {
                     const agentChain =
                         AgentUserPolicyEngine.Instance.GetEffectivePolicyAgentChain(activeContextAgentId);
                     if (agentChain.length > 0) {
@@ -849,6 +860,16 @@ export class AcceptFieldSuggestionAction extends BaseAction {
                 };
             }
 
+            if (isUntrustedExternalSenderContext(params.Context as ActionRunContext | undefined)) {
+                return {
+                    Success: false,
+                    ResultCode: UNTRUSTED_SENDER_ACTION_BLOCKED,
+                    Message:
+                        'Accept Field Suggestion refused: turns originating from an unverified external sender cannot apply suggestions without explicit owner approval.',
+                    Params: params.Params,
+                };
+            }
+
             if (hasActiveAgentContext(params)) {
                 return {
                     Success: false,
@@ -943,6 +964,16 @@ export class RejectFieldSuggestionAction extends BaseAction {
                 };
             }
 
+            if (isUntrustedExternalSenderContext(params.Context as ActionRunContext | undefined)) {
+                return {
+                    Success: false,
+                    ResultCode: UNTRUSTED_SENDER_ACTION_BLOCKED,
+                    Message:
+                        'Reject Field Suggestion refused: turns originating from an unverified external sender cannot dispose suggestions without explicit owner approval.',
+                    Params: params.Params,
+                };
+            }
+
             const suggestionId = readStringParam(params, 'SuggestionID');
             if (!suggestionId) {
                 return {
@@ -1018,6 +1049,16 @@ export class UndoFieldSuggestionAction extends BaseAction {
                     Success: false,
                     ResultCode: 'MISSING_USER_CONTEXT',
                     Message: 'Undo Field Suggestion requires a valid ContextUser.',
+                    Params: params.Params,
+                };
+            }
+
+            if (isUntrustedExternalSenderContext(params.Context as ActionRunContext | undefined)) {
+                return {
+                    Success: false,
+                    ResultCode: UNTRUSTED_SENDER_ACTION_BLOCKED,
+                    Message:
+                        'Undo Field Suggestion refused: turns originating from an unverified external sender cannot mutate records without explicit owner approval.',
                     Params: params.Params,
                 };
             }
@@ -1104,6 +1145,16 @@ export class AcceptSuggestionGroupAction extends BaseAction {
                     Success: false,
                     ResultCode: 'MISSING_USER_CONTEXT',
                     Message: 'Accept Suggestion Group requires a valid ContextUser.',
+                    Params: params.Params,
+                };
+            }
+
+            if (isUntrustedExternalSenderContext(params.Context as ActionRunContext | undefined)) {
+                return {
+                    Success: false,
+                    ResultCode: UNTRUSTED_SENDER_ACTION_BLOCKED,
+                    Message:
+                        'Accept Suggestion Group refused: turns originating from an unverified external sender cannot apply suggestions without explicit owner approval.',
                     Params: params.Params,
                 };
             }
@@ -1235,6 +1286,16 @@ export class RejectSuggestionGroupAction extends BaseAction {
                     Success: false,
                     ResultCode: 'MISSING_USER_CONTEXT',
                     Message: 'Reject Suggestion Group requires a valid ContextUser.',
+                    Params: params.Params,
+                };
+            }
+
+            if (isUntrustedExternalSenderContext(params.Context as ActionRunContext | undefined)) {
+                return {
+                    Success: false,
+                    ResultCode: UNTRUSTED_SENDER_ACTION_BLOCKED,
+                    Message:
+                        'Reject Suggestion Group refused: turns originating from an unverified external sender cannot dispose suggestions without explicit owner approval.',
                     Params: params.Params,
                 };
             }

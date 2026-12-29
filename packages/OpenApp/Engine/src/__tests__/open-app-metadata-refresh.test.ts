@@ -48,4 +48,11 @@ describe('buildOpenAppRefreshMetadataSQL', () => {
         expect(sql).not.toContain('spRecompileAllViews');
         expect(sql).toContain(`e."SchemaName" = '__mj_bizappscommon'`);
     });
+
+    it('PostgreSQL AllowsNull heal skips virtual entities, whose view columns PostgreSQL always reports nullable (#6570)', () => {
+        const sql = BuildOpenAppRefreshMetadataSQL('postgresql', '__mj', '__mj_BizAppsCommon', ['__mj']);
+        const allowsNullUpdate = sql.slice(sql.indexOf(`UPDATE "__mj"."EntityField"`), sql.indexOf('spUpdateExistingEntitiesFromSchema'));
+        expect(allowsNullUpdate).toContain('"AllowsNull"');
+        expect(allowsNullUpdate).toContain(`e."VirtualEntity" = false`);
+    });
 });

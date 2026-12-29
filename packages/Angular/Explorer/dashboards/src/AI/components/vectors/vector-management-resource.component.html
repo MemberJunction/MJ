@@ -1,6 +1,7 @@
 @if (!HideToolbar) {
   <mj-page-layout>
     <mj-page-header
+      data-mj-tour-anchor="ai.vectors.header"
       Title="Vector Management"
       Icon="fa-solid fa-cubes"
       Subtitle="Vector index health, embeddings, and entity sync status">
@@ -39,7 +40,7 @@
     <!-- Main Content Area: Table + Sidebar -->
     <div class="content-area">
       <!-- Entity Sync Table -->
-      <div class="sync-table-panel">
+      <div class="sync-table-panel" data-mj-tour-anchor="ai.vectors.sync-table">
         <div class="panel-header">
           <h3 class="panel-title">
             <i class="fa-solid fa-table-list"></i>
@@ -95,9 +96,9 @@
                     <td class="text-center actions-cell">
                       <button
                         class="sync-btn"
-                        [disabled]="IsSyncing(row.EntityDocumentID)"
+                        [disabled]="!row.CanSync || IsSyncing(row.EntityDocumentID)"
                         (click)="SyncEntity(row.EntityDocumentID)"
-                        title="Sync now">
+                        [title]="row.CanSync ? 'Sync now' : 'This document has no vector index, so it cannot be synced from here'">
                         @if (IsSyncing(row.EntityDocumentID)) {
                           <i class="fa-solid fa-spinner fa-spin"></i>
                           {{ row.PercentComplete > 0 ? row.PercentComplete + '%' : 'Sync' }}
@@ -108,8 +109,9 @@
                       </button>
                       <button
                         class="schedule-btn"
+                        [disabled]="!row.CanSync"
                         (click)="OpenScheduleSyncDialog(row.EntityDocumentID)"
-                        title="Schedule recurring sync">
+                        [title]="row.CanSync ? 'Schedule recurring sync' : 'This document has no vector index, so a sync cannot be scheduled'">
                         <i class="fa-regular fa-clock"></i>
                       </button>
                       <button
@@ -128,7 +130,7 @@
       </div>
 
       <!-- Sidebar Panels -->
-      <div class="sidebar">
+      <div class="sidebar" data-mj-tour-anchor="ai.vectors.sidebar">
         <!-- Vector DB Health -->
         <div class="sidebar-card">
           <h4 class="sidebar-title">

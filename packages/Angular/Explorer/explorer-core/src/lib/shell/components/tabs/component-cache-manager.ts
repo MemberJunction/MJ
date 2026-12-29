@@ -69,6 +69,12 @@ export class ComponentCacheManager {
   private cache = new Map<string, CachedComponentInfo>();
 
   /**
+   * Components whose cache key now belongs to another component while their own tab still shows them.
+   * They cannot be reused, so each one is destroyed when its tab detaches or closes.
+   */
+  private readonly displacedAttached = new Set<CachedComponentInfo>();
+
+  /**
    * Maximum number of detached (not currently visible) components to keep
    * cached.  When exceeded, least-recently-used detached components are
    * evicted.  Set to 0 to disable eviction (legacy behavior).  Default: 20.
@@ -82,7 +88,11 @@ export class ComponentCacheManager {
    *   ({@link NavigationService.NotifyResourceDetached}), since cached components don't re-run
    *   `ngAfterViewInit`. Centralizing it here covers BOTH single-resource and Golden Layout paths.
    */
-  constructor(private appRef: ApplicationRef, private navigationService?: NavigationService) {}
+  constructor(
+    private appRef: ApplicationRef,
+    private navigationService?: NavigationService,
+    private shouldPreserveComponent?: (info: CachedComponentInfo) => boolean
+  ) {}
 
   /**
    * Generate a unique cache key from resource identity.
@@ -211,6 +221,11 @@ export class ComponentCacheManager {
       discriminator
     );
 
+    const existing = this.cache.get(key);
+    if (existing && existing.componentRef !== componentRef) {
+      this.displaceEntry(existing);
+    }
+
     const info: CachedComponentInfo = {
       componentRef,
       wrapperElement,
@@ -265,8 +280,14 @@ export class ComponentCacheManager {
    *
    * This is the ONLY way to detach a component. Both single-resource mode and
    * Golden Layout mode use this same method to ensure consistent cache behavior.
+   *
+   * @param tabId The tab that detaches. When that tab shows a component whose key belongs to another
+   *   component, its own component is destroyed and the other one is left as it is.
    */
-  MarkAsDetached(resourceType: string, recordId: string, appId: string, discriminator?: string): CachedComponentInfo | null {
+  MarkAsDetached(resourceType: string, recordId: string, appId: string, discriminator?: string, tabId?: string): CachedComponentInfo | null {
+    const displaced = this.destroyDisplacedByTabId(tabId);
+    if (displaced) return displaced;
+
     const key = this.getCacheKey(resourceType, recordId, appId, discriminator);
     const info = this.cache.get(key);
     if (!info) return null;
@@ -319,6 +340,11 @@ export class ComponentCacheManager {
       return false;
     }
 
+    const existingAtNewKey = this.cache.get(newKey);
+    if (existingAtNewKey && existingAtNewKey.componentRef !== info.componentRef) {
+      this.displaceEntry(existingAtNewKey);
+    }
+
     info.resourceRecordId = newRecordId;
     info.keyDiscriminator = effectiveNewDiscriminator;
     info.lastUsed = new Date();
@@ -348,8 +374,12 @@ export class ComponentCacheManager {
    * This is a convenience wrapper for callers that only know the tab ID
    * (e.g., Golden Layout tab close events). It resolves the tab ID to
    * resource identity, then delegates to the identity-based markAsDetached.
+   * A component whose key belongs to another component is destroyed instead of kept for reuse.
    */
   FindAndDetachByTabId(tabId: string): CachedComponentInfo | null {
+    const displaced = this.destroyDisplacedByTabId(tabId);
+    if (displaced) return displaced;
+
     const entry = Array.from(this.cache.entries())
       .find(([_, info]) => info.attachedToTabId === tabId);
 
@@ -372,15 +402,12 @@ export class ComponentCacheManager {
     if (ComponentCacheManager.MaxDetachedComponents <= 0) return;
 
     const detached = Array.from(this.cache.entries())
-      .filter(([_, info]) => !info.isAttached)
+      .filter(([_, info]) => !info.isAttached && !(this.shouldPreserveComponent?.(info) ?? false))
       .sort((a, b) => a[1].lastUsed.getTime() - b[1].lastUsed.getTime());
 
     while (detached.length > ComponentCacheManager.MaxDetachedComponents) {
       const [key, info] = detached.shift()!;
-      // Drop the destroyed component's cached agent tools so the registry doesn't retain a dead ref.
-      this.navigationService?.ForgetResource(info.componentRef.instance);
-      this.appRef.detachView(info.componentRef.hostView);
-      info.componentRef.destroy();
+      this.destroyEntry(info);
       this.cache.delete(key);
     }
   }
@@ -390,6 +417,9 @@ export class ComponentCacheManager {
    * Uses linear scan since tabId is metadata, not a key.
    */
   GetComponentByTabId(tabId: string): CachedComponentInfo | null {
+    const displaced = this.findDisplacedByTabId(tabId);
+    if (displaced) return displaced;
+
     const entry = Array.from(this.cache.entries())
       .find(([_, info]) => info.attachedToTabId === tabId);
 
@@ -403,16 +433,19 @@ export class ComponentCacheManager {
 
   /**
    * Remove and destroy a specific component from cache by resource identity.
+   *
+   * @param tabId The tab that shows the component. When its key belongs to another component, only the
+   *   component of this tab is destroyed.
    */
-  DestroyComponent(resourceType: string, recordId: string, appId: string, discriminator?: string): void {
+  DestroyComponent(resourceType: string, recordId: string, appId: string, discriminator?: string, tabId?: string): void {
+    if (this.destroyDisplacedByTabId(tabId)) return;
+
     const key = this.getCacheKey(resourceType, recordId, appId, discriminator);
     const info = this.cache.get(key);
 
     if (!info) return;
 
-    this.navigationService?.ForgetResource(info.componentRef.instance);
-    this.appRef.detachView(info.componentRef.hostView);
-    info.componentRef.destroy();
+    this.destroyEntry(info);
     this.cache.delete(key);
   }
 
@@ -425,14 +458,15 @@ export class ComponentCacheManager {
    * Remove and destroy component by tab ID (convenience for Golden Layout tab close).
    */
   DestroyComponentByTabId(tabId: string): void {
+    if (this.destroyDisplacedByTabId(tabId)) return;
+
     const entry = Array.from(this.cache.entries())
       .find(([_, info]) => info.attachedToTabId === tabId);
 
     if (!entry) return;
 
     const [key, info] = entry;
-    this.appRef.detachView(info.componentRef.hostView);
-    info.componentRef.destroy();
+    this.destroyEntry(info);
     this.cache.delete(key);
   }
 
@@ -447,10 +481,11 @@ export class ComponentCacheManager {
    */
   ClearCache(): void {
     this.cache.forEach(info => {
-      this.appRef.detachView(info.componentRef.hostView);
-      info.componentRef.destroy();
+      this.destroyEntry(info);
     });
     this.cache.clear();
+    this.displacedAttached.forEach(info => this.destroyEntry(info));
+    this.displacedAttached.clear();
   }
 
   /** @deprecated Use {@link ClearCache}. */
@@ -474,8 +509,7 @@ export class ComponentCacheManager {
 
     this.cache.forEach((info, key) => {
       if (predicate(info)) {
-        this.appRef.detachView(info.componentRef.hostView);
-        info.componentRef.destroy();
+        this.destroyEntry(info);
         toRemove.push(key);
         destroyed++;
       }
@@ -485,7 +519,47 @@ export class ComponentCacheManager {
       this.cache.delete(key);
     }
 
+    for (const info of Array.from(this.displacedAttached)) {
+      if (predicate(info)) {
+        this.displacedAttached.delete(info);
+        this.destroyEntry(info);
+        destroyed++;
+      }
+    }
+
     return destroyed;
+  }
+
+  /** Gives up an entry's cache key: a component that a tab still shows stays alive, any other is destroyed. */
+  private displaceEntry(info: CachedComponentInfo): void {
+    if (info.isAttached) {
+      this.displacedAttached.add(info);
+    } else {
+      this.destroyEntry(info);
+    }
+  }
+
+  private findDisplacedByTabId(tabId: string | undefined): CachedComponentInfo | null {
+    if (!tabId) return null;
+    return Array.from(this.displacedAttached).find(info => info.attachedToTabId === tabId) ?? null;
+  }
+
+  /** Destroys the displaced component that a tab shows, and returns its entry; null when the tab shows none. */
+  private destroyDisplacedByTabId(tabId: string | undefined): CachedComponentInfo | null {
+    const info = this.findDisplacedByTabId(tabId);
+    if (!info) return null;
+    this.displacedAttached.delete(info);
+    info.isAttached = false;
+    info.attachedToTabId = null;
+    this.destroyEntry(info);
+    return info;
+  }
+
+  /** Detach view, clear detached-tool registrations, and destroy a cached component entry. */
+  private destroyEntry(info: CachedComponentInfo): void {
+    this.navigationService?.ForgetResource(info.componentRef.instance);
+    this.appRef.detachView(info.componentRef.hostView);
+    info.componentRef.destroy();
   }
 
   /**
@@ -498,13 +572,13 @@ export class ComponentCacheManager {
     byResourceType: Map<string, number>;
   } {
     const stats = {
-      total: this.cache.size,
+      total: this.cache.size + this.displacedAttached.size,
       attached: 0,
       detached: 0,
       byResourceType: new Map<string, number>()
     };
 
-    this.cache.forEach(info => {
+    [...this.cache.values(), ...this.displacedAttached].forEach(info => {
       if (info.isAttached) {
         stats.attached++;
       } else {

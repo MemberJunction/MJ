@@ -55,7 +55,8 @@ This package enables dynamic compilation and execution of React components at ru
 
 **Key capabilities:**
 
-- **Component Compilation**: Transpiles JSX/TSX source code using Babel standalone
+- **Component & Utility Compilation**: Transpiles `jsx`, `tsx`, and pure TypeScript utility parts (`language: 'ts'`, `type: 'utility'`) via Babel standalone; utility modules return their CommonJS exports verbatim without wrapping in a React `<div>` container
+- **Viewing Utilities (`utilities.views`)**: Exposes host-backed view inspection/execution (`GetView`, `ListViewsForEntity`, `ExecuteView`) alongside FLS-aware pure projections (`BuildFilterPills`, `RemoveFilterPill`, `GroupForKanban`, `AggregateForPivot`, `GenerateCardTemplate`, `FormatFieldValue`) backed by `@memberjunction/viewing-core`
 - **Component Registry**: LRU-cached registry with namespace support for up to 1000 components
 - **Component Resolution**: Resolves component specs against the registry with dependency tracking
 - **Component Manager**: Unified API for loading, compiling, and registering components in one call
@@ -201,7 +202,7 @@ const props = buildComponentProps(rawData, {
 | **Registry** | `ComponentRegistry`, `ComponentResolver`, `ComponentRegistryService` |
 | **Manager** | `ComponentManager`, `LoadOptions`, `LoadResult` |
 | **Runtime** | `createErrorBoundary`, `buildComponentProps`, `ComponentHierarchyRegistrar`, `ReactRootManager` |
-| **Utilities** | `LibraryLoader`, `LibraryRegistry`, `GetCoreRuntimeLibrariesForHost`, `ResolveLibraryManifest`, `VerifyLibraryAssetIntegrity`, `CacheManager`, `ResourceManager`, `StandardLibraries` |
+| **Utilities** | `LibraryLoader`, `LibraryRegistry`, `GetCoreRuntimeLibrariesForHost`, `ResolveLibraryManifest`, `VerifyLibraryAssetIntegrity`, `CacheManager`, `ResourceManager`, `StandardLibraries`, `CreateViewingUtilities`, `BuildPureViewingUtilities`, `CreateInRealmViewingTransport` |
 
 ## Configuration
 
@@ -235,6 +236,7 @@ const DEFAULT_CONFIGS = {
 | `@memberjunction/core` | Core MJ functionality |
 | `@memberjunction/global` | MJGlobal utilities |
 | `@memberjunction/interactive-component-types` | Component type definitions |
+| `@memberjunction/viewing-core` | Pure view/filter/Kanban/pivot/card projections and view execution engine |
 | `@memberjunction/core-entities` | Entity types |
 | `@memberjunction/graphql-dataprovider` | GraphQL data access |
 | `@babel/standalone` | Runtime JSX compilation |

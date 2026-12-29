@@ -353,6 +353,11 @@ export class MessageInputBoxComponent {
     return this.MentionEditor?.InsertMention(suggestion, focus) ?? false;
   }
 
+  /** Invalidates pending trigger fetches and refreshes an open menu when provider scope changes in place. */
+  RefreshTriggerScope(triggerChar?: string): void {
+    this.MentionEditor?.RefreshTriggerScope(triggerChar);
+  }
+
   /** Focus with the caret at the end of content (see MentionEditorComponent.FocusCaretAtEnd). */
   FocusCaretAtEnd(): boolean {
     return this.MentionEditor?.FocusCaretAtEnd() ?? false;

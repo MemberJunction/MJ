@@ -461,12 +461,6 @@ export class InworldRealtimeSession extends BaseRealtimeSession implements IReal
     private errorHandler: ((error: RealtimeSessionError) => void) | null = null;
     private closeHandler: (() => void) | null = null;
 
-    /** Resolves when the session-ready frame arrives; rejects on transport death. */
-    private readyPromise: Promise<void>;
-    private resolveReady: (() => void) | null = null;
-    private rejectReady: ((error: Error) => void) | null = null;
-    private readyReceived = false;
-
     /** The session params the connect-time `session.update` is built from. */
     private params: RealtimeSessionParams;
     /** The base system prompt (with InitialContext folded in) — context notes append to it. */
@@ -504,14 +498,7 @@ export class InworldRealtimeSession extends BaseRealtimeSession implements IReal
         this.params = params;
         this.basePrompt = InworldRealtimeSession.composeSystemPrompt(params.SystemPrompt, params.InitialContext);
         this.currentToolsFingerprint = InworldRealtime.ToolSetFingerprint(params.Tools ?? []);
-        this.readyPromise = new Promise<void>((resolve, reject) => {
-            this.resolveReady = resolve;
-            this.rejectReady = reject;
-        });
-        // The promise is always consumed by WaitForReady before any rejection can fire (StartSession
-        // awaits it immediately), but guard against unhandled-rejection noise if a transport error
-        // lands between construction and the await.
-        this.readyPromise.catch(() => undefined);
+        this.deferReadiness();
     }
 
     protected override get DefaultCallDurationSeconds(): number | undefined {
@@ -553,14 +540,16 @@ export class InworldRealtimeSession extends BaseRealtimeSession implements IReal
 
     /**
      * Resolves once the provider's session-ready confirmation arrives (its acknowledgment that the
-     * session config is applied); rejects if the transport dies first. Awaited by
-     * {@link InworldRealtime.StartSession} so the session is never handed to a consumer before it is
-     * actually configured (driver obligation #7).
+     * session config is applied); rejects if the transport dies first, `timeoutMs` expires, or
+     * `signal` cancels the wait. Awaited by {@link InworldRealtime.StartSession} so the session is
+     * never handed to a consumer before it is actually configured (driver obligation #7).
      *
-     * @returns A promise resolving on session-ready and rejecting on pre-ready transport death.
+     * @param timeoutMs Optional maximum wait duration in milliseconds.
+     * @param signal Optional {@link AbortSignal} to cancel waiting early.
+     * @returns A promise resolving on session-ready and rejecting on timeout, abort, or pre-ready transport death.
      */
-    public WaitForReady(): Promise<void> {
-        return this.readyPromise;
+    public override WaitForReady(timeoutMs?: number, signal?: AbortSignal): Promise<void> {
+        return super.WaitForReady(timeoutMs, signal);
     }
 
     // ── IRealtimeSession outbound ──
@@ -729,12 +718,6 @@ export class InworldRealtimeSession extends BaseRealtimeSession implements IReal
         if (!this.reconnectFactory) {
             throw new Error('InworldRealtimeSession: No reconnect factory available for Reconnect');
         }
-        this.readyReceived = false;
-        this.readyPromise = new Promise<void>((resolve, reject) => {
-            this.resolveReady = resolve;
-            this.rejectReady = reject;
-        });
-        this.readyPromise.catch(() => undefined);
 
         const nextSocket = await this.reconnectFactory();
         if (context.Abandoned) {
@@ -747,11 +730,12 @@ export class InworldRealtimeSession extends BaseRealtimeSession implements IReal
         }
 
         this.pendingSocket = nextSocket;
+        this.deferReadiness();
         const onAbort = (): void => {
             if (this.pendingSocket === nextSocket) {
                 this.pendingSocket = null;
             }
-            this.failReadyWait('Inworld reconnect attempt timed out');
+            this.failReadyIfPending('Inworld reconnect attempt timed out');
             try {
                 nextSocket.close();
             } catch {
@@ -773,7 +757,16 @@ export class InworldRealtimeSession extends BaseRealtimeSession implements IReal
 
         try {
             this.SendSessionUpdate(nextSocket, nextBasePrompt ?? undefined);
-            await this.WaitForReady();
+            await this.WaitForReady(undefined, context.Signal);
+        } catch (err) {
+            const message = err instanceof Error ? err.message : String(err);
+            this.failReadyIfPending(message || 'InworldRealtimeSession: Reconnect failed');
+            try {
+                nextSocket.close();
+            } catch {
+                // ignore close error on failed reconnect socket
+            }
+            throw err;
         } finally {
             context.Signal.removeEventListener('abort', onAbort);
             if (this.pendingSocket === nextSocket) {
@@ -819,8 +812,8 @@ export class InworldRealtimeSession extends BaseRealtimeSession implements IReal
      * handlers so no stale callback fires afterward.
      */
     public async Close(): Promise<void> {
+        this.failReadyIfPending('session closed by consumer before the session was ready');
         this.DisposeReconnectTimers();
-        this.failReadyWait('session closed by consumer before the session was ready');
         this.pendingSocket?.close();
         this.pendingSocket = null;
         if (this.socket) {
@@ -889,9 +882,8 @@ export class InworldRealtimeSession extends BaseRealtimeSession implements IReal
 
     /** Resolves the ready wait so {@link InworldRealtime.StartSession} can hand back the session. */
     private handleReady(): void {
-        this.readyReceived = true;
         this.ArmConnectionDurationTimer();
-        this.resolveReady?.();
+        this.markReady();
     }
 
     /** Decodes one base64 output-audio frame, marks a response active, and forwards the raw bytes. */
@@ -987,8 +979,12 @@ export class InworldRealtimeSession extends BaseRealtimeSession implements IReal
      * @param message The transport error message.
      */
     public HandleTransportError(message: string, fromSocket?: InworldRealtimeSocket): void {
-        if (!fromSocket || fromSocket === (this.pendingSocket ?? this.socket)) {
-            this.failReadyWait(message);
+        const isCurrentTarget =
+            !fromSocket ||
+            (fromSocket === (this.pendingSocket ?? this.socket) &&
+                !(this.IsReconnecting && this.pendingSocket === null && fromSocket === this.socket));
+        if (isCurrentTarget) {
+            this.failReadyIfPending(message);
         }
         if (this.IsReconnecting) {
             return;
@@ -1008,8 +1004,12 @@ export class InworldRealtimeSession extends BaseRealtimeSession implements IReal
     public HandleTransportClose(code?: number, reason?: string, fromSocket?: InworldRealtimeSocket): void {
         const detail = [code != null ? `code ${code}` : null, reason || null].filter(Boolean).join(' — ');
         const message = `Inworld realtime session closed unexpectedly${detail ? ` (${detail})` : ''}`;
-        if (!fromSocket || fromSocket === (this.pendingSocket ?? this.socket)) {
-            this.failReadyWait(message);
+        const isCurrentTarget =
+            !fromSocket ||
+            (fromSocket === (this.pendingSocket ?? this.socket) &&
+                !(this.IsReconnecting && this.pendingSocket === null && fromSocket === this.socket));
+        if (isCurrentTarget) {
+            this.failReadyIfPending(message);
         }
         if (this.closedByConsumer || this.IsReconnecting) {
             return;
@@ -1323,14 +1323,10 @@ export class InworldRealtimeSession extends BaseRealtimeSession implements IReal
         active.send(JSON.stringify(frame));
     }
 
-    /** Rejects a still-pending ready wait (transport death / consumer close during startup). */
-    private failReadyWait(message: string): void {
-        if (!this.readyReceived && this.rejectReady) {
-            const reject = this.rejectReady;
-            this.rejectReady = null;
-            this.resolveReady = null;
-            this.readyReceived = true; // nothing further can resolve/reject it
-            reject(new Error(message));
+    /** Rejects a still-pending ready wait (transport death / consumer close during startup or reconnect). */
+    private failReadyIfPending(message: string): void {
+        if (this.readinessGate.State === 'pending') {
+            this.failReadiness(message);
         }
     }
 

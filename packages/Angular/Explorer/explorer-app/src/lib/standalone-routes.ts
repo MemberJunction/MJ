@@ -6,8 +6,16 @@
  * - `/office/connect` is the Excel add-in's sign-in window. It runs inside an Office dialog, so it
  *   must not load the shell, and it offers its own Sign in button.
  * - `/guest/artifact` renders a frozen read-only shared artifact snapshot for external guests without login.
+ * - `/meet` (`/meet/:code`) and `/guest/meet` render standalone unauthenticated external guest meeting lobbies
+ *   and rooms without booting the full Explorer navigation chrome or OAuth login wall.
  */
-export const STANDALONE_ROUTE_PATHS: readonly string[] = ['/oauth/callback', '/office/connect', '/guest/artifact'];
+export const STANDALONE_ROUTE_PATHS: readonly string[] = [
+  '/oauth/callback',
+  '/office/connect',
+  '/guest/artifact',
+  '/meet',
+  '/guest/meet',
+];
 
 /**
  * True when `url` is one of {@link STANDALONE_ROUTE_PATHS} or below one. Accepts a router URL or a

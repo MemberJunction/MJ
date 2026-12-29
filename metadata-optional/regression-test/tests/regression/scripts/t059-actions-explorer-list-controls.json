@@ -1,0 +1,417 @@
+{
+  "TestId": "15670E9B-E5BB-4339-90D8-24502B977582",
+  "AppBuildHash": "",
+  "AppVersion": "",
+  "GoalHash": "f1ad8a06",
+  "RecordedAt": "2026-12-26T23:05:06.636Z",
+  "Viewport": {
+    "Width": 1280,
+    "Height": 720
+  },
+  "Variables": [],
+  "Steps": [
+    {
+      "Instruction": "There is a Welcome modal blocking the screen. I will click 'Not now' to dismiss it, then click the 'Explorer' nav item to open Actions Explorer.",
+      "UrlBefore": "http://localhost:4200/app/actions/Overview",
+      "Action": {
+        "Method": "click",
+        "Button": "left",
+        "ClickCount": 1,
+        "Target": {
+          "Role": "button",
+          "Name": "Not now",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/mj-tour-host[1]/mj-tour-overlay-presenter[1]/div[2]/div[1]/mj-tour-modal-step[1]/div[1]/div[2]/div[2]/button[2]",
+          "Scope": "dialog:Welcome to MemberJunction",
+          "BoundingBox": {
+            "XMin": 604,
+            "YMin": 461,
+            "XMax": 692,
+            "YMax": 505
+          }
+        }
+      },
+      "Precondition": {
+        "WaitForTarget": true,
+        "ReadyBeacon": false,
+        "UrlPattern": "http://localhost:4200/app/actions/Overview"
+      }
+    },
+    {
+      "Instruction": "There is a Welcome modal blocking the screen. I will click 'Not now' to dismiss it, then click the 'Explorer' nav item to open Actions Explorer.",
+      "UrlBefore": "http://localhost:4200/app/actions/Overview",
+      "Action": {
+        "Method": "click",
+        "Button": "left",
+        "ClickCount": 1,
+        "Target": {
+          "Role": "link",
+          "Name": "Explorer",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/header[1]/mj-app-nav[1]/nav[1]/div[2]",
+          "BoundingBox": {
+            "XMin": 381,
+            "YMin": 13,
+            "XMax": 500,
+            "YMax": 47
+          }
+        }
+      },
+      "Precondition": {
+        "WaitForTarget": true,
+        "ReadyBeacon": false
+      },
+      "Postcondition": {
+        "UrlPattern": "http://localhost:4200/app/actions/Explorer"
+      }
+    },
+    {
+      "Instruction": "We are now in Action Explorer with 749 actions visible in Card view. For the first checkpoint 'actions-view-toggle', I will click the List view toggle button ([17]) to switch layouts.",
+      "UrlBefore": "http://localhost:4200/app/actions/Explorer",
+      "Action": {
+        "Method": "click",
+        "Button": "left",
+        "ClickCount": 1,
+        "Target": {
+          "Role": "button",
+          "Name": "List view",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[1]/div[1]/mj-action-explorer[1]/mj-page-layout[1]/mj-page-header[1]/header[1]/div[2]/div[1]/mj-view-toggle[1]/div[1]/button[2]",
+          "BoundingBox": {
+            "XMin": 1194,
+            "YMin": 192,
+            "XMax": 1222,
+            "YMax": 220
+          }
+        }
+      },
+      "Precondition": {
+        "WaitForTarget": true,
+        "ReadyBeacon": false,
+        "UrlPattern": "http://localhost:4200/app/actions/Explorer"
+      }
+    },
+    {
+      "Instruction": "List view rendered properly as a table. There is a 'Working with a Record' guided tour popup that I will dismiss by clicking 'Not now' ([48]), then click the Compact view toggle ([18]) to complete the",
+      "UrlBefore": "http://localhost:4200/app/actions/Explorer",
+      "Action": {
+        "Method": "click",
+        "Button": "left",
+        "ClickCount": 1,
+        "Target": {
+          "Role": "button",
+          "Name": "Not now",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/mj-tour-host[1]/aside[1]/div[2]/button[2]",
+          "Scope": "region:Suggested guided tour",
+          "BoundingBox": {
+            "XMin": 572,
+            "YMin": 648,
+            "XMax": 656,
+            "YMax": 681
+          }
+        }
+      },
+      "Precondition": {
+        "WaitForTarget": true,
+        "ReadyBeacon": false,
+        "UrlPattern": "http://localhost:4200/app/actions/Explorer"
+      },
+      "CheckpointsSeen": [
+        "actions-view-toggle"
+      ]
+    },
+    {
+      "Instruction": "List view rendered properly as a table. There is a 'Working with a Record' guided tour popup that I will dismiss by clicking 'Not now' ([48]), then click the Compact view toggle ([18]) to complete the",
+      "UrlBefore": "http://localhost:4200/app/actions/Explorer",
+      "Action": {
+        "Method": "click",
+        "Button": "left",
+        "ClickCount": 1,
+        "Target": {
+          "Role": "button",
+          "Name": "Compact view",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[1]/div[1]/mj-action-explorer[1]/mj-page-layout[1]/mj-page-header[1]/header[1]/div[2]/div[1]/mj-view-toggle[1]/div[1]/button[3]",
+          "BoundingBox": {
+            "XMin": 1224,
+            "YMin": 192,
+            "XMax": 1252,
+            "YMax": 220
+          }
+        }
+      },
+      "Precondition": {
+        "WaitForTarget": true,
+        "ReadyBeacon": false
+      }
+    },
+    {
+      "Instruction": "Compact view rendered visibly differently from Card and List views, completing actions-view-toggle. I will signal checkpointReached 'actions-view-toggle' and click the 'Accounting' category node ([54]",
+      "UrlBefore": "http://localhost:4200/app/actions/Explorer",
+      "Action": {
+        "Method": "click",
+        "Button": "left",
+        "ClickCount": 1,
+        "Target": {
+          "Role": "div",
+          "Name": "Accounting\n4",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[1]/div[1]/mj-action-explorer[1]/mj-page-layout[1]/mj-page-body[1]/div[1]/mj-action-tree-panel[1]/div[1]/div[2]/div[3]/div[2]/div[1]",
+          "BoundingBox": {
+            "XMin": 0,
+            "YMin": 466,
+            "XMax": 279,
+            "YMax": 500
+          }
+        }
+      },
+      "Precondition": {
+        "WaitForTarget": true,
+        "ReadyBeacon": false,
+        "UrlPattern": "http://localhost:4200/app/actions/Explorer"
+      },
+      "Postcondition": {
+        "UrlPattern": "http://localhost:4200/app/actions/Explorer?category={uuid}&view=compact"
+      }
+    },
+    {
+      "Instruction": "Clicking 'Accounting' narrowed the action list to 4 of 749 actions and updated the breadcrumb to 'All Actions > Accounting'. Now I will click 'All Actions' ([34]) in the left category tree to return t",
+      "UrlBefore": "http://localhost:4200/app/actions/Explorer?category={uuid}&view=compact",
+      "Action": {
+        "Method": "click",
+        "Button": "left",
+        "ClickCount": 1,
+        "Target": {
+          "Role": "div",
+          "Name": "All Actions\n749",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[1]/div[1]/mj-action-explorer[1]/mj-page-layout[1]/mj-page-body[1]/div[1]/mj-action-tree-panel[1]/div[1]/div[2]/div[1]",
+          "BoundingBox": {
+            "XMin": 0,
+            "YMin": 356,
+            "XMax": 279,
+            "YMax": 390
+          }
+        }
+      },
+      "Precondition": {
+        "WaitForTarget": true,
+        "ReadyBeacon": false,
+        "UrlPattern": "http://localhost:4200/app/actions/Explorer?category={uuid}&view=compact"
+      },
+      "Postcondition": {
+        "UrlPattern": "http://localhost:4200/app/actions/Explorer?view=compact"
+      }
+    },
+    {
+      "Instruction": "All 749 actions are now restored and the breadcrumb is back to 'All Actions', completing actions-category-filter. I will set checkpointReached to 'actions-category-filter' and click the Filters button",
+      "UrlBefore": "http://localhost:4200/app/actions/Explorer?view=compact",
+      "Action": {
+        "Method": "click",
+        "Button": "left",
+        "ClickCount": 1,
+        "Target": {
+          "Role": "button",
+          "Name": "Filters",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[1]/div[1]/mj-action-explorer[1]/mj-page-layout[1]/mj-page-header[1]/header[1]/div[2]/div[1]/mj-filter-popover[1]/button[1]",
+          "BoundingBox": {
+            "XMin": 1046,
+            "YMin": 190,
+            "XMax": 1148,
+            "YMax": 223
+          }
+        }
+      },
+      "Precondition": {
+        "WaitForTarget": true,
+        "ReadyBeacon": false,
+        "UrlPattern": "http://localhost:4200/app/actions/Explorer?view=compact"
+      },
+      "CheckpointsSeen": [
+        "actions-category-filter"
+      ]
+    },
+    {
+      "Instruction": "The Filters popover is open. Under Sort, 'Last Updated' is available as numbered extracted element [52]. I will click [52] to re-order the list by Last Updated and complete the actions-status-sort ste",
+      "UrlBefore": "http://localhost:4200/app/actions/Explorer?view=compact",
+      "Action": {
+        "Method": "click",
+        "Button": "left",
+        "ClickCount": 1,
+        "Target": {
+          "Role": "button",
+          "Name": "Last Updated",
+          "Selector": "xpath=/html/body[1]/div[3]/div[1]/div[2]/div[1]/div[2]/div[3]/div[2]/button[2]",
+          "Scope": "dialog:Filters",
+          "BoundingBox": {
+            "XMin": 857,
+            "YMin": 585,
+            "XMax": 1119,
+            "YMax": 616
+          }
+        }
+      },
+      "Precondition": {
+        "WaitForTarget": true,
+        "ReadyBeacon": false,
+        "UrlPattern": "http://localhost:4200/app/actions/Explorer?view=compact"
+      }
+    },
+    {
+      "Instruction": "Clicking 'Last Updated' successfully re-ordered the list (now showing PDF Generator, Excel Writer, File Compress, etc. at the top, with 'Last Updated' highlighted). The Status/Type filter options are ",
+      "UrlBefore": "http://localhost:4200/app/actions/Explorer?sort=updated_asc&view=compact",
+      "Action": {
+        "Method": "click",
+        "Button": "left",
+        "ClickCount": 1,
+        "Target": {
+          "Role": "button",
+          "Name": "Filters",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[1]/div[1]/mj-action-explorer[1]/mj-page-layout[1]/mj-page-header[1]/header[1]/div[2]/div[1]/mj-filter-popover[1]/button[1]",
+          "BoundingBox": {
+            "XMin": 1046,
+            "YMin": 190,
+            "XMax": 1148,
+            "YMax": 223
+          }
+        }
+      },
+      "Precondition": {
+        "WaitForTarget": true,
+        "ReadyBeacon": false,
+        "UrlPattern": "http://localhost:4200/app/actions/Explorer?sort=updated_asc&view=compact"
+      }
+    },
+    {
+      "Instruction": "Clicking 'Last Updated' successfully re-ordered the list (now showing PDF Generator, Excel Writer, File Compress, etc. at the top, with 'Last Updated' highlighted). The Status/Type filter options are ",
+      "UrlBefore": "http://localhost:4200/app/actions/Explorer?sort=updated_asc&view=compact",
+      "Action": {
+        "Method": "type",
+        "Text": "PDF",
+        "PressEnter": true,
+        "Target": {
+          "Role": "textbox",
+          "Name": "Search actions...",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[1]/div[1]/mj-action-explorer[1]/mj-page-layout[1]/mj-page-header[1]/header[1]/div[2]/div[1]/mj-page-search[1]/div[1]/input[1]",
+          "BoundingBox": {
+            "XMin": 819,
+            "YMin": 195,
+            "XMax": 1021,
+            "YMax": 218
+          }
+        }
+      },
+      "Precondition": {
+        "WaitForTarget": true,
+        "ReadyBeacon": false
+      }
+    },
+    {
+      "Instruction": "The previous step typed 'PDF' into Search actions, narrowing the list to 6 of 749 actions. The Filters popover is still open, and the Status/Type options (Active, Pending, Disabled, AI Generated, Cust",
+      "UrlBefore": "http://localhost:4200/app/actions/Explorer?q=PDF&sort=updated_asc&view=compact",
+      "Action": {
+        "Method": "click",
+        "Button": "left",
+        "ClickCount": 1,
+        "Target": {
+          "Role": "label",
+          "Name": "Active",
+          "Selector": "xpath=/html/body[1]/div[3]/div[1]/div[2]/div[1]/div[2]/div[1]/div[2]/label[1]",
+          "Scope": "dialog:Filters",
+          "BoundingBox": {
+            "XMin": 857,
+            "YMin": 300,
+            "XMax": 1119,
+            "YMax": 328
+          }
+        }
+      },
+      "Precondition": {
+        "WaitForTarget": true,
+        "ReadyBeacon": false,
+        "UrlPattern": "http://localhost:4200/app/actions/Explorer?q=PDF&sort=updated_asc&view=compact"
+      }
+    },
+    {
+      "Instruction": "Clicking 'Active' successfully updated the Filters button to show the active filter count badge '1' and highlighted 'Active' under STATUS, while 'Last Updated' is already selected under SORT. This com",
+      "UrlBefore": "http://localhost:4200/app/actions/Explorer?q=PDF&sort=updated_asc&status=Active&view=compact",
+      "Action": {
+        "Method": "click",
+        "Button": "left",
+        "ClickCount": 1,
+        "Target": {
+          "Role": "button",
+          "Name": "Filters\n1",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[1]/div[1]/mj-action-explorer[1]/mj-page-layout[1]/mj-page-header[1]/header[1]/div[2]/div[1]/mj-filter-popover[1]/button[1]",
+          "BoundingBox": {
+            "XMin": 1020,
+            "YMin": 189,
+            "XMax": 1148,
+            "YMax": 223
+          }
+        }
+      },
+      "Precondition": {
+        "WaitForTarget": true,
+        "ReadyBeacon": false,
+        "UrlPattern": "http://localhost:4200/app/actions/Explorer?q=PDF&sort=updated_asc&status=Active&view=compact"
+      },
+      "CheckpointsSeen": [
+        "actions-status-sort"
+      ]
+    },
+    {
+      "Instruction": "Clicking 'Active' successfully updated the Filters button to show the active filter count badge '1' and highlighted 'Active' under STATUS, while 'Last Updated' is already selected under SORT. This com",
+      "UrlBefore": "http://localhost:4200/app/actions/Explorer?q=PDF&sort=updated_asc&status=Active&view=compact",
+      "Action": {
+        "Method": "type",
+        "Text": "zzzznotanaction",
+        "PressEnter": true,
+        "Target": {
+          "Role": "textbox",
+          "Name": "Search actions...",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[1]/div[1]/mj-action-explorer[1]/mj-page-layout[1]/mj-page-header[1]/header[1]/div[2]/div[1]/mj-page-search[1]/div[1]/input[1]",
+          "BoundingBox": {
+            "XMin": 793,
+            "YMin": 195,
+            "XMax": 995,
+            "YMax": 218
+          }
+        }
+      },
+      "Precondition": {
+        "WaitForTarget": true,
+        "ReadyBeacon": false
+      }
+    },
+    {
+      "Instruction": "The search term 'zzzznotanaction' successfully produced the narrowed empty-state ('0 of 749 actions', 'No actions match your filters', and the 'Reset filters' button). I will now click 'Reset filters'",
+      "UrlBefore": "http://localhost:4200/app/actions/Explorer?q=zzzznotanaction&sort=updated_asc&status=Active&view=compact",
+      "Action": {
+        "Method": "click",
+        "Button": "left",
+        "ClickCount": 1,
+        "Target": {
+          "Role": "button",
+          "Name": "Reset filters",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[1]/div[1]/mj-action-explorer[1]/mj-page-layout[1]/mj-page-body[1]/div[1]/div[1]/div[1]/mj-empty-state[1]/div[1]/button[1]",
+          "BoundingBox": {
+            "XMin": 704,
+            "YMin": 485,
+            "XMax": 856,
+            "YMax": 529
+          }
+        }
+      },
+      "Precondition": {
+        "WaitForTarget": true,
+        "ReadyBeacon": false,
+        "UrlPattern": "http://localhost:4200/app/actions/Explorer?q=zzzznotanaction&sort=updated_asc&status=Active&view=compact"
+      }
+    }
+  ],
+  "GoalPostconditions": [
+    {
+      "Kind": "url",
+      "UrlPattern": "http://localhost:4200/app/actions/Explorer?sort=updated_asc&view=compact",
+      "Description": "final URL of the passing run"
+    }
+  ],
+  "EndCheckpoints": [
+    "actions-search-empty"
+  ]
+}

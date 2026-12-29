@@ -10,6 +10,7 @@ import ts from 'typescript';
 import { describe, expect, it } from 'vitest';
 import type { MJAIAgentEntity } from '@memberjunction/core-entities';
 import {
+    AgentConfigurationHasLegacyField,
     BuildAgentConfigurationFromLegacyFields,
     BuildAgentTypeConfigurationFromLegacyFields,
     DeepMergeAgentConfigurations,
@@ -80,6 +81,15 @@ describe('IAgentConfiguration parser, deep-merge, and bidirectional sync (s14)',
             memory: { injectNotes: true, maxNotesToInject: 5 },
         });
         expect(typeDefaults.execution?.defaultPromptEffortLevel).toBe(50);
+    });
+
+    it('AgentConfigurationHasLegacyField finds the key that mirrors a legacy column', () => {
+        const configuration = ParseAgentConfiguration(JSON.stringify({ memory: { allowMemoryWrite: false }, execution: { chatHandlingOption: null } }));
+        expect(AgentConfigurationHasLegacyField(configuration, 'AllowMemoryWrite', false)).toBe(true);
+        expect(AgentConfigurationHasLegacyField(configuration, 'ChatHandlingOption', null)).toBe(true);
+        expect(AgentConfigurationHasLegacyField(configuration, 'InjectNotes', true)).toBe(false);
+        expect(AgentConfigurationHasLegacyField(configuration, 'RequirePlanMode', false)).toBe(false);
+        expect(AgentConfigurationHasLegacyField(null, 'AllowMemoryWrite', false)).toBe(false);
     });
 
     it('SyncAgentLegacyColumnsAndConfiguration syncs dirty Configuration JSON -> non-dirty legacy columns', () => {

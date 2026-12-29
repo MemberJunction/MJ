@@ -4,3 +4,5 @@
  */
 
 export * from './parse.js';
+export * from './pdf-structure.js';
+export * from './structured-text.js';

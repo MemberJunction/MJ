@@ -6,6 +6,8 @@ import {
   ComponentCompiler,
   DEFAULT_PRESETS,
   TSX_BABEL_PRESET,
+  TS_BABEL_PRESET,
+  UTILITY_MODULE_MARKER,
   ResolveBabelPresetsForLanguage,
   ResolveBabelFilename,
   ResolveSpecCodeLanguage,
@@ -252,5 +254,132 @@ describe('ComponentCompiler — TSX Compilation & Gate G9 Parity', () => {
     expect(ValidateBabelPresets(Babel, 'jsx')).toBe(true);
     expect(ValidateBabelPresets(Babel, 'tsx')).toBe(true);
     expect(ValidateBabelPresets({ availablePresets: { react: {} } }, 'tsx')).toBe(false);
+    expect(ValidateBabelPresets({ availablePresets: { typescript: {} } }, 'ts')).toBe(true);
+    expect(ValidateBabelPresets({ availablePresets: { react: {} } }, 'ts')).toBe(false);
+    expect(ResolveBabelPresetsForLanguage('ts', DEFAULT_PRESETS)).toEqual([TS_BABEL_PRESET]);
+    expect(ResolveBabelFilename('ViewingQueryHelpers', 'ts')).toBe('ViewingQueryHelpers.ts');
+    expect(ResolveSpecCodeLanguage({ language: 'ts' })).toBe('ts');
+  });
+
+  it('compiles pure-TS utility modules (codeLanguage: "ts") without JSX wrapper and wires dependencies without <div>', async () => {
+    const compiler = new ComponentCompiler({ cache: true, sourceMaps: false });
+    compiler.SetBabelInstance(Babel);
+
+    const tsUtilityCode = `
+      export interface SummaryMetric {
+        Count: number;
+        Total: number;
+      }
+
+      export const DEFAULT_PAGE_SIZE = 25;
+
+      export function computeSummary(values: readonly number[]): SummaryMetric {
+        return {
+          Count: values.length,
+          Total: values.reduce((acc, n) => acc + n, 0),
+        };
+      }
+    `;
+
+    const utilityCompile = await compiler.Compile({
+      componentName: 'ViewingQueryHelpers',
+      componentCode: tsUtilityCode,
+      codeLanguage: 'ts',
+      allLibraries: NO_LIBRARIES,
+    });
+
+    expect(utilityCompile.success).toBe(true);
+    expect(utilityCompile.component).toBeDefined();
+
+    const runtimeCtx = createMinimalReactRuntime();
+    interface ViewingQueryHelpersExports {
+      DEFAULT_PAGE_SIZE: number;
+      computeSummary: (values: readonly number[]) => { Count: number; Total: number };
+      component?: Function;
+    }
+    const compiledUtilityObj = utilityCompile.component!.factory(runtimeCtx);
+
+    expect(compiledUtilityObj.component).toBeUndefined();
+    expect(Reflect.get(compiledUtilityObj, UTILITY_MODULE_MARKER)).toBe(true);
+    const utilityExports = compiledUtilityObj as object as ViewingQueryHelpersExports;
+    expect(utilityExports.DEFAULT_PAGE_SIZE).toBe(25);
+    expect(utilityExports.computeSummary([10, 20, 15])).toEqual({ Count: 3, Total: 45 });
+
+    // Compile a TSX parent component consuming ViewingQueryHelpers both with and without dep.language: 'ts'
+    const parentTsx = `
+      function ParentSummary({ data }: { data: { values: number[] } }) {
+        const { computeSummary, DEFAULT_PAGE_SIZE } = ViewingQueryHelpers;
+        const summary = computeSummary(data.values);
+        return <span data-page-size={DEFAULT_PAGE_SIZE}>{summary.Count}:{summary.Total}</span>;
+      }
+    `;
+
+    const parentCompiledExplicit = await compiler.Compile({
+      componentName: 'ParentSummary',
+      componentCode: parentTsx,
+      codeLanguage: 'tsx',
+      dependencies: [{ name: 'ViewingQueryHelpers', language: 'ts', type: 'utility' }],
+      allLibraries: NO_LIBRARIES,
+    });
+    expect(parentCompiledExplicit.success).toBe(true);
+
+    type StubChild = RenderedStubElement | string | number | boolean | null | undefined;
+    type StubProps = Record<string, StubChild | StubChild[]>;
+    interface RenderedStubElement {
+      tag: string | ((props: StubProps) => RenderedStubElement);
+      props: StubProps | null;
+      children: StubChild[];
+    }
+    const renderStubTree = (node: StubChild): RenderedStubElement => {
+      if (node && typeof node === 'object' && typeof node.tag === 'function') {
+        return renderStubTree(node.tag({ ...(node.props ?? {}), children: node.children }));
+      }
+      return node as RenderedStubElement;
+    };
+
+    const parentObjExplicit = parentCompiledExplicit.component!.factory(runtimeCtx, undefined, {
+      ViewingQueryHelpers: utilityExports,
+    });
+    const rootExplicit = parentObjExplicit.component({
+      data: { values: [4, 6] },
+      callbacks: {},
+      components: { ViewingQueryHelpers: utilityExports },
+    }) as RenderedStubElement;
+    const spanExplicit = renderStubTree(rootExplicit.children[0]);
+
+    // Root renders cleanly without wrapping ViewingQueryHelpers in a <div>
+    expect(rootExplicit.tag).toBe('div');
+    expect(spanExplicit.tag).toBe('span');
+    expect(spanExplicit.props?.['data-page-size']).toBe(25);
+    expect(spanExplicit.children).toEqual([2, ':', 10]);
+
+    // Also works when parent dep stub omits language: 'ts' (registry reference fallback via UTILITY_MODULE_MARKER)
+    const parentTsxViaComponentsProp = `
+      function ParentSummaryViaProps({ data, components }: { data: { values: number[] }; components: { ViewingQueryHelpers: { computeSummary: (values: readonly number[]) => { Count: number; Total: number } } } }) {
+        const { computeSummary } = components.ViewingQueryHelpers;
+        const summary = computeSummary(data.values);
+        return <span>{summary.Count}:{summary.Total}</span>;
+      }
+    `;
+    const parentCompiledStub = await compiler.Compile({
+      componentName: 'ParentSummaryViaProps',
+      componentCode: parentTsxViaComponentsProp,
+      codeLanguage: 'tsx',
+      dependencies: [{ name: 'ViewingQueryHelpers' }],
+      allLibraries: NO_LIBRARIES,
+    });
+    expect(parentCompiledStub.success).toBe(true);
+
+    const parentObjStub = parentCompiledStub.component!.factory(runtimeCtx, undefined, {
+      ViewingQueryHelpers: utilityExports,
+    });
+    const rootStub = parentObjStub.component({
+      data: { values: [5, 7, 8] },
+      callbacks: {},
+      components: { ViewingQueryHelpers: utilityExports },
+    }) as RenderedStubElement;
+    const spanStub = renderStubTree(rootStub.children[0]);
+    expect(spanStub.tag).toBe('span');
+    expect(spanStub.children).toEqual([3, ':', 20]);
   });
 });

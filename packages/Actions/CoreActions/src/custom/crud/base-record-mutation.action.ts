@@ -1,6 +1,6 @@
 import { ActionResultSimple, RunActionParams } from "@memberjunction/actions-base";
 import { BaseAction } from "@memberjunction/actions";
-import { BaseEntity, EntityFieldInfo, EntityInfo, IMetadataProvider, Metadata, LogError, CompositeKey, UserInfo } from "@memberjunction/core";
+import { BaseEntity, EntityFieldInfo, EntityInfo, IMetadataProvider, IsConstraintViolation, Metadata, LogError, CompositeKey, UserInfo } from "@memberjunction/core";
 
 /** Result of extracting one parameter: exactly one of `value` / `error` is set. */
 interface ParamResult<T> {
@@ -452,9 +452,15 @@ export abstract class BaseRecordMutationAction extends BaseAction {
                 message += `: ${completeMessage}`;
             }
 
-            // Check for specific error types using the complete consolidated message
+            // A delete the database refused because other rows still reference the record says so in
+            // the typed violation; its message is a sentence that can name any entity (one called
+            // "… Permissions", say), so it is not matched against the keywords below.
+            // Otherwise, check for specific error types using the complete consolidated message.
             const lowerMessage = completeMessage?.toLowerCase() || '';
-            if (lowerMessage.includes('permission') || lowerMessage.includes('denied')) {
+            if (operation === 'delete' && IsConstraintViolation(latestResult, 'referenced')) {
+                resultCode = 'REFERENCE_CONSTRAINT';
+                message = `Cannot delete ${entityName} record: It is referenced by other records`;
+            } else if (lowerMessage.includes('permission') || lowerMessage.includes('denied')) {
                 resultCode = 'PERMISSION_DENIED';
             } else if (lowerMessage.includes('validation') || lowerMessage.includes('required')) {
                 resultCode = 'VALIDATION_ERROR';

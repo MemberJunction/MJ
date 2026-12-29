@@ -2,19 +2,27 @@ import { describe, it, expect, vi } from 'vitest';
 import type {
     MJUserConnectedAccountBindingEntity,
     MJUserConnectedAccountEntity,
+    MJUserConnectedAccountTypeEntity,
 } from '@memberjunction/core-entities';
+import { UUIDMap } from '@memberjunction/global';
 import {
     BuildConnectedAccountsAgentContext,
     BuildInitialSecretFieldValues,
+    BuildInitialSelectedOAuthScopes,
+    BuildSubmittedOAuthScopes,
     CompleteOAuthPendingConnection,
     ExtractConnectedAccountTypeSetupHint,
+    ExtractCurrentlyGrantedScopeSet,
+    ExtractRequiredBaseOAuthScopes,
     FindBindingForTarget,
     FormatAccountIdentityBadge,
     FormatTokenExpiryRelative,
     IsOAuthAuthFlow,
     IsSecretAuthFlow,
     LaunchOAuthConsentPopup,
+    MergeConnectedAccountTypeCatalog,
     ParseBindingAllowedScopes,
+    ParseOAuthScopeTokens,
     SanitizeConnectedAccountIconClass,
     SanitizeConnectedAccountLogoUrl,
     SerializeBindingAllowedScopes,
@@ -22,11 +30,13 @@ import {
     ValidateOAuthLaunchUrl,
     ValidateSecretFormInputs,
     type ConnectedAccountTypeCatalogItem,
+    type RawConnectedAccountProviderAvailability,
 } from '../ConnectedAccounts/connected-accounts-helpers';
 import {
     DisconnectConnectedAccount,
     FetchConnectedAccountProviders,
     SetConnectedAccountOrgEnabled,
+    StartConnectedAccountOAuth,
     SubmitConnectedAccountSecret,
 } from '../ConnectedAccounts/connected-accounts-api';
 import {
@@ -218,7 +228,7 @@ describe('connected-accounts-helpers', () => {
                 TypeID: GOOGLE_TYPE_ID,
                 Type: 'Google Workspace',
                 Status: 'Expired',
-                ExternalEmail: 'amith@gmail.com',
+                ExternalEmail: 'claire.personal@example.com',
                 Label: 'Personal Gmail',
                 LastError: 'Refresh token revoked',
             } as MJUserConnectedAccountEntity,
@@ -268,6 +278,96 @@ describe('connected-accounts-helpers', () => {
             NowMs: now,
         });
         expect(activeOnly.Items.map((i) => i.Account.ID)).toEqual(['acct-m365']);
+    });
+
+    it('enables Reconnect on Disconnected/Expired/Revoked/Error cards when org-enabled and gates cleanly when disabled for org', () => {
+        const types = [
+            makeType({
+                TypeId: M365_TYPE_ID,
+                Name: 'Microsoft 365',
+                Code: 'microsoft365',
+                EnabledForOrg: true,
+                Configured: true,
+                Available: true,
+                ServerAvailabilityKnown: true,
+            }),
+            makeType({
+                TypeId: GOOGLE_TYPE_ID,
+                Name: 'Google',
+                Code: 'google',
+                EnabledForOrg: true,
+                Configured: false,
+                Available: false,
+                ServerAvailabilityKnown: false,
+            }),
+            makeType({
+                TypeId: SLACK_TYPE_ID,
+                Name: 'Slack',
+                Code: 'slack',
+                EnabledForOrg: false,
+                Configured: true,
+                Available: false,
+                ServerAvailabilityKnown: true,
+            }),
+            makeType({
+                TypeId: GITHUB_TYPE_ID,
+                Name: 'GitHub',
+                Code: 'github',
+                AuthFlow: 'OAuth2',
+                EnabledForOrg: true,
+                Configured: false,
+                Available: false,
+                ServerAvailabilityKnown: true,
+            }),
+        ];
+        const accounts = [
+            {
+                ID: 'acct-m365-disc',
+                TypeID: M365_TYPE_ID,
+                Type: 'Microsoft 365',
+                Status: 'Disconnected',
+                ExternalEmail: 'amith@bluecypress.io',
+            } as MJUserConnectedAccountEntity,
+            {
+                ID: 'acct-google-fallback',
+                TypeID: '',
+                Type: 'Google',
+                Status: 'Revoked',
+                ExternalEmail: 'claire.personal@example.com',
+            } as MJUserConnectedAccountEntity,
+            {
+                ID: 'acct-slack-disc-disabled',
+                TypeID: SLACK_TYPE_ID,
+                Type: 'Slack',
+                Status: 'Disconnected',
+                DisplayName: 'BlueCypress Slack',
+            } as MJUserConnectedAccountEntity,
+            {
+                ID: 'acct-gh-unconfigured',
+                TypeID: GITHUB_TYPE_ID,
+                Type: 'GitHub',
+                Status: 'Error',
+                DisplayName: 'amith-gh',
+            } as MJUserConnectedAccountEntity,
+        ];
+
+        const result = BuildMyConnectedAccountItems(accounts, types, []);
+        const byId = new Map(result.Items.map((item) => [item.Account.ID, item]));
+
+        expect(byId.get('acct-m365-disc')?.CanReconnect).toBe(true);
+        expect(byId.get('acct-m365-disc')?.CanDisconnect).toBe(false);
+        expect(byId.get('acct-m365-disc')?.NeedsAttention).toBe(true);
+
+        // Falls back to acct.Type name match & allows reconnect when server probe was unavailable for an org-enabled type
+        expect(byId.get('acct-google-fallback')?.Type?.Code).toBe('google');
+        expect(byId.get('acct-google-fallback')?.CanReconnect).toBe(true);
+
+        // Disabled for org is strictly gated off
+        expect(byId.get('acct-slack-disc-disabled')?.IsOrgDisabled).toBe(true);
+        expect(byId.get('acct-slack-disc-disabled')?.CanReconnect).toBe(false);
+
+        // Explicitly reported as unconfigured by MJAPI stays gated off
+        expect(byId.get('acct-gh-unconfigured')?.CanReconnect).toBe(false);
     });
 
     it('filters Step 1 Connect Wizard types strictly to EnabledForOrg && Available and marks single-account reconnects', () => {
@@ -349,6 +449,103 @@ describe('connected-accounts-helpers', () => {
         expect(groups).toHaveLength(1);
         expect(groups[0].Cards[0].ReadinessStatus).toBe('needs-setup');
         expect(groups[0].Cards[0].StatusLabel).toBe('Missing OAuth Credentials');
+    });
+
+    it('preserves EnabledForOrg=true while surfacing PolicyBlockedReason when server connect policy blocks an org-enabled connector', () => {
+        const entity = {
+            ID: M365_TYPE_ID,
+            Name: 'Microsoft 365',
+            Code: 'microsoft365',
+            Category: 'Productivity',
+            Description: 'M365 mail and calendar',
+            IconClass: 'fa-brands fa-microsoft',
+            LogoURL: null,
+            AuthFlow: 'OAuth2 PKCE',
+            AllowMultiplePerUser: false,
+            IsEnabledForOrg: true,
+            OAuthConfigJSON: JSON.stringify({ envPrefix: 'OAUTH_MICROSOFT365' }),
+            FieldSchemaJSON: null,
+            Status: 'Active',
+        } as unknown as MJUserConnectedAccountTypeEntity;
+
+        const serverMap = new UUIDMap<RawConnectedAccountProviderAvailability>();
+        serverMap.Set(M365_TYPE_ID, {
+            typeId: M365_TYPE_ID,
+            enabledForOrg: true,
+            policyAllowed: false,
+            policyBlockedReason: "Personal delegated OAuth is disabled on Communication Provider 'Microsoft Graph'.",
+            configured: true,
+            available: false,
+        });
+
+        const merged = MergeConnectedAccountTypeCatalog([entity], serverMap);
+        expect(merged).toHaveLength(1);
+        expect(merged[0].EnabledForOrg).toBe(true);
+        expect(merged[0].PolicyAllowed).toBe(false);
+        expect(merged[0].Available).toBe(false);
+        expect(merged[0].PolicyBlockedReason).toContain(
+            "Personal delegated OAuth is disabled on Communication Provider 'Microsoft Graph'."
+        );
+
+        // Admin view keeps the org toggle enabled and shows 'Blocked by Org Policy'
+        const adminGroups = GroupAdminAccountTypeCards(merged, [], {
+            SearchText: '',
+            CategoryFilter: 'all',
+            StatusFilter: 'all',
+        });
+        expect(adminGroups[0].Cards[0].ReadinessStatus).toBe('needs-setup');
+        expect(adminGroups[0].Cards[0].StatusLabel).toBe('Blocked by Org Policy');
+
+        // User wizard remains strictly fail-closed
+        const wizard = FilterConnectWizardTypes(merged, [], '');
+        expect(wizard.Options).toHaveLength(0);
+        expect(wizard.HiddenTypesCount).toBe(1);
+
+        // Existing Connected account under a policy-blocked connector is surfaced as attention/blocked with no active work surfaces
+        const existingAccount = {
+            ID: 'acct-m365-policy-blocked',
+            TypeID: M365_TYPE_ID,
+            Type: 'Microsoft 365',
+            Label: 'Work M365',
+            ExternalEmail: 'alice@contoso.com',
+            Status: 'Connected',
+        } as unknown as MJUserConnectedAccountEntity;
+        const myAccounts = BuildMyConnectedAccountItems([existingAccount], merged, []);
+        expect(myAccounts.ActiveCount).toBe(0);
+        expect(myAccounts.AttentionCount).toBe(1);
+        expect(myAccounts.Items[0].IsActive).toBe(false);
+        expect(myAccounts.Items[0].NeedsAttention).toBe(true);
+        expect(myAccounts.Items[0].IsOrgDisabled).toBe(false);
+        expect(myAccounts.Items[0].IsPolicyBlocked).toBe(true);
+        expect(myAccounts.Items[0].StatusTone).toBe('warn');
+        expect(myAccounts.Items[0].CanReconnect).toBe(false);
+        expect(myAccounts.Items[0].WorkSurfaces).toEqual([]);
+    });
+
+    it('CompleteOAuthPendingConnection formats actionable origin/config error on network rejection and redacts bearer tokens', async () => {
+        vi.stubGlobal('window', { location: { origin: 'http://localhost:4285' } });
+        vi.stubGlobal('fetch', vi.fn().mockRejectedValue(new TypeError('Failed to fetch')));
+        try {
+            let caught = '';
+            try {
+                await CompleteOAuthPendingConnection({
+                    BaseUrl: 'http://localhost:4001/secret-jwt-token',
+                    Token: 'secret-jwt-token',
+                    TypeCode: 'google',
+                    Code: 'auth-code-1',
+                    State: 'signed-state-1',
+                });
+            } catch (error) {
+                caught = error instanceof Error ? error.message : String(error);
+            }
+            expect(caught).toContain('http://localhost:4285');
+            expect(caught).toContain('MJ_EXPLORER_URL');
+            expect(caught).toContain('cors.allowedOrigins');
+            expect(caught).toContain('[redacted]');
+            expect(caught).not.toContain('secret-jwt-token');
+        } finally {
+            vi.unstubAllGlobals();
+        }
     });
 
     it('enforces fail-closed Owner isolation in query-param parsing, client tools, and agent context', async () => {
@@ -655,8 +852,111 @@ describe('connected-accounts-helpers', () => {
             expect(enabledRes).toBe(false);
 
             await expect(DisconnectConnectedAccount(conn, 'github', 'GitHub', 'acct-pat-1')).rejects.toThrow(
-                'Owner admin required'
+                'Owner admin required (HTTP 403)'
             );
+        } finally {
+            vi.unstubAllGlobals();
+        }
+    });
+
+    it('computes initial and submitted OAuth scopes cleanly for new connect and reconnect and forwards scopes to POST /start', async () => {
+        const m365Type = makeType({
+            DefaultScopes: [
+                'openid',
+                'profile',
+                'email',
+                'offline_access',
+                'User.Read',
+                'Mail.ReadWrite',
+                'Calendars.ReadWrite',
+            ],
+            AvailableScopes: [
+                { scope: 'User.Read', label: 'Profile' },
+                { scope: 'Mail.ReadWrite', label: 'Mail' },
+                { scope: 'Calendars.ReadWrite', label: 'Calendar' },
+                { scope: 'ChannelMessage.Read.All', label: 'Teams Channels' },
+                { scope: 'Chat.Read', label: 'Teams Chats' },
+                { scope: 'OnlineMeetingTranscript.Read.All', label: 'Meeting Transcripts' },
+            ],
+        });
+
+        expect(ParseOAuthScopeTokens('channels:read, channels:history channels:read')).toEqual([
+            'channels:read',
+            'channels:history',
+        ]);
+        expect(ExtractRequiredBaseOAuthScopes(m365Type)).toEqual([
+            'openid',
+            'profile',
+            'email',
+            'offline_access',
+        ]);
+
+        // New connect selects DefaultScopes intersecting AvailableScopes
+        expect(BuildInitialSelectedOAuthScopes(m365Type, null)).toEqual([
+            'User.Read',
+            'Mail.ReadWrite',
+            'Calendars.ReadWrite',
+        ]);
+
+        // Reconnect selects union of ExistingAccount.GrantedScopes and required identity defaults (User.Read)
+        const existingAccount = {
+            GrantedScopes: 'openid profile Mail.ReadWrite OnlineMeetingTranscript.Read.All',
+        } as MJUserConnectedAccountEntity;
+        expect(ExtractCurrentlyGrantedScopeSet(existingAccount).has('onlinemeetingtranscript.read.all')).toBe(true);
+        expect(BuildInitialSelectedOAuthScopes(m365Type, existingAccount)).toEqual([
+            'Mail.ReadWrite',
+            'OnlineMeetingTranscript.Read.All',
+            'User.Read',
+        ]);
+
+        // Submitting selected scopes preserves non-toggleable base scopes (openid, profile, email, offline_access)
+        const submitted = BuildSubmittedOAuthScopes(m365Type, [
+            'User.Read',
+            'Mail.ReadWrite',
+            'ChannelMessage.Read.All',
+            'Chat.Read',
+        ]);
+        expect(submitted).toEqual([
+            'openid',
+            'profile',
+            'email',
+            'offline_access',
+            'User.Read',
+            'Mail.ReadWrite',
+            'ChannelMessage.Read.All',
+            'Chat.Read',
+        ]);
+
+        // StartConnectedAccountOAuth includes `scopes` in POST /start body when provided
+        const fetchMock = vi.fn().mockResolvedValue(
+            new Response(
+                JSON.stringify({
+                    authorizeUrl: 'https://login.microsoftonline.com/common/oauth2/v2.0/authorize?prompt=consent',
+                    launchUrl: 'https://api.example.com/oauth/connected-accounts/microsoft365/start-redirect?ticket=t1',
+                }),
+                { status: 200 }
+            )
+        );
+        vi.stubGlobal('fetch', fetchMock);
+        try {
+            await StartConnectedAccountOAuth(
+                { BaseUrl: 'https://api.example.com', Token: 'jwt-1' },
+                'microsoft365',
+                'Microsoft 365',
+                {
+                    Origin: 'https://app.example.com',
+                    AccountId: 'acct-m365-1',
+                    Label: 'Work',
+                    Scopes: submitted.join(' '),
+                }
+            );
+            const [, init] = fetchMock.mock.calls[0] as [string, RequestInit];
+            expect(JSON.parse(String(init.body))).toEqual({
+                origin: 'https://app.example.com',
+                accountId: 'acct-m365-1',
+                label: 'Work',
+                scopes: submitted.join(' '),
+            });
         } finally {
             vi.unstubAllGlobals();
         }

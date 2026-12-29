@@ -9,7 +9,7 @@ export * from './Scheduling/scheduling-dashboard.component';
 export * from './Testing/testing-dashboard.component';
 export * from './DataExplorer';
 export * from './Communication/communication-dashboard.component';
-export * from './Communications/communications-admin-dashboard.component';
+export * from './Communication/compliance/communications-admin-dashboard.component';
 export * from './Credentials';
 export * from './SystemDiagnostics';
 export * from './ThemeStudio/theme-studio-dashboard.component';
@@ -17,6 +17,9 @@ export * from './ThemeStudio/theme-studio-resource.component';
 export * from './ThemeStudio/theme-manager-dashboard.component';
 export * from './ThemeStudio/theme-manager-resource.component';
 export * from './LoginStudio/login-studio-resource.component';
+export * from './TourStudio/tour-studio-dashboard.component';
+export * from './TourStudio/tour-studio.types';
+export * from './TourStudio/tour-studio-agent-context';
 export * from './DevTools';
 export * from './Admin';
 export * from './Lists';
@@ -117,7 +120,6 @@ export {
   ActionsOverviewComponent,
   CodeManagementComponent,
   EntityIntegrationComponent,
-  SecurityPermissionsComponent,
   // Action Explorer components
   ActionExplorerComponent,
   ActionTreePanelComponent,
@@ -146,13 +148,15 @@ export {
 } from './Communication/communication-monitor-resource.component';
 export {
   CommunicationComplianceAdminResourceComponent
-} from './Communications/communication-compliance-admin-resource.component';
+} from './Communication/compliance/communication-compliance-admin-resource.component';
 export {
   CommunicationLogsResourceComponent
 } from './Communication/communication-logs-resource.component';
 export {
   CommunicationProvidersResourceComponent
 } from './Communication/communication-providers-resource.component';
+export * from './AgentRelay/agent-relay-teams-resource.component';
+export * from './AgentRelay/agent-relay-slack-resource.component';
 export {
   CommunicationRunsResourceComponent
 } from './Communication/communication-runs-resource.component';
@@ -170,7 +174,9 @@ export {
   TestingRunsResourceComponent,
   TestingAnalyticsResourceComponent,
   TestingReviewResourceComponent,
-  TestingExplorerResourceComponent
+  TestingExplorerResourceComponent,
+  TestingBenchmarksResourceComponent,
+  TestingCanariesResourceComponent
 } from './Testing/components';
 
 // Query Browser
@@ -267,6 +273,7 @@ export * from './testing-dashboards.module';
 export * from './scheduling-dashboards.module';
 export * from './rubrics-dashboards.module';
 export * from './communication-dashboards.module';
+export * from './agent-relay-dashboards.module';
 export * from './credentials-dashboards.module';
 export * from './data-explorer-dashboards.module';
 export * from './lists-dashboards.module';
@@ -298,6 +305,25 @@ export { UserRoutinesResourceComponent, LoadUserRoutinesResource } from './UserR
 export * from './video-studio-dashboards.module';
 export * from './VideoStudio';
 
+// Pages app — compose, preview, version and publish public pages (MJ Pages)
+export * from './pages-dashboards.module';
+export { PagesResourceComponent, LoadPagesResource, PAGES_PUBLISH_ACTION_NAME } from './Pages/pages-resource.component';
+export * from './Pages/pages-agent-context';
+
+// Web Studio app — Brand Kits, Split Tests and Visitors (its Pages tab is PagesResourceComponent above)
+export * from './web-studio-dashboards.module';
+export { BrandKitsResourceComponent } from './WebStudio/brand-kits-resource.component';
+export { SplitTestsResourceComponent } from './WebStudio/split-tests-resource.component';
+export { VisitorsResourceComponent, type InspectedVisitor } from './WebStudio/visitors-resource.component';
+// NOTE: the Brand Kit view model (BrandKitAssetCard, PolicyCell, BuildPaletteAudit, …), the split-test
+// analytics / charts / data loader, and the <mj-brand-kit-overview> / <mj-split-test-analytics> widgets
+// moved to @memberjunction/ng-pages — import them from there (no cross-package re-exports).
+export * from './WebStudio/brand-kits-agent-context';
+export * from './WebStudio/split-tests-agent-context';
+export * from './WebStudio/visitors-agent-context';
+export * from './WebStudio/visitors-view-model';
+export * from './WebStudio/web-studio-agent-helpers';
+
 // Chief of Staff app: one resource component per nav item
 export { BaseChiefOfStaffPage, type ChiefOfStaffClientTool } from './ChiefOfStaff/chief-of-staff-page-base';
 export { ChiefOfStaffOverviewComponent, LoadChiefOfStaffOverview } from './ChiefOfStaff/chief-of-staff-overview.component';
@@ -328,6 +354,7 @@ export {
   type AgentConnectedAccountRow,
 } from './ConnectedAccounts/agent-connected-accounts-panel.component';
 export * from './ConnectedAccounts/connected-accounts-helpers';
+export * from './ConnectedAccounts/connected-accounts-work-surfaces.helpers';
 export * from './ConnectedAccounts/connected-accounts-view-models';
 export * from './ConnectedAccounts/connected-accounts-api';
 
@@ -336,4 +363,13 @@ export * from './HealthObservatory';
 
 // Admin Limits Governance Resource
 export * from './AdminLimits';
+export * from './AdminEgressGovernance';
+export * from './AdminOverrides';
+
+// Notetaker Studio Explorer Resource (L3 wrapper over <mj-notetaker-studio>)
+export * from './Notetaker';
+
+// Inbox Explorer Resource (thin L4A wrapper over <mj-inbox-connected-workspace>)
+export * from './Inbox';
+export { InboxDashboardsModule } from './inbox-dashboards.module';
 

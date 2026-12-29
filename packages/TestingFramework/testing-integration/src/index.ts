@@ -26,8 +26,11 @@ export * from './fls-fixture';
 // every bundle on this registry. This framework package deliberately ships content-free.
 export * from './types';
 export * from './IntegrationTestDriver';
+export * from './world-modules';
 export * from './perf-profiler';
 export * from './perf-harness';
+export * from './machine-profile';
+export * from './perf-baseline-store';
 
 // The @RegisterClass decorator on IntegrationTestDriver fires via the export above.
 //

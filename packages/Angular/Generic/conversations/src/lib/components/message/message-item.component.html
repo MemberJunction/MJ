@@ -3,10 +3,22 @@
      [style.--mj-handoff-target]="HandedOffFrom ? TargetAccentVar : null"
      [style.--mj-handoff-source]="HandedOffFrom ? HandedOffFromAccentVar : null"
      (click)="onMessageBubbleClick($event)"
-     (keydown)="OnMessageBubbleKeydown($event)">
+     (keydown)="OnMessageBubbleKeydown($event)"
+     (mouseover)="OnMessageBubbleMouseOver($event)"
+     (mouseout)="OnMessageBubbleMouseOut($event)"
+     (focusin)="OnMessageBubbleFocusIn($event)"
+     (focusout)="OnMessageBubbleFocusOut($event)">
   <div class="message-avatar">
     <div class="avatar-circle" [class.ai-avatar]="isAIMessage" [class.user-avatar]="isUserMessage"
-         [class.avatar-has-image]="isAIMessage && effectiveAssistantAvatarUrl !== null">
+         [class.avatar-has-image]="isAIMessage && effectiveAssistantAvatarUrl !== null"
+         [class.agent-preview-trigger]="PreviewableAgentID !== null"
+         [attr.tabindex]="PreviewableAgentID ? 0 : null"
+         [attr.aria-haspopup]="PreviewableAgentID ? 'dialog' : null"
+         [attr.data-agent-id]="PreviewableAgentID"
+         (mouseenter)="OnAgentHeaderPreviewEnter($event, false)"
+         (mouseleave)="OnAgentHeaderPreviewLeave($event)"
+         (focus)="OnAgentHeaderPreviewEnter($event, true)"
+         (blur)="OnAgentHeaderPreviewLeave($event)">
       @if (isUserMessage) {
         @if (userAvatarUrl) {
           <img [src]="userAvatarUrl" alt="User avatar" class="avatar-image" />
@@ -28,7 +40,16 @@
 
   <div class="message-content">
     <div class="message-header">
-      <span class="message-sender" [title]="isAIMessage ? (aiAgentInfo?.role || 'AI Assistant') : ''">
+      <span class="message-sender"
+            [class.agent-preview-trigger]="PreviewableAgentID !== null"
+            [attr.tabindex]="PreviewableAgentID ? 0 : null"
+            [attr.aria-haspopup]="PreviewableAgentID ? 'dialog' : null"
+            [attr.data-agent-id]="PreviewableAgentID"
+            [title]="isAIMessage ? (aiAgentInfo?.role || 'AI Assistant') : ''"
+            (mouseenter)="OnAgentHeaderPreviewEnter($event, false)"
+            (mouseleave)="OnAgentHeaderPreviewLeave($event)"
+            (focus)="OnAgentHeaderPreviewEnter($event, true)"
+            (blur)="OnAgentHeaderPreviewLeave($event)">
         {{ isAIMessage ? (aiAgentInfo?.name || 'AI Assistant') : messageSenderName }}
       </span>
       @if (isAIMessage && HandedOffFrom) {
@@ -197,7 +218,7 @@
           </div>
         } @else {
           <div #messageTextEl class="message-text" [class.collapsed]="IsTextCollapsed">
-            <mj-markdown [data]="displayMessage" [enableCollapsibleHeadings]="true" [OpenLinksInNewTab]="OpenLinksInNewTab" (ImageClicked)="OnMarkdownImageClicked($event)"></mj-markdown>
+            <mj-markdown [data]="displayMessage" [IsStreaming]="IsStreaming || IsInProgressAIMessage" [enableCollapsibleHeadings]="!IsStreaming && !IsInProgressAIMessage" [OpenLinksInNewTab]="OpenLinksInNewTab" (ImageClicked)="OnMarkdownImageClicked($event)"></mj-markdown>
             @if (isMessageEdited) {
               <span class="edited-badge">(edited)</span>
             }
@@ -528,13 +549,40 @@
           }
         }
 
-        <!-- Actionable Commands (shown only for last message by owner) -->
-        @if (!ReadOnly && isLastMessageInConversation && isConversationOwner && actionableCommands.length > 0) {
+        <!-- Pluggable Inline Actionable Command Cards (e.g. request:binding & OpenApp plugins) -->
+        @if (!ReadOnly && isConversationOwner && PluginCardCommands.length > 0) {
+          @for (pluginCmd of PluginCardCommands; track pluginCmd.type + '_' + $index) {
+            <mj-actionable-command-host
+              [Provider]="Provider"
+              [Command]="pluginCmd"
+              [ConversationId]="message.ConversationID"
+              [ConversationDetailId]="message.ID"
+              [Disabled]="isProcessing"
+              [ReadOnly]="ReadOnly"
+              (ContinueRequested)="OnPluginCardContinue($event)"
+              (ManageDrawerRequested)="OnPluginCardManageDrawer($event)">
+            </mj-actionable-command-host>
+          }
+        }
+
+        @if (BindingDrawerVisible) {
+          <mj-binding-request-drawer
+            [Provider]="Provider"
+            [Visible]="BindingDrawerVisible"
+            [AccountId]="BindingDrawerAccountId"
+            [RequestModel]="BindingDrawerRequestModel"
+            (Closed)="OnBindingDrawerClosed()">
+          </mj-binding-request-drawer>
+        }
+
+        <!-- Standard Actionable Command Buttons (shown only for last message by owner) -->
+        @if (!ReadOnly && isLastMessageInConversation && isConversationOwner && StandardActionableCommands.length > 0) {
           <mj-actionable-commands
-            [commands]="actionableCommands"
+            [commands]="StandardActionableCommands"
             [disabled]="isProcessing"
             [isLastMessage]="isLastMessageInConversation"
             [isConversationOwner]="isConversationOwner"
+            [CommandStates]="ActionableCommandStates"
             (commandExecuted)="onCommandExecuted($event)">
           </mj-actionable-commands>
         }

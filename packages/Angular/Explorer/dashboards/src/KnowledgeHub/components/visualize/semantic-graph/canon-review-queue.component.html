@@ -307,7 +307,13 @@
                           <span class="tier-chip">{{ ev.AuthorityTier }}</span>
                         }
                       </div>
-                      @if (ev.Excerpt) {
+                      @if (ev.Highlight) {
+                        <div class="evidence-match-status">
+                          <i class="fa-solid fa-quote-left" aria-hidden="true"></i>
+                          {{ DescribeEvidenceMatch(ev.Highlight.Status) }}
+                        </div>
+                        <div class="evidence-passage">{{ ev.Highlight.Before }}<mark class="evidence-quote">{{ ev.Highlight.Match }}</mark>{{ ev.Highlight.After }}</div>
+                      } @else if (ev.Excerpt) {
                         <div class="evidence-excerpt">{{ ev.Excerpt }}</div>
                       }
                     </button>

@@ -299,7 +299,7 @@ export const CanonWave2GraphLinksChecks: NamedCheck[] = [
                 Assert(!dupSaved, 'Expected duplicate (GraphID, EntityID, RecordID, LinkType) to be rejected');
                 const dupMsg = dup.LatestResult?.CompleteMessage ?? '';
                 Assert(
-                    /UQ_GraphLink_Graph_Entity_Record_Type|duplicate|unique/i.test(dupMsg),
+                    /UQ_GraphLink_Graph_Entity_Record_Type|duplicate|unique|already exists/i.test(dupMsg),
                     `Expected unique key violation message for duplicate GraphLink, got: "${dupMsg}"`,
                 );
 

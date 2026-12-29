@@ -2,7 +2,7 @@
  * Operator Definitions - Maps field types to available operators
  */
 
-import type { FilterOperator } from '@memberjunction/core';
+import type { FilterOperator } from './filter-protocol';
 import { FilterFieldType } from './filter.types';
 
 /**

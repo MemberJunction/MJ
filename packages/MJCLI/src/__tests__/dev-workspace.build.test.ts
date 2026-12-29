@@ -739,6 +739,38 @@ describe('ResolveMemberPnpmBlocks', () => {
     expect(result.Conflicts).toEqual([]);
   });
 
+  it('re-roots a member-relative file: or link: override onto the parent and leaves every other value alone', () => {
+    const result = ResolveMemberPnpmBlocks([
+      repo('MJ', {
+        RootPackageJson: {
+          pnpm: {
+            overrides: {
+              xlsx: 'file:vendor/xlsx-0.20.3.tgz',
+              dotted: 'file:./vendor/dotted.tgz',
+              linked: 'link:packages/Linked',
+              absolute: 'file:/opt/vendor/absolute.tgz',
+              windows: 'file:C:/vendor/windows.tgz',
+              home: 'file:~/vendor/home.tgz',
+              aliased: 'npm:tar-fs@^3.0.4',
+              pinned: '26.1.0',
+            },
+          },
+        },
+      }),
+    ]);
+    expect(result.Overrides).toEqual({
+      absolute: 'file:/opt/vendor/absolute.tgz',
+      aliased: 'npm:tar-fs@^3.0.4',
+      dotted: 'file:MJ/vendor/dotted.tgz',
+      home: 'file:~/vendor/home.tgz',
+      linked: 'link:MJ/packages/Linked',
+      pinned: '26.1.0',
+      windows: 'file:C:/vendor/windows.tgz',
+      xlsx: 'file:MJ/vendor/xlsx-0.20.3.tgz',
+    });
+    expect(result.Conflicts).toEqual([]);
+  });
+
   it('resolves override conflicts highest-comparable-wins and reports them', () => {
     const result = ResolveMemberPnpmBlocks([
       repo('a', { RootPackageJson: { pnpm: { overrides: { react: '19.1.0' } } } }),
@@ -842,6 +874,28 @@ describe('AssembleParentOverrides', () => {
     expect(Overrides).toEqual({ '@memberjunction/core': 'workspace:*' });
     expect(SupersededPins).toEqual(['@memberjunction/core']);
     expect(PatchPins).toEqual([]);
+  });
+
+  it('pins parse5-sax-parser to 8.0.0 alongside parse5@^8: 8.0.0 so @angular/build never floats parse5-sax-parser to 8.0.1', () => {
+    const { Overrides } = AssembleParentOverrides({ 'parse5@^7': '7.3.0', 'parse5@^8': '8.0.0' }, {}, []);
+    expect(Overrides).toEqual({
+      'parse5-sax-parser': '8.0.0',
+      'parse5@^7': '7.3.0',
+      'parse5@^8': '8.0.0',
+    });
+  });
+
+  it('pins parse5-sax-parser to 8.0.0 alongside a plain parse5: 8.0.0 override, and respects explicit member overrides', () => {
+    const plain = AssembleParentOverrides({ parse5: '8.0.0' }, {}, []);
+    expect(plain.Overrides).toEqual({ parse5: '8.0.0', 'parse5-sax-parser': '8.0.0' });
+
+    const explicit = AssembleParentOverrides({ 'parse5@^8': '8.0.0' }, { 'parse5-sax-parser': '8.0.1' }, []);
+    expect(explicit.Overrides).toEqual({ 'parse5-sax-parser': '8.0.1', 'parse5@^8': '8.0.0' });
+  });
+
+  it('does not pin parse5-sax-parser when parse5 is pinned at 7.x or 8.1.x+', () => {
+    expect(AssembleParentOverrides({ 'parse5@^7': '7.3.0' }, {}, []).Overrides).toEqual({ 'parse5@^7': '7.3.0' });
+    expect(AssembleParentOverrides({ 'parse5@^8': '8.1.1' }, {}, []).Overrides).toEqual({ 'parse5@^8': '8.1.1' });
   });
 });
 
@@ -1178,6 +1232,187 @@ describe('shell peer gaps', () => {
       { '@angular/elements@^19': '19.1.0', '@angular/elements@^21': '21.2.22' }
     );
     expect(gaps[0].Pin).toBe('21.2.22');
+  });
+
+  it('picks the matching 0.x compatibility line pin for pre-1.0 peer ranges (Astra Round 3 L2)', () => {
+    const pre1App = repo('pre1-app', {
+      MjAppJson: { packages: { client: [{ name: '@acme/pre1-ng', role: 'bootstrap' }] } },
+      Packages: [
+        pkg('packages/Angular', '@acme/pre1-ng', {
+          peerDependencies: { 'pre-one-lib': '^0.9.1' },
+        }),
+      ],
+    });
+    const members = [shell(), pre1App];
+    const index = IndexWorkspacePackages(members);
+    const gaps = ResolveShellPeerGaps(
+      CollectOpenAppClientPackages(members, index).Packages,
+      CollectWorkspaceShells(members),
+      index,
+      { 'pre-one-lib@^0.8': '0.8.11', 'pre-one-lib@^0.9': '0.9.2' }
+    );
+    expect(gaps[0].Pin).toBe('0.9.2');
+  });
+
+  it('replaces only the matching 0.x compatibility selector when patching pre-1.0 packages (Astra Round 3 M30)', () => {
+    const assembled = AssembleParentOverrides(
+      { 'foo@^0.8': '0.8.11', 'foo@^0.9': '0.9.2' },
+      {},
+      [],
+      ['foo@0.8.10']
+    );
+    expect(assembled.Overrides['foo@^0.8']).toBe('0.8.10');
+    expect(assembled.Overrides['foo@^0.9']).toBe('0.9.2');
+    expect(assembled.Overrides['foo@^0']).toBeUndefined();
+  });
+
+  // Astra Round 4 M31: direct foo@0.8.7 + transitive foo@0.9.8 emits ONLY the scoped pin `foo@^0.8`.
+  // Patching foo@0.8.7 must keep `foo@^0.8` rather than collapsing to global `foo: 0.8.7` (which downgrades 0.9).
+  it('preserves existing scoped selectors when patching the only pinned compatibility line (Astra Round 4 M31)', () => {
+    const sameVersion = AssembleParentOverrides({ 'foo@^0.8': '0.8.7' }, {}, [], ['foo@0.8.7']);
+    expect(sameVersion.Overrides).toEqual({ 'foo@^0.8': '0.8.7' });
+    expect(sameVersion.Overrides.foo).toBeUndefined();
+    expect(sameVersion.PatchPins).toEqual(['foo@^0.8']);
+    expect(sameVersion.SupersededPins).toEqual([]);
+
+    const overriddenVersion = AssembleParentOverrides({ 'foo@^0.8': '0.8.11' }, {}, [], ['foo@0.8.7']);
+    expect(overriddenVersion.Overrides).toEqual({ 'foo@^0.8': '0.8.7' });
+    expect(overriddenVersion.Overrides.foo).toBeUndefined();
+    expect(overriddenVersion.PatchPins).toEqual(['foo@^0.8']);
+    expect(overriddenVersion.SupersededPins).toEqual(['foo@^0.8']);
+
+    // End-to-end through BuildRootPackageJson: direct 0.8.7 + transitive 0.9.8 + patch 0.8.7
+    const member = repo('MJ', {
+      RootPackageJson: {
+        pnpm: {
+          patchedDependencies: { 'foo@0.8.7': 'patches/foo@0.8.7.patch' },
+        },
+      },
+      Lockfile: {
+        Kind: 'pnpm',
+        Direct: [{ Name: 'foo', Version: '0.8.7', Importer: '.' }],
+        Types: [],
+        Resolutions: [
+          { Name: 'foo', Version: '0.8.7' },
+          { Name: 'foo', Version: '0.9.8' },
+        ],
+        Skipped: [],
+      },
+    });
+    const built = BuildRootPackageJson('ws', [member]);
+    const overrides = (built.PnpmSettings as { overrides: Record<string, string> }).overrides;
+    expect(overrides['foo@^0.8']).toBe('0.8.7');
+    expect(overrides.foo).toBeUndefined();
+    expect(built.Report.PatchPins).toEqual(['foo@^0.8']);
+
+    // Split-range selectors on the same compat line must also be preserved rather than widened.
+    const splitPatched = AssembleParentOverrides(
+      { 'foo@>=1.0.0 <1.10.0': '1.9.0', 'foo@>=1.10.0 <2.0.0': '1.10.0' },
+      {},
+      [],
+      ['foo@1.9.1']
+    );
+    expect(splitPatched.Overrides).toEqual({
+      'foo@>=1.0.0 <1.10.0': '1.9.1',
+      'foo@>=1.10.0 <2.0.0': '1.10.0',
+    });
+    expect(splitPatched.Overrides.foo).toBeUndefined();
+    expect(splitPatched.Overrides['foo@^1']).toBeUndefined();
+    expect(splitPatched.PatchPins).toEqual(['foo@>=1.0.0 <1.10.0']);
+    expect(splitPatched.SupersededPins).toEqual(['foo@>=1.0.0 <1.10.0']);
+  });
+
+  // Round 5 Low #21: patching one major/compat version of a package that already has a bare pin
+  // on another major/compat version must preserve the existing pin under its own scoped selector
+  // rather than deleting it.
+  it('preserves an existing pin on another major or 0.x line under its own scope when patching a different compat line (Round 5 Low #21)', () => {
+    // 1) Direct AssembleParentOverrides with forceScoped=true (as BuildRootPackageJson passes via collectMultiCompatPatchedNames)
+    const forcedScoped = AssembleParentOverrides({ foo: '1.2.3' }, {}, [], ['foo@2.0.0'], new Set(['foo']));
+    expect(forcedScoped.Overrides).toEqual({ 'foo@^1': '1.2.3', 'foo@^2': '2.0.0' });
+    expect(forcedScoped.Overrides.foo).toBeUndefined();
+    expect(forcedScoped.PatchPins).toEqual(['foo@^2']);
+    expect(forcedScoped.SupersededPins).toEqual([]);
+
+    // 2) Direct AssembleParentOverrides WITHOUT multiCompatPatchedNames — still detects cross-major pin and scopes both
+    const directCrossMajor = AssembleParentOverrides({ foo: '1.2.3' }, {}, [], ['foo@2.0.0']);
+    expect(directCrossMajor.Overrides).toEqual({ 'foo@^1': '1.2.3', 'foo@^2': '2.0.0' });
+    expect(directCrossMajor.Overrides.foo).toBeUndefined();
+    expect(directCrossMajor.PatchPins).toEqual(['foo@^2']);
+    expect(directCrossMajor.SupersededPins).toEqual([]);
+
+    // 3) Pre-1.0 cross-minor: bare 0.8.7 pin + 0.9.1 patch keeps both scoped lines
+    const preOneCrossMinor = AssembleParentOverrides({ foo: '0.8.7' }, {}, [], ['foo@0.9.1']);
+    expect(preOneCrossMinor.Overrides).toEqual({ 'foo@^0.8': '0.8.7', 'foo@^0.9': '0.9.1' });
+    expect(preOneCrossMinor.Overrides.foo).toBeUndefined();
+    expect(preOneCrossMinor.PatchPins).toEqual(['foo@^0.9']);
+
+    // 4) End-to-end through BuildRootPackageJson: lockfile pins foo@1.2.3 while member patches foo@2.0.0
+    const member = repo('MJ', {
+      RootPackageJson: {
+        pnpm: {
+          patchedDependencies: { 'foo@2.0.0': 'patches/foo@2.0.0.patch' },
+        },
+      },
+      Lockfile: {
+        Kind: 'pnpm',
+        Direct: [{ Name: 'foo', Version: '1.2.3', Importer: '.' }],
+        Types: [],
+        Resolutions: [{ Name: 'foo', Version: '1.2.3' }],
+        Skipped: [],
+      },
+    });
+    const built = BuildRootPackageJson('ws', [member]);
+    const overrides = (built.PnpmSettings as { overrides: Record<string, string> }).overrides;
+    expect(overrides['foo@^1']).toBe('1.2.3');
+    expect(overrides['foo@^2']).toBe('2.0.0');
+    expect(overrides.foo).toBeUndefined();
+    expect(built.Report.PatchPins).toEqual(['foo@^2']);
+
+    // 5) Non-semver bare member override (e.g. file: tarball with version digits in path) must NOT be mis-scoped as foo@^1
+    const nonSemver = AssembleParentOverrides({}, { foo: 'file:MJ/vendor/foo-1.0.0.tgz' }, [], ['foo@2.0.0']);
+    expect(nonSemver.Overrides).toEqual({ foo: '2.0.0' });
+    expect(nonSemver.Overrides['foo@^1']).toBeUndefined();
+    expect(nonSemver.SupersededPins).toEqual(['foo']);
+  });
+
+  // Astra Round 4 L1: peer guidance must search for a resolution satisfying the peer range FIRST,
+  // before falling back to same-compatibility-line or same-major selectors.
+  it('selects a satisfying peer pin over an earlier same-major selector (Astra Round 4 L1)', () => {
+    const peerApp = repo('peer-app', {
+      MjAppJson: { packages: { client: [{ name: '@acme/peer-ng', role: 'bootstrap' }] } },
+      Packages: [
+        pkg('packages/Angular', '@acme/peer-ng', {
+          peerDependencies: {
+            'split-lib': '^1.5.0',
+            'union-lib': '^1.5.0 || ^2.0.0',
+            'pre-lib': '^1.0.0-beta.1',
+            'fallback-lib': '^0.9.5',
+          },
+        }),
+      ],
+    });
+    const members = [shell(), peerApp];
+    const index = IndexWorkspacePackages(members);
+    const gaps = ResolveShellPeerGaps(
+      CollectOpenAppClientPackages(members, index).Packages,
+      CollectWorkspaceShells(members),
+      index,
+      {
+        'split-lib@>=1.0.0 <1.5.0': '1.1.0',
+        'split-lib@>=1.5.0 <2.0.0': '1.6.0',
+        'union-lib@^1': '1.1.0',
+        'union-lib@^2': '2.3.0',
+        'pre-lib@>=1.0.1-beta.1 <2.0.0': '1.0.1-beta.3',
+        'pre-lib@>=1.0.0-beta.1 <1.0.1-beta.1': '1.0.0-beta.3',
+        'fallback-lib@^0.8': '0.8.11',
+        'fallback-lib@^0.9': '0.9.0',
+      }
+    );
+    const byPeer = Object.fromEntries(gaps.map((g) => [g.Peer, g.Pin]));
+    expect(byPeer['split-lib']).toBe('1.6.0');
+    expect(byPeer['union-lib']).toBe('2.3.0');
+    expect(byPeer['pre-lib']).toBe('1.0.0-beta.3');
+    expect(byPeer['fallback-lib']).toBe('0.9.0');
   });
 
   it('reports Pin null when nothing in the parent pins the missing peer', () => {

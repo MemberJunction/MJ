@@ -15,6 +15,11 @@ import {
 } from "@memberjunction/search-engine";
 import { NormalizeScopedSearchQuery } from "./search-query.util";
 import {
+    DocumentOutlineHint,
+    FormatOutlineAdvisoryMessage,
+    ResolveDocumentOutlineHints
+} from "./document-outline-hint.helper";
+import {
     SearchEngineBase,
     MJAIAgentEntity,
     MJAISkillEntity,
@@ -45,6 +50,7 @@ interface FormattedSearchResult {
     OriginatingScopeID?: string;
     OriginatingScopeName?: string;
     OriginatingScopes?: SearchResultScopeAttribution[];
+    DocumentOutline?: DocumentOutlineHint;
 }
 
 /**
@@ -223,10 +229,13 @@ export class ScopedSearchAction extends BaseAction {
             const exec = await this.searchUnderTenant(params, { query, agent, scope, scopeID, skillID: skill?.ID ?? undefined, tenant });
             if ('result' in exec) return exec.result;
 
-            // 5. Build the success response (no SourceCounts for a room or structural common-reach audience:
-            // they are counted before the audience pass)
+            // 5. Build the success response (no SourceCounts or outline hints for a room or structural
+            // common-reach audience: both reflect the caller's single-user view rather than the room's)
             const underAudience = params.Audience !== undefined || params.IsStructuralAudience === true;
-            return this.buildSuccessResult(exec.sr, scope, scopeID, exec.progressEvents, underAudience);
+            const outlineHints = underAudience
+                ? new Map<number, DocumentOutlineHint>()
+                : await ResolveDocumentOutlineHints(exec.sr.Results, params.ContextUser, params.Provider);
+            return this.buildSuccessResult(exec.sr, scope, scopeID, exec.progressEvents, underAudience, outlineHints);
         } catch (error) {
             const msg = error instanceof Error ? error.message : String(error);
             LogError(`ScopedSearchAction error: ${msg}`);
@@ -714,8 +723,9 @@ export class ScopedSearchAction extends BaseAction {
         scopeID: string | undefined,
         progressEvents: Array<Record<string, unknown>>,
         withholdSourceCounts: boolean,
+        outlineHints: ReadonlyMap<number, DocumentOutlineHint>,
     ): ActionResultSimple {
-        const formatted = this.formatResults(sr.Results);
+        const formatted = this.formatResults(sr.Results, outlineHints);
         // SourceCounts are counted before the permission and audience passes, so they reveal the caller's
         // unfiltered reach: never shown to a room.
         const sourceCounts: ActionParam[] = withholdSourceCounts ? [] : [{ Name: "SourceCounts", Value: sr.SourceCounts, Type: "Output" }];
@@ -730,10 +740,11 @@ export class ScopedSearchAction extends BaseAction {
         if (progressEvents.length > 0) {
             outputParams.push({ Name: 'ProgressEvents', Value: progressEvents, Type: 'Output' });
         }
+        const advisory = FormatOutlineAdvisoryMessage(outlineHints);
         return {
             Success: true,
             ResultCode: "SUCCESS",
-            Message: `Found ${sr.TotalCount} result(s) in scope "${scope?.Name ?? 'Global'}" in ${sr.ElapsedMs}ms`,
+            Message: `Found ${sr.TotalCount} result(s) in scope "${scope?.Name ?? 'Global'}" in ${sr.ElapsedMs}ms${advisory}`,
             Params: outputParams
         };
     }
@@ -1138,33 +1149,40 @@ export class ScopedSearchAction extends BaseAction {
 
     // ─── Result formatting ─────────────────────────────────────────────
 
-    private formatResults(items: SearchResultItem[]): FormattedSearchResult[] {
-        return items.map(item => ({
-            ID: item.ID,
-            EntityName: item.EntityName,
-            RecordID: item.RecordID,
-            SourceType: item.SourceType,
-            ResultType: item.ResultType,
-            Title: item.Title,
-            Snippet: item.Snippet,
-            Score: item.Score,
-            ScoreBreakdown: {
-                Vector: item.ScoreBreakdown.Vector,
-                FullText: item.ScoreBreakdown.FullText,
-                Entity: item.ScoreBreakdown.Entity,
-                Storage: item.ScoreBreakdown.Storage
-            },
-            Tags: item.Tags,
-            EntityIcon: item.EntityIcon,
-            RecordName: item.RecordName,
-            MatchedAt: item.MatchedAt instanceof Date
-                ? item.MatchedAt.toISOString()
-                : String(item.MatchedAt),
-            RawMetadata: item.RawMetadata,
-            ...(item.OriginatingScopeID !== undefined ? { OriginatingScopeID: item.OriginatingScopeID } : {}),
-            ...(item.OriginatingScopeName !== undefined ? { OriginatingScopeName: item.OriginatingScopeName } : {}),
-            ...(item.OriginatingScopes !== undefined ? { OriginatingScopes: item.OriginatingScopes } : {}),
-        }));
+    private formatResults(
+        items: SearchResultItem[],
+        outlineHints: ReadonlyMap<number, DocumentOutlineHint>,
+    ): FormattedSearchResult[] {
+        return items.map((item, index) => {
+            const outline = outlineHints.get(index);
+            return {
+                ID: item.ID,
+                EntityName: item.EntityName,
+                RecordID: item.RecordID,
+                SourceType: item.SourceType,
+                ResultType: item.ResultType,
+                Title: item.Title,
+                Snippet: item.Snippet,
+                Score: item.Score,
+                ScoreBreakdown: {
+                    Vector: item.ScoreBreakdown.Vector,
+                    FullText: item.ScoreBreakdown.FullText,
+                    Entity: item.ScoreBreakdown.Entity,
+                    Storage: item.ScoreBreakdown.Storage
+                },
+                Tags: item.Tags,
+                EntityIcon: item.EntityIcon,
+                RecordName: item.RecordName,
+                MatchedAt: item.MatchedAt instanceof Date
+                    ? item.MatchedAt.toISOString()
+                    : String(item.MatchedAt),
+                RawMetadata: item.RawMetadata,
+                ...(item.OriginatingScopeID !== undefined ? { OriginatingScopeID: item.OriginatingScopeID } : {}),
+                ...(item.OriginatingScopeName !== undefined ? { OriginatingScopeName: item.OriginatingScopeName } : {}),
+                ...(item.OriginatingScopes !== undefined ? { OriginatingScopes: item.OriginatingScopes } : {}),
+                ...(outline ? { DocumentOutline: outline } : {}),
+            };
+        });
     }
 
     // ─── Parameter extraction helpers ─────────────────────────────────

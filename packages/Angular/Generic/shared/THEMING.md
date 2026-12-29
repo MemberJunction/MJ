@@ -175,7 +175,7 @@ Primitives are defined on `:root` and provide raw color values. **Do not use the
 | `--mj-brand-primary-active` | brand-700 | brand-200 | Primary active/pressed |
 | `--mj-brand-primary-light` | brand-350 | — | Lighter brand variant |
 | `--mj-brand-secondary` | brand-900 `#092340` | — | Secondary brand (navy) |
-| `--mj-brand-on-primary` | neutral-0 | — | Text on primary brand bg |
+| `--mj-brand-on-primary` | neutral-0 | neutral-900 | Text on the primary brand fill, at rest, hover and active. Dark mode moves the fill up the ramp, so the label turns dark (MJ#3372) |
 | `--mj-brand-on-secondary` | neutral-0 | — | Text on secondary brand bg |
 
 ### Accent Tokens
@@ -208,6 +208,15 @@ Each status color (success, warning, error, info) has four tokens:
 | `--mj-status-{status}-border` | Border color |
 
 In dark mode, `-bg` tokens use `rgba()` at 15% opacity for translucent status backgrounds.
+
+A **solid** status fill (a button, a solid badge or chip) has its own label and hover tokens (MJ#3372):
+
+| Token | Light Default | Dark Default | Purpose |
+|---|---|---|---|
+| `--mj-status-on-{success,warning,error,info}` | neutral-900 | neutral-900 | Text on a solid `--mj-status-{status}` fill. The 500 fill is the same in both themes, so the label is too |
+| `--mj-status-{success,warning,error}-hover` | {status}-400 | {status}-300 | Hover/press fill for a solid status control. It gets lighter, so the dark label keeps 4.5:1 |
+
+Pair a fill with **its own** on-color. `--mj-text-inverse` flips by theme while the status fills do not, so `--mj-text-inverse` on `--mj-status-success` is 2.28:1 in light mode. `check-on-color-pairing.sh` (part of `check:ui`) rejects that pairing, a fixed white label on a status or brand fill, and a hover that darkens a brand or status fill with `color-mix(..., black)`.
 
 ### Highlight & Application Accent
 

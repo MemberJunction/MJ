@@ -423,7 +423,7 @@
         [FormContext]="formContext">
         <mj-form-field 
             [Record]="record"
-            [ShowLabel]="false"
+            [ShowLabel]="true"
             FieldName="ConversationSummaryPromptID"
             Type="textbox"
             [EditMode]="EditMode"
@@ -442,7 +442,7 @@
         [FormContext]="formContext">
         <mj-form-field 
             [Record]="record"
-            [ShowLabel]="false"
+            [ShowLabel]="true"
             FieldName="AdditionalInstructions"
             Type="textarea"
             [EditMode]="EditMode"
@@ -460,11 +460,30 @@
         [FormContext]="formContext">
         <mj-form-field 
             [Record]="record"
-            [ShowLabel]="false"
+            [ShowLabel]="true"
             FieldName="AllowInFlightMemorySearch"
             Type="checkbox"
             [EditMode]="EditMode"
             [FormContext]="formContext"
+        ></mj-form-field>
+
+    </mj-collapsible-panel>
+
+    <!-- Details Section -->
+    <mj-collapsible-panel
+        SectionKey="details"
+        SectionName="Details"
+        Icon="fa-solid fa-align-left"
+        [Form]="this"
+        [FormContext]="formContext">
+        <mj-form-field 
+            [Record]="record"
+            [ShowLabel]="true"
+            FieldName="RedactionModeID"
+            Type="textbox"
+            [EditMode]="EditMode"
+            [FormContext]="formContext"
+            LinkType="Record"
         ></mj-form-field>
 
     </mj-collapsible-panel>
@@ -1720,6 +1739,131 @@
                 [ShowToolbar]="true"
                 (Navigate)="OnFormNavigate($event)"
                 (AfterDataLoad)="SetSectionRowCount('mJAIAgentLearningCycleProposals', $event.totalRowCount)"
+                >
+            </mj-explorer-entity-data-grid>
+        </div>
+        }
+    </mj-collapsible-panel>
+
+    <!-- Tours Section -->
+    <mj-collapsible-panel
+        SectionKey="mJTours"
+        SectionName="Tours"
+        Icon="fa-solid fa-map"
+        Variant="related-entity"
+        [Form]="this"
+        [FormContext]="formContext"
+        [BadgeCount]="GetSectionRowCount('mJTours')"
+        [DefaultExpanded]="false">
+        @if (record.IsSaved) {
+        <div>
+            <mj-explorer-entity-data-grid
+                [Params]="BuildRelationshipViewParamsByEntityName('MJ: Tours','GuideAgentID')"
+                [NewRecordValues]="NewRecordValues('MJ: Tours','GuideAgentID')"
+                [AllowLoad]="IsSectionExpanded('mJTours')"
+                [ShowToolbar]="true"
+                (Navigate)="OnFormNavigate($event)"
+                (AfterDataLoad)="SetSectionRowCount('mJTours', $event.totalRowCount)"
+                >
+            </mj-explorer-entity-data-grid>
+        </div>
+        }
+    </mj-collapsible-panel>
+
+    <!-- Meeting Chat Messages Section -->
+    <mj-collapsible-panel
+        SectionKey="mJMeetingChatMessages"
+        SectionName="Meeting Chat Messages"
+        Icon="fa-solid fa-table"
+        Variant="related-entity"
+        [Form]="this"
+        [FormContext]="formContext"
+        [BadgeCount]="GetSectionRowCount('mJMeetingChatMessages')"
+        [DefaultExpanded]="false">
+        @if (record.IsSaved) {
+        <div>
+            <mj-explorer-entity-data-grid
+                [Params]="BuildRelationshipViewParamsByEntityName('MJ: Meeting Chat Messages','SenderAgentID')"
+                [NewRecordValues]="NewRecordValues('MJ: Meeting Chat Messages','SenderAgentID')"
+                [AllowLoad]="IsSectionExpanded('mJMeetingChatMessages')"
+                [ShowToolbar]="true"
+                (Navigate)="OnFormNavigate($event)"
+                (AfterDataLoad)="SetSectionRowCount('mJMeetingChatMessages', $event.totalRowCount)"
+                >
+            </mj-explorer-entity-data-grid>
+        </div>
+        }
+    </mj-collapsible-panel>
+
+    <!-- Workflow Enrollments Section -->
+    <mj-collapsible-panel
+        SectionKey="mJWorkflowEnrollments"
+        SectionName="Workflow Enrollments"
+        Icon="fa-solid fa-table"
+        Variant="related-entity"
+        [Form]="this"
+        [FormContext]="formContext"
+        [BadgeCount]="GetSectionRowCount('mJWorkflowEnrollments')"
+        [DefaultExpanded]="false">
+        @if (record.IsSaved) {
+        <div>
+            <mj-explorer-entity-data-grid
+                [Params]="BuildRelationshipViewParamsByEntityName('MJ: Workflow Enrollments','AgentID')"
+                [NewRecordValues]="NewRecordValues('MJ: Workflow Enrollments','AgentID')"
+                [AllowLoad]="IsSectionExpanded('mJWorkflowEnrollments')"
+                [ShowToolbar]="true"
+                (Navigate)="OnFormNavigate($event)"
+                (AfterDataLoad)="SetSectionRowCount('mJWorkflowEnrollments', $event.totalRowCount)"
+                >
+            </mj-explorer-entity-data-grid>
+        </div>
+        }
+    </mj-collapsible-panel>
+
+    <!-- Messaging App Agents Section -->
+    <mj-collapsible-panel
+        SectionKey="mJMessagingAppAgents"
+        SectionName="Messaging App Agents"
+        Icon="fa-solid fa-robot"
+        Variant="related-entity"
+        [Form]="this"
+        [FormContext]="formContext"
+        [BadgeCount]="GetSectionRowCount('mJMessagingAppAgents')"
+        [DefaultExpanded]="false">
+        @if (record.IsSaved) {
+        <div>
+            <mj-explorer-entity-data-grid
+                [Params]="BuildRelationshipViewParamsByEntityName('MJ: Messaging App Agents','AgentID')"
+                [NewRecordValues]="NewRecordValues('MJ: Messaging App Agents','AgentID')"
+                [AllowLoad]="IsSectionExpanded('mJMessagingAppAgents')"
+                [ShowToolbar]="true"
+                (Navigate)="OnFormNavigate($event)"
+                (AfterDataLoad)="SetSectionRowCount('mJMessagingAppAgents', $event.totalRowCount)"
+                >
+            </mj-explorer-entity-data-grid>
+        </div>
+        }
+    </mj-collapsible-panel>
+
+    <!-- Inbox Agent Extensions Section -->
+    <mj-collapsible-panel
+        SectionKey="mJInboxAgentExtensions"
+        SectionName="Inbox Agent Extensions"
+        Icon="fa-solid fa-table"
+        Variant="related-entity"
+        [Form]="this"
+        [FormContext]="formContext"
+        [BadgeCount]="GetSectionRowCount('mJInboxAgentExtensions')"
+        [DefaultExpanded]="false">
+        @if (record.IsSaved) {
+        <div>
+            <mj-explorer-entity-data-grid
+                [Params]="BuildRelationshipViewParamsByEntityName('MJ: Inbox Agent Extensions','AIAgentID')"
+                [NewRecordValues]="NewRecordValues('MJ: Inbox Agent Extensions','AIAgentID')"
+                [AllowLoad]="IsSectionExpanded('mJInboxAgentExtensions')"
+                [ShowToolbar]="true"
+                (Navigate)="OnFormNavigate($event)"
+                (AfterDataLoad)="SetSectionRowCount('mJInboxAgentExtensions', $event.totalRowCount)"
                 >
             </mj-explorer-entity-data-grid>
         </div>

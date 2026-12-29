@@ -12,6 +12,7 @@ import {
     ProcessRunSummary,
     ProgressInfo,
     RecordBatch,
+    RecordProgressReport,
     RecordRef,
     RecordResult,
     RunCounts,
@@ -49,6 +50,12 @@ export interface IRecordSetSource {
 
     /** Returns a persistable description of this source for the run header. */
     Describe(): SourceDescriptor;
+
+    /**
+     * Optional cleanup hook called in `RecordSetProcessor.Process`'s `finally` block (e.g., to stop
+     * lease heartbeats, release unsettled claims, and close a Work Queue transport consumer).
+     */
+    Close?(): Promise<void>;
 }
 
 /** Per-record execution context handed to an {@link IRecordProcessor}. */
@@ -72,10 +79,18 @@ export interface RecordProcessorContext {
     /** Skip Dedup Cache lookups (golden-set and consistency evaluations measure the model, not the cache). */
     BypassCache?: boolean;
     /**
-     * The run's stop signal ({@link RecordSetProcessOptions.Signal}), when the caller gave one. A processor doing
-     * long work on a record should pass it on, so that work stops too.
+     * Stop signal for this record: combines the run's {@link RecordSetProcessOptions.Signal} with any
+     * per-record {@link RecordRef.Signal} (e.g. lost lease or in-flight queue cancellation).
      */
     Signal?: AbortSignal;
+    /** 1-based attempt number for this record when supplied by a queue source. */
+    Attempt?: number;
+    /** Maximum attempts before dead-lettering when supplied by a queue source (enables final-attempt commits). */
+    MaxAttempts?: number;
+    /** Queue delivery ID for this record when claimed from a queue source. */
+    DeliveryID?: string;
+    /** Per-record live progress hook forwarded to the source (e.g. buffered into queue heartbeats). */
+    ReportProgress?: (progress: RecordProgressReport) => void;
 }
 
 /** Run-level summary context passed to {@link IRecordProcessor.BuildRunSummary} when a run completes. */
@@ -248,6 +263,13 @@ export interface RecordSetProcessOptions {
     MaxRecords?: number;
     /** Progress callback invoked after each batch. */
     OnProgress?: (progress: ProgressInfo) => void;
+    /**
+     * Pre-batch gate hook invoked before each batch/wave is read and processed. Return
+     * `{ Continue: false, Reason }` to pause the run before executing the next batch (for example,
+     * when a daily spend ceiling is already reached before batch 1). Unlike {@link OnAfterBatch},
+     * a thrown error fails closed and pauses the run rather than continuing.
+     */
+    OnBeforeBatch?: (processed: number) => Promise<{ Continue: boolean; Reason?: string } | null>;
     /**
      * Budget-gate hook invoked after each batch. Return `{ Continue: false, Reason }` to pause the
      * run (e.g. when a per-run cost/item budget is exhausted).

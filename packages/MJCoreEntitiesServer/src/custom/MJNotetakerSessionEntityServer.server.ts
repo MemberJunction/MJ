@@ -34,6 +34,7 @@ export const SERVER_MANAGED_NOTETAKER_SESSION_FIELDS: readonly string[] = Object
     'FailedShardRetentionUntil',
     'AudioDeleteAfterAt',
     'AudioFileID',
+    'LiveAgentSessionID',
     'StartedAt',
     'EndedAt',
     'DurationMs',

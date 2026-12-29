@@ -17,6 +17,8 @@ import {
     ResolvedConfidenceScale,
     ResolveGraphOverlayConfig,
     ResolvedGraphOverlayConfig,
+    ResolveSectionSummaryConfig,
+    ResolvedSectionSummaryConfig,
 } from '@memberjunction/content-pipeline-base';
 
 type SourceTypeField = MJContentSourceTypeEntity_IContentSourceTypeField;
@@ -44,6 +46,8 @@ export interface ResolvedSourceConfiguration {
     Confidence: ResolvedConfidenceScale;
     /** Graph Overlay settings resolved across Content Source Type → Content Source. */
     GraphOverlay: ResolvedGraphOverlayConfig;
+    /** Section Summary settings resolved across Content Source Type → Settings → Content Source. */
+    SectionSummaries: ResolvedSectionSummaryConfig;
     /** `ContentSourceType.DriverClass`. */
     DriverClass: string | null;
     Problems: readonly ConfigurationProblem[];
@@ -79,6 +83,7 @@ export class ContentSourceConfigurationResolver {
             TypeConfiguration: typeConfiguration,
             Confidence: ResolveConfidence(typeConfiguration, configuration),
             GraphOverlay: ResolveGraphOverlayConfig(source.GraphID ?? null, typeConfiguration, configuration),
+            SectionSummaries: ResolveSectionSummaryConfig(typeConfiguration, settings, configuration),
             DriverClass: type?.DriverClass ?? null,
             Problems: problems,
             IsValid: problems.length === 0,

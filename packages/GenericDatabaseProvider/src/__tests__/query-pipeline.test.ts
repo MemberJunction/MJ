@@ -1665,4 +1665,34 @@ describe('GenericDatabaseProvider — query cache keys cover server-set values (
         await provider.testRunExternalQueryWithCache(q, 'SELECT 1', { QueryID: 'q-ext' }, router, mockUser, { Now: '2026-10-14T00:00:00.000Z' });
         expect(fingerprints).not.toHaveBeenCalled();
     });
+
+    it('shares un-scoped external query cache fingerprints while isolating callers with narrowing claims (#7528)', async () => {
+        const q = templatedQuery({ ID: 'q-ext-iso', Name: 'ExternalIso', SQL: 'SELECT 1' }, []);
+        (q as unknown as { ExternalDataSourceID: string }).ExternalDataSourceID = 'eds-1';
+        const router = {
+            GetCacheTTLSeconds: vi.fn(async () => 60),
+            RunQueryExternal: vi.fn(async () => ({ Success: true, Results: [], RowCount: 0, TotalRowCount: 0, ExecutionTime: 0, ErrorMessage: '' })),
+        } as unknown as ExternalDataSourceReadRouter;
+
+        const userB = { ...mockUser, ID: 'user-b-id', Email: 'userb@example.com' } as unknown as UserInfo;
+        await provider.testRunExternalQueryWithCache(q, 'SELECT 1', { QueryID: 'q-ext-iso' }, router, mockUser);
+        await provider.testRunExternalQueryWithCache(q, 'SELECT 1', { QueryID: 'q-ext-iso' }, router, userB);
+        expect(fingerprints).toHaveBeenCalledTimes(2);
+        const fpA = fingerprints.mock.results[0].value as string;
+        const fpB = fingerprints.mock.results[1].value as string;
+        expect(fpA).toBe(fpB);
+        expect(fpA).not.toContain('|rls:');
+
+        // Session-narrowing claims (TenantContext, WidgetGuestContext, APIKeyRowFilters) MUST isolate callers
+        fingerprints.mockClear();
+        const tenantUserA = { ...mockUser, TenantContext: { TenantID: 'tenant-1' } } as unknown as UserInfo;
+        const tenantUserB = { ...userB, TenantContext: { TenantID: 'tenant-2' } } as unknown as UserInfo;
+        await provider.testRunExternalQueryWithCache(q, 'SELECT 1', { QueryID: 'q-ext-iso' }, router, tenantUserA);
+        await provider.testRunExternalQueryWithCache(q, 'SELECT 1', { QueryID: 'q-ext-iso' }, router, tenantUserB);
+        expect(fingerprints).toHaveBeenCalledTimes(2);
+        const fpTenantA = fingerprints.mock.results[0].value as string;
+        const fpTenantB = fingerprints.mock.results[1].value as string;
+        expect(fpTenantA).toContain('|rls:');
+        expect(fpTenantA).not.toBe(fpTenantB);
+    });
 });

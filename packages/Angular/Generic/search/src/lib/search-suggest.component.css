@@ -145,9 +145,31 @@
     text-overflow: ellipsis;
 }
 
+.suggest-result-meta-line {
+    display: flex;
+    align-items: center;
+    gap: 0.35rem;
+    min-width: 0;
+    font-size: 0.72rem;
+    line-height: 1.3;
+}
+
 .suggest-result-entity {
-    font-size: 0.7rem;
     color: var(--mj-text-muted);
+    flex-shrink: 0;
+}
+
+.suggest-result-sep {
+    color: var(--mj-text-disabled);
+    flex-shrink: 0;
+}
+
+.suggest-result-snippet {
+    color: var(--mj-text-secondary);
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    min-width: 0;
 }
 
 /* "How it matched" chip — replaces the old % badge */

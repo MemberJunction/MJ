@@ -1,11 +1,15 @@
-import { describe, expect, it } from 'vitest';
-import { EntityInfo, EntityPermissionInfo, RowLevelSecurityFilterInfo } from '@memberjunction/core';
+import { describe, expect, it, vi } from 'vitest';
+import * as sql from 'mssql';
+import { EntityFieldInfo, EntityInfo, EntityPermissionInfo, RowLevelSecurityFilterInfo, UserInfo, type RowFilterParameterBinder } from '@memberjunction/core';
 import {
     BuildRLSFilterCatalogFromMetadata,
     CompileRLSEntityEnforcementRules,
     GenerateEntityRLSEnforcementPlan,
+    NamedQueryParameter,
+    TypedQueryParameter,
 } from '@memberjunction/generic-database-provider';
-import { SQLServerRLSEnforcementDriver } from '../rlsEnforcementDriver';
+import { SQLServerDialect } from '@memberjunction/sql-dialect';
+import { RewriteEffectivePrincipalsViewToMSTVF, SQLServerRLSEnforcementDriver } from '../rlsEnforcementDriver';
 import { SQLServerDataProvider } from '../SQLServerDataProvider';
 
 function makeEntity(init: {
@@ -14,7 +18,7 @@ function makeEntity(init: {
     SchemaName: string;
     BaseTable: string;
     BaseView: string;
-    Fields: Array<{ Name: string; IsVirtual?: boolean; IsPrimaryKey?: boolean; SQLFullType?: string; Type?: string }>;
+    Fields: Array<{ Name: string; IsVirtual?: boolean; IsComputed?: boolean; IsPrimaryKey?: boolean; SQLFullType?: string; Type?: string }>;
 }): EntityInfo {
     const entity = new EntityInfo({
         ID: init.ID,
@@ -27,6 +31,7 @@ function makeEntity(init: {
         value: init.Fields.map(f => ({
             Name: f.Name,
             IsVirtual: Boolean(f.IsVirtual),
+            IsComputed: Boolean(f.IsComputed),
             IsPrimaryKey: Boolean(f.IsPrimaryKey),
             SQLFullType: f.SQLFullType ?? 'UNIQUEIDENTIFIER',
             Type: f.Type ?? 'uniqueidentifier',
@@ -229,6 +234,11 @@ describe('SQLServerRLSEnforcementDriver', () => {
         expect(plan.EnforcementDDL).toContain('sp_addextendedproperty');
         expect(plan.EnforcementDDL).toContain('sp_updateextendedproperty');
         expect(plan.EnforcementDDL).toContain("HASHBYTES('SHA2_256'");
+        // Exact TVF name list avoids SQL LIKE '_' wildcard prefix collisions (e.g. Conversation vs ConversationDetail, AIAgentUserPolicy vs AIAgentUserPolicyCommunicationChannel)
+        expect(plan.EnforcementDDL).toContain(
+            "o.name IN (N'fn_rls_Conversation_read', N'fn_rls_Conversation_create', N'fn_rls_Conversation_update', N'fn_rls_Conversation_delete')"
+        );
+        expect(plan.EnforcementDDL).not.toContain("LIKE N'fn_rls_Conversation_%'");
 
         const dropDDL = driver.GenerateDropEnforcement(convEntity);
         expect(dropDDL).toContain("N'MJ_RLS_IntegrityDigest'");
@@ -358,5 +368,326 @@ describe('SQLServerRLSEnforcementDriver', () => {
         expect(viewDDL).not.toMatch(/^\s*DROP TABLE/m);
         const dropDDL = driver.GenerateDropEnforcement(entity);
         expect(dropDDL).not.toMatch(/^\s*DROP TABLE/m);
+    });
+
+    it('emits persisted computed UUID column parameters inside WITH SCHEMABINDING inline TVF and security policy', () => {
+        const convWithComputed = makeEntity({
+            ID: CONV_ID,
+            Name: 'MJ: Conversations',
+            SchemaName: '__mj',
+            BaseTable: 'Conversation',
+            BaseView: 'vwConversations',
+            Fields: [
+                { Name: 'ID', IsPrimaryKey: true, SQLFullType: 'UNIQUEIDENTIFIER' },
+                { Name: 'UserID', SQLFullType: 'UNIQUEIDENTIFIER' },
+                { Name: 'LinkedEntityID', SQLFullType: 'UNIQUEIDENTIFIER' },
+                { Name: 'LinkedRecordUUID', IsVirtual: true, IsComputed: true, SQLFullType: 'UNIQUEIDENTIFIER', Type: 'uniqueidentifier' },
+            ],
+        });
+        const ragEntity = makeEntity({
+            ID: '99999999-9999-4999-8999-111111111111',
+            Name: 'MJ: Record Access Grants',
+            SchemaName: '__mj',
+            BaseTable: 'RecordAccessGrant',
+            BaseView: 'vwRecordAccessGrants',
+            Fields: [
+                { Name: 'ID', IsPrimaryKey: true, SQLFullType: 'UNIQUEIDENTIFIER' },
+                { Name: 'EntityID', SQLFullType: 'UNIQUEIDENTIFIER' },
+                { Name: 'RecordUUID', SQLFullType: 'UNIQUEIDENTIFIER' },
+                { Name: 'CanRead', SQLFullType: 'BIT', Type: 'bit' },
+            ],
+        });
+        const filter = new RowLevelSecurityFilterInfo({
+            ID: '88888888-8888-4888-8888-333333333333',
+            Name: 'Computed Key Grant Filter',
+            FilterText:
+                `UserID = '{{UserID}}' OR EXISTS (SELECT 1 FROM [__mj].[RecordAccessGrant] AS [rag] ` +
+                `WHERE [rag].[EntityID] = [LinkedEntityID] AND [rag].[RecordUUID] = [LinkedRecordUUID] AND [rag].[CanRead] = 1)`,
+        });
+        const fullCatalog = BuildRLSFilterCatalogFromMetadata([convWithComputed, ragEntity]);
+        const plan = GenerateEntityRLSEnforcementPlan(
+            driver,
+            convWithComputed,
+            [new EntityPermissionInfo({ EntityID: convWithComputed.ID, RoleID: ROLE_UI, CanRead: true, ReadRLSFilterID: filter.ID })],
+            new Map([[filter.ID, filter]]),
+            fullCatalog,
+            { Mode: 'sensitive' }
+        );
+
+        expect(plan.EffectiveLayer).toBe('Native');
+        expect(plan.EnforcementDDL).toContain('@LinkedRecordUUID UNIQUEIDENTIFIER');
+        expect(plan.EnforcementDDL).toContain('WITH SCHEMABINDING');
+        expect(plan.EnforcementDDL).toContain('[__mj].[fn_rls_Conversation_read]([LinkedEntityID], [LinkedRecordUUID], [UserID]) ON [__mj].[Conversation]');
+        expect(plan.EnforcementDDL).toContain('WITH (STATE = ON, SCHEMABINDING = ON);');
+    });
+
+    it('produces distinct <=120-char index names when long composite column lists share the first 120 characters', () => {
+        const longPrefixCols = [
+            'CanRead',
+            'EntityID',
+            'ExpiresAt',
+            'InheritUpHierarchy',
+            'MaxVisibilityTier',
+            'PrincipalID',
+            'PrincipalType',
+            'PropagatesToLinked',
+        ];
+        const colsA = [...longPrefixCols, 'RecordUUID'];
+        const colsB = [...longPrefixCols, 'RecordUUID', 'SourceKind'];
+        const rulesBase = {
+            Platform: 'sqlserver' as const,
+            EntityName: 'MJ: Record Access Grants',
+            SchemaName: '__mj',
+            BaseTable: 'RecordAccessGrant',
+            BaseView: 'vwRecordAccessGrants',
+            EntitySchema: catalog.Entities[0],
+            Catalog: catalog,
+            Operations: {} as ReturnType<typeof CompileRLSEntityEnforcementRules>['Operations'],
+            NativeOperations: ['Read' as const],
+            ViewOperations: [],
+            AppLayerOnlyOperations: [],
+            DependentViews: [],
+            HasAnyRLSFilter: true,
+            EffectiveLayer: 'Native' as const,
+            BaseTableColumnsUsed: ['ID'],
+            RequiredParentJoins: [],
+            RequiresSelfReferenceHelper: false,
+        };
+        const ddlA = driver.GenerateRequiredIndexes(convEntity, {
+            ...rulesBase,
+            RequiredIndexes: [{ SchemaName: '__mj', TableName: 'RecordAccessGrant', Columns: colsA, Reason: 'Test A' }],
+        });
+        const ddlB = driver.GenerateRequiredIndexes(convEntity, {
+            ...rulesBase,
+            RequiredIndexes: [{ SchemaName: '__mj', TableName: 'RecordAccessGrant', Columns: colsB, Reason: 'Test B' }],
+        });
+
+        const matchA = /CREATE NONCLUSTERED INDEX \[([^\]]+)\]/.exec(ddlA);
+        const matchB = /CREATE NONCLUSTERED INDEX \[([^\]]+)\]/.exec(ddlB);
+        expect(matchA).not.toBeNull();
+        expect(matchB).not.toBeNull();
+        expect(matchA![1].length).toBeLessThanOrEqual(120);
+        expect(matchB![1].length).toBeLessThanOrEqual(120);
+        expect(matchA![1]).not.toBe(matchB![1]);
+    });
+
+    it('rewrites vwUserEffectivePrincipals to fn_mj_rls_user_effective_principals inside SQL Server native TVFs while preserving cross-schema prefix', () => {
+        const crmEntity = makeEntity({
+            ID: '44444444-4444-4444-4444-444444444444',
+            Name: 'CRM: Deals',
+            SchemaName: 'crm',
+            BaseTable: 'Deal',
+            BaseView: 'vwDeals',
+            Fields: [
+                { Name: 'ID', IsPrimaryKey: true, SQLFullType: 'UNIQUEIDENTIFIER' },
+            ],
+        });
+        const grantEntity = makeEntity({
+            ID: '99999999-9999-4999-8999-111111111111',
+            Name: 'MJ: Record Access Grants',
+            SchemaName: '__mj',
+            BaseTable: 'RecordAccessGrant',
+            BaseView: 'vwRecordAccessGrants',
+            Fields: [
+                { Name: 'ID', IsPrimaryKey: true, SQLFullType: 'UNIQUEIDENTIFIER' },
+                { Name: 'EntityID', SQLFullType: 'UNIQUEIDENTIFIER' },
+                { Name: 'RecordUUID', SQLFullType: 'UNIQUEIDENTIFIER' },
+                { Name: 'PrincipalType', SQLFullType: 'NVARCHAR(50)', Type: 'nvarchar' },
+                { Name: 'PrincipalID', SQLFullType: 'UNIQUEIDENTIFIER' },
+                { Name: 'CanRead', SQLFullType: 'BIT', Type: 'bit' },
+            ],
+        });
+        const grantFilter = new RowLevelSecurityFilterInfo({
+            ID: '55555555-5555-4555-8555-555555555555',
+            Name: 'CRM Deal RecordGrant Read',
+            FilterText:
+                `EXISTS (SELECT 1 FROM [__mj].[RecordAccessGrant] AS [rag] ` +
+                `INNER JOIN [__mj].[vwUserEffectivePrincipals] AS [uep] ` +
+                `ON [uep].[PrincipalType] = [rag].[PrincipalType] AND [uep].[PrincipalID] = [rag].[PrincipalID] ` +
+                `WHERE [rag].[EntityID] = '44444444-4444-4444-4444-444444444444' AND [rag].[RecordUUID] = [ID] ` +
+                `AND [rag].[CanRead] = 1 AND [uep].[UserID] = '{{UserID}}')`,
+        });
+        const fullCatalog = BuildRLSFilterCatalogFromMetadata([crmEntity, grantEntity]);
+        const plan = GenerateEntityRLSEnforcementPlan(
+            driver,
+            crmEntity,
+            [new EntityPermissionInfo({ EntityID: crmEntity.ID, RoleID: ROLE_UI, CanRead: true, ReadRLSFilterID: grantFilter.ID })],
+            new Map([[grantFilter.ID, grantFilter]]),
+            fullCatalog,
+            { Mode: 'sensitive', EntityOverrides: { 'CRM: Deals': 'on' } }
+        );
+
+        expect(plan.EffectiveLayer).toBe('Native');
+        expect(plan.EnforcementDDL).toContain(
+            `[__mj].[fn_mj_rls_user_effective_principals](TRY_CONVERT(UNIQUEIDENTIFIER, NULLIF(CONVERT(NVARCHAR(4000), SESSION_CONTEXT(N'mj.user_id')), N'')))`
+        );
+        expect(plan.EnforcementDDL).not.toContain('[vwUserEffectivePrincipals]');
+    });
+
+    it('rewrites app-layer vwUserEffectivePrincipals via RewriteEffectivePrincipalsViewToMSTVF across bracketed, unbracketed, and custom-bound inputs', () => {
+        const clause =
+            `EXISTS (SELECT 1 FROM [__mj].[vwUserEffectivePrincipals] AS [uep] WHERE [uep].[UserID] = @rls_p0) ` +
+            `OR EXISTS (SELECT 1 FROM __mj.vwUserEffectivePrincipals u2 WHERE u2.[UserID] = @rls_p0) ` +
+            `OR EXISTS (SELECT 1 FROM [vwUserEffectivePrincipals] u3 WHERE u3.[UserID] = @rls_p0)`;
+        const rewritten = RewriteEffectivePrincipalsViewToMSTVF(clause, '[__mj]', 'TRY_CONVERT(UNIQUEIDENTIFIER, @rls_p1)');
+        expect(rewritten).toContain('[__mj].[fn_mj_rls_user_effective_principals](TRY_CONVERT(UNIQUEIDENTIFIER, @rls_p1)) AS [uep]');
+        expect(rewritten).toContain('__mj.[fn_mj_rls_user_effective_principals](TRY_CONVERT(UNIQUEIDENTIFIER, @rls_p1)) u2');
+        expect(rewritten).toContain('[__mj].[fn_mj_rls_user_effective_principals](TRY_CONVERT(UNIQUEIDENTIFIER, @rls_p1)) u3');
+        expect(rewritten).not.toMatch(/vwUserEffectivePrincipals/i);
+    });
+
+    it('SQLServerDataProvider rewrites app-layer vwUserEffectivePrincipals to MSTVF based on per-pool capability & stamping mode and invalidates cleanly', async () => {
+        interface ProviderMstvfTestSurface {
+            _pool: sql.ConnectionPool;
+            loadMstvfCapabilityCache(): Promise<void>;
+            ExecuteSQL(query: string, parameters?: unknown, options?: unknown): Promise<unknown>;
+            RewriteRLSClauseForTargetRelation(
+                rlsClause: string,
+                entityInfo: EntityInfo,
+                targetRelationName: string,
+                targetSchemaName?: string,
+                user?: UserInfo,
+                rlsBinder?: RowFilterParameterBinder | null
+            ): string;
+        }
+
+        const clause =
+            `EXISTS (SELECT 1 FROM [__mj].[RecordAccessGrant] AS [rag] ` +
+            `INNER JOIN [__mj].[vwUserEffectivePrincipals] AS [uep] ON [uep].[PrincipalID] = [rag].[PrincipalID] ` +
+            `WHERE [uep].[UserID] = @rls_p0) OR EXISTS (SELECT 1 FROM [__mj].[vwUserEffectivePrincipals] AS [uep2] WHERE [uep2].[UserID] = @rls_p0)`;
+        const userA = new UserInfo(undefined, { ID: '11111111-2222-4333-8444-555555555555', Name: 'Alice', Email: 'alice@example.com' });
+
+        // 1. Bypass / db_owner pool -> binds one parameter and uses MSTVF even when EnableRLSSessionStamping = false
+        const bypassPool = {} as sql.ConnectionPool;
+        const bypassProvider = new SQLServerDataProvider();
+        bypassProvider.EnableRLSSessionStamping = false;
+        const bypassSurface = bypassProvider as unknown as ProviderMstvfTestSurface;
+        bypassSurface._pool = bypassPool;
+        const bypassSpy = vi.fn(async () => [{ CanBypassOrOwner: 1, HasSelect: 1 }]);
+        bypassSurface.ExecuteSQL = bypassSpy;
+        await bypassSurface.loadMstvfCapabilityCache();
+        expect(bypassSpy).toHaveBeenCalledTimes(1);
+
+        const boundCalls: Array<{ token: string; value: string }> = [];
+        const binder: RowFilterParameterBinder = {
+            Bind: (token: string, value: string): string | null => {
+                boundCalls.push({ token, value });
+                return `@rls_p${boundCalls.length}`;
+            },
+        };
+        const bypassSQL = bypassSurface.RewriteRLSClauseForTargetRelation(clause, convEntity, 'vwConversations', '__mj', userA, binder);
+        expect(boundCalls).toEqual([{ token: 'UserID', value: userA.ID }]);
+        expect(bypassSQL).toContain('[__mj].[fn_mj_rls_user_effective_principals](TRY_CONVERT(UNIQUEIDENTIFIER, @rls_p1)) AS [uep]');
+        expect(bypassSQL).toContain('[__mj].[fn_mj_rls_user_effective_principals](TRY_CONVERT(UNIQUEIDENTIFIER, @rls_p1)) AS [uep2]');
+        expect(bypassSQL).not.toContain('vwUserEffectivePrincipals');
+
+        // Null binder falls back cleanly to literal TRY_CONVERT(UNIQUEIDENTIFIER, N'...')
+        const bypassLiteralSQL = bypassSurface.RewriteRLSClauseForTargetRelation(clause, convEntity, 'vwConversations', '__mj', userA, null);
+        expect(bypassLiteralSQL).toContain(`TRY_CONVERT(UNIQUEIDENTIFIER, N'${userA.ID}')`);
+
+        // 2. Non-bypass stamped login with SELECT -> uses SESSION_CONTEXT without extra parameter binding
+        const svcPool = {} as sql.ConnectionPool;
+        const svcProvider = new SQLServerDataProvider();
+        svcProvider.EnableRLSSessionStamping = true;
+        const svcSurface = svcProvider as unknown as ProviderMstvfTestSurface;
+        svcSurface._pool = svcPool;
+        svcSurface.ExecuteSQL = vi.fn(async () => [{ CanBypassOrOwner: 0, HasSelect: 1 }]);
+        await svcSurface.loadMstvfCapabilityCache();
+        const svcSQL = svcSurface.RewriteRLSClauseForTargetRelation(clause, convEntity, 'vwConversations', '__mj', userA, binder);
+        expect(boundCalls).toHaveLength(1);
+        expect(svcSQL).toContain("SESSION_CONTEXT(N'mj.user_id')");
+        expect(svcSQL).not.toContain('vwUserEffectivePrincipals');
+
+        // 3. Unpermitted / pre-migration pool -> fails closed to original vwUserEffectivePrincipals
+        const restrictedPool = {} as sql.ConnectionPool;
+        const restrictedProvider = new SQLServerDataProvider();
+        restrictedProvider.EnableRLSSessionStamping = true;
+        const restrictedSurface = restrictedProvider as unknown as ProviderMstvfTestSurface;
+        restrictedSurface._pool = restrictedPool;
+        const restrictedSpy = vi.fn(async () => [{ CanBypassOrOwner: 0, HasSelect: 0 }]);
+        restrictedSurface.ExecuteSQL = restrictedSpy;
+        await restrictedSurface.loadMstvfCapabilityCache();
+        expect(
+            restrictedSurface.RewriteRLSClauseForTargetRelation(clause, convEntity, 'vwConversations', '__mj', userA, binder)
+        ).toContain('[vwUserEffectivePrincipals]');
+
+        // Invalidating pool clears cached capability so subsequent load probes again
+        SQLServerDataProvider.InvalidateViewColumnOrderCache(restrictedPool);
+        await restrictedSurface.loadMstvfCapabilityCache();
+        expect(restrictedSpy).toHaveBeenCalledTimes(2);
+    });
+
+    it('SQLServerDataProvider binds supported SQL types as TypedQueryParameter and falls back to NamedQueryParameter for unsupported types', () => {
+        const provider = new SQLServerDataProvider() as unknown as {
+            BindTypedOrNamedKeyParameter(
+                dialect: SQLServerDialect,
+                field: EntityFieldInfo | undefined,
+                value: unknown,
+                needsQuotes: boolean,
+                fieldName: string | undefined,
+                entityName: string,
+                paramIndex: number
+            ): { placeholder: string; parameter: unknown };
+        };
+        const dialect = new SQLServerDialect();
+
+        const varcharField = { Name: 'Code', Type: 'varchar', Length: 50, MaxLength: 50, Precision: 0, Scale: 0 } as unknown as EntityFieldInfo;
+        const typedRes = provider.BindTypedOrNamedKeyParameter(dialect, varcharField, 'ABC-123', true, 'Code', 'Widgets', 0);
+        expect(typedRes.placeholder).toBe('@mj_p0');
+        expect(typedRes.parameter).toBeInstanceOf(TypedQueryParameter);
+        expect((typedRes.parameter as TypedQueryParameter).SQLType).toBe('VARCHAR(50)');
+
+        const xmlField = { Name: 'Payload', Type: 'xml', Length: -1, MaxLength: -1, Precision: 0, Scale: 0 } as unknown as EntityFieldInfo;
+        const fallbackRes = provider.BindTypedOrNamedKeyParameter(dialect, xmlField, '<a/>', true, 'Payload', 'Widgets', 1);
+        expect(fallbackRes.placeholder).toBe('@p1');
+        expect(fallbackRes.parameter).toBeInstanceOf(NamedQueryParameter);
+        expect((fallbackRes.parameter as NamedQueryParameter).Value).toBe('<a/>');
+    });
+
+    it('Pillar 2 & 3: injects IS_MEMBER bypass + NOT(ExemptRole) startup guards into depth-1 subqueries and queries UserEffectivePrincipal directly without MSTVF rewrite', () => {
+        const grantEntity = makeEntity({
+            ID: '99999999-9999-4999-8999-111111111111',
+            Name: 'MJ: Record Access Grants',
+            SchemaName: '__mj',
+            BaseTable: 'RecordAccessGrant',
+            BaseView: 'vwRecordAccessGrants',
+            Fields: [
+                { Name: 'ID', IsPrimaryKey: true, SQLFullType: 'UNIQUEIDENTIFIER' },
+                { Name: 'EntityID', SQLFullType: 'UNIQUEIDENTIFIER' },
+                { Name: 'RecordUUID', SQLFullType: 'UNIQUEIDENTIFIER' },
+                { Name: 'PrincipalType', SQLFullType: 'NVARCHAR(50)', Type: 'nvarchar' },
+                { Name: 'PrincipalID', SQLFullType: 'UNIQUEIDENTIFIER' },
+                { Name: 'CanRead', SQLFullType: 'BIT', Type: 'bit' },
+            ],
+        });
+        const uepFilter = new RowLevelSecurityFilterInfo({
+            ID: '88888888-8888-4888-8888-999999999999',
+            Name: 'Direct UEP Table Filter',
+            FilterText:
+                `[UserID] = '{{UserID}}' OR [ID] IN (` +
+                `SELECT [rag].[RecordUUID] FROM [__mj].[RecordAccessGrant] AS [rag] ` +
+                `INNER JOIN [__mj].[UserEffectivePrincipal] AS [uep] ` +
+                `ON [uep].[PrincipalType] = [rag].[PrincipalType] AND [uep].[PrincipalID] = [rag].[PrincipalID] ` +
+                `WHERE [uep].[UserID] = '{{UserID}}' AND ([uep].[ExpiresAt] IS NULL OR [uep].[ExpiresAt] > GETUTCDATE()) AND [rag].[CanRead] = 1)`,
+        });
+        const fullCatalog = BuildRLSFilterCatalogFromMetadata([convEntity, grantEntity]);
+        const plan = GenerateEntityRLSEnforcementPlan(
+            driver,
+            convEntity,
+            [
+                new EntityPermissionInfo({ EntityID: convEntity.ID, RoleID: ROLE_ADMIN, CanRead: true }),
+                new EntityPermissionInfo({ EntityID: convEntity.ID, RoleID: ROLE_UI, CanRead: true, ReadRLSFilterID: uepFilter.ID }),
+            ],
+            new Map([[uepFilter.ID, uepFilter]]),
+            fullCatalog,
+            { Mode: 'sensitive' }
+        );
+        expect(plan.EffectiveLayer).toBe('Native');
+        // Pillar 2: reads materialized UserEffectivePrincipal table directly — NO MSTVF rewrite
+        expect(plan.EnforcementDDL).toContain('[__mj].[UserEffectivePrincipal]');
+        expect(plan.EnforcementDDL).not.toContain('fn_mj_rls_user_effective_principals');
+        // Pillar 3: depth-1 subquery WHERE clause carries IS_MEMBER bypass + NOT(ExemptRole) startup guard
+        expect(plan.EnforcementDDL).toContain("WHERE (IS_MEMBER(N'mj_rls_bypass') = 0 AND NOT (");
+        expect(plan.EnforcementDDL).toContain(ROLE_ADMIN.toLowerCase());
     });
 });

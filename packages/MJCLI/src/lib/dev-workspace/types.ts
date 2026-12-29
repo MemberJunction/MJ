@@ -200,16 +200,20 @@ export interface ResolvedLockEntry {
   /** Concrete resolved version (peer-suffix stripped), e.g. `1.64.1` or `2.0.0-beta.3`. */
   Version: string;
   /**
-   * For at-depth `@types/*` entries only: the package names that depend on this
+   * For at-depth entries: the immediate package names that depend on this
    * resolution, where the lockfile makes parentage derivable (npm v3 nesting
    * paths; pnpm v9 snapshot dependencies). Undefined/empty = parentage unknown
-   * (hoisted or importer-direct) — treated as legitimate. Used to exclude
-   * `@types` that exist ONLY beneath registry copies of family packages: those
-   * graphs cannot exist in the generated workspace, where family packages are
-   * workspace-linked, so they are not pin authority.
+   * (hoisted or importer-direct) — treated as legitimate.
    */
   Dependents?: string[];
-  /** For DIRECT entries only: the importer that declares it, repo-relative (`.` = the repo root). */
+  /**
+   * For deeply nested npm resolutions (`node_modules/A/node_modules/B/node_modules/X`),
+   * all ancestor package names on the single nesting path above this entry so a copy
+   * beneath a shadowed family package (`A -> B -> X`) is excluded even when `B` is not
+   * itself a family package.
+   */
+  Ancestors?: string[];
+  /** For DIRECT entries (and importer-scoped npm nested resolutions): the repo-relative importer path (`.` = repo root). */
   Importer?: string;
 }
 
@@ -236,6 +240,37 @@ export interface MemberLockfile {
    */
   Resolutions: ResolvedLockEntry[];
   Skipped: LockfileSkip[];
+  /**
+   * Optional normalized dependency edges from each pnpm importer path (`'.'`, `'packages/CLI'`, …)
+   * to its direct resolved `name@version` targets (including aliased deps). Present when parsed
+   * from a pnpm lockfile with a `snapshots:` graph so pin authority can be computed by reachability
+   * from included importers while pruning shadowed family subgraphs.
+   */
+  ImporterEdges?: Record<string, string[]>;
+  /**
+   * Optional normalized dependency edges from each pnpm snapshot `parent@version` to its resolved
+   * `child@version` dependencies. Present when parsed from a pnpm lockfile carrying `snapshots:`.
+   */
+  SnapshotEdges?: Record<string, string[]>;
+  /**
+   * Optional declared `peerDependencies` semver ranges per resolved `name@version` package entry,
+   * used to ensure same-line pin lifting never violates an active consumer's peer range (e.g.
+   * `@opentelemetry/core@1.30.1` declaring `@opentelemetry/api: ">=1.0.0 <1.10.0"`).
+   */
+  PeerRanges?: Record<string, Record<string, string>>;
+  /**
+   * Optional declared `dependencies` / `optionalDependencies` semver ranges per resolved
+   * `name@version` package entry (populated from npm `package-lock.json`, where package
+   * manifests record transitive dependency specifiers; pnpm v9 `snapshots:` record resolved
+   * versions only). Used so same-line pin lifting and blocked-range overrides never violate a
+   * transitive consumer's declared range (e.g. exact `1.1.0`).
+   */
+  DependencyRanges?: Record<string, Record<string, string>>;
+  /**
+   * Optional declared semver specifiers per importer (`importerPath -> { depName: specifier }`),
+   * used to ensure same-line pin lifting never overrides an exact or upper-bounded direct declaration.
+   */
+  DirectSpecifiers?: Record<string, Record<string, string>>;
 }
 
 /** A committed lockfile in a format the derivation does not read — reported loudly, never a silent zero. */

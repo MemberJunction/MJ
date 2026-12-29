@@ -12,7 +12,11 @@ import {
     ValidateConnectedAccountTenantId,
 } from '@memberjunction/core-entities';
 import { CredentialEngine } from '@memberjunction/credentials';
-import type { ProviderCredentialsBase } from '@memberjunction/communication-types';
+import {
+    ComputeMissingScopes,
+    ParseScopeList,
+    type ProviderCredentialsBase,
+} from '@memberjunction/communication-types';
 import { UserCache } from '@memberjunction/generic-database-provider';
 import { EscapeSQLString, GetGlobalObjectStore, IsValidUUID, SafeJSONParse, UUIDsEqual } from '@memberjunction/global';
 
@@ -67,10 +71,62 @@ export interface ConnectedAccountOAuthAppCredentials {
 export interface BrokenDelegatedConnectionInfo {
     readonly ConnectedAccountID: string;
     readonly Provider: string;
+    readonly AccountTypeCode?: string | null;
     readonly TypeID?: string;
     readonly Status: Extract<MJUserConnectedAccountEntity['Status'], 'Connected' | 'Error' | 'Expired' | 'Revoked'>;
     readonly LastError: string | null;
     readonly FailureDetail?: string | null;
+    readonly GrantedScopes?: readonly string[] | null;
+    /** Exact denial reason that prevented delegated access (e.g. `'not_bound_or_disabled'`, `'scope_denied'`, `'type_disabled'`). */
+    readonly DenialReason?: string | null;
+    /** Required scopes denied by the binding or missing from the token when `DenialReason === 'scope_denied'`. */
+    readonly MissingScopes?: readonly string[] | null;
+}
+
+/** Optional caller and denial context passed to {@link IUserDelegatedOAuthTokenResolver.InspectBrokenDelegatedConnection}. */
+export interface InspectBrokenDelegatedConnectionOptions {
+    readonly SkipMailboxScopeCheck?: boolean;
+    /** Exact denial reason already determined by {@link IUserDelegatedOAuthTokenResolver.ResolveTokenDecisionForCommunicationProvider}. */
+    readonly DenialReason?: string | null;
+    /** Specific connected account ID selected by the preceding denial decision (prevents inspecting the wrong row on multi-account types). */
+    readonly ConnectedAccountID?: string | null;
+    /** Server-stamped calling agent ID so binding/scope denials can be diagnosed truthfully. */
+    readonly AgentId?: string | null;
+    /** Display name of the calling agent (e.g. `'Pepper'`) for clear user-facing error messages. */
+    readonly AgentName?: string | null;
+    /** Server-stamped calling application ID for binding diagnostics. */
+    readonly ApplicationId?: string | null;
+    /** Required OAuth scopes for the denied operation (surfaced on `scope_denied`). */
+    readonly RequiredScopes?: readonly string[];
+    /** When `true`, evaluates explicit binding access if `DenialReason` was not precomputed. */
+    readonly RequireExplicitBinding?: boolean;
+}
+
+/** Shared truthful error copy when a calling agent lacks an enabled connected-account binding. */
+export function FormatAgentNotBoundMessage(providerDisplayName: string, agentName?: string | null): string {
+    const cleanAgent = agentName?.trim() || null;
+    const subject = cleanAgent ? `Agent '${cleanAgent}'` : 'This agent';
+    return `${subject} does not have access to your connected '${providerDisplayName}' account yet. Grant access in My Agents → Connected Accounts or My Connected Accounts.`;
+}
+
+/** Shared truthful error copy when a connected-account binding denies one or more required OAuth scopes. */
+export function FormatScopeDeniedMessage(
+    providerDisplayName: string,
+    deniedScopes: readonly string[],
+    agentName?: string | null,
+    fallbackContext: string = 'the requested permissions'
+): string {
+    const cleanAgent = agentName?.trim() || null;
+    const subject = cleanAgent ? `Agent '${cleanAgent}'` : 'This agent';
+    const scopeText = deniedScopes.length > 0 ? deniedScopes.join(', ') : fallbackContext;
+    return `${subject} is not permitted to use required '${providerDisplayName}' scope(s) (${scopeText}) on your connected account. Update the allowed scopes in My Agents → Connected Accounts or My Connected Accounts.`;
+}
+
+/** Shared truthful error copy when a connected-account binding has malformed `AllowedScopesJSON`. */
+export function FormatInvalidBindingScopesMessage(providerDisplayName: string, agentName?: string | null): string {
+    const cleanAgent = agentName?.trim() || null;
+    const agentSuffix = cleanAgent ? ` for agent '${cleanAgent}'` : '';
+    return `The scope configuration on your '${providerDisplayName}' connected account binding${agentSuffix} is invalid. Review and re-save its permissions in My Agents → Connected Accounts or My Connected Accounts.`;
 }
 
 /** Stored OAuth JSON envelope inside `MJ: User Connected Account Tokens.EncryptedTokenJSON`. */
@@ -130,12 +186,23 @@ export interface DelegatedOAuthResolveOptions {
     readonly ApplicationId?: string | null;
     readonly RequiredScopes?: readonly string[];
     readonly RequireExplicitBinding?: boolean;
+    /** Optional specific `MJ: User Connected Accounts.ID` to bind resolution to (never falls back to another account). */
+    readonly ConnectedAccountID?: string | null;
+    /**
+     * When `true`, skips the mailbox-only `EnterpriseScopeMode === 'UtilityMailboxesOnly'` gate
+     * on `MJ: Communication Providers` while still enforcing `Status`, `AllowUserDelegatedOAuth`,
+     * `AllowedEmailDomains`, and `AllowedOAuthTenantIDs`. Set by non-mailbox surfaces such as
+     * Microsoft Teams chat where Exchange mailbox posture does not govern delegated chat access.
+     */
+    readonly SkipMailboxScopeCheck?: boolean;
 }
 
 /** Resolved active delegated OAuth token belonging strictly to the authenticated user. */
 export interface UserDelegatedOAuthToken {
     /** Display name of the resolved `MJ: User Connected Account Types` record (e.g. `'Microsoft 365'`, `'Google'`). */
     readonly Provider: string;
+    /** Canonical `Code` of the connected account type (e.g. `'microsoft365'`, `'google'`). */
+    readonly AccountTypeCode?: string | null;
     readonly TypeID: string;
     readonly ConnectedAccountID: string;
     readonly ExternalEmail: string | null;
@@ -143,12 +210,23 @@ export interface UserDelegatedOAuthToken {
     readonly AccessToken: string;
     readonly ExpiresAt: Date | null;
     readonly AllowedScopes?: readonly string[] | null;
+    /** Scopes granted by the OAuth provider on this connected account / token. */
+    readonly GrantedScopes?: readonly string[] | null;
 }
 
 /** Discriminated resolution outcome preventing silent escalation to org credentials when a user account is denied or expired. */
 export type DelegatedOAuthResolutionDecision =
     | { readonly Status: 'resolved'; readonly Token: UserDelegatedOAuthToken }
-    | { readonly Status: 'denied'; readonly Reason: string }
+    | {
+          readonly Status: 'denied';
+          readonly Reason: string;
+          readonly ConnectedAccountID?: string;
+          readonly Provider?: string;
+          readonly AccountTypeCode?: string | null;
+          readonly GrantedScopes?: readonly string[] | null;
+          readonly RequiredScopes?: readonly string[];
+          readonly MissingScopes?: readonly string[];
+      }
     | { readonly Status: 'no_account' };
 
 /** Injectable resolver seam for looking up (and refreshing) a user's personal delegated OAuth token. */
@@ -168,7 +246,8 @@ export interface IUserDelegatedOAuthTokenResolver {
     InspectBrokenDelegatedConnection?(
         communicationProviderName: string,
         contextUser: UserInfo,
-        metadataProvider?: IMetadataProvider
+        metadataProvider?: IMetadataProvider,
+        options?: InspectBrokenDelegatedConnectionOptions
     ): Promise<BrokenDelegatedConnectionInfo | null>;
 }
 
@@ -485,6 +564,135 @@ export function MapConnectedAccountProviderToCommunicationProviderName(
     }
 }
 
+/** Maps a communication provider or connected account name to its canonical `MJ: User Connected Account Types.Code`. */
+export function MapCommunicationProviderToAccountTypeCode(
+    providerName: string | null | undefined
+): string | null {
+    const normalized = (providerName ?? '').trim().toLowerCase();
+    if (!normalized) {
+        return null;
+    }
+    if (
+        normalized === 'microsoft graph' ||
+        normalized === 'msgraph' ||
+        normalized === 'microsoft 365' ||
+        normalized === 'microsoft365'
+    ) {
+        return 'microsoft365';
+    }
+    if (normalized === 'gmail' || normalized === 'google') {
+        return 'google';
+    }
+    if (normalized === 'slack') {
+        return 'slack';
+    }
+    if (normalized === 'zoom') {
+        return 'zoom';
+    }
+    return null;
+}
+
+const NON_MAILBOX_IDENTITY_SCOPES = new Set<string>([
+    'openid',
+    'profile',
+    'email',
+    'offline_access',
+    'user.read',
+    'user.readbasic.all',
+    'https://www.googleapis.com/auth/userinfo.email',
+    'https://www.googleapis.com/auth/userinfo.profile',
+]);
+
+const NON_MAILBOX_CHAT_OR_MEETING_PREFIXES: readonly string[] = [
+    'team.',
+    'channel.',
+    'channelmessage.',
+    'chat.',
+    'chatmessage.',
+    'onlinemeetings.',
+    'onlinemeetingtranscript.',
+    'https://www.googleapis.com/auth/chat.',
+    'https://www.googleapis.com/auth/meetings.',
+];
+
+/**
+ * Returns `true` when a single OAuth scope token is a non-mailbox identity, team chat,
+ * or online-meeting scope permitted even under `EnterpriseScopeMode = 'UtilityMailboxesOnly'`.
+ */
+export function IsNonMailboxOrIdentityScope(rawScope: string): boolean {
+    const lower = rawScope.trim().toLowerCase();
+    if (!lower) {
+        return false;
+    }
+    return (
+        NON_MAILBOX_IDENTITY_SCOPES.has(lower) ||
+        NON_MAILBOX_CHAT_OR_MEETING_PREFIXES.some((prefix) => lower.startsWith(prefix))
+    );
+}
+
+/**
+ * Filters a delimited or array OAuth scope list down to strictly non-mailbox identity,
+ * team chat, and online-meeting scopes (stripping any `Mail.*`, `Calendars.*`, `gmail.*`, etc.).
+ */
+export function FilterNonMailboxScopes(
+    scopes: string | readonly string[] | null | undefined,
+    delimiter: string = ' '
+): string {
+    return ParseScopeList(scopes)
+        .filter((scope) => IsNonMailboxOrIdentityScope(scope))
+        .join(delimiter);
+}
+
+/**
+ * Returns `true` when `scopes` is non-empty and EVERY scope is strictly a non-mailbox identity,
+ * team chat, or online-meeting scope (no Mail / Calendar / Gmail scopes). Used so organizations
+ * with `EnterpriseScopeMode = 'UtilityMailboxesOnly'` for email mailboxes can still connect
+ * delegated Microsoft Teams / Google Chat accounts without weakening mailbox restrictions.
+ */
+export function AreScopesNonMailboxOnly(scopes: string | readonly string[] | null | undefined): boolean {
+    const parsed = ParseScopeList(scopes);
+    if (parsed.length === 0) {
+        return false;
+    }
+    let hasNonIdentityScope = false;
+    for (const rawScope of parsed) {
+        const lower = rawScope.trim().toLowerCase();
+        if (!lower) {
+            continue;
+        }
+        if (NON_MAILBOX_IDENTITY_SCOPES.has(lower)) {
+            continue;
+        }
+        if (NON_MAILBOX_CHAT_OR_MEETING_PREFIXES.some((prefix) => lower.startsWith(prefix))) {
+            hasNonIdentityScope = true;
+            continue;
+        }
+        return false;
+    }
+    return hasNonIdentityScope;
+}
+
+/**
+ * Inspects already-granted OAuth scopes on a connected account / token against the scopes
+ * required for an operation so callers know the exact `MissingScopes` before or after failure.
+ */
+export function InspectDelegatedAccountScopes(
+    grantedScopes: string | readonly string[] | null | undefined,
+    requiredScopes: readonly string[]
+): {
+    readonly HasAllRequired: boolean;
+    readonly GrantedScopes: string[];
+    readonly MissingScopes: string[];
+} {
+    const parsedGranted = ParseScopeList(grantedScopes);
+    const missing = ComputeMissingScopes(requiredScopes, parsedGranted);
+    return {
+        HasAllRequired: missing.length === 0,
+        GrantedScopes: parsedGranted,
+        MissingScopes: missing,
+    };
+}
+
 /** Builds per-request provider credentials carrying the user's delegated Bearer token with env fallback disabled. */
 export function BuildDelegatedProviderCredentials(
     token: UserDelegatedOAuthToken,
@@ -697,8 +905,10 @@ export async function ReadUpdatedPeerConnectedToken(params: {
     if (!peerAccess || (peerExpiry && peerExpiry.getTime() <= params.NowMs)) {
         return null;
     }
+    const peerGrantedScopes = ParseScopeList(freshAccount.GrantedScopes || peerPayload?.scope);
     return {
         Provider: params.TypeName,
+        AccountTypeCode: MapCommunicationProviderToAccountTypeCode(params.TypeName),
         TypeID: freshAccount.TypeID ?? params.TypeId,
         ConnectedAccountID: freshAccount.ID,
         ExternalEmail: freshAccount.ExternalEmail?.trim() || null,
@@ -706,5 +916,6 @@ export async function ReadUpdatedPeerConnectedToken(params: {
         AccessToken: peerAccess,
         ExpiresAt: peerExpiry,
         AllowedScopes: params.AllowedScopes,
+        GrantedScopes: peerGrantedScopes.length > 0 ? peerGrantedScopes : null,
     };
 }

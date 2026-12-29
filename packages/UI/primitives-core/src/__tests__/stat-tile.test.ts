@@ -54,7 +54,16 @@ describe('ComputeStatTileProps', () => {
     expect(compact.Sparkline.NormalizedPoints).toHaveLength(4);
     expect(compact.Sparkline.SvgPolylinePoints).toContain('0,22');
     expect(compact.Sparkline.SvgPolylinePoints).toContain('100,2');
-    expect(compact.CssVars['--_mj-stat-tile-min-height']).toBe('var(--mj-control-height-xs)');
+    expect(compact.CssVars['--_mj-stat-tile-padding']).toBe('var(--mj-stat-tile-xs-padding, var(--mj-space-2))');
+    expect(compact.CssVars['--_mj-stat-tile-gap']).toBe('var(--mj-stat-tile-xs-gap, var(--mj-space-2))');
+    expect(compact.CssVars['--_mj-stat-tile-min-height']).toBe(
+      'var(--mj-stat-tile-xs-min-height, var(--mj-control-height-xs))',
+    );
+    expect(compact.CssVars['--_mj-card-explicit-padding']).toBeUndefined();
+    expect(compact.CssVars['--_mj-card-explicit-gap']).toBeUndefined();
+    expect(compact.CssVars['--_mj-metric-min-height']).toBeUndefined();
+    expect(compact.CssVars['--_mj-metric-gap']).toBeUndefined();
+    expect(compact.CssVars['--_mj-tone-bg']).toContain('--mj-card-bg');
     expect(compact.Classes).toEqual([
       'mj-stat-tile',
       'mj-stat-tile-xs',
@@ -98,5 +107,35 @@ describe('ComputeStatTileProps', () => {
     const slotOnlySpark = ComputeStatTileProps({ HasSparkline: true });
     expect(slotOnlySpark.Sparkline.Enabled).toBe(true);
     expect(slotOnlySpark.Sparkline.SvgPolylinePoints).toBe('');
+  });
+
+  it('routes padding, gap, and min-height through sized public tokens on non-default sizes and leaves md unset for base tokens', () => {
+    const md = ComputeStatTileProps({ Size: 'md' });
+    expect(md.CssVars['--_mj-stat-tile-padding']).toBeUndefined();
+    expect(md.CssVars['--_mj-stat-tile-gap']).toBeUndefined();
+    expect(md.CssVars['--_mj-stat-tile-min-height']).toBeUndefined();
+    expect(md.CssVars['--_mj-card-explicit-padding']).toBeUndefined();
+    expect(md.CssVars['--_mj-card-explicit-gap']).toBeUndefined();
+
+    const sm = ComputeStatTileProps({ Size: 'sm' });
+    expect(sm.CssVars['--_mj-stat-tile-padding']).toBe('var(--mj-stat-tile-sm-padding, var(--mj-space-3))');
+    expect(sm.CssVars['--_mj-stat-tile-gap']).toBe('var(--mj-stat-tile-sm-gap, var(--mj-space-3))');
+    expect(sm.CssVars['--_mj-stat-tile-min-height']).toBe(
+      'var(--mj-stat-tile-sm-min-height, var(--mj-control-height-sm))',
+    );
+
+    const lg = ComputeStatTileProps({ Size: 'lg' });
+    expect(lg.CssVars['--_mj-stat-tile-padding']).toBe('var(--mj-stat-tile-lg-padding, var(--mj-space-6))');
+    expect(lg.CssVars['--_mj-stat-tile-gap']).toBe('var(--mj-stat-tile-lg-gap, var(--mj-space-4))');
+    expect(lg.CssVars['--_mj-stat-tile-min-height']).toBe(
+      'var(--mj-stat-tile-lg-min-height, var(--mj-control-height-lg))',
+    );
+
+    const custom = ComputeStatTileProps({ Size: 'xxl' });
+    expect(custom.CssVars['--_mj-stat-tile-padding']).toBe('var(--mj-stat-tile-xxl-padding, var(--mj-space-4))');
+    expect(custom.CssVars['--_mj-stat-tile-gap']).toBe('var(--mj-stat-tile-xxl-gap, var(--mj-space-3))');
+    expect(custom.CssVars['--_mj-stat-tile-min-height']).toBe(
+      'var(--mj-stat-tile-xxl-min-height, var(--mj-control-height-md))',
+    );
   });
 });

@@ -112,6 +112,11 @@ export abstract class BaseBrowserAdapter {
         return '';
     }
 
+    /** Current data-request activity, or undefined when only document load state is available. */
+    public get IsNetworkQuiet(): boolean | undefined {
+        return undefined;
+    }
+
     /**
      * Wait until the page reaches a given load state.
      *
@@ -173,6 +178,26 @@ export abstract class BaseBrowserAdapter {
     public async ExtractInteractiveElements(): Promise<InteractiveElement[]> {
         // No-op default — adapters with a live page override this.
         return [];
+    }
+
+    /**
+     * Returns the interactive elements of the whole page, including those far outside the
+     * viewport (for example, low in a long scrolling list). The indices of this list are not
+     * valid for `ClickElement`/`TypeIntoElement`; use the selectors.
+     */
+    public async ExtractAllInteractiveElements(): Promise<InteractiveElement[]> {
+        return [];
+    }
+
+    /**
+     * Resolve the meaningful interactive/clickable DOM element under viewport
+     * coordinates `(x, y)` before executing a coordinate click. Returns `null`
+     * when the point hits empty/non-interactive space or when no live DOM is
+     * available. Additive and non-throwing.
+     */
+    public async ExtractElementAtPoint(_x: number, _y: number): Promise<InteractiveElement | null> {
+        // No-op default — adapters with a live page override this.
+        return null;
     }
 
     /**

@@ -55,10 +55,21 @@ import { BaseRealtimeModel, type AIAPIKey, type IRealtimeSession, type RealtimeU
 import { AIEngineBase, ReadCostLines, ReadRealtimeUsageRecord, RoundCost, type RealtimeUsageRecord } from '@memberjunction/ai-engine-base';
 import type { MJAIAgentEntityExtended, MJAIModelEntityExtended } from '@memberjunction/ai-core-plus';
 import {
+    BuildInteractiveSurfaceFraming,
+    BuildRealtimeAgentFraming,
+    BuildRealtimeAppControlGuidance,
+    DESKTOP_CONTROL_NOTE_PROMPT_NAME,
+    DESKTOP_CONTROL_VISION_PLANNER_PROMPT_NAME,
+    IDENTITY_FRAMING_PROMPT_NAME,
+    INTERACTIVE_SURFACE_FRAMING_PROMPT_NAME,
     REALTIME_AGENT_TYPE_NAME,
     RealtimeClientSessionService,
     ReadRealtimeVideoOutputRow,
     RealtimeModelShowsAvatar,
+    RenderIdentityFramingFromMetadata,
+    RenderInteractiveSurfaceFramingFromMetadata,
+    ResolveDesktopControlNoteTemplate,
+    ResolveRealtimePromptTemplate,
     SqlRealtimeRecordingLedger,
     type PrepareClientSessionInput,
     type RealtimeSessionParamsPrep,
@@ -1785,23 +1796,25 @@ export const RealtimeDeterministicChecks: NamedCheck[] = [
                     AssertEqual(loser.Reason, OFFER_UNAVAILABLE, `Losing accept must receive OFFER_UNAVAILABLE, got ${loser.Reason}`);
                 }
             } finally {
-                if (ctx.Pool) {
-                    const s = ctx.Schema ?? '__mj';
-                    const offerIDs = [offer.OfferID, raceOffer1ID, raceOffer2ID].filter(Boolean).map(id => `'${id}'`).join(',');
-                    if (offerIDs.length > 0) {
-                        await ctx.Pool.request().query(`
-                            DELETE FROM [${s}].[InteractionOffer] WHERE ID IN (${offerIDs});
-                        `).catch(() => undefined);
+                const s = ctx.Schema ?? '__mj';
+                const offerIDs = [offer.OfferID, raceOffer1ID, raceOffer2ID].filter(Boolean).map(id => `'${id}'`).join(',');
+                const isPg = ctx.Provider instanceof DatabaseProviderBase && ctx.Provider.PlatformKey === 'postgresql';
+                const qt = (name: string): string => isPg ? `"${s}"."${name}"` : `[${s}].[${name}]`;
+                const qc = (name: string): string => isPg ? `"${name}"` : `[${name}]`;
+                const execCleanup = async (sql: string): Promise<void> => {
+                    if (ctx.Pool) {
+                        await ctx.Pool.request().query(sql).catch(() => undefined);
+                    } else if (ctx.Provider instanceof DatabaseProviderBase) {
+                        await ctx.Provider.ExecuteSQL(sql).catch(() => undefined);
                     }
-                    if (raceInteractionID) {
-                        await ctx.Pool.request().query(`
-                            DELETE FROM [${s}].[Interaction] WHERE ID = '${raceInteractionID}';
-                        `).catch(() => undefined);
-                    }
-                    await ctx.Pool.request().query(`
-                        DELETE FROM [${s}].[Interaction] WHERE RoomName = '${roomName}';
-                    `).catch(() => undefined);
+                };
+                if (offerIDs.length > 0) {
+                    await execCleanup(`DELETE FROM ${qt('InteractionOffer')} WHERE ${qc('ID')} IN (${offerIDs});`);
                 }
+                if (raceInteractionID) {
+                    await execCleanup(`DELETE FROM ${qt('Interaction')} WHERE ${qc('ID')} = '${raceInteractionID}';`);
+                }
+                await execCleanup(`DELETE FROM ${qt('Interaction')} WHERE ${qc('RoomName')} = '${roomName}';`);
             }
             console.log('      → durable offer creation, user authorization, and CAS guard hold (including real DB race)');
         }
@@ -2187,6 +2200,82 @@ export const RealtimeDeterministicChecks: NamedCheck[] = [
                 }
             }
             console.log('      → conversation soft-delete preserved session ConversationID and parent run delete cascaded ParentRunID = NULL (#6010); fixtures removed');
+        }
+    },
+    {
+        Id: 'realtime-deterministic.RD21',
+        Name: 'RD21: realtime & desktop-control prompts exist in metadata, render all Nunjucks branches cleanly, and omit ControlDesktop by default',
+        Fn: async (ctx): Promise<void> => {
+            await AIEngine.Instance.Config(false, ctx.User);
+
+            const requiredPromptNames = [
+                IDENTITY_FRAMING_PROMPT_NAME,
+                INTERACTIVE_SURFACE_FRAMING_PROMPT_NAME,
+                DESKTOP_CONTROL_NOTE_PROMPT_NAME,
+                DESKTOP_CONTROL_VISION_PLANNER_PROMPT_NAME,
+            ];
+            const missing = requiredPromptNames.filter((name) => ResolveRealtimePromptTemplate(name) === null);
+            if (missing.length === requiredPromptNames.length) {
+                SkipCheck('realtime & desktop-control prompt metadata has not been synced to this database');
+            }
+            Assert(missing.length === 0, `expected all realtime & desktop-control prompts to be synced and Active; missing: ${missing.join(', ')}`);
+
+            // Identity framing renders from metadata across direct-tools & colleagues branches with no leaked template tokens
+            const identityDefault = RenderIdentityFramingFromMetadata({
+                TargetName: 'Test Agent',
+                InvokeTargetAgentToolName: 'invoke-target-agent',
+                HasDirectTools: false,
+                Colleagues: [],
+                InteractiveSurfaceClause: '',
+            });
+            Assert(identityDefault !== null && identityDefault.includes('FIRST PERSON as Test Agent'), 'identity framing did not render from metadata');
+            Assert(!identityDefault!.includes('{{') && !identityDefault!.includes('{%'), 'identity framing leaked unrendered Nunjucks tokens');
+            Assert(identityDefault === BuildRealtimeAgentFraming('Test Agent', '', [], false), 'BuildRealtimeAgentFraming diverged from metadata template');
+
+            const identityWithToolsAndColleagues = BuildRealtimeAgentFraming(
+                'Test Agent',
+                '',
+                [{ name: 'Analyst', description: 'runs analytics', disclosure: 'mention' }],
+                true
+            );
+            Assert(identityWithToolsAndColleagues.includes('directly-available tools'), 'hasDirectTools branch missing');
+            Assert(identityWithToolsAndColleagues.includes('"Analyst" — runs analytics'), 'colleagues branch missing');
+            Assert(!identityWithToolsAndColleagues.includes('{{') && !identityWithToolsAndColleagues.includes('{%'), 'identity framing leaked template tokens');
+
+            // Interactive surface & app-control guidance omit ControlDesktop by default and include it only when opted in
+            const contextToolOnly = [{ Name: 'ContextTool', Description: 'ctx', ParametersSchema: {} }];
+            const surfaceDefault = RenderInteractiveSurfaceFramingFromMetadata({
+                InvokeTargetAgentToolName: 'invoke-target-agent',
+                HasOtherSurfaces: false,
+                HasContextTool: true,
+                SupportsDesktopControl: false,
+                AppControlOnly: false,
+            });
+            Assert(surfaceDefault !== null && !surfaceDefault.includes('ControlDesktop'), 'default interactive surface framing must omit ControlDesktop');
+            Assert(!surfaceDefault!.includes('{{') && !surfaceDefault!.includes('{%'), 'surface framing leaked Nunjucks tokens');
+            Assert(surfaceDefault === BuildInteractiveSurfaceFraming(contextToolOnly, false), 'BuildInteractiveSurfaceFraming(false) diverged from metadata');
+            Assert(!BuildRealtimeAppControlGuidance(false).includes('ControlDesktop'), 'BuildRealtimeAppControlGuidance(false) must omit ControlDesktop');
+
+            const surfaceDesktop = BuildInteractiveSurfaceFraming(contextToolOnly, true);
+            Assert(surfaceDesktop.includes('ControlDesktop') && surfaceDesktop.includes('run_goal'), 'BuildInteractiveSurfaceFraming(true) must include ControlDesktop');
+            Assert(BuildRealtimeAppControlGuidance(true).includes('ControlDesktop'), 'BuildRealtimeAppControlGuidance(true) must include ControlDesktop');
+
+            // Desktop-control session note resolves cleanly
+            const desktopNote = ResolveDesktopControlNoteTemplate();
+            Assert(desktopNote !== null && desktopNote.includes('ControlDesktop') && desktopNote.includes('run_goal'), 'desktop control note did not resolve cleanly');
+
+            // Desktop Control - Vision Planner prompt carries JSON response format and active model bindings
+            const plannerPrompt = (AIEngine.Instance.Prompts ?? []).find(
+                (p) => p.Name?.trim().toLowerCase() === DESKTOP_CONTROL_VISION_PLANNER_PROMPT_NAME.toLowerCase() && p.Status === 'Active'
+            );
+            Assert(!!plannerPrompt, `${DESKTOP_CONTROL_VISION_PLANNER_PROMPT_NAME} prompt not found in AIEngine`);
+            AssertEqual(plannerPrompt!.ResponseFormat, 'JSON', 'vision planner prompt must use ResponseFormat JSON');
+            const plannerBindings = (AIEngine.Instance.PromptModels ?? []).filter(
+                (pm) => UUIDsEqual(pm.PromptID, plannerPrompt!.ID) && pm.Status === 'Active'
+            );
+            Assert(plannerBindings.length >= 1, 'vision planner prompt must have at least one active MJ: AI Prompt Models binding');
+
+            console.log(`      → verified all 4 realtime/desktop-control prompts, Nunjucks branches, ControlDesktop opt-in gating, and ${plannerBindings.length} vision-planner model binding(s)`);
         }
     }
 ];

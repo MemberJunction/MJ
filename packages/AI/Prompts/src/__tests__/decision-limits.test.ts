@@ -129,6 +129,38 @@ describe('MergeChunkedDecisionResults', () => {
     it('has no usage when no chunk reported any', () => {
         expect(MergeChunkedDecisionResults([chunk({}), chunk({})]).Usage).toBeUndefined();
     });
+
+    it('preserves null-vs-zero semantics when summing thinkingTokens across chunks', () => {
+        const usageWith = (prompt: number, completion: number, thinking?: number): ModelUsage => {
+            const usage = new ModelUsage(prompt, completion);
+            if (thinking !== undefined) {
+                usage.thinkingTokens = thinking;
+            }
+            return usage;
+        };
+
+        const allUnreported = MergeChunkedDecisionResults([
+            chunk({ a: { Kind: 'Likelihood', Probability: 0.2 } }, usageWith(10, 5)),
+            chunk({ b: { Kind: 'Likelihood', Probability: 0.8 } }, usageWith(15, 7)),
+        ]);
+        expect(allUnreported.Usage?.thinkingTokens).toBeUndefined();
+
+        const explicitZero = MergeChunkedDecisionResults([
+            chunk({ a: { Kind: 'Likelihood', Probability: 0.2 } }, usageWith(10, 5)),
+            chunk({ b: { Kind: 'Likelihood', Probability: 0.8 } }, usageWith(15, 7, 0)),
+        ]);
+        expect(explicitZero.Usage?.thinkingTokens).toBe(0);
+
+        const mixed = MergeChunkedDecisionResults([
+            chunk({ a: { Kind: 'Likelihood', Probability: 0.2 } }, usageWith(10, 5)),
+            chunk({ b: { Kind: 'Likelihood', Probability: 0.5 } }, usageWith(12, 6, 0)),
+            chunk({ c: { Kind: 'Likelihood', Probability: 0.9 } }, usageWith(15, 8, 19)),
+            chunk({ d: { Kind: 'Likelihood', Probability: 0.1 } }, usageWith(8, 4, 11)),
+        ]);
+        expect(mixed.Usage?.promptTokens).toBe(45);
+        expect(mixed.Usage?.completionTokens).toBe(23);
+        expect(mixed.Usage?.thinkingTokens).toBe(30);
+    });
 });
 
 describe('DescribeDecisionMediaForRun', () => {

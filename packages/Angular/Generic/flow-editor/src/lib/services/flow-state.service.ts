@@ -1,95 +1,60 @@
 import { Injectable } from '@angular/core';
+import { DiagramHistoryStack } from '@memberjunction/diagram-core';
 import { FlowNode, FlowConnection, FlowSnapshot } from '../interfaces/flow-types';
 
+/** Default undo/redo depth preserved for `<mj-flow-editor>` interactive editing sessions. */
+const DEFAULT_FLOW_HISTORY_LIMIT = 50;
+
 /**
- * Snapshot-based undo/redo state management for the flow editor.
- * Stores complete state snapshots on each change for reliable undo/redo.
+ * Snapshot-based undo/redo state management for `<mj-flow-editor>`, backed by
+ * `@memberjunction/diagram-core`'s deep-cloning `DiagramHistoryStack`.
  */
 @Injectable()
 export class FlowStateService {
-  private undoStack: FlowSnapshot[] = [];
-  private redoStack: FlowSnapshot[] = [];
-  private maxStackSize = 50;
+  private readonly history = new DiagramHistoryStack<FlowSnapshot>(DEFAULT_FLOW_HISTORY_LIMIT);
 
-  get CanUndo(): boolean {
-    return this.undoStack.length > 0;
+  public get CanUndo(): boolean {
+    return this.history.CanUndo;
   }
 
-  get CanRedo(): boolean {
-    return this.redoStack.length > 0;
+  public get CanRedo(): boolean {
+    return this.history.CanRedo;
   }
 
-  get UndoCount(): number {
-    return this.undoStack.length;
+  public get UndoCount(): number {
+    return this.history.UndoCount;
   }
 
-  get RedoCount(): number {
-    return this.redoStack.length;
+  public get RedoCount(): number {
+    return this.history.RedoCount;
   }
 
   /**
    * Push the current state before making a change.
    * Call this BEFORE modifying nodes/connections so the previous state is saved.
    */
-  PushState(nodes: FlowNode[], connections: FlowConnection[]): void {
-    const snapshot = this.createSnapshot(nodes, connections);
-    this.undoStack.push(snapshot);
-    if (this.undoStack.length > this.maxStackSize) {
-      this.undoStack.shift();
-    }
-    // Any new action clears the redo stack
-    this.redoStack = [];
+  public PushState(nodes: FlowNode[], connections: FlowConnection[]): void {
+    this.history.Push({ Nodes: nodes, Connections: connections });
   }
 
   /**
    * Undo the last change. Returns the previous state snapshot.
    * The caller must pass the CURRENT state so it can be pushed to redo.
    */
-  Undo(currentNodes: FlowNode[], currentConnections: FlowConnection[]): FlowSnapshot | null {
-    if (!this.CanUndo) {
-      return null;
-    }
-    // Push current state to redo
-    this.redoStack.push(this.createSnapshot(currentNodes, currentConnections));
-    // Pop and return previous state
-    return this.undoStack.pop()!;
+  public Undo(currentNodes: FlowNode[], currentConnections: FlowConnection[]): FlowSnapshot | null {
+    return this.history.Undo({ Nodes: currentNodes, Connections: currentConnections });
   }
 
   /**
    * Redo the last undone change. Returns the restored state snapshot.
    * The caller must pass the CURRENT state so it can be pushed to undo.
    */
-  Redo(currentNodes: FlowNode[], currentConnections: FlowConnection[]): FlowSnapshot | null {
-    if (!this.CanRedo) {
-      return null;
-    }
-    // Push current state to undo
-    this.undoStack.push(this.createSnapshot(currentNodes, currentConnections));
-    // Pop and return redo state
-    return this.redoStack.pop()!;
+  public Redo(currentNodes: FlowNode[], currentConnections: FlowConnection[]): FlowSnapshot | null {
+    return this.history.Redo({ Nodes: currentNodes, Connections: currentConnections });
   }
 
-  /** Clear all undo/redo history */
-  Clear(): void {
-    this.undoStack = [];
-    this.redoStack = [];
-  }
-
-  private createSnapshot(nodes: FlowNode[], connections: FlowConnection[]): FlowSnapshot {
-    return {
-      Nodes: nodes.map(n => this.cloneNode(n)),
-      Connections: connections.map(c => ({ ...c, Data: c.Data ? { ...c.Data } : undefined }))
-    };
-  }
-
-  private cloneNode(node: FlowNode): FlowNode {
-    return {
-      ...node,
-      Position: { ...node.Position },
-      Size: node.Size ? { ...node.Size } : undefined,
-      Ports: node.Ports.map(p => ({ ...p })),
-      Badges: node.Badges ? node.Badges.map(b => ({ ...b })) : undefined,
-      Data: node.Data ? { ...node.Data } : undefined
-    };
+  /** Clear all undo/redo history. */
+  public Clear(): void {
+    this.history.Clear();
   }
 }

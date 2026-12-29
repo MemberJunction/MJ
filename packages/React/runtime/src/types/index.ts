@@ -53,7 +53,7 @@ export interface CompileOptions {
   componentCode: string;
   /** Optional styles to inject */
   styles?: ComponentStyles;
-  /** Source language (`'jsx'` or `'tsx'`); omitted defaults to `'jsx'` (Gate G9). */
+  /** Source language (`'jsx'`, `'tsx'`, or `'ts'`); omitted defaults to `'jsx'` (Gate G9). */
   codeLanguage?: ComponentLanguage;
   /** Whether to use production mode optimizations */
   production?: boolean;
@@ -65,8 +65,8 @@ export interface CompileOptions {
   /** Library dependencies that the component requires */
   libraries?: ComponentLibraryDependency[];
   
-  /** Child component dependencies that the component requires */
-  dependencies?: Array<{ name: string; code?: string }>;
+  /** Child component or utility dependencies that the component requires */
+  dependencies?: Array<{ name: string; code?: string; language?: ComponentLanguage; type?: string }>;
 
   /**
    * Required, metadata for all possible libraries allowed by the system
@@ -135,6 +135,10 @@ export interface ComponentProps {
   utilities: any;
   /** Callback functions */
   callbacks: any;
+  /** Host-injected MJ UI Primitives registry (strictly isolated from `components`). */
+  primitives?: object;
+  /** Host-injected MJ Display registry (13 pure L1R widgets + DataViewer/UserViewViewer/QueryViewer). */
+  displays?: Record<string, unknown>;
   /** Child components available for use */
   components?: Record<string, any>;
   /** Component styles */

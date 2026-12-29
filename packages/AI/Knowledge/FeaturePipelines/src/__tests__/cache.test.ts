@@ -1,7 +1,7 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 import { FeatureValueCacheService, FeatureValueKeyError, FeatureValueSaveError } from '../cache/FeatureValueCacheService';
 import { FeatureValueKey, type FeatureValueKeyInput } from '../spec/feature-value-key';
-import type { EntityTransactionScope, UserInfo, IMetadataProvider, RunQueryParams, RunViewParams } from '@memberjunction/core';
+import type { EntityTransactionScope, UserInfo, IMetadataProvider, RunQueryParams, RunViewParams, WriteConstraintViolation } from '@memberjunction/core';
 import { FEATURE_VALUE_LOCK_QUERIES } from '../cache/feature-value-locks';
 
 /**
@@ -105,7 +105,14 @@ describe('FeatureValueCacheService', () => {
         logErrorSpy.mockClear();
     });
     /** The provider the cache calls run on; the mocked RunView ignores it. */
-    const lookupProvider = stubProvider(vi.fn());
+    const getCacheRow = vi.fn();
+    const lookupProvider = stubProvider(getCacheRow);
+    /** The stored row a hit is counted on: loaded fresh, separate from the copy the lookup returned. */
+    function storedCacheRow(fields: { HitCount: number; Save?: ReturnType<typeof vi.fn>; LatestResult?: { CompleteMessage: string } }) {
+        const row = { CheckPermissions: () => true, InnerLoad: vi.fn().mockResolvedValue(true), Save: vi.fn().mockResolvedValue(true), ...fields };
+        getCacheRow.mockResolvedValue(row);
+        return row;
+    }
 
     describe('computeCacheKey', () => {
         it('computes deterministic key hash and legible display with KeyFields', async () => {
@@ -139,8 +146,7 @@ describe('FeatureValueCacheService', () => {
     });
 
     describe('Lookup and BatchLookup', () => {
-        it('returns cached entry and increments HitCount on valid cache hit', async () => {
-            const mockSave = vi.fn().mockResolvedValue(true);
+        it('returns the cached entry and counts the hit on the stored row', async () => {
             const mockEntry = {
                 ID: 'cache-1',
                 KeyHash: 'key-abc',
@@ -148,8 +154,10 @@ describe('FeatureValueCacheService', () => {
                 Reasoning: 'Role title contains Director and Marketing',
                 HitCount: 3,
                 ExpiresAt: null,
-                Save: mockSave,
+                Save: vi.fn(),
             };
+            // Another server counted hits since this reader's query ran
+            const stored = storedCacheRow({ HitCount: 7 });
 
             MockRunView.mockResults = [mockEntry];
 
@@ -166,8 +174,9 @@ describe('FeatureValueCacheService', () => {
 
             expect(result).toBeDefined();
             expect(result?.ID).toBe('cache-1');
-            expect(mockEntry.HitCount).toBe(4);
-            expect(mockSave).toHaveBeenCalled();
+            await vi.waitFor(() => expect(stored.Save).toHaveBeenCalledTimes(1));
+            expect(stored.HitCount).toBe(8);
+            expect(mockEntry.Save).not.toHaveBeenCalled(); // the caller's own copy is not written
         });
 
         it('discards and ignores expired cache entries', async () => {
@@ -223,6 +232,28 @@ describe('FeatureValueCacheService', () => {
             expect(mockSave).not.toHaveBeenCalled();
         });
 
+        it('counts the hits of a batch one at a time, not all at once', async () => {
+            let running = 0;
+            let peak = 0;
+            const stored = storedCacheRow({ HitCount: 0, Save: vi.fn(async () => {
+                peak = Math.max(peak, ++running);
+                await new Promise((resolve) => setTimeout(resolve, 1));
+                running--;
+                return true;
+            }) });
+            const keys = ['k1', 'k2', 'k3', 'k4'];
+            MockRunView.mockResults = keys.map((k) => ({ ID: `cache-${k}`, KeyHash: k, OutputsJSON: '{}', HitCount: 0, ExpiresAt: null }));
+
+            const hits = await FeatureValueCacheService.Instance.BatchLookup({
+                promptID: 'prompt-1', promptVersionHash: 'p', constraintHash: 'c', aiModelID: 'model-1', parametersHash: 'params-1',
+                provider: lookupProvider, keyHashes: keys, contextUser: mockUser,
+            });
+
+            expect(hits.size).toBe(4);
+            await vi.waitFor(() => expect(stored.Save).toHaveBeenCalledTimes(4));
+            expect(peak).toBe(1);
+        });
+
         it('matches a prompt without an Active model on AIModelID IS NULL', async () => {
             const mockRunView = MockRunView;
             await FeatureValueCacheService.Instance.Lookup({
@@ -257,17 +288,19 @@ describe('FeatureValueCacheService', () => {
         });
 
         it('logs a hit count that cannot be saved and still returns the entry', async () => {
-            const mockEntry = { ID: 'cache-3', KeyHash: 'key-3', OutputsJSON: '{}', HitCount: 0, ExpiresAt: null,
-                Save: vi.fn().mockResolvedValue(false), LatestResult: { CompleteMessage: 'deadlock victim' } };
+            const mockEntry = { ID: 'cache-3', KeyHash: 'key-3', OutputsJSON: '{}', HitCount: 0, ExpiresAt: null };
+            const stored = storedCacheRow({ HitCount: 0, Save: vi.fn().mockResolvedValue(false), LatestResult: { CompleteMessage: 'deadlock victim' } });
+            const consoleError = vi.spyOn(console, 'error').mockImplementation(() => undefined);
             MockRunView.mockResults = [mockEntry];
             const result = await FeatureValueCacheService.Instance.Lookup({
                 promptID: 'prompt-1', promptVersionHash: 'p-hash-1', constraintHash: 'c-hash-1', aiModelID: 'model-1',
                 parametersHash: 'params-1', keyHash: 'key-3', contextUser: mockUser, provider: lookupProvider,
             });
             expect(result?.ID).toBe('cache-3');
-            expect(mockEntry.Save).toHaveBeenCalledTimes(1);
-            await vi.waitFor(() => expect(logErrorSpy).toHaveBeenCalled());
-            expect(logErrorSpy).toHaveBeenCalledWith(expect.stringContaining("failed updating HitCount on cache 'cache-3': deadlock victim"));
+            await vi.waitFor(() => expect(consoleError).toHaveBeenCalled());
+            expect(stored.Save).toHaveBeenCalledTimes(1);
+            expect(consoleError.mock.calls.flat().join(' ')).toContain('deadlock victim');
+            consoleError.mockRestore();
         });
     });
 
@@ -437,16 +470,21 @@ describe('FeatureValueCacheService', () => {
 
         // a writer the lock did not serialise opened the identity's row between this write's lock and its insert
         describe('an insert that fails on an open-row index', () => {
-            const duplicate = "Cannot insert duplicate key row in object '__mj.FeatureValue' with unique index 'UQ_FeatureValue_OpenPipeline'. The duplicate key value is (rp-1, abc).";
+            const driverError = "Cannot insert duplicate key row in object '__mj.FeatureValue' with unique index 'UQ_FeatureValue_OpenPipeline'. The duplicate key value is (rp-1, abc).";
+            const violation: WriteConstraintViolation = {
+                Kind: 'unique', EntityName: 'MJ: Feature Values', FieldNames: ['RecordProcessID', 'ValueKeyHash'], RelatedEntityName: null,
+            };
+            /** `BaseEntity.LatestResult` of a save that returned false on a duplicate key: a plain sentence and the typed violation. */
+            const refused = { CompleteMessage: 'A Feature Value with this Record Process and Value Key Hash already exists.', ConstraintViolation: violation };
             const stored = (valueText: string) => ({ ID: 'fv-5', FeatureName: 'SeniorityLevel', ...noValue, ValueText: valueText, Reasoning: 'another run', Confidence: 0.5 });
 
             it.each([
-                ['returns false', () => vi.fn().mockResolvedValue(false)],
-                ['rejects', () => vi.fn().mockRejectedValue(new Error(duplicate))],
-            ])('counts it Unchanged when the save %s and the open row read again holds the same typed value', async (_how, makeSave) => {
+                ['returns false', () => vi.fn().mockResolvedValue(false), refused],
+                ['rejects', () => vi.fn().mockRejectedValue(new Error(driverError)), null],
+            ])('counts it Unchanged when the save %s and the open row read again holds the same typed value', async (_how, makeSave, latestResult) => {
                 MockRunView.queue = [[], [stored('Director')]];
                 const save = makeSave();
-                const provider = stubProvider(vi.fn().mockResolvedValue({ NewRecord: vi.fn(), Save: save, LatestResult: { CompleteMessage: duplicate } }));
+                const provider = stubProvider(vi.fn().mockResolvedValue({ NewRecord: vi.fn(), Save: save, LatestResult: latestResult }));
                 const outcome = await FeatureValueCacheService.Instance.RecordFeatureValues(params(provider));
                 expect(outcome).toEqual({ Upserted: 0, Unchanged: 1, Closed: 0, Previous: { SeniorityLevel: null } });
                 expect(save).toHaveBeenCalledTimes(1);
@@ -457,11 +495,10 @@ describe('FeatureValueCacheService', () => {
 
             it('throws the save error when the open row another writer stored holds a different value', async () => {
                 MockRunView.queue = [[], [stored('Manager')]];
-                const provider = stubProvider(vi.fn().mockResolvedValue({ NewRecord: vi.fn(), Save: vi.fn().mockResolvedValue(false),
-                    LatestResult: { CompleteMessage: duplicate } }));
+                const provider = stubProvider(vi.fn().mockResolvedValue({ NewRecord: vi.fn(), Save: vi.fn().mockResolvedValue(false), LatestResult: refused }));
                 const failure = FeatureValueCacheService.Instance.RecordFeatureValues(params(provider));
                 await expect(failure).rejects.toBeInstanceOf(FeatureValueSaveError);
-                await expect(failure).rejects.toMatchObject({ ProviderMessage: duplicate });
+                await expect(failure).rejects.toMatchObject({ ProviderMessage: refused.CompleteMessage });
             });
 
             it('throws a rejected save that is not a duplicate key without re-reading', async () => {
@@ -470,6 +507,81 @@ describe('FeatureValueCacheService', () => {
                 const failure = FeatureValueCacheService.Instance.RecordFeatureValues(params(provider));
                 await expect(failure).rejects.toMatchObject({ ProviderMessage: 'deadlock victim' });
                 expect(MockRunView.calls).toHaveLength(1);
+            });
+
+            it('wraps speculative InsertOpen save in a nested savepoint inside a PostgreSQL ambient transaction so conflict recovery never hits 25P02', async () => {
+                let depth = 0;
+                let aborted = false;
+                let abortedAtDepth: number | null = null;
+                const events: string[] = [];
+
+                MockRunView.queue = [[], [stored('Director')]];
+                const origRunView = MockRunView.prototype.RunView;
+                const runViewSpy = vi.spyOn(MockRunView.prototype, 'RunView').mockImplementation(async function (this: InstanceType<typeof MockRunView>, viewParams: RunViewParams) {
+                    if (aborted) {
+                        return { Success: false, Results: [], ErrorMessage: '25P02: current transaction is aborted' };
+                    }
+                    return origRunView.call(this, viewParams);
+                });
+
+                const pgProvider = {
+                    SupportsEntityTransactions: true,
+                    get IsInTransaction(): boolean {
+                        return depth > 0;
+                    },
+                    BeginEntityTransaction: async (): Promise<EntityTransactionScope> => {
+                        if (aborted) {
+                            throw new Error('25P02: current transaction is aborted');
+                        }
+                        depth++;
+                        const myDepth = depth;
+                        events.push(`tx:begin:${myDepth}`);
+                        return {
+                            IsNested: myDepth > 1,
+                            Commit: async (): Promise<void> => {
+                                if (aborted) {
+                                    throw new Error('25P02: cannot commit/release in aborted transaction');
+                                }
+                                events.push(`tx:commit:${myDepth}`);
+                                depth--;
+                            },
+                            Rollback: async (): Promise<void> => {
+                                events.push(`tx:rollback:${myDepth}`);
+                                if (abortedAtDepth !== null && abortedAtDepth >= myDepth) {
+                                    aborted = false;
+                                    abortedAtDepth = null;
+                                }
+                                depth--;
+                            },
+                        };
+                    },
+                    RunQuery: vi.fn(),
+                    EntityByID: vi.fn(() => undefined),
+                    GetEntityObject: vi.fn().mockResolvedValue({
+                        NewRecord: vi.fn(),
+                        Save: vi.fn().mockImplementation(async () => {
+                            if (aborted) {
+                                return false;
+                            }
+                            aborted = true;
+                            abortedAtDepth = depth;
+                            return false;
+                        }),
+                        LatestResult: refused,
+                    }),
+                } as Partial<IMetadataProvider> as IMetadataProvider;
+
+                try {
+                    const outcome = await FeatureValueCacheService.Instance.RecordFeatureValues(params(pgProvider));
+                    expect(outcome).toEqual({ Upserted: 0, Unchanged: 1, Closed: 0, Previous: { SeniorityLevel: null } });
+                    expect(aborted).toBe(false);
+                    expect(depth).toBe(0);
+                    expect(events).toContain('tx:begin:2');
+                    expect(events).toContain('tx:rollback:2');
+                    expect(events.at(-1)).toBe('tx:commit:1');
+                } finally {
+                    runViewSpy.mockRestore();
+                }
             });
         });
     });

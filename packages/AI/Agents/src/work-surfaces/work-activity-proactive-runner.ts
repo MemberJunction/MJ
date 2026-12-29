@@ -125,12 +125,20 @@ export async function RunProactiveDelegationForUser(params: {
                 ownerUser,
                 { provider }
             );
-            userPolicyCeiling = lookup.policy
-                ? {
-                      Status: lookup.policy.Status,
-                      CoordinationMode: lookup.policy.CoordinationMode,
-                  }
-                : null;
+            if (lookup.status === 'error') {
+                // Fail closed on transient policy lookup errors so Paused/Disabled policies are never relaxed.
+                userPolicyCeiling = {
+                    Status: 'Paused',
+                    CoordinationMode: 'Observer',
+                };
+            } else {
+                userPolicyCeiling = lookup.policy
+                    ? {
+                          Status: lookup.policy.Status,
+                          CoordinationMode: lookup.policy.CoordinationMode,
+                      }
+                    : null;
+            }
         }
         const resolvedPolicy = ResolveEffectiveProactiveDelegationPolicy(userPolicyCeiling, rawPolicy);
         // G3 hard-off default: until F14 closes, AutoWithinBounds is clamped to Off unless explicitly overridden.

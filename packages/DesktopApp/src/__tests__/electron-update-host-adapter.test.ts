@@ -164,4 +164,64 @@ describe('ElectronUpdateHostAdapter (P18 background staging + quitAndInstall + w
         expect(adapter.CurrentSnapshot.status).toBe('idle');
         expect(adapter.CurrentSnapshot.error?.code).toBe('signature-invalid');
     });
+
+    it('stages and applies an autoUpdater release >= minSupportedClientVersion when ResolvePolicy enforces a hard update (P1-1)', async () => {
+        const autoUpdater = new FakeAutoUpdaterHost();
+        autoUpdater.NextCheckResult = {
+            UpdateAvailable: true,
+            Version: '6.5.0',
+            ReleaseNotesUrl: 'https://releases.acme-assoc.org/desktop/6.5.0',
+        };
+        const adapter = new ElectronUpdateHostAdapter({
+            AutoUpdater: autoUpdater,
+            CurrentVersion: '6.3.0',
+            ResolvePolicy: async () => ({
+                MinSupportedClientVersion: '6.5.0',
+                ReleaseNotesUrl: 'https://releases.acme-assoc.org/desktop/6.5.0',
+            }),
+        });
+
+        const snap = await adapter.CheckForUpdates();
+        expect(autoUpdater.CheckCalls).toBe(1);
+        expect(snap.status).toBe('ready-to-apply');
+        expect(snap.targetVersion).toBe('6.5.0');
+
+        await adapter.ApplyUpdate();
+        expect(autoUpdater.QuitAndInstallCalls).toHaveLength(1);
+    });
+
+    it('falls back to store-upgrade-required when autoUpdater feed version is still below minSupportedClientVersion and recovers on retry (P1-1)', async () => {
+        const autoUpdater = new FakeAutoUpdaterHost();
+        autoUpdater.NextCheckResult = {
+            UpdateAvailable: true,
+            Version: '6.4.0',
+        };
+        const adapter = new ElectronUpdateHostAdapter({
+            AutoUpdater: autoUpdater,
+            CurrentVersion: '6.3.0',
+            ResolvePolicy: async () => ({
+                MinSupportedClientVersion: '6.5.0',
+            }),
+        });
+
+        // Feed only has 6.4.0 (< 6.5.0) -> must fall back to store-upgrade-required without downloading
+        const blocked = await adapter.CheckForUpdates();
+        expect(autoUpdater.CheckCalls).toBe(1);
+        expect(autoUpdater.DownloadCalls).toBe(0);
+        expect(blocked.status).toBe('store-upgrade-required');
+
+        // Feed later publishes 6.5.1 (>= 6.5.0) -> retry transitions store-upgrade-required -> ready-to-apply
+        autoUpdater.NextCheckResult = {
+            UpdateAvailable: true,
+            Version: '6.5.1',
+        };
+        const recovered = await adapter.CheckForUpdates();
+        expect(autoUpdater.CheckCalls).toBe(2);
+        expect(autoUpdater.DownloadCalls).toBe(1);
+        expect(recovered.status).toBe('ready-to-apply');
+        expect(recovered.targetVersion).toBe('6.5.1');
+
+        await adapter.ApplyUpdate();
+        expect(autoUpdater.QuitAndInstallCalls).toHaveLength(1);
+    });
 });

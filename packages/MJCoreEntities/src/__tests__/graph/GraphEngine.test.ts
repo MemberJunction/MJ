@@ -470,7 +470,7 @@ describe('GraphEngine', () => {
             const first = await engine.Subgraph('MJ Canon', canonSeed, { Depth: 1 }, analyst);
             expect(first.Nodes.map((n) => n.RecordID)).toContain('acc-rls');
             expect(provider.ReadsOf('MJ: Graph Edges')).toHaveLength(1);
-            expect(provider.ReadsOf('MJ: Graph Edges')[0].MaxRows).toBeUndefined(); // preload read, not bounded step read
+            expect(provider.ReadsOf('MJ: Graph Edges')[0].MaxRows).toBe(100_000); // keyset preload page size, not bounded step read (1000)
 
             provider.ReadLog = [];
             const second = await engine.Subgraph('MJ Canon', canonSeed, { Depth: 2 }, analyst);
@@ -822,6 +822,28 @@ describe('GraphEngine', () => {
                 expect(unknown.Found).toBe(false);
                 expect(unknown.Message).toContain('was not found or is not active');
             });
+
+            it('resolves a visible direct-hop target before MaxNodes neighbor truncation while still enforcing visibility', async () => {
+                const accounts: Array<{ ID: string; Name: string }> = [];
+                const edges = [];
+                for (let i = 0; i < 12; i++) {
+                    const id = `a-sib-${String(i).padStart(2, '0')}`;
+                    accounts.push({ ID: id, Name: id });
+                    edges.push(StoredEdge(IDS.GraphCanon, IDS.EdgeTypeRelated, 'Related To', NODE.Concept(IDS.ConceptOpenAr), NODE.Account(id), 0.9));
+                }
+                accounts.push({ ID: 'z-target', Name: 'Direct Target' });
+                edges.push(StoredEdge(IDS.GraphCanon, IDS.EdgeTypeRelated, 'Related To', NODE.Concept(IDS.ConceptOpenAr), NODE.Account('z-target'), 0.9));
+                const provider = providerWith({ 'MJ: Graph Edges': edges, Accounts: accounts });
+
+                const engine = await configure(provider);
+                const found = await engine.FindPath('MJ Canon', canonSeed[0], NODE.Account('z-target'), { MaxNodes: 5 }, analyst);
+                expect(found.Found).toBe(true);
+                expect(found.Nodes.map((n) => n.RecordID)).toEqual([IDS.ConceptOpenAr, 'z-target']);
+
+                provider.HiddenFor[analyst.ID] = ['Accounts|z-target'];
+                const denied = await engine.FindPath('MJ Canon', canonSeed[0], NODE.Account('z-target'), { MaxNodes: 5 }, analyst);
+                expect(denied.Found).toBe(false);
+            });
         });
 
         it('returns the same nodes in the same order every run, with path provenance', async () => {
@@ -861,6 +883,61 @@ describe('GraphEngine', () => {
             const auths = makeAuthList(execRoleId);
             expect(CanUserApproveGraph(analyst, auths)).toBe(false);
             expect(CanUserApproveGraph(executive, auths)).toBe(true);
+        });
+    });
+
+    describe('Astra R11-H4: secondary-provider concept cache isolation', () => {
+        it('isolates identical graph and concept UUIDs across primary provider A and secondary provider B', async () => {
+            const sharedGraphId = '99110000-0000-4000-8000-000000000001';
+            const sharedConceptId = '99110000-0000-4000-8000-000000000002';
+            const claire = MakeUser('99110000-0000-4000-8000-0000000000c1', ['Analyst'], 'User');
+
+            const baseMeta = CanonMetadataRows();
+            const providerA = new FakeGraphProvider(StandardEntitySpecs());
+            Object.assign(providerA, { InstanceConnectionString: 'postgres://icf-tenant-a-h4.invalid/mj' });
+            providerA.Reset(
+                {
+                    ...baseMeta,
+                    'MJ: Graphs': [
+                        { ID: sharedGraphId, Name: 'ICF Canon A', GraphTypeID: IDS.GraphTypeCanon, LoadMode: 'Preload', Status: 'Active', StaleMemberPolicy: 'Hide' },
+                    ],
+                    'MJ: Graph Concepts': [
+                        { ID: sharedConceptId, GraphID: sharedGraphId, Name: 'ICF Tenant A Roquefort Standard', Status: 'Approved', Origin: 'Declared' },
+                    ],
+                    'MJ: Graph Edges': [],
+                    'MJ: Graph Edge Providers': [],
+                },
+                StandardEntitySpecs(),
+            );
+
+            const providerB = new FakeGraphProvider(StandardEntitySpecs());
+            Object.assign(providerB, { InstanceConnectionString: 'postgres://icf-tenant-b-h4.invalid/mj' });
+            providerB.Reset(
+                {
+                    ...baseMeta,
+                    'MJ: Graphs': [
+                        { ID: sharedGraphId, Name: 'ICF Canon B', GraphTypeID: IDS.GraphTypeCanon, LoadMode: 'Preload', Status: 'Active', StaleMemberPolicy: 'Hide' },
+                    ],
+                    'MJ: Graph Concepts': [
+                        { ID: sharedConceptId, GraphID: sharedGraphId, Name: 'ICF Tenant B Brie Standard', Status: 'Approved', Origin: 'Declared' },
+                    ],
+                    'MJ: Graph Edges': [],
+                    'MJ: Graph Edge Providers': [],
+                },
+                StandardEntitySpecs(),
+            );
+
+            const engine = new GraphEngine();
+            await engine.Config(true, claire, providerA);
+            await engine.EnsureGraphConceptsLoaded(sharedGraphId, claire, providerA);
+            await engine.EnsureGraphConceptsLoaded(sharedGraphId, claire, providerB);
+
+            const conceptsA = engine.GetConceptsByIDForProvider(providerA);
+            const conceptsB = engine.GetConceptsByIDForProvider(providerB);
+            expect(conceptsA.Get(sharedConceptId)?.Name).toBe('ICF Tenant A Roquefort Standard');
+            expect(conceptsB.Get(sharedConceptId)?.Name).toBe('ICF Tenant B Brie Standard');
+            expect(engine.ConceptsForGraph(sharedGraphId, providerA).map((c) => c.Name)).toEqual(['ICF Tenant A Roquefort Standard']);
+            expect(engine.ConceptsForGraph(sharedGraphId, providerB).map((c) => c.Name)).toEqual(['ICF Tenant B Brie Standard']);
         });
     });
 });

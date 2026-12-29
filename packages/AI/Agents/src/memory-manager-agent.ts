@@ -1,7 +1,8 @@
 import { BaseAgent } from './base-agent';
 import { IsContradictionDecisionWithinPair, RetireAgentNoteAsync } from './canonical-note-protection';
 import { RegisterClass, CleanAndParseJSON, IsPlainObject, EscapeSQLString, IsValidUUID, NormalizeUUID, UUIDsEqual } from '@memberjunction/global';
-import { UserInfo, RunView, RunQuery, LogError, LogStatus, LogStatusEx, IMetadataProvider } from '@memberjunction/core';
+import { UserInfo, RunView, RunQuery, LogError, LogStatus, LogStatusEx, IMetadataProvider, type IRunQueryProvider } from '@memberjunction/core';
+import { EnsureProviderScopedAICatalog, IsEngineBoundToProvider } from './learning/CanonLearningPromptUtils';
 import {
     ApplicationSettingEngine,
     MJConversationDetailEntity,
@@ -18,7 +19,6 @@ import {
     EnrichNotesWithConversationContext,
     FindScopedConsolidationClusters,
     GetLastMaintenanceRunTime,
-    HasCachedScopeContentDuplicate,
     HasRequiredAuthoritativeScope,
     IsSourceRunTainted,
     LoadExpiredPendingNotes,
@@ -29,6 +29,12 @@ import {
     WithExtractionWriteLock,
     type AuthoritativeExtractionOptions,
 } from './memory-manager-hardening';
+import {
+    AssertMemoryManagerNotCancelled, CountConsecutiveFailedMemoryManagerRunsSince, HasPersistedScopeContentDuplicate,
+    IsValidExtractedMemoryType, MAX_CONSECUTIVE_EXTRACTION_CHECKPOINT_RETRIES, MemoryManagerCancelledError,
+    MemoryManagerCompensationError, NormalizeExtractedProtectionTier, PersistExtractedExampleWithCancellation,
+    PersistExtractedNoteWithAtomicMerge, ResolveExtractedRecordScope, type PendingNoteDuplicateCache,
+} from './memory-manager-merge-tx';
 import {
     IsCanonicalApprovedNote,
     PersistNoteSources,
@@ -56,12 +62,13 @@ import {
     MJAIAgentRunStepEntityExtended,
     DescribeAnsweringModel,
     type DecisionAnsweringModel,
-    type AIPromptExecutionScope
+    type AIPromptExecutionScope,
+    CALIBRATED_DECISION_PROMPT_NAME
 } from '@memberjunction/ai-core-plus';
 import { AIEngine } from '@memberjunction/aiengine';
 import type { DecisionAnswer } from '@memberjunction/ai';
 import { AgentDecisionService } from './AgentDecisionService';
-import { SafeResolveEffectiveAgentProperties } from './helpers/AgentHelperResolver';
+import { IsAgentMemoryEligible, SafeResolveEffectiveAgentProperties } from './helpers/AgentHelperResolver';
 import {
     BuildMemoryNoteQuestions,
     BuildMemoryNoteState,
@@ -224,19 +231,10 @@ const STALE_PRUNING_CONFIG = {
  */
 const OUTLIER_PROMOTION_MIN_COHORT = 20;
 
-/**
- * Valid Type values for MJAIAgentNote records. Must match the typed union in the
- * generated entity class (MJCoreEntities/src/generated/entity_subclasses.ts).
- * Used to validate LLM-returned values before assigning to entity properties.
- */
 const VALID_NOTE_TYPES = ['Constraint', 'Context', 'Example', 'Issue', 'Preference'] as const;
 type ValidNoteType = typeof VALID_NOTE_TYPES[number];
-
 type RunStepPayloadMap = ReturnType<MemoryManagerAgent['buildAgentTypePromptParams']>;
-
-function isValidNoteType(value: RunStepPayloadMap[string]): value is ValidNoteType {
-    return typeof value === 'string' && (VALID_NOTE_TYPES as readonly string[]).includes(value);
-}
+function isValidNoteType(value: RunStepPayloadMap[string]): value is ValidNoteType { return IsValidExtractedMemoryType(value); }
 
 /** Reusable parameter object for deterministic (temperature=0) LLM prompt calls. */
 const DETERMINISTIC_PROMPT_PARAMS = { temperature: 0 } as const;
@@ -444,6 +442,8 @@ interface MessageWithRating {
     id: string;
     role: string;
     message: string;
+    externalId?: string | null;
+    sourceTypeId?: string | null;
     createdAt: Date;
     rating: number | null;
     ratingComment: string | null;
@@ -586,6 +586,7 @@ export class MemoryManagerAgent extends BaseAgent {
     private _runPromptParams: ReturnType<MemoryManagerAgent['buildAgentTypePromptParams']> | undefined;
     /** The run's cancellation signal, passed to the decision gate's calls */
     private _cancellationToken: AbortSignal | undefined;
+    private _extractionPersistenceFailures = 0;
 
     /**
      * Whether the typed decision gate is enabled for filtering extracted memory notes. True by
@@ -692,17 +693,29 @@ export class MemoryManagerAgent extends BaseAgent {
         }
     }
 
+    private runViewForProvider(): RunView {
+        return this.ProviderToUse ? RunView.FromMetadataProvider(this.ProviderToUse) : new RunView();
+    }
+
+    private runQueryForProvider(): RunQuery {
+        const provider = this.ProviderToUse as (IMetadataProvider & Partial<IRunQueryProvider>) | undefined;
+        if (provider) {
+            if (typeof provider.RunQuery === 'function') {
+                return new RunQuery(provider as IRunQueryProvider);
+            }
+            if (!IsEngineBoundToProvider(AIEngine.Instance, provider)) {
+                throw new Error('MemoryManagerAgent: secondary provider does not implement RunQuery; refusing global RunQuery fallback.');
+            }
+        }
+        return new RunQuery();
+    }
+
     /**
      * Get the last run timestamp for this agent to determine what to process.
      * For first run, returns null to process all history (limited by MaxRows).
      */
     private async getLastRunTime(agentId: string, contextUser: UserInfo): Promise<Date | null> {
-        // Read-only: we only need StartedAt, so use a 'simple' projection with a narrow Fields
-        // list. Loading this as 'entity_object' would build a full MJAIAgentRunEntityExtended,
-        // whose InnerLoad fires a secondary "MJ: AI Agent Run Steps" RunView (LoadRelatedData) —
-        // a round-trip the redundancy telemetry flagged as a duplicate. A simple projection
-        // skips that sub-query entirely.
-        const rv = new RunView();
+        const rv = this.runViewForProvider();
         const result = await rv.RunView<{ StartedAt: Date }>({
             EntityName: 'MJ: AI Agent Runs',
             ExtraFilter: `AgentID='${agentId}' AND Status='Completed'`,
@@ -730,7 +743,7 @@ export class MemoryManagerAgent extends BaseAgent {
      * starved by frequent extraction-only runs.
      */
     protected async getLastMaintenanceRunTime(agentId: string, contextUser: UserInfo): Promise<Date | null> {
-        return GetLastMaintenanceRunTime(agentId, contextUser);
+        return GetLastMaintenanceRunTime(agentId, contextUser, this.ProviderToUse);
     }
 
     /**
@@ -748,7 +761,7 @@ export class MemoryManagerAgent extends BaseAgent {
         }
         const normalizedId = NormalizeUUID(sourceAgentRunId);
         if (!runCache.has(normalizedId)) {
-            const rv = new RunView();
+            const rv = this.runViewForProvider();
             const runResult = await rv.RunView<SourceRunScope>({
                 EntityName: 'MJ: AI Agent Runs',
                 ExtraFilter: `ID='${EscapeSQLString(sourceAgentRunId)}'`,
@@ -762,18 +775,23 @@ export class MemoryManagerAgent extends BaseAgent {
         return runCache.get(normalizedId) || null;
     }
 
-    /** Load agents with effective InjectNotes or InjectExamples enabled. */
+    /** Load agents with effective InjectNotes or InjectExamples enabled (shared with C2 workflow via IsAgentMemoryEligible). */
     private async loadAgentsUsingMemory(contextUser: UserInfo): Promise<MJAIAgentEntityExtended[]> {
-        const allAgents = AIEngine.Instance.Agents;
-        const mem = (a: MJAIAgentEntityExtended) => { const e = SafeResolveEffectiveAgentProperties(a); return { notes: e?.InjectNotes ?? Boolean(a.InjectNotes), examples: e?.InjectExamples ?? Boolean(a.InjectExamples) }; };
-        const filteredAgents = allAgents.filter(a => a.Status === 'Active' && (mem(a).notes || mem(a).examples));
+        const catalog = this.ProviderToUse && !IsEngineBoundToProvider(AIEngine.Instance, this.ProviderToUse)
+            ? await EnsureProviderScopedAICatalog(this.ProviderToUse, contextUser)
+            : AIEngine.Instance;
+        const allAgents = catalog.Agents as MJAIAgentEntityExtended[];
+        const mem = (a: MJAIAgentEntityExtended) => { const e = SafeResolveEffectiveAgentProperties(a, false, this.ProviderToUse, contextUser); return { notes: e?.InjectNotes ?? Boolean(a.InjectNotes), examples: e?.InjectExamples ?? Boolean(a.InjectExamples) }; };
+        const filteredAgents = allAgents.filter(a => IsAgentMemoryEligible(a, { Provider: this.ProviderToUse, ContextUser: contextUser }));
 
         let defaultAgent: MJAIAgentEntityExtended | undefined;
         try {
-            await ApplicationSettingEngine.Instance.Config(false, contextUser);
-            const configuredDefaultId = ApplicationSettingEngine.Instance.GetSetting('Conversations.DefaultAgentID')?.trim();
-            if (configuredDefaultId) {
-                defaultAgent = allAgents.find(a => UUIDsEqual(a.ID, configuredDefaultId));
+            if (!this.ProviderToUse || IsEngineBoundToProvider(ApplicationSettingEngine.Instance, this.ProviderToUse)) {
+                await ApplicationSettingEngine.Instance.Config(false, contextUser);
+                const configuredDefaultId = ApplicationSettingEngine.Instance.GetSetting('Conversations.DefaultAgentID')?.trim();
+                if (configuredDefaultId) {
+                    defaultAgent = allAgents.find(a => UUIDsEqual(a.ID, configuredDefaultId));
+                }
             }
         } catch {
             // Non-fatal: debug diagnostics only
@@ -816,8 +834,8 @@ export class MemoryManagerAgent extends BaseAgent {
         // Pass a real JS array — the SQL template uses {{ agentIds | sqlIn }}
         const agentIds = agentsUsingMemory.map(a => a.ID);
 
-        // Use RunQuery to fetch all data in a single optimized query
-        const rq = new RunQuery();
+        // Use RunQuery bound to the run's database provider (Astra R7-H2).
+        const rq = this.runQueryForProvider();
         const result = await rq.RunQuery({
             QueryName: 'GetConversationsForMemoryManager',
             CategoryPath: '/MJ/AI/Agents/',
@@ -847,6 +865,8 @@ export class MemoryManagerAgent extends BaseAgent {
                         id: string;
                         role: string;
                         message: string;
+                        externalId?: string | null;
+                        sourceTypeId?: string | null;
                         createdAt: string;
                         rating: number | null;
                         ratingComment: string | null;
@@ -855,6 +875,8 @@ export class MemoryManagerAgent extends BaseAgent {
                         id: m.id,
                         role: m.role,
                         message: m.message,
+                        externalId: m.externalId ?? null,
+                        sourceTypeId: m.sourceTypeId ?? null,
                         createdAt: new Date(m.createdAt),
                         rating: m.rating,
                         ratingComment: m.ratingComment
@@ -895,7 +917,7 @@ export class MemoryManagerAgent extends BaseAgent {
         conversations: ConversationWithRatings[],
         contextUser: UserInfo
     ): Promise<void> {
-        return ReconcileConversationDetailRatings(conversations, contextUser);
+        return ReconcileConversationDetailRatings(conversations, contextUser, this.ProviderToUse);
     }
 
     /**
@@ -909,7 +931,7 @@ export class MemoryManagerAgent extends BaseAgent {
      * redundant round-trips the telemetry flagged. The simple projection skips all of them.
      */
     private async loadHighValueAgentRuns(since: Date | null, contextUser: UserInfo): Promise<Array<{ ID: string }>> {
-        const rv = new RunView();
+        const rv = this.runViewForProvider();
 
         // Use subquery to find agent runs with high-usage artifacts
         const sinceFilter = since ? `AND au.__mj_CreatedAt >= '${since.toISOString()}'` : '';
@@ -967,7 +989,7 @@ export class MemoryManagerAgent extends BaseAgent {
      * discards transient/low-signal failures that carry no generalizable lesson.
      */
     private async loadInstructiveFailedAgentRuns(since: Date | null, contextUser: UserInfo): Promise<InstructiveFailedRun[]> {
-        const rv = new RunView();
+        const rv = this.runViewForProvider();
         const sinceFilter = since ? ` AND __mj_CreatedAt >= '${since.toISOString()}'` : '';
         const filter = `((Status IN ('Failed', 'Cancelled') AND ErrorMessage IS NOT NULL) OR (Success = 0 AND Status NOT IN ('Running', 'Paused')))${sinceFilter}`;
 
@@ -1202,6 +1224,7 @@ export class MemoryManagerAgent extends BaseAgent {
         params.prompt = prompt;
         params.data = promptData;
         params.contextUser = contextUser;
+        if (this._cancellationToken) params.cancellationToken = this._cancellationToken;
         params.attemptJSONRepair = true;
         params.additionalParameters = DETERMINISTIC_PROMPT_PARAMS;
 
@@ -1338,7 +1361,7 @@ export class MemoryManagerAgent extends BaseAgent {
             return [];
         }
 
-        const cap = MemoryNotePromptQuestionCap(AIEngine.Instance, this.decisionPromptName());
+        const cap = MemoryNotePromptQuestionCap(AIEngine.Instance, this.calibratedDecisionPromptName());
         const grouping = GroupMemoryNotesByConversation(lengthFiltered, conversationThreads.map(t => ({
             ConversationId: t.conversationId,
             Turns: t.messages.map(m => ({ role: m.role, text: m.message }))
@@ -1384,7 +1407,7 @@ export class MemoryManagerAgent extends BaseAgent {
         const decisionService = this._agentDecisionService ?? new AgentDecisionService();
         const result = await decisionService.Ask({
             ContextUser: contextUser,
-            PromptName: this.decisionPromptName(),
+            PromptName: this.calibratedDecisionPromptName(),
             State: state,
             Questions: questions,
             AgentID: this.AgentRun?.AgentID ?? undefined,
@@ -1638,6 +1661,7 @@ export class MemoryManagerAgent extends BaseAgent {
             }))
         };
         params.contextUser = contextUser;
+        if (this._cancellationToken) params.cancellationToken = this._cancellationToken;
         params.attemptJSONRepair = true;
         params.additionalParameters = DETERMINISTIC_PROMPT_PARAMS;
 
@@ -1720,6 +1744,7 @@ export class MemoryManagerAgent extends BaseAgent {
             }))
         };
         dedupeParams.contextUser = contextUser;
+        if (this._cancellationToken) dedupeParams.cancellationToken = this._cancellationToken;
         dedupeParams.attemptJSONRepair = true;
         dedupeParams.additionalParameters = { temperature: 0 };
         const result = await runner.ExecutePrompt<{ shouldAdd: boolean; reason: string }>(dedupeParams);
@@ -1783,6 +1808,12 @@ export class MemoryManagerAgent extends BaseAgent {
      */
     protected CreateMemoryDecisionRunner(): ShadowDecisionRunner | undefined {
         return undefined;
+    }
+
+    /** The note gate's decision prompt: its agent-type prompt params' `calibratedDecisionPromptName`, else `Calibrated Decision`. */
+    private calibratedDecisionPromptName(): string {
+        const name = this._runPromptParams?.calibratedDecisionPromptName;
+        return typeof name === 'string' && name.trim().length > 0 ? name : CALIBRATED_DECISION_PROMPT_NAME;
     }
 
     /** The run's decision prompt: its agent-type prompt params' `decisionPromptName`, else `Default Decision`. */
@@ -1853,6 +1884,7 @@ export class MemoryManagerAgent extends BaseAgent {
         extractParams.prompt = extractPrompt;
         extractParams.data = { qaPairs };
         extractParams.contextUser = contextUser;
+        if (this._cancellationToken) extractParams.cancellationToken = this._cancellationToken;
         extractParams.attemptJSONRepair = true;
         extractParams.additionalParameters = { temperature: 0 };
 
@@ -2001,116 +2033,83 @@ export class MemoryManagerAgent extends BaseAgent {
         }
 
         await WithExtractionWriteLock(async () => {
+            AssertMemoryManagerNotCancelled(this._cancellationToken, 'entering note creation lock');
             const seenBatchKeys = new Set<string>();
             const revokedTargetIds = new Set<string>();
+            const pendingDupCache: PendingNoteDuplicateCache = { Loaded: false, Keys: new Set<string>() };
 
             for (const extracted of extractedNotes) {
+                AssertMemoryManagerNotCancelled(this._cancellationToken, 'before processing note candidate');
                 try {
+                    if (!IsValidExtractedMemoryType(extracted.type) || !(extracted.content || '').trim()) { skipped++; continue; }
                     const origin = ResolveAuthoritativeExtractionOrigin(extracted, options);
-                    // Finding #30: never widen a note with a rejected/missing origin into an all-null global note.
-                    if (!origin.ConversationId && !origin.AgentRunId) {
-                        skipped++;
-                        continue;
-                    }
+                    if (!origin.ConversationId && !origin.AgentRunId) { skipped++; continue; }
                     const sourceRun = origin.AgentRunId
                         ? await this.loadSourceRunScope(origin.AgentRunId, runCache, contextUser)
                         : null;
                     const normalizedConvId = origin.ConversationId ? NormalizeUUID(origin.ConversationId) : null;
-                    // Authoritative scope comes ONLY from sourceRun / loaded conversation owner — never model output.
                     const agentId: string | null = sourceRun?.AgentID ?? null;
                     const companyId: string | null = sourceRun?.CompanyID ?? null;
-                    // Finding #40: normalize model-emitted scopeLevel once at entry; skip unknown values.
                     const scopeLevel = NormalizeExtractionScopeLevel(extracted.scopeLevel);
-                    if (!scopeLevel) {
-                        skipped++;
-                        continue;
-                    }
+                    if (!scopeLevel) { skipped++; continue; }
                     const userId: string | null = scopeLevel === 'user' ? (sourceRun?.UserID ?? origin.OwnerUserId ?? null) : null;
-                    // Finding #37: skip if requested scopeLevel cannot be filled from authoritative origin (never fall through to all-null global).
-                    if (!HasRequiredAuthoritativeScope(scopeLevel, { AgentID: agentId, UserID: userId, CompanyID: companyId })) {
-                        skipped++;
-                        continue;
-                    }
+                    if (!HasRequiredAuthoritativeScope(scopeLevel, { AgentID: agentId, UserID: userId, CompanyID: companyId })) { skipped++; continue; }
                     const normalizedContent = (extracted.content || '').trim().toLowerCase();
                     const dedupeKey = `${agentId ? NormalizeUUID(agentId) : ''}|${userId ? NormalizeUUID(userId) : ''}|${companyId ? NormalizeUUID(companyId) : ''}|${normalizedContent}`;
-
-                    if (!extracted.mergeWithExistingIds?.length && (seenBatchKeys.has(dedupeKey) || HasCachedScopeContentDuplicate(normalizedContent, agentId, userId, companyId))) {
-                        continue;
-                    }
+                    if (!extracted.mergeWithExistingIds?.length && (seenBatchKeys.has(dedupeKey) || await HasPersistedScopeContentDuplicate({ NormalizedContent: normalizedContent, AgentID: agentId, UserID: userId, CompanyID: companyId, MetadataProvider: md, ContextUser: contextUser, PendingCache: pendingDupCache }))) { continue; }
                     seenBatchKeys.add(dedupeKey);
 
-                    // Finding #32: decide taint BEFORE revoking any existing notes; tainted sources revoke nothing.
                     const isTainted =
                         IsSourceRunTainted(sourceRun) ||
                         Boolean(normalizedConvId && options?.taintedConversationIds?.has(normalizedConvId));
-                    const candidateScope = { AgentID: agentId, UserID: userId, CompanyID: companyId };
-                    let revokedMergeTargetIds: string[] = [];
-                    if (!isTainted && extracted.mergeWithExistingIds?.length) {
-                        const mergeOutcome = await RevokeSameScopeMergeTargets({
-                            mergeWithExistingIds: extracted.mergeWithExistingIds,
-                            candidateScope,
-                            sourceConversationId: origin.ConversationId ?? undefined,
-                            revokedTargetIds,
-                            md,
-                            contextUser,
-                        });
-                        merged += mergeOutcome.Merged;
-                        failed += mergeOutcome.Failed;
-                        revokedMergeTargetIds = mergeOutcome.RevokedIDs;
-                    }
-
+                    const recScope = ResolveExtractedRecordScope(scopeLevel, sourceRun);
+                    const candidateScope = { AgentID: agentId, UserID: userId, CompanyID: companyId, ...recScope };
                     const persistence = DetermineExtractedNotePersistence({
-                        type: extracted.type,
-                        scopeLevel,
-                        agentId,
-                        userId,
-                        companyId,
-                        isTainted,
+                        type: extracted.type, scopeLevel, agentId, userId, companyId, isTainted,
                     });
+                    const safeProtectionTier = NormalizeExtractedProtectionTier(extracted.protectionTierHint);
 
-                    const note = await md.GetEntityObject<MJAIAgentNoteEntity>('MJ: AI Agent Notes', contextUser);
-                    note.AgentID = agentId;
-                    note.CompanyID = companyId;
-                    note.AgentNoteTypeID = aiNoteTypeId;
-                    note.Type = extracted.type;
-                    note.Note = extracted.content;
-                    note.IsAutoGenerated = true;
-                    note.Status = persistence.Status;
-                    if (persistence.ExpiresAt) note.ExpiresAt = persistence.ExpiresAt;
-                    if (persistence.ReasonComment) note.Comments = persistence.ReasonComment;
-                    note.AccessCount = 1;
-                    note.ConsolidationCount = 0;
-                    note.ProtectionTier = extracted.protectionTierHint || 'Standard';
-                    note.SourceConversationID = origin.ConversationId;
-                    note.SourceConversationDetailID = origin.ConversationDetailId;
-                    note.SourceAIAgentRunID = origin.AgentRunId;
-                    note.UserID = userId;
-                    if (scopeLevel === 'global') {
-                        note.PrimaryScopeEntityID = null;
-                        note.PrimaryScopeRecordID = null;
-                        note.SecondaryScopes = null;
-                    } else if (scopeLevel === 'company' && sourceRun?.PrimaryScopeEntityID) {
-                        note.PrimaryScopeEntityID = sourceRun.PrimaryScopeEntityID;
-                        note.PrimaryScopeRecordID = sourceRun.PrimaryScopeRecordID;
-                        note.SecondaryScopes = null;
-                    } else if (sourceRun) {
-                        note.PrimaryScopeEntityID = sourceRun.PrimaryScopeEntityID;
-                        note.PrimaryScopeRecordID = sourceRun.PrimaryScopeRecordID;
-                        note.SecondaryScopes = sourceRun.SecondaryScopes;
-                    }
-                    if (await note.Save()) {
-                        created++;
-                        if (revokedMergeTargetIds.length > 0) {
-                            const srcRes = await PersistNoteSources({ NoteID: note.ID, SourceNoteIDs: revokedMergeTargetIds, RelationshipType: 'Supersedes', MetadataProvider: md, ContextUser: contextUser });
-                            if (srcRes.Failed > 0) {
-                                LogError(`Memory Manager: ${srcRes.Failed} Supersedes note-source row(s) failed to persist for note ${note.ID}`);
-                            }
-                        }
-                    } else {
-                        failed++;
-                        LogError(`Memory Manager: Failed to save note - Validation errors: ${JSON.stringify(note.LatestResult)}`);
-                    }
+                    const outcome = await PersistExtractedNoteWithAtomicMerge({
+                        CreateNoteEntity: async () => {
+                            const note = await md.GetEntityObject<MJAIAgentNoteEntity>('MJ: AI Agent Notes', contextUser);
+                            note.AgentID = agentId;
+                            note.CompanyID = companyId;
+                            note.AgentNoteTypeID = aiNoteTypeId;
+                            note.Type = extracted.type;
+                            note.Note = extracted.content;
+                            note.IsAutoGenerated = true;
+                            note.Status = persistence.Status;
+                            if (persistence.ExpiresAt) note.ExpiresAt = persistence.ExpiresAt;
+                            if (persistence.ReasonComment) note.Comments = persistence.ReasonComment;
+                            note.AccessCount = 1;
+                            note.ConsolidationCount = 0;
+                            note.ProtectionTier = safeProtectionTier;
+                            note.SourceConversationID = origin.ConversationId;
+                            note.SourceConversationDetailID = origin.ConversationDetailId;
+                            note.SourceAIAgentRunID = origin.AgentRunId;
+                            note.UserID = userId;
+                            note.PrimaryScopeEntityID = recScope.PrimaryScopeEntityID;
+                            note.PrimaryScopeRecordID = recScope.PrimaryScopeRecordID;
+                            note.SecondaryScopes = recScope.SecondaryScopes;
+                            return note;
+                        },
+                        IsTainted: isTainted,
+                        ResolvedStatus: persistence.Status,
+                        MergeWithExistingIds: extracted.mergeWithExistingIds,
+                        CandidateScope: candidateScope,
+                        SourceConversationId: origin.ConversationId ?? undefined,
+                        RevokedTargetIds: revokedTargetIds,
+                        MetadataProvider: md,
+                        ContextUser: contextUser,
+                        CancellationToken: this._cancellationToken,
+                    });
+                    if (outcome.Created) created++;
+                    merged += outcome.Merged;
+                    failed += outcome.Failed;
                 } catch (error) {
+                    if (error instanceof MemoryManagerCancelledError || error instanceof MemoryManagerCompensationError) {
+                        throw error;
+                    }
                     failed++;
                     LogError('Memory Manager: Exception creating note:', error);
                 }
@@ -2118,7 +2117,8 @@ export class MemoryManagerAgent extends BaseAgent {
         });
 
         // Finalize Step 7
-        await this.finalizeRunStep(step7, failed === 0 || created > 0 || merged > 0, {
+        this._extractionPersistenceFailures += failed;
+        await this.finalizeRunStep(step7, failed === 0, {
             created,
             merged,
             skipped,
@@ -2464,7 +2464,7 @@ export class MemoryManagerAgent extends BaseAgent {
         contextUser: UserInfo,
         everyN: number
     ): Promise<ConsolidationTriggerDecision> {
-        const rv = new RunView();
+        const rv = this.runViewForProvider();
         const countResult = await rv.RunView({
             EntityName: 'MJ: AI Agent Runs',
             ExtraFilter: `AgentID='${agentId}' AND Status='Completed'`,
@@ -2756,6 +2756,7 @@ export class MemoryManagerAgent extends BaseAgent {
             noteB: { id: noteB.ID, type: noteB.Type, content: noteB.Note, createdAt: noteB.__mj_CreatedAt, accessCount: noteB.AccessCount, importanceScore: noteB.ImportanceScore || null, agentId: noteB.AgentID, userId: noteB.UserID, companyId: noteB.CompanyID }
         };
         params.contextUser = contextUser;
+        if (this._cancellationToken) params.cancellationToken = this._cancellationToken;
         params.attemptJSONRepair = true;
         params.additionalParameters = DETERMINISTIC_PROMPT_PARAMS;
 
@@ -3027,6 +3028,7 @@ export class MemoryManagerAgent extends BaseAgent {
         params.prompt = consolidatePrompt;
         params.data = promptData;
         params.contextUser = contextUser;
+        if (this._cancellationToken) params.cancellationToken = this._cancellationToken;
         params.attemptJSONRepair = true;
         params.additionalParameters = DETERMINISTIC_PROMPT_PARAMS;
 
@@ -3272,7 +3274,7 @@ export class MemoryManagerAgent extends BaseAgent {
         const { lookupQueries, queryMapping } = this.buildExistenceLookupQueries(notes);
         if (lookupQueries.length === 0) return caches;
 
-        const rv = new RunView();
+        const rv = this.runViewForProvider();
         const lookupResults = await rv.RunViews<{ ID: string }>(lookupQueries, contextUser);
         for (let i = 0; i < lookupResults.length; i++) {
             if (!lookupResults[i].Success) continue;
@@ -3413,9 +3415,12 @@ export class MemoryManagerAgent extends BaseAgent {
         protectedPreserved: number;
         ephemeralAccelerated: number;
     }> {
+        const archiveCatalog = this.ProviderToUse && !IsEngineBoundToProvider(AIEngine.Instance, this.ProviderToUse)
+            ? await EnsureProviderScopedAICatalog(this.ProviderToUse, contextUser)
+            : AIEngine.Instance;
         const archiveEnabledAgentIds = new Set(
-            AIEngine.Instance.Agents
-                .filter(a => (SafeResolveEffectiveAgentProperties(a)?.AutoArchiveEnabled ?? a.AutoArchiveEnabled) !== false)
+            (archiveCatalog.Agents as MJAIAgentEntityExtended[])
+                .filter(a => (SafeResolveEffectiveAgentProperties(a, false, this.ProviderToUse, contextUser)?.AutoArchiveEnabled ?? a.AutoArchiveEnabled) !== false)
                 .map(a => a.ID?.toLowerCase())
         );
 
@@ -3501,7 +3506,7 @@ export class MemoryManagerAgent extends BaseAgent {
         nowISO: string,
         contextUser: UserInfo
     ): Promise<Array<{ ID: string; ExpiresAt: Date; ProtectionTier: string }>> {
-        return LoadExpiredPendingNotes(nowISO, contextUser);
+        return LoadExpiredPendingNotes(nowISO, contextUser, this.ProviderToUse);
     }
 
     /**
@@ -3531,7 +3536,7 @@ export class MemoryManagerAgent extends BaseAgent {
         const nowMs = new Date(nowISO).getTime();
 
         const expiredNotes: ExpiredNoteRow[] = AIEngine.Instance.AgentNotes
-            .filter(n => IsInjectableNoteStatus(n.Status) && n.ExpiresAt != null && new Date(n.ExpiresAt).getTime() < nowMs && !IsCanonicalApprovedNote(n))
+            .filter(n => IsInjectableNoteStatus(n.Status) && n.ExpiresAt != null && new Date(n.ExpiresAt).getTime() < nowMs && !IsCanonicalApprovedNote(n) && !(n.Status === 'Provisional' && Boolean(n.OriginProposalID?.trim())))
             .slice(0, 200)
             .map(n => ({ ID: n.ID, ExpiresAt: n.ExpiresAt as Date, ProtectionTier: n.ProtectionTier || 'Standard' }));
 
@@ -3548,11 +3553,16 @@ export class MemoryManagerAgent extends BaseAgent {
         md: IMetadataProvider,
         contextUser: UserInfo
     ): Promise<boolean> {
-        // Findings 68/72 (D54): ExpiresAt is not governed, so expiry never archives an approved canonical note.
+        // Findings 68/72 (D54) & Astra R13-H8 / Opus R13-M4: ExpiresAt never archives an approved
+        // canonical note OR a proposal-owned Provisional note (governed by Canon ratification).
         const retirement = await RetireAgentNoteAsync({
             NoteID: note.ID,
             Status: 'Archived',
             Actor: 'Memory Manager expiry',
+            RefuseReason: (loaded) =>
+                loaded.Status === 'Provisional' && Boolean(loaded.OriginProposalID?.trim())
+                    ? 'Proposal-owned Provisional note is governed by Canon ratification lifecycle'
+                    : null,
             Annotate: (loaded) => {
                 loaded.Comments = `${loaded.Comments || ''} [Archived by Memory Manager: expired on ${note.ExpiresAt}]`.trim();
             },
@@ -3814,8 +3824,7 @@ export class MemoryManagerAgent extends BaseAgent {
         contextUser: UserInfo
     ): Promise<'hardened' | 'deduped' | 'failed'> {
         try {
-            // Compare against HARDENED notes only — other provisional notes are themselves
-            // unvetted, and same-run duplicates were already handled at write time.
+            AssertMemoryManagerNotCancelled(this._cancellationToken, 'before hardening similarity search');
             const similar = (await AIEngine.Instance.FindSimilarAgentNotes(
                 note.Note || '',
                 note.AgentID || undefined,
@@ -3824,6 +3833,7 @@ export class MemoryManagerAgent extends BaseAgent {
                 10,
                 HARDENING_CONFIG.dedupeSimilarity
             )).filter(m => m.note.ID !== note.ID && m.note.Status === 'Active');
+            AssertMemoryManagerNotCancelled(this._cancellationToken, 'after hardening similarity search');
 
             if (similar.length > 0 && dedupePrompt) {
                 const candidate: ExtractedNote = {
@@ -3835,6 +3845,7 @@ export class MemoryManagerAgent extends BaseAgent {
                     companyId: note.CompanyID || undefined,
                 };
                 const decision = await this.decideNoteDedupe(runner, dedupePrompt, candidate, similar, contextUser);
+                AssertMemoryManagerNotCancelled(this._cancellationToken, 'after hardening dedupe decision');
                 if (!decision.shouldAdd) {
                     const target = similar[0].note;
                     const retirement = await RetireAgentNoteAsync({
@@ -3861,6 +3872,7 @@ export class MemoryManagerAgent extends BaseAgent {
                 }
             }
 
+            AssertMemoryManagerNotCancelled(this._cancellationToken, 'before activating hardened note');
             note.Status = 'Active';
             note.ExpiresAt = null;
             if (!await note.Save()) {
@@ -3869,6 +3881,9 @@ export class MemoryManagerAgent extends BaseAgent {
             }
             return 'hardened';
         } catch (error) {
+            if (error instanceof MemoryManagerCancelledError) {
+                throw error;
+            }
             LogError(`Memory Manager: Exception hardening note ${note.ID}:`, error);
             return 'failed';
         }
@@ -4104,7 +4119,8 @@ export class MemoryManagerAgent extends BaseAgent {
             await Promise.all(uniqueRunIds.map(id => this.loadSourceRunScope(id, runCache, contextUser)));
         }
 
-        await Promise.all(extractedExamples.map(async (extracted) => {
+        for (const extracted of extractedExamples) {
+            AssertMemoryManagerNotCancelled(this._cancellationToken, 'before processing example candidate');
             try {
                 const origin = ResolveAuthoritativeExtractionOrigin(extracted, options);
                 const sourceRun = origin.AgentRunId
@@ -4119,29 +4135,25 @@ export class MemoryManagerAgent extends BaseAgent {
                     if (this._verbose) {
                         LogStatus(`Memory Manager: Skipping example - no authoritative source run to inherit scope from`);
                     }
-                    return;
+                    continue;
                 }
                 const normalizedConvId = origin.ConversationId ? NormalizeUUID(origin.ConversationId) : null;
                 const isTainted =
                     IsSourceRunTainted(sourceRun) ||
                     Boolean(normalizedConvId && options?.taintedConversationIds?.has(normalizedConvId));
-                // Finding #40: normalize model-emitted scopeLevel once at entry; skip unknown values.
+                if ((extracted.type !== undefined && !IsValidExtractedMemoryType(extracted.type)) || !(extracted.exampleInput || '').trim() || !(extracted.exampleOutput || '').trim()) { skipped++; continue; }
                 const scopeLevel = NormalizeExtractionScopeLevel(extracted.scopeLevel);
-                if (!scopeLevel) {
-                    skipped++;
-                    return;
-                }
+                if (!scopeLevel) { skipped++; continue; }
                 const resolvedCompanyId = sourceRun.CompanyID ?? null;
                 const resolvedUserId = scopeLevel === 'user' ? (sourceRun.UserID ?? origin.OwnerUserId ?? null) : null;
-                // Finding #37: skip if requested scopeLevel cannot be filled from authoritative origin.
                 if (!HasRequiredAuthoritativeScope(scopeLevel, { AgentID: sourceRun.AgentID, UserID: resolvedUserId, CompanyID: resolvedCompanyId })) {
                     skipped++;
-                    return;
+                    continue;
                 }
                 example.AgentID = sourceRun.AgentID;
                 example.CompanyID = resolvedCompanyId;
                 example.UserID = resolvedUserId;
-                example.Type = extracted.type;
+                example.Type = extracted.type ?? 'Example';
                 example.ExampleInput = extracted.exampleInput;
                 example.ExampleOutput = extracted.exampleOutput;
                 example.IsAutoGenerated = true;
@@ -4151,7 +4163,6 @@ export class MemoryManagerAgent extends BaseAgent {
                 example.SourceConversationDetailID = origin.ConversationDetailId;
                 example.SourceAIAgentRunID = origin.AgentRunId;
 
-                // Apply scope from source agent run based on scopeLevel hint
                 if (sourceRun.PrimaryScopeEntityID) {
                     if (scopeLevel === 'global') {
                         example.PrimaryScopeEntityID = null;
@@ -4168,20 +4179,29 @@ export class MemoryManagerAgent extends BaseAgent {
                     }
                 }
 
-                if (await example.Save()) {
+                const savedExample = await PersistExtractedExampleWithCancellation({
+                    Example: example,
+                    MetadataProvider: md,
+                    CancellationToken: this._cancellationToken,
+                });
+                if (savedExample) {
                     created++;
                 } else {
                     failed++;
                     LogError(`Memory Manager: Failed to save example - Validation errors: ${JSON.stringify(example.LatestResult)}`);
                 }
             } catch (error) {
+                if (error instanceof MemoryManagerCancelledError || error instanceof MemoryManagerCompensationError) {
+                    throw error;
+                }
                 failed++;
                 LogError('Memory Manager: Exception creating example:', error);
             }
-        }));
+        }
 
         // Finalize Step 8
-        await this.finalizeRunStep(step8, failed === 0 || created > 0, {
+        this._extractionPersistenceFailures += failed;
+        await this.finalizeRunStep(step8, failed === 0, {
             created,
             skipped,
             failed
@@ -4217,12 +4237,22 @@ export class MemoryManagerAgent extends BaseAgent {
             this._memoryDecisionMode = ResolveDecisionUseMode(params.data?.memoryDecisionMode, MEMORY_DECISION_DEFAULT_MODE);
             this._runPromptParams = this.runPromptParams(params);
             this._cancellationToken = params.cancellationToken;
+            this._extractionPersistenceFailures = 0;
             this._memoryDecisionScope = this.memoryDecisionScope(params);
 
             // Initialize observability state for this run
             this._agentRunID = this.AgentRun?.ID || null;
             this._stepCounter = 0;
             this._contextUser = params.contextUser || null;
+
+            // Astra R7-H2: Memory Manager's vector similarity & note-pool maintenance rely on the
+            // process-wide AIEngine singleton. Refuse cross-database execution fail-closed whenever
+            // the run targets a different database connection than AIEngine.Instance.
+            if (this.ProviderToUse && !IsEngineBoundToProvider(AIEngine.Instance, this.ProviderToUse)) {
+                throw new Error(
+                    'MemoryManagerAgent: refusing cross-provider execution while AIEngine singleton is bound to a different database provider.'
+                );
+            }
 
             // Verbose-only: the scheduling engine's always-on "▶️ Starting / ✅ Completed" lines already
             // mark that this run began/ended. On routine no-op runs this internal trace is just noise.
@@ -4303,14 +4333,22 @@ export class MemoryManagerAgent extends BaseAgent {
             let notesCreated = 0;
             let examplesCreated = 0;
 
+            const assertNotCancelled = (): void => {
+                if (this._cancellationToken?.aborted) {
+                    throw new Error('Memory Manager execution cancelled by AbortSignal.');
+                }
+            };
             if (hasNewData) {
+                assertNotCancelled();
                 const extractedNotes = await this.extractNotesFromConversations(conversations, params.contextUser!);
+                assertNotCancelled();
                 if (this._verbose) {
                     LogStatus(`Memory Manager: Extracted ${extractedNotes.length} potential notes`);
                 }
 
                 // Mine corrective notes from failed runs (Issue/Context only, Ephemeral tier).
                 const correctiveNotes = await this.extractNotesFromFailedRuns(failedRuns, params.contextUser!);
+                assertNotCancelled();
                 if (this._verbose) {
                     LogStatus(`Memory Manager: Extracted ${correctiveNotes.length} corrective notes from failed runs`);
                 }
@@ -4328,6 +4366,7 @@ export class MemoryManagerAgent extends BaseAgent {
                     }))
                 );
                 const extractedExamples = await this.extractExamples(conversationDetails, params.contextUser!);
+                assertNotCancelled();
                 if (this._verbose) {
                     LogStatus(`Memory Manager: Extracted ${extractedExamples.length} potential examples`);
                 }
@@ -4349,47 +4388,57 @@ export class MemoryManagerAgent extends BaseAgent {
                     example.companyId = undefined;
                 }
 
+                assertNotCancelled();
                 notesCreated = await this.createNoteRecords(
                     [...extractedNotes, ...correctiveNotes],
                     params.contextUser!,
                     authoritativeOptions
                 );
+                assertNotCancelled();
                 examplesCreated = await this.createExampleRecords(extractedExamples, params.contextUser!, authoritativeOptions);
 
                 if (this._verbose) LogStatus(`Memory Manager: Created ${notesCreated} notes and ${examplesCreated} examples`);
             }
 
+            assertNotCancelled();
+
             // Harden agent-written provisional notes FIRST and unconditionally — survivors
             // become Active and participate in this same cycle's maintenance phases
             // (importance, consolidation, contradiction, decay) when those fire.
             const hardening = await this.runHardeningPhase(params.contextUser!);
+            assertNotCancelled();
             const pendingExpiry = await this.archiveExpiredItems(params.contextUser!);
+            assertNotCancelled();
             const hardeningSummary = hardening.hardened + hardening.deduped + hardening.failed > 0
                 ? ` Hardened ${hardening.hardened} provisional notes (${hardening.deduped} deduped, ${hardening.failed} failed).`
                 : '';
 
             const forceMaintenance = params.data?.forceMaintenance === true;
             const triggerDecision = await this.shouldRunConsolidation(params.agent.ID, params.contextUser!, forceMaintenance, lastMaintenanceRunTime);
+            assertNotCancelled();
             const maintenance = triggerDecision.shouldRun
                 ? await this.runMaintenancePhases(params.contextUser!, forceMaintenance, triggerDecision.triggerType)
                 : { consolidatedCount: 0, consolidationArchived: 0, contradictionsFound: 0, contradictionsResolved: 0, contradictionsFlagged: 0, staleNotesArchived: 0, decayNotesArchived: 0, decayExamplesArchived: 0, importanceScored: 0, tierPromotions: 0 } satisfies MaintenancePhaseResults;
+            assertNotCancelled();
 
             const maintenanceSummary = this.buildMaintenanceSummary(maintenance);
-
+            const hasIncompleteExtraction = this._extractionPersistenceFailures > 0;
+            const priorFailedRetries = hasIncompleteExtraction
+                ? await CountConsecutiveFailedMemoryManagerRunsSince(params.agent.ID, lastRunTime, this.ProviderToUse, params.contextUser!)
+                : 0;
+            const holdCheckpoint = hasIncompleteExtraction && priorFailedRetries < MAX_CONSECUTIVE_EXTRACTION_CHECKPOINT_RETRIES;
             const payloadSummary: RunStepPayloadMap = {
-                notesCreated,
-                examplesCreated,
-                conversationsProcessed: conversations.length,
-                messagesProcessed: totalMessages,
-                agentRunsProcessed: agentRuns.length,
-                pendingNotesExpired: pendingExpiry.notesExpired,
-                maintenanceRan: triggerDecision.shouldRun,
-                ...maintenance
+                notesCreated, examplesCreated, extractionPersistenceFailures: this._extractionPersistenceFailures,
+                checkpointAdvancedAfterRetryCap: hasIncompleteExtraction && !holdCheckpoint,
+                conversationsProcessed: conversations.length, messagesProcessed: totalMessages, agentRunsProcessed: agentRuns.length,
+                pendingNotesExpired: pendingExpiry.notesExpired, maintenanceRan: triggerDecision.shouldRun, ...maintenance
             };
             const summaryStep: BaseAgentNextStep<RunStepPayloadMap> = {
                 terminate: true,
-                step: 'Success',
-                message: `Processed ${conversations.length} conversations (${totalMessages} messages) and ${agentRuns.length} agent runs. Created ${notesCreated} notes and ${examplesCreated} examples.${hardeningSummary}${maintenanceSummary}`,
+                step: holdCheckpoint ? 'Failed' : 'Success',
+                message: holdCheckpoint
+                    ? `Memory Manager extraction incomplete: ${this._extractionPersistenceFailures} note/example persistence failure(s); checkpoint retained for retry (${priorFailedRetries + 1}/${MAX_CONSECUTIVE_EXTRACTION_CHECKPOINT_RETRIES}). Created ${notesCreated} notes and ${examplesCreated} examples.${hardeningSummary}${maintenanceSummary}`
+                    : `Processed ${conversations.length} conversations (${totalMessages} messages) and ${agentRuns.length} agent runs. Created ${notesCreated} notes and ${examplesCreated} examples.${hardeningSummary}${maintenanceSummary}`,
                 newPayload: payloadSummary
             };
             const finalStep = summaryStep as BaseAgentNextStep<P>;

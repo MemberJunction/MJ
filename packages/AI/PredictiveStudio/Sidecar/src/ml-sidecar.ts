@@ -20,6 +20,16 @@ import {
   type TrainerResult,
 } from '@memberjunction/predictive-studio-core';
 
+import type {
+  QuantOptimizeRequest,
+  QuantOptimizeResponse,
+  QuantReverseStressRequest,
+  QuantReverseStressResponse,
+  QuantSobolMarginal,
+  QuantSobolRequest,
+  QuantSobolResponse,
+} from './quant-types.js';
+
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 
@@ -34,6 +44,11 @@ export interface SidecarHealthResponse {
   /** Warm model-cache depth (present in the managed Python service). */
   cached_models?: number;
 }
+
+/** Result of {@link MLSidecar.Readiness} — never starts the sidecar. */
+export type SidecarReadiness =
+  | { readonly Ready: true }
+  | { readonly Ready: false; readonly Detail: string };
 
 /**
  * Constructor options for {@link MLSidecar}.
@@ -78,6 +93,124 @@ export class SidecarError extends Error {
     this.name = 'SidecarError';
     this.Status = status;
     this.Body = body;
+  }
+}
+
+/**
+ * Error thrown before HTTP serialization when a `/quant/*` request contains a non-finite
+ * number (such as `NaN` or `Infinity`) that `JSON.stringify` would silently coerce to `null`.
+ */
+export class QuantRequestValidationError extends Error {
+  /** Dotted/indexed path of the invalid request field. */
+  public readonly Field: string;
+
+  constructor(field: string, message: string) {
+    super(message);
+    this.name = 'QuantRequestValidationError';
+    this.Field = field;
+  }
+}
+
+function assertFiniteQuantNumber(value: number, field: string): void {
+  if (typeof value !== 'number' || !Number.isFinite(value)) {
+    throw new QuantRequestValidationError(
+      field,
+      `Invalid quant request field "${field}": expected a finite number, got ${String(value)}.`
+    );
+  }
+}
+
+function assertFiniteOptionalQuantNumber(value: number | undefined, field: string): void {
+  if (value !== undefined) {
+    assertFiniteQuantNumber(value, field);
+  }
+}
+
+function assertFiniteQuantVector(values: readonly number[], field: string): void {
+  for (let i = 0; i < values.length; i++) {
+    assertFiniteQuantNumber(values[i], `${field}[${i}]`);
+  }
+}
+
+function assertFiniteQuantMatrix(rows: readonly (readonly number[])[], field: string): void {
+  for (let r = 0; r < rows.length; r++) {
+    const row = rows[r];
+    for (let c = 0; c < row.length; c++) {
+      assertFiniteQuantNumber(row[c], `${field}[${r}][${c}]`);
+    }
+  }
+}
+
+function validateQuantOptimizeRequest(req: QuantOptimizeRequest): void {
+  assertFiniteQuantVector(req.objective, 'objective');
+  if (req.bounds !== undefined) {
+    for (let i = 0; i < req.bounds.length; i++) {
+      const [lower, upper] = req.bounds[i];
+      if (lower !== null) assertFiniteQuantNumber(lower, `bounds[${i}][0]`);
+      if (upper !== null) assertFiniteQuantNumber(upper, `bounds[${i}][1]`);
+    }
+  }
+  if (req.A_ub !== undefined) assertFiniteQuantMatrix(req.A_ub, 'A_ub');
+  if (req.b_ub !== undefined) assertFiniteQuantVector(req.b_ub, 'b_ub');
+  if (req.A_eq !== undefined) assertFiniteQuantMatrix(req.A_eq, 'A_eq');
+  if (req.b_eq !== undefined) assertFiniteQuantVector(req.b_eq, 'b_eq');
+  assertFiniteOptionalQuantNumber(req.mip_rel_gap, 'mip_rel_gap');
+  assertFiniteOptionalQuantNumber(req.time_limit, 'time_limit');
+}
+
+function validateQuantReverseStressRequest(req: QuantReverseStressRequest): void {
+  assertFiniteQuantVector(req.base_weekly_cash, 'base_weekly_cash');
+  assertFiniteQuantNumber(req.cash_floor, 'cash_floor');
+  if (req.floor_by_week != null) assertFiniteQuantVector(req.floor_by_week, 'floor_by_week');
+  if (req.correlation_matrix != null) assertFiniteQuantMatrix(req.correlation_matrix, 'correlation_matrix');
+  assertFiniteOptionalQuantNumber(req.target_breach_amount, 'target_breach_amount');
+  req.drivers.forEach((driver, index) => {
+    const prefix = `drivers[${index}]`;
+    assertFiniteOptionalQuantNumber(driver.mean, `${prefix}.mean`);
+    assertFiniteQuantNumber(driver.std, `${prefix}.std`);
+    assertFiniteQuantNumber(driver.min_delta, `${prefix}.min_delta`);
+    assertFiniteQuantNumber(driver.max_delta, `${prefix}.max_delta`);
+    assertFiniteQuantVector(driver.weekly_cash_impact, `${prefix}.weekly_cash_impact`);
+    if (driver.quadratic_cash_impact != null) {
+      assertFiniteQuantVector(driver.quadratic_cash_impact, `${prefix}.quadratic_cash_impact`);
+    }
+  });
+}
+
+function validateQuantSobolMarginal(marginal: QuantSobolMarginal, index: number): void {
+  const prefix = `marginals[${index}]`;
+  switch (marginal.kind) {
+    case 'uniform':
+      assertFiniteOptionalQuantNumber(marginal.low, `${prefix}.low`);
+      assertFiniteOptionalQuantNumber(marginal.high, `${prefix}.high`);
+      return;
+    case 'normal':
+      assertFiniteOptionalQuantNumber(marginal.mean, `${prefix}.mean`);
+      assertFiniteOptionalQuantNumber(marginal.std, `${prefix}.std`);
+      return;
+    case 'lognormal':
+      assertFiniteOptionalQuantNumber(marginal.mu, `${prefix}.mu`);
+      assertFiniteOptionalQuantNumber(marginal.sigma, `${prefix}.sigma`);
+      return;
+    case 'triangular':
+      assertFiniteQuantNumber(marginal.low, `${prefix}.low`);
+      assertFiniteQuantNumber(marginal.mode, `${prefix}.mode`);
+      assertFiniteQuantNumber(marginal.high, `${prefix}.high`);
+      return;
+  }
+}
+
+function validateQuantSobolRequest(req: QuantSobolRequest): void {
+  assertFiniteQuantNumber(req.dimension, 'dimension');
+  assertFiniteQuantNumber(req.num_samples, 'num_samples');
+  assertFiniteOptionalQuantNumber(req.seed, 'seed');
+  if (req.correlation_matrix !== undefined) {
+    assertFiniteQuantMatrix(req.correlation_matrix, 'correlation_matrix');
+  }
+  if (req.marginals !== undefined) {
+    for (let i = 0; i < req.marginals.length; i++) {
+      validateQuantSobolMarginal(req.marginals[i], i);
+    }
   }
 }
 
@@ -200,6 +333,11 @@ export class MLSidecar {
   /** Env var naming an explicit interpreter for the managed sidecar (and its test runners). */
   public static readonly PythonEnvVar = 'PREDICTIVE_STUDIO_PYTHON';
 
+  /** Whether `python` names a file (it has a directory part) rather than a bare command resolved on PATH at spawn. */
+  public static IsInterpreterPath(python: string): boolean {
+    return python.includes('/') || python.includes('\\');
+  }
+
   /**
    * Pick the managed sidecar's interpreter: the explicit `pythonPath` option, then `PREDICTIVE_STUDIO_PYTHON`,
    * then the package's bundled `.venv`, then `python3`. Blank strings count as absent at every step.
@@ -212,6 +350,7 @@ export class MLSidecar {
   private host = '127.0.0.1';
   private port: number | null = null;
   private readonly remoteUrl: string | null;
+  private readonly explicitPythonPath?: string;
   private readonly pythonPath: string;
   private readonly serverPath: string;
   private readonly startupTimeoutMs: number;
@@ -236,6 +375,7 @@ export class MLSidecar {
     // Only the URL's protocol, host and port are read (requestTarget), so trailing slashes need no trimming.
     this.remoteUrl = url && url.length > 0 ? url : null;
 
+    this.explicitPythonPath = options?.pythonPath;
     this.pythonPath = MLSidecar.ResolvePython(options?.pythonPath, process.env, resolveBundledPython());
     this.serverPath = DEFAULT_SERVER_PATH;
     this.startupTimeoutMs = options?.startupTimeoutMs ?? MLSidecar.DefaultStartupTimeoutMs;
@@ -290,6 +430,42 @@ export class MLSidecar {
     } catch {
       return false;
     }
+  }
+
+  /**
+   * Checks whether the sidecar is ready without ever starting it:
+   * - Remote mode (`IsRemote`): probes `/health` via {@link Reachable}.
+   * - Managed mode already running (`IsRunning`): probes `/health` via {@link Reachable}.
+   * - Managed mode before `Start()`: checks via {@link ResolvePython} whether `pythonPath`,
+   *   `PREDICTIVE_STUDIO_PYTHON`, or the bundled `.venv` is present; an interpreter given as a path must exist.
+   */
+  public async Readiness(): Promise<SidecarReadiness> {
+    if (this.IsRemote) {
+      return (await this.Reachable())
+        ? { Ready: true }
+        : { Ready: false, Detail: `Remote ML sidecar at ${this.remoteUrl} is not reachable (check PREDICTIVE_STUDIO_SIDECAR_URL or start the sidecar service).` };
+    }
+    if (this.IsRunning) {
+      return (await this.Reachable())
+        ? { Ready: true }
+        : { Ready: false, Detail: 'Managed ML sidecar is running but not responding on /health; restart it or check PREDICTIVE_STUDIO_PYTHON / npm run setup:python.' };
+    }
+    const bundled = resolveBundledPython();
+    const hasExplicitOrEnv = Boolean(this.explicitPythonPath?.trim() || process.env[MLSidecar.PythonEnvVar]?.trim());
+    const python = MLSidecar.ResolvePython(this.explicitPythonPath, process.env, bundled);
+    if (python === 'python3' && !hasExplicitOrEnv) {
+      return {
+        Ready: false,
+        Detail: 'Python ML sidecar is not set up: run `npm run setup:python` in @memberjunction/predictive-studio-sidecar, set PREDICTIVE_STUDIO_PYTHON, or set PREDICTIVE_STUDIO_SIDECAR_URL.',
+      };
+    }
+    if (MLSidecar.IsInterpreterPath(python) && !existsSync(python)) {
+      return {
+        Ready: false,
+        Detail: `The Python interpreter ${python} does not exist: fix PREDICTIVE_STUDIO_PYTHON (or the sidecar's pythonPath), run \`npm run setup:python\`, or set PREDICTIVE_STUDIO_SIDECAR_URL.`,
+      };
+    }
+    return { Ready: true };
   }
 
   /** The port the managed Python service is listening on, or null (remote / not started). */
@@ -503,6 +679,41 @@ export class MLSidecar {
     const parsed = ProfileContract.ParseProfileResponse(answer);
     if (parsed.Ok === false) throw new ProfileResponseMalformedError(parsed.Errors);
     return parsed.Value;
+  }
+
+  /**
+   * Solve a constrained linear or mixed-integer linear optimization problem by POSTing to `/quant/optimize`
+   * (backed by SciPy HiGHS).
+   * @throws {QuantRequestValidationError} when any numeric field is non-finite (`NaN`/`Infinity`) before serialization
+   * @throws {SidecarError} when the sidecar refuses malformed input (400) or fails (5xx)
+   */
+  async OptimizePortfolio(req: QuantOptimizeRequest, signal?: AbortSignal): Promise<QuantOptimizeResponse> {
+    this.assertRunning();
+    validateQuantOptimizeRequest(req);
+    return this.httpPost<QuantOptimizeRequest, QuantOptimizeResponse>('/quant/optimize', req, undefined, signal);
+  }
+
+  /**
+   * Find the minimum Mahalanobis shock that breaches a weekly cash floor.
+   * @throws {QuantRequestValidationError} for a non-finite numeric field before JSON serialization
+   * @throws {SidecarError} when the sidecar refuses the request or fails
+   */
+  public async QuantReverseStress(req: QuantReverseStressRequest, signal?: AbortSignal): Promise<QuantReverseStressResponse> {
+    this.assertRunning();
+    validateQuantReverseStressRequest(req);
+    return this.httpPost<QuantReverseStressRequest, QuantReverseStressResponse>('/quant/reverse-stress', req, undefined, signal);
+  }
+
+  /**
+   * Sample a high-dimensional Sobol quasi-Monte Carlo sequence by POSTing to `/quant/sobol`
+   * (backed by `scipy.stats.qmc.Sobol`), with optional Cholesky correlation and marginals.
+   * @throws {QuantRequestValidationError} when any numeric field is non-finite (`NaN`/`Infinity`) before serialization
+   * @throws {SidecarError} when the sidecar refuses malformed input (400) or fails (5xx)
+   */
+  async SampleSobolQmc(req: QuantSobolRequest, signal?: AbortSignal): Promise<QuantSobolResponse> {
+    this.assertRunning();
+    validateQuantSobolRequest(req);
+    return this.httpPost<QuantSobolRequest, QuantSobolResponse>('/quant/sobol', req, undefined, signal);
   }
 
   /**

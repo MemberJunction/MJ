@@ -39,6 +39,7 @@ import {
     MJTemplateEntityExtended,
     MJUserEntity,
     MJUserNotificationEntity,
+    MJUserNotificationPreferenceEntity,
     MJUserNotificationTypeEntity,
     RegisterShareNotificationHandler,
     ResourcePermissionEngine,
@@ -154,6 +155,7 @@ interface MetadataScopedConfigEntry {
         InApp: 'Allow' | 'Deny' | null;
         Email: 'Allow' | 'Deny' | null;
         SMS: 'Allow' | 'Deny' | null;
+        Messaging?: 'Allow' | 'Deny' | null;
         IsLocked: boolean;
         Status: string;
     };
@@ -292,6 +294,7 @@ describe('Epic 4a Slice 3 (AC-4): Unified CreateShareNotification & Email Delive
             InApp: entry.fields.InApp,
             Email: entry.fields.Email,
             SMS: entry.fields.SMS,
+            Messaging: entry.fields.Messaging ?? null,
             IsLocked: entry.fields.IsLocked,
             Priority: 0,
             Status: entry.fields.Status,
@@ -987,18 +990,62 @@ describe('Epic 4a Slice 3 (AC-4): Unified CreateShareNotification & Email Delive
         expect(notifications).toHaveLength(0);
         expect(sentEmails).toHaveLength(0);
 
-        // 5. System-origin grant suppressed by metadata/scoped-notification-configs -> 0 notifications, 0 emails
+        // 5. System-origin grant suppressed by metadata/scoped-notification-configs -> 0 notifications, 0 emails,
+        //    0 chat app direct messages, also for a recipient who turned chat app direct messages on
+        const chatApp = { PlatformName: 'Teams', SendNotification: vi.fn().mockResolvedValue(true) };
+        NotificationEngine.Instance.RegisterMessagingSender(chatApp);
+        vi.spyOn(UserInfoEngine.Instance, 'GetUserPreferenceForType').mockReturnValue({
+            Enabled: true, InAppEnabled: null, EmailEnabled: null, SMSEnabled: null, MessagingEnabled: true,
+        } as unknown as MJUserNotificationPreferenceEntity);
+        try {
+            await CreateShareNotification({
+                Provider: provider,
+                ContextUser: systemUser,
+                GrantorUserID: SYSTEM_USER_ID,
+                GranteeUserID: RECIPIENT_ID,
+                ResourceTypeLabel: 'List',
+                ResourceTypeName: 'Lists',
+                ResourceName: 'System Seeded List',
+                ResourceRecordID: LIST_ID,
+            });
+            await new Promise((resolve) => setTimeout(resolve, 0));
+            expect(notifications).toHaveLength(0);
+            expect(sentEmails).toHaveLength(0);
+            expect(chatApp.SendNotification).not.toHaveBeenCalled();
+        } finally {
+            NotificationEngine.Instance.UnregisterMessagingSender('Teams');
+        }
+    });
+
+    it('creates an MJ: User Notifications row and /resource/view/:viewId link when sharing a User View', async () => {
+        const sharedViewId = 'ffffffff-1111-4111-8111-111111111111';
         await CreateShareNotification({
             Provider: provider,
-            ContextUser: systemUser,
-            GrantorUserID: SYSTEM_USER_ID,
+            ContextUser: ownerUser,
+            GrantorUserID: OWNER_ID,
             GranteeUserID: RECIPIENT_ID,
-            ResourceTypeLabel: 'List',
-            ResourceTypeName: 'Lists',
-            ResourceName: 'System Seeded List',
-            ResourceRecordID: LIST_ID,
+            ResourceTypeLabel: 'View',
+            ResourceTypeName: 'User Views',
+            ResourceName: 'Active Agents Kanban',
+            ResourceRecordID: sharedViewId,
+            PermissionLevel: 'View',
+            ExtraConfiguration: {
+                type: 'user-view',
+                viewId: sharedViewId,
+                PermissionLevel: 'View',
+            },
         });
-        expect(notifications).toHaveLength(0);
-        expect(sentEmails).toHaveLength(0);
+
+        await vi.waitFor(() => expect(notifications).toHaveLength(1));
+        expect(notifications[0].UserID).toBe(RECIPIENT_ID);
+        expect(notifications[0].ResourceRecordID).toBe(sharedViewId);
+        expect(notifications[0].Message).toContain('Active Agents Kanban');
+        expect(notifications[0].ResourceConfiguration).toContain('"type":"user-view"');
+        expect(notifications[0].ResourceConfiguration).toContain(sharedViewId);
+
+        await vi.waitFor(() => expect(sentEmails).toHaveLength(1));
+        expect(sentEmails[0].ContextData['resourceUrl']).toBe(
+            `https://explorer.example.com/resource/view/${sharedViewId}`
+        );
     });
 });

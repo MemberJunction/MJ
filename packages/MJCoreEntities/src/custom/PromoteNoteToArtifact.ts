@@ -1,6 +1,7 @@
 import {
     EntityInfo,
     IMetadataProvider,
+    IsUniqueViolation,
     LogError,
     Metadata,
     RunView,
@@ -114,6 +115,12 @@ const UNIQUE_COLLISION_PATTERNS: ReadonlyArray<string> = [
     '2601',
 ];
 
+/**
+ * True when the text of an error THROWN out of a save reads as a unique-key collision. A save that
+ * returns false reports one through `LatestResult.ConstraintViolation` instead (see
+ * `IsUniqueViolation`), since the provider gives `LatestResult` a caller-facing sentence rather than
+ * the driver's text; a thrown error never went through that rewrite.
+ */
 function isUniqueConstraintCollision(errorMessage: string): boolean {
     const normalized = errorMessage.toLowerCase();
     return UNIQUE_COLLISION_PATTERNS.some((pattern) => normalized.includes(pattern));
@@ -278,6 +285,7 @@ export async function LinkArtifactToRecord(
     }
 
     let saveErrorMessage = '';
+    let uniqueCollision = false;
     try {
         const link = await activeProvider.GetEntityObject<MJRecordArtifactEntity>('MJ: Record Artifacts', actingUser);
         link.NewRecord();
@@ -300,11 +308,13 @@ export async function LinkArtifactToRecord(
             };
         }
         saveErrorMessage = link.LatestResult?.CompleteMessage ?? 'Failed to save MJ: Record Artifacts link.';
+        uniqueCollision = IsUniqueViolation(link.LatestResult);
     } catch (err) {
         saveErrorMessage = err instanceof Error ? err.message : String(err);
+        uniqueCollision = isUniqueConstraintCollision(saveErrorMessage);
     }
 
-    if (isUniqueConstraintCollision(saveErrorMessage)) {
+    if (uniqueCollision) {
         const existing = await findExistingRecordArtifactLink(
             activeProvider,
             hostEntityId,

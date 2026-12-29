@@ -16,6 +16,7 @@ import {
     type MJAIPromptEntityExtended,
 } from '@memberjunction/ai-core-plus';
 import type { EffectiveAgentProperties } from '@memberjunction/ai-engine-base';
+import type { AgentDefaultAccessKind } from '@memberjunction/ng-agents';
 
 /** Section keys for the modern AI Agent form's first-class left-rail contributions. */
 export const AGENT_SECTION_KEYS = {
@@ -368,14 +369,49 @@ export function FlowStepTypeIcon(stepType: string | null | undefined, isStart = 
     }
 }
 
+const PAYLOAD_PATH_KEYS = ['downstreamPaths', 'upstreamPaths', 'selfReadPaths', 'selfWritePaths'] as const;
+
+function tryParseJsonStringArray(raw: string): string[] | null {
+    const trimmed = raw.trim();
+    if (trimmed.length === 0) return null;
+    try {
+        const parsed: unknown = JSON.parse(trimmed);
+        if (Array.isArray(parsed)) {
+            return parsed.filter((v): v is string => typeof v === 'string');
+        }
+    } catch {
+        // Not a JSON-encoded string array
+    }
+    return null;
+}
+
+function normalizePayloadPathLists(cfg: IAgentConfiguration): IAgentConfiguration {
+    const payload = cfg.payload;
+    if (!payload) return cfg;
+
+    for (const key of PAYLOAD_PATH_KEYS) {
+        const raw: unknown = payload[key];
+        if (typeof raw === 'string') {
+            const parsed = tryParseJsonStringArray(raw);
+            if (parsed !== null) {
+                payload[key] = parsed;
+            }
+        }
+    }
+    return cfg;
+}
+
 /**
  * Reads the parsed `IAgentConfiguration` JSON bag from an agent record, returning `{}`
  * when `Configuration` is null, empty, or not yet configured.
+ * Normalizes any JSON-encoded string arrays stored under `payload.*Paths` into `string[]`.
  */
 export function ReadAgentConfig(
     record: Pick<MJAIAgentEntity, 'Configuration'> | null | undefined,
 ): IAgentConfiguration {
-    return ParseAgentConfiguration(record?.Configuration) ?? {};
+    const parsed = ParseAgentConfiguration(record?.Configuration);
+    if (!parsed) return {};
+    return normalizePayloadPathLists(parsed);
 }
 
 /**
@@ -403,10 +439,23 @@ export function PatchAgentConfig(
     return draft;
 }
 
-/** Formats a string array (`Configuration.payload.*Paths`) into a comma-separated editable string. */
-export function FormatStringList(items: readonly string[] | null | undefined): string {
-    if (!items || items.length === 0) return '';
-    return items.join(', ');
+/**
+ * Formats a string list (`Configuration.payload.*Paths`) into a comma-separated editable string.
+ * Safely handles arrays, JSON-encoded string arrays, raw/malformed strings, and unexpected runtime values.
+ */
+export function FormatStringList(items: readonly string[] | string | null | undefined): string {
+    if (items == null) return '';
+    if (Array.isArray(items)) {
+        return items.filter((v): v is string => typeof v === 'string').join(', ');
+    }
+    if (typeof items === 'string') {
+        const trimmed = items.trim();
+        if (trimmed.length === 0 || trimmed === 'null') return '';
+        const parsed = tryParseJsonStringArray(trimmed);
+        if (parsed !== null) return parsed.join(', ');
+        return items;
+    }
+    return '';
 }
 
 /** Parses a comma- or newline-delimited string into a trimmed `string[]` (or `null` when empty). */
@@ -544,4 +593,52 @@ export interface LatestRunStepOverlay {
     StartedAt: Date | string | null;
     CompletedAt: Date | string | null;
     ErrorMessage: string | null;
+}
+
+/**
+ * The agent-level access shown on the Overview badge.
+ * - `loading` — not checked yet.
+ * - `open` — root agent with no permission rows: every user can view and run it.
+ * - `private` — derived agent with no permission rows: only its owner can use it.
+ * - `restricted` — permission rows limit access to the owner and the users/roles they name.
+ * - `unknown` — the permission rows could not be read, so nothing is claimed.
+ */
+export type AgentAccessBadgeState = 'loading' | 'open' | 'private' | 'restricted' | 'unknown';
+
+/** Display text for an {@link AgentAccessBadgeState}. */
+export interface AgentAccessBadge {
+    Label: string;
+    /** Font Awesome classes for the badge icon. */
+    Icon: string;
+    /** Longer explanation for the tooltip and accessible name. */
+    Title: string;
+}
+
+/** Maps an agent's default-access classification onto the badge state. */
+export function AccessBadgeStateFor(kind: AgentDefaultAccessKind): AgentAccessBadgeState {
+    switch (kind) {
+        case 'public':
+            return 'open';
+        case 'owner-only':
+            return 'private';
+        case 'acl':
+            return 'restricted';
+    }
+}
+
+const ACCESS_BADGES: Record<AgentAccessBadgeState, AgentAccessBadge> = {
+    loading: { Label: 'Checking access…', Icon: 'fa-solid fa-spinner fa-spin', Title: 'Loading who can use this agent' },
+    open: { Label: 'Open to everyone', Icon: 'fa-solid fa-lock-open', Title: 'No permission records: every user can view and run this agent' },
+    private: { Label: 'Private to owner', Icon: 'fa-solid fa-user-lock', Title: 'No permission records on a derived agent: only its owner can use it' },
+    restricted: { Label: 'Restricted access', Icon: 'fa-solid fa-lock', Title: 'Permission records limit who can use this agent' },
+    unknown: {
+        Label: 'Access unknown',
+        Icon: 'fa-solid fa-triangle-exclamation',
+        Title: "This agent's permissions couldn't be loaded, so who can use it is unknown",
+    },
+};
+
+/** Label, icon and tooltip for an access badge state. */
+export function DescribeAgentAccessBadge(state: AgentAccessBadgeState): AgentAccessBadge {
+    return ACCESS_BADGES[state];
 }

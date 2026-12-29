@@ -24,10 +24,22 @@
  * change: the `fit-decision-calibration` rig in the integration test suite prints the entries.
  *
  * Shared by every consumer that acts on a calibrated threshold: conversation routing here, agent
- * discovery and the memory note gate in `@memberjunction/ai-agents`, and duplicate detection.
+ * discovery and the memory note gate in `@memberjunction/ai-agents`, and duplicate detection. They ask
+ * the `Calibrated Decision` prompt ({@link CALIBRATED_DECISION_PROMPT_NAME}).
  *
  * @module @memberjunction/ai-core-plus
  */
+
+/**
+ * The decision prompt every consumer that acts on a fitted calibration asks: conversation routing,
+ * agent discovery, the Memory Manager note gate and duplicate detection. It binds only models that
+ * carry fits (Jev, then LLM Decision). If neither can answer, the runner may still fail over to an
+ * unfitted model, whose answer the consumer treats as unsure. `Default Decision` binds Gemini
+ * Decision 2 first, which has no fits yet; a calibrated consumer that asked it would treat every
+ * answer as unsure. Bind a model here only after its fits are in its
+ * `ModelConfiguration.Decision.Calibrations`.
+ */
+export const CALIBRATED_DECISION_PROMPT_NAME = 'Calibrated Decision';
 
 /** The model that answered a decision, as `AIDecisionRunner` and the `RunDecision` mutation report it. */
 export interface DecisionAnsweringModel {

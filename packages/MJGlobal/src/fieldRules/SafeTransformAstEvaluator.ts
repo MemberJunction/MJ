@@ -21,6 +21,7 @@ import type {
 } from 'acorn';
 import { SAFE_GLOBAL_NAMESPACE_METHODS } from '../SafeExpressionEvaluator';
 import type { CompiledExpression } from './FieldTransformEngine';
+import { SAFE_FORMULA_HELPERS } from './SafeFormulaHelpers';
 
 const MAX_EXPRESSION_LENGTH = 2000;
 const MAX_AST_DEPTH = 64;
@@ -66,6 +67,7 @@ const SAFE_TRANSFORM_CALLABLES: ReadonlyMap<string, SafeCallableFn> = new Map<st
     ['Boolean', (v) => Boolean(v)],
     ['encodeURIComponent', (v) => encodeURIComponent(String(v))],
     ['decodeURIComponent', (v) => decodeURIComponent(String(v))],
+    ...SAFE_FORMULA_HELPERS.entries(),
 ]);
 
 const SAFE_CALLBACK_IDENTIFIERS: ReadonlySet<string> = new Set<string>([
@@ -123,21 +125,9 @@ interface EvalScope {
  *   on untrusted data records.
  */
 export function CompileTransformExpression(expression: string): CompiledExpression | Error {
-    if (typeof expression !== 'string' || expression.trim().length === 0) {
-        return new Error('Transform expression must be a non-empty string');
-    }
-    if (expression.length > MAX_EXPRESSION_LENGTH) {
-        return new Error(`Transform expression exceeds maximum length of ${MAX_EXPRESSION_LENGTH} characters`);
-    }
-
-    const parsed = parseSingleExpression(expression);
+    const parsed = ParseTransformExpression(expression);
     if (parsed instanceof Error) {
         return parsed;
-    }
-
-    const policyError = validateNode(parsed, 0);
-    if (policyError) {
-        return new Error(`Transform expression rejected by the safe-expression allowlist: ${policyError}`);
     }
 
     return (value: unknown, fields: Record<string, unknown>): unknown => {
@@ -153,6 +143,29 @@ export function CompileTransformExpression(expression: string): CompiledExpressi
         const out = evaluateNode(parsed, rootScope, 0);
         return out === OPTIONAL_SHORT_CIRCUIT ? undefined : out;
     };
+}
+
+/**
+ * Parses one transform expression and checks it against the AST allowlist. Returns the exact tree
+ * {@link CompileTransformExpression} evaluates, or an `Error` when the text is not one allowed expression.
+ */
+export function ParseTransformExpression(expression: string): Expression | Error {
+    if (typeof expression !== 'string' || expression.trim().length === 0) {
+        return new Error('Transform expression must be a non-empty string');
+    }
+    if (expression.length > MAX_EXPRESSION_LENGTH) {
+        return new Error(`Transform expression exceeds maximum length of ${MAX_EXPRESSION_LENGTH} characters`);
+    }
+
+    const parsed = parseSingleExpression(expression);
+    if (parsed instanceof Error) {
+        return parsed;
+    }
+
+    const policyError = validateNode(parsed, 0);
+    return policyError
+        ? new Error(`Transform expression rejected by the safe-expression allowlist: ${policyError}`)
+        : parsed;
 }
 
 function parseSingleExpression(expression: string): Expression | Error {

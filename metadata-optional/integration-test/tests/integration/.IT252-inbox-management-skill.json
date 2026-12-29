@@ -1,0 +1,24 @@
+{
+  "fields": {
+    "TypeID": "@lookup:MJ: Test Types.Name=Integration Test",
+    "Name": "IT252 - Governed Unified Inbox Management Skill and Actions (End-to-End, RLS, Binding Gate)",
+    "Description": "Real-database deterministic ($0) verification of Chief of Staff's governed Inbox Management AI Skill and all 12 packaged Unified Inbox actions across synthetic Email + Teams accounts with zero direct OAuth bindings: IMS1 verifies skill grant, all 12 active actions, ClassFactory resolution, and derived-instance BaseAgentID inheritance; IMS2 verifies Search Inbox Messages (Email + Teams enrichment, UnreadOnly, Priority, Query) and Get Inbox Thread; IMS3 verifies Categorize & Tag Inbox Thread (case-insensitive Priority, JSON tags, native MJ: Tags/Tagged Items) and Attach Inbox Message to Record (Private Link); IMS4 verifies Draft Inbox Reply ($0 governed draft persistence + AllowAgentDrafting=false block); IMS5 verifies Send Inbox Message 3-tier governance (single-Email auto-resolution, PENDING_APPROVAL deferral, MJ: AI Agent Requests binding digest, InitiatedByAgentRunID FK, zero dispatch); IMS6 verifies Snooze or Archive Inbox Thread (all 5 operations), Explain Inbox Thread Triage ($0), and Execute Inbox Provider Action (FlagForFollowUp); IMS7 verifies Simulate -> Apply -> Rollback Inbox Triage Plan; IMS8 proves cross-user RLS isolation and fail-closed OAuth AGENT_NOT_BOUND enforcement across all 12 actions.",
+    "InputDefinition": {},
+    "ExpectedOutcomes": {
+      "summary": "IMS1-IMS8 pass against SQL Server and PostgreSQL with $0 LLM spend, verifying all 12 Inbox Management skill actions, governance enforcement, cross-user RLS isolation, and OAuth binding gate."
+    },
+    "Configuration": {
+      "tier": "deterministic",
+      "transport": "server",
+      "checks": [
+        {
+          "type": "inbox-management-skill"
+        }
+      ]
+    },
+    "Status": "Active"
+  },
+  "primaryKey": {
+    "ID": "77D3A697-2847-4895-8EC9-4B65972958F2"
+  }
+}

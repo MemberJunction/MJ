@@ -3,6 +3,8 @@ import {
     type ConnectedAccountTypeCategory,
     MJUserConnectedAccountBindingEntity,
     MJUserConnectedAccountEntity,
+    MJUserWorkSurfacePreferenceEntity,
+    MJWorkSurfaceTypeEntity,
 } from '@memberjunction/core-entities';
 import { GroupByUUID, UUIDMap } from '@memberjunction/global';
 import type { NavigationService } from '@memberjunction/ng-shared';
@@ -14,10 +16,16 @@ import {
     type ConnectedAccountStatusFilter,
     type ConnectedAccountTypeCatalogItem,
     FormatTokenExpiryRelative,
+    IsOAuthAuthFlow,
+    IsSecretAuthFlow,
     type MyAccountsStatusFilter,
     SanitizeConnectedAccountIconClass,
     SanitizeConnectedAccountLogoUrl,
 } from './connected-accounts-helpers';
+import {
+    type AccountWorkSurfaceControlItem,
+    BuildAccountWorkSurfaceItems,
+} from './connected-accounts-work-surfaces.helpers';
 
 /** Card view-model pairing one account type with the signed-in user's connected instances & binding count. */
 export interface ConnectedAccountCardViewModel {
@@ -49,10 +57,13 @@ export interface MyConnectedAccountItem {
     IsActive: boolean;
     NeedsAttention: boolean;
     IsOrgDisabled: boolean;
+    IsPolicyBlocked: boolean;
     BindingCount: number;
     BindingsSummaryLabel: string;
     CanReconnect: boolean;
     CanDisconnect: boolean;
+    WorkSurfaces: AccountWorkSurfaceControlItem[];
+    EnabledWorkSurfaceCount: number;
 }
 
 /** Result of filtering & projecting the signed-in user's personal connected accounts. */
@@ -67,7 +78,7 @@ export interface MyConnectedAccountsResult {
 export interface AdminConnectorCardViewModel {
     Type: ConnectedAccountTypeCatalogItem;
     ReadinessStatus: 'ready' | 'needs-setup' | 'disabled';
-    StatusLabel: 'Ready' | 'Missing OAuth Credentials' | 'Disabled for Org';
+    StatusLabel: 'Ready' | 'Missing OAuth Credentials' | 'Blocked by Org Policy' | 'Disabled for Org';
     PersonalConnectionCount: number;
     ActivePersonalConnectionCount: number;
 }
@@ -106,6 +117,16 @@ function accountStatusTone(status: MJUserConnectedAccountEntity['Status']): 'suc
     }
 }
 
+function canReconnectAccountType(type: ConnectedAccountTypeCatalogItem | null): boolean {
+    if (!type || type.Status !== 'Active' || !type.EnabledForOrg) {
+        return false;
+    }
+    if (!IsOAuthAuthFlow(type.AuthFlow) && !IsSecretAuthFlow(type.AuthFlow)) {
+        return false;
+    }
+    return type.Available || type.ServerAvailabilityKnown === false;
+}
+
 /** Projects the signed-in user's personal connected accounts (both active and inactive/attention) for Tab 1. */
 export function BuildMyConnectedAccountItems(
     accounts: readonly MJUserConnectedAccountEntity[],
@@ -115,11 +136,22 @@ export function BuildMyConnectedAccountItems(
         SearchText?: string;
         StatusFilter?: MyAccountsStatusFilter;
         NowMs?: number;
+        WorkSurfaceTypes?: readonly MJWorkSurfaceTypeEntity[];
+        WorkSurfacePreferences?: readonly MJUserWorkSurfacePreferenceEntity[];
     }
 ): MyConnectedAccountsResult {
     const typesById = new UUIDMap<ConnectedAccountTypeCatalogItem>();
+    const typesByNameOrCode = new Map<string, ConnectedAccountTypeCatalogItem>();
     for (const type of types) {
         typesById.Set(type.TypeId, type);
+        const normName = type.Name.trim().toLowerCase();
+        const normCode = type.Code.trim().toLowerCase();
+        if (normName && !typesByNameOrCode.has(normName)) {
+            typesByNameOrCode.set(normName, type);
+        }
+        if (normCode && !typesByNameOrCode.has(normCode)) {
+            typesByNameOrCode.set(normCode, type);
+        }
     }
 
     const enabledBindingsByAccount = new UUIDMap<number>();
@@ -132,9 +164,14 @@ export function BuildMyConnectedAccountItems(
         }
     }
 
+    const surfaceTypes = options?.WorkSurfaceTypes ?? [];
+    const surfacePreferences = options?.WorkSurfacePreferences ?? [];
     const nowMs = options?.NowMs ?? Date.now();
     const allItems: MyConnectedAccountItem[] = accounts.map((acct) => {
-        const type = typesById.Get(acct.TypeID) ?? null;
+        const type =
+            (acct.TypeID ? typesById.Get(acct.TypeID) : undefined) ??
+            (acct.Type ? typesByNameOrCode.get(acct.Type.trim().toLowerCase()) : undefined) ??
+            null;
         const typeName = type?.Name ?? acct.Type?.trim() ?? 'Connected Account';
         const bindingCount = enabledBindingsByAccount.Get(acct.ID) ?? 0;
         const identityText =
@@ -144,8 +181,18 @@ export function BuildMyConnectedAccountItems(
             'Personal account';
         const isConnectedStatus = acct.Status === 'Connected';
         const isOrgDisabled = Boolean(type && !type.EnabledForOrg);
-        const isActive = isConnectedStatus && !isOrgDisabled;
-        const statusTone = isConnectedStatus ? (isOrgDisabled ? 'warn' : 'success') : accountStatusTone(acct.Status);
+        const isPolicyBlocked = Boolean(type && type.EnabledForOrg && type.PolicyAllowed === false);
+        const isBlockedByOrg = isOrgDisabled || isPolicyBlocked;
+        const isActive = isConnectedStatus && !isBlockedByOrg;
+        const statusTone = isConnectedStatus ? (isBlockedByOrg ? 'warn' : 'success') : accountStatusTone(acct.Status);
+        const workSurfaces = BuildAccountWorkSurfaceItems(
+            acct,
+            type,
+            surfaceTypes,
+            surfacePreferences,
+            accounts
+        );
+        const enabledWorkSurfaceCount = workSurfaces.filter((s) => s.IsEnabled).length;
         return {
             Account: acct,
             Type: type,
@@ -161,10 +208,13 @@ export function BuildMyConnectedAccountItems(
             IsActive: isActive,
             NeedsAttention: !isActive,
             IsOrgDisabled: isOrgDisabled,
+            IsPolicyBlocked: isPolicyBlocked,
             BindingCount: bindingCount,
             BindingsSummaryLabel: bindingCount === 0 ? 'No agent bindings' : `${bindingCount} bound`,
-            CanReconnect: Boolean(type?.Available),
+            CanReconnect: canReconnectAccountType(type),
             CanDisconnect: isConnectedStatus,
+            WorkSurfaces: workSurfaces,
+            EnabledWorkSurfaceCount: enabledWorkSurfaceCount,
         };
     });
 
@@ -203,6 +253,8 @@ export function BuildMyConnectedAccountItems(
                 item.IdentityText,
                 item.Status,
                 item.IsOrgDisabled ? 'disabled for org' : '',
+                item.IsPolicyBlocked ? 'blocked by org policy' : '',
+                ...item.WorkSurfaces.map((s) => `${s.Name} ${s.Category}`),
             ]
                 .join(' ')
                 .toLowerCase();
@@ -240,11 +292,12 @@ export function GroupAdminAccountTypeCards(
         if (type.Status !== 'Active') {
             continue;
         }
+        const isPolicyBlocked = type.PolicyAllowed === false;
         const readinessStatus: AdminConnectorCardViewModel['ReadinessStatus'] = !type.EnabledForOrg
             ? 'disabled'
-            : type.Configured
-              ? 'ready'
-              : 'needs-setup';
+            : isPolicyBlocked || !type.Configured
+              ? 'needs-setup'
+              : 'ready';
         if (categoryFilter && categoryFilter !== 'all' && type.Category.toLowerCase() !== categoryFilter) {
             continue;
         }
@@ -272,9 +325,11 @@ export function GroupAdminAccountTypeCards(
         const statusLabel: AdminConnectorCardViewModel['StatusLabel'] =
             readinessStatus === 'ready'
                 ? 'Ready'
-                : readinessStatus === 'needs-setup'
-                  ? 'Missing OAuth Credentials'
-                  : 'Disabled for Org';
+                : readinessStatus === 'disabled'
+                  ? 'Disabled for Org'
+                  : isPolicyBlocked
+                    ? 'Blocked by Org Policy'
+                    : 'Missing OAuth Credentials';
 
         const bucket = cardsByCategory.get(type.Category) ?? [];
         bucket.push({
@@ -377,7 +432,7 @@ export function BuildAdminConnectorsFilterFields(
             chipOptions: [
                 { text: 'All', value: 'all' },
                 { text: 'Ready', value: 'ready' },
-                { text: 'Missing OAuth Credentials', value: 'needs-setup' },
+                { text: 'Needs Setup', value: 'needs-setup' },
                 { text: 'Disabled for Org', value: 'disabled' },
             ],
         },

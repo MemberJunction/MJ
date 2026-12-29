@@ -37,6 +37,10 @@ import {
 import { BaseSingleton, EscapeSQLString, UUIDsEqual } from '@memberjunction/global';
 import { CommunicationEngine } from './Engine';
 import {
+    BuildInboundLogIngressAttestation,
+    RunWithTrustedInboundCommsIngress,
+} from './InboundCommsIngressGuard';
+import {
     ClassifySmsComplianceKeyword,
     CommsInboundWorkPayload,
     EvaluateInboundEmailSenderAuth,
@@ -98,32 +102,60 @@ export async function IsEndpointSuppressedForChannel(
     const valueHash = HashNormalizedAddress(normalized);
     const rv = RunView.FromMetadataProvider(metadataProvider);
 
-    const epRes = await rv.RunView<{ ID: string }>(
-        {
-            EntityName: 'MJ: Communication Endpoints',
-            ExtraFilter: `BaseMessageTypeID='${EscapeSQLString(baseMessageTypeId)}' AND ValueHash='${EscapeSQLString(valueHash)}'`,
-            Fields: ['ID'],
-            MaxRows: 1,
-            ResultType: 'simple',
-        },
-        contextUser
-    );
-    if (!epRes.Success || !Array.isArray(epRes.Results) || epRes.Results.length === 0) {
+    let epRes: { Success: boolean; Results?: Array<{ ID: string }> };
+    try {
+        epRes = await rv.RunView<{ ID: string }>(
+            {
+                EntityName: 'MJ: Communication Endpoints',
+                ExtraFilter: `BaseMessageTypeID='${EscapeSQLString(baseMessageTypeId)}' AND ValueHash='${EscapeSQLString(valueHash)}'`,
+                Fields: ['ID'],
+                MaxRows: 1,
+                ResultType: 'simple',
+            },
+            contextUser
+        );
+    } catch {
+        // Fail closed on endpoint lookup exceptions to avoid delivering to opted-out recipients.
+        return {
+            Suppressed: true,
+            Reason: 'Unable to verify recipient endpoint suppression status (failed closed).',
+            EndpointID: null,
+        };
+    }
+    if (!epRes.Success || !Array.isArray(epRes.Results)) {
+        // Fail closed on endpoint lookup errors to avoid delivering to opted-out recipients.
+        return {
+            Suppressed: true,
+            Reason: 'Unable to verify recipient endpoint suppression status (failed closed).',
+            EndpointID: null,
+        };
+    }
+    if (epRes.Results.length === 0) {
         return { Suppressed: false, Reason: null, EndpointID: null };
     }
 
     const endpointId = epRes.Results[0].ID;
-    const suppRes = await rv.RunView<{ ID: string; Reason: string; ExpiresAt: Date | string | null }>(
-        {
-            EntityName: 'MJ: Communication Suppressions',
-            ExtraFilter:
-                `CommunicationEndpointID='${EscapeSQLString(endpointId)}' AND Status='Active'` +
-                ` AND (BaseMessageTypeID IS NULL OR BaseMessageTypeID='${EscapeSQLString(baseMessageTypeId)}')`,
-            Fields: ['ID', 'Reason', 'ExpiresAt'],
-            ResultType: 'simple',
-        },
-        contextUser
-    );
+    let suppRes: { Success: boolean; Results?: Array<{ ID: string; Reason: string; ExpiresAt: Date | string | null }> };
+    try {
+        suppRes = await rv.RunView<{ ID: string; Reason: string; ExpiresAt: Date | string | null }>(
+            {
+                EntityName: 'MJ: Communication Suppressions',
+                ExtraFilter:
+                    `CommunicationEndpointID='${EscapeSQLString(endpointId)}' AND Status='Active'` +
+                    ` AND (BaseMessageTypeID IS NULL OR BaseMessageTypeID='${EscapeSQLString(baseMessageTypeId)}')`,
+                Fields: ['ID', 'Reason', 'ExpiresAt'],
+                ResultType: 'simple',
+            },
+            contextUser
+        );
+    } catch {
+        // Fail closed on suppression lookup exceptions to avoid texting opted-out recipients.
+        return {
+            Suppressed: true,
+            Reason: 'Unable to verify recipient suppression status (failed closed).',
+            EndpointID: endpointId,
+        };
+    }
     if (!suppRes.Success || !Array.isArray(suppRes.Results)) {
         // Fail closed on suppression lookup errors to avoid texting opted-out recipients.
         return {
@@ -326,6 +358,7 @@ export class InboundCommsProcessor extends BaseSingleton<InboundCommsProcessor> 
                     Channel: payload.Channel,
                     ProviderKey: payload.ProviderKey,
                     CredentialID: payload.CredentialID,
+                    SenderAuthVerified: senderAuth.Verified,
                 },
                 contextUser
             );
@@ -416,7 +449,14 @@ export class InboundCommsProcessor extends BaseSingleton<InboundCommsProcessor> 
         }
         logEntity.Status = 'Complete';
         if (typeof logEntity.Save === 'function') {
-            await logEntity.Save();
+            const saved = await RunWithTrustedInboundCommsIngress(logEntity, () => logEntity.Save());
+            if (!saved) {
+                LogError(
+                    `InboundCommsProcessor: failed to mark CommunicationLog '${logEntity.ID}' complete: ${
+                        logEntity.LatestResult?.CompleteMessage ?? 'unknown error'
+                    }`
+                );
+            }
         }
     }
 
@@ -678,6 +718,7 @@ export class InboundCommsProcessor extends BaseSingleton<InboundCommsProcessor> 
             Channel: InboundCommsChannel;
             ProviderKey: string;
             CredentialID: string | null;
+            SenderAuthVerified: boolean;
         },
         contextUser: UserInfo
     ): Promise<MJCommunicationLogEntity | null> {
@@ -705,9 +746,22 @@ export class InboundCommsProcessor extends BaseSingleton<InboundCommsProcessor> 
         log.Status = 'In-Progress';
         log.MessageDate = new Date(data.ReceivedAtISO);
         log.ProviderMessageID = data.ProviderMessageID;
+        log.SenderAddress = data.From || null;
         log.RecipientAddress = data.RecipientAddress || null;
         log.CommunicationEndpointID = data.CommunicationEndpointID;
         log.IsDryRun = false;
+        log.ComplianceDecision = JSON.stringify(
+            BuildInboundLogIngressAttestation({
+                Channel: data.Channel,
+                ProviderKey: data.ProviderKey,
+                CommunicationProviderID: data.CommunicationProviderID,
+                ProviderMessageID: data.ProviderMessageID,
+                FromNormalized: data.From,
+                ToNormalized: data.To,
+                SenderAuthVerified: data.SenderAuthVerified,
+                RecordedAtISO: data.ReceivedAtISO,
+            })
+        );
         log.MessageContent = JSON.stringify({
             Channel: data.Channel,
             ProviderKey: data.ProviderKey,
@@ -718,8 +772,9 @@ export class InboundCommsProcessor extends BaseSingleton<InboundCommsProcessor> 
             Body: data.Body,
             ThreadKey: data.ThreadKey,
             ReceivedAtISO: data.ReceivedAtISO,
+            SenderAuthVerified: data.SenderAuthVerified,
         });
-        const saved = await log.Save();
+        const saved = await RunWithTrustedInboundCommsIngress(log, () => log.Save());
         if (!saved) {
             LogError(
                 `InboundCommsProcessor: failed to persist inbound CommunicationLog: ${

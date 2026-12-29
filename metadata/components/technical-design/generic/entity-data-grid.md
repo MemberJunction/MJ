@@ -1,5 +1,5 @@
 ## Architecture
-React functional component that wraps DataGrid with automatic RunView data loading and adaptive caching logic.
+TSX functional component (`language: "tsx"`) composing pure-TS utilities (`ViewingQueryHelpers`) and reusable viewing sub-components (`DataGrid`, `FilterPillBar`, `RecordCardGrid`, `KanbanBoard`, `PivotMatrix`) with automatic `utilities.rv.RunView` / `utilities.views.ExecuteView` data loading and adaptive caching logic.
 
 ## State Management
 - **data** (Array | null): Current page records for display

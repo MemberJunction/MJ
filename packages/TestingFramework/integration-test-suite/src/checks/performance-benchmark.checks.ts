@@ -24,6 +24,7 @@
  * conversations are purged in Teardown. When MJ_PERF_BENCHMARK_OUT is set, Teardown writes a
  * structured JSON benchmark report to that path and prints a Markdown summary table.
  */
+import { randomUUID } from 'node:crypto';
 import * as fs from 'node:fs';
 import * as path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -113,7 +114,25 @@ import {
     Sleep,
     UserTurn,
 } from './agent-live-shared';
-import { MeasurePairedSpeedup } from './benchmark-timing';
+import {
+    AdjustBaselineRatioForRunnerSpeed,
+    AGENT_FRAMEWORK_CALIBRATION_SPEC,
+    ClassifyCalibratedRatioStatus,
+    ClassifyInformationalTimingStatus,
+    ClassifyPerMetricTimingStatus,
+    ComputeCalibratedRatio,
+    ComputeMedian,
+    MeasureDatestampsOnlySaves,
+    MeasurePairedSpeedup,
+    MeasureSuiteCalibration,
+    PRIMITIVES_CALIBRATION_SPEC,
+    SelectBaselineProfile,
+    type SelectedBaselineProfile,
+    SettleCalibratedMetric,
+    type SettledCalibratedMetric,
+    type BenchmarkPlatformKey,
+    type SuiteCalibrationSpec,
+} from './benchmark-timing';
 
 const BUNDLE = 'performance-benchmark';
 const SETTLE_MS = Number(process.env.AGENT_SETTLE_MS ?? 1500);
@@ -160,6 +179,7 @@ export interface PrimitiveBenchmarkMetrics {
     DatestampsOnlyEntityCount?: number;
     DatestampsOnlyEntitiesBySchema?: Record<string, number>;
     DatestampsOnly10SavesMs?: number;
+    DatestampsOnly10SavesSamplesMs?: number[];
     // Wave 4 (PB15–PB17) metrics:
     ApplyRowChanges50On5000RowsMs?: number;
     BaseEnginePKMap100DeltasMs?: number;
@@ -237,6 +257,7 @@ export interface AgentRunTreeMetrics {
     WallTimeMs: number;
     LlmPromptExecutionMs: number;
     FrameworkOverheadMs: number;
+    CalibratedFrameworkRatio?: number;
     TotalRunsInTree: number;
     TotalStepsInTree: number;
     PromptSteps: number;
@@ -253,22 +274,63 @@ export interface AgentRunTreeMetrics {
     StorageSavingsPercent: number;
 }
 
+/** A gated metric that PB18 found over its limit and measured again. */
+export interface RemeasuredMetric {
+    Metric: string;
+    /** Slowness vs the runner-adjusted baseline for the original measurement, then each repeat. */
+    SlownessFactors: number[];
+    /** True when a repeat cleared the metric: the report's ratios come from it, but its ms stay the original's. */
+    ClearedByRepeat: boolean;
+}
+
 export interface PerformanceBenchmarkReport {
     Timestamp: string;
     Database: string;
+    Platform?: BenchmarkPlatformKey;
     Primitives: PrimitiveBenchmarkMetrics;
     PrimitivesTotalMs: number;
+    PrimitivesCalibrationMs?: number;
+    PrimitivesCalibrationSamplesMs?: number[];
+    AgentFrameworkCalibrationMs?: number;
+    AgentFrameworkCalibrationSamplesMs?: number[];
+    CalibratedPrimitivesRatio?: number;
+    CalibratedAgentFrameworkRatio?: number;
     DeterministicAgentRuns: AgentRunTreeMetrics[];
     LiveAgentRuns: AgentRunTreeMetrics[];
     BaselineComparisons?: BaselineComparisonRow[];
+    Remeasurements?: RemeasuredMetric[];
 }
+
+/**
+ * A repeated agent run (PB7–PB9) clears the metric only if it is no slower than the baseline. Stricter than the
+ * warn limit the primitives use, because a repeated agent run is warm: it took between
+ * about half and all of the first run's time when measured, so at 1.25x many real 2x slowdowns would be cleared.
+ */
+const AGENT_REPEAT_CLEAR_MULTIPLIER = 1;
+
+/** Metrics PB18 gates one by one, and can measure again when one is over its limit. */
+type GatedMetricKey = 'PB4' | 'PB13' | 'PB16' | 'PB7' | 'PB8' | 'PB9';
+
+const AGENT_GATED_METRICS: Readonly<Record<string, GatedMetricKey>> = {
+    Sage: 'PB7',
+    'Query Builder': 'PB8',
+    'Research Agent': 'PB9',
+};
 
 interface BenchmarkFixture {
     Marker: string;
+    Platform?: BenchmarkPlatformKey;
     Primitives: PrimitiveBenchmarkMetrics;
+    PrimitivesCalibrationSamplesMs: number[];
+    AgentFrameworkCalibrationSamplesMs: number[];
+    /** Repeats one gated measurement and returns its ms. Each check registers its own as it runs. */
+    Remeasure: Partial<Record<GatedMetricKey, () => Promise<number>>>;
+    CalibratedPrimitivesRatio?: number;
+    CalibratedAgentFrameworkRatio?: number;
     DeterministicAgentRuns: AgentRunTreeMetrics[];
     LiveAgentRuns: AgentRunTreeMetrics[];
     BaselineComparisons: BaselineComparisonRow[];
+    Remeasurements: RemeasuredMetric[];
     RunIdsToPurge: string[];
     ConversationIdsToPurge: string[];
     ActionLogIdsToPurge: string[];
@@ -535,10 +597,31 @@ async function collectAgentRunTreeMetrics(
 }
 
 /**
+ * Runs a scripted agent once for the report, and registers a repeat of the same run so PB18 can
+ * measure it again if its framework overhead is over the limit.
+ */
+async function runDeterministicScriptedAgent(
+    ctx: IntegrationCheckContext,
+    label: string,
+    agentName: string,
+    userMessage: string,
+    initialPayload: Record<string, unknown>,
+    scriptedReplies: Array<Record<string, unknown>>
+): Promise<AgentRunTreeMetrics> {
+    const run = (runLabel: string): Promise<AgentRunTreeMetrics> =>
+        measureScriptedAgent(ctx, runLabel, agentName, userMessage, structuredClone(initialPayload), scriptedReplies);
+    const metrics = await run(label);
+    const fx = requireFixture();
+    fx.DeterministicAgentRuns.push(metrics);
+    fx.Remeasure[AGENT_GATED_METRICS[agentName]] = async () => (await run(`${label} re-measured`)).FrameworkOverheadMs;
+    return metrics;
+}
+
+/**
  * Executes a shipped agent deterministically using TestLLM (0ms scripted LLM responses)
  * and restores the real ClassFactory registrations immediately in `finally`.
  */
-async function runDeterministicScriptedAgent(
+async function measureScriptedAgent(
     ctx: IntegrationCheckContext,
     label: string,
     agentName: string,
@@ -594,7 +677,7 @@ async function runDeterministicScriptedAgent(
         await Settle(SETTLE_MS);
         await verifyAgentRun(runId!, ctx.User, true);
 
-        const metrics = await collectAgentRunTreeMetrics(
+        return await collectAgentRunTreeMetrics(
             label,
             agentName,
             'deterministic-testllm',
@@ -603,8 +686,6 @@ async function runDeterministicScriptedAgent(
             ctx.Provider,
             ctx.User
         );
-        fx.DeterministicAgentRuns.push(metrics);
-        return metrics;
     } finally {
         llm.Reset();
         llm.SetDefaultOutcome({
@@ -613,6 +694,104 @@ async function runDeterministicScriptedAgent(
         });
         restore();
     }
+}
+
+interface RawSqlServerPool {
+    request: () => { query: (sql: string) => Promise<unknown> };
+}
+
+interface RawPgPool {
+    query: (sql: string) => Promise<unknown>;
+}
+
+/**
+ * Resolves a raw database driver executor directly on the underlying `mssql.ConnectionPool` or
+ * `pg.Pool` exposed by `DatabaseConnection`, bypassing MJ's `ExecuteSQL`, SQL logging, RLS
+ * session stamping, and PostgreSQL `AutoQuoteIdentifiers` so regressions in those MJ provider
+ * layers are caught by the calibrated suite ratio rather than cancelled out. Falls back to
+ * `ExecuteSQL({ isMutation, ignoreLogging: true })` only if a provider does not expose a raw pool.
+ */
+function createRawDriverSqlRunner(
+    dbProv: GenericDatabaseProvider,
+    user: UserInfo,
+): (sql: string, isMutation: boolean) => Promise<void> {
+    const conn = (dbProv as unknown as { DatabaseConnection?: RawSqlServerPool | RawPgPool }).DatabaseConnection;
+    if (conn && 'request' in conn && typeof conn.request === 'function') {
+        const mssqlPool = conn;
+        return async (sql: string): Promise<void> => {
+            await mssqlPool.request().query(sql);
+        };
+    }
+    if (conn && 'query' in conn && typeof conn.query === 'function') {
+        const pgPool = conn;
+        return async (sql: string): Promise<void> => {
+            await pgPool.query(sql);
+        };
+    }
+    return async (sql: string, isMutation: boolean): Promise<void> => {
+        await dbProv.ExecuteSQL(
+            sql,
+            undefined,
+            { isMutation, ignoreLogging: true, description: 'PB18 calibration' },
+            user
+        );
+    };
+}
+
+/**
+ * Runs one fixed same-run calibration sample on the active runner and database using pure-V8 CPU
+ * work plus raw-driver (`mssql` / `pg`) SQL reads and WAL-flushing writes so
+ * `suite_ms / median(calibration_ms)` cancels runner speed and DB container variance while
+ * remaining sensitive to regressions in MJ framework and data-provider paths.
+ */
+async function runDatabaseCalibrationSample(
+    ctx: IntegrationCheckContext,
+    spec: Readonly<SuiteCalibrationSpec>,
+    warmupPasses: number
+): Promise<number> {
+    const dbProv = ctx.Provider as unknown as GenericDatabaseProvider;
+    const runRawSql = createRawDriverSqlRunner(dbProv, ctx.User);
+    const schema = dbProv.QuoteIdentifier(dbProv.ConfigData.MJCoreSchemaName || '__mj');
+    const entityTable = `${schema}.${dbProv.QuoteIdentifier('Entity')}`;
+    const errorLogTable = `${schema}.${dbProv.QuoteIdentifier('ErrorLog')}`;
+    const idCol = dbProv.QuoteIdentifier('ID');
+    const codeCol = dbProv.QuoteIdentifier('Code');
+    const msgCol = dbProv.QuoteIdentifier('Message');
+    const statusCol = dbProv.QuoteIdentifier('Status');
+    const catCol = dbProv.QuoteIdentifier('Category');
+    const detailsCol = dbProv.QuoteIdentifier('Details');
+    const readSql = `SELECT COUNT(*) AS ${dbProv.QuoteIdentifier('Cnt')} FROM ${entityTable}`;
+    const detailsPayload = EscapeSQLString(
+        JSON.stringify({
+            probe: 'pb18-calibration',
+            items: Array.from({ length: 24 }, (_, idx) => ({ idx, label: `cal-entry-${idx}`, active: true })),
+        })
+    );
+
+    const sample = await MeasureSuiteCalibration({
+        ...spec,
+        WarmupPasses: warmupPasses,
+        RunDbRead: async (): Promise<void> => {
+            await runRawSql(readSql, false);
+        },
+        RunDbWrite: async (): Promise<void> => {
+            const rowId = randomUUID();
+            const safeId = EscapeSQLString(rowId);
+            const insertSql =
+                `INSERT INTO ${errorLogTable} (${idCol}, ${codeCol}, ${msgCol}, ${statusCol}, ${catCol}, ${detailsCol}) ` +
+                `VALUES ('${safeId}', 'PB_CAL', 'PB18 calibration probe', 'Info', 'Calibration', '${detailsPayload}')`;
+            const updateSql =
+                `UPDATE ${errorLogTable} SET ${msgCol} = 'PB18 calibration probe updated' WHERE ${idCol} = '${safeId}'`;
+            const deleteSql = `DELETE FROM ${errorLogTable} WHERE ${idCol} = '${safeId}'`;
+            try {
+                await runRawSql(insertSql, true);
+                await runRawSql(updateSql, true);
+            } finally {
+                await runRawSql(deleteSql, true);
+            }
+        },
+    });
+    return sample.TotalMs;
 }
 
 class BenchEntity extends BaseEntity {}
@@ -627,8 +806,10 @@ export const PerformanceBenchmarkChecks: NamedCheck[] = [
     {
         Id: `${BUNDLE}.PB1`,
         Name: 'PB1: ClassFactory (GetRegistration + GetAllRegistrations) & ObjectCache.Find hot-path lookup benchmark',
-        Fn: async (): Promise<void> => {
+        Fn: async (ctx: IntegrationCheckContext): Promise<void> => {
             const fx = requireFixture();
+            const primCalBefore = await runDatabaseCalibrationSample(ctx, PRIMITIVES_CALIBRATION_SPEC, 1);
+            fx.PrimitivesCalibrationSamplesMs.push(primCalBefore);
             const cf = new ClassFactory();
             const oc = new ObjectCache();
             class BaseBenchClass {}
@@ -936,19 +1117,24 @@ export const PerformanceBenchmarkChecks: NamedCheck[] = [
 
             await te.RenderTemplateSimple(templates[0], contextData);
 
-            const t0 = performance.now();
-            let successRenders = 0;
-            for (let pass = 0; pass < 5; pass++) {
-                for (let i = 0; i < templates.length; i++) {
-                    const res = await te.RenderTemplateSimple(templates[i], contextData);
-                    if (res.Success) {
-                        successRenders++;
+            const measureRenders = async (): Promise<number> => {
+                const t0 = performance.now();
+                let successRenders = 0;
+                for (let pass = 0; pass < 5; pass++) {
+                    for (let i = 0; i < templates.length; i++) {
+                        const res = await te.RenderTemplateSimple(templates[i], contextData);
+                        if (res.Success) {
+                            successRenders++;
+                        }
                     }
                 }
-            }
-            const elapsedMs = Number((performance.now() - t0).toFixed(2));
+                const ms = Number((performance.now() - t0).toFixed(2));
+                AssertEqual(successRenders, 1_000, 'PB4: all 1,000 prompt templates rendered cleanly');
+                return ms;
+            };
+            const elapsedMs = await measureRenders();
             fx.Primitives.TemplateRenderSimpleMs = elapsedMs;
-            AssertEqual(successRenders, 1_000, 'PB4: all 1,000 prompt templates rendered cleanly');
+            fx.Remeasure.PB4 = measureRenders;
             console.log(`      → PB4 TemplateEngineServer.RenderTemplateSimple (1,000 renders): ${elapsedMs} ms`);
         },
     },
@@ -1006,7 +1192,7 @@ export const PerformanceBenchmarkChecks: NamedCheck[] = [
     {
         Id: `${BUNDLE}.PB6`,
         Name: 'PB6: PayloadManager.applyAgentChangeRequest + DeepDiffer multi-turn payload diffing benchmark',
-        Fn: async (): Promise<void> => {
+        Fn: async (ctx: IntegrationCheckContext): Promise<void> => {
             const fx = requireFixture();
             const pm = new PayloadManager();
 
@@ -1062,12 +1248,17 @@ export const PerformanceBenchmarkChecks: NamedCheck[] = [
             fx.Primitives.PayloadApplyAndDeepDiffMs = elapsedMs;
             AssertEqual(currentPayload.metadata.version, TURNS + 1, 'PB6: 50 turns of payload change requests applied');
             console.log(`      → PB6 PayloadManager.applyAgentChangeRequest + DeepDiffer (50 turns): ${elapsedMs} ms`);
+            const primCalMid = await runDatabaseCalibrationSample(ctx, PRIMITIVES_CALIBRATION_SPEC, 0);
+            fx.PrimitivesCalibrationSamplesMs.push(primCalMid);
         },
     },
     {
         Id: `${BUNDLE}.PB7`,
         Name: 'PB7: Sage multi-turn deterministic run (TestLLM: 4 turns, 3 Actions, 15 KB payload) — framework overhead & DB step storage benchmark',
         Fn: async (ctx: IntegrationCheckContext): Promise<void> => {
+            const fx = requireFixture();
+            const agentCalBeforePB7 = await runDatabaseCalibrationSample(ctx, AGENT_FRAMEWORK_CALIBRATION_SPEC, 1);
+            fx.AgentFrameworkCalibrationSamplesMs.push(agentCalBeforePB7);
             const initialPayload = buildRealisticAgentPayload({
                 summary: 'Initial Sage benchmark state',
                 calculationHistory: ['init'],
@@ -1119,6 +1310,8 @@ export const PerformanceBenchmarkChecks: NamedCheck[] = [
             Assert(metrics.TotalStepsInTree >= 7, `PB7: expected >= 7 steps in Sage run, got ${metrics.TotalStepsInTree}`);
             Assert(metrics.PromptSteps >= 4, `PB7: expected >= 4 Prompt steps, got ${metrics.PromptSteps}`);
             Assert(metrics.ActionSteps >= 3, `PB7: expected >= 3 Action steps, got ${metrics.ActionSteps}`);
+            const agentCalAfterPB7 = await runDatabaseCalibrationSample(ctx, AGENT_FRAMEWORK_CALIBRATION_SPEC, 0);
+            fx.AgentFrameworkCalibrationSamplesMs.push(agentCalAfterPB7);
         },
     },
     {
@@ -1205,6 +1398,9 @@ export const PerformanceBenchmarkChecks: NamedCheck[] = [
                 `PB8: expected >= 2 runs in Query Builder tree (parent + child), got ${metrics.TotalRunsInTree}`
             );
             Assert(metrics.SubAgentSteps >= 1, `PB8: expected >= 1 Sub-Agent step, got ${metrics.SubAgentSteps}`);
+            const fx = requireFixture();
+            const agentCalAfterPB8 = await runDatabaseCalibrationSample(ctx, AGENT_FRAMEWORK_CALIBRATION_SPEC, 0);
+            fx.AgentFrameworkCalibrationSamplesMs.push(agentCalAfterPB8);
         },
     },
     {
@@ -1281,6 +1477,9 @@ export const PerformanceBenchmarkChecks: NamedCheck[] = [
                 `PB9: expected >= 2 runs in Research Agent tree (parent + child), got ${metrics.TotalRunsInTree}`
             );
             Assert(metrics.SubAgentSteps >= 1, `PB9: expected >= 1 Sub-Agent step, got ${metrics.SubAgentSteps}`);
+            const fx = requireFixture();
+            const agentCalAfterPB9 = await runDatabaseCalibrationSample(ctx, AGENT_FRAMEWORK_CALIBRATION_SPEC, 0);
+            fx.AgentFrameworkCalibrationSamplesMs.push(agentCalAfterPB9);
         },
     },
     {
@@ -1452,40 +1651,59 @@ export const PerformanceBenchmarkChecks: NamedCheck[] = [
                 );
             }
 
-            // Benchmark 10 consecutive saves of MJ: Error Logs carrying a ~32 KB Details payload
+            // Keep the historical stack payload identical across batches and baseline profiles.
             const largeDetails = JSON.stringify({
                 marker: fx.Marker,
                 stack: Array.from({ length: 120 }, (_, i) => `at Frame_${i} (module_${i}.ts:${i * 10}:15) — diagnostic payload text`).join('\n'),
             });
-            const createdIds: string[] = [];
-            try {
-                const t0 = performance.now();
-                for (let i = 0; i < 10; i++) {
-                    const errLog = await ctx.Provider.GetEntityObject<MJErrorLogEntity>('MJ: Error Logs', ctx.User);
-                    errLog.NewRecord();
-                    errLog.Code = `PB13-${i}`;
-                    errLog.Message = `PB13 datestamps_only benchmark row #${i} (${fx.Marker})`;
-                    errLog.Details = largeDetails;
-                    errLog.Status = 'Info';
-                    errLog.Category = 'Benchmark';
-                    const saved = await errLog.Save();
-                    Assert(saved, `PB13: ErrorLog save #${i} failed: ${errLog.LatestResult?.CompleteMessage}`);
-                    const id = errLog.ID;
-                    Assert(!!id, `PB13: ErrorLog save #${i} populated ID`);
-                    Assert(!!errLog.__mj_CreatedAt, `PB13: ErrorLog save #${i} populated __mj_CreatedAt`);
-                    Assert(!!errLog.__mj_UpdatedAt, `PB13: ErrorLog save #${i} populated __mj_UpdatedAt`);
-                    createdIds.push(id);
+            const measureSaves = async (): Promise<Awaited<ReturnType<typeof MeasureDatestampsOnlySaves>>> => {
+                const created: MJErrorLogEntity[] = [];
+                const failures: string[] = [];
+                let timing: Awaited<ReturnType<typeof MeasureDatestampsOnlySaves>>;
+                try {
+                    timing = await MeasureDatestampsOnlySaves(async (i) => {
+                        const errLog = await ctx.Provider.GetEntityObject<MJErrorLogEntity>('MJ: Error Logs', ctx.User);
+                        errLog.NewRecord();
+                        errLog.Code = `PB13-${i}`;
+                        errLog.Message = `PB13 datestamps_only benchmark row #${i} (${fx.Marker})`;
+                        errLog.Details = largeDetails;
+                        errLog.Status = 'Info';
+                        errLog.Category = 'Benchmark';
+                        const saved = await errLog.Save();
+                        Assert(saved, `PB13: ErrorLog save #${i} failed: ${errLog.LatestResult?.CompleteMessage}`);
+                        created.push(errLog);
+                        const id = errLog.ID;
+                        Assert(!!id, `PB13: ErrorLog save #${i} populated ID`);
+                        Assert(!!errLog.__mj_CreatedAt, `PB13: ErrorLog save #${i} populated __mj_CreatedAt`);
+                        Assert(!!errLog.__mj_UpdatedAt, `PB13: ErrorLog save #${i} populated __mj_UpdatedAt`);
+                    });
+                    console.log(
+                        `      → PB13 datestamps_only (10 saves/batch, ${Buffer.byteLength(largeDetails)} UTF-8 bytes/Details): ` +
+                        `median=${timing.MedianMs} ms samples=${JSON.stringify(timing.SamplesMs)}`
+                    );
+                } finally {
+                    // Reuse the saved entities to avoid a reload per row. Attempt every delete.
+                    for (const row of created) {
+                        try {
+                            if (!(await row.Delete())) {
+                                failures.push(`${row.ID}: ${row.LatestResult?.CompleteMessage}`);
+                            }
+                        } catch (err) {
+                            failures.push(`${row.ID}: ${String(err)}`);
+                        }
+                    }
+                    if (failures.length) {
+                        console.error('PB13 cleanup failed', failures);
+                    }
                 }
-                const elapsedMs = Number((performance.now() - t0).toFixed(2));
-                fx.Primitives.DatestampsOnly10SavesMs = elapsedMs;
-                console.log(
-                    `      → PB13 SaveReturnMode='datestamps_only' (${datestampsOnlyEntities.length} entities across ${Object.keys(bySchema).length} schemas; 10x 32KB ErrorLog saves): ${elapsedMs} ms`
-                );
-            } finally {
-                for (const id of createdIds) {
-                    await DeleteById('MJ: Error Logs', id, ctx.Provider, ctx.User);
-                }
-            }
+                // Keep the original save exception when cleanup also failed.
+                Assert(failures.length === 0, `PB13 cleanup failed: ${failures.join(', ')}`);
+                return timing;
+            };
+            const timing = await measureSaves();
+            fx.Primitives.DatestampsOnly10SavesMs = timing.MedianMs;
+            fx.Primitives.DatestampsOnly10SavesSamplesMs = timing.SamplesMs;
+            fx.Remeasure.PB13 = async () => (await measureSaves()).MedianMs;
         },
     },
     {
@@ -1530,12 +1748,13 @@ export const PerformanceBenchmarkChecks: NamedCheck[] = [
             const hydratedAfterSet = (firstAgent as unknown as { _fieldsHydrated: boolean })._fieldsHydrated;
             AssertEqual(hydratedAfterSet, true, 'PB14: expected Set() to lazily hydrate EntityFields');
 
-            // 2. Verify runtime options.SaveReturnMode='datestamps_only' on an entity whose compiled SP is SaveReturnMode='full'
+            // 2. Verify compiled SaveReturnMode='datestamps_only_on_update' on MJ: Conversations (Wave 7)
+            //    as well as runtime options.SaveReturnMode='datestamps_only' on Create and Update.
             const conv = await ctx.Provider.GetEntityObject<MJConversationEntity>('MJ: Conversations', ctx.User);
             AssertEqual(
                 conv.EntityInfo.SaveReturnMode,
-                'full',
-                'PB14: expected MJ: Conversations to have compiled SaveReturnMode="full"'
+                'datestamps_only_on_update',
+                'PB14: expected MJ: Conversations to have compiled SaveReturnMode="datestamps_only_on_update"'
             );
             conv.NewRecord();
             conv.Name = `PB14 Runtime DatestampsOnly (${fx.Marker})`;
@@ -1543,20 +1762,31 @@ export const PerformanceBenchmarkChecks: NamedCheck[] = [
             conv.UserID = ctx.User.ID;
 
             try {
-                const createSaved = await conv.Save({ SaveReturnMode: 'datestamps_only' });
-                Assert(createSaved, `PB14: Conversations create with runtime SaveReturnMode='datestamps_only' failed: ${conv.LatestResult?.CompleteMessage}`);
+                // Default Create with datestamps_only_on_update still returns the full view row (hydrating virtual User)
+                const createSaved = await conv.Save();
+                Assert(createSaved, `PB14: Conversations create with datestamps_only_on_update failed: ${conv.LatestResult?.CompleteMessage}`);
                 Assert(conv.IsSaved, 'PB14: conv.IsSaved should be true after create');
                 Assert(!!conv.__mj_CreatedAt, 'PB14: conv.__mj_CreatedAt populated from DB');
                 Assert(!!conv.__mj_UpdatedAt, 'PB14: conv.__mj_UpdatedAt populated from DB');
                 AssertEqual(conv.Name, `PB14 Runtime DatestampsOnly (${fx.Marker})`, 'PB14: in-memory Name preserved');
+                Assert(typeof conv.User === 'string' && conv.User.length > 0, 'PB14: virtual User hydrated on Create');
                 AssertEqual(conv.Dirty, false, 'PB14: conv.Dirty reset to false after create');
+                const hydratedUser = conv.User;
 
-                // Update with runtime SaveReturnMode='datestamps_only'
-                conv.Description = 'Updated description via datestamps_only';
-                const updateSaved = await conv.Save({ SaveReturnMode: 'datestamps_only' });
-                Assert(updateSaved, `PB14: Conversations update with runtime SaveReturnMode='datestamps_only' failed: ${conv.LatestResult?.CompleteMessage}`);
-                AssertEqual(conv.Description, 'Updated description via datestamps_only', 'PB14: updated Description preserved');
+                // Update with compiled datestamps_only_on_update preserves virtual User while updating Description
+                conv.Description = 'Updated description via datestamps_only_on_update';
+                const updateSaved = await conv.Save();
+                Assert(updateSaved, `PB14: Conversations update with datestamps_only_on_update failed: ${conv.LatestResult?.CompleteMessage}`);
+                AssertEqual(conv.Description, 'Updated description via datestamps_only_on_update', 'PB14: updated Description preserved');
+                AssertEqual(conv.User, hydratedUser, 'PB14: virtual User preserved across datestamps_only_on_update Update');
                 AssertEqual(conv.Dirty, false, 'PB14: conv.Dirty reset to false after update');
+
+                // Update with explicit runtime SaveReturnMode='datestamps_only'
+                conv.Description = 'Updated description via runtime datestamps_only';
+                const runtimeUpdateSaved = await conv.Save({ SaveReturnMode: 'datestamps_only' });
+                Assert(runtimeUpdateSaved, `PB14: Conversations update with runtime SaveReturnMode='datestamps_only' failed: ${conv.LatestResult?.CompleteMessage}`);
+                AssertEqual(conv.Description, 'Updated description via runtime datestamps_only', 'PB14: runtime updated Description preserved');
+                AssertEqual(conv.Dirty, false, 'PB14: conv.Dirty reset to false after runtime update');
             } finally {
                 if (conv.IsSaved && conv.ID) {
                     await DeleteById('MJ: Conversations', conv.ID, ctx.Provider, ctx.User);
@@ -1815,7 +2045,7 @@ export const PerformanceBenchmarkChecks: NamedCheck[] = [
             let wideCallsMs = 0;
             let narrowReturnedRowCols = -1;
             let wideReturnedRowCols = -1;
-            try {
+            const measureNarrowCalls = async (): Promise<number> => {
                 const tNarrow0 = performance.now();
                 for (let i = 0; i < 10; i++) {
                     const res = await rv.RunView<Record<string, unknown>>(
@@ -1833,7 +2063,11 @@ export const PerformanceBenchmarkChecks: NamedCheck[] = [
                         narrowReturnedRowCols = Object.keys(res.Results[0]).length;
                     }
                 }
-                narrowCallsMs = Number((performance.now() - tNarrow0).toFixed(2));
+                return Number((performance.now() - tNarrow0).toFixed(2));
+            };
+            fx.Remeasure.PB16 = measureNarrowCalls;
+            try {
+                narrowCallsMs = await measureNarrowCalls();
 
                 const tWide0 = performance.now();
                 for (let i = 0; i < 10; i++) {
@@ -1958,7 +2192,7 @@ export const PerformanceBenchmarkChecks: NamedCheck[] = [
     {
         Id: `${BUNDLE}.PB17`,
         Name: 'PB17: Wave 4.4 + 4.7 — TwoTierCacheStorageProvider L1 frozen CoW (ApplyRunViewRowDelta) & FrozenRowSerializationCache WeakMap wire memoization benchmark',
-        Fn: async (): Promise<void> => {
+        Fn: async (ctx: IntegrationCheckContext): Promise<void> => {
             const fx = requireFixture();
 
             // 1. Wave 4.4: TwoTierCacheStorageProvider L1 frozen CoW + ApplyRunViewRowDelta
@@ -2148,12 +2382,14 @@ export const PerformanceBenchmarkChecks: NamedCheck[] = [
                 `      → PB17 TwoTier L1 CoW & Wire Serialization: TwoTier200Reads50Deltas=${twoTierElapsedMs}ms (zeroCloneIdentity=${zeroCloneIdentity}) | ` +
                     `FrozenRowWire=${cachedWireMs}ms (${wireSpeedup}x faster vs uncached JSON.stringify ${uncachedWireMs}ms)`
             );
+            const primCalAfter = await runDatabaseCalibrationSample(ctx, PRIMITIVES_CALIBRATION_SPEC, 0);
+            fx.PrimitivesCalibrationSamplesMs.push(primCalAfter);
         },
     },
     {
         Id: `${BUNDLE}.PB18`,
         Name: 'PB18: Longitudinal Waves 1–4 Baseline Comparison & Automated Structural/Variance Regression Gate (wave4-baseline.json)',
-        Fn: async (): Promise<void> => {
+        Fn: async (ctx: IntegrationCheckContext): Promise<void> => {
             const fx = requireFixture();
             const currentDir = path.dirname(fileURLToPath(import.meta.url));
             const baselinePath = path.resolve(currentDir, '../../benchmark-logs/wave4-baseline.json');
@@ -2164,10 +2400,15 @@ export const PerformanceBenchmarkChecks: NamedCheck[] = [
                 PrimitivesTotalMs: number;
                 AggregatePrimitivesAndWave4Ms?: number;
                 AggregateAgentFrameworkOverheadMs?: number;
+                PrimitivesCalibrationMs?: number;
+                AgentFrameworkCalibrationMs?: number;
+                CalibratedPrimitivesRatio?: number;
+                CalibratedAgentFrameworkRatio?: number;
                 Primitives: Record<string, number | boolean>;
                 DeterministicAgentRuns: Array<{
                     AgentName: string;
                     FrameworkOverheadMs?: number;
+                    CalibratedFrameworkRatio?: number;
                     TotalStepStorageBytes: number;
                     PayloadAtStartPointerSteps: number;
                     PayloadAtEndPointerSteps: number;
@@ -2184,7 +2425,13 @@ export const PerformanceBenchmarkChecks: NamedCheck[] = [
                 };
                 Baseline: BaselineProfileShape;
                 CIBaseline?: BaselineProfileShape;
+                BaselinePostgres?: BaselineProfileShape;
+                CIBaselinePostgres?: BaselineProfileShape;
                 Gates: {
+                    /** Per baseline profile: share of each gated metric's time that does not change with runner speed. */
+                    RunnerIndependentShare: Partial<
+                        Record<SelectedBaselineProfile<unknown>['ProfileKey'], Partial<Record<GatedMetricKey, number>>>
+                    >;
                     MaxTimingRegressionPercentWarn: number;
                     MaxTimingRegressionMultiplierFail: number;
                     MinAbsoluteTimingDeltaMsWarn: number;
@@ -2223,7 +2470,114 @@ export const PerformanceBenchmarkChecks: NamedCheck[] = [
                 };
             };
 
-            const p = fx.Primitives;
+            const dbProvForPlatform = ctx.Provider as unknown as GenericDatabaseProvider;
+            const platformKey: BenchmarkPlatformKey =
+                dbProvForPlatform.PlatformKey === 'postgresql' ? 'postgresql' : 'sqlserver';
+            fx.Platform = platformKey;
+
+            const isCIProfile =
+                (process.env.GITHUB_ACTIONS === 'true' || process.env.MJ_PERF_PROFILE === 'ci') &&
+                process.env.MJ_PERF_PROFILE !== 'local';
+            const selectedBaseline = SelectBaselineProfile(baselineDoc, platformKey, isCIProfile);
+            Assert(
+                !!selectedBaseline.Profile,
+                `PB18: missing required baseline profile '${selectedBaseline.ProfileKey}' for platform='${platformKey}' (ci=${isCIProfile}) in ${baselinePath}`
+            );
+            const activeBaseline = selectedBaseline.Profile!;
+
+            const hw = baselineDoc.HistoricalWaves;
+            const baseP = activeBaseline.Primitives;
+            const gates = baselineDoc.Gates;
+            const strictTiming = process.env.MJ_PERF_STRICT_TIMING === '1';
+            const minFailDeltaMs = isCIProfile
+                ? gates.MinAbsoluteTimingDeltaMsFailCI
+                : gates.MinAbsoluteTimingDeltaMsFailLocal;
+
+            // Ensure calibration samples exist even when PB18 is invoked in isolation
+            if (fx.PrimitivesCalibrationSamplesMs.length === 0) {
+                fx.PrimitivesCalibrationSamplesMs.push(
+                    await runDatabaseCalibrationSample(ctx, PRIMITIVES_CALIBRATION_SPEC, 1)
+                );
+            }
+            if (fx.AgentFrameworkCalibrationSamplesMs.length === 0) {
+                fx.AgentFrameworkCalibrationSamplesMs.push(
+                    await runDatabaseCalibrationSample(ctx, AGENT_FRAMEWORK_CALIBRATION_SPEC, 1)
+                );
+            }
+            const primitivesCalibrationMs = Number(ComputeMedian(fx.PrimitivesCalibrationSamplesMs).toFixed(2));
+            const agentCalibrationMs = Number(ComputeMedian(fx.AgentFrameworkCalibrationSamplesMs).toFixed(2));
+            const basePrimCalibrationMs = activeBaseline.PrimitivesCalibrationMs ?? Number.NaN;
+            const baseAgentCalibrationMs = activeBaseline.AgentFrameworkCalibrationMs ?? Number.NaN;
+            const runnerIndependentShare = gates.RunnerIndependentShare[selectedBaseline.ProfileKey] ?? {};
+            const baseAgentRun = (agentName: string): BaselineProfileShape['DeterministicAgentRuns'][number] | undefined =>
+                activeBaseline.DeterministicAgentRuns.find((r) => r.AgentName === agentName);
+
+            // Judge each gated metric against the runner speed seen in this run, and measure it again before
+            // reporting a regression. Primitives settle first, so no agent run comes right before them.
+            const settle = async (
+                key: GatedMetricKey,
+                suiteMs: number | undefined,
+                baselineRatio: number,
+                isAgent: boolean
+            ): Promise<SettledCalibratedMetric> => {
+                const spec = isAgent ? AGENT_FRAMEWORK_CALIBRATION_SPEC : PRIMITIVES_CALIBRATION_SPEC;
+                const settled = await SettleCalibratedMetric({
+                    First: {
+                        SuiteMs: suiteMs,
+                        CalibrationSamplesMs: isAgent ? fx.AgentFrameworkCalibrationSamplesMs : fx.PrimitivesCalibrationSamplesMs,
+                    },
+                    Baseline: {
+                        Ratio: baselineRatio,
+                        CalibrationMs: isAgent ? baseAgentCalibrationMs : basePrimCalibrationMs,
+                        RunnerIndependentShare: runnerIndependentShare[key] ?? 0,
+                    },
+                    WarnMultiplier: isAgent
+                        ? gates.MaxAggregateAgentFrameworkMultiplierWarn
+                        : gates.MaxAggregatePrimitivesMultiplierWarn,
+                    FailMultiplier: isAgent
+                        ? gates.MaxAggregateAgentFrameworkMultiplierFail
+                        : gates.MaxAggregatePrimitivesMultiplierFail,
+                    ClearMultiplier: isAgent ? AGENT_REPEAT_CLEAR_MULTIPLIER : gates.MaxAggregatePrimitivesMultiplierWarn,
+                    StrictTiming: strictTiming,
+                    Remeasure: async () => {
+                        const measure = fx.Remeasure[key];
+                        Assert(!!measure, `PB18: ${key} is over its limit but registered no re-measurement`);
+                        const before = await runDatabaseCalibrationSample(ctx, spec, 1);
+                        const ms = await measure!();
+                        const after = await runDatabaseCalibrationSample(ctx, spec, 0);
+                        return { SuiteMs: ms, CalibrationSamplesMs: [before, after, await runDatabaseCalibrationSample(ctx, spec, 0)] };
+                    },
+                });
+                if (settled.SlownessFactors.length > 1) {
+                    fx.Remeasurements.push({ Metric: key, SlownessFactors: settled.SlownessFactors, ClearedByRepeat: settled.ClearedByRepeat });
+                    console.warn(
+                        `::warning title=IT128 Re-measured ${key}::slowness vs baseline: ${settled.SlownessFactors.map((v) => `${v}x`).join(' → ')}`
+                    );
+                }
+                return settled;
+            };
+            const primitiveBaseRatio = (baseMs: number | boolean): number =>
+                Number((Number(baseMs) / basePrimCalibrationMs).toFixed(2));
+            const raw = fx.Primitives;
+            const pb4 = await settle('PB4', raw.TemplateRenderSimpleMs, primitiveBaseRatio(baseP.TemplateRenderSimpleMs), false);
+            const pb13 = await settle('PB13', raw.DatestampsOnly10SavesMs, primitiveBaseRatio(baseP.DatestampsOnly10SavesMs), false);
+            const pb16 = await settle('PB16', raw.NarrowSearchRunView10CallsMs, primitiveBaseRatio(baseP.NarrowSearchRunView10CallsMs), false);
+            const pb7Run = fx.DeterministicAgentRuns.find((r) => r.AgentName === 'Sage');
+            const pb8Run = fx.DeterministicAgentRuns.find((r) => r.AgentName === 'Query Builder');
+            const pb9Run = fx.DeterministicAgentRuns.find((r) => r.AgentName === 'Research Agent');
+            const settleAgent = (key: GatedMetricKey, run: AgentRunTreeMetrics | undefined, agentName: string): Promise<SettledCalibratedMetric> =>
+                settle(key, run?.FrameworkOverheadMs, baseAgentRun(agentName)?.CalibratedFrameworkRatio ?? Number.NaN, true);
+            const pb7 = await settleAgent('PB7', pb7Run, 'Sage');
+            const pb8 = await settleAgent('PB8', pb8Run, 'Query Builder');
+            const pb9 = await settleAgent('PB9', pb9Run, 'Research Agent');
+
+            // Everything below judges the settled measurements; the report keeps the original ones.
+            const p: PrimitiveBenchmarkMetrics = {
+                ...raw,
+                TemplateRenderSimpleMs: pb4.SuiteMs,
+                DatestampsOnly10SavesMs: pb13.SuiteMs,
+                NarrowSearchRunView10CallsMs: pb16.SuiteMs,
+            };
             const primitivesTotalMs = Number(
                 (
                     (p.ClassFactoryAndObjectCacheMs ?? 0) +
@@ -2247,22 +2601,69 @@ export const PerformanceBenchmarkChecks: NamedCheck[] = [
                     (p.FrozenRowWireSerialize5000x20Ms ?? 0)
                 ).toFixed(2)
             );
-            const aggregateAgentFrameworkMs = Number(
-                fx.DeterministicAgentRuns.reduce((sum, r) => sum + (r.FrameworkOverheadMs ?? 0), 0).toFixed(2)
+            // Fail closed (NaN) if PB7–PB9 did not all run so missing suites never read as 0 ms / IMPROVED.
+            const agentOverheads = [pb7, pb8, pb9].map((m) => m.SuiteMs ?? Number.NaN);
+            const aggregateAgentFrameworkMs = agentOverheads.every((ms) => Number.isFinite(ms) && ms > 0)
+                ? Number(agentOverheads.reduce((sum, ms) => sum + ms, 0).toFixed(2))
+                : Number.NaN;
+            const calibratedPrimitivesRatio = ComputeCalibratedRatio(
+                aggregatePrimitivesMs,
+                fx.PrimitivesCalibrationSamplesMs
             );
+            const calibratedAgentRatio = ComputeCalibratedRatio(
+                aggregateAgentFrameworkMs,
+                fx.AgentFrameworkCalibrationSamplesMs
+            );
+            for (const [run, settled] of [[pb7Run, pb7], [pb8Run, pb8], [pb9Run, pb9]] as const) {
+                if (run && Number.isFinite(settled.CurrentRatio)) {
+                    run.CalibratedFrameworkRatio = settled.CurrentRatio;
+                }
+            }
+            fx.CalibratedPrimitivesRatio = calibratedPrimitivesRatio;
+            fx.CalibratedAgentFrameworkRatio = calibratedAgentRatio;
 
-            const isCIProfile =
-                (process.env.GITHUB_ACTIONS === 'true' || process.env.MJ_PERF_PROFILE === 'ci') &&
-                process.env.MJ_PERF_PROFILE !== 'local' &&
-                !!baselineDoc.CIBaseline;
-            const activeBaseline = isCIProfile && baselineDoc.CIBaseline ? baselineDoc.CIBaseline : baselineDoc.Baseline;
+            // Informational aggregate/calibration absolute-ms row (context only; hard gate lives on calibrated ratios).
+            const computeInformationalRow = (
+                metric: string,
+                unit: string,
+                currentVal: number | undefined,
+                baseVal: number,
+                preW1?: number,
+                w2?: number,
+                w3?: number,
+                preW4?: number,
+                customWarnMultiplier?: number
+            ): BaselineComparisonRow => {
+                const cur = currentVal ?? Number.NaN;
+                const deltaPct =
+                    Number.isFinite(cur) && baseVal > 0 ? Number((((cur - baseVal) / baseVal) * 100).toFixed(1)) : Number.NaN;
+                const warnPct = customWarnMultiplier
+                    ? Number(((customWarnMultiplier - 1) * 100).toFixed(1))
+                    : gates.MaxTimingRegressionPercentWarn;
+                const status = ClassifyInformationalTimingStatus({
+                    CurrentMs: cur,
+                    BaselineMs: baseVal,
+                    DeltaPct: deltaPct,
+                    WarnPct: warnPct,
+                    MinWarnDeltaMs: gates.MinAbsoluteTimingDeltaMsWarn,
+                    StrictTiming: strictTiming,
+                });
+                return {
+                    Metric: metric,
+                    Unit: unit,
+                    PreWave1: preW1 ?? '—',
+                    Wave2: w2 ?? '—',
+                    Wave3: w3 ?? '—',
+                    PreWave4: preW4 ?? '—',
+                    Wave4Baseline: baseVal,
+                    Current: Number.isFinite(cur) ? cur : 'MISSING',
+                    DeltaVsBaselinePercent: Number.isFinite(deltaPct) ? deltaPct : null,
+                    Status: status,
+                };
+            };
 
-            const hw = baselineDoc.HistoricalWaves;
-            const baseP = activeBaseline.Primitives;
-            const gates = baselineDoc.Gates;
-            const strictTiming = process.env.MJ_PERF_STRICT_TIMING === '1';
-            const minFailDeltaMs = isCIProfile ? gates.MinAbsoluteTimingDeltaMsFailCI : gates.MinAbsoluteTimingDeltaMsFailLocal;
-
+            // Per-metric timing row (PB1–PB6, PB13, PB15–PB17): preserves local hard FAIL above 2.0x while
+            // emitting WARN on shared CI runners unless MJ_PERF_STRICT_TIMING=1.
             const computeTimingRow = (
                 metric: string,
                 unit: string,
@@ -2273,25 +2674,26 @@ export const PerformanceBenchmarkChecks: NamedCheck[] = [
                 w3?: number,
                 preW4?: number,
                 customWarnMultiplier?: number,
-                customFailMultiplier?: number,
-                isAggregateRow?: boolean
+                customFailMultiplier?: number
             ): BaselineComparisonRow => {
-                const cur = currentVal ?? 0;
-                const deltaPct = baseVal > 0 ? Number((((cur - baseVal) / baseVal) * 100).toFixed(1)) : 0;
+                const cur = currentVal ?? Number.NaN;
+                const deltaPct =
+                    Number.isFinite(cur) && baseVal > 0 ? Number((((cur - baseVal) / baseVal) * 100).toFixed(1)) : Number.NaN;
                 const failMultiplier = customFailMultiplier ?? gates.MaxTimingRegressionMultiplierFail;
                 const warnPct = customWarnMultiplier
                     ? Number(((customWarnMultiplier - 1) * 100).toFixed(1))
                     : gates.MaxTimingRegressionPercentWarn;
-                let status: BaselineComparisonRow['Status'] = 'PASS';
-                if (deltaPct <= -10) {
-                    status = 'IMPROVED';
-                } else if (cur > baseVal * failMultiplier && cur - baseVal > minFailDeltaMs) {
-                    // On shared 4-shard CI runners, single-metric GC/CPU pauses emit WARN unless MJ_PERF_STRICT_TIMING=1,
-                    // while Aggregate Suite rows always enforce hard FAIL.
-                    status = isCIProfile && !isAggregateRow && !strictTiming ? 'WARN' : 'FAIL';
-                } else if (deltaPct > warnPct && cur - baseVal > gates.MinAbsoluteTimingDeltaMsWarn) {
-                    status = strictTiming ? 'FAIL' : 'WARN';
-                }
+                const status = ClassifyPerMetricTimingStatus({
+                    CurrentMs: cur,
+                    BaselineMs: baseVal,
+                    DeltaPct: deltaPct,
+                    FailMultiplier: failMultiplier,
+                    WarnPct: warnPct,
+                    MinFailDeltaMs: minFailDeltaMs,
+                    MinWarnDeltaMs: gates.MinAbsoluteTimingDeltaMsWarn,
+                    IsCIProfile: isCIProfile,
+                    StrictTiming: strictTiming,
+                });
                 return {
                     Metric: metric,
                     Unit: unit,
@@ -2300,18 +2702,54 @@ export const PerformanceBenchmarkChecks: NamedCheck[] = [
                     Wave3: w3 ?? '—',
                     PreWave4: preW4 ?? '—',
                     Wave4Baseline: baseVal,
-                    Current: cur,
-                    DeltaVsBaselinePercent: deltaPct,
+                    Current: Number.isFinite(cur) ? cur : 'MISSING',
+                    DeltaVsBaselinePercent: Number.isFinite(deltaPct) ? deltaPct : null,
                     Status: status,
                 };
             };
 
-            const baseAggPrimitivesMs = activeBaseline.AggregatePrimitivesAndWave4Ms ?? 165.43;
-            const baseAggAgentFrameworkMs = activeBaseline.AggregateAgentFrameworkOverheadMs ?? 811.1;
+            const baseAggPrimitivesMs = activeBaseline.AggregatePrimitivesAndWave4Ms ?? Number.NaN;
+            const baseAggAgentFrameworkMs = activeBaseline.AggregateAgentFrameworkOverheadMs ?? Number.NaN;
+            // Fail closed (NaN) if stored calibrated ratio baselines are missing rather than inventing defaults.
+            // An aggregate's fixed share follows from the fixed ms of its gated parts.
+            const aggregateBaseRatio = (
+                ratio: number | undefined,
+                aggregateMs: number,
+                calibrationMs: number,
+                currentCalibrationMs: number,
+                parts: Array<[GatedMetricKey, number]>
+            ): number =>
+                AdjustBaselineRatioForRunnerSpeed(
+                    {
+                        Ratio: ratio ?? Number.NaN,
+                        CalibrationMs: calibrationMs,
+                        RunnerIndependentShare:
+                            parts.reduce((sum, [key, ms]) => sum + ms * (runnerIndependentShare[key] ?? 0), 0) / aggregateMs,
+                    },
+                    currentCalibrationMs
+                );
+            const baseCalPrimRatio = aggregateBaseRatio(
+                activeBaseline.CalibratedPrimitivesRatio,
+                baseAggPrimitivesMs,
+                basePrimCalibrationMs,
+                primitivesCalibrationMs,
+                [
+                    ['PB4', Number(baseP.TemplateRenderSimpleMs)],
+                    ['PB13', Number(baseP.DatestampsOnly10SavesMs)],
+                    ['PB16', Number(baseP.NarrowSearchRunView10CallsMs)],
+                ]
+            );
+            const baseCalAgentRatio = aggregateBaseRatio(
+                activeBaseline.CalibratedAgentFrameworkRatio,
+                baseAggAgentFrameworkMs,
+                baseAgentCalibrationMs,
+                agentCalibrationMs,
+                Object.entries(AGENT_GATED_METRICS).map(([name, key]) => [key, baseAgentRun(name)?.FrameworkOverheadMs ?? Number.NaN])
+            );
 
             const rows: BaselineComparisonRow[] = [
-                computeTimingRow(
-                    'Aggregate Suite: Core/Cache/SQL Primitives (PB1–PB6, PB13, PB15–PB17)',
+                computeInformationalRow(
+                    'Aggregate Suite: Core/Cache/SQL Primitives (PB1–PB6, PB13, PB15–PB17) [informational ms]',
                     'ms',
                     aggregatePrimitivesMs,
                     baseAggPrimitivesMs,
@@ -2319,12 +2757,16 @@ export const PerformanceBenchmarkChecks: NamedCheck[] = [
                     undefined,
                     undefined,
                     Number(hw.PreWave4.AggregatePrimitivesAndWave4Ms),
-                    gates.MaxAggregatePrimitivesMultiplierWarn,
-                    gates.MaxAggregatePrimitivesMultiplierFail,
-                    true
+                    gates.MaxAggregatePrimitivesMultiplierWarn
                 ),
-                computeTimingRow(
-                    'Aggregate Suite: Deterministic Agent Framework Overhead (PB7–PB9)',
+                computeInformationalRow(
+                    'Same-Run Calibration: Primitives Workload (median of bracketed samples) [informational ms]',
+                    'ms',
+                    primitivesCalibrationMs,
+                    basePrimCalibrationMs
+                ),
+                computeInformationalRow(
+                    'Aggregate Suite: Deterministic Agent Framework Overhead (PB7–PB9) [informational ms]',
                     'ms',
                     aggregateAgentFrameworkMs,
                     baseAggAgentFrameworkMs,
@@ -2332,9 +2774,13 @@ export const PerformanceBenchmarkChecks: NamedCheck[] = [
                     hw.Wave2.AggregateAgentFrameworkOverheadMs,
                     hw.Wave3.AggregateAgentFrameworkOverheadMs,
                     Number(hw.PreWave4.AggregateAgentFrameworkOverheadMs),
-                    gates.MaxAggregateAgentFrameworkMultiplierWarn,
-                    gates.MaxAggregateAgentFrameworkMultiplierFail,
-                    true
+                    gates.MaxAggregateAgentFrameworkMultiplierWarn
+                ),
+                computeInformationalRow(
+                    'Same-Run Calibration: Agent Framework Workload (median of bracketed samples) [informational ms]',
+                    'ms',
+                    agentCalibrationMs,
+                    baseAgentCalibrationMs
                 ),
                 computeTimingRow(
                     'PB1–PB6 Primitives Total CPU',
@@ -2407,7 +2853,7 @@ export const PerformanceBenchmarkChecks: NamedCheck[] = [
                     Number(hw.PreWave4.PB6Ms)
                 ),
                 computeTimingRow(
-                    'PB13 datestamps_only 10x 32KB Saves',
+                    'PB13 datestamps_only 10x Saves (median)',
                     'ms',
                     p.DatestampsOnly10SavesMs,
                     Number(baseP.DatestampsOnly10SavesMs),
@@ -2488,10 +2934,7 @@ export const PerformanceBenchmarkChecks: NamedCheck[] = [
                 ),
             ];
 
-            // Add deterministic agent storage rows
-            const pb7Run = fx.DeterministicAgentRuns.find((r) => r.AgentName === 'Sage');
-            const pb8Run = fx.DeterministicAgentRuns.find((r) => r.AgentName === 'Query Builder');
-            const pb9Run = fx.DeterministicAgentRuns.find((r) => r.AgentName === 'Research Agent');
+            // Add deterministic agent storage rows (pb7Run / pb8Run / pb9Run resolved above)
 
             const maxPB7Bytes = isCIProfile ? gates.MaxPB7StepStorageBytesCI : gates.MaxPB7StepStorageBytesLocal;
             const minPB7StartPointers = isCIProfile ? gates.MinPB7StartPointersCI : gates.MinPB7StartPointersLocal;
@@ -2553,48 +2996,106 @@ export const PerformanceBenchmarkChecks: NamedCheck[] = [
                 });
             }
 
-            // Relative Aggregate Slowness Factors & Structural Invariant rows
-            const aggPrimFactor = Number((aggregatePrimitivesMs / Math.max(1, baseAggPrimitivesMs)).toFixed(2));
-            const aggAgentFactor = Number((aggregateAgentFrameworkMs / Math.max(1, baseAggAgentFrameworkMs)).toFixed(2));
+            // Hard-gated runner-invariant calibrated suite and per-agent ratios (ms / median(calibration_ms))
+            // plus deterministic structural invariants and paired self-normalized speedup ratios.
+            const buildCalibratedRatioRow = (
+                metric: string,
+                currentRatio: number,
+                baselineRatio: number,
+                warnMultiplier: number,
+                failMultiplier: number
+            ): BaselineComparisonRow => {
+                const valid =
+                    Number.isFinite(currentRatio) &&
+                    currentRatio > 0 &&
+                    Number.isFinite(baselineRatio) &&
+                    baselineRatio > 0;
+                const factor = valid ? Number((currentRatio / baselineRatio).toFixed(2)) : Number.NaN;
+                return {
+                    Metric: metric,
+                    Unit: 'x',
+                    Wave4Baseline: Number.isFinite(baselineRatio) ? `${baselineRatio}x` : 'MISSING',
+                    Current: valid ? `${currentRatio}x (${factor}x vs baseline)` : 'MISSING/INVALID',
+                    DeltaVsBaselinePercent: Number.isFinite(factor) ? Number(((factor - 1) * 100).toFixed(1)) : null,
+                    Status: ClassifyCalibratedRatioStatus({
+                        CurrentRatio: currentRatio,
+                        BaselineRatio: baselineRatio,
+                        WarnMultiplier: warnMultiplier,
+                        FailMultiplier: failMultiplier,
+                        StrictTiming: strictTiming,
+                    }),
+                };
+            };
+
+            const calPrimFactor =
+                Number.isFinite(calibratedPrimitivesRatio) && Number.isFinite(baseCalPrimRatio) && baseCalPrimRatio > 0
+                    ? Number((calibratedPrimitivesRatio / baseCalPrimRatio).toFixed(2))
+                    : Number.NaN;
+            const calAgentFactor =
+                Number.isFinite(calibratedAgentRatio) && Number.isFinite(baseCalAgentRatio) && baseCalAgentRatio > 0
+                    ? Number((calibratedAgentRatio / baseCalAgentRatio).toFixed(2))
+                    : Number.NaN;
+
+            const calibratedRatioRows: BaselineComparisonRow[] = [
+                buildCalibratedRatioRow(
+                    'Calibrated Aggregate Primitives Ratio (suite_ms / cal_ms)',
+                    calibratedPrimitivesRatio,
+                    baseCalPrimRatio,
+                    gates.MaxAggregatePrimitivesMultiplierWarn,
+                    gates.MaxAggregatePrimitivesMultiplierFail
+                ),
+                buildCalibratedRatioRow(
+                    'PB4 TemplateEngine Calibrated Ratio (pb4_ms / cal_ms)',
+                    pb4.CurrentRatio,
+                    pb4.BaselineRatio,
+                    gates.MaxAggregatePrimitivesMultiplierWarn,
+                    gates.MaxAggregatePrimitivesMultiplierFail
+                ),
+                buildCalibratedRatioRow(
+                    'PB13 datestamps_only 10x Saves Calibrated Ratio (pb13_ms / cal_ms)',
+                    pb13.CurrentRatio,
+                    pb13.BaselineRatio,
+                    gates.MaxAggregatePrimitivesMultiplierWarn,
+                    gates.MaxAggregatePrimitivesMultiplierFail
+                ),
+                buildCalibratedRatioRow(
+                    'PB16 Narrow Search RunView Calibrated Ratio (pb16_ms / cal_ms)',
+                    pb16.CurrentRatio,
+                    pb16.BaselineRatio,
+                    gates.MaxAggregatePrimitivesMultiplierWarn,
+                    gates.MaxAggregatePrimitivesMultiplierFail
+                ),
+                buildCalibratedRatioRow(
+                    'Calibrated Aggregate Agent Framework Ratio (suite_ms / cal_ms)',
+                    calibratedAgentRatio,
+                    baseCalAgentRatio,
+                    gates.MaxAggregateAgentFrameworkMultiplierWarn,
+                    gates.MaxAggregateAgentFrameworkMultiplierFail
+                ),
+                buildCalibratedRatioRow(
+                    'PB7 Sage Calibrated Framework Ratio (pb7_ms / cal_ms)',
+                    pb7.CurrentRatio,
+                    pb7.BaselineRatio,
+                    gates.MaxAggregateAgentFrameworkMultiplierWarn,
+                    gates.MaxAggregateAgentFrameworkMultiplierFail
+                ),
+                buildCalibratedRatioRow(
+                    'PB8 Query Builder Calibrated Framework Ratio (pb8_ms / cal_ms)',
+                    pb8.CurrentRatio,
+                    pb8.BaselineRatio,
+                    gates.MaxAggregateAgentFrameworkMultiplierWarn,
+                    gates.MaxAggregateAgentFrameworkMultiplierFail
+                ),
+                buildCalibratedRatioRow(
+                    'PB9 Research Agent Calibrated Framework Ratio (pb9_ms / cal_ms)',
+                    pb9.CurrentRatio,
+                    pb9.BaselineRatio,
+                    gates.MaxAggregateAgentFrameworkMultiplierWarn,
+                    gates.MaxAggregateAgentFrameworkMultiplierFail
+                ),
+            ];
             rows.push(
-                {
-                    Metric: 'Aggregate Primitives Slowness Factor (vs Baseline)',
-                    Unit: 'x',
-                    PreWave4: `${Number((Number(hw.PreWave4.AggregatePrimitivesAndWave4Ms) / 165.43).toFixed(2))}x`,
-                    Wave4Baseline: '1.00x',
-                    Current: `${aggPrimFactor}x`,
-                    DeltaVsBaselinePercent: Number(((aggPrimFactor - 1) * 100).toFixed(1)),
-                    Status:
-                        aggPrimFactor > gates.MaxAggregatePrimitivesMultiplierFail
-                            ? 'FAIL'
-                            : aggPrimFactor > gates.MaxAggregatePrimitivesMultiplierWarn
-                              ? strictTiming
-                                  ? 'FAIL'
-                                  : 'WARN'
-                              : aggPrimFactor <= 0.9
-                                ? 'IMPROVED'
-                                : 'PASS',
-                },
-                {
-                    Metric: 'Aggregate Agent Framework Slowness Factor (vs Baseline)',
-                    Unit: 'x',
-                    Wave2: '0.97x',
-                    Wave3: '0.90x',
-                    PreWave4: '0.85x',
-                    Wave4Baseline: '1.00x',
-                    Current: `${aggAgentFactor}x`,
-                    DeltaVsBaselinePercent: Number(((aggAgentFactor - 1) * 100).toFixed(1)),
-                    Status:
-                        aggAgentFactor > gates.MaxAggregateAgentFrameworkMultiplierFail
-                            ? 'FAIL'
-                            : aggAgentFactor > gates.MaxAggregateAgentFrameworkMultiplierWarn
-                              ? strictTiming
-                                  ? 'FAIL'
-                                  : 'WARN'
-                              : aggAgentFactor <= 0.9
-                                ? 'IMPROVED'
-                                : 'PASS',
-                },
+                ...calibratedRatioRows,
                 {
                     Metric: 'PB16 Narrow Search SQL Columns Projected',
                     Unit: 'cols',
@@ -2647,10 +3148,25 @@ export const PerformanceBenchmarkChecks: NamedCheck[] = [
             // Emit GitHub Actions warnings for any timing variance rows flagged WARN
             for (const r of rows) {
                 if (r.Status === 'WARN') {
+                    const fmtVal = (v: string | number): string =>
+                        typeof v === 'string' && r.Unit && v.includes(r.Unit) ? v : `${v}${r.Unit}`;
                     console.warn(
-                        `::warning title=IT128 Performance Variance (${activeBaseline.Runner ?? 'default'})::${r.Metric}: current=${r.Current}${r.Unit} vs baseline=${r.Wave4Baseline}${r.Unit} (${r.DeltaVsBaselinePercent}%)`
+                        `::warning title=IT128 Performance Variance (${selectedBaseline.ProfileKey} | ${activeBaseline.Runner ?? platformKey})::${r.Metric}: current=${fmtVal(r.Current)} vs baseline=${fmtVal(r.Wave4Baseline)} (${r.DeltaVsBaselinePercent}%)`
                     );
                 }
+            }
+
+            // Always log every calibrated ratio (including PASS and IMPROVED rows) BEFORE ANY assertions
+            // so CI logs expose every dialect/suite/per-check ratio unconditionally, even if a structural or timing gate throws.
+            console.log(
+                `      → PB18 Calibrated Ratios [${selectedBaseline.ProfileKey} | ${activeBaseline.Runner ?? platformKey}] ` +
+                    `(primCal=${primitivesCalibrationMs}ms samples=${JSON.stringify(fx.PrimitivesCalibrationSamplesMs)}, ` +
+                    `agentCal=${agentCalibrationMs}ms samples=${JSON.stringify(fx.AgentFrameworkCalibrationSamplesMs)}):`
+            );
+            for (const cr of calibratedRatioRows) {
+                console.log(
+                    `        [${cr.Status}] ${cr.Metric}: current=${cr.Current}, baseline=${cr.Wave4Baseline}`
+                );
             }
 
             // Enforce hard structural & speedup ratio gates (100% deterministic across local & GitHub CI)
@@ -2732,11 +3248,17 @@ export const PerformanceBenchmarkChecks: NamedCheck[] = [
             AssertEqual(
                 failedRows.length,
                 0,
-                `PB18 regression gate failed on ${failedRows.length} metric(s): ${failedRows.map((r) => `${r.Metric} (current=${r.Current}, baseline=${r.Wave4Baseline})`).join('; ')}`
+                `PB18 regression gate failed on ${failedRows.length} metric(s): ${failedRows.map((r) => `${r.Metric} (current=${r.Current}, baseline=${r.Wave4Baseline})`).join('; ')}` +
+                    fx.Remeasurements.map((m) => `; ${m.Metric} slowness across repeats: ${m.SlownessFactors.join('x, ')}x`).join('')
             );
 
             console.log(
-                `      → PB18 Baseline Comparison & Regression Gate [${activeBaseline.Runner ?? 'default'}]: ${rows.length} metrics verified (aggPrimFactor=${aggPrimFactor}x, aggAgentFactor=${aggAgentFactor}x, 0 failures, ${rows.filter((r) => r.Status === 'WARN').length} variance warnings)`
+                `      → PB18 Baseline Comparison & Regression Gate [${selectedBaseline.ProfileKey} | ${activeBaseline.Runner ?? platformKey}]: ${rows.length} metrics verified (` +
+                    `calPrim=${calibratedPrimitivesRatio}x/${baseCalPrimRatio}x=${calPrimFactor}x [agg=${aggregatePrimitivesMs}ms, cal=${primitivesCalibrationMs}ms], ` +
+                    `calAgent=${calibratedAgentRatio}x/${baseCalAgentRatio}x=${calAgentFactor}x [agg=${aggregateAgentFrameworkMs}ms, cal=${agentCalibrationMs}ms], ` +
+                    `pb4=${pb4.CurrentRatio}x/${pb4.BaselineRatio}x, pb13=${pb13.CurrentRatio}x/${pb13.BaselineRatio}x, pb16=${pb16.CurrentRatio}x/${pb16.BaselineRatio}x, ` +
+                    `pb7=${pb7.CurrentRatio}x/${pb7.BaselineRatio}x, pb8=${pb8.CurrentRatio}x/${pb8.BaselineRatio}x, pb9=${pb9.CurrentRatio}x/${pb9.BaselineRatio}x, ` +
+                    `0 failures, ${rows.filter((r) => r.Status === 'WARN').length} variance warnings)`
             );
         },
     },
@@ -3755,14 +4277,32 @@ function buildBenchmarkReport(fx: BenchmarkFixture): PerformanceBenchmarkReport 
             (p.PayloadApplyAndDeepDiffMs ?? 0)
         ).toFixed(2)
     );
+    const primitivesCalibrationMs =
+        fx.PrimitivesCalibrationSamplesMs.length > 0
+            ? Number(ComputeMedian(fx.PrimitivesCalibrationSamplesMs).toFixed(2))
+            : undefined;
+    const agentFrameworkCalibrationMs =
+        fx.AgentFrameworkCalibrationSamplesMs.length > 0
+            ? Number(ComputeMedian(fx.AgentFrameworkCalibrationSamplesMs).toFixed(2))
+            : undefined;
     return {
         Timestamp: new Date().toISOString(),
         Database: process.env.DB_DATABASE ?? 'unknown',
+        Platform: fx.Platform,
         Primitives: p,
         PrimitivesTotalMs: primitivesTotalMs,
+        PrimitivesCalibrationMs: primitivesCalibrationMs,
+        PrimitivesCalibrationSamplesMs:
+            fx.PrimitivesCalibrationSamplesMs.length > 0 ? [...fx.PrimitivesCalibrationSamplesMs] : undefined,
+        AgentFrameworkCalibrationMs: agentFrameworkCalibrationMs,
+        AgentFrameworkCalibrationSamplesMs:
+            fx.AgentFrameworkCalibrationSamplesMs.length > 0 ? [...fx.AgentFrameworkCalibrationSamplesMs] : undefined,
+        CalibratedPrimitivesRatio: fx.CalibratedPrimitivesRatio,
+        CalibratedAgentFrameworkRatio: fx.CalibratedAgentFrameworkRatio,
         DeterministicAgentRuns: fx.DeterministicAgentRuns,
         LiveAgentRuns: fx.LiveAgentRuns,
         BaselineComparisons: fx.BaselineComparisons,
+        Remeasurements: fx.Remeasurements.length > 0 ? fx.Remeasurements : undefined,
     };
 }
 
@@ -3774,7 +4314,7 @@ function formatBenchmarkMarkdown(report: PerformanceBenchmarkReport): string {
         `- **Database**: \`${report.Database}\``,
         `- **Primitives Total CPU Time (PB1–PB6)**: **${report.PrimitivesTotalMs} ms**`,
         `- **\`SaveReturnMode: 'datestamps_only'\` Entities Active (PB13)**: **${report.Primitives.DatestampsOnlyEntityCount ?? 'n/a'}** (\`${JSON.stringify(report.Primitives.DatestampsOnlyEntitiesBySchema ?? {})}\`)`,
-        `- **10x 32 KB \`ErrorLog\` Saves with \`datestamps_only\` (PB13)**: **${report.Primitives.DatestampsOnly10SavesMs ?? 'n/a'} ms**`,
+        `- **Median of 10x \`ErrorLog\` Saves with \`datestamps_only\` (PB13)**: **${report.Primitives.DatestampsOnly10SavesMs ?? 'n/a'} ms**`,
         ``,
         `## 1. Core, Cache & SQL Primitive Microbenchmarks (PB1–PB6, PB13, PB15–PB17)`,
         ``,
@@ -3786,7 +4326,7 @@ function formatBenchmarkMarkdown(report: PerformanceBenchmarkReport): string {
         `| **PB4** | \`TemplateEngineServer.RenderTemplateSimple\` + \`NunjucksSandbox\` (1,000 renders) | ${report.Primitives.TemplateRenderSimpleMs ?? 'n/a'} ms |`,
         `| **PB5** | \`RedactParamsToJSON\` + \`AIEngineBase\` permissions & catalog lookup (500 iters) | ${report.Primitives.ActionSnapshotAndEngineLookupMs ?? 'n/a'} ms |`,
         `| **PB6** | \`PayloadManager.applyAgentChangeRequest\` + \`DeepDiffer\` (50 turns) | ${report.Primitives.PayloadApplyAndDeepDiffMs ?? 'n/a'} ms |`,
-        `| **PB13** | \`SaveReturnMode: 'datestamps_only'\` 10x 32 KB \`MJ: Error Logs\` SQL roundtrips (${report.Primitives.DatestampsOnlyEntityCount ?? 0} entities configured) | ${report.Primitives.DatestampsOnly10SavesMs ?? 'n/a'} ms |`,
+        `| **PB13** | \`SaveReturnMode: 'datestamps_only'\` 10x \`MJ: Error Logs\` SQL roundtrips (${report.Primitives.DatestampsOnlyEntityCount ?? 0} entities configured) | ${report.Primitives.DatestampsOnly10SavesMs ?? 'n/a'} ms |`,
         `| **PB15** | \`LocalCacheManager.ApplyRowChanges\` CoW (50 updates on 5,000 rows) | ${report.Primitives.ApplyRowChanges50On5000RowsMs ?? 'n/a'} ms |`,
         `| **PB15** | \`BaseEngine\` \`PKMap\` O(1) row-delta merge (100 deltas on 2,000 rows) | ${report.Primitives.BaseEnginePKMap100DeltasMs ?? 'n/a'} ms (${report.Primitives.BaseEnginePKMapSpeedupRatio ?? 'n/a'}x vs linear) |`,
         `| **PB15** | \`GetEntityObjectWithOptions({ SkipNewRecord: true })\` (500 calls) | ${report.Primitives.GetEntityObjectSkipNewRecord500Ms ?? 'n/a'} ms (vs ${report.Primitives.GetEntityObjectDefault500Ms ?? 'n/a'} ms default) |`,
@@ -3875,7 +4415,7 @@ function printBenchmarkSummary(report: PerformanceBenchmarkReport): void {
     console.log(`    - PB4 TemplateEngineServer RenderSimple (1,000x):     ${report.Primitives.TemplateRenderSimpleMs ?? 'n/a'} ms`);
     console.log(`    - PB5 SnapshotActionParams & AIEngine Permissions:    ${report.Primitives.ActionSnapshotAndEngineLookupMs ?? 'n/a'} ms`);
     console.log(`    - PB6 PayloadManager.applyAgentChangeRequest (50x):   ${report.Primitives.PayloadApplyAndDeepDiffMs ?? 'n/a'} ms`);
-    console.log(`    - PB13 datestamps_only 10x 32KB ErrorLog saves:       ${report.Primitives.DatestampsOnly10SavesMs ?? 'n/a'} ms (${report.Primitives.DatestampsOnlyEntityCount ?? 0} entities)`);
+    console.log(`    - PB13 datestamps_only 10x ErrorLog saves (median):       ${report.Primitives.DatestampsOnly10SavesMs ?? 'n/a'} ms (${report.Primitives.DatestampsOnlyEntityCount ?? 0} entities)`);
     console.log(`    - PB15 ApplyRowChanges CoW (50 on 5k rows):           ${report.Primitives.ApplyRowChanges50On5000RowsMs ?? 'n/a'} ms`);
     console.log(`    - PB15 BaseEngine PKMap 100 Deltas:                   ${report.Primitives.BaseEnginePKMap100DeltasMs ?? 'n/a'} ms (${report.Primitives.BaseEnginePKMapSpeedupRatio ?? 'n/a'}x vs linear)`);
     console.log(`    - PB15 GetEntityObject SkipNewRecord (500):           ${report.Primitives.GetEntityObjectSkipNewRecord500Ms ?? 'n/a'} ms (vs ${report.Primitives.GetEntityObjectDefault500Ms ?? 'n/a'} ms default)`);
@@ -3911,9 +4451,13 @@ IntegrationCheckRegistry.Instance.RegisterLifecycle(BUNDLE, {
         benchmarkFixture = {
             Marker: NewMarker('PB'),
             Primitives: {},
+            PrimitivesCalibrationSamplesMs: [],
+            AgentFrameworkCalibrationSamplesMs: [],
+            Remeasure: {},
             DeterministicAgentRuns: [],
             LiveAgentRuns: [],
             BaselineComparisons: [],
+            Remeasurements: [],
             RunIdsToPurge: [],
             ConversationIdsToPurge: [],
             ActionLogIdsToPurge: [],

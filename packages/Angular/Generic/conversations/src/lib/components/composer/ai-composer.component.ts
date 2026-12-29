@@ -107,6 +107,7 @@ export class AiComposerComponent {
   @Input()
   set TargetAgentId(value: string | null) {
     this.skillCommandProvider.TargetAgentId = value ?? null;
+    this.InputBox?.RefreshTriggerScope('/');
   }
   get TargetAgentId(): string | null {
     return this.skillCommandProvider.TargetAgentId;
@@ -190,6 +191,7 @@ export class AiComposerComponent {
             : {}),
         }
       : null;
+    this.InputBox?.RefreshTriggerScope('@');
   }
 
   /** Enables the '@' trigger (agent + user mentions). */

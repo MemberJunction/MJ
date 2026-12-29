@@ -19,7 +19,11 @@ import {
 import { GraphPermissionProvider } from '../custom/PermissionProviders/GraphPermissionProvider.js';
 import { PERMISSION_DOMAIN_ICONS } from '../engines/PermissionEngine.js';
 import {
+    GRAPH_ACCESSIBLE_CONCEPTS_RLS_FILTER_ID,
+    GRAPH_ACCESSIBLE_CONTRADICTION_SWEEP_VERDICTS_RLS_FILTER_ID,
     GRAPH_ACCESSIBLE_EDGES_RLS_FILTER_ID,
+    GRAPH_SUBSUMED_READ_RLS_FILTER_IDS,
+    UI_ACCESSIBLE_GRAPH_LINKS_RLS_FILTER_ID,
     UI_ACCESSIBLE_GRAPHS_RLS_FILTER_ID,
 } from '../graph/GraphEngine.js';
 
@@ -84,6 +88,7 @@ interface ApplicationSettingSeed {
         Comments?: string;
     };
     primaryKey: { ID: string };
+    deleteRecord?: { delete: boolean; deletedAt?: string };
 }
 
 function readJson<T>(relativePath: string): T {
@@ -131,8 +136,8 @@ describe('Wave 0.2 Canon Metadata Contracts', () => {
         const syncConfig = readJson<{ directoryOrder: string[] }>('metadata/.mj-sync.json');
 
         it('seeds deterministic grants for all 3 shipped graphs (UI=Read, Developer=Use, Integration=Use) per A27', () => {
-            expect(graphPerms).toHaveLength(9);
             const expectedGraphs = ['MJ Canon', 'Library Knowledge', 'MJ Schema'] as const;
+            expect(graphPerms).toHaveLength(expectedGraphs.length * 3);
             const expectedByRole = [
                 { role: 'UI', level: 'Read' },
                 { role: 'Developer', level: 'Use' },
@@ -183,14 +188,14 @@ describe('Wave 0.2 Canon Metadata Contracts', () => {
                 {
                     name: 'UI: Accessible Graphs',
                     id: UI_ACCESSIBLE_GRAPHS_RLS_FILTER_ID,
-                    filterTextSha256: 'a9dd3ebd4214da0143dfe10820d51c4fa545f1f1fe58d837b23f59c43e38c549',
-                    platformVariantsSha256: '8fc74b3191e438315cb2c46f2b88c5a538fb12482d6a28623622823c74c02e33',
+                    filterTextSha256: 'f64f57f30a492398530decb23c078d701c954c539628d04bb0af560a6fee8ead',
+                    platformVariantsSha256: 'c426d9b8708e0c859e2f4d25bea0a61fc3329059e8fed1c69ea0768099f02dcb',
                 },
                 {
                     name: 'Graph: Accessible Edges',
                     id: GRAPH_ACCESSIBLE_EDGES_RLS_FILTER_ID,
-                    filterTextSha256: 'cb49423af5b3807a51a41ade5b186a7a1d73f6f4c20f1862130e83fe27313e97',
-                    platformVariantsSha256: '3802ee9a9f2c69ff5f0dc931f42f0d08b1047be744e95d9a52f132fedc256e82',
+                    filterTextSha256: 'eb2ebd1136f248106d9f0c45f16cbd2c3ebda6a5bac0e2cd722a2787b7391602',
+                    platformVariantsSha256: 'beccaa909466273d13f023d2e77a825a86eb7bc24def610278e79241546686af',
                 },
             ] as const;
 
@@ -203,6 +208,33 @@ describe('Wave 0.2 Canon Metadata Contracts', () => {
                 expect(filterTextHash, `${expected.name} FilterText: ${driftWarning}`).toBe(expected.filterTextSha256);
                 expect(variantsHash, `${expected.name} PlatformVariants: ${driftWarning}`).toBe(expected.platformVariantsSha256);
             }
+        });
+
+        it('exports all 5 stock Graph Read-RLS filter IDs and GRAPH_SUBSUMED_READ_RLS_FILTER_IDS matching .graph-rls-filters.json', () => {
+            const expectedReadFilters = [
+                { name: 'UI: Accessible Graphs', id: UI_ACCESSIBLE_GRAPHS_RLS_FILTER_ID },
+                { name: 'UI: Accessible Graph Links', id: UI_ACCESSIBLE_GRAPH_LINKS_RLS_FILTER_ID },
+                { name: 'Graph: Accessible Concepts', id: GRAPH_ACCESSIBLE_CONCEPTS_RLS_FILTER_ID },
+                { name: 'Graph: Accessible Edges', id: GRAPH_ACCESSIBLE_EDGES_RLS_FILTER_ID },
+                {
+                    name: 'Graph: Accessible Contradiction Sweep Verdicts',
+                    id: GRAPH_ACCESSIBLE_CONTRADICTION_SWEEP_VERDICTS_RLS_FILTER_ID,
+                },
+            ] as const;
+
+            expect(Object.isFrozen(GRAPH_SUBSUMED_READ_RLS_FILTER_IDS)).toBe(true);
+            expect(GRAPH_SUBSUMED_READ_RLS_FILTER_IDS).toHaveLength(expectedReadFilters.length);
+            for (const expected of expectedReadFilters) {
+                const filter = rlsFilters.find((f) => f.fields.Name === expected.name);
+                expect(filter, expected.name).toBeDefined();
+                expect(filter!.primaryKey.ID, expected.name).toBe(expected.id);
+                expect(GRAPH_SUBSUMED_READ_RLS_FILTER_IDS).toContain(expected.id);
+            }
+
+            // Graph: Accessible Permissions has distinct Approve-role semantics and must NOT be in the 5 Read-RLS allow-list.
+            const permsFilter = rlsFilters.find((f) => f.fields.Name === 'Graph: Accessible Permissions');
+            expect(permsFilter).toBeDefined();
+            expect(GRAPH_SUBSUMED_READ_RLS_FILTER_IDS).not.toContain(permsFilter!.primaryKey.ID);
         });
 
         it('binds Wave 3 per-graph RLS filters across UI, Developer, and Integration on all 5 graph data entities and preserves unfiltered UI Read on all 5 graph type tables', () => {
@@ -256,46 +288,119 @@ describe('Wave 0.2 Canon Metadata Contracts', () => {
         });
     });
 
-    describe('D30/D32: Knowledge Hub Canon autonomy & switched-off settings', () => {
-        const settings = readJson<ApplicationSettingSeed[]>('metadata/application-settings/.canon-autonomy-settings.json');
+    describe('D30/D32/Q2: Knowledge Hub Canon runtime settings & retirement of unused canon.autonomy.* catalog', () => {
+        const settingsDir = path.join(REPO_ROOT, 'metadata/application-settings');
+        const settingsFiles = fs
+            .readdirSync(settingsDir)
+            .filter((f) => f.endsWith('.json') && f !== '.mj-sync.json')
+            .sort();
+        const allSettings = settingsFiles.flatMap((f) =>
+            readJson<ApplicationSettingSeed[]>(`metadata/application-settings/${f}`),
+        );
+        const settings = allSettings.filter((s) => s.deleteRecord?.delete !== true);
         const byName = new Map(settings.map((s) => [s.fields.Name, s]));
 
-        it('scopes every autonomy setting to Knowledge Hub with unique <=100-char names and uppercase UUID PKs', () => {
-            expect(byName.size).toBe(settings.length);
-            for (const s of settings) {
-                expect(s.fields.ApplicationID).toBe('@lookup:MJ: Applications.Name=Knowledge Hub');
-                expect(s.fields.Name.length).toBeLessThanOrEqual(100);
-                expect(s.primaryKey.ID).toMatch(/^[0-9A-F-]{36}$/);
+        it('marks all 7 unused canon.autonomy.* settings for mj-sync deletion and excludes live canon.autonomy.* keys (Q2)', () => {
+            const retiredAutonomyRows = readJson<ApplicationSettingSeed[]>(
+                'metadata/application-settings/.canon-autonomy-settings.json',
+            );
+            expect(retiredAutonomyRows).toHaveLength(7);
+            for (const row of retiredAutonomyRows) {
+                expect(row.fields.Name.startsWith('canon.autonomy.')).toBe(true);
+                expect(row.deleteRecord?.delete).toBe(true);
             }
-        });
-
-        it('removes per-class autonomy settings from application settings (D41 moved them to MJ: Graph Decision Classes) and excludes D32/D31 instance-level keys', () => {
             expect(byName.has('canon.autonomy.defaultMode')).toBe(false);
             expect(byName.has('canon.autonomy.classes')).toBe(false);
             expect(byName.has('canon.autonomy.publishNonHumanApprovals')).toBe(false);
             expect(byName.has('canon.memory.pendingNoteRoutingEnabled')).toBe(false);
 
             for (const s of settings) {
-                expect(s.fields.Name.startsWith('canon.autonomy.class.'), `D41 forbids ${s.fields.Name} in Application Settings`).toBe(false);
+                expect(s.fields.Name.startsWith('canon.autonomy.'), `Q2 forbids live ${s.fields.Name} in Application Settings`).toBe(false);
             }
         });
 
-        it("keeps every 'What ships switched off' capability switch explicitly false", () => {
-            const switchedOffFlags = [
-                'canon.autonomy.policyApprovalEnabled',
-                'canon.autonomy.aiReviewerApprovalEnabled',
-                'canon.autonomy.randomHoldoutEnabled',
-                'canon.autonomy.dreamingEnabled',
-                'canon.autonomy.harnessRefinerEnabled',
-                'canon.autonomy.contextResolverEnabled',
-                'canon.autonomy.retrospectiveProposalsEnabled',
-            ];
-            expect(settings).toHaveLength(switchedOffFlags.length);
-            for (const key of switchedOffFlags) {
+        it('scopes every Knowledge Hub canon.* setting with unique <=100-char names and uppercase UUID PKs, keeping shipped-off switches false', () => {
+            const canonSettings = settings.filter((s) => s.fields.Name.startsWith('canon.'));
+            const canonByName = new Map(canonSettings.map((s) => [s.fields.Name, s]));
+            expect(canonByName.size).toBe(canonSettings.length);
+            for (const s of canonSettings) {
+                expect(s.fields.ApplicationID).toBe('@lookup:MJ: Applications.Name=Knowledge Hub');
+                expect(s.fields.Name.length).toBeLessThanOrEqual(100);
+                expect(s.primaryKey.ID).toMatch(/^[0-9A-F-]{36}$/);
+            }
+
+            for (const key of [
+                'canon.action.governingPoliciesEnabled',
+                'canon.learning.harnessRefinerEnabled',
+                'canon.contextResolver.enabled',
+                'canon.randomHoldout.enabled',
+                'canon.retrospective.enabled',
+            ]) {
                 const entry = byName.get(key);
                 expect(entry, `missing switched-off flag ${key}`).toBeDefined();
                 expect(entry?.fields.Value, `${key} must ship OFF ('false')`).toBe('false');
             }
+            const dreamingEntry = byName.get('canon.learning.dreamingEnabled');
+            expect(dreamingEntry, 'missing smart-ON flag canon.learning.dreamingEnabled').toBeDefined();
+            expect(dreamingEntry?.fields.Value).toBe('true');
+        });
+
+        it('protects canon.*, agentlearning.*, and inbox.* Application Settings writes in both SQL Server and PostgreSQL RLS filters and binds Developer/Integration permissions (Astra R3-M2 / Opus R3-H5,H9)', () => {
+            interface AppSettingsRLSFilterSeed {
+                fields: { Name: string; Description: string; FilterText: string; PlatformVariants: string };
+                primaryKey: { ID: string };
+            }
+            interface AppSettingsPermissionSeed {
+                fields: {
+                    EntityID: string;
+                    RoleID: string;
+                    CanRead: boolean;
+                    CanCreate: boolean;
+                    CanUpdate: boolean;
+                    CanDelete: boolean;
+                    ReadRLSFilterID?: string | null;
+                    CreateRLSFilterID?: string | null;
+                    UpdateRLSFilterID?: string | null;
+                    DeleteRLSFilterID?: string | null;
+                };
+            }
+
+            const filters = readJson<AppSettingsRLSFilterSeed[]>(
+                'metadata/row-level-security-filters/.canon-application-settings-rls-filters.json',
+            );
+            expect(filters).toHaveLength(1);
+            const filter = filters[0];
+            expect(filter.primaryKey.ID).toBe('82D09D83-9C7F-4331-9FE6-5A3378022451');
+
+            const tsql = filter.fields.FilterText.toLowerCase();
+            const variants = JSON.parse(filter.fields.PlatformVariants) as {
+                FilterText?: { postgresql?: string };
+            };
+            const pgSql = (variants.FilterText?.postgresql ?? '').toLowerCase();
+            expect(pgSql.length).toBeGreaterThan(0);
+
+            for (const prefix of ['canon.%', 'agentlearning.%', 'inbox.%']) {
+                expect(tsql, `SQL Server RLS must protect ${prefix}`).toContain(`not like '${prefix}'`);
+                expect(pgSql, `PostgreSQL RLS must protect ${prefix}`).toContain(`not like '${prefix}'`);
+            }
+
+            const perms = readJson<AppSettingsPermissionSeed[]>(
+                'metadata/entity-permissions/.canon-application-settings-permissions.json',
+            );
+            const expectedFilterLookup = `@lookup:MJ: Row Level Security Filters.Name=${filter.fields.Name}`;
+            const devPerm = perms.find((p) => p.fields.RoleID === '@lookup:MJ: Roles.Name=Developer');
+            const intPerm = perms.find((p) => p.fields.RoleID === '@lookup:MJ: Roles.Name=Integration');
+            expect(devPerm).toBeDefined();
+            expect(devPerm?.fields.ReadRLSFilterID).toBeNull();
+            expect(devPerm?.fields.CreateRLSFilterID).toBe(expectedFilterLookup);
+            expect(devPerm?.fields.UpdateRLSFilterID).toBe(expectedFilterLookup);
+            expect(devPerm?.fields.CanDelete).toBe(false);
+
+            expect(intPerm).toBeDefined();
+            expect(intPerm?.fields.ReadRLSFilterID).toBeNull();
+            expect(intPerm?.fields.CreateRLSFilterID).toBe(expectedFilterLookup);
+            expect(intPerm?.fields.UpdateRLSFilterID).toBe(expectedFilterLookup);
+            expect(intPerm?.fields.DeleteRLSFilterID).toBe(expectedFilterLookup);
         });
     });
 });

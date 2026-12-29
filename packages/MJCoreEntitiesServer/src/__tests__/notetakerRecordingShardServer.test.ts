@@ -1,6 +1,7 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 import { BaseEntity, EntityInfo, IMetadataProvider, RunView, UserInfo, WellKnownUserSource } from '@memberjunction/core';
 import {
+    MJNotetakerRecordingShardEntity,
     MJNotetakerSessionEntity,
     MJNotetakerTypeEntity_INotetakerConfiguration,
 } from '@memberjunction/core-entities';
@@ -381,5 +382,40 @@ describe('MJNotetakerRecordingShardEntityServer disclosure, size, and purge enfo
         const mismatchedResult = mismatchedShard.Validate();
         expect(mismatchedResult.Success).toBe(false);
         expect(mismatchedResult.Errors.some((e) => e.Source === 'Bytes')).toBe(true);
+
+        // Verify the base generated MJNotetakerRecordingShardEntity (used on client + server)
+        // also checks decoded byte length cleanly via ValidateDataLengthMatchesBytes.
+        const baseEntityInfo = new EntityInfo({
+            ID: 'e0000000-0000-0000-0000-000000000099',
+            Name: 'MJ: Notetaker Recording Shards',
+            BaseTable: 'NotetakerRecordingShard',
+            BaseView: 'vwNotetakerRecordingShards',
+            SchemaName: '__mj',
+            Fields: [
+                { Name: 'ID', IsPrimaryKey: true, Type: 'uniqueidentifier', AllowUpdateAPI: false },
+                { Name: 'Bytes', Type: 'int', AllowUpdateAPI: true },
+                { Name: 'Data', Type: 'varbinary', AllowUpdateAPI: true },
+                { Name: 'ShardIndex', Type: 'int', AllowUpdateAPI: true },
+                { Name: 'StartSample', Type: 'bigint', AllowUpdateAPI: true },
+                { Name: 'SampleCount', Type: 'int', AllowUpdateAPI: true },
+            ],
+        });
+        const baseValid = new MJNotetakerRecordingShardEntity(baseEntityInfo);
+        baseValid.Bytes = SAMPLE_BYTES.byteLength;
+        baseValid.Data = SAMPLE_BASE64;
+        baseValid.ShardIndex = 0;
+        baseValid.StartSample = 0;
+        baseValid.SampleCount = 100;
+        expect(baseValid.Validate().Success).toBe(true);
+
+        const baseMismatch = new MJNotetakerRecordingShardEntity(baseEntityInfo);
+        baseMismatch.Bytes = SAMPLE_BASE64.length;
+        baseMismatch.Data = SAMPLE_BASE64;
+        baseMismatch.ShardIndex = 0;
+        baseMismatch.StartSample = 0;
+        baseMismatch.SampleCount = 100;
+        const baseMismatchResult = baseMismatch.Validate();
+        expect(baseMismatchResult.Success).toBe(false);
+        expect(baseMismatchResult.Errors.some((e) => e.Source === 'Bytes')).toBe(true);
     });
 });

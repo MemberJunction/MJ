@@ -203,9 +203,25 @@ export class PredictiveStudioEngine extends BaseEngine<PredictiveStudioEngine> {
     );
   }
 
+  private static readonly trainedNotPublishedStatuses: ReadonlySet<MJMLModelEntity['Status']> = new Set<MJMLModelEntity['Status']>([
+    'Draft',
+    'Validated',
+    'KeepBaseline',
+  ]);
+
   /** Published models only — the production-quality set used for headline KPIs. */
   public get PublishedModels(): MJMLModelEntity[] {
     return this.Models.filter((m) => m.Status === 'Published');
+  }
+
+  /**
+   * Trained models not yet published (`Draft`, `Validated`, `KeepBaseline` with a `TrainedAt`), newest first.
+   */
+  public get TrainedNotPublishedModels(): MJMLModelEntity[] {
+    const trainedTime = (m: MJMLModelEntity): number => (m.TrainedAt ? new Date(m.TrainedAt).getTime() : 0);
+    return this.Models
+      .filter((m) => m.TrainedAt != null && PredictiveStudioEngine.trainedNotPublishedStatuses.has(m.Status))
+      .sort((a, b) => trainedTime(b) - trainedTime(a));
   }
 
   /** Sessions whose status is `Running` — the active experiment count. */

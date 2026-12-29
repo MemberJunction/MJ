@@ -18,6 +18,7 @@ import {
 } from '@memberjunction/ai-core-plus';
 import { AIEngine } from '@memberjunction/aiengine';
 import { RegisterClass, UUIDsEqual } from '@memberjunction/global';
+import { AnswerNativeStepToolCall } from '../actions/NativeStepToolAnswer';
 import type { AgentRunContext } from '../AgentRunContext';
 import { BaseAgentStepHandler } from './BaseAgentStepHandler';
 
@@ -168,7 +169,16 @@ export class RetryStepHandler extends BaseAgentStepHandler {
                 params,
                 ctx.PromptTurnCount
             );
-            if (expandFailure) {
+            const answered = AnswerNativeStepToolCall(
+                ctx,
+                params,
+                previousDecision,
+                expandFailure
+                    ? `Message expansion failed: ${expandFailure}`
+                    : `Expanded message #${previousDecision.messageIndex}. Full uncompacted content is now visible in conversation history.`,
+                Boolean(expandFailure)
+            );
+            if (expandFailure && !answered) {
                 params.conversationMessages.push({
                     role: 'user',
                     content: `Message expansion failed: ${expandFailure}`,
@@ -335,7 +345,18 @@ export class ChatStepHandler extends BaseAgentStepHandler {
         agentRun: MJAIAgentRunEntityExtended,
         currentStep: MJAIAgentRunStepEntityExtended
     ): Promise<BaseAgentNextStep<P>> {
-        return ctx.Hooks.ValidateChatNextStep<P>(params, nextStep, currentPayload, agentRun, currentStep);
+        // When open sub-agent consults are pending (e.g. via a relationship-level
+        // ChatHandlingOption='Consult'), pass 'Consult' so the parent's own
+        // Failed/Retry/Success ChatHandlingOption does not block escalation.
+        const overrideOption = ctx.OpenSubAgentConsults.size > 0 ? 'Consult' : undefined;
+        return ctx.Hooks.ValidateChatNextStep<P>(
+            params,
+            nextStep,
+            currentPayload,
+            agentRun,
+            currentStep,
+            overrideOption
+        );
     }
 
     public override async Execute<P>(

@@ -28,6 +28,7 @@ export interface VSStudioSlideInStateSnapshot {
   ConversationId: string | null;
   PendingArtifactId: string | null;
   PendingArtifactVersionNumber: number | null;
+  PendingGenerationPrompt: string | null;
   BriefSelectedArchetype: ArchetypeCardSnapshot | null;
   BriefSelectedBrandKit: BrandKitCardSnapshot | null;
   BriefSelectedBrandKitExplicitNone: boolean;
@@ -59,6 +60,7 @@ export class VSStudioSlideInStateService {
   public ConversationId: string | null = null;
   public PendingArtifactId: string | null = null;
   public PendingArtifactVersionNumber: number | null = null;
+  public PendingGenerationPrompt: string | null = null;
 
   public BriefSelectedArchetype: ArchetypeCardSnapshot | null = null;
   public BriefSelectedBrandKit: BrandKitCardSnapshot | null = null;
@@ -89,6 +91,7 @@ export class VSStudioSlideInStateService {
     this.ConversationId = null;
     this.PendingArtifactId = null;
     this.PendingArtifactVersionNumber = null;
+    this.PendingGenerationPrompt = null;
     this.IsOpen = true;
     this.emitState();
   }
@@ -110,6 +113,7 @@ export class VSStudioSlideInStateService {
     this.IsOpen = false;
     this.PendingArtifactId = null;
     this.PendingArtifactVersionNumber = null;
+    this.PendingGenerationPrompt = null;
     this.emitState();
   }
 
@@ -133,8 +137,26 @@ export class VSStudioSlideInStateService {
     this.ConversationId = conversationId;
     this.PendingArtifactId = artifactId;
     this.PendingArtifactVersionNumber = versionNumber;
+    this.PendingGenerationPrompt = null;
     this.IsOpen = true;
     this.emitState();
+  }
+
+  public QueueGenerationPrompt(prompt: string): boolean {
+    const trimmed = (prompt ?? '').trim();
+    if (!trimmed) {
+      return false;
+    }
+    this.PendingGenerationPrompt = trimmed;
+    this.emitState();
+    return true;
+  }
+
+  public ClearPendingGenerationPrompt(): void {
+    if (this.PendingGenerationPrompt !== null) {
+      this.PendingGenerationPrompt = null;
+      this.emitState();
+    }
   }
 
   public SetConversationId(conversationId: string | null): void {
@@ -259,6 +281,7 @@ export class VSStudioSlideInStateService {
     this.ConversationId = null;
     this.PendingArtifactId = null;
     this.PendingArtifactVersionNumber = null;
+    this.PendingGenerationPrompt = null;
     this.BriefSelectedArchetype = null;
     this.BriefSelectedBrandKit = null;
     this.BriefSelectedBrandKitExplicitNone = false;
@@ -315,6 +338,7 @@ export class VSStudioSlideInStateService {
       ConversationId: this.ConversationId,
       PendingArtifactId: this.PendingArtifactId,
       PendingArtifactVersionNumber: this.PendingArtifactVersionNumber,
+      PendingGenerationPrompt: this.PendingGenerationPrompt,
       BriefSelectedArchetype: this.BriefSelectedArchetype,
       BriefSelectedBrandKit: this.BriefSelectedBrandKit,
       BriefSelectedBrandKitExplicitNone: this.BriefSelectedBrandKitExplicitNone,

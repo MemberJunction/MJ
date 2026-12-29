@@ -5,16 +5,17 @@ import {
 } from '@memberjunction/ng-shared';
 import type { HomeAppPinInput } from '@memberjunction/ng-shared';
 import { MJNotificationService } from '@memberjunction/ng-notifications';
-import { RealtimeSessionService, ArtifactPermissionService } from '@memberjunction/ng-conversations';
+import { RealtimeSessionService, ArtifactPermissionService, UICommandHandlerService } from '@memberjunction/ng-conversations';
+import type { ActionableCommandRequest } from '@memberjunction/ng-conversations';
 import {
     ResourceData, MJDashboardEntity, DashboardEngine, MJDashboardUserStateEntity,
     DashboardUserPermissions, UserViewEngine, QueryEngine, ArtifactMetadataEngine, MJEnvironmentEntityExtended, UserInfoEngine
 } from '@memberjunction/core-entities';
 import type { MJArtifactEntity, MJArtifactVersionEntity, MJConversationEntity } from '@memberjunction/core-entities';
-import { RegisterClass, MJGlobal, SafeJSONParse , UUIDsEqual, EscapeSQLString, NormalizeUUID } from '@memberjunction/global';
+import { RegisterClass, MJGlobal, SafeJSONParse , UUIDsEqual, EscapeSQLString, NormalizeUUID, IsValidUUID } from '@memberjunction/global';
 import { CompositeKey, RunView, LogError } from '@memberjunction/core';
 import type { IMetadataProvider, UserInfo } from '@memberjunction/core';
-import { DefaultAgentResolver } from '@memberjunction/conversations-runtime';
+import { ConversationsRuntime, DefaultAgentResolver } from '@memberjunction/conversations-runtime';
 import type { NavigationRequest } from '@memberjunction/ng-artifacts';
 import type { PendingAttachment } from '@memberjunction/ng-composer';
 import { filter, takeUntil } from 'rxjs';
@@ -23,10 +24,11 @@ import type { DashboardEditorComponent, DashboardEditorLoadError, ShareDialogRes
 import { ExtractPanelsFromLayout } from '@memberjunction/ng-dashboard-viewer';
 import type { DashboardConfig as DashboardLayoutConfig, DashboardNavRequestEvent, DashboardViewerComponent } from '@memberjunction/ng-dashboard-viewer';
 import { BuildDashboardTabAgentContext, BuildDashboardTabAgentTools, SummarizeDashboardPanels } from './dashboard-tab-agent';
-import type { DashboardPanelSummary, DashboardTabAgentHost, DashboardTabDashboard } from './dashboard-tab-agent';
+import type { DashboardPanelSummary, DashboardTabAgentHost, DashboardTabAgentTool, DashboardTabDashboard } from './dashboard-tab-agent';
 import { BuildDashboardStudioTools } from './dashboard-studio-tools';
 import type { DashboardStudioHost } from './dashboard-studio-tools';
 import { BuildDashboardClassNotRegisteredMessage } from './dashboard-class-resolution';
+import { IsDashboardAuthorized } from '../guards/dashboard-authorization';
 import { SearchDashboardSources, SOURCE_KINDS } from './dashboard-source-search';
 import type { SourceKind, SourceSearchDeps, SourceSearchResult } from './dashboard-source-search';
 import {
@@ -137,6 +139,8 @@ type ArtifactVersionRow = Pick<MJArtifactVersionEntity, 'ArtifactID' | 'VersionN
                             #editor
                             [Provider]="Provider"
                             [DashboardId]="ConfigDashboardId"
+                            [BoundRecordKey]="BoundRecordKey"
+                            (BoundRecordKeyChange)="OnBoundRecordKeyChange($event)"
                             (Loaded)="OnEditorLoaded($event)"
                             (LoadFailed)="OnEditorLoadFailed($event)"
                             (EditingChange)="OnEditorEditingChange()"
@@ -203,22 +207,17 @@ type ArtifactVersionRow = Pick<MJArtifactVersionEntity, 'ArtifactID' | 'VersionN
                                 </div>
                                 <div class="dashboard-copilot-body">
                                     @if (ChatAgentId && ProviderToUse.CurrentUser) {
-                                        <mj-conversation-chat-area
+                                        <mj-lazy-dashboard-copilot-chat
                                             [Provider]="Provider" [EnvironmentId]="ChatEnvironmentId" [CurrentUser]="ProviderToUse.CurrentUser"
                                             [Conversation]="ChatConversation" [ConversationId]="ChatConversationId" [IsNewConversation]="ChatIsNewConversation"
                                             [PendingMessage]="ChatPendingMessage" [PendingAttachments]="ChatPendingAttachments"
-                                            [SuppressNewConversationEmptyState]="true" [AllowMentions]="false" [OverlayMode]="false"
-                                            [ShowExportButton]="false" [ShowShareButton]="false" [ShowArtifactIndicator]="false"
-                                            [ShowAgentPicker]="false" [ShowAgentModePicker]="false"
-                                            [DefaultAgentId]="ChatAgentId" [AllowedAgentIDs]="[ChatAgentId]"
-                                            ApplicationScope="Application" [ApplicationId]="ChatApplicationId" [AppContext]="ChatAppContext"
-                                            EmptyStateGreeting="What should this dashboard show?"
+                                            [AgentId]="ChatAgentId" [ApplicationId]="ChatApplicationId" [AppContext]="ChatAppContext"
                                             (ConversationCreated)="OnChatConversationCreated($event)"
                                             (RealtimeConversationReady)="OnChatRealtimeConversationReady($event)"
                                             (PendingMessageConsumed)="OnChatPendingMessageConsumed()"
-                                            (navigationRequest)="OnChatNavigationRequest($event)"
+                                            (NavigationRequest)="OnChatNavigationRequest($event)"
                                             (OpenEntityRecord)="OnChatOpenEntityRecord($event)">
-                                        </mj-conversation-chat-area>
+                                        </mj-lazy-dashboard-copilot-chat>
                                     } @else if (ChatAgentError) {
                                         <div class="dashboard-copilot-empty" role="status">{{ ChatAgentError }}</div>
                                     } @else {
@@ -433,6 +432,7 @@ export class DashboardResource extends BaseResourceComponent {
     private homePins = inject(HomeAppPinService);
     private realtimeSession = inject(RealtimeSessionService);
     private artifactPermissions = inject(ArtifactPermissionService);
+    private uiCommands = inject(UICommandHandlerService);
 
     /** The editor that shows the Config dashboard. Undefined while the tab shows none. */
     @ViewChild('editor') private editor?: DashboardEditorComponent;
@@ -445,6 +445,12 @@ export class DashboardResource extends BaseResourceComponent {
      * tab reports no context, so the first report comes with the tools.
      */
     private agentStatePublished = false;
+    private dashboardTools: DashboardTabAgentTool[] = [];
+    private sectionTools?: DashboardEditorComponent['SectionTools'];
+    private panelEditsEnabled = false;
+
+    /** True once the tab follows the ends of agent runs (see watchAgentRuns). */
+    private watchingAgentRuns = false;
 
     /** True once the tab follows edit-mode requests (see watchEditModeRequests). */
     private watchingEditModeRequests = false;
@@ -493,6 +499,9 @@ export class DashboardResource extends BaseResourceComponent {
 
     /** The Config dashboard the editor shows. Null for a Code dashboard, the Data Explorer, or none. */
     public ConfigDashboardId: string | null = null;
+
+    /** Optional bound record key (single PK or compact CompositeKey segment) synced with `?recordKey=...`. */
+    public BoundRecordKey: string | null = null;
 
     /** The Config dashboard the editor shows, or null (a Code dashboard, the Data Explorer, or none). */
     public get ConfigDashboard(): MJDashboardEntity | null {
@@ -690,9 +699,22 @@ export class DashboardResource extends BaseResourceComponent {
 
     override set Data(value: ResourceData) {
         const previousRecordId = super.Data?.ResourceRecordID;
+        const newRecordId = value?.ResourceRecordID;
+        const isDashboardSwitch = this.dataLoaded && newRecordId !== previousRecordId;
         super.Data = value;
 
-        const newRecordId = value?.ResourceRecordID;
+        if (isDashboardSwitch) {
+            const hadStaleKey = this.BoundRecordKey !== null
+                || Boolean((this.GetQueryParams?.()?.['recordKey'] ?? '').trim());
+            this.BoundRecordKey = null;
+            const incomingCfgKey = typeof value?.Configuration?.['recordKey'] === 'string'
+                ? (value.Configuration['recordKey'] as string).trim()
+                : '';
+            if (!incomingCfgKey && hadStaleKey) {
+                this.UpdateQueryParams?.({ recordKey: null });
+            }
+        }
+        this.syncBoundRecordKeyFromData(value, isDashboardSwitch);
 
         // Load on first set, or when the dashboard has changed
         if (!this.dataLoaded || newRecordId !== previousRecordId) {
@@ -717,7 +739,67 @@ export class DashboardResource extends BaseResourceComponent {
 
     override ngOnInit(): void {
         super.ngOnInit();
+        this.syncBoundRecordKeyFromData(this.Data);
         this.watchAppContext();
+        this.navigationService.ResourceReattached$?.pipe(takeUntil(this.destroy$)).subscribe(resource => {
+            if (resource === this) this.refreshDashboardTools();
+        });
+        this.uiCommands.ActionableCommandRequested
+            .pipe(takeUntil(this.destroy$)).subscribe(request => this.openDashboardFromChat(request));
+        this.navigationService.DashboardRecordKeyRequested$?.pipe(takeUntil(this.destroy$)).subscribe(req => {
+            const tabId = this.getTabId();
+            if (!tabId || req.TabId !== tabId) return;
+            const matchesDash = this.ConfigDashboardId !== null && UUIDsEqual(req.DashboardId, this.ConfigDashboardId);
+            if (matchesDash && req.RecordKey !== this.BoundRecordKey) {
+                this.BoundRecordKey = req.RecordKey;
+                this.syncLocalDataConfigRecordKey(req.RecordKey);
+                SafeDetectChanges(this.cdr);
+            }
+        });
+    }
+
+    protected override OnQueryParamsChanged(params: Record<string, string>, _source: 'popstate' | 'deeplink'): void {
+        const nextKey = (params['recordKey'] ?? '').trim() || null;
+        if (nextKey !== this.BoundRecordKey) {
+            this.BoundRecordKey = nextKey;
+            this.syncLocalDataConfigRecordKey(nextKey);
+            this.navigationService.UpdateDashboardTabRecordKey?.(this.getTabId(), nextKey);
+            SafeDetectChanges(this.cdr);
+        }
+    }
+
+    /** Syncs user selection from the viewer's generic Entity Record Picker into `?recordKey=...` and tab configuration. */
+    public OnBoundRecordKeyChange(key: string | null): void {
+        const normalized = key && key.trim().length > 0 ? key.trim() : null;
+        if (normalized === this.BoundRecordKey) return;
+        this.BoundRecordKey = normalized;
+        this.syncLocalDataConfigRecordKey(normalized);
+        this.navigationService.UpdateDashboardTabRecordKey?.(this.getTabId(), normalized);
+        this.UpdateQueryParams({ recordKey: normalized });
+    }
+
+    private syncLocalDataConfigRecordKey(recordKey: string | null): void {
+        const cfg = this.Data?.Configuration;
+        if (!cfg || typeof cfg !== 'object') return;
+        if (recordKey) {
+            cfg['recordKey'] = recordKey;
+        } else {
+            delete cfg['recordKey'];
+        }
+    }
+
+    private syncBoundRecordKeyFromData(data: ResourceData | null | undefined, ignoreUrlQueryParams = false): void {
+        const cfgKey = typeof data?.Configuration?.['recordKey'] === 'string'
+            ? (data.Configuration['recordKey'] as string).trim()
+            : '';
+        // When switching dashboards inside a reused tab, ignore stale URL queryParams from the previous dashboard
+        const qpKey = ignoreUrlQueryParams
+            ? ''
+            : (typeof this.GetQueryParams()['recordKey'] === 'string' ? this.GetQueryParams()['recordKey'].trim() : '');
+        const resolved = cfgKey || qpKey || null;
+        if (resolved !== this.BoundRecordKey) {
+            this.BoundRecordKey = resolved;
+        }
     }
 
     ngOnDestroy(): void {
@@ -726,6 +808,70 @@ export class DashboardResource extends BaseResourceComponent {
         if (this.componentRef) {
             this.componentRef.destroy();
         }
+    }
+
+    // ========================================
+    // Dashboards an agent saves on the server
+    // ========================================
+
+    /**
+     * Checks for a newer save each time an agent run of the user ends, from any chat. Starts the stream
+     * that reports those ends when no chat page did. Starts once per tab, and stops when the tab is destroyed.
+     */
+    private watchAgentRuns(): void {
+        if (this.watchingAgentRuns) return;
+        this.watchingAgentRuns = true;
+        const streaming = ConversationsRuntime.Instance.Streaming;
+        streaming.Initialize();
+        streaming.CompletionEvents$.pipe(takeUntil(this.destroy$)).subscribe(() => void this.refreshIfSavedOnServer());
+    }
+
+    /**
+     * Reloads the dashboards when the one the tab shows has a newer save on the server. The browser gets no
+     * notice of a save by an agent it started, so the tab checks when an agent run ends. The editor then shows
+     * the new save, or keeps an edit in progress and asks before that edit replaces it.
+     */
+    private async refreshIfSavedOnServer(): Promise<void> {
+        const shown = this.ConfigDashboard;
+        if (!shown) return;
+        const result = await RunView.FromMetadataProvider(this.ProviderToUse).RunView<Pick<MJDashboardEntity, 'ID' | '__mj_UpdatedAt'>>({
+            EntityName: 'MJ: Dashboards',
+            Fields: ['ID', '__mj_UpdatedAt'],
+            ExtraFilter: `ID='${EscapeSQLString(shown.ID)}'`,
+            ResultType: 'simple',
+        });
+        if (!result.Success) {
+            LogError(`Dashboard tab: could not check dashboard ${shown.ID} for a newer save: ${result.ErrorMessage}`);
+            return;
+        }
+        const saved = result.Results[0];
+        const known = this.cachedDashboard(shown.ID) ?? shown;
+        if (saved && new Date(saved.__mj_UpdatedAt).getTime() !== new Date(known.__mj_UpdatedAt).getTime()) {
+            await this.reloadDashboards();
+        }
+    }
+
+    /** Reads the dashboards from the server into DashboardEngine. A failure is logged. */
+    private async reloadDashboards(): Promise<void> {
+        try {
+            await DashboardEngine.Instance.RefreshItem('_dashboards', true);
+        } catch (error) {
+            LogError(`Dashboard tab: could not reload the dashboards: ${errorMessage(error)}`);
+        }
+    }
+
+    /** Opens the dashboard that an Open button in the AI pane's conversation names, in this tab's application. */
+    private openDashboardFromChat(request: ActionableCommandRequest): void {
+        const { command, conversationId } = request;
+        if (request.Handled || !conversationId || !UUIDsEqual(conversationId, this.ChatConversationId)) return;
+        if (command.type !== 'open:resource' || command.resourceType?.trim().toLowerCase() !== 'dashboard') return;
+        const dashboardId = command.resourceId;
+        if (!dashboardId || !IsValidUUID(dashboardId)) return;
+        request.Handled = true;
+        void this.reloadDashboards().then(() => {
+            const name = this.cachedDashboardName(dashboardId) || command.label || 'Dashboard';
+            this.navigationService.OpenDashboard(dashboardId, name, { applicationId: this.tabApplicationId() });
+        });
     }
 
     // ========================================
@@ -742,6 +888,7 @@ export class DashboardResource extends BaseResourceComponent {
         this.ConfigDashboardId = dashboard.ID;
         void this.loadHomePins();
         this.watchEditModeRequests();
+        this.watchAgentRuns();
         SafeDetectChanges(this.cdr);
     }
 
@@ -787,11 +934,13 @@ export class DashboardResource extends BaseResourceComponent {
 
     /** The editor's parts or layout changed: the tab reports the panels to the agent when they changed. */
     public OnEditorConfigChanged(): void {
+        this.refreshDashboardTools();
         this.onViewerConfigChanged();
     }
 
     /** The editor rebuilt the saved layout after a save elsewhere: the rebuild reports nothing to the agent. */
     public OnEditorReloaded(): void {
+        this.refreshDashboardTools();
         this.treatPanelsAsReported();
     }
 
@@ -1173,12 +1322,27 @@ export class DashboardResource extends BaseResourceComponent {
      * of one registration share an edit queue, so the tab registers them once for each dashboard load.
      */
     private publishAgentState(): void {
-        this.navigationService.SetAgentClientTools(this, [
-            ...BuildDashboardTabAgentTools(this.agentHost()),
-            ...BuildDashboardStudioTools(this.studioHost()),
-        ]);
+        this.dashboardTools = [];
         this.agentStatePublished = true;
         this.emitAgentContext();
+    }
+
+    /** Card Grid edits placements. Golden Layout edits panels. Keep one queue per active tool set. */
+    private refreshDashboardTools(): void {
+        if (!this.agentStatePublished || !this.editor) return;
+        const panelEdits = !this.editor.IsCardGridMode && this.editor.CanEdit;
+        const sections = this.editor.SectionTools;
+        const rebuild = !this.dashboardTools.length || panelEdits !== this.panelEditsEnabled;
+        if (!rebuild && this.sectionTools === sections) return;
+        if (rebuild) {
+            this.panelEditsEnabled = panelEdits;
+            this.dashboardTools = [
+                ...BuildDashboardTabAgentTools(this.agentHost()),
+                ...BuildDashboardStudioTools(this.studioHost(), panelEdits),
+            ];
+        }
+        this.sectionTools = sections;
+        this.navigationService.SetAgentClientTools(this, [...this.dashboardTools, ...(sections ?? [])]);
     }
 
     /**
@@ -1190,6 +1354,7 @@ export class DashboardResource extends BaseResourceComponent {
         const editor = this.editor;
         const dashboard = editor?.Dashboard;
         if (!this.agentStatePublished || !editor || !dashboard) return;
+        this.refreshDashboardTools();
         const panels = this.livePanels();
         this.reportedPanelsKey = JSON.stringify(panels);
         this.navigationService.SetAgentContext(this, BuildDashboardTabAgentContext({
@@ -1321,6 +1486,9 @@ export class DashboardResource extends BaseResourceComponent {
         try {
             await viewer.WaitForLayoutReady();
             if (this.editor?.IsSaving) throw new Error(SAVE_IN_PROGRESS);
+            if (this.editor?.Viewer !== viewer || this.editor.IsCardGridMode || !this.editor.CanEdit) {
+                throw new Error('Dashboard panel editing is unavailable.');
+            }
             return await edit(viewer);
         } catch (error) {
             LogError(`Dashboard tab: ${failureMessage}: ${errorMessage(error)}`);
@@ -1596,8 +1764,19 @@ export class DashboardResource extends BaseResourceComponent {
                 return;
             }
 
+            if (!IsDashboardAuthorized(data.ResourceRecordID, this.ProviderToUse)) {
+                this.setError('You do not have permission to view this dashboard.');
+                this.NotifyLoadComplete();
+                SafeDetectChanges(this.cdr);
+                return;
+            }
+
             await DashboardEngine.Instance.Config(false); // make sure it is configured, if already configured does nothing
-            const dashboard = DashboardEngine.Instance.Dashboards.find(d => UUIDsEqual(d.ID, data.ResourceRecordID));
+            let dashboard = DashboardEngine.Instance.Dashboards.find(d => UUIDsEqual(d.ID, data.ResourceRecordID));
+            if (!dashboard) {
+                await DashboardEngine.Instance.Config(true);
+                dashboard = DashboardEngine.Instance.Dashboards.find(d => UUIDsEqual(d.ID, data.ResourceRecordID));
+            }
             if (!dashboard) {
                 throw new Error(`Dashboard with ID ${data.ResourceRecordID} not found.`);
             }
@@ -1895,8 +2074,13 @@ export class DashboardResource extends BaseResourceComponent {
 
     /** The dashboard's name from the DashboardEngine cache, or null when the cache does not have it. */
     private cachedDashboardName(dashboardId: string): string | null {
+        return this.cachedDashboard(dashboardId)?.Name || null;
+    }
+
+    /** The dashboard as DashboardEngine holds it, or null. */
+    private cachedDashboard(dashboardId: string): MJDashboardEntity | null {
         try {
-            return DashboardEngine.Instance.Dashboards.find(d => UUIDsEqual(d.ID, dashboardId))?.Name || null;
+            return DashboardEngine.Instance.Dashboards.find(d => UUIDsEqual(d.ID, dashboardId)) ?? null;
         } catch {
             return null; // the user cannot read the dashboards cache
         }

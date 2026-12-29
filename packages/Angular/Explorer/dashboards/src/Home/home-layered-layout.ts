@@ -83,9 +83,6 @@ export const HOME_CARD_GRID_COLUMNS = 12; // 12-column responsive Card Grid layo
 /** Standard gutter in pixels between Core Home sections (matches classic Quiet Home vertical rhythm). */
 export const HOME_CARD_GRID_GAP_PX = 32; // 32px airy section rhythm matching classic Quiet Home (--mj-space-8)
 
-/** Default grid row height span for summary widgets in Core Home. */
-const HOME_DEFAULT_SUMMARY_ROW_SPAN = 1; // Single-row height for compact top-to-bottom notifications banner
-
 /** Default grid row height span for primary list/tile widgets in Core Home. */
 const HOME_DEFAULT_PRIMARY_ROW_SPAN = 1; // Natural content-driven height for classic Quiet Home sections
 
@@ -302,19 +299,6 @@ export function BuildDefaultHomeCardGridConfig(): CardGridLayoutConfig {
                         },
                     },
                 },
-                {
-                    placementId: 'home-notifications-summary',
-                    widgetRef: { compiledWidgetClassName: HOME_NOTIFICATIONS_SUMMARY_WIDGET_CLASS },
-                    title: 'Notifications & Activity',
-                    icon: 'fa-solid fa-bell',
-                    colSpan: HOME_FULL_WIDTH_COL_SPAN,
-                    rowSpan: HOME_DEFAULT_SUMMARY_ROW_SPAN,
-                    order: 3,
-                    locked: false,
-                    frameless: true,
-                    selfHeaded: true,
-                    surface: 'home',
-                },
             ],
         },
     };
@@ -467,13 +451,16 @@ export function ResolveHomeSettingsStore(
 
 /**
  * Reads whether Core Home Card Grid mode is enabled via `UserInfoEngine` (`HomeApp.CardGridEnabled`).
+ * Enabled by default so users get the configurable Card Grid Home (adaptive Pinned widget, Part Gallery,
+ * 2D Bento drag-and-drop, and saved layout versions) out of the box unless they explicitly opt out by
+ * setting `HomeApp.CardGridEnabled` to `'false'`.
  */
 export function IsHomeCardGridSettingEnabled(
     provider?: IMetadataProvider | null,
     overrideStore?: HomeCardGridSettingsStore | null,
 ): boolean {
     const store = ResolveHomeSettingsStore(provider, overrideStore);
-    return store?.GetSetting(HOME_CARD_GRID_ENABLED_SETTING) === 'true';
+    return store?.GetSetting(HOME_CARD_GRID_ENABLED_SETTING) !== 'false';
 }
 
 /**

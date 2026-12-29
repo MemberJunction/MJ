@@ -41,13 +41,41 @@ export type FfmpegRunner = (args: string[], signal?: AbortSignal) => Promise<Ffm
  * Creates an {@link FfmpegRunner} over the ffmpeg binary at `ffmpegPath`. A failed run rejects with an
  * error carrying the tail of ffmpeg's stderr.
  */
-export function CreateFfmpegRunner(ffmpegPath: string): FfmpegRunner {
+/** Default per-invocation FFmpeg execution timeout (3 minutes) preventing hung processes (H7). */
+export const DEFAULT_FFMPEG_TIMEOUT_MS = 180_000;
+
+export interface FfmpegRunnerOptions {
+    /** Hard per-process timeout in milliseconds (defaults to {@link DEFAULT_FFMPEG_TIMEOUT_MS}). */
+    TimeoutMs?: number;
+    /** Optional output duration cap in seconds enforced via FFmpeg `-t` when not already present. */
+    MaxDurationSeconds?: number;
+}
+
+export function CreateFfmpegRunner(ffmpegPath: string, options?: FfmpegRunnerOptions): FfmpegRunner {
+    const timeoutMs =
+        typeof options?.TimeoutMs === 'number' && Number.isFinite(options.TimeoutMs) && options.TimeoutMs > 0
+            ? Math.round(options.TimeoutMs)
+            : DEFAULT_FFMPEG_TIMEOUT_MS;
+    const maxDur =
+        typeof options?.MaxDurationSeconds === 'number' &&
+        Number.isFinite(options.MaxDurationSeconds) &&
+        options.MaxDurationSeconds > 0
+            ? options.MaxDurationSeconds
+            : undefined;
     return (args, signal) =>
         new Promise<FfmpegRunResult>((resolve, reject) => {
+            const finalArgs = ['-hide_banner', '-nostdin', ...args];
+            // Enforce FFmpeg -t output duration cap whenever an output file is provided without an explicit -t flag.
+            if (maxDur !== undefined && finalArgs.length >= 3 && !finalArgs.includes('-t')) {
+                const outputArg = finalArgs[finalArgs.length - 1];
+                if (outputArg && outputArg !== '-' && !outputArg.startsWith('-')) {
+                    finalArgs.splice(finalArgs.length - 1, 0, '-t', String(maxDur));
+                }
+            }
             execFile(
                 ffmpegPath,
-                ['-hide_banner', '-nostdin', ...args],
-                { encoding: 'buffer', maxBuffer: MAX_PCM_BYTES, signal, windowsHide: true },
+                finalArgs,
+                { encoding: 'buffer', maxBuffer: MAX_PCM_BYTES, signal, timeout: timeoutMs, windowsHide: true },
                 (error, stdout, stderr) => {
                     const stderrText = Buffer.isBuffer(stderr) ? stderr.toString('utf8') : String(stderr ?? '');
                     if (error) {
@@ -213,6 +241,58 @@ export async function MuxFinalAudio(ffmpeg: FfmpegRunner, params: MuxFinalAudioP
         args.push('-af', params.AudioFilter);
     }
     args.push('-ar', String(MIX_SAMPLE_RATE), '-c:a', 'aac', '-b:a', '192k', '-shortest', '-movflags', '+faststart', params.OutputPath);
+    await ffmpeg(args, signal);
+}
+
+/** Parameters for {@link EncodeStandaloneAudio} (audio-only encoding with zero video/Chromium). */
+export interface EncodeStandaloneAudioParams {
+    /** Source mixed WAV or audio path. */
+    AudioPath: string;
+    /** Destination standalone MP3 or WAV file path. */
+    OutputPath: string;
+    /** Target standalone audio container format (`'mp3'` or `'wav'`). */
+    Format: 'mp3' | 'wav';
+    /** Optional FFmpeg audio filter graph (for example two-pass `loudnorm`). */
+    AudioFilter?: string;
+    /** Target MP3 bitrate in kbps when `Format === 'mp3'` (defaults to 192). */
+    BitrateKbps?: number;
+    /** Output sample rate in Hz (defaults to {@link MIX_SAMPLE_RATE}). */
+    SampleRate?: number;
+    /** Output channel count (defaults to 2 stereo). */
+    Channels?: 1 | 2;
+}
+
+/** Default standalone MP3 encoding bitrate in kbps. */
+const DEFAULT_STANDALONE_MP3_BITRATE_KBPS = 192; // Broadcast/podcast stereo MP3 bitrate (192 kbps)
+
+/**
+ * Encodes a standalone MP3 or WAV audio file directly via FFmpeg without any video input or
+ * Chromium process, applying an optional audio filter (such as EBU R128 `loudnorm`).
+ */
+export async function EncodeStandaloneAudio(
+    ffmpeg: FfmpegRunner,
+    params: EncodeStandaloneAudioParams,
+    signal?: AbortSignal,
+): Promise<void> {
+    const sampleRate =
+        typeof params.SampleRate === 'number' && Number.isFinite(params.SampleRate) && params.SampleRate > 0
+            ? Math.trunc(params.SampleRate)
+            : MIX_SAMPLE_RATE;
+    const channels = params.Channels === 1 ? 1 : 2;
+    const args = ['-y', '-v', 'error', '-i', params.AudioPath, '-map', '0:a:0'];
+    if (params.AudioFilter) {
+        args.push('-af', params.AudioFilter);
+    }
+    args.push('-ar', String(sampleRate), '-ac', String(channels));
+    if (params.Format === 'wav') {
+        args.push('-c:a', 'pcm_s16le', params.OutputPath);
+    } else {
+        const bitrate =
+            typeof params.BitrateKbps === 'number' && Number.isFinite(params.BitrateKbps) && params.BitrateKbps >= 64
+                ? Math.trunc(params.BitrateKbps)
+                : DEFAULT_STANDALONE_MP3_BITRATE_KBPS;
+        args.push('-c:a', 'libmp3lame', '-b:a', `${bitrate}k`, params.OutputPath);
+    }
     await ffmpeg(args, signal);
 }
 

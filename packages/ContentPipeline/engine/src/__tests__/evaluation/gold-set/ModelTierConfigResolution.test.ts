@@ -393,6 +393,8 @@ describe('Model Tier AI Configuration & Eval Target Resolution (D57 / D50 / D59 
             [CANON_EVAL_TARGET_SETTING_KEYS.TargetConceptRecall, '0.77'],
             [CANON_EVAL_TARGET_SETTING_KEYS.TargetEdgeRecall, '0.58'],
             [CANON_EVAL_TARGET_SETTING_KEYS.TargetJudgedPrecision, '0.86'],
+            [CANON_EVAL_TARGET_SETTING_KEYS.DraftTargetConceptRecall, '0.42'],
+            [CANON_EVAL_TARGET_SETTING_KEYS.DraftTargetEdgeRecall, '0.31'],
         ]);
         const mockSettings: CanonEvalSettingSource = {
             Config: async () => undefined,
@@ -404,19 +406,32 @@ describe('Model Tier AI Configuration & Eval Target Resolution (D57 / D50 / D59 
             TargetConceptRecall: 0.77,
             TargetEdgeRecall: 0.58,
             TargetJudgedPrecision: 0.86,
+            DraftTargetConceptRecall: 0.42,
+            DraftTargetEdgeRecall: 0.31,
         });
 
         const withOverride = await ResolveCanonEvalTargets(
             user,
             provider,
-            { [CANON_EVAL_TARGET_SETTING_KEYS.TargetEdgeRecall]: 0.62 },
+            {
+                [CANON_EVAL_TARGET_SETTING_KEYS.TargetEdgeRecall]: 0.62,
+                [CANON_EVAL_TARGET_SETTING_KEYS.DraftTargetConceptRecall]: 0.44,
+            },
             mockSettings,
         );
         expect(withOverride.TargetConceptRecall).toBe(0.77);
         expect(withOverride.TargetEdgeRecall).toBe(0.62);
         expect(withOverride.TargetJudgedPrecision).toBe(0.86);
+        expect(withOverride.DraftTargetConceptRecall).toBe(0.44);
+        expect(withOverride.DraftTargetEdgeRecall).toBe(0.31);
 
         // Out-of-range or missing settings fall back cleanly to documented defaults
+        expect(DEFAULT_CANON_EVAL_TARGETS.DraftTargetConceptRecall).toBe(0.40);
+        expect(DEFAULT_CANON_EVAL_TARGETS.DraftTargetEdgeRecall).toBe(0.28);
+        const evalSettingsFile = readJsonArray('metadata/application-settings/.canon-eval-settings.json');
+        const bySettingName = new Map(evalSettingsFile.map((entry) => [String(entry.fields['Name']), String(entry.fields['Value'])]));
+        expect(bySettingName.get(CANON_EVAL_TARGET_SETTING_KEYS.DraftTargetConceptRecall)).toBe('0.40');
+        expect(bySettingName.get(CANON_EVAL_TARGET_SETTING_KEYS.DraftTargetEdgeRecall)).toBe('0.28');
         const missingSettings: CanonEvalSettingSource = {
             Config: async () => undefined,
             GetSetting: () => undefined,

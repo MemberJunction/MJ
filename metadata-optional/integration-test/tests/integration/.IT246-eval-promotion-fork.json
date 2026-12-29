@@ -1,0 +1,24 @@
+{
+  "fields": {
+    "TypeID": "@lookup:MJ: Test Types.Name=Integration Test",
+    "Name": "IT246 - Eval Promotion, Schema Validation and Decision Fork",
+    "Description": "Exercises Contract A Slice A-S2 end-to-end against the live database and Remote Operations: write-free PII-scrubbed Testing.PreviewPromotion (EPF1), strict promotion schema validator and case-insensitive idempotency keys (EPF2), atomic Testing.ApplyProposal persistence with HeldOut suite membership and duplicate protection (EPF3), non-destructive Testing.ForkDecision blocking mutating actions with zero side effects and recomputed SHA-256 digests (EPF4), and fail-closed authorization across all three operations (EPF5). Deterministic server tier; all fixtures removed in teardown.",
+    "InputDefinition": {},
+    "ExpectedOutcomes": {
+      "summary": "Manual test promotion preview/apply, strict PII & schema validation, duplicate idempotency, restricted non-mutating decision fork, and fail-closed Remote Operation authorization all pass deterministically."
+    },
+    "Configuration": {
+      "tier": "deterministic",
+      "transport": "server",
+      "checks": [
+        {
+          "type": "eval-promotion-fork"
+        }
+      ]
+    },
+    "Status": "Active"
+  },
+  "primaryKey": {
+    "ID": "01B90EEA-C3BA-48EE-80EC-D9481AECECCE"
+  }
+}

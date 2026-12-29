@@ -61,6 +61,7 @@ export const WORK_SURFACE_TYPE_IDS = Object.freeze({
     GOOGLE_CALENDAR: 'C4100001-8A2B-4E91-9D31-000000000004',
     SLACK: 'C4100001-8A2B-4E91-9D31-000000000005',
     TEAMS_CHAT: 'C4100001-8A2B-4E91-9D31-000000000006',
+    GOOGLE_CHAT: 'FDF5905C-26F1-4773-9D05-CAFF3459C6D7',
 } as const);
 
 /**
@@ -142,6 +143,13 @@ export function IsDirectMessageChannelId(rawId: string | null | undefined): bool
     // Check Microsoft Teams DM / group-chat thread suffixes (both bare and `team::id` / `team/id`)
     if (lower.includes('@unq.gbl.spaces') || lower.endsWith('@thread.v2')) {
         return true;
+    }
+
+    // Google Chat space resource names (`spaces/<spaceId>`) use opaque base64-like tokens that may
+    // begin with `D` (e.g. `spaces/D12345`); their DM status is determined by the Google Chat API
+    // `spaceType` (`DIRECT_MESSAGE` / `GROUP_CHAT`), never by a Slack `D...` prefix.
+    if (/^spaces\/[a-z0-9_-]+$/i.test(trimmed)) {
+        return false;
     }
 
     // If formatted as `teamId::channelId` or `teamId/channelId` (including leading separators

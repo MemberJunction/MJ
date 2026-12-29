@@ -60,7 +60,7 @@ src/data/services/*  (thin service functions)
 Metadata · RunView/RunViews · RunQuery · GetEntityObject · GraphQLDataProvider.AI
   │  GraphQL over HTTP + WS
   ▼
-MJAPI (:4001)  →  MemberJunction 5.x database
+MJAPI (:4000)  →  MemberJunction 5.x database
 ```
 
 ---
@@ -209,7 +209,7 @@ Route map (file path → route):
 | `app/explorer/dashboard/[id].tsx` | `/explorer/dashboard/:id` |
 | `app/devchat.tsx`, `app/markdown-preview.tsx` | dev harness only |
 
-`typedRoutes` is enabled (`app.json`), and the URL scheme is `mjmobile://`.
+`typedRoutes` is enabled (`app.json`), and the URL scheme is `memberjunction://`.
 See [`SCREENS.md`](SCREENS.md) for the per-screen breakdown.
 
 ---

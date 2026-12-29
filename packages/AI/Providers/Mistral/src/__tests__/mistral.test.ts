@@ -737,4 +737,76 @@ describe('MistralLLM', () => {
             expect(finalized.data.choices[0].message.thinking).toBe('Step 1. Step 2.');
         });
     });
+
+    describe('effortLevel mapping (#5530)', () => {
+        const buildParams = (model: string, effortLevel: string) => ({
+            model,
+            messages: [{ role: 'user', content: 'Hello' }],
+            effortLevel,
+        });
+
+        it('omits promptMode and warns for non-Magistral models that use reasoning_effort', async () => {
+            const warnSpy = vi.spyOn(console, 'warn').mockImplementation(() => {});
+            mockComplete.mockResolvedValueOnce({
+                id: 'resp-effort',
+                object: 'chat.completion',
+                model: 'mistral-small-2603',
+                created: 1,
+                choices: [{ index: 0, finishReason: 'stop', message: { role: 'assistant', content: 'ok' } }],
+                usage: { promptTokens: 5, completionTokens: 2 },
+            });
+            mockStream.mockResolvedValueOnce({});
+            try {
+                await (instance as ReturnType<typeof Object.create>)['nonStreamingChatCompletion'](
+                    buildParams('mistral-small-2603', 'high')
+                );
+                expect(mockComplete.mock.calls[0][0].promptMode).toBeUndefined();
+
+                await (instance as ReturnType<typeof Object.create>)['createStreamingRequest'](
+                    buildParams('mistral-medium-3-5', '50')
+                );
+                expect(mockStream.mock.calls[0][0].promptMode).toBeUndefined();
+                expect(warnSpy).toHaveBeenCalledTimes(2);
+                expect(String(warnSpy.mock.calls[0][0])).toContain('rejects prompt_mode');
+            } finally {
+                warnSpy.mockRestore();
+            }
+        });
+
+        it('maps non-none effortLevel to promptMode: "reasoning" for magistral-* models', async () => {
+            const warnSpy = vi.spyOn(console, 'warn').mockImplementation(() => {});
+            mockComplete.mockResolvedValueOnce({
+                id: 'resp-magistral',
+                object: 'chat.completion',
+                model: 'magistral-medium-latest',
+                created: 1,
+                choices: [{ index: 0, finishReason: 'stop', message: { role: 'assistant', content: 'ok' } }],
+                usage: { promptTokens: 5, completionTokens: 2 },
+            });
+            try {
+                await (instance as ReturnType<typeof Object.create>)['nonStreamingChatCompletion'](
+                    buildParams('magistral-medium-latest', 'high')
+                );
+                expect(mockComplete.mock.calls[0][0].promptMode).toBe('reasoning');
+                expect(warnSpy).toHaveBeenCalledTimes(1);
+            } finally {
+                warnSpy.mockRestore();
+            }
+        });
+
+        it('omits promptMode when effortLevel is "none" or "0"', async () => {
+            mockComplete.mockResolvedValueOnce({
+                id: 'resp-no-effort',
+                object: 'chat.completion',
+                model: 'mistral-small-2603',
+                created: 1,
+                choices: [{ index: 0, finishReason: 'stop', message: { role: 'assistant', content: 'ok' } }],
+                usage: { promptTokens: 5, completionTokens: 2 },
+            });
+            await (instance as ReturnType<typeof Object.create>)['nonStreamingChatCompletion'](
+                buildParams('mistral-small-2603', 'none')
+            );
+            expect(mockComplete.mock.calls[0][0].promptMode).toBeUndefined();
+        });
+    });
 });

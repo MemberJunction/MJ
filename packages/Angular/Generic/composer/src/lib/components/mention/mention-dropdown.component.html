@@ -12,7 +12,7 @@
     @if (ShowSmartFilterBar) {
       <div class="mention-toolbar" (mousedown)="$event.preventDefault()">
         <div class="mention-pop-pills" role="group" aria-label="Filter mention population">
-          @for (opt of PopulationFilterOptions; track opt.Value) {
+          @for (opt of VisiblePopulationFilterOptions; track opt.Value) {
             <button
               type="button"
               class="mention-pop-pill"

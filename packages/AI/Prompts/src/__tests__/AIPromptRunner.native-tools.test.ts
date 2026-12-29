@@ -295,6 +295,35 @@ describe('applyNativeToolCalling — filling the outgoing request', () => {
         expect(chatParams.tools).toBeUndefined();
         expect(GetToolCallingMode(chatParams)).toBe('Envelope');
     });
+
+    it('clears inherited JSON responseFormat under NativeImplicit mode, while preserving it on Envelope mode', () => {
+        engineState.configuration = {
+            LLM: { SupportsNativeToolCalling: true, NativeControlFlow: 'implicit', NativeToolResults: true },
+        };
+        const implicitParams = new ChatParams();
+        implicitParams.responseFormat = 'JSON';
+        priv(runner).applyNativeToolCalling(
+            implicitParams,
+            prompt(true),
+            { tools: [WEATHER_TOOL, { name: 'complete_task', inputSchema: { type: 'object', properties: {} } }], controlFlowToolNames: ['complete_task'] },
+            model(),
+            VENDOR_ID
+        );
+        expect(GetToolCallingMode(implicitParams)).toBe('NativeImplicit');
+        expect(implicitParams.responseFormat).toBeUndefined();
+
+        const envelopeParams = new ChatParams();
+        envelopeParams.responseFormat = 'JSON';
+        priv(runner).applyNativeToolCalling(
+            envelopeParams,
+            prompt(false),
+            { tools: [WEATHER_TOOL] },
+            model(),
+            VENDOR_ID
+        );
+        expect(GetToolCallingMode(envelopeParams)).toBe('Envelope');
+        expect(envelopeParams.responseFormat).toBe('JSON');
+    });
 });
 
 describe('hierarchical runs — the child (agent) prompt is a layer of the cascade', () => {

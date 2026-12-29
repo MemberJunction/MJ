@@ -349,7 +349,7 @@ export interface CooperativePauseState {
 /** Legacy guardrail verdict shape returned by `HasExceededAgentRunGuardrails` and `CheckTreeBudgetLimit`. */
 export interface GuardrailVerdict {
     exceeded: boolean;
-    type?: 'cost' | 'tokens' | 'iterations' | 'time';
+    type?: 'cost' | 'tokens' | 'iterations' | 'time' | 'payload';
     limit?: number;
     current?: number;
     reason?: string;
@@ -526,8 +526,14 @@ export interface ParallelSubAgentExecution<SR> {
     /** Undefined only for synthetic entries representing an unresolved sub-agent. */
     stepEntity?: MJAIAgentRunStepEntityExtended;
     upstreamPaths: string[];
+    /** Untouched downstream-scoped starting payload (in child space) for deletion baseline diffing. */
+    baselinePayload?: unknown;
     consult?: SubAgentConsultRecord;
     maxConsultRounds?: number;
+    /** Consult metadata recorded when an active Consult exceeds `MaxSubAgentConsultRounds` and escalates. */
+    EscalatedConsult?: SubAgentConsultRecord;
+    /** Result of routing a non-Consult or over-cap Consult child `Chat` step through `ValidateChatNextStep`. */
+    ValidatedChatStep?: BaseAgentNextStep<SR, unknown>;
 }
 
 /**
@@ -568,3 +574,13 @@ export interface BaseIterationContext {
 
 
 
+
+
+/**
+ * Shared run teardown outcome derived from `AIAgentRun.Status` and propagated through
+ * `BaseAgent.finalizeRun`, helper hooks, and sandbox finalizers.
+ *
+ * `'awaiting_feedback'` preserves/hibernates resumable workspaces instead of tearing them down
+ * as completed runs.
+ */
+export type AgentRunLifecycleOutcome = 'success' | 'failure' | 'cancelled' | 'awaiting_feedback';

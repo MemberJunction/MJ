@@ -1,6 +1,6 @@
 {
   "name": "@memberjunction/video-studio-core",
-  "version": "6.3.0-edge.3",
+  "version": "6.3.0-edge.7",
   "description": "Shared types, contracts, and pure validators for MemberJunction Video Studio (browser and server safe)",
   "type": "module",
   "main": "dist/index.js",
@@ -16,7 +16,9 @@
     "test:coverage": "vitest run --coverage",
     "test:types": "tsc --noEmit -p tsconfig.spec.json"
   },
-  "dependencies": {},
+  "dependencies": {
+    "@memberjunction/artifacts-core": "6.3.0-edge.7"
+  },
   "devDependencies": {
     "@types/node": "24.10.11",
     "typescript": "^5.9.3",

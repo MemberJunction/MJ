@@ -1,0 +1,143 @@
+{
+  "primaryKey": {
+    "ID": "D4B5A94A-E7CF-42C3-9C16-6B749E4DEDAD"
+  },
+  "fields": {
+    "Name": "Agent Tool Docs - Pipelines",
+    "Description": "Markdown tool documentation fragment injected into agent system prompts teaching how to author and invoke server-side Agent Pipelines. Resolved by BuildPipelineToolDocsAsync in @memberjunction/ai-agents.",
+    "UserID": "@lookup:MJ: Users.Name=System",
+    "IsActive": true
+  },
+  "relatedEntities": {
+    "MJ: Template Contents": [
+      {
+        "primaryKey": {
+          "ID": "3CA30D14-F471-4BD0-A6BF-71F253EB4D16"
+        },
+        "fields": {
+          "TemplateID": "@parent:ID",
+          "TypeID": "@lookup:MJ: Template Content Types.Name=Text",
+          "TemplateText": "@file:templates/agent-tool-docs-pipelines.template.md",
+          "Priority": 100,
+          "IsActive": true
+        },
+        "sync": {
+          "lastModified": "2026-12-22T19:05:57.079Z",
+          "checksum": "581da71d21c1ba2462e19483404661a4d37ea0fe61709fd0fdda277f033eb9ee"
+        }
+      }
+    ],
+    "MJ: Template Params": [
+      {
+        "primaryKey": {
+          "ID": "ABA0BD80-0362-4CEC-B161-B1F52C5E4500"
+        },
+        "fields": {
+          "TemplateID": "@parent:ID",
+          "Name": "nativeTools",
+          "Type": "Scalar",
+          "DefaultValue": "false",
+          "Description": "When true, documents the run_pipeline native tool invocation format."
+        },
+        "sync": {
+          "lastModified": "2026-12-22T19:05:57.091Z",
+          "checksum": "b938c5a21e7cc9ed96148817ee7f200e92674885019fd3a95a61696f36999973"
+        }
+      },
+      {
+        "primaryKey": {
+          "ID": "4E83B0DF-05E0-4C3F-9D84-B676F80B170A"
+        },
+        "fields": {
+          "TemplateID": "@parent:ID",
+          "Name": "operators",
+          "Type": "Scalar",
+          "Description": "Pre-formatted markdown bullet list of registered pipeline operators."
+        },
+        "sync": {
+          "lastModified": "2026-12-22T19:05:57.101Z",
+          "checksum": "2eaa70942f5c177033fd7c6c4b322c41ac21f36a3dc19072802a1551332b39b7"
+        }
+      },
+      {
+        "primaryKey": {
+          "ID": "1FEE05AC-9FB7-4177-AE41-FCDA5C9FF743"
+        },
+        "fields": {
+          "TemplateID": "@parent:ID",
+          "Name": "sourcesList",
+          "Type": "Scalar",
+          "Description": "Formatted comma-separated list of available source tool names."
+        },
+        "sync": {
+          "lastModified": "2026-12-22T19:05:57.111Z",
+          "checksum": "77188d5445577bc570139219c8bdd6a331a4dc384e580879830cdd44b576f1f8"
+        }
+      },
+      {
+        "primaryKey": {
+          "ID": "97E9ABEC-BD48-4745-AE43-A814C079598D"
+        },
+        "fields": {
+          "TemplateID": "@parent:ID",
+          "Name": "example1Json",
+          "Type": "Scalar",
+          "Description": "Formatted JSON for the basic filter/select/first pipeline example."
+        },
+        "sync": {
+          "lastModified": "2026-12-22T19:05:57.121Z",
+          "checksum": "904972db0f764621127692d850a1563316c55a8c935812b2bbed2ec385182ccf"
+        }
+      },
+      {
+        "primaryKey": {
+          "ID": "5D2133A7-B8B1-4CF4-8BC4-6B5DB09EAE3F"
+        },
+        "fields": {
+          "TemplateID": "@parent:ID",
+          "Name": "example2Json",
+          "Type": "Scalar",
+          "Description": "Formatted JSON for the batch action map/count pipeline example."
+        },
+        "sync": {
+          "lastModified": "2026-12-22T19:05:57.133Z",
+          "checksum": "54a288f96512576665811e083beb1729ba75bf5d6ac35de528d743b6d981abcf"
+        }
+      },
+      {
+        "primaryKey": {
+          "ID": "37697F50-229A-465A-B5C2-975FE23EE717"
+        },
+        "fields": {
+          "TemplateID": "@parent:ID",
+          "Name": "example3Json",
+          "Type": "Scalar",
+          "Description": "Formatted JSON for the tabular get_rows pipeline example."
+        },
+        "sync": {
+          "lastModified": "2026-12-22T19:05:57.142Z",
+          "checksum": "0b8266db8b38d51a1bfb69db0afe79ca440329a8d6dd02bddc895318483dbf17"
+        }
+      },
+      {
+        "primaryKey": {
+          "ID": "34EA5D36-CCCA-4275-AF7D-9D773FA1B0D8"
+        },
+        "fields": {
+          "TemplateID": "@parent:ID",
+          "Name": "example4Json",
+          "Type": "Scalar",
+          "Description": "Formatted JSON for the analytical groupBy/sort/first pipeline example."
+        },
+        "sync": {
+          "lastModified": "2026-12-22T19:05:57.152Z",
+          "checksum": "795de776fe822e7e1517ca440d955c5df1787eddec3c05a3a8d004a137a04ccd"
+        }
+      }
+    ]
+  },
+  "sync": {
+    "lastModified": "2026-12-22T19:05:55.745Z",
+    "checksum": "1cf4c64a81aaa4fbd197d469e46a785102595d888aa4db587608e95ddf7d5907"
+  }
+}

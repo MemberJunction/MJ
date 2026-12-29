@@ -1,6 +1,7 @@
-import { MJGlobal, UUIDsEqual } from '@memberjunction/global';
+import { EscapeSQLString, IsValidUUID, MJGlobal, UUIDsEqual } from '@memberjunction/global';
 import { IMetadataProvider, IRunViewProvider, RunViewResult } from '../generic/interfaces';
 import { UserInfo } from '../generic/securityInfo';
+import { MarkClientSafeRefusal } from '../generic/entityInfo';
 import { BaseEntity } from '../generic/baseEntity';
 import { PlatformSQL, IsPlatformSQL } from '../generic/platformSQL';
 import { CompositeKey } from '../generic/compositeKey';
@@ -40,6 +41,7 @@ export class AfterKeyNotSupportedError extends Error {
     ) {
         super(message);
         this.name = 'AfterKeyNotSupportedError';
+        MarkClientSafeRefusal(this);
     }
 }
 
@@ -311,6 +313,8 @@ export const SERVER_ONLY_RUN_VIEW_PARAMS: ReadonlyArray<keyof RunViewParams> = [
     'TimeZone',
     'ServerProperties',
     'PreserveRestrictedApiCiphertext',
+    'PreserveAllCiphertext',
+    'ReadOnlyColumnarResult',
 ];
 
 /** A copy of client-supplied run params without the {@link SERVER_ONLY_RUN_VIEW_PARAMS} fields. */
@@ -619,6 +623,11 @@ export class RunViewParams {
      *
      * Cost is `1 + K` queries for K named collections, regardless of row count.
      *
+     * Each collection's query reads **every** child of **every** parent in the result set, unpaged:
+     * the child entity's `UserViewMaxRows` cap does not apply, because a collection either holds all
+     * of its children or the load throws. When child sets are large, limit the number of parents
+     * (`MaxRows`, a narrower `ExtraFilter`, or keyset pages with `AfterKey`) rather than relying on a cap.
+     *
      * @remarks
      * Omitted by default. Nothing loads children unless you ask, which keeps grids and pickers —
      * the overwhelming majority of view usage — free of any child-loading cost.
@@ -737,6 +746,19 @@ export class RunViewParams {
      * store ciphertext at rest).
      */
     PreserveRestrictedApiCiphertext?: boolean;
+
+    /**
+     * Server-only flag used by privileged key-rotation workflows (`RotateEncryptionKeyAction`).
+     *
+     * When `true`, database providers leave ALL `Encrypt = true` fields in their raw stored
+     * ciphertext form instead of decrypting them during `PostProcessRows`. Stripped from
+     * client-supplied REST bodies via {@link SERVER_ONLY_RUN_VIEW_PARAMS}.
+     */
+    PreserveAllCiphertext?: boolean;
+
+    /** Server transport only. The columnar encoder accepts immutable results,
+     * including Date-normalized copies. Does not bypass projection or read hooks. */
+    ReadOnlyColumnarResult?: boolean;
 
     /**
      * Optional TTL (time-to-live) in milliseconds for cached results when CacheLocal is true.
@@ -1079,10 +1101,13 @@ export class RunView  {
             //      cause. It now throws a descriptive error at the point of knowledge. (This is
             //      not a semantic change: the undefined already produced a throw downstream —
             //      just an unreadable one.)
+            if (params.ViewID && !IsValidUUID(params.ViewID)) {
+                throw new Error('RunView: ViewID must be a UUID');
+            }
             const rv = RunView.FromMetadataProvider(p);
             const result = await rv.RunView({
                 EntityName: "MJ: User Views",
-                ExtraFilter: params.ViewID ? `ID = '${params.ViewID}'` : `Name = '${params.ViewName}'`,
+                ExtraFilter: params.ViewID ? `ID = '${params.ViewID}'` : `Name = '${EscapeSQLString(params.ViewName)}'`,
                 ResultType: 'entity_object'
             }, contextUser);
             if (result && result.Success && result.Results.length > 0) {
@@ -1118,9 +1143,34 @@ export interface ServerSecurityPredicateOptions {
      */
     readonly SubsumesRoleFilter?: boolean;
     /**
-     * Allow-list of `MJ: Row Level Security Filters.ID` UUIDs subsumed by this predicate.
-     * Required whenever {@link SubsumesRoleFilter} is `true`: if a caller holds any custom role
-     * whose `ReadRLSFilterID` is not in this list, the app-layer role filter is always kept.
+     * When `true`, declares that this trusted server-authored `PreRunView` predicate replaces
+     * the app-layer role-level `ReadRLSFilter`(s) listed in {@link SubsumedRoleFilterIDs} when
+     * native DB RLS is NOT enabled for the entity (e.g., a host multi-tenant/entitlement hook
+     * replacing stock `[__mj].[GraphPermission]` filters).
+     *
+     * Scope & invariants enforced by `GenericDatabaseProvider` (and NEVER skips API-key row
+     * filters or materialized-target filters):
+     * - **Applies to `RunView` and `RunViews` only:** single-record `Load`, related-row loads,
+     *   and `CheckRecordRLS` do not receive `RunViewParams` predicates and continue to evaluate
+     *   stock role RLS unless native DB RLS is verified active; hosts relying on a `PreRunView`
+     *   predicate for isolation also need their own guard on single-record reads.
+     * - **Anonymous magic-link protection:** unscoped anonymous magic-link callers
+     *   (`IsUnscopedAnonymousMagicLinkUser`) always fail closed and never skip the role layer.
+     * - **Placeholder guard:** rejects empty SQL and literal allow-all placeholders (`1 = 1`,
+     *   `0 = 0`, `true`, `1`, ignoring outer balanced parentheses and whitespace) to catch
+     *   accidental no-op placeholders; the host hook remains responsible for authoring a
+     *   semantically restrictive predicate.
+     * - **Allow-list coverage:** {@link SubsumedRoleFilterIDs} must be non-empty and cover every
+     *   active `ReadRLSFilter` on the caller's granting roles (custom role filters fail closed).
+     * - **Native DB RLS off:** native DB RLS must NOT be enabled on the entity (an app-layer
+     *   predicate cannot override a database `SECURITY POLICY`).
+     */
+    readonly ReplacesAppLayerRoleFilter?: boolean;
+    /**
+     * Allow-list of `MJ: Row Level Security Filters.ID` UUIDs subsumed or replaced by this predicate.
+     * Required whenever {@link SubsumesRoleFilter} or {@link ReplacesAppLayerRoleFilter} is `true`:
+     * if a caller holds any custom role whose `ReadRLSFilterID` is not in this list, the app-layer
+     * role filter is always kept.
      */
     readonly SubsumedRoleFilterIDs?: readonly string[];
 }
@@ -1129,6 +1179,7 @@ export interface ServerSecurityPredicateOptions {
 export interface ServerSecurityPredicateEntry {
     readonly SQL: string;
     readonly SubsumesRoleFilter: boolean;
+    readonly ReplacesAppLayerRoleFilter: boolean;
     readonly SubsumedRoleFilterIDs?: readonly string[];
 }
 
@@ -1164,6 +1215,7 @@ export function AttachServerSecurityPredicate(
     const entry: ServerSecurityPredicateEntry = {
         SQL: trimmed,
         SubsumesRoleFilter: Boolean(options?.SubsumesRoleFilter),
+        ReplacesAppLayerRoleFilter: Boolean(options?.ReplacesAppLayerRoleFilter),
         ...(options?.SubsumedRoleFilterIDs && options.SubsumedRoleFilterIDs.length > 0
             ? { SubsumedRoleFilterIDs: [...options.SubsumedRoleFilterIDs] }
             : {}),
@@ -1200,7 +1252,7 @@ export function GetServerSecurityPredicateEntries(
         return entries as readonly ServerSecurityPredicateEntry[];
     }
     const raw = GetServerSecurityPredicates(params);
-    return raw.map((SQL) => ({ SQL, SubsumesRoleFilter: false }));
+    return raw.map((SQL) => ({ SQL, SubsumesRoleFilter: false, ReplacesAppLayerRoleFilter: false }));
 }
 
 /**

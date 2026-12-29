@@ -4,7 +4,7 @@
 This document tracks the refactoring of MemberJunction components to use generic reusable components from the Generic/* namespace. This refactoring improves code maintainability, consistency, and reduces duplication across the component library.
 
 ## Architecture References
-- **React Runtime Architecture**: See `/Users/jordanfanapour/Documents/GitHub/MJ/prime.md` for comprehensive details on:
+- **React Runtime Architecture**: See `prime.md` for comprehensive details on:
   - How components receive and pass props
   - The components registry system
   - Library loading and dependency resolution
@@ -145,7 +145,7 @@ return (
 ### For Claude Code Instance Working on Specific Component:
 
 1. **Understand the Context**:
-   - Read `/Users/jordanfanapour/Documents/GitHub/MJ/prime.md` for React runtime architecture
+   - Read `prime.md` for React runtime architecture
    - Review the generic component being used (check its spec and code files in `/metadata/components/`)
 
 2. **Analyze Current State**:
@@ -451,9 +451,9 @@ The main refactoring instance will:
 - Generic component code: `/metadata/components/code/[component-name].js`
 
 ### Key Documentation
-- React Runtime: `/Users/jordanfanapour/Documents/GitHub/MJ/prime.md`
+- React Runtime: `prime.md`
 - Component Guidelines: `/metadata/components/CLAUDE.md`
-- MJ Development Guide: `/Users/jordanfanapour/Documents/GitHub/MJ/CLAUDE.md`
+- MJ Development Guide: `CLAUDE.md`
 
 ### Refactored Components List
 See the complete list of 23 refactored components in the git history and spec/code file modifications.

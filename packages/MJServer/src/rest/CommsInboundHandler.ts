@@ -57,6 +57,22 @@ const UUID_REGEX = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12
 // Maximum inbound webhook body size (5 MiB — accommodates SendGrid Inbound Parse multipart emails).
 const INBOUND_BODY_LIMIT = '5mb';
 
+// Maximum length of an echoed Microsoft Graph validationToken during subscription creation handshake.
+const MAX_HANDSHAKE_TOKEN_LENGTH = 2048;
+
+/**
+ * Providers whose documented webhook specification requires an unauthenticated endpoint-validation
+ * handshake before notifications begin:
+ * - Microsoft Graph Change Notifications (`POST notificationUrl?validationToken=...` -> 200 text/plain)
+ * Twilio, SendGrid Inbound Parse, and Gmail Pub/Sub have no pre-auth validation handshake and MUST
+ * always pass cryptographic signature or shared-secret authentication.
+ */
+const PRE_AUTH_HANDSHAKE_PROVIDER_KEYS: ReadonlySet<string> = new Set<string>([
+    'msgraph',
+    'microsoftgraph',
+    'microsoft-graph',
+]);
+
 /** Provider-specific secret fields that may be present on decrypted `MJ: Credentials` values. */
 export interface InboundCredentialSecrets extends ProviderCredentialsBase {
     authToken?: string;
@@ -246,6 +262,23 @@ export function VerifyInboundNotificationAuthentication(
         return { Authenticated: false, Reason: 'Missing or invalid SendGrid Inbound Parse shared secret.' };
     }
 
+    if (key === 'postmark') {
+        if (parseResult.SignatureValid === true) {
+            return { Authenticated: true, Reason: 'Postmark webhook authentication verified.' };
+        }
+        const presented = extractPresentedSharedSecrets(headers);
+        if (expectedHashes.length === 0) {
+            return {
+                Authenticated: false,
+                Reason: 'Postmark Inbound Webhook requires a configured shared secret or subscription ClientStateHash.',
+            };
+        }
+        if (presented.some((secret) => matchesAnyExpectedHash(secret, expectedHashes))) {
+            return { Authenticated: true, Reason: 'Postmark Inbound Webhook shared secret verified.' };
+        }
+        return { Authenticated: false, Reason: 'Missing or invalid Postmark Inbound Webhook shared secret.' };
+    }
+
     if (key === 'gmail') {
         const presented = extractPresentedSharedSecrets(headers);
         if (expectedHashes.length === 0) {
@@ -300,6 +333,7 @@ function normalizeProviderLookupName(providerKey: string): string[] {
     const key = providerKey.trim().toLowerCase();
     if (key === 'twilio') return ['twilio'];
     if (key === 'sendgrid') return ['sendgrid'];
+    if (key === 'postmark') return ['postmark'];
     if (key === 'msgraph' || key === 'microsoftgraph' || key === 'microsoft-graph') {
         return ['microsoft graph', 'msgraph', 'ms graph'];
     }
@@ -517,11 +551,22 @@ export function CreateCommsInboundHandler(options: CommsInboundHandlerOptions = 
             RequestUrl: resolveRequestUrl(req),
         };
 
+        // Disable global env-var webhook secret fallback for Postmark so a per-credential
+        // route cannot be authenticated by COMMUNICATION_VENDOR_WEBHOOK_SECRET__POSTMARK.
+        // Other providers (e.g. Twilio) still rely on env fallback for non-secret config
+        // such as TWILIO_PHONE_NUMBER that is not stored in their credential schema.
+        const parseCredentials =
+            providerKey === 'postmark'
+                ? ctx.Credentials
+                    ? { ...ctx.Credentials, disableEnvironmentFallback: true }
+                    : { disableEnvironmentFallback: true }
+                : (ctx.Credentials ?? undefined);
+
         let parseResult: ParseNotificationResult;
         try {
             parseResult = await ctx.ProviderInstance.ParseNotification(
                 webhookInput,
-                ctx.Credentials ?? undefined
+                parseCredentials
             );
         } catch (err) {
             LogError(
@@ -539,11 +584,23 @@ export function CreateCommsInboundHandler(options: CommsInboundHandlerOptions = 
             return;
         }
 
-        // Provider endpoint-validation handshake (e.g. Microsoft Graph validationToken).
-        if (parseResult.Handshake) {
+        // Provider endpoint-validation handshake: permitted pre-auth ONLY for providers whose
+        // documented specification requires an unauthenticated validation token echo (Microsoft Graph),
+        // with empty notification payloads, bounded token length, and forced text/plain + no-store headers.
+        if (
+            parseResult.Handshake &&
+            PRE_AUTH_HANDSHAKE_PROVIDER_KEYS.has(providerKey) &&
+            (!parseResult.Notifications || parseResult.Notifications.length === 0)
+        ) {
+            const responseBody = parseResult.Handshake.ResponseBody;
+            if (typeof responseBody !== 'string' || responseBody.length > MAX_HANDSHAKE_TOKEN_LENGTH) {
+                res.status(400).json({ error: 'Invalid or oversized handshake validation token.' });
+                return;
+            }
             res.status(parseResult.Handshake.ResponseStatus)
-                .type(parseResult.Handshake.ResponseContentType || 'text/plain')
-                .send(parseResult.Handshake.ResponseBody);
+                .set('Cache-Control', 'no-store')
+                .type('text/plain; charset=utf-8')
+                .send(responseBody);
             return;
         }
 
@@ -620,7 +677,13 @@ export function CreateCommsInboundHandler(options: CommsInboundHandlerOptions = 
             }
         }
 
-        res.status(202).json({ accepted: workItems.length });
+        const successStatus =
+            typeof parseResult.SuggestedResponseStatus === 'number' &&
+            parseResult.SuggestedResponseStatus >= 200 &&
+            parseResult.SuggestedResponseStatus < 300
+                ? parseResult.SuggestedResponseStatus
+                : 202;
+        res.status(successStatus).json({ accepted: workItems.length });
     };
 
     router.post(

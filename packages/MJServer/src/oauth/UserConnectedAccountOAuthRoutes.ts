@@ -6,7 +6,10 @@ import { GetImpersonationSession } from '../auth/impersonationGuard.js';
 import { IsScopeLimitedPrincipal } from '../auth/scopeLimitedPrincipal.js';
 import { CreateRouteRateLimiter } from '../rest/routeRateLimit.js';
 import type { RouteRateLimitSettings } from '../routeRateLimitConfigUnits.js';
-import { ResolveAllowedConnectedAccountOrigin } from './connectedAccountOrigins.js';
+import {
+    ResolveAllowedConnectedAccountOrigin,
+    type ConnectedAccountOriginOptions,
+} from './connectedAccountOrigins.js';
 import { ConnectedAccountOAuthError } from './UserConnectedAccountOAuthHelpers.js';
 import {
     AssertOAuthStateSecretConfigured,
@@ -21,6 +24,12 @@ export interface UserConnectedAccountOAuthRoutesOptions {
     Service?: UserConnectedAccountOAuthService;
     ResolveRedirectUri?: (typeCode: string) => string;
     AllowedFrontendOrigins: readonly string[];
+    /**
+     * When `true` (local wildcard dev mode only), allows any valid `http:` loopback origin
+     * (`localhost`, `127.0.0.1`, `[::1]`, any port) in `/start`, `/complete`, and `/callback`
+     * `postMessage` `TargetOrigin` validation. Defaults to `false`.
+     */
+    AllowAnyLoopbackOrigin?: boolean;
     PublicUrl?: string;
     RateLimits?: {
         Callback?: Partial<RouteRateLimitSettings>;
@@ -42,6 +51,10 @@ const CSP_NONCE_BYTE_LENGTH = 16;
 const MAX_LABEL_LENGTH = 100;
 /** Maximum character length permitted for bounded optional OAuth scope strings. */
 const MAX_SCOPES_PARAM_LENGTH = 2000;
+/** Maximum number of incremental scopes accepted in a `requestedScopes` array payload. */
+const MAX_REQUESTED_SCOPES_COUNT = 50;
+/** Maximum character length permitted for a single OAuth scope token (e.g. Google full-URI scopes). */
+const MAX_SINGLE_SCOPE_LENGTH = 200;
 /** Maximum character length permitted for client frontend origin parameters (RFC-safe URL origin cap). */
 const MAX_ORIGIN_LENGTH = 512;
 /** Maximum character length matching `UserConnectedAccount.ID` (`uniqueidentifier` / key buffer). */
@@ -116,6 +129,57 @@ function readOptionalBoundedString(obj: Record<string, unknown>, key: string, ma
         throw new ConnectedAccountOAuthError(400, 'invalid_request', `Field '${key}' exceeds maximum allowed length.`);
     }
     return trimmed;
+}
+
+function readOptionalRequestedScopesArray(obj: Record<string, unknown>): string[] | null {
+    if (!Object.prototype.hasOwnProperty.call(obj, 'requestedScopes')) {
+        return null;
+    }
+    const raw = obj['requestedScopes'];
+    if (raw === null || raw === undefined) {
+        return null;
+    }
+    if (!Array.isArray(raw)) {
+        throw new ConnectedAccountOAuthError(
+            400,
+            'invalid_scopes',
+            "Field 'requestedScopes' must be an array of OAuth scope strings."
+        );
+    }
+    if (raw.length === 0) {
+        throw new ConnectedAccountOAuthError(
+            400,
+            'invalid_scopes',
+            "Field 'requestedScopes' must contain at least one OAuth scope."
+        );
+    }
+    if (raw.length > MAX_REQUESTED_SCOPES_COUNT) {
+        throw new ConnectedAccountOAuthError(
+            400,
+            'invalid_scopes',
+            `Field 'requestedScopes' exceeds maximum of ${MAX_REQUESTED_SCOPES_COUNT} scopes.`
+        );
+    }
+    const scopes: string[] = [];
+    for (const item of raw) {
+        if (typeof item !== 'string') {
+            throw new ConnectedAccountOAuthError(
+                400,
+                'invalid_scopes',
+                "Every entry in 'requestedScopes' must be a non-empty string."
+            );
+        }
+        const trimmed = item.trim();
+        if (!trimmed || trimmed.length > MAX_SINGLE_SCOPE_LENGTH || /\s/.test(trimmed)) {
+            throw new ConnectedAccountOAuthError(
+                400,
+                'invalid_scopes',
+                `Invalid OAuth scope token in 'requestedScopes'.`
+            );
+        }
+        scopes.push(trimmed);
+    }
+    return scopes.length > 0 ? scopes : null;
 }
 
 function readCookieValue(req: Request, cookieName: string): string | null {
@@ -329,7 +393,8 @@ function requireFullUserSession(req: Request, res: Response): UserInfo | null {
 
 function resolveStartFlowOrigin(
     req: Request,
-    allowedOrigins: readonly string[]
+    allowedOrigins: readonly string[],
+    originOptions?: ConnectedAccountOriginOptions
 ): { Ok: boolean; Origin: string | null; ErrorMessage?: string } {
     if (req.body !== undefined && !isPlainObject(req.body)) {
         return { Ok: false, Origin: null, ErrorMessage: 'Request body must be a JSON object.' };
@@ -346,7 +411,7 @@ function resolveStartFlowOrigin(
         if (typeof raw !== 'string' || raw.length > MAX_ORIGIN_LENGTH) {
             return { Ok: false, Origin: null, ErrorMessage: `OAuth '${field}' parameter must be a bounded string.` };
         }
-        const resolved = ResolveAllowedConnectedAccountOrigin(raw, allowedOrigins);
+        const resolved = ResolveAllowedConnectedAccountOrigin(raw, allowedOrigins, originOptions);
         if (!resolved) {
             return { Ok: false, Origin: null, ErrorMessage: `OAuth '${field}' is not in the allowed frontend origins list.` };
         }
@@ -360,7 +425,7 @@ function resolveStartFlowOrigin(
 
     const headerOriginRaw = req.get('origin');
     if (headerOriginRaw !== undefined && headerOriginRaw !== '') {
-        const resolvedHeader = ResolveAllowedConnectedAccountOrigin(headerOriginRaw, allowedOrigins);
+        const resolvedHeader = ResolveAllowedConnectedAccountOrigin(headerOriginRaw, allowedOrigins, originOptions);
         if (!resolvedHeader) {
             return { Ok: false, Origin: null, ErrorMessage: 'Request Origin header is not in the allowed frontend origins list.' };
         }
@@ -429,6 +494,9 @@ export function CreateUserConnectedAccountOAuthRouters(
     }
     const publicRouter = express.Router();
     const authenticatedRouter = express.Router();
+    const originOptions: ConnectedAccountOriginOptions = {
+        AllowAnyLoopbackOrigin: options.AllowAnyLoopbackOrigin === true,
+    };
 
     const callbackLimiter = CreateRouteRateLimiter('oauthCallback', options.RateLimits?.Callback);
     const authenticatedLimiter = CreateRouteRateLimiter('oauthAuthenticated', options.RateLimits?.Authenticated);
@@ -456,9 +524,12 @@ export function CreateUserConnectedAccountOAuthRouters(
                     authFlow: item.AuthFlow,
                     allowMultiplePerUser: item.AllowMultiplePerUser,
                     enabledForOrg: item.EnabledForOrg,
+                    policyAllowed: item.PolicyAllowed,
+                    policyBlockedReason: item.PolicyBlockedReason,
                     configured: item.Configured,
                     available: item.Available,
                     fieldSchema: item.FieldSchema,
+                    defaultScopes: item.DefaultScopes ?? null,
                     availableScopes: item.AvailableScopes,
                 })),
             });
@@ -533,7 +604,7 @@ export function CreateUserConnectedAccountOAuthRouters(
             });
             return;
         }
-        const originCheck = resolveStartFlowOrigin(req, options.AllowedFrontendOrigins);
+        const originCheck = resolveStartFlowOrigin(req, options.AllowedFrontendOrigins, originOptions);
         if (!originCheck.Ok) {
             res.status(400).json({
                 success: false,
@@ -550,11 +621,13 @@ export function CreateUserConnectedAccountOAuthRouters(
             }
             const label = readOptionalBoundedString(rawBody, 'label', MAX_LABEL_LENGTH);
             const scopes = readOptionalBoundedString(rawBody, 'scopes', MAX_SCOPES_PARAM_LENGTH);
+            const requestedScopes = readOptionalRequestedScopesArray(rawBody);
             const started = await service.StartConnectFlow(typeCode, user, {
                 Origin: originCheck.Origin,
                 Label: label,
                 AccountId: accountId,
                 Scopes: scopes,
+                RequestedScopes: requestedScopes,
             });
             const callbackPath = service.GetCallbackPath(started.TypeCode);
             const secureCookie = shouldSetSecureCookie(req, options.ResolveRedirectUri?.(started.TypeCode));
@@ -595,7 +668,7 @@ export function CreateUserConnectedAccountOAuthRouters(
             return;
         }
         const headerOrigin = req.get('origin');
-        if (headerOrigin && !ResolveAllowedConnectedAccountOrigin(headerOrigin, options.AllowedFrontendOrigins)) {
+        if (headerOrigin && !ResolveAllowedConnectedAccountOrigin(headerOrigin, options.AllowedFrontendOrigins, originOptions)) {
             res.status(403).json({
                 success: false,
                 errorCode: 'invalid_origin',
@@ -645,6 +718,7 @@ export function CreateUserConnectedAccountOAuthRouters(
                 typeCode: result.TypeCode,
                 connectedAccountId: result.ConnectedAccountId,
                 externalEmail: result.ExternalEmail ?? null,
+                grantedScopes: result.GrantedScopes ?? null,
             });
         } catch (error) {
             handleRouteError(
@@ -944,7 +1018,7 @@ export function CreateUserConnectedAccountOAuthRouters(
         // Security (B1 + H-1): Callback validates HMAC state AND B1 browser cookie WITHOUT consuming nonce or exchanging tokens;
         // code + state are posted strictly to the verified Explorer opener origin for authenticated POST /complete.
         const verified = await service.VerifyCallbackState(typeCode, state, cookieValue);
-        const safeOrigin = ResolveAllowedConnectedAccountOrigin(verified.Origin, options.AllowedFrontendOrigins);
+        const safeOrigin = ResolveAllowedConnectedAccountOrigin(verified.Origin, options.AllowedFrontendOrigins, originOptions);
         if (!verified.Ok || !safeOrigin) {
             sendCallbackHtml(res, 400, {
                 Status: 'error',

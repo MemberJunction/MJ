@@ -373,10 +373,12 @@ output would be reverted by the next `mj codegen`. Fix the template instead.
 
 ---
 
-## Related
-
+## Related Guides & Package References
 - [`.claude/rules/typescript-style.md`](../.claude/rules/typescript-style.md) — the full TypeScript
   style rule, including the no-`any` and decomposition rules
 - [`packages/Standards/README.md`](../packages/Standards/README.md) — how the standards framework
   works and how to add a check
 - [UI Layering Guide](UI_LAYERING_GUIDE.md) — the other repo-wide architectural standard
+- [Building Applications on MemberJunction](BUILDING_APPS_ON_MJ.md) — End-to-end overview of MJ application architecture
+- [Schema and Code Authoring Guide](SCHEMA_AND_CODE_AUTHORING_GUIDE.md) — Applying naming conventions across schema, metadata, and code
+- [UUID Comparison Guide](UUID_COMPARISON_GUIDE.md) — Case-insensitive UUID handling (`UUIDsEqual` / `NormalizeUUID`)

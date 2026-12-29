@@ -109,6 +109,10 @@ vi.mock('@memberjunction/core', () => {
     RunQuery: vi.fn(),
     EntitySaveOptions: vi.fn(),
     EntityMergeOptions: vi.fn(),
+    DEFAULT_DATABASE_PLATFORM: 'sqlserver',
+    ResolvePlatformKey: vi.fn((provider: { PlatformKey?: string } | null | undefined, fallback = 'sqlserver') =>
+      provider?.PlatformKey === 'postgresql' || provider?.PlatformKey === 'sqlserver' ? provider.PlatformKey : fallback
+    ),
   };
 });
 
@@ -402,9 +406,9 @@ describe('GraphQLDataProvider - dataset failure status preservation (MJ#6106)', 
     });
   });
 
-  it('preserves DatasetID and Status when executeDatasetStatusByName returns Success=false', async () => {
-    const provider = Object.create(GraphQLDataProvider.prototype) as GraphQLDataProvider;
-    (provider as unknown as { ExecuteGQL: unknown }).ExecuteGQL = vi.fn().mockResolvedValue({
+  it('preserves DatasetID and Status when GetDatasetStatusByName returns Success=false', async () => {
+    const provider = new GraphQLDataProvider(true);
+    vi.spyOn(provider, 'ExecuteGQL').mockResolvedValue({
       GetDatasetStatusByName: {
         DatasetID: 'DS-TEMPLATE',
         DatasetName: 'Template_Metadata',
@@ -415,9 +419,8 @@ describe('GraphQLDataProvider - dataset failure status preservation (MJ#6106)', 
       },
     });
 
-    const result = await (
-      provider as unknown as { executeDatasetStatusByName(name: string): Promise<unknown> }
-    ).executeDatasetStatusByName('Template_Metadata');
+    // Explicit item filters exercise the single-query path through the public API.
+    const result = await provider.GetDatasetStatusByName('Template_Metadata', []);
     expect(result).toEqual({
       DatasetID: 'DS-TEMPLATE',
       DatasetName: 'Template_Metadata',

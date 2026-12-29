@@ -229,6 +229,7 @@ const DECORATOR = 'RefuseScopeLimitedPrincipals';
 /** Resolver classes that refuse scope-limited principals on every field, by file. */
 const CLASS_GUARDED: Record<string, string[]> = {
     'APIKeyResolver.ts': ['APIKeyResolver'],
+    'AttachmentUploadResolver.ts': ['AttachmentUploadResolver'],
     'AutotagPipelineResolver.ts': ['AutotagPipelineResolver'],
     'CanonStewardResolver.ts': ['CanonStewardResolver'],
     'DuplicateEntryCheckResolver.ts': ['DuplicateEntryCheckResolver'],
@@ -241,6 +242,7 @@ const CLASS_GUARDED: Record<string, string[]> = {
     'MCPResolver.ts': ['MCPResolver'],
     'MeetingResolver.ts': ['MeetingResolver'],
     'MergeRecordsResolver.ts': ['EntityDependencyResolver', 'RecordDependencyResolver', 'RecordMergeResolver'],
+    'MetadataOverrideResolver.ts': ['MetadataOverrideResolver'],
     'PotentialDuplicateRecordResolver.ts': ['DuplicateRecordResolver'],
     'QueryResolver.ts': ['RunQueryResolver'],
     'RSUResolver.ts': ['RSUResolver'],
@@ -285,6 +287,17 @@ const METHOD_GUARDED: Record<string, Record<string, string[]>> = {
     },
     // ResolveGuestArtifactSnapshot serves Magic-Link guest share sessions; owner link listing refuses them.
     'PublicGuestShareResolver.ts': { PublicGuestShareResolver: ['ListArtifactGuestShareLinks'] },
+    // Guest meeting preview/waiting-room/lobby operations serve scoped guests; host admission & invite issuance refuse them.
+    'GuestMeetingResolver.ts': {
+        GuestMeetingResolver: [
+            'ListWaitingRoomEntries',
+            'AdmitWaitingRoomEntry',
+            'AdmitAllWaitingRoom',
+            'DenyWaitingRoomEntry',
+            'CreateMeetingGuestInvite',
+        ],
+    },
+    'CommentAgentResolver.ts': { CommentAgentResolver: ['InvokeAgentInCommentThread'] },
     'RunAIAgentResolver.ts': { RunAIAgentResolver: ['RunAIAgent', 'RespondToAgentRequest', 'ReassignAgentRequest'] },
 };
 

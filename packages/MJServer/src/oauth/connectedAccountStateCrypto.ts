@@ -32,6 +32,7 @@ export const MIN_HMAC_SECRET_LENGTH = 32;
 const DERIVED_KEY_LENGTH = 32;
 const STATE_SIGNING_HKDF_INFO = 'mj-connected-account-state-v1';
 const PKCE_BOX_HKDF_INFO = 'mj-connected-account-pkce-box-v1';
+const SCOPE_BOX_HKDF_INFO = 'mj-connected-account-scope-box-v1';
 const LAUNCH_BOX_HKDF_INFO = 'mj-connected-account-launch-box-v1';
 const LAUNCH_TICKET_BOX_AAD = Buffer.from('mj-connected-account-launch-ticket-v2', 'utf8');
 const COOKIE_BINDING_HKDF_INFO = 'mj-connected-account-cbb-v1';
@@ -188,6 +189,10 @@ interface SignedStatePayload {
     origin: string | null;
     label?: string | null;
     accountId?: string | null;
+    /** Presence marker binding a companion AES-256-GCM scope box segment so it cannot be stripped or injected. */
+    sc?: boolean;
+    /** When true, caller explicitly selected the full scope set (replace GrantedScopes instead of merging old ones). */
+    sr?: boolean;
     pkceChallenge: string | null;
     pkceBox: string;
     cbh: string;
@@ -344,6 +349,8 @@ export function SealSignedOAuthState(params: {
     Origin: string | null;
     Label?: string | null;
     AccountId?: string | null;
+    RequestedScopes?: string | null;
+    ExplicitScopeReplace?: boolean;
     PkceValue: string | null;
     PkceChallenge: string | null;
     BrowserBindingHash: string;
@@ -352,6 +359,7 @@ export function SealSignedOAuthState(params: {
     const aad = buildPkceAad(params.UserId, params.Provider, params.Nonce, params.BrowserBindingHash);
     const sealedSecret = params.PkceValue ?? NO_PKCE_SEALED_SENTINEL;
     const pkceBox = encryptPkceBox(masterKey, sealedSecret, aad);
+    const hasSealedScopes = typeof params.RequestedScopes === 'string' && params.RequestedScopes.length > 0;
     const payload: SignedStatePayload = {
         userId: params.UserId,
         ...(params.TypeId !== undefined ? { typeId: params.TypeId } : {}),
@@ -362,6 +370,8 @@ export function SealSignedOAuthState(params: {
         origin: params.Origin,
         ...(params.Label !== undefined ? { label: params.Label } : {}),
         ...(params.AccountId !== undefined ? { accountId: params.AccountId } : {}),
+        ...(hasSealedScopes ? { sc: true } : {}),
+        ...(params.ExplicitScopeReplace ? { sr: true } : {}),
         pkceChallenge: params.PkceChallenge,
         pkceBox,
         cbh: params.BrowserBindingHash,
@@ -369,7 +379,16 @@ export function SealSignedOAuthState(params: {
     const encoded = Buffer.from(JSON.stringify(payload), 'utf8').toString('base64url');
     const signingKey = deriveHkdfKey(masterKey, STATE_SIGNING_HKDF_INFO);
     const mac = crypto.createHmac('sha256', signingKey).update(encoded, 'utf8').digest('base64url');
-    return `${encoded}.${mac}`;
+    if (!hasSealedScopes || !params.RequestedScopes) {
+        return `${encoded}.${mac}`;
+    }
+    const scopeAad = Buffer.from(
+        `${params.UserId}|${params.Provider}|${params.Nonce}|${params.BrowserBindingHash}|${mac}`,
+        'utf8'
+    );
+    const scopeBox = encryptAesGcmBox(masterKey, SCOPE_BOX_HKDF_INFO, params.RequestedScopes, scopeAad);
+    const encodedScopeBox = Buffer.from(scopeBox, 'utf8').toString('base64url');
+    return `${encoded}.${mac}.${encodedScopeBox}`;
 }
 
 export interface VerifiedStatePayload {
@@ -383,6 +402,8 @@ export interface VerifiedStatePayload {
     readonly Origin: string | null;
     readonly Label?: string | null;
     readonly AccountId?: string | null;
+    readonly RequestedScopes?: string | null;
+    readonly ExplicitScopeReplace?: boolean;
     readonly PkceChallenge?: string | null;
     readonly CodeVerifier?: string | null;
     readonly BrowserBindingHash?: string;
@@ -401,7 +422,12 @@ export function OpenAndVerifySignedOAuthState(params: {
 }): VerifiedStatePayload {
     const masterKey = ResolveStateHmacSecret(params.HmacSecretOverride);
     const parts = (params.RawState ?? '').split('.');
-    if (parts.length !== 2 || !parts[0] || !parts[1]) {
+    if (
+        (parts.length !== 2 && parts.length !== 3) ||
+        !parts[0] ||
+        !parts[1] ||
+        (parts.length === 3 && !parts[2])
+    ) {
         return {
             Ok: false,
             Origin: null,
@@ -410,7 +436,9 @@ export function OpenAndVerifySignedOAuthState(params: {
         };
     }
 
-    const [encoded, providedSig] = parts;
+    const encoded = parts[0];
+    const providedSig = parts[1];
+    const encodedScopeBox = parts.length === 3 ? parts[2] : null;
     const signingKey = deriveHkdfKey(masterKey, STATE_SIGNING_HKDF_INFO);
     const expectedSig = crypto.createHmac('sha256', signingKey).update(encoded, 'utf8').digest('base64url');
     const providedBuf = Buffer.from(providedSig, 'utf8');
@@ -482,6 +510,37 @@ export function OpenAndVerifySignedOAuthState(params: {
         };
     }
 
+    const expectScopeBox = payload.sc === true;
+    if (expectScopeBox !== Boolean(encodedScopeBox)) {
+        return {
+            Ok: false,
+            Origin: payload.origin ?? null,
+            Nonce: payload.nonce,
+            ErrorCode: 'invalid_state_signature',
+            ErrorMessage: 'OAuth scope state binding mismatch.',
+        };
+    }
+
+    let decryptedRequestedScopes: string | null = null;
+    if (encodedScopeBox) {
+        const rawScopeBox = Buffer.from(encodedScopeBox, 'base64url').toString('utf8');
+        const scopeAad = Buffer.from(
+            `${payload.userId}|${payload.provider}|${payload.nonce}|${payload.cbh}|${providedSig}`,
+            'utf8'
+        );
+        const openedScopes = decryptAesGcmBox(masterKey, SCOPE_BOX_HKDF_INFO, rawScopeBox, scopeAad);
+        if (!openedScopes) {
+            return {
+                Ok: false,
+                Origin: payload.origin ?? null,
+                Nonce: payload.nonce,
+                ErrorCode: 'invalid_state_signature',
+                ErrorMessage: 'OAuth scope state verification failed.',
+            };
+        }
+        decryptedRequestedScopes = openedScopes;
+    }
+
     return {
         Ok: true,
         UserId: payload.userId,
@@ -493,6 +552,8 @@ export function OpenAndVerifySignedOAuthState(params: {
         Origin: payload.origin ?? null,
         Label: payload.label ?? null,
         AccountId: payload.accountId ?? null,
+        RequestedScopes: decryptedRequestedScopes,
+        ExplicitScopeReplace: payload.sr === true,
         PkceChallenge: payload.pkceChallenge,
         CodeVerifier: verifiedBox.CodeVerifier,
         BrowserBindingHash: payload.cbh,
@@ -682,6 +743,7 @@ export function InspectPendingOAuthState(params: {
     Label?: string | null;
     AccountId?: string | null;
     RequestedScopes?: string | null;
+    ExplicitScopeReplace?: boolean;
     CodeVerifier?: string | null;
     ExpiresAtMs?: number;
     BrowserBindingHash?: string;
@@ -753,7 +815,8 @@ export function InspectPendingOAuthState(params: {
         UserId: verified.UserId,
         Label: verified.Label ?? localPending?.Label ?? null,
         AccountId: verified.AccountId ?? localPending?.AccountId ?? null,
-        RequestedScopes: localPending?.RequestedScopes ?? null,
+        RequestedScopes: verified.RequestedScopes ?? localPending?.RequestedScopes ?? null,
+        ExplicitScopeReplace: Boolean(verified.ExplicitScopeReplace ?? localPending?.ExplicitScopeReplace),
         CodeVerifier: verified.CodeVerifier ?? null,
         ExpiresAtMs: verified.ExpiresAtMs,
         BrowserBindingHash: verified.BrowserBindingHash,

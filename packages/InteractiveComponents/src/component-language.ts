@@ -11,7 +11,7 @@ import { IsPlainObject, RuntimeValue } from './json-types';
 /**
  * Supported source languages for interactive component `code`.
  */
-export const COMPONENT_LANGUAGES = ['jsx', 'tsx'] as const;
+export const COMPONENT_LANGUAGES = ['jsx', 'tsx', 'ts'] as const;
 
 /**
  * Source code language identifier for {@link ComponentSpec.language}.
@@ -77,6 +77,7 @@ export interface ComponentTsxMetadata {
 export interface ResolvedComponentLanguageInfo {
     language: ComponentLanguage;
     isTsx: boolean;
+    isTs: boolean;
     erasableSyntaxOnly: boolean;
     jsxTransform: ComponentJsxTransform;
     disallowedSyntax: readonly ComponentTsxDisallowedSyntax[];
@@ -96,7 +97,7 @@ export interface ComponentLanguageSpecProjection {
  * Runtime type guard for {@link ComponentLanguage}.
  */
 export function IsComponentLanguage(value: RuntimeValue): value is ComponentLanguage {
-    return value === 'jsx' || value === 'tsx';
+    return value === 'jsx' || value === 'tsx' || value === 'ts';
 }
 
 /**
@@ -147,12 +148,15 @@ export function ResolveComponentLanguage(
     if (!spec || spec.language === undefined || spec.language === null) {
         return DEFAULT_COMPONENT_LANGUAGE;
     }
-    return spec.language === 'tsx' ? 'tsx' : DEFAULT_COMPONENT_LANGUAGE;
+    if (spec.language === 'tsx' || spec.language === 'ts') {
+        return spec.language;
+    }
+    return DEFAULT_COMPONENT_LANGUAGE;
 }
 
 /**
  * Resolves whether `erasableSyntaxOnly` enforcement applies to a component spec.
- * TSX components default to `true` unless explicitly set to `false`; JSX components
+ * TSX and pure-TS specs default to `true` unless explicitly set to `false`; JSX components
  * default to `false` unless explicitly configured.
  */
 export function ResolveErasableSyntaxOnly(
@@ -167,11 +171,12 @@ export function ResolveErasableSyntaxOnly(
     if (spec.erasableSyntaxOnly !== undefined) {
         return spec.erasableSyntaxOnly;
     }
-    return ResolveComponentLanguage(spec) === 'tsx';
+    const resolved = ResolveComponentLanguage(spec);
+    return resolved === 'tsx' || resolved === 'ts';
 }
 
 /**
- * Resolves full normalized language & TSX compilation metadata for a spec.
+ * Resolves full normalized language & TypeScript compilation metadata for a spec.
  */
 export function ResolveComponentLanguageInfo(
     spec: ComponentLanguageSpecProjection | null | undefined
@@ -185,6 +190,7 @@ export function ResolveComponentLanguageInfo(
     return {
         language,
         isTsx: language === 'tsx',
+        isTs: language === 'ts',
         erasableSyntaxOnly,
         jsxTransform,
         disallowedSyntax,
@@ -209,7 +215,7 @@ export function ValidateComponentLanguageSpec(
     const tsxMetaVal = Reflect.get(value, 'tsxMetadata');
 
     if (languageVal !== undefined && !IsComponentLanguage(languageVal)) {
-        errors.push(`Unsupported component language "${String(languageVal)}". Expected "jsx" or "tsx".`);
+        errors.push(`Unsupported component language "${String(languageVal)}". Expected "jsx", "tsx", or "ts".`);
     }
     if (erasableVal !== undefined && typeof erasableVal !== 'boolean') {
         errors.push('erasableSyntaxOnly must be a boolean when provided.');

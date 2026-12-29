@@ -529,7 +529,16 @@ export class FakeGraphProvider implements IMetadataProvider, IRunViewProvider, I
      */
     public Reset(rows: Record<string, FakeRow[]>, specs: FakeEntitySpec[] = StandardEntitySpecs()): this {
         this.Entities = specs.map(makeEntity);
-        this.Rows = rows;
+        // Simulate SQL table DEFAULT NULL for ScopeEntityID/ScopeRecordID on full MJ: Graphs rows when omitted in mock fixtures
+        const normalizedRows: Record<string, FakeRow[]> = { ...rows };
+        if (Array.isArray(normalizedRows['MJ: Graphs'])) {
+            normalizedRows['MJ: Graphs'] = normalizedRows['MJ: Graphs'].map((g) => ({
+                ScopeEntityID: null,
+                ScopeRecordID: null,
+                ...g,
+            }));
+        }
+        this.Rows = normalizedRows;
         this.HiddenFor = {};
         this.ReadLog = [];
         this.QueryLog = [];
@@ -687,6 +696,26 @@ function ApplyKnownFilters(rows: FakeRow[], filter: string): FakeRow[] {
                 r['PermissionLevel'] === 'None' &&
                 gids.has(NormalizeUUID(String(r['GraphID']))),
         );
+    }
+    const scopeEntityEq = /\[ScopeEntityID\] = '([^']+)'/.exec(filter);
+    if (scopeEntityEq) {
+        result = result.filter((r) => r['ScopeEntityID'] != null && UUIDsEqual(String(r['ScopeEntityID']), scopeEntityEq[1]));
+    }
+    const scopeLowerIn = /LOWER\(\[ScopeRecordID\]\) IN \(([^)]*)\)/i.exec(filter);
+    const scopeExactIn = /(?<!LOWER\()\[ScopeRecordID\] IN \(([^)]*)\)/.exec(filter);
+    if (scopeLowerIn || scopeExactIn) {
+        const lowerSet = scopeLowerIn ? new Set(ListValues(scopeLowerIn[1]).map((v) => v.toLowerCase())) : null;
+        const exactSet = scopeExactIn ? new Set(ListValues(scopeExactIn[1])) : null;
+        result = result.filter((r) => {
+            if (r['ScopeRecordID'] == null) return false;
+            const raw = String(r['ScopeRecordID']);
+            if (lowerSet && lowerSet.has(raw.toLowerCase())) return true;
+            if (exactSet && exactSet.has(raw)) return true;
+            return false;
+        });
+    }
+    if (/\[ScopeEntityID\] IS NULL AND \[ScopeRecordID\] IS NULL/i.test(filter)) {
+        result = result.filter((r) => r['ScopeEntityID'] == null && r['ScopeRecordID'] == null);
     }
     return result;
 }

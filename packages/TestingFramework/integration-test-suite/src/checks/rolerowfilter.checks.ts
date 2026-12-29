@@ -30,7 +30,7 @@ import { BaseEntity, DatabaseProviderBase, EntityPermissionType, RunView, UserIn
 import type { EntityInfo } from '@memberjunction/core';
 import {
     MJAPIKeyEntity, MJAPIKeyScopeEntity, MJEntityPermissionEntity, MJQueryCategoryEntity, MJRoleEntity,
-    MJRowLevelSecurityFilterEntity, MJUserEntity, MJUserRoleEntity, MJUserSettingEntity
+    MJRowLevelSecurityFilterEntity, MJUserEntity, MJUserRoleEntity, MJListCategoryEntity
 } from '@memberjunction/core-entities';
 import { GetAPIKeyEngine } from '@memberjunction/api-keys';
 import { UserCache } from '@memberjunction/generic-database-provider';
@@ -38,9 +38,13 @@ import { UUIDsEqual } from '@memberjunction/global';
 import { Assert, AssertEqual, IntegrationCheckRegistry } from '@memberjunction/testing-integration';
 import type { NamedCheck, IntegrationCheckContext } from '@memberjunction/testing-integration';
 
-/** The two entities the shared filter is stamped on. Both carry a UserID column. */
+/**
+ * The two entities the shared filter is stamped on. Both carry a UserID column, and neither has a
+ * native database row-level-security policy: such a policy does not know the throwaway role until it
+ * is reconciled, so it would hide every row whatever the filter says.
+ */
 const ENTITY_ONE = 'MJ: Query Categories';
-const ENTITY_TWO = 'MJ: User Settings';
+const ENTITY_TWO = 'MJ: List Categories';
 const SHARED_ENTITIES = [ENTITY_ONE, ENTITY_TWO];
 
 /** Fixture SQL runner (server transport only — ctx.Pool is always present there). */
@@ -166,22 +170,21 @@ async function createScopedUser(ctx: IntegrationCheckContext, tag: string, suffi
 
 /** One data row per shared entity, owned by the given user (`label` keeps names within column limits). */
 async function createOwnedRows(ctx: IntegrationCheckContext, tag: string, label: string, ownerId: string): Promise<FixtureRow[]> {
-    const category = await ctx.Provider.GetEntityObject<MJQueryCategoryEntity>(ENTITY_ONE, ctx.User);
-    category.NewRecord();
-    category.Name = `${tag}-${label}`;
-    category.UserID = ownerId;
-    await mustSave(category, `creating a '${ENTITY_ONE}' row`);
+    const queryCategory = await ctx.Provider.GetEntityObject<MJQueryCategoryEntity>(ENTITY_ONE, ctx.User);
+    queryCategory.NewRecord();
+    queryCategory.Name = `${tag}-${label}`;
+    queryCategory.UserID = ownerId;
+    await mustSave(queryCategory, `creating a '${ENTITY_ONE}' row`);
 
-    const setting = await ctx.Provider.GetEntityObject<MJUserSettingEntity>(ENTITY_TWO, ctx.User);
-    setting.NewRecord();
-    setting.UserID = ownerId;
-    setting.Setting = tag;
-    setting.Value = ownerId;
-    await mustSave(setting, `creating a '${ENTITY_TWO}' row`);
+    const listCategory = await ctx.Provider.GetEntityObject<MJListCategoryEntity>(ENTITY_TWO, ctx.User);
+    listCategory.NewRecord();
+    listCategory.Name = `${tag}-${label}`;
+    listCategory.UserID = ownerId;
+    await mustSave(listCategory, `creating a '${ENTITY_TWO}' row`);
 
     return [
-        { EntityName: ENTITY_ONE, ID: category.ID, OwnerID: ownerId },
-        { EntityName: ENTITY_TWO, ID: setting.ID, OwnerID: ownerId }
+        { EntityName: ENTITY_ONE, ID: queryCategory.ID, OwnerID: ownerId },
+        { EntityName: ENTITY_TWO, ID: listCategory.ID, OwnerID: ownerId }
     ];
 }
 
@@ -233,7 +236,7 @@ function idList(ids: string[]): string {
 /** Removes everything the fixture created, in foreign-key order, then refreshes caches. */
 async function teardownFixture(ctx: IntegrationCheckContext, fx: RoleFilterFixture): Promise<void> {
     const users = idList(fx.UserIDs);
-    await deleteWhere(ctx, 'UserSetting', `UserID IN (${users})`);
+    await deleteWhere(ctx, 'ListCategory', `UserID IN (${users})`);
     await deleteWhere(ctx, 'QueryCategory', `UserID IN (${users})`);
     await deleteWhere(ctx, 'EntityPermission', `RoleID IN (${idList(fx.RoleID ? [fx.RoleID] : [])})`);
     await deleteWhere(ctx, 'RowLevelSecurityFilter', `Name LIKE '${fx.Tag}%'`);

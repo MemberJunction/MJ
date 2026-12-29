@@ -111,9 +111,9 @@ vi.mock('@memberjunction/auth-providers', async (importOriginal) => {
         ...actual,
         TokenExpiredError: MockTokenExpiredError,
         AuthProviderFactory: {
-            getInstance: () => ({ getByIssuer: mockGetByIssuer }),
+            getInstance: () => ({ getByIssuer: mockGetByIssuer, getAllByIssuer: () => [] }),
             get Instance() {
-                return { getByIssuer: mockGetByIssuer };
+                return { getByIssuer: mockGetByIssuer, getAllByIssuer: () => [] };
             },
         },
     };
@@ -445,6 +445,136 @@ describe('UserConnectedAccountOAuth + CreateUnifiedAuthMiddleware & CORS Wiring'
             }
         } finally {
             server.close();
+        }
+    });
+
+    it('MountPublicCoreRoutes enables arbitrary http loopback dev origins ONLY in local wildcard dev mode and blocks non-loopback/prod preflights without falling through to wildcard cors()', async () => {
+        const savedNodeEnv = process.env['NODE_ENV'];
+        const savedExplorerUrl = process.env['MJ_EXPLORER_URL'];
+        const savedExplorerPublicUrl = process.env['MJ_EXPLORER_PUBLIC_URL'];
+        const savedMagicExplorerUrl = process.env['MJ_MAGIC_LINK_EXPLORER_URL'];
+        const prevMagicLink = mockConfigState.configInfo.magicLink;
+        const prevCors = mockConfigState.configInfo.cors;
+        const corsLib = (await import('cors')).default;
+
+        try {
+            delete process.env['NODE_ENV'];
+            delete process.env['MJ_EXPLORER_URL'];
+            delete process.env['MJ_EXPLORER_PUBLIC_URL'];
+            delete process.env['MJ_MAGIC_LINK_EXPLORER_URL'];
+            mockConfigState.configInfo.magicLink = { explorerUrl: '', allowedRedirectOrigins: [] };
+            mockConfigState.configInfo.cors = { allowedOrigins: ['*'] };
+
+            const devApp: Application = express();
+            const log = { LogIf: () => undefined };
+            MountPublicCoreRoutes(devApp, 'http://localhost:4001/', log);
+            devApp.use(corsLib()); // Simulates GraphQL wildcard mount at '/'
+
+            const devServer = devApp.listen(0, '127.0.0.1');
+            try {
+                await new Promise<void>((resolve) => devServer.once('listening', () => resolve()));
+                const { port } = devServer.address() as AddressInfo;
+
+                for (const origin of ['http://localhost:4285', 'http://127.0.0.1:4300', 'http://[::1]:4285']) {
+                    const res = await fetch(`http://127.0.0.1:${port}/oauth/connected-accounts/providers`, {
+                        method: 'OPTIONS',
+                        headers: { Origin: origin, 'Access-Control-Request-Method': 'GET' },
+                    });
+                    expect(res.status).toBe(204);
+                    expect(res.headers.get('access-control-allow-origin')).toBe(origin);
+                    expect(res.headers.get('access-control-allow-credentials')).toBe('true');
+                }
+
+                // Non-loopback origin MUST be rejected cleanly with 403 and NO ACAO: *
+                const evilRes = await fetch(`http://127.0.0.1:${port}/oauth/connected-accounts/providers`, {
+                    method: 'OPTIONS',
+                    headers: { Origin: 'https://evil.example.com', 'Access-Control-Request-Method': 'GET' },
+                });
+                expect(evilRes.status).toBe(403);
+                expect(evilRes.headers.get('access-control-allow-origin')).toBeNull();
+                expect(evilRes.headers.get('access-control-allow-credentials')).toBeNull();
+            } finally {
+                devServer.close();
+            }
+
+            // In production, AllowAnyLoopbackOrigin MUST stay false and reject arbitrary localhost ports
+            process.env['NODE_ENV'] = 'production';
+            const prodApp: Application = express();
+            MountPublicCoreRoutes(prodApp, 'http://localhost:4001/', log);
+            prodApp.use(corsLib());
+            const prodServer = prodApp.listen(0, '127.0.0.1');
+            try {
+                await new Promise<void>((resolve) => prodServer.once('listening', () => resolve()));
+                const { port } = prodServer.address() as AddressInfo;
+                const prodLocalhost = await fetch(`http://127.0.0.1:${port}/oauth/connected-accounts/providers`, {
+                    method: 'OPTIONS',
+                    headers: { Origin: 'http://localhost:4285', 'Access-Control-Request-Method': 'GET' },
+                });
+                expect(prodLocalhost.status).toBe(403);
+                expect(prodLocalhost.headers.get('access-control-allow-origin')).toBeNull();
+                expect(prodLocalhost.headers.get('access-control-allow-credentials')).toBeNull();
+            } finally {
+                prodServer.close();
+            }
+
+            // Loopback dev mode MUST stay OFF when: (a) malformed MJ_EXPLORER_URL is supplied, (b) publicUrl is non-loopback, or (c) cors.allowedOrigins omits '*'
+            delete process.env['NODE_ENV'];
+            const failClosedCases: Array<{
+                name: string;
+                explorerEnv?: string;
+                publicUrl: string;
+                corsOrigins: string[];
+            }> = [
+                {
+                    name: 'malformed MJ_EXPLORER_URL',
+                    explorerEnv: 'localhost:4201',
+                    publicUrl: 'http://localhost:4001/',
+                    corsOrigins: ['*'],
+                },
+                {
+                    name: 'non-loopback publicUrl',
+                    publicUrl: 'https://api.example.com/',
+                    corsOrigins: ['*'],
+                },
+                {
+                    name: 'non-wildcard cors.allowedOrigins',
+                    publicUrl: 'http://localhost:4001/',
+                    corsOrigins: [],
+                },
+            ];
+            for (const testCase of failClosedCases) {
+                if (testCase.explorerEnv) process.env['MJ_EXPLORER_URL'] = testCase.explorerEnv;
+                else delete process.env['MJ_EXPLORER_URL'];
+                mockConfigState.configInfo.cors = { allowedOrigins: testCase.corsOrigins };
+                const strictApp: Application = express();
+                MountPublicCoreRoutes(strictApp, testCase.publicUrl, log);
+                strictApp.use(corsLib());
+                const strictServer = strictApp.listen(0, '127.0.0.1');
+                try {
+                    await new Promise<void>((resolve) => strictServer.once('listening', () => resolve()));
+                    const { port } = strictServer.address() as AddressInfo;
+                    const blocked = await fetch(`http://127.0.0.1:${port}/oauth/connected-accounts/providers`, {
+                        method: 'OPTIONS',
+                        headers: { Origin: 'http://localhost:4285', 'Access-Control-Request-Method': 'GET' },
+                    });
+                    expect(blocked.status, testCase.name).toBe(403);
+                    expect(blocked.headers.get('access-control-allow-origin'), testCase.name).toBeNull();
+                    expect(blocked.headers.get('access-control-allow-credentials'), testCase.name).toBeNull();
+                } finally {
+                    strictServer.close();
+                }
+            }
+        } finally {
+            mockConfigState.configInfo.magicLink = prevMagicLink;
+            mockConfigState.configInfo.cors = prevCors;
+            if (savedNodeEnv === undefined) delete process.env['NODE_ENV'];
+            else process.env['NODE_ENV'] = savedNodeEnv;
+            if (savedExplorerUrl === undefined) delete process.env['MJ_EXPLORER_URL'];
+            else process.env['MJ_EXPLORER_URL'] = savedExplorerUrl;
+            if (savedExplorerPublicUrl === undefined) delete process.env['MJ_EXPLORER_PUBLIC_URL'];
+            else process.env['MJ_EXPLORER_PUBLIC_URL'] = savedExplorerPublicUrl;
+            if (savedMagicExplorerUrl === undefined) delete process.env['MJ_MAGIC_LINK_EXPLORER_URL'];
+            else process.env['MJ_MAGIC_LINK_EXPLORER_URL'] = savedMagicExplorerUrl;
         }
     });
 });

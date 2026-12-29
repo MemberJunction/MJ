@@ -37,7 +37,7 @@
  *   node .github/scripts/check-turbo-root-inputs.mjs          # this repository
  *   node .github/scripts/check-turbo-root-inputs.mjs <root>   # another checkout (tests use this)
  */
-import { existsSync, readFileSync, readdirSync } from 'node:fs';
+import { existsSync, readFileSync, readdirSync, statSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { dirname, join, relative, resolve, sep } from 'node:path';
 
@@ -46,6 +46,9 @@ const DEFAULT_ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '..', '..'
 const TEST_FILE = /\.(test|spec)\.[cm]?[jt]sx?$/;
 const SKIP_DIRS = new Set(['node_modules', 'dist', 'build', 'coverage']);
 const NOT_ROOT_DATA = new Set(['packages', 'node_modules', '.git']);
+// These trees mix unrelated CI jobs and documentation. Check individual files
+// here, retaining the existing top-level check for other root data.
+const EXACT_ROOTS = new Set(['docs', '.github']);
 const KEEP_ROOT_INPUTS = ['$TURBO_EXTENDS$', '$TURBO_DEFAULT$'];
 
 /**
@@ -108,30 +111,43 @@ function splitUps(value) {
 const isCommaOnly = (token) => token?.type === 'code' && /^\s*,\s*$/.test(token.value);
 
 /**
- * Repo-root directories a test file's source reads.
+ * Repo-root directories a test file's source reads, with full paths for EXACT_ROOTS when requested.
  * @param {string} source the test file's text
- * @param {{ fileDepth: number, packageDepth: number, rootDirs: Set<string> }} ctx
+ * @param {{ fileDepth: number, packageDepth: number, rootDirs: Set<string>, fullPaths?: boolean }} ctx
  *   fileDepth / packageDepth: path segments from the repo root to the test file's directory /
  *   the package directory; rootDirs: directory names at the repo root that count as data.
  * @returns {Set<string>}
  */
-export function findRootReads(source, { fileDepth, packageDepth, rootDirs }) {
+export function findRootReads(source, { fileDepth, packageDepth, rootDirs, fullPaths = false }) {
     const tokens = tokenize(source);
     const found = new Set();
     const rootVars = new Set();
-    const record = (segments) => {
-        if (segments.length && rootDirs.has(segments[0])) found.add(segments[0]);
+    const record = (segments, end, isJoin = true) => {
+        if (!rootDirs.has(segments[0])) return;
+        if (!fullPaths || !EXACT_ROOTS.has(segments[0])) {
+            found.add(segments[0]);
+            return;
+        }
+        // Include all literal arguments in join(ROOT, '.github', 'scripts', 'x.mjs').
+        while (isJoin && isCommaOnly(tokens[end + 1]) && ['str', 'tpl'].includes(tokens[end + 2]?.type)) {
+            end += 2;
+            segments.push(...tokens[end].value.split('/').filter(Boolean));
+        }
+        // A computed join argument or concatenated suffix needs recursive coverage.
+        const tail = tokens[end + 1]?.value ?? '';
+        if ((isJoin && /^\s*,\s*[^)\s]/.test(tail)) || /^\s*\)*\s*\+/.test(tail)) segments.push('*');
+        found.add(segments.join('/'));
     };
 
     for (let i = 0; i < tokens.length; i++) {
-        if (tokens[i].type !== 'str') continue;
+        if (tokens[i].type === 'code') continue;
         const first = splitUps(tokens[i].value);
         if (!first) continue;
         // Extend across a comma-separated run: '..', '..', '../..', 'metadata'.
         let ups = first.ups;
         let rest = first.rest;
         let j = i;
-        while (rest.length === 0 && isCommaOnly(tokens[j + 1]) && tokens[j + 2]?.type === 'str') {
+        while (rest.length === 0 && isCommaOnly(tokens[j + 1]) && ['str', 'tpl'].includes(tokens[j + 2]?.type)) {
             const more = splitUps(tokens[j + 2].value);
             j += 2;
             if (more) {
@@ -148,7 +164,9 @@ export function findRootReads(source, { fileDepth, packageDepth, rootDirs }) {
         const depth = /process\.cwd\(\)/.test(statement) ? packageDepth : fileDepth;
         if (ups === depth) {
             if (rest.length) {
-                record(rest);
+                // Arguments to readFileSync or new URL are not additional path segments.
+                const isJoin = /\b(?:join|resolve)\s*\([^)]*$/.test(statement.replace(/process\.cwd\(\)/g, 'cwd'));
+                record(rest, j, isJoin);
             } else {
                 const binding = before.match(/(?:const|let|var)\s+([A-Za-z_$][\w$]*)\s*(?::[^=]+)?=[^;=]*$/);
                 if (binding) rootVars.add(binding[1]);
@@ -159,12 +177,17 @@ export function findRootReads(source, { fileDepth, packageDepth, rootDirs }) {
 
     for (let i = 0; i < tokens.length; i++) {
         const t = tokens[i];
-        if (t.type === 'code' && tokens[i + 1]?.type === 'str') {
+        if (t.type === 'code' && ['str', 'tpl'].includes(tokens[i + 1]?.type)) {
             const m = t.value.match(/([A-Za-z_$][\w$]*)\s*,\s*$/);
-            if (m && rootVars.has(m[1])) record(tokens[i + 1].value.split('/').filter(Boolean));
-        } else if (t.type === 'tpl') {
-            for (const m of t.value.matchAll(/\$\{\s*([A-Za-z_$][\w$]*)\s*\}\/([^/$]+)/g)) {
-                if (rootVars.has(m[1])) record([m[2]]);
+            if (m && rootVars.has(m[1])) {
+                record(tokens[i + 1].value.split('/').filter(Boolean), i + 1);
+            }
+        }
+        if (t.type === 'tpl') {
+            for (const m of t.value.matchAll(/\$\{\s*([A-Za-z_$][\w$]*)\s*\}\/([^\s$]+)/g)) {
+                if (!rootVars.has(m[1])) continue;
+                const dynamic = t.value[m.index + m[0].length] === '$';
+                record((m[2] + (dynamic ? '*' : '')).split('/').filter(Boolean), i, false);
             }
         }
     }
@@ -172,7 +195,7 @@ export function findRootReads(source, { fileDepth, packageDepth, rootDirs }) {
 }
 
 /**
- * The repo-root directories a package's turbo.json declares as `test` inputs, and whether it
+ * The repo-relative paths a package's turbo.json declares as `test` inputs, and whether it
  * keeps the root task's inputs. Null when the package has no turbo.json. A turbo.json that does
  * not parse yields `parseError` (and nothing declared) instead of throwing, so the guard names
  * the broken file rather than crashing with a bare SyntaxError.
@@ -190,7 +213,7 @@ export function readPackageTurbo(packageDir) {
     const inputs = json.tasks?.test?.inputs;
     const declared = new Set();
     for (const input of Array.isArray(inputs) ? inputs : []) {
-        const m = typeof input === 'string' && input.match(/^\$TURBO_ROOT\$\/([^/]+)/);
+        const m = typeof input === 'string' && input.match(/^\$TURBO_ROOT\$\/(.+)$/);
         if (m) declared.add(m[1]);
     }
     return {
@@ -198,6 +221,20 @@ export function readPackageTurbo(packageDir) {
         keepsRootInputs: !Array.isArray(inputs) || inputs.some((x) => KEEP_ROOT_INPUTS.includes(x)),
         extendsRoot: Array.isArray(json.extends) && json.extends.includes('//'),
     };
+}
+
+function coversRead(repoRoot, declared, path) {
+    const dir = path.split('/')[0];
+    if (!EXACT_ROOTS.has(dir)) return [...declared].some(input => input.split('/')[0] === dir);
+    // For a directory or an interpolated filename require the whole subtree.
+    return [...declared].some(input => {
+        if (!input.endsWith('/**')) {
+            return input === path && !path.includes('*') && !path.includes('${')
+                && !statSync(join(repoRoot, path), { throwIfNoEntry: false })?.isDirectory();
+        }
+        const prefix = input.slice(0, -3);
+        return path === prefix || path.startsWith(prefix + '/');
+    });
 }
 
 /** Every test file under `dir`, skipping build output and dependencies. */
@@ -245,6 +282,7 @@ export function checkRepo(repoRoot) {
             fileDepth: depthOf(repoRoot, dirname(file)),
             packageDepth: depthOf(repoRoot, pkg),
             rootDirs,
+            fullPaths: true,
         });
         for (const d of dirs) {
             if (!reads.has(pkg)) reads.set(pkg, new Map());
@@ -258,7 +296,7 @@ export function checkRepo(repoRoot) {
         const turbo = readPackageTurbo(pkg);
         const declared = turbo && turbo.extendsRoot ? turbo.declared : new Set();
         const missing = [...byDir]
-            .filter(([d]) => !declared.has(d))
+            .filter(([path]) => !coversRead(repoRoot, declared, path))
             .map(([dir, files]) => ({ dir, files }))
             .sort((a, b) => a.dir.localeCompare(b.dir));
         const dropsRootInputs = turbo !== null && !turbo.keepsRootInputs;
@@ -286,7 +324,7 @@ function main(argv) {
             console.log(`    turbo.json sets test.inputs without "$TURBO_EXTENDS$" (or "$TURBO_DEFAULT$"), so the package's own source is not in the cache key`);
         }
         for (const m of p.missing) {
-            console.log(`    reads ${m.dir}/ but test.inputs has no "$TURBO_ROOT$/${m.dir}/..." entry:`);
+            console.log(`    reads ${m.dir}${m.dir.includes('/') ? '' : '/'} but test.inputs lacks a matching "$TURBO_ROOT$/${m.dir}" or covering glob:`);
             for (const f of m.files) console.log(`      ${f}`);
         }
     }
@@ -303,8 +341,7 @@ turbo.json:
     "tasks": { "test": { "inputs": ["$TURBO_EXTENDS$", "$TURBO_ROOT$/<dir>/**"] } }
   }
 
-A narrower glob under the same directory (e.g. "$TURBO_ROOT$/scripts/one-file.sql") also satisfies
-this check.`);
+Under docs/ and .github/ declare the exact file or a covering directory with /**.`);
     return 1;
 }
 

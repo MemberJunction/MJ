@@ -185,6 +185,46 @@ describe('SimpleVectorServiceProvider', () => {
         SimpleVectorServiceProvider.TtlMs = 15 * 60 * 1000; // reset to default
     });
 
+    describe('PrepareIndex', () => {
+        const row = { ID: 'erd-A', RecordID: 'A', VectorJSON: vec(1, 0, 0) };
+
+        it('shares one cold read with a concurrent query and reuses it after preparation', async () => {
+            const release = deferRunView<LoadRow>();
+            const preparing = new SimpleVectorServiceProvider().PrepareIndex('doc', TEST_USER);
+            await loaderStarted();
+            expect(runViewCall(0).User).toBe(TEST_USER);
+            const pending = queryDoc('doc', [1, 0, 0]);
+            release(viewResult([row]));
+            expect(await preparing).toBe(true);
+            expect(recordIdsOf(await pending)).toEqual(['A']);
+            expect(recordIdsOf(await queryDoc('doc', [1, 0, 0]))).toEqual(['A']);
+            expect(runViewMock).toHaveBeenCalledTimes(1);
+        });
+
+        it('respects invalidation and a changed permission class before ranking', async () => {
+            runViewMock.mockResolvedValueOnce(viewResult([row]));
+            await new SimpleVectorServiceProvider().PrepareIndex('doc', TEST_USER);
+            SimpleVectorServiceProvider.InvalidateIndex('doc');
+            runViewMock.mockResolvedValueOnce(viewResult([{ ...row, RecordID: 'B' }]));
+            expect(recordIdsOf(await queryDoc('doc', [1, 0, 0]))).toEqual(['B']);
+            erdAccess.rowFilters.set(TEST_USER.ID, 'Visible = 1');
+            runViewMock.mockResolvedValueOnce(viewResult([]));
+            expect(recordIdsOf(await queryDoc('doc', [1, 0, 0]))).toEqual([]);
+            expect(runViewMock).toHaveBeenCalledTimes(3);
+        });
+
+        it('defers uncacheable reads and a failed cold load leaves the next query free to retry', async () => {
+            const provider = new SimpleVectorServiceProvider();
+            await provider.PrepareIndex('doc', Object.assign(new UserInfo(), { ID: '' }));
+            expect(runViewMock).not.toHaveBeenCalled();
+            runViewMock.mockResolvedValueOnce(viewFailure('not available'));
+            expect(await provider.PrepareIndex('doc', TEST_USER)).toBe(false);
+            runViewMock.mockResolvedValueOnce(viewResult([row]));
+            expect(recordIdsOf(await queryDoc('doc', [1, 0, 0]))).toEqual(['A']);
+            expect(runViewMock).toHaveBeenCalledTimes(2);
+        });
+    });
+
     describe('QueryIndex', () => {
         it('returns an empty match list when the EntityDocument has no embedded records', async () => {
             runViewMock.mockResolvedValueOnce({ Success: true, Results: [] });
@@ -1289,10 +1329,58 @@ describe('SimpleVectorServiceProvider', () => {
 
             const { Params, User } = runViewCall(0);
             expect(Params.EntityName).toBe(ERD_ENTITY);
-            expect(Params.ExtraFilter).toBe(`EntityDocumentID='doc''1' AND (VectorBinary IS NOT NULL OR VectorJSON IS NOT NULL)`);
+            expect(Params.ExtraFilter).toBe(
+                `EntityDocumentID='doc''1' AND (VectorBinary IS NOT NULL OR VectorJSON IS NOT NULL) AND (DocumentText IS NULL OR LTRIM(RTRIM(DocumentText)) <> '')`
+            );
             expect(Params.Fields).toEqual(['ID', 'RecordID', 'VectorJSON', 'VectorBinary']);
             expect(Params.ResultType).toBe('simple');
             expect(User).toBe(caller);
+        });
+
+        it('omits the DocumentText filter predicate when DocumentText is FLS-denied for the user', async () => {
+            const restricted = Object.assign(new UserInfo(), { ID: 'fls-doc-text' });
+            erdAccess.deniedFields.set('fls-doc-text', ['DocumentText']);
+            runViewMock.mockResolvedValueOnce(viewResult<LoadRow>([]));
+
+            await queryDoc('doc-1', [1, 0, 0], 1, restricted);
+
+            const { Params } = runViewCall(0);
+            expect(Params.ExtraFilter).toBe(`EntityDocumentID='doc-1' AND (VectorBinary IS NOT NULL OR VectorJSON IS NOT NULL)`);
+        });
+
+        it('skips rows whose DocumentText is explicitly empty or whitespace-only while retaining null/non-empty rows', async () => {
+            runViewMock.mockResolvedValueOnce(viewResult([
+                { ID: 'erd-blank', RecordID: 'rec-blank', VectorJSON: vec(1, 0, 0), DocumentText: '' },
+                { ID: 'erd-ws', RecordID: 'rec-ws', VectorJSON: vec(1, 0, 0), DocumentText: '   \n\t ' },
+                { ID: 'erd-real', RecordID: 'rec-real', VectorJSON: vec(0.8, 0.6, 0), DocumentText: 'Quarterly Board Minutes' },
+                { ID: 'erd-legacy', RecordID: 'rec-legacy', VectorJSON: vec(0.6, 0.8, 0), DocumentText: null },
+            ]));
+
+            const result = await queryDoc('doc-1', [1, 0, 0], 10);
+
+            expect(result.success).toBe(true);
+            const matchedIds = (result.data.matches as Match[]).map(m => m.metadata.RecordID);
+            expect(matchedIds).toEqual(['rec-real', 'rec-legacy']);
+        });
+
+        it('removes a cached vector when a BaseEntity save overwrites DocumentText with blank text', async () => {
+            await loadDoc('doc-1', [{ ID: 'erd-1', RecordID: 'rec-1', VectorJSON: vec(1, 0, 0) }]);
+
+            SimpleVectorIndexCache.Instance.HandleEntityEvent({
+                type: 'save',
+                baseEntity: {
+                    EntityInfo: { Name: ERD_ENTITY },
+                    ID: 'erd-1',
+                    EntityDocumentID: 'doc-1',
+                    RecordID: 'rec-1',
+                    VectorJSON: vec(1, 0, 0),
+                    DocumentText: '   ',
+                },
+            } as never);
+
+            const result = await queryDoc('doc-1', [1, 0, 0], 5);
+            expect(result.success).toBe(true);
+            expect(result.data.matches).toEqual([]);
         });
 
         it('treats a successful load with no Results array as an empty, cached index', async () => {

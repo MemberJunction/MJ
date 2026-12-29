@@ -31,6 +31,7 @@ import {
 import { AIPromptParams, ExtractPromptResultText, MJAIAgentEntityExtended, PickPromptExecutionScope, type AIPromptExecutionScope } from '@memberjunction/ai-core-plus';
 import { FormatSequencedHistoryLine } from './conversation-history-format';
 import { AIPromptRunner } from '@memberjunction/ai-prompts';
+import { ReadAgentRedactionModeID } from './helpers/AgentPIIScope.js';
 import { AIEngine } from '@memberjunction/aiengine';
 
 /**
@@ -329,7 +330,8 @@ export class ConversationCompactionManager {
             input.BranchID ?? null
         );
         return ConversationEngine.AssembleContextWindow(rows, {
-            excludeDetailIds: input.ExcludeDetailIds
+            excludeDetailIds: input.ExcludeDetailIds,
+            withholdUntrustedExternalContent: true,
         });
     }
 
@@ -456,6 +458,11 @@ export class ConversationCompactionManager {
         if (input.ExecutionScope) {
             Object.assign(promptParams, PickPromptExecutionScope(input.ExecutionScope));
         }
+        // Direct compaction callers can omit ExecutionScope. Keep their agent and conversation protected too.
+        promptParams.agentId ??= input.Agent.ID;
+        promptParams.agent ??= { RedactionModeID: ReadAgentRedactionModeID(input.Agent) };
+        promptParams.conversationId ??= input.ConversationId;
+        promptParams.provider ??= input.Provider;
         promptParams.prompt = prompt;
         // Keys are the conversation-summary.template.md contract ({{ priorSummary }}, {{ deltaMessages }})
         promptParams.data = {

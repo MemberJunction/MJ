@@ -15,10 +15,10 @@
  */
 import { RunView, type IMetadataProvider, type UserInfo } from '@memberjunction/core';
 import type {
-  MJAIAgentEntity, MJAIAgentRunEntity, MJAIAgentRunStepEntity, MJExperimentSessionEntity, MJExperimentSessionIterationEntity,
+  MJAIAgentEntity, MJAIAgentRunEntity, MJAIAgentRunStepEntity, MJAIPromptRunEntity, MJExperimentSessionEntity, MJExperimentSessionIterationEntity,
   MJMLBuildApprovalClaimEntity, MJMLTrainingRunEntity,
 } from '@memberjunction/core-entities';
-import { EscapeSQLString } from '@memberjunction/global';
+import { EscapeSQLString, UUIDSet } from '@memberjunction/global';
 import { JsonParse, TrainingRunResultsParser, type Budgets, type RunCost } from '@memberjunction/predictive-studio-core';
 import { AgentRunTree } from '../experiment/token-accounting';
 
@@ -57,7 +57,8 @@ export class RunCostReport {
    * The `RunCost` of the session rooted at `agentRunId`.
    *
    * @param rootTotals the root run's totals when the caller holds fresher ones than its stored row (a run reporting
-   *   on itself); the stored row's otherwise
+   *   on itself); the stored row's otherwise. A run reporting on itself has not yet had its sub-agents' tokens added
+   *   (the framework adds them at its next guardrail check), so the tree's stored prompt runs count when they are more
    * @throws when the run does not exist or a read fails
    */
   public static async Of(agentRunId: string, provider: IMetadataProvider, contextUser: UserInfo, rootTotals?: RunTotals): Promise<RunCost> {
@@ -73,7 +74,20 @@ export class RunCostReport {
       RunCostReport.tokenCap(root.AgentID, provider, contextUser),
       RunCostReport.guardrailTripped(tree, provider, contextUser),
     ]);
-    return RunCostReport.Sum(rootTotals || root, runs, maxTokens, guardrailTripped);
+    const totals = rootTotals ? RunCostReport.Fresher(rootTotals, await RunCostReport.promptRunTotals(tree, provider, contextUser)) : root;
+    return RunCostReport.Sum(totals, runs, maxTokens, guardrailTripped);
+  }
+
+  /**
+   * The totals of a run still writing its own row: its in-memory totals, or the sums of its tree's stored prompt runs
+   * when those are more (G4.9: a code-dispatched sub-agent's tokens reach the in-memory row only at the framework's
+   * next guardrail check, after the build report). Each part takes the larger, so nothing is counted twice.
+   */
+  public static Fresher(inMemory: RunTotals, stored: RunTotals): RunTotals {
+    return {
+      TotalTokensUsed: Math.max(inMemory.TotalTokensUsed || 0, stored.TotalTokensUsed || 0),
+      TotalCost: RunCostReport.usd(Math.max(inMemory.TotalCost || 0, stored.TotalCost || 0)),
+    };
   }
 
   /** The breakdown of a root's totals and its training runs (pure). */
@@ -116,6 +130,27 @@ export class RunCostReport {
     const row = rows.Results[0];
     if (!row) throw new Error(`RunCostReport: agent run ${agentRunId} does not exist`);
     return row;
+  }
+
+  /** The sums of `TokensUsed` and `Cost` over the prompt runs the `Prompt` steps of the tree name. */
+  private static async promptRunTotals(tree: readonly string[], provider: IMetadataProvider, contextUser: UserInfo): Promise<RunTotals> {
+    const view = RunView.FromMetadataProvider(provider);
+    const steps = await view.RunView<Pick<MJAIAgentRunStepEntity, 'TargetLogID'>>({
+      EntityName: 'MJ: AI Agent Run Steps', ExtraFilter: `AgentRunID IN (${AgentRunTree.InList(tree)}) AND StepType='Prompt' AND TargetLogID IS NOT NULL`,
+      Fields: ['TargetLogID'], ResultType: 'simple', BypassCache: true,
+    }, contextUser);
+    if (!steps.Success) throw new Error(`RunCostReport: reading the prompt steps failed: ${steps.ErrorMessage || 'unknown error'}`);
+    const ids = new UUIDSet();
+    for (const step of steps.Results) if (step.TargetLogID) ids.Add(step.TargetLogID);
+    if (ids.Size === 0) return { TotalTokensUsed: 0, TotalCost: 0 };
+    const prompts = await view.RunView<Pick<MJAIPromptRunEntity, 'ID' | 'TokensUsed' | 'Cost'>>({
+      EntityName: 'MJ: AI Prompt Runs', ExtraFilter: `ID IN (${AgentRunTree.InList([...ids])})`, Fields: ['ID', 'TokensUsed', 'Cost'], ResultType: 'simple', BypassCache: true,
+    }, contextUser);
+    if (!prompts.Success) throw new Error(`RunCostReport: reading the prompt runs failed: ${prompts.ErrorMessage || 'unknown error'}`);
+    return {
+      TotalTokensUsed: prompts.Results.reduce((sum, p) => sum + (p.TokensUsed || 0), 0),
+      TotalCost: prompts.Results.reduce((sum, p) => sum + (p.Cost || 0), 0),
+    };
   }
 
   /** The agent's per-run token cap (0 when it has none). */

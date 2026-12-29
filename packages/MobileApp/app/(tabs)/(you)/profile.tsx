@@ -1,65 +1,69 @@
 import { router } from 'expo-router';
 import { useEffect, useMemo, useState } from 'react';
-import { ActivityIndicator, Modal, Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
+import { Alert, Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
+import * as Clipboard from 'expo-clipboard';
 import { useMMKVBoolean, useMMKVString } from 'react-native-mmkv';
 import { Metadata } from '@memberjunction/core';
 import { Icons } from '@/components/Icon';
 import { useMJ } from '@/providers/mj-provider';
 import { AgentPicker } from '@/components/AgentPicker';
 import { Env } from '@/config/env';
+import { FormatAppVersionFooter } from '@/config/app-version';
+import {
+    ResolveActiveWorkspaceUrl,
+    ResolveProfileDisplayName,
+    ResolveProfileInitials,
+} from '@/config/profile-identity';
 import {
     PrefsStorage,
     PrefKeys,
     APPEARANCE_LABEL,
-    CycleAppearance,
     SetDefaultAgent,
-    type AppearanceMode,
+    SetVoiceResponses,
 } from '@/data/preferences';
 import { IsBiometricAvailable } from '@/auth/biometric';
 import { RegisterForPushNotifications, UnregisterDeviceToken } from '@/data/services/notifications';
-import { Colors, Radius, Shadow, Type } from '@/theme/tokens';
+import { UseTheme, UseThemedStyles } from '@/theme/ThemeContext';
+import { Radius, Shadow, Type, type MobileColorPalette } from '@/theme/tokens';
+
+function formatConnectionStatus(status: ReturnType<typeof useMJ>['status']): string {
+    switch (status) {
+        case 'ready':
+            return 'Connected';
+        case 'loading':
+            return 'Connecting…';
+        case 'error':
+            return 'Connection error';
+        case 'no-token':
+        default:
+            return 'Signed out';
+    }
+}
 
 /**
  * Profile & settings screen.
  *
- * Route: `/profile` (Expo Router, `app/profile.tsx`).
- * Purpose: show the signed-in user's identity, expose per-user preferences, and
- *   provide sign-out.
- * Data:
- *   - Identity: `Metadata().CurrentUser` from `@memberjunction/core` (name,
- *     email, title, initials), gated on `useMJ().status === 'ready'`;
- *     workspace host derived from `Env.graphqlUrl`.
- *   - Preferences: MMKV-backed via `react-native-mmkv` hooks
- *     (`useMMKVString`/`useMMKVBoolean` over `PrefsStorage`/`PrefKeys`) —
- *     appearance, default agent, voice/push/Face-ID toggles. Writes go through
- *     the `@/data/preferences` helpers (`CycleAppearance`, `SetDefaultAgent`).
- *   - `useAgents()` populates the default-agent picker.
- *   - `useMJ()` provides `signOut` and `authMethod`.
- *   Note: the Push (P2.3) and Face ID (P2.4) toggles are now wired to their
- *   underlying device features — Face ID only enables when biometrics are
- *   available, and Push requests permission + (un)registers the device token on
- *   toggle. The Voice toggle still only persists its state; full dark rendering
- *   for the Appearance choice is likewise a later task.
- * Interactions: open the default-agent picker ({@link AgentPicker}), cycle
- *   appearance, flip toggles, sign out (-> `/login`).
- * Mockup: `plans/mobile-app-react-native/html/profile.html`.
+ * Route: `/profile` (Expo Router, `app/(tabs)/(you)/profile.tsx`).
+ * Displays the signed-in user's identity, reactive ThemeEngine appearance toggle,
+ * UserInfoEngine-synced preferences (default agent, appearance, voice responses),
+ * device push & Face ID toggles, live connected workspace details, and sign-out.
+ * Voice responses controls live spoken agent audio output in LiveKit calls.
  */
 export default function ProfileScreen() {
-    const { signOut, authMethod, status } = useMJ();
+    const { Colors, Appearance, SetAppearance, CycleAppearance, BrandDisplayName } = UseTheme();
+    const styles = UseThemedStyles(createStyles);
+    const { signOut, authMethod, status, activeServerUrl } = useMJ();
     const [agentPickerOpen, setAgentPickerOpen] = useState(false);
 
-    // Reactive preferences — writing the same key elsewhere re-renders this screen.
-    const [appearanceRaw] = useMMKVString(PrefKeys.appearance, PrefsStorage);
+    // Reactive preferences — synced with UserInfoEngine (`MJ: User Settings`) via preferences.ts.
     const [defaultAgentName] = useMMKVString(PrefKeys.defaultAgentName, PrefsStorage);
-    const [voiceOn, setVoiceOn] = useMMKVBoolean(PrefKeys.voiceResponses, PrefsStorage);
+    const [voiceOnRaw] = useMMKVBoolean(PrefKeys.voiceResponses, PrefsStorage);
+    const voiceOn = voiceOnRaw ?? true;
     const [pushOn, setPushOn] = useMMKVBoolean(PrefKeys.pushNotifications, PrefsStorage);
     const [faceIdOn, setFaceIdOn] = useMMKVBoolean(PrefKeys.faceIdLock, PrefsStorage);
 
-    const appearance = (appearanceRaw as AppearanceMode | undefined) ?? 'system';
-
-    // Face ID app lock (P2.4) — the toggle is only usable when the device can
-    // actually do biometrics (hardware present + a face/fingerprint enrolled).
+    // Face ID app lock — usable only when biometrics hardware is present and enrolled.
     const [biometricAvailable, setBiometricAvailable] = useState(false);
     useEffect(() => {
         let active = true;
@@ -76,9 +80,7 @@ export default function ProfileScreen() {
         setFaceIdOn(!faceIdOn);
     };
 
-    // Push notifications (P2.3) — turning ON requests permission + registers the
-    // device token; turning OFF unregisters. All paths degrade cleanly on a
-    // simulator (permission may be granted but no real token is minted).
+    // Push notifications — registers/deactivates device row in `MJ: User Push Devices`.
     const handlePushToggle = async () => {
         if (pushOn) {
             setPushOn(false);
@@ -91,19 +93,31 @@ export default function ProfileScreen() {
 
     const user = useMemo(() => {
         if (status !== 'ready') return null;
-        return new Metadata().CurrentUser ?? null;
+        return new Metadata().CurrentUser ?? null;  // global-provider-ok: single-provider mobile client
     }, [status]);
 
-    const displayName = user?.Name || [user?.FirstName, user?.LastName].filter(Boolean).join(' ') || 'MJ User';
+    const displayName = ResolveProfileDisplayName(user, BrandDisplayName);
     const email = user?.Email || '—';
     const title = user?.Title || 'Member';
-    const initials = (() => {
-        const f = user?.FirstName?.charAt(0) ?? '';
-        const l = user?.LastName?.charAt(0) ?? '';
-        const fromName = (user?.Name ?? '').trim().charAt(0);
-        return (f + l).toUpperCase() || fromName.toUpperCase() || 'MJ';
-    })();
-    const workspaceHost = Env.graphqlUrl.replace(/^https?:\/\//, '').replace(/\/graphql\/?$/, '');
+    const initials = ResolveProfileInitials(user, BrandDisplayName);
+    const workspaceUrl = ResolveActiveWorkspaceUrl(activeServerUrl, Env.graphqlUrl);
+    const connectionLabel = formatConnectionStatus(status);
+
+    const handleWorkspacePress = () => {
+        Alert.alert(
+            'Connected workspace',
+            `Endpoint: ${workspaceUrl}\nStatus: ${connectionLabel}${authMethod ? `\nAuth: ${authMethod}` : ''}`,
+            [
+                {
+                    text: 'Copy API URL',
+                    onPress: () => {
+                        void Clipboard.setStringAsync(workspaceUrl);
+                    },
+                },
+                { text: 'OK', style: 'cancel' },
+            ],
+        );
+    };
 
     const handleSignOut = async () => {
         await signOut();
@@ -113,15 +127,12 @@ export default function ProfileScreen() {
     return (
         <SafeAreaView style={styles.safe} edges={['top']}>
             <View style={styles.header}>
-                <Pressable hitSlop={8} style={styles.iconBtn} onPress={() => router.back()}>
-                    <Icons.ChevronLeft size={22} color={Colors.ink} strokeWidth={2.2} />
-                </Pressable>
-                <Text style={styles.title}>Profile & settings</Text>
-                <View style={styles.iconBtn} />
+                <Text style={styles.title}>Profile &amp; settings</Text>
+                <Text style={styles.headerSub}>{connectionLabel} · {BrandDisplayName}</Text>
             </View>
 
-            <ScrollView contentContainerStyle={{ paddingBottom: 40 }}>
-                <View style={styles.profileBlock}>
+            <ScrollView style={styles.body} contentContainerStyle={styles.scrollContent} showsVerticalScrollIndicator={false}>
+                <View style={styles.profileCard}>
                     <View style={styles.avBig}><Text style={styles.avBigText}>{initials}</Text></View>
                     <Text style={styles.name}>{displayName}</Text>
                     <Text style={styles.email}>{email}</Text>
@@ -134,24 +145,53 @@ export default function ProfileScreen() {
                 <Text style={styles.sectionLabel}>PREFERENCES</Text>
                 <View style={styles.group}>
                     <SettingRow
-                        icon={<Icons.Sparkle size={16} color={Colors.ink2} strokeWidth={2} />}
+                        first
+                        icon={<Icons.Sparkle size={16} color={Colors.brand} strokeWidth={2} />}
                         label="Default agent"
                         sub="Who answers when you don't @mention"
-                        value={defaultAgentName || 'Sage'}
+                        value={defaultAgentName || 'Auto'}
                         onPress={() => setAgentPickerOpen(true)}
                     />
-                    <SettingRow
-                        icon={<Icons.Sliders size={16} color={Colors.ink2} strokeWidth={2} />}
-                        label="Appearance"
-                        value={APPEARANCE_LABEL[appearance]}
-                        onPress={() => CycleAppearance()}
-                    />
+                    <View style={styles.appearanceBlock}>
+                        <Pressable
+                            testID="setting-appearance"
+                            style={styles.appearanceHeader}
+                            onPress={() => CycleAppearance()}
+                        >
+                            <View style={styles.rowIcon}>
+                                <Icons.Sliders size={16} color={Colors.brand} strokeWidth={2} />
+                            </View>
+                            <View style={{ flex: 1 }}>
+                                <Text style={styles.rowLabel}>Appearance</Text>
+                                <Text style={styles.rowSub}>Theme palette for light &amp; dark mode</Text>
+                            </View>
+                            <Text style={styles.rowValue}>{APPEARANCE_LABEL[Appearance]}</Text>
+                        </Pressable>
+                        <View style={styles.segmentTrack}>
+                            {(['system', 'light', 'dark'] as const).map((mode) => {
+                                const selected = Appearance === mode;
+                                return (
+                                    <Pressable
+                                        key={mode}
+                                        accessibilityRole="button"
+                                        accessibilityState={{ selected }}
+                                        style={[styles.segmentPill, selected && styles.segmentPillActive]}
+                                        onPress={() => SetAppearance(mode)}
+                                    >
+                                        <Text style={[styles.segmentText, selected && styles.segmentTextActive]}>
+                                            {APPEARANCE_LABEL[mode]}
+                                        </Text>
+                                    </Pressable>
+                                );
+                            })}
+                        </View>
+                    </View>
                     <ToggleRow
                         icon={<Icons.Mic size={16} color={Colors.ink2} strokeWidth={2} />}
                         label="Voice responses"
                         sub="Speak agent replies aloud"
-                        value={!!voiceOn}
-                        onToggle={() => setVoiceOn(!voiceOn)}
+                        value={voiceOn}
+                        onToggle={() => SetVoiceResponses(!voiceOn)}
                     />
                     <ToggleRow
                         icon={<Icons.Plus size={16} color={Colors.ink2} strokeWidth={2} />}
@@ -165,23 +205,29 @@ export default function ProfileScreen() {
                 <Text style={styles.sectionLabel}>ACCOUNT</Text>
                 <View style={styles.group}>
                     <ToggleRow
-                        icon={<Icons.Pin size={16} color={Colors.ink2} />}
+                        first
+                        icon={<Icons.Shield size={16} color={Colors.ink2} strokeWidth={2} />}
                         label="Face ID app lock"
                         sub={biometricAvailable ? 'Lock when app goes to background' : 'Not available on this device'}
                         value={!!faceIdOn && biometricAvailable}
                         disabled={!biometricAvailable}
                         onToggle={handleFaceIdToggle}
                     />
-                    <SettingRow icon={<Icons.Database size={16} color={Colors.ink2} strokeWidth={2} />} label="Connected workspace" sub={workspaceHost} arrow />
-                    <SettingRow icon={<Icons.Search size={16} color={Colors.ink2} strokeWidth={2} />} label="Help & feedback" arrow />
+                    <SettingRow
+                        icon={<Icons.Server size={16} color={Colors.ink2} strokeWidth={2} />}
+                        label="Connected workspace"
+                        sub={workspaceUrl}
+                        value={connectionLabel}
+                        onPress={handleWorkspacePress}
+                    />
                 </View>
 
-                <Pressable style={styles.signOut} onPress={handleSignOut}>
+                <Pressable style={({ pressed }) => [styles.signOut, pressed && styles.rowPressed]} onPress={handleSignOut}>
                     <Text style={styles.signOutText}>Sign out</Text>
                 </Pressable>
 
                 <Text style={styles.versionFooter}>
-                    MJ Mobile · v0.1.0 · Phase 1{authMethod ? ` · ${authMethod}` : ''}
+                    {FormatAppVersionFooter(authMethod, { BrandDisplayName })}
                 </Text>
             </ScrollView>
 
@@ -200,33 +246,57 @@ export default function ProfileScreen() {
     );
 }
 
-/**
- * Tappable settings row: icon + label + optional sub-label, with an optional
- * trailing `value` and/or chevron `arrow`. Inert (non-pressable) when `onPress`
- * is omitted.
- */
-function SettingRow({ icon, label, sub, value, arrow, onPress }: { icon: React.ReactNode; label: string; sub?: string; value?: string; arrow?: boolean; onPress?: () => void }) {
+function SettingRow({ icon, label, sub, value, arrow, onPress, testID, first }: {
+    icon: React.ReactNode;
+    label: string;
+    sub?: string;
+    value?: string;
+    arrow?: boolean;
+    onPress?: () => void;
+    testID?: string;
+    first?: boolean;
+}) {
+    const { Colors } = UseTheme();
+    const styles = UseThemedStyles(createStyles);
     return (
-        <Pressable style={styles.row} onPress={onPress} disabled={!onPress}>
+        <Pressable
+            testID={testID}
+            style={({ pressed }) => [styles.row, !first && styles.rowDivider, pressed && styles.rowPressed]}
+            onPress={onPress}
+            disabled={!onPress}
+        >
             <View style={styles.rowIcon}>{icon}</View>
             <View style={{ flex: 1 }}>
                 <Text style={styles.rowLabel}>{label}</Text>
-                {sub ? <Text style={styles.rowSub}>{sub}</Text> : null}
+                {sub ? <Text style={styles.rowSub} numberOfLines={1}>{sub}</Text> : null}
             </View>
             {value ? <Text style={styles.rowValue}>{value}</Text> : null}
-            {(value || arrow) ? <Icons.ChevronRight size={14} color={Colors.ink3} strokeWidth={2} /> : null}
+            {(value || arrow) && onPress ? <Icons.ChevronRight size={14} color={Colors.ink3} strokeWidth={2} /> : null}
         </Pressable>
     );
 }
 
-/**
- * Settings row with a trailing on/off switch; the whole row toggles `value` via
- * `onToggle`. When `disabled`, the row is dimmed and non-interactive (used when
- * a feature — e.g. Face ID — isn't available on the device).
- */
-function ToggleRow({ icon, label, sub, value, onToggle, disabled }: { icon: React.ReactNode; label: string; sub?: string; value: boolean; onToggle: () => void; disabled?: boolean }) {
+function ToggleRow({ icon, label, sub, value, onToggle, disabled, first }: {
+    icon: React.ReactNode;
+    label: string;
+    sub?: string;
+    value: boolean;
+    onToggle: () => void;
+    disabled?: boolean;
+    first?: boolean;
+}) {
+    const styles = UseThemedStyles(createStyles);
     return (
-        <Pressable style={[styles.row, disabled && styles.rowDisabled]} onPress={onToggle} disabled={disabled}>
+        <Pressable
+            style={({ pressed }) => [
+                styles.row,
+                !first && styles.rowDivider,
+                disabled && styles.rowDisabled,
+                pressed && !disabled && styles.rowPressed,
+            ]}
+            onPress={onToggle}
+            disabled={disabled}
+        >
             <View style={styles.rowIcon}>{icon}</View>
             <View style={{ flex: 1 }}>
                 <Text style={styles.rowLabel}>{label}</Text>
@@ -239,53 +309,126 @@ function ToggleRow({ icon, label, sub, value, onToggle, disabled }: { icon: Reac
     );
 }
 
-const styles = StyleSheet.create({
-    safe: { flex: 1, backgroundColor: Colors.bg },
-    header: { height: 56, flexDirection: 'row', alignItems: 'center', paddingHorizontal: 14 },
-    iconBtn: { width: 38, height: 38, alignItems: 'center', justifyContent: 'center', borderRadius: Radius.md },
-    title: { flex: 1, textAlign: 'center', fontSize: 15, fontWeight: Type.semibold, color: Colors.ink },
+const createStyles = (Colors: MobileColorPalette) => StyleSheet.create({
+    safe: { flex: 1, backgroundColor: Colors.surface },
+    body: { flex: 1, backgroundColor: Colors.bg },
+    scrollContent: { paddingTop: 14, paddingBottom: 36 },
+    header: {
+        paddingHorizontal: 18,
+        paddingTop: 10,
+        paddingBottom: 12,
+        backgroundColor: Colors.surface,
+        borderBottomWidth: StyleSheet.hairlineWidth,
+        borderBottomColor: Colors.line2,
+    },
+    title: { fontSize: 22, fontWeight: Type.bold, letterSpacing: -0.4, color: Colors.ink },
+    headerSub: { fontSize: 12.5, color: Colors.ink3, marginTop: 2 },
 
-    profileBlock: { alignItems: 'center', paddingHorizontal: 24, paddingBottom: 18 },
-    avBig: { width: 78, height: 78, borderRadius: 39, backgroundColor: Colors.warn, alignItems: 'center', justifyContent: 'center', ...Shadow.cardLarge },
-    avBigText: { color: Colors.inverse, fontSize: 30, fontWeight: '700' },
-    name: { fontSize: 22, fontWeight: '700', letterSpacing: -0.4, marginTop: 14, color: Colors.ink },
-    email: { fontSize: 13.5, color: Colors.ink3, marginTop: 4 },
-    orgPill: { flexDirection: 'row', alignItems: 'center', gap: 6, marginTop: 12, paddingHorizontal: 11, paddingVertical: 6, backgroundColor: Colors.surface, borderWidth: StyleSheet.hairlineWidth, borderColor: Colors.line2, borderRadius: 999 },
-    orgDot: { width: 8, height: 8, borderRadius: 4, backgroundColor: Colors.brand },
-    orgText: { fontSize: 12.5, color: Colors.ink2, fontWeight: Type.medium },
+    profileCard: {
+        alignItems: 'center',
+        marginHorizontal: 16,
+        paddingVertical: 22,
+        paddingHorizontal: 20,
+        backgroundColor: Colors.surface,
+        borderRadius: Radius.lg,
+        borderWidth: StyleSheet.hairlineWidth,
+        borderColor: Colors.line2,
+        ...Shadow.card,
+    },
+    avBig: {
+        width: 74,
+        height: 74,
+        borderRadius: 37,
+        backgroundColor: Colors.brand,
+        alignItems: 'center',
+        justifyContent: 'center',
+        ...Shadow.cardLarge,
+    },
+    avBigText: { color: Colors.inverse, fontSize: 28, fontWeight: '700' },
+    name: { fontSize: 21, fontWeight: '700', letterSpacing: -0.4, marginTop: 12, color: Colors.ink },
+    email: { fontSize: 13.5, color: Colors.ink2, marginTop: 3 },
+    orgPill: {
+        flexDirection: 'row',
+        alignItems: 'center',
+        gap: 6,
+        marginTop: 12,
+        paddingHorizontal: 12,
+        paddingVertical: 5,
+        backgroundColor: Colors.bg,
+        borderWidth: StyleSheet.hairlineWidth,
+        borderColor: Colors.line2,
+        borderRadius: 999,
+    },
+    orgDot: { width: 7, height: 7, borderRadius: 3.5, backgroundColor: Colors.positive },
+    orgText: { fontSize: 12, color: Colors.ink2, fontWeight: Type.semibold },
 
-    sectionLabel: { paddingHorizontal: 22, paddingTop: 16, paddingBottom: 8, fontSize: 11, fontWeight: '700', color: Colors.ink3, letterSpacing: 1.4 },
-    group: { backgroundColor: Colors.surface, borderWidth: StyleSheet.hairlineWidth, borderColor: Colors.line2, borderRadius: Radius.lg, marginHorizontal: 14, marginBottom: 12, ...Shadow.card, overflow: 'hidden' },
+    sectionLabel: { paddingHorizontal: 20, paddingTop: 20, paddingBottom: 8, fontSize: 11.5, fontWeight: '700', color: Colors.ink3, letterSpacing: 1.3 },
+    group: {
+        backgroundColor: Colors.surface,
+        borderWidth: StyleSheet.hairlineWidth,
+        borderColor: Colors.line2,
+        borderRadius: Radius.lg,
+        marginHorizontal: 16,
+        ...Shadow.card,
+        overflow: 'hidden',
+    },
 
-    row: { flexDirection: 'row', alignItems: 'center', gap: 12, paddingVertical: 12, paddingHorizontal: 14, borderTopWidth: StyleSheet.hairlineWidth, borderTopColor: Colors.line2 },
+    row: { flexDirection: 'row', alignItems: 'center', gap: 12, paddingVertical: 13, paddingHorizontal: 14 },
+    rowDivider: { borderTopWidth: StyleSheet.hairlineWidth, borderTopColor: Colors.line2 },
+    rowPressed: { backgroundColor: Colors.surface2 },
     rowDisabled: { opacity: 0.5 },
-    rowIcon: { width: 30, height: 30, borderRadius: 8, backgroundColor: Colors.surface2, alignItems: 'center', justifyContent: 'center' },
+    rowIcon: { width: 32, height: 32, borderRadius: 9, backgroundColor: Colors.surface2, alignItems: 'center', justifyContent: 'center' },
     rowLabel: { fontSize: 14.5, fontWeight: Type.medium, color: Colors.ink },
     rowSub: { fontSize: 12, color: Colors.ink3, marginTop: 1 },
-    rowValue: { fontSize: 13, color: Colors.ink3 },
+    rowValue: { fontSize: 13, fontWeight: Type.medium, color: Colors.ink2 },
 
-    toggle: { width: 42, height: 26, borderRadius: 13, backgroundColor: Colors.brand, padding: 2 },
-    toggleOff: { backgroundColor: 'rgba(7,25,39,0.15)' },
-    toggleKnob: { width: 22, height: 22, borderRadius: 11, backgroundColor: Colors.surface, alignSelf: 'flex-end', ...Shadow.card },
+    appearanceBlock: {
+        borderTopWidth: StyleSheet.hairlineWidth,
+        borderTopColor: Colors.line2,
+        paddingVertical: 13,
+        paddingHorizontal: 14,
+        gap: 10,
+    },
+    appearanceHeader: { flexDirection: 'row', alignItems: 'center', gap: 12 },
+    segmentTrack: {
+        flexDirection: 'row',
+        backgroundColor: Colors.surface2,
+        borderRadius: Radius.md,
+        padding: 3,
+        gap: 3,
+    },
+    segmentPill: {
+        flex: 1,
+        paddingVertical: 7,
+        borderRadius: Radius.sm,
+        alignItems: 'center',
+        justifyContent: 'center',
+    },
+    segmentPillActive: {
+        backgroundColor: Colors.brand,
+        ...Shadow.card,
+    },
+    segmentText: { fontSize: 12.5, fontWeight: Type.semibold, color: Colors.ink2 },
+    segmentTextActive: { color: Colors.inverse },
+
+    toggle: { width: 44, height: 26, borderRadius: 13, backgroundColor: Colors.brand, padding: 2 },
+    toggleOff: { backgroundColor: Colors.line3 },
+    toggleKnob: { width: 22, height: 22, borderRadius: 11, backgroundColor: '#ffffff', alignSelf: 'flex-end', ...Shadow.card },
     toggleKnobOff: { alignSelf: 'flex-start' },
 
-    signOut: { margin: 14, padding: 14, backgroundColor: Colors.surface, borderWidth: StyleSheet.hairlineWidth, borderColor: Colors.line2, borderRadius: Radius.lg, alignItems: 'center' },
+    signOut: {
+        marginHorizontal: 16,
+        marginTop: 22,
+        marginBottom: 12,
+        padding: 14,
+        backgroundColor: Colors.surface,
+        borderWidth: StyleSheet.hairlineWidth,
+        borderColor: Colors.line2,
+        borderRadius: Radius.lg,
+        alignItems: 'center',
+        ...Shadow.card,
+    },
     signOutText: { fontSize: 14.5, fontWeight: Type.semibold, color: Colors.danger },
 
-    versionFooter: { textAlign: 'center', fontSize: 11, color: Colors.ink3, marginTop: 8 },
-
-    modalBackdrop: { flex: 1, backgroundColor: 'rgba(7,25,39,0.35)', justifyContent: 'flex-end' },
-    modalSheet: { backgroundColor: Colors.bg, borderTopLeftRadius: Radius.xxl, borderTopRightRadius: Radius.xxl, paddingHorizontal: 18, paddingTop: 10, paddingBottom: 28, maxHeight: '70%' },
-    modalHandle: { alignSelf: 'center', width: 38, height: 4, borderRadius: 2, backgroundColor: Colors.line2, marginBottom: 12 },
-    modalTitle: { fontSize: 18, fontWeight: '700', color: Colors.ink },
-    modalSub: { fontSize: 13, color: Colors.ink3, marginTop: 2, marginBottom: 10 },
-    modalLoading: { paddingVertical: 28, alignItems: 'center' },
-    modalList: { flexGrow: 0 },
-    agentRow: { flexDirection: 'row', alignItems: 'center', gap: 12, paddingVertical: 11 },
-    agentAv: { width: 34, height: 34, borderRadius: 17, alignItems: 'center', justifyContent: 'center' },
-    agentAvText: { color: Colors.inverse, fontSize: 14, fontWeight: '700' },
-    agentName: { flex: 1, fontSize: 15, color: Colors.ink, fontWeight: Type.medium },
-    agentCheck: { fontSize: 16, color: Colors.brand, fontWeight: '700' },
-    modalClose: { marginTop: 12, padding: 13, backgroundColor: Colors.surface, borderWidth: StyleSheet.hairlineWidth, borderColor: Colors.line2, borderRadius: Radius.lg, alignItems: 'center' },
-    modalCloseText: { fontSize: 14.5, fontWeight: Type.semibold, color: Colors.ink },
+    versionFooter: { textAlign: 'center', fontSize: 11.5, color: Colors.ink3, marginTop: 4 },
 });

@@ -280,7 +280,11 @@ function buildGuardedFieldInsertSQL(
    );
 }
 
-/** Emits a guarded `INSERT INTO EntityIndexField` resolving the parent `Active` row by `(EntityID, Name)`. */
+/**
+ * Emits a guarded `INSERT INTO EntityIndexField` resolving the parent row by `(EntityID, Name)`.
+ * The parent must carry `parentStatus`: `Active` for catalog indexes, `Proposed` when the parent row
+ * was just inserted as a proposal. A host's `Rejected` row of the same name never matches either.
+ */
 export function BuildNamedFieldInsertSQL(
    dialect: SQLDialect,
    indexTable: string,
@@ -289,12 +293,13 @@ export function BuildNamedFieldInsertSQL(
    indexName: string,
    field: DesiredEntityIndexField,
    newId: () => string,
+   parentStatus: 'Active' | 'Proposed' = 'Active',
 ): string {
    const q = (name: string) => dialect.QuoteIdentifier(name);
    const parentWhere =
       `ei.${q('EntityID')} = ${dialect.QuoteStringLiteral(entityID)} ` +
       `AND ei.${q('Name')} = ${FormatSQLStringLiteral(dialect, indexName)} ` +
-      `AND ${BuildStatusPredicate(dialect, 'ei', ['Active'])}`;
+      `AND ${BuildStatusPredicate(dialect, 'ei', [parentStatus])}`;
    return buildGuardedFieldInsertSQL(dialect, indexTable, fieldTable, parentWhere, field, newId);
 }
 

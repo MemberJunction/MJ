@@ -28,6 +28,7 @@ class InMemoryLedger implements LedgerOperations {
         this.seen.set(key, messageID);
         return { Kind: 'Reserved' };
     }
+    public async FindConfirmedOwner(_topicID: string, key: string): Promise<string | null> { return this.seen.get(key) ?? null; }
     public async Confirm(): Promise<boolean> { return true; }
     public async Release(_topicID: string, key: string): Promise<boolean> {
         this.seen.delete(key);

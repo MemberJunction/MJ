@@ -110,6 +110,116 @@ describe('FrameSampler', () => {
         });
     });
 
+    describe('MaxFrameBytes', () => {
+        function stubEncodedSize(
+            canvas: FakeDom['Canvases'][number],
+            sizeFor: (info: { Width: number; Height: number; MimeType: string; Quality: number | undefined }) => number
+        ): void {
+            const orig = canvas.toDataURL.bind(canvas);
+            canvas.toDataURL = (mimeType: string, quality?: number): string => {
+                orig(mimeType, quality);
+                const size = sizeFor({ Width: canvas.width, Height: canvas.height, MimeType: mimeType, Quality: quality });
+                return `data:${mimeType};base64,${'A'.repeat(size)}`;
+            };
+        }
+
+        it('fast path: emits immediately with one draw and encode when within budget or unbounded', () => {
+            start({ MaxFrameBytes: 100 });
+            vi.advanceTimersByTime(1000);
+            expect(frames).toHaveLength(1);
+            expect(dom.Canvases[0].Draws).toHaveLength(1);
+            expect(dom.Canvases[0].Encodes).toHaveLength(1);
+
+            start({ MaxFrameBytes: () => undefined });
+            vi.advanceTimersByTime(1000);
+            expect(dom.Canvases[1].Draws).toHaveLength(1);
+            expect(dom.Canvases[1].Encodes).toHaveLength(1);
+
+            start({ MaxFrameBytes: 0 });
+            vi.advanceTimersByTime(1000);
+            expect(dom.Canvases[2].Draws).toHaveLength(1);
+            expect(dom.Canvases[2].Encodes).toHaveLength(1);
+        });
+
+        it('steps down JPEG quality (0.8 -> 0.6 -> 0.45) before downscaling dimensions', () => {
+            start({ MaxFrameBytes: 500 });
+            const canvas = dom.Canvases[0];
+            stubEncodedSize(canvas, ({ Quality }) => {
+                if (Quality === 0.8) return 900;
+                if (Quality === 0.6) return 650;
+                return 420;
+            });
+            vi.advanceTimersByTime(1000);
+            expect(frames).toHaveLength(1);
+            expect(frames[0]).toMatchObject({ Width: 1280, Height: 720 });
+            expect(frames[0].Data).toHaveLength(420);
+            expect(canvas.Draws).toHaveLength(1);
+            expect(canvas.Encodes.map((e) => e.Quality)).toEqual([0.8, 0.6, 0.45]);
+        });
+
+        it('skips quality steps >= the starting JPEG quality', () => {
+            start({ Quality: 0.55, MaxFrameBytes: 500 });
+            const canvas = dom.Canvases[0];
+            stubEncodedSize(canvas, ({ Quality }) => (Quality === 0.55 ? 800 : 400));
+            vi.advanceTimersByTime(1000);
+            expect(frames).toHaveLength(1);
+            expect(canvas.Encodes.map((e) => e.Quality)).toEqual([0.55, 0.45]);
+        });
+
+        it('downscales dimensions by 0.75 after JPEG quality steps when still over budget', () => {
+            start({ MaxFrameBytes: 500 });
+            const canvas = dom.Canvases[0];
+            stubEncodedSize(canvas, ({ Width }) => (Width <= 960 ? 450 : 900));
+            vi.advanceTimersByTime(1000);
+            expect(frames).toHaveLength(1);
+            expect(frames[0]).toMatchObject({ Width: 960, Height: 540 });
+            expect(frames[0].Data).toHaveLength(450);
+            expect(canvas.Encodes.map((e) => e.Quality)).toEqual([0.8, 0.6, 0.45, 0.45]);
+            expect(canvas.Draws).toEqual([
+                { Width: 1280, Height: 720 },
+                { Width: 960, Height: 540 },
+            ]);
+        });
+
+        it('for PNG, skips quality step-down and downscales dimensions directly', () => {
+            start({ MimeType: 'image/png', Quality: 0.8, MaxFrameBytes: 500 });
+            const canvas = dom.Canvases[0];
+            stubEncodedSize(canvas, ({ Width }) => (Width <= 960 ? 350 : 800));
+            vi.advanceTimersByTime(1000);
+            expect(frames).toHaveLength(1);
+            expect(frames[0]).toMatchObject({ MimeType: 'image/png', Width: 960, Height: 540 });
+            expect(canvas.Draws).toEqual([
+                { Width: 1280, Height: 720 },
+                { Width: 960, Height: 540 },
+            ]);
+            expect(canvas.Encodes).toHaveLength(2);
+        });
+
+        it('stops at the 320 px longer-side floor and emits nothing when still oversized', () => {
+            start({ MaxFrameBytes: 100 });
+            const canvas = dom.Canvases[0];
+            stubEncodedSize(canvas, () => 500);
+            vi.advanceTimersByTime(1000);
+            expect(frames).toHaveLength(0);
+            const lastDraw = canvas.Draws.at(-1);
+            expect(lastDraw).toEqual({ Width: 320, Height: 180 });
+        });
+
+        it('reads a dynamic MaxFrameBytes getter on every tick', () => {
+            let limit = 1000;
+            start({ MaxFrameBytes: () => limit });
+            const canvas = dom.Canvases[0];
+            stubEncodedSize(canvas, ({ Width }) => (Width <= 960 ? 400 : 800));
+
+            vi.advanceTimersByTime(1000);
+            expect(frames[0]).toMatchObject({ Width: 1280, Height: 720 });
+
+            limit = 500;
+            vi.advanceTimersByTime(1000);
+            expect(frames[1]).toMatchObject({ Width: 960, Height: 540 });
+        });
+    });
+
     describe('Start and Stop', () => {
         it('Stop ends the frames and releases the elements, but leaves the stream running', () => {
             const sampler = start();
@@ -143,6 +253,21 @@ describe('FrameSampler', () => {
             expect(sampler.IsRunning).toBe(false);
             expect(warn).toHaveBeenCalledTimes(1);
             warn.mockRestore();
+        });
+
+        it('CaptureNow emits one frame immediately while running and returns false when stopped', () => {
+            const sampler = new FrameSampler(stream, { Rate: 1 / 3, OnFrame: (frame) => frames.push(frame) });
+            expect(sampler.CaptureNow()).toBe(false);
+            expect(frames).toHaveLength(0);
+
+            expect(sampler.Start()).toBe(true);
+            dom.Videos.at(-1)?.SetFrameSize(1280, 720);
+            expect(sampler.CaptureNow()).toBe(true);
+            expect(frames).toHaveLength(1);
+
+            sampler.Stop();
+            expect(sampler.CaptureNow()).toBe(false);
+            expect(frames).toHaveLength(1);
         });
     });
 });

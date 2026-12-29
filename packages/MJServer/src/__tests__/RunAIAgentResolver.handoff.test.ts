@@ -16,6 +16,7 @@
 import 'reflect-metadata';
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import type { PubSubEngine } from 'type-graphql';
+import { PubSub } from 'graphql-subscriptions';
 import type { ExecuteAgentResult } from '@memberjunction/ai-core-plus';
 import type { FollowHandoffsInput } from '@memberjunction/ai-agents';
 
@@ -78,6 +79,7 @@ interface ResolverSeams {
     validateAgent: Fn;
     persistInFlightAgentFailure: Fn;
     sendFeedbackRequestNotification: Fn;
+    createCompletionNotification: Fn;
 }
 
 function makeResolver(userOverride: Record<string, unknown> = USER): {
@@ -95,6 +97,7 @@ function makeResolver(userOverride: Record<string, unknown> = USER): {
     seams.validateAgent = vi.fn().mockResolvedValue({ ID: 'agent-sage', Name: 'Sage' });
     seams.persistInFlightAgentFailure = vi.fn().mockResolvedValue(undefined);
     seams.sendFeedbackRequestNotification = vi.fn().mockResolvedValue(undefined);
+    seams.createCompletionNotification = vi.fn().mockResolvedValue(undefined);
     return { resolver, seams };
 }
 
@@ -141,7 +144,7 @@ afterEach(() => {
     vi.restoreAllMocks();
 });
 
-describe('RunAIAgentResolver — handoffChain gating', () => {
+describe('RunAIAgentResolver — notifications and handoffChain gating', () => {
     const defaultAgentReturn = {
         agentResult: {
             success: true,
@@ -155,6 +158,31 @@ describe('RunAIAgentResolver — handoffChain gating', () => {
         agentResponseDetailId: 'detail-sage',
         conversationId: 'conv-1',
     };
+
+    it.each([
+        { feedbackRequestId: 'request-1', questions: 1, completions: 0 },
+        { feedbackRequestId: undefined, questions: 0, completions: 1 },
+    ])('announces an artifact turn once with feedbackRequestId=$feedbackRequestId', async ({ feedbackRequestId, questions, completions }) => {
+        const { resolver, seams } = makeResolver();
+        hoisted.runAgentInConversation.mockResolvedValue({
+            ...defaultAgentReturn,
+            agentResult: { ...defaultAgentReturn.agentResult, feedbackRequestId },
+            artifactInfo: { artifactId: 'artifact-1', versionId: 'version-1', versionNumber: 1 },
+        });
+
+        const response = await resolver.RunAIAgentFromConversationDetail(
+            'detail-user', 'agent-sage', makeContext(), 'session-1', new PubSub(),
+            undefined, undefined, undefined, undefined, undefined, undefined,
+            true, true, // createArtifacts and createNotification
+        );
+
+        expect(response.success).toBe(true);
+        expect(seams.sendFeedbackRequestNotification).toHaveBeenCalledTimes(questions);
+        expect(seams.createCompletionNotification).toHaveBeenCalledTimes(completions);
+        if (feedbackRequestId) {
+            expect(seams.sendFeedbackRequestNotification.mock.calls[0][0]).toMatchObject({ feedbackRequestId });
+        }
+    });
 
     it('passes handoffChain: [] for an interactive user in RunAIAgentFromConversationDetail and RunAIAgent', async () => {
         hoisted.runAgentInConversation.mockResolvedValue(defaultAgentReturn);
@@ -310,6 +338,7 @@ describe('RunAIAgentResolver — FollowHandoffs & PubSub ordering', () => {
                     payload: { routed: true },
                     handoff: handoffPayload,
                 } as unknown as ExecuteAgentResult,
+                artifactInfo: { artifactId: 'source-draft', versionId: 'source-v1', versionNumber: 1 },
                 agentResponseDetailId: 'detail-sage',
                 conversationId: 'conv-1',
             };
@@ -366,6 +395,7 @@ describe('RunAIAgentResolver — FollowHandoffs & PubSub ordering', () => {
                 preset: null,
                 presetSource: 'None' as const,
                 agentResult: finalHopResult,
+                artifactInfo: { artifactId: 'target-draft', versionId: 'target-v1', versionNumber: 1 },
             };
 
             await input.hooks?.OnHopEnd?.(hopInfo, outcome);
@@ -382,6 +412,8 @@ describe('RunAIAgentResolver — FollowHandoffs & PubSub ordering', () => {
 
         const response = await resolver.RunAIAgentFromConversationDetail(
             'detail-user', 'agent-sage', makeContext(), 'session-1', pubSub,
+            undefined, undefined, undefined, undefined, undefined, undefined,
+            true, true, // createArtifacts and createNotification
         );
 
         expect(response.success).toBe(true);
@@ -427,8 +459,10 @@ describe('RunAIAgentResolver — FollowHandoffs & PubSub ordering', () => {
         expect(targetComplete).toBeDefined();
         expect((targetComplete!.data as { agentRunId: string }).agentRunId).toBe('run-director');
 
-        // Verify OnHopEnd triggered post-execution notifications for the hop
+        // The handoff and the question both have draft artifacts. Only the question is actionable.
         expect(seams.sendFeedbackRequestNotification).toHaveBeenCalledTimes(1);
+        expect(seams.sendFeedbackRequestNotification.mock.calls[0][0]).toMatchObject({ feedbackRequestId: 'req-hop-1' });
+        expect(seams.createCompletionNotification).not.toHaveBeenCalled();
     });
 
     it('preserves mutated sourceResult.agentRun.Message (refusal notice) in returned and published results when FollowHandoffs refuses hop 0', async () => {

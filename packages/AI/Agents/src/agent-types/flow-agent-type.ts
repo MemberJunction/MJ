@@ -12,6 +12,7 @@
  */
 
 import { RegisterClass, SafeExpressionEvaluator, UUIDsEqual, UUIDSet } from '@memberjunction/global';
+import { SelectOutgoingEdges, type ConditionHold, type IConditionEvaluator } from '@memberjunction/graph';
 import {
     CollectDecisionStepKeys,
     DecisionHoldReason,
@@ -20,17 +21,14 @@ import {
     ReadFlowDecisionStepConfiguration,
     ResolveDecisionState,
     ResolveDecisionStepAnswers,
-    SelectOutgoingEdges,
     type AgentDecisionAnswerSummary,
-    type ConditionHold,
     type DecisionStepAnswers,
     type FlowCompileResult,
     type FlowDecisionStepConfiguration,
     type GraphDecisions,
-    type IConditionEvaluator,
     type TaskGraphSpec,
 } from '@memberjunction/ai-core-plus';
-import { AIEngineGraphRepository, SafeConditionEvaluator } from './flow-graph-adapters';
+import { AIEngineGraphRepository, EnsureFlowStepCatalogForProvider, GetFlowStepActionsForProvider, GetFlowStepCatalogForProvider, SafeConditionEvaluator } from './flow-graph-adapters';
 import {
     CompileAndValidateFlowAgent,
     FindDispatcherOnlyFlowSteps,
@@ -40,7 +38,7 @@ import {
 import { BaseAgentType, type AgentTypeExecutionRouting } from './base-agent-type';
 import { AIPromptRunResult, BaseAgentNextStep, AIPromptParams, AgentPayloadChangeRequest, AgentAction, ExecuteAgentParams, AgentConfiguration, ForEachOperation, WhileOperation, type LoopBodyActionStep } from '@memberjunction/ai-core-plus';
 import { SanitizeToolName } from '../native-tools/action-tool-builder';
-import { LogError, LogStatus, LogStatusEx, IsVerboseLoggingEnabled } from '@memberjunction/core';
+import { LogError, LogStatus, LogStatusEx, IsVerboseLoggingEnabled, type IMetadataProvider, type UserInfo } from '@memberjunction/core';
 import { MJAIAgentStepEntity, MJAIAgentStepPathEntity } from '@memberjunction/core-entities';
 import { MJAIPromptEntityExtended } from "@memberjunction/ai-core-plus";
 import { ActionResult } from '@memberjunction/actions-base';
@@ -116,6 +114,8 @@ export type FlowExecutionMode = 'dispatch' | 'inRun';
 export class FlowExecutionState {
     /** The agent ID for this flow execution */
     agentId: string;  // case-violation-ok-legacy-back-compat: object literals are assigned to this class, so an accessor stub changes what they must supply
+    provider?: IMetadataProvider;  // case-violation-ok-legacy-back-compat: per-run provider binding for isolated Flow traversal (Astra R5-H3)
+    contextUser?: UserInfo;  // case-violation-ok-legacy-back-compat: per-run principal for user-scoped secondary provider catalogs (Astra R10-H5)
 
     /** The current step being executed */
     currentStepId?: string;  // case-violation-ok-legacy-back-compat: an accessor cannot be optional, so a stub would turn this into a required member
@@ -320,6 +320,9 @@ export class FlowAgentType extends BaseAgentType {
      */
     public async InitializeAgentTypeState<ATS = any, P = any>(params: ExecuteAgentParams<any, P>): Promise<ATS> {
         const flowState = new FlowExecutionState(params.agent.ID);
+        flowState.provider = params.provider;
+        flowState.contextUser = params.contextUser;
+        await EnsureFlowStepCatalogForProvider(params.provider, params.contextUser);
         return flowState as ATS;
     }
 
@@ -378,7 +381,7 @@ export class FlowAgentType extends BaseAgentType {
 
             // If no current step, this should have been handled by DetermineInitialStep
             if (!flowState.currentStepId) {
-                const startingSteps = await this.getStartingSteps(params.agent.ID);
+                const startingSteps = await this.getStartingSteps(params.agent.ID, flowState.provider ?? params.provider, flowState.contextUser ?? params.contextUser);
                 
                 if (startingSteps.length === 0) {
                     return this.createNextStep('Failed', {
@@ -394,7 +397,7 @@ export class FlowAgentType extends BaseAgentType {
             }
             
             // Get current step to check if it was a Prompt step
-            const currentStep = await this.getStepById(flowState.currentStepId);
+            const currentStep = await this.getStepById(flowState.currentStepId, flowState.provider ?? params.provider, flowState.contextUser ?? params.contextUser);
 
             // If current step was a Prompt, update payload with the prompt result
             if (currentStep?.StepType === 'Prompt' && promptResult) {
@@ -470,7 +473,7 @@ export class FlowAgentType extends BaseAgentType {
             // Pass params to enable data/context access in path conditions (Phase 1)
             const selection = await this.getValidPaths(flowState.currentStepId, payload, flowState, params);
             if (selection.HoldReason) {
-                return this.stopOnHeldPath(flowState.currentStepId, selection.HoldReason, payload);
+                return this.stopOnHeldPath(flowState.currentStepId, selection.HoldReason, payload, flowState.provider ?? params.provider, flowState.contextUser ?? params.contextUser);
             }
             const paths = selection.Paths;
 
@@ -491,8 +494,10 @@ export class FlowAgentType extends BaseAgentType {
                 });
             }
             
+            const stepProvider = flowState.provider ?? params.provider;
+            const stepUser = flowState.contextUser ?? params.contextUser;
             // Get the destination step for the highest priority path
-            const nextStep = await this.getStepById(paths[0].DestinationStepID);
+            const nextStep = await this.getStepById(paths[0].DestinationStepID, stepProvider, stepUser);
             
             if (!nextStep) {
                 return this.createNextStep('Failed', {
@@ -509,7 +514,7 @@ export class FlowAgentType extends BaseAgentType {
             if (nextStep.Status !== 'Active') {
                 // Step is disabled or pending - find next valid path
                 for (let i = 1; i < paths.length; i++) {
-                    const alternateStep = await this.getStepById(paths[i].DestinationStepID);
+                    const alternateStep = await this.getStepById(paths[i].DestinationStepID, stepProvider, stepUser);
                     if (alternateStep && alternateStep.Status === 'Active') {
                         return await this.createStepForFlowNode(params, alternateStep, payload, flowState);
                     }
@@ -581,32 +586,17 @@ export class FlowAgentType extends BaseAgentType {
         }
     }
     
-    /**
-     * Gets all starting steps for an agent
-     * 
-     * @private
-     */
-    private async getStartingSteps(agentId: string): Promise<MJAIAgentStepEntity[]> {
-        const steps = AIEngine.Instance.GetAgentSteps(agentId, 'Active');
+    private async getStartingSteps(agentId: string, provider?: IMetadataProvider, contextUser?: UserInfo): Promise<MJAIAgentStepEntity[]> {
+        const steps = GetFlowStepCatalogForProvider(provider, contextUser).GetAgentSteps(agentId, 'Active');
         return steps.filter(step => step.StartingStep).sort((a, b) => a.Name.localeCompare(b.Name));
     }
-    
-    /**
-     * Gets a step by ID
-     * 
-     * @private
-     */
-    private async getStepById(stepId: string): Promise<MJAIAgentStepEntity | null> {
-        return AIEngine.Instance.GetAgentStepByID(stepId);
+
+    private async getStepById(stepId: string, provider?: IMetadataProvider, contextUser?: UserInfo): Promise<MJAIAgentStepEntity | null> {
+        return GetFlowStepCatalogForProvider(provider, contextUser).GetAgentStepByID(stepId);
     }
-    
-    /**
-     * Gets a step by name within an agent
-     * 
-     * @private
-     */
-    private async getStepByName(agentId: string, stepName: string): Promise<MJAIAgentStepEntity | null> {
-        const steps = AIEngine.Instance.GetAgentSteps(agentId);
+
+    private async getStepByName(agentId: string, stepName: string, provider?: IMetadataProvider, contextUser?: UserInfo): Promise<MJAIAgentStepEntity | null> {
+        const steps = GetFlowStepCatalogForProvider(provider, contextUser).GetAgentSteps(agentId);
         return steps.find(step => step.Name === stepName) || null;
     }
     
@@ -648,7 +638,9 @@ export class FlowAgentType extends BaseAgentType {
         flowState: FlowExecutionState,
         params: ExecuteAgentParams<unknown, P>
     ): Promise<FlowPathSelection> {
-        const repo = new AIEngineGraphRepository(flowState.agentId);
+        const provider = flowState.provider ?? params.provider;
+        const stepUser = flowState.contextUser ?? params.contextUser;
+        const repo = new AIEngineGraphRepository(flowState.agentId, provider, stepUser);
         // The Decision hold runs BEFORE any condition is evaluated, on every step's paths: a later
         // step's condition can read an earlier Decision step's answer. A condition reading an answer
         // that is not usable is never evaluated, because `undefined === 'billing'` is a confident,
@@ -675,7 +667,7 @@ export class FlowAgentType extends BaseAgentType {
             );
         }
 
-        const byId = new Map(AIEngine.Instance.GetPathsFromStep(stepId).map(p => [p.ID, p]));
+        const byId = new Map(GetFlowStepCatalogForProvider(provider, stepUser).GetPathsFromStep(stepId).map(p => [p.ID, p]));
         return {
             Paths: selection.Edges
                 .map(e => byId.get(e.id))
@@ -708,8 +700,8 @@ export class FlowAgentType extends BaseAgentType {
      * might have been the one to take. The dispatcher holds such a fork; a walker cannot wait, so it
      * fails the run with the reason instead, and never takes a lower-ranked path in its place.
      */
-    private stopOnHeldPath<P>(stepId: string, holdReason: string, payload: P): BaseAgentNextStep<P> {
-        const stepName = AIEngine.Instance.GetAgentStepByID(stepId)?.Name ?? stepId;
+    private stopOnHeldPath<P>(stepId: string, holdReason: string, payload: P, provider?: IMetadataProvider, contextUser?: UserInfo): BaseAgentNextStep<P> {
+        const stepName = GetFlowStepCatalogForProvider(provider, contextUser).GetAgentStepByID(stepId)?.Name ?? stepId;
         return this.stopFlow(
             `Step "${stepName}" cannot choose its next step: a path from it that ranks at or above the ` +
             `others reads a decision that is not usable, because ${holdReason}. The flow stops rather than guess.`,
@@ -954,7 +946,7 @@ export class FlowAgentType extends BaseAgentType {
             // Find the next step by evaluating paths from this skipped step
             const selection = await this.getValidPaths(node.ID, payload, flowState, params);
             if (selection.HoldReason) {
-                return this.stopOnHeldPath(node.ID, selection.HoldReason, payload);
+                return this.stopOnHeldPath(node.ID, selection.HoldReason, payload, flowState.provider ?? params.provider, flowState.contextUser ?? params.contextUser);
             }
             const paths = selection.Paths;
 
@@ -968,7 +960,7 @@ export class FlowAgentType extends BaseAgentType {
             }
 
             // Get the destination step for the highest priority path
-            const nextStep = await this.getStepById(paths[0].DestinationStepID);
+            const nextStep = await this.getStepById(paths[0].DestinationStepID, flowState.provider ?? params.provider, flowState.contextUser ?? params.contextUser);
 
             if (!nextStep) {
                 return this.createNextStep('Failed', {
@@ -996,7 +988,7 @@ export class FlowAgentType extends BaseAgentType {
                 }
                 
                 // Need to get the action name
-                const actionName = await this.getActionName(node.ActionID);
+                const actionName = await this.getActionName(node.ActionID, flowState.provider ?? params.provider, flowState.contextUser ?? params.contextUser);
                 
                 
                 if (!actionName) {
@@ -1007,12 +999,13 @@ export class FlowAgentType extends BaseAgentType {
                     });
                 }
                 
-                // Check if we have output mapping configured
+                // Preserve the provider-scoped ActionID alongside the action name (Astra R9-H1)
                 const baseStep = this.createNextStep<P>('Actions', {
                     actions: [{
                         name: actionName,
-                        params: {} // Future: support parameter mapping
-                    }],
+                        params: {}, // Future: support parameter mapping
+                        actionId: node.ActionID,
+                    } as AgentAction & { actionId?: string }],
                     terminate: false,
                     newPayload: payload,
                     previousPayload: payload
@@ -1038,7 +1031,7 @@ export class FlowAgentType extends BaseAgentType {
                 }
 
                 // Need to get the sub-agent name
-                const subAgentName = await this.getAgentName(node.SubAgentID);
+                const subAgentName = await this.getAgentName(node.SubAgentID, flowState.provider ?? params.provider, flowState.contextUser ?? params.contextUser);
                 if (!subAgentName) {
                     return this.createNextStep('Failed', {
                         errorMessage: `Sub-Agent not found for step '${node.Name}'`,
@@ -1093,7 +1086,7 @@ export class FlowAgentType extends BaseAgentType {
                 return await this.convertWhileStepToOperation(node, payload, flowState, params);
 
             case 'Decision':
-                return this.createDecisionStep(node, payload);
+                return this.createDecisionStep(node, payload, flowState.provider ?? params.provider, flowState.contextUser ?? params.contextUser);
 
             case 'Human':
                 // A Human step waits for a person, which only the task-graph dispatcher can do: it
@@ -1167,8 +1160,8 @@ export class FlowAgentType extends BaseAgentType {
      * 
      * @private
      */
-    private async getActionName(actionId: string): Promise<string | null> {
-        const action = ActionEngineServer.Instance.Actions.find(a => UUIDsEqual(a.ID, actionId));
+    private async getActionName(actionId: string, provider?: IMetadataProvider, contextUser?: UserInfo): Promise<string | null> {
+        const action = GetFlowStepActionsForProvider(provider, contextUser).find(a => UUIDsEqual(a.ID, actionId));
         return action?.Name || null;
     }
 
@@ -1177,8 +1170,8 @@ export class FlowAgentType extends BaseAgentType {
      *
      * @private
      */
-    private async getAgentName(agentId: string): Promise<string | null> {
-        const agent = AIEngine.Instance.Agents.find(a => UUIDsEqual(a.ID, agentId));
+    private async getAgentName(agentId: string, provider?: IMetadataProvider, contextUser?: UserInfo): Promise<string | null> {
+        const agent = GetFlowStepCatalogForProvider(provider, contextUser).Agents.find(a => UUIDsEqual(a.ID, agentId));
         return agent?.Name || null;
     }
 
@@ -1197,12 +1190,12 @@ export class FlowAgentType extends BaseAgentType {
      * included — is refused here by the same rule (`ResolveDecisionState`), before any model is
      * asked. The step then fails as a failed call does, so its recovery path runs.
      */
-    private createDecisionStep<P>(node: MJAIAgentStepEntity, payload: P): BaseAgentNextStep<P> {
+    private createDecisionStep<P>(node: MJAIAgentStepEntity, payload: P, provider?: IMetadataProvider, contextUser?: UserInfo): BaseAgentNextStep<P> {
         const read = ReadFlowDecisionStepConfiguration(node.Configuration);
         if ('Error' in read) {
             return this.stopFlow(`Decision step "${node.Name}" cannot run: ${read.Error}.`, payload);
         }
-        const promptName = this.decisionPromptName(node);
+        const promptName = this.decisionPromptName(node, provider, contextUser);
         if (promptName === null) {
             return this.stopFlow(
                 `Decision step "${node.Name}" refers to a prompt that no longer exists (${node.PromptID}). ` +
@@ -1243,9 +1236,9 @@ export class FlowAgentType extends BaseAgentType {
      * A Decision step's prompt by name: `undefined` when it has none (BaseAgent then uses
      * `Default Decision`), `null` when the prompt it names is gone.
      */
-    private decisionPromptName(node: MJAIAgentStepEntity): string | undefined | null {
+    private decisionPromptName(node: MJAIAgentStepEntity, provider?: IMetadataProvider, contextUser?: UserInfo): string | undefined | null {
         if (!node.PromptID) return undefined;
-        return AIEngine.Instance.Prompts.find(p => UUIDsEqual(p.ID, node.PromptID))?.Name ?? null;
+        return GetFlowStepCatalogForProvider(provider, contextUser).Prompts.find(p => UUIDsEqual(p.ID, node.PromptID))?.Name ?? null;
     }
 
     /**
@@ -1263,7 +1256,7 @@ export class FlowAgentType extends BaseAgentType {
         flowState: FlowExecutionState,
         payload: P
     ): { Next: BaseAgentNextStep<P>; StepResult: FlowDecisionStepResult<P> } {
-        const node = flowState.currentStepId ? AIEngine.Instance.GetAgentStepByID(flowState.currentStepId) : null;
+        const node = flowState.currentStepId ? GetFlowStepCatalogForProvider(flowState.provider, flowState.contextUser).GetAgentStepByID(flowState.currentStepId) : null;
         const result = step.decisionResults?.[0];
         const answers = result?.success && result.answers && !Array.isArray(result.answers) ? result.answers : null;
         const outcome: FlowDecisionOutcome = answers
@@ -1370,7 +1363,8 @@ export class FlowAgentType extends BaseAgentType {
         }
         
         // Get the AIAgentStep from cached metadata
-        const stepEntity = AIEngine.Instance.GetAgentStepByID(stepId);
+        const fsState = agentTypeState as FlowExecutionState | undefined;
+        const stepEntity = GetFlowStepCatalogForProvider(fsState?.provider ?? params?.provider, fsState?.contextUser ?? params?.contextUser).GetAgentStepByID(stepId);
         
         if (!stepEntity) {
             LogError(`Failed to find AIAgentStep for input mapping: ${stepId}`);
@@ -1688,7 +1682,13 @@ export class FlowAgentType extends BaseAgentType {
         params: ExecuteAgentParams<P>,
         flowParams: FlowAgentExecuteParams | undefined
     ): void {
-        const resolved = ResolveFlowExecutionMode(flowState.agentId, Boolean(params.parentRun), flowParams?.executionMode);
+        const resolved = ResolveFlowExecutionMode(
+            flowState.agentId,
+            Boolean(params.parentRun),
+            flowParams?.executionMode,
+            flowState.provider ?? params.provider,
+            flowState.contextUser ?? params.contextUser,
+        );
         flowState.executionMode = resolved.Mode;
         flowState.executionModeReason = resolved.Reason;
     }
@@ -1791,7 +1791,7 @@ export class FlowAgentType extends BaseAgentType {
             params.agent.Name,
             params.agent.Description ?? undefined,
             params.agent.Isolation,
-            { AllowCustomStepPlaceholders: allowCustomStepPlaceholders }
+            { AllowCustomStepPlaceholders: allowCustomStepPlaceholders, Provider: params.provider, ContextUser: params.contextUser }
         );
     }
 
@@ -1838,7 +1838,7 @@ export class FlowAgentType extends BaseAgentType {
         // (startAtStep), so it cannot limit itself to what the entry reaches. A shared key would
         // leave a condition's `decisions.<key>` naming two steps, and the dispatched path refuses
         // the same flow before it starts.
-        const activeSteps = AIEngine.Instance.GetAgentSteps(flowState.agentId, 'Active') ?? [];
+        const activeSteps = GetFlowStepCatalogForProvider(flowState.provider ?? params.provider, flowState.contextUser ?? params.contextUser).GetAgentSteps(flowState.agentId, 'Active') ?? [];
         const duplicateKeys = CollectDecisionStepKeys(activeSteps).Errors;
         if (duplicateKeys.length > 0) {
             return this.stopFlow(
@@ -1878,7 +1878,7 @@ export class FlowAgentType extends BaseAgentType {
         const flowParams = params.agentTypeParams as FlowAgentExecuteParams | undefined;
         if (flowParams?.startAtStep) {
             // Validate the step belongs to this agent
-            const agentSteps = AIEngine.Instance.GetAgentSteps(flowState.agentId);
+            const agentSteps = GetFlowStepCatalogForProvider(flowState.provider ?? params.provider, flowState.contextUser ?? params.contextUser).GetAgentSteps(flowState.agentId);
             const validStep = agentSteps.find(s => UUIDsEqual(s.ID, flowParams.startAtStep!.ID));
 
             if (!validStep) {
@@ -1893,7 +1893,7 @@ export class FlowAgentType extends BaseAgentType {
         }
 
         // Default behavior: start at the configured entry point(s)
-        const startingSteps = await this.getStartingSteps(flowState.agentId);
+        const startingSteps = await this.getStartingSteps(flowState.agentId, flowState.provider ?? params.provider, flowState.contextUser ?? params.contextUser);
 
         if (startingSteps.length === 0) {
             return this.stopFlow('No starting steps defined for flow agent', payloadToUse);
@@ -1919,7 +1919,7 @@ export class FlowAgentType extends BaseAgentType {
             if (completedStepIds.Has(nextStartId)) {
                 continue;
             }
-            const nextStartStep = await this.getStepById(nextStartId);
+            const nextStartStep = await this.getStepById(nextStartId, flowState.provider, flowState.contextUser);
             if (nextStartStep && nextStartStep.Status === 'Active') {
                 return nextStartStep;
             }
@@ -1950,7 +1950,7 @@ export class FlowAgentType extends BaseAgentType {
             return null;
         }
 
-        const repo = new AIEngineGraphRepository(flowState.agentId);
+        const repo = new AIEngineGraphRepository(flowState.agentId, flowState.provider ?? params.provider, flowState.contextUser ?? params.contextUser);
         const incomingOrigins = repo.GetIncomingEdges(nextStep.ID).map((e) => e.originNodeId);
         if (incomingOrigins.length <= 1) {
             return null;
@@ -2078,7 +2078,7 @@ export class FlowAgentType extends BaseAgentType {
         // Pass params to enable data/context access in path conditions (Phase 1)
         const selection = await this.getValidPaths(flowState.currentStepId, currentPayload, flowState, params);
         if (selection.HoldReason) {
-            return this.stopOnHeldPath(flowState.currentStepId, selection.HoldReason, currentPayload);
+            return this.stopOnHeldPath(flowState.currentStepId, selection.HoldReason, currentPayload, flowState.provider ?? params.provider, flowState.contextUser ?? params.contextUser);
         }
         const paths = selection.Paths;
 
@@ -2122,8 +2122,10 @@ export class FlowAgentType extends BaseAgentType {
             return successStep;
         }
         
+        const stepProvider = flowState.provider ?? params.provider;
+        const stepUser = flowState.contextUser ?? params.contextUser;
         // Get the destination step for the highest priority path
-        const nextStep = await this.getStepById(paths[0].DestinationStepID);
+        const nextStep = await this.getStepById(paths[0].DestinationStepID, stepProvider, stepUser);
 
         if (!nextStep) {
             return this.createNextStep('Failed', {
@@ -2148,7 +2150,7 @@ export class FlowAgentType extends BaseAgentType {
         if (nextStep.Status !== 'Active') {
             // Try alternate paths
             for (let i = 1; i < paths.length; i++) {
-                const alternateStep = await this.getStepById(paths[i].DestinationStepID);
+                const alternateStep = await this.getStepById(paths[i].DestinationStepID, stepProvider, stepUser);
                 if (alternateStep && alternateStep.Status === 'Active') {
                     if (finished.step === 'Failed') {
                         LogStatusEx({
@@ -2194,13 +2196,15 @@ export class FlowAgentType extends BaseAgentType {
         const flowDecision = previousDecision as FlowAgentNextStep<P> | null;
         if (flowDecision?.flowPromptStepId) {
             const promptId = flowDecision.flowPromptStepId;
-            
-            // Get the specific prompt from AIEngine (avoids database hit)
-            const promptEntity = AIEngine.Instance.Prompts.find(p => UUIDsEqual(p.ID, promptId));
+            const flowState = agentTypeState as FlowExecutionState | undefined;
+            const stepProvider = flowState?.provider ?? params.provider;
+
+            // Get the specific prompt from the provider-scoped AI catalog (avoids cross-provider bleed)
+            const promptEntity = GetFlowStepCatalogForProvider(stepProvider, flowState?.contextUser ?? params.contextUser).Prompts.find(p => UUIDsEqual(p.ID, promptId));
             if (promptEntity) {
                 return promptEntity;
             } else {
-                LogError(`Failed to find flow prompt with ID: ${promptId} in AIEngine`);
+                LogError(`Failed to find flow prompt with ID: ${promptId} in provider-scoped AI catalog`);
                 // Fall back to default
                 return config.childPrompt || null;
             }
@@ -2254,7 +2258,7 @@ export class FlowAgentType extends BaseAgentType {
         // Multi-step loop bodies (`steps[]`, e.g. from graduated TaskGraphSpec workflows) take precedence
         // over single-action `node.ActionID` (which only holds steps[0]'s ID on AIAgentStep).
         if (Array.isArray(baseConfig.steps) && baseConfig.steps.length > 0) {
-            const resolvedSteps = this.resolveFlowLoopBodySteps(baseConfig.steps as LoopBodyActionStep[]);
+            const resolvedSteps = this.resolveFlowLoopBodySteps(baseConfig.steps as LoopBodyActionStep[], flowState.provider ?? params.provider, flowState.contextUser ?? params.contextUser);
             if (resolvedSteps.errorMessage || !resolvedSteps.steps) {
                 return this.createNextStep('Failed', {
                     errorMessage: resolvedSteps.errorMessage ?? `Failed to resolve steps[] for ForEach step '${node.Name}'`,
@@ -2264,11 +2268,7 @@ export class FlowAgentType extends BaseAgentType {
             }
             forEach.steps = resolvedSteps.steps;
         } else if (node.LoopBodyType === 'Action') {
-            // Use the regular Action registry (ActionEngineServer), NOT AIEngine.Instance.Actions —
-            // the latter is the legacy AI Actions collection (MJAIActionEntity) and never contains
-            // standard Actions like Web Search, so a loop body over a normal Action would always miss.
-            // This matches how regular (non-loop) Action steps resolve their action (see getActionName).
-            const action = ActionEngineServer.Instance.Actions.find(a => UUIDsEqual(a.ID, node.ActionID));
+            const action = GetFlowStepActionsForProvider(flowState.provider ?? params.provider, flowState.contextUser ?? params.contextUser).find(a => UUIDsEqual(a.ID, node.ActionID));
             if (!action) {
                 return this.createNextStep('Failed', {
                     errorMessage: `Action not found for loop body: ${node.ActionID}`,
@@ -2283,7 +2283,7 @@ export class FlowAgentType extends BaseAgentType {
                 outputMapping: node.ActionOutputMapping || undefined
             };
         } else if (node.LoopBodyType === 'Sub-Agent') {
-            const subAgent = AIEngine.Instance.Agents.find(a => UUIDsEqual(a.ID, node.SubAgentID));
+            const subAgent = GetFlowStepCatalogForProvider(flowState.provider ?? params.provider, flowState.contextUser ?? params.contextUser).Agents.find(a => UUIDsEqual(a.ID, node.SubAgentID));
             if (!subAgent) {
                 return this.createNextStep('Failed', {
                     errorMessage: `Sub-Agent not found for loop body: ${node.SubAgentID}`,
@@ -2353,7 +2353,7 @@ export class FlowAgentType extends BaseAgentType {
         // Multi-step loop bodies (`steps[]`, e.g. from graduated TaskGraphSpec workflows) take precedence
         // over single-action `node.ActionID` (which only holds steps[0]'s ID on AIAgentStep).
         if (Array.isArray(baseConfig.steps) && baseConfig.steps.length > 0) {
-            const resolvedSteps = this.resolveFlowLoopBodySteps(baseConfig.steps as LoopBodyActionStep[]);
+            const resolvedSteps = this.resolveFlowLoopBodySteps(baseConfig.steps as LoopBodyActionStep[], flowState.provider ?? params.provider, flowState.contextUser ?? params.contextUser);
             if (resolvedSteps.errorMessage || !resolvedSteps.steps) {
                 return this.createNextStep('Failed', {
                     errorMessage: resolvedSteps.errorMessage ?? `Failed to resolve steps[] for While step '${node.Name}'`,
@@ -2363,11 +2363,7 @@ export class FlowAgentType extends BaseAgentType {
             }
             whileOp.steps = resolvedSteps.steps;
         } else if (node.LoopBodyType === 'Action') {
-            // Use the regular Action registry (ActionEngineServer), NOT AIEngine.Instance.Actions —
-            // the latter is the legacy AI Actions collection (MJAIActionEntity) and never contains
-            // standard Actions like Web Search, so a loop body over a normal Action would always miss.
-            // This matches how regular (non-loop) Action steps resolve their action (see getActionName).
-            const action = ActionEngineServer.Instance.Actions.find(a => UUIDsEqual(a.ID, node.ActionID));
+            const action = GetFlowStepActionsForProvider(flowState.provider ?? params.provider, flowState.contextUser ?? params.contextUser).find(a => UUIDsEqual(a.ID, node.ActionID));
             if (!action) {
                 return this.createNextStep('Failed', {
                     errorMessage: `Action not found for loop body: ${node.ActionID}`,
@@ -2382,7 +2378,7 @@ export class FlowAgentType extends BaseAgentType {
                 outputMapping: node.ActionOutputMapping || undefined
             };
         } else if (node.LoopBodyType === 'Sub-Agent') {
-            const subAgent = AIEngine.Instance.Agents.find(a => UUIDsEqual(a.ID, node.SubAgentID));
+            const subAgent = GetFlowStepCatalogForProvider(flowState.provider ?? params.provider, flowState.contextUser ?? params.contextUser).Agents.find(a => UUIDsEqual(a.ID, node.SubAgentID));
             if (!subAgent) {
                 return this.createNextStep('Failed', {
                     errorMessage: `Sub-Agent not found for loop body: ${node.SubAgentID}`,
@@ -2425,9 +2421,11 @@ export class FlowAgentType extends BaseAgentType {
      * either canonical `Name` case-insensitively or unambiguous `SanitizeToolName`).
      */
     private resolveFlowLoopBodySteps(
-        rawSteps: readonly LoopBodyActionStep[]
+        rawSteps: readonly LoopBodyActionStep[],
+        provider?: IMetadataProvider,
+        contextUser?: UserInfo
     ): { steps?: LoopBodyActionStep[]; errorMessage?: string } {
-        const actions = ActionEngineServer.Instance.Actions;
+        const actions = GetFlowStepActionsForProvider(provider, contextUser);
         const resolvedSteps: LoopBodyActionStep[] = [];
         for (const step of rawSteps) {
             const rawName = step?.name?.trim() ?? '';

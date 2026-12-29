@@ -1,0 +1,278 @@
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { RunView, type UserInfo } from '@memberjunction/core';
+import type { MJScheduledJobEntity } from '@memberjunction/core-entities';
+import { MJGlobal } from '@memberjunction/global';
+import type { WorkActivityAttentionPassResult } from '@memberjunction/ai-agents';
+import { BaseScheduledJob, type ScheduledJobExecutionContext } from '../BaseScheduledJob';
+import {
+    DiscoverOptedInWorkSurfaceUsers,
+    WorkSurfacePollScheduledJob,
+} from '../drivers/WorkSurfacePollScheduledJob';
+
+const SYSTEM_USER_ID = '00000000-0000-4000-8000-000000000001';
+const USER_A_ID = '11111111-1111-4111-8111-111111111111';
+const USER_B_ID = '22222222-2222-4222-8222-222222222222';
+const VALID_AGENT_ID = '33333333-3333-4333-8333-333333333333';
+
+function makeContext(config?: Record<string, unknown>): ScheduledJobExecutionContext {
+    return {
+        Schedule: {
+            ID: 'job-1',
+            Name: 'Work Surface Poll',
+            Configuration: config ? JSON.stringify(config) : null,
+        } as MJScheduledJobEntity,
+        JobType: {} as ScheduledJobExecutionContext['JobType'],
+        ContextUser: {
+            ID: SYSTEM_USER_ID,
+            Name: 'System',
+            Email: 'system@mj.local',
+            Type: 'Owner',
+            IsActive: true,
+        } as UserInfo,
+    };
+}
+
+function makePassResult(overrides?: Partial<WorkActivityAttentionPassResult>): WorkActivityAttentionPassResult {
+    return {
+        UsersProcessed: 1,
+        SurfacesSynced: 2,
+        ActivitiesEvaluated: 3,
+        ActivitiesSurfaced: 1,
+        ActivitiesSkippedCap: 0,
+        ProactiveDelegationsDispatched: 0,
+        ProactiveDelegationsProposed: 0,
+        StrategicDivergenceAlertsPosted: 0,
+        CompoundSmsAlertsSent: 0,
+        Failures: [],
+        ...overrides,
+    };
+}
+
+describe('WorkSurfacePollScheduledJob (ScheduledJobWorkSurfacePoll)', () => {
+    it('registers under BaseScheduledJob as ScheduledJobWorkSurfacePoll', () => {
+        const instance = MJGlobal.Instance.ClassFactory.CreateInstance<BaseScheduledJob>(
+            BaseScheduledJob,
+            'ScheduledJobWorkSurfacePoll'
+        );
+        expect(instance).toBeInstanceOf(WorkSurfacePollScheduledJob);
+    });
+
+    it('short-circuits cleanly when no surfaces are org-enabled or no users opted in', async () => {
+        const runPass = vi.fn();
+        const job = new WorkSurfacePollScheduledJob({
+            DiscoverCandidates: vi.fn(async () => ({
+                OrgEnabledSurfaceCodes: [],
+                EligibleUserIDs: [],
+            })),
+            RunAttentionPass: runPass,
+        });
+
+        const res = await job.Execute(makeContext());
+        expect(res.Success).toBe(true);
+        expect(runPass).not.toHaveBeenCalled();
+        expect((res.Details as { UsersProcessed: number }).UsersProcessed).toBe(0);
+    });
+
+    it('polls each opted-in user individually with SurfaceCodes and isolates per-user errors without leaking user IDs', async () => {
+        const runPass = vi.fn(async (_ctxUser, opts) => {
+            if (opts?.UserIDs?.[0] === USER_A_ID) {
+                throw new Error(`Upstream 503 for user ${USER_A_ID} (alice@company.com)`);
+            }
+            return makePassResult({ SurfacesSynced: 3, ActivitiesEvaluated: 4, ActivitiesSurfaced: 2 });
+        });
+
+        const job = new WorkSurfacePollScheduledJob({
+            DiscoverCandidates: vi.fn(async () => ({
+                OrgEnabledSurfaceCodes: ['Slack', 'TeamsChat', 'GoogleChat'],
+                EligibleUserIDs: [USER_A_ID, USER_B_ID],
+            })),
+            RunAttentionPass: runPass,
+        });
+
+        const res = await job.Execute(
+            makeContext({
+                MaxUsersPerRun: 10,
+                MaxItemsPerSurface: 15,
+                SurfaceCodes: ['Slack', 'GoogleChat'],
+                AgentID: VALID_AGENT_ID,
+            })
+        );
+
+        expect(runPass).toHaveBeenCalledTimes(2);
+        expect(runPass).toHaveBeenNthCalledWith(
+            1,
+            expect.objectContaining({ ID: SYSTEM_USER_ID }),
+            expect.objectContaining({
+                UserIDs: [USER_A_ID],
+                SurfaceCodes: ['Slack', 'GoogleChat'],
+                MaxUsersPerRun: 1,
+                MaxItemsPerSurface: 15,
+                AgentID: VALID_AGENT_ID,
+            })
+        );
+        expect(runPass).toHaveBeenNthCalledWith(
+            2,
+            expect.objectContaining({ ID: SYSTEM_USER_ID }),
+            expect.objectContaining({
+                UserIDs: [USER_B_ID],
+                SurfaceCodes: ['Slack', 'GoogleChat'],
+                MaxUsersPerRun: 1,
+                MaxItemsPerSurface: 15,
+            })
+        );
+
+        // User B still completed cleanly even though User A threw
+        const details = res.Details as {
+            UsersProcessed: number;
+            SurfacesSynced: number;
+            ActivitiesSurfaced: number;
+            UserErrors: number;
+            Failures: string[];
+        };
+        expect(res.Success).toBe(false);
+        expect(details.UsersProcessed).toBe(1);
+        expect(details.SurfacesSynced).toBe(3);
+        expect(details.ActivitiesSurfaced).toBe(2);
+        expect(details.UserErrors).toBe(1);
+        // Sanitized failure strips UUIDs and emails
+        expect(res.ErrorMessage).not.toContain(USER_A_ID);
+        expect(res.ErrorMessage).not.toContain('alice@company.com');
+        expect(res.ErrorMessage).toContain('[redacted-id]');
+        expect(res.ErrorMessage).toContain('[redacted-email]');
+    });
+
+    it('validates configuration and formats notifications accurately', () => {
+        const job = new WorkSurfacePollScheduledJob();
+
+        const valid = job.ValidateConfiguration({
+            Configuration: JSON.stringify({
+                AgentID: VALID_AGENT_ID,
+                MaxUsersPerRun: 25,
+                MaxItemsPerSurface: 20,
+                SurfaceCodes: ['Slack', 'GoogleChat'],
+            }),
+        } as MJScheduledJobEntity);
+        expect(valid.Success).toBe(true);
+
+        const invalid = job.ValidateConfiguration({
+            Configuration: JSON.stringify({
+                AgentID: 'not-a-uuid',
+                MaxUsersPerRun: 0,
+                MaxItemsPerSurface: -5,
+                SurfaceCodes: [''],
+            }),
+        } as MJScheduledJobEntity);
+        expect(invalid.Success).toBe(false);
+        expect(invalid.Errors.length).toBe(4);
+
+        const okNotif = job.FormatNotification(makeContext(), {
+            Success: true,
+            Details: {
+                UsersProcessed: 3,
+                SurfacesSynced: 5,
+                ActivitiesEvaluated: 12,
+                ActivitiesSurfaced: 4,
+                ActivitiesSkippedCap: 1,
+                Failures: [],
+            },
+        });
+        expect(okNotif.Priority).toBe('Low');
+        expect(okNotif.Subject).toContain('5 surface(s)');
+
+        const errNotif = job.FormatNotification(makeContext(), {
+            Success: false,
+            Details: { UserErrors: 1, Failures: ['Slack failed'] },
+        });
+        expect(errNotif.Priority).toBe('High');
+    });
+
+    it('rejects non-finite, NaN, or negative MaxDailyCostPerUserUSD and invalid MaxPendingActivitiesPerUser fail-closed', async () => {
+        const runPass = vi.fn();
+        const discover = vi.fn();
+        const job = new WorkSurfacePollScheduledJob({
+            DiscoverCandidates: discover,
+            RunAttentionPass: runPass,
+        });
+
+        for (const badConfig of [
+            { MaxDailyCostPerUserUSD: -1 },
+            { MaxDailyCostPerUserUSD: 'not-a-number' },
+            { MaxPendingActivitiesPerUser: 0 },
+            { MaxPendingActivitiesPerUser: -3 },
+        ]) {
+            const val = job.ValidateConfiguration({
+                Configuration: JSON.stringify(badConfig),
+            } as MJScheduledJobEntity);
+            expect(val.Success).toBe(false);
+
+            const res = await job.Execute(makeContext(badConfig));
+            expect(res.Success).toBe(false);
+        }
+
+        expect(discover).not.toHaveBeenCalled();
+        expect(runPass).not.toHaveBeenCalled();
+    });
+
+    it('DiscoverOptedInWorkSurfaceUsers uses System user and filters inactive UserCache entries BEFORE applying MaxUsers cap', async () => {
+        const INACTIVE_USER_1 = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaa1';
+        const INACTIVE_USER_2 = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaa2';
+        const ACTIVE_USER_1 = 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbb1';
+        const SURFACE_ID = 'cccccccc-cccc-4ccc-8ccc-ccccccccccc1';
+
+        const prevCache = (globalThis as Record<string, unknown>).__SINGLETON_BACKUP__;
+        const origUserCache = (globalThis as Record<string, unknown>)['___SINGLETON__UserCache'];
+        void prevCache;
+
+        const systemUser = { ID: SYSTEM_USER_ID, Name: 'System', IsActive: true } as UserInfo;
+        const nonSystemCaller = { ID: ACTIVE_USER_1, Name: 'ManualAdmin', IsActive: true } as UserInfo;
+
+        (globalThis as Record<string, unknown>)['___SINGLETON__UserCache'] = {
+            GetSystemUser: () => systemUser,
+            Users: [
+                { ID: INACTIVE_USER_1, IsActive: false },
+                { ID: INACTIVE_USER_2, IsActive: false },
+                { ID: ACTIVE_USER_1, IsActive: true },
+            ],
+        };
+
+        const runViewSpy = vi.spyOn(RunView.prototype, 'RunView').mockImplementation(async (params, contextUser) => {
+            // Verify discovery runs as System user, not the non-System manual trigger caller
+            expect(contextUser?.ID).toBe(SYSTEM_USER_ID);
+            if (params.EntityName === 'MJ: Work Surface Types') {
+                return {
+                    Success: true,
+                    Results: [{ ID: SURFACE_ID, Code: 'GoogleChat', IsActive: true, IsEnabledForOrg: true }],
+                } as Awaited<ReturnType<RunView['RunView']>>;
+            }
+            return {
+                Success: true,
+                Results: [
+                    { UserID: INACTIVE_USER_1, WorkSurfaceTypeID: SURFACE_ID },
+                    { UserID: INACTIVE_USER_2, WorkSurfaceTypeID: SURFACE_ID },
+                    { UserID: ACTIVE_USER_1, WorkSurfaceTypeID: SURFACE_ID },
+                ],
+            } as Awaited<ReturnType<RunView['RunView']>>;
+        });
+
+        try {
+            const discovered = await DiscoverOptedInWorkSurfaceUsers({
+                ContextUser: nonSystemCaller,
+                MaxUsers: 1,
+            });
+            // Even with MaxUsers=1, the two inactive users before ACTIVE_USER_1 must NOT starve ACTIVE_USER_1
+            expect(discovered.OrgEnabledSurfaceCodes).toEqual(['GoogleChat']);
+            expect(discovered.EligibleUserIDs).toEqual([ACTIVE_USER_1]);
+        } finally {
+            runViewSpy.mockRestore();
+            if (origUserCache === undefined) {
+                delete (globalThis as Record<string, unknown>)['___SINGLETON__UserCache'];
+            } else {
+                (globalThis as Record<string, unknown>)['___SINGLETON__UserCache'] = origUserCache;
+            }
+        }
+    });
+});
+
+afterEach(() => {
+    vi.restoreAllMocks();
+});

@@ -388,4 +388,45 @@ describe('GenerateComponentSpecDeclarations', () => {
     expect(result.entityInterfaces).toEqual(['EntityRow_EntityRow_123Entity', 'EntityRow_Anonymous']);
     expect(elapsedMs).toBeLessThan(1000);
   });
+
+  it('emits MJOpenUserViewOptions, MJComponentViewingUtilities, and exact TS utility dependency declarations', () => {
+    const utilityDep: ComponentSpec = {
+      name: 'ViewingQueryHelpers',
+      title: 'Viewing Query Helpers',
+      description: 'Pure-TS viewing query utilities',
+      type: 'utility',
+      language: 'ts',
+      location: 'embedded',
+      functionalRequirements: 'Query helpers',
+      technicalDesign: 'Pure TypeScript',
+      exampleUsage: 'ViewingQueryHelpers.computeCount([1, 2])',
+      code: `
+        export interface CountSummary {
+          Total: number;
+          Label: string;
+        }
+        export const DEFAULT_PAGE_LIMIT = 50;
+        export function summarizeItems(items: readonly string[], prefix?: string): CountSummary {
+          return { Total: items.length, Label: prefix ?? 'Items' };
+        }
+      `,
+      dataRequirements: { mode: 'views', entities: [], queries: [] },
+    };
+
+    const parentSpec = createBaseTsxSpec({
+      dependencies: [utilityDep],
+    });
+
+    const result = GenerateComponentSpecDeclarations(parentSpec);
+    expect(result.declarations).toContain('OpenUserView?: (options: MJOpenUserViewOptions) => void;');
+    expect(result.declarations).toContain('readonly views?: MJComponentViewingUtilities;');
+    expect(result.declarations).toContain('declare namespace MJUtil_ViewingQueryHelpers');
+    expect(result.declarations).toContain('export interface CountSummary');
+    expect(result.declarations).toContain('export const DEFAULT_PAGE_LIMIT: number;');
+    expect(result.declarations).toContain(
+      'export function summarizeItems(items: readonly string[], prefix?: string): CountSummary;'
+    );
+    expect(result.declarations).toContain('readonly ViewingQueryHelpers: typeof MJUtil_ViewingQueryHelpers;');
+    expect(result.declarations).toContain('declare const ViewingQueryHelpers: typeof MJUtil_ViewingQueryHelpers;');
+  });
 });

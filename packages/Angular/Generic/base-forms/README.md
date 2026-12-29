@@ -1,8 +1,12 @@
 # @memberjunction/ng-base-forms
 
+> **Layer `L3A` (Angular Entity Forms, Overlays, Record Inspector Drawer & Grid Master-Detail Form Contribution Driver)** — **Zero Explorer routing dependencies. Powers all 562+ generated Angular forms, 174 custom `*Extended` forms, ~100 compiled `BaseFormPanel` Form Contributions, and live Form Contributions mounted inside Grid Master-Detail rows (for both Views and Queries!).**
+
+![Live BizApps Form Contribution Inside a Grid Row — Franek Abreu expanded to MoreCheese Membership Form Panel via BaseFormDetailContributionDriver](../../../../guides/assets/viewing-and-queries/master-detail-form-contribution.png)
+
 The foundation for rendering and editing MemberJunction entity records in
 Angular — and for presenting **any** entity form as a full-page tab, a modal
-dialog, a slide-in panel, or a floating window, from one set of forms with no
+dialog, a slide-in panel, a floating window, **or an inline Grid Master-Detail tab**, from one set of forms with no
 per-surface code and no regeneration.
 
 > **Start with the architecture guide:** [/guides/FORMS_ARCHITECTURE_GUIDE.md](../../../../guides/FORMS_ARCHITECTURE_GUIDE.md)
@@ -14,6 +18,17 @@ per-surface code and no regeneration.
 > `<mj-entity-form-host>`, the overlay shells, `<mj-explorer-entity-data-grid>`, and
 > `<mj-collapsible-panel>` are all data-bindable controls you can drop into any
 > Angular component with just a `BaseEntity` and an import of `BaseFormsModule`.
+
+## Record preview styles
+
+Explorer apps get the hover card styles through `@memberjunction/ng-explorer-app/dist/styles.scss`.
+If your standalone Angular app uses `@memberjunction/ng-base-forms` without Explorer,
+add `@memberjunction/record-preview-core` as a direct dependency at the same MJ version
+and include this import once in your global stylesheet.
+
+```scss
+@import "@memberjunction/record-preview-core/styles.css";
+```
 
 ## What's in here
 
@@ -33,7 +48,8 @@ per-surface code and no regeneration.
 | **New-record defaults** | `BaseFormComponent.NewRecordValues` / `NewRecordValuesForJoinFields` | Related grids copy every join field onto the child. Explorer persists them as `/record/:entity/new?NewRecordValues=...`. |
 | **Duplicate check at entry** | `DuplicateEntryCheckController`, `DuplicateEntryCheckSession`, `BaseFormComponent.CheckDuplicateEntry` | Flags existing records that may duplicate a new record while it is being typed. See [Duplicate check at entry](#duplicate-check-at-entry). |
 | **Folded IS-A subtype sections** | `MjFoldedSubtypeSectionComponent` (`<mj-folded-subtype-section>`), `EntitySubtypeUIDriverBase` | When `Entity.SubtypeSelector` sets `FoldIntoForm: true`, renders the resolved IS-A child's own fields (or its `UIDriver` component) inline as soon as a type is picked — including before first save. |
-| **Notes & suggestions** | `MjRecordCommentsComponent` (`<mj-record-comments>`), `MjCommentCardDriverHostComponent`, `FieldSuggestionCardComponent`, `FormRecordCommentsCoordinatorService` | Unified **Notes & suggestions** drawer and field popover with per-type field badges, type filter pills, dynamic `UIDriverClass` cards, and one-click `Field Suggestion` Accept / Reject / Discuss. |
+| **Notes & suggestions** | `MjRecordCommentsComponent` (`<mj-record-comments>`), `MjCommentCardDriverHostComponent`, `FieldSuggestionCardComponent`, `FormRecordCommentsCoordinatorService` | Unified **Notes & suggestions** drawer, field popover, and inline tab surface (`Mode="inline"`) with per-type field badges, type filter pills, dynamic `UIDriverClass` cards, and one-click `Field Suggestion` Accept / Reject / Discuss. |
+| **Record inspector drawer** | `RichRecordInspectorDrawerComponent` (`<mj-rich-record-inspector-drawer>`), `LoadRichRecordInspectorDrawer()` | Zero-cycle record inspector driver implementing `BaseRecordDrawerDriver` (`RECORD_DRAWER_DRIVER_KEY`) with `BaseEntity` hydration, Prev/`Next` (`j`/`k`) stepping, and four accessible tabs: Summary/Quick Edit (`<mj-form-field>`), inline Comments & Suggestions (`Mode="inline"`), embedded Change History (`[Embedded]="true"`), and embedded Tags (`[Embedded]="true"`). |
 
 ## Quick start
 
@@ -277,13 +293,26 @@ Every saved record form automatically provides threaded conversations and struct
 - **Per-Type Field Triggers & Badges (`<mj-form-field>`)**: Shows separate inline badges for open plain notes and pending `MJ: Field Suggestions` (or a hover trigger to start a thread), opening the anchored popover pre-filtered to that comment type. Fields with open notes or suggestions are never collapsed away as empty in read mode.
 - **Dynamic `UIDriverClass` Cards (`<mj-comment-card-driver-host>` & `FieldSuggestionCardComponent`)**: Plain comments render with the standard threaded card, whereas comment types declaring a `UIDriverClass` (such as `FieldSuggestionCardComponent`, registered via `@RegisterClass(EntitySubtypeUIDriverBase, 'FieldSuggestionCardComponent')`) render specialized cards with ghost value diffs, **Accept** (reloading the clean record into the form), **Reject**, and on-demand **Discuss**.
 - **Section & Left-Nav Rail Rollup (`<mj-collapsible-panel>`, `<mj-record-form-container>`, `FormSectionIndicators`)**: Open counts roll up into section header chips and left-nav group badges. Clicking any anchor chip in the drawer or popover expands the target group/section, scrolls the field into view, and pulses it.
-- **RLS & FLS Security + `@Mention` Notifications**: Enforces Row-Level Security and Field-Level Security across all IS-A views (`MJ: Conversations`, `MJ: Comments`, `MJ: Field Suggestions`, `MJ: Conversation Details`) and dispatches `MJ: User Notifications` on `@mention` only to users permitted to read both the record and the anchored/referenced fields.
+- **RLS & FLS Security + `Comment Mention` Notifications**: Enforces Row-Level Security and Field-Level Security across all IS-A views (`MJ: Conversations`, `MJ: Comments`, `MJ: Field Suggestions`, `MJ: Conversation Details`) and dispatches `Comment Mention` notifications via `MJ: User Notifications` on `@mention` only to users permitted to read both the record and the anchored/referenced fields, complete with deep-link anchor payloads (`conversationId`, `conversationDetailId`, `anchorType`, `anchorKey`, `suggestionId`).
+- **Unified `@User` / `@Agent` Comment Composer (`unified-comment-composer/`)**: Exports `comment-composer.component.ts`, `comment-mention-text.component.ts`, and `comment-mention-tokens.ts` for shared `@User` and `@Agent` mention authoring and rendering across record forms, MJ Docs, MJ Sheets, and MJ Slides.
 
-## Related docs
+## Cross-Framework `L0 → L5` Forms Stack & Grid Master-Detail Form Contributions
+
+`@memberjunction/ng-base-forms` (`L3A`) is part of MemberJunction's unified `L0 → L5` Forms architecture:
+
+- **Shared Headless Kernel:** Pure schema, placement, cancelable events, and Declarative Form Contributions live in [`@memberjunction/forms-core`](../../../UI/forms-core/README.md) (`L0`) and [`@memberjunction/entity-forms-core`](../../../UI/entity-forms-core/README.md) (`L2`), powering Angular (`ng-base-forms`), React ([`@memberjunction/forms-react`](../../../UI/forms-react/README.md)), and Svelte ([`@memberjunction/forms-svelte`](../../../UI/forms-svelte/README.md)) without breaking any of the 562+ generated Angular forms.
+- **Zero-Cycle Grid Master-Detail Form Contributions (`AngularFormDetailContributionDriver`):** Mirrors the proven `BaseRecordDrawerDriver` pattern — registers `BaseFormDetailContributionDriver` (`FORM_DETAIL_CONTRIBUTION_DRIVER_KEY` from `@memberjunction/viewing-core`) so `@memberjunction/ng-data-viewer` can mount any eligible compiled `BaseFormPanel` or metadata Form Contribution inside expanded Grid rows on both **User Views** and **`entityAnchor`-keyed Queries**, automatically forwarding `OnFormNavigate` and `SetSectionRowCount` tab badges while setting `FormContext.EmbeddedInDetailRow = true`.
+
+## Related Guides
 
 - **Architecture (read first):** [/guides/FORMS_ARCHITECTURE_GUIDE.md](../../../../guides/FORMS_ARCHITECTURE_GUIDE.md)
+- **Viewing System & Grid Master-Detail Form Contributions:** [/guides/USER_VIEWS_AND_DATA_EXPLORER_GUIDE.md](../../../../guides/USER_VIEWS_AND_DATA_EXPLORER_GUIDE.md)
+- **Queries & Query-Row Form Contributions (`entityAnchor`):** [/guides/QUERIES_AND_DISPLAY_GUIDE.md](../../../../guides/QUERIES_AND_DISPLAY_GUIDE.md)
+- **Sibling Cross-Framework Forms Packages:** [`@memberjunction/forms-core`](../../../UI/forms-core/README.md) (`L0`) · [`@memberjunction/entity-forms-core`](../../../UI/entity-forms-core/README.md) (`L2`) · [`@memberjunction/forms-react`](../../../UI/forms-react/README.md) (`L2R`) · [`@memberjunction/forms-svelte`](../../../UI/forms-svelte/README.md) (`L2S`)
 - **Duplicate detection, the entry-time check and merging:** [/guides/DUPLICATE_MANAGEMENT_GUIDE.md](../../../../guides/DUPLICATE_MANAGEMENT_GUIDE.md)
 - **Anchored Conversations & Record Commenting:** [/guides/ANCHORED_CONVERSATIONS_AND_RECORD_COMMENTS_GUIDE.md](../../../../guides/ANCHORED_CONVERSATIONS_AND_RECORD_COMMENTS_GUIDE.md)
+- **MJ Docs, Comments & Notes Guide:** [/guides/MJ_DOCS_COMMENTS_AND_NOTES_GUIDE.md](../../../../guides/MJ_DOCS_COMMENTS_AND_NOTES_GUIDE.md)
+- **Docs, Slides & Sheets Architecture:** [/guides/DOCS_SLIDES_SHEETS_ARCHITECTURE.md](../../../../guides/DOCS_SLIDES_SHEETS_ARCHITECTURE.md)
 - **Inject custom sections into a form:** [PANELS.md](./PANELS.md)
 - **Form chrome (rail / More / inclusion):** [Forms Architecture §7d](../../../../guides/FORMS_ARCHITECTURE_GUIDE.md#7d-form-chrome--accordion-left-nav-and-more)
 - **Pluggable toolbar actions & Record Links:** [Forms Architecture §7e–§7g](../../../../guides/FORMS_ARCHITECTURE_GUIDE.md#7e-pluggable-form-toolbar-actions-baseformtoolbaraction--registerformtoolbaraction)

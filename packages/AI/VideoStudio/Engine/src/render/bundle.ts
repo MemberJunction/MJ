@@ -10,6 +10,7 @@ import {
     DEFAULT_MUSIC_SWELL_DB,
     DEFAULT_SFX_GAIN_DB,
     FindUnresolvedNarrationCues,
+    WithBeatSlots,
     WithChartKit,
     WithNarrationCues,
     type AudioCue,
@@ -554,11 +555,15 @@ export async function BuildRenderBundle(
 }
 
 /**
- * Stages the composition runtime helpers: `mj/chart-kit.js` and `mj/narration-cues.js` (word timings
- * for `window.mjCue`, with the `<script>` tag added to the entry file).
+ * Stages the composition runtime helpers: `mj/chart-kit.js`, `mj/narration-cues.js` (word timings
+ * for `window.mjCue`), and `mj/beat-slots.js` (frozen per-beat slotted module values for
+ * `MJVideo.OnFrame(t)` with deterministic source hydration).
  */
 function withRuntimeHelpers(spec: VideoGenerationSpec, bundle: RenderProjectBundle): RenderProjectBundle {
-    return WithNarrationCues(WithChartKit(bundle), spec);
+    return WithBeatSlots(
+        WithNarrationCues(WithChartKit(bundle), spec),
+        spec.MediaExtensions?.SlottedModulesById,
+    );
 }
 
 /**
@@ -661,6 +666,20 @@ function buildMusicEvent(cue: AudioCue): RenderMusicGainEvent | undefined {
         DurationSeconds: typeof cue.DurationSeconds === 'number' && cue.DurationSeconds > 0 ? cue.DurationSeconds : DEFAULT_MUSIC_EVENT_SECONDS,
         GainDb: isDuck ? -Math.abs(gainDb) : Math.abs(gainDb),
     };
+}
+
+/**
+ * True when the spec asks for any audio: narration lines, music (licensed or synthesized), or sound effects.
+ * This is the one definition of "the film has sound": Render uses it to require an audio track and the
+ * Critic uses it to decide whether sound sync can be judged. A `Silence` cue, a `MusicDuck` / `MusicSwell`
+ * cue with no music, and an `Sfx` cue with neither `AssetKey` nor `Synth` all produce no sound.
+ */
+export function SpecExpectsAudio(spec: Partial<VideoGenerationSpec>): boolean {
+    const narrationEnabled = spec.Audio?.Narration?.Enabled !== false;
+    const hasNarration = narrationEnabled && (spec.Audio?.Narration?.Script?.length ?? 0) > 0;
+    const hasMusic = Boolean(spec.Audio?.Music?.AssetKey?.trim() || spec.Audio?.Music?.Synthesized);
+    const hasSfx = (spec.Audio?.Cues ?? []).some((cue) => cue?.Kind === 'Sfx' && Boolean(cue.AssetKey?.trim() || cue.Synth));
+    return hasNarration || hasMusic || hasSfx;
 }
 
 /**

@@ -3,6 +3,9 @@
  * globals, real React event/ref types, severity tiers, the `react-jsx` transform, the caller
  * extension points, role host props, and RunView field narrowing.
  */
+import { readFileSync } from 'node:fs';
+import { dirname, resolve } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { describe, it, expect, vi, afterEach } from 'vitest';
 import { UserInfo } from '@memberjunction/core';
 import {
@@ -409,5 +412,68 @@ describe('End-to-end: a realistic TSX widget through ComponentLinter', () => {
     const lint = await lintWithLibraries(broken, spec);
     const critical = lint.violations.filter((v) => v.rule === 'tsx-type-check' && v.severity === 'critical');
     expect(critical.some((v) => v.message.includes('Nmae'))).toBe(true);
+  });
+});
+
+describe('Metadata generic viewing components & pure-TS utility parts pass React linter + TypeCheckTsxComponentSpec', () => {
+  const metadataGenericSpecDir = resolve(
+    dirname(fileURLToPath(import.meta.url)),
+    '../../../../../metadata/components/spec/generic',
+  );
+
+  function loadMetadataSpecByFilename(fileName: string): ComponentSpec {
+    const specPath = resolve(metadataGenericSpecDir, fileName);
+    const raw = JSON.parse(readFileSync(specPath, 'utf8')) as ComponentSpec;
+    const code = typeof raw.code === 'string' && raw.code.startsWith('@file:')
+      ? readFileSync(resolve(dirname(specPath), raw.code.slice('@file:'.length)), 'utf8')
+      : raw.code;
+    return { ...raw, code };
+  }
+
+  const registrySpecsByName = new Map<string, ComponentSpec>();
+  for (const fileName of [
+    'viewing-query-helpers.spec.json',
+    'viewing-filter-helpers.spec.json',
+    'filter-pill-bar.spec.json',
+    'record-card-grid.spec.json',
+    'kanban-board.spec.json',
+    'pivot-matrix.spec.json',
+    'entity-data-grid.spec.json',
+    'user-view-viewer.spec.json',
+    'data-grid.spec.json',
+    'exportable-data.spec.json',
+  ]) {
+    const loaded = loadMetadataSpecByFilename(fileName);
+    registrySpecsByName.set(loaded.name, loaded);
+  }
+
+  it.each([
+    'ViewingQueryHelpers',
+    'ViewingFilterHelpers',
+    'FilterPillBar',
+    'RecordCardGrid',
+    'KanbanBoard',
+    'PivotMatrix',
+    'EntityDataGrid',
+    'UserViewViewer',
+  ])('%s passes TypeCheckTsxComponentSpec and ComponentLinter with zero critical/high errors', async (componentName) => {
+    const spec = registrySpecsByName.get(componentName)!;
+    expect(spec).toBeDefined();
+
+    const componentResolver = (name: string) => registrySpecsByName.get(name);
+    const typeCheck = TypeCheckTsxComponentSpec(spec, { componentResolver });
+    expect(blocking(typeCheck)).toEqual([]);
+
+    const lint = await ComponentLinter.LintComponent(
+      spec.code,
+      spec.name,
+      spec,
+      false,
+      undefined,
+      false,
+      { componentResolver },
+    );
+    expect(lint.violations.filter((v) => v.severity === 'critical' || v.severity === 'high')).toEqual([]);
+    expect(lint.success).toBe(true);
   });
 });

@@ -18,6 +18,8 @@ export type {
   SyncErrorCode,
   ErrorSeverity,
   SyncProgress,
+  SyncProgressPhase,
+  MapProgressSummary,
   SyncProgressSnapshot,
   OnProgressCallback,
   SyncNotificationEvent,
@@ -48,7 +50,7 @@ export type {
 } from './types.js';
 
 // Error classification helpers
-export { IsRetryableError, ClassifyError } from './types.js';
+export { IsRetryableError, ClassifyError, RecordWriteError } from './types.js';
 // Standard Retry-After extraction (ExtractRetryAfterFromError, ParseRetryAfterValue), WithRetry and RateLimiter
 // live in @memberjunction/network-utils (shared with the website crawl); a connector imports them from there.
 
@@ -97,6 +99,8 @@ export { SerializeKeyValue, serializeKeyValue } from './KeySerialization.js';
 
 // Services
 export { WatermarkService } from './WatermarkService.js';
+export { SyncProgressAggregator } from './SyncProgressAggregator.js';
+export type { PriorMapSeed, AggregatedProgressTotals } from './SyncProgressAggregator.js';
 
 // Action Metadata Generator
 export { ActionMetadataGenerator } from './ActionMetadataGenerator.js';
@@ -121,14 +125,17 @@ export { IntegrationSchemaSync } from './IntegrationSchemaSync.js';
 export type { PersistSchemaOptions, PersistSchemaResult } from './IntegrationSchemaSync.js';
 
 // ── Restored module exports dropped by the origin/next index.ts merge (union) ──
-export { ComputeContentHash, computeContentHash, CONTENT_HASH_COLUMN } from './ContentHash.js';
+export { ComputeContentHash, computeContentHash, CONTENT_HASH_COLUMN, INSTANCE_CODE_COLUMN } from './ContentHash.js';
 export { CollapseDuplicateIdentities } from './BatchIdentity.js';
 export { CUSTOM_OVERFLOW_COLUMN, ComputeUnmappedFields, computeUnmappedFields, HasUnmappedFields, hasUnmappedFields, FoldCustomKeyStats, foldCustomKeyStats, CUSTOM_KEY_SAMPLE_CAP } from './CustomOverflow.js';
-export { SYNC_DIRECTIVE_CONFIG_KEY, ReadFieldSyncDirective, WriteFieldSyncDirective, ComputeExcludedSourceNames, StripExcludedFields } from './SyncDirectives.js';
+export { SYNC_DIRECTIVE_CONFIG_KEY, ReadFieldSyncDirective, WriteFieldSyncDirective, ComputeExcludedSourceNames, CreateExclusionTest, StripExcludedFields } from './SyncDirectives.js';
 export type { FieldSyncDirective, FieldWithConfiguration } from './SyncDirectives.js';
 export { FindUnbindableFieldMaps, DescribeUnbindableFieldMaps } from './FieldMapValidation.js';
 export { RECORD_FILTER_CONFIG_KEY, ParseRecordFilter, RecordPassesFilter, ApplyRecordFilter } from './RecordFilter.js';
 export type { RecordFilterCondition, ParsedRecordFilter, RecordFilterResult } from './RecordFilter.js';
+export { IsPullEligibleFieldMap, HasPullEligibleFieldMaps, SelectPullKeyFieldMaps, SelectPushFieldMappings } from './FieldMapEligibility.js';
+export { CollectRequestedSourceFields } from './RequestedSourceFields.js';
+export type { RequestableFieldMap, RequestedSourceFieldInputs } from './RequestedSourceFields.js';
 export { RESOLVE_REFERENCES_CONFIG_KEY, ParseReferenceFields, CollectReferenceValues, ApplyResolvedReferences, DescribeUnresolvedReference, LoadReferenceLookups } from './ReferenceResolver.js';
 export type { ReferenceField, ReferenceLookups, UnresolvedReference, ReferenceResolution } from './ReferenceResolver.js';
 export type { ValidatableFieldMap, UnbindableFieldMap } from './FieldMapValidation.js';
@@ -177,18 +184,24 @@ export {
     LoadCatalogScope,
     RefreshCatalogScope,
     WarmCatalogObject,
+    WarmCatalogObjects,
     UnpinCatalogObjects,
+    ReleaseTransientCatalogObjects,
     EvictCatalogScope,
     CatalogFieldCacheStats,
+    CatalogFieldCacheVersion,
     FIELD_ROW_BUDGET,
 } from './CatalogScope.js';
-export type { CatalogScopeState } from './CatalogScope.js';
+export type { CatalogScopeState, WarmCatalogObjectsOptions, WarmCatalogObjectsResult } from './CatalogScope.js';
 export { CatalogRow, CompanyIntegrationCatalogStore } from './CompanyIntegrationCatalogStore.js';
 export { BuildCatalogWriter, GlobalCatalogSourceOverride, ResolveCatalogSource } from './CatalogSource.js';
 export type { CatalogSource } from './CatalogSource.js';
 export { SharedCatalogWriter, PerConnectionCatalogWriter } from './CatalogWriter.js';
 export type { CatalogWriter } from './CatalogWriter.js';
 export * from './ResourcePressure.js';
+export * from './ConnectorRunRecorder.js';
+export * from './telemetry/ConnectorRunShareRows.js';
+export * from './telemetry/ConnectorRunsTelemetryProvider.js';
 
 // ── Three-Way Field Merge & Match Strategy (spec §10 / §11 / §19) ──
 export { ComputeThreeWayFieldMerge, ValuesEqual } from './ThreeWayMerge.js';

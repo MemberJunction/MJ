@@ -40,8 +40,9 @@ import { AIEngine } from '@memberjunction/aiengine';
 import { Metadata, type UserInfo } from '@memberjunction/core';
 import { MJGlobal, RegisterClass, UUIDsEqual } from '@memberjunction/global';
 import { AgentMemoryContextBuilder } from '../../agent-memory-context-builder';
+import { AssertSameDatabaseForAgentExecution } from '../../learning/CanonProviderCatalogCache';
 import { AgentRunner } from '../../AgentRunner';
-import { ReadHostTools, ReadTrimmedString } from '../../realtime/bridge-host-params';
+import { ReadConversationArtifacts, ReadHostTools, ReadTrimmedString } from '../../realtime/bridge-host-params';
 import {
     CollectDelegatedRunArtifactsSafely,
     ExtractDirectActionArtifacts,
@@ -88,6 +89,7 @@ import {
     RealtimeModelShowsAvatar,
 } from '../../realtime/realtime-video-output-gate';
 import { DEFAULT_AGENT_HELPER_KEY } from '../AgentHelperResolver';
+import { DelegatedPIIScope } from '../AgentPIIScope.js';
 import type { AgentRunContext } from '../AgentRunContext';
 import { AgentRealtimePersistenceHelper } from './AgentRealtimePersistenceHelper';
 import {
@@ -170,6 +172,7 @@ export class AgentRealtimeHelper extends BaseAgentRealtimeHelper {
     public override BuildBridgePrepInput(ctx: AgentRunContext, params: ExecuteAgentParams): PrepareClientSessionInput {
         const modelID = (params.data?.realtimeModelID as string | undefined)?.trim() || undefined;
         const voice = (params.data?.realtimeVoice as string | undefined)?.trim() || undefined;
+        const avatarId = (params.data?.preferredAvatarId as string | undefined)?.trim() || undefined;
         const targetID = (params.data?.targetAgentID as string | undefined)?.trim() || '';
         const meetingMode = params.data?.realtimeMeetingMode === true;
         const selfNames = Array.isArray(params.data?.realtimeSelfNames)
@@ -194,8 +197,9 @@ export class AgentRealtimeHelper extends BaseAgentRealtimeHelper {
             ActiveSkillIDs: ctx.Hooks.ActiveSkillIDsForRun(params),
             AgentSessionID: (params.data?.agentSessionId as string | undefined) ?? '',
             PreferredModelID: modelID,
-            ConfigOverridesJson: BuildRealtimeOverridesJson(modelID, voice) ?? undefined,
+            ConfigOverridesJson: BuildRealtimeOverridesJson(modelID, voice, avatarId) ?? undefined,
             ConversationMessages: params.conversationMessages,
+            ConversationArtifacts: ReadConversationArtifacts(params.data?.conversationArtifacts),
             UserID: params.contextUser?.ID,
             DisableAutoResponse: meetingMode || undefined,
             SelfNames: selfNames,
@@ -428,6 +432,8 @@ export class AgentRealtimeHelper extends BaseAgentRealtimeHelper {
     }
 
     private async assembleRealtimeContext(ctx: AgentRunContext, params: ExecuteAgentParams): Promise<string> {
+        const effectiveProvider = params.provider ?? ctx.ProviderToUse ?? ctx.ActiveProvider;
+        AssertSameDatabaseForAgentExecution(effectiveProvider, 'AgentRealtimeHelper.assembleRealtimeContext');
         const lastUserMessage = params.conversationMessages.filter(m => m.role === 'user').pop() as
             | AgentChatMessage
             | undefined;
@@ -450,7 +456,8 @@ export class AgentRealtimeHelper extends BaseAgentRealtimeHelper {
             null,
             undefined,
             (message, verboseOnly) => ctx.Hooks.LogStatus(message, verboseOnly ?? false, params),
-            ctx.Hooks.RunAudienceAddsReader(params)
+            ctx.Hooks.RunAudienceAddsReader(params),
+            effectiveProvider
         );
 
         return scratch
@@ -462,7 +469,7 @@ export class AgentRealtimeHelper extends BaseAgentRealtimeHelper {
     public override async DelegateRealtimeToTarget(
         ctx: AgentRunContext,
         params: ExecuteAgentParams,
-        _config: AgentConfiguration,
+        config: AgentConfiguration,
         request: DelegateToTargetRequest
     ): Promise<DelegatedResult> {
         const targetAgent = ctx.Hooks.ResolveRealtimeTargetAgent(params);
@@ -480,6 +487,7 @@ export class AgentRealtimeHelper extends BaseAgentRealtimeHelper {
             const runner = new AgentRunner(effectiveProvider);
             const result = await runner.RunAgent({
                 agent: targetAgent,
+                ...DelegatedPIIScope(params, targetAgent, params.configurationId, ctx.AgentRun?.ID, config),
                 conversationMessages: [{ role: 'user', content: requestText }],
                 contextUser: params.contextUser,
                 cancellationToken: request.AbortSignal,
@@ -494,6 +502,7 @@ export class AgentRealtimeHelper extends BaseAgentRealtimeHelper {
                 SearchScopeIDs: params.SearchScopeIDs,
                 data: params.data,
                 TrustReservedRunData: params.TrustReservedRunData,
+                ...(params.clientToolOwnerUser ? { clientToolOwnerUser: params.clientToolOwnerUser } : {}),
                 verbose: params.verbose,
                 boundActionParams: params.boundActionParams,
                 treeBudget: ctx.Hooks.EnsureTreeBudget(params),

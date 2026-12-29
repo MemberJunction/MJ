@@ -124,9 +124,11 @@ describe('BuildUniqueKeySetSyncSQL', () => {
       );
    });
 
-   it('quotes identifiers for PostgreSQL', () => {
+   it('quotes identifiers and emits bare NOW() on __mj_UpdatedAt for PostgreSQL', () => {
       const sql = BuildUniqueKeySetSyncSQL(new PostgreSQLDialect(), '__mj', changes, () => '33333333-3333-3333-3333-333333333333');
       expect(sql[0]).toContain(`DELETE FROM "__mj"."EntityUniqueKey" WHERE "ID" =`);
+      expect(sql[1]).toContain(`"__mj_UpdatedAt" = NOW()`);
+      expect(sql[1]).not.toContain('AT TIME ZONE');
       expect(sql[2]).toContain(`INSERT INTO "__mj"."EntityUniqueKey" ("ID", "EntityID", "Name", "FieldNames", "FilterDefinition")`);
    });
 

@@ -1,0 +1,100 @@
+{
+  "TestId": "8ED94ADF-FA80-48A7-B888-34879004B3BE",
+  "AppBuildHash": "",
+  "AppVersion": "",
+  "GoalHash": "e1e4c1e3",
+  "RecordedAt": "2026-12-27T00:10:51.945Z",
+  "Viewport": {
+    "Width": 1280,
+    "Height": 720
+  },
+  "Variables": [],
+  "Steps": [
+    {
+      "Instruction": "A welcome tour modal is covering the screen. I will dismiss it by clicking 'Not now' so I can access the Appearance Studio navigation tabs.",
+      "UrlBefore": "http://localhost:4200/app/appearance-studio/Theme%20Studio",
+      "Action": {
+        "Method": "click",
+        "Button": "left",
+        "ClickCount": 1,
+        "Target": {
+          "Role": "button",
+          "Name": "Not now",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/mj-tour-host[1]/mj-tour-overlay-presenter[1]/div[2]/div[1]/mj-tour-modal-step[1]/div[1]/div[2]/div[2]/button[2]",
+          "Scope": "dialog:Welcome to MemberJunction",
+          "BoundingBox": {
+            "XMin": 604,
+            "YMin": 461,
+            "XMax": 692,
+            "YMax": 505
+          }
+        }
+      },
+      "Precondition": {
+        "WaitForTarget": true,
+        "ReadyBeacon": false,
+        "UrlPattern": "http://localhost:4200/app/appearance-studio/Theme%20Studio"
+      }
+    },
+    {
+      "Instruction": "The welcome modal is dismissed. In the top bar, there is a 'More 2' button ([5] button \"More navigation items\"). I will click it to reveal the remaining navigation tabs and find 'Sign-in Page'.",
+      "UrlBefore": "http://localhost:4200/app/appearance-studio/Theme%20Studio",
+      "Action": {
+        "Method": "click",
+        "Button": "left",
+        "ClickCount": 1,
+        "Target": {
+          "Role": "button",
+          "Name": "More navigation items",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/header[1]/mj-app-nav[1]/nav[1]/div[2]",
+          "BoundingBox": {
+            "XMin": 503,
+            "YMin": 13,
+            "XMax": 620,
+            "YMax": 47
+          }
+        }
+      },
+      "Precondition": {
+        "WaitForTarget": true,
+        "ReadyBeacon": false,
+        "UrlPattern": "http://localhost:4200/app/appearance-studio/Theme%20Studio"
+      }
+    },
+    {
+      "Instruction": "The 'More' dropdown is open and displays the 'Sign-in Page' link ([7]). I will click it to navigate to the Sign-in Page designer.",
+      "UrlBefore": "http://localhost:4200/app/appearance-studio/Theme%20Studio",
+      "Action": {
+        "Method": "click",
+        "Button": "left",
+        "ClickCount": 1,
+        "Target": {
+          "Role": "link",
+          "Name": "Sign-in Page",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/header[1]/mj-app-nav[1]/div[1]/div[2]",
+          "BoundingBox": {
+            "XMin": 504,
+            "YMin": 98,
+            "XMax": 702,
+            "YMax": 136
+          }
+        }
+      },
+      "Precondition": {
+        "WaitForTarget": true,
+        "ReadyBeacon": false,
+        "UrlPattern": "http://localhost:4200/app/appearance-studio/Theme%20Studio"
+      },
+      "Postcondition": {
+        "UrlPattern": "http://localhost:4200/app/appearance-studio/Sign-in%20Page"
+      }
+    }
+  ],
+  "GoalPostconditions": [
+    {
+      "Kind": "url",
+      "UrlPattern": "http://localhost:4200/app/appearance-studio/Sign-in%20Page",
+      "Description": "final URL of the passing run"
+    }
+  ]
+}

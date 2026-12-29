@@ -4,7 +4,7 @@ import {
 } from '@angular/core';
 import { Subject, auditTime, filter, takeUntil } from 'rxjs';
 import { LogError, RunView } from '@memberjunction/core';
-import type { EngineDataChangeEvent } from '@memberjunction/core';
+import type { EngineDataChangeEvent, IMetadataProvider } from '@memberjunction/core';
 import { DashboardEngine } from '@memberjunction/core-entities';
 import type { DashboardUserPermissions, MJDashboardEntity, MJDashboardPartTypeEntity } from '@memberjunction/core-entities';
 import { UUIDsEqual } from '@memberjunction/global';
@@ -30,6 +30,7 @@ import {
     ResetCardGridToDefault,
     ResolveDashboardLayoutMode,
     ResolveLayeredCardGridLayout,
+    ResolveUserInfoStore,
     SetCardGridUserLayoutWidth,
     UpdateCardGridUserPlacementConfig,
 } from '@memberjunction/ng-dashboard-viewer';
@@ -52,6 +53,9 @@ import type {
     PanelInteractionEvent,
     WidgetDiscoveryMetadata,
 } from '@memberjunction/ng-dashboard-viewer';
+import { CanEditDashboardSections, IsDashboardSectionVisible } from './dashboard-section-access';
+import { BuildDashboardSectionTools } from './dashboard-section-tools';
+import type { DashboardSectionHost, DashboardSectionState, DashboardSectionTool } from './dashboard-section-tools';
 import { DashboardViewerFactory } from './dashboard-viewer-factory';
 import { DASHBOARD_SAVE_IN_PROGRESS } from './dashboard-editor.types';
 import type { DashboardEditorBodyStyle, DashboardEditorLoadError, DashboardEditorTitleContext, DashboardSaveOverrides } from './dashboard-editor.types';
@@ -118,6 +122,9 @@ import type { ConfirmResetOverridesEvent, DashboardLayerBarComponent } from './d
 
 /** The entity of the dashboard records DashboardEngine caches. */
 const DASHBOARDS_ENTITY_NAME = 'MJ: Dashboards';
+
+/** UserInfoEngine setting key storing whether the collapsible Studio left-rail Parts Palette is open. */
+const EDITOR_PALETTE_OPEN_SETTING_KEY = 'mj.dashboard-editor.palette-open';
 
 /** How long Save waits for the dashboard screenshot. After that it saves without a new one. */
 const SAVE_SCREENSHOT_TIMEOUT_MS = 1500;
@@ -205,6 +212,23 @@ export class DashboardEditorComponent extends BaseAngularComponent implements Af
     @Input() ShowFavorite = true;
     /** 'fill': the dashboard fills the editor. 'card': a padded card body. */
     @Input() BodyStyle: DashboardEditorBodyStyle = 'fill';
+
+    /** Optional bound record key (single PK or compact CompositeKey segment) forwarded to the viewer for Record Dashboards. */
+    @Input()
+    set BoundRecordKey(value: string | null) {
+        const normalized = value && value.trim().length > 0 ? value.trim() : null;
+        this._boundRecordKey = normalized;
+        if (this.viewer) {
+            this.viewer.BoundRecordKey = normalized;
+        }
+    }
+    get BoundRecordKey(): string | null {
+        return this._boundRecordKey;
+    }
+    private _boundRecordKey: string | null = null;
+
+    /** Emitted when the user selects or clears a record in the viewer's generic Entity Record Picker. */
+    @Output() BoundRecordKeyChange = new EventEmitter<string | null>();
 
     // ── Outputs ───────────────────────────────────────────────
     /** The dashboard's layout is ready. Once for each DashboardId. */
@@ -299,9 +323,11 @@ export class DashboardEditorComponent extends BaseAngularComponent implements Af
     /** Effective horizontal container width (`'standard' | 'full'`) for the active Card Grid editing target. */
     public ActiveLayoutWidth: CardGridLayoutWidth = DEFAULT_CARD_GRID_LAYOUT_WIDTH;
 
-    // ── Inline Card Grid Part Gallery State ──────────────────
-    /** True while the Card Grid Part Gallery modal is open. */
+    // ── Inline Card Grid Part Gallery & Studio Left-Rail Palette State ──
+    /** True while the Part Gallery modal is open. */
     public WidgetGalleryOpen = false;
+    /** True while the collapsible left-rail Studio Parts Palette is open. */
+    public PartPaletteOpen = false;
     /** True while discovering pluggable parts for the Part Gallery. */
     public WidgetGalleryLoading = false;
     /** Search filter text inside the Card Grid Part Gallery. */
@@ -335,6 +361,8 @@ export class DashboardEditorComponent extends BaseAngularComponent implements Af
     private layoutModeChangedInSession = false;
     /** Each load gets a number; a load whose number is no longer the latest stops at its next step. */
     private loadGeneration = 0;
+    /** Only published once this viewer's layout and personal overlay have both finished loading. */
+    private sectionOwner: { Provider: IMetadataProvider; UserID: string } | null = null;
     /** Each edit session gets a number; a dialog answer from an ended session does nothing. */
     private editSession = 0;
     /** The saved name, description, and UIConfigDetails when the current edit session began. */
@@ -397,11 +425,27 @@ export class DashboardEditorComponent extends BaseAngularComponent implements Af
     public get TotalFilteredGalleryCount(): number {
         return this.FilteredDataViewItems.length + this.FilteredGalleryWidgets.length;
     }
+    /** WidgetIds currently placed on the active canvas/layer (bound to `<mj-widget-namespace-browser>`). */
+    public get ActiveLayerAddedWidgetIds(): string[] {
+        return this.DiscoveredWidgets
+            .filter(w => this.IsWidgetAddedInActiveLayer(w))
+            .map(w => w.WidgetId);
+    }
     /** The part types the part dialog offers: the viewer's part types. */
     public get PartTypes(): MJDashboardPartTypeEntity[] { return this.viewer?.GetPartTypes() ?? NO_PART_TYPES; }
     /** The dashboard's properties, which the part dialog maps onto a part's inputs. */
     public get DashboardProperties(): DashboardProperty[] { return this.viewer?.GetDashboardProperties() ?? NO_PROPERTIES; }
     /** The dashboard's wires. */
+    /** Optional entity name when the loaded dashboard is configured as an entity-bound Record Dashboard. */
+    public get DashboardBoundEntityName(): string | null {
+        return typeof this.viewer?.GetBoundEntityName === 'function' ? this.viewer.GetBoundEntityName() : null;
+    }
+
+    /** True only when editing the shared base dashboard (never in Personal Customize mode). */
+    public get AllowBoundEntityEdit(): boolean {
+        return this.IsEditing && this.CanEdit && (!this.IsCardGridMode || this.isEditingAdminBaseLayer());
+    }
+
     public get DashboardWires(): DashboardWire[] { return this.viewer?.GetWires() ?? NO_WIRES; }
     /** True when someone else owns the dashboard and shared it with the user. */
     public get IsSharedWithUser(): boolean { return !this.Permissions.IsOwner && this.Permissions.PermissionSource !== 'none'; }
@@ -455,9 +499,11 @@ export class DashboardEditorComponent extends BaseAngularComponent implements Af
             return;
         }
         try {
+            const provider = this.ProviderToUse;
+            const userID = provider.CurrentUser?.ID;
             const dashboard = await this.findConfigDashboard(id);
             if (generation !== this.loadGeneration) return;
-            await this.showDashboard(dashboard, generation);
+            await this.showDashboard(dashboard, generation, provider, userID);
         } catch (error) {
             if (generation !== this.loadGeneration) return;
             this.teardownViewer();
@@ -467,11 +513,15 @@ export class DashboardEditorComponent extends BaseAngularComponent implements Af
         }
     }
 
-    /** The Config dashboard with this ID in DashboardEngine. Rejects when the engine has none, or it is a Code dashboard. */
+    /** The Config dashboard with this ID in DashboardEngine. Refreshes the engine once on a cache miss, and rejects when none exists or it is a Code dashboard. */
     private async findConfigDashboard(id: string): Promise<MJDashboardEntity> {
         const provider = this.ProviderToUse;
         await DashboardEngine.Instance.Config(false, provider.CurrentUser, provider);
-        const dashboard = DashboardEngine.Instance.Dashboards.find(d => UUIDsEqual(d.ID, id));
+        let dashboard = DashboardEngine.Instance.Dashboards.find(d => UUIDsEqual(d.ID, id));
+        if (!dashboard) {
+            await DashboardEngine.Instance.Config(true, provider.CurrentUser, provider);
+            dashboard = DashboardEngine.Instance.Dashboards.find(d => UUIDsEqual(d.ID, id));
+        }
         if (!dashboard) throw new Error(`Dashboard with ID ${id} not found.`);
         if (dashboard.Type === 'Code') throw new Error(`"${dashboard.Name}" is a Code dashboard. The editor shows Config dashboards.`);
         return dashboard;
@@ -482,7 +532,9 @@ export class DashboardEditorComponent extends BaseAngularComponent implements Af
      * before it gets the dashboard, because the dashboard starts the layout. Once the layout is ready the
      * editor enters edit mode when StartInEditMode asks for it, then emits Loaded.
      */
-    private async showDashboard(dashboard: MJDashboardEntity, generation: number): Promise<void> {
+    private async showDashboard(
+        dashboard: MJDashboardEntity, generation: number, provider: IMetadataProvider, userID?: string,
+    ): Promise<void> {
         const viewer = this.createViewer();
         this._dashboard = dashboard;
         this.reportedName = dashboard.Name;
@@ -494,6 +546,8 @@ export class DashboardEditorComponent extends BaseAngularComponent implements Af
         if (generation !== this.loadGeneration) return;
         await this.initializeCardGridStateFromViewer(dashboard, viewer);
         if (generation !== this.loadGeneration) return;
+        this.sectionTools = undefined;
+        this.sectionOwner = userID ? { Provider: provider, UserID: userID } : null;
         this.applyStartInEditMode();
         SafeDetectChanges(this.cdr);
         this.Loaded.emit(dashboard);
@@ -547,6 +601,7 @@ export class DashboardEditorComponent extends BaseAngularComponent implements Af
     /** Sets the viewer up for the editor, which shows the header, and passes the viewer's events on. */
     private configureViewer(viewer: DashboardViewerComponent): void {
         viewer.Provider = this.Provider;
+        viewer.BoundRecordKey = this._boundRecordKey;
         viewer.ShowToolbar = false;
         viewer.ShowBreadcrumb = false;
         viewer.ShowOpenInTabButton = false;
@@ -554,6 +609,9 @@ export class DashboardEditorComponent extends BaseAngularComponent implements Af
         viewer.CanEdit = this.Permissions.CanEdit;
         viewer.Categories = DashboardEngine.Instance.DashboardCategories;
         viewer.NavigationRequested.pipe(takeUntil(this.viewerChanged$)).subscribe(event => this.NavigationRequested.emit(event));
+        viewer.BoundRecordKeyChange?.pipe(takeUntil(this.viewerChanged$)).subscribe(key => {
+            this.BoundRecordKeyChange.emit(key);
+        });
         viewer.DashboardSaved.pipe(takeUntil(this.viewerChanged$)).subscribe(saved => this.onViewerSaved(saved));
         viewer.error.pipe(takeUntil(this.viewerChanged$)).subscribe(e => LogError(`Dashboard editor: ${e.message}${e.error ? `: ${e.error.message}` : ''}`));
         viewer.configChanged.pipe(takeUntil(this.viewerChanged$)).subscribe(() => this.ConfigChanged.emit());
@@ -599,6 +657,8 @@ export class DashboardEditorComponent extends BaseAngularComponent implements Af
      * progress.
      */
     private dropViewer(): boolean {
+        this.sectionOwner = null;
+        this.sectionTools = undefined;
         this.cancelViewModeThumbnailCapture();
         const wasEditing = this.IsEditing;
         this.viewerChanged$.next();
@@ -607,6 +667,7 @@ export class DashboardEditorComponent extends BaseAngularComponent implements Af
         this.IsCustomizingPersonal = false;
         this.IsSaving = false;
         this.WidgetGalleryOpen = false;
+        this.PartPaletteOpen = false;
         this.CurrentLayoutMode = 'golden-layout';
         this.EditTarget = 'personal';
         this.SelectedRoleId = null;
@@ -656,6 +717,89 @@ export class DashboardEditorComponent extends BaseAngularComponent implements Af
             : NO_PERMISSIONS;
     }
 
+    /** Both the Home editor and the dashboard tab use the same tools and per-load edit queue. */
+    private sectionTools?: DashboardSectionTool[];
+    public get SectionTools(): readonly DashboardSectionTool[] | undefined {
+        const owner = this.sectionOwner;
+        if (!owner || !this.readSectionState()) return undefined;
+        return this.sectionTools ??= BuildDashboardSectionTools({
+            ...this.SectionToolHost,
+            Read: () => this.sectionOwner === owner ? this.readSectionState() : null,
+        });
+    }
+
+    /** Saving remains an explicit editor action. */
+    public readonly SectionToolHost: DashboardSectionHost = {
+        Read: () => this.readSectionState(),
+        BeginEdit: () => this.beginSectionEdit(),
+        Catalog: () => this.sectionCatalog(),
+        Commit: next => this.commitSectionDraft(next),
+    };
+
+    private readSectionState(): DashboardSectionState | null {
+        const owner = this.sectionOwner;
+        const dashboard = this._dashboard;
+        const viewer = this.viewer;
+        if (!owner || !dashboard || !viewer || !IsDashboardSectionVisible(this.bodyRef?.nativeElement) || !this.IsCardGridMode ||
+            this.IsCustomizingPersonal || this.IsSaving || viewer.AutoSave || viewer.isLoading ||
+            dashboard.IsSaving || dashboard.IsLoading || !this.CanEdit || !this.Permissions.CanRead) return null;
+        const provider = this.ProviderToUse;
+        if (owner.Provider !== provider || viewer.Provider !== this.Provider || !UUIDsEqual(owner.UserID, provider.CurrentUser?.ID) ||
+            !UUIDsEqual(dashboard.ID, this.DashboardId) || viewer.Dashboard !== dashboard ||
+            !CanEditDashboardSections(provider, dashboard)) return null;
+        const saved = this.savedDashboard();
+        if (!saved || saved.Type !== 'Config' || viewer.HasNewerSavedLayout(saved) || this.savedElsewhereSinceEditStart()) return null;
+        const config = viewer.getConfig();
+        if (ResolveDashboardLayoutMode(config) !== 'card-grid' || !config?.cardGrid || !this.draftCardGrid) return null;
+
+        // EnterEditMode selects Org Default. Never infer an admin target from the personal preview.
+        const target = this.IsEditing ? this.EditTarget : 'global';
+        if (target === 'personal') return null;
+        const role = target === 'role' ? this.SelectedRoleId : null;
+        if (target === 'role' && (!role || this.RolesLoading || !this.SelectedRoleHasLayout ||
+            this.draftCardGrid.roleLayouts?.filter(layout => UUIDsEqual(layout.roleId, role)).length !== 1)) return null;
+        return {
+            DashboardID: dashboard.ID, Name: dashboard.Name, Target: target, RoleID: role,
+            CardGrid: structuredClone(this.draftCardGrid), Editing: this.IsEditing,
+        };
+    }
+
+    private beginSectionEdit(): boolean {
+        const current = this.readSectionState();
+        if (!current || !this.EnterEditMode()) return false;
+        const next = this.readSectionState();
+        return !!next?.Editing && this.sameSectionTarget(current, next);
+    }
+
+    private sameSectionTarget(before: DashboardSectionState, after: DashboardSectionState): boolean {
+        return UUIDsEqual(before.DashboardID, after.DashboardID) && before.Target === after.Target
+            && (before.RoleID === null || UUIDsEqual(before.RoleID, after.RoleID));
+    }
+
+    private async sectionCatalog(): Promise<readonly WidgetDiscoveryMetadata[]> {
+        const owner = this.sectionOwner;
+        const session = this.editSession;
+        const initial = this.readSectionState();
+        if (!initial) return [];
+        const catalog = await DiscoverPluggableWidgets(this.ProviderToUse, 'dashboard');
+        if (owner !== this.sectionOwner || session !== this.editSession) return [];
+        const current = this.readSectionState();
+        return current && this.sameSectionTarget(initial, current) ? catalog : [];
+    }
+
+    private commitSectionDraft(next: CardGridLayoutConfig): void {
+        const state = this.readSectionState();
+        if (!state?.Editing || !this.isEditingAdminBaseLayer()) throw new Error('Dashboard draft unavailable.');
+        // Only copy the selected base layer's placements. Other layers and personal overrides stay local.
+        const layer = (grid: CardGridLayoutConfig) => state.Target === 'global' ? grid.globalLayout
+            : grid.roleLayouts?.find(layout => UUIDsEqual(layout.roleId, state.RoleID));
+        const current = layer(state.CardGrid);
+        const proposed = layer(next);
+        if (!current || !proposed) throw new Error('Dashboard layer unavailable.');
+        current.placements = structuredClone(proposed.placements);
+        this.commitBaseCardGridDraft(state.CardGrid);
+    }
+
     // ── Edit mode ─────────────────────────────────────────────
     /**
      * Enters edit mode when the user can edit. Returns true when the editor is editing afterwards, and
@@ -686,6 +830,9 @@ export class DashboardEditorComponent extends BaseAngularComponent implements Af
         this.EditTarget = 'personal';
         if (!this.IsCustomizingPersonal) {
             this.WidgetGalleryOpen = false;
+            this.PartPaletteOpen = false;
+        } else {
+            this.restoreSavedPalettePreference();
         }
         if (this.viewer) {
             this.viewer.IsEditing = this.IsCustomizingPersonal;
@@ -731,6 +878,7 @@ export class DashboardEditorComponent extends BaseAngularComponent implements Af
             this.viewer.IsEditing = true;
         }
         this.refreshLayerBarState();
+        this.restoreSavedPalettePreference();
         return true;
     }
 
@@ -744,6 +892,7 @@ export class DashboardEditorComponent extends BaseAngularComponent implements Af
         this.IsEditing = false;
         this.IsCustomizingPersonal = false;
         this.WidgetGalleryOpen = false;
+        this.PartPaletteOpen = false;
         this.EditTarget = 'personal';
         this.hasCardGridDraftChanges = false;
         this.layoutModeChangedInSession = false;
@@ -1173,6 +1322,19 @@ export class DashboardEditorComponent extends BaseAngularComponent implements Af
         }
     }
 
+    /** Opens or collapses the Dashboard Studio left-rail Parts Palette and persists preference via `UserInfoEngine`. */
+    public async TogglePartPalette(open?: boolean): Promise<void> {
+        if (this.IsSaving) return;
+        const next = open !== undefined ? open : !this.PartPaletteOpen;
+        this.PartPaletteOpen = next;
+        this.persistPalettePreference(next);
+        if (next) {
+            await this.ensureDiscoveredWidgetsLoaded();
+        } else {
+            SafeDetectChanges(this.cdr);
+        }
+    }
+
     /** Opens or closes the Unified Part Gallery modal (for BOTH Card Grid and Golden Layout) and discovers parts when opened. */
     public async ToggleWidgetGallery(open?: boolean): Promise<void> {
         if (this.IsSaving) return;
@@ -1185,17 +1347,23 @@ export class DashboardEditorComponent extends BaseAngularComponent implements Af
         }
         const next = open !== undefined ? open : !this.WidgetGalleryOpen;
         this.WidgetGalleryOpen = next;
-        const reqSeq = ++this.widgetGalleryRequestSeq;
         if (this.viewer) {
             this.viewer.CardGridCatalogOpen = next;
         }
         if (!next) {
+            this.widgetGalleryRequestSeq++;
             this.WidgetGalleryLoading = false;
             SafeDetectChanges(this.cdr);
             return;
         }
 
-        // Synchronously seed compiled Angular parts so the gallery is never empty/0 available.
+        await this.ensureDiscoveredWidgetsLoaded();
+    }
+
+    private async ensureDiscoveredWidgetsLoaded(): Promise<void> {
+        const reqSeq = ++this.widgetGalleryRequestSeq;
+
+        // Synchronously seed compiled Angular parts so the gallery/palette is never empty/0 available.
         if (this.DiscoveredWidgets.length === 0) {
             const compiled = DiscoverCompiledWidgets(BaseDashboardPart)
                 .filter(widget => widget.SupportedSurfaces.includes('dashboard'));
@@ -1233,6 +1401,32 @@ export class DashboardEditorComponent extends BaseAngularComponent implements Af
                 this.WidgetGalleryLoading = false;
                 SafeDetectChanges(this.cdr);
             }
+        }
+    }
+
+    private restoreSavedPalettePreference(): void {
+        try {
+            const store = ResolveUserInfoStore(this.ProviderToUse);
+            if (!store) return;
+            const saved = store.GetSetting(EDITOR_PALETTE_OPEN_SETTING_KEY);
+            if (saved === 'true') {
+                this.PartPaletteOpen = true;
+                void this.ensureDiscoveredWidgetsLoaded();
+            }
+        } catch {
+            // Unloaded or stubbed UserInfoEngine in stripped tests -> default collapsed
+        }
+    }
+
+    private persistPalettePreference(open: boolean): void {
+        try {
+            const provider = this.ProviderToUse;
+            const store = ResolveUserInfoStore(provider);
+            const user = provider?.CurrentUser;
+            if (!store || !user || typeof provider.GetEntityObject !== 'function') return;
+            store.SetSettingDebounced(EDITOR_PALETTE_OPEN_SETTING_KEY, open ? 'true' : 'false', user);
+        } catch {
+            // Non-fatal preference persistence failure
         }
     }
 
@@ -1532,6 +1726,7 @@ export class DashboardEditorComponent extends BaseAngularComponent implements Af
         this.IsEditing = false;
         this.IsCustomizingPersonal = false;
         this.WidgetGalleryOpen = false;
+        this.PartPaletteOpen = false;
         this.EditTarget = 'personal';
         this.hasCardGridDraftChanges = false;
         this.layoutModeChangedInSession = false;
@@ -2071,7 +2266,11 @@ export class DashboardEditorComponent extends BaseAngularComponent implements Af
             SafeDetectChanges(this.cdr);
             return;
         }
-        await this.applyPartChange('Could not update the properties', v => v.SetPropertiesAndWires(result.Properties, result.Wires));
+        await this.applyPartChange('Could not update the properties', v =>
+            result.BoundEntityName !== undefined
+                ? v.SetPropertiesAndWires(result.Properties, result.Wires, result.BoundEntityName)
+                : v.SetPropertiesAndWires(result.Properties, result.Wires)
+        );
     }
 
     /**

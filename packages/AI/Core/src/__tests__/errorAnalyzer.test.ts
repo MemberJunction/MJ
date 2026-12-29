@@ -232,6 +232,24 @@ describe('ErrorAnalyzer', () => {
             expect(info.providerErrorCode).toBe('rate_limit_exceeded');
         });
 
+        it.each([
+            { message: 'Bad Request', code: 400 },
+            { message: '{"error":{"code":400,"message":"Bad Request"}}' },
+            { message: 'SDK error: {"code":400}' },
+        ])('returns a string code for a numeric provider error in %j', error => {
+            expect(ErrorAnalyzer.AnalyzeError(error).providerErrorCode).toBe('400');
+        });
+
+        it('preserves zero codes and the original casing of named codes', () => {
+            expect(ErrorAnalyzer.AnalyzeError({ code: 0 }).providerErrorCode).toBe('0');
+            expect(ErrorAnalyzer.AnalyzeError({ errorCode: 'Invalid_Model' }).providerErrorCode).toBe('Invalid_Model');
+        });
+
+        it.each(['', NaN, Infinity, true, { value: 400 }])('ignores an invalid provider code %j', code => {
+            expect(ErrorAnalyzer.AnalyzeError({ code }).providerErrorCode).toBeUndefined();
+            expect(ErrorAnalyzer.AnalyzeError({ message: JSON.stringify({ error: { code } }) }).providerErrorCode).toBeUndefined();
+        });
+
         it('should handle context_length_exceeded provider error code', () => {
             const error = {
                 message: 'Some error',
@@ -421,6 +439,60 @@ describe('ErrorAnalyzer', () => {
             expect(bodyInfo.errorType).toBe('NetworkError');
             expect(bodyInfo.severity).toBe('Retriable');
             expect(bodyInfo.canFailover).toBe(true);
+        });
+
+        it('preserves carried errorInfo directly on Error subclasses such as CLI harness errors', () => {
+            class CliHarnessUnavailableError extends Error {
+                public readonly errorInfo = {
+                    errorType: 'ServiceUnavailable' as const,
+                    severity: 'Retriable' as const,
+                    canFailover: true,
+                    providerErrorCode: 'cli_not_installed',
+                    context: {
+                        provider: 'Antigravity CLI',
+                        skipVendorInFailover: true,
+                        immediateFailover: true,
+                    },
+                };
+
+                constructor(message: string) {
+                    super(message);
+                    this.name = 'CliHarnessUnavailableError';
+                }
+            }
+
+            class CliHarnessQuotaError extends Error {
+                public readonly errorInfo = {
+                    httpStatusCode: 429,
+                    errorType: 'RateLimit' as const,
+                    severity: 'Retriable' as const,
+                    canFailover: true,
+                    providerErrorCode: 'cli_quota_exhausted',
+                    context: {
+                        provider: 'Claude Code CLI',
+                        skipVendorInFailover: true,
+                        immediateFailover: true,
+                    },
+                };
+
+                constructor(message: string) {
+                    super(message);
+                    this.name = 'CliHarnessQuotaError';
+                }
+            }
+
+            const unavailable = new CliHarnessUnavailableError('CLI binary not found on PATH');
+            const analyzedUnavailable = ErrorAnalyzer.AnalyzeError(unavailable, 'Antigravity CLI');
+            expect(analyzedUnavailable).toBe(unavailable.errorInfo);
+            expect(analyzedUnavailable.providerErrorCode).toBe('cli_not_installed');
+            expect(analyzedUnavailable.context?.skipVendorInFailover).toBe(true);
+            expect(analyzedUnavailable.context?.immediateFailover).toBe(true);
+
+            const quota = new CliHarnessQuotaError('Subscription quota exhausted');
+            const analyzedQuota = ErrorAnalyzer.AnalyzeError(quota, 'Claude Code CLI');
+            expect(analyzedQuota).toBe(quota.errorInfo);
+            expect(analyzedQuota.httpStatusCode).toBe(429);
+            expect(analyzedQuota.providerErrorCode).toBe('cli_quota_exhausted');
         });
     });
 });

@@ -34,10 +34,11 @@ graph TD
 - **Authentication integration**: Works with any `MJAuthBase` provider (MSAL, Auth0, etc.)
 - **Workspace initialization**: Delegates GraphQL setup, metadata loading, and user validation to `WorkspaceInitializerService`
 - **OAuth callback handling**: Conditional rendering for OAuth callback routes
+- **Standalone guest & unauthenticated routes (`STANDALONE_ROUTE_PATHS`)**: Bypass the full Explorer shell and login gate for `/oauth/callback`, `/office/connect`, `/guest/artifact`, `/meet` (`/meet/:code`), and `/guest/meet`, forwarding runtime `environment.GRAPHQL_URI` via `GUEST_MEETING_ENDPOINT_CONFIG` for separate-origin and subpath deployments
 - **Error classification**: Handles no-roles, no-access, token-expired, and network errors with user-friendly messages
 - **Auth retry**: Automatic one-time retry for expired tokens
 - **System validation banner**: Displays startup configuration warnings
-- **Bundled assets**: Ships with MJ logo, fonts, Font Awesome icons, MJ UI Primitives stylesheets (`tokens.css` and `primitives.css` under `@layer reset, tokens, primitives, components, utilities;`), and SCSS theme files
+- **Bundled assets**: Ships with MJ logo, fonts, Font Awesome icons, MJ UI Primitives stylesheets (`tokens.css` and `primitives.css` under `@layer reset, foundation, tokens, primitives, components, utilities;`), and SCSS theme files
 
 ## Installation
 

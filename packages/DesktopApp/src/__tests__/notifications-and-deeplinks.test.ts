@@ -91,6 +91,28 @@ describe('DesktopNotificationManager & mj:// Deep-Link Router', () => {
             RawUrl: 'mj://approval/APPR-99',
             ApprovalId: 'APPR-99',
         });
+        expect(ParseMjDeepLink('mj://app/acme-member-hub')).toEqual({
+            Kind: 'app',
+            RawUrl: 'mj://app/acme-member-hub',
+            AppSlug: 'acme-member-hub',
+        });
+
+        // P1-2 regression: parse OAuth PKCE callback mj://auth/callback?code=...&state=... without dropping it
+        expect(ParseMjDeepLink('mj://auth/callback?code=auth-code-123&state=csrf-nonce-456')).toEqual({
+            Kind: 'auth',
+            RawUrl: 'mj://auth/callback?code=auth-code-123&state=csrf-nonce-456',
+            Code: 'auth-code-123',
+            State: 'csrf-nonce-456',
+        });
+        expect(ParseMjDeepLink('mj://auth/callback?error=access_denied&error_description=User%20canceled&state=st-1')).toEqual({
+            Kind: 'auth',
+            RawUrl: 'mj://auth/callback?error=access_denied&error_description=User%20canceled&state=st-1',
+            State: 'st-1',
+            Error: 'access_denied',
+            ErrorDescription: 'User canceled',
+        });
+        expect(ParseMjDeepLink('mj://auth/callback')).toBeNull();
+        expect(ParseMjDeepLink('mj://auth/other?code=1&state=2')).toBeNull();
 
         // Reject invalid routes, foreign schemes, and traversal attempts
         expect(ParseMjDeepLink('https://evil.com/chat/1')).toBeNull();
@@ -132,5 +154,123 @@ describe('DesktopNotificationManager & mj:// Deep-Link Router', () => {
         expect(shellExternal.OpenedUrls).toEqual(['https://releases.memberjunction.org']);
 
         router.Dispose();
+    });
+
+    it('parses valid mj://open/<webPath> and branded custom-scheme open deep links with optional query strings', async () => {
+        expect(ParseMjDeepLink('mj://open/app/crm/records/Accounts/123')).toEqual({
+            Kind: 'open',
+            RawUrl: 'mj://open/app/crm/records/Accounts/123',
+            WebPath: '/app/crm/records/Accounts/123',
+        });
+
+        expect(ParseMjDeepLink('mj://open/dashboards/exec-ops?tab=revenue&period=q4')).toEqual({
+            Kind: 'open',
+            RawUrl: 'mj://open/dashboards/exec-ops?tab=revenue&period=q4',
+            WebPath: '/dashboards/exec-ops?tab=revenue&period=q4',
+        });
+
+        expect(ParseMjDeepLink('mj://open/record/MJ%3A%20Tasks/TASK-42?view=details')).toEqual({
+            Kind: 'open',
+            RawUrl: 'mj://open/record/MJ%3A%20Tasks/TASK-42?view=details',
+            WebPath: '/record/MJ: Tasks/TASK-42?view=details',
+        });
+
+        // Trailing slash normalized cleanly
+        expect(ParseMjDeepLink('mj://open/app/crm/')).toEqual({
+            Kind: 'open',
+            RawUrl: 'mj://open/app/crm/',
+            WebPath: '/app/crm',
+        });
+
+        // Custom branded scheme support
+        expect(ParseMjDeepLink('acme://open/members/42?section=billing', ['acme'])).toEqual({
+            Kind: 'open',
+            RawUrl: 'acme://open/members/42?section=billing',
+            WebPath: '/members/42?section=billing',
+        });
+        expect(ParseMjDeepLink('acme://open/members/42')).toBeNull();
+
+        // Argv extraction and router dispatch for open deep links
+        expect(
+            ExtractMjDeepLinkFromArgv(['Acme.exe', 'acme://open/members/42?section=billing'], ['acme'])
+        ).toBe('acme://open/members/42?section=billing');
+
+        const appHost = new FakeElectronAppHost('darwin', '6.3.0-edge.2');
+        const routed: ParsedMjDeepLink[] = [];
+        const router = new DesktopDeepLinkRouter({
+            AppHost: appHost,
+            ProtocolScheme: 'acme',
+            OnRoute: (link) => {
+                routed.push(link);
+            },
+        });
+        router.Register();
+        expect(await router.HandleIncomingUrl('acme://open/app/crm?tab=overview')).toBe(true);
+        expect(routed).toEqual([
+            {
+                Kind: 'open',
+                RawUrl: 'acme://open/app/crm?tab=overview',
+                WebPath: '/app/crm?tab=overview',
+            },
+        ]);
+        router.Dispose();
+    });
+
+    it('strictly rejects malicious, empty, traversal, embedded-scheme, control-char, and auth/callback mj://open URLs', () => {
+        const maliciousUrls = [
+            // Empty / whitespace-only path
+            'mj://open',
+            'mj://open/',
+            'mj://open?tab=1',
+            'mj://open/%20',
+            // Double leading slashes / protocol-relative / empty internal segments
+            'mj://open//evil.com/phish',
+            'mj://open///evil.com',
+            'mj://open/app//foo',
+            'mj://open/%2fevil.com',
+            // Traversal & backslashes (raw, percent-encoded, double-encoded)
+            'mj://open/..',
+            'mj://open/app/../secret',
+            'mj://open/app/%2e%2e/secret',
+            'mj://open/app/%252e%252e/secret',
+            'mj://open/app/.',
+            'mj://open/app\\evil',
+            'mj://open/app/%5cevil',
+            'mj://open/app/view?q=..',
+            'mj://open/app/view?q=%2e%2e',
+            // Control characters (raw and percent-encoded in path or query)
+            'mj://open/app\nfoo',
+            'mj://open/app\0foo',
+            'mj://open/app%00foo',
+            'mj://open/app%0afoo',
+            'mj://open/app/view?x=1%0d%0aSet-Cookie:a=b',
+            // Embedded or dangerous schemes in path or query
+            'mj://open/https://evil.com/phish',
+            'mj://open/http://evil.com/phish',
+            'mj://open/mj://chat/123',
+            'mj://open/https%3A%2F%2Fevil.com',
+            'mj://open/javascript:alert(1)',
+            'mj://open/javascript%3Aalert(1)',
+            'mj://open/data:text/html,<script>alert(1)</script>',
+            'mj://open/vbscript:msgbox(1)',
+            'mj://open/file:/etc/passwd',
+            'mj://open/app/crm?next=https://evil.com',
+            'mj://open/app/crm?next=https%3A%2F%2Fevil.com',
+            'mj://open/app/crm?next=javascript:alert(1)',
+            // Malformed percent encoding
+            'mj://open/app/%ZZ',
+            'mj://open/app/view?bad=%ZZ',
+            // Must never leak auth/callback into open
+            'mj://open/auth/callback',
+            'mj://open/auth/callback?code=abc&state=xyz',
+            'mj://open/AUTH/CALLBACK?code=abc&state=xyz',
+            'mj://open/nested/auth/callback',
+            'mj://open/auth%2Fcallback?code=abc&state=xyz',
+            'mj://open/auth/callback%20?code=abc&state=xyz',
+        ];
+
+        for (const url of maliciousUrls) {
+            expect(ParseMjDeepLink(url), `Expected rejection for: ${url}`).toBeNull();
+        }
     });
 });

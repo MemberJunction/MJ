@@ -92,6 +92,7 @@ const SUBMITTER_USER = new UserInfo(null, {
     ID: SUBMITTER_USER_ID,
     Name: 'Parity Submitter',
     Email: 'submitter@example.com',
+    Type: 'Owner',
     IsActive: true,
     UserRoles: [],
 });
@@ -100,6 +101,7 @@ const DAEMON_USER = new UserInfo(null, {
     ID: DAEMON_USER_ID,
     Name: 'Dispatcher Daemon',
     Email: 'daemon@example.com',
+    Type: 'Owner',
     IsActive: true,
     UserRoles: [],
 });

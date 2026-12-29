@@ -6,14 +6,19 @@ import {
     MeetingProviderOperationError,
     type PlatformMeetingInput,
     type PlatformMeetingResult,
-} from './base-meeting-provider';
+} from '@memberjunction/meeting-providers';
+import {
+    ExtractTrustedActionCallerContext,
+    ReadOptionalMeetingStringParam,
+} from './meeting-recording-action-params';
 
 /**
- * Thin core Action wrapper (`Create Platform Meeting`) delegating to {@link CreatePlatformMeeting}.
+ * Thin core Action wrapper (`Create Platform Meeting`) delegating to {@link CreatePlatformMeeting}
+ * in `@memberjunction/meeting-providers`.
  *
  * Schedules a standalone online meeting on a registered `MJ: Meeting Providers` platform
- * (for example Zoom via `ZoomMeetingProvider`) using per-user OAuth first or the organization-wide
- * credential second (with organizer as host), with zero dependency on `bizapps-tasks`.
+ * (for example Zoom via `ZoomMeetingProvider`) using per-user OAuth first, an explicit or default
+ * `MJ: Meeting Provider Accounts` row second, or legacy `OrgCredentialID` third.
  */
 @RegisterClass(BaseAction, 'Create Platform Meeting')
 export class CreatePlatformMeetingAction extends BaseAction {
@@ -26,14 +31,15 @@ export class CreatePlatformMeetingAction extends BaseAction {
             };
         }
 
-        const meetingProviderId = this.readOptionalStringParam(params, 'MeetingProviderID');
-        const meetingProviderCode = this.readOptionalStringParam(params, 'MeetingProviderCode');
-        const title = this.readOptionalStringParam(params, 'Title');
-        const startsAtRaw = this.readOptionalStringParam(params, 'StartsAt');
-        const endsAtRaw = this.readOptionalStringParam(params, 'EndsAt');
-        const timeZone = this.readOptionalStringParam(params, 'TimeZone');
-        const description = this.readOptionalStringParam(params, 'Description');
-        const hostEmail = this.readOptionalStringParam(params, 'HostEmail');
+        const meetingProviderId = ReadOptionalMeetingStringParam(params, 'MeetingProviderID');
+        const meetingProviderCode = ReadOptionalMeetingStringParam(params, 'MeetingProviderCode');
+        const meetingProviderAccountId = ReadOptionalMeetingStringParam(params, 'MeetingProviderAccountID');
+        const title = ReadOptionalMeetingStringParam(params, 'Title');
+        const startsAtRaw = ReadOptionalMeetingStringParam(params, 'StartsAt');
+        const endsAtRaw = ReadOptionalMeetingStringParam(params, 'EndsAt');
+        const timeZone = ReadOptionalMeetingStringParam(params, 'TimeZone');
+        const description = ReadOptionalMeetingStringParam(params, 'Description');
+        const hostEmail = ReadOptionalMeetingStringParam(params, 'HostEmail');
 
         if (!meetingProviderId && !meetingProviderCode) {
             return {
@@ -78,12 +84,7 @@ export class CreatePlatformMeetingAction extends BaseAction {
             HostEmail: hostEmail,
         };
 
-        const ctx = params.Context as { AgentID?: unknown; ApplicationID?: unknown } | undefined;
-        const trustedAgentId = typeof ctx?.AgentID === 'string' && ctx.AgentID.trim().length > 0 ? ctx.AgentID.trim() : null;
-        const trustedAppId =
-            typeof ctx?.ApplicationID === 'string' && ctx.ApplicationID.trim().length > 0
-                ? ctx.ApplicationID.trim()
-                : null;
+        const { AgentId, ApplicationId } = ExtractTrustedActionCallerContext(params);
 
         try {
             const result = await CreatePlatformMeeting(
@@ -94,9 +95,10 @@ export class CreatePlatformMeetingAction extends BaseAction {
                 input,
                 params.ContextUser,
                 {
-                    AgentId: trustedAgentId,
-                    ApplicationId: trustedAppId,
+                    AgentId,
+                    ApplicationId,
                     RequireExplicitBinding: true,
+                    MeetingProviderAccountID: meetingProviderAccountId,
                     MetadataProvider: params.Provider,
                 }
             );
@@ -150,14 +152,5 @@ export class CreatePlatformMeetingAction extends BaseAction {
             case 'PROVIDER_ERROR':
                 return 'OPERATION_FAILED';
         }
-    }
-
-    private readOptionalStringParam(params: RunActionParams, name: string): string | null {
-        const match = params.Params.find((p) => p.Name.trim().toLowerCase() === name.toLowerCase());
-        if (!match || match.Value === null || match.Value === undefined) {
-            return null;
-        }
-        const trimmed = String(match.Value).trim();
-        return trimmed.length > 0 ? trimmed : null;
     }
 }

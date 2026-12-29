@@ -1,5 +1,6 @@
 import { Component, ChangeDetectorRef, ViewChild, AfterViewInit, OnDestroy } from '@angular/core';
-import { RegisterClass } from '@memberjunction/global';
+import { IMetadataProvider } from '@memberjunction/core';
+import { RegisterClass, UUIDsEqual } from '@memberjunction/global';
 import { BaseDashboardPart } from './base-dashboard-part';
 import { PanelConfig } from '../models/dashboard-types';
 import { MJQueryEntity, QueryEngine } from '@memberjunction/core-entities';
@@ -60,7 +61,10 @@ import { LoadPartInterface } from '../models/dashboard-part-interfaces';
                 #queryViewer
                 [Provider]="Provider"
                 [QueryId]="queryId"
+                [ViewTypeID]="ViewTypeID"
                 [AutoRun]="true"
+                [ShowHeader]="ShowHeader"
+                [ShowExecutionMetadata]="ShowExecutionMetadata"
                 [ShowToolbar]="showToolbar"
                 [PersistState]="true"
                 [PersistParameters]="true"
@@ -173,6 +177,8 @@ export class QueryPartComponent extends BaseDashboardPart implements AfterViewIn
     public set queryId(value: string | null) {
       this.QueryId = value;
     }
+    public ShowHeader = false;
+    public ShowExecutionMetadata = false;
     public ShowToolbar = true;
 
     /** @deprecated Use {@link ShowToolbar}. */
@@ -189,6 +195,9 @@ export class QueryPartComponent extends BaseDashboardPart implements AfterViewIn
      * never saved back into them, and show read-only. Null when the part has no mappings.
      */
     public MappedParameters: QueryParameterValues | null = null;
+
+    /** Optional ViewTypeID override from dashboard part config (supports all 13 ViewTypes). */
+    public ViewTypeID: string | null = null;
 
     /** True while the part shows a problem with its mappings rather than a load error. */
     private showingInputProblem = false;
@@ -213,6 +222,7 @@ export class QueryPartComponent extends BaseDashboardPart implements AfterViewIn
         const config = this.getConfig<PanelConfig>();
         const queryId = config?.['queryId'] as string | undefined;
         const queryName = config?.['queryName'] as string | undefined;
+        this.ViewTypeID = (config?.['viewTypeId'] as string | undefined) ?? null;
 
         if (!queryId && !queryName) {
             this.HasQuery = false;
@@ -227,15 +237,24 @@ export class QueryPartComponent extends BaseDashboardPart implements AfterViewIn
             const p = this.ProviderToUse;
 
             if (queryId) {
-                // Load query by ID to verify it exists
-                const entity = await p.GetEntityObject<MJQueryEntity>('MJ: Queries', p.CurrentUser);
-                const loaded = await entity.Load(queryId);
+                // Check provider-scoped QueryEngine cache first to avoid redundant per-panel Load() roundtrips
+                let entity = await this.tryLoadQueryFromEngine(p, queryId);
                 if (seq !== this.loadSequence) {
                     return;
                 }
 
-                if (!loaded) {
-                    throw new Error('Query not found');
+                if (!entity) {
+                    // Cache miss (e.g., freshly created query not yet in QueryEngine) — fall back to direct Load
+                    const loadedEntity = await p.GetEntityObject<MJQueryEntity>('MJ: Queries', p.CurrentUser);
+                    const loaded = await loadedEntity.Load(queryId);
+                    if (seq !== this.loadSequence) {
+                        return;
+                    }
+
+                    if (!loaded) {
+                        throw new Error('Query not found');
+                    }
+                    entity = loadedEntity;
                 }
 
                 this.queryEntity = entity;
@@ -253,6 +272,8 @@ export class QueryPartComponent extends BaseDashboardPart implements AfterViewIn
                 return;
             }
             this.HasQuery = true;
+            this.ShowHeader = (config?.['showHeader'] as boolean) ?? false;
+            this.ShowExecutionMetadata = (config?.['showExecutionMetadata'] as boolean) ?? false;
             this.ShowToolbar = (config?.['showParameterControls'] as boolean) !== false;
 
             // Set auto-refresh if configured
@@ -268,6 +289,23 @@ export class QueryPartComponent extends BaseDashboardPart implements AfterViewIn
             }
             this.showingInputProblem = false;
             this.setError(error instanceof Error ? error.message : 'Failed to load query');
+        }
+    }
+
+    /**
+     * Attempts to resolve a query by ID from the provider-scoped QueryEngine cache before
+     * issuing an individual entity.Load() roundtrip. Returns null on cache miss or failure.
+     */
+    private async tryLoadQueryFromEngine(
+        provider: IMetadataProvider,
+        queryId: string
+    ): Promise<MJQueryEntity | null> {
+        try {
+            const engine = QueryEngine.GetProviderInstance<QueryEngine>(provider, QueryEngine) as QueryEngine;
+            await engine.Config(false, provider.CurrentUser, provider);
+            return engine.Queries.find(q => UUIDsEqual(q.ID, queryId)) ?? null;
+        } catch {
+            return null;
         }
     }
 
@@ -289,7 +327,8 @@ export class QueryPartComponent extends BaseDashboardPart implements AfterViewIn
      * before. Returns false, showing why, when a mapping is broken or a mapped input has no value.
      */
     private async applyQueryInputs(config: PanelConfig | null): Promise<boolean> {
-        if (this.InputMappings.length === 0) {
+        const autoBind = config?.['autoBind'] === true && this.PropertyContext?.Values?.['RecordID'] !== undefined;
+        if (this.InputMappings.length === 0 && !autoBind) {
             this.MappedParameters = null;
             return true;
         }
@@ -315,8 +354,14 @@ export class QueryPartComponent extends BaseDashboardPart implements AfterViewIn
      */
     private mappedValues(resolution: PartInputResolution): QueryParameterValues {
         const values: QueryParameterValues = {};
-        for (const mapping of this.InputMappings) {
-            values[mapping.Input] = resolution.Values[mapping.Input] ?? null;
+        if (this.InputMappings.length > 0) {
+            for (const mapping of this.InputMappings) {
+                values[mapping.Input] = resolution.Values[mapping.Input] ?? null;
+            }
+        } else {
+            for (const [key, val] of Object.entries(resolution.Values)) {
+                values[key] = val ?? null;
+            }
         }
         return values;
     }

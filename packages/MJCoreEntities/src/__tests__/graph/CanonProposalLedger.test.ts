@@ -54,6 +54,7 @@ import {
     WithdrawCanonProposal,
 } from '../../graph/CanonProposalLedger';
 import { CanonicalizeUndirectedEdgeEndpoints } from '../../graph/BaseGraphEdgeProvider';
+import { TAXONOMY_IMPORT_SAMPLER_STRATEGY } from '../../graph/CanonProposalOverrule';
 import * as CanonProposalLedgerModule from '../../graph/CanonProposalLedger';
 import {
     RaiseDeduplicatedConstraintDisputeRequest,
@@ -244,6 +245,7 @@ function buildInMemoryEntities(includeLedgerEntity: boolean) {
         { ID: GRAPHS_ENTITY_ID, Name: 'MJ: Graphs', PrimaryKeys: pk },
         { ID: CONCEPTS_ENTITY_ID, Name: 'MJ: Graph Concepts', PrimaryKeys: pk },
         { ID: '44444444-4444-4444-8444-444444444448', Name: 'MJ: Graph Edges', PrimaryKeys: pk },
+        { ID: '44444444-4444-4444-8444-444444444449', Name: 'MJ: Graph Edge Types', PrimaryKeys: pk },
         { ID: CHUNKS_ENTITY_ID, Name: 'MJ: Content Item Chunks', PrimaryKeys: pk },
         { ID: '44444444-4444-4444-8444-44444444444a', Name: 'MJ: Content Items', PrimaryKeys: pk },
         { ID: '44444444-4444-4444-8444-44444444444b', Name: 'MJ: Content Sources', PrimaryKeys: pk },
@@ -419,7 +421,7 @@ function runInMemoryContentAndUserViews(state: InMemoryProviderState, params: Ru
         ];
         const inMatch = /\[ID\] IN \(([^)]+)\)/.exec(filter);
         const rows = inMatch
-            ? items.filter((it) => Array.from(inMatch[1].matchAll(/'([^']+)'/g)).map((x) => x[1].toLowerCase()).includes(it.ID.toLowerCase()))
+            ? items.filter((item) => Array.from(inMatch[1].matchAll(/'([^']+)'/g)).map((x) => x[1].toLowerCase()).includes(item.ID.toLowerCase()))
             : items;
         return makeOkRunView(rows);
     }
@@ -457,6 +459,15 @@ function runInMemoryContentAndUserViews(state: InMemoryProviderState, params: Ru
 }
 
 function runInMemoryProposalAndGraphViews(state: InMemoryProviderState, params: RunViewParams, filter: string) {
+    if (params.EntityName === 'MJ: Graphs') {
+        let rows = Array.from(state.graphs.values()).map((g) => ({ ScopeEntityID: null, ScopeRecordID: null, ...g }));
+        const idMatch = /ID\s*=\s*'([^']+)'/i.exec(filter);
+        if (idMatch) rows = rows.filter((g) => String(g.ID ?? '').toLowerCase() === idMatch[1].toLowerCase());
+        return makeOkRunView(rows);
+    }
+    if (params.EntityName === 'MJ: Graph Edge Types') {
+        return makeOkRunView([{ ID: 'et-sourced-from', GraphID: null, Name: 'SourcedFrom', DefaultWeight: 0.9 }]);
+    }
     if (params.EntityName === 'MJ: AI Agent Learning Cycle Proposal Sources') {
         let rows = Array.from(state.sources.values());
         const propMatch = /\[ProposalID\] = '([^']+)'/.exec(filter);
@@ -465,7 +476,7 @@ function runInMemoryProposalAndGraphViews(state: InMemoryProviderState, params: 
     }
     if (params.EntityName === 'MJ: Graph Edges') {
         let rows = Array.from(state.edges.values());
-        if (filter.includes("[EdgeType] = 'SourcedFrom'")) rows = rows.filter((e) => e.EdgeType === 'SourcedFrom');
+        if (filter.includes("[EdgeType] = 'SourcedFrom'")) rows = rows.filter((e) => e.EdgeType === 'SourcedFrom' || e.EdgeTypeID === 'et-sourced-from');
         if (filter.includes("[Origin] = 'Inferred'")) rows = rows.filter((e) => e.Origin === 'Inferred');
         if (filter.includes("[Status] = 'Proposed'")) rows = rows.filter((e) => e.Status === 'Proposed');
         if (filter.includes("NOT IN ('Rejected', 'Deprecated')")) rows = rows.filter((e) => e.Status !== 'Rejected' && e.Status !== 'Deprecated');
@@ -491,7 +502,13 @@ function runInMemoryProposalAndGraphViews(state: InMemoryProviderState, params: 
         } else if (filter.includes('[ClaimHash]')) {
             const m = /\[ClaimHash\] = '([^']+)'/.exec(filter);
             rows = rows.filter((p) => p.ClaimHash === m?.[1]);
-            if (filter.includes("[Status] = 'Rejected'")) rows = rows.filter((p) => p.Status === 'Rejected');
+            if (filter.includes("[Status] = 'Rejected'")) {
+                rows = rows.filter((p) => p.Status === 'Rejected');
+            } else if (filter.includes("'Awaiting Approval'") && !filter.includes("'Rejected'")) {
+                rows = rows.filter(
+                    (p) => p.Status === 'Draft' || p.Status === 'Verifying' || p.Status === 'Awaiting Approval' || p.Status === 'Approved',
+                );
+            }
         } else if (filter.includes('[ApprovalRequestID]')) {
             const m = /\[ApprovalRequestID\] = '([^']+)'/.exec(filter);
             rows = rows.filter((p) => p.ApprovalRequestID === m?.[1]);
@@ -505,6 +522,12 @@ function runInMemoryProposalAndGraphViews(state: InMemoryProviderState, params: 
         } else if (filter.includes('[AppliedGraphConceptID]')) {
             const m = /\[AppliedGraphConceptID\] = '([^']+)'/.exec(filter);
             rows = rows.filter((p) => p.AppliedGraphConceptID === m?.[1]);
+            if (filter.includes("[Status] = 'Applied'")) {
+                rows = rows.filter((p) => p.Status === 'Applied');
+            }
+            if (filter.includes("'Taxonomy Import'")) {
+                rows = rows.filter((p) => p.SamplerStrategy === 'Taxonomy Import');
+            }
             if (filter.includes('Source Retraction')) {
                 rows = rows.filter((p) => p.SamplerStrategy === 'Source Retraction' && (p.Status === 'Draft' || p.Status === 'Awaiting Approval'));
             }
@@ -1625,7 +1648,7 @@ describe('LearningCycleProposalMaterializer', () => {
         // Note promotion (unscoped note): per-graph Approve steward on an unrelated graph CANNOT smuggle
         // authorization via ProposedPayload.graphId or proposal.PrimaryScopeRecordID; Owner succeeds!
         const NOTE_ID = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa';
-        env.seedNote(NOTE_ID, { PrimaryScopeEntityID: null, PrimaryScopeRecordID: null, IsCanonical: false, Status: 'Pending' });
+        env.seedNote(NOTE_ID, { PrimaryScopeEntityID: null, PrimaryScopeRecordID: null, IsCanonical: false, Status: 'Active' });
         const noteProp = await RecordCanonProposal(
             {
                 ProposalType: 'Promote To Canon',
@@ -3749,6 +3772,8 @@ describe('LearningCycleProposalMaterializer', () => {
         ).rejects.toThrow(/SourceTrustCeiling 'Untrusted External'.*cannot settle as 'Approved'/i);
 
         // 3. Verified Supersede Notes: archives backed Proposal Source note and refuses unbacked note IDs.
+        const unbackedReplacementNoteId = '99999999-9999-4999-8999-999999999908';
+        env.seedNote(unbackedReplacementNoteId, { Status: 'Pending', IsCanonical: false, Note: 'Unbacked replacement note' });
         const unbackedSupersede = await RawRecordCanonProposal(
             {
                 ProposalType: 'Supersede Notes',
@@ -3757,7 +3782,7 @@ describe('LearningCycleProposalMaterializer', () => {
                 Claim: 'Archive unbacked note.',
                 Rationale: 'Test',
                 ProblemKey: 'wave6:adv6-supersede-unbacked',
-                AppliedNoteID: replacementNoteId,
+                AppliedNoteID: unbackedReplacementNoteId,
                 ProposedPayload: { supersededNoteIds: [unbackedNoteId] },
                 Sources: [{ Kind: 'Record', EntityID: CHUNKS_ENTITY_ID, RecordID: CHUNK_ID, Role: 'Supporting Note', TrustTier: 'Verified Active' }],
                 ReviewRequest: { RequestTypeName: LEARNING_CYCLE_PROPOSAL_REQUEST_TYPE_NAME, RequestText: 'Review' },
@@ -3769,8 +3794,10 @@ describe('LearningCycleProposalMaterializer', () => {
             asHuman(() => SettleCanonProposal(unbackedSupersede.Proposal, 'Approved', OWNER_STEWARD, env.provider)),
         ).rejects.toThrow(/not linked in MJ: AI Agent Learning Cycle Proposal Sources/i);
 
-        const canonicalOldNoteId = '99999999-9999-4999-8999-999999999907';
-        env.seedNote(canonicalOldNoteId, { Status: 'Active', IsCanonical: true, Note: 'Canonical old note' });
+        const activeOldNoteId = '99999999-9999-4999-8999-999999999907';
+        const validReplacementNoteId = '99999999-9999-4999-8999-999999999909';
+        env.seedNote(activeOldNoteId, { Status: 'Active', IsCanonical: false, Note: 'Verified active old note' });
+        env.seedNote(validReplacementNoteId, { Status: 'Pending', IsCanonical: false, Note: 'Verified replacement note' });
         const validSupersede = await RawRecordCanonProposal(
             {
                 ProposalType: 'Supersede Notes',
@@ -3779,23 +3806,54 @@ describe('LearningCycleProposalMaterializer', () => {
                 Claim: 'Consolidate verified note.',
                 Rationale: 'Test',
                 ProblemKey: 'wave6:adv6-supersede-valid',
-                AppliedNoteID: replacementNoteId,
-                ProposedPayload: { supersededNoteIds: [canonicalOldNoteId] },
+                AppliedNoteID: validReplacementNoteId,
+                ProposedPayload: { supersededNoteIds: [activeOldNoteId] },
                 Sources: [
                     { Kind: 'Record', EntityID: CHUNKS_ENTITY_ID, RecordID: CHUNK_ID, Role: 'Supporting Note', TrustTier: 'Verified Active' },
-                    { Kind: 'Note', NoteID: canonicalOldNoteId, Role: 'Supporting Note', TrustTier: 'Approved Canon' },
+                    { Kind: 'Note', NoteID: activeOldNoteId, Role: 'Supporting Note', TrustTier: 'Verified Active' },
                 ],
                 ReviewRequest: { RequestTypeName: LEARNING_CYCLE_PROPOSAL_REQUEST_TYPE_NAME, RequestText: 'Review' },
             },
             PROPOSER_USER,
             env.provider,
         );
-        const approvedSupersede = await asHuman(() =>
-            SettleCanonProposal(validSupersede.Proposal, 'Approved', OWNER_STEWARD, env.provider),
+        const provisionalSupersede = await asHuman(() =>
+            SettleCanonProposal(validSupersede.Proposal, 'Provisional', OWNER_STEWARD, env.provider),
         );
-        expect(approvedSupersede.Settled).toBe(true);
-        expect(env.notes.get(canonicalOldNoteId)!.Status).toBe('Archived');
-        expect(env.notes.get(replacementNoteId)!.Status).toBe('Active');
+        expect(provisionalSupersede.Settled).toBe(true);
+        expect(env.notes.get(activeOldNoteId)!.Status).toBe('Active');
+        expect(env.notes.get(validReplacementNoteId)!.Status).toBe('Provisional');
+        expect(env.notes.get(validReplacementNoteId)!.ExpiresAt).toBeNull();
+
+        // Astra R13-H9: Direct Approved Supersede Notes MUST refuse archiving an approved canonical note (IsCanonical=true).
+        const protectedCanonicalNoteId = '99999999-9999-4999-8999-999999999917';
+        const canonicalAttemptReplacementId = '99999999-9999-4999-8999-999999999919';
+        env.seedNote(protectedCanonicalNoteId, { Status: 'Active', IsCanonical: true, Note: 'Approved canonical note' });
+        env.seedNote(canonicalAttemptReplacementId, { Status: 'Pending', IsCanonical: false, Note: 'Replacement attempting canonical retirement' });
+        const canonicalSupersede = await RawRecordCanonProposal(
+            {
+                ProposalType: 'Supersede Notes',
+                SamplerStrategy: 'Distant Note Pair',
+                Title: 'Attempt canonical supersede',
+                Claim: 'Attempt to retire canonical note directly.',
+                Rationale: 'Astra R13-H9 regression check',
+                ProblemKey: 'wave6:adv6-supersede-canonical-refuse',
+                AppliedNoteID: canonicalAttemptReplacementId,
+                ProposedPayload: { supersededNoteIds: [protectedCanonicalNoteId] },
+                Sources: [
+                    { Kind: 'Record', EntityID: CHUNKS_ENTITY_ID, RecordID: CHUNK_ID, Role: 'Supporting Note', TrustTier: 'Verified Active' },
+                    { Kind: 'Note', NoteID: protectedCanonicalNoteId, Role: 'Supporting Note', TrustTier: 'Approved Canon' },
+                ],
+                ReviewRequest: { RequestTypeName: LEARNING_CYCLE_PROPOSAL_REQUEST_TYPE_NAME, RequestText: 'Review' },
+            },
+            PROPOSER_USER,
+            env.provider,
+        );
+        await expect(
+            asHuman(() => SettleCanonProposal(canonicalSupersede.Proposal, 'Approved', OWNER_STEWARD, env.provider)),
+        ).rejects.toThrow(/approved canonical note|IsCanonical=true/i);
+        expect(env.notes.get(protectedCanonicalNoteId)!.Status).toBe('Active');
+        expect(env.notes.get(canonicalAttemptReplacementId)!.Status).toBe('Pending');
 
         // 4. Prompt Revision: unauthorized user gets 'agent-scoped proposal' error, missing agent fails closed, valid agent settles cleanly.
         const promptRevMissing = await RawRecordCanonProposal(
@@ -3843,5 +3901,937 @@ describe('LearningCycleProposalMaterializer', () => {
         expect(approvedPrompt.Settled).toBe(true);
         expect(approvedPrompt.TargetEntityName).toBe('MJ: AI Agents');
         expect(approvedPrompt.TargetRecordID).toBe(agentId);
+    });
+
+    it('C2 & H3 (Slice 5): monotonically clamps backed Taxonomy Import SourceTrustCeiling in RecordCanonProposal and rejects duplicate open ClaimHash inside transaction', async () => {
+        const env = makeInMemoryProvider();
+        const sharedClaimHash = await ComputeCanonProposalClaimHash('Create Canon Concept', GRAPH_ID, 'import:concept:slice5-c2|Claim');
+        const first = await RawRecordCanonProposal(
+            {
+                ProposalType: 'Create Canon Concept',
+                SamplerStrategy: TAXONOMY_IMPORT_SAMPLER_STRATEGY,
+                GraphID: GRAPH_ID,
+                Title: 'SKOS backed concept',
+                Claim: 'Claim',
+                Rationale: 'Test C2',
+                ProblemKey: 'import:concept:slice5-c2',
+                ClaimHash: sharedClaimHash,
+                SourceTrustCeiling: 'Untrusted External',
+                InitialStatus: 'Awaiting Approval',
+                ProposedPayload: { graphId: GRAPH_ID, name: 'Backed C2 Concept', conceptTypeId: 'ct-1' },
+                Sources: [{ Kind: 'Record', EntityID: CHUNKS_ENTITY_ID, RecordID: CHUNK_ID, Role: 'Other', TrustTier: 'Verified Active' }],
+                ReviewRequest: { RequestTypeName: LEARNING_CYCLE_PROPOSAL_REQUEST_TYPE_NAME, RequestText: 'Review SKOS' },
+            },
+            PROPOSER_USER,
+            env.provider,
+        );
+        expect(first.Proposal.Status).toBe('Awaiting Approval');
+        expect(first.Proposal.SourceTrustCeiling).toBe('Untrusted External');
+        const reqText = String(env.requests.get(first.ApprovalRequestID!)?.Request ?? '');
+        expect(reqText).toContain('SourceTrustCeiling: Untrusted External');
+
+        // Duplicate open ClaimHash on Taxonomy Import MUST be rejected transactionally!
+        await expect(
+            RawRecordCanonProposal(
+                {
+                    ProposalType: 'Create Canon Concept',
+                    SamplerStrategy: TAXONOMY_IMPORT_SAMPLER_STRATEGY,
+                    GraphID: GRAPH_ID,
+                    Title: 'Duplicate open concept',
+                    Claim: 'Claim',
+                    Rationale: 'Test H3 race',
+                    ProblemKey: 'import:concept:slice5-c2',
+                    ClaimHash: sharedClaimHash,
+                    SourceTrustCeiling: 'Untrusted External',
+                    InitialStatus: 'Awaiting Approval',
+                    ProposedPayload: { graphId: GRAPH_ID, name: 'Backed C2 Concept', conceptTypeId: 'ct-1' },
+                },
+                PROPOSER_USER,
+                env.provider,
+            ),
+        ).rejects.toThrow(/an open proposal with ClaimHash .* already exists/i);
+    });
+
+    it('Finding #1 (Slice 5): Provisional settlement of backed Taxonomy Import materializes Provisional SourcedFrom edge', async () => {
+        const env = makeInMemoryProvider();
+        const backedProv = await RawRecordCanonProposal(
+            {
+                ProposalType: 'Create Canon Concept',
+                SamplerStrategy: TAXONOMY_IMPORT_SAMPLER_STRATEGY,
+                GraphID: GRAPH_ID,
+                Title: 'Import backed Provisional term',
+                Claim: 'Claim with chunk',
+                Rationale: 'Test Finding #1',
+                ProblemKey: 'import:concept:finding-1-prov',
+                SourceTrustCeiling: 'Untrusted External',
+                InitialStatus: 'Awaiting Approval',
+                ProposedPayload: {
+                    graphId: GRAPH_ID,
+                    name: 'Gross Margin Backed',
+                    conceptTypeId: 'ct-1',
+                    origin: 'Inferred',
+                    status: 'Proposed',
+                },
+                Sources: [{ Kind: 'Record', EntityID: CHUNKS_ENTITY_ID, RecordID: 'chunk-process', Role: 'Other', TrustTier: 'Verified Active' }],
+                ReviewRequest: { RequestTypeName: LEARNING_CYCLE_PROPOSAL_REQUEST_TYPE_NAME, RequestText: 'Review SKOS' },
+            },
+            PROPOSER_USER,
+            env.provider,
+        );
+        const settledConcept = await asHuman(() =>
+            SettleCanonProposal(backedProv.Proposal, 'Provisional', APPROVE_STEWARD, env.provider),
+        );
+        expect(settledConcept.Settled).toBe(true);
+        expect(settledConcept.TargetStatus).toBe('Provisional');
+        const materializedEdges = Array.from(env.edges.values()).filter(
+            (e) =>
+                e.SourceRecordID === settledConcept.TargetRecordID &&
+                e.TargetRecordID === 'chunk-process' &&
+                e.EdgeTypeID === 'et-sourced-from',
+        );
+        expect(materializedEdges).toHaveLength(1);
+        expect(materializedEdges[0].Status).toBe('Provisional');
+    });
+
+    it('1331 (Slice 5): LookupLedgerClaimHashStates logs via LogError and fails closed when caller readability query fails', async () => {
+        const CoreModule = await import('@memberjunction/core');
+        const logSpy = vi.spyOn(CoreModule, 'LogError').mockImplementation(() => undefined);
+        try {
+            const sysUser = { ID: '00000000-0000-4000-8000-000000000001', Type: 'Owner' } as unknown as UserInfo;
+            const caller = { ID: '00000000-0000-4000-8000-000000000002', Type: 'User' } as unknown as UserInfo;
+            const hash = 'abc123def456';
+            const propId = '11111111-1111-4111-8111-111111111199';
+            const mockProvider = {
+                RunView: vi.fn().mockImplementation(async (_params: RunViewParams, user?: UserInfo) => {
+                    if (user?.ID === sysUser.ID) {
+                        return { Success: true, Results: [{ ID: propId, ClaimHash: hash, Status: 'Awaiting Approval' }] };
+                    }
+                    return { Success: false, ErrorMessage: 'Simulated caller RLS failure', Results: [] };
+                }),
+            } as unknown as IMetadataProvider;
+
+            const lookup = await CanonProposalLedgerModule.LookupLedgerClaimHashStates([hash], sysUser, caller, mockProvider);
+            expect(lookup.ByHash.get(hash)?.OpenProposal?.ID).toBe(propId);
+            expect(lookup.CallerVisibleProposalIDs.Has(propId)).toBe(false);
+            expect(logSpy).toHaveBeenCalledWith(expect.stringContaining('LookupLedgerClaimHashStates: failed checking caller readability'));
+        } finally {
+            logSpy.mockRestore();
+        }
+    });
+
+    it('Round 2 hardening (Opus H4, Astra M1/M2): settles Create Note & Supersede Notes on Approve and archives Pending notes on Reject; scopes non-graph ClaimHash & stamps InitialFalsifierVerification atomically', async () => {
+        const env = makeInMemoryProvider();
+        const agentA = 'a1000000-0000-4000-8000-000000000001';
+        const agentB = 'a1000000-0000-4000-8000-000000000002';
+
+        // 1. Astra M1: Non-graph ClaimHash differs across TargetAgentID / CompanyID scopes!
+        const hashA = await ComputeCanonProposalClaimHash('Create Note', null, 'dream:cheese|Same claim', {
+            TargetAgentID: agentA,
+        });
+        const hashB = await ComputeCanonProposalClaimHash('Create Note', null, 'dream:cheese|Same claim', {
+            TargetAgentID: agentB,
+        });
+        const hashComp = await ComputeCanonProposalClaimHash('Create Note', null, 'dream:cheese|Same claim', {
+            TargetAgentID: agentA,
+            CompanyID: 'c1000000-0000-4000-8000-000000000001',
+        });
+        expect(hashA).not.toBe(hashB);
+        expect(hashA).not.toBe(hashComp);
+
+        // 2. Opus H4 + Astra M1/M2: Create Note proposal backed by Pending note activates on Approve,
+        //    stamps InitialFalsifierVerification atomically, and rejects open duplicate when RejectOpenDuplicate=true!
+        const pendingNoteId = 'n1000000-0000-4000-8000-000000000001';
+        env.seedNote(pendingNoteId, {
+            AgentID: agentA,
+            Type: 'Context',
+            Status: 'Pending',
+            Note: 'ICF Comté requires 12 months minimum aging.',
+        });
+
+        const recCreate = await RawRecordCanonProposal(
+            {
+                ProposalType: 'Create Note',
+                SamplerStrategy: 'Distant Note Pair',
+                TargetAgentID: agentA,
+                AppliedNoteID: pendingNoteId,
+                Title: 'Comté aging standard',
+                Claim: 'Comté requires 12 months minimum aging.',
+                Rationale: 'Backed by two verified notes',
+                ProblemKey: 'dream:comte-aging',
+                ClaimHash: hashA,
+                RejectOpenDuplicate: true,
+                InitialStatus: 'Awaiting Approval',
+                InitialFalsifierVerification: {
+                    Verdict: 'Passed',
+                    Critique: 'Independent falsifier supported the Comté aging standard.',
+                    GateProbability: 0.91,
+                },
+                ProposedPayload: { note: 'ICF Comté requires 12 months minimum aging.', noteType: 'Context' },
+                Sources: [{ Kind: 'Record', EntityID: CHUNKS_ENTITY_ID, RecordID: CHUNK_ID, Role: 'Other', TrustTier: 'Verified Active' }],
+            },
+            PROPOSER_USER,
+            env.provider,
+        );
+        expect(recCreate.Proposal.FalsifierVerdict).toBe('Passed');
+        expect(recCreate.Proposal.GateProbability).toBe(0.91);
+
+        // Open duplicate rejected when RejectOpenDuplicate=true!
+        await expect(
+            RawRecordCanonProposal(
+                {
+                    ProposalType: 'Create Note',
+                    SamplerStrategy: 'Distant Note Pair',
+                    TargetAgentID: agentA,
+                    Title: 'Duplicate Comté aging standard',
+                    Claim: 'Comté requires 12 months minimum aging.',
+                    Rationale: 'Dup',
+                    ProblemKey: 'dream:comte-aging',
+                    ClaimHash: hashA,
+                    RejectOpenDuplicate: true,
+                    InitialStatus: 'Awaiting Approval',
+                    ProposedPayload: { note: 'Dup' },
+                    Sources: [{ Kind: 'Record', EntityID: CHUNKS_ENTITY_ID, RecordID: CHUNK_ID, Role: 'Other', TrustTier: 'Verified Active' }],
+                },
+                PROPOSER_USER,
+                env.provider,
+            ),
+        ).rejects.toThrow(/already exists/i);
+
+        // Approve activates the Pending note!
+        const approvedCreate = await asHuman(() =>
+            SettleCanonProposal(recCreate.Proposal, 'Approved', OWNER_STEWARD, env.provider),
+        );
+        expect(approvedCreate.Settled).toBe(true);
+        expect(approvedCreate.TargetEntityName).toBe('MJ: AI Agent Notes');
+        expect(approvedCreate.TargetRecordID).toBe(pendingNoteId);
+        expect(env.notes.get(pendingNoteId)?.Status).toBe('Active');
+
+        // 3. Opus H4: Rejecting a Create Note proposal archives its Pending note so no orphan stays Pending!
+        const rejectNoteId = 'n1000000-0000-4000-8000-000000000002';
+        env.seedNote(rejectNoteId, {
+            AgentID: agentA,
+            Type: 'Context',
+            Status: 'Pending',
+            Note: 'Unverified experimental cave rule.',
+        });
+        const recReject = await RawRecordCanonProposal(
+            {
+                ProposalType: 'Create Note',
+                SamplerStrategy: 'Distant Note Pair',
+                TargetAgentID: agentA,
+                AppliedNoteID: rejectNoteId,
+                Title: 'Reject me',
+                Claim: 'Unverified experimental cave rule.',
+                Rationale: 'Test reject cleanup',
+                ProblemKey: 'dream:reject-cleanup',
+                InitialStatus: 'Awaiting Approval',
+                ProposedPayload: { note: 'Unverified experimental cave rule.' },
+                Sources: [{ Kind: 'Record', EntityID: CHUNKS_ENTITY_ID, RecordID: CHUNK_ID, Role: 'Other', TrustTier: 'Verified Active' }],
+            },
+            PROPOSER_USER,
+            env.provider,
+        );
+        const rejectedCreate = await asHuman(() =>
+            SettleCanonProposal(recReject.Proposal, 'Rejected', OWNER_STEWARD, env.provider),
+        );
+        expect(rejectedCreate.Settled).toBe(true);
+        expect(env.notes.get(rejectNoteId)?.Status).toBe('Archived');
+
+        // 4. Astra R3-H8 / Opus R3-M3 & L4: Non-graph claim hash isolates PrimaryScopeRecordID
+        //    (including case-sensitive non-UUID keys) and UserID while keeping legacy unscoped D68 continuity!
+        const hashRec = (primaryScopeRecordId: string, userId?: string | null) =>
+            ComputeCanonProposalClaimHash('Create Note', null, 'p|claim', {
+                TargetAgentID: agentA,
+                UserID: userId ?? null,
+                PrimaryScopeEntityID: 'B1000000-0000-4000-8000-000000000001',
+                PrimaryScopeRecordID: primaryScopeRecordId,
+            });
+        expect(await hashRec('1')).not.toBe(await hashRec('2'));
+        expect(await hashRec('CaseKey')).not.toBe(await hashRec('casekey'));
+        expect(await hashRec('1', '32000000-0000-4000-8000-00000000c001')).not.toBe(
+            await hashRec('1', '32000000-0000-4000-8000-00000000c002'),
+        );
+
+        // 5. Opus R3-H3: Withdrawing a Create Note proposal archives its linked Pending note inside the tx!
+        const withdrawNoteId = 'n1000000-0000-4000-8000-000000000003';
+        env.seedNote(withdrawNoteId, {
+            AgentID: agentA,
+            Type: 'Context',
+            Status: 'Pending',
+            Note: 'Pending note slated for withdrawal archival.',
+        });
+        const recWithdraw = await RawRecordCanonProposal(
+            {
+                ProposalType: 'Create Note',
+                SamplerStrategy: 'Distant Note Pair',
+                TargetAgentID: agentA,
+                AppliedNoteID: withdrawNoteId,
+                Title: 'Withdraw me',
+                Claim: 'Pending note slated for withdrawal archival.',
+                Rationale: 'Test withdrawal cleanup',
+                ProblemKey: 'dream:withdraw-cleanup',
+                InitialStatus: 'Awaiting Approval',
+                ProposedPayload: { note: 'Pending note slated for withdrawal archival.' },
+                Sources: [{ Kind: 'Record', EntityID: CHUNKS_ENTITY_ID, RecordID: CHUNK_ID, Role: 'Other', TrustTier: 'Verified Active' }],
+            },
+            PROPOSER_USER,
+            env.provider,
+        );
+        const withdrawn = await WithdrawCanonProposal(recWithdraw.Proposal.ID, PROPOSER_USER, env.provider);
+        expect(withdrawn).toBe(true);
+        expect(env.notes.get(withdrawNoteId)?.Status).toBe('Archived');
+
+        // 6. Astra R4-H3/M11 & Opus R4-L14: Supersede Notes requires replacement note before archiving originals;
+        //    WithdrawCanonProposal refuses missing linked note and NEVER archives a note owned by another proposal!
+        const oldNote1 = 'n1000000-0000-4000-8000-000000000011';
+        const foreignNoteId = 'n1000000-0000-4000-8000-000000000012';
+        const supReplacementId = 'n1000000-0000-4000-8000-000000000013';
+        env.seedNote(oldNote1, {
+            AgentID: agentA,
+            Type: 'Context',
+            Status: 'Active',
+            IsCanonical: false,
+            Note: 'Original active cave rule.',
+        });
+        env.seedNote(foreignNoteId, {
+            AgentID: agentA,
+            OriginProposalID: '99990000-0000-4000-8000-00000000f999',
+            Type: 'Context',
+            Status: 'Pending',
+            Note: 'Pending note owned by a DIFFERENT proposal.',
+        });
+        // Astra R5-C1: Supersede Notes WITHOUT AppliedNoteID (even with omitted `note` text) refuses to archive originals!
+        const supMissingReplacementNoText = await RawRecordCanonProposal(
+            {
+                ProposalType: 'Supersede Notes',
+                SamplerStrategy: 'Distant Note Pair',
+                TargetAgentID: agentA,
+                Title: 'Consolidate without replacement or note text',
+                Claim: 'Consolidate cave notes without replacement text',
+                Rationale: 'Test Astra R5-C1 unconditional replacement guard',
+                ProblemKey: 'dream:supersede-no-replacement-no-text',
+                InitialStatus: 'Awaiting Approval',
+                ProposedPayload: { supersededNoteIds: [oldNote1] },
+                Sources: [
+                    { Kind: 'Record', EntityID: CHUNKS_ENTITY_ID, RecordID: CHUNK_ID, Role: 'Other', TrustTier: 'Verified Active' },
+                    { Kind: 'Note', NoteID: oldNote1, Role: 'Supporting Note', TrustTier: 'Verified Active' },
+                ],
+            },
+            PROPOSER_USER,
+            env.provider,
+        );
+        await expect(
+            asHuman(() => SettleCanonProposal(supMissingReplacementNoText.Proposal, 'Approved', OWNER_STEWARD, env.provider)),
+        ).rejects.toThrow(/replacement|AppliedNoteID/i);
+        expect(env.notes.get(oldNote1)?.Status).toBe('Active'); // Original untouched!
+
+        // Astra R5-C2: User-scoped replacement CANNOT retire a shared (UserID=null) original note!
+        const privateReplacementId = 'n1000000-0000-4000-8000-000000000014';
+        env.seedNote(privateReplacementId, {
+            AgentID: agentA,
+            UserID: PROPOSER_USER.ID,
+            Type: 'Context',
+            Status: 'Pending',
+            Note: 'Private user-only replacement trying to retire shared note.',
+        });
+        const supCrossVisibility = await RawRecordCanonProposal(
+            {
+                ProposalType: 'Supersede Notes',
+                SamplerStrategy: 'Distant Note Pair',
+                TargetAgentID: agentA,
+                AppliedNoteID: privateReplacementId,
+                Title: 'Cross-visibility supersede attempt',
+                Claim: 'Attempt to retire shared note into private note',
+                Rationale: 'Test Astra R5-C2 visibility parity guard',
+                ProblemKey: 'dream:supersede-cross-visibility',
+                InitialStatus: 'Awaiting Approval',
+                ProposedPayload: { supersededNoteIds: [oldNote1] },
+                Sources: [
+                    { Kind: 'Record', EntityID: CHUNKS_ENTITY_ID, RecordID: CHUNK_ID, Role: 'Other', TrustTier: 'Verified Active' },
+                    { Kind: 'Note', NoteID: oldNote1, Role: 'Supporting Note', TrustTier: 'Verified Active' },
+                ],
+            },
+            PROPOSER_USER,
+            env.provider,
+        );
+        await expect(
+            asHuman(() => SettleCanonProposal(supCrossVisibility.Proposal, 'Provisional', OWNER_STEWARD, env.provider)),
+        ).rejects.toThrow(/visibility scope/i);
+        expect(env.notes.get(oldNote1)?.Status).toBe('Active'); // Shared note untouched!
+        expect(env.notes.get(privateReplacementId)?.Status).toBe('Pending'); // Private replacement NOT activated!
+
+        // Astra R5-H1 / Opus R5-M6: RecordCanonProposal refuses linking a note already owned by another proposal!
+        await expect(
+            RawRecordCanonProposal(
+                {
+                    ProposalType: 'Create Note',
+                    SamplerStrategy: 'Distant Note Pair',
+                    TargetAgentID: agentA,
+                    AppliedNoteID: foreignNoteId,
+                    Title: 'Foreign note link',
+                    Claim: 'Should not claim foreign note',
+                    Rationale: 'Ownership check',
+                    ProblemKey: 'dream:foreign-note-record-refuse',
+                    InitialStatus: 'Awaiting Approval',
+                    ProposedPayload: { note: 'Foreign note link' },
+                    Sources: [{ Kind: 'Record', EntityID: CHUNKS_ENTITY_ID, RecordID: CHUNK_ID, Role: 'Other', TrustTier: 'Verified Active' }],
+                },
+                PROPOSER_USER,
+                env.provider,
+            ),
+        ).rejects.toThrow(/already owned by proposal/i);
+        expect(env.notes.get(foreignNoteId)?.Status).toBe('Pending'); // NOT modified or archived!
+
+        // Tampered proposal pointing to foreign-owned note cannot activate OR withdraw-archive it!
+        const tamperedProp = await RawRecordCanonProposal(
+            {
+                ProposalType: 'Create Note',
+                SamplerStrategy: 'Distant Note Pair',
+                TargetAgentID: agentA,
+                Title: 'Tampered foreign note pointer',
+                Claim: 'Tampered ownership check',
+                Rationale: 'Ownership check',
+                ProblemKey: 'dream:foreign-note-withdraw',
+                InitialStatus: 'Awaiting Approval',
+                ProposedPayload: { note: 'Tampered note link' },
+                Sources: [{ Kind: 'Record', EntityID: CHUNKS_ENTITY_ID, RecordID: CHUNK_ID, Role: 'Other', TrustTier: 'Verified Active' }],
+            },
+            PROPOSER_USER,
+            env.provider,
+        );
+        env.proposals.get(tamperedProp.ProposalID)!.AppliedNoteID = foreignNoteId;
+        await expect(
+            asHuman(() => SettleCanonProposal(env.proposals.get(tamperedProp.ProposalID) as never, 'Approved', OWNER_STEWARD, env.provider)),
+        ).rejects.toThrow(/owned by another proposal/i);
+        expect(await WithdrawCanonProposal(tamperedProp.ProposalID, PROPOSER_USER, env.provider)).toBe(true);
+        expect(env.notes.get(foreignNoteId)?.Status).toBe('Pending'); // Foreign note NOT archived!
+
+        // Supersede Notes with BeforeCreateProposalInTx stamps OriginProposalID and withdraws cleanly!
+        const recSupWithdraw = await RawRecordCanonProposal(
+            {
+                ProposalType: 'Supersede Notes',
+                SamplerStrategy: 'Distant Note Pair',
+                TargetAgentID: agentA,
+                Title: 'Supersede withdraw cleanup',
+                Claim: 'Consolidate and withdraw',
+                Rationale: 'Test Supersede Notes withdrawal cleanup',
+                ProblemKey: 'dream:supersede-withdraw',
+                InitialStatus: 'Awaiting Approval',
+                ProposedPayload: { note: 'Pending consolidated replacement', supersededNoteIds: [oldNote1] },
+                Sources: [
+                    { Kind: 'Record', EntityID: CHUNKS_ENTITY_ID, RecordID: CHUNK_ID, Role: 'Other', TrustTier: 'Verified Active' },
+                    { Kind: 'Note', NoteID: oldNote1, Role: 'Supporting Note', TrustTier: 'Verified Active' },
+                ],
+                BeforeCreateProposalInTx: async () => {
+                    env.seedNote(supReplacementId, {
+                        AgentID: agentA,
+                        Type: 'Context',
+                        Status: 'Pending',
+                        Note: 'Pending consolidated replacement',
+                    });
+                    return { AppliedNoteID: supReplacementId };
+                },
+            },
+            PROPOSER_USER,
+            env.provider,
+        );
+        expect(env.notes.get(supReplacementId)?.OriginProposalID).toBe(recSupWithdraw.ProposalID);
+        expect(await WithdrawCanonProposal(recSupWithdraw.ProposalID, PROPOSER_USER, env.provider)).toBe(true);
+        expect(env.notes.get(supReplacementId)?.Status).toBe('Archived');
+
+        // 7. Opus R4-M15: Duplicate-claim SQL lock is actually invoked inside tx when RejectOpenDuplicate=true!
+        const lockSqlCalls: string[] = [];
+        const pgSqlProvider = {
+            ...env.provider,
+            BuildParameterPlaceholder: (idx: number) => `$${idx + 1}`,
+            ExecuteSQL: vi.fn(async (sql: string) => {
+                lockSqlCalls.push(sql);
+                return [];
+            }),
+        } as unknown as IMetadataProvider;
+        await RawRecordCanonProposal(
+            {
+                ProposalType: 'Create Note',
+                SamplerStrategy: 'Distant Note Pair',
+                TargetAgentID: agentA,
+                Title: 'Locked dedupe note PG',
+                Claim: 'Test advisory xact lock',
+                Rationale: 'Verify PG SQL lock invoked',
+                ProblemKey: 'dream:sql-lock-proof-pg',
+                InitialStatus: 'Awaiting Approval',
+                RejectOpenDuplicate: true,
+                ProposedPayload: { note: 'Test advisory xact lock' },
+                Sources: [{ Kind: 'Record', EntityID: CHUNKS_ENTITY_ID, RecordID: CHUNK_ID, Role: 'Other', TrustTier: 'Verified Active' }],
+            },
+            PROPOSER_USER,
+            pgSqlProvider,
+        );
+        expect(lockSqlCalls.some((sql) => sql.includes('pg_advisory_xact_lock'))).toBe(true);
+
+        const mssqlProvider = {
+            ...env.provider,
+            BuildParameterPlaceholder: (idx: number) => `@p${idx}`,
+            ExecuteSQL: vi.fn(async (sql: string) => {
+                lockSqlCalls.push(sql);
+                return [{ LockResult: 0 }];
+            }),
+        } as unknown as IMetadataProvider;
+        await RawRecordCanonProposal(
+            {
+                ProposalType: 'Create Note',
+                SamplerStrategy: 'Distant Note Pair',
+                TargetAgentID: agentA,
+                Title: 'Locked dedupe note MSSQL',
+                Claim: 'Test sp_getapplock',
+                Rationale: 'Verify MSSQL SQL lock invoked',
+                ProblemKey: 'dream:sql-lock-proof-mssql',
+                InitialStatus: 'Awaiting Approval',
+                RejectOpenDuplicate: true,
+                ProposedPayload: { note: 'Test sp_getapplock' },
+                Sources: [{ Kind: 'Record', EntityID: CHUNKS_ENTITY_ID, RecordID: CHUNK_ID, Role: 'Other', TrustTier: 'Verified Active' }],
+            },
+            PROPOSER_USER,
+            mssqlProvider,
+        );
+        expect(lockSqlCalls.some((sql) => sql.includes('sp_getapplock'))).toBe(true);
+    });
+
+    it('Astra R6-M1 / Opus R6-M4: allows Promote To Canon on an already-settled note carrying an earlier OriginProposalID while still refusing foreign Pending drafts', async () => {
+        const env = makeInMemoryProvider();
+        const agentA = 'aaaa0000-0000-4000-8000-0000000000a1';
+        const earlierProposalId = 'bbbb0000-0000-4000-8000-0000000000p1';
+        const settledNoteId = 'cccc0000-0000-4000-8000-0000000000n1';
+        const foreignPendingNoteId = 'cccc0000-0000-4000-8000-0000000000n2';
+
+        // 1. Already-settled Active learned note carrying an earlier OriginProposalID -> CAN be promoted to Canon
+        //    and preserves its immutable original OriginProposalID!
+        env.seedNote(settledNoteId, {
+            AgentID: agentA,
+            CompanyID: null,
+            UserID: null,
+            PrimaryScopeEntityID: null,
+            PrimaryScopeRecordID: null,
+            Status: 'Active',
+            IsCanonical: false,
+            OriginProposalID: earlierProposalId,
+            Note: 'ICF cheese federation quarterly certification procedure',
+        });
+        const promoteRec = await RawRecordCanonProposal(
+            {
+                ProposalType: 'Promote To Canon',
+                SamplerStrategy: 'Distant Note Pair',
+                TargetAgentID: agentA,
+                AppliedNoteID: settledNoteId,
+                Title: 'Promote learned ICF procedure to Canon',
+                Claim: 'Promote verified Active learned note to Canon',
+                Rationale: 'Consistently validated across Claire Dubois audit sessions',
+                ProblemKey: 'promote:icf-cert-procedure',
+                InitialStatus: 'Awaiting Approval',
+                ProposedPayload: {},
+                Sources: [{ Kind: 'Record', EntityID: CHUNKS_ENTITY_ID, RecordID: CHUNK_ID, Role: 'Other', TrustTier: 'Verified Active' }],
+            },
+            PROPOSER_USER,
+            env.provider,
+        );
+        const promoteSettlement = await asHuman(() =>
+            SettleCanonProposal(promoteRec.Proposal, 'Approved', OWNER_STEWARD, env.provider),
+        );
+        expect(promoteSettlement.Settled).toBe(true);
+        expect(env.notes.get(settledNoteId)?.IsCanonical).toBe(true);
+        expect(env.notes.get(settledNoteId)?.Status).toBe('Active');
+        expect(env.notes.get(settledNoteId)?.OriginProposalID).toBe(earlierProposalId);
+
+        // 2. Unsettled Pending draft owned by another proposal -> STILL refused by Promote To Canon!
+        env.seedNote(foreignPendingNoteId, {
+            AgentID: agentA,
+            CompanyID: null,
+            UserID: null,
+            PrimaryScopeEntityID: null,
+            PrimaryScopeRecordID: null,
+            Status: 'Pending',
+            IsCanonical: false,
+            OriginProposalID: earlierProposalId,
+            Note: 'Unsettled foreign Pending draft note',
+        });
+        const badPromoteRec = await RawRecordCanonProposal(
+            {
+                ProposalType: 'Promote To Canon',
+                SamplerStrategy: 'Distant Note Pair',
+                TargetAgentID: agentA,
+                AppliedNoteID: foreignPendingNoteId,
+                Title: 'Attempt hijack of foreign Pending draft',
+                Claim: 'Should be refused',
+                Rationale: 'Security regression check',
+                ProblemKey: 'promote:foreign-pending-hijack',
+                InitialStatus: 'Awaiting Approval',
+                ProposedPayload: {},
+                Sources: [{ Kind: 'Record', EntityID: CHUNKS_ENTITY_ID, RecordID: CHUNK_ID, Role: 'Other', TrustTier: 'Verified Active' }],
+            },
+            PROPOSER_USER,
+            env.provider,
+        );
+        await expect(
+            asHuman(() => SettleCanonProposal(badPromoteRec.Proposal, 'Approved', OWNER_STEWARD, env.provider)),
+        ).rejects.toThrow(/unsettled Pending draft owned by another proposal/i);
+    });
+
+    it('Astra R8-H3: Supersede Notes settlement refuses retiring a SecondaryScopes-restricted note into an unscoped replacement', async () => {
+        const env = makeInMemoryProvider();
+        const agentId = 'a8000000-0000-4000-8000-000000000001';
+        const restrictedOldNoteId = 'a8000000-0000-4000-8000-000000000011';
+        const unscopedReplacementNoteId = 'a8000000-0000-4000-8000-000000000012';
+        env.seedNote(restrictedOldNoteId, {
+            AgentID: agentId,
+            CompanyID: null,
+            UserID: null,
+            PrimaryScopeEntityID: null,
+            PrimaryScopeRecordID: null,
+            SecondaryScopes: '{"team":"red"}',
+            Status: 'Active',
+            IsCanonical: false,
+            Note: 'Red-team restricted ICF tasting calibration note',
+        });
+        env.seedNote(unscopedReplacementNoteId, {
+            AgentID: agentId,
+            CompanyID: null,
+            UserID: null,
+            PrimaryScopeEntityID: null,
+            PrimaryScopeRecordID: null,
+            SecondaryScopes: null,
+            Status: 'Pending',
+            IsCanonical: false,
+            Note: 'Broadly visible replacement note attempting to retire restricted note',
+        });
+        const supersedeRec = await RawRecordCanonProposal(
+            {
+                ProposalType: 'Supersede Notes',
+                SamplerStrategy: 'Distant Note Pair',
+                TargetAgentID: agentId,
+                AppliedNoteID: unscopedReplacementNoteId,
+                Title: 'Attempt cross-SecondaryScopes retirement',
+                Claim: 'Should be refused on SecondaryScopes mismatch',
+                Rationale: 'Astra R8-H3 regression check',
+                ProblemKey: 'supersede:secondary-scope-mismatch',
+                InitialStatus: 'Awaiting Approval',
+                ProposedPayload: { supersededNoteIds: [restrictedOldNoteId] },
+                Sources: [
+                    { Kind: 'Note', NoteID: restrictedOldNoteId, Role: 'Supporting Note', TrustTier: 'Verified Active' },
+                    { Kind: 'Record', EntityID: CHUNKS_ENTITY_ID, RecordID: CHUNK_ID, Role: 'Other', TrustTier: 'Verified Active' },
+                ],
+            },
+            PROPOSER_USER,
+            env.provider,
+        );
+        await expect(
+            asHuman(() => SettleCanonProposal(supersedeRec.Proposal, 'Provisional', OWNER_STEWARD, env.provider)),
+        ).rejects.toThrow(/visibility scope/i);
+        expect(env.notes.get(restrictedOldNoteId)?.Status).toBe('Active');
+        expect(env.notes.get(unscopedReplacementNoteId)?.Status).toBe('Pending');
+    });
+
+    it('Astra R9-M7: Supersede Notes locks replacement and original note rows in deterministic UUID order and refuses concurrent SecondaryScopes narrowing', async () => {
+        const env = makeInMemoryProvider();
+        const agentId = 'a9000000-0000-4000-8000-000000000001';
+        const oldNoteZ = 'a9000000-0000-4000-8000-0000000000ff';
+        const replacementNoteA = 'a9000000-0000-4000-8000-000000000010';
+        env.seedNote(oldNoteZ, {
+            AgentID: agentId,
+            CompanyID: null,
+            UserID: null,
+            PrimaryScopeEntityID: null,
+            PrimaryScopeRecordID: null,
+            SecondaryScopes: null,
+            Status: 'Active',
+            IsCanonical: false,
+            Note: 'ICF original shared note',
+        });
+        env.seedNote(replacementNoteA, {
+            AgentID: agentId,
+            CompanyID: null,
+            UserID: null,
+            PrimaryScopeEntityID: null,
+            PrimaryScopeRecordID: null,
+            SecondaryScopes: null,
+            Status: 'Pending',
+            IsCanonical: false,
+            Note: 'ICF replacement shared note',
+        });
+        const supersedeRec = await RawRecordCanonProposal(
+            {
+                ProposalType: 'Supersede Notes',
+                SamplerStrategy: 'Distant Note Pair',
+                TargetAgentID: agentId,
+                AppliedNoteID: replacementNoteA,
+                Title: 'Supersede with concurrent SecondaryScopes race',
+                Claim: 'Should lock note rows and detect narrowed SecondaryScopes',
+                Rationale: 'Astra R9-M7 regression check',
+                ProblemKey: 'supersede:row-lock-secondary-scope',
+                InitialStatus: 'Awaiting Approval',
+                ProposedPayload: { supersededNoteIds: [oldNoteZ] },
+                Sources: [
+                    { Kind: 'Note', NoteID: oldNoteZ, Role: 'Supporting Note', TrustTier: 'Verified Active' },
+                    { Kind: 'Record', EntityID: CHUNKS_ENTITY_ID, RecordID: CHUNK_ID, Role: 'Other', TrustTier: 'Verified Active' },
+                ],
+            },
+            PROPOSER_USER,
+            env.provider,
+        );
+        // SQL row-locking requires a real UUID on the proposal row.
+        const validPropUuid = 'a9000000-0000-4000-8000-000000000099';
+        const oldPropId = supersedeRec.Proposal.ID;
+        const propRow = env.proposals.get(oldPropId)!;
+        env.proposals.delete(oldPropId);
+        propRow.ID = validPropUuid;
+        supersedeRec.Proposal.ID = validPropUuid;
+        env.proposals.set(validPropUuid, propRow);
+        env.notes.get(replacementNoteA)!.OriginProposalID = validPropUuid;
+        for (const src of env.sources.values()) {
+            if (src.ProposalID === oldPropId) src.ProposalID = validPropUuid;
+        }
+
+        const lockedNoteIds: string[] = [];
+        const sqlProvider: IMetadataProvider = Object.assign(Object.create(env.provider), {
+            PlatformKey: 'sqlserver',
+            ConfigData: { MJCoreSchemaName: '__mj' },
+            EntityByName: (name: string) =>
+                name === 'MJ: AI Agent Notes'
+                    ? { ID: 'ent-note', Name: name, SchemaName: '__mj', BaseTable: 'AIAgentNote' }
+                    : name === PROPOSAL_LEDGER_ENTITY
+                      ? { ID: 'ent-prop', Name: name, SchemaName: '__mj', BaseTable: 'AIAgentLearningCycleProposal' }
+                      : env.provider.EntityByName(name),
+            SupportsEntityTransactions: true,
+            EntityTransactionDepth: 0,
+            BeginEntityTransaction: async () => ({
+                IsNested: false,
+                Commit: async () => undefined,
+                Rollback: async () => undefined,
+            }),
+            QuoteIdentifier: (n: string) => `[${n}]`,
+            BuildParameterPlaceholder: (i: number) => `@p${i}`,
+            ExecuteSQL: async (sql: string, params?: unknown[]) => {
+                const targetId = String(params?.[0] ?? '');
+                if (sql.includes('AIAgentNote') && !sql.includes('AIAgentLearningCycleProposal')) {
+                    expect(sql).toMatch(/UPDLOCK,\s*ROWLOCK/i);
+                    lockedNoteIds.push(targetId);
+                    const n = env.notes.get(targetId);
+                    // Simulate concurrent restriction committed on oldNoteZ just before lock acquisition!
+                    return n
+                        ? [
+                              {
+                                  ID: n.ID,
+                                  Status: n.Status,
+                                  AgentID: n.AgentID,
+                                  CompanyID: n.CompanyID,
+                                  UserID: n.UserID,
+                                  PrimaryScopeEntityID: n.PrimaryScopeEntityID,
+                                  PrimaryScopeRecordID: n.PrimaryScopeRecordID,
+                                  SecondaryScopes: targetId === oldNoteZ ? '{"team":"restricted"}' : n.SecondaryScopes,
+                                  OriginProposalID: n.OriginProposalID,
+                              },
+                          ]
+                        : [];
+                }
+                const p = env.proposals.get(targetId);
+                return p
+                    ? [
+                          {
+                              ID: p.ID,
+                              Status: p.Status,
+                              ProposalType: p.ProposalType,
+                              SamplerStrategy: p.SamplerStrategy,
+                              UserID: p.UserID,
+                              PrimaryScopeEntityID: p.PrimaryScopeEntityID,
+                              PrimaryScopeRecordID: p.PrimaryScopeRecordID,
+                              ProposedPayload: p.ProposedPayload,
+                              SourceTrustCeiling: p.SourceTrustCeiling,
+                              DistinctUserCount: p.DistinctUserCount,
+                              ProposingModelID: p.ProposingModelID,
+                              AIReviewerModelID: p.AIReviewerModelID,
+                              AIReviewerDecision: p.AIReviewerDecision,
+                              AIReviewedAt: p.AIReviewedAt,
+                              AIReviewAttemptCount: p.AIReviewAttemptCount,
+                              AIReviewState: p.AIReviewState,
+                              AIReviewLastError: p.AIReviewLastError,
+                              ReviewBrief: p.ReviewBrief,
+                              AppliedGraphConceptID: p.AppliedGraphConceptID,
+                              AppliedGraphEdgeID: p.AppliedGraphEdgeID,
+                              ApprovalRequestID: p.ApprovalRequestID,
+                          },
+                      ]
+                    : [];
+            },
+        });
+
+        await expect(
+            asHuman(() => SettleCanonProposal(supersedeRec.Proposal, 'Provisional', OWNER_STEWARD, sqlProvider)),
+        ).rejects.toThrow(/visibility scope/i);
+        // Verified deterministic ascending UUID lock order (replacementNoteA < oldNoteZ)
+        expect(lockedNoteIds).toEqual([replacementNoteA, oldNoteZ]);
+        expect(env.notes.get(oldNoteZ)?.Status).toBe('Active');
+        expect(env.notes.get(replacementNoteA)?.Status).toBe('Pending');
+    });
+
+    it('Astra R11-M10: Supersede Notes settlement refuses activating a second replacement when an original note was already Archived', async () => {
+        const env = makeInMemoryProvider();
+        const archivedOriginalId = '99220000-0000-4000-8000-000000000001';
+        const secondReplacementId = '99220000-0000-4000-8000-000000000002';
+        const agentId = '99220000-0000-4000-8000-0000000000aa';
+
+        env.seedNote(archivedOriginalId, {
+            AgentID: agentId,
+            Note: 'ICF original affineur humidity note (active when both competing proposals were drafted).',
+            Type: 'Fact',
+            Status: 'Active',
+        });
+        env.seedNote(secondReplacementId, {
+            AgentID: agentId,
+            Note: 'ICF second competing replacement note.',
+            Type: 'Fact',
+            Status: 'Pending',
+        });
+
+        const rec = await RawRecordCanonProposal(
+            {
+                ProposalType: 'Supersede Notes',
+                SamplerStrategy: 'Distant Note Pair',
+                TargetAgentID: agentId,
+                Title: 'Competing Supersede',
+                Claim: 'Replace already-archived ICF humidity note',
+                Rationale: 'Competing consolidation proposal',
+                ProblemKey: 'icf:competing-supersede-m10',
+                InitialStatus: 'Awaiting Approval',
+                AppliedNoteID: secondReplacementId,
+                ProposedPayload: {
+                    supersededNoteIds: [archivedOriginalId],
+                    replacementNoteId: secondReplacementId,
+                },
+                Sources: [
+                    { Kind: 'Note', NoteID: archivedOriginalId, Role: 'Supporting Note', TrustTier: 'Verified Active' },
+                    { Kind: 'Record', EntityID: CHUNKS_ENTITY_ID, RecordID: CHUNK_ID, Role: 'Other', TrustTier: 'Verified Active' },
+                ],
+            },
+            PROPOSER_USER,
+            env.provider,
+        );
+        // Simulate a competing Supersede Notes settlement retiring the original note to 'Archived' BEFORE this proposal settles!
+        env.notes.get(archivedOriginalId)!.Status = 'Archived';
+        // Bind OriginProposalID so ownership check passes and we exercise the Astra M10 original-status check!
+        env.notes.get(secondReplacementId)!.OriginProposalID = rec.ProposalID;
+
+        await expect(
+            asHuman(() => SettleCanonProposal(rec.Proposal, 'Provisional', OWNER_STEWARD, env.provider)),
+        ).rejects.toThrow(/no longer eligible for retirement.*Status='Archived'/i);
+        // Replacement note MUST remain 'Pending' and never become a duplicate Active note!
+        expect(env.notes.get(secondReplacementId)?.Status).toBe('Pending');
+        expect(env.proposals.get(rec.ProposalID)?.Status).toBe('Awaiting Approval');
+    });
+
+    it('Round 15 Hardening (Astra H6, Opus M12/M14): Promote To Canon requires Active target, Supersede Notes refuses unsettled Provisional replacement, and Ratify enforces proposer & Untrusted External second-steward separation', async () => {
+        const env = makeInMemoryProvider();
+        const agentId = '99150000-0000-4000-8000-0000000000aa';
+        const provisionalNoteId = '99150000-0000-4000-8000-000000000001';
+        const archivedNoteId = '99150000-0000-4000-8000-000000000002';
+        const foreignOriginPropId = '99150000-0000-4000-8000-0000000000p1';
+        const nextReplacementId = '99150000-0000-4000-8000-000000000003';
+
+        env.seedNote(provisionalNoteId, {
+            AgentID: agentId,
+            Note: 'ICF provisional cellar rule',
+            Type: 'Fact',
+            Status: 'Provisional',
+            OriginProposalID: foreignOriginPropId,
+        });
+        env.seedNote(archivedNoteId, {
+            AgentID: agentId,
+            Note: 'ICF retired cellar rule',
+            Type: 'Fact',
+            Status: 'Archived',
+        });
+        env.seedNote(nextReplacementId, {
+            AgentID: agentId,
+            Note: 'ICF second replacement rule',
+            Type: 'Fact',
+            Status: 'Pending',
+        });
+
+        // 1. Astra R15-H6: Promote To Canon refuses Provisional replacement AND Archived note!
+        const promoteProv = await RawRecordCanonProposal(
+            {
+                ProposalType: 'Promote To Canon',
+                SamplerStrategy: 'Distant Note Pair',
+                TargetAgentID: agentId,
+                AppliedNoteID: provisionalNoteId,
+                Title: 'Promote Provisional Note',
+                Claim: 'Should be refused because note is Provisional',
+                Rationale: 'Regression check',
+                ProblemKey: 'icf:r15-promote-provisional',
+                InitialStatus: 'Awaiting Approval',
+                ProposedPayload: {},
+                Sources: [
+                    { Kind: 'Record', EntityID: CHUNKS_ENTITY_ID, RecordID: CHUNK_ID, Role: 'Other', TrustTier: 'Verified Active' },
+                ],
+            },
+            PROPOSER_USER,
+            env.provider,
+        );
+        await expect(
+            asHuman(() => SettleCanonProposal(promoteProv.Proposal, 'Approved', OWNER_STEWARD, env.provider)),
+        ).rejects.toThrow(/must be in 'Active' or standalone 'Pending' status.*Provisional/i);
+        expect(env.notes.get(provisionalNoteId)?.Status).toBe('Provisional');
+
+        const promoteArch = await RawRecordCanonProposal(
+            {
+                ProposalType: 'Promote To Canon',
+                SamplerStrategy: 'Distant Note Pair',
+                TargetAgentID: agentId,
+                AppliedNoteID: archivedNoteId,
+                Title: 'Promote Archived Note',
+                Claim: 'Should be refused because note is Archived',
+                Rationale: 'Regression check',
+                ProblemKey: 'icf:r15-promote-archived',
+                InitialStatus: 'Awaiting Approval',
+                ProposedPayload: {},
+                Sources: [
+                    { Kind: 'Record', EntityID: CHUNKS_ENTITY_ID, RecordID: CHUNK_ID, Role: 'Other', TrustTier: 'Verified Active' },
+                ],
+            },
+            PROPOSER_USER,
+            env.provider,
+        );
+        await expect(
+            asHuman(() => SettleCanonProposal(promoteArch.Proposal, 'Approved', OWNER_STEWARD, env.provider)),
+        ).rejects.toThrow(/must be in 'Active' or standalone 'Pending' status.*Archived/i);
+        expect(env.notes.get(archivedNoteId)?.Status).toBe('Archived');
+
+        // 2. Opus R15-M12: Supersede Notes refuses superseding an unsettled proposal-owned Provisional note!
+        const supersedeProv = await RawRecordCanonProposal(
+            {
+                ProposalType: 'Supersede Notes',
+                SamplerStrategy: 'Distant Note Pair',
+                TargetAgentID: agentId,
+                AppliedNoteID: nextReplacementId,
+                Title: 'Supersede Unsettled Provisional',
+                Claim: 'Should be refused',
+                Rationale: 'Regression check',
+                ProblemKey: 'icf:r15-supersede-provisional',
+                InitialStatus: 'Awaiting Approval',
+                ProposedPayload: {
+                    supersededNoteIds: [provisionalNoteId],
+                    replacementNoteId: nextReplacementId,
+                },
+                Sources: [
+                    { Kind: 'Note', NoteID: provisionalNoteId, Role: 'Supporting Note', TrustTier: 'Verified Active' },
+                    { Kind: 'Record', EntityID: CHUNKS_ENTITY_ID, RecordID: CHUNK_ID, Role: 'Other', TrustTier: 'Verified Active' },
+                ],
+            },
+            PROPOSER_USER,
+            env.provider,
+        );
+        env.notes.get(nextReplacementId)!.OriginProposalID = supersedeProv.ProposalID;
+        await expect(
+            asHuman(() => SettleCanonProposal(supersedeProv.Proposal, 'Provisional', OWNER_STEWARD, env.provider)),
+        ).rejects.toThrow(/unsettled proposal-owned Provisional/i);
+        expect(env.notes.get(provisionalNoteId)?.Status).toBe('Provisional');
+        expect(env.notes.get(nextReplacementId)?.Status).toBe('Pending');
     });
 });

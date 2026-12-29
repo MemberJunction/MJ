@@ -39,10 +39,17 @@ export interface GraphEdgeValidationInput {
     readonly TargetRecordID: string | null | undefined;
 }
 
+/** Optional flags allowing unresolved `Use` transaction variables on new `Proposed` edges before `Submit()`. */
+export interface ValidateGraphEdgeInvariantsOptions {
+    readonly SkipSourceRecordEmptyCheck?: boolean;
+    readonly SkipTargetRecordEmptyCheck?: boolean;
+    readonly SkipEndpointTypeChecks?: boolean;
+}
+
 /**
  * Pure invariant check for a `MJ: Graph Edges` record (Phase G1.3):
  * 1. No self-loop (`SourceEntityID === TargetEntityID` and `SourceRecordID === TargetRecordID`).
- * 2. `SourceRecordID` and `TargetRecordID` are non-empty and at most 400 characters.
+ * 2. `SourceRecordID` and `TargetRecordID` are non-empty and at most 400 characters (unless unresolved via TxVar on create).
  * 3. `EdgeTypeID` resolves to an edge type with `AllowStored === true` (refuses provider-only types)
  *    that belongs to the edge's `GraphID` or is global (`GraphID === null`).
  * 4. `SourceEntityID` and `TargetEntityID` satisfy `GraphEngine.ValidateEdgeEndpoint` constraints.
@@ -55,6 +62,7 @@ export function ValidateGraphEdgeInvariants(
         side,
         entityId,
     ) => GraphEngine.Instance.ValidateEdgeEndpoint(edgeTypeId, side, entityId),
+    options?: ValidateGraphEdgeInvariantsOptions,
 ): ValidationErrorInfo[] {
     const errors: ValidationErrorInfo[] = [];
 
@@ -62,7 +70,9 @@ export function ValidateGraphEdgeInvariants(
     const tgtRec = input.TargetRecordID ?? '';
 
     if (srcRec.trim().length === 0) {
-        errors.push(new ValidationErrorInfo('SourceRecordID', 'SourceRecordID cannot be empty.', input.SourceRecordID, ValidationErrorType.Failure));
+        if (!options?.SkipSourceRecordEmptyCheck) {
+            errors.push(new ValidationErrorInfo('SourceRecordID', 'SourceRecordID cannot be empty.', input.SourceRecordID, ValidationErrorType.Failure));
+        }
     } else if (srcRec.length > MAX_GRAPH_EDGE_RECORD_ID_LENGTH) {
         errors.push(
             new ValidationErrorInfo(
@@ -75,7 +85,9 @@ export function ValidateGraphEdgeInvariants(
     }
 
     if (tgtRec.trim().length === 0) {
-        errors.push(new ValidationErrorInfo('TargetRecordID', 'TargetRecordID cannot be empty.', input.TargetRecordID, ValidationErrorType.Failure));
+        if (!options?.SkipTargetRecordEmptyCheck) {
+            errors.push(new ValidationErrorInfo('TargetRecordID', 'TargetRecordID cannot be empty.', input.TargetRecordID, ValidationErrorType.Failure));
+        }
     } else if (tgtRec.length > MAX_GRAPH_EDGE_RECORD_ID_LENGTH) {
         errors.push(
             new ValidationErrorInfo(
@@ -127,7 +139,7 @@ export function ValidateGraphEdgeInvariants(
         }
     }
 
-    if (input.EdgeTypeID && input.SourceEntityID) {
+    if (!options?.SkipEndpointTypeChecks && input.EdgeTypeID && input.SourceEntityID) {
         if (!validateEndpoint(input.EdgeTypeID, 'Source', input.SourceEntityID)) {
             errors.push(
                 new ValidationErrorInfo(
@@ -140,7 +152,7 @@ export function ValidateGraphEdgeInvariants(
         }
     }
 
-    if (input.EdgeTypeID && input.TargetEntityID) {
+    if (!options?.SkipEndpointTypeChecks && input.EdgeTypeID && input.TargetEntityID) {
         if (!validateEndpoint(input.EdgeTypeID, 'Target', input.TargetEntityID)) {
             errors.push(
                 new ValidationErrorInfo(

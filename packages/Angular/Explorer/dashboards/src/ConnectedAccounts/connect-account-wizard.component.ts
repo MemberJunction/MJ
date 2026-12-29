@@ -6,8 +6,11 @@ import {
 import { NormalizeUUID, UUIDMap, UUIDsEqual } from '@memberjunction/global';
 import {
     BuildInitialSecretFieldValues,
+    BuildInitialSelectedOAuthScopes,
+    BuildSubmittedOAuthScopes,
     type ConnectedAccountBindingTargetOption,
     type ConnectedAccountTypeCatalogItem,
+    ExtractCurrentlyGrantedScopeSet,
     IsOAuthAuthFlow,
     IsSecretAuthFlow,
     ValidateSecretFormInputs,
@@ -26,6 +29,7 @@ export interface ConnectWizardOAuthSubmitEvent {
     Type: ConnectedAccountTypeCatalogItem;
     ExistingAccount: MJUserConnectedAccountEntity | null;
     Label: string;
+    Scopes: string[];
 }
 
 /** Event emitted when Step 2 submits a dynamic `FieldSchemaJSON` API key / PAT form. */
@@ -70,9 +74,13 @@ export class ConnectAccountWizardComponent {
             return;
         }
         this.visible = value;
-        if (value && this.step === 'select-type') {
-            this.TypeSearchText = '';
-            this.ValidationError = null;
+        if (value) {
+            if (this.step === 'select-type') {
+                this.TypeSearchText = '';
+                this.ValidationError = null;
+            } else if (this.step === 'configure') {
+                this.resetStep2FormState();
+            }
         }
     }
 
@@ -81,8 +89,12 @@ export class ConnectAccountWizardComponent {
         return this.step;
     }
     public set Step(value: ConnectWizardStep) {
+        const changed = this.step !== value;
         this.step = value;
         this.ValidationError = null;
+        if (changed && value === 'configure') {
+            this.resetStep2FormState();
+        }
     }
 
     @Input() public CanChangeType = true;
@@ -173,6 +185,8 @@ export class ConnectAccountWizardComponent {
     public TypeSearchText = '';
     public LabelInput = '';
     public SecretFieldValues: Record<string, string> = {};
+    public SelectedOAuthScopes = new Set<string>();
+    public CurrentlyGrantedScopeKeys = new Set<string>();
     public ValidationError: string | null = null;
 
     public get DialogTitle(): string {
@@ -214,6 +228,53 @@ export class ConnectAccountWizardComponent {
         return count;
     }
 
+    public get SelectedOAuthScopeCount(): number {
+        return this.SelectedOAuthScopes.size;
+    }
+
+    public get AllOAuthScopesSelected(): boolean {
+        const total = this.SelectedType?.AvailableScopes.length ?? 0;
+        return total > 0 && this.SelectedOAuthScopes.size >= total;
+    }
+
+    public IsOAuthScopeSelected(scope: string): boolean {
+        return this.SelectedOAuthScopes.has(scope);
+    }
+
+    public IsOAuthScopeCurrentlyGranted(scope: string): boolean {
+        return this.CurrentlyGrantedScopeKeys.has(scope.trim().toLowerCase());
+    }
+
+    public ToggleOAuthScope(scope: string): void {
+        if (this.IsBusy) {
+            return;
+        }
+        const next = new Set(this.SelectedOAuthScopes);
+        if (next.has(scope)) {
+            next.delete(scope);
+        } else {
+            next.add(scope);
+        }
+        this.SelectedOAuthScopes = next;
+        this.ValidationError = null;
+    }
+
+    public SelectAllOAuthScopes(): void {
+        if (!this.SelectedType || this.IsBusy) {
+            return;
+        }
+        this.SelectedOAuthScopes = new Set(this.SelectedType.AvailableScopes.map((opt) => opt.scope));
+        this.ValidationError = null;
+    }
+
+    public ResetOAuthScopesToDefaults(): void {
+        if (!this.SelectedType || this.IsBusy) {
+            return;
+        }
+        this.SelectedOAuthScopes = new Set(BuildInitialSelectedOAuthScopes(this.SelectedType, null));
+        this.ValidationError = null;
+    }
+
     public HandleClose(): void {
         this.ValidationError = null;
         this.Closed.emit();
@@ -240,11 +301,16 @@ export class ConnectAccountWizardComponent {
         if (!this.SelectedType || this.IsBusy) {
             return;
         }
+        if (this.SelectedType.AvailableScopes.length > 0 && this.SelectedOAuthScopes.size === 0) {
+            this.ValidationError = 'Select at least one permission to continue.';
+            return;
+        }
         this.ValidationError = null;
         this.SubmitOAuth.emit({
             Type: this.SelectedType,
             ExistingAccount: this.ExistingAccount,
             Label: this.LabelInput.trim(),
+            Scopes: BuildSubmittedOAuthScopes(this.SelectedType, Array.from(this.SelectedOAuthScopes)),
         });
     }
 
@@ -308,6 +374,11 @@ export class ConnectAccountWizardComponent {
         this.SecretFieldValues = this.selectedType
             ? BuildInitialSecretFieldValues(this.selectedType, this.existingAccount)
             : {};
+        this.CurrentlyGrantedScopeKeys = ExtractCurrentlyGrantedScopeSet(this.existingAccount);
+        this.SelectedOAuthScopes =
+            this.selectedType && IsOAuthAuthFlow(this.selectedType.AuthFlow)
+                ? new Set(BuildInitialSelectedOAuthScopes(this.selectedType, this.existingAccount))
+                : new Set<string>();
     }
 
     private rebuildBindingIndex(): void {

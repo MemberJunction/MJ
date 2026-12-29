@@ -856,6 +856,7 @@ export class PreGateModelMigration {
         {
           EntityName: 'MJ: Record Changes',
           ExtraFilter: `EntityID='${EscapeSQLString(entityId)}' AND Status='Complete' AND ChangedAt > '${since.toISOString()}'`,
+          SkipTotalRowCount: true,
           OrderBy: 'ID ASC', Fields: ['ID', 'Type', 'ChangesJSON'], MaxRows: PreGateModelMigration.ChangePageSize, ResultType: 'simple', ...(afterKey ? { AfterKey: afterKey } : {}),
         },
         ctx,

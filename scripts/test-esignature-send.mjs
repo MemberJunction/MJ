@@ -11,7 +11,7 @@ import '@memberjunction/esignature-docusign';
 import { SignatureEngine } from '@memberjunction/esignature/server';
 
 const SIGNATURE_ACCOUNT_ID = 'a1b2c3d4-0002-4e5f-9a0b-1c2d3e4f5a60';
-const RECIPIENT_EMAIL = 'ian.zygmunt@bluecypress.io';
+const RECIPIENT_EMAIL = process.env.TEST_SIGNER_EMAIL || process.env.ESIGN_TEST_RECIPIENT || 'signer@example.com';
 
 /** A minimal but valid single-page PDF with the text "MJ eSignature Test". */
 function makeTestPdf() {

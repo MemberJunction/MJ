@@ -67,6 +67,8 @@ import { DataSnapshotToolLibrary } from './artifact-tools/DataSnapshotToolLibrar
 import { DocumentToolLibrary } from './artifact-tools/DocumentToolLibrary';
 import { DocxToolLibrary } from './artifact-tools/DocxToolLibrary';
 import { JSONToolLibrary } from './artifact-tools/JSONToolLibrary';
+import { MediaToolLibrary } from './artifact-tools/MediaToolLibrary';
+import { BuildInitialMediaContent, CollectStepResultWarnings, ResolveMediaArtifactToolLibraryFallback, ResolveMediaCanonicalArtifactTypeName } from './artifact-tools/media-tool-helpers';
 import { PDFToolLibrary } from './artifact-tools/PDFToolLibrary';
 import { SearchResultSetToolLibrary } from './artifact-tools/SearchResultSetToolLibrary';
 import { SlideDeckToolLibrary } from './artifact-tools/SlideDeckToolLibrary';
@@ -216,22 +218,8 @@ export interface LoadedGovernedArtifactState {
   liveRoomHydrated: boolean;
 }
 
-export interface CreateGovernedArtifactParams {
-  provider: IMetadataProvider;
-  contextUser: UserInfo;
-  title: string;
-  artifactType: string;
-  description?: string;
-  content?: string | ArtifactToolArgs;
-  sheetNames?: string[];
-  initialOperations?: ArtifactMutationOperation[];
-  collectionId?: string;
-  environmentId?: string;
-  agentRunId?: string;
-  agentName?: string;
-  additionalConfig?: ArtifactToolArgs;
-  comments?: string;
-}
+import { LinkCreatedArtifactToDelegateRecord, ResolveCreateArtifactDelegation, type CreateGovernedArtifactOutcome, type CreateGovernedArtifactParams } from './governed-artifact-delegation';
+export type { CreateGovernedArtifactOutcome, CreateGovernedArtifactParams };
 
 export interface RefreshAndSnapshotArtifactParams {
   provider: IMetadataProvider;
@@ -266,23 +254,6 @@ export interface RefreshAndSnapshotArtifactOutcome {
   errorMessage?: string;
 }
 
-export interface CreateGovernedArtifactOutcome {
-  success: boolean;
-  artifactId?: string;
-  versionId?: string;
-  versionNumber?: number;
-  name?: string;
-  typeName?: string;
-  driverClass?: string;
-  toolLibraryClass?: string;
-  mimeType?: string;
-  contentMode?: 'File' | 'Text';
-  content?: string;
-  configuration?: string;
-  results?: Array<{ tool: string; data: ArtifactToolResult['data'] }>;
-  errorMessage?: string;
-}
-
 export interface InspectGovernedArtifactParams {
   provider: IMetadataProvider;
   contextUser: UserInfo;
@@ -291,6 +262,7 @@ export interface InspectGovernedArtifactParams {
   input?: ArtifactToolArgs;
   agentRunId?: string;
   agentName?: string;
+  cancellationToken?: AbortSignal;
 }
 
 export interface InspectGovernedArtifactOutcome {
@@ -321,6 +293,7 @@ export interface MutateGovernedArtifactParams {
   operations?: ArtifactMutationOperation[];
   agentRunId?: string;
   agentName?: string;
+  cancellationToken?: AbortSignal;
 }
 
 export interface MutateGovernedArtifactOutcome {
@@ -521,6 +494,8 @@ export class GovernedArtifactService extends BaseSingleton<GovernedArtifactServi
     ) {
       return 'Markdown Document';
     }
+    const mediaCanonical = ResolveMediaCanonicalArtifactTypeName(lower);
+    if (mediaCanonical) return mediaCanonical;
     if (
       lower === 'presentation' ||
       lower === 'slides' ||
@@ -980,6 +955,8 @@ export class GovernedArtifactService extends BaseSingleton<GovernedArtifactServi
       const deck = SlideDeckEngine.Instance.CreateDefaultDeck(title);
       return { content: JSON.stringify(deck, null, 2), mimeType: PRESENTATION_MIME_TYPE };
     }
+    const mediaBuilt = BuildInitialMediaContent(normalizedTypeName, title, providedContent);
+    if (mediaBuilt) return mediaBuilt;
 
     const mdContent =
       typeof providedContent === 'string' && providedContent.trim().length > 0
@@ -1032,6 +1009,10 @@ export class GovernedArtifactService extends BaseSingleton<GovernedArtifactServi
     const normalizedTypeName = this.NormalizeArtifactTypeName(params.artifactType);
     const title = (params.title ?? '').trim() || `Untitled ${normalizedTypeName}`;
     const collectionId = (params.collectionId ?? '').trim();
+    const delegation = await ResolveCreateArtifactDelegation(params);
+    if (delegation.Allowed === false) {
+      return { success: false, errorMessage: delegation.ErrorMessage };
+    }
 
     let collectionEnvId: string | null = null;
     if (collectionId) {
@@ -1104,6 +1085,10 @@ export class GovernedArtifactService extends BaseSingleton<GovernedArtifactServi
     artifactEntity.TypeID = artifactType.ID;
     artifactEntity.EnvironmentID = targetEnvId;
     artifactEntity.UserID = params.contextUser.ID;
+    if (delegation.DelegateEntityID && delegation.DelegateRecordID) {
+      artifactEntity.DelegateEntityID = delegation.DelegateEntityID;
+      artifactEntity.DelegateRecordID = delegation.DelegateRecordID;
+    }
 
     if (!(await artifactEntity.Save())) {
       return {
@@ -1159,6 +1144,7 @@ export class GovernedArtifactService extends BaseSingleton<GovernedArtifactServi
       };
     }
 
+    let collectionLink: MJCollectionArtifactEntity | null = null;
     if (collectionId) {
       const link = await params.provider.GetEntityObject<MJCollectionArtifactEntity>(
         'MJ: Collection Artifacts',
@@ -1175,6 +1161,14 @@ export class GovernedArtifactService extends BaseSingleton<GovernedArtifactServi
           errorMessage: link.LatestResult?.CompleteMessage || 'Failed to link artifact to collection.',
         };
       }
+      collectionLink = link;
+    }
+
+    let recordArtifactId: string | undefined;
+    if (delegation.LinkToRecord && delegation.DelegateEntityID && delegation.DelegateRecordID) {
+      const linkOutcome = await LinkCreatedArtifactToDelegateRecord(params.provider, params.contextUser, { DelegateEntityID: delegation.DelegateEntityID, DelegateRecordID: delegation.DelegateRecordID, LinkRole: params.linkRole }, artifactEntity, versionEntity, collectionLink);
+      if (linkOutcome.Success === false) return { success: false, errorMessage: linkOutcome.ErrorMessage };
+      recordArtifactId = linkOutcome.RecordArtifactID;
     }
 
     const driverClass = artifactType.DriverClass ?? undefined;
@@ -1205,6 +1199,7 @@ export class GovernedArtifactService extends BaseSingleton<GovernedArtifactServi
         artifactId: artifactEntity.ID,
         versionId: versionEntity.ID,
         versionNumber: 1,
+        ...(recordArtifactId ? { recordArtifactId } : {}),
         name: title,
         typeName: artifactType.Name,
         driverClass,
@@ -1267,14 +1262,9 @@ export class GovernedArtifactService extends BaseSingleton<GovernedArtifactServi
       if (requestedTool) {
         const lib = this.ResolveLibrary(state.typeName, state.toolLibraryClass);
         const toolContext: ArtifactToolExecutionContext = {
-          contextUser: params.contextUser,
-          actorUserId: params.contextUser.ID,
-          ownerUserId: state.ownerUserId,
-          isEditor: state.permissions.CanEdit,
-          provider: params.provider,
-          artifactId: state.artifactId,
-          agentRunId: params.agentRunId,
-          agentName: params.agentName,
+          contextUser: params.contextUser, actorUserId: params.contextUser.ID, ownerUserId: state.ownerUserId,
+          isEditor: state.permissions.CanEdit, provider: params.provider, artifactId: state.artifactId,
+          agentRunId: params.agentRunId, agentName: params.agentName, cancellationToken: params.cancellationToken,
         };
         const res = await lib.InvokeTool(requestedTool, toolInput, state.content, toolContext);
         if (!res.success) {
@@ -1592,19 +1582,13 @@ export class GovernedArtifactService extends BaseSingleton<GovernedArtifactServi
 
     const lib = this.ResolveLibrary(state.typeName, state.toolLibraryClass);
     const toolContext: ArtifactToolExecutionContext = {
-      contextUser: params.contextUser,
-      actorUserId: params.contextUser.ID,
-      ownerUserId: state.ownerUserId,
-      isEditor: state.permissions.CanEdit,
-      provider: params.provider,
-      artifactId: state.artifactId,
-      agentRunId: params.agentRunId,
-      agentName: params.agentName,
+      contextUser: params.contextUser, actorUserId: params.contextUser.ID, ownerUserId: state.ownerUserId,
+      isEditor: state.permissions.CanEdit, provider: params.provider, artifactId: state.artifactId,
+      agentRunId: params.agentRunId, agentName: params.agentName, cancellationToken: params.cancellationToken,
     };
 
     const previousContentStr = Buffer.isBuffer(state.content) ? undefined : String(state.content ?? '');
     let workingXlsxBytes = state.originalXlsxBytes;
-    const warnings: string[] = [];
     let workingEmitted = false;
 
     try {
@@ -1637,6 +1621,7 @@ export class GovernedArtifactService extends BaseSingleton<GovernedArtifactServi
         appliedComments,
       } = execOutcome;
       let latestXlsxBase64 = execXlsxBase64;
+      const warnings = CollectStepResultWarnings(stepResults);
 
       const isUntouchedBinaryBuffer = Buffer.isBuffer(workingContent) && workingContent === state.content;
       let finalContentStr = Buffer.isBuffer(workingContent) ? '' : String(workingContent ?? '');
@@ -3325,14 +3310,19 @@ export class GovernedArtifactService extends BaseSingleton<GovernedArtifactServi
     const typesById = IndexByUUID(engine.ArtifactTypes);
     const chain: BaseArtifactToolLibrary[] = [];
     const visited = new Set<string>();
+    const seenClasses = new Set<string>();
 
     let current = engine.FindArtifactType(typeName);
     while (current && !visited.has(current.ID)) {
       visited.add(current.ID);
       const className = current.ToolLibraryClass;
-      if (className) {
+      if (className && !seenClasses.has(className)) {
+        seenClasses.add(className);
         const lib = MJGlobal.Instance.ClassFactory.CreateInstance<BaseArtifactToolLibrary>(BaseArtifactToolLibrary, className);
-        if (lib) chain.push(lib);
+        if (lib) {
+          chain.push(lib);
+          if (lib.OverridesInheritedToolLibraries) break;
+        }
       }
       current = current.ParentID ? typesById.Get(current.ParentID) : undefined;
     }
@@ -3347,6 +3337,9 @@ export class GovernedArtifactService extends BaseSingleton<GovernedArtifactServi
       );
       if (instance) return instance;
     }
+
+    const mediaFallback = ResolveMediaArtifactToolLibraryFallback(typeName, () => new MediaToolLibrary());
+    if (mediaFallback) return mediaFallback;
 
     const lower = (typeName ?? '').toLowerCase();
     // Order specific extensions & domain types ahead of generic substrings ('data', 'document')

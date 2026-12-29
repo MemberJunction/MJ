@@ -7,6 +7,7 @@ on:
       - 'sf/epic-*'
     paths:
       - 'packages/UI/primitives-core/**'
+      - 'packages/Angular/Generic/shared/src/lib/_tokens.scss'
       - 'pnpm-workspace.yaml'
       - 'package.json'
       - 'pnpm-lock.yaml'

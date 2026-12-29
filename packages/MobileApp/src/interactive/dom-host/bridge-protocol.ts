@@ -140,6 +140,8 @@ export type InitMessage = {
     Styles: ComponentStyles | JsonObject | RuntimeValue;
     /** This user's saved settings for the component. */
     SavedUserSettings: JsonObject;
+    /** Optional static component props merged into `props` / `data`. */
+    ComponentProps?: JsonObject;
     /** Optional WidgetHostProps state for `componentRole: 'widget'` components (P8). */
     WidgetHost?: SerializableWidgetHostState | null;
 };

@@ -194,6 +194,14 @@ export function RegisterWorkActivityReadSecurityHook(): void {
  */
 @RegisterClass(BaseEntity, WORK_ACTIVITY_ENTITY_NAME)
 export class MJWorkActivityEntityServer extends MJWorkActivityEntity {
+    public override async Load(
+        ID: string,
+        EntityRelationshipsToLoad?: string[]
+    ): Promise<boolean> {
+        const key = CompositeKey.FromID(ID); // first-pk-ok: 'MJ: Work Activities' has the single key ID
+        return this.InnerLoad(key, EntityRelationshipsToLoad);
+    }
+
     public override async InnerLoad(
         CompositeKey: CompositeKey,
         EntityRelationshipsToLoad?: string[]

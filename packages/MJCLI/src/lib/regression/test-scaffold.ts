@@ -13,7 +13,9 @@ export const REGRESSION_PARITY_SCRIPT = '.github/scripts/check-regression-suite.
 const COMPUTER_USE_TYPE = '@lookup:MJ: Test Types.Name=Computer Use';
 const MEMBER_ENTITY = 'MJ: Test Suite Tests';
 const BASE_URL = 'http://localhost:4200';
-const ALLOWED_DOMAINS = ['localhost', '*.auth0.com'];
+const ALLOWED_DOMAINS = ['localhost'];
+const DEV_USER_HEADER = 'X-MJ-Dev-User';
+const DEV_USER_DOMAIN = 'regression.test';
 const NOT_LOGIN_PAGE = '(?!/login|/callback)';
 const MS_PER_STEP = 12000;
 const MIN_EXECUTION_MS = 300000;
@@ -86,6 +88,8 @@ export interface ScaffoldOptions {
   Description?: string;
   /** Copy `Configuration` from this existing test number. */
   FromNumber?: number;
+  /** Names of the Open Apps the test needs. Each one becomes an `app:<name>` tag. A core test has none. */
+  Apps?: string[];
 }
 
 export interface ScaffoldResult {
@@ -152,11 +156,12 @@ function normalizeStartPath(startPath: string): string {
   return trimmed.startsWith('/') ? trimmed : `/${trimmed}`;
 }
 
-function buildTags(priority: RegressionPriority, tags: string[]): string {
+function buildTags(priority: RegressionPriority, tags: string[], apps: string[] = []): string {
   const extra = tags
     .map((t) => t.trim().toLowerCase())
     .filter((t) => t !== '' && t !== 'regression' && !/^p[0-3]$/.test(t));
-  return [priority, 'regression', ...new Set(extra)].join(',');
+  const appTags = apps.map((a) => a.trim().toLowerCase()).filter((a) => a !== '').map((a) => `app:${a}`);
+  return [priority, 'regression', ...new Set([...extra, ...appTags])].join(',');
 }
 
 /** Validates the options and returns the trimmed, non-empty criteria. */
@@ -222,7 +227,12 @@ function suiteMembers(suite: RegressionSuiteFile): RegressionSuiteMember[] {
   return list as RegressionSuiteMember[];
 }
 
-function buildInputDefinition(goal: string, startUrl: string): string {
+/** The dev login email of a test: `cu-t###@regression.test`. The stack's db-setup creates the user. */
+export function TestUserEmail(testNumber: number): string {
+  return `cu-${FormatTestNumber(testNumber).toLowerCase()}@${DEV_USER_DOMAIN}`;
+}
+
+function buildInputDefinition(goal: string, startUrl: string, testNumber: number): string {
   const input = {
     goal,
     startUrl,
@@ -231,7 +241,7 @@ function buildInputDefinition(goal: string, startUrl: string): string {
       bindings: [
         {
           domains: ALLOWED_DOMAINS,
-          method: { Type: 'Basic', Username: '{{authUsername}}', Password: '{{authPassword}}', Strategy: 'FormLogin' },
+          method: { Type: 'APIKey', Key: TestUserEmail(testNumber), HeaderName: DEV_USER_HEADER },
         },
       ],
     },
@@ -273,11 +283,11 @@ export function BuildScaffold(repoRoot: string, options: ScaffoldOptions): Scaff
       TypeID: COMPUTER_USE_TYPE,
       Name: name,
       Description: (options.Description ?? options.Goal).trim(),
-      InputDefinition: buildInputDefinition(options.Goal.trim(), startUrl),
+      InputDefinition: buildInputDefinition(options.Goal.trim(), startUrl, number),
       ExpectedOutcomes: buildExpectedOutcomes(finalUrlPattern, options.MaxSteps, criteria),
       Configuration: buildConfiguration(options.MaxSteps, finalUrlPattern, source),
       Status: 'Active',
-      Tags: buildTags(options.Priority, options.Tags),
+      Tags: buildTags(options.Priority, options.Tags, options.Apps),
       ...PULLED_FIELD_DEFAULTS,
     },
     primaryKey: { ID: newRecordId() },

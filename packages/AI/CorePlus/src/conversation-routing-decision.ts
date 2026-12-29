@@ -128,6 +128,8 @@ export const DECISION_ROUTING_USE = 'conversation-routing';
  * speaker-attributed turns; it currently shares the single-user Platt fits until a multi-person eval
  * corpus is fitted.
  *
+ * Routing asks the `Calibrated Decision` prompt, which binds only models with these fits.
+ *
  * **Where the fits live.** On the `Jev` and `LLM Decision` rows in `metadata/ai-models`, as
  * `ModelConfiguration.Decision.Calibrations` entries with `Use: 'conversation-routing'` and
  * `Question: 'continues'`: Jev at `typesafe/jev-1.13-20260917` (`A` 1.7757, `B` -0.8385) and LLM

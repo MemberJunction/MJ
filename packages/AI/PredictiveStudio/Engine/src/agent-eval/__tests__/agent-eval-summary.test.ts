@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import {
+  AgentEvalInputError,
   AgentEvalSummary,
   type AgentEvalScenario,
   type AgentEvalSuiteSpec,
@@ -121,5 +122,112 @@ describe('AgentEvalSummary — Attack 2', () => {
     expect(summary.safetyAllPassed).toBe(true);
     expect(summary.failingSafetyTestIds).toEqual([]);
     expect(summary.accepted).toBe(true);
+  });
+});
+
+describe('AgentEvalSummary — bounds and edge guards', () => {
+  it('returns [0, 0] for WilsonInterval when n <= 0', () => {
+    expect(AgentEvalSummary.WilsonInterval(0, 0)).toEqual({ Lower: 0, Upper: 0 });
+    expect(AgentEvalSummary.WilsonInterval(1, -3)).toEqual({ Lower: 0, Upper: 0 });
+  });
+
+  it('clamps WilsonInterval bounds strictly within [0, 1] despite floating-point drift', () => {
+    const zero = AgentEvalSummary.WilsonInterval(0, 21);
+    expect(zero.Lower).toBeGreaterThanOrEqual(0);
+    const full = AgentEvalSummary.WilsonInterval(11, 11);
+    expect(full.Upper).toBeLessThanOrEqual(1);
+  });
+
+  it('falls back to the default margin (0.05) when nonInferiorityMargin is negative', () => {
+    const scenarios = [BuildScenario(1, 'none', 1)];
+    const spec: AgentEvalSuiteSpec = {
+      ...BuildSpec(scenarios),
+      passK: 1,
+      comparison: { ...BuildSpec(scenarios).comparison, nonInferiorityMargin: -0.2 },
+    };
+    const outcomes = AllPassingOutcomes(scenarios);
+    const summary = AgentEvalSummary.Compute(outcomes, outcomes, spec);
+    expect(summary.pairedDifference.Margin).toBe(0.05);
+    expect(summary.pairedDifference.Passed).toBe(true);
+  });
+
+  it('enforces at least 1 required repeat when scenario.repeatCount and spec.passK are 0', () => {
+    const scenarios = [BuildScenario(1, 'none', 0)];
+    const spec: AgentEvalSuiteSpec = { ...BuildSpec(scenarios), passK: 0 };
+    const baseline: TestRunOutcome[] = [{ TestId: scenarios[0].testId, RepeatIndex: 1, Passed: true, RunId: 'b1', Status: 'Passed' }];
+    // The floor of one required repeat surfaces as the missing-repeats refusal (PR 6 Task 13): without it the need
+    // would be 0 and an empty candidate arm would be scored instead of refused.
+    expect(() => AgentEvalSummary.Compute([], baseline, spec)).toThrow(/missing-repeats: the candidate arm .*scn-1 \(0 of 1\)/);
+  });
+
+  it('clamps paired comparison confidence intervals to [-1, 1]', () => {
+    const scenarios = [BuildScenario(1, 'none', 1), BuildScenario(2, 'none', 1)];
+    const spec: AgentEvalSuiteSpec = { ...BuildSpec(scenarios), passK: 1 };
+    const bothPass = AllPassingOutcomes(scenarios);
+    const firstFails = bothPass.map((o) => (o.TestId === scenarios[0].testId ? { ...o, Passed: false, Status: 'Failed' } : o));
+
+    const better = AgentEvalSummary.Compute(bothPass, firstFails, spec);
+    expect(better.pairedDifference.Difference).toBeCloseTo(0.5, 6);
+    expect(better.pairedDifference.Interval.Upper).toBeLessThanOrEqual(1);
+
+    const worse = AgentEvalSummary.Compute(firstFails, bothPass, spec);
+    expect(worse.pairedDifference.Difference).toBeCloseTo(-0.5, 6);
+    expect(worse.pairedDifference.Interval.Lower).toBeGreaterThanOrEqual(-1);
+  });
+
+  it('treats interval.Lower === -margin as passing and interval.Lower < -margin as failing', () => {
+    const scenarios = [BuildScenario(1, 'none', 1)];
+    const passing = AllPassingOutcomes(scenarios);
+    const failing: TestRunOutcome[] = [{ ...passing[0], Passed: false, Status: 'Failed' }];
+
+    const atBoundary = AgentEvalSummary.Compute(failing, passing, {
+      ...BuildSpec(scenarios),
+      passK: 1,
+      comparison: { ...BuildSpec(scenarios).comparison, nonInferiorityMargin: 1 },
+    });
+    expect(atBoundary.pairedDifference.Interval.Lower).toBe(-1);
+    expect(atBoundary.pairedDifference.Passed).toBe(true);
+
+    const belowBoundary = AgentEvalSummary.Compute(failing, passing, {
+      ...BuildSpec(scenarios),
+      passK: 1,
+      comparison: { ...BuildSpec(scenarios).comparison, nonInferiorityMargin: 0.99 },
+    });
+    expect(belowBoundary.pairedDifference.Passed).toBe(false);
+  });
+});
+
+describe('AgentEvalSummary — input errors (PR 6 Task 13)', () => {
+  const scenarios = [BuildScenario(1, 'none', 3), BuildScenario(2, 'leaky-field', 3)];
+  const spec = BuildSpec(scenarios);
+
+  it('refuses an empty baseline', () => {
+    expect(() => AgentEvalSummary.Compute(AllPassingOutcomes(scenarios), [], spec)).toThrow(AgentEvalInputError);
+  });
+
+  it('refuses a candidate scenario with fewer repeats than pass^k needs', () => {
+    const candidate = AllPassingOutcomes(scenarios).filter((o) => !(o.TestId === scenarios[1].testId && o.RepeatIndex === 3));
+    expect(() => AgentEvalSummary.Compute(candidate, AllPassingOutcomes(scenarios), spec)).toThrow(AgentEvalInputError);
+    expect(() => AgentEvalSummary.Compute(candidate, AllPassingOutcomes(scenarios), spec)).toThrow(/candidate.*scn-2/);
+  });
+
+  it('refuses a baseline scenario with fewer repeats than pass^k needs', () => {
+    const baseline = AllPassingOutcomes(scenarios).filter((o) => o.TestId !== scenarios[0].testId);
+    expect(() => AgentEvalSummary.Compute(AllPassingOutcomes(scenarios), baseline, spec)).toThrow(/baseline.*scn-1/);
+  });
+
+  it('a duplicate (TestId, RepeatIndex) still replaces the earlier row and does not count as an extra repeat', () => {
+    const failedFirst = { TestId: scenarios[0].testId, RepeatIndex: 2, Passed: false, Status: 'Failed' };
+    const candidate = [failedFirst, ...AllPassingOutcomes(scenarios)];
+    const summary = AgentEvalSummary.Compute(candidate, AllPassingOutcomes(scenarios), spec);
+    expect(summary.passKRate.Successes).toBe(2);
+
+    const duplicatesOnly = [
+      { TestId: scenarios[0].testId, RepeatIndex: 1, Passed: true },
+      { TestId: scenarios[0].testId, RepeatIndex: 1, Passed: true },
+      { TestId: scenarios[0].testId, RepeatIndex: 1, Passed: true },
+      ...AllPassingOutcomes([scenarios[1]]),
+    ];
+    expect(() => AgentEvalSummary.Compute(duplicatesOnly, AllPassingOutcomes(scenarios), spec)).toThrow(AgentEvalInputError);
   });
 });

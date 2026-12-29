@@ -95,6 +95,8 @@ export class AppSwitcherComponent extends BaseAngularComponent implements OnInit
   }
   /** Presentation style (from Shell.AppSwitcher.Style instance config) */
   @Input() SwitcherStyle: AppSwitcherStyle = 'auto';
+  /** Controls visibility of the "Configure…" button in the launcher footer. */
+  @Input() ShowConfigure = true;
   @Output() AppSelected = new EventEmitter<string>();
 
   /**

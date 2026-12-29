@@ -3,28 +3,43 @@
   flex-direction: column;
   height: 100%;
   font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
+  container-type: inline-size;
+  container-name: artifact-view;
 }
 
 .data-toolbar {
   display: flex;
   justify-content: space-between;
   align-items: center;
+  gap: 8px;
   padding: 8px 12px;
   background: var(--mj-bg-surface-sunken);
   border-bottom: 1px solid var(--mj-border-default);
+  min-width: 0;
+  flex-shrink: 0;
 }
 
 .data-title {
   display: flex;
   align-items: center;
-  gap: 8px;
+  gap: 6px;
   font-weight: 600;
   font-size: 13px;
   color: var(--mj-text-primary);
+  min-width: 0;
+  flex: 1 1 auto;
+}
+
+.data-title-text {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  min-width: 0;
 }
 
 .data-title i {
   color: var(--mj-text-muted);
+  flex-shrink: 0;
 }
 
 .row-count {
@@ -34,6 +49,8 @@
   font-size: 11px;
   font-weight: 500;
   color: var(--mj-text-secondary);
+  white-space: nowrap;
+  flex-shrink: 0;
 }
 
 .exec-time {
@@ -43,6 +60,8 @@
   font-size: 11px;
   font-weight: 500;
   color: var(--mj-status-success);
+  white-space: nowrap;
+  flex-shrink: 0;
 }
 
 .live-badge {
@@ -52,29 +71,46 @@
   font-size: 11px;
   font-weight: 600;
   color: var(--mj-brand-primary);
+  white-space: nowrap;
+  flex-shrink: 0;
 }
 
 .data-actions {
   display: flex;
+  align-items: center;
   gap: 6px;
+  flex-shrink: 0;
 }
 
 .btn-icon {
-  padding: 4px 10px;
+  padding: 5px 10px;
+  min-block-size: 28px;
   background: var(--mj-bg-surface);
   border: 1px solid var(--mj-border-strong);
-  border-radius: 4px;
+  border-radius: 6px;
   cursor: pointer;
-  font-size: 11px;
-  display: flex;
+  font-size: 12px;
+  font-weight: 500;
+  line-height: 1.2;
+  display: inline-flex;
   align-items: center;
-  gap: 4px;
+  justify-content: center;
+  gap: 5px;
   color: var(--mj-text-secondary);
+  white-space: nowrap;
+  flex-shrink: 0;
+  transition: background-color 0.15s ease, border-color 0.15s ease;
 }
 
-.btn-icon:hover {
-  background: var(--mj-border-default);
-  border-color: var(--mj-text-disabled);
+.btn-icon:focus-visible {
+  outline: 2px solid var(--mj-border-focus);
+  outline-offset: 2px;
+}
+
+.btn-icon:hover:not(:disabled) {
+  background: var(--mj-bg-surface-hover);
+  border-color: var(--mj-border-strong);
+  color: var(--mj-text-primary);
 }
 
 .btn-icon:disabled {
@@ -84,12 +120,47 @@
 
 .btn-icon.btn-open {
   color: var(--mj-brand-primary);
-  border-color: color-mix(in srgb, var(--mj-brand-primary) 30%, var(--mj-bg-surface));
+  border-color: color-mix(in srgb, var(--mj-brand-primary) 35%, var(--mj-border-default));
 }
 
-.btn-icon.btn-open:hover {
-  background: color-mix(in srgb, var(--mj-brand-primary) 8%, var(--mj-bg-surface));
+.btn-icon.btn-open:hover:not(:disabled) {
+  background: color-mix(in srgb, var(--mj-brand-primary) 10%, var(--mj-bg-surface));
   border-color: var(--mj-brand-primary);
+  color: var(--mj-brand-primary);
+}
+
+.open-label-short {
+  display: none;
+}
+
+/* Narrow artifact pane (e.g. ~420-560px chat side drawer): single crisp row, zero wrapping */
+@container artifact-view (max-width: 580px) {
+  .data-toolbar--user-view {
+    padding: 6px 10px;
+    gap: 6px;
+  }
+
+  .data-toolbar--user-view .action-label {
+    display: none;
+  }
+
+  .data-toolbar--user-view .open-label-full {
+    display: none;
+  }
+
+  .data-toolbar--user-view .open-label-short {
+    display: inline;
+  }
+
+  .data-toolbar--user-view .btn-icon {
+    padding: 5px 8px;
+  }
+}
+
+@container artifact-view (max-width: 460px) {
+  .data-toolbar--user-view .live-badge {
+    display: none;
+  }
 }
 
 .grid-container {

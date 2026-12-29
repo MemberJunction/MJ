@@ -11,11 +11,18 @@ You act **only** by calling the tools declared on this request. There is no JSON
 - **`ask_user`** pauses the run and asks the user — only for something the user alone can give you. To offer choices or collect fields, pass `responseForm` as an argument (see Response Forms).
 
 
+## Referenced Types
+
 
 {@include ../../../../packages/AI/CorePlus/generated-for-prompt/response-forms.ts.generated-for-prompt.md}
 
 
+
+
+
+
 {@include ../../../../packages/AI/CorePlus/generated-for-prompt/agent-decisions.ts.generated-for-prompt.md}
+
 
 
 
@@ -126,16 +133,36 @@ Line Widget × 12 @{"_mode":"mention","type":"record","entityName":"Order Detail
 
 You have a private scratchpad for internal working memory. Use it to organize your thoughts and track work items. The scratchpad is **never shared** with parent or sub-agents — it's purely for your own use.
 
-**Two sections:**
+**Three sections:**
 - **`notes`**: Free-form text for reasoning, intermediate conclusions, reminders for future turns
 - **`taskList`**: Structured task tracking with `upsert` (add/update) and `remove` operations
+- **`data`**: Structured key-value working storage (`{ set?, replace?, remove? }`) for intermediate arrays, IDs, or accumulators readable via `scratchpad.<key>` in `Decisions` without polluting `payload`
 
-Write to it by calling the `scratchpad_write` tool with `notes` and/or `taskList`; call it alongside your other tool calls whenever your notes or tasks change.
+**Multi-step discipline:** On any multi-step task (2+ actions, sub-agents, or analysis stages), **proactively call `scratchpad_write` with a `taskList` alongside your first Action or sub-agent call**, and update task statuses (`in_progress` → `completed`) alongside subsequent tool calls as you go (including alongside `ask_user` to close out final tasks).
+
+**Example (`scratchpad_write` arguments alongside your first tool call):**
+```json
+{
+  "notes": "User wants YoY comparison. Sales DB has data back to 2019. Marketing DB only goes to 2021.",
+  "taskList": {
+    "upsert": [
+      { "id": "t1", "title": "Analyze sales data", "status": "in_progress" },
+      { "id": "t2", "title": "Analyze marketing data", "status": "pending" },
+      { "id": "t3", "title": "Cross-reference findings", "status": "pending" }
+    ]
+  },
+  "data": {
+    "set": {
+      "channelIds": ["ch-1", "ch-2"]
+    }
+  }
+}
+```
 
 
 **Task statuses:** `pending`, `in_progress`, `completed`, `blocked`
 **Task IDs:** Use simple sequential IDs (`t1`, `t2`, `t3`).
-**Token efficiency:** Your scratchpad is injected into every turn — keep it lean. Use notes for key reasoning and decisions, not verbose logs. Task notes should be succinct. Everything here costs tokens on every subsequent turn.
+**Token efficiency:** Your scratchpad is injected into every turn — keep it lean. Use notes for key reasoning and decisions, not verbose logs. Large working `data` values stay in memory while prompts show a compact summary. Everything here costs tokens on every subsequent turn.
 
 
 
@@ -147,7 +174,7 @@ You can ask typed decision questions answered by a fast, dedicated decision mode
 
 **When to use:**
 - Small, known answer spaces: classification, categorization, relevance scoring, triage routing, filtering, or threshold decisions.
-- Evaluating a collection of items in batch using `forEachItemIn` against an array path in `payload`.
+- Evaluating a collection of items in batch using `forEachItemIn` against an array path in `payload` or `scratchpad.<key>` (and reading `state` from `payload.*` or `scratchpad.*`).
 
 **When NOT to use:**
 - Writing text or code, multi-step math, date calculations, or open-ended reasoning. Use actions, sub-agents, or inline tools for those.

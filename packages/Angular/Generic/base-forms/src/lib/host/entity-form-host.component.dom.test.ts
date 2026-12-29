@@ -241,6 +241,13 @@ describe('MjEntityFormHostComponent — standard-form switch (DOM)', () => {
     expect(switchButton(f)?.textContent?.trim()).toBe('Back to custom view');
   });
 
+  it('forwards the host Provider to the dynamically mounted form', async () => {
+    const { f } = await mountSwitchHost({ resolution: classResolution(GenForm) });
+    expect(f.componentInstance.Provider).not.toBeNull();
+    expect(f.componentInstance.Form?.Provider).toBe(f.componentInstance.Provider);
+    expect(f.componentInstance.Form?.ProviderToUse).toBe(f.componentInstance.Provider);
+  });
+
   it('switching via FormModeSwitch mounts the standard form and emits FormModeChange', async () => {
     const { f, modeChanges } = await mountSwitchHost({ resolution: classResolution(GenForm) });
     f.componentInstance.Form?.FormModeSwitch?.Switch('standard');

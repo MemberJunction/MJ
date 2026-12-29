@@ -10,6 +10,7 @@ import { IMetadataProvider, IStartupSink, LogStatus, LogStatusEx, RegisterForSta
 import { BaseSingleton, GetGlobalObjectStore, NormalizeUUID } from '@memberjunction/global';
 import { AutotagUpload } from '@memberjunction/content-autotagging';
 import { CredentialAccessDriver } from './AccessResolver.js';
+import { DecisionTaxonomyClassifier } from './DecisionTaxonomyClassifier.js';
 import { ManagedPromptClassifier } from './ManagedPromptClassifier.js';
 import { ManagedPromptConceptSynthesizer } from './ManagedPromptConceptSynthesizer.js';
 import { RegisterPipelineWorkType } from './PipelineStageRegistration.js';
@@ -57,6 +58,7 @@ export class ContentPipelineStartup extends BaseSingleton<ContentPipelineStartup
         LoadContentPipelineStages();
         LoadContentPipelineExtractors();
         void CredentialAccessDriver;
+        void DecisionTaxonomyClassifier;
         void ManagedPromptClassifier;
         void ManagedPromptConceptSynthesizer;
         void AutotagUpload;

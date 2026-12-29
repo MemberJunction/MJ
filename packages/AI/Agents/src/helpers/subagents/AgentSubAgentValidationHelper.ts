@@ -25,6 +25,14 @@ import { AIEngine } from '@memberjunction/aiengine';
 import type { UserInfo } from '@memberjunction/core';
 import type { MJAIAgentEntity, MJAIAgentRelationshipEntity } from '@memberjunction/core-entities';
 import { GroupByUUID, IndexByUUID, IsValidUUID, UUIDSet, UUIDsEqual } from '@memberjunction/global';
+import { FindChatHandlingRelationship } from '../../agent-relationship-lookup';
+import { FindActivePresetInCatalog } from '../../learning/CanonProviderMemoryLoader';
+import {
+    GetProviderScopedAIEngine,
+    GetProviderScopedActions,
+    ResolveProviderScopedEffectiveAgentProperties,
+} from '../../learning/CanonProviderCatalogCache';
+import { IsEngineBoundToProvider } from '../../learning/CanonLearningPromptUtils';
 import { HostAllowedAgentIDs, KeepHostAllowedAgents } from '../../decision-discovery';
 import { ResolveHandoffTarget } from '../../handoff-target';
 import { SanitizeToolName } from '../../native-tools/action-tool-builder';
@@ -82,6 +90,9 @@ export class AgentSubAgentValidationHelper {
             };
         }
 
+        const activeProvider = ctx?.ProviderToUse ?? ctx?.ActiveProvider;
+        const isSecondaryProvider = Boolean(activeProvider && !IsEngineBoundToProvider(AIEngine.Instance, activeProvider));
+        const scopedEngine = GetProviderScopedAIEngine(activeProvider, params.contextUser);
         const seenResumeRunIds = new Set<string>();
         const openConsultsBySubAgent = GroupByUUID(ctx.OpenSubAgentConsults.values(), (c) => c.subAgentId);
         for (const req of requested) {
@@ -91,7 +102,7 @@ export class AgentSubAgentValidationHelper {
                 curAgentSubAgents.find((a) => a.Name.trim().toLowerCase() === normalizedName) ??
                 (name ? ctx.Hooks.MatchNamedBySanitizedToolName(name, curAgentSubAgents, true).match : undefined);
             const activeCatalogAgents = allowFoldedTaskGraphTarget
-                ? AIEngine.Instance.Agents.filter((a) => a.Status === 'Active')
+                ? (scopedEngine.Agents ?? []).filter((a) => a.Status === 'Active')
                 : [];
             const catalogSubAgent =
                 !directSubAgent && allowFoldedTaskGraphTarget && name
@@ -123,7 +134,10 @@ export class AgentSubAgentValidationHelper {
             }
 
             const effectiveMaxExecutions =
-                SafeResolveEffectiveAgentProperties(subAgent)?.MaxExecutionsPerRun ?? subAgent.MaxExecutionsPerRun;
+                (isSecondaryProvider
+                    ? ResolveProviderScopedEffectiveAgentProperties(subAgent, activeProvider, params.contextUser)?.MaxExecutionsPerRun
+                    : SafeResolveEffectiveAgentProperties(subAgent)?.MaxExecutionsPerRun) ??
+                subAgent.MaxExecutionsPerRun;
             if (effectiveMaxExecutions != null) {
                 const executionCount = await ctx.Hooks.GetSubAgentExecutionCount(agentRun.ID, subAgent.ID);
                 if (executionCount >= effectiveMaxExecutions) {
@@ -202,11 +216,13 @@ export class AgentSubAgentValidationHelper {
             }
 
             if (req.presetName != null && req.presetName.trim() !== '') {
-                const matchedPreset = AIEngine.Instance.FindActiveAgentConfigurationPreset(subAgent.ID, req.presetName);
+                const matchedPreset = isSecondaryProvider
+                    ? FindActivePresetInCatalog(scopedEngine, subAgent.ID, req.presetName)
+                    : AIEngine.Instance.FindActiveAgentConfigurationPreset(subAgent.ID, req.presetName);
                 if (!matchedPreset) {
-                    const availablePresets = AIEngine.Instance.GetAgentConfigurationPresets(subAgent.ID, true).map(
-                        (p) => p.Name
-                    );
+                    const availablePresets = isSecondaryProvider
+                        ? (scopedEngine.GetAgentConfigurationPresets?.(subAgent.ID, true) ?? []).map((p) => p.Name)
+                        : AIEngine.Instance.GetAgentConfigurationPresets(subAgent.ID, true).map((p) => p.Name);
                     const availableList = availablePresets.length > 0 ? availablePresets.join(', ') : 'none';
                     const errorMessage = `Sub-agent '${subAgent.Name}' has no preset '${req.presetName}'. Available: ${availableList}.`;
                     ctx.Hooks.LogError(errorMessage, {
@@ -262,7 +278,18 @@ export class AgentSubAgentValidationHelper {
         return {};
     }
 
-    public BuildAvailableRunnableAgentsHint(contextUser?: UserInfo): string {
+    public BuildAvailableRunnableAgentsHint(contextUser?: UserInfo, ctx?: AgentRunContext): string {
+        const activeProvider = ctx?.ProviderToUse ?? ctx?.ActiveProvider;
+        if (activeProvider && !IsEngineBoundToProvider(AIEngine.Instance, activeProvider)) {
+            const scopedAgents = (GetProviderScopedAIEngine(activeProvider, contextUser).Agents ?? []).filter(
+                (a) => a.Status === 'Active'
+            );
+            if (scopedAgents.length > 0) {
+                const names = scopedAgents.slice(0, 25).map((a) => a.Name).join(', ');
+                return `. Available runnable agents: ${names}`;
+            }
+            return '';
+        }
         const engine = AIEngine.Instance;
         if (typeof engine.GetUserRunnableAgentDirectory === 'function') {
             const runnable = engine.GetUserRunnableAgentDirectory(contextUser);
@@ -305,10 +332,12 @@ export class AgentSubAgentValidationHelper {
         const referencedAgents = [...new Set(spec.tasks.flatMap(extractNodeAgentNames))];
         const referencedActions = [...new Set(spec.tasks.flatMap(extractNodeActionNames))];
 
+        const activeProvider = ctx?.ProviderToUse ?? ctx?.ActiveProvider;
+        const scopedEngine = GetProviderScopedAIEngine(activeProvider, params.contextUser);
         const hostAllowedIds = HostAllowedAgentIDs(params.data);
         const disallowedAgents: string[] = [];
         const invalidAgents: string[] = [];
-        const activeAgents = (AIEngine.Instance?.Agents ?? []).filter((a) => a.Status === 'Active');
+        const activeAgents = (scopedEngine.Agents ?? []).filter((a) => a.Status === 'Active');
         if (referencedAgents.length > 0 && (activeAgents.length > 0 || hostAllowedIds !== undefined)) {
             for (const agentName of referencedAgents) {
                 const normalized = agentName.trim().toLowerCase();
@@ -354,7 +383,9 @@ export class AgentSubAgentValidationHelper {
         }
 
         const invalidActions: string[] = [];
-        const activeActions = (ActionEngineServer.Instance?.Actions ?? []).filter((act) => act.Status === 'Active');
+        const activeActions = GetProviderScopedActions(activeProvider, params.contextUser).filter(
+            (act) => act.Status === 'Active'
+        );
         if (referencedActions.length > 0 && activeActions.length > 0) {
             for (const actionName of referencedActions) {
                 const normalized = actionName.trim().toLowerCase();
@@ -402,9 +433,11 @@ export class AgentSubAgentValidationHelper {
         };
     }
 
-    public GetFlowStepSubAgents(agentId: string): MJAIAgentEntityExtended[] {
+    public GetFlowStepSubAgents(agentId: string, ctx?: AgentRunContext): MJAIAgentEntityExtended[] {
         if (!agentId) return [];
-        const steps = AIEngine.Instance.GetAgentSteps?.(agentId, 'Active') ?? [];
+        const activeProvider = ctx?.ProviderToUse ?? ctx?.ActiveProvider;
+        const scopedEngine = GetProviderScopedAIEngine(activeProvider, ctx?.ExecuteParams?.contextUser);
+        const steps = scopedEngine.GetAgentSteps?.(agentId, 'Active') ?? [];
         const ids = new UUIDSet(
             steps
                 .filter(
@@ -416,13 +449,16 @@ export class AgentSubAgentValidationHelper {
                 .filter((id): id is string => typeof id === 'string' && id.length > 0)
         );
         if (ids.Size === 0) return [];
-        return AIEngine.Instance.Agents.filter((a) => a.Status === 'Active' && ids.Has(a.ID));
+        return (scopedEngine.Agents ?? []).filter((a) => a.Status === 'Active' && ids.Has(a.ID));
     }
 
     public CanonicalizeTaskGraphSpec(ctx: AgentRunContext, spec: TaskGraphSpec): TaskGraphSpec {
         const cloned = ctx.Hooks.CloneSubAgentPayload(spec);
-        const activeAgents = (AIEngine.Instance?.Agents ?? []).filter((a) => a.Status === 'Active');
-        const activeActions = (ActionEngineServer.Instance?.Actions ?? []).filter((act) => act.Status === 'Active');
+        const activeProvider = ctx?.ProviderToUse ?? ctx?.ActiveProvider;
+        const activeUser = ctx?.ExecuteParams?.contextUser;
+        const scopedEngine = GetProviderScopedAIEngine(activeProvider, activeUser);
+        const activeAgents = (scopedEngine.Agents ?? []).filter((a) => a.Status === 'Active');
+        const activeActions = GetProviderScopedActions(activeProvider, activeUser).filter((act) => act.Status === 'Active');
 
         const resolveAgent = (name: string | undefined): string | undefined => {
             if (!name) return name;
@@ -472,6 +508,22 @@ export class AgentSubAgentValidationHelper {
         if (ctx.EffectiveCatalogComputed || ctx.EffectiveSubAgents.length > 0) {
             return ctx.EffectiveSubAgents;
         }
+        const activeProvider = ctx?.ProviderToUse ?? ctx?.ActiveProvider;
+        if (activeProvider && !IsEngineBoundToProvider(AIEngine.Instance, activeProvider)) {
+            const scopedEngine = GetProviderScopedAIEngine(activeProvider, ctx?.ExecuteParams?.contextUser);
+            const subIds = new UUIDSet();
+            for (const a of scopedEngine.Agents ?? []) {
+                if (a.Status === 'Active' && a.ParentID && UUIDsEqual(a.ParentID, agentId)) {
+                    subIds.Add(a.ID);
+                }
+            }
+            for (const rel of scopedEngine.AgentRelationships ?? []) {
+                if (rel.Status === 'Active' && UUIDsEqual(rel.AgentID, agentId) && rel.SubAgentID) {
+                    subIds.Add(rel.SubAgentID);
+                }
+            }
+            return (scopedEngine.Agents ?? []).filter((a) => a.Status === 'Active' && subIds.Has(a.ID));
+        }
         return AIEngine.Instance.GetSubAgents(agentId, 'Active');
     }
 
@@ -501,13 +553,18 @@ export class AgentSubAgentValidationHelper {
         const brief = nextStep.handoff?.brief ?? '';
         const reason = nextStep.handoff?.reason ?? '';
         const data = WithAgentRunDataTrustApplied(params).Params.data;
+        const activeProvider = ctx?.ProviderToUse ?? ctx?.ActiveProvider;
+        const scopedHandoffAgents =
+            activeProvider && !IsEngineBoundToProvider(AIEngine.Instance, activeProvider)
+                ? (GetProviderScopedAIEngine(activeProvider, params.contextUser).Agents ?? [])
+                : AIEngine.Instance.Agents;
         const resolution = await ResolveHandoffTarget({
             AgentName: requestedName,
             SourceAgentID: params.agent.ID,
             HandoffChain: params.handoffChain ?? [],
             HostAllowedIDs: HostAllowedAgentIDs(data),
             ContextUser: params.contextUser,
-            Agents: AIEngine.Instance.Agents,
+            Agents: scopedHandoffAgents,
         });
 
         if (resolution.Refusal) {
@@ -560,10 +617,17 @@ export class AgentSubAgentValidationHelper {
 
     public ResolveSubAgentChatHandlingOption(
         parentAgent: MJAIAgentEntityExtended,
-        relationship?: MJAIAgentRelationshipEntity
+        relationship?: MJAIAgentRelationshipEntity,
+        ctx?: AgentRunContext
     ): MJAIAgentEntity['ChatHandlingOption'] {
+        const activeProvider = ctx?.ProviderToUse ?? ctx?.ActiveProvider;
+        const isSecondary = Boolean(activeProvider && !IsEngineBoundToProvider(AIEngine.Instance, activeProvider));
         const effectiveParentOption =
-            SafeResolveEffectiveAgentProperties(parentAgent)?.ChatHandlingOption ?? parentAgent.ChatHandlingOption;
+            (isSecondary
+                ? ResolveProviderScopedEffectiveAgentProperties(parentAgent, activeProvider, ctx?.ExecuteParams?.contextUser)
+                      ?.ChatHandlingOption
+                : SafeResolveEffectiveAgentProperties(parentAgent)?.ChatHandlingOption) ??
+            parentAgent.ChatHandlingOption;
         return relationship?.ChatHandlingOption ?? effectiveParentOption ?? null;
     }
 
@@ -610,22 +674,16 @@ export class AgentSubAgentValidationHelper {
         if (ctx.AgentTypeInstance?.InjectLoopResultsAsMessage === false) {
             return false;
         }
-        const isDirectChild = subAgent.ParentID != null && UUIDsEqual(subAgent.ParentID, parentAgent.ID);
-        const relationship = isDirectChild
-            ? undefined
-            : (AIEngine.Instance.AgentRelationships ?? []).find(
-                  (r) =>
-                      UUIDsEqual(r.AgentID, parentAgent.ID) &&
-                      UUIDsEqual(r.SubAgentID, subAgent.ID) &&
-                      r.Status === 'Active'
-              );
+        const catalog = GetProviderScopedAIEngine(ctx.ProviderToUse ?? ctx.ActiveProvider, ctx.ExecuteParams?.contextUser);
+        const relationship = FindChatHandlingRelationship(parentAgent, subAgent, catalog);
         return ctx.Hooks.ResolveSubAgentChatHandlingOption(parentAgent, relationship) === 'Consult';
     }
 
     public ValidateSubAgentInAgent(ctx: AgentRunContext, subAgentName: string, agentId?: string): string | null {
         const resolvedAgentId = agentId ?? ctx.AgentRun?.AgentID ?? '';
-        const relatedAgents = AIEngine.Instance.AgentRelationships.filter((ar) => UUIDsEqual(ar.AgentID, resolvedAgentId));
-        const childAgents = AIEngine.Instance.Agents.filter((a) => UUIDsEqual(a.ParentID, resolvedAgentId));
+        const catalog = GetProviderScopedAIEngine(ctx.ProviderToUse ?? ctx.ActiveProvider, ctx.ExecuteParams?.contextUser);
+        const relatedAgents = (catalog.AgentRelationships ?? []).filter((ar) => UUIDsEqual(ar.AgentID, resolvedAgentId));
+        const childAgents = (catalog.Agents ?? []).filter((a) => UUIDsEqual(a.ParentID, resolvedAgentId));
         const candidate = ctx.Hooks.StripSubAgentToolPrefix(subAgentName);
         const lower = candidate.toLowerCase();
         const sanitized = SanitizeToolName(candidate);

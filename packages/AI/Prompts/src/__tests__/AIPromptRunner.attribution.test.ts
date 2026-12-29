@@ -89,7 +89,7 @@ import { AIEmbeddingRunner } from '../embedding/AIEmbeddingRunner';
 import type { ModelVendorCandidate } from '../BaseModelRunner';
 import { AIPromptParams, MJAIPromptEntityExtended, type AIModelSelectionInfo } from '@memberjunction/ai-core-plus';
 import { AIEngineBase } from '@memberjunction/ai-engine-base';
-import { MJGlobal } from '@memberjunction/global';
+import { StubLLMCreation } from './__fixtures__/llm-class-factory';
 import { TestLLM } from '@memberjunction/unit-testing';
 import { buildRealisticCatalog, DEFAULT_CONFIGURED_DRIVERS, MODEL_TYPE, type AICatalog } from './__fixtures__/ai-metadata.fixtures';
 import type { UserInfo } from '@memberjunction/core';
@@ -179,7 +179,7 @@ describe('Spec §6 — AIPromptRunner Attribution Writers', () => {
     testLLM.SetDefaultOutcome({ kind: 'succeed', content: 'test response' });
     loadCatalog(buildRealisticCatalog());
     vi.spyOn(AIEngineBase.Instance, 'EnsureLoaded').mockResolvedValue(undefined as never);
-    vi.spyOn(MJGlobal.Instance.ClassFactory, 'CreateInstance').mockImplementation(() => testLLM as never);
+    StubLLMCreation(testLLM);
     runner = new AIPromptRunner();
   });
 

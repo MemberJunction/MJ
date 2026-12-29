@@ -6,7 +6,7 @@
  * `X-Content-Type-Options: nosniff` does not help here, because the hazard is the DECLARED
  * type being active, not a sniffed one.
  */
-const INLINE_SAFE_CONTENT_TYPES = /^(image\/(?!svg)[-\w.+]+|video\/[-\w.+]+|audio\/[-\w.+]+|application\/pdf|text\/plain)(\s*;.*)?$/i;
+const INLINE_SAFE_CONTENT_TYPES = /^(image\/(?!svg)[-\w.+]+|video\/[-\w.+]+|audio\/[-\w.+]+|application\/pdf|text\/plain|text\/vtt)(\s*;.*)?$/i;
 
 /** Builds the Content-Disposition header: `inline` only for passive, non-scriptable types. */
 export function ContentDispositionFor(contentType: string, fileName: string): string {

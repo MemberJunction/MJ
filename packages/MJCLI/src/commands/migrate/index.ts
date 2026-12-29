@@ -9,18 +9,26 @@ import { VerifyDatabaseConnection } from '../../lib/db-preflight';
 import { CheckCLILoginRLSExemption } from '../../lib/rls-login-guard';
 import { ReadAppliedMigrationState, type AppliedMigrationState } from '../../lib/db-version';
 import { DecideOutOfOrder, FindOutOfOrderPending, ReadExplicitOutOfOrder, ShouldProbeOutOfOrder } from '../../lib/out-of-order';
+import { AlignTourVersionIDs } from '../../lib/tour-version-ids';
 import { executeOpenAppMetadataRefresh, isOpenAppSchema } from '@memberjunction/open-app-engine';
 import { ClearSharedCacheAfterWrite, MigrationChangedDatabase, SKIP_CACHE_CLEAR_ENV } from '../../lib/shared-cache';
 import { FindAppManifestSchema } from '../../lib/app-manifest-schema';
 import { DEFAULT_MIGRATION_REQUEST_TIMEOUT_MS, MigrationTimeoutHint } from '../../lib/migration-timeout';
 import { RunPgPreflightForConfig } from '../../lib/pg-preflight/run-for-config';
 import { FormatPgPreflightReport, SummarizePgPreflightReport } from '../../lib/pg-preflight/render';
+import { RunWithPostgreSQLMigrationRlsBypassCreate } from '../../lib/pg-rls-bypass-create';
 
 /** Skyway's default history table — matches `@memberjunction/skyway-core`'s config default. */
 const HISTORY_TABLE = 'flyway_schema_history';
 
 export default class Migrate extends Command {
-  static description = 'Migrate MemberJunction database to latest version. Open App migrates also run the core metadata-heal procs (same work as R__RefreshMetadata) scoped to the app schema, on SQL Server and PostgreSQL. Each database request may run for up to 30 minutes by default; set MJ_MIGRATION_REQUEST_TIMEOUT (milliseconds) or dbRequestTimeout in mj.config.cjs to change it.';
+  /**
+   * Closes the metadata provider that the post-migration tasks opened. It stays open until the
+   * command ends, because it reloads its metadata when the derived security pass writes rows.
+   */
+  private closeMetadataProvider?: () => Promise<void>;
+
+  static description = 'Migrate MemberJunction database to latest version, then rebuild the field-level security rows and native RLS policies that depend on entity permissions. Open App migrates also run the core metadata-heal procs (same work as R__RefreshMetadata) scoped to the app schema, on SQL Server and PostgreSQL. Each database request may run for up to 30 minutes by default; set MJ_MIGRATION_REQUEST_TIMEOUT (milliseconds) or dbRequestTimeout in mj.config.cjs to change it.';
 
   static examples = [
     `<%= config.bin %> <%= command.id %>
@@ -60,9 +68,9 @@ export default class Migrate extends Command {
     await this.preflightConnection(config, flags['check-connection']);
     if (flags['check-connection']) return;
 
-    // W2: Refuse migrating a database with active MJ RLS policies unless the login is exempt.
+    // W2: Refuse migrating a database with active (or unverifiable) MJ RLS policies unless the login is exempt.
     const rlsExemption = await CheckCLILoginRLSExemption(config);
-    if (rlsExemption.HasActivePolicies && !rlsExemption.IsLoginExempt) {
+    if (rlsExemption.CouldNotVerify || (rlsExemption.HasActivePolicies && !rlsExemption.IsLoginExempt) || rlsExemption.ErrorMessage) {
       this.error(rlsExemption.ErrorMessage ?? 'Migration database login is not exempt from active Row-Level Security policies.');
     }
 
@@ -89,8 +97,10 @@ export default class Migrate extends Command {
         await this.preflightPostgres(config, schema, sourceDir, flags.verbose);
       }
       await this.applyOutOfOrderPolicy(config, skywayConfig, schema, sourceDir);
+      await this.alignTourVersionIDs(config, schema, sourceDir);
       await this.executeMigration(config, flags, skywayConfig);
     } finally {
+      await this.closeMetadataProvider?.().catch(() => undefined);
       if (fetched) await fetched.Cleanup();
     }
   }
@@ -211,6 +221,24 @@ export default class Migrate extends Command {
   }
 
   /**
+   * Gives tour versions the ID that the pending migrations use for them, so that a migration updates
+   * a version that this database already has. When this fails, the run proceeds and Skyway reports
+   * any problem itself.
+   *
+   * SIDE EFFECTS: reads and changes the database through a separate provider.
+   */
+  private async alignTourVersionIDs(config: MJConfig, schema: string | undefined, sourceDir: string | undefined): Promise<void> {
+    const probe = await GetSkywayConfig(config, undefined, schema, sourceDir);
+    try {
+      const changed = await AlignTourVersionIDs(probe, config.coreSchema ?? '__mj');
+      if (changed > 0) this.log(`Gave ${changed} tour version(s) the ID that the pending migrations use.`);
+    } catch (err: unknown) {
+      const message = err instanceof Error ? err.message : String(err);
+      this.warn(`Could not give the tour versions the IDs of the pending migrations: ${message}`);
+    }
+  }
+
+  /**
    * Verify the database is reachable with the configured TLS/auth settings before
    * running migrations. On failure, prints a classified message (and an actionable
    * suggestion such as DB_TRUST_SERVER_CERTIFICATE for a self-signed cert) and exits.
@@ -314,7 +342,12 @@ export default class Migrate extends Command {
 
     let result: MigrateResult;
     try {
-      result = await skyway.Migrate();
+      result = await RunWithPostgreSQLMigrationRlsBypassCreate(
+        config,
+        targetSchema,
+        () => skyway.Migrate(),
+        { OnWarn: (msg) => this.warn(msg) },
+      );
     } catch (err: unknown) {
       spinner.fail();
       const message = err instanceof Error ? err.message : String(err);
@@ -323,9 +356,13 @@ export default class Migrate extends Command {
       this.printTimeoutHint(skywayConfig, [message, ...errorLog]);
       // A throw used to end the run with the fleet still holding pre-migration rows. Whatever had
       // already been applied was committed, so the cache is stale whether or not the run finished.
-      await this.clearSharedCache(flags['skip-cache-clear'], MigrationChangedDatabase({
+      const dbChangedOnThrow = MigrationChangedDatabase({
         Threw: true, Succeeded: false, MigrationsApplied: 0, StartedApplying: lastMigrationStarted !== undefined,
-      }));
+      });
+      const throwMutated = dbChangedOnThrow
+        ? await this.runPostMigrationTasks(targetSchema, flags.verbose)
+        : [];
+      await this.clearSharedCache(flags['skip-cache-clear'], dbChangedOnThrow, throwMutated);
       this.error('Migrations failed');
     } finally {
       await skyway.Close();
@@ -343,11 +380,35 @@ export default class Migrate extends Command {
         }
       }
       await this.refreshMetadataAfterOpenAppMigrate(config, targetSchema, flags.verbose);
+      const dbChanged = MigrationChangedDatabase({
+        Threw: false, Succeeded: true, MigrationsApplied: result.MigrationsApplied, StartedApplying: lastMigrationStarted !== undefined,
+      });
+      const mutatedEntityNames = dbChanged
+        ? await this.runPostMigrationTasks(targetSchema, flags.verbose)
+        : [];
+      await import('@memberjunction/server-bootstrap-lite/mj-class-registrations');
+      const { ReconcileDerivedSecurityAfterMigrate, DERIVED_SECURITY_ENTITY_NAMES } = await import('../../lib/derived-security.js');
+      // Also when nothing was pending: a database that was migrated but never reconciled is repaired
+      // by running `mj migrate` again.
+      const derivedSecurity = await ReconcileDerivedSecurityAfterMigrate({
+        Log: (msg) => this.log(msg),
+        Warn: (msg) => this.warn(msg),
+      });
+      // An empty list means "clear everything", so names are only added to a list that has some.
+      const clearEverything = dbChanged && mutatedEntityNames.length === 0;
       // Only when the database actually changed: a run that found nothing pending used to make the
       // whole fleet drop its cache and reload every engine for no reason.
-      await this.clearSharedCache(flags['skip-cache-clear'], MigrationChangedDatabase({
-        Threw: false, Succeeded: true, MigrationsApplied: result.MigrationsApplied, StartedApplying: lastMigrationStarted !== undefined,
-      }));
+      await this.clearSharedCache(
+        flags['skip-cache-clear'],
+        dbChanged || derivedSecurity.RowsChanged,
+        clearEverything ? [] : [...mutatedEntityNames, ...DERIVED_SECURITY_ENTITY_NAMES],
+      );
+      if (derivedSecurity.Outcome === 'failed') {
+        this.error(
+          'Migrations succeeded, but field-level security or native RLS policies were not rebuilt (see the warnings above), so MJAPI can refuse to start. ' +
+            'Correct the cause, then run `mj migrate` again or `mj rls reconcile`.',
+        );
+      }
     } else {
       spinner.fail();
       this.logToStderr(`\nMigration failed: ${result.ErrorMessage ?? 'unknown error'}\n`);
@@ -356,10 +417,14 @@ export default class Migrate extends Command {
       // succeeded migration. `Details` can be empty precisely because the run died before
       // assembling it, and a migration that began and failed can still have committed statements —
       // DDL is not transactional across batches on SQL Server.
-      await this.clearSharedCache(flags['skip-cache-clear'], MigrationChangedDatabase({
+      const dbChangedOnFail = MigrationChangedDatabase({
         Threw: false, Succeeded: false, MigrationsApplied: result.MigrationsApplied,
         StartedApplying: lastMigrationStarted !== undefined,
-      }));
+      });
+      const failMutated = dbChangedOnFail
+        ? await this.runPostMigrationTasks(targetSchema, flags.verbose)
+        : [];
+      await this.clearSharedCache(flags['skip-cache-clear'], dbChangedOnFail, failMutated);
 
       if (result.Details.length > 0) {
         // We have per-migration details — show them
@@ -406,11 +471,61 @@ export default class Migrate extends Command {
    * @param wroteSomething - False when the run changed nothing (no migrations applied), in which
    *   case no server can be holding stale rows and the fleet is left alone.
    */
-  private async clearSharedCache(skip: boolean | undefined, wroteSomething: boolean): Promise<void> {
+  /**
+   * Lazily loads server-bootstrap-lite + dynamic packages and executes all registered
+   * {@link BasePostMigrationTask} plugins (e.g. `MetadataOverridePostMigrationTask` at order 100)
+   * ONLY when migrations actually touched the database, keeping `mj migrate` in `LIGHT_COMMANDS`
+   * with zero bootstrap overhead on `--check-connection` or 0-migration runs.
+   */
+  private async runPostMigrationTasks(targetSchema: string, verbose: boolean): Promise<string[]> {
+    try {
+      await import('@memberjunction/server-bootstrap-lite/mj-class-registrations');
+      const { LoadDynamicPackagesForCommand } = await import('../../lib/dynamic-packages.js');
+      await LoadDynamicPackagesForCommand('migrate', { Verbose: verbose });
+
+      const { RunPostMigrationTasks } = await import('@memberjunction/core');
+      const { GetServerPrincipal } = await import('@memberjunction/generic-database-provider');
+      const { EnsureProviderInitialized, CloseConnectionPool } = await import('../../utils/open-app-context.js');
+      this.closeMetadataProvider = CloseConnectionPool;
+
+      const provider = await EnsureProviderInitialized();
+      const systemUser = GetServerPrincipal();
+      if (!systemUser) {
+        this.warn('Skipping post-migration tasks: unable to resolve System/Owner principal.');
+        return [];
+      }
+
+      const taskResult = await RunPostMigrationTasks({
+        Provider: provider,
+        ContextUser: systemUser,
+        Trigger: 'mj-migrate',
+        TargetSchema: targetSchema,
+        Verbose: verbose,
+        Log: (msg) => this.log(msg),
+        Warn: (msg) => this.warn(msg),
+      });
+      return taskResult.MutatedEntityNames;
+    } catch (err: unknown) {
+      this.warn(
+        `Post-migration tasks failed (migrations already succeeded; MJAPI startup will retry): ${
+          err instanceof Error ? err.message : String(err)
+        }`,
+      );
+      return [];
+    }
+  }
+
+  private async clearSharedCache(
+    skip: boolean | undefined,
+    wroteSomething: boolean,
+    mutatedEntityNames?: readonly string[],
+  ): Promise<void> {
     if (!wroteSomething) {
       return;
     }
-    const report = await ClearSharedCacheAfterWrite('mj migrate', skip);
+    const report = mutatedEntityNames && mutatedEntityNames.length > 0
+      ? await ClearSharedCacheAfterWrite('mj migrate', skip, mutatedEntityNames)
+      : await ClearSharedCacheAfterWrite('mj migrate', skip);
     if (!report) return;
     if (report.Ok) this.log(report.Message);
     else this.warn(report.Message);

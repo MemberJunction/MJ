@@ -11,6 +11,7 @@ import { describe, it, expect, vi, afterEach } from 'vitest';
 import {
     AuthorizationInfo,
     AuthorizationRoleInfo,
+    DatabaseProviderBase,
     EntityInfo,
     IMetadataProvider,
     RunViewParams,
@@ -266,6 +267,8 @@ describe('MJGraphConceptEntityServer & MJGraphEdgeEntityServer Delete detachment
                 ],
             }),
             new EntityInfo({ ID: PROPOSALS_ENTITY_ID, Name: PROPOSAL_LEDGER_ENTITY, BaseTable: 'AIAgentLearningCycleProposal', BaseView: 'vwAIAgentLearningCycleProposals' }),
+            new EntityInfo({ ID: '44444444-4444-4444-8444-444444444440', Name: 'MJ: Graphs', BaseTable: 'Graph', BaseView: 'vwGraphs' }),
+            new EntityInfo({ ID: '33333333-3333-4333-8333-999999999998', Name: 'MJ: Graph Contradiction Sweep Verdicts', BaseTable: 'GraphContradictionSweepVerdict', BaseView: 'vwGraphContradictionSweepVerdicts' }),
         ];
 
         const approveAuth = new AuthorizationInfo(
@@ -279,6 +282,7 @@ describe('MJGraphConceptEntityServer & MJGraphEdgeEntityServer Delete detachment
             Entities: ents,
             EntityByName: (name: string) => ents.find((e) => e.Name.toLowerCase() === name.trim().toLowerCase()),
             EntityByID: (id: string) => ents.find((e) => e.ID.toLowerCase() === id.toLowerCase()),
+            QuoteIdentifier: (name: string) => `[${name}]`,
             SupportsEntityTransactions: true,
             BeginEntityTransaction: async () => {
                 const isNested = txDepth > 0;
@@ -312,10 +316,18 @@ describe('MJGraphConceptEntityServer & MJGraphEdgeEntityServer Delete detachment
                     }
                     return { Success: true, Results: [], RowCount: 0, TotalRowCount: 0, ExecutionTime: 0, ErrorMessage: '', UserViewRunID: '' };
                 }),
-            RunView: async (): Promise<RunViewResult> => ({ Success: true, Results: [], RowCount: 0, TotalRowCount: 0, ExecutionTime: 0, ErrorMessage: '', UserViewRunID: '' }),
+            InternalRunView: async (params: RunViewParams): Promise<RunViewResult> =>
+                params.EntityName === 'MJ: Graphs'
+                    ? { Success: true, Results: [{ ID: GRAPH_ID, Name: 'Shared Graph', ScopeEntityID: null, ScopeRecordID: null }], RowCount: 1, TotalRowCount: 1, ExecutionTime: 0, ErrorMessage: '', UserViewRunID: '' }
+                    : { Success: true, Results: [], RowCount: 0, TotalRowCount: 0, ExecutionTime: 0, ErrorMessage: '', UserViewRunID: '' },
+            RunView: async (params?: RunViewParams): Promise<RunViewResult> =>
+                params?.EntityName === 'MJ: Graphs'
+                    ? { Success: true, Results: [{ ID: GRAPH_ID, Name: 'Shared Graph', ScopeEntityID: null, ScopeRecordID: null }], RowCount: 1, TotalRowCount: 1, ExecutionTime: 0, ErrorMessage: '', UserViewRunID: '' }
+                    : { Success: true, Results: [], RowCount: 0, TotalRowCount: 0, ExecutionTime: 0, ErrorMessage: '', UserViewRunID: '' },
             RunQuery: vi.fn(),
             GetEntityObject: vi.fn(),
         } as unknown as IMetadataProvider;
+        Object.setPrototypeOf(provider, DatabaseProviderBase.prototype);
 
         vi.spyOn(GraphEngine.Instance, 'CanUserApproveGraph').mockResolvedValue(true);
         vi.spyOn(MJGraphConceptEntity.prototype, 'Delete').mockImplementation(async () => {
@@ -388,6 +400,7 @@ describe('MJGraphConceptEntityServer & MJGraphEdgeEntityServer Delete detachment
                 ],
             }),
             new EntityInfo({ ID: PROPOSALS_ENTITY_ID, Name: PROPOSAL_LEDGER_ENTITY, BaseTable: 'AIAgentLearningCycleProposal', BaseView: 'vwAIAgentLearningCycleProposals' }),
+            new EntityInfo({ ID: '44444444-4444-4444-8444-444444444440', Name: 'MJ: Graphs', BaseTable: 'Graph', BaseView: 'vwGraphs' }),
         ];
         const approveAuth = new AuthorizationInfo(
             { ID: 'auth-approve-2', Name: 'Graph: Approve Edges', ParentID: null, IsActive: true },
@@ -400,6 +413,7 @@ describe('MJGraphConceptEntityServer & MJGraphEdgeEntityServer Delete detachment
             Entities: ents,
             EntityByName: (name: string) => ents.find((e) => e.Name.toLowerCase() === name.trim().toLowerCase()),
             EntityByID: (id: string) => ents.find((e) => e.ID.toLowerCase() === id.toLowerCase()),
+            QuoteIdentifier: (name: string) => `[${name}]`,
             SupportsEntityTransactions: true,
             BeginEntityTransaction: async () => {
                 const isNested = txDepth > 0;
@@ -432,10 +446,18 @@ describe('MJGraphConceptEntityServer & MJGraphEdgeEntityServer Delete detachment
                     }
                     return { Success: true, Results: [], RowCount: 0, TotalRowCount: 0, ExecutionTime: 0, ErrorMessage: '', UserViewRunID: '' };
                 }),
-            RunView: async (): Promise<RunViewResult> => ({ Success: true, Results: [], RowCount: 0, TotalRowCount: 0, ExecutionTime: 0, ErrorMessage: '', UserViewRunID: '' }),
+            InternalRunView: async (params: RunViewParams): Promise<RunViewResult> =>
+                params.EntityName === 'MJ: Graphs'
+                    ? { Success: true, Results: [{ ID: GRAPH_ID, Name: 'Shared Graph', ScopeEntityID: null, ScopeRecordID: null }], RowCount: 1, TotalRowCount: 1, ExecutionTime: 0, ErrorMessage: '', UserViewRunID: '' }
+                    : { Success: true, Results: [], RowCount: 0, TotalRowCount: 0, ExecutionTime: 0, ErrorMessage: '', UserViewRunID: '' },
+            RunView: async (params?: RunViewParams): Promise<RunViewResult> =>
+                params?.EntityName === 'MJ: Graphs'
+                    ? { Success: true, Results: [{ ID: GRAPH_ID, Name: 'Shared Graph', ScopeEntityID: null, ScopeRecordID: null }], RowCount: 1, TotalRowCount: 1, ExecutionTime: 0, ErrorMessage: '', UserViewRunID: '' }
+                    : { Success: true, Results: [], RowCount: 0, TotalRowCount: 0, ExecutionTime: 0, ErrorMessage: '', UserViewRunID: '' },
             RunQuery: vi.fn(),
             GetEntityObject: vi.fn(),
         } as unknown as IMetadataProvider;
+        Object.setPrototypeOf(provider, DatabaseProviderBase.prototype);
 
         vi.spyOn(GraphEngine.Instance, 'CanUserApproveGraph').mockResolvedValue(true);
         vi.spyOn(MJGraphEdgeEntity.prototype, 'Delete').mockResolvedValue(true);
@@ -519,6 +541,8 @@ describe('MJGraphConceptEntityServer & MJGraphEdgeEntityServer Delete detachment
                 ],
             }),
             new EntityInfo({ ID: PROPOSALS_ENTITY_ID, Name: PROPOSAL_LEDGER_ENTITY, BaseTable: 'AIAgentLearningCycleProposal', BaseView: 'vwAIAgentLearningCycleProposals' }),
+            new EntityInfo({ ID: '44444444-4444-4444-8444-444444444440', Name: 'MJ: Graphs', BaseTable: 'Graph', BaseView: 'vwGraphs' }),
+            new EntityInfo({ ID: '33333333-3333-4333-8333-999999999998', Name: 'MJ: Graph Contradiction Sweep Verdicts', BaseTable: 'GraphContradictionSweepVerdict', BaseView: 'vwGraphContradictionSweepVerdicts' }),
         ];
 
         const approveAuth = new AuthorizationInfo(
@@ -533,6 +557,7 @@ describe('MJGraphConceptEntityServer & MJGraphEdgeEntityServer Delete detachment
                 Entities: ents,
                 EntityByName: (name: string) => ents.find((e) => e.Name.toLowerCase() === name.trim().toLowerCase()),
                 EntityByID: (id: string) => ents.find((e) => e.ID.toLowerCase() === id.toLowerCase()),
+                QuoteIdentifier: (name: string) => `[${name}]`,
                 ...(supportsTx
                     ? {
                           SupportsEntityTransactions: true,
@@ -566,7 +591,14 @@ describe('MJGraphConceptEntityServer & MJGraphEdgeEntityServer Delete detachment
                         }
                         return { Success: true, Results: [], RowCount: 0, TotalRowCount: 0, ExecutionTime: 0, ErrorMessage: '', UserViewRunID: '' };
                     }),
-                RunView: async (): Promise<RunViewResult> => ({ Success: true, Results: [], RowCount: 0, TotalRowCount: 0, ExecutionTime: 0, ErrorMessage: '', UserViewRunID: '' }),
+                InternalRunView: async (params: RunViewParams): Promise<RunViewResult> =>
+                params.EntityName === 'MJ: Graphs'
+                    ? { Success: true, Results: [{ ID: GRAPH_ID, Name: 'Shared Graph', ScopeEntityID: null, ScopeRecordID: null }], RowCount: 1, TotalRowCount: 1, ExecutionTime: 0, ErrorMessage: '', UserViewRunID: '' }
+                    : { Success: true, Results: [], RowCount: 0, TotalRowCount: 0, ExecutionTime: 0, ErrorMessage: '', UserViewRunID: '' },
+            RunView: async (params?: RunViewParams): Promise<RunViewResult> =>
+                params?.EntityName === 'MJ: Graphs'
+                    ? { Success: true, Results: [{ ID: GRAPH_ID, Name: 'Shared Graph', ScopeEntityID: null, ScopeRecordID: null }], RowCount: 1, TotalRowCount: 1, ExecutionTime: 0, ErrorMessage: '', UserViewRunID: '' }
+                    : { Success: true, Results: [], RowCount: 0, TotalRowCount: 0, ExecutionTime: 0, ErrorMessage: '', UserViewRunID: '' },
                 RunQuery: vi.fn(),
                 GetEntityObject: async (entityName: string) => {
                     if (entityName === AGENT_REQUESTS_ENTITY) {
@@ -575,10 +607,15 @@ describe('MJGraphConceptEntityServer & MJGraphEdgeEntityServer Delete detachment
                     throw new Error(`Unexpected GetEntityObject '${entityName}'`);
                 },
             }) as unknown as IMetadataProvider;
+        const makeDeleteProviderWithProto = (supportsTx: boolean): IMetadataProvider => {
+            const p = makeDeleteProvider(supportsTx);
+            Object.setPrototypeOf(p, DatabaseProviderBase.prototype);
+            return p;
+        };
 
         // Non-transactional provider must be refused when referencing proposals exist
         await expect(
-            DetachProposalReferencesForGraphTarget('Concept', CONCEPT_ID, owner, makeDeleteProvider(false)),
+            DetachProposalReferencesForGraphTarget('Concept', CONCEPT_ID, owner, makeDeleteProviderWithProto(false)),
         ).rejects.toThrow(/without an entity-transaction-capable provider/);
 
         // Transactional concept delete rolls open proposal back AND cancels its open review request in same tx
@@ -586,7 +623,7 @@ describe('MJGraphConceptEntityServer & MJGraphEdgeEntityServer Delete detachment
         vi.spyOn(MJGraphConceptEntity.prototype, 'Delete').mockResolvedValue(true);
 
         const concept = new MJGraphConceptEntityServer(ents[0]);
-        Object.defineProperty(concept, 'ProviderToUse', { get: () => makeDeleteProvider(true), configurable: true });
+        Object.defineProperty(concept, 'ProviderToUse', { get: () => makeDeleteProviderWithProto(true), configurable: true });
         concept.ContextCurrentUser = owner;
         await concept.LoadFromData({
             ID: CONCEPT_ID,
@@ -693,6 +730,9 @@ describe('MJAIAgentLearningCycleProposalEntityServer (Findings 500, 501 & 508)',
         });
         return async (params: RunViewParams): Promise<RunViewResult> => {
             const filter = String(params.ExtraFilter ?? '');
+            if (params.EntityName === 'MJ: Graphs') {
+                return ok([{ ID: GRAPH_ID, ScopeEntityID: null, ScopeRecordID: null, LoadMode: 'OnDemand' }]);
+            }
             if (params.EntityName === 'MJ: Graph Permissions') {
                 return ok([
                     { ID: 'gp-1', GraphID: GRAPH_ID, UserID: proposer.ID, RoleID: null, PermissionLevel: 'Use' },
@@ -735,6 +775,7 @@ describe('MJAIAgentLearningCycleProposalEntityServer (Findings 500, 501 & 508)',
             Entities: ents,
             EntityByName: (name: string) => ents.find((e) => e.Name.toLowerCase() === name.trim().toLowerCase()),
             EntityByID: (id: string) => ents.find((e) => e.ID.toLowerCase() === id.toLowerCase()),
+            QuoteIdentifier: (name: string) => `[${name}]`,
             SupportsEntityTransactions: true,
             BeginEntityTransaction: async () => ({
                 IsNested: false,
@@ -845,6 +886,7 @@ describe('MJAIAgentLearningCycleProposalEntityServer (Findings 500, 501 & 508)',
     }
 
     it('Finding 508: calling ValidateAsync() twice on a legitimate Draft edit succeeds both times, while tampering ClaimHash is still refused', async () => {
+        vi.spyOn(WellKnownUserSource.Instance, 'GetSystemUser').mockResolvedValue(proposer);
         const { provider, proposalEntityInfo } = makeProposalServerProvider();
         const draft = new MJAIAgentLearningCycleProposalEntityServer(proposalEntityInfo, provider);
         draft.ContextCurrentUser = proposer;

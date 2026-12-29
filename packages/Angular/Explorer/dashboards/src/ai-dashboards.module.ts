@@ -93,11 +93,16 @@ import { ChiefOfStaffGovernanceComponent, LoadChiefOfStaffGovernance } from './C
 import { ChiefOfStaffAgentChannelsComponent, LoadChiefOfStaffAgentChannels } from './ChiefOfStaff/chief-of-staff-agent-channels.component';
 import { ChiefOfStaffFollowedSurfacesComponent, LoadChiefOfStaffFollowedSurfaces } from './ChiefOfStaff/chief-of-staff-followed-surfaces.component';
 import {
+  NotetakerStudioResourceComponent,
+  LoadNotetakerStudioResource
+} from './Notetaker/notetaker-studio-resource.component';
+import {
   ConnectedAccountsResourceComponent,
   LoadConnectedAccountsResource
 } from './ConnectedAccounts/connected-accounts-resource.component';
 import { ConnectAccountWizardComponent } from './ConnectedAccounts/connect-account-wizard.component';
 import { ConnectedAccountBindingsDrawerComponent } from './ConnectedAccounts/connected-account-bindings-drawer.component';
+import { ConnectedAccountsWidgetsModule } from '@memberjunction/ng-connected-accounts';
 import { AgentConnectedAccountsPanelComponent } from './ConnectedAccounts/agent-connected-accounts-panel.component';
 
 // Knowledge Hub components
@@ -222,12 +227,14 @@ import { GraphViewComponent } from '@memberjunction/ng-graph-view';
     ChiefOfStaffAgentChannelsComponent,
     ChiefOfStaffGovernanceComponent,
     ChiefOfStaffFollowedSurfacesComponent,
+    NotetakerStudioResourceComponent,
     ConnectedAccountsResourceComponent,
     ConnectAccountWizardComponent,
     ConnectedAccountBindingsDrawerComponent,
     AgentConnectedAccountsPanelComponent
   ],
   imports: [
+    ConnectedAccountsWidgetsModule,
     ConversationsModule,
     CompareValueComponent,
     CommonModule,
@@ -293,6 +300,7 @@ import { GraphViewComponent } from '@memberjunction/ng-graph-view';
     AIInstrumentationService
   ],
   exports: [
+    ConnectedAccountsWidgetsModule,
     ModelManagementComponent,
     PromptManagementComponent,
     AgentConfigurationComponent,
@@ -337,6 +345,7 @@ import { GraphViewComponent } from '@memberjunction/ng-graph-view';
     ChiefOfStaffAgentChannelsComponent,
     ChiefOfStaffGovernanceComponent,
     ChiefOfStaffFollowedSurfacesComponent,
+    NotetakerStudioResourceComponent,
     ConnectedAccountsResourceComponent,
     ConnectAccountWizardComponent,
     ConnectedAccountBindingsDrawerComponent,
@@ -376,6 +385,7 @@ export class AIDashboardsModule {
         LoadChiefOfStaffAgentChannels();
         LoadChiefOfStaffGovernance();
         LoadChiefOfStaffFollowedSurfaces();
+        LoadNotetakerStudioResource();
         LoadConnectedAccountsResource();
         LoadAIAgentActivityWidget();
     }
@@ -384,5 +394,7 @@ export class AIDashboardsModule {
 export {
   AIAgentActivityWidgetComponent,
   AI_AGENT_ACTIVITY_WIDGET_CLASS,
-  LoadAIAgentActivityWidget
+  LoadAIAgentActivityWidget,
+  AgentConnectedAccountsPanelComponent,
+  ConnectedAccountBindingsDrawerComponent
 };

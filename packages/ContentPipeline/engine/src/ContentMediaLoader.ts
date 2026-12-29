@@ -18,12 +18,17 @@
  */
 
 import { createHash } from 'node:crypto';
+import { createWriteStream } from 'node:fs';
+import { mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { lookup as dnsLookup } from 'node:dns/promises';
 import { request as httpRequest } from 'node:http';
 import { request as httpsRequest } from 'node:https';
 import type { LookupFunction } from 'node:net';
 import { isIP } from 'node:net';
+import { tmpdir } from 'node:os';
 import path from 'node:path';
+import { Transform } from 'node:stream';
+import { pipeline } from 'node:stream/promises';
 import { CompositeKey, IMetadataProvider, LogStatus, UserInfo } from '@memberjunction/core';
 import { MJFileEntity } from '@memberjunction/core-entities';
 import { NormalizeUUID, UUIDMap } from '@memberjunction/global';
@@ -40,6 +45,8 @@ import { ResolvePipelineRunScope } from './PipelineProcessor.js';
 
 /** Maximum inline media payload size (20 MiB), matching `GeminiLLM.GetFileCapabilities().MaxFileSize`. */
 export const MAX_INLINE_MEDIA_BYTES = 20 * 1024 * 1024; // 20 MiB matches GeminiLLM.GetFileCapabilities().MaxFileSize
+/** Maximum source media size streamed to `/tmp` for probing/slicing (2 GiB), preventing disk exhaustion. */
+export const MAX_TEMP_MEDIA_DISK_BYTES = 2 * 1024 * 1024 * 1024; // 2 GiB ceiling protects ephemeral container disk during ffmpeg streaming
 /** Default maximum number of media blocks permitted in a single extraction section/call. */
 export const DEFAULT_MAX_MEDIA_BLOCKS_PER_SECTION = 10; // Caps multi-attachment fan-out per section, matching common provider MaxFilesPerRequest defaults
 /** Default combined raw media byte budget across all blocks in a single extraction call. */
@@ -368,6 +375,15 @@ export function ToEmbeddingContentBlocks(mediaBlocks: readonly GraphExtractionMe
     return blocks;
 }
 
+/** Handle for an `MJ: Files` object streamed to a temporary file on disk (avoids buffering large videos in RAM). */
+export interface DownloadedTempMediaFile {
+    readonly FilePath: string;
+    readonly MimeType: string;
+    readonly FileName?: string;
+    /** Removes the temporary directory holding `FilePath`. Always invoke in `finally`. */
+    Cleanup(): Promise<void>;
+}
+
 /**
  * Per-item / per-batch media loader resolving binary attachments from in-memory extensions or
  * persisted `MJ: Files` rows via `FileStorageEngine` with `FileID` memoization, metadata-first +
@@ -496,6 +512,94 @@ export class ContentMediaLoader {
             ...(options.StartMs != null ? { StartMs: options.StartMs } : {}),
             ...(options.EndMs != null ? { EndMs: options.EndMs } : {}),
             ...(options.PageNumber != null ? { PageNumber: options.PageNumber } : {}),
+        };
+    }
+
+    /**
+     * Streams a persisted `MJ: Files` row to a temporary file on disk without applying the 20 MiB inline
+     * embedding cap, so long source audio/video files can be probed and sliced across multiple chunks
+     * without buffering hundreds of megabytes in Node RAM. Call `Cleanup()` in a `finally` block.
+     */
+    public async DownloadFileToTempFile(
+        fileID: string,
+        provider: IMetadataProvider,
+        contextUser: UserInfo,
+        maxBytes: number = MAX_TEMP_MEDIA_DISK_BYTES,
+    ): Promise<DownloadedTempMediaFile> {
+        const file = await provider.GetEntityObject<MJFileEntity>('MJ: Files', contextUser);
+        if (!(await file.InnerLoad(CompositeKey.FromID(fileID)))) { // first-pk-ok: MJ core entity, single-column ID
+            throw new ContentMediaLoadError(`MJ: Files record '${fileID}' no longer exists`, 'FILE_NOT_FOUND');
+        }
+        const resolved = await FileStorageEngine.Instance.ResolveFileObject(file, contextUser, 'Read', provider);
+        if (!resolved) {
+            throw new ContentMediaLoadError(
+                `No storage account is configured for provider '${file.ProviderID}', so file '${fileID}' cannot be read`,
+                'STORAGE_UNAVAILABLE',
+            );
+        }
+        const fileName = file.Name || path.posix.basename(resolved.ObjectKey);
+        const mimeType = InferMediaMimeType(file.ContentType, file.Name, resolved.ObjectKey);
+        if (!mimeType) {
+            throw new ContentMediaLoadError(
+                `MJ: Files record '${fileID}' ('${file.Name}') has no recognizable media MIME type`,
+                'UNSUPPORTED_MIME',
+            );
+        }
+        if (typeof resolved.Driver.GetObjectMetadata === 'function') {
+            const meta = await resolved.Driver.GetObjectMetadata({ fullPath: resolved.ObjectKey }).catch(() => null);
+            if (meta && typeof meta.size === 'number' && meta.size > maxBytes) {
+                throw new ContentMediaLoadError(
+                    `MJ: Files record '${fileID}' (${meta.size} bytes) exceeds temp disk limit of ${maxBytes} bytes`,
+                    'OVERSIZED_MEDIA',
+                    { MediaSizeBytes: meta.size, MaxAllowedBytes: maxBytes },
+                );
+            }
+        }
+        const ext = path.posix.extname(fileName.replaceAll('\\', '/')).toLowerCase() || '.bin';
+        const dir = await mkdtemp(path.join(tmpdir(), 'mj-media-'));
+        const filePath = path.join(dir, `source${ext}`);
+        try {
+            if (resolved.Driver.SupportsStreaming === true && typeof resolved.Driver.GetObjectStream === 'function') {
+                const streamRes = await resolved.Driver.GetObjectStream({ fullPath: resolved.ObjectKey });
+                let totalBytes = 0;
+                const limiter = new Transform({
+                    transform(chunk: Buffer, _encoding, callback) {
+                        totalBytes += chunk.byteLength;
+                        if (totalBytes > maxBytes) {
+                            callback(
+                                new ContentMediaLoadError(
+                                    `MJ: Files record '${fileID}' exceeds temp disk limit of ${maxBytes} bytes while streaming`,
+                                    'OVERSIZED_MEDIA',
+                                    { MediaSizeBytes: totalBytes, MaxAllowedBytes: maxBytes },
+                                ),
+                            );
+                            return;
+                        }
+                        callback(null, chunk);
+                    },
+                });
+                await pipeline(streamRes.Stream, limiter, createWriteStream(filePath));
+            } else {
+                const rawBytes = await resolved.Driver.GetObject({ fullPath: resolved.ObjectKey });
+                const bytes = rawBytes instanceof Uint8Array ? rawBytes : new Uint8Array(rawBytes);
+                if (bytes.byteLength > maxBytes) {
+                    throw new ContentMediaLoadError(
+                        `MJ: Files record '${fileID}' (${bytes.byteLength} bytes) exceeds temp disk limit of ${maxBytes} bytes`,
+                        'OVERSIZED_MEDIA',
+                        { MediaSizeBytes: bytes.byteLength, MaxAllowedBytes: maxBytes },
+                    );
+                }
+                await writeFile(filePath, bytes);
+            }
+        } catch (err) {
+            await rm(dir, { recursive: true, force: true });
+            throw err;
+        }
+        return {
+            FilePath: filePath,
+            MimeType: mimeType,
+            ...(fileName ? { FileName: fileName } : {}),
+            Cleanup: () => rm(dir, { recursive: true, force: true }),
         };
     }
 

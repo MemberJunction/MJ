@@ -286,6 +286,13 @@ export class SpeechResult {
      * such as `LocalWhisperSpeechToText`, or `'Cloud'` for remote cloud APIs).
      */
     ExecutionLocation?: SpeechExecutionLocation;
+
+    /**
+     * Optional audio duration in seconds reported by the speech-to-text driver.
+     * Populated by token-billed multimodal STT drivers (such as `GeminiSpeechToText`) whose
+     * {@link usage} carries token counts rather than `ModelUsage.ForMedia('Seconds', ...)`.
+     */
+    DurationSeconds?: number;
 }
 
 export class SpeechToTextParams extends BaseParams {
@@ -365,19 +372,21 @@ export interface AudioSplitter {
 }
 
 /**
- * Interface defining voice configuration settings for text-to-speech generation
+ * Interface defining voice configuration settings for text-to-speech generation.
+ * Individual properties are optional so callers can override a subset (such as `speed`)
+ * while leaving the voice's defaults intact.
  */
 export interface VoiceSettings {
     /** Stability of the voice (0-1), higher values result in more consistent/stable voice output */
-    stability: number;
+    stability?: number;
     /** Similarity boost to original voice (0-1), higher values make the voice more similar to the original */
-    similarity_boost: number;
+    similarity_boost?: number;
     /** Style parameter (0-1) affecting the speech style characteristics */
-    style: number;
+    style?: number;
     /** Whether to enhance speaker clarity and target voice characteristics */
-    use_speaker_boost: boolean;
-    /** Speed of speech (0-1), higher values result in faster speech */
-    speed: number;
+    use_speaker_boost?: boolean;
+    /** Speed of speech multiplier (e.g. 0.7 to 1.2 for ElevenLabs, 0.25 to 4.0 for OpenAI) */
+    speed?: number;
 }
 
 /**

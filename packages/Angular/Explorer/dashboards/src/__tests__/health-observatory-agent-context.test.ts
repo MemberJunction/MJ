@@ -145,6 +145,7 @@ describe('HealthObservatory Agent Context', () => {
                 aggregatedUsageCount: 2,
                 featureUsageCount: 5,
                 allowlistCompliant: true,
+                sectionRowCounts: {},
             },
         };
 

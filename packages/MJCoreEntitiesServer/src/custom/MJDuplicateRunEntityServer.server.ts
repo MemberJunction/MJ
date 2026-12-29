@@ -1,9 +1,11 @@
 import { BaseEntity, DuplicateDetectionOptions, DuplicateDetectionProgress, EntitySaveOptions, IMetadataProvider, LogError, LogStatus, PotentialDuplicateRequest, RunView, ValidationErrorInfo, ValidationErrorType, ValidationResult } from "@memberjunction/core";
-import { RegisterClass, GetGlobalObjectStore, EscapeSQLString, UUIDsEqual } from "@memberjunction/global";
+import { RegisterClass, GetGlobalObjectStore, EscapeSQLString, IsValidUUID, UUIDsEqual } from "@memberjunction/global";
 import { MJDuplicateRunEntity, MJEntityDocumentEntity, MJUserViewEntity } from "@memberjunction/core-entities";
 import { DuplicateRecordDetector } from "@memberjunction/ai-vector-dupe";
 
 const PIPELINE_PROGRESS_TOPIC = 'PIPELINE_PROGRESS';
+const PIPELINE_RUN_OWNERS_REGISTER_KEY = '___PipelineProgressRunOwnersRegister';
+const PIPELINE_RUN_OWNERS_CLEAR_KEY = '___PipelineProgressRunOwnersClear';
 
 /** Entity Document Type name of documents built for duplicate detection. */
 const RECORD_DUPLICATE_DOCUMENT_TYPE = 'Record Duplicate';
@@ -13,7 +15,8 @@ const RECORD_DUPLICATE_DOCUMENT_TYPE = 'Record Duplicate';
  * the entity's active documents ordered newest-updated first. A 'Record Duplicate' document wins
  * over any other type: an entity can also have a Search document (MJ ships one for several core
  * entities), whose template and vectors are built for search, not for matching records. Without a
- * 'Record Duplicate' document, the newest active document is used.
+ * 'Record Duplicate' document, the newest active document that has a vector index is used: one
+ * without (a `Context` or `Canon` document) has no vectors to match against, so a run on it fails.
  *
  * Only callers that name no document get this default; the Duplicates tab always names the one
  * the user picked.
@@ -21,9 +24,9 @@ const RECORD_DUPLICATE_DOCUMENT_TYPE = 'Record Duplicate';
  * @param activeDocuments the entity's active documents, newest `__mj_UpdatedAt` first
  * @returns the document to use, or null when there is none
  */
-export function PickDuplicateDetectionDocument<T extends Pick<MJEntityDocumentEntity, 'Type'>>(activeDocuments: T[]): T | null {
+export function PickDuplicateDetectionDocument<T extends Pick<MJEntityDocumentEntity, 'Type' | 'VectorIndexID'>>(activeDocuments: T[]): T | null {
     const recordDuplicate = activeDocuments.find(d => d.Type === RECORD_DUPLICATE_DOCUMENT_TYPE);
-    return recordDuplicate ?? activeDocuments[0] ?? null;
+    return recordDuplicate ?? activeDocuments.find(d => d.VectorIndexID) ?? activeDocuments[0] ?? null;
 }
 
 /**
@@ -186,6 +189,8 @@ export class MJDuplicateRunEntityServer extends MJDuplicateRunEntity {
      */
     private async runDetectionAsync(): Promise<void> {
         const startTime = Date.now();
+        const runId = this.ID;
+        let ownerRegistered = false;
         try {
             // Thread this entity's provider (request-scoped — each MJAPI call binds its own
             // connection) down the detection stack instead of letting it fall back to the
@@ -224,7 +229,8 @@ export class MJDuplicateRunEntityServer extends MJDuplicateRunEntity {
             };
             request.Options = detectionOptions;
 
-            // Publish initial progress
+            // Publish initial progress (registers owner in the shared PipelineProgress registry).
+            ownerRegistered = this.registerPipelineRunOwner();
             this.publishPipelineNotification('extract', 0, 0, 0, startTime, 'Starting duplicate detection...');
 
             const response = await detector.GetDuplicateRecords(request, this.ContextCurrentUser);
@@ -251,6 +257,10 @@ export class MJDuplicateRunEntityServer extends MJDuplicateRunEntity {
                 await super.Save();
             } catch (updateError) {
                 LogError(`Failed to update run ${this.ID} after detection error`, undefined, updateError);
+            }
+        } finally {
+            if (ownerRegistered) {
+                this.clearPipelineRunOwner(runId);
             }
         }
     }
@@ -333,6 +343,61 @@ export class MJDuplicateRunEntityServer extends MJDuplicateRunEntity {
         return value;
     }
 
+    /**
+     * Registers this duplicate run's owner (`StartedByUserID`, falling back to `ContextCurrentUser.ID`)
+     * in the shared single-process PipelineProgress owner registry via the global object store so
+     * `@memberjunction/core-entities-server` stays decoupled from `@memberjunction/server`.
+     */
+    private registerPipelineRunOwner(): boolean {
+        const ownerUserID = this.resolveOwnerUserID();
+        if (!ownerUserID || !this.ID || !IsValidUUID(this.ID)) {
+            return false;
+        }
+        try {
+            const globalStore = GetGlobalObjectStore();
+            const registerFn = globalStore[PIPELINE_RUN_OWNERS_REGISTER_KEY];
+            if (typeof registerFn !== 'function') {
+                LogError(`Pipeline progress owner registrar is not installed; skipping registration for duplicate run ${this.ID}`);
+                return false;
+            }
+            (registerFn as (runId: string, ownerId: string) => void)(this.ID, ownerUserID);
+            return true;
+        } catch (error) {
+            LogError(`Failed to register pipeline progress owner for duplicate run ${this.ID}`, undefined, error);
+            return false;
+        }
+    }
+
+    /**
+     * Marks this duplicate run's owner entry as a tombstone in the shared PipelineProgress
+     * registry via the global object store once detection completes or fails.
+     */
+    private clearPipelineRunOwner(runId: string): void {
+        if (!runId || !IsValidUUID(runId)) {
+            return;
+        }
+        try {
+            const globalStore = GetGlobalObjectStore();
+            const clearFn = globalStore[PIPELINE_RUN_OWNERS_CLEAR_KEY];
+            if (typeof clearFn === 'function') {
+                (clearFn as (id: string) => void)(runId);
+            }
+        } catch (error) {
+            LogError(`Failed to clear pipeline progress owner for duplicate run ${runId}`, undefined, error);
+        }
+    }
+
+    private resolveOwnerUserID(): string | undefined {
+        const startedBy = typeof this.StartedByUserID === 'string' && this.StartedByUserID.trim().length > 0
+            ? this.StartedByUserID.trim()
+            : undefined;
+        if (startedBy) {
+            return startedBy;
+        }
+        const ctxUserId = this.ContextCurrentUser?.ID;
+        return typeof ctxUserId === 'string' && ctxUserId.trim().length > 0 ? ctxUserId.trim() : undefined;
+    }
+
     private publishPipelineNotification(
         stage: string,
         totalItems: number,
@@ -348,6 +413,7 @@ export class MJDuplicateRunEntityServer extends MJDuplicateRunEntity {
             const pubSubManager = globalStore['___SINGLETON__PubSubManager'];
             if (pubSubManager && typeof pubSubManager.Publish === 'function') {
                 const elapsedMs = Date.now() - startTime;
+                const ownerUserID = this.resolveOwnerUserID();
                 pubSubManager.Publish(PIPELINE_PROGRESS_TOPIC, {
                     PipelineRunID: this.ID,
                     Stage: stage,
@@ -355,7 +421,8 @@ export class MJDuplicateRunEntityServer extends MJDuplicateRunEntity {
                     ProcessedItems: processedItems,
                     CurrentItem: currentItem,
                     ElapsedMs: elapsedMs,
-                    PercentComplete: percentComplete
+                    PercentComplete: percentComplete,
+                    ...(ownerUserID ? { OwnerUserID: ownerUserID } : {}),
                 });
             }
         } catch (error) {

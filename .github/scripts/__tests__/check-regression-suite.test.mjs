@@ -4,12 +4,19 @@ import { tmpdir } from 'node:os';
 import { join, dirname, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { spawnSync } from 'node:child_process';
-import { checkRegressionSuite, TESTS_DIR, SUITE_FILE, SCRIPTS_DIR, LEAK_DIR } from '../check-regression-suite.mjs';
+import { checkRegressionSuite, TESTS_DIR, SUITE_FILE, SCRIPTS_DIR, LEAK_DIR, APPS_FILE } from '../check-regression-suite.mjs';
 
 const SCRIPT = resolve(dirname(fileURLToPath(import.meta.url)), '..', 'check-regression-suite.mjs');
 
 function uuid(n) {
     return `00000000-0000-4000-8000-${String(n).padStart(12, '0')}`;
+}
+
+/** An InputDefinition string for test `number`, with the login binding of its own user. */
+function inputOf(number, goal = 'Open the sample page.') {
+    const key = `cu-t${String(number).padStart(3, '0')}@regression.test`;
+    const auth = { bindings: [{ domains: ['localhost'], method: { Type: 'APIKey', HeaderName: 'X-MJ-Dev-User', Key: key } }] };
+    return JSON.stringify({ goal, startUrl: 'http://localhost:4200', auth });
 }
 
 function testRecord(number, overrides = {}) {
@@ -19,7 +26,7 @@ function testRecord(number, overrides = {}) {
             TypeID: '@lookup:MJ: Test Types.Name=Computer Use',
             Name: `${t} - Sample ${number}`,
             Description: 'Checks a sample page.',
-            InputDefinition: JSON.stringify({ goal: 'Open the sample page.', startUrl: 'http://localhost:4200' }),
+            InputDefinition: inputOf(number),
             ExpectedOutcomes: JSON.stringify({ judgeValidationCriteria: ['The sample page is visible'] }),
             Configuration: { maxSteps: 10 },
             Status: 'Active',
@@ -187,5 +194,97 @@ describe('check-regression-suite CLI', () => {
         const root = mkdtempSync(join(tmpdir(), 'regression-suite-'));
         roots.push(root);
         expect(run(root).status).toBe(2);
+    });
+});
+
+describe('app tags', () => {
+    const apps = JSON.stringify({ Apps: { 'mj-committees': { EntityPrefix: 'Committees' }, 'more-cheese-demo': { EntityPrefix: 'MoreCheese' } } });
+    const withApps = (tests) => makeRepo({ tests, files: { [APPS_FILE]: apps } });
+
+    it('accepts an app tag that names a known Open App', () => {
+        const root = withApps({ '.T001-sample-1.json': testRecord(1, { fields: { Tags: 'P1,regression,app:mj-committees' } }) });
+        expect(problemsOf(root)).toEqual([]);
+    });
+
+    it('reports an app tag that names no known Open App', () => {
+        const root = withApps({ '.T001-sample-1.json': testRecord(1, { fields: { Tags: 'P1,regression,app:committees' } }) });
+        expect(problemsOf(root).join('\n')).toContain('app:committees is not a known Open App (known: mj-committees, more-cheese-demo)');
+    });
+
+    it('reports a test whose goal names an app entity and has no tag for that app', () => {
+        const input = inputOf(1, "Open the 'Committees: Meetings' entity.");
+        const root = withApps({ '.T001-sample-1.json': testRecord(1, { fields: { InputDefinition: input } }) });
+        expect(problemsOf(root).join('\n')).toContain('names an entity of mj-committees ("Committees: ") but Tags has no app:mj-committees');
+    });
+
+    it('finds an app entity in a URL of the goal', () => {
+        const input = inputOf(1, 'Go to http://localhost:4200/app/data-explorer/Data?entity=MoreCheese:%20Certifications.');
+        const root = withApps({ '.T001-sample-1.json': testRecord(1, { fields: { InputDefinition: input } }) });
+        expect(problemsOf(root).join('\n')).toContain('Tags has no app:more-cheese-demo');
+    });
+
+    it('accepts a goal that names an app entity when the tag is present', () => {
+        const input = inputOf(1, "Open the 'Committees: Meetings' entity.");
+        const root = withApps({ '.T001-sample-1.json': testRecord(1, { fields: { InputDefinition: input, Tags: 'P1,regression,app:mj-committees' } }) });
+        expect(problemsOf(root)).toEqual([]);
+    });
+});
+
+describe('REG-MJ test IDs', () => {
+    function regMjRecord(number, overrides = {}) {
+        const padded = String(number).padStart(4, '0');
+        const auth = { bindings: [{ domains: ['localhost'], method: { Type: 'APIKey', HeaderName: 'X-MJ-Dev-User', Key: `cu-reg-mj-${padded}@regression.test` } }] };
+        return {
+            fields: {
+                TypeID: '@lookup:MJ: Test Types.Name=Computer Use',
+                Name: `REG-MJ-${padded} - App ${padded}`,
+                Description: 'Checks a REG-MJ app surface.',
+                InputDefinition: JSON.stringify({ goal: 'Open the app and confirm it renders.', startUrl: 'http://localhost:4200/app/sample', auth }),
+                ExpectedOutcomes: JSON.stringify({ judgeValidationCriteria: ['The app renders cleanly'] }),
+                Configuration: { maxSteps: 15 },
+                Status: 'Active',
+                Tags: 'P2,regression',
+                ...overrides.fields,
+            },
+            primaryKey: { ID: uuid(2000 + number) },
+            ...overrides.record,
+        };
+    }
+
+    it('accepts REG-MJ-#### tests alongside T### tests', () => {
+        const tests = {
+            '.T001-sample-1.json': testRecord(1),
+            '.REG-MJ-0194-rubrics-app.json': regMjRecord(194),
+        };
+        expect(problemsOf(makeRepo({ tests }))).toEqual([]);
+    });
+
+    it('does not collide REG-MJ-0194 with T194', () => {
+        const tests = {
+            '.T194-legacy.json': testRecord(194),
+            '.REG-MJ-0194-rubrics-app.json': regMjRecord(194),
+        };
+        expect(problemsOf(makeRepo({ tests }))).toEqual([]);
+    });
+
+    it('reports duplicate REG-MJ test numbers', () => {
+        const other = regMjRecord(194, { fields: { Name: 'REG-MJ-0194 - Duplicate' }, record: { primaryKey: { ID: uuid(3000) } } });
+        const tests = {
+            '.REG-MJ-0194-first.json': regMjRecord(194),
+            '.REG-MJ-0194-second.json': other,
+        };
+        expect(problemsOf(makeRepo({ tests }))).toContainEqual(expect.stringContaining('test number REG-MJ-0194 is used by'));
+    });
+
+    it('reports mismatched Name prefix or dev user on REG-MJ tests', () => {
+        const bad = regMjRecord(195, {
+            fields: {
+                Name: 'REG-MJ-0196 - Wrong',
+                InputDefinition: inputOf(195),
+            },
+        });
+        const problems = problemsOf(makeRepo({ tests: { '.REG-MJ-0195-bad.json': bad } }));
+        expect(problems).toContainEqual(expect.stringContaining('Name must start with "REG-MJ-0195 - "'));
+        expect(problems).toContainEqual(expect.stringContaining('cu-reg-mj-0195@regression.test'));
     });
 });

@@ -33,6 +33,7 @@ import { BaseWorkHandler, WorkQueueEngine } from '@memberjunction/work-queue-eng
 import {
     Outcome,
     type PublishRequest,
+    type PublishResult,
     type WorkContext,
     type WorkJson,
     type WorkMessage,
@@ -40,6 +41,7 @@ import {
 } from '@memberjunction/work-queue-core';
 import { BaseSingleton, RegisterClass } from '@memberjunction/global';
 import { CreateDefaultIsolationRunners } from './isolation/index.js';
+import { WorkflowEnrollmentWorkHandler } from './WorkflowEnrollmentWorkHandler.js';
 
 /** Execution callback used by {@link TaskGraphRunWorkHandler} after materializing a queued graph. */
 export type QueuedGraphExecutor = (params: {
@@ -108,9 +110,13 @@ export class WorkQueueTaskGraphPublisherAdapter implements TaskGraphWorkQueuePub
     ): Promise<TaskGraphWorkQueuePublishResult[]> {
         if (requests.length === 0) return [];
         const topic = requests[0].Topic;
+        await EnsureWorkQueueConfigured(topic, contextUser, provider);
         const wqRequests: PublishRequest<WorkJson>[] = requests.map((req) => ({
             Payload: toWorkJsonValue(req.Payload),
             CorrelationID: req.CorrelationId,
+            // The engine's de-duplication ledger reads THIS field; the `idempotencyKey` attribute
+            // below is informational only. Set only when the producer opted in.
+            ...(req.DeduplicationKey ? { DeduplicationKey: req.DeduplicationKey } : {}),
             Attributes: {
                 handlerKey: req.HandlerKey,
                 subjectType: req.SubjectType,
@@ -122,12 +128,41 @@ export class WorkQueueTaskGraphPublisherAdapter implements TaskGraphWorkQueuePub
             ContextUser: contextUser,
             Provider: provider,
         });
-        return results.map((r, i) => ({
-            WorkItemId: r.MessageID,
-            Status: r.Status,
-            MessageId: requests[i].IdempotencyKey,
-        }));
+        return results.map((r, i) => ToTaskGraphPublishResult(r, requests[i].IdempotencyKey));
     }
+}
+
+/**
+ * Configures `WorkQueueEngine` on demand before a publish, so a node that never started the
+ * background WorkQueue HOST (an API-only replica) can still publish cold — the same pattern the Comms
+ * enqueue hook uses. A topic missing from an already-loaded engine triggers ONE refresh (topic
+ * metadata synced after startup); a topic that is still missing is left to the engine to reject
+ * (`TopicNotFound`), never guessed at. Exported for tests.
+ */
+export async function EnsureWorkQueueConfigured(topic: string, contextUser: UserInfo, provider?: IMetadataProvider): Promise<void> {
+    const engine = WorkQueueEngine.Instance;
+    if (engine.Topics.length === 0) {
+        await engine.Config(false, contextUser, provider);
+    }
+    if (!engine.Topics.some((t) => t.Name === topic)) {
+        await engine.Config(true, contextUser, provider);
+    }
+}
+
+/**
+ * Maps one WorkQueue publish outcome onto the TaskGraph seam WITHOUT losing why a `Rejected` publish
+ * was refused — a rejection need not throw, and a producer that cannot see the code and message
+ * cannot tell "retry later" from "fix the request". Exported for tests.
+ */
+export function ToTaskGraphPublishResult(result: PublishResult, idempotencyKey: string): TaskGraphWorkQueuePublishResult {
+    return {
+        WorkItemId: result.MessageID,
+        Status: result.Status,
+        MessageId: idempotencyKey,
+        ...(result.Error
+            ? { ErrorCode: result.Error.Code, ErrorMessage: result.Error.Message, Retryable: result.Error.Retryable }
+            : {}),
+    };
 }
 
 /**
@@ -338,6 +373,9 @@ export class TaskGraphEnqueueItemWorkHandler extends BaseWorkHandler<WorkJson> {
 export function RegisterTaskGraphWorkQueueBridge(publisher?: TaskGraphWorkQueuePublisher): void {
     void TaskGraphRunWorkHandler;
     void TaskGraphEnqueueItemWorkHandler;
+    // `workflow.enroll` chunks published by WorkflowEnrollmentService.EnrollAudience ride the same
+    // publisher bridge, so their worker is kept live alongside the graph handlers.
+    void WorkflowEnrollmentWorkHandler;
     TaskGraphQueueRegistry.Instance.RegisterPublisher(publisher ?? new WorkQueueTaskGraphPublisherAdapter());
 }
 

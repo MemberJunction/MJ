@@ -98,6 +98,7 @@ export class VSCopilotPanelComponent
   implements OnInit, OnChanges
 {
   private _conversationId: string | null = null;
+  private _composerDraft: string | null = null;
 
   @Input() CurrentUser: UserInfo | null = null;
   @Input() EnvironmentId: string = MJEnvironmentEntityExtended.DefaultEnvironmentID;
@@ -111,6 +112,16 @@ export class VSCopilotPanelComponent
     return this._conversationId;
   }
   @Input() PendingMessage: string | null = null;
+  @Input()
+  set ComposerDraft(value: string | null) {
+    if (value !== this._composerDraft) {
+      this._composerDraft = value;
+      this.cdr.markForCheck();
+    }
+  }
+  get ComposerDraft(): string | null {
+    return this._composerDraft;
+  }
   @Input() PendingArtifactId: string | null = null;
   @Input() PendingArtifactVersionNumber: number | null = null;
   @Input() AppContext: Record<string, unknown> | null = null;
@@ -130,6 +141,7 @@ export class VSCopilotPanelComponent
 
   @Output() ConversationCreated = new EventEmitter<VSCopilotConversationCreatedEvent>();
   @Output() PendingMessageConsumed = new EventEmitter<void>();
+  @Output() ComposerDraftConsumed = new EventEmitter<void>();
   @Output() PendingArtifactConsumed = new EventEmitter<void>();
   @Output() NavigationRequest = new EventEmitter<NavigationRequest>();
   @Output() CloseRequested = new EventEmitter<void>();
@@ -147,7 +159,6 @@ export class VSCopilotPanelComponent
   public AgentMissing = false;
   public ActiveConversation: MJConversationEntity | null = null;
   public ChatIsNewConversation = true;
-  public ComposerDraft: string | null = null;
   public IsBriefCollapsed = true;
   public BriefSummaryLine = '';
   public IsCheckingSetupHealth = false;
@@ -319,7 +330,8 @@ export class VSCopilotPanelComponent
   }
 
   public OnComposerDraftConsumed(): void {
-    this.ComposerDraft = null;
+    this._composerDraft = null;
+    this.ComposerDraftConsumed.emit();
     this.cdr.markForCheck();
   }
 

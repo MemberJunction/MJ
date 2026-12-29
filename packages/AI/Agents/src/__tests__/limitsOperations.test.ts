@@ -1571,4 +1571,289 @@ describe('Limits.* BaseRemotableOperation implementations', () => {
         expect(unprivilegedReversed.Success).toBe(false);
         expect(unprivilegedReversed.ResultCode).toBe('FORBIDDEN');
     });
+
+    it('returns idempotently without dispatching a duplicate worker when run is already Running with ResumeClaim=Started on another replica', async () => {
+        ActiveRunGovernanceRegistry.Instance.ClearDispatchedClaims();
+        ActiveRunGovernanceRegistry.Instance.RegisterContinuationDispatcher(null);
+
+        const checkpoint: RunawayCheckpointState = {
+            SchemaVersion: 'mj-runaway-checkpoint/v1',
+            CheckpointID: 'cp-already-started-replica2',
+            AgentRunID: RUN_ID_PAUSED,
+            AgentID: AGENT_ID,
+            AgentName: 'StartedAgent',
+            UserID: OWNER_USER.ID,
+            RoutineID: null,
+            PausedAtISO: '2026-11-21T10:00:00.000Z',
+            PausedAtMs: Date.UTC(2026, 10, 21, 10, 0, 0),
+            PauseReason: 'BudgetExceeded',
+            Summary: 'Paused cleanly',
+            CompletedStepCount: 3,
+            CompletedStepIDs: ['s1', 's2', 's3'],
+            CompletedPromptTurns: 2,
+            CompletedNodeIDs: [],
+            ConversationMessages: [],
+            InFlightPayload: {},
+            Scratchpad: { notes: '', tasks: [] },
+            NextStepSummary: 'Actions',
+            Evidence: {},
+            CumulativeLedger: {
+                RunCostUsd: 1.5,
+                RunWallClockMs: 4_000,
+                RunTokens: 150,
+                RoutineCostUsd: 1.5,
+                RoutineWallClockMs: 4_000,
+                UserDailyCostUsd: 1.5,
+                UserDailyWallClockMs: 4_000,
+                PausedWallClockMs: 1_000,
+                PausedIntervals: [{ PausedAtMs: Date.UTC(2026, 10, 21, 10, 0, 0), ResumedAtMs: Date.UTC(2026, 10, 21, 10, 0, 1) }],
+                DayBucketUTC: '2026-11-21',
+                DayBoundaryTimezone: 'UTC',
+                AsOfISO: '2026-11-21T10:00:01.000Z',
+            },
+            HumanApproval: {
+                Status: 'Approved',
+                ApprovedByUserID: OWNER_USER.ID,
+                ApprovedAtISO: '2026-11-21T10:00:01.000Z',
+                ResumeClaim: {
+                    ClaimID: 'claim-replica-1',
+                    Status: 'Started',
+                    ClaimedAtISO: '2026-11-21T10:00:01.000Z',
+                    DispatchedAtISO: '2026-11-21T10:00:01.000Z',
+                    StartedAtISO: '2026-11-21T10:00:02.000Z',
+                },
+            },
+        };
+
+        const startedData = AttachRunawayCheckpointToRunData(null, checkpoint);
+        const saveSpy = vi.fn(async () => true);
+        const runEntity = {
+            ID: RUN_ID_PAUSED,
+            AgentID: AGENT_ID,
+            Agent: 'StartedAgent',
+            UserID: OWNER_USER.ID,
+            Status: 'Running',
+            CompletedAt: null,
+            Success: null,
+            ErrorMessage: null,
+            Message: null,
+            Data: startedData,
+            RunawayCheckpoint: checkpoint,
+            LatestResult: { CompleteMessage: '' },
+            Load: vi.fn(async () => true),
+            Save: saveSpy,
+        } as Partial<MJAIAgentRunEntityExtended> as MJAIAgentRunEntityExtended;
+
+        const provider = {
+            Authorizations: [],
+            GetEntityObject: vi.fn(async () => runEntity),
+        } as Partial<IMetadataProvider> as IMetadataProvider;
+
+        const dispatcherSpy = vi.fn(async () => ({
+            Dispatched: true,
+            Claimed: true,
+            Status: 'Running',
+            Message: 'Should not be invoked on already-started run',
+        }));
+        ActiveRunGovernanceRegistry.Instance.RegisterContinuationDispatcher(dispatcherSpy);
+
+        try {
+            const resumeOp = new LimitsResumePausedRunServerOperation();
+            const res = await resumeOp.ExecuteServer(
+                { AgentRunID: RUN_ID_PAUSED },
+                { provider, user: OWNER_USER, emitProgress: () => undefined },
+            );
+            expect(res.Success).toBe(true);
+            expect(res.Output?.Success).toBe(true);
+            expect(res.Output?.Status).toBe('Running');
+            expect(dispatcherSpy).not.toHaveBeenCalled();
+            expect(saveSpy).not.toHaveBeenCalled();
+        } finally {
+            ActiveRunGovernanceRegistry.Instance.RegisterContinuationDispatcher(null);
+            LoadLimitsOperations();
+            ActiveRunGovernanceRegistry.Instance.ClearDispatchedClaims();
+        }
+    });
+
+    it('coalesces concurrent duplicate ResumePausedRun callers on pending dispatch, propagates failure, skips duplicate Running commit, and enforces CAS on CommitResumeRunningState', async () => {
+        ActiveRunGovernanceRegistry.Instance.ClearDispatchedClaims();
+        ActiveRunGovernanceRegistry.Instance.RegisterContinuationDispatcher(null);
+
+        const makeCheckpoint = (cpId: string): RunawayCheckpointState => ({
+            SchemaVersion: 'mj-runaway-checkpoint/v1',
+            CheckpointID: cpId,
+            AgentRunID: RUN_ID_PAUSED,
+            AgentID: AGENT_ID,
+            AgentName: 'CoalesceAgent',
+            UserID: OWNER_USER.ID,
+            RoutineID: null,
+            PausedAtISO: '2026-11-21T10:00:00.000Z',
+            PausedAtMs: Date.UTC(2026, 10, 21, 10, 0, 0),
+            PauseReason: 'BudgetExceeded',
+            Summary: 'Paused cleanly',
+            CompletedStepCount: 2,
+            CompletedStepIDs: ['s1', 's2'],
+            CompletedPromptTurns: 1,
+            CompletedNodeIDs: [],
+            ConversationMessages: [],
+            InFlightPayload: {},
+            Scratchpad: { notes: '', tasks: [] },
+            NextStepSummary: 'Actions',
+            Evidence: {},
+            CumulativeLedger: {
+                RunCostUsd: 1.0,
+                RunWallClockMs: 3_000,
+                RunTokens: 100,
+                RoutineCostUsd: 1.0,
+                RoutineWallClockMs: 3_000,
+                UserDailyCostUsd: 1.0,
+                UserDailyWallClockMs: 3_000,
+                PausedWallClockMs: 0,
+                PausedIntervals: [{ PausedAtMs: Date.UTC(2026, 10, 21, 10, 0, 0), ResumedAtMs: null }],
+                DayBucketUTC: '2026-11-21',
+                DayBoundaryTimezone: 'UTC',
+                AsOfISO: '2026-11-21T10:00:00.000Z',
+            },
+            HumanApproval: {
+                Status: 'Approved',
+                ApprovedByUserID: OWNER_USER.ID,
+                ApprovedAtISO: '2026-11-21T10:00:01.000Z',
+            },
+        });
+
+        try {
+            // 1) Primary dispatch fails while a concurrent duplicate caller is waiting -> neither caller commits Running or succeeds
+            const cpFail = makeCheckpoint('cp-coalesce-fail');
+            let persistedStatus = 'Paused';
+            let persistedData = AttachRunawayCheckpointToRunData(null, cpFail);
+            const saveCallsFail: Array<{ status: string; opts: unknown }> = [];
+
+            const makeRunEntity = () => {
+                let localStatus = persistedStatus;
+                let localData = persistedData;
+                let localCp: RunawayCheckpointState | null = ExtractRunawayCheckpointFromRunData(persistedData);
+                return {
+                    ID: RUN_ID_PAUSED,
+                    AgentID: AGENT_ID,
+                    Agent: 'CoalesceAgent',
+                    UserID: OWNER_USER.ID,
+                    get Status() { return localStatus; },
+                    set Status(v: string) { localStatus = v; },
+                    CompletedAt: null as Date | null,
+                    Success: null as boolean | null,
+                    ErrorMessage: null as string | null,
+                    Message: null as string | null,
+                    get Data() { return localData; },
+                    set Data(v: string | null) { localData = v ?? ''; },
+                    get RunawayCheckpoint() { return localCp; },
+                    set RunawayCheckpoint(v: RunawayCheckpointState | null) { localCp = v; },
+                    LatestResult: { CompleteMessage: '' },
+                    Load: vi.fn(async () => {
+                        localStatus = persistedStatus;
+                        localData = persistedData;
+                        localCp = ExtractRunawayCheckpointFromRunData(persistedData);
+                        return true;
+                    }),
+                    Save: vi.fn(async (opts?: unknown) => {
+                        saveCallsFail.push({ status: localStatus, opts });
+                        persistedStatus = localStatus;
+                        persistedData = localData;
+                        return true;
+                    }),
+                } as Partial<MJAIAgentRunEntityExtended> as MJAIAgentRunEntityExtended;
+            };
+
+            const providerFail = {
+                Authorizations: [],
+                GetEntityObject: vi.fn(async () => makeRunEntity()),
+            } as Partial<IMetadataProvider> as IMetadataProvider;
+
+            let releaseFailDispatch!: (val: { Dispatched: boolean; Claimed: boolean; Status: string; Message: string }) => void;
+            const dispatchFailSpy = vi.fn(
+                () =>
+                    new Promise<{ Dispatched: boolean; Claimed: boolean; Status: string; Message: string }>((resolve) => {
+                        releaseFailDispatch = resolve;
+                    }),
+            );
+            ActiveRunGovernanceRegistry.Instance.RegisterContinuationDispatcher(dispatchFailSpy);
+
+            const resumeOp = new LimitsResumePausedRunServerOperation();
+            const p1 = resumeOp.ExecuteServer(
+                { AgentRunID: RUN_ID_PAUSED },
+                { provider: providerFail, user: OWNER_USER, emitProgress: () => undefined },
+            );
+            const p2 = resumeOp.ExecuteServer(
+                { AgentRunID: RUN_ID_PAUSED },
+                { provider: providerFail, user: OWNER_USER, emitProgress: () => undefined },
+            );
+
+            // Allow both callers to reach DispatchContinuation
+            await new Promise((r) => setTimeout(r, 10));
+            expect(dispatchFailSpy).toHaveBeenCalledTimes(1);
+
+            releaseFailDispatch({ Dispatched: false, Claimed: false, Status: 'Paused', Message: 'Queue full' });
+            const [res1, res2] = await Promise.all([p1, p2]);
+
+            expect(res1.Output?.Success).toBe(false);
+            expect(res2.Output?.Success).toBe(false);
+            expect(persistedStatus).toBe('Paused');
+            expect(saveCallsFail.filter((c) => c.status === 'Running')).toHaveLength(0);
+
+            // 2) Primary dispatch succeeds while duplicate caller coalesces -> only claimed primary commits Running, with ConcurrencyCheck='enforce'
+            ActiveRunGovernanceRegistry.Instance.ClearDispatchedClaims();
+            const cpOk = makeCheckpoint('cp-coalesce-ok');
+            persistedStatus = 'Paused';
+            persistedData = AttachRunawayCheckpointToRunData(null, cpOk);
+            const saveCallsOk: Array<{ status: string; opts: { ConcurrencyCheck?: string; ConcurrencyBaseline?: Record<string, unknown> } | undefined }> = [];
+
+            const providerOk = {
+                Authorizations: [],
+                GetEntityObject: vi.fn(async () => {
+                    const ent = makeRunEntity();
+                    ent.Save = vi.fn(async (opts?: { ConcurrencyCheck?: string; ConcurrencyBaseline?: Record<string, unknown> }) => {
+                        saveCallsOk.push({ status: ent.Status, opts });
+                        persistedStatus = ent.Status;
+                        persistedData = ent.Data ?? '';
+                        return true;
+                    }) as typeof ent.Save;
+                    return ent;
+                }),
+            } as Partial<IMetadataProvider> as IMetadataProvider;
+
+            let releaseOkDispatch!: (val: { Dispatched: boolean; Claimed: boolean; Status: string; Message: string }) => void;
+            const dispatchOkSpy = vi.fn(
+                () =>
+                    new Promise<{ Dispatched: boolean; Claimed: boolean; Status: string; Message: string }>((resolve) => {
+                        releaseOkDispatch = resolve;
+                    }),
+            );
+            ActiveRunGovernanceRegistry.Instance.RegisterContinuationDispatcher(dispatchOkSpy);
+
+            const ok1 = resumeOp.ExecuteServer(
+                { AgentRunID: RUN_ID_PAUSED },
+                { provider: providerOk, user: OWNER_USER, emitProgress: () => undefined },
+            );
+            const ok2 = resumeOp.ExecuteServer(
+                { AgentRunID: RUN_ID_PAUSED },
+                { provider: providerOk, user: OWNER_USER, emitProgress: () => undefined },
+            );
+            await new Promise((r) => setTimeout(r, 10));
+            expect(dispatchOkSpy).toHaveBeenCalledTimes(1);
+
+            releaseOkDispatch({ Dispatched: true, Claimed: true, Status: 'Running', Message: 'Worker accepted' });
+            const [okRes1, okRes2] = await Promise.all([ok1, ok2]);
+
+            expect(okRes1.Output?.Success).toBe(true);
+            expect(okRes2.Output?.Success).toBe(true);
+            expect(saveCallsOk.map((c) => c.status)).toEqual(['Paused', 'Running']);
+            for (const call of saveCallsOk) {
+                expect(call.opts?.ConcurrencyCheck).toBe('enforce');
+                expect(call.opts?.ConcurrencyBaseline?.Status).toBe('Paused');
+            }
+        } finally {
+            ActiveRunGovernanceRegistry.Instance.RegisterContinuationDispatcher(null);
+            LoadLimitsOperations();
+            ActiveRunGovernanceRegistry.Instance.ClearDispatchedClaims();
+        }
+    });
 });

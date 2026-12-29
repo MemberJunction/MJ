@@ -1,69 +1,31 @@
 #!/usr/bin/env node
 /**
- * Entity class-registration manifest completeness gate.
+ * Class-registration manifest completeness gate.
  *
- * The committed `mj-class-registrations.ts` manifests are the only thing that pulls
- * `@RegisterClass` subclasses into a running app. A subclass that is not in them compiles,
- * passes every test, and merges green — and then the app silently instantiates the BASE class
- * instead, so whatever the subclass overrode (a server-side permission check, a computed field)
- * never runs.
+ * The committed `mj-class-registrations.ts` manifests pull `@RegisterClass` subclasses into
+ * bundled apps so tree-shaking cannot drop them. A subclass missing from its package's
+ * manifest still compiles and passes unit tests, then silently falls back to the base class
+ * at runtime.
  *
- * ## The incidents this exists to prevent (October 2026)
+ * This check runs statically on committed source and manifests with no build required:
  *
- * Three in one day, all the same shape:
+ *   > if a manifest imports from package P, every concrete bootstrap `@RegisterClass` subclass
+ *   > exported by P must be imported by that manifest.
  *
- *  - #5973 and #4412 each added registered classes without regenerating. `next`'s Build went red
- *    on the freshness gate and STAYED red for most of 2026-10-22, until #6009 regenerated the
- *    four manifests by hand. While it was red the unit shards were skipped, so the whole
- *    full-suite signal was off for a day.
- *  - #5997 added `MJConversationEntityServer` and #6022 added `MJEntityAlternateBaseViewEntity`;
- *    both reached review with the class in NO manifest.
- *
- * The reason this keeps happening is structural, not careless: **PR CI cannot see it.** The
- * sibling freshness gate in `test.yml` regenerates the manifests and diffs them, which needs a
- * fully built tree, so it is guarded by `steps.scope.outputs.turbo_filter == ''` — i.e. it runs
- * only on full-suite builds, which in practice means a push to `next`. Every PR run uses a turbo
- * filter and skips it. The author gets a green PR and `next` takes the hit after merge.
- *
- * ## Why this gate is static, and what that buys
- *
- * This check never builds anything and never runs the generator. It reads the committed source
- * and the committed manifests and asserts one invariant:
- *
- *   > if a manifest already imports from package P, then every `@RegisterClass(BaseEntity, …)`
- *   > class exported by P must be imported by that manifest.
- *
- * That makes it cheap enough for the `Source guards` job, which runs on every PR, and it holds
- * regardless of HOW the omission arrived — a forgotten regeneration, a bad merge resolution that
- * took one side of a manifest conflict, or a hand edit.
- *
- * ## Why only `BaseEntity`
- *
- * Measured against `origin/next` at 5b9218de28, before this gate existed:
- *
- *  - the naive rule "every registered class must appear in some manifest" flags 607 of 1970 —
- *    useless, because it hits JSDoc examples, abstract bases, and whole provider families that
- *    no bootstrap includes;
- *  - scoping to packages a manifest already imports from still flags 87, all of them
- *    `BaseAction` (25), `BaseLintRule` (60), `BaseCLIPlugin` (1) and
- *    `BaseTransportDriverFactory` (1) — families that are loaded by other means;
- *  - restricting to `@RegisterClass(BaseEntity, …)` flags **0 of 535**.
- *
- * So entity subclasses are the one family where the invariant already holds everywhere, which is
- * what lets this be a blocking gate that starts green instead of a 600-line allowlist. It is also
- * exactly the family CodeGen generates and the family that caused all three incidents.
- *
- * Re-run those numbers before widening the decorator set.
+ * Non-bootstrap families loaded by other mechanisms (`BaseFormComponent`, `BaseLintRule`,
+ * `BaseCLIPlugin`, `BaseTransportDriverFactory`, `BaseResourceComponent`, `BaseDashboard`,
+ * `BaseWorkHandler`) and helper scripts under `scripts/` are skipped. Ordering/whitespace drift
+ * and `lazy-feature-config.ts` are covered by the manifest freshness gate, which runs after the build.
  *
  * ## Escape hatch
  *
- * A class that genuinely must stay out of a manifest carries, on the decorator line or within
- * the two lines above the class, a marker naming the reason:
+ * A class that must stay out of a manifest carries, on the decorator line or within the two
+ * lines above the class, a marker naming the reason:
  *
  *   // manifest-registration-ok: abstract base, never instantiated directly
  *
  * Exit codes: 0 clean, 1 violations found, 2 misconfiguration (no populated manifests or no
- * registered entity classes discovered, which would mean this gate silently checks nothing).
+ * registered classes discovered, which would mean this gate silently checks nothing).
  */
 
 import { readFileSync, readdirSync, existsSync } from 'node:fs';
@@ -74,7 +36,7 @@ const REPO_ROOT = process.cwd();
 const PACKAGES = join(REPO_ROOT, 'packages');
 const MANIFEST_BASENAMES = ['mj-class-registrations.ts', 'class-registrations-manifest.ts'];
 const ALLOW_MARKER = 'manifest-registration-ok:';
-const SKIP_DIRS = new Set(['node_modules', 'dist', 'build', '.git', '__tests__', 'coverage', '.turbo']);
+const SKIP_DIRS = new Set(['node_modules', 'dist', 'build', '.git', '__tests__', 'coverage', '.turbo', 'scripts']);
 
 /** Every .ts file under packages/, minus build output and tests. */
 function collectSourceFiles(dir, out = []) {
@@ -157,20 +119,24 @@ export function parseManifestImports(text) {
    return { identifiers, packages, byPackage };
 }
 
-const MONITORED_BASE_CLASSES = [
-   'BaseEntity',
-   'BaseRealtimeChannelServer',
-   'BaseRealtimeChannelClient',
-   'BaseArtifactToolLibrary',
-   'BaseArtifactViewerPluginComponent',
-];
+// Base-class families loaded outside the bootstrap class-registration manifests (e.g., lazy
+// Angular forms/dashboards/resources, linter rules, CLI plugins, work-queue/transport loaders).
+const EXCLUDED_BASE_CLASSES = new Set([
+   'BaseFormComponent',
+   'BaseLintRule',
+   'BaseCLIPlugin',
+   'BaseTransportDriverFactory',
+   'BaseResourceComponent',
+   'BaseDashboard',
+   'BaseWorkHandler',
+]);
 
 /** An optional trailing `// …` comment after a decorator. */
 const TRAILING_COMMENT = String.raw`(?:[ \t]*\/\/[^\n]*)?`;
 /** Zero or more further decorators, each `@Name` or `@Name(…)`, each with an optional trailing comment. */
 const STACKED_DECORATORS = String.raw`(?:\s*@[A-Za-z_$][\w$.]*(?:\([^)]*\))?` + TRAILING_COMMENT + ')*';
 const MONITORED_REGISTRATION_PATTERN = new RegExp(
-   String.raw`@RegisterClass\(\s*(${MONITORED_BASE_CLASSES.join('|')})\b[^)]*\)` +
+   String.raw`@RegisterClass\(\s*([A-Za-z0-9_$]+)\b[^)]*\)` +
       TRAILING_COMMENT +
       STACKED_DECORATORS +
       String.raw`\s*export\s+(abstract\s+)?class\s+([A-Za-z0-9_$]+)`,
@@ -192,6 +158,7 @@ export function extractMonitoredRegistrations(raw) {
       const baseClass = match[1];
       const isAbstract = Boolean(match[2]);
       const className = match[3];
+      if (EXCLUDED_BASE_CLASSES.has(baseClass)) continue;
       if (match[0].includes('${') || !/^[A-Za-z_][A-Za-z0-9_]*$/.test(className)) continue;
       if (baseClass !== 'BaseEntity' && isAbstract) continue;
       const lineIndex = text.slice(0, match.index).split('\n').length - 1;
@@ -227,9 +194,148 @@ export function extractBaseEntityRegistrations(raw) {
 function readManifests() {
    const files = collectSourceFiles(PACKAGES).filter((f) => MANIFEST_BASENAMES.includes(basename(f)));
    return files.map((file) => {
-      const { identifiers, packages, byPackage } = parseManifestImports(readFileSync(file, 'utf8'));
-      return { file, relPath: relative(REPO_ROOT, file), identifiers, packages, byPackage };
+      const rawText = readFileSync(file, 'utf8');
+      const { identifiers, packages, byPackage } = parseManifestImports(rawText);
+      const duplicateChunks = findDuplicateManifestChunkDeclarations(rawText);
+      const { duplicateClasses, duplicateSpreads, omittedChunks, unknownSpreads, countMismatch } = findManifestIntegrityIssues(rawText);
+      return {
+         file,
+         relPath: relative(REPO_ROOT, file),
+         identifiers,
+         packages,
+         byPackage,
+         duplicateChunks,
+         duplicateClasses,
+         duplicateSpreads,
+         omittedChunks,
+         unknownSpreads,
+         countMismatch,
+      };
    });
+}
+
+/**
+ * Detects duplicate top-level `const CLASS_REGISTRATIONS_<N>` chunk declarations (e.g., from a
+ * bad git merge conflict auto-resolution), which cause TS2451 / JS SyntaxError at build time.
+ */
+export function findDuplicateManifestChunkDeclarations(rawText) {
+   const counts = new Map();
+   for (const m of stripComments(rawText).matchAll(/^\s*(?:export\s+)?const\s+(CLASS_REGISTRATIONS_\w+)\b/gm)) {
+      const name = m[1];
+      counts.set(name, (counts.get(name) ?? 0) + 1);
+   }
+   return [...counts.entries()].filter(([, count]) => count > 1).map(([name, count]) => ({ name, count }));
+}
+
+/**
+ * Detects duplicate class identifiers across/within reachable `CLASS_REGISTRATIONS*` arrays,
+ * duplicate/omitted/unknown `...CLASS_REGISTRATIONS_<N>` chunk spreads, and stale
+ * `CLASS_REGISTRATIONS_COUNT` mismatches against actual runtime array cardinality (Astra R6-L1/L2, R7-L1).
+ */
+export function findManifestIntegrityIssues(rawText) {
+   const stripped = stripComments(rawText);
+   const chunkEntries = new Map();
+   const declaredChunks = new Set();
+   let mainDirectEntries = [];
+   let mainSpreads = [];
+   let hasMainArray = false;
+
+   for (const m of stripped.matchAll(
+      /(?:export\s+)?const\s+(CLASS_REGISTRATIONS(?:_\d+)?)\s*(?::[^=]+)?=\s*\[([\s\S]*?)\];/g
+   )) {
+      const arrayName = m[1];
+      const body = m[2];
+      const direct = [];
+      const spreads = [];
+      for (const token of body.split(',')) {
+         const trimmed = token.trim();
+         if (!trimmed) continue;
+         if (trimmed.startsWith('...')) {
+            const spreadName = trimmed.slice(3).trim();
+            if (/^[A-Za-z_$][A-Za-z0-9_$]*$/.test(spreadName)) {
+               spreads.push(spreadName);
+            }
+            continue;
+         }
+         if (/^[A-Za-z_$][A-Za-z0-9_$]*$/.test(trimmed)) {
+            direct.push(trimmed);
+         }
+      }
+      if (arrayName === 'CLASS_REGISTRATIONS') {
+         hasMainArray = true;
+         mainDirectEntries = direct;
+         mainSpreads = spreads;
+      } else {
+         declaredChunks.add(arrayName);
+         const prev = chunkEntries.get(arrayName) ?? [];
+         chunkEntries.set(arrayName, prev.concat(direct));
+      }
+   }
+
+   const classCounts = new Map();
+   const spreadCounts = new Map();
+   let runtimeEntries = 0;
+
+   if (hasMainArray) {
+      for (const id of mainDirectEntries) {
+         classCounts.set(id, (classCounts.get(id) ?? 0) + 1);
+         runtimeEntries++;
+      }
+      for (const spreadName of mainSpreads) {
+         spreadCounts.set(spreadName, (spreadCounts.get(spreadName) ?? 0) + 1);
+         const items = chunkEntries.get(spreadName);
+         if (items) {
+            for (const id of items) {
+               classCounts.set(id, (classCounts.get(id) ?? 0) + 1);
+               runtimeEntries++;
+            }
+         }
+      }
+      // Also check any declared chunk that was omitted from CLASS_REGISTRATIONS for internal duplicates.
+      for (const [chunkName, items] of chunkEntries.entries()) {
+         if (spreadCounts.has(chunkName)) continue;
+         const localCounts = new Map();
+         for (const id of items) {
+            localCounts.set(id, (localCounts.get(id) ?? 0) + 1);
+         }
+         for (const [id, count] of localCounts.entries()) {
+            if (count > 1 && (classCounts.get(id) ?? 0) < count) {
+               classCounts.set(id, count);
+            }
+         }
+      }
+   } else {
+      for (const items of chunkEntries.values()) {
+         for (const id of items) {
+            classCounts.set(id, (classCounts.get(id) ?? 0) + 1);
+            runtimeEntries++;
+         }
+      }
+   }
+
+   const duplicateClasses = [...classCounts.entries()]
+      .filter(([, count]) => count > 1)
+      .map(([name, count]) => ({ name, count }));
+   const duplicateSpreads = [...spreadCounts.entries()]
+      .filter(([, count]) => count > 1)
+      .map(([name, count]) => ({ name, count }));
+   const omittedChunks = hasMainArray
+      ? [...declaredChunks].filter((name) => !spreadCounts.has(name))
+      : [];
+   const unknownSpreads = hasMainArray
+      ? [...spreadCounts.keys()].filter((name) => !declaredChunks.has(name))
+      : [];
+
+   let countMismatch = null;
+   const countMatch = stripped.match(/export\s+const\s+CLASS_REGISTRATIONS_COUNT\s*=\s*(\d+)\s*;/);
+   if ((hasMainArray || declaredChunks.size > 0) && countMatch) {
+      const declared = Number(countMatch[1]);
+      if (Number.isFinite(declared) && declared !== runtimeEntries) {
+         countMismatch = { declared, actual: runtimeEntries };
+      }
+   }
+
+   return { duplicateClasses, duplicateSpreads, omittedChunks, unknownSpreads, countMismatch };
 }
 
 const SIBLING_MANIFEST_PAIRS = [
@@ -330,13 +436,40 @@ function main() {
    }
 
    const parityViolations = findSiblingParityViolations(manifests);
+   const duplicateChunkViolations = manifests.flatMap((m) =>
+      (m.duplicateChunks ?? []).map((d) => ({ manifest: m.relPath, name: d.name, count: d.count }))
+   );
+   const duplicateClassViolations = manifests.flatMap((m) =>
+      (m.duplicateClasses ?? []).map((d) => ({ manifest: m.relPath, name: d.name, count: d.count }))
+   );
+   const duplicateSpreadViolations = manifests.flatMap((m) =>
+      (m.duplicateSpreads ?? []).map((d) => ({ manifest: m.relPath, name: d.name, count: d.count }))
+   );
+   const omittedChunkViolations = manifests.flatMap((m) =>
+      (m.omittedChunks ?? []).map((name) => ({ manifest: m.relPath, name }))
+   );
+   const unknownSpreadViolations = manifests.flatMap((m) =>
+      (m.unknownSpreads ?? []).map((name) => ({ manifest: m.relPath, name }))
+   );
+   const countMismatchViolations = manifests
+      .filter((m) => m.countMismatch != null)
+      .map((m) => ({ manifest: m.relPath, ...m.countMismatch }));
 
    if (scanned === 0 && allowed === 0) {
       console.error('check:manifest-registrations — found no monitored @RegisterClass classes in packages/. This gate would check nothing.');
       process.exit(2);
    }
 
-   if (violations.length === 0 && parityViolations.length === 0) {
+   if (
+      violations.length === 0 &&
+      parityViolations.length === 0 &&
+      duplicateChunkViolations.length === 0 &&
+      duplicateClassViolations.length === 0 &&
+      duplicateSpreadViolations.length === 0 &&
+      omittedChunkViolations.length === 0 &&
+      unknownSpreadViolations.length === 0 &&
+      countMismatchViolations.length === 0
+   ) {
       console.log(
          `✅ check:manifest-registrations — ${scanned} monitored registration(s) across ${manifests.length} manifest(s); ` +
             `all present${allowed ? `, ${allowed} allow-marked` : ''}.`
@@ -346,9 +479,39 @@ function main() {
 
    console.error(
       `❌ check:manifest-registrations — ${violations.length} missing source registration(s), ` +
-         `${parityViolations.length} sibling manifest parity drift(s):\n`
+         `${parityViolations.length} sibling manifest parity drift(s), ` +
+         `${duplicateChunkViolations.length} duplicate chunk declaration(s), ` +
+         `${duplicateClassViolations.length} duplicate class entr(y/ies), ` +
+         `${duplicateSpreadViolations.length} duplicate chunk spread(s), ` +
+         `${omittedChunkViolations.length} omitted chunk spread(s), ` +
+         `${unknownSpreadViolations.length} unknown chunk spread(s), ` +
+         `${countMismatchViolations.length} count mismatch(es):\n`
    );
    const scriptsToRun = new Set();
+   for (const d of duplicateChunkViolations) {
+      console.error(`  Duplicate const ${d.name} (declared ${d.count}x) in ${d.manifest}`);
+      for (const s of regenerationScripts(d.manifest)) scriptsToRun.add(s);
+   }
+   for (const d of duplicateClassViolations) {
+      console.error(`  Duplicate class entry ${d.name} (${d.count}x) in ${d.manifest}`);
+      for (const s of regenerationScripts(d.manifest)) scriptsToRun.add(s);
+   }
+   for (const d of duplicateSpreadViolations) {
+      console.error(`  Duplicate chunk spread ...${d.name} (${d.count}x) in ${d.manifest}`);
+      for (const s of regenerationScripts(d.manifest)) scriptsToRun.add(s);
+   }
+   for (const o of omittedChunkViolations) {
+      console.error(`  Omitted chunk ${o.name} (declared but not spread into CLASS_REGISTRATIONS) in ${o.manifest}`);
+      for (const s of regenerationScripts(o.manifest)) scriptsToRun.add(s);
+   }
+   for (const u of unknownSpreadViolations) {
+      console.error(`  Unknown chunk spread ...${u.name} in ${u.manifest}`);
+      for (const s of regenerationScripts(u.manifest)) scriptsToRun.add(s);
+   }
+   for (const c of countMismatchViolations) {
+      console.error(`  CLASS_REGISTRATIONS_COUNT mismatch in ${c.manifest}: declared ${c.declared}, actual ${c.actual}`);
+      for (const s of regenerationScripts(c.manifest)) scriptsToRun.add(s);
+   }
    for (const v of violations) {
       console.error(`  ${v.className}`);
       console.error(`    declared in : ${v.file}  (${v.pkg})`);
@@ -362,8 +525,7 @@ function main() {
       for (const s of regenerationScripts(p.missingFrom)) scriptsToRun.add(s);
    }
    console.error('\nA class missing here compiles and tests green, then the app instantiates the BASE class at runtime.');
-   console.error('PR CI cannot catch this any other way: the freshness gate that regenerates and diffs the manifests');
-   console.error("needs a fully built tree, so it runs only on full-suite builds (a push to `next`), never on a PR.\n");
+   console.error('');
    if (scriptsToRun.size > 0) {
       console.error('Regenerate with:');
       for (const s of [...scriptsToRun].sort()) console.error(`  pnpm run ${s}`);

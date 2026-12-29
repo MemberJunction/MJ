@@ -17,7 +17,7 @@ import { BaseResourceComponent } from '@memberjunction/ng-shared';
   selector: 'mj-component-studio-resource',
   template: `
     <div class="resource-container">
-      <mj-component-studio-dashboard></mj-component-studio-dashboard>
+      <mj-component-studio-dashboard [ParentTabId]="getTabId() || null"></mj-component-studio-dashboard>
     </div>
   `,
   styles: [`
@@ -35,6 +35,9 @@ import { BaseResourceComponent } from '@memberjunction/ng-shared';
   `]
 })
 export class ComponentStudioResourceComponent extends BaseResourceComponent implements OnInit {
+  public get TabId(): string | undefined {
+    return this.getTabId();
+  }
 
   ngOnInit(): void {
     super.ngOnInit();

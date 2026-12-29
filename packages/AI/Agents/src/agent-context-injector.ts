@@ -1,7 +1,9 @@
-import { EntityInfo, IsVerboseLoggingEnabled, LogError, LogStatus, ProjectEntityValueRowsForUser, UserInfo } from "@memberjunction/core";
+import { EntityInfo, type IMetadataProvider, IsVerboseLoggingEnabled, LogError, LogStatus, ProjectEntityValueRowsForUser, UserInfo } from "@memberjunction/core";
 import { ToEpochMs, UUIDsEqual, UUIDSet } from "@memberjunction/global";
 import { MJAIAgentNoteEntity, MJAIAgentExampleEntity, MJAIAgentNoteTypeEntity, IsInjectableNoteStatus } from "@memberjunction/core-entities";
 import { AIEngine, NoteEmbeddingMetadata, NoteMatchResult, ExampleEmbeddingMetadata, ExampleMatchResult } from "@memberjunction/aiengine";
+import { GetProviderScopedAIEngine, IsEngineBoundToProvider } from "./learning/CanonProviderCatalogCache";
+import { LoadSecondaryProviderExamples, LoadSecondaryProviderNotesAndTypes } from "./learning/CanonProviderMemoryLoader";
 import { SecondaryScopeConfig, SecondaryDimension, SecondaryScopeValue } from "@memberjunction/ai-core-plus";
 import type { MJAIAgentRunStepEntityExtended } from "@memberjunction/ai-core-plus";
 import { RerankerConfiguration, RerankerService } from "@memberjunction/ai-reranker";
@@ -94,6 +96,8 @@ export interface GetNotesParams {
      * (or created for `userId`) receives the Dynamic Lane's in-conversation boost (Finding 61).
      */
     conversationId?: string;
+    /** Executing metadata provider; secondary providers never read primary AIEngine memory caches (Astra R14-H1). */
+    provider?: IMetadataProvider;
 }
 
 /**
@@ -131,6 +135,8 @@ export interface GetExamplesParams {
     observability?: NotesObservabilityOptions;
     /** Inject only shared examples (no `UserID`). See {@link GetNotesParams.SharedOnly}. */
     SharedOnly?: boolean;
+    /** Executing metadata provider; secondary providers never read primary AIEngine memory caches (Astra R14-H1). */
+    provider?: IMetadataProvider;
 }
 
 /** The note fields the injected prompt text is built from; a field the reader may not read is absent. */
@@ -152,26 +158,21 @@ export class AgentContextInjector {
      * Implements multi-dimensional scoping and injection strategy.
      */
     async GetNotesForContext(params: GetNotesParams): Promise<MJAIAgentNoteEntity[]> {
-        // Use semantic search if strategy is 'Relevant'
-        if (params.strategy === 'Relevant' && params.currentInput) {
+        const isSecondary = Boolean(params.provider && !IsEngineBoundToProvider(AIEngine.Instance, params.provider));
+        // Semantic search uses primary-scoped vector index only (Astra R14-H1).
+        if (!isSecondary && params.strategy === 'Relevant' && params.currentInput) {
             return await this.getNotesViaSemanticSearch(params);
         }
-
-        // Otherwise use database query with scoping
         return await this.queryNotesWithScoping(params);
     }
 
-    /**
-     * Retrieve examples for a specific agent execution context.
-     * Implements multi-dimensional scoping and injection strategy.
-     */
+    /** Retrieve examples for an agent execution context with multi-dimensional scoping. */
     async GetExamplesForContext(params: GetExamplesParams): Promise<MJAIAgentExampleEntity[]> {
-        // Use semantic search if strategy is 'Semantic'
-        if (params.strategy === 'Semantic' && params.currentInput) {
+        const isSecondary = Boolean(params.provider && !IsEngineBoundToProvider(AIEngine.Instance, params.provider));
+        // Semantic search uses primary-scoped vector index only (Astra R14-H1).
+        if (!isSecondary && params.strategy === 'Semantic' && params.currentInput) {
             return await this.getExamplesViaSemanticSearch(params);
         }
-
-        // Otherwise use database query with scoping
         return await this.queryExamplesWithScoping(params);
     }
 
@@ -488,12 +489,14 @@ export class AgentContextInjector {
         if (params.maxNotes <= 0) {
             return [];
         }
-        const filtered = this.filterNotesByScoping(AIEngine.Instance.AgentNotes ?? [], params);
+        const isSecondary = Boolean(params.provider && !IsEngineBoundToProvider(AIEngine.Instance, params.provider));
+        const { Notes: allNotes, NoteTypes: noteTypes } = isSecondary
+            ? await LoadSecondaryProviderNotesAndTypes(params.provider!, params.contextUser)
+            : { Notes: AIEngine.Instance.AgentNotes ?? [], NoteTypes: AIEngine.Instance.AgentNoteTypes ?? [] };
+        const filtered = this.filterNotesByScoping(allNotes, params);
         if (filtered.length === 0) {
             return [];
         }
-
-        const noteTypes = AIEngine.Instance.AgentNoteTypes ?? [];
         const canonBudget = ResolveCanonBudget(params.maxNotes, params.maxCanonNotes);
         const canonSelected = canonBudget > 0
             ? this.sortCanonNotesForScoping(filtered.filter(n => IsCanonicalApprovedNote(n)), params.strategy, noteTypes).slice(0, canonBudget)
@@ -529,14 +532,13 @@ export class AgentContextInjector {
      * already uses), so notes and examples share one in-memory scoping definition.
      */
     protected filterNotesByScoping(notes: MJAIAgentNoteEntity[], params: GetNotesParams): MJAIAgentNoteEntity[] {
-        // Walk BaseAgentID prototype ancestors so org/agent-wide notes (UserID == null) authored on
-        // prototype templates flow down live to derived instances, while per-user notes
-        // (UserID != null) remain strictly isolated per instance (e.g., Pepper vs Cato).
+        // Walk BaseAgentID prototype ancestors on the executing provider's catalog (Astra R14-H1).
+        const catalogEngine = params.provider && !IsEngineBoundToProvider(AIEngine.Instance, params.provider)
+            ? GetProviderScopedAIEngine(params.provider, params.contextUser)
+            : AIEngine.Instance;
         const ancestorAgentIdSet = new UUIDSet(
-            params.agentId && typeof AIEngine.Instance.GetAgentInheritanceChain === 'function'
-                ? AIEngine.Instance.GetAgentInheritanceChain(params.agentId)
-                      .slice(0, -1)
-                      .map(a => a.ID)
+            params.agentId && typeof catalogEngine.GetAgentInheritanceChain === 'function'
+                ? catalogEngine.GetAgentInheritanceChain(params.agentId).slice(0, -1).map(a => a.ID)
                 : []
         );
 
@@ -574,8 +576,10 @@ export class AgentContextInjector {
      * Query examples using multi-dimensional scoping priority
      */
     private async queryExamplesWithScoping(params: GetExamplesParams): Promise<MJAIAgentExampleEntity[]> {
-        // Use cached data from AIEngine instead of database query
-        const allExamples = AIEngine.Instance.AgentExamples;
+        const isSecondary = Boolean(params.provider && !IsEngineBoundToProvider(AIEngine.Instance, params.provider));
+        const allExamples = isSecondary
+            ? await LoadSecondaryProviderExamples(params.provider!, params.contextUser)
+            : (AIEngine.Instance.AgentExamples ?? []);
 
         // Filter examples matching our scoping criteria
         const filtered = this.filterExamplesByScoping(allExamples, params);

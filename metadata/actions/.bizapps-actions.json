@@ -1292,6 +1292,9 @@
   {
     "fields": {
       "Name": "HubSpot - Get Activities by Contact",
+      "Config": {
+        "sideEffectLevel": "read"
+      },
       "Description": "Retrieves all activities (calls, emails, meetings, notes) for a contact",
       "CategoryID": "@lookup:MJ: Action Categories.Name=HubSpot&Parent=CRM",
       "DriverClass": "GetActivitiesByContactAction",
@@ -1496,8 +1499,8 @@
       "ID": "4AC8433E-F36B-1410-8DB6-00021F8B792E"
     },
     "sync": {
-      "lastModified": "2026-02-13T21:08:55.363Z",
-      "checksum": "adbb0aaa80de2b7bbe88c39685e99bf9a5ed521e0451a1378cc48d93116f7173"
+      "lastModified": "2026-12-10T03:03:40.661Z",
+      "checksum": "2485e63cf7b6053ed541ec8c9671375bbb937a47cd31e00f105616b3cfccab14"
     }
   },
   {
@@ -1778,6 +1781,9 @@
   {
     "fields": {
       "Name": "LearnWorlds - Get User Details",
+      "Config": {
+        "sideEffectLevel": "read"
+      },
       "Description": "Retrieves detailed information about a LearnWorlds user",
       "CategoryID": "@lookup:MJ: Action Categories.Name=LearnWorlds&Parent=LMS",
       "DriverClass": "GetLearnWorldsUserDetailsAction",
@@ -1951,13 +1957,16 @@
       "ID": "64C8433E-F36B-1410-8DB6-00021F8B792E"
     },
     "sync": {
-      "lastModified": "2026-02-27T03:51:01.107Z",
-      "checksum": "843cf1dcad73000afd783d3f6e4f97153d4fb72a6b7115777ddc8be49c0340d8"
+      "lastModified": "2026-12-10T03:03:40.687Z",
+      "checksum": "386c59affa4ccccfb9666ca932d0333c12af246fe9b4cc99e983147b14675520"
     }
   },
   {
     "fields": {
       "Name": "LearnWorlds - Get User Enrollments",
+      "Config": {
+        "sideEffectLevel": "read"
+      },
       "Description": "Retrieves all course enrollments for a specific user",
       "CategoryID": "@lookup:MJ: Action Categories.Name=LearnWorlds&Parent=LMS",
       "DriverClass": "GetUserEnrollmentsAction",
@@ -2222,13 +2231,16 @@
       "ID": "66C8433E-F36B-1410-8DB6-00021F8B792E"
     },
     "sync": {
-      "lastModified": "2026-02-13T21:08:55.368Z",
-      "checksum": "4fa7253b85fdff1032d050f4b9551befd19c626f1609348c2d1e455cb2b82339"
+      "lastModified": "2026-12-10T03:03:40.705Z",
+      "checksum": "24cb2fae6ba0dbe933212d7996080ed9d2a19bbf7f6023a638aeed6a35e1f8e4"
     }
   },
   {
     "fields": {
       "Name": "LearnWorlds - Get Courses",
+      "Config": {
+        "sideEffectLevel": "read"
+      },
       "Description": "Retrieves available courses from LearnWorlds",
       "CategoryID": "@lookup:MJ: Action Categories.Name=LearnWorlds&Parent=LMS",
       "DriverClass": "GetLearnWorldsCoursesAction",
@@ -2656,13 +2668,16 @@
       "ID": "68C8433E-F36B-1410-8DB6-00021F8B792E"
     },
     "sync": {
-      "lastModified": "2026-02-27T03:51:01.122Z",
-      "checksum": "eb895cb373fdbc6576e7552fdb1f0d0f6bea8979042a404e26610cc68fa03422"
+      "lastModified": "2026-12-10T03:03:40.720Z",
+      "checksum": "d46982d85d5f89df8ff719222beb2c4aa0856aaa5d5225c2fe33b1344ad3c634"
     }
   },
   {
     "fields": {
       "Name": "LearnWorlds - Get Course Details",
+      "Config": {
+        "sideEffectLevel": "read"
+      },
       "Description": "Retrieves detailed information about a specific course",
       "CategoryID": "@lookup:MJ: Action Categories.Name=LearnWorlds&Parent=LMS",
       "DriverClass": "GetLearnWorldsCourseDetailsAction",
@@ -2855,13 +2870,16 @@
       "ID": "6AC8433E-F36B-1410-8DB6-00021F8B792E"
     },
     "sync": {
-      "lastModified": "2026-02-27T03:51:01.136Z",
-      "checksum": "32ac71ab883bd8a372c3e1d701254a683329fd3980acc59a569e8b10d828ad9c"
+      "lastModified": "2026-12-10T03:03:40.734Z",
+      "checksum": "8ed8774df38586fd520b4483e26ed747da877a7baa4effa8fb23679223efaeb4"
     }
   },
   {
     "fields": {
       "Name": "LearnWorlds - Get User Progress",
+      "Config": {
+        "sideEffectLevel": "read"
+      },
       "Description": "Gets a user's progress in a specific course",
       "CategoryID": "@lookup:MJ: Action Categories.Name=LearnWorlds&Parent=LMS",
       "DriverClass": "GetLearnWorldsUserProgressAction",
@@ -3053,8 +3071,8 @@
       "ID": "6CC8433E-F36B-1410-8DB6-00021F8B792E"
     },
     "sync": {
-      "lastModified": "2026-02-27T03:51:01.149Z",
-      "checksum": "508bd05e787f13aceabab592b9a5cafc5d33da8df41f6a60807702d513f0e9aa"
+      "lastModified": "2026-12-10T03:03:40.748Z",
+      "checksum": "4f0591bd64953ce9ab8fc3747b96dc079b99a11c22938f082d95c593471f6564"
     }
   },
   {
@@ -3331,6 +3349,9 @@
   {
     "fields": {
       "Name": "LearnWorlds - Get Certificates",
+      "Config": {
+        "sideEffectLevel": "read"
+      },
       "Description": "Retrieves certificates earned by a user",
       "CategoryID": "@lookup:MJ: Action Categories.Name=LearnWorlds&Parent=LMS",
       "DriverClass": "GetCertificatesAction",
@@ -3612,13 +3633,16 @@
       "ID": "70C8433E-F36B-1410-8DB6-00021F8B792E"
     },
     "sync": {
-      "lastModified": "2026-02-13T21:08:55.555Z",
-      "checksum": "9bd21dd6ee53c6c8b5a2e7ee54eeb45df1969ea1593cb1f5fa8e7e936709eeb0"
+      "lastModified": "2026-12-10T03:03:40.768Z",
+      "checksum": "fc0b89a8276fd10e8a8d1f95848f1f7012c09c3d8615d22bf2d19d92854f68c1"
     }
   },
   {
     "fields": {
       "Name": "LearnWorlds - Get Course Analytics",
+      "Config": {
+        "sideEffectLevel": "read"
+      },
       "Description": "Retrieves analytics data for a course including enrollments and completion rates",
       "CategoryID": "@lookup:MJ: Action Categories.Name=LearnWorlds&Parent=LMS",
       "DriverClass": "GetCourseAnalyticsAction",
@@ -3844,13 +3868,16 @@
       "ID": "72C8433E-F36B-1410-8DB6-00021F8B792E"
     },
     "sync": {
-      "lastModified": "2026-02-13T21:08:55.556Z",
-      "checksum": "8dd7742610aca44940c96a52e23175a4655564e8e362568dc0dd64436e911fc8"
+      "lastModified": "2026-12-10T03:03:40.785Z",
+      "checksum": "831ae7d46fb0232b105fd5f8d070da13ee64ed8a1faa00745a4b604441031fea"
     }
   },
   {
     "fields": {
       "Name": "LearnWorlds - Get Users",
+      "Config": {
+        "sideEffectLevel": "read"
+      },
       "Description": "Retrieves a list of users from LearnWorlds with filtering options",
       "CategoryID": "@lookup:MJ: Action Categories.Name=LearnWorlds&Parent=LMS",
       "DriverClass": "GetLearnWorldsUsersAction",
@@ -4168,13 +4195,16 @@
       "ID": "75C8433E-F36B-1410-8DB6-00021F8B792E"
     },
     "sync": {
-      "lastModified": "2026-02-27T03:51:01.375Z",
-      "checksum": "4247e2a836095b88309d4e6615fdf12b63ad2767ad143d7d4d0c74dd8c9f3ce4"
+      "lastModified": "2026-12-10T03:03:40.799Z",
+      "checksum": "69d0a2425648328000c2af9b9d399e552f8c6baf845efb1a7b506df0dd8317f6"
     }
   },
   {
     "fields": {
       "Name": "LearnWorlds - Get Quiz Results",
+      "Config": {
+        "sideEffectLevel": "read"
+      },
       "Description": "Retrieves quiz results for a user across courses",
       "CategoryID": "@lookup:MJ: Action Categories.Name=LearnWorlds&Parent=LMS",
       "DriverClass": "GetQuizResultsAction",
@@ -4512,8 +4542,8 @@
       "ID": "79C8433E-F36B-1410-8DB6-00021F8B792E"
     },
     "sync": {
-      "lastModified": "2026-02-13T21:08:55.558Z",
-      "checksum": "53c0c1f02fc521cc41063ebc082005e05e0e04b93ff7a4e294f7fefd50835245"
+      "lastModified": "2026-12-10T03:03:40.812Z",
+      "checksum": "058b536a5e2980497f6f4cad9926a4b332125637fd826c68195b68706c6dcbec"
     }
   },
   {
@@ -4845,6 +4875,9 @@
   {
     "fields": {
       "Name": "LearnWorlds - Get Bulk Data",
+      "Config": {
+        "sideEffectLevel": "read"
+      },
       "Description": "Orchestrates bulk data retrieval from LearnWorlds, fetching users, courses, bundles, enrollments, progress, certificates, and quiz results into a single sync payload",
       "CategoryID": "@lookup:MJ: Action Categories.Name=LearnWorlds&Parent=LMS",
       "DriverClass": "GetLearnWorldsBulkDataAction",
@@ -5139,13 +5172,16 @@
       "ID": "D8DF07CA-BB03-4CD6-A5E1-A89961E57C21"
     },
     "sync": {
-      "lastModified": "2026-02-27T03:51:01.322Z",
-      "checksum": "7bcc06d382d0b3c6ae7df971160eec4d5d450a2f46475afdcd79e71330117030"
+      "lastModified": "2026-12-10T03:03:40.836Z",
+      "checksum": "84ef928c0a882f528c7b95875cfa36e575c7ad71f6b5edc73e760c9694a1d3b3"
     }
   },
   {
     "fields": {
       "Name": "LearnWorlds - Get Bundles",
+      "Config": {
+        "sideEffectLevel": "read"
+      },
       "Description": "Retrieves course bundles from LearnWorlds with optional search filtering",
       "CategoryID": "@lookup:MJ: Action Categories.Name=LearnWorlds&Parent=LMS",
       "DriverClass": "GetBundlesAction",
@@ -5299,8 +5335,8 @@
       "ID": "AD9E61C5-B22B-4A52-867E-8E0C017C065B"
     },
     "sync": {
-      "lastModified": "2026-02-27T03:51:01.334Z",
-      "checksum": "2be654922bcd23df274224e9c1cb8fd8073da3c9f79670c2bca65e89a3bc4423"
+      "lastModified": "2026-12-10T03:03:40.850Z",
+      "checksum": "c6360b0c2b74a4deda6ca42cb63915887fd2d6767133e02c7ff758d2eb5f765f"
     }
   },
   {
@@ -6196,6 +6232,9 @@
   {
     "fields": {
       "Name": "QuickBooks - Get GL Codes",
+      "Config": {
+        "sideEffectLevel": "read"
+      },
       "Description": "Retrieves general ledger codes/chart of accounts from QuickBooks",
       "CategoryID": "@lookup:MJ: Action Categories.Name=QuickBooks&Parent=Accounting",
       "DriverClass": "GetGLCodesAction",
@@ -6365,13 +6404,16 @@
       "ID": "7DC8433E-F36B-1410-8DB6-00021F8B792E"
     },
     "sync": {
-      "lastModified": "2026-02-13T21:08:55.560Z",
-      "checksum": "f9be67efedcb1c538ffd18e0bbe595f25c3f4510e51f7eef430c07690da2b38f"
+      "lastModified": "2026-12-10T03:03:40.885Z",
+      "checksum": "7b3f974d0d5f22434dd7340d9fa2a7b8cef394e7fb7d6d6f50933a4aeba4728d"
     }
   },
   {
     "fields": {
       "Name": "QuickBooks - Get Account Balances",
+      "Config": {
+        "sideEffectLevel": "read"
+      },
       "Description": "Retrieves account balances from QuickBooks as of a specific date",
       "CategoryID": "@lookup:MJ: Action Categories.Name=QuickBooks&Parent=Accounting",
       "DriverClass": "GetAccountBalancesAction",
@@ -6560,13 +6602,16 @@
       "ID": "81C8433E-F36B-1410-8DB6-00021F8B792E"
     },
     "sync": {
-      "lastModified": "2026-02-13T21:08:55.562Z",
-      "checksum": "7320bfbc43dd8c4081d0a718ca8dbb1229ad1f521599fa5489bad40b71557abd"
+      "lastModified": "2026-12-10T03:03:40.900Z",
+      "checksum": "a4d6f1e43fba342182a8c461e8b2df8ebb7e6ef91a324c05230c363ed9cda845"
     }
   },
   {
     "fields": {
       "Name": "QuickBooks - Get Transactions",
+      "Config": {
+        "sideEffectLevel": "read"
+      },
       "Description": "Retrieves transactions from QuickBooks for a date range",
       "CategoryID": "@lookup:MJ: Action Categories.Name=QuickBooks&Parent=Accounting",
       "DriverClass": "GetTransactionsAction",
@@ -6806,13 +6851,16 @@
       "ID": "85C8433E-F36B-1410-8DB6-00021F8B792E"
     },
     "sync": {
-      "lastModified": "2026-02-13T21:08:55.563Z",
-      "checksum": "7137f93ed62106de90f2a9d52e4b522e6102f67430ac9d2dc476c3167160e82f"
+      "lastModified": "2026-12-10T03:03:40.914Z",
+      "checksum": "3b722f4d5f06af26d93d20def056522402656a50c2e5fd335818c2fc34c86f5f"
     }
   },
   {
     "fields": {
       "Name": "Business Central - Get Customers",
+      "Config": {
+        "sideEffectLevel": "read"
+      },
       "Description": "Retrieves customers from Microsoft Dynamics 365 Business Central",
       "CategoryID": "@lookup:MJ: Action Categories.Name=Business Central&Parent=Accounting",
       "DriverClass": "GetCustomersAction",
@@ -7018,13 +7066,16 @@
       "ID": "89C8433E-F36B-1410-8DB6-00021F8B792E"
     },
     "sync": {
-      "lastModified": "2026-02-13T21:08:55.564Z",
-      "checksum": "cf52dfdb78e469a6c8f6f835b74c07f1b7360c71aaf7869959826bbc0f1f4451"
+      "lastModified": "2026-12-10T03:03:40.936Z",
+      "checksum": "140f1485f6e071b4466336909ab9cb2c76cad27ed3c88affae7e2057a1bf7102"
     }
   },
   {
     "fields": {
       "Name": "Business Central - Get General Ledger Entries",
+      "Config": {
+        "sideEffectLevel": "read"
+      },
       "Description": "Retrieves general ledger entries from Business Central",
       "CategoryID": "@lookup:MJ: Action Categories.Name=Business Central&Parent=Accounting",
       "DriverClass": "GetGeneralLedgerEntriesAction",
@@ -7264,13 +7315,16 @@
       "ID": "8DC8433E-F36B-1410-8DB6-00021F8B792E"
     },
     "sync": {
-      "lastModified": "2026-02-13T21:08:55.566Z",
-      "checksum": "c5911f4469a50a6e07b681ed87956c063182d332948661b6ab2f6cdbc802229d"
+      "lastModified": "2026-12-10T03:03:40.950Z",
+      "checksum": "41589bed38c9a1b4388fb8ffd9a8ea62a70ff70d480c4df6d8daf2f4a40fb92c"
     }
   },
   {
     "fields": {
       "Name": "Business Central - Get GL Accounts",
+      "Config": {
+        "sideEffectLevel": "read"
+      },
       "Description": "Retrieves chart of GL accounts from Business Central",
       "CategoryID": "@lookup:MJ: Action Categories.Name=Business Central&Parent=Accounting",
       "DriverClass": "GetGLAccountsAction",
@@ -7493,13 +7547,16 @@
       "ID": "91C8433E-F36B-1410-8DB6-00021F8B792E"
     },
     "sync": {
-      "lastModified": "2026-02-13T21:08:55.601Z",
-      "checksum": "96f87b8f4ac473cf440aa49578d61d7991b78a66906422848d1b8d82470db7ee"
+      "lastModified": "2026-12-10T03:03:40.964Z",
+      "checksum": "3c209944fa86ef57e53ec72bd5d1fba2375d69029f54b1793b8328f1c76e0065"
     }
   },
   {
     "fields": {
       "Name": "Business Central - Get Sales Invoices",
+      "Config": {
+        "sideEffectLevel": "read"
+      },
       "Description": "Retrieves sales invoices from Business Central with filtering options",
       "CategoryID": "@lookup:MJ: Action Categories.Name=Business Central&Parent=Accounting",
       "DriverClass": "GetSalesInvoicesAction",
@@ -7777,8 +7834,8 @@
       "ID": "95C8433E-F36B-1410-8DB6-00021F8B792E"
     },
     "sync": {
-      "lastModified": "2026-02-13T21:08:55.602Z",
-      "checksum": "b5b228587075bea3370d89e94d85502daf43a6f71c90b5047758bfb97ed3ef41"
+      "lastModified": "2026-12-10T03:03:40.978Z",
+      "checksum": "94512e4b8c3a5314035ae3a0141cd6f0f17184e264fd84945d53cc130191ffbd"
     }
   },
   {
@@ -8193,6 +8250,9 @@
   {
     "fields": {
       "Name": "GetChartOfAccounts",
+      "Config": {
+        "sideEffectLevel": "read"
+      },
       "Description": "Retrieves the chart of accounts from the company's ERP (Business Central and QuickBooks Online).",
       "CategoryID": "@lookup:MJ: Action Categories.Name=Accounting&Parent=Business Apps",
       "DriverClass": "GetChartOfAccounts",
@@ -8646,13 +8706,16 @@
       "ID": "FAB75C52-0882-4945-8C90-3B308CE6672F"
     },
     "sync": {
-      "lastModified": "2026-11-01T22:53:23.734Z",
-      "checksum": "97e61037d427080c1c04ce77c3a49666e881fa8ad1f74b72edc475df20f1818c"
+      "lastModified": "2026-12-10T03:03:40.999Z",
+      "checksum": "5cd9585b48aebd6314d0e596e1ed23b9ab599bdf48b63868d956a7c1f0bcd75b"
     }
   },
   {
     "fields": {
       "Name": "GetAccountBalances",
+      "Config": {
+        "sideEffectLevel": "read"
+      },
       "Description": "Retrieves account balances from the company's ERP (Business Central and QuickBooks Online) as of a given date.",
       "CategoryID": "@lookup:MJ: Action Categories.Name=Accounting&Parent=Business Apps",
       "DriverClass": "GetAccountBalances",
@@ -9071,13 +9134,16 @@
       "ID": "1D05CA04-71AD-4A21-BC01-8AF0A0376458"
     },
     "sync": {
-      "lastModified": "2026-11-01T22:53:23.757Z",
-      "checksum": "8f9188a8be9718a3c64e474a411f666bc0035305ce6e245934c73d52154eea1a"
+      "lastModified": "2026-12-10T03:03:41.015Z",
+      "checksum": "2190c362250a31a0799875eb01184642067d8eb2dd1f39944a64afd209deeae8"
     }
   },
   {
     "fields": {
       "Name": "GetDimensions",
+      "Config": {
+        "sideEffectLevel": "read"
+      },
       "Description": "Retrieves dimensions and dimension values from the company's ERP (Business Central and QuickBooks Online): Business Central dimensions, QuickBooks classes and departments.",
       "CategoryID": "@lookup:MJ: Action Categories.Name=Accounting&Parent=Business Apps",
       "DriverClass": "GetDimensions",
@@ -9316,13 +9382,16 @@
       "ID": "129CA399-8063-4A4E-A58E-6A4FBA835E6F"
     },
     "sync": {
-      "lastModified": "2026-11-01T22:53:23.780Z",
-      "checksum": "789c47dd62b3cbcf81ffb6cd3e37e3ecfd4d071ab71c9dff466ff0d8c956df0f"
+      "lastModified": "2026-12-10T03:03:41.029Z",
+      "checksum": "3aea7c6b62309e76821747d46cf81a68f3a3a3c476d59ba8ef0ebfce11df4826"
     }
   },
   {
     "fields": {
       "Name": "GetGLEntries",
+      "Config": {
+        "sideEffectLevel": "read"
+      },
       "Description": "Retrieves general ledger entries / transactions from the company's ERP (Business Central and QuickBooks Online).",
       "CategoryID": "@lookup:MJ: Action Categories.Name=Accounting&Parent=Business Apps",
       "DriverClass": "GetGLEntries",
@@ -9828,13 +9897,16 @@
       "ID": "17E4D9A0-D3C1-4DFD-AB8D-441454E2233F"
     },
     "sync": {
-      "lastModified": "2026-11-01T22:53:23.801Z",
-      "checksum": "73d7a222cd5487c6dd728f6c3a69a8c8fef7d1a636d9da801ca3fc05f633c3ea"
+      "lastModified": "2026-12-10T03:03:41.045Z",
+      "checksum": "2d81b2fb75a42eb2e96a0868d75cd9196b094cafd9948bcf8832f48e9c437908"
     }
   },
   {
     "fields": {
       "Name": "GetCustomers",
+      "Config": {
+        "sideEffectLevel": "read"
+      },
       "Description": "Retrieves customers from the company's ERP (Business Central).",
       "CategoryID": "@lookup:MJ: Action Categories.Name=Accounting&Parent=Business Apps",
       "DriverClass": "GetCustomers",
@@ -10255,13 +10327,16 @@
       "ID": "84D5102E-A2A2-4775-A482-82EEDA5BE065"
     },
     "sync": {
-      "lastModified": "2026-11-01T22:53:23.824Z",
-      "checksum": "0ae14c1ae954a4fc5ca5038e4e5a410b3bc9348a07903f1421ee2dbaa2b8ea19"
+      "lastModified": "2026-12-10T03:03:41.061Z",
+      "checksum": "86eb6c18460da28c59912cce8cac04e1cf79f171ddfdc5dd4b1dd8366f18285e"
     }
   },
   {
     "fields": {
       "Name": "GetSalesInvoices",
+      "Config": {
+        "sideEffectLevel": "read"
+      },
       "Description": "Retrieves sales invoices from the company's ERP (Business Central).",
       "CategoryID": "@lookup:MJ: Action Categories.Name=Accounting&Parent=Business Apps",
       "DriverClass": "GetSalesInvoices",
@@ -10735,8 +10810,8 @@
       "ID": "403220D7-DE3E-4408-83B4-0000A7C7DCE4"
     },
     "sync": {
-      "lastModified": "2026-11-01T22:53:23.846Z",
-      "checksum": "ee73f48e5d9d0b2fd8d721e19423a56af3fdf7b72c87d8ccdaef1b86c314a6d8"
+      "lastModified": "2026-12-10T03:03:41.077Z",
+      "checksum": "a3ee1dabbabcd0336417692f95e2ceb4046657821b2f574c7e186de079135bf5"
     }
   }
 ]

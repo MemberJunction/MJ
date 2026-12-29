@@ -12,8 +12,15 @@
  */
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 
+const mockGetSkillsForAgent = vi.fn().mockReturnValue([]);
+
 vi.mock('@memberjunction/ai-engine-base', () => ({
-    AIEngineBase: { Instance: { GetAgentConfigurationPresets: vi.fn().mockReturnValue([]) } },
+    AIEngineBase: {
+        Instance: {
+            GetAgentConfigurationPresets: vi.fn().mockReturnValue([]),
+            GetSkillsForAgent: (...args: unknown[]) => mockGetSkillsForAgent(...args),
+        },
+    },
     AIAgentPermissionHelper: { HasPermission: vi.fn().mockResolvedValue(true) },
     AISkillPermissionHelper: { HasPermission: vi.fn().mockResolvedValue(true) },
 }));
@@ -37,8 +44,11 @@ const CURRENT_USER = { ID: 'user-me', Name: 'Me Myself', Email: 'me@example.com'
 
 interface EngineCaches {
     agentsCache: unknown[];
+    restrictedAgentsCache: unknown[];
     usersCache: unknown[];
     entitiesCache: unknown[];
+    skillsCache: unknown[];
+    currentUser: unknown;
 }
 
 function names(list: MentionSuggestion[], type: 'agent' | 'user'): string[] {
@@ -49,11 +59,16 @@ describe('MentionAutocomplete — per-composer scope on the @ list', () => {
     let engine: MentionAutocomplete;
 
     beforeEach(() => {
+        mockGetSkillsForAgent.mockReset();
+        mockGetSkillsForAgent.mockReturnValue([]);
         engine = MentionAutocomplete.Instance;
         const caches = engine as unknown as EngineCaches;
         caches.agentsCache = [RESEARCH, WRITER, CODER];
+        caches.restrictedAgentsCache = [];
         caches.usersCache = [CURRENT_USER];
         caches.entitiesCache = [];
+        caches.skillsCache = [];
+        caches.currentUser = CURRENT_USER;
     });
 
     it('with no scope, offers every runnable agent and the current user (unchanged)', () => {
@@ -120,5 +135,106 @@ describe('MentionAutocomplete — per-composer scope on the @ list', () => {
         ];
         const hash = engine.GetSuggestions('', true, '#', null, { AllowedAgentIDs: [], People: [] });
         expect(hash.map((s) => s.name)).toEqual(['Accounts']);
+    });
+
+    it('surfaces restricted agents ONLY when scope.AllowedAgentIDs explicitly grants them', () => {
+        const SPACE_AGENT = {
+            ID: '9E6D761A-197A-40AF-995B-3D3DD9BD7B9E',
+            Name: 'Collaboration Space Agent',
+            Description: 'Space assistant',
+            IconClass: 'fa-solid fa-users-viewfinder',
+            LogoURL: null,
+            IsRestricted: true,
+        };
+        (engine as unknown as EngineCaches).restrictedAgentsCache = [SPACE_AGENT];
+
+        // Unscoped global chat MUST NOT see restricted agents
+        expect(names(engine.GetSuggestions('', true, '@'), 'agent')).not.toContain('Collaboration Space Agent');
+        expect(engine.GetAvailableAgents().map((a) => a.Name)).not.toContain('Collaboration Space Agent');
+
+        // Scoped host explicitly granting the restricted agent DOES see it (with Chat Default boost)
+        const scoped = engine.GetSuggestions('', true, '@', null, {
+            AllowedAgentIDs: [SPACE_AGENT.ID.toLowerCase()],
+            DefaultChatAgentID: SPACE_AGENT.ID,
+        });
+        expect(names(scoped, 'agent')).toEqual(['Collaboration Space Agent']);
+        expect(scoped[0].isDefaultChatAgent).toBe(true);
+        expect(scoped[0].group).toBe('frequent');
+
+        // Shared filter also surfaces it
+        const sharedOnly = engine.GetSuggestions('', true, '@', null, {
+            AllowedAgentIDs: [SPACE_AGENT.ID],
+            PopulationFilter: 'shared',
+        });
+        expect(names(sharedOnly, 'agent')).toEqual(['Collaboration Space Agent']);
+    });
+
+    it('intersects /skill suggestions for an explicitly permitted restricted target agent (MJ-P1-4)', () => {
+        const SPACE_AGENT = {
+            ID: '9E6D761A-197A-40AF-995B-3D3DD9BD7B9E',
+            Name: 'Collaboration Space Agent',
+            IsRestricted: true,
+        };
+        const SKILL_A = { ID: '11111111-0000-0000-0000-000000000001', Name: 'Summarize', Description: 'Summary skill', IconClass: null, Color: null };
+        const SKILL_B = { ID: '22222222-0000-0000-0000-000000000002', Name: 'SQL Query', Description: 'SQL skill', IconClass: null, Color: null };
+        const SKILL_C = { ID: '33333333-0000-0000-0000-000000000003', Name: 'Hidden Skill', Description: 'Not user runnable', IconClass: null, Color: null };
+
+        const caches = engine as unknown as EngineCaches;
+        caches.restrictedAgentsCache = [SPACE_AGENT];
+        caches.skillsCache = [SKILL_A, SKILL_B];
+
+        // Restricted agent only accepts SKILL_B and SKILL_C (user can only run SKILL_A & SKILL_B)
+        mockGetSkillsForAgent.mockImplementation((agent: { ID: string }) =>
+            agent.ID === SPACE_AGENT.ID ? [SKILL_B, SKILL_C] : [SKILL_A]
+        );
+
+        const narrowed = engine.GetSuggestions('', true, '/', SPACE_AGENT.ID.toLowerCase());
+        expect(mockGetSkillsForAgent).toHaveBeenCalledWith(SPACE_AGENT);
+        expect(narrowed.map((s) => s.name)).toEqual(['SQL Query']);
+
+        // Unknown target agent falls back to the user's full runnable skill catalog
+        const unknownTarget = engine.GetSuggestions('', true, '/', '00000000-0000-0000-0000-000000000000');
+        expect(unknownTarget.map((s) => s.name)).toEqual(['SQL Query', 'Summarize']);
+    });
+
+    it('HasMyAgentsInScope checks the un-truncated scoped set across agentsCache and restrictedAgentsCache (MJ-P1-3)', () => {
+        const MY_PUBLIC_AGENT = {
+            ID: 'BBBBBBBB-0000-0000-0000-000000000001',
+            Name: 'My Public Helper',
+            BaseAgentID: RESEARCH.ID,
+            OwnerUserID: CURRENT_USER.ID.toUpperCase(),
+        };
+        const MY_RESTRICTED_AGENT = {
+            ID: 'BBBBBBBB-0000-0000-0000-000000000002',
+            Name: 'My Restricted Space Helper',
+            BaseAgentID: RESEARCH.ID,
+            OwnerUserID: CURRENT_USER.ID,
+            IsRestricted: true,
+        };
+        const OTHER_USERS_DERIVED = {
+            ID: 'BBBBBBBB-0000-0000-0000-000000000003',
+            Name: 'Teammate Agent',
+            BaseAgentID: RESEARCH.ID,
+            OwnerUserID: 'other-user',
+        };
+
+        const caches = engine as unknown as EngineCaches;
+        caches.agentsCache = [RESEARCH, WRITER, OTHER_USERS_DERIVED];
+        caches.restrictedAgentsCache = [MY_RESTRICTED_AGENT];
+
+        // Only restricted personal agent exists — unscoped MUST report false
+        expect(engine.HasMyAgentsInScope()).toBe(false);
+        expect(engine.HasMyAgentsInScope(null)).toBe(false);
+        // Empty allowed list MUST report false
+        expect(engine.HasMyAgentsInScope([])).toBe(false);
+        // Explicit AllowedAgentIDs granting the restricted personal agent reports true (case-insensitive)
+        expect(engine.HasMyAgentsInScope([MY_RESTRICTED_AGENT.ID.toLowerCase()])).toBe(true);
+
+        // Add an unrestricted personal agent beyond many shared agents
+        caches.agentsCache = [RESEARCH, WRITER, OTHER_USERS_DERIVED, MY_PUBLIC_AGENT];
+        expect(engine.HasMyAgentsInScope()).toBe(true);
+        expect(engine.HasMyAgentsInScope([RESEARCH.ID, WRITER.ID])).toBe(false);
+        expect(engine.HasMyAgentsInScope([RESEARCH.ID, MY_PUBLIC_AGENT.ID.toLowerCase()])).toBe(true);
+        expect(engine.HasMyAgentsInScope([])).toBe(false);
     });
 });

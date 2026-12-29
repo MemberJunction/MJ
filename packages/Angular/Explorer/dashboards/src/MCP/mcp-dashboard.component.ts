@@ -11,6 +11,7 @@
 
 import { Component, OnDestroy, ChangeDetectorRef, AfterViewInit, OnInit } from '@angular/core';
 import { Subject, BehaviorSubject, Subscription } from 'rxjs';
+import { BuildTabNavigationTool } from '@memberjunction/ng-ui-components';
 import { takeUntil, debounceTime, distinctUntilChanged } from 'rxjs/operators';
 import { RunView, Metadata, CompositeKey } from '@memberjunction/core';
 import { MJConfirmService } from '@memberjunction/ng-ui-components';
@@ -992,12 +993,10 @@ export class MCPDashboardComponent extends BaseDashboard implements OnInit, Afte
     /** Tools available on EVERY tab: tab switch, search, refresh, clear filters. */
     private buildCommonMCPTools(): MCPAgentTool[] {
         return [
-            {
-                Name: 'SwitchMCPTab',
-                Description: 'Switch the active MCP dashboard tab. Valid tabs: servers, connections, tools, logs.',
-                ParameterSchema: { type: 'object', properties: { tab: { type: 'string', enum: ['servers', 'connections', 'tools', 'logs'] } }, required: ['tab'] },
-                Handler: async (params: Record<string, unknown>) => this.toolSwitchTab(params),
-            },
+            BuildTabNavigationTool('SwitchMCPTab', MCP_TABS, tab => {
+                this.SetActiveTab(tab);
+                this.publishAgentContext();
+            }),
             {
                 Name: 'SearchMCPTools',
                 Description: 'Set the free-text search term applied to the current MCP tab (filters servers/connections/tools/logs by name/description).',
@@ -1164,15 +1163,6 @@ export class MCPDashboardComponent extends BaseDashboard implements OnInit, Afte
     // ----------------------------------------------------------------
     // Tolerant tool handlers (validate input, never throw)
     // ----------------------------------------------------------------
-
-    /** Switch the active tab after validating it. */
-    private toolSwitchTab(params: Record<string, unknown>): AgentToolResult {
-        const v = ValidateEnumParam(params?.['tab'], MCP_TABS, 'tab');
-        if (!v.ok) return v.result;
-        this.SetActiveTab(v.value);
-        this.publishAgentContext();
-        return { Success: true };
-    }
 
     /** Set the dashboard search term. */
     private toolSearch(params: Record<string, unknown>): AgentToolResult {
@@ -3723,24 +3713,13 @@ export class MCPDashboardComponent extends BaseDashboard implements OnInit, Afte
      * @param connectionId - The MCP connection ID requiring OAuth
      */
     public async InitiateOAuthFlow(connectionId: string): Promise<void> {
-        // Store current URL for return after OAuth completion
-        // Store both full URL and path-only version for cross-origin scenarios
-        const currentUrl = window.location.href;
+        // Store current path via UserInfoEngine so OAuthCallbackComponent returns cleanly without browser storage
         const currentPath = window.location.pathname + window.location.search;
-
-        // Store in both localStorage and sessionStorage for redundancy
-        localStorage.setItem('oauth_return_url', currentUrl);
-        localStorage.setItem('oauth_return_path', currentPath);
-        sessionStorage.setItem('oauth_return_url', currentUrl);
-        sessionStorage.setItem('oauth_return_path', currentPath);
-
-        console.log('[MCPDashboard] Stored OAuth return URL:', currentUrl);
-        console.log('[MCPDashboard] Stored OAuth return path:', currentPath);
+        await UserInfoEngine.Instance.SetSetting('mj.mcp.oauthReturnPath.v1', currentPath);
 
         // Initiate OAuth via GraphQL to get the URL with frontend callback
         const result = await this.initiateMCPOAuth(connectionId);
         if (result.Success && result.AuthorizationUrl) {
-            console.log('[MCPDashboard] Redirecting to OAuth provider:', result.AuthorizationUrl);
             window.location.href = result.AuthorizationUrl;
         } else {
             this.ErrorMessage = result.ErrorMessage || 'Failed to initiate OAuth authorization';
@@ -3762,8 +3741,6 @@ export class MCPDashboardComponent extends BaseDashboard implements OnInit, Afte
         ErrorMessage?: string;
     }> {
         try {
-            const { GraphQLDataProvider, gql } = await import('@memberjunction/graphql-dataprovider');
-
             const mutation = gql`
                 mutation InitiateMCPOAuth($input: InitiateMCPOAuthInput!) {
                     InitiateMCPOAuth(input: $input) {

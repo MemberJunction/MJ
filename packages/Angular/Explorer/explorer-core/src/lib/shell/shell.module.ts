@@ -5,6 +5,8 @@ import { ShellComponent } from './shell.component';
 import { AppSwitcherComponent } from './components/header/app-switcher.component';
 import { AppNavComponent } from './components/header/app-nav.component';
 import { NotificationPopoverComponent } from './components/header/notification-popover.component';
+import { NotetakerRecordingPillComponent } from './components/header/notetaker-recording-pill.component';
+import { MeetFloatingPipComponent } from './components/meet-floating-pip/meet-floating-pip.component';
 import { TabContainerComponent } from './components/tabs/tab-container.component';
 import { AppAccessDialogComponent } from './components/dialogs/app-access-dialog.component';
 import { ShellNoAccessComponent } from './components/no-access/shell-no-access.component';
@@ -22,6 +24,9 @@ import { SearchModule } from '@memberjunction/ng-search';
 import { MJDiagnosticsModule } from '@memberjunction/ng-diagnostics';
 // Marks the main content area as a panel a call can share on its own ("This panel").
 import { SharePanelDirective } from '@memberjunction/ng-realtime-media';
+import { RealtimeSessionOverlayComponent } from '@memberjunction/ng-conversations';
+import { AnchorRegistry, DomTourAnchorBridge, MJ_TOUR_HOST, MJToursModule } from '@memberjunction/ng-tours';
+import { EXPLORER_TOUR_ANCHOR_BRIDGE, ExplorerTourHost } from '../tours/explorer-tour-host.service';
 import {
   UserImpersonationBannerComponent,
   UserImpersonationDialogComponent,
@@ -53,12 +58,21 @@ import {
     RecordBarComponent,
     RecordSwitcherSheetComponent,
     SharePanelDirective,
+    RealtimeSessionOverlayComponent,
+    MJToursModule,
     UserImpersonationBannerComponent,
     UserImpersonationDialogComponent,
-    NotificationPopoverComponent
+    NotificationPopoverComponent,
+    NotetakerRecordingPillComponent,
+    MeetFloatingPipComponent
   ],
   providers: [
-    CommandPaletteService
+    CommandPaletteService,
+    { provide: MJ_TOUR_HOST, useExisting: ExplorerTourHost },
+    {
+      provide: EXPLORER_TOUR_ANCHOR_BRIDGE,
+      useFactory: () => new DomTourAnchorBridge({ Registry: AnchorRegistry.Instance }),
+    },
   ],
   exports: [
     ShellComponent,

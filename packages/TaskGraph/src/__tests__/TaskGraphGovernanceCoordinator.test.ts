@@ -9,6 +9,12 @@
  */
 import { randomUUID } from 'node:crypto';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
+
+// Action authorization has its own tests; here every action is runnable.
+vi.mock('@memberjunction/actions-base', async (importOriginal) => ({
+    ...(await importOriginal<typeof import('@memberjunction/actions-base')>()),
+    CheckActionRunAuthorization: async () => null,
+}));
 import {
     LimitsConfigResolver,
     RunView,
@@ -35,6 +41,7 @@ import {
     type TaskGraphSpec,
     type TaskGraphSpecNode,
 } from '@memberjunction/ai-core-plus';
+import { RegisterObjectiveProgressAgent } from '@memberjunction/ai-agents';
 import { SQLServerDialect } from '@memberjunction/sql-dialect';
 import type { TaskGraphDebugState } from '../debug-state';
 import { ParseTaskGraphDebugState } from '../debug-state';
@@ -4954,6 +4961,30 @@ describe('CR-WORKFLOW-AMBIGUOUS-JUDGE: FastConvergenceJudge integration in TaskG
         db.TasksByParent.set(parentId.toLowerCase(), list);
         return row;
     }
+
+    it('reconstructs registered graph limits from the trusted parent column on replacement workers', async () => {
+        const id = randomUUID();
+        const db = new GovernanceInMemoryDb();
+        const provider = db.CreateProvider();
+        vi.spyOn(RunView, 'FromMetadataProvider').mockImplementation((p) => p as Partial<RunView> as RunView);
+        RegisterObjectiveProgressAgent(id, { InactivityTimeoutMs: 3_600_000 });
+        db.Agents = [{ ID: id, MaxTimePerRun: null }];
+        const { parentRow, parentId } = buildNodeAndParent(db, {});
+        parentRow.InputPayload = JSON.stringify({ submittedByAgentID: id, governanceEnabled: true });
+        const limits = (worker: string) => new TaskGraphGovernanceCoordinator(new TaskClaimStore(worker, 60), {})
+            .ResolveGraphLimits({ Provider: provider, ContextUser: TEST_USER, Parent: db.wrapTaskPublic(parentRow), GraphID: parentId });
+        // Metadata alone cannot enable the host policy.
+        expect((await limits('mismatch')).Budgets.PerRun.MaxWallClockMs).toBe(7_200_000);
+        parentRow.AgentID = id;
+        parentRow.StartedAt = new Date(Date.now() - 74 * 3_600_000);
+        expect((await limits('first')).Budgets.PerRun.MaxWallClockMs).toBeNull();
+        expect((await limits('restart')).Budgets.PerRun.MaxWallClockMs).toBeNull();
+        parentRow.InputPayload = JSON.stringify({ submittedByAgentID: id, governanceEnabled: true,
+            workflowBudget: { MaxWallClockMs: 9000 } });
+        expect((await limits('bounded')).Budgets.PerRun.MaxWallClockMs).toBe(9000);
+        db.Agents = [{ ID: id, MaxTimePerRun: 4 }];
+        expect((await limits('narrower')).Budgets.PerRun.MaxWallClockMs).toBe(4000);
+    });
 
     it('never invokes FastConvergenceJudge on Converging or Stalled, invokes strictly on Ambiguous, attributes judge usage, and pauses on non-convergence with resume', async () => {
         const db = new GovernanceInMemoryDb();

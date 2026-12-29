@@ -25,6 +25,7 @@ import {
     AnchoredConversationPostRunViewHook,
     AttachSupportComplianceAccessContext,
     BuildConversationReadableSqlPredicate,
+    CONVERSATION_SUBSUMED_READ_RLS_FILTER_IDS,
     ConversationPostRunViewHook,
     ConversationPreRunViewHook,
     CountReadableAnchoredMatchesKeyset,
@@ -33,6 +34,7 @@ import {
     GetPendingSplitAnchoredCount,
     GetResolvedSupportComplianceScope,
     GetSupportComplianceAccessContext,
+    IsConversationNativeRlsBypassed,
     IsConversationSqlScopedExact,
     IsInternalConversationSecurityQuery,
     ResetAnchoredOverflowLogForTest,
@@ -43,6 +45,7 @@ import {
     SetAnchoredPrecomputeLimit,
     SUPPORT_COMPLIANCE_ROLE_NAME,
 } from '../index';
+import type { RLSEnforcementHealthReport } from '@memberjunction/generic-database-provider';
 import { SQLServerDialect, PostgreSQLDialect } from '@memberjunction/sql-dialect';
 
 const USER_A_ID = '11111111-1111-4111-8111-111111111111';
@@ -916,5 +919,225 @@ describe('Wave 1 Follow-up (Items 1-3, 5, 6): SQL readable-set predicate, count_
             SetAnchoredPrecomputeLimit(null);
             SetAnchoredCountMaxKeysetPages(null);
         }
+    });
+
+    it('Slice 4 Native RLS Bypass: skips legacy conversation pre-resolution while enforcing O(1) AnchorType=Field FLS with zero target DB queries and preserving Support audit & fail-closed guards', async () => {
+        const EMPLOYEES_ENTITY_ID = 'e5000000-0000-4000-8000-000000000001';
+        const employeesEntity = new EntityInfo({
+            ID: EMPLOYEES_ENTITY_ID,
+            Name: 'Employees',
+            SchemaName: 'dbo',
+            BaseTable: 'Employee',
+            BaseView: 'vwEmployees',
+            Fields: [
+                { ID: 'ef1', EntityID: EMPLOYEES_ENTITY_ID, Name: 'ID', Type: 'uniqueidentifier', IsPrimaryKey: true, Sequence: 1 },
+                { ID: 'ef2', EntityID: EMPLOYEES_ENTITY_ID, Name: 'Salary', Type: 'money', Sequence: 2 },
+                { ID: 'ef3', EntityID: EMPLOYEES_ENTITY_ID, Name: 'Title', Type: 'nvarchar', Sequence: 3 },
+            ],
+            FieldPermissions: [
+                { ID: 'fp1', EntityID: EMPLOYEES_ENTITY_ID, FieldName: 'Salary', RoleID: ROLE_UI_ID, CanRead: false, CanUpdate: false },
+            ],
+        });
+        Object.defineProperty(employeesEntity, 'FieldLevelSecurityApplies', { value: true, configurable: true });
+        vi.spyOn(employeesEntity, 'GetDeniedReadFields').mockReturnValue(new Set(['salary']));
+
+        const healthyReport: RLSEnforcementHealthReport = {
+            Status: 'healthy',
+            Mode: 'sensitive',
+            ActivePolicyCount: 15,
+            MissingEntities: [],
+            UnexpectedPolicyTables: [],
+            DriftedEntities: [],
+            LoginName: 'mj_app_svc',
+            LoginExempt: false,
+            UnstampedProbeRan: true,
+            UnstampedProbePassed: true,
+            UnstampedProbeStatus: 'passed',
+            Errors: [],
+            Warnings: [],
+        };
+
+        const needingReconcile: string[] = [];
+        const convEntity = makeEntity('MJ: Conversations', '__mj', 'vwConversations', 'Conversation', 'e0000000-0000-4000-8000-000000000001');
+        Object.defineProperty(convEntity, 'RecordAccessModel', { value: 'RecordGrant', configurable: true });
+        Object.defineProperty(convEntity, 'Permissions', {
+            value: [
+                new EntityPermissionInfo({
+                    ID: 'ep-ui-conv',
+                    EntityID: convEntity.ID,
+                    RoleID: ROLE_UI_ID,
+                    Type: 'Allow',
+                    CanRead: true,
+                    ReadRLSFilterID: CONVERSATION_SUBSUMED_READ_RLS_FILTER_IDS[0],
+                }),
+            ],
+            configurable: true,
+        });
+
+        const detailEntity = makeEntity('MJ: Conversation Details', '__mj', 'vwConversationDetails', 'ConversationDetail', 'e0000000-0000-4000-8000-000000000002');
+        Object.defineProperty(detailEntity, 'Permissions', {
+            value: [
+                new EntityPermissionInfo({
+                    ID: 'ep-ui-det',
+                    EntityID: detailEntity.ID,
+                    RoleID: ROLE_UI_ID,
+                    Type: 'Allow',
+                    CanRead: true,
+                    ReadRLSFilterID: CONVERSATION_SUBSUMED_READ_RLS_FILTER_IDS[1],
+                }),
+            ],
+            configurable: true,
+        });
+
+        const allEntities = [convEntity, detailEntity, employeesEntity];
+        const provider = {
+            ProviderType: 'Database',
+            PlatformKey: 'sqlserver',
+            EnableRLSSessionStamping: true,
+            RLSEnforcementRolloutConfig: { Mode: 'sensitive' },
+            LastRLSEnforcementHealthReport: healthyReport,
+            GetRLSEntitiesNeedingReconciliation: () => needingReconcile,
+            Entities: allEntities,
+            EntityByName: (name: string) => allEntities.find((e) => e.Name.toLowerCase() === name.trim().toLowerCase()),
+            EntityByID: (id: string) => allEntities.find((e) => e.ID.toLowerCase() === id.trim().toLowerCase()),
+            AuditLogTypes: [{ ID: 'audit-type-1', Name: 'Conversation Support Read' }],
+            Roles: [
+                { ID: ROLE_UI_ID, Name: 'UI' },
+                { ID: ROLE_SUP_ID, Name: SUPPORT_COMPLIANCE_ROLE_NAME },
+            ],
+        } as unknown as IMetadataProvider;
+
+        const queriedEntities: string[] = [];
+        vi.spyOn(RunView, 'FromMetadataProvider').mockReturnValue({
+            RunView: vi.fn(async (p: RunViewParams) => {
+                if (p.EntityName) {
+                    queriedEntities.push(p.EntityName);
+                }
+                if (p.EntityName === 'MJ: Conversations') {
+                    return {
+                        Success: true,
+                        Results: [
+                            {
+                                ID: CONV_A1_ID,
+                                LinkedEntityID: EMPLOYEES_ENTITY_ID,
+                                AnchorType: 'Field',
+                                AnchorKey: 'Salary',
+                                AnchorMetadata: null,
+                            },
+                            {
+                                ID: CONV_A2_ID,
+                                LinkedEntityID: EMPLOYEES_ENTITY_ID,
+                                AnchorType: 'Field',
+                                AnchorKey: 'Title',
+                                AnchorMetadata: null,
+                            },
+                        ],
+                        RowCount: 2,
+                        TotalRowCount: 2,
+                    };
+                }
+                throw new Error(`Unexpected DB query to ${p.EntityName}`);
+            }),
+        } as unknown as RunView);
+
+        // 1. PreRunView bypasses legacy SQL builder, sets NativeRlsBypassed, widens only FLS fields on narrow query
+        const convPre = await ConversationPreRunViewHook(
+            { EntityName: 'MJ: Conversations', Fields: ['ID', 'Name'], ResultType: 'simple' },
+            userB,
+            provider
+        );
+        expect(IsConversationNativeRlsBypassed(convPre)).toBe(true);
+        expect(IsConversationSqlScopedExact(convPre)).toBe(true);
+        expect(GetServerSecurityPredicates(convPre)).toEqual(['1 = 1']);
+        expect(convPre.Fields).toContain('AnchorType');
+        expect(queriedEntities).toHaveLength(0);
+
+        // 2. PostRunView chain keeps non-restricted row & strips synthetic columns while hiding Salary FLS row with ZERO target DB queries
+        const rawConvRows = [
+            {
+                ID: CONV_A1_ID,
+                Name: 'Hidden Salary Thread',
+                AnchorType: 'Field',
+                LinkedEntityID: EMPLOYEES_ENTITY_ID,
+                AnchorKey: 'Salary',
+                AnchorMetadata: null,
+            },
+            {
+                ID: CONV_A2_ID,
+                Name: 'Visible Title Thread',
+                AnchorType: 'Field',
+                LinkedEntityID: EMPLOYEES_ENTITY_ID,
+                AnchorKey: 'Title',
+                AnchorMetadata: null,
+            },
+        ];
+        const afterConvPost = await ConversationPostRunViewHook(
+            convPre,
+            { Success: true, Results: rawConvRows, RowCount: 2, TotalRowCount: 2, UserViewObject: null, ExecutionTime: 1, ErrorMessage: '' },
+            userB,
+            provider
+        );
+        const afterAnchoredPost = await AnchoredConversationPostRunViewHook(convPre, afterConvPost, userB, provider);
+        expect(queriedEntities).toHaveLength(0);
+        expect(afterAnchoredPost.Results).toEqual([{ ID: CONV_A2_ID, Name: 'Visible Title Thread' }]);
+        expect(afterAnchoredPost.TotalRowCount).toBe(1);
+
+        // 3. Conversation Details FLS check queries ONLY MJ: Conversations (never Employees!) and preserves caller Fields
+        const detPre = await ConversationPreRunViewHook(
+            { EntityName: 'MJ: Conversation Details', Fields: ['ID', 'Message'], ResultType: 'simple' },
+            userB,
+            provider
+        );
+        expect(IsConversationNativeRlsBypassed(detPre)).toBe(true);
+        const afterDetConv = await ConversationPostRunViewHook(
+            detPre,
+            {
+                Success: true,
+                Results: [
+                    { ID: 'd1', ConversationID: CONV_A1_ID, Message: 'Secret salary comment' },
+                    { ID: 'd2', ConversationID: CONV_A2_ID, Message: 'Visible title comment' },
+                ],
+                RowCount: 2,
+                TotalRowCount: 2,
+                UserViewObject: null,
+                ExecutionTime: 1,
+                ErrorMessage: '',
+            },
+            userB,
+            provider
+        );
+        const afterDetAnchored = await AnchoredConversationPostRunViewHook(detPre, afterDetConv, userB, provider);
+        expect(queriedEntities).toEqual(['MJ: Conversations']);
+        expect(afterDetAnchored.Results).toEqual([{ ID: 'd2', Message: 'Visible title comment' }]);
+
+        // 4. Support & Compliance never enters Native RLS bypass path
+        const supPre = await ConversationPreRunViewHook(
+            { EntityName: 'MJ: Conversations', ExtraFilter: '', ResultType: 'simple' },
+            userS,
+            provider
+        );
+        expect(IsConversationNativeRlsBypassed(supPre)).toBe(false);
+
+        // 5. Runtime drift between PreRunView and PostRunView fails closed (refuses bypass in PostRunView)
+        const preBeforeDrift = await ConversationPreRunViewHook(
+            { EntityName: 'MJ: Conversations', ResultType: 'count_only' },
+            userB,
+            provider
+        );
+        expect(IsConversationNativeRlsBypassed(preBeforeDrift)).toBe(true);
+        needingReconcile.push('MJ: Conversations');
+        // Now PostRunView falls back to legacy check and drops empty/unverified count_only=5 (since PreRunView was Native-only, not exact predicate)
+        //Wait: since MarkConversationSqlScopedExact is true, empty array preserves count ONLY if not Support; on non-empty unowned row, legacy ACL drops it!
+        const nonEmptyRes: RunViewResult = {
+            Success: true,
+            Results: [{ ID: CONV_A1_ID, UserID: USER_A_ID, ParentID: null, RootParentID: null, ProjectID: null, AdditionalData: null, AnchorType: null, LinkedEntityID: null, LinkedRecordID: null, AnchorKey: null, AnchorMetadata: null, TypeID: BUILT_IN_CONVERSATION_TYPE_IDS.CHAT, ExternalID: null }],
+            RowCount: 1,
+            TotalRowCount: 1,
+            UserViewObject: null,
+            ExecutionTime: 1,
+            ErrorMessage: '',
+        };
+        const afterDriftConv = await ConversationPostRunViewHook(preBeforeDrift, nonEmptyRes, userB, provider);
+        expect(afterDriftConv.Results).toHaveLength(0);
     });
 });

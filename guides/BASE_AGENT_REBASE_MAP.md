@@ -707,3 +707,14 @@ If your branch modified `packages/AI/Agents/src/base-agent.ts` before the refact
 | --- | --- | --- |
 | `maxStandaloneToolResultChars` | `BaseAgentMessagingHelper.MaxStandaloneToolResultChars(ctx)` | `helpers/compat/BaseAgentDeprecatedDelegatesCore.ts` |
 | `volatileTemplateMarkers` | `VOLATILE_TEMPLATE_MARKERS` in `packages/AI/Agents/src/constants.ts` | `helpers/compat/BaseAgentDeprecatedDelegatesPrompt.ts` |
+
+---
+
+## Related Guides & Package References
+
+- [Agent Builder & Extension Guide](AGENT_BUILDER_EXTENSION_GUIDE.md) — Refactored `BaseAgent` architecture, 13 helper seams, and migration recipes
+- [Agent Administrator Guide](AGENT_ADMINISTRATOR_GUIDE.md) — `v6.x` → `v7.0` deprecation roadmap and security seams
+- [Agent Permissions & Inheritance Guide](AGENT_PERMISSIONS_AND_INHERITANCE_GUIDE.md) — Prototype inheritance and instance validation
+- [Building AI Agents Guide](BUILDING_AI_AGENTS_GUIDE.md) — Designing custom agents without subclassing `BaseAgent`
+- [`@memberjunction/ai-agents` README](../packages/AI/Agents/README.md) — Refactored `BaseAgent` and helper implementations
+- [`@memberjunction/ai-core-plus` README](../packages/AI/CorePlus/README.md) — Shared AI/agent contract types

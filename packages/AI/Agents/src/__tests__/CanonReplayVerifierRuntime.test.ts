@@ -2,7 +2,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { IMetadataProvider, RunViewParams, RunViewResult, UserInfo } from '@memberjunction/core';
 import type { MJAIPromptEntityExtended } from '@memberjunction/ai-core-plus';
 import { AIEngine } from '@memberjunction/aiengine';
-import type { AIPromptRunner } from '@memberjunction/ai-prompts';
+import { AIPromptRunner } from '@memberjunction/ai-prompts';
 import * as coreEntities from '@memberjunction/core-entities';
 import type { CanonContextResolver } from '../canon/CanonContextResolver';
 import { VerifyProposalByReplay } from '../canon/CanonReplayVerifier';
@@ -15,6 +15,8 @@ import {
     ManagedPromptCanonReplayResponder,
     RunCanonProposalReplayVerification,
 } from '../canon/CanonReplayVerifierRuntime';
+import { CanonGovernanceError } from '../canon/CanonGovernanceError';
+import { LearningPromptExecutionError } from '../learning/CanonLearningPromptUtils';
 
 const GRAPH_A = 'AA000000-0000-4000-8000-000000000001';
 const GRAPH_B = 'AA000000-0000-4000-8000-000000000002';
@@ -43,15 +45,20 @@ function mockAIEngineCatalog(): void {
         { ID: PROMPT_RESPONDER_ID, Name: 'Canon Replay Responder', Status: 'Active' } as unknown as MJAIPromptEntityExtended,
         { ID: PROMPT_JUDGE_ID, Name: 'Canon Replay Pairwise Judge', Status: 'Active' } as unknown as MJAIPromptEntityExtended,
     ]);
+    vi.spyOn(AIEngine.Instance, 'Models', 'get').mockReturnValue([
+        { ID: MODEL_GEMINI_ID, Name: 'Gemini', Status: 'Active', IsActive: true },
+        { ID: MODEL_GPT_ID, Name: 'GPT', Status: 'Active', IsActive: true },
+        { ID: MODEL_CLAUDE_ID, Name: 'Claude', Status: 'Active', IsActive: true },
+    ] as unknown as typeof AIEngine.Instance.Models);
     vi.spyOn(AIEngine.Instance, 'Vendors', 'get').mockReturnValue([
         { ID: VENDOR_GOOGLE_ID, Name: 'Google' },
         { ID: VENDOR_OPENAI_ID, Name: 'OpenAI' },
         { ID: VENDOR_ANTHROPIC_ID, Name: 'Anthropic' },
     ] as unknown as typeof AIEngine.Instance.Vendors);
     vi.spyOn(AIEngine.Instance, 'ModelVendors', 'get').mockReturnValue([
-        { ModelID: MODEL_GEMINI_ID, VendorID: VENDOR_GOOGLE_ID, Vendor: 'Google', Status: 'Active' },
-        { ModelID: MODEL_GPT_ID, VendorID: VENDOR_OPENAI_ID, Vendor: 'OpenAI', Status: 'Active' },
-        { ModelID: MODEL_CLAUDE_ID, VendorID: VENDOR_ANTHROPIC_ID, Vendor: 'Anthropic', Status: 'Active' },
+        { ModelID: MODEL_GEMINI_ID, VendorID: VENDOR_GOOGLE_ID, Vendor: 'Google', Type: 'Inference Provider', Status: 'Active' },
+        { ModelID: MODEL_GPT_ID, VendorID: VENDOR_OPENAI_ID, Vendor: 'OpenAI', Type: 'Inference Provider', Status: 'Active' },
+        { ModelID: MODEL_CLAUDE_ID, VendorID: VENDOR_ANTHROPIC_ID, Vendor: 'Anthropic', Type: 'Inference Provider', Status: 'Active' },
     ] as unknown as typeof AIEngine.Instance.ModelVendors);
     vi.spyOn(AIEngine.Instance, 'PromptModels', 'get').mockReturnValue([
         { PromptID: PROMPT_RESPONDER_ID, ModelID: MODEL_GEMINI_ID, VendorID: VENDOR_GOOGLE_ID, Priority: 10, Status: 'Active' },
@@ -211,6 +218,202 @@ describe('ManagedPromptCanonReplayResponder & ManagedPromptCanonReplayJudge (Fin
             ['Google', 'Anthropic'],
             ['Google', 'Anthropic'],
         ]);
+    });
+
+    it('L2 (Finding 1181): when Anthropic credentials are absent and responder ran on OpenRouter, judge skips unconfigured Anthropic via PreviewModelSelection and selects OpenAI without hitting OpenRouter', async () => {
+        mockAIEngineCatalog();
+        const VENDOR_OPENROUTER_ID = 'AA000000-0000-4000-8000-000000000104';
+        vi.spyOn(AIEngine.Instance, 'Vendors', 'get').mockReturnValue([
+            { ID: VENDOR_GOOGLE_ID, Name: 'Google' },
+            { ID: VENDOR_OPENAI_ID, Name: 'OpenAI' },
+            { ID: VENDOR_ANTHROPIC_ID, Name: 'Anthropic' },
+            { ID: VENDOR_OPENROUTER_ID, Name: 'OpenRouter' },
+        ] as unknown as typeof AIEngine.Instance.Vendors);
+
+        const executedOverrides: Array<{ modelId?: string; vendorId?: string }> = [];
+        const judge = new ManagedPromptCanonReplayJudge({
+            RunnerFactory: () =>
+                ({
+                    PreviewModelSelection: () => [
+                        { ModelID: MODEL_CLAUDE_ID, ModelName: 'Claude Haiku 4.5', VendorName: 'Anthropic', DriverClass: 'AnthropicLLM', HasCredentials: false },
+                        { ModelID: MODEL_CLAUDE_ID, ModelName: 'Claude Haiku 4.5', VendorName: 'OpenRouter', DriverClass: 'OpenRouterLLM', HasCredentials: true },
+                        { ModelID: MODEL_GPT_ID, ModelName: 'GPT 4o-mini', VendorName: 'OpenAI', DriverClass: 'OpenAILLM', HasCredentials: true },
+                    ],
+                    ExecutePrompt: async (p: { override?: { modelId?: string; vendorId?: string } }) => {
+                        executedOverrides.push({ ...(p.override ?? {}) });
+                        if (p.override?.modelId === MODEL_CLAUDE_ID) {
+                            // Simulates what happened in IT222.W5RL1 if Claude was attempted without Anthropic creds: failover to OpenRouter
+                            return {
+                                success: true,
+                                result: { winner: 'A', rationale: 'OpenRouter failover' },
+                                promptRun: { ID: 'pr-or', ModelID: MODEL_CLAUDE_ID, VendorID: VENDOR_OPENROUTER_ID },
+                            };
+                        }
+                        return {
+                            success: true,
+                            result: { winner: 'B', rationale: 'OpenAI judge' },
+                            promptRun: { ID: 'pr-openai', ModelID: MODEL_GPT_ID, VendorID: VENDOR_OPENAI_ID },
+                        };
+                    },
+                }) as unknown as AIPromptRunner,
+        });
+
+        const res = await judge.JudgePair({
+            Trial: { TrialID: 't-l2', Question: 'Q?' },
+            AnswerA: 'A',
+            AnswerB: 'B',
+            Order: 'AB',
+            ExcludedVendors: ['LocalEmbeddings', 'OpenRouter'],
+            ContextUser: nonOwnerUser,
+        });
+
+        expect(executedOverrides).toEqual([{ modelId: MODEL_GPT_ID, vendorId: VENDOR_OPENAI_ID }]);
+        expect(res.JudgeModelID).toBe(MODEL_GPT_ID);
+        expect(res.JudgeVendor).toBe('OpenAI');
+        expect(res.Winner).toBe('B');
+    });
+
+    it('L2 (Finding 1181): when Candidate 1 fails over at runtime to an excluded vendor (OpenRouter) with zero spend, judge continues to Candidate 2 (OpenAI)', async () => {
+        mockAIEngineCatalog();
+        const VENDOR_OPENROUTER_ID = 'AA000000-0000-4000-8000-000000000104';
+        vi.spyOn(AIEngine.Instance, 'Vendors', 'get').mockReturnValue([
+            { ID: VENDOR_GOOGLE_ID, Name: 'Google' },
+            { ID: VENDOR_OPENAI_ID, Name: 'OpenAI' },
+            { ID: VENDOR_ANTHROPIC_ID, Name: 'Anthropic' },
+            { ID: VENDOR_OPENROUTER_ID, Name: 'OpenRouter' },
+        ] as unknown as typeof AIEngine.Instance.Vendors);
+
+        const executedModelIds: string[] = [];
+        const judge = new ManagedPromptCanonReplayJudge({
+            RunnerFactory: () =>
+                ({
+                    ExecutePrompt: async (p: { override?: { modelId?: string; vendorId?: string } }) => {
+                        executedModelIds.push(p.override?.modelId ?? '');
+                        if (p.override?.modelId === MODEL_CLAUDE_ID) {
+                            return {
+                                success: true,
+                                result: { winner: 'A', rationale: 'Failover to OpenRouter' },
+                                promptRun: {
+                                    ID: 'pr-failover-or',
+                                    ModelID: MODEL_CLAUDE_ID,
+                                    VendorID: VENDOR_OPENROUTER_ID,
+                                    Cost: 0,
+                                    TotalCost: 0,
+                                },
+                            };
+                        }
+                        return {
+                            success: true,
+                            result: { winner: 'A', rationale: 'OpenAI succeeded' },
+                            promptRun: {
+                                ID: 'pr-openai-2',
+                                ModelID: MODEL_GPT_ID,
+                                VendorID: VENDOR_OPENAI_ID,
+                                TotalCost: 0.01,
+                            },
+                        };
+                    },
+                }) as unknown as AIPromptRunner,
+        });
+
+        const res = await judge.JudgePair({
+            Trial: { TrialID: 't-l2-fallback', Question: 'Q?' },
+            AnswerA: 'A',
+            AnswerB: 'B',
+            Order: 'AB',
+            ExcludedVendors: ['LocalEmbeddings', 'OpenRouter'],
+            ContextUser: nonOwnerUser,
+        });
+
+        expect(executedModelIds).toEqual([MODEL_CLAUDE_ID, MODEL_GPT_ID]);
+        expect(res.JudgeModelID).toBe(MODEL_GPT_ID);
+        expect(res.JudgeVendor).toBe('OpenAI');
+        expect(res.CostUSD).toBe(0.01);
+    });
+
+    it('Astra R4-H2 / Opus R4-M5: when Candidate 1 incurs paid or unknown spend on an excluded vendor, judge does NOT discard spend or silently retry Candidate 2', async () => {
+        mockAIEngineCatalog();
+        const VENDOR_OPENROUTER_ID = 'AA000000-0000-4000-8000-000000000104';
+        vi.spyOn(AIEngine.Instance, 'Vendors', 'get').mockReturnValue([
+            { ID: VENDOR_GOOGLE_ID, Name: 'Google' },
+            { ID: VENDOR_OPENAI_ID, Name: 'OpenAI' },
+            { ID: VENDOR_ANTHROPIC_ID, Name: 'Anthropic' },
+            { ID: VENDOR_OPENROUTER_ID, Name: 'OpenRouter' },
+        ] as unknown as typeof AIEngine.Instance.Vendors);
+
+        const executedModelIds: string[] = [];
+        let flushed = false;
+        const paidJudge = new ManagedPromptCanonReplayJudge({
+            RunnerFactory: () =>
+                ({
+                    ExecutePrompt: async (p: { override?: { modelId?: string } }) => {
+                        executedModelIds.push(p.override?.modelId ?? '');
+                        return {
+                            success: true,
+                            result: { winner: 'A', rationale: 'Excluded vendor' },
+                            promptRun: {
+                                ID: 'pr-paid-or',
+                                ModelID: MODEL_CLAUDE_ID,
+                                VendorID: VENDOR_OPENROUTER_ID,
+                                TotalCost: 0.04,
+                            },
+                        };
+                    },
+                    FlushPendingSaves: async () => {
+                        flushed = true;
+                    },
+                }) as unknown as AIPromptRunner,
+        });
+
+        let caughtPaid: unknown = null;
+        try {
+            await paidJudge.JudgePair({
+                Trial: { TrialID: 't-paid-or', Question: 'Q?' },
+                AnswerA: 'A',
+                AnswerB: 'B',
+                Order: 'AB',
+                ExcludedVendors: ['LocalEmbeddings', 'OpenRouter'],
+                ContextUser: nonOwnerUser,
+            });
+        } catch (err) {
+            caughtPaid = err;
+        }
+        expect(flushed).toBe(true);
+        expect(executedModelIds).toEqual([MODEL_CLAUDE_ID]);
+        expect(caughtPaid).toBeInstanceOf(Error);
+        expect((caughtPaid as { CostUSD?: number | null }).CostUSD).toBe(0.04);
+        expect((caughtPaid as { HasUnknownCost?: boolean }).HasUnknownCost).toBe(false);
+
+        const unknownCostJudge = new ManagedPromptCanonReplayJudge({
+            RunnerFactory: () =>
+                ({
+                    ExecutePrompt: async () => ({
+                        success: true,
+                        result: { winner: 'A', rationale: 'Excluded vendor unknown cost' },
+                        promptRun: {
+                            ID: 'pr-unknown-or',
+                            ModelID: MODEL_CLAUDE_ID,
+                            VendorID: VENDOR_OPENROUTER_ID,
+                        },
+                    }),
+                }) as unknown as AIPromptRunner,
+        });
+
+        let caughtUnknown: unknown = null;
+        try {
+            await unknownCostJudge.JudgePair({
+                Trial: { TrialID: 't-unknown-or', Question: 'Q?' },
+                AnswerA: 'A',
+                AnswerB: 'B',
+                Order: 'AB',
+                ExcludedVendors: ['LocalEmbeddings', 'OpenRouter'],
+                ContextUser: nonOwnerUser,
+            });
+        } catch (err) {
+            caughtUnknown = err;
+        }
+        expect((caughtUnknown as { CostUSD?: number | null }).CostUSD).toBeNull();
+        expect((caughtUnknown as { HasUnknownCost?: boolean }).HasUnknownCost).toBe(true);
     });
 });
 
@@ -446,8 +649,15 @@ describe('RunCanonProposalReplayVerification (Findings 1186, 1187/A64, 1189, A65
         vi.spyOn(coreEntities.GraphEngine.Instance, 'CanUserApproveGraph').mockImplementation(async () => mockCanApprove);
         vi.spyOn(coreEntities, 'ReadKnowledgeHubSettingsWithSystemAuthority').mockResolvedValue(new Map());
 
-        const makeProvider = (): IMetadataProvider =>
+        const CANON_GRAPH_TYPE_ID = 'AA000000-0000-4000-8000-000000009001';
+        const makeProvider = (includeGraphTypes = true): IMetadataProvider =>
             ({
+                EntityByName: (name: string) =>
+                    includeGraphTypes && name === 'MJ: Graph Types'
+                        ? { ID: 'ent-graph-types', Name: name }
+                        : name === 'MJ: Graphs'
+                          ? { ID: 'ent-graphs', Name: name }
+                          : undefined,
                 GetEntityObject: async (entityName: string) => {
                     if (entityName === coreEntities.PROPOSAL_LEDGER_ENTITY) {
                         return {
@@ -472,19 +682,38 @@ describe('RunCanonProposalReplayVerification (Findings 1186, 1187/A64, 1189, A65
                         return { ID: edgeId, Status: mockEdgeStatus, InnerLoad: async () => true };
                     }
                     if (entityName === 'MJ: Graphs') {
-                        return { ID: GRAPH_A, Name: 'Finance Graph', Status: 'Active', InnerLoad: async () => true };
+                        return {
+                            ID: GRAPH_A,
+                            Name: 'Finance Graph',
+                            GraphTypeID: CANON_GRAPH_TYPE_ID,
+                            Status: 'Active',
+                            InnerLoad: async () => true,
+                        };
                     }
                     return { InnerLoad: async () => false };
                 },
-                RunView: async () => ({
-                    Success: true,
-                    Results: [],
-                    UserViewRunID: '',
-                    RowCount: 0,
-                    TotalRowCount: 0,
-                    ExecutionTime: 1,
-                    ErrorMessage: '',
-                }),
+                RunView: async (params?: RunViewParams) => {
+                    if (includeGraphTypes && params?.EntityName === 'MJ: Graph Types') {
+                        return {
+                            Success: true,
+                            Results: [{ ID: CANON_GRAPH_TYPE_ID, Name: 'Canon', IsCanon: true }],
+                            UserViewRunID: '',
+                            RowCount: 1,
+                            TotalRowCount: 1,
+                            ExecutionTime: 1,
+                            ErrorMessage: '',
+                        };
+                    }
+                    return {
+                        Success: true,
+                        Results: [],
+                        UserViewRunID: '',
+                        RowCount: 0,
+                        TotalRowCount: 0,
+                        ExecutionTime: 1,
+                        ErrorMessage: '',
+                    };
+                },
             }) as unknown as IMetadataProvider;
 
         // 1a. A64: relational proposer cannot stamp their own proposal
@@ -552,11 +781,118 @@ describe('RunCanonProposalReplayVerification (Findings 1186, 1187/A64, 1189, A65
         const okRes = await RunCanonProposalReplayVerification({
             ProposalID: proposalId,
             ContextUser: approverUser,
-            Provider: makeProvider(),
+            Provider: makeProvider(true),
         });
         expect(okRes.Skipped).toBe(true);
         expect(okRes.GraphID).toBe(GRAPH_A);
         expect(okRes.GraphName).toBe('Finance Graph');
+
+        // 7. Astra R5-H5: Missing 'MJ: Graph Types' metadata MUST fail closed with CanonGovernanceError!
+        await expect(
+            RunCanonProposalReplayVerification({
+                ProposalID: proposalId,
+                ContextUser: approverUser,
+                Provider: makeProvider(false),
+            }),
+        ).rejects.toThrow(/MJ: Graph Types/i);
+    });
+
+    it('Round 5 hardening (Astra H10/H11, Opus L2): indeterminate-cost attempt never retries second model, post-dispatch cancellation preserves $0.17 spend, and non-string judge winner throws cost-preserving LearningPromptExecutionError', async () => {
+        mockAIEngineCatalog();
+        const trialInput = {
+            Trial: {
+                TrialID: 'trial-r5-1',
+                Question: 'What is the ICF Brie aging humidity target?',
+                ReferenceContext: 'ICF Dairy Guidelines',
+            },
+            AnswerA: '85% relative humidity for 28 days.',
+            AnswerB: '90% relative humidity for 21 days.',
+            Order: 'AB' as const,
+            ExcludedVendors: ['Google'],
+            ContextUser: nonOwnerUser,
+        };
+
+        // 1. Astra R5-H10: Indeterminate-cost failed attempt (no cost/tokens reported on timeout) MUST stop
+        //    with HasUnknownCost=true instead of retrying Candidate 2!
+        const executeIndeterminate = vi.fn(async () => ({
+            success: false,
+            errorMessage: 'Upstream gateway timeout after request dispatch',
+            promptRun: { ID: 'pr-indet-1', ModelID: MODEL_CLAUDE_ID, VendorID: VENDOR_ANTHROPIC_ID, Cost: null, TotalCost: null },
+        }));
+        const judgeIndet = new ManagedPromptCanonReplayJudge({
+            RunnerFactory: () =>
+                ({
+                    PreviewModelSelection: () => [
+                        { ModelID: MODEL_CLAUDE_ID, VendorID: VENDOR_ANTHROPIC_ID, HasCredentials: true },
+                        { ModelID: MODEL_GPT_ID, VendorID: VENDOR_OPENAI_ID, HasCredentials: true },
+                    ],
+                    ExecutePrompt: executeIndeterminate,
+                    FlushPendingSaves: async () => undefined,
+                }) as unknown as AIPromptRunner,
+        });
+        let indetErr: unknown = null;
+        try {
+            await judgeIndet.JudgePair(trialInput);
+        } catch (err: unknown) {
+            indetErr = err;
+        }
+        expect(executeIndeterminate).toHaveBeenCalledTimes(1); // Candidate 2 NEVER called!
+        expect(indetErr).toBeInstanceOf(LearningPromptExecutionError);
+        expect((indetErr as LearningPromptExecutionError).HasUnknownCost).toBe(true);
+
+        // 2. Astra R5-H11 / Opus R5-L2: Cancellation during FlushPendingSaves AFTER a $0.17 judge call
+        //    MUST preserve CostUSD = 0.17 on the thrown CanonGovernanceError!
+        const abortCtrl = new AbortController();
+        const judgeCancel = new ManagedPromptCanonReplayJudge({
+            RunnerFactory: () =>
+                ({
+                    PreviewModelSelection: () => [
+                        { ModelID: MODEL_CLAUDE_ID, VendorID: VENDOR_ANTHROPIC_ID, HasCredentials: true },
+                    ],
+                    ExecutePrompt: async () => ({
+                        success: true,
+                        result: { winner: 'A', rationale: 'More accurate humidity range.' },
+                        promptRun: { ID: 'pr-cancel-1', ModelID: MODEL_CLAUDE_ID, VendorID: VENDOR_ANTHROPIC_ID, Cost: 0.17, TotalCost: 0.17 },
+                    }),
+                    FlushPendingSaves: async () => {
+                        abortCtrl.abort();
+                    },
+                }) as unknown as AIPromptRunner,
+        });
+        let cancelErr: unknown = null;
+        try {
+            await judgeCancel.JudgePair({ ...trialInput, AbortSignal: abortCtrl.signal });
+        } catch (err: unknown) {
+            cancelErr = err;
+        }
+        expect(cancelErr).toBeInstanceOf(CanonGovernanceError);
+        expect((cancelErr as CanonGovernanceError).Code).toBe('CANCELLED');
+        expect((cancelErr as CanonGovernanceError).AccruedCostUSD).toBeCloseTo(0.17, 6);
+
+        // 3. Astra R5-H11: Non-string judge winner `{ winner: 1 }` MUST throw cost-preserving
+        //    LearningPromptExecutionError (NOT unpriced TypeError)!
+        const judgeMalformed = new ManagedPromptCanonReplayJudge({
+            RunnerFactory: () =>
+                ({
+                    PreviewModelSelection: () => [
+                        { ModelID: MODEL_CLAUDE_ID, VendorID: VENDOR_ANTHROPIC_ID, HasCredentials: true },
+                    ],
+                    ExecutePrompt: async () => ({
+                        success: true,
+                        result: { winner: 1, rationale: { bad: true } },
+                        promptRun: { ID: 'pr-bad-win', ModelID: MODEL_CLAUDE_ID, VendorID: VENDOR_ANTHROPIC_ID, Cost: 0.09, TotalCost: 0.09 },
+                    }),
+                    FlushPendingSaves: async () => undefined,
+                }) as unknown as AIPromptRunner,
+        });
+        let malformedErr: unknown = null;
+        try {
+            await judgeMalformed.JudgePair(trialInput);
+        } catch (err: unknown) {
+            malformedErr = err;
+        }
+        expect(malformedErr).toBeInstanceOf(LearningPromptExecutionError);
+        expect((malformedErr as LearningPromptExecutionError).CostUSD).toBeCloseTo(0.09, 6);
     });
 
     it('Finding 1201 (D38): bounds preceding-turn reads per conversation by time & canon.replay.maxTurnsPerConversation and records ConversationTurnLimit cap hit', async () => {
@@ -636,5 +972,97 @@ describe('RunCanonProposalReplayVerification (Findings 1186, 1187/A64, 1189, A65
         expect(res.SkippedMissingQuestionCount).toBe(0);
         expect(res.CapHit).toBe(true);
         expect(res.CapReason).toBe('ConversationTurnLimit');
+    });
+
+    it('Astra R7-H3 & R10-H2: rejects PreviewModelSelection models/vendors absent from provider B bindings and never appends preview-rejected bindings', async () => {
+        mockAIEngineCatalog();
+        const engine = AIEngine.Instance;
+        const providerB = Object.assign(
+            { InstanceConnectionString: 'db-B-replay-isolation' } as unknown as IMetadataProvider,
+            {
+                EntityByName: () => ({}),
+                RunView: async ({ EntityName }: RunViewParams): Promise<RunViewResult> => ({
+                    Success: true,
+                    Results:
+                        EntityName === 'MJ: AI Prompts'
+                            ? engine.Prompts
+                            : EntityName === 'MJ: AI Models'
+                              ? engine.Models
+                              : EntityName === 'MJ: AI Vendors'
+                                ? engine.Vendors
+                                : EntityName === 'MJ: AI Model Vendors'
+                                  ? engine.ModelVendors.filter((mv) => mv.ModelID === MODEL_GPT_ID)
+                                  : EntityName === 'MJ: AI Prompt Models'
+                                    ? engine.PromptModels.filter((p) => p.ModelID === MODEL_GPT_ID)
+                                    : [],
+                    UserViewRunID: '',
+                    RowCount: 0,
+                    TotalRowCount: 0,
+                    ExecutionTime: 1,
+                    ErrorMessage: '',
+                }),
+            },
+        );
+        const previewSpy = vi.spyOn(AIPromptRunner.prototype, 'PreviewModelSelection').mockReturnValue([
+            {
+                ModelID: MODEL_CLAUDE_ID,
+                ModelName: 'Claude',
+                VendorName: 'Anthropic',
+                DriverClass: 'AnthropicLLM',
+                HasCredentials: true,
+            } as unknown as ReturnType<AIPromptRunner['PreviewModelSelection']>[number],
+            {
+                ModelID: MODEL_GPT_ID,
+                ModelName: 'GPT',
+                VendorName: 'OpenAI',
+                DriverClass: 'OpenAILLM',
+                HasCredentials: true,
+            } as unknown as ReturnType<AIPromptRunner['PreviewModelSelection']>[number],
+        ]);
+        const executeSpy = vi
+            .spyOn(AIPromptRunner.prototype, 'ExecutePrompt')
+            .mockRejectedValue(new Error('Stop before dispatch'));
+
+        await new ManagedPromptCanonReplayJudge()
+            .JudgePair({
+                Trial: { TrialID: '1', Question: 'Q?' },
+                AnswerA: 'A',
+                AnswerB: 'B',
+                Order: 'AB',
+                ExcludedVendors: ['Google'],
+                ContextUser: nonOwnerUser,
+                Provider: providerB,
+            })
+            .catch(() => undefined);
+
+        const triedModels = executeSpy.mock.calls.map(([p]) => p.override?.modelId);
+        expect(triedModels).not.toContain(MODEL_CLAUDE_ID);
+        expect(triedModels).toContain(MODEL_GPT_ID);
+
+        // Astra R10-H2: When PreviewModelSelection returns ONLY a mismatched vendor for MODEL_GPT_ID
+        // (Anthropic instead of provider B's OpenAI binding), judge MUST NOT fall back to appending
+        // preview-rejected bindings or execute any model!
+        executeSpy.mockClear();
+        previewSpy.mockReturnValue([
+            {
+                ModelID: MODEL_GPT_ID,
+                ModelName: 'GPT',
+                VendorName: 'Anthropic',
+                DriverClass: 'AnthropicLLM',
+                HasCredentials: true,
+            } as unknown as ReturnType<AIPromptRunner['PreviewModelSelection']>[number],
+        ]);
+        await expect(
+            new ManagedPromptCanonReplayJudge().JudgePair({
+                Trial: { TrialID: '2', Question: 'Q?' },
+                AnswerA: 'A',
+                AnswerB: 'B',
+                Order: 'AB',
+                ExcludedVendors: ['Google'],
+                ContextUser: nonOwnerUser,
+                Provider: providerB,
+            }),
+        ).rejects.toThrow(/no active credentialed model/i);
+        expect(executeSpy).not.toHaveBeenCalled();
     });
 });

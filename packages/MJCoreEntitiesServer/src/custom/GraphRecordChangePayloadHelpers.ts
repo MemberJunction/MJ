@@ -229,6 +229,9 @@ export function RedactRecordChangeRowByAllowList(row: unknown): unknown {
     if (row instanceof BaseEntity) {
         for (const field of row.Fields) {
             if (!REDACTED_RECORD_CHANGE_ALLOWED_FIELDS.has(field.Name.trim().toLowerCase()) && field.Value != null) {
+                if (typeof field.ResetNeverSetFlag === 'function') {
+                    field.ResetNeverSetFlag();
+                }
                 field.Value = null;
                 field.ResetOldValue();
             }

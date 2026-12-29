@@ -264,6 +264,19 @@ export async function checkWarmTwice({ noAI = false, skipFirstRun = false }) {
   if (run2Captures.length > 0) {
     const files = run2Captures.map((c) => c.fullPath).join(', ');
     logError(`Surviving CodeGen_Run_*.sql found after run 2: ${files}`);
+    // Print a bounded preview of each surviving SQL file (first 60 lines) so CI logs immediately
+    // identify which non-idempotent DDL/DML statement caused warm-twice to fail.
+    const maxPreviewLines = 60;
+    for (const capture of run2Captures) {
+      try {
+        const content = await fs.readFile(capture.fullPath, 'utf8');
+        const previewLines = content.split('\n').slice(0, maxPreviewLines);
+        logError(`--- Preview of ${capture.fullPath} (first ${previewLines.length} lines) ---`);
+        console.error(previewLines.join('\n'));
+      } catch (readErr) {
+        logError(`Could not read ${capture.fullPath}: ${readErr instanceof Error ? readErr.message : String(readErr)}`);
+      }
+    }
     throw new Error('Stage warm-twice failed: run 2 left behind non-empty SQL log file.');
   }
 

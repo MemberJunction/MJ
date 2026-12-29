@@ -1,10 +1,13 @@
 import { describe, it, expect } from 'vitest';
-import { UserInfo, UserRoleInfo, type IMetadataProvider } from '@memberjunction/core';
-import { SerializeTaskSecurityEnvelope, TASK_SECURITY_ENVELOPE_VERSION } from '@memberjunction/ai-core-plus';
+import { UserInfo, UserRoleInfo, type IMetadataProvider, type TenantContext } from '@memberjunction/core';
+import { SerializeTaskSecurityEnvelope, TASK_SECURITY_ENVELOPE_VERSION, type TaskSecurityEnvelope } from '@memberjunction/ai-core-plus';
 import {
     CloneUserWithTenantContext,
     ComputeNodeInputTaint,
     EnvelopeConstrains,
+    EnvelopeWithCallerAPIKeyScope,
+    EnvelopeWithCallerTenantContext,
+    ExecutionUserForEnvelope,
     HumanReviewClearsTaint,
     RecordedOutputTaint,
     ResolveStoredNodeSecurity,
@@ -207,5 +210,124 @@ describe('ResolveStoredNodeSecurity / WithInputTaint / EnvelopeConstrains', () =
         expect(EnvelopeConstrains(env)).toBe(true);
         expect(WithInputTaint(undefined, false)).toBeUndefined();
         expect(EnvelopeConstrains({ Version: TASK_SECURITY_ENVELOPE_VERSION, IsRunTainted: false })).toBe(false);
+    });
+});
+
+describe('EnvelopeWithCallerAPIKeyScope / ExecutionUserForEnvelope — API-key scope across the durable boundary (H7)', () => {
+    const BINDING = { EntityID: 'eeeeeeee-0000-4000-8000-000000000001', PermissionType: 'Read' as const, FilterID: 'ffffffff-0000-4000-8000-000000000001' };
+    const SCOPE = { RowFilters: [BINDING], ActingContext: { ActingPersonID: 'P1' } };
+    const shared = () => new UserInfo(provider, { ID: RUN_USER, Name: 'Shared', Email: 'shared@example.org', IsActive: true });
+
+    it('adds the submitter\'s API-key scope to the envelope, and leaves an unscoped submitter\'s envelope alone', () => {
+        const scoped = shared();
+        scoped.APIKeyRowFilters = [BINDING];
+        scoped.APIKeyActingContext = { ActingPersonID: 'P1' };
+        const added = EnvelopeWithCallerAPIKeyScope(undefined, scoped);
+        expect('Envelope' in added && added.Envelope).toEqual({ Version: TASK_SECURITY_ENVELOPE_VERSION, IsRunTainted: false, CallerAPIKeyScope: SCOPE });
+        const tainted = { Version: TASK_SECURITY_ENVELOPE_VERSION, IsRunTainted: true } as const;
+        expect(EnvelopeWithCallerAPIKeyScope(tainted, shared())).toEqual({ Envelope: tainted });
+        expect(EnvelopeWithCallerAPIKeyScope(undefined, undefined)).toEqual({ Envelope: undefined });
+    });
+
+    it('refuses (fail closed) an envelope that already names a DIFFERENT API-key scope', () => {
+        const scoped = shared();
+        scoped.APIKeyActingContext = { ActingPersonID: 'P1' };
+        const conflicting = { Version: TASK_SECURITY_ENVELOPE_VERSION, IsRunTainted: false, CallerAPIKeyScope: { ActingContext: { ActingPersonID: 'P2' } } } as const;
+        expect('Refusal' in EnvelopeWithCallerAPIKeyScope(conflicting, scoped)).toBe(true);
+    });
+
+    it('stamps the scope on a per-task CLONE and never on the shared user; no caller context → the user itself', () => {
+        const user = shared();
+        const execution = ExecutionUserForEnvelope(user, { Version: TASK_SECURITY_ENVELOPE_VERSION, IsRunTainted: false, CallerAPIKeyScope: SCOPE }, provider);
+        expect(execution).not.toBe(user);
+        expect(execution.ID).toBe(user.ID);
+        expect(execution.APIKeyRowFilters).toEqual([BINDING]);
+        expect(execution.APIKeyActingContext).toEqual({ ActingPersonID: 'P1' });
+        expect(user.APIKeyRowFilters).toBeUndefined();
+        expect(user.APIKeyActingContext).toBeUndefined();
+        expect(ExecutionUserForEnvelope(user, { Version: TASK_SECURITY_ENVELOPE_VERSION, IsRunTainted: true }, provider)).toBe(user);
+        expect(ExecutionUserForEnvelope(user, undefined, provider)).toBe(user);
+        expect(EnvelopeConstrains({ Version: TASK_SECURITY_ENVELOPE_VERSION, IsRunTainted: false, CallerAPIKeyScope: SCOPE })).toBe(true);
+    });
+
+    it('stamps tenant AND API-key scope together', () => {
+        const execution = ExecutionUserForEnvelope(
+            shared(),
+            { Version: TASK_SECURITY_ENVELOPE_VERSION, IsRunTainted: false, CallerTenantContext: { TenantID: 'T1', Source: 'header' }, CallerAPIKeyScope: SCOPE },
+            provider,
+        );
+        expect(execution.TenantContext).toEqual({ TenantID: 'T1', Source: 'header' });
+        expect(execution.APIKeyRowFilters).toEqual([BINDING]);
+    });
+});
+
+describe('EnvelopeWithCallerTenantContext — M6 & M7 hardening', () => {
+    const shared = () => new UserInfo(provider, { ID: RUN_USER, Name: 'Shared', Email: 'shared@example.org', IsActive: true });
+
+    it('refuses an incoming unsupported envelope version instead of coercing it to v1 (M6)', () => {
+        const user = shared();
+        user.TenantContext = { TenantID: 'T1', Source: 'header' };
+        const futureEnvelope = { Version: 2, NewConstraint: 'A' } as unknown as TaskSecurityEnvelope;
+
+        const tenantResult = EnvelopeWithCallerTenantContext(futureEnvelope, user);
+        expect('Refusal' in tenantResult).toBe(true);
+
+        user.APIKeyActingContext = { ActingPersonID: 'P1' };
+        const apiKeyResult = EnvelopeWithCallerAPIKeyScope(futureEnvelope, user);
+        expect('Refusal' in apiKeyResult).toBe(true);
+    });
+
+    it('refuses cyclic or non-JSON tenant contexts cleanly without throwing (M7)', () => {
+        interface CustomTenantContext extends TenantContext {
+            Extra?: unknown;
+        }
+        const cyclicTenant: CustomTenantContext = { TenantID: 'T1', Source: 'custom' };
+        cyclicTenant.Extra = cyclicTenant;
+        const cyclicUser = shared();
+        cyclicUser.TenantContext = cyclicTenant;
+
+        const cyclicResult = EnvelopeWithCallerTenantContext(undefined, cyclicUser);
+        expect('Refusal' in cyclicResult).toBe(true);
+
+        const dateUser = shared();
+        const dateTenant: CustomTenantContext = { TenantID: 'T1', Source: 'custom', Extra: new Date('2026-01-01T00:00:00Z') };
+        dateUser.TenantContext = dateTenant;
+
+        const dateResult = EnvelopeWithCallerTenantContext(undefined, dateUser);
+        expect('Refusal' in dateResult).toBe(true);
+    });
+
+    it('accepts equivalent tenant contexts with different key order and rejects genuinely different nested values (M7)', () => {
+        interface NestedCustomTenant extends TenantContext {
+            Meta: Record<string, number>;
+        }
+        const envelopeTenant: NestedCustomTenant = { TenantID: 'T1', Source: 'custom', Meta: { b: 2, a: 1 } };
+        const callerTenant: NestedCustomTenant = { Source: 'custom', TenantID: 'T1', Meta: { a: 1, b: 2 } };
+        const user = shared();
+        user.TenantContext = callerTenant;
+
+        const existingEnvelope: TaskSecurityEnvelope = {
+            Version: TASK_SECURITY_ENVELOPE_VERSION,
+            IsRunTainted: false,
+            CallerTenantContext: envelopeTenant,
+        };
+
+        const merged = EnvelopeWithCallerTenantContext(existingEnvelope, user);
+        expect('Envelope' in merged).toBe(true);
+        if ('Envelope' in merged) {
+            expect(merged.Envelope?.CallerTenantContext).toEqual({ TenantID: 'T1', Source: 'custom', Meta: { a: 1, b: 2 } });
+        }
+
+        const conflictingUser = shared();
+        const conflictingTenant: NestedCustomTenant = { TenantID: 'T1', Source: 'custom', Meta: { a: 1, b: 3 } };
+        conflictingUser.TenantContext = conflictingTenant;
+        const conflict = EnvelopeWithCallerTenantContext(existingEnvelope, conflictingUser);
+        expect('Refusal' in conflict).toBe(true);
+
+        // ResolveStoredNodeSecurity also merges parent and node envelopes with different tenant key orders
+        const parentJson = JSON.stringify({ Version: 1, IsRunTainted: false, CallerTenantContext: envelopeTenant });
+        const nodeJson = JSON.stringify({ Version: 1, IsRunTainted: false, CallerTenantContext: callerTenant });
+        const resolved = ResolveStoredNodeSecurity(parentJson, nodeJson);
+        expect('Envelope' in resolved).toBe(true);
     });
 });

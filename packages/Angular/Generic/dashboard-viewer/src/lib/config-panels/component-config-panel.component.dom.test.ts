@@ -123,4 +123,73 @@ describe('ComponentConfigPanelComponent (DOM)', () => {
         });
         expect(MJGlobal.Instance.ClassFactory.GetRegistration(BaseDashboardPart, 'ConfigPanelTestCompiledWidget')).toBeDefined();
     });
+
+    it('loads components on init when adding a new part with config === null', async () => {
+        const runViewSpy = vi.spyOn(RunView.prototype, 'RunView').mockResolvedValue({
+            Success: true,
+            Results: [
+                {
+                    Name: 'WebStudioPagesWidget',
+                    Title: 'Web Studio Pages',
+                    Namespace: 'MJ/WebStudio',
+                    Version: '1.0.0',
+                    ExecutionMode: 'Compiled',
+                    DriverClass: 'WebStudioPagesWidget',
+                    Application: 'Web Studio',
+                },
+                {
+                    Name: 'WebStudioSplitTestsWidget',
+                    Title: 'Split Tests',
+                    Namespace: 'MJ/WebStudio',
+                    Version: '1.0.0',
+                    ExecutionMode: 'Compiled',
+                    DriverClass: 'WebStudioSplitTestsWidget',
+                    Application: 'Web Studio',
+                },
+            ],
+            RowCount: 2,
+            TotalRowCount: 2,
+            ExecutionTime: 1,
+            ErrorMessage: '',
+            UserViewRunID: '',
+        });
+
+        const provider = CreateFakeProvider({ currentUser: { ID: 'user-cfg-new' } }) as unknown as IMetadataProvider;
+
+        const fixture = RenderComponentFixture(ComponentConfigPanelComponent, {
+            imports: [CommonModule, FormsModule, StubLoadingComponent],
+            declarations: [ComponentConfigPanelComponent],
+            autoDetect: true,
+            inputs: {
+                Provider: provider,
+                config: null,
+            },
+        });
+
+        await settle();
+        await fixture.whenStable();
+
+        const panel = fixture.componentInstance;
+        expect(runViewSpy).toHaveBeenCalledTimes(1);
+        expect(panel.Matches.some(item => item.DriverClass === 'WebStudioPagesWidget')).toBe(true);
+        expect(panel.Matches.some(item => item.DriverClass === 'WebStudioSplitTestsWidget')).toBe(true);
+        expect(fixture.nativeElement.textContent).toContain('Web Studio Pages');
+        expect(fixture.nativeElement.textContent).not.toContain('No components match');
+
+        // Selecting a loaded item produces a valid compiled config
+        const pagesBtn = Array.from(
+            fixture.nativeElement.querySelectorAll('.component-picker__item') as NodeListOf<HTMLButtonElement>,
+        ).find(btn => btn.textContent?.includes('Web Studio Pages'));
+        expect(pagesBtn).toBeDefined();
+        pagesBtn?.click();
+        await settle();
+        await fixture.whenStable();
+
+        expect(panel.validate().valid).toBe(true);
+        expect(panel.buildConfig()).toEqual({
+            type: 'Component',
+            compiledWidgetClassName: 'WebStudioPagesWidget',
+            driverClass: 'WebStudioPagesWidget',
+        });
+    });
 });

@@ -14,10 +14,11 @@ import { ComponentManager } from './component-manager';
 export * from './types';
 
 // Export compiler APIs
-export { ComponentCompiler } from './compiler';
+export { ComponentCompiler, UTILITY_MODULE_MARKER } from './compiler';
 export {
   DEFAULT_PRESETS,
   TSX_BABEL_PRESET,
+  TS_BABEL_PRESET,
   DEFAULT_PLUGINS,
   PRODUCTION_CONFIG,
   DEVELOPMENT_CONFIG,
@@ -72,6 +73,50 @@ export {
   extractPropPaths,
   PropBuilderOptions
 } from './runtime';
+
+export {
+  BuildPureViewingUtilities,
+  CreateInRealmViewingTransport,
+  CreateViewingUtilities,
+  SerializeUserViewEntity,
+  StripDeniedFieldsFromUserViewInfo,
+  BuildQueryDatasetSchema,
+  CreateInRealmQueryingTransport,
+  CreateQueryingUtilities,
+  NormalizeQuerySearchParams,
+  NormalizeQuerySelector,
+  NormalizeQueryWireRows,
+  ParseDisplayConfiguration,
+  ScrubDeniedFieldsFromDisplayConfig,
+  SerializeDatasetSchemaSummary,
+  SerializeQueryInfo,
+  StripDeniedFieldsFromQueryInfo,
+  type PureViewingUtilities,
+  type ViewingHostTransport,
+  type ViewingUserViewSource,
+  type QueryingHostTransport,
+  type QueryingMetadataSource,
+  type QueryingRunQuerySource,
+} from './utilities';
+
+export {
+  UI_PRIMITIVE_COMPONENT_NAMES,
+  PURE_DISPLAY_COMPONENT_NAMES,
+  MJ_COMPOSITE_DISPLAY_NAMES,
+  ALL_DISPLAY_COMPONENT_NAMES,
+  BeforeViewTypeChangeEventArgs,
+  AfterViewTypeChangeEventArgs,
+  NormalizeDisplayTypeName,
+  CreateMJDisplayRegistry,
+  type DisplayReactRuntime,
+  type DisplayReactChild,
+  type DisplayComponentFn,
+  type PureDisplayWidgetMap,
+  type MJDataViewerProps,
+  type MJUserViewViewerProps,
+  type MJQueryViewerProps,
+  type MJDisplayRegistry,
+} from './displays';
 
 export {
   ComponentHierarchyRegistrar,
@@ -177,7 +222,8 @@ export {
 
 export {
   RuntimeUtilities,
-  CreateRuntimeUtilities, createRuntimeUtilities
+  CreateRuntimeUtilities, createRuntimeUtilities,
+  type RuntimeUtilitiesOptions
 } from './utilities/runtime-utilities';
 
 export {

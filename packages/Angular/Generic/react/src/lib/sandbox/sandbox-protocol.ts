@@ -56,6 +56,15 @@ export const SANDBOX_RPC_METHODS = [
   'OpenEntityRecord',
   'CreateSimpleNotification',
   'InvokeAction',
+  'GetView',
+  'ListViewsForEntity',
+  'SearchViews',
+  'ExecuteView',
+  'OpenUserView',
+  'GetQuery',
+  'ListQueries',
+  'SearchQueries',
+  'ExecuteQuery',
 ] as const;
 
 /**
@@ -71,12 +80,14 @@ export interface SandboxInitPayload {
   ComponentNamespace?: string;
   ComponentVersion?: string;
   Code: string;
-  Language: 'jsx' | 'tsx';
+  Language: 'jsx' | 'tsx' | 'ts';
   ComponentProps?: JsonObject;
   SavedUserSettings?: JsonObject;
   Styles?: JsonObject;
   EntityMetadata?: JsonArray;
   AllowedOperations?: readonly string[];
+  InjectedPrimitives?: readonly string[];
+  InjectedDisplays?: readonly string[];
   HostOrigin?: string;
 }
 
@@ -305,8 +316,8 @@ function validateInitPayload(payload: object): string | null {
     return 'init payload requires a string Code field.';
   }
   const language = Reflect.get(payload, 'Language');
-  if (language !== 'jsx' && language !== 'tsx') {
-    return 'init payload Language must be "jsx" or "tsx".';
+  if (language !== 'jsx' && language !== 'tsx' && language !== 'ts') {
+    return 'init payload Language must be "jsx", "tsx", or "ts".';
   }
   if (
     !isOptionalJsonObject(Reflect.get(payload, 'ComponentProps')) ||
@@ -322,6 +333,14 @@ function validateInitPayload(payload: object): string | null {
   const allowedOps = Reflect.get(payload, 'AllowedOperations');
   if (allowedOps !== undefined && (!Array.isArray(allowedOps) || !allowedOps.every((entry) => typeof entry === 'string'))) {
     return 'init payload AllowedOperations must be a string array when provided.';
+  }
+  const injectedPrimitives = Reflect.get(payload, 'InjectedPrimitives');
+  if (injectedPrimitives !== undefined && (!Array.isArray(injectedPrimitives) || !injectedPrimitives.every((entry) => typeof entry === 'string'))) {
+    return 'init payload InjectedPrimitives must be a string array when provided.';
+  }
+  const injectedDisplays = Reflect.get(payload, 'InjectedDisplays');
+  if (injectedDisplays !== undefined && (!Array.isArray(injectedDisplays) || !injectedDisplays.every((entry) => typeof entry === 'string'))) {
+    return 'init payload InjectedDisplays must be a string array when provided.';
   }
   return null;
 }

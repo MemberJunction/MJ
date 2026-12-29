@@ -36,7 +36,7 @@ const GEMINI_SETTINGS: SupportedTurnSettingsMap = { Eagerness: 'approximate', Si
 // the driver maps none (declares no key at all).
 const EXPECTED_TURN_SETTINGS: ReadonlyArray<readonly [DriverWithFacts, SupportedTurnSettingsMap | undefined]> = [
     [OpenAIRealtime, OPENAI_FAMILY_SETTINGS],
-    [OpenAILiveRealtime, undefined],
+    [OpenAILiveRealtime, { Eagerness: 'exact' }],
     [xAIRealtime, { Mode: 'exact', Eagerness: 'approximate', SilenceDurationMs: 'exact', Threshold: 'exact' }],
     [GeminiRealtime, GEMINI_SETTINGS],
     [GeminiEnterpriseRealtime, GEMINI_SETTINGS],

@@ -284,18 +284,19 @@ export class PsPredictionServing {
      * pipelines, the files and the target records. Keyed by the tag alone, so a Setup that failed before its fixture
      * was built leaves nothing behind (D4-230). `table` names an entity's `[schema].[table]`. Pure.
      */
-    public static TeardownSql(tag: string, table: (entityName: string) => string): string {
+    public static TeardownSql(tag: string, table: (entityName: string) => string, pg = false): string {
+        const c = (name: string): string => (pg ? `"${name}"` : name);
         const like = `'${EscapeSQLString(tag)}%'`;
-        const bindings = `SELECT ID FROM ${table('MJ: ML Model Scoring Bindings')} WHERE FeatureName LIKE ${like}`;
-        const pipelines = `SELECT ID FROM ${table('MJ: ML Training Pipelines')} WHERE Name LIKE ${like}`;
+        const bindings = `SELECT ${c('ID')} FROM ${table('MJ: ML Model Scoring Bindings')} WHERE ${c('FeatureName')} LIKE ${like}`;
+        const pipelines = `SELECT ${c('ID')} FROM ${table('MJ: ML Training Pipelines')} WHERE ${c('Name')} LIKE ${like}`;
         return [
-            `DELETE FROM ${table('MJ: Feature Values')} WHERE MLModelScoringBindingID IN (${bindings})`,
-            `DELETE FROM ${table('MJ: ML Scoring Runs')} WHERE MLModelScoringBindingID IN (${bindings})`,
-            `DELETE FROM ${table('MJ: ML Model Scoring Bindings')} WHERE FeatureName LIKE ${like}`,
-            `DELETE FROM ${table('MJ: ML Models')} WHERE PipelineID IN (${pipelines})`,
-            `DELETE FROM ${table('MJ: ML Training Pipelines')} WHERE Name LIKE ${like}`,
-            `DELETE FROM ${table('MJ: Files')} WHERE Name LIKE ${like}`,
-            `DELETE FROM ${table(TARGET)} WHERE Name LIKE ${like}`,
+            `DELETE FROM ${table('MJ: Feature Values')} WHERE ${c('MLModelScoringBindingID')} IN (${bindings})`,
+            `DELETE FROM ${table('MJ: ML Scoring Runs')} WHERE ${c('MLModelScoringBindingID')} IN (${bindings})`,
+            `DELETE FROM ${table('MJ: ML Model Scoring Bindings')} WHERE ${c('FeatureName')} LIKE ${like}`,
+            `DELETE FROM ${table('MJ: ML Models')} WHERE ${c('PipelineID')} IN (${pipelines})`,
+            `DELETE FROM ${table('MJ: ML Training Pipelines')} WHERE ${c('Name')} LIKE ${like}`,
+            `DELETE FROM ${table('MJ: Files')} WHERE ${c('Name')} LIKE ${like}`,
+            `DELETE FROM ${table(TARGET)} WHERE ${c('Name')} LIKE ${like}`,
         ].join(';\n') + ';';
     }
 
@@ -391,11 +392,22 @@ function succeeded<T>(result: RunViewResult<T> | undefined, what: string): RunVi
     return result;
 }
 
-/** `[schema].[table]` of an entity. */
+/** True when `provider` is backed by PostgreSQL. */
+function isPg(provider: IMetadataProvider): boolean {
+    return provider instanceof DatabaseProviderBase && provider.PlatformKey === 'postgresql';
+}
+
+/** Dialect-quoted SQL identifier (`"name"` on PostgreSQL, `[name]` on SQL Server). */
+function quoteId(name: string, pg: boolean): string {
+    return pg ? `"${name}"` : `[${name}]`;
+}
+
+/** Dialect-quoted `schema.table` of an entity. */
 function tableOf(provider: IMetadataProvider, entityName: string): string {
     const entity = provider.EntityByName(entityName);
     if (!entity) throw new Error(`entity ${entityName} is not in metadata`);
-    return `[${entity.SchemaName}].[${entity.BaseTable}]`;
+    const pg = isPg(provider);
+    return `${quoteId(entity.SchemaName, pg)}.${quoteId(entity.BaseTable, pg)}`;
 }
 
 /** The bundle's SQL provider (server transport). */
@@ -498,9 +510,11 @@ async function createPublishedModel(ctx: IntegrationCheckContext, tag: string, t
         m.PipelineID = pipeline.ID; m.AlgorithmID = algorithmId; m.Version = 1; m.FeatureSchema = JSON.stringify(FEATURES); m.TargetVariable = 'Lapsed'; m.ProblemType = 'classification';
     });
     const semantics = JSON.stringify({ task: { kind: 'binary', classOrder: ['renewed', 'lapsed'], adverseIndex: 1 } });
+    const pg = isPg(provider);
+    const c = (name: string): string => quoteId(name, pg);
     await provider.ExecuteSQL(
-        `UPDATE ${tableOf(provider, 'MJ: ML Models')} SET Status = 'Published', ArtifactFileID = '${EscapeSQLString(file.ID)}', ` +
-            `ArtifactSha256 = '${createHash('sha256').update(bytes).digest('hex')}', OutputSemantics = '${EscapeSQLString(semantics)}' WHERE ID = '${EscapeSQLString(model.ID)}'`,
+        `UPDATE ${tableOf(provider, 'MJ: ML Models')} SET ${c('Status')} = 'Published', ${c('ArtifactFileID')} = '${EscapeSQLString(file.ID)}', ` +
+            `${c('ArtifactSha256')} = '${createHash('sha256').update(bytes).digest('hex')}', ${c('OutputSemantics')} = '${EscapeSQLString(semantics)}' WHERE ${c('ID')} = '${EscapeSQLString(model.ID)}'`,
         undefined, { isMutation: true, description: 'IT187: place the fixture model Published outside the lifecycle gate (no sidecar in this tier)' }, undefined,
     );
     return { PipelineID: pipeline.ID, ModelID: model.ID, Artifacts: artifacts };
@@ -536,7 +550,7 @@ async function teardown(ctx: IntegrationCheckContext): Promise<void> {
     }
     try {
         const provider = sqlProvider(ctx);
-        await provider.ExecuteSQL(PsPredictionServing.TeardownSql(tag, (entityName) => tableOf(provider, entityName)), undefined, { isMutation: true, description: 'IT187: delete its fixtures' }, ctx.User);
+        await provider.ExecuteSQL(PsPredictionServing.TeardownSql(tag, (entityName) => tableOf(provider, entityName), isPg(provider)), undefined, { isMutation: true, description: 'IT187: delete its fixtures' }, ctx.User);
     } catch (e) {
         console.warn(`      ⚠ IT187 teardown (fixtures): ${e instanceof Error ? e.message : String(e)}`);
     }
