@@ -1183,7 +1183,8 @@ describe('MJInboxConnectedWorkspaceComponent', () => {
             failNextList = false;
             return { Success: false, ResultCode: 'ERROR', ErrorMessage: 'Transient list failure' };
           }
-          const effectiveLimit = capListAt50 ? Math.min(limit, 50) : limit;
+          const remaining = Math.max(0, 100 - offset);
+          const effectiveLimit = Math.min(remaining, capListAt50 ? Math.min(limit, 50) : limit);
           const rows = Array.from({ length: effectiveLimit }, (_, i) => makeRow(offset + i + 1, listSuffix));
           return {
             Success: true,
@@ -1268,9 +1269,11 @@ describe('MJInboxConnectedWorkspaceComponent', () => {
     await flushMicrotasks();
     expect(comp.WorkspaceData.SlotContributions).toHaveLength(0);
 
-    // 3) R7-M1: Load 100 authorized rows (2 pages), select thread 76, invalidate -> MUST request full 100-row range AND keep thread 76 selected!
-    await comp.WorkspaceCallbacks.OnLoadMoreThreads!();
-    await flushMicrotasks();
+    // 3) R7-M1: Load all 100 authorized rows via incremental prefetch batches (50 -> 70 -> 90 -> 100), select thread 76, invalidate -> MUST request full 100-row range AND keep thread 76 selected!
+    while (comp.WorkspaceData.Threads.length < 100) {
+      await comp.WorkspaceCallbacks.OnLoadMoreThreads!();
+      await flushMicrotasks();
+    }
     expect(comp.WorkspaceData.Threads.length).toBe(100);
     comp.ApplyNavigationState({ SelectedThreadID: THR_76 });
     await flushMicrotasks();
@@ -2398,7 +2401,7 @@ describe('MJInboxConnectedWorkspaceComponent', () => {
     const { InboxRemoteDataAdapter } = await import('./inbox-remote-adapter');
     const adapter = new InboxRemoteDataAdapter(provider);
 
-    const customSnooze = '2026-12-29T15:00:00.000Z';
+    const customSnooze = new Date(Date.now() + 24 * 60 * 60 * 1000).toISOString();
     const snoozeOk = await adapter.ApplyThreadAction(
       '11111111-0000-4000-8000-000000000099',
       'Snooze',
@@ -2493,6 +2496,146 @@ describe('MJInboxConnectedWorkspaceComponent', () => {
     };
     expect(parsed.Reading?.AutoMarkReadMode).toBe('on-selection-change');
     expect(parsed.Privacy?.TrustedImageSenders).toEqual(['elena@partner-dairy.test']);
+    fixture.destroy();
+  });
+
+  it('⌘K deep-link ApplyNavigationState fetches an off-page thread, renders it in the list, and scrolls it into view', async () => {
+    const scrollSpy = vi.fn();
+    HTMLElement.prototype.scrollIntoView = scrollSpy;
+    const provider = createWorkspaceProvider();
+    const deepLinkThreadId = '99999999-9999-4999-8999-999999999999';
+    const baseRoute = (
+      provider as unknown as {
+        RouteOperation: (key: string, input: Record<string, unknown>) => Promise<RemoteOpResult<unknown>>;
+      }
+    ).RouteOperation;
+    const wrappedRoute = vi.fn(async (key: string, input: Record<string, unknown>) => {
+      if (key === 'Inbox.GetThread' && String(input?.['ThreadID'] ?? '').toLowerCase() === deepLinkThreadId) {
+        return {
+          Success: true,
+          ResultCode: 'SUCCESS',
+          Output: {
+            Found: true,
+            ThreadJSON: JSON.stringify({
+              ID: deepLinkThreadId,
+              AccountID: '22222222-2222-2222-2222-222222222222',
+              Subject: 'Deep-Linked ICF Board Charter',
+              Snippet: 'Charter approved unanimously.',
+              LastMessageAt: '2026-12-20T09:00:00.000Z',
+              Status: 'Open',
+              IsRead: true,
+              IsStarred: false,
+              NeedsReply: false,
+              IsExternalAudience: false,
+              MessageCount: 1,
+            }),
+            MessagesJSON: JSON.stringify([
+              {
+                ID: '99999999-9999-4999-8999-999999999991',
+                ThreadID: deepLinkThreadId,
+                MessageKind: 'Original',
+                Direction: 'Inbound',
+                SenderName: 'Sofia Mendez',
+                SenderAddress: 'sofia.mendez@icf.org',
+                RecipientsJSON: JSON.stringify([{ Name: 'Claire Dupont', Address: 'claire.dupont@icf.org', Role: 'To', IsExternal: false }]),
+                Subject: 'Deep-Linked ICF Board Charter',
+                BodyPlainText: 'Charter approved unanimously.',
+                SentOrReceivedAt: '2026-12-20T09:00:00.000Z',
+                IsExternalAudience: false,
+              },
+            ]),
+            LinksJSON: '[]',
+            ReanchoredLinksJSON: '[]',
+            TagsJSON: '[]',
+            AudienceHash: 'hmac-deep',
+          },
+        };
+      }
+      return baseRoute(key, input);
+    });
+    (provider as unknown as { RouteOperation: typeof wrappedRoute }).RouteOperation = wrappedRoute;
+
+    const fixture = TestBed.createComponent(MJInboxConnectedWorkspaceComponent);
+    const comp = fixture.componentInstance;
+    comp.Provider = provider;
+    fixture.detectChanges();
+    await flushMicrotasks();
+    await flushMicrotasks();
+    fixture.detectChanges();
+
+    scrollSpy.mockClear();
+    comp.ApplyNavigationState({ SelectedThreadID: deepLinkThreadId });
+    await flushMicrotasks();
+    await flushMicrotasks();
+    fixture.detectChanges();
+
+    const el = fixture.nativeElement as HTMLElement;
+    const targetRow = el.querySelector<HTMLButtonElement>(`[data-testid="inbox-thread-row-${deepLinkThreadId}"]`);
+    expect(targetRow).not.toBeNull();
+    expect(targetRow?.getAttribute('aria-selected')).toBe('true');
+    expect(scrollSpy).toHaveBeenCalledWith({ block: 'center', behavior: 'smooth' });
+    fixture.destroy();
+  });
+
+  it('opens the shared L2 <mj-connect-account-dialog> directly inside Unified Inbox and syncs newly enabled accounts on save', async () => {
+    const syncCalls: string[] = [];
+    const provider = createWorkspaceProvider(async (key) => {
+      if (key === 'Inbox.SyncAccount') {
+        syncCalls.push(key);
+        return { Success: true, ResultCode: 'SUCCESS', Output: { SyncedCount: 2 } };
+      }
+      if (key === 'Inbox.ListThreads') {
+        return {
+          Success: true,
+          ResultCode: 'SUCCESS',
+          Output: { ThreadsJSON: '[]', TotalCount: 0, AccountsJSON: '[]', ChannelTypesJSON: '[]' },
+        };
+      }
+      if (key === 'Inbox.GetGovernance') {
+        return {
+          Success: true,
+          ResultCode: 'SUCCESS',
+          Output: { EffectivePolicyJSON: null, LockedByTierJSON: '{}' },
+        };
+      }
+      return { Success: true, ResultCode: 'SUCCESS', Output: {} };
+    });
+
+    const fixture = TestBed.createComponent(MJInboxConnectedWorkspaceComponent);
+    const comp = fixture.componentInstance;
+    comp.Provider = provider;
+    const notifications: Array<{ Message: string; Style: string }> = [];
+    comp.Notification.subscribe((n) => notifications.push(n));
+
+    fixture.detectChanges();
+    await flushMicrotasks();
+    await flushMicrotasks();
+    fixture.detectChanges();
+
+    const el = fixture.nativeElement as HTMLElement;
+    expect(el.querySelector('mj-connect-account-dialog')).not.toBeNull();
+    expect(comp.ConnectAccountDialogVisible).toBe(false);
+
+    // Click "+ Connect Account" from empty-state onboarding right inside Unified Inbox
+    const connectBtn = el.querySelector<HTMLButtonElement>('[data-testid="inbox-onboarding-connect-cta"]');
+    expect(connectBtn).not.toBeNull();
+    connectBtn?.click();
+    fixture.detectChanges();
+    expect(comp.ConnectAccountDialogVisible).toBe(true);
+
+    // Simulate Step 3 Save & Enable completing with Outlook Email + Microsoft Teams enabled
+    await comp.OnConnectAccountBindingsSaved({
+      Success: true,
+      EnabledInboxAccountIds: ['inbox-acct-1', 'inbox-acct-2'],
+      EnabledChannelNames: ['Outlook Email', 'Microsoft Teams'],
+      UpdatedAgentBindingCount: 1,
+      UpdatedAppBindingCount: 0,
+    });
+    fixture.detectChanges();
+
+    expect(comp.ConnectAccountDialogVisible).toBe(false);
+    expect(syncCalls).toHaveLength(2);
+    expect(notifications.some((n) => n.Style === 'success' && n.Message.includes('Outlook Email & Microsoft Teams'))).toBe(true);
     fixture.destroy();
   });
 });

@@ -1,12 +1,12 @@
 /**
- * @fileoverview The 12 core MJ Pages blocks and {@link CreateDefaultBlockRegistry}.
+ * @fileoverview The 13 core MJ Pages blocks and {@link CreateDefaultBlockRegistry}.
  *
  * Every renderer receives props that already passed {@link BlockRegistry.SanitizeProps}; each one
- * still escapes every interpolated value (defense in depth) and never emits inline `style`
- * attributes (the page CSP only allows nonce-protected `<style>`). Visual styling comes from the
+ * still escapes every interpolated value (defense in depth) and only uses inline styles for constrained slide geometry. Visual styling comes from the
  * `mjp-*` classes in {@link PAGE_BASE_CSS}, which read the compiled `--mj-page-*` tokens.
  * @module @memberjunction/public-pages-core
  */
+import { ARTIFACT_EMBED_BLOCK } from './artifact-embed.js';
 import { BlockRegistry, type BlockPropSchema, type BlockRenderContext, type IBlockDefinition } from './block-registry.js';
 import { EscapeAttribute, EscapeHtml } from './escape.js';
 import { IsPageJsonObject, ReadJsonBoolean, ReadJsonNumber, ReadJsonObjectArray, ReadJsonString } from './json.js';
@@ -324,15 +324,15 @@ const CUSTOM_ISLAND: IBlockDefinition = {
     },
 };
 
-/** The 12 core block definitions in palette order. */
+/** The 13 core block definitions in palette order. */
 export const CORE_BLOCK_DEFINITIONS: readonly IBlockDefinition[] = Object.freeze([
-    HERO, SPLIT_FEATURE, STATS, RICH_TEXT, FAQ, CTA, NAV, FOOTER, FORM_EMBED, CHECKOUT_EMBED, WIDGET_EMBED, CUSTOM_ISLAND,
+    HERO, SPLIT_FEATURE, STATS, RICH_TEXT, FAQ, CTA, NAV, FOOTER, FORM_EMBED, CHECKOUT_EMBED, WIDGET_EMBED, CUSTOM_ISLAND, ARTIFACT_EMBED_BLOCK,
 ]);
 
-/** The 12 core block types in palette order. */
+/** The 13 core block types in palette order. */
 export const CORE_BLOCK_TYPES: readonly string[] = Object.freeze(CORE_BLOCK_DEFINITIONS.map((d) => d.Type));
 
-/** A fresh registry with all 12 core blocks (extend it freely; it is not shared). */
+/** A fresh registry with all 13 core blocks (extend it freely; it is not shared). */
 export function CreateDefaultBlockRegistry(): BlockRegistry {
     const registry = new BlockRegistry();
     for (const definition of CORE_BLOCK_DEFINITIONS) {
@@ -349,7 +349,7 @@ interface DefaultRegistryHolder {
 }
 
 /**
- * The process-wide default registry with the 12 core blocks. Open Apps register their plugins
+ * The process-wide default registry with the 13 core blocks. Open Apps register their plugins
  * here (`GetDefaultBlockRegistry().RegisterPlugin(...)`) so both SSR and the editor see them.
  * Stored on `globalThis` so duplicated bundles still share one registry.
  */

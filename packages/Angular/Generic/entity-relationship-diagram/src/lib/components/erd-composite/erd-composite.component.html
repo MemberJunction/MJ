@@ -31,6 +31,8 @@
             [showHeader]="showHeader"
             [config]="erdConfig"
             headerTitle="Entity Relationship Diagram"
+            [ShowSaveAsEditableDiagram]="ShowSaveAsEditableDiagram"
+            (SaveAsEditableDiagramClick)="OpenSaveAsEditableDiagramModal()"
             (entitySelected)="onERDEntitySelected($event)"
             (entityDeselected)="onEntityDeselected()"
             (openRecord)="onERDOpenRecord($event)"
@@ -57,4 +59,77 @@
         </as-split-area>
       }
   </as-split>
+
+  @if (SaveEditableDiagramModalOpen) {
+    <div class="erd-save-modal-backdrop" role="presentation" (click)="CloseSaveAsEditableDiagramModal()">
+      <div
+        class="erd-save-modal"
+        role="dialog"
+        aria-modal="true"
+        aria-labelledby="erd-save-modal-title"
+        (click)="$event.stopPropagation()">
+        <header class="erd-save-modal-header">
+          <div class="erd-save-modal-heading">
+            <i class="fa-solid fa-pen-to-square" aria-hidden="true"></i>
+            <h3 id="erd-save-modal-title">Save as Editable Diagram</h3>
+          </div>
+          <button
+            type="button"
+            class="erd-save-modal-close"
+            (click)="CloseSaveAsEditableDiagramModal()"
+            aria-label="Close dialog">
+            <i class="fa-solid fa-xmark" aria-hidden="true"></i>
+          </button>
+        </header>
+
+        <div class="erd-save-modal-body">
+          <p class="erd-save-modal-copy">
+            Creates an independent Diagram artifact in your Library with crow&rsquo;s-foot relationships and schema drift detection.
+            This admin ERD view remains untouched.
+          </p>
+
+          <label class="erd-save-field">
+            <span class="erd-save-field-label">Diagram Title</span>
+            <input
+              type="text"
+              class="erd-save-input"
+              [(ngModel)]="SaveEditableDiagramTitle"
+              placeholder="e.g., Core Domain Editable ERD"
+              aria-label="Diagram Title" />
+          </label>
+
+          <label class="erd-save-checkbox">
+            <input
+              type="checkbox"
+              [(ngModel)]="SaveEditableDiagramIncludeZones" />
+            <span>Group entities into shaded schema zones</span>
+          </label>
+
+          <div class="erd-save-summary">
+            <span><i class="fa-solid fa-table" aria-hidden="true"></i> {{ SaveEditableDiagramEntityCount }} entities</span>
+            <span><i class="fa-solid fa-diagram-project" aria-hidden="true"></i> {{ SaveEditableDiagramRelationCount }} relationships</span>
+          </div>
+        </div>
+
+        <footer class="erd-save-modal-footer">
+          <button
+            type="button"
+            mjButton
+            variant="primary"
+            [disabled]="!SaveEditableDiagramTitle.trim() || SaveEditableDiagramEntityCount === 0"
+            (click)="ConfirmSaveAsEditableDiagram()">
+            <i class="fa-solid fa-check" aria-hidden="true"></i>
+            Create Editable Diagram
+          </button>
+          <button
+            type="button"
+            mjButton
+            variant="secondary"
+            (click)="CloseSaveAsEditableDiagramModal()">
+            Cancel
+          </button>
+        </footer>
+      </div>
+    </div>
+  }
 </div>

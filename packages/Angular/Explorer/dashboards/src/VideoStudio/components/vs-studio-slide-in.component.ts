@@ -92,7 +92,7 @@ export class VSStudioSlideInComponent
   get FallbackBrandKitId(): string | null {
     return this._fallbackBrandKitId;
   }
-  @Input() HeaderTitle = 'Video Studio';
+  @Input() HeaderTitle = 'Media Studio';
 
   @Output() OpenChange = new EventEmitter<boolean>();
   @Output() ConversationCreated = new EventEmitter<VSCopilotConversationCreatedEvent>();

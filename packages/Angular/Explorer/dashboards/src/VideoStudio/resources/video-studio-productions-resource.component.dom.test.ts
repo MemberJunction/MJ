@@ -21,7 +21,7 @@ import { ExpectConsoleLines } from '@memberjunction/ng-test-utils';
 /** The lines these tests log on purpose: reads against doubles with no attribute rows, no recent-access entity, no tab id and no GraphQL server (which is also why the artifact viewer's relation-graph check fails). Any other line fails its test. */
 ExpectConsoleLines({
   log: [/^AIEngineBase: entity '[^']+' not found in metadata — dataset skipped/],
-  error: [/^TypeError: (p\.GetAndCacheDatasetByName is not a function|Cannot read properties of undefined \(reading '(GetAndCacheDatasetByName|RunViews)'\))/, /^\[GraphQL\] ExecuteGQL error caught:/, /^\{"name":"TypeError","message":"GraphQL Error \(Code: unknown\)"/, /^VSCopilotPanelComponent(\.ResolveVideoStudioAgent)?: ('Video Studio' agent not found|Video Studio isn't installed or you can't run it)/, /^Attribute query timed out/, /^RecentAccessService: Error logging access/, /^VideoStudioProductionsResourceComponent\.UpdateQueryParams: no tab id/, /^Error tracking artifact usage: TypeError: usage\.Save is not a function/, /^Artifact viewer: could not check for relation graphs:/, /^Simulated save rejection$/],
+  error: [/^TypeError: (p\.GetAndCacheDatasetByName is not a function|Cannot read properties of undefined \(reading '(GetAndCacheDatasetByName|RunViews)'\))/, /^\[GraphQL\] ExecuteGQL error caught:/, /^\{"name":"TypeError","message":"GraphQL Error \(Code: unknown\)"/, /^VSCopilotPanelComponent(\.ResolveVideoStudioAgent)?: ('Video Studio' agent not found|(Media|Video) Studio isn't installed or you can't run it)/, /^Attribute query timed out/, /^RecentAccessService: Error logging access/, /^VideoStudioProductionsResourceComponent\.UpdateQueryParams: no tab id/, /^Error tracking artifact usage: TypeError: usage\.Save is not a function/, /^Artifact viewer: could not check for relation graphs:/, /^Simulated save rejection$/],
 });
 
 function createNavigationServiceStub(): {
@@ -899,7 +899,7 @@ describe('VideoStudioProductionsResourceComponent DOM', () => {
     expect(iterateBtn).not.toBeNull();
     expect(iterateBtn!.hasAttribute('disabled')).toBe(false);
     expect(iterateBtn!.textContent).toContain('Produce with AI');
-    expect(iterateBtn!.getAttribute('title')).toBe('Open Video Studio AI copilot with this production brief');
+    expect(iterateBtn!.getAttribute('title')).toBe('Open Media Studio AI copilot with this production brief');
 
     iterateBtn!.dispatchEvent(new MouseEvent('click', { bubbles: true }));
     fixture.detectChanges();
@@ -1654,6 +1654,34 @@ describe('VideoStudioProductionsResourceComponent DOM', () => {
     expect(instance.SlideInState.BriefTopic).toBe('Golden hour architectural atrium');
     expect(dispatchSpy).toHaveBeenCalledWith(expect.stringContaining('Golden hour architectural atrium'));
     expect(dispatchSpy.mock.results[0]?.value).toBe(true);
+
+    // Also verify video and audio render requests dispatch modality-specific render prompts
+    dispatchSpy.mockClear();
+    await instance.OnStudioGenerationRequested({
+      ArtifactID: 'prod-ser-1',
+      MediaKind: 'video',
+      EditMode: 'generate',
+      Prompt: 'Render video cut for Q4 Export Outlook',
+      IterationID: 'render-vid-1',
+    });
+    expect(dispatchSpy).toHaveBeenCalledWith(
+      expect.stringContaining('Render video cut for'),
+    );
+    expect(dispatchSpy).toHaveBeenCalledWith(
+      expect.stringContaining('Render video cut for Q4 Export Outlook'),
+    );
+
+    dispatchSpy.mockClear();
+    await instance.OnStudioGenerationRequested({
+      ArtifactID: 'prod-ser-1',
+      MediaKind: 'audio',
+      EditMode: 'generate',
+      Prompt: 'Render audio cut for Weekly Briefing',
+      IterationID: 'render-aud-1',
+    });
+    expect(dispatchSpy).toHaveBeenCalledWith(
+      expect.stringContaining('Render audio cut for'),
+    );
 
     fixture.destroy();
     vi.restoreAllMocks();

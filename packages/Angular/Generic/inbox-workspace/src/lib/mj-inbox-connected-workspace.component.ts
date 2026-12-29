@@ -18,6 +18,7 @@ import { BaseAngularComponent } from '@memberjunction/ng-base-types';
 import {
   ApplyInboxMentionFeedback,
   ApplyLayoutPrefsToInboxUserSettings,
+  ApplyThreadMutationToViewCounts,
   ComputeInboxThreadListFingerprint,
   CreateFailClosedGovernancePolicy,
   DEFAULT_INBOX_USER_SETTINGS,
@@ -45,6 +46,7 @@ import {
   type InboxViewKey,
   type InboxWorkspaceData,
   type InboxWorkspaceLayoutPrefs,
+  type InboxWorkspaceViewCounts,
 } from '@memberjunction/inbox-core';
 
 /** Notification event emitted upward by {@link MJInboxConnectedWorkspaceComponent} for host shell toasts. */
@@ -58,7 +60,13 @@ const INBOX_TRIAGE_PLAN_SNAPSHOTS_SETTING_KEY = 'Inbox/TriagePlanSnapshots';
 /** Global event code raised on `MJGlobal` when a space/source permission grant is revoked. */
 const INBOX_SPACE_GRANT_REVOKED_EVENT_CODE = 'MJ:Inbox:SpaceGrantRevoked';
 import type { InboxWorkspaceControllerCallbacks } from '@memberjunction/inbox-core/dom';
+import {
+  MJConnectAccountDialogComponent,
+  type ConnectDialogAccountConnectedEvent,
+  type SavePostConnectBindingsResult,
+} from '@memberjunction/ng-connected-accounts';
 import { MJInboxWorkspaceComponent } from '@memberjunction/ng-inbox';
+import { INBOX_PREFETCH_PAGE_SIZE, InboxEngine } from './inbox-engine';
 import {
   DEFAULT_INBOX_PAGE_SIZE,
   InboxRemoteDataAdapter,
@@ -76,7 +84,7 @@ import {
 @Component({
   standalone: true,
   selector: 'mj-inbox-connected-workspace',
-  imports: [MJInboxWorkspaceComponent],
+  imports: [MJInboxWorkspaceComponent, MJConnectAccountDialogComponent],
   host: {
     'data-mj-ui-layer': 'L3A',
     'data-mj-ui-name': 'mj-inbox-connected-workspace',
@@ -92,7 +100,18 @@ import {
       [OutboxSettlementRetryDelayMs]="OutboxSettlementRetryDelayMs"
       (RecordOpenRequested)="RecordOpenRequested.emit($event)"
       (OpenConnectedAccountsRequested)="OpenConnectedAccountsRequested.emit($event)"
+      (ConnectAccountRequested)="OpenConnectAccountDialog()"
       (ViewStateChanged)="OnWorkspaceViewStateChanged($event)"
+    />
+    <mj-connect-account-dialog
+      [Visible]="ConnectAccountDialogVisible"
+      [Provider]="ProviderToUse"
+      [DefaultEnableInboxChannels]="true"
+      [ShowOpenFullBindings]="false"
+      [PreferredCategories]="ConnectDialogPreferredCategories"
+      (Closed)="OnConnectAccountDialogClosed()"
+      (AccountConnected)="OnConnectedAccountCreatedInInbox($event)"
+      (BindingsSaved)="OnConnectAccountBindingsSaved($event)"
     />
   `,
   changeDetection: ChangeDetectionStrategy.OnPush,
@@ -111,6 +130,7 @@ export class MJInboxConnectedWorkspaceComponent
   private activeView: InboxViewKey = 'inbox';
   private activeUserViewID: string | null = null;
   private activeChannelID: string | null = null;
+  private activeHasAttachmentsOnly = false;
   private activeSelectedThreadID: string | null = null;
   private isLoaded = false;
   private hasEmittedWorkspaceLoaded = false;
@@ -128,7 +148,7 @@ export class MJInboxConnectedWorkspaceComponent
   /** Thread ID that `WorkspaceData.SlotContributions` belong to (`undefined` = none loaded; `null` = no thread selected). */
   private slotContributionsThreadID: string | null | undefined = undefined;
   private viewQuerySeq = 0;
-  private currentPageOffset = 0;
+  private loadedRowCount = 0;
   private readonly outboxThreadByMessageId = new UUIDMap<string>();
   private readonly discardedThreadIds = new UUIDSet();
   private readonly readStateGuardByThread = new UUIDMap<{
@@ -166,6 +186,9 @@ export class MJInboxConnectedWorkspaceComponent
     JSON.stringify(DEFAULT_INBOX_USER_SETTINGS),
   );
   public LoadError: string | null = null;
+  public ConnectAccountDialogVisible = false;
+  public readonly ConnectDialogPreferredCategories: readonly string[] = ['Communication', 'Productivity'];
+  private pendingConnectedAccountRefresh = false;
   @Input() public OutboxSettlementRetryDelayMs?: number;
 
   public get CurrentUserEmail(): string | null {
@@ -222,6 +245,56 @@ export class MJInboxConnectedWorkspaceComponent
   @Output() public readonly ViewStateChanged = new EventEmitter<InboxViewStateChangedEventArgs>();
   @Output() public readonly WorkspaceLoaded = new EventEmitter<InboxWorkspaceData>();
   @Output() public readonly Notification = new EventEmitter<InboxWorkspaceNotificationEvent>();
+
+  public OpenConnectAccountDialog(): void {
+    this.ConnectAccountDialogVisible = true;
+    this.pendingConnectedAccountRefresh = false;
+    this.cdr.markForCheck();
+  }
+
+  public OnConnectAccountDialogClosed(): void {
+    const needsRefresh = this.pendingConnectedAccountRefresh;
+    this.ConnectAccountDialogVisible = false;
+    this.pendingConnectedAccountRefresh = false;
+    this.cdr.markForCheck();
+    if (needsRefresh) {
+      void this.Refresh();
+    }
+  }
+
+  public OnConnectedAccountCreatedInInbox(_event: ConnectDialogAccountConnectedEvent): void {
+    this.pendingConnectedAccountRefresh = true;
+  }
+
+  public async OnConnectAccountBindingsSaved(result: SavePostConnectBindingsResult): Promise<void> {
+    this.ConnectAccountDialogVisible = false;
+    this.pendingConnectedAccountRefresh = false;
+    this.cdr.markForCheck();
+
+    const channelSummary =
+      result.EnabledChannelNames.length > 0
+        ? `Enabled ${result.EnabledChannelNames.join(' & ')} in Unified Inbox.`
+        : 'Saved connected account access settings.';
+    this.Notification.emit({ Message: channelSummary, Style: 'success' });
+
+    await this.Refresh();
+    const provider = this.resolveProvider();
+    if (!provider || this.isDestroyed || result.EnabledInboxAccountIds.length === 0) {
+      return;
+    }
+    const adapter = new InboxRemoteDataAdapter(provider);
+    for (const accountId of result.EnabledInboxAccountIds) {
+      if (this.isDestroyed) break;
+      try {
+        await adapter.SyncAccount(accountId);
+      } catch {
+        // Non-fatal: periodic/manual sync can retry transient provider errors.
+      }
+    }
+    if (!this.isDestroyed) {
+      await this.refreshWorkspaceInPlace();
+    }
+  }
 
   public async ngOnInit(): Promise<void> {
     this.WorkspaceCallbacks = this.buildCallbacks();
@@ -511,7 +584,7 @@ export class MJInboxConnectedWorkspaceComponent
       // paginated selections on page 2+ are preserved across invalidation!
       const refreshLimit = Math.max(
         DEFAULT_INBOX_PAGE_SIZE,
-        this.currentPageOffset + DEFAULT_INBOX_PAGE_SIZE,
+        this.loadedRowCount,
         this.WorkspaceData.Threads.length,
       );
       const page = this.activeUserViewID
@@ -530,10 +603,16 @@ export class MJInboxConnectedWorkspaceComponent
             this.WorkspaceData.ChannelTypes,
             0,
             refreshLimit,
+            true,
+            this.activeHasAttachmentsOnly,
           );
       if (this.isDestroyed || seq !== this.viewQuerySeq || this.hydrationRevocationEpoch !== revEpoch) return;
 
-      this.currentPageOffset = Math.max(0, page.Threads.length - DEFAULT_INBOX_PAGE_SIZE);
+      this.loadedRowCount = page.Threads.length;
+      if (page.ViewCounts) {
+        InboxEngine.SetCachedViewCounts(provider, this.activeChannelID, page.ViewCounts);
+        this.WorkspaceData = { ...this.WorkspaceData, ViewCounts: page.ViewCounts };
+      }
       const guardedPageThreads = page.Threads.map((t) =>
         this.applyPendingReadStateOverride(t, readSeqAtStart),
       );
@@ -702,15 +781,24 @@ export class MJInboxConnectedWorkspaceComponent
   private commitThreadsIfChanged(
     nextThreads: InboxThreadModel[],
     nextTotalCount: number,
+    nextViewCounts?: InboxWorkspaceViewCounts | null,
   ): boolean {
     const prevFp = ComputeInboxThreadListFingerprint(
       this.WorkspaceData.Threads,
       this.WorkspaceData.TotalThreadCount,
     );
     const nextFp = ComputeInboxThreadListFingerprint(nextThreads, nextTotalCount);
-    if (prevFp === nextFp) {
-      if (this.WorkspaceData.IsLoading) {
-        this.WorkspaceData = { ...this.WorkspaceData, IsLoading: false };
+    const resolvedViewCounts = nextViewCounts ?? this.WorkspaceData.ViewCounts;
+    const viewCountsChanged =
+      nextViewCounts != null &&
+      JSON.stringify(nextViewCounts) !== JSON.stringify(this.WorkspaceData.ViewCounts ?? null);
+    if (prevFp === nextFp && !viewCountsChanged) {
+      if (this.WorkspaceData.IsLoading || this.WorkspaceData.IsLoadingMoreThreads) {
+        this.WorkspaceData = {
+          ...this.WorkspaceData,
+          IsLoading: false,
+          IsLoadingMoreThreads: false,
+        };
         this.cdr.markForCheck();
       }
       return false;
@@ -719,7 +807,9 @@ export class MJInboxConnectedWorkspaceComponent
       ...this.WorkspaceData,
       Threads: nextThreads,
       TotalThreadCount: nextTotalCount,
+      ...(resolvedViewCounts ? { ViewCounts: resolvedViewCounts } : {}),
       IsLoading: false,
+      IsLoadingMoreThreads: false,
     };
     this.cdr.markForCheck();
     return true;
@@ -759,6 +849,7 @@ export class MJInboxConnectedWorkspaceComponent
     this.slotSeq++;
 
     this.workspaceComp?.InvalidatePreviewCache();
+    InboxEngine.Invalidate(provider);
     this.slotContributionsThreadID = undefined;
     this.discardedThreadIds.Clear();
     this.readStateGuardByThread.Clear();
@@ -776,7 +867,7 @@ export class MJInboxConnectedWorkspaceComponent
       this.activeView = this.initialView;
       this.activeUserViewID = null;
       this.activeChannelID = this.initialChannelID;
-      this.currentPageOffset = 0;
+      this.loadedRowCount = 0;
 
       const loaded = await adapter.LoadWorkspaceData({
         View: this.activeView,
@@ -804,7 +895,25 @@ export class MJInboxConnectedWorkspaceComponent
         LoadError: null,
       };
       this.isLoaded = true;
+      this.loadedRowCount = loaded.Threads.length;
       this.cdr.markForCheck();
+
+      InboxEngine.SetCachedView(provider, this.activeView, this.activeUserViewID, this.activeChannelID, {
+        Threads: loaded.Threads,
+        TotalCount: loaded.TotalThreadCount ?? loaded.Threads.length,
+        LoadedOffset: loaded.Threads.length,
+      });
+      if (loaded.ViewCounts) {
+        InboxEngine.SetCachedViewCounts(provider, this.activeChannelID, loaded.ViewCounts);
+      }
+      this.scheduleNextPagePrefetch(
+        provider,
+        this.activeView,
+        this.activeUserViewID,
+        this.activeChannelID,
+        loaded.Threads.length,
+        loaded.TotalThreadCount ?? loaded.Threads.length,
+      );
 
       if (effectiveSelectedId) {
         await this.ensureThreadHydratedAndSlotsLoaded(effectiveSelectedId, false);
@@ -843,6 +952,16 @@ export class MJInboxConnectedWorkspaceComponent
       nextView !== this.activeView || !UUIDsEqual(nextChannel, this.activeChannelID);
 
     if (viewOrChannelChanged && nextView !== this.activeView) {
+      this.activeUserViewID = null;
+      this.activeHasAttachmentsOnly = false;
+    }
+    // Deep-linking to an explicit thread outside the currently active custom User View must
+    // release the custom view filter so FetchThreadByID can load and reveal the target thread.
+    if (
+      state.SelectedThreadID &&
+      this.activeUserViewID &&
+      !this.WorkspaceData.Threads.some((t) => UUIDsEqual(t.ID, state.SelectedThreadID))
+    ) {
       this.activeUserViewID = null;
     }
     this.activeView = nextView;
@@ -891,11 +1010,15 @@ export class MJInboxConnectedWorkspaceComponent
   }
 
   public OnWorkspaceViewStateChanged(args: InboxViewStateChangedEventArgs): void {
+    const nextHasAttachmentsOnly = args.View === 'attachments' ? false : Boolean(args.HasAttachmentsOnly);
     const viewOrChannelChanged =
-      args.View !== this.activeView || !UUIDsEqual(args.ChannelID, this.activeChannelID);
+      args.View !== this.activeView ||
+      !UUIDsEqual(args.ChannelID, this.activeChannelID) ||
+      nextHasAttachmentsOnly !== this.activeHasAttachmentsOnly;
     const threadChanged = !UUIDsEqual(args.SelectedThreadID, this.activeSelectedThreadID);
     this.activeView = args.View;
     this.activeChannelID = args.ChannelID;
+    this.activeHasAttachmentsOnly = nextHasAttachmentsOnly;
     this.activeSelectedThreadID = args.SelectedThreadID;
 
     if (!this.slotBelongsToThread(args.SelectedThreadID)) {
@@ -971,6 +1094,52 @@ export class MJInboxConnectedWorkspaceComponent
     return visible[0]?.ID ?? null;
   }
 
+  private scheduleNextPagePrefetch(
+    provider: NonNullable<ReturnType<MJInboxConnectedWorkspaceComponent['resolveProvider']>>,
+    view: InboxViewKey,
+    userViewID: string | null,
+    channelTypeID: string | null,
+    nextStartRow: number,
+    totalCount: number,
+    hasAttachmentsOnly = false,
+  ): void {
+    if (this.isDestroyed || nextStartRow <= 0 || nextStartRow >= totalCount) {
+      return;
+    }
+    const accounts = this.WorkspaceData.Accounts;
+    const channelTypes = this.WorkspaceData.ChannelTypes;
+    const adapter = new InboxRemoteDataAdapter(provider);
+    void InboxEngine.PrefetchNextPage(
+      provider,
+      view,
+      userViewID,
+      channelTypeID,
+      nextStartRow,
+      () =>
+        userViewID
+          ? adapter.ListThreadsForUserView(
+              userViewID,
+              accounts,
+              channelTypes,
+              nextStartRow,
+              INBOX_PREFETCH_PAGE_SIZE,
+              channelTypeID,
+            )
+          : adapter.ListThreadsForView(
+              view,
+              channelTypeID,
+              accounts,
+              channelTypes,
+              nextStartRow,
+              INBOX_PREFETCH_PAGE_SIZE,
+              false,
+              hasAttachmentsOnly,
+            ),
+      undefined,
+      hasAttachmentsOnly,
+    );
+  }
+
   private async loadThreadsForActiveView(
     append: boolean,
     skipAutoHydrate = false,
@@ -980,43 +1149,165 @@ export class MJInboxConnectedWorkspaceComponent
     const seq = ++this.viewQuerySeq;
     const revEpoch = this.hydrationRevocationEpoch;
     const readSeqAtStart = this.readStateMutationSeq;
-    const startRow = append ? this.currentPageOffset + DEFAULT_INBOX_PAGE_SIZE : 0;
+    const targetView = this.activeView;
+    const targetUserViewID = this.activeUserViewID;
+    const targetChannelID = this.activeChannelID;
+    const targetHasAttachmentsOnly = targetView === 'attachments' ? false : this.activeHasAttachmentsOnly;
+
+    // 1. Instant user-scoped cached view switch (0ms!) followed by silent background delta refresh.
+    if (!append) {
+      const cachedView = InboxEngine.GetCachedView(
+        provider,
+        targetView,
+        targetUserViewID,
+        targetChannelID,
+        Date.now(),
+        undefined,
+        targetHasAttachmentsOnly,
+      );
+      const cachedCounts = InboxEngine.GetCachedViewCounts(provider, targetChannelID);
+      if (cachedView) {
+        const guardedCached = cachedView.Snapshot.Threads.map((t) =>
+          this.applyPendingReadStateOverride(t, readSeqAtStart),
+        );
+        const instantThreads = targetUserViewID
+          ? this.mergeOrderedUserViewThreads(this.WorkspaceData.Threads, guardedCached, false)
+          : this.mergeThreadLists(this.WorkspaceData.Threads, guardedCached, readSeqAtStart);
+        this.loadedRowCount = cachedView.Snapshot.LoadedOffset;
+        this.commitThreadsIfChanged(instantThreads, cachedView.Snapshot.TotalCount, cachedCounts);
+      }
+    }
+
+    const startRow = append ? this.loadedRowCount : 0;
+    const pageLimit = append ? INBOX_PREFETCH_PAGE_SIZE : DEFAULT_INBOX_PAGE_SIZE;
 
     try {
       const adapter = new InboxRemoteDataAdapter(provider);
-      const page = this.activeUserViewID
-        ? await adapter.ListThreadsForUserView(
-            this.activeUserViewID,
-            this.WorkspaceData.Accounts,
-            this.WorkspaceData.ChannelTypes,
-            startRow,
-            DEFAULT_INBOX_PAGE_SIZE,
-            this.activeChannelID,
-          )
-        : await adapter.ListThreadsForView(
-            this.activeView,
-            this.activeChannelID,
-            this.WorkspaceData.Accounts,
-            this.WorkspaceData.ChannelTypes,
-            startRow,
-            DEFAULT_INBOX_PAGE_SIZE,
-          );
+      let page: {
+        Threads: InboxThreadModel[];
+        TotalCount: number;
+        ViewCounts?: InboxWorkspaceViewCounts | null;
+      };
+
+      if (append) {
+        // 2. Seamless infinite scroll: consume prefetched next batch in 0ms; show spinner ONLY if user outruns prefetch!
+        const prefetched = await InboxEngine.ConsumePrefetchedPage(
+          provider,
+          targetView,
+          targetUserViewID,
+          targetChannelID,
+          startRow,
+          undefined,
+          targetHasAttachmentsOnly,
+        );
+        if (this.isDestroyed || seq !== this.viewQuerySeq || this.hydrationRevocationEpoch !== revEpoch) return;
+        if (prefetched) {
+          page = { Threads: prefetched.Threads, TotalCount: prefetched.TotalCount };
+        } else {
+          this.WorkspaceData = { ...this.WorkspaceData, IsLoadingMoreThreads: true };
+          this.cdr.markForCheck();
+          page = targetUserViewID
+            ? await adapter.ListThreadsForUserView(
+                targetUserViewID,
+                this.WorkspaceData.Accounts,
+                this.WorkspaceData.ChannelTypes,
+                startRow,
+                pageLimit,
+                targetChannelID,
+              )
+            : await adapter.ListThreadsForView(
+                targetView,
+                targetChannelID,
+                this.WorkspaceData.Accounts,
+                this.WorkspaceData.ChannelTypes,
+                startRow,
+                pageLimit,
+                false,
+                targetHasAttachmentsOnly,
+              );
+        }
+      } else {
+        page = targetUserViewID
+          ? await adapter.ListThreadsForUserView(
+              targetUserViewID,
+              this.WorkspaceData.Accounts,
+              this.WorkspaceData.ChannelTypes,
+              0,
+              pageLimit,
+              targetChannelID,
+            )
+          : await adapter.ListThreadsForView(
+              targetView,
+              targetChannelID,
+              this.WorkspaceData.Accounts,
+              this.WorkspaceData.ChannelTypes,
+              0,
+              pageLimit,
+              true,
+              targetHasAttachmentsOnly,
+            );
+      }
+
       if (this.isDestroyed || seq !== this.viewQuerySeq || this.hydrationRevocationEpoch !== revEpoch) return;
 
-      this.currentPageOffset = startRow;
+      // Authoritative independent per-view counts: use returned counts or cached/fetched counts for custom views!
+      let authoritativeCounts =
+        page.ViewCounts ?? InboxEngine.GetCachedViewCounts(provider, targetChannelID);
+      if (!append && targetUserViewID && !authoritativeCounts) {
+        authoritativeCounts = await adapter.GetViewCounts(targetChannelID);
+        if (this.isDestroyed || seq !== this.viewQuerySeq || this.hydrationRevocationEpoch !== revEpoch) return;
+      }
+      if (authoritativeCounts) {
+        InboxEngine.SetCachedViewCounts(provider, targetChannelID, authoritativeCounts);
+      }
+
+      const nextLoadedCount = append
+        ? startRow + page.Threads.length
+        : page.Threads.length;
+      this.loadedRowCount = nextLoadedCount;
       const guardedPageThreads = page.Threads.map((t) =>
         this.applyPendingReadStateOverride(t, readSeqAtStart),
       );
       // For custom MJ: User Views, replace the non-append view collection so unrelated prior-view
       // threads never leak into the active view; preserve existing hydration only for threads in `page` (R1-H10).
-      const nextThreads = this.activeUserViewID
+      const nextThreads = targetUserViewID
         ? this.mergeOrderedUserViewThreads(this.WorkspaceData.Threads, guardedPageThreads, append)
         : this.mergeThreadLists(this.WorkspaceData.Threads, guardedPageThreads, readSeqAtStart);
-      this.commitThreadsIfChanged(nextThreads, page.TotalCount);
+      this.commitThreadsIfChanged(nextThreads, page.TotalCount, authoritativeCounts);
+
+      InboxEngine.SetCachedView(
+        provider,
+        targetView,
+        targetUserViewID,
+        targetChannelID,
+        {
+          Threads: targetUserViewID
+            ? nextThreads
+            : append
+              ? nextThreads
+              : guardedPageThreads,
+          TotalCount: page.TotalCount,
+          LoadedOffset: nextLoadedCount,
+        },
+        Date.now(),
+        undefined,
+        targetHasAttachmentsOnly,
+      );
+
+      // Automatically prefetch the next 20 threads in the background for seamless infinite scroll!
+      this.scheduleNextPagePrefetch(
+        provider,
+        targetView,
+        targetUserViewID,
+        targetChannelID,
+        nextLoadedCount,
+        page.TotalCount,
+        targetHasAttachmentsOnly,
+      );
 
       if (!skipAutoHydrate) {
         const effectiveSelected = this.getCurrentSelectedThreadID();
-        if (this.activeUserViewID && effectiveSelected && !nextThreads.some((t) => UUIDsEqual(t.ID, effectiveSelected))) {
+        if (targetUserViewID && effectiveSelected && !nextThreads.some((t) => UUIDsEqual(t.ID, effectiveSelected))) {
           this.clearSlotContributions();
           this.recoverFromMissingDeepLinkThread(effectiveSelected);
           this.settlePendingInitializationIfNeeded(seq, revEpoch);
@@ -1034,11 +1325,17 @@ export class MJInboxConnectedWorkspaceComponent
       this.settlePendingInitializationIfNeeded(seq, revEpoch);
     } catch (err) {
       // R8-M1: Clear stuck loading state and expose error if the latest superseding view request fails!
-      if (!this.isDestroyed && seq === this.viewQuerySeq && this.hydrationRevocationEpoch === revEpoch && this.WorkspaceData.IsLoading) {
-        const message = err instanceof Error ? err.message : String(err);
-        this.LoadError = message;
-        this.WorkspaceData = { ...this.WorkspaceData, IsLoading: false, LoadError: message };
-        this.cdr.markForCheck();
+      if (!this.isDestroyed && seq === this.viewQuerySeq && this.hydrationRevocationEpoch === revEpoch) {
+        if (this.WorkspaceData.IsLoadingMoreThreads) {
+          this.WorkspaceData = { ...this.WorkspaceData, IsLoadingMoreThreads: false };
+          this.cdr.markForCheck();
+        }
+        if (this.WorkspaceData.IsLoading) {
+          const message = err instanceof Error ? err.message : String(err);
+          this.LoadError = message;
+          this.WorkspaceData = { ...this.WorkspaceData, IsLoading: false, LoadError: message };
+          this.cdr.markForCheck();
+        }
       }
     }
   }
@@ -1099,6 +1396,13 @@ export class MJInboxConnectedWorkspaceComponent
     const viewSeq = this.viewQuerySeq;
     const revEpoch = this.hydrationRevocationEpoch;
 
+    // Only flag LoadingThreadID when the thread has no hydrated messages yet (0ms cached hits skip this path).
+    const showLoadingState = !existing || (!existing.IsHydrated && existing.Messages.length === 0);
+    if (showLoadingState) {
+      this.WorkspaceData = { ...this.WorkspaceData, LoadingThreadID: threadID };
+      this.cdr.markForCheck();
+    }
+
     const run = this.executeThreadHydration(provider, threadID, existing ?? null, seq, viewSeq, revEpoch);
     this.activeHydrations.Set(threadID, run);
     try {
@@ -1106,6 +1410,14 @@ export class MJInboxConnectedWorkspaceComponent
     } finally {
       if (this.activeHydrations.Get(threadID) === run) {
         this.activeHydrations.Delete(threadID);
+      }
+      if (
+        !this.isDestroyed &&
+        this.WorkspaceData.LoadingThreadID &&
+        UUIDsEqual(this.WorkspaceData.LoadingThreadID, threadID)
+      ) {
+        this.WorkspaceData = { ...this.WorkspaceData, LoadingThreadID: null };
+        this.cdr.markForCheck();
       }
     }
   }
@@ -1222,6 +1534,7 @@ export class MJInboxConnectedWorkspaceComponent
       View: this.activeView,
       ChannelID: this.activeChannelID,
       SelectedThreadID: fallbackId,
+      HasAttachmentsOnly: this.activeHasAttachmentsOnly,
     });
     if (fallbackId) {
       void this.ensureThreadHydratedAndSlotsLoaded(fallbackId, false);
@@ -1399,33 +1712,55 @@ export class MJInboxConnectedWorkspaceComponent
     action: InboxThreadActionKind,
     options?: InboxThreadActionOptions,
   ): void {
+    let prevThread: InboxThreadModel | null = null;
+    let nextThread: InboxThreadModel | null = null;
+    const updatedThreads = this.WorkspaceData.Threads.map((t) => {
+      if (!UUIDsEqual(t.ID, threadID)) return t;
+      prevThread = t;
+      switch (action) {
+        case 'MarkRead':
+          nextThread = { ...t, IsRead: true, UnreadCount: 0 };
+          return nextThread;
+        case 'MarkUnread':
+          nextThread = { ...t, IsRead: false, UnreadCount: Math.max(1, t.UnreadCount ?? 0) };
+          return nextThread;
+        case 'Archive':
+          nextThread = { ...t, Status: 'Archived' };
+          return nextThread;
+        case 'Reopen':
+          nextThread = { ...t, Status: 'Open', SnoozedUntil: null };
+          return nextThread;
+        case 'Snooze':
+          nextThread = {
+            ...t,
+            Status: 'Snoozed',
+            SnoozedUntil: ResolveEffectiveSnoozeUntilIso(options?.SnoozedUntil),
+          };
+          return nextThread;
+        case 'Star':
+          nextThread = { ...t, IsStarred: true };
+          return nextThread;
+        case 'Unstar':
+          nextThread = { ...t, IsStarred: false };
+          return nextThread;
+        default:
+          return t;
+      }
+    });
+
+    const provider = this.resolveProvider();
+    if (provider && prevThread && nextThread) {
+      InboxEngine.ApplyThreadMutationToCachedCounts(provider, prevThread, nextThread);
+    }
+    const nextViewCounts =
+      this.WorkspaceData.ViewCounts && prevThread && nextThread
+        ? ApplyThreadMutationToViewCounts(this.WorkspaceData.ViewCounts, prevThread, nextThread)
+        : this.WorkspaceData.ViewCounts;
+
     this.WorkspaceData = {
       ...this.WorkspaceData,
-      Threads: this.WorkspaceData.Threads.map((t) => {
-        if (!UUIDsEqual(t.ID, threadID)) return t;
-        switch (action) {
-          case 'MarkRead':
-            return { ...t, IsRead: true, UnreadCount: 0 };
-          case 'MarkUnread':
-            return { ...t, IsRead: false, UnreadCount: Math.max(1, t.UnreadCount ?? 0) };
-          case 'Archive':
-            return { ...t, Status: 'Archived' };
-          case 'Reopen':
-            return { ...t, Status: 'Open', SnoozedUntil: null };
-          case 'Snooze':
-            return {
-              ...t,
-              Status: 'Snoozed',
-              SnoozedUntil: ResolveEffectiveSnoozeUntilIso(options?.SnoozedUntil),
-            };
-          case 'Star':
-            return { ...t, IsStarred: true };
-          case 'Unstar':
-            return { ...t, IsStarred: false };
-          default:
-            return t;
-        }
-      }),
+      Threads: updatedThreads,
+      ...(nextViewCounts ? { ViewCounts: nextViewCounts } : {}),
     };
     this.cdr.markForCheck();
   }
@@ -1553,6 +1888,7 @@ export class MJInboxConnectedWorkspaceComponent
         View: this.activeView,
         ChannelID: this.activeChannelID,
         SelectedThreadID: fallbackId ?? null,
+        HasAttachmentsOnly: this.activeHasAttachmentsOnly,
       });
       if (fallbackId) {
         void this.ensureThreadHydratedAndSlotsLoaded(fallbackId, false);
@@ -2179,6 +2515,13 @@ export class MJInboxConnectedWorkspaceComponent
       },
       OnSelectUserView: async (view: InboxUserViewModel | null) => {
         this.activeUserViewID = view?.ID ?? null;
+        const streamState = this.workspaceComp?.GetStreamState();
+        if (streamState) {
+          this.activeView = streamState.ActiveView;
+          this.activeChannelID = streamState.ChannelTypeID;
+          this.activeHasAttachmentsOnly =
+            streamState.ActiveView === 'attachments' ? false : Boolean(streamState.HasAttachmentsOnly);
+        }
         if (view) {
           await this.loadThreadsForUserView(view.ID);
         } else {
@@ -2215,6 +2558,7 @@ export class MJInboxConnectedWorkspaceComponent
         }
         return res;
       },
+      OnConnectAccountRequested: () => this.OpenConnectAccountDialog(),
       // Intentionally omit OnRegisterDownstreamPlugin so the Channel Registry hides the unpersisted registration tab (F-16).
     };
   }
@@ -2226,6 +2570,10 @@ export class MJInboxConnectedWorkspaceComponent
    * hits the server for live authorization, and immediately re-hydrates the open thread.
    */
   public InvalidatePreviewCache(recordKey?: string): void {
+    const provider = this.resolveProvider();
+    if (provider) {
+      InboxEngine.Invalidate(provider);
+    }
     this.hydrationRevocationEpoch++;
     // R2-H10: Invalidate ALL outstanding list/refresh AND slot queries so late pre-revocation responses can never restore scrubbed state!
     this.viewQuerySeq++;

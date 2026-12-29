@@ -30,6 +30,8 @@ import { SlideDeckArtifactViewerComponent } from './components/plugins/slide-dec
 import { SpreadsheetArtifactViewerComponent } from './components/plugins/spreadsheet-artifact-viewer.component';
 import { HtmlArtifactViewerComponent } from './components/plugins/html-artifact-viewer.component';
 import { SvgArtifactViewerComponent } from './components/plugins/svg-artifact-viewer.component';
+import { DiagramArtifactViewerComponent } from './components/plugins/diagram-artifact-viewer.component';
+import { DiagramStudioComponent } from '@memberjunction/ng-diagram-studio';
 import { EChartsArtifactViewerComponent } from './components/plugins/echarts-artifact-viewer.component';
 import { ComponentArtifactViewerComponent } from './components/plugins/component-artifact-viewer.component';
 import { DataArtifactViewerComponent } from './components/plugins/data-artifact-viewer.component';
@@ -53,6 +55,7 @@ import { VideoProductionViewerComponent } from './components/plugins/video-produ
 import { MediaStudioComponent } from './components/plugins/media-studio/media-studio.component';
 import { MediaStudioViewerComponent } from './components/plugins/media-studio/media-studio-viewer-plugin.component';
 import { MediaBrandKitPickerModalComponent } from './components/plugins/media-studio/media-brand-kit-picker-modal.component';
+import { PublishArtifactToPageDialogComponent } from './components/publish-artifact-to-page/publish-artifact-to-page-dialog.component';
 import { MediaPublishModalComponent } from './components/plugins/media-studio/media-publish-modal.component';
 import { VideoProductionStoryboardTabComponent } from './components/plugins/video-production/video-production-storyboard-tab.component';
 import { VideoProductionReviewTabComponent } from './components/plugins/video-production/video-production-review-tab.component';
@@ -129,6 +132,7 @@ import { QueryVersionDiffComponent } from './components/version-diff/query-versi
     SpreadsheetArtifactViewerComponent,
     HtmlArtifactViewerComponent,
     SvgArtifactViewerComponent,
+    DiagramArtifactViewerComponent,
     EChartsArtifactViewerComponent,
     ComponentArtifactViewerComponent,
     DataArtifactViewerComponent,
@@ -177,6 +181,7 @@ import { QueryVersionDiffComponent } from './components/version-diff/query-versi
     EntityViewerModule,
     SharedGenericModule,
     NgTreesModule,
+    DiagramStudioComponent,
     BaseFormsModule,
     ComponentFeedbackPanelComponent,
     SaveAsListDialogComponent,
@@ -194,6 +199,7 @@ import { QueryVersionDiffComponent } from './components/version-diff/query-versi
     MJVideoBeatStripComponent,
     MediaBrandKitPickerModalComponent,
     MediaPublishModalComponent,
+    PublishArtifactToPageDialogComponent,
     ArtifactVersionCompareComponent,
     GitDiffLinesViewComponent,
     DocsVersionDiffComponent,
@@ -242,6 +248,7 @@ import { QueryVersionDiffComponent } from './components/version-diff/query-versi
     SpreadsheetArtifactViewerComponent,
     HtmlArtifactViewerComponent,
     SvgArtifactViewerComponent,
+    DiagramArtifactViewerComponent,
     EChartsArtifactViewerComponent,
     ComponentArtifactViewerComponent,
     DataArtifactViewerComponent,
@@ -256,6 +263,7 @@ import { QueryVersionDiffComponent } from './components/version-diff/query-versi
     MJVideoBeatStripComponent,
     MediaBrandKitPickerModalComponent,
     MediaPublishModalComponent,
+    PublishArtifactToPageDialogComponent,
 
     // File viewer toolbar and plugins
     FileArtifactToolbarComponent,
@@ -291,6 +299,8 @@ export class ArtifactsModule {
       SpreadsheetArtifactViewerComponent,
       HtmlArtifactViewerComponent,
       SvgArtifactViewerComponent,
+      DiagramArtifactViewerComponent,
+    DiagramArtifactViewerComponent,
       ComponentArtifactViewerComponent,
       DataArtifactViewerComponent,
       MLExperimentResultsViewerComponent,

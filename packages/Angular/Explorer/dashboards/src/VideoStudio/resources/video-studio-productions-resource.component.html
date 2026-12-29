@@ -15,10 +15,6 @@
     </div>
 
     <div actions>
-      <mj-refresh-button
-        [Loading]="IsLoading"
-        (Clicked)="Refresh()"
-      />
       <button
         type="button"
         mjButton
@@ -26,12 +22,16 @@
         data-testid="productions-open-copilot-button"
         data-mj-tour-anchor="video.new-production"
         [attr.aria-expanded]="IsCopilotSlideInOpen"
-        title="Start a new video production"
+        title="Start a new media production"
         (click)="OpenNewProductionCopilot()"
       >
         <i class="fa-solid fa-plus" aria-hidden="true"></i>
         <span>New production</span>
       </button>
+      <mj-refresh-button
+        [Loading]="IsLoading"
+        (Clicked)="Refresh()"
+      />
     </div>
 
     @if (!IsIterateFocusMode) {
@@ -81,7 +81,7 @@
     <div class="vs-productions-main" data-mj-tour-anchor="video.productions-workspace">
       @if (IsLoading && AllProductions.length === 0) {
         <div class="vs-loading-state" data-testid="productions-loading">
-          <mj-loading Text="Loading video productions..." Size="medium" />
+          <mj-loading Text="Loading media productions..." Size="medium" />
         </div>
       } @else if (LoadError) {
         <mj-empty-state
@@ -102,8 +102,8 @@
             data-testid="productions-empty"
             Variant="empty"
             Icon="fa-solid fa-clapperboard"
-            Title="No video productions yet"
-            Message="Open Video Studio to set a brief, storyboard beats, and render your first production."
+            Title="No media productions yet"
+            Message="Open Media Studio to set a brief, storyboard beats, and render your first production."
             ActionText="New production"
             ActionIcon="fa-solid fa-plus"
             ActionVariant="primary"
@@ -240,6 +240,35 @@
                   <span class="vs-production-detail-toolbar__title">{{ SelectedProduction.Name }}</span>
                 </div>
                 <div class="vs-production-detail-toolbar__actions">
+                  <button
+                    mjButton
+                    Variant="primary"
+                    Size="sm"
+                    type="button"
+                    data-testid="production-iterate-button"
+                    [disabled]="!SelectedProduction"
+                    [attr.title]="
+                      SelectedProductionConversationId
+                        ? 'Iterate on this production in its conversation'
+                        : 'Open Media Studio AI copilot with this production brief'
+                    "
+                    (click)="OpenProduceOrIterateCopilot()"
+                  >
+                    <i class="fa-solid fa-wand-magic-sparkles" aria-hidden="true"></i>
+                    <span>{{ SelectedProductionConversationId ? 'Iterate' : 'Produce with AI' }}</span>
+                  </button>
+                  <button
+                    mjButton
+                    Variant="outline"
+                    Size="sm"
+                    type="button"
+                    data-testid="production-share-button"
+                    [disabled]="!CanShareSelected"
+                    (click)="OpenShareModal(SelectedProduction.ID)"
+                  >
+                    <i class="fa-solid fa-share-nodes" aria-hidden="true"></i>
+                    <span>Share</span>
+                  </button>
                   @if (!IsFullViewerMode) {
                     <button
                       mjButton
@@ -265,35 +294,6 @@
                       <span>Back to overview</span>
                     </button>
                   }
-                  <button
-                    mjButton
-                    Variant="outline"
-                    Size="sm"
-                    type="button"
-                    data-testid="production-share-button"
-                    [disabled]="!CanShareSelected"
-                    (click)="OpenShareModal(SelectedProduction.ID)"
-                  >
-                    <i class="fa-solid fa-share-nodes" aria-hidden="true"></i>
-                    <span>Share</span>
-                  </button>
-                  <button
-                    mjButton
-                    Variant="primary"
-                    Size="sm"
-                    type="button"
-                    data-testid="production-iterate-button"
-                    [disabled]="!SelectedProduction"
-                    [attr.title]="
-                      SelectedProductionConversationId
-                        ? 'Iterate on this production in its conversation'
-                        : 'Open Video Studio AI copilot with this production brief'
-                    "
-                    (click)="OpenProduceOrIterateCopilot()"
-                  >
-                    <i class="fa-solid fa-wand-magic-sparkles" aria-hidden="true"></i>
-                    <span>{{ SelectedProductionConversationId ? 'Iterate' : 'Produce with AI' }}</span>
-                  </button>
                 </div>
               </div>
               <div class="vs-production-detail-body">
@@ -397,7 +397,7 @@
     [PageContext]="PageContext"
     [PageTools]="PageTools"
     [FallbackBrandKitId]="FallbackBrandKitId"
-    [HeaderTitle]="'Video Studio'"
+    [HeaderTitle]="'Media Studio'"
     (OpenChange)="OnSlideInOpenChange($event)"
     (PendingArtifactConsumed)="OnSlideInPendingArtifactConsumed()"
   ></vs-studio-slide-in>

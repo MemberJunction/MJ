@@ -158,6 +158,7 @@ export class InboxListChannelsServerOperation extends InboxListChannelsOperation
       // fls-guard: loaded as the caller; width follows its user
       const row = { ...c.GetAll() };
       const liveReactionCaps = service.ResolveChannelTypeReactionCapabilities(c);
+      const liveDriverCaps = service.ResolveProviderCapabilitiesForDriver(c.DriverClass);
       let parsedCaps: Record<string, unknown> = {};
       if (typeof row['CapabilitiesJSON'] === 'string' && row['CapabilitiesJSON'].trim()) {
         try {
@@ -168,6 +169,12 @@ export class InboxListChannelsServerOperation extends InboxListChannelsOperation
         } catch {
           parsedCaps = {};
         }
+      }
+      if (liveDriverCaps) {
+        parsedCaps = {
+          ...parsedCaps,
+          ...liveDriverCaps,
+        };
       }
       parsedCaps['SupportsReactions'] = liveReactionCaps.Default.Supported;
       parsedCaps['ReactionCapabilities'] = liveReactionCaps.Default;
@@ -203,13 +210,24 @@ export class InboxSyncAccountServerOperation extends InboxSyncAccountOperation {
   }
 }
 
+/** Extended input for `Inbox.ListThreads` allowing attachment filtering & atomic view-count piggybacking in one round-trip. */
+export interface InboxListThreadsInputWithCounts extends InboxListThreadsInput {
+  HasAttachmentsOnly?: boolean;
+  IncludeViewCounts?: boolean;
+}
+
+/** Extended output for `Inbox.ListThreads` carrying authoritative independent per-view counts. */
+export interface InboxListThreadsOutputWithCounts extends InboxListThreadsOutput {
+  ViewCountsJSON?: string;
+}
+
 @RegisterClass(BaseRemotableOperation, 'Inbox.ListThreads')
 export class InboxListThreadsServerOperation extends InboxListThreadsOperation {
   protected async InternalExecute(
-    input: InboxListThreadsInput,
+    input: InboxListThreadsInputWithCounts,
     provider: IMetadataProvider,
     user: UserInfo,
-  ): Promise<InboxListThreadsOutput> {
+  ): Promise<InboxListThreadsOutputWithCounts> {
     const res = await getSharedInboxService().ListThreads(provider, user, input);
     const threadEntity = provider.EntityByName('MJ: Inbox Threads');
     // fls-guard: projected for the caller via ProjectEntityValueRowsForUser immediately below
@@ -219,6 +237,43 @@ export class InboxListThreadsServerOperation extends InboxListThreadsOperation {
       ThreadsJSON: JSON.stringify(safeRows),
       ThreadSummariesJSON: JSON.stringify(res.ThreadSummaries),
       TotalCount: res.TotalCount,
+      ...(res.ViewCounts ? { ViewCountsJSON: JSON.stringify(res.ViewCounts) } : {}),
+    };
+  }
+}
+
+export interface InboxGetViewCountsInput {
+  AccountID?: string;
+  ChannelTypeID?: string;
+  IncludeInactiveAccounts?: boolean;
+}
+
+export interface InboxGetViewCountsOutput {
+  Success: boolean;
+  ViewCountsJSON: string;
+  ErrorMessage?: string;
+}
+
+@RegisterClass(BaseRemotableOperation, 'Inbox.GetViewCounts')
+export class InboxGetViewCountsServerOperation extends BaseRemotableOperation<
+  InboxGetViewCountsInput,
+  InboxGetViewCountsOutput
+> {
+  public readonly OperationKey = 'Inbox.GetViewCounts';
+
+  protected override async InternalExecute(
+    input: InboxGetViewCountsInput,
+    provider: IMetadataProvider,
+    user: UserInfo,
+  ): Promise<InboxGetViewCountsOutput> {
+    const counts = await getSharedInboxService().GetViewCounts(provider, user, {
+      AccountID: input.AccountID,
+      ChannelTypeID: input.ChannelTypeID,
+      IncludeInactiveAccounts: input.IncludeInactiveAccounts,
+    });
+    return {
+      Success: true,
+      ViewCountsJSON: JSON.stringify(counts),
     };
   }
 }
@@ -895,6 +950,8 @@ export interface InboxGetAttachmentContentOutput {
   Base64Content?: string;
   SizeBytes?: number;
   ExternalUrl?: string;
+  FallbackReason?: string;
+  PreviewConvertedFrom?: string;
   ErrorMessage?: string;
 }
 

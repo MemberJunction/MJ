@@ -3368,7 +3368,7 @@ export abstract class GenericDatabaseProvider extends DatabaseProviderBase imple
         rows: Record<string, unknown>[],
         entityInfo: EntityInfo,
         user: UserInfo,
-        options?: { preserveRestrictedApiCiphertext?: boolean },
+        options?: { preserveRestrictedApiCiphertext?: boolean; preserveAllCiphertext?: boolean },
     ): Promise<Record<string, unknown>[]> {
         if (!rows || rows.length === 0) return rows;
 
@@ -3395,6 +3395,11 @@ export abstract class GenericDatabaseProvider extends DatabaseProviderBase imple
 
         // Preserve ciphertext-bearing normalized rows for cache storage BEFORE decrypting any fields.
         const ciphertextRowsForCache = processedRows.map(r => ({ ...r }));
+        if (options?.preserveAllCiphertext) {
+            const rawCiphertextRows = processedRows.map(r => ({ ...r }));
+            GenericDatabaseProvider._preDecryptionRowsByResult.set(rawCiphertextRows, ciphertextRowsForCache);
+            return rawCiphertextRows;
+        }
         const decryptedRows = await this.decryptRowsForConsumer(
             processedRows,
             entityInfo,
@@ -6071,6 +6076,7 @@ export abstract class GenericDatabaseProvider extends DatabaseProviderBase imple
                     const rows = externalResult.Results as unknown as Record<string, unknown>[];
                     const processed = (await this.PostProcessRows(rows, entityInfo, user, {
                         preserveRestrictedApiCiphertext: Boolean(params.PreserveRestrictedApiCiphertext),
+                        preserveAllCiphertext: Boolean(params.PreserveAllCiphertext),
                     })) as unknown as T[];
                     externalResult.Results = this.projectExternalRowsForCaller(processed, entityInfo, externalParams, user);
                 }
@@ -6578,6 +6584,7 @@ export abstract class GenericDatabaseProvider extends DatabaseProviderBase imple
             if (retData.length > 0 && params.ResultType !== 'count_only') {
                 retData = await this.PostProcessRows(retData, entityInfo, user, {
                     preserveRestrictedApiCiphertext: Boolean(params.PreserveRestrictedApiCiphertext),
+                    preserveAllCiphertext: Boolean(params.PreserveAllCiphertext),
                 });
             }
 

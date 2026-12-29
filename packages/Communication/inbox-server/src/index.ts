@@ -14,6 +14,7 @@ export * from './registries/base-promotion-sink.js';
 export * from './registries/inbox-promotion-sink-registry.js';
 export * from './registries/base-entity-resolver.js';
 export * from './registries/base-channel-provider.js';
+export * from './registries/inbox-email-branching.js';
 export * from './registries/gmail-channel-provider.js';
 export * from './registries/slack-channel-provider.js';
 export * from './registries/local-json-multisource-helpers.js';
@@ -48,6 +49,7 @@ export * from './ai/semantic-span-decision.js';
 export * from './engine/inbox-semantic-link-service.js';
 
 import { SemanticSpanEntityResolver } from './registries/semantic-span-entity-resolver.js';
+import { InboxGetViewCountsServerOperation } from './operations/inbox-remote-operations.js';
 
 import { RegisterInboxZeroBypassRlsGuard } from '@memberjunction/core-entities-server';
 import { RegisterInboxAgentBindingEntityGuard } from './entities/inbox-agent-binding-entity-guard.js';
@@ -89,6 +91,7 @@ export function LoadInboxServer(): void {
   RegisterInboxGraphContributor();
   void InboxGraphContributor;
   void SemanticSpanEntityResolver;
+  void InboxGetViewCountsServerOperation;
   void SearchInboxMessagesAction;
   void GetInboxThreadAction;
   void DraftInboxReplyAction;

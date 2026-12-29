@@ -81,13 +81,20 @@ async function artifactPreview(
     ExtraFilter: `ID = '${EscapeSQLString(version.ID)}' AND ArtifactID = '${EscapeSQLString(card.RecordID)}' AND ContentMode = 'Text'`,
     MaxRows: 1,
   });
-  return textPreview(card, content.Success && content.Results[0]?.Content);
+  const textName = version.FileName || card.DisplayName;
+  const textMime = version.MimeType ? InferAttachmentMimeType(textName, version.MimeType) : InferAttachmentMimeType(textName, 'text/plain');
+  return textPreview(card, content.Success && content.Results[0]?.Content, textName, textMime);
 }
 
-function textPreview(card: InboxHovercardModel, text: string | null | false | undefined): InboxAttachmentPreviewItem | null {
+function textPreview(
+  card: InboxHovercardModel,
+  text: string | null | false | undefined,
+  fileName: string = card.DisplayName,
+  contentType: string = 'text/plain',
+): InboxAttachmentPreviewItem | null {
   if (!text || text.length > MAX_INLINE_PREVIEW_BYTES) return null;
   const bytes = new TextEncoder().encode(text);
-  return bytes.byteLength <= MAX_INLINE_PREVIEW_BYTES ? previewItem(card, bytes, card.DisplayName, 'text/plain') : null;
+  return bytes.byteLength <= MAX_INLINE_PREVIEW_BYTES ? previewItem(card, bytes, fileName, contentType) : null;
 }
 
 /** Called only with the live Open-time hovercard. A storage pointer must never be displayed as a graph policy. */

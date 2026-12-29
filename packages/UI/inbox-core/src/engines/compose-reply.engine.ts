@@ -3,6 +3,10 @@
  * People/Org recipient autocomplete, and AI Draft gating engine.
  */
 
+import {
+  IsChatConversationModel,
+  ResolveThreadCapabilities,
+} from './channel-capabilities.engine.js';
 import { NormalizeOutboundInboxHtml } from './message-format.engine.js';
 import type {
   InboxAttachmentModel,
@@ -141,16 +145,20 @@ export function IsUuidIdentifier(value: string | null | undefined): boolean {
 const EXPLICIT_CHAT_DRIVER_RE = /(?:teams|slack|sms|whatsapp|telegram|imessage|collab)/i;
 const GENERIC_CHAT_LABEL_RE = /(?:teams|slack|sms|\bchat\b|whatsapp|telegram|imessage)/i;
 
-/** Determine whether a thread belongs to a chat/conversation channel (Teams, Slack, SMS, Chat, MJ Collaboration). */
+/** Determine whether a thread belongs to a chat/conversation channel (metadata/capability-driven first). */
 export function IsChatChannelThread(
   thread:
-    | Pick<InboxThreadModel, 'ChannelShape' | 'ChannelDriverClass' | 'SourceChannelKind'> & {
+    | (Pick<InboxThreadModel, 'ChannelShape' | 'ChannelDriverClass' | 'SourceChannelKind'> & {
         ChannelDisplayName?: string | null;
-      }
+        Capabilities?: InboxThreadModel['Capabilities'];
+      })
     | null
     | undefined,
 ): boolean {
   if (!thread) return false;
+  if (thread.Capabilities?.ConversationModel) {
+    return IsChatConversationModel(ResolveThreadCapabilities(thread));
+  }
   if (thread.ChannelShape === 'Conversation') return true;
   if (
     thread.SourceChannelKind === 'Teams' ||

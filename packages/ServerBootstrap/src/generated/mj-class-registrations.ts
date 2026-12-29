@@ -2503,7 +2503,7 @@ import {
     SweepCanonContradictionsAction,
 } from '@memberjunction/actions-content-autotag';
 
-// @memberjunction/inbox-server (85 classes)
+// @memberjunction/inbox-server (86 classes)
 import {
     ApplyInboxTriagePlanAction,
     AttachInboxMessageToRecordAction,
@@ -2539,6 +2539,7 @@ import {
     InboxGetFrontDoorContextServerOperation,
     InboxGetParticipantAvatarServerOperation,
     InboxGetThreadServerOperation,
+    InboxGetViewCountsServerOperation,
     InboxGraphContributor,
     InboxHandleUrgentEscalationAction,
     InboxListAccountFoldersServerOperation,
@@ -2610,7 +2611,7 @@ import {
     WorkQueueValidateBindingsServerOperation,
 } from '@memberjunction/work-queue-engine';
 
-// @memberjunction/server (56 classes)
+// @memberjunction/server (59 classes)
 import {
     AIExperimentScoringWorkHandler,
     AWSIoTCoreBroadcastProvider,
@@ -2618,8 +2619,10 @@ import {
     ArtifactEvaluateAiFormulaServerOperation,
     ArtifactExportDocumentServerOperation,
     ArtifactImportDocumentServerOperation,
+    ArtifactSnapshotRefreshJob,
     AzureWebPubSubBroadcastProvider,
     BulkEditSuggestRulesServerOperation,
+    CapturePageArtifactSnapshotsServerOperation,
     ClonePageAsSplitVariantAction,
     CommsActivityWorkHandler,
     CommsBlockEndpointServerOperation,
@@ -2657,6 +2660,7 @@ import {
     MessagingAppsGetStatusOperationServer,
     MessagingAppsSaveOperationServer,
     MessagingAppsVerifyCredentialsOperationServer,
+    PublishArtifactToPageServerOperation,
     PublishPageAction,
     RateLimitMiddleware,
     RedisStreamBroadcastProvider,
@@ -4713,6 +4717,7 @@ const CLASS_REGISTRATIONS_9: any[] = [
     InboxGetFrontDoorContextServerOperation,
     InboxGetParticipantAvatarServerOperation,
     InboxGetThreadServerOperation,
+    InboxGetViewCountsServerOperation,
     InboxGraphContributor,
     InboxHandleUrgentEscalationAction,
     InboxListAccountFoldersServerOperation,
@@ -4742,11 +4747,11 @@ const CLASS_REGISTRATIONS_9: any[] = [
     InboxSetThreadTagsServerOperation,
     InboxSimulateTriagePlanServerOperation,
     InboxSubmitLinkFeedbackServerOperation,
-    InboxSyncAccountServerOperation,
 ];
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 const CLASS_REGISTRATIONS_10: any[] = [
+    InboxSyncAccountServerOperation,
     InboxToggleMessageReactionServerOperation,
     InboxTriageThreadServerOperation,
     InboxUpdateAccountSyncPolicyServerOperation,
@@ -4788,8 +4793,10 @@ const CLASS_REGISTRATIONS_10: any[] = [
     ArtifactEvaluateAiFormulaServerOperation,
     ArtifactExportDocumentServerOperation,
     ArtifactImportDocumentServerOperation,
+    ArtifactSnapshotRefreshJob,
     AzureWebPubSubBroadcastProvider,
     BulkEditSuggestRulesServerOperation,
+    CapturePageArtifactSnapshotsServerOperation,
     ClonePageAsSplitVariantAction,
     CommsActivityWorkHandler,
     CommsBlockEndpointServerOperation,
@@ -4827,6 +4834,7 @@ const CLASS_REGISTRATIONS_10: any[] = [
     MessagingAppsGetStatusOperationServer,
     MessagingAppsSaveOperationServer,
     MessagingAppsVerifyCredentialsOperationServer,
+    PublishArtifactToPageServerOperation,
     PublishPageAction,
     RateLimitMiddleware,
     RedisStreamBroadcastProvider,
@@ -4875,7 +4883,7 @@ export const CLASS_REGISTRATIONS: any[] = [
 export const CLASS_REGISTRATIONS_MANIFEST_LOADED = true;
 
 /** Total @RegisterClass decorated classes discovered in dependency tree */
-export const CLASS_REGISTRATIONS_COUNT = 2107;
+export const CLASS_REGISTRATIONS_COUNT = 2111;
 
 /** Packages imported by this manifest */
 export const CLASS_REGISTRATIONS_PACKAGES = [

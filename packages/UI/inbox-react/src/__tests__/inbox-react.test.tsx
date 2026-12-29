@@ -1,11 +1,14 @@
+import { createRef } from 'react';
 import { render, fireEvent, within } from '@testing-library/react';
 import { describe, expect, it, vi } from 'vitest';
 import {
   CreateFailClosedGovernancePolicy,
+  SANDBOXED_HTML_PREVIEW_CSP,
   type InboxWorkspaceData,
 } from '@memberjunction/inbox-core';
 import {
   MJInboxAttachModal,
+  MJInboxAttachmentPreviewModal,
   MJInboxChannelRegistryModal,
   MJInboxComposeModal,
   MJInboxComposer,
@@ -13,6 +16,7 @@ import {
   MJInboxThreadDetail,
   MJInboxThreadList,
   MJInboxWorkspace,
+  type MJInboxAttachmentPreviewModalHandle,
 } from '../index.js';
 
 function makeData(): InboxWorkspaceData {
@@ -227,5 +231,182 @@ describe('@memberjunction/inbox-react (L1R wrappers over @memberjunction/inbox-c
     expect(container.querySelector('.mj-inbox-classic')).toBeTruthy();
     expect(getByTestId('inbox-inspector').hidden).toBe(false);
     expect(change).toHaveBeenCalledTimes(2);
+  });
+
+  it('supports Wave 3.5 L1R parity: full-width preview expand/Esc collapse, inline Queued Undo, and deep-link scrollIntoView', () => {
+    const scrollSpy = vi.fn();
+    HTMLElement.prototype.scrollIntoView = scrollSpy;
+    const cancelSpy = vi.fn(async () => true);
+
+    const data = makeData();
+    data.Threads[0]!.Messages[0]!.Attachments = [
+      {
+        ID: 'att-react-1',
+        FileName: 'icf-brief.txt',
+        ContentType: 'text/plain',
+        SizeBytes: 32,
+        ContentBase64: Buffer.from('ICF React parity preview content', 'utf8').toString('base64'),
+      },
+    ];
+    data.Threads[0]!.Messages.push({
+      ID: 'm-queued-react',
+      ThreadID: 't-1',
+      MessageKind: 'Reply',
+      Direction: 'Outbound',
+      SenderName: 'User',
+      SenderAddress: 'user@acme.internal',
+      Recipients: [{ Name: 'Maya Chen', Address: 'maya@acme.internal', Role: 'To', IsExternal: false }],
+      Subject: 'Re: Board Packet Review',
+      BodyPlainText: 'Queued reply in React L1R',
+      SentOrReceivedAt: '2026-12-25T09:05:00.000Z',
+      IsExternalAudience: false,
+      OutboxState: 'Queued',
+    });
+    data.InitialThreadID = 't-1';
+
+    const { container, getByTestId } = render(
+      <MJInboxWorkspace Data={data} Callbacks={{ OnCancelUndoOutbox: cancelSpy }} />,
+    );
+
+    // Deep-link initial thread auto-scrolled & highlighted
+    expect(scrollSpy).toHaveBeenCalledWith({ block: 'center', behavior: 'smooth' });
+
+    // Inline Queued [Undo] button cancels cleanly
+    const inlineUndo = getByTestId('inbox-queued-undo-m-queued-react');
+    fireEvent.click(inlineUndo);
+    expect(cancelSpy).toHaveBeenCalledWith('m-queued-react');
+
+    // Expand first message (older message in 2-message email thread) -> open attachment preview -> expand to full width -> Esc collapses back to split view
+    const collapsedBar = container.querySelector<HTMLButtonElement>('[data-testid="inbox-msg-collapsed-m-1"]');
+    if (collapsedBar) {
+      fireEvent.click(collapsedBar);
+    }
+    const attCard = container.querySelector<HTMLButtonElement>('.mj-inbox-att-doc-card');
+    expect(attCard).not.toBeNull();
+    fireEvent.click(attCard!);
+    const expandBtn = getByTestId('inbox-att-preview-expand');
+    fireEvent.click(expandBtn);
+    expect(container.querySelector<HTMLElement>('.mj-inbox-att-preview-host')?.dataset['expanded']).toBe('true');
+    expect(container.querySelector<HTMLElement>('.mj-inbox-reader-pane')?.hidden).toBe(true);
+
+    fireEvent.keyDown(document, { key: 'Escape' });
+    expect(container.querySelector<HTMLElement>('.mj-inbox-att-preview-host')?.dataset['expanded']).toBe('false');
+    expect(container.querySelector<HTMLElement>('.mj-inbox-reader-pane')?.hidden).toBe(false);
+  });
+
+  it('supports L1R React parity for sandboxed HTML & Markdown previews with Preview | Source toggle', () => {
+    const modalRef = createRef<MJInboxAttachmentPreviewModalHandle>();
+    const { container } = render(
+      <MJInboxAttachmentPreviewModal ref={modalRef} IsOpen={false} Presentation="pane" />,
+    );
+
+    const htmlReport = '<!doctype html><html><head><style>h1{color:#1d4ed8;}</style></head><body><h1>ICF Audit Summary</h1><script>alert(1)</script></body></html>';
+    modalRef.current!.OpenPreview({
+      FileName: 'ICF Audit Summary.html',
+      ContentType: 'text/html',
+      SizeBytes: htmlReport.length,
+      ContentBase64: Buffer.from(htmlReport, 'utf8').toString('base64'),
+    });
+
+    const frame = container.querySelector<HTMLIFrameElement>('[data-testid="inbox-att-preview-html-frame"]');
+    expect(frame).not.toBeNull();
+    expect(frame?.getAttribute('sandbox')).toBe('');
+    expect(frame?.srcdoc).toContain(SANDBOXED_HTML_PREVIEW_CSP);
+    expect(frame?.srcdoc.toLowerCase()).not.toContain('<script');
+
+    fireEvent.click(container.querySelector<HTMLButtonElement>('[data-testid="inbox-att-preview-mode-source"]')!);
+    expect(container.querySelector('[data-testid="inbox-att-preview-text"]')?.textContent).toBe(htmlReport);
+
+    const mdReport = '# ICF Tasting Notes\n\n| Region | Score |\n| --- | ---: |\n| Savoie | 96 |';
+    modalRef.current!.OpenPreview({
+      FileName: 'ICF-Tasting-Notes.md',
+      ContentType: 'text/markdown',
+      SizeBytes: mdReport.length,
+      ContentBase64: Buffer.from(mdReport, 'utf8').toString('base64'),
+    });
+
+    const mdArticle = container.querySelector<HTMLElement>('[data-testid="inbox-att-preview-markdown"]');
+    expect(mdArticle?.querySelector('h1')?.textContent).toBe('ICF Tasting Notes');
+    expect(mdArticle?.querySelector('table tbody td')?.textContent).toBe('Savoie');
+
+    fireEvent.click(container.querySelector<HTMLButtonElement>('[data-testid="inbox-att-preview-mode-source"]')!);
+    expect(container.querySelector('[data-testid="inbox-att-preview-text"]')?.textContent).toBe(mdReport);
+  });
+
+  it('renders sleek paperclip badge strictly when AttachmentCount > 0 and supports built-in Attachments view in React L1R', () => {
+    const data = makeData();
+    const withAtt = {
+      ...data.Threads[0]!,
+      ID: 't-att-2',
+      Subject: 'ICF Grant Audit Pack',
+      AttachmentCount: 2,
+    };
+    const withoutAtt = {
+      ...data.Threads[0]!,
+      ID: 't-no-att',
+      Subject: 'ICF Quick Check-In',
+      AttachmentCount: 0,
+      Messages: [
+        {
+          ...data.Threads[0]!.Messages[0]!,
+          ID: 'm-no-att',
+          ThreadID: 't-no-att',
+          Attachments: [],
+        },
+      ],
+    };
+    data.Threads = [withAtt, withoutAtt];
+    data.ViewCounts = {
+      Inbox: 18,
+      NeedsReply: 4,
+      Starred: 2,
+      Snoozed: 1,
+      Archive: 9,
+      Sent: 6,
+      Attachments: 3,
+    };
+
+    const { container, getByTestId } = render(<MJInboxWorkspace Data={data} />);
+
+    // Paperclip badge present with exact count on thread with attachments, strictly hidden on 0-attachment thread
+    const badge = getByTestId('inbox-thread-attachment-badge-t-att-2');
+    expect(badge.textContent?.trim()).toBe('2');
+    expect(badge.querySelector('i.fa-paperclip')).not.toBeNull();
+    expect(container.querySelector('[data-testid="inbox-thread-attachment-badge-t-no-att"]')).toBeNull();
+
+    // Built-in Attachments view present in left rail with independent authoritative count
+    const attachmentsNav = getByTestId('inbox-view-attachments');
+    expect(attachmentsNav.querySelector('.mj-inbox-rail-count')?.textContent).toBe('3');
+
+    // Switching to Attachments filters to attachment threads and preserves Inbox count (18)
+    fireEvent.click(attachmentsNav);
+    expect(container.querySelector('[data-testid="inbox-thread-row-t-att-2"]')).not.toBeNull();
+    expect(container.querySelector('[data-testid="inbox-thread-row-t-no-att"]')).toBeNull();
+    expect(getByTestId('inbox-view-inbox').querySelector('.mj-inbox-rail-count')?.textContent).toBe('18');
+  });
+
+  it('renders optimistic subject + shimmer skeleton in MJInboxThreadDetail for uncached threads and hides it immediately when hydrated', () => {
+    const data = makeData();
+    const uncached = {
+      ...data.Threads[0]!,
+      ID: 't-uncached-react',
+      Subject: 'ICF Cold-Chain Audit Briefing',
+      Messages: [],
+      IsHydrated: false,
+    };
+    const { container, rerender } = render(
+      <MJInboxThreadDetail Thread={uncached} LoadingThread={true} />,
+    );
+    expect(container.querySelector('.mj-inbox-reader-subject')?.textContent).toBe('ICF Cold-Chain Audit Briefing');
+    expect(container.querySelector('[data-testid="inbox-thread-loading-skeleton"]')).not.toBeNull();
+
+    const hydrated = {
+      ...data.Threads[0]!,
+      ID: 't-uncached-react',
+      Subject: 'ICF Cold-Chain Audit Briefing',
+      IsHydrated: true,
+    };
+    rerender(<MJInboxThreadDetail Thread={hydrated} LoadingThread={false} />);
+    expect(container.querySelector('[data-testid="inbox-thread-loading-skeleton"]')).toBeNull();
   });
 });

@@ -4,7 +4,7 @@ import { query, queryAll, renderComponentFixture } from '@memberjunction/ng-test
 import { VSSetupHealthCardComponent } from './vs-setup-health-card.component';
 
 describe('VSSetupHealthCardComponent DOM', () => {
-  it('renders error line ("Video Studio can\'t make videos yet: <title>"), message, and Details toggle when an Error check is present', () => {
+  it('renders error line ("Media Studio can\'t make media yet: <title>"), message, and Details toggle when an Error check is present', () => {
     const result: VideoStudioSetupHealthOutput = {
       Healthy: false,
       Checks: [
@@ -42,7 +42,7 @@ describe('VSSetupHealthCardComponent DOM', () => {
     expect(card?.classList.contains('vs-health-card--unhealthy')).toBe(true);
 
     const headline = query(fixture, '[data-testid="vs-setup-health-error-headline"]');
-    expect(headline?.textContent?.trim()).toBe("Video Studio can't make videos yet: Render Worker");
+    expect(headline?.textContent?.trim()).toBe("Media Studio can't make media yet: Render Worker");
 
     const message = query(fixture, '[data-testid="vs-setup-health-error-message"]');
     expect(message?.textContent?.trim()).toBe(

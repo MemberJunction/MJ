@@ -118,13 +118,13 @@ export interface MediaStudioPublishResult {
   Title: string;
 }
 
-/** Host callback payload emitted when the user clicks "Open in Video Studio" or "Produce / Iterate in Video Studio" inside `<mj-media-studio>`. */
+/** Host callback payload emitted when the user clicks "Open in Media Studio" or "Render in Media Studio" inside `<mj-media-studio>`. */
 export interface MediaStudioOpenInStudioEvent {
   ArtifactID: string;
   ArtifactVersionID?: string;
   MediaKind: MediaKind;
   Title: string;
-  /** When true, instructs Video Studio to open its AI copilot slide-in ready to produce or iterate using the brief. */
+  /** When true, instructs Media Studio to open its AI copilot slide-in ready to render, produce, or iterate using the brief. */
   OpenCopilot?: boolean;
 }
 
@@ -158,10 +158,10 @@ export interface StarterMediaBriefOptions {
   ImageOutputFormat?: ImageOutputFormat;
 }
 
-/** Event emitted when the user triggers frontier Image generation/editing from the Image Production composer. */
+/** Event emitted when the user triggers Image generation/editing or Video/Audio rendering from `<mj-media-studio>`. */
 export interface MediaStudioGenerationRequestEvent {
   ArtifactID: string;
-  MediaKind: 'image';
+  MediaKind: MediaKind;
   EditMode: ImageEditMode;
   Prompt: string;
   NegativePrompt?: string;
