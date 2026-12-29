@@ -2039,5 +2039,7 @@ export interface InboxWorkspaceData {
   InitialChannelID?: string | null;
   InitialThreadID?: string | null;
   IsLoading?: boolean;
+  /** Thread ID currently fetching full messages over the network (never set for cached hits). */
+  LoadingThreadID?: string | null;
   LoadError?: string | null;
 }

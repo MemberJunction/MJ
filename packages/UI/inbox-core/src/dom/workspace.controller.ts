@@ -326,6 +326,8 @@ export interface InboxWorkspaceControllerCallbacks {
     request: RelatedContextDismissRequest,
   ) => Promise<RelatedContextDismissResult>;
   OnOpenConnectedAccountsRequested?: (args: OpenConnectedAccountsRequestedEventArgs) => void;
+  /** Launch the shared L2 Connect Account OAuth dialog directly inside Unified Inbox. */
+  OnConnectAccountRequested?: () => void;
   /** Confirm a candidate in the inline sender disambiguation picker ("Which Maya Chen?"). */
   OnConfirmSenderCandidate?: (
     request: InboxConfirmSenderCandidateRequest,
@@ -1206,6 +1208,7 @@ export class MJInboxWorkspaceController {
       IsOpen: false,
       ChannelTypes: this.data.ChannelTypes,
       Accounts: this.data.Accounts,
+      OnConnectAccount: this.callbacks.OnConnectAccountRequested,
     });
     this.channelRegistryCtrl.Mount(channelsHost);
     root.appendChild(channelsHost);
@@ -1407,8 +1410,18 @@ export class MJInboxWorkspaceController {
     }
 
     const availableTags = this.collectAvailableWorkspaceTags();
+    const isLoadingSelectedThread = Boolean(
+      selectedThread &&
+        !selectedThread.HydrationError &&
+        selectedThread.IsHydrated !== true &&
+        selectedThread.Messages.length === 0 &&
+        (selectedThread.IsHydrated === false ||
+          (this.data.LoadingThreadID != null &&
+            InboxIdsEqual(this.data.LoadingThreadID, selectedThread.ID))),
+    );
     this.threadDetailCtrl?.Update({
       Thread: selectedThread,
+      LoadingThread: isLoadingSelectedThread,
       CurrentUserAddress: this.currentUserAddress,
       AccountAddress: selectedAccountAddress,
       ChannelTypes: this.data.ChannelTypes,
@@ -1641,6 +1654,7 @@ export class MJInboxWorkspaceController {
         ? (req) => this.handleUpdateAccountSyncPolicy(req)
         : undefined,
       OnOpenConnectedAccounts: this.callbacks.OnOpenConnectedAccountsRequested,
+      OnConnectAccount: this.callbacks.OnConnectAccountRequested,
       OnRegisterDownstreamPlugin: hostPluginHandler
         ? async (plugin) => {
             const res = await hostPluginHandler(plugin);
@@ -1958,21 +1972,52 @@ export class MJInboxWorkspaceController {
       doc,
       'p',
       'mj-inbox-onboarding-desc',
-      'Connect your email, messaging, or shared team accounts in My Connected Accounts to start reading and replying from one calm workspace.',
+      this.callbacks.OnConnectAccountRequested
+        ? 'Connect your Microsoft 365, Google, or Slack account right here to start reading and replying from one calm workspace.'
+        : 'Connect your email, messaging, or shared team accounts in My Connected Accounts to start reading and replying from one calm workspace.',
     );
-    const cta = CreateBtn(
-      doc,
-      'mj-inbox-btn-primary',
-      'Connect an Account in My Connected Accounts',
-      'inbox-onboarding-connect-cta',
-    );
-    this.stateListeners.Add(cta, 'click', () => {
-      this.callbacks.OnOpenConnectedAccountsRequested?.(
-        new OpenConnectedAccountsRequestedEventArgs('EmptyOnboarding'),
-      );
-    });
 
-    empty.append(iconWrap, title, desc, cta);
+    const actions = CreateEl(doc, 'div', 'mj-inbox-onboarding-actions');
+    if (this.callbacks.OnConnectAccountRequested) {
+      const cta = CreateBtn(doc, 'mj-inbox-btn-primary', '', 'inbox-onboarding-connect-cta');
+      const plusIcon = CreateEl(doc, 'i', 'fa-solid fa-plus');
+      plusIcon.setAttribute('aria-hidden', 'true');
+      cta.append(plusIcon, doc.createTextNode('Connect Account'));
+      this.stateListeners.Add(cta, 'click', () => {
+        this.callbacks.OnConnectAccountRequested?.();
+      });
+      actions.appendChild(cta);
+
+      if (this.callbacks.OnOpenConnectedAccountsRequested) {
+        const manageBtn = CreateBtn(
+          doc,
+          'mj-inbox-btn-secondary',
+          'Open My Connected Accounts',
+          'inbox-onboarding-open-connected-accounts-btn',
+        );
+        this.stateListeners.Add(manageBtn, 'click', () => {
+          this.callbacks.OnOpenConnectedAccountsRequested?.(
+            new OpenConnectedAccountsRequestedEventArgs('EmptyOnboarding'),
+          );
+        });
+        actions.appendChild(manageBtn);
+      }
+    } else {
+      const cta = CreateBtn(
+        doc,
+        'mj-inbox-btn-primary',
+        'Connect an Account in My Connected Accounts',
+        'inbox-onboarding-connect-cta',
+      );
+      this.stateListeners.Add(cta, 'click', () => {
+        this.callbacks.OnOpenConnectedAccountsRequested?.(
+          new OpenConnectedAccountsRequestedEventArgs('EmptyOnboarding'),
+        );
+      });
+      actions.appendChild(cta);
+    }
+
+    empty.append(iconWrap, title, desc, actions);
     return empty;
   }
 
@@ -2161,6 +2206,19 @@ export class MJInboxWorkspaceController {
       CreateEl(doc, 'span', 'mj-inbox-pill', `${this.data.Rules.length} rules`),
     );
     this.railListeners.Add(rulesBtn, 'click', () => this.OpenRulesModal());
+
+    if (this.callbacks.OnConnectAccountRequested) {
+      const connectBtn = CreateBtn(doc, 'mj-inbox-rail-footer-btn mj-inbox-rail-connect-btn', '', 'inbox-rail-connect-account-btn');
+      const plusIcon = CreateEl(doc, 'i', 'fa-solid fa-plus');
+      plusIcon.setAttribute('aria-hidden', 'true');
+      const labelSpan = CreateEl(doc, 'span', 'mj-inbox-rail-connect-label');
+      labelSpan.append(plusIcon, doc.createTextNode('Connect Account'));
+      connectBtn.appendChild(labelSpan);
+      this.railListeners.Add(connectBtn, 'click', () => {
+        this.callbacks.OnConnectAccountRequested?.();
+      });
+      footer.appendChild(connectBtn);
+    }
 
     footer.append(accountsBtn, rulesBtn);
     rail.appendChild(footer);
@@ -2520,6 +2578,17 @@ export class MJInboxWorkspaceController {
     const accounts = CreateEl(doc, 'div', 'mj-inbox-account-list');
     for (const account of this.data.Accounts.filter((a) => a.IsActive)) {
       accounts.appendChild(this.buildAccountRow(doc, account, false));
+    }
+    if (this.callbacks.OnConnectAccountRequested) {
+      const connectBtn = CreateBtn(doc, 'mj-inbox-btn-primary', '', 'inbox-rail-connect-account-btn');
+      const plusIcon = CreateEl(doc, 'i', 'fa-solid fa-plus');
+      plusIcon.setAttribute('aria-hidden', 'true');
+      connectBtn.append(plusIcon, doc.createTextNode('Connect Account'));
+      this.railListeners.Add(connectBtn, 'click', () => {
+        dismiss();
+        this.callbacks.OnConnectAccountRequested?.();
+      });
+      accounts.appendChild(connectBtn);
     }
     const manage = CreateBtn(doc, 'mj-inbox-btn-subtle', 'Manage accounts', 'inbox-open-accounts-btn');
     this.railListeners.Add(manage, 'click', () => { dismiss(); this.OpenChannelRegistry(); });

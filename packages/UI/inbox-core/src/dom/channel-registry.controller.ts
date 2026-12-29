@@ -39,6 +39,11 @@ export interface InboxChannelRegistryControllerOptions {
   ) => Promise<InboxUpdateAccountSyncPolicyResult>;
   OnOpenConnectedAccounts?: (args: OpenConnectedAccountsRequestedEventArgs) => void;
   /**
+   * Optional host handler launching the shared L2 Connect Account OAuth dialog directly
+   * inside Unified Inbox (without navigating away to My Connected Accounts).
+   */
+  OnConnectAccount?: () => void;
+  /**
    * Optional host handler for registering a downstream channel plugin.
    * When omitted, the "+ Register Downstream Plugin" tab is hidden so the UI never fakes
    * an unpersisted registration that vanishes on refresh.
@@ -225,8 +230,38 @@ export class MJInboxChannelRegistryController {
   private buildActiveList(doc: Document): HTMLElement {
     const list = CreateEl(doc, 'div', 'mj-inbox-card-list');
 
+    if (this.options.Accounts.length > 0 || this.options.OnConnectAccount) {
+      const sectionHead = CreateEl(doc, 'div', 'mj-inbox-channel-section-head');
+      sectionHead.appendChild(CreateEl(doc, 'div', 'mj-inbox-rail-label', 'Connected Accounts'));
+      if (this.options.OnConnectAccount) {
+        const addBtn = CreateBtn(doc, 'mj-inbox-btn-subtle', '', 'inbox-channels-header-connect-btn');
+        const addIcon = CreateEl(doc, 'i', 'fa-solid fa-plus');
+        addIcon.setAttribute('aria-hidden', 'true');
+        addBtn.append(addIcon, doc.createTextNode('Connect Account'));
+        this.listeners.Add(addBtn, 'click', () => {
+          this.Close();
+          this.options.OnConnectAccount?.();
+        });
+        sectionHead.appendChild(addBtn);
+      }
+      list.appendChild(sectionHead);
+    }
+
+    if (this.options.Accounts.length === 0 && this.options.OnConnectAccount) {
+      const emptyCard = CreateEl(doc, 'div', 'mj-inbox-account-card');
+      emptyCard.dataset['testid'] = 'inbox-channels-empty-accounts';
+      emptyCard.appendChild(
+        CreateEl(
+          doc,
+          'div',
+          'mj-inbox-rail-item-sub',
+          'No accounts connected yet. Connect Microsoft 365, Google, or Slack directly from here.',
+        ),
+      );
+      list.appendChild(emptyCard);
+    }
+
     if (this.options.Accounts.length > 0) {
-      list.appendChild(CreateEl(doc, 'div', 'mj-inbox-rail-label', 'Connected Accounts'));
       for (const acct of this.options.Accounts) {
         const acctKey = acct.ID.toLowerCase();
         const isSaving = this.savingAccountIds.has(acctKey);
@@ -759,26 +794,55 @@ export class MJInboxChannelRegistryController {
 
   private buildFooter(doc: Document): HTMLElement {
     const footer = CreateEl(doc, 'div', 'mj-inbox-modal-footer');
-    // MJ Convention: Primary action LEFT, Cancel/Close RIGHT
+    // MJ Convention: Primary action LEFT, secondary / Cancel / Done RIGHT
     const actions = CreateEl(doc, 'div', 'mj-inbox-modal-actions');
 
-    const manageBtn = CreateBtn(
-      doc,
-      'mj-inbox-btn-primary',
-      'Open My Connected Accounts',
-      'inbox-open-connected-accounts-btn',
-    );
-    this.listeners.Add(manageBtn, 'click', () => {
-      this.options.OnOpenConnectedAccounts?.(
-        new OpenConnectedAccountsRequestedEventArgs('ChannelRegistry'),
+    if (this.options.OnConnectAccount) {
+      const connectBtn = CreateBtn(doc, 'mj-inbox-btn-primary', '', 'inbox-channels-connect-account-btn');
+      const plusIcon = CreateEl(doc, 'i', 'fa-solid fa-plus');
+      plusIcon.setAttribute('aria-hidden', 'true');
+      connectBtn.append(plusIcon, doc.createTextNode('Connect Account'));
+      this.listeners.Add(connectBtn, 'click', () => {
+        this.Close();
+        this.options.OnConnectAccount?.();
+      });
+      actions.appendChild(connectBtn);
+
+      if (this.options.OnOpenConnectedAccounts) {
+        const manageBtn = CreateBtn(
+          doc,
+          'mj-inbox-btn-secondary',
+          'Manage in My Connected Accounts',
+          'inbox-open-connected-accounts-btn',
+        );
+        this.listeners.Add(manageBtn, 'click', () => {
+          this.options.OnOpenConnectedAccounts?.(
+            new OpenConnectedAccountsRequestedEventArgs('ChannelRegistry'),
+          );
+          this.Close();
+        });
+        actions.appendChild(manageBtn);
+      }
+    } else {
+      const manageBtn = CreateBtn(
+        doc,
+        'mj-inbox-btn-primary',
+        'Open My Connected Accounts',
+        'inbox-open-connected-accounts-btn',
       );
-      this.Close();
-    });
+      this.listeners.Add(manageBtn, 'click', () => {
+        this.options.OnOpenConnectedAccounts?.(
+          new OpenConnectedAccountsRequestedEventArgs('ChannelRegistry'),
+        );
+        this.Close();
+      });
+      actions.appendChild(manageBtn);
+    }
 
     const closeBtn = CreateBtn(doc, 'mj-inbox-btn-secondary', 'Done', 'inbox-channels-done-btn');
     this.listeners.Add(closeBtn, 'click', () => this.Close());
 
-    actions.append(manageBtn, closeBtn);
+    actions.appendChild(closeBtn);
     footer.append(
       actions,
       CreateEl(doc, 'span', 'mj-inbox-rail-item-sub', 'Tokens stay System-only in MJ: Credentials'),
