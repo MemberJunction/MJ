@@ -1832,9 +1832,12 @@ function appendMarkdownBlocksDom(
               item.Checked ? 'fa-solid fa-check' : 'fa-regular fa-square',
             );
             check.appendChild(icon);
-            li.appendChild(check);
+            const taskText = CreateEl(doc, 'span', 'mj-inbox-md-task-text');
+            appendMarkdownInlinesDom(doc, item.Children, taskText);
+            li.append(check, taskText);
+          } else {
+            appendMarkdownInlinesDom(doc, item.Children, li);
           }
-          appendMarkdownInlinesDom(doc, item.Children, li);
           listEl.appendChild(li);
         }
         parent.appendChild(listEl);

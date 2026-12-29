@@ -295,7 +295,7 @@ export function BuildPostConnectApplicationItems(params: {
       EntityId: app.EntityID,
       Name: app.Name,
       Subtitle: app.Subtitle?.trim() || 'Application access',
-      IconClass: app.IconClass?.trim() || 'fa-solid fa-grid-2',
+      IconClass: app.IconClass?.trim() || 'fa-solid fa-layer-group',
       InboxChannels: [],
       InitiallyBound: isBound,
     });

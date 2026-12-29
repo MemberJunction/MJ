@@ -692,7 +692,7 @@ export class ConnectedAccountsClientService {
             RecordID: app.ID,
             Name: app.Name,
             Subtitle: app.Description?.trim() || null,
-            IconClass: sanitizeSafeIconClass(app.Icon, 'fa-solid fa-grid-2'),
+            IconClass: sanitizeSafeIconClass(app.Icon, 'fa-solid fa-layer-group'),
         }));
 
         return {

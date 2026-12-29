@@ -4552,8 +4552,8 @@
   }
 
   .mj-inbox-att-preview-mode-btn[aria-pressed='true'] {
-    background: var(--mj-inbox-accent);
-    color: var(--mj-brand-on-primary, var(--mj-text-inverse));
+    background: var(--mj-inbox-accent, var(--mj-brand-primary));
+    color: var(--mj-inbox-accent-on, var(--mj-brand-on-primary));
   }
 
   .mj-inbox-att-preview-html-wrap {
@@ -4596,7 +4596,7 @@
     box-shadow: var(--mj-inbox-shadow-sm);
     font-size: 13.5px;
     line-height: 1.65;
-    word-break: break-word;
+    overflow-wrap: break-word;
   }
 
   .mj-inbox-att-preview-markdown h1,
@@ -4667,6 +4667,11 @@
 
   .mj-inbox-md-task-box--checked {
     color: var(--mj-status-success);
+  }
+
+  .mj-inbox-md-task-text {
+    flex: 1;
+    min-width: 0;
   }
 
   .mj-inbox-att-preview-markdown blockquote {
@@ -4770,6 +4775,7 @@
     background: var(--mj-inbox-bg-rail);
     color: var(--mj-inbox-text-primary);
     font-weight: 600;
+    white-space: nowrap;
   }
 
   .mj-inbox-att-preview-markdown tbody tr:nth-child(even) {
