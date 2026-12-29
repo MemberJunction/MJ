@@ -45,6 +45,20 @@ import { RegisterInboxZeroBypassRlsGuard } from '@memberjunction/core-entities-s
 import { RegisterInboxAgentBindingEntityGuard } from './entities/inbox-agent-binding-entity-guard.js';
 import { InboxGraphContributor, RegisterInboxGraphContributor } from './graph/inbox-graph-contributor.js';
 import {
+  ApplyInboxTriagePlanAction,
+  AttachInboxMessageToRecordAction,
+  CategorizeAndTagInboxThreadAction,
+  DraftInboxReplyAction,
+  ExecuteInboxProviderActionAction,
+  ExplainInboxThreadTriageAction,
+  GetInboxThreadAction,
+  RollbackInboxTriagePlanAction,
+  SearchInboxMessagesAction,
+  SendInboxMessageAction,
+  SimulateInboxTriagePlanAction,
+  SnoozeOrArchiveInboxThreadAction,
+} from './actions/inbox-actions.js';
+import {
   InboxAIClassifyThreadAction,
   InboxApplyTriageOutcomesAction,
   InboxEvaluateDeterministicRulesAction,
@@ -66,6 +80,18 @@ export function LoadInboxServer(): void {
   RegisterInboxZeroBypassRlsGuard();
   RegisterInboxGraphContributor();
   void InboxGraphContributor;
+  void SearchInboxMessagesAction;
+  void GetInboxThreadAction;
+  void DraftInboxReplyAction;
+  void SendInboxMessageAction;
+  void CategorizeAndTagInboxThreadAction;
+  void AttachInboxMessageToRecordAction;
+  void SnoozeOrArchiveInboxThreadAction;
+  void SimulateInboxTriagePlanAction;
+  void ApplyInboxTriagePlanAction;
+  void RollbackInboxTriagePlanAction;
+  void ExplainInboxThreadTriageAction;
+  void ExecuteInboxProviderActionAction;
   void InboxLoadTriageContextAction;
   void InboxEvaluateDeterministicRulesAction;
   void InboxFastDecisionTriageAction;

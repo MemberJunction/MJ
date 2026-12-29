@@ -378,5 +378,7 @@ export * from './checks/graphql-resolver-pen-it.checks';
 export * from './checks/graphql-wire-auth-ws-pen-it.checks';
 export * from './checks/graphql-fls-sqli-xss-pen-it.checks';
 export * from './checks/mj-core-workflows-dogfood.checks';
+export * from './checks/inbox-management-skill.checks';
+export * from './checks/cos-inbox-skill-live.checks';
 // The skip allowlist registers on the same registry; a skip of any check not listed fails the run.
 export * from './skip-allowlist';
