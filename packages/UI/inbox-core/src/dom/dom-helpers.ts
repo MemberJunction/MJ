@@ -4,6 +4,12 @@
  * and sandboxed HTML iframe builder.
  */
 
+import { LiftDarkModeHtmlColors } from '../engines/email-dark-mode.engine.js';
+import {
+  AddNoReferrerToEmailImages,
+  BlockExternalEmailImages,
+  ReplaceCidImagesWithDataUrls,
+} from '../engines/email-html.engine.js';
 import { InboxIdsEqual } from '../engines/inbox-ids.js';
 import {
   StripDisallowedHtmlLinear,
@@ -346,11 +352,25 @@ function readHostThemeToken(doc: Document, tokenName: string, fallback: string):
   }
 }
 
-/** Options controlling theme-aware rendering of {@link CreateSandboxedHtmlFrame}. */
+/** Options controlling theme-aware & privacy-aware rendering of {@link CreateSandboxedHtmlFrame}. */
 export interface SandboxedHtmlFrameOptions {
   IsDarkTheme?: boolean;
   ForceLightCanvas?: boolean;
+  /** When true, permit external `https:` remote images in this iframe's CSP and keep their `src`. Default false. */
+  AllowExternalImages?: boolean;
+  /** Optional map of normalized `cid:` Content-ID -> safe raster `data:` URL for inline embedded attachments. */
+  CidDataUrlMap?: ReadonlyMap<string, string>;
 }
+
+/** Result of preparing sanitized HTML email markup for sandboxed iframe rendering. */
+export interface PreparedSandboxedEmailHtml {
+  Html: string;
+  BlockedExternalImageCount: number;
+  ResolvedCidCount: number;
+  UnresolvedCids: string[];
+}
+
+const EMPTY_CID_MAP: ReadonlyMap<string, string> = new Map();
 
 /** Format an attachment size in bytes into a concise human-readable label (e.g. `15.5 KB`, `248 KB`, `1.4 MB`). */
 export function FormatAttachmentSize(sizeBytes: number): string {
@@ -405,6 +425,35 @@ export function SanitizeEmailHtml(rawHtml: string): string {
   return cleaned;
 }
 
+/**
+ * Sanitize email HTML, substitute resolved inline `cid:` attachments with safe raster `data:` URLs,
+ * and either block external remote images (default) or stamp `referrerpolicy="no-referrer"` when allowed.
+ */
+export function PrepareSandboxedEmailHtml(
+  rawHtml: string,
+  options?: Pick<SandboxedHtmlFrameOptions, 'AllowExternalImages' | 'CidDataUrlMap'>,
+): PreparedSandboxedEmailHtml {
+  const sanitized = SanitizeEmailHtml(rawHtml);
+  const cidResult = ReplaceCidImagesWithDataUrls(sanitized, options?.CidDataUrlMap ?? EMPTY_CID_MAP);
+
+  if (options?.AllowExternalImages) {
+    return {
+      Html: AddNoReferrerToEmailImages(cidResult.Html),
+      BlockedExternalImageCount: 0,
+      ResolvedCidCount: cidResult.ResolvedCount,
+      UnresolvedCids: cidResult.UnresolvedCids,
+    };
+  }
+
+  const blockResult = BlockExternalEmailImages(cidResult.Html);
+  return {
+    Html: blockResult.Html,
+    BlockedExternalImageCount: blockResult.BlockedCount,
+    ResolvedCidCount: cidResult.ResolvedCount,
+    UnresolvedCids: cidResult.UnresolvedCids,
+  };
+}
+
 /** Build a strict sandboxed `<iframe sandbox="allow-popups allow-popups-to-escape-sandbox">` for rich HTML email bodies. */
 export function CreateSandboxedHtmlFrame(
   doc: Document,
@@ -417,23 +466,33 @@ export function CreateSandboxedHtmlFrame(
   frame.setAttribute('sandbox', 'allow-popups allow-popups-to-escape-sandbox');
   frame.setAttribute('referrerpolicy', 'no-referrer');
   frame.title = title;
-  const sanitized = SanitizeEmailHtml(rawHtml);
-  frame.style.height = `${EstimateSandboxedHtmlHeightPx(sanitized)}px`;
+  const allowExternalImages = options?.AllowExternalImages === true;
+  const prepared = PrepareSandboxedEmailHtml(rawHtml, {
+    AllowExternalImages: allowExternalImages,
+    CidDataUrlMap: options?.CidDataUrlMap,
+  });
+  frame.dataset['allowExternalImages'] = String(allowExternalImages);
+  frame.dataset['blockedExternalImages'] = String(prepared.BlockedExternalImageCount);
+  frame.style.height = `${EstimateSandboxedHtmlHeightPx(prepared.Html)}px`;
 
   const isDarkHost = options?.IsDarkTheme ?? IsDocumentDarkTheme(doc);
   const useDarkSurface = isDarkHost && !options?.ForceLightCanvas;
   frame.dataset['themeSurface'] = useDarkSurface ? 'dark' : 'light';
   frame.style.colorScheme = useDarkSurface ? 'dark' : 'light';
 
-  const cspMeta = `<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; img-src data: blob:; font-src data:;">`;
+  const imgSrcDirective = allowExternalImages ? 'img-src data: blob: https:' : 'img-src data: blob:';
+  const cspMeta = `<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; ${imgSrcDirective}; font-src data:;">`;
+  const referrerMeta = `<meta name="referrer" content="no-referrer">`;
   const baseTag = `<base target="_blank">`;
+  const hiddenImageCss = `img[data-mj-blocked-img='true'],img[data-mj-pending-cid]{display:none !important;}`;
 
   if (useDarkSurface) {
     const bg = readHostThemeToken(doc, '--mj-bg-surface', '#111827');
     const text = readHostThemeToken(doc, '--mj-text-primary', '#e5e7eb');
     const muted = readHostThemeToken(doc, '--mj-text-muted', '#9ca3af');
-    const link = readHostThemeToken(doc, '--mj-text-link', '#60a5fa');
+    const link = readHostThemeToken(doc, '--mj-text-link', '#7cb3ff');
     const border = readHostThemeToken(doc, '--mj-border-default', '#334155');
+    const liftedHtml = LiftDarkModeHtmlColors(prepared.Html, text, bg);
     const darkStyle = `<style>
     html,body{margin:0;padding:0;background:${bg};color:${text};color-scheme:dark;font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,sans-serif;font-size:14px;line-height:1.55;-webkit-font-smoothing:antialiased;}
     body{padding:10px 14px;overflow-wrap:anywhere;word-break:break-word;}
@@ -443,15 +502,13 @@ export function CreateSandboxedHtmlFrame(
     p:last-child{margin-bottom:0;}
     a,a:visited,a *{color:${link} !important;text-decoration:underline;text-underline-offset:2px;}
     img{max-width:100%;height:auto;}
+    ${hiddenImageCss}
     table{max-width:100%;border-collapse:collapse;}
     pre,code{white-space:pre-wrap;word-break:break-word;font-family:ui-monospace,SFMono-Regular,Menlo,monospace;font-size:12.5px;}
     blockquote{margin:8px 0;padding:4px 0 4px 12px;border-left:3px solid ${border};color:${muted};}
     hr{border:none;border-top:1px solid ${border};margin:12px 0;}
-    [style*="background:#fff" i],[style*="background: #fff" i],[style*="background:#ffffff" i],[style*="background: #ffffff" i],[style*="background:white" i],[style*="background: white" i],[style*="background-color:#fff" i],[style*="background-color: #fff" i],[style*="background-color:#ffffff" i],[style*="background-color: #ffffff" i],[style*="background-color:white" i],[style*="background-color: white" i],[bgcolor="#ffffff" i],[bgcolor="#fff" i],[bgcolor="white" i]{background:${bg} !important;background-color:${bg} !important;}
-    [style*="color:#000" i],[style*="color: #000" i],[style*="color:#000000" i],[style*="color: #000000" i],[style*="color:black" i],[style*="color: black" i],[style*="color:rgb(0,0,0)" i],[style*="color: rgb(0, 0, 0)" i],[style*="color:#111" i],[style*="color: #111" i],[style*="color:#222" i],[style*="color: #222" i],[style*="color:#333" i],[style*="color: #333" i],[style*="color:#212121" i],[style*="color: #212121" i],[style*="color:windowtext" i],[style*="color:#0f172a" i],[style*="color: #0f172a" i],[style*="color:#1e293b" i],[style*="color: #1e293b" i],[style*="color:#1f2937" i],[style*="color: #1f2937" i],[style*="color:#2d3748" i],[style*="color: #2d3748" i],[style*="color:#374151" i],[style*="color: #374151" i],[style*="color:#444" i],[style*="color: #444" i],[style*="color:#555" i],[style*="color: #555" i],[style*="color:#666" i],[style*="color: #666" i],[style*="color:#4b5563" i],[style*="color: #4b5563" i],[style*="color:#595959" i],[style*="color: #595959" i],[style*="color:#404040" i],[style*="color: #404040" i],[style*="color:rgb(31," i],[style*="color: rgb(31," i],[style*="color:rgb(34," i],[style*="color: rgb(34," i],[style*="color:rgb(51," i],[style*="color: rgb(51," i],[style*="color:rgb(64," i],[style*="color: rgb(64," i],[style*="color:rgb(68," i],[style*="color: rgb(68," i],[style*="color:rgb(85," i],[style*="color: rgb(85," i],[style*="color:rgb(89," i],[style*="color: rgb(89," i],[style*="color:rgb(102," i],[style*="color: rgb(102," i]{color:${text} !important;}
-    [style*="color:#0000ff" i],[style*="color: #0000ff" i],[style*="color:blue" i],[style*="color: blue" i],[style*="color:#0563c1" i],[style*="color: #0563c1" i],[style*="color:#1155cc" i],[style*="color: #1155cc" i]{color:${link} !important;}
   </style>`;
-    frame.srcdoc = `<!DOCTYPE html><html><head><meta charset="utf-8"><meta name="color-scheme" content="dark">${baseTag}${cspMeta}${darkStyle}</head><body>${sanitized}</body></html>`;
+    frame.srcdoc = `<!DOCTYPE html><html><head><meta charset="utf-8"><meta name="color-scheme" content="dark">${referrerMeta}${baseTag}${cspMeta}${darkStyle}</head><body>${liftedHtml}</body></html>`;
     return frame;
   }
 
@@ -464,12 +521,13 @@ export function CreateSandboxedHtmlFrame(
     p:last-child{margin-bottom:0;}
     a{color:#2563eb;text-decoration:underline;text-underline-offset:2px;}
     img{max-width:100%;height:auto;}
+    ${hiddenImageCss}
     table{max-width:100%;border-collapse:collapse;}
     pre,code{white-space:pre-wrap;word-break:break-word;font-family:ui-monospace,SFMono-Regular,Menlo,monospace;font-size:12.5px;}
     blockquote{margin:8px 0;padding:4px 0 4px 12px;border-left:3px solid #cbd5e1;color:#475569;}
     hr{border:none;border-top:1px solid #e2e8f0;margin:12px 0;}
   </style>`;
-  frame.srcdoc = `<!DOCTYPE html><html><head><meta charset="utf-8"><meta name="color-scheme" content="light">${baseTag}${cspMeta}${resetStyle}</head><body>${sanitized}</body></html>`;
+  frame.srcdoc = `<!DOCTYPE html><html><head><meta charset="utf-8"><meta name="color-scheme" content="light">${referrerMeta}${baseTag}${cspMeta}${resetStyle}</head><body>${prepared.Html}</body></html>`;
   return frame;
 }
 

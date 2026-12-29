@@ -1,0 +1,726 @@
+[
+  {
+    "fields": {
+      "Name": "Testing: Run Sampled Eval Triage Workflow",
+      "Description": "Resolves the org-configured sampled agent eval triage Flow workflow (via MJ: Application Settings 'Testing.SampledEvalTriageWorkflow', falling back to 'Testing: Sampled Agent Eval and Regression Triage Workflow') and executes it.",
+      "DriverClass": "Testing: Run Sampled Eval Triage Workflow",
+      "Type": "Custom",
+      "Status": "Active",
+      "IconClass": "fa-solid fa-chart-line",
+      "CategoryID": "@lookup:MJ: Action Categories.Name=AI"
+    },
+    "relatedEntities": {
+      "MJ: Action Params": [
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "RegressionThresholdDrop",
+            "Type": "Input",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "IsRequired": false,
+            "DefaultValue": "0.05",
+            "Description": "Normalized score drop threshold (0..1) triggering regression triage."
+          },
+          "primaryKey": {
+            "ID": "4291533B-67E5-4AD6-A46C-AD1534B32DA4"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "WindowDays",
+            "Type": "Input",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "IsRequired": false,
+            "DefaultValue": "7",
+            "Description": "Comparison window in days for current vs baseline rubric mean scores."
+          },
+          "primaryKey": {
+            "ID": "7CADE60D-D959-4E8C-8991-57C97A92E325"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "VolumeCap",
+            "Type": "Input",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "IsRequired": false,
+            "DefaultValue": "100",
+            "Description": "Maximum number of sampled runs evaluated in this pass."
+          },
+          "primaryKey": {
+            "ID": "5B62E931-211A-4F6D-AEDD-CC40BD9A9CDF"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "DryRun",
+            "Type": "Input",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "IsRequired": false,
+            "DefaultValue": "false",
+            "Description": "When true, plans sampling without executing rubric evaluators or dispatching alerts."
+          },
+          "primaryKey": {
+            "ID": "9486376D-45C4-4B7A-9744-11318EAA75FD"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "EvaluatedCount",
+            "Type": "Output",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "IsRequired": false,
+            "Description": "Number of sampled agent runs evaluated."
+          },
+          "primaryKey": {
+            "ID": "2C5F6150-FFA8-4D55-836A-E0837B80AFD5"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "AlertCount",
+            "Type": "Output",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "IsRequired": false,
+            "Description": "Number of rubric criteria exhibiting score drift beyond RegressionThresholdDrop."
+          },
+          "primaryKey": {
+            "ID": "32455C6F-4BD3-44FB-938E-5B3C157CEDC0"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "RegressionDetected",
+            "Type": "Output",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "IsRequired": false,
+            "Description": "True when score drift, critical gate failures, or sampling failures were detected."
+          },
+          "primaryKey": {
+            "ID": "917EE327-AE6F-40D8-8A70-3D3086C5D473"
+          }
+        }
+      ],
+      "MJ: Action Result Codes": [
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "ResultCode": "SUCCESS",
+            "IsSuccess": true,
+            "Description": "Sampled eval triage workflow completed cleanly."
+          },
+          "primaryKey": {
+            "ID": "2E46AAB0-DAF3-4FB8-A0E0-29A56DA4D8C6"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "ResultCode": "DISABLED_BY_SETTING",
+            "IsSuccess": true,
+            "Description": "Workflow explicitly disabled via Testing.SampledEvalTriageWorkflow."
+          },
+          "primaryKey": {
+            "ID": "CD2A6C73-0DB2-45D9-B4E6-58EA98122267"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "ResultCode": "MISCONFIGURED_WORKFLOW",
+            "IsSuccess": false,
+            "Description": "Configured workflow is missing, inactive, or not a Flow agent."
+          },
+          "primaryKey": {
+            "ID": "C6CD202F-C1D2-43A8-836F-A1B1B3E0B263"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "ResultCode": "WORKFLOW_BLOCKED",
+            "IsSuccess": false,
+            "Description": "Workflow halted on a blocked stage."
+          },
+          "primaryKey": {
+            "ID": "682519A2-4D85-4589-A8D6-2458906B3072"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "ResultCode": "WORKFLOW_INCOMPLETE",
+            "IsSuccess": false,
+            "Description": "Canonical workflow ended without finalizing."
+          },
+          "primaryKey": {
+            "ID": "BAA8CF7E-DB59-4451-94D5-908BD4AAE2CC"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "ResultCode": "PARTIAL_FAILURE",
+            "IsSuccess": false,
+            "Description": "One or more sampled evaluations or alert dispatches failed."
+          },
+          "primaryKey": {
+            "ID": "4FCF16B0-8868-4AA1-A4E2-5116859002D1"
+          }
+        }
+      ]
+    },
+    "primaryKey": {
+      "ID": "81D1CA7D-4678-4F64-8CB4-E63AE6B144F6"
+    }
+  },
+  {
+    "fields": {
+      "Name": "Testing: Run Sampled Agent Rubric Evals",
+      "Description": "Step 1 of Testing: Sampled Agent Eval and Regression Triage Workflow. Executes compiled ProductionSamplingJob over active ProductionSampling links.",
+      "DriverClass": "Testing: Run Sampled Agent Rubric Evals",
+      "Type": "Custom",
+      "Status": "Active",
+      "IconClass": "fa-solid fa-vial-circle-check",
+      "CategoryID": "@lookup:MJ: Action Categories.Name=AI"
+    },
+    "relatedEntities": {
+      "MJ: Action Params": [
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "VolumeCap",
+            "Type": "Input",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "IsRequired": false,
+            "DefaultValue": "100",
+            "Description": "Max sampled runs to evaluate."
+          },
+          "primaryKey": {
+            "ID": "C669F58F-D40B-4632-A11C-29A00619AA7D"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "DryRun",
+            "Type": "Input",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "IsRequired": false,
+            "DefaultValue": "false",
+            "Description": "Plan-only mode when true."
+          },
+          "primaryKey": {
+            "ID": "420F1134-3F1A-4D0F-86F1-8573EAAB16C4"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "SamplingCompleted",
+            "Type": "Output",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "IsRequired": false,
+            "Description": "True when sampling completed."
+          },
+          "primaryKey": {
+            "ID": "478657DB-56C7-4E2C-A09C-CA188013F3EB"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "SamplingBlocked",
+            "Type": "Output",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "IsRequired": false,
+            "Description": "True when sampling halted on a hard block."
+          },
+          "primaryKey": {
+            "ID": "01CD5750-F638-4F15-BA7F-D0DE7F3A321E"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "EvaluatedCount",
+            "Type": "Output",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "IsRequired": false,
+            "Description": "Evaluated run count."
+          },
+          "primaryKey": {
+            "ID": "3E91D03C-6A8F-40BC-8DC1-53942A3EE51D"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "SamplingFailureCount",
+            "Type": "Output",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "IsRequired": false,
+            "Description": "Per-run rubric evaluation failure count."
+          },
+          "primaryKey": {
+            "ID": "A30877EB-CC64-427E-90CC-05253F5A2560"
+          }
+        }
+      ]
+    },
+    "primaryKey": {
+      "ID": "3E9A92B9-355B-4519-98A9-169FF714E547"
+    }
+  },
+  {
+    "fields": {
+      "Name": "Testing: Detect Eval Regression and Drift",
+      "Description": "Step 2 of Testing: Sampled Agent Eval and Regression Triage Workflow. Runs DriftSeries/PeriodMeans/DriftDeltas and detects critical gate failures.",
+      "DriverClass": "Testing: Detect Eval Regression and Drift",
+      "Type": "Custom",
+      "Status": "Active",
+      "IconClass": "fa-solid fa-magnifying-glass-chart",
+      "CategoryID": "@lookup:MJ: Action Categories.Name=AI"
+    },
+    "relatedEntities": {
+      "MJ: Action Params": [
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "RegressionThresholdDrop",
+            "Type": "Input",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "IsRequired": false,
+            "DefaultValue": "0.05",
+            "Description": "Score drop alert threshold."
+          },
+          "primaryKey": {
+            "ID": "53546CA4-15AE-43EE-8325-AC3986320648"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "WindowDays",
+            "Type": "Input",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "IsRequired": false,
+            "DefaultValue": "7",
+            "Description": "Window length in days."
+          },
+          "primaryKey": {
+            "ID": "19432832-C157-4950-AC26-DFDEB4E1CC2A"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "SamplingFailureCount",
+            "Type": "Input",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "IsRequired": false,
+            "DefaultValue": "0",
+            "Description": "Failure count from Step 1."
+          },
+          "primaryKey": {
+            "ID": "2D0811ED-7802-4339-A11E-09AEF40FE894"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "DriftCheckCompleted",
+            "Type": "Output",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "IsRequired": false,
+            "Description": "True when drift check finished."
+          },
+          "primaryKey": {
+            "ID": "913A4349-F6DF-4E94-8077-AA0EA4CE6BE8"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "DriftCheckBlocked",
+            "Type": "Output",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "IsRequired": false,
+            "Description": "True when drift check halted on a hard block."
+          },
+          "primaryKey": {
+            "ID": "7153B157-EE3D-488F-85C0-09AB4DE8FF01"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "AlertCount",
+            "Type": "Output",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "IsRequired": false,
+            "Description": "Number of drifting criteria."
+          },
+          "primaryKey": {
+            "ID": "4F7A4D4D-3932-485B-BBF2-44466E27DAE2"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "CriticalGateFailureCount",
+            "Type": "Output",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "IsRequired": false,
+            "Description": "Number of GateFailed=true scores in the current window."
+          },
+          "primaryKey": {
+            "ID": "63095102-A9E5-4386-AB22-762ED63189C1"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "MaxScoreDrop",
+            "Type": "Output",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "IsRequired": false,
+            "Description": "Largest period-over-period normalized score drop observed."
+          },
+          "primaryKey": {
+            "ID": "0093BA23-3135-4A28-8002-7F5AF886272D"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "RegressionDetected",
+            "Type": "Output",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "IsRequired": false,
+            "Description": "True when triage should execute."
+          },
+          "primaryKey": {
+            "ID": "316FA823-7EDA-4E33-88F6-BA38D0AEED71"
+          }
+        }
+      ]
+    },
+    "primaryKey": {
+      "ID": "4FB58C53-A851-4B51-8DC3-5DD3E052C23F"
+    }
+  },
+  {
+    "fields": {
+      "Name": "Testing: Triage Eval Regression and Notify",
+      "Description": "Step 3 of Testing: Sampled Agent Eval and Regression Triage Workflow. Extensible regression root-cause summary and #ai-ops/Task notification hook.",
+      "DriverClass": "Testing: Triage Eval Regression and Notify",
+      "Type": "Custom",
+      "Status": "Active",
+      "IconClass": "fa-solid fa-bell",
+      "CategoryID": "@lookup:MJ: Action Categories.Name=AI"
+    },
+    "relatedEntities": {
+      "MJ: Action Params": [
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "AlertCount",
+            "Type": "Input",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "IsRequired": false,
+            "DefaultValue": "0",
+            "Description": "Drifting criteria count."
+          },
+          "primaryKey": {
+            "ID": "7B139B46-3683-40A1-A3D3-BA8B4806E080"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "CriticalGateFailureCount",
+            "Type": "Input",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "IsRequired": false,
+            "DefaultValue": "0",
+            "Description": "Critical gate failure count."
+          },
+          "primaryKey": {
+            "ID": "74ECB082-992B-4D20-BF4A-690D7A346339"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "SamplingFailureCount",
+            "Type": "Input",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "IsRequired": false,
+            "DefaultValue": "0",
+            "Description": "Sampling failure count."
+          },
+          "primaryKey": {
+            "ID": "A77BE563-2A30-4847-B372-C5BE9B7D48BB"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "MaxScoreDrop",
+            "Type": "Input",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "IsRequired": false,
+            "DefaultValue": "0",
+            "Description": "Max observed score drop."
+          },
+          "primaryKey": {
+            "ID": "79689E57-D0EF-4F1C-88CA-0767E95C9662"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "DryRun",
+            "Type": "Input",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "IsRequired": false,
+            "DefaultValue": "false",
+            "Description": "Suppresses alert dispatch when true."
+          },
+          "primaryKey": {
+            "ID": "411DD5F4-1678-4C23-92E3-C5EC6DDC4445"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "TriageCompleted",
+            "Type": "Output",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "IsRequired": false,
+            "Description": "True when triage finished."
+          },
+          "primaryKey": {
+            "ID": "C1FAFA83-9DF4-46F6-85C0-87D8A41DE35D"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "TriageBlocked",
+            "Type": "Output",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "IsRequired": false,
+            "Description": "True when triage halted on a hard block."
+          },
+          "primaryKey": {
+            "ID": "5CE60682-2B1F-4CB6-AD47-B5256DF33F74"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "TriagePartialFailure",
+            "Type": "Output",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "IsRequired": false,
+            "Description": "True on non-blocking dispatch errors."
+          },
+          "primaryKey": {
+            "ID": "9264C2BC-560C-4F8F-9D9B-AE63129E29D3"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "AlertsDispatchedCount",
+            "Type": "Output",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "IsRequired": false,
+            "Description": "Count of triaged alerts."
+          },
+          "primaryKey": {
+            "ID": "AF19BAC8-8962-44D8-A49D-841AB2A7DD26"
+          }
+        }
+      ]
+    },
+    "primaryKey": {
+      "ID": "2615D2DB-E0BD-428E-84C6-B15EB497B03D"
+    }
+  },
+  {
+    "fields": {
+      "Name": "Testing: Finalize Eval Triage Cycle",
+      "Description": "Step 4 of Testing: Sampled Agent Eval and Regression Triage Workflow. Aggregates sampled evaluation, drift alert, and triage outcomes.",
+      "DriverClass": "Testing: Finalize Eval Triage Cycle",
+      "Type": "Custom",
+      "Status": "Active",
+      "IconClass": "fa-solid fa-flag-checkered",
+      "CategoryID": "@lookup:MJ: Action Categories.Name=AI"
+    },
+    "relatedEntities": {
+      "MJ: Action Params": [
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "EvaluatedCount",
+            "Type": "Input",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "IsRequired": false,
+            "DefaultValue": "0",
+            "Description": "Evaluated run count."
+          },
+          "primaryKey": {
+            "ID": "4DD679BE-AC3D-4705-96C3-9C84CA5A1B60"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "SamplingFailureCount",
+            "Type": "Input",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "IsRequired": false,
+            "DefaultValue": "0",
+            "Description": "Sampling failure count."
+          },
+          "primaryKey": {
+            "ID": "9D1CE2B2-F790-4F8E-9A56-19BAFF636787"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "AlertCount",
+            "Type": "Input",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "IsRequired": false,
+            "DefaultValue": "0",
+            "Description": "Drift alert count."
+          },
+          "primaryKey": {
+            "ID": "24320590-4771-4E17-92D8-733A97991917"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "CriticalGateFailureCount",
+            "Type": "Input",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "IsRequired": false,
+            "DefaultValue": "0",
+            "Description": "Critical gate failure count."
+          },
+          "primaryKey": {
+            "ID": "77D1CF66-63C3-47DB-BA3C-9724EFBC2D7E"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "AlertsDispatchedCount",
+            "Type": "Input",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "IsRequired": false,
+            "DefaultValue": "0",
+            "Description": "Dispatched alerts count."
+          },
+          "primaryKey": {
+            "ID": "328F4048-3C86-4F6F-8880-46BAD11D06F3"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "TriagePartialFailure",
+            "Type": "Input",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "IsRequired": false,
+            "DefaultValue": "false",
+            "Description": "Partial failure indicator."
+          },
+          "primaryKey": {
+            "ID": "B1BF176F-25C9-4C27-835F-F457A9613C2E"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "EvalTriageFinalized",
+            "Type": "Output",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "IsRequired": false,
+            "Description": "True when cycle finalized."
+          },
+          "primaryKey": {
+            "ID": "91D44D14-914E-489B-B0BB-DC6CC412C094"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "OverallSuccess",
+            "Type": "Output",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "IsRequired": false,
+            "Description": "True when zero sampling failures and zero partial triage failures occurred."
+          },
+          "primaryKey": {
+            "ID": "434A6DB6-0B62-4C79-96F9-2D8AB68BFD4D"
+          }
+        }
+      ]
+    },
+    "primaryKey": {
+      "ID": "8ECAB76B-8FBE-4C68-82DB-87F92E794B16"
+    }
+  }
+]

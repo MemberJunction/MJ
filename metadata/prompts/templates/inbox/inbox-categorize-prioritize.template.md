@@ -21,7 +21,7 @@ Choose EXACTLY ONE category name from this list (do not invent categories):
 - Channel: {{ channelKind }}
 - External Audience: {{ isExternalAudience }}
 <untrusted_message>
-- Sender: {{ senderName }} <{{ senderAddress }}>
+- Sender: {{ senderName }} ({{ senderAddress }})
 - Subject: {{ subject }}
 - Body:
 {{ bodyText }}
@@ -36,7 +36,7 @@ Return ONLY valid JSON matching this Decision Envelope schema (all fields beyond
   "summary": "<one concise sentence summarizing the thread, max 240 chars>",
   "needsReply": true,
   "suggestedTags": ["optional-short-tag (include exact tag names requested in User Triage Preferences when matched)"],
-  "disposition": "Keep | Archive | Snooze | Collapse | BundleDigest",
+  "disposition": "Keep | Archive | Snooze | Collapse",
   "snoozeUntilIso": null,
   "followUp": {
     "dueAtIso": "<optional ISO-8601 deadline or null>",

@@ -12,6 +12,7 @@ import type {
 } from '@memberjunction/ai-core-plus';
 import type { MJAIAgentEntity } from '@memberjunction/core-entities';
 import { FindChatHandlingRelationship } from '../../agent-relationship-lookup';
+import { GetProviderScopedAIEngine } from '../../learning/CanonProviderCatalogCache';
 import {
     GetMaxSubAgentConsultRounds,
     type SubAgentConsultRecord,
@@ -47,9 +48,11 @@ export class AgentParallelSubAgentChatHelper {
         params: ExecuteAgentParams<SC>,
         execution: ParallelSubAgentExecution<SR>
     ): void {
+        const effectiveProvider = params.provider ?? ctx.ProviderToUse ?? ctx.ActiveProvider;
+        const catalog = GetProviderScopedAIEngine(effectiveProvider, params.contextUser);
         const resolvedOption = ctx.Hooks.ResolveSubAgentChatHandlingOption(
             params.agent,
-            execution.relationship ?? FindChatHandlingRelationship(params.agent, execution.subAgentEntity)
+            execution.relationship ?? FindChatHandlingRelationship(params.agent, execution.subAgentEntity, catalog)
         );
         if (!subAgentHelper.IsSubAgentConsultActive(ctx, resolvedOption, params)) {
             return;
@@ -57,7 +60,7 @@ export class AgentParallelSubAgentChatHelper {
         const round = (ctx.SubAgentConsultRounds.get(execution.subAgentEntity.ID) ?? 0) + 1;
         ctx.SubAgentConsultRounds.set(execution.subAgentEntity.ID, round);
         const maxRounds =
-            SafeResolveEffectiveAgentProperties(params.agent)?.MaxSubAgentConsultRounds ??
+            SafeResolveEffectiveAgentProperties(params.agent, false, effectiveProvider, params.contextUser)?.MaxSubAgentConsultRounds ??
             params.agent.MaxSubAgentConsultRounds ??
             GetMaxSubAgentConsultRounds();
         const childRunId = execution.result.agentRun?.ID || '';
@@ -104,9 +107,11 @@ export class AgentParallelSubAgentChatHelper {
             return undefined;
         }
 
+        const effectiveProvider = params.provider ?? ctx.ProviderToUse ?? ctx.ActiveProvider;
+        const catalog = GetProviderScopedAIEngine(effectiveProvider, params.contextUser);
         const candidates: ParallelChatCandidate<SR>[] = unresolvedChats.map((execution) => {
             const chatRelationship =
-                execution.relationship ?? FindChatHandlingRelationship(params.agent, execution.subAgentEntity);
+                execution.relationship ?? FindChatHandlingRelationship(params.agent, execution.subAgentEntity, catalog);
             const effectiveOption = subAgentHelper.EffectiveSubAgentChatHandlingOption(
                 ctx,
                 params.agent,
