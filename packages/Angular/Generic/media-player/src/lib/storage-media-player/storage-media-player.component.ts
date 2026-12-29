@@ -3,16 +3,21 @@ import {
   ChangeDetectorRef,
   Component,
   DoCheck,
+  EventEmitter,
   Input,
   OnDestroy,
   OnInit,
+  Output,
+  ViewChild,
   afterEveryRender,
   inject,
 } from '@angular/core';
 import { CommonModule } from '@angular/common';
 import { IMetadataProvider, Metadata, ProviderBase } from '@memberjunction/core';
 import { MJMediaPlayerComponent } from '../media-player/media-player.component';
-import { MediaTrack, MediaTranscriptCue } from '../media-player.types';
+import { ParseWebVttToCues } from '../media-player/cue-utils';
+import { ParseWaveformPeaksJson } from '../media-player/waveform-utils';
+import { MediaCueEvent, MediaTrack, MediaTranscriptCue } from '../media-player.types';
 import { CreateMediaAccessTokenResult, MintMediaAccessUrl } from './media-access';
 
 interface CachedTrackEntry {
@@ -280,8 +285,55 @@ export class MJStorageMediaPlayerComponent implements OnInit, DoCheck, OnDestroy
   }
   private _captionsDefault = true;
 
+  /** Optional precomputed normalized `[0..1]` waveform peaks passed directly by the host. */
+  @Input()
+  set Peaks(value: number[] | null) {
+    if (value !== this._peaks) {
+      this._peaks = value && value.length > 0 ? [...value] : null;
+      this.applyExplicitPeaksToResolvedTracks();
+    }
+  }
+  get Peaks(): number[] | null {
+    return this._peaks;
+  }
+  private _peaks: number[] | null = null;
+
+  /** Optional sidecar `peaks.json` file ID in MJ Storage for precomputed audio waveforms. */
+  @Input()
+  set PeaksFileID(value: string | null) {
+    if (value !== this._peaksFileID) {
+      this._peaksFileID = value;
+      this._loadedSidecarPeaks = null;
+      if (this._initialized && value && !value.trim().toLowerCase().startsWith('inline:')) {
+        void this.loadSidecarPeaks();
+      }
+    }
+  }
+  get PeaksFileID(): string | null {
+    return this._peaksFileID;
+  }
+  private _peaksFileID: string | null = null;
+
+  /** When true and `CaptionsFileID` resolves without an explicit `Transcript`, parses WebVTT captions into clickable transcript cues. */
+  @Input() LoadCaptionsAsTranscript = false;
+
   /** Transcript cues forwarded to the generic player. */
   @Input() Transcript: MediaTranscriptCue[] | null = null;
+
+  // ---------------------------------------------------------------------------
+  // Outputs — forwarded from inner MJMediaPlayerComponent
+  // ---------------------------------------------------------------------------
+
+  @Output() TimeUpdate = new EventEmitter<number>();
+  @Output() DurationChange = new EventEmitter<number>();
+  @Output() CueClicked = new EventEmitter<MediaCueEvent>();
+
+  @ViewChild(MJMediaPlayerComponent) InnerPlayer?: MJMediaPlayerComponent;
+
+  /** Imperatively seeks the underlying media player to `ms` milliseconds. */
+  public SeekToMs(ms: number): void {
+    this.InnerPlayer?.SeekToMs(ms);
+  }
 
   // ---------------------------------------------------------------------------
   // Inputs — pass-through feature flags (forwarded to the generic player)
@@ -318,6 +370,10 @@ export class MJStorageMediaPlayerComponent implements OnInit, DoCheck, OnDestroy
   private _trackCache = new Map<string, CachedTrackEntry>();
   private _posterCache = new Map<string, CachedAuxUrlEntry>();
   private _captionsCache = new Map<string, CachedAuxUrlEntry>();
+  private _loadedSidecarPeaks: number[] | null = null;
+  private _loadedCaptionsTranscript: MediaTranscriptCue[] | null = null;
+  private _peaksResolveToken = 0;
+  private _vttTranscriptToken = 0;
   private _resumeAtMs: number | null = null;
   private _mediaErrorRetryCount = 0;
   private _captionsErrorRetryCount = 0;
@@ -375,6 +431,12 @@ export class MJStorageMediaPlayerComponent implements OnInit, DoCheck, OnDestroy
   }
   get EffectiveStartAtMs(): number | null {
     return this._resumeAtMs ?? this.StartAtMs;
+  }
+  get EffectiveTranscript(): MediaTranscriptCue[] | null {
+    if (this.Transcript && this.Transcript.length > 0) {
+      return this.Transcript;
+    }
+    return this._loadedCaptionsTranscript;
   }
   get IsLoading(): boolean {
     return this._isLoading;
@@ -442,6 +504,10 @@ export class MJStorageMediaPlayerComponent implements OnInit, DoCheck, OnDestroy
     this._resolveToken++;
     this._posterResolveToken++;
     this._captionsResolveToken++;
+    this._peaksResolveToken++;
+    this._vttTranscriptToken++;
+    this._loadedSidecarPeaks = null;
+    this._loadedCaptionsTranscript = null;
     this._activeResolveScope = null;
     this._pendingResolveMode = 'none';
   }
@@ -591,6 +657,10 @@ export class MJStorageMediaPlayerComponent implements OnInit, DoCheck, OnDestroy
     this._resolveToken++;
     this._posterResolveToken++;
     this._captionsResolveToken++;
+    this._peaksResolveToken++;
+    this._vttTranscriptToken++;
+    this._loadedSidecarPeaks = null;
+    this._loadedCaptionsTranscript = null;
     this._resolvedTracks = [];
     this._resolvedTracksScope = null;
     this._activeResolveScope = null;
@@ -967,7 +1037,99 @@ export class MJStorageMediaPlayerComponent implements OnInit, DoCheck, OnDestroy
     // Only surface the no-access state when NOTHING resolved.
     this._accessError = tracks.length === 0 ? firstError : null;
     this._isLoading = false;
+    this.applyExplicitPeaksToResolvedTracks();
+    if (this._peaksFileID && !this._peaks && tracks.some((t) => t.Kind === 'audio' && !t.Peaks)) {
+      void this.loadSidecarPeaks();
+    }
+    if (
+      this.LoadCaptionsAsTranscript &&
+      (!this.Transcript || this.Transcript.length === 0) &&
+      resolvedCaptions?.url
+    ) {
+      void this.loadCaptionsAsTranscript(resolvedCaptions.url, scope);
+    }
     this.cdr.markForCheck();
+  }
+
+  private applyExplicitPeaksToResolvedTracks(): void {
+    const peaks = this._peaks ?? this._loadedSidecarPeaks;
+    if (!peaks || peaks.length === 0 || this._resolvedTracks.length === 0) {
+      return;
+    }
+    const audioIdx = this._resolvedTracks.findIndex((t) => t.Kind === 'audio');
+    if (audioIdx < 0) {
+      return;
+    }
+    const current = this._resolvedTracks[audioIdx];
+    const updated: MediaTrack = { ...current, Peaks: peaks };
+    this._resolvedTracks = [
+      ...this._resolvedTracks.slice(0, audioIdx),
+      updated,
+      ...this._resolvedTracks.slice(audioIdx + 1),
+    ];
+    this.cdr.markForCheck();
+  }
+
+  private async loadSidecarPeaks(): Promise<void> {
+    const fileId = this._peaksFileID?.trim();
+    if (!fileId || fileId.toLowerCase().startsWith('inline:')) {
+      return;
+    }
+    const provider = this.ProviderToUse;
+    const scope = this.getProviderScopeTag(provider);
+    const token = ++this._peaksResolveToken;
+    try {
+      const minted = await MintMediaAccessUrl(provider, fileId);
+      if (token !== this._peaksResolveToken || this._isDestroyed || this.getProviderScopeTag(this.ProviderToUse) !== scope) {
+        return;
+      }
+      if (!minted?.Success || !minted.Url || typeof fetch !== 'function') {
+        return;
+      }
+      const resp = await fetch(minted.Url);
+      if (!resp.ok) {
+        return;
+      }
+      const text = await resp.text();
+      if (token !== this._peaksResolveToken || this._isDestroyed || this.getProviderScopeTag(this.ProviderToUse) !== scope) {
+        return;
+      }
+      const parsed = ParseWaveformPeaksJson(text);
+      if (parsed && parsed.length > 0) {
+        this._loadedSidecarPeaks = parsed;
+        this.applyExplicitPeaksToResolvedTracks();
+      }
+    } catch {
+      // Non-fatal: player falls back to client-side decode or plain scrubber
+    }
+  }
+
+  private async loadCaptionsAsTranscript(captionsUrl: string, expectedScope: string): Promise<void> {
+    if (!captionsUrl || typeof fetch !== 'function') {
+      return;
+    }
+    const token = ++this._vttTranscriptToken;
+    try {
+      const resp = await fetch(captionsUrl);
+      if (!resp.ok) {
+        return;
+      }
+      const vttText = await resp.text();
+      if (
+        token !== this._vttTranscriptToken ||
+        this._isDestroyed ||
+        this.getProviderScopeTag(this.ProviderToUse) !== expectedScope
+      ) {
+        return;
+      }
+      const cues = ParseWebVttToCues(vttText);
+      if (cues.length > 0) {
+        this._loadedCaptionsTranscript = cues;
+        this.cdr.markForCheck();
+      }
+    } catch {
+      // Non-fatal: captions track still renders natively
+    }
   }
 
   private isExpired(expiresAtMs: number | null): boolean {

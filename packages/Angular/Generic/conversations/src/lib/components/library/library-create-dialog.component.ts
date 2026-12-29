@@ -105,6 +105,30 @@ const STARTER_TILES: ReadonlyArray<StarterTileOption> = [
     AccentClass: 'accent-query',
     DefaultName: 'Untitled Data Query',
   },
+  {
+    Kind: 'image_production',
+    Title: 'Image Production',
+    Subtitle: 'Frontier image variants, brand kits & region pins',
+    Icon: 'fa-solid fa-wand-magic-sparkles',
+    AccentClass: 'accent-media',
+    DefaultName: 'Untitled Image Production',
+  },
+  {
+    Kind: 'video_production',
+    Title: 'Video Production',
+    Subtitle: 'Slotted beats, captions & 1-click governed cuts',
+    Icon: 'fa-solid fa-clapperboard',
+    AccentClass: 'accent-media',
+    DefaultName: 'Untitled Video Production',
+  },
+  {
+    Kind: 'audio_production',
+    Title: 'Audio Production',
+    Subtitle: 'Executive audio briefings, waveform & transcript',
+    Icon: 'fa-solid fa-microphone-lines',
+    AccentClass: 'accent-media',
+    DefaultName: 'Untitled Audio Production',
+  },
 ];
 
 @Component({
@@ -607,6 +631,11 @@ const STARTER_TILES: ReadonlyArray<StarterTileOption> = [
       .starter-icon.accent-slide {
         color: var(--mj-status-warning);
         background: color-mix(in srgb, var(--mj-status-warning) 14%, var(--mj-bg-surface));
+      }
+
+      .starter-icon.accent-media {
+        color: var(--mj-brand-primary);
+        background: color-mix(in srgb, var(--mj-brand-primary) 14%, var(--mj-bg-surface));
       }
 
       .starter-title {
