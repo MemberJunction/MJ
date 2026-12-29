@@ -595,16 +595,6 @@ export class AgentStepExecutionHelper extends BaseAgentStepExecutionHelper {
             !step.actions?.length &&
             !step.subAgent &&
             !step.subAgents?.length;
-        const isRejectedPayloadOnlyTurn =
-            !step.stepToolCall &&
-            Boolean(step.errorMessage) &&
-            !step.actions?.length &&
-            !step.subAgent &&
-            !step.subAgents?.length;
-        if (isRejectedPayloadOnlyTurn) {
-            const feedback = step.retryInstructions || step.message || step.errorMessage || 'Payload change rejected.';
-            return this.answerNativePayloadToolCall(ctx, params, step, feedback, true);
-        }
         const content = isPayloadOnlyTurn ? (step.retryInstructions || 'Payload change applied.') : 'Payload change applied.';
         return this.answerNativePayloadToolCall(ctx, params, step, content, false);
     }

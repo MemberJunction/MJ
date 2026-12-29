@@ -58,6 +58,7 @@ interface PayloadTableSlice {
 interface PayloadSqlSlice {
     Name: string;
     Sql: string;
+    ClaimsData: boolean;
 }
 
 interface PayloadDataClaims {
@@ -176,7 +177,12 @@ export function ValidateQueryBuilderPayloadGrounding<P>(
         return buildFailureResult('NO_SUCCEEDED_QUERY_EXECUTION', [reason], groundedExecutions);
     }
 
-    const failedPayloadTables = findFailedPayloadSqlTables(claims.SqlSlices, failedSqls);
+    const computationsOnly =
+        claims.Tables.length === 0 && claims.PositiveRowCounts.length === 0 && claims.Computations.length > 0;
+    const sqlSlicesToCheckForFailure = computationsOnly
+        ? claims.SqlSlices
+        : claims.SqlSlices.filter((slice) => slice.ClaimsData);
+    const failedPayloadTables = findFailedPayloadSqlTables(sqlSlicesToCheckForFailure, failedSqls);
     if (failedPayloadTables.length > 0) {
         const tableList = failedPayloadTables.join(', ');
         const reason = `Payload SQL for ${tableList} matches an ad-hoc query that failed in this turn and never succeeded.`;
@@ -634,7 +640,7 @@ function extractPayloadDataClaims(payload: unknown): PayloadDataClaims {
 
     const topRows = Array.isArray(record.rows) ? record.rows : [];
     if (topSql !== null) {
-        empty.SqlSlices.push({ Name: topName, Sql: topSql });
+        empty.SqlSlices.push({ Name: topName, Sql: topSql, ClaimsData: topRows.length > 0 || topRowCount !== null });
     }
     if (topRows.length > 0) {
         empty.Tables.push({
@@ -662,7 +668,7 @@ function extractPayloadDataClaims(payload: unknown): PayloadDataClaims {
             const tRowCount = extractPositiveMetadataRowCount(tRecord.metadata);
             const tRows = Array.isArray(tRecord.rows) ? tRecord.rows : [];
             if (tSql !== null) {
-                empty.SqlSlices.push({ Name: name, Sql: tSql });
+                empty.SqlSlices.push({ Name: name, Sql: tSql, ClaimsData: tRows.length > 0 || tRowCount !== null });
             }
             if (tRows.length > 0) {
                 empty.Tables.push({

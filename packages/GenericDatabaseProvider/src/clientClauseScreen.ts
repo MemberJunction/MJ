@@ -347,16 +347,17 @@ export class ClientClauseScreen {
     ]);
 
     /**
-     * Returns true when `sqlText` is a read-only SELECT or standalone VALUES statement that
-     * synthesizes rows solely from literal expressions, `VALUES (...)` lists, or literal row-generator
-     * functions (e.g. `OPENJSON`, `generate_series`, `unnest`) without reading any real (non-CTE)
-     * table, view, user table-valued function, or `{{query:"..."}}` composition reference — e.g.
-     * `SELECT * FROM (VALUES (...)) AS t(...)`, `VALUES (...)`, or
+     * Returns true when `sqlText` is a zero-relation read-only SELECT or standalone VALUES statement
+     * that reads no real (non-CTE) table, view, user table-valued function, or `{{query:"..."}}`
+     * composition reference. This intentionally blocks literal expressions, `VALUES (...)` lists,
+     * zero-`FROM` scalar/function calls (`SELECT GETDATE()`, `SELECT now()`, date/arithmetic
+     * expressions), and standalone built-in row-generator functions (`OPENJSON`, `generate_series`,
+     * `unnest`, etc.) — e.g. `SELECT * FROM (VALUES (...)) AS t(...)`, `VALUES (...)`, or
      * `SELECT 'A' AS Label, 1 AS Total UNION ALL SELECT 'B', 2`.
      *
      * Returns false when the query references at least one non-CTE table, view, or non-generator TVF
-     * (including queries that join a real view with a `VALUES` list) or contains a real
-     * `{{query:"..."}}` composition macro in a relation slot.
+     * (including queries that join a real view with a `VALUES` list or row generator) or contains a
+     * real `{{query:"..."}}` composition macro in a relation slot.
      */
     public static IsZeroRelationSyntheticSelect(
         sqlText: string | null | undefined,

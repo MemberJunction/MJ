@@ -10,16 +10,26 @@ import { describe, it, expect, vi, afterEach } from 'vitest';
 import { BaseEntity } from '@memberjunction/core';
 import type {
     AgentChatMessage,
+    AgentConfiguration,
+    AIPromptParams,
+    AIPromptRunResult,
     BaseAgentNextStep,
     ExecuteAgentParams,
+    MJAIAgentEntityExtended,
     MJAIAgentRunEntityExtended,
     MJAIAgentRunStepEntityExtended,
+    MJAIPromptEntityExtended,
 } from '@memberjunction/ai-core-plus';
-import type { MJAIAgentEntity } from '@memberjunction/core-entities';
+import type { MJAIAgentEntity, MJAIAgentTypeEntity } from '@memberjunction/core-entities';
 import { ClientClauseScreen } from '@memberjunction/generic-database-provider';
+import { AgentRunner } from '../AgentRunner';
+import { AgentMessagingHelper } from '../helpers/messaging/AgentMessagingHelper';
 import { AgentPayloadHelper } from '../helpers/payload/AgentPayloadHelper';
+import { AgentPromptExecutionHelper } from '../helpers/prompt/AgentPromptExecutionHelper';
+import { AgentPromptHelper } from '../helpers/prompt/AgentPromptHelper';
 import { AgentStepExecutionHelper } from '../helpers/steps/AgentStepExecutionHelper';
 import { AgentRelatedSubAgentAndTaskGraphHelper } from '../helpers/subagents/AgentRelatedSubAgentAndTaskGraphHelper';
+import { AgentSubAgentExecutionHelper } from '../helpers/subagents/AgentSubAgentExecutionHelper';
 import { AgentSubAgentHelper } from '../helpers/subagents/AgentSubAgentHelper';
 import type { AgentRunContext } from '../helpers/AgentRunContext';
 import { PayloadManager } from '../PayloadManager';
@@ -1599,5 +1609,463 @@ describe('QueryBuilderAgent execution-grounding guard', () => {
         const customStillBlocksSynthetic = await customAgent.RunValidateChatNextStep(makeParams(), syntheticNext, {}, run, chatStep);
         expect(customStillBlocksSynthetic.step).toBe('Retry');
         expect(customStillBlocksSynthetic.retryInstructions).toContain('SYNTHETIC_SQL_IN_PAYLOAD');
+    });
+
+    it('keeps payload_change_request answered as applied when a paired action is refused without discardHeldCompletionChange', async () => {
+        const stepHelper = new AgentStepExecutionHelper();
+        const messages: AgentChatMessage[] = [
+            {
+                role: 'assistant',
+                content: '',
+                toolCalls: [
+                    { id: 'tc_pcr_ok', name: 'payload_change_request', arguments: '{}' },
+                    { id: 'tc_act_bad', name: 'get_foo', arguments: '{}' },
+                ],
+            } as unknown as AgentChatMessage,
+        ];
+        const insertedTurns: AgentChatMessage[] = [];
+        const answeredIds = new Set<string>();
+        const recordTurn = (turnMsg: AgentChatMessage): void => {
+            insertedTurns.push(turnMsg);
+            if (Array.isArray(turnMsg.content)) {
+                for (const block of turnMsg.content as Array<{ toolCallId?: string }>) {
+                    if (block.toolCallId) {
+                        answeredIds.add(block.toolCallId);
+                    }
+                }
+            }
+        };
+        const incomingStep: BaseAgentNextStep<Record<string, unknown>> = {
+            step: 'Actions',
+            terminate: false,
+            payloadToolCallId: 'tc_pcr_ok',
+            actions: [{ name: 'Get Foo', params: {}, toolCallId: 'tc_act_bad' }],
+            nativeTurn: {
+                sendResultsNatively: true,
+                toolCalls: [
+                    { id: 'tc_pcr_ok', name: 'payload_change_request', arguments: '{}' },
+                    { id: 'tc_act_bad', name: 'get_foo', arguments: '{}' },
+                ],
+            } as unknown as BaseAgentNextStep<Record<string, unknown>>['nativeTurn'],
+        };
+        // Exact Retry shape returned by AgentActionsHelper when an action is missing/inactive (no actions[], no discardHeldCompletionChange)
+        const missingActionRetry: BaseAgentNextStep<Record<string, unknown>> = {
+            step: 'Retry',
+            terminate: false,
+            errorMessage: "Actions 'Get Foo' not found or not active. Available: Run Ad-hoc Query",
+        };
+        const mockCtx = {
+            AgentRun: { ID: 'run-paired-action', Steps: [] },
+            PromptTurnCount: 1,
+            ActionsHelper: {
+                LastToolCallTurnIndex: () => 0,
+                ToolCallIdsAnsweredAfter: () => new Set<string>(answeredIds),
+            },
+            Hooks: {
+                ValidateNextStep: vi.fn().mockResolvedValue(missingActionRetry),
+                CheckExecutionGuardrails: vi.fn().mockImplementation(async (_p, s) => s),
+                LogStatus: vi.fn(),
+                AppendNativeAssistantTurn: vi.fn(),
+                AppendAgentToolResults: vi.fn(),
+                InsertToolResultsAfterCallTurn: vi.fn((_msgs: AgentChatMessage[], _at: number, turnMsg: AgentChatMessage) => {
+                    recordTurn(turnMsg);
+                }),
+                PushToolResultTurn: vi.fn((_p: ExecuteAgentParams, turnMsg: AgentChatMessage) => {
+                    recordTurn(turnMsg);
+                }),
+            },
+        } as unknown as AgentRunContext;
+
+        await stepHelper.ProcessNextStep(
+            mockCtx,
+            incomingStep,
+            { ...makeParams(), conversationMessages: messages },
+            {} as never,
+            {} as never,
+            { items: ['a'] },
+            makeChatStep('step-paired-action')
+        );
+
+        const blocks = insertedTurns.flatMap((t) =>
+            Array.isArray(t.content) ? (t.content as Array<{ toolCallId: string; isError: boolean; content: string }>) : []
+        );
+        expect(blocks.find((b) => b.toolCallId === 'tc_pcr_ok')).toMatchObject({
+            isError: false,
+            content: 'Payload change applied.',
+        });
+        expect(blocks.find((b) => b.toolCallId === 'tc_act_bad')).toMatchObject({
+            isError: true,
+            content: expect.stringContaining("Actions 'Get Foo' not found"),
+        });
+    });
+
+    it('HandleSingleSubAgentChatStep does not mark a successful child as isError when ChatHandlingOption is Retry, but does when discardHeldCompletionChange is true', async () => {
+        const relatedHelper = new AgentRelatedSubAgentAndTaskGraphHelper();
+        const subAgentHelper = new AgentSubAgentHelper();
+
+        const runSubAgentCase = async (validatedStep: BaseAgentNextStep<Record<string, unknown>>) => {
+            const insertedBlocks: Array<{ toolCallId: string; isError: boolean; content: string }> = [];
+            const messages: AgentChatMessage[] = [
+                {
+                    role: 'assistant',
+                    content: '',
+                    toolCalls: [{ id: 'tc_sub_1', name: 'delegate_to_child', arguments: '{}' }],
+                } as unknown as AgentChatMessage,
+            ];
+            const childRun = makeRun('b0000026-0000-4000-8000-000000000002', [], {});
+            const subAgentStep = makeSubAgentStep('a0000026-0000-4000-8000-000000000003', childRun);
+            const parentRun = makeRun('b0000026-0000-4000-8000-000000000001', [subAgentStep], {});
+            const mockCtx = CreateMockAgentRunContext({
+                AgentRun: parentRun,
+                Depth: 0,
+                ActionsHelper: {
+                    LastToolCallTurnIndex: () => 0,
+                    ToolCallIdsAnsweredAfter: () => new Set<string>(),
+                } as unknown as AgentRunContext['ActionsHelper'],
+                Hooks: {
+                    FinalizeStepEntity: vi.fn(async () => undefined),
+                    RaiseFeedbackRequest: vi.fn(async () => undefined),
+                    FormatSubAgentResultAsMarkdown: vi.fn(() => 'Sub-agent summary'),
+                    SerializePayloadAtEnd: vi.fn((p: unknown) => JSON.stringify(p)),
+                    QueueStepSave: vi.fn(),
+                    ValidateChatNextStep: vi.fn(async () => validatedStep),
+                    PayloadToolResult: vi.fn(() => []),
+                    PushToolResultTurn: vi.fn((_p: ExecuteAgentParams, turnMsg: AgentChatMessage) => {
+                        if (Array.isArray(turnMsg.content)) {
+                            insertedBlocks.push(
+                                ...(turnMsg.content as Array<{ toolCallId: string; isError: boolean; content: string }>)
+                            );
+                        }
+                    }),
+                },
+            });
+            const params = { ...makeParams(), payload: {}, conversationMessages: messages };
+            await relatedHelper.HandleSingleSubAgentChatStep(
+                mockCtx,
+                subAgentHelper,
+                params,
+                {
+                    step: 'Sub-Agent',
+                    terminate: false,
+                    nativeTurn: {
+                        text: '',
+                        sendResultsNatively: true,
+                        toolCalls: [{ id: 'tc_sub_1', name: 'delegate_to_child', arguments: '{}' }],
+                    },
+                },
+                { id: 'sa-1', name: 'Child', message: 'Check status', terminateAfter: false, toolCallId: 'tc_sub_1' },
+                { ID: 'sa-1', Name: 'Child', ChatHandlingOption: 'Retry' } as never,
+                undefined,
+                { success: true, payload: { ok: true }, agentRun: childRun },
+                { ok: true },
+                subAgentStep,
+                {}
+            );
+            return insertedBlocks.find((b) => b.toolCallId === 'tc_sub_1');
+        };
+
+        // 1. ChatHandlingOption = 'Retry' sets errorMessage without discardHeldCompletionChange -> NOT an error tool result
+        const remapBlock = await runSubAgentCase({
+            step: 'Retry',
+            terminate: false,
+            errorMessage: 'Chat was remapped to Retry by ChatHandlingOption',
+        });
+        expect(remapBlock).toMatchObject({ isError: false });
+
+        // 2. Grounding rejection sets discardHeldCompletionChange: true -> IS an error tool result
+        const rejectedBlock = await runSubAgentCase({
+            step: 'Retry',
+            terminate: false,
+            discardHeldCompletionChange: true,
+            errorMessage: 'Payload contains 1 result row(s), but no real database query succeeded.',
+            retryInstructions: 'Query result grounding check failed (NO_SUCCEEDED_QUERY_EXECUTION).',
+        });
+        expect(rejectedBlock).toMatchObject({ isError: true });
+        expect(rejectedBlock?.content).toContain('NO_SUCCEEDED_QUERY_EXECUTION');
+    });
+
+    it('allows an honest partial-failure multi-table dashboard while still catching failed SQL on data-claiming tables and computations-only payloads', async () => {
+        stubProvider('postgresql');
+        const succeededSql = 'SELECT "Status", COUNT(*) AS cnt FROM sales."vwOrders" GROUP BY "Status"';
+        const failedSql = 'SELECT * FROM sales.mv_denied_events';
+        const goodStep = makeActionStep({
+            id: 'a0000027-0000-4000-8000-000000000001',
+            actionName: 'Run Ad-hoc Query',
+            success: true,
+            querySql: succeededSql,
+            rowCount: 2,
+        });
+        const failedStep = makeActionStep({
+            id: 'a0000027-0000-4000-8000-000000000002',
+            actionName: 'Run Ad-hoc Query',
+            success: false,
+            querySql: failedSql,
+        });
+        const chatStep = makeChatStep('a0000027-0000-4000-8000-000000000099');
+        const run = makeRun('b0000027-0000-4000-8000-000000000001', [goodStep, failedStep, chatStep], {});
+
+        // 1. Honest partial-failure dashboard: Table 1 has real rows, Table 2 honestly has rows: [], rowCount: 0, and failedSql
+        const honestPartialDashboard: BaseAgentNextStep<Record<string, unknown>> = {
+            step: 'Chat',
+            terminate: false,
+            payloadChangeRequest: {
+                replaceElements: {
+                    title: 'Orders & Events Dashboard',
+                    plan: '## Overview\n\nOrders succeeded; events view was permission-denied.',
+                    tables: [
+                        {
+                            name: 'orders_by_status',
+                            columns: [{ field: 'Status', displayName: 'Status' }],
+                            rows: [{ Status: 'Open', cnt: 12 }],
+                            metadata: { sql: succeededSql, rowCount: 1 },
+                        },
+                        {
+                            name: 'events_summary',
+                            columns: [],
+                            rows: [],
+                            metadata: { sql: failedSql, rowCount: 0 },
+                        },
+                    ],
+                },
+            },
+        };
+        const allowed = await new TestableQueryBuilderAgent().RunValidateChatNextStep(
+            makeParams(),
+            honestPartialDashboard,
+            {},
+            run,
+            chatStep
+        );
+        expect(allowed.step).toBe('Chat');
+
+        // 2. If Table 2 claims fabricated rows or positive rowCount beside failedSql, it MUST still be rejected
+        const fabricatedSecondTable: BaseAgentNextStep<Record<string, unknown>> = {
+            step: 'Chat',
+            terminate: false,
+            payloadChangeRequest: {
+                replaceElements: {
+                    title: 'Orders & Events Dashboard',
+                    plan: '## Overview',
+                    tables: [
+                        {
+                            name: 'orders_by_status',
+                            columns: [{ field: 'Status', displayName: 'Status' }],
+                            rows: [{ Status: 'Open', cnt: 12 }],
+                            metadata: { sql: succeededSql, rowCount: 1 },
+                        },
+                        {
+                            name: 'events_summary',
+                            columns: [{ field: 'Event', displayName: 'Event' }],
+                            rows: [{ Event: 'Invented', cnt: 50 }],
+                            metadata: { sql: failedSql, rowCount: 1 },
+                        },
+                    ],
+                },
+            },
+        };
+        const blockedTable = await new TestableQueryBuilderAgent().RunValidateChatNextStep(
+            makeParams(),
+            fabricatedSecondTable,
+            {},
+            run,
+            chatStep
+        );
+        expect(blockedTable.step).toBe('Retry');
+        expect(blockedTable.retryInstructions).toContain('FAILED_SQL_IN_PAYLOAD');
+
+        // 3. When computations are the ONLY data claim beside a failed query (even after a probe query succeeded), reject!
+        const fabricatedComputationsBesideFailedSql: BaseAgentNextStep<Record<string, unknown>> = {
+            step: 'Chat',
+            terminate: false,
+            payloadChangeRequest: {
+                replaceElements: {
+                    title: 'KPI Summary',
+                    plan: '## Overview',
+                    tables: [
+                        {
+                            name: 'events_summary',
+                            columns: [],
+                            rows: [],
+                            metadata: { sql: failedSql, rowCount: 0 },
+                        },
+                    ],
+                    computations: [{ label: 'Total Event Registrants', value: 1840 }],
+                },
+            },
+        };
+        const blockedComputations = await new TestableQueryBuilderAgent().RunValidateChatNextStep(
+            makeParams(),
+            fabricatedComputationsBesideFailedSql,
+            {},
+            run,
+            chatStep
+        );
+        expect(blockedComputations.step).toBe('Retry');
+        expect(blockedComputations.retryInstructions).toContain('FAILED_SQL_IN_PAYLOAD');
+    });
+
+    it('rejects artifactDirective create-new without a new query even when rows match Turn 1', async () => {
+        stubProvider('postgresql');
+        const turn1Payload = {
+            source: 'query',
+            title: 'Turn 1 Verified',
+            rows: [{ Status: 'Active', Count: 18 }],
+            metadata: { sql: 'SELECT "Status", COUNT(*) AS "Count" FROM sales."vwOrders" GROUP BY "Status"' },
+        };
+        const chatStep = makeChatStep('a0000028-0000-4000-8000-000000000099');
+        const run = makeRun('b0000028-0000-4000-8000-000000000001', [chatStep], turn1Payload);
+        const createNewStep: BaseAgentNextStep<Record<string, unknown>> = {
+            ...makeResultNextStep(turn1Payload.rows, turn1Payload.metadata.sql, 'Chat'),
+            artifactDirective: { behavior: 'create-new' },
+        };
+
+        const blocked = await new TestableQueryBuilderAgent().RunValidateChatNextStep(
+            { ...makeParams(), payload: turn1Payload },
+            createNewStep,
+            turn1Payload,
+            run,
+            chatStep
+        );
+        expect(blocked.step).toBe('Retry');
+        expect(blocked.retryInstructions).toContain('NO_SUCCEEDED_QUERY_EXECUTION');
+    });
+
+    it('AgentPromptExecutionHelper.ExecutePromptStep clears HeldCompletionChanges and omits payloadChangeHeld when discardHeldCompletionChange is true', async () => {
+        const messagingHelper = new AgentMessagingHelper();
+        const payloadHelper = new AgentPayloadHelper();
+        const execHelper = new AgentPromptExecutionHelper();
+        const promptHelper = new AgentPromptHelper();
+
+        const turn1Payload = { title: 'Verified Turn 1', rows: [{ Status: 'Open', cnt: 4 }] };
+        const fabricatedChange = {
+            replaceElements: { title: 'Fabricated', rows: [{ Status: 'Fake', cnt: 999 }] },
+        };
+        const stepEntity = {
+            ID: 'step-prompt-discard-1',
+            StepType: 'Prompt',
+            StepNumber: 1,
+            Status: 'Running',
+            StartedAt: new Date('2026-12-29T12:00:00.000Z'),
+            CompletedAt: null,
+            Success: null,
+            ErrorMessage: null,
+            PayloadAtStart: JSON.stringify(turn1Payload),
+            PayloadAtStartSourceStepID: null,
+            PayloadAtEnd: null,
+            PayloadAtEndSourceStepID: null,
+            OutputData: null,
+            TargetLogID: null,
+        } as unknown as MJAIAgentRunStepEntityExtended;
+        const agentRun = {
+            ID: 'run-prompt-discard-1',
+            Steps: [stepEntity],
+            FinalPayloadObject: turn1Payload,
+        } as unknown as MJAIAgentRunEntityExtended;
+
+        const ctx = CreateMockAgentRunContext({
+            AgentRun: agentRun,
+            PayloadHelper: payloadHelper,
+            HeldCompletionChanges: [{ Change: { updateElements: { title: 'Earlier Held' } }, UnmodifiedInheritedPayload: false }],
+            AgentTypeInstance: {
+                GetPromptForStep: vi.fn(async () => ({ ID: 'prompt-1', Name: 'LoopPrompt' })),
+            } as NonNullable<ReturnType<typeof CreateMockAgentRunContext>['AgentTypeInstance']>,
+            Hooks: {
+                CreateStepEntity: vi.fn(async () => stepEntity),
+                FinalizeStepEntity: vi.fn(async (entity, success, err, outputData) => {
+                    await messagingHelper.FinalizeStepEntity(ctx, entity, success, err, outputData);
+                }),
+                QueueStepSave: vi.fn(),
+                SerializePayloadAtEnd: vi.fn((p: unknown) => JSON.stringify(p)),
+                HasDefaultPayloadSerializers: () => true,
+                PreparePromptParams: vi.fn(async () => ({ conversationMessages: [] }) as AIPromptParams),
+                ExecutePrompt: vi.fn(async () => ({ success: true, result: '{}' }) as AIPromptRunResult),
+                DetermineNextStep: vi.fn(async () => ({
+                    step: 'Success' as const,
+                    terminate: true,
+                    payloadChangeRequest: fabricatedChange,
+                })),
+                ProcessNextStep: vi.fn(async () => ({
+                    step: 'Retry' as const,
+                    terminate: false,
+                    newPayload: turn1Payload,
+                    discardHeldCompletionChange: true,
+                    retryInstructions: 'Query result grounding check failed (NO_SUCCEEDED_QUERY_EXECUTION).',
+                })),
+            },
+        });
+
+        const params: ExecuteAgentParams = {
+            agent: { ID: 'agent-1', Name: 'Query Builder' } as MJAIAgentEntityExtended,
+            payload: turn1Payload,
+            conversationMessages: [],
+        };
+        const config: AgentConfiguration = {
+            success: true,
+            agentType: { ID: 'type-1', Name: 'Loop' } as MJAIAgentTypeEntity,
+            childPrompt: { ID: 'prompt-1', Name: 'LoopPrompt' } as MJAIPromptEntityExtended,
+        };
+
+        const result = await execHelper.ExecutePromptStep(ctx, promptHelper, params, config, undefined, 0);
+        expect(result.step).toBe('Retry');
+        expect(result.newPayload).toEqual(turn1Payload);
+        expect(ctx.HeldCompletionChanges).toHaveLength(0);
+        expect(agentRun.FinalPayloadObject).toEqual(turn1Payload);
+
+        const parsedOutput = JSON.parse(stepEntity.OutputData!) as {
+            payloadChangeHeld?: string;
+            payloadChangeResult?: { applied?: { additions: number; updates: number; deletions: number } };
+        };
+        expect(parsedOutput.payloadChangeHeld).toBeUndefined();
+        expect(parsedOutput.payloadChangeResult?.applied).toEqual({ additions: 0, updates: 0, deletions: 0 });
+    });
+
+    it('AgentSubAgentExecutionHelper.ExecuteSubAgent attaches TargetLogID and SubAgentRun onto stepEntity', async () => {
+        const execHelper = new AgentSubAgentExecutionHelper();
+        const subAgentHelper = new AgentSubAgentHelper();
+        const childRun = makeRun('b0000029-0000-4000-8000-000000000002', [], {});
+        vi.spyOn(AgentRunner.prototype, 'RunAgent').mockResolvedValue({
+            success: true,
+            agentRun: childRun,
+            payload: { ok: true },
+        } as never);
+
+        const stepEntity = {
+            ID: 'a0000029-0000-4000-8000-000000000003',
+            StepType: 'Sub-Agent',
+            StepNumber: 1,
+            TargetLogID: null,
+            SubAgentRun: undefined,
+        } as unknown as MJAIAgentRunStepEntityExtended;
+        const ctx = CreateMockAgentRunContext({
+            AgentRun: makeRun('b0000029-0000-4000-8000-000000000001', [stepEntity], {}),
+            Hooks: {
+                CheckTreeBudgetLimit: vi.fn(() => ({ exceeded: false })),
+                EnsureTreeBudget: vi.fn(() => ({}) as never),
+                PrepareSubAgentMessages: vi.fn(() => []),
+                FilterActionChangesForSubAgent: vi.fn(() => undefined),
+                FilterSubAgentChangesForSubAgent: vi.fn(() => undefined),
+                ActiveSkillIDsForRun: vi.fn(() => []),
+                CollectPolicyAgentChain: vi.fn(() => []),
+                AbsorbSubAgentTaint: vi.fn(),
+            },
+        });
+        const subAgent = {
+            ID: 'c0000029-0000-4000-8000-000000000001',
+            Name: 'Query Strategist',
+            Status: 'Active',
+        } as unknown as MJAIAgentEntityExtended;
+
+        await execHelper.ExecuteSubAgent(
+            ctx,
+            subAgentHelper,
+            makeParams(),
+            { id: subAgent.ID, name: subAgent.Name, message: 'Build query', terminateAfter: false },
+            subAgent,
+            stepEntity,
+            {}
+        );
+
+        expect(stepEntity.TargetLogID).toBe(childRun.ID);
+        expect(stepEntity.SubAgentRun).toBe(childRun);
     });
 });

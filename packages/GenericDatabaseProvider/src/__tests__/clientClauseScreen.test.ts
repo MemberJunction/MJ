@@ -746,6 +746,25 @@ describe('ClientClauseScreen.IsZeroRelationSyntheticSelect', () => {
         expect(ClientClauseScreen.IsZeroRelationSyntheticSelect(xmlTable, PG)).toBe(true);
     });
 
+    it('blocks parsed CTE-only SELECTs (IsCTEReference) and zero-FROM scalar function queries', () => {
+        const parsedCteSelect = `WITH c AS (SELECT 1 AS x) SELECT * FROM c`;
+        const chainedCteSelect = `WITH a AS (SELECT 'A' AS k, 10 AS v), b AS (SELECT k, v FROM a) SELECT * FROM b`;
+        const scalarGetDate = `SELECT GETDATE() AS NowUtc`;
+        const scalarNow = `SELECT now() AS now_utc, 20 + 2 AS fake_count`;
+
+        // Confirm the CTE-only SELECT parses cleanly so the test specifically guards the IsCTEReference check
+        const parsed = StrictFragmentValidator.ValidateReadOnlyStatement(parsedCteSelect, MSSQL, { CollectReads: true });
+        expect(parsed.IsValid).toBe(true);
+        expect(parsed.Reads?.Relations.some((r) => r.IsCTEReference)).toBe(true);
+
+        expect(ClientClauseScreen.IsZeroRelationSyntheticSelect(parsedCteSelect, MSSQL)).toBe(true);
+        expect(ClientClauseScreen.IsZeroRelationSyntheticSelect(parsedCteSelect, PG)).toBe(true);
+        expect(ClientClauseScreen.IsZeroRelationSyntheticSelect(chainedCteSelect, MSSQL)).toBe(true);
+        expect(ClientClauseScreen.IsZeroRelationSyntheticSelect(chainedCteSelect, PG)).toBe(true);
+        expect(ClientClauseScreen.IsZeroRelationSyntheticSelect(scalarGetDate, MSSQL)).toBe(true);
+        expect(ClientClauseScreen.IsZeroRelationSyntheticSelect(scalarNow, PG)).toBe(true);
+    });
+
     it('returns false for blank or empty SQL', () => {
         expect(ClientClauseScreen.IsZeroRelationSyntheticSelect('', MSSQL)).toBe(false);
         expect(ClientClauseScreen.IsZeroRelationSyntheticSelect('   ', PG)).toBe(false);

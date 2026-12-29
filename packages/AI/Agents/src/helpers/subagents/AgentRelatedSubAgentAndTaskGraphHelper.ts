@@ -293,7 +293,7 @@ export class AgentRelatedSubAgentAndTaskGraphHelper {
                 subAgentEntity,
                 fullResultMessage,
                 'sub-agent-result',
-                !subAgentResult.success || Boolean(validatedStep.errorMessage)
+                !subAgentResult.success || Boolean(validatedStep.discardHeldCompletionChange)
             );
             if (ctx.AgentRun) {
                 ctx.AgentRun.FinalPayloadObject = resolvedPayload;
