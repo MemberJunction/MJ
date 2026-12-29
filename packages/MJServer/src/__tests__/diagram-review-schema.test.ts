@@ -3,7 +3,7 @@ import { createRequire } from 'node:module';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { buildSchema } from 'type-graphql';
 import type * as GraphQLModule from 'graphql';
-const { graphql } = createRequire(import.meta.url)('graphql') as typeof GraphQLModule;
+const { graphql, parse, validate } = createRequire(import.meta.url)('graphql') as typeof GraphQLModule;
 import { UserInfo, type IMetadataProvider, type IRunViewProvider, type RunViewParams } from '@memberjunction/core';
 import { ArtifactMetadataEngine, ArtifactPermissionEngine } from '@memberjunction/core-entities';
 import { AgentRunner } from '@memberjunction/ai-agents';
@@ -1342,5 +1342,62 @@ describe('GraphQL schema-level tests for ReviewArtifactSuggestion (F-3), Workflo
             Role: 'AI',
             Message: 'Keep this valuable Q3 narrative advice.',
         });
+    });
+
+    it('validates client GraphQL collaboration mutation selection sets against the compiled DocumentCollaborationResolver schema', () => {
+        const validDocuments = [
+            `mutation MintArtifactCollaborationTicket($artifactId: String!, $clientProtocolVersion: Int) {
+                MintArtifactCollaborationTicket(artifactId: $artifactId, clientProtocolVersion: $clientProtocolVersion) {
+                    Success Ticket WsPath WsUrl ExpiresAt CanRead CanEdit RoomKind CapabilitiesJson ErrorCode ErrorMessage
+                }
+            }`,
+            `mutation ReviewArtifactSuggestion(
+                $artifactId: String!, $suggestionId: String!, $decision: String!,
+                $expectedRevisionHash: String, $proposedContent: String, $reviewComment: String
+            ) {
+                ReviewArtifactSuggestion(
+                    artifactId: $artifactId, suggestionId: $suggestionId, decision: $decision,
+                    expectedRevisionHash: $expectedRevisionHash, proposedContent: $proposedContent, reviewComment: $reviewComment
+                ) {
+                    Success Status ErrorCode ErrorMessage VersionSaved VersionSaveError VersionID VersionNumber ReviewedAt
+                }
+            }`,
+            `mutation CommitArtifactInlineEdit($artifactId: String!, $content: String!, $saveVersion: Boolean, $thumbnailDataUrl: String) {
+                CommitArtifactInlineEdit(artifactId: $artifactId, content: $content, saveVersion: $saveVersion, thumbnailDataUrl: $thumbnailDataUrl) {
+                    Success VersionID VersionNumber ErrorMessage
+                }
+            }`,
+            `mutation RestoreArtifactVersion($artifactId: String!, $sourceVersionId: String!) {
+                RestoreArtifactVersion(artifactId: $artifactId, sourceVersionId: $sourceVersionId) {
+                    Success ErrorMessage VersionID VersionNumber
+                }
+            }`,
+            `mutation ExecuteAnchoredCommentAgentMention(
+                $artifactId: String!, $agentHandle: String!, $agentMode: String!,
+                $commentBody: String!, $anchorQuote: String, $conversationId: String
+            ) {
+                ExecuteAnchoredCommentAgentMention(
+                    artifactId: $artifactId, agentHandle: $agentHandle, agentMode: $agentMode,
+                    commentBody: $commentBody, anchorQuote: $anchorQuote, conversationId: $conversationId
+                ) {
+                    Success AgentHandle AgentMode ReplyBody UpdatedContent VersionID VersionNumber SuggestionSaved SuggestionError ErrorMessage
+                }
+            }`,
+        ];
+        for (const docSource of validDocuments) {
+            const errors = validate(schema, parse(docSource));
+            expect(errors, `Unexpected GraphQL validation errors for:\n${docSource}`).toEqual([]);
+        }
+
+        // Negative guard: CommitArtifactInlineEditResultOutput must not expose SuggestionSaved/SuggestionError
+        const invalidCommitErrors = validate(
+            schema,
+            parse(`mutation BadCommit($artifactId: String!, $content: String!) {
+                CommitArtifactInlineEdit(artifactId: $artifactId, content: $content) {
+                    Success SuggestionSaved SuggestionError
+                }
+            }`),
+        );
+        expect(invalidCommitErrors.length).toBeGreaterThan(0);
     });
 });

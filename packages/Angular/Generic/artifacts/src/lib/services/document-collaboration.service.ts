@@ -182,8 +182,6 @@ const COMMIT_ARTIFACT_INLINE_EDIT_MUTATION = `
       Success
       VersionID
       VersionNumber
-      SuggestionSaved
-      SuggestionError
       ErrorMessage
     }
   }
@@ -491,8 +489,6 @@ export interface ServerCommitInlineEditPayload {
   Success: boolean;
   VersionID?: string | null;
   VersionNumber?: number | null;
-  SuggestionSaved?: boolean | null;
-  SuggestionError?: string | null;
   ErrorMessage?: string | null;
 }
 

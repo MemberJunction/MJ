@@ -748,6 +748,24 @@ describe('DocumentCollaborationService — Round 2 Review (Blocker 1, Blocker 3,
     expect(partialFail.ReplyMessage).toBe('Completed agent advice preserved.');
     expect(partialFail.SuggestionSaved).toBe(false);
     expect(partialFail.SuggestionError).toBe('Version persistence failed.');
+
+    // CommitInlineEditOnServer must ONLY request CommitArtifactInlineEditResultOutput fields (never SuggestionSaved/SuggestionError)
+    executeSpy.mockResolvedValueOnce({
+      CommitArtifactInlineEdit: {
+        Success: true,
+        VersionID: 'ver-inline-1',
+        VersionNumber: 2,
+        ErrorMessage: null,
+      },
+    });
+    const inlineCommit = await service.CommitInlineEditOnServer('art-1', '# Updated body', true, gqlProvider);
+    expect(inlineCommit.Success).toBe(true);
+    expect(inlineCommit.VersionID).toBe('ver-inline-1');
+    expect(inlineCommit.VersionNumber).toBe(2);
+    const [commitDoc] = executeSpy.mock.calls[2];
+    expect(commitDoc).toContain('CommitArtifactInlineEdit');
+    expect(commitDoc).not.toContain('SuggestionSaved');
+    expect(commitDoc).not.toContain('SuggestionError');
   });
 
   it('R7: flapping WebSocket that opens and closes before initial sync still caps at MAX_RECONNECT_ATTEMPTS, and structured ErrorCode sets LiveSyncUnavailable', async () => {

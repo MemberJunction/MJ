@@ -757,6 +757,66 @@ describe('Round 4 Punch List (#6779237352) — SlideDeckExportService, Docs C1 @
     viewer.ngOnDestroy();
   });
 
+  it('R5-6 (Suggest mode partial failure): retains server-persisted ReplyBody in thread UI and surfaces SuggestionError without creating a broken suggestion', async () => {
+    const collabService = new DocumentCollaborationService();
+    vi.spyOn(collabService, 'DispatchAnchoredCommentAgentMention').mockResolvedValue({
+      HandledByServer: true,
+      Success: false,
+      ReplyBody: 'Keep this valuable Q3 narrative advice.',
+      ReplyMessage: 'Keep this valuable Q3 narrative advice.',
+      SuggestionSaved: false,
+      SuggestionError: 'Simulated version save failure',
+      ErrorMessage: 'Simulated version save failure',
+    });
+
+    const notifications: string[] = [];
+    const injector = Injector.create({
+      providers: [
+        { provide: ChangeDetectorRef, useValue: { markForCheck: () => {}, detectChanges: () => {} } },
+        { provide: DocumentCollaborationService, useValue: collabService },
+        { provide: DocumentImportExportService, useValue: new DocumentImportExportService() },
+        {
+          provide: MJNotificationService,
+          useValue: { CreateSimpleNotification: (msg: string) => notifications.push(msg) },
+        },
+      ],
+    });
+
+    const viewer = runInInjectionContext(injector, () => new MarkdownArtifactViewerComponent());
+    viewer.readonly = false;
+    viewer.HasEditPermission = true;
+    const paragraph = 'Q3 **revenue** grew steadily across ICF divisions.';
+    viewer.OnMarkdownChanged(paragraph, true);
+
+    const ver = Object.create(MJArtifactVersionEntity.prototype) as MJArtifactVersionEntity;
+    Object.defineProperties(ver, {
+      ID: { value: '11111111-1111-4111-8111-111111111113', enumerable: true },
+      ArtifactID: { value: '22222222-2222-4222-8222-222222222224', enumerable: true },
+      VersionNumber: { value: 1, enumerable: true },
+      Content: { value: paragraph, enumerable: true },
+    });
+    viewer.artifactVersion = ver;
+    Reflect.set(viewer, 'persistAnchoredThreadToServer', async () => true);
+
+    const seg = viewer.DocumentSegments[0];
+    viewer.OpenAnchorCommentForSegment(seg, 'Q3 revenue grew');
+    viewer.NewCommentAgentMode = 'suggest';
+    viewer.NewCommentText = '@ICFDocsAdvisor strengthen this sentence';
+    await viewer.PostAnchoredComment();
+
+    expect(viewer.Suggestions).toHaveLength(0);
+    expect(viewer.AnchoredThreads).toHaveLength(1);
+    expect(viewer.AnchoredThreads[0].Messages).toHaveLength(2);
+    expect(viewer.AnchoredThreads[0].Messages[1]).toMatchObject({
+      Role: 'Agent',
+      UserName: '@ICFDocsAdvisor',
+      Message: 'Keep this valuable Q3 narrative advice.',
+    });
+    expect(notifications).toContain('Simulated version save failure');
+    expect(viewer.StatusBannerMessage).toBe('Simulated version save failure');
+    viewer.ngOnDestroy();
+  });
+
   it('R5-6 (Edit mode): does not clobber concurrent local edits in Y.Text / MarkdownContent on live WebSocket sessions and merges concurrent edits on non-WS sessions', async () => {
     const originalWebSocket = globalThis.WebSocket;
     class LiveFakeWebSocket {
