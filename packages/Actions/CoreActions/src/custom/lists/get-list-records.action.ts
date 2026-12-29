@@ -1,7 +1,7 @@
 import { ActionResultSimple, RunActionParams } from "@memberjunction/actions-base";
 import { EscapeSQLString, IsValidUUID, RegisterClass } from "@memberjunction/global";
 import { BaseAction } from "@memberjunction/actions";
-import { LogError, Metadata, RunView, CompositeKey, EntityInfo } from "@memberjunction/core";
+import { LogError, Metadata, ProjectEntityValuesForUser, RunView, CompositeKey, EntityInfo } from "@memberjunction/core";
 import { MJListEntity, MJListDetailEntity } from "@memberjunction/core-entities";
 
 /**
@@ -142,7 +142,8 @@ export class GetListRecordsAction extends BaseAction {
               const recordMap = new Map<string, Record<string, unknown>>();
 
               for (const rec of recordsResult.Results) {
-                const data = rec.GetAll ? rec.GetAll() : rec;
+                const values: Record<string, unknown> = rec.GetAll ? rec.GetAll() : rec;
+                const data = ProjectEntityValuesForUser(md, entityInfo, values, params.ContextUser) ?? values;
                 // Compact CompositeKey segment — exactly how ListDetail.RecordID is written.
                 recordMap.set(CompositeKey.FromEntityRecord(entityInfo, data).ToCompactURLSegment(), data);
               }
