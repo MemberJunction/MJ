@@ -519,8 +519,9 @@ export function CreateThreadReplyDraft(
   currentUserAddress?: string | null,
   accountAddress?: string | null,
   channelTypes?: ReadonlyArray<InboxChannelTypeModel>,
+  resolvedCaps?: Pick<ResolvedInboxChannelCapabilities, 'ConversationModel'> | null,
 ): InboxComposerDraftState {
-  if (IsChatChannelThread(thread, channelTypes)) {
+  if (IsChatChannelThread(thread, channelTypes, resolvedCaps)) {
     const hasAuthoritativeAudience =
       Array.isArray(thread.AudienceRecipients) && thread.AudienceRecipients.length > 0;
     if (hasAuthoritativeAudience) {

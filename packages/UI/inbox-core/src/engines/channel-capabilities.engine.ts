@@ -212,6 +212,7 @@ export function ResolveThreadCapabilities(
   thread:
     | (Pick<InboxThreadModel, 'ChannelShape'> & {
         ChannelTypeID?: string | null;
+        SourceChannelKind?: InboxThreadModel['SourceChannelKind'];
         Capabilities?: Partial<InboxChannelCapabilitiesModel> | null;
         SupportsReactions?: boolean;
         ReactionCapabilities?: InboxReactionCapabilities;
@@ -230,6 +231,14 @@ export function ResolveThreadCapabilities(
         )
       : undefined;
   const sourceCaps = thread.Capabilities ?? matchedChannel?.Capabilities ?? null;
+  const isExplicitChatSourceKind =
+    thread.SourceChannelKind === 'Teams' ||
+    thread.SourceChannelKind === 'Slack' ||
+    thread.SourceChannelKind === 'SMS' ||
+    thread.SourceChannelKind === 'Chat' ||
+    thread.SourceChannelKind === 'Collaboration';
+  const effectiveShapeFallback: 'Mail' | 'Conversation' | 'Ticket' =
+    !sourceCaps?.Shape && isExplicitChatSourceKind ? 'Conversation' : thread.ChannelShape;
   const mergedReactionCaps =
     thread.ReactionCapabilities ?? sourceCaps?.ReactionCapabilities ?? undefined;
   const mergedSupportsReactions =
@@ -244,13 +253,13 @@ export function ResolveThreadCapabilities(
   return ResolveChannelCapabilities(
     {
       ...sourceCaps,
-      Shape: sourceCaps?.Shape ?? thread.ChannelShape,
+      Shape: sourceCaps?.Shape ?? effectiveShapeFallback,
       ...(mergedSupportsReactions !== undefined
         ? { SupportsReactions: mergedSupportsReactions }
         : {}),
       ...(mergedReactionCaps !== undefined ? { ReactionCapabilities: mergedReactionCaps } : {}),
     },
-    thread.ChannelShape,
+    effectiveShapeFallback,
   );
 }
 

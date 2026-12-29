@@ -648,20 +648,9 @@ describe('Outbound Attachments, Compose Provider Selector & Smart Recipient Auto
       Element.prototype.scrollIntoView = origScrollIntoView;
     }
 
-    // H8 (including shape-only Mail without ConversationModel): Email channel with driver name
-    // containing "Slack" (`SlackMailBridge`) honors channel email capabilities and submits recipients!
+    // H8 (including explicit ChannelShape='Mail' with zero capabilities objects): Email channel with driver name
+    // containing "Slack" (`SlackMailBridge`) honors Mail shape over driver-name regex and submits recipients!
     const submitSpy = vi.fn().mockResolvedValue({ Success: true, OutboxState: 'Sent' as const });
-    const shapeOnlyChannelTypes: InboxChannelTypeModel[] = channelTypes.map((c, idx) =>
-      idx === 0
-        ? {
-            ...c,
-            Capabilities: {
-              ...c.Capabilities,
-              ConversationModel: undefined,
-            },
-          }
-        : c,
-    );
     const bridgeThread: InboxThreadModel = {
       ...thread,
       Capabilities: undefined,
@@ -670,7 +659,7 @@ describe('Outbound Attachments, Compose Provider Selector & Smart Recipient Auto
     const h8Ctrl = new MJInboxComposerController({
       Thread: bridgeThread,
       Governance: makeGovernance(),
-      ChannelTypes: shapeOnlyChannelTypes,
+      ChannelTypes: [],
       AlwaysShowEmailComposer: true,
       CurrentUserAddress: 'claire.dubois@cheese-federation.org',
       OnSendReply: submitSpy,
@@ -1033,6 +1022,30 @@ describe('Outbound Attachments, Compose Provider Selector & Smart Recipient Auto
       wsCompose.UpdateData({
         Threads: [threadA],
         TotalThreadCount: 1,
+        ChannelTypes: channelTypes,
+        Accounts: makeAccounts(),
+        Rules: [],
+        Governance: makeGovernance({ UndoWindowSeconds: 5 }),
+        PromotionSinks: [],
+        PromotionTargets: [],
+        RecipientCandidates: [],
+        TriagePromptOptions: [],
+        DraftPromptOptions: [],
+        SlotContributions: [],
+      });
+      // Also verify partially hydrated server refresh (thread ID present with Messages: []) STILL retains inline [Undo]!
+      wsCompose.UpdateData({
+        Threads: [
+          {
+            ...threadA,
+            ID: 'thr-brand-new-compose-1',
+            Subject: 'New ICF Directive',
+            IsHydrated: false,
+            Messages: [],
+          },
+          threadA,
+        ],
+        TotalThreadCount: 2,
         ChannelTypes: channelTypes,
         Accounts: makeAccounts(),
         Rules: [],

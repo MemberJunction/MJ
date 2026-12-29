@@ -22,7 +22,6 @@ import {
   BuildReplySubmission,
   BuildSendDraftSubmission,
   CreateThreadReplyDraft,
-  IsChatChannelThread,
   IsEligibleReplyAnchorMessage,
   IsExternalSendConfirmationError,
   IsUuidIdentifier,
@@ -229,7 +228,7 @@ function computeThreadReplySourceKey(
     thread.ChannelShape,
     thread.ChannelDriverClass,
     thread.SourceChannelKind ?? '',
-    IsChatChannelThread(thread, channelTypes) ? '1' : '0',
+    IsChatConversationModel(ResolveThreadCapabilities(thread, channelTypes)) ? '1' : '0',
     (currentUserAddress ?? '').trim().toLowerCase(),
     (accountAddress ?? '').trim().toLowerCase(),
     (thread.SenderAddress ?? '').trim().toLowerCase(),
@@ -315,6 +314,7 @@ export class MJInboxComposerController {
         this.options.CurrentUserAddress,
         this.options.AccountAddress,
         this.options.ChannelTypes,
+        caps,
       );
       if (replyAllDraft.To.length + replyAllDraft.CC.length > 1) {
         return 'replyAll';
@@ -702,6 +702,7 @@ export class MJInboxComposerController {
             this.options.CurrentUserAddress,
             this.options.AccountAddress,
             this.options.ChannelTypes,
+            ResolveThreadCapabilities(sourceThread, this.options.ChannelTypes),
           );
           return !(
             areRecipientListsEqual(restoredDraft.To, def.To) &&
@@ -1290,6 +1291,7 @@ export class MJInboxComposerController {
       this.options.CurrentUserAddress,
       this.options.AccountAddress,
       this.options.ChannelTypes,
+      ResolveThreadCapabilities(resolvedThread, this.options.ChannelTypes),
     ).BodyPlainText.trim();
   }
 
@@ -1564,6 +1566,7 @@ export class MJInboxComposerController {
       this.options.CurrentUserAddress,
       this.options.AccountAddress,
       this.options.ChannelTypes,
+      ResolveThreadCapabilities(thread, this.options.ChannelTypes),
     );
     if (mode === 'forward') {
       const savedForward = memory.ForwardState;
@@ -1662,6 +1665,7 @@ export class MJInboxComposerController {
       this.options.CurrentUserAddress,
       this.options.AccountAddress,
       this.options.ChannelTypes,
+      ResolveThreadCapabilities(thread, this.options.ChannelTypes),
     );
     this.staleRecipientsByThread.delete(threadKey);
     this.userEditedRecipientsByThread.delete(threadKey);
@@ -1684,7 +1688,8 @@ export class MJInboxComposerController {
     draft: InboxComposerDraftState,
   ): DraftReconcileOutcome {
     const threadKey = thread.ID.toLowerCase();
-    const isThreadChat = IsChatChannelThread(thread, this.options.ChannelTypes);
+    const resolvedCaps = ResolveThreadCapabilities(thread, this.options.ChannelTypes);
+    const isThreadChat = IsChatConversationModel(resolvedCaps);
     // R6-11: If thread hydration failed/revoked (HydrationError or scrubbed unhydrated thread),
     // immediately scrub any cached verified hash/participants even when user has an unsent body!
     const isRevokedOrScrubbed =
@@ -1744,6 +1749,7 @@ export class MJInboxComposerController {
         this.options.CurrentUserAddress,
         this.options.AccountAddress,
         this.options.ChannelTypes,
+        resolvedCaps,
       );
       this.draftSourceKeyByThread.set(
         threadKey,
@@ -1801,6 +1807,7 @@ export class MJInboxComposerController {
       this.options.CurrentUserAddress,
       this.options.AccountAddress,
       this.options.ChannelTypes,
+      resolvedCaps,
     );
     const sameRecipients =
       areRecipientListsEqual(draft.To, fresh.To) &&
@@ -1927,6 +1934,7 @@ export class MJInboxComposerController {
       this.options.CurrentUserAddress,
       this.options.AccountAddress,
       this.options.ChannelTypes,
+      ResolveThreadCapabilities(this.options.Thread, this.options.ChannelTypes),
     );
     const activeKey = this.options.Thread.ID.toLowerCase();
     this.invalidatePendingPreviews();
@@ -3402,7 +3410,9 @@ export class MJInboxComposerController {
       Attachments: [...this.draft.Attachments],
     };
 
-    const isChat = IsChatChannelThread(this.options.Thread, this.options.ChannelTypes);
+    const isChat = IsChatConversationModel(
+      ResolveThreadCapabilities(this.options.Thread, this.options.ChannelTypes),
+    );
     const shouldRestoreFocusAfterSend = Boolean(this.editorHandle?.HasFocus()) || isChat;
 
     let validation = this.validateDraft(capturedDraft);
@@ -3851,6 +3861,7 @@ export class MJInboxComposerController {
           this.options.CurrentUserAddress,
           this.options.AccountAddress,
           this.options.ChannelTypes,
+          ResolveThreadCapabilities(this.options.Thread, this.options.ChannelTypes),
         );
         this.bumpDraftGen(targetKey);
         const threadUnchangedSinceSend =

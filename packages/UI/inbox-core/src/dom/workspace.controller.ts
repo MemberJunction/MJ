@@ -4190,22 +4190,36 @@ export class MJInboxWorkspaceController {
     if (this.optimisticQueuedThreadsById.size === 0) return;
     const nowMs = Date.now();
     for (const [threadKey, optThread] of [...this.optimisticQueuedThreadsById.entries()]) {
-      const serverHasThread = this.data.Threads.some((t) => InboxIdsEqual(t.ID, optThread.ID));
-      if (serverHasThread) {
-        this.optimisticQueuedThreadsById.delete(threadKey);
-        continue;
-      }
-      const hasLiveTicket = [...this.outboxTicketsByMessageId.values()].some(
+      const liveTickets = [...this.outboxTicketsByMessageId.values()].filter(
         (ticket) =>
           ticket.ThreadID &&
           InboxIdsEqual(ticket.ThreadID, optThread.ID) &&
           ticket.SendsAtMs > nowMs,
       );
-      if (!hasLiveTicket) {
+      if (liveTickets.length === 0) {
         this.optimisticQueuedThreadsById.delete(threadKey);
         continue;
       }
-      this.data.Threads = [optThread, ...this.data.Threads];
+      const serverIdx = this.data.Threads.findIndex((t) => InboxIdsEqual(t.ID, optThread.ID));
+      if (serverIdx < 0) {
+        this.data.Threads = [optThread, ...this.data.Threads];
+        continue;
+      }
+      const serverThread = this.data.Threads[serverIdx]!;
+      const missingQueuedMsgs = optThread.Messages.filter(
+        (m) =>
+          liveTickets.some((t) => InboxIdsEqual(t.MessageID, m.ID)) &&
+          !serverThread.Messages.some((sm) => InboxIdsEqual(sm.ID, m.ID)),
+      );
+      if (missingQueuedMsgs.length === 0) {
+        this.optimisticQueuedThreadsById.delete(threadKey);
+        continue;
+      }
+      const mergedThread: InboxThreadModel = {
+        ...serverThread,
+        Messages: [...serverThread.Messages, ...missingQueuedMsgs],
+      };
+      this.data.Threads = this.data.Threads.map((t, idx) => (idx === serverIdx ? mergedThread : t));
     }
   }
 
