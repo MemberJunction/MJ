@@ -1,7 +1,9 @@
-import { CODE_FALLBACK_LIMITS, LimitsConfigResolver, LogError, UserInfo } from '@memberjunction/core';
+import { CODE_FALLBACK_LIMITS, LimitsConfigResolver, LogError, UserInfo, type IMetadataProvider } from '@memberjunction/core';
 import { GetMaxHandoffHops, MAX_HANDOFF_HOPS, MJAIAgentEntityExtended } from '@memberjunction/ai-core-plus';
 import { AIAgentPermissionHelper } from '@memberjunction/ai-engine-base';
+import { AIEngine } from '@memberjunction/aiengine';
 import { NormalizeUUID, UUIDsEqual, UUIDSet } from '@memberjunction/global';
+import { IsEngineBoundToProvider } from './learning/CanonProviderCatalogCache';
 import {
     DecisionDiscoveryAgent,
     DecisionDiscoveryCatalog,
@@ -53,6 +55,8 @@ export interface ResolveHandoffTargetInput<T extends DecisionDiscoveryAgent = MJ
     ContextUser: UserInfo | undefined;
     /** Agent catalog (`AIEngine.Instance.Agents`). */
     Agents: ReadonlyArray<T>;
+    /** Executing database provider; cross-database handoffs fail closed (Opus R15-H1 / Astra R15-H1). */
+    Provider?: IMetadataProvider;
 }
 
 /**
@@ -100,6 +104,18 @@ export async function ResolveHandoffTarget<T extends DecisionDiscoveryAgent = MJ
     const requestedName = (input.AgentName ?? '').trim();
     const normalizedName = requestedName.toLowerCase();
     const fallbackLabel = requestedName || '(empty)';
+
+    // Opus R15-H1 / Astra R15-H1: AIAgentPermissionHelper evaluates against AIEngineBase.Instance;
+    // fail closed whenever the executing provider targets a different database.
+    if (input.Provider && !IsEngineBoundToProvider(AIEngine.Instance, input.Provider)) {
+        return {
+            Refusal: {
+                Reason: 'NotFound',
+                Message: `Handoff to '${fallbackLabel}' refused: cross-database agent handoffs are not supported while AIEngine is bound to a different database.`,
+            },
+            Candidates: [],
+        };
+    }
 
     const matches = normalizedName.length > 0
         ? input.Agents

@@ -1662,7 +1662,7 @@ export class InboxSemanticVectorService {
                 sysUser = null;
               }
               // R3-C1: Require an authoritative system principal (not user-scoped RLS) to verify committed hard deletion!
-              const hardDeleteCheckUser = sysUser ?? (user.Type === 'Owner' ? user : null);
+              const hardDeleteCheckUser = sysUser ?? (user.IsOwner ? user : null);
               if (hardDeleteCheckUser) {
                 const missIn = missingMsgIds.map((id) => `'${EscapeSQLString(id)}'`).join(', ');
                 const sysMsgRes = await rv.RunView<{

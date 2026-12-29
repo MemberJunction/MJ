@@ -184,7 +184,7 @@ export class ModelPredictionLogic {
             if (!b.ViewAuthorizationID) return false;
             const auth = byId.Get(b.ViewAuthorizationID);
             if (!auth) return false;
-            return user.Type === 'Owner' || evaluator.UserCanExecuteWithAncestors(auth, user, all);
+            return user.IsOwner || evaluator.UserCanExecuteWithAncestors(auth, user, all);
         });
     }
 

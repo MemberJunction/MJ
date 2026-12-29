@@ -17,8 +17,8 @@ import {
     type AgentConstraintConflict, type AgentInstanceInstructionInput, type ApprovedConstraintInput,
     type GraphNodeRef, type MJAIAgentExampleEntity, type MJAIAgentNoteEntity,
 } from '@memberjunction/core-entities';
-import { AIEngine } from '@memberjunction/aiengine';
-import { NormalizeUUID, UUIDMap, UUIDSet, UUIDsEqual } from '@memberjunction/global';
+import { GetProviderScopedAIEngine, IsEngineBoundToProvider } from '../learning/CanonProviderCatalogCache';
+import { IndexByUUID, NormalizeUUID, UUIDMap, UUIDSet, UUIDsEqual } from '@memberjunction/global';
 import type { SearchResultItem } from '@memberjunction/search-engine';
 import { AgentContextInjector } from '../agent-context-injector';
 import { BuildAgentPersonaAndInstructionsBlock } from '../agent-persona-prompt';
@@ -899,7 +899,8 @@ export function ResolveOwnerIsolatedInstanceContext(params: CanonContextResolver
     } else if (params.IncludePersonaAndInstructions !== false) {
         try {
             if (agent) {
-                const engine = AIEngine.Instance;
+                // Astra R13-H5: Resolve persona and stacked instructions from the executing provider's catalog.
+                const engine = GetProviderScopedAIEngine(params.Provider, params.ContextUser);
                 const resolvedPersona =
                     !personalSuppressed && typeof engine.ResolveAgentPersona === 'function'
                         ? engine.ResolveAgentPersona(agent.ID, { preferredPersonaId: params.UserPolicy?.PreferredPersonaID ?? null })
@@ -941,10 +942,13 @@ export function ResolveOwnerIsolatedInstanceContext(params: CanonContextResolver
     };
 }
 
-/** Walks `BaseAgentID` ancestors (when cached in `AIEngine`) for agent-scoped Constraint note matching. */
-export function CollectAncestorAgentIds(instanceAgentId: string | null, baseAgentId: string | null): ReadonlySet<string> {
+/** Walks `BaseAgentID` ancestors (using the provider-scoped AI catalog) for agent-scoped Constraint note matching. */
+export function CollectAncestorAgentIds(instanceAgentId: string | null, baseAgentId: string | null, provider?: IMetadataProvider, contextUser?: UserInfo): ReadonlySet<string> {
     const ancestors = new Set<string>();
     if (!baseAgentId) return ancestors;
+    const engine = GetProviderScopedAIEngine(provider, contextUser);
+    const isSecondary = Boolean(provider && !IsEngineBoundToProvider(engine, provider));
+    const agentsById = IndexByUUID(engine.Agents ?? []);
     const seen = new Set<string>(instanceAgentId ? [instanceAgentId.toLowerCase()] : []);
     let curId: string | null | undefined = baseAgentId;
     while (curId) {
@@ -953,12 +957,12 @@ export function CollectAncestorAgentIds(instanceAgentId: string | null, baseAgen
         seen.add(key);
         ancestors.add(key);
         try {
-            const parent = typeof AIEngine.Instance?.GetAgentByID === 'function' ? AIEngine.Instance.GetAgentByID(curId) : undefined;
+            const parent = !isSecondary && typeof (engine as { GetAgentByID?: (id: string) => { BaseAgentID?: string | null } | undefined }).GetAgentByID === 'function'
+                ? (engine as { GetAgentByID: (id: string) => { BaseAgentID?: string | null } | undefined }).GetAgentByID(curId)
+                : agentsById.Get(curId);
             curId = parent?.BaseAgentID ?? null;
         } catch (err: unknown) {
-            LogWarning(
-                `CollectAncestorAgentIds: failed resolving ancestor agent '${curId}': ${err instanceof Error ? err.message : String(err)}`,
-            );
+            LogWarning(`CollectAncestorAgentIds: failed resolving ancestor agent '${curId}': ${err instanceof Error ? err.message : String(err)}`);
             break;
         }
     }
