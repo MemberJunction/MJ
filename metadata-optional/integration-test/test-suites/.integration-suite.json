@@ -3261,8 +3261,8 @@
         {
           "fields": {
             "SuiteID": "@parent:ID",
-            "TestID": "@lookup:MJ: Tests.Name=IT261 - Editable Custom ERDs & Live Data-Bound Diagrams Suite (CRDT, Frozen Snapshots, GraphQL RLS/FLS)",
-            "Sequence": 50,
+            "TestID": "@lookup:MJ: Tests.Name=IT261 - Editable Custom ERDs and Live Data-Bound Diagrams Suite (CRDT, Frozen Snapshots, GraphQL RLS/FLS)",
+            "Sequence": 49,
             "Status": "Active"
           },
           "primaryKey": {
