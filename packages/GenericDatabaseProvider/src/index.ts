@@ -141,6 +141,7 @@ export {
 } from './clientClauseScreen.js';
 export { ParseDeclaredRelationReferenceRows, type DeclaredRelationReferenceRow } from './declaredRelationReferences.js';
 export type { ClientClauseText, ClientViewClauseSet, EntityBaseViewAllowList, ClientClauseScreeningProvider, StatementReads, StatementRelation } from './clientClauseScreen.js';
+export { MapTSQLCastTypesForPostgreSQL } from './postgresqlClauseTypes.js';
 export {
     SystemUserFieldAccessLossReason,
     FindSystemUserFieldAccessViolations,

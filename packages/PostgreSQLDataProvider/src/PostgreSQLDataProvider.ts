@@ -52,6 +52,7 @@ import {
     DescribeStatementFailure,
     SummarizeSqlParameters,
     FormatSqlParameterTypesForError,
+    MapTSQLCastTypesForPostgreSQL,
     ExecuteSQLBatchOptions,
     NamedQueryParameter,
     RowFilterBoundParameter,
@@ -2205,6 +2206,15 @@ export class PostgreSQLDataProvider extends GenericDatabaseProvider implements I
     }
 
     /**
+     * No `N` prefix on PostgreSQL. Metadata reports a text key as `nvarchar` here too, but `N'…'` is
+     * `bpchar` on PostgreSQL: a varchar key compared to it is cast to bpchar, so its index is not
+     * used and trailing spaces stop counting.
+     */
+    protected override KeyLiteralUnicodePrefix(_field: EntityFieldInfo): string {
+        return '';
+    }
+
+    /**
      * Transforms user-provided SQL clauses (ExtraFilter, OrderBy) to quote
      * mixed-case identifiers and convert [bracket] notation for PostgreSQL.
      * Also coerces SQL Server bit literals (`= 1` / `= 0`) on boolean fields
@@ -2212,6 +2222,8 @@ export class PostgreSQLDataProvider extends GenericDatabaseProvider implements I
      * filters across the codebase (engines, dashboards, agents) use SQL
      * Server's bit-as-integer convention. Without this, PG rejects the
      * comparison with `operator does not exist: boolean = integer`.
+     * The identifier pass also drops T-SQL `N'…'` prefixes and maps
+     * `CAST(… AS uniqueidentifier)` to `uuid` (see {@link quoteIdentifiersInSQL}).
      */
     protected override TransformExternalSQLClause(clause: string, entityInfo: EntityInfo): string {
         if (!clause || clause.length === 0) return clause;
@@ -2229,6 +2241,7 @@ export class PostgreSQLDataProvider extends GenericDatabaseProvider implements I
         'NOW', 'AT', 'TIME', 'ZONE', 'CURRENT_TIMESTAMP', 'INTERVAL', 'TRUE', 'FALSE',
         'CASE', 'WHEN', 'IS', 'NULL', 'THEN', 'PG_INPUT_IS_VALID', 'TEXT', 'AND',
         'LEFT', 'BTRIM', 'IN', 'ELSE', 'END', 'JSONB_TYPEOF', 'JSONB', 'ARRAY', 'TO_CHAR',
+        'UUID',
     ]);
 
     /**
@@ -3102,10 +3115,41 @@ SELECT * FROM delete_result`;
     // ─── SQL Building Helpers ────────────────────────────────────────
 
     /**
+     * Drops T-SQL `N'…'` / `n'…'` prefixes from string-literal spans in `sql`.
+     *
+     * On PostgreSQL `N'…'` is `bpchar`, so a varchar key compared to it is cast to `bpchar`:
+     * the key's index is not used and trailing spaces stop counting. Client-built key filters
+     * (`CompositeKey.ToWhereClause`, SearchEntity's id filter) add the prefix for SQL Server's
+     * nvarchar keys.
+     *
+     * Operates on {@link ScanSQLForScreening} spans (`Kind === 'string'` starting with `N'` / `n'`)
+     * because the scanner includes the `N` prefix inside the string-literal span, so
+     * {@link rewriteCodeOnly} never sees it as code. Words ending in `N` right before a literal
+     * (e.g. `THEN'x'`, `IN'x'`) are scanned as a word token followed by a plain `'…'` span and stay
+     * intact; text inside string literals, quoted identifiers and comments is untouched.
+     */
+    private stripUnicodeStringPrefixes(sql: string): string {
+        const scan = ScanSQLForScreening(sql, 'postgresql');
+        if (!scan.Classified) return sql;
+        let out = '';
+        let cursor = 0;
+        for (const span of scan.Spans) {
+            out += sql.slice(cursor, span.Start);
+            const raw = sql.slice(span.Start, span.End);
+            out += span.Kind === 'string' && (raw.startsWith("N'") || raw.startsWith("n'"))
+                ? raw.slice(1)
+                : raw;
+            cursor = span.End;
+        }
+        return out + sql.slice(cursor);
+    }
+
+    /**
      * Quotes bare column identifiers in a SQL fragment (e.g. ExtraFilter) so that
      * mixed-case column names work on PostgreSQL.  Already-quoted identifiers
      * (surrounded by double-quotes) and values inside single-quoted strings are
-     * left untouched.
+     * left untouched. Also strips T-SQL `N'…'` string prefixes and maps
+     * `CAST(… AS uniqueidentifier)` to `CAST(… AS uuid)` in code.
      */
     private quoteIdentifiersInSQL(sql: string, entityInfo: EntityInfo): string {
         // Convert SQL Server [bracket] notation to PostgreSQL "double-quote" notation.
@@ -3115,11 +3159,18 @@ SELECT * FROM delete_result`;
         // written, so the conversion cannot make one identifier of them.
         const bracketsConverted = this.rewriteCodeOnly(sql, (code) => code.replace(/(?<!\])\[(\w[\w\s]*)\](?!\[)/g, '"$1"'));
 
-        // Quote bare field names in code only. String literals, quoted identifiers,
-        // dollar-quoted strings, E'' strings and comments stay as written, so a field
-        // name inside `LOWER('Loop Agent Type: System Prompt')` is not quoted.
+        // Strip T-SQL N'…' / n'…' prefixes at the string-span level (never inside literal text,
+        // comments, quoted identifiers, or words ending in N like THEN'x').
+        const withoutUnicodePrefix = this.stripUnicodeStringPrefixes(bracketsConverted);
+
+        // Quote bare field names and map `CAST(… AS uniqueidentifier)` → `CAST(… AS uuid)` in
+        // code only. String literals, quoted identifiers, dollar-quoted strings, E'' strings and
+        // comments stay as written, so a field name inside `LOWER('Loop Agent Type: System Prompt')`
+        // or `uniqueidentifier` inside a string literal is not touched.
         const fieldNames = new Set(entityInfo.Fields.map(f => f.Name));
-        return this.rewriteCodeOnly(bracketsConverted, (code) => this.quoteFieldNamesInToken(code, fieldNames));
+        return this.rewriteCodeOnly(withoutUnicodePrefix, (code) =>
+            MapTSQLCastTypesForPostgreSQL(this.quoteFieldNamesInToken(code, fieldNames))
+        );
     }
 
     /**
