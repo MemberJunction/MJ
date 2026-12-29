@@ -135,6 +135,7 @@ describe('L0 Stream State Engine', () => {
       Snoozed: 1,
       Archive: 1,
       Sent: 1,
+      Attachments: 0,
     });
 
     const inboxVisible = SelectVisibleThreads(threads, CreateInitialStreamState({ ActiveView: 'inbox' }));

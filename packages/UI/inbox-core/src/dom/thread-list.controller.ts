@@ -17,6 +17,7 @@ import {
   DecideSurface,
   DEFAULT_BUSY_CHAT_COLLAPSE_THRESHOLD,
   INBOX_VIEW_LABELS,
+  ResolveThreadAttachmentCount,
   ResolveThreadPreviewAttribution,
 } from '../engines/stream-state.engine.js';
 import {
@@ -87,6 +88,7 @@ export interface InboxThreadListControllerOptions {
   ActiveView: InboxViewKey;
   SelectedThreadID: string | null;
   UnreadOnly: boolean;
+  HasAttachmentsOnly?: boolean;
   Density: InboxDensity;
   ActiveChannelLabel?: string | null;
   BusyChatCollapseThreshold?: number;
@@ -99,6 +101,7 @@ export interface InboxThreadListControllerOptions {
   OnBeforeThreadSelect?: (args: BeforeThreadSelectEventArgs) => void;
   OnAfterThreadSelect?: (args: AfterThreadSelectEventArgs) => void;
   OnToggleUnreadOnly?: (nextUnreadOnly: boolean) => void;
+  OnToggleHasAttachmentsOnly?: (nextHasAttachmentsOnly: boolean) => void;
   OnToggleDensity?: (nextDensity: InboxDensity) => void;
   OnClearChannelFilter?: () => void;
   OnLoadMoreThreads?: () => void;
@@ -129,6 +132,7 @@ export class MJInboxThreadListController {
   private readonly rowElById = new Map<string, HTMLButtonElement>();
   private headerCountEl: HTMLElement | null = null;
   private unreadBtnEl: HTMLButtonElement | null = null;
+  private attachmentsBtnEl: HTMLButtonElement | null = null;
   private densityBtnEl: HTMLButtonElement | null = null;
   private listEl: HTMLElement | null = null;
   private loadMoreWrapEl: HTMLElement | null = null;
@@ -275,6 +279,7 @@ export class MJInboxThreadListController {
     this.rowElById.clear();
     this.headerCountEl = null;
     this.unreadBtnEl = null;
+    this.attachmentsBtnEl = null;
     this.densityBtnEl = null;
     this.listEl = null;
     this.loadMoreWrapEl = null;
@@ -328,6 +333,7 @@ export class MJInboxThreadListController {
     return JSON.stringify([
       this.options.ActiveView,
       this.options.ActiveChannelLabel ?? '',
+      Boolean(this.options.OnToggleHasAttachmentsOnly),
       Boolean(this.options.OnCollapseList),
       this.options.Threads.length === 0,
       Boolean(this.options.OnResolveParticipantAvatar),
@@ -346,6 +352,7 @@ export class MJInboxThreadListController {
       this.options.ActiveView,
       this.options.ActiveChannelLabel ?? '',
       this.options.UnreadOnly,
+      Boolean(this.options.HasAttachmentsOnly),
       this.options.Density,
       Boolean(this.options.OnCollapseList),
       Boolean(this.options.OnResolveParticipantAvatar),
@@ -395,6 +402,12 @@ export class MJInboxThreadListController {
       const pressed = String(this.options.UnreadOnly);
       if (this.unreadBtnEl.getAttribute('aria-pressed') !== pressed) {
         this.unreadBtnEl.setAttribute('aria-pressed', pressed);
+      }
+    }
+    if (this.attachmentsBtnEl) {
+      const pressed = String(Boolean(this.options.HasAttachmentsOnly));
+      if (this.attachmentsBtnEl.getAttribute('aria-pressed') !== pressed) {
+        this.attachmentsBtnEl.setAttribute('aria-pressed', pressed);
       }
     }
     if (this.densityBtnEl) {
@@ -624,7 +637,27 @@ export class MJInboxThreadListController {
       this.options.OnToggleDensity?.(this.options.Density === 'compact' ? 'comfortable' : 'compact');
     });
 
-    controls.append(unreadBtn, densityBtn);
+    controls.append(unreadBtn);
+    if (this.options.ActiveView !== 'attachments' && this.options.OnToggleHasAttachmentsOnly) {
+      const attBtn = CreateBtn(
+        doc,
+        'mj-inbox-btn-subtle mj-inbox-attachments-filter-btn',
+        '',
+        'inbox-attachments-toggle',
+      );
+      attBtn.setAttribute('aria-pressed', String(Boolean(this.options.HasAttachmentsOnly)));
+      attBtn.setAttribute('aria-label', 'Filter threads with attachments');
+      attBtn.title = 'Filter threads with attachments';
+      const clipIcon = CreateEl(doc, 'i', 'fa-solid fa-paperclip');
+      clipIcon.setAttribute('aria-hidden', 'true');
+      attBtn.appendChild(clipIcon);
+      this.attachmentsBtnEl = attBtn;
+      this.listeners.Add(attBtn, 'click', () => {
+        this.options.OnToggleHasAttachmentsOnly?.(!this.options.HasAttachmentsOnly);
+      });
+      controls.appendChild(attBtn);
+    }
+    controls.appendChild(densityBtn);
     if (this.options.OnCollapseList) {
       const collapseBtn = CreateBtn(doc, 'mj-inbox-pane-collapse-btn', '', 'inbox-collapse-list-btn');
       collapseBtn.title = 'Collapse thread list';
@@ -788,6 +821,21 @@ export class MJInboxThreadListController {
     return preview;
   }
 
+  private buildAttachmentBadge(doc: Document, thread: InboxThreadModel): HTMLElement | null {
+    const count = ResolveThreadAttachmentCount(thread);
+    if (count <= 0) return null;
+    const badge = CreateEl(doc, 'span', 'mj-inbox-thread-attachment-badge');
+    badge.dataset['testid'] = `inbox-thread-attachment-badge-${thread.ID}`;
+    const label = `${count} attachment${count === 1 ? '' : 's'}`;
+    badge.title = label;
+    badge.setAttribute('aria-label', label);
+    const icon = CreateEl(doc, 'i', 'fa-solid fa-paperclip');
+    icon.setAttribute('aria-hidden', 'true');
+    const num = CreateEl(doc, 'span', 'mj-inbox-thread-attachment-count', String(count));
+    badge.append(icon, num);
+    return badge;
+  }
+
   private buildStandardThreadTop(doc: Document, thread: InboxThreadModel): HTMLElement {
     const top = CreateEl(doc, 'div', 'mj-inbox-thread-top');
     const senderWrap = CreateEl(doc, 'span', 'mj-inbox-thread-sender-wrap');
@@ -801,8 +849,13 @@ export class MJInboxThreadListController {
       senderWrap.appendChild(CreateEl(doc, 'span', 'mj-inbox-unread-dot'));
     }
     senderWrap.appendChild(CreateEl(doc, 'span', 'mj-inbox-thread-sender', thread.SenderName));
-    const time = CreateEl(doc, 'span', 'mj-inbox-thread-time', FormatShortTime(thread.LastActivityAt));
-    top.append(senderWrap, time);
+    const right = CreateEl(doc, 'span', 'mj-inbox-thread-top-right');
+    const attachmentBadge = this.buildAttachmentBadge(doc, thread);
+    if (attachmentBadge) {
+      right.appendChild(attachmentBadge);
+    }
+    right.appendChild(CreateEl(doc, 'span', 'mj-inbox-thread-time', FormatShortTime(thread.LastActivityAt)));
+    top.append(senderWrap, right);
     return top;
   }
 
@@ -830,6 +883,10 @@ export class MJInboxThreadListController {
     titleWrap.appendChild(titleEl);
 
     const right = CreateEl(doc, 'span', 'mj-inbox-thread-top-right');
+    const attachmentBadge = this.buildAttachmentBadge(doc, thread);
+    if (attachmentBadge) {
+      right.appendChild(attachmentBadge);
+    }
     right.appendChild(CreateEl(doc, 'span', 'mj-inbox-thread-time', FormatShortTime(thread.LastActivityAt)));
     const unreadCount = resolveThreadUnreadPillCount(thread);
     if (unreadCount > 0) {

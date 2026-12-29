@@ -972,19 +972,28 @@ export function ExtractRecipientAddressStrings(recipientsJson: string | null | u
   }
 }
 
-/** Return true when `AttachmentsJSON` contains at least one non-inline attachment entry. */
-export function HasNonEmptyAttachments(attachmentsJson: string | null | undefined): boolean {
-  if (!attachmentsJson || !attachmentsJson.trim()) return false;
+/** Count non-inline attachment entries stored in a message's `AttachmentsJSON` column. */
+export function CountNonEmptyAttachments(attachmentsJson: string | null | undefined): number {
+  if (!attachmentsJson || !attachmentsJson.trim()) return 0;
   try {
     const parsed: unknown = JSON.parse(attachmentsJson);
-    if (!Array.isArray(parsed) || parsed.length === 0) return false;
-    return parsed.some((item) => {
-      if (!item || typeof item !== 'object') return false;
-      return (item as { IsInline?: unknown }).IsInline !== true;
-    });
+    if (!Array.isArray(parsed) || parsed.length === 0) return 0;
+    let count = 0;
+    for (const item of parsed) {
+      if (!item || typeof item !== 'object' || Array.isArray(item)) continue;
+      const rec = item as { IsInline?: unknown; isInline?: unknown };
+      if (rec.IsInline === true || rec.isInline === true) continue;
+      count++;
+    }
+    return count;
   } catch {
-    return false;
+    return 0;
   }
+}
+
+/** Return true when `AttachmentsJSON` contains at least one non-inline attachment entry. */
+export function HasNonEmptyAttachments(attachmentsJson: string | null | undefined): boolean {
+  return CountNonEmptyAttachments(attachmentsJson) > 0;
 }
 
 /** Clamp requested simulation sample size cleanly into `[1, 50]`. */

@@ -204,9 +204,13 @@ export class OpenConnectedAccountsRequestedEventArgs {
 
 /** Informational event emitted when navigation state changes (so L4A syncs `?view=&channel=&thread=`). */
 export class InboxViewStateChangedEventArgs {
+  public readonly HasAttachmentsOnly?: boolean;
   constructor(
     public readonly View: InboxViewKey,
     public readonly ChannelID: string | null,
     public readonly SelectedThreadID: string | null,
-  ) {}
+    hasAttachmentsOnly = false,
+  ) {
+    this.HasAttachmentsOnly = hasAttachmentsOnly;
+  }
 }

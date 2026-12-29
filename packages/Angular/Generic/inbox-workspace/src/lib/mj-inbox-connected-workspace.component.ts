@@ -130,6 +130,7 @@ export class MJInboxConnectedWorkspaceComponent
   private activeView: InboxViewKey = 'inbox';
   private activeUserViewID: string | null = null;
   private activeChannelID: string | null = null;
+  private activeHasAttachmentsOnly = false;
   private activeSelectedThreadID: string | null = null;
   private isLoaded = false;
   private hasEmittedWorkspaceLoaded = false;
@@ -603,6 +604,7 @@ export class MJInboxConnectedWorkspaceComponent
             0,
             refreshLimit,
             true,
+            this.activeHasAttachmentsOnly,
           );
       if (this.isDestroyed || seq !== this.viewQuerySeq || this.hydrationRevocationEpoch !== revEpoch) return;
 
@@ -951,6 +953,7 @@ export class MJInboxConnectedWorkspaceComponent
 
     if (viewOrChannelChanged && nextView !== this.activeView) {
       this.activeUserViewID = null;
+      this.activeHasAttachmentsOnly = false;
     }
     // Deep-linking to an explicit thread outside the currently active custom User View must
     // release the custom view filter so FetchThreadByID can load and reveal the target thread.
@@ -1007,11 +1010,15 @@ export class MJInboxConnectedWorkspaceComponent
   }
 
   public OnWorkspaceViewStateChanged(args: InboxViewStateChangedEventArgs): void {
+    const nextHasAttachmentsOnly = args.View === 'attachments' ? false : Boolean(args.HasAttachmentsOnly);
     const viewOrChannelChanged =
-      args.View !== this.activeView || !UUIDsEqual(args.ChannelID, this.activeChannelID);
+      args.View !== this.activeView ||
+      !UUIDsEqual(args.ChannelID, this.activeChannelID) ||
+      nextHasAttachmentsOnly !== this.activeHasAttachmentsOnly;
     const threadChanged = !UUIDsEqual(args.SelectedThreadID, this.activeSelectedThreadID);
     this.activeView = args.View;
     this.activeChannelID = args.ChannelID;
+    this.activeHasAttachmentsOnly = nextHasAttachmentsOnly;
     this.activeSelectedThreadID = args.SelectedThreadID;
 
     if (!this.slotBelongsToThread(args.SelectedThreadID)) {
@@ -1094,6 +1101,7 @@ export class MJInboxConnectedWorkspaceComponent
     channelTypeID: string | null,
     nextStartRow: number,
     totalCount: number,
+    hasAttachmentsOnly = false,
   ): void {
     if (this.isDestroyed || nextStartRow <= 0 || nextStartRow >= totalCount) {
       return;
@@ -1101,25 +1109,34 @@ export class MJInboxConnectedWorkspaceComponent
     const accounts = this.WorkspaceData.Accounts;
     const channelTypes = this.WorkspaceData.ChannelTypes;
     const adapter = new InboxRemoteDataAdapter(provider);
-    void InboxEngine.PrefetchNextPage(provider, view, userViewID, channelTypeID, nextStartRow, () =>
-      userViewID
-        ? adapter.ListThreadsForUserView(
-            userViewID,
-            accounts,
-            channelTypes,
-            nextStartRow,
-            INBOX_PREFETCH_PAGE_SIZE,
-            channelTypeID,
-          )
-        : adapter.ListThreadsForView(
-            view,
-            channelTypeID,
-            accounts,
-            channelTypes,
-            nextStartRow,
-            INBOX_PREFETCH_PAGE_SIZE,
-            false,
-          ),
+    void InboxEngine.PrefetchNextPage(
+      provider,
+      view,
+      userViewID,
+      channelTypeID,
+      nextStartRow,
+      () =>
+        userViewID
+          ? adapter.ListThreadsForUserView(
+              userViewID,
+              accounts,
+              channelTypes,
+              nextStartRow,
+              INBOX_PREFETCH_PAGE_SIZE,
+              channelTypeID,
+            )
+          : adapter.ListThreadsForView(
+              view,
+              channelTypeID,
+              accounts,
+              channelTypes,
+              nextStartRow,
+              INBOX_PREFETCH_PAGE_SIZE,
+              false,
+              hasAttachmentsOnly,
+            ),
+      undefined,
+      hasAttachmentsOnly,
     );
   }
 
@@ -1135,10 +1152,19 @@ export class MJInboxConnectedWorkspaceComponent
     const targetView = this.activeView;
     const targetUserViewID = this.activeUserViewID;
     const targetChannelID = this.activeChannelID;
+    const targetHasAttachmentsOnly = targetView === 'attachments' ? false : this.activeHasAttachmentsOnly;
 
     // 1. Instant user-scoped cached view switch (0ms!) followed by silent background delta refresh.
     if (!append) {
-      const cachedView = InboxEngine.GetCachedView(provider, targetView, targetUserViewID, targetChannelID);
+      const cachedView = InboxEngine.GetCachedView(
+        provider,
+        targetView,
+        targetUserViewID,
+        targetChannelID,
+        Date.now(),
+        undefined,
+        targetHasAttachmentsOnly,
+      );
       const cachedCounts = InboxEngine.GetCachedViewCounts(provider, targetChannelID);
       if (cachedView) {
         const guardedCached = cachedView.Snapshot.Threads.map((t) =>
@@ -1171,6 +1197,8 @@ export class MJInboxConnectedWorkspaceComponent
           targetUserViewID,
           targetChannelID,
           startRow,
+          undefined,
+          targetHasAttachmentsOnly,
         );
         if (this.isDestroyed || seq !== this.viewQuerySeq || this.hydrationRevocationEpoch !== revEpoch) return;
         if (prefetched) {
@@ -1195,6 +1223,7 @@ export class MJInboxConnectedWorkspaceComponent
                 startRow,
                 pageLimit,
                 false,
+                targetHasAttachmentsOnly,
               );
         }
       } else {
@@ -1215,6 +1244,7 @@ export class MJInboxConnectedWorkspaceComponent
               0,
               pageLimit,
               true,
+              targetHasAttachmentsOnly,
             );
       }
 
@@ -1245,15 +1275,24 @@ export class MJInboxConnectedWorkspaceComponent
         : this.mergeThreadLists(this.WorkspaceData.Threads, guardedPageThreads, readSeqAtStart);
       this.commitThreadsIfChanged(nextThreads, page.TotalCount, authoritativeCounts);
 
-      InboxEngine.SetCachedView(provider, targetView, targetUserViewID, targetChannelID, {
-        Threads: targetUserViewID
-          ? nextThreads
-          : append
+      InboxEngine.SetCachedView(
+        provider,
+        targetView,
+        targetUserViewID,
+        targetChannelID,
+        {
+          Threads: targetUserViewID
             ? nextThreads
-            : guardedPageThreads,
-        TotalCount: page.TotalCount,
-        LoadedOffset: nextLoadedCount,
-      });
+            : append
+              ? nextThreads
+              : guardedPageThreads,
+          TotalCount: page.TotalCount,
+          LoadedOffset: nextLoadedCount,
+        },
+        Date.now(),
+        undefined,
+        targetHasAttachmentsOnly,
+      );
 
       // Automatically prefetch the next 20 threads in the background for seamless infinite scroll!
       this.scheduleNextPagePrefetch(
@@ -1263,6 +1302,7 @@ export class MJInboxConnectedWorkspaceComponent
         targetChannelID,
         nextLoadedCount,
         page.TotalCount,
+        targetHasAttachmentsOnly,
       );
 
       if (!skipAutoHydrate) {
@@ -1479,6 +1519,7 @@ export class MJInboxConnectedWorkspaceComponent
       View: this.activeView,
       ChannelID: this.activeChannelID,
       SelectedThreadID: fallbackId,
+      HasAttachmentsOnly: this.activeHasAttachmentsOnly,
     });
     if (fallbackId) {
       void this.ensureThreadHydratedAndSlotsLoaded(fallbackId, false);
@@ -1832,6 +1873,7 @@ export class MJInboxConnectedWorkspaceComponent
         View: this.activeView,
         ChannelID: this.activeChannelID,
         SelectedThreadID: fallbackId ?? null,
+        HasAttachmentsOnly: this.activeHasAttachmentsOnly,
       });
       if (fallbackId) {
         void this.ensureThreadHydratedAndSlotsLoaded(fallbackId, false);
@@ -2458,6 +2500,13 @@ export class MJInboxConnectedWorkspaceComponent
       },
       OnSelectUserView: async (view: InboxUserViewModel | null) => {
         this.activeUserViewID = view?.ID ?? null;
+        const streamState = this.workspaceComp?.GetStreamState();
+        if (streamState) {
+          this.activeView = streamState.ActiveView;
+          this.activeChannelID = streamState.ChannelTypeID;
+          this.activeHasAttachmentsOnly =
+            streamState.ActiveView === 'attachments' ? false : Boolean(streamState.HasAttachmentsOnly);
+        }
         if (view) {
           await this.loadThreadsForUserView(view.ID);
         } else {

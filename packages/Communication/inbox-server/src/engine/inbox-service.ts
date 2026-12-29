@@ -272,6 +272,7 @@ import {
   AUTOMATION_RESERVATION_STALE_MS,
   BuildAutomationIdempotencyKey,
   ClampSimulationSampleSize,
+  CountNonEmptyAttachments,
   DefaultInboxWorkflowExecutor,
   ExtractCompletedAutomationKeys,
   ExtractExecutedAutomationKeys,
@@ -944,6 +945,7 @@ export interface InboxViewCountsSummary {
   Snoozed: number;
   Archive: number;
   Sent: number;
+  Attachments: number;
 }
 
 export interface InboxThreadSummary {
@@ -962,6 +964,8 @@ export interface InboxThreadSummary {
   LastMessageIsCurrentUser?: boolean;
   Participants: InboxThreadSummaryParticipant[];
   HasSentMessage: boolean;
+  /** Total count of non-inline attachments across committed messages in this thread. */
+  AttachmentCount: number;
   MessagesPerHour: number;
   MentionsCurrentUser: boolean;
   Tags: string[];
@@ -7994,6 +7998,7 @@ export class InboxService implements InboxTriageWorkflowServiceRuntime {
       StarredOnly?: boolean;
       NeedsReplyOnly?: boolean;
       HasSentOnly?: boolean;
+      HasAttachmentsOnly?: boolean;
       TagName?: string;
       Query?: string;
       /** Optional `MJ: User Views` ID (`Entity = 'MJ: Inbox Threads'`) evaluated under caller RLS. */
@@ -8077,6 +8082,7 @@ export class InboxService implements InboxTriageWorkflowServiceRuntime {
     const now = new Date();
     let effectiveOrderBy = 'LastMessageAt DESC';
     let effectiveHasSentOnly = Boolean(filters.HasSentOnly);
+    let effectiveHasAttachmentsOnly = Boolean(filters.HasAttachmentsOnly);
     const commonClauses: string[] = [`DeletionState = 'Active'`];
 
     const threadsEntityMeta = provider.EntityByName('MJ: Inbox Threads');
@@ -8106,6 +8112,9 @@ export class InboxService implements InboxTriageWorkflowServiceRuntime {
       if (resolvedView.Summary.HasSentOnly) {
         effectiveHasSentOnly = true;
       }
+      if (resolvedView.Summary.HasAttachmentsOnly) {
+        effectiveHasAttachmentsOnly = true;
+      }
       effectiveOrderBy = BuildSafeInboxViewOrderBy(resolvedView.View.SortState, threadDeniedReadFields);
     }
     if (filters.OrderBy && filters.OrderBy.trim()) {
@@ -8132,12 +8141,48 @@ export class InboxService implements InboxTriageWorkflowServiceRuntime {
       commonClauses.push(`AccountID IN (${allowedAccountIds.map((id) => `'${EscapeSQLString(id)}'`).join(', ')})`);
     }
 
+    const emptyResultWithOptionalCounts = async (): Promise<{
+      Threads: MJInboxThreadEntity[];
+      ThreadSummaries: InboxThreadSummary[];
+      TotalCount: number;
+      ViewCounts?: InboxViewCountsSummary;
+    }> => {
+      if (!filters.IncludeViewCounts) {
+        return { Threads: [], ThreadSummaries: [], TotalCount: 0 };
+      }
+      const viewCounts = await this.GetViewCounts(provider, user, {
+        AccountID: filters.AccountID,
+        ChannelTypeID: filters.ChannelTypeID,
+        IncludeInactiveAccounts: filters.IncludeInactiveAccounts,
+        TrustedAgentID: filters.TrustedAgentID,
+      });
+      return { Threads: [], ThreadSummaries: [], TotalCount: 0, ViewCounts: viewCounts };
+    };
+
     if (effectiveHasSentOnly) {
       const sentThreadIds = await this.findSentThreadIds(provider, user, partition, sharedSet, filters.AccountID);
       if (sentThreadIds.length === 0) {
-        return { Threads: [], ThreadSummaries: [], TotalCount: 0 };
+        return emptyResultWithOptionalCounts();
       }
       commonClauses.push(`ID IN (${sentThreadIds.map((id) => `'${EscapeSQLString(id)}'`).join(', ')})`);
+    }
+
+    if (effectiveHasAttachmentsOnly) {
+      const attachmentThreadIds = await this.findAttachmentThreadIds(
+        provider,
+        user,
+        partition,
+        sharedSet,
+        filters.AccountID,
+        allowedAccountIds,
+      );
+      if (attachmentThreadIds.length === 0) {
+        return emptyResultWithOptionalCounts();
+      }
+      if (!filters.Status) {
+        commonClauses.push(`Status <> 'Trash'`);
+      }
+      commonClauses.push(`ID IN (${attachmentThreadIds.map((id) => `'${EscapeSQLString(id)}'`).join(', ')})`);
     }
 
     if (filters.TagName && filters.TagName.trim()) {
@@ -8228,6 +8273,7 @@ export class InboxService implements InboxTriageWorkflowServiceRuntime {
       Snoozed: 0,
       Archive: 0,
       Sent: 0,
+      Attachments: 0,
     };
     if (!this.canReadEntity(provider, user, 'MJ: Inbox Threads')) {
       return empty;
@@ -8300,10 +8346,24 @@ export class InboxService implements InboxTriageWorkflowServiceRuntime {
       { Key: 'Archive', Extra: archivedClause },
     ];
 
-    const sentThreadIds = await this.findSentThreadIds(provider, user, partition, sharedSet, filters.AccountID);
+    const [sentThreadIds, attachmentThreadIds] = await Promise.all([
+      this.findSentThreadIds(provider, user, partition, sharedSet, filters.AccountID),
+      this.findAttachmentThreadIds(
+        provider,
+        user,
+        partition,
+        sharedSet,
+        filters.AccountID,
+        allowedAccountIds,
+      ),
+    ]);
     const sentExtra =
       sentThreadIds.length > 0
         ? `Status <> 'Trash' AND ID IN (${sentThreadIds.map((id) => `'${EscapeSQLString(id)}'`).join(', ')})`
+        : null;
+    const attachmentsExtra =
+      attachmentThreadIds.length > 0
+        ? `Status <> 'Trash' AND ID IN (${attachmentThreadIds.map((id) => `'${EscapeSQLString(id)}'`).join(', ')})`
         : null;
 
     const rv = RunView.FromMetadataProvider(provider);
@@ -8317,10 +8377,21 @@ export class InboxService implements InboxTriageWorkflowServiceRuntime {
         ExtraFilter: [scopeClause, ...baseClauses, vf.Extra].join(' AND '),
         ResultType: 'count_only' as const,
       }));
+      let sentIdx = -1;
       if (sentExtra) {
+        sentIdx = specs.length;
         specs.push({
           EntityName: 'MJ: Inbox Threads',
           ExtraFilter: [scopeClause, ...baseClauses, sentExtra].join(' AND '),
+          ResultType: 'count_only' as const,
+        });
+      }
+      let attachmentsIdx = -1;
+      if (attachmentsExtra) {
+        attachmentsIdx = specs.length;
+        specs.push({
+          EntityName: 'MJ: Inbox Threads',
+          ExtraFilter: [scopeClause, ...baseClauses, attachmentsExtra].join(' AND '),
           ResultType: 'count_only' as const,
         });
       }
@@ -8331,10 +8402,16 @@ export class InboxService implements InboxTriageWorkflowServiceRuntime {
           totals[viewFilters[i]!.Key] += typeof res.TotalRowCount === 'number' ? res.TotalRowCount : 0;
         }
       }
-      if (sentExtra) {
-        const sentRes = results[viewFilters.length];
+      if (sentIdx >= 0) {
+        const sentRes = results[sentIdx];
         if (sentRes?.Success) {
           totals.Sent += typeof sentRes.TotalRowCount === 'number' ? sentRes.TotalRowCount : 0;
+        }
+      }
+      if (attachmentsIdx >= 0) {
+        const attRes = results[attachmentsIdx];
+        if (attRes?.Success) {
+          totals.Attachments += typeof attRes.TotalRowCount === 'number' ? attRes.TotalRowCount : 0;
         }
       }
     };
@@ -18360,6 +18437,91 @@ export class InboxService implements InboxTriageWorkflowServiceRuntime {
     return [...out];
   }
 
+  /**
+   * Batch-discover thread IDs containing >= 1 non-inline attachment across committed messages,
+   * strictly enforcing entity Read permission, FLS on `AttachmentsJSON`, and own/shared account RLS.
+   */
+  private async findAttachmentThreadIds(
+    provider: IMetadataProvider,
+    user: UserInfo,
+    partition: { AuthorizedIDs: string[]; UnauthorizedIDs: string[]; AllIDs: string[] },
+    sharedSet: UUIDSet,
+    filterAccountId?: string,
+    allowedAccountIds?: ReadonlyArray<string> | null,
+  ): Promise<string[]> {
+    if (!this.canReadEntity(provider, user, 'MJ: Inbox Messages')) {
+      return [];
+    }
+    const deniedMsgFields = this.getDeniedReadFields(provider, user, 'MJ: Inbox Messages');
+    if (deniedMsgFields.has('attachmentsjson') || deniedMsgFields.has('threadid')) {
+      return [];
+    }
+    const rv = RunView.FromMetadataProvider(provider);
+    const out = new UUIDSet();
+    const attClause =
+      `IsDraft = 0 AND (OutboxState IN ('None', 'Sent', 'Queued Undo', 'Sending') OR OutboxState IS NULL)` +
+      ` AND AttachmentsJSON IS NOT NULL AND AttachmentsJSON <> '' AND AttachmentsJSON <> '[]'`;
+    const runOwn = !filterAccountId || !sharedSet.Has(filterAccountId);
+    const runShared = filterAccountId ? sharedSet.Has(filterAccountId) : partition.AuthorizedIDs.length > 0;
+
+    const allowedClause =
+      allowedAccountIds && allowedAccountIds.length > 0 && !filterAccountId
+        ? `AccountID IN (${allowedAccountIds.map((id) => `'${EscapeSQLString(id)}'`).join(', ')})`
+        : null;
+
+    const collectRows = (rows: ReadonlyArray<{ ThreadID?: string | null; AttachmentsJSON?: string | null }>) => {
+      for (const r of rows) {
+        if (!r.ThreadID) continue;
+        if (CountNonEmptyAttachments(r.AttachmentsJSON) > 0) {
+          out.Add(r.ThreadID);
+        }
+      }
+    };
+
+    if (runOwn) {
+      const parts = [this.buildOwnNonSharedVisibilityClause(user.ID, partition.AllIDs), attClause];
+      if (filterAccountId) parts.push(`AccountID = '${EscapeSQLString(filterAccountId)}'`);
+      if (allowedClause) parts.push(allowedClause);
+      const res = await rv.RunView<{ ThreadID: string; AttachmentsJSON: string | null }>(
+        {
+          EntityName: 'MJ: Inbox Messages',
+          Fields: ['ThreadID', 'AttachmentsJSON'],
+          ExtraFilter: parts.join(' AND '),
+          ResultType: 'simple',
+        },
+        user,
+      );
+      if (res.Success) {
+        collectRows(res.Results);
+      }
+    }
+
+    if (runShared) {
+      const systemUser = await this.resolveSystemUser(provider, user);
+      const sharedParts: string[] = [
+        filterAccountId
+          ? `AccountID = '${EscapeSQLString(filterAccountId)}'`
+          : `AccountID IN (${partition.AuthorizedIDs.map((id) => `'${EscapeSQLString(id)}'`).join(', ')})`,
+        attClause,
+      ];
+      if (allowedClause) sharedParts.push(allowedClause);
+      const res = await rv.RunView<{ ThreadID: string; AttachmentsJSON: string | null }>(
+        {
+          EntityName: 'MJ: Inbox Messages',
+          Fields: ['ThreadID', 'AttachmentsJSON'],
+          ExtraFilter: sharedParts.join(' AND '),
+          ResultType: 'simple',
+        },
+        systemUser,
+      );
+      if (res.Success) {
+        collectRows(res.Results);
+      }
+    }
+
+    return [...out];
+  }
+
   private async buildThreadSummaries(
     provider: IMetadataProvider,
     user: UserInfo,
@@ -18395,6 +18557,7 @@ export class InboxService implements InboxTriageWorkflowServiceRuntime {
       | 'SendAuthorizedByUserID'
       | 'RecipientsJSON'
       | 'MetadataJSON'
+      | 'AttachmentsJSON'
       | 'BodyPlainText'
       | 'ReceivedAt'
       | 'SentAt'
@@ -18413,6 +18576,7 @@ export class InboxService implements InboxTriageWorkflowServiceRuntime {
       'SendAuthorizedByUserID',
       'RecipientsJSON',
       'MetadataJSON',
+      'AttachmentsJSON',
       ...(canReadBody ? (['BodyPlainText'] as const) : []),
       'ReceivedAt',
       'SentAt',
@@ -18529,12 +18693,22 @@ export class InboxService implements InboxTriageWorkflowServiceRuntime {
       };
 
       let hasSent = false;
+      let attachmentCount = 0;
       let recentCount = 0;
       let mentionsUser = false;
       let channelIconUrl: string | null = null;
       for (const m of nonDrafts) {
-        if (m.Direction === 'Outbound' && (m.OutboxState === 'None' || m.OutboxState === 'Sent' || m.OutboxState === 'Queued Undo' || m.OutboxState === 'Sending')) {
+        const isCommittedOrQueued =
+          m.OutboxState === 'None' ||
+          m.OutboxState === 'Sent' ||
+          m.OutboxState === 'Queued Undo' ||
+          m.OutboxState === 'Sending' ||
+          !m.OutboxState;
+        if (m.Direction === 'Outbound' && isCommittedOrQueued) {
           hasSent = true;
+        }
+        if (isCommittedOrQueued && m.AttachmentsJSON) {
+          attachmentCount += CountNonEmptyAttachments(m.AttachmentsJSON);
         }
         if (!channelIconUrl && m.MetadataJSON) {
           try {
@@ -18656,6 +18830,7 @@ export class InboxService implements InboxTriageWorkflowServiceRuntime {
         ...(latestIsCurrentUser !== undefined ? { LastMessageIsCurrentUser: latestIsCurrentUser } : {}),
         Participants: [...participantsMap.values()],
         HasSentMessage: hasSent,
+        AttachmentCount: attachmentCount,
         MessagesPerHour: recentCount,
         MentionsCurrentUser: mentionsUser,
         Tags: tagsByThread.Get(thread.ID) ?? [],
