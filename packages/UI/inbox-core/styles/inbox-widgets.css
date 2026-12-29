@@ -7338,3 +7338,14 @@
 .mj-inbox-reader-pane[data-composer-expanded='true'] .mj-inbox-composer-footer {
   flex-shrink: 0;
 }
+
+.mj-inbox-related-context-slot {
+  padding: 0 12px 14px;
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+}
+
+.mj-inbox-related-context-slot[hidden] {
+  display: none;
+}
