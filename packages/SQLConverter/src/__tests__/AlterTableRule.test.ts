@@ -212,29 +212,72 @@ describe('AlterTableRule', () => {
         .toContain('ALTER COLUMN "D" TYPE TIMESTAMPTZ(3), ALTER COLUMN "D" DROP NOT NULL');
     });
 
-    it('should prepend dependent-view drop DO $$ block for ALTER COLUMN ... TYPE and DROP COLUMN (#5539 AC 5, #3345)', () => {
+    it('should wrap ALTER COLUMN ... TYPE and DROP COLUMN in dependent-object rebuild DO $do$ block (#5539, #3345)', () => {
       const alterRes = convert('ALTER TABLE [__mj].[User] ALTER COLUMN [Email] NVARCHAR(500) NOT NULL;');
-      expect(alterRes).toContain('DO $$');
-      expect(alterRes).toContain('pg_depend');
-      expect(alterRes).toContain('pg_rewrite');
-      expect(alterRes).toContain('pg_attribute');
-      expect(alterRes).toContain("tc.relname = 'User'");
-      expect(alterRes).toContain("a.attname = 'Email'");
-      expect(alterRes).toContain('RAISE WARNING');
-      expect(alterRes).toContain('DROP VIEW IF EXISTS %I.%I CASCADE');
-      expect(alterRes.indexOf('DO $$')).toBeLessThan(alterRes.indexOf('ALTER TABLE __mj."User"'));
+      expect(alterRes).toContain('DO $do$');
+      expect(alterRes).toContain(`v_target_schema CONSTANT TEXT := '__mj';`);
+      expect(alterRes).toContain(`v_target_name CONSTANT TEXT := 'User';`);
+      expect(alterRes).toContain(`v_columns CONSTANT TEXT[] := ARRAY['Email']::TEXT[];`);
+      expect(alterRes).toContain('EXCEPTION WHEN feature_not_supported OR dependent_objects_still_exist THEN');
+      expect(alterRes).toContain('WITH RECURSIVE deps');
+      expect(alterRes).toContain('pg_catalog.pg_depend');
+      expect(alterRes).toContain('pg_catalog.pg_rewrite');
+      expect(alterRes).toContain('pg_catalog.pg_attribute');
+      expect(alterRes).toContain('pg_catalog.pg_get_viewdef');
+      expect(alterRes).toContain('pg_catalog.pg_get_functiondef');
+      expect(alterRes).toContain('DROP %s IF EXISTS %I.%I CASCADE');
+      expect(alterRes).toContain('CREATE %s %I.%I AS %s');
+      expect(alterRes).toContain('Could not restore dependent view');
+      expect(alterRes).toContain('Could not restore dependent function');
+      expect(alterRes).toContain('Could not restore grants on');
+      expect(alterRes).toContain('$vsql$ALTER TABLE __mj."User" ALTER COLUMN "Email" TYPE VARCHAR(500), ALTER COLUMN "Email" SET NOT NULL$vsql$');
+      expect(alterRes.trimEnd().endsWith('$do$;')).toBe(true);
 
       const dropRes = convert('ALTER TABLE [__mj].[Action] DROP COLUMN [OldField];');
-      expect(dropRes).toContain('DO $$');
-      expect(dropRes).toContain("tc.relname = 'Action'");
-      expect(dropRes).toContain("a.attname = 'OldField'");
-      expect(dropRes).toContain('DROP VIEW IF EXISTS %I.%I CASCADE');
-      expect(dropRes.indexOf('DO $$')).toBeLessThan(dropRes.indexOf('ALTER TABLE __mj."Action"'));
+      expect(dropRes).toContain('DO $do$');
+      expect(dropRes).toContain(`v_target_schema CONSTANT TEXT := '__mj';`);
+      expect(dropRes).toContain(`v_target_name CONSTANT TEXT := 'Action';`);
+      expect(dropRes).toContain(`v_columns CONSTANT TEXT[] := ARRAY['OldField']::TEXT[];`);
+      expect(dropRes).toContain('EXCEPTION WHEN feature_not_supported OR dependent_objects_still_exist THEN');
+      expect(dropRes).toContain('DROP %s IF EXISTS %I.%I CASCADE');
+      expect(dropRes).toContain('CREATE %s %I.%I AS %s');
+      expect(dropRes).toContain('$vsql$ALTER TABLE __mj."Action" DROP COLUMN "OldField"$vsql$');
+      expect(dropRes.trimEnd().endsWith('$do$;')).toBe(true);
     });
 
-    it('should NOT prepend a dependent-view DO $$ block for ADD COLUMN or ADD CONSTRAINT', () => {
+    // PostgreSQL compares v_target_name to pg_class as a string, so it must be the name the ALTER
+    // runs against. The final pass quotes a PascalCase name after a schema (`__mj.Foo` → `__mj."Foo"`),
+    // so an unbracketed reference keeps its case; a lower-case one is left to PostgreSQL's folding.
+    it('looks up an unbracketed PascalCase table under the name the ALTER runs against', () => {
+      const result = convert(`ALTER TABLE __mj.DuplicateRun ALTER COLUMN EntityDocumentID UNIQUEIDENTIFIER NULL`);
+      expect(result).toContain(`v_target_name CONSTANT TEXT := 'DuplicateRun';`);
+      expect(result).toContain('$vsql$ALTER TABLE __mj."DuplicateRun" ALTER COLUMN "EntityDocumentID" TYPE UUID');
+    });
+
+    it('gives the same lookup for the bracketed and unbracketed forms of a statement', () => {
+      const bracketed = convert(`ALTER TABLE [__mj].[DuplicateRun] ALTER COLUMN [EntityDocumentID] UNIQUEIDENTIFIER NULL`);
+      const bare = convert(`ALTER TABLE __mj.DuplicateRun ALTER COLUMN EntityDocumentID UNIQUEIDENTIFIER NULL`);
+      const lookup = (sql: string) => sql.match(/v_target_(?:schema|name) CONSTANT TEXT := '[^']*';/g);
+      expect(lookup(bare)).toEqual(lookup(bracketed));
+    });
+
+    it('folds an unquoted lower-case table name, as PostgreSQL does when the ALTER runs', () => {
+      const result = convert(`ALTER TABLE __mj.lower_tbl ALTER COLUMN Baz NVARCHAR(500) NOT NULL`);
+      expect(result).toContain(`v_target_name CONSTANT TEXT := 'lower_tbl';`);
+      expect(result).toContain('$vsql$ALTER TABLE __mj.lower_tbl ALTER COLUMN');
+    });
+
+    it('preserves Flyway schema placeholders in v_target_schema and $vsql$', () => {
+      const result = convert('ALTER TABLE [${flyway:defaultSchema}].[T] ALTER COLUMN [Name] NVARCHAR(500) NULL;');
+      expect(result).toContain(`v_target_schema CONSTANT TEXT := '\${flyway:defaultSchema}';`);
+      expect(result).toContain(`v_target_name CONSTANT TEXT := 'T';`);
+      expect(result).toContain('$vsql$ALTER TABLE ${flyway:defaultSchema}."T" ALTER COLUMN "Name" TYPE VARCHAR(500), ALTER COLUMN "Name" DROP NOT NULL$vsql$');
+    });
+
+    it('should NOT wrap ADD COLUMN or ADD CONSTRAINT in a dependent-view DO block', () => {
       const addRes = convert('ALTER TABLE [__mj].[Foo] ADD [Bar] NVARCHAR(100) NULL;');
       expect(addRes).not.toContain('DO $$');
+      expect(addRes).not.toContain('DO $do$');
     });
 
     it('should convert adjacent semicolon-less ALTER TABLE ... ALTER COLUMN statements', () => {
@@ -247,9 +290,9 @@ describe('AlterTableRule', () => {
       expect(result).toContain('ALTER COLUMN "ColA" TYPE VARCHAR(100), ALTER COLUMN "ColA" SET NOT NULL');
       expect(result).toContain('ALTER COLUMN "ColB" TYPE VARCHAR(200), ALTER COLUMN "ColB" DROP NOT NULL');
       expect(result).toContain('ALTER COLUMN "ColC" TYPE INTEGER, ALTER COLUMN "ColC" DROP NOT NULL');
-      expect(result).toContain("a.attname = 'ColA'");
-      expect(result).toContain("a.attname = 'ColB'");
-      expect(result).toContain("a.attname = 'ColC'");
+      expect(result).toContain(`v_columns CONSTANT TEXT[] := ARRAY['ColA']::TEXT[];`);
+      expect(result).toContain(`v_columns CONSTANT TEXT[] := ARRAY['ColB']::TEXT[];`);
+      expect(result).toContain(`v_columns CONSTANT TEXT[] := ARRAY['ColC']::TEXT[];`);
     });
 
     it('should handle multi-line ALTER COLUMN where nullability appears on the next line', () => {
