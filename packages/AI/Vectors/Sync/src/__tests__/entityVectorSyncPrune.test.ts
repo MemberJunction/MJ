@@ -1,5 +1,6 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 import { Transform } from 'node:stream';
+import { CompositeKey } from '@memberjunction/core';
 import type { EntityInfo, IMetadataProvider, RunViewParams, UserInfo } from '@memberjunction/core';
 import type { PageRecordsParams } from '@memberjunction/ai-vectors';
 
@@ -190,14 +191,6 @@ describe('the paging loop records what a run saw', () => {
     expect(state.SeenRecordIDs.has('r3')).toBe(false);
   });
 
-  it('records the user each page was read as', async () => {
-    pages.push([{ ID: 'r1' }, { ID: 'r2' }], [{ ID: 'r3' }]);
-    const syncer = new TestableSyncer();
-    syncer.CurrentUser = USER;
-    const state = await syncer.page(2);
-    expect([...state.PagedAs]).toEqual([USER]);
-  });
-
   it('leaves a run whose paging failed incomplete, so it does not prune', async () => {
     pages.push([{ ID: 'r1' }, { ID: 'r2' }], new Error('database went away'));
     const state = await new TestableSyncer().page(2);
@@ -347,7 +340,12 @@ describe('VectorizeRecords partial-subset runs never prune', () => {
       return { success: true, status: 'Complete', errorMessage: '' };
     });
 
-    await syncer.VectorizeRecords({ entityID: 'E1', entityDocumentID: 'D1', recordIDs: ['r1', 'r2'] }, USER);
+    await syncer.VectorizeRecords(
+      'E1',
+      [CompositeKey.FromKeyValuePair('ID', 'r1'), CompositeKey.FromKeyValuePair('ID', 'r2')],
+      USER,
+      'D1',
+    );
 
     expect(capturedParams).toHaveLength(1);
     expect(capturedParams[0].extraFilter).toBeTruthy();
@@ -374,12 +372,19 @@ function runFixture(perms: Permissions, onPage?: (syncer: EntityVectorSyncer, pa
   pages.length = 0;
   pages.push([{ ID: 'r1' }, { ID: 'r2' }], []);
   runView.mockReset();
-  runView.mockResolvedValue({
-    Success: true,
-    Results: [
-      { ID: 'erd-r1', RecordID: 'r1', VectorID: 'v-r1', __mj_UpdatedAt: new Date() },
-      { ID: 'erd-gone', RecordID: 'gone', VectorID: 'v-gone', __mj_UpdatedAt: new Date() },
-    ],
+  runView.mockImplementation(async (params: RunViewParams) => {
+    if (params.EntityName === 'Members') {
+      const next = pages.shift() ?? [];
+      if (next instanceof Error) throw next;
+      return { Success: true, Results: next };
+    }
+    return {
+      Success: true,
+      Results: [
+        { ID: 'erd-r1', RecordID: 'r1', VectorID: 'v-r1', __mj_UpdatedAt: new Date() },
+        { ID: 'erd-gone', RecordID: 'gone', VectorID: 'v-gone', __mj_UpdatedAt: new Date() },
+      ],
+    };
   });
 
   const source = {
@@ -447,7 +452,7 @@ describe('VectorizeEntity runs the prune permission check', () => {
     expect(response.pruneSkippedReason).toMatch(/cannot delete/);
     expect(deleted).toEqual([]);
     expect(vectorDB.DeleteRecords).not.toHaveBeenCalled();
-    expect(runView).not.toHaveBeenCalled();
+    expect(runView.mock.calls.some(([p]) => (p as RunViewParams).EntityName === 'MJ: Entity Record Documents')).toBe(false);
   });
 
   it('a user whose reads of the source entity are row-filtered removes nothing', async () => {
@@ -467,16 +472,21 @@ describe('VectorizeEntity runs the prune permission check', () => {
     expect(vectorDB.DeleteRecords).not.toHaveBeenCalled();
   });
 
-  it('a run with a page read as another user removes nothing', async () => {
+  it('reads every page as the run\'s own user even when another run replaces CurrentUser on the syncer', async () => {
     const other = { ID: 'u2' } as UserInfo;
-    const { run, deleted, vectorDB } = runFixture({ canDelete: true }, (syncer, pageIndex) => {
+    const { run, deleted } = runFixture({ canDelete: true }, (syncer, pageIndex) => {
       // Another run on the same syncer replaces CurrentUser after the first page.
       if (pageIndex === 0) syncer.CurrentUser = other;
     });
     const response = await run();
-    expect(response.pruneSkippedReason).toMatch(/u2/);
-    expect(deleted).toEqual([]);
-    expect(vectorDB.DeleteRecords).not.toHaveBeenCalled();
+    const pageCalls = runView.mock.calls.filter(([p]) => (p as RunViewParams).EntityName === 'Members');
+    expect(pageCalls.length).toBeGreaterThanOrEqual(2);
+    for (const [, contextUser] of pageCalls) {
+      expect(contextUser).toBe(USER);
+    }
+    expect(response.prunedRecords).toBe(1);
+    expect(response.pruneSkippedReason).toBeUndefined();
+    expect(deleted).toEqual(['erd-gone']);
   });
 
   it('removes through the run\'s own vector target even when another run replaces the syncer\'s', async () => {
