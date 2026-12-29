@@ -137,7 +137,10 @@ import {
   type InboxWorkspaceLayoutPrefs,
 } from '../types/inbox-models.js';
 import { MJInboxAttachModalController } from './attach-modal.controller.js';
-import { MJInboxAttachmentPreviewModalController } from './attachment-preview-modal.controller.js';
+import { CanPreviewInboxDocument } from '../engines/attachment-preview.engine.js';
+import { CollectInboxRecordLinks } from '../engines/connected-records.engine.js';
+import { ApplyInboxMentionFeedback } from '../engines/semantic-mention-feedback.engine.js';
+import { MJInboxAttachmentPreviewModalController, type InboxAttachmentPreviewItem } from './attachment-preview-modal.controller.js';
 import { MJInboxChannelRegistryController } from './channel-registry.controller.js';
 import { MJInboxComposeModalController } from './compose-modal.controller.js';
 import { MJInboxComposerController } from './composer.controller.js';
@@ -234,6 +237,7 @@ export interface InboxWorkspaceControllerCallbacks {
   OnAttachToRecord?: (submission: InboxAttachSubmission) => Promise<{ Success: boolean; ErrorMessage?: string }>;
   OnSearchPromotionTargets?: (query: string) => Promise<InboxPromotionTargetModel[]>;
   OnSearchRecipients?: (query: string) => Promise<InboxRecipientCandidate[]>;
+  OnOpenSemanticDocumentPreview?: (link: InboxEntityLinkModel, hovercard?: InboxHovercardModel | null) => Promise<boolean> | boolean;
   OnResolveHovercard?: (link: InboxEntityLinkModel) => Promise<InboxHovercardModel>;
   OnSaveRecordPreview?: (request: InboxRecordPreviewSaveRequest) => Promise<InboxRecordPreviewSaveResult>;
   OnBeforeLinkFeedback?: (args: BeforeLinkFeedbackEventArgs) => void;
@@ -558,6 +562,9 @@ export class MJInboxWorkspaceController {
     this.callbacks = nextCallbacks;
     this.relatedContextBridge?.UpdateCallbacks({
       OnLoadRelatedContext: this.callbacks.OnLoadRelatedContext,
+      OnSubmitMentionFeedback: this.callbacks.OnSubmitLinkFeedback
+        ? (linkID, feedback) => this.threadDetailCtrl?.SubmitLinkFeedback(linkID, feedback) ?? Promise.resolve(false)
+        : undefined,
       OnConfirmRelatedContext: this.callbacks.OnConfirmRelatedContext,
       OnDismissRelatedContext: this.callbacks.OnDismissRelatedContext,
       OnResolveHovercard: this.callbacks.OnResolveHovercard,
@@ -726,14 +733,27 @@ export class MJInboxWorkspaceController {
   /** Invalidate cached right-rail record previews (e.g. on refresh or `SpaceGrantRevoked`). */
   public InvalidatePreviewCache(recordKey?: string): void {
     this.revocationEpoch++;
+    if (this.semanticPreviewOpen) this.CloseAttachmentPreview();
     this.threadDetailCtrl?.InvalidatePreviewCache(recordKey);
     this.relatedContextBridge?.Invalidate(recordKey);
+  }
+
+  private semanticPreviewOpen = false;
+
+  /** Hosts must reauthorize the target before supplying preview bytes. */
+  public OpenDocumentInPreviewPane(item: InboxAttachmentPreviewItem): boolean {
+    if (!this.attachmentPreviewModalCtrl || this.isDestroyed || !item.ContentBase64) return false;
+    if (!CanPreviewInboxDocument(item.FileName, item.ContentType, item.SizeBytes)) return false;
+    this.semanticPreviewOpen = true;
+    this.attachmentPreviewModalCtrl.OpenPreview(item);
+    return true;
   }
 
   public OpenAttachmentPreview(
     message: Pick<InboxMessageModel, 'ID'>,
     attachment: InboxAttachmentModel,
   ): void {
+    this.semanticPreviewOpen = false;
     this.attachmentPreviewModalCtrl?.OpenAttachment(
       message,
       attachment,
@@ -1044,6 +1064,9 @@ export class MJInboxWorkspaceController {
     this.relatedContextBridge = new InboxRelatedContextBridge();
     this.relatedContextBridge.Mount(relatedContextSlot, {
       OnLoadRelatedContext: this.callbacks.OnLoadRelatedContext,
+      OnSubmitMentionFeedback: this.callbacks.OnSubmitLinkFeedback
+        ? (linkID, feedback) => this.threadDetailCtrl?.SubmitLinkFeedback(linkID, feedback) ?? Promise.resolve(false)
+        : undefined,
       OnConfirmRelatedContext: this.callbacks.OnConfirmRelatedContext,
       OnDismissRelatedContext: this.callbacks.OnDismissRelatedContext,
       OnResolveHovercard: this.callbacks.OnResolveHovercard,
@@ -1372,14 +1395,18 @@ export class MJInboxWorkspaceController {
         this.handleDiscardCancelledMessage(thread, message),
       OnResolveHovercard: this.callbacks.OnResolveHovercard,
       OnSaveRecordPreview: this.callbacks.OnSaveRecordPreview,
+      OnOpenSemanticDocumentPreview: this.callbacks.OnOpenSemanticDocumentPreview,
       OnBeforeLinkFeedback: this.callbacks.OnBeforeLinkFeedback,
       OnAfterLinkFeedback: (args) => {
         this.callbacks.OnAfterLinkFeedback?.(args);
         if (args.Success) {
-          if (args.Feedback === 'Dismiss') {
-            this.markLinkStateLocally(args.LinkID, 'Dismissed');
-          } else if (args.Feedback === 'Confirm') {
-            this.markLinkStateLocally(args.LinkID, 'Confirmed');
+          const feedback = args.Feedback;
+          if (feedback !== 'Correct') {
+            this.data.Threads = this.data.Threads.map(thread =>
+              InboxIdsEqual(thread.ID, selectedThread?.ID)
+                ? ApplyInboxMentionFeedback(thread, args.LinkID, feedback) : thread);
+            this.relatedContextBridge?.Invalidate();
+            this.syncView(false);
           }
           this.pushToast(`Link ${args.Feedback.toLowerCase()}ed.`, 'info');
         } else {
@@ -1401,6 +1428,7 @@ export class MJInboxWorkspaceController {
     this.relatedContextBridge?.Sync(
       selectedThread?.ID ?? null,
       Boolean(this.layoutPrefs.InspectorCollapsed),
+      selectedThread ? CollectInboxRecordLinks(selectedThread) : [],
     );
 
     const requireExternalConfirm = this.resolveRequireExternalConfirmation();
@@ -2513,6 +2541,7 @@ export class MJInboxWorkspaceController {
     if (isOpen) {
       this.inspectorWasOpenBeforePreview = !this.layoutPrefs.InspectorCollapsed;
     } else {
+      this.semanticPreviewOpen = false;
       this.isAttachmentPreviewExpandedWidth = false;
       if (this.previewPaneSavedWidthPx !== null) {
         this.layoutPrefs = NormalizeInboxLayoutPrefs(
@@ -3682,24 +3711,6 @@ export class MJInboxWorkspaceController {
     });
     this.ensureValidSelection();
     this.syncView(prevSelected !== this.streamState.SelectedThreadID);
-  }
-
-  private markLinkStateLocally(linkID: string, nextState: InboxEntityLinkModel['State']): void {
-    const update = (link: InboxEntityLinkModel): InboxEntityLinkModel =>
-      InboxIdsEqual(link.ID, linkID) ? { ...link, State: nextState } : link;
-    this.data.Threads = this.data.Threads.map(thread => ({
-      ...thread,
-      EntityLinks: thread.EntityLinks.map(update),
-      RecordLinks: thread.RecordLinks?.map(update),
-      EntityReferences: thread.EntityReferences?.map(update),
-      Messages: thread.Messages.map(message => ({
-        ...message,
-        EntityLinks: message.EntityLinks?.map(update),
-        RecordLinks: message.RecordLinks?.map(update),
-        EntityReferences: message.EntityReferences?.map(update),
-      })),
-    }));
-    this.syncView(false);
   }
 
   private handleSendSuccessToast(

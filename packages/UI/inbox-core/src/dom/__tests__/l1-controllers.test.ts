@@ -5343,25 +5343,30 @@ describe('L1 Vanilla DOM Inbox Controllers (All 8)', () => {
       expect(feedbackSpy).toHaveBeenCalledWith('link-1', 'Dismiss');
       expect(host.querySelector('[data-mj-ui-name="MJRecordPreviewPopoverController"]')).toBeNull();
 
+      // Dismiss unwraps the trigger. Reload the active fixture before testing navigation.
+      expect(pill.isConnected).toBe(false);
+      ctrl.Update({ Thread: threadWithActiveLink });
+      const activePill = host.querySelector<HTMLButtonElement>('[data-testid="inbox-inline-link-link-1"]')!;
+
       // F-7: Title click -> OpenInNewTab=false; New-tab button, Ctrl+click, middle-click -> OpenInNewTab=true
-      pill.click();
+      activePill.click();
       await flushMicrotasks();
       host.querySelector<HTMLButtonElement>('.mj-record-preview-title-link')!.click();
       expect(openSpy).toHaveBeenLastCalledWith(expect.objectContaining({ OpenInNewTab: false }));
 
-      pill.click();
+      activePill.click();
       await flushMicrotasks();
       host.querySelector<HTMLButtonElement>('.mj-record-preview-new-tab-btn')!.click();
       expect(openSpy).toHaveBeenLastCalledWith(expect.objectContaining({ OpenInNewTab: true }));
 
-      pill.click();
+      activePill.click();
       await flushMicrotasks();
       host
         .querySelector<HTMLButtonElement>('.mj-record-preview-title-link')!
         .dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true, ctrlKey: true }));
       expect(openSpy).toHaveBeenLastCalledWith(expect.objectContaining({ OpenInNewTab: true }));
 
-      pill.click();
+      activePill.click();
       await flushMicrotasks();
       host
         .querySelector<HTMLButtonElement>('.mj-record-preview-title-link')!
@@ -5370,7 +5375,7 @@ describe('L1 Vanilla DOM Inbox Controllers (All 8)', () => {
 
       // F-10: Nested Preview RecordID mismatch exits Loading cleanly with 'Preview unavailable.'
       resolveMode = 'mismatch';
-      pill.click();
+      activePill.click();
       await flushMicrotasks();
       const mismatchPop = host.querySelector<HTMLElement>('[data-mj-ui-name="MJRecordPreviewPopoverController"]')!;
       expect(mismatchPop.querySelector('.mj-record-preview-loading')).toBeNull();

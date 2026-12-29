@@ -19198,6 +19198,9 @@ importers:
       '@memberjunction/ai-reranker':
         specifier: 6.3.0-edge.7
         version: link:../AI/Reranker
+      '@memberjunction/ai-segmentation':
+        specifier: 6.3.0-edge.7
+        version: link:../AI/Segmentation
       '@memberjunction/ai-siliconflow':
         specifier: 6.3.0-edge.7
         version: link:../AI/Providers/SiliconFlow
@@ -19240,6 +19243,9 @@ importers:
       '@memberjunction/content-autotagging':
         specifier: 6.3.0-edge.7
         version: link:../ContentAutotagging
+      '@memberjunction/content-pipeline':
+        specifier: 6.3.0-edge.7
+        version: link:../ContentPipeline/engine
       '@memberjunction/core':
         specifier: 6.3.0-edge.7
         version: link:../MJCore
@@ -19276,6 +19282,9 @@ importers:
       '@memberjunction/health':
         specifier: 6.3.0-edge.7
         version: link:../Health
+      '@memberjunction/inbox-server':
+        specifier: 6.3.0-edge.7
+        version: link:../Communication/inbox-server
       '@memberjunction/integration-engine':
         specifier: 6.3.0-edge.7
         version: link:../Integration/engine

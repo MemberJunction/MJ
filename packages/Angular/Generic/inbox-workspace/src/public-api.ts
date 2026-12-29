@@ -34,3 +34,4 @@ export {
   MJInboxRecordTimelineComponent,
   TimelineThreadOpenRequestedEventArgs,
 } from './lib/mj-inbox-record-timeline.component';
+export type { InboxDocumentUrlProvider } from './lib/inbox-document-preview';

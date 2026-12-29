@@ -3312,6 +3312,17 @@
           "primaryKey": {
             "ID": "D81DE945-287D-47B7-87CC-53E9B8BA5FED"
           }
+        },
+        {
+          "fields": {
+            "SuiteID": "@parent:ID",
+            "TestID": "@lookup:MJ: Tests.Name=IT254 - Inbox Semantic Mentions and Personal Graph Feedback",
+            "Sequence": 49,
+            "Status": "Active"
+          },
+          "primaryKey": {
+            "ID": "91B70057-FF06-48E1-BA36-C7E2C9938FF8"
+          }
         }
       ]
     },
@@ -3734,6 +3745,17 @@
           },
           "primaryKey": {
             "ID": "188F9DA0-E587-48F8-A6F9-95521E05D7A9"
+          }
+        },
+        {
+          "fields": {
+            "SuiteID": "@parent:ID",
+            "TestID": "@lookup:MJ: Tests.Name=IT255 - Inbox Semantic Mentions with Gemini Decision 2",
+            "Sequence": 19,
+            "Status": "Active"
+          },
+          "primaryKey": {
+            "ID": "A21FD32E-EB2E-482B-B1FA-E4EE168874B7"
           }
         }
       ]

@@ -1112,8 +1112,27 @@ export interface InboxTextQuoteAnchor {
   EndOffset: number;
 }
 
+export type InboxMentionOrigin = 'DeterministicT0' | 'SemanticSpan';
+export type InboxMentionVisualCategory = 'EntityRecord' | 'DocumentOrPolicy' | 'SimilarOrCommitment';
+
+/** Authorized display hints. Storage coordinates are identifiers, never access grants. */
+export interface InboxMentionPresentation<TTargetKind extends string = string, TRelation extends string = string> {
+  SourceOrigin?: InboxMentionOrigin;
+  VisualCategory?: InboxMentionVisualCategory;
+  TargetKind?: TTargetKind;
+  RelationType?: TRelation;
+  Rationale?: string | null;
+  IsConfirmed?: boolean;
+  IsAIMatched?: boolean;
+  TargetTypeLabel?: string | null;
+  TargetIcon?: string | null;
+  StorageAccountID?: string | null;
+  StorageObjectID?: string | null;
+  StoragePath?: string | null;
+}
+
 /** Principal-bound inline entity link (`MJ: Inbox Entity Links`). */
-export interface InboxEntityLinkModel {
+export interface InboxEntityLinkModel extends InboxMentionPresentation {
   ID: string;
   ThreadID: string;
   MessageID?: string | null;
@@ -1131,7 +1150,8 @@ export interface InboxEntityLinkModel {
 }
 
 /** Live RLS/FLS-verified entity hovercard payload. */
-export interface InboxHovercardModel {
+export interface InboxHovercardModel extends InboxMentionPresentation {
+  LinkID?: string;
   Allowed: boolean;
   EntityID: string;
   EntityName: string;

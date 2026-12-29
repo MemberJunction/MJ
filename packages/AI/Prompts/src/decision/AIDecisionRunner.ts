@@ -203,7 +203,9 @@ export class AIDecisionRunner extends BaseModelRunner {
       const state = resolved.State;
       const selectionInfo = this.buildSelectionInfo(prompt, candidates, selection);
       promptRun = await this.CreateRunRecord(prompt, selected.model, params, startTime, selected.vendorId, selectionInfo, run => {
-        run.Messages = JSON.stringify({ State: state, Questions: params.Questions, ...DescribeDecisionMediaForRun(params.Media) });
+        run.Messages = params.OmitResultAndMessagesInRunLog
+          ? '{}'
+          : JSON.stringify({ State: state, Questions: params.Questions, ...DescribeDecisionMediaForRun(params.Media) });
       });
       const run = await this.runDecision(prompt, params, candidates, selection, state, promptRun);
       const endTime = new Date();
@@ -213,7 +215,7 @@ export class AIDecisionRunner extends BaseModelRunner {
     } catch (err: unknown) {
       const message = err instanceof Error ? err.message : String(err);
       if (promptRun) {
-        await this.finalizeFailedRun(promptRun, message, startTime);
+        await this.finalizeFailedRun(promptRun, params.OmitResultAndMessagesInRunLog ? '[redacted]' : message, startTime);
       }
       return this.failedRunResult(message, startTime, promptRun, selected, params);
     }
@@ -573,13 +575,13 @@ export class AIDecisionRunner extends BaseModelRunner {
       !decisionResult.success &&
       (params.cancellationToken?.aborted === true || this.IsCallerCancellation(decisionResult.errorInfo));
     await this.FinalizeRunRecord(promptRun, decisionResult.success, endTime, executionTimeMS, run => {
-      run.Result = JSON.stringify(decisionResult.Answers ?? {});
+      run.Result = params.OmitResultAndMessagesInRunLog ? '{}' : JSON.stringify(decisionResult.Answers ?? {});
       if (decisionResult.ResolvedModel) {
         run.ModelSpecificResponseDetails = JSON.stringify({ ResolvedModel: decisionResult.ResolvedModel });
       }
       this.applyUsage(run, decisionRun);
       if (!decisionResult.success && decisionResult.errorMessage) {
-        run.ErrorMessage = decisionResult.errorMessage;
+        run.ErrorMessage = params.OmitResultAndMessagesInRunLog ? '[redacted]' : decisionResult.errorMessage;
       }
       if (isCallerCancelled) {
         run.Status = 'Cancelled';

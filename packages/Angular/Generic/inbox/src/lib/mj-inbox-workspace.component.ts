@@ -34,6 +34,7 @@ import {
   InboxViewStateChangedEventArgs,
   OpenConnectedAccountsRequestedEventArgs,
   RecordOpenRequestedEventArgs,
+  type InboxEntityLinkModel,
   type InboxStreamFilterState,
   type InboxViewKey,
   type InboxWorkspaceData,
@@ -41,6 +42,7 @@ import {
 } from '@memberjunction/inbox-core';
 import {
   MJInboxWorkspaceController,
+  type InboxAttachmentPreviewItem,
   type InboxWorkspaceControllerCallbacks,
 } from '@memberjunction/inbox-core/dom';
 
@@ -165,6 +167,7 @@ export class MJInboxWorkspaceComponent implements AfterViewInit, OnDestroy {
   @Output() public readonly AfterRuleSave = new EventEmitter<AfterRuleSaveEventArgs>();
   @Output() public readonly BeforeGovernanceSave = new EventEmitter<BeforeGovernanceSaveEventArgs>();
   @Output() public readonly AfterGovernanceSave = new EventEmitter<AfterGovernanceSaveEventArgs>();
+  @Output() public readonly SemanticDocumentOpenRequested = new EventEmitter<InboxEntityLinkModel>();
   @Output() public readonly RecordOpenRequested = new EventEmitter<RecordOpenRequestedEventArgs>();
   @Output() public readonly OpenConnectedAccountsRequested =
     new EventEmitter<OpenConnectedAccountsRequestedEventArgs>();
@@ -213,6 +216,10 @@ export class MJInboxWorkspaceComponent implements AfterViewInit, OnDestroy {
 
   public OpenComposeModal(): void {
     this.controller?.OpenComposeModal();
+  }
+
+  public OpenDocumentInPreviewPane(item: InboxAttachmentPreviewItem): boolean {
+    return this.controller?.OpenDocumentInPreviewPane(item) ?? false;
   }
 
   public OpenSearchModal(): void {
@@ -315,6 +322,10 @@ export class MJInboxWorkspaceComponent implements AfterViewInit, OnDestroy {
       OnAfterGovernanceSave: (e) => {
         cb.OnAfterGovernanceSave?.(e);
         this.AfterGovernanceSave.emit(e);
+      },
+      OnOpenSemanticDocumentPreview: (link, card) => {
+        this.SemanticDocumentOpenRequested.emit(link);
+        return cb.OnOpenSemanticDocumentPreview?.(link, card) ?? false;
       },
       OnRecordOpenRequested: (e) => {
         cb.OnRecordOpenRequested?.(e);
