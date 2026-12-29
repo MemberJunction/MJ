@@ -26,6 +26,8 @@ SELECT
             cd.ID as id,
             cd.Role as role,
             cd.Message as message,
+            cd.ExternalID as externalId,
+            cd.SourceTypeID as sourceTypeId,
             cd.__mj_CreatedAt as createdAt,
             cdr.Rating as rating,
             cdr.Comments as ratingComment
@@ -34,6 +36,7 @@ SELECT
             ON cdr.ConversationDetailID = cd.ID
         WHERE cd.ConversationID = c.ID
         AND cd.Status = 'Complete'
+        AND (cd.ExternalID IS NULL OR LOWER(LTRIM(RTRIM(cd.ExternalID))) NOT LIKE 'untrusted_external:%')
         ORDER BY cd.__mj_CreatedAt ASC
         FOR JSON PATH
     ) as MessagesJSON,
@@ -66,6 +69,7 @@ FROM [__mj].[vwConversations] c
 WHERE EXISTS (
     SELECT 1 FROM [__mj].[vwConversationDetails] cd_new
     WHERE cd_new.ConversationID = c.ID
+    AND (cd_new.ExternalID IS NULL OR LOWER(LTRIM(RTRIM(cd_new.ExternalID))) NOT LIKE 'untrusted_external:%')
     {% if since %}
     AND cd_new.__mj_CreatedAt >= {{ since | sqlDate }}
     {% endif %}

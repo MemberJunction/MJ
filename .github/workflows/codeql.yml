@@ -158,7 +158,12 @@ jobs:
   analyze:
     name: Analyze (${{ matrix.id }})
     needs: plan
-    runs-on: ubuntu-latest
+    # If a larger GitHub-hosted runner is available, set its name in this repository
+    # variable. Keep forks and the other matrix entries on the standard runner.
+    runs-on: >-
+      ${{ matrix.id == 'js-rest' &&
+          (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) &&
+          vars.MJ_CODEQL_JS_REST_RUNNER || 'ubuntu-latest' }}
     timeout-minutes: 60         # longest measured full scan is under 16 minutes
 
     # Per-analysis concurrency. A superseded run is cancelled for everything except

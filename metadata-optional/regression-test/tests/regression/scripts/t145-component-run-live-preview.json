@@ -1,0 +1,97 @@
+{
+  "TestId": "3667BD60-03DF-4679-B669-AD3BF00044B7",
+  "AppBuildHash": "",
+  "AppVersion": "",
+  "GoalHash": "b589e0a5",
+  "RecordedAt": "2026-12-26T23:50:34.559Z",
+  "Viewport": {
+    "Width": 1280,
+    "Height": 720
+  },
+  "Variables": [],
+  "Steps": [
+    {
+      "Instruction": "There is a 'Welcome to MemberJunction' tour modal blocking the interface. I will click 'Not now' to dismiss it so I can interact with the Component Studio.",
+      "UrlBefore": "http://localhost:4200/app/component-studio/Components",
+      "Action": {
+        "Method": "click",
+        "Button": "left",
+        "ClickCount": 1,
+        "Target": {
+          "Role": "button",
+          "Name": "Not now",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/mj-tour-host[1]/mj-tour-overlay-presenter[1]/div[2]/div[1]/mj-tour-modal-step[1]/div[1]/div[2]/div[2]/button[2]",
+          "Scope": "dialog:Welcome to MemberJunction",
+          "BoundingBox": {
+            "XMin": 604,
+            "YMin": 461,
+            "XMax": 692,
+            "YMax": 505
+          }
+        }
+      },
+      "Precondition": {
+        "WaitForTarget": true,
+        "ReadyBeacon": false,
+        "UrlPattern": "http://localhost:4200/app/component-studio/Components"
+      }
+    },
+    {
+      "Instruction": "The welcome modal is dismissed. I will click the first component card 'AccountingPeriodHealthWidget' in the left browser to expand it.",
+      "UrlBefore": "http://localhost:4200/app/component-studio/Components",
+      "Action": {
+        "Method": "click",
+        "Button": "left",
+        "ClickCount": 1,
+        "Target": {
+          "Role": "mj-card",
+          "Name": "AccountingPeriodHealthWidget\nv1.0.0\nPUBLISHED\nAccounting / Widgets",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[1]/div[1]/mj-component-studio-resource[1]/div[1]/mj-component-studio-dashboard[1]/div[1]/div[2]/div[1]/mj-component-browser[1]/div[1]/div[3]/mj-card[1]",
+          "BoundingBox": {
+            "XMin": 10,
+            "YMin": 315,
+            "XMax": 329,
+            "YMax": 420
+          }
+        }
+      },
+      "Precondition": {
+        "WaitForTarget": true,
+        "ReadyBeacon": false,
+        "UrlPattern": "http://localhost:4200/app/component-studio/Components"
+      }
+    },
+    {
+      "Instruction": "The AccountingPeriodHealthWidget card is now expanded and its blue 'Run' button [20] is visible. I will click 'Run' to mount and render the component in the center Preview pane.",
+      "UrlBefore": "http://localhost:4200/app/component-studio/Components",
+      "Action": {
+        "Method": "click",
+        "Button": "left",
+        "ClickCount": 1,
+        "Target": {
+          "Role": "button",
+          "Name": "Run",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[1]/div[1]/mj-component-studio-resource[1]/div[1]/mj-component-studio-dashboard[1]/div[1]/div[2]/div[1]/mj-component-browser[1]/div[1]/div[3]/mj-card[1]/div[2]/div[3]/button[1]",
+          "BoundingBox": {
+            "XMin": 35,
+            "YMin": 580,
+            "XMax": 127,
+            "YMax": 624
+          }
+        }
+      },
+      "Precondition": {
+        "WaitForTarget": true,
+        "ReadyBeacon": false,
+        "UrlPattern": "http://localhost:4200/app/component-studio/Components"
+      }
+    }
+  ],
+  "GoalPostconditions": [
+    {
+      "Kind": "url",
+      "UrlPattern": "http://localhost:4200/app/component-studio/Components?componentId={uuid}",
+      "Description": "final URL of the passing run"
+    }
+  ]
+}

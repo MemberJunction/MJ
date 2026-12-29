@@ -45,7 +45,13 @@ describe('IntegrationDeleteConnection removes the per-connection catalog before 
   });
 
   it('selects the fields by the objects of THIS connection only', () => {
-    expect(BODY).toMatch(/ExtraFilter: `CompanyIntegrationID='\$\{companyIntegrationID\}'`,\s*ResultType: 'entity_object',\s*\}, sysUser\);\s*const perConnectionObjects/);
+    expect(BODY).toMatch(/ExtraFilter: `CompanyIntegrationID='\$\{companyIntegrationID\}'`,\s*ResultType: 'entity_object',[^}]*\}, sysUser\);\s*const perConnectionObjects/);
     expect(BODY).toMatch(/ExtraFilter: `CompanyIntegrationObjectID IN \(\$\{objectIDs\}\)`/);
+  });
+
+  it('reads every catalog row, past the entity row cap, so no field is left to block the object deletes', () => {
+    const catalogReads = BODY.match(/rv\.RunView<BaseEntity>\(\{\s*EntityName: 'MJ: Company Integration Object(?:s| Fields)',[\s\S]*?\}, sysUser\);/g) ?? [];
+    expect(catalogReads).toHaveLength(2);
+    for (const read of catalogReads) expect(read).toMatch(/IgnoreMaxRows: true/);
   });
 });

@@ -374,10 +374,16 @@ For real-world examples of this pattern in the codebase:
 
 ---
 
-## Related Documentation
-
+## Related Guides & Package References
 - [migrations/CLAUDE.md](../migrations/CLAUDE.md) — Migration content rules and checklist
 - [metadata/CLAUDE.md](../metadata/CLAUDE.md) — Metadata file authoring (`@lookup`, `@file`, JSONType)
 - [JSONType Guide](JSONTYPE_GUIDE.md) — live typed accessors and opt-in `@mjValidate` / `@CHECK` validation
 - [templates/claude-pack/core/06-codegen-contract.md](../templates/claude-pack/core/06-codegen-contract.md) — What CodeGen owns vs. what you own
 - [templates/claude-pack/core/07-migrations-basics.md](../templates/claude-pack/core/07-migrations-basics.md) — Migration formatting basics
+- [Schema and Code Authoring Guide](SCHEMA_AND_CODE_AUTHORING_GUIDE.md) — Design guidelines for schema and code changes
+- [PostgreSQL Migration Glossary](PG_MIGRATION_GLOSSARY.md) — SQL Server → PostgreSQL migration term and construct mapping
+- [Release Metadata Migrations Guide](RELEASE_METADATA_MIGRATIONS_GUIDE.md) — Shipping `metadata/` changes as release migrations
+- [PostgreSQL Schema Casing & Canonical Class Names](POSTGRES_SCHEMA_CASING_GUIDE.md) — Cross-dialect casing rules for CodeGen output
+- [Serverless Database Auto-Pause Guide](SERVERLESS_DATABASE_AUTO_PAUSE_GUIDE.md) — Handling auto-paused databases during workflows
+- [`packages/CodeGenLib/README.md`](../packages/CodeGenLib/README.md) — CodeGen package documentation
+- [`packages/MetadataSync/README.md`](../packages/MetadataSync/README.md) — `mj sync push` / `pull` CLI reference

@@ -9,6 +9,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 const mockRunViewImpl = vi.fn();
 const mockGetEntityObject = vi.fn();
+const mockGetSystemUser = vi.fn();
 const mockEntities: Array<{ ID: string; Name: string }> = [];
 const mockCreateShareNotification = vi.fn();
 
@@ -25,26 +26,84 @@ const TEST_AUDIT_LOG_TYPE_IDS: Record<string, string> = {
   'List Invitation Revoked':  '22222222-2222-2222-2222-222222222225',
 };
 
+type MockFieldValue = string | number | boolean | Date | null | undefined;
+
+interface MockShareNotificationArg {
+  Provider?: object;
+  ContextUser?: object;
+  GrantorUserID?: string;
+  GranteeUserID?: string;
+  ResourceTypeLabel?: string;
+  ResourceTypeName?: string;
+  ResourceName?: string | null;
+  ResourceRecordID?: string;
+  PermissionLevel?: string;
+  ActionsSummary?: string;
+  ExtraConfiguration?: Record<string, MockFieldValue>;
+}
+
+interface MockRunViewParams {
+  EntityName?: string;
+  ExtraFilter?: string;
+  Fields?: string[];
+  ResultType?: string;
+}
+
+interface MockUser {
+  ID: string;
+  Name?: string | null;
+  Email?: string | null;
+  Type?: string | null;
+  UserRoles?: Array<{ RoleID?: string; Role?: string }>;
+}
+
 vi.mock('@memberjunction/core', () => {
   class CompositeKey {
-    KeyValuePairs: Array<{ FieldName: string; Value: unknown }> = [];
+    KeyValuePairs: Array<{ FieldName: string; Value: MockFieldValue }> = [];
     ToConcatenatedString() {
       return this.KeyValuePairs.map((kv) => `${kv.FieldName}|${kv.Value}`).join('||');
     }
   }
+  class UserRoleInfo {
+    UserID: string | null = null;
+    RoleID: string | null = null;
+    Role: string | null = null;
+    constructor(initData?: Record<string, unknown>) {
+      if (initData) {
+        Object.assign(this, initData);
+      }
+    }
+  }
+  class UserInfo {
+    ID: string = '';
+    Name: string | null = null;
+    Email: string | null = null;
+    Type: string | null = null;
+    UserRoles: UserRoleInfo[] = [];
+    constructor(_md?: unknown, initData?: Record<string, unknown>) {
+      if (initData) {
+        const { UserRoles, ...rest } = initData;
+        Object.assign(this, rest);
+        if (Array.isArray(UserRoles)) {
+          this.UserRoles = UserRoles as UserRoleInfo[];
+        }
+      }
+    }
+  }
   class RunView {
-    constructor(_p?: unknown) {}
+    constructor(_p?: object) {}
     static FromMetadataProvider() {
       return new RunView();
     }
     static async GetEntityNameFromRunViewParams() {
       return 'Contacts';
     }
-    RunView(params: unknown) {
-      return mockRunViewImpl(params);
+    RunView(params: MockRunViewParams, contextUser?: MockUser) {
+      return mockRunViewImpl(params, contextUser);
     }
   }
   class Metadata {
+    static Provider = { ProviderType: 'Database' };
     get Entities() {
       return mockEntities;
     }
@@ -54,18 +113,33 @@ vi.mock('@memberjunction/core', () => {
     EntityByID(id: string) {
       return mockEntities.find((e) => e.ID === id);
     }
-    GetEntityObject(entityName: string) {
-      return mockGetEntityObject(entityName);
+    GetEntityObject(entityName: string, contextUser?: MockUser) {
+      return mockGetEntityObject(entityName, contextUser);
     }
   }
+  const WellKnownUserSource = {
+    Instance: {
+      GetSystemUser: (provider: unknown) => mockGetSystemUser(provider),
+    },
+  };
   return {
     CompositeKey,
     Metadata,
     RunView,
+    UserInfo,
+    UserRoleInfo,
+    WellKnownUserSource,
     LogError: () => {},
     LogStatus: () => {},
   };
 });
+
+vi.mock('@memberjunction/global', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('@memberjunction/global')>();
+  return actual;
+});
+
+const mockConsumeEntityShareNotificationDispatched = vi.fn().mockReturnValue(false);
 
 vi.mock('@memberjunction/core-entities', () => ({
   MJAuditLogEntity: class {},
@@ -73,7 +147,8 @@ vi.mock('@memberjunction/core-entities', () => ({
   MJListInvitationEntity: class {},
   MJResourcePermissionEntity: class {},
   MJUserEntity: class {},
-  CreateShareNotification: (input: unknown) => mockCreateShareNotification(input),
+  ConsumeEntityShareNotificationDispatched: (entity: object) => mockConsumeEntityShareNotificationDispatched(entity),
+  CreateShareNotification: (input: MockShareNotificationArg) => mockCreateShareNotification(input),
   // ListSharing resolves resource-type / audit-log-type IDs by name through
   // these singleton engines. The mocks return test stand-in IDs so
   // assertions compare against deterministic values without pulling in the
@@ -99,8 +174,21 @@ import { ListSharing } from '../ListSharing';
 const CTX_USER = { ID: 'user-grantor', Name: 'Grantor', Email: 'grantor@x', UserRoles: [] };
 const LIST_ENTITY = { ID: 'list-entity-id', Name: 'MJ: Lists' };
 
-function makeMockPermission(overrides: Record<string, unknown> = {}) {
-  const state: Record<string, unknown> = {
+interface MockPermissionState {
+  ID: string;
+  ResourceTypeID: string;
+  ResourceRecordID: string;
+  Type: string;
+  UserID: string | null;
+  RoleID: string | null;
+  PermissionLevel: string | null;
+  Status: string;
+  SharedByUserID: string | null;
+  __mj_CreatedAt: Date;
+}
+
+function makeMockPermission(overrides: Partial<MockPermissionState> = {}) {
+  const state: MockPermissionState = {
     ID: 'perm-new',
     ResourceTypeID: '',
     ResourceRecordID: '',
@@ -120,28 +208,39 @@ function makeMockPermission(overrides: Record<string, unknown> = {}) {
     LatestResult: { CompleteMessage: '' },
     get ID() { return state.ID; },
     get ResourceTypeID() { return state.ResourceTypeID; },
-    set ResourceTypeID(v: unknown) { state.ResourceTypeID = v; },
+    set ResourceTypeID(v: string) { state.ResourceTypeID = v; },
     get ResourceRecordID() { return state.ResourceRecordID; },
-    set ResourceRecordID(v: unknown) { state.ResourceRecordID = v; },
+    set ResourceRecordID(v: string) { state.ResourceRecordID = v; },
     get Type() { return state.Type; },
-    set Type(v: unknown) { state.Type = v; },
+    set Type(v: string) { state.Type = v; },
     get UserID() { return state.UserID; },
-    set UserID(v: unknown) { state.UserID = v; },
+    set UserID(v: string | null) { state.UserID = v; },
     get RoleID() { return state.RoleID; },
-    set RoleID(v: unknown) { state.RoleID = v; },
+    set RoleID(v: string | null) { state.RoleID = v; },
     get PermissionLevel() { return state.PermissionLevel; },
-    set PermissionLevel(v: unknown) { state.PermissionLevel = v; },
+    set PermissionLevel(v: string | null) { state.PermissionLevel = v; },
     get Status() { return state.Status; },
-    set Status(v: unknown) { state.Status = v; },
+    set Status(v: string) { state.Status = v; },
     get SharedByUserID() { return state.SharedByUserID; },
-    set SharedByUserID(v: unknown) { state.SharedByUserID = v; },
+    set SharedByUserID(v: string | null) { state.SharedByUserID = v; },
     get __mj_CreatedAt() { return state.__mj_CreatedAt; },
     _state: state,
   };
 }
 
-function makeMockInvitation(overrides: Record<string, unknown> = {}) {
-  const state: Record<string, unknown> = {
+interface MockInvitationState {
+  ID: string;
+  ListID: string;
+  Email: string;
+  Role: string;
+  Token: string;
+  ExpiresAt: Date;
+  CreatedByUserID: string;
+  Status: string;
+}
+
+function makeMockInvitation(overrides: Partial<MockInvitationState> = {}) {
+  const state: MockInvitationState = {
     ID: 'inv-new',
     ListID: '',
     Email: '',
@@ -159,19 +258,19 @@ function makeMockInvitation(overrides: Record<string, unknown> = {}) {
     LatestResult: { CompleteMessage: '' },
     get ID() { return state.ID; },
     get ListID() { return state.ListID; },
-    set ListID(v: unknown) { state.ListID = v; },
+    set ListID(v: string) { state.ListID = v; },
     get Email() { return state.Email; },
-    set Email(v: unknown) { state.Email = v; },
+    set Email(v: string) { state.Email = v; },
     get Role() { return state.Role; },
-    set Role(v: unknown) { state.Role = v; },
+    set Role(v: string) { state.Role = v; },
     get Token() { return state.Token; },
-    set Token(v: unknown) { state.Token = v; },
+    set Token(v: string) { state.Token = v; },
     get ExpiresAt() { return state.ExpiresAt; },
-    set ExpiresAt(v: unknown) { state.ExpiresAt = v; },
+    set ExpiresAt(v: Date) { state.ExpiresAt = v; },
     get CreatedByUserID() { return state.CreatedByUserID; },
-    set CreatedByUserID(v: unknown) { state.CreatedByUserID = v; },
+    set CreatedByUserID(v: string) { state.CreatedByUserID = v; },
     get Status() { return state.Status; },
-    set Status(v: unknown) { state.Status = v; },
+    set Status(v: string) { state.Status = v; },
     _state: state,
   };
 }
@@ -195,10 +294,14 @@ describe('ListSharing', () => {
   beforeEach(() => {
     mockRunViewImpl.mockReset();
     mockGetEntityObject.mockReset();
+    mockGetSystemUser.mockReset();
+    mockGetSystemUser.mockResolvedValue(null);
     mockEntities.length = 0;
     mockEntities.push(LIST_ENTITY);
     mockCreateShareNotification.mockReset();
     mockCreateShareNotification.mockResolvedValue(true);
+    mockConsumeEntityShareNotificationDispatched.mockReset();
+    mockConsumeEntityShareNotificationDispatched.mockReturnValue(false);
   });
 
   describe('Share', () => {
@@ -236,7 +339,30 @@ describe('ListSharing', () => {
         GrantorUserID: CTX_USER.ID,
         GranteeUserID: 'recipient-user',
         ResourceTypeName: 'Lists',
+        PermissionLevel: 'Edit',
       });
+    });
+
+    it('skips duplicate dispatch when MJResourcePermissionEntityExtended.Save already emitted the notification', async () => {
+      const auditLog = makeMockAuditLog();
+      const permission = makeMockPermission();
+      mockConsumeEntityShareNotificationDispatched.mockReturnValueOnce(true);
+      mockGetEntityObject.mockImplementation(async (entityName: string) => {
+        if (entityName === 'MJ: Audit Logs') return auditLog;
+        if (entityName === 'MJ: Resource Permissions') return permission;
+        throw new Error(`unexpected ${entityName}`);
+      });
+      mockRunViewImpl.mockResolvedValue({ Success: true, Results: [], RowCount: 0 });
+
+      const sharing = new ListSharing(CTX_USER as never);
+      const result = await sharing.Share({
+        ListID: 'list-1',
+        Target: { kind: 'user', userId: 'recipient-user' },
+        PermissionLevel: 'View',
+      });
+
+      expect(result.Success).toBe(true);
+      expect(mockCreateShareNotification).not.toHaveBeenCalled();
     });
 
     it('reuses an existing permission row (idempotent)', async () => {
@@ -495,6 +621,289 @@ describe('ListSharing', () => {
       const result = await sharing.AcceptInvitation('t');
       expect(result.ResultCode).toBe('EMAIL_RECIPIENT_NOT_FOUND');
     });
+
+    it('upgrades an existing permission row as the inviter so the resource-permission owner gate allows the save', async () => {
+      const ownerId = '10000000-0000-4000-8000-000000000010';
+      const invitee: MockUser = {
+        ID: '10000000-0000-4000-8000-000000000020',
+        Name: 'Invitee User',
+        Email: 'invitee@example.com',
+        Type: 'User',
+        UserRoles: [],
+      };
+      const auditLog = makeMockAuditLog();
+      const existingPermission = makeMockPermission({
+        ID: 'perm-existing-1',
+        ResourceTypeID: TEST_LIST_RESOURCE_TYPE_ID,
+        ResourceRecordID: 'list-1',
+        Type: 'User',
+        UserID: invitee.ID,
+        PermissionLevel: 'View',
+        Status: 'Approved',
+        SharedByUserID: ownerId,
+      });
+      let permissionSaveContextUser: MockUser | undefined;
+      existingPermission.Save.mockImplementation(async () => {
+        const isListOwner = permissionSaveContextUser?.ID === ownerId;
+        const isOwnerType = permissionSaveContextUser?.Type?.toLowerCase() === 'owner';
+        if (!isListOwner && !isOwnerType) {
+          existingPermission.LatestResult = { CompleteMessage: 'Only the owner can share this resource.' };
+          return false;
+        }
+        return true;
+      });
+      const invitation = makeMockInvitation({
+        ID: 'inv-upgrade-1',
+        ListID: 'list-1',
+        Email: 'invitee@example.com',
+        Role: 'Editor',
+        Status: 'Pending',
+        CreatedByUserID: ownerId,
+        ExpiresAt: new Date(Date.now() + 60_000),
+      });
+
+      mockGetEntityObject.mockImplementation(async (entityName: string) => {
+        if (entityName === 'MJ: Audit Logs') return auditLog;
+        throw new Error(`unexpected ${entityName}`);
+      });
+      mockRunViewImpl.mockImplementation(async (params: MockRunViewParams, contextUser?: MockUser) => {
+        if (params.EntityName === 'MJ: List Invitations') {
+          return { Success: true, Results: [invitation], RowCount: 1 };
+        }
+        if (params.EntityName === 'MJ: Users') {
+          return {
+            Success: true,
+            Results: [{ ID: ownerId, Name: 'List Owner', Email: 'owner@example.com', Type: 'User' }],
+            RowCount: 1,
+          };
+        }
+        if (params.EntityName === 'MJ: User Roles') {
+          return {
+            Success: true,
+            Results: [{ UserID: ownerId, RoleID: 'role-ui', Role: 'UI' }],
+            RowCount: 1,
+          };
+        }
+        if (params.EntityName === 'MJ: Resource Permissions') {
+          permissionSaveContextUser = contextUser;
+          return { Success: true, Results: [existingPermission], RowCount: 1 };
+        }
+        return { Success: true, Results: [], RowCount: 0 };
+      });
+
+      const sharing = new ListSharing(invitee as never);
+      const result = await sharing.AcceptInvitation('upgrade-token');
+
+      expect(result.Success).toBe(true);
+      expect(result.PermissionID).toBe('perm-existing-1');
+      expect(permissionSaveContextUser?.ID).toBe(ownerId);
+      expect(existingPermission._state.PermissionLevel).toBe('Edit');
+      expect(existingPermission._state.Status).toBe('Approved');
+      expect(invitation._state.Status).toBe('Accepted');
+      expect(mockCreateShareNotification).not.toHaveBeenCalled();
+    });
+
+    it('creates a new permission row as the inviter with SharedByUserID set to the inviter', async () => {
+      const ownerId = '10000000-0000-4000-8000-000000000010';
+      const invitee: MockUser = {
+        ID: '10000000-0000-4000-8000-000000000020',
+        Name: 'Invitee User',
+        Email: 'invitee@example.com',
+        Type: 'User',
+        UserRoles: [],
+      };
+      const auditLog = makeMockAuditLog();
+      const newPermission = makeMockPermission();
+      let createContextUser: MockUser | undefined;
+      newPermission.Save.mockImplementation(async () => {
+        if (createContextUser?.ID !== ownerId) {
+          newPermission.LatestResult = { CompleteMessage: 'Only the owner can share this resource.' };
+          return false;
+        }
+        return true;
+      });
+      const invitation = makeMockInvitation({
+        ID: 'inv-create-1',
+        ListID: 'list-1',
+        Email: 'invitee@example.com',
+        Role: 'Viewer',
+        Status: 'Pending',
+        CreatedByUserID: ownerId,
+        ExpiresAt: new Date(Date.now() + 60_000),
+      });
+
+      mockGetEntityObject.mockImplementation(async (entityName: string, contextUser?: MockUser) => {
+        if (entityName === 'MJ: Audit Logs') return auditLog;
+        if (entityName === 'MJ: Resource Permissions') {
+          createContextUser = contextUser;
+          return newPermission;
+        }
+        throw new Error(`unexpected ${entityName}`);
+      });
+      mockRunViewImpl.mockImplementation(async (params: MockRunViewParams) => {
+        if (params.EntityName === 'MJ: List Invitations') {
+          return { Success: true, Results: [invitation], RowCount: 1 };
+        }
+        if (params.EntityName === 'MJ: Users') {
+          return {
+            Success: true,
+            Results: [{ ID: ownerId, Name: 'List Owner', Email: 'owner@example.com', Type: 'User' }],
+            RowCount: 1,
+          };
+        }
+        if (params.EntityName === 'MJ: User Roles') {
+          return {
+            Success: true,
+            Results: [{ UserID: ownerId, RoleID: 'role-ui', Role: 'UI' }],
+            RowCount: 1,
+          };
+        }
+        return { Success: true, Results: [], RowCount: 0 };
+      });
+
+      const sharing = new ListSharing(invitee as never);
+      const result = await sharing.AcceptInvitation('create-token');
+
+      expect(result.Success).toBe(true);
+      expect(createContextUser?.ID).toBe(ownerId);
+      expect(newPermission._state.SharedByUserID).toBe(ownerId);
+      expect(newPermission._state.UserID).toBe(invitee.ID);
+      expect(newPermission._state.PermissionLevel).toBe('View');
+      expect(invitation._state.Status).toBe('Accepted');
+      expect(mockCreateShareNotification).not.toHaveBeenCalled();
+    });
+
+    it('falls back to the system user when updating an existing permission row if the inviter record cannot be loaded', async () => {
+      const ownerId = '10000000-0000-4000-8000-000000000010';
+      const systemUser: MockUser = {
+        ID: '10000000-0000-4000-8000-000000000099',
+        Name: 'System',
+        Email: 'system@example.com',
+        Type: 'Owner',
+        UserRoles: [],
+      };
+      const invitee: MockUser = {
+        ID: '10000000-0000-4000-8000-000000000020',
+        Name: 'Invitee User',
+        Email: 'invitee@example.com',
+        Type: 'User',
+        UserRoles: [],
+      };
+      const auditLog = makeMockAuditLog();
+      const existingPermission = makeMockPermission({
+        ID: 'perm-existing-2',
+        ResourceTypeID: TEST_LIST_RESOURCE_TYPE_ID,
+        ResourceRecordID: 'list-1',
+        Type: 'User',
+        UserID: invitee.ID,
+        PermissionLevel: 'View',
+        Status: 'Revoked',
+      });
+      let permissionSaveContextUser: MockUser | undefined;
+      existingPermission.Save.mockImplementation(async () => {
+        if (permissionSaveContextUser?.Type?.toLowerCase() !== 'owner') {
+          existingPermission.LatestResult = { CompleteMessage: 'Only the owner can share this resource.' };
+          return false;
+        }
+        return true;
+      });
+      const invitation = makeMockInvitation({
+        ID: 'inv-fallback-1',
+        ListID: 'list-1',
+        Email: 'invitee@example.com',
+        Role: 'Editor',
+        Status: 'Pending',
+        CreatedByUserID: ownerId,
+        ExpiresAt: new Date(Date.now() + 60_000),
+      });
+
+      mockGetSystemUser.mockResolvedValue(systemUser);
+      mockGetEntityObject.mockImplementation(async (entityName: string) => {
+        if (entityName === 'MJ: Audit Logs') return auditLog;
+        throw new Error(`unexpected ${entityName}`);
+      });
+      mockRunViewImpl.mockImplementation(async (params: MockRunViewParams, contextUser?: MockUser) => {
+        if (params.EntityName === 'MJ: List Invitations') {
+          return { Success: true, Results: [invitation], RowCount: 1 };
+        }
+        if (params.EntityName === 'MJ: Resource Permissions') {
+          permissionSaveContextUser = contextUser;
+          return { Success: true, Results: [existingPermission], RowCount: 1 };
+        }
+        return { Success: true, Results: [], RowCount: 0 };
+      });
+
+      const sharing = new ListSharing(invitee as never);
+      const result = await sharing.AcceptInvitation('fallback-token');
+
+      expect(result.Success).toBe(true);
+      expect(permissionSaveContextUser?.ID).toBe(systemUser.ID);
+      expect(existingPermission._state.PermissionLevel).toBe('Edit');
+      expect(existingPermission._state.Status).toBe('Approved');
+      expect(invitation._state.Status).toBe('Accepted');
+    });
+
+    it('keeps a higher existing Approved permission level instead of downgrading when accepting a lower-role invitation', async () => {
+      const ownerId = '10000000-0000-4000-8000-000000000010';
+      const invitee: MockUser = {
+        ID: '10000000-0000-4000-8000-000000000020',
+        Name: 'Invitee User',
+        Email: 'invitee@example.com',
+        Type: 'User',
+        UserRoles: [],
+      };
+      const auditLog = makeMockAuditLog();
+      const existingPermission = makeMockPermission({
+        ID: 'perm-existing-edit',
+        ResourceTypeID: TEST_LIST_RESOURCE_TYPE_ID,
+        ResourceRecordID: 'list-1',
+        Type: 'User',
+        UserID: invitee.ID,
+        PermissionLevel: 'Edit',
+        Status: 'Approved',
+      });
+      const invitation = makeMockInvitation({
+        ID: 'inv-lower-1',
+        ListID: 'list-1',
+        Email: 'invitee@example.com',
+        Role: 'Viewer',
+        Status: 'Pending',
+        CreatedByUserID: ownerId,
+        ExpiresAt: new Date(Date.now() + 60_000),
+      });
+
+      mockGetEntityObject.mockImplementation(async (entityName: string) => {
+        if (entityName === 'MJ: Audit Logs') return auditLog;
+        throw new Error(`unexpected ${entityName}`);
+      });
+      mockRunViewImpl.mockImplementation(async (params: MockRunViewParams) => {
+        if (params.EntityName === 'MJ: List Invitations') {
+          return { Success: true, Results: [invitation], RowCount: 1 };
+        }
+        if (params.EntityName === 'MJ: Users') {
+          return {
+            Success: true,
+            Results: [{ ID: ownerId, Name: 'List Owner', Email: 'owner@example.com', Type: 'User' }],
+            RowCount: 1,
+          };
+        }
+        if (params.EntityName === 'MJ: User Roles') {
+          return { Success: true, Results: [{ UserID: ownerId, RoleID: 'role-ui', Role: 'UI' }], RowCount: 1 };
+        }
+        if (params.EntityName === 'MJ: Resource Permissions') {
+          return { Success: true, Results: [existingPermission], RowCount: 1 };
+        }
+        return { Success: true, Results: [], RowCount: 0 };
+      });
+
+      const sharing = new ListSharing(invitee as never);
+      const result = await sharing.AcceptInvitation('lower-role-token');
+
+      expect(result.Success).toBe(true);
+      expect(existingPermission._state.PermissionLevel).toBe('Edit');
+      expect(existingPermission._state.Status).toBe('Approved');
+      expect(invitation._state.Status).toBe('Accepted');
+    });
   });
 
   describe('RevokeInvitation', () => {
@@ -572,6 +981,31 @@ describe('ListSharing', () => {
         ListName: 'My List',
         PermissionLevel: 'View',
       });
+    });
+
+    it('GetListsSharedWithUser matches list names across mixed-case UUIDs', async () => {
+      const listIdUpper = 'AAAAAAAA-BBBB-CCCC-DDDD-EEEEEEEEEEEE';
+      const perm1 = makeMockPermission({
+        ID: 'p-case',
+        ResourceRecordID: listIdUpper.toLowerCase(),
+        Type: 'User',
+        UserID: CTX_USER.ID,
+        PermissionLevel: 'Edit',
+        Status: 'Approved',
+      });
+      mockRunViewImpl.mockImplementation(async (params: { EntityName?: string }) => {
+        if (params.EntityName === 'MJ: Resource Permissions') {
+          return { Success: true, Results: [perm1] };
+        }
+        if (params.EntityName === 'MJ: Lists') {
+          return { Success: true, Results: [{ ID: listIdUpper, Name: 'Case Matched List' }] };
+        }
+        return { Success: true, Results: [] };
+      });
+      const sharing = new ListSharing(CTX_USER as never);
+      const summaries = await sharing.GetListsSharedWithUser();
+      expect(summaries).toHaveLength(1);
+      expect(summaries[0].ListName).toBe('Case Matched List');
     });
   });
 });

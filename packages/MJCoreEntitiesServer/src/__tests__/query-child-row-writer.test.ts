@@ -32,6 +32,7 @@ const SPECS: Record<string, { id: string; fields: FieldSpec[] }> = {
         ['SQLFullType', 'nvarchar'], ['SourceEntityID', 'uniqueidentifier'], ['SourceFieldName', 'nvarchar'], ['IsComputed', 'bit'],
         ['ComputationDescription', 'nvarchar'], ['IsSummary', 'bit'], ['SummaryDescription', 'nvarchar'], ['DetectionMethod', 'nvarchar'],
         ['AutoDetectConfidenceScore', 'decimal'], ['SourceEntityFieldID', 'uniqueidentifier'], ['IsNullable', 'bit'], ['SourceObjectName', 'nvarchar'],
+        ['InAllBranchVariants', 'bit'],
     ] },
     'MJ: Query Parameters': { id: 'E0000000-0000-0000-0000-000000000002', fields: [
         ['QueryID', 'uniqueidentifier'], ['Name', 'nvarchar'], ['Type', 'nvarchar'], ['IsRequired', 'bit'], ['DefaultValue', 'nvarchar'],
@@ -122,7 +123,7 @@ function field(name: string, sequence: number, overrides: Partial<QueryFieldFact
     return {
         Name: name, Sequence: sequence, SQLBaseType: 'nvarchar', SQLFullType: 'nvarchar(100)', IsNullable: false, IsComputed: false,
         SourceEntityID: null, SourceEntityFieldID: null, SourceFieldName: name, SourceObjectName: '__mj.vwThings', DocDescription: null,
-        SourceDescription: null, ...overrides,
+        SourceDescription: null, InAllBranchVariants: true, ...overrides,
     };
 }
 
@@ -181,6 +182,16 @@ describe('WriteExtractedChildRows — fields', () => {
         expect(summary.Updated).toBe(0);
     });
 
+    it('does not flag Manual fields with empty descriptions in FieldsWithoutDescription', async () => {
+        stored.set('MJ: Query Fields', [
+            { ID: 'F1', QueryID: QUERY_ID, Name: 'ID', Sequence: 1, SQLBaseType: 'nvarchar', SQLFullType: 'nvarchar(100)', IsNullable: false, IsComputed: false,
+                SourceEntityID: null, SourceEntityFieldID: null, SourceFieldName: 'ID', SourceObjectName: '__mj.vwThings', Description: null, DetectionMethod: 'Manual' },
+        ]);
+        const summary = await WriteExtractedChildRows(context(), result({ Fields: [field('ID', 1)] }));
+
+        expect(summary.FieldsWithoutDescription).toEqual([]);
+    });
+
     it('leaves the fields alone when their facts are unknown (a describe failure)', async () => {
         stored.set('MJ: Query Fields', [{ ID: 'F1', QueryID: QUERY_ID, Name: 'Stale', Sequence: 1, SQLBaseType: 'int', SQLFullType: 'int', DetectionMethod: 'Database' }]);
         await WriteExtractedChildRows(context(), result({ Fields: null }));
@@ -227,6 +238,15 @@ describe('WriteExtractedChildRows — parameters (M8, E6)', () => {
 
         expect(ops.sort()).toEqual(['create MJ: Query Parameters:Plain', 'create MJ: Query Parameters:Region']);
         expect(summary.ParametersWithoutDescription).toEqual(['Plain']);
+    });
+
+    it('does not flag Manual parameters with empty descriptions in ParametersWithoutDescription', async () => {
+        stored.set('MJ: Query Parameters', [
+            { ID: 'P1', QueryID: QUERY_ID, Name: 'Region', Type: 'string', Description: null, DetectionMethod: 'Manual' },
+        ]);
+        const summary = await WriteExtractedChildRows(context(), result({ Parameters: [parameter('Region')] }));
+
+        expect(summary.ParametersWithoutDescription).toEqual([]);
     });
 });
 

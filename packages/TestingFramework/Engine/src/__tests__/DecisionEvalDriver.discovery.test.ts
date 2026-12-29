@@ -5,7 +5,9 @@
  * whole discovery, runs the `semantic-search` baseline without a decision call, and skips what
  * production would not ask.
  */
-import { afterEach, describe, it, expect, vi } from 'vitest';
+import { afterEach, beforeEach, describe, it, expect, vi } from 'vitest';
+import { AIEngine } from '@memberjunction/aiengine';
+import { AIEngineBase } from '@memberjunction/ai-engine-base';
 import type { EntitySearchResult, UserInfo } from '@memberjunction/core';
 import type { MJAIPromptRunEntity, MJTestEntity, MJTestRunEntity } from '@memberjunction/core-entities';
 import { DecisionResult, type DecisionAnswer } from '@memberjunction/ai';
@@ -56,7 +58,7 @@ const LEGAL = agent('E1000000-0000-4000-8000-000000000005', 'Legal Agent');
 /** Four discoverable agents: over an option cap of 3, and still at production's floor of 3 once narrowed. */
 const WIDE = [...RUNNABLE, LEGAL];
 
-const PROMPT = { ID: 'prompt-1', Name: 'Default Decision' } satisfies Pick<MJAIPromptEntityExtended, 'ID' | 'Name'>;
+const PROMPT = { ID: 'prompt-1', Name: 'Calibrated Decision' } satisfies Pick<MJAIPromptEntityExtended, 'ID' | 'Name'>;
 
 /** Moves the faked clock on, as if `ms` passed. Only `Date` is faked (see the timeout tests). */
 function takes(ms: number): void {
@@ -194,7 +196,28 @@ async function run(options: RunOptions = {}) {
     return { driver, result };
 }
 
+/**
+ * The agent-discovery calibrations shipped on the Jev and LLM Decision AI models
+ * (`ModelConfiguration.Decision.Calibrations`), served as `AIEngine.Instance` would serve them.
+ */
+const SHIPPED_DISCOVERY_CALIBRATIONS: Record<string, Array<{ Use: string; Question: string; ResolvedModel: string; A: number; B: number }>> = {
+    'Jev': [
+        { Use: 'agent-discovery', Question: 'agent', ResolvedModel: 'typesafe/jev-1.13-20260917', A: 0.4412, B: 0.4571 },
+        { Use: 'agent-discovery', Question: 'anyApplies', ResolvedModel: 'typesafe/jev-1.13-20260917', A: 1.2469, B: 1.77 },
+    ],
+    'LLM Decision': [
+        { Use: 'agent-discovery', Question: 'agent', ResolvedModel: 'GPT-OSS-120B', A: 1.4301, B: -0.0755 },
+        { Use: 'agent-discovery', Question: 'anyApplies', ResolvedModel: 'GPT-OSS-120B', A: 0.7114, B: 0.9073 },
+    ],
+};
+
 describe('DecisionEvalDriver — agent discovery', () => {
+    beforeEach(() => {
+        vi.spyOn(AIEngineBase.Instance, 'GetDecisionCalibrations').mockImplementation(
+            (modelName: string) => Object.hasOwn(SHIPPED_DISCOVERY_CALIBRATIONS, modelName) ? SHIPPED_DISCOVERY_CALIBRATIONS[modelName] : []
+        );
+    });
+
     describe('what it asks', () => {
         it("asks one decision over production's options for the run's user, with production's state and questions", async () => {
             const search = new FakeSearch();
@@ -237,7 +260,7 @@ describe('DecisionEvalDriver — agent discovery', () => {
             const { result } = await run({ config: { modelId: PINNED_MODEL } });
             const actual = actualOf(result);
             expect(actual).toMatchObject({
-                Decision: 'agent-discovery', Arm: 'decision', PromptName: 'Default Decision',
+                Decision: 'agent-discovery', Arm: 'decision', PromptName: 'Calibrated Decision',
                 ChosenAgentId: BILLING.ID, ChosenAgentName: 'Billing Agent', Confidence: 0.9, AnyApplies: 0.9,
                 // The raw answers are recorded; production judges them calibrated for the answering
                 // model, and Jev's calibrated confidence for a raw 0.9 is about 0.81.
@@ -315,14 +338,17 @@ describe('DecisionEvalDriver — agent discovery', () => {
         });
 
         it('records an answer that came after the timeout as not injected, with why, though the call alone was quick enough', async () => {
-            const { result } = await timed(900, 700);
+            const searchMs = DECISION_DISCOVERY_TIMEOUT_MS - 600;
+            const callMs = 700;
+            const totalMs = searchMs + callMs;
+            const { result } = await timed(searchMs, callMs);
             const actual = actualOf(result);
             expect(actual).toMatchObject({
-                LatencyMs: 700, DiscoveryLatencyMs: 1600, WithinProductionTimeout: false, WouldInject: false,
+                LatencyMs: callMs, DiscoveryLatencyMs: totalMs, WithinProductionTimeout: false, WouldInject: false,
                 // The answer is still recorded, for calibration and top-1.
                 ChosenAgentId: BILLING.ID, Confidence: 0.99, AnyApplies: 0.9
             });
-            expect(actual.VerdictReason).toBe(DiscoveryTimedOutReason(1600));
+            expect(actual.VerdictReason).toBe(DiscoveryTimedOutReason(totalMs));
             expect(actual.VerdictReason).toMatch(/^timed out/);
             expect(result.status).toBe('Passed');
         });
@@ -333,7 +359,7 @@ describe('DecisionEvalDriver — agent discovery', () => {
         });
 
         it('passes a none label when the suggestion would have come too late', async () => {
-            const { result } = await timed(1000, 1000, NONE_LABEL);
+            const { result } = await timed(DECISION_DISCOVERY_TIMEOUT_MS, 500, NONE_LABEL);
             expect(actualOf(result).WouldInject).toBe(false);
             expect(result.status).toBe('Passed');
         });

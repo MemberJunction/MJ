@@ -1,7 +1,8 @@
 import { Pressable, StyleSheet, Text, View } from 'react-native';
 import { router } from 'expo-router';
 import { Icons } from '@/components/Icon';
-import { Colors, Radius, Type } from '@/theme/tokens';
+import { UseTheme, UseThemedStyles } from '@/theme/ThemeContext';
+import { Radius, Type, type MobileColorPalette } from '@/theme/tokens';
 
 /**
  * @fileoverview The artifact card that sits under the turn that produced it.
@@ -25,7 +26,10 @@ import { Colors, Radius, Type } from '@/theme/tokens';
  */
 
 /** Icon and tint for a type, so the card is recognisable before the label is read. */
-function Appearance(typeName: string | null | undefined): { Icon: keyof typeof Icons; Tint: string } {
+function Appearance(
+    typeName: string | null | undefined,
+    Colors: MobileColorPalette,
+): { Icon: keyof typeof Icons; Tint: string } {
     const t = (typeName ?? '').toLowerCase();
     if (t.includes('image') || t.includes('svg')) return { Icon: 'Image', Tint: Colors.agentResearch };
     if (t.includes('data') || t.includes('csv') || t.includes('excel') || t.includes('spreadsheet')) {
@@ -60,7 +64,9 @@ export type ArtifactMessageCardProps = {
  * @param Version Version number, shown only when greater than 1.
  */
 export function ArtifactMessageCard({ ArtifactID, Name, TypeName, Version }: ArtifactMessageCardProps) {
-    const { Icon, Tint } = Appearance(TypeName);
+    const { Colors } = UseTheme();
+    const styles = UseThemedStyles(createStyles);
+    const { Icon, Tint } = Appearance(TypeName, Colors);
     const Glyph = Icons[Icon];
     const title = Name?.trim() || TypeName?.trim() || 'Artifact';
     const subtitle = [TypeName?.trim(), Version && Version > 1 ? `v${Version}` : null]
@@ -86,7 +92,7 @@ export function ArtifactMessageCard({ ArtifactID, Name, TypeName, Version }: Art
     );
 }
 
-const styles = StyleSheet.create({
+const createStyles = (Colors: MobileColorPalette) => StyleSheet.create({
     card: {
         flexDirection: 'row',
         alignItems: 'center',

@@ -1,6 +1,10 @@
 import { RegisterClass } from '@memberjunction/global';
 import {
     BaseRealtimeModel,
+    BaseRealtimeSession,
+    AsConfigRecord,
+    ResolveRealtimeTiming,
+    ScrubRealtimeSharedConfigKeys,
     RealtimeDiagLog,
     IRealtimeSession,
     RealtimeSessionCapabilities,
@@ -18,11 +22,22 @@ import {
     RealtimeTurnDetectionMode,
     RealtimeTurnDetectionSettings,
     RealtimeDroppedInputReporter,
+    type JSONValue,
     RealtimeDriverFactsOf,
+    RenderRealtimeMemorySeed,
+    RenderRealtimeMemorySeedAsContextNote,
+    RenderLateToolResultNote,
+    REALTIME_CONNECTION_SETUP_TIMEOUT_MS,
+    IsRealtimeOutputMode,
     type RealtimeDriverFacts,
     type RealtimeInputFrame,
+    type RealtimeListenOnlyOptions,
+    type RealtimeMemorySeed,
+    type RealtimeOutputMode,
+    type RealtimeReconnectContext,
+    type RealtimeContextNoteOptions,
 } from '@memberjunction/ai';
-import { ClientRealtimeSessionConfig, NormalizeTurnDetectionSettings, ResolveResponseDoneUsage } from '@memberjunction/ai';
+import { ClientRealtimeSessionConfig, MapRealtimeUsageModalityDetail, NormalizeTurnDetectionSettings, RealtimeWireUsageModalityDetail, ResolveResponseDoneUsage } from '@memberjunction/ai';
 import { OpenAI } from 'openai';
 import { OpenAIRealtimeWebSocket } from 'openai/realtime/websocket';
 // NOTE: the bare 'openai/realtime' directory subpath is not exported by the SDK's package
@@ -32,12 +47,14 @@ import type {
     RealtimeClientEvent,
     RealtimeServerEvent,
     RealtimeFunctionTool,
+    RealtimeConversationItemAssistantMessage,
     RealtimeConversationItemFunctionCallOutput,
     RealtimeConversationItemSystemMessage,
     RealtimeConversationItemUserMessage,
     RealtimeSessionCreateRequest,
     RealtimeAudioInputTurnDetection,
     RealtimeToolsConfigUnion,
+    AudioTranscription,
 } from 'openai/resources/realtime/realtime';
 import type {
     ClientSecretCreateParams,
@@ -110,41 +127,48 @@ interface RealtimeSessionGAFields {
     reasoning?: { effort: string };
     /** Whether the model may call multiple tools in one turn (GA default: true). */
     parallel_tool_calls?: boolean;
+    /** Whether server-side session/conversation resumption is enabled (`resumption.enabled`). */
+    resumption?: { enabled: boolean };
+    /** Native GA output modalities (`['text']` for listen-only sessions, omitting TTS audio synthesis). */
+    output_modalities?: Array<'text' | 'audio'>;
+    /** The output voice on endpoints that keep it at the session top level (xAI Grok Voice). */
+    voice?: string;
+    /** Turn detection on endpoints that keep it at the session top level (xAI Grok Voice). */
+    turn_detection?: RealtimeAudioInputTurnDetection;
+    /**
+     * Function, MCP and provider-hosted tools. The SDK's union models only the first two, so the list
+     * is widened here; {@link toWireSession} hands the request back to the SDK's send/mint calls.
+     */
+    tools?: RealtimeSessionTool[];
 }
 
-/** The SDK session-create request widened with the GA fields the SDK typings don't declare yet. */
-type GARealtimeSessionCreateRequest = RealtimeSessionCreateRequest & RealtimeSessionGAFields;
+/** One entry of a session's `tools` list: a function or MCP tool (SDK union) or a provider-hosted tool. */
+type RealtimeSessionTool = RealtimeToolsConfigUnion | RealtimeProviderToolDeclaration;
+
+/** The SDK session-create request widened with the fields the SDK typings don't declare yet. */
+type GARealtimeSessionCreateRequest = Omit<RealtimeSessionCreateRequest, 'tools'> & RealtimeSessionGAFields;
+
+/**
+ * Input-transcription settings widened with the xAI Grok Voice fields the SDK typings don't declare:
+ * `language_hint` (BCP-47) and `keyterms` (recognition-bias terms).
+ */
+type RealtimeInputTranscription = AudioTranscription & { language_hint?: string; keyterms?: string[] };
+
+/**
+ * Hands a session request to the SDK's `session.update` / client-secret calls. The SDK request type
+ * is assignable to ours, so this only re-narrows a list that may carry provider-hosted tools — which
+ * the endpoint accepts but the SDK union does not model.
+ */
+function toWireSession(session: GARealtimeSessionCreateRequest): RealtimeSessionCreateRequest {
+    return session as RealtimeSessionCreateRequest;
+}
 
 /** The GA `response.done` usage payload fields this driver reads (totals + per-modality detail). */
 interface GARealtimeResponseUsage {
     input_tokens?: number;
     output_tokens?: number;
-    input_token_details?: GARealtimeUsageDetail;
-    output_token_details?: GARealtimeUsageDetail;
-}
-
-/** Wire shape of a per-modality usage-detail block on the GA API. */
-interface GARealtimeUsageDetail {
-    text_tokens?: number;
-    audio_tokens?: number;
-    image_tokens?: number;
-    cached_tokens?: number;
-}
-
-/**
- * Maps a GA per-modality usage-detail block onto the Core {@link RealtimeUsageModalityDetail}
- * shape. Returns `undefined` when the provider reported no detail block (totals-only flows).
- */
-export function MapUsageModalityDetail(detail: GARealtimeUsageDetail | undefined): RealtimeUsageModalityDetail | undefined {
-    if (!detail) {
-        return undefined;
-    }
-    const mapped: RealtimeUsageModalityDetail = {};
-    if (typeof detail.text_tokens === 'number') mapped.TextTokens = detail.text_tokens;
-    if (typeof detail.audio_tokens === 'number') mapped.AudioTokens = detail.audio_tokens;
-    if (typeof detail.image_tokens === 'number') mapped.ImageTokens = detail.image_tokens;
-    if (typeof detail.cached_tokens === 'number') mapped.CachedTokens = detail.cached_tokens;
-    return Object.keys(mapped).length > 0 ? mapped : undefined;
+    input_token_details?: RealtimeWireUsageModalityDetail;
+    output_token_details?: RealtimeWireUsageModalityDetail;
 }
 
 /**
@@ -182,8 +206,38 @@ export interface OpenAIRealtimeProfile {
     supportsParallelToolCalls: boolean;
     /** Whether the provider accepts remote MCP server tools (`type: "mcp"`) in `session.tools`. */
     supportsMcpTools: boolean;
-    /** Whether the provider accepts an output voice at `audio.output.voice`. */
+    /** Whether the provider accepts an output voice (where it goes is {@link audioControlsPlacement}). */
     supportsVoiceOutput: boolean;
+    /** Whether the provider supports native text-only output (`output_modalities: ['text']`). */
+    supportsTextOnlyOutput?: boolean;
+    /**
+     * Where `voice` and `turn_detection` sit in the session object. `'audioBlock'` is OpenAI's GA
+     * shape (`audio.output.voice`, `audio.input.turn_detection`); `'sessionTopLevel'` is xAI Grok
+     * Voice's (`session.voice`, `session.turn_detection`), which keeps the pre-GA placement for
+     * those two fields while nesting everything else under `audio` as GA does.
+     */
+    audioControlsPlacement: 'audioBlock' | 'sessionTopLevel';
+    /**
+     * Whether server VAD accepts `idle_timeout_ms` — the provider takes a turn on its own after the
+     * user has been silent that long, and reports `input_audio_buffer.timeout_triggered`.
+     */
+    supportsIdleTimeout: boolean;
+    /** The accepted `audio.output.speed` range, or `null` when the provider has no speed control. */
+    voiceSpeedRange: { min: number; max: number } | null;
+    /** Whether input transcription accepts a BCP-47 `language_hint` (filled from `transcriptionLanguages`). */
+    supportsTranscriptionLanguageHint: boolean;
+    /**
+     * The limits on input-transcription `keyterms` (recognition bias terms), or `null` when the
+     * provider has no keyterm channel. Terms beyond either limit are dropped with a diag log.
+     */
+    transcriptionKeyterms: { maxCount: number; maxLength: number } | null;
+    /**
+     * Provider-hosted tool types this provider accepts in `session.tools` from the `providerTools`
+     * bag key, each mapped to the function names that tool answers to once enabled. A declared MJ
+     * function tool with one of those names makes the provider fail the turn, so the driver drops
+     * the colliding hosted tool rather than the MJ tool. Empty = no hosted tools.
+     */
+    providerToolReservedNames: Readonly<Record<string, readonly string[]>>;
     /**
      * Whether the provider supports LIVE turn-mode reconfiguration via a partial `session.update`
      * (drives both the session's `Capabilities.CanReconfigureTurnMode` and whether `Reconfigure`
@@ -195,6 +249,16 @@ export interface OpenAIRealtimeProfile {
      * session (e.g. per-agent direct action invocation).
      */
     supportsDynamicToolSet: boolean;
+    /**
+     * Whether this provider supports native server-side session/conversation resumption
+     * (`resumption: { enabled: true }` in `session.update` and `?conversation_id=<handle>` on reconnect).
+     */
+    supportsNativeResumption?: boolean;
+    /**
+     * Whether the provider ADDS a response's `instructions` to the session prompt, where OpenAI replaces the prompt with
+     * them. A spoken update then sends its direction alone, instead of the session prompt and the direction.
+     */
+    responseInstructionsAddToPrompt?: boolean;
     /** The fatal-error message surfaced when the socket closes unexpectedly. */
     unexpectedCloseMessage: string;
     /**
@@ -239,18 +303,22 @@ export interface OpenAIRealtimeProfile {
  * - `'native'` → no family-wide mapping YET (reserved for full-duplex modes providers document);
  *   profiles that gain one override {@link OpenAIRealtimeProfile.buildTurnDetection} to map it.
  *
- * Returns `undefined` when the request is absent, mode `'default'`, or the mode is unsupported by
- * this profile (diag-logged) — the caller then applies its own default. Meeting-mode composition
- * (`create_response: !disableAutoResponse`, `interrupt_response: true`) is applied here so every
- * mapped mode honors the bridge's floor control.
+ * `IdleTimeoutMs` rides on `server_vad` as `idle_timeout_ms` when the profile supports it. A request
+ * that carries it with no mode (or `'default'`) is read as a server-VAD request, because the idle
+ * timer only exists under server VAD — otherwise the setting would silently do nothing.
+ *
+ * Returns `undefined` when the request is absent, mode `'default'` (with no idle timeout), or the
+ * mode is unsupported by this profile (diag-logged) — the caller then applies its own default.
+ * Meeting-mode composition (`create_response: !disableAutoResponse`, `interrupt_response: true`) is
+ * applied here so every mapped mode honors the bridge's floor control.
  */
 export function MapNormalizedTurnDetection(
-    profile: Pick<OpenAIRealtimeProfile, 'providerKey' | 'supportedTurnModes'>,
+    profile: Pick<OpenAIRealtimeProfile, 'providerKey' | 'supportedTurnModes' | 'supportsIdleTimeout'>,
     disableAutoResponse: boolean,
     requested: RealtimeTurnDetectionSettings | undefined,
 ): RealtimeAudioInputTurnDetection | undefined {
-    const mode = requested?.Mode;
-    if (!mode || mode === 'default') {
+    const mode = resolveRequestedTurnMode(profile, requested);
+    if (!mode) {
         return undefined;
     }
     if (!profile.supportedTurnModes.includes(mode)) {
@@ -269,16 +337,37 @@ export function MapNormalizedTurnDetection(
         } as RealtimeAudioInputTurnDetection;
     }
     if (mode === 'serverVad') {
+        const idleTimeoutMs = profile.supportsIdleTimeout ? requested?.IdleTimeoutMs : undefined;
         return {
             type: 'server_vad',
             ...(typeof requested?.Threshold === 'number' ? { threshold: requested.Threshold } : {}),
             ...(typeof requested?.SilenceDurationMs === 'number' ? { silence_duration_ms: requested.SilenceDurationMs } : {}),
+            ...(typeof idleTimeoutMs === 'number' ? { idle_timeout_ms: idleTimeoutMs } : {}),
             ...floor,
         } as RealtimeAudioInputTurnDetection;
     }
     // 'native' reached only when a profile declares it supported but did not override the mapping.
     RealtimeDiagLog(`[${profile.providerKey}Realtime][diag] Turn-detection mode 'native' has no wire mapping on this profile — falling back to the profile default`);
     return undefined;
+}
+
+/**
+ * The turn mode a normalized request actually asks for: its explicit `Mode`, or `'serverVad'` when it
+ * sets only an idle timeout the profile can honor (the timer exists only under server VAD). `undefined`
+ * means "no request — use the profile default".
+ */
+function resolveRequestedTurnMode(
+    profile: Pick<OpenAIRealtimeProfile, 'supportedTurnModes' | 'supportsIdleTimeout'>,
+    requested: RealtimeTurnDetectionSettings | undefined,
+): Exclude<RealtimeTurnDetectionMode, 'default'> | undefined {
+    const mode = requested?.Mode;
+    if (mode && mode !== 'default') {
+        return mode;
+    }
+    const wantsIdleTimeout = typeof requested?.IdleTimeoutMs === 'number';
+    return wantsIdleTimeout && profile.supportsIdleTimeout && profile.supportedTurnModes.includes('serverVad')
+        ? 'serverVad'
+        : undefined;
 }
 
 /**
@@ -301,6 +390,15 @@ export const OPENAI_REALTIME_PROFILE: OpenAIRealtimeProfile = {
     supportsParallelToolCalls: true,
     supportsMcpTools: true,
     supportsVoiceOutput: true,
+    supportsTextOnlyOutput: true,
+    audioControlsPlacement: 'audioBlock',
+    supportsIdleTimeout: true,
+    // GA `audio.output.speed`: 0.25–1.5, applied between turns.
+    voiceSpeedRange: { min: 0.25, max: 1.5 },
+    // GA transcription takes `language`/`prompt`, not `language_hint`/`keyterms`.
+    supportsTranscriptionLanguageHint: false,
+    transcriptionKeyterms: null,
+    providerToolReservedNames: {},
     supportsLiveReconfigure: true,
     supportsDynamicToolSet: true,
     unexpectedCloseMessage: 'OpenAI realtime connection closed unexpectedly',
@@ -313,6 +411,15 @@ export const OPENAI_REALTIME_PROFILE: OpenAIRealtimeProfile = {
         ?? (disableAutoResponse ? { type: 'server_vad', create_response: false, interrupt_response: true } : undefined),
     mapEffortLevel: MapEffortLevelToOpenAIRealtime,
 };
+
+/**
+ * A provider-hosted tool in the provider's own wire shape (e.g. xAI's `{ type: 'web_search' }`). The
+ * provider runs it itself, so it never reaches MJ as a tool call; the profile decides which `type`s
+ * are accepted (see {@link OpenAIRealtimeProfile.providerToolReservedNames}).
+ */
+export interface RealtimeProviderToolDeclaration extends JSONObject {
+    type: string;
+}
 
 /**
  * The realtime feature values extracted (and removed) from the open {@link RealtimeSessionParams.Config}
@@ -342,6 +449,14 @@ interface ExtractedRealtimeFeatures {
     turnDetection?: RealtimeTurnDetectionSettings;
     /** Per-session input-transcription model override (`inputTranscriptionModel` bag key). */
     inputTranscriptionModel?: string;
+    /** Expected spoken languages as BCP-47 codes (`transcriptionLanguages` bag key); the first is the ASR hint. */
+    transcriptionLanguages?: string[];
+    /** Recognition-bias terms for user ASR (`transcriptionKeyterms` bag key). */
+    transcriptionKeyterms?: string[];
+    /** Output playback-speed multiplier (`voiceSpeed` bag key), before the profile's range clamp. */
+    voiceSpeed?: number;
+    /** Provider-hosted tool declarations (`providerTools` bag key), before the profile's type filter. */
+    providerTools?: RealtimeProviderToolDeclaration[];
     /**
      * MJ-side transport settings (`endpoint`, `sampleRate`, `proxyBaseUrl`, `brokerBaseUrl` bag keys) consumed by
      * self-hosted/proxied drivers and OpenAI Live — ALWAYS scrubbed so they never leak into a provider payload.
@@ -351,11 +466,14 @@ interface ExtractedRealtimeFeatures {
     sampleRate?: number;
     /** See {@link ExtractedRealtimeFeatures.endpoint}. */
     proxyBaseUrl?: string;
-    /**
-     * OpenAI Live's SDP broker origin. No driver in this family reads it, but a co-agent's provider bag keyed
+    /** OpenAI Live's SDP broker origin. No driver in this family reads it, but a co-agent's provider bag keyed
      * `openai` is filed onto OpenAI Realtime as well as OpenAI Live. See {@link ExtractedRealtimeFeatures.endpoint}.
      */
     brokerBaseUrl?: string;
+    /** Output modality extracted from the Config bag (`outputMode`), scrubbed before forwarding to wire. */
+    outputMode?: RealtimeOutputMode;
+    /** Listen-only turn cadence options extracted from the Config bag (`listenOnly`), scrubbed before forwarding to wire. */
+    listenOnly?: RealtimeListenOnlyOptions;
     /** The remaining bag entries, safe to spread into the session payload. */
     rest: JSONObject;
 }
@@ -367,7 +485,8 @@ interface ExtractedRealtimeFeatures {
  *
  * Recognized bag keys: `effortLevel` (MJ-normalized: numeric 1–100 or named), `reasoningEffort`
  * (provider-native literal — wins over `effortLevel` when both are present), `parallelToolCalls`,
- * `mcpTools`, `voice`, `disableAutoResponse`. Everything else passes through in `rest`
+ * `mcpTools`, `voice`, `voiceSpeed`, `providerTools`, `transcriptionLanguages`,
+ * `transcriptionKeyterms`, `disableAutoResponse`. Everything else passes through in `rest`
  * (provider-native keys like `tool_choice` or `output_modalities` can be set directly by config
  * authors).
  *
@@ -451,15 +570,30 @@ export function ExtractRealtimeFeatures(config: JSONObject | undefined): Extract
     // Per-session transcription-model override + MJ-side transport settings. All scrubbed
     // unconditionally — none of these are wire fields on ANY provider in the family.
     const bag = rest as JSONObject & {
-        inputTranscriptionModel?: unknown; transcriptionLanguages?: unknown; endpoint?: unknown; sampleRate?: unknown; proxyBaseUrl?: unknown;
+        inputTranscriptionModel?: unknown;
+        transcriptionLanguages?: JSONValue;
+        transcriptionKeyterms?: JSONValue;
+        voiceSpeed?: JSONValue;
+        providerTools?: JSONValue;
+        endpoint?: unknown;
+        sampleRate?: unknown;
+        proxyBaseUrl?: unknown;
         brokerBaseUrl?: unknown;
     };
     const rawItm = bag.inputTranscriptionModel;
     delete bag.inputTranscriptionModel;
     const inputTranscriptionModel = typeof rawItm === 'string' && rawItm.trim().length > 0 ? rawItm.trim() : undefined;
-    // The caption-language hint is not mapped for this family yet (the model's own text is the
-    // agent caption, so only user ASR could use it, and the compat endpoints' support is unverified).
+    // Only user ASR can use a language hint (the model's own text is the agent caption); the profile
+    // decides whether its endpoint takes one. Keyterms, speed and hosted tools are profile-gated the same way.
+    const transcriptionLanguages = readNonBlankStrings(bag.transcriptionLanguages);
     delete bag.transcriptionLanguages;
+    const transcriptionKeyterms = readNonBlankStrings(bag.transcriptionKeyterms);
+    delete bag.transcriptionKeyterms;
+    const rawSpeed = bag.voiceSpeed;
+    delete bag.voiceSpeed;
+    const voiceSpeed = typeof rawSpeed === 'number' && Number.isFinite(rawSpeed) && rawSpeed > 0 ? rawSpeed : undefined;
+    const providerTools = readProviderToolDeclarations(bag.providerTools);
+    delete bag.providerTools;
     const rawEndpoint = bag.endpoint;
     delete bag.endpoint;
     const endpoint = typeof rawEndpoint === 'string' && rawEndpoint.trim().length > 0 ? rawEndpoint.trim() : undefined;
@@ -473,7 +607,40 @@ export function ExtractRealtimeFeatures(config: JSONObject | undefined): Extract
     delete bag.brokerBaseUrl;
     const brokerBaseUrl = typeof rawBroker === 'string' && rawBroker.trim().length > 0 ? rawBroker.trim() : undefined;
 
-    return { effortLevel, parallelToolCalls, mcpTools, voice, disableAutoResponse, turnDetection, inputTranscriptionModel, endpoint, sampleRate, proxyBaseUrl, brokerBaseUrl, rest };
+    const outputModeBag = rest as JSONObject & { outputMode?: unknown; listenOnly?: unknown };
+    const outputMode = IsRealtimeOutputMode(outputModeBag.outputMode) ? outputModeBag.outputMode : undefined;
+    delete outputModeBag.outputMode;
+    const rawListenOnly = outputModeBag.listenOnly;
+    delete outputModeBag.listenOnly;
+    const listenOnly = isPlainObject(rawListenOnly) ? (rawListenOnly as RealtimeListenOnlyOptions) : undefined;
+
+    const scrubbedRest = ScrubRealtimeSharedConfigKeys(rest) as JSONObject;
+
+    return {
+        effortLevel, parallelToolCalls, mcpTools, voice, disableAutoResponse, turnDetection, inputTranscriptionModel,
+        transcriptionLanguages, transcriptionKeyterms, voiceSpeed, providerTools, endpoint, sampleRate, proxyBaseUrl,
+        brokerBaseUrl, outputMode, listenOnly, rest: scrubbedRest,
+    };
+}
+
+/** The non-blank strings of a bag array, trimmed — or `undefined` when none remain (a lone string is not a list). */
+function readNonBlankStrings(value: JSONValue | undefined): string[] | undefined {
+    if (!Array.isArray(value)) {
+        return undefined;
+    }
+    const strings = value.filter((v): v is string => typeof v === 'string' && v.trim().length > 0).map((v) => v.trim());
+    return strings.length > 0 ? strings : undefined;
+}
+
+/** The well-formed entries of a `providerTools` bag array (plain objects with a non-blank string `type`). */
+function readProviderToolDeclarations(value: JSONValue | undefined): RealtimeProviderToolDeclaration[] | undefined {
+    if (!Array.isArray(value)) {
+        return undefined;
+    }
+    const declarations = value.filter((entry): entry is RealtimeProviderToolDeclaration =>
+        entry !== null && typeof entry === 'object' && !Array.isArray(entry)
+        && typeof entry['type'] === 'string' && entry['type'].trim().length > 0);
+    return declarations.length > 0 ? declarations : undefined;
 }
 
 /**
@@ -482,7 +649,10 @@ export function ExtractRealtimeFeatures(config: JSONObject | undefined): Extract
  * rather than sent and rejected. Effort levels run through the profile's `mapEffortLevel` seam so
  * each provider translates MJ's normalized vocabulary to its own literals.
  *
- * @param session The session payload under construction.
+ * Hosted tools (MCP servers, provider-hosted tools) are appended after the function tools; the
+ * caller keeps the inputs so a later tool-set replacement can append them again.
+ *
+ * @param session The session payload under construction (its `tools` hold only function tools here).
  * @param features The features extracted from the Config bag.
  * @param profile The provider profile gating each feature.
  */
@@ -503,49 +673,179 @@ function applyGAFeatures(
     if (profile.supportsParallelToolCalls && features.parallelToolCalls !== undefined) {
         session.parallel_tool_calls = features.parallelToolCalls;
     }
-    if (profile.supportsMcpTools && features.mcpTools && features.mcpTools.length > 0) {
-        // MCP server tools ride ALONGSIDE the function tools — the GA tools array is a union of both.
-        // NOTE: the driver has no MCP approval UX yet, so config authors should declare servers with
-        // `require_approval: 'never'`; an mcp_approval_request arriving mid-session is surfaced as a
-        // recoverable session error (see OpenAIRealtimeSession.dispatch) rather than silently stalling.
-        session.tools = [...(session.tools ?? []), ...features.mcpTools];
+    const hosted = BuildHostedTools(profile, features, session.tools ?? []);
+    if (hosted.length > 0) {
+        session.tools = [...(session.tools ?? []), ...hosted];
     }
 }
 
 /**
- * Assembles the session `audio` block from the profile + extracted features, or `undefined` when
- * every part is empty (compat endpoints reject/ignore hollow blocks). The transcription model is
- * the per-session bag override when present, else the profile's default (which may be undefined
- * for natively-transcribing providers).
+ * The tools the PROVIDER runs itself, to ride alongside the session's function tools: MCP servers
+ * (when the profile accepts them) and the provider-hosted tools from the `providerTools` bag key.
+ *
+ * MCP note: the driver has no MCP approval UX yet, so config authors should declare servers with
+ * `require_approval: 'never'`; an mcp_approval_request arriving mid-session is auto-denied and
+ * surfaced as a recoverable session error (see OpenAIRealtimeSession.dispatch).
+ *
+ * @param profile The provider profile.
+ * @param features The extracted Config-bag features.
+ * @param functionTools The session's function tools, whose names a hosted tool must not shadow.
+ * @returns The hosted tools to append (possibly empty).
+ */
+function BuildHostedTools(
+    profile: OpenAIRealtimeProfile,
+    features: ExtractedRealtimeFeatures,
+    functionTools: readonly RealtimeSessionTool[],
+): RealtimeSessionTool[] {
+    const hosted: RealtimeSessionTool[] = [];
+    if (profile.supportsMcpTools && features.mcpTools && features.mcpTools.length > 0) {
+        hosted.push(...features.mcpTools);
+    }
+    hosted.push(...filterProviderTools(profile, features.providerTools, functionToolNames(functionTools)));
+    return hosted;
+}
+
+/** The names of the function tools in a session tool list. */
+function functionToolNames(tools: readonly RealtimeSessionTool[]): Set<string> {
+    const names = new Set<string>();
+    for (const tool of tools) {
+        if (tool.type === 'function' && typeof tool.name === 'string') {
+            names.add(tool.name);
+        }
+    }
+    return names;
+}
+
+/**
+ * Keeps the provider-hosted tools this profile accepts. A type the provider does not document is
+ * dropped, and so is one whose own function names an MJ function tool already uses: the provider
+ * fails the turn on that collision (observed on xAI as `server_error` on the first `response.create`),
+ * and the MJ tool is the one the agent was configured around.
+ */
+function filterProviderTools(
+    profile: OpenAIRealtimeProfile,
+    declarations: RealtimeProviderToolDeclaration[] | undefined,
+    functionNames: ReadonlySet<string>,
+): RealtimeProviderToolDeclaration[] {
+    const accepted: RealtimeProviderToolDeclaration[] = [];
+    for (const declaration of declarations ?? []) {
+        const label = `[${profile.providerKey}Realtime][diag] Provider tool '${declaration.type}'`;
+        if (!Object.hasOwn(profile.providerToolReservedNames, declaration.type)) {
+            RealtimeDiagLog(`${label} is not one this provider hosts — dropped`);
+            continue;
+        }
+        const clashes = profile.providerToolReservedNames[declaration.type].filter((name) => functionNames.has(name));
+        if (clashes.length > 0) {
+            RealtimeDiagLog(`${label} dropped: function tool(s) ${clashes.join(', ')} already use the name(s) it answers to`);
+            continue;
+        }
+        accepted.push(declaration);
+    }
+    return accepted;
+}
+
+/**
+ * The input-transcription block: the per-session model override when present, else the profile's
+ * default, plus the language hint and keyterms the profile accepts. `undefined` when no model applies
+ * (natively-transcribing providers), since the hint and terms belong to that opt-in pass.
+ */
+function BuildInputTranscription(
+    profile: OpenAIRealtimeProfile,
+    features: ExtractedRealtimeFeatures,
+): RealtimeInputTranscription | undefined {
+    const model = features.inputTranscriptionModel ?? profile.inputTranscriptionModel;
+    if (!model) {
+        return undefined;
+    }
+    const transcription: RealtimeInputTranscription = { model };
+    const languageHint = profile.supportsTranscriptionLanguageHint ? features.transcriptionLanguages?.[0] : undefined;
+    if (languageHint) {
+        transcription.language_hint = languageHint;
+    }
+    const keyterms = limitKeyterms(profile, features.transcriptionKeyterms);
+    if (keyterms) {
+        transcription.keyterms = keyterms;
+    }
+    return transcription;
+}
+
+/** The keyterms within the profile's count and length limits (the rest dropped with a diag log). */
+function limitKeyterms(profile: OpenAIRealtimeProfile, requested: string[] | undefined): string[] | undefined {
+    const limits = profile.transcriptionKeyterms;
+    if (!limits || !requested) {
+        return undefined;
+    }
+    const kept = requested.filter((term) => term.length <= limits.maxLength).slice(0, limits.maxCount);
+    if (kept.length < requested.length) {
+        RealtimeDiagLog(
+            `[${profile.providerKey}Realtime][diag] Dropped ${requested.length - kept.length} transcription keyterm(s) ` +
+            `beyond the provider's limits (at most ${limits.maxCount}, each at most ${limits.maxLength} characters)`,
+        );
+    }
+    return kept.length > 0 ? kept : undefined;
+}
+
+/** The requested playback speed clamped to the profile's range, or `undefined` when none applies. */
+function resolveVoiceSpeed(profile: OpenAIRealtimeProfile, requested: number | undefined): number | undefined {
+    const range = profile.voiceSpeedRange;
+    if (!range || requested === undefined) {
+        return undefined;
+    }
+    const clamped = Math.min(range.max, Math.max(range.min, requested));
+    if (clamped !== requested) {
+        RealtimeDiagLog(`[${profile.providerKey}Realtime][diag] Voice speed ${requested} is outside ${range.min}–${range.max}; using ${clamped}`);
+    }
+    return clamped;
+}
+
+/**
+ * Builds the session's `audio` block in OpenAI's GA shape: input transcription (model, language
+ * hint, keyterms), turn detection, output voice and speed. A `'sessionTopLevel'` profile has
+ * `voice` and `turn_detection` lifted out after the bag merge (see {@link liftAudioControls}), so
+ * the merge and meeting floor work the same on every profile. `undefined` when nothing applies
+ * (compat endpoints reject or ignore hollow blocks).
  *
  * @param profile The provider profile.
  * @param features The extracted Config-bag features.
  * @param turnDetection The already-built turn-detection block, if any.
- * @returns The audio block, or `undefined` to omit it.
+ * @returns The audio block, or `undefined`.
  */
 function BuildAudioBlock(
     profile: OpenAIRealtimeProfile,
-    features: ReturnType<typeof ExtractRealtimeFeatures>,
+    features: ExtractedRealtimeFeatures,
     turnDetection: RealtimeAudioInputTurnDetection | undefined,
 ): RealtimeSessionCreateRequest['audio'] | undefined {
-    const transcriptionModel = features.inputTranscriptionModel ?? profile.inputTranscriptionModel;
+    const transcription = BuildInputTranscription(profile, features);
+    const voice = profile.supportsVoiceOutput ? features.voice : undefined;
+    const speed = resolveVoiceSpeed(profile, features.voiceSpeed);
     const input = {
-        ...(transcriptionModel ? { transcription: { model: transcriptionModel } } : {}),
+        ...(transcription ? { transcription } : {}),
         ...(turnDetection ? { turn_detection: turnDetection } : {}),
     };
-    const output = profile.supportsVoiceOutput && features.voice ? { voice: features.voice } : undefined;
-    if (Object.keys(input).length === 0 && !output) {
+    const output = {
+        ...(voice ? { voice } : {}),
+        ...(speed !== undefined ? { speed } : {}),
+    };
+    const hasInput = Object.keys(input).length > 0;
+    const hasOutput = Object.keys(output).length > 0;
+    if (!hasInput && !hasOutput) {
         return undefined;
     }
     return {
-        ...(Object.keys(input).length > 0 ? { input } : {}),
-        ...(output ? { output } : {}),
+        ...(hasInput ? { input } : {}),
+        ...(hasOutput ? { output } : {}),
     };
 }
 
 /** True for a non-null, non-array object — the only shape the audio merge recurses into. */
 function isPlainObject(value: unknown): value is Record<string, unknown> {
     return typeof value === 'object' && value !== null && !Array.isArray(value);
+}
+
+/** A provider conversation item id, trimmed, or `undefined` when the frame carries none (a compat endpoint may omit it). */
+function normalizeItemId(raw: string | undefined): string | undefined {
+    const trimmed = typeof raw === 'string' ? raw.trim() : '';
+    return trimmed.length > 0 ? trimmed : undefined;
 }
 
 /** Bag keys that would let untrusted JSON poison object prototypes; skipped by {@link mergeDeep}. */
@@ -697,6 +997,55 @@ function withoutOutputVoice(
 }
 
 /**
+ * Moves `audio.output.voice` and `audio.input.turn_detection` to the session top level, for a
+ * `'sessionTopLevel'` profile (xAI Grok Voice). An explicit `turn_detection: null` moves too (VAD
+ * off). An `input` or `output` left empty is dropped. Copies; the argument is not mutated.
+ */
+function liftAudioControls(
+    audio: RealtimeSessionCreateRequest['audio'] | undefined,
+): Pick<GARealtimeSessionCreateRequest, 'audio' | 'voice' | 'turn_detection'> {
+    if (!audio) {
+        return {};
+    }
+    const result: Pick<GARealtimeSessionCreateRequest, 'audio' | 'voice' | 'turn_detection'> = {};
+    const copy: Record<string, unknown> = { ...audio };
+    if (isPlainObject(copy.input) && 'turn_detection' in copy.input) {
+        const { turn_detection: turnDetection, ...input } = copy.input;
+        result.turn_detection = turnDetection as RealtimeAudioInputTurnDetection;
+        copy.input = input;
+    }
+    if (isPlainObject(copy.output) && typeof copy.output.voice === 'string') {
+        const { voice, ...output } = copy.output;
+        result.voice = voice as string;
+        copy.output = output;
+    }
+    for (const key of ['input', 'output']) {
+        if (isPlainObject(copy[key]) && Object.keys(copy[key] as object).length === 0) {
+            delete copy[key];
+        }
+    }
+    if (Object.keys(copy).length > 0) {
+        result.audio = copy as RealtimeSessionCreateRequest['audio'];
+    }
+    return result;
+}
+
+/**
+ * Returns a copy of `audio` without the entire `output` block, for `'listen-only'` sessions
+ * where TTS audio generation must be omitted completely (zero TTS billing).
+ */
+function withoutAudioOutput(
+    audio: RealtimeSessionCreateRequest['audio'] | undefined,
+): RealtimeSessionCreateRequest['audio'] | undefined {
+    if (!audio || !isPlainObject(audio)) {
+        return audio;
+    }
+    const copy = { ...audio };
+    delete copy.output;
+    return Object.keys(copy).length > 0 ? copy : undefined;
+}
+
+/**
  * Builds the provider session payload (minus `model`, `tools` and the GA features, which the caller
  * adds). Both topologies call this — the client-direct mint and the server-bridged `session.update` —
  * so the payload is built once and a raw `audio` override in the Config bag merges into the built
@@ -708,23 +1057,48 @@ function withoutOutputVoice(
  * @param profile The provider profile.
  * @param features The features extracted from the Config bag.
  * @param instructions The system prompt; omitted from the payload when undefined.
+ * @param outputModeOverride Explicit `params.OutputMode` (wins over Config bag when `'listen-only'`).
+ * @param listenOnlyOverride Explicit `params.ListenOnly` turn-cadence options.
  * @returns The session payload.
  */
 export function BuildSessionPayload(
     profile: OpenAIRealtimeProfile,
     features: ExtractedRealtimeFeatures,
     instructions: string | undefined,
+    outputModeOverride?: RealtimeOutputMode,
+    listenOnlyOverride?: RealtimeListenOnlyOptions,
 ): GARealtimeSessionCreateRequest {
-    const turnDetection = profile.buildTurnDetection(features.disableAutoResponse, features.turnDetection);
+    const effectiveOutputMode =
+        outputModeOverride === 'listen-only' || features.outputMode === 'listen-only'
+            ? 'listen-only'
+            : (outputModeOverride ?? features.outputMode);
+    const effectiveListenOnly = listenOnlyOverride ?? features.listenOnly;
+    const isListenOnly = effectiveOutputMode === 'listen-only';
+    const suppressAutoResponse =
+        features.disableAutoResponse ||
+        (isListenOnly && effectiveListenOnly?.TurnCadence !== 'vad-silent');
+
+    const turnDetection = profile.buildTurnDetection(suppressAutoResponse, features.turnDetection);
     const { audio: audioOverride, ...rest } = features.rest;
-    const merged = MergeAudioOverride(BuildAudioBlock(profile, features, turnDetection), audioOverride, features.disableAutoResponse, profile.defaultTurnDetectionType);
-    const voiced = profile.supportsVoiceOutput ? merged : withoutOutputVoice(merged);
-    const audio = voiced && Object.keys(voiced).length > 0 ? voiced : undefined;
+    const merged = MergeAudioOverride(
+        BuildAudioBlock(profile, features, turnDetection),
+        audioOverride,
+        suppressAutoResponse,
+        profile.defaultTurnDetectionType,
+    );
+    const voiced = isListenOnly
+        ? withoutAudioOutput(merged)
+        : (profile.supportsVoiceOutput ? merged : withoutOutputVoice(merged));
+    const placed = profile.audioControlsPlacement === 'sessionTopLevel' ? liftAudioControls(voiced) : { audio: voiced };
+    const audio = placed.audio && Object.keys(placed.audio).length > 0 ? placed.audio : undefined;
     return {
+        ...rest,
         type: 'realtime',
         ...(instructions !== undefined ? { instructions } : {}),
         ...(audio ? { audio } : {}),
-        ...rest,
+        ...(placed.voice !== undefined ? { voice: placed.voice } : {}),
+        ...(placed.turn_detection !== undefined ? { turn_detection: placed.turn_detection } : {}),
+        ...(isListenOnly && profile.supportsTextOnlyOutput !== false ? { output_modalities: ['text'] } : {}),
     };
 }
 
@@ -819,9 +1193,18 @@ export class OpenAIRealtime extends BaseRealtimeModel {
     public static override readonly DriverFacts: Readonly<RealtimeDriverFacts> = {
         ProviderMaxSessionSeconds: 3600,
         SupportedTurnSettings: { Mode: 'exact', Eagerness: 'exact', SilenceDurationMs: 'exact', Threshold: 'exact' },
+        SupportsTrueTextOnlyOutput: true,
     };
 
     public static override readonly SupportsDynamicToolSet = OPENAI_REALTIME_PROFILE.supportsDynamicToolSet;
+
+    public override get DefaultCallDurationSeconds(): number | undefined {
+        return 3600;
+    }
+
+    public override get TrustsNativeResumption(): boolean {
+        return false;
+    }
 
     private _openAI: OpenAI;
 
@@ -855,10 +1238,16 @@ export class OpenAIRealtime extends BaseRealtimeModel {
      * fake {@link IOpenAIRealtimeConnection} that emits OpenAI-shaped events and captures sends.
      *
      * @param model The provider realtime model id (e.g. `gpt-realtime-2.1`).
+     * @param resumptionHandle Optional provider session/conversation handle to resume (`?conversation_id=`).
      * @returns A connection implementing {@link IOpenAIRealtimeConnection}.
      */
-    protected createConnection(model: string): IOpenAIRealtimeConnection {
-        return new OpenAIRealtimeWebSocket({ model }, this._openAI);
+    protected createConnection(model: string, resumptionHandle?: string): IOpenAIRealtimeConnection {
+        return new OpenAIRealtimeWebSocket(
+            resumptionHandle
+                ? { model, onURL: (url) => url.searchParams.set('conversation_id', resumptionHandle) }
+                : { model },
+            this._openAI,
+        );
     }
 
     /**
@@ -869,7 +1258,7 @@ export class OpenAIRealtime extends BaseRealtimeModel {
      * @returns The session bound to this driver's {@link Profile}.
      */
     protected createSessionInstance(connection: IOpenAIRealtimeConnection): OpenAIRealtimeSession {
-        return new OpenAIRealtimeSession(connection, this.Profile, RealtimeDriverFactsOf(this));
+        return new OpenAIRealtimeSession(connection, this.Profile, RealtimeDriverFactsOf(this), this);
     }
 
     /**
@@ -881,6 +1270,7 @@ export class OpenAIRealtime extends BaseRealtimeModel {
     public async StartSession(params: RealtimeSessionParams): Promise<IRealtimeSession> {
         const connection = this.createConnection(params.Model);
         const session = this.createSessionInstance(connection);
+        session.SetConnectionFactory((handle) => this.createConnection(params.Model, handle));
         session.applyInitialConfig(params);
         return session;
     }
@@ -942,19 +1332,35 @@ export class OpenAIRealtime extends BaseRealtimeModel {
     public override async CreateClientSession(params: RealtimeSessionParams): Promise<ClientRealtimeSessionConfig> {
         const profile = this.Profile;
         const features = ExtractRealtimeFeatures(params.Config);
+        const timing = ResolveRealtimeTiming({
+            Config: params.Config,
+            DriverDefaultConnectionSeconds: this.DefaultCallDurationSeconds,
+            DriverDefaultBufferSeconds: this.ReconnectBufferSeconds,
+            DefaultTrustNativeResumption: this.ClientSessionTrustsNativeResumption('direct'),
+            ZeroDataRetention: params.ZeroDataRetention,
+        });
+        const maxSessionSeconds = this.ClampSessionSeconds(
+            RealtimeDriverFactsOf(this).ProviderMaxSessionSeconds,
+            params.MaxSessionSeconds
+        );
         // Enable transcription of the user's mic input so BOTH sides of the conversation are
         // captured (live captions + persisted ConversationDetail turns). Realtime models accept
         // audio natively, so input transcription is a separate ASR pass that must be opted into.
         // The OUTPUT voice comes from the effective config's per-provider voice (`params.Config.voice`,
         // shaped by GetProviderVoiceSettings) — this is what lets a co-agent's configured voice OR a
         // per-session override actually take effect in the client-direct topology.
-        const session = BuildSessionPayload(profile, features, params.SystemPrompt);
+        const effectiveOutputMode: RealtimeOutputMode | undefined =
+            params.OutputMode === 'listen-only' || features.outputMode === 'listen-only'
+                ? 'listen-only'
+                : (params.OutputMode ?? features.outputMode);
+        const effectiveListenOnly = params.ListenOnly ?? features.listenOnly;
+        const session = BuildSessionPayload(profile, features, params.SystemPrompt, effectiveOutputMode, effectiveListenOnly);
         session.model = params.Model;
         if (params.Tools && params.Tools.length > 0) {
             session.tools = mapRealtimeTools(params.Tools);
         }
         applyGAFeatures(session, features, profile);
-        const response = await this.mintClientSecret({ session });
+        const response = await this.mintClientSecret({ session: toWireSession(session) });
         return {
             Provider: profile.providerKey,
             Model: params.Model,
@@ -962,7 +1368,12 @@ export class OpenAIRealtime extends BaseRealtimeModel {
             ExpiresAt: new Date(response.expires_at * 1000).toISOString(),
             // The provider-native session config the browser applies verbatim (plain JSON).
             SessionConfig: JSON.parse(JSON.stringify(session)) as JSONObject,
-            MaxSessionSeconds: this.ClampSessionSeconds(RealtimeDriverFactsOf(this).ProviderMaxSessionSeconds, params.MaxSessionSeconds),
+            ...(maxSessionSeconds !== undefined ? { MaxSessionSeconds: maxSessionSeconds } : {}),
+            ...(timing.ConnectionMaxSeconds !== undefined ? { ConnectionMaxSeconds: timing.ConnectionMaxSeconds } : {}),
+            ReconnectBufferSeconds: timing.ReconnectBufferSeconds,
+            TrustNativeResumption: timing.TrustNativeResumption,
+            ...(effectiveOutputMode ? { OutputMode: effectiveOutputMode } : {}),
+            ...(effectiveListenOnly ? { ListenOnly: effectiveListenOnly } : {}),
         };
     }
 }
@@ -976,10 +1387,15 @@ export class OpenAIRealtime extends BaseRealtimeModel {
  * The session is profile-parameterized (see {@link OpenAIRealtimeProfile}) so OpenAI-compatible
  * provider subclasses reuse it verbatim with their own knobs.
  */
-export class OpenAIRealtimeSession implements IRealtimeSession {
+export class OpenAIRealtimeSession extends BaseRealtimeSession implements IRealtimeSession {
     private connection: IOpenAIRealtimeConnection;
+    private connectionFactory?: (resumptionHandle?: string) => IOpenAIRealtimeConnection | Promise<IOpenAIRealtimeConnection>;
     private profile: OpenAIRealtimeProfile;
     private readonly driverFacts: Readonly<RealtimeDriverFacts>;
+    private initialParams?: RealtimeSessionParams;
+    private currentTools?: RealtimeToolDefinition[];
+    private lastReconfigureDisableAutoResponse?: boolean;
+    private zeroDataRetention = false;
     private outputHandler?: (chunk: ArrayBuffer) => void;
     private transcriptHandler?: (t: RealtimeTranscript) => void;
     private toolCallHandler?: (call: RealtimeToolCall) => void;
@@ -989,8 +1405,6 @@ export class OpenAIRealtimeSession implements IRealtimeSession {
     private closeHandler?: () => void;
     private eventListener: (event: RealtimeServerEvent) => void;
     private errorListener: (error: OpenAIRealtimeError) => void;
-    /** Set by {@link Close} so a consumer-initiated teardown never reports an "unexpected" close. */
-    private closedByConsumer = false;
 
     /**
      * The features extracted from the LAST applied session config, kept so {@link Reconfigure}'s
@@ -1037,6 +1451,20 @@ export class OpenAIRealtimeSession implements IRealtimeSession {
     private userTurnTranscribed = false;
 
     /**
+     * Provider item id of the transcript that set {@link userTurnTranscribed}, or `undefined` when the frame carried
+     * none. A late transcript for an EARLIER item can land after the next `speech_started` cleared the flag, and set it
+     * again; the next item's first transcript must not then read the flag as its own and replace the earlier turn.
+     */
+    private userTurnItemId: string | undefined = undefined;
+
+    /**
+     * Whether the last `session.update` asked the provider to transcribe the user's audio
+     * (`audio.input.transcription`). Only then does {@link reserveUserTurn} keep a committed turn's place in
+     * conversation memory: without transcription no transcript comes to fill it.
+     */
+    private transcribesUserInput = false;
+
+    /**
      * Text of the CURRENT user turn's most recent finalized transcription, used to detect that a new
      * `completed` is the same utterance continuing rather than a new turn.
      *
@@ -1063,12 +1491,15 @@ export class OpenAIRealtimeSession implements IRealtimeSession {
      * @param profile The provider profile (defaults to OpenAI's so existing direct construction keeps working).
      * @param driverFacts The creating driver's static facts. Passed in (not read from a hard-coded
      * class) so a subclass driver's own ceiling wins; direct construction defaults to OpenAI's.
+     * @param model Optional parent driver instance for timing resolution.
      */
     constructor(
         connection: IOpenAIRealtimeConnection,
         profile: OpenAIRealtimeProfile = OPENAI_REALTIME_PROFILE,
         driverFacts: Readonly<RealtimeDriverFacts> = OpenAIRealtime.DriverFacts,
+        model?: BaseRealtimeModel,
     ) {
+        super(model);
         this.connection = connection;
         this.profile = profile;
         this.driverFacts = driverFacts;
@@ -1083,9 +1514,34 @@ export class OpenAIRealtimeSession implements IRealtimeSession {
         this.connection.on('event', this.eventListener);
         this.errorListener = (error: OpenAIRealtimeError) => this.handleConnectionError(error);
         this.connection.on('error', this.errorListener);
+        this.wireCloseListener(this.connection);
+    }
+
+    protected override get DefaultCallDurationSeconds(): number | undefined {
+        return this.model?.DefaultCallDurationSeconds ?? this.driverFacts.ProviderMaxSessionSeconds;
+    }
+
+    protected override get DefaultTrustsNativeResumption(): boolean {
+        return (this.profile.supportsNativeResumption ?? false) && !this.zeroDataRetention;
+    }
+
+    public override get TrustsNativeResumption(): boolean {
+        return !this.zeroDataRetention && super.TrustsNativeResumption;
+    }
+
+    /** Registers the factory used to open replacement connections on duration expiry. */
+    public SetConnectionFactory(factory: (resumptionHandle?: string) => IOpenAIRealtimeConnection | Promise<IOpenAIRealtimeConnection>): void {
+        this.connectionFactory = factory;
+    }
+
+    private wireCloseListener(conn: IOpenAIRealtimeConnection): void {
         // The SDK emitter has no close event; detect unexpected closure from the raw socket when
         // the connection exposes it (the real OpenAIRealtimeWebSocket does; fakes may omit it).
-        this.connection.socket?.addEventListener('close', () => this.handleSocketClose());
+        conn.socket?.addEventListener('close', () => {
+            if (this.connection === conn) {
+                this.handleSocketClose();
+            }
+        });
     }
 
     /**
@@ -1104,6 +1560,10 @@ export class OpenAIRealtimeSession implements IRealtimeSession {
      * @param params The session parameters.
      */
     public applyInitialConfig(params: RealtimeSessionParams): void {
+        this.initialParams = params;
+        this.currentTools = params.Tools;
+        this.zeroDataRetention = params.ZeroDataRetention === true || AsConfigRecord(params.Config)?.zeroDataRetention === true;
+        this.ApplySessionTimingConfig(AsConfigRecord(params.Config));
         // Compat endpoints with no history-seeding channel fold the prior context into the system
         // prompt instead of seeding a separate user message (profile-driven).
         const fold = this.profile.foldInitialContextIntoPrompt;
@@ -1114,7 +1574,11 @@ export class OpenAIRealtimeSession implements IRealtimeSession {
             if (!fold && context && context.length > 0) {
                 this.sendInitialContext(context);
             }
+            if (this.connectionFactory) {
+                this.ArmConnectionDurationTimer();
+            }
             this.clearConfigReadinessTimer();
+            this.markReady();
             this.resolveConfigApplied?.();
             this.resolveConfigApplied = null;
             this.rejectConfigApplied = null;
@@ -1123,6 +1587,7 @@ export class OpenAIRealtimeSession implements IRealtimeSession {
             applyConfig();
             return;
         }
+        this.deferReadiness();
         let applied = false;
         const applyWhenReady = (event: RealtimeServerEvent): void => {
             if (applied || event.type !== 'session.created') {
@@ -1201,6 +1666,9 @@ export class OpenAIRealtimeSession implements IRealtimeSession {
     private failConfigWait(message: string): void {
         this.clearConfigReadinessTimer();
         this.clearPendingConfigListener();
+        if (this.readinessState === 'pending') {
+            this.failReadiness(message);
+        }
         if (this.rejectConfigApplied) {
             const reject = this.rejectConfigApplied;
             this.rejectConfigApplied = null;
@@ -1231,10 +1699,13 @@ export class OpenAIRealtimeSession implements IRealtimeSession {
 
     /** @inheritdoc */
     public async RegisterTools(tools: RealtimeToolDefinition[]): Promise<void> {
-        this.connection.send({
-            type: 'session.update',
-            session: { type: 'realtime', tools: this.mapTools(tools) },
-        });
+        this.currentTools = tools;
+        // `tools` REPLACES the session's whole list, so the hosted tools (MCP servers, provider-hosted
+        // tools) the session config declared are appended again — re-checked against the new names.
+        const functionTools = this.mapTools(tools);
+        const hosted = this.lastFeatures ? BuildHostedTools(this.profile, this.lastFeatures, functionTools) : [];
+        const session: GARealtimeSessionCreateRequest = { type: 'realtime', tools: [...functionTools, ...hosted] };
+        this.connection.send({ type: 'session.update', session: toWireSession(session) });
     }
 
     /**
@@ -1242,12 +1713,35 @@ export class OpenAIRealtimeSession implements IRealtimeSession {
      *
      * Completes the tool-call loop for OpenAI: sends a `conversation.item.create` with a
      * `function_call_output` item carrying the tool output, then a `response.create` so the model
-     * continues the turn with the result in context.
+     * continues the turn with the result in context. While a reconnect is moving the session the
+     * result is held and sent on the new connection (see `holdToolResultDuringReconnect`).
      *
      * @param callID The `CallID` from the originating {@link RealtimeToolCall}.
      * @param output The tool's result as a JSON-stringified string.
      */
     public async SendToolResult(callID: string, output: string): Promise<void> {
+        if (this.holdToolResultDuringReconnect(callID, output)) {
+            return;
+        }
+        const name = this.pendingToolCallNames.get(callID) ?? callID;
+        this.conversationMemory.Record({
+            Kind: 'toolResult',
+            Name: name,
+            OutputJson: output,
+        });
+        this.pendingToolCallNames.delete(callID);
+        if (this.callsFromBeforeReseed.delete(callID)) {
+            const item: RealtimeConversationItemUserMessage = {
+                type: 'message',
+                role: 'user',
+                content: [{ type: 'input_text', text: RenderLateToolResultNote(name, output) }],
+            };
+            this.connection.send({ type: 'conversation.item.create', item });
+            this.connection.send({ type: 'response.create' });
+            this.responseActive = true;
+            this.NotifyTurnStarted();
+            return;
+        }
         const item: RealtimeConversationItemFunctionCallOutput = {
             type: 'function_call_output',
             call_id: callID,
@@ -1255,9 +1749,13 @@ export class OpenAIRealtimeSession implements IRealtimeSession {
         };
         this.connection.send({ type: 'conversation.item.create', item });
         this.connection.send({ type: 'response.create' });
+        if (this.pendingToolCallNames.size === 0) {
+            this.NotifyToolCallsDrained();
+        }
         // This deliberately triggers a response — mark it active eagerly so an interim
         // RequestSpokenUpdate arriving before the server's response.created cannot collide.
         this.responseActive = true;
+        this.NotifyTurnStarted();
     }
 
     /**
@@ -1273,7 +1771,12 @@ export class OpenAIRealtimeSession implements IRealtimeSession {
      *
      * @param text The context note to append to the conversation.
      */
-    public SendContextNote(text: string): void {
+    public SendContextNote(text: string, options?: RealtimeContextNoteOptions): void {
+        this.conversationMemory.Record({
+            Kind: 'note',
+            Text: text,
+            ...options,
+        });
         const item: RealtimeConversationItemSystemMessage = {
             type: 'message',
             role: 'system',
@@ -1303,8 +1806,9 @@ export class OpenAIRealtimeSession implements IRealtimeSession {
             return false; // NOT sent — the caller (bridge) releases the floor instead of wedging on it
         }
         this.responseActive = true;
+        this.NotifyTurnStarted();
         const direction = typeof instructions === 'string' ? instructions.trim() : '';
-        RealtimeDiagLog(`[${this.profile.providerKey}Realtime][diag] RequestSpokenUpdate → sending response.create (perResponseInstructions=${direction.length > 0 ? 'yes, with the session prompt carried ahead of it' : 'none → session prompt governs'})`);
+        RealtimeDiagLog(`[${this.profile.providerKey}Realtime][diag] RequestSpokenUpdate → sending response.create (perResponseInstructions=${direction.length > 0 ? 'yes' : 'none → session prompt governs'})`);
         // CRITICAL: OpenAI's `response.create` treats `response.instructions` as a FULL override of the
         // session system prompt for that response. A blank value ⇒ plain `response.create` ⇒ the session
         // prompt governs; forwarding `''` as an override would wipe the co-agent identity framing (incl.
@@ -1320,7 +1824,7 @@ export class OpenAIRealtimeSession implements IRealtimeSession {
         // configured name. So the session prompt is carried AHEAD of the direction, which keeps the
         // direction last — the most recent line is the one the model weights hardest — and means no caller
         // has to restate an identity the session already holds.
-        const identity = this.activeSystemPrompt;
+        const identity = this.profile.responseInstructionsAddToPrompt ? null : this.activeSystemPrompt;
         const perResponse = identity === null ? direction : `${identity}\n\n${direction}`;
         this.connection.send(
             direction.length > 0
@@ -1335,11 +1839,29 @@ export class OpenAIRealtimeSession implements IRealtimeSession {
         const caps: RealtimeSessionCapabilities = {
             ...this.driverFacts,
             CanReconfigureTurnMode: this.profile.supportsLiveReconfigure,
+            SupportsTextOnlyOutput: this.profile.supportsTextOnlyOutput !== false,
+            SupportsSilentAudioMode: true,
         };
         if (this.profile.supportsDynamicToolSet) {
             caps.SupportsDynamicToolSet = true;
         }
         return caps;
+    }
+
+    /**
+     * Deletes a previously committed conversation item from OpenAI's active socket context
+     * (`conversation.item.delete`), keeping the live context lean after rolling compaction.
+     */
+    public DeleteConversationItem(itemId: string): boolean {
+        const trimmed = itemId?.trim();
+        if (!trimmed || this.closedByConsumer) {
+            return false;
+        }
+        this.connection.send({
+            type: 'conversation.item.delete',
+            item_id: trimmed,
+        } as RealtimeClientEvent);
+        return true;
     }
 
     /**
@@ -1364,6 +1886,7 @@ export class OpenAIRealtimeSession implements IRealtimeSession {
             return;
         }
         const disable = params.DisableAutoResponse === true;
+        this.lastReconfigureDisableAutoResponse = disable;
         // Before any start there are no remembered features: fall back to the profile's transcription
         // model only (a partial update must not fabricate `transcription: { model: undefined }` for
         // natively-transcribing providers — BuildAudioBlock omits it when no model is set).
@@ -1377,13 +1900,19 @@ export class OpenAIRealtimeSession implements IRealtimeSession {
         };
         const built = BuildAudioBlock(this.profile, features, turnDetection);
         const merged = MergeAudioOverride(built, features.rest.audio, disable);
-        this.connection.send({
-            type: 'session.update',
-            session: {
-                type: 'realtime',
-                audio: { input: this.buildReconfigureInput(merged, turnDetection, disable) },
-            },
-        });
+        const input = this.buildReconfigureInput(merged, turnDetection, disable);
+        this.connection.send({ type: 'session.update', session: toWireSession(this.buildReconfigureSession(input)) });
+    }
+
+    /**
+     * The {@link Reconfigure} session frame. A `'sessionTopLevel'` profile (xAI) takes `turn_detection`
+     * at the session top level, so it moves out of `audio.input`; the rest of the input stays there.
+     */
+    private buildReconfigureSession(input: NonNullable<RealtimeSessionCreateRequest['audio']>['input']): GARealtimeSessionCreateRequest {
+        if (this.profile.audioControlsPlacement !== 'sessionTopLevel') {
+            return { type: 'realtime', audio: { input } };
+        }
+        return { type: 'realtime', ...liftAudioControls({ input }) };
     }
 
     /**
@@ -1448,14 +1977,208 @@ export class OpenAIRealtimeSession implements IRealtimeSession {
         this.closeHandler = handler;
     }
 
+    /**
+     * Reconnects the underlying OpenAI-protocol WebSocket before connection expiry and either
+     * resumes natively via `context.ResumptionHandle` (`?conversation_id=<handle>`) or seeds
+     * accumulated conversation history (`ConversationSeed`) onto the replacement connection.
+     */
+    protected override async Reconnect(context: RealtimeReconnectContext): Promise<void> {
+        if (context.Abandoned) {
+            throw new Error(`[${this.profile.providerKey}Realtime] Reconnect attempt abandoned`);
+        }
+        if (!this.connectionFactory) {
+            throw new Error(`[${this.profile.providerKey}Realtime] No connection factory available for Reconnect`);
+        }
+        const factoryResult = this.connectionFactory(
+            context.UseNativeResumption ? (context.ResumptionHandle ?? undefined) : undefined
+        );
+        const nextConn = factoryResult instanceof Promise ? await factoryResult : factoryResult;
+        const earlyFrames = await this.waitUntilReplacementReady(nextConn);
+        // Stopped in the same synchronous run as the swap below, so no frame falls between collecting and listening.
+        earlyFrames.Stop();
+        if (context.Abandoned) {
+            this.discardConnection(nextConn, 'its reconnect attempt was abandoned');
+            throw new Error(`[${this.profile.providerKey}Realtime] Reconnect attempt abandoned`);
+        }
+        const prevConn = this.swapToConnection(nextConn, earlyFrames.Frames);
+
+        const params = this.initialParams;
+        if (params) {
+            const fold = this.profile.foldInitialContextIntoPrompt;
+            const initialCtx = params.InitialContext?.trim();
+            const seedNote =
+                fold && !context.ResumptionHandle && context.ConversationSeed
+                    ? RenderRealtimeMemorySeedAsContextNote(context.ConversationSeed)
+                    : null;
+            const combinedFoldCtx = [initialCtx, seedNote].filter((s): s is string => !!s && s.length > 0).join('\n\n');
+            const systemPrompt =
+                fold && combinedFoldCtx.length > 0
+                    ? `${params.SystemPrompt}\n\n## Prior context\n${combinedFoldCtx}`
+                    : params.SystemPrompt;
+
+            this.sendSessionUpdate(systemPrompt, this.currentTools ?? params.Tools, params.Config);
+            if (this.lastReconfigureDisableAutoResponse !== undefined) {
+                this.Reconfigure({ DisableAutoResponse: this.lastReconfigureDisableAutoResponse });
+            }
+            if (!fold && !context.ResumptionHandle && initialCtx && initialCtx.length > 0) {
+                this.sendInitialContext(initialCtx);
+            }
+        }
+
+        if (
+            !this.profile.foldInitialContextIntoPrompt &&
+            !context.ResumptionHandle &&
+            context.ConversationSeed &&
+            context.ConversationSeed.Entries.length > 0
+        ) {
+            this.sendSeedTurns(context.ConversationSeed);
+        }
+
+        this.responseActive = false;
+        this.discardConnection(prevConn, 'the session moved to a new connection');
+    }
+
+    /** Sends a reconnect's conversation seed as text messages, in conversation order. */
+    private sendSeedTurns(seed: RealtimeMemorySeed): void {
+        for (const turn of RenderRealtimeMemorySeed(seed)) {
+            if (turn.Role === 'user') {
+                const item: RealtimeConversationItemUserMessage = {
+                    type: 'message',
+                    role: 'user',
+                    content: turn.Texts.map((text) => ({ type: 'input_text', text })),
+                };
+                this.connection.send({ type: 'conversation.item.create', item });
+            } else {
+                const item: RealtimeConversationItemAssistantMessage = {
+                    type: 'message',
+                    role: 'assistant',
+                    content: turn.Texts.map((text) => ({ type: 'output_text', text })),
+                };
+                this.connection.send({ type: 'conversation.item.create', item });
+            }
+        }
+    }
+
+    /**
+     * Waits until a replacement connection is ready (its `session.created`, on a profile that defers its config until
+     * then) while collecting every frame it delivers. Collection starts as soon as the connection exists and runs until
+     * the caller calls `Stop`, which it does in the same synchronous run as its swap, so a frame that arrives together
+     * with `session.created` is not lost before the session listens on the new connection.
+     */
+    private async waitUntilReplacementReady(conn: IOpenAIRealtimeConnection): Promise<{ readonly Frames: RealtimeServerEvent[]; Stop(): void }> {
+        const frames: RealtimeServerEvent[] = [];
+        const collect = (event: RealtimeServerEvent): void => {
+            frames.push(event);
+        };
+        const stop = (): void => conn.off('event', collect);
+        conn.on('event', collect);
+        try {
+            if (this.profile.deferInitialConfigUntilSessionCreated) {
+                await this.awaitConnectionCreated(conn);
+            }
+        } catch (error) {
+            stop();
+            throw error;
+        }
+        return { Frames: frames, Stop: stop };
+    }
+
+    /**
+     * Moves the session's listeners from its current connection to `nextConn` and dispatches the frames `nextConn`
+     * delivered before the session listened on it (xAI's `conversation.created` among them carries the new
+     * connection's resumption handle). Returns the connection it left.
+     */
+    private swapToConnection(nextConn: IOpenAIRealtimeConnection, earlyFrames: readonly RealtimeServerEvent[]): IOpenAIRealtimeConnection {
+        const prevConn = this.connection;
+        prevConn.off('event', this.eventListener);
+        prevConn.off('error', this.errorListener);
+
+        this.connection = nextConn;
+        this.connection.on('event', this.eventListener);
+        this.connection.on('error', this.errorListener);
+        this.wireCloseListener(this.connection);
+        for (const frame of earlyFrames) {
+            this.dispatch(frame);
+        }
+        return prevConn;
+    }
+
+    /**
+     * Closes a connection the session no longer uses, leaving a logged no-op `error` listener on it. The SDK turns an
+     * error on a connection with no `error` listener into an unhandled rejection; closing a socket that is still
+     * connecting raises one ("closed before the connection was established"), which would crash a host that has no
+     * global handler.
+     */
+    private discardConnection(conn: IOpenAIRealtimeConnection, why: string): void {
+        conn.on('error', (error: OpenAIRealtimeError) => {
+            RealtimeDiagLog(`[${this.profile.providerKey}Realtime][diag] error on a discarded connection (${why}): ${error.message}`);
+        });
+        try {
+            conn.close();
+        } catch {
+            // Nothing more to do with a connection whose close throws.
+        }
+    }
+
+    protected override emitSessionError(error: RealtimeSessionError): void {
+        if (this.closedByConsumer) {
+            return;
+        }
+        this.errorHandler?.(error);
+    }
+
+    private awaitConnectionCreated(conn: IOpenAIRealtimeConnection): Promise<void> {
+        return new Promise<void>((resolve, reject) => {
+            let settled = false;
+            const stopWaiting = (): void => {
+                settled = true;
+                clearTimeout(timer);
+                conn.off('event', onEvent);
+                conn.off('error', onError);
+            };
+            const fail = (why: string, message: string): void => {
+                stopWaiting();
+                this.discardConnection(conn, why);
+                reject(new Error(message));
+            };
+
+            const timer = setTimeout(() => {
+                fail('session.created did not arrive in time', `session.created not received within ${REALTIME_CONNECTION_SETUP_TIMEOUT_MS}ms during reconnect`);
+            }, REALTIME_CONNECTION_SETUP_TIMEOUT_MS);
+            (timer as { unref?: () => void }).unref?.();
+
+            const onEvent = (event: RealtimeServerEvent): void => {
+                if (event.type === 'session.created') {
+                    stopWaiting();
+                    resolve();
+                }
+            };
+
+            const onError = (error: OpenAIRealtimeError): void => {
+                if (error.error == null) {
+                    fail('it failed before session.created', error.message);
+                }
+            };
+
+            conn.on('event', onEvent);
+            conn.on('error', onError);
+            // The socket's close listener cannot be removed, so one that fires later is ignored.
+            conn.socket?.addEventListener('close', () => {
+                if (!settled) {
+                    fail('it closed before session.created', `${this.profile.unexpectedCloseMessage} before session.created during reconnect`);
+                }
+            });
+        });
+    }
+
     /** @inheritdoc */
     public async Close(): Promise<void> {
-        this.closedByConsumer = true;
+        this.DisposeReconnectTimers();
         this.failConfigWait('session closed by consumer before the initial config was applied');
         this.clearPendingConfigListener();
         this.connection.off('event', this.eventListener);
         this.connection.off('error', this.errorListener);
-        this.connection.close();
+        this.discardConnection(this.connection, 'the session closed');
         this.clearHandlers();
     }
 
@@ -1486,6 +2209,31 @@ export class OpenAIRealtimeSession implements IRealtimeSession {
      * @param event The OpenAI realtime server event.
      */
     protected dispatch(event: RealtimeServerEvent): void {
+        const rawType = (event as { type?: string }).type;
+        if (rawType === 'session.going_away' || rawType === 'go_away') {
+            this.NotifyConnectionEnding();
+            return;
+        }
+        if (this.profile.supportsNativeResumption && rawType === 'conversation.created') {
+            const handle = (event as { conversation?: { id?: string } }).conversation?.id;
+            if (typeof handle === 'string' && handle.trim().length > 0) {
+                this.RecordResumptionHandle(handle.trim());
+            }
+        }
+        if (rawType === 'response.text.delta') {
+            const delta = (event as { delta?: string }).delta;
+            if (typeof delta === 'string') {
+                return this.emitTranscript('assistant', delta, false);
+            }
+            return;
+        }
+        if (rawType === 'response.text.done') {
+            const text = (event as { text?: string }).text;
+            if (typeof text === 'string') {
+                return this.emitTranscript('assistant', text, true);
+            }
+            return;
+        }
         switch (event.type) {
             case 'response.output_audio.delta':
                 return this.handleAudioDelta(event.delta);
@@ -1493,23 +2241,18 @@ export class OpenAIRealtimeSession implements IRealtimeSession {
                 return this.emitTranscript('assistant', event.delta, false);
             case 'response.output_audio_transcript.done':
                 return this.emitTranscript('assistant', event.transcript, true);
+            case 'response.output_text.delta':
+                return this.emitTranscript('assistant', event.delta, false);
+            case 'response.output_text.done':
+                return this.emitTranscript('assistant', event.text, true);
             case 'conversation.item.input_audio_transcription.delta':
                 return this.emitTranscript('user', event.delta ?? '', false);
-            case 'conversation.item.input_audio_transcription.completed': {
-                // Streamed transcription (Grok): the 2nd+ completed of a turn REPLACES the turn's row
-                // in place rather than appending a duplicate. Two ways a completed can be a replacement:
-                //   1. another completed already landed in THIS turn (userTurnTranscribed); or
-                //   2. it CONTINUES the previous utterance — the provider re-emitted the whole thing
-                //      with more words on the end. This second case is what rescues a mid-sentence
-                //      pause: the VAD fires speech_started (clearing the flag) even though the user
-                //      never stopped talking, and without the continuation test that one spoken thought
-                //      persists as several rows, each a longer copy of the last.
-                const text = event.transcript;
-                const replacesPrevious = this.userTurnTranscribed || IsTranscriptContinuation(this.lastUserTranscript, text);
-                this.userTurnTranscribed = true;
-                this.lastUserTranscript = text;
-                return this.emitTranscript('user', text, true, replacesPrevious);
-            }
+            case 'conversation.item.input_audio_transcription.completed':
+                return this.handleUserTranscription(event.transcript, event.item_id);
+            case 'input_audio_buffer.committed':
+                return this.reserveUserTurn(event.item_id);
+            case 'conversation.item.input_audio_transcription.failed':
+                return this.releaseUserTurn(event.item_id);
             case 'response.function_call_arguments.done':
                 return this.handleFunctionCall(event.call_id, event.name, event.arguments);
             case 'input_audio_buffer.speech_started':
@@ -1526,14 +2269,61 @@ export class OpenAIRealtimeSession implements IRealtimeSession {
                 this.lastUserTranscript = '';
                 // A response is in flight (whether server-VAD-triggered or locally triggered).
                 this.responseActive = true;
+                this.NotifyTurnStarted();
                 return;
             case 'response.done':
                 // Emitted for every terminal status (completed, cancelled, failed) — always clears.
                 this.responseActive = false;
+                this.NotifyTurnEnded();
                 return this.handleResponseDone(ResolveResponseDoneUsage(event));
+            case 'input_audio_buffer.timeout_triggered':
+                // The idle timeout (turn detection `IdleTimeoutMs`) fired: the provider commits the
+                // silence as a user turn and answers it itself, so the usual response frames follow.
+                RealtimeDiagLog(`[${this.profile.providerKey}Realtime][diag] Idle timeout reached — the provider is re-engaging the user`);
+                return;
             default:
                 return this.dispatchMcpEvent(event);
         }
+    }
+
+    /**
+     * Emits one user transcription that carries the turn's FULL text so far — every OpenAI
+     * `input_audio_transcription.completed`, and each of the cumulative captions a streaming provider
+     * re-sends for one utterance (Grok repeats `.completed`, and sends `.updated` snapshots too).
+     *
+     * The 2nd+ caption of a turn REPLACES the turn's row in place rather than appending a duplicate.
+     * Two ways a caption can be a replacement:
+     *   1. another caption already landed in THIS turn for the same item (`userTurnTranscribed`); a
+     *      late caption for an EARLIER item can land after the next `speech_started`, and the next
+     *      item's transcript must not replace it; or
+     *   2. it CONTINUES the previous utterance — the provider re-emitted the whole thing with more
+     *      words on the end. This second case is what rescues a mid-sentence pause: the VAD fires
+     *      `speech_started` (clearing the flag) even though the user never stopped talking, and
+     *      without the continuation test that one spoken thought persists as several rows, each a
+     *      longer copy of the last.
+     *
+     * An empty transcription (a VAD false positive) is no turn: it gives up the place reserved for
+     * its item and, not being part of a streamed utterance, leaves the per-turn state alone.
+     *
+     * Protected so compat-endpoint sessions can route their own cumulative caption frames here.
+     *
+     * @param text The full transcription of the user's turn so far.
+     * @param rawItemId Optional provider conversation item id for memory-order correlation.
+     */
+    protected handleUserTranscription(text: string, rawItemId?: string): void {
+        const itemId = normalizeItemId(rawItemId);
+        if (!text || text.trim().length === 0) {
+            if (itemId !== undefined) {
+                this.conversationMemory.ReleaseUserTurn(itemId);
+            }
+            return;
+        }
+        const sameItem = itemId === undefined || this.userTurnItemId === undefined || itemId === this.userTurnItemId;
+        const replacesPrevious = (this.userTurnTranscribed && sameItem) || IsTranscriptContinuation(this.lastUserTranscript, text);
+        this.userTurnTranscribed = true;
+        this.userTurnItemId = itemId;
+        this.lastUserTranscript = text;
+        this.emitTranscript('user', text, true, replacesPrevious, itemId);
     }
 
     /**
@@ -1592,21 +2382,58 @@ export class OpenAIRealtimeSession implements IRealtimeSession {
     }
 
     /**
+     * Keeps a committed user turn's place in conversation memory. Its transcription can finish after the model has
+     * answered or called a tool, and a reseed must not put the request after what it caused (the model could run the
+     * tool again). Only while input transcription is on: without it no transcript comes to fill the place.
+     */
+    private reserveUserTurn(rawItemId: string | undefined): void {
+        const itemId = normalizeItemId(rawItemId);
+        if (this.transcribesUserInput && itemId !== undefined) {
+            this.conversationMemory.ReserveUserTurn(itemId);
+        }
+    }
+
+    /** The provider could not transcribe a committed user item, so no transcript will fill the place kept for it. */
+    private releaseUserTurn(rawItemId: string | undefined): void {
+        const itemId = normalizeItemId(rawItemId);
+        RealtimeDiagLog(`[${this.profile.providerKey}Realtime][diag] input transcription failed for item ${itemId ?? '(no id)'}; the turn is left out of conversation memory`);
+        if (itemId !== undefined) {
+            this.conversationMemory.ReleaseUserTurn(itemId);
+        }
+    }
+
+    /**
      * Emits a transcript event, skipping empty/whitespace text — empty captions are pure noise.
      *
      * @param replacesPrevious When true, this final REPLACES the current turn's persisted row in
      *   place (streamed-transcription providers whose repeated completeds carry the full growing
      *   text) rather than appending a new turn. Defaults to false (append/normal final).
+     * @param itemId The provider item id of a user transcript: conversation memory fills the place reserved for it
+     *   at commit, or grows that item's turn in place.
      */
-    private emitTranscript(role: 'user' | 'assistant', text: string, isFinal: boolean, replacesPrevious = false): void {
+    private emitTranscript(role: 'user' | 'assistant', text: string, isFinal: boolean, replacesPrevious = false, itemId?: string): void {
         if (!text || text.trim().length === 0) {
             return;
+        }
+        if (isFinal) {
+            this.conversationMemory.Record({
+                Kind: role,
+                Text: text,
+                ...(replacesPrevious ? { ReplacesPrevious: true } : {}),
+                ...(role === 'user' && itemId !== undefined ? { ItemId: itemId } : {}),
+            });
         }
         this.transcriptHandler?.({ Role: role, Text: text, IsFinal: isFinal, ReplacesPrevious: replacesPrevious });
     }
 
     /** Forwards a completed function call to the tool-call handler. */
     private handleFunctionCall(callId: string, name: string, args: string): void {
+        this.pendingToolCallNames.set(callId, name);
+        this.conversationMemory.Record({
+            Kind: 'toolCall',
+            Name: name,
+            ArgumentsJson: args,
+        });
         this.toolCallHandler?.({ CallID: callId, ToolName: name, Arguments: args });
     }
 
@@ -1636,6 +2463,9 @@ export class OpenAIRealtimeSession implements IRealtimeSession {
         const isProviderFrame = error.error != null;
         if (!isProviderFrame) {
             this.failConfigWait(error.message);
+            if (this.IsReconnecting) {
+                return;
+            }
         }
         this.errorHandler?.({
             Message: error.message,
@@ -1650,7 +2480,7 @@ export class OpenAIRealtimeSession implements IRealtimeSession {
      * so consumers finalize instead of idling on a dead socket — followed by the close handler.
      */
     private handleSocketClose(): void {
-        if (this.closedByConsumer) {
+        if (this.closedByConsumer || this.IsReconnecting) {
             return;
         }
         this.failConfigWait(this.profile.unexpectedCloseMessage);
@@ -1671,11 +2501,11 @@ export class OpenAIRealtimeSession implements IRealtimeSession {
             InputTokens: usage.input_tokens ?? 0,
             OutputTokens: usage.output_tokens ?? 0,
         };
-        const input = MapUsageModalityDetail(usage.input_token_details);
+        const input = MapRealtimeUsageModalityDetail(usage.input_token_details);
         if (input) {
             update.InputTokenDetails = input;
         }
-        const output = MapUsageModalityDetail(usage.output_token_details);
+        const output = MapRealtimeUsageModalityDetail(usage.output_token_details);
         if (output) {
             update.OutputTokenDetails = output;
         }
@@ -1714,12 +2544,23 @@ export class OpenAIRealtimeSession implements IRealtimeSession {
         this.lastFeatures = features;
         // Opts into USER input transcription (as CreateClientSession does) so user-role transcripts flow
         // server-bridged too; see BuildSessionPayload for how the audio block and raw override merge.
-        const session = BuildSessionPayload(this.profile, features, systemPrompt);
+        const session = BuildSessionPayload(
+            this.profile,
+            features,
+            systemPrompt,
+            this.initialParams?.OutputMode,
+            this.initialParams?.ListenOnly,
+        );
+        // Read from what is sent: a bag `audio.input.transcription: null` turns transcription off.
+        this.transcribesUserInput = isPlainObject(session.audio?.input?.transcription);
+        if (this.profile.supportsNativeResumption && !this.zeroDataRetention) {
+            session.resumption = { enabled: true };
+        }
         if (tools && tools.length > 0) {
             session.tools = this.mapTools(tools);
         }
         applyGAFeatures(session, features, this.profile);
-        this.connection.send({ type: 'session.update', session });
+        this.connection.send({ type: 'session.update', session: toWireSession(session) });
     }
 
     /** Seeds the conversation with initial context as a user text message. */

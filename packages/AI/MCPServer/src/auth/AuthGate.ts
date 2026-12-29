@@ -16,11 +16,16 @@
 import type { Request, Response } from 'express';
 import type * as http from 'http';
 import { RunView, type UserInfo } from '@memberjunction/core';
+import { EscapeSQLString } from '@memberjunction/global';
 import { GetAPIKeyEngine } from '@memberjunction/api-keys';
 import type { MCPSessionContext, AuthMode, AuthResult } from './types.js';
 import { GetAuthMode, IsOAuthEnabled } from './OAuthConfig.js';
 import { ValidateBearerToken, ResolveOAuthUser } from './TokenValidator.js';
 import { Send401Response, Send403Response, Send503Response } from './WWWAuthenticate.js';
+import {
+  SubstrateActorJwtVerifier,
+  type SubstrateActorRunResolver,
+} from './SubstrateActorJwtVerifier.js';
 
 /**
  * Credential extraction result from HTTP request.
@@ -31,7 +36,7 @@ interface ExtractedCredentials {
   /** Bearer token from Authorization header */
   bearerToken?: string;
   /** Source of API key if found */
-  apiKeySource?: 'x-api-key' | 'x-mj-api-key' | 'authorization' | 'query';
+  apiKeySource?: 'x-api-key' | 'x-mj-api-key' | 'authorization';
 }
 
 /**
@@ -51,16 +56,28 @@ export interface AuthGateConfig {
   }>;
   /** Function to get system user for 'none' mode */
   getSystemUser: () => UserInfo | undefined;  // case-violation-ok-legacy-back-compat: the Model Context Protocol wire shape — these field names ARE the protocol, serialized to every MCP client
+  /**
+   * Optional Agent Substrate `actorJwt` verification configuration for keyless callbacks
+   * from sandboxed Substrate Actors into MJ MCPServer.
+   */
+  SubstrateActorJwt?: {
+    Verifier: SubstrateActorJwtVerifier;
+    ResolveRun: SubstrateActorRunResolver;
+    ResolveUser: (userId: string) => Promise<UserInfo | undefined>;
+  };
 }
 
 /**
  * Extracts credentials from an HTTP request.
  *
- * Checks the following sources in order:
+ * Credentials are accepted from headers ONLY — never from URL query parameters,
+ * which leak into access logs, proxies, and browser history. Checked in order:
  * 1. x-api-key header
  * 2. x-mj-api-key header
  * 3. Authorization: Bearer header (could be API key or OAuth token)
- * 4. Query parameters (apiKey, api_key)
+ *
+ * SECURITY: query-parameter API keys (?apiKey=/api_key=) are deliberately NOT accepted —
+ * URLs land in access logs, proxy logs, and browser history, leaking the credential.
  *
  * @param request - The incoming HTTP request
  * @returns Extracted credentials
@@ -100,14 +117,14 @@ export function ExtractCredentials(request: Request | http.IncomingMessage): Ext
     }
   }
 
-  // Check query parameters as fallback for API key
+  // SECURITY: API keys in query parameters are no longer accepted — they leak into logs, proxies,
+  // browser history and Referer headers, and the key this gate accepts can be the system key. If
+  // one is present, warn so callers know to move the key into a header.
   if (!result.apiKey && request.url) {
     try {
       const url = new URL(request.url, `http://${request.headers.host}`);
-      const queryKey = url.searchParams.get('apiKey') || url.searchParams.get('api_key');
-      if (queryKey) {
-        result.apiKey = queryKey;
-        result.apiKeySource = 'query';
+      if (url.searchParams.has('apiKey') || url.searchParams.has('api_key')) {
+        console.warn('[AuthGate] API keys in query parameters are no longer accepted; provide the key via the x-api-key header instead.');
       }
     } catch {
       // URL parsing failed, skip query params
@@ -153,7 +170,7 @@ export async function AuthenticateRequest(
 
   // Mode: oauth - only accept OAuth tokens
   if (mode === 'oauth') {
-    return handleOAuthMode(credentials);
+    return handleOAuthMode(credentials, config);
   }
 
   // Should never reach here
@@ -227,7 +244,10 @@ async function handleApiKeyMode(
 /**
  * Handles mode='oauth' - only OAuth Bearer token authentication.
  */
-async function handleOAuthMode(credentials: ExtractedCredentials): Promise<AuthResult> {
+async function handleOAuthMode(
+  credentials: ExtractedCredentials,
+  config: AuthGateConfig
+): Promise<AuthResult> {
   if (!credentials.bearerToken) {
     return {
       authenticated: false,
@@ -240,7 +260,7 @@ async function handleOAuthMode(credentials: ExtractedCredentials): Promise<AuthR
     };
   }
 
-  return validateOAuthCredentials(credentials.bearerToken);
+  return validateBearerOrSubstrateJwt(credentials.bearerToken, config);
 }
 
 /**
@@ -258,16 +278,16 @@ async function handleBothMode(
     if (result.authenticated) {
       return result;
     }
-    // API key validation failed - try OAuth if available
+    // API key validation failed - try OAuth / Substrate actorJwt if available
     if (credentials.bearerToken) {
-      return validateOAuthCredentials(credentials.bearerToken);
+      return validateBearerOrSubstrateJwt(credentials.bearerToken, config);
     }
     return result; // Return API key error
   }
 
-  // No API key - try OAuth
+  // No API key - try OAuth / Substrate actorJwt
   if (credentials.bearerToken) {
-    return validateOAuthCredentials(credentials.bearerToken);
+    return validateBearerOrSubstrateJwt(credentials.bearerToken, config);
   }
 
   // No credentials provided
@@ -286,9 +306,10 @@ async function handleBothMode(
  * Loads scopes for an API key from the APIKeyScope entity.
  *
  * @param apiKeyId - The ID of the API key
+ * @param contextUser - The system user to run the lookup as
  * @returns Array of scope names
  */
-async function loadApiKeyScopes(apiKeyId: string): Promise<string[]> {
+async function loadApiKeyScopes(apiKeyId: string, contextUser?: UserInfo): Promise<string[]> {
   // System API key has all scopes
   if (apiKeyId === 'system') {
     return ['*']; // Wildcard means all scopes
@@ -298,9 +319,9 @@ async function loadApiKeyScopes(apiKeyId: string): Promise<string[]> {
     const rv = new RunView();
     const result = await rv.RunView<{ Scope: string }>({
       EntityName: 'MJ: API Key Scopes',
-      ExtraFilter: `APIKeyID = '${apiKeyId}'`,
+      ExtraFilter: `APIKeyID = '${EscapeSQLString(apiKeyId)}'`,
       ResultType: 'simple',
-    });
+    }, contextUser);
 
     if (!result.Success) {
       console.warn(`[AuthGate] Failed to load scopes for API key ${apiKeyId}: ${result.ErrorMessage}`);
@@ -338,7 +359,7 @@ async function validateApiKeyCredentials(
     }
 
     // Load scopes for this API key
-    const scopes = await loadApiKeyScopes(validation.apiKeyId!);
+    const scopes = await loadApiKeyScopes(validation.apiKeyId!, config.getSystemUser());
 
     return {
       authenticated: true,
@@ -362,6 +383,66 @@ async function validateApiKeyCredentials(
         message: error instanceof Error ? error.message : 'API key validation failed',
       },
     };
+  }
+}
+
+/**
+ * Validates a Bearer token as an Agent Substrate `actorJwt` when configured (matching `sub: actor/...`),
+ * falling back to standard OAuth Bearer validation otherwise.
+ */
+async function validateBearerOrSubstrateJwt(
+  token: string,
+  config: AuthGateConfig
+): Promise<AuthResult> {
+  if (config.SubstrateActorJwt && isLikelySubstrateActorJwt(token)) {
+    const verified = await config.SubstrateActorJwt.Verifier.Verify(
+      token,
+      config.SubstrateActorJwt.ResolveRun
+    );
+    if (verified.Valid === false) {
+      const failure = verified as { Valid: false; StatusCode: 401 | 403; Reason: string };
+      return {
+        authenticated: false,
+        method: 'oauth',
+        error: {
+          status: failure.StatusCode,
+          code: failure.StatusCode === 403 ? 'actor_run_inactive' : 'invalid_token',
+          message: failure.Reason,
+        },
+      };
+    }
+    const user = verified.Run.UserId
+      ? await config.SubstrateActorJwt.ResolveUser(verified.Run.UserId)
+      : config.getSystemUser();
+    if (!user) {
+      return {
+        authenticated: false,
+        method: 'oauth',
+        error: {
+          status: 403,
+          code: 'access_denied',
+          message: 'Access denied',
+        },
+      };
+    }
+    return {
+      authenticated: true,
+      method: 'oauth',
+      user,
+      scopes: ['*'],
+    };
+  }
+  return validateOAuthCredentials(token);
+}
+
+function isLikelySubstrateActorJwt(token: string): boolean {
+  const parts = token.split('.');
+  if (parts.length !== 3) return false;
+  try {
+    const payload = JSON.parse(Buffer.from(parts[1], 'base64url').toString('utf8')) as { sub?: unknown };
+    return typeof payload.sub === 'string' && payload.sub.startsWith('actor/');
+  } catch {
+    return false;
   }
 }
 
@@ -410,11 +491,26 @@ async function validateOAuthCredentials(token: string): Promise<AuthResult> {
 
   if (userResult.error) {
     const is403 = userResult.error.code === 'user_not_found' || userResult.error.code === 'user_inactive';
+    if (is403) {
+      // SECURITY: keep the detailed reason (which includes the probed email) server-side only.
+      // Returning distinct "user not found" vs. signature-failure responses lets any IdP token
+      // holder enumerate which emails exist in MemberJunction.
+      console.warn(`[AuthGate] OAuth user resolution denied (${userResult.error.code}): ${userResult.error.message}`);
+      return {
+        authenticated: false,
+        method: 'oauth',
+        error: {
+          status: 403,
+          code: 'access_denied',
+          message: 'Access denied',
+        },
+      };
+    }
     return {
       authenticated: false,
       method: 'oauth',
       error: {
-        status: is403 ? 403 : 401,
+        status: 401,
         code: userResult.error.code,
         message: userResult.error.message,
       },

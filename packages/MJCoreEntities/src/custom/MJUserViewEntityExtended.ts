@@ -1,5 +1,5 @@
 import { MJGlobal, RegisterClass, UUIDsEqual } from "@memberjunction/global";
-import { Metadata, BaseEntity, BaseInfo, EntityInfo, EntityFieldInfo,RunView, UserInfo, EntitySaveOptions, LogError, EntityFieldTSType, EntityPermissionType, BaseEntityResult, IMetadataProvider, ParseFilterField, ExtractAlternateBaseViewFromDisplayState, ValidationResult, ValidationErrorInfo, ValidationErrorType, ValidateUserViewProperties } from "@memberjunction/core";
+import { Metadata, BaseEntity, BaseInfo, EntityInfo, EntityFieldInfo, RunView, UserInfo, EntitySaveOptions, type EntityDeleteOptions, LogError, EntityFieldTSType, EntityPermissionType, BaseEntityResult, IMetadataProvider, ParseFilterField, ExtractAlternateBaseViewFromDisplayState, ValidationResult, ValidationErrorInfo, ValidationErrorType, ValidateUserViewProperties, CompositeFilterSQLCompiler, RequiresRuntimeFilterCompilation, type CompositeFilterDescriptor, type FilterDescriptor, type FilterNode as CoreFilterNode } from "@memberjunction/core";
 import {
     MJUserViewEntity,
     MJUserViewEntity_IColumnFormat as ColumnFormat,
@@ -20,6 +20,13 @@ import {
 } from "../generated/entity_subclasses";
 import { ResourcePermissionEngine } from "./ResourcePermissions/ResourcePermissionEngine";
 
+
+/**
+ * Fail-closed placeholder stored in `MJ: User Views.WhereClause` for views whose `FilterState`
+ * requires runtime parameterized compilation (`RequiresRuntimeFilterCompilation`). Ensures any
+ * legacy caller reading `WhereClause` directly matches zero rows instead of all rows.
+ */
+export const RUNTIME_COMPILED_VIEW_WHERE_CLAUSE = '1 = 0';
 
 @RegisterClass(BaseEntity, 'MJ: User Views')
 export class MJUserViewEntityExtended extends MJUserViewEntity  {
@@ -83,10 +90,18 @@ export class MJUserViewEntityExtended extends MJUserViewEntity  {
             // Lazily resolve when _ViewEntityInfo hasn't been set yet.
             // This can happen when the entity is loaded via InnerLoad() → SetMany() → SetLocal(),
             // which bypasses both the Load() and LoadFromData() overrides that normally set this.
-            const md = this.ProviderToUse as unknown as IMetadataProvider;
-            this._ViewEntityInfo = md.Entities.find(e => UUIDsEqual(e.ID, this.EntityID));
+            this._ViewEntityInfo = this.lookupViewEntity(this.EntityID);
         }
         return this._ViewEntityInfo
+    }
+
+    /** A saved-view list can contain many rows. Resolve against this view's
+     * provider index and keep compatibility with providers exposing only Entities. */
+    private lookupViewEntity(id: string): EntityInfo | undefined {
+        const md = this.ProviderToUse as typeof this.ProviderToUse & Pick<IMetadataProvider, 'EntityByID' | 'Entities'>;
+        return typeof md.EntityByID === 'function'
+            ? md.EntityByID(id)
+            : md.Entities.find(entity => UUIDsEqual(entity.ID, id));
     }
 
     public get ViewSortInfo(): ViewSortInfo[] {
@@ -275,8 +290,7 @@ export class MJUserViewEntityExtended extends MJUserViewEntity  {
     override async LoadFromData(data: any): Promise<boolean> {
         // in this case we need to make sure we ge the _ViewEntityInfo property set up correctly
         if (data && data.EntityID) {
-            const md = this.ProviderToUse as unknown as IMetadataProvider;
-            const match = md.Entities.find(e => UUIDsEqual(e.ID, data.EntityID))
+            const match = this.lookupViewEntity(data.EntityID);
             if (match) {
                 this._ViewEntityInfo = match
             }
@@ -426,9 +440,7 @@ export class MJUserViewEntityExtended extends MJUserViewEntity  {
         // first load up the view info, use the superclass to do this
         const result = await super.Load(ID, EntityRelationshipsToLoad)
         if (result) {
-            const md = this.ProviderToUse as unknown as IMetadataProvider;
-            // first, cache a copy of the entity info for the entity that is used in this view
-            const match = md.Entities.find(e => UUIDsEqual(e.ID, this.EntityID))
+            const match = this.lookupViewEntity(this.EntityID);
             if (match)
                 this._ViewEntityInfo = match 
             else
@@ -439,15 +451,13 @@ export class MJUserViewEntityExtended extends MJUserViewEntity  {
         return result;
     }
 
-    override async Delete(): Promise<boolean> {
+    override async Delete(options?: EntityDeleteOptions): Promise<boolean> {
         if (this.UserCanDelete) {
-            // if we get here, the user can delete the view, so we delete it
-            if (super.Delete()) {
+            const deleted = await super.Delete(options);
+            if (deleted) {
                 this.ResetCachedCanUserSettings();
-                return true;
             }
-            else
-                return false;
+            return deleted;
         }
         else {
             // if we get here, the user can't delete the view, so we don't delete it, add a last error and return false
@@ -461,6 +471,31 @@ export class MJUserViewEntityExtended extends MJUserViewEntity  {
         }
     }
 
+    /**
+     * True when saving this view (without `CustomWhereClause`) will invoke `UpdateWhereClause()`,
+     * regenerating `WhereClause` or `SmartFilterWhereClause` from `FilterState`, a changed
+     * `AlternateBaseView`, or a pending Smart Filter.
+     */
+    public WillRegenerateWhereClauseOnSave(ignoreDirtyState?: boolean): boolean {
+        if (this.CustomWhereClause && (this.CustomWhereClause === true || this.CustomWhereClause === 1)) {
+            return false;
+        }
+        const filterStateField = this.Fields.find(c => c.Name.toLowerCase() == 'filterstate');
+        const smartFilterEnabledField = this.Fields.find(c => c.Name.toLowerCase() == 'smartfilterenabled');
+        const smartFilterPromptField = this.Fields.find(c => c.Name.toLowerCase() == 'smartfilterprompt');
+        const smartFilterWhereClauseField = this.Fields.find(c => c.Name.toLowerCase() == 'smartfilterwhereclause');
+        return (
+            !this.IsSaved ||
+            Boolean(ignoreDirtyState) ||
+            this.smartFilterPending ||
+            (Boolean(this.SmartFilterEnabled) && this.alternateBaseViewDirty) ||
+            filterStateField?.Dirty === true ||
+            smartFilterEnabledField?.Dirty === true ||
+            smartFilterPromptField?.Dirty === true ||
+            smartFilterWhereClauseField?.Dirty === true
+        );
+    }
+
     override async Save(options?: EntitySaveOptions): Promise<boolean> {
         if (this.UserCanEdit) {
             // we want to preprocess the Save() call because we need to regenerate the WhereClause in some situations.
@@ -468,16 +503,7 @@ export class MJUserViewEntityExtended extends MJUserViewEntity  {
             // and the first value written to a fresh field also seeds its OldValue, so on a new record the ID is
             // populated AND SmartFilterEnabled / SmartFilterPrompt do not read as Dirty (FilterState does — NewRecord()
             // seeds it, so the caller's write is a second write). Checking the ID skipped the Smart Filter pass on create.
-            const filterStateField = this.Fields.find(c => c.Name.toLowerCase() == 'filterstate');
-            const smartFilterEnabledField = this.Fields.find(c => c.Name.toLowerCase() == 'smartfilterenabled');
-            const smartFilterPromptField = this.Fields.find(c => c.Name.toLowerCase() == 'smartfilterprompt');
-            if (!this.IsSaved ||
-                options?.IgnoreDirtyState || 
-                this.smartFilterPending ||
-                (Boolean(this.SmartFilterEnabled) && this.alternateBaseViewDirty) ||
-                filterStateField?.Dirty ||
-                smartFilterEnabledField?.Dirty ||
-                smartFilterPromptField?.Dirty) {
+            if (this.WillRegenerateWhereClauseOnSave(options?.IgnoreDirtyState)) {
                 // either we're ignoring dirty state or the filter state is dirty, so we need to update the where clause
                 await this.UpdateWhereClause(options?.IgnoreDirtyState);
             }
@@ -598,15 +624,25 @@ export class MJUserViewEntityExtended extends MJUserViewEntity  {
                 // lowest level sub-class supports SmartFilter WHere Clause generation, which is determined by the class
                 // implementation by overriding the SmartFilterImplemented property and returning true
 
-                // So, if we're here we handle the Smart Filter                
+                // So, if we're here we handle the Smart Filter
                 // we have a smart filter prompt (e.g. a prompt for the AI to create the where clause)
                 // if the SmartFilterPrompt has changed, then we need to update the SmartFilterWhereClause using AI
-                // otherwise, we don't need to do anything other than just use the SmartFilterWhereClause as it is.
-                // A new record (IsSaved === false — see the note in Save() on why the ID can't be used for this) or a
-                // record whose SmartFilterWhereClause is missing or blank (see smartFilterWhereClauseBlank) also needs the AI pass.
+                // UNLESS the caller already supplied a freshly previewed non-blank SmartFilterWhereClause
+                // (e.g. from the Just Ask PreviewSmartFilter endpoint, which will still be screened fail-closed
+                // by MJUserViewEntityServer.Validate()).
+                const smartFilterEnabledDirty = this.Fields.find(c => c.Name.toLowerCase() == 'smartfilterenabled')?.Dirty === true;
                 const smartFilterPromptDirty = this.Fields.find(c => c.Name.toLowerCase() == 'smartfilterprompt')?.Dirty === true;
-                if (!this.IsSaved || ignoreDirtyState || smartFilterPromptDirty || this.alternateBaseViewDirty || this.smartFilterWhereClauseBlank) {
-                    // the prompt has changed (or is newly populated, either way it is dirty) so use the AI to figure this out
+                const smartFilterWhereClauseDirty = this.Fields.find(c => c.Name.toLowerCase() == 'smartfilterwhereclause')?.Dirty === true;
+                const hasVerifiedPrecomputedSmartWhere =
+                    !ignoreDirtyState &&
+                    !this.smartFilterWhereClauseBlank &&
+                    (smartFilterWhereClauseDirty || !this.IsSaved) &&
+                    this.CanTrustPrecomputedSmartFilterWhereClause();
+                const needsRegeneration =
+                    !hasVerifiedPrecomputedSmartWhere &&
+                    (!this.IsSaved || ignoreDirtyState || smartFilterPromptDirty || smartFilterEnabledDirty || smartFilterWhereClauseDirty || this.alternateBaseViewDirty || this.smartFilterWhereClauseBlank);
+                if (needsRegeneration) {
+                    // the prompt has changed (or caller-supplied SmartFilterWhereClause is not server-verified), so use AI to generate it
                     const result = await this.GenerateSmartFilterWhereClause(this.SmartFilterPrompt, this.ViewEntityInfo);
                     this.SmartFilterWhereClause = result.whereClause;
                     this.SmartFilterExplanation = result.userExplanation;
@@ -621,7 +657,10 @@ export class MJUserViewEntityExtended extends MJUserViewEntity  {
             }
         }
         else {
-            if (this.IsSaved && (!this.SmartFilterPrompt || this.SmartFilterPrompt.trim().length === 0)) {
+            // Always clear SmartFilterWhereClause / SmartFilterExplanation whenever SmartFilterEnabled is off
+            // (regardless of IsSaved or SmartFilterPrompt) so a two-step create-disabled-then-enable update
+            // can never smuggle an unscreened caller-supplied SmartFilterWhereClause into WhereClause.
+            if (!this.SmartFilterEnabled || (this.IsSaved && (!this.SmartFilterPrompt || this.SmartFilterPrompt.trim().length === 0))) {
                 this.SmartFilterWhereClause = '';
                 this.SmartFilterExplanation = '';
             }
@@ -651,6 +690,16 @@ export class MJUserViewEntityExtended extends MJUserViewEntity  {
      */
     protected get SmartFilterImplemented(): boolean {
         return false; // stub function returns false. Sub-Class will do this.
+    }
+
+    /**
+     * Security hook for server subclasses: returns `true` ONLY when a caller-supplied
+     * `SmartFilterWhereClause` has been verified as freshly generated and screened by the server
+     * (e.g., `PreviewSmartFilter`). Defaults to `false` (fail-closed) so arbitrary client SQL is
+     * never trusted and is instead regenerated server-side.
+     */
+    protected CanTrustPrecomputedSmartFilterWhereClause(): boolean {
+        return false;
     }
 
     /**
@@ -693,8 +742,7 @@ export class MJUserViewEntityExtended extends MJUserViewEntity  {
 
         if (FieldName.toLowerCase() == 'entityid') {
             // we're updating the entityID, need to upate the _ViewEntityInfo property so it is always in sync
-            const md = this.ProviderToUse as unknown as IMetadataProvider;
-            const match = md.Entities.find(e => UUIDsEqual(e.ID, Value))
+            const match = this.lookupViewEntity(Value);
             if (match)
                 this._ViewEntityInfo = match 
             else
@@ -704,8 +752,8 @@ export class MJUserViewEntityExtended extends MJUserViewEntity  {
 
     /**
      * Create a where clause for SQL from the structured filter state JSON information
-     * @param FilterState A string containing a valid Filter State JSON string - this uses the format that the Kendo Filter component uses which is generic and can be used anywhere
-     * with/without kendo
+     * @param FilterState A string containing a valid Filter State JSON string, in MJ's portable
+     * filter format (`CompositeFilterDescriptor` in `@memberjunction/core`), which is UI-agnostic
      * @param EntityInfo The entity info for the entity that the UserView is based on
      * @returns a string that represents a valid SQL WHERE clause
      * @memberof UserViewEntitySubclass
@@ -749,118 +797,29 @@ export class MJUserViewEntityExtended extends MJUserViewEntity  {
           }]
         }`;
      */
-    public static GenerateWhereClauseFromFilterState(FilterState: string | Record<string, unknown>, entityInfo: EntityInfo): string {
-        const parsed = typeof FilterState === 'string' ? JSON.parse(FilterState) : FilterState;
-        return MJUserViewEntityExtended.processFilterGroupStatic(parsed, entityInfo);
+    public static GenerateWhereClauseFromFilterState(
+        FilterState: string | Record<string, unknown>,
+        entityInfo: EntityInfo,
+        user?: UserInfo
+    ): string {
+        if (!FilterState) return '';
+        const parsed = (typeof FilterState === 'string' ? JSON.parse(FilterState) : FilterState) as
+            | CoreFilterNode
+            | null;
+        if (!parsed) return '';
+        if (RequiresRuntimeFilterCompilation(parsed)) {
+            return RUNTIME_COMPILED_VIEW_WHERE_CLAUSE;
+        }
+        return CompositeFilterSQLCompiler.CompileLiteral(parsed, entityInfo, {
+            allowSourcePrefix: true,
+            coerceNullBooleanToFalse: true,
+            user,
+        });
     }
 
     protected GenerateWhereClause(FilterState: string, entityInfo: EntityInfo): string {
-        return MJUserViewEntityExtended.GenerateWhereClauseFromFilterState(FilterState, entityInfo);
+        return MJUserViewEntityExtended.GenerateWhereClauseFromFilterState(FilterState, entityInfo, this.ActiveUser);
     }
-
-    private static wrapQuotesStatic(value: string, needQuotes: boolean): string {
-        return needQuotes ? `'${value}'` : value;
-    }
-
-    private static convertFilterToSQLStatic(
-        field: string,
-        operator: string,
-        value: string,
-        entity: EntityInfo
-    ): string {
-        let op: string = '';
-
-        const f = entity.Fields.find((f) => f.Name.trim().toLowerCase() === field.trim().toLowerCase());
-        if (!f)
-            throw new Error('Unable to find field ' + field + ' in entity ' + entity.Name);
-
-        let newValue = value;
-        if (f.TSType === EntityFieldTSType.Boolean) {
-            if (typeof value === 'boolean') {
-                newValue = value ? '1' : '0';
-            } else if (typeof value === 'string') {
-                newValue = value.trim().toLowerCase() === 'true' ? '1' : '0';
-            } else {
-                // Handle numbers, null, undefined, etc.
-                newValue = value ? '1' : '0';
-            }
-        }
-        switch (operator) {
-            case 'eq':
-                op = '= ' + MJUserViewEntityExtended.wrapQuotesStatic(newValue, f.NeedsQuotes);
-                break;
-            case 'neq':
-                op = '<> ' + MJUserViewEntityExtended.wrapQuotesStatic(newValue, f.NeedsQuotes);
-                break;
-            case 'gt':
-                op = '> ' + MJUserViewEntityExtended.wrapQuotesStatic(newValue, f.NeedsQuotes);
-                break;
-            case 'gte':
-                op = '>= ' + MJUserViewEntityExtended.wrapQuotesStatic(newValue, f.NeedsQuotes);
-                break;
-            case 'lt':
-                op = '< ' + MJUserViewEntityExtended.wrapQuotesStatic(newValue, f.NeedsQuotes);
-                break;
-            case 'lte':
-                op = '<= ' + MJUserViewEntityExtended.wrapQuotesStatic(newValue, f.NeedsQuotes);
-                break;
-            case 'startswith':
-                op = `LIKE '${newValue}%'`;
-                break;
-            case 'endswith':
-                op = `LIKE '%${newValue}'`;
-                break;
-            case 'contains':
-                op = `LIKE '%${newValue}%'`;
-                break;
-            case 'doesnotcontain':
-                op = `NOT LIKE '%${newValue}%'`;
-                break;
-            case 'isnull':
-            case 'isempty':
-                op = 'IS NULL';
-                break;
-            case 'isnotnull':
-            case 'isnotempty':
-                op = 'IS NOT NULL';
-                break;
-        }
-        return `[${field}] ${op}`;
-    }
-
-    private static processFilterGroupStatic(filterGroup: any, entity: EntityInfo): string {
-        // each filter has two properties, logic and filters
-        // logic is either 'and' or 'or' and is what we use to determine the SQL logic operator
-        // filters is an array of filters, each filter has a field, operator, and value,
-        let whereClause = '';
-        let bFirst: boolean = true;
-        const logic: string = filterGroup.logic.toUpperCase();
-
-        for (const filter of filterGroup.filters) {
-            if (!bFirst) 
-                whereClause += ` ${logic} `;
-            else 
-                bFirst = false;
-
-            // if an individual filter has a "logic" property, it's a group and we need to process it with parenthesis and recurisely
-            if (filter.logic && filter.logic.length > 0) {
-                // this is a group, we process it with parenthesis
-                whereClause += `(${MJUserViewEntityExtended.processFilterGroupStatic(filter, entity)})`;
-            } else {
-                // Dotted names (`Organizations.Type`) are the multi-entity encoding.
-                // Views are one table — use the field part. Bare names stay as they are.
-                const stored = String(filter.field ?? '');
-                const column = ParseFilterField(stored).Name;
-                whereClause += `(${MJUserViewEntityExtended.convertFilterToSQLStatic(
-                    column,
-                    filter.operator,
-                    filter.value,
-                    entity
-                )})`;
-            }
-        }
-        return whereClause;
-    }    
 }
 
 export class ViewInfo {
@@ -1045,7 +1004,7 @@ export class ViewGridState {
     sortSettings?: ViewGridSortSetting[];  // case-violation-ok-legacy-back-compat: an accessor cannot be optional, so a stub would turn this into a required member
     /** Column settings - visibility, width, order, pinning, etc. */
     columnSettings?: ViewGridColumnSetting[];  // case-violation-ok-legacy-back-compat: an accessor cannot be optional, so a stub would turn this into a required member
-    /** Filter state (Kendo-compatible format) */
+    /** Filter state — MJ's portable `CompositeFilterDescriptor` JSON */
     filter?: ViewFilterInfo;  // case-violation-ok-legacy-back-compat: an accessor cannot be optional, so a stub would turn this into a required member
     /** Aggregate calculations and display configuration */
     aggregates?: ViewGridAggregatesConfig;  // case-violation-ok-legacy-back-compat: an accessor cannot be optional, so a stub would turn this into a required member

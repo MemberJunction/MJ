@@ -1,0 +1,75 @@
+<div class="wsv-widget">
+  <mj-surface class="wsv-kpi-strip" Level="base" Padding="sm" Radius="surface" aria-label="Visitor metrics">
+    <div class="wsv-kpi-grid">
+      <mj-stat-tile
+        class="wsv-kpi-tile"
+        Label="Visitors"
+        [Value]="VisitorCount"
+        IconName="users"
+        IconTone="info"
+        Size="sm"
+        Level="elevated"
+        Elevation="sm" />
+      <mj-stat-tile
+        class="wsv-kpi-tile"
+        Label="Identified"
+        [Value]="IdentifiedCount"
+        IconName="user"
+        IconTone="success"
+        Size="sm"
+        Level="elevated"
+        Elevation="sm" />
+      <mj-stat-tile
+        class="wsv-kpi-tile"
+        Label="Events"
+        [Value]="EventCount"
+        IconName="activity"
+        IconTone="neutral"
+        Size="sm"
+        Level="elevated"
+        Elevation="sm" />
+    </div>
+  </mj-surface>
+
+  @if (IsLoading && Stream.length === 0) {
+    <div class="wsv-loading"><mj-loading text="Loading visitors..." size="small"></mj-loading></div>
+  } @else if (ErrorMessage) {
+    <mj-card class="wsv-empty wsv-error" Level="sunken" Padding="sm" Gap="none" Tone="error">
+      <mj-row Density="sm">
+        <span mjRowLeading aria-hidden="true">
+          <mj-icon Name="alert-triangle" Size="sm" Tone="error" [Decorative]="true" />
+        </span>
+        <span mjRowContent>{{ ErrorMessage }}</span>
+      </mj-row>
+    </mj-card>
+  } @else if (Stream.length > 0) {
+    <mj-card class="wsv-list" Level="base" Padding="xs" Gap="xs">
+      @for (item of Stream; track item.EventID) {
+        <mj-row class="wsv-row" Density="sm" [Interactive]="true" (AfterSelect)="OnOpenEvent(item)">
+          <span mjRowLeading aria-hidden="true">
+            <mj-icon [Name]="item.Traffic === 'Machine' ? 'database' : 'user'" Size="sm" [Tone]="item.IdentityTone" [Decorative]="true" />
+          </span>
+          <span mjRowContent class="wsv-row-body">
+            <span class="wsv-row-title">{{ item.VisitorName }} <span class="wsv-event-type">· {{ item.EventType }}</span></span>
+            @if (item.Location) {
+              <span class="wsv-row-subtitle">{{ item.Location }}</span>
+            }
+          </span>
+          <span mjRowTrailing class="wsv-row-trailing">
+            <mj-badge class="wsv-identity" [Tone]="item.IdentityTone" Variant="subtle" Size="xs" Pill>{{ item.Identity }}</mj-badge>
+            <mj-badge class="wsv-traffic" [Tone]="item.Traffic === 'Machine' ? 'warning' : 'neutral'" Variant="outline" Size="xs" Pill>{{ item.Traffic }}</mj-badge>
+          </span>
+        </mj-row>
+      }
+    </mj-card>
+  } @else {
+    <mj-card class="wsv-empty" Level="sunken" Padding="md" Gap="none">
+      <mj-row Density="sm">
+        <span mjRowLeading aria-hidden="true">
+          <mj-icon Name="info" Size="sm" Tone="neutral" [Decorative]="true" />
+        </span>
+        <span mjRowContent>No engagement events yet.</span>
+      </mj-row>
+    </mj-card>
+  }
+</div>

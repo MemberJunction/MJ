@@ -1,0 +1,38 @@
+{
+  "entity": "MJ: User Views",
+  "filePattern": "**/.*.json",
+  "push": {
+    "autoCreateMissingRecords": true
+  },
+  "pull": {
+    "filePattern": ".*.json",
+    "createNewFileIfNotFound": true,
+    "newFileName": ".builtin-core-views.json",
+    "appendRecordsToExistingFile": true,
+    "updateExistingRecords": true,
+    "mergeStrategy": "merge",
+    "excludeFields": [
+      "__mj_CreatedAt",
+      "__mj_UpdatedAt"
+    ],
+    "lookupFields": {
+      "UserID": {
+        "entity": "MJ: Users",
+        "field": "Email"
+      },
+      "EntityID": {
+        "entity": "MJ: Entities",
+        "field": "Name"
+      },
+      "CategoryID": {
+        "entity": "MJ: User View Categories",
+        "field": "Name"
+      },
+      "ViewTypeID": {
+        "entity": "MJ: View Types",
+        "field": "Name"
+      }
+    },
+    "ignoreVirtualFields": true
+  }
+}

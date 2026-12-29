@@ -1,0 +1,720 @@
+{
+  "TestId": "B759BB16-8968-4179-A41B-1ECB7C93D2B1",
+  "AppBuildHash": "",
+  "AppVersion": "",
+  "GoalHash": "db91ff52",
+  "RecordedAt": "2026-12-26T23:51:15.068Z",
+  "Viewport": {
+    "Width": 1280,
+    "Height": 720
+  },
+  "Variables": [],
+  "Steps": [
+    {
+      "Instruction": "We are already on the Version History -> Labels surface, but a 'Welcome to MemberJunction' modal is open. I will click 'Not now' to dismiss it so I can interact with the toolbar.",
+      "UrlBefore": "http://localhost:4200/app/version-history/Labels",
+      "Action": {
+        "Method": "click",
+        "Button": "left",
+        "ClickCount": 1,
+        "Target": {
+          "Role": "button",
+          "Name": "Not now",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/mj-tour-host[1]/mj-tour-overlay-presenter[1]/div[2]/div[1]/mj-tour-modal-step[1]/div[1]/div[2]/div[2]/button[2]",
+          "Scope": "dialog:Welcome to MemberJunction",
+          "BoundingBox": {
+            "XMin": 604,
+            "YMin": 461,
+            "XMax": 692,
+            "YMax": 505
+          }
+        }
+      },
+      "Precondition": {
+        "WaitForTarget": true,
+        "ReadyBeacon": false,
+        "UrlPattern": "http://localhost:4200/app/version-history/Labels"
+      }
+    },
+    {
+      "Instruction": "The welcome modal is dismissed and we are on the Version Labels surface. I will now click the 'List view' button [17] in the toolbar to test the view toggle (grid vs list) and report the 'view-toggle'",
+      "UrlBefore": "http://localhost:4200/app/version-history/Labels",
+      "Action": {
+        "Method": "click",
+        "Button": "left",
+        "ClickCount": 1,
+        "Target": {
+          "Role": "button",
+          "Name": "List view",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[1]/div[1]/mj-version-history-labels-resource[1]/mj-page-layout[1]/mj-page-header[1]/header[1]/div[2]/div[1]/mj-view-toggle[1]/div[1]/button[2]",
+          "BoundingBox": {
+            "XMin": 1224,
+            "YMin": 192,
+            "XMax": 1252,
+            "YMax": 220
+          }
+        }
+      },
+      "Precondition": {
+        "WaitForTarget": true,
+        "ReadyBeacon": false,
+        "UrlPattern": "http://localhost:4200/app/version-history/Labels"
+      },
+      "Postcondition": {
+        "UrlPattern": "http://localhost:4200/app/version-history/Labels?view=list"
+      }
+    },
+    {
+      "Instruction": "The page is now in list view (?view=list) as shown by the active list icon in the toolbar, though because there are 0 labels it displays the empty state instead of table column headers. A 'Working wit",
+      "UrlBefore": "http://localhost:4200/app/version-history/Labels?view=list",
+      "Action": {
+        "Method": "click",
+        "Button": "left",
+        "ClickCount": 1,
+        "Target": {
+          "Role": "button",
+          "Name": "Not now",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/mj-tour-host[1]/aside[1]/div[2]/button[2]",
+          "Scope": "region:Suggested guided tour",
+          "BoundingBox": {
+            "XMin": 572,
+            "YMin": 648,
+            "XMax": 656,
+            "YMax": 681
+          }
+        }
+      },
+      "Precondition": {
+        "WaitForTarget": true,
+        "ReadyBeacon": false,
+        "UrlPattern": "http://localhost:4200/app/version-history/Labels?view=list"
+      }
+    },
+    {
+      "Instruction": "The page is now in list view (?view=list) as shown by the active list icon in the toolbar, though because there are 0 labels it displays the empty state instead of table column headers. A 'Working wit",
+      "UrlBefore": "http://localhost:4200/app/version-history/Labels?view=list",
+      "Action": {
+        "Method": "click",
+        "Button": "left",
+        "ClickCount": 1,
+        "Target": {
+          "Role": "button",
+          "Name": "Card view",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[1]/div[1]/mj-version-history-labels-resource[1]/mj-page-layout[1]/mj-page-header[1]/header[1]/div[2]/div[1]/mj-view-toggle[1]/div[1]/button[1]",
+          "BoundingBox": {
+            "XMin": 1194,
+            "YMin": 192,
+            "XMax": 1222,
+            "YMax": 220
+          }
+        }
+      },
+      "Precondition": {
+        "WaitForTarget": true,
+        "ReadyBeacon": false
+      },
+      "Postcondition": {
+        "UrlPattern": "http://localhost:4200/app/version-history/Labels"
+      }
+    },
+    {
+      "Instruction": "We are back in card view (0 of 0 labels). Now for the 'search-narrows' checkpoint, I will type 'zzzqqx' into the search textbox [14] ('Search labels by name, description, or entity...') to observe the",
+      "UrlBefore": "http://localhost:4200/app/version-history/Labels",
+      "Action": {
+        "Method": "type",
+        "Text": "zzzqqx",
+        "PressEnter": true,
+        "Target": {
+          "Role": "textbox",
+          "Name": "Search labels by name, description, or entity...",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[1]/div[1]/mj-version-history-labels-resource[1]/mj-page-layout[1]/mj-page-header[1]/header[1]/div[2]/div[1]/mj-page-search[1]/div[1]/input[1]",
+          "BoundingBox": {
+            "XMin": 849,
+            "YMin": 195,
+            "XMax": 1051,
+            "YMax": 218
+          }
+        }
+      },
+      "Precondition": {
+        "WaitForTarget": true,
+        "ReadyBeacon": false,
+        "UrlPattern": "http://localhost:4200/app/version-history/Labels"
+      }
+    },
+    {
+      "Instruction": "The search for 'zzzqqx' narrowed the view to the 'No labels found' no-results state with a 'Reset filters' button [18]. I will click 'Reset filters' to confirm the base empty state returns, and mark t",
+      "UrlBefore": "http://localhost:4200/app/version-history/Labels",
+      "Action": {
+        "Method": "click",
+        "Button": "left",
+        "ClickCount": 1,
+        "Target": {
+          "Role": "button",
+          "Name": "Reset filters",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[1]/div[1]/mj-version-history-labels-resource[1]/mj-page-layout[1]/mj-page-body[1]/mj-empty-state[1]/div[1]/button[1]",
+          "BoundingBox": {
+            "XMin": 564,
+            "YMin": 562,
+            "XMax": 716,
+            "YMax": 606
+          }
+        }
+      },
+      "Precondition": {
+        "WaitForTarget": true,
+        "ReadyBeacon": false,
+        "UrlPattern": "http://localhost:4200/app/version-history/Labels"
+      }
+    },
+    {
+      "Instruction": "The 'Reset filters' button restored the base empty state ('No version labels have been created yet.'). Now for the 'filter-popover' checkpoint, I will click the 'Filters' button [15] in the toolbar to",
+      "UrlBefore": "http://localhost:4200/app/version-history/Labels",
+      "Action": {
+        "Method": "click",
+        "Button": "left",
+        "ClickCount": 1,
+        "Target": {
+          "Role": "button",
+          "Name": "Filters",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[1]/div[1]/mj-version-history-labels-resource[1]/mj-page-layout[1]/mj-page-header[1]/header[1]/div[2]/div[1]/mj-filter-popover[1]/button[1]",
+          "BoundingBox": {
+            "XMin": 1076,
+            "YMin": 190,
+            "XMax": 1178,
+            "YMax": 223
+          }
+        }
+      },
+      "Precondition": {
+        "WaitForTarget": true,
+        "ReadyBeacon": false,
+        "UrlPattern": "http://localhost:4200/app/version-history/Labels"
+      },
+      "CheckpointsSeen": [
+        "view-toggle",
+        "search-narrows"
+      ]
+    },
+    {
+      "Instruction": "The Filters popover is open, showing Scope [19] and Status [20] comboboxes and a Reset filters button [21]. I will click the Scope combobox [19] to open its options and select a value.",
+      "UrlBefore": "http://localhost:4200/app/version-history/Labels",
+      "Action": {
+        "Method": "click",
+        "Button": "left",
+        "ClickCount": 1,
+        "Target": {
+          "Role": "combobox",
+          "Name": "Scope",
+          "Selector": "xpath=/html/body[1]/div[3]/div[1]/div[2]/div[1]/div[2]/mj-filter-panel[1]/div[1]/div[1]/mj-filter-field[1]/label[1]/mj-dropdown[1]/div[1]",
+          "Scope": "dialog:Filters",
+          "BoundingBox": {
+            "XMin": 875,
+            "YMin": 290,
+            "XMax": 1161,
+            "YMax": 328
+          }
+        }
+      },
+      "Precondition": {
+        "WaitForTarget": true,
+        "ReadyBeacon": false,
+        "UrlPattern": "http://localhost:4200/app/version-history/Labels"
+      }
+    },
+    {
+      "Instruction": "The Scope dropdown only shows 'All Scopes' because there are 0 labels. I will click the Status combobox [20] to open its options and select a status value.",
+      "UrlBefore": "http://localhost:4200/app/version-history/Labels",
+      "Action": {
+        "Method": "click",
+        "Button": "left",
+        "ClickCount": 1,
+        "Target": {
+          "Role": "combobox",
+          "Name": "Status",
+          "Selector": "xpath=/html/body[1]/div[3]/div[1]/div[2]/div[1]/div[2]/mj-filter-panel[1]/div[1]/div[1]/mj-filter-field[2]/label[1]/mj-dropdown[1]/div[1]",
+          "Scope": "dialog:Filters",
+          "BoundingBox": {
+            "XMin": 875,
+            "YMin": 362,
+            "XMax": 1161,
+            "YMax": 400
+          }
+        }
+      },
+      "Precondition": {
+        "WaitForTarget": true,
+        "ReadyBeacon": false,
+        "UrlPattern": "http://localhost:4200/app/version-history/Labels"
+      }
+    },
+    {
+      "Instruction": "The Status dropdown only shows 'All Statuses' (just as Scope only showed 'All Scopes') because there are 0 labels. I have verified the Filters popover shows both Scope and Status filters and a Reset f",
+      "UrlBefore": "http://localhost:4200/app/version-history/Labels",
+      "Action": {
+        "Method": "click",
+        "Button": "left",
+        "ClickCount": 1,
+        "Target": {
+          "Role": "option",
+          "Name": "All Statuses",
+          "Selector": "xpath=/html/body[1]/div[3]/div[2]/div[2]/div[1]/div[1]",
+          "Scope": "listbox:Status",
+          "BoundingBox": {
+            "XMin": 876,
+            "YMin": 405,
+            "XMax": 1160,
+            "YMax": 441
+          }
+        }
+      },
+      "Precondition": {
+        "WaitForTarget": true,
+        "ReadyBeacon": false,
+        "UrlPattern": "http://localhost:4200/app/version-history/Labels"
+      }
+    },
+    {
+      "Instruction": "The Status dropdown only shows 'All Statuses' (just as Scope only showed 'All Scopes') because there are 0 labels. I have verified the Filters popover shows both Scope and Status filters and a Reset f",
+      "UrlBefore": "http://localhost:4200/app/version-history/Labels",
+      "Action": {
+        "Method": "click",
+        "Button": "left",
+        "ClickCount": 1,
+        "Target": {
+          "Role": "button",
+          "Name": "Reset filters",
+          "Selector": "xpath=/html/body[1]/div[3]/div[1]/div[2]/div[1]/div[2]/mj-filter-panel[1]/div[1]/div[2]/button[1]",
+          "Scope": "dialog:Filters",
+          "BoundingBox": {
+            "XMin": 1047,
+            "YMin": 425,
+            "XMax": 1161,
+            "YMax": 454
+          }
+        }
+      },
+      "Precondition": {
+        "WaitForTarget": true,
+        "ReadyBeacon": false
+      }
+    },
+    {
+      "Instruction": "The Scope and Status dropdowns only contain 'All Scopes' and 'All Statuses' because there are 0 labels in the system (already verified in steps 8-9). I will now close the Filters popover [15] and swit",
+      "UrlBefore": "http://localhost:4200/app/version-history/Labels",
+      "Action": {
+        "Method": "click",
+        "Button": "left",
+        "ClickCount": 1,
+        "Target": {
+          "Role": "button",
+          "Name": "Filters",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[1]/div[1]/mj-version-history-labels-resource[1]/mj-page-layout[1]/mj-page-header[1]/header[1]/div[2]/div[1]/mj-filter-popover[1]/button[1]",
+          "BoundingBox": {
+            "XMin": 1076,
+            "YMin": 190,
+            "XMax": 1178,
+            "YMax": 223
+          }
+        }
+      },
+      "Precondition": {
+        "WaitForTarget": true,
+        "ReadyBeacon": false,
+        "UrlPattern": "http://localhost:4200/app/version-history/Labels"
+      }
+    },
+    {
+      "Instruction": "The Scope and Status dropdowns only contain 'All Scopes' and 'All Statuses' because there are 0 labels in the system (already verified in steps 8-9). I will now close the Filters popover [15] and swit",
+      "UrlBefore": "http://localhost:4200/app/version-history/Labels",
+      "Action": {
+        "Method": "click",
+        "Button": "left",
+        "ClickCount": 1,
+        "Target": {
+          "Role": "button",
+          "Name": "List view",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[1]/div[1]/mj-version-history-labels-resource[1]/mj-page-layout[1]/mj-page-header[1]/header[1]/div[2]/div[1]/mj-view-toggle[1]/div[1]/button[2]",
+          "BoundingBox": {
+            "XMin": 1224,
+            "YMin": 192,
+            "XMax": 1252,
+            "YMax": 220
+          }
+        }
+      },
+      "Precondition": {
+        "WaitForTarget": true,
+        "ReadyBeacon": false
+      },
+      "Postcondition": {
+        "UrlPattern": "http://localhost:4200/app/version-history/Labels?view=list"
+      }
+    },
+    {
+      "Instruction": "The previous evaluation noted that in list view, the empty state replaces the table so column headers are not rendered. I will click '+ Create Label' [13] to create at least one label so the table hea",
+      "UrlBefore": "http://localhost:4200/app/version-history/Labels?view=list",
+      "Action": {
+        "Method": "click",
+        "Button": "left",
+        "ClickCount": 1,
+        "Target": {
+          "Role": "button",
+          "Name": "Create Label",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[1]/div[1]/mj-version-history-labels-resource[1]/mj-page-layout[1]/mj-page-header[1]/header[1]/div[1]/div[2]/div[1]/button[1]",
+          "BoundingBox": {
+            "XMin": 1124,
+            "YMin": 101,
+            "XMax": 1256,
+            "YMax": 134
+          }
+        }
+      },
+      "Precondition": {
+        "WaitForTarget": true,
+        "ReadyBeacon": false,
+        "UrlPattern": "http://localhost:4200/app/version-history/Labels?view=list"
+      }
+    },
+    {
+      "Instruction": "The 'Create Version Label' modal is open at step 1 (Entity). I will search for 'MJ: Users' in the 'Search entities...' textbox [20] so I can select an entity that has records.",
+      "UrlBefore": "http://localhost:4200/app/version-history/Labels?view=list",
+      "Action": {
+        "Method": "type",
+        "Text": "MJ: Users",
+        "PressEnter": false,
+        "Target": {
+          "Role": "textbox",
+          "Name": "Search entities...",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[1]/div[1]/mj-version-history-labels-resource[1]/mj-page-layout[1]/mj-page-body[1]/div[2]/div[1]/div[2]/mj-label-create[1]/div[1]/div[2]/div[1]/input[1]",
+          "BoundingBox": {
+            "XMin": 364,
+            "YMin": 250,
+            "XMax": 916,
+            "YMax": 286
+          }
+        }
+      },
+      "Precondition": {
+        "WaitForTarget": true,
+        "ReadyBeacon": false,
+        "UrlPattern": "http://localhost:4200/app/version-history/Labels?view=list"
+      }
+    },
+    {
+      "Instruction": "The 'MJ: Users' entity appears in the filtered list [21]. I will click it to proceed to step 2 (Records) of creating a version label.",
+      "UrlBefore": "http://localhost:4200/app/version-history/Labels?view=list",
+      "Action": {
+        "Method": "click",
+        "Button": "left",
+        "ClickCount": 1,
+        "Target": {
+          "Role": "div",
+          "Name": "MJ: Users\nA list of all users who have or had access to the system",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[1]/div[1]/mj-version-history-labels-resource[1]/mj-page-layout[1]/mj-page-body[1]/div[2]/div[1]/div[2]/mj-label-create[1]/div[1]/div[2]/div[2]/div[1]",
+          "BoundingBox": {
+            "XMin": 365,
+            "YMin": 356,
+            "XMax": 915,
+            "YMax": 415
+          }
+        }
+      },
+      "Precondition": {
+        "WaitForTarget": true,
+        "ReadyBeacon": false,
+        "UrlPattern": "http://localhost:4200/app/version-history/Labels?view=list"
+      }
+    },
+    {
+      "Instruction": "The MJ: Users records have loaded in Step 2 (Records). I will select the first record 'Anonymous' [25] and click 'Continue' [24] to proceed to Step 3 (Details).",
+      "UrlBefore": "http://localhost:4200/app/version-history/Labels?view=list",
+      "Action": {
+        "Method": "click",
+        "Button": "left",
+        "ClickCount": 1,
+        "Target": {
+          "Role": "div",
+          "Name": "Anonymous",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[1]/div[1]/mj-version-history-labels-resource[1]/mj-page-layout[1]/mj-page-body[1]/div[2]/div[1]/div[2]/mj-label-create[1]/div[1]/div[2]/div[3]/div[1]",
+          "BoundingBox": {
+            "XMin": 365,
+            "YMin": 300,
+            "XMax": 915,
+            "YMax": 341
+          }
+        }
+      },
+      "Precondition": {
+        "WaitForTarget": true,
+        "ReadyBeacon": false,
+        "UrlPattern": "http://localhost:4200/app/version-history/Labels?view=list"
+      }
+    },
+    {
+      "Instruction": "The MJ: Users records have loaded in Step 2 (Records). I will select the first record 'Anonymous' [25] and click 'Continue' [24] to proceed to Step 3 (Details).",
+      "UrlBefore": "http://localhost:4200/app/version-history/Labels?view=list",
+      "Action": {
+        "Method": "click",
+        "Button": "left",
+        "ClickCount": 1,
+        "Target": {
+          "Role": "button",
+          "Name": "Continue",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[1]/div[1]/mj-version-history-labels-resource[1]/mj-page-layout[1]/mj-page-body[1]/div[2]/div[1]/div[2]/mj-label-create[1]/div[1]/div[2]/div[4]/button[1]",
+          "BoundingBox": {
+            "XMin": 795,
+            "YMin": 603,
+            "XMax": 916,
+            "YMax": 639
+          }
+        }
+      },
+      "Precondition": {
+        "WaitForTarget": true,
+        "ReadyBeacon": false
+      }
+    },
+    {
+      "Instruction": "We are on Step 3 (Details) of the Create Version Label modal with 'Anonymous v1.0' entered. I will click 'Create Label' [23] to save it so we can test the Filters popover and list-view column sorting.",
+      "UrlBefore": "http://localhost:4200/app/version-history/Labels?view=list",
+      "Action": {
+        "Method": "click",
+        "Button": "left",
+        "ClickCount": 1,
+        "Target": {
+          "Role": "button",
+          "Name": "Create Label",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[1]/div[1]/mj-version-history-labels-resource[1]/mj-page-layout[1]/mj-page-body[1]/div[2]/div[1]/div[2]/mj-label-create[1]/div[1]/div[2]/div[5]/button[1]",
+          "BoundingBox": {
+            "XMin": 364,
+            "YMin": 561,
+            "XMax": 508,
+            "YMax": 599
+          }
+        }
+      },
+      "Precondition": {
+        "WaitForTarget": true,
+        "ReadyBeacon": false,
+        "UrlPattern": "http://localhost:4200/app/version-history/Labels?view=list"
+      }
+    },
+    {
+      "Instruction": "The 'Labels Created' confirmation modal shows 'Successfully created 1 label with 1 items captured.' I will click 'Done' [20] to close the modal and view the created label.",
+      "UrlBefore": "http://localhost:4200/app/version-history/Labels?view=list",
+      "Action": {
+        "Method": "click",
+        "Button": "left",
+        "ClickCount": 1,
+        "Target": {
+          "Role": "button",
+          "Name": "Done",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[1]/div[1]/mj-version-history-labels-resource[1]/mj-page-layout[1]/mj-page-body[1]/div[2]/div[1]/div[2]/mj-label-create[1]/div[1]/div[1]/button[1]",
+          "BoundingBox": {
+            "XMin": 603,
+            "YMin": 469,
+            "XMax": 678,
+            "YMax": 505
+          }
+        }
+      },
+      "Precondition": {
+        "WaitForTarget": true,
+        "ReadyBeacon": false,
+        "UrlPattern": "http://localhost:4200/app/version-history/Labels?view=list"
+      }
+    },
+    {
+      "Instruction": "The newly created label 'Anonymous v1.0' is now visible in list view with column headers (NAME, ENTITY, STATUS, ITEMS, CREATED). I will click the 'NAME' column header [18] to confirm a sort-direction ",
+      "UrlBefore": "http://localhost:4200/app/version-history/Labels?view=list",
+      "Action": {
+        "Method": "click",
+        "Button": "left",
+        "ClickCount": 1,
+        "Target": {
+          "Role": "span",
+          "Name": "NAME",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[1]/div[1]/mj-version-history-labels-resource[1]/mj-page-layout[1]/mj-page-body[1]/div[2]/div[1]/span[2]",
+          "BoundingBox": {
+            "XMin": 81,
+            "YMin": 390,
+            "XMax": 797,
+            "YMax": 405
+          }
+        }
+      },
+      "Precondition": {
+        "WaitForTarget": true,
+        "ReadyBeacon": false,
+        "UrlPattern": "http://localhost:4200/app/version-history/Labels?view=list"
+      }
+    },
+    {
+      "Instruction": "Clicking the NAME header [18] turned it blue with an upward-pointing sort indicator (ascending). I will click NAME [18] again to verify the sort direction toggles to descending, and mark the column-so",
+      "UrlBefore": "http://localhost:4200/app/version-history/Labels?view=list",
+      "Action": {
+        "Method": "click",
+        "Button": "left",
+        "ClickCount": 1,
+        "Target": {
+          "Role": "span",
+          "Name": "NAME",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[1]/div[1]/mj-version-history-labels-resource[1]/mj-page-layout[1]/mj-page-body[1]/div[2]/div[1]/span[2]",
+          "BoundingBox": {
+            "XMin": 81,
+            "YMin": 390,
+            "XMax": 797,
+            "YMax": 405
+          }
+        }
+      },
+      "Precondition": {
+        "WaitForTarget": true,
+        "ReadyBeacon": false,
+        "UrlPattern": "http://localhost:4200/app/version-history/Labels?view=list"
+      }
+    },
+    {
+      "Instruction": "Clicking the NAME column header [18] again toggled it from ascending (up arrow) to descending (down arrow). I will click NAME [18] once more as requested in the feedback to verify it toggles back to a",
+      "UrlBefore": "http://localhost:4200/app/version-history/Labels?view=list",
+      "Action": {
+        "Method": "click",
+        "Button": "left",
+        "ClickCount": 1,
+        "Target": {
+          "Role": "span",
+          "Name": "NAME",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[1]/div[1]/mj-version-history-labels-resource[1]/mj-page-layout[1]/mj-page-body[1]/div[2]/div[1]/span[2]",
+          "BoundingBox": {
+            "XMin": 81,
+            "YMin": 390,
+            "XMax": 797,
+            "YMax": 405
+          }
+        }
+      },
+      "Precondition": {
+        "WaitForTarget": true,
+        "ReadyBeacon": false,
+        "UrlPattern": "http://localhost:4200/app/version-history/Labels?view=list"
+      },
+      "CheckpointsSeen": [
+        "column-sort"
+      ]
+    },
+    {
+      "Instruction": "Clicking the NAME column header [18] toggled the sort direction back to ascending (up arrow), completing the column-sort verification. Now I need to complete the remaining checkpoint: filter-popover. ",
+      "UrlBefore": "http://localhost:4200/app/version-history/Labels?view=list",
+      "Action": {
+        "Method": "click",
+        "Button": "left",
+        "ClickCount": 1,
+        "Target": {
+          "Role": "button",
+          "Name": "Filters",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[1]/div[1]/mj-version-history-labels-resource[1]/mj-page-layout[1]/mj-page-header[1]/header[1]/div[2]/div[1]/mj-filter-popover[1]/button[1]",
+          "BoundingBox": {
+            "XMin": 1076,
+            "YMin": 190,
+            "XMax": 1178,
+            "YMax": 223
+          }
+        }
+      },
+      "Precondition": {
+        "WaitForTarget": true,
+        "ReadyBeacon": false,
+        "UrlPattern": "http://localhost:4200/app/version-history/Labels?view=list"
+      }
+    },
+    {
+      "Instruction": "The Filters popover is open showing Scope [18] and Status [19] filters, plus a Reset filters button [20]. I will set checkpointReached to 'filter-popover' and click the Status combobox [19] to select ",
+      "UrlBefore": "http://localhost:4200/app/version-history/Labels?view=list",
+      "Action": {
+        "Method": "click",
+        "Button": "left",
+        "ClickCount": 1,
+        "Target": {
+          "Role": "combobox",
+          "Name": "Status",
+          "Selector": "xpath=/html/body[1]/div[3]/div[1]/div[2]/div[1]/div[2]/mj-filter-panel[1]/div[1]/div[1]/mj-filter-field[2]/label[1]/mj-dropdown[1]/div[1]",
+          "Scope": "dialog:Filters",
+          "BoundingBox": {
+            "XMin": 875,
+            "YMin": 362,
+            "XMax": 1161,
+            "YMax": 400
+          }
+        }
+      },
+      "Precondition": {
+        "WaitForTarget": true,
+        "ReadyBeacon": false,
+        "UrlPattern": "http://localhost:4200/app/version-history/Labels?view=list"
+      }
+    },
+    {
+      "Instruction": "The Status dropdown is open inside the Filters popover. I will click 'Active (1)' [22] to apply the filter and verify the active-filter indicator on the Filters button updates.",
+      "UrlBefore": "http://localhost:4200/app/version-history/Labels?view=list",
+      "Action": {
+        "Method": "click",
+        "Button": "left",
+        "ClickCount": 1,
+        "Target": {
+          "Role": "option",
+          "Name": "Active (1)",
+          "Selector": "xpath=/html/body[1]/div[3]/div[2]/div[2]/div[1]/div[2]",
+          "Scope": "listbox:Status",
+          "BoundingBox": {
+            "XMin": 876,
+            "YMin": 441,
+            "XMax": 1160,
+            "YMax": 477
+          }
+        }
+      },
+      "Precondition": {
+        "WaitForTarget": true,
+        "ReadyBeacon": false,
+        "UrlPattern": "http://localhost:4200/app/version-history/Labels?view=list"
+      }
+    },
+    {
+      "Instruction": "Selecting 'Active (1)' in the Status dropdown updated the Filters button badge to '1', showed a 'Clear all' button in the popover, and kept the matching 'Anonymous v1.0' label visible. Now I will clic",
+      "UrlBefore": "http://localhost:4200/app/version-history/Labels?view=list",
+      "Action": {
+        "Method": "click",
+        "Button": "left",
+        "ClickCount": 1,
+        "Target": {
+          "Role": "button",
+          "Name": "Reset filters",
+          "Selector": "xpath=/html/body[1]/div[3]/div[1]/div[2]/div[1]/div[2]/mj-filter-panel[1]/div[1]/div[2]/button[1]",
+          "Scope": "dialog:Filters",
+          "BoundingBox": {
+            "XMin": 1047,
+            "YMin": 431,
+            "XMax": 1161,
+            "YMax": 460
+          }
+        }
+      },
+      "Precondition": {
+        "WaitForTarget": true,
+        "ReadyBeacon": false,
+        "UrlPattern": "http://localhost:4200/app/version-history/Labels?view=list"
+      }
+    }
+  ],
+  "GoalPostconditions": [
+    {
+      "Kind": "url",
+      "UrlPattern": "http://localhost:4200/app/version-history/Labels?view=list",
+      "Description": "final URL of the passing run"
+    }
+  ],
+  "EndCheckpoints": [
+    "filter-popover"
+  ]
+}

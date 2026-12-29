@@ -2,6 +2,9 @@
   {
     "fields": {
       "Name": "Postal Code Lookup",
+      "Config": {
+        "sideEffectLevel": "read"
+      },
       "Description": "Looks up city, state, country, and geographic coordinates from a postal code using the Google Geocoding API. Supports international postal codes.",
       "DriverClass": "Postal Code Lookup",
       "Type": "Custom",
@@ -220,13 +223,16 @@
       "ID": "73706A73-0455-47E5-B5DF-D23A259027F6"
     },
     "sync": {
-      "lastModified": "2026-03-07T22:41:39.505Z",
-      "checksum": "42b6ec4562bbae3aef8512ba283f6fa76c5513a430a031944eb811ee75a7eac2"
+      "lastModified": "2026-12-10T03:03:37.029Z",
+      "checksum": "2c54a6f80b4646bab8c7e43ab1ba2b899586f7b9f62298ea98c92e9254beaa69"
     }
   },
   {
     "fields": {
       "Name": "Geocode Address",
+      "Config": {
+        "sideEffectLevel": "read"
+      },
       "Description": "Converts a free-form address string into structured address components (street, city, state, postal code, country) and geographic coordinates using the Google Geocoding API.",
       "DriverClass": "Geocode Address",
       "Type": "Custom",
@@ -517,13 +523,16 @@
       "ID": "70F3F65B-7D83-4DC2-9B4F-6075F2515E2D"
     },
     "sync": {
-      "lastModified": "2026-03-07T22:41:39.521Z",
-      "checksum": "55191330ecd2553f4db4c2a8651008a45d77b9f6172b705a9751522b662a2a92"
+      "lastModified": "2026-12-10T03:03:37.045Z",
+      "checksum": "598ac462d347416566a40365e5e8a4ec3ff4b12aa0c2d226519e33db8b9b8141"
     }
   },
   {
     "fields": {
       "Name": "Reverse Geocode",
+      "Config": {
+        "sideEffectLevel": "read"
+      },
       "Description": "Converts geographic coordinates (latitude/longitude) into a structured address using the Google Geocoding API. Useful for finding the address at a known location.",
       "DriverClass": "Reverse Geocode",
       "Type": "Custom",
@@ -811,13 +820,16 @@
       "ID": "63455BF7-1B4B-47C7-9F91-5C1E5E8E0BEE"
     },
     "sync": {
-      "lastModified": "2026-03-07T22:41:39.535Z",
-      "checksum": "4a475d7733e3cffa592ef68edeb3ab7e19d75603cac9e3ab107e5cf27c300e8d"
+      "lastModified": "2026-12-10T03:03:37.060Z",
+      "checksum": "60641a4404049c0b1c04dd6e1127ee39b4b3190f9cadcdeb8973f1f8dae32b4d"
     }
   },
   {
     "fields": {
       "Name": "Validate Address",
+      "Config": {
+        "sideEffectLevel": "read"
+      },
       "Description": "Validates and standardizes an address using the Google Address Validation API. Returns corrected address fields, deliverability verdict, geographic coordinates, and USPS data for US addresses. Requires the Address Validation API to be enabled in Google Cloud.",
       "DriverClass": "Validate Address",
       "Type": "Custom",
@@ -1283,8 +1295,8 @@
       "ID": "1D7611E4-C5F9-4761-9BB2-060C8B9D05F4"
     },
     "sync": {
-      "lastModified": "2026-03-07T22:41:39.547Z",
-      "checksum": "399179a5f018a8e93ad82193943eb6f061999d8c23003c0f4880c915277f6388"
+      "lastModified": "2026-12-10T03:03:37.074Z",
+      "checksum": "729d65563e677fdef29b403b0f518deee392f4277de6d29426bd4213fce215c0"
     }
   }
 ]

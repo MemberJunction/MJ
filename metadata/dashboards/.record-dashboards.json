@@ -1,0 +1,353 @@
+[
+  {
+    "fields": {
+      "Name": "AI Agent 360 \u2014 Record Dashboard",
+      "Description": "Entity-bound record dashboard for MJ: AI Agents combining side-by-side Run Status Breakdown chart, Prompt Runs & Cost by Model pivot heatmap, and Recent Agent Runs grid.",
+      "UserID": "@lookup:MJ: Users.Name=System",
+      "CategoryID": null,
+      "Type": "Config",
+      "Scope": "Global",
+      "ApplicationID": null,
+      "DriverClass": null,
+      "EnvironmentID": "@lookup:MJ: Environments.Name=Default",
+      "ApprovalStatus": "Approved",
+      "UIConfigDetails": {
+        "BoundEntityName": "MJ: AI Agents",
+        "layout": null,
+        "layoutMode": "card-grid",
+        "settings": {
+          "theme": "light",
+          "showHeaders": true,
+          "enablePopout": false,
+          "enableMaximize": true,
+          "enableDragDrop": true,
+          "enableResize": true
+        },
+        "Properties": [
+          {
+            "Name": "ID",
+            "Type": "uuid",
+            "Description": "Primary key of the bound AI Agent.",
+            "IsRequired": true
+          }
+        ],
+        "cardGrid": {
+          "columns": 12,
+          "gapPx": 16,
+          "containerWidth": "full",
+          "globalLayout": {
+            "placements": [
+              {
+                "placementId": "agent-360-status-chart",
+                "title": "Run Status Breakdown",
+                "icon": "fa-solid fa-chart-pie",
+                "widgetRef": {
+                  "partTypeName": "View"
+                },
+                "config": {
+                  "type": "View",
+                  "viewId": "F066828F-CE4A-44FE-80E8-1D9A5E3E824E",
+                  "entityName": "MJ: AI Agent Runs",
+                  "inputMappings": [
+                    {
+                      "Input": "AgentID",
+                      "Property": "ID"
+                    }
+                  ]
+                },
+                "colSpan": 6,
+                "rowSpan": 2,
+                "heightPx": 320,
+                "order": 1
+              },
+              {
+                "placementId": "agent-360-cost-pivot",
+                "title": "Prompt Runs & Cost by Model",
+                "icon": "fa-solid fa-table-cells",
+                "widgetRef": {
+                  "partTypeName": "View"
+                },
+                "config": {
+                  "type": "View",
+                  "viewId": "979A5794-4C0B-4EEE-9365-2E109E94EE10",
+                  "entityName": "MJ: AI Prompt Runs",
+                  "inputMappings": [
+                    {
+                      "Input": "AgentID",
+                      "Property": "ID"
+                    }
+                  ]
+                },
+                "colSpan": 6,
+                "rowSpan": 2,
+                "heightPx": 320,
+                "order": 2
+              },
+              {
+                "placementId": "agent-360-recent-runs",
+                "title": "Recent Agent Runs",
+                "icon": "fa-solid fa-list-check",
+                "widgetRef": {
+                  "partTypeName": "View"
+                },
+                "config": {
+                  "type": "View",
+                  "viewId": "DC259C1C-818A-4202-AB4E-F19B5FFBF17A",
+                  "entityName": "MJ: AI Agent Runs",
+                  "inputMappings": [
+                    {
+                      "Input": "AgentID",
+                      "Property": "ID"
+                    }
+                  ]
+                },
+                "colSpan": 12,
+                "rowSpan": 2,
+                "heightPx": 340,
+                "order": 3
+              }
+            ]
+          },
+          "roleLayouts": []
+        }
+      }
+    },
+    "primaryKey": {
+      "ID": "1E56A5C1-802E-4AD8-80E5-6584BDCC05C8"
+    }
+  },
+  {
+    "fields": {
+      "Name": "Entity Architecture 360 \u2014 Record Dashboard",
+      "Description": "Entity-bound record dashboard for MJ: Entities showing side-by-side SQL Field Type distribution chart, Entity Relationships grid, and Saved Views catalog.",
+      "UserID": "@lookup:MJ: Users.Name=System",
+      "CategoryID": null,
+      "Type": "Config",
+      "Scope": "Global",
+      "ApplicationID": null,
+      "DriverClass": null,
+      "EnvironmentID": "@lookup:MJ: Environments.Name=Default",
+      "ApprovalStatus": "Approved",
+      "UIConfigDetails": {
+        "BoundEntityName": "MJ: Entities",
+        "layout": null,
+        "layoutMode": "card-grid",
+        "settings": {
+          "theme": "light",
+          "showHeaders": true,
+          "enablePopout": false,
+          "enableMaximize": true,
+          "enableDragDrop": true,
+          "enableResize": true
+        },
+        "Properties": [
+          {
+            "Name": "ID",
+            "Type": "uuid",
+            "Description": "Primary key of the bound Entity.",
+            "IsRequired": true
+          }
+        ],
+        "cardGrid": {
+          "columns": 12,
+          "gapPx": 16,
+          "containerWidth": "full",
+          "globalLayout": {
+            "placements": [
+              {
+                "placementId": "entity-360-fields-chart",
+                "title": "Fields by SQL Type",
+                "icon": "fa-solid fa-chart-column",
+                "widgetRef": {
+                  "partTypeName": "View"
+                },
+                "config": {
+                  "type": "View",
+                  "viewId": "382C590B-B055-42AF-8937-42FF685DF12B",
+                  "entityName": "MJ: Entity Fields",
+                  "inputMappings": [
+                    {
+                      "Input": "EntityID",
+                      "Property": "ID"
+                    }
+                  ]
+                },
+                "colSpan": 6,
+                "rowSpan": 2,
+                "heightPx": 320,
+                "order": 1
+              },
+              {
+                "placementId": "entity-360-relationships",
+                "title": "Entity Relationships",
+                "icon": "fa-solid fa-diagram-project",
+                "widgetRef": {
+                  "partTypeName": "View"
+                },
+                "config": {
+                  "type": "View",
+                  "viewId": "E0813457-D33F-4F1F-BF0C-DA363ED7801F",
+                  "entityName": "MJ: Entity Relationships",
+                  "inputMappings": [
+                    {
+                      "Input": "EntityID",
+                      "Property": "ID"
+                    }
+                  ]
+                },
+                "colSpan": 6,
+                "rowSpan": 2,
+                "heightPx": 320,
+                "order": 2
+              },
+              {
+                "placementId": "entity-360-saved-views",
+                "title": "Saved Views",
+                "icon": "fa-solid fa-table",
+                "widgetRef": {
+                  "partTypeName": "View"
+                },
+                "config": {
+                  "type": "View",
+                  "viewId": "437BEA7E-FFF1-45D5-8402-BB1FF65E78E0",
+                  "entityName": "MJ: User Views",
+                  "inputMappings": [
+                    {
+                      "Input": "EntityID",
+                      "Property": "ID"
+                    }
+                  ]
+                },
+                "colSpan": 12,
+                "rowSpan": 2,
+                "heightPx": 320,
+                "order": 3
+              }
+            ]
+          },
+          "roleLayouts": []
+        }
+      }
+    },
+    "primaryKey": {
+      "ID": "1AD143F9-F310-4758-AEE9-904113FA91BC"
+    }
+  },
+  {
+    "fields": {
+      "Name": "User Activity 360 \u2014 Record Dashboard",
+      "Description": "Entity-bound record dashboard for MJ: Users showing side-by-side Assigned Roles, AI Agent Runs by Status chart, and Recent Record Changes audit trail.",
+      "UserID": "@lookup:MJ: Users.Name=System",
+      "CategoryID": null,
+      "Type": "Config",
+      "Scope": "Global",
+      "ApplicationID": null,
+      "DriverClass": null,
+      "EnvironmentID": "@lookup:MJ: Environments.Name=Default",
+      "ApprovalStatus": "Approved",
+      "UIConfigDetails": {
+        "BoundEntityName": "MJ: Users",
+        "layout": null,
+        "layoutMode": "card-grid",
+        "settings": {
+          "theme": "light",
+          "showHeaders": true,
+          "enablePopout": false,
+          "enableMaximize": true,
+          "enableDragDrop": true,
+          "enableResize": true
+        },
+        "Properties": [
+          {
+            "Name": "ID",
+            "Type": "uuid",
+            "Description": "Primary key of the bound User.",
+            "IsRequired": true
+          }
+        ],
+        "cardGrid": {
+          "columns": 12,
+          "gapPx": 16,
+          "containerWidth": "full",
+          "globalLayout": {
+            "placements": [
+              {
+                "placementId": "user-360-roles",
+                "title": "Assigned Roles",
+                "icon": "fa-solid fa-user-shield",
+                "widgetRef": {
+                  "partTypeName": "View"
+                },
+                "config": {
+                  "type": "View",
+                  "viewId": "20F8D71F-E22D-491E-9DF5-E3C37E8E3114",
+                  "entityName": "MJ: User Roles",
+                  "inputMappings": [
+                    {
+                      "Input": "UserID",
+                      "Property": "ID"
+                    }
+                  ]
+                },
+                "colSpan": 6,
+                "rowSpan": 2,
+                "heightPx": 300,
+                "order": 1
+              },
+              {
+                "placementId": "user-360-ai-runs",
+                "title": "AI Runs by Status",
+                "icon": "fa-solid fa-robot",
+                "widgetRef": {
+                  "partTypeName": "View"
+                },
+                "config": {
+                  "type": "View",
+                  "viewId": "D85323AA-52B2-402F-B80E-F8BE74986E3B",
+                  "entityName": "MJ: AI Agent Runs",
+                  "inputMappings": [
+                    {
+                      "Input": "UserID",
+                      "Property": "ID"
+                    }
+                  ]
+                },
+                "colSpan": 6,
+                "rowSpan": 2,
+                "heightPx": 300,
+                "order": 2
+              },
+              {
+                "placementId": "user-360-record-changes",
+                "title": "Recent Record Changes",
+                "icon": "fa-solid fa-clock-rotate-left",
+                "widgetRef": {
+                  "partTypeName": "View"
+                },
+                "config": {
+                  "type": "View",
+                  "viewId": "83336989-0FBB-486D-8414-FC9EACA8311E",
+                  "entityName": "MJ: Record Changes",
+                  "inputMappings": [
+                    {
+                      "Input": "UserID",
+                      "Property": "ID"
+                    }
+                  ]
+                },
+                "colSpan": 12,
+                "rowSpan": 2,
+                "heightPx": 340,
+                "order": 3
+              }
+            ]
+          },
+          "roleLayouts": []
+        }
+      }
+    },
+    "primaryKey": {
+      "ID": "7362F8C8-A42D-4751-8B63-0A479C46CD4D"
+    }
+  }
+]

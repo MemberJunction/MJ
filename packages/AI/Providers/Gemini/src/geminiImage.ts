@@ -14,20 +14,39 @@ import {
 } from "@memberjunction/ai";
 
 /**
- * The model used when a caller pins none. Google's Stable ID for Nano Banana Pro; the `gemini-3-pro-image-preview`
- * ID it replaces still answers as of 2026-10 but is no longer the documented one. Callers that go through MJ's AI
- * model catalog (the image runner, Generate Image) pin a model and never see this default.
+ * The model used when a caller pins none. Google's flagship Nano Banana 3 (`gemini-nano-banana-3`).
+ * Callers that go through MJ's AI model catalog (the image runner, Generate Image) pin a model
+ * from the catalog/prompt bindings and never see this fallback default.
  */
-const DEFAULT_IMAGE_MODEL = 'gemini-3-pro-image';
+const DEFAULT_IMAGE_MODEL = 'gemini-nano-banana-3';
+
+/** Gemini imageSize resolution tier thresholds (longest side in pixels) for WxH inputs. */
+const IMAGE_SIZE_8K_MIN_PX = 6144; // 8K tier boundary (7680x4320, 8192x8192)
+const IMAGE_SIZE_4K_MIN_PX = 3072; // 4K tier boundary (3840x2160, 4096x4096)
+const IMAGE_SIZE_2K_MIN_PX = 1537; // 2K tier boundary (2048x2048; keeps 1536x1024 in 1K)
+const IMAGE_SIZE_1K_MIN_PX = 513;  // 1K tier boundary (1024x1024; keeps 512x512 in 512px)
+
+/** Aspect ratios supported by Gemini's generateContent imageConfig.aspectRatio. */
+const SUPPORTED_ASPECT_RATIOS: ReadonlyArray<{ label: string; ratio: number }> = [
+    { label: '1:1', ratio: 1 },
+    { label: '2:3', ratio: 2 / 3 },
+    { label: '3:2', ratio: 3 / 2 },
+    { label: '3:4', ratio: 3 / 4 },
+    { label: '4:3', ratio: 4 / 3 },
+    { label: '9:16', ratio: 9 / 16 },
+    { label: '16:9', ratio: 16 / 9 },
+    { label: '21:9', ratio: 21 / 9 }
+];
 
 /**
  * Google Gemini image models (the Nano Banana family) implementation of the BaseImageGenerator class.
- * Supports Google's most advanced image generation model with 2K/4K resolution support.
+ * Supports Google's most advanced image generation and editing models with up to 8K resolution support.
  *
- * Default model: gemini-3-pro-image (Nano Banana Pro, Stable); the catalog pins others — gemini-nano-banana-2.1,
- * gemini-3.1-flash-image (Nano Banana 2), gemini-3.1-flash-lite-image (Nano Banana 2 Lite). The -preview ID is legacy.
- * - Native multimodal image generation
- * - High resolution output (up to 4K)
+ * Default model: gemini-nano-banana-3 (Nano Banana 3); the catalog also pins gemini-nano-banana-2.1,
+ * gemini-3-pro-image (Nano Banana Pro, Stable), gemini-3.1-flash-image (Nano Banana 2), and
+ * gemini-3.1-flash-lite-image (Nano Banana 2 Lite). The -preview ID is legacy.
+ * - Native multimodal image generation via generateContent
+ * - High resolution output (1K, 2K, 4K, and up to 8K on Nano Banana 3)
  * - Advanced style control and prompt understanding
  *
  * A request's `CancellationToken` is handed to the SDK as `config.abortSignal`, so cancelling it tears
@@ -68,7 +87,7 @@ export class GeminiImageGenerator extends BaseImageGenerator {
     }
 
     /**
-     * Generate image(s) from a text prompt using Gemini 3 Pro Image (Nano Banana Pro).
+     * Generate image(s) from a text prompt using Gemini Nano Banana image models.
      */
     public async GenerateImage(params: ImageGenerationParams): Promise<ImageGenerationResult> {
         const startTime = new Date();
@@ -227,7 +246,19 @@ export class GeminiImageGenerator extends BaseImageGenerator {
      */
     public async GetModels(): Promise<ImageModelInfo[]> {
         const sizes = ['1024x1024', '1536x1024', '1024x1536', '2048x2048', '3840x2160', '2160x3840'];
+        const nanoBanana3Sizes = [...sizes, '7680x4320', '4320x7680'];
         return [
+            {
+                id: 'gemini-nano-banana-3',
+                name: 'Nano Banana 3',
+                description: 'Google\'s flagship image generation and editing model (December 2026). 1K, 2K, 4K and 8K output; native multimodal generation, conversational editing, negative prompts and seeds.',
+                supportedSizes: nanoBanana3Sizes,
+                maxImages: 4,
+                supportsEditing: true,
+                supportsVariations: true,
+                supportsNegativePrompt: true,
+                supportsSeed: true
+            },
             {
                 id: 'gemini-3-pro-image',
                 name: 'Nano Banana Pro (Gemini 3 Pro Image)',
@@ -294,34 +325,17 @@ export class GeminiImageGenerator extends BaseImageGenerator {
     }
 
     /**
-     * Build generation config for Gemini API.
+     * Build generation config for Gemini API (`generateContent`).
      */
     private buildGenerationConfig(params: ImageGenerationParams): Record<string, unknown> {
         const config: Record<string, unknown> = {
-            // Request image output modality
-            responseModalities: [Modality.IMAGE, Modality.TEXT]
+            // Request text and image output modalities for Nano Banana models
+            responseModalities: [Modality.TEXT, Modality.IMAGE]
         };
 
-        // Add size/aspect ratio if specified
-        if (params.size) {
-            const [width, height] = params.size.split('x').map(Number);
-            if (!isNaN(width) && !isNaN(height)) {
-                // Gemini 3 Pro Image supports explicit dimensions
-                config.imageSize = { width, height };
-
-                // Also set aspect ratio for compatibility
-                if (width > height) {
-                    config.aspectRatio = '16:9';
-                } else if (height > width) {
-                    config.aspectRatio = '9:16';
-                } else {
-                    config.aspectRatio = '1:1';
-                }
-            }
-        }
-
-        if (params.aspectRatio) {
-            config.aspectRatio = params.aspectRatio;
+        const imageConfig = this.resolveImageConfig(params);
+        if (imageConfig) {
+            config.imageConfig = imageConfig;
         }
 
         // Add negative prompt if supported
@@ -344,9 +358,16 @@ export class GeminiImageGenerator extends BaseImageGenerator {
             config.style = params.style;
         }
 
-        // Merge any provider-specific options
+        // Merge any provider-specific options (merging nested imageConfig when both are set)
         if (params.providerOptions) {
-            Object.assign(config, params.providerOptions);
+            const { imageConfig: providerImageConfig, ...restOptions } = params.providerOptions;
+            Object.assign(config, restOptions);
+            if (providerImageConfig && typeof providerImageConfig === 'object' && !Array.isArray(providerImageConfig)) {
+                config.imageConfig = {
+                    ...(imageConfig ?? {}),
+                    ...(providerImageConfig as Record<string, unknown>)
+                };
+            }
         }
 
         // The caller's signal, set last so no provider option replaces it
@@ -355,6 +376,123 @@ export class GeminiImageGenerator extends BaseImageGenerator {
         }
 
         return config;
+    }
+
+    /**
+     * Resolve Gemini's `imageConfig` (`imageSize` and `aspectRatio`) from caller params.
+     * Supports resolution tier strings (`1K`, `2K`, `4K`, `8K`, `512px`/`0.5K`) as well as
+     * `WIDTHxHEIGHT` dimensions. Explicit `params.aspectRatio` overrides a derived ratio.
+     */
+    private resolveImageConfig(params: ImageGenerationParams): { imageSize?: string; aspectRatio?: string } | undefined {
+        const imageConfig: { imageSize?: string; aspectRatio?: string } = {};
+
+        if (params.size) {
+            const trimmedSize = params.size.trim();
+            if (/^(1k|2k|4k|8k)$/i.test(trimmedSize)) {
+                imageConfig.imageSize = trimmedSize.toUpperCase();
+            } else if (/^(0\.5k|512px)$/i.test(trimmedSize)) {
+                imageConfig.imageSize = '512px';
+            } else {
+                const dims = this.parseSizeDimensions(trimmedSize);
+                if (dims) {
+                    imageConfig.imageSize = this.mapDimensionsToImageSize(dims.width, dims.height);
+                    imageConfig.aspectRatio = this.mapDimensionsToAspectRatio(dims.width, dims.height);
+                }
+            }
+        }
+
+        if (params.aspectRatio) {
+            imageConfig.aspectRatio = params.aspectRatio;
+        }
+
+        return imageConfig.imageSize || imageConfig.aspectRatio ? imageConfig : undefined;
+    }
+
+    /**
+     * Map explicit pixel dimensions to Gemini's `imageConfig.imageSize` tier (`512px`, `1K`, `2K`, `4K`, `8K`).
+     */
+    private mapDimensionsToImageSize(width: number, height: number): string {
+        const maxDim = Math.max(width, height);
+        if (maxDim >= IMAGE_SIZE_8K_MIN_PX) {
+            return '8K';
+        }
+        if (maxDim >= IMAGE_SIZE_4K_MIN_PX) {
+            return '4K';
+        }
+        if (maxDim >= IMAGE_SIZE_2K_MIN_PX) {
+            return '2K';
+        }
+        if (maxDim >= IMAGE_SIZE_1K_MIN_PX) {
+            return '1K';
+        }
+        return '512px';
+    }
+
+    /**
+     * Map explicit pixel dimensions to the closest supported Gemini aspect ratio label.
+     */
+    private mapDimensionsToAspectRatio(width: number, height: number): string {
+        const target = width / height;
+        let bestLabel = '1:1';
+        let bestDistance = Number.POSITIVE_INFINITY;
+
+        for (const candidate of SUPPORTED_ASPECT_RATIOS) {
+            const distance = Math.abs(Math.log(target / candidate.ratio));
+            if (distance < bestDistance) {
+                bestDistance = distance;
+                bestLabel = candidate.label;
+            }
+        }
+
+        return bestLabel;
+    }
+
+    /**
+     * Parse strict `WIDTHxHEIGHT` (case-insensitive) positive integer dimensions.
+     */
+    private parseSizeDimensions(size?: string): { width: number; height: number } | null {
+        if (!size) {
+            return null;
+        }
+        const match = /^(\d+)x(\d+)$/i.exec(size.trim());
+        if (!match) {
+            return null;
+        }
+        const width = Number(match[1]);
+        const height = Number(match[2]);
+        if (!Number.isFinite(width) || !Number.isFinite(height) || width <= 0 || height <= 0) {
+            return null;
+        }
+        return { width, height };
+    }
+
+    /**
+     * Determine whether `params.size` still accurately describes the generated image's dimensions.
+     * Skips stamping dimensions when `providerOptions.imageConfig` overrides `imageSize` or
+     * `aspectRatio`, or when `params.aspectRatio` overrides the aspect ratio derived from `params.size`.
+     */
+    private resolveStampedDimensions(params: ImageGenerationParams): { width: number; height: number } | null {
+        const dims = this.parseSizeDimensions(params.size);
+        if (!dims) {
+            return null;
+        }
+
+        const providerImageConfig = params.providerOptions?.imageConfig;
+        if (providerImageConfig && typeof providerImageConfig === 'object' && !Array.isArray(providerImageConfig)) {
+            const override = providerImageConfig as Record<string, unknown>;
+            if (override.imageSize !== undefined || override.aspectRatio !== undefined) {
+                return null;
+            }
+        }
+
+        if (params.aspectRatio) {
+            const derivedRatio = this.mapDimensionsToAspectRatio(dims.width, dims.height);
+            if (params.aspectRatio.trim() !== derivedRatio) {
+                return null;
+            }
+        }
+
+        return dims;
     }
 
     /**
@@ -385,13 +523,11 @@ export class GeminiImageGenerator extends BaseImageGenerator {
                 generatedImage.format = this.getMimeTypeFormat(part.inlineData.mimeType || 'image/png');
                 generatedImage.index = index;
 
-                // Set dimensions from params if available
-                if (params.size) {
-                    const [width, height] = params.size.split('x').map(Number);
-                    if (!isNaN(width) && !isNaN(height)) {
-                        generatedImage.width = width;
-                        generatedImage.height = height;
-                    }
+                // Set dimensions from params only when not overridden by aspectRatio or providerOptions.imageConfig
+                const dims = this.resolveStampedDimensions(params);
+                if (dims) {
+                    generatedImage.width = dims.width;
+                    generatedImage.height = dims.height;
                 }
 
                 return generatedImage;

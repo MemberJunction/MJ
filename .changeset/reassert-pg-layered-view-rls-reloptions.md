@@ -1,0 +1,5 @@
+---
+"@memberjunction/core": patch
+---
+
+Add a PostgreSQL-only migration (`V202612180950__v6.3.x__Reassert_Layered_View_RLS_Reloptions.pg-only.sql`) that idempotently re-asserts `security_invoker = true, security_barrier = true` on non-`_Unfiltered` views whose `reloptions` were cleared by earlier `spRebindLayeredOuterView` runs (prior to `#7903`), covering views that transitively read an RLS-protected table with an active non-PassThrough `pol_rls_*` SELECT policy as well as registered layered (`Entity.BaseView` over `Entity.GeneratedBaseViewName`) and alternate (`EntityAlternateBaseView`) outer views whose immediate inner view carries `security_invoker = true`. Matching views owned by roles without inherited `USAGE` are skipped and logged via `RAISE WARNING`. For repaired entity base views (and alternate base views whose entity's primary `BaseView` carries `security_invoker = true`), grants missing `SELECT` on the entity's own `BaseTable` to `cdp_Developer`, `cdp_Integration`, and `cdp_UI` roles that already hold `SELECT` on the repaired view.

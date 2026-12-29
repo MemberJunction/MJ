@@ -108,24 +108,34 @@ export function ComputeExcludedSourceNames(fields: ReadonlyArray<FieldWithConfig
 }
 
 /**
- * Returns a copy of `fields` without the excluded keys, or the ORIGINAL object when
- * no key matches (so the no-exclusions path allocates nothing). Matching is exact:
- * source field names are the connector's own spelling, already used verbatim as
- * field-map SourceFieldName and overflow keys.
+ * A test for whether a source field is excluded, ignoring case and surrounding spaces.
+ *
+ * A connector may answer a requested name under the spelling it was asked for as well as the vendor's own
+ * (`Private_Note` beside `private_note`). Both are the one field the exclusion names, so an exact match
+ * would let the other spelling through to the destination or the overflow column.
+ */
+export function CreateExclusionTest(excluded: ReadonlySet<string>): (fieldName: string) => boolean {
+    if (excluded.size === 0) return () => false;
+    const normalized = new Set([...excluded].map(NormalizeFieldName));
+    return fieldName => normalized.has(NormalizeFieldName(fieldName));
+}
+
+/** The spelling-independent form of a field name, the one `BaseEntity.GetFieldByName` compares. A blank row's NULL is ''. */
+export function NormalizeFieldName(fieldName: string | null | undefined): string {
+    return (fieldName ?? '').trim().toLowerCase();
+}
+
+/**
+ * Returns a copy of `fields` without the excluded keys, or the ORIGINAL object when no key matches (so
+ * the no-exclusions path allocates nothing). Names match as {@link CreateExclusionTest} describes.
  */
 export function StripExcludedFields(
     fields: Record<string, unknown>,
     excluded: ReadonlySet<string>,
 ): Record<string, unknown> {
     if (excluded.size === 0) return fields;
-    let hit = false;
-    for (const k of Object.keys(fields)) {
-        if (excluded.has(k)) { hit = true; break; }
-    }
-    if (!hit) return fields;
-    const out: Record<string, unknown> = {};
-    for (const [k, v] of Object.entries(fields)) {
-        if (!excluded.has(k)) out[k] = v;
-    }
-    return out;
+    const isExcluded = CreateExclusionTest(excluded);
+    const entries = Object.entries(fields);
+    const kept = entries.filter(([name]) => !isExcluded(name));
+    return kept.length === entries.length ? fields : Object.fromEntries(kept);
 }

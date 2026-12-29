@@ -1,0 +1,29 @@
+[
+  {
+    "fields": {
+      "Name": "Canon Concept Profile Builder",
+      "Description": "Runs the Build Canon Concept Profiles action on a weekly schedule to synthesize evidence-backed Specification profile drafts from visible SourcedFrom chunks via the managed 'Canon Concept Profile Synthesis' prompt and record deduplicated 'Update Concept Profile' proposals with prompt run IDs. Shipped Disabled until an administrator enables it.",
+      "JobTypeID": "@lookup:MJ: Scheduled Job Types.DriverClass=ActionScheduledJobDriver",
+      "CronExpression": "0 0 4 * * 0",
+      "Timezone": "UTC",
+      "Status": "Disabled",
+      "Configuration": {
+        "ActionID": "@lookup:MJ: Actions.Name=Build Canon Concept Profiles",
+        "Params": [
+          {
+            "ActionParamID": "@lookup:MJ: Action Params.Name=DryRun&Action=Build Canon Concept Profiles",
+            "ValueType": "Static",
+            "Value": "false"
+          }
+        ]
+      }
+    },
+    "primaryKey": {
+      "ID": "6675331A-834D-4387-A899-92D36BA7084C"
+    },
+    "sync": {
+      "lastModified": "2026-12-10T03:04:44.449Z",
+      "checksum": "ecab8a19ca0dd28ed856d9131ccfa7546070950d1e7c68b743f2677d3f77516a"
+    }
+  }
+]

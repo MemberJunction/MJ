@@ -66,8 +66,11 @@ export {
     EncryptedValueParts,
     KeyConfiguration,
     KeyValidationResult,
+    EncryptedStoreRegistration,
+    EncryptedStoreRotationContext,
     RotateKeyParams,
     RotateKeyResult,
+    VersionedEnvelopeWriteMode,
     EnableFieldEncryptionParams,
     EnableFieldEncryptionResult
 } from './interfaces';

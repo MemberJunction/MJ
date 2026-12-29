@@ -140,6 +140,9 @@ describe('FilterSource', () => {
         expect(params.OrderBy).toBe('ID');
         expect(params.ExtraFilter).toBe("Status='Active'");
         expect(params.BypassCache).toBe(true);
+        expect(params.SkipTotalRowCount).not.toBe(true);
+        await src.NextBatch(batch.NextCursor, 2, USER, asProvider(fake));
+        expect(fake.calls[1].SkipTotalRowCount).toBe(true);
     });
 
     it('falls back to offset pagination for a composite-PK entity', async () => {
@@ -188,6 +191,7 @@ describe('ListSource', () => {
         expect(detailCall?.ExtraFilter).toBe("ListID='LIST-1'");
         // keyset pagination: ordered by the ListDetail PK, cursor carries the last-seen ID
         expect(detailCall?.OrderBy).toBe('ID');
+        expect(detailCall?.SkipTotalRowCount).not.toBe(true);
         expect(batch.NextCursor.Key).toBe('ld-2');
         expect(batch.Exhausted).toBe(true);
     });
@@ -205,6 +209,7 @@ describe('ListSource', () => {
 
         const detailCall = fake.calls.find((c) => c.EntityName === 'MJ: List Details');
         expect(detailCall?.AfterKey).toBeDefined();
+        expect(detailCall?.SkipTotalRowCount).toBe(true);
         expect(batch.NextCursor.Key).toBe('ld-3');
         expect(batch.Exhausted).toBe(true);
     });

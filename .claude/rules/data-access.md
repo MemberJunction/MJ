@@ -337,6 +337,19 @@ LogError(`Error: ${entity.LatestResult?.Message}`); // Incomplete info
 - **Never** wrap `Save()`/`Delete()` in try/catch expecting them to throw on business logic failures
 - Save/Delete CAN still throw for infrastructure errors (network, connection), but logical failures (validation, permissions, FK violations) return `false`
 
+### The server's own bookkeeping is not the caller's edit — use `StampRecordAsSystem`
+
+`LastUsedAt`, a hit count, an access log: these record what the server did. Saved as `contextUser`,
+they are refused, on every use, for every caller who may not update the entity (#7920).
+
+- **A field on an existing record**: `StampRecordAsSystem()` (`@memberjunction/core`).
+- **A new log row**: create it as `WellKnownUserSource.Instance.GetSystemUserOr(provider, caller)`
+  and name the caller in `UserID`.
+
+Only for values the server itself produced and that nothing uses to make a decision. A `Status` that
+gates access or routing is not bookkeeping: written as the system user, it lets a caller change
+something their role does not allow.
+
 ### Saving a parent AND its children — use an entity graph, not a hand-rolled cascade
 
 **Do not hand-roll a parent/children save.** Declaring a child collection gets you atomicity,
@@ -497,6 +510,13 @@ Key principles:
 - **Filtered/sorted caches are invalidated (not updated)** on entity changes — we can't evaluate SQL predicates in JS, so the safe approach is to blow away the cache entry and let it repopulate on next request
 - **ResultType is excluded from cache fingerprints** — cache stores plain JSON regardless; transformation to BaseEntity objects happens post-cache
 - **`BypassCache: true`** — per-query escape hatch that skips all server-side caching (both read and write). Use for maintenance actions, scheduled jobs, or any query that needs true DB state after direct SQL operations that bypassed `BaseEntity.Save()`
+
+### Lifecycle & Scoping Over Arbitrary Cache Caps
+
+Never put arbitrary static count caps (`MAX_CACHED_* = 50`, `maxSize: 2_000`) onto engines, entity caches, or session registries to mask a scoping or lifecycle bug:
+- **Per-request `IMetadataProvider` caches**: MJServer creates a fresh `IMetadataProvider` per GraphQL/HTTP request. Never stringify provider IDs into a singleton `Map` or `MJLruCache` (0% cross-request hit rate, pins dead providers). Key per-provider caches with `WeakMap<IMetadataProvider, ...>` so V8 collects them automatically when the request ends.
+- **Server-side agent/action reads vs. `BaseEngine` UI caches**: Shared engines like `ConversationEngine` hold rich per-session UI caches for `MJExplorer`. Server-side tools and resolvers must load lightweight projections (`ResultType: 'simple'`, `Fields: [...]`) scoped to the run/request rather than populating process-global UI caches on `MJAPI`.
+- **In-flight maps & active sessions**: Clean up in-flight operation maps deterministically in `.finally()` / `Settled().finally()`, and manage live client/cloud sessions with explicit `onclose`/cancel teardown plus configurable idle TTLs (`mj.config.cjs`) — never evict active sessions by count.
 
 ### Check the Registry Before You Query (MJ Convention)
 

@@ -7,7 +7,10 @@
       "DriverClass": "CreateUserAction",
       "Type": "Custom",
       "Status": "Active",
-      "IconClass": "fa-solid fa-user-graduate"
+      "IconClass": "fa-solid fa-user-graduate",
+      "Config": {
+        "disallowWhenTainted": true
+      }
     },
     "relatedEntities": {
       "MJ: Action Params": [
@@ -27,6 +30,24 @@
           "sync": {
             "lastModified": "2025-12-30T23:07:09.521Z",
             "checksum": "99ec4d6d044ea522cdbfd01b4e0bf0d8b48c4246ca716b8f87d52869f47f4153"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "CompanyIntegrationID",
+            "Type": "Input",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "Description": "ID of the company integration (LearnWorlds connection) to use. Required when the company has more than one active LearnWorlds connection",
+            "IsRequired": false
+          },
+          "primaryKey": {
+            "ID": "64C271DC-6F34-48BD-9A48-9DD20F393EF6"
+          },
+          "sync": {
+            "lastModified": "2026-11-18T00:23:30.635Z",
+            "checksum": "66cb5cbc3c503836745ae58e1ff03f4765f6158bde86fadb469260707bf344ee"
           }
         },
         {
@@ -348,8 +369,8 @@
       "ID": "94C7433E-F36B-1410-8DB6-00021F8B792E"
     },
     "sync": {
-      "lastModified": "2026-02-13T21:08:55.008Z",
-      "checksum": "a09c483102281e963e5abebdafa37c1d1d621eb20ab0c0f4d22caa8e352ba302"
+      "lastModified": "2026-11-10T23:41:28.104Z",
+      "checksum": "bd74a1d448ca1259ed59a2301049877e8ed2d02e61c40abe48ab65fd5516c7a6"
     }
   },
   {
@@ -360,7 +381,10 @@
       "DriverClass": "CreateJournalEntryAction",
       "Type": "Custom",
       "Status": "Active",
-      "IconClass": "fa-solid fa-file-invoice"
+      "IconClass": "fa-solid fa-file-invoice",
+      "Config": {
+        "disallowWhenTainted": true
+      }
     },
     "relatedEntities": {
       "MJ: Action Params": [
@@ -592,8 +616,8 @@
       "ID": "9DC7433E-F36B-1410-8DB6-00021F8B792E"
     },
     "sync": {
-      "lastModified": "2026-02-13T21:08:55.009Z",
-      "checksum": "fb722efee25ac27a17d6f3533299199ab5d16a900b8b8c3e1a15f338de754f43"
+      "lastModified": "2026-11-10T23:41:28.117Z",
+      "checksum": "40c8f41bbf2988a08fb0cf07233e000d2ac64c5dc0a78526d47eba19d05309ea"
     }
   },
   {
@@ -604,7 +628,10 @@
       "DriverClass": "AssociateContactToCompanyAction",
       "Type": "Custom",
       "Status": "Active",
-      "IconClass": "fa-solid fa-link"
+      "IconClass": "fa-solid fa-link",
+      "Config": {
+        "disallowWhenTainted": true
+      }
     },
     "relatedEntities": {
       "MJ: Action Params": [
@@ -624,6 +651,24 @@
           "sync": {
             "lastModified": "2025-12-30T23:07:10.253Z",
             "checksum": "f7d7dc16190d77def37d0cca746337841708d07d5c53dca1aa177fa2b1d14102"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "CompanyIntegrationID",
+            "Type": "Input",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "Description": "ID of the company integration (HubSpot connection) to use. Required when the company has more than one active HubSpot connection",
+            "IsRequired": false
+          },
+          "primaryKey": {
+            "ID": "9D52A30A-F78E-4183-8AAF-85B376772169"
+          },
+          "sync": {
+            "lastModified": "2026-11-18T00:23:30.663Z",
+            "checksum": "96611ee498de956ef9c71e6a00d153184175c11ee5f32afe5acaee6a81872659"
           }
         },
         {
@@ -780,8 +825,8 @@
       "ID": "CDC7433E-F36B-1410-8DB6-00021F8B792E"
     },
     "sync": {
-      "lastModified": "2026-02-13T21:08:55.193Z",
-      "checksum": "b8d86769c826084e4d9735e0e40c3f427bc1b9bf6318684cac49b733f41dfe3f"
+      "lastModified": "2026-11-10T23:41:28.131Z",
+      "checksum": "15385836998d9658f5183f934516c4824178bec28bbd867ce4af142437d52a24"
     }
   },
   {
@@ -792,7 +837,10 @@
       "DriverClass": "MergeContactsAction",
       "Type": "Custom",
       "Status": "Active",
-      "IconClass": "fa-solid fa-code-merge"
+      "IconClass": "fa-solid fa-code-merge",
+      "Config": {
+        "disallowWhenTainted": true
+      }
     },
     "relatedEntities": {
       "MJ: Action Params": [
@@ -812,6 +860,24 @@
           "sync": {
             "lastModified": "2025-12-30T23:07:10.470Z",
             "checksum": "99ec4d6d044ea522cdbfd01b4e0bf0d8b48c4246ca716b8f87d52869f47f4153"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "CompanyIntegrationID",
+            "Type": "Input",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "Description": "ID of the company integration (HubSpot connection) to use. Required when the company has more than one active HubSpot connection",
+            "IsRequired": false
+          },
+          "primaryKey": {
+            "ID": "75AF130B-8554-4AE3-AFA3-D2F13C168742"
+          },
+          "sync": {
+            "lastModified": "2026-11-18T00:23:30.688Z",
+            "checksum": "96611ee498de956ef9c71e6a00d153184175c11ee5f32afe5acaee6a81872659"
           }
         },
         {
@@ -969,8 +1035,8 @@
       "ID": "DDC7433E-F36B-1410-8DB6-00021F8B792E"
     },
     "sync": {
-      "lastModified": "2026-02-13T21:08:55.195Z",
-      "checksum": "36fbb448bab087cd2c9d00ede7b0ce20faf495e121f0a4e86f93c50e7acbea2f"
+      "lastModified": "2026-11-10T23:41:28.142Z",
+      "checksum": "3649526accca28b0931e1dfcf1981fcab164fc310335d515fd86dd17ed764d7d"
     }
   },
   {
@@ -981,7 +1047,10 @@
       "DriverClass": "LogActivityAction",
       "Type": "Custom",
       "Status": "Active",
-      "IconClass": "fa-solid fa-clipboard-list"
+      "IconClass": "fa-solid fa-clipboard-list",
+      "Config": {
+        "disallowWhenTainted": true
+      }
     },
     "relatedEntities": {
       "MJ: Action Params": [
@@ -1001,6 +1070,24 @@
           "sync": {
             "lastModified": "2025-12-30T23:07:11.011Z",
             "checksum": "99ec4d6d044ea522cdbfd01b4e0bf0d8b48c4246ca716b8f87d52869f47f4153"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "CompanyIntegrationID",
+            "Type": "Input",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "Description": "ID of the company integration (HubSpot connection) to use. Required when the company has more than one active HubSpot connection",
+            "IsRequired": false
+          },
+          "primaryKey": {
+            "ID": "475A9E55-18EC-4FF4-8EDB-2047D474A864"
+          },
+          "sync": {
+            "lastModified": "2026-11-18T00:23:30.712Z",
+            "checksum": "96611ee498de956ef9c71e6a00d153184175c11ee5f32afe5acaee6a81872659"
           }
         },
         {
@@ -1198,13 +1285,16 @@
       "ID": "12C8433E-F36B-1410-8DB6-00021F8B792E"
     },
     "sync": {
-      "lastModified": "2026-02-13T21:08:55.199Z",
-      "checksum": "fe5a274fad22b14c2578767e43c526538e63778bae9ed307294cb8a844f2cda2"
+      "lastModified": "2026-11-10T23:41:28.156Z",
+      "checksum": "0fe049822ba62833646716eae3c1d1b5ffa2db715711c5f3616501466dc71715"
     }
   },
   {
     "fields": {
       "Name": "HubSpot - Get Activities by Contact",
+      "Config": {
+        "sideEffectLevel": "read"
+      },
       "Description": "Retrieves all activities (calls, emails, meetings, notes) for a contact",
       "CategoryID": "@lookup:MJ: Action Categories.Name=HubSpot&Parent=CRM",
       "DriverClass": "GetActivitiesByContactAction",
@@ -1230,6 +1320,24 @@
           "sync": {
             "lastModified": "2025-12-30T23:07:11.514Z",
             "checksum": "99ec4d6d044ea522cdbfd01b4e0bf0d8b48c4246ca716b8f87d52869f47f4153"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "CompanyIntegrationID",
+            "Type": "Input",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "Description": "ID of the company integration (HubSpot connection) to use. Required when the company has more than one active HubSpot connection",
+            "IsRequired": false
+          },
+          "primaryKey": {
+            "ID": "1C3F8AA3-2F25-47E7-BA09-9576125B6AAE"
+          },
+          "sync": {
+            "lastModified": "2026-11-18T00:23:30.735Z",
+            "checksum": "96611ee498de956ef9c71e6a00d153184175c11ee5f32afe5acaee6a81872659"
           }
         },
         {
@@ -1391,8 +1499,8 @@
       "ID": "4AC8433E-F36B-1410-8DB6-00021F8B792E"
     },
     "sync": {
-      "lastModified": "2026-02-13T21:08:55.363Z",
-      "checksum": "adbb0aaa80de2b7bbe88c39685e99bf9a5ed521e0451a1378cc48d93116f7173"
+      "lastModified": "2026-12-10T03:03:40.661Z",
+      "checksum": "2485e63cf7b6053ed541ec8c9671375bbb937a47cd31e00f105616b3cfccab14"
     }
   },
   {
@@ -1403,7 +1511,10 @@
       "DriverClass": "EnrollUserAction",
       "Type": "Custom",
       "Status": "Active",
-      "IconClass": "fa-solid fa-user-plus"
+      "IconClass": "fa-solid fa-user-plus",
+      "Config": {
+        "disallowWhenTainted": true
+      }
     },
     "relatedEntities": {
       "MJ: Action Params": [
@@ -1423,6 +1534,24 @@
           "sync": {
             "lastModified": "2025-12-30T23:07:12.042Z",
             "checksum": "99ec4d6d044ea522cdbfd01b4e0bf0d8b48c4246ca716b8f87d52869f47f4153"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "CompanyIntegrationID",
+            "Type": "Input",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "Description": "ID of the company integration (LearnWorlds connection) to use. Required when the company has more than one active LearnWorlds connection",
+            "IsRequired": false
+          },
+          "primaryKey": {
+            "ID": "B75BD614-B6D3-4358-933F-0E651985B2DE"
+          },
+          "sync": {
+            "lastModified": "2026-11-18T00:23:30.758Z",
+            "checksum": "66cb5cbc3c503836745ae58e1ff03f4765f6158bde86fadb469260707bf344ee"
           }
         },
         {
@@ -1645,13 +1774,16 @@
       "ID": "62C8433E-F36B-1410-8DB6-00021F8B792E"
     },
     "sync": {
-      "lastModified": "2026-02-13T21:08:55.366Z",
-      "checksum": "f8c7a0cec4a3075883d87e102a7f7e61cb742049aa096d0cae57d69c54b2d2b3"
+      "lastModified": "2026-11-10T23:41:28.169Z",
+      "checksum": "bf82a6ba0e1d4eb2a4d8991dc29fc5d8694bd535b081ff78e6628cab348463af"
     }
   },
   {
     "fields": {
       "Name": "LearnWorlds - Get User Details",
+      "Config": {
+        "sideEffectLevel": "read"
+      },
       "Description": "Retrieves detailed information about a LearnWorlds user",
       "CategoryID": "@lookup:MJ: Action Categories.Name=LearnWorlds&Parent=LMS",
       "DriverClass": "GetLearnWorldsUserDetailsAction",
@@ -1677,6 +1809,24 @@
           "sync": {
             "lastModified": "2025-12-30T23:07:12.187Z",
             "checksum": "99ec4d6d044ea522cdbfd01b4e0bf0d8b48c4246ca716b8f87d52869f47f4153"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "CompanyIntegrationID",
+            "Type": "Input",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "Description": "ID of the company integration (LearnWorlds connection) to use. Required when the company has more than one active LearnWorlds connection",
+            "IsRequired": false
+          },
+          "primaryKey": {
+            "ID": "AD11C6CC-A890-426F-BC1C-9959EE503D86"
+          },
+          "sync": {
+            "lastModified": "2026-11-18T00:23:30.782Z",
+            "checksum": "66cb5cbc3c503836745ae58e1ff03f4765f6158bde86fadb469260707bf344ee"
           }
         },
         {
@@ -1807,13 +1957,16 @@
       "ID": "64C8433E-F36B-1410-8DB6-00021F8B792E"
     },
     "sync": {
-      "lastModified": "2026-02-27T03:51:01.107Z",
-      "checksum": "843cf1dcad73000afd783d3f6e4f97153d4fb72a6b7115777ddc8be49c0340d8"
+      "lastModified": "2026-12-10T03:03:40.687Z",
+      "checksum": "386c59affa4ccccfb9666ca932d0333c12af246fe9b4cc99e983147b14675520"
     }
   },
   {
     "fields": {
       "Name": "LearnWorlds - Get User Enrollments",
+      "Config": {
+        "sideEffectLevel": "read"
+      },
       "Description": "Retrieves all course enrollments for a specific user",
       "CategoryID": "@lookup:MJ: Action Categories.Name=LearnWorlds&Parent=LMS",
       "DriverClass": "GetUserEnrollmentsAction",
@@ -1839,6 +1992,24 @@
           "sync": {
             "lastModified": "2025-12-30T23:07:12.294Z",
             "checksum": "99ec4d6d044ea522cdbfd01b4e0bf0d8b48c4246ca716b8f87d52869f47f4153"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "CompanyIntegrationID",
+            "Type": "Input",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "Description": "ID of the company integration (LearnWorlds connection) to use. Required when the company has more than one active LearnWorlds connection",
+            "IsRequired": false
+          },
+          "primaryKey": {
+            "ID": "C3E47F80-A5B3-407B-B743-DDC612B0351E"
+          },
+          "sync": {
+            "lastModified": "2026-11-18T00:23:30.807Z",
+            "checksum": "66cb5cbc3c503836745ae58e1ff03f4765f6158bde86fadb469260707bf344ee"
           }
         },
         {
@@ -2060,13 +2231,16 @@
       "ID": "66C8433E-F36B-1410-8DB6-00021F8B792E"
     },
     "sync": {
-      "lastModified": "2026-02-13T21:08:55.368Z",
-      "checksum": "4fa7253b85fdff1032d050f4b9551befd19c626f1609348c2d1e455cb2b82339"
+      "lastModified": "2026-12-10T03:03:40.705Z",
+      "checksum": "24cb2fae6ba0dbe933212d7996080ed9d2a19bbf7f6023a638aeed6a35e1f8e4"
     }
   },
   {
     "fields": {
       "Name": "LearnWorlds - Get Courses",
+      "Config": {
+        "sideEffectLevel": "read"
+      },
       "Description": "Retrieves available courses from LearnWorlds",
       "CategoryID": "@lookup:MJ: Action Categories.Name=LearnWorlds&Parent=LMS",
       "DriverClass": "GetLearnWorldsCoursesAction",
@@ -2092,6 +2266,24 @@
           "sync": {
             "lastModified": "2025-12-30T23:07:12.431Z",
             "checksum": "99ec4d6d044ea522cdbfd01b4e0bf0d8b48c4246ca716b8f87d52869f47f4153"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "CompanyIntegrationID",
+            "Type": "Input",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "Description": "ID of the company integration (LearnWorlds connection) to use. Required when the company has more than one active LearnWorlds connection",
+            "IsRequired": false
+          },
+          "primaryKey": {
+            "ID": "329E65CE-EBFB-4044-AC1B-D7F3BE2884FF"
+          },
+          "sync": {
+            "lastModified": "2026-11-18T00:23:30.830Z",
+            "checksum": "66cb5cbc3c503836745ae58e1ff03f4765f6158bde86fadb469260707bf344ee"
           }
         },
         {
@@ -2476,13 +2668,16 @@
       "ID": "68C8433E-F36B-1410-8DB6-00021F8B792E"
     },
     "sync": {
-      "lastModified": "2026-02-27T03:51:01.122Z",
-      "checksum": "eb895cb373fdbc6576e7552fdb1f0d0f6bea8979042a404e26610cc68fa03422"
+      "lastModified": "2026-12-10T03:03:40.720Z",
+      "checksum": "d46982d85d5f89df8ff719222beb2c4aa0856aaa5d5225c2fe33b1344ad3c634"
     }
   },
   {
     "fields": {
       "Name": "LearnWorlds - Get Course Details",
+      "Config": {
+        "sideEffectLevel": "read"
+      },
       "Description": "Retrieves detailed information about a specific course",
       "CategoryID": "@lookup:MJ: Action Categories.Name=LearnWorlds&Parent=LMS",
       "DriverClass": "GetLearnWorldsCourseDetailsAction",
@@ -2508,6 +2703,24 @@
           "sync": {
             "lastModified": "2025-12-30T23:07:12.454Z",
             "checksum": "99ec4d6d044ea522cdbfd01b4e0bf0d8b48c4246ca716b8f87d52869f47f4153"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "CompanyIntegrationID",
+            "Type": "Input",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "Description": "ID of the company integration (LearnWorlds connection) to use. Required when the company has more than one active LearnWorlds connection",
+            "IsRequired": false
+          },
+          "primaryKey": {
+            "ID": "E23A6D9D-E446-4228-9274-5B448209B8A1"
+          },
+          "sync": {
+            "lastModified": "2026-11-18T00:23:30.855Z",
+            "checksum": "66cb5cbc3c503836745ae58e1ff03f4765f6158bde86fadb469260707bf344ee"
           }
         },
         {
@@ -2657,13 +2870,16 @@
       "ID": "6AC8433E-F36B-1410-8DB6-00021F8B792E"
     },
     "sync": {
-      "lastModified": "2026-02-27T03:51:01.136Z",
-      "checksum": "32ac71ab883bd8a372c3e1d701254a683329fd3980acc59a569e8b10d828ad9c"
+      "lastModified": "2026-12-10T03:03:40.734Z",
+      "checksum": "8ed8774df38586fd520b4483e26ed747da877a7baa4effa8fb23679223efaeb4"
     }
   },
   {
     "fields": {
       "Name": "LearnWorlds - Get User Progress",
+      "Config": {
+        "sideEffectLevel": "read"
+      },
       "Description": "Gets a user's progress in a specific course",
       "CategoryID": "@lookup:MJ: Action Categories.Name=LearnWorlds&Parent=LMS",
       "DriverClass": "GetLearnWorldsUserProgressAction",
@@ -2689,6 +2905,24 @@
           "sync": {
             "lastModified": "2025-12-30T23:07:12.585Z",
             "checksum": "99ec4d6d044ea522cdbfd01b4e0bf0d8b48c4246ca716b8f87d52869f47f4153"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "CompanyIntegrationID",
+            "Type": "Input",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "Description": "ID of the company integration (LearnWorlds connection) to use. Required when the company has more than one active LearnWorlds connection",
+            "IsRequired": false
+          },
+          "primaryKey": {
+            "ID": "9F4F1524-5C63-4DAC-9FE1-9387673534CD"
+          },
+          "sync": {
+            "lastModified": "2026-11-18T00:23:30.876Z",
+            "checksum": "66cb5cbc3c503836745ae58e1ff03f4765f6158bde86fadb469260707bf344ee"
           }
         },
         {
@@ -2837,8 +3071,8 @@
       "ID": "6CC8433E-F36B-1410-8DB6-00021F8B792E"
     },
     "sync": {
-      "lastModified": "2026-02-27T03:51:01.149Z",
-      "checksum": "508bd05e787f13aceabab592b9a5cafc5d33da8df41f6a60807702d513f0e9aa"
+      "lastModified": "2026-12-10T03:03:40.748Z",
+      "checksum": "4f0591bd64953ce9ab8fc3747b96dc079b99a11c22938f082d95c593471f6564"
     }
   },
   {
@@ -2849,7 +3083,10 @@
       "DriverClass": "UpdateUserProgressAction",
       "Type": "Custom",
       "Status": "Active",
-      "IconClass": "fa-solid fa-circle-check"
+      "IconClass": "fa-solid fa-circle-check",
+      "Config": {
+        "disallowWhenTainted": true
+      }
     },
     "relatedEntities": {
       "MJ: Action Params": [
@@ -2869,6 +3106,24 @@
           "sync": {
             "lastModified": "2025-12-30T23:07:12.721Z",
             "checksum": "99ec4d6d044ea522cdbfd01b4e0bf0d8b48c4246ca716b8f87d52869f47f4153"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "CompanyIntegrationID",
+            "Type": "Input",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "Description": "ID of the company integration (LearnWorlds connection) to use. Required when the company has more than one active LearnWorlds connection",
+            "IsRequired": false
+          },
+          "primaryKey": {
+            "ID": "0D056F1B-402D-492E-A7F9-641F6BF4ADBA"
+          },
+          "sync": {
+            "lastModified": "2026-11-18T00:23:30.900Z",
+            "checksum": "66cb5cbc3c503836745ae58e1ff03f4765f6158bde86fadb469260707bf344ee"
           }
         },
         {
@@ -3087,13 +3342,16 @@
       "ID": "6EC8433E-F36B-1410-8DB6-00021F8B792E"
     },
     "sync": {
-      "lastModified": "2026-02-13T21:08:55.554Z",
-      "checksum": "5c870f80557da055fdbc1258f9b8f6cb345f328d123676b4e5425c5f59ad3889"
+      "lastModified": "2026-11-10T23:41:28.182Z",
+      "checksum": "2b397803009c4a81c6edd73d957b6d8bee326784a15b54113bb6d4f0dfd64ebd"
     }
   },
   {
     "fields": {
       "Name": "LearnWorlds - Get Certificates",
+      "Config": {
+        "sideEffectLevel": "read"
+      },
       "Description": "Retrieves certificates earned by a user",
       "CategoryID": "@lookup:MJ: Action Categories.Name=LearnWorlds&Parent=LMS",
       "DriverClass": "GetCertificatesAction",
@@ -3119,6 +3377,24 @@
           "sync": {
             "lastModified": "2025-12-30T23:07:12.867Z",
             "checksum": "99ec4d6d044ea522cdbfd01b4e0bf0d8b48c4246ca716b8f87d52869f47f4153"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "CompanyIntegrationID",
+            "Type": "Input",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "Description": "ID of the company integration (LearnWorlds connection) to use. Required when the company has more than one active LearnWorlds connection",
+            "IsRequired": false
+          },
+          "primaryKey": {
+            "ID": "0DB7F774-6490-4044-9FC3-929A967B957E"
+          },
+          "sync": {
+            "lastModified": "2026-11-18T00:23:30.923Z",
+            "checksum": "66cb5cbc3c503836745ae58e1ff03f4765f6158bde86fadb469260707bf344ee"
           }
         },
         {
@@ -3357,13 +3633,16 @@
       "ID": "70C8433E-F36B-1410-8DB6-00021F8B792E"
     },
     "sync": {
-      "lastModified": "2026-02-13T21:08:55.555Z",
-      "checksum": "9bd21dd6ee53c6c8b5a2e7ee54eeb45df1969ea1593cb1f5fa8e7e936709eeb0"
+      "lastModified": "2026-12-10T03:03:40.768Z",
+      "checksum": "fc0b89a8276fd10e8a8d1f95848f1f7012c09c3d8615d22bf2d19d92854f68c1"
     }
   },
   {
     "fields": {
       "Name": "LearnWorlds - Get Course Analytics",
+      "Config": {
+        "sideEffectLevel": "read"
+      },
       "Description": "Retrieves analytics data for a course including enrollments and completion rates",
       "CategoryID": "@lookup:MJ: Action Categories.Name=LearnWorlds&Parent=LMS",
       "DriverClass": "GetCourseAnalyticsAction",
@@ -3389,6 +3668,24 @@
           "sync": {
             "lastModified": "2025-12-30T23:07:12.983Z",
             "checksum": "99ec4d6d044ea522cdbfd01b4e0bf0d8b48c4246ca716b8f87d52869f47f4153"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "CompanyIntegrationID",
+            "Type": "Input",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "Description": "ID of the company integration (LearnWorlds connection) to use. Required when the company has more than one active LearnWorlds connection",
+            "IsRequired": false
+          },
+          "primaryKey": {
+            "ID": "84A99731-BA0B-48BD-BE9E-E2D7122BE1C1"
+          },
+          "sync": {
+            "lastModified": "2026-11-18T00:23:30.945Z",
+            "checksum": "66cb5cbc3c503836745ae58e1ff03f4765f6158bde86fadb469260707bf344ee"
           }
         },
         {
@@ -3571,13 +3868,16 @@
       "ID": "72C8433E-F36B-1410-8DB6-00021F8B792E"
     },
     "sync": {
-      "lastModified": "2026-02-13T21:08:55.556Z",
-      "checksum": "8dd7742610aca44940c96a52e23175a4655564e8e362568dc0dd64436e911fc8"
+      "lastModified": "2026-12-10T03:03:40.785Z",
+      "checksum": "831ae7d46fb0232b105fd5f8d070da13ee64ed8a1faa00745a4b604441031fea"
     }
   },
   {
     "fields": {
       "Name": "LearnWorlds - Get Users",
+      "Config": {
+        "sideEffectLevel": "read"
+      },
       "Description": "Retrieves a list of users from LearnWorlds with filtering options",
       "CategoryID": "@lookup:MJ: Action Categories.Name=LearnWorlds&Parent=LMS",
       "DriverClass": "GetLearnWorldsUsersAction",
@@ -3603,6 +3903,24 @@
           "sync": {
             "lastModified": "2025-12-30T23:07:13.129Z",
             "checksum": "99ec4d6d044ea522cdbfd01b4e0bf0d8b48c4246ca716b8f87d52869f47f4153"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "CompanyIntegrationID",
+            "Type": "Input",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "Description": "ID of the company integration (LearnWorlds connection) to use. Required when the company has more than one active LearnWorlds connection",
+            "IsRequired": false
+          },
+          "primaryKey": {
+            "ID": "F218B3ED-DEB0-4D2A-8A35-5ED67D2946D4"
+          },
+          "sync": {
+            "lastModified": "2026-11-18T00:23:30.969Z",
+            "checksum": "66cb5cbc3c503836745ae58e1ff03f4765f6158bde86fadb469260707bf344ee"
           }
         },
         {
@@ -3877,13 +4195,16 @@
       "ID": "75C8433E-F36B-1410-8DB6-00021F8B792E"
     },
     "sync": {
-      "lastModified": "2026-02-27T03:51:01.375Z",
-      "checksum": "4247e2a836095b88309d4e6615fdf12b63ad2767ad143d7d4d0c74dd8c9f3ce4"
+      "lastModified": "2026-12-10T03:03:40.799Z",
+      "checksum": "69d0a2425648328000c2af9b9d399e552f8c6baf845efb1a7b506df0dd8317f6"
     }
   },
   {
     "fields": {
       "Name": "LearnWorlds - Get Quiz Results",
+      "Config": {
+        "sideEffectLevel": "read"
+      },
       "Description": "Retrieves quiz results for a user across courses",
       "CategoryID": "@lookup:MJ: Action Categories.Name=LearnWorlds&Parent=LMS",
       "DriverClass": "GetQuizResultsAction",
@@ -3909,6 +4230,24 @@
           "sync": {
             "lastModified": "2025-12-30T23:07:13.264Z",
             "checksum": "99ec4d6d044ea522cdbfd01b4e0bf0d8b48c4246ca716b8f87d52869f47f4153"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "CompanyIntegrationID",
+            "Type": "Input",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "Description": "ID of the company integration (LearnWorlds connection) to use. Required when the company has more than one active LearnWorlds connection",
+            "IsRequired": false
+          },
+          "primaryKey": {
+            "ID": "F370BFDE-A37A-48BA-B8ED-5CB90AE83408"
+          },
+          "sync": {
+            "lastModified": "2026-11-18T00:23:30.992Z",
+            "checksum": "66cb5cbc3c503836745ae58e1ff03f4765f6158bde86fadb469260707bf344ee"
           }
         },
         {
@@ -4203,8 +4542,8 @@
       "ID": "79C8433E-F36B-1410-8DB6-00021F8B792E"
     },
     "sync": {
-      "lastModified": "2026-02-13T21:08:55.558Z",
-      "checksum": "53c0c1f02fc521cc41063ebc082005e05e0e04b93ff7a4e294f7fefd50835245"
+      "lastModified": "2026-12-10T03:03:40.812Z",
+      "checksum": "058b536a5e2980497f6f4cad9926a4b332125637fd826c68195b68706c6dcbec"
     }
   },
   {
@@ -4215,7 +4554,10 @@
       "DriverClass": "AttachTagsAction",
       "Type": "Custom",
       "Status": "Active",
-      "IconClass": "fa-solid fa-tags"
+      "IconClass": "fa-solid fa-tags",
+      "Config": {
+        "disallowWhenTainted": true
+      }
     },
     "relatedEntities": {
       "MJ: Action Params": [
@@ -4235,6 +4577,24 @@
           "sync": {
             "lastModified": "2026-02-27T03:51:06.056Z",
             "checksum": "99ec4d6d044ea522cdbfd01b4e0bf0d8b48c4246ca716b8f87d52869f47f4153"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "CompanyIntegrationID",
+            "Type": "Input",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "Description": "ID of the company integration (LearnWorlds connection) to use. Required when the company has more than one active LearnWorlds connection",
+            "IsRequired": false
+          },
+          "primaryKey": {
+            "ID": "8D6B01C0-AE83-4D49-9DA3-19E06CC550B9"
+          },
+          "sync": {
+            "lastModified": "2026-11-18T00:23:31.016Z",
+            "checksum": "66cb5cbc3c503836745ae58e1ff03f4765f6158bde86fadb469260707bf344ee"
           }
         },
         {
@@ -4345,8 +4705,8 @@
       "ID": "DCE5945A-3108-43A6-B1F9-E9D69EF617C4"
     },
     "sync": {
-      "lastModified": "2026-02-27T03:51:01.297Z",
-      "checksum": "2869440f3a193327eaa58bc6d70326449d6bb8cd2faee1a3edca72f45315cfd0"
+      "lastModified": "2026-11-10T23:41:28.195Z",
+      "checksum": "3315a87210a57a8e008ccda4926f9a258ceb5b188b4e36a1afacff845448cd2b"
     }
   },
   {
@@ -4357,7 +4717,10 @@
       "DriverClass": "DetachTagsAction",
       "Type": "Custom",
       "Status": "Active",
-      "IconClass": "fa-solid fa-tag"
+      "IconClass": "fa-solid fa-tag",
+      "Config": {
+        "disallowWhenTainted": true
+      }
     },
     "relatedEntities": {
       "MJ: Action Params": [
@@ -4377,6 +4740,24 @@
           "sync": {
             "lastModified": "2026-02-27T03:51:06.188Z",
             "checksum": "99ec4d6d044ea522cdbfd01b4e0bf0d8b48c4246ca716b8f87d52869f47f4153"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "CompanyIntegrationID",
+            "Type": "Input",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "Description": "ID of the company integration (LearnWorlds connection) to use. Required when the company has more than one active LearnWorlds connection",
+            "IsRequired": false
+          },
+          "primaryKey": {
+            "ID": "19BE3EF5-DB56-4894-B802-71517D1B5B1E"
+          },
+          "sync": {
+            "lastModified": "2026-11-18T00:23:31.038Z",
+            "checksum": "66cb5cbc3c503836745ae58e1ff03f4765f6158bde86fadb469260707bf344ee"
           }
         },
         {
@@ -4487,13 +4868,16 @@
       "ID": "4652495C-D5C1-4725-AFE2-388454CE97A2"
     },
     "sync": {
-      "lastModified": "2026-02-27T03:51:01.310Z",
-      "checksum": "1f9ebe4a19f8751fcd30f0a9236a9dbebb8434c79476aadcbc03d4e9add7fbe2"
+      "lastModified": "2026-11-10T23:41:28.207Z",
+      "checksum": "85351725c5e73f26ba0fe2a14fd466e743ed642489980967b3d512109f8cc4a8"
     }
   },
   {
     "fields": {
       "Name": "LearnWorlds - Get Bulk Data",
+      "Config": {
+        "sideEffectLevel": "read"
+      },
       "Description": "Orchestrates bulk data retrieval from LearnWorlds, fetching users, courses, bundles, enrollments, progress, certificates, and quiz results into a single sync payload",
       "CategoryID": "@lookup:MJ: Action Categories.Name=LearnWorlds&Parent=LMS",
       "DriverClass": "GetLearnWorldsBulkDataAction",
@@ -4519,6 +4903,24 @@
           "sync": {
             "lastModified": "2026-02-27T03:51:06.278Z",
             "checksum": "99ec4d6d044ea522cdbfd01b4e0bf0d8b48c4246ca716b8f87d52869f47f4153"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "CompanyIntegrationID",
+            "Type": "Input",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "Description": "ID of the company integration (LearnWorlds connection) to use. Required when the company has more than one active LearnWorlds connection",
+            "IsRequired": false
+          },
+          "primaryKey": {
+            "ID": "D05ED9EC-07AC-4B5D-B12A-C38808A4D29C"
+          },
+          "sync": {
+            "lastModified": "2026-11-18T00:23:31.062Z",
+            "checksum": "66cb5cbc3c503836745ae58e1ff03f4765f6158bde86fadb469260707bf344ee"
           }
         },
         {
@@ -4770,13 +5172,16 @@
       "ID": "D8DF07CA-BB03-4CD6-A5E1-A89961E57C21"
     },
     "sync": {
-      "lastModified": "2026-02-27T03:51:01.322Z",
-      "checksum": "7bcc06d382d0b3c6ae7df971160eec4d5d450a2f46475afdcd79e71330117030"
+      "lastModified": "2026-12-10T03:03:40.836Z",
+      "checksum": "84ef928c0a882f528c7b95875cfa36e575c7ad71f6b5edc73e760c9694a1d3b3"
     }
   },
   {
     "fields": {
       "Name": "LearnWorlds - Get Bundles",
+      "Config": {
+        "sideEffectLevel": "read"
+      },
       "Description": "Retrieves course bundles from LearnWorlds with optional search filtering",
       "CategoryID": "@lookup:MJ: Action Categories.Name=LearnWorlds&Parent=LMS",
       "DriverClass": "GetBundlesAction",
@@ -4802,6 +5207,24 @@
           "sync": {
             "lastModified": "2026-02-27T03:51:06.450Z",
             "checksum": "99ec4d6d044ea522cdbfd01b4e0bf0d8b48c4246ca716b8f87d52869f47f4153"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "CompanyIntegrationID",
+            "Type": "Input",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "Description": "ID of the company integration (LearnWorlds connection) to use. Required when the company has more than one active LearnWorlds connection",
+            "IsRequired": false
+          },
+          "primaryKey": {
+            "ID": "48ED068B-6185-401C-A3E2-9DA6C91142CD"
+          },
+          "sync": {
+            "lastModified": "2026-11-18T00:23:31.087Z",
+            "checksum": "66cb5cbc3c503836745ae58e1ff03f4765f6158bde86fadb469260707bf344ee"
           }
         },
         {
@@ -4912,8 +5335,8 @@
       "ID": "AD9E61C5-B22B-4A52-867E-8E0C017C065B"
     },
     "sync": {
-      "lastModified": "2026-02-27T03:51:01.334Z",
-      "checksum": "2be654922bcd23df274224e9c1cb8fd8073da3c9f79670c2bca65e89a3bc4423"
+      "lastModified": "2026-12-10T03:03:40.850Z",
+      "checksum": "c6360b0c2b74a4deda6ca42cb63915887fd2d6767133e02c7ff758d2eb5f765f"
     }
   },
   {
@@ -4924,7 +5347,10 @@
       "DriverClass": "OnboardLearnerAction",
       "Type": "Custom",
       "Status": "Active",
-      "IconClass": "fa-solid fa-user-graduate"
+      "IconClass": "fa-solid fa-user-graduate",
+      "Config": {
+        "disallowWhenTainted": true
+      }
     },
     "relatedEntities": {
       "MJ: Action Params": [
@@ -4944,6 +5370,24 @@
           "sync": {
             "lastModified": "2026-02-27T03:51:06.547Z",
             "checksum": "99ec4d6d044ea522cdbfd01b4e0bf0d8b48c4246ca716b8f87d52869f47f4153"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "CompanyIntegrationID",
+            "Type": "Input",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "Description": "ID of the company integration (LearnWorlds connection) to use. Required when the company has more than one active LearnWorlds connection",
+            "IsRequired": false
+          },
+          "primaryKey": {
+            "ID": "8378769A-47D5-4791-B826-9CE681843611"
+          },
+          "sync": {
+            "lastModified": "2026-11-18T00:23:31.108Z",
+            "checksum": "66cb5cbc3c503836745ae58e1ff03f4765f6158bde86fadb469260707bf344ee"
           }
         },
         {
@@ -5281,8 +5725,8 @@
       "ID": "FB7D4AD2-5D94-453C-99FC-35C08B386E66"
     },
     "sync": {
-      "lastModified": "2026-02-27T03:51:01.354Z",
-      "checksum": "4b64cf68f4fb3d0df9717608ee91b253f5d974ed8d2306b00382e53231b753a7"
+      "lastModified": "2026-11-10T23:41:28.219Z",
+      "checksum": "51a8695eeac77f9bac2b159fc03e6d394632ce07158d112be12e6d542f5ca31f"
     }
   },
   {
@@ -5313,6 +5757,24 @@
           "sync": {
             "lastModified": "2026-02-27T03:51:06.790Z",
             "checksum": "99ec4d6d044ea522cdbfd01b4e0bf0d8b48c4246ca716b8f87d52869f47f4153"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "CompanyIntegrationID",
+            "Type": "Input",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "Description": "ID of the company integration (LearnWorlds connection) to use. Required when the company has more than one active LearnWorlds connection",
+            "IsRequired": false
+          },
+          "primaryKey": {
+            "ID": "4EC01F18-BC30-4AD2-8BC0-783D35B87F3F"
+          },
+          "sync": {
+            "lastModified": "2026-11-18T00:23:31.135Z",
+            "checksum": "66cb5cbc3c503836745ae58e1ff03f4765f6158bde86fadb469260707bf344ee"
           }
         },
         {
@@ -5453,7 +5915,10 @@
       "DriverClass": "UpdateUserAction",
       "Type": "Custom",
       "Status": "Active",
-      "IconClass": "fa-solid fa-user-pen"
+      "IconClass": "fa-solid fa-user-pen",
+      "Config": {
+        "disallowWhenTainted": true
+      }
     },
     "relatedEntities": {
       "MJ: Action Params": [
@@ -5473,6 +5938,24 @@
           "sync": {
             "lastModified": "2026-02-27T03:51:06.892Z",
             "checksum": "99ec4d6d044ea522cdbfd01b4e0bf0d8b48c4246ca716b8f87d52869f47f4153"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "CompanyIntegrationID",
+            "Type": "Input",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "Description": "ID of the company integration (LearnWorlds connection) to use. Required when the company has more than one active LearnWorlds connection",
+            "IsRequired": false
+          },
+          "primaryKey": {
+            "ID": "02C4C2FF-D1D4-4886-BC60-F2630E00C4E3"
+          },
+          "sync": {
+            "lastModified": "2026-11-18T00:23:31.156Z",
+            "checksum": "66cb5cbc3c503836745ae58e1ff03f4765f6158bde86fadb469260707bf344ee"
           }
         },
         {
@@ -5742,13 +6225,16 @@
       "ID": "3CDE4163-878C-4FE2-AF2C-8B51BDE4F651"
     },
     "sync": {
-      "lastModified": "2026-02-27T03:51:01.531Z",
-      "checksum": "df885d712e2696c8a2ca2750935435828ac7ab43b42858650214fcccff6473f6"
+      "lastModified": "2026-11-10T23:41:28.231Z",
+      "checksum": "583ff4402038e1ebe0398ca2bef2b6e4b2729cdc2ced0b5d6fbafecb90a630f5"
     }
   },
   {
     "fields": {
       "Name": "QuickBooks - Get GL Codes",
+      "Config": {
+        "sideEffectLevel": "read"
+      },
       "Description": "Retrieves general ledger codes/chart of accounts from QuickBooks",
       "CategoryID": "@lookup:MJ: Action Categories.Name=QuickBooks&Parent=Accounting",
       "DriverClass": "GetGLCodesAction",
@@ -5918,13 +6404,16 @@
       "ID": "7DC8433E-F36B-1410-8DB6-00021F8B792E"
     },
     "sync": {
-      "lastModified": "2026-02-13T21:08:55.560Z",
-      "checksum": "f9be67efedcb1c538ffd18e0bbe595f25c3f4510e51f7eef430c07690da2b38f"
+      "lastModified": "2026-12-10T03:03:40.885Z",
+      "checksum": "7b3f974d0d5f22434dd7340d9fa2a7b8cef394e7fb7d6d6f50933a4aeba4728d"
     }
   },
   {
     "fields": {
       "Name": "QuickBooks - Get Account Balances",
+      "Config": {
+        "sideEffectLevel": "read"
+      },
       "Description": "Retrieves account balances from QuickBooks as of a specific date",
       "CategoryID": "@lookup:MJ: Action Categories.Name=QuickBooks&Parent=Accounting",
       "DriverClass": "GetAccountBalancesAction",
@@ -6113,13 +6602,16 @@
       "ID": "81C8433E-F36B-1410-8DB6-00021F8B792E"
     },
     "sync": {
-      "lastModified": "2026-02-13T21:08:55.562Z",
-      "checksum": "7320bfbc43dd8c4081d0a718ca8dbb1229ad1f521599fa5489bad40b71557abd"
+      "lastModified": "2026-12-10T03:03:40.900Z",
+      "checksum": "a4d6f1e43fba342182a8c461e8b2df8ebb7e6ef91a324c05230c363ed9cda845"
     }
   },
   {
     "fields": {
       "Name": "QuickBooks - Get Transactions",
+      "Config": {
+        "sideEffectLevel": "read"
+      },
       "Description": "Retrieves transactions from QuickBooks for a date range",
       "CategoryID": "@lookup:MJ: Action Categories.Name=QuickBooks&Parent=Accounting",
       "DriverClass": "GetTransactionsAction",
@@ -6359,13 +6851,16 @@
       "ID": "85C8433E-F36B-1410-8DB6-00021F8B792E"
     },
     "sync": {
-      "lastModified": "2026-02-13T21:08:55.563Z",
-      "checksum": "7137f93ed62106de90f2a9d52e4b522e6102f67430ac9d2dc476c3167160e82f"
+      "lastModified": "2026-12-10T03:03:40.914Z",
+      "checksum": "3b722f4d5f06af26d93d20def056522402656a50c2e5fd335818c2fc34c86f5f"
     }
   },
   {
     "fields": {
       "Name": "Business Central - Get Customers",
+      "Config": {
+        "sideEffectLevel": "read"
+      },
       "Description": "Retrieves customers from Microsoft Dynamics 365 Business Central",
       "CategoryID": "@lookup:MJ: Action Categories.Name=Business Central&Parent=Accounting",
       "DriverClass": "GetCustomersAction",
@@ -6571,13 +7066,16 @@
       "ID": "89C8433E-F36B-1410-8DB6-00021F8B792E"
     },
     "sync": {
-      "lastModified": "2026-02-13T21:08:55.564Z",
-      "checksum": "cf52dfdb78e469a6c8f6f835b74c07f1b7360c71aaf7869959826bbc0f1f4451"
+      "lastModified": "2026-12-10T03:03:40.936Z",
+      "checksum": "140f1485f6e071b4466336909ab9cb2c76cad27ed3c88affae7e2057a1bf7102"
     }
   },
   {
     "fields": {
       "Name": "Business Central - Get General Ledger Entries",
+      "Config": {
+        "sideEffectLevel": "read"
+      },
       "Description": "Retrieves general ledger entries from Business Central",
       "CategoryID": "@lookup:MJ: Action Categories.Name=Business Central&Parent=Accounting",
       "DriverClass": "GetGeneralLedgerEntriesAction",
@@ -6817,13 +7315,16 @@
       "ID": "8DC8433E-F36B-1410-8DB6-00021F8B792E"
     },
     "sync": {
-      "lastModified": "2026-02-13T21:08:55.566Z",
-      "checksum": "c5911f4469a50a6e07b681ed87956c063182d332948661b6ab2f6cdbc802229d"
+      "lastModified": "2026-12-10T03:03:40.950Z",
+      "checksum": "41589bed38c9a1b4388fb8ffd9a8ea62a70ff70d480c4df6d8daf2f4a40fb92c"
     }
   },
   {
     "fields": {
       "Name": "Business Central - Get GL Accounts",
+      "Config": {
+        "sideEffectLevel": "read"
+      },
       "Description": "Retrieves chart of GL accounts from Business Central",
       "CategoryID": "@lookup:MJ: Action Categories.Name=Business Central&Parent=Accounting",
       "DriverClass": "GetGLAccountsAction",
@@ -7046,13 +7547,16 @@
       "ID": "91C8433E-F36B-1410-8DB6-00021F8B792E"
     },
     "sync": {
-      "lastModified": "2026-02-13T21:08:55.601Z",
-      "checksum": "96f87b8f4ac473cf440aa49578d61d7991b78a66906422848d1b8d82470db7ee"
+      "lastModified": "2026-12-10T03:03:40.964Z",
+      "checksum": "3c209944fa86ef57e53ec72bd5d1fba2375d69029f54b1793b8328f1c76e0065"
     }
   },
   {
     "fields": {
       "Name": "Business Central - Get Sales Invoices",
+      "Config": {
+        "sideEffectLevel": "read"
+      },
       "Description": "Retrieves sales invoices from Business Central with filtering options",
       "CategoryID": "@lookup:MJ: Action Categories.Name=Business Central&Parent=Accounting",
       "DriverClass": "GetSalesInvoicesAction",
@@ -7330,8 +7834,8 @@
       "ID": "95C8433E-F36B-1410-8DB6-00021F8B792E"
     },
     "sync": {
-      "lastModified": "2026-02-13T21:08:55.602Z",
-      "checksum": "b5b228587075bea3370d89e94d85502daf43a6f71c90b5047758bfb97ed3ef41"
+      "lastModified": "2026-12-10T03:03:40.978Z",
+      "checksum": "94512e4b8c3a5314035ae3a0141cd6f0f17184e264fd84945d53cc130191ffbd"
     }
   },
   {
@@ -7342,7 +7846,10 @@
       "DriverClass": "CreateJournalEntry",
       "Type": "Custom",
       "Status": "Active",
-      "IconClass": "fa-solid fa-file-invoice"
+      "IconClass": "fa-solid fa-file-invoice",
+      "Config": {
+        "disallowWhenTainted": true
+      }
     },
     "relatedEntities": {
       "MJ: Action Params": [
@@ -7736,13 +8243,16 @@
       "ID": "6DC6B5F9-CDCC-4BA7-8D1D-6FCD2C2BBA55"
     },
     "sync": {
-      "lastModified": "2026-11-01T22:53:23.706Z",
-      "checksum": "9698444bdfbcb8ad0cd4c4a51753e14cd3caaf07b085b69537c25420a5ef984f"
+      "lastModified": "2026-11-10T23:41:28.247Z",
+      "checksum": "b51d7396b44d31e1e2feda58ef6d0bd2f3af57dc82d08d13fdb7598d223d917d"
     }
   },
   {
     "fields": {
       "Name": "GetChartOfAccounts",
+      "Config": {
+        "sideEffectLevel": "read"
+      },
       "Description": "Retrieves the chart of accounts from the company's ERP (Business Central and QuickBooks Online).",
       "CategoryID": "@lookup:MJ: Action Categories.Name=Accounting&Parent=Business Apps",
       "DriverClass": "GetChartOfAccounts",
@@ -8196,13 +8706,16 @@
       "ID": "FAB75C52-0882-4945-8C90-3B308CE6672F"
     },
     "sync": {
-      "lastModified": "2026-11-01T22:53:23.734Z",
-      "checksum": "97e61037d427080c1c04ce77c3a49666e881fa8ad1f74b72edc475df20f1818c"
+      "lastModified": "2026-12-10T03:03:40.999Z",
+      "checksum": "5cd9585b48aebd6314d0e596e1ed23b9ab599bdf48b63868d956a7c1f0bcd75b"
     }
   },
   {
     "fields": {
       "Name": "GetAccountBalances",
+      "Config": {
+        "sideEffectLevel": "read"
+      },
       "Description": "Retrieves account balances from the company's ERP (Business Central and QuickBooks Online) as of a given date.",
       "CategoryID": "@lookup:MJ: Action Categories.Name=Accounting&Parent=Business Apps",
       "DriverClass": "GetAccountBalances",
@@ -8621,13 +9134,16 @@
       "ID": "1D05CA04-71AD-4A21-BC01-8AF0A0376458"
     },
     "sync": {
-      "lastModified": "2026-11-01T22:53:23.757Z",
-      "checksum": "8f9188a8be9718a3c64e474a411f666bc0035305ce6e245934c73d52154eea1a"
+      "lastModified": "2026-12-10T03:03:41.015Z",
+      "checksum": "2190c362250a31a0799875eb01184642067d8eb2dd1f39944a64afd209deeae8"
     }
   },
   {
     "fields": {
       "Name": "GetDimensions",
+      "Config": {
+        "sideEffectLevel": "read"
+      },
       "Description": "Retrieves dimensions and dimension values from the company's ERP (Business Central and QuickBooks Online): Business Central dimensions, QuickBooks classes and departments.",
       "CategoryID": "@lookup:MJ: Action Categories.Name=Accounting&Parent=Business Apps",
       "DriverClass": "GetDimensions",
@@ -8866,13 +9382,16 @@
       "ID": "129CA399-8063-4A4E-A58E-6A4FBA835E6F"
     },
     "sync": {
-      "lastModified": "2026-11-01T22:53:23.780Z",
-      "checksum": "789c47dd62b3cbcf81ffb6cd3e37e3ecfd4d071ab71c9dff466ff0d8c956df0f"
+      "lastModified": "2026-12-10T03:03:41.029Z",
+      "checksum": "3aea7c6b62309e76821747d46cf81a68f3a3a3c476d59ba8ef0ebfce11df4826"
     }
   },
   {
     "fields": {
       "Name": "GetGLEntries",
+      "Config": {
+        "sideEffectLevel": "read"
+      },
       "Description": "Retrieves general ledger entries / transactions from the company's ERP (Business Central and QuickBooks Online).",
       "CategoryID": "@lookup:MJ: Action Categories.Name=Accounting&Parent=Business Apps",
       "DriverClass": "GetGLEntries",
@@ -9378,13 +9897,16 @@
       "ID": "17E4D9A0-D3C1-4DFD-AB8D-441454E2233F"
     },
     "sync": {
-      "lastModified": "2026-11-01T22:53:23.801Z",
-      "checksum": "73d7a222cd5487c6dd728f6c3a69a8c8fef7d1a636d9da801ca3fc05f633c3ea"
+      "lastModified": "2026-12-10T03:03:41.045Z",
+      "checksum": "2d81b2fb75a42eb2e96a0868d75cd9196b094cafd9948bcf8832f48e9c437908"
     }
   },
   {
     "fields": {
       "Name": "GetCustomers",
+      "Config": {
+        "sideEffectLevel": "read"
+      },
       "Description": "Retrieves customers from the company's ERP (Business Central).",
       "CategoryID": "@lookup:MJ: Action Categories.Name=Accounting&Parent=Business Apps",
       "DriverClass": "GetCustomers",
@@ -9805,13 +10327,16 @@
       "ID": "84D5102E-A2A2-4775-A482-82EEDA5BE065"
     },
     "sync": {
-      "lastModified": "2026-11-01T22:53:23.824Z",
-      "checksum": "0ae14c1ae954a4fc5ca5038e4e5a410b3bc9348a07903f1421ee2dbaa2b8ea19"
+      "lastModified": "2026-12-10T03:03:41.061Z",
+      "checksum": "86eb6c18460da28c59912cce8cac04e1cf79f171ddfdc5dd4b1dd8366f18285e"
     }
   },
   {
     "fields": {
       "Name": "GetSalesInvoices",
+      "Config": {
+        "sideEffectLevel": "read"
+      },
       "Description": "Retrieves sales invoices from the company's ERP (Business Central).",
       "CategoryID": "@lookup:MJ: Action Categories.Name=Accounting&Parent=Business Apps",
       "DriverClass": "GetSalesInvoices",
@@ -10285,8 +10810,8 @@
       "ID": "403220D7-DE3E-4408-83B4-0000A7C7DCE4"
     },
     "sync": {
-      "lastModified": "2026-11-01T22:53:23.846Z",
-      "checksum": "ee73f48e5d9d0b2fd8d721e19423a56af3fdf7b72c87d8ccdaef1b86c314a6d8"
+      "lastModified": "2026-12-10T03:03:41.077Z",
+      "checksum": "a3ee1dabbabcd0336417692f95e2ceb4046657821b2f574c7e186de079135bf5"
     }
   }
 ]

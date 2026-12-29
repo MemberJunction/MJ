@@ -41,7 +41,38 @@ vi.mock('@memberjunction/core-entities', () => ({
     MJAIAgentRunEntity: class {},
 }));
 
-vi.mock('@memberjunction/ai-core-plus', () => ({ MJAIAgentEntityExtended: class {} }));
+vi.mock('@memberjunction/ai-core-plus', () => ({ MJAIAgentEntityExtended: class {}, TASK_SECURITY_ENVELOPE_VERSION: 1 }));
+
+// The execution-user clone is task-graph's (tested there); here it only has to return a copy stamped
+// with the envelope's caller tenant / API-key scope — never the input — or the input when there is none.
+vi.mock('@memberjunction/task-graph', () => ({
+    ExecutionUserForEnvelope: (
+        user: object,
+        envelope: { CallerTenantContext?: object; CallerAPIKeyScope?: { RowFilters?: object[]; ActingContext?: object } } | undefined,
+    ) => {
+        if (!envelope?.CallerTenantContext && !envelope?.CallerAPIKeyScope) return user;
+        return {
+            ...user,
+            ...(envelope.CallerTenantContext ? { TenantContext: { ...envelope.CallerTenantContext } } : {}),
+            ...(envelope.CallerAPIKeyScope?.RowFilters ? { APIKeyRowFilters: [...envelope.CallerAPIKeyScope.RowFilters] } : {}),
+            ...(envelope.CallerAPIKeyScope?.ActingContext ? { APIKeyActingContext: { ...envelope.CallerAPIKeyScope.ActingContext } } : {}),
+        };
+    },
+}));
+
+// The action catalog the removals for a tainted turn are read from.
+vi.mock('@memberjunction/actions', () => ({
+    ActionEngineServer: {
+        Instance: {
+            Config: vi.fn(),
+            Actions: [
+                { ID: 'egress-action', Config_Object: { disallowWhenTainted: true } },
+                { ID: 'search-action', Config_Object: null },
+            ],
+        },
+    },
+}));
+vi.mock('@memberjunction/aiengine', () => ({ AIEngine: { Instance: { Agents: [] } } }));
 vi.mock('@memberjunction/ai', () => ({ ChatMessageRole: { user: 'user' } }));
 
 vi.mock('@memberjunction/ai-agents', () => ({
@@ -64,6 +95,8 @@ function detailRow(over: Partial<{ loads: boolean; saves: boolean; conversationI
         ID: 'reply-detail-1',
         ConversationID: conversationID,
         BranchID: branchID as string | null,
+        ParentID: null as string | null,
+        Sequence: 2,
         UserID: 'owner-1',
         Role: '', Status: '', HiddenToUser: true, Message: '',
         AgentID: null as string | null,
@@ -350,6 +383,102 @@ describe('Reinvoke — restarting the submitting agent', () => {
         runAgent.mockRejectedValueOnce(new Error('agent exploded'));
         const h = reinvokeHarness();
         await expect(h.deliverer.Reinvoke(params())).resolves.toBeUndefined();
+    });
+});
+
+describe("Reinvoke — under the graph's security envelope (B1)", () => {
+    const ENVELOPE = {
+        Version: 1 as const,
+        IsRunTainted: true,
+        RunScope: { PrimaryScopeEntityName: 'Organizations', PrimaryScopeRecordID: 'org-A', SecondaryScopes: { Region: 'eu' }, SearchScopeIDs: ['scope-1'] },
+        Audience: { ReaderUserIDs: ['reader-1'] },
+        BoundActionParams: { 'search-action': { OrganizationID: 'org-A' } },
+        CallerTenantContext: { TenantID: 'org-A', Source: 'header' as const },
+    };
+
+    function envelopeHarness() {
+        const details: Array<ReturnType<typeof detailRow>> = [];
+        const provider = {
+            GetEntityObject: vi.fn().mockImplementation(async (name: string) => {
+                if (name === 'MJ: AI Agent Runs') return { AgentID: 'agent-1', UserID: 'owner-1', Load: vi.fn().mockResolvedValue(true) };
+                if (name === 'MJ: AI Agents') return { ID: 'agent-1', Load: vi.fn().mockResolvedValue(true) };
+                const row = detailRow();
+                details.push(row);
+                return row;
+            }),
+        };
+        const deliverer = new TaskGraphContinuationDeliverer(
+            { CreateProvider: vi.fn().mockResolvedValue(provider) } as never,
+            { ID: 'user-1' } as UserInfo,
+        );
+        return { deliverer, details };
+    }
+
+    it('starts the turn as a tenant-stamped clone of the submitter with the scope, readers, bindings, envelope and removals', async () => {
+        const h = envelopeHarness();
+        await h.deliverer.Reinvoke(params({ SecurityEnvelope: ENVELOPE }));
+
+        expect(runAgent).toHaveBeenCalledTimes(1);
+        const run = runAgent.mock.calls[0][0];
+        expect(run.contextUser).not.toBe(SUBMITTER);
+        expect(run.contextUser).toEqual({ ID: 'submitter-1', TenantContext: { TenantID: 'org-A', Source: 'header' } });
+        expect(SUBMITTER).not.toHaveProperty('TenantContext');
+        expect(run.SecurityEnvelope).toEqual(ENVELOPE);
+        expect(run.PrimaryScopeEntityName).toBe('Organizations');
+        expect(run.PrimaryScopeRecordID).toBe('org-A');
+        expect(run.SecondaryScopes).toEqual({ Region: 'eu' });
+        expect(run.SearchScopeIDs).toEqual(['scope-1']);
+        expect(run.Audience).toEqual({ Mode: 'Intersection', UserIDs: ['reader-1'] });
+        expect(run.boundActionParams).toEqual({ 'search-action': { OrganizationID: 'org-A' } });
+        expect(run.actionChanges).toEqual([{ scope: 'global', mode: 'remove', actionIds: ['egress-action'] }]);
+    });
+
+    it('H7: starts the turn as a clone carrying the envelope\'s caller API-key scope, never the shared submitter', async () => {
+        const h = envelopeHarness();
+        const scope = { RowFilters: [{ EntityID: 'entity-1', PermissionType: 'Read' as const, FilterID: 'filter-1' }], ActingContext: { ActingPersonID: 'person-1' } };
+        await h.deliverer.Reinvoke(params({ SecurityEnvelope: { Version: 1, IsRunTainted: false, CallerAPIKeyScope: scope } }));
+
+        expect(runAgent).toHaveBeenCalledTimes(1);
+        const run = runAgent.mock.calls[0][0];
+        expect(run.contextUser).not.toBe(SUBMITTER);
+        expect(run.contextUser).toMatchObject({ ID: 'submitter-1', APIKeyRowFilters: scope.RowFilters, APIKeyActingContext: scope.ActingContext });
+        expect(SUBMITTER).not.toHaveProperty('APIKeyRowFilters');
+    });
+
+    it('posts the outcome instead of starting a turn when a non-tenant-scoped envelope cannot resolve its submitter, and refuses delivery outright when CallerTenantContext is required', async () => {
+        const nonTenantEnvelope = {
+            Version: 1 as const,
+            IsRunTainted: true,
+            RunScope: ENVELOPE.RunScope,
+            Audience: ENVELOPE.Audience,
+            BoundActionParams: ENVELOPE.BoundActionParams,
+        };
+        const h = envelopeHarness();
+        await h.deliverer.Reinvoke(params({ SecurityEnvelope: nonTenantEnvelope, SubmittedByUserID: 'someone-not-cached' }));
+
+        expect(runAgent).not.toHaveBeenCalled();
+        const posted = h.details.find((d) => d.Role === 'AI' && d.Message.includes('Weekly digest'));
+        expect(posted).toBeDefined();
+
+        // When CallerTenantContext is present, falling back to the unscoped system user would bypass tenant filters (H5).
+        const hScoped = envelopeHarness();
+        await hScoped.deliverer.Reinvoke(params({ SecurityEnvelope: ENVELOPE, SubmittedByUserID: 'someone-not-cached' }));
+        expect(runAgent).not.toHaveBeenCalled();
+        expect(hScoped.details).toHaveLength(0);
+    });
+
+    it('adds nothing for a graph that carries no envelope', async () => {
+        const h = envelopeHarness();
+        await h.deliverer.Reinvoke(params());
+
+        const run = runAgent.mock.calls[0][0];
+        expect(run.SecurityEnvelope).toBeUndefined();
+        expect(run.Audience).toBeUndefined();
+        expect(run.PrimaryScopeRecordID).toBeUndefined();
+    });
+
+    it('declares that it enforces envelopes, so the dispatcher lets constrained graphs reinvoke', () => {
+        expect(envelopeHarness().deliverer.EnforcesSecurityEnvelope).toBe(true);
     });
 });
 
@@ -736,6 +865,199 @@ describe('Reinvoke — on the fork of the message that started the graph', () =>
         expect(detailUsers[0]).toBe(SUBMITTER);
         expect(runAgent.mock.calls[0][0].contextUser).toBe(SUBMITTER);
     });
+
+    it('surfaces createdArtifacts, userViewId, and queryId in Reinvoke continuation prompt and allows follow-up actions', async () => {
+        const { RunView } = await import('@memberjunction/core');
+        vi.mocked(RunView.FromMetadataProvider).mockReturnValue({
+            RunView: vi.fn().mockImplementation(async (rvParams: { EntityName: string }) => {
+                if (rvParams.EntityName === 'MJ: Tasks') {
+                    return {
+                        Success: true,
+                        Results: [
+                            {
+                                ID: 't1',
+                                Name: 'Create Revenue Infographic',
+                                Status: 'Complete',
+                                OutputPayload: JSON.stringify({
+                                    summary: 'Built Q4 SVG infographic',
+                                    createdArtifacts: [
+                                        {
+                                            artifactId: 'ART-INF-1',
+                                            versionNumber: 1,
+                                            name: 'Q4 Revenue Infographic',
+                                            typeName: 'SVG Image',
+                                        },
+                                    ],
+                                }),
+                            },
+                            {
+                                ID: 't2',
+                                Name: 'Build Top Deals Query',
+                                Status: 'Complete',
+                                OutputPayload: JSON.stringify({
+                                    queryName: 'Top Deals Q4',
+                                    queryId: 'QRY-99',
+                                    userViewId: 'VIEW-88',
+                                }),
+                            },
+                        ],
+                    };
+                }
+                if (rvParams.EntityName === 'MJ: Conversation Details') {
+                    return {
+                        Success: true,
+                        Results: [
+                            { ID: 'detail-1', Role: 'User', Message: 'Create a Q4 sales dashboard with an infographic and top deals query' },
+                        ],
+                    };
+                }
+                return { Success: true, Results: [] };
+            }),
+        } as never);
+
+        await forkHarness(null).Reinvoke(
+            params({
+                WorkflowName: 'Dashboard Asset Preparation',
+                Tasks: [
+                    { TaskID: 't1', Name: 'Create Revenue Infographic', Status: 'Complete' },
+                    { TaskID: 't2', Name: 'Build Top Deals Query', Status: 'Complete' },
+                ],
+                Summary: '2 of 2 steps completed.',
+            }),
+        );
+
+        const sentContent = runAgent.mock.calls[0][0].conversationMessages[0].content as string;
+        expect(sentContent).toContain('ART-INF-1');
+        expect(sentContent).toContain('Q4 Revenue Infographic');
+        expect(sentContent).toContain('QRY-99');
+        expect(sentContent).toContain('VIEW-88');
+        expect(sentContent).toContain('follow-up actions');
+        expect(sentContent).toContain('Create a Q4 sales dashboard with an infographic and top deals query');
+    });
+
+    it.each([
+        ['the origin message replies to the request', { ParentID: 'user-msg-1', Sequence: 2 }],
+        ['the origin message is a follow-up reply in a chain', { ParentID: 'ai-msg-1', Sequence: 9 }],
+        ['the origin message has no parent', { ParentID: null, Sequence: 2 }],
+    ])('sends the request that started the graph, not a later user message, when %s', async (_label, origin) => {
+        const messages = [
+            { ID: 'user-msg-1', ParentID: null, Role: 'User', Sequence: 1, Message: 'Build the Q4 dashboard' },
+            { ID: 'ai-msg-1', ParentID: 'user-msg-1', Role: 'AI', Sequence: 2, Message: 'Started' },
+            { ID: 'user-msg-2', ParentID: null, Role: 'User', Sequence: 3, Message: 'What is the weather?' },
+        ];
+        const { RunView } = await import('@memberjunction/core');
+        vi.mocked(RunView.FromMetadataProvider).mockReturnValue({
+            RunView: vi.fn().mockImplementation(async (rvParams: { EntityName: string; ExtraFilter: string }) => {
+                if (rvParams.EntityName !== 'MJ: Conversation Details') return { Success: true, Results: [] };
+                const id = /(?:^|\s)ID='([^']+)'/.exec(rvParams.ExtraFilter)?.[1];
+                const upTo = Number(/Sequence\s*<=\s*(\d+)/.exec(rvParams.ExtraFilter)?.[1] ?? Infinity);
+                const userOnly = rvParams.ExtraFilter.includes("Role='User'");
+                const found = messages.filter((m) => (!id || m.ID === id) && m.Sequence <= upTo && (!userOnly || m.Role === 'User'));
+                return { Success: true, Results: found.reverse().slice(0, 1) };
+            }),
+        } as never);
+        const provider = {
+            GetEntityObject: vi.fn().mockImplementation(async (name: string) => {
+                if (name === 'MJ: AI Agent Runs') return { AgentID: 'agent-1', Load: vi.fn().mockResolvedValue(true) };
+                if (name === 'MJ: AI Agents') return { ID: 'agent-1', Load: vi.fn().mockResolvedValue(true) };
+                return { ...detailRow(), ...origin };
+            }),
+        };
+
+        await new TaskGraphContinuationDeliverer(
+            { CreateProvider: vi.fn().mockResolvedValue(provider) } as never,
+            { ID: 'user-1' } as UserInfo,
+        ).Reinvoke(params());
+
+        const sent = runAgent.mock.calls[0][0].conversationMessages[0].content as string;
+        expect(sent).toContain('Original user request:\nBuild the Q4 dashboard');
+        expect(sent).not.toContain('What is the weather?');
+    });
 });
+describe('H5: tenant context preservation across continuation delivery', () => {
+    it('carries tenant context into continuation writes (Astra Round 4 H5)', async () => {
+        const runViewSpy = vi.fn().mockResolvedValue({ Success: false, Results: [] });
+        fromMetadataProvider.mockReturnValue({ RunView: runViewSpy });
 
+        const h = harness();
+        await h.deliverer.PostMessage(params({
+            SecurityEnvelope: {
+                Version: 1,
+                IsRunTainted: false,
+                CallerTenantContext: { Source: 'header', TenantID: 'A' },
+            },
+        }));
 
+        expect(h.provider.GetEntityObject.mock.calls[0][1].TenantContext?.TenantID).toBe('A');
+        expect(h.provider.GetEntityObject.mock.calls[1][1].TenantContext?.TenantID).toBe('A');
+        // All RunView lookups (isLatestConversationMessage, enrichTasksWithOutputs) carry TenantContext too
+        expect(runViewSpy).toHaveBeenCalled();
+        for (const call of runViewSpy.mock.calls) {
+            expect(call[1]?.TenantContext?.TenantID).toBe('A');
+        }
+        // Never mutates the shared UserCache entry
+        expect(SUBMITTER).not.toHaveProperty('TenantContext');
+    });
+
+    it('carries tenant context through resolveOrigin, latest-message check, and output enrichment in Reinvoke', async () => {
+        const runViewSpy = vi.fn().mockResolvedValue({ Success: false, Results: [] });
+        fromMetadataProvider.mockReturnValue({ RunView: runViewSpy });
+
+        const detailUsers: Array<UserInfo | undefined> = [];
+        const provider = {
+            GetEntityObject: vi.fn().mockImplementation(async (name: string, user?: UserInfo) => {
+                if (name === 'MJ: AI Agent Runs') return { AgentID: 'agent-1', UserID: 'owner-1', Load: vi.fn().mockResolvedValue(true) };
+                if (name === 'MJ: AI Agents') return { ID: 'agent-1', Load: vi.fn().mockResolvedValue(true) };
+                detailUsers.push(user);
+                return detailRow();
+            }),
+        };
+        const deliverer = new TaskGraphContinuationDeliverer(
+            { CreateProvider: vi.fn().mockResolvedValue(provider) } as never,
+            { ID: 'user-1' } as UserInfo,
+        );
+
+        await deliverer.Reinvoke(params({
+            SecurityEnvelope: {
+                Version: 1,
+                IsRunTainted: false,
+                CallerTenantContext: { Source: 'header', TenantID: 'tenant-reinvoke' },
+            },
+        }));
+
+        expect(detailUsers.length).toBeGreaterThanOrEqual(2);
+        for (const user of detailUsers) {
+            expect(user?.TenantContext?.TenantID).toBe('tenant-reinvoke');
+        }
+        expect(runViewSpy).toHaveBeenCalled();
+        for (const call of runViewSpy.mock.calls) {
+            expect(call[1]?.TenantContext?.TenantID).toBe('tenant-reinvoke');
+        }
+    });
+
+    it('refuses tenant-scoped PostMessage and Reinvoke delivery when the submitter cannot be resolved', async () => {
+        const h = harness();
+        await h.deliverer.PostMessage(params({
+            SubmittedByUserID: 'someone-not-cached',
+            SecurityEnvelope: {
+                Version: 1,
+                IsRunTainted: false,
+                CallerTenantContext: { Source: 'header', TenantID: 'A' },
+            },
+        }));
+
+        expect(h.provider.GetEntityObject).not.toHaveBeenCalled();
+        expect(h.rows).toHaveLength(0);
+
+        const h2 = harness();
+        await h2.deliverer.PostMessage(params({
+            SubmittedByUserID: SUBMITTER.ID,
+            SecurityEnvelope: {
+                Version: 1,
+                IsRunTainted: false,
+                CallerTenantContext: { Source: 'header', TenantID: '   ' },
+            },
+        }));
+        expect(h2.provider.GetEntityObject).not.toHaveBeenCalled();
+    });
+});

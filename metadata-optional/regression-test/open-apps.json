@@ -1,0 +1,15 @@
+{
+  "Apps": {
+    "mj-bizapps-common": { "EntityPrefix": "MJ_BizApps_Common" },
+    "mj-bizapps-tasks": { "EntityPrefix": "MJ_BizApps_Tasks" },
+    "mj-bizapps-accounting": { "EntityPrefix": "MJ_BizApps_Accounting" },
+    "mj-bizapps-orders": { "EntityPrefix": "MJ_BizApps_Orders" },
+    "mj-committees": { "EntityPrefix": "Committees" },
+    "mj-bizapps-forms": { "EntityPrefix": "MJ_BizApps_Forms" },
+    "mj-bizapps-issues": { "EntityPrefix": "MJ_BizApps_Issues" },
+    "mj-secure-messaging": { "EntityPrefix": "MJ_BizApps_SecureMessaging" },
+    "mj-bizapps-sonar": { "EntityPrefix": "MJ_BizApps_Sonar" },
+    "skip-client": {},
+    "more-cheese-demo": { "EntityPrefix": "MoreCheese" }
+  }
+}

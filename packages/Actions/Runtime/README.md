@@ -146,6 +146,10 @@ npx tsx packages/Actions/Runtime/harness/run-demos.ts
 
 Exits 0 if all 5 pass.
 
+## Sandbox Limits Wiring
+
+`RuntimeActionExecutor` forwards `limits.maxMemoryMB` (default `128` MB) and `limits.networkAccess` (default `false`, fail-closed) from `RuntimeActionConfiguration` / execution parameters into `@memberjunction/code-execution`.
+
 ## Related packages
 
 - [`@memberjunction/action-runtime-host`](../RuntimeHost/README.md) — the default `utilities.*` bridge implementation

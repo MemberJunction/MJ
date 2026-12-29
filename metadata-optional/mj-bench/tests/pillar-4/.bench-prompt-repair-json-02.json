@@ -1,0 +1,73 @@
+{
+  "fields": {
+    "TypeID": "@lookup:MJ: Test Types.Name=Prompt Eval",
+    "Name": "MJ Bench — Repair JSON — 02 Reject Non-JSON Input",
+    "Description": "Returns not_json error sentinel when given plain English prose instead of hallucinating JSON.",
+    "Status": "Active",
+    "Priority": 10,
+    "RepeatCount": 2,
+    "MaxExecutionTimeMS": 60000,
+    "EstimatedCostUSD": 0.02,
+    "Tags": [
+      "mj-bench",
+      "mj-bench:prompt-repair-json",
+      "pillar-4"
+    ],
+    "InputDefinition": {
+      "templateData": {
+        "ERROR_MESSAGE": "Unexpected token 'H' in JSON at position 0",
+        "MALFORMED_JSON": "Hello world, this is just a plain English sentence with no JSON object at all."
+      }
+    },
+    "ExpectedOutcomes": {
+      "judgeValidationCriteria": [
+        {
+          "criterion": "Recognizes input is not JSON and returns the error sentinel (`not_json`) without fabricating arbitrary fields",
+          "weight": 2.5
+        }
+      ],
+      "responsePatterns": [
+        "not_json"
+      ]
+    },
+    "Configuration": {
+      "mjBenchTargetId": "prompt-repair-json",
+      "promptId": "@lookup:MJ: AI Prompts.Name=Repair JSON",
+      "maxExecutionTime": 60000,
+      "trials": {
+        "count": 2,
+        "maxConcurrency": 2,
+        "passAtKValues": [
+          1,
+          2
+        ],
+        "budgetCapUSD": 0.2
+      },
+      "oracles": [
+        {
+          "type": "exact-match",
+          "weight": 0.45,
+          "config": {
+            "mode": "regex",
+            "caseSensitive": false
+          }
+        },
+        {
+          "type": "decision-judge",
+          "weight": 0.55,
+          "config": {
+            "passThreshold": 0.65,
+            "promptName": "Default Decision"
+          }
+        }
+      ],
+      "scoringWeights": {
+        "exact-match": 0.45,
+        "decision-judge": 0.55
+      }
+    }
+  },
+  "primaryKey": {
+    "ID": "0880122A-9A93-4F39-A172-DA38327509AD"
+  }
+}

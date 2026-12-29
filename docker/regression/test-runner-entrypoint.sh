@@ -30,13 +30,45 @@ fi
 if [ -z "${MJ_TEST_VAR_authPassword:-}" ] && [ -n "${TEST_PWD:-}" ]; then
     export MJ_TEST_VAR_authPassword="$TEST_PWD"
 fi
-if [ -z "${MJ_TEST_VAR_authUsername:-}" ] || [ -z "${MJ_TEST_VAR_authPassword:-}" ]; then
+if [ "${EXPLORER_AUTH_TYPE:-local}" = "local" ]; then
+    : # Dev login: each test names its user in its auth binding; no credentials needed.
+elif [ -z "${MJ_TEST_VAR_authUsername:-}" ] || [ -z "${MJ_TEST_VAR_authPassword:-}" ]; then
     echo "WARNING: no test credentials. Set TEST_UID/TEST_PWD (or MJ_TEST_VAR_authUsername/"
     echo "         MJ_TEST_VAR_authPassword) in .env.test, or every test will fail at login."
 fi
 
 # Register ComputerUseTestDriver with ClassFactory before the CLI runs.
 export NODE_OPTIONS="--import /app/bootstrap.mjs"
+
+# Optional world-manifest.json validation & env substitution (fails closed on invalid manifest
+# or unknown {{world.*}} keys; completely inert when WORLD_MANIFEST_PATH is unset).
+WORLD_VARS_HELPER="$SCRIPTS/lib/world-vars.mjs"
+WORLD_SUB_TMP=""
+if [ -n "${WORLD_MANIFEST_PATH:-}" ]; then
+    echo "Validating world manifest: ${WORLD_MANIFEST_PATH}"
+    node "$WORLD_VARS_HELPER" --world-manifest "${WORLD_MANIFEST_PATH}" --validate
+    if [ -n "${MJ_TEST_VAR_baseUrl:-}" ]; then
+        MJ_TEST_VAR_baseUrl="$(node "$WORLD_VARS_HELPER" --world-manifest "${WORLD_MANIFEST_PATH}" --input "${MJ_TEST_VAR_baseUrl}")"
+        export MJ_TEST_VAR_baseUrl
+    fi
+    if [ -n "${TEST_NAMES:-}" ]; then
+        TEST_NAMES="$(node "$WORLD_VARS_HELPER" --world-manifest "${WORLD_MANIFEST_PATH}" --input "${TEST_NAMES}")"
+        export TEST_NAMES
+    fi
+    WORLD_SUB_TMP="$(mktemp -d)"
+fi
+
+prepare_metadata_dir() {
+    local src_dir="$1"
+    if [ -n "${WORLD_MANIFEST_PATH:-}" ]; then
+        local out_dir
+        out_dir="$(mktemp -d -p "$WORLD_SUB_TMP")" || return 1
+        node "$WORLD_VARS_HELPER" --world-manifest "${WORLD_MANIFEST_PATH}" --dir "$src_dir" --out-dir "$out_dir" >/dev/null || return 1
+        echo "$out_dir"
+    else
+        echo "$src_dir"
+    fi
+}
 
 echo ""
 echo "  MJ Regression Test Runner"
@@ -46,9 +78,17 @@ echo ""
 # ─── 1. localhost proxy ──────────────────────────────────────────────────────
 # auth0-spa-js only works on secure origins; browsers treat localhost as
 # secure but not arbitrary hostnames like "mjexplorer". Forward
-# localhost:4200 → mjexplorer:4200 inside the test-runner container.
-echo "Starting localhost proxy (localhost:4200 → mjexplorer:4200)..."
-socat TCP-LISTEN:4200,fork,reuseaddr TCP:mjexplorer:4200 &
+# localhost:4200 inside the test-runner container to Explorer. With dev login
+# (EXPLORER_AUTH_TYPE=local, the default) the target is dev-auth-proxy in the
+# MJAPI network, which logs each test in as its own user and passes all other
+# requests to mjexplorer.
+if [ "${EXPLORER_AUTH_TYPE:-local}" = "local" ]; then
+    EXPLORER_UPSTREAM="mjapi:4200"
+else
+    EXPLORER_UPSTREAM="mjexplorer:4200"
+fi
+echo "Starting localhost proxy (localhost:4200 → ${EXPLORER_UPSTREAM})..."
+socat TCP-LISTEN:4200,fork,reuseaddr "TCP:${EXPLORER_UPSTREAM}" &
 SOCAT_PID=$!
 sleep 1
 curl -sf http://localhost:4200/ -o /dev/null \
@@ -71,40 +111,38 @@ node /app/packages/MJCLI/bin/run.js sync push --dir=metadata --include="applicat
 }
 echo ""
 
-# Test-scoped metadata (from docker/regression/test-metadata/):
-#   tags  — 3 global tags (vip, follow-up, regression-test)
-#   users — test user + roles + List Categories + Lists + User View Categories
-#           + User Views + User Notifications + User Applications (nested as
-#           relatedEntities). The User Applications rows make Credentials,
-#           Archiving, Realtime Recordings and Theme Studio visible in the
-#           header's app switcher — nothing backfills them, so without these
-#           the tests that switch into those apps never find the entry.
-#   conversations — pushed separately further below (needs the test user first).
-# Tags must process first so any future UserTag references resolve.
-echo "Syncing test user metadata..."
-node /app/packages/MJCLI/bin/run.js sync push --dir=/app/test-metadata --include="tags,users" 2>&1 || {
-    echo "  WARNING: Test user metadata sync failed — falling back to SQL"
-}
-echo ""
+# Test-scoped metadata (docker/regression/test-metadata/: tags, the shared test user with its
+# lists, views and notifications) is pushed by db-setup, with the test users, before MJAPI
+# starts. This copy is the source of the conversation fixture below.
+TEST_METADATA_DIR="$(mktemp -d)/test-metadata"
+cp -R /app/test-metadata "$TEST_METADATA_DIR"
 
 # ─── 3. SQL safety-net for test user + roles + apps + favorites ──────────────
 # Guarantees the user + both roles exist before the browser authenticates,
 # even if mj-sync fails. Also seeds dynamic example data (lists, favorites)
-# that reference AssociationDemo record IDs.
+# that reference record IDs from the Open Apps' demo data (MoreCheese people and
+# Committees meetings).
 echo "Ensuring test user, roles, apps, and example data via SQL..."
-node "$SCRIPTS/setup-test-user.cjs" 2>&1
+node "$SCRIPTS/setup-test-user.cjs" 2>&1 || true
 echo ""
 
-# Conversation fixture — deliberately pushed AFTER the SQL safety-net above,
-# because it resolves the test user with `@lookup:MJ: Users.Email=...`. Pushed
-# alongside `users` it would inherit that push's failure; here the user is
-# guaranteed to exist by either path. Seeds one conversation carrying a completed
-# AI message so T100 can exercise the per-message action controls (pin, thumbs
-# rating, reactions) without sending a live message and waiting on a real model
-# reply — which would mean an LLM call, its cost, and its flakiness every run.
-echo "Syncing conversation fixture..."
-node /app/packages/MJCLI/bin/run.js sync push --dir=/app/test-metadata --include="conversations" 2>&1 || {
-    echo "  WARNING: Conversation fixture sync failed — T100 will see an empty chat"
+# Communication logs a fresh DB never produces (T124). The integration connection
+# for T120 is seeded earlier, in db-setup, before MJAPI caches its engine.
+echo "Seeding sample communication logs..."
+node "$SCRIPTS/seed-sample-data.cjs" communication 2>&1 || {
+    echo "  WARNING: Communication log seed failed — T124 will see an empty log"
+}
+echo ""
+
+# Conversation fixture — seeded AFTER the SQL safety-net above, because it
+# resolves the test user by email. Seeds a conversation carrying a completed AI
+# message so T100 can exercise the per-message action controls without sending a
+# live message and waiting on a real model reply, plus T094's disposable target.
+# Seeded in SQL, not pushed: see seed-conversations.cjs for why a push as the
+# System user is refused.
+echo "Seeding conversation fixture..."
+CONVERSATION_FIXTURE="$TEST_METADATA_DIR/conversations/.conversations.json" node "$SCRIPTS/seed-conversations.cjs" 2>&1 || {
+    echo "  WARNING: Conversation fixture seed failed — T100 will see an empty chat"
 }
 echo ""
 
@@ -136,8 +174,9 @@ echo ""
 # Regression tests + suite live in the opt-in metadata-optional sibling root
 # (kept out of the base instance, like integration-test). directoryOrder pushes
 # tests before the suite so @lookup suite members resolve.
-echo "Syncing regression tests + suite from metadata-optional/regression-test..."
-node /app/packages/MJCLI/bin/run.js sync push --dir=metadata-optional/regression-test 2>&1 || {
+REGRESSION_META_DIR="$(prepare_metadata_dir "metadata-optional/regression-test")"
+echo "Syncing regression tests + suite from ${REGRESSION_META_DIR}..."
+node /app/packages/MJCLI/bin/run.js sync push --dir="$REGRESSION_META_DIR" 2>&1 || {
     echo "  WARNING: Regression metadata sync failed"
 }
 echo ""
@@ -154,9 +193,10 @@ if [ -n "${EXTRA_METADATA_DIRS:-}" ]; then
     for EXTRA_DIR in "${EXTRA_DIRS[@]}"; do
         EXTRA_DIR_TRIMMED="$(echo "$EXTRA_DIR" | xargs)"
         if [ -d "$EXTRA_DIR_TRIMMED" ]; then
-            echo "Syncing extra metadata from $EXTRA_DIR_TRIMMED..."
-            node /app/packages/MJCLI/bin/run.js sync push --dir="$EXTRA_DIR_TRIMMED" 2>&1 || {
-                echo "  WARNING: Extra metadata sync from $EXTRA_DIR_TRIMMED failed"
+            PUSH_EXTRA_DIR="$(prepare_metadata_dir "$EXTRA_DIR_TRIMMED")"
+            echo "Syncing extra metadata from $PUSH_EXTRA_DIR..."
+            node /app/packages/MJCLI/bin/run.js sync push --dir="$PUSH_EXTRA_DIR" 2>&1 || {
+                echo "  WARNING: Extra metadata sync from $PUSH_EXTRA_DIR failed"
             }
             echo ""
         else
@@ -164,6 +204,13 @@ if [ -n "${EXTRA_METADATA_DIRS:-}" ]; then
         fi
     done
 fi
+
+# ─── 3b. Database snapshot ───────────────────────────────────────────────────
+# Made one time, after all seeds and before the first test. rerun-from-snapshot.sh
+# restores it, so that a repeat run on this stack starts from the same data.
+echo "Database snapshot..."
+node "$SCRIPTS/db-snapshot.cjs" create 2>&1 || echo "  WARNING: no snapshot — rerun-from-snapshot.sh cannot restore"
+echo ""
 
 # ─── 4. Pre-flight diagnostics ───────────────────────────────────────────────
 # Probes MJAPI/nginx/socat/Auth0 + records a memory snapshot. Writes to
@@ -220,6 +267,11 @@ echo ""
 # suite — e.g., TEST_SUITE_NAME="BYO Regression Suite".
 WORKERS=${MAX_PARALLEL_WORKERS:-4}
 SUITE_NAME="${TEST_SUITE_NAME:-MJ Explorer Regression Suite}"
+
+# Optional world-manifest.json variable substitution (fails closed on invalid manifest or unknown {{world.*}} keys).
+if [ -n "${WORLD_MANIFEST_PATH:-}" ]; then
+    SUITE_NAME="$(node "$WORLD_VARS_HELPER" --world-manifest "${WORLD_MANIFEST_PATH}" --input "${SUITE_NAME}")"
+fi
 echo "Running '${SUITE_NAME}' (${WORKERS} parallel workers)..."
 
 # Optional --oracles-module arg (Phase 5). Lets BYO Mode D / Mode C adopters
@@ -234,13 +286,30 @@ if [ -n "${ORACLES_MODULE:-}" ]; then
     fi
 fi
 
+# SCRIPTED_LOGIN=true logs in one time with a script and starts each browser context
+# from that session. Replay scripts need this: with no model in the run, nothing
+# else logs in. When the login fails, each worker logs in for itself as before.
+if [ "${SCRIPTED_LOGIN:-false}" = "true" ] && [ -z "${MJ_TEST_AUTH_STATE_FILE:-}" ]; then
+    echo "Logging in one time for all browser contexts..."
+    if NODE_OPTIONS= node "$SCRIPTS/login-once.cjs" /tmp/mj-auth-state.json; then
+        export MJ_TEST_AUTH_STATE_FILE=/tmp/mj-auth-state.json
+    else
+        echo "  WARNING: scripted login failed — each worker logs in for itself"
+    fi
+fi
+
+# TEST_NAMES (JSON array or legacy comma-separated exact test names) runs only those tests of the suite.
+source "$SCRIPTS/lib/test-names.sh"
+build_test_name_args
+
 set +e
 node /app/packages/MJCLI/bin/run.js test suite --name "${SUITE_NAME}" \
     --format json \
     --output "$RUN_DIR/results.json" \
     --parallel \
     --max-parallel "$WORKERS" \
-    "${ORACLES_ARGS[@]}"
+    "${ORACLES_ARGS[@]}" \
+    "${TEST_ARGS[@]}"
 EXIT_CODE=$?
 set -e
 

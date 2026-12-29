@@ -1,7 +1,11 @@
 import { Arg, Ctx, Field, InputType, Int, Mutation, ObjectType, registerEnumType } from 'type-graphql';
 import { AppContext } from '../types.js';
-import { AssertClientInputWritableForUser, CompositeKey, EntityInfo, IMetadataProvider, KeyValuePair, LogError, Metadata, RecordChangeMetadataSource, ServerOperationScopeManager, TransactionVariable, TransactionGroupBase, BaseEntity, UserInfo } from '@memberjunction/core';
-import { SafeJSONParse, ValuesEqual } from '@memberjunction/global';
+import { AssertClientInputWritableForUser, BaseEntityResult, CompositeKey, EntityFieldInfo, EntityInfo, EntitySaveOptions, IMetadataProvider, KeyValuePair, LogError, Metadata, RecordChangeMetadataSource, ServerOperationScopeManager, TransactionVariable, TransactionGroupBase, BaseEntity, UserInfo } from '@memberjunction/core';
+import { SafeJSONParse, UUIDsEqual, ValuesEqual } from '@memberjunction/global';
+import { FieldMapper } from '@memberjunction/graphql-dataprovider';
+import { GraphQLError } from 'graphql';
+import { FindEntityFieldByCodeNameOrName } from '@memberjunction/generic-database-provider';
+import { KeyValuePairInput } from '../generic/KeyValuePairInput.js';
 import { GetReadWriteProvider } from '../util.js';
 import { ResolverBase } from '../generic/ResolverBase.js';
 import { ProjectValuesForCaller } from '../generic/fieldSecurityTransport.js';
@@ -53,6 +57,15 @@ export class TransactionItemInputType {
 
     @Field(() => TransactionOperationType)
     OperationType: TransactionOperationType;
+
+    /**
+     * For an Update, the values the client loaded for the fields it changed (plus the primary
+     * key), in the same form as a single-record update's `OldValues___`. When present, the server
+     * rejects the update if another writer changed any of those fields since the client loaded
+     * them.
+     */
+    @Field(() => [KeyValuePairInput], { nullable: true })
+    OldValues?: KeyValuePairInput[] | null;
 }
   
 @InputType() 
@@ -155,6 +168,8 @@ export class TransactionResolver extends ResolverBase {
                 entityObjects.push(await md.GetEntityObject(item.EntityName, user));
             }
             this.AssertNetworkInputWritable(group, entityObjects, user);
+            this.AssertNetworkVariablesLinkNewRecords(group, entityObjects);
+            this.AssertNetworkUseFieldsWritable(group, entityObjects, user);
             this.AddNetworkVariables(group, entityObjects, tg);
 
             for (const [index, item] of group.Items.entries()) {
@@ -173,7 +188,11 @@ export class TransactionResolver extends ResolverBase {
                     case "Update":
                     case "Create":
                         if (item.OperationType === "Update") {
-                            await entity.InnerLoad(pkey);
+                            if (await this.LoadRecordForWrite(entity, pkey, user, 'update') === 'refused') {
+                                objectValues.push(itemValues);
+                                refusals.push(describeRefusedItem(index, item, entity));
+                                break;
+                            }
                             if (typeof entity.GetDataObject === 'function') {
                                 // fls-guard: pre-update snapshot; projected before the delta is built
                                 preUpdateValues.set(index, await entity.GetDataObject());
@@ -183,14 +202,23 @@ export class TransactionResolver extends ResolverBase {
                             }
                         }
                         objectValues.push(itemValues);
-                        entity.SetMany(itemValues, true);
+                        const saveOptions = await this.ApplyItemValues(item, entity, itemValues, user);
+                        if (!saveOptions) {
+                            refusals.push(describeRefusedItem(index, item, entity));
+                            break;
+                        }
                         entity.TransactionGroup = tg;
-                        if (!await entity.Save()) {
+                        if (!await entity.Save(saveOptions)) {
                             refusals.push(describeRefusedItem(index, item, entity));
                         }
                         break;
                     case "Delete":
-                        await entity.InnerLoad(pkey);
+                        if (await this.LoadRecordForWrite(entity, pkey, user, 'delete') === 'refused') {
+                            // fls-guard: the entity was reset to a new record and holds no stored value
+                            objectValues.push(await entity.GetDataObject());
+                            refusals.push(describeRefusedItem(index, item, entity));
+                            break;
+                        }
                         // AWAITED: GetDataObject() is async, and pushing the un-awaited Promise put
                         // one into `objectValues` — which is `any[]`, so neither tsc nor a
                         // floating-promise lint could see it. PrepareReturnValue's Delete branch
@@ -237,6 +265,7 @@ export class TransactionResolver extends ResolverBase {
                 return await this.PrepareReturnValue(true, entityObjects, objectValues, group, preUpdateValues, md, user);
             }
             else {
+                await this.LogConcurrencyConflicts(entityObjects, user);
                 // failure, send back the results
                 return await this.PrepareReturnValue(false, entityObjects, objectValues, group, preUpdateValues, md, user);
             }
@@ -249,10 +278,109 @@ export class TransactionResolver extends ResolverBase {
     }
 
     /**
+     * Applies one Create or Update item's values to its entity and returns the options to save it
+     * with.
+     *
+     * An Update that carries `OldValues` is handled like a single-record update: the client's old
+     * values are compared with the row just loaded, and the save runs with `ConcurrencyCheck:
+     * 'enforce'` and the client's baseline, so the provider repeats the comparison under a row lock
+     * when the group submits. A conflict found here is recorded on the entity's result and
+     * `null` is returned, so the caller refuses the item without submitting the group.
+     */
+    protected async ApplyItemValues(
+        item: TransactionItemInputType,
+        entity: BaseEntity,
+        itemValues: Record<string, unknown>,
+        user: UserInfo,
+    ): Promise<EntitySaveOptions | null> {
+        const saveOptions = new EntitySaveOptions();
+        if (item.OperationType !== TransactionOperationType.Update || !item.OldValues?.length) {
+            entity.SetMany(itemValues, true);
+            return saveOptions;
+        }
+        const oldValues = this.MapOldValues(item.OldValues);
+        const fieldValues = this.OnlyEntityFieldValues(entity.EntityInfo, itemValues);
+        try {
+            const baseline = await this.TestAndSetClientOldValuesToDBValues({ OldValues___: oldValues }, fieldValues, entity, user);
+            saveOptions.ConcurrencyCheck = 'enforce';
+            if (Object.keys(baseline).length > 0) {
+                saveOptions.ConcurrencyBaseline = baseline;
+            }
+            return saveOptions;
+        } catch (err) {
+            if (!this.RecordConcurrencyConflict(entity, err)) {
+                throw err;
+            }
+            return null;
+        }
+    }
+
+    /**
+     * An item's `OldValues` with each key mapped back from its GraphQL form to the field's name.
+     */
+    protected MapOldValues(oldValues: KeyValuePairInput[]): Array<{ Key: string; Value: string | null }> {
+        const mapper = new FieldMapper();
+        return oldValues.map((kv) => ({ Key: mapper.ReverseMapFieldName(kv.Key), Value: kv.Value ?? null }));
+    }
+
+    /**
+     * The entries of a client payload that name a field of the entity. The group path has always
+     * ignored any other key, which a single-record update's typed input cannot carry.
+     */
+    protected OnlyEntityFieldValues(entityInfo: EntityInfo, values: Record<string, unknown>): Record<string, unknown> {
+        const fieldValues: Record<string, unknown> = {};
+        for (const [key, value] of Object.entries(values)) {
+            if (FindEntityFieldByCodeNameOrName(entityInfo, key)) {
+                fieldValues[key] = value;
+            }
+        }
+        return fieldValues;
+    }
+
+    /**
+     * When `err` is the concurrency-conflict error a single-record update returns, records it on
+     * the entity as a failed update result carrying the conflicting fields, and returns `true`.
+     * Any other error is left for the caller.
+     */
+    protected RecordConcurrencyConflict(entity: BaseEntity, err: unknown): boolean {
+        if (!(err instanceof GraphQLError) || err.extensions?.code !== 'CONCURRENT_MODIFICATION_CONFLICT') {
+            return false;
+        }
+        const fields = err.extensions.conflictingFields;
+        const result = new BaseEntityResult();
+        result.Success = false;
+        result.Type = 'update';
+        result.Message = err.message;
+        result.ConcurrencyConflict = {
+            ConflictingFields: Array.isArray(fields) ? fields.filter((f): f is string => typeof f === 'string') : [],
+        };
+        result.StartedAt = new Date();
+        result.EndedAt = new Date();
+        entity.RegisterResultHistoryEntry(result);
+        return true;
+    }
+
+    /**
+     * Writes the same `SAVE_INCONSISTENCY` error log a single-record update writes, for each item
+     * the provider rejected at submit because its row changed after the group loaded it.
+     */
+    protected async LogConcurrencyConflicts(entityObjects: BaseEntity[], user: UserInfo): Promise<void> {
+        for (const entity of entityObjects) {
+            const conflict = entity.LatestResult?.ConcurrencyConflict;
+            if (conflict) {
+                await this.persistSaveInconsistencyErrorLog(entity, user, {
+                    Message: entity.LatestResult?.CompleteMessage ?? 'Concurrent modification conflict detected inside the transaction group.',
+                    ConflictingFields: conflict.ConflictingFields,
+                });
+            }
+        }
+    }
+
+    /**
      * Field-level security gate on everything the client sent, run before any item is applied.
      *
-     * Each create or update payload must name only fields the caller may read, and so must every transaction
-     * variable: a `Define` on a denied field would copy its value into another item's readable
+     * Each create or update payload must name only fields the caller may read, and so must an update's
+     * `OldValues` (they are compared with the stored row) and every transaction variable: a `Define` on a denied field would copy its value into another item's readable
      * field at `Submit()`, and a `Use` would write it. A key that names no field is refused with
      * the same message as a denied one (see `AssertClientInputWritableForUser`). Callers denied
      * nothing on an entity are not affected. A delete payload is not gated: only its primary key
@@ -265,6 +393,13 @@ export class TransactionResolver extends ResolverBase {
             }
             const values = SafeJSONParse<Record<string, unknown>>(item.EntityObjectJSON);
             AssertClientInputWritableForUser(entityObjects[index]?.EntityInfo, values, user);
+            if (item.OldValues?.length) {
+                const oldValueKeys: Record<string, unknown> = {};
+                for (const kv of this.MapOldValues(item.OldValues)) {
+                    oldValueKeys[kv.Key] = null;
+                }
+                AssertClientInputWritableForUser(entityObjects[index]?.EntityInfo, oldValueKeys, user);
+            }
         }
         for (const networkVar of group.Variables ?? []) {
             const target = entityObjects[networkVar.ItemIndex];
@@ -275,14 +410,168 @@ export class TransactionResolver extends ResolverBase {
     }
 
     /**
+     * Accepts a network caller's transaction variables only when they link a new record to the
+     * records that refer to it. A `Use` value is written at `Submit()`, after each item's save checks
+     * have run, so every other shape is refused before any item is saved:
+     *
+     * - each `Define` reads a primary key field of an item the group creates;
+     * - each `Use` has a `Define` of the same name;
+     * - each `Use` writes a foreign key field of a different item that the group creates, either a
+     *   direct foreign key to the `Define` item's entity and key field or a polymorphic foreign key
+     *   (`EntityIDFieldName`) whose sibling entity-ID field in the `Use` item's payload matches the
+     *   `Define` item's entity.
+     */
+    protected AssertNetworkVariablesLinkNewRecords(group: TransactionInputType, entityObjects: BaseEntity[]): void {
+        const variables = group.Variables ?? [];
+        const defines = variables.filter((v) => v.Type === TransactionVariableType.Define);
+        for (const def of defines) {
+            this.assertDefineReadsNewPrimaryKey(def, group, entityObjects);
+        }
+        for (const useVar of variables.filter((v) => v.Type === TransactionVariableType.Use)) {
+            if (group.Items[useVar.ItemIndex]?.OperationType !== TransactionOperationType.Create) {
+                this.refuseVariable(useVar, 'a Use must write an item that the group creates');
+            }
+            const matches = defines.filter((d) => this.sameVariableName(d.Name, useVar.Name));
+            if (matches.length === 0) {
+                this.refuseVariable(useVar, 'it has no Define');
+            }
+            for (const def of matches) {
+                this.assertUseWritesForeignKeyTo(useVar, def, group, entityObjects);
+            }
+        }
+    }
+
+    /**
+     * Refuses a `Use` on a field the caller may not set when creating a record. A `Use` writes only
+     * an item the group creates, and its value is set after the save-time field checks, so they do
+     * not see it.
+     */
+    protected AssertNetworkUseFieldsWritable(group: TransactionInputType, entityObjects: BaseEntity[], user: UserInfo): void {
+        for (const useVar of (group.Variables ?? []).filter((v) => v.Type === TransactionVariableType.Use)) {
+            const entityInfo = entityObjects[useVar.ItemIndex]?.EntityInfo;
+            const field = this.findVariableField(entityObjects[useVar.ItemIndex], useVar);
+            if (!entityInfo || !field) {
+                this.refuseVariable(useVar, 'it names no field of its item');
+            }
+            if (!entityInfo.IsFieldCreatableByUser(field.Name, user)) {
+                this.refuseVariable(useVar, 'the caller may not set this field on create');
+            }
+        }
+    }
+
+    /** Refuses a `Define` that does not read a primary key field of an item the group creates. */
+    private assertDefineReadsNewPrimaryKey(def: TransactionVariableInputType, group: TransactionInputType, entityObjects: BaseEntity[]): void {
+        const item = group.Items[def.ItemIndex];
+        if (!item || item.OperationType !== TransactionOperationType.Create) {
+            this.refuseVariable(def, 'a Define must read an item that the group creates');
+        }
+        const field = this.findVariableField(entityObjects[def.ItemIndex], def);
+        if (!field?.IsPrimaryKey) {
+            this.refuseVariable(def, 'a Define must read a primary key field');
+        }
+    }
+
+    /** Refuses a `Use` that does not write a direct or polymorphic foreign key of another item to the `Define` item's entity. */
+    private assertUseWritesForeignKeyTo(
+        useVar: TransactionVariableInputType,
+        def: TransactionVariableInputType,
+        group: TransactionInputType,
+        entityObjects: BaseEntity[],
+    ): void {
+        if (useVar.ItemIndex === def.ItemIndex) {
+            this.refuseVariable(useVar, 'a Use must write a different item than its Define');
+        }
+        const useEntity = entityObjects[useVar.ItemIndex];
+        const field = this.findVariableField(useEntity, useVar);
+        const defineEntity = entityObjects[def.ItemIndex]?.EntityInfo;
+        const defineField = this.findVariableField(entityObjects[def.ItemIndex], def);
+        if (!field || !defineEntity) {
+            this.refuseVariable(useVar, `a Use must write a foreign key field that relates to '${defineEntity?.Name ?? 'the Define item'}'`);
+        }
+        if (field.RelatedEntityID && UUIDsEqual(field.RelatedEntityID, defineEntity.ID)) {
+            if (field.RelatedEntityFieldName && defineField && field.RelatedEntityFieldName.trim().toLowerCase() !== defineField.Name.trim().toLowerCase()) {
+                this.refuseVariable(useVar, 'a Use must write a foreign key field that relates to the field its Define reads');
+            }
+            return;
+        }
+        if (this.matchesPolymorphicForeignKey(field, useVar, group, useEntity, defineEntity)) {
+            return;
+        }
+        this.refuseVariable(useVar, `a Use must write a foreign key field that relates to '${defineEntity.Name}'`);
+    }
+
+    /**
+     * True when `field` declares a polymorphic foreign key (`EntityIDFieldName`) whose sibling
+     * entity-ID field on the `Use` item carries `defineEntity.ID` in the item's payload and is not
+     * overwritten by another `Use` variable.
+     */
+    private matchesPolymorphicForeignKey(
+        field: EntityFieldInfo,
+        useVar: TransactionVariableInputType,
+        group: TransactionInputType,
+        useEntity: BaseEntity | undefined,
+        defineEntity: EntityInfo,
+    ): boolean {
+        const entityIdFieldName = field.EntityIDFieldName?.trim();
+        if (!entityIdFieldName || !useEntity?.EntityInfo) {
+            return false;
+        }
+        const siblingField = FindEntityFieldByCodeNameOrName(useEntity.EntityInfo, entityIdFieldName);
+        if (!siblingField) {
+            return false;
+        }
+        const siblingOverwrittenByUse = (group.Variables ?? []).some((v) =>
+            v.Type === TransactionVariableType.Use &&
+            v.ItemIndex === useVar.ItemIndex &&
+            this.findVariableField(useEntity, v)?.Name === siblingField.Name
+        );
+        if (siblingOverwrittenByUse) {
+            return false;
+        }
+        const payload = SafeJSONParse<Record<string, unknown>>(group.Items[useVar.ItemIndex]?.EntityObjectJSON);
+        if (!payload || typeof payload !== 'object') {
+            return false;
+        }
+        let rawValue: unknown = undefined;
+        for (const [key, value] of Object.entries(payload)) {
+            if (FindEntityFieldByCodeNameOrName(useEntity.EntityInfo, key)?.Name === siblingField.Name) {
+                rawValue = value;
+            }
+        }
+        return typeof rawValue === 'string' && rawValue.trim().length > 0 && UUIDsEqual(rawValue, defineEntity.ID);
+    }
+
+    /** The entity field a variable names, by name or code name. */
+    private findVariableField(entity: BaseEntity | undefined, variable: TransactionVariableInputType): EntityFieldInfo | undefined {
+        if (!entity?.EntityInfo || !variable.FieldName) {
+            return undefined;
+        }
+        return FindEntityFieldByCodeNameOrName(entity.EntityInfo, variable.FieldName);
+    }
+
+    /** Variable names match the way the transaction group matches them: trimmed, any case. */
+    private sameVariableName(a: string, b: string): boolean {
+        return (a ?? '').trim().toLowerCase() === (b ?? '').trim().toLowerCase();
+    }
+
+    private refuseVariable(variable: TransactionVariableInputType, reason: string): never {
+        throw new Error(`Transaction variable "${variable.Name}" (${variable.Type} on item ${variable.ItemIndex}, field '${variable.FieldName}') was refused: ${reason}.`);
+    }
+
+    /**
      * Adds the network payload's variables to the group, mapping each one's item index to the entity
-     * object built for that item.
+     * object built for that item and its field name to the entity's own field name, which the group
+     * uses to read and write the value.
      */
     protected AddNetworkVariables(group: TransactionInputType, entityObjects: BaseEntity[], tg: TransactionGroupBase): void {
         for (const networkVar of group.Variables ?? []) {
             if (networkVar.ItemIndex >= 0 && networkVar.ItemIndex < entityObjects.length) {
                 const entityObject = entityObjects[networkVar.ItemIndex];
-                tg.AddVariable(new TransactionVariable(networkVar.Name, entityObject, networkVar.FieldName, networkVar.Type));
+                const field = this.findVariableField(entityObject, networkVar);
+                if (!field) {
+                    this.refuseVariable(networkVar, 'it names no field of its item');
+                }
+                tg.AddVariable(new TransactionVariable(networkVar.Name, entityObject, field.Name, networkVar.Type));
             }
             else {
                 throw new Error(`TransactionResolver::ExecuteTransactionGroup --- Error\n\n' + 'Invalid ItemIndex ${networkVar.ItemIndex} in TransactionVariable "${JSON.stringify(networkVar)}"`);

@@ -24,6 +24,7 @@
     <div class="mj-forms-edit-banner-actions">
       @for (item of ResolvedEditBeforeSaveItems; track item.Key) {
         <button class="mj-forms-btn"
+          [attr.data-form-toolbar-action]="item.Key"
           [class.mj-forms-btn--primary]="item.Variant === 'primary'"
           [class.mj-forms-btn--secondary]="item.Variant === 'secondary'"
           [class.mj-forms-btn--accent]="item.Variant === 'accent'"
@@ -46,16 +47,17 @@
           }
         </button>
       }
-      <button class="mj-forms-btn mj-forms-btn--primary" (click)="OnSave()" [disabled]="IsSaving" title="Save Changes">
+      <button class="mj-forms-btn mj-forms-btn--primary" data-form-toolbar-action="save" (click)="OnSave()" [disabled]="IsSaving" title="Save Changes">
         <i class="fa-solid fa-floppy-disk"></i>
         <span class="mj-forms-btn-text">Save Changes</span>
       </button>
-      <button class="mj-forms-btn" (click)="OnCancel()" [disabled]="IsSaving" title="Discard Changes">
+      <button class="mj-forms-btn" data-form-toolbar-action="cancel" (click)="OnCancel()" [disabled]="IsSaving" title="Discard Changes">
         <i class="fa-solid fa-rotate-left"></i>
         <span class="mj-forms-btn-text">Discard</span>
       </button>
       @for (item of ResolvedEditAfterSaveItems; track item.Key) {
         <button class="mj-forms-btn"
+          [attr.data-form-toolbar-action]="item.Key"
           [class.mj-forms-btn--primary]="item.Variant === 'primary'"
           [class.mj-forms-btn--secondary]="item.Variant === 'secondary'"
           [class.mj-forms-btn--accent]="item.Variant === 'accent'"
@@ -98,6 +100,7 @@
       @if (EditActionItem; as editItem) {
         <button type="button"
           class="mj-forms-collapsed-btn mj-forms-collapsed-btn--edit"
+          [attr.data-form-toolbar-action]="editItem.Key"
           [disabled]="editItem.Disabled || editItem.IsLoading"
           [title]="editItem.Description"
           (click)="OnToolbarItemClick(editItem, $event)">
@@ -152,6 +155,7 @@
               @for (item of MoreMenuItems; track item.Key) {
                 <div class="mj-forms-menu-row" [class.disabled]="item.Disabled">
                   <button class="mj-forms-menu-item" type="button"
+                    [attr.data-form-toolbar-action]="item.Key"
                     [class.mj-forms-btn--comments]="item.Key === 'comments'"
                     [class.mj-forms-btn--links]="item.Key === 'links'"
                     [class.mj-forms-btn--ask-ai]="item.Key === 'ask-ai'"
@@ -177,9 +181,19 @@
                   </button>
                 </div>
               }
-              @if (DeleteMenuItem; as del) {
+              @if (FormModeSwitch) {
                 @if (MoreMenuItems.length > 0) { <div class="mj-forms-menu-sep"></div> }
+                <button class="mj-forms-menu-item" type="button" data-form-mode-switch="true" (click)="OnFormModeSwitchClick()">
+                  <span class="mj-forms-menu-icon">
+                    <i class="fa-solid" [class.fa-table-list]="FormModeSwitch.Mode === 'default'" [class.fa-wand-magic-sparkles]="FormModeSwitch.Mode === 'standard'"></i>
+                  </span>
+                  <span class="mj-forms-menu-label">{{ FormModeSwitch.Mode === 'standard' ? 'Back to custom view' : 'Open standard form' }}</span>
+                </button>
+              }
+              @if (DeleteMenuItem; as del) {
+                @if (MoreMenuItems.length > 0 || FormModeSwitch) { <div class="mj-forms-menu-sep"></div> }
                 <button class="mj-forms-menu-item mj-forms-menu-item--danger" type="button"
+                  [attr.data-form-toolbar-action]="del.Key"
                   [disabled]="del.Disabled" [title]="del.Description" (click)="OnMenuItemClick(del, $event)">
                   <span class="mj-forms-menu-icon"><i [class]="del.Icon"></i></span>
                   <span class="mj-forms-menu-label">{{ del.MenuLabel }}</span>
@@ -214,6 +228,7 @@
       <div class="mj-forms-toolbar-group">
         @for (item of ResolvedRightItems; track item.Key) {
           <button class="mj-forms-btn"
+            [attr.data-form-toolbar-action]="item.Key"
             [class.mj-forms-btn--primary]="item.Variant === 'primary'"
             [class.mj-forms-btn--secondary]="item.Variant === 'secondary'"
             [class.mj-forms-btn--accent]="item.Variant === 'accent'"
@@ -284,7 +299,7 @@
                   }
                 </div>
               }
-              @if (ShowExpandCollapseAll || HasCustomSectionOrder || Config.ShowSectionManager) {
+              @if (ShowExpandCollapseAll || HasCustomSectionOrder || Config.ShowSectionManager || HideableEmptyCount > 0) {
                 <div class="mj-forms-menu-heading">Sections</div>
               }
               @if (ShowExpandCollapseAll) {
@@ -299,6 +314,20 @@
                   <span class="mj-forms-menu-label">Collapse all</span>
                 </button>
               }
+              @if (HideableEmptyCount > 0) {
+                <button class="mj-forms-menu-item"
+                  type="button"
+                  data-view-action="hide-empty-sections"
+                  [class.is-active]="HideEmptySections"
+                  [attr.aria-pressed]="HideEmptySections"
+                  (click)="OnToggleHideEmptySections()">
+                  <span class="mj-forms-menu-icon">
+                    <i [class]="HideEmptySections ? 'fa-solid fa-check' : 'fa-regular fa-eye-slash'" aria-hidden="true"></i>
+                  </span>
+                  <span class="mj-forms-menu-label">Hide empty sections</span>
+                  <span class="mj-forms-menu-badge">{{ HideableEmptyCount }}</span>
+                </button>
+              }
               @if (Config.ShowSectionManager) {
                 <button class="mj-forms-menu-item" type="button" (click)="OnReorderSectionsFromView()">
                   <span class="mj-forms-menu-icon"><i class="fa-solid fa-bars-staggered"></i></span>
@@ -311,13 +340,20 @@
                   <span class="mj-forms-menu-label">Reset section order</span>
                 </button>
               }
-              @if (Config.ShowWidthToggle) {
+              @if (Config.ShowWidthToggle || ShowResetViewAction) {
                 <div class="mj-forms-menu-heading">Layout</div>
-                <button class="mj-forms-menu-item" type="button" (click)="OnToggleWidthMode()">
-                  <span class="mj-forms-menu-icon">
-                    <i [class]="WidthMode === 'centered' ? 'fa-solid fa-arrows-left-right-to-line' : 'fa-solid fa-compress'"></i>
-                  </span>
-                  <span class="mj-forms-menu-label">{{ WidthMode === 'centered' ? 'Use full width' : 'Center content' }}</span>
+                @if (Config.ShowWidthToggle) {
+                  <button class="mj-forms-menu-item" type="button" (click)="OnToggleWidthMode()">
+                    <span class="mj-forms-menu-icon">
+                      <i [class]="WidthMode === 'centered' ? 'fa-solid fa-arrows-left-right-to-line' : 'fa-solid fa-compress'"></i>
+                    </span>
+                    <span class="mj-forms-menu-label">{{ WidthMode === 'centered' ? 'Use full width' : 'Center content' }}</span>
+                  </button>
+                  <div class="mj-forms-menu-sep"></div>
+                }
+                <button class="mj-forms-menu-item" type="button" data-view-action="reset-view" (click)="OnResetView()">
+                  <span class="mj-forms-menu-icon"><i class="fa-solid fa-rotate-left" aria-hidden="true"></i></span>
+                  <span class="mj-forms-menu-label">Reset view to defaults</span>
                 </button>
               }
             }
@@ -350,15 +386,6 @@
                   }
                 </button>
               }
-            }
-            @if (IsAutoHideViewport && FormModeSwitch) {
-              <div class="mj-forms-menu-heading">Form</div>
-              <button class="mj-forms-menu-item" type="button" (click)="OnFormModeSwitchClick()">
-                <span class="mj-forms-menu-icon">
-                  <i class="fa-solid" [class.fa-table-list]="FormModeSwitch.Mode === 'default'" [class.fa-wand-magic-sparkles]="FormModeSwitch.Mode === 'standard'"></i>
-                </span>
-                <span class="mj-forms-menu-label">{{ FormModeSwitch.Mode === 'standard' ? 'Back to custom view' : 'Open standard form' }}</span>
-              </button>
             }
             @if (IsAutoHideViewport) {
             <div class="mj-forms-menu-heading">Toolbar</div>
@@ -419,14 +446,14 @@
       <div class="mj-entity-hierarchy">
         @for (parent of ParentChain; track parent.ID) {
           <button type="button" class="mj-entity-badge mj-entity-badge--parent"
-             [title]="'Navigate to parent: ' + parent.Name"
+             [title]="'Navigate to parent: ' + parent.DisplayNameOrName"
              (click)="OnParentBadgeClick(parent, $event)">
             <i class="fa-solid fa-arrow-up"></i>
-            {{ parent.Name }}
+            {{ parent.DisplayNameOrName }}
           </button>
           <span class="mj-hierarchy-arrow"><i class="fa-solid fa-chevron-right"></i></span>
         }
-        <span class="mj-entity-badge mj-entity-badge--current">{{ EntityInfo?.Name }}</span>
+        <span class="mj-entity-badge mj-entity-badge--current">{{ EntityInfo?.DisplayNameOrName }}</span>
         @if (DescendantTree.length > 0) {
           <ng-container [ngTemplateOutlet]="descendantTreeTpl"
             [ngTemplateOutletContext]="{ items: DescendantTree }"></ng-container>
@@ -439,6 +466,7 @@
 <!-- One read-mode action button (inline or pinned) -->
 <ng-template #actionButtonTpl let-item="item">
   <button class="mj-forms-btn"
+    [attr.data-form-toolbar-action]="item.Key"
     [class.mj-forms-btn--primary]="item.Variant === 'primary'"
     [class.mj-forms-btn--secondary]="item.Variant === 'secondary'"
     [class.mj-forms-btn--accent]="item.Variant === 'accent'"
@@ -521,10 +549,10 @@
   @if (items.length === 1) {
     <span class="mj-hierarchy-arrow"><i class="fa-solid fa-chevron-right"></i></span>
     <button type="button" class="mj-entity-badge mj-entity-badge--child"
-       [title]="'Navigate to: ' + items[0].EntityName"
+       [title]="'Navigate to: ' + (items[0].DisplayName || items[0].EntityName)"
        (click)="OnDescendantBadgeClick(items[0].EntityName, $event)">
       <i class="fa-solid fa-arrow-down"></i>
-      {{ items[0].EntityName }}
+      {{ items[0].DisplayName || items[0].EntityName }}
     </button>
     @if (items[0].Children.length > 0) {
       <ng-container [ngTemplateOutlet]="descendantTreeTpl"
@@ -535,10 +563,10 @@
       @for (item of items; track item.EntityName) {
         <div class="mj-descendant-chain">
           <button type="button" class="mj-entity-badge mj-entity-badge--child"
-             [title]="'Navigate to: ' + item.EntityName"
+             [title]="'Navigate to: ' + (item.DisplayName || item.EntityName)"
              (click)="OnDescendantBadgeClick(item.EntityName, $event)">
             <i class="fa-solid fa-arrow-down"></i>
-            {{ item.EntityName }}
+            {{ item.DisplayName || item.EntityName }}
           </button>
           @if (item.Children.length > 0) {
             <ng-container [ngTemplateOutlet]="descendantTreeTpl"

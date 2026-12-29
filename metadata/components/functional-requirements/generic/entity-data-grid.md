@@ -1,10 +1,15 @@
 ## Purpose
-Entity-aware data grid that automatically loads MemberJunction entity records via RunView with intelligent adaptive caching. Wraps DataGrid component with automatic data management.
+Entity-aware data viewer (`language: "tsx"`) that automatically loads MemberJunction entity records or saved `MJ: User Views` via `RunView` / `utilities.views.ExecuteView` with intelligent adaptive caching and multi-mode visualization (`grid`, `cards`, `kanban`, `pivot`).
 
-## Data Source
-- **Required**: `entityName` prop (MemberJunction entity name)
-- **Automatic**: Calls `utilities.rv.RunView` internally
-- **Optional**: `extraFilter` (SQL WHERE clause), `orderBy` (SQL ORDER BY clause), `fields` (array of field names)
+## Data Source & Display Modes
+- **Identity Props**: Provide `entityName` and/or a saved view selector (`viewId` or `viewName`); when a saved view is supplied without `entityName`, the target entity and initial columns/filter/sort are resolved automatically from `utilities.views.ExecuteView`.
+- **Viewing Modes (`viewMode`)**:
+  - `'grid'` (default): Wraps `DataGrid` with full adaptive caching, pagination, export, and column sorting.
+  - `'cards'`: Delegates to `RecordCardGrid` using metadata-driven card templates.
+  - `'kanban'`: Delegates to `KanbanBoard` (grouped by `kanbanGroupByField` or auto-detected status/stage field).
+  - `'pivot'`: Delegates to `PivotMatrix` using optional `pivotConfig` (`{ rowFields, columnFields }`).
+- **Composite Filter & Pills**: Accepts `compositeFilter` AST and `showFilterPills={true}` to render `FilterPillBar`, re-executing view filters interactively when pills are removed or cleared.
+- **Optional SQL Overrides**: `extraFilter` (SQL WHERE clause), `orderBy` (SQL ORDER BY clause), `fields` (array of field names or `FieldDefinition` objects).
 
 ## Adaptive Caching Strategy
 
@@ -111,7 +116,19 @@ EntityDataGrid passes managed data to DataGrid with these overrides:
 - `sorting={false}`: Component handles sorting logic (client vs server)
 - `paging={false}`: Component handles pagination logic (client vs server)
 - `filtering={enableFiltering}`: Passed through (component handles filter behavior)
+- `exportable`, `exportLabel`, `exportGetRows`: the inner DataGrid shows the export button, with EntityDataGrid's all-records loader as its rows (see Export)
 - All other props: selection, autoFitColumns, onRowClick, events passed through
+
+## Export (built in)
+`exportable={true}` (default):
+- An export icon (via the registry `ExportableData` component) beside the inner DataGrid's search box (the inner DataGrid shows it, with this component's rows). Menu: **CSV** and **Excel**, named `<exportLabel or entityName>_<YYYY-MM-DD>.<ext>`.
+- Rows: every record matching `extraFilter` and the user's text filter, in the current sort, not only the loaded page.
+  - Full cache mode: the cached records (already in the current sort), text-filtered in memory. No server call.
+  - Partial cache mode: one RunView for all matching records (`ExtraFilter`, the current `OrderBy`, only the displayed fields), capped at 100,000 records, then text-filtered like the grid's search. A capped file ends with a note row ("Partial export: the first 100,000 of N records.", or that only those were searched for the filter text), and a console warning is logged.
+- Columns: the displayed fields, headed like the grid (ColumnDef `header`, else the field's DisplayName), typed from entity metadata (money → currency, date/time → date, bit → boolean, numeric → number, value lists and text → text). Raw values; custom `render` output is not exported.
+- The inner DataGrid shows the icon; `exportGetRows` replaces its one loaded page with every matching record.
+- `exportable={false}` renders no export icon and no wrapper.
+- Callers must NOT wrap EntityDataGrid in `ExportableData`.
 
 ## User Experience Indicators
 

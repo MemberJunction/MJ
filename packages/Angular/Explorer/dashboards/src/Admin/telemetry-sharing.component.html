@@ -1,0 +1,144 @@
+<mj-page-header-interior [Role]="null" Subtitle="Configure opt-in anonymized telemetry sharing and preview outgoing packages">
+  <div actions>
+    <button mjButton variant="secondary" size="sm" data-action="refresh" [disabled]="IsLoading" (click)="Refresh()">
+      <i class="fa-solid fa-rotate" aria-hidden="true"></i> <span class="mj-action-label">Refresh</span>
+    </button>
+    <button mjButton variant="secondary" size="sm" data-action="preview" [disabled]="!CanPreview" (click)="BuildPreview()">
+      <i class="fa-solid fa-eye" aria-hidden="true"></i> <span class="mj-action-label">{{ IsPreviewing ? 'Building...' : 'Preview' }}</span>
+    </button>
+    @if (Preview) {
+      <button mjButton variant="secondary" size="sm" data-action="copy" (click)="CopyPreview()">
+        <i class="fa-solid fa-copy" aria-hidden="true"></i>
+        @switch (CopyState) {
+          @case ('copied') { Copied }
+          @case ('failed') { Copy failed }
+          @default { Copy }
+        }
+      </button>
+    }
+    <button mjButton variant="primary" size="sm" data-action="save" [disabled]="!CanSave" (click)="Save()">
+      {{ IsSaving ? 'Saving...' : 'Save' }}
+    </button>
+  </div>
+</mj-page-header-interior>
+
+<mj-page-body-interior>
+  <div class="ts-page">
+    @if (ErrorMessage) {
+      <div class="ts-notice ts-notice--error" data-notice="error">
+        <i class="fa-solid fa-circle-exclamation" aria-hidden="true"></i> {{ ErrorMessage }}
+      </div>
+    }
+
+    @if (IsLoading && !Consent) {
+      <mj-loading text="Loading telemetry sharing..." size="medium"></mj-loading>
+    }
+
+    @if (Consent) {
+      @if (IsManaged) {
+        <div class="ts-notice ts-notice--info" data-notice="managed">
+          <i class="fa-solid fa-lock" aria-hidden="true"></i> MJ Central manages the consent tier of this install.
+        </div>
+      }
+
+      @if (ShowSchedulerWarning) {
+        <div class="ts-notice ts-notice--warning" data-notice="scheduler-off">
+          <i class="fa-solid fa-triangle-exclamation" aria-hidden="true"></i>
+          Scheduled jobs are off on this server, so nothing is sent. Set scheduledJobs.enabled in mj.config.cjs.
+        </div>
+      }
+
+      <div class="ts-tiers-grid" role="radiogroup" aria-label="Consent tier">
+        @for (tier of Tiers; track tier.Value; let idx = $index) {
+          <label class="ts-tier-card" [class.ts-tier-card--selected]="SelectedTier === tier.Value" [class.ts-tier-card--disabled]="IsManaged">
+            <input
+              type="radio"
+              class="ts-tier-radio"
+              name="consent-tier"
+              [value]="tier.Value"
+              [checked]="SelectedTier === tier.Value"
+              [disabled]="IsManaged || IsSaving"
+              (change)="SelectTier(tier.Value)" />
+            <div class="ts-tier-card__top">
+              <span class="ts-tier-card__label">Tier {{ idx }}: {{ tier.Label }}</span>
+              @if (SelectedTier === tier.Value) {
+                <i class="fa-solid fa-circle-check ts-tier-card__check" aria-hidden="true"></i>
+              }
+            </div>
+            <span class="ts-tier-card__description">{{ tier.Description }}</span>
+          </label>
+        }
+      </div>
+
+      <section class="ts-panel">
+        <div class="ts-panel__header">
+          <div>
+            <h3 class="ts-panel__title">
+              <i class="fa-solid fa-code" aria-hidden="true"></i>
+              PreviewNextPackage() Inspector
+            </h3>
+            <p class="ts-panel__sub">Exact JSON payload that the next send would dispatch at the selected tier. Nothing is sent.</p>
+          </div>
+          <div class="ts-panel__actions">
+            @if (Preview?.allowlistCompliant) {
+              <mj-badge Tone="success" Variant="subtle" Size="sm" Pill>
+                TelemetrySchemaDsl 100% Compliant
+              </mj-badge>
+            }
+          </div>
+        </div>
+
+        <div class="ts-panel__body">
+          @if (Preview) {
+            @if (PreviewSections.length > 0) {
+              <ul class="ts-sections">
+                @for (section of PreviewSections; track section.Name) {
+                  <li class="ts-section" [attr.data-section]="section.Name">
+                    <span class="ts-section-name">{{ section.Name }}</span>
+                    <span class="ts-section-count">{{ section.Count }} rows</span>
+                  </li>
+                }
+              </ul>
+            }
+            <pre class="ts-json">{{ Preview.payloadJson }}</pre>
+          } @else {
+            <p class="ts-empty-preview">Click <strong>Preview</strong> to inspect the exact anonymized JSON payload for the selected tier.</p>
+          }
+        </div>
+      </section>
+
+      <section class="ts-panel">
+        <div class="ts-panel__header">
+          <h3 class="ts-panel__title">
+            <i class="fa-solid fa-server" aria-hidden="true"></i>
+            Install Delivery Status
+          </h3>
+        </div>
+        <div class="ts-panel__body">
+          <dl class="ts-status">
+            <div class="ts-status__item">
+              <dt>Install ID</dt>
+              <dd class="ts-mono">{{ Consent.InstallID }}</dd>
+            </div>
+            <div class="ts-status__item">
+              <dt>Endpoint</dt>
+              <dd class="ts-mono">{{ Consent.EndpointURL }}</dd>
+            </div>
+            <div class="ts-status__item">
+              <dt>Key Registered</dt>
+              <dd>{{ Consent.KeyRegistered ? 'Yes' : 'No' }}</dd>
+            </div>
+            <div class="ts-status__item">
+              <dt>Pending / Failed</dt>
+              <dd>{{ Consent.PendingCount }} pending &middot; {{ Consent.DeadLetterCount }} failed</dd>
+            </div>
+            <div class="ts-status__item">
+              <dt>Last Delivery</dt>
+              <dd>{{ Consent.LastDeliveredAt ? (Consent.LastDeliveredAt | date: 'medium') : 'None' }}</dd>
+            </div>
+          </dl>
+        </div>
+      </section>
+    }
+  </div>
+</mj-page-body-interior>

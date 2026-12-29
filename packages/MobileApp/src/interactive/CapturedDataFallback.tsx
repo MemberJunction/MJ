@@ -1,7 +1,8 @@
 import { StyleSheet, Text, View } from 'react-native';
 import type { DataTable } from '@memberjunction/core';
 import { Icons } from '@/components/Icon';
-import { Colors, Radius, Spacing, Type } from '@/theme/tokens';
+import { UseTheme, UseThemedStyles } from '@/theme/ThemeContext';
+import { Radius, Spacing, Type, type MobileColorPalette } from '@/theme/tokens';
 import { DataArtifactView } from '@/artifacts/renderers/DataArtifactView';
 
 /**
@@ -38,6 +39,8 @@ export type CapturedDataFallbackProps = {
  * @param props See {@link CapturedDataFallbackProps}.
  */
 export function CapturedDataFallback({ Reason, Tables }: CapturedDataFallbackProps): React.ReactElement {
+    const { Colors } = UseTheme();
+    const styles = UseThemedStyles(createStyles);
     // `DataArtifactView` takes raw artifact content, which is what the captured tables already
     // are once serialised — so the fallback and a real Data artifact go through one code path.
     const content = JSON.stringify({ tables: Tables });
@@ -59,7 +62,7 @@ export function CapturedDataFallback({ Reason, Tables }: CapturedDataFallbackPro
     );
 }
 
-const styles = StyleSheet.create({
+const createStyles = (Colors: MobileColorPalette) => StyleSheet.create({
     wrap: { gap: Spacing.md },
     notice: {
         flexDirection: 'row',

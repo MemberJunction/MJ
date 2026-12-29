@@ -19,10 +19,10 @@ import { DataExplorerFilter } from './models/explorer-state.interface';
         <div class="data-explorer-resource-container">
             <mj-data-explorer-dashboard
                 [ParentTabId]="getTabId()"
-                [entityFilter]="entityFilter"
-                [contextName]="contextName"
-                [contextIcon]="contextIcon"
-                [initialQueryParams]="initialQueryParams"
+                [EntityFilter]="EntityFilter"
+                [ContextName]="ContextName"
+                [ContextIcon]="ContextIcon"
+                [InitialQueryParams]="InitialQueryParams"
                 (OpenEntityRecord)="onOpenEntityRecord($event)"
                 (DisplayNameChanged)="onDisplayNameChanged($event)">
             </mj-data-explorer-dashboard>
@@ -185,7 +185,7 @@ export class DataExplorerResourceComponent extends BaseResourceComponent impleme
 
         // Extract configuration options
         this.EntityFilter = config['entityFilter'] as DataExplorerFilter || null;
-        this.ContextName = config['appName'] as string || null;
+        this.ContextName = this.resolveAppDisplayName(config['appName'] as string | undefined);
         this.ContextIcon = config['appIcon'] as string || null;
 
         // Build initial query params: start with workspace-saved params, then let
@@ -194,9 +194,19 @@ export class DataExplorerResourceComponent extends BaseResourceComponent impleme
         // over potentially stale workspace state from a prior session.
         const workspaceParams = (config['queryParams'] as Record<string, string>) || {};
         const browserParams = new URLSearchParams(window.location.search);
-        // Object.fromEntries defines each URL key as an own property, so a `__proto__` key in the
-        // URL stays data instead of reaching the merged object's prototype setter.
-        this.InitialQueryParams = { ...workspaceParams, ...Object.fromEntries(browserParams) };
+        const forbiddenKeys = new Set(['__proto__', 'constructor', 'prototype']);
+        const merged = new Map<string, string>();
+        for (const [key, value] of Object.entries(workspaceParams)) {
+            if (!forbiddenKeys.has(key)) {
+                merged.set(key, value);
+            }
+        }
+        browserParams.forEach((value, key) => {
+            if (!forbiddenKeys.has(key)) {
+                merged.set(key, value);
+            }
+        });
+        this.InitialQueryParams = Object.fromEntries(merged);
 
         this.cdr.detectChanges();
 
@@ -229,6 +239,23 @@ export class DataExplorerResourceComponent extends BaseResourceComponent impleme
                 this.NotifyLoadComplete();
             }
         }, 0);
+    }
+
+    /**
+     * Normalizes an application name or URL route slug (e.g. `data-explorer`) from tab
+     * configuration into the application's human-readable `Name` (e.g. `Data Explorer`).
+     */
+    private resolveAppDisplayName(rawName: string | undefined): string | null {
+        const trimmed = rawName?.trim();
+        if (!trimmed) {
+            return null;
+        }
+        const lowered = trimmed.toLowerCase();
+        const apps = this.ProviderToUse?.Applications ?? [];
+        const matched = apps.find(
+            a => a.Path?.trim().toLowerCase() === lowered || a.Name?.trim().toLowerCase() === lowered
+        );
+        return matched?.Name || trimmed;
     }
 
     // ========================================

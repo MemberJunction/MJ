@@ -203,7 +203,7 @@
                                 <i class="fa-solid fa-sliders" style="color: var(--mj-text-muted);"></i>
                                 Parameters
                                 @if (actionParams.length > 0) {
-                                    <span style="background: var(--mj-status-info); color: var(--mj-text-inverse); padding: 2px 6px; border-radius: 10px; font-size: 0.7em;">
+                                    <span style="background: var(--mj-status-info); color: var(--mj-status-on-info); padding: 2px 6px; border-radius: 10px; font-size: 0.7em;">
                                         {{ actionParams.length }}
                                     </span>
                                 }
@@ -352,7 +352,7 @@
                                     <i class="fa-solid fa-code" style="color: var(--mj-text-muted);"></i>
                                     Code &amp; Generation
                                     @if (record.CodeLocked) {
-                                        <span style="background: var(--mj-status-warning); color: var(--mj-color-warning-800); padding: 2px 6px; border-radius: 10px; font-size: 0.7em;">
+                                        <span style="background: var(--mj-status-warning); color: var(--mj-status-on-warning); padding: 2px 6px; border-radius: 10px; font-size: 0.7em;">
                                             <i class="fa-solid fa-lock"></i> Locked
                                         </span>
                                     }
@@ -603,7 +603,7 @@
                                 <i class="fa-solid fa-flag-checkered" style="color: var(--mj-text-muted);"></i>
                                 Result Codes
                                 @if (resultCodes.length > 0) {
-                                    <span style="background: var(--mj-status-success); color: var(--mj-text-inverse); padding: 2px 6px; border-radius: 10px; font-size: 0.7em;">
+                                    <span style="background: var(--mj-status-success); color: var(--mj-status-on-success); padding: 2px 6px; border-radius: 10px; font-size: 0.7em;">
                                         {{ resultCodes.length }}
                                     </span>
                                 }

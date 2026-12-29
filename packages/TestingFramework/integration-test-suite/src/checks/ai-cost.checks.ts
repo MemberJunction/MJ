@@ -124,6 +124,35 @@ function startMillis(value: Date | null): number {
     return value ? new Date(value).getTime() : 0;
 }
 
+/** Completed prompt runs in a window, as AC11 counts them. */
+interface PromptRunTotals {
+    Count: number;
+    Cost: number;
+}
+
+/** How often AC11 reads both sides before it gives up on finding a moment without a new prompt run. */
+const PARITY_ATTEMPTS = 5;
+
+/** The count and own cost of the prompt runs that match `filter`, read from the database. */
+async function readPromptRunTotals(ctx: IntegrationCheckContext, filter: string): Promise<PromptRunTotals> {
+    const res = await new RunView().RunView({
+        EntityName: 'MJ: AI Prompt Runs',
+        ExtraFilter: filter,
+        Aggregates: [
+            { expression: 'SUM(Cost)', alias: 'TotalCost' },
+            { expression: 'COUNT(*)', alias: 'TotalCount' }
+        ],
+        ResultType: 'count_only',
+        MaxRows: 1,
+        BypassCache: true
+    }, ctx.User);
+    Assert(res.Success, `AIPromptRun base view query failed: ${res.ErrorMessage}`);
+    return {
+        Count: aggregateValue(res.AggregateResults, 'TotalCount'),
+        Cost: aggregateValue(res.AggregateResults, 'TotalCost')
+    };
+}
+
 export const AiCostChecks: NamedCheck[] = [
     {
         Id: 'ai-cost.AC1',
@@ -490,7 +519,7 @@ export const AiCostChecks: NamedCheck[] = [
                 // correctly uncosted — ShouldCalculateCost declines it — so it must not be counted.
                 ExtraFilter:
                     'CompletedAt IS NOT NULL AND Cost IS NULL AND (' +
-                    'ISNULL(TokensUsed, 0) > 0 OR ISNULL(InputUnitsUsed, 0) > 0 OR ISNULL(OutputUnitsUsed, 0) > 0)',
+                    'COALESCE(TokensUsed, 0) > 0 OR COALESCE(InputUnitsUsed, 0) > 0 OR COALESCE(OutputUnitsUsed, 0) > 0)',
                 Fields: ['ID', 'ModelID', 'VendorID', 'UsageTypeID', 'TokensUsed', 'InputUnitsUsed', 'OutputUnitsUsed'],
                 OrderBy: '__mj_CreatedAt DESC',
                 MaxRows: 500,
@@ -636,37 +665,31 @@ export const AiCostChecks: NamedCheck[] = [
         Id: 'ai-cost.AC11',
         Name: 'AC11: prompt-run base own-cost equals the AIUsageHourly aggregate cost over the same window',
         Fn: async (ctx): Promise<void> => {
-            const rv = new RunView();
             const rq = new RunQuery();
             // Midnight-aligned bounds: AIUsageHourly returns whole hours overlapping [start, end), which for
             // aligned bounds is exactly [start, end) — so both sides select the same prompt runs.
             const start = '2020-01-01T00:00:00.000Z';
             const end = '2030-01-01T00:00:00.000Z';
+            // The query's own basis: completed runs by RunAt, parallel parents excluded (they carry no own cost by design).
+            const filter = `RunAt >= '${start}' AND RunAt < '${end}' AND CompletedAt IS NOT NULL AND (RunType <> 'ParallelParent' OR RunType IS NULL)`;
+            const readHourly = () => rq.RunQuery({ QueryName: 'AIUsageHourly', CategoryPath: '/MJ/AI/', Parameters: { start, end } }, ctx.User);
 
-            // (a) Own-cost side: RunView on MJ: AI Prompt Runs with Aggregates, on the query's own basis —
-            // completed runs by RunAt, parallel parents excluded (they carry no own cost by design).
-            const baseRes = await rv.RunView({
-                EntityName: 'MJ: AI Prompt Runs',
-                ExtraFilter: `RunAt >= '${start}' AND RunAt < '${end}' AND CompletedAt IS NOT NULL AND (RunType <> 'ParallelParent' OR RunType IS NULL)`,
-                Aggregates: [
-                    { expression: 'SUM(Cost)', alias: 'TotalCost' },
-                    { expression: 'COUNT(*)', alias: 'TotalCount' }
-                ],
-                ResultType: 'count_only',
-                MaxRows: 1
-            }, ctx.User);
-            Assert(baseRes.Success, `AIPromptRun base view query failed: ${baseRes.ErrorMessage}`);
-
-            const baseCount = aggregateValue(baseRes.AggregateResults, 'TotalCount');
-            const baseCost = aggregateValue(baseRes.AggregateResults, 'TotalCost');
-
-            // (b) Aggregate side: saved query AIUsageHourly over the same window
-            const hourlyRes = await rq.RunQuery({
-                QueryName: 'AIUsageHourly',
-                CategoryPath: '/MJ/AI/',
-                Parameters: { start, end }
-            }, ctx.User);
+            // The server can complete a prompt run between the two reads. Read the base totals on both sides of
+            // the query, and compare only when they agree. A real mismatch still fails on the first such read.
+            let base = await readPromptRunTotals(ctx, filter);
+            let hourlyRes = await readHourly();
+            let after = await readPromptRunTotals(ctx, filter);
+            for (let attempt = 1; attempt < PARITY_ATTEMPTS && (after.Count !== base.Count || after.Cost !== base.Cost); attempt++) {
+                base = after;
+                hourlyRes = await readHourly();
+                after = await readPromptRunTotals(ctx, filter);
+            }
             Assert(hourlyRes.Success, `AIUsageHourly query failed: ${hourlyRes.ErrorMessage}`);
+            Assert(
+                after.Count === base.Count && after.Cost === base.Cost,
+                `Prompt runs kept completing during all ${PARITY_ATTEMPTS} reads (${base.Count} → ${after.Count}), so the two sides can't be compared`
+            );
+            const { Count: baseCount, Cost: baseCost } = base;
 
             const hourlyRows = hourlyRes.Results ?? [];
             const hourlyTotal = hourlyRows.reduce(

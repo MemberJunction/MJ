@@ -2,6 +2,7 @@ import { describe, it, expect, vi } from 'vitest';
 import { ComponentFixture, TestBed } from '@angular/core/testing';
 import { RunViewParams, RunQueryParams } from '@memberjunction/core';
 import { createFakeProvider, useFakeGlobalProvider, query, queryAll, StubEmptyStateComponent, StubLoadingComponent } from '@memberjunction/ng-test-utils';
+import { MJBadgeComponent, MJCardComponent, MJSurfaceComponent } from '@memberjunction/ui-primitives-core/angular';
 import { AnalyticsCostBudgetComponent } from './cost-budget.component';
 
 /**
@@ -56,7 +57,7 @@ async function render(
   queryRows: (p: RunQueryParams) => unknown[] = () => [],
   viewRows: (p: RunViewParams) => unknown[] = () => []
 ): Promise<ComponentFixture<AnalyticsCostBudgetComponent>> {
-  TestBed.configureTestingModule({ declarations: [AnalyticsCostBudgetComponent], imports: [StubLoadingComponent, StubEmptyStateComponent] });
+  TestBed.configureTestingModule({ declarations: [AnalyticsCostBudgetComponent], imports: [StubLoadingComponent, StubEmptyStateComponent, MJSurfaceComponent, MJCardComponent, MJBadgeComponent] });
   const fixture = TestBed.createComponent(AnalyticsCostBudgetComponent);
   fixture.componentRef.setInput('Provider', createFakeProvider({ RunQueryResults: queryRows, runViewResults: viewRows }));
   fixture.detectChanges(false);
@@ -110,6 +111,21 @@ describe('AnalyticsCostBudgetComponent (DOM)', () => {
     installProvider({ RunQueryResults: [], runViewResults: [] });
     const fixture = await render(queryRowsFn, viewRowsFn);
     expect(query(fixture, '.export-btn')?.textContent).toContain('Export CSV');
+  });
+
+  it('displays the pricing-tier and tokenizer caveat note beneath the Cost by Model table (#5947)', async () => {
+    installProvider({ RunQueryResults: [], runViewResults: [] });
+    const fixture = await render(queryRowsFn, viewRowsFn);
+    const note = query(fixture, '.cost-caveat-note');
+    expect(note).not.toBeNull();
+    expect(note?.getAttribute('role')).toBe('note');
+    const text = note?.textContent ?? '';
+    expect(text).toContain('base-tier rates');
+    expect(text).toContain('long-context');
+    expect(text).toContain('batch');
+    expect(text).toContain('regional');
+    expect(text).toContain('Claude 4.7+');
+    expect(text).toContain('~30%');
   });
 
   it('produces a CSV with the header row and one line per model when ExportCSV runs', async () => {

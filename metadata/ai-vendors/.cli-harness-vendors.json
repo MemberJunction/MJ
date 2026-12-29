@@ -1,0 +1,54 @@
+[
+  {
+    "fields": {
+      "Name": "Antigravity CLI",
+      "Description": "Local Antigravity CLI subscription inference provider (agy)."
+    },
+    "primaryKey": {
+      "ID": "B007CCA1-6CD1-4202-82A5-C9428BF87375"
+    },
+    "sync": {
+      "lastModified": "2026-12-17T18:26:50.291Z",
+      "checksum": "a6882b9e55a5f1b560eed3b66dd94d1ec6a5d043ce27c63b0d215ec97f2710e4"
+    }
+  },
+  {
+    "fields": {
+      "Name": "Claude Code CLI",
+      "Description": "Local Claude Code CLI subscription inference provider (claude)."
+    },
+    "primaryKey": {
+      "ID": "783C6274-4DBB-4648-94E3-65A946C073A4"
+    },
+    "sync": {
+      "lastModified": "2026-12-17T18:26:50.309Z",
+      "checksum": "f2dfe65b826d06ffa7dd5369a8ae0f1aa999d94a005649be8ff5d0ffb85488db"
+    }
+  },
+  {
+    "fields": {
+      "Name": "Codex CLI",
+      "Description": "Local OpenAI Codex CLI subscription inference provider (codex)."
+    },
+    "primaryKey": {
+      "ID": "9240723D-ECC5-43FF-8A2D-518939DE6111"
+    },
+    "sync": {
+      "lastModified": "2026-12-17T18:26:50.325Z",
+      "checksum": "46f4c1efb8c590af8a40e1e28ce7823eb353325d130371006ed23b7ae99d040a"
+    }
+  },
+  {
+    "fields": {
+      "Name": "Grok Build CLI",
+      "Description": "Local xAI Grok CLI subscription inference provider (grok)."
+    },
+    "primaryKey": {
+      "ID": "560FB82E-198C-43E3-80C6-2D545D916253"
+    },
+    "sync": {
+      "lastModified": "2026-12-17T18:26:50.342Z",
+      "checksum": "062c3e8fb5bbb2b0569ccc645a0f7842129eab9fd09a52db7071c15428228d46"
+    }
+  }
+]

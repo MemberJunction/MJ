@@ -1,0 +1,387 @@
+{
+  "TestId": "9717B74A-4174-490B-BC21-7B8E65D4EC2B",
+  "AppBuildHash": "",
+  "AppVersion": "",
+  "GoalHash": "2e925ffa",
+  "RecordedAt": "2026-12-26T23:42:50.996Z",
+  "Viewport": {
+    "Width": 1280,
+    "Height": 720
+  },
+  "Variables": [],
+  "Steps": [
+    {
+      "Instruction": "A Welcome to MemberJunction tour modal is open. I will click 'Not now' to dismiss it so I can interact with the Bulk Operations app.",
+      "UrlBefore": "http://localhost:4200/app/bulk-operations/Bulk%20Operations?section=operations",
+      "Action": {
+        "Method": "click",
+        "Button": "left",
+        "ClickCount": 1,
+        "Target": {
+          "Role": "button",
+          "Name": "Not now",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/mj-tour-host[1]/mj-tour-overlay-presenter[1]/div[2]/div[1]/mj-tour-modal-step[1]/div[1]/div[2]/div[2]/button[2]",
+          "Scope": "dialog:Welcome to MemberJunction",
+          "BoundingBox": {
+            "XMin": 604,
+            "YMin": 461,
+            "XMax": 692,
+            "YMax": 505
+          }
+        }
+      },
+      "Precondition": {
+        "WaitForTarget": true,
+        "ReadyBeacon": false,
+        "UrlPattern": "http://localhost:4200/app/bulk-operations/Bulk%20Operations?section=operations"
+      }
+    },
+    {
+      "Instruction": "The welcome modal is dismissed. I will now click the 'New operation' button to start building a minimal valid operation.",
+      "UrlBefore": "http://localhost:4200/app/bulk-operations/Bulk%20Operations?section=operations",
+      "Action": {
+        "Method": "click",
+        "Button": "left",
+        "ClickCount": 1,
+        "Target": {
+          "Role": "button",
+          "Name": "New operation",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[1]/div[1]/mj-bulk-operations-container[1]/mj-page-layout[1]/mj-page-body[1]/mj-left-nav-content[1]/mj-surface[1]/mj-bulk-operations-operations[1]/div[1]/mj-record-process-studio[1]/div[1]/button[2]",
+          "BoundingBox": {
+            "XMin": 1081,
+            "YMin": 161,
+            "XMax": 1260,
+            "YMax": 205
+          }
+        }
+      },
+      "Precondition": {
+        "WaitForTarget": true,
+        "ReadyBeacon": false,
+        "UrlPattern": "http://localhost:4200/app/bulk-operations/Bulk%20Operations?section=operations"
+      }
+    },
+    {
+      "Instruction": "The 'New operation' form is open. I will type 'Test preview op' into the Name field and select 'Actions' from the Entity dropdown.",
+      "UrlBefore": "http://localhost:4200/app/bulk-operations/Bulk%20Operations?section=operations",
+      "Action": {
+        "Method": "type",
+        "Text": "Test preview op",
+        "PressEnter": false,
+        "Target": {
+          "Role": "textbox",
+          "Name": "e.g. Mark idle prompts for review",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[1]/div[1]/mj-bulk-operations-container[1]/mj-page-layout[1]/mj-page-body[1]/mj-left-nav-content[1]/mj-surface[1]/mj-bulk-operations-operations[1]/div[1]/mj-record-process-studio[1]/mj-record-process-editor[1]/div[1]/section[1]/div[2]/div[1]/input[1]",
+          "BoundingBox": {
+            "XMin": 281,
+            "YMin": 302,
+            "XMax": 1003,
+            "YMax": 341
+          }
+        }
+      },
+      "Precondition": {
+        "WaitForTarget": true,
+        "ReadyBeacon": false,
+        "UrlPattern": "http://localhost:4200/app/bulk-operations/Bulk%20Operations?section=operations"
+      }
+    },
+    {
+      "Instruction": "The 'New operation' form is open. I will type 'Test preview op' into the Name field and select 'Actions' from the Entity dropdown.",
+      "UrlBefore": "http://localhost:4200/app/bulk-operations/Bulk%20Operations?section=operations",
+      "Action": {
+        "Method": "select",
+        "Text": "Actions",
+        "Target": {
+          "Role": "combobox",
+          "Name": "— choose an entity —\nAccess Control Rules\nAccounting Company Profiles\nAccounting Engine Extensions\nAction Authorizations",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[1]/div[1]/mj-bulk-operations-container[1]/mj-page-layout[1]/mj-page-body[1]/mj-left-nav-content[1]/mj-surface[1]/mj-bulk-operations-operations[1]/div[1]/mj-record-process-studio[1]/mj-record-process-editor[1]/div[1]/section[2]/div[2]/div[1]/select[1]",
+          "BoundingBox": {
+            "XMin": 281,
+            "YMin": 537,
+            "XMax": 662,
+            "YMax": 575
+          }
+        }
+      },
+      "Precondition": {
+        "WaitForTarget": true,
+        "ReadyBeacon": false
+      }
+    },
+    {
+      "Instruction": "The Name is set to 'Test preview op' and Entity is set to 'Actions'. Now I will click the 'Add rule' button in the Rules section (index 22) and scroll down to see the rule fields.",
+      "UrlBefore": "http://localhost:4200/app/bulk-operations/Bulk%20Operations?section=operations",
+      "Action": {
+        "Method": "click",
+        "Button": "left",
+        "ClickCount": 1,
+        "Target": {
+          "Role": "button",
+          "Name": "Add rule",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[1]/div[1]/mj-bulk-operations-container[1]/mj-page-layout[1]/mj-page-body[1]/mj-left-nav-content[1]/mj-surface[1]/mj-bulk-operations-operations[1]/div[1]/mj-record-process-studio[1]/mj-record-process-editor[1]/div[1]/section[3]/mj-field-rules-builder[1]/div[1]/div[1]/button[1]",
+          "BoundingBox": {
+            "XMin": 1141,
+            "YMin": 749,
+            "XMax": 1239,
+            "YMax": 780
+          }
+        }
+      },
+      "Precondition": {
+        "WaitForTarget": true,
+        "ReadyBeacon": false,
+        "UrlPattern": "http://localhost:4200/app/bulk-operations/Bulk%20Operations?section=operations"
+      }
+    },
+    {
+      "Instruction": "The Name is set to 'Test preview op' and Entity is set to 'Actions'. Now I will click the 'Add rule' button in the Rules section (index 22) and scroll down to see the rule fields.",
+      "UrlBefore": "http://localhost:4200/app/bulk-operations/Bulk%20Operations?section=operations",
+      "Action": {
+        "Method": "scroll",
+        "DeltaX": 0,
+        "DeltaY": 288
+      },
+      "Precondition": {
+        "WaitForTarget": false,
+        "ReadyBeacon": false
+      }
+    },
+    {
+      "Instruction": "The rule card is now visible. I will select 'Description' as the target field in combobox [23], leave the source as 'a fixed value', and type 'test preview' into the Value textbox [26].",
+      "UrlBefore": "http://localhost:4200/app/bulk-operations/Bulk%20Operations?section=operations",
+      "Action": {
+        "Method": "select",
+        "Text": "Description",
+        "Target": {
+          "Role": "combobox",
+          "Name": "— field —\nCategory\nName\nDescription\nType\nUser Prompt\nUser Comments\nCode\nCode Comments\nApproval Status\nApproval Comments\n",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[1]/div[1]/mj-bulk-operations-container[1]/mj-page-layout[1]/mj-page-body[1]/mj-left-nav-content[1]/mj-surface[1]/mj-bulk-operations-operations[1]/div[1]/mj-record-process-studio[1]/mj-record-process-editor[1]/div[1]/section[3]/mj-field-rules-builder[1]/div[1]/div[2]/div[1]/select[1]",
+          "BoundingBox": {
+            "XMin": 294,
+            "YMin": 359,
+            "XMax": 1226,
+            "YMax": 397
+          }
+        }
+      },
+      "Precondition": {
+        "WaitForTarget": true,
+        "ReadyBeacon": false,
+        "UrlPattern": "http://localhost:4200/app/bulk-operations/Bulk%20Operations?section=operations"
+      }
+    },
+    {
+      "Instruction": "The rule card is now visible. I will select 'Description' as the target field in combobox [23], leave the source as 'a fixed value', and type 'test preview' into the Value textbox [26].",
+      "UrlBefore": "http://localhost:4200/app/bulk-operations/Bulk%20Operations?section=operations",
+      "Action": {
+        "Method": "type",
+        "Text": "test preview",
+        "PressEnter": false,
+        "Target": {
+          "Role": "textbox",
+          "Name": "Value",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[1]/div[1]/mj-bulk-operations-container[1]/mj-page-layout[1]/mj-page-body[1]/mj-left-nav-content[1]/mj-surface[1]/mj-bulk-operations-operations[1]/div[1]/mj-record-process-studio[1]/mj-record-process-editor[1]/div[1]/section[3]/mj-field-rules-builder[1]/div[1]/div[2]/div[2]/input[1]",
+          "BoundingBox": {
+            "XMin": 294,
+            "YMin": 510,
+            "XMax": 1226,
+            "YMax": 549
+          }
+        }
+      },
+      "Precondition": {
+        "WaitForTarget": true,
+        "ReadyBeacon": false
+      }
+    },
+    {
+      "Instruction": "The rule is configured with target field 'Description', source 'a fixed value', and value 'test preview'. The 'Preview changes' button (index 29) is now enabled. I will click it to open the dry-run pr",
+      "UrlBefore": "http://localhost:4200/app/bulk-operations/Bulk%20Operations?section=operations",
+      "Action": {
+        "Method": "click",
+        "Button": "left",
+        "ClickCount": 1,
+        "Target": {
+          "Role": "button",
+          "Name": "Preview changes",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[1]/div[1]/mj-bulk-operations-container[1]/mj-page-layout[1]/mj-page-body[1]/mj-left-nav-content[1]/mj-surface[1]/mj-bulk-operations-operations[1]/div[1]/mj-record-process-studio[1]/mj-record-process-editor[1]/div[1]/div[1]/button[2]",
+          "BoundingBox": {
+            "XMin": 375,
+            "YMin": 656,
+            "XMax": 571,
+            "YMax": 700
+          }
+        }
+      },
+      "Precondition": {
+        "WaitForTarget": true,
+        "ReadyBeacon": false,
+        "UrlPattern": "http://localhost:4200/app/bulk-operations/Bulk%20Operations?section=operations"
+      }
+    },
+    {
+      "Instruction": "Clicking 'Preview changes' appears to have saved the operation ('Test preview op' is now in the Operations list as Draft) and returned to the list view, while a 'Working with a Record' guided tour pop",
+      "UrlBefore": "http://localhost:4200/app/bulk-operations/Bulk%20Operations?section=operations",
+      "Action": {
+        "Method": "click",
+        "Button": "left",
+        "ClickCount": 1,
+        "Target": {
+          "Role": "button",
+          "Name": "Not now",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/mj-tour-host[1]/aside[1]/div[2]/button[2]",
+          "Scope": "region:Suggested guided tour",
+          "BoundingBox": {
+            "XMin": 572,
+            "YMin": 648,
+            "XMax": 656,
+            "YMax": 681
+          }
+        }
+      },
+      "Precondition": {
+        "WaitForTarget": true,
+        "ReadyBeacon": false,
+        "UrlPattern": "http://localhost:4200/app/bulk-operations/Bulk%20Operations?section=operations"
+      }
+    },
+    {
+      "Instruction": "Clicking 'Preview changes' appears to have saved the operation ('Test preview op' is now in the Operations list as Draft) and returned to the list view, while a 'Working with a Record' guided tour pop",
+      "UrlBefore": "http://localhost:4200/app/bulk-operations/Bulk%20Operations?section=operations",
+      "Action": {
+        "Method": "type",
+        "Text": "Test preview op",
+        "PressEnter": false,
+        "Target": {
+          "Role": "textbox",
+          "Name": "Search bulk operations…",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[1]/div[1]/mj-bulk-operations-container[1]/mj-page-layout[1]/mj-page-body[1]/mj-left-nav-content[1]/mj-surface[1]/mj-bulk-operations-operations[1]/div[1]/mj-record-process-studio[1]/div[1]/div[1]/input[1]",
+          "BoundingBox": {
+            "XMin": 260,
+            "YMin": 163,
+            "XMax": 620,
+            "YMax": 202
+          }
+        }
+      },
+      "Precondition": {
+        "WaitForTarget": true,
+        "ReadyBeacon": false
+      },
+      "Postcondition": {
+        "UrlPattern": "http://localhost:4200/app/bulk-operations/Bulk%20Operations?q=Test preview op&section=operations"
+      }
+    },
+    {
+      "Instruction": "The tour popup is dismissed and 'Test preview op' is visible in the filtered list. I will click the Edit button (index 18) to open the operation and click 'Preview changes'.",
+      "UrlBefore": "http://localhost:4200/app/bulk-operations/Bulk%20Operations?q=Test preview op&section=operations",
+      "Action": {
+        "Method": "click",
+        "Button": "left",
+        "ClickCount": 1,
+        "Target": {
+          "Role": "button",
+          "Name": "Edit",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[1]/div[1]/mj-bulk-operations-container[1]/mj-page-layout[1]/mj-page-body[1]/mj-left-nav-content[1]/mj-surface[1]/mj-bulk-operations-operations[1]/div[1]/mj-record-process-studio[1]/div[2]/div[2]/div[5]/button[2]",
+          "BoundingBox": {
+            "XMin": 1213,
+            "YMin": 276,
+            "XMax": 1243,
+            "YMax": 306
+          }
+        }
+      },
+      "Precondition": {
+        "WaitForTarget": true,
+        "ReadyBeacon": false,
+        "UrlPattern": "http://localhost:4200/app/bulk-operations/Bulk%20Operations?q=Test preview op&section=operations"
+      },
+      "Postcondition": {
+        "UrlPattern": "http://localhost:4200/app/bulk-operations/Bulk%20Operations?process={uuid}&q=Test preview op&section=operations"
+      }
+    },
+    {
+      "Instruction": "The Edit operation form has loaded. Looking at the interactive elements, the target field combobox [23] is set to '— field —' instead of 'Description', while the Value textbox [26] still has 'test pre",
+      "UrlBefore": "http://localhost:4200/app/bulk-operations/Bulk%20Operations?process={uuid}&q=Test preview op&section=operations",
+      "Action": {
+        "Method": "select",
+        "Text": "Description",
+        "Target": {
+          "Role": "combobox",
+          "Name": "— field —\nCategory\nName\nDescription\nType\nUser Prompt\nUser Comments\nCode\nCode Comments\nApproval Status\nApproval Comments\n",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[1]/div[1]/mj-bulk-operations-container[1]/mj-page-layout[1]/mj-page-body[1]/mj-left-nav-content[1]/mj-surface[1]/mj-bulk-operations-operations[1]/div[1]/mj-record-process-studio[1]/mj-record-process-editor[1]/div[1]/section[3]/mj-field-rules-builder[1]/div[1]/div[2]/div[1]/select[1]",
+          "BoundingBox": {
+            "XMin": 294,
+            "YMin": 841,
+            "XMax": 1226,
+            "YMax": 879
+          }
+        }
+      },
+      "Precondition": {
+        "WaitForTarget": true,
+        "ReadyBeacon": false,
+        "UrlPattern": "http://localhost:4200/app/bulk-operations/Bulk%20Operations?process={uuid}&q=Test preview op&section=operations"
+      }
+    },
+    {
+      "Instruction": "The Edit operation form has loaded. Looking at the interactive elements, the target field combobox [23] is set to '— field —' instead of 'Description', while the Value textbox [26] still has 'test pre",
+      "UrlBefore": "http://localhost:4200/app/bulk-operations/Bulk%20Operations?process={uuid}&q=Test preview op&section=operations",
+      "Action": {
+        "Method": "scroll",
+        "DeltaX": 0,
+        "DeltaY": 360
+      },
+      "Precondition": {
+        "WaitForTarget": false,
+        "ReadyBeacon": false
+      }
+    },
+    {
+      "Instruction": "The target field is set to 'Description', source is 'a fixed value', and value is 'test preview'. I will scroll down to see the 'Preview changes' button and click it (index 29).",
+      "UrlBefore": "http://localhost:4200/app/bulk-operations/Bulk%20Operations?process={uuid}&q=Test preview op&section=operations",
+      "Action": {
+        "Method": "scroll",
+        "DeltaX": 0,
+        "DeltaY": 216
+      },
+      "Precondition": {
+        "WaitForTarget": false,
+        "ReadyBeacon": false,
+        "UrlPattern": "http://localhost:4200/app/bulk-operations/Bulk%20Operations?process={uuid}&q=Test preview op&section=operations"
+      }
+    },
+    {
+      "Instruction": "The target field is set to 'Description', source is 'a fixed value', and value is 'test preview'. I will scroll down to see the 'Preview changes' button and click it (index 29).",
+      "UrlBefore": "http://localhost:4200/app/bulk-operations/Bulk%20Operations?process={uuid}&q=Test preview op&section=operations",
+      "Action": {
+        "Method": "click",
+        "Button": "left",
+        "ClickCount": 1,
+        "Target": {
+          "Role": "button",
+          "Name": "Preview changes",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[1]/div[1]/mj-bulk-operations-container[1]/mj-page-layout[1]/mj-page-body[1]/mj-left-nav-content[1]/mj-surface[1]/mj-bulk-operations-operations[1]/div[1]/mj-record-process-studio[1]/mj-record-process-editor[1]/div[1]/div[1]/button[2]",
+          "BoundingBox": {
+            "XMin": 375,
+            "YMin": 778,
+            "XMax": 571,
+            "YMax": 822
+          }
+        }
+      },
+      "Precondition": {
+        "WaitForTarget": true,
+        "ReadyBeacon": false
+      }
+    }
+  ],
+  "GoalPostconditions": [
+    {
+      "Kind": "url",
+      "UrlPattern": "http://localhost:4200/app/bulk-operations/Bulk%20Operations?process={uuid}&q=Test preview op&section=operations",
+      "Description": "final URL of the passing run"
+    }
+  ]
+}

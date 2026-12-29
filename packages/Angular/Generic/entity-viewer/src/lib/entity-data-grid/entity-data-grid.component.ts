@@ -1,10 +1,15 @@
+import { ReadableNameField, type DisplayNameReader } from '../agent/grid-row-names';
+import { RegisterAgentComponent } from '@memberjunction/ui-primitives-core/angular';
+import { GridAgent } from '../agent/grid-agent';
 import {
   Component,
   Input,
   Output,
   EventEmitter,
   OnInit,
+  OnChanges,
   OnDestroy,
+  SimpleChanges,
   ChangeDetectorRef,
   ElementRef,
   ViewChild,
@@ -15,30 +20,53 @@ import { BaseAngularComponent } from '@memberjunction/ng-base-types';
 import type { EntityActionUXContext, EntityActionUXResult } from '@memberjunction/ng-entity-action-ux';
 import { Subject } from 'rxjs';
 import { debounceTime, takeUntil } from 'rxjs/operators';
-import { ExportColumnTypeForSQLType } from '../utils/export-column.util';
-import { LogError, LogStatus, RunView, RunViewParams, Metadata, EntityInfo, EntityFieldInfo, AggregateResult, AggregateValue, AggregateExpression, CoerceImageSrc, ParseCssHexColor, CompositeKey, IsDateOnlySQLType, FormatDateOnly, EntityFieldTSType, BaseEntity, BaseEntityEvent } from '@memberjunction/core';
+import {
+  AggregateField,
+  BatchResolvePolymorphicRecordNames,
+  BuildEntityFieldEditEligibilityCache,
+  BuildPkString,
+  BuildPolymorphicCompositeKey,
+  BuildUsablePkString,
+  type BulkExecuteFieldRulesOutput,
+  BulkFieldEditResult,
+  CanInlineEditField,
+  CanonicalizeColumnFields,
+  ColumnLayoutCore,
+  ComputeFieldsList,
+  DescribeFieldReadonlyReason,
+  EntityFieldEditEligibilityCache,
+  ExportColumnTypeForSQLType,
+  FieldFormatterCore,
+  GRID_DENSITY_ROW_HEIGHT,
+  GridCellFormatEvaluation,
+  GridConditionalFormatEngine,
+  GridConditionalFormatRule,
+  GridConditionalFormatTone,
+  GridMutationProvider,
+  HighlightUtil,
+  IsEligibilityCacheValidFor,
+  PolymorphicCacheKey,
+  ReloadLatestEntityRow,
+  ResolvePolymorphicTargetEntity,
+  SaveInlineCellEdit,
+  ViewerQueryPlanner,
+  ViewingFieldValue,
+  ViewingRecord,
+  type GridDensityMode,
+} from '@memberjunction/viewing-core';
+import { LogError, LogStatus, RunView, RunViewParams, Metadata, EntityInfo, EntityFieldInfo, type IMetadataProvider, AggregateResult, AggregateValue, AggregateExpression, CoerceImageSrc, ParseCssHexColor, CompositeKey, IsDateOnlySQLType, FormatDateOnly, EntityFieldTSType, BaseEntity, BaseEntityEvent, UserViewRequiresRuntimeFilterCompilation, ResolvePlatformKey } from '@memberjunction/core';
 import { UUIDsEqual, MJGlobal, MJEvent } from '@memberjunction/global';
 import { EntityActionEngineBase } from '@memberjunction/actions-base';
 import { CommunicationEngineBase } from '@memberjunction/communication-types';
 import { ExcelAddinClient, type ExcelWorkbookSourceRequest } from '@memberjunction/excel-addin';
 import { MJNotificationService } from '@memberjunction/ng-notifications';
 import { PageChangeEvent } from '@memberjunction/ng-pagination';
+import type { MJEmptyStateVariant } from '@memberjunction/ng-ui-components';
 import {
   ExcelSourceMenuDescription,
   ExcelSourceTooltip,
   ResolveGridExcelSource,
 } from './open-in-excel';
-import {
-  BuildPkString,
-  BuildUsablePkString,
-  CanonicalizeColumnFields,
-  ComputeFieldsList,
-  ResolvePolymorphicTargetEntity,
-  BuildPolymorphicCompositeKey,
-  PolymorphicCacheKey,
-  BatchResolvePolymorphicRecordNames
-} from '../utils/record.util';
-import { AggregateField } from '../utils/aggregate-field.util';
 import {
   MJUserViewEntityExtended,
   ViewInfo,
@@ -47,11 +75,15 @@ import {
   UserInfoEngine,
   MJUserViewEntity_IColumnFormat as ColumnFormat,
   MJUserViewEntity_IColumnTextStyle as ColumnTextStyle,
+  MJUserViewEntity_IColumnConditionalRule as ColumnConditionalRule,
   MJUserViewEntity_IGridAggregatesConfig as ViewGridAggregatesConfig,
   MJUserViewEntity_IGridAggregate as ViewGridAggregate
 } from '@memberjunction/core-entities';
 import {
   ColDef,
+  CellClassParams,
+  CellStyle,
+  ColumnState,
   GridReadyEvent,
   RowClickedEvent,
   GridApi,
@@ -70,15 +102,35 @@ import {
   ICellRendererParams,
   IDatasource,
   IGetRowsParams,
-  GridOptions
+  GridOptions,
+  CellValueChangedEvent,
+  CellContextMenuEvent,
+  CellKeyDownEvent,
+  FullWidthCellKeyDownEvent,
+  IRowNode
 } from 'ag-grid-community';
-// Use the existing HighlightUtil from entity-viewer package
-import { HighlightUtil } from '../utils/highlight.util';
+import { ApplyHostColumnOptions, HostColumnFormat } from './host-column-options';
+import { BuildFilterFields, CollectFilterFieldNames } from '../utils/filter-fields.util';
+import {
+  BuildUserFilterWhereClause,
+  ComposeExtraFilter,
+  RemoveTopLevelCondition,
+  UserFilterChips
+} from '../utils/user-filter.util';
+import { FilterBuilderConfig, FilterFieldInfo } from '@memberjunction/ng-filter-builder';
+import { type CompositeFilterDescriptor } from '@memberjunction/core';
+import { MJFilterPopoverComponent, AppliedFilter } from '@memberjunction/ng-ui-components';
+import {
+  GridContextMenuActionEvent,
+  GridContextMenuMode,
+} from './grid-context-menu/grid-context-menu.component';
+import { MjGridFkCellEditorComponent } from './grid-fk-cell-editor/grid-fk-cell-editor.component';
 import {
   GridSelectionMode,
   GridEditMode,
   GridLinesMode,
   GridColumnConfig,
+  GridColumnType,
   GridToolbarConfig,
   GridToolbarButton,
   DataGridSortState,
@@ -94,7 +146,8 @@ import {
   EntityActionConfig,
   GridVisualConfig,
   DEFAULT_VISUAL_CONFIG,
-  ForeignKeyClickEvent
+  ForeignKeyClickEvent,
+  GridColumnPinChangeEvent
 } from './models/grid-types';
 import {
   BeforeRowSelectEventArgs,
@@ -191,6 +244,37 @@ const ROW_NUMBER_FIELD = '__rowNumber';
  */
 const AUTO_WIDTH_FLEX_WEIGHT = 1000;
 
+/**
+ * `SortChangedEvent.source` values that mean the user sorted: a header click (AG Grid's
+ * `progressSort`) or a column/context menu. Every other source is the grid reacting to data or
+ * state it was given.
+ */
+const USER_SORT_SOURCES: ReadonlySet<string> = new Set(['uiColumnSorted', 'columnMenu', 'contextMenu']);
+
+/** Minimum heatmap cell tint opacity percentage so low-end matched cells remain visibly tinted. */
+const HEATMAP_MIN_INTENSITY_PCT = 10;
+/** Additional heatmap tint opacity span (10%..45%) keeping cell text legible across light and dark themes. */
+const HEATMAP_INTENSITY_RANGE_PCT = 35;
+/** Inline sparkline SVG viewport width in pixels inside a standard grid cell. */
+const SPARKLINE_SVG_WIDTH_PX = 64;
+/** Inline sparkline SVG viewport height in pixels matching compact row height. */
+const SPARKLINE_SVG_HEIGHT_PX = 18;
+/** Inner padding in pixels preventing sparkline stroke clipping at top/bottom bounds. */
+const SPARKLINE_SVG_PAD_PX = 2;
+/** Valid semantic tone tokens accepted by conditional formatting CSS classes. */
+const VALID_CONDITIONAL_TONES: ReadonlySet<GridConditionalFormatTone> = new Set([
+  'brand',
+  'success',
+  'warning',
+  'error',
+  'info',
+]);
+
+/**
+ * @deprecated For entity views and general grid surfaces, use `<mj-entity-viewer>` / `<mj-data-viewer>`
+ * backed by `@memberjunction/display-core` (`GridController`). Kept exported solely for backwards
+ * compatibility with existing CodeGen-generated related-entity form tabs until CodeGen migrates them.
+ */
 @Component({
   standalone: false,
   selector: 'mj-entity-data-grid',
@@ -208,7 +292,7 @@ const AUTO_WIDTH_FLEX_WEIGHT = 1000;
     ])
   ]
 })
-export class EntityDataGridComponent extends BaseAngularComponent implements OnInit, OnDestroy  {
+export class EntityDataGridComponent extends BaseAngularComponent implements OnInit, OnChanges, OnDestroy  {
   // ========================================
   // Data Source Inputs (RunViewParams-based)
   // ========================================
@@ -358,6 +442,9 @@ export class EntityDataGridComponent extends BaseAngularComponent implements OnI
    */
   @Input() ExportDataProvider: (() => Promise<Record<string, unknown>[]>) | null = null;
 
+  /** Dialog provider. Request a projection only when no existing output needs complete rows. */
+  @Input() ListDataProvider: ((project: boolean) => Promise<ViewingRecord[]>) | null = null;
+
   /** True while an export is fetching the full result set via ExportDataProvider. */
   public IsPreparingExport: boolean = false;
 
@@ -504,12 +591,27 @@ export class EntityDataGridComponent extends BaseAngularComponent implements OnI
 
   private _gridState: ViewGridState | null = null;
   /**
+   * Explicit `[GridState]` passed by the host. Mirroring `_columnsFromHost`, a host-supplied
+   * grid state must survive `Params` filter churn on the same entity (where Angular skips
+   * `set GridState` because the object reference is unchanged, while `onParamsChanged()` runs).
+   */
+  private _hostGridState: ViewGridState | null = null;
+  private _gridStateFromHost: boolean = false;
+  /**
+   * Explicit `[AggregatesConfig]` passed by the host, preserved across same-entity `Params` churn.
+   */
+  private _hostAggregatesConfig: ViewGridAggregatesConfig | null = null;
+  private _aggregatesConfigFromHost: boolean = false;
+  /**
    * Grid state from a User View - controls columns, widths, order, sort
    * When provided, this takes precedence over auto-generated columns
    */
   @Input()
   set GridState(value: ViewGridState | null) {
     const previousValue = this._gridState;
+    this._hostGridState = value;
+    this._gridStateFromHost = value != null;
+    this._gridStateFromUserDefault = false;
     this._gridState = value;
     if (value !== previousValue) {
       if (value) {
@@ -524,6 +626,46 @@ export class EntityDataGridComponent extends BaseAngularComponent implements OnI
   get GridState(): ViewGridState | null {
     return this._gridState;
   }
+
+  private _pinnedLeftFields: string[] = [];
+  private _pinnedRightFields: string[] = [];
+  private _conditionalFormatRules: GridConditionalFormatRule[] = [];
+  private lastAppliedPinSignature = '|';
+  private lastAppliedFormatRulesSignature = '[]';
+  private conditionalFormatBounds = new Map<string, { Min: number; Max: number }>();
+
+  /** Column field names pinned to the left edge (case-insensitive match). */
+  @Input()
+  set PinnedLeftFields(value: string[]) {
+    this._pinnedLeftFields = Array.isArray(value) ? value : [];
+    this.syncPinningIfChanged();
+  }
+  get PinnedLeftFields(): string[] {
+    return this._pinnedLeftFields;
+  }
+
+  /** Column field names pinned to the right edge (case-insensitive match). */
+  @Input()
+  set PinnedRightFields(value: string[]) {
+    this._pinnedRightFields = Array.isArray(value) ? value : [];
+    this.syncPinningIfChanged();
+  }
+  get PinnedRightFields(): string[] {
+    return this._pinnedRightFields;
+  }
+
+  /** Declarative conditional formatting rules evaluated on rendered cells via GridConditionalFormatEngine. */
+  @Input()
+  set ConditionalFormatRules(value: GridConditionalFormatRule[]) {
+    this._conditionalFormatRules = Array.isArray(value) ? value : [];
+    this.syncConditionalFormattingIfChanged();
+  }
+  get ConditionalFormatRules(): GridConditionalFormatRule[] {
+    return this._conditionalFormatRules;
+  }
+
+  /** Emitted when a column's pin side changes from inside the grid (e.g. header context menu). */
+  @Output() ColumnPinChange = new EventEmitter<GridColumnPinChangeEvent>();
 
   private _allowColumnReorder: boolean = true;
   @Input()
@@ -614,6 +756,39 @@ export class EntityDataGridComponent extends BaseAngularComponent implements OnI
     return this._showSearch;
   }
 
+  private _showFilterButton: boolean = false;
+  /**
+   * Shows a Filter button next to Search that lets the user narrow the rows with a filter
+   * builder. Off by default; the user's filter is always combined with the host's
+   * `Params.ExtraFilter`, never replacing it. Not shown for grids fed by `[Data]`.
+   */
+  @Input()
+  set ShowFilterButton(value: boolean) {
+    this._showFilterButton = value;
+  }
+  get ShowFilterButton(): boolean {
+    return this._showFilterButton;
+  }
+
+  private _userFilter: CompositeFilterDescriptor | null = null;
+  /**
+   * The user's filter, within the host's scope. Session state: the grid does not persist it.
+   * A host that wants to keep it binds this and {@link UserFilterChange}.
+   */
+  @Input()
+  set UserFilter(value: CompositeFilterDescriptor | null) {
+    const next = value?.filters?.length ? value : null;
+    if (this.sameUserFilter(next)) return;
+    this._userFilter = next;
+    void this.reloadForUserFilter();
+  }
+  get UserFilter(): CompositeFilterDescriptor | null {
+    return this._userFilter;
+  }
+
+  /** Emits when the user applies, edits, removes or clears their filter. */
+  @Output() UserFilterChange = new EventEmitter<CompositeFilterDescriptor | null>();
+
   // ========================================
   // Selection Inputs
   // ========================================
@@ -681,6 +856,34 @@ export class EntityDataGridComponent extends BaseAngularComponent implements OnI
     return this._allowDelete;
   }
 
+  private _allowCellFocus: boolean = false;
+  /** Enables AG Grid cell focus ring and arrow/tab/Enter/j/k keyboard navigation when true. */
+  @Input()
+  set AllowCellFocus(value: boolean) {
+    this._allowCellFocus = value;
+  }
+  get AllowCellFocus(): boolean {
+    return this._allowCellFocus;
+  }
+
+  private _enableInlineEdit: boolean = false;
+  /** Enables FLS/PK/Encrypt/AllowUpdateAPI-gated inline editing and FK lookup cell editors. */
+  @Input()
+  set EnableInlineEdit(value: boolean) {
+    if (this._enableInlineEdit !== value) {
+      this._enableInlineEdit = value;
+      if (this._entityInfo) {
+        this.buildAgColumnDefs();
+      }
+    }
+  }
+  get EnableInlineEdit(): boolean {
+    return this._enableInlineEdit;
+  }
+
+  /** Controls whether the floating bulk action bar renders when grid rows are selected. */
+  @Input() ShowBulkActionBar: boolean = false;
+
   // ========================================
   // Display Inputs
   // ========================================
@@ -699,10 +902,58 @@ export class EntityDataGridComponent extends BaseAngularComponent implements OnI
     return typeof this._height === 'number' ? 'inline' : 'default';
   }
 
+  private _density: GridDensityMode = 'comfortable';
+  /**
+   * Grid row density mode (`'compact' | 'comfortable' | 'spacious'`).
+   * Updating Density automatically adjusts {@link RowHeight} via `GRID_DENSITY_ROW_HEIGHT`.
+   */
+  @Input()
+  set Density(value: GridDensityMode) {
+    if (value && value !== this._density) {
+      this._density = value;
+      this.RowHeight = GRID_DENSITY_ROW_HEIGHT[value];
+    }
+  }
+  get Density(): GridDensityMode {
+    return this._density;
+  }
+
+  /**
+   * Whether to render the Compact / Comfortable / Spacious density segmented control inside the grid toolbar.
+   * Defaults to `false` for standalone/embedded grids; enabled by default inside `GridViewRendererComponent`.
+   */
+  @Input() ShowDensitySelector: boolean = false;
+
+  /** Emitted when the user picks a row density mode from the grid toolbar segmented control. */
+  @Output() DensityChange = new EventEmitter<GridDensityMode>();
+
+  /** Ordered row density choices rendered in the grid toolbar segmented control. */
+  public readonly DensityOptions: ReadonlyArray<{ Mode: GridDensityMode; Label: string; ShortLabel: string }> = [
+    { Mode: 'compact', Label: 'Compact', ShortLabel: 'S' },
+    { Mode: 'comfortable', Label: 'Comfortable', ShortLabel: 'M' },
+    { Mode: 'spacious', Label: 'Spacious', ShortLabel: 'L' },
+  ];
+
+  /** Updates row density & row height immediately and emits {@link DensityChange}. */
+  public OnDensitySelected(mode: GridDensityMode): void {
+    const targetRowHeight = GRID_DENSITY_ROW_HEIGHT[mode];
+    if (this._density === mode && this._rowHeight === targetRowHeight) {
+      return;
+    }
+    this._density = mode;
+    this.RowHeight = targetRowHeight;
+    this.DensityChange.emit(mode);
+    this.cdr.markForCheck();
+  }
+
   private _rowHeight: number = 40;
   @Input()
   set RowHeight(value: number) {
-    this._rowHeight = value;
+    if (this._rowHeight !== value) {
+      this._rowHeight = value;
+      this.gridApi?.setGridOption('rowHeight', value);
+      this.gridApi?.resetRowHeights();
+    }
   }
   get RowHeight(): number {
     return this._rowHeight;
@@ -1135,7 +1386,10 @@ export class EntityDataGridComponent extends BaseAngularComponent implements OnI
       AddinEnabled: this._excelAddinEnabled,
       SavedViewID: this.effectiveSavedViewID,
       EntityID: this._entityInfo?.ID ?? null,
-      ExtraFilter: this._params?.ExtraFilter ?? null,
+      // A user filter scopes the grid like a host filter does, so the workbook cannot be the whole entity.
+      ExtraFilter: this.userFilterWhereClause
+        ? ComposeExtraFilter(this.hostExtraFilterText(this._params?.ExtraFilter), this.userFilterWhereClause) ?? null
+        : this._params?.ExtraFilter ?? null,
       AlternateBaseView: this._alternateBaseView ?? this._params?.AlternateBaseView ?? null,
     });
   }
@@ -1425,6 +1679,8 @@ export class EntityDataGridComponent extends BaseAngularComponent implements OnI
    */
   @Input()
   set AggregatesConfig(value: ViewGridAggregatesConfig | null) {
+    this._hostAggregatesConfig = value;
+    this._aggregatesConfigFromHost = value != null;
     this._aggregatesConfig = value;
   }
   get AggregatesConfig(): ViewGridAggregatesConfig | null {
@@ -1809,6 +2065,9 @@ export class EntityDataGridComponent extends BaseAngularComponent implements OnI
     recordIds: string[];
   }>();
 
+  /** Dialog-only event. Unlike the public full-record events, these rows can be keys and labels only. */
+  @Output() ListDialogRequested = new EventEmitter<{ Entity: EntityInfo; Records: ViewingRecord[]; Projected: boolean }>();
+
   // Entity Action Events
   /**
    * Emitted when entity actions need to be loaded.
@@ -2092,19 +2351,77 @@ export class EntityDataGridComponent extends BaseAngularComponent implements OnI
     }
   }
   /**
+   * Matches permission/authorization refusals returned by MJCore/MJServer/database
+   * providers (e.g. "does not have read permissions on ...", "permission denied for ...",
+   * "Unauthorized", "Forbidden") where retrying cannot succeed.
+   */
+  private static readonly permissionErrorPattern =
+    /\b(does not have[^.;\n]{0,40}\bpermissions?\b|do not have[^.;\n]{0,40}\bpermissions?\b|don't have[^.;\n]{0,40}\bpermissions?\b|do not have access|don't have access|permission denied|permissions? (?:was|were) denied|access denied|not authorized|unauthorized|forbidden|insufficient permissions?)\b/i;
+
+  /**
+   * True when the last load error represents a permission/authorization refusal
+   * where retrying cannot succeed.
+   */
+  public get IsPermissionError(): boolean {
+    if (!this._errorMessage) return false;
+    return EntityDataGridComponent.permissionErrorPattern.test(this._errorMessage);
+  }
+
+  /**
+   * Title shown in the error empty-state. Distinguishes permission refusals
+   * from transient server/network load failures.
+   */
+  public get ErrorStateTitle(): string {
+    return this.IsPermissionError ? 'Access denied' : "Couldn't load this data";
+  }
+
+  /**
+   * Font Awesome icon shown in the error empty-state.
+   */
+  public get ErrorStateIcon(): string {
+    return this.IsPermissionError ? 'fa-solid fa-lock' : 'fa-solid fa-triangle-exclamation';
+  }
+
+  /**
+   * Empty-state variant for the error banner. Uses `warning` for permission
+   * refusals so they do not read as broken server faults, and `error` otherwise.
+   */
+  public get ErrorStateVariant(): MJEmptyStateVariant {
+    return this.IsPermissionError ? 'warning' : 'error';
+  }
+
+  /**
+   * Retry button label shown in the error empty-state. Empty for permission
+   * refusals so `<mj-empty-state>` hides the Retry button.
+   */
+  public get ErrorStateActionText(): string {
+    return this.IsPermissionError ? '' : 'Retry';
+  }
+
+  /**
    * Human-first message for the error empty-state. Users see what happened and
    * what to do; the raw error rides along as a de-emphasized parenthetical so a
    * screenshot still carries the detail support needs.
    */
   get FriendlyErrorMessage(): string {
+    if (this.IsPermissionError) {
+      const friendly = "You don't have permission to view this data. Contact your administrator if you need access.";
+      return `${friendly} (Detail: ${this._errorMessage})`;
+    }
     const friendly = 'The server may be busy or briefly unreachable — retrying usually fixes this.';
     return this._errorMessage ? `${friendly} (Detail: ${this._errorMessage})` : friendly;
   }
   totalRowCount: number = 0;  // case-violation-ok-legacy-back-compat: the PascalCase name is already taken in this scope
   private _loadDataPromise: Promise<void> | null = null;
+  private _paramsVersion: number = 0;
+  private _inFlightParamsVersion: number = -1;
+  private _loadSequence: number = 0;
+  private _pendingReload: boolean = false;
+  private _pendingReloadIsAutoRefresh: boolean = false;
 
   // Cleanup
   private destroy$ = new Subject<void>();
+  private destroyed = false;
   private refreshSubject = new Subject<void>();
   private statesSaveSubject = new Subject<void>();
   private statePersistSubject = new Subject<ViewGridState>();
@@ -2206,7 +2523,77 @@ export class EntityDataGridComponent extends BaseAngularComponent implements OnI
     private exportService: ExportService,
     private ngZone: NgZone
   ) {
-  super();}
+    super();
+    RegisterAgentComponent(GridAgent({
+      EntityName: () => this.EntityInfoName,
+      Identity: () => JSON.stringify([this.EntityInfo?.ID, this.effectiveSavedViewID, this.agentRowsRevision,
+        this.FilterText, this.PagerPageNumber, this._sortState]),
+      PersistsSort: () => this.AutoPersistState || this.GridStateChanged.observed || this.AfterSort.observed,
+      Ready: () => !!this.gridApi && !this.gridApi.isDestroyed() && !this.Loading &&
+        !this._errorMessage && !!this.EntityInfo && !this.gridApi.getEditingCells().length,
+      Columns: () => this.agentColumns(),
+      RowCount: () => this.gridApi?.getDisplayedRowCount() ?? 0,
+      NameReader: () => this.agentNameReader(),
+      SelectionCount: () => this.SelectedRowCount,
+      CanSelect: () => this.SelectionMode !== 'none',
+      CanOpen: () => this.EditMode === 'none' && (this.AfterRowDoubleClick.observed ||
+        (this.AutoNavigate && this.NavigateOnDoubleClick && this.NavigationRequested.observed)),
+      CanSearch: () => this.ShowToolbar && this.ShowSearch,
+      HasSearch: () => !!this.FilterText,
+      Search: text => { this.FilterText = text; this.cdr.markForCheck(); },
+      Sort: (field, direction) => this.applyUserInitiatedSort(field, direction),
+      Activate: (index, open) => this.activateDisplayedRow(index, open)
+    }));
+  }
+
+  private agentRowsRevision = 0;
+
+  /** Only trust our plain string renderer. A replacement may mask or transform the value. */
+  private readonly plainTextRenderers = new WeakSet<object>();
+
+  private agentNameReader(): DisplayNameReader | null {
+    const api = this.gridApi;
+    const name = ReadableNameField(this.EntityInfo, this.CurrentGridUser);
+    if (!api || !name) return null;
+    const column = api.getAllDisplayedColumns().find(c => c.getColId() === name);
+    const def = column?.getColDef();
+    if (!def || def.field !== name || def.valueGetter || def.cellRendererSelector ||
+        !this.plainTextRenderers.has(def.cellRenderer)) return null;
+    return index => {
+      const rowNode = api.getDisplayedRowAtIndex(index);
+      if (!rowNode?.data || rowNode.group || !this._rowDataMap.has(rowNode.data.__pk)) return null;
+      const text = api.getCellValue<string>({ rowNode, colKey: name, useFormatter: true });
+      return typeof text === 'string' && text !== rowNode.data.__pk ? text : null;
+    };
+  }
+
+  private agentColumns() {
+    const entity = this.EntityInfo;
+    const user = this.CurrentGridUser;
+    if (!entity || !user) return [];
+    const displayed = this.gridApi?.getAllDisplayedColumns() ?? [];
+    return this.filterToSortableFields(displayed, col => col.getColId())
+      .filter(col => col.getColDef().field === col.getColId())
+      .map(col => ({
+        field: col.getColId(),
+        sortable: this.AllowSorting && col.isSortable(),
+        sort: col.getSort() ?? null
+      }));
+  }
+
+  private activateDisplayedRow(index: number, open: boolean): boolean {
+    const node = this.gridApi?.getDisplayedRowAtIndex(index);
+    const key = node?.data?.__pk;
+    if (!node || typeof key !== 'string' || !this._rowDataMap.has(key)) return false;
+    if (open) return this.dispatchRowDoubleClick(key, new MouseEvent('dblclick'));
+    if (!node.selectable || this.SelectionMode === 'none') return false;
+    return this.dispatchRowClick(key, new MouseEvent('click'), () => {
+      if (this.gridApi?.getDisplayedRowAtIndex(index) !== node) return false;
+      this.gridApi.ensureIndexVisible(index);
+      node.setSelected(true, true);
+      return !!node.isSelected();
+    });
+  }
 
   // ========================================
   // Lifecycle Hooks
@@ -2220,7 +2607,17 @@ export class EntityDataGridComponent extends BaseAngularComponent implements OnI
     this.updateAgRowSelection();
   }
 
+  ngOnChanges(changes: SimpleChanges): void {
+    if (changes['PinnedLeftFields'] || changes['PinnedRightFields']) {
+      this.syncPinningIfChanged();
+    }
+    if (changes['ConditionalFormatRules']) {
+      this.syncConditionalFormattingIfChanged();
+    }
+  }
+
   ngOnDestroy(): void {
+    this.destroyed = true;
     // Flush any pending state persistence immediately before destroying
     this.EnsurePendingChangesSaved();
     if (this._patchedRowClearTimer) {
@@ -2447,15 +2844,48 @@ export class EntityDataGridComponent extends BaseAngularComponent implements OnI
   }
 
   /**
+   * Restores host-bound `[GridState]` and `[AggregatesConfig]` after `onParamsChanged()` resolves
+   * `this._entityInfo`, ensuring same-entity filter/param churn preserves custom columns and
+   * aggregates while cross-entity switches do not leak Entity A's state onto Entity B.
+   */
+  private restoreHostGridAndAggregateInputs(previousEntityName: string | null): void {
+    const entityChanged = Boolean(
+      previousEntityName && this._entityInfo && previousEntityName !== this._entityInfo.Name
+    );
+    if (this._gridStateFromHost && this._hostGridState) {
+      const settings = this._hostGridState.columnSettings;
+      const matchesEntityColumns = Boolean(
+        this._entityInfo &&
+        settings?.length &&
+        settings.some(col =>
+          this._entityInfo!.Fields.some(f => f.Name.toLowerCase() === col.Name.toLowerCase())
+        )
+      );
+      if (!entityChanged || matchesEntityColumns) {
+        this._gridState = this._hostGridState;
+        this._gridStateFromUserDefault = false;
+      }
+    }
+    if (this._aggregatesConfigFromHost && this._hostAggregatesConfig && !entityChanged) {
+      this._aggregatesConfig = this._hostAggregatesConfig;
+    }
+  }
+
+  /**
    * Called when Params input changes. Handles loading view entity metadata
    * and triggering data load if allowed.
    */
   private async onParamsChanged(): Promise<void> {
+    const paramsVersion = ++this._paramsVersion;
+    this._loadSequence++;
+
     if (!this._params) {
       // Params cleared - reset view entity
       this._viewEntity = null;
       return;
     }
+
+    const previousEntityName = this._entityInfo?.Name ?? null;
 
     // Suppress persistence during view transition to prevent old view's state
     // from being saved to the new view's storage
@@ -2467,6 +2897,7 @@ export class EntityDataGridComponent extends BaseAngularComponent implements OnI
     // Reset internal grid state when params change - this ensures we don't
     // carry over column/sort settings from a previous view when switching views
     this._gridState = null;
+    this._gridStateFromUserDefault = false;
     this._sortState = [];
 
     // Reset aggregates when switching views - don't carry over from previous view
@@ -2485,6 +2916,7 @@ export class EntityDataGridComponent extends BaseAngularComponent implements OnI
         // ViewEntity was provided directly
         this._viewEntity = this._params.ViewEntity as MJUserViewEntityExtended;
         this._entityInfo = this.getEntityInfoFromViewEntity(this._viewEntity);
+        this.restoreHostGridAndAggregateInputs(previousEntityName);
         this.applyViewEntitySettings();
       } else if (this._params.ViewID) {
         // Load view entity by ID from engine
@@ -2493,9 +2925,14 @@ export class EntityDataGridComponent extends BaseAngularComponent implements OnI
           this._viewEntity = cachedView;
         } else {
           // View not in cache - use ViewInfo (which also uses engine)
-          this._viewEntity = await ViewInfo.GetViewEntity(this._params.ViewID);
+          const loadedView = await ViewInfo.GetViewEntity(this._params.ViewID);
+          if (paramsVersion !== this._paramsVersion) {
+            return;
+          }
+          this._viewEntity = loadedView;
         }
         this._entityInfo = this.getEntityInfoFromViewEntity(this._viewEntity);
+        this.restoreHostGridAndAggregateInputs(previousEntityName);
         this.applyViewEntitySettings();
       } else if (this._params.ViewName) {
         // Load view entity by name from engine
@@ -2504,15 +2941,21 @@ export class EntityDataGridComponent extends BaseAngularComponent implements OnI
           this._viewEntity = cachedView;
         } else {
           // View not in cache - use ViewInfo (which also uses engine)
-          this._viewEntity = await ViewInfo.GetViewEntityByName(this._params.ViewName);
+          const loadedView = await ViewInfo.GetViewEntityByName(this._params.ViewName);
+          if (paramsVersion !== this._paramsVersion) {
+            return;
+          }
+          this._viewEntity = loadedView;
         }
         this._entityInfo = this.getEntityInfoFromViewEntity(this._viewEntity);
+        this.restoreHostGridAndAggregateInputs(previousEntityName);
         this.applyViewEntitySettings();
       } else if (this._params.EntityName) {
         // Dynamic view - just get entity metadata
         this._viewEntity = null;
         const md = this.ProviderToUse;
         this._entityInfo = md.Entities.find(e => e.Name === this._params!.EntityName) || null;
+        this.restoreHostGridAndAggregateInputs(previousEntityName);
 
         // Reset columns to force regeneration from metadata when switching to dynamic view.
         // This ensures we don't carry over column config from a previous saved view.
@@ -2527,8 +2970,8 @@ export class EntityDataGridComponent extends BaseAngularComponent implements OnI
           this._columns = [];
         }
 
-        // For dynamic views, try to load user's saved defaults
-        if (this._entityInfo && this._autoPersistState) {
+        // For dynamic views, try to load user's saved defaults (only when host did not supply GridState)
+        if (this._entityInfo && this._autoPersistState && !this._gridState) {
           this.loadUserDefaultGridState(this._entityInfo.Name);
         }
       }
@@ -2548,6 +2991,12 @@ export class EntityDataGridComponent extends BaseAngularComponent implements OnI
       // Rebuild AG Grid column definitions to reflect the new view's settings
       this.buildAgColumnDefs();
 
+      // Synchronize _sortState from [GridState] or [Params.OrderBy] now that _entityInfo is known
+      this.syncSortStateFromInputs();
+      if (this.gridApi && !this.gridApi.isDestroyed()) {
+        this.applySortStateToGrid();
+      }
+
       // If the parent already supplied external [Data] BEFORE [Params] resolved the entity,
       // the earlier processData() ran with a null _entityInfo and produced rows with no field
       // values (empty cells). This happens when the grid is dynamic-mounted by the view-type
@@ -2566,20 +3015,33 @@ export class EntityDataGridComponent extends BaseAngularComponent implements OnI
       // reflects the final AllowLoad value.
       if (this._autoRefreshOnParamsChange) {
         await Promise.resolve();
+        if (paramsVersion !== this._paramsVersion) {
+          return;
+        }
         if (this._allowLoad) {
           await this.loadData(false);
+        } else if (this.effectiveAggregatesConfig?.expressions?.length) {
+          // Host manages row loading (`[AllowLoad]="false"`, e.g. GridViewRendererComponent inside
+          // EntityViewerComponent); re-evaluate aggregates against the updated Params so cards and
+          // footer summaries stay synchronized with filter changes instead of vanishing.
+          void this.RefreshAggregates();
         }
       }
     } catch (error) {
+      if (paramsVersion !== this._paramsVersion) {
+        return;
+      }
       this.errorMessage = error instanceof Error ? error.message : 'Failed to load view';
       this.cdr.detectChanges();
     } finally {
-      // Re-enable persistence now that the new view is fully loaded
-      this._suppressPersist = false;
-      // Entity is resolved by now — self-load its actions if auto-load is enabled.
-      void this.maybeAutoLoadEntityActions();
-      void this.resolveCommunicationSupport();
-      void this.resolveExcelAddinAvailability();
+      if (paramsVersion === this._paramsVersion) {
+        // Re-enable persistence now that the new view is fully loaded
+        this._suppressPersist = false;
+        // Entity is resolved by now — self-load its actions if auto-load is enabled.
+        void this.maybeAutoLoadEntityActions();
+        void this.resolveCommunicationSupport();
+        void this.resolveExcelAddinAvailability();
+      }
     }
   }
 
@@ -2769,8 +3231,7 @@ export class EntityDataGridComponent extends BaseAngularComponent implements OnI
     // Only apply sort state if:
     // 1. No explicit OrderBy in Params
     // 2. No sort already set via gridState (either prop or from view)
-    const orderByValue = this._params?.OrderBy;
-    const hasExplicitOrderBy = orderByValue != null && (typeof orderByValue === 'string' ? orderByValue.trim().length > 0 : !!orderByValue.default);
+    const hasExplicitOrderBy = this.resolveOrderByParam(this._params?.OrderBy).trim().length > 0;
     const hasSortFromGridState = this._gridState?.sortSettings && this._gridState.sortSettings.length > 0;
 
     if (!hasExplicitOrderBy && !hasSortFromGridState && this._sortState.length === 0) {
@@ -2816,32 +3277,17 @@ export class EntityDataGridComponent extends BaseAngularComponent implements OnI
         this.gridApi.setGridOption('columnDefs', this.AgColumnDefs);
         // Refresh header to apply new header styles
         this.gridApi.refreshHeader();
+        // Explicitly synchronize column pinning (including `pinned: null` for unpinned columns)
+        this.applyPinningToGrid();
       }
 
-      // Apply sort if present - support multi-column sort
-      // Validate sort fields against current entity to prevent stale sort from a previous entity
-      if (this._gridState.sortSettings?.length && this.gridApi && !this.gridApi.isDestroyed()) {
-        const validSorts = this.filterToSortableFields(this._gridState.sortSettings, s => s.field);
-        this._sortState = validSorts.map((sortSetting, index) => ({
-          field: sortSetting.field,
-          direction: sortSetting.dir,
-          index: index
-        }));
-        // Apply directly — suppressSortEvents is already true for the whole operation
-        if (this.gridApi && !this.gridApi.isDestroyed()) {
-          const currentColumnState = this.gridApi.getColumnState();
-          if (currentColumnState) {
-            const columnState = currentColumnState.map(col => {
-              const sort = this._sortState.find(s => s.field === col.colId);
-              return {
-                ...col,
-                sort: sort ? sort.direction : null,
-                sortIndex: sort ? sort.index : null
-              };
-            });
-            this.gridApi.applyColumnState({ state: columnState });
-          }
-        }
+      // Synchronize _sortState regardless of whether gridApi is ready yet (on browser refresh,
+      // [GridState] arrives before OnGridReady, so _sortState must be populated before OnGridReady runs).
+      this.syncSortStateFromInputs();
+
+      // Apply sort if gridApi is already initialized (both non-empty and cleared states)
+      if (this.gridApi && !this.gridApi.isDestroyed()) {
+        this.applySortStateToGrid();
       }
 
       // Apply aggregates from GridState if present and fetch their values. Skipped for a state
@@ -2911,13 +3357,25 @@ export class EntityDataGridComponent extends BaseAngularComponent implements OnI
 
       const rv = RunView.FromMetadataProvider(this.ProviderToUse);
 
-      // Build the ExtraFilter from params or view entity
+      // Build the ExtraFilter / RunView target from params or view entity; do not fall back to
+      // stale WhereClause when params carry a dynamic Filter override, drop ViewID, or when the
+      // view uses runtime-compiled structured filters (which store a fail-closed `1 = 0` placeholder).
+      const hasDraftFilter = Boolean(this._params?.Filter);
+      const hasDynamicParams = this._params != null && !this._params.ViewID;
+      const useViewEntityForAggregates =
+        !this._params?.ExtraFilter &&
+        !hasDraftFilter &&
+        !hasDynamicParams &&
+        Boolean(this._viewEntity) &&
+        this.viewRequiresRuntimeFilterCompilation(this._viewEntity);
       let extraFilter: string | undefined;
       if (this._params?.ExtraFilter) {
         extraFilter = typeof this._params.ExtraFilter === 'string' ? this._params.ExtraFilter : this._params.ExtraFilter.default;
-      } else if (this._viewEntity?.WhereClause) {
+      } else if (!hasDraftFilter && !hasDynamicParams && !useViewEntityForAggregates && this._viewEntity?.WhereClause) {
         extraFilter = this._viewEntity.WhereClause;
       }
+      // Totals cover the same rows the grid shows.
+      extraFilter = ComposeExtraFilter(extraFilter, this.userFilterWhereClause);
 
       const alternateBaseView =
         this._alternateBaseView ||
@@ -2925,13 +3383,35 @@ export class EntityDataGridComponent extends BaseAngularComponent implements OnI
         this._viewEntity?.AlternateBaseView ||
         undefined;
 
-      const result = await rv.RunView({
-        EntityName: this._entityInfo.Name,
-        MaxRows: 0, // Only get aggregates, no row data
-        ExtraFilter: extraFilter,
+      const replaceViewWhereClause = Boolean(
+        this._params &&
+        !this._params.ViewID &&
+        !useViewEntityForAggregates &&
+        (hasDraftFilter || hasDynamicParams)
+      );
+      const aggregateParams = ViewerQueryPlanner.BuildAggregateParams({
+        EntityInfo: this._entityInfo,
+        ViewEntity: (this._params?.ViewEntity as MJUserViewEntityExtended | undefined) ?? this._viewEntity,
+        Properties: this._params?.Properties,
         AlternateBaseView: alternateBaseView,
-        Aggregates: aggregateExpressions
+        Filter: this._params?.Filter,
+        ExtraFilter: extraFilter,
+        ReplaceViewWhereClause: replaceViewWhereClause,
+        UserSearchString: this._params?.UserSearchString ?? (this._filterText || undefined),
+        HasDraftChanges: hasDraftFilter || hasDynamicParams,
+        Aggregates: aggregateExpressions,
       });
+      if (useViewEntityForAggregates && this._viewEntity && !aggregateParams.ViewID) {
+        if (this._viewEntity.ID) {
+          aggregateParams.ViewID = this._viewEntity.ID;
+        }
+        aggregateParams.ViewEntity = this._viewEntity;
+        delete aggregateParams.ExtraFilter;
+      } else if (this._params?.ViewID && !aggregateParams.ViewID) {
+        aggregateParams.ViewID = this._params.ViewID;
+      }
+
+      const result = await rv.RunView(aggregateParams);
 
       if (result.Success) {
         this.ngZone.run(() => {
@@ -2955,6 +3435,10 @@ export class EntityDataGridComponent extends BaseAngularComponent implements OnI
   /** @deprecated Use {@link RefreshAggregates}. */
   public async refreshAggregates(): Promise<void> {
     return this.RefreshAggregates();
+  }
+
+  private viewRequiresRuntimeFilterCompilation(view: MJUserViewEntityExtended | null | undefined): boolean {
+    return UserViewRequiresRuntimeFilterCompilation(view);
   }
 
   private onFilterTextChanged(): void {
@@ -3005,18 +3489,7 @@ export class EntityDataGridComponent extends BaseAngularComponent implements OnI
    * hidden entries forward so the saved preference stays complete.
    */
   private shouldShowField(field: EntityFieldInfo): boolean {
-    // Always exclude system fields
-    if (field.Name.startsWith('__mj_')) return false;
-
-    // Always exclude UUID primary keys (they're not useful to display)
-    if (field.IsPrimaryKey && field.SQLFullType?.toLowerCase() === 'uniqueidentifier') {
-      return false;
-    }
-
-    // Only show fields explicitly marked as DefaultInView
-    // This aligns with MJUserViewEntity.SetDefaultsFromEntity() behavior
-    // ensuring users see the same columns before and after saving a view
-    return field.DefaultInView === true;
+    return ColumnLayoutCore.ShouldShowField(field);
   }
 
   /**
@@ -3047,47 +3520,20 @@ export class EntityDataGridComponent extends BaseAngularComponent implements OnI
    * preference that mentions it intact.
    */
   private filterToExistingFields<T>(items: T[], nameOf: (item: T) => string): T[] {
-    const entity = this._entityInfo;
-    if (!entity) {
-      return items;
-    }
-    return items.filter(item => entity.Fields.some(f => f.Name === nameOf(item)));
+    return ColumnLayoutCore.FilterToExistingFields(items, this._entityInfo, nameOf);
   }
 
-  /**
-   * The same existence check, plus dropping fields the user cannot read — for SORT settings
-   * only. A denied field in ORDER BY is rejected outright by the server, so unlike a column it
-   * cannot be carried along harmlessly; the query would fail rather than degrade. A user also
-   * cannot meaningfully sort by a column they cannot see.
-   */
   private filterToSortableFields<T>(items: T[], nameOf: (item: T) => string): T[] {
-    const denied = this.deniedReadFieldsFor(this._entityInfo);
-    return this.filterToExistingFields(items, nameOf)
-      .filter(item => !denied.has(nameOf(item)?.trim().toLowerCase()));
+    return ColumnLayoutCore.FilterToSortableFields(
+      items,
+      this._entityInfo,
+      this.ProviderToUse?.CurrentUser,
+      nameOf
+    );
   }
 
-  /**
-   * Estimate an appropriate column width based on field metadata.
-   * Takes into account: metadata DefaultColumnWidth, header text length, data type, and field patterns.
-   */
   private estimateColumnWidth(field: EntityFieldInfo): number {
-    // Priority 1: Use metadata-defined width if set
-    if (field.DefaultColumnWidth && field.DefaultColumnWidth > 0) {
-      return field.DefaultColumnWidth;
-    }
-
-    // Calculate minimum width needed for header text
-    const headerText = field.DisplayName || field.Name;
-    const headerWidth = this.calculateHeaderWidth(headerText);
-
-    // Calculate estimated data width based on field type
-    const dataWidth = this.calculateDataWidth(field);
-
-    // Use the larger of header or data width, with bounds
-    const estimatedWidth = Math.max(headerWidth, dataWidth);
-
-    // Apply min/max bounds: minimum 80px, maximum 350px
-    return Math.max(Math.min(estimatedWidth, 350), 80);
+    return ColumnLayoutCore.EstimateColumnWidth(field);
   }
 
   /**
@@ -3251,6 +3697,10 @@ export class EntityDataGridComponent extends BaseAngularComponent implements OnI
       );
     }
 
+    this.applyInlineEditToColumnDefs(this.AgColumnDefs);
+    this.applyPinningToColumnDefs(this.AgColumnDefs);
+    this.applyConditionalFormattingToColumnDefs(this.AgColumnDefs);
+
     // Add row number column if enabled
     if (this._showRowNumbers && this.AgColumnDefs.length > 0) {
       this.AgColumnDefs.unshift({
@@ -3408,15 +3858,23 @@ export class EntityDataGridComponent extends BaseAngularComponent implements OnI
         // Adding it with hide:true keeps it out of the visible layout and CSV export while
         // making its values quick-filterable. (Server-side filtered grids additionally need
         // the field flagged IncludeInUserSearchAPI for the server to return matching rows.)
-        hide: colConfig.hidden === true
+        hide: colConfig.hidden === true,
+        pinned: colConfig.pinned ?? null
       };
 
       if (isAutoWidth) {
         this.registerAutoWidthColumn(colDef);
       }
 
-      // Add type-specific formatters with optional custom format
-      this.applyFieldFormatter(colDef, field, colConfig.format);
+      // Add type-specific formatters with optional custom format. A saved state that carries no
+      // format of its own falls back to the host's declared one, so a resize or sort (which saves
+      // the state) does not turn a host-typed number column back into a name-guessed currency.
+      const format = colConfig.format ?? (declared ? HostColumnFormat(declared) : undefined);
+      this.applyFieldFormatter(colDef, field, format, declared?.type);
+      // The host's formatter, classes and templates outlive a saved state too.
+      if (declared) {
+        ApplyHostColumnOptions(colDef, declared);
+      }
 
       cols.push(colDef);
     }
@@ -3449,7 +3907,8 @@ export class EntityDataGridComponent extends BaseAngularComponent implements OnI
       sortable: col.sortable !== false && this._allowSorting,
       filter: false,
       resizable: col.resizable !== false && this._allowColumnResize,
-      hide: col.visible === false
+      hide: col.visible === false,
+      pinned: col.pinned ?? (col.frozen ? col.frozen : null)
     };
 
     if (isAutoWidth) {
@@ -3463,9 +3922,12 @@ export class EntityDataGridComponent extends BaseAngularComponent implements OnI
         f.Name.toLowerCase() === col.field.toLowerCase()
       );
       if (field) {
-        this.applyFieldFormatter(colDef, field);
+        this.applyFieldFormatter(colDef, field, HostColumnFormat(col), col.type);
       }
     }
+
+    // Host options last, so they win over the field defaults.
+    ApplyHostColumnOptions(colDef, col);
 
     return colDef;
   }
@@ -3505,90 +3967,23 @@ export class EntityDataGridComponent extends BaseAngularComponent implements OnI
    * non-system, non-PK fields to give users something reasonable to start with.
    */
   private getDefaultFieldsFallback(entity: EntityInfo): EntityFieldInfo[] {
-    return entity.Fields
-      .filter(f =>
-        !f.Name.startsWith('__mj_') &&
-        !(f.IsPrimaryKey && f.SQLFullType?.toLowerCase() === 'uniqueidentifier') &&
-        (f.Length <= 500 || f.Length < 0)  // Exclude very long text unless nvarchar(max)
-      )
-      .slice(0, 10);
+    return ColumnLayoutCore.GetDefaultFieldsFallback(entity);
   }
 
-  /**
-   * Sort fields by importance for better default column ordering.
-   * Name fields first, then status/type, then other fields, with system fields last.
-   */
   private sortFieldsByImportance(fields: EntityFieldInfo[]): EntityFieldInfo[] {
-    return [...fields].sort((a, b) => {
-      const priorityA = this.getFieldPriority(a);
-      const priorityB = this.getFieldPriority(b);
-      return priorityA - priorityB;
-    });
+    return ColumnLayoutCore.SortFieldsByImportance(fields);
   }
 
-  private getFieldPriority(field: EntityFieldInfo): number {
-    const nameLower = field.Name.toLowerCase();
-
-    // Name fields first
-    if (field.IsNameField) return 0;
-    if (nameLower === 'name' || nameLower === 'title') return 1;
-
-    // Status and type fields are important
-    if (nameLower === 'status') return 2;
-    if (nameLower === 'type' || nameLower === 'category') return 3;
-
-    // Other name-like fields
-    if (nameLower.endsWith('name') && !nameLower.endsWith('typename')) return 4;
-
-    // Description fields
-    if (nameLower.includes('description')) return 5;
-
-    // Date fields
-    if (field.TSType === 'Date') return 50;
-
-    // Foreign keys (usually IDs pointing to other entities)
-    if (field.RelatedEntityID) return 60;
-
-    // Numbers
-    if (field.TSType === 'number') return 70;
-
-    // Booleans toward the end
-    if (field.TSType === 'boolean') return 80;
-
-    // Long text fields at the end
-    if ((field.Length > 500 || field.Length < 0)) return 90;
-
-    // System fields last (though they should be filtered out already)
-    if (field.Name.startsWith('__mj_')) return 100;
-
-    // Default priority
-    return 40;
+  private buildHeaderTooltip(field: EntityFieldInfo): string {
+    return ColumnLayoutCore.BuildHeaderTooltip(field);
   }
 
   /**
-   * Build a tooltip for the column header showing field details.
+   * @param declaredType The type a host column declared (`GridColumnConfig.type`). When set, it
+   * replaces the field-name guess for currency, so a `number` column named like `TotalEntries` is
+   * not rendered as money.
    */
-  private buildHeaderTooltip(field: EntityFieldInfo): string {
-    const parts: string[] = [];
-
-    // Show internal field name if different from display name
-    if (field.DisplayName && field.DisplayName !== field.Name) {
-      parts.push(`Field: ${field.Name}`);
-    }
-
-    // Show description if available
-    if (field.Description) {
-      parts.push(field.Description);
-    }
-
-    // Show type info
-    const typeInfo = field.Type + (field.Length && field.Length > 0 ? `(${field.Length})` : '');
-    parts.push(`Type: ${typeInfo}`);
-
-    return parts.join('\n');
-  }
-
-  private applyFieldFormatter(colDef: ColDef, field: EntityFieldInfo, customFormat?: ColumnFormat): void {
+  private applyFieldFormatter(colDef: ColDef, field: EntityFieldInfo, customFormat?: ColumnFormat, declaredType?: GridColumnType): void {
     // Store type info for use in cell renderer
     const fieldType = field.TSType;
     const fieldNameLower = field.Name.toLowerCase();
@@ -3596,11 +3991,14 @@ export class EntityDataGridComponent extends BaseAngularComponent implements OnI
     const vc = this.EffectiveVisualConfig;
 
     // Determine special field types using ExtendedType metadata first, then field name patterns as fallback
-    const isCurrency = customFormat?.type === 'currency' ||
-                       fieldNameLower.includes('amount') ||
-                       fieldNameLower.includes('price') ||
-                       fieldNameLower.includes('cost') ||
-                       fieldNameLower.includes('total');
+    // An explicit format type or host-declared type decides; the name guess runs only without one.
+    const explicitType = customFormat?.type && customFormat.type !== 'auto' ? customFormat.type : declaredType;
+    const isCurrency = explicitType
+      ? explicitType === 'currency'
+      : fieldNameLower.includes('amount') ||
+        fieldNameLower.includes('price') ||
+        fieldNameLower.includes('cost') ||
+        fieldNameLower.includes('total');
     // Use ExtendedType='Email' from metadata, fallback to field name pattern
     const isEmail = extendedType === 'email' ||
                     (!extendedType && fieldNameLower.includes('email'));
@@ -3670,6 +4068,11 @@ export class EntityDataGridComponent extends BaseAngularComponent implements OnI
       }
     }
 
+    // Apply User View GridState columnSettings[].format.conditionalRules via colDef.cellStyle
+    if (customFormat?.conditionalRules?.length) {
+      this.applyColumnConditionalRules(colDef, customFormat.conditionalRules);
+    }
+
     // Use cellRenderer for highlighting support and enhanced formatting
     colDef.cellRenderer = (params: ICellRendererParams) => {
       if (params.value === null || params.value === undefined) {
@@ -3733,7 +4136,7 @@ export class EntityDataGridComponent extends BaseAngularComponent implements OnI
         const escapedRelatedEntityName = relatedEntityName ? HighlightUtil.escapeHtml(relatedEntityName) : '';
 
         // Build data attributes for the click handler
-        const dataAttrs = `data-related-entity-id="${escapedRelatedEntityId}" data-record-id="${fkValue}" data-field-name="${escapedFieldName}"${relatedEntityName ? ` data-related-entity-name="${escapedRelatedEntityName}"` : ''}`;
+        const dataAttrs = `data-related-entity-id="${escapedRelatedEntityId}" data-record-id="${HighlightUtil.escapeHtml(fkValue)}" data-field-name="${escapedFieldName}"${relatedEntityName ? ` data-related-entity-name="${escapedRelatedEntityName}"` : ''}`;
 
         // Apply highlighting if filter text is set
         const displayText = this._filterText
@@ -3844,10 +4247,10 @@ export class EntityDataGridComponent extends BaseAngularComponent implements OnI
         // URL formatting
         else if (isUrl && vc.clickableUrls) {
           let url = String(params.value);
-          if (url && !url.startsWith('http')) {
+          if (url && !/^https?:\/\//i.test(url)) {
             url = 'https://' + url;
           }
-          const displayUrl = url.replace(/^https?:\/\//, '').replace(/\/$/, '');
+          const displayUrl = url.replace(/^https?:\/\//i, '').replace(/\/$/, '');
           const escapedDisplay = HighlightUtil.escapeHtml(displayUrl);
           if (this._filterText) {
             const highlighted = HighlightUtil.highlight(displayUrl, this._filterText, true);
@@ -3867,7 +4270,7 @@ export class EntityDataGridComponent extends BaseAngularComponent implements OnI
       }
 
       // Build the span with optional style and class
-      const styleAttr = inlineStyle ? ` style="${inlineStyle}"` : '';
+      const styleAttr = inlineStyle ? ` style="${HighlightUtil.EscapeHtml(inlineStyle)}"` : '';
       const classAttr = extraClass ? ` class="${extraClass}"` : '';
 
       // Handle content that's already HTML (icons, etc.)
@@ -3885,6 +4288,10 @@ export class EntityDataGridComponent extends BaseAngularComponent implements OnI
 
       return `<span${classAttr}${styleAttr}>${HighlightUtil.escapeHtml(displayValue)}</span>`;
     };
+    if (!isForeignKey && !isEmail && !isPhone && !isUrl && !isImage && !isColor &&
+        !customFormat?.cellStyle && (!customFormat?.type || customFormat.type === 'auto')) {
+      this.plainTextRenderers.add(colDef.cellRenderer);
+    }
   }
 
   /**
@@ -3892,7 +4299,7 @@ export class EntityDataGridComponent extends BaseAngularComponent implements OnI
    */
   private wrapWithStyle(content: string, style: string): string {
     if (!style) return content;
-    return `<span style="${style}">${content}</span>`;
+    return `<span style="${HighlightUtil.EscapeHtml(style)}">${content}</span>`;
   }
 
 
@@ -3901,160 +4308,135 @@ export class EntityDataGridComponent extends BaseAngularComponent implements OnI
    * Build a CSS style string from a ColumnTextStyle object
    */
   private buildCssStyle(style: ColumnTextStyle): string {
-    const parts: string[] = [];
-    if (style.bold) parts.push('font-weight: bold');
-    if (style.italic) parts.push('font-style: italic');
-    if (style.underline) parts.push('text-decoration: underline');
-    if (style.color) parts.push(`color: ${style.color}`);
-    if (style.backgroundColor) parts.push(`background-color: ${style.backgroundColor}`);
-    return parts.join('; ');
+    return FieldFormatterCore.BuildCssStyle(style);
   }
 
-  /**
-   * Build a style object for AG Grid from a ColumnTextStyle object
-   */
   private buildStyleObject(style: ColumnTextStyle): Record<string, string> {
-    const obj: Record<string, string> = {};
-    if (style.bold) obj['fontWeight'] = 'bold';
-    if (style.italic) obj['fontStyle'] = 'italic';
-    if (style.underline) obj['textDecoration'] = 'underline';
-    if (style.color) obj['color'] = style.color;
-    if (style.backgroundColor) obj['backgroundColor'] = style.backgroundColor;
-    return obj;
+    return FieldFormatterCore.BuildStyleObject(style);
   }
 
+  private static readonly EMPTY_CONDITIONAL_TEXT_STYLE: CellStyle = {
+    fontWeight: '',
+    fontStyle: '',
+    textDecoration: '',
+    color: '',
+    backgroundColor: '',
+  };
+
   /**
-   * Format a value using custom ColumnFormat settings
+   * Attaches User View GridState `format.conditionalRules` to a column's `cellStyle` callback.
+   * Preserves any existing `cellStyle` and explicitly resets conditional style properties so
+   * recycled AG Grid cells never retain stale styling.
    */
-  /**
-   * Default rendering of a date-family cell. A `date` column is a calendar day that arrives as UTC
-   * midnight; a local-zone formatter would land on the previous day for every reader west of
-   * Greenwich (MJ#4210). A timestamp names an instant and stays in local time.
-   */
+  private applyColumnConditionalRules(colDef: ColDef, rules: ColumnConditionalRule[]): void {
+    const baseCellStyle = colDef.cellStyle;
+    colDef.cellStyle = (params: CellClassParams): CellStyle => {
+      const baseResult = typeof baseCellStyle === 'function' ? baseCellStyle(params) : baseCellStyle;
+      const matchedStyle = this.evaluateColumnConditionalRules(params.value, rules);
+      return {
+        ...EntityDataGridComponent.EMPTY_CONDITIONAL_TEXT_STYLE,
+        ...(baseResult ?? {}),
+        ...(matchedStyle ?? {}),
+      };
+    };
+  }
+
+  private evaluateColumnConditionalRules(rawValue: unknown, rules: ColumnConditionalRule[]): CellStyle | null {
+    for (const rule of rules) {
+      if (!rule?.style) continue;
+      if (this.matchesColumnConditionalRule(rawValue, rule)) {
+        return this.buildStyleObject(rule.style);
+      }
+    }
+    return null;
+  }
+
+  private matchesColumnConditionalRule(rawValue: unknown, rule: ColumnConditionalRule): boolean {
+    const isEmpty = rawValue === null || rawValue === undefined || String(rawValue).trim() === '';
+    if (rule.condition === 'isEmpty') return isEmpty;
+    if (rule.condition === 'isNotEmpty') return !isEmpty;
+    if (rawValue === null || rawValue === undefined) return false;
+
+    const hasTarget = rule.value !== undefined && rule.value !== null;
+    if (!hasTarget) return false;
+
+    const valueStr = String(rawValue).trim().toLowerCase();
+    const targetStr = String(rule.value).trim().toLowerCase();
+
+    switch (rule.condition) {
+      case 'equals':
+        return this.valuesEqualForConditionalRule(rawValue, valueStr, rule.value, targetStr);
+      case 'notEquals':
+        return !this.valuesEqualForConditionalRule(rawValue, valueStr, rule.value, targetStr);
+      case 'contains':
+        return targetStr.length > 0 && valueStr.includes(targetStr);
+      case 'startsWith':
+        return targetStr.length > 0 && valueStr.startsWith(targetStr);
+      case 'endsWith':
+        return targetStr.length > 0 && valueStr.endsWith(targetStr);
+      case 'greaterThan':
+      case 'lessThan':
+      case 'greaterThanOrEqual':
+      case 'lessThanOrEqual':
+      case 'between':
+        return this.matchesNumericConditionalRule(rawValue, rule);
+      default:
+        // view-config-panel.component.html also offers 'notContains', which is not yet in IColumnConditionalRule
+        return String(rule.condition) === 'notContains'
+          ? targetStr.length > 0 && !valueStr.includes(targetStr)
+          : false;
+    }
+  }
+
+  private valuesEqualForConditionalRule(
+    rawValue: unknown,
+    valueStr: string,
+    targetValue: ColumnConditionalRule['value'],
+    targetStr: string
+  ): boolean {
+    const numValue = this.parseComparableNumber(rawValue);
+    const numTarget = this.parseComparableNumber(targetValue);
+    if (numValue !== null && numTarget !== null) {
+      return numValue === numTarget;
+    }
+    return valueStr === targetStr;
+  }
+
+  private matchesNumericConditionalRule(rawValue: unknown, rule: ColumnConditionalRule): boolean {
+    const numValue = this.parseComparableNumber(rawValue);
+    const numTarget = this.parseComparableNumber(rule.value);
+    if (numValue === null || numTarget === null) return false;
+    switch (rule.condition) {
+      case 'greaterThan':
+        return numValue > numTarget;
+      case 'lessThan':
+        return numValue < numTarget;
+      case 'greaterThanOrEqual':
+        return numValue >= numTarget;
+      case 'lessThanOrEqual':
+        return numValue <= numTarget;
+      case 'between': {
+        const numMax = this.parseComparableNumber(rule.value2);
+        return numMax !== null && numValue >= numTarget && numValue <= numMax;
+      }
+      default:
+        return false;
+    }
+  }
+
+  private parseComparableNumber(value: unknown): number | null {
+    if (value === null || value === undefined || typeof value === 'boolean') return null;
+    if (typeof value === 'string' && value.trim() === '') return null;
+    const num = typeof value === 'number' ? value : Number(value);
+    return Number.isFinite(num) ? num : null;
+  }
+
   private formatDefaultDate(value: unknown, field: EntityFieldInfo, friendlyDates: boolean): string {
-    const date = value instanceof Date ? value : new Date(value as string);
-    if (isNaN(date.getTime())) return String(value);
-    if (!friendlyDates) return date.toISOString().split('T')[0];
-    const options: Intl.DateTimeFormatOptions = { month: 'short', day: 'numeric', year: 'numeric' };
-    return IsDateOnlySQLType(field.Type) ? FormatDateOnly(date, options) : date.toLocaleDateString(undefined, options);
+    return FieldFormatterCore.FormatDefaultDate(value, field, friendlyDates);
   }
 
   private formatValueWithCustomFormat(value: unknown, format: ColumnFormat, field: EntityFieldInfo): string {
-    if (value == null) return '—';
-
-    switch (format.type) {
-      case 'number':
-        return this.formatCustomNumber(value as number, format);
-      case 'currency':
-        return this.formatCustomCurrency(value as number, format);
-      case 'percent':
-        return this.formatCustomPercent(value as number, format);
-      case 'date':
-      case 'datetime':
-        return this.formatCustomDate(value, format, IsDateOnlySQLType(field.Type));
-      case 'boolean':
-        return this.formatCustomBoolean(value as boolean, format);
-      default:
-        return String(value);
-    }
-  }
-
-  private formatCustomNumber(value: number, format: ColumnFormat): string {
-    const num = Number(value);
-    if (isNaN(num)) return String(value);
-
-    const options: Intl.NumberFormatOptions = {
-      minimumFractionDigits: format.decimals ?? 0,
-      maximumFractionDigits: format.decimals ?? 0,
-      useGrouping: format.thousandsSeparator ?? true
-    };
-    return new Intl.NumberFormat('en-US', options).format(num);
-  }
-
-  private formatCustomCurrency(value: number, format: ColumnFormat): string {
-    const num = Number(value);
-    if (isNaN(num)) return String(value);
-
-    const options: Intl.NumberFormatOptions = {
-      style: 'currency',
-      currency: format.currencyCode || 'USD',
-      minimumFractionDigits: format.decimals ?? 2,
-      maximumFractionDigits: format.decimals ?? 2
-    };
-    return new Intl.NumberFormat('en-US', options).format(num);
-  }
-
-  private formatCustomPercent(value: number, format: ColumnFormat): string {
-    const num = Number(value);
-    if (isNaN(num)) return String(value);
-
-    const options: Intl.NumberFormatOptions = {
-      style: 'percent',
-      minimumFractionDigits: format.decimals ?? 0,
-      maximumFractionDigits: format.decimals ?? 0
-    };
-    // Assume value is already a percentage (e.g., 50 = 50%), divide by 100
-    return new Intl.NumberFormat('en-US', options).format(num / 100);
-  }
-
-  /**
-   * @param dateOnly The column is a SQL `date`: a calendar day at UTC midnight with no time to show.
-   * It is rendered in UTC so the day does not shift west of Greenwich, and a `datetime` column
-   * format cannot add a time of day to it (MJ#4210). A timestamp column keeps local rendering.
-   */
-  private formatCustomDate(value: unknown, format: ColumnFormat, dateOnly: boolean): string {
-    const date = value instanceof Date ? value : new Date(value as string);
-    if (isNaN(date.getTime())) return String(value);
-
-    // Parse format string - check for weekday variants
-    const formatStr = format.dateFormat || 'medium';
-    const includeWeekday = formatStr.includes('-weekday');
-    const baseFormat = formatStr.replace('-weekday', '') as 'short' | 'medium' | 'long';
-    const withTime = format.type === 'datetime' && !dateOnly;
-
-    let options: Intl.DateTimeFormatOptions;
-
-    // Intl.DateTimeFormat doesn't allow combining dateStyle with weekday
-    // So we must use individual components when weekday is requested
-    if (includeWeekday) {
-      if (baseFormat === 'short') {
-        options = { weekday: 'short', month: 'numeric', day: 'numeric', year: '2-digit' };
-      } else if (baseFormat === 'long') {
-        options = { weekday: 'long', month: 'long', day: 'numeric', year: 'numeric' };
-      } else {
-        // medium
-        options = { weekday: 'short', month: 'short', day: 'numeric', year: 'numeric' };
-      }
-      if (withTime) {
-        options.hour = 'numeric';
-        options.minute = '2-digit';
-      }
-    } else {
-      // No weekday - can use dateStyle shorthand
-      options = {
-        dateStyle: baseFormat === 'short' ? 'short' : baseFormat === 'long' ? 'long' : 'medium'
-      };
-      if (withTime) {
-        options.timeStyle = 'short';
-      }
-    }
-
-    return dateOnly ? FormatDateOnly(date, options, 'en-US') : new Intl.DateTimeFormat('en-US', options).format(date);
-  }
-
-  private formatCustomBoolean(value: boolean, format: ColumnFormat): string {
-    if (format.booleanDisplay === 'icon') {
-      const iconClass = value
-        ? 'fa-solid fa-check cell-boolean-true'
-        : 'fa-solid fa-xmark cell-boolean-false';
-      return `<i class="${iconClass}"></i>`;
-    }
-    if (format.booleanDisplay === 'checkbox') {
-      return value
-        ? '<i class="fa-regular fa-square-check cell-boolean-true"></i>'
-        : '<i class="fa-regular fa-square cell-boolean-false"></i>';
-    }
-    return value ? (format.trueLabel || 'Yes') : (format.falseLabel || 'No');
+    return FieldFormatterCore.FormatWithCustomFormat(value, format, field);
   }
 
   // ========================================
@@ -4135,27 +4517,40 @@ export class EntityDataGridComponent extends BaseAngularComponent implements OnI
       return;
     }
 
-    // If a load is already in progress, return the existing promise
-    // This prevents redundant API calls when loadData is called multiple times
+    // If a load is already in progress, deduplicate when Params has not changed;
+    // otherwise invalidate the stale in-flight query and schedule a follow-up reload.
     if (this._loadDataPromise) {
+      if (this._paramsVersion !== this._inFlightParamsVersion) {
+        this._loadSequence++;
+        this._pendingReload = true;
+        this._pendingReloadIsAutoRefresh = isAutoRefresh;
+      }
       return this._loadDataPromise;
     }
 
-    // Wrap the actual loading logic in a promise we can track
-    this._loadDataPromise = this.executeLoadData(isAutoRefresh);
+    const loadId = ++this._loadSequence;
+    this._inFlightParamsVersion = this._paramsVersion;
+    this._loadDataPromise = this.executeLoadData(isAutoRefresh, loadId);
 
     try {
       await this._loadDataPromise;
     } finally {
       this._loadDataPromise = null;
+      this._inFlightParamsVersion = -1;
+      if (this._pendingReload) {
+        const nextIsAutoRefresh = this._pendingReloadIsAutoRefresh;
+        this._pendingReload = false;
+        this._pendingReloadIsAutoRefresh = false;
+        void this.loadData(nextIsAutoRefresh);
+      }
     }
   }
 
   /**
    * Internal method that performs the actual data loading.
-   * Called by loadData() which handles promise deduplication.
+   * Called by loadData() which handles promise deduplication and stale-load tracking.
    */
-  private async executeLoadData(isAutoRefresh: boolean): Promise<void> {
+  private async executeLoadData(isAutoRefresh: boolean, loadId: number): Promise<void> {
     // Client-side mode - load all data upfront
     const beforeRefreshEvent = new BeforeDataRefreshEventArgs(this, isAutoRefresh);
     this.BeforeDataRefresh.emit(beforeRefreshEvent);
@@ -4170,7 +4565,7 @@ export class EntityDataGridComponent extends BaseAngularComponent implements OnI
     const gridParams: GridRunViewParams = {
       entityName: runViewParams.EntityName || this._entityInfo?.Name || '',
       extraFilter: (typeof runViewParams.ExtraFilter === 'string' ? runViewParams.ExtraFilter : runViewParams.ExtraFilter?.default) || '',
-      orderBy: (typeof runViewParams.OrderBy === 'string' ? runViewParams.OrderBy : runViewParams.OrderBy?.default) || '',
+      orderBy: this.resolveOrderByParam(runViewParams.OrderBy),
       maxRows: runViewParams.MaxRows || 0,
       fields: runViewParams.Fields,
       searchString: runViewParams.UserSearchString || ''
@@ -4230,6 +4625,10 @@ export class EntityDataGridComponent extends BaseAngularComponent implements OnI
         Aggregates: aggregateExpressions
       });
 
+      if (loadId !== this._loadSequence) {
+        return;
+      }
+
       const loadTimeMs = performance.now() - startTime;
 
       if (result.Success) {
@@ -4282,6 +4681,9 @@ export class EntityDataGridComponent extends BaseAngularComponent implements OnI
         this.AfterDataLoad.emit(afterLoadEvent);
       }
     } catch (error) {
+      if (loadId !== this._loadSequence) {
+        return;
+      }
       const loadTimeMs = performance.now() - startTime;
       this.errorMessage = error instanceof Error ? error.message : 'Unknown error occurred';
 
@@ -4317,6 +4719,12 @@ export class EntityDataGridComponent extends BaseAngularComponent implements OnI
       params.AlternateBaseView = this._alternateBaseView;
     }
 
+    // The user's filter narrows the host's scope; it never replaces it.
+    const userWhere = this.userFilterWhereClause;
+    if (userWhere) {
+      params.ExtraFilter = ComposeExtraFilter(this.hostExtraFilterText(this._params.ExtraFilter), userWhere);
+    }
+
     // Apply sort state (may be modified by user interactions)
     const orderBy = this.buildOrderByClause();
     if (orderBy) {
@@ -4324,6 +4732,27 @@ export class EntityDataGridComponent extends BaseAngularComponent implements OnI
     }
 
     return params;
+  }
+
+  /**
+   * The filter the grid's rows are loaded with: the host's `Params.ExtraFilter` combined with the
+   * user's filter. A host `ExportDataProvider` that re-queries all rows should use this so its
+   * export matches the grid.
+   */
+  public get EffectiveExtraFilter(): string | undefined {
+    return ComposeExtraFilter(this.hostExtraFilterText(this._params?.ExtraFilter), this.userFilterWhereClause);
+  }
+
+  /** The host filter as text. A per-platform filter contributes its `default` clause. */
+  private hostExtraFilterText(extraFilter: RunViewParams['ExtraFilter'] | undefined): string | undefined {
+    if (!extraFilter) return undefined;
+    return typeof extraFilter === 'string' ? extraFilter : extraFilter.default;
+  }
+
+  /** The user's filter compiled to SQL; `''` when there is none or the entity is not resolved. */
+  private get userFilterWhereClause(): string {
+    if (!this._userFilter || !this._entityInfo) return '';
+    return BuildUserFilterWhereClause(this._userFilter, this._entityInfo);
   }
 
   private buildOrderByClause(): string {
@@ -4334,9 +4763,23 @@ export class EntityDataGridComponent extends BaseAngularComponent implements OnI
         .join(', ');
     }
     // Fall back to OrderBy from Params if set
-    const orderByParam = this._params?.OrderBy;
-    if (!orderByParam) return '';
-    return typeof orderByParam === 'string' ? orderByParam : orderByParam.default;
+    return this.resolveOrderByParam(this._params?.OrderBy);
+  }
+
+  /**
+   * Resolves a string or per-platform OrderBy value for the active provider's
+   * database platform, falling back to `default` when no variant is provided.
+   */
+  private resolveOrderByParam(orderByParam: RunViewParams['OrderBy']): string {
+    if (!orderByParam) {
+      return '';
+    }
+    if (typeof orderByParam === 'string') {
+      return orderByParam;
+    }
+    const platform = ResolvePlatformKey(this.ProviderToUse);
+    const variant = orderByParam[platform];
+    return variant != null && variant.trim().length > 0 ? variant : orderByParam.default;
   }
 
   // ========================================
@@ -4371,9 +4814,7 @@ export class EntityDataGridComponent extends BaseAngularComponent implements OnI
             const entities = result.Results || [];
 
             // Process entities into row data
-            const rowData = entities.map((entity, index) => {
-              return this.entityToRowData(entity, startRow + index);
-            });
+            const rowData = this.buildGridRows(entities, startRow);
 
             // Update total row count
             this.totalRowCount = result.TotalRowCount || 0;
@@ -4399,37 +4840,47 @@ export class EntityDataGridComponent extends BaseAngularComponent implements OnI
     };
   }
 
-  /**
-   * Converts a Record<string, unknown> to AG Grid row data format.
-   * This is used by both client and infinite scroll modes for consistent data formatting.
-   */
-  private entityToRowData(entity: Record<string, unknown>, index: number): Record<string, unknown> {
-    const key = this.getRowKey(entity);
+  /** Build independent display records for one ordinary page or infinite-scroll block. */
+  private buildGridRows(entities: readonly Record<string, unknown>[], offset: number): Record<string, unknown>[] {
+    if (!entities.length) return [];
+    const fields = this._entityInfo?.Fields ?? [];
+    // Chrome showed a layout win at 19 fields plus __pk. At 81 fields, five
+    // rows still lost time to setup and 25 rows amortized it. Leave inherited
+    // names on the assignment path to preserve normal object semantics.
+    const useShape = entities.length >= 25 && fields.length >= 19 &&
+      fields.every(field => typeof field.Name === 'string' && !(field.Name in Object.prototype));
+    const shape = useShape
+      ? Object.fromEntries([['__pk', undefined], ...fields.map(field => [field.Name, undefined])])
+      : undefined;
 
-    // Store in row data map for later retrieval
-    const rowData: GridRowData = {
-      key,
-      index,
-      entity,
-      selected: this._selectedKeys.includes(key),
-      editing: this._editingRowKey === key,
-      dirty: this._pendingChanges.some(c => c.rowKey === key),
-      cssClasses: this.computeRowClasses(index, entity)
-    };
-    this._rowDataMap.set(key, rowData);
+    // Snapshot membership only for this synchronous pass. Individual changes
+    // may share a row key. Keep the original edit list and selection intact.
+    const selected = this._selectedKeys.length && entities.length > 1 ? new Set(this._selectedKeys) : undefined;
+    const dirty = this._pendingChanges.length && entities.length > 1
+      ? new Set(this._pendingChanges.map(change => change.rowKey)) : undefined;
 
-    // Build AG Grid row data
-    const row: Record<string, unknown> = {
-      __pk: key
-    };
+    return entities.map((entity, position) => {
+      const key = this.getRowKey(entity);
+      const index = offset + position;
+      this._rowDataMap.set(key, {
+        key,
+        index,
+        entity,
+        selected: selected ? selected.has(key) : this._selectedKeys.includes(key),
+        editing: this._editingRowKey === key,
+        dirty: dirty ? dirty.has(key) : this._pendingChanges.some(change => change.rowKey === key),
+        cssClasses: this.computeRowClasses(index, entity)
+      });
 
-    if (this._entityInfo) {
-      for (const field of this._entityInfo.Fields) {
+      const row: Record<string, unknown> = shape ? { ...shape } : {};
+      row.__pk = key;
+      // Include undefined fields as own properties, as before. Quick filter,
+      // live updates and grid editing all see the complete field layout.
+      for (const field of fields) {
         row[field.Name] = entity[field.Name];
       }
-    }
-
-    return row;
+      return row;
+    });
   }
 
   /**
@@ -4454,6 +4905,7 @@ export class EntityDataGridComponent extends BaseAngularComponent implements OnI
     if (!this.gridApi || this._paginationMode !== 'infinite') return;
 
     // Clear the row data map since we're refreshing
+    this.agentRowsRevision++;
     this._rowDataMap.clear();
 
     // Purge cache and refresh
@@ -4469,37 +4921,12 @@ export class EntityDataGridComponent extends BaseAngularComponent implements OnI
   }
 
   private processData(): void {
+    this.agentRowsRevision++;
     this._rowDataMap.clear();
     const dataSource = this._useExternalData ? this._data : this._allData;
 
-    this.RowData = dataSource.map((entity, index) => {
-      const key = this.getRowKey(entity);
-
-      const rowData: GridRowData = {
-        key,
-        index,
-        entity,
-        selected: this._selectedKeys.includes(key),
-        editing: this._editingRowKey === key,
-        dirty: this._pendingChanges.some(c => c.rowKey === key),
-        cssClasses: this.computeRowClasses(index, entity)
-      };
-
-      this._rowDataMap.set(key, rowData);
-
-      // Build AG Grid row data
-      const row: Record<string, unknown> = {
-        __pk: key
-      };
-
-      if (this._entityInfo) {
-        for (const field of this._entityInfo.Fields) {
-          row[field.Name] = entity[field.Name];
-        }
-      }
-
-      return row;
-    });
+    this.RowData = this.buildGridRows(dataSource, 0);
+    this.recomputeConditionalFormatBounds();
 
     if (this._entityInfo && this.RowData.length > 0) {
       void this.resolvePolymorphicNamesForCurrentRows(this.RowData);
@@ -4651,6 +5078,10 @@ export class EntityDataGridComponent extends BaseAngularComponent implements OnI
       this.applySortStateToGrid();
     }
 
+    if (this._pinnedLeftFields.length > 0 || this._pinnedRightFields.length > 0) {
+      this.applyPinningToGrid();
+    }
+
     // Smart column sizing: use our estimated widths but ensure grid fills available space
     // without making columns excessively wide
     this.autoSizeColumnsSmartly(event.api);
@@ -4705,12 +5136,14 @@ export class EntityDataGridComponent extends BaseAngularComponent implements OnI
   OnAgRowClicked(event: RowClickedEvent): void {
     if (!this._entityInfo || !event.data) return;
 
-    const pkString = event.data['__pk'] as string;
+    this.dispatchRowClick(event.data['__pk'] as string, event.event as MouseEvent);
+  }
+
+  private dispatchRowClick(pkString: string, mouseEvent: MouseEvent, select?: () => boolean): boolean {
     const rowData = this._rowDataMap.get(pkString);
-    if (!rowData) return;
+    if (!rowData) return false;
 
     // Fire before click event
-    const mouseEvent = event.event as MouseEvent;
     const beforeEvent = new BeforeRowClickEventArgs(
       this,
       rowData.entity,
@@ -4721,7 +5154,7 @@ export class EntityDataGridComponent extends BaseAngularComponent implements OnI
       undefined
     );
     this.BeforeRowClick.emit(beforeEvent);
-    if (beforeEvent.cancel) return;
+    if (beforeEvent.cancel || (select && !select())) return false;
 
     // Fire after click event
     const afterEvent = new AfterRowClickEventArgs(
@@ -4739,6 +5172,7 @@ export class EntityDataGridComponent extends BaseAngularComponent implements OnI
     if (this._autoNavigate && !this._navigateOnDoubleClick && this._editMode === 'none') {
       this.emitNavigationRequest(rowData.entity, pkString);
     }
+    return true;
   }
 
   /** @deprecated Use {@link OnAgRowClicked}. */
@@ -4749,12 +5183,14 @@ export class EntityDataGridComponent extends BaseAngularComponent implements OnI
   OnAgRowDoubleClicked(event: RowDoubleClickedEvent): void {
     if (!this._entityInfo || !event.data) return;
 
-    const pkString = event.data['__pk'] as string;
+    this.dispatchRowDoubleClick(event.data['__pk'] as string, event.event as MouseEvent);
+  }
+
+  private dispatchRowDoubleClick(pkString: string, mouseEvent: MouseEvent): boolean {
     const rowData = this._rowDataMap.get(pkString);
-    if (!rowData) return;
+    if (!rowData) return false;
 
     // Fire before double-click event
-    const mouseEvent = event.event as MouseEvent;
     const beforeEvent = new BeforeRowDoubleClickEventArgs(
       this,
       rowData.entity,
@@ -4765,7 +5201,7 @@ export class EntityDataGridComponent extends BaseAngularComponent implements OnI
       undefined
     );
     this.BeforeRowDoubleClick.emit(beforeEvent);
-    if (beforeEvent.cancel) return;
+    if (beforeEvent.cancel) return false;
 
     // Fire after double-click event
     const afterEvent = new AfterRowDoubleClickEventArgs(
@@ -4783,6 +5219,7 @@ export class EntityDataGridComponent extends BaseAngularComponent implements OnI
     if (this._autoNavigate && this._navigateOnDoubleClick && this._editMode === 'none') {
       this.emitNavigationRequest(rowData.entity, pkString);
     }
+    return true;
   }
 
   /** @deprecated Use {@link OnAgRowDoubleClicked}. */
@@ -4848,7 +5285,12 @@ export class EntityDataGridComponent extends BaseAngularComponent implements OnI
   }
 
   OnAgSortChanged(event: AgSortChangedEvent): void {
-    if (this.suppressSortEvents) {
+    // Only a sort the user made counts. AG Grid also emits `sortChanged` for its own reasons —
+    // after a data reload, a column-state restore or a grid-option change — and some of those
+    // arrive after `suppressSortEvents` was already cleared (the `Data` setter clears it
+    // synchronously, AG Grid emits later). Treating them as user sorts re-sorted the grid and
+    // saved the raw entity layout as the user's default.
+    if (this.suppressSortEvents || !USER_SORT_SOURCES.has(event.source)) {
       return;
     }
 
@@ -4860,6 +5302,43 @@ export class EntityDataGridComponent extends BaseAngularComponent implements OnI
         index: col.sortIndex ?? 0
       }));
 
+    this.applySortChange(sortModel);
+  }
+
+  /**
+   * Applies a user- or agent-initiated sort through AG Grid's column state API and commits the
+   * resulting sort change (BeforeSort/AfterSort, `_sortState`, state persistence, and server-side
+   * reload). Necessary because AG Grid 35 reports `applyColumnState` sorts with `source: 'api'`,
+   * which {@link OnAgSortChanged} intentionally filters out to ignore programmatic restores.
+   */
+  private applyUserInitiatedSort(field: string, direction: 'asc' | 'desc' | null): boolean {
+    if (!this.gridApi || this.gridApi.isDestroyed?.() || this.suppressSortEvents) {
+      return false;
+    }
+    const applied = this.gridApi.applyColumnState({
+      state: [{ colId: field, sort: direction }],
+      defaultState: { sort: null },
+    });
+    if (!applied) {
+      return false;
+    }
+    const colState = typeof this.gridApi.getColumnState === 'function' ? this.gridApi.getColumnState() : null;
+    const sortModel: DataGridSortState[] = Array.isArray(colState) && colState.some(c => c.sort)
+      ? colState
+          .filter(col => col.sort)
+          .map(col => ({
+            field: col.colId,
+            direction: col.sort as 'asc' | 'desc',
+            index: col.sortIndex ?? 0,
+          }))
+      : direction
+        ? [{ field, direction, index: 0 }]
+        : [];
+    this.applySortChange(sortModel);
+    return true;
+  }
+
+  private applySortChange(sortModel: DataGridSortState[]): void {
     if (sortModel.length > 0) {
       // Find the column config
       const column = this._columnStates.find(c => c.config.field === sortModel[0].field);
@@ -4910,6 +5389,9 @@ export class EntityDataGridComponent extends BaseAngularComponent implements OnI
       // User cleared sort - mark as dirty and emit grid state changed
       this._isGridStateDirty = true;
       this.emitGridStateChanged('sort');
+      if (this._serverSideSorting && !this._useExternalData) {
+        this.loadData(true);
+      }
     }
   }
 
@@ -4920,17 +5402,25 @@ export class EntityDataGridComponent extends BaseAngularComponent implements OnI
 
   OnAgSelectionChanged(event: SelectionChangedEvent): void {
     const selectedNodes = event.api.getSelectedNodes();
+    this.applyGridSelection(selectedNodes.map(node => node.data['__pk'] as string));
+  }
+
+  private applyGridSelection(newSelection: string[]): void {
     const previousSelection = [...this._selectedKeys];
-    const newSelection = selectedNodes.map(node => node.data['__pk'] as string);
+    // The event arrays retain AG Grid order, duplicate keys and case. Index
+    // membership only for this change, never across mutable input assignments.
+    const current = newSelection.length > 1 ? new Set(newSelection) : undefined;
+    const previous = previousSelection.length > 1 && newSelection.length > 1
+      ? new Set(previousSelection) : undefined;
+    const addedKeys = newSelection.filter(k => !(previous ? previous.has(k) : previousSelection.includes(k)));
+    const removedKeys = previousSelection.filter(k => !(current ? current.has(k) : newSelection.includes(k)));
 
-    // Find newly selected rows
-    const addedKeys = newSelection.filter(k => !previousSelection.includes(k));
-    const removedKeys = previousSelection.filter(k => !newSelection.includes(k));
-
+    // Each event constructor copies the selection. Only construct a snapshot
+    // for an observed output. Check again after each synchronous callback.
     // Handle deselections
     for (const key of removedKeys) {
       const rowData = this._rowDataMap.get(key);
-      if (rowData) {
+      if (rowData && this.BeforeRowDeselect.observed) {
         const beforeEvent = new BeforeRowDeselectEventArgs(
           this,
           rowData.entity,
@@ -4946,7 +5436,7 @@ export class EntityDataGridComponent extends BaseAngularComponent implements OnI
     // Handle selections
     for (const key of addedKeys) {
       const rowData = this._rowDataMap.get(key);
-      if (rowData) {
+      if (rowData && this.BeforeRowSelect.observed) {
         const beforeEvent = new BeforeRowSelectEventArgs(
           this,
           rowData.entity,
@@ -4961,12 +5451,12 @@ export class EntityDataGridComponent extends BaseAngularComponent implements OnI
     }
 
     this._selectedKeys = newSelection;
-    this.updateRowSelectionState();
+    this.updateRowSelectionState(current);
 
     // Fire after events
     for (const key of removedKeys) {
       const rowData = this._rowDataMap.get(key);
-      if (rowData) {
+      if (rowData && this.AfterRowDeselect.observed) {
         const afterEvent = new AfterRowDeselectEventArgs(
           this,
           rowData.entity,
@@ -4981,7 +5471,7 @@ export class EntityDataGridComponent extends BaseAngularComponent implements OnI
 
     for (const key of addedKeys) {
       const rowData = this._rowDataMap.get(key);
-      if (rowData) {
+      if (rowData && this.AfterRowSelect.observed) {
         const afterEvent = new AfterRowSelectEventArgs(
           this,
           rowData.entity,
@@ -5133,11 +5623,17 @@ export class EntityDataGridComponent extends BaseAngularComponent implements OnI
     // so we need to carry them over from the current gridState
     const existingFormatsByName = new Map<string, ColumnFormat | undefined>();
     const existingUserDisplayNames = new Map<string, string | undefined>();
+    // A view's own header text (DisplayName). Rebuilding it from the entity field on every resize
+    // or sort replaced the view's custom headers with the raw field names.
+    const existingDisplayNames = new Map<string, string>();
     if (this._gridState?.columnSettings) {
       for (const col of this._gridState.columnSettings) {
         const keyLower = col.Name.toLowerCase();
         if (col.format) {
           existingFormatsByName.set(keyLower, col.format);
+        }
+        if (col.DisplayName) {
+          existingDisplayNames.set(keyLower, col.DisplayName);
         }
         if (col.userDisplayName) {
           existingUserDisplayNames.set(keyLower, col.userDisplayName);
@@ -5165,10 +5661,11 @@ export class EntityDataGridComponent extends BaseAngularComponent implements OnI
         const colConfig: ViewGridColumnSetting = {
           ID: field.ID,
           Name: field.Name,
-          DisplayName: field.DisplayNameOrName,
+          DisplayName: existingDisplayNames.get(keyLower) ?? field.DisplayNameOrName,
           hidden: col.hide ?? false,
           width: col.width ?? undefined,
-          orderIndex: i
+          orderIndex: i,
+          ...(col.pinned === 'left' || col.pinned === 'right' ? { pinned: col.pinned } : {})
         };
 
         // Preserve format from existing gridState if present
@@ -5251,7 +5748,7 @@ export class EntityDataGridComponent extends BaseAngularComponent implements OnI
           columnSettings.push({
             ID: field.ID,
             Name: field.Name,
-            DisplayName: field.DisplayNameOrName,
+            DisplayName: existingDisplayNames.get(denied) ?? (modelled.title || field.DisplayNameOrName),
             hidden: false,
             orderIndex: columnSettings.length
           });
@@ -5263,10 +5760,9 @@ export class EntityDataGridComponent extends BaseAngularComponent implements OnI
 
     // Sort by sortIndex to maintain correct multi-sort priority order
     sortedColumns.sort((a, b) => a.sortIndex - b.sortIndex);
-    const sortSettings: ViewGridSortSetting[] = sortedColumns.map(s => ({
-      field: s.field,
-      dir: s.dir
-    }));
+    const sortSettings: ViewGridSortSetting[] = sortedColumns.length > 0
+      ? sortedColumns.map(s => ({ field: s.field, dir: s.dir }))
+      : this.unrenderedSortSettings(columnState.map(c => c.colId));
 
     // Include current aggregates config in the state
     return {
@@ -5278,8 +5774,80 @@ export class EntityDataGridComponent extends BaseAngularComponent implements OnI
     };
   }
 
+  /**
+   * The current sort keys that have no rendered column — a view sorting by a field the grid does
+   * not show, or by an expression. AG Grid's sort model cannot hold them, so a state captured from
+   * the grid alone would drop the view's sort on the first resize.
+   */
+  private unrenderedSortSettings(renderedColIds: string[]): ViewGridSortSetting[] {
+    const rendered = new Set(renderedColIds.map(id => id.toLowerCase()));
+    return [...this._sortState]
+      .filter(s => !rendered.has(s.field.toLowerCase()))
+      .sort((a, b) => a.index - b.index)
+      .map(s => ({ field: s.field, dir: s.direction }));
+  }
+
+  private normalizeSortDirection(dir: string | number | null | undefined): 'asc' | 'desc' {
+    if (typeof dir === 'number') {
+      return dir === 2 ? 'desc' : 'asc';
+    }
+    return String(dir ?? 'asc').trim().toLowerCase() === 'desc' ? 'desc' : 'asc';
+  }
+
+  private parseOrderByToSortState(orderBy: string): DataGridSortState[] {
+    if (!orderBy || !orderBy.trim()) {
+      return [];
+    }
+    const parsed: Array<{ field: string; direction: 'asc' | 'desc' }> = [];
+    for (const part of orderBy.split(',')) {
+      const cleaned = part.trim();
+      if (!cleaned) continue;
+      const tokens = cleaned.split(/\s+/);
+      const rawField = tokens[0]?.replace(/^[\["`]|[\]"`]$/g, '') ?? '';
+      if (!rawField) continue;
+      const dir = this.normalizeSortDirection(tokens[1] ?? 'asc');
+      parsed.push({ field: rawField, direction: dir });
+    }
+    const valid = this.filterToSortableFields(parsed, s => s.field);
+    return valid.map((s, index) => {
+      const canonical = this._entityInfo?.Fields.find(f => f.Name.toLowerCase() === s.field.toLowerCase())?.Name ?? s.field;
+      return { field: canonical, direction: s.direction, index };
+    });
+  }
+
+  private syncSortStateFromInputs(): void {
+    if (!this._entityInfo) {
+      return;
+    }
+    if (this._gridState?.sortSettings !== undefined) {
+      if (this._gridState.sortSettings.length > 0) {
+        const validSorts = this.filterToSortableFields(this._gridState.sortSettings, s => s.field);
+        this._sortState = validSorts.map((sortSetting, index) => {
+          const canonical = this._entityInfo?.Fields.find(
+            f => f.Name.toLowerCase() === sortSetting.field.toLowerCase()
+          )?.Name ?? sortSetting.field;
+          return {
+            field: canonical,
+            direction: this.normalizeSortDirection(sortSetting.dir),
+            index
+          };
+        });
+        return;
+      }
+      // Explicitly empty sortSettings clears prior sort unless Params.OrderBy overrides
+      const orderByRaw = this.resolveOrderByParam(this._params?.OrderBy);
+      this._sortState = orderByRaw.trim() ? this.parseOrderByToSortState(orderByRaw) : [];
+      return;
+    }
+
+    const orderByRaw = this.resolveOrderByParam(this._params?.OrderBy);
+    if (orderByRaw.trim().length > 0) {
+      this._sortState = this.parseOrderByToSortState(orderByRaw);
+    }
+  }
+
   private applySortStateToGrid(): void {
-    if (!this.gridApi || this.gridApi.isDestroyed() || this._sortState.length === 0) {
+    if (!this.gridApi || this.gridApi.isDestroyed()) {
       return;
     }
 
@@ -5292,15 +5860,22 @@ export class EntityDataGridComponent extends BaseAngularComponent implements OnI
     // AG Grid fires sortChanged ASYNCHRONOUSLY (via setTimeout) after applyColumnState,
     // so we must keep the flag true across the async boundary and clear it with setTimeout(0).
     this.suppressSortEvents = true;
+    const isMultiSort = this._sortState.length > 1;
     const columnState = currentColumnState.map(col => {
-      const sort = this._sortState.find(s => s.field === col.colId);
+      const colIdLower = col.colId.toLowerCase();
+      const sort = this._sortState.find(s => s.field.toLowerCase() === colIdLower);
       return {
         ...col,
-        sort: sort ? sort.direction : null,
-        sortIndex: sort ? sort.index : null
+        sort: sort ? this.normalizeSortDirection(sort.direction) : null,
+        // Match AG Grid's native header-click behavior: single-column sort uses sortIndex: null
+        // (no "1" badge), multi-column sort uses numeric sortIndex (0, 1, ...).
+        sortIndex: sort && isMultiSort ? sort.index : null
       };
     });
-    this.gridApi.applyColumnState({ state: columnState });
+    this.gridApi.applyColumnState({
+      state: columnState,
+      defaultState: { sort: null, sortIndex: null }
+    });
     // Clear after AG Grid's async event queue drains
     setTimeout(() => { this.suppressSortEvents = false; }, 0);
   }
@@ -5319,9 +5894,12 @@ export class EntityDataGridComponent extends BaseAngularComponent implements OnI
     }
   }
 
-  private updateRowSelectionState(): void {
+  private updateRowSelectionState(selected?: ReadonlySet<string>): void {
+    if (!selected && this._selectedKeys.length > 1 && this._rowDataMap.size > 1) {
+      selected = new Set(this._selectedKeys);
+    }
     for (const rowData of this._rowDataMap.values()) {
-      rowData.selected = this._selectedKeys.includes(rowData.key);
+      rowData.selected = selected ? selected.has(rowData.key) : this._selectedKeys.includes(rowData.key);
     }
     this.cdr.detectChanges();
   }
@@ -5396,9 +5974,106 @@ export class EntityDataGridComponent extends BaseAngularComponent implements OnI
     await this.loadData(false);
   }
 
+  // ========================================
+  // User Filter
+  // ========================================
+
+  @ViewChild('userFilterPopover') private userFilterPopover?: MJFilterPopoverComponent;
+
+  /** The Filter button shows only when the host turned it on and the grid loads its own rows. */
+  get CanShowFilterButton(): boolean {
+    return this._showFilterButton && !this._useExternalData && !!this._entityInfo;
+  }
+
+  private _userFilterFieldsCache: { entity: EntityInfo; filter: CompositeFilterDescriptor | null; fields: FilterFieldInfo[]; chips: AppliedFilter[] } | null = null;
+
+  /**
+   * The fields the filter builder offers — the same list the view config panel offers. Cached per
+   * entity and filter so change detection hands the builder the same array.
+   */
+  get UserFilterFields(): FilterFieldInfo[] {
+    return this.userFilterView()?.fields ?? [];
+  }
+
+  /** One chip per top-level condition of the user filter. */
+  get UserFilterChips(): AppliedFilter[] {
+    return this.userFilterView()?.chips ?? [];
+  }
+
+  private userFilterView(): { fields: FilterFieldInfo[]; chips: AppliedFilter[] } | null {
+    const entity = this._entityInfo;
+    if (!entity) return null;
+    const cache = this._userFilterFieldsCache;
+    if (cache && cache.entity === entity && cache.filter === this._userFilter) return cache;
+    const fields = BuildFilterFields(entity, CollectFilterFieldNames(this._userFilter));
+    this._userFilterFieldsCache = {
+      entity,
+      filter: this._userFilter,
+      fields,
+      chips: UserFilterChips(this._userFilter, fields, entity),
+    };
+    return this._userFilterFieldsCache;
+  }
+
+  /** The builder shows its own Apply button; the popover closes on apply. */
+  readonly UserFilterBuilderConfig: Partial<FilterBuilderConfig> = { showApplyButton: true };
+
+  /** Active top-level conditions in the user filter, matching the rendered chips and compiled SQL. */
+  get UserFilterCount(): number {
+    return this.UserFilterChips.length;
+  }
+
+  /** The filter builder's Apply: set the filter, close the popover, reload. */
+  OnUserFilterApply(filter: CompositeFilterDescriptor): void {
+    this.userFilterPopover?.Close();
+    this.setUserFilterFromUi(filter);
+  }
+
+  /** A chip's remove button: drop that top-level condition. */
+  OnUserFilterChipRemove(chip: AppliedFilter): void {
+    this.setUserFilterFromUi(RemoveTopLevelCondition(this._userFilter, Number(chip.key)));
+  }
+
+  /** Clear: back to the host's scope. */
+  OnUserFilterClear(): void {
+    this.userFilterPopover?.Close();
+    this.setUserFilterFromUi(null);
+  }
+
+  private setUserFilterFromUi(filter: CompositeFilterDescriptor | null): void {
+    const next = filter?.filters?.length ? filter : null;
+    if (this.sameUserFilter(next)) return;
+    this._userFilter = next;
+    this.UserFilterChange.emit(next);
+    void this.reloadForUserFilter();
+  }
+
+  private sameUserFilter(next: CompositeFilterDescriptor | null): boolean {
+    return JSON.stringify(next) === JSON.stringify(this._userFilter);
+  }
+
+  /**
+   * Reloads rows and totals for a changed user filter. A load already in flight was started with
+   * the old filter, so it is awaited first and then a fresh load runs.
+   */
+  private async reloadForUserFilter(): Promise<void> {
+    this.cdr.markForCheck();
+    if (!this._entityInfo || this._useExternalData) return;
+    if (this._loadDataPromise) {
+      try {
+        await this._loadDataPromise;
+      } catch {
+        // The fresh load below reports its own errors.
+      }
+    }
+    await this.loadData(false);
+    void this.RefreshAggregates();
+  }
+
   Clear(): void {
     this._allData = [];
     this._data = [];
+    this.agentRowsRevision++;
     this._rowDataMap.clear();
     this._selectedKeys = [];
     this.RowData = [];
@@ -5760,40 +6435,50 @@ export class EntityDataGridComponent extends BaseAngularComponent implements OnI
   }
 
   async OnAddToListClick(): Promise<void> {
-    let rows = this.GetSelectedRows();
+    if (this.IsPreparingAddToList) return;
+    const selected = this.GetSelectedRows();
+    // A selection that no longer resolves to loaded rows must never turn into Add All.
+    if (!selected.length && this.HasSelection) return;
+    const entity = this._entityInfo;
+    // An explicit selection or either existing output requires complete rows. Only the built-in
+    // dialog opts in to a narrow fetch, and it still waits for confirmation before writing.
+    const dialogProvider = this.ListDialogRequested.observed && this.ListDataProvider;
+    const useProjection = !selected.length && !!dialogProvider &&
+      !this.AddToListButtonClick.observed && !this.AddToListRequested.observed;
+    const fetchRows = dialogProvider ? () => dialogProvider(useProjection) : this.ExportDataProvider;
+    const rows = selected.length || !fetchRows ? selected : await this.fetchRowsForList(fetchRows);
+    if (this.destroyed || !rows.length || entity !== this._entityInfo) return;
 
-    // No explicit selection → add EVERY matching record, not just the loaded page. Without this,
-    // building a list from a sizeable view meant selecting-all page by page (bug E3). We fetch the
-    // full result set via the host-supplied provider; the downstream list dialog still requires the
-    // user to pick a target list and confirm, so nothing is committed implicitly.
-    if (rows.length === 0 && this.ExportDataProvider) {
-      this.IsPreparingAddToList = true;
-      this.cdr.detectChanges();
-      try {
-        rows = await this.ExportDataProvider();
-      } catch {
-        rows = [];
-      } finally {
-        this.IsPreparingAddToList = false;
-        this.cdr.detectChanges();
+    if (!useProjection) {
+      this.AddToListButtonClick.emit(rows);
+      if (entity) {
+        this.AddToListRequested.emit({
+          entityInfo: entity,
+          records: rows,
+          recordIds: rows.map(row => CompositeKey.FromEntityRecord(entity, row).ToCompactURLSegment()).filter(Boolean)
+        });
       }
     }
+    if (entity) {
+      this.ListDialogRequested.emit({ Entity: entity, Records: rows, Projected: useProjection });
+    }
+  }
 
-    if (rows.length > 0) {
-      // Emit legacy event for backward compatibility
-      this.AddToListButtonClick.emit(rows);
-
-      // Emit new structured event with record IDs for list management
-      if (this._entityInfo) {
-        const recordIds = rows.map(r => {
-          return BuildPkString(r, this._entityInfo!);
-        });
-        this.AddToListRequested.emit({
-          entityInfo: this._entityInfo,
-          records: rows,
-          recordIds
-        });
+  private async fetchRowsForList(fetchRows: () => Promise<ViewingRecord[]>): Promise<ViewingRecord[]> {
+    this.IsPreparingAddToList = true;
+    this.cdr.detectChanges();
+    try {
+      return await fetchRows();
+    } catch {
+      if (!this.destroyed) {
+        MJNotificationService.Instance?.CreateSimpleNotification(
+          'Unable to load all matching records with their complete keys. No records were added.', 'error', 6000
+        );
       }
+      return [];
+    } finally {
+      this.IsPreparingAddToList = false;
+      if (!this.destroyed) this.cdr.detectChanges();
     }
   }
 
@@ -6217,6 +6902,960 @@ export class EntityDataGridComponent extends BaseAngularComponent implements OnI
         .sort((a, b) => a.order - b.order);
     }
     return this._visibleColumnStatesCache;
+  }
+
+  // ========================================
+  // Inline Edit, Keyboard Nav, Context Menu & Bulk Edit State
+  // ========================================
+
+  private fieldEditCache: EntityFieldEditEligibilityCache | null = null;
+  private isApplyingConflictReload = false;
+
+  public ContextMenuVisible = false;
+  public ContextMenuMode: GridContextMenuMode = 'cell';
+  public ContextMenuX = 0;
+  public ContextMenuY = 0;
+  public ContextMenuFieldName = '';
+  public ContextMenuHeaderLabel = '';
+  public ContextMenuCellValue: unknown = null;
+  public ContextMenuDisplayValue = '';
+  public ContextMenuCanEditCell = false;
+  public ContextMenuEditDisabledReason = '';
+  public ContextMenuCurrentPin: 'left' | 'right' | null = null;
+  public ContextMenuRowIndex: number | null = null;
+  public ContextMenuRowData: Record<string, unknown> | null = null;
+
+  public ShowBulkEditDialog = false;
+  public PendingConcurrencyConflict: {
+    rowNode: IRowNode | null | undefined;
+    rowSnapshot: Record<string, unknown>;
+    conflictingFields: string[];
+    message: string;
+  } | null = null;
+
+  public get IsInlineEditActive(): boolean {
+    return this._enableInlineEdit || this._editMode !== 'none';
+  }
+
+  public get SelectedRowCount(): number {
+    return this._selectedKeys.length;
+  }
+
+  public get SelectedRowDataForBulk(): Record<string, unknown>[] {
+    return this.GetSelectedRows();
+  }
+
+  public get CanBulkEditRecords(): boolean {
+    const user = this.ProviderToUse?.CurrentUser;
+    if (!this._entityInfo || !user || !this._entityInfo.AllowUpdateAPI) {
+      return false;
+    }
+    return Boolean(this._entityInfo.GetUserPermisions(user).CanUpdate);
+  }
+
+  public get CanBulkDeleteRecords(): boolean {
+    const user = this.ProviderToUse?.CurrentUser;
+    if (!this._entityInfo || !user || !this._entityInfo.AllowDeleteAPI) {
+      return false;
+    }
+    return Boolean(this._entityInfo.GetUserPermisions(user).CanDelete);
+  }
+
+  public get MutationProvider(): (GridMutationProvider & IMetadataProvider) | null {
+    return (this.ProviderToUse as (GridMutationProvider & IMetadataProvider) | null) ?? null;
+  }
+
+  public get CurrentGridUser() {
+    return this.ProviderToUse?.CurrentUser ?? null;
+  }
+
+  private ensureFieldEditEligibilityCache(): EntityFieldEditEligibilityCache | null {
+    const user = this.ProviderToUse?.CurrentUser;
+    if (!this._entityInfo || !user) {
+      return null;
+    }
+    if (!IsEligibilityCacheValidFor(this.fieldEditCache, this._entityInfo, user)) {
+      this.fieldEditCache = BuildEntityFieldEditEligibilityCache(this._entityInfo, user);
+    }
+    return this.fieldEditCache;
+  }
+
+  /**
+   * Evaluates in O(1) whether `fieldName` is editable for the cached `(entityInfo, user)` session.
+   */
+  public IsGridFieldEditable(fieldName: string): boolean {
+    if (!this.IsInlineEditActive || !fieldName) {
+      return false;
+    }
+    const cache = this.ensureFieldEditEligibilityCache();
+    if (!cache) {
+      return false;
+    }
+    return CanInlineEditField(cache, fieldName).editable;
+  }
+
+  private applyInlineEditToColumnDefs(colDefs: ColDef[]): void {
+    if (!this._entityInfo) {
+      return;
+    }
+    const fieldByLower = new Map<string, EntityFieldInfo>();
+    for (const field of this._entityInfo.Fields) {
+      fieldByLower.set(field.Name.trim().toLowerCase(), field);
+    }
+
+    for (const colDef of colDefs) {
+      if (!colDef.field || colDef.field === ROW_NUMBER_FIELD || colDef.colId === FILLER_COLUMN_ID) {
+        continue;
+      }
+      const fieldName = colDef.field;
+      const fieldInfo = fieldByLower.get(fieldName.trim().toLowerCase());
+      colDef.editable = () => this.IsGridFieldEditable(fieldName);
+
+      if (fieldInfo && fieldInfo.RelatedEntity && !fieldInfo.IsVirtual) {
+        colDef.cellEditor = MjGridFkCellEditorComponent;
+        colDef.cellEditorPopup = true;
+        colDef.cellEditorParams = {
+          relatedEntityName: fieldInfo.RelatedEntity,
+          provider: this.ProviderToUse,
+        };
+      }
+    }
+  }
+
+  public OnAgCellKeyDown(event: CellKeyDownEvent | FullWidthCellKeyDownEvent): void {
+    const keyboardEvent = event.event as KeyboardEvent | undefined;
+    if (!keyboardEvent || !('column' in event)) {
+      return;
+    }
+
+    const target = keyboardEvent.target as HTMLElement | null;
+    if (target && ['INPUT', 'TEXTAREA', 'SELECT'].includes(target.tagName)) {
+      if (keyboardEvent.key === 'Escape') {
+        event.api.stopEditing(true);
+      }
+      return;
+    }
+
+    const colId = event.column.getColId();
+    const rowIndex = event.rowIndex;
+
+    if (keyboardEvent.key === 'Escape') {
+      event.api.stopEditing(true);
+      return;
+    }
+
+    if ((keyboardEvent.metaKey || keyboardEvent.ctrlKey) && keyboardEvent.key.toLowerCase() === 'c') {
+      const valueText = event.value == null ? '' : String(event.value);
+      if (valueText && typeof navigator !== 'undefined' && navigator.clipboard?.writeText) {
+        void navigator.clipboard.writeText(valueText);
+      }
+      return;
+    }
+
+    if (keyboardEvent.key === 'Enter' || keyboardEvent.key === 'F2') {
+      if (target?.closest('.cell-fk-link')) {
+        return;
+      }
+      const fieldName = event.colDef.field ?? colId;
+      if (rowIndex != null && this.IsGridFieldEditable(fieldName)) {
+        keyboardEvent.preventDefault();
+        event.api.startEditingCell({ rowIndex, colKey: colId });
+      }
+      return;
+    }
+
+    if (
+      !keyboardEvent.metaKey &&
+      !keyboardEvent.ctrlKey &&
+      !keyboardEvent.altKey &&
+      (keyboardEvent.key === 'j' || keyboardEvent.key === 'k') &&
+      rowIndex != null
+    ) {
+      const totalRows = event.api.getDisplayedRowCount();
+      if (totalRows <= 0) {
+        return;
+      }
+      const nextRow = keyboardEvent.key === 'j'
+        ? Math.min(totalRows - 1, rowIndex + 1)
+        : Math.max(0, rowIndex - 1);
+      keyboardEvent.preventDefault();
+      event.api.setFocusedCell(nextRow, colId);
+      event.api.ensureIndexVisible(nextRow);
+    }
+  }
+
+  public async OnAgCellValueChanged(event: CellValueChangedEvent): Promise<void> {
+    if (this.isApplyingConflictReload || !this._entityInfo) {
+      return;
+    }
+
+    const user = this.ProviderToUse?.CurrentUser;
+    const fieldName = event.colDef.field;
+    if (!user || !fieldName || !event.data) {
+      return;
+    }
+
+    const rowData = event.data as Record<string, unknown>;
+    const result = await SaveInlineCellEdit({
+      entityInfo: this._entityInfo,
+      user,
+      provider: this.MutationProvider,
+      eligibilityCache: this.ensureFieldEditEligibilityCache(),
+      rowSnapshot: rowData,
+      fieldName,
+      newValue: event.newValue,
+      originalValue: event.oldValue,
+    });
+
+    if (result.code === 'NO_CHANGE') {
+      return;
+    }
+
+    if (result.success) {
+      if (result.updatedRowData) {
+        Object.assign(rowData, result.updatedRowData);
+      }
+      if (event.node) {
+        event.api.refreshCells({ rowNodes: [event.node], force: true });
+      }
+      MJNotificationService.Instance.CreateSimpleNotification(`Saved ${fieldName}`, 'success', 2500);
+      return;
+    }
+
+    // Roll back failed cell change locally
+    rowData[fieldName] = result.rollbackValue;
+    if (event.node) {
+      event.api.refreshCells({ rowNodes: [event.node], force: true });
+    }
+
+    if (result.code === 'CONCURRENCY_CONFLICT') {
+      this.PendingConcurrencyConflict = {
+        rowNode: event.node,
+        rowSnapshot: rowData,
+        conflictingFields: result.conflictingFields ?? [fieldName],
+        message: result.errorMessage ?? 'This record was modified by another user.',
+      };
+      this.cdr.markForCheck();
+      return;
+    }
+
+    MJNotificationService.Instance.CreateSimpleNotification(
+      result.errorMessage || `Could not save "${fieldName}".`,
+      'error',
+      5000
+    );
+  }
+
+  public async OnReloadConflictingRow(): Promise<void> {
+    const conflict = this.PendingConcurrencyConflict;
+    const user = this.ProviderToUse?.CurrentUser;
+    if (!conflict || !this._entityInfo || !user) {
+      return;
+    }
+
+    this.isApplyingConflictReload = true;
+    try {
+      const reloaded = await ReloadLatestEntityRow(
+        this._entityInfo,
+        this.MutationProvider,
+        conflict.rowSnapshot,
+        user
+      );
+      if (reloaded.success && reloaded.rowData) {
+        Object.assign(conflict.rowSnapshot, reloaded.rowData);
+        if (conflict.rowNode && this.gridApi) {
+          this.gridApi.refreshCells({ rowNodes: [conflict.rowNode], force: true });
+        }
+        this.PendingConcurrencyConflict = null;
+        MJNotificationService.Instance.CreateSimpleNotification('Reloaded latest record values.', 'info', 2500);
+      } else {
+        MJNotificationService.Instance.CreateSimpleNotification(
+          reloaded.errorMessage || 'Failed to reload latest record.',
+          'error',
+          4000
+        );
+      }
+    } finally {
+      this.isApplyingConflictReload = false;
+      this.cdr.markForCheck();
+    }
+  }
+
+  public OnDismissConcurrencyConflict(): void {
+    this.PendingConcurrencyConflict = null;
+    this.cdr.markForCheck();
+  }
+
+  public OnAgCellContextMenu(event: CellContextMenuEvent): void {
+    const mouseEvent = event.event as MouseEvent | undefined;
+    if (mouseEvent) {
+      mouseEvent.preventDefault();
+    }
+
+    const fieldName = event.colDef.field ?? '';
+    if (!fieldName || fieldName === ROW_NUMBER_FIELD || event.colDef.colId === FILLER_COLUMN_ID) {
+      return;
+    }
+
+    const cache = this.ensureFieldEditEligibilityCache();
+    let canEdit = false;
+    let disabledReason = 'Inline editing disabled';
+    if (this.IsInlineEditActive && cache) {
+      const eligibility = CanInlineEditField(cache, fieldName);
+      canEdit = eligibility.editable;
+      disabledReason = eligibility.reason ? DescribeFieldReadonlyReason(fieldName, eligibility.reason) : '';
+    }
+
+    this.ContextMenuMode = 'cell';
+    this.ContextMenuX = mouseEvent?.clientX ?? 0;
+    this.ContextMenuY = mouseEvent?.clientY ?? 0;
+    this.ContextMenuFieldName = fieldName;
+    this.ContextMenuHeaderLabel = event.colDef.headerName ?? fieldName;
+    this.ContextMenuCellValue = event.value;
+    this.ContextMenuDisplayValue = event.value == null ? '' : String(event.value);
+    this.ContextMenuCanEditCell = canEdit;
+    this.ContextMenuEditDisabledReason = disabledReason;
+    this.ContextMenuCurrentPin = null;
+    this.ContextMenuRowIndex = event.rowIndex ?? null;
+    this.ContextMenuRowData = (event.data as Record<string, unknown>) ?? null;
+    this.ContextMenuVisible = true;
+    this.cdr.markForCheck();
+  }
+
+  public OnGridContainerContextMenu(event: MouseEvent): void {
+    const target = event.target as HTMLElement | null;
+    const headerCell = target?.closest('.ag-header-cell') as HTMLElement | null;
+    if (!headerCell) {
+      return;
+    }
+
+    const colId = headerCell.getAttribute('col-id');
+    if (!colId || colId === ROW_NUMBER_FIELD || colId === FILLER_COLUMN_ID) {
+      return;
+    }
+
+    event.preventDefault();
+    const colState = this.gridApi?.getColumnState()?.find(c => c.colId === colId);
+    const currentPin: 'left' | 'right' | null =
+      colState?.pinned === 'left' || colState?.pinned === 'right'
+        ? colState.pinned
+        : this.resolvePinnedSideForField(colId, this.resolveFallbackPinForField(colId));
+
+    this.ContextMenuMode = 'header';
+    this.ContextMenuX = event.clientX;
+    this.ContextMenuY = event.clientY;
+    this.ContextMenuFieldName = colId;
+    this.ContextMenuHeaderLabel = colId;
+    this.ContextMenuCellValue = null;
+    this.ContextMenuDisplayValue = '';
+    this.ContextMenuCanEditCell = false;
+    this.ContextMenuEditDisabledReason = '';
+    this.ContextMenuCurrentPin = currentPin;
+    this.ContextMenuRowIndex = null;
+    this.ContextMenuRowData = null;
+    this.ContextMenuVisible = true;
+    this.cdr.markForCheck();
+  }
+
+  public OnContextMenuClosed(): void {
+    this.ContextMenuVisible = false;
+    this.cdr.markForCheck();
+  }
+
+  public OnContextMenuAction(e: GridContextMenuActionEvent): void {
+    switch (e.action) {
+      case 'edit-cell':
+        if (this.ContextMenuRowIndex != null && e.fieldName) {
+          this.gridApi?.startEditingCell({ rowIndex: this.ContextMenuRowIndex, colKey: e.fieldName });
+        }
+        break;
+      case 'copy-value': {
+        const textVal = e.displayValue || (e.cellValue == null ? '' : String(e.cellValue));
+        if (textVal && typeof navigator !== 'undefined' && navigator.clipboard?.writeText) {
+          void navigator.clipboard.writeText(textVal);
+        }
+        break;
+      }
+      case 'quick-filter':
+        this.FilterText = e.cellValue == null ? '' : String(e.cellValue);
+        this.cdr.markForCheck();
+        break;
+      case 'exclude-value':
+        if (this.gridApi && e.fieldName) {
+          const val = e.cellValue == null ? '' : String(e.cellValue);
+          void this.gridApi.setColumnFilterModel(e.fieldName, {
+            filterType: 'text',
+            type: 'notEqual',
+            filter: val,
+          }).then(() => this.gridApi?.onFilterChanged());
+        }
+        break;
+      case 'open-record':
+        if (this.ContextMenuRowData && this._entityInfo) {
+          const ck = CompositeKey.FromEntityRecord(this._entityInfo, this.ContextMenuRowData);
+          this.NavigationRequested.emit({
+            entityInfo: this._entityInfo,
+            record: this.ContextMenuRowData,
+            compositeKey: ck.ToConcatenatedString(),
+          });
+        }
+        break;
+      case 'sort-asc':
+      case 'sort-desc':
+      case 'clear-sort':
+        if (this.gridApi && e.fieldName) {
+          const sortDir = e.action === 'sort-asc' ? 'asc' : e.action === 'sort-desc' ? 'desc' : null;
+          this.applyUserInitiatedSort(e.fieldName, sortDir);
+        }
+        break;
+      case 'pin-left':
+      case 'pin-right':
+      case 'unpin':
+        if (this.gridApi && e.fieldName) {
+          const pinned = e.action === 'pin-left' ? 'left' : e.action === 'pin-right' ? 'right' : null;
+          this.applyHeaderContextMenuPin(e.fieldName, pinned);
+        }
+        break;
+      case 'autosize-column':
+        if (this.gridApi && e.fieldName) {
+          this.gridApi.autoSizeColumns([e.fieldName]);
+        }
+        break;
+      case 'autosize-all':
+        this.gridApi?.autoSizeAllColumns();
+        break;
+      case 'hide-column':
+        if (this.gridApi && e.fieldName) {
+          this.gridApi.setColumnsVisible([e.fieldName], false);
+          this._isGridStateDirty = true;
+          this.emitGridStateChanged('columns');
+        }
+        break;
+    }
+  }
+
+  public OnOpenBulkEditDialog(): void {
+    this.ShowBulkEditDialog = true;
+    this.cdr.markForCheck();
+  }
+
+  public OnBulkEditCancelled(): void {
+    this.ShowBulkEditDialog = false;
+    this.cdr.markForCheck();
+  }
+
+  public async OnBulkEditCompleted(result: BulkExecuteFieldRulesOutput | BulkFieldEditResult): Promise<void> {
+    this.ShowBulkEditDialog = false;
+    this.cdr.markForCheck();
+    const updatedCount = 'UpdatedCount' in result ? result.UpdatedCount : result.updatedCount;
+    MJNotificationService.Instance?.CreateSimpleNotification(
+      `Updated ${updatedCount} ${updatedCount === 1 ? 'record' : 'records'}.`,
+      'success',
+      3500
+    );
+    const hasPagination = Boolean(this.gridApi && !this.gridApi.isDestroyed() && this.gridApi.getGridOption('pagination'));
+    const prevPage = hasPagination && this.gridApi ? this.gridApi.paginationGetCurrentPage() : null;
+    const viewport = this.elementRef.nativeElement.querySelector('.ag-body-viewport') as HTMLElement | null;
+    const prevScrollTop = viewport ? viewport.scrollTop : 0;
+
+    await this.Refresh();
+
+    if (this.gridApi && !this.gridApi.isDestroyed()) {
+      if (prevPage !== null && prevPage > 0 && this.gridApi.getGridOption('pagination')) {
+        const totalPages = Math.max(1, this.gridApi.paginationGetTotalPages());
+        const clampedPage = Math.min(prevPage, totalPages - 1);
+        if (clampedPage > 0) {
+          this.gridApi.paginationGoToPage(clampedPage);
+        }
+      }
+      if (prevScrollTop > 0) {
+        const restoreScroll = (): void => {
+          if (!this.gridApi || this.gridApi.isDestroyed()) {
+            return;
+          }
+          const nextViewport = this.elementRef.nativeElement.querySelector('.ag-body-viewport') as HTMLElement | null;
+          if (nextViewport) {
+            nextViewport.scrollTop = prevScrollTop;
+          }
+        };
+        restoreScroll();
+        queueMicrotask(restoreScroll);
+      }
+    }
+  }
+
+  public OnClearBulkSelection(): void {
+    this.gridApi?.deselectAll();
+    this._selectedKeys = [];
+    this.SelectionChange.emit([]);
+    this.cdr.markForCheck();
+  }
+
+  // ========================================
+  // Column Pinning Wiring
+  // ========================================
+
+  private computePinSignature(): string {
+    const left = this._pinnedLeftFields.map(f => f.trim().toLowerCase()).join(',');
+    const right = this._pinnedRightFields.map(f => f.trim().toLowerCase()).join(',');
+    return `${left}|${right}`;
+  }
+
+  private syncPinningIfChanged(): void {
+    const signature = this.computePinSignature();
+    if (signature === this.lastAppliedPinSignature) {
+      return;
+    }
+    this.lastAppliedPinSignature = signature;
+    if (this.AgColumnDefs.length > 0) {
+      this.applyPinningToColumnDefs(this.AgColumnDefs);
+    }
+    this.applyPinningToGrid();
+    this.cdr.markForCheck();
+  }
+
+  private resolvePinnedSideForField(
+    fieldName: string,
+    fallbackPin?: 'left' | 'right' | null
+  ): 'left' | 'right' | null {
+    const lower = fieldName.trim().toLowerCase();
+    if (this._pinnedLeftFields.some(f => f.trim().toLowerCase() === lower)) {
+      return 'left';
+    }
+    if (this._pinnedRightFields.some(f => f.trim().toLowerCase() === lower)) {
+      return 'right';
+    }
+    return fallbackPin ?? null;
+  }
+
+  private resolveFallbackPinForField(fieldName: string): 'left' | 'right' | null {
+    const lower = fieldName.trim().toLowerCase();
+    const stateCol = this._gridState?.columnSettings?.find(c => c.Name.toLowerCase() === lower);
+    if (stateCol?.pinned === 'left' || stateCol?.pinned === 'right') {
+      return stateCol.pinned;
+    }
+    const hostCol = this._columns.find(c => c.field.toLowerCase() === lower);
+    if (hostCol?.pinned === 'left' || hostCol?.pinned === 'right') {
+      return hostCol.pinned;
+    }
+    if (hostCol?.frozen === 'left' || hostCol?.frozen === 'right') {
+      return hostCol.frozen;
+    }
+    return null;
+  }
+
+  private applyPinningToColumnDefs(colDefs: ColDef[]): void {
+    for (const colDef of colDefs) {
+      if (!colDef.field || colDef.field === ROW_NUMBER_FIELD || colDef.colId === FILLER_COLUMN_ID) {
+        continue;
+      }
+      const fallback = this.resolveFallbackPinForField(colDef.field);
+      const pinned = this.resolvePinnedSideForField(colDef.field, fallback);
+      // Explicitly pass `null` (not `undefined`) so AG Grid clears any previously pinned column state.
+      colDef.pinned = pinned ?? null;
+    }
+  }
+
+  private applyPinningToGrid(): void {
+    if (!this.gridApi || this.gridApi.isDestroyed?.() || typeof this.gridApi.applyColumnState !== 'function') {
+      return;
+    }
+    const state: ColumnState[] = [];
+    for (const colDef of this.AgColumnDefs) {
+      if (!colDef.field || colDef.field === ROW_NUMBER_FIELD || colDef.colId === FILLER_COLUMN_ID) {
+        continue;
+      }
+      const pinned = this.resolvePinnedSideForField(colDef.field, this.resolveFallbackPinForField(colDef.field));
+      state.push({
+        colId: colDef.colId ?? colDef.field,
+        pinned,
+      });
+    }
+    if (state.length === 0) {
+      const existingCols =
+        typeof this.gridApi.getColumnState === 'function' ? this.gridApi.getColumnState() : [];
+      for (const col of existingCols) {
+        if (!col.colId || col.colId === ROW_NUMBER_FIELD || col.colId === FILLER_COLUMN_ID) {
+          continue;
+        }
+        state.push({
+          colId: col.colId,
+          pinned: this.resolvePinnedSideForField(col.colId, this.resolveFallbackPinForField(col.colId)),
+        });
+      }
+    }
+    if (state.length === 0) {
+      for (const field of this._pinnedLeftFields) {
+        state.push({ colId: field, pinned: 'left' });
+      }
+      for (const field of this._pinnedRightFields) {
+        state.push({ colId: field, pinned: 'right' });
+      }
+    }
+    if (state.length > 0) {
+      this.gridApi.applyColumnState({ state });
+    }
+  }
+
+  private applyHeaderContextMenuPin(fieldName: string, pinned: 'left' | 'right' | null): void {
+    this.gridApi?.applyColumnState({ state: [{ colId: fieldName, pinned }] });
+    const lower = fieldName.trim().toLowerCase();
+    const nextLeft = this._pinnedLeftFields.filter(f => f.trim().toLowerCase() !== lower);
+    const nextRight = this._pinnedRightFields.filter(f => f.trim().toLowerCase() !== lower);
+    if (pinned === 'left') {
+      nextLeft.push(fieldName);
+    } else if (pinned === 'right') {
+      nextRight.push(fieldName);
+    }
+    this._pinnedLeftFields = nextLeft;
+    this._pinnedRightFields = nextRight;
+    this.lastAppliedPinSignature = this.computePinSignature();
+    const matchingCol = this.AgColumnDefs.find(c => c.field?.toLowerCase() === lower);
+    if (matchingCol) {
+      matchingCol.pinned = pinned ?? null;
+    }
+    this.ColumnPinChange.emit({
+      FieldName: fieldName,
+      Pinned: pinned,
+      PinnedLeftFields: [...nextLeft],
+      PinnedRightFields: [...nextRight],
+    });
+    this._isGridStateDirty = true;
+    this.emitGridStateChanged('columns');
+  }
+
+  // ========================================
+  // Conditional Formatting Wiring
+  // ========================================
+
+  private computeFormatRulesSignature(): string {
+    return JSON.stringify(this._conditionalFormatRules);
+  }
+
+  private syncConditionalFormattingIfChanged(): void {
+    const signature = this.computeFormatRulesSignature();
+    if (signature === this.lastAppliedFormatRulesSignature) {
+      return;
+    }
+    this.lastAppliedFormatRulesSignature = signature;
+    this.recomputeConditionalFormatBounds();
+    if (this._entityInfo || this._columns.length > 0 || this.AgColumnDefs.length > 0) {
+      this.buildAgColumnDefs();
+    }
+    if (this.gridApi && !this.gridApi.isDestroyed?.()) {
+      this.gridApi.setGridOption('columnDefs', this.AgColumnDefs);
+      this.gridApi.refreshCells({ force: true });
+      if (this._sortState.length > 0 && typeof this.gridApi.getColumnState === 'function') {
+        this.applySortStateToGrid();
+      }
+    }
+    this.cdr.markForCheck();
+  }
+
+  private recomputeConditionalFormatBounds(): void {
+    if (this._conditionalFormatRules.length === 0) {
+      this.conditionalFormatBounds = new Map();
+      return;
+    }
+    const sourceRows = (
+      this._useExternalData
+        ? this._data
+        : (this._allData.length > 0 ? this._allData : this.RowData)
+    ) as ViewingRecord[];
+    const bounds = GridConditionalFormatEngine.ComputeFieldBounds(sourceRows, this._conditionalFormatRules);
+    if (this._entityInfo) {
+      for (const rule of this._conditionalFormatRules) {
+        if (rule.style !== 'heatmap' && rule.style !== 'progress_bar') continue;
+        const exactField = this._entityInfo.Fields.find(f => f.Name.toLowerCase() === rule.field.toLowerCase());
+        if (exactField && exactField.Name !== rule.field) {
+          const canonical = GridConditionalFormatEngine.ComputeFieldBounds(sourceRows, [{ ...rule, field: exactField.Name }]);
+          const resolved = canonical.get(exactField.Name);
+          if (resolved) {
+            bounds.set(rule.field, resolved);
+          }
+        }
+      }
+    }
+    this.conditionalFormatBounds = bounds;
+  }
+
+  private applyConditionalFormattingToColumnDefs(colDefs: ColDef[]): void {
+    if (this._conditionalFormatRules.length === 0) {
+      return;
+    }
+    const ruleFields = new Set(this._conditionalFormatRules.map(r => r.field.trim().toLowerCase()));
+    for (const colDef of colDefs) {
+      if (!colDef.field || colDef.field === ROW_NUMBER_FIELD || colDef.colId === FILLER_COLUMN_ID) {
+        continue;
+      }
+      if (ruleFields.has(colDef.field.toLowerCase())) {
+        this.attachConditionalFormattingToColDef(colDef);
+      }
+    }
+  }
+
+  private attachConditionalFormattingToColDef(colDef: ColDef): void {
+    const fieldName = colDef.field!;
+    const baseCellClass = colDef.cellClass;
+    const baseCellStyle = colDef.cellStyle;
+    const baseCellRenderer = colDef.cellRenderer;
+    const entityField = this._entityInfo?.Fields.find(f => f.Name.toLowerCase() === fieldName.toLowerCase());
+    const customFormat = this._gridState?.columnSettings?.find(
+      c => c.Name.toLowerCase() === fieldName.toLowerCase()
+    )?.format;
+
+    colDef.cellClass = (params: CellClassParams) =>
+      this.resolveConditionalCellClass(params, fieldName, baseCellClass);
+    colDef.cellStyle = (params: CellClassParams) =>
+      this.resolveConditionalCellStyle(params, fieldName, baseCellStyle);
+    colDef.cellRenderer = (params: ICellRendererParams) =>
+      this.renderConditionalCell(params, fieldName, entityField, customFormat, baseCellRenderer);
+  }
+
+  private evaluateCellConditionalFormat(fieldName: string, rawValue: unknown): GridCellFormatEvaluation {
+    return GridConditionalFormatEngine.EvaluateCell(
+      fieldName,
+      rawValue as ViewingFieldValue,
+      this._conditionalFormatRules,
+      this.conditionalFormatBounds
+    );
+  }
+
+  private resolveConditionalCellClass(
+    params: CellClassParams,
+    fieldName: string,
+    baseCellClass: ColDef['cellClass']
+  ): string[] {
+    const classes: string[] = [];
+    const baseResult = typeof baseCellClass === 'function' ? baseCellClass(params) : baseCellClass;
+    if (typeof baseResult === 'string' && baseResult.trim()) {
+      classes.push(...baseResult.trim().split(/\s+/));
+    } else if (Array.isArray(baseResult)) {
+      classes.push(...baseResult.filter(c => typeof c === 'string' && c.trim().length > 0));
+    }
+    const evaluation = this.evaluateCellConditionalFormat(fieldName, params.value);
+    if (evaluation.Matched && evaluation.Style) {
+      const tone = this.normalizeConditionalTone(evaluation.Tone);
+      classes.push('mj-cf-cell', `mj-cf-${evaluation.Style.replace('_', '-')}`, `mj-cf-tone-${tone}`);
+    }
+    return classes;
+  }
+
+  private resolveConditionalCellStyle(
+    params: CellClassParams,
+    fieldName: string,
+    baseCellStyle: ColDef['cellStyle']
+  ): CellStyle {
+    const baseResult = typeof baseCellStyle === 'function' ? baseCellStyle(params) : baseCellStyle;
+    const resolvedBase: CellStyle = baseResult ? { ...baseResult } : {};
+    const evaluation = this.evaluateCellConditionalFormat(fieldName, params.value);
+    if (evaluation.Matched && evaluation.Style === 'heatmap') {
+      const tone = this.normalizeConditionalTone(evaluation.Tone);
+      const ratio = Math.max(0, Math.min(1, evaluation.Ratio ?? 0.5));
+      const intensityPct = Math.round(HEATMAP_MIN_INTENSITY_PCT + ratio * HEATMAP_INTENSITY_RANGE_PCT);
+      return {
+        ...resolvedBase,
+        backgroundColor: `color-mix(in srgb, ${this.resolveToneCssVariable(tone)} ${intensityPct}%, transparent)`,
+        '--mj-cf-intensity': `${intensityPct}%`,
+      };
+    }
+    // Explicitly clear inline conditional-formatting styles so recycled AG Grid cells never keep stale backgrounds.
+    return {
+      backgroundColor: '',
+      '--mj-cf-intensity': '',
+      color: '',
+      fontWeight: '',
+      ...resolvedBase,
+    };
+  }
+
+  private renderConditionalCell(
+    params: ICellRendererParams,
+    fieldName: string,
+    entityField: EntityFieldInfo | undefined,
+    customFormat: ColumnFormat | undefined,
+    baseCellRenderer: ColDef['cellRenderer']
+  ): HTMLElement | string {
+    const evaluation = this.evaluateCellConditionalFormat(fieldName, params.value);
+    if (!evaluation.Matched || !evaluation.Style || evaluation.Style === 'heatmap') {
+      if (typeof baseCellRenderer === 'function') {
+        return (baseCellRenderer as (p: ICellRendererParams) => HTMLElement | string)(params);
+      }
+      const fallback = document.createElement('span');
+      fallback.textContent = this.formatConditionalCellText(params.value, entityField, customFormat);
+      return fallback;
+    }
+
+    const displayText = this.formatConditionalCellText(params.value, entityField, customFormat);
+    const tone = this.normalizeConditionalTone(evaluation.Tone);
+    switch (evaluation.Style) {
+      case 'badge':
+        return this.buildConditionalBadgeElement(displayText, tone);
+      case 'progress_bar':
+        return this.buildConditionalProgressElement(displayText, evaluation.Ratio ?? 0, tone);
+      case 'sparkline':
+        return this.buildConditionalSparklineElement(displayText, evaluation.SparklinePoints ?? [], tone);
+      default: {
+        const fallback = document.createElement('span');
+        fallback.textContent = displayText;
+        return fallback;
+      }
+    }
+  }
+
+  private buildConditionalBadgeElement(displayText: string, tone: GridConditionalFormatTone): HTMLElement {
+    const badge = document.createElement('span');
+    badge.className = `mj-cf-badge mj-cf-tone-${tone}`;
+    badge.textContent = displayText;
+    return badge;
+  }
+
+  private buildConditionalProgressElement(
+    displayText: string,
+    ratio: number,
+    tone: GridConditionalFormatTone
+  ): HTMLElement {
+    const pct = Math.round(Math.max(0, Math.min(1, ratio)) * 100);
+    const container = document.createElement('div');
+    container.className = 'mj-cf-progress';
+
+    const track = document.createElement('span');
+    track.className = 'mj-cf-progress-track';
+
+    const fill = document.createElement('span');
+    fill.className = `mj-cf-progress-fill mj-cf-tone-${tone}`;
+    fill.style.width = `${pct}%`;
+    track.appendChild(fill);
+
+    const valEl = document.createElement('span');
+    valEl.className = 'mj-cf-progress-val';
+    valEl.textContent = displayText;
+
+    container.appendChild(track);
+    container.appendChild(valEl);
+    return container;
+  }
+
+  private buildConditionalSparklineElement(
+    displayText: string,
+    points: number[],
+    tone: GridConditionalFormatTone
+  ): HTMLElement {
+    const container = document.createElement('div');
+    container.className = 'mj-cf-sparkline';
+    if (points.length >= 2) {
+      container.appendChild(this.buildSparklineSvg(points, tone));
+      const latest = document.createElement('span');
+      latest.className = 'mj-cf-sparkline-val';
+      latest.textContent = points[points.length - 1].toLocaleString();
+      container.appendChild(latest);
+      return container;
+    }
+    const label = document.createElement('span');
+    label.className = 'mj-cf-sparkline-val';
+    label.textContent = displayText;
+    container.appendChild(label);
+    return container;
+  }
+
+  private buildSparklineSvg(points: number[], tone: GridConditionalFormatTone): SVGSVGElement {
+    const svgNs = 'http://www.w3.org/2000/svg';
+    const min = Math.min(...points);
+    const max = Math.max(...points);
+    const span = Math.max(1e-9, max - min);
+    const usableW = SPARKLINE_SVG_WIDTH_PX - SPARKLINE_SVG_PAD_PX * 2;
+    const usableH = SPARKLINE_SVG_HEIGHT_PX - SPARKLINE_SVG_PAD_PX * 2;
+    const coords = points.map((val, idx) => {
+      const x = SPARKLINE_SVG_PAD_PX + (idx / (points.length - 1)) * usableW;
+      const y = SPARKLINE_SVG_HEIGHT_PX - SPARKLINE_SVG_PAD_PX - ((val - min) / span) * usableH;
+      return `${x.toFixed(1)},${y.toFixed(1)}`;
+    });
+
+    const svg = document.createElementNS(svgNs, 'svg');
+    svg.setAttribute('class', `mj-cf-sparkline-svg mj-cf-tone-${tone}`);
+    svg.setAttribute('viewBox', `0 0 ${SPARKLINE_SVG_WIDTH_PX} ${SPARKLINE_SVG_HEIGHT_PX}`);
+    svg.setAttribute('width', String(SPARKLINE_SVG_WIDTH_PX));
+    svg.setAttribute('height', String(SPARKLINE_SVG_HEIGHT_PX));
+    svg.setAttribute('aria-hidden', 'true');
+
+    const polyline = document.createElementNS(svgNs, 'polyline');
+    polyline.setAttribute('fill', 'none');
+    polyline.setAttribute('stroke-width', '1.75');
+    polyline.setAttribute('stroke-linecap', 'round');
+    polyline.setAttribute('stroke-linejoin', 'round');
+    polyline.setAttribute('points', coords.join(' '));
+    svg.appendChild(polyline);
+    return svg;
+  }
+
+  private formatConditionalCellText(
+    value: unknown,
+    field: EntityFieldInfo | undefined,
+    customFormat: ColumnFormat | undefined
+  ): string {
+    if (value === null || value === undefined || value === '') {
+      return '—';
+    }
+    if (field && customFormat && customFormat.type && customFormat.type !== 'auto') {
+      if (customFormat.type === 'boolean' && (customFormat.booleanDisplay === 'icon' || customFormat.booleanDisplay === 'checkbox')) {
+        return value ? 'Yes' : 'No';
+      }
+      return this.formatValueWithCustomFormat(value, customFormat, field);
+    }
+    if (!field) {
+      return String(value);
+    }
+    if (field.TSType === 'boolean') {
+      return value ? 'Yes' : 'No';
+    }
+    if (field.TSType === 'Date') {
+      return this.formatDefaultDate(value, field, !!this.EffectiveVisualConfig.friendlyDates);
+    }
+    if (field.TSType === 'number') {
+      return this.formatConditionalNumberText(value, field, customFormat);
+    }
+    return String(value);
+  }
+
+  private formatConditionalNumberText(
+    value: unknown,
+    field: EntityFieldInfo,
+    customFormat: ColumnFormat | undefined
+  ): string {
+    const num = Number(value);
+    if (!Number.isFinite(num)) {
+      return String(value);
+    }
+    const lower = field.Name.toLowerCase();
+    const isCurrency = customFormat?.type === 'currency' ||
+      lower.includes('amount') ||
+      lower.includes('price') ||
+      lower.includes('cost') ||
+      lower.includes('total');
+    if (isCurrency) {
+      return `$${num.toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
+    }
+    return field.IsPrimaryKey ? String(value) : num.toLocaleString();
+  }
+
+  private normalizeConditionalTone(tone?: GridConditionalFormatTone): GridConditionalFormatTone {
+    return tone && VALID_CONDITIONAL_TONES.has(tone) ? tone : 'brand';
+  }
+
+  private resolveToneCssVariable(tone: GridConditionalFormatTone): string {
+    switch (tone) {
+      case 'success':
+        return 'var(--mj-status-success)';
+      case 'warning':
+        return 'var(--mj-status-warning)';
+      case 'error':
+        return 'var(--mj-status-error)';
+      case 'info':
+        return 'var(--mj-status-info)';
+      case 'brand':
+      default:
+        return 'var(--mj-brand-primary)';
+    }
   }
 }
 

@@ -33,7 +33,7 @@ emitOverlayCss('acme', theme);  // CSS scoped to [data-theme-overlay="acme"]
 | `vibrancy` | global saturation multiplier for brand ramps | `1` |
 | `radius` | base corner radius in px → `--mj-radius-md` | `8` |
 | `depth` | brand-shadow intensity 0..1 (G3) | `1` |
-| `fontFamily` / `fontFamilyMono` | type stacks (G1) | MJ Inter / JetBrains Mono |
+| `fontFamily` / `fontFamilyDisplay` / `fontFamilyMono` | type stacks (G1) | MJ Montserrat / `fontFamily` / JetBrains Mono |
 | `vizPalette` | explicit categorical chart palette override (G4) | derived from brand hue |
 
 ## How derivation works
@@ -50,3 +50,35 @@ radius). Every semantic token and the entire `[data-theme="dark"]` block in
 `_tokens.scss` are `var(--mj-color-*)` references, so overriding primitives cascades
 into both modes automatically — the dark re-point and hover families come for free,
 with no parallel token mapping that could drift from the base stylesheet.
+
+## BrandKit synchronization (`ThemeEngine`)
+
+Themes linked to a `BrandKit` via `BrandKitID` inherit semantic `--mj-*` token
+overrides (primary/accent colors, control radii, control heights, and typography)
+from the resolved `BrandKit` or pinned `BrandKitVersion` when processed through
+`ThemeEngine`:
+
+```ts
+import { BrandKitEngine, LoadBrandKitThemeSync } from '@memberjunction/core-entities';
+import { ThemeEngine } from '@memberjunction/theme-engine';
+
+// Initialize BrandKitEngine cache and register BrandKit resolution
+await BrandKitEngine.Instance.Config(false, contextUser, provider);
+LoadBrandKitThemeSync();
+
+// Resolve a theme entity or plain spec; explicit Theme.Overrides take precedence
+const resolved = await ThemeEngine.ResolveThemeWithBrandKit(themeEntity);
+const css = resolved.overlayCss; // CSS `:root` rules combining BrandKit tokens and Theme overrides
+```
+
+| API | Description |
+|-----|-------------|
+| `ThemeEngine.ResolveThemeWithBrandKit(theme, options?)` | Resolves `BrandKitID` (honoring optional `brandKitVersionId` pin), derives sanitized `--mj-*` token overrides, and merges explicit theme `Overrides` on top |
+| `ThemeEngine.DeriveBrandKitTokenOverrides(brandKit)` | Maps a resolved `BrandKit` snapshot (`Style`, `WebTokens`, `AssetSnapshot`, logos) to CSS custom property overrides |
+| `ThemeEngine.RegisterBrandKitResolver(resolver)` | Registers the structural `BrandKitResolver` used by `ThemeEngine` without creating a circular package dependency |
+
+## Related Guides
+
+- [Theming Guide](../../guides/THEMING.md)
+- [App Color Architecture](../../guides/APP_COLOR_ARCHITECTURE.md)
+- [Brand Kits & Brands Guide](../../guides/BRAND_KITS_AND_BRANDS_GUIDE.md)

@@ -8,7 +8,7 @@ import { AngularSplitModule, SplitAreaComponent, SplitComponent } from 'angular-
 import { CompositeKey } from '@memberjunction/core';
 import type { ApplicationInfo, EntityInfo, IMetadataProvider, RunViewParams, UserInfo } from '@memberjunction/core';
 import type { AppContextSnapshot } from '@memberjunction/ai-core-plus';
-import { DefaultAgentResolver } from '@memberjunction/conversations-runtime';
+import { ConversationsRuntime, DefaultAgentResolver } from '@memberjunction/conversations-runtime';
 import { ArtifactMetadataEngine, DashboardEngine, MJEnvironmentEntityExtended, QueryEngine, ResourceData, UserInfoEngine, UserViewEngine } from '@memberjunction/core-entities';
 import type {
   DashboardUserPermissions,
@@ -23,7 +23,7 @@ import type { NavigationRequest } from '@memberjunction/ng-artifacts';
 import type { PendingAttachment } from '@memberjunction/ng-composer';
 import { HomeAppPinService, NavigationService, RecentAccessService, SafeDetectChanges } from '@memberjunction/ng-shared';
 import { MJNotificationService } from '@memberjunction/ng-notifications';
-import { ArtifactPermissionService, RealtimeSessionService } from '@memberjunction/ng-conversations';
+import { ArtifactPermissionService, RealtimeSessionService, UICommandHandlerService } from '@memberjunction/ng-conversations';
 import { ConfirmDialogComponent } from '@memberjunction/ng-dashboard-viewer';
 import type { DashboardNavRequestEvent, DashboardPanel, PanelConfig, PanelPosition } from '@memberjunction/ng-dashboard-viewer';
 import type { DashboardEditorLoadError, DashboardSaveOverrides, ShareDialogResult } from '@memberjunction/ng-dashboards/core-dashboards.module';
@@ -60,8 +60,8 @@ interface ConversationCreatedEvent {
   pendingAttachments?: PendingAttachment[];
 }
 
-/** Stands in for <mj-conversation-chat-area> from @memberjunction/ng-conversations, with the inputs and outputs the AI pane binds. */
-@Component({ standalone: true, selector: 'mj-conversation-chat-area', template: '' })
+/** Stands in for <mj-lazy-dashboard-copilot-chat> from explorer-core, with the inputs and outputs the AI pane binds. */
+@Component({ standalone: true, selector: 'mj-lazy-dashboard-copilot-chat', template: '' })
 class ChatAreaStub {
   @Input() Provider: IMetadataProvider | null = null;
   @Input() EnvironmentId = '';
@@ -71,24 +71,13 @@ class ChatAreaStub {
   @Input() IsNewConversation = false;
   @Input() PendingMessage: string | null = null;
   @Input() PendingAttachments: PendingAttachment[] | null = null;
-  @Input() SuppressNewConversationEmptyState = false;
-  @Input() AllowMentions = true;
-  @Input() OverlayMode = false;
-  @Input() ShowExportButton = true;
-  @Input() ShowShareButton = true;
-  @Input() ShowArtifactIndicator = true;
-  @Input() ShowAgentPicker = true;
-  @Input() ShowAgentModePicker = true;
-  @Input() DefaultAgentId: string | null = null;
-  @Input() AllowedAgentIDs: readonly string[] | null = null;
-  @Input() ApplicationScope: 'Global' | 'Application' | 'Both' = 'Global';
+  @Input() AgentId: string | null = null;
   @Input() ApplicationId: string | null = null;
   @Input() AppContext: Record<string, unknown> | null = null;
-  @Input() EmptyStateGreeting = 'How can I help you?';
   @Output() ConversationCreated = new EventEmitter<ConversationCreatedEvent>();
   @Output() RealtimeConversationReady = new EventEmitter<{ conversationId: string; select: boolean }>();
   @Output() PendingMessageConsumed = new EventEmitter<void>();
-  @Output() navigationRequest = new EventEmitter<NavigationRequest>();
+  @Output() NavigationRequest = new EventEmitter<NavigationRequest>();
   @Output() OpenEntityRecord = new EventEmitter<{ entityName: string; compositeKey: CompositeKey }>();
 }
 
@@ -241,6 +230,8 @@ class EditorStub {
   private shownId: string | null = null;
 
   @Input() Provider: IMetadataProvider | null = null;
+  @Input() BoundRecordKey: string | null = null;
+  @Output() BoundRecordKeyChange = new EventEmitter<string | null>();
   @Input() set DashboardId(id: string | null) {
     if (UUIDsEqual(id, this.shownId)) return;
     this.shownId = id;
@@ -387,6 +378,7 @@ function lastAgentContext(navigation: { SetAgentContext: ReturnType<typeof vi.fn
 function createEngine(dashboards: object[], canEdit: boolean) {
   return {
     Config: vi.fn(async () => undefined),
+    RefreshItem: vi.fn(async (_propertyName: string, _bypassCache?: boolean): Promise<void> => undefined),
     Dashboards: dashboards,
     DashboardCategories: [],
     DashboardPartTypes: [QUERY_TYPE, VIEW_TYPE],
@@ -403,6 +395,7 @@ function createEngine(dashboards: object[], canEdit: boolean) {
 function createNavigation() {
   return {
     QueryParamChanged$: new Subject<never>(),
+    ResourceReattached$: new Subject<never>(),
     ObserveTabQueryParams: () => of({}),
     OpenDashboard: vi.fn(),
     OpenEntityRecord: vi.fn((_entityName: string, _recordPkey: CompositeKey): string => 'record-tab'),
@@ -532,6 +525,7 @@ async function renderTab(
   const dashboard = createDashboard();
   const engine = createEngine([dashboard, createQuotaDashboard()], options.canEdit ?? true);
   vi.spyOn(DashboardEngine, 'Instance', 'get').mockReturnValue(engine as unknown as DashboardEngine);
+  const startRunStream = vi.spyOn(ConversationsRuntime.Instance.Streaming, 'Initialize').mockImplementation(() => undefined);
   const notify = vi.fn();
   vi.spyOn(MJNotificationService, 'Instance', 'get').mockReturnValue({ CreateSimpleNotification: notify } as unknown as MJNotificationService);
   const sourceEngines = stubSourceEngines(options.sources);
@@ -577,7 +571,7 @@ async function renderTab(
   } else {
     await settle(fixture);
   }
-  return { fixture, navigation, loads, layout, notify, dashboard, engine, sourceEngines, artifactPermissions, realtimeSession, releaseLayout: () => releaseLayout() };
+  return { fixture, navigation, loads, layout, notify, dashboard, engine, sourceEngines, startRunStream, artifactPermissions, realtimeSession, releaseLayout: () => releaseLayout() };
 }
 
 /** Lets the tab's and the editor stub's deferred work run (the load, the agent's requests), and renders. */
@@ -620,6 +614,28 @@ describe('DashboardResource and its editor (DOM)', () => {
     expect(Text(fixture, '.error-message')).toBe('The dashboard "Quota" could not be loaded. There may be an issue with the dashboard configuration.');
     expect(Text(fixture, '.error-details pre')).toBe('The layout could not be built');
     expect(editorOf(fixture)).toBeNull();
+  });
+
+  it('force-refreshes DashboardEngine when opening a dashboard ID not yet in the client cache', async () => {
+    const { fixture, engine } = await renderTab();
+    const serverCreated = {
+      ...createDashboard(),
+      ID: 'dash-server-new',
+      PrimaryKey: CompositeKey.FromID('dash-server-new'),
+      Name: 'Server Created Board',
+    };
+    engine.Config.mockImplementation(async (forceRefresh?: boolean) => {
+      if (forceRefresh && !engine.Dashboards.includes(serverCreated)) {
+        engine.Dashboards.push(serverCreated);
+      }
+    });
+
+    fixture.componentInstance.Data = dashboardTabData('dash-server-new');
+    await settle(fixture);
+
+    expect(engine.Config).toHaveBeenCalledWith(true);
+    expect(Query(fixture, '.error-state')).toBeNull();
+    expect(editor(fixture).Dashboard?.ID).toBe('dash-server-new');
   });
 
   it('takes the openInEditMode request on Loaded and enters edit mode through the editor', async () => {
@@ -960,6 +976,7 @@ describe('DashboardResource agent tools (DOM)', () => {
       'AddPanel',
       'RemovePanel',
       'MovePanel',
+      'SwapPanels',
       'ResizePanel',
       'UpdatePanelSettings',
       'GetDashboardScreenshot',
@@ -1454,19 +1471,8 @@ describe('DashboardResource AI pane (DOM)', () => {
       ConversationId: null,
       IsNewConversation: true,
       PendingMessage: null,
-      SuppressNewConversationEmptyState: true,
-      AllowMentions: false,
-      OverlayMode: false,
-      ShowExportButton: false,
-      ShowShareButton: false,
-      ShowArtifactIndicator: false,
-      ShowAgentPicker: false,
-      ShowAgentModePicker: false,
-      DefaultAgentId: 'agent-dashboards',
-      AllowedAgentIDs: ['agent-dashboards'],
-      ApplicationScope: 'Application',
+      AgentId: 'agent-dashboards',
       ApplicationId: DASHBOARDS_APP_ID,
-      EmptyStateGreeting: 'What should this dashboard show?',
     });
     expect(chat?.AppContext).toEqual(snapshot);
   });
@@ -1504,7 +1510,7 @@ describe('DashboardResource AI pane (DOM)', () => {
 
     expect(resolve).toHaveBeenCalledTimes(2);
     expect(Query(fixture, `${COPILOT} .dashboard-copilot-empty`)).toBeNull();
-    expect(chatArea(fixture)?.DefaultAgentId).toBe('agent-dashboards');
+    expect(chatArea(fixture)?.AgentId).toBe('agent-dashboards');
   });
 
   it('opens with the widths the user saved, and keeps and saves the widths the user drags the split to', async () => {
@@ -1679,9 +1685,9 @@ describe('DashboardResource AI pane (DOM)', () => {
     const userKey = CompositeKey.FromID('user-7');
 
     chat?.OpenEntityRecord.emit({ entityName: 'MJ: Users', compositeKey: userKey });
-    chat?.navigationRequest.emit({ appName: ' data explorer ', navItemName: 'Queries', queryParams: { queryId: 'q-1' } });
-    chat?.navigationRequest.emit({ appName: 'No Such App', navItemName: 'Collections' });
-    chat?.navigationRequest.emit({ navItemName: 'Conversations' });
+    chat?.NavigationRequest.emit({ appName: ' data explorer ', navItemName: 'Queries', queryParams: { queryId: 'q-1' } });
+    chat?.NavigationRequest.emit({ appName: 'No Such App', navItemName: 'Collections' });
+    chat?.NavigationRequest.emit({ navItemName: 'Conversations' });
 
     expect(navigation.OpenEntityRecord).toHaveBeenCalledExactlyOnceWith('MJ: Users', userKey);
     expect(navigation.OpenNavItemByName.mock.calls).toEqual([
@@ -1731,5 +1737,64 @@ describe('DashboardResource AI pane (DOM)', () => {
 
     expect(chatArea(fixture)?.EnvironmentId).toBe('env-7');
     expect(views[0]?.ExtraFilter).toContain("EnvironmentID='env-7'");
+  });
+});
+
+// ---------------------------------------------------------------------------
+// Dashboards an agent changed on the server, and the AI pane's Open buttons
+// ---------------------------------------------------------------------------
+
+describe('DashboardResource after an agent run (DOM)', () => {
+  const SAVED_AT = new Date('2026-12-23T10:00:00Z');
+  const NEW_DASHBOARD_ID = '313DEFC7-C420-428B-9FE5-FA21918C57CF';
+
+  /** Renders the tab with a loaded Revenue Board saved at SAVED_AT, whose row on the server was saved at `serverSavedAt`. */
+  async function renderSavedTab(serverSavedAt: Date) {
+    const provider = CreateFakeProvider({ currentUser: { ID: USER_ID }, runViewResults: [{ ID: 'dash-1', __mj_UpdatedAt: serverSavedAt }] });
+    const tab = await renderTab({ provider });
+    Object.assign(tab.dashboard, { __mj_UpdatedAt: SAVED_AT });
+    return tab;
+  }
+
+  async function finishAgentRun(fixture: ComponentFixture<DashboardResource>): Promise<void> {
+    ConversationsRuntime.Instance.Streaming.CompletionEvents$.next({ conversationDetailId: 'detail-1', agentRunId: 'run-1', success: true });
+    await settle(fixture);
+  }
+
+  /** Presses an Open button for a dashboard in a chat message of `conversationId`. */
+  async function pressOpen(fixture: ComponentFixture<DashboardResource>, conversationId: string): Promise<{ Handled?: boolean }> {
+    const request = {
+      command: { type: 'open:resource' as const, label: 'Open Pipeline', resourceType: 'Dashboard' as const, resourceId: NEW_DASHBOARD_ID },
+      conversationId,
+      Handled: undefined as boolean | undefined,
+    };
+    fixture.debugElement.injector.get(UICommandHandlerService).ActionableCommandRequested.emit(request);
+    await settle(fixture);
+    return request;
+  }
+
+  it('starts the stream that reports finished runs, which only the chat page starts otherwise', async () => {
+    const { startRunStream } = await renderSavedTab(SAVED_AT);
+
+    expect(startRunStream).toHaveBeenCalled();
+  });
+
+  it('reloads the dashboards when the run saved the dashboard the tab shows', async () => {
+    const { fixture, engine } = await renderSavedTab(new Date('2026-12-23T10:05:00Z'));
+
+    await finishAgentRun(fixture);
+
+    expect(engine.RefreshItem).toHaveBeenCalledExactlyOnceWith('_dashboards', true);
+  });
+
+  it("opens the dashboard an Open button of the pane's conversation names, once, in the tab's application", async () => {
+    const { fixture, engine, navigation } = await renderSavedTab(SAVED_AT);
+    fixture.componentInstance.ChatConversationId = 'conv-1';
+
+    const request = await pressOpen(fixture, 'CONV-1');
+
+    expect(engine.RefreshItem).toHaveBeenCalledWith('_dashboards', true);
+    expect(navigation.OpenDashboard).toHaveBeenCalledExactlyOnceWith(NEW_DASHBOARD_ID, 'Open Pipeline', { applicationId: APP_ID });
+    expect(request.Handled).toBe(true);
   });
 });

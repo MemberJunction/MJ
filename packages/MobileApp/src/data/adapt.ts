@@ -9,7 +9,8 @@ import type {
     ConversationParticipantAgent,
     ConversationSummary,
 } from '@/data/types';
-import { Colors, ColorForAgent } from '@/theme/tokens';
+import { GetMountedMobileTheme } from '@/theme/ThemeContext';
+import { Colors, ColorForAgent, type MobileColorPalette } from '@/theme/tokens';
 import { NormalizeUUID } from '@memberjunction/global';
 import {
     BuildConversationTimeline,
@@ -20,6 +21,7 @@ import {
     type RealtimeTimelineSourceDetail,
 } from '@memberjunction/conversations-runtime';
 import { MentionsToPlainText } from './mention-display';
+import { StripMarkdownForPreview } from '@/chat/progress/progress-parser';
 
 /**
  * Derive the single uppercase avatar initial from an agent/participant name.
@@ -62,21 +64,25 @@ function relativeTimeLabel(when: Date, now: Date = new Date()): string {
  * Convert a service-layer {@link ConversationListItem} (raw MJ entity + derived
  * message metadata) into a UI-ready {@link ConversationSummary}, assigning each
  * participating agent a stable color/initial. When no agents are known, falls
- * back to a single "Skip" placeholder participant.
+ * back to a single "Agent" placeholder participant.
  *
  * @param item The loaded conversation list item from the conversations service.
  * @returns The UI-shaped conversation summary for the list.
  */
-export function AdaptConversationToSummary(item: ConversationListItem): ConversationSummary {
+export function AdaptConversationToSummary(
+    item: ConversationListItem,
+    palette?: MobileColorPalette,
+): ConversationSummary {
+    const activePalette = palette ?? GetMountedMobileTheme()?.Colors ?? Colors;
     const conv = item.entity;
     const agents: ConversationParticipantAgent[] = item.AgentIds.length === 0
-        ? [{ id: 'unknown', name: 'Skip', color: Colors.agentFallback, initial: 'A' }]
+        ? [{ id: 'unknown', name: 'Agent', color: activePalette.agentFallback, initial: 'A' }]
         : item.AgentIds.map((id, idx) => {
             const name = item.AgentNames[idx] ?? 'Agent';
             return {
                 id,
                 name,
-                color: ColorForAgent(name),
+                color: ColorForAgent(name, activePalette),
                 initial: initialsOf(name),
             };
         });
@@ -86,8 +92,8 @@ export function AdaptConversationToSummary(item: ConversationListItem): Conversa
         // derived from a message that opened with a mention, and a snippet that IS the last message,
         // would otherwise show the raw `@{"type":…}` wire format in the list. Converting at display
         // also repairs conversations already named that way in the database.
-        Title: MentionsToPlainText(conv.Name) || '(untitled)',
-        Snippet: MentionsToPlainText(item.LatestSnippet) || '(no messages yet)',
+        Title: StripMarkdownForPreview(MentionsToPlainText(conv.Name)) || '(untitled)',
+        Snippet: StripMarkdownForPreview(MentionsToPlainText(item.LatestSnippet)) || '(no messages yet)',
         Timestamp: relativeTimeLabel(item.LatestAt),
         Agents: agents,
         MessageCount: item.messageCount,
@@ -115,7 +121,10 @@ export type GroupedConversations = {
  * @param items The loaded conversation list items.
  * @returns The four grouped, UI-shaped summary buckets.
  */
-export function GroupConversations(items: ConversationListItem[]): GroupedConversations {
+export function GroupConversations(
+    items: ConversationListItem[],
+    palette?: MobileColorPalette,
+): GroupedConversations {
     const out: GroupedConversations = { Pinned: [], Today: [], Yesterday: [], Earlier: [] };
     const now = new Date();
     const todayStr = now.toDateString();
@@ -124,7 +133,7 @@ export function GroupConversations(items: ConversationListItem[]): GroupedConver
     const yesterdayStr = yesterday.toDateString();
 
     for (const item of items) {
-        const summary = AdaptConversationToSummary(item);
+        const summary = AdaptConversationToSummary(item, palette);
         if (summary.Pinned) {
             out.Pinned.push(summary);
             continue;
@@ -154,12 +163,17 @@ export type AdaptedAgentRef = {
  * @param name Agent display name; null/undefined becomes `'Agent'`.
  * @returns The UI-ready agent reference.
  */
-export function AdaptAgentRef(id: string | null | undefined, name: string | null | undefined): AdaptedAgentRef {
+export function AdaptAgentRef(
+    id: string | null | undefined,
+    name: string | null | undefined,
+    palette?: MobileColorPalette,
+): AdaptedAgentRef {
     const safeName = name ?? 'Agent';
+    const activePalette = palette ?? GetMountedMobileTheme()?.Colors ?? Colors;
     return {
         id: id ?? 'unknown',
         name: safeName,
-        color: ColorForAgent(safeName),
+        color: ColorForAgent(safeName, activePalette),
         initial: initialsOf(safeName),
     };
 }
@@ -222,7 +236,7 @@ export type AdaptedTimelineItem =
  * @param msg The service-layer conversation message.
  * @returns The UI-shaped message union member.
  */
-export function AdaptMessage(msg: ConversationMessage): AdaptedMessage {
+export function AdaptMessage(msg: ConversationMessage, palette?: MobileColorPalette): AdaptedMessage {
     const d = msg.detail;
     const createdAt = (d as unknown as { __mj_CreatedAt?: Date | string }).__mj_CreatedAt;
     const date = createdAt ? new Date(createdAt) : new Date();
@@ -250,7 +264,7 @@ export function AdaptMessage(msg: ConversationMessage): AdaptedMessage {
     return {
         kind: 'agent',
         id: d.ID,
-        Agent: AdaptAgentRef(d.AgentID, msg.agentName),
+        Agent: AdaptAgentRef(d.AgentID, msg.agentName, palette),
         Body: d.Message ?? (d.Error ?? ''),
         CreatedAt: date,
         Status: d.Status ?? 'Complete',
@@ -270,11 +284,12 @@ export function AdaptMessage(msg: ConversationMessage): AdaptedMessage {
  * @returns A UI-shaped object with `id`, `title`, `participants`, `messageCount`,
  *          `live`, `messages`, and `artifacts`.
  */
-export function AdaptConversation(load: ConversationDetailLoad) {
+export function AdaptConversation(load: ConversationDetailLoad, palette?: MobileColorPalette) {
+    const activePalette = palette ?? GetMountedMobileTheme()?.Colors ?? Colors;
     const participants = new Map<string, AdaptedAgentRef>();
     for (const msg of load.Messages) {
         if (msg.detail.AgentID) {
-            const ref = AdaptAgentRef(msg.detail.AgentID, msg.agentName);
+            const ref = AdaptAgentRef(msg.detail.AgentID, msg.agentName, activePalette);
             if (!participants.has(ref.id)) participants.set(ref.id, ref);
         }
     }
@@ -284,8 +299,8 @@ export function AdaptConversation(load: ConversationDetailLoad) {
         participants: Array.from(participants.values()),
         messageCount: load.Messages.length,
         live: load.Messages.some((m) => m.detail.Status === 'In-Progress'),
-        messages: load.Messages.map(AdaptMessage),
-        timeline: BuildThreadTimeline(load),
+        messages: load.Messages.map((m) => AdaptMessage(m, activePalette)),
+        timeline: BuildThreadTimeline(load, activePalette),
         artifacts: load.Artifacts,
     };
 }
@@ -302,7 +317,10 @@ export function AdaptConversation(load: ConversationDetailLoad) {
  *
  * @param load The conversation, its messages, its artifacts and its session meta.
  */
-export function BuildThreadTimeline(load: ConversationDetailLoad): AdaptedTimelineItem[] {
+export function BuildThreadTimeline(
+    load: ConversationDetailLoad,
+    palette?: MobileColorPalette,
+): AdaptedTimelineItem[] {
     // The grouping pass reads a structural row shape; carrying the adapted message alongside it
     // avoids a second lookup to get from a grouped row back to what should be rendered.
     type Source = RealtimeTimelineSourceDetail & { Adapted: AdaptedMessage; Visible: boolean };
@@ -315,7 +333,7 @@ export function BuildThreadTimeline(load: ConversationDetailLoad): AdaptedTimeli
             HiddenToUser: m.detail.HiddenToUser ?? false,
             __mj_CreatedAt: (m.detail as unknown as { __mj_CreatedAt?: Date | null }).__mj_CreatedAt ?? null,
         };
-        return { ...row, Adapted: AdaptMessage(m), Visible: IsVisibleRealtimeTurn(row) };
+        return { ...row, Adapted: AdaptMessage(m, palette), Visible: IsVisibleRealtimeTurn(row) };
     });
 
     const turnsBySession = new Map<string, AdaptedMessage[]>();

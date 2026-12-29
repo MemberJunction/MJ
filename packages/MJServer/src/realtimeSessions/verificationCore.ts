@@ -31,7 +31,7 @@
 
 import { createHash, createHmac, randomBytes, randomInt, timingSafeEqual } from 'node:crypto';
 import { HashToken } from '../auth/magicLink/magicLinkCore.js';
-import type { IdentityVerificationPolicy, ResolvedIdentityVerificationPolicy } from './verificationPolicy.js';
+import type { IdentityVerificationPolicy, ResolvedIdentityVerificationPolicy, VerificationChannel } from './verificationPolicy.js';
 
 /** Prefix of a verification link token (mirrors `mj_ml_` / `mj_sk_`). */
 export const VERIFICATION_TOKEN_PREFIX = 'mj_rv_';
@@ -70,6 +70,10 @@ export interface VerifiedIdentity {
     VerifiedAt: string;
     /** How it was proven. */
     Method: 'link' | 'code';
+    /** Delivery channel used for this verification (absent on legacy email records). */
+    Channel?: VerificationChannel;
+    /** Masked last 4 digits of the verified phone destination when `Channel === 'sms'`. */
+    PhoneLast4?: string;
 }
 
 /** The whole verification state of one session (the value of `Config.identityVerification`). */
@@ -120,11 +124,26 @@ function readVerified(value: unknown): VerifiedIdentity | undefined {
     if (!isRecord(value)) {
         return undefined;
     }
-    const { Email, Name, VerifiedAt, Method } = value;
-    if (!isNonEmptyString(Email) || typeof Name !== 'string' || !isNonEmptyString(VerifiedAt) || (Method !== 'link' && Method !== 'code')) {
+    const { Email, Name, VerifiedAt, Method, Channel, PhoneLast4 } = value;
+    if (typeof Name !== 'string' || !isNonEmptyString(VerifiedAt) || (Method !== 'link' && Method !== 'code')) {
         return undefined;
     }
-    return { Email, Name, VerifiedAt, Method };
+    if (Channel !== undefined && Channel !== 'email' && Channel !== 'sms') {
+        return undefined;
+    }
+    if (PhoneLast4 !== undefined && (typeof PhoneLast4 !== 'string' || !/^\d{4}$/.test(PhoneLast4))) {
+        return undefined;
+    }
+    if (Channel === 'sms') {
+        if (typeof Email !== 'string' || typeof PhoneLast4 !== 'string') {
+            return undefined;
+        }
+        return { Email: '', Name, VerifiedAt, Method, Channel: 'sms', PhoneLast4 };
+    }
+    if (!isNonEmptyString(Email)) {
+        return undefined;
+    }
+    return Channel === 'email' ? { Email, Name, VerifiedAt, Method, Channel: 'email' } : { Email, Name, VerifiedAt, Method };
 }
 
 /**
@@ -242,6 +261,83 @@ const TOKEN_PATTERN = new RegExp(`^${VERIFICATION_TOKEN_PREFIX}([0-9a-f]{32})_[0
 export function ParseVerificationToken(token: string): ParsedVerificationToken | null {
     const match = typeof token === 'string' ? TOKEN_PATTERN.exec(token) : null;
     return match ? { AgentSessionID: expandUUID(match[1]) } : null;
+}
+
+/**
+ * Generates an opaque 256-bit verification link token for store-backed verification challenges
+ * looked up by `TokenHash` (no session id embedded in the token).
+ *
+ * @param prefix - token prefix (defaults to {@link VERIFICATION_TOKEN_PREFIX})
+ */
+export function GenerateOpaqueVerificationToken(prefix: string = VERIFICATION_TOKEN_PREFIX): string {
+    return `${prefix}${randomBytes(32).toString('hex')}`;
+}
+
+/**
+ * Checks whether `token` matches the opaque 256-bit token shape produced by
+ * {@link GenerateOpaqueVerificationToken}. Structural check only — validity is decided by
+ * constant-time hash lookup.
+ */
+export function IsWellFormedOpaqueVerificationToken(
+    token: string,
+    prefix: string = VERIFICATION_TOKEN_PREFIX,
+): boolean {
+    if (typeof token !== 'string' || !token.startsWith(prefix)) {
+        return false;
+    }
+    const suffix = token.slice(prefix.length);
+    return /^[0-9a-f]{64}$/.test(suffix);
+}
+
+const REDACT_EMAIL_PATTERN = /[A-Za-z0-9.!#$%&'*+/=?^_`{|}~-]{1,64}@[A-Za-z0-9.-]+\.[A-Za-z]{2,63}/g;
+const REDACT_UUID_EXACT_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+const REDACT_UUID_OR_PHONE_PATTERN =
+    /\b[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\b|\+?\d[\d\s()./-]{5,}\d(?:\s*(?:x|ext\.?)\s*\d+)?/gi;
+
+/**
+ * Redacts exact runtime secrets (e.g. issued code, link token, link URL), phone numbers, and email
+ * addresses from provider, store, or persistence error text before writing to server logs, while
+ * preserving canonical UUIDs (such as session IDs) intact.
+ */
+export function RedactProviderErrorText(
+    raw: string | undefined | null,
+    extraSecrets?: ReadonlyArray<string | undefined | null>,
+): string {
+    if (!raw || typeof raw !== 'string') {
+        return 'unknown provider error';
+    }
+    let text = raw;
+    if (extraSecrets && extraSecrets.length > 0) {
+        const secrets = extraSecrets
+            .filter((s): s is string => typeof s === 'string' && s.length > 0)
+            .sort((a, b) => b.length - a.length);
+        for (const secret of secrets) {
+            text = text.split(secret).join('[redacted]');
+        }
+    }
+    const sanitized = text
+        .replace(REDACT_EMAIL_PATTERN, '[redacted-email]')
+        .replace(REDACT_UUID_OR_PHONE_PATTERN, (match) => (REDACT_UUID_EXACT_PATTERN.test(match) ? match : '[redacted-phone]'))
+        // eslint-disable-next-line no-control-regex -- strip control chars from untrusted provider strings
+        .replace(/[\u0000-\u001F\u007F]/g, ' ')
+        .trim();
+    return sanitized.length > 0 ? sanitized.slice(0, 300) : 'unknown provider error';
+}
+
+/**
+ * Keyed HMAC-SHA-256 digest of a normalised destination (E.164 phone or email) under the server's
+ * `CodeHashKey` with a dedicated `'rv-dest:'` domain separator. Used for `DestinationHash` and the
+ * built-in per-destination SMS quota bucket key so raw phone numbers are neither stored nor
+ * reversible via rainbow tables over the E.164 keyspace.
+ *
+ * Note: rotating `CodeHashKey` changes the resulting HMAC digests and therefore resets keyed
+ * destination quota buckets.
+ */
+export function HashVerificationDestination(normalizedDestination: string, key: string): string {
+    if (!key) {
+        throw new Error('HashVerificationDestination requires a non-empty server key.');
+    }
+    return createHmac('sha256', key).update(`rv-dest:${normalizedDestination}`).digest('base64url');
 }
 
 /** Generates a uniformly random numeric code of {@link VERIFICATION_CODE_LENGTH} digits. */

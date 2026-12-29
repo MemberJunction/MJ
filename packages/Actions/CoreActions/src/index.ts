@@ -5,6 +5,8 @@ export * from './custom/communication/send-single-message.action';
 export * from './custom/communication/send-to-audience.action';
 export * from './custom/communication/slack-webhook.action';
 export * from './custom/communication/teams-webhook.action';
+export * from './custom/communication/connected-chat.service';
+export * from './custom/communication/connected-chat-read.action';
 
 // CRUD Actions
 export * from './custom/crud/create-record.action';
@@ -40,6 +42,7 @@ export * from './custom/utilities/census-data-lookup.action';
 export * from './custom/utilities/external-change-detection.action';
 export * from './custom/utilities/qr-code.action';
 export * from './custom/utilities/address-services.action';
+export * from './custom/utilities/refresh-and-snapshot-artifact.action';
 
 // Geo Actions
 export * from './custom/geo/scheduled-geocoding.action';
@@ -69,11 +72,30 @@ export * from './custom/data/explore-database-schema.action';
 export * from './custom/data/run-adhoc-query.action';
 export * from './custom/data/get-entity-details.action';
 export * from './custom/data/get-entity-list.action';
+export * from './custom/data/get-graph-context.action';
+export * from './custom/data/find-graph-path.action';
+export * from './custom/data/personal-graph-actions';
+export * from './custom/data/document-outline.action';
+export * from './custom/data/propose-canon-domains.action';
+export * from './custom/data/review-canon-proposals.action';
+export * from './custom/data/canon-scorecard.service';
+export * from './custom/data/canon-workflow-health.service';
+export * from './custom/data/run-canon-scorecard.action';
+export * from './custom/data/run-canon-workflow-health.action';
+export * from './custom/data/propose-canon-retrospectives.action';
+export * from './custom/data/run-canon-dreaming-cycle.action';
+export * from './custom/data/run-canon-harness-refiner.action';
+export * from './custom/data/agent-learning-sync-memory.action';
+export * from './custom/data/agent-learning-cycle-workflow.actions';
+export * from './custom/data/duplicate-review-workflow.actions';
+export * from './custom/data/governance-artifact-approval-workflow.actions';
+export * from './custom/security/connected-account-health-workflow.actions';
 export * from './custom/data/run-stored-query.action';
 export * from './custom/data/search-query-catalog.action';
 export * from './custom/data/search-entity.action';
 
 // Code Execution Actions
+export * from './custom/ai/base-find-actions.action';
 export * from './custom/code-execution/execute-code.action';
 
 // File Operation Actions
@@ -103,9 +125,11 @@ export * from './custom/esignature/void-signature-request.action';
 
 // Security Actions
 export * from './custom/security/password-strength.action';
-
-// Code Execution Actions
-export * from './custom/code-execution/execute-code.action';
+export * from './custom/security/pii/base-pii.action';
+export * from './custom/security/pii/detect-pii.action';
+export * from './custom/security/pii/redact-text.action';
+export * from './custom/security/pii/rehydrate-redacted-text.action';
+export * from './custom/security/pii/scrub-structured-data.action';
 
 // Workflow Control Actions
 export * from './custom/workflow/conditional.action';
@@ -116,6 +140,7 @@ export * from './custom/workflow/delay.action';
 export * from './custom/workflow/workflow-run-scope';
 
 // AI Actions
+export * from './custom/ai/betty.action';
 export * from './custom/ai/execute-ai-prompt.action';
 export * from './custom/ai/run-decision.action';
 export * from './custom/ai/execute-agent.action';
@@ -130,6 +155,10 @@ export * from './custom/ai/find-candidate-actions.action';
 // tree-shaking — and a shaken-out registration silently resolves to BaseAction.
 export * from './custom/ai/find-best-action.action';
 export * from './custom/ai/find-best-agent.action';
+export * from './custom/ai/base-find-skills.action';
+export * from './custom/ai/find-candidate-skills.action';
+export * from './custom/ai/find-best-skill.action';
+export * from './custom/ai/get-skill-details.action';
 export * from './custom/ai/load-agent-spec.action';
 export * from './custom/ai/generate-image.action';
 export * from './custom/ai/generate-video.action';
@@ -138,9 +167,21 @@ export * from './custom/ai/actionsmith-agent';
 export * from './custom/ai/schedule-next-agent-wake.action';
 export * from './custom/ai/configure-agent-user-policy.action';
 export * from './custom/ai/send-inter-agent-request.action';
+export * from './custom/ai/trigger-agent-wake.action';
 export * from './custom/ai/prepare-outbound-call-brief.action';
 export * from './custom/ai/user-scoped-communication.action';
+export * from './custom/ai/user-delegated-oauth-resolver';
+export {
+    ResolveRequiredScopesForOperation,
+    type CommunicationScopeCategory,
+} from './custom/ai/communication-structured-error.helper';
 export * from './custom/ai/communication-oauth-service';
+export * from './custom/ai/chief-of-staff-core-reads.action';
+export * from './custom/ai/chief-of-staff-rhythms-suggestions.action';
+export * from './custom/ai/field-suggestion.action';
+export * from './custom/ai/agent-channel.action';
+export * from './custom/ai/manage-my-agent-instance.action';
+export * from './custom/ai/reply-to-inbound-message.action';
 
 // User Management Actions
 export * from './custom/user-management/check-user-permission.action';
@@ -154,6 +195,7 @@ export * from './custom/lists';
 
 // Visualization Actions
 export * from './custom/visualization/create-svg-chart.action';
+export * from './custom/visualization/create-interactive-chart.action';
 export * from './custom/visualization/create-svg-diagram.action';
 export * from './custom/visualization/create-svg-word-cloud.action';
 export * from './custom/visualization/create-svg-network.action';
@@ -170,7 +212,37 @@ export * from './custom/visualization/shared/mermaid-types';
 // MCP Actions
 export * from './custom/mcp';
 
+// GitHub Actions & Core Client
+export * from './custom/github';
+
 export * from './custom/search/search.action';
 export * from './custom/search/scoped-search.action';
+export * from './custom/search/search-query.util';
+export * from './custom/search/document-outline-hint.helper';
+
+// Governed Artifact Actions
+export * from './custom/artifacts';
+
+// Canon Wave 8 Importers, Bundles & Metric Triggers
+export * from './custom/data/export-canon-bundle.action';
+export * from './custom/data/import-canon-taxonomy.action';
+export * from './custom/data/canon-metric-trigger.service';
+export * from './custom/data/evaluate-canon-metric-triggers.action';
+
+// Meeting Transcript Sources & Actions
+export * from './custom/meetings';
+
+// User View Actions
+export * from './custom/views';
+
+// Dashboard Actions
+export * from './custom/dashboards';
+
+// Saved Query Actions
+export * from './custom/queries';
+
+// User Onboarding Workflow Actions (C4)
+export * from './custom/user-management/user-onboarding-workflow.actions';
+
 
 

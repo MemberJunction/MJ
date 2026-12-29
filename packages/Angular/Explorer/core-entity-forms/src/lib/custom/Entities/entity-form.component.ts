@@ -3,6 +3,7 @@ import {
     OnInit,
     OnDestroy,
     ChangeDetectionStrategy,
+    ViewChild,
     inject
 } from '@angular/core';
 import { Subject } from 'rxjs';
@@ -17,16 +18,18 @@ import {
     Metadata,
     CompositeKey,
     RunView,
+    type RoleInfo,
     type IEntityConfiguration,
     type IEntityCloneConfiguration,
     type IEntityFormConfiguration,
     type RelatedFormRoleCandidate,
 } from '@memberjunction/core';
 import { MJEntityEntity } from '@memberjunction/core-entities';
-import { ERDCompositeState } from '@memberjunction/ng-entity-relationship-diagram';
+import { ERDCompositeComponent, ERDCompositeState, type SaveAsEditableDiagramRequestEvent } from '@memberjunction/ng-entity-relationship-diagram';
+import { CreateEditableDiagramArtifactInLibrary } from '@memberjunction/ng-artifacts';
 import { IndexByUUID, RegisterClass, UUIDMap, UUIDsEqual } from '@memberjunction/global';
 import { BaseFormComponent } from '@memberjunction/ng-base-forms';
-import { SharedService } from '@memberjunction/ng-shared';
+import { NavigationService, SharedService } from '@memberjunction/ng-shared';
 import { RecordOpenedEvent } from '@memberjunction/ng-entity-viewer';
 import { MJEntityFormComponent } from '../../generated/Entities/MJEntity/mjentity.form.component';
 import { SectionPickerItem, IsPhoneViewport, WatchPhoneViewport } from '@memberjunction/ng-ui-components';
@@ -159,6 +162,9 @@ export interface OrganicKeyIncoming {
 })
 export class MJEntityFormComponentExtended extends MJEntityFormComponent implements OnInit, OnDestroy {
     private sharedService = inject(SharedService);
+    private navigationService = inject(NavigationService, { optional: true });
+    @ViewChild('entityErdComposite') public EntityErdComposite?: ERDCompositeComponent;
+    public IsSavingEditableDiagram = false;
 
     /** The Entity record being displayed */
     public record!: MJEntityEntity;
@@ -607,6 +613,7 @@ export class MJEntityFormComponentExtended extends MJEntityFormComponent impleme
 
                 // Load row count asynchronously (don't block UI)
                 this.loadRowCountAsync();
+                this.loadFieldPermissionCount();
 
                 // Load IS-A child entity counts asynchronously
                 if (this.IsParentType) {
@@ -1086,6 +1093,69 @@ export class MJEntityFormComponentExtended extends MJEntityFormComponent impleme
         }
     }
 
+    /** How many `MJ: Entity Field Permissions` rows this entity has; null until loaded or when unreadable. */
+    public FieldPermissionCount: number | null = null;
+    public IsSavingFieldSecurity = false;
+    public FieldSecuritySaveError = '';
+
+    /** Turning field-level security on or off is Owner-only on the server, so only an Owner is offered the switch. */
+    public get CanChangeFieldSecurity(): boolean {
+        return this.ProviderToUse.CurrentUser?.IsOwner ?? false;
+    }
+
+    /** Sets the field-level security flag on the record; it is written when the user saves. */
+    public OnFieldSecurityChange(enabled: boolean): void {
+        if (!this.record) return;
+        this.record.EnableFieldLevelSecurity = enabled;
+        this.cdr.markForCheck();
+    }
+
+    /**
+     * Saves the entity record and leaves edit mode. Turning field-level security on goes through
+     * the normal record save so the server writes the per-field permission rows with the flag.
+     */
+    public async SaveFieldSecurity(): Promise<void> {
+        this.IsSavingFieldSecurity = true;
+        this.FieldSecuritySaveError = '';
+        this.cdr.markForCheck();
+        try {
+            const saved = await this.SaveRecord(true);
+            if (!saved) {
+                this.FieldSecuritySaveError = this.record?.LatestResult?.CompleteMessage || 'The setting could not be saved.';
+            } else {
+                await this.loadFieldPermissionCount();
+            }
+        } finally {
+            this.IsSavingFieldSecurity = false;
+            this.cdr.markForCheck();
+        }
+    }
+
+    /** Counts this entity's field permission rows, read fresh so a save just made shows up. */
+    private async loadFieldPermissionCount(): Promise<void> {
+        if (!this.entity) return;
+        if (this.entity.Fields.length === 0) {
+            this.FieldPermissionCount = 0;
+            this.cdr.markForCheck();
+            return;
+        }
+        try {
+            const fieldIDs = this.entity.Fields.map(f => `'${f.ID}'`).join(', ');
+            const result = await RunView.FromMetadataProvider(this.ProviderToUse).RunView({
+                EntityName: 'MJ: Entity Field Permissions',
+                ExtraFilter: `EntityFieldID IN (${fieldIDs})`,
+                ResultType: 'count_only',
+                BypassCache: true,
+            });
+            this.FieldPermissionCount = result.Success ? (result.TotalRowCount ?? 0) : null;
+        } catch (err) {
+            console.warn('Failed to count field permissions:', err);
+            this.FieldPermissionCount = null;
+        } finally {
+            this.cdr.markForCheck();
+        }
+    }
+
     public OnCloneConfigChange(clone: IEntityCloneConfiguration | null): void {
         if (!this.record) return;
         const next: IEntityConfiguration = { ...(this.record.ConfigurationObject ?? {}) };
@@ -1357,6 +1427,34 @@ export class MJEntityFormComponentExtended extends MJEntityFormComponent impleme
     /**
      * Handle ERD composite state changes (for future persistence if needed).
      */
+    public OpenSaveEntityErdAsEditableDiagram(): void {
+        const defaultTitle = this.entity ? `${this.entity.Name} — Editable ERD` : undefined;
+        this.EntityErdComposite?.OpenSaveAsEditableDiagramModal(defaultTitle);
+    }
+
+    public async OnSaveEntityErdAsEditableDiagram(event: SaveAsEditableDiagramRequestEvent): Promise<void> {
+        if (this.IsSavingEditableDiagram) return;
+        this.IsSavingEditableDiagram = true;
+        try {
+            const created = await CreateEditableDiagramArtifactInLibrary({
+                Title: event.Title,
+                Document: event.Document,
+                Provider: this.ProviderToUse,
+                CurrentUser: this.ProviderToUse.CurrentUser,
+            });
+            if (this.navigationService) {
+                this.navigationService.OpenArtifact(created.ArtifactID, created.ArtifactName);
+            } else {
+                this.sharedService.OpenEntityRecord('MJ: Artifacts', CompositeKey.FromID(created.ArtifactID));
+            }
+        } catch (err) {
+            const msg = err instanceof Error ? err.message : 'Unable to save Editable Diagram.';
+            this.sharedService.CreateSimpleNotification(msg, 'error', 5000);
+        } finally {
+            this.IsSavingEditableDiagram = false;
+        }
+    }
+
     public OnERDStateChange(_state: ERDCompositeState): void {
         // ERD composite now handles all internal state management
         // This handler is kept for potential future state persistence needs
@@ -1676,6 +1774,11 @@ export class MJEntityFormComponentExtended extends MJEntityFormComponent impleme
     /** @deprecated Use {@link FormatFieldType}. */
     public formatFieldType(field: EntityFieldInfo): string {
       return this.FormatFieldType(field);
+    }
+
+    /** Roles known to this form's provider, used to name the Security matrix's rows. */
+    public get Roles(): RoleInfo[] {
+        return this._metadata.Roles;
     }
 
     /**

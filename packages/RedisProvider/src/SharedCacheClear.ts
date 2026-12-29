@@ -9,7 +9,22 @@
  *
  * @module @memberjunction/redis-provider
  */
+import { MJGlobal } from '@memberjunction/global';
 import { RedisLocalStorageProvider, RedisProviderConfig } from './RedisLocalStorageProvider.js';
+
+/** Redis pub/sub channel carrying cross-replica entity cache invalidation payloads. */
+export const ENTITY_INVALIDATION_FANOUT_CHANNEL = 'entity-cache-invalidation';
+
+/** Wire payload published on {@link ENTITY_INVALIDATION_FANOUT_CHANNEL} and consumed by MJServer peers. */
+export interface EntityInvalidationNotice {
+    entityName: string;
+    primaryKeyValues: string | null;
+    action: 'save' | 'delete' | 'set' | 'removed';
+    sourceServerId: string;
+    timestamp: string;
+    originSessionId: string | null;
+    recordData?: string;
+}
 
 /** Categories a database-changing tool clears by default. */
 export const SHARED_CACHE_WRITE_CATEGORIES: readonly string[] = ['RunViewCache', 'RunQueryCache', 'DatasetCache', 'Metadata'];
@@ -58,6 +73,12 @@ export interface SharedCacheClearOptions {
      * database. Defaults to true when `Categories` is not given (the tool default), false otherwise.
      */
     IncludeMetadataSnapshot?: boolean;
+    /**
+     * Optional list of mutated entity names to broadcast on {@link ENTITY_INVALIDATION_FANOUT_CHANNEL}
+     * so warm MJAPI replicas immediately invalidate `BaseEngine` caches (even those with
+     * `TrustServerCacheCompletely = true`) rather than waiting for TTL expiry.
+     */
+    MutatedEntityNames?: readonly string[];
 }
 
 /**
@@ -87,10 +108,75 @@ export async function ClearSharedCacheCategories(options: SharedCacheClearOption
             const removed = await removeMetadataSnapshot(provider, options.DryRun === true);
             results.push({ Category: SNAPSHOT_CATEGORY, KeyCount: removed, Ok: true });
         }
+        if (!options.DryRun && options.MutatedEntityNames && options.MutatedEntityNames.length > 0) {
+            publishEntityInvalidationMessages(provider, options.MutatedEntityNames);
+        }
         await flushNotifications(provider);
         return results;
     } finally {
         await provider.Disconnect();
+    }
+}
+
+/**
+ * Publishes entity invalidation notices to {@link ENTITY_INVALIDATION_FANOUT_CHANNEL} so warm
+ * MJAPI replicas immediately refresh cached `BaseEngine` data for the named entities.
+ */
+export async function PublishEntityInvalidationNotices(
+    connection: RedisProviderConfig,
+    entityNames: readonly string[],
+): Promise<number> {
+    const normalized = normalizeEntityNames(entityNames);
+    if (normalized.length === 0) {
+        return 0;
+    }
+    const provider = new RedisLocalStorageProvider({
+        ...connection,
+        enablePubSub: true,
+        enableLogging: connection.enableLogging ?? false,
+        maxRetries: connection.maxRetries ?? 2,
+    });
+    try {
+        if (!(await provider.Ping())) {
+            throw new Error('Redis did not answer PING');
+        }
+        publishEntityInvalidationMessages(provider, normalized);
+        await flushNotifications(provider);
+        return normalized.length;
+    } finally {
+        await provider.Disconnect();
+    }
+}
+
+function normalizeEntityNames(entityNames: readonly string[]): string[] {
+    const seen = new Set<string>();
+    const out: string[] = [];
+    for (const raw of entityNames) {
+        const trimmed = raw.trim();
+        if (!trimmed) continue;
+        const key = trimmed.toLowerCase();
+        if (!seen.has(key)) {
+            seen.add(key);
+            out.push(trimmed);
+        }
+    }
+    return out;
+}
+
+function publishEntityInvalidationMessages(provider: RedisLocalStorageProvider, entityNames: readonly string[]): void {
+    const normalized = normalizeEntityNames(entityNames);
+    const sourceServerId = MJGlobal.Instance.ProcessUUID;
+    const timestamp = new Date().toISOString();
+    for (const entityName of normalized) {
+        const payload: EntityInvalidationNotice = {
+            entityName,
+            primaryKeyValues: null,
+            action: 'save',
+            sourceServerId,
+            timestamp,
+            originSessionId: null,
+        };
+        provider.PublishMessage(ENTITY_INVALIDATION_FANOUT_CHANNEL, JSON.stringify(payload));
     }
 }
 

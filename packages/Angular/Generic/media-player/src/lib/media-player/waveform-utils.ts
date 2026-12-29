@@ -149,3 +149,51 @@ export function Clamp01(v: number): number {
 export function clamp01(v: number): number {
   return Clamp01(v);
 }
+
+interface PeaksJsonObject {
+  peaks?: unknown;
+  Peaks?: unknown;
+  data?: unknown;
+}
+
+/**
+ * Parses a precomputed `peaks.json` sidecar payload (bare number array or `{ peaks | Peaks | data: number[] }`)
+ * into normalized `[0, 1]` waveform peak amplitudes. Returns `null` for malformed or empty payloads.
+ */
+export function ParseWaveformPeaksJson(raw: string | unknown): number[] | null {
+  let parsed: unknown = raw;
+  if (typeof raw === 'string') {
+    const trimmed = raw.trim();
+    if (!trimmed) {
+      return null;
+    }
+    try {
+      parsed = JSON.parse(trimmed);
+    } catch {
+      return null;
+    }
+  }
+
+  let candidate: unknown = null;
+  if (Array.isArray(parsed)) {
+    candidate = parsed;
+  } else if (parsed && typeof parsed === 'object') {
+    const obj = parsed as PeaksJsonObject;
+    candidate = obj.peaks ?? obj.Peaks ?? obj.data ?? null;
+  }
+
+  if (!Array.isArray(candidate) || candidate.length === 0) {
+    return null;
+  }
+
+  const numeric: number[] = [];
+  for (const item of candidate) {
+    if (typeof item === 'number' && Number.isFinite(item)) {
+      numeric.push(Math.abs(item));
+    }
+  }
+  if (numeric.length === 0) {
+    return null;
+  }
+  return NormalizePeaks(numeric);
+}

@@ -1,70 +1,21 @@
 import { describe, it, expect, beforeEach, vi } from 'vitest';
 
-// Mock @memberjunction/global so @RegisterClass is a no-op decorator (ToJSONSafe rides along for
-// the OpenAI provider's LLM module, which the driver's base-class import chain loads).
-vi.mock('@memberjunction/global', () => ({
-    RegisterClass: () => (target: unknown) => target,
-    ToJSONSafe: (value: unknown) => value,
-}));
-
-// Mock @memberjunction/ai — the driver subclasses the OpenAI provider's OpenAIRealtime, and
-// importing `@memberjunction/ai-openai` evaluates that package's whole index, so every base class
-// its modules EXTEND at module-evaluation time must exist here. Mirrors the xAI driver's spec.
-vi.mock('@memberjunction/ai', async () => {
-    class BaseModel {
-        private _apiKey: string;
-        constructor(apiKey: string) {
-            this._apiKey = apiKey;
-        }
-        // The real BaseModel exposes the key through this protected getter; the driver reads it to
-        // send `xi-api-key`.
-        protected get apiKey(): string {
-            return this._apiKey;
-        }
-    }
-    class BaseRealtimeModel extends BaseModel {
-        public get SupportsClientDirect(): boolean {
-            return false;
-        }
-        // Same body as the real BaseRealtimeModel.ClampSessionSeconds (the real module cannot be imported here; see RealtimeDriverFactsOf below).
-        protected ClampSessionSeconds(...candidates: ReadonlyArray<number | undefined>): number | undefined {
-            let smallest: number | undefined;
-            for (const c of candidates) {
-                if (typeof c !== 'number' || !Number.isInteger(c) || c <= 0) continue;
-                if (smallest === undefined || c < smallest) smallest = c;
-            }
-            return smallest;
-        }
-        public async CreateClientSession(): Promise<never> {
-            throw new Error(`${this.constructor.name} does not support client-direct realtime sessions`);
-        }
-    }
-    class BaseLLM extends BaseModel {}
-    class BaseEmbeddings extends BaseModel {}
-    class BaseAudioGenerator extends BaseModel {}
-    class BaseTextToSpeech extends BaseModel {}
-    class BaseSpeechToText extends BaseModel {}
-    class BaseImageGenerator extends BaseModel {}
-    class BaseDecision extends BaseModel {}
-    class BaseSystemOneDecision extends BaseDecision {}
-    class ErrorAnalyzer {
-        public static analyzeError(): Record<string, never> {
-            return {};
-        }
-    }
-    const RealtimeDiagLog = () => { /* no-op in tests */ };
-    // Pure, dependency-free helpers — the REAL implementations, so this spec asserts shipped behavior.
-    const { IsTranscriptContinuation } = await import('../../../../Core/src/generic/transcriptContinuation');
-    const { ResolveResponseDoneUsage } = await import('../../../../Core/src/generic/realtimeUsage');
-    // NormalizeTurnDetectionSettings is the single shared normalizer — run the real one so tests cannot drift from it.
-    // turnDetectionSettings.ts is dependency-free BY DESIGN and must stay so: it is loaded from source here, under mocks.
-    const { NormalizeTurnDetectionSettings } = await import('../../../../Core/src/generic/turnDetectionSettings');
-    const { RealtimeDroppedInputReporter } = await import('../../../../Core/src/generic/realtimeDroppedInputReporter');
-    // Same body as the real RealtimeDriverFactsOf (baseRealtime.ts). The real module cannot be imported here: it pulls in
-    // @memberjunction/global, which these suites mock. The mocked BaseRealtimeModel has no static, so only drivers declaring their own resolve.
-    const RealtimeDriverFactsOf = (driver: object): object => (driver.constructor as { DriverFacts: object }).DriverFacts;
-    return { BaseModel, BaseRealtimeModel, BaseLLM, BaseEmbeddings, BaseAudioGenerator, BaseTextToSpeech, BaseSpeechToText, BaseImageGenerator, BaseDecision, BaseSystemOneDecision, ErrorAnalyzer, RealtimeDiagLog, IsTranscriptContinuation, ResolveResponseDoneUsage, NormalizeTurnDetectionSettings, RealtimeDroppedInputReporter, RealtimeDriverFactsOf };
+// Mock @memberjunction/global so @RegisterClass is a no-op decorator while keeping BaseSingleton intact.
+vi.mock('@memberjunction/global', async (importOriginal) => {
+    const actual = await importOriginal<typeof import('@memberjunction/global')>();
+    return {
+        ...actual,
+        RegisterClass: () => (target: unknown) => target,
+        ToJSONSafe: (value: unknown) => value,
+    };
 });
+
+// The OpenAI provider and its live protocol extend AI base classes at import time.
+// Keep that inheritance chain intact and silence only the diagnostic side effect.
+vi.mock('@memberjunction/ai', async (importOriginal) => ({
+    ...await importOriginal<typeof import('@memberjunction/ai')>(),
+    RealtimeDiagLog: vi.fn(),
+}));
 
 // The SDK socket: never touches the network; records what it was opened with.
 const webSocketCtor = vi.fn();

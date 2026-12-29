@@ -11,6 +11,7 @@ export type {
     ExistingTableInfo,
     ExistingColumnInfo,
     SchemaDiff,
+    SchemaDiffOptions,
     ColumnModification,
     TypeMappingEntry,
     EmittedFile,
@@ -22,9 +23,16 @@ export type {
 
 // NOTE: For RSU types (RSUPipelineInput, RSUPipelineResult, RSUPipelineStep), import directly from '@memberjunction/schema-engine'
 
-// Classes
+// Classes & constants
 export { TypeMapper } from './TypeMapper.js';
-export { DDLGenerator, ValidateIdentifier } from './DDLGenerator.js';
+export {
+    DDLGenerator,
+    INSTANCE_CODE_COLUMN,
+    OrderSoftPrimaryKeyIndexColumns,
+    STANDARD_COLUMN_DESCRIPTIONS,
+    ValidateIdentifier,
+    type StandardIntegrationColumnName,
+} from './DDLGenerator.js';
 export { MigrationFileWriter } from './MigrationFileWriter.js';
 export { SoftFKConfigEmitter } from './SoftFKConfigEmitter.js';
 export { MetadataEmitter } from './MetadataEmitter.js';

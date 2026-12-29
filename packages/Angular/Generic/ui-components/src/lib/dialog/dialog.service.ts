@@ -228,14 +228,19 @@ import { Component, Input, Output, EventEmitter } from '@angular/core';
     .mj-btn:hover { background: var(--mj-bg-surface-hover); }
     .mj-btn--primary {
       background: var(--mj-brand-primary);
-      color: var(--mj-text-inverse);
+      color: var(--mj-brand-on-primary);
       border-color: var(--mj-brand-primary);
     }
     .mj-btn--primary:hover { background: var(--mj-brand-primary-hover); }
     .mj-btn--danger {
       background: var(--mj-status-error);
-      color: var(--mj-text-inverse);
+      color: var(--mj-status-on-error);
       border-color: var(--mj-status-error);
+    }
+    /* Without this, .mj-btn:hover (0,2,0) turns the danger fill neutral gray under its dark label. */
+    .mj-btn--danger:hover {
+      background: var(--mj-status-error-hover);
+      border-color: var(--mj-status-error-hover);
     }
 
     @media (max-width: 767px) {
@@ -273,7 +278,7 @@ export class MJDialogContainerComponent {
 }
 
 /**
- * MJDialogService — Programmatic dialog opening. Replaces Kendo `DialogService`.
+ * MJDialogService — Programmatic dialog opening.
  *
  * @example
  * ```typescript
@@ -305,7 +310,7 @@ export class MJDialogService {
   /**
    * Open a dialog programmatically.
    *
-   * Kendo-compatible API: accepts `content` as string or Component class,
+   * Accepts `content` as a string or a Component class,
    * returns a ref with `.Content.instance` and `.Result` observable.
    */
   Open(settings: MJDialogSettings): MJDialogRef {
@@ -378,7 +383,7 @@ export class MJDialogService {
   }
 
   /**
-   * Kendo-compatible alias — lowercase `open` for easier migration.
+   * Lowercase `open` alias.
    */
   open(settings: MJDialogSettings): MJDialogRef {  // case-violation-ok-legacy-back-compat: the PascalCase name is already taken in this scope
     return this.Open(settings);

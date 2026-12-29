@@ -2,7 +2,8 @@ import { StyleSheet, Text, View } from 'react-native';
 import type { ComponentType } from 'react';
 import { RegisterClass } from '@memberjunction/global';
 import { DashboardView } from '@/components/dashboard/DashboardView';
-import { Colors, Spacing, Type } from '@/theme/tokens';
+import { UseThemedStyles } from '@/theme/ThemeContext';
+import { Spacing, Type, type MobileColorPalette } from '@/theme/tokens';
 import { BaseMobileResource, type MobileResourceProps } from './BaseMobileResource';
 
 /**
@@ -33,6 +34,7 @@ import { BaseMobileResource, type MobileResourceProps } from './BaseMobileResour
  * through the Explorer browser.
  */
 function HostedDashboard({ NavItem }: MobileResourceProps) {
+    const styles = UseThemedStyles(createStyles);
     if (!NavItem.RecordID) {
         return (
             <View style={styles.centered}>
@@ -72,7 +74,7 @@ export function LoadGenericMobileResources(): void {
     /* intentionally empty — see the doc comment */
 }
 
-const styles = StyleSheet.create({
+const createStyles = (Colors: MobileColorPalette) => StyleSheet.create({
     centered: { flex: 1, alignItems: 'center', justifyContent: 'center', padding: Spacing.xxl, gap: Spacing.sm },
     title: { fontSize: 17, fontWeight: Type.semibold, color: Colors.ink, textAlign: 'center' },
     muted: { fontSize: 14, color: Colors.ink3, textAlign: 'center', lineHeight: 20 },

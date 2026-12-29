@@ -8,7 +8,7 @@
  * driver, the credential lookup and the model catalog stubbed.
  */
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
-import { MJGlobal } from '@memberjunction/global';
+import { StubLLMCreation } from './__fixtures__/llm-class-factory';
 import { ChatParams, ChatResult, type ChatMessage, type ChatTool } from '@memberjunction/ai';
 import type { AIPromptParams, MJAIModelEntityExtended, MJAIPromptEntityExtended } from '@memberjunction/ai-core-plus';
 
@@ -88,7 +88,7 @@ beforeEach(() => {
             return responder(sent.length - 1);
         }
     };
-    vi.spyOn(MJGlobal.Instance.ClassFactory, 'CreateInstance').mockImplementation(() => llm as never);
+    StubLLMCreation(llm);
 });
 
 afterEach(() => {

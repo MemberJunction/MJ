@@ -8,30 +8,39 @@ import {
     ScrollView,
     StyleSheet,
     Text,
-    TextInput,
     View,
 } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
+import * as Clipboard from 'expo-clipboard';
 import { AgentAvatarStack } from '@/components/AgentAvatarStack';
-import { AttachmentChip } from '@/components/AttachmentChip';
-import { AttachmentPicker } from '@/components/AttachmentPicker';
 import { Icons } from '@/components/Icon';
 import { MarkdownView } from '@/components/markdown/MarkdownView';
 import { AdaptConversation, AdaptConversationToSummary, type AdaptedAgentRef, type AdaptedMessage } from '@/data/adapt';
-import { SendMessage, GetConversationDetailStatus, type SendProgress } from '@/data/services/agents';
-import { AttachCapturedFile, ComposeMessageWithAttachment, type CapturedAttachment } from '@/data/services/attachments';
+import { SendMessage, type SendProgress } from '@/data/services/agents';
+import {
+    AttachCapturedFile,
+    type AttachmentUploadProgress,
+    type CapturedAttachment,
+} from '@/data/services/attachments';
+import {
+    FormatUploadProgressLabel,
+    IsActiveUploadPhase,
+} from '@/data/services/attachment-upload-service';
+import { UseMJ } from '@/providers/mj-provider';
+import { ConsumePendingChatHandoff } from '@/data/pending-chat-handoff';
 import { GetDefaultAgentId } from '@/data/preferences';
 import { MentionsToPlainText } from '@/data/mention-display';
 import { MJRealtimeSessionCard } from '@/chat/realtime/RealtimeSessionCard';
 import { ArtifactMessageCard } from '@/chat/artifacts/ArtifactMessageCard';
+import { AgentProgressCard } from '@/chat/progress/AgentProgressCard';
 import { Metadata } from '@memberjunction/core';
 import { UUIDsEqual } from '@memberjunction/global';
 import type { MJConversationArtifactEntity } from '@memberjunction/core-entities';
-import { FindActiveTrigger, ApplyMention, MentionedAgentId, SerializeDraft, type InsertedMention } from '@/chat/mentions/trigger';
-import { MentionSuggestions } from '@/chat/mentions/MentionSuggestions';
 import { MJComposer } from '@/chat/composer/MJComposer';
 import { useConversation, useConversations } from '@/hooks/useConversations';
-import { ChatColors, Colors, Radius, Shadow, Type } from '@/theme/tokens';
+import { UseConversationStreaming } from '@/hooks/useConversationStreaming';
+import { UseTheme, UseThemedStyles } from '@/theme/ThemeContext';
+import { Radius, Shadow, Type, type MobileChatColorPalette, type MobileColorPalette } from '@/theme/tokens';
 
 /**
  * How long to keep the composer blocked on an agent run before releasing the UI.
@@ -47,45 +56,84 @@ function delay(ms: number): Promise<void> {
     return new Promise((resolve) => setTimeout(resolve, ms));
 }
 
+/** Compact local clock label (e.g. "2:37 PM") for message timestamps. */
+function formatMessageTime(date: Date | undefined): string {
+    if (!date || Number.isNaN(date.getTime())) return '';
+    return date.toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' });
+}
 
 /**
  * Chat thread (hero screen) — a single MJ conversation with its agent(s).
  *
- * Route: `/chat/:id` (Expo Router dynamic segment, `app/chat/[id].tsx`); also
+ * Route: `/chat/:id` (Expo Router dynamic segment, `app/(tabs)/(chats)/chat/[id].tsx`); also
  *   accepts an optional `?autosend=<text>` query param.
- * Purpose: render one conversation's message list and a composer, drive the
- *   send -> agent-run -> reply loop, and surface artifacts.
- * Data:
- *   - `useConversation(id)` -> `{ data, loading, error, refresh }` (the thread's
- *     MJ `Conversations` + `Conversation Details` via RunView).
- *   - `useConversations()` -> the full list, used to build the recents strip and
- *     to refresh the list after a send.
- *   - `AdaptConversation` / `AdaptConversationToSummary` (`@/data/adapt`) shape
- *     raw entities into the view model.
- *   - `SendMessage` / `GetConversationDetailStatus` (`@/data/services/agents`)
- *     post the user turn and run the agent. `SendMessage` resolves only once the
- *     run has completed, so the AI `Conversation Detail` status is read once
- *     afterwards rather than polled.
- * Interactions: type + send a message (with optimistic pending bubble + live
- *   "Working…" progress), pull-to-refresh, tap a recents chip to switch threads,
- *   open the artifacts dock -> `/artifacts/[id]`, tap mic -> `/voice-mode`,
- *   `+` -> `/new-conversation`, menu -> `/conversations`. Deep-link `?autosend`
- *   fires the send once on open for QA/deep-links.
- * Mockup: `plans/mobile-app-react-native/html/chat-thread.html`.
  */
 export default function ChatThreadScreen() {
-    const { id, autosend, autosendAttachment } = useLocalSearchParams<{ id: string; autosend?: string; autosendAttachment?: string }>();
-    const { data, loading, error, refresh } = useConversation(id);
-    const { conversations: allConversations, refresh: refreshList } = useConversations();
+    const { Colors } = UseTheme();
+    const styles = UseThemedStyles(createStyles);
+    const { id, autosend } = useLocalSearchParams<{ id: string; autosend?: string }>();
+    const { Data: data, Loading: loading, Error: error, Refresh: refresh } = useConversation(id);
+    const { Conversations: allConversations, Refresh: refreshList } = useConversations();
 
+    const { attachmentUploadService } = UseMJ();
     const [sending, setSending] = useState(false);
     const [stalled, setStalled] = useState(false);
     const [progress, setProgress] = useState<SendProgress | null>(null);
+    const [uploadProgress, setUploadProgress] = useState<AttachmentUploadProgress | null>(null);
     const [pendingUserText, setPendingUserText] = useState<string | null>(null);
     const [sendError, setSendError] = useState<string | null>(null);
     const scrollRef = useRef<ScrollView>(null);
+    const uploadAbortRef = useRef<AbortController | null>(null);
 
-    const view = useMemo(() => (data ? AdaptConversation(data) : null), [data]);
+    const {
+        ProgressMessage: streamedProgress,
+        StreamedText: streamedText,
+        TrackMessage: trackStreamingMessage,
+        StopTracking: stopStreamingMessage,
+        TailNow: tailNow,
+    } = UseConversationStreaming({
+        ConversationId: id,
+        OnReplyComplete: (event) => {
+            setStalled(false);
+            if (event.success === false) {
+                setSendError(event.errorMessage ?? 'The agent could not complete this request.');
+            }
+            void refresh();
+            void refreshList();
+        },
+        OnReconcile: () => {
+            void refresh();
+            void refreshList();
+        },
+    });
+
+    const view = useMemo(() => (data ? AdaptConversation(data, Colors) : null), [data, Colors]);
+
+    // Reset per-thread transient UI state when switching threads in-place via RecentsStrip.
+    const autoSentRef = useRef(false);
+    useEffect(() => {
+        uploadAbortRef.current?.abort();
+        uploadAbortRef.current = null;
+        setSending(false);
+        setStalled(false);
+        setProgress(null);
+        setUploadProgress(null);
+        setPendingUserText(null);
+        setSendError(null);
+        autoSentRef.current = false;
+        return () => {
+            uploadAbortRef.current?.abort();
+            uploadAbortRef.current = null;
+        };
+    }, [id]);
+
+    // Attach streaming/completion tracking if we open or return to a thread with an already In-Progress AI reply.
+    useEffect(() => {
+        const activeReply = view?.messages.find((m) => m.kind === 'agent' && m.Status === 'In-Progress');
+        if (activeReply) {
+            trackStreamingMessage(activeReply.id);
+        }
+    }, [view, trackStreamingMessage]);
 
     const handleSend = useCallback(async (text: string, attachment: CapturedAttachment | null = null) => {
         if (!id || !text.trim()) return;
@@ -94,39 +142,43 @@ export default function ChatThreadScreen() {
         setStalled(false);
         setPendingUserText(text.trim());
         setProgress({ CurrentStep: 'starting', message: 'Sending…' });
+        let acceptedAiMessageId: string | undefined;
         try {
             let attachmentWarning: string | null = null;
             const send = SendMessage({
                 conversationId: id,
                 text: text.trim(),
-                // The Profile screen's default-agent picker was write-only: it stored a choice
-                // that nothing ever read, so every message went to the runtime's own default
-                // regardless. Passing it as the explicit agent is what makes that setting mean
-                // something. Unset leaves resolution to the runtime's chain.
                 agentId: GetDefaultAgentId(),
                 onProgress: (p) => setProgress(p),
-                // Uploads the file in the window between the user's row existing and the agent
-                // reading it. It has to be this exact window: earlier and there is no row to hang
-                // the attachment off, later and the agent has already answered a message it could
-                // not see the attachment on. A failed upload degrades to a warning rather than
-                // failing the turn — the text is worth sending either way.
+                onReplyAccepted: (aiId) => {
+                    acceptedAiMessageId = aiId;
+                    trackStreamingMessage(aiId);
+                },
                 onUserMessageSaved: attachment
                     ? async (userMessageId) => {
-                          const stored = await AttachCapturedFile(attachment, userMessageId);
-                          if (!stored.ok) {
-                              attachmentWarning = `The message sent, but the attachment did not: ${stored.message}`;
+                          const abortController = new AbortController();
+                          uploadAbortRef.current = abortController;
+                          try {
+                              const stored = await AttachCapturedFile(attachment, userMessageId, undefined, {
+                                  UploadService: attachmentUploadService,
+                                  Signal: abortController.signal,
+                                  OnProgress: (p) => {
+                                      setUploadProgress(IsActiveUploadPhase(p.Phase) ? p : null);
+                                  },
+                              });
+                              if (!stored.ok) {
+                                  attachmentWarning = `The message sent, but the attachment did not: ${stored.message}`;
+                              }
+                          } finally {
+                              if (uploadAbortRef.current === abortController) {
+                                  uploadAbortRef.current = null;
+                              }
+                              setUploadProgress(null);
                           }
                       }
                     : undefined,
             });
 
-            // `SendMessage` resolves only when the agent run finishes, which is what lets this
-            // screen show a real reply rather than a placeholder. The failure mode is the app being
-            // backgrounded, or the status socket dropping: the promise then never settles, and the
-            // composer stays disabled behind a bubble that spins for the rest of the session.
-            //
-            // The run does not need this screen — it is server-side and keeps going — so on a
-            // timeout the UI is released and told to refresh, rather than the turn being cancelled.
             const outcome = await Promise.race([
                 send.then((r) => ({ kind: 'done' as const, r })),
                 delay(AGENT_RUN_WATCHDOG_MS).then(() => ({ kind: 'stalled' as const })),
@@ -135,13 +187,13 @@ export default function ChatThreadScreen() {
             if (outcome.kind === 'stalled') {
                 setStalled(true);
                 setPendingUserText(null);
+                await tailNow(acceptedAiMessageId);
                 await refresh();
                 void refreshList();
-                // Fold the eventual result back in whenever it lands, so a slow-but-successful run
-                // still updates the thread without the user doing anything.
                 void send
                     .then(async () => {
                         setStalled(false);
+                        stopStreamingMessage(acceptedAiMessageId);
                         await refresh();
                         void refreshList();
                     })
@@ -151,62 +203,51 @@ export default function ChatThreadScreen() {
 
             const result = outcome.r;
             if (attachmentWarning) setSendError(attachmentWarning);
-            // The user message + in-progress AI bubble now exist server-side; show them.
             setPendingUserText(null);
+            stopStreamingMessage(result.AiMessageId ?? acceptedAiMessageId);
             await refresh();
             void refreshList();
             if (!result.success) {
                 setSendError(result.errorMessage ?? 'Send failed.');
                 return;
             }
-            // `processMessage` resolves only once the run has completed — the fire-and-forget
-            // helper awaits the push-status WebSocket, which delivers reliably on this client
-            // under Expo SDK 54 (verified: "Completion event received"). The 2.5s x 24 polling
-            // loop this replaces existed because that WebSocket used to be unreliable here.
-            if (result.AiMessageId) {
-                const status = await GetConversationDetailStatus(result.AiMessageId).catch(() => null);
-                if (status === 'Error') setSendError('The agent could not complete this request.');
-                await refresh();
-                void refreshList();
-            }
         } catch (e) {
             setSendError(e instanceof Error ? e.message : String(e));
         } finally {
             setSending(false);
             setProgress(null);
+            setUploadProgress(null);
             setPendingUserText(null);
         }
-    }, [id, refresh, refreshList]);
+    }, [attachmentUploadService, id, refresh, refreshList, stopStreamingMessage, tailNow, trackStreamingMessage]);
 
-    // Optional deep-link auto-send: /chat/<id>?autosend=<text> sends once on open,
-    // running the full send flow (working indicator + agent run + refresh). Useful for
-    // deep links / QA without manual typing.
-    const autoSentRef = useRef(false);
+    // First-turn handoff from NewConversationScreen (in-memory only, never URL query params for attachments).
+    // URL `?autosend` is honored ONLY in __DEV__ for automated simulator QA harnesses.
     useEffect(() => {
-        if (autosend && !autoSentRef.current && view && !sending) {
+        if (autoSentRef.current || !view || sending) return;
+        const handoff = ConsumePendingChatHandoff(id);
+        if (handoff) {
             autoSentRef.current = true;
-            // A first message started from the new-conversation screen may carry an attachment.
-            // Parsing is tolerant: a malformed descriptor costs the attachment, never the message.
-            let firstAttachment: CapturedAttachment | null = null;
-            if (autosendAttachment) {
-                try {
-                    firstAttachment = JSON.parse(autosendAttachment) as CapturedAttachment;
-                } catch {
-                    firstAttachment = null;
-                }
-            }
-            void handleSend(autosend, firstAttachment);
+            void handleSend(handoff.Prompt, handoff.Attachment);
+            return;
         }
-    }, [autosend, autosendAttachment, view, sending, handleSend]);
+        const isDevBuild = typeof __DEV__ !== 'undefined' && __DEV__;
+        if (isDevBuild && autosend) {
+            autoSentRef.current = true;
+            void handleSend(autosend, null);
+        }
+    }, [id, autosend, view, sending, handleSend]);
 
     // Recents strip = top 5 most recent conversations excluding the active one
     const recentChips = useMemo(() => {
         if (!allConversations) return [];
-        const summaries = allConversations.map(AdaptConversationToSummary);
+        const summaries = allConversations.map((c) => AdaptConversationToSummary(c, Colors));
         return summaries
-            .filter((s) => s.id !== id)
+            .filter((s) => s.Id !== id)
             .slice(0, 5);
-    }, [allConversations, id]);
+    }, [allConversations, id, Colors]);
+
+    const primaryAgent = view?.participants[0] ?? null;
 
     if (!view) {
         const stillLoading = loading;
@@ -233,22 +274,27 @@ export default function ChatThreadScreen() {
     }
 
     return (
-        <SafeAreaView style={styles.safe} edges={['top', 'bottom']}>
+        <SafeAreaView style={styles.safe} edges={['top']}>
             {/*
-              * `padding` on BOTH platforms, deliberately. The usual advice is `undefined` on
-              * Android because `windowSoftInputMode="adjustResize"` resizes the window for you —
-              * but this app runs edge-to-edge (`edgeToEdgeEnabled=true`, the Expo SDK 54 default),
-              * and under edge-to-edge the window is NOT resized: the app draws behind the keyboard.
-              * With `undefined` the composer and its suggestion list sat under the keyboard,
-              * unreachable, on every Android device.
+              * `padding` on BOTH platforms, deliberately — under Android edge-to-edge the window
+              * is not resized when the keyboard appears. Bottom safe-area is owned by
+              * `MobileShellTabBar` beneath this tab screen so there is no dead inset gap above
+              * the tab bar.
               */}
             <KeyboardAvoidingView
-                style={{ flex: 1 }}
+                style={styles.bodyShell}
                 behavior="padding"
                 keyboardVerticalOffset={0}
             >
-                <ChatHeader title={view.title} participants={view.participants} messageCount={view.messageCount} live={view.live || sending} />
-                {recentChips.length > 0 ? <RecentsStrip activeId={view.id} chips={recentChips} /> : null}
+                <View style={styles.topChrome}>
+                    <ChatHeader
+                        title={view.title}
+                        participants={view.participants}
+                        messageCount={view.messageCount}
+                        live={view.live || sending}
+                    />
+                    {recentChips.length > 0 ? <RecentsStrip activeId={view.id} chips={recentChips} /> : null}
+                </View>
 
                 <ScrollView
                     ref={scrollRef}
@@ -261,26 +307,26 @@ export default function ChatThreadScreen() {
                 >
                     {view.messages.length === 0 && !pendingUserText ? (
                         <View style={styles.empty}>
+                            <View style={styles.emptyIcon}>
+                                <Icons.Sparkle size={24} color={Colors.brand} strokeWidth={2} />
+                            </View>
                             <Text style={styles.emptyTitle}>No messages yet</Text>
                             <Text style={styles.emptyBody}>Start the conversation below.</Text>
                         </View>
                     ) : (
                         <>
-                            <Text style={styles.dayDivider}>Conversation</Text>
-                            {/*
-                              * The TIMELINE, not the flat message list. Voice turns are ordinary
-                              * `MJ: Conversation Detail` rows stamped with an `AgentSessionID`, so
-                              * rendering them flat buried the typed conversation under a whole
-                              * call. `BuildThreadTimeline` collapses each session into one card at
-                              * the position of its first turn — the same grouping pass the web
-                              * message list runs.
-                              */}
+                            <View style={styles.dayDividerWrap}>
+                                <Text style={styles.dayDivider}>Conversation</Text>
+                            </View>
                             {view.timeline.map((item) =>
                                 item.kind === 'message' ? (
                                     <MessageRenderer
                                         key={item.message.id}
                                         message={item.message}
                                         artifacts={view.artifacts}
+                                        streamedProgress={item.message.kind === 'agent' && item.message.Status === 'In-Progress' ? streamedProgress : null}
+                                        onSuggestPress={(prompt) => void handleSend(prompt)}
+                                        sending={sending}
                                     />
                                 ) : (
                                     <MJRealtimeSessionCard
@@ -298,20 +344,43 @@ export default function ChatThreadScreen() {
                     {/* Optimistic pending user message while the agent runs */}
                     {pendingUserText ? (
                         <View style={styles.userMsgWrap}>
-                            <Text style={[styles.userMsg, styles.userMsgPending]}>{MentionsToPlainText(pendingUserText)}</Text>
+                            <View style={[styles.userBubble, styles.userBubblePending]}>
+                                <Text style={styles.userMsg}>{MentionsToPlainText(pendingUserText)}</Text>
+                            </View>
+                            <Text style={styles.userMeta}>Sending…</Text>
                         </View>
                     ) : null}
 
-                    {/* Live progress while the agent works */}
+                    {/* Live streaming tokens or structured progress card while the agent works */}
                     {sending ? (
                         <View style={styles.agentMsg}>
                             <View style={styles.agentLine}>
-                                <View style={[styles.agentAv, { backgroundColor: Colors.brand }]}>
-                                    <ActivityIndicator size="small" color={Colors.inverse} />
+                                <View style={[styles.agentAv, { backgroundColor: primaryAgent?.color ?? Colors.brand }]}>
+                                    <Text style={styles.agentAvText}>{primaryAgent?.initial ?? 'A'}</Text>
                                 </View>
-                                <Text style={styles.agentName}>Working…</Text>
+                                <Text style={styles.agentName}>{primaryAgent?.name ?? 'Assistant'}</Text>
+                                <View style={styles.livePill}>
+                                    <View style={styles.livePillDot} />
+                                    <Text style={styles.livePillText}>Live</Text>
+                                </View>
                             </View>
-                            {progress?.message ? <Text style={styles.progressText}>{progress.message}</Text> : null}
+                            {streamedText ? (
+                                <>
+                                    <MarkdownView value={streamedText} style={styles.msgBodyWrap} />
+                                    {(streamedProgress || progress?.message) ? (
+                                        <AgentProgressCard
+                                            Message={streamedProgress ?? progress?.message}
+                                            AgentName={primaryAgent?.name}
+                                            DefaultExpanded={false}
+                                        />
+                                    ) : null}
+                                </>
+                            ) : (
+                                <AgentProgressCard
+                                    Message={streamedProgress ?? progress?.message}
+                                    AgentName={primaryAgent?.name}
+                                />
+                            )}
                         </View>
                     ) : null}
 
@@ -330,10 +399,36 @@ export default function ChatThreadScreen() {
                         </View>
                     ) : null}
 
-                    <View style={{ height: 8 }} />
+                    <View style={{ height: 10 }} />
                 </ScrollView>
 
                 <ArtifactDockHandle conversationId={view.id} count={view.artifacts.length} />
+                {uploadProgress ? (
+                    <View style={styles.uploadBanner} accessibilityRole="progressbar">
+                        <View style={styles.uploadBannerTop}>
+                            <Text style={styles.uploadBannerText} numberOfLines={1}>
+                                {FormatUploadProgressLabel(uploadProgress)}
+                            </Text>
+                            <Pressable
+                                style={styles.uploadCancelBtn}
+                                accessibilityRole="button"
+                                accessibilityLabel="Cancel upload"
+                                hitSlop={8}
+                                onPress={() => uploadAbortRef.current?.abort()}
+                            >
+                                <Text style={styles.uploadCancelText}>Cancel</Text>
+                            </Pressable>
+                        </View>
+                        <View style={styles.uploadTrack}>
+                            <View
+                                style={[
+                                    styles.uploadFill,
+                                    { width: `${Math.min(100, Math.max(0, uploadProgress.Percent))}%` },
+                                ]}
+                            />
+                        </View>
+                    </View>
+                ) : null}
                 <MJComposer OnSend={handleSend} Disabled={sending} ConversationID={view.id} />
             </KeyboardAvoidingView>
         </SafeAreaView>
@@ -341,9 +436,8 @@ export default function ChatThreadScreen() {
 }
 
 /**
- * Thread header bar: menu (-> `/conversations`), centered title with agent
- * avatar stack + participant/message counts + live dot, and `+`
- * (-> `/new-conversation`).
+ * Thread header bar: back chevron, centered title with agent avatar stack + counts + live dot,
+ * and `+` to start a new conversation.
  */
 function ChatHeader({ title, participants, messageCount, live }: {
     title: string;
@@ -351,16 +445,13 @@ function ChatHeader({ title, participants, messageCount, live }: {
     messageCount: number;
     live: boolean;
 }) {
+    const { Colors } = UseTheme();
+    const styles = UseThemedStyles(createStyles);
     return (
         <View style={styles.header}>
-            {/*
-              * A back chevron, not the hamburger this used to be. A thread is a drill-down pushed
-              * over the tab shell, so the only thing this control has to do is leave — going
-              * ANYWHERE else is now the tab bar's job, from every screen rather than just this one.
-              */}
             <Pressable
                 hitSlop={8}
-                style={styles.iconBtn}
+                style={({ pressed }) => [styles.iconBtn, pressed && styles.iconBtnPressed]}
                 accessibilityRole="button"
                 accessibilityLabel="Back"
                 onPress={() => (router.canGoBack() ? router.back() : router.replace('/conversations'))}
@@ -371,18 +462,26 @@ function ChatHeader({ title, participants, messageCount, live }: {
                 <Text style={styles.headerTitle} numberOfLines={1}>{title}</Text>
                 <View style={styles.headerSubrow}>
                     {participants.length > 0 ? (
-                        <AgentAvatarStack agents={participants} size={16} borderColor={Colors.bg} />
+                        <AgentAvatarStack agents={participants} size={16} borderColor={Colors.surface} />
                     ) : null}
-                    <Text style={styles.headerSub}>
+                    <Text style={styles.headerSub} numberOfLines={1}>
                         {participants.length > 0
-                            ? `${participants.length} agent${participants.length > 1 ? 's' : ''}`
+                            ? participants.length === 1
+                                ? participants[0].name
+                                : `${participants.length} agents`
                             : 'No agent yet'} · {messageCount} message{messageCount === 1 ? '' : 's'}
                     </Text>
                     {live ? <View style={styles.liveDot} /> : null}
                 </View>
             </View>
-            <Pressable hitSlop={8} style={styles.iconBtn} onPress={() => router.push('/new-conversation')}>
-                <Icons.Plus size={22} color={Colors.ink} />
+            <Pressable
+                hitSlop={8}
+                style={({ pressed }) => [styles.iconBtn, styles.newChatBtn, pressed && styles.iconBtnPressed]}
+                accessibilityRole="button"
+                accessibilityLabel="New conversation"
+                onPress={() => router.push('/new-conversation')}
+            >
+                <Icons.Plus size={20} color={Colors.ink} strokeWidth={2.2} />
             </Pressable>
         </View>
     );
@@ -392,63 +491,97 @@ function ChatHeader({ title, participants, messageCount, live }: {
 type RecentChip = ReturnType<typeof AdaptConversationToSummary>;
 
 /**
- * Horizontal strip of recent-conversation chips above the thread. Tapping a
- * non-active chip `replace`s the route to that conversation (`/chat/[id]`),
- * swapping threads without growing the back stack.
+ * Opaque horizontal strip of recent-conversation chips pinned cleanly beneath the header
+ * with a full-width hairline divider so scrolled thread content never clips underneath.
  */
 function RecentsStrip({ activeId, chips }: { activeId: string; chips: RecentChip[] }) {
+    const { Colors } = UseTheme();
+    const styles = UseThemedStyles(createStyles);
     return (
-        <ScrollView
-            horizontal
-            showsHorizontalScrollIndicator={false}
-            style={styles.recents}
-            contentContainerStyle={styles.recentsContent}
-        >
-            {chips.map((chip) => {
-                const active = chip.id === activeId;
-                return (
-                    <Pressable
-                        key={chip.id}
-                        style={[styles.chip, active && styles.chipActive]}
-                        onPress={() => !active && router.replace({ pathname: '/chat/[id]', params: { id: chip.id } })}
-                    >
-                        {active && chip.live ? <View style={styles.chipPulse} /> : null}
-                        <AgentAvatarStack
-                            agents={chip.agents}
-                            size={13}
-                            borderColor={active ? Colors.ink : Colors.surface}
-                        />
-                        <Text style={[styles.chipText, active && styles.chipTextActive]} numberOfLines={1}>
-                            {chip.title}
-                        </Text>
-                    </Pressable>
-                );
-            })}
-        </ScrollView>
+        <View style={styles.recentsBar}>
+            <ScrollView
+                horizontal
+                showsHorizontalScrollIndicator={false}
+                style={styles.recentsScroll}
+                contentContainerStyle={styles.recentsContent}
+            >
+                {chips.map((chip) => {
+                    const active = chip.Id === activeId;
+                    return (
+                        <Pressable
+                            key={chip.Id}
+                            style={({ pressed }) => [
+                                styles.chip,
+                                active && styles.chipActive,
+                                pressed && !active && styles.chipPressed,
+                            ]}
+                            onPress={() => !active && router.replace({ pathname: '/chat/[id]', params: { id: chip.Id } })}
+                        >
+                            {active && chip.Live ? <View style={styles.chipPulse} /> : null}
+                            <AgentAvatarStack
+                                agents={chip.Agents}
+                                size={15}
+                                borderColor={active ? Colors.brand : Colors.bg}
+                            />
+                            <Text style={[styles.chipText, active && styles.chipTextActive]} numberOfLines={1}>
+                                {chip.Title}
+                            </Text>
+                        </Pressable>
+                    );
+                })}
+            </ScrollView>
+        </View>
     );
 }
 
 /**
- * Renders one message: a right-aligned bubble for `user` messages (with
- * `@mention` highlighting), or an agent block with avatar/name/timing, a
- * {@link MarkdownView} body, an in-progress "Working…" indicator, and any
- * suggested-response chips.
+ * Renders one message: a high-contrast right-aligned MJ brand bubble for `user` turns,
+ * or a web-parity agent block with avatar, name, timestamp, rich Markdown body,
+ * structured progress card when in-progress, copy footer action, and tappable suggestions.
  */
 function MessageRenderer({
     message,
     artifacts,
+    streamedProgress,
+    onSuggestPress,
+    sending,
 }: {
     message: AdaptedMessage;
-    /** The conversation's artifacts, so a card can show a name and version without another read. */
     artifacts: MJConversationArtifactEntity[];
+    streamedProgress?: string | null;
+    onSuggestPress?: (prompt: string) => void;
+    sending?: boolean;
 }) {
+    const { Colors } = UseTheme();
+    const styles = UseThemedStyles(createStyles);
+    const [copied, setCopied] = useState(false);
+
+    const handleCopy = useCallback(async (text: string) => {
+        try {
+            await Clipboard.setStringAsync(text);
+            setCopied(true);
+            setTimeout(() => setCopied(false), 1600);
+        } catch {
+            // Non-fatal clipboard failure
+        }
+    }, []);
+
     if (message.kind === 'user') {
+        const timeStr = formatMessageTime(message.CreatedAt);
         return (
             <View style={styles.userMsgWrap}>
-                <Text style={styles.userMsg}>{parseUserMessage(message.text)}</Text>
+                <View style={styles.userBubble}>
+                    <Text style={styles.userMsg}>{parseUserMessage(message.text, styles.mention)}</Text>
+                </View>
+                {timeStr ? <Text style={styles.userMeta}>{timeStr}</Text> : null}
             </View>
         );
     }
+
+    const timeStr = formatMessageTime(message.CreatedAt);
+    const durationStr = message.CompletionMs ? `${(message.CompletionMs / 1000).toFixed(1)}s` : null;
+    const metaParts = [timeStr, durationStr ?? (message.Status !== 'Complete' ? message.Status : null)].filter(Boolean);
+
     return (
         <View style={styles.agentMsg}>
             <View style={styles.agentLine}>
@@ -456,22 +589,16 @@ function MessageRenderer({
                     <Text style={styles.agentAvText}>{message.Agent.initial}</Text>
                 </View>
                 <Text style={styles.agentName}>{message.Agent.name}</Text>
-                <Text style={styles.agentMeta}>
-                    · {message.CompletionMs ? `${(message.CompletionMs / 1000).toFixed(1)}s` : message.Status}
-                </Text>
+                {metaParts.length > 0 ? (
+                    <Text style={styles.agentMeta}>· {metaParts.join(' · ')}</Text>
+                ) : null}
             </View>
-            <MarkdownView value={message.Body} style={styles.msgBodyWrap} />
-            {message.Status === 'In-Progress' ? (
-                <View style={styles.stepRow}>
-                    <ActivityIndicator size="small" color={Colors.brand} />
-                    <Text style={styles.stepText}>Working…</Text>
-                </View>
+            {message.Body ? (
+                <MarkdownView value={message.Body} style={styles.msgBodyWrap} />
             ) : null}
-            {/*
-              * The artifact this turn produced, in place. The dock above the composer still lists
-              * everything the conversation made — that answers a different question, and losing the
-              * turn that produced an artifact loses the request that explains it.
-              */}
+            {message.Status === 'In-Progress' ? (
+                <AgentProgressCard Message={streamedProgress} AgentName={message.Agent.name} />
+            ) : null}
             {message.artifactId ? (
                 <ArtifactMessageCard
                     ArtifactID={message.artifactId}
@@ -479,10 +606,38 @@ function MessageRenderer({
                     TypeName={ArtifactTypeFor(artifacts, message.artifactId)}
                 />
             ) : null}
+            {message.Status === 'Complete' && message.Body.trim().length > 0 ? (
+                <View style={styles.msgFooter}>
+                    <Pressable
+                        hitSlop={8}
+                        style={({ pressed }) => [styles.footerActionBtn, pressed && styles.footerActionBtnPressed]}
+                        accessibilityRole="button"
+                        accessibilityLabel={copied ? 'Copied response' : 'Copy response'}
+                        onPress={() => void handleCopy(message.Body)}
+                    >
+                        {copied ? (
+                            <Icons.Check size={13} color={Colors.positive} strokeWidth={2.4} />
+                        ) : (
+                            <Icons.Copy size={13} color={Colors.ink3} strokeWidth={2} />
+                        )}
+                        <Text style={[styles.footerActionText, copied && { color: Colors.positive }]}>
+                            {copied ? 'Copied' : 'Copy'}
+                        </Text>
+                    </Pressable>
+                </View>
+            ) : null}
             {message.SuggestedResponses.length > 0 ? (
                 <View style={styles.chips}>
                     {message.SuggestedResponses.map((action) => (
-                        <Pressable key={action} style={styles.actionChip}>
+                        <Pressable
+                            key={action}
+                            disabled={sending}
+                            style={({ pressed }) => [styles.actionChip, pressed && styles.actionChipPressed]}
+                            accessibilityRole="button"
+                            accessibilityLabel={action}
+                            onPress={() => onSuggestPress?.(action)}
+                        >
+                            <Icons.Sparkle size={12} color={Colors.brand} strokeWidth={2} />
                             <Text style={styles.actionChipText}>{action}</Text>
                         </Pressable>
                     ))}
@@ -492,37 +647,29 @@ function MessageRenderer({
     );
 }
 
-/**
- * The display name of a conversation artifact, or null when the list does not contain it.
- *
- * Tolerant on purpose: an artifact the conversation query did not return still gets a card, because
- * the message's own `ArtifactID` is enough to open the viewer. Degrading to "Artifact" is better
- * than hiding something the agent made.
- */
 function ArtifactNameFor(artifacts: MJConversationArtifactEntity[], id: string): string | null {
     return artifacts.find((a) => UUIDsEqual(a.ID, id))?.Name ?? null;
 }
 
-/** The artifact's type name, used for the card's icon and subtitle. */
 function ArtifactTypeFor(artifacts: MJConversationArtifactEntity[], id: string): string | null {
     return artifacts.find((a) => UUIDsEqual(a.ID, id))?.ArtifactType ?? null;
 }
 
 /** Splits user text on `@mention` tokens and wraps mentions in emphasized `<Text>`. */
-function parseUserMessage(text: string): React.ReactNode {
+function parseUserMessage(text: string, mentionStyle: { fontWeight: '700'; color: string }): React.ReactNode {
     const parts = text.split(/(@\w+)/g);
     return parts.map((part, idx) => {
-        if (part.startsWith('@')) return <Text key={idx} style={styles.mention}>{part}</Text>;
+        if (part.startsWith('@')) return <Text key={idx} style={mentionStyle}>{part}</Text>;
         return part;
     });
 }
 
 /**
- * Sticky "N artifacts in this conversation" handle above the composer. Renders
- * nothing when `count === 0`; otherwise navigates to the artifacts dock
- * (`/artifacts/[id]`) for this conversation.
+ * Sticky "N artifacts in this conversation" handle above the composer.
  */
 function ArtifactDockHandle({ conversationId, count }: { conversationId: string; count: number }) {
+    const { Colors } = UseTheme();
+    const styles = UseThemedStyles(createStyles);
     if (count === 0) return null;
     return (
         <Pressable
@@ -540,78 +687,195 @@ function ArtifactDockHandle({ conversationId, count }: { conversationId: string;
     );
 }
 
-const styles = StyleSheet.create({
-    safe: { flex: 1, backgroundColor: Colors.bg },
-    notFound: { flex: 1, alignItems: 'center', justifyContent: 'center', padding: 32, gap: 12 },
+const createStyles = (Colors: MobileColorPalette, ChatColors: MobileChatColorPalette) => StyleSheet.create({
+    safe: { flex: 1, backgroundColor: Colors.surface },
+    bodyShell: { flex: 1, backgroundColor: Colors.bg },
+    topChrome: {
+        backgroundColor: Colors.surface,
+        borderBottomWidth: StyleSheet.hairlineWidth,
+        borderBottomColor: Colors.line2,
+        zIndex: 2,
+    },
+    notFound: { flex: 1, alignItems: 'center', justifyContent: 'center', padding: 32, gap: 12, backgroundColor: Colors.bg },
     notFoundTitle: { fontSize: 18, fontWeight: Type.semibold, color: Colors.ink },
     notFoundError: { fontSize: 13, color: Colors.danger, textAlign: 'center' },
     notFoundLink: { fontSize: 14, color: Colors.brand, fontWeight: Type.semibold },
 
-    header: { height: 60, flexDirection: 'row', alignItems: 'center', gap: 6, paddingHorizontal: 14, borderBottomWidth: StyleSheet.hairlineWidth, borderBottomColor: Colors.line2, backgroundColor: Colors.bg },
-    iconBtn: { width: 38, height: 38, alignItems: 'center', justifyContent: 'center', borderRadius: Radius.md },
-    headerCenter: { flex: 1, alignItems: 'center' },
-    headerTitle: { fontSize: Type.body, fontWeight: Type.semibold, color: Colors.ink, letterSpacing: -0.1, maxWidth: 220 },
-    headerSubrow: { flexDirection: 'row', alignItems: 'center', gap: 5, marginTop: 3 },
-    headerSub: { fontSize: 11, color: Colors.ink3 },
-    liveDot: { width: 6, height: 6, borderRadius: 3, backgroundColor: Colors.positive, marginLeft: 4 },
+    header: {
+        height: 56,
+        flexDirection: 'row',
+        alignItems: 'center',
+        gap: 6,
+        paddingHorizontal: 12,
+        backgroundColor: Colors.surface,
+    },
+    iconBtn: { width: 36, height: 36, alignItems: 'center', justifyContent: 'center', borderRadius: 18 },
+    newChatBtn: { backgroundColor: Colors.surface2 },
+    iconBtnPressed: { backgroundColor: Colors.surface2, opacity: 0.8 },
+    headerCenter: { flex: 1, alignItems: 'center', paddingHorizontal: 4 },
+    headerTitle: { fontSize: 16, fontWeight: Type.semibold, color: Colors.ink, letterSpacing: -0.2, maxWidth: 230 },
+    headerSubrow: { flexDirection: 'row', alignItems: 'center', gap: 5, marginTop: 2 },
+    headerSub: { fontSize: 11.5, color: Colors.ink3 },
+    liveDot: { width: 6, height: 6, borderRadius: 3, backgroundColor: Colors.positive, marginLeft: 3 },
 
-    recents: { maxHeight: 48 },
-    recentsContent: { paddingHorizontal: 14, paddingTop: 8, paddingBottom: 10, gap: 6, flexDirection: 'row', borderBottomWidth: StyleSheet.hairlineWidth, borderBottomColor: Colors.line2 },
-    chip: { flexDirection: 'row', alignItems: 'center', gap: 6, paddingHorizontal: 11, paddingVertical: 6, backgroundColor: Colors.surface, borderWidth: StyleSheet.hairlineWidth, borderColor: Colors.line2, borderRadius: 999, maxWidth: 180 },
-    chipActive: { backgroundColor: Colors.ink, borderColor: Colors.ink },
+    recentsBar: {
+        backgroundColor: Colors.surface,
+        borderTopWidth: StyleSheet.hairlineWidth,
+        borderTopColor: Colors.line2,
+        paddingVertical: 8,
+    },
+    recentsScroll: { flexGrow: 0 },
+    recentsContent: { paddingHorizontal: 14, gap: 8, flexDirection: 'row', alignItems: 'center' },
+    chip: {
+        flexDirection: 'row',
+        alignItems: 'center',
+        gap: 6,
+        paddingHorizontal: 11,
+        paddingVertical: 6,
+        backgroundColor: Colors.bg,
+        borderWidth: 1,
+        borderColor: Colors.line2,
+        borderRadius: 999,
+        maxWidth: 196,
+    },
+    chipPressed: { opacity: 0.78 },
+    chipActive: { backgroundColor: Colors.brand, borderColor: Colors.brand },
     chipPulse: { width: 6, height: 6, borderRadius: 3, backgroundColor: Colors.positive },
-    chipText: { fontSize: 12.5, fontWeight: Type.medium, color: Colors.ink2 },
+    chipText: { fontSize: 12.5, fontWeight: Type.medium, color: Colors.ink2, flexShrink: 1 },
     chipTextActive: { color: Colors.inverse },
 
-    thread: { flex: 1 },
-    threadContent: { paddingHorizontal: 18, paddingTop: 14, paddingBottom: 8 },
-    dayDivider: { textAlign: 'center', fontSize: 11, fontWeight: Type.semibold, letterSpacing: 1, color: Colors.ink3, marginVertical: 8, textTransform: 'uppercase' },
+    thread: { flex: 1, backgroundColor: Colors.bg, overflow: 'hidden' },
+    threadContent: { paddingHorizontal: 16, paddingTop: 16, paddingBottom: 12 },
+    dayDividerWrap: { alignItems: 'center', marginBottom: 16 },
+    dayDivider: {
+        fontSize: 11,
+        fontWeight: Type.semibold,
+        letterSpacing: 0.8,
+        color: Colors.ink3,
+        textTransform: 'uppercase',
+        backgroundColor: Colors.surface2,
+        paddingHorizontal: 12,
+        paddingVertical: 4,
+        borderRadius: 999,
+        overflow: 'hidden',
+    },
     empty: { paddingVertical: 80, paddingHorizontal: 32, alignItems: 'center', gap: 10 },
+    emptyIcon: { width: 52, height: 52, borderRadius: 26, backgroundColor: Colors.brandSoft, alignItems: 'center', justifyContent: 'center', marginBottom: 4 },
     emptyTitle: { fontSize: 17, fontWeight: Type.semibold, color: Colors.ink },
     emptyBody: { fontSize: 13.5, color: Colors.ink3, textAlign: 'center' },
 
-    userMsgWrap: { alignItems: 'flex-end', marginBottom: 16 },
-    userMsg: { maxWidth: '86%', backgroundColor: Colors.userBg, paddingHorizontal: 15, paddingVertical: 11, borderRadius: 18, borderBottomRightRadius: 4, fontSize: 15.5, lineHeight: 22, color: Colors.ink },
-    userMsgPending: { opacity: 0.55 },
-    mention: { fontWeight: Type.semibold, color: Colors.ink },
-    progressText: { fontSize: 13, color: Colors.ink3, marginTop: 2, fontStyle: 'italic' },
-    // Informational, not an error: the run did not fail, this screen simply stopped waiting on it.
-    stalledBox: { marginHorizontal: 16, marginTop: 8, padding: 12, borderRadius: Radius.md, backgroundColor: Colors.surface2, borderWidth: StyleSheet.hairlineWidth, borderColor: Colors.line2 },
+    userMsgWrap: { alignItems: 'flex-end', marginBottom: 18 },
+    userBubble: {
+        maxWidth: '84%',
+        backgroundColor: ChatColors.bubbleUserBg,
+        paddingHorizontal: 15,
+        paddingVertical: 11,
+        borderRadius: 20,
+        borderBottomRightRadius: 6,
+        ...Shadow.card,
+    },
+    userBubblePending: { opacity: 0.85 },
+    userMsg: { fontSize: 15.5, lineHeight: 22, color: ChatColors.bubbleUserText },
+    userMeta: { fontSize: 11, color: Colors.ink3, marginTop: 4, marginRight: 4 },
+    mention: { fontWeight: '700', color: ChatColors.bubbleUserText },
+
+    stalledBox: { marginTop: 8, padding: 12, borderRadius: Radius.md, backgroundColor: Colors.surface, borderWidth: StyleSheet.hairlineWidth, borderColor: Colors.line2 },
     stalledText: { fontSize: 13, lineHeight: 19, color: Colors.ink2 },
     sendErrorBox: { backgroundColor: Colors.dangerSoft, borderRadius: Radius.lg, padding: 12, marginTop: 4, marginBottom: 8 },
     sendErrorText: { fontSize: 13, color: Colors.danger, lineHeight: 18 },
 
-    agentMsg: { marginBottom: 18 },
+    agentMsg: { marginBottom: 22 },
     agentLine: { flexDirection: 'row', alignItems: 'center', gap: 8, marginBottom: 8 },
-    agentAv: { width: 22, height: 22, borderRadius: 11, alignItems: 'center', justifyContent: 'center' },
-    agentAvText: { color: Colors.inverse, fontSize: 10, fontWeight: '700' },
-    agentName: { fontSize: 13, fontWeight: Type.semibold, color: Colors.ink },
-    agentMeta: { fontSize: 11, fontWeight: Type.medium, color: Colors.ink3 },
+    agentAv: { width: 26, height: 26, borderRadius: 13, alignItems: 'center', justifyContent: 'center' },
+    agentAvText: { color: Colors.inverse, fontSize: 11.5, fontWeight: '700' },
+    agentName: { fontSize: 14, fontWeight: Type.semibold, color: Colors.ink },
+    agentMeta: { fontSize: 11.5, fontWeight: Type.medium, color: Colors.ink3 },
+    livePill: {
+        flexDirection: 'row',
+        alignItems: 'center',
+        gap: 4,
+        backgroundColor: Colors.positiveSoft,
+        paddingHorizontal: 7,
+        paddingVertical: 2,
+        borderRadius: 999,
+    },
+    livePillDot: { width: 5, height: 5, borderRadius: 2.5, backgroundColor: Colors.positive },
+    livePillText: { fontSize: 10.5, fontWeight: Type.semibold, color: Colors.positive },
 
-    stepRow: { flexDirection: 'row', alignItems: 'center', gap: 8, marginBottom: 4, marginTop: 4 },
-    stepText: { fontSize: 12, fontWeight: Type.medium, color: Colors.ink3 },
+    msgBodyWrap: { marginTop: 2 },
+    msgFooter: { flexDirection: 'row', alignItems: 'center', gap: 8, marginTop: 6 },
+    footerActionBtn: {
+        flexDirection: 'row',
+        alignItems: 'center',
+        gap: 5,
+        paddingHorizontal: 9,
+        paddingVertical: 4,
+        borderRadius: Radius.pill,
+        backgroundColor: Colors.surface,
+        borderWidth: StyleSheet.hairlineWidth,
+        borderColor: Colors.line2,
+    },
+    footerActionBtnPressed: { backgroundColor: Colors.surface2 },
+    footerActionText: { fontSize: 11.5, fontWeight: Type.medium, color: Colors.ink3 },
 
-    msgBodyWrap: { marginTop: 8 },
-
-    chips: { flexDirection: 'row', flexWrap: 'wrap', gap: 6, marginTop: 12 },
-    actionChip: { paddingHorizontal: 12, paddingVertical: 7, borderRadius: 999, backgroundColor: Colors.surface, borderWidth: StyleSheet.hairlineWidth, borderColor: Colors.line2 },
+    chips: { flexDirection: 'row', flexWrap: 'wrap', gap: 8, marginTop: 12 },
+    actionChip: {
+        flexDirection: 'row',
+        alignItems: 'center',
+        gap: 6,
+        paddingHorizontal: 12,
+        paddingVertical: 8,
+        borderRadius: 999,
+        backgroundColor: Colors.surface,
+        borderWidth: 1,
+        borderColor: Colors.line2,
+    },
+    actionChipPressed: { backgroundColor: Colors.brandSoft, borderColor: Colors.brand },
     actionChipText: { fontSize: 12.5, fontWeight: Type.medium, color: Colors.ink },
 
-    dockHandle: { flexDirection: 'row', alignItems: 'center', gap: 10, paddingHorizontal: 16, paddingVertical: 9, backgroundColor: Colors.bg, borderTopWidth: StyleSheet.hairlineWidth, borderTopColor: Colors.line2, borderBottomWidth: StyleSheet.hairlineWidth, borderBottomColor: Colors.line2 },
+    dockHandle: { flexDirection: 'row', alignItems: 'center', gap: 10, paddingHorizontal: 16, paddingVertical: 9, backgroundColor: Colors.surface, borderTopWidth: StyleSheet.hairlineWidth, borderTopColor: Colors.line2 },
     dockIcon: { width: 22, height: 22, borderRadius: 6, backgroundColor: Colors.brandSoft, alignItems: 'center', justifyContent: 'center' },
     dockText: { flex: 1, fontSize: 12.5, color: Colors.ink2, fontWeight: Type.medium },
     dockTextBold: { color: Colors.ink, fontWeight: Type.semibold },
-
-    composerActions: { flexDirection: 'row', alignItems: 'center', gap: 2, paddingHorizontal: 10, paddingBottom: 8, paddingTop: 2 },
-    actionBtn: { width: 32, height: 32, alignItems: 'center', justifyContent: 'center', borderRadius: Radius.md },
-    sendBtnDisabled: { backgroundColor: Colors.line2 },
-    composerWrap: { paddingHorizontal: 14, paddingVertical: 8, backgroundColor: Colors.bg, borderTopWidth: StyleSheet.hairlineWidth, borderTopColor: Colors.line2 },
-    attachRow: { paddingBottom: 8 },
-    // Explorer's composer is a plain bordered box, not a pill: `--mj-chat-composer-bg` on a 1px
-    // `--mj-chat-composer-border` hairline with `--mj-radius-lg` corners, and no shadow.
-    composer: { backgroundColor: ChatColors.composerBg, borderRadius: Radius.composer, paddingHorizontal: 12, paddingTop: 10, paddingBottom: 4, borderWidth: 1, borderColor: ChatColors.composerBorder, minHeight: 56 },
-    attachBtn: { width: 38, height: 38, borderRadius: 19, alignItems: 'center', justifyContent: 'center' },
-    composerInput: { flex: 1, fontSize: 15.5, color: Colors.ink, paddingVertical: 9, maxHeight: 120 },
-    micBtn: { width: 38, height: 38, borderRadius: 19, backgroundColor: Colors.brand, alignItems: 'center', justifyContent: 'center', marginVertical: 4 },
-    sendBtn: { width: 38, height: 38, borderRadius: 19, backgroundColor: Colors.brand, alignItems: 'center', justifyContent: 'center', marginVertical: 4 },
+    uploadBanner: {
+        paddingHorizontal: 14,
+        paddingVertical: 8,
+        gap: 6,
+        backgroundColor: Colors.surface,
+        borderTopWidth: StyleSheet.hairlineWidth,
+        borderTopColor: Colors.line2,
+    },
+    uploadBannerTop: {
+        flexDirection: 'row',
+        alignItems: 'center',
+        justifyContent: 'space-between',
+        gap: 12,
+    },
+    uploadBannerText: {
+        flex: 1,
+        fontSize: 12.5,
+        fontWeight: Type.medium,
+        color: Colors.ink2,
+    },
+    uploadCancelBtn: {
+        paddingHorizontal: 8,
+        paddingVertical: 3,
+        borderRadius: Radius.sm,
+    },
+    uploadCancelText: {
+        fontSize: 12.5,
+        fontWeight: Type.semibold,
+        color: Colors.danger,
+    },
+    uploadTrack: {
+        height: 4,
+        borderRadius: 2,
+        backgroundColor: Colors.line2,
+        overflow: 'hidden',
+    },
+    uploadFill: {
+        height: 4,
+        borderRadius: 2,
+        backgroundColor: Colors.brand,
+    },
 });

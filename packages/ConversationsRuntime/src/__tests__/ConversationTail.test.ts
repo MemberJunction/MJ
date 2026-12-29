@@ -129,4 +129,24 @@ describe('ConversationTail', () => {
         expect(tail.CursorFor(DETAIL)).toBe(0);
         expect(tail.CursorFor(OTHER)).toBe(0);
     });
+
+    it('does not regress the cursor when concurrent Tail() calls resolve out of order', async () => {
+        let resolveFirst!: (value: ConversationTailResult) => void;
+        let resolveSecond!: (value: ConversationTailResult) => void;
+        mockTail
+            .mockImplementationOnce(() => new Promise<ConversationTailResult>((r) => { resolveFirst = r; }))
+            .mockImplementationOnce(() => new Promise<ConversationTailResult>((r) => { resolveSecond = r; }));
+
+        const tail = new ConversationTail();
+        const first = tail.Tail(DETAIL);
+        const second = tail.Tail(DETAIL);
+
+        resolveSecond(ok(2));
+        await second;
+        expect(tail.CursorFor(DETAIL)).toBe(2);
+
+        resolveFirst(ok(1));
+        await first;
+        expect(tail.CursorFor(DETAIL)).toBe(2);
+    });
 });

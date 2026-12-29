@@ -170,15 +170,25 @@ export class LoopbackBridge extends BaseRealtimeBridge {
      * @returns Synthetic bot + connection identifiers.
      */
     public async Connect(ctx: RealtimeBridgeContext): Promise<BridgeConnectResult> {
-        this.applyContext(ctx);
-        this.ConnectContext = ctx;
-        this.connected = true;
-        // Surface the initial roster so participant tracking has something to upsert.
-        this.participantHandler?.([LoopbackBridge.AGENT_PARTICIPANT]);
-        return {
-            BotParticipantId: LoopbackBridge.AGENT_PARTICIPANT.ExternalId,
-            ExternalConnectionId: `loopback:${ctx.Address || 'in-memory'}`,
-        };
+        const generation = this.beginConnectAttempt();
+        try {
+            this.applyContext(ctx);
+            this.ConnectContext = ctx;
+            this.connected = true;
+            // Surface the initial roster so participant tracking has something to upsert.
+            this.participantHandler?.([LoopbackBridge.AGENT_PARTICIPANT]);
+            if (!this.completeConnectAttempt(generation)) {
+                throw new Error('LoopbackBridge connection attempt was superseded by disconnect');
+            }
+            return {
+                BotParticipantId: LoopbackBridge.AGENT_PARTICIPANT.ExternalId,
+                ExternalConnectionId: `loopback:${ctx.Address || 'in-memory'}`,
+            };
+        } catch (err) {
+            const error = err instanceof Error ? err : new Error(String(err));
+            this.endConnectAttempt(error, generation);
+            throw err;
+        }
     }
 
     /**
@@ -187,6 +197,9 @@ export class LoopbackBridge extends BaseRealtimeBridge {
      * @param _reason Why the disconnect happened (unused — loopback teardown is uniform).
      */
     public async Disconnect(_reason: BridgeDisconnectReason): Promise<void> {
+        this.endConnectAttempt(
+            this.IsReady ? 'LoopbackBridge disconnected' : 'LoopbackBridge disconnected before becoming ready',
+        );
         this.connected = false;
         this.mediaHandler = undefined;
         this.participantHandler = undefined;

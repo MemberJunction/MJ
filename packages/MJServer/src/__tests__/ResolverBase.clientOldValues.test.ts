@@ -42,14 +42,14 @@ class Probe extends ResolverBase {
         entityObject: BaseEntity,
         input: { OldValues___?: Array<{ Key: string; Value: unknown }> } & Record<string, unknown>,
         contextUser: UserInfo
-    ): Promise<void> {
+    ): Promise<Record<string, unknown>> {
         const clientNewValues: Record<string, unknown> = {};
         for (const [k, v] of Object.entries(input)) {
             if (k !== 'OldValues___') {
                 clientNewValues[k] = v;
             }
         }
-        await this.TestAndSetClientOldValuesToDBValues(input, clientNewValues, entityObject, contextUser);
+        return await this.TestAndSetClientOldValuesToDBValues(input, clientNewValues, entityObject, contextUser);
     }
 }
 const probe = new Probe();
@@ -70,7 +70,7 @@ describe('ResolverBase.ClientOldValueToFieldValue', () => {
     it('types numbers and booleans like the field', () => {
         expect(probe.Convert({ Name: 'N', TSType: EntityFieldTSType.Number, Type: 'int' }, '42')).toBe(42);
         expect(probe.Convert({ Name: 'B', TSType: EntityFieldTSType.Boolean, Type: 'bit' }, 'false')).toBe(false);
-        expect(probe.Convert({ Name: 'B', TSType: EntityFieldTSType.Boolean, Type: 'bit', AllowsNull: true }, null)).toBe(false);
+        expect(probe.Convert({ Name: 'B', TSType: EntityFieldTSType.Boolean, Type: 'bit', AllowsNull: true }, null)).toBeNull();
         expect(probe.Convert({ Name: 'B', TSType: EntityFieldTSType.Boolean, Type: 'bit' }, '1')).toBe(true);
         expect(probe.Convert({ Name: 'M', TSType: EntityFieldTSType.Number, Type: 'money' }, '1.5')).toBe(1.5);
     });
@@ -103,8 +103,24 @@ describe('ResolverBase.MustLoadTruthFromDatabase & hasCompleteOldValues', () => 
         expect(probe.MustLoad({ Name: 'MJ: AI Agent Sessions', TrackRecordChanges: false }, true)).toBe(true);
     });
 
+    it('always loads a graph edge, so client OldValues cannot fake its stored status, content or review stamp', () => {
+        expect(probe.MustLoad({ Name: 'MJ: Graph Edges', TrackRecordChanges: false }, true)).toBe(true);
+    });
+
     it("always loads a conversation folder, so client OldValues cannot pose as its stored owner", () => {
         expect(probe.MustLoad({ Name: 'MJ: Projects', TrackRecordChanges: false }, true)).toBe(true);
+    });
+
+    it('always loads an AI Agent Note, so client OldValues cannot forge stored IsCanonical or approval stamps (Finding 60)', () => {
+        expect(probe.MustLoad({ Name: 'MJ: AI Agent Notes', TrackRecordChanges: false }, true)).toBe(true);
+        expect(probe.MustLoad({ Name: ' mj: ai agent notes ', TrackRecordChanges: false }, true)).toBe(true);
+    });
+
+    it('always loads Comments and Field Suggestions, so client OldValues cannot mask stored anchor, immutability, or Outcome state', () => {
+        expect(probe.MustLoad({ Name: 'MJ: Comments', TrackRecordChanges: false }, true)).toBe(true);
+        expect(probe.MustLoad({ Name: ' mj: comments ', TrackRecordChanges: false }, true)).toBe(true);
+        expect(probe.MustLoad({ Name: 'MJ: Field Suggestions', TrackRecordChanges: false }, true)).toBe(true);
+        expect(probe.MustLoad({ Name: ' mj: field suggestions ', TrackRecordChanges: false }, true)).toBe(true);
     });
 
     it('still trusts OldValues on other untracked entities without field security when OldValues___ covers all writable fields', () => {
@@ -588,5 +604,29 @@ describe('ResolverBase.TestAndSetClientOldValuesToDBValues — encrypted fields'
             error.mockRestore();
             log.mockRestore();
         }
+    });
+
+    it('returns only client-modified fields in the concurrencyBaseline map so untouched fields cannot trigger false conflicts', async () => {
+        const errorLogSaves: Array<Record<string, unknown>> = [];
+        const { entity, user } = createLoadedCredential(errorLogSaves);
+
+        const baseline = await probe.TestAndSet(
+            entity,
+            {
+                ID: credentialId,
+                Name: 'Updated Vendor Key',
+                Token: dbToken, // untouched by client (matches OldValues___)
+                OldValues___: [
+                    { Key: 'ID', Value: credentialId },
+                    { Key: 'Name', Value: 'Vendor key' },
+                    { Key: 'Token', Value: dbToken },
+                ],
+            },
+            user,
+        );
+
+        expect(baseline).toEqual({ Name: 'Vendor key' });
+        expect(baseline).not.toHaveProperty('Token');
+        expect(baseline).not.toHaveProperty('ID');
     });
 });

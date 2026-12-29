@@ -16,8 +16,6 @@ graph TD
     (embeddable)"]
     B --> B2["AgentPermissionsDialogComponent
     (modal)"]
-    B --> B3["AgentPermissionsSlideoverComponent
-    (slide-over)"]
 
     C --> C1["CreateAgentPanelComponent
     (embeddable)"]
@@ -75,16 +73,6 @@ export class YourModule { }
 </mj-agent-permissions-dialog>
 ```
 
-#### Slide-Over
-
-```html
-<mj-agent-permissions-slideover
-  [visible]="showPermissionsSlide"
-  [agentId]="selectedAgentId"
-  (closed)="onSlideoverClosed()">
-</mj-agent-permissions-slideover>
-```
-
 ### Skill Permissions Components
 
 Skill permissions mirror the agent permissions components exactly, backed by `MJ: AI Skill Permissions`
@@ -112,44 +100,67 @@ See the **[Agent Skills & Plan Mode Guide](../../../../guides/AGENT_SKILLS_AND_P
 
 #### Embeddable Panel
 
+Set `PickerResultType="simple"` when you only need to select prompts and actions.
+The dialog and slide-in use this mode automatically. They request `ID`, `Name` and
+`Description` for up to 1,000 active prompts and actions per list in a single batch.
+Complete lists are searched locally. For larger lists, typing pauses for 250 ms
+before a scoped search across all active names and descriptions. The picker
+shows pages of 20 choices, sorted by name and then ID.
+
 ```html
 <mj-create-agent-panel
-  (agentCreated)="onAgentCreated($event)"
-  (cancelled)="onCreateCancelled()">
+  PickerResultType="simple"
+  (Created)="onAgentCreated($event)"
+  (Cancelled)="onCreateCancelled()">
 </mj-create-agent-panel>
 ```
+
+Omit `PickerResultType` to keep full entities in the panel's `AvailablePrompts`,
+`AvailableActions`, `FilteredPrompts`, `FilteredActions`, `LinkedPrompts` and `LinkedActions`.
+Choose the mode before initialization. For a typed reference to the projected panel,
+use `CreateAgentPanelComponent<'simple'>`.
+
+In either mode, `Created` emits a `CreateAgentResult` with the unsaved agent and any
+unsaved prompt and action **link entities**. The host saves those records.
+Pass `[Provider]` to the panel, dialog or slide-in to use a specific MJ connection.
 
 #### Modal Dialog
 
 ```html
-<mj-create-agent-dialog
-  [visible]="showCreateDialog"
-  (agentCreated)="onAgentCreated($event)"
-  (dialogClosed)="onCreateDialogClosed()">
-</mj-create-agent-dialog>
+@if (showCreateDialog) {
+  <mj-create-agent-dialog
+    (Created)="onAgentCreated($event)"
+    (Closed)="showCreateDialog = false">
+  </mj-create-agent-dialog>
+}
 ```
 
 #### Slide-In
 
 ```html
-<mj-create-agent-slidein
-  [visible]="showCreateSlideIn"
-  (agentCreated)="onAgentCreated($event)"
-  (closed)="onSlideInClosed()">
-</mj-create-agent-slidein>
+@if (showCreateSlideIn) {
+  <mj-create-agent-slidein
+    (Created)="onAgentCreated($event)"
+    (Closed)="showCreateSlideIn = false">
+  </mj-create-agent-slidein>
+}
 ```
 
 ### Programmatic Dialog Access
+
+Pass the provider as the final argument to `OpenDialog(config, provider)`,
+`OpenSlideIn(config, provider)`, `OpenSubAgentDialog(id, name, provider)` or
+`OpenSubAgentSlideIn(id, name, provider)`. Omitting it uses the default connection.
 
 ```typescript
 import { CreateAgentService } from '@memberjunction/ng-agents';
 
 constructor(private createAgentService: CreateAgentService) {}
 
-openCreateAgent() {
-  this.createAgentService.openDialog().subscribe(agent => {
-    if (agent) {
-      console.log('Agent created:', agent.Name);
+public OpenCreateAgent() {
+  this.createAgentService.OpenDialog({}, this.ProviderToUse).subscribe(({ Cancelled, Result }) => {
+    if (!Cancelled && Result) {
+      this.onAgentCreated(Result);
     }
   });
 }

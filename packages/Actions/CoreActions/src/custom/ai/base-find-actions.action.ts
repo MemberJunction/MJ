@@ -20,6 +20,17 @@ import { RunSemanticEntitySearch, GetActionParamValue, GetActionBooleanParam } f
  * it from a concrete subclass does not register an extra action.
  */
 export abstract class BaseFindActionsAction extends BaseAction {
+    /**
+     * Actions whose code is supplied dynamically (`Generated` or `Runtime`) must have
+     * `CodeApprovalStatus === 'Approved'` before they can be discovered or executed.
+     */
+    public static IsExecutableAction(action: Pick<MJActionEntity, 'Type' | 'CodeApprovalStatus'>): boolean {
+        if (action.Type === 'Generated' || action.Type === 'Runtime') {
+            return action.CodeApprovalStatus === 'Approved';
+        }
+        return true;
+    }
+
     /** Entity searched by this action. */
     protected get entityName(): string { return 'MJ: Actions'; }
     /** Verb used in error messages (e.g. "find best action"). */
@@ -78,6 +89,7 @@ export abstract class BaseFindActionsAction extends BaseAction {
             if (excludeAgentManagement) {
                 matched = matched.filter(m => m.action.Category !== 'Agent Management');
             }
+            matched = matched.filter(m => BaseFindActionsAction.IsExecutableAction(m.action));
             matched = matched.slice(0, maxResults);
 
             if (matched.length === 0) {

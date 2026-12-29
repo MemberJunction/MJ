@@ -1,0 +1,5 @@
+{
+  "nominee": "contact_id",
+  "confidence": 0.94,
+  "reason": "Unique, non-null immutable identifier matching the table name."
+}

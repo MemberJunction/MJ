@@ -122,6 +122,24 @@ export function FormatCurrency(amount: number): string {
   }).format(amount);
 }
 
+const ROOM_OBSERVATION_AUDIT_CATEGORY = 'RoomObservation';
+
+interface ObservationAuditDetailsLike {
+  AuditCategory?: string;
+}
+
+function isRoomObservationAuditEvent(details: string | null | undefined): boolean {
+  if (!details) {
+    return false;
+  }
+  try {
+    const parsed = JSON.parse(details) as ObservationAuditDetailsLike | null;
+    return parsed !== null && typeof parsed === 'object' && !Array.isArray(parsed) && parsed.AuditCategory === ROOM_OBSERVATION_AUDIT_CATEGORY;
+  } catch {
+    return false;
+  }
+}
+
 export function ParseDate(val: Date | string | null | undefined): Date | null {
   if (!val) return null;
   if (val instanceof Date) return val;
@@ -161,6 +179,9 @@ export function CalculateOperationsMetrics(
   let escalationCount = 0;
 
   for (const evt of events) {
+    if (isRoomObservationAuditEvent(evt.Details)) {
+      continue;
+    }
     if (evt.EventType === 'Transferred') transferCount++;
     if (evt.EventType === 'Escalated') escalationCount++;
 
@@ -313,11 +334,42 @@ export function CalculateOperationsMetrics(
   };
 }
 
+/**
+ * Structured snapshot of Telephony & Interaction Operations dashboard metrics and filters
+ * exposed to the Explorer AI agent context.
+ */
+export type TelephonyOperationsAgentContext = {
+  Surface: 'TelephonyOperationsDashboard';
+  TimeRange: TimeRangeFilter;
+  ChannelFilter: ChannelFilter;
+  TotalVolume: number;
+  LiveCallsCount: number;
+  AnswerRatePercent: number;
+  AbandonmentRatePercent: number;
+  AverageHandleTime: string;
+  AverageSpeedToAnswer: string;
+  TransferCount: number;
+  EscalationCount: number;
+  TotalCostEstimate: string;
+  VolumeByChannel: string[];
+  VolumeByDirection: string[];
+  VisibleLiveCallAddresses: string[];
+  TopCostNumbers: string[];
+};
+
+/**
+ * Builds the structured AI agent context snapshot from computed operations metrics and active dashboard filters.
+ *
+ * @param metrics Computed dashboard metrics.
+ * @param timeRange Active time-range filter.
+ * @param channelFilter Active channel filter.
+ * @returns The typed agent context payload.
+ */
 export function BuildTelephonyOperationsAgentContext(
   metrics: OperationsMetrics,
   timeRange: TimeRangeFilter,
   channelFilter: ChannelFilter,
-): Record<string, unknown> {
+): TelephonyOperationsAgentContext {
   return {
     Surface: 'TelephonyOperationsDashboard',
     TimeRange: timeRange,
@@ -342,10 +394,16 @@ export function BuildTelephonyOperationsAgentContext(
   };
 }
 
-export function ValidateTimeRangeParam(raw: unknown): { ok: true; value: TimeRangeFilter } | { ok: false; result: AgentToolResult } {
+/**
+ * Validates and normalizes an agent tool `timeRange` parameter against {@link VALID_TIME_RANGES}.
+ */
+export function ValidateTimeRangeParam(raw: {} | null | undefined): { ok: true; value: TimeRangeFilter } | { ok: false; result: AgentToolResult } {
   return ValidateEnumParam(raw, VALID_TIME_RANGES, 'timeRange');
 }
 
-export function ValidateChannelParam(raw: unknown): { ok: true; value: ChannelFilter } | { ok: false; result: AgentToolResult } {
+/**
+ * Validates and normalizes an agent tool `channel` parameter against {@link VALID_CHANNELS}.
+ */
+export function ValidateChannelParam(raw: {} | null | undefined): { ok: true; value: ChannelFilter } | { ok: false; result: AgentToolResult } {
   return ValidateEnumParam(raw, VALID_CHANNELS, 'channel');
 }

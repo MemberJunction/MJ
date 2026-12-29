@@ -20,22 +20,32 @@
  * @module @memberjunction/ai-agents
  */
 
-import { ApplyPlattCalibration, type ChatMessage, type DecisionAnswer, type DecisionQuestion, type PlattCalibration } from '@memberjunction/ai';
+import {
+    ApplyPlattCalibration,
+    type ChatMessage,
+    type DecisionAnswer,
+    type DecisionQuestion,
+    type PlattCalibration,
+} from '@memberjunction/ai';
 import type { AIDecisionRunResult } from '@memberjunction/ai-prompts';
 import {
+    CalibrateEdgeLogitToConfidence,
     ConversationUtility,
     DescribeAnsweringModel,
-    FindDecisionCalibration,
+    IsEdgePreDiscoveryHintConfident,
+    ResolveEdgePreDiscoveryCalibration,
+    SanitizeEdgePreDiscoveryHint,
     type DecisionAnsweringModel,
-    type DecisionModelCalibration,
+    type EdgePreDiscoveryHint,
     type MentionContent,
     type SpecialContent
 } from '@memberjunction/ai-core-plus';
 import { AIAgentPermissionHelper } from '@memberjunction/ai-engine-base';
-import type { AIEngine } from '@memberjunction/aiengine';
+import { AIEngine } from '@memberjunction/aiengine';
 import type { EntitySearchResult, IRunViewProvider, UserInfo } from '@memberjunction/core';
 import type { MJAIAgentEntity } from '@memberjunction/core-entities';
 import { IsPlainObject, NormalizeUUID, UUIDsEqual } from '@memberjunction/global';
+import { DEFAULT_DECISION_DISCOVERY_TIMEOUT_MS, MAX_DECISION_DISCOVERY_TIMEOUT_MS } from './agent-types/loop-agent-prompt-params';
 
 /**
  * The most options the Choice ever offers. It always applies: the limit is this, or the decision
@@ -46,7 +56,7 @@ export const DECISION_DISCOVERY_MAX_OPTIONS = 25;
 
 /**
  * The least **calibrated** confidence at which the suggestion is shown (see
- * {@link DECISION_DISCOVERY_CALIBRATION}). Both the Choice's confidence and the Likelihood that any
+ * {@link DECISION_DISCOVERY_USE}). Both the Choice's confidence and the Likelihood that any
  * agent applies must reach it.
  *
  * Set from the agent-discovery Decision Eval (plan Task 3.1, 2026-09-29): 258 labelled requests, 198
@@ -63,17 +73,11 @@ export const DECISION_DISCOVERY_MAX_OPTIONS = 25;
  */
 export const DECISION_DISCOVERY_MIN_CONFIDENCE = 0.85;
 
-/** A decision model's Platt calibration of the two discovery answers. */
-export interface DecisionDiscoveryCalibration {
-    /** The Choice's confidence, as the probability that the chosen agent is the right one. */
-    Confidence: PlattCalibration;
-    /** The Likelihood that a specialist agent should handle the request. */
-    AnyApplies: PlattCalibration;
-}
-
 /**
- * Platt calibration of the discovery answers, each tied to the exact model it was fitted on (see
- * `FindDecisionCalibration` in `@memberjunction/ai-core-plus`): the MJ decision model that answered
+ * Which calibrations discovery reads: use `agent-discovery`, questions `agent` (the Choice's
+ * confidence) and `anyApplies` (the Likelihood), in the answering model's
+ * `ModelConfiguration.Decision.Calibrations` (see `FindDecisionCalibration` in
+ * `@memberjunction/ai-core-plus`). Each fit is tied to the exact model it was fitted on: the MJ decision model that answered
  * (`ModelName`, from `modelInfo.modelName`) and the model its driver reports behind it
  * (`ResolvedModel`, from `DecisionResult.ResolvedModel`). A model's raw answers are not calibrated:
  * Jev's raw any-applies Likelihood sits between 0.1 and 0.8 whatever the request. Any other model,
@@ -90,24 +94,15 @@ export interface DecisionDiscoveryCalibration {
  * - **LLM Decision** when its chat model is GPT-OSS-120B, which answered all 774 of its runs.
  *
  * Refit, and add the new pair, whenever a model, its version, the questions or the catalog's shape
- * changes.
+ * changes. The fits live on the `Jev` and `LLM Decision` rows in `metadata/ai-models`: Jev confidence
+ * `A` 0.4412, `B` 0.4571 and any-applies `A` 1.2469, `B` 1.7700; LLM Decision confidence `A` 1.4301,
+ * `B` -0.0755 and any-applies `A` 0.7114, `B` 0.9073.
  */
-export const DECISION_DISCOVERY_CALIBRATION: readonly DecisionModelCalibration<DecisionDiscoveryCalibration>[] = Object.freeze([
-    Object.freeze({
-        ModelName: 'Jev',
-        ResolvedModel: 'typesafe/jev-1.13-20260917',
-        Calibration: Object.freeze({ Confidence: Object.freeze({ A: 0.4412, B: 0.4571 }), AnyApplies: Object.freeze({ A: 1.2469, B: 1.7700 }) })
-    }),
-    Object.freeze({
-        ModelName: 'LLM Decision',
-        ResolvedModel: 'GPT-OSS-120B',
-        Calibration: Object.freeze({ Confidence: Object.freeze({ A: 1.4301, B: -0.0755 }), AnyApplies: Object.freeze({ A: 0.7114, B: 0.9073 }) })
-    })
-]);
+export const DECISION_DISCOVERY_USE = 'agent-discovery';
 
 /**
  * The answers with the Choice's confidence and the Likelihood calibrated for the exact model that
- * gave them ({@link DECISION_DISCOVERY_CALIBRATION}), or null when that model has no discovery
+ * gave them ({@link DECISION_DISCOVERY_USE}), or null when that model has no discovery
  * calibration. Other answers, and the Choice's distribution, are returned as they are.
  *
  * @param answers - The raw answers, by question key.
@@ -117,7 +112,7 @@ export function CalibrateDiscoveryAnswers(
     answers: Record<string, DecisionAnswer>,
     answeredBy: DecisionAnsweringModel
 ): Record<string, DecisionAnswer> | null {
-    const calibration = FindDecisionCalibration(DECISION_DISCOVERY_CALIBRATION, answeredBy);
+    const calibration = findDiscoveryCalibration(answeredBy);
     if (!calibration) {
         return null;
     }
@@ -134,10 +129,46 @@ export function CalibrateDiscoveryAnswers(
 }
 
 /**
+ * Both discovery fits for the model that answered, or null when it lacks either: a half-calibrated
+ * answer is as unsure as an uncalibrated one.
+ */
+function findDiscoveryCalibration(answeredBy: DecisionAnsweringModel): { Confidence: PlattCalibration; AnyApplies: PlattCalibration } | null {
+    const confidence = AIEngine.Instance.FindDecisionCalibration({ Use: DECISION_DISCOVERY_USE, Question: DECISION_DISCOVERY_AGENT_QUESTION }, answeredBy);
+    const anyApplies = AIEngine.Instance.FindDecisionCalibration({ Use: DECISION_DISCOVERY_USE, Question: DECISION_DISCOVERY_APPLIES_QUESTION }, answeredBy);
+    return confidence && anyApplies ? { Confidence: confidence, AnyApplies: anyApplies } : null;
+}
+
+/**
  * The longest decision discovery may delay the run's first prompt. Past it the run moves on, the
  * decision call is aborted, and nothing is injected.
+ *
+ * Raised from 1500ms after live evals showed `Calibrated Decision` (especially when falling back
+ * to `LLM Decision`) routinely takes several seconds and was being cancelled mid-flight.
+ * Override per agent via `decisionDiscoveryTimeoutMS` in agent-type prompt params.
  */
-export const DECISION_DISCOVERY_TIMEOUT_MS = 1500;
+export const DECISION_DISCOVERY_TIMEOUT_MS = DEFAULT_DECISION_DISCOVERY_TIMEOUT_MS; // Alias for DEFAULT_DECISION_DISCOVERY_TIMEOUT_MS in loop-agent-prompt-params.ts
+
+export { MAX_DECISION_DISCOVERY_TIMEOUT_MS };
+
+/**
+ * Clamps a candidate decision discovery timeout to `[1, MAX_DECISION_DISCOVERY_TIMEOUT_MS]`
+ * (so fractional overrides like `0.5` never floor to `0` and huge values never trigger Node.js
+ * `TimeoutOverflowWarning` or multi-minute stalls), falling back to
+ * {@link DECISION_DISCOVERY_TIMEOUT_MS} when invalid or non-positive.
+ */
+export function ClampDecisionDiscoveryTimeoutMS(raw: unknown): number {
+    return typeof raw === 'number' && Number.isFinite(raw) && raw > 0
+        ? Math.min(MAX_DECISION_DISCOVERY_TIMEOUT_MS, Math.max(1, Math.floor(raw)))
+        : DECISION_DISCOVERY_TIMEOUT_MS;
+}
+
+/**
+ * Resolves the effective decision discovery timeout from agent-type prompt params, falling back
+ * to {@link DECISION_DISCOVERY_TIMEOUT_MS} when unset or not a positive finite number.
+ */
+export function ResolveDecisionDiscoveryTimeoutMS(promptParams?: Record<string, unknown>): number {
+    return ClampDecisionDiscoveryTimeoutMS(promptParams?.decisionDiscoveryTimeoutMS);
+}
 
 /**
  * The fewest options discovery asks about. Below it nothing is asked and nothing is suggested.
@@ -259,6 +290,12 @@ export interface DecisionDiscoveryOutcome {
      * so its answer was treated as unsure: discovery never suggests anything for it.
      */
     UncalibratedModel?: string;
+    /** Where a confident suggestion came from: server decision model or client edge pre-discovery. */
+    Source?: 'decision-model' | 'edge-pre-discovery';
+    /** True when a server-verified EdgePreDiscoveryHint informed narrowing or direct suggestion. */
+    EdgeHintUsed?: boolean;
+    /** Count of hinted IDs discarded by server permission/allow-list sanitization. */
+    EdgeHintDiscardedCount?: number;
 }
 
 /**
@@ -604,6 +641,13 @@ export interface DecisionDiscoveryOptionSetParams {
     DeclaredCap?: number;
     /** Narrows a catalog over the limit. Undefined when the provider cannot run the search. */
     Search?: DecisionDiscoverySearch;
+    /**
+     * Optional pre-ranked candidate IDs (e.g. from client edge bi-encoder narrowing), already
+     * verified against the permitted catalog. When this resolves at least
+     * {@link DECISION_DISCOVERY_MIN_OPTIONS} valid options, it narrows catalogs over `limit`
+     * without requiring a server `SearchEntity` round-trip.
+     */
+    PreferredCandidateIDs?: ReadonlyArray<string>;
 }
 
 /**
@@ -703,6 +747,12 @@ export async function BuildDecisionDiscoveryOptionSet(params: DecisionDiscoveryO
     if (options.length <= limit) {
         return set;
     }
+    if (params.PreferredCandidateIDs && params.PreferredCandidateIDs.length > 0) {
+        const preferred = RankOptionsBySearch(options, params.PreferredCandidateIDs, limit);
+        if (preferred.length >= DECISION_DISCOVERY_MIN_OPTIONS) {
+            return { ...set, Options: preferred, NarrowedFrom: options.length };
+        }
+    }
     if (!params.Search) {
         return { ...set, Options: [], NarrowedFrom: options.length,
             Error: `${options.length} agents exceed the limit of ${limit} options, and the provider cannot run the semantic search that narrows them` };
@@ -710,4 +760,88 @@ export async function BuildDecisionDiscoveryOptionSet(params: DecisionDiscoveryO
     // Over-fetching threefold for the permission filter, as Find Candidate Agents does.
     const results = await params.Search(limit * 3);
     return { ...set, Options: RankOptionsBySearch(options, results.map(r => r.recordId), limit), NarrowedFrom: options.length };
+}
+
+/** Result of server-side verification and optional fast-path evaluation of an untrusted edge hint. */
+export interface EdgePreDiscoveryEvaluation {
+    /** Server-sanitized hint (only permitted, runnable, directly-discoverable, host-allowed IDs). */
+    SanitizedHint: EdgePreDiscoveryHint | null;
+    /** Non-null when the sanitized hint is confident enough to inject `<suggested_agent>` directly. */
+    DirectOutcome: DecisionDiscoveryOutcome | null;
+    /** Number of raw IDs (candidate + suggested) stripped by server verification. */
+    DiscardedCount: number;
+}
+
+/**
+ * Counts how many raw IDs in an untrusted hint fail verification against `options`,
+ * sanitizes the hint against `options`, and produces a direct discovery outcome only when
+ * `SuggestedAgentId` is verified and clears the calibrated confidence gate (resolved from
+ * `ModelConfiguration.Decision.Calibrations` via `AIEngine.Instance.FindDecisionCalibration`,
+ * falling back to {@link EDGE_PRE_DISCOVERY_DEFAULT_PLATT_CALIBRATION} if unsynced).
+ */
+export function EvaluateEdgePreDiscoveryHint(
+    rawHint: unknown,
+    options: ReadonlyArray<DecisionDiscoveryOption>,
+    calibration?: PlattCalibration | null
+): EdgePreDiscoveryEvaluation {
+    if (!rawHint || typeof rawHint !== 'object' || Array.isArray(rawHint)) {
+        return { SanitizedHint: null, DirectOutcome: null, DiscardedCount: 0 };
+    }
+
+    const rawRecord = rawHint as Record<string, unknown>;
+    const rawCandidates = Array.isArray(rawRecord['CandidateAgentIds']) ? rawRecord['CandidateAgentIds'] : [];
+    const allowedNormalized = new Set(options.map(o => NormalizeUUID(o.ID)));
+
+    let discardedCount = 0;
+    for (const entry of rawCandidates) {
+        if (typeof entry !== 'string' || !allowedNormalized.has(NormalizeUUID(entry))) {
+            discardedCount++;
+        }
+    }
+    if (typeof rawRecord['SuggestedAgentId'] === 'string' && !allowedNormalized.has(NormalizeUUID(rawRecord['SuggestedAgentId']))) {
+        discardedCount++;
+    }
+
+    const modelId = typeof rawRecord['ModelId'] === 'string' ? rawRecord['ModelId'] : undefined;
+    const effectiveCalibration = calibration && Number.isFinite(calibration.A) && Number.isFinite(calibration.B)
+        ? calibration
+        : ResolveEdgePreDiscoveryCalibration(AIEngine.Instance, modelId);
+
+    const sanitized = SanitizeEdgePreDiscoveryHint(rawHint, options, effectiveCalibration);
+    if (!sanitized) {
+        return { SanitizedHint: null, DirectOutcome: null, DiscardedCount: discardedCount };
+    }
+
+    if (
+        options.length >= DECISION_DISCOVERY_MIN_OPTIONS &&
+        IsEdgePreDiscoveryHintConfident(sanitized, undefined, undefined, effectiveCalibration) &&
+        sanitized.SuggestedAgentId
+    ) {
+        const suggested = options.find(o => UUIDsEqual(o.ID, sanitized.SuggestedAgentId));
+        if (suggested) {
+            const confidence = sanitized.TopLogit !== undefined
+                ? CalibrateEdgeLogitToConfidence(sanitized.TopLogit, effectiveCalibration)
+                : (sanitized.Confidence ?? CalibrateEdgeLogitToConfidence(0, effectiveCalibration));
+            return {
+                SanitizedHint: sanitized,
+                DiscardedCount: discardedCount,
+                DirectOutcome: {
+                    Injected: true,
+                    Succeeded: true,
+                    Source: 'edge-pre-discovery',
+                    EdgeHintUsed: true,
+                    EdgeHintDiscardedCount: discardedCount,
+                    Message: SuggestedAgentMessage(suggested, confidence),
+                    Answer: {
+                        Agent: suggested,
+                        Confidence: confidence,
+                        AnyApplies: confidence,
+                        Probabilities: { [suggested.Name]: confidence },
+                    },
+                },
+            };
+        }
+    }
+
+    return { SanitizedHint: sanitized, DirectOutcome: null, DiscardedCount: discardedCount };
 }

@@ -12,6 +12,7 @@ import {
     ProcessRunSummary,
     ProgressInfo,
     RecordBatch,
+    RecordProgressReport,
     RecordRef,
     RecordResult,
     RunCounts,
@@ -49,6 +50,12 @@ export interface IRecordSetSource {
 
     /** Returns a persistable description of this source for the run header. */
     Describe(): SourceDescriptor;
+
+    /**
+     * Optional cleanup hook called in `RecordSetProcessor.Process`'s `finally` block (e.g., to stop
+     * lease heartbeats, release unsettled claims, and close a Work Queue transport consumer).
+     */
+    Close?(): Promise<void>;
 }
 
 /** Per-record execution context handed to an {@link IRecordProcessor}. */
@@ -71,6 +78,19 @@ export interface RecordProcessorContext {
     TriggeredBy?: TriggeredByValue;
     /** Skip Dedup Cache lookups (golden-set and consistency evaluations measure the model, not the cache). */
     BypassCache?: boolean;
+    /**
+     * Stop signal for this record: combines the run's {@link RecordSetProcessOptions.Signal} with any
+     * per-record {@link RecordRef.Signal} (e.g. lost lease or in-flight queue cancellation).
+     */
+    Signal?: AbortSignal;
+    /** 1-based attempt number for this record when supplied by a queue source. */
+    Attempt?: number;
+    /** Maximum attempts before dead-lettering when supplied by a queue source (enables final-attempt commits). */
+    MaxAttempts?: number;
+    /** Queue delivery ID for this record when claimed from a queue source. */
+    DeliveryID?: string;
+    /** Per-record live progress hook forwarded to the source (e.g. buffered into queue heartbeats). */
+    ReportProgress?: (progress: RecordProgressReport) => void;
 }
 
 /** Run-level summary context passed to {@link IRecordProcessor.BuildRunSummary} when a run completes. */
@@ -129,6 +149,14 @@ export interface IRecordProcessor {
 
     /** When true, a run that completed with one or more failed records ends with status `Failed`. */
     FailRunOnRecordError?: boolean;
+
+    /**
+     * Batch path only (`ProcessBatch`): how many batches the engine processes at once (default 1). The engine reads up to
+     * this many consecutive batches from the source, processes them concurrently, and only then checkpoints, runs the
+     * budget gate and the error-rate breaker for all of them (a "wave"), so a resumed run restarts at the first batch of
+     * the wave it stopped in. The batches are disjoint; the processor must keep their work independent.
+     */
+    MaxConcurrentBatches?: number;
 
     /** Optional hook to enrich output mapping configuration and report whether the processor has unmapped writes. */
     PrepareOutputMapping?(mapping: Record<string, unknown> | undefined): { OutputMapping?: Record<string, unknown>; HasUnmappedWrites?: boolean };
@@ -236,6 +264,13 @@ export interface RecordSetProcessOptions {
     /** Progress callback invoked after each batch. */
     OnProgress?: (progress: ProgressInfo) => void;
     /**
+     * Pre-batch gate hook invoked before each batch/wave is read and processed. Return
+     * `{ Continue: false, Reason }` to pause the run before executing the next batch (for example,
+     * when a daily spend ceiling is already reached before batch 1). Unlike {@link OnAfterBatch},
+     * a thrown error fails closed and pauses the run rather than continuing.
+     */
+    OnBeforeBatch?: (processed: number) => Promise<{ Continue: boolean; Reason?: string } | null>;
+    /**
      * Budget-gate hook invoked after each batch. Return `{ Continue: false, Reason }` to pause the
      * run (e.g. when a per-run cost/item budget is exhausted).
      */
@@ -252,6 +287,14 @@ export interface RecordSetProcessOptions {
     LastRunAt?: Date | null;
     /** Overwrite values a person entered (default false); such a run skips no record on its watermark. */
     OverwriteHumanValues?: boolean;
+    /**
+     * Stops the run from the calling code: a worker that lost its lease, a cancelled job, a process shutting down.
+     * The run starts no record after the signal fires and ends `Paused`, without advancing its resume cursor past
+     * the page it was on, so the records it did not reach are processed by the next run. Records already started
+     * see the signal through {@link RecordProcessorContext.Signal}. The `CancellationRequested` flag on the run
+     * row still works as before; this is a second way to stop, for a caller that holds the run in memory.
+     */
+    Signal?: AbortSignal;
 }
 
 /** Strategy used to detect unchanged records when SkipUnchanged is enabled. */

@@ -104,10 +104,13 @@ describe('CoerceValueToSchema', () => {
         expect(CoerceValueToSchema('[1,2]', { type: 'array' })).toEqual([1, 2]);
     });
 
-    it('converts numeric and boolean text to the declared type', () => {
+    it('converts numeric and boolean text to the declared type (including capitalized booleans like "True")', () => {
         expect(CoerceValueToSchema('10', { type: 'integer' })).toBe(10);
         expect(CoerceValueToSchema('2.5', { type: 'number' })).toBe(2.5);
         expect(CoerceValueToSchema('true', { type: 'boolean' })).toBe(true);
+        expect(CoerceValueToSchema('True', { type: 'boolean' })).toBe(true);
+        expect(CoerceValueToSchema('FALSE', { type: 'boolean' })).toBe(false);
+        expect(CoerceValueToSchema(' True ', { type: 'boolean' })).toBe(true);
     });
 
     it('leaves text that does not fit unchanged, for the Action to reject', () => {
@@ -119,6 +122,7 @@ describe('CoerceValueToSchema', () => {
     it('never decodes when strings are allowed, so string params keep JSON-looking text', () => {
         expect(CoerceValueToSchema('{"a":1}', { type: 'string' })).toBe('{"a":1}');
         expect(CoerceValueToSchema('10', { type: ['string', 'number'] })).toBe('10');
+        expect(CoerceValueToSchema('True', { type: ['string', 'boolean'] })).toBe('True');
     });
 
     it('coerces nested properties and array items', () => {

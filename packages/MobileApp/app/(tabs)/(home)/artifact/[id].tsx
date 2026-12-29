@@ -1,16 +1,12 @@
 import { router, useLocalSearchParams } from 'expo-router';
-import { ActivityIndicator, Pressable, ScrollView, StyleSheet, Text, View, useWindowDimensions } from 'react-native';
+import { ActivityIndicator, Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { Icons } from '@/components/Icon';
-import { HtmlRenderer } from '@/components/artifacts/html-renderer';
-import { Chart } from '@/components/charts/Chart';
-import { HighlightCode } from '@/components/markdown/highlight';
 import { useArtifact } from '@/hooks/useConversations';
-import type { LoadedArtifact } from '@/data/services/artifacts';
-import { DesktopFallback, InteractiveComponentRenderer } from '@/interactive/InteractiveComponentRenderer';
-import { AssessSpec } from '@/interactive/mobile-safety';
+import type { ArtifactSource } from '@/data/services/artifacts';
 import { ArtifactContentView } from '@/artifacts/ArtifactContentView';
-import { Colors, Radius, Shadow, Type } from '@/theme/tokens';
+import { UseTheme, UseThemedStyles } from '@/theme/ThemeContext';
+import { Radius, Shadow, Type, type MobileColorPalette } from '@/theme/tokens';
 
 /** Horizontal padding applied by the scroll body, used to size charts. */
 const BODY_PADDING = 16;
@@ -27,10 +23,10 @@ const BODY_PADDING = 16;
  *   markdown   → lightweight markdown (headings/bold/bullets)
  *   html       → native HTML renderer (headings/lists/tables/links/…)
  *   chart      → custom SVG chart (bar/line/pie)
- *   code       → syntax-highlighted monospace (prismjs)
+ *   code       → syntax-highlighted monospace (zero-dependency tokenizer)
  *   text       → plain
- * Interactive components are a Phase 2 item (react-runtime) — shown as a
- * "view on desktop" notice for now (see plan §4.3).
+ * Interactive components execute inside the sandboxed P7 `DomComponentHost`
+ * WebView (or native RN primitives when eligible).
  * Data: `useArtifact(id)` -> artifacts service `LoadArtifact()`, which uses
  * `Metadata.GetEntityObject('MJ: Conversation Artifacts')` for the header and a
  * `RunView` over `MJ: Conversation Artifact Versions` to read the latest
@@ -41,8 +37,12 @@ const BODY_PADDING = 16;
  * Mockup: `plans/mobile-app-react-native/html/artifact-detail.html`.
  */
 export default function ArtifactDetailScreen() {
-    const { id } = useLocalSearchParams<{ id: string }>();
-    const { artifact, loading, error } = useArtifact(id);
+    const { Colors } = UseTheme();
+    const styles = UseThemedStyles(createStyles);
+    const { id, source } = useLocalSearchParams<{ id: string; source?: string }>();
+    const artifactSource: ArtifactSource | undefined =
+        source === 'artifact' || source === 'conversation-artifact' ? source : undefined;
+    const { artifact, loading, error } = useArtifact(id, artifactSource);
 
     return (
         <SafeAreaView style={styles.safe} edges={['top']}>
@@ -76,7 +76,9 @@ export default function ArtifactDetailScreen() {
                 <View style={styles.bottomBar}>
                     <Pressable style={styles.backBtn} onPress={() => router.back()}>
                         <Icons.ChevronLeft size={16} color={Colors.inverse} strokeWidth={2.2} />
-                        <Text style={styles.backBtnText}>Back to conversation</Text>
+                        <Text style={styles.backBtnText}>
+                            {artifactSource === 'artifact' ? 'Back to artifacts' : 'Back to conversation'}
+                        </Text>
                     </Pressable>
                     <Pressable style={styles.micBtn} onPress={() => router.push('/voice-mode')}>
                         <Icons.Mic size={18} color={Colors.inverse} strokeWidth={2.2} />
@@ -87,7 +89,7 @@ export default function ArtifactDetailScreen() {
     );
 }
 
-const styles = StyleSheet.create({
+const createStyles = (Colors: MobileColorPalette) => StyleSheet.create({
     safe: { flex: 1, backgroundColor: Colors.bg },
     header: { height: 56, flexDirection: 'row', alignItems: 'center', gap: 6, paddingHorizontal: 14, borderBottomWidth: StyleSheet.hairlineWidth, borderBottomColor: Colors.line2 },
     iconBtn: { width: 38, height: 38, alignItems: 'center', justifyContent: 'center', borderRadius: Radius.md },

@@ -7,7 +7,7 @@ import { ComponentSpec, ComponentLibraryDependency } from '@memberjunction/inter
 import { UserInfo, Metadata, LogError } from '@memberjunction/core';
 import { ComponentMetadataEngine, MJComponentLibraryEntity } from '@memberjunction/core-entities';
 
-import { ComponentCompiler } from '../compiler';
+import { ComponentCompiler, ResolveSpecCodeLanguage } from '../compiler';
 import { ComponentRegistry } from '../registry';
 import { RuntimeContext, ComponentObject } from '../types';
 import {
@@ -690,6 +690,7 @@ export class ComponentManager {
     const result = await this.compiler.compile({
       componentName: spec.name,
       componentCode: spec.code || '',
+      codeLanguage: ResolveSpecCodeLanguage(spec),
       libraries: validLibraries,
       dependencies: spec.dependencies,
       allLibraries

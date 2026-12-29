@@ -10,12 +10,13 @@
  *
  * USAGE:
  *   npx tsx packages/TestingFramework/integration-test-suite/rigs/memory-note-gate-measurement.ts \
- *     --corpus <dir> --out <dir> [--reps 2] [--decision-prompt "Default Decision"] [--decision-model "<name>"]
+ *     --corpus <dir> --out <dir> [--reps 2] [--decision-prompt "Calibrated Decision"] [--decision-model "<name>"]
  *     [--rescore <observations.jsonl>] [--dry-run]
  *
  * @module @memberjunction/integration-test-suite
  */
 
+import { CALIBRATED_DECISION_PROMPT_NAME } from '@memberjunction/ai-core-plus';
 import { appendFileSync, readFileSync, existsSync, mkdirSync, writeFileSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -44,9 +45,9 @@ const RIG_DIR = dirname(fileURLToPath(import.meta.url));
 const REPO_ROOT = FindRepoRoot(RIG_DIR) ?? resolve(RIG_DIR, '../../../..');
 
 const DEFAULT_REPS = 2;
-const DEFAULT_DECISION_PROMPT = 'Default Decision';
+const DEFAULT_DECISION_PROMPT = CALIBRATED_DECISION_PROMPT_NAME;
 
-const USAGE = 'usage: memory-note-gate-measurement.ts --corpus <dir> --out <dir> [--reps 2] [--decision-prompt "Default Decision"] [--decision-model "<name>"] [--rescore <observations.jsonl>] [--dry-run]';
+const USAGE = 'usage: memory-note-gate-measurement.ts --corpus <dir> --out <dir> [--reps 2] [--decision-prompt "Calibrated Decision"] [--decision-model "<name>"] [--rescore <observations.jsonl>] [--dry-run]';
 
 export interface MeasurementArgs {
     CorpusDir: string;

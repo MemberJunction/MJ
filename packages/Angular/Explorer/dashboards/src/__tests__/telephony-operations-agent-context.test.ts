@@ -205,5 +205,80 @@ describe('telephony-operations-agent-context', () => {
       expect(ValidateChannelParam('all')).toEqual({ ok: true, value: 'all' });
       expect(ValidateChannelParam('Unknown').ok).toBe(false);
     });
+
+    it('excludes RoomObservation audit events from escalation and transfer counts', () => {
+      const eventsWithObservationAudits: InteractionEventRecordLike[] = [
+        ...sampleEvents,
+        {
+          ID: 'evt-obs-start',
+          InteractionID: 'int-1',
+          EventType: 'Escalated',
+          OccurredAt: '2026-10-03T17:03:30.000Z',
+          ActorUserID: 'obs-1',
+          ActorAgentID: null,
+          Details: JSON.stringify({
+            AuditCategory: 'RoomObservation',
+            Transition: 'ObservationStarted',
+            RoomName: 'call-1',
+            ObserverIdentity: 'obs-1',
+            Authorized: true,
+          }),
+        },
+        {
+          ID: 'evt-whisper-start',
+          InteractionID: 'int-1',
+          EventType: 'Escalated',
+          OccurredAt: '2026-10-03T17:04:00.000Z',
+          ActorUserID: 'obs-1',
+          ActorAgentID: null,
+          Details: JSON.stringify({
+            AuditCategory: 'RoomObservation',
+            Transition: 'WhisperStarted',
+          }),
+        },
+        {
+          ID: 'evt-barge-start',
+          InteractionID: 'int-1',
+          EventType: 'Escalated',
+          OccurredAt: '2026-10-03T17:04:15.000Z',
+          ActorUserID: 'obs-1',
+          ActorAgentID: null,
+          Details: JSON.stringify({
+            AuditCategory: 'RoomObservation',
+            Transition: 'BargeStarted',
+          }),
+        },
+        {
+          ID: 'evt-obs-end',
+          InteractionID: 'int-1',
+          EventType: 'Resumed',
+          OccurredAt: '2026-10-03T17:04:30.000Z',
+          ActorUserID: 'obs-1',
+          ActorAgentID: null,
+          Details: JSON.stringify({
+            AuditCategory: 'RoomObservation',
+            Transition: 'ObservationEnded',
+          }),
+        },
+        {
+          ID: 'evt-bad-json',
+          InteractionID: 'int-1',
+          EventType: 'Escalated',
+          OccurredAt: '2026-10-03T17:04:45.000Z',
+          ActorUserID: null,
+          ActorAgentID: 'agent-1',
+          Details: 'not-valid-json{',
+        },
+      ];
+
+      const metrics = CalculateOperationsMetrics(sampleInteractions, eventsWithObservationAudits, samplePhoneNumbers, fixedNow);
+      const ctx = BuildTelephonyOperationsAgentContext(metrics, '7d', 'all');
+
+      // sampleEvents has 1 real Escalated event; evt-bad-json is a non-observation Escalated event;
+      // the 3 RoomObservation events with EventType='Escalated' must NOT inflate EscalationCount.
+      expect(metrics.EscalationCount).toBe(2);
+      expect(ctx.EscalationCount).toBe(2);
+      expect(metrics.TransferCount).toBe(1);
+    });
   });
 });

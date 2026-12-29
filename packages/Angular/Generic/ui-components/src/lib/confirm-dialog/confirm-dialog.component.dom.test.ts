@@ -36,6 +36,14 @@ describe('MJConfirmDialogComponent (DOM)', () => {
     expect(text(f, '.mj-confirm__detail')).toBe('Cannot be undone.');
   });
 
+  it('keeps the line breaks of a multi-line message and detail', () => {
+    const f = render({ Message: 'First change\nSecond change', DetailMessage: 'One\nTwo' });
+    for (const selector of ['.mj-confirm__message', '.mj-confirm__detail']) {
+      const el = query(f, selector) as HTMLElement;
+      expect(getComputedStyle(el).whiteSpace).toBe('pre-line');
+    }
+  });
+
   it('omits the detail line when DetailMessage is empty', () => {
     expect(query(render(), '.mj-confirm__detail')).toBeNull();
   });

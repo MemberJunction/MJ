@@ -1,9 +1,19 @@
 /* Search Input Component */
 
+:host {
+    display: block;
+    min-width: 0;
+    max-width: 100%;
+    box-sizing: border-box;
+}
+
 .search-input-container {
     display: flex;
     align-items: center;
     gap: 0.5rem;
+    min-width: 0;
+    max-width: 100%;
+    box-sizing: border-box;
     padding: 0.1rem 0.75rem;
     border: 1px solid var(--mj-border-default);
     border-radius: 8px;
@@ -64,13 +74,13 @@
     color: var(--mj-text-primary);
 }
 
-.search-input-shortcut {
+kbd.search-input-shortcut {
     display: inline-block;
     padding: 0.12rem 0.45rem;
     border-radius: 4px;
     border: 1px solid var(--mj-border-default);
     background: var(--mj-bg-surface-sunken);
-    color: var(--mj-text-muted);
+    color: var(--mj-text-secondary);
     font-size: 0.7rem;
     font-family: inherit;
     flex-shrink: 0;

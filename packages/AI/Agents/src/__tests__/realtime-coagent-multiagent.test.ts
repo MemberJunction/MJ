@@ -174,6 +174,16 @@ describe('BuildRealtimeAgentFraming / BuildColleaguesClause', () => {
         expect(BuildTourGuidanceClause()).toBe(tour);
     });
 
+    it('checks the current view at each tour stop and offers a user-controlled share only when available', () => {
+        const tour = BuildTourGuidanceClause();
+        expect(tour).toContain('If you have ContextTool');
+        expect(tour).toContain('"get_workspace_state" before starting and after each navigation');
+        expect(tour).toContain('surfaceSnapshot.ScreenShare.CanRequest is true');
+        expect(tour).toContain('target.channel set to ScreenShare.ChannelKey');
+        expect(tour).toContain('never ask again if they decline or stop');
+        expect(tour).toContain('ScreenShare.IsSending is true');
+    });
+
     it('appends a colleagues clause with per-target disclosure guidance', () => {
         const framing = BuildRealtimeAgentFraming('Sage', '', [
             { name: 'Skip', description: 'data analysis', disclosure: 'mention' },

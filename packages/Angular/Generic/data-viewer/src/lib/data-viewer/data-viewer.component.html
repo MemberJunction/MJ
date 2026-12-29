@@ -1,0 +1,131 @@
+<div class="mj-dv-root" [class.mj-dv-root--nested]="NestingDepth > 0" [attr.aria-label]="AriaLabelledBy ? null : AriaLabel" [attr.aria-labelledby]="AriaLabelledBy || null">
+  @if (ShowToolbar) {
+    <div class="mj-dv-toolbar" role="toolbar" [attr.aria-label]="AriaLabel + ' toolbar'">
+      @if (ShowViewSwitcher && AvailableViewTypes.length > 0) {
+        <div class="mj-dv-switcher" role="tablist" [attr.aria-label]="'View type switcher'">
+          @for (opt of AvailableViewTypes; track opt.ViewTypeName; let i = $index) {
+            <button
+              #switcherTab
+              type="button"
+              role="tab"
+              class="mj-dv-tab"
+              [class.mj-dv-tab--active]="IsOptionActive(opt)"
+              [id]="GetTabId(opt)"
+              [attr.aria-selected]="IsOptionActive(opt)"
+              [attr.aria-controls]="GetPanelId()"
+              [attr.tabindex]="IsOptionActive(opt) ? 0 : -1"
+              [attr.data-view-type]="opt.ViewTypeName"
+              [disabled]="!AllowViewSwitch"
+              (click)="SwitchViewType(opt.ViewTypeName)"
+              (keydown)="OnTabKeyDown($event, i)">
+              <i [class]="opt.Icon" aria-hidden="true"></i>
+              <span class="mj-dv-tab-label">{{ opt.DisplayName }}</span>
+            </button>
+          }
+        </div>
+      }
+
+      <div class="mj-dv-toolbar-right">
+        @if (ShowSearchBar) {
+          <div class="mj-dv-search">
+            <i class="fa-solid fa-magnifying-glass mj-dv-search-icon" aria-hidden="true"></i>
+            <input
+              type="search"
+              class="mj-dv-search-input"
+              [attr.aria-label]="'Search records'"
+              placeholder="Search..."
+              [ngModel]="SearchDraft"
+              (ngModelChange)="SetSearchText($event)" />
+          </div>
+        }
+
+        @if (HasActiveFilters) {
+          <button
+            type="button"
+            class="mj-dv-chip"
+            [attr.aria-label]="'Clear active filters'"
+            (click)="ClearUniversalFilters()">
+            <i class="fa-solid fa-filter-circle-xmark" aria-hidden="true"></i>
+            <span>Clear filters</span>
+          </button>
+        }
+
+        @if (ActiveSortCount > 0) {
+          <button
+            type="button"
+            class="mj-dv-chip"
+            [attr.aria-label]="'Clear active sort'"
+            (click)="ClearUniversalSort()">
+            <i class="fa-solid fa-arrow-up-wide-short" aria-hidden="true"></i>
+            <span>Sort ({{ ActiveSortCount }})</span>
+          </button>
+        }
+
+        <button
+          type="button"
+          class="mj-dv-icon-btn"
+          [attr.aria-label]="'Refresh data'"
+          (click)="Refresh()">
+          <i class="fa-solid fa-rotate" [class.fa-spin]="Loading" aria-hidden="true"></i>
+        </button>
+      </div>
+    </div>
+  }
+
+  @if (ErrorMessage) {
+    <div class="mj-dv-error" role="alert">
+      <i class="fa-solid fa-triangle-exclamation" aria-hidden="true"></i>
+      <span>{{ ErrorMessage }}</span>
+    </div>
+  }
+
+  <div
+    #splitPanel
+    class="mj-dv-panel mj-drilldown-split-host"
+    role="tabpanel"
+    [id]="GetPanelId()"
+    [attr.aria-labelledby]="GetActiveTabId()"
+    [attr.aria-busy]="Loading">
+    <div
+      class="mj-drilldown-primary-pane"
+      [style.flex]="HasDrilldownTabs ? '1 1 ' + (100 - DrilldownSplitSize) + '%' : '1 1 100%'">
+      <ng-container #rendererHost></ng-container>
+    </div>
+    @if (HasDrilldownTabs) {
+      <div
+        class="mj-drilldown-split-handle"
+        [class.dragging]="IsDraggingDrilldownSplit"
+        role="separator"
+        aria-orientation="horizontal"
+        aria-label="Resize drill-down pane"
+        data-testid="drilldown-split-handle"
+        (mousedown)="OnDrilldownSplitMouseDown($event)">
+      </div>
+      <div
+        class="mj-drilldown-bottom-pane"
+        [class.mj-drilldown-bottom-pane--target-bound]="HasActiveDrilldownTarget"
+        [style.flex]="'0 0 ' + DrilldownSplitSize + '%'">
+        <div #drilldownHost class="mj-drilldown-pane-chrome" [class.mj-drilldown-pane-chrome--header-only]="HasActiveDrilldownTarget"></div>
+        @if (HasActiveDrilldownTarget && ActiveDrilldownTargetSlot) {
+          <div class="mj-drilldown-target-body" data-testid="drilldown-target-body">
+            <mj-grid-row-detail-composer
+              [Provider]="Provider"
+              [Record]="ActiveDrilldownContextRow"
+              [RowKey]="ActiveDrilldownTabId || ''"
+              [Schema]="Schema"
+              [MasterDetail]="ActiveDrilldownTargetSlot"
+              [NestingDepth]="NestingDepth"
+              [AncestorKeys]="AncestorKeys"
+              [ParentQueryParameters]="ParentQueryParameters"
+        [AllowDrilldownNavigation]="EffectiveAllowDrilldownNavigation"
+              [ReadOnly]="ReadOnly"
+              (OpenRecordRequested)="OnTargetDrilldownOpenRecord($event)"
+              (RelatedRecordOpenRequested)="OnTargetDrilldownRelatedRecord($event)"
+              (DrilldownNavigateRequested)="DrilldownNavigateRequested.emit($event)">
+            </mj-grid-row-detail-composer>
+          </div>
+        }
+      </div>
+    }
+  </div>
+</div>

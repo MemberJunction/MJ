@@ -1,0 +1,124 @@
+[
+  {
+    "_comments": [
+      "Sets JSONType metadata on the Scope, ReadPolicy, RequestedBy, EntityMapping, Refusal and FirstErrors columns of",
+      "MJ: ML Scoring Runs so CodeGen emits typed ScopeObject / ReadPolicyObject / RequestedByObject / EntityMappingObject /",
+      "RefusalObject / FirstErrorsObject accessors on MJMLScoringRunEntity. Every type in the shared",
+      "JSONType-interfaces/IMLScoringRunJsonTypes.ts mirrors its @memberjunction/predictive-studio-core type field for field",
+      "(PR 4 Task M5.9). FirstErrors stores an array of ScoringRowError (JSONTypeIsArray). The EntityField rows must exist",
+      "before these @lookups resolve on push. All fields bind the one combined file, so CodeGen emits its declarations once."
+    ],
+    "fields": {
+      "Name": "MJ: ML Scoring Runs"
+    },
+    "relatedEntities": {
+      "MJ: Entity Fields": [
+        {
+          "fields": {
+            "JSONType": "ScoringScope",
+            "JSONTypeIsArray": false,
+            "JSONTypeDefinition": "@file:JSONType-interfaces/IMLScoringRunJsonTypes.ts"
+          },
+          "_comments": [
+            "Scope field — which records the call scored (record ids, a view or a filter, with its entity)"
+          ],
+          "primaryKey": {
+            "ID": "@lookup:MJ: Entity Fields.EntityID=@lookup:MJ: Entities.Name=MJ: ML Scoring Runs&Name=Scope"
+          },
+          "sync": {
+            "lastModified": "2026-12-10T03:02:59.220Z",
+            "checksum": "bffb2539aa9c3fabf527d23ac38c99c2f645ae70b3d205e96826df459f4469bb"
+          }
+        },
+        {
+          "fields": {
+            "JSONType": "ReadPolicy",
+            "JSONTypeIsArray": false,
+            "JSONTypeDefinition": "@file:JSONType-interfaces/IMLScoringRunJsonTypes.ts"
+          },
+          "_comments": [
+            "ReadPolicy field — whether the scope was read complete or in pages"
+          ],
+          "primaryKey": {
+            "ID": "@lookup:MJ: Entity Fields.EntityID=@lookup:MJ: Entities.Name=MJ: ML Scoring Runs&Name=ReadPolicy"
+          },
+          "sync": {
+            "lastModified": "2026-12-10T03:02:59.232Z",
+            "checksum": "3b7869faf157b8ba784b9cbc8a4229d5305c2b4448c429f45928c76d237badf8"
+          }
+        },
+        {
+          "fields": {
+            "JSONType": "Actor",
+            "JSONTypeIsArray": false,
+            "JSONTypeDefinition": "@file:JSONType-interfaces/IMLScoringRunJsonTypes.ts"
+          },
+          "_comments": [
+            "RequestedBy field — who asked for the run (a user, an agent, a scheduled job, or a Record Process run)"
+          ],
+          "primaryKey": {
+            "ID": "@lookup:MJ: Entity Fields.EntityID=@lookup:MJ: Entities.Name=MJ: ML Scoring Runs&Name=RequestedBy"
+          },
+          "sync": {
+            "lastModified": "2026-12-10T03:02:59.244Z",
+            "checksum": "df00acf31d3e1bbb8762a11bf08da794fb8516296c2daf0d2cba366caaea5da6"
+          }
+        },
+        {
+          "fields": {
+            "JSONType": "EntityRef",
+            "JSONTypeIsArray": false,
+            "JSONTypeDefinition": "@file:JSONType-interfaces/IMLScoringRunJsonTypes.ts"
+          },
+          "_comments": [
+            "EntityMapping field — the stored row the scope entity maps to when it differs from the model grain entity"
+          ],
+          "primaryKey": {
+            "ID": "@lookup:MJ: Entity Fields.EntityID=@lookup:MJ: Entities.Name=MJ: ML Scoring Runs&Name=EntityMapping"
+          },
+          "sync": {
+            "lastModified": "2026-12-10T03:02:59.256Z",
+            "checksum": "3ffdd70121cf85a8c5d8e653e446c34f07eeb5d106558c81fe06431044e4ad45"
+          }
+        },
+        {
+          "fields": {
+            "JSONType": "ScoringRefusal",
+            "JSONTypeIsArray": false,
+            "JSONTypeDefinition": "@file:JSONType-interfaces/IMLScoringRunJsonTypes.ts"
+          },
+          "_comments": [
+            "Refusal field — why a refused run wrote nothing"
+          ],
+          "primaryKey": {
+            "ID": "@lookup:MJ: Entity Fields.EntityID=@lookup:MJ: Entities.Name=MJ: ML Scoring Runs&Name=Refusal"
+          },
+          "sync": {
+            "lastModified": "2026-12-10T03:02:59.267Z",
+            "checksum": "3bd16914fafd1cdb2bb8514f015de5c904149c21d14dda7cd1d43d5aa70e4adc"
+          }
+        },
+        {
+          "fields": {
+            "JSONType": "ScoringRowError",
+            "JSONTypeIsArray": true,
+            "JSONTypeDefinition": "@file:JSONType-interfaces/IMLScoringRunJsonTypes.ts"
+          },
+          "_comments": [
+            "FirstErrors field — the first records (at most 20) that failed to score, each with its message"
+          ],
+          "primaryKey": {
+            "ID": "@lookup:MJ: Entity Fields.EntityID=@lookup:MJ: Entities.Name=MJ: ML Scoring Runs&Name=FirstErrors"
+          },
+          "sync": {
+            "lastModified": "2026-12-10T03:02:59.280Z",
+            "checksum": "90d6f194ead49114127a9cd232718ba2275bdd580a8484c6f47731e8047064b0"
+          }
+        }
+      ]
+    },
+    "primaryKey": {
+      "ID": "@lookup:MJ: Entities.Name=MJ: ML Scoring Runs"
+    }
+  }
+]

@@ -82,6 +82,8 @@ function createHarness(): Harness {
   // Stub the private peripheral-data reload so the timeline-refresh test stays focused.
   open['loadPeripheralData'] = loadPeripheralData;
   open['lastLoadedConversationId'] = 'STALE';
+  open['conversationLoadToken'] = 0;
+  open['viewReloadToken'] = 0;
   open['messages'] = [];
   open['RealtimeSession'] = {
     get SessionCreatedConversationId() {
@@ -146,7 +148,7 @@ describe('BUG 2 — session end reloads the active conversation timeline', () =>
 
     expect(h.windowStore.RefreshLatest).toHaveBeenCalledWith({ ID: 'USER-1' });
     expect(h.windowStore.GetSnapshot).toHaveBeenCalled();
-    expect(h.loadPeripheralData).toHaveBeenCalledWith('CONV-ACTIVE', expect.anything());
+    expect(h.loadPeripheralData).toHaveBeenCalledWith('CONV-ACTIVE', expect.anything(), 0);
     // lastLoadedConversationId is reset so peripheral data (incl. session meta) reprocesses
     expect((h.component as unknown as Record<string, unknown>)['lastLoadedConversationId']).toBeNull();
   });

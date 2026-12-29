@@ -1,7 +1,7 @@
 import { ActionResultSimple, RunActionParams } from '@memberjunction/actions-base';
 import { RegisterClass } from '@memberjunction/global';
 import { BaseAction } from '@memberjunction/actions';
-import { IMetadataProvider, Metadata } from '@memberjunction/core';
+import { Metadata } from '@memberjunction/core';
 import { MJScheduledJobEntity } from '@memberjunction/core-entities';
 import { BaseJobAction } from './BaseJobAction';
 
@@ -15,7 +15,7 @@ import { BaseJobAction } from './BaseJobAction';
  *   ActionName: 'Create Scheduled Job',
  *   Params: [
  *     { Name: 'Name', Value: 'Daily Data Sync' },
- *     { Name: 'JobTypeID', Value: 'F3C4A5B6-...' },
+ *     { Name: 'JobTypeID', Value: 'Agent' },
  *     { Name: 'CronExpression', Value: '0 0 * * *' },
  *     { Name: 'IsActive', Value: 'true' }
  *   ]
@@ -29,7 +29,7 @@ export class CreateScheduledJobAction extends BaseJobAction {
      *
      * @param params - The action parameters containing:
      *   - Name (required): Job name
-     *   - JobTypeID (required): ID of the job type
+     *   - JobTypeID / JobType / JobTypeName (required): UUID or name of the job type
      *   - CronExpression (required): Cron schedule expression
      *   - IsActive (optional): Whether job is active (default: true)
      *   - Status (optional): Job status (default: Active)
@@ -46,7 +46,7 @@ export class CreateScheduledJobAction extends BaseJobAction {
         try {
             // Extract required parameters
             const name = this.getParamValue(params, 'Name');
-            const jobTypeId = this.getParamValue(params, 'JobTypeID');
+            const jobTypeInput = this.getJobTypeInput(params);
             const cronExpression = this.getParamValue(params, 'CronExpression');
 
             // Validate required parameters
@@ -58,7 +58,7 @@ export class CreateScheduledJobAction extends BaseJobAction {
                 };
             }
 
-            if (!jobTypeId) {
+            if (!jobTypeInput) {
                 return {
                     Success: false,
                     ResultCode: 'VALIDATION_ERROR',
@@ -85,10 +85,7 @@ export class CreateScheduledJobAction extends BaseJobAction {
             }
 
             // Extract optional parameters
-            const isActive = this.getBooleanParam(params, 'IsActive', true);
             const status = this.getParamValue(params, 'Status') || 'Active';
-            const intervalMinutes = this.getNumericParam(params, 'IntervalMinutes', 0);
-            const intervalDays = this.getNumericParam(params, 'IntervalDays', 0);
             const description = this.getParamValue(params, 'Description');
 
             // Validate status
@@ -96,20 +93,26 @@ export class CreateScheduledJobAction extends BaseJobAction {
                 return {
                     Success: false,
                     ResultCode: 'VALIDATION_ERROR',
-                    Message: `Invalid status: ${status}. Valid values are: Active, Disabled`
+                    Message: `Invalid status: ${status}. Valid values are: ${this.validStatusList}`
                 };
             }
 
+            // Resolve and validate JobTypeID (UUID or job type name / driver class)
+            const resolvedJobType = await this.resolveJobTypeId(jobTypeInput, params.ContextUser, params.Provider);
+            if (resolvedJobType.error) {
+                return resolvedJobType.error;
+            }
+
             // Create entity object
-            const md = (params.Provider ?? new Metadata()) as unknown as IMetadataProvider;
+            const md = params.Provider ?? new Metadata();
             const job = await md.GetEntityObject<MJScheduledJobEntity>('MJ: Scheduled Jobs', params.ContextUser);
 
             // Set required fields
             job.NewRecord();
             job.Name = name;
-            job.JobTypeID = jobTypeId;
+            job.JobTypeID = resolvedJobType.jobTypeId!;
             job.CronExpression = cronExpression;
-            job.Status = status as 'Active' | 'Disabled' | 'Expired' | 'Paused' | 'Pending';
+            job.Status = status;
 
             // Set optional fields - timezone defaults to UTC
             job.Timezone = 'UTC';

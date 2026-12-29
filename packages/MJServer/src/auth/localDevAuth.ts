@@ -14,14 +14,22 @@
  *    - `X-Forwarded-For` (if present) contains only loopback addresses.
  *    - `Host` header is `localhost`, `127.0.0.1`, or `::1`.
  *    - `Origin` / `Referer` headers (if present) resolve to `localhost`, `127.0.0.1`, or `::1`.
- *    - Socket remote address is loopback (`127.0.0.1`, `::1`, `::ffff:127.0.0.1`) or local
- *      Docker bridge/host-gateway when no external `X-Forwarded-For` is present.
+ *      The bundled desktop shell origin `app://mj-shell` (exact string; Referer may continue
+ *      with `/`, `?`, or `#` only) is accepted ONLY when the operator explicitly opts in with
+ *      `MJ_DEV_AUTH_ALLOW_DESKTOP_ORIGIN=true`, `NODE_ENV` is not `production`, and local dev
+ *      auth is enabled. No other `app://` host is ever accepted. Because `app://` → loopback
+ *      HTTP is cross-site, `Sec-Fetch-Site: cross-site` is exempted only for that same exact
+ *      Origin while the opt-in holds. A missing Origin is still rejected as cross-site.
+ *    - Socket remote address is loopback (`127.0.0.1`, `::1`, `::ffff:127.0.0.1`). Local Docker
+ *      bridge/host-gateway source addresses are accepted ONLY when the operator explicitly opts
+ *      in with `MJ_DEV_AUTH_ALLOW_DOCKER_BRIDGE=true` and no external `X-Forwarded-For` is
+ *      present — the presence of `/.dockerenv` alone is never trusted, because a containerized
+ *      API published on 0.0.0.0 would otherwise accept dev-login from the network.
  *    Any request failing these checks is denied with `403 Forbidden` and logged.
  *
  * @module @memberjunction/server/auth/localDevAuth
  */
 
-import * as fs from 'node:fs';
 import { Router, json, type Request, type Response } from 'express';
 import { rateLimit } from 'express-rate-limit';
 import {
@@ -41,6 +49,12 @@ import { ApiRoute } from '../apiRoot.js';
 import { MagicLinkKeyManager } from './magicLink/MagicLinkKeys.js';
 import { MAGIC_LINK_JWKS_PATH } from './magicLink/MagicLinkRouter.js';
 import { AssertLocalDevAuthAllowed, IsLocalDevAuthEnabled } from './initializeProviders.js';
+import {
+  IsDesktopShellDevOriginOptIn,
+  IsExactBundledDesktopShellOrigin,
+  IsLocalDevDesktopCorsOriginAllowed,
+  RefererHasBundledDesktopShellOrigin,
+} from './desktopShellDevOrigin.js';
 
 export { AssertLocalDevAuthAllowed, IsLocalDevAuthEnabled };
 
@@ -106,14 +120,15 @@ export function IsLoopbackAddress(rawIp: string | undefined, allowDockerBridge: 
   return false;
 }
 
-function isRunningInsideContainer(env: NodeJS.ProcessEnv): boolean {
-  if (env.MJ_DEV_AUTH_ALLOW_DOCKER_BRIDGE === 'true') {
-    return true;
-  }
-  if (env.MJ_DEV_AUTH_ALLOW_DOCKER_BRIDGE === 'false') {
-    return false;
-  }
-  return fs.existsSync('/.dockerenv') || fs.existsSync('/run/.containerenv');
+/**
+ * Whether the Docker bridge/host-gateway carve-outs in {@link IsLoopbackAddress} may apply.
+ *
+ * SECURITY: this is an explicit opt-in (`MJ_DEV_AUTH_ALLOW_DOCKER_BRIDGE=true`) — never inferred
+ * from container markers like `/.dockerenv`. Inferring it meant any containerized API published on
+ * 0.0.0.0 auto-trusted Docker bridge source IPs, so /auth/dev-login was reachable from the network.
+ */
+function isDockerBridgeExplicitlyAllowed(env: NodeJS.ProcessEnv): boolean {
+  return env.MJ_DEV_AUTH_ALLOW_DOCKER_BRIDGE === 'true';
 }
 
 /** Extracts the hostname (without port) from a raw HTTP `Host` header value. */
@@ -196,9 +211,18 @@ export function VerifyLocalhostRequest(
     }
   }
 
-  // 1b. Reject browser cross-site requests via Sec-Fetch-Site
+  // 1b. Reject browser cross-site requests via Sec-Fetch-Site.
+  // The bundled shell (`app://mj-shell` → loopback HTTP) is cross-site by fetch metadata.
+  // That single origin is exempted only when the desktop opt-in, non-production, and local
+  // dev auth all hold. A missing Origin, or any other origin, stays rejected.
+  const originHeaderEarly = typeof req.headers.origin === 'string' ? req.headers.origin : undefined;
+  const desktopOriginOptIn = IsLocalDevDesktopCorsOriginAllowed(
+    originHeaderEarly,
+    env,
+    IsLocalDevAuthEnabled(env)
+  );
   const secFetchSite = typeof req.headers['sec-fetch-site'] === 'string' ? req.headers['sec-fetch-site'].trim().toLowerCase() : undefined;
-  if (secFetchSite === 'cross-site') {
+  if (secFetchSite === 'cross-site' && !desktopOriginOptIn) {
     return {
       Allowed: false,
       Reason: `Cross-site request (Sec-Fetch-Site: ${secFetchSite}) rejected.`,
@@ -215,38 +239,50 @@ export function VerifyLocalhostRequest(
     };
   }
 
-  // 3. Inspect Origin header if present
-  const originHeader = typeof req.headers.origin === 'string' ? req.headers.origin : undefined;
+  // Evaluate the server-controlled opt-in once before inspecting Origin/Referer headers.
+  const allowDesktopShellOptIn = IsDesktopShellDevOriginOptIn(env, IsLocalDevAuthEnabled(env));
+
+  // 3. Inspect Origin header if present. `app://mj-shell` is exact-match and opt-in only.
+  const originHeader = originHeaderEarly;
   if (originHeader) {
     const originHost = extractHostnameFromUrlHeader(originHeader);
-    if (!originHost || !LOCALHOST_HOSTNAMES.has(originHost)) {
+    const isLocalOrigin = Boolean(originHost && LOCALHOST_HOSTNAMES.has(originHost));
+    const isBundledDesktopOrigin = IsExactBundledDesktopShellOrigin(originHeader);
+    if (!isLocalOrigin && !(allowDesktopShellOptIn && isBundledDesktopOrigin)) {
       return {
         Allowed: false,
-        Reason: `Non-localhost Origin header '${originHeader}' rejected.`,
+        Reason: isBundledDesktopOrigin
+          ? `Bundled desktop shell origin '${originHeader}' rejected. Set MJ_DEV_AUTH_ALLOW_DESKTOP_ORIGIN=true only when local dev auth is enabled outside production.`
+          : `Non-localhost Origin header '${originHeader}' rejected.`,
       };
     }
   }
 
-  // 4. Inspect Referer header if present
+  // 4. Inspect Referer header if present. Desktop Referer uses the same explicit opt-in.
   const refererHeader = typeof req.headers.referer === 'string' ? req.headers.referer : undefined;
   if (refererHeader) {
     const refererHost = extractHostnameFromUrlHeader(refererHeader);
-    if (!refererHost || !LOCALHOST_HOSTNAMES.has(refererHost)) {
+    const isLocalReferer = Boolean(refererHost && LOCALHOST_HOSTNAMES.has(refererHost));
+    const isBundledDesktopReferer = RefererHasBundledDesktopShellOrigin(refererHeader);
+    if (!isLocalReferer && !(allowDesktopShellOptIn && isBundledDesktopReferer)) {
       return {
         Allowed: false,
-        Reason: `Non-localhost Referer header '${refererHeader}' rejected.`,
+        Reason: isBundledDesktopReferer
+          ? `Bundled desktop shell Referer '${refererHeader}' rejected. Set MJ_DEV_AUTH_ALLOW_DESKTOP_ORIGIN=true only when local dev auth is enabled outside production.`
+          : `Non-localhost Referer header '${refererHeader}' rejected.`,
       };
     }
   }
 
-  // 5. Inspect socket remote address (allow Docker local bridge ONLY when running in a container and no proxy header is present)
+  // 5. Inspect socket remote address (allow Docker local bridge ONLY when explicitly opted in via
+  //    MJ_DEV_AUTH_ALLOW_DOCKER_BRIDGE=true and no proxy header is present)
   const hasProxyHeader = Boolean(
     (xffValue && xffValue.trim().length > 0) ||
     (forwardedVal && forwardedVal.trim().length > 0) ||
     req.headers['x-real-ip'] ||
     req.headers['cf-connecting-ip']
   );
-  const allowDockerBridge = !hasProxyHeader && isRunningInsideContainer(env);
+  const allowDockerBridge = !hasProxyHeader && isDockerBridgeExplicitlyAllowed(env);
   const remoteAddress = req.socket?.remoteAddress || req.ip;
   if (!IsLoopbackAddress(remoteAddress, allowDockerBridge)) {
     return {

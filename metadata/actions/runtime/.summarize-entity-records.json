@@ -8,6 +8,9 @@
     ],
     "fields": {
       "Name": "Summarize Entity Records",
+      "Config": {
+        "sideEffectLevel": "read"
+      },
       "Description": "Queries a sample of records from the specified entity, passes them to an AI prompt, and returns a structured summary with key themes and suggested follow-up questions. Exercises the `rv` + `ai` bridge namespaces — the most common composition agents reach for.",
       "Type": "Runtime",
       "Status": "Active",
@@ -295,8 +298,8 @@
       "ID": "408C0473-99D1-4C56-99F7-7207A6F64915"
     },
     "sync": {
-      "lastModified": "2026-04-23T13:09:47.773Z",
-      "checksum": "1cc302e9ceecf70f8e430340893b4f3cf2df32f0795906955dcf4a1f8f68f43e"
+      "lastModified": "2026-12-10T03:03:54.013Z",
+      "checksum": "66cbfb181dd66890561d54c44b9f45f67b3c2f147fa6001d2b560406bbd5b114"
     }
   }
 ]

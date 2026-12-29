@@ -24,7 +24,6 @@
 
 import {
     AdtsHeader,
-    AgentAvatarAudioOnlyAttributes,
     AvccToAnnexB,
     ReadFmp4Fragment,
     ReadFmp4Init,
@@ -78,8 +77,6 @@ export interface AvatarVideoOutlet {
     Capture(frame: AvatarVideoFrame): void;
     /** Takes the camera track down. */
     Unpublish(): Promise<void>;
-    /** Sets the bot's participant attributes. */
-    SetAttributes(attributes: Record<string, string>): Promise<void>;
 }
 
 /** Creates the two decoders (tests pass fakes). */
@@ -210,11 +207,11 @@ export class AvatarPublisher {
      */
     public Retire(): void {
         this.Dispose();
-        this.state = 'retired';
     }
 
-    /** Stops the decoders and the frame clock. The room's teardown takes the track down. */
+    /** Stops the decoders and the frame clock, and retires the publisher. The room's teardown takes the track down. */
     public Dispose(): void {
+        this.state = 'retired';
         this.stopTicker();
         this.video?.Dispose();
         this.audio?.Dispose();
@@ -222,6 +219,9 @@ export class AvatarPublisher {
         this.audio = null;
         this.frames = [];
         this.waiting.length = 0;
+        this.pendingShow = null;
+        this.pendingMoof = null;
+        this.unsyncedAnchor = null;
     }
 
     // ── Start ───────────────────────────────────────────────────────────────────
@@ -375,6 +375,9 @@ export class AvatarPublisher {
      * the avatar down (a dead voice decoder too: the audio-only session brings the voice back as PCM).
      */
     private onDecoderFailure(kind: 'video' | 'audio', reason: string): void {
+        if (this.state === 'retired') {
+            return;
+        }
         LogError(`[AvatarPublisher] ${reason}`);
         const at = this.now();
         const recent = this.failures[kind].filter((t) => at - t < AVATAR_DECODER_FAILURE_WINDOW_MS);
@@ -422,6 +425,9 @@ export class AvatarPublisher {
     /** Shows the newest frame that is due; earlier due frames are dropped (late frames are not burst out). */
     private tick(): void {
         this.ticker = null;
+        if (this.state !== 'running') {
+            return;
+        }
         const played = this.options.Voice.PlayedMs();
         const now = this.now();
         let due: AvatarVideoFrame | null = null;
@@ -491,6 +497,7 @@ export class AvatarPublisher {
 
     private onPublished(): void {
         if (this.state !== 'running') {
+            this.pendingShow = null;
             void this.options.Video.Unpublish().catch(() => undefined);
             return;
         }
@@ -504,15 +511,20 @@ export class AvatarPublisher {
     }
 
     private onPublishFailed(err: unknown): void {
-        LogError(`[AvatarPublisher] the room refused the avatar's camera track: ${err instanceof Error ? err.message : String(err)}`);
         this.publishing = 'no';
+        this.pendingShow = null;
+        if (this.state !== 'running') {
+            return;
+        }
+        LogError(`[AvatarPublisher] the room refused the avatar's camera track: ${err instanceof Error ? err.message : String(err)}`);
         this.fallBack('publish-failed');
     }
 
     // ── Audio only ──────────────────────────────────────────────────────────────
 
     /**
-     * Takes the avatar down: no more frames, the camera track unpublished, the bot's attribute set, the engine told. The
+     * Takes the avatar down: no more frames, the camera track unpublished, the engine told (the server then marks the bot
+     * audio-only in the room; the bot's token cannot change its own attributes). The
      * voice decoder keeps the agent audible unless it is the one that failed.
      */
     private fallBack(reason: NativeAvatarFailure, failed?: 'video' | 'audio'): void {
@@ -531,9 +543,6 @@ export class AvatarPublisher {
         if (this.publishing === 'yes') {
             void this.options.Video.Unpublish().catch((err: unknown) => LogError(`[AvatarPublisher] unpublishing the avatar failed: ${err instanceof Error ? err.message : String(err)}`));
         }
-        void this.options.Video.SetAttributes(AgentAvatarAudioOnlyAttributes(reason)).catch((err: unknown) =>
-            LogError(`[AvatarPublisher] setting the bot's avatar attribute failed: ${err instanceof Error ? err.message : String(err)}`),
-        );
         LogStatus(`[AvatarPublisher] the avatar is taken down (${reason}); the agent goes on audio only.`);
         this.options.OnStatus({ state: 'audio-only', reason });
     }

@@ -5,6 +5,9 @@
   },
   "directoryOrder": [
     "tags",
+    "companies",
+    "skills",
+    "employees",
     "users",
     "conversations"
   ],

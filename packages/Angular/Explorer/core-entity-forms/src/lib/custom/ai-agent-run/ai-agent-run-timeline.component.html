@@ -10,6 +10,7 @@
           <!-- Main Timeline Item -->
           <mj-ai-agent-run-step-node
             [item]="item"
+            [Provider]="ProviderToUse"
             [isSelected]="selectedItem?.id === item.id"
             (itemClick)="selectItem(item)"
             (expandToggle)="toggleItemExpansion(item, $event)"
@@ -58,6 +59,7 @@
             @if (item.type === 'subrun' && item.data?.ID) {
               <mj-ai-agent-run-timeline
                 [aiAgentRunId]="item.data.ID"
+                [Provider]="ProviderToUse"
                 [dataHelper]="createSubRunDataHelper()"
                 [autoRefresh]="false"
                 (itemSelected)="selectItem($event)"
@@ -92,6 +94,7 @@
   @for (step of steps; track trackByItemId($index, step)) {
     <mj-ai-agent-run-step-node
       [item]="step"
+      [Provider]="ProviderToUse"
       [isSelected]="selectedItem?.id === step.id"
       (itemClick)="selectItem(step)"
       (expandToggle)="toggleItemExpansion(step, $event)"

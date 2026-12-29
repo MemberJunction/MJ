@@ -37,6 +37,7 @@ import {
     type RealtimeChannelCandidate,
     type RealtimeChannelRegistryState,
     type RealtimeChannelsConfig,
+    type RealtimeHostChannelNarrowing,
     type RealtimeSessionClientPolicy,
     type RealtimeSessionClientTools,
 } from '@memberjunction/ai-core-plus';
@@ -67,6 +68,11 @@ export interface SessionChannelPolicyInput {
      * the model could not be resolved, so the downgrade fails closed.
      */
     ModelHasZeroDataRetention?: boolean;
+    /**
+     * Optional post-layer narrowing imposed by the embedding host surface (`Only` / `Exclude`).
+     * Strictly monotonic: can only veto channels that survived registry and agent/app policy.
+     */
+    HostNarrowing?: RealtimeHostChannelNarrowing | null;
 }
 
 /** The outcome of {@link BuildSessionChannelPolicy}. */
@@ -103,6 +109,7 @@ export function BuildSessionChannelPolicy(input: SessionChannelPolicyInput): Ses
         })),
         Config: input.ChannelsConfig ?? null,
         ModelHasZeroDataRetention: input.ModelHasZeroDataRetention === true,
+        HostNarrowing: input.HostNarrowing ?? null,
     });
     const toolsByKey = new Map(input.Candidates.map((c) => [c.Key, c.Tools] as const));
     const inScopeNative = SelectNativeChannelTools(scope.Channels, toolsByKey);

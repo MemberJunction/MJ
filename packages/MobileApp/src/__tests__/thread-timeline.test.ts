@@ -171,16 +171,16 @@ describe('BuildRealtimeSessionCardView', () => {
     });
 
     it('names the user on their own last turn', () => {
-        const view = BuildRealtimeSessionCardView(group({ LastTurnRole: 'User' }), null, 2, 'Amith');
-        expect(view.Preview?.Role).toBe('Amith');
+        const view = BuildRealtimeSessionCardView(group({ LastTurnRole: 'User' }), null, 2, 'Alex');
+        expect(view.Preview?.Role).toBe('Alex');
     });
 
     it('labels an agent turn generically when the lookup did not name the agent, as the web card does', () => {
-        expect(BuildRealtimeSessionCardView(group(), null, 2, 'Amith').Preview?.Role).toBe('Agent');
+        expect(BuildRealtimeSessionCardView(group(), null, 2, 'Alex').Preview?.Role).toBe('Agent');
     });
 
     it('names the agent on its own line when the lookup did', () => {
-        expect(BuildRealtimeSessionCardView(group(), meta({ AgentName: 'Sage' }), 2, 'Amith').Preview?.Role).toBe('Sage');
+        expect(BuildRealtimeSessionCardView(group(), meta({ AgentName: 'Sage' }), 2, 'Alex').Preview?.Role).toBe('Sage');
     });
 
     it('keeps the supplied label on a user line when no viewer id is passed, so it never guesses a name', () => {
@@ -192,7 +192,7 @@ describe('BuildRealtimeSessionCardView', () => {
 
     it('with the viewer id, says "You" on their own call and names the caller on anyone else\'s', () => {
         const userLine = group({ LastTurnRole: 'User' });
-        const mine = BuildRealtimeSessionCardView(userLine, meta({ UserID: 'VIEWER', UserName: 'Amith' }), 2, 'You', 'viewer');
+        const mine = BuildRealtimeSessionCardView(userLine, meta({ UserID: 'VIEWER', UserName: 'Alex' }), 2, 'You', 'viewer');
         expect(mine.Preview?.Role).toBe('You');
         expect(mine.UserTurnLabel).toBe('You');
         const theirs = BuildRealtimeSessionCardView(userLine, meta({ UserID: 'OTHER-USER', UserName: 'Dana Lee' }), 2, 'You', 'VIEWER');

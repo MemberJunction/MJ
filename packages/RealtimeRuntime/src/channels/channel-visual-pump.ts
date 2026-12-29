@@ -32,6 +32,12 @@
  * @module @memberjunction/realtime-runtime
  */
 
+/**
+ * Longest time one capture may take. Twice the whiteboard's own 5 s render limit, so a channel's own limit ends a slow
+ * capture first and this one only ends a capture that does not return.
+ */
+const MAX_CAPTURE_MS = 10_000;
+
 /** Why a frame was pushed. */
 export type VisualFrameReason = 'change' | 'settle' | 'confirmation';
 
@@ -83,6 +89,14 @@ export class VisualPerceptionPump {
     private lastPushedFrame: string | null = null;
     /** The trailing settle timer; non-null while armed. */
     private trailingTimer: ReturnType<typeof setTimeout> | null = null;
+    /** Monotonic generation counter for in-flight captures. */
+    private captureSeq = 0;
+    /** True while a CaptureFrame() call for the active generation is in progress. */
+    private captureInFlight = false;
+    /** True when a change arrived during an active capture and needs a trailing settle once it completes. */
+    private pendingSettleAfterCapture = false;
+    /** True once Dispose() has been called. */
+    private disposed = false;
 
     constructor(private readonly host: VisualPerceptionPumpHost) {}
 
@@ -93,6 +107,10 @@ export class VisualPerceptionPump {
     public async OnChange(): Promise<void> {
         try {
             if (!this.canPush()) {
+                return;
+            }
+            if (this.captureInFlight) {
+                this.pendingSettleAfterCapture = true;
                 return;
             }
             const elapsed = Date.now() - this.lastPushTimestamp;
@@ -112,18 +130,35 @@ export class VisualPerceptionPump {
      * An AGENT change succeeded: push exactly one confirmation frame immediately (cancelling any
      * pending settle — the confirmation IS the settled state) and tell the model not to narrate it.
      * No frame, no note, when nothing could be captured; no note when the sink refused the frame, since
-     * the model would be told to look at a change it was not shown.
+     * the model would be told to look at a change it was not shown. When there is no frame and the confirmation
+     * replaced a change capture or a pending settle, a trailing settle shows that change.
      */
     public async Confirm(): Promise<void> {
         try {
             if (!this.canPush()) {
                 return;
             }
+            const replacesChange = this.captureInFlight || this.pendingSettleAfterCapture || this.trailingTimer !== null;
             this.cancelTrailing();
-            const changeId = this.host.GetChangeId();
-            const frame = await this.host.CaptureFrame();
-            if (frame && this.push(frame, 'confirmation', changeId)) {
-                this.host.SendConfirmationNote(changeId);
+            this.pendingSettleAfterCapture = false;
+            const seq = ++this.captureSeq;
+            this.captureInFlight = true;
+            let frame: string | null = null;
+            try {
+                const changeId = this.host.GetChangeId();
+                frame = await this.captureFrame();
+                if (this.disposed || seq !== this.captureSeq || !this.canPush()) {
+                    return;
+                }
+                if (frame && this.push(frame, 'confirmation', changeId) && !this.disposed && seq === this.captureSeq) {
+                    this.host.SendConfirmationNote(changeId);
+                }
+            } finally {
+                if (seq === this.captureSeq) {
+                    this.captureInFlight = false;
+                    this.pendingSettleAfterCapture ||= replacesChange && !frame;
+                    this.schedulePendingSettle();
+                }
             }
         } catch (error) {
             this.host.OnError('confirmation', error);
@@ -137,24 +172,34 @@ export class VisualPerceptionPump {
      * respecting the cadence. Resolves once the decision has been carried out; never rejects.
      */
     public Refresh(): Promise<void> {
+        if (this.disposed) {
+            return Promise.resolve();
+        }
         this.lastPushedFrame = null;
         return this.OnChange();
     }
 
-    /** Cancels a pending trailing settle without forgetting the dedupe frame (used when a channel is re-initialized). */
+    /** Cancels pending trailing settles and invalidates any in-flight capture without forgetting the dedupe frame. */
     public CancelPending(): void {
+        this.captureSeq++;
+        this.captureInFlight = false;
+        this.pendingSettleAfterCapture = false;
         this.cancelTrailing();
     }
 
-    /** Cancels the trailing timer and forgets the dedupe frame. Call at teardown. */
+    /** Stops the pump, cancels pending timers, invalidates in-flight captures, and forgets the dedupe frame. Call at teardown. */
     public Dispose(): void {
+        this.disposed = true;
+        this.captureSeq++;
+        this.captureInFlight = false;
+        this.pendingSettleAfterCapture = false;
         this.cancelTrailing();
         this.lastPushedFrame = null;
     }
 
-    /** Whether a frame can be pushed right now (permitted, a sink exists and the video track is up). */
+    /** Whether a frame can be pushed right now (active, permitted, a sink exists and the video track is up). */
     private canPush(): boolean {
-        return this.isPermitted() && this.host.GetSink() !== null && this.host.IsInboundVideoEstablished();
+        return !this.disposed && this.isPermitted() && this.host.GetSink() !== null && this.host.IsInboundVideoEstablished();
     }
 
     /** Exposure policy's verdict; a host that has no policy permits everything. */
@@ -162,13 +207,52 @@ export class VisualPerceptionPump {
         return this.host.IsPermitted ? this.host.IsPermitted() : true;
     }
 
-    /** Captures the current frame and pushes it unless it duplicates the last one. */
-    private async captureAndPush(reason: VisualFrameReason): Promise<void> {
-        const changeId = this.host.GetChangeId();
-        const frame = await this.host.CaptureFrame();
-        if (frame && frame !== this.lastPushedFrame) {
-            this.push(frame, reason, changeId);
+    /** Asks the host for the current frame; rejects when the host does not answer within {@link MAX_CAPTURE_MS}. */
+    private async captureFrame(): Promise<string | null> {
+        let timer: ReturnType<typeof setTimeout> | undefined;
+        const timeLimit = new Promise<never>((_resolve, reject) => {
+            timer = setTimeout(() => reject(new Error(`Frame capture did not return within ${MAX_CAPTURE_MS} ms`)), MAX_CAPTURE_MS);
+        });
+        try {
+            return await Promise.race([this.host.CaptureFrame(), timeLimit]);
+        } finally {
+            clearTimeout(timer);
         }
+    }
+
+    /** Captures the current frame and pushes it unless it duplicates the last one or was superseded. */
+    private async captureAndPush(reason: VisualFrameReason): Promise<void> {
+        const seq = ++this.captureSeq;
+        this.captureInFlight = true;
+        try {
+            const changeId = this.host.GetChangeId();
+            const frame = await this.captureFrame();
+            if (this.disposed || seq !== this.captureSeq || !this.canPush()) {
+                return;
+            }
+            if (frame && frame !== this.lastPushedFrame) {
+                this.push(frame, reason, changeId);
+            }
+        } finally {
+            if (seq === this.captureSeq) {
+                this.captureInFlight = false;
+                this.schedulePendingSettle();
+            }
+        }
+    }
+
+    /** Arms a trailing settle when a change arrived during an active capture. */
+    private schedulePendingSettle(): void {
+        if (!this.pendingSettleAfterCapture) {
+            return;
+        }
+        this.pendingSettleAfterCapture = false;
+        if (!this.canPush()) {
+            return;
+        }
+        const elapsed = Date.now() - this.lastPushTimestamp;
+        const cadenceMs = this.host.GetCadenceMs();
+        this.armTrailing(Math.max(0, cadenceMs - elapsed));
     }
 
     /** Arms the single trailing settle timer if it is not already armed. */
@@ -185,7 +269,17 @@ export class VisualPerceptionPump {
     /** The trailing settle: push the resting frame if the track is still up and it changed. */
     private async settle(): Promise<void> {
         try {
-            if (!this.isPermitted() || !this.host.IsInboundVideoEstablished()) {
+            if (!this.canPush()) {
+                return;
+            }
+            if (this.captureInFlight) {
+                this.pendingSettleAfterCapture = true;
+                return;
+            }
+            const elapsed = Date.now() - this.lastPushTimestamp;
+            const cadenceMs = this.host.GetCadenceMs();
+            if (elapsed < cadenceMs) {
+                this.armTrailing(Math.max(0, cadenceMs - elapsed));
                 return;
             }
             await this.captureAndPush('settle');

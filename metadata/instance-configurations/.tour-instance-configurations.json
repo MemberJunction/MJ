@@ -1,0 +1,92 @@
+[
+  {
+    "fields": {
+      "FeatureKey": "Tours.Enabled",
+      "Value": "true",
+      "ValueType": "boolean",
+      "Category": "Tours",
+      "DisplayName": "Enable Guided Tours",
+      "Description": "Master kill switch controlling Guided Tours offering, launcher UI, and playback across Explorer and MJ-connected apps.",
+      "DefaultValue": "true"
+    },
+    "primaryKey": {
+      "ID": "E9F2F141-196F-49C4-A17C-BC15DED83A70"
+    },
+    "sync": {
+      "lastModified": "2026-12-22T19:05:20.677Z",
+      "checksum": "e9bb4d9f4f3f86857a8ca2823840591c2e6316da4bf02733b307c50d71260fd4"
+    }
+  },
+  {
+    "fields": {
+      "FeatureKey": "Tours.SageVoiceGuide.Enabled",
+      "Value": "false",
+      "ValueType": "boolean",
+      "Category": "Tours",
+      "DisplayName": "Enable Sage Voice Guide in Tours",
+      "Description": "Global feature flag controlling whether Sage AI voice and chat walkthrough mode is offered inside Guided Tours. Disabled by default so tours run in crisp visual self-paced mode unless explicitly turned on.",
+      "DefaultValue": "false"
+    },
+    "primaryKey": {
+      "ID": "C84F2D19-5B3E-4A72-9D14-6E80B3F29C11"
+    },
+    "sync": {
+      "lastModified": "2026-12-22T19:05:20.688Z",
+      "checksum": "cb76078cdb578953c7a5e5beefd59b9fc3d4813b0dc8aff64a97642caa32d317"
+    }
+  },
+  {
+    "fields": {
+      "FeatureKey": "Tours.InterruptionBudget",
+      "Value": "{\"maxOffersPerSession\":1,\"maxBeaconsVisible\":2,\"cooldownHoursAfterDismiss\":24,\"quietWhenDirtyForm\":true,\"quietWhenModalOpen\":true,\"quietDuringRealtimeVoice\":true}",
+      "ValueType": "json",
+      "Category": "Tours",
+      "DisplayName": "Guided Tours Interruption Budget",
+      "Description": "JSON policy controlling proactive tour offer and beacon frequency, post-dismiss cooldown, and quiet-state guards.",
+      "DefaultValue": "{\"maxOffersPerSession\":1,\"maxBeaconsVisible\":2,\"cooldownHoursAfterDismiss\":24,\"quietWhenDirtyForm\":true,\"quietWhenModalOpen\":true,\"quietDuringRealtimeVoice\":true}"
+    },
+    "primaryKey": {
+      "ID": "9057ED15-BD1C-4846-95D1-7E35371ABD64"
+    },
+    "sync": {
+      "lastModified": "2026-12-22T19:05:20.698Z",
+      "checksum": "010dcf2b4f2974ce4f47c442e4f0921110aa13e9684e4395a2cbebcb466a6085"
+    }
+  },
+  {
+    "fields": {
+      "FeatureKey": "Tours.DefaultGuideAgentID",
+      "Value": "",
+      "ValueType": "string",
+      "Category": "Tours",
+      "DisplayName": "Default Tour Guide Agent ID",
+      "Description": "Optional AIAgent ID used when guiding tours in Chat or Voice mode if neither the tour nor its owning Application specifies a GuideAgentID (falls back to Sage when empty).",
+      "DefaultValue": ""
+    },
+    "primaryKey": {
+      "ID": "9A21406B-9033-4916-9DD6-06ACA8D7DBBB"
+    },
+    "sync": {
+      "lastModified": "2026-12-22T19:05:20.710Z",
+      "checksum": "8a9964b7d36ecfac759d0dc78d10116cb908df90a4d728ec61b73f3c7ead899d"
+    }
+  },
+  {
+    "fields": {
+      "FeatureKey": "Tours.RunStepRetentionDays",
+      "Value": "",
+      "ValueType": "string",
+      "Category": "Tours",
+      "DisplayName": "Tour Run Step Retention Days",
+      "Description": "Optional number of days to retain granular MJ: Tour Run Steps rows before pruning. Empty keeps telemetry indefinitely.",
+      "DefaultValue": ""
+    },
+    "primaryKey": {
+      "ID": "53F990C8-47D3-414A-AB0A-10F901741048"
+    },
+    "sync": {
+      "lastModified": "2026-12-22T19:05:20.720Z",
+      "checksum": "18392125591de672c5c84a6b94b810bf34b99d95ee09d6bcf8f81aeb3c03865b"
+    }
+  }
+]

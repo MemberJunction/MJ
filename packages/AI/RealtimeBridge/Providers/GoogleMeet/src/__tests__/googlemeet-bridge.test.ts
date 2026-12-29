@@ -484,3 +484,39 @@ describe('GoogleMeetBridge — the provider row metadata ships', () => {
         expect((await bridge.GetParticipants()).map((p) => p.ExternalId)).toContain('p-alice');
     });
 });
+
+describe('GoogleMeetBridge — WaitForReady readiness lifecycle', () => {
+    it('becomes ready after Connect, resolves WaitForReady(0), and resets on Disconnect', async () => {
+        const sdk = new FakeGoogleMeetSdk();
+        const bridge = makeBridge(sdk);
+        expect(bridge.IsReady).toBe(false);
+
+        await bridge.Connect(ctx());
+        expect(bridge.IsReady).toBe(true);
+        await expect(bridge.WaitForReady(0)).resolves.toBeUndefined();
+
+        await bridge.Disconnect('Explicit');
+        expect(bridge.IsReady).toBe(false);
+        await expect(bridge.WaitForReady()).rejects.toThrow(/disconnected/i);
+    });
+
+    it('rejects WaitForReady when Disconnect occurs while join is pending', async () => {
+        const sdk = new FakeGoogleMeetSdk();
+        let releaseJoin: ((res: GoogleMeetJoinResult) => void) | null = null;
+        sdk.join = () =>
+            new Promise<GoogleMeetJoinResult>((resolve) => {
+                releaseJoin = resolve;
+            });
+
+        const bridge = makeBridge(sdk);
+        const connectPromise = bridge.Connect(ctx());
+        const waitPromise = bridge.WaitForReady(5000);
+
+        await bridge.Disconnect('Explicit');
+        await expect(waitPromise).rejects.toThrow(/disconnected before becoming ready/i);
+
+        releaseJoin?.({ BotParticipantId: 'bot-1', MeetingId: 'meeting-1' });
+        await expect(connectPromise).rejects.toThrow(/superseded by disconnect/i);
+        expect(bridge.IsReady).toBe(false);
+    });
+});

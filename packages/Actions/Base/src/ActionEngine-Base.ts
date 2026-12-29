@@ -3,6 +3,12 @@ import { EntityChangeContext } from './EntityChangeContext';
 import { MJActionCategoryEntity, MJActionEntity, MJActionEntity_IActionConfiguration, MJActionExecutionLogEntity, MJActionFilterEntity, MJActionLibraryEntity, MJActionParamEntity, MJActionResultCodeEntity, MJEntityActionEntity, MJEntityActionParamEntity } from "@memberjunction/core-entities";
 import { MJActionEntityExtended } from "./MJActionEntityExtended";
 import type { ActionRunAudience } from "./ActionAudience";
+import type {
+   ActionChatReceipt,
+   ReceiptOnlyReturnShapingPolicy,
+   ServerBoundScopeBindings,
+   SupportsAudienceContract,
+} from "./SupportsAudienceContract";
 
 
 export class ActionLibrary {
@@ -151,6 +157,18 @@ export class ActionResultSimple {
     * Optional structured error recovery guidance when `Success` is `false`.
     */
    public ErrorRecovery?: ActionErrorRecovery;
+
+   /**
+    * Optional sanitized confirmation receipt emitted when receipt-only chat return shaping applies.
+    */
+   public ChatReceipt?: ActionChatReceipt;
+
+   /**
+    * Optional trusted pre-dispatch abort acknowledgement set ONLY by actions that declare
+    * `DeclaresExplicitLaunchBoundary = true` when they abort strictly BEFORE starting any
+    * downstream side effect or nested agent run (Astra R15-M24).
+    */
+   public PreDispatchAborted?: boolean;
 }
 
 /**
@@ -196,6 +214,14 @@ export class ActionResult {
    public LogEntryPersisted?: Promise<void>;
 
    /**
+    * Set to `true` when the engine cancelled or timed out the run strictly BEFORE invoking
+    * `DeferExecution`, `RunRuntimeAction`, or `RunClassBasedAction` (Astra R13-H11). Callers
+    * with external-effect idempotency reservations may safely release the reservation ONLY when
+    * this flag is explicitly `true` (never when the action driver may have already started).
+    */
+   public PreDispatchAborted?: boolean;
+
+   /**
     * Optional, a message an action can include that describes the outcome of the action. This is typically used to display a message to the user.
     */
    public Message?: string;
@@ -216,6 +242,11 @@ export class ActionResult {
     * Propagated from ActionResultSimple.ErrorRecovery returned by the action implementation.
     */
    public ErrorRecovery?: ActionErrorRecovery;
+
+   /**
+    * Optional sanitized confirmation receipt propagated when receipt-only chat return shaping applies.
+    */
+   public ChatReceipt?: ActionChatReceipt;
 }
 
 /**
@@ -436,6 +467,18 @@ export class RunActionParams<TContext = any> {
    public Audience?: ActionRunAudience;
 
    /**
+    * True when the calling agent run or durable task-graph step is executing under structural
+    * common-reach audience mode (`Mode: 'ScopeCommonReach'`), where no enumerated `Readers` are
+    * carried on {@link Audience} but audience restrictions remain unconditionally active.
+    *
+    * Set per dispatch by `BaseAgent` and `TaskGraphActionRunner`; never by the model. Actions
+    * that withhold pre-filter aggregates (such as `SourceCounts` and streaming `provider`
+    * progress events in `ScopedSearchAction`) must treat `params.Audience !== undefined ||
+    * params.IsStructuralAudience === true` as running under an audience.
+    */
+   public IsStructuralAudience?: boolean;
+
+   /**
     * The agent run's scope — its tenant (`PrimaryScopeRecordID`) and secondary dimensions — set by BaseAgent on
     * every dispatch inside an agent run, from the run's validated scope (`ExecuteAgentParams.PrimaryScope*` /
     * `SecondaryScopes`, as written to the `MJ: AI Agent Runs` row). Fields are `null` when the run is unscoped;
@@ -489,6 +532,39 @@ export class RunActionParams<TContext = any> {
     * direct invocations, which is what the execution log's NULL provenance columns mean.
     */
    public Provenance?: ActionInvocationProvenance;
+
+   /**
+    * Trusted server-bound hidden scope parameter values injected by the host/runtime.
+    * Untrusted client/LLM parameters matching these names are rejected or stripped before execution.
+    */
+   public ServerBoundScopeParams?: ServerBoundScopeBindings;
+
+   /**
+    * Optional per-dispatch SupportsAudience contract augmenting or declaring hidden scope params
+    * and receipt-only return shaping for this execution.
+    */
+   public AudienceContract?: SupportsAudienceContract;
+
+   /**
+    * Optional ID of the `MJ: Action Execution Logs` record created for this action run.
+    * Populated by `ActionEngine.InternalRunAction` when logging is enabled.
+    * Because the engine persists the initial log INSERT asynchronously, actions that store
+    * a foreign key referencing `ActionExecutionLogID` should await {@link AwaitActionExecutionLog}
+    * before inserting the dependent record.
+    */
+   public ActionExecutionLogID?: string;
+
+   /**
+    * Optional callback set by `ActionEngine.InternalRunAction` that awaits persistence of the
+    * initial `MJ: Action Execution Logs` INSERT and returns its ID only if the row was actually
+    * persisted (or `null` if logging is disabled or the INSERT failed).
+    */
+   public AwaitActionExecutionLog?: () => Promise<string | null>;
+
+   /**
+    * Optional per-dispatch receipt-only chat return shaping override.
+    */
+   public ChatReturnShaping?: ReceiptOnlyReturnShapingPolicy;
 };
  
 

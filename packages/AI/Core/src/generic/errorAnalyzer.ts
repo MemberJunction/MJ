@@ -2,6 +2,15 @@ import { AIErrorInfo, AIErrorType, ErrorSeverity } from './errorTypes.js';
 import { IsAbortError, REQUEST_CANCELLED_CODE } from './cancellation.js';
 import { ContainsInOrderOnOneLine, FirstBraceSpanOnOneLine } from './linearTextScan.js';
 
+interface ProviderError {
+    code?: string | number;
+    errorCode?: string | number;
+    error?: { code?: string | number };
+    response?: { data?: { error?: { code?: string | number } } };
+    message?: string;
+    errorMessage?: string;
+}
+
 /**
  * Utility class for analyzing errors from various AI providers and mapping them to standardized error information.
  * This class provides a consistent way to interpret errors across different provider SDKs.
@@ -455,24 +464,20 @@ export class ErrorAnalyzer {
         return undefined;
     }
     
-    /**
-     * Extracts the provider-specific error code from the error object.
-     * Different providers store error codes in different locations.
-     * 
-     * @private
-     * @static
-     * @param {any} error - The error object to extract provider code from
-     * @returns {string | undefined} The provider error code if found, undefined otherwise
-     */
-    private static extractProviderErrorCode(error: any): string | undefined {
-        // Try to extract from various common locations
-        const code = error?.code || 
-               error?.errorCode || 
-               error?.error?.code ||
-               error?.response?.data?.error?.code ||
-               undefined;
-               
-        if (code) {
+    /** Some SDKs use a numeric HTTP status where others supply a named code. */
+    private static normalizeProviderCode(code?: string | number): string | undefined {
+        if (typeof code === 'string' && code.length > 0) {
+            return code;
+        }
+        return typeof code === 'number' && Number.isFinite(code) ? String(code) : undefined;
+    }
+
+    private static extractProviderErrorCode(error: ProviderError | null | undefined): string | undefined {
+        const code = this.normalizeProviderCode(error?.code)
+            ?? this.normalizeProviderCode(error?.errorCode)
+            ?? this.normalizeProviderCode(error?.error?.code)
+            ?? this.normalizeProviderCode(error?.response?.data?.error?.code);
+        if (code !== undefined) {
             return code;
         }
         
@@ -484,8 +489,8 @@ export class ErrorAnalyzer {
                 // on provider-controlled text (CodeQL js/polynomial-redos).
                 const jsonSpan = FirstBraceSpanOnOneLine(errorMessage);
                 if (jsonSpan) {
-                    const parsed = JSON.parse(jsonSpan);
-                    return parsed?.error?.code || parsed?.code || undefined;
+                    const parsed: ProviderError | null = JSON.parse(jsonSpan);
+                    return this.normalizeProviderCode(parsed?.error?.code) ?? this.normalizeProviderCode(parsed?.code);
                 }
             } catch (parseError) {
                 // If JSON parsing fails, continue with undefined

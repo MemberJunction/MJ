@@ -37,37 +37,42 @@ describe('RECOMMENDATION_RANK', () => {
   });
 });
 
-describe('computeBestLevels', () => {
+describe('ComputeBestLevels', () => {
   it('returns an empty map when no scenarios are selected', () => {
-    expect(ComputeBestLevels(rankings, []).size).toBe(0);
+    expect(ComputeBestLevels(rankings, []).Size).toBe(0);
   });
 
   it('returns each algorithm level for a single scenario', () => {
     const result = ComputeBestLevels(rankings, [BINARY]);
-    expect(result.get(XGB)).toBe('Primary');
-    expect(result.get(LOGREG)).toBe('Viable');
-    expect(result.get(MLP)).toBe('Viable');
+    expect(result.Get(XGB)).toBe('Primary');
+    expect(result.Get(LOGREG)).toBe('Viable');
+    expect(result.Get(MLP)).toBe('Viable');
   });
 
   it('takes the BEST level across multiple scenarios (max by rank)', () => {
     // XGB: Primary(binary) vs Weak(interp) → Primary
     // LOGREG: Viable(binary) vs Primary(interp) → Primary
     const result = ComputeBestLevels(rankings, [BINARY, INTERP]);
-    expect(result.get(XGB)).toBe('Primary');
-    expect(result.get(LOGREG)).toBe('Primary');
+    expect(result.Get(XGB)).toBe('Primary');
+    expect(result.Get(LOGREG)).toBe('Primary');
   });
 
   it('omits algorithms with no ranking row for the selected scenarios', () => {
     // Only EMBED selected → LOGREG has no EMBED row.
     const result = ComputeBestLevels(rankings, [EMBED]);
-    expect(result.has(LOGREG)).toBe(false);
-    expect(result.get(MLP)).toBe('Primary');
-    expect(result.get(XGB)).toBe('Strong');
+    expect(result.Has(LOGREG)).toBe(false);
+    expect(result.Get(MLP)).toBe('Primary');
+    expect(result.Get(XGB)).toBe('Strong');
   });
 
   it('is case-insensitive on use-case IDs (UUID skew tolerance)', () => {
     const result = ComputeBestLevels(rankings, [BINARY.toUpperCase()]);
-    expect(result.get(XGB)).toBe('Primary');
+    expect(result.Get(XGB)).toBe('Primary');
+  });
+
+  it("finds an algorithm's level whichever case its ID is spelled in (UUID skew tolerance)", () => {
+    const upper = rankings.map((r) => ({ ...r, MLAlgorithmID: r.MLAlgorithmID.toUpperCase() }));
+    expect(ComputeBestLevels(upper, [BINARY]).Get(XGB)).toBe('Primary');
   });
 });
 
@@ -128,5 +133,22 @@ describe('PredictiveStudioEngine.LoadRunDetails', () => {
 
   it('formats the cap once for every notice', () => {
     expect(PredictiveStudioEngine.MaxRunDetailRowsLabel).toBe('50,000');
+  });
+});
+
+describe('PredictiveStudioEngine.TrainedNotPublishedModels', () => {
+  it('returns Draft, Validated, and KeepBaseline models that have TrainedAt, newest first, excluding Published/Archived/Unevaluated and untrained rows', () => {
+    const engine = Object.create(PredictiveStudioEngine.prototype) as PredictiveStudioEngine;
+    const models = [
+      { ID: 'm-draft-old', Status: 'Draft', TrainedAt: new Date('2026-10-01T00:00:00Z') },
+      { ID: 'm-published', Status: 'Published', TrainedAt: new Date('2026-10-05T00:00:00Z') },
+      { ID: 'm-archived', Status: 'Archived', TrainedAt: new Date('2026-10-06T00:00:00Z') },
+      { ID: 'm-unevaluated', Status: 'Unevaluated', TrainedAt: new Date('2026-10-07T00:00:00Z') },
+      { ID: 'm-untrained', Status: 'Draft', TrainedAt: null },
+      { ID: 'm-keep-mid', Status: 'KeepBaseline', TrainedAt: new Date('2026-10-03T00:00:00Z') },
+      { ID: 'm-val-new', Status: 'Validated', TrainedAt: new Date('2026-10-04T00:00:00Z') },
+    ];
+    Object.defineProperty(engine, 'Models', { get: () => models });
+    expect(engine.TrainedNotPublishedModels.map((m) => m.ID)).toEqual(['m-val-new', 'm-keep-mid', 'm-draft-old']);
   });
 });

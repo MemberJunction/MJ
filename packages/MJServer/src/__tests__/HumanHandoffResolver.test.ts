@@ -4,6 +4,7 @@ import 'reflect-metadata';
 
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 import type { IMetadataProvider, UserInfo } from '@memberjunction/core';
+import type { HandoffContext, RoomHandoffDeps } from '@memberjunction/livekit-room-server';
 
 const h = vi.hoisted(() => ({
   configure: vi.fn(),
@@ -27,6 +28,7 @@ vi.mock('@memberjunction/livekit-room-server', () => ({
   },
   HandoffOfferRegistry: { Instance: { Configure: h.registryConfigure } },
   LiveKitSipService: class {},
+  ValidateHandoffContext: (context?: HandoffContext) => context,
 }));
 vi.mock('@memberjunction/generic-database-provider', () => ({
   UserCache: { Instance: { GetSystemUser: h.getSystemUser } },
@@ -48,13 +50,13 @@ import { PubSubManager } from '../generic/PubSubManager.js';
 import type { AppContext } from '../types.js';
 
 /** Captured at module load: the resolver binds the engine's server-only collaborators then. */
-const wiredAtLoad = h.configure.mock.calls[0]?.[0] as { Presence: unknown; Publisher: unknown; Notifier: unknown };
+const wiredAtLoad = h.configure.mock.calls[0]?.[0] as RoomHandoffDeps;
 
 const registryWiredAtLoad = h.registryConfigure.mock.calls[0]?.[0] as { ResolveContextUser: () => UserInfo | undefined };
 
 describe('offer registry server identity wiring', () => {
   it('configures the registry with a lazy system-user resolver that reads the user cache on every call', () => {
-    const systemUser = { ID: 'sys' } as unknown as UserInfo;
+    const systemUser = { ID: 'sys' } as Partial<UserInfo> as UserInfo;
     h.getSystemUser.mockReturnValueOnce(undefined).mockReturnValueOnce(systemUser);
     expect(registryWiredAtLoad.ResolveContextUser()).toBeUndefined();
     expect(registryWiredAtLoad.ResolveContextUser()).toBe(systemUser);
@@ -62,7 +64,7 @@ describe('offer registry server identity wiring', () => {
 });
 
 class TestableResolver extends HumanHandoffResolver {
-  public user: UserInfo | undefined = { ID: 'U1', Name: 'Dana', Email: 'dana@x.com' } as unknown as UserInfo;
+  public user: UserInfo | undefined = { ID: 'U1', Name: 'Dana', Email: 'dana@x.com' } as Partial<UserInfo> as UserInfo;
   protected override GetUserFromPayload(): UserInfo | undefined {
     return this.user;
   }
@@ -224,8 +226,8 @@ describe('ParseReplicatedHandoffOfferUpdate', () => {
 });
 
 describe('NotificationHandoffNotifier', () => {
-  const user = { ID: 'run-as' } as unknown as UserInfo;
-  const provider = {} as unknown as IMetadataProvider;
+  const user = { ID: 'run-as' } as Partial<UserInfo> as UserInfo;
+  const provider = {} as Partial<IMetadataProvider> as IMetadataProvider;
 
   it('sends a notification to the person, routed to the handoff console, through the dedicated handoff offer type', async () => {
     await new NotificationHandoffNotifier().NotifyOffer(VIEW as never, 'U1', user, provider);

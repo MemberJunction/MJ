@@ -2,8 +2,8 @@
  * Tests for the foreign-key lookup strategy seam: how a registration is resolved for a given
  * host entity / field / related entity, and the base class's own defaults.
  */
-import { describe, it, expect, beforeAll } from 'vitest';
-import { MJGlobal } from '@memberjunction/global';
+import { describe, it, expect, beforeAll, vi } from 'vitest';
+import { GetClassName, MJGlobal } from '@memberjunction/global';
 import {
   FKLookupStrategy,
   ResolveFKLookupStrategy,
@@ -56,6 +56,49 @@ describe('ResolveFKLookupStrategy', () => {
   it('is case- and whitespace-insensitive on both keys', () => {
     const resolved = ResolveFKLookupStrategy('  test hosts ', 'PARTYID', 'test parties');
     expect(resolved).toBeInstanceOf(FieldScopedStrategy);
+  });
+
+  it('stamps FKLookupStrategy so GetClassName survives minification', () => {
+    const originalName = FKLookupStrategy.name;
+    Object.defineProperty(FKLookupStrategy, 'name', { value: 'e', configurable: true });
+    try {
+      expect(GetClassName(FKLookupStrategy)).toBe('FKLookupStrategy');
+    } finally {
+      Object.defineProperty(FKLookupStrategy, 'name', { value: originalName, configurable: true });
+    }
+  });
+
+  it('returns null and logs the error object when a registered strategy constructor fails', () => {
+    const boom = new Error('constructor exploded');
+    class BrokenStrategy extends FKLookupStrategy {
+      constructor() {
+        super();
+        throw boom;
+      }
+      public async Lookup(): Promise<FKLookupGroup[]> {
+        return [];
+      }
+    }
+    const errSpy = vi.spyOn(console, 'error').mockImplementation(() => {});
+    try {
+      MJGlobal.Instance.ClassFactory.Register(FKLookupStrategy, BrokenStrategy, 'Broken Entity');
+      expect(ResolveFKLookupStrategy('Host', 'FieldID', 'Broken Entity')).toBeNull();
+      expect(errSpy).toHaveBeenCalledWith(expect.stringContaining('broken entity'), boom);
+    } finally {
+      errSpy.mockRestore();
+    }
+  });
+
+  it('returns null and logs a warning when a resolved instance is not an FKLookupStrategy', () => {
+    class UnrelatedClass {}
+    const warnSpy = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    try {
+      MJGlobal.Instance.ClassFactory.Register(FKLookupStrategy, UnrelatedClass, 'Mismatched Entity');
+      expect(ResolveFKLookupStrategy('Host', 'FieldID', 'Mismatched Entity')).toBeNull();
+      expect(warnSpy).toHaveBeenCalledWith(expect.stringContaining('mismatched entity'));
+    } finally {
+      warnSpy.mockRestore();
+    }
   });
 });
 

@@ -115,12 +115,23 @@
       </div>
     </div>
   } @empty {
-    <p class="vpe-empty">This view has no properties.</p>
+    <div class="vpe-empty-card">
+      <div class="vpe-empty-icon">
+        <i class="fa-solid fa-sliders" aria-hidden="true"></i>
+      </div>
+      <div class="vpe-empty-title">No view properties configured</div>
+      <p class="vpe-empty">
+        Add a property to accept caller-supplied or server-enforced filter inputs when this view runs.
+      </p>
+    </div>
   }
 
-  <button mjButton variant="outline" size="sm" (click)="AddProperty()" [disabled]="Disabled || FieldOptions.length === 0">
-    <i class="fa-solid fa-plus"></i> Add property
-  </button>
+  <div class="vpe-footer-actions">
+    <button mjButton type="button" variant="outline" size="sm" (click)="AddProperty()" [disabled]="Disabled || FieldOptions.length === 0">
+      <i class="fa-solid fa-plus" aria-hidden="true"></i>
+      <span>Add property</span>
+    </button>
+  </div>
 
   @if (Problems.length > 0) {
     <ul class="vpe-problems" role="alert">

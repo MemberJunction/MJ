@@ -4,7 +4,7 @@ import { ClassFactory } from '../ClassFactory';
 import { ObjectCache } from '../ObjectCache';
 import { MJEvent, MJEventType, IMJComponent, MJGlobalProperty } from '../interface';
 import { GetGlobalObjectStore } from '../util';
-import { firstValueFrom, take, toArray } from 'rxjs';
+import { firstValueFrom, take, toArray, config as rxjsConfig } from 'rxjs';
 
 /**
  * Helper to clear the MJGlobal singleton from the global object store
@@ -220,6 +220,102 @@ describe('MJGlobal', () => {
       nonReplaySub.unsubscribe();
       replaySub.unsubscribe();
     });
+
+    it('preserves emission order in replay buffer on re-entrant RaiseEvent', () => {
+      const mjg = MJGlobal.Instance;
+      const liveSub = mjg.GetEventListener(false).subscribe((e) => {
+        if (e.eventCode === 'E1') {
+          mjg.RaiseEvent({
+            component: {} as IMJComponent,
+            event: MJEventType.ComponentEvent,
+            eventCode: 'E2',
+            args: null,
+          });
+        }
+      });
+
+      mjg.RaiseEvent({
+        component: {} as IMJComponent,
+        event: MJEventType.ComponentEvent,
+        eventCode: 'E1',
+        args: null,
+      });
+
+      const replayed: string[] = [];
+      const replaySub = mjg.GetEventListener(true).subscribe((e) => replayed.push(e.eventCode ?? ''));
+      expect(replayed).toEqual(['E1', 'E2']);
+
+      liveSub.unsubscribe();
+      replaySub.unsubscribe();
+    });
+
+    it('delivers in-flight event to a GetEventListener(true) subscriber attached mid-dispatch', () => {
+      const mjg = MJGlobal.Instance;
+      const midReceived: string[] = [];
+      let midSub: { unsubscribe: () => void } | undefined;
+
+      const liveSub = mjg.GetEventListener(false).subscribe((e) => {
+        if (e.eventCode === 'E1') {
+          midSub = mjg.GetEventListener(true).subscribe((evt) => midReceived.push(evt.eventCode ?? ''));
+        }
+      });
+
+      mjg.RaiseEvent({
+        component: {} as IMJComponent,
+        event: MJEventType.ComponentEvent,
+        eventCode: 'E1',
+        args: null,
+      });
+
+      expect(midReceived).toEqual(['E1']);
+      liveSub.unsubscribe();
+      midSub?.unsubscribe();
+    });
+
+    it('still records event in replay buffer if a live subscriber throws', () => {
+      const mjg = MJGlobal.Instance;
+      const prevSyncErrorHandling = rxjsConfig.useDeprecatedSynchronousErrorHandling;
+      rxjsConfig.useDeprecatedSynchronousErrorHandling = true;
+      const badSub = mjg.GetEventListener(false).subscribe(() => {
+        throw new Error('subscriber failure');
+      });
+
+      try {
+        expect(() =>
+          mjg.RaiseEvent({
+            component: {} as IMJComponent,
+            event: MJEventType.ComponentEvent,
+            eventCode: 'E1',
+            args: null,
+          })
+        ).toThrow('subscriber failure');
+
+        const replayed: string[] = [];
+        const replaySub = mjg.GetEventListener(true).subscribe((e) => replayed.push(e.eventCode ?? ''));
+        expect(replayed).toEqual(['E1']);
+        replaySub.unsubscribe();
+      } finally {
+        badSub.unsubscribe();
+        rxjsConfig.useDeprecatedSynchronousErrorHandling = prevSyncErrorHandling;
+      }
+    });
+
+    it('does not let live events raised during replay drain overtake remaining buffered events', () => {
+      const mjg = MJGlobal.Instance;
+      mjg.RaiseEvent({ component: {} as IMJComponent, event: MJEventType.ComponentEvent, eventCode: 'E1', args: null });
+      mjg.RaiseEvent({ component: {} as IMJComponent, event: MJEventType.ComponentEvent, eventCode: 'E2', args: null });
+
+      const received: string[] = [];
+      const sub = mjg.GetEventListener(true).subscribe((e) => {
+        received.push(e.eventCode ?? '');
+        if (e.eventCode === 'E1') {
+          mjg.RaiseEvent({ component: {} as IMJComponent, event: MJEventType.ComponentEvent, eventCode: 'E3', args: null });
+        }
+      });
+
+      expect(received).toEqual(['E1', 'E2', 'E3']);
+      sub.unsubscribe();
+    });
   });
 
   describe('Reset', () => {
@@ -295,6 +391,58 @@ describe('MJGlobal', () => {
 
       // Should NOT receive the pre-reset event
       expect(received.length).toBe(0);
+      sub.unsubscribe();
+    });
+  });
+
+  describe('NonReplayableEventCodes (BaseEntityEvent replay retention guard)', () => {
+    it('does not retain BaseEntityEvent in the replay buffer or evict LoggedIn events', () => {
+      const mjg = MJGlobal.Instance;
+      mjg.Reset();
+
+      mjg.RaiseEvent({
+        component: {} as IMJComponent,
+        event: MJEventType.LoggedIn,
+        eventCode: 'login',
+        args: { userId: 'u-1' },
+      });
+
+      // Raise 150 BaseEntityEvents (exceeding the 100-slot ReplaySubject buffer)
+      for (let i = 0; i < 150; i++) {
+        mjg.RaiseEvent({
+          component: {} as IMJComponent,
+          event: MJEventType.ComponentEvent,
+          eventCode: 'BaseEntityEvent',
+          args: { seq: i },
+        });
+      }
+
+      const lateReceived: MJEvent[] = [];
+      const sub = mjg.GetEventListener(true).subscribe((e) => lateReceived.push(e));
+
+      // Late subscriber receives LoggedIn (never evicted) and zero stale BaseEntityEvents
+      expect(lateReceived).toHaveLength(1);
+      expect(lateReceived[0].event).toBe(MJEventType.LoggedIn);
+      expect(lateReceived[0].eventCode).toBe('login');
+      sub.unsubscribe();
+    });
+
+    it('delivers live BaseEntityEvent emissions once to active GetEventListener(true) subscribers', () => {
+      const mjg = MJGlobal.Instance;
+      mjg.Reset();
+
+      const liveReceived: MJEvent[] = [];
+      const sub = mjg.GetEventListener(true).subscribe((e) => liveReceived.push(e));
+
+      mjg.RaiseEvent({
+        component: {} as IMJComponent,
+        event: MJEventType.ComponentEvent,
+        eventCode: 'BaseEntityEvent',
+        args: { type: 'save' },
+      });
+
+      expect(liveReceived).toHaveLength(1);
+      expect(liveReceived[0].eventCode).toBe('BaseEntityEvent');
       sub.unsubscribe();
     });
   });

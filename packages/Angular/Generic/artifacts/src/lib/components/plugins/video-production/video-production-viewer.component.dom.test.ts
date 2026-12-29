@@ -11,6 +11,12 @@ import { BaseArtifactViewerPluginComponent } from '../../base-artifact-viewer.co
 import { VideoProductionReviewTabComponent } from './video-production-review-tab.component';
 import { VideoProductionStoryboardTabComponent } from './video-production-storyboard-tab.component';
 import { VideoProductionViewerComponent } from './video-production-viewer.component';
+import { ExpectConsoleLines } from '@memberjunction/ng-test-utils';
+
+/** The lines these tests log on purpose: the viewer's media-token request against a provider double with no GraphQL client, and the invalid-JSON test's parse failure. Any other line fails its test. */
+ExpectConsoleLines({
+  error: [/^Error creating media access token: Cannot read properties of undefined \(reading 'ExecuteGQL'\)/, /^Failed to parse artifact content as JSON: SyntaxError/],
+});
 
 function stubProvider(
   byFileId: Record<string, { Success: boolean; Url?: string; MimeType?: string; ErrorMessage?: string }>,
@@ -1029,5 +1035,73 @@ describe('VideoProductionViewerComponent & Tab Components (DOM)', () => {
     const statsText = (query(populatedFixture, '[data-testid="vp-stats-panel"]')?.textContent ?? '').toLowerCase();
     expect(statsText).not.toContain('none');
     expect(statsText).not.toContain('undefined');
+  });
+
+  it('wires Output.CaptionsFileID into <mj-storage-media-player> and renders <track kind="captions"> for Sidecar and non-default for Burned', async () => {
+    const provider = stubProvider({
+      'FILE-VID-16-9': { Success: true, Url: 'http://localhost:4000/media/16-9', MimeType: 'video/mp4' },
+      'FILE-POSTER-1': { Success: true, Url: 'http://localhost:4000/media/poster', MimeType: 'image/png' },
+      'FILE-CAPTIONS-1': { Success: true, Url: 'http://localhost:4000/media/captions.vtt?token=c1', MimeType: 'text/vtt' },
+    });
+    const sidecarSpec = makeSpec();
+    sidecarSpec.Output!.CaptionsFileID = 'FILE-CAPTIONS-1';
+    sidecarSpec.Audio.Captions = 'Sidecar';
+
+    const fixture = renderComponentFixture(VideoProductionViewerComponent, {
+      imports: [ArtifactsModule],
+      inputs: {
+        Provider: provider,
+        artifactVersion: makeVersion(JSON.stringify(sidecarSpec)),
+      },
+    });
+    await flush();
+    fixture.detectChanges();
+
+    const storagePlayerDe = fixture.debugElement.query(By.directive(MJStorageMediaPlayerComponent));
+    const storagePlayer = storagePlayerDe.componentInstance as MJStorageMediaPlayerComponent;
+    expect(storagePlayer.CaptionsFileID).toBe('FILE-CAPTIONS-1');
+    expect(storagePlayer.CaptionsLang).toBe('en-US');
+    expect(storagePlayer.CaptionsDefault).toBe(true);
+
+    const trackEl = query(fixture, 'video.mj-media-video track[kind="captions"]');
+    expect(trackEl).not.toBeNull();
+    expect(trackEl?.getAttribute('src')).toBe('http://localhost:4000/media/captions.vtt?token=c1');
+    expect(trackEl?.hasAttribute('default')).toBe(true);
+
+    // Burned captions -> still wires track but removes native `default` attribute on <track> (M9, M12)
+    const burnedSpec = makeSpec();
+    burnedSpec.Output!.CaptionsFileID = 'FILE-CAPTIONS-1';
+    burnedSpec.Audio.Captions = 'Burned';
+    fixture.componentRef.setInput('artifactVersion', makeVersion(JSON.stringify(burnedSpec)));
+    await flush();
+    fixture.detectChanges();
+    expect(fixture.componentInstance.CaptionsDefault).toBe(false);
+    const burnedTrackEl = query(fixture, 'video.mj-media-video track[kind="captions"]');
+    expect(burnedTrackEl).not.toBeNull();
+    expect(burnedTrackEl?.hasAttribute('default')).toBe(false);
+
+    // Captions: 'None' -> suppresses sidecar <track> completely even if stale CaptionsFileID existed (M9)
+    const noneSpec = makeSpec();
+    noneSpec.Output!.CaptionsFileID = 'FILE-CAPTIONS-1';
+    noneSpec.Audio.Captions = 'None';
+    fixture.componentRef.setInput('artifactVersion', makeVersion(JSON.stringify(noneSpec)));
+    await flush();
+    fixture.detectChanges();
+    expect(fixture.componentInstance.CaptionsFileID).toBeNull();
+    expect(fixture.componentInstance.CaptionsDefault).toBe(false);
+    expect(query(fixture, 'video.mj-media-video track[kind="captions"]')).toBeNull();
+
+    // Round 9 M18: Malformed non-string Audio.Captions (e.g. boolean false) MUST NOT throw during CD!
+    const malformedSpec = makeSpec();
+    malformedSpec.Output!.CaptionsFileID = 'FILE-CAPTIONS-1';
+    Object.assign(malformedSpec.Audio, { Captions: false });
+    fixture.componentRef.setInput('artifactVersion', {
+      ID: 'ver-cap-malformed',
+      VersionNumber: 4,
+      Content: JSON.stringify(malformedSpec),
+    } as MJArtifactVersionEntity);
+    expect(() => fixture.detectChanges()).not.toThrow();
+    expect(fixture.componentInstance.CaptionsFileID).toBe('FILE-CAPTIONS-1');
+    expect(fixture.componentInstance.CaptionsDefault).toBe(true);
   });
 });

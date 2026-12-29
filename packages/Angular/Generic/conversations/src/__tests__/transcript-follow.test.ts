@@ -288,15 +288,23 @@ describe('scrollTurnToTop — where the finished turn lands', () => {
     expect(scroll).toHaveBeenCalledWith({ top: 898, behavior: 'smooth' });
   });
 
-  it('a turn that fits in the pane is left at the bottom — it is all on screen already', () => {
+  it('a turn that fits in the pane scrolls to the bottom even during the post-landing hold', () => {
     const component = createComponent(true);
-    const scroll = seedPane(component, { clientHeight: 369, scrollTop: 900, scrollHeight: 1200, turnStartTop: 914 });
+    // Reproduce the exact short-reply scenario: 400px pane at bottom of 900px content (scrollTop=500),
+    // settled non-streaming reply grows content to 1000px while followTranscript sets the 1.5s hold.
+    follow(component, 'new', userMessage);
+    disarm(component);
+    follow(component, 'update', replyComplete);
     const open = component as unknown as Open;
-    const scrollToBottomNow = vi.fn();
-    open['ScrollToBottomNow'] = scrollToBottomNow;
+    expect(open['bottomFollowSuppressedUntil'] as number).toBeGreaterThan(Date.now());
+
+    const scroll = seedPane(component, { clientHeight: 400, scrollTop: 500, scrollHeight: 1000, turnStartTop: 850 });
+    const nativeEl = (open['scrollContainer'] as { nativeElement: { scrollTop: number; scrollHeight: number } }).nativeElement;
     land(component);
     expect(scroll).not.toHaveBeenCalled();
-    expect(scrollToBottomNow).toHaveBeenCalled();
+    // Explicit landing scroll succeeds despite bottomFollowSuppressedUntil hold
+    expect(nativeEl.scrollTop).toBe(1000);
+    expect(open['readerAtBottom']).toBe(true);
   });
 
   it('a pinned sticky date header is cleared by its height plus its CSS inset — never its offsetTop, which tracks the scroll', () => {

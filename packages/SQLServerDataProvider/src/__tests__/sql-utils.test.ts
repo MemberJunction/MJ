@@ -68,11 +68,21 @@ vi.mock('@memberjunction/core', () => {
     Date: 'Date',
   } as const;
 
+  /** Stands in for core's strict boolean reader: true/false and 1/0, as values or text; null otherwise. */
+  const ParseQueryBooleanValue = (value: unknown): boolean | null => {
+    if (typeof value === 'boolean') return value;
+    if (typeof value === 'number') return value === 1 ? true : value === 0 ? false : null;
+    if (typeof value !== 'string') return null;
+    const text = value.trim().toLowerCase();
+    return text === 'true' || text === '1' ? true : text === 'false' || text === '0' ? false : null;
+  };
+
   return {
     RunQuerySQLFilterManager,
     QueryParameterInfo,
     QueryInfo,
     EntityFieldTSType,
+    ParseQueryBooleanValue,
     QUERY_CONTEXT_NAME: 'Context',
     LogError: vi.fn(),
     LogStatus: vi.fn(),

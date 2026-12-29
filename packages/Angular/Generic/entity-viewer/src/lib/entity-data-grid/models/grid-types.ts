@@ -67,7 +67,12 @@ export type GridColumnType =
 // ========================================
 
 /**
- * Configuration for a single grid column
+ * Configuration for a single grid column.
+ *
+ * Honored by `mj-entity-data-grid`: the layout fields, `type` + `format`, `align`, `headerAlign`,
+ * `cellClass`, `headerClass`, `cellStyle`, `formatter`, `cellTemplate` and `headerTemplate`. These
+ * are applied after the field's own defaults, so they win, and they survive a saved grid state.
+ * Not wired yet: `editorTemplate`, `tooltip`, `showTooltip`.
  */
 export interface GridColumnConfig {
   /** Field name on the entity */
@@ -103,10 +108,17 @@ export interface GridColumnConfig {
   /** Column is reorderable */
   reorderable?: boolean;
 
-  /** Data type for formatting and editing */
+  /**
+   * Data type for formatting. When set it replaces the field-name guess, so a `number` column
+   * named like `TotalAmount` is not shown as currency.
+   */
   type?: GridColumnType;
 
-  /** Format string (e.g., 'yyyy-MM-dd' for dates, '#,##0.00' for numbers) */
+  /**
+   * Format string. For `number` / `currency` / `percent`, spreadsheet notation: '#,##0.00' gives
+   * two decimals with grouping. For `date` / `datetime`, a preset: 'short', 'medium', 'long',
+   * optionally with '-weekday'. Other strings are ignored and the field's default format applies.
+   */
   format?: string;
 
   /** Text alignment */
@@ -121,25 +133,25 @@ export interface GridColumnConfig {
   /** CSS class for header */
   headerClass?: string;
 
-  /** Custom cell template reference */
+  /** Custom cell template reference. Replaces the field's renderer (including foreign-key links). */
   cellTemplate?: TemplateRef<GridCellTemplateContext>;
 
   /** Custom header template reference */
   headerTemplate?: TemplateRef<GridHeaderTemplateContext>;
 
-  /** Custom editor template reference */
+  /** Custom editor template reference (not wired yet) */
   editorTemplate?: TemplateRef<GridEditorTemplateContext>;
 
-  /** Cell value formatter function */
+  /** Cell value formatter function. Its text replaces the field's renderer (including foreign-key links and search highlighting). */
   formatter?: (value: unknown, row: Record<string, unknown>, column: GridColumnConfig) => string;
 
   /** Cell style function */
   cellStyle?: (row: Record<string, unknown>, column: GridColumnConfig) => Record<string, string>;
 
-  /** Whether to show tooltip on hover */
+  /** Whether to show tooltip on hover (not wired yet) */
   showTooltip?: boolean;
 
-  /** Custom tooltip content */
+  /** Custom tooltip content (not wired yet) */
   tooltip?: string | ((row: Record<string, unknown>, column: GridColumnConfig) => string);
 
   /** Frozen column position (alias for pinned, for backward compatibility) */
@@ -289,6 +301,12 @@ export interface GridToolbarButton {
   /** Button position: 'left' | 'right' */
   position?: 'left' | 'right';
 
+  /** Optional test identifier bound to `data-testid`. */
+  testId?: string;
+
+  /** Highlights the toolbar button as an active toggle. */
+  active?: boolean;
+
   /** Click handler (if not using event) */
   onClick?: () => void;
 }
@@ -402,6 +420,20 @@ export interface ForeignKeyClickEvent {
   fieldName: string;
   /** The entity name of the related entity (if available) */
   relatedEntityName?: string;
+}
+
+/**
+ * Event emitted when a column's pin state changes from inside the grid (e.g. header context menu).
+ */
+export interface GridColumnPinChangeEvent {
+  /** Field name whose pin state changed */
+  FieldName: string;
+  /** New pin side ('left', 'right', or null when unpinned) */
+  Pinned: 'left' | 'right' | null;
+  /** Updated list of fields pinned to the left edge */
+  PinnedLeftFields: string[];
+  /** Updated list of fields pinned to the right edge */
+  PinnedRightFields: string[];
 }
 
 // ========================================

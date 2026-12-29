@@ -36,14 +36,16 @@
 
 .theme-toggle {
   position: absolute;
-  top: var(--mj-space-4);
-  right: var(--mj-space-4);
+  top: max(var(--mj-space-4), env(safe-area-inset-top, 0px));
+  right: max(var(--mj-space-4), env(safe-area-inset-right, 0px));
   z-index: 10;
   display: flex;
   align-items: center;
   justify-content: center;
-  width: 2.5rem;
-  height: 2.5rem;
+  width: 2.75rem;
+  height: 2.75rem;
+  min-width: 44px;
+  min-height: 44px;
   border: 1px solid var(--mj-border-default);
   border-radius: var(--mj-radius-full);
   background: var(--mj-bg-surface);
@@ -466,8 +468,8 @@
   }
 
   .theme-toggle {
-    top: var(--mj-space-2);
-    right: var(--mj-space-2);
+    top: max(var(--mj-space-2), env(safe-area-inset-top, 0px));
+    right: max(var(--mj-space-2), env(safe-area-inset-right, 0px));
   }
 }
 

@@ -1,0 +1,8 @@
+{
+  "winner": "A",
+  "accuracyA": 0.95,
+  "completenessA": 0.9,
+  "accuracyB": 0.65,
+  "completenessB": 0.6,
+  "rationale": "Answer A accurately names all required entities and relationships without hallucinating extra tables."
+}

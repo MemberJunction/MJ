@@ -1,7 +1,7 @@
 import { RegisterClass } from '@memberjunction/global';
-import { BaseCliHarnessAdapter, HarnessCliRawEvent } from './BaseCliHarnessAdapter.js';
+import { BaseCliHarnessAdapter, ExceedsInlinePromptArgLimit, HarnessCliRawEvent } from './BaseCliHarnessAdapter.js';
 import { BaseHarnessAdapter } from './BaseHarnessAdapter.js';
-import { HarnessCapabilities, HarnessPermissionPolicy, HarnessTurnEvent } from '../types.js';
+import { HarnessCapabilities, HarnessPermissionPolicy, HarnessSessionConfig, HarnessTurnEvent } from '../types.js';
 import { HarnessProcess } from '../sandbox/SandboxExecutor.js';
 
 /**
@@ -90,6 +90,14 @@ export class ClaudeCodeCliAdapter extends BaseCliHarnessAdapter {
     }
 
     /** @inheritdoc */
+    public override async StartSession(config: HarnessSessionConfig): Promise<void> {
+        this.didResume = false;
+        this.pendingTerminal = null;
+        this.reportedModel = undefined;
+        await super.StartSession(config);
+    }
+
+    /** @inheritdoc */
     public override get DidResumeSession(): boolean {
         return this.didResume;
     }
@@ -131,7 +139,12 @@ export class ClaudeCodeCliAdapter extends BaseCliHarnessAdapter {
     }
 
     protected BuildTurnArgs(input: string, isFirstTurn: boolean): string[] {
-        const args = ['-p', input, '--output-format', 'stream-json', '--verbose'];
+        // Normal prompts stay inline. An oversized prompt (or system prompt) travels on stdin instead
+        // (see BuildTurnStdin): `-p` with no inline prompt makes Claude Code read stdin, so a large slice
+        // diff can never overflow argv and fail the launch with `spawn E2BIG`.
+        const args = this.turnNeedsStdin(input, isFirstTurn)
+            ? ['-p', '--output-format', 'stream-json', '--verbose']
+            : ['-p', input, '--output-format', 'stream-json', '--verbose'];
         // Claude Code persists sessions to its own on-disk store, so resuming needs no live process
         // — which is why this works at all despite the process dying after every turn. If the store
         // has pruned the session the CLI starts fresh rather than failing, so an optimistic resume
@@ -144,7 +157,7 @@ export class ClaudeCodeCliAdapter extends BaseCliHarnessAdapter {
         // and sandbox conventions, and replacing it would break the harness to enforce our envelope.
         // Appending puts MJ's contract at system level, where it outranks the conversational habit
         // that was costing a retry on turn one.
-        if (isFirstTurn && this.systemPrompt) {
+        if (isFirstTurn && this.systemPrompt && !ExceedsInlinePromptArgLimit(this.systemPrompt)) {
             args.push('--append-system-prompt', this.systemPrompt);
         }
         // Pass --resume when continuing WITHIN a run (turn 2+) OR when continuing a PRIOR run's
@@ -158,10 +171,40 @@ export class ClaudeCodeCliAdapter extends BaseCliHarnessAdapter {
         if (this.config?.Model) {
             args.push('--model', this.config.Model);
         }
+        const seenDirs = new Set<string>([this.config?.WorkspacePath ?? ''].filter(Boolean));
+        for (const extraDir of this.config?.AdditionalDirectories ?? []) {
+            const trimmed = extraDir.trim();
+            if (trimmed && !seenDirs.has(trimmed)) {
+                seenDirs.add(trimmed);
+                args.push('--add-dir', trimmed);
+            }
+        }
         // Per-invocation, not per-session: the process is new every turn, so a policy applied only
         // at session start would silently lapse from turn 2 onward.
         args.push(...this.permissionArgs);
         return args;
+    }
+
+    /**
+     * Delivers an oversized turn prompt on stdin (null = prompt stays inline on argv). A system prompt
+     * too large for argv is folded into the stdin prompt (wrapped in `<system_instructions>`) rather
+     * than dropped.
+     */
+    protected override BuildTurnStdin(input: string, isFirstTurn: boolean): string | null {
+        if (!this.turnNeedsStdin(input, isFirstTurn)) {
+            return null;
+        }
+        if (isFirstTurn && this.systemPrompt && ExceedsInlinePromptArgLimit(this.systemPrompt)) {
+            return `<system_instructions>\n${this.systemPrompt}\n</system_instructions>\n\n${input}`;
+        }
+        return input;
+    }
+
+    private turnNeedsStdin(input: string, isFirstTurn: boolean): boolean {
+        return (
+            ExceedsInlinePromptArgLimit(input) ||
+            (isFirstTurn && !!this.systemPrompt && ExceedsInlinePromptArgLimit(this.systemPrompt))
+        );
     }
 
     protected MapEvent(raw: HarnessCliRawEvent): HarnessTurnEvent | null {

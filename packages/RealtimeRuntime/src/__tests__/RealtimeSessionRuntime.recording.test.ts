@@ -10,7 +10,7 @@ import {
     RealtimeSessionRuntime,
     type StartRealtimeClientSessionResult,
 } from '../index';
-import { FakeRecordingHost, FakeRecordingRuntime, FakeRecordingTransport, FakeShardStore, type FakeUploadOutcome } from './recording-test-helpers';
+import { FakeRecordingHost, FakeRecordingRuntime, FakeRecordingTransport, FakeSessionCloseBeacon, FakeShardStore, type FakeUploadOutcome } from './recording-test-helpers';
 
 const WINDOW = RECORDING_SHARD_WINDOW_PACKETS;
 const WINDOW_SAMPLES = WINDOW * RECORDING_FRAME_SAMPLES;
@@ -42,8 +42,18 @@ class GqlProvider {
     public CurrentUser: { ID: string } | null = { ID: 'user-a' };
     public Mutations: string[] = [];
     public readonly sessionId = 'transport-session-1';
+    /** When set, a `CloseAgentSession` mutation waits on it (a close still in flight). */
+    public HeldClose: Promise<void> | null = null;
+    /** What the server's `CloseAgentSession` returns: true when it closed the session. */
+    public CloseResult = true;
     public async ExecuteGQL(query: string): Promise<unknown> {
         this.Mutations.push(query);
+        if (/mutation CloseAgentSession/.test(query)) {
+            if (this.HeldClose) {
+                await this.HeldClose;
+            }
+            return { CloseAgentSession: this.CloseResult };
+        }
         return {};
     }
     public PushStatusUpdates(): { subscribe(): { unsubscribe(): void } } {
@@ -632,5 +642,198 @@ describe('RealtimeSessionRuntime recording shards (MJ#5294)', () => {
         recorder.StopError = new Error('encoder crashed');
         await runtime.EndRealtimeSession();
         expect(transport.Terminals[0].Input.CapturedSamples).toBe(9 * RECORDING_FRAME_SAMPLES);
+    });
+
+    it('keepalive-resends a shard sealed by a periodic flush even while storeShards is still awaiting IndexedDB', async () => {
+        const { runtime, store, transport, recorder, log } = await startRecorded();
+        let releasePut: () => void = () => undefined;
+        const originalPut = store.Put.bind(store);
+        store.Put = async (shard) => {
+            await new Promise<void>((resolve) => {
+                releasePut = resolve;
+            });
+            await originalPut(shard);
+        };
+
+        recorder.Capture(WINDOW - 2);
+        // Trigger the 5 s flush tick: seals shard 0 and awaits store.Put before Queue.Flush.
+        await vi.advanceTimersByTimeAsync(FLUSH_MS);
+        expect(transport.Uploads).toHaveLength(0);
+
+        // Page hides while shard 0 is still awaiting IndexedDB Put.
+        const logBefore = log.length;
+        runtime.SendRecordingTerminal({ Final: true });
+
+        expect(transport.Terminals).toHaveLength(1);
+        expect(transport.Terminals[0].Input.LastShardIndex).toBe(0);
+        // Shard 0 MUST be resent with keepalive synchronously so unload cannot lose it.
+        expect(log.slice(logBefore)).toEqual(['terminal:session-1/0', 'upload(keepalive):session-1/0']);
+
+        releasePut();
+        await vi.advanceTimersByTimeAsync(0);
+        await runtime.EndRealtimeSession();
+    });
+
+    it('retries FinalTerminal on EndRealtimeSession and subsequent SendRecordingTerminal after an earlier FinalTerminal failed', async () => {
+        const { runtime, transport, recorder } = await startRecorded();
+        recorder.Capture(7);
+        transport.TerminalAck = false;
+
+        // First pagehide final terminal fails (returns false).
+        runtime.SendRecordingTerminal({ Final: true });
+        await vi.advanceTimersByTimeAsync(0);
+        expect(transport.Terminals).toHaveLength(1);
+
+        // A second SendRecordingTerminal with no new packets must retry instead of reusing the failed promise.
+        runtime.SendRecordingTerminal({ Final: true });
+        await vi.advanceTimersByTimeAsync(0);
+        expect(transport.Terminals).toHaveLength(2);
+
+        // And finishRecording (EndRealtimeSession) must also retry when the previous final terminal failed.
+        transport.TerminalAck = true;
+        await runtime.EndRealtimeSession();
+        expect(transport.Terminals).toHaveLength(3);
+    });
+});
+
+describe('RealtimeSessionRuntime.SendPageHideSignals — closing the tab closes the session (F15)', () => {
+    beforeEach(() => {
+        vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'setInterval', 'clearInterval'] });
+        vi.spyOn(console, 'warn').mockImplementation(() => undefined);
+        vi.spyOn(console, 'log').mockImplementation(() => undefined);
+    });
+    afterEach(() => {
+        vi.useRealTimers();
+        vi.restoreAllMocks();
+    });
+
+    it('a terminal pagehide sends the final recording terminal first, then a keepalive close of the live session, synchronously', async () => {
+        const { runtime, transport, recorder, log } = await startRecorded();
+        const beacon = new FakeSessionCloseBeacon(log);
+        runtime.CloseBeacon = beacon;
+        recorder.Capture(7);
+        const logBefore = log.length;
+
+        runtime.SendPageHideSignals({ Persisted: false });
+
+        // The recording keeps priority on the page's keepalive budget: its terminal is dispatched first.
+        expect(log.slice(logBefore)).toEqual(['terminal:session-1/0', 'close:session-1']);
+        expect(transport.Terminals[0].Input.Final).toBe(true);
+        expect(beacon.Closes).toEqual([{ AgentSessionId: 'session-1', CloseReason: 'Explicit' }]);
+        await runtime.EndRealtimeSession();
+    });
+
+    it('closes a live call that is not recorded', async () => {
+        const runtime = new FakeRecordingRuntime(new FakeRecordingHost(), new FakeShardStore(), new FakeRecordingTransport());
+        runtime.Provider = new GqlProvider() as unknown as IMetadataProvider;
+        await runtime.StartRealtimeSessionFromResult(mintedSession('session-7'), { recordingConsent: false });
+        const beacon = new FakeSessionCloseBeacon();
+        runtime.CloseBeacon = beacon;
+
+        runtime.SendPageHideSignals({ Persisted: false });
+
+        expect(beacon.Closes).toEqual([{ AgentSessionId: 'session-7', CloseReason: 'Explicit' }]);
+        await runtime.EndRealtimeSession();
+    });
+
+    it('a pagehide into the back/forward cache sends the terminal but leaves the session open: the page may come back', async () => {
+        const { runtime, transport, recorder } = await startRecorded();
+        const beacon = new FakeSessionCloseBeacon();
+        runtime.CloseBeacon = beacon;
+        recorder.Capture(7);
+
+        runtime.SendPageHideSignals({ Persisted: true });
+
+        expect(transport.Terminals).toHaveLength(1);
+        expect(beacon.Closes).toEqual([]);
+        await runtime.EndRealtimeSession();
+    });
+
+    it('sends no close when the host closes the session itself', async () => {
+        const { runtime } = await startRecorded();
+        const beacon = new FakeSessionCloseBeacon();
+        runtime.CloseBeacon = beacon;
+        runtime.ClosesSessionOnPageHide = false;
+
+        runtime.SendPageHideSignals({ Persisted: false });
+
+        expect(beacon.Closes).toEqual([]);
+        await runtime.EndRealtimeSession();
+    });
+
+    it('sends no close once the call has ended', async () => {
+        const { runtime } = await startRecorded();
+        const beacon = new FakeSessionCloseBeacon();
+        runtime.CloseBeacon = beacon;
+        await runtime.EndRealtimeSession();
+
+        runtime.SendPageHideSignals({ Persisted: false });
+
+        expect(beacon.Closes).toEqual([]);
+    });
+
+    // #6462 review #37: End's teardown keeps the session id until the recording terminal's ack wait settles, after its
+    // own CloseAgentSession. A pagehide in that window must not send a second close of the same session.
+    it('sends no close once this runtime\'s own close has completed, while End still waits on the recording terminal', async () => {
+        const { runtime, transport, provider, recorder } = await startRecorded();
+        const beacon = new FakeSessionCloseBeacon();
+        runtime.CloseBeacon = beacon;
+        recorder.Capture(7);
+        transport.HoldTerminal();
+        const ended = runtime.EndRealtimeSession();
+        await vi.advanceTimersByTimeAsync(RECORDER_STOP_TIMEOUT_MS);
+        expect(provider.MutationNames).toContain('CloseAgentSession');
+
+        runtime.SendPageHideSignals({ Persisted: false });
+
+        expect(beacon.Closes).toEqual([]);
+        transport.ReleaseTerminal(true);
+        await ended;
+    });
+
+    it('still sends the close when the server reported that its own close did not close the session', async () => {
+        const { runtime, transport, provider, recorder } = await startRecorded();
+        const beacon = new FakeSessionCloseBeacon();
+        runtime.CloseBeacon = beacon;
+        provider.CloseResult = false;
+        recorder.Capture(7);
+        transport.HoldTerminal();
+        const ended = runtime.EndRealtimeSession();
+        await vi.advanceTimersByTimeAsync(RECORDER_STOP_TIMEOUT_MS);
+        expect(provider.MutationNames).toContain('CloseAgentSession');
+
+        runtime.SendPageHideSignals({ Persisted: false });
+
+        expect(beacon.Closes).toEqual([{ AgentSessionId: 'session-1', CloseReason: 'Explicit' }]);
+        transport.ReleaseTerminal(true);
+        await ended;
+    });
+
+    it('still sends the close while this runtime\'s own close is in flight: unload can cancel it', async () => {
+        const { runtime, provider } = await startRecorded();
+        const beacon = new FakeSessionCloseBeacon();
+        runtime.CloseBeacon = beacon;
+        let releaseClose: () => void = () => undefined;
+        provider.HeldClose = new Promise<void>((resolve) => {
+            releaseClose = resolve;
+        });
+        const ended = runtime.EndRealtimeSession();
+        await vi.advanceTimersByTimeAsync(RECORDER_STOP_TIMEOUT_MS);
+        expect(provider.MutationNames).toContain('CloseAgentSession');
+
+        runtime.SendPageHideSignals({ Persisted: false });
+
+        expect(beacon.Closes).toEqual([{ AgentSessionId: 'session-1', CloseReason: 'Explicit' }]);
+        releaseClose();
+        await ended;
+    });
+
+    it('logs, and does not throw, when the provider has no endpoint to close on', async () => {
+        const { runtime } = await startRecorded();
+        runtime.CloseBeacon = null;
+
+        expect(() => runtime.SendPageHideSignals({ Persisted: false })).not.toThrow();
+        expect(console.warn).toHaveBeenCalledWith(expect.stringContaining('session-1 live, but the provider has no endpoint'));
+        await runtime.EndRealtimeSession();
     });
 });

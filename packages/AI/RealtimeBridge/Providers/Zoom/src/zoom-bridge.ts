@@ -132,30 +132,44 @@ export class ZoomBridge extends BaseRealtimeBridge {
      * @returns The bot participant + meeting (external connection) identifiers, persisted by the engine.
      */
     public async Connect(ctx: RealtimeBridgeContext): Promise<BridgeConnectResult> {
-        this.applyContext(ctx);
-        this.RequireFeature('AudioIn'); // a Zoom meeting bridge requires bidirectional audio at minimum
-        this.RequireFeature('AudioOut');
+        const generation = this.beginConnectAttempt();
+        try {
+            this.applyContext(ctx);
+            this.RequireFeature('AudioIn'); // a Zoom meeting bridge requires bidirectional audio at minimum
+            this.RequireFeature('AudioOut');
 
-        this.sdk = this.sdkFactory(ctx.Configuration);
-        this.wireInboundAudio(this.sdk);
-        this.sdk.onMeetingEnded(() => this.handleMeetingEnded());
+            const sdk = this.sdkFactory(ctx.Configuration);
+            this.sdk = sdk;
+            this.wireInboundAudio(sdk);
+            sdk.onMeetingEnded(() => this.handleMeetingEnded());
 
-        // Roster diarization is optional per provider; only stand up the Meeting Controls source when
-        // the platform advertises it (the engine also gates participant tracking on this flag).
-        if (this.features.SpeakerDiarization === true) {
-            this.meetingControls = new ZoomMeetingControlsEventSource(this.sdk);
+            // Roster diarization is optional per provider; only stand up the Meeting Controls source when
+            // the platform advertises it (the engine also gates participant tracking on this flag).
+            if (this.features.SpeakerDiarization === true) {
+                this.meetingControls = new ZoomMeetingControlsEventSource(sdk);
+            }
+            // The driver owns the single SDK subscription set and fans out to BOTH its own roster handler
+            // and the Meeting Controls source (the SDK seam is latest-handler-wins, so there is one owner).
+            this.wireRoster(sdk);
+
+            const result = await sdk.join(this.buildJoinArgs(ctx));
+            if (this.sdk !== sdk || !this.isCurrentConnectAttempt(generation)) {
+                throw new Error('ZoomBridge connection attempt was superseded by disconnect');
+            }
+            this.botParticipantId = result.BotParticipantId;
+
+            // Seed the initial roster now that the bot has joined.
+            await this.refreshRoster(sdk);
+            if (this.sdk !== sdk || !this.completeConnectAttempt(generation)) {
+                throw new Error('ZoomBridge connection attempt was superseded by disconnect');
+            }
+
+            return { BotParticipantId: result.BotParticipantId, ExternalConnectionId: result.MeetingId };
+        } catch (err) {
+            const error = err instanceof Error ? err : new Error(String(err));
+            this.endConnectAttempt(error, generation);
+            throw err;
         }
-        // The driver owns the single SDK subscription set and fans out to BOTH its own roster handler
-        // and the Meeting Controls source (the SDK seam is latest-handler-wins, so there is one owner).
-        this.wireRoster(this.sdk);
-
-        const result = await this.sdk.join(this.buildJoinArgs(ctx));
-        this.botParticipantId = result.BotParticipantId;
-
-        // Seed the initial roster now that the bot has joined.
-        await this.refreshRoster(this.sdk);
-
-        return { BotParticipantId: result.BotParticipantId, ExternalConnectionId: result.MeetingId };
     }
 
     /**
@@ -164,6 +178,9 @@ export class ZoomBridge extends BaseRealtimeBridge {
      * @param _reason Why the disconnect happened (Zoom teardown is uniform; the bot simply leaves).
      */
     public async Disconnect(_reason: BridgeDisconnectReason): Promise<void> {
+        this.endConnectAttempt(
+            this.IsReady ? 'ZoomBridge disconnected' : 'ZoomBridge disconnected before becoming ready',
+        );
         const sdk = this.sdk;
         this.sdk = null;
         this.botParticipantId = null;
@@ -320,8 +337,11 @@ export class ZoomBridge extends BaseRealtimeBridge {
         }
     }
 
-    /** Handles the SDK's meeting-ended signal: surface an empty roster so the engine sees everyone gone. */
+    /** Handles the SDK's meeting-ended signal: update readiness and surface an empty roster so the engine sees everyone gone. */
     private handleMeetingEnded(): void {
+        this.endConnectAttempt(
+            this.IsReady ? 'ZoomBridge disconnected: meeting ended' : 'ZoomBridge meeting ended before becoming ready',
+        );
         this.participantHandler?.([]);
         this.meetingControls?.IngestRoster([]);
     }

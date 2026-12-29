@@ -9,6 +9,7 @@ import { CommonModule } from '@angular/common';
 
 // Components
 import { MJReactComponent } from './components/mj-react-component.component';
+import { ComponentFrameHost } from './sandbox/component-frame-host';
 
 // Services
 import { ScriptLoaderService } from './services/script-loader.service';
@@ -31,7 +32,8 @@ import { AngularAdapterService } from './services/angular-adapter.service';
  */
 @NgModule({
   declarations: [
-    MJReactComponent
+    MJReactComponent,
+    ComponentFrameHost
   ],
   imports: [
     CommonModule
@@ -42,7 +44,8 @@ import { AngularAdapterService } from './services/angular-adapter.service';
     AngularAdapterService
   ],
   exports: [
-    MJReactComponent
+    MJReactComponent,
+    ComponentFrameHost
   ]
 })
 export class MJReactModule { }

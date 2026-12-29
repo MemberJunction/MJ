@@ -330,4 +330,110 @@ describe('FeaturePipelineGoldenSetDriver evaluation cost', () => {
         expect(result.errorMessage).toBe('could not read the AI Prompt Runs to report their cost: timeout');
         expect(r.record).not.toHaveBeenCalled();
     });
+
+    it('threads context.provider instead of driver.Provider to InferProcessor, run context, cost reads, and StoreResult', async () => {
+        const results = new Map<string, RecordResult>([
+            ['golden-g1', answered('RUN-A')],
+            ['golden-g2', answered('RUN-A')],
+            ['golden-g3', answered('RUN-A')],
+        ]);
+        const r = await harness({ cases, outputs: [output('SeniorityLevel')], results });
+        const driverProvider = new EntitiesOnlyProvider([]);
+        const contextProvider = new EntitiesOnlyProvider([]);
+        const driverSpy = vi.spyOn(driverProvider, 'RunView');
+        const contextSpy = vi.spyOn(contextProvider, 'RunView').mockResolvedValue({
+            Success: true,
+            Results: [{ ID: 'RUN-A', TotalCost: 0.001 }],
+            RowCount: 1,
+            TotalRowCount: 1,
+            ExecutionTime: 0,
+            ErrorMessage: '',
+        });
+        const fromRecordProcessSpy = InferProcessor.FromRecordProcess as unknown as Mock;
+        r.driver.Provider = driverProvider;
+        r.context.provider = contextProvider;
+
+        const result = await r.driver.Execute(r.context);
+        expect(result.status).toBe('Passed');
+        expect(fromRecordProcessSpy).toHaveBeenCalledWith(expect.anything(), contextProvider);
+        expect(r.processBatch.mock.calls[0][1].Provider).toBe(contextProvider);
+        expect(r.record.mock.calls[0][0].Provider).toBe(contextProvider);
+        expect(contextSpy).toHaveBeenCalledTimes(1);
+        expect(driverSpy).not.toHaveBeenCalled();
+    });
+});
+
+describe('FeaturePipelineGoldenSetDriver mid-run prompt drift protection', () => {
+    const cases = [human('g1', { SeniorityLevel: ['C-Level'] }), human('g2', { SeniorityLevel: ['Director'] })];
+
+    it('rejects storing a golden-set result when a case PipelinePin mismatches the captured pin', async () => {
+        const results = new Map<string, FeaturePipelineRecordResult>([
+            ['golden-g1', { ...ok({ SeniorityLevel: 'C-Level' }), PipelinePin: { PipelineVersion: null, PromptVersionHash: 'h-drifted', AIModelID: 'M', ParametersHash: 'x' } }],
+            ['golden-g2', { ...ok({ SeniorityLevel: 'Director' }), PipelinePin: { PipelineVersion: null, PromptVersionHash: 'h-drifted', AIModelID: 'M', ParametersHash: 'x' } }],
+        ]);
+        const r = await harness({ cases, outputs: [output('SeniorityLevel')], results });
+        const result = await r.driver.Execute(r.context);
+        expect(result.status).toBe('Error');
+        expect(result.errorMessage).toMatch(/pin|changed/i);
+        expect(r.record).not.toHaveBeenCalled();
+    });
+
+    it('rejects storing a golden-set result when the pipeline pin drifts during ProcessBatch', async () => {
+        const results = new Map<string, FeaturePipelineRecordResult>([
+            ['golden-g1', ok({ SeniorityLevel: 'C-Level' })],
+            ['golden-g2', ok({ SeniorityLevel: 'Director' })],
+        ]);
+        const r = await harness({ cases, outputs: [output('SeniorityLevel')], results });
+        vi.spyOn(r.processor, 'ResolveRunPin')
+            .mockResolvedValueOnce(PIN)
+            .mockResolvedValueOnce({ ...PIN, PromptVersionHash: 'h-p2' });
+        const result = await r.driver.Execute(r.context);
+        expect(result.status).toBe('Error');
+        expect(result.errorMessage).toMatch(/pin|changed/i);
+        expect(r.record).not.toHaveBeenCalled();
+    });
+
+    it('records versionPinHash on dry-run Preflight even when the pin is unregistered (Version === null), rejecting mid-run drift', async () => {
+        const { AIEngine } = await import('@memberjunction/aiengine');
+        const { KnowledgeHubMetadataEngine } = await import('@memberjunction/core-entities');
+        const { PromptTemplateContent } = await import('@memberjunction/feature-pipelines');
+        const { TemplateEngineServer } = await import('@memberjunction/templates');
+
+        vi.spyOn(KnowledgeHubMetadataEngine.Instance, 'Config').mockResolvedValue(undefined);
+        vi.spyOn(KnowledgeHubMetadataEngine.Instance, 'FeaturePipelineTypes', 'get').mockReturnValue([]);
+        vi.spyOn(AIEngine.Instance, 'Config').mockResolvedValue(undefined);
+        vi.spyOn(AIEngine.Instance, 'Prompts', 'get').mockReturnValue([
+            { ID: 'P', Name: 'P', TemplateID: 'TPL-1', TemplateText: 'P1 {{ ConstraintBlock }}', ValidationBehavior: 'Strict' } as never,
+        ]);
+        vi.spyOn(AIEngine.Instance, 'PromptModels', 'get').mockReturnValue([]);
+        vi.spyOn(TemplateEngineServer.Instance, 'Config').mockResolvedValue(undefined);
+        vi.spyOn(TemplateEngineServer.Instance, 'Templates', 'get').mockReturnValue([]);
+
+        let currentTemplate = 'P1 {{ ConstraintBlock }}';
+        vi.spyOn(PromptTemplateContent, 'ReadCurrent').mockImplementation(async () => ({ ID: 'C-1', TemplateText: currentTemplate } as never));
+        vi.spyOn(FeaturePipelineVersionService.Instance, 'ResolveForRun').mockResolvedValue({
+            Version: null,
+            Status: 'Candidate',
+            WouldRefuse: 'unregistered version requires golden-set evaluation',
+        });
+
+        const processor = new InferProcessor('P', undefined, spec(TEST_ID, [output('SeniorityLevel')]), null);
+        const ctx: RecordProcessorContext = {
+            ContextUser: new UserInfo(undefined, { ID: 'U-1', Name: 'Eval', Email: 'e@example.com' }),
+            Provider: new EntitiesOnlyProvider([]),
+            RecordProcessID: RP_ID,
+            EntityID: ENTITY_ID,
+            DryRun: true,
+            BypassCache: true,
+            TriggeredBy: 'Manual',
+        };
+
+        await processor.Preflight(ctx);
+        // Mutate DB prompt template after Preflight on an unregistered pin
+        currentTemplate = 'P2 {{ ConstraintBlock }}';
+        const batch = await processor.ProcessBatch([{ EntityID: ENTITY_ID, RecordID: 'golden-g1', Record: { T: 'x' } }], ctx);
+        const res = batch.get('golden-g1');
+        expect(res?.Status).toBe('Failed');
+        expect(res?.ErrorMessage).toMatch(/changed during the run/i);
+    });
 });

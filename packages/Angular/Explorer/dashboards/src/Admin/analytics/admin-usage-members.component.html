@@ -1,0 +1,226 @@
+<div class="ua-page">
+    @if (ErrorMessage) {
+        <mj-alert Variant="error">{{ ErrorMessage }}</mj-alert>
+    }
+
+    @if (Snapshot) {
+        @if (!Snapshot.Sources.AuditLogs.Ok) {
+            <mj-alert Variant="warning">
+                Audit Logs are unavailable for your current roles; login dates and session totals cannot be verified.
+            </mj-alert>
+        }
+        @if (Snapshot.AnySourceTruncated) {
+            <mj-alert Variant="warning">
+                One or more underlying queries reached their row limit; displayed totals reflect the most recent records only.
+            </mj-alert>
+        }
+        @if (Snapshot.Sources.PromptRuns.ScopedToViewer || !Snapshot.Sources.Conversations.Ok) {
+            <mj-alert Variant="info">
+                AI Spend and Conversations columns reflect only records readable by your current roles.
+            </mj-alert>
+        }
+
+        <div class="ua-panel-bar">
+            <div class="ua-panel-toggles" role="group" aria-label="Visible panels">
+                <button type="button" class="ua-panel-toggle" [class.is-active]="ShowMatrix" [attr.aria-pressed]="ShowMatrix" (click)="ToggleMatrix()">
+                    <i class="fa-solid" [class.fa-eye]="ShowMatrix" [class.fa-eye-slash]="!ShowMatrix" aria-hidden="true"></i>
+                    Activity Matrix
+                </button>
+                <button type="button" class="ua-panel-toggle" [class.is-active]="ShowDirectory" [attr.aria-pressed]="ShowDirectory" (click)="ToggleDirectory()">
+                    <i class="fa-solid" [class.fa-eye]="ShowDirectory" [class.fa-eye-slash]="!ShowDirectory" aria-hidden="true"></i>
+                    User Directory
+                </button>
+                <button type="button" class="ua-panel-toggle" [class.is-active]="ShowSystemAccounts" [attr.aria-pressed]="ShowSystemAccounts" (click)="ToggleSystemAccounts()">
+                    <i class="fa-solid fa-robot" aria-hidden="true"></i>
+                    System Accounts
+                </button>
+            </div>
+        </div>
+
+        @if (ShowMatrix) {
+            <section class="ua-card">
+                <div class="ua-card__header">
+                    <div>
+                        <h3 class="ua-card__title">
+                            <i class="fa-solid fa-grip" aria-hidden="true"></i>
+                            30-Day User Activity Matrix (Lieb Dot-Plot)
+                        </h3>
+                        <p class="ua-card__sub">Local-first daily engagement grid &middot; Click any user to inspect their activity</p>
+                    </div>
+                    <button type="button" mjButton variant="secondary" size="sm" (click)="ToggleMatrix()">
+                        Hide Matrix
+                    </button>
+                </div>
+
+                <div class="ua-card__body">
+                    <div class="ua-matrix">
+                        <div class="ua-matrix__head">
+                            <span class="ua-matrix__head-name">User</span>
+                            <div class="ua-matrix__head-dates">
+                                @for (lbl of MatrixDateLabels; track lbl) {
+                                    <span>{{ lbl }}</span>
+                                }
+                            </div>
+                            <span class="ua-matrix__head-score">Active d</span>
+                        </div>
+
+                        @for (m of Snapshot.Members.slice(0, 12); track m.UserID) {
+                            <button type="button" class="ua-matrix__row" [class.is-selected]="SelectedMember?.UserID === m.UserID" (click)="SelectMember(m)">
+                                <span class="ua-matrix__name">{{ m.Name }}</span>
+                                <span class="ua-matrix__dots" aria-hidden="true">
+                                    @for (lvl of m.Activity30d; track $index) {
+                                        <span class="ua-dot" [class]="'ua-dot--' + lvl"></span>
+                                    }
+                                </span>
+                                <span class="ua-matrix__score" [class.is-zero]="ActiveDaysCount(m) === 0">{{ ActiveDaysCount(m) }}/30</span>
+                            </button>
+                        }
+                    </div>
+                </div>
+            </section>
+        }
+
+        @if (ShowDirectory) {
+            <div class="ua-filter-bar">
+                <div class="ua-search-box">
+                    <i class="fa-solid fa-magnifying-glass" aria-hidden="true"></i>
+                    <input
+                        type="search"
+                        class="ua-input"
+                        placeholder="Search users by name, email, or role..."
+                        [(ngModel)]="SearchTerm"
+                        aria-label="Search users" />
+                </div>
+                <div class="ua-seg-group" role="group" aria-label="Filter users">
+                    <button type="button" class="ua-seg-btn" [class.active]="FilterMode === 'all'" [attr.aria-pressed]="FilterMode === 'all'" (click)="SetFilter('all')">All</button>
+                    <button type="button" class="ua-seg-btn" [class.active]="FilterMode === 'active'" [attr.aria-pressed]="FilterMode === 'active'" (click)="SetFilter('active')">Active</button>
+                    <button type="button" class="ua-seg-btn" [class.active]="FilterMode === 'dormant'" [attr.aria-pressed]="FilterMode === 'dormant'" (click)="SetFilter('dormant')">Dormant / Never</button>
+                    <button type="button" class="ua-seg-btn" [class.active]="FilterMode === 'ai'" [attr.aria-pressed]="FilterMode === 'ai'" (click)="SetFilter('ai')">AI Users</button>
+                </div>
+            </div>
+
+            <section class="ua-card">
+                <div class="ua-card__header">
+                    <div>
+                        <h3 class="ua-card__title">
+                            <i class="fa-solid fa-users" aria-hidden="true"></i>
+                            User Activity Directory ({{ FilteredMembers.length }})
+                        </h3>
+                        <p class="ua-card__sub">Click any user row to inspect exact dashboards, collections, and login history</p>
+                    </div>
+                </div>
+                <div class="ua-table-wrap">
+                    <table class="ua-table">
+                        <thead>
+                            <tr>
+                                <th [attr.aria-sort]="SortColumn === 'name' ? (SortDirection === 'asc' ? 'ascending' : 'descending') : 'none'"><button type="button" class="ua-sort-btn" [class.is-sorted]="SortColumn === 'name'" (click)="ToggleSort('name')">User <i class="fa-solid" [class.fa-sort]="SortColumn !== 'name'" [class.fa-sort-up]="SortColumn === 'name' && SortDirection === 'asc'" [class.fa-sort-down]="SortColumn === 'name' && SortDirection === 'desc'" aria-hidden="true"></i></button></th>
+                                <th [attr.aria-sort]="SortColumn === 'role' ? (SortDirection === 'asc' ? 'ascending' : 'descending') : 'none'"><button type="button" class="ua-sort-btn" [class.is-sorted]="SortColumn === 'role'" (click)="ToggleSort('role')">Role <i class="fa-solid" [class.fa-sort]="SortColumn !== 'role'" [class.fa-sort-up]="SortColumn === 'role' && SortDirection === 'asc'" [class.fa-sort-down]="SortColumn === 'role' && SortDirection === 'desc'" aria-hidden="true"></i></button></th>
+                                <th [attr.aria-sort]="SortColumn === 'lastLogin' ? (SortDirection === 'asc' ? 'ascending' : 'descending') : 'none'"><button type="button" class="ua-sort-btn" [class.is-sorted]="SortColumn === 'lastLogin'" (click)="ToggleSort('lastLogin')">Last Login <i class="fa-solid" [class.fa-sort]="SortColumn !== 'lastLogin'" [class.fa-sort-up]="SortColumn === 'lastLogin' && SortDirection === 'asc'" [class.fa-sort-down]="SortColumn === 'lastLogin' && SortDirection === 'desc'" aria-hidden="true"></i></button></th>
+                                <th class="num" [attr.aria-sort]="SortColumn === 'sessions' ? (SortDirection === 'asc' ? 'ascending' : 'descending') : 'none'"><button type="button" class="ua-sort-btn" [class.is-sorted]="SortColumn === 'sessions'" (click)="ToggleSort('sessions')">Sessions <i class="fa-solid" [class.fa-sort]="SortColumn !== 'sessions'" [class.fa-sort-up]="SortColumn === 'sessions' && SortDirection === 'asc'" [class.fa-sort-down]="SortColumn === 'sessions' && SortDirection === 'desc'" aria-hidden="true"></i></button></th>
+                                <th class="num" [attr.aria-sort]="SortColumn === 'dashboards' ? (SortDirection === 'asc' ? 'ascending' : 'descending') : 'none'"><button type="button" class="ua-sort-btn" [class.is-sorted]="SortColumn === 'dashboards'" (click)="ToggleSort('dashboards')">Dashboards <i class="fa-solid" [class.fa-sort]="SortColumn !== 'dashboards'" [class.fa-sort-up]="SortColumn === 'dashboards' && SortDirection === 'asc'" [class.fa-sort-down]="SortColumn === 'dashboards' && SortDirection === 'desc'" aria-hidden="true"></i></button></th>
+                                <th class="num" [attr.aria-sort]="SortColumn === 'collections' ? (SortDirection === 'asc' ? 'ascending' : 'descending') : 'none'"><button type="button" class="ua-sort-btn" [class.is-sorted]="SortColumn === 'collections'" (click)="ToggleSort('collections')">Collections <i class="fa-solid" [class.fa-sort]="SortColumn !== 'collections'" [class.fa-sort-up]="SortColumn === 'collections' && SortDirection === 'asc'" [class.fa-sort-down]="SortColumn === 'collections' && SortDirection === 'desc'" aria-hidden="true"></i></button></th>
+                                <th class="num" [attr.aria-sort]="SortColumn === 'conversations' ? (SortDirection === 'asc' ? 'ascending' : 'descending') : 'none'"><button type="button" class="ua-sort-btn" [class.is-sorted]="SortColumn === 'conversations'" (click)="ToggleSort('conversations')">Conversations <i class="fa-solid" [class.fa-sort]="SortColumn !== 'conversations'" [class.fa-sort-up]="SortColumn === 'conversations' && SortDirection === 'asc'" [class.fa-sort-down]="SortColumn === 'conversations' && SortDirection === 'desc'" aria-hidden="true"></i></button></th>
+                                <th class="num" [attr.aria-sort]="SortColumn === 'spend' ? (SortDirection === 'asc' ? 'ascending' : 'descending') : 'none'"><button type="button" class="ua-sort-btn" [class.is-sorted]="SortColumn === 'spend'" (click)="ToggleSort('spend')">{{ Snapshot.Sources.PromptRuns.ScopedToViewer ? 'Visible AI Spend' : 'AI Spend' }} <i class="fa-solid" [class.fa-sort]="SortColumn !== 'spend'" [class.fa-sort-up]="SortColumn === 'spend' && SortDirection === 'asc'" [class.fa-sort-down]="SortColumn === 'spend' && SortDirection === 'desc'" aria-hidden="true"></i></button></th>
+                                <th class="ua-col-chevron"></th>
+                            </tr>
+                        </thead>
+                        <tbody>
+                            @for (m of FilteredMembers; track m.UserID) {
+                                <tr
+                                    class="ua-table__row"
+                                    [attr.data-member-id]="m.UserID"
+                                    [class.is-selected]="SelectedMember?.UserID === m.UserID"
+                                    (click)="SelectMember(m)">
+                                    <td>
+                                        <div class="ua-user">
+                                            <span class="ua-avatar" [class]="'ua-avatar--' + m.AvatarIndex">{{ m.Initials }}</span>
+                                            <div class="ua-user__text">
+                                                <span class="ua-member-name">{{ m.Name }}</span>
+                                                <span class="ua-member-email">{{ m.Email }}</span>
+                                            </div>
+                                        </div>
+                                    </td>
+                                    <td><span class="ua-role-pill">{{ m.Role }}</span></td>
+                                    <td class="ua-muted-cell">{{ Snapshot.Sources.LastLogins.Ok || Snapshot.Sources.AuditLogs.Ok ? FormatDate(m.LastLoginAt) : 'Unavailable' }}</td>
+                                    <td class="num">{{ Snapshot.Sources.AuditLogs.Ok ? m.Sessions : '—' }}</td>
+                                    <td class="num">{{ Snapshot.Sources.RecordLogs.Ok ? m.DashboardsAccessed : '—' }}</td>
+                                    <td class="num">{{ Snapshot.Sources.RecordLogs.Ok ? m.CollectionsAccessed : '—' }}</td>
+                                    <td class="num">{{ Snapshot.Sources.Conversations.Ok ? m.Conversations : '—' }}</td>
+                                    <td class="num ua-spend">{{ Snapshot.Sources.PromptRuns.Ok ? ('$' + m.AISpend.toFixed(2)) : '—' }}</td>
+                                    <td class="ua-col-chevron" (click)="$event.stopPropagation()">
+                                        <button
+                                            type="button"
+                                            class="ua-row-expand-btn"
+                                            [attr.aria-expanded]="SelectedMember?.UserID === m.UserID"
+                                            [attr.aria-label]="(SelectedMember?.UserID === m.UserID ? 'Collapse' : 'Expand') + ' activity details for ' + m.Name"
+                                            (click)="SelectMember(m)">
+                                            <i
+                                                class="fa-solid"
+                                                [class.fa-chevron-up]="SelectedMember?.UserID === m.UserID"
+                                                [class.fa-chevron-down]="SelectedMember?.UserID !== m.UserID"
+                                                aria-hidden="true"></i>
+                                        </button>
+                                    </td>
+                                </tr>
+                                @if (SelectedMember?.UserID === m.UserID) {
+                                    <tr class="ua-expand-row">
+                                        <td colspan="9">
+                                            <div class="ua-inline-member-card">
+                                                <div class="ua-drawer-stats">
+                                                    <div class="ua-drawer-stat">
+                                                        <span class="ua-drawer-stat__val">{{ m.Sessions }}</span>
+                                                        <span class="ua-drawer-stat__lbl">Sessions</span>
+                                                    </div>
+                                                    <div class="ua-drawer-stat">
+                                                        <span class="ua-drawer-stat__val">{{ m.DashboardsAccessed }}</span>
+                                                        <span class="ua-drawer-stat__lbl">Dashboards</span>
+                                                    </div>
+                                                    <div class="ua-drawer-stat">
+                                                        <span class="ua-drawer-stat__val">{{ m.CollectionsAccessed }}</span>
+                                                        <span class="ua-drawer-stat__lbl">Collections</span>
+                                                    </div>
+                                                    <div class="ua-drawer-stat">
+                                                        <span class="ua-drawer-stat__val">${{ m.AISpend.toFixed(2) }}</span>
+                                                        <span class="ua-drawer-stat__lbl">AI Spend</span>
+                                                    </div>
+                                                </div>
+                                                <div class="ua-grid-2">
+                                                    <div>
+                                                        <h4 class="ua-subhead">Accessed Dashboards ({{ m.RecentDashboards.length }})</h4>
+                                                        @for (item of m.RecentDashboards; track item.RecordID) {
+                                                            <div class="ua-detail-row">
+                                                                <span>{{ item.Name }}</span>
+                                                                <span class="ua-muted">{{ item.TotalCount }} opens</span>
+                                                            </div>
+                                                        } @empty {
+                                                            <p class="ua-muted">No dashboards accessed in this window.</p>
+                                                        }
+                                                    </div>
+                                                    <div>
+                                                        <h4 class="ua-subhead">Accessed Collections ({{ m.RecentCollections.length }})</h4>
+                                                        @for (item of m.RecentCollections; track item.RecordID) {
+                                                            <div class="ua-detail-row">
+                                                                <span>{{ item.Name }}</span>
+                                                                <span class="ua-muted">{{ item.TotalCount }} opens</span>
+                                                            </div>
+                                                        } @empty {
+                                                            <p class="ua-muted">No collections accessed in this window.</p>
+                                                        }
+                                                    </div>
+                                                </div>
+                                            </div>
+                                        </td>
+                                    </tr>
+                                }
+                            } @empty {
+                                <tr><td colspan="9" class="ua-empty">No users match the current filter.</td></tr>
+                            }
+                        </tbody>
+                    </table>
+                </div>
+            </section>
+        }
+    } @else if (IsLoading) {
+        <mj-loading text="Loading user analytics..."></mj-loading>
+    }
+</div>
