@@ -9,6 +9,7 @@ import {
     DiagramIdsEqual,
     ExportDiagramToJson,
     ImportDiagramFromJson,
+    type DiagramAnchor,
     type DiagramDocument,
 } from '@memberjunction/diagram-core';
 import {
@@ -31,6 +32,8 @@ import {
     AreDiagramDocumentsCanonicallyEqual,
     CanonicalDiagramJsonStringify,
     ComputeBoundedSequenceDiff,
+    DIAGRAM_META_MUTABLE_KEYS,
+    ExtractDiagramMetaRecord,
     HasDiagramCrdtContent,
     MaterializeDiagram,
     PopulateDiagramCrdt,
@@ -131,10 +134,7 @@ const sha256Hex = (value: string): string => createHash('sha256').update(value, 
 function parseCanonicalDiagram(content: string): DiagramDocument | null {
     try {
         const parsed = ImportDiagramFromJson(content);
-        const meta: Record<string, unknown> = { SchemaVersion: parsed.SchemaVersion, ID: parsed.ID };
-        for (const k of ['Title', 'Description', 'Direction', 'DefaultRouting', 'GridSize', 'Theme', 'Preset', 'SemanticModel', 'Metadata'] as const) {
-            if (parsed[k] !== undefined) meta[k] = parsed[k];
-        }
+        const meta = ExtractDiagramMetaRecord(parsed);
         return MaterializeDiagram({
             Meta: meta,
             Pages: parsed.Pages ?? [],
@@ -411,16 +411,31 @@ function collectDiagramOpsTargetSnapshot(
         else if (kind === 'group') targets[key] = doc.Groups.find((g) => DiagramIdsEqual(g.ID, id)) ?? null;
         else if (kind === 'annotation') targets[key] = (doc.Annotations ?? []).find((a) => DiagramIdsEqual(a.ID, id)) ?? null;
     };
+    const addAnchoredAnnotations = (
+        scopeKey: string,
+        predicate: (anchor: DiagramAnchor) => boolean
+    ): void => {
+        const affectedIds: string[] = [];
+        for (const ann of doc.Annotations ?? []) {
+            if (ann.Anchor && predicate(ann.Anchor)) {
+                addElement('annotation', ann.ID);
+                affectedIds.push(CanonicalDiagramKey(ann.ID));
+            }
+        }
+        targets[scopeKey] = affectedIds.sort();
+    };
     for (const op of operations) {
         if (!isDiagramCrdtOp(op)) continue;
         switch (op.Kind) {
-            case 'set-meta':
-                targets['meta'] = {
-                    ID: doc.ID, Title: doc.Title ?? null, Description: doc.Description ?? null,
-                    Direction: doc.Direction ?? null, DefaultRouting: doc.DefaultRouting ?? null,
-                    GridSize: doc.GridSize ?? null, Theme: doc.Theme ?? null, Preset: doc.Preset ?? null,
-                };
+            case 'set-meta': {
+                const metaRecord = ExtractDiagramMetaRecord(doc);
+                const metaSnapshot: Record<string, unknown> = { ID: doc.ID };
+                for (const field of DIAGRAM_META_MUTABLE_KEYS) {
+                    metaSnapshot[field] = metaRecord[field] ?? null;
+                }
+                targets['meta'] = metaSnapshot;
                 break;
+            }
             case 'upsert-page': addElement('page', op.Page.ID); break;
             case 'delete-page': addElement('page', op.PageID); break;
             case 'upsert-layer': addElement('layer', op.Layer.ID); break;
@@ -428,8 +443,8 @@ function collectDiagramOpsTargetSnapshot(
             case 'upsert-node': addElement('node', op.Node.ID); break;
             case 'delete-node': {
                 addElement('node', op.NodeID);
+                const incidentEdgeIds: string[] = [];
                 if (op.CascadeEdges !== false) {
-                    const incidentEdgeIds: string[] = [];
                     for (const e of doc.Edges) {
                         if (DiagramIdsEqual(e.SourceNodeID, op.NodeID) || DiagramIdsEqual(e.TargetNodeID, op.NodeID)) {
                             addElement('edge', e.ID);
@@ -438,6 +453,13 @@ function collectDiagramOpsTargetSnapshot(
                     }
                     targets[`delete-node-edges:${CanonicalDiagramKey(op.NodeID)}`] = incidentEdgeIds.sort();
                 }
+                const removedEdgeSet = new DiagramIdSet(incidentEdgeIds);
+                addAnchoredAnnotations(
+                    `delete-node-annotations:${CanonicalDiagramKey(op.NodeID)}`,
+                    (a) =>
+                        (a.Kind === 'node' && DiagramIdsEqual(a.ElementID, op.NodeID)) ||
+                        (a.Kind === 'edge' && removedEdgeSet.Has(a.ElementID))
+                );
                 break;
             }
             case 'upsert-edge':
@@ -445,7 +467,13 @@ function collectDiagramOpsTargetSnapshot(
                 addElement('node', op.Edge.SourceNodeID);
                 addElement('node', op.Edge.TargetNodeID);
                 break;
-            case 'delete-edge': addElement('edge', op.EdgeID); break;
+            case 'delete-edge':
+                addElement('edge', op.EdgeID);
+                addAnchoredAnnotations(
+                    `delete-edge-annotations:${CanonicalDiagramKey(op.EdgeID)}`,
+                    (a) => a.Kind === 'edge' && DiagramIdsEqual(a.ElementID, op.EdgeID)
+                );
+                break;
             case 'upsert-group': addElement('group', op.Group.ID); break;
             case 'delete-group': {
                 addElement('group', op.GroupID);
@@ -455,6 +483,7 @@ function collectDiagramOpsTargetSnapshot(
                     const incidentEdges = doc.Edges.filter(
                         (e) => memberIdSet.Has(e.SourceNodeID) || memberIdSet.Has(e.TargetNodeID)
                     );
+                    const removedEdgeSet = new DiagramIdSet(incidentEdges.map((e) => e.ID));
                     const childGroups = doc.Groups.filter((g) => DiagramIdsEqual(g.ParentGroupID, op.GroupID));
                     for (const member of memberNodes) addElement('node', member.ID);
                     for (const edge of incidentEdges) addElement('edge', edge.ID);
@@ -464,11 +493,29 @@ function collectDiagramOpsTargetSnapshot(
                         IncidentEdgeIDs: incidentEdges.map((e) => CanonicalDiagramKey(e.ID)).sort(),
                         ChildGroupIDs: childGroups.map((g) => CanonicalDiagramKey(g.ID)).sort(),
                     };
+                    addAnchoredAnnotations(
+                        `delete-group-annotations:${CanonicalDiagramKey(op.GroupID)}`,
+                        (a) =>
+                            (a.Kind === 'group' && DiagramIdsEqual(a.ElementID, op.GroupID)) ||
+                            (a.Kind === 'node' && memberIdSet.Has(a.ElementID)) ||
+                            (a.Kind === 'edge' && removedEdgeSet.Has(a.ElementID))
+                    );
+                } else {
+                    addAnchoredAnnotations(
+                        `delete-group-annotations:${CanonicalDiagramKey(op.GroupID)}`,
+                        (a) => a.Kind === 'group' && DiagramIdsEqual(a.ElementID, op.GroupID)
+                    );
                 }
                 break;
             }
             case 'upsert-annotation': addElement('annotation', op.Annotation.ID); break;
-            case 'delete-annotation': addElement('annotation', op.AnnotationID); break;
+            case 'delete-annotation':
+                addElement('annotation', op.AnnotationID);
+                addAnchoredAnnotations(
+                    `delete-annotation-annotations:${CanonicalDiagramKey(op.AnnotationID)}`,
+                    (a) => a.Kind === 'annotation' && DiagramIdsEqual(a.ElementID, op.AnnotationID)
+                );
+                break;
         }
     }
     if (anchor?.ElementID && anchor.Kind && anchor.Kind !== 'canvas' && anchor.ElementID !== 'root') {
@@ -668,11 +715,7 @@ export function ComputeSuggestionTargetHash(
         if (anchor?.BlockID) {
             const blocks = documentBlockParser.ParseLogicalBlocks(content);
             const block = blocks.find((b) => b.blockId === anchor.BlockID);
-            return sha256Hex(CanonicalDiagramJsonStringify({
-                Scope: 'text-block',
-                BlockID: anchor.BlockID,
-                BlockMarkdown: block ? block.rawMarkdown : null,
-            }));
+            return computeTextBlockTargetHash(anchor.BlockID, block ? block.rawMarkdown : null);
         }
         const slice = typeof options?.OriginalSlice === 'string' ? options.OriginalSlice : '';
         if (slice) {
@@ -1721,18 +1764,77 @@ function countOccurrencesInText(haystack: string, needle: string): { Count: numb
     return { Count: count, FirstMatch: first };
 }
 
+function computeTextBlockTargetHash(blockId: string, blockMarkdown: string | null): string {
+    return sha256Hex(CanonicalDiagramJsonStringify({
+        Scope: 'text-block',
+        BlockID: blockId,
+        BlockMarkdown: blockMarkdown,
+    }));
+}
+
+function isPositionalDocumentBlockId(blockId: string): boolean {
+    return /^blk-\d+$/i.test(blockId);
+}
+
+function resolveTargetTextBlock(
+    liveContent: string,
+    blockId: string,
+    originalSlice: string,
+    storedExpectedHash?: string
+): { Block?: ParsedMarkdownLogicalBlock; ReResolved?: boolean; Error?: string } {
+    const blocks = documentBlockParser.ParseLogicalBlocks(liveContent);
+    const directBlock = blocks.find((b) => b.blockId === blockId);
+    const expectedHash = storedExpectedHash?.trim() ?? '';
+    const matchesBlock = (candidate: ParsedMarkdownLogicalBlock): boolean => {
+        if (expectedHash && computeTextBlockTargetHash(blockId, candidate.rawMarkdown) !== expectedHash) {
+            return false;
+        }
+        if (originalSlice && !findSliceInText(candidate.rawMarkdown, originalSlice)) {
+            return false;
+        }
+        return true;
+    };
+
+    if (directBlock && matchesBlock(directBlock)) {
+        return { Block: directBlock, ReResolved: false };
+    }
+
+    // Positional `blk-N` anchors shift when unrelated blocks are inserted or deleted above them (F-4).
+    // Re-resolve ONLY to a single live block whose raw Markdown matches the hashed original block;
+    // refuse whenever there are zero or multiple matches, or when the block has an explicit ID.
+    if (expectedHash && isPositionalDocumentBlockId(blockId) && !directBlock?.hasExplicitId) {
+        const hashMatches = blocks.filter((b) => matchesBlock(b));
+        if (hashMatches.length === 1) {
+            return { Block: hashMatches[0]!, ReResolved: true };
+        }
+        if (hashMatches.length > 1) {
+            return {
+                Error: `Target block '${blockId}' shifted and matches multiple identical blocks in the document; reload and re-propose.`,
+            };
+        }
+    }
+
+    if (!directBlock) {
+        return { Error: `Target block '${blockId}' was not found in the document.` };
+    }
+    if (originalSlice && !findSliceInText(directBlock.rawMarkdown, originalSlice)) {
+        return { Error: `Stored suggestion OriginalSlice was not found inside block '${blockId}'.` };
+    }
+    return { Error: `Target block '${blockId}' changed since the suggestion was created.` };
+}
+
 function deriveAnchoredBlockTextCandidate(
     liveContent: string,
     blockId: string,
     originalSlice: string,
-    replacement: string
+    replacement: string,
+    storedExpectedHash?: string
 ): { Content?: string; Splice?: TextMinimalSplice; ErrorCode?: 'STALE_REVISION' | 'INVALID_CONTENT'; Error?: string } {
-    const blocks = documentBlockParser.ParseLogicalBlocks(liveContent);
-    const block = blocks.find((b) => b.blockId === blockId);
-    if (!block) {
-        return { ErrorCode: 'STALE_REVISION', Error: `Target block '${blockId}' was not found in the document.` };
+    const resolved = resolveTargetTextBlock(liveContent, blockId, originalSlice, storedExpectedHash);
+    if (!resolved.Block) {
+        return { ErrorCode: 'STALE_REVISION', Error: resolved.Error ?? `Target block '${blockId}' was not found in the document.` };
     }
-    const span = findBlockCharSpan(liveContent, block);
+    const span = findBlockCharSpan(liveContent, resolved.Block);
     if (!span) {
         return { ErrorCode: 'STALE_REVISION', Error: `Target block '${blockId}' could not be located in the document.` };
     }
@@ -1778,7 +1880,13 @@ function deriveStoredTextCandidate(
               : '';
     const blockId = extractTextSuggestionBlockId(target);
     if (blockId) {
-        return deriveAnchoredBlockTextCandidate(liveContent, blockId, originalSlice, replacement);
+        const storedHash =
+            typeof target['ExpectedRevisionHash'] === 'string' && target['ExpectedRevisionHash'].trim()
+                ? target['ExpectedRevisionHash'].trim()
+                : typeof target['ExpectedTargetHash'] === 'string' && target['ExpectedTargetHash'].trim()
+                  ? target['ExpectedTargetHash'].trim()
+                  : undefined;
+        return deriveAnchoredBlockTextCandidate(liveContent, blockId, originalSlice, replacement, storedHash);
     }
     if (!originalSlice) {
         if (!hasExplicitFullDocumentIntent(target)) {
@@ -1900,6 +2008,18 @@ export function ExecuteServerReviewTransactionOnDoc(
             : typeof target['ExpectedTargetHash'] === 'string' && target['ExpectedTargetHash'].trim()
               ? target['ExpectedTargetHash'].trim()
               : '';
+    const resolvedShiftedTextBlock =
+        request.RoomKind === 'text' && textBlockId && storedExpectedHash
+            ? resolveTargetTextBlock(liveContent, textBlockId, storedOriginalSlice ?? '', storedExpectedHash)
+            : null;
+    const effectiveLiveTargetHash =
+        resolvedShiftedTextBlock?.Block && textBlockId
+            ? computeTextBlockTargetHash(textBlockId, resolvedShiftedTextBlock.Block.rawMarkdown)
+            : liveTargetHash;
+    const shiftedLiveBlockHash =
+        resolvedShiftedTextBlock?.Block && resolvedShiftedTextBlock.ReResolved
+            ? computeTextBlockTargetHash(resolvedShiftedTextBlock.Block.blockId, resolvedShiftedTextBlock.Block.rawMarkdown)
+            : null;
     const requiresStoredHash =
         request.RoomKind === 'diagram' ||
         request.RoomKind === 'workflow' ||
@@ -1912,7 +2032,9 @@ export function ExecuteServerReviewTransactionOnDoc(
         };
     }
     if (storedExpectedHash) {
-        const storedMatches = storedExpectedHash === liveTargetHash || (isUntargeted && storedExpectedHash === rawLiveHash);
+        const storedMatches =
+            storedExpectedHash === effectiveLiveTargetHash ||
+            (isUntargeted && storedExpectedHash === rawLiveHash);
         if (!storedMatches) {
             return { Success: false, ErrorCode: 'STALE_REVISION', ErrorMessage: 'Suggestion target is stale; reload the latest revision before accepting.' };
         }
@@ -1922,7 +2044,8 @@ export function ExecuteServerReviewTransactionOnDoc(
     const callerExpectedHash = request.ExpectedRevisionHash?.trim() ?? '';
     if (callerExpectedHash) {
         const callerMatches =
-            callerExpectedHash === liveTargetHash ||
+            callerExpectedHash === effectiveLiveTargetHash ||
+            (shiftedLiveBlockHash !== null && callerExpectedHash === shiftedLiveBlockHash) ||
             callerExpectedHash === liveFullHash ||
             callerExpectedHash === rawLiveHash;
         if (!callerMatches) {

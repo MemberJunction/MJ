@@ -628,3 +628,427 @@ export function ComposeDocumentSegments(source: string, previous: DocumentRender
     return (markers.has(block) ? '\n' : '\n\n') + block;
   }).join('');
 }
+
+/** Parsed browser-generated document segment identifier produced by {@link ParseDocumentSegments}. */
+export interface ParsedBrowserDocumentSegmentId {
+  Kind: 'heading' | 'paragraph' | 'list' | 'table' | 'callout' | 'code' | 'mj-block';
+  StartLine: number;
+  Slug?: string;
+}
+
+const BROWSER_SEGMENT_ID_RE = /^(heading|paragraph|list|table|callout|code|mj-block)-(\d+)(?:-(.+))?$/;
+
+/**
+ * Parses a browser document segment identifier such as `paragraph-3`, `list-7`, or `heading-1-q3-overview`
+ * into its deterministic block kind and 1-based starting line number.
+ */
+export function ParseBrowserDocumentSegmentId(
+  segmentId: string | null | undefined,
+): ParsedBrowserDocumentSegmentId | null {
+  if (typeof segmentId !== 'string') {
+    return null;
+  }
+  const match = BROWSER_SEGMENT_ID_RE.exec(segmentId.trim());
+  if (!match) {
+    return null;
+  }
+  const startLine = Number.parseInt(match[2], 10);
+  if (!Number.isFinite(startLine) || startLine < 1) {
+    return null;
+  }
+  return {
+    Kind: match[1] as ParsedBrowserDocumentSegmentId['Kind'],
+    StartLine: startLine,
+    ...(match[3] ? { Slug: match[3] } : {}),
+  };
+}
+
+interface ProjectedMarkdownChar {
+  Char: string;
+  RawStart: number;
+  RawEnd: number;
+}
+
+interface MarkdownInlineConstruct {
+  OuterStart: number;
+  OuterEnd: number;
+  InnerStart: number;
+  InnerEnd: number;
+}
+
+const MARKDOWN_ESCAPABLE_RE = /^[\\`*_{}[\]()#+\-.!~|<>]/;
+const MARKDOWN_HTML_OPEN_TAG_RE = /^<(\/?)(strong|b|em|i|code|del|s|u|mark|span|a|sup|sub)(?:\s[^>]*)?>/i;
+const WORD_CHAR_RE = /^[A-Za-z0-9]$/;
+const EMPHASIS_DELIMITERS = ['***', '___', '**', '__', '~~', '*', '_'] as const;
+
+function skipMarkdownLinePrefix(raw: string, pos: number, end: number): number {
+  const slice = raw.slice(pos, end);
+  const headingPrefix = /^[ \t]{0,3}#{1,6}[ \t]+/.exec(slice);
+  if (headingPrefix) {
+    return pos + headingPrefix[0].length;
+  }
+  const quotePrefix = /^(?:[ \t]{0,3}>[ \t]?)+/.exec(slice);
+  if (quotePrefix) {
+    const afterQuote = pos + quotePrefix[0].length;
+    const nestedList = /^[ \t]*(?:[-*+]|\d+\.)[ \t]+(?:\[[ xX]\][ \t]+)?/.exec(raw.slice(afterQuote, end));
+    return nestedList ? afterQuote + nestedList[0].length : afterQuote;
+  }
+  const listPrefix = /^[ \t]*(?:[-*+]|\d+\.)[ \t]+(?:\[[ xX]\][ \t]+)?/.exec(slice);
+  if (listPrefix) {
+    return pos + listPrefix[0].length;
+  }
+  return pos;
+}
+
+function findMatchingInlineCodeClose(raw: string, searchStart: number, end: number, tickLen: number): number {
+  let cursor = searchStart;
+  while (cursor < end) {
+    if (raw[cursor] === '`') {
+      let runEnd = cursor;
+      while (runEnd < end && raw[runEnd] === '`') {
+        runEnd++;
+      }
+      if (runEnd - cursor === tickLen) {
+        return cursor;
+      }
+      cursor = runEnd;
+      continue;
+    }
+    cursor++;
+  }
+  return -1;
+}
+
+function findMatchingBracketClose(raw: string, openIdx: number, end: number): number {
+  let depth = 1;
+  let cursor = openIdx + 1;
+  while (cursor < end) {
+    const ch = raw[cursor];
+    if (ch === '\\' && cursor + 1 < end) {
+      cursor += 2;
+      continue;
+    }
+    if (ch === '`') {
+      let tickEnd = cursor;
+      while (tickEnd < end && raw[tickEnd] === '`') tickEnd++;
+      const closeCode = findMatchingInlineCodeClose(raw, tickEnd, end, tickEnd - cursor);
+      cursor = closeCode >= 0 ? closeCode + (tickEnd - cursor) : tickEnd;
+      continue;
+    }
+    if (ch === '[') depth++;
+    else if (ch === ']') {
+      depth--;
+      if (depth === 0) return cursor;
+    }
+    cursor++;
+  }
+  return -1;
+}
+
+function findMatchingParenClose(raw: string, openIdx: number, end: number): number {
+  let depth = 1;
+  let cursor = openIdx + 1;
+  while (cursor < end) {
+    const ch = raw[cursor];
+    if (ch === '\\' && cursor + 1 < end) {
+      cursor += 2;
+      continue;
+    }
+    if (ch === '(') depth++;
+    else if (ch === ')') {
+      depth--;
+      if (depth === 0) return cursor;
+    }
+    cursor++;
+  }
+  return -1;
+}
+
+function findMatchingEmphasisClose(raw: string, openIdx: number, end: number, delim: string): number {
+  const dLen = delim.length;
+  const dChar = delim[0];
+  if (openIdx + dLen >= end || /\s/.test(raw[openIdx + dLen])) {
+    return -1;
+  }
+  if (dChar === '_' && openIdx > 0 && WORD_CHAR_RE.test(raw[openIdx - 1])) {
+    return -1;
+  }
+  let cursor = openIdx + dLen;
+  while (cursor + dLen <= end) {
+    const ch = raw[cursor];
+    if (ch === '\\' && cursor + 1 < end) {
+      cursor += 2;
+      continue;
+    }
+    if (ch === '`') {
+      let tickEnd = cursor;
+      while (tickEnd < end && raw[tickEnd] === '`') tickEnd++;
+      const closeCode = findMatchingInlineCodeClose(raw, tickEnd, end, tickEnd - cursor);
+      cursor = closeCode >= 0 ? closeCode + (tickEnd - cursor) : tickEnd;
+      continue;
+    }
+    if (raw.startsWith(delim, cursor)) {
+      const prevChar = raw[cursor - 1];
+      const nextChar = cursor + dLen < end ? raw[cursor + dLen] : '';
+      const isPartOfLongerRun =
+        (dChar === '*' || dChar === '_') &&
+        (dLen === 1 ? prevChar === dChar || nextChar === dChar : nextChar === dChar);
+      const validUnderscoreBoundary = dChar !== '_' || !nextChar || !WORD_CHAR_RE.test(nextChar);
+      if (!isPartOfLongerRun && !/\s/.test(prevChar) && validUnderscoreBoundary) {
+        return cursor;
+      }
+      if (dLen === 1 && (dChar === '*' || dChar === '_') && nextChar === dChar) {
+        while (cursor < end && raw[cursor] === dChar) cursor++;
+        continue;
+      }
+    }
+    cursor++;
+  }
+  return -1;
+}
+
+function projectMarkdownRange(
+  raw: string,
+  start: number,
+  end: number,
+  stripLinePrefixes: boolean,
+  chars: ProjectedMarkdownChar[],
+  constructs: MarkdownInlineConstruct[],
+): void {
+  let i = start;
+  let atLineStart = stripLinePrefixes;
+  while (i < end) {
+    if (atLineStart) {
+      i = skipMarkdownLinePrefix(raw, i, end);
+      atLineStart = false;
+      if (i >= end) break;
+    }
+
+    const ch = raw[i];
+    if (ch === '\r' && i + 1 < end && raw[i + 1] === '\n') {
+      chars.push({ Char: '\n', RawStart: i, RawEnd: i + 2 });
+      i += 2;
+      atLineStart = stripLinePrefixes;
+      continue;
+    }
+    if (ch === '\n') {
+      chars.push({ Char: '\n', RawStart: i, RawEnd: i + 1 });
+      i += 1;
+      atLineStart = stripLinePrefixes;
+      continue;
+    }
+
+    if (ch === '\\' && i + 1 < end && MARKDOWN_ESCAPABLE_RE.test(raw[i + 1])) {
+      chars.push({ Char: raw[i + 1], RawStart: i, RawEnd: i + 2 });
+      i += 2;
+      continue;
+    }
+
+    if (ch === '`') {
+      let tickEnd = i;
+      while (tickEnd < end && raw[tickEnd] === '`') tickEnd++;
+      const tickLen = tickEnd - i;
+      const closeIdx = findMatchingInlineCodeClose(raw, tickEnd, end, tickLen);
+      if (closeIdx >= 0) {
+        let innerStart = tickEnd;
+        let innerEnd = closeIdx;
+        if (
+          innerEnd - innerStart >= 2 &&
+          raw[innerStart] === ' ' &&
+          raw[innerEnd - 1] === ' ' &&
+          raw.slice(innerStart, innerEnd).trim().length > 0
+        ) {
+          innerStart++;
+          innerEnd--;
+        }
+        constructs.push({ OuterStart: i, OuterEnd: closeIdx + tickLen, InnerStart: innerStart, InnerEnd: innerEnd });
+        for (let k = innerStart; k < innerEnd; k++) {
+          chars.push({ Char: raw[k], RawStart: k, RawEnd: k + 1 });
+        }
+        i = closeIdx + tickLen;
+        continue;
+      }
+      for (let k = i; k < tickEnd; k++) {
+        chars.push({ Char: '`', RawStart: k, RawEnd: k + 1 });
+      }
+      i = tickEnd;
+      continue;
+    }
+
+    if (ch === '[' || (ch === '!' && i + 1 < end && raw[i + 1] === '[')) {
+      const labelOpen = ch === '!' ? i + 1 : i;
+      const labelClose = findMatchingBracketClose(raw, labelOpen, end);
+      if (labelClose > labelOpen && labelClose + 1 < end) {
+        let outerEnd = -1;
+        if (raw[labelClose + 1] === '(') {
+          const parenClose = findMatchingParenClose(raw, labelClose + 1, end);
+          if (parenClose > labelClose + 1) {
+            outerEnd = parenClose + 1;
+          }
+        } else if (raw[labelClose + 1] === '[') {
+          const refClose = findMatchingBracketClose(raw, labelClose + 1, end);
+          if (refClose > labelClose + 1) {
+            outerEnd = refClose + 1;
+          }
+        }
+        if (outerEnd > 0) {
+          constructs.push({
+            OuterStart: i,
+            OuterEnd: outerEnd,
+            InnerStart: labelOpen + 1,
+            InnerEnd: labelClose,
+          });
+          projectMarkdownRange(raw, labelOpen + 1, labelClose, false, chars, constructs);
+          i = outerEnd;
+          continue;
+        }
+      }
+    }
+
+    if (ch === '*' || ch === '_' || ch === '~') {
+      let matchedDelim: string | null = null;
+      let closeIdx = -1;
+      for (const delim of EMPHASIS_DELIMITERS) {
+        if (raw.startsWith(delim, i)) {
+          const candidateClose = findMatchingEmphasisClose(raw, i, end, delim);
+          if (candidateClose > i + delim.length) {
+            matchedDelim = delim;
+            closeIdx = candidateClose;
+            break;
+          }
+        }
+      }
+      if (matchedDelim && closeIdx > 0) {
+        constructs.push({
+          OuterStart: i,
+          OuterEnd: closeIdx + matchedDelim.length,
+          InnerStart: i + matchedDelim.length,
+          InnerEnd: closeIdx,
+        });
+        projectMarkdownRange(raw, i + matchedDelim.length, closeIdx, false, chars, constructs);
+        i = closeIdx + matchedDelim.length;
+        continue;
+      }
+    }
+
+    if (ch === '<') {
+      const tagMatch = MARKDOWN_HTML_OPEN_TAG_RE.exec(raw.slice(i, end));
+      if (tagMatch) {
+        i += tagMatch[0].length;
+        continue;
+      }
+    }
+
+    chars.push({ Char: ch, RawStart: i, RawEnd: i + 1 });
+    i += 1;
+  }
+}
+
+function findDirectRawSubstring(raw: string, quote: string): string | null {
+  const exactIdx = raw.indexOf(quote);
+  if (exactIdx >= 0) {
+    return raw.slice(exactIdx, exactIdx + quote.length);
+  }
+  if (!raw.includes('\r\n') && !quote.includes('\r\n')) {
+    return null;
+  }
+  const mapToRaw: number[] = [];
+  let normalized = '';
+  for (let i = 0; i < raw.length; i++) {
+    if (raw[i] === '\r' && raw[i + 1] === '\n') {
+      mapToRaw.push(i);
+      normalized += '\n';
+      i++;
+    } else {
+      mapToRaw.push(i);
+      normalized += raw[i];
+    }
+  }
+  mapToRaw.push(raw.length);
+  const normQuote = quote.replace(/\r\n/g, '\n');
+  const normIdx = normalized.indexOf(normQuote);
+  if (normIdx < 0) {
+    return null;
+  }
+  return raw.slice(mapToRaw[normIdx], mapToRaw[normIdx + normQuote.length]);
+}
+
+/**
+ * Maps a browser-rendered plain-text selection quote (which may cross inline Markdown formatting
+ * such as `**bold**`, `*italic*`, `` `code` ``, or `[links](url)`) back to the exact balanced raw
+ * Markdown substring inside `rawMarkdown`, or `null` when the quote does not occur in `rawMarkdown`.
+ */
+export function ResolveRenderedMarkdownQuoteToRawSlice(
+  rawMarkdown: string,
+  renderedQuote: string,
+): string | null {
+  if (!rawMarkdown || !renderedQuote) {
+    return null;
+  }
+  const direct = findDirectRawSubstring(rawMarkdown, renderedQuote);
+  if (direct !== null) {
+    return direct;
+  }
+
+  const chars: ProjectedMarkdownChar[] = [];
+  const constructs: MarkdownInlineConstruct[] = [];
+  projectMarkdownRange(rawMarkdown, 0, rawMarkdown.length, true, chars, constructs);
+  if (chars.length === 0) {
+    return null;
+  }
+
+  let rawStart = -1;
+  let rawEnd = -1;
+
+  const renderedText = chars.map((c) => c.Char).join('');
+  const exactIdx = renderedText.indexOf(renderedQuote);
+  if (exactIdx >= 0) {
+    rawStart = chars[exactIdx].RawStart;
+    rawEnd = chars[exactIdx + renderedQuote.length - 1].RawEnd;
+  } else {
+    const collapsedChars: ProjectedMarkdownChar[] = [];
+    for (let i = 0; i < chars.length; ) {
+      if (/\s/.test(chars[i].Char)) {
+        const wsStart = chars[i].RawStart;
+        let wsEnd = chars[i].RawEnd;
+        i++;
+        while (i < chars.length && /\s/.test(chars[i].Char)) {
+          wsEnd = chars[i].RawEnd;
+          i++;
+        }
+        collapsedChars.push({ Char: ' ', RawStart: wsStart, RawEnd: wsEnd });
+      } else {
+        collapsedChars.push(chars[i]);
+        i++;
+      }
+    }
+    const normQuote = renderedQuote.replace(/\s+/g, ' ').trim();
+    if (!normQuote) {
+      return null;
+    }
+    const collapsedText = collapsedChars.map((c) => c.Char).join('');
+    const normIdx = collapsedText.indexOf(normQuote);
+    if (normIdx < 0) {
+      return null;
+    }
+    rawStart = collapsedChars[normIdx].RawStart;
+    rawEnd = collapsedChars[normIdx + normQuote.length - 1].RawEnd;
+  }
+
+  let expanded = true;
+  while (expanded) {
+    expanded = false;
+    for (const c of constructs) {
+      if (rawStart === c.InnerStart && rawEnd >= c.InnerEnd && rawStart > c.OuterStart) {
+        rawStart = c.OuterStart;
+        expanded = true;
+      }
+      if (rawEnd === c.InnerEnd && rawStart <= c.InnerStart && rawEnd < c.OuterEnd) {
+        rawEnd = c.OuterEnd;
+        expanded = true;
+      }
+    }
+  }
+
+  return rawStart >= 0 && rawEnd > rawStart ? rawMarkdown.slice(rawStart, rawEnd) : null;
+}

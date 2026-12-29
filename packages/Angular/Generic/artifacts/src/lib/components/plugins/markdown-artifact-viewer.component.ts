@@ -17955,7 +17955,18 @@ export class MarkdownArtifactViewerComponent
         ? serverMention.UpdatedContent
         : undefined;
     if (!serverMention.Success || (!replyMessage && !updatedContent)) {
+      if (replyMessage && serverMention.HandledByServer) {
+        thread.Messages.push({
+          DetailID: this.nextUniqueId('msg-agent'),
+          UserName: `@${firstHandle}`,
+          Role: 'Agent',
+          Message: replyMessage,
+          CreatedAt: new Date().toISOString(),
+          Mentions: [],
+        });
+      }
       const errStatus =
+        serverMention.SuggestionError ||
         serverMention.ErrorMessage ||
         (!serverMention.HandledByServer
           ? `Cannot dispatch @${firstHandle}: live server agent runtime is unavailable.`
@@ -19736,6 +19747,7 @@ export class MarkdownArtifactViewerComponent
         quote: thread.QuotedText,
         agentMode: thread.AgentMode,
         status: thread.Status,
+        ...(thread.AnchorKey && thread.AnchorKey !== 'doc-root' ? { segmentId: thread.AnchorKey } : {}),
       });
       const convSaved = await conv.Save();
       if (!convSaved || !conv.ID) {

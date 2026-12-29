@@ -2182,12 +2182,12 @@ export class ArtifactCollaborationServer extends BaseSingleton<ArtifactCollabora
             // applies canonical Diagram CRDT repair cleanup after the undo window has passed and
             // after verifying an unchanged state vector (§2.4.2).
             if (room.RoomKind === 'diagram') {
+                const insideUndoWindow =
+                    room.DiagramRepairEligibleAtMs != null &&
+                    Date.now() < room.DiagramRepairEligibleAtMs;
                 const shouldDeferCleanup =
                     Boolean(options?.DeferDiagramCleanup) ||
-                    (!options?.ForceDiagramCleanup &&
-                        room.Connections.size > 0 &&
-                        room.DiagramRepairEligibleAtMs != null &&
-                        Date.now() < room.DiagramRepairEligibleAtMs);
+                    insideUndoWindow;
                 if (!shouldDeferCleanup) {
                     const preRepairSv = Y.encodeStateVector(room.Doc);
                     const cleanup = ApplyDiagramCompactionCleanup(room.Doc, preRepairSv);
@@ -8229,7 +8229,10 @@ export class ArtifactCollaborationServer extends BaseSingleton<ArtifactCollabora
         if (room.RoomKind === 'diagram' && origin !== SERVER_REPAIR_ORIGIN && origin !== 'version-meta') {
             const materialized = ReadDiagramFromCrdt(room.Doc);
             if (materialized?.NeedsCompactionCleanup) {
-                if (room.DiagramRepairEligibleAtMs == null || origin !== SERVER_REVIEW_ORIGIN) {
+                if (
+                    room.DiagramRepairEligibleAtMs == null ||
+                    (origin !== SERVER_REVIEW_ORIGIN && origin !== 'server-oob-version' && origin !== 'collab-relay')
+                ) {
                     room.DiagramRepairEligibleAtMs = Date.now() + this._diagramCleanupUndoWindowMs;
                 }
             } else {
@@ -8652,22 +8655,17 @@ export class ArtifactCollaborationServer extends BaseSingleton<ArtifactCollabora
             return;
         }
 
-        if (room.RoomKind === 'diagram' && !room.DirtyVersion) {
-            const preRepairSv = Y.encodeStateVector(room.Doc);
-            const cleanup = ApplyDiagramCompactionCleanup(room.Doc, preRepairSv);
-            if (cleanup.Cleaned) {
-                room.DirtyWorkingState = true;
-                room.DiagramRepairEligibleAtMs = null;
-            }
-        }
-
         if (room.DirtyWorkingState || room.DirtyVersion) {
             const actor = room.LastModifiedByUser ?? UserCache.Instance.GetSystemUser();
             if (actor) {
                 if (room.DirtyVersion) {
+                    const deferDiagramCleanup =
+                        room.RoomKind === 'diagram' &&
+                        room.DiagramRepairEligibleAtMs != null &&
+                        Date.now() < room.DiagramRepairEligibleAtMs;
                     await this.CompactRoomToArtifactVersion(room.ArtifactID, actor, {
                         Provider: room.Provider,
-                        ForceDiagramCleanup: true
+                        DeferDiagramCleanup: deferDiagramCleanup
                     });
                 } else {
                     await this.FlushWorkingState(room.ArtifactID, actor, { provider: room.Provider });

@@ -6,7 +6,8 @@ import {
     AgentRunner,
     DocumentToolLibrary,
     GovernedArtifactService,
-    ResolvePresenceDomain
+    ResolvePresenceDomain,
+    type ParsedMarkdownLogicalBlock
 } from '@memberjunction/ai-agents';
 import {
     AreWorkflowDraftContentsEqual,
@@ -71,6 +72,9 @@ import {
 } from '../collaboration/diagram-room-compaction.js';
 import {
     AreDiagramDocumentsCanonicallyEqual,
+    ParseBrowserDocumentSegmentId,
+    ParseDocumentSegments,
+    ResolveRenderedMarkdownQuoteToRawSlice
 } from '@memberjunction/artifacts-core';
 import {
     AuthorizeVisualReviewAction,
@@ -1165,13 +1169,23 @@ export class DocumentCollaborationResolver extends ResolverBase {
             }
         }
 
+        let promptQuote = trimmedQuote;
+        if (resolvedMentionDomain === 'document' && trimmedQuote) {
+            const parsedDocAnchor = this.parseSuggestionAnchorFields(matchedAnchorMetadataRaw, matchedAnchorKeyRaw);
+            const rawDocBlockId = parsedDocAnchor.BlockID ?? parsedDocAnchor.SegmentID;
+            const resolvedDoc = this.resolveCanonicalDocumentBlockAndSlice(currentContent, rawDocBlockId, trimmedQuote);
+            if (resolvedDoc.OriginalSlice) {
+                promptQuote = resolvedDoc.OriginalSlice;
+            }
+        }
+
         let agentResult: ExecuteAgentResult<MentionExecutionPayload>;
         try {
             const agentRunner = new AgentRunner(provider);
             const conversationMessages = this.buildAnchoredMentionMessages(
                 normalizedMode,
                 mentionContentForAgent,
-                trimmedQuote,
+                promptQuote,
                 trimmedInstruction || (commentBody ?? '').trim(),
                 resolvedMentionDomain
             );
@@ -1476,6 +1490,8 @@ export class DocumentCollaborationResolver extends ResolverBase {
                 (Boolean(trimmedQuote) ||
                     resolvedMentionDomain === 'diagram' ||
                     resolvedMentionDomain === 'workflow');
+            let suggestionSaved: boolean | undefined;
+            let suggestionError: string | undefined;
             if (canPersistSuggestion && proposedReplacement) {
                 const proposalRes = await this.persistStructuredSuggestion(provider, user, {
                     artifactId: normalizedArtifactId,
@@ -1487,13 +1503,9 @@ export class DocumentCollaborationResolver extends ResolverBase {
                     rawAnchorMetadata: matchedAnchorMetadataRaw,
                     rawAnchorKey: matchedAnchorKeyRaw
                 });
+                suggestionSaved = proposalRes.Success;
                 if (!proposalRes.Success) {
-                    return {
-                        Success: false,
-                        AgentHandle: normalizedHandle,
-                        AgentMode: normalizedMode,
-                        ErrorMessage: proposalRes.ErrorMessage || 'Failed to persist proposed suggestion.'
-                    };
+                    suggestionError = proposalRes.ErrorMessage || 'Failed to persist proposed suggestion.';
                 }
             }
             await this.persistAnchoredAgentReplyIfThreadExists(
@@ -1505,12 +1517,24 @@ export class DocumentCollaborationResolver extends ResolverBase {
                 finalReply,
                 normalizedConversationId || undefined
             );
+            if (suggestionSaved === false) {
+                return {
+                    Success: false,
+                    AgentHandle: normalizedHandle,
+                    AgentMode: normalizedMode,
+                    ReplyBody: finalReply,
+                    SuggestionSaved: false,
+                    SuggestionError: suggestionError,
+                    ErrorMessage: suggestionError
+                };
+            }
             return {
                 Success: true,
                 AgentHandle: normalizedHandle,
                 AgentMode: normalizedMode,
                 UpdatedContent: proposedReplacement || undefined,
-                ReplyBody: finalReply
+                ReplyBody: finalReply,
+                ...(suggestionSaved !== undefined ? { SuggestionSaved: suggestionSaved } : {})
             };
         }
 
@@ -2112,20 +2136,35 @@ export class DocumentCollaborationResolver extends ResolverBase {
         }
     }
 
-    private parseSuggestionAnchorFields(rawAnchorMetadata?: string | null): {
+    private parseSuggestionAnchorFields(
+        rawAnchorMetadata?: string | null,
+        rawAnchorKey?: string | null
+    ): {
         BlockID?: string;
+        SegmentID?: string;
         SheetID?: string;
         Range?: string;
         SlideID?: string;
         RegionID?: string;
     } {
+        const cleanedAnchorKey =
+            typeof rawAnchorKey === 'string' &&
+            rawAnchorKey.trim().length > 0 &&
+            rawAnchorKey.trim() !== 'doc-root' &&
+            !rawAnchorKey.trim().startsWith('diagram:') &&
+            !rawAnchorKey.trim().startsWith('workflow:')
+                ? rawAnchorKey.trim()
+                : undefined;
+
         if (!rawAnchorMetadata || !rawAnchorMetadata.trim()) {
-            return {};
+            return cleanedAnchorKey ? { SegmentID: cleanedAnchorKey } : {};
         }
         const structured = DocumentLiveBlockEngine.Instance.ParseArtifactCommentAnchor(rawAnchorMetadata);
         let rawJson: {
             BlockID?: string;
             blockId?: string;
+            SegmentID?: string;
+            segmentId?: string;
             SheetID?: string;
             sheetId?: string;
             Range?: string;
@@ -2143,8 +2182,8 @@ export class DocumentCollaborationResolver extends ResolverBase {
         } catch {
             // Non-JSON metadata; rely on structured parser output only.
         }
-        const pick = (a?: string, b?: string, c?: string): string | undefined => {
-            for (const candidate of [a, b, c]) {
+        const pick = (...candidates: Array<string | undefined>): string | undefined => {
+            for (const candidate of candidates) {
                 if (typeof candidate === 'string' && candidate.trim().length > 0) {
                     return candidate.trim();
                 }
@@ -2153,6 +2192,7 @@ export class DocumentCollaborationResolver extends ResolverBase {
         };
         return {
             BlockID: pick(structured?.BlockID, rawJson.BlockID, rawJson.blockId),
+            SegmentID: pick(structured?.SegmentID, rawJson.SegmentID, rawJson.segmentId, cleanedAnchorKey),
             SheetID: pick(structured?.SheetID, rawJson.SheetID, rawJson.sheetId),
             Range: pick(structured?.Range, rawJson.Range, rawJson.range),
             SlideID: pick(structured?.SlideID, rawJson.SlideID, rawJson.slideId),
@@ -2272,25 +2312,122 @@ export class DocumentCollaborationResolver extends ResolverBase {
         return 'document';
     }
 
-    private resolveCanonicalDocumentBlockId(
+    private slugifyHeadingText(text: string | undefined): string {
+        return (text ?? '')
+            .trim()
+            .toLowerCase()
+            .replace(/[^a-z0-9]+/g, '-')
+            .replace(/^-|-$/g, '') || 'section';
+    }
+
+    private resolveCanonicalDocumentBlockAndSlice(
         currentContent: string | undefined,
-        rawBlockId: string | undefined,
+        rawBlockOrSegmentId: string | undefined,
         anchorQuote: string
-    ): string | undefined {
+    ): { BlockID: string | undefined; OriginalSlice: string } {
         if (!currentContent) {
-            return rawBlockId;
+            return { BlockID: rawBlockOrSegmentId, OriginalSlice: anchorQuote };
         }
         const blocks = new DocumentToolLibrary().ParseLogicalBlocks(currentContent);
-        if (rawBlockId && blocks.some((b) => b.blockId === rawBlockId)) {
-            return rawBlockId;
-        }
-        if (anchorQuote) {
-            const matchingBlocks = blocks.filter((b) => b.rawMarkdown.includes(anchorQuote));
-            if (matchingBlocks.length === 1) {
-                return matchingBlocks[0]!.blockId;
+        const matchBlock = (): ParsedMarkdownLogicalBlock | undefined => {
+            if (rawBlockOrSegmentId) {
+                const direct = blocks.find((b) => b.blockId === rawBlockOrSegmentId);
+                if (direct) {
+                    return direct;
+                }
+
+                // 1. Deterministically map browser SegmentIDs (`paragraph-3`, `heading-1-title`, etc.)
+                // via `ParseDocumentSegments` line ranges and block kinds (F-3).
+                const browserSegments = ParseDocumentSegments(currentContent);
+                const exactSeg = browserSegments.find((s) => s.SegmentID === rawBlockOrSegmentId);
+                if (exactSeg) {
+                    const exactLineKind = blocks.find(
+                        (b) => b.startLine === exactSeg.StartLine && b.kind === exactSeg.BlockKind
+                    );
+                    if (exactLineKind) {
+                        return exactLineKind;
+                    }
+                    const overlapping = blocks.filter(
+                        (b) => b.startLine <= exactSeg.EndLine && b.endLine >= exactSeg.StartLine
+                    );
+                    if (overlapping.length === 1) {
+                        return overlapping[0];
+                    }
+                    if (overlapping.length > 1) {
+                        if (anchorQuote) {
+                            const quoteOverlap = overlapping.filter(
+                                (b) => ResolveRenderedMarkdownQuoteToRawSlice(b.rawMarkdown, anchorQuote) !== null
+                            );
+                            if (quoteOverlap.length === 1) {
+                                return quoteOverlap[0];
+                            }
+                        }
+                        const sameKindOverlap = overlapping.filter((b) => b.kind === exactSeg.BlockKind);
+                        if (sameKindOverlap.length === 1) {
+                            return sameKindOverlap[0];
+                        }
+                        return overlapping.find((b) => b.startLine === exactSeg.StartLine) ?? overlapping[0];
+                    }
+                }
+
+                // 2. Fallback to parsed `<kind>-<startLine>[-<slug>]` browser segment identifiers.
+                const parsedSegId = ParseBrowserDocumentSegmentId(rawBlockOrSegmentId);
+                if (parsedSegId) {
+                    const byLineAndKind = blocks.find(
+                        (b) => b.kind === parsedSegId.Kind && b.startLine === parsedSegId.StartLine
+                    );
+                    if (byLineAndKind) {
+                        return byLineAndKind;
+                    }
+                    const coveringSameKind = blocks.filter(
+                        (b) =>
+                            b.kind === parsedSegId.Kind &&
+                            b.startLine <= parsedSegId.StartLine &&
+                            b.endLine >= parsedSegId.StartLine
+                    );
+                    if (coveringSameKind.length === 1) {
+                        return coveringSameKind[0];
+                    }
+                    if (parsedSegId.Kind === 'heading' && parsedSegId.Slug) {
+                        const slugMatches = blocks.filter(
+                            (b) => b.kind === 'heading' && this.slugifyHeadingText(b.headingText) === parsedSegId.Slug
+                        );
+                        if (slugMatches.length === 1) {
+                            return slugMatches[0];
+                        }
+                    }
+                }
             }
+
+            // 3. When no direct server block ID matched (or no block ID was supplied), fall back to
+            // unique quote match across blocks using raw or rendered-Markdown matching.
+            const isExplicitServerBlkId = Boolean(rawBlockOrSegmentId && /^blk-\d+$/i.test(rawBlockOrSegmentId));
+            if (anchorQuote && !isExplicitServerBlkId) {
+                const rawMatches = blocks.filter((b) => b.rawMarkdown.includes(anchorQuote));
+                if (rawMatches.length === 1) {
+                    return rawMatches[0];
+                }
+                const renderedMatches = blocks.filter(
+                    (b) => ResolveRenderedMarkdownQuoteToRawSlice(b.rawMarkdown, anchorQuote) !== null
+                );
+                if (renderedMatches.length === 1) {
+                    return renderedMatches[0];
+                }
+            }
+            return undefined;
+        };
+
+        const resolved = matchBlock();
+        if (!resolved) {
+            return { BlockID: rawBlockOrSegmentId, OriginalSlice: anchorQuote };
         }
-        return rawBlockId;
+        const rawSlice = anchorQuote
+            ? (ResolveRenderedMarkdownQuoteToRawSlice(resolved.rawMarkdown, anchorQuote) ?? anchorQuote)
+            : '';
+        return {
+            BlockID: resolved.blockId,
+            OriginalSlice: rawSlice
+        };
     }
 
     private buildStructuredSuggestionRecord(
@@ -2340,12 +2477,14 @@ export class DocumentCollaborationResolver extends ResolverBase {
                     : {})
             });
         }
-        const parsedAnchor = this.parseSuggestionAnchorFields(params.rawAnchorMetadata);
-        const blockId = parsedAnchor.BlockID;
-        const canonicalBlockId =
+        const parsedAnchor = this.parseSuggestionAnchorFields(params.rawAnchorMetadata, params.rawAnchorKey);
+        const rawBlockId = parsedAnchor.BlockID ?? parsedAnchor.SegmentID;
+        const resolvedDocTarget =
             domain === 'document'
-                ? this.resolveCanonicalDocumentBlockId(params.currentContent, blockId, params.anchorQuote)
-                : blockId;
+                ? this.resolveCanonicalDocumentBlockAndSlice(params.currentContent, rawBlockId, params.anchorQuote)
+                : { BlockID: rawBlockId, OriginalSlice: params.anchorQuote };
+        const canonicalBlockId = resolvedDocTarget.BlockID;
+        const effectiveOriginalSlice = resolvedDocTarget.OriginalSlice;
         const sheetId = parsedAnchor.SheetID;
         const range = parsedAnchor.Range;
         const slideId = parsedAnchor.SlideID;
@@ -2376,7 +2515,7 @@ export class DocumentCollaborationResolver extends ResolverBase {
             Domain: domain,
             ArtifactID: params.artifactId,
             Anchor: anchor,
-            OriginalSlice: params.anchorQuote,
+            OriginalSlice: effectiveOriginalSlice,
             ProposedReplacement: params.proposedReplacement,
             Rationale: params.rationale,
             AuthorName: params.agentName,
@@ -2385,11 +2524,19 @@ export class DocumentCollaborationResolver extends ResolverBase {
             Status: 'Pending'
         };
         if (domain === 'document') {
-            if (blockId) {
-                record['BlockID'] = blockId;
+            const displayBlockId = parsedAnchor.BlockID ?? canonicalBlockId;
+            if (displayBlockId) {
+                record['BlockID'] = displayBlockId;
             }
-            record['OriginalMarkdown'] = params.anchorQuote;
+            record['OriginalMarkdown'] = effectiveOriginalSlice;
             record['ProposedMarkdown'] = params.proposedReplacement;
+            if (params.currentContent) {
+                record['ExpectedRevisionHash'] = ComputeSuggestionTargetHash('text', params.currentContent, {
+                    Anchor: canonicalBlockId ? { Domain: 'document', BlockID: canonicalBlockId } : null,
+                    OriginalSlice: effectiveOriginalSlice,
+                    ProposedReplacement: params.proposedReplacement
+                });
+            }
         } else if (domain === 'spreadsheet') {
             if (sheetId) {
                 record['SheetID'] = sheetId;
@@ -3485,6 +3632,12 @@ export class ExecuteAnchoredCommentAgentMentionPayload {
 
     @Field(() => Int, { nullable: true })
     public VersionNumber?: number;
+
+    @Field(() => Boolean, { nullable: true })
+    public SuggestionSaved?: boolean;
+
+    @Field(() => String, { nullable: true })
+    public SuggestionError?: string;
 
     @Field(() => String, { nullable: true })
     public ErrorMessage?: string;

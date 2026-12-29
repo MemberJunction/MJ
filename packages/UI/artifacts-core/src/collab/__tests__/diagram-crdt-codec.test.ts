@@ -15,8 +15,10 @@ import {
     DIAGRAM_CONTENT_ROOT_NAMES,
     DIAGRAM_EDGES_MAP,
     DIAGRAM_GROUPS_MAP,
+    DIAGRAM_META_MUTABLE_KEYS,
     DIAGRAM_NODES_MAP,
     DiagramHasActiveLocks,
+    ExtractDiagramMetaRecord,
     HasDiagramCrdtContent,
     IsDiagramJsonPayload,
     MaterializeDiagram,
@@ -34,6 +36,10 @@ import {
     HydrateYDocFromRoomResetPayload,
     ReadEffectiveContentFromYDoc,
 } from '../yjs-crdt-codec.js';
+import {
+    ParseBrowserDocumentSegmentId,
+    ResolveRenderedMarkdownQuoteToRawSlice,
+} from '../collab-helpers.js';
 
 function createIcfSampleDiagram(title = 'ICF Cup Judging Architecture'): DiagramDocument {
     return {
@@ -402,5 +408,172 @@ describe('diagram-crdt-codec (shared L0 single source of truth in @memberjunctio
         undoA.destroy();
         docA.destroy();
         docB.destroy();
+    });
+
+    it('detaches annotation anchors cleanly across delete-node, delete-edge, delete-group, and delete-annotation ops (Cycle 3 Repair F-5)', () => {
+        const base = createIcfSampleDiagram();
+        base.Groups.push({
+            ID: 'grp-tasting',
+            Kind: 'group',
+            Label: 'Tasting Phase',
+            Position: { X: 40, Y: 20 },
+            Size: { Width: 300, Height: 260 },
+            PageID: 'page-1',
+            LayerID: 'layer-open',
+        });
+        base.Nodes[0].GroupID = 'grp-tasting';
+        base.Nodes.push({
+            ID: 'n-extra',
+            Kind: 'process',
+            Label: 'Extra Check',
+            Position: { X: 340, Y: 40 },
+            Size: { Width: 180, Height: 60 },
+            Ports: [],
+            PageID: 'page-1',
+            LayerID: 'layer-open',
+        });
+        base.Edges.push({
+            ID: 'e-extra',
+            SourceNodeID: 'n-intake',
+            TargetNodeID: 'n-extra',
+            Label: 'Branch',
+            PageID: 'page-1',
+            LayerID: 'layer-open',
+        });
+        base.Annotations = [
+            {
+                ID: 'ann-on-node',
+                Kind: 'callout',
+                Text: 'Claire Dubois intake note',
+                Position: { X: 300, Y: 40 },
+                Size: { Width: 180, Height: 70 },
+                PageID: 'page-1',
+                LayerID: 'layer-open',
+                Anchor: { Kind: 'node', PageID: 'page-1', ElementID: 'n-intake' },
+            },
+            {
+                ID: 'ann-on-edge',
+                Kind: 'sticky',
+                Text: 'Branch rationale',
+                Position: { X: 300, Y: 120 },
+                Size: { Width: 180, Height: 70 },
+                PageID: 'page-1',
+                LayerID: 'layer-open',
+                Anchor: { Kind: 'edge', PageID: 'page-1', ElementID: 'e-extra' },
+            },
+            {
+                ID: 'ann-on-group',
+                Kind: 'sticky',
+                Text: 'Phase review',
+                Position: { X: 40, Y: 290 },
+                Size: { Width: 180, Height: 70 },
+                PageID: 'page-1',
+                LayerID: 'layer-open',
+                Anchor: { Kind: 'group', PageID: 'page-1', ElementID: 'grp-tasting' },
+            },
+            {
+                ID: 'ann-on-ann',
+                Kind: 'label',
+                Text: 'Follow-up on intake note',
+                Position: { X: 500, Y: 40 },
+                Size: { Width: 180, Height: 50 },
+                PageID: 'page-1',
+                LayerID: 'layer-open',
+                Anchor: { Kind: 'annotation', PageID: 'page-1', ElementID: 'ann-on-node' },
+            },
+        ];
+
+        // 1. delete-node detaches annotations anchored to the removed node AND its cascaded incident edges
+        const docNode = new Y.Doc();
+        PopulateDiagramCrdt(docNode, base, { Origin: 'seed' });
+        const delNodeRes = ApplyDiagramOperationsToCrdt(docNode, [{ Kind: 'delete-node', NodeID: 'n-intake', CascadeEdges: true }]);
+        expect(delNodeRes.Applied).toBe(true);
+        const afterNode = ReadDiagramFromCrdt(docNode)!.Document;
+        expect(afterNode.Nodes.find((n) => n.ID === 'n-intake')).toBeUndefined();
+        expect(afterNode.Annotations?.find((a) => a.ID === 'ann-on-node')?.Anchor).toBeUndefined();
+        expect(afterNode.Annotations?.find((a) => a.ID === 'ann-on-edge')?.Anchor).toBeUndefined();
+        expect(afterNode.Annotations?.find((a) => a.ID === 'ann-on-group')?.Anchor?.ElementID).toBe('grp-tasting');
+        expect(ValidateDiagramCrdt(docNode).Valid).toBe(true);
+        docNode.destroy();
+
+        // 2. delete-edge detaches annotation anchored to the removed edge
+        const docEdge = new Y.Doc();
+        PopulateDiagramCrdt(docEdge, base, { Origin: 'seed' });
+        const delEdgeRes = ApplyDiagramOperationsToCrdt(docEdge, [{ Kind: 'delete-edge', EdgeID: 'e-extra' }]);
+        expect(delEdgeRes.Applied).toBe(true);
+        expect(ReadDiagramFromCrdt(docEdge)!.Document.Annotations?.find((a) => a.ID === 'ann-on-edge')?.Anchor).toBeUndefined();
+        expect(ValidateDiagramCrdt(docEdge).Valid).toBe(true);
+        docEdge.destroy();
+
+        // 3. delete-group with DeleteMembers: true detaches group-, member-node-, and cascaded-edge-anchored annotations
+        const docGrp = new Y.Doc();
+        PopulateDiagramCrdt(docGrp, base, { Origin: 'seed' });
+        const delGrpRes = ApplyDiagramOperationsToCrdt(docGrp, [{ Kind: 'delete-group', GroupID: 'grp-tasting', DeleteMembers: true }]);
+        expect(delGrpRes.Applied).toBe(true);
+        const afterGrp = ReadDiagramFromCrdt(docGrp)!.Document;
+        expect(afterGrp.Annotations?.find((a) => a.ID === 'ann-on-group')?.Anchor).toBeUndefined();
+        expect(afterGrp.Annotations?.find((a) => a.ID === 'ann-on-node')?.Anchor).toBeUndefined();
+        expect(afterGrp.Annotations?.find((a) => a.ID === 'ann-on-edge')?.Anchor).toBeUndefined();
+        expect(ValidateDiagramCrdt(docGrp).Valid).toBe(true);
+        docGrp.destroy();
+
+        // 4. delete-annotation detaches annotations anchored to the removed annotation
+        const docAnn = new Y.Doc();
+        PopulateDiagramCrdt(docAnn, base, { Origin: 'seed' });
+        const delAnnRes = ApplyDiagramOperationsToCrdt(docAnn, [{ Kind: 'delete-annotation', AnnotationID: 'ann-on-node' }]);
+        expect(delAnnRes.Applied).toBe(true);
+        expect(ReadDiagramFromCrdt(docAnn)!.Document.Annotations?.find((a) => a.ID === 'ann-on-ann')?.Anchor).toBeUndefined();
+        expect(ValidateDiagramCrdt(docAnn).Valid).toBe(true);
+        docAnn.destroy();
+
+        // 5. ExtractDiagramMetaRecord exposes every DIAGRAM_META_MUTABLE_KEYS field including Metadata and SemanticModel (F-2)
+        const withMeta = createIcfSampleDiagram();
+        withMeta.Metadata = { Reviewed: true, Budget: 12000 };
+        withMeta.SemanticModel = { Kind: 'flowchart', Directions: {} };
+        const extracted = ExtractDiagramMetaRecord(withMeta);
+        expect(DIAGRAM_META_MUTABLE_KEYS).toContain('Metadata');
+        expect(DIAGRAM_META_MUTABLE_KEYS).toContain('SemanticModel');
+        expect(extracted['Metadata']).toEqual({ Reviewed: true, Budget: 12000 });
+        expect(extracted['SemanticModel']).toEqual({ Kind: 'flowchart', Directions: {} });
+    });
+
+    it('parses browser document segment IDs and maps rendered Markdown selections across bold/links/code back to balanced raw slices (Cycle 3 Repair F-3)', () => {
+        expect(ParseBrowserDocumentSegmentId('paragraph-3')).toEqual({ Kind: 'paragraph', StartLine: 3 });
+        expect(ParseBrowserDocumentSegmentId('heading-1-q3-overview')).toEqual({
+            Kind: 'heading',
+            StartLine: 1,
+            Slug: 'q3-overview',
+        });
+        expect(ParseBrowserDocumentSegmentId('list-9')).toEqual({ Kind: 'list', StartLine: 9 });
+        expect(ParseBrowserDocumentSegmentId('blk-3')).toBeNull();
+
+        expect(
+            ResolveRenderedMarkdownQuoteToRawSlice('**Q3 revenue** grew by 14% across ICF regions.', 'Q3 revenue grew')
+        ).toBe('**Q3 revenue** grew');
+
+        expect(
+            ResolveRenderedMarkdownQuoteToRawSlice(
+                'Review the [ICF Q3 report](https://icf.example/q3_final) for details.',
+                'the ICF Q3 report for'
+            )
+        ).toBe('the [ICF Q3 report](https://icf.example/q3_final) for');
+
+        expect(
+            ResolveRenderedMarkdownQuoteToRawSlice(
+                'See [**Q3 revenue** summary](https://icf.example/q3) now.',
+                'Q3 revenue summary now'
+            )
+        ).toBe('[**Q3 revenue** summary](https://icf.example/q3) now');
+
+        expect(
+            ResolveRenderedMarkdownQuoteToRawSlice(
+                'Use `score_flight_v1` and **bold *italic*** notes.',
+                'score_flight_v1 and bold italic notes'
+            )
+        ).toBe('`score_flight_v1` and **bold *italic*** notes');
+
+        expect(
+            ResolveRenderedMarkdownQuoteToRawSlice('**Q3 revenue** grew.', 'nonexistent phrase')
+        ).toBeNull();
     });
 });

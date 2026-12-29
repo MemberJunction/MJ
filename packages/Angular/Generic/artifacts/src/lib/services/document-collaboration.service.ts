@@ -182,6 +182,8 @@ const COMMIT_ARTIFACT_INLINE_EDIT_MUTATION = `
       Success
       VersionID
       VersionNumber
+      SuggestionSaved
+      SuggestionError
       ErrorMessage
     }
   }
@@ -222,6 +224,8 @@ const EXECUTE_ANCHORED_COMMENT_AGENT_MENTION_MUTATION = `
       UpdatedContent
       VersionID
       VersionNumber
+      SuggestionSaved
+      SuggestionError
       ErrorMessage
     }
   }
@@ -487,6 +491,8 @@ export interface ServerCommitInlineEditPayload {
   Success: boolean;
   VersionID?: string | null;
   VersionNumber?: number | null;
+  SuggestionSaved?: boolean | null;
+  SuggestionError?: string | null;
   ErrorMessage?: string | null;
 }
 
@@ -498,6 +504,8 @@ export interface ServerAnchoredCommentAgentMentionPayload {
   UpdatedContent?: string | null;
   VersionID?: string | null;
   VersionNumber?: number | null;
+  SuggestionSaved?: boolean | null;
+  SuggestionError?: string | null;
   ErrorMessage?: string | null;
 }
 
@@ -3780,6 +3788,8 @@ export class DocumentCollaborationService implements OnDestroy {
     UpdatedContent?: string;
     VersionID?: string;
     VersionNumber?: number;
+    SuggestionSaved?: boolean;
+    SuggestionError?: string;
     ErrorMessage?: string;
   }> {
     const provider = resolveDefaultMetadataProvider(providerOverride);
@@ -3810,6 +3820,8 @@ export class DocumentCollaborationService implements OnDestroy {
         UpdatedContent: payload.UpdatedContent ?? undefined,
         VersionID: payload.VersionID ?? undefined,
         VersionNumber: typeof payload.VersionNumber === 'number' ? payload.VersionNumber : undefined,
+        SuggestionSaved: typeof payload.SuggestionSaved === 'boolean' ? payload.SuggestionSaved : undefined,
+        SuggestionError: payload.SuggestionError ?? undefined,
         ErrorMessage: payload.ErrorMessage ?? undefined,
       };
     } catch (err) {
@@ -3842,6 +3854,8 @@ export class DocumentCollaborationService implements OnDestroy {
     UpdatedContent?: string;
     VersionID?: string;
     VersionNumber?: number;
+    SuggestionSaved?: boolean;
+    SuggestionError?: string;
     ErrorMessage?: string;
   }> {
     const res = await this.ExecuteAnchoredCommentAgentMention(

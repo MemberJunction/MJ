@@ -70,10 +70,13 @@ const DEFAULT_REPAIRED_ANNOTATION_WIDTH = 180; // Deterministic fallback width f
 const DEFAULT_REPAIRED_ANNOTATION_HEIGHT = 80; // Deterministic fallback height for incomplete Yjs undo annotation rows
 const UNDO_DELETED_ROWS_META_KEY = 'mjDiagramDeletedRows';
 const DIAGRAM_UNDO_REPAIR_ORIGIN = 'diagram-undo-repair';
-const UNSAFE_KEYS = new Set<string>(['__proto__', 'constructor', 'prototype']);
-const ALLOWED_SET_META_KEYS = new Set<string>([
+/** Exhaustive list of mutable `diagramMeta` keys accepted by `set-meta` and tracked in target hashes (§2.4.1, §2.6). */
+export const DIAGRAM_META_MUTABLE_KEYS = [
     'Title', 'Description', 'Direction', 'DefaultRouting', 'GridSize', 'Theme', 'Preset', 'SemanticModel', 'Metadata',
-]);
+] as const;
+
+const UNSAFE_KEYS = new Set<string>(['__proto__', 'constructor', 'prototype']);
+const ALLOWED_SET_META_KEYS = new Set<string>(DIAGRAM_META_MUTABLE_KEYS);
 const ATOMIC_STRING_FIELDS = new Set<string>([
     'ID', 'Title', 'Description', 'Name', 'Label', 'Subtitle', 'Text', 'StatusMessage', 'Kind', 'Type',
     'Icon', 'AccentColor', 'Color', 'PageID', 'LayerID', 'GroupID', 'ParentGroupID', 'SourceNodeID',
@@ -297,9 +300,10 @@ function syncCollectionMap<TItem extends { ID: string }>(
     return changed;
 }
 
-function extractDiagramMetaRecord(doc: DiagramDocument): Record<string, unknown> {
+/** Extracts the canonical `diagramMeta` key/value record from a DiagramDocument (single source of truth for codec & target hashing). */
+export function ExtractDiagramMetaRecord(doc: DiagramDocument): Record<string, unknown> {
     const meta: Record<string, unknown> = { SchemaVersion: DIAGRAM_SCHEMA_VERSION, ID: doc.ID };
-    for (const k of ['Title', 'Description', 'Direction', 'DefaultRouting', 'GridSize', 'Theme', 'Preset', 'SemanticModel', 'Metadata'] as const) {
+    for (const k of DIAGRAM_META_MUTABLE_KEYS) {
         if (doc[k] !== undefined) meta[k] = doc[k];
     }
     return meta;
@@ -329,7 +333,7 @@ export function PopulateDiagramCrdt(
     const baseline = options?.BaselineDocument != null ? parseDiagramInput(options.BaselineDocument) : null;
     const preserve = baseline !== null && options?.PreserveConcurrentAdditions !== false;
     const apply = (): void => {
-        syncRecordIntoYMap(doc.getMap<unknown>(DIAGRAM_META_MAP), extractDiagramMetaRecord(parsed), baseline ? extractDiagramMetaRecord(baseline) : null, preserve);
+        syncRecordIntoYMap(doc.getMap<unknown>(DIAGRAM_META_MAP), ExtractDiagramMetaRecord(parsed), baseline ? ExtractDiagramMetaRecord(baseline) : null, preserve);
         syncCollectionMap(doc, DIAGRAM_PAGES_MAP, parsed.Pages ?? [], baseline ? (baseline.Pages ?? []) : null, preserve);
         syncCollectionMap(doc, DIAGRAM_LAYERS_MAP, parsed.Layers ?? [], baseline ? (baseline.Layers ?? []) : null, preserve);
         syncCollectionMap(doc, DIAGRAM_NODES_MAP, parsed.Nodes, baseline ? baseline.Nodes : null, preserve);
@@ -756,7 +760,7 @@ export function ComputeDiagramContentChanges(before: DiagramDocument, after: Dia
     diffList(before.Edges, after.Edges);
     diffList(before.Groups, after.Groups);
     diffList(before.Annotations, after.Annotations);
-    const metaChanged = CanonicalDiagramJsonStringify(extractDiagramMetaRecord(before)) !== CanonicalDiagramJsonStringify(extractDiagramMetaRecord(after));
+    const metaChanged = CanonicalDiagramJsonStringify(ExtractDiagramMetaRecord(before)) !== CanonicalDiagramJsonStringify(ExtractDiagramMetaRecord(after));
     return {
         ChangedIDs: Array.from(changed).sort(compareOrdinal),
         RemovedIDs: Array.from(removed).sort(compareOrdinal),
@@ -882,6 +886,17 @@ function applyDeleteLayerOp(doc: DiagramDocument, layerId: string): void {
     doc.Layers = layers.filter((l) => !DiagramIdsEqual(l.ID, layerId));
 }
 
+function detachMatchingAnnotationAnchors(
+    doc: DiagramDocument,
+    predicate: (anchor: DiagramAnchor) => boolean
+): void {
+    for (const ann of doc.Annotations ?? []) {
+        if (ann.Anchor && predicate(ann.Anchor)) {
+            delete ann.Anchor;
+        }
+    }
+}
+
 function applySingleOp(doc: DiagramDocument, op: DiagramCrdtOperation): void {
     const shapeCheck = ValidateDiagramCrdtOperationShape(op);
     if (!shapeCheck.Valid) throw new Error(shapeCheck.Error ?? 'Invalid diagram operation.');
@@ -892,26 +907,70 @@ function applySingleOp(doc: DiagramDocument, op: DiagramCrdtOperation): void {
         case 'upsert-layer': doc.Layers ??= []; upsertById(doc.Layers, CloneDiagramValue(op.Layer)); return;
         case 'delete-layer': applyDeleteLayerOp(doc, op.LayerID); return;
         case 'upsert-node': upsertById(doc.Nodes, CloneDiagramValue(op.Node)); return;
-        case 'delete-node':
+        case 'delete-node': {
             doc.Nodes = doc.Nodes.filter((n) => !DiagramIdsEqual(n.ID, op.NodeID));
-            if (op.CascadeEdges !== false) doc.Edges = doc.Edges.filter((e) => !DiagramIdsEqual(e.SourceNodeID, op.NodeID) && !DiagramIdsEqual(e.TargetNodeID, op.NodeID));
+            const removedEdgeIds = new DiagramIdSet();
+            if (op.CascadeEdges !== false) {
+                const keptEdges: DiagramEdge[] = [];
+                for (const e of doc.Edges) {
+                    if (DiagramIdsEqual(e.SourceNodeID, op.NodeID) || DiagramIdsEqual(e.TargetNodeID, op.NodeID)) {
+                        removedEdgeIds.Add(e.ID);
+                    } else {
+                        keptEdges.push(e);
+                    }
+                }
+                doc.Edges = keptEdges;
+            }
+            detachMatchingAnnotationAnchors(
+                doc,
+                (a) =>
+                    (a.Kind === 'node' && DiagramIdsEqual(a.ElementID, op.NodeID)) ||
+                    (a.Kind === 'edge' && removedEdgeIds.Has(a.ElementID))
+            );
             return;
+        }
         case 'upsert-edge': upsertById(doc.Edges, CloneDiagramValue(op.Edge)); return;
-        case 'delete-edge': doc.Edges = doc.Edges.filter((e) => !DiagramIdsEqual(e.ID, op.EdgeID)); return;
+        case 'delete-edge':
+            doc.Edges = doc.Edges.filter((e) => !DiagramIdsEqual(e.ID, op.EdgeID));
+            detachMatchingAnnotationAnchors(doc, (a) => a.Kind === 'edge' && DiagramIdsEqual(a.ElementID, op.EdgeID));
+            return;
         case 'upsert-group': upsertById(doc.Groups, CloneDiagramValue(op.Group)); return;
-        case 'delete-group':
+        case 'delete-group': {
             doc.Groups = doc.Groups.filter((g) => !DiagramIdsEqual(g.ID, op.GroupID));
+            const removedNodeIds = new DiagramIdSet();
+            const removedEdgeIds = new DiagramIdSet();
             if (op.DeleteMembers) {
-                const memberIds = new DiagramIdSet(doc.Nodes.filter((n) => DiagramIdsEqual(n.GroupID, op.GroupID)).map((n) => n.ID));
-                doc.Nodes = doc.Nodes.filter((n) => !memberIds.Has(n.ID));
-                doc.Edges = doc.Edges.filter((e) => !memberIds.Has(e.SourceNodeID) && !memberIds.Has(e.TargetNodeID));
+                for (const n of doc.Nodes) {
+                    if (DiagramIdsEqual(n.GroupID, op.GroupID)) removedNodeIds.Add(n.ID);
+                }
+                doc.Nodes = doc.Nodes.filter((n) => !removedNodeIds.Has(n.ID));
+                const keptEdges: DiagramEdge[] = [];
+                for (const e of doc.Edges) {
+                    if (removedNodeIds.Has(e.SourceNodeID) || removedNodeIds.Has(e.TargetNodeID)) {
+                        removedEdgeIds.Add(e.ID);
+                    } else {
+                        keptEdges.push(e);
+                    }
+                }
+                doc.Edges = keptEdges;
             } else {
                 for (const n of doc.Nodes) if (DiagramIdsEqual(n.GroupID, op.GroupID)) n.GroupID = null;
             }
             for (const g of doc.Groups) if (DiagramIdsEqual(g.ParentGroupID, op.GroupID)) g.ParentGroupID = null;
+            detachMatchingAnnotationAnchors(
+                doc,
+                (a) =>
+                    (a.Kind === 'group' && DiagramIdsEqual(a.ElementID, op.GroupID)) ||
+                    (a.Kind === 'node' && removedNodeIds.Has(a.ElementID)) ||
+                    (a.Kind === 'edge' && removedEdgeIds.Has(a.ElementID))
+            );
             return;
+        }
         case 'upsert-annotation': doc.Annotations ??= []; upsertById(doc.Annotations, CloneDiagramValue(op.Annotation)); return;
-        case 'delete-annotation': doc.Annotations = (doc.Annotations ?? []).filter((a) => !DiagramIdsEqual(a.ID, op.AnnotationID)); return;
+        case 'delete-annotation':
+            doc.Annotations = (doc.Annotations ?? []).filter((a) => !DiagramIdsEqual(a.ID, op.AnnotationID));
+            detachMatchingAnnotationAnchors(doc, (a) => a.Kind === 'annotation' && DiagramIdsEqual(a.ElementID, op.AnnotationID));
+            return;
     }
 }
 

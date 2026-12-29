@@ -75,6 +75,7 @@ function buildInMemoryProvider(options: {
     failVersionSave?: boolean;
 }) {
     const workingStates = new Map<string, string>();
+    const savedConversationDetails: Array<{ ConversationID: string; Role: string; Message: string }> = [];
     const versionsByArtifact = new Map<
         string,
         Array<{ ID: string; ArtifactID: string; VersionNumber: number; Content: string; Configuration: string | null }>
@@ -178,6 +179,27 @@ function buildInMemoryProvider(options: {
                     },
                 };
             }
+            if (entityName === 'MJ: Conversation Details') {
+                return {
+                    ID: '',
+                    ConversationID: '',
+                    UserID: '',
+                    AgentID: '',
+                    Role: '',
+                    Message: '',
+                    Status: '',
+                    NewRecord() {},
+                    MarkServerAuthoredReply() {},
+                    async Save() {
+                        savedConversationDetails.push({
+                            ConversationID: this.ConversationID,
+                            Role: this.Role,
+                            Message: this.Message,
+                        });
+                        return true;
+                    },
+                };
+            }
             return {
                 NewRecord() {},
                 MarkServerAuthoredReply() {},
@@ -186,7 +208,7 @@ function buildInMemoryProvider(options: {
         }) as IMetadataProvider['GetEntityObject'],
     } as unknown as IMetadataProvider;
 
-    return { provider, versionsByArtifact, workingStates };
+    return { provider, versionsByArtifact, workingStates, savedConversationDetails };
 }
 
 describe('GraphQL schema-level tests for ReviewArtifactSuggestion (F-3), Workflow capability negotiation (F-6), read-only proposals (F-5), and text-backed types (F-2)', () => {
@@ -1052,5 +1074,273 @@ describe('GraphQL schema-level tests for ReviewArtifactSuggestion (F-3), Workflo
         expect(payload.VersionNumber).toBeNull();
         expect(payload.VersionSaveError).toMatch(/Simulated version save failure/i);
         expect(payload.ErrorMessage).toMatch(/Simulated version save failure/i);
+    });
+
+    it('maps browser paragraph-N / heading-N segment IDs and bold/link-crossing or duplicate quotes in Docs @agent suggest, and persists agent replies with explicit suggestion errors on failure (Cycle 3 Repair F-3)', async () => {
+        vi.spyOn(AIEngineBase, 'GetProviderInstance').mockReturnValue({
+            Config: vi.fn().mockResolvedValue(undefined),
+            Agents: [{ ID: 'agent-icf-docs', Name: 'ICFDocsAdvisor', Status: 'Active' }],
+            CanUserRunAgent: vi.fn().mockResolvedValue(true),
+        } as unknown as AIEngineBase);
+
+        const DOC_ARTIFACT_ID = 'dd660000-6666-4666-8666-666666666666';
+        const CONV_BOLD_ID = 'cc440000-4444-4444-8444-444444444444';
+        const CONV_LINK_ID = 'cc550000-5555-4555-8555-555555555555';
+        const CONV_DUP_ID = 'cc660000-6666-4666-8666-666666666666';
+        const CONV_FAIL_ID = 'cc770000-7777-4777-8777-777777777777';
+
+        const docsMarkdown = [
+            '# ICF Q3 Sponsorship Brief',
+            '',
+            '**Q3 revenue** grew by 14% after Claire Dubois opened [the artisan tier](https://icf.example/artisan).',
+            '',
+            'Judges must sign before release.',
+            '',
+            'Judges must sign before release.',
+        ].join('\n');
+
+        const MENTION_SUGGEST = `
+            mutation DocsSuggest(
+                $artifactId: String!
+                $agentHandle: String!
+                $agentMode: String!
+                $commentBody: String!
+                $anchorQuote: String
+                $conversationId: String
+            ) {
+                ExecuteAnchoredCommentAgentMention(
+                    artifactId: $artifactId
+                    agentHandle: $agentHandle
+                    agentMode: $agentMode
+                    commentBody: $commentBody
+                    anchorQuote: $anchorQuote
+                    conversationId: $conversationId
+                ) {
+                    Success
+                    ReplyBody
+                    UpdatedContent
+                    SuggestionSaved
+                    SuggestionError
+                    ErrorMessage
+                }
+            }
+        `;
+        const REVIEW_ACCEPT = `
+            mutation DocsReview($artifactId: String!, $suggestionId: String!, $decision: String!) {
+                ReviewArtifactSuggestion(artifactId: $artifactId, suggestionId: $suggestionId, decision: $decision) {
+                    Success
+                    Status
+                    ErrorCode
+                    ErrorMessage
+                }
+            }
+        `;
+
+        const db = buildInMemoryProvider({
+            artifacts: {
+                [DOC_ARTIFACT_ID]: { Type: 'Markdown Document', Content: docsMarkdown },
+            },
+            conversations: {
+                [CONV_BOLD_ID]: {
+                    ID: CONV_BOLD_ID,
+                    LinkedRecordID: DOC_ARTIFACT_ID,
+                    AnchorKey: 'paragraph-3',
+                    AnchorMetadata: JSON.stringify({ blockId: 'paragraph-3', quote: 'Q3 revenue grew' }),
+                },
+                [CONV_LINK_ID]: {
+                    ID: CONV_LINK_ID,
+                    LinkedRecordID: DOC_ARTIFACT_ID,
+                    AnchorKey: 'paragraph-3',
+                    AnchorMetadata: JSON.stringify({ label: 'Paragraph 3', quote: 'opened the artisan tier', status: 'Open' }),
+                },
+                [CONV_DUP_ID]: {
+                    ID: CONV_DUP_ID,
+                    LinkedRecordID: DOC_ARTIFACT_ID,
+                    AnchorKey: 'paragraph-7',
+                    AnchorMetadata: JSON.stringify({ blockId: 'paragraph-7', quote: 'Judges must sign before release.' }),
+                },
+            },
+        });
+        ArtifactCollaborationServer.Instance.SetMetadataProviderOverride(db.provider);
+
+        const runAgentSpy = vi.spyOn(AgentRunner.prototype, 'RunAgent');
+
+        // 1. Bold-crossing quote (`Q3 revenue grew` over `**Q3 revenue** grew`) anchored with browser `paragraph-3`
+        runAgentSpy.mockResolvedValueOnce({
+            success: true,
+            payload: { reply: 'Tighten phrasing for the Q3 brief.', replacement: '**Q3 revenue** expanded' },
+            agentRun: { ID: 'run-doc-bold', Status: 'Completed' },
+        } as never);
+        const boldRes = await graphql({
+            schema,
+            source: MENTION_SUGGEST,
+            variableValues: {
+                artifactId: DOC_ARTIFACT_ID,
+                agentHandle: 'ICFDocsAdvisor',
+                agentMode: 'suggest',
+                commentBody: '@ICFDocsAdvisor tighten this phrase',
+                anchorQuote: 'Q3 revenue grew',
+                conversationId: CONV_BOLD_ID,
+            },
+            contextValue: makeContext(claireOwner, db.provider),
+        });
+        expect(boldRes.errors).toBeUndefined();
+        const boldData = boldRes.data?.['ExecuteAnchoredCommentAgentMention'] as {
+            Success: boolean;
+            ReplyBody?: string;
+            SuggestionSaved?: boolean;
+            ErrorMessage?: string;
+        };
+        expect(boldData.Success, boldData.ErrorMessage).toBe(true);
+        expect(boldData.SuggestionSaved).toBe(true);
+        expect(boldData.ReplyBody).toBe('Tighten phrasing for the Q3 brief.');
+
+        const boldSuggs = (JSON.parse(db.versionsByArtifact.get(DOC_ARTIFACT_ID)!.slice(-1)[0]!.Configuration ?? '{}') as {
+            suggestions: Array<{ SuggestionID: string; BlockID?: string; Anchor?: { blockId?: string }; OriginalSlice?: string }>;
+        }).suggestions;
+        expect(boldSuggs).toHaveLength(1);
+        expect(boldSuggs[0]!.Anchor?.blockId).toBe('blk-2');
+        expect(boldSuggs[0]!.OriginalSlice).toBe('**Q3 revenue** grew');
+
+        // Accept bold-crossing suggestion -> replaces ONLY `**Q3 revenue** grew`, preserving link & rest of paragraph!
+        const acceptBold = await graphql({
+            schema,
+            source: REVIEW_ACCEPT,
+            variableValues: { artifactId: DOC_ARTIFACT_ID, suggestionId: boldSuggs[0]!.SuggestionID, decision: 'accept' },
+            contextValue: makeContext(claireOwner, db.provider),
+        });
+        expect((acceptBold.data?.['ReviewArtifactSuggestion'] as { Success: boolean }).Success).toBe(true);
+        const contentAfterBold = db.versionsByArtifact.get(DOC_ARTIFACT_ID)!.slice(-1)[0]!.Content;
+        expect(contentAfterBold).toContain('**Q3 revenue** expanded by 14% after Claire Dubois opened [the artisan tier](https://icf.example/artisan).');
+
+        // 2. Link-crossing quote (`opened the artisan tier` over `opened [the artisan tier](https://icf.example/artisan)`) via `AnchorKey: 'paragraph-3'`
+        runAgentSpy.mockResolvedValueOnce({
+            success: true,
+            payload: { reply: 'Clarify sponsorship launch verb.', replacement: 'launched [the artisan tier](https://icf.example/artisan)' },
+            agentRun: { ID: 'run-doc-link', Status: 'Completed' },
+        } as never);
+        const linkRes = await graphql({
+            schema,
+            source: MENTION_SUGGEST,
+            variableValues: {
+                artifactId: DOC_ARTIFACT_ID,
+                agentHandle: 'ICFDocsAdvisor',
+                agentMode: 'suggest',
+                commentBody: '@ICFDocsAdvisor strengthen launch verb',
+                anchorQuote: 'opened the artisan tier',
+                conversationId: CONV_LINK_ID,
+            },
+            contextValue: makeContext(claireOwner, db.provider),
+        });
+        const linkData = linkRes.data?.['ExecuteAnchoredCommentAgentMention'] as { Success: boolean; SuggestionSaved?: boolean; ErrorMessage?: string };
+        expect(linkData.Success, linkData.ErrorMessage).toBe(true);
+        expect(linkData.SuggestionSaved).toBe(true);
+        const linkSuggs = (JSON.parse(db.versionsByArtifact.get(DOC_ARTIFACT_ID)!.slice(-1)[0]!.Configuration ?? '{}') as {
+            suggestions: Array<{ SuggestionID: string; OriginalSlice?: string; Status?: string }>;
+        }).suggestions;
+        const linkSugg = linkSuggs.find((s) => s.Status === 'Pending')!;
+        expect(linkSugg.OriginalSlice).toBe('opened [the artisan tier](https://icf.example/artisan)');
+
+        const acceptLink = await graphql({
+            schema,
+            source: REVIEW_ACCEPT,
+            variableValues: { artifactId: DOC_ARTIFACT_ID, suggestionId: linkSugg.SuggestionID, decision: 'accept' },
+            contextValue: makeContext(claireOwner, db.provider),
+        });
+        expect((acceptLink.data?.['ReviewArtifactSuggestion'] as { Success: boolean }).Success).toBe(true);
+        expect(db.versionsByArtifact.get(DOC_ARTIFACT_ID)!.slice(-1)[0]!.Content).toContain(
+            'Claire Dubois launched [the artisan tier](https://icf.example/artisan).'
+        );
+
+        // 3. Duplicate quote present in BOTH paragraph-5 (blk-3) and paragraph-7 (blk-4), anchored specifically to `paragraph-7`
+        runAgentSpy.mockResolvedValueOnce({
+            success: true,
+            payload: { reply: 'Distinguish final sign-off paragraph.', replacement: 'Stewards must countersign before release.' },
+            agentRun: { ID: 'run-doc-dup', Status: 'Completed' },
+        } as never);
+        const dupRes = await graphql({
+            schema,
+            source: MENTION_SUGGEST,
+            variableValues: {
+                artifactId: DOC_ARTIFACT_ID,
+                agentHandle: 'ICFDocsAdvisor',
+                agentMode: 'suggest',
+                commentBody: '@ICFDocsAdvisor clarify second sign-off sentence',
+                anchorQuote: 'Judges must sign before release.',
+                conversationId: CONV_DUP_ID,
+            },
+            contextValue: makeContext(claireOwner, db.provider),
+        });
+        const dupData = dupRes.data?.['ExecuteAnchoredCommentAgentMention'] as { Success: boolean; SuggestionSaved?: boolean; ErrorMessage?: string };
+        expect(dupData.Success, dupData.ErrorMessage).toBe(true);
+        expect(dupData.SuggestionSaved).toBe(true);
+        const dupSugg = (JSON.parse(db.versionsByArtifact.get(DOC_ARTIFACT_ID)!.slice(-1)[0]!.Configuration ?? '{}') as {
+            suggestions: Array<{ SuggestionID: string; BlockID?: string; Anchor?: { blockId?: string }; Status?: string }>;
+        }).suggestions.find((s) => s.Status === 'Pending')!;
+        expect(dupSugg.Anchor?.blockId).toBe('blk-4');
+
+        const acceptDup = await graphql({
+            schema,
+            source: REVIEW_ACCEPT,
+            variableValues: { artifactId: DOC_ARTIFACT_ID, suggestionId: dupSugg.SuggestionID, decision: 'accept' },
+            contextValue: makeContext(claireOwner, db.provider),
+        });
+        expect((acceptDup.data?.['ReviewArtifactSuggestion'] as { Success: boolean }).Success).toBe(true);
+        const afterDup = db.versionsByArtifact.get(DOC_ARTIFACT_ID)!.slice(-1)[0]!.Content;
+        expect(afterDup).toContain('Judges must sign before release.\n\nStewards must countersign before release.');
+
+        await ArtifactCollaborationServer.Instance.Shutdown();
+
+        // 4. When suggestion persistence fails, the completed AI reply is STILL persisted to MJ: Conversation Details AND returned alongside explicit SuggestionSaved=false + SuggestionError!
+        const failDb = buildInMemoryProvider({
+            artifacts: { [DOC_ARTIFACT_ID]: { Type: 'Markdown Document', Content: docsMarkdown } },
+            conversations: {
+                [CONV_FAIL_ID]: {
+                    ID: CONV_FAIL_ID,
+                    LinkedRecordID: DOC_ARTIFACT_ID,
+                    AnchorKey: 'paragraph-3',
+                    AnchorMetadata: JSON.stringify({ blockId: 'paragraph-3', quote: 'Q3 revenue grew' }),
+                },
+            },
+            failVersionSave: true,
+        });
+        ArtifactCollaborationServer.Instance.SetMetadataProviderOverride(failDb.provider);
+        runAgentSpy.mockResolvedValueOnce({
+            success: true,
+            payload: { reply: 'Keep this valuable Q3 narrative advice.', replacement: '**Q3 revenue** surged' },
+            agentRun: { ID: 'run-doc-fail-save', Status: 'Completed' },
+        } as never);
+        const failRes = await graphql({
+            schema,
+            source: MENTION_SUGGEST,
+            variableValues: {
+                artifactId: DOC_ARTIFACT_ID,
+                agentHandle: 'ICFDocsAdvisor',
+                agentMode: 'suggest',
+                commentBody: '@ICFDocsAdvisor suggest stronger verb',
+                anchorQuote: 'Q3 revenue grew',
+                conversationId: CONV_FAIL_ID,
+            },
+            contextValue: makeContext(claireOwner, failDb.provider),
+        });
+        expect(failRes.errors).toBeUndefined();
+        const failPayload = failRes.data?.['ExecuteAnchoredCommentAgentMention'] as {
+            Success: boolean;
+            ReplyBody?: string;
+            UpdatedContent?: string | null;
+            SuggestionSaved?: boolean;
+            SuggestionError?: string;
+            ErrorMessage?: string;
+        };
+        expect(failPayload.Success).toBe(false);
+        expect(failPayload.ReplyBody).toBe('Keep this valuable Q3 narrative advice.');
+        expect(failPayload.UpdatedContent).toBeNull();
+        expect(failPayload.SuggestionSaved).toBe(false);
+        expect(failPayload.SuggestionError).toMatch(/Simulated version save failure/i);
+        expect(failDb.savedConversationDetails).toContainEqual({
+            ConversationID: CONV_FAIL_ID,
+            Role: 'AI',
+            Message: 'Keep this valuable Q3 narrative advice.',
+        });
     });
 });

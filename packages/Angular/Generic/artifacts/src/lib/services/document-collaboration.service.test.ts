@@ -720,6 +720,34 @@ describe('DocumentCollaborationService — Round 2 Review (Blocker 1, Blocker 3,
       anchorQuote: 'target quote',
       conversationId: 'conv-thread-42',
     });
+    expect(mutationDoc).toContain('SuggestionSaved');
+    expect(mutationDoc).toContain('SuggestionError');
+
+    // Surfaces ReplyBody alongside explicit SuggestionSaved=false and SuggestionError on partial failure (F-3)
+    executeSpy.mockResolvedValueOnce({
+      ExecuteAnchoredCommentAgentMention: {
+        Success: false,
+        AgentHandle: 'Sage',
+        AgentMode: 'suggest',
+        ReplyBody: 'Completed agent advice preserved.',
+        SuggestionSaved: false,
+        SuggestionError: 'Version persistence failed.',
+        ErrorMessage: 'Version persistence failed.',
+      },
+    });
+    const partialFail = await service.DispatchAnchoredCommentAgentMention(
+      'art-1',
+      'Sage',
+      'suggest',
+      '@Sage suggest wording',
+      'Q3 revenue grew',
+      gqlProvider,
+      'conv-thread-42',
+    );
+    expect(partialFail.Success).toBe(false);
+    expect(partialFail.ReplyMessage).toBe('Completed agent advice preserved.');
+    expect(partialFail.SuggestionSaved).toBe(false);
+    expect(partialFail.SuggestionError).toBe('Version persistence failed.');
   });
 
   it('R7: flapping WebSocket that opens and closes before initial sync still caps at MAX_RECONNECT_ATTEMPTS, and structured ErrorCode sets LiveSyncUnavailable', async () => {

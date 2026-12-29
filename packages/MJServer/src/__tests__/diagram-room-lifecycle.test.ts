@@ -336,6 +336,14 @@ describe('PR1-S26: Diagram room lifecycle, ticket capabilities, cold mutation, c
         expect(room!.Doc.getMap(DIAGRAM_NODES_MAP).size).toBe(2);
 
         room!.Doc.transact(() => { room!.Doc.getMap(DIAGRAM_NODES_MAP).delete('n-evidence'); }, 'remote');
+        // Inside the undo window, compaction saves clean materialized JSON while retaining raw orphan edges for peer undo (F-1)
+        const duringWindow = await server.CompactRoomToArtifactVersion(DIAGRAM_ARTIFACT_ID, ownerUser);
+        expect(duringWindow.Saved).toBe(true);
+        expect(room!.Doc.getMap('edges').size).toBe(1);
+        expect(ImportDiagramFromJson(db.versions[db.versions.length - 1].Content).Edges).toHaveLength(0);
+
+        // Once the undo window elapses, the compaction lease holder cleans up raw orphan rows with server-repair origin
+        room!.DiagramRepairEligibleAtMs = Date.now() - 1;
         const origins: unknown[] = [];
         room!.Doc.on('update', (_u, origin) => origins.push(origin));
         const compacted = await server.CompactRoomToArtifactVersion(DIAGRAM_ARTIFACT_ID, ownerUser);
@@ -2330,5 +2338,398 @@ describe('PR1-S26: Diagram room lifecycle, ticket capabilities, cold mutation, c
         expect(dbFailRes.VersionSaved).toBe(false);
         expect(dbFailRes.VersionID).toBeUndefined();
         expect(dbFailRes.VersionSaveError).toMatch(/DB deadlock while persisting version row/i);
+    });
+
+    it('includes Metadata and SemanticModel in set-meta suggestion target hashes so concurrent edits return STALE_REVISION (Cycle 3 Repair F-2)', async () => {
+        const makeMetaDiagram = () => {
+            const d = makeBaseDiagram();
+            d.Groups.push({
+                ID: 'grp-meta',
+                Kind: 'group',
+                Label: 'Governance',
+                Position: { X: 40, Y: 20 },
+                Size: { Width: 300, Height: 220 },
+                PageID: 'page-1',
+                LayerID: 'layer-1',
+            });
+            d.Metadata = { Reviewed: false, Budget: 1000 };
+            d.SemanticModel = { Kind: 'flowchart', Directions: { 'grp-meta': 'TB' } };
+            return d;
+        };
+
+        // 1. Concurrent Metadata edit invalidates a set-meta suggestion targeting Metadata
+        const metaArtId = 'bb460000-0000-4000-8000-000000000046';
+        const baseMetaJson = ExportDiagramToJson(makeMetaDiagram(), false);
+        const dbMeta = createInMemoryStorage(baseMetaJson, undefined, null, { artifactId: metaArtId, artifactType: 'Diagram' });
+        server.SetMetadataProviderOverride(dbMeta.provider);
+        const roomMeta = await server.GetOrCreateRoom(metaArtId, ownerUser, dbMeta.provider);
+
+        const metaOp = { Kind: 'set-meta' as const, Changes: { Metadata: { Reviewed: true, Budget: 2500 } } };
+        const propMeta = await server.ApplyServerSuggestionProposal({
+            ArtifactID: metaArtId,
+            User: readOnlyUser,
+            Provider: dbMeta.provider,
+            SuggestionRecord: {
+                SuggestionID: 'sugg-meta-1',
+                Domain: 'diagram',
+                ArtifactID: metaArtId,
+                Status: 'Pending',
+                ProposedReplacement: JSON.stringify(metaOp),
+            },
+        });
+        expect(propMeta.Success).toBe(true);
+
+        const peerMetaDoc = ImportDiagramFromJson(ReconstructDiagramJsonFromCrdt(roomMeta!.Doc)!);
+        peerMetaDoc.Metadata = { Reviewed: true, Budget: 9999 };
+        PopulateDiagramCrdt(roomMeta!.Doc, peerMetaDoc, { Origin: 'remote' });
+
+        const staleMeta = await server.ApplyServerReviewTransaction({
+            ArtifactID: metaArtId,
+            SuggestionID: 'sugg-meta-1',
+            Decision: 'accept',
+            User: ownerUser,
+            Provider: dbMeta.provider,
+        });
+        expect(staleMeta.Success).toBe(false);
+        expect(staleMeta.ErrorCode).toBe('STALE_REVISION');
+        expect(ImportDiagramFromJson(ReconstructDiagramJsonFromCrdt(roomMeta!.Doc)!).Metadata).toEqual({
+            Reviewed: true,
+            Budget: 9999,
+        });
+
+        // 2. Concurrent SemanticModel edit invalidates a set-meta suggestion targeting SemanticModel
+        const semArtId = 'bb470000-0000-4000-8000-000000000047';
+        const dbSem = createInMemoryStorage(baseMetaJson, undefined, null, { artifactId: semArtId, artifactType: 'Diagram' });
+        server.SetMetadataProviderOverride(dbSem.provider);
+        const roomSem = await server.GetOrCreateRoom(semArtId, ownerUser, dbSem.provider);
+
+        const semOp = { Kind: 'set-meta' as const, Changes: { SemanticModel: { Kind: 'flowchart' as const, Directions: { 'grp-meta': 'LR' as const } } } };
+        const propSem = await server.ApplyServerSuggestionProposal({
+            ArtifactID: semArtId,
+            User: readOnlyUser,
+            Provider: dbSem.provider,
+            SuggestionRecord: {
+                SuggestionID: 'sugg-sem-1',
+                Domain: 'diagram',
+                ArtifactID: semArtId,
+                Status: 'Pending',
+                ProposedReplacement: JSON.stringify(semOp),
+            },
+        });
+        expect(propSem.Success).toBe(true);
+
+        const peerSemDoc = ImportDiagramFromJson(ReconstructDiagramJsonFromCrdt(roomSem!.Doc)!);
+        peerSemDoc.SemanticModel = {
+            Kind: 'state',
+            States: { 'n-evidence': { Kind: 'state' } },
+            Transitions: [],
+        };
+        PopulateDiagramCrdt(roomSem!.Doc, peerSemDoc, { Origin: 'remote' });
+
+        const staleSem = await server.ApplyServerReviewTransaction({
+            ArtifactID: semArtId,
+            SuggestionID: 'sugg-sem-1',
+            Decision: 'accept',
+            User: ownerUser,
+            Provider: dbSem.provider,
+        });
+        expect(staleSem.Success).toBe(false);
+        expect(staleSem.ErrorCode).toBe('STALE_REVISION');
+        expect(ImportDiagramFromJson(ReconstructDiagramJsonFromCrdt(roomSem!.Doc)!).SemanticModel).toEqual({
+            Kind: 'state',
+            States: { 'n-evidence': { Kind: 'state' } },
+            Transitions: [],
+        });
+    });
+
+    it('re-resolves shifted positional blk-N text suggestions on insert/delete above while rejecting genuine edits and ambiguous duplicates (Cycle 3 Repair F-4)', () => {
+        const docLib = new DocumentToolLibrary();
+        const baseMarkdown = [
+            '# ICF Judging Standards',
+            '',
+            'Preamble authored by Claire Dubois.',
+            '',
+            'Judges must sign before release.',
+            '',
+            'Stewards archive the blind tasting ledger.',
+        ].join('\n');
+
+        expect(docLib.ParseLogicalBlocks(baseMarkdown)[2]!.blockId).toBe('blk-3');
+        expect(docLib.ParseLogicalBlocks(baseMarkdown)[3]!.blockId).toBe('blk-4');
+
+        // Stamp a slice suggestion on blk-3 and a whole-block suggestion on blk-4
+        const seedDoc = new Y.Doc();
+        seedDoc.getText('content').insert(0, baseMarkdown);
+        const stampedSlice = ValidateAndStampSuggestionForRoom({
+            RoomKind: 'text',
+            Doc: seedDoc,
+            LiveContent: baseMarkdown,
+            SuggestionRecord: {
+                SuggestionID: 'sugg-shift-blk3',
+                Domain: 'document',
+                Anchor: { domain: 'document', blockId: 'blk-3' },
+                OriginalSlice: 'must sign',
+                ProposedReplacement: 'must countersign',
+                Status: 'Pending',
+            },
+        });
+        expect(stampedSlice.Ok).toBe(true);
+
+        const stampedWhole = ValidateAndStampSuggestionForRoom({
+            RoomKind: 'text',
+            Doc: seedDoc,
+            LiveContent: baseMarkdown,
+            SuggestionRecord: {
+                SuggestionID: 'sugg-shift-blk4',
+                Domain: 'document',
+                Anchor: { domain: 'document', blockId: 'blk-4' },
+                OriginalSlice: '',
+                ProposedReplacement: 'Stewards seal and archive the blind tasting ledger.',
+                Status: 'Pending',
+            },
+        });
+        expect(stampedWhole.Ok).toBe(true);
+        seedDoc.destroy();
+
+        const runAccept = (liveContent: string, record: Record<string, unknown>) => {
+            const doc = new Y.Doc();
+            doc.transact(() => {
+                doc.getText('content').insert(0, liveContent);
+                doc.getMap<string>(COLLAB_SUGGESTIONS_ROOT).set(String(record['SuggestionID']), JSON.stringify(record));
+            }, 'seed');
+            const res = ExecuteServerReviewTransactionOnDoc(doc, {
+                RoomKind: 'text',
+                SuggestionID: String(record['SuggestionID']),
+                Decision: 'accept',
+                ReviewerUserID: ownerUser.ID,
+                IsOwner: true,
+                CurrentContent: liveContent,
+            });
+            const after = doc.getText('content').toString();
+            doc.destroy();
+            return { res, after };
+        };
+
+        // 1. Insert unrelated paragraph ABOVE blk-3 -> old blk-3 shifts to blk-4 -> accept SUCCEEDS!
+        const insertedAbove = [
+            '# ICF Judging Standards',
+            '',
+            'Newly inserted board charter notice.',
+            '',
+            'Preamble authored by Claire Dubois.',
+            '',
+            'Judges must sign before release.',
+            '',
+            'Stewards archive the blind tasting ledger.',
+        ].join('\n');
+        const insertRes = runAccept(insertedAbove, stampedSlice.Record!);
+        expect(insertRes.res.Success).toBe(true);
+        expect(insertRes.after).toContain('Newly inserted board charter notice.');
+        expect(insertRes.after).toContain('Judges must countersign before release.');
+
+        // 2. Delete unrelated paragraph ABOVE blk-3 (and blk-4 shifts to blk-3 so blk-4 no longer exists!) -> BOTH succeed!
+        const deletedAbove = [
+            '# ICF Judging Standards',
+            '',
+            'Judges must sign before release.',
+            '',
+            'Stewards archive the blind tasting ledger.',
+        ].join('\n');
+        const deleteRes = runAccept(deletedAbove, stampedSlice.Record!);
+        expect(deleteRes.res.Success).toBe(true);
+        expect(deleteRes.after).toContain('Judges must countersign before release.');
+
+        const deleteWholeRes = runAccept(deletedAbove, stampedWhole.Record!);
+        expect(deleteWholeRes.res.Success).toBe(true);
+        expect(deleteWholeRes.after).toContain('Stewards seal and archive the blind tasting ledger.');
+
+        // 3. Genuine edit to target blk-3 -> 0 matching hashed blocks -> STALE_REVISION!
+        const targetEdited = baseMarkdown.replace(
+            'Judges must sign before release.',
+            'Judges must sign promptly before release.'
+        );
+        const editedRes = runAccept(targetEdited, stampedSlice.Record!);
+        expect(editedRes.res.Success).toBe(false);
+        expect(editedRes.res.ErrorCode).toBe('STALE_REVISION');
+        expect(editedRes.after).toBe(targetEdited);
+
+        // 4. Shifted target with TWO identical copies -> ambiguous (> 1 match) -> STALE_REVISION!
+        const ambiguousShift = [
+            '# ICF Judging Standards',
+            '',
+            'Inserted notice above.',
+            '',
+            'Preamble authored by Claire Dubois.',
+            '',
+            'Judges must sign before release.',
+            '',
+            'Judges must sign before release.',
+        ].join('\n');
+        const ambigRes = runAccept(ambiguousShift, stampedSlice.Record!);
+        expect(ambigRes.res.Success).toBe(false);
+        expect(ambigRes.res.ErrorCode).toBe('STALE_REVISION');
+        expect(ambigRes.after).toBe(ambiguousShift);
+    });
+
+    it('proposes and accepts delete-node / delete-edge / delete-group / delete-annotation with anchored annotations and detects concurrent annotation changes (Cycle 3 Repair F-5)', async () => {
+        const makeAnnotatedDiagram = () => {
+            const d = makeBaseDiagram();
+            d.Groups.push({
+                ID: 'grp-review',
+                Kind: 'group',
+                Label: 'Review Stage',
+                Position: { X: 40, Y: 20 },
+                Size: { Width: 300, Height: 260 },
+                PageID: 'page-1',
+                LayerID: 'layer-1',
+            });
+            d.Nodes[0].GroupID = 'grp-review';
+            d.Annotations = [
+                {
+                    ID: 'ann-node',
+                    Kind: 'callout',
+                    Text: 'Verify Claire Dubois flight sign-off',
+                    Position: { X: 320, Y: 40 },
+                    Size: { Width: 180, Height: 70 },
+                    PageID: 'page-1',
+                    LayerID: 'layer-1',
+                    Anchor: { Kind: 'node', PageID: 'page-1', ElementID: 'n-evidence' },
+                },
+                {
+                    ID: 'ann-edge',
+                    Kind: 'sticky',
+                    Text: 'Escalation link note',
+                    Position: { X: 320, Y: 130 },
+                    Size: { Width: 180, Height: 70 },
+                    PageID: 'page-1',
+                    LayerID: 'layer-1',
+                    Anchor: { Kind: 'edge', PageID: 'page-1', ElementID: 'e-1' },
+                },
+            ];
+            return d;
+        };
+
+        // 1. Propose + accept delete-node with both a node-anchored and an edge-anchored annotation
+        const artOk = 'bb480000-0000-4000-8000-000000000048';
+        const dbOk = createInMemoryStorage(ExportDiagramToJson(makeAnnotatedDiagram(), false), undefined, null, {
+            artifactId: artOk,
+            artifactType: 'Diagram',
+        });
+        server.SetMetadataProviderOverride(dbOk.provider);
+        const roomOk = await server.GetOrCreateRoom(artOk, ownerUser, dbOk.provider);
+
+        const propDelNode = await server.ApplyServerSuggestionProposal({
+            ArtifactID: artOk,
+            User: readOnlyUser,
+            Provider: dbOk.provider,
+            SuggestionRecord: {
+                SuggestionID: 'sugg-del-node-ann',
+                Domain: 'diagram',
+                ArtifactID: artOk,
+                Status: 'Pending',
+                ProposedReplacement: JSON.stringify({ Kind: 'delete-node', NodeID: 'n-evidence', CascadeEdges: true }),
+            },
+        });
+        expect(propDelNode.Success, propDelNode.ErrorMessage).toBe(true);
+
+        const acceptDelNode = await server.ApplyServerReviewTransaction({
+            ArtifactID: artOk,
+            SuggestionID: 'sugg-del-node-ann',
+            Decision: 'accept',
+            User: ownerUser,
+            Provider: dbOk.provider,
+        });
+        expect(acceptDelNode.Success, acceptDelNode.ErrorMessage).toBe(true);
+        const afterDoc = ImportDiagramFromJson(ReconstructDiagramJsonFromCrdt(roomOk!.Doc)!);
+        expect(afterDoc.Nodes.find((n) => n.ID === 'n-evidence')).toBeUndefined();
+        expect(afterDoc.Annotations?.find((a) => a.ID === 'ann-node')?.Anchor).toBeUndefined();
+        expect(afterDoc.Annotations?.find((a) => a.ID === 'ann-node')?.Text).toBe('Verify Claire Dubois flight sign-off');
+        expect(afterDoc.Annotations?.find((a) => a.ID === 'ann-edge')?.Anchor).toBeUndefined();
+
+        // 2. Concurrent edit to an affected anchored annotation between propose and accept -> STALE_REVISION!
+        const artStale = 'bb490000-0000-4000-8000-000000000049';
+        const dbStale = createInMemoryStorage(ExportDiagramToJson(makeAnnotatedDiagram(), false), undefined, null, {
+            artifactId: artStale,
+            artifactType: 'Diagram',
+        });
+        server.SetMetadataProviderOverride(dbStale.provider);
+        const roomStale = await server.GetOrCreateRoom(artStale, ownerUser, dbStale.provider);
+
+        const propStale = await server.ApplyServerSuggestionProposal({
+            ArtifactID: artStale,
+            User: readOnlyUser,
+            Provider: dbStale.provider,
+            SuggestionRecord: {
+                SuggestionID: 'sugg-del-node-ann-stale',
+                Domain: 'diagram',
+                ArtifactID: artStale,
+                Status: 'Pending',
+                ProposedReplacement: JSON.stringify({ Kind: 'delete-node', NodeID: 'n-evidence', CascadeEdges: true }),
+            },
+        });
+        expect(propStale.Success).toBe(true);
+
+        const editedAnnDoc = ImportDiagramFromJson(ReconstructDiagramJsonFromCrdt(roomStale!.Doc)!);
+        editedAnnDoc.Annotations!.find((a) => a.ID === 'ann-node')!.Text = 'Updated critical audit remark';
+        PopulateDiagramCrdt(roomStale!.Doc, editedAnnDoc, { Origin: 'remote' });
+
+        const staleRes = await server.ApplyServerReviewTransaction({
+            ArtifactID: artStale,
+            SuggestionID: 'sugg-del-node-ann-stale',
+            Decision: 'accept',
+            User: ownerUser,
+            Provider: dbStale.provider,
+        });
+        expect(staleRes.Success).toBe(false);
+        expect(staleRes.ErrorCode).toBe('STALE_REVISION');
+        expect(ImportDiagramFromJson(ReconstructDiagramJsonFromCrdt(roomStale!.Doc)!).Nodes.find((n) => n.ID === 'n-evidence')).toBeDefined();
+
+        // 3. Concurrent addition of a new annotation anchored to the target edge -> STALE_REVISION!
+        const artEdgeAnn = 'bb500000-0000-4000-8000-000000000050';
+        const dbEdge = createInMemoryStorage(ExportDiagramToJson(makeBaseDiagram(), false), undefined, null, {
+            artifactId: artEdgeAnn,
+            artifactType: 'Diagram',
+        });
+        server.SetMetadataProviderOverride(dbEdge.provider);
+        const roomEdge = await server.GetOrCreateRoom(artEdgeAnn, ownerUser, dbEdge.provider);
+
+        const propDelEdge = await server.ApplyServerSuggestionProposal({
+            ArtifactID: artEdgeAnn,
+            User: readOnlyUser,
+            Provider: dbEdge.provider,
+            SuggestionRecord: {
+                SuggestionID: 'sugg-del-edge-ann',
+                Domain: 'diagram',
+                ArtifactID: artEdgeAnn,
+                Status: 'Pending',
+                ProposedReplacement: JSON.stringify({ Kind: 'delete-edge', EdgeID: 'e-1' }),
+            },
+        });
+        expect(propDelEdge.Success).toBe(true);
+
+        const withNewAnn = ImportDiagramFromJson(ReconstructDiagramJsonFromCrdt(roomEdge!.Doc)!);
+        withNewAnn.Annotations = [
+            {
+                ID: 'ann-new-on-edge',
+                Kind: 'sticky',
+                Text: 'Peer added note on e-1',
+                Position: { X: 280, Y: 120 },
+                Size: { Width: 160, Height: 60 },
+                PageID: 'page-1',
+                LayerID: 'layer-1',
+                Anchor: { Kind: 'edge', PageID: 'page-1', ElementID: 'e-1' },
+            },
+        ];
+        PopulateDiagramCrdt(roomEdge!.Doc, withNewAnn, { Origin: 'remote' });
+
+        const staleEdgeRes = await server.ApplyServerReviewTransaction({
+            ArtifactID: artEdgeAnn,
+            SuggestionID: 'sugg-del-edge-ann',
+            Decision: 'accept',
+            User: ownerUser,
+            Provider: dbEdge.provider,
+        });
+        expect(staleEdgeRes.Success).toBe(false);
+        expect(staleEdgeRes.ErrorCode).toBe('STALE_REVISION');
     });
 });
