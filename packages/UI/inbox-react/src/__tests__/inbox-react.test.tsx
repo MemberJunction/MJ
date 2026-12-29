@@ -409,4 +409,121 @@ describe('@memberjunction/inbox-react (L1R wrappers over @memberjunction/inbox-c
     rerender(<MJInboxThreadDetail Thread={hydrated} LoadingThread={false} />);
     expect(container.querySelector('[data-testid="inbox-thread-loading-skeleton"]')).toBeNull();
   });
+
+  it('supports L1R React parity: Compose From account selector dynamic fields, smart recipient autocomplete, outbound attachments, and zero duplicate floating queued toast', async () => {
+    const data = makeData();
+    data.ChannelTypes[0]!.Capabilities = {
+      ...data.ChannelTypes[0]!.Capabilities,
+      SupportsOutboundAttachments: true,
+      MaxAttachmentSizeBytes: 10 * 1024 * 1024,
+      MaxAttachmentCount: 5,
+    };
+    data.ChannelTypes.push({
+      ID: 'ch-collab',
+      Name: 'MJ Collaboration',
+      DisplayName: 'MJ Collaboration',
+      DriverClass: 'MJCollaboration',
+      Category: 'FirstParty',
+      AuthMode: 'Native',
+      Icon: 'fa-solid fa-comments',
+      IsActive: true,
+      Capabilities: {
+        Shape: 'Conversation',
+        ConversationModel: 'chat-stream',
+        SupportedReplyModes: ['reply'],
+        SupportsRecipientEditing: false,
+        SupportsSubjectEditing: false,
+        SupportsRichHtml: false,
+        SupportsThreads: true,
+        SupportsAttachments: true,
+        SupportsOutboundAttachments: false,
+        SupportsNewConversation: true,
+        ReadStateMode: 'Bidirectional',
+        CachePolicy: 'EncryptedBodyCache',
+        ExternalAudienceAware: false,
+      },
+    });
+    data.Accounts.push({
+      ID: 'acct-collab',
+      ChannelTypeID: 'ch-collab',
+      ChannelTypeName: 'MJ Collaboration',
+      DriverClass: 'MJCollaboration',
+      Category: 'FirstParty',
+      DisplayLabel: 'ICF Collaboration Chat',
+      AddressOrHandle: 'claire@icf.example',
+      AccountScope: 'Personal',
+      HealthStatus: 'Healthy',
+      IsActive: true,
+    });
+
+    const searchSpy = vi.fn(async () => [
+      {
+        ID: 'cand-icf-1',
+        Name: 'Henri Delacroix',
+        Address: 'henri.delacroix@icf.example',
+        Organization: 'ICF Cellar',
+        IsExternal: false,
+        Source: 'Recent' as const,
+        Frequency: 7,
+      },
+    ]);
+    const sendReplySpy = vi.fn(async () => ({
+      Success: true,
+      ThreadID: 't-1',
+      MessageID: 'm-queued-no-toast',
+      OutboxState: 'Queued' as const,
+      OutboxSendsAt: new Date(Date.now() + 10_000).toISOString(),
+    }));
+
+    const cancelSpy = vi.fn(async () => true);
+
+    const { container, getByTestId } = render(
+      <MJInboxWorkspace
+        Data={data}
+        LayoutPrefs={{ AlwaysShowEmailComposer: true }}
+        Callbacks={{
+          OnSearchRecipients: searchSpy,
+          OnSendReply: sendReplySpy,
+          OnCancelUndoOutbox: cancelSpy,
+        }}
+      />,
+    );
+
+    // 1. Compose modal From selector adapts dynamically by provider capabilities
+    fireEvent.click(getByTestId('inbox-compose-btn'));
+    expect(container.querySelector('[data-testid="inbox-compose-attach-btn"]')).not.toBeNull();
+    expect(container.querySelector('[data-testid="inbox-compose-subject"]')).not.toBeNull();
+    expect(container.querySelector('[data-testid="inbox-compose-cc-bcc-row"]')).not.toBeNull();
+    expect(container.querySelector('[data-testid="inbox-compose-provider-mode"]')?.textContent).toBe('Email');
+
+    // Smart autocomplete with Recent pill + Enter selection
+    const toInput = getByTestId('inbox-compose-to-input') as HTMLInputElement;
+    fireEvent.input(toInput, { target: { value: 'henri' } });
+    await vi.waitFor(() => {
+      expect(searchSpy).toHaveBeenCalledWith('henri', 'acct-1');
+      expect(container.querySelector('.mj-inbox-suggest-source')?.textContent).toBe('Recent');
+    });
+    fireEvent.keyDown(toInput, { key: 'Enter' });
+    expect(container.querySelector('[data-testid="inbox-compose-chip-to-henri.delacroix@icf.example"]')).not.toBeNull();
+
+    // Switching From selector to chat-stream account hides Cc/Bcc, Subject, Attach button, and updates mode pill to Chat
+    const acctSelect = getByTestId('inbox-compose-account-select') as HTMLSelectElement;
+    fireEvent.change(acctSelect, { target: { value: 'acct-collab' } });
+    expect(container.querySelector('[data-testid="inbox-compose-provider-mode"]')?.textContent).toBe('Chat');
+    expect(container.querySelector('[data-testid="inbox-compose-cc-bcc-row"]')).toBeNull();
+    expect(container.querySelector('[data-testid="inbox-compose-subject"]')).toBeNull();
+    expect(container.querySelector('[data-testid="inbox-compose-attach-btn"]')).toBeNull();
+    fireEvent.click(getByTestId('inbox-compose-cancel-btn'));
+
+    // 2. Thread reply composer exposes Attach button and sending queues inline card WITHOUT duplicate floating queued toast
+    expect(container.querySelector('[data-testid="inbox-composer-attach-btn"]')).not.toBeNull();
+    const replyArea = getByTestId('inbox-composer-textarea') as HTMLTextAreaElement;
+    fireEvent.input(replyArea, { target: { value: 'ICF reply with clean inline Undo only.' } });
+    fireEvent.click(getByTestId('inbox-composer-send-btn'));
+    await vi.waitFor(() => {
+      expect(sendReplySpy).toHaveBeenCalledTimes(1);
+    });
+    expect(container.querySelector('[data-testid="inbox-outbox-toast"]')).toBeNull();
+    expect(container.querySelector('[data-testid="inbox-queued-undo-m-queued-no-toast"]')).not.toBeNull();
+  });
 });

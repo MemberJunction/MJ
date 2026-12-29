@@ -4,6 +4,8 @@
  */
 
 export * from './dom-helpers.js';
+export * from './attachment-dropzone.js';
+export * from './recipient-autocomplete.js';
 export * from './context-menu.controller.js';
 export * from './chat-html-sanitizer.js';
 export * from './thread-list.controller.js';

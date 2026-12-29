@@ -4957,7 +4957,9 @@ export class MJInboxThreadDetailController {
     body.append(CreateEl(doc, 'strong', undefined, title), CreateEl(doc, 'span', undefined, detail));
     banner.appendChild(body);
 
-    if (message.OutboxState === 'Queued' && this.options.OnCancelQueuedMessage) {
+    const sendsAtMs = message.OutboxSendsAt ? Date.parse(message.OutboxSendsAt) : Number.NaN;
+    const isWindowElapsed = Number.isFinite(sendsAtMs) && sendsAtMs <= Date.now();
+    if (message.OutboxState === 'Queued' && !isWindowElapsed && this.options.OnCancelQueuedMessage) {
       const isCancelling = (this.options.CancellingOutboxMessageIDs ?? []).some((id) =>
         InboxIdsEqual(id, message.ID),
       );
