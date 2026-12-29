@@ -208,4 +208,6 @@ if (loaded.Success && loaded.Output?.Success) {
 
 ### Unified Inbox Reference Integration
 
+The rail ranks context for a whole thread. [Semantic mentions](INBOX_SEMANTIC_MENTIONS_GUIDE.md) additionally require an authorized, exact anchor in a specific message. Inline feedback uses the link ID so the server can verify the occurrence and update its personal graph edge atomically. The Inbox bridge invalidates the rail after success, including when a previous load is still in flight.
+
 Unified Inbox mounts `MJRelatedContextPanelController` automatically in its right-rail inspector via `InboxRelatedContextBridge` (`packages/UI/inbox-core/src/dom/inbox-related-context.bridge.ts`) and wires `Graph.GetRelatedContext`, `Graph.ConfirmRelatedContext`, and `Graph.DismissRelatedContext` through `InboxRemoteDataAdapter` (`packages/Angular/Generic/inbox-workspace/src/lib/inbox-remote-adapter.ts`).

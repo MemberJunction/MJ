@@ -23,6 +23,8 @@ import {
 import { PIIProtectionEngine } from '@memberjunction/pii-protection';
 import { EscapeSQLString, RegisterClass, UUIDsEqual } from '@memberjunction/global';
 
+import { SEMANTIC_SPAN_RESOLVER_ID } from '../registries/semantic-span-types.js';
+
 const INBOX_THREADS_ENTITY = 'MJ: Inbox Threads';
 const INBOX_MESSAGES_ENTITY = 'MJ: Inbox Messages';
 const INBOX_ENTITY_LINKS_ENTITY = 'MJ: Inbox Entity Links';
@@ -34,7 +36,6 @@ const MAX_LEXICAL_TERMS = 8; // Keyword tokens extracted for SQL LIKE fallback o
 const MIN_LEXICAL_TERM_LEN = 3; // Ignores 1-2 character noise tokens during lexical thread recall
 const MAX_OWN_THREAD_CANDIDATES = 12; // Bounded Stage 1 recall pool from caller's private Inbox threads
 const OWN_THREAD_BASE_SCORE = 0.65; // Baseline Stage 1 score for matching own-Inbox threads before Decision Model rerank
-const MAX_LINKED_RECORDS_SCAN = 50; // Caps already-linked entity rows fetched for deduplication and graph seeds
 
 /**
  * Unified Inbox plugin for MJ's generalized Graph Engine (`BaseGraphContributor`).
@@ -113,6 +114,7 @@ export class InboxGraphContributor extends BaseGraphContributor {
     const seedNodes: GraphNodeRef[] = [{ EntityName: INBOX_THREADS_ENTITY, RecordID: threadId }];
     const alreadyLinkedKeys: string[] = [];
     for (const link of links) {
+      if (link.State !== 'Confirmed' && UUIDsEqual(link.ResolverID, SEMANTIC_SPAN_RESOLVER_ID)) continue;
       const entityName = link.TargetEntity?.trim();
       const recordId = link.TargetRecordID?.trim();
       if (!entityName || !recordId) continue;
@@ -250,13 +252,12 @@ export class InboxGraphContributor extends BaseGraphContributor {
     rv: RunView,
     threadId: string,
     contextUser: UserInfo,
-  ): Promise<Array<Pick<MJInboxEntityLinkEntity, 'TargetEntity' | 'TargetRecordID' | 'State'>>> {
-    const res = await rv.RunView<Pick<MJInboxEntityLinkEntity, 'TargetEntity' | 'TargetRecordID' | 'State'>>(
+  ): Promise<Array<Pick<MJInboxEntityLinkEntity, 'TargetEntity' | 'TargetRecordID' | 'State' | 'ResolverID'>>> {
+    const res = await rv.RunView<Pick<MJInboxEntityLinkEntity, 'TargetEntity' | 'TargetRecordID' | 'State' | 'ResolverID'>>(
       {
         EntityName: INBOX_ENTITY_LINKS_ENTITY,
         ExtraFilter: `ThreadID = '${EscapeSQLString(threadId)}' AND State IN ('Confirmed', 'Active')`,
-        Fields: ['TargetEntity', 'TargetRecordID', 'State'],
-        MaxRows: MAX_LINKED_RECORDS_SCAN,
+        Fields: ['TargetEntity', 'TargetRecordID', 'State', 'ResolverID'],
         ResultType: 'simple',
       },
       contextUser,

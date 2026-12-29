@@ -40,6 +40,14 @@ export * from './operations/inbox-remote-operations.js';
 export * from './actions/inbox-actions.js';
 export * from './actions/triage-workflow-actions.js';
 export * from './graph/inbox-graph-contributor.js';
+export * from './registries/semantic-span-types.js';
+export * from './registries/semantic-span-entity-resolver.js';
+export * from './registries/semantic-mention-recall.js';
+export * from './ai/semantic-span-extraction.js';
+export * from './ai/semantic-span-decision.js';
+export * from './engine/inbox-semantic-link-service.js';
+
+import { SemanticSpanEntityResolver } from './registries/semantic-span-entity-resolver.js';
 
 import { RegisterInboxZeroBypassRlsGuard } from '@memberjunction/core-entities-server';
 import { RegisterInboxAgentBindingEntityGuard } from './entities/inbox-agent-binding-entity-guard.js';
@@ -80,6 +88,7 @@ export function LoadInboxServer(): void {
   RegisterInboxZeroBypassRlsGuard();
   RegisterInboxGraphContributor();
   void InboxGraphContributor;
+  void SemanticSpanEntityResolver;
   void SearchInboxMessagesAction;
   void GetInboxThreadAction;
   void DraftInboxReplyAction;

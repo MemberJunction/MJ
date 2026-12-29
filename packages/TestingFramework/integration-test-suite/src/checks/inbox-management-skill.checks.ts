@@ -194,7 +194,7 @@ async function resolveInboxAdminUser(ctx: IntegrationCheckContext): Promise<User
     return (await WellKnownUserSource.Instance.GetSystemUser(ctx.Provider)) ?? ctx.User;
 }
 
-async function createSeededInboxThreadAndMessage(
+export async function CreateSeededInboxThreadAndMessage(
     ctx: IntegrationCheckContext,
     owner: UserInfo,
     opts: {
@@ -278,7 +278,7 @@ async function deleteInboxMessageAndApproval(
     await m.Delete();
 }
 
-async function deleteInboxDataForAccount(
+export async function DeleteInboxDataForAccount(
     ctx: IntegrationCheckContext,
     accountId: string,
     ownerId: string,
@@ -1094,7 +1094,7 @@ export const InboxManagementSkillChecks: NamedCheck[] = [
                 Assert(await oauthAcct.Save(), `Failed saving OAuth Inbox Account: ${oauthAcct.LatestResult?.CompleteMessage ?? ''}`);
                 oauthAccountId = oauthAcct.ID;
 
-                const seededB = await createSeededInboxThreadAndMessage(ctx, fx.UserB, {
+                const seededB = await CreateSeededInboxThreadAndMessage(ctx, fx.UserB, {
                     AccountID: oauthAccountId,
                     ProviderThreadID: `it252-oauth-thr-${fx.Marker}`,
                     ProviderMessageID: `it252-oauth-msg-${fx.Marker}`,
@@ -1188,7 +1188,7 @@ export const InboxManagementSkillChecks: NamedCheck[] = [
                     }
                 }
                 if (oauthAccountId) {
-                    await deleteInboxDataForAccount(ctx, oauthAccountId, fx.UserB.ID);
+                    await DeleteInboxDataForAccount(ctx, oauthAccountId, fx.UserB.ID);
                 }
                 if (ucaId) {
                     const delUca = await ctx.Provider.GetEntityObject<MJUserConnectedAccountEntity>(
@@ -1285,7 +1285,7 @@ IntegrationCheckRegistry.Instance.RegisterLifecycle(INBOX_MANAGEMENT_SKILL_BUNDL
                 sysUser,
             );
             for (const sa of staleAccts.Success ? staleAccts.Results : []) {
-                await deleteInboxDataForAccount(ctx, sa.ID, sa.OwnerUserID ?? sysUser.ID);
+                await DeleteInboxDataForAccount(ctx, sa.ID, sa.OwnerUserID ?? sysUser.ID);
             }
             await staleCt.Delete();
         }
@@ -1337,7 +1337,7 @@ IntegrationCheckRegistry.Instance.RegisterLifecycle(INBOX_MANAGEMENT_SKILL_BUNDL
             const teamsAcct = await makeAcct(teamsCt!.ID, `IT252 Teams Ops Chat ${marker}`);
             const localAcct = await makeAcct(localCt.ID, `IT252 Local Source ${marker}`);
 
-            const emailSeed = await createSeededInboxThreadAndMessage(ctx, userA, {
+            const emailSeed = await CreateSeededInboxThreadAndMessage(ctx, userA, {
                 AccountID: emailAcct.ID,
                 ProviderThreadID: `it252-email-thr-${marker}`,
                 ProviderMessageID: `it252-email-msg-${marker}`,
@@ -1352,7 +1352,7 @@ IntegrationCheckRegistry.Instance.RegisterLifecycle(INBOX_MANAGEMENT_SKILL_BUNDL
                 TriagePriority: 'High',
             });
 
-            const teamsSeed = await createSeededInboxThreadAndMessage(ctx, userA, {
+            const teamsSeed = await CreateSeededInboxThreadAndMessage(ctx, userA, {
                 AccountID: teamsAcct.ID,
                 ProviderThreadID: `it252-teams-thr-${marker}`,
                 ProviderMessageID: `it252-teams-msg-${marker}`,
@@ -1367,7 +1367,7 @@ IntegrationCheckRegistry.Instance.RegisterLifecycle(INBOX_MANAGEMENT_SKILL_BUNDL
                 TriagePriority: 'Normal',
             });
 
-            const localSeed = await createSeededInboxThreadAndMessage(ctx, userA, {
+            const localSeed = await CreateSeededInboxThreadAndMessage(ctx, userA, {
                 AccountID: localAcct.ID,
                 ProviderThreadID: `it252-local-thr-${marker}`,
                 ProviderMessageID: `it252-local-msg-${marker}`,
@@ -1419,7 +1419,7 @@ IntegrationCheckRegistry.Instance.RegisterLifecycle(INBOX_MANAGEMENT_SKILL_BUNDL
         } catch (err) {
             for (const acct of createdAccountIds) {
                 try {
-                    await deleteInboxDataForAccount(ctx, acct.Id, acct.OwnerId);
+                    await DeleteInboxDataForAccount(ctx, acct.Id, acct.OwnerId);
                 } catch { /* best-effort partial setup cleanup */ }
             }
             if (agentRunId) {
@@ -1453,7 +1453,7 @@ IntegrationCheckRegistry.Instance.RegisterLifecycle(INBOX_MANAGEMENT_SKILL_BUNDL
         // 1. Delete Inbox accounts & child threads/messages/links/approval requests
         for (const accountId of [fx.EmailAccountAId, fx.TeamsAccountAId, fx.LocalAccountAId]) {
             try {
-                await deleteInboxDataForAccount(ctx, accountId, fx.UserA.ID);
+                await DeleteInboxDataForAccount(ctx, accountId, fx.UserA.ID);
             } catch { /* best-effort teardown */ }
         }
 

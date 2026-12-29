@@ -1,3 +1,4 @@
+import { AllowedSemanticRelations, SemanticRelationEvidence, type SemanticSpanMetadataV1 } from '../registries/semantic-span-types.js';
 import { createHmac, timingSafeEqual } from 'node:crypto';
 
 /** Length of prefix/suffix context captured in a W3C TextQuoteAnchor. */
@@ -28,6 +29,7 @@ export interface InboxRecipient {
  * source canonical body so anchors survive message edits via {@link ReanchorTextQuote}.
  */
 export interface TextQuoteAnchor {
+  SemanticSpan?: SemanticSpanMetadataV1;
   Exact: string;
   Prefix: string;
   Suffix: string;
@@ -405,4 +407,38 @@ export function UnsealOpaqueKey(prefix: string, token: string, secret: string): 
     return null;
   }
   return decoded.slice(expectedPrefix.length);
+}
+
+function isMember<T extends string>(value: unknown, choices: readonly T[]): value is T {
+  return typeof value === 'string' && choices.some(choice => choice === value);
+}
+
+/** Only project known V1 fields. The body HMAC does not authenticate arbitrary selector metadata. */
+export function ParseSemanticSpanMetadata(raw: unknown): SemanticSpanMetadataV1 | null {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
+  const { Version, TargetKind, RelationType, EvidenceKind, Rationale, SourceLanes } = raw as Record<string, unknown>;
+  if (Version !== 1 ||
+      !isMember(TargetKind, ['CanonConcept', 'SharedGraphConcept', 'EntityRecord', 'Artifact', 'TrackedFile',
+        'ExternalStorageFile', 'PersonalMemory', 'OwnPrivateItem']) ||
+      !isMember(RelationType, AllowedSemanticRelations(TargetKind)) ||
+      EvidenceKind !== SemanticRelationEvidence[RelationType].EvidenceKind) return null;
+  const result: SemanticSpanMetadataV1 = { Version, TargetKind, RelationType, EvidenceKind: SemanticRelationEvidence[RelationType].EvidenceKind };
+  if (Rationale !== undefined && Rationale !== null && (typeof Rationale !== 'string' || /[\r\n<>]/u.test(Rationale))) return null;
+  const lanes = SourceLanes === undefined ? undefined : parseSourceLanes(SourceLanes);
+  if (lanes === null) return null;
+  return {
+    ...result,
+    ...(Rationale !== undefined ? { Rationale: typeof Rationale === 'string' ? Rationale : null } : {}),
+    ...(lanes ? { SourceLanes: lanes } : {}),
+  };
+}
+
+function parseSourceLanes(value: unknown): string[] | null {
+  if (!Array.isArray(value)) return null;
+  const lanes: string[] = [];
+  for (const lane of value) {
+    if (!isMember(lane, ['Vector', 'FullText', 'Entity', 'Storage', 'Graph', 'PersonalGraph', 'ContributorPrivate'])) return null;
+    lanes.push(lane);
+  }
+  return lanes;
 }

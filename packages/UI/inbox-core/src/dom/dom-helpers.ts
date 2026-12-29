@@ -4,6 +4,7 @@
  * and sandboxed HTML iframe builder.
  */
 
+import { MountSemanticEmailFrame, type SemanticEmailMentions } from './semantic-email-frame-bridge.js';
 import { LiftDarkModeHtmlColors } from '../engines/email-dark-mode.engine.js';
 import {
   AddNoReferrerToEmailImages,
@@ -454,6 +455,8 @@ function readHostThemeToken(doc: Document, tokenName: string, fallback: string):
 
 /** Options controlling theme-aware & privacy-aware rendering of {@link CreateSandboxedHtmlFrame}. */
 export interface SandboxedHtmlFrameOptions {
+  /** Only primary mail with verified, position-mapped ranges gets an interactive frame. */
+  Mentions?: SemanticEmailMentions;
   IsDarkTheme?: boolean;
   ForceLightCanvas?: boolean;
   /** When true, permit external `https:` remote images in this iframe's CSP and keep their `src`. Default false. */
@@ -579,6 +582,10 @@ export function CreateSandboxedHtmlFrame(
   const useDarkSurface = isDarkHost && !options?.ForceLightCanvas;
   frame.dataset['themeSurface'] = useDarkSurface ? 'dark' : 'light';
   frame.style.colorScheme = useDarkSurface ? 'dark' : 'light';
+
+  if (options?.Mentions && MountSemanticEmailFrame(frame, prepared.Html, options.Mentions, useDarkSurface, allowExternalImages)) {
+    return frame;
+  }
 
   const imgSrcDirective = allowExternalImages ? 'img-src data: blob: https:' : 'img-src data: blob:';
   const cspMeta = `<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; ${imgSrcDirective}; font-src data:;">`;

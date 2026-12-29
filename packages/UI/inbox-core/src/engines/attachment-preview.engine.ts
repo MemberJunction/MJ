@@ -725,3 +725,16 @@ function resolveBinaryKindLabel(mime: string, ext: string): string {
   }
   return 'Attachment';
 }
+
+/** The inline pane holds decoded bytes and a Base64 copy at once. Leave larger documents to the native viewer. */
+export const MAX_INLINE_PREVIEW_BYTES = 10 * 1024 * 1024;
+
+export function CanPreviewInboxDocument(fileName: string, contentType?: string | null, sizeBytes?: number | null): boolean {
+  if (sizeBytes != null && (!Number.isSafeInteger(sizeBytes) || sizeBytes < 0 || sizeBytes > MAX_INLINE_PREVIEW_BYTES)) return false;
+  const mime = InferAttachmentMimeType(fileName, contentType);
+  const { Kind, FileExtension, NormalizedContentType } = ClassifyAttachmentForPreview(fileName, mime);
+  if (/^(?:docx?|xlsx?|pptx?|svg)$/i.test(FileExtension) || mime === 'image/svg+xml') return false;
+  return Kind === 'pdf' || (Kind === 'image' && NormalizedContentType !== 'image/svg+xml') ||
+    (Kind === 'text' && (NormalizedContentType.startsWith('text/') || NormalizedContentType === 'application/json' ||
+      NormalizedContentType.endsWith('+json')));
+}
