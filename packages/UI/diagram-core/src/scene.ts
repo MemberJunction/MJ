@@ -1187,6 +1187,46 @@ class DescendingRectStream<T> {
     }
 }
 
+function isSafeCellRange(c0: number, c1: number): boolean {
+    return (
+        Number.isSafeInteger(c0) &&
+        Number.isSafeInteger(c1) &&
+        Number.isSafeInteger(c1 + 1) &&
+        Number.isSafeInteger(c1 - c0 + 1)
+    );
+}
+
+function segmentIntersectsRect(a: DiagramPoint, b: DiagramPoint, rect: DiagramRect): boolean {
+    const rMaxX = rect.X + rect.Width;
+    const rMaxY = rect.Y + rect.Height;
+    if (Math.max(a.X, b.X) < rect.X || Math.min(a.X, b.X) > rMaxX) return false;
+    if (Math.max(a.Y, b.Y) < rect.Y || Math.min(a.Y, b.Y) > rMaxY) return false;
+    const dx = b.X - a.X;
+    const dy = b.Y - a.Y;
+    if (!Number.isFinite(dx) || !Number.isFinite(dy)) return true;
+    let t0 = 0;
+    let t1 = 1;
+    if (Math.abs(dx) < 1e-9) {
+        if (a.X < rect.X || a.X > rMaxX) return false;
+    } else {
+        const tx1 = (rect.X - a.X) / dx;
+        const tx2 = (rMaxX - a.X) / dx;
+        t0 = Math.max(t0, Math.min(tx1, tx2));
+        t1 = Math.min(t1, Math.max(tx1, tx2));
+        if (t0 > t1) return false;
+    }
+    if (Math.abs(dy) < 1e-9) {
+        if (a.Y < rect.Y || a.Y > rMaxY) return false;
+    } else {
+        const ty1 = (rect.Y - a.Y) / dy;
+        const ty2 = (rMaxY - a.Y) / dy;
+        t0 = Math.max(t0, Math.min(ty1, ty2));
+        t1 = Math.min(t1, Math.max(ty1, ty2));
+        if (t0 > t1) return false;
+    }
+    return t0 <= t1;
+}
+
 class SpatialRectGrid<T> {
     private readonly cellSize: number;
     private readonly items: SpatialGridItem<T>[] = [];
@@ -1213,7 +1253,12 @@ class SpatialRectGrid<T> {
         const c0y = Math.floor(rect.Y / cs);
         const c1y = Math.floor((rect.Y + Math.max(0, rect.Height)) / cs);
         const cellCount = (c1x - c0x + 1) * (c1y - c0y + 1);
-        if (!Number.isFinite(cellCount) || cellCount > MAX_GRID_CELLS_PER_ITEM) {
+        if (
+            !isSafeCellRange(c0x, c1x) ||
+            !isSafeCellRange(c0y, c1y) ||
+            !Number.isSafeInteger(cellCount) ||
+            cellCount > MAX_GRID_CELLS_PER_ITEM
+        ) {
             this.oversized.push(idx);
             return;
         }
@@ -1260,7 +1305,13 @@ class SpatialRectGrid<T> {
             const c0y = Math.max(this.minCy, Math.floor(rect.Y / cs));
             const c1y = Math.min(this.maxCy, Math.floor((rect.Y + Math.max(0, rect.Height)) / cs));
             if (c0x <= c1x && c0y <= c1y) {
-                if ((c1x - c0x + 1) * (c1y - c0y + 1) > this.items.length) {
+                const cellCount = (c1x - c0x + 1) * (c1y - c0y + 1);
+                if (
+                    !isSafeCellRange(c0x, c1x) ||
+                    !isSafeCellRange(c0y, c1y) ||
+                    !Number.isSafeInteger(cellCount) ||
+                    cellCount > this.items.length
+                ) {
                     return new DescendingRectStream(this.items, rect, null, this.visitedStamp, 0);
                 }
                 for (let cy = c0y; cy <= c1y; cy++) {
@@ -1297,7 +1348,7 @@ class SpatialRectGrid<T> {
         const stamp = ++this.queryStamp;
         const out: T[] = [];
         this.visitBucket(this.oversized, stamp, out);
-        if (this.rows.size === 0) return out;
+        if (this.rows.size === 0 || out.length === this.items.length) return out;
         const cs = this.cellSize;
         for (const seg of segments) {
             if (seg.length === 0) continue;
@@ -1307,6 +1358,7 @@ class SpatialRectGrid<T> {
             }
             for (let i = 0; i < seg.length - 1; i++) {
                 this.visitSegmentCells(seg[i]!, seg[i + 1]!, stamp, out);
+                if (out.length === this.items.length) return out;
             }
         }
         return out;
@@ -1338,6 +1390,17 @@ class SpatialRectGrid<T> {
         if (bucket) this.visitBucket(bucket, stamp, out, filter);
     }
 
+    private scanItemsForSegment(a: DiagramPoint, b: DiagramPoint, stamp: number, out: T[]): void {
+        for (let idx = 0; idx < this.items.length; idx++) {
+            if (this.visitedStamp[idx] === stamp) continue;
+            const entry = this.items[idx]!;
+            if (segmentIntersectsRect(a, b, entry.Rect)) {
+                this.visitedStamp[idx] = stamp;
+                out.push(entry.Value);
+            }
+        }
+    }
+
     private visitSegmentCells(a: DiagramPoint, b: DiagramPoint, stamp: number, out: T[]): void {
         const cs = this.cellSize;
         const c0x = Math.max(this.minCx, Math.floor(Math.min(a.X, b.X) / cs));
@@ -1345,7 +1408,14 @@ class SpatialRectGrid<T> {
         const c0y = Math.max(this.minCy, Math.floor(Math.min(a.Y, b.Y) / cs));
         const c1y = Math.min(this.maxCy, Math.floor(Math.max(a.Y, b.Y) / cs));
         if (c0x > c1x || c0y > c1y) return;
-        if ((c1x - c0x + 1) * (c1y - c0y + 1) <= MAX_GRID_QUERY_CELLS_BBOX) {
+        const bboxCells = (c1x - c0x + 1) * (c1y - c0y + 1);
+        if (
+            isSafeCellRange(c0x, c1x) &&
+            isSafeCellRange(c0y, c1y) &&
+            Number.isSafeInteger(bboxCells) &&
+            bboxCells <= MAX_GRID_QUERY_CELLS_BBOX &&
+            bboxCells <= this.items.length
+        ) {
             for (let cy = c0y; cy <= c1y; cy++) {
                 const row = this.rows.get(cy);
                 if (!row) continue;
@@ -1356,33 +1426,104 @@ class SpatialRectGrid<T> {
             }
             return;
         }
-        this.traverseDdaCells(a, b, stamp, out);
+        this.traverseDdaCells(a, b, c0x, c1x, c0y, c1y, stamp, out);
     }
 
-    private traverseDdaCells(a: DiagramPoint, b: DiagramPoint, stamp: number, out: T[]): void {
+    private traverseDdaCells(
+        a: DiagramPoint,
+        b: DiagramPoint,
+        c0x: number,
+        c1x: number,
+        c0y: number,
+        c1y: number,
+        stamp: number,
+        out: T[],
+    ): void {
         const cs = this.cellSize;
-        const occupiedRect: DiagramRect = {
-            X: this.minCx * cs,
-            Y: this.minCy * cs,
-            Width: (this.maxCx - this.minCx + 1) * cs,
-            Height: (this.maxCy - this.minCy + 1) * cs,
-        };
-        const clipped = ClipPolylineToRect([a, b], occupiedRect);
+        if (!isSafeCellRange(c0x, c1x) || !isSafeCellRange(c0y, c1y)) {
+            this.scanItemsForSegment(a, b, stamp, out);
+            return;
+        }
+        const spanX = c1x - c0x + 1;
+        const spanY = c1y - c0y + 1;
+        if (c0y === c1y) {
+            if (spanX > this.items.length) {
+                this.scanItemsForSegment(a, b, stamp, out);
+                return;
+            }
+            for (let x = c0x; x <= c1x; x++) this.visitCell(x, c0y, stamp, out);
+            return;
+        }
+        if (c0x === c1x) {
+            if (spanY > this.items.length) {
+                this.scanItemsForSegment(a, b, stamp, out);
+                return;
+            }
+            for (let y = c0y; y <= c1y; y++) this.visitCell(c0x, y, stamp, out);
+            return;
+        }
+        const clipMinX = c0x * cs;
+        const clipMinY = c0y * cs;
+        const clipWidth = spanX * cs;
+        const clipHeight = spanY * cs;
+        if (
+            !Number.isSafeInteger(clipMinX) ||
+            !Number.isSafeInteger(clipMinY) ||
+            !Number.isSafeInteger(clipWidth) ||
+            !Number.isSafeInteger(clipHeight) ||
+            !Number.isSafeInteger(clipMinX + clipWidth) ||
+            !Number.isSafeInteger(clipMinY + clipHeight)
+        ) {
+            this.scanItemsForSegment(a, b, stamp, out);
+            return;
+        }
+        const clipped = ClipPolylineToRect([a, b], { X: clipMinX, Y: clipMinY, Width: clipWidth, Height: clipHeight });
         if (clipped.length === 0) return;
         const p0 = clipped[0]![0]!;
         const p1 = clipped[0]![1]!;
-        let cx = Math.max(this.minCx, Math.min(this.maxCx, Math.floor(p0.X / cs)));
-        let cy = Math.max(this.minCy, Math.min(this.maxCy, Math.floor(p0.Y / cs)));
-        const endCx = Math.max(this.minCx, Math.min(this.maxCx, Math.floor(p1.X / cs)));
-        const endCy = Math.max(this.minCy, Math.min(this.maxCy, Math.floor(p1.Y / cs)));
+        const cx = Math.max(c0x, Math.min(c1x, Math.floor(p0.X / cs)));
+        const cy = Math.max(c0y, Math.min(c1y, Math.floor(p0.Y / cs)));
+        const endCx = Math.max(c0x, Math.min(c1x, Math.floor(p1.X / cs)));
+        const endCy = Math.max(c0y, Math.min(c1y, Math.floor(p1.Y / cs)));
+        const minX = Math.min(cx, endCx);
+        const maxX = Math.max(cx, endCx);
+        const minY = Math.min(cy, endCy);
+        const maxY = Math.max(cy, endCy);
+        const totalCells = (maxX - minX) + (maxY - minY) + 1;
+        if (
+            !isSafeCellRange(minX, maxX) ||
+            !isSafeCellRange(minY, maxY) ||
+            !Number.isSafeInteger(totalCells) ||
+            totalCells > this.items.length
+        ) {
+            this.scanItemsForSegment(a, b, stamp, out);
+            return;
+        }
         if (cy === endCy) {
-            for (let x = Math.min(cx, endCx); x <= Math.max(cx, endCx); x++) this.visitCell(x, cy, stamp, out);
+            for (let x = minX; x <= maxX; x++) this.visitCell(x, cy, stamp, out);
             return;
         }
         if (cx === endCx) {
-            for (let y = Math.min(cy, endCy); y <= Math.max(cy, endCy); y++) this.visitCell(cx, y, stamp, out);
+            for (let y = minY; y <= maxY; y++) this.visitCell(cx, y, stamp, out);
             return;
         }
+        this.stepDiagonalDda(p0, p1, cx, cy, endCx, endCy, totalCells, stamp, out);
+    }
+
+    private stepDiagonalDda(
+        p0: DiagramPoint,
+        p1: DiagramPoint,
+        startCx: number,
+        startCy: number,
+        endCx: number,
+        endCy: number,
+        totalCells: number,
+        stamp: number,
+        out: T[],
+    ): void {
+        const cs = this.cellSize;
+        let cx = startCx;
+        let cy = startCy;
         const dx = p1.X - p0.X;
         const dy = p1.Y - p0.Y;
         const stepX = dx > 0 ? 1 : -1;
@@ -1391,7 +1532,7 @@ class SpatialRectGrid<T> {
         let tMaxY = Math.abs(dy) > 1e-9 ? ((stepY > 0 ? cy + 1 : cy) * cs - p0.Y) / dy : Number.POSITIVE_INFINITY;
         const tDeltaX = Math.abs(dx) > 1e-9 ? Math.abs(cs / dx) : Number.POSITIVE_INFINITY;
         const tDeltaY = Math.abs(dy) > 1e-9 ? Math.abs(cs / dy) : Number.POSITIVE_INFINITY;
-        const maxSteps = Math.abs(endCx - cx) + Math.abs(endCy - cy) + 2;
+        const maxSteps = totalCells + 1;
         this.visitCell(cx, cy, stamp, out);
         for (let step = 0; step < maxSteps && (cx !== endCx || cy !== endCy); step++) {
             if (Math.abs(tMaxX - tMaxY) <= 1e-9) {
@@ -1405,12 +1546,15 @@ class SpatialRectGrid<T> {
                     cy += stepY;
                     tMaxY += tDeltaY;
                 }
-            } else if (tMaxX < tMaxY) {
+            } else if (tMaxX < tMaxY && cx !== endCx) {
                 cx += stepX;
                 tMaxX += tDeltaX;
-            } else {
+            } else if (cy !== endCy) {
                 cy += stepY;
                 tMaxY += tDeltaY;
+            } else {
+                cx += stepX;
+                tMaxX += tDeltaX;
             }
             this.visitCell(cx, cy, stamp, out);
         }

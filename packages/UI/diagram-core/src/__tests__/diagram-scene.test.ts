@@ -5,8 +5,10 @@ import { describe, expect, it } from 'vitest';
 import {
     ComputeDiagramPortPlacements,
     DiagramRouteCache,
+    ImportDiagramFromJson,
     ValidateDiagramDocument,
     type DiagramDocument,
+    type DiagramEdgeRouting,
     type DiagramMarkerKind,
     type DiagramNode,
     type DiagramShapeKind,
@@ -3126,5 +3128,258 @@ describe('BuildDiagramScene end-to-end invariants (§3.3, §2.7.2)', () => {
             Pages: [{ ID: 'p1', Name: 'Bad', Order: 0, BackgroundToken: '--mj-bg-does-not-exist' }],
         };
         expect(() => BuildDiagramScene(badBgDoc, 'p1', LIGHT_DIAGRAM_THEME)).toThrow(/unresolved CSS variable/);
+    });
+
+    it('bounds edge backdrop grid queries for huge flat, vertical, and diagonal spans across all routings and ClipToPage:false (Cycle 4 F-1)', () => {
+        // Exact F-1 repro: 339-byte valid JSON document with nodes at X=0 and X=1e12, default edge, no page Size
+        const reproJson = JSON.stringify({
+            SchemaVersion: 2,
+            ID: 'huge-span-repro',
+            Nodes: [
+                { ID: 'n1', Kind: 'process', Label: 'Start', Position: { X: 0, Y: 0 }, Size: { Width: 160, Height: 80 }, Ports: [] },
+                { ID: 'n2', Kind: 'process', Label: 'Far', Position: { X: 1e12, Y: 0 }, Size: { Width: 160, Height: 80 }, Ports: [] },
+            ],
+            Edges: [{ ID: 'e1', SourceNodeID: 'n1', TargetNodeID: 'n2' }],
+            Groups: [],
+        });
+        const imported = ImportDiagramFromJson(reproJson);
+        expect(ValidateDiagramDocument(imported)).toEqual([]);
+        const tRepro = performance.now();
+        const reproScene = BuildDiagramScene(imported, undefined, LIGHT_DIAGRAM_THEME);
+        expect(performance.now() - tRepro).toBeLessThan(500);
+        expect(reproScene.Nodes).toHaveLength(2);
+        expect(reproScene.Edges).toHaveLength(1);
+        assertNoCssExpressionsInScene(reproScene);
+
+        // Matrix: spans 1e12, 1e17 (and 1e20 > 2^53 cells), flat/vertical/diagonal, straight/curved/orthogonal, unbounded + ClipToPage:false
+        const routings: readonly DiagramEdgeRouting[] = ['straight', 'curved', 'orthogonal'];
+        const spans = [1e12, 1e17, 1e20] as const;
+        const orientations = [
+            { Name: 'flat', Direction: 'horizontal' as const, Target: (s: number) => ({ X: s, Y: 0 }) },
+            { Name: 'vertical', Direction: 'vertical' as const, Target: (s: number) => ({ X: 0, Y: s }) },
+            { Name: 'diagonal', Direction: 'horizontal' as const, Target: (s: number) => ({ X: s, Y: s }) },
+        ] as const;
+        const pageModes = [
+            { Name: 'unbounded', Size: undefined, ClipToPage: undefined },
+            { Name: 'explicit-unclipped', Size: { Width: 800, Height: 600 }, ClipToPage: false },
+        ] as const;
+
+        for (const span of spans) {
+            for (const orient of orientations) {
+                for (const routing of routings) {
+                    for (const pageMode of pageModes) {
+                        const doc: DiagramDocument = {
+                            SchemaVersion: 2,
+                            ID: `span-${span}-${orient.Name}-${routing}-${pageMode.Name}`,
+                            Direction: orient.Direction,
+                            DefaultRouting: routing,
+                            Pages: [{ ID: 'p1', Name: 'Span', Order: 0, ...(pageMode.Size ? { Size: pageMode.Size } : {}) }],
+                            Layers: [{ ID: 'l1', PageID: 'p1', Name: 'Base', Order: 0, Visible: true, Locked: false }],
+                            Nodes: [
+                                { ID: 'a', Kind: 'process', Label: 'A', PageID: 'p1', LayerID: 'l1', Position: { X: 0, Y: 0 }, Size: { Width: 160, Height: 80 }, Ports: [] },
+                                { ID: 'b', Kind: 'process', Label: 'B', PageID: 'p1', LayerID: 'l1', Position: orient.Target(span), Size: { Width: 160, Height: 80 }, Ports: [] },
+                            ],
+                            Edges: [{ ID: 'e1', PageID: 'p1', LayerID: 'l1', SourceNodeID: 'a', TargetNodeID: 'b', Routing: routing }],
+                            Groups: [],
+                        };
+                        const t0 = performance.now();
+                        const scene = BuildDiagramScene(doc, 'p1', LIGHT_DIAGRAM_THEME, {
+                            ...(pageMode.ClipToPage === false ? { ClipToPage: false } : {}),
+                        });
+                        const elapsedMs = performance.now() - t0;
+                        expect(elapsedMs, `${doc.ID} took ${elapsedMs.toFixed(1)}ms`).toBeLessThan(500);
+                        expect(scene.Nodes).toHaveLength(2);
+                        expect(scene.Edges).toHaveLength(1);
+                        expect(scene.ClipToPage).toBe(false);
+                        assertNoCssExpressionsInScene(scene);
+                    }
+                }
+            }
+        }
+
+        // 300 edges at span 1e8 must stay fast instead of paying per-edge DDA span cost
+        const multiEdgeDoc: DiagramDocument = {
+            SchemaVersion: 2,
+            ID: 'many-long-edges-1e8',
+            Pages: [{ ID: 'p1', Name: 'Many', Order: 0 }],
+            Layers: [{ ID: 'l1', PageID: 'p1', Name: 'Base', Order: 0, Visible: true, Locked: false }],
+            Nodes: [
+                { ID: 'n-left', Kind: 'process', Label: 'Left', PageID: 'p1', LayerID: 'l1', Position: { X: 0, Y: 0 }, Size: { Width: 160, Height: 80 }, Ports: [] },
+                { ID: 'n-right', Kind: 'process', Label: 'Right', PageID: 'p1', LayerID: 'l1', Position: { X: 1e8, Y: 0 }, Size: { Width: 160, Height: 80 }, Ports: [] },
+            ],
+            Edges: Array.from({ length: 300 }, (_, i) => ({
+                ID: `e-${i}`, PageID: 'p1', LayerID: 'l1', SourceNodeID: 'n-left', TargetNodeID: 'n-right', Routing: 'straight' as const,
+            })),
+            Groups: [],
+        };
+        const tMulti = performance.now();
+        const multiScene = BuildDiagramScene(multiEdgeDoc, 'p1', LIGHT_DIAGRAM_THEME);
+        expect(performance.now() - tMulti).toBeLessThan(1000);
+        expect(multiScene.Edges).toHaveLength(300);
+
+        // Correctness check: direct-scan fallback still detects a crossed lower-layer obstacle and enforces contrast
+        const obstacleCases = [
+            { Name: 'flat', Dir: 'horizontal' as const, BPos: { X: 1e12, Y: 0 }, ObsPos: { X: 5e11 - 200, Y: -60 } },
+            { Name: 'vertical', Dir: 'vertical' as const, BPos: { X: 0, Y: 1e12 }, ObsPos: { X: -60, Y: 5e11 - 200 } },
+            { Name: 'diagonal', Dir: 'horizontal' as const, BPos: { X: 1e12, Y: 1e12 }, ObsPos: { X: 5e11 - 200, Y: 5e11 - 200 } },
+        ] as const;
+        for (const oc of obstacleCases) {
+            const crossDoc: DiagramDocument = {
+                SchemaVersion: 2,
+                ID: `huge-span-obstacle-${oc.Name}`,
+                Direction: oc.Dir,
+                Pages: [{ ID: 'p1', Name: 'Light', Order: 0, BackgroundToken: '--mj-text-primary' }],
+                Layers: [
+                    { ID: 'l0', PageID: 'p1', Name: 'Obstacle', Order: 0, Visible: true, Locked: false },
+                    { ID: 'l1', PageID: 'p1', Name: 'Graph', Order: 1, Visible: true, Locked: false },
+                ],
+                Nodes: [
+                    { ID: 'obs', Kind: 'custom', Label: 'Dark Obstacle', PageID: 'p1', LayerID: 'l0', Position: oc.ObsPos, Size: { Width: 400, Height: 400 }, Ports: [] },
+                    { ID: 'a', Kind: 'process', Label: 'A', PageID: 'p1', LayerID: 'l1', Position: { X: 0, Y: 0 }, Size: { Width: 160, Height: 80 }, Ports: [] },
+                    { ID: 'b', Kind: 'process', Label: 'B', PageID: 'p1', LayerID: 'l1', Position: oc.BPos, Size: { Width: 160, Height: 80 }, Ports: [] },
+                ],
+                Edges: [
+                    {
+                        ID: 'e-cross', PageID: 'p1', LayerID: 'l1', SourceNodeID: 'a', TargetNodeID: 'b',
+                        Routing: 'straight', Color: DARK_DIAGRAM_THEME.Surface,
+                    },
+                ],
+                Groups: [],
+            };
+            const crossScene = BuildDiagramScene(crossDoc, 'p1', DARK_DIAGRAM_THEME);
+            const edge = crossScene.Edges[0]!;
+            // Against page background (#f1f5f9) alone, DARK_DIAGRAM_THEME.Surface (#1e293b) already has >12:1 contrast;
+            // detecting the crossed obstacle (#1e293b) forces adjustment to contrast >= 3:1 against BOTH backgrounds.
+            expect(edge.Color).not.toBe(DARK_DIAGRAM_THEME.Surface);
+            expect(ComputeDiagramContrastRatio(edge.Color, DARK_DIAGRAM_THEME.Surface)).toBeGreaterThanOrEqual(MIN_GRAPHICAL_CONTRAST_RATIO);
+            expect(ComputeDiagramContrastRatio(edge.Color, crossScene.Background)).toBeGreaterThanOrEqual(MIN_GRAPHICAL_CONTRAST_RATIO);
+        }
+    });
+
+    it('resolves ordinary Brand Kit font stacks with unsupported generics, Data-prefixed names, and near-limit stacks while keeping ValidateDiagramFontStack strict (Cycle 4 F-2)', () => {
+        // 1. Named families paired with unsupported CSS generic families (cursive, fantasy, emoji, math, fangsong)
+        const genericCases = [
+            { Input: 'Pacifico, cursive', ExpectedStack: 'Pacifico, Helvetica, Arial, sans-serif', ExpectedSub: 'Pacifico -> Helvetica' },
+            { Input: 'Brush Script MT, cursive', ExpectedStack: "'Brush Script MT', Helvetica, Arial, sans-serif", ExpectedSub: 'Brush Script MT -> Helvetica' },
+            { Input: 'Papyrus, fantasy', ExpectedStack: 'Papyrus, Helvetica, Arial, sans-serif', ExpectedSub: 'Papyrus -> Helvetica' },
+            { Input: 'Noto Color Emoji, emoji', ExpectedStack: "'Noto Color Emoji', Helvetica, Arial, sans-serif", ExpectedSub: 'Noto Color Emoji -> Helvetica' },
+            { Input: 'STIX Two Math, math', ExpectedStack: "'STIX Two Math', Helvetica, Arial, sans-serif", ExpectedSub: 'STIX Two Math -> Helvetica' },
+            { Input: 'STFangsong, fangsong', ExpectedStack: 'STFangsong, Helvetica, Arial, sans-serif', ExpectedSub: 'STFangsong -> Helvetica' },
+            { Input: 'Playfair Display, Georgia, fantasy', ExpectedStack: "'Playfair Display', Georgia, 'Times New Roman', Times, serif", ExpectedSub: 'Playfair Display -> Times-Roman' },
+            { Input: 'cursive, Arial', ExpectedStack: 'Arial', ExpectedSub: 'cursive -> Helvetica' },
+        ] as const;
+
+        for (const tc of genericCases) {
+            const theme = ResolveDiagramExportTheme({ BrandTheme: { HeadingFont: tc.Input, BodyFont: tc.Input } });
+            expect(theme.HeadingFont).toBe(tc.ExpectedStack);
+            expect(theme.BodyFont).toBe(tc.ExpectedStack);
+            expect(theme.FontSubstitutions).toContain(tc.ExpectedSub);
+            expect(() => ValidateResolvedDiagramTheme(theme)).not.toThrow();
+            expect(() => ValidateDiagramFontStack(theme.HeadingFont)).not.toThrow();
+            // ValidateDiagramFontStack remains strict for unresolved stacks containing unsupported generics
+            expect(() => ValidateDiagramFontStack(tc.Input)).toThrow(/unsupported font family/i);
+            expect(() => ValidateResolvedDiagramTheme({ ...LIGHT_DIAGRAM_THEME, HeadingFont: tc.Input })).toThrow(/unsupported font family/i);
+        }
+
+        // Stacks with ONLY unsupported generics or invalid CSS keywords still fail closed in ResolveDiagramExportTheme
+        for (const rejected of ['cursive', 'fantasy', 'emoji', 'math', 'fangsong', 'cursive, fantasy', 'Pacifico, inherit', 'Arial, currentColor']) {
+            expect(() => ResolveDiagramExportTheme({ BrandTheme: { HeadingFont: rejected } })).toThrow(/unsupported font family/i);
+        }
+
+        // 2. Family names containing plain words like "Data", "Expression", "Var", "URL" are allowed; scheme/function forms stay rejected
+        const safeNamedCases = [
+            { Input: '"Data Sans", sans-serif', Expected: "'Data Sans', sans-serif", ExpectedSub: 'Data Sans -> Helvetica', Face: 'Helvetica' as const },
+            { Input: 'Data Mono, monospace', Expected: "'Data Mono', monospace", ExpectedSub: 'Data Mono -> Courier', Face: 'Courier' as const },
+            { Input: 'Expression Pro, sans-serif', Expected: "'Expression Pro', sans-serif", ExpectedSub: 'Expression Pro -> Helvetica', Face: 'Helvetica' as const },
+            { Input: 'Var Grotesk, sans-serif', Expected: "'Var Grotesk', sans-serif", ExpectedSub: 'Var Grotesk -> Helvetica', Face: 'Helvetica' as const },
+            { Input: 'URL Mono, monospace', Expected: "'URL Mono', monospace", ExpectedSub: 'URL Mono -> Courier', Face: 'Courier' as const },
+        ] as const;
+        for (const tc of safeNamedCases) {
+            const theme = ResolveDiagramExportTheme({ BrandTheme: { HeadingFont: tc.Input, BodyFont: tc.Input } });
+            expect(theme.HeadingFont).toBe(tc.Expected);
+            expect(theme.FontSubstitutions).toContain(tc.ExpectedSub);
+            expect(() => ValidateResolvedDiagramTheme(theme)).not.toThrow();
+            const direct = ValidateDiagramFontStack(tc.Input);
+            expect(direct.Stack).toBe(tc.Expected);
+            expect(direct.StandardFace).toBe(tc.Face);
+        }
+        const dataCursive = ResolveDiagramExportTheme({ BrandTheme: { HeadingFont: 'Data Sans, cursive' } });
+        expect(dataCursive.HeadingFont).toBe("'Data Sans', Helvetica, Arial, sans-serif");
+        expect(dataCursive.FontSubstitutions).toContain('Data Sans -> Helvetica');
+
+        for (const unsafe of [
+            'data:text/css, sans-serif',
+            'data:image/png;base64,abc',
+            'javascript:alert, sans-serif',
+            'vbscript:msgbox, sans-serif',
+            'url(https://cdn.example/font.woff2)',
+            'expression(alert(1))',
+            'Data:Sans, sans-serif',
+        ]) {
+            expect(() => ResolveDiagramExportTheme({ BrandTheme: { HeadingFont: unsafe } })).toThrow(/unsafe|unsupported/i);
+            expect(() => ValidateDiagramFontStack(unsafe)).toThrow(/unsafe|unsupported/i);
+        }
+
+        // 3. Stacks within the 256-char limit that grow past 256 when quoted or given fallbacks trim cleanly and validate
+        const nineteenFamiliesEndingInArial = [
+            ...Array.from({ length: 18 }, (_, i) => `Font Fam ${String(i + 1).padStart(2, '0')}`),
+            'Arial',
+        ].join(', ');
+        expect(nineteenFamiliesEndingInArial.length).toBeLessThanOrEqual(256);
+        // Naive quoting of all 18 multi-word families adds 36 chars, pushing past 256
+        expect(nineteenFamiliesEndingInArial.length + 36).toBeGreaterThan(256);
+
+        const longArialTheme = ResolveDiagramExportTheme({
+            BrandTheme: { HeadingFont: nineteenFamiliesEndingInArial, BodyFont: nineteenFamiliesEndingInArial },
+        });
+        expect(longArialTheme.HeadingFont.length).toBeLessThanOrEqual(256);
+        expect(longArialTheme.HeadingFont.startsWith("'Font Fam 01',")).toBe(true);
+        expect(longArialTheme.HeadingFont.endsWith(', Arial')).toBe(true);
+        expect(longArialTheme.FontSubstitutions).toContain('Font Fam 01 -> Helvetica');
+        expect(() => ValidateResolvedDiagramTheme(longArialTheme)).not.toThrow();
+        expect(() => ValidateDiagramFontStack(longArialTheme.HeadingFont)).not.toThrow();
+
+        // Near-256 stack without a direct face (needs fallback appended too)
+        const sixteenCustomFamilies = Array.from({ length: 16 }, (_, i) => `Custom Sans ${String(i + 1).padStart(2, '0')}`).join(', ');
+        expect(sixteenCustomFamilies.length).toBeLessThanOrEqual(256);
+        expect(sixteenCustomFamilies.length + 32 + 30).toBeGreaterThan(256);
+        const longNoFallbackTheme = ResolveDiagramExportTheme({ BrandTheme: { BodyFont: sixteenCustomFamilies } });
+        expect(longNoFallbackTheme.BodyFont.length).toBeLessThanOrEqual(256);
+        expect(longNoFallbackTheme.BodyFont.startsWith("'Custom Sans 01',")).toBe(true);
+        expect(longNoFallbackTheme.BodyFont.endsWith('Helvetica, Arial, sans-serif')).toBe(true);
+        expect(longNoFallbackTheme.FontSubstitutions).toContain('Custom Sans 01 -> Helvetica');
+        expect(() => ValidateResolvedDiagramTheme(longNoFallbackTheme)).not.toThrow();
+
+        // Near-256 stack ending in Georgia, Arial preserves serif standard face and direct fallback
+        const serifTailStack = [
+            ...Array.from({ length: 17 }, (_, i) => `Serif Fam ${String(i + 1).padStart(2, '0')}`),
+            'Georgia',
+            'Arial',
+        ].join(', ');
+        expect(serifTailStack.length).toBeLessThanOrEqual(256);
+        expect(serifTailStack.length + 34).toBeGreaterThan(256);
+        const serifTailTheme = ResolveDiagramExportTheme({ BrandTheme: { HeadingFont: serifTailStack } });
+        expect(serifTailTheme.HeadingFont.length).toBeLessThanOrEqual(256);
+        expect(ValidateDiagramFontStack(serifTailTheme.HeadingFont).StandardFace).toBe('Times-Roman');
+        expect(serifTailTheme.FontSubstitutions).toContain('Serif Fam 01 -> Times-Roman');
+        expect(() => ValidateResolvedDiagramTheme(serifTailTheme)).not.toThrow();
+
+        // Full BuildDiagramScene works end-to-end with these resolved Brand Kit themes
+        const brandDoc: DiagramDocument = {
+            SchemaVersion: 2,
+            ID: 'brand-font-compat-scene',
+            Nodes: [{ ID: 'n1', Kind: 'process', Label: 'Brand Step', Position: { X: 20, Y: 20 }, Size: { Width: 180, Height: 70 }, Ports: [] }],
+            Edges: [],
+            Groups: [],
+        };
+        const brandScene = BuildDiagramScene(brandDoc, undefined, longArialTheme);
+        expect(brandScene.Theme.HeadingFont).toBe(longArialTheme.HeadingFont);
+        assertNoCssExpressionsInScene(brandScene);
+
+        // Inputs strictly over 256 chars still fail closed in both resolver and validator
+        const oversizedStack = `${Array.from({ length: 22 }, (_, i) => `Brand Font ${String(i + 1).padStart(2, '0')}`).join(', ')}, Arial`;
+        expect(oversizedStack.length).toBeGreaterThan(256);
+        expect(() => ResolveDiagramExportTheme({ BrandTheme: { HeadingFont: oversizedStack } })).toThrow(/unsafe|unsupported/i);
+        expect(() => ValidateDiagramFontStack(oversizedStack)).toThrow(/unsafe|unsupported/i);
     });
 });

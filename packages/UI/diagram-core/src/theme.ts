@@ -211,10 +211,18 @@ const HUE_MODES = new Set<HueMode>(['shorter', 'longer', 'increasing', 'decreasi
 const REJECTED_COLOR_KEYWORDS = new Set([
     'currentcolor', 'inherit', 'initial', 'unset', 'revert', 'revert-layer',
 ]);
-const REJECTED_FONT_FAMILIES = new Set([
-    'currentcolor', 'inherit', 'initial', 'unset', 'revert', 'revert-layer',
-    'cursive', 'fantasy', 'emoji', 'math', 'fangsong', 'none', 'auto',
+const UNSUPPORTED_GENERIC_FONT_FAMILIES = new Set([
+    'cursive', 'fantasy', 'emoji', 'math', 'fangsong',
 ]);
+const REJECTED_CSS_FONT_KEYWORDS = new Set([
+    'currentcolor', 'inherit', 'initial', 'unset', 'revert', 'revert-layer', 'none', 'auto',
+]);
+const REJECTED_FONT_FAMILIES = new Set([
+    ...REJECTED_CSS_FONT_KEYWORDS,
+    ...UNSUPPORTED_GENERIC_FONT_FAMILIES,
+]);
+const UNSAFE_FONT_STACK_RE =
+    /[;{}<>\\()/*@]|(?:\b(?:url|expression|image-set|javascript|vbscript|data|var)\s*[(:])/i;
 const DIRECT_PDF_FACES: Readonly<Record<string, DiagramStandardFontFace>> = {
     helvetica: 'Helvetica', arial: 'Helvetica', 'sans-serif': 'Helvetica',
     times: 'Times-Roman', 'times new roman': 'Times-Roman', serif: 'Times-Roman',
@@ -874,28 +882,39 @@ interface ParsedFontStack {
     Cleaned: string[];
     PrimaryFamily: string;
     StandardFace?: DiagramStandardFontFace;
+    FirstKnownIndex: number;
+    FirstDirectIndex: number;
     HasDirectFace: boolean;
+    LeadingDroppedGeneric?: string;
+}
+
+function classifyStandardFace(lower: string): DiagramStandardFontFace | undefined {
+    if (KNOWN_MONO.has(lower)) return 'Courier';
+    if (KNOWN_SERIF.has(lower)) return 'Times-Roman';
+    if (KNOWN_SANS.has(lower)) return 'Helvetica';
+    return undefined;
 }
 
 function parseFontStack(
     rawStack: string,
     cssTokens: Readonly<Record<string, string>>,
     path: string,
+    dropUnsupportedGenerics = false,
 ): ParsedFontStack {
     const stack = expandInlineVars(rawStack.trim(), cssTokens, path, 0, new Set()).trim();
-    if (
-        !stack ||
-        stack.length > MAX_FONT_STACK_LENGTH ||
-        /[;{}<>\\()/*@]|(?:\b(?:url|expression|javascript|data|var)\b)/i.test(stack)
-    ) {
+    if (!stack || stack.length > MAX_FONT_STACK_LENGTH || UNSAFE_FONT_STACK_RE.test(stack)) {
         throw new Error(`${path}: unsupported or unsafe font stack`);
     }
     const cleaned: string[] = [];
     let standardFace: DiagramStandardFontFace | undefined;
-    let hasDirectFace = false;
+    let firstKnownIndex = -1;
+    let firstDirectIndex = -1;
+    let droppedGeneric: string | undefined;
+    let leadingDroppedGeneric: string | undefined;
     for (const raw of stack.split(',').map((s) => s.trim())) {
         const q = /^'([^']+)'$|^"([^"]+)"$/.exec(raw);
         const fam = q ? (q[1] ?? q[2] ?? '').trim() : raw;
+        const lower = fam.toLowerCase();
         const invalidFormat =
             (!q && /['"]/.test(raw)) ||
             !fam ||
@@ -903,34 +922,90 @@ function parseFontStack(
             !/^[a-zA-Z0-9-][a-zA-Z0-9 .-]*$/.test(fam) ||
             !/[a-zA-Z]/.test(fam) ||
             /^\d+(?:\.\d+)?(?:px|pt|em|rem|vh|vw)$/i.test(fam) ||
-            REJECTED_FONT_FAMILIES.has(fam.toLowerCase());
+            REJECTED_CSS_FONT_KEYWORDS.has(lower) ||
+            (!dropUnsupportedGenerics && REJECTED_FONT_FAMILIES.has(lower));
         if (invalidFormat) throw new Error(`${path}: unsupported font family "${fam || raw}"`);
-        const lower = fam.toLowerCase();
-        if (Object.hasOwn(DIRECT_PDF_FACES, lower)) hasDirectFace = true;
+        if (dropUnsupportedGenerics && UNSUPPORTED_GENERIC_FONT_FAMILIES.has(lower)) {
+            droppedGeneric ??= fam;
+            if (cleaned.length === 0) leadingDroppedGeneric ??= fam;
+            continue;
+        }
+        const idx = cleaned.length;
+        if (firstDirectIndex < 0 && Object.hasOwn(DIRECT_PDF_FACES, lower)) firstDirectIndex = idx;
         if (!standardFace) {
-            standardFace = KNOWN_MONO.has(lower)
-                ? 'Courier'
-                : KNOWN_SERIF.has(lower)
-                  ? 'Times-Roman'
-                  : KNOWN_SANS.has(lower)
-                    ? 'Helvetica'
-                    : undefined;
+            const face = classifyStandardFace(lower);
+            if (face) {
+                standardFace = face;
+                firstKnownIndex = idx;
+            }
         }
         cleaned.push(fam.includes(' ') ? `'${fam}'` : fam);
+    }
+    if (cleaned.length === 0) {
+        throw new Error(`${path}: unsupported font family "${droppedGeneric ?? stack}"`);
     }
     return {
         Stack: stack,
         Cleaned: cleaned,
         PrimaryFamily: cleaned[0]!.replace(/^'|'$/g, ''),
         StandardFace: standardFace,
-        HasDirectFace: hasDirectFace,
+        FirstKnownIndex: firstKnownIndex,
+        FirstDirectIndex: firstDirectIndex,
+        HasDirectFace: firstDirectIndex >= 0,
+        LeadingDroppedGeneric: leadingDroppedGeneric,
     };
 }
 
-function fallbackStackForFace(face: DiagramStandardFontFace): string {
-    if (face === 'Courier') return DEFAULT_DIAGRAM_MONO_FONT;
-    if (face === 'Times-Roman') return DEFAULT_DIAGRAM_SERIF_FONT;
-    return DEFAULT_DIAGRAM_SANS_FONT;
+function fallbackFamiliesForFace(face: DiagramStandardFontFace): readonly string[] {
+    if (face === 'Courier') return ["'Courier New'", 'Courier', 'monospace'];
+    if (face === 'Times-Roman') return ["'Times New Roman'", 'Times', 'serif'];
+    return ['Helvetica', 'Arial', 'sans-serif'];
+}
+
+function minimalFallbackFamilyForFace(face: DiagramStandardFontFace): string {
+    if (face === 'Courier') return 'monospace';
+    if (face === 'Times-Roman') return 'serif';
+    return 'sans-serif';
+}
+
+function fitFontFamiliesToLimit(
+    families: readonly string[],
+    requiredIndices: ReadonlySet<number>,
+    maxLen: number,
+): string[] | null {
+    const selected = new Set<number>(requiredIndices);
+    let curLen = 0;
+    let count = 0;
+    for (let i = 0; i < families.length; i++) {
+        if (!selected.has(i)) continue;
+        curLen += (count > 0 ? 2 : 0) + families[i]!.length;
+        count++;
+    }
+    if (curLen > maxLen) return null;
+    for (let i = 0; i < families.length; i++) {
+        if (selected.has(i)) continue;
+        const addedLen = (selected.size > 0 ? 2 : 0) + families[i]!.length;
+        if (curLen + addedLen > maxLen) break;
+        selected.add(i);
+        curLen += addedLen;
+    }
+    return families.filter((_, i) => selected.has(i));
+}
+
+function buildFittedFallbackStack(
+    cleaned: readonly string[],
+    targetFace: DiagramStandardFontFace,
+): string {
+    const fullFallback = fallbackFamiliesForFace(targetFace);
+    const fullCombined = [...cleaned, ...fullFallback];
+    const fullRequired = new Set<number>([0]);
+    for (let i = cleaned.length; i < fullCombined.length; i++) fullRequired.add(i);
+    const fittedFull = fitFontFamiliesToLimit(fullCombined, fullRequired, MAX_FONT_STACK_LENGTH);
+    if (fittedFull) return fittedFull.join(', ');
+
+    const minCombined = [...cleaned, minimalFallbackFamilyForFace(targetFace)];
+    const fittedMin = fitFontFamiliesToLimit(minCombined, new Set([0, cleaned.length]), MAX_FONT_STACK_LENGTH);
+    return (fittedMin ?? fullCombined).join(', ');
 }
 
 /** Validates a CSS font stack, resolves `var(--mj-*)` tokens, and reports standard PDF font substitutions. */
@@ -939,7 +1014,7 @@ export function ValidateDiagramFontStack(
     cssTokens: Readonly<Record<string, string>> = LIGHT_TOKENS,
     path = 'FontFamily',
 ): DiagramResolvedFontStack {
-    const parsed = parseFontStack(rawStack, cssTokens, path);
+    const parsed = parseFontStack(rawStack, cssTokens, path, false);
     if (!parsed.StandardFace || !parsed.HasDirectFace) {
         throw new Error(`${path}: font stack "${parsed.Stack}" lacks a supported portable fallback family`);
     }
@@ -960,17 +1035,29 @@ function resolveThemeFontStack(
     cssTokens: Readonly<Record<string, string>>,
     path: string,
 ): DiagramResolvedFontStack {
-    const parsed = parseFontStack(rawStack, cssTokens, path);
+    const parsed = parseFontStack(rawStack, cssTokens, path, true);
+    const withLeadingSub = (res: DiagramResolvedFontStack): DiagramResolvedFontStack =>
+        res.Substitution || !parsed.LeadingDroppedGeneric
+            ? res
+            : { ...res, Substitution: `${parsed.LeadingDroppedGeneric} -> ${res.StandardFace}` };
     if (parsed.StandardFace && parsed.HasDirectFace) {
-        return {
-            Stack: parsed.Cleaned.join(', '),
-            PrimaryFamily: parsed.PrimaryFamily,
-            StandardFace: parsed.StandardFace,
-            Substitution:
-                DIRECT_PDF_FACES[parsed.PrimaryFamily.toLowerCase()] === parsed.StandardFace
-                    ? undefined
-                    : `${parsed.PrimaryFamily} -> ${parsed.StandardFace}`,
-        };
+        const joined = parsed.Cleaned.join(', ');
+        if (joined.length <= MAX_FONT_STACK_LENGTH) {
+            return withLeadingSub({
+                Stack: joined,
+                PrimaryFamily: parsed.PrimaryFamily,
+                StandardFace: parsed.StandardFace,
+                Substitution:
+                    DIRECT_PDF_FACES[parsed.PrimaryFamily.toLowerCase()] === parsed.StandardFace
+                        ? undefined
+                        : `${parsed.PrimaryFamily} -> ${parsed.StandardFace}`,
+            });
+        }
+        const required = new Set<number>([0, parsed.FirstDirectIndex]);
+        if (parsed.FirstKnownIndex >= 0) required.add(parsed.FirstKnownIndex);
+        const fitted = fitFontFamiliesToLimit(parsed.Cleaned, required, MAX_FONT_STACK_LENGTH);
+        const finalStack = fitted ? fitted.join(', ') : buildFittedFallbackStack(parsed.Cleaned, parsed.StandardFace);
+        return withLeadingSub(ValidateDiagramFontStack(finalStack, {}, path));
     }
     const targetFace: DiagramStandardFontFace =
         parsed.StandardFace ??
@@ -979,8 +1066,7 @@ function resolveThemeFontStack(
             : parsed.Cleaned.some((f) => /\bserif\b/i.test(f) && !/\bsans\b/i.test(f))
               ? 'Times-Roman'
               : 'Helvetica');
-    const fallback = fallbackStackForFace(targetFace);
-    return ValidateDiagramFontStack(`${parsed.Cleaned.join(', ')}, ${fallback}`, cssTokens, path);
+    return withLeadingSub(ValidateDiagramFontStack(buildFittedFallbackStack(parsed.Cleaned, targetFace), {}, path));
 }
 
 function mixToTargetLuminance(baseHex: string, targetL: number): string {
