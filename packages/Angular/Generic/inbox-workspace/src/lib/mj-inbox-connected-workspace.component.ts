@@ -1294,6 +1294,11 @@ export class MJInboxConnectedWorkspaceComponent
                 SourceChannelKind: existing.SourceChannelKind ?? preserved.SourceChannelKind,
                 SenderName: hasPlaceholderSender ? existing.SenderName : preserved.SenderName,
                 SenderAddress: preserved.SenderAddress || existing.SenderAddress,
+                LastMessageDirection: preserved.LastMessageDirection ?? existing.LastMessageDirection ?? null,
+                LastMessageSenderName: preserved.LastMessageSenderName ?? existing.LastMessageSenderName ?? null,
+                LastMessageSenderAddress: preserved.LastMessageSenderAddress ?? existing.LastMessageSenderAddress ?? null,
+                LastMessageIsCurrentUser:
+                  preserved.LastMessageIsCurrentUser ?? existing.LastMessageIsCurrentUser ?? null,
                 Participants:
                   existing.Participants.length > 0 ? existing.Participants : preserved.Participants,
                 HasSentMessage: existing.HasSentMessage || preserved.HasSentMessage,
