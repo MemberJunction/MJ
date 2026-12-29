@@ -33,8 +33,8 @@ function inferIntent(text: string): SemanticSpanIntent {
 /** Remove quoted lines in place, then match kept lines in order to undo the stripper's whitespace compaction. */
 function eligibleBody(text: string): string {
   const body = text.replace(/\r(?=\n)/g, ' ').replace(/\r/g, '\n')
-    .replace(/^[^\S\n]*>.*$/gm, mask)
-    .replace(/^[^\S\n]*(?:best(?: regards)?|kind regards|regards|sincerely|thanks|cheers|sent from my .+)[,!]?[^\S\n]*$[\s\S]*/im, mask);
+    .replace(/^[^\S\n]*>.*$/gm, (match) => mask(match))
+    .replace(/^[^\S\n]*(?:best(?: regards)?|kind regards|regards|sincerely|thanks|cheers|sent from my .+)[,!]?[^\S\n]*$[\s\S]*/im, (match) => mask(match));
   const kept = StripQuotedEmailContent(body).split('\n').map(line => line.trim()).filter(Boolean);
   let next = 0;
   return body.split('\n').map(line => {
@@ -42,7 +42,7 @@ function eligibleBody(text: string): string {
     if (line.trim() !== kept[next]) return mask(line);
     next++;
     return line;
-  }).join('\n').replace(/```[\s\S]*?(?:```|$)|`[^`\n]*`|(?:https?:\/\/|www\.|mailto:)[^\s]+|\[[^\]\n]+\]\([^)]*\)|<a\b[^>]*>[\s\S]*?<\/a>/gi, mask);
+  }).join('\n').replace(/```[\s\S]*?(?:```|$)|`[^`\n]*`|(?:https?:\/\/|www\.|mailto:)[^\s]+|\[[^\]\n]+\]\([^)]*\)|<a\b[^>]*>[\s\S]*?<\/a>/gi, (match) => mask(match));
 }
 
 /** The PII engine reports UTF-16 source offsets. Mask whole spans, even for partial-display policies. */
