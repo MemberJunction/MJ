@@ -20,7 +20,7 @@ export function PublicScalar(value: object | PageJsonPrimitive | undefined): Pag
 
 function security(entity: EntityInfo, user: UserInfo) {
     if (!entity.GetUserPermisions(user)?.CanRead) throw new SnapshotDenial('Source access denied.');
-    return { EntityID: entity.ID, RLS: entity.GetUserRowLevelSecurityWhereClause(user, 'Read', ''),
+    return { EntityID: entity.ID, RLS: entity.GetEffectiveRowFilterWhereClause(user, 'Read', ''),
         Denied: [...entity.GetDeniedReadFields(user)].sort(), Restricted: [...GetIndexRestrictedFieldNames(entity)].sort() };
 }
 

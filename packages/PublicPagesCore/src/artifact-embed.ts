@@ -6,7 +6,9 @@ import { RenderArtifactModel } from './artifact-renderer.js';
 function explorerUrl(base: string | null | undefined, artifactId: string, model: ArtifactRenderModel): string | undefined {
     if (!base) return model.ExplorerArtifactUrl;
     if (!Number.isSafeInteger(model.VersionNumber) || !model.VersionNumber || model.VersionNumber < 1) return undefined;
-    return base.replace(/\/+$/, '') + '/resource/artifact/' + artifactId + '?version=' + model.VersionNumber;
+    let end = base.length;
+    while (end > 0 && base.charCodeAt(end - 1) === 47) end--;
+    return base.slice(0, end) + '/resource/artifact/' + artifactId + '?version=' + model.VersionNumber;
 }
 
 function renderEmbed(ctx: BlockRenderContext): string {

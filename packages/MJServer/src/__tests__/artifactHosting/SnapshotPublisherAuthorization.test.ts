@@ -41,7 +41,7 @@ function queryFixture(sql = "SELECT 'West' AS Region", dialectSQL = sql) {
     const entity = world.provider.EntityByName('Teams');
     Object.defineProperties(entity, {
         FieldLevelSecurityApplies: { value: false }, GetDeniedReadFields: { value: () => new Set<string>() },
-        GetUserRowLevelSecurityWhereClause: { value: () => '' }
+        GetEffectiveRowFilterWhereClause: { value: () => '' }
     });
     world.provider.EntityByID = () => entity;
     const engine = QueryEngine.GetProviderInstance(world.provider, QueryEngine) as QueryEngine;
@@ -75,7 +75,7 @@ function viewFixture() {
     Object.defineProperties(entity, {
         Fields: { value: [{ Name: 'Team', CodeName: 'Team' }] },
         FieldLevelSecurityApplies: { value: false }, GetDeniedReadFields: { value: () => new Set<string>() },
-        GetUserRowLevelSecurityWhereClause: { value: () => '' }
+        GetEffectiveRowFilterWhereClause: { value: () => '' }
     });
     world.provider.EntityByID = () => entity;
     const execute = vi.spyOn(DocumentLiveBlockEngine.Instance, 'ExecuteBlock').mockResolvedValue({
@@ -111,7 +111,7 @@ describe('Only the currently authorized signed publisher can release pinned data
         Object.defineProperties(entity, {
             Fields: { value: [{ Name: 'Team', CodeName: 'Team' }, { Name: 'Salary', CodeName: 'Comp' }] },
             FieldLevelSecurityApplies: { value: false }, GetDeniedReadFields: { value: () => new Set(['salary']) },
-            GetUserRowLevelSecurityWhereClause: { value: () => rls }
+            GetEffectiveRowFilterWhereClause: { value: () => rls }
         });
         const originalLookup = vi.mocked(world.provider.EntityByName).getMockImplementation()!;
         vi.mocked(world.provider.EntityByName).mockImplementation(name => name === 'Teams' ? entity as EntityInfo : originalLookup(name));
