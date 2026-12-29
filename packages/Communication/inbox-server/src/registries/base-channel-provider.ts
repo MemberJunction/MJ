@@ -39,6 +39,18 @@ import {
 } from '@memberjunction/core-actions';
 import { CredentialEngine } from '@memberjunction/credentials';
 import {
+  ComputeCanonicalParticipantCohort,
+  EMAIL_THREAD_BRANCH_SEPARATOR,
+  IsEmailThreadBranchId,
+  IsExplicitForwardSubject,
+  NormalizeEmailMessageIdToken,
+  ParseEmailReferencesHeader,
+  PartitionEmailSyncBatchBranches,
+  PreserveEmailBranchThreadIdOnReceipt,
+  StripEmailThreadBranchSuffix,
+  type EmailThreadBranchState,
+} from './inbox-email-branching.js';
+import {
   EscapeInboxHtml,
   HasVisibleHtmlContent,
   InferAttachmentMimeType,
@@ -619,7 +631,7 @@ export interface InboxAttachmentContentResult {
   SizeBytes?: number;
   /** Strictly validated `https://` URL for cloud-hosted reference attachments when binary download is unavailable. */
   ExternalUrl?: string;
-  /** Informative explanation surfaced when server-side inline preview fell back to external link (e.g. missing Files.Read scope). */
+  /** Informative explanation surfaced when server-side inline preview fell back to external link (e.g. missing Files.Read.All scope). */
   FallbackReason?: string;
   /** Original file extension/format when the server converted an Office document to PDF (`?format=pdf`) for inline preview. */
   PreviewConvertedFrom?: string;
@@ -2169,7 +2181,11 @@ function findBestPlaceholderCandidate(
   for (const row of candidates) {
     const thr = threadsById.Get(row.ThreadID);
     if (!thr) continue;
-    const exactThread = thr.ProviderThreadID === data.ProviderThreadID;
+    const exactThread =
+      thr.ProviderThreadID === data.ProviderThreadID ||
+      (StripEmailThreadBranchSuffix(thr.ProviderThreadID) ===
+        StripEmailThreadBranchSuffix(data.ProviderThreadID) &&
+        (IsEmailThreadBranchId(thr.ProviderThreadID) || IsEmailThreadBranchId(data.ProviderThreadID)));
     if (!exactThread && !isPlaceholderProviderThreadId(thr.ProviderThreadID)) continue;
     const storedRecipients = parseStoredRecipients(row.RecipientsJSON);
     if (storedRecipients.length > 0) {
@@ -3408,6 +3424,52 @@ function extractInternetMessageIdFromSourceItem(sourceItem: unknown): string | n
   return null;
 }
 
+function extractThreadingHeadersFromSourceItem(sourceItem: unknown): {
+  InReplyTo: string | null;
+  References: string[];
+} {
+  if (!sourceItem || typeof sourceItem !== 'object') {
+    return { InReplyTo: null, References: [] };
+  }
+  const obj = sourceItem as {
+    inReplyTo?: unknown;
+    InReplyTo?: unknown;
+    references?: unknown;
+    References?: unknown;
+    internetMessageHeaders?: unknown;
+  };
+  let inReplyTo: string | null =
+    typeof obj.inReplyTo === 'string' && obj.inReplyTo.trim()
+      ? obj.inReplyTo.trim()
+      : typeof obj.InReplyTo === 'string' && obj.InReplyTo.trim()
+        ? obj.InReplyTo.trim()
+        : null;
+  let references: string[] = Array.isArray(obj.references)
+    ? obj.references.filter((v): v is string => typeof v === 'string' && v.trim().length > 0)
+    : Array.isArray(obj.References)
+      ? obj.References.filter((v): v is string => typeof v === 'string' && v.trim().length > 0)
+      : typeof obj.references === 'string'
+        ? ParseEmailReferencesHeader(obj.references)
+        : typeof obj.References === 'string'
+          ? ParseEmailReferencesHeader(obj.References)
+          : [];
+
+  if (Array.isArray(obj.internetMessageHeaders)) {
+    for (const h of obj.internetMessageHeaders) {
+      if (!h || typeof h !== 'object') continue;
+      const name = typeof (h as { name?: unknown }).name === 'string' ? (h as { name: string }).name.toLowerCase() : '';
+      const value = typeof (h as { value?: unknown }).value === 'string' ? (h as { value: string }).value.trim() : '';
+      if (!value) continue;
+      if (name === 'in-reply-to' && !inReplyTo) {
+        inReplyTo = value;
+      } else if (name === 'references' && references.length === 0) {
+        references = ParseEmailReferencesHeader(value);
+      }
+    }
+  }
+  return { InReplyTo: inReplyTo, References: references };
+}
+
 function extractReadStateFromSourceItem(sourceItem: unknown): boolean | null {
   if (!sourceItem || typeof sourceItem !== 'object') {
     return null;
@@ -3523,6 +3585,8 @@ function extractParentFolderIdFromSourceItem(sourceItem: unknown): string | null
 interface ExtractedSourceItemMetadata {
   DeclaredBody: DeclaredSourceBody;
   InternetMessageID: string | null;
+  InReplyTo?: string | null;
+  References?: string[];
   IsRead: boolean | null;
   HasAttachments: boolean;
   ParentFolderID?: string | null;
@@ -3776,6 +3840,7 @@ async function fetchAllMessagesPaged(
       collected.push(raw);
       const declaredBody = extractDeclaredBodyFromSourceItem(sourceArr[i]);
       const internetMessageId = extractInternetMessageIdFromSourceItem(sourceArr[i]);
+      const threadingHeaders = extractThreadingHeadersFromSourceItem(sourceArr[i]);
       const isRead = extractReadStateFromSourceItem(sourceArr[i]);
       const hasAttachments = extractHasAttachmentsFromSourceItem(sourceArr[i]);
       const parentFolderId = extractParentFolderIdFromSourceItem(sourceArr[i]);
@@ -3791,6 +3856,8 @@ async function fetchAllMessagesPaged(
       if (
         declaredBody.ContentType !== 'unknown' ||
         internetMessageId !== null ||
+        threadingHeaders.InReplyTo !== null ||
+        threadingHeaders.References.length > 0 ||
         isRead !== null ||
         hasAttachments ||
         parentFolderId !== null ||
@@ -3803,6 +3870,8 @@ async function fetchAllMessagesPaged(
         sourceMetadataByMessageId.set(id, {
           DeclaredBody: declaredBody,
           InternetMessageID: internetMessageId,
+          ...(threadingHeaders.InReplyTo ? { InReplyTo: threadingHeaders.InReplyTo } : {}),
+          ...(threadingHeaders.References.length > 0 ? { References: threadingHeaders.References } : {}),
           IsRead: isRead,
           HasAttachments: hasAttachments,
           ...(parentFolderId !== null ? { ParentFolderID: parentFolderId } : {}),
@@ -7373,7 +7442,7 @@ async function followSafeMicrosoftDownloadRedirects(
  * - Host allowlist (`*.sharepoint.com`, `sharepoint.com`, `onedrive.live.com`, `*.onedrive.live.com`, `1drv.ms`)
  * - Allowlisted Microsoft-only redirect validation (never leaks OAuth bearer tokens to redirect hops)
  * - Bounded response body size (`MAX_TEAMS_ATTACHMENT_DOWNLOAD_BYTES`)
- * - Clean `FallbackReason` on HTTP 401/403 (missing `Files.Read` scope) while preserving `ExternalUrl`
+ * - Clean `FallbackReason` on HTTP 401/403 (missing `Files.Read.All` scope) while preserving `ExternalUrl`
  */
 export async function FetchMicrosoftGraphDriveReferenceContent(
   accessToken: string,
@@ -7468,7 +7537,7 @@ export async function FetchMicrosoftGraphDriveReferenceContent(
       SizeBytes: fallbackSizeBytes,
       ExternalUrl: safeExternalUrl,
       FallbackReason:
-        'Inline preview requires Microsoft 365 file access permission (Files.Read). Reconnect your Microsoft 365 account or open the file directly in OneDrive.',
+        'Inline preview requires Microsoft 365 file access permission (Files.Read.All). Reconnect your Microsoft 365 account or open the file directly in OneDrive.',
     };
   }
   return null;
@@ -12064,7 +12133,11 @@ export class LocalJsonMultiSourceInboxProvider extends AudienceAwareChannelProvi
       const created = after.Messages.find((m) => UUIDsEqual(m.ID, res.ProviderMessageID!));
       return {
         ProviderMessageID: res.ProviderMessageID,
-        ProviderThreadID: created?.ThreadID ?? input.ThreadProviderID ?? res.ProviderMessageID,
+        ProviderThreadID: PreserveEmailBranchThreadIdOnReceipt(
+          input.ThreadProviderID,
+          created?.ThreadID,
+          res.ProviderMessageID,
+        ),
         SentAt: created?.SentAt ?? created?.CreatedAt ?? new Date().toISOString(),
       };
     }
@@ -12079,7 +12152,11 @@ export class LocalJsonMultiSourceInboxProvider extends AudienceAwareChannelProvi
     }
     return {
       ProviderMessageID: created.ID,
-      ProviderThreadID: created.ThreadID,
+      ProviderThreadID: PreserveEmailBranchThreadIdOnReceipt(
+        input.ThreadProviderID,
+        created.ThreadID,
+        created.ID,
+      ),
       SentAt: created.SentAt ?? created.CreatedAt,
     };
   }
@@ -12423,6 +12500,8 @@ export interface NormalizedSyncItem {
   ProviderThreadID: string;
   ProviderMessageID: string;
   InternetMessageID?: string | null;
+  InReplyTo?: string | null;
+  References?: ReadonlyArray<string> | null;
   SourceChannelKind?: MJInboxMessageEntity['SourceChannelKind'];
   Direction: MJInboxMessageEntity['Direction'];
   AuthoredBy?: MJInboxMessageEntity['AuthoredBy'];
@@ -12444,6 +12523,239 @@ export interface NormalizedSyncItem {
   SkipDedupeCheck?: boolean;
   CursorTimestampMs: number | null;
   AlreadyPersisted?: boolean;
+}
+
+/** Max base conversation IDs queried per SQL batch when hydrating existing email thread branches. */
+const EMAIL_BRANCH_DB_LOOKUP_BATCH_SIZE = 20; // keeps SQL IN/OR predicate compact across SQL Server and PostgreSQL
+
+function isEmailSyncItemForBranching(
+  ctx: InboxChannelProviderContext,
+  item: NormalizedSyncItem,
+): boolean {
+  const effectiveKind = item.SourceChannelKind ?? DeriveSourceChannelKind(ctx.ChannelType);
+  if (effectiveKind !== 'Email') {
+    return false;
+  }
+  const tid = item.ProviderThreadID.trim();
+  if (!tid || tid.startsWith('teams-') || tid.startsWith('slack-') || tid.startsWith('cal-')) {
+    return false;
+  }
+  return true;
+}
+
+function hydrateBranchStateFromMessages(
+  thread: { ID: string; ProviderThreadID: string; Subject?: string | null },
+  messages: ReadonlyArray<{
+    SenderAddress?: string | null;
+    RecipientsJSON?: string | null;
+    Subject?: string | null;
+    MetadataJSON?: string | null;
+  }>,
+): EmailThreadBranchState {
+  const cohortSet = new Set<string>();
+  const messageIds = new Set<string>();
+  let isForwardBranch = IsEmailThreadBranchId(thread.ProviderThreadID);
+
+  for (let i = 0; i < messages.length; i++) {
+    const m = messages[i];
+    const recipients = parseStoredRecipients(m.RecipientsJSON);
+    for (const addr of ComputeCanonicalParticipantCohort(m.SenderAddress, recipients)) {
+      cohortSet.add(addr);
+    }
+    const rfcId = NormalizeEmailMessageIdToken(readInternetMessageIdFromMetadata(m.MetadataJSON));
+    if (rfcId) {
+      messageIds.add(rfcId);
+    }
+    if (i === 0 && IsExplicitForwardSubject(m.Subject)) {
+      isForwardBranch = true;
+    }
+  }
+  if (messages.length === 0 && IsExplicitForwardSubject(thread.Subject)) {
+    isForwardBranch = true;
+  }
+
+  return {
+    ProviderThreadID: thread.ProviderThreadID,
+    BaseConversationID: StripEmailThreadBranchSuffix(thread.ProviderThreadID),
+    Cohort: [...cohortSet].sort(),
+    MessageIDs: messageIds,
+    IsForwardBranch: isForwardBranch,
+  };
+}
+
+async function loadExistingEmailBranchesByBaseId(
+  ctx: InboxChannelProviderContext,
+  baseConversationIds: ReadonlyArray<string>,
+): Promise<{
+  BranchesByBaseId: Map<string, EmailThreadBranchState[]>;
+  PersistedThreadIdByProviderMsgId: Map<string, string>;
+}> {
+  const branchesByBaseId = new Map<string, EmailThreadBranchState[]>();
+  const persistedThreadIdByProviderMsgId = new Map<string, string>();
+  if (baseConversationIds.length === 0) {
+    return { BranchesByBaseId: branchesByBaseId, PersistedThreadIdByProviderMsgId: persistedThreadIdByProviderMsgId };
+  }
+
+  const rv = RunView.FromMetadataProvider(ctx.Provider);
+  const isOrgShared = ctx.Account.AccountScope === 'Org Shared';
+  const lookupUser = isOrgShared
+    ? await WellKnownUserSource.Instance.GetSystemUserOr(ctx.Provider, ctx.Principal.ContextUser)
+    : ctx.Principal.ContextUser;
+  const targetBaseSet = new Set(baseConversationIds);
+  const matchingThreads: Array<{ ID: string; ProviderThreadID: string; Subject?: string | null }> = [];
+
+  for (let i = 0; i < baseConversationIds.length; i += EMAIL_BRANCH_DB_LOOKUP_BATCH_SIZE) {
+    const chunk = baseConversationIds.slice(i, i + EMAIL_BRANCH_DB_LOOKUP_BATCH_SIZE);
+    const inList = chunk.map((id) => `'${EscapeSQLString(id)}'`).join(', ');
+    const likeClauses = chunk.map(
+      (id) =>
+        `ProviderThreadID LIKE '${EscapeSQLString(escapeSqlLikePattern(id))}${EMAIL_THREAD_BRANCH_SEPARATOR}%' ESCAPE '\\'`,
+    );
+    const threadRes = await rv.RunView<{ ID: string; ProviderThreadID: string; Subject?: string | null }>(
+      {
+        EntityName: 'MJ: Inbox Threads',
+        Fields: ['ID', 'ProviderThreadID', 'Subject'],
+        ExtraFilter:
+          `AccountID = '${EscapeSQLString(ctx.Account.ID)}' AND ` +
+          `(ProviderThreadID IN (${inList}) OR ${likeClauses.join(' OR ')})`,
+        ResultType: 'simple',
+      },
+      lookupUser,
+    );
+    if (!threadRes.Success || threadRes.Results.length === 0) {
+      continue;
+    }
+    for (const row of threadRes.Results) {
+      if (!row.ProviderThreadID) continue;
+      const baseId = StripEmailThreadBranchSuffix(row.ProviderThreadID);
+      if (targetBaseSet.has(baseId)) {
+        matchingThreads.push(row);
+      }
+    }
+  }
+
+  if (matchingThreads.length === 0) {
+    return { BranchesByBaseId: branchesByBaseId, PersistedThreadIdByProviderMsgId: persistedThreadIdByProviderMsgId };
+  }
+
+  const threadById = new UUIDMap<{ ID: string; ProviderThreadID: string; Subject?: string | null }>();
+  const messagesByThreadId = new UUIDMap<
+    Array<{
+      ThreadID: string;
+      ProviderMessageID?: string | null;
+      SenderAddress?: string | null;
+      RecipientsJSON?: string | null;
+      Subject?: string | null;
+      MetadataJSON?: string | null;
+    }>
+  >();
+  for (const t of matchingThreads) {
+    threadById.Set(t.ID, t);
+    messagesByThreadId.Set(t.ID, []);
+  }
+
+  const threadIds = matchingThreads.map((t) => t.ID);
+  for (let i = 0; i < threadIds.length; i += EMAIL_BRANCH_DB_LOOKUP_BATCH_SIZE) {
+    const chunk = threadIds.slice(i, i + EMAIL_BRANCH_DB_LOOKUP_BATCH_SIZE);
+    const inList = chunk.map((id) => `'${EscapeSQLString(id)}'`).join(', ');
+    const msgRes = await rv.RunView<{
+      ThreadID: string;
+      ProviderMessageID?: string | null;
+      SenderAddress?: string | null;
+      RecipientsJSON?: string | null;
+      Subject?: string | null;
+      MetadataJSON?: string | null;
+    }>(
+      {
+        EntityName: 'MJ: Inbox Messages',
+        Fields: ['ThreadID', 'ProviderMessageID', 'SenderAddress', 'RecipientsJSON', 'Subject', 'MetadataJSON'],
+        ExtraFilter: `ThreadID IN (${inList})`,
+        OrderBy: 'ReceivedAt ASC, __mj_CreatedAt ASC',
+        ResultType: 'simple',
+      },
+      lookupUser,
+    );
+    if (!msgRes.Success || msgRes.Results.length === 0) {
+      continue;
+    }
+    for (const msgRow of msgRes.Results) {
+      const bucket = messagesByThreadId.Get(msgRow.ThreadID);
+      if (bucket) {
+        bucket.push(msgRow);
+      }
+      const thr = threadById.Get(msgRow.ThreadID);
+      if (thr && msgRow.ProviderMessageID) {
+        persistedThreadIdByProviderMsgId.set(msgRow.ProviderMessageID, thr.ProviderThreadID);
+      }
+    }
+  }
+
+  for (const thr of matchingThreads) {
+    const baseId = StripEmailThreadBranchSuffix(thr.ProviderThreadID);
+    const state = hydrateBranchStateFromMessages(thr, messagesByThreadId.Get(thr.ID) ?? []);
+    const list = branchesByBaseId.get(baseId) ?? [];
+    list.push(state);
+    branchesByBaseId.set(baseId, list);
+  }
+
+  return { BranchesByBaseId: branchesByBaseId, PersistedThreadIdByProviderMsgId: persistedThreadIdByProviderMsgId };
+}
+
+async function resolveEmailBranchThreadIdsForSyncItems(
+  ctx: InboxChannelProviderContext,
+  items: ReadonlyArray<NormalizedSyncItem>,
+): Promise<Map<number, string>> {
+  const resolvedByIndex = new Map<number, string>();
+  const emailIndices: number[] = [];
+  const baseIds = new Set<string>();
+
+  for (let i = 0; i < items.length; i++) {
+    const item = items[i];
+    if (item.AlreadyPersisted || !isEmailSyncItemForBranching(ctx, item)) {
+      continue;
+    }
+    emailIndices.push(i);
+    const baseId = StripEmailThreadBranchSuffix(item.ProviderThreadID);
+    if (baseId) {
+      baseIds.add(baseId);
+    }
+  }
+
+  if (emailIndices.length === 0) {
+    return resolvedByIndex;
+  }
+
+  const { BranchesByBaseId, PersistedThreadIdByProviderMsgId } = await loadExistingEmailBranchesByBaseId(
+    ctx,
+    [...baseIds],
+  );
+
+  const pendingIndices: number[] = [];
+  const pendingInputs = [];
+  for (const idx of emailIndices) {
+    const item = items[idx];
+    const existingThreadId = PersistedThreadIdByProviderMsgId.get(item.ProviderMessageID);
+    if (existingThreadId) {
+      resolvedByIndex.set(idx, existingThreadId);
+      continue;
+    }
+    pendingIndices.push(idx);
+    pendingInputs.push({
+      BaseConversationID: StripEmailThreadBranchSuffix(item.ProviderThreadID),
+      Subject: item.Subject,
+      SenderAddress: item.SenderAddress,
+      Recipients: item.Recipients,
+      InternetMessageID: item.InternetMessageID,
+      InReplyTo: item.InReplyTo,
+      References: item.References,
+    });
+  }
+
+  const partitioned = PartitionEmailSyncBatchBranches(pendingInputs, BranchesByBaseId);
+  for (let i = 0; i < pendingIndices.length; i++) {
+    resolvedByIndex.set(pendingIndices[i], partitioned[i].ProviderThreadID);
+  }
+  return resolvedByIndex;
 }
 
 /**
@@ -12470,8 +12782,10 @@ export async function PersistNormalizedSyncItems(
   const errorMessages: string[] = [];
   let errorHealthStatus: MJInboxAccountEntity['HealthStatus'] | undefined;
   const syncBatchMemo = { ReclassifiedEmailThreadIds: new Set<string>() };
+  const resolvedEmailBranchThreadIds = await resolveEmailBranchThreadIdsForSyncItems(ctx, items);
 
-  for (const item of items) {
+  for (let idx = 0; idx < items.length; idx++) {
+    const item = items[idx];
     if (item.AlreadyPersisted) {
       if (item.CursorTimestampMs !== null) {
         handledTimestampsMs.push(item.CursorTimestampMs);
@@ -12479,11 +12793,21 @@ export async function PersistNormalizedSyncItems(
       continue;
     }
 
+    const effectiveProviderThreadId = resolvedEmailBranchThreadIds.get(idx) ?? item.ProviderThreadID;
+    const mergedExtraMetadata =
+      item.InReplyTo || (item.References && item.References.length > 0)
+        ? {
+            ...(item.ExtraMetadata ?? {}),
+            ...(item.InReplyTo ? { inReplyTo: item.InReplyTo } : {}),
+            ...(item.References && item.References.length > 0 ? { references: [...item.References] } : {}),
+          }
+        : item.ExtraMetadata;
+
     try {
       const outcome = await upsertSyncedMessage(
         ctx,
         {
-          ProviderThreadID: item.ProviderThreadID,
+          ProviderThreadID: effectiveProviderThreadId,
           ProviderMessageID: item.ProviderMessageID,
           InternetMessageID: item.InternetMessageID,
           SourceChannelKind: item.SourceChannelKind,
@@ -12502,7 +12826,7 @@ export async function PersistNormalizedSyncItems(
           HasExplicitReadState: item.HasExplicitReadState,
           IsArchived: item.IsArchived,
           OutboundVerified: item.OutboundVerified,
-          ExtraMetadata: item.ExtraMetadata,
+          ExtraMetadata: mergedExtraMetadata,
           SkipDedupeCheck: item.SkipDedupeCheck,
         },
         syncBatchMemo,
@@ -12656,6 +12980,8 @@ async function persistFetchedMessages(
       ProviderThreadID: providerThreadId,
       ProviderMessageID: providerMessageId,
       InternetMessageID: sourceMeta?.InternetMessageID ?? null,
+      InReplyTo: sourceMeta?.InReplyTo ?? null,
+      References: sourceMeta?.References ?? null,
       Direction: direction,
       SenderName: senderName,
       SenderAddress: senderAddress,
@@ -12722,7 +13048,11 @@ async function lookupSentMessageReceipt(
       const matchIdx = res.Messages.findIndex((m, idx) => {
         if (isDraftSourceItem(sourceArr[idx])) return false;
         if (m.Direction !== 'Outbound' || !m.ExternalSystemRecordID) return false;
-        if (input.ThreadProviderID && m.ThreadID && m.ThreadID !== input.ThreadProviderID) {
+        if (
+          input.ThreadProviderID &&
+          m.ThreadID &&
+          StripEmailThreadBranchSuffix(m.ThreadID) !== StripEmailThreadBranchSuffix(input.ThreadProviderID)
+        ) {
           return false;
         }
         if (expectedCoreSubject && stripSubjectReplyForwardPrefixes(m.Subject ?? '') !== expectedCoreSubject) {
@@ -12743,7 +13073,11 @@ async function lookupSentMessageReceipt(
         if (match?.ExternalSystemRecordID) {
           return {
             ProviderMessageID: match.ExternalSystemRecordID,
-            ProviderThreadID: match.ThreadID || input.ThreadProviderID || match.ExternalSystemRecordID,
+            ProviderThreadID: PreserveEmailBranchThreadIdOnReceipt(
+              input.ThreadProviderID,
+              match.ThreadID,
+              match.ExternalSystemRecordID,
+            ),
             InternetMessageID: extractInternetMessageIdFromSourceItem(sourceArr[matchIdx]),
             SentAt: match.SentAt ? new Date(match.SentAt).toISOString() : sentIso,
           };
@@ -12818,7 +13152,11 @@ async function dispatchViaCommunicationProvider(
     if (resultObj?.MessageID) {
       return {
         ProviderMessageID: resultObj.MessageID,
-        ProviderThreadID: resultObj.ThreadID || input.ThreadProviderID || resultObj.MessageID,
+        ProviderThreadID: PreserveEmailBranchThreadIdOnReceipt(
+          input.ThreadProviderID,
+          resultObj.ThreadID,
+          resultObj.MessageID,
+        ),
         InternetMessageID: resultObj.InternetMessageID ?? null,
         SentAt: nowIso,
       };
@@ -12848,7 +13186,11 @@ async function dispatchViaCommunicationProvider(
     if (resultObj?.MessageID) {
       return {
         ProviderMessageID: resultObj.MessageID,
-        ProviderThreadID: resultObj.ThreadID || input.ThreadProviderID || resultObj.MessageID,
+        ProviderThreadID: PreserveEmailBranchThreadIdOnReceipt(
+          input.ThreadProviderID,
+          resultObj.ThreadID,
+          resultObj.MessageID,
+        ),
         InternetMessageID: resultObj.InternetMessageID ?? null,
         SentAt: nowIso,
       };
@@ -12871,7 +13213,11 @@ async function dispatchViaCommunicationProvider(
   if (providerId) {
     return {
       ProviderMessageID: providerId,
-      ProviderThreadID: res.ProviderThreadID || input.ThreadProviderID || providerId,
+      ProviderThreadID: PreserveEmailBranchThreadIdOnReceipt(
+        input.ThreadProviderID,
+        res.ProviderThreadID,
+        providerId,
+      ),
       InternetMessageID: res.InternetMessageID ?? null,
       SentAt: nowIso,
     };
