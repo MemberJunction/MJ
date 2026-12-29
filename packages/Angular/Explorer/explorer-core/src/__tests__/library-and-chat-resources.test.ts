@@ -373,6 +373,78 @@ describe('Artifact navigation requests from artifact viewers', () => {
     expect(openNavItemByName).toHaveBeenCalledTimes(1);
     expect(switchToApp).not.toHaveBeenCalled();
   });
+
+  it('routes LibraryResource HostNavigate navigation-request events to Video Studio and standalone artifacts via NavigationService', async () => {
+    const resource = Object.create(LibraryResource.prototype) as LibraryResource;
+    const openArtifact = vi.fn(() => 'tab-art-1');
+    const openNavItemByName = vi.fn(async () => 'tab-vs-1');
+    const switchToApp = vi.fn(async () => true);
+
+    Object.assign(resource as object, {
+      appManager: {
+        Applications: new BehaviorSubject([
+          {
+            ID: 'app-video-studio',
+            Name: 'Video Studio',
+            GetNavItems: async () => [{ Label: 'Productions', Status: 'Active' }],
+          },
+        ]),
+      },
+      navigationService: {
+        OpenArtifact: openArtifact,
+        OpenNavItemByName: openNavItemByName,
+        SwitchToApp: switchToApp,
+      },
+    });
+    Object.defineProperty(resource, 'ProviderToUse', {
+      configurable: true,
+      get: () =>
+        createMockResourceProvider({
+          CurrentUser: { ID: 'u-1', Name: 'Tester' } as UserInfo,
+          Applications: [{ ID: 'app-video-studio', Name: 'Video Studio' }] as ApplicationInfo[],
+        }),
+    });
+
+    // 1. App + navItem + queryParams ("Open in Video Studio" / "Produce / Iterate in Video Studio")
+    await resource.OnHostNavigate({
+      Kind: 'navigation-request',
+      NavigationRequest: {
+        appName: 'Video Studio',
+        navItemName: 'Productions',
+        queryParams: { production: 'art-vid-42', produce: '1' },
+      },
+    });
+
+    expect(openNavItemByName).toHaveBeenCalledWith(
+      'Productions',
+      undefined,
+      'app-video-studio',
+      { queryParams: { production: 'art-vid-42', produce: '1' } },
+    );
+    expect(switchToApp).not.toHaveBeenCalled();
+
+    // 2. Direct ArtifactID navigation request
+    await resource.OnHostNavigate({
+      Kind: 'navigation-request',
+      NavigationRequest: {
+        navItemName: '',
+        ArtifactID: 'art-99',
+        ArtifactName: 'ICF Brand Overview',
+      },
+    });
+    expect(openArtifact).toHaveBeenCalledWith('art-99', 'ICF Brand Overview');
+
+    // 3. Fallback to SwitchToApp when OpenNavItemByName returns null (not canceled)
+    openNavItemByName.mockResolvedValueOnce(null as unknown as string);
+    await resource.OnNavigationRequest({
+      appName: 'Video Studio',
+      navItemName: 'Productions',
+      queryParams: { production: 'art-vid-fallback' },
+    });
+    expect(switchToApp).toHaveBeenCalledWith('app-video-studio', 'Productions', {
+      production: 'art-vid-fallback',
+    });
+  });
 });
 
 describe('ArtifactResource — viewer-scoped permission resolution', () => {

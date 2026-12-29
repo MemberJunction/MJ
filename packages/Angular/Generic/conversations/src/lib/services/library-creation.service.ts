@@ -28,6 +28,7 @@ import {
   CreateStarterMediaProjectSpec,
   DocumentImportExportService,
   SlideDeckExportService,
+  type StarterMediaBriefOptions,
 } from '@memberjunction/ng-artifacts';
 import { CollectionPermissionService } from './collection-permission.service';
 import { GraphQLAttachmentBlobStore } from './graphql-attachment-blob-store';
@@ -98,6 +99,8 @@ export interface CreateBlankArtifactOptions {
   Kind: LibraryStarterKind;
   Title: string;
   Description?: string;
+  /** Optional creative brief / prompt / Brand Kit / format defaults for Media Production starters. */
+  MediaBrief?: StarterMediaBriefOptions;
   CollectionID?: string | null;
   EnvironmentID?: string;
   CurrentUser: UserInfo;
@@ -259,6 +262,8 @@ export interface CreatedLibraryArtifactResult {
   Version: MJArtifactVersionEntity;
   ArtifactType: MJArtifactTypeEntity;
   CollectionLink: MJCollectionArtifactEntity | null;
+  /** When true, the host Library surface immediately navigates to Video Studio with the production open. */
+  OpenInVideoStudio?: boolean;
 }
 
 const CONVERTIBLE_EXTENSIONS = new Set(['docx', 'md', 'markdown', 'txt', 'xlsx', 'csv', 'sql', 'json']);
@@ -386,7 +391,11 @@ export class LibraryCreationService {
   /**
    * Generates starter `Content` for a newly created blank native artifact.
    */
-  public BuildStarterContent(kind: LibraryStarterKind, title: string): string {
+  public BuildStarterContent(
+    kind: LibraryStarterKind,
+    title: string,
+    mediaBrief?: StarterMediaBriefOptions,
+  ): string {
     const cleanTitle = title.trim() || this.defaultTitleForStarter(kind);
     switch (kind) {
       case 'document':
@@ -428,21 +437,36 @@ export class LibraryCreationService {
 
       case 'image_production':
         return JSON.stringify(
-          CreateStarterMediaProjectSpec('image', `media-img-${Date.now().toString(36)}`, cleanTitle),
+          CreateStarterMediaProjectSpec(
+            'image',
+            `media-img-${Date.now().toString(36)}`,
+            cleanTitle,
+            mediaBrief,
+          ),
           null,
           2,
         );
 
       case 'video_production':
         return JSON.stringify(
-          CreateStarterMediaProjectSpec('video', `media-vid-${Date.now().toString(36)}`, cleanTitle),
+          CreateStarterMediaProjectSpec(
+            'video',
+            `media-vid-${Date.now().toString(36)}`,
+            cleanTitle,
+            mediaBrief,
+          ),
           null,
           2,
         );
 
       case 'audio_production':
         return JSON.stringify(
-          CreateStarterMediaProjectSpec('audio', `media-aud-${Date.now().toString(36)}`, cleanTitle),
+          CreateStarterMediaProjectSpec(
+            'audio',
+            `media-aud-${Date.now().toString(36)}`,
+            cleanTitle,
+            mediaBrief,
+          ),
           null,
           2,
         );
@@ -455,7 +479,7 @@ export class LibraryCreationService {
   }
 
   /**
-   * Creates a new blank collaborative Document, Spreadsheet, Presentation, or SQL Query in Native Library.
+   * Creates a new blank collaborative Document, Spreadsheet, Presentation, Media Production, or SQL Query in Native Library.
    */
   public async CreateBlankArtifact(
     options: CreateBlankArtifactOptions,
@@ -468,11 +492,13 @@ export class LibraryCreationService {
     }
 
     const cleanTitle = options.Title.trim() || this.defaultTitleForStarter(options.Kind);
-    const content = this.BuildStarterContent(options.Kind, cleanTitle);
+    const content = this.BuildStarterContent(options.Kind, cleanTitle, options.MediaBrief);
+    const resolvedDescription =
+      options.Description?.trim() || options.MediaBrief?.Prompt?.trim() || null;
 
     return this.persistArtifactAndVersion({
       Title: cleanTitle,
-      Description: options.Description?.trim() || null,
+      Description: resolvedDescription,
       ArtifactType: matchedType,
       ContentMode: 'Text',
       Content: content,

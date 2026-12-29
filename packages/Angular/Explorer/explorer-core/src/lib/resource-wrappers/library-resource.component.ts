@@ -2,7 +2,8 @@ import { Component, OnDestroy, OnInit, ViewChild, inject } from '@angular/core';
 import { firstValueFrom } from 'rxjs';
 import { UserInfo } from '@memberjunction/core';
 import { MJEnvironmentEntityExtended, ResourceData } from '@memberjunction/core-entities';
-import { RegisterClass } from '@memberjunction/global';
+import { RegisterClass, UUIDsEqual } from '@memberjunction/global';
+import type { NavigationRequest } from '@memberjunction/ng-artifacts';
 import { ApplicationManager, BaseApplication } from '@memberjunction/ng-base-application';
 import {
   LibraryExternalRouteParams,
@@ -137,6 +138,62 @@ export class LibraryResource extends BaseResourceComponent implements OnInit, On
         event.ArtifactId,
         event.VersionNumber,
       );
+      return;
+    }
+
+    if (event.Kind === 'navigation-request' && event.NavigationRequest) {
+      await this.OnNavigationRequest(event.NavigationRequest);
+    }
+  }
+
+  /**
+   * Handles cross-app and artifact navigation requests bubbled from embedded artifact viewer plugins
+   * inside Library (e.g., "Open in Video Studio" / "Produce / Iterate in Video Studio").
+   */
+  public async OnNavigationRequest(event: NavigationRequest): Promise<void> {
+    if (event.ArtifactID) {
+      this.navigationService.OpenArtifact(event.ArtifactID, event.ArtifactName);
+      return;
+    }
+
+    const appId = event.appName ? await this.resolveAppId(event.appName) : undefined;
+    if (
+      appId &&
+      (!event.navItemName ||
+        this.normalizeNavToken(event.navItemName) === this.normalizeNavToken(event.appName))
+    ) {
+      await this.navigationService.SwitchToApp(appId, undefined, event.queryParams);
+      return;
+    }
+
+    const resolvedNavName =
+      appId && event.navItemName
+        ? ((await this.resolveNavItemLabelInApp(appId, event.navItemName)) ?? event.navItemName)
+        : event.navItemName;
+
+    let canceled = false;
+    const cancelSub = this.navigationService.BeforeNavigate$?.subscribe((navEvent) => {
+      if (
+        navEvent.Cancel &&
+        navEvent.Target.Kind === 'nav-item-by-name' &&
+        (!appId || UUIDsEqual(navEvent.Target.AppId, appId)) &&
+        navEvent.Target.NavItemName === resolvedNavName
+      ) {
+        canceled = true;
+      }
+    });
+
+    let tabId: string | null;
+    try {
+      tabId = await this.navigationService.OpenNavItemByName(resolvedNavName, undefined, appId, {
+        queryParams: event.queryParams,
+      });
+    } finally {
+      cancelSub?.unsubscribe();
+    }
+
+    if (!tabId && !canceled && appId) {
+      await this.navigationService.SwitchToApp(appId, resolvedNavName || undefined, event.queryParams);
     }
   }
 
@@ -282,6 +339,56 @@ export class LibraryResource extends BaseResourceComponent implements OnInit, On
     });
 
     this.navigationService.SetAgentClientTools(this, tools);
+  }
+
+  private normalizeNavToken(value: string | null | undefined): string {
+    return String(value ?? '')
+      .toLowerCase()
+      .replace(/[-_]+/g, ' ')
+      .replace(/\s+/g, ' ')
+      .trim();
+  }
+
+  private async resolveAppId(appName: string): Promise<string | undefined> {
+    const target = this.normalizeNavToken(appName);
+    if (!target) {
+      return undefined;
+    }
+
+    const providerApps = this.ProviderToUse?.Applications ?? [];
+    const fromProvider = providerApps.find((a) => this.normalizeNavToken(a.Name) === target);
+    if (fromProvider?.ID) {
+      return fromProvider.ID;
+    }
+
+    const managedApps: BaseApplication[] = await firstValueFrom(
+      this.appManager.Applications,
+    ).catch(() => []);
+    const fromManager = managedApps.find((a) => this.normalizeNavToken(a.Name) === target);
+    return fromManager?.ID;
+  }
+
+  private async resolveNavItemLabelInApp(
+    appId: string,
+    navItemName: string,
+  ): Promise<string | undefined> {
+    const target = this.normalizeNavToken(navItemName);
+    if (!target) {
+      return undefined;
+    }
+    const managedApps: BaseApplication[] = await firstValueFrom(
+      this.appManager.Applications,
+    ).catch(() => []);
+    const app = managedApps.find((a) => UUIDsEqual(a.ID, appId));
+    if (!app) {
+      return undefined;
+    }
+    const navItems = await app.GetNavItems();
+    const match = navItems.find(
+      (item) =>
+        (item.Status ?? 'Active') === 'Active' && this.normalizeNavToken(item.Label) === target,
+    );
+    return match?.Label;
   }
 
   private async openConversationInChatApp(
