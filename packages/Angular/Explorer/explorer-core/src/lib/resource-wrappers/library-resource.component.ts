@@ -149,6 +149,12 @@ export class LibraryResource extends BaseResourceComponent implements OnInit, On
   /**
    * Handles cross-app and artifact navigation requests bubbled from embedded artifact viewer plugins
    * inside Library (e.g., "Open in Video Studio" / "Produce / Iterate in Video Studio").
+   *
+   * When targeting another application, routes through `NavigationService.SwitchToApp` so the shell
+   * activates the destination app and applies query params synchronously before any cached resource
+   * reattaches. If the destination app is an authorized active system app not yet added to the
+   * user's app bar (e.g., `DefaultForNewUser = false`), adopts it for the session first while
+   * strictly enforcing role and org-level access checks via `ApplicationManager.CheckAppAccess`.
    */
   public async OnNavigationRequest(event: NavigationRequest): Promise<void> {
     if (event.ArtifactID) {
@@ -157,11 +163,19 @@ export class LibraryResource extends BaseResourceComponent implements OnInit, On
     }
 
     const appId = event.appName ? await this.resolveAppId(event.appName) : undefined;
-    if (
+    if (appId) {
+      this.ensureAuthorizedAppAvailableForSession(appId, event.appName);
+    }
+
+    const activeAppId = this.appManager.GetActiveApp?.()?.ID;
+    const isCrossApp = Boolean(appId && (!activeAppId || !UUIDsEqual(appId, activeAppId)));
+    const isAppRootNav = Boolean(
       appId &&
-      (!event.navItemName ||
-        this.normalizeNavToken(event.navItemName) === this.normalizeNavToken(event.appName))
-    ) {
+        (!event.navItemName ||
+          this.normalizeNavToken(event.navItemName) === this.normalizeNavToken(event.appName)),
+    );
+
+    if (appId && isAppRootNav) {
       await this.navigationService.SwitchToApp(appId, undefined, event.queryParams);
       return;
     }
@@ -170,6 +184,11 @@ export class LibraryResource extends BaseResourceComponent implements OnInit, On
       appId && event.navItemName
         ? ((await this.resolveNavItemLabelInApp(appId, event.navItemName)) ?? event.navItemName)
         : event.navItemName;
+
+    if (appId && isCrossApp) {
+      await this.navigationService.SwitchToApp(appId, resolvedNavName || undefined, event.queryParams);
+      return;
+    }
 
     let canceled = false;
     const cancelSub = this.navigationService.BeforeNavigate$?.subscribe((navEvent) => {
@@ -368,6 +387,27 @@ export class LibraryResource extends BaseResourceComponent implements OnInit, On
     return fromManager?.ID;
   }
 
+  private ensureAuthorizedAppAvailableForSession(appId: string, appName?: string): void {
+    if (this.appManager.GetAppById?.(appId)) {
+      return;
+    }
+    const providerApp = (this.ProviderToUse?.Applications ?? []).find((a) =>
+      UUIDsEqual(a.ID, appId),
+    );
+    const lookupKey = providerApp?.Path || providerApp?.Name || appName;
+    if (!lookupKey || typeof this.appManager.CheckAppAccess !== 'function') {
+      return;
+    }
+    const access = this.appManager.CheckAppAccess(lookupKey);
+    if (
+      access &&
+      (access.status === 'not_installed' || access.status === 'disabled') &&
+      access.canInstall === true
+    ) {
+      this.appManager.AdoptSessionApplication?.(appId);
+    }
+  }
+
   private async resolveNavItemLabelInApp(
     appId: string,
     navItemName: string,
@@ -376,10 +416,12 @@ export class LibraryResource extends BaseResourceComponent implements OnInit, On
     if (!target) {
       return undefined;
     }
-    const managedApps: BaseApplication[] = await firstValueFrom(
-      this.appManager.Applications,
-    ).catch(() => []);
-    const app = managedApps.find((a) => UUIDsEqual(a.ID, appId));
+    const directApp = this.appManager.GetAppById?.(appId);
+    const app =
+      directApp ??
+      (await firstValueFrom(this.appManager.Applications).catch(() => [])).find((a) =>
+        UUIDsEqual(a.ID, appId),
+      );
     if (!app) {
       return undefined;
     }

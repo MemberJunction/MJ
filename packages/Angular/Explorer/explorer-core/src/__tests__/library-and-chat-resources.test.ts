@@ -374,21 +374,62 @@ describe('Artifact navigation requests from artifact viewers', () => {
     expect(switchToApp).not.toHaveBeenCalled();
   });
 
-  it('routes LibraryResource HostNavigate navigation-request events to Video Studio and standalone artifacts via NavigationService', async () => {
+  it('routes LibraryResource HostNavigate navigation-request events to Video Studio (including adopting authorized uninstalled apps), same-app nav items, and standalone artifacts', async () => {
     const resource = Object.create(LibraryResource.prototype) as LibraryResource;
     const openArtifact = vi.fn(() => 'tab-art-1');
-    const openNavItemByName = vi.fn(async () => 'tab-vs-1');
+    const openNavItemByName = vi.fn<() => Promise<string | null>>(async () => 'tab-lib-1');
     const switchToApp = vi.fn(async () => true);
+
+    const installedApps = new Map<string, { ID: string; Name: string; GetNavItems: () => Promise<Array<{ Label: string; Status: string }>> }>([
+      [
+        'app-library',
+        {
+          ID: 'app-library',
+          Name: 'Library',
+          GetNavItems: async () => [{ Label: 'Library', Status: 'Active' }, { Label: 'Collections', Status: 'Active' }],
+        },
+      ],
+    ]);
+    const videoStudioApp = {
+      ID: 'app-video-studio',
+      Name: 'Video Studio',
+      GetNavItems: async () => [{ Label: 'Productions', Status: 'Active' }],
+    };
+    const apps$ = new BehaviorSubject([...installedApps.values()]);
+    const checkAppAccess = vi.fn((key: string) => {
+      if (key === 'video-studio' || key === 'Video Studio') {
+        return {
+          status: 'not_installed' as const,
+          message: 'Not installed',
+          appName: 'Video Studio',
+          appId: 'app-video-studio',
+          canInstall: true,
+        };
+      }
+      return {
+        status: 'not_authorized' as const,
+        message: 'Forbidden',
+        appName: key,
+        appId: 'app-admin-secret',
+        canInstall: false,
+      };
+    });
+    const adoptSessionApplication = vi.fn((id: string) => {
+      if (id === 'app-video-studio') {
+        installedApps.set(videoStudioApp.ID, videoStudioApp);
+        apps$.next([...installedApps.values()]);
+        return true;
+      }
+      return false;
+    });
 
     Object.assign(resource as object, {
       appManager: {
-        Applications: new BehaviorSubject([
-          {
-            ID: 'app-video-studio',
-            Name: 'Video Studio',
-            GetNavItems: async () => [{ Label: 'Productions', Status: 'Active' }],
-          },
-        ]),
+        Applications: apps$,
+        GetActiveApp: () => installedApps.get('app-library') ?? null,
+        GetAppById: (id: string) => installedApps.get(id),
+        CheckAppAccess: checkAppAccess,
+        AdoptSessionApplication: adoptSessionApplication,
       },
       navigationService: {
         OpenArtifact: openArtifact,
@@ -401,11 +442,15 @@ describe('Artifact navigation requests from artifact viewers', () => {
       get: () =>
         createMockResourceProvider({
           CurrentUser: { ID: 'u-1', Name: 'Tester' } as UserInfo,
-          Applications: [{ ID: 'app-video-studio', Name: 'Video Studio' }] as ApplicationInfo[],
+          Applications: [
+            { ID: 'app-library', Name: 'Library', Path: 'library' },
+            { ID: 'app-video-studio', Name: 'Video Studio', Path: 'video-studio' },
+            { ID: 'app-admin-secret', Name: 'Admin Secret', Path: 'admin-secret' },
+          ] as ApplicationInfo[],
         }),
     });
 
-    // 1. App + navItem + queryParams ("Open in Video Studio" / "Produce / Iterate in Video Studio")
+    // 1. Cross-app nav to an authorized uninstalled app adopts it for the session and calls SwitchToApp
     await resource.OnHostNavigate({
       Kind: 'navigation-request',
       NavigationRequest: {
@@ -415,15 +460,25 @@ describe('Artifact navigation requests from artifact viewers', () => {
       },
     });
 
-    expect(openNavItemByName).toHaveBeenCalledWith(
-      'Productions',
-      undefined,
-      'app-video-studio',
-      { queryParams: { production: 'art-vid-42', produce: '1' } },
-    );
-    expect(switchToApp).not.toHaveBeenCalled();
+    expect(checkAppAccess).toHaveBeenCalledWith('video-studio');
+    expect(adoptSessionApplication).toHaveBeenCalledWith('app-video-studio');
+    expect(switchToApp).toHaveBeenCalledWith('app-video-studio', 'Productions', {
+      production: 'art-vid-42',
+      produce: '1',
+    });
+    expect(openNavItemByName).not.toHaveBeenCalled();
 
-    // 2. Direct ArtifactID navigation request
+    // 2. Unauthorized app is NEVER adopted
+    adoptSessionApplication.mockClear();
+    switchToApp.mockClear();
+    await resource.OnNavigationRequest({
+      appName: 'Admin Secret',
+      navItemName: 'Console',
+      queryParams: {},
+    });
+    expect(adoptSessionApplication).not.toHaveBeenCalled();
+
+    // 3. Direct ArtifactID navigation request
     await resource.OnHostNavigate({
       Kind: 'navigation-request',
       NavigationRequest: {
@@ -434,15 +489,29 @@ describe('Artifact navigation requests from artifact viewers', () => {
     });
     expect(openArtifact).toHaveBeenCalledWith('art-99', 'ICF Brand Overview');
 
-    // 3. Fallback to SwitchToApp when OpenNavItemByName returns null (not canceled)
-    openNavItemByName.mockResolvedValueOnce(null as unknown as string);
+    // 4. Same-app navigation uses OpenNavItemByName (with SwitchToApp fallback when null)
+    switchToApp.mockClear();
     await resource.OnNavigationRequest({
-      appName: 'Video Studio',
-      navItemName: 'Productions',
-      queryParams: { production: 'art-vid-fallback' },
+      appName: 'Library',
+      navItemName: 'Collections',
+      queryParams: { collectionId: 'col-1' },
     });
-    expect(switchToApp).toHaveBeenCalledWith('app-video-studio', 'Productions', {
-      production: 'art-vid-fallback',
+    expect(openNavItemByName).toHaveBeenCalledWith(
+      'Collections',
+      undefined,
+      'app-library',
+      { queryParams: { collectionId: 'col-1' } },
+    );
+    expect(switchToApp).not.toHaveBeenCalled();
+
+    openNavItemByName.mockResolvedValueOnce(null);
+    await resource.OnNavigationRequest({
+      appName: 'Library',
+      navItemName: 'Collections',
+      queryParams: { collectionId: 'col-fallback' },
+    });
+    expect(switchToApp).toHaveBeenCalledWith('app-library', 'Collections', {
+      collectionId: 'col-fallback',
     });
   });
 });
