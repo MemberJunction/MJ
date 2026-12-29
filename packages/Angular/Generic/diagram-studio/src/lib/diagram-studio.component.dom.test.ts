@@ -353,6 +353,40 @@ describe('DiagramStudioComponent (PR1-S34 / §5.1)', () => {
         expect(Number.isFinite(comments[0].Point!.X)).toBe(true);
         expect(Number.isFinite(comments[0].Point!.Y)).toBe(true);
 
+        // Async CardDisplays arrival must re-render canvas card slots (not stay stuck on Restricted card)
+        const cardDoc = createIcfStudioDoc();
+        cardDoc.Nodes.push({
+            ID: 'n-kpi-1',
+            Kind: 'card',
+            Label: 'Active Gold Lots',
+            Position: { X: 360, Y: 40 },
+            Size: { Width: 220, Height: 140 },
+            Ports: [],
+            PageID: 'page-1',
+            LayerID: 'layer-1',
+            Card: { Kind: 'EntityView', ViewID: 'v-1', EntityName: 'ICF: Tasting Lots', ValueField: 'ScoreAvg', Display: 'kpi' },
+        });
+        comp.Document = cardDoc;
+        comp.CardDisplays = {};
+        fixture.detectChanges();
+        const slotBefore = el.querySelector('[data-node-id="n-kpi-1"] [data-card-slot]')?.textContent ?? '';
+        expect(slotBefore).toContain('Restricted card');
+
+        comp.CardDisplays = {
+            'n-kpi-1': {
+                OwnerID: 'n-kpi-1',
+                Title: 'Gold Medal Candidates',
+                PrimaryValue: '94.8 pts',
+                Subtitle: '14 records',
+                Status: 'ready',
+            },
+        };
+        fixture.detectChanges();
+        const slotAfter = el.querySelector('[data-node-id="n-kpi-1"] [data-card-slot]')?.textContent ?? '';
+        expect(slotAfter).toContain('Gold Medal Candidates');
+        expect(slotAfter).toContain('94.8 pts');
+        expect(slotAfter).not.toContain('Restricted card');
+
         fixture.destroy();
     });
 });

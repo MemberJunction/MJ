@@ -122,14 +122,14 @@ test('Explorer host runs bundled diagram layout worker, cancels superseded jobs,
         const fbSmall = await fallbackClient.RunJob(
             runtime.BuildLayoutJobRequest(smallDoc, { JobID: 'e2e-fb-small', Revision: 1, Kind: 'layout-and-route', PageID: 'page-1', Direction: 'vertical' }),
         );
-        let largeGuardCode = '';
-        try {
-            await fallbackClient.RunJob(
+        const largeGuardCode = await fallbackClient
+            .RunJob(
                 runtime.BuildLayoutJobRequest(makeIcfDoc(6), { JobID: 'e2e-fb-large', Revision: 2, Kind: 'layout', PageID: 'page-1', Direction: 'vertical' }),
+            )
+            .then(
+                () => '',
+                (err: { Code?: string }) => err?.Code ?? 'ERR',
             );
-        } catch (err) {
-            largeGuardCode = (err as { Code?: string })?.Code ?? 'ERR';
-        }
         fallbackClient.Dispose();
 
         // 4. Real ExportDiagramPng(@2x) + decoded pixel verification inside labeled node bounds

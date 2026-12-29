@@ -209,7 +209,8 @@ const MAX_HYDRATED_THREAD_DETAILS = 500; // Matches Docs/Slides conversation det
     `,
     styles: [`
         :host { display: flex; flex-direction: column; width: 100%; height: 100%; min-height: 400px; }
-        .mj-dav { display: flex; flex-direction: column; flex: 1; min-height: 0; position: relative; background: var(--mj-bg-page); color: var(--mj-text-primary); }
+        .mj-dav { display: flex; flex-direction: column; flex: 1; height: 100%; min-height: 0; position: relative; background: var(--mj-bg-page); color: var(--mj-text-primary); }
+        .mj-dav > mj-diagram-studio { flex: 1 1 0%; min-height: 0; }
         .mj-dav__banner { display: flex; align-items: center; gap: 8px; padding: 6px 12px; background: var(--mj-status-info-bg); color: var(--mj-status-info-text); border-bottom: 1px solid var(--mj-status-info-border); font-size: 12px; font-weight: 600; }
         .mj-dav__error { display: flex; align-items: center; gap: 8px; margin: 16px; padding: 12px; border-radius: 8px; background: var(--mj-status-error-bg); color: var(--mj-status-error-text); border: 1px solid var(--mj-status-error-border); font-size: 13px; }
         .mj-dav__import-overlay { position: absolute; top: 12px; left: 12px; right: 12px; z-index: var(--mj-z-drawer); max-width: 560px; margin: 0 auto; box-shadow: 0 12px 32px rgba(0, 0, 0, 0.22); }
@@ -1034,13 +1035,18 @@ export class DiagramArtifactViewerComponent extends BaseArtifactViewerPluginComp
         this.teardownSession();
 
         const serialized = ExportDiagramToJson(parsed, false);
-        const currentUser = this.ProviderToUse?.CurrentUser;
+        const provider = this.ProviderToUse;
+        const currentUser = provider?.CurrentUser;
+        const hasRemoteBackend =
+            typeof this.collabService.HasCollaborationBackend === 'function'
+                ? this.collabService.HasCollaborationBackend(provider)
+                : false;
         const session = this.collabService.CreateSession(
             artifactId,
             serialized,
             { id: currentUser?.ID ?? 'local-user', name: currentUser?.Name ?? 'User', email: currentUser?.Email },
             !this.EffectiveReadOnly,
-            false,
+            hasRemoteBackend,
             'diagram',
         );
         this.session = session;
@@ -1085,6 +1091,9 @@ export class DiagramArtifactViewerComponent extends BaseArtifactViewerPluginComp
                     void this.hydrateAnchoredThreads(artifactId, this.loadSequence);
                 }),
             );
+        }
+        if (hasRemoteBackend && typeof session.Connect === 'function') {
+            void session.Connect(undefined, provider);
         }
     }
 
@@ -1303,6 +1312,7 @@ export class DiagramArtifactViewerComponent extends BaseArtifactViewerPluginComp
     private projectCollaborators(): void {
         const targets = ExtractDiagramPresenceTargets(this.rawCollaborators, {
             ActivePageID: this.ActivePageID ?? undefined,
+            ExcludeClientID: this.session?.YDoc?.clientID,
         });
         const resolver = (elementId: string): DiagramPoint | null => this.resolveElementCenter(elementId);
         this.Collaborators = targets.map((target) => {

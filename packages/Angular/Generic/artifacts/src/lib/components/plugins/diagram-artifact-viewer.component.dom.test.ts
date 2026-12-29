@@ -664,6 +664,7 @@ describe('DiagramArtifactViewerComponent & fallback precedence (PR1-S37 / §2.2,
         const awarenessSetSpy = vi.fn();
         const collabs$ = new Subject<CollaboratorPresence[]>();
         const ydoc = new Y.Doc();
+        const connectSpy = vi.fn(async () => undefined);
         const mockSession = {
             ArtifactID: 'art-wire-1',
             YDoc: ydoc,
@@ -686,15 +687,23 @@ describe('DiagramArtifactViewerComponent & fallback precedence (PR1-S37 / §2.2,
             Undo: () => false,
             Redo: () => false,
             CommitDiagramDocument: vi.fn(() => true),
+            Connect: connectSpy,
             Destroy: vi.fn(),
         };
 
+        const createSessionSpy = vi.fn(() => mockSession);
         TestBed.configureTestingModule({
             declarations: [DiagramArtifactViewerComponent],
             imports: [DiagramStudioComponent, DiagramReviewComponent, DiagramImportComponent],
             providers: [
                 { provide: DiagramCardService, useValue: cardServiceStub },
-                { provide: DocumentCollaborationService, useValue: { CreateSession: () => mockSession } },
+                {
+                    provide: DocumentCollaborationService,
+                    useValue: {
+                        HasCollaborationBackend: () => true,
+                        CreateSession: createSessionSpy,
+                    },
+                },
             ],
         });
 
@@ -714,6 +723,15 @@ describe('DiagramArtifactViewerComponent & fallback precedence (PR1-S37 / §2.2,
             Content: ExportDiagramToJson(docWithCard, false),
         } as MJArtifactVersionEntity;
         fixture.detectChanges();
+        expect(createSessionSpy).toHaveBeenCalledWith(
+            'art-wire-1',
+            expect.any(String),
+            expect.any(Object),
+            true,
+            true,
+            'diagram',
+        );
+        expect(connectSpy).toHaveBeenCalledTimes(1);
 
         // Trigger v2 before v1 card resolution finishes (F-13)
         comp.artifactVersion = {
@@ -754,6 +772,14 @@ describe('DiagramArtifactViewerComponent & fallback precedence (PR1-S37 / §2.2,
 
         collabs$.next([
             {
+                ClientID: ydoc.clientID,
+                UserID: 'u1',
+                Name: 'Claire Dubois',
+                Color: '#0076B6',
+                CanEdit: true,
+                DiagramPreview: { PageID: 'page-1', SelectedIDs: ['node-intake'], Cursor: { X: 100, Y: 60 }, TimestampMs: Date.now() },
+            },
+            {
                 ClientID: 77,
                 UserID: 'u-peer',
                 Name: 'Marc Laurent',
@@ -763,6 +789,7 @@ describe('DiagramArtifactViewerComponent & fallback precedence (PR1-S37 / §2.2,
             },
         ]);
         expect(comp.Collaborators).toHaveLength(1);
+        expect(comp.Collaborators[0].Name).toBe('Marc Laurent');
         expect(comp.Collaborators[0].ViewportPoint).toBeDefined();
 
         fixture.destroy();

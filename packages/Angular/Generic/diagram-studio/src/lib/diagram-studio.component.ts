@@ -354,7 +354,13 @@ export class DiagramStudioComponent implements AfterViewInit, OnDestroy {
     @Input() public set Suggestions(value: ReadonlyArray<DiagramStudioSuggestionOverlay> | null) { this._suggestions = value ?? []; this.cdr.markForCheck(); }
     public get Suggestions(): ReadonlyArray<DiagramStudioSuggestionOverlay> { return this._suggestions; }
 
-    @Input() public set CardDisplays(value: Readonly<Record<string, DiagramStudioCardDisplay>> | null) { this._cardDisplays = value ?? {}; this.controller?.Render(); this.cdr.markForCheck(); }
+    @Input() public set CardDisplays(value: Readonly<Record<string, DiagramStudioCardDisplay>> | null) {
+        this._cardDisplays = value ?? {};
+        this.controller?.UpdateOptions({
+            RenderCardSlot: (slotContainer, ctx) => this.renderSafeCardSlot(slotContainer, ctx),
+        });
+        this.cdr.markForCheck();
+    }
     public get CardDisplays(): Readonly<Record<string, DiagramStudioCardDisplay>> { return this._cardDisplays; }
 
     @Input() public set ActivePageID(value: string | null) {
