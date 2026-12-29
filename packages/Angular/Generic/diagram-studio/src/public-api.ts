@@ -1,1 +1,18 @@
 export { MountDiagramStudioCanvas, type DiagramStudioOptions } from './lib/studio-contract.js';
+export { DiagramInspectorComponent } from './lib/diagram-inspector.component.js';
+export {
+    DiagramStudioComponent,
+    type DiagramStudioBreakpoint,
+    type DiagramStudioCardDisplay,
+    type DiagramStudioCollaborator,
+    type DiagramStudioCommentEvent,
+    type DiagramStudioExportEvent,
+    type DiagramStudioNavigationEvent,
+    type DiagramStudioOperationsEvent,
+    type DiagramStudioOutlineRow,
+    type DiagramStudioOverlayKind,
+    type DiagramStudioRailTab,
+    type DiagramStudioReviewEvent,
+    type DiagramStudioSuggestionOverlay,
+    type DiagramStudioViewMode,
+} from './lib/diagram-studio.component.js';

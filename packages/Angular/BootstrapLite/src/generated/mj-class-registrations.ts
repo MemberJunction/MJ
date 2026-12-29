@@ -851,12 +851,13 @@ import {
     RichRecordInspectorDrawerComponent,
 } from '@memberjunction/ng-base-forms';
 
-// @memberjunction/ng-artifacts (17 classes)
+// @memberjunction/ng-artifacts (18 classes)
 import {
     AudioArtifactViewerComponent,
     CodeArtifactViewerComponent,
     ComponentArtifactViewerComponent,
     DataArtifactViewerComponent,
+    DiagramArtifactViewerComponent,
     DocxArtifactViewerComponent,
     HtmlArtifactViewerComponent,
     ImageArtifactViewerComponent,
@@ -1739,6 +1740,7 @@ const CLASS_REGISTRATIONS_3: any[] = [
     CodeArtifactViewerComponent,
     ComponentArtifactViewerComponent,
     DataArtifactViewerComponent,
+    DiagramArtifactViewerComponent,
     DocxArtifactViewerComponent,
     HtmlArtifactViewerComponent,
     ImageArtifactViewerComponent,
@@ -1758,11 +1760,11 @@ const CLASS_REGISTRATIONS_3: any[] = [
     ArtifactPartComponent,
     ComponentConfigPanelComponent,
     ComponentPartComponent,
-    QueryConfigPanelComponent,
 ];
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 const CLASS_REGISTRATIONS_4: any[] = [
+    QueryConfigPanelComponent,
     QueryPartComponent,
     ViewConfigPanelComponent,
     ViewPartComponent,
@@ -1809,7 +1811,7 @@ export const CLASS_REGISTRATIONS: any[] = [
 export const CLASS_REGISTRATIONS_MANIFEST_LOADED = true;
 
 /** Total @RegisterClass decorated classes discovered in dependency tree */
-export const CLASS_REGISTRATIONS_COUNT = 831;
+export const CLASS_REGISTRATIONS_COUNT = 832;
 
 /** Packages imported by this manifest */
 export const CLASS_REGISTRATIONS_PACKAGES = [

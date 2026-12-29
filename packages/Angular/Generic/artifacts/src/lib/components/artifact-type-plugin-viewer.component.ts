@@ -19,7 +19,7 @@ import { Subscription } from 'rxjs';
 import { BaseAngularComponent } from '@memberjunction/ng-base-types';
 import type { PdfOrientation } from '@memberjunction/ng-react';
 import { LogError, CompositeKey } from '@memberjunction/core';
-import { MJGlobal } from '@memberjunction/global';
+import { MJGlobal, UUIDSet } from '@memberjunction/global';
 import {
   ArtifactExportOption,
   ArtifactNavigationAnchor,
@@ -881,6 +881,7 @@ export class ArtifactTypePluginViewerComponent extends BaseAngularComponent impl
       'Markdown Document': 'MarkdownArtifactViewerPlugin',
       'Whiteboard': 'WhiteboardArtifactViewerPlugin',
       'Workflow': 'WorkflowArtifactViewerPlugin',
+      'Diagram': 'DiagramArtifactViewerPlugin',
       'Presentation': 'SlideDeckArtifactViewerPlugin',
       'Excel Spreadsheet': 'SpreadsheetArtifactViewerPlugin',
     };
@@ -888,27 +889,44 @@ export class ArtifactTypePluginViewerComponent extends BaseAngularComponent impl
   }
 
   /**
-   * Resolves the DriverClass for an artifact type by traversing up the parent hierarchy.
-   * Falls back to JSON viewer if content is valid JSON and no DriverClass is found.
+   * Resolves the DriverClass for an artifact type checking the exact leaf first and enforcing
+   * protected leaf precedence (Workflow never falls back to generic Diagram/JSON viewers, §2.2),
+   * then traversing up the parent hierarchy with cycle protection.
    *
    * @param artifactType The artifact type to resolve the DriverClass for
-   * @param visitedIds Set of already-visited ArtifactType IDs to prevent infinite parent cycles
-   * @returns The DriverClass string, or null if none found and no JSON fallback available
+   * @param visitedIds Normalized UUID set of already-visited ArtifactType IDs to prevent infinite parent cycles
+   * @returns The DriverClass string, or null if none found and no safe fallback available
    */
   private async resolveDriverClass(
     artifactType: MJArtifactTypeEntity,
-    visitedIds = new Set<string>()
+    visitedIds = new UUIDSet(),
+    isLeaf = true
   ): Promise<string | null> {
     if (artifactType.ID) {
-      if (visitedIds.has(artifactType.ID)) {
-        return this.checkJsonFallback();
+      if (visitedIds.Has(artifactType.ID)) {
+        return isLeaf ? this.resolveProtectedLeafFallback(artifactType.Name) : this.checkJsonFallback();
       }
-      visitedIds.add(artifactType.ID);
+      visitedIds.Add(artifactType.ID);
+    }
+
+    const leafNorm = (artifactType.Name ?? '').trim().toLowerCase();
+    const configuredDriver = artifactType.DriverClass?.trim() || null;
+
+    // Enforce protected leaf precedence before walking parents (§2.2):
+    // Workflow drafts must NEVER fall back to a generic Diagram or JSON editable viewer.
+    if (isLeaf && leafNorm === 'workflow') {
+      if (configuredDriver && configuredDriver !== 'DiagramArtifactViewerPlugin' && configuredDriver !== 'JsonArtifactViewerPlugin') {
+        return configuredDriver;
+      }
+      return 'WorkflowArtifactViewerPlugin';
+    }
+    if (isLeaf && leafNorm === 'diagram') {
+      return configuredDriver || 'DiagramArtifactViewerPlugin';
     }
 
     // Check if current artifact type has a DriverClass
-    if (artifactType.DriverClass) {
-      return artifactType.DriverClass;
+    if (configuredDriver) {
+      return configuredDriver;
     }
 
     // No DriverClass on current type - check if it has a parent
@@ -917,7 +935,7 @@ export class ArtifactTypePluginViewerComponent extends BaseAngularComponent impl
 
       if (parentType) {
         // Recursively check parent
-        return await this.resolveDriverClass(parentType, visitedIds);
+        return await this.resolveDriverClass(parentType, visitedIds, false);
       } else {
         console.warn(`⚠️ Parent artifact type '${artifactType.ParentID}' not found`);
       }
@@ -925,6 +943,13 @@ export class ArtifactTypePluginViewerComponent extends BaseAngularComponent impl
 
     // Reached root with no DriverClass - check for JSON fallback
     return this.checkJsonFallback();
+  }
+
+  private resolveProtectedLeafFallback(typeName: string | null | undefined): string | null {
+    const norm = (typeName ?? '').trim().toLowerCase();
+    if (norm === 'workflow') return 'WorkflowArtifactViewerPlugin';
+    if (norm === 'diagram') return 'DiagramArtifactViewerPlugin';
+    return null;
   }
 
   /**

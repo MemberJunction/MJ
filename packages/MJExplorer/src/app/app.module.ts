@@ -47,10 +47,13 @@ import { AppComponent } from './app.component';
 import { GeneratedFormsModule } from './generated/generated-forms.module';
 import { environment } from '../environments/environment';
 import { RegisterSharedTabKernelWorker } from './shared-tab-kernel-bootstrap';
+import { RegisterDiagramLayoutWorker } from './diagram-worker-bootstrap';
 
 // Register browser SharedWorker factory before AuthServicesModule / WorkspaceInitializer
 // instantiate GraphQLDataProvider so Tab 1..N multiplex a single WebSocket, L1 cache, and IDB owner.
 RegisterSharedTabKernelWorker();
+// Register static module Worker factory for diagram layout/routing jobs (never instantiates eagerly).
+RegisterDiagramLayoutWorker();
 
 /**
  * Initialize auth provider before Angular routing starts

@@ -3054,13 +3054,38 @@ export class ArtifactViewerPanelComponent extends BaseAngularComponent implement
   }
 
   /**
-   * Resolves the DriverClass for an artifact type by traversing up the parent hierarchy.
-   * Returns the first DriverClass found, or null if none found in the hierarchy.
+   * Resolves the DriverClass for an artifact type checking exact protected leaves first
+   * (Workflow never degrades to Diagram/JSON, §2.2), then traversing parent hierarchy with cycle protection.
    */
-  private async resolveDriverClassForType(artifactType: MJArtifactTypeEntity): Promise<string | null> {
+  private async resolveDriverClassForType(
+    artifactType: MJArtifactTypeEntity,
+    visitedIds = new Set<string>(),
+    isLeaf = true,
+  ): Promise<string | null> {
+    const normId = (artifactType.ID ?? '').trim().toLowerCase();
+    if (normId) {
+      if (visitedIds.has(normId)) {
+        return null;
+      }
+      visitedIds.add(normId);
+    }
+
+    const leafNorm = (artifactType.Name ?? '').trim().toLowerCase();
+    const configuredDriver = artifactType.DriverClass?.trim() || null;
+
+    if (isLeaf && leafNorm === 'workflow') {
+      if (configuredDriver && configuredDriver !== 'DiagramArtifactViewerPlugin' && configuredDriver !== 'JsonArtifactViewerPlugin') {
+        return configuredDriver;
+      }
+      return 'WorkflowArtifactViewerPlugin';
+    }
+    if (isLeaf && leafNorm === 'diagram') {
+      return configuredDriver || 'DiagramArtifactViewerPlugin';
+    }
+
     // Check if current artifact type has a DriverClass
-    if (artifactType.DriverClass) {
-      return artifactType.DriverClass;
+    if (configuredDriver) {
+      return configuredDriver;
     }
 
     // No DriverClass on current type - check if it has a parent
@@ -3069,7 +3094,7 @@ export class ArtifactViewerPanelComponent extends BaseAngularComponent implement
 
       if (parentType) {
         // Recursively check parent
-        return await this.resolveDriverClassForType(parentType);
+        return await this.resolveDriverClassForType(parentType, visitedIds, false);
       }
     }
 

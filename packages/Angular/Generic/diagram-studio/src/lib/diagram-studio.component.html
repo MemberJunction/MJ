@@ -1,0 +1,200 @@
+<div class="mj-ds" data-testid="diagram-studio-root" [attr.data-breakpoint]="Breakpoint" [attr.data-appearance]="ResolvedTheme.Appearance" [style]="ThemeCssVars" role="region" [attr.aria-label]="Document?.Title || 'MJ Diagram Studio'">
+  <header class="mj-ds__toolbar" data-testid="diagram-studio-toolbar">
+    <div class="mj-ds__toolbar-group">
+      @if (IsDrawerOrCompact && !ReadOnly) {
+        <button type="button" mjButton variant="outline" size="sm" data-testid="studio-palette-toggle" [attr.aria-expanded]="ActiveOverlay === 'palette'" (click)="ToggleOverlay('palette')">
+          <i class="fa-solid fa-shapes"></i><span>Shapes</span>
+        </button>
+      }
+      <button type="button" mjButton variant="icon" size="sm" title="Undo (Ctrl+Z)" aria-label="Undo" data-testid="studio-undo-btn" [disabled]="ReadOnly || !CanUndo" (click)="UndoRequested.emit()">
+        <i class="fa-solid fa-rotate-left"></i>
+      </button>
+      @if (!IsDrawerOrCompact) {
+        <button type="button" mjButton variant="icon" size="sm" title="Redo (Ctrl+Shift+Z)" aria-label="Redo" data-testid="studio-redo-btn" [disabled]="ReadOnly || !CanRedo" (click)="RedoRequested.emit()">
+          <i class="fa-solid fa-rotate-right"></i>
+        </button>
+        <button type="button" mjButton variant="outline" size="sm" data-testid="studio-auto-layout-btn" [disabled]="ReadOnly" (click)="OnAutoLayout(Document?.Direction === 'horizontal' ? 'horizontal' : 'vertical')">
+          <i class="fa-solid fa-diagram-project"></i><span>Auto-Layout</span>
+        </button>
+        <button type="button" mjButton variant="outline" size="sm" data-testid="studio-import-btn" [disabled]="ReadOnly" (click)="OnImportClick()">
+          <i class="fa-solid fa-file-import"></i><span>Import</span>
+        </button>
+      }
+    </div>
+
+    <div class="mj-ds__toolbar-group">
+      @if (!IsDrawerOrCompact) {
+        <div class="mj-ds__mode-switch" role="group" aria-label="View mode">
+          <button type="button" mjButton [variant]="ViewMode === 'edit' ? 'primary' : 'flat'" size="sm" data-testid="studio-mode-edit" (click)="OnSetViewMode('edit')">Edit</button>
+          <button type="button" mjButton [variant]="ViewMode === 'suggest' ? 'primary' : 'flat'" size="sm" data-testid="studio-mode-suggest" (click)="OnSetViewMode('suggest')">Suggest</button>
+          <button type="button" mjButton [variant]="ViewMode === 'clean-preview' ? 'primary' : 'flat'" size="sm" data-testid="studio-mode-clean" (click)="OnSetViewMode('clean-preview')">Clean Preview</button>
+        </div>
+      }
+      <div class="mj-ds__zoom" role="group" aria-label="Zoom controls">
+        <button type="button" mjButton variant="icon" size="sm" aria-label="Zoom out" data-testid="studio-zoom-out" (click)="OnZoomOut()"><i class="fa-solid fa-minus"></i></button>
+        <button type="button" mjButton variant="flat" size="sm" data-testid="studio-zoom-fit" (click)="OnFitToView()">{{ ZoomPercent }}%</button>
+        <button type="button" mjButton variant="icon" size="sm" aria-label="Zoom in" data-testid="studio-zoom-in" (click)="OnZoomIn()"><i class="fa-solid fa-plus"></i></button>
+      </div>
+      <button type="button" mjButton variant="outline" size="sm" data-testid="studio-export-btn" (click)="OnExport('png')">
+        <i class="fa-solid fa-download"></i><span>Export</span>
+      </button>
+      @if (ShowShareAction) {
+        <button type="button" mjButton variant="primary" size="sm" data-testid="studio-share-btn" (click)="ShareRequested.emit()">
+          <i class="fa-solid fa-share-nodes"></i><span>Share</span>
+        </button>
+      }
+      <ng-content select="[studioToolbarExtra]"></ng-content>
+      @if (!IsDrawerOrCompact) {
+        <button type="button" mjButton variant="icon" size="sm" aria-label="Add anchored comment" title="Comment on selection" data-testid="studio-comment-btn" (click)="OnCommentClick()"><i class="fa-solid fa-comment-dots"></i></button>
+        <button type="button" mjButton variant="icon" size="sm" aria-label="Toggle minimap" title="Toggle minimap" data-testid="studio-minimap-toggle" (click)="ToggleMinimap()"><i class="fa-solid fa-map"></i></button>
+        <button type="button" mjButton variant="icon" size="sm" aria-label="Toggle inspector rail" title="Toggle inspector" data-testid="studio-rail-toggle" (click)="ToggleRightRail()"><i class="fa-solid fa-table-columns"></i></button>
+      } @else {
+        <button type="button" mjButton variant="icon" size="sm" aria-label="More commands" data-testid="studio-overflow-toggle" [attr.aria-expanded]="ActiveOverlay === 'overflow'" (click)="ToggleOverlay('overflow')"><i class="fa-solid fa-ellipsis-vertical"></i></button>
+      }
+    </div>
+  </header>
+
+  @if (ActivePageCollaborators.length > 0) {
+    <div class="mj-ds__presence-bar" data-testid="studio-presence-bar" aria-live="polite">
+      @for (collab of ActivePageCollaborators; track collab.ClientID) {
+        <span class="mj-ds__presence-chip" [class.mj-ds__presence-chip--agent]="collab.IsAgent">
+          <i class="fa-solid" [class.fa-robot]="collab.IsAgent" [class.fa-user]="!collab.IsAgent"></i>
+          <span>{{ collab.Name }}</span>
+          @if (collab.ActionSummary) { <span class="mj-ds__presence-summary">· {{ collab.ActionSummary }}</span> }
+        </span>
+      }
+    </div>
+  }
+
+  <div class="mj-ds__workspace">
+    @if (ShowDockedPalette || ActiveOverlay === 'palette') {
+      <aside class="mj-ds__palette" [class.mj-ds__palette--overlay]="IsDrawerOrCompact" data-testid="diagram-stencil-palette" aria-label="Diagram stencil palette">
+        <div class="mj-ds__panel-header">
+          <span>Stencils</span>
+          @if (IsDrawerOrCompact) {
+            <button type="button" mjButton variant="icon" size="sm" aria-label="Close stencils" (click)="CloseOverlay()"><i class="fa-solid fa-xmark"></i></button>
+          }
+        </div>
+        <div class="mj-ds__stencil-list">
+          @for (stencil of Stencils; track stencil.ID ?? stencil.Kind) {
+            <button type="button" class="mj-ds__stencil-item" [attr.data-stencil-kind]="stencil.Kind" [disabled]="ReadOnly" (click)="OnStencilAdd(stencil)">
+              <i class="fa-solid fa-shapes"></i><span>{{ stencil.Label }}</span>
+            </button>
+          }
+        </div>
+        <div class="mj-ds__panel-header mj-ds__panel-header--sub"><span>Annotations</span></div>
+        <div class="mj-ds__stencil-list">
+          <button type="button" class="mj-ds__stencil-item" [disabled]="ReadOnly" (click)="OnAddAnnotation('sticky')"><i class="fa-solid fa-note-sticky"></i><span>Sticky Note</span></button>
+          <button type="button" class="mj-ds__stencil-item" [disabled]="ReadOnly" (click)="OnAddAnnotation('callout')"><i class="fa-solid fa-comment-medical"></i><span>Callout</span></button>
+          <button type="button" class="mj-ds__stencil-item" [disabled]="ReadOnly" (click)="OnAddAnnotation('label')"><i class="fa-solid fa-tag"></i><span>Label</span></button>
+        </div>
+      </aside>
+    }
+
+    <main class="mj-ds__stage" data-testid="diagram-studio-stage">
+      <div #canvasHost class="mj-ds__canvas-host" data-testid="diagram-canvas-host"></div>
+
+      @if (VisibleSuggestions.length > 0) {
+        <div class="mj-ds__suggestion-overlay" data-testid="diagram-suggestion-overlays" aria-label="Pending visual suggestions">
+          @for (sug of VisibleSuggestions; track sug.SuggestionID) {
+            <div class="mj-ds__suggestion-card" [attr.data-suggestion-kind]="sug.Kind" [attr.data-suggestion-id]="sug.SuggestionID">
+              <div class="mj-ds__suggestion-head">
+                <span class="mj-ds__suggestion-badge">{{ sug.Kind }}</span>
+                <strong class="mj-ds__suggestion-title">{{ sug.Label }}</strong>
+                <span class="mj-ds__suggestion-author">{{ sug.AuthorName }}</span>
+              </div>
+              @if (sug.OriginalSummary || sug.ProposedSummary) {
+                <div class="mj-ds__suggestion-diff">
+                  @if (sug.OriginalSummary) { <span class="mj-ds__suggestion-old">Before: {{ sug.OriginalSummary }}</span> }
+                  @if (sug.ProposedSummary) { <span class="mj-ds__suggestion-new">After: {{ sug.ProposedSummary }}</span> }
+                </div>
+              }
+              @if (sug.IsStale) { <div class="mj-ds__suggestion-stale">Target changed since proposal — stale</div> }
+              <div class="mj-ds__suggestion-actions">
+                <button type="button" mjButton variant="primary" size="sm" data-testid="overlay-accept-suggestion" [disabled]="ReadOnly || sug.IsStale" (click)="OnReviewDecision(sug.SuggestionID, 'accept')">Accept</button>
+                <button type="button" mjButton variant="outline" size="sm" data-testid="overlay-reject-suggestion" [disabled]="ReadOnly" (click)="OnReviewDecision(sug.SuggestionID, 'reject')">Reject</button>
+              </div>
+            </div>
+          }
+        </div>
+      }
+
+      @if (IsDrawerOrCompact && ActiveOverlay === 'overflow') {
+        <div class="mj-ds__overflow-menu" data-testid="studio-overflow-menu" role="menu">
+          <button type="button" mjButton variant="flat" size="sm" [disabled]="ReadOnly || !CanRedo" (click)="RedoRequested.emit(); CloseOverlay()"><i class="fa-solid fa-rotate-right"></i> Redo</button>
+          <button type="button" mjButton variant="flat" size="sm" [disabled]="ReadOnly" (click)="OnAutoLayout('vertical'); CloseOverlay()"><i class="fa-solid fa-diagram-project"></i> Auto-Layout</button>
+          <button type="button" mjButton variant="flat" size="sm" [disabled]="ReadOnly" (click)="OnImportClick()"><i class="fa-solid fa-file-import"></i> Import</button>
+          <button type="button" mjButton variant="flat" size="sm" (click)="SelectRailTab('inspector')"><i class="fa-solid fa-sliders"></i> Inspector</button>
+          <button type="button" mjButton variant="flat" size="sm" (click)="SelectRailTab('layers')"><i class="fa-solid fa-layer-group"></i> Layers</button>
+          <button type="button" mjButton variant="flat" size="sm" (click)="SelectRailTab('outline')"><i class="fa-solid fa-list"></i> Accessible Outline</button>
+          <button type="button" mjButton variant="flat" size="sm" (click)="SelectRailTab('review')"><i class="fa-solid fa-comments"></i> Review &amp; Threads</button>
+          <button type="button" mjButton variant="flat" size="sm" (click)="ToggleMinimap(); CloseOverlay()"><i class="fa-solid fa-map"></i> {{ ShowMinimap ? 'Hide Minimap' : 'Show Minimap' }}</button>
+        </div>
+      }
+    </main>
+
+    @if (ShowDockedRail || ActiveOverlay === 'rail') {
+      <aside class="mj-ds__rail" [class.mj-ds__rail--overlay]="IsDrawerOrCompact" data-testid="diagram-studio-rail" aria-label="Diagram inspector and review panel">
+        <div class="mj-ds__rail-tabs" role="tablist">
+          <button type="button" role="tab" class="mj-ds__rail-tab" [class.mj-ds__rail-tab--active]="ActiveRailTab === 'inspector'" [attr.aria-selected]="ActiveRailTab === 'inspector'" data-testid="rail-tab-inspector" (click)="SelectRailTab('inspector')">Inspector</button>
+          <button type="button" role="tab" class="mj-ds__rail-tab" [class.mj-ds__rail-tab--active]="ActiveRailTab === 'layers'" [attr.aria-selected]="ActiveRailTab === 'layers'" data-testid="rail-tab-layers" (click)="SelectRailTab('layers')">Layers</button>
+          <button type="button" role="tab" class="mj-ds__rail-tab" [class.mj-ds__rail-tab--active]="ActiveRailTab === 'outline'" [attr.aria-selected]="ActiveRailTab === 'outline'" data-testid="rail-tab-outline" (click)="SelectRailTab('outline')">Outline</button>
+          <button type="button" role="tab" class="mj-ds__rail-tab" [class.mj-ds__rail-tab--active]="ActiveRailTab === 'review'" [attr.aria-selected]="ActiveRailTab === 'review'" data-testid="rail-tab-review" (click)="SelectRailTab('review')">Review</button>
+          @if (IsDrawerOrCompact) {
+            <button type="button" mjButton variant="icon" size="sm" aria-label="Close panel" (click)="CloseOverlay()"><i class="fa-solid fa-xmark"></i></button>
+          }
+        </div>
+        <div class="mj-ds__rail-body">
+          @if (ActiveRailTab === 'inspector') {
+            <mj-diagram-inspector [Document]="Document" [Selection]="Selection" [ReadOnly]="ReadOnly" [Appearance]="Appearance" (OperationsRequested)="OnInspectorOperations($event)" (AppearanceChanged)="OnAppearanceChange($event)" />
+          } @else if (ActiveRailTab === 'layers') {
+            <div class="mj-ds__layers" data-testid="diagram-layers-panel">
+              <div class="mj-ds__layers-head">
+                <span>Page Layers ({{ ActivePageLayers.length }})</span>
+                <button type="button" mjButton variant="outline" size="sm" data-testid="layer-add-btn" [disabled]="ReadOnly" (click)="OnAddLayer()"><i class="fa-solid fa-plus"></i> Add</button>
+              </div>
+              @for (layer of ActivePageLayers; track layer.ID) {
+                <div class="mj-ds__layer-row" [attr.data-layer-id]="layer.ID">
+                  <span class="mj-ds__layer-name">{{ layer.Name }}</span>
+                  <div class="mj-ds__layer-actions">
+                    <button type="button" mjButton variant="icon" size="sm" [attr.aria-label]="layer.Visible ? 'Hide layer ' + layer.Name : 'Show layer ' + layer.Name" [disabled]="ReadOnly" (click)="OnToggleLayerVisible(layer)"><i class="fa-solid" [class.fa-eye]="layer.Visible" [class.fa-eye-slash]="!layer.Visible"></i></button>
+                    <button type="button" mjButton variant="icon" size="sm" [attr.aria-label]="layer.Locked ? 'Unlock layer ' + layer.Name : 'Lock layer ' + layer.Name" [disabled]="ReadOnly" (click)="OnToggleLayerLocked(layer)"><i class="fa-solid" [class.fa-lock]="layer.Locked" [class.fa-lock-open]="!layer.Locked"></i></button>
+                  </div>
+                </div>
+              }
+            </div>
+          } @else if (ActiveRailTab === 'outline') {
+            <div class="mj-ds__outline" data-testid="diagram-accessible-outline" role="region" aria-label="Accessible diagram outline">
+              <table class="mj-ds__outline-table">
+                <thead><tr><th scope="col">Element</th><th scope="col">Kind</th><th scope="col">State</th></tr></thead>
+                <tbody>
+                  @for (row of OutlineRows; track row.Kind + ':' + row.ID) {
+                    <tr class="mj-ds__outline-row">
+                      <td><button type="button" class="mj-ds__outline-btn" [attr.data-outline-id]="row.ID" (click)="OnSelectOutlineRow(row)">{{ row.Label }}</button></td>
+                      <td>{{ row.Detail }}</td>
+                      <td>{{ row.Locked ? 'Locked' : 'Editable' }}</td>
+                    </tr>
+                  }
+                </tbody>
+              </table>
+            </div>
+          } @else {
+            <div class="mj-ds__review-slot" data-testid="diagram-review-rail-slot"><ng-content select="[studioReviewRail]"></ng-content></div>
+          }
+        </div>
+      </aside>
+    }
+  </div>
+
+  <footer class="mj-ds__pages" data-testid="diagram-page-strip" role="tablist" aria-label="Diagram pages">
+    <div class="mj-ds__page-tabs">
+      @for (page of Pages; track page.ID) {
+        <button type="button" role="tab" class="mj-ds__page-tab" [class.mj-ds__page-tab--active]="page.ID === EffectiveActivePageID" [attr.aria-selected]="page.ID === EffectiveActivePageID" [attr.data-page-id]="page.ID" (click)="OnSelectPage(page.ID)">{{ page.Name }}</button>
+      }
+      @if (!ReadOnly) {
+        <button type="button" mjButton variant="flat" size="sm" aria-label="Add page" data-testid="studio-add-page-btn" (click)="OnAddPage()"><i class="fa-solid fa-plus"></i></button>
+      }
+    </div>
+    <span class="mj-ds__status-summary">{{ Document?.Nodes?.length ?? 0 }} nodes · {{ Document?.Edges?.length ?? 0 }} edges</span>
+  </footer>
+</div>

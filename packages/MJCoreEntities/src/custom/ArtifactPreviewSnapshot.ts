@@ -63,8 +63,12 @@ const DEFAULT_RENDERED_DRIVERS = new Set<string>([
   'ImageArtifactViewerPlugin',
 ]);
 
-const DEFAULT_STRUCTURAL_TYPE_NAMES = new Set<string>(['excel spreadsheet', 'workflow']);
-const DEFAULT_STRUCTURAL_DRIVERS = new Set<string>(['SpreadsheetArtifactViewerPlugin', 'WorkflowArtifactViewerPlugin']);
+const DEFAULT_STRUCTURAL_TYPE_NAMES = new Set<string>(['excel spreadsheet', 'workflow', 'diagram']);
+const DEFAULT_STRUCTURAL_DRIVERS = new Set<string>([
+  'SpreadsheetArtifactViewerPlugin',
+  'WorkflowArtifactViewerPlugin',
+  'DiagramArtifactViewerPlugin',
+]);
 
 const MAX_THUMBNAIL_DATA_URL_LENGTH = 250_000;
 const VALID_THUMBNAIL_DATA_URL_RE =
@@ -491,6 +495,14 @@ export function BuildArtifactPreviewSnapshot(
     }
   }
 
+  if (driver === 'DiagramArtifactViewerPlugin') {
+    try {
+      return diagramSnapshot(JSON.parse(content), fallbackTitle);
+    } catch {
+      return null;
+    }
+  }
+
   if (driver === 'WhiteboardArtifactViewerPlugin') {
     return extractWhiteboardSnapshot(content);
   }
@@ -504,6 +516,9 @@ export function BuildArtifactPreviewSnapshot(
       if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
         const obj = parsed as PreviewRecord;
         if (obj['Kind'] === 'Flow') return workflowSnapshot(obj);
+        if (Array.isArray(obj['Nodes']) && Array.isArray(obj['Edges']) && Array.isArray(obj['Groups'])) {
+          return diagramSnapshot(obj, fallbackTitle);
+        }
         if (Array.isArray(obj['Worksheets'])) {
           return extractSheetSnapshot(content, maskLiveData);
         }
@@ -551,11 +566,18 @@ function hasLiveDataContent(content: string | null | undefined, driverClass?: st
     return slidesContainLiveData(content);
   }
 
+  if (driver === 'DiagramArtifactViewerPlugin') {
+    return diagramContainsLiveCards(content);
+  }
+
   if (!driver && trimmed.startsWith('{')) {
     try {
       const parsed = JSON.parse(trimmed) as PreviewJsonValue;
       if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
         const obj = parsed as PreviewRecord;
+        if (Array.isArray(obj['Nodes']) && Array.isArray(obj['Edges']) && Array.isArray(obj['Groups'])) {
+          return diagramContainsLiveCards(content);
+        }
         if (Array.isArray(obj['Worksheets'])) {
           return sheetContainsLiveData(content);
         }
@@ -1064,6 +1086,44 @@ export function BuildArtifactVersionConfigurationWithPreview(
   return MergeArtifactVersionPreviewConfig(effectiveRawConfig, snapshot, thumbnailDataUrl, false);
 }
 
+
+function diagramContainsLiveCards(rawContent: string): boolean {
+  try {
+    const parsed = JSON.parse(rawContent) as PreviewJsonValue;
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return false;
+    const obj = parsed as PreviewRecord;
+    const nodes = Array.isArray(obj['Nodes']) ? (obj['Nodes'] as PreviewJsonValue[]) : [];
+    const annotations = Array.isArray(obj['Annotations']) ? (obj['Annotations'] as PreviewJsonValue[]) : [];
+    return [...nodes, ...annotations].some((entry) => {
+      if (!entry || typeof entry !== 'object' || Array.isArray(entry)) return false;
+      const rec = entry as PreviewRecord;
+      return Boolean(rec['Card'] && typeof rec['Card'] === 'object');
+    });
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * Builds a structural-only preview card for a native Diagram document.
+ * Emits only title and element counts — never card queries, parameters, resolved KPIs, or opaque Data (§2.1–2.2).
+ */
+function diagramSnapshot(doc: PreviewRecord, fallbackTitle?: string): ArtifactPreviewSnapshot | null {
+  if (!doc || typeof doc !== 'object') return null;
+  if (!Array.isArray(doc['Nodes']) || !Array.isArray(doc['Edges']) || !Array.isArray(doc['Groups'])) {
+    return null;
+  }
+  const nodeCount = doc['Nodes'].length;
+  const edgeCount = doc['Edges'].length;
+  const pageCount = Array.isArray(doc['Pages']) && doc['Pages'].length > 0 ? doc['Pages'].length : 1;
+  const rawTitle = typeof doc['Title'] === 'string' && doc['Title'].trim() ? doc['Title'].trim() : (fallbackTitle ?? 'Untitled Diagram');
+  return {
+    Kind: 'doc',
+    Heading: rawTitle.slice(0, 80),
+    Excerpt: `${nodeCount} node${nodeCount === 1 ? '' : 's'} · ${edgeCount} connector${edgeCount === 1 ? '' : 's'} · ${pageCount} page${pageCount === 1 ? '' : 's'}`,
+    Callout: 'Structural diagram preview',
+  };
+}
 
 /** Use the existing document card. Never include mappings, payloads or sample data.
  * A live base denotes a published workflow, not proof that this revision is live. */

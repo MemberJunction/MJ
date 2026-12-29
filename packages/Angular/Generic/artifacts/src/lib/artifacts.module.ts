@@ -20,6 +20,7 @@ import { BaseFormsModule } from '@memberjunction/ng-base-forms';
 // Generic media player — embedded by the audio/video artifact viewer plugins (standalone component).
 import { MJMediaPlayerComponent, MJStorageMediaPlayerComponent } from '@memberjunction/ng-media-player';
 import { MJEmptyStateComponent, MJAlertComponent, MJButtonDirective, MJMenuComponent, MJMenuItemComponent, MJMenuTriggerDirective } from '@memberjunction/ng-ui-components';
+import { DiagramStudioComponent } from '@memberjunction/ng-diagram-studio/component';
 
 // Import plugin components (note: base component is abstract and NOT declared)
 import { JsonArtifactViewerComponent } from './components/plugins/json-artifact-viewer.component';
@@ -28,6 +29,11 @@ import { MarkdownArtifactViewerComponent } from './components/plugins/markdown-a
 import { SlideMiniatureModule } from './components/slides/slide-miniature.component';
 import { SlideDeckArtifactViewerComponent } from './components/plugins/slide-deck-artifact-viewer.component';
 import { SpreadsheetArtifactViewerComponent } from './components/plugins/spreadsheet-artifact-viewer.component';
+import { DiagramArtifactViewerComponent } from './components/plugins/diagram-artifact-viewer.component';
+import { DiagramReviewComponent } from './components/diagram/diagram-review.component';
+import { DiagramImportComponent } from './components/diagram/diagram-import.component';
+import { DiagramCardHostComponent } from './components/diagram/diagram-card-host.component';
+import { DiagramDiffComponent } from './components/diagram/diagram-diff.component';
 import { HtmlArtifactViewerComponent } from './components/plugins/html-artifact-viewer.component';
 import { SvgArtifactViewerComponent } from './components/plugins/svg-artifact-viewer.component';
 import { ComponentArtifactViewerComponent } from './components/plugins/component-artifact-viewer.component';
@@ -121,6 +127,7 @@ import { QueryVersionDiffComponent } from './components/version-diff/query-versi
     MarkdownArtifactViewerComponent,
     SlideDeckArtifactViewerComponent,
     SpreadsheetArtifactViewerComponent,
+    DiagramArtifactViewerComponent,
     HtmlArtifactViewerComponent,
     SvgArtifactViewerComponent,
     ComponentArtifactViewerComponent,
@@ -193,6 +200,11 @@ import { QueryVersionDiffComponent } from './components/version-diff/query-versi
     ArtifactAgentPresenceBarComponent,
     ArtifactAgentRegionIndicatorComponent,
     ArtifactCommandPaletteComponent,
+    DiagramStudioComponent,
+    DiagramReviewComponent,
+    DiagramImportComponent,
+    DiagramCardHostComponent,
+    DiagramDiffComponent,
   ],
   exports: [
     ArtifactRelatedPanelComponent,
@@ -228,6 +240,11 @@ import { QueryVersionDiffComponent } from './components/version-diff/query-versi
     MarkdownArtifactViewerComponent,
     SlideDeckArtifactViewerComponent,
     SpreadsheetArtifactViewerComponent,
+    DiagramArtifactViewerComponent,
+    DiagramReviewComponent,
+    DiagramImportComponent,
+    DiagramCardHostComponent,
+    DiagramDiffComponent,
     HtmlArtifactViewerComponent,
     SvgArtifactViewerComponent,
     ComponentArtifactViewerComponent,
@@ -271,6 +288,7 @@ export class ArtifactsModule {
       MarkdownArtifactViewerComponent,
       SlideDeckArtifactViewerComponent,
       SpreadsheetArtifactViewerComponent,
+      DiagramArtifactViewerComponent,
       HtmlArtifactViewerComponent,
       SvgArtifactViewerComponent,
       ComponentArtifactViewerComponent,
