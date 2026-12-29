@@ -1436,4 +1436,138 @@ describe('PR1-S07: complete stencils, layers, multi-page isolation, annotations,
         controlled.Destroy();
         host.remove();
     });
+
+    it("invalidates node and annotation card slots on renderer swap, removal, and card retarget without leaking IDs to DOM", () => {
+        for (const controlled of [false, true]) {
+            const host = document.createElement("div");
+            document.body.appendChild(host);
+            const buildCardDoc = (viewId: string): DiagramDocument => ({
+                SchemaVersion: 2,
+                ID: "doc-card-invalidation",
+                Title: "Card Invalidation",
+                Pages: [{ ID: "page-1", Name: "Page 1", Order: 0 }],
+                Layers: [{ ID: "layer-1", PageID: "page-1", Name: "Default", Visible: true, Locked: false, Order: 0 }],
+                Groups: [],
+                Nodes: [
+                    {
+                        ID: "card-node",
+                        Kind: "card",
+                        Label: "ICF Entries KPI",
+                        Position: { X: 80, Y: 80 },
+                        Size: { Width: 220, Height: 120 },
+                        Card: { Kind: "EntityView", ViewID: viewId, EntityName: "ICF Entries", ValueField: "Score", Display: "kpi" },
+                    },
+                ],
+                Edges: [],
+                Annotations: [
+                    {
+                        ID: "card-ann",
+                        Kind: "callout",
+                        PageID: "page-1",
+                        LayerID: "layer-1",
+                        Text: "ICF Audit KPI",
+                        Position: { X: 360, Y: 80 },
+                        Size: { Width: 220, Height: 120 },
+                        Tone: "info",
+                        Card: { Kind: "EntityView", ViewID: viewId, EntityName: "ICF Entries", ValueField: "Score", Display: "kpi" },
+                    },
+                ],
+            });
+
+            let renderCount = 0;
+            const initialRenderer = (container: HTMLElement) => {
+                renderCount++;
+                container.textContent = "SENSITIVE 42";
+            };
+            const swappedRenderer = (container: HTMLElement, ctx: { OwnerID: string; OwnerKind: string }) => {
+                renderCount++;
+                container.textContent = "REDACTED:" + ctx.OwnerKind + ":" + ctx.OwnerID + ":" + renderCount;
+            };
+
+            const ctrl = new MJDiagramCanvasController(host, {
+                Document: buildCardDoc("view-icf-1"),
+                Controlled: controlled,
+                AutoFitOnMount: false,
+                ShowGrid: false,
+                RenderCardSlot: initialRenderer,
+            });
+
+            const nodeSlotText = () => host.querySelector<HTMLElement>("[data-node-id='card-node'] [data-card-slot]")?.textContent ?? "";
+            const annSlotText = () => host.querySelector<HTMLElement>("[data-annotation-id='card-ann'] [data-card-slot]")?.textContent ?? "";
+
+            expect(nodeSlotText()).toContain("SENSITIVE 42");
+            expect(annSlotText()).toContain("SENSITIVE 42");
+            expect(host.innerHTML).not.toContain("view-icf-1");
+
+            // 1. Swap RenderCardSlot -> must re-render both node and annotation slots
+            ctrl.UpdateOptions({ RenderCardSlot: swappedRenderer });
+            expect(nodeSlotText()).toContain("REDACTED:node:card-node:");
+            expect(annSlotText()).toContain("REDACTED:annotation:card-ann:");
+            const countBeforeRetarget = renderCount;
+
+            // 2. Retarget ViewID via SetDocument -> must re-invoke renderer without leaking raw ViewID into DOM
+            ctrl.SetDocument(buildCardDoc("view-icf-2"));
+            expect(renderCount).toBe(countBeforeRetarget + 2);
+            expect(host.innerHTML).not.toContain("view-icf-2");
+            const nodeEl = host.querySelector<HTMLElement>("[data-node-id='card-node']")!;
+            const annEl = host.querySelector<HTMLElement>("[data-annotation-id='card-ann']")!;
+            expect(nodeEl.dataset["bodySig"]).toBeUndefined();
+            expect(annEl.dataset["annSig"]).toBeUndefined();
+
+            // 3. Remove RenderCardSlot -> must clear host content and restore Restricted card placeholder
+            ctrl.UpdateOptions({ RenderCardSlot: undefined });
+            expect(nodeSlotText()).not.toContain("SENSITIVE 42");
+            expect(nodeSlotText()).not.toContain("REDACTED");
+            expect(nodeSlotText()).toContain(RESTRICTED_CARD_PLACEHOLDER_LABEL);
+            expect(annSlotText()).not.toContain("SENSITIVE 42");
+            expect(annSlotText()).not.toContain("REDACTED");
+            expect(annSlotText()).toContain(RESTRICTED_CARD_PLACEHOLDER_LABEL);
+
+            ctrl.Destroy();
+            host.remove();
+        }
+    });
+
+    it("prunes hidden member nodes from selection when collapsing a group so Delete cannot remove hidden shapes", () => {
+        const host = document.createElement("div");
+        document.body.appendChild(host);
+        const doc: DiagramDocument = {
+            SchemaVersion: 2,
+            ID: "doc-collapse-selection",
+            Title: "Collapse Selection Safety",
+            Groups: [
+                {
+                    ID: "g-phase",
+                    Kind: "group",
+                    Label: "Phase 1",
+                    Position: { X: 40, Y: 40 },
+                    Size: { Width: 300, Height: 200 },
+                    Collapsed: false,
+                },
+            ],
+            Nodes: [
+                {
+                    ID: "n-child",
+                    Kind: "process",
+                    Label: "Hidden Child",
+                    GroupID: "g-phase",
+                    Position: { X: 80, Y: 100 },
+                    Size: { Width: 180, Height: 70 },
+                },
+            ],
+            Edges: [],
+        };
+        const ctrl = new MJDiagramCanvasController(host, {
+            Document: doc,
+            AutoFitOnMount: false,
+            ShowGrid: false,
+        });
+        expect(ctrl.Select({ NodeIDs: ["n-child"] })).toBe(true);
+        expect(ctrl.ToggleGroupCollapse("g-phase")).toBe(true);
+        expect(ctrl.Selection.NodeIDs).toEqual([]);
+        ctrl.DeleteSelected();
+        expect(ctrl.Document.Nodes.some((n) => n.ID === "n-child")).toBe(true);
+        ctrl.Destroy();
+        host.remove();
+    });
 });

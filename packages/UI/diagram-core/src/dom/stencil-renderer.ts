@@ -8,6 +8,7 @@ import { ComputeDiagramPortPlacements } from '../routing.js';
 import type { DiagramGroup, DiagramLayoutDirection, DiagramNode } from '../types.js';
 import { CreateHtmlElement } from './dom-helpers.js';
 import {
+    ComputeDiagramCardSignature,
     CreateSceneBackedSvg,
     IsRichStencilKind,
     RenderDiagramCardSlot,
@@ -19,6 +20,8 @@ import {
 /** Stable identity tracker for custom node renderer callbacks so replacing a renderer invalidates cached DOM bodies. */
 const customRendererIds = new WeakMap<DiagramNodeCustomRenderer, number>();
 let nextCustomRendererId = 1;
+/** In-memory body signatures per node element so card identifiers never leak into DOM attributes. */
+const nodeBodySignatures = new WeakMap<HTMLElement, string>();
 /** Maximum nested group hierarchy depth walked when calculating group shading depth. */
 const MAX_GROUP_SHADING_DEPTH = 16; // Bounds ancestor lookup against malformed parent loops.
 /** Default header strip height (px) on scene groups and swimlanes matching L0 `BuildDiagramScene`. */
@@ -277,12 +280,12 @@ function updateNodeElement(
     if (node.AccentColor) el.style.setProperty('--mj-diagram-accent', node.AccentColor);
     else el.style.removeProperty('--mj-diagram-accent');
 
-    const bodySig = computeNodeBodySignature(node, options.RenderCustomNode);
+    const bodySig = computeNodeBodySignature(node, options.RenderCustomNode, options.RenderCardSlot);
     const existingBody = el.querySelector<HTMLElement>(':scope > [data-node-body]');
-    if (!existingBody || el.dataset['bodySig'] !== bodySig) {
+    if (!existingBody || nodeBodySignatures.get(el) !== bodySig) {
         const body = renderNodeStencilBody(doc, node, options.RenderCustomNode, options.RenderCardSlot);
         body.dataset['nodeBody'] = 'true';
-        el.dataset['bodySig'] = bodySig;
+        nodeBodySignatures.set(el, bodySig);
         if (existingBody) {
             existingBody.replaceWith(body);
         } else {
@@ -293,7 +296,11 @@ function updateNodeElement(
     reconcilePortHandles(doc, el, node, options.ReadOnly || locked, options.LayoutDirection ?? 'horizontal');
 }
 
-function computeNodeBodySignature(node: DiagramNode, customRenderer?: DiagramNodeCustomRenderer): string {
+function computeNodeBodySignature(
+    node: DiagramNode,
+    customRenderer?: DiagramNodeCustomRenderer,
+    renderCardSlot?: DiagramCardSlotRenderer,
+): string {
     if (node.Kind === 'custom' && customRenderer) {
         const { Position: _pos, Ports: _ports, ...visualState } = node;
         try {
@@ -310,8 +317,7 @@ function computeNodeBodySignature(node: DiagramNode, customRenderer?: DiagramNod
         node.Size.Width,
         node.Size.Height,
         node.TargetPageID ?? '',
-        node.Card?.Kind ?? '',
-        node.Card?.Display ?? '',
+        ComputeDiagramCardSignature(node.Card, renderCardSlot),
         node.Badges?.map((b) => [b.Label, b.Value, b.Tone ?? '', b.Icon ?? '', b.Color ?? '']) ?? [],
     ]);
 }

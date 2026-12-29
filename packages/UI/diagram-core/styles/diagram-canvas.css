@@ -549,6 +549,41 @@
     stroke: var(--mj-status-warning-border);
 }
 
+.mj-diagram-stencil-shape-fill--sticky {
+    fill: var(--mj-status-warning-bg);
+    stroke: var(--mj-status-warning-border);
+}
+
+.mj-diagram-annotation--tone-neutral .mj-diagram-stencil-shape-fill {
+    fill: var(--mj-bg-surface-card);
+    stroke: var(--mj-border-strong);
+}
+
+.mj-diagram-annotation--tone-brand .mj-diagram-stencil-shape-fill {
+    fill: color-mix(in srgb, var(--mj-brand-primary) 12%, var(--mj-bg-surface));
+    stroke: var(--mj-brand-primary);
+}
+
+.mj-diagram-annotation--tone-info .mj-diagram-stencil-shape-fill {
+    fill: var(--mj-status-info-bg);
+    stroke: var(--mj-status-info-border);
+}
+
+.mj-diagram-annotation--tone-success .mj-diagram-stencil-shape-fill {
+    fill: var(--mj-status-success-bg);
+    stroke: var(--mj-status-success-border);
+}
+
+.mj-diagram-annotation--tone-warning .mj-diagram-stencil-shape-fill {
+    fill: var(--mj-status-warning-bg);
+    stroke: var(--mj-status-warning-border);
+}
+
+.mj-diagram-annotation--tone-error .mj-diagram-stencil-shape-fill {
+    fill: var(--mj-status-error-bg);
+    stroke: var(--mj-status-error-border);
+}
+
 .mj-diagram-node--selected .mj-diagram-stencil-shape-fill {
     stroke: var(--mj-brand-primary);
     stroke-width: 2.5;

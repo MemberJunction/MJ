@@ -115,6 +115,45 @@ function createSvgPathFromScene(doc: Document, path: DiagramScenePath, kind: Dia
  * Renders a safe host card slot element. Never exposes `ViewID`, `QueryID`, `Parameters`,
  * `ArtifactID`, or raw HTML in the DOM.
  */
+
+const cardSlotRendererIds = new WeakMap<DiagramCardSlotRenderer, number>();
+let nextCardSlotRendererId = 1;
+const annotationRenderSignatures = new WeakMap<HTMLElement, string>();
+
+function getCardSlotRendererSignature(renderer: DiagramCardSlotRenderer | undefined): string {
+    if (!renderer) return "none";
+    let id = cardSlotRendererIds.get(renderer);
+    if (id === undefined) {
+        id = nextCardSlotRendererId++;
+        cardSlotRendererIds.set(renderer, id);
+    }
+    return String(id);
+}
+
+function serializeStableCardValue(value: unknown): string {
+    if (value === null || value === undefined || typeof value !== "object") {
+        return JSON.stringify(value);
+    }
+    if (Array.isArray(value)) {
+        return "[" + value.map((item) => serializeStableCardValue(item)).join(",") + "]";
+    }
+    const entries = Object.entries(value as Record<string, unknown>).sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0));
+    return "{" + entries.map(([k, v]) => JSON.stringify(k) + ":" + serializeStableCardValue(v)).join(",") + "}";
+}
+
+/**
+ * Computes an in-memory invalidation signature for a diagram card slot including the
+ * host renderer callback identity and the complete card reference. Keep this value in a
+ * WeakMap rather than DOM attributes so raw ViewID/QueryID/ArtifactID values never leak.
+ */
+export function ComputeDiagramCardSignature(
+    card: DiagramCard | undefined,
+    renderCardSlot?: DiagramCardSlotRenderer,
+): string {
+    if (!card) return "none";
+    return getCardSlotRendererSignature(renderCardSlot) + "|" + serializeStableCardValue(card);
+}
+
 export function RenderDiagramCardSlot(
     doc: Document,
     ownerID: string,
@@ -271,9 +310,16 @@ function updateAnnotationElement(
     if (ann.ZIndex !== undefined) el.style.zIndex = String(ann.ZIndex);
     else el.style.removeProperty('z-index');
 
-    const sig = JSON.stringify([ann.Kind, ann.Text, ann.Size.Width, ann.Size.Height, tone, ann.Card?.Kind ?? '', ann.Card?.Display ?? '']);
-    if (el.dataset['annSig'] !== sig) {
-        el.dataset['annSig'] = sig;
+    const sig = JSON.stringify([
+        ann.Kind,
+        ann.Text,
+        ann.Size.Width,
+        ann.Size.Height,
+        tone,
+        ComputeDiagramCardSignature(ann.Card, options.RenderCardSlot),
+    ]);
+    if (annotationRenderSignatures.get(el) !== sig || el.childElementCount === 0) {
+        annotationRenderSignatures.set(el, sig);
         const body = buildAnnotationBody(doc, ann, options.RenderCardSlot);
         el.replaceChildren(body);
     }

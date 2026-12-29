@@ -509,11 +509,42 @@ export class MJDiagramCanvasController {
     public ToggleGroupCollapse(groupID: string): boolean {
         const group = this.store.Document.Groups.find((g) => DiagramIdsEqual(g.ID, groupID));
         if (!group) return false;
+        const collapsing = !group.Collapsed;
         const res = this.DispatchOperations(
-            [{ Type: 'update_group', GroupID: group.ID, Changes: { Collapsed: !group.Collapsed } }],
+            [{ Type: 'update_group', GroupID: group.ID, Changes: { Collapsed: collapsing } }],
             'toggle-group-collapse',
         );
+        if (res.Success && collapsing) {
+            this.pruneSelectionToVisiblePage();
+        }
         return res.Success;
+    }
+
+    private pruneSelectionToVisiblePage(): void {
+        const visible = this.getVisiblePageDocument(this.store.Document);
+        const visNodes = new DiagramIdSet(visible.Nodes.map((n) => n.ID));
+        const visEdges = new DiagramIdSet(visible.Edges.map((e) => e.ID));
+        const visGroups = new DiagramIdSet(visible.Groups.map((g) => g.ID));
+        const visAnns = new DiagramIdSet((visible.Annotations ?? []).map((a) => a.ID));
+        const sel = this.store.Selection;
+        const nextNodes = sel.NodeIDs.filter((id) => visNodes.Has(id));
+        const nextEdges = sel.EdgeIDs.filter((id) => visEdges.Has(id));
+        const nextGroups = sel.GroupIDs.filter((id) => visGroups.Has(id));
+        const curAnns = sel.AnnotationIDs ?? [];
+        const nextAnns = curAnns.filter((id) => visAnns.Has(id));
+        if (
+            nextNodes.length !== sel.NodeIDs.length ||
+            nextEdges.length !== sel.EdgeIDs.length ||
+            nextGroups.length !== sel.GroupIDs.length ||
+            nextAnns.length !== curAnns.length
+        ) {
+            this.Select({
+                NodeIDs: nextNodes,
+                EdgeIDs: nextEdges,
+                GroupIDs: nextGroups,
+                AnnotationIDs: nextAnns,
+            });
+        }
     }
 
     /** Toggles a layer's visibility through the unified operation pipeline. */
