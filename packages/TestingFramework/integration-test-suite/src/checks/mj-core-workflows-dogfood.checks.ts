@@ -42,7 +42,7 @@ import { CompositeKey, RunView, UserInfo, UserRoleInfo } from '@memberjunction/c
 import { ActionEngineServer } from '@memberjunction/actions';
 import { ActionParam } from '@memberjunction/actions-base';
 import '@memberjunction/core-actions';
-import { LoadInboxServer } from '@memberjunction/inbox-server';
+import { INBOX_HMAC_SECRET_ENV, LoadInboxServer } from '@memberjunction/inbox-server';
 import {
     CompileFlowToTaskGraph,
     ValidateTaskGraphSpec,
@@ -832,7 +832,7 @@ async function runWF3RealDryRunExecution(ctx: IntegrationCheckContext): Promise<
         const wf3Owner = await createDisposableTestPrincipal(ctx, tracker, {
             tag: `wf3-owner-${suffix}`,
             type: 'Owner',
-            roleNames: ['Administrator'],
+            roleNames: ['Developer', 'Integration', 'UI'],
         });
         const explicitLogIds: string[] = [];
         tracker.Cleanups.push(async () => {
@@ -956,7 +956,7 @@ async function runWF4SecurityAndGovernanceEnforcement(ctx: IntegrationCheckConte
         const wf4Owner = await createDisposableTestPrincipal(ctx, tracker, {
             tag: `wf4-owner-${suffix}`,
             type: 'Owner',
-            roleNames: ['Administrator'],
+            roleNames: ['Developer', 'Integration', 'UI'],
         });
         const trackedLogIds: string[] = [];
         const trackedRunIds: string[] = [];
@@ -1361,6 +1361,10 @@ async function runWF5DreamingNoOpAndD33Invariant(ctx: IntegrationCheckContext): 
 async function runWF6InboxTriageWorkflowExecutionAndContracts(ctx: IntegrationCheckContext): Promise<void> {
     const suffix = randomUUID().slice(0, 8);
     const tracker = CreateWave5TeardownTracker();
+    const prevInboxHmac = process.env[INBOX_HMAC_SECRET_ENV];
+    if (!prevInboxHmac?.trim()) {
+        process.env[INBOX_HMAC_SECRET_ENV] = `it251-wf6-icf-ephemeral-hmac-${suffix}`;
+    }
     let failed = false;
 
     try {
@@ -1516,6 +1520,11 @@ async function runWF6InboxTriageWorkflowExecutionAndContracts(ctx: IntegrationCh
         failed = true;
         throw err;
     } finally {
+        if (prevInboxHmac === undefined) {
+            delete process.env[INBOX_HMAC_SECRET_ENV];
+        } else {
+            process.env[INBOX_HMAC_SECRET_ENV] = prevInboxHmac;
+        }
         await CleanupWave5Fixtures(`${MJ_CORE_WORKFLOWS_DOGFOOD_BUNDLE}.WF6`, ctx, tracker, failed);
     }
 }

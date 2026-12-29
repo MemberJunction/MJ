@@ -684,7 +684,19 @@ export abstract class InboxTriageWorkflowBaseAction extends BaseAction {
         ),
       };
     }
-    const service = this.resolveDefaultService();
+    let service: InboxTriageWorkflowServiceRuntime | null = null;
+    try {
+      service = this.resolveDefaultService();
+    } catch (err: unknown) {
+      const detail = err instanceof Error ? err.message : String(err);
+      return {
+        Ok: false,
+        Result: this.Fail(
+          'SERVICE_UNAVAILABLE',
+          `InboxService runtime failed to initialize for standalone triage action execution: ${detail}`,
+        ),
+      };
+    }
     if (!service) {
       return {
         Ok: false,
