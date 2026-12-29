@@ -4730,11 +4730,11 @@ const CLASS_REGISTRATIONS_9: any[] = [
     MJCollaborationInboxProvider,
     MJInboxAccountEntityServer,
     MJInboxEntityLinkEntityServer,
-    MJInboxMessageEntityServer,
 ];
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 const CLASS_REGISTRATIONS_10: any[] = [
+    MJInboxMessageEntityServer,
     MJInboxRuleEntityServer,
     MJInboxThreadEntityServer,
     OutlookGraphInboxProvider,

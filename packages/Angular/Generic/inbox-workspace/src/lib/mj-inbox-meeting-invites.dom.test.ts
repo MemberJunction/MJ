@@ -187,7 +187,7 @@ describe('InboxRemoteDataAdapter MeetingInvite hydration, RSVP & revocation scru
           MeetingInviteJSON: JSON.stringify(acceptedInvite),
           PropagatedToSource: true,
         },
-      } as never);
+      } satisfies Awaited<ReturnType<BaseRemotableOperation['Execute']>>);
 
     const host = document.createElement('div');
     document.body.appendChild(host);
