@@ -1896,7 +1896,7 @@ import {
     WorkSurfacePollScheduledJob,
 } from '@memberjunction/scheduling-engine';
 
-// @memberjunction/core-entities-server (172 classes)
+// @memberjunction/core-entities-server (173 classes)
 import {
     AgentChannelConversationDriver,
     CanonFingerprintRecorderServer,
@@ -1978,6 +1978,7 @@ import {
     MJEntityAlternateBaseViewEntityServer,
     MJEntityDocumentEntityServer,
     MJEntityEntityServer,
+    MJEntityFieldEntityServer,
     MJEntityFieldPermissionEntityServer,
     MJEntityFormContributionEntityServer,
     MJEntityFormOverrideEntityServer,
@@ -4201,6 +4202,7 @@ const CLASS_REGISTRATIONS_7: any[] = [
     MJEntityAlternateBaseViewEntityServer,
     MJEntityDocumentEntityServer,
     MJEntityEntityServer,
+    MJEntityFieldEntityServer,
     MJEntityFieldPermissionEntityServer,
     MJEntityFormContributionEntityServer,
     MJEntityFormOverrideEntityServer,
@@ -4339,11 +4341,11 @@ const CLASS_REGISTRATIONS_7: any[] = [
     PredictiveStudioPromoteModelAction,
     PredictiveStudioPromoteModelServerOperation,
     PredictiveStudioPromptHelper,
-    PredictiveStudioRegistryCheckJobDriver,
 ];
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 const CLASS_REGISTRATIONS_8: any[] = [
+    PredictiveStudioRegistryCheckJobDriver,
     PredictiveStudioRunExperimentAction,
     PredictiveStudioRunFeaturePipelineServerOperation,
     PredictiveStudioRunModelMonitoringServerOperation,
@@ -4543,11 +4545,11 @@ const CLASS_REGISTRATIONS_8: any[] = [
     GovernanceRunArtifactApprovalWorkflowAction,
     GovernanceRunArtifactPreReviewAction,
     GraphQLQueryAction,
-    HTTPRequestAction,
 ];
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 const CLASS_REGISTRATIONS_9: any[] = [
+    HTTPRequestAction,
     IPGeolocationAction,
     ImportCanonTaxonomyAction,
     InspectGovernedArtifactAction,
@@ -4747,11 +4749,11 @@ const CLASS_REGISTRATIONS_9: any[] = [
     InboxSendMessageServerOperation,
     InboxSetStarredServerOperation,
     InboxSetThreadTagsServerOperation,
-    InboxSimulateTriagePlanServerOperation,
 ];
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 const CLASS_REGISTRATIONS_10: any[] = [
+    InboxSimulateTriagePlanServerOperation,
     InboxSubmitLinkFeedbackServerOperation,
     InboxSyncAccountServerOperation,
     InboxToggleMessageReactionServerOperation,
@@ -4885,7 +4887,7 @@ export const CLASS_REGISTRATIONS: any[] = [
 export const CLASS_REGISTRATIONS_MANIFEST_LOADED = true;
 
 /** Total @RegisterClass decorated classes discovered in dependency tree */
-export const CLASS_REGISTRATIONS_COUNT = 2112;
+export const CLASS_REGISTRATIONS_COUNT = 2113;
 
 /** Packages imported by this manifest */
 export const CLASS_REGISTRATIONS_PACKAGES = [
