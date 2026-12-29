@@ -9968,10 +9968,7 @@ export class SharedMailboxInboxProvider extends AudienceAwareChannelProviderBase
       ctx.Account.DisplayLabel || mailbox,
       true,
     );
-    const isSharedMailbox = ctx.Account.AccountScope === 'Org Shared';
-    const targetSharedMailbox = isSharedMailbox
-      ? (ctx.Account.AddressOrHandle?.trim() || mailbox?.trim() || '')
-      : '';
+    const targetSharedMailbox = ctx.Account.AddressOrHandle?.trim() || mailbox?.trim() || '';
     const sharedMessagesBase = targetSharedMailbox
       ? `${GRAPH_V1_BASE_URL}/users/${encodeURIComponent(targetSharedMailbox)}/messages`
       : undefined;

@@ -1006,7 +1006,6 @@ function collapseParagraphFencedCodeBlocks(html: string): string {
   // Strictly linear O(n) single-pass scanner collecting non-nested top-level <p>/<div> blocks
   // outside protected tags (<code>, <pre>, <a>, <style>, <script>, <blockquote>).
   // Never uses polynomial `[\s\S]*?` or `/<[^>]+>/` regexes so unclosed tags cannot cause ReDoS.
-  const lower = html.toLowerCase();
   const blocks: Array<{ Start: number; End: number; Inner: string; Plain: string }> = [];
   const protectedDepthByTag = new Map<string, number>();
   let protectedDepth = 0;
@@ -1087,27 +1086,26 @@ function collapseParagraphFencedCodeBlocks(html: string): string {
       continue;
     }
     let closeIdx = -1;
+    let gapJumpIdx = -1;
     for (let j = bIdx + 1; j < blocks.length; j++) {
+      // Only collapse contiguous sibling blocks (whitespace only between them); on the first
+      // non-contiguous gap, jump bIdx directly past the gap so each block is visited once (O(n)).
+      if (html.slice(blocks[j - 1]!.End, blocks[j]!.Start).trim().length > 0) {
+        gapJumpIdx = j;
+        break;
+      }
       if (FENCE_CLOSE_LINE_RE.test(blocks[j]!.Plain)) {
         closeIdx = j;
         break;
       }
     }
-    if (closeIdx === -1) {
-      // No closing fence anywhere after this opener: stop scanning further fences linearly.
-      break;
-    }
-    // Only collapse contiguous sibling blocks (whitespace only between them) so we never swallow nested markup.
-    let contiguous = true;
-    for (let j = bIdx; j < closeIdx; j++) {
-      if (html.slice(blocks[j]!.End, blocks[j + 1]!.Start).trim().length > 0) {
-        contiguous = false;
-        break;
-      }
-    }
-    if (!contiguous) {
-      bIdx++;
+    if (gapJumpIdx !== -1) {
+      bIdx = gapJumpIdx;
       continue;
+    }
+    if (closeIdx === -1) {
+      // No closing fence anywhere in the remaining contiguous run: stop linearly.
+      break;
     }
     out.push(html.slice(cursor, blk.Start));
     const codeLines = blocks
@@ -1118,8 +1116,6 @@ function collapseParagraphFencedCodeBlocks(html: string): string {
     bIdx = closeIdx + 1;
   }
 
-  // Silence unused variable if lower is only needed when scanning case-insensitively
-  void lower;
   if (cursor === 0) {
     return html;
   }

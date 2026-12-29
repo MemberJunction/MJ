@@ -346,9 +346,10 @@ describe('Inbox Live UX Wave 2 (Items 1, 2B, 3, 5, 6, 7)', () => {
       expect(compactHeight).toBeGreaterThanOrEqual(44);
       expect(compactHeight).toBeLessThanOrEqual(140);
 
-      // H2 & M5: Adversarial 30,000 unclosed <tr> tags and 15,000 trailing empty <p></p> spacers run in strictly linear time
+      // H2 & M5: Adversarial 30,000 unclosed <tr> tags (with AND without a trailing </tr>) and 15,000 trailing empty <p></p> spacers run in strictly linear time
       const tTr = performance.now();
       EstimateSandboxedHtmlHeightPx('<tr>'.repeat(30_000));
+      EstimateSandboxedHtmlHeightPx(`${'<tr>'.repeat(30_000)}</tr>`);
       expect(performance.now() - tTr).toBeLessThan(150);
 
       const tSpacers = performance.now();

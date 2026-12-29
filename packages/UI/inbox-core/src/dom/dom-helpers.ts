@@ -272,11 +272,13 @@ function estimateVisibleEmailImagesHeightPx(htmlWithoutMetadata: string): number
 }
 
 function countNonEmptyDataTableRows(htmlWithoutMetadata: string): number {
-  // Strictly linear O(n) forward scan — never uses `[\s\S]*?` so unmatched `<tr>` tags cannot cause ReDoS.
+  // Strictly linear O(n) forward scan — caches the next `</tr` position so even adversarial
+  // `'<tr>'.repeat(N) + '</tr>'` input scans the string at most once (zero O(n^2) rescans).
   const lower = htmlWithoutMetadata.toLowerCase();
   const maxDataRows = 24; // bounds height contribution of large tabular emails
   let dataRows = 0;
   let pos = 0;
+  let nextCloseTr = -2; // -2 = uncomputed, -1 = none remaining
 
   while (pos < lower.length && dataRows < maxDataRows) {
     const trStart = lower.indexOf('<tr', pos);
@@ -288,18 +290,21 @@ function countNonEmptyDataTableRows(htmlWithoutMetadata: string): number {
     }
     const openEnd = lower.indexOf('>', trStart + 3);
     if (openEnd < 0) break;
-    const closeStart = lower.indexOf('</tr', openEnd + 1);
-    if (closeStart < 0) {
+
+    if (nextCloseTr < openEnd + 1 && nextCloseTr !== -1) {
+      nextCloseTr = lower.indexOf('</tr', openEnd + 1);
+    }
+    if (nextCloseTr < 0) {
       // No closing </tr> anywhere in remainder -> stop immediately in O(n) time.
       break;
     }
     const nextOpen = lower.indexOf('<tr', openEnd + 1);
-    if (nextOpen >= 0 && nextOpen < closeStart) {
-      // Nested or unclosed inner <tr>: advance cleanly to the inner row without quadratic rescan.
+    if (nextOpen >= 0 && nextOpen < nextCloseTr) {
+      // Nested or unclosed inner <tr>: advance cleanly to the inner row while reusing nextCloseTr!
       pos = nextOpen;
       continue;
     }
-    const inner = htmlWithoutMetadata.slice(openEnd + 1, closeStart);
+    const inner = htmlWithoutMetadata.slice(openEnd + 1, nextCloseTr);
     const cellCount = (inner.match(/<\s*t[dh]\b/gi) ?? []).length;
     if (cellCount >= 2) {
       const visibleText = inner
@@ -310,7 +315,7 @@ function countNonEmptyDataTableRows(htmlWithoutMetadata: string): number {
         dataRows++;
       }
     }
-    const closeEnd = lower.indexOf('>', closeStart + 4);
+    const closeEnd = lower.indexOf('>', nextCloseTr + 4);
     pos = closeEnd < 0 ? lower.length : closeEnd + 1;
   }
   return dataRows;
