@@ -1683,4 +1683,466 @@ describe('BuildDiagramScene end-to-end invariants (§3.3, §2.7.2)', () => {
             ResolveDiagramExportTheme({ Appearance: 'light', TokenOverrides: { Surface: 'oklch(0.9 0.1 20)' }, EnforceContrast: false }).Surface,
         );
     });
+
+    it('uses monospace advance metrics across all scene text when heading or body theme fonts resolve to Courier (Cycle 4 F-1)', () => {
+        const monoTheme = ResolveDiagramExportTheme({
+            Appearance: 'light',
+            HeadingFont: 'Courier New',
+            BodyFont: 'JetBrains Mono',
+        });
+        expect(monoTheme.HeadingFont).toBe("'Courier New'");
+        expect(monoTheme.BodyFont).toBe("'JetBrains Mono', 'Courier New', Courier, monospace");
+
+        const doc: DiagramDocument = {
+            SchemaVersion: 2,
+            ID: 'mono-metrics',
+            Pages: [{ ID: 'p1', Name: 'Main', Order: 0 }],
+            Layers: [{ ID: 'l1', PageID: 'p1', Name: 'Base', Order: 0, Visible: true, Locked: false }],
+            Groups: [
+                {
+                    ID: 'g-mono', Kind: 'swimlane',
+                    Label: 'Utility Operations', Subtitle: 'Billing review queue',
+                    PageID: 'p1', LayerID: 'l1',
+                    Position: { X: 0, Y: 0 }, Size: { Width: 360, Height: 260 },
+                },
+            ],
+            Nodes: [
+                // Exact F-1 repro: 200x80 process node labelled 'Utility billing list fulfillment'
+                {
+                    ID: 'n-repro', Kind: 'process',
+                    Label: 'Utility billing list fulfillment',
+                    PageID: 'p1', LayerID: 'l1',
+                    Position: { X: 0, Y: 300 }, Size: { Width: 200, Height: 80 }, Ports: [],
+                },
+                // Monospace title, subtitle, and badges with overflow pill
+                {
+                    ID: 'n-sub-badges', Kind: 'process',
+                    Label: 'Billing validation step',
+                    Subtitle: 'Manual exception verification queue',
+                    PageID: 'p1', LayerID: 'l1',
+                    Position: { X: 20, Y: 52 }, Size: { Width: 200, Height: 120 }, Ports: [],
+                    Badges: [
+                        { Label: 'Owner', Value: 'Claire', Tone: 'info' },
+                        { Label: 'SLA', Value: '24h', Tone: 'warning' },
+                        { Label: 'Risk', Value: 'High', Tone: 'error' },
+                        { Label: 'Queue', Value: 'Primary', Tone: 'brand' },
+                    ],
+                },
+                // Compact card slot with monospace placeholder
+                {
+                    ID: 'n-card-mono', Kind: 'card',
+                    Label: 'KPI Card',
+                    PageID: 'p1', LayerID: 'l1',
+                    Position: { X: 240, Y: 52 }, Size: { Width: 112, Height: 120 }, Ports: [],
+                    Card: { Kind: 'SavedQuery', QueryID: 'q-mono', Display: 'kpi' },
+                },
+            ],
+            Edges: [
+                {
+                    ID: 'e-mono', PageID: 'p1', LayerID: 'l1',
+                    SourceNodeID: 'n-repro', TargetNodeID: 'n-sub-badges',
+                    Label: 'Utility billing fulfillment approval',
+                },
+            ],
+            Annotations: [
+                {
+                    ID: 'ann-mono', Kind: 'callout',
+                    Text: 'Utility billing list fulfillment verification note',
+                    PageID: 'p1', LayerID: 'l1',
+                    Position: { X: 240, Y: 300 }, Size: { Width: 160, Height: 90 },
+                },
+            ],
+        };
+
+        const scene = BuildDiagramScene(doc, undefined, monoTheme);
+
+        // 1. Exact F-1 repro wraps onto >= 2 runs and every run fits TextBox at Courier 0.6em advance
+        const repro = scene.Nodes.find((n) => n.ID === 'n-repro')!;
+        const reproBox = ComputeShapeContentBoxes('process', repro.Bounds, false).TextBox;
+        expect(repro.TextRuns.length).toBeGreaterThanOrEqual(2);
+        expect(repro.TextTruncated).toBe(false);
+        expect(repro.TextRuns.map((r) => r.Text).join(' ')).toBe('Utility billing list fulfillment');
+        for (const run of repro.TextRuns) {
+            const courierW = run.Text.length * 0.6 * run.FontSize;
+            expect(courierW).toBeLessThanOrEqual(reproBox.Width);
+            expect(run.X - courierW / 2).toBeGreaterThanOrEqual(repro.Bounds.X);
+            expect(run.X + courierW / 2).toBeLessThanOrEqual(repro.Bounds.X + repro.Bounds.Width);
+        }
+
+        // Also confirm JetBrains Mono as HeadingFont triggers monospace measurement identically
+        const jbTheme = ResolveDiagramExportTheme({ Appearance: 'light', HeadingFont: 'JetBrains Mono' });
+        const jbScene = BuildDiagramScene(doc, undefined, jbTheme);
+        const jbRepro = jbScene.Nodes.find((n) => n.ID === 'n-repro')!;
+        expect(jbRepro.TextRuns.length).toBeGreaterThanOrEqual(2);
+        for (const run of jbRepro.TextRuns) {
+            expect(run.Text.length * 0.6 * run.FontSize).toBeLessThanOrEqual(reproBox.Width);
+        }
+
+        // 2. Node title, subtitle, and badge runs fit their respective boxes at 0.6em
+        const subNode = scene.Nodes.find((n) => n.ID === 'n-sub-badges')!;
+        const subBox = ComputeShapeContentBoxes('process', subNode.Bounds, false).TextBox;
+        for (const run of [...subNode.TextRuns, ...subNode.SubtitleRuns]) {
+            expect(run.Text.length * 0.6 * run.FontSize).toBeLessThanOrEqual(subBox.Width);
+        }
+        expect(subNode.Badges.length).toBeGreaterThan(0);
+        for (const badge of subNode.Badges) {
+            const innerW = badge.Bounds.Width - 12;
+            expect(badge.TextRun.Text.length * 0.6 * badge.TextRun.FontSize).toBeLessThanOrEqual(innerW + 0.01);
+            expect(IsRectInsideBounds(badge.Bounds, subNode.Bounds)).toBe(true);
+        }
+
+        // 3. Group header runs do not overlap and fit header width at 0.6em
+        const grp = scene.Groups[0]!;
+        const grpHeaderInnerW = grp.HeaderBounds.Width - 28;
+        for (const run of grp.TextRuns) {
+            expect(run.Text.length * 0.6 * run.FontSize).toBeLessThanOrEqual(grpHeaderInnerW);
+        }
+        if (grp.TextRuns.length === 2) {
+            const titleRight = grp.TextRuns[0]!.X + grp.TextRuns[0]!.Text.length * 0.6 * grp.TextRuns[0]!.FontSize;
+            const subLeft = grp.TextRuns[1]!.X - grp.TextRuns[1]!.Text.length * 0.6 * grp.TextRuns[1]!.FontSize;
+            expect(subLeft - titleRight).toBeGreaterThanOrEqual(11);
+        }
+
+        // 4. Edge label fits inside its pill inner box at Courier 0.6em advance
+        const edge = scene.Edges[0]!;
+        expect(edge.LabelBounds).toBeDefined();
+        for (const run of edge.LabelRuns) {
+            expect(run.Text.length * 0.6 * run.FontSize).toBeLessThanOrEqual(edge.LabelBounds!.Width - 16 + 0.01);
+        }
+
+        // 5. Annotation text fits its text box at Courier 0.6em advance
+        const ann = scene.Annotations[0]!;
+        const annBox = ComputeShapeContentBoxes('callout', ann.Bounds, false).TextBox;
+        for (const run of ann.TextRuns) {
+            expect(run.Text.length * 0.6 * run.FontSize).toBeLessThanOrEqual(annBox.Width);
+        }
+
+        // 6. Card slot placeholder wraps cleanly inside its narrow slot at Courier 0.6em advance
+        const cardNode = scene.Nodes.find((n) => n.ID === 'n-card-mono')!;
+        expect(cardNode.CardSlot).toBeDefined();
+        expect(cardNode.CardSlot!.PlaceholderRuns.length).toBe(2);
+        const slotPadX = Math.min(8, cardNode.CardSlot!.Bounds.Width * 0.12);
+        const slotInnerW = cardNode.CardSlot!.Bounds.Width - slotPadX * 2;
+        for (const run of cardNode.CardSlot!.PlaceholderRuns) {
+            expect(run.Text.length * 0.6 * run.FontSize).toBeLessThanOrEqual(slotInnerW + 0.01);
+        }
+    });
+
+    it('wraps multi-line, leading-newline, CJK, and over-300px edge labels accurately and sets LabelTruncated (Cycle 4 F-2)', () => {
+        const longWrapLabel =
+            'Approved by the regional finance review committee after quarterly audit verification and compliance sign-off';
+        const extremeTruncLabel =
+            'Line one exceeds the pill width with extensive approval justification text\n' +
+            'Line two adds compliance review context and audit committee sign-off notes\n' +
+            'Line three documents secondary escalation rules for high value exceptions\n' +
+            'Line four explains downstream notification triggers and SLA tracking\n' +
+            'Line five overflows the maximum edge label line budget and triggers truncation';
+
+        const doc: DiagramDocument = {
+            SchemaVersion: 2,
+            ID: 'edge-labels-f2',
+            Nodes: [
+                { ID: 'n1', Kind: 'process', Label: 'A', Position: { X: 0, Y: 0 }, Size: { Width: 100, Height: 50 }, Ports: [] },
+                { ID: 'n2', Kind: 'process', Label: 'B', Position: { X: 420, Y: 0 }, Size: { Width: 100, Height: 50 }, Ports: [] },
+                { ID: 'n3', Kind: 'process', Label: 'C', Position: { X: 0, Y: 160 }, Size: { Width: 100, Height: 50 }, Ports: [] },
+                { ID: 'n4', Kind: 'process', Label: 'D', Position: { X: 420, Y: 160 }, Size: { Width: 100, Height: 50 }, Ports: [] },
+                { ID: 'n5', Kind: 'process', Label: 'E', Position: { X: 0, Y: 320 }, Size: { Width: 100, Height: 50 }, Ports: [] },
+                { ID: 'n6', Kind: 'process', Label: 'F', Position: { X: 420, Y: 320 }, Size: { Width: 100, Height: 50 }, Ports: [] },
+                { ID: 'n7', Kind: 'process', Label: 'G', Position: { X: 0, Y: 480 }, Size: { Width: 100, Height: 50 }, Ports: [] },
+                { ID: 'n8', Kind: 'process', Label: 'H', Position: { X: 420, Y: 480 }, Size: { Width: 100, Height: 50 }, Ports: [] },
+                { ID: 'n9', Kind: 'process', Label: 'I', Position: { X: 0, Y: 660 }, Size: { Width: 100, Height: 50 }, Ports: [] },
+                { ID: 'n10', Kind: 'process', Label: 'J', Position: { X: 420, Y: 660 }, Size: { Width: 100, Height: 50 }, Ports: [] },
+            ],
+            Edges: [
+                { ID: 'e-newline', SourceNodeID: 'n1', TargetNodeID: 'n2', Label: 'Approved\nover $5,000' },
+                { ID: 'e-leading', SourceNodeID: 'n3', TargetNodeID: 'n4', Label: '\nYes' },
+                { ID: 'e-cjk', SourceNodeID: 'n5', TargetNodeID: 'n6', Label: '変更管理の承認ワークフロー' },
+                { ID: 'e-over300', SourceNodeID: 'n7', TargetNodeID: 'n8', Label: longWrapLabel },
+                { ID: 'e-extreme', SourceNodeID: 'n9', TargetNodeID: 'n10', Label: extremeTruncLabel },
+            ],
+            Groups: [],
+        };
+
+        const scene = BuildDiagramScene(doc);
+        const byId = (id: string) => scene.Edges.find((e) => e.ID === id)!;
+
+        // 1. Explicit newline preserves every word across 2 runs with LabelTruncated: false
+        const eNewline = byId('e-newline');
+        expect(eNewline.LabelRuns.map((r) => r.Text)).toEqual(['Approved', 'over $5,000']);
+        expect(eNewline.LabelTruncated).toBe(false);
+        expect(eNewline.LabelBounds!.Height).toBeGreaterThan(30);
+        expect(eNewline.LabelRuns[1]!.Y).toBeGreaterThan(eNewline.LabelRuns[0]!.Y);
+
+        // 2. Leading newline produces 'Yes' without emitting '…'
+        const eLeading = byId('e-leading');
+        expect(eLeading.LabelRuns.map((r) => r.Text)).toEqual(['Yes']);
+        expect(eLeading.LabelTruncated).toBe(false);
+
+        // 3. CJK label is measured with full-width metrics and never truncated
+        const eCjk = byId('e-cjk');
+        expect(eCjk.LabelRuns.map((r) => r.Text)).toEqual(['変更管理の承認ワークフロー']);
+        expect(eCjk.LabelTruncated).toBe(false);
+        expect(eCjk.LabelBounds!.Width).toBeGreaterThanOrEqual(eCjk.LabelRuns[0]!.Width + 16);
+
+        // 4. Over-300px single-line label wraps onto multiple lines inside <= 300px pill without dropping words
+        const eOver = byId('e-over300');
+        expect(MeasureDiagramTextWidth(longWrapLabel, 11.5, 500)).toBeGreaterThan(300);
+        expect(eOver.LabelBounds!.Width).toBeLessThanOrEqual(300);
+        expect(eOver.LabelRuns.length).toBeGreaterThanOrEqual(2);
+        expect(eOver.LabelRuns.map((r) => r.Text).join(' ')).toBe(longWrapLabel);
+        expect(eOver.LabelTruncated).toBe(false);
+        for (const run of eOver.LabelRuns) {
+            expect(run.Width).toBeLessThanOrEqual(eOver.LabelBounds!.Width - 16 + 0.01);
+        }
+
+        // 5. Extreme label exceeding max wrapped lines ellipsizes cleanly and sets LabelTruncated: true
+        const eExtreme = byId('e-extreme');
+        expect(eExtreme.LabelTruncated).toBe(true);
+        expect(eExtreme.LabelBounds!.Width).toBeLessThanOrEqual(300);
+        expect(eExtreme.LabelRuns[eExtreme.LabelRuns.length - 1]!.Text.endsWith('…')).toBe(true);
+        for (const run of eExtreme.LabelRuns) {
+            expect(run.Width).toBeLessThanOrEqual(eExtreme.LabelBounds!.Width - 16 + 0.01);
+        }
+    });
+
+    it('enforces 3:1 contrast on authored edge colors and outline-shape AccentColors in both light and dark themes (Cycle 4 F-3)', () => {
+        const outlineShapes: readonly DiagramShapeKind[] = [
+            'decision', 'start-end', 'database', 'subprocess', 'data', 'document',
+            'manual-operation', 'callout', 'page-reference', 'lifeline', 'sticky',
+        ];
+        const buildAuthoredColorDoc = (authoredColor: string): DiagramDocument => ({
+            SchemaVersion: 2,
+            ID: `authored-contrast-${authoredColor}`,
+            Pages: [{ ID: 'p1', Name: 'Main', Order: 0 }, { ID: 'p2', Name: 'Ref', Order: 1 }],
+            Layers: [
+                { ID: 'l1', PageID: 'p1', Name: 'Base', Order: 0, Visible: true, Locked: false },
+                { ID: 'l2', PageID: 'p2', Name: 'Base', Order: 0, Visible: true, Locked: false },
+            ],
+            Nodes: [
+                ...outlineShapes.map((kind, idx) => ({
+                    ID: `n-${kind}`, Kind: kind, Label: kind, AccentColor: authoredColor,
+                    PageID: 'p1', LayerID: 'l1',
+                    ...(kind === 'page-reference' ? { TargetPageID: 'p2' } : {}),
+                    Position: { X: (idx % 4) * 180, Y: Math.floor(idx / 4) * 120 },
+                    Size: { Width: 140, Height: 80 }, Ports: [],
+                })),
+                {
+                    ID: 'n-actor', Kind: 'actor', Label: 'Actor', AccentColor: authoredColor,
+                    PageID: 'p1', LayerID: 'l1',
+                    Position: { X: 540, Y: 240 }, Size: { Width: 100, Height: 100 }, Ports: [],
+                },
+            ],
+            Edges: [
+                {
+                    ID: 'e-authored', PageID: 'p1', LayerID: 'l1',
+                    SourceNodeID: 'n-decision', TargetNodeID: 'n-start-end',
+                    Color: authoredColor, StartMarker: 'open-diamond', EndMarker: 'arrow',
+                },
+            ],
+            Groups: [],
+        });
+
+        // Authored dark slate '#1e293b' passes untouched in light mode and is corrected to >= 3:1 in dark mode
+        const darkColorDoc = buildAuthoredColorDoc('#1e293b');
+        const lightScene = BuildDiagramScene(darkColorDoc, 'p1', LIGHT_DIAGRAM_THEME);
+        const darkScene = BuildDiagramScene(darkColorDoc, 'p1', DARK_DIAGRAM_THEME);
+
+        expect(lightScene.Edges[0]!.Color).toBe('#1e293b');
+        expect(lightScene.Nodes.find((n) => n.ID === 'n-decision')!.AccentColor).toBe('#1e293b');
+
+        // Dark mode: authored '#1e293b' on edge, arrowhead, actor, and all 11 outline shapes meets >= 3:1 against canvas & fill
+        const darkEdge = darkScene.Edges[0]!;
+        expect(ComputeDiagramContrastRatio(darkEdge.Color, darkScene.Background)).toBeGreaterThanOrEqual(MIN_GRAPHICAL_CONTRAST_RATIO);
+        expect(ComputeDiagramContrastRatio(darkEdge.EndMarker!.Paths[0]!.Fill, darkScene.Background)).toBeGreaterThanOrEqual(
+            MIN_GRAPHICAL_CONTRAST_RATIO,
+        );
+        expect(ComputeDiagramContrastRatio(darkEdge.StartMarker!.Paths[0]!.Stroke, darkScene.Background)).toBeGreaterThanOrEqual(
+            MIN_GRAPHICAL_CONTRAST_RATIO,
+        );
+        for (const kind of outlineShapes) {
+            const node = darkScene.Nodes.find((n) => n.ID === `n-${kind}`)!;
+            const outlinePath = node.Paths[0]!;
+            expect(
+                ComputeDiagramContrastRatio(outlinePath.Stroke, darkScene.Background),
+                `${kind} dark stroke vs canvas`,
+            ).toBeGreaterThanOrEqual(MIN_GRAPHICAL_CONTRAST_RATIO);
+            expect(
+                ComputeDiagramContrastRatio(outlinePath.Stroke, outlinePath.Fill),
+                `${kind} dark stroke vs fill`,
+            ).toBeGreaterThanOrEqual(MIN_GRAPHICAL_CONTRAST_RATIO);
+        }
+
+        // Converse: authored light slate '#f1f5f9' passes untouched in dark mode and is corrected to >= 3:1 in light mode
+        const lightColorDoc = buildAuthoredColorDoc('#f1f5f9');
+        const lightColorInDark = BuildDiagramScene(lightColorDoc, 'p1', DARK_DIAGRAM_THEME);
+        const lightColorInLight = BuildDiagramScene(lightColorDoc, 'p1', LIGHT_DIAGRAM_THEME);
+
+        expect(lightColorInDark.Edges[0]!.Color).toBe('#f1f5f9');
+        expect(lightColorInDark.Nodes.find((n) => n.ID === 'n-decision')!.AccentColor).toBe('#f1f5f9');
+
+        expect(ComputeDiagramContrastRatio(lightColorInLight.Edges[0]!.Color, lightColorInLight.Background)).toBeGreaterThanOrEqual(
+            MIN_GRAPHICAL_CONTRAST_RATIO,
+        );
+        for (const kind of outlineShapes) {
+            const node = lightColorInLight.Nodes.find((n) => n.ID === `n-${kind}`)!;
+            const outlinePath = node.Paths[0]!;
+            expect(
+                ComputeDiagramContrastRatio(outlinePath.Stroke, lightColorInLight.Background),
+                `${kind} light stroke vs canvas`,
+            ).toBeGreaterThanOrEqual(MIN_GRAPHICAL_CONTRAST_RATIO);
+            expect(
+                ComputeDiagramContrastRatio(outlinePath.Stroke, outlinePath.Fill),
+                `${kind} light stroke vs fill`,
+            ).toBeGreaterThanOrEqual(MIN_GRAPHICAL_CONTRAST_RATIO);
+        }
+    });
+
+    it('flags dropped subtitles with TextTruncated and dropped card slots with CardSlotOmitted without leaking card secrets (Cycle 4 F-4)', () => {
+        const doc: DiagramDocument = {
+            SchemaVersion: 2,
+            ID: 'omission-signals-f4',
+            Pages: [{ ID: 'p1', Name: 'Clipped', Order: 0, Size: { Width: 500, Height: 400 } }],
+            Layers: [{ ID: 'l1', PageID: 'p1', Name: 'Base', Order: 0, Visible: true, Locked: false }],
+            Nodes: [
+                // Exact F-4 repro 1: 160x30 process node with Subtitle 'important'
+                {
+                    ID: 'n-sub-dropped', Kind: 'process', Label: 'Short', Subtitle: 'important',
+                    PageID: 'p1', LayerID: 'l1', Position: { X: 20, Y: 20 }, Size: { Width: 160, Height: 30 }, Ports: [],
+                },
+                // Control: 160x30 process node without subtitle -> TextTruncated stays false
+                {
+                    ID: 'n-no-sub', Kind: 'process', Label: 'Short',
+                    PageID: 'p1', LayerID: 'l1', Position: { X: 200, Y: 20 }, Size: { Width: 160, Height: 30 }, Ports: [],
+                },
+                // Exact F-4 repro 2: 140x48 process node with a valid SavedQuery Card
+                {
+                    ID: 'n-card-too-small', Kind: 'process', Label: 'Compact KPI',
+                    PageID: 'p1', LayerID: 'l1', Position: { X: 20, Y: 80 }, Size: { Width: 140, Height: 48 }, Ports: [],
+                    Card: {
+                        Kind: 'SavedQuery',
+                        QueryID: 'SENTINEL_OMITTED_QUERY_ID',
+                        Parameters: { Region: 'SENTINEL_REGION_PARAM', Year: 2026 },
+                        Display: 'kpi',
+                    },
+                },
+                // Node with a card whose slot fits inside the shape but is lost to page clipping at y=400
+                {
+                    ID: 'n-card-clipped', Kind: 'card', Label: 'Bottom Edge KPI',
+                    PageID: 'p1', LayerID: 'l1', Position: { X: 20, Y: 365 }, Size: { Width: 200, Height: 120 }, Ports: [],
+                    Card: {
+                        Kind: 'EntityView',
+                        ViewID: 'SENTINEL_CLIPPED_VIEW_ID',
+                        EntityName: 'SENTINEL_CLIPPED_ENTITY',
+                        Display: 'summary',
+                    },
+                },
+                // Control: card node that fits and stays on-page -> CardSlot emitted, CardSlotOmitted: false
+                {
+                    ID: 'n-card-ok', Kind: 'card', Label: 'Visible KPI',
+                    PageID: 'p1', LayerID: 'l1', Position: { X: 240, Y: 80 }, Size: { Width: 200, Height: 120 }, Ports: [],
+                    Card: { Kind: 'SavedQuery', QueryID: 'SENTINEL_OK_QUERY_ID', Display: 'kpi' },
+                },
+            ],
+            Edges: [],
+            Groups: [],
+            Annotations: [
+                // Compact callout annotation with Card that does not fit
+                {
+                    ID: 'ann-card-small', Kind: 'callout', Text: 'Tight note',
+                    PageID: 'p1', LayerID: 'l1', Position: { X: 20, Y: 160 }, Size: { Width: 100, Height: 40 },
+                    Card: { Kind: 'Artifact', ArtifactID: 'SENTINEL_ANN_SMALL_ID', Display: 'link' },
+                },
+                // Callout annotation with Card whose slot is lost to page clipping at y=400
+                {
+                    ID: 'ann-card-clipped', Kind: 'callout', Text: 'Clipped note',
+                    PageID: 'p1', LayerID: 'l1', Position: { X: 250, Y: 368 }, Size: { Width: 180, Height: 110 },
+                    Card: { Kind: 'Artifact', ArtifactID: 'SENTINEL_ANN_CLIPPED_ID', Display: 'preview' },
+                },
+                // Control: annotation with no card
+                {
+                    ID: 'ann-no-card', Kind: 'sticky', Text: 'Plain note',
+                    PageID: 'p1', LayerID: 'l1', Position: { X: 20, Y: 220 }, Size: { Width: 140, Height: 80 },
+                },
+            ],
+        };
+
+        const scene = BuildDiagramScene(doc, 'p1');
+        const node = (id: string) => scene.Nodes.find((n) => n.ID === id)!;
+        const ann = (id: string) => scene.Annotations.find((a) => a.ID === id)!;
+
+        // Dropped subtitle sets TextTruncated: true; absent subtitle stays false
+        expect(node('n-sub-dropped').SubtitleRuns).toEqual([]);
+        expect(node('n-sub-dropped').TextTruncated).toBe(true);
+        expect(node('n-no-sub').TextTruncated).toBe(false);
+        expect(node('n-no-sub').CardSlotOmitted).toBe(false);
+
+        // Card dropped due to small shape sets CardSlotOmitted: true
+        expect(node('n-card-too-small').CardSlot).toBeUndefined();
+        expect(node('n-card-too-small').CardSlotOmitted).toBe(true);
+
+        // Card dropped due to page clipping sets CardSlotOmitted: true
+        expect(node('n-card-clipped').CardSlot).toBeUndefined();
+        expect(node('n-card-clipped').CardSlotOmitted).toBe(true);
+
+        // Card emitted cleanly sets CardSlotOmitted: false
+        expect(node('n-card-ok').CardSlot).toBeDefined();
+        expect(node('n-card-ok').CardSlotOmitted).toBe(false);
+        expect(scene.CardSlots).toHaveLength(1);
+
+        // Annotations signal omitted card slots for both small size and page clipping
+        expect(ann('ann-card-small').CardSlot).toBeUndefined();
+        expect(ann('ann-card-small').CardSlotOmitted).toBe(true);
+        expect(ann('ann-card-clipped').CardSlot).toBeUndefined();
+        expect(ann('ann-card-clipped').CardSlotOmitted).toBe(true);
+        expect(ann('ann-no-card').CardSlot).toBeUndefined();
+        expect(ann('ann-no-card').CardSlotOmitted).toBe(false);
+
+        // Zero card IDs, entity names, or parameters leak into the scene
+        const dumped = JSON.stringify(scene);
+        for (const sentinel of [
+            'SENTINEL_OMITTED_QUERY_ID',
+            'SENTINEL_REGION_PARAM',
+            'SENTINEL_CLIPPED_VIEW_ID',
+            'SENTINEL_CLIPPED_ENTITY',
+            'SENTINEL_OK_QUERY_ID',
+            'SENTINEL_ANN_SMALL_ID',
+            'SENTINEL_ANN_CLIPPED_ID',
+        ]) {
+            expect(dumped).not.toContain(sentinel);
+        }
+    });
+
+    it('appends matching portable fallbacks for bare known sans, serif, and mono brand fonts (Cycle 4 F-5)', () => {
+        const sansTheme = ResolveDiagramExportTheme({ HeadingFont: 'Montserrat', BodyFont: 'Inter' });
+        expect(sansTheme.HeadingFont).toBe('Montserrat, Helvetica, Arial, sans-serif');
+        expect(sansTheme.BodyFont).toBe('Inter, Helvetica, Arial, sans-serif');
+        expect(sansTheme.FontSubstitutions).toEqual(['Montserrat -> Helvetica', 'Inter -> Helvetica']);
+
+        const serifTheme = ResolveDiagramExportTheme({ HeadingFont: 'Georgia', BodyFont: 'Lora' });
+        expect(serifTheme.HeadingFont).toBe("Georgia, 'Times New Roman', Times, serif");
+        expect(serifTheme.BodyFont).toBe("Lora, 'Times New Roman', Times, serif");
+        expect(serifTheme.FontSubstitutions).toEqual(['Georgia -> Times-Roman', 'Lora -> Times-Roman']);
+
+        const monoTheme = ResolveDiagramExportTheme({ HeadingFont: 'JetBrains Mono', MonoFont: 'Consolas' });
+        expect(monoTheme.HeadingFont).toBe("'JetBrains Mono', 'Courier New', Courier, monospace");
+        expect(monoTheme.MonoFont).toBe("Consolas, 'Courier New', Courier, monospace");
+        expect(monoTheme.FontSubstitutions).toEqual(['JetBrains Mono -> Courier', 'Consolas -> Courier']);
+
+        // Stacks that already include a direct PDF face or generic are not duplicated
+        const alreadyPortable = ResolveDiagramExportTheme({
+            HeadingFont: 'Montserrat, sans-serif',
+            BodyFont: 'Georgia, serif',
+            MonoFont: 'Courier New',
+        });
+        expect(alreadyPortable.HeadingFont).toBe('Montserrat, sans-serif');
+        expect(alreadyPortable.BodyFont).toBe('Georgia, serif');
+        expect(alreadyPortable.MonoFont).toBe("'Courier New'");
+        expect(alreadyPortable.FontSubstitutions).toEqual(['Montserrat -> Helvetica', 'Georgia -> Times-Roman']);
+
+        // Strict serialization validator rejects bare non-portable known fonts too
+        expect(() => ValidateDiagramFontStack('Montserrat')).toThrow(/portable fallback/i);
+        expect(() => ValidateDiagramFontStack('Georgia')).toThrow(/portable fallback/i);
+        expect(() => ValidateDiagramFontStack('JetBrains Mono')).toThrow(/portable fallback/i);
+        expect(() => ValidateDiagramFontStack('Courier New')).not.toThrow();
+    });
 });

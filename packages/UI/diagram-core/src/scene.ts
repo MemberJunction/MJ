@@ -6,7 +6,6 @@
  * consume identical concrete geometry without stylesheets or viewer-resolved card data.
  */
 import { DiagramIdMap, DiagramIdSet, DiagramIdsEqual } from './ids.js';
-import { EstimateDiagramEdgeLabelSize } from './layout.js';
 import { DiagramPaintComparator, NormalizeDiagramDocument } from './model-validation.js';
 import {
     ComputeDiagramPortPlacements,
@@ -45,6 +44,7 @@ import {
     MixDiagramColors,
     ResolveConcreteColor,
     ResolveDiagramExportTheme,
+    ValidateDiagramFontStack,
     ValidateResolvedDiagramTheme,
     type DiagramAppearance,
     type DiagramResolvedTheme,
@@ -68,6 +68,7 @@ import type {
     DiagramPort,
     DiagramRect,
     DiagramShapeKind,
+    DiagramSize,
 } from './types.js';
 import { ComputeDocumentBounds } from './viewport.js';
 
@@ -90,6 +91,23 @@ const PREFERRED_CARD_SLOT_FLOOR_PX = 36; // Target card-slot floor (px) preserve
 const CURVE_CLIP_SAMPLES = 32; // Fixed cubic Bézier sampling steps combined with exact extrema and boundary crossings.
 const CURVE_CROSSING_BISECT_STEPS = 20; // Bisection iterations yielding <1e-6 parameter precision at clip boundaries.
 const MARKER_CLIP_RADIUS_PX = 18; // Half-box margin (px) around marker tips when checking page-clip visibility.
+const EDGE_LABEL_FONT_SIZE_PX = 11.5; // Edge label font size (px), matching export.ts.
+const EDGE_LABEL_PAD_X_PX = 8; // Horizontal inner margin (px) on each side of an edge label pill.
+const EDGE_LABEL_PAD_Y_PX = 6; // Vertical inner margin (px) on top and bottom of an edge label pill.
+const MIN_EDGE_LABEL_WIDTH_PX = 48; // Minimum edge label pill width (px), matching routing.ts half-width floor.
+const MAX_EDGE_LABEL_WIDTH_PX = 300; // Maximum edge label pill width (px) before wrapping onto additional lines.
+const MIN_EDGE_LABEL_HEIGHT_PX = 28; // Minimum single-line edge label pill height (px), matching routing.ts.
+const MAX_EDGE_LABEL_LINES = 4; // Upper bound on wrapped edge label lines before ellipsizing and flagging LabelTruncated.
+
+const OUTLINE_ACCENT_SHAPES = new Set<DiagramShapeKind>([
+    'decision', 'start-end', 'database', 'subprocess', 'data', 'document',
+    'manual-operation', 'callout', 'page-reference', 'lifeline', 'sticky',
+]);
+
+interface ThemeFontMetrics {
+    HeadingIsMono: boolean;
+    BodyIsMono: boolean;
+}
 
 /** Shared placement & clipping contract for scene containers, nodes, and annotations. */
 export interface DiagramSceneElementBase {
@@ -169,6 +187,7 @@ export interface DiagramSceneNode extends DiagramSceneElementBase {
     HiddenBadgeCount: number;
     BadgesTruncated: boolean;
     CardSlot?: DiagramSceneCardSlot;
+    CardSlotOmitted: boolean;
     TextTruncated: boolean;
 }
 
@@ -198,6 +217,7 @@ export interface DiagramSceneEdge {
     LabelFill?: string;
     LabelBorder?: string;
     LabelRuns: readonly DiagramSceneTextRun[];
+    LabelTruncated: boolean;
 }
 
 export interface DiagramSceneAnnotation extends DiagramSceneElementBase {
@@ -208,6 +228,7 @@ export interface DiagramSceneAnnotation extends DiagramSceneElementBase {
     Paths: readonly DiagramScenePath[];
     TextRuns: readonly DiagramSceneTextRun[];
     CardSlot?: DiagramSceneCardSlot;
+    CardSlotOmitted: boolean;
     TextTruncated: boolean;
 }
 
@@ -276,6 +297,37 @@ function resolvePageBackground(page: DiagramPage, theme: DiagramResolvedTheme): 
     return hit;
 }
 
+function resolveThemeFontMetrics(theme: DiagramResolvedTheme): ThemeFontMetrics {
+    return {
+        HeadingIsMono: ValidateDiagramFontStack(theme.HeadingFont, theme.CssTokens, 'Theme.HeadingFont').StandardFace === 'Courier',
+        BodyIsMono: ValidateDiagramFontStack(theme.BodyFont, theme.CssTokens, 'Theme.BodyFont').StandardFace === 'Courier',
+    };
+}
+
+function measureEdgeLabelSize(label: string | undefined, theme: DiagramResolvedTheme, bodyIsMono: boolean): DiagramSize {
+    const trimmed = label?.trim();
+    if (!trimmed) return { Width: 0, Height: 0 };
+    const maxTextW = MAX_EDGE_LABEL_WIDTH_PX - EDGE_LABEL_PAD_X_PX * 2;
+    const probe = LayoutDiagramText(trimmed, {
+        Box: { X: 0, Y: 0, Width: maxTextW, Height: MAX_EDGE_LABEL_LINES * r2(EDGE_LABEL_FONT_SIZE_PX * 1.3) + 1 },
+        FontFamily: theme.BodyFont,
+        FontSize: EDGE_LABEL_FONT_SIZE_PX,
+        FontWeight: 500,
+        Align: 'center',
+        Color: theme.TextPrimary,
+        MaxLines: MAX_EDGE_LABEL_LINES,
+        IsMono: bodyIsMono,
+    });
+    const contentW =
+        probe.Truncated && probe.Bounds.Width >= maxTextW - EDGE_LABEL_FONT_SIZE_PX * 2 ? maxTextW : probe.Bounds.Width;
+    const width = Math.min(
+        MAX_EDGE_LABEL_WIDTH_PX,
+        Math.max(MIN_EDGE_LABEL_WIDTH_PX, Math.ceil(contentW + EDGE_LABEL_PAD_X_PX * 2)),
+    );
+    const height = Math.max(MIN_EDGE_LABEL_HEIGHT_PX, Math.ceil(probe.Bounds.Height + EDGE_LABEL_PAD_Y_PX * 2));
+    return { Width: width, Height: height };
+}
+
 function buildCardSlot(
     ownerID: string,
     ownerKind: 'node' | 'annotation',
@@ -284,6 +336,7 @@ function buildCardSlot(
     clipRect: DiagramRect,
     clipToPage: boolean,
     theme: DiagramResolvedTheme,
+    bodyIsMono: boolean,
 ): DiagramSceneCardSlot | undefined {
     const bounds = clipToPage ? ClipRectToBounds(rawBounds, clipRect) : rawBounds;
     if (!bounds || bounds.Width < MIN_CARD_SLOT_WIDTH_PX || bounds.Height < MIN_CARD_SLOT_HEIGHT_PX) return undefined;
@@ -291,9 +344,11 @@ function buildCardSlot(
     const textColor = EnsureDiagramContrast(theme.TextSecondary, [fill], MIN_TEXT_CONTRAST_RATIO);
     const padX = Math.min(8, bounds.Width * 0.12);
     const padY = Math.min(2, bounds.Height * 0.1);
+    const innerH = Math.max(0, bounds.Height - padY * 2);
+    const maxLines = Math.min(2, Math.max(1, Math.floor(innerH / r2(11 * 1.3))));
     const layout = LayoutDiagramText(RESTRICTED_CARD_PLACEHOLDER_LABEL, {
-        Box: { X: bounds.X + padX, Y: bounds.Y + padY, Width: Math.max(0, bounds.Width - padX * 2), Height: Math.max(0, bounds.Height - padY * 2) },
-        FontFamily: theme.BodyFont, FontSize: 11, FontWeight: 500, Align: 'center', Color: textColor, MaxLines: 2,
+        Box: { X: bounds.X + padX, Y: bounds.Y + padY, Width: Math.max(0, bounds.Width - padX * 2), Height: innerH },
+        FontFamily: theme.BodyFont, FontSize: 11, FontWeight: 500, Align: 'center', Color: textColor, MaxLines: maxLines, IsMono: bodyIsMono,
     });
     return {
         OwnerID: ownerID, OwnerKind: ownerKind, Bounds: bounds, CardKind: card.Kind, Display: card.Display,
@@ -315,16 +370,16 @@ interface PlacedBadgeSlot {
 }
 
 const badgeDisplayText = (badge: DiagramBadge): string => (badge.Value ? `${badge.Label}: ${badge.Value}` : badge.Label);
-const badgePillWidth = (text: string, maxWidth: number): number =>
-    Math.min(maxWidth, r2(MeasureDiagramTextWidth(text, 10, 500) + BADGE_PAD_X_PX * 2));
+const badgePillWidth = (text: string, maxWidth: number, isMono: boolean): number =>
+    Math.min(maxWidth, r2(MeasureDiagramTextWidth(text, 10, 500, isMono) + BADGE_PAD_X_PX * 2));
 const badgeRowsHeight = (rows: number): number => (rows <= 0 ? 0 : rows * BADGE_HEIGHT_PX + (rows - 1) * BADGE_GAP_PX);
 
-function measureBadgeRows(badges: readonly DiagramBadge[], maxWidth: number): number {
+function measureBadgeRows(badges: readonly DiagramBadge[], maxWidth: number, isMono: boolean): number {
     if (!badges.length || maxWidth < MIN_BADGE_AREA_WIDTH_PX) return 0;
     let rows = 1;
     let cx = 0;
     for (const badge of badges) {
-        const w = badgePillWidth(badgeDisplayText(badge), maxWidth);
+        const w = badgePillWidth(badgeDisplayText(badge), maxWidth, isMono);
         if (cx > 0 && cx + w > maxWidth) {
             rows++;
             cx = w + BADGE_GAP_PX;
@@ -349,6 +404,7 @@ function buildBadgePill(
     customColor: string | undefined,
     bounds: DiagramRect,
     theme: DiagramResolvedTheme,
+    bodyIsMono: boolean,
     isOverflow = false,
 ): { Badge: DiagramSceneBadge; Truncated: boolean } | null {
     const pal = theme.Tones[tone];
@@ -356,11 +412,11 @@ function buildBadgePill(
         ? ResolveConcreteColor(customColor, theme.Appearance, theme.CssTokens, theme.Surface, 'Badge.Color')
         : undefined;
     const fill = custom ? MixDiagramColors(custom, theme.Surface, 0.16) : pal.Fill;
-    const border = custom ?? pal.Border;
+    const border = custom ? EnsureDiagramContrast(custom, [theme.Surface, fill], MIN_GRAPHICAL_CONTRAST_RATIO) : pal.Border;
     const textColor = EnsureDiagramContrast(custom ?? pal.Text, [fill], MIN_TEXT_CONTRAST_RATIO);
     const layout = LayoutDiagramText(text, {
         Box: { X: bounds.X + BADGE_PAD_X_PX, Y: bounds.Y, Width: Math.max(8, bounds.Width - BADGE_PAD_X_PX * 2), Height: BADGE_HEIGHT_PX },
-        FontFamily: theme.BodyFont, FontSize: 10, FontWeight: 500, Align: 'center', Color: textColor, MaxLines: 1,
+        FontFamily: theme.BodyFont, FontSize: 10, FontWeight: 500, Align: 'center', Color: textColor, MaxLines: 1, IsMono: bodyIsMono,
     });
     const run = layout.Runs[0];
     if (!run) return null;
@@ -374,8 +430,13 @@ function buildBadgePill(
     };
 }
 
-function tryPlaceOverflowPill(kept: readonly PlacedBadgeSlot[], hiddenCount: number, area: DiagramRect): DiagramRect | null {
-    const rawW = r2(MeasureDiagramTextWidth(`+${hiddenCount}`, 10, 500) + BADGE_PAD_X_PX * 2);
+function tryPlaceOverflowPill(
+    kept: readonly PlacedBadgeSlot[],
+    hiddenCount: number,
+    area: DiagramRect,
+    bodyIsMono: boolean,
+): DiagramRect | null {
+    const rawW = r2(MeasureDiagramTextWidth(`+${hiddenCount}`, 10, 500, bodyIsMono) + BADGE_PAD_X_PX * 2);
     if (rawW > area.Width) return null;
     let cx = area.X;
     let cy = area.Y;
@@ -397,6 +458,7 @@ function layoutNodeBadges(
     badges: readonly DiagramBadge[] | undefined,
     area: DiagramRect,
     theme: DiagramResolvedTheme,
+    bodyIsMono: boolean,
 ): BadgeLayoutResult {
     if (!badges?.length) return { Badges: [], HiddenBadgeCount: 0, BadgesTruncated: false };
     if (area.Height + 0.01 < BADGE_HEIGHT_PX || area.Width < MIN_BADGE_AREA_WIDTH_PX) {
@@ -407,7 +469,7 @@ function layoutNodeBadges(
     let cy = area.Y;
     for (const badge of badges) {
         const text = badgeDisplayText(badge);
-        const pillW = badgePillWidth(text, area.Width);
+        const pillW = badgePillWidth(text, area.Width, bodyIsMono);
         if (cx > area.X && r2(cx) + pillW > area.X + area.Width) {
             cx = area.X;
             cy += BADGE_HEIGHT_PX + BADGE_GAP_PX;
@@ -421,7 +483,7 @@ function layoutNodeBadges(
     let overflowBounds: DiagramRect | null = null;
     if (placed.length < badges.length) {
         while (true) {
-            const cand = tryPlaceOverflowPill(placed, badges.length - placed.length, area);
+            const cand = tryPlaceOverflowPill(placed, badges.length - placed.length, area, bodyIsMono);
             if (cand) {
                 overflowBounds = cand;
                 break;
@@ -437,7 +499,7 @@ function layoutNodeBadges(
     for (const slot of placed) {
         const built = buildBadgePill(
             slot.Badge.Label, slot.Badge.Value, slot.Text, slot.Badge.Tone ?? 'neutral',
-            slot.Badge.Color, slot.Bounds, theme,
+            slot.Badge.Color, slot.Bounds, theme, bodyIsMono,
         );
         if (built) {
             results.push(built.Badge);
@@ -446,7 +508,7 @@ function layoutNodeBadges(
     }
     if (overflowBounds && hiddenCount > 0) {
         const label = `+${hiddenCount}`;
-        const built = buildBadgePill(label, '', label, 'neutral', undefined, overflowBounds, theme, true);
+        const built = buildBadgePill(label, '', label, 'neutral', undefined, overflowBounds, theme, bodyIsMono, true);
         if (built) results.push(built.Badge);
     }
     return { Badges: results, HiddenBadgeCount: hiddenCount, BadgesTruncated: anyTruncated };
@@ -458,22 +520,25 @@ function layoutGroupHeaderText(
     headerBox: DiagramRect,
     headerFill: string,
     theme: DiagramResolvedTheme,
+    fontMetrics: ThemeFontMetrics,
 ): { Runs: DiagramSceneTextRun[]; Truncated: boolean } {
     const titleColor = EnsureDiagramContrast(theme.TextPrimary, [headerFill], MIN_TEXT_CONTRAST_RATIO);
     const trimmedSub = subtitle?.trim().replace(/\s+/g, ' ');
     if (!trimmedSub) {
         const titleLayout = LayoutDiagramText(label, {
             Box: headerBox, FontFamily: theme.HeadingFont, FontSize: 13, FontWeight: 600, Align: 'left', Color: titleColor, MaxLines: 1,
+            IsMono: fontMetrics.HeadingIsMono,
         });
-        return { Runs: [...titleLayout.Runs], Truncated: titleLayout.Truncated };
+        return { Runs: [...titleLayout.Runs], Truncated: titleLayout.Truncated || (Boolean(label.trim()) && titleLayout.Runs.length === 0) };
     }
     const totalW = headerBox.Width;
-    const titleNaturalW = Math.ceil(MeasureDiagramTextWidth(label.trim().replace(/\s+/g, ' '), 13, 600));
-    const subNaturalW = Math.ceil(MeasureDiagramTextWidth(trimmedSub, 11, 400));
+    const titleNaturalW = Math.ceil(MeasureDiagramTextWidth(label.trim().replace(/\s+/g, ' '), 13, 600, fontMetrics.HeadingIsMono));
+    const subNaturalW = Math.ceil(MeasureDiagramTextWidth(trimmedSub, 11, 400, fontMetrics.BodyIsMono));
     const remForSub = totalW - titleNaturalW - GROUP_HEADER_GAP_PX;
     if (remForSub < MIN_GROUP_SUBTITLE_WIDTH_PX) {
         const titleLayout = LayoutDiagramText(label, {
             Box: headerBox, FontFamily: theme.HeadingFont, FontSize: 13, FontWeight: 600, Align: 'left', Color: titleColor, MaxLines: 1,
+            IsMono: fontMetrics.HeadingIsMono,
         });
         return { Runs: [...titleLayout.Runs], Truncated: true };
     }
@@ -483,15 +548,17 @@ function layoutGroupHeaderText(
     const titleLayout = LayoutDiagramText(label, {
         Box: { X: headerBox.X, Y: headerBox.Y, Width: r2(titleBoxW), Height: headerBox.Height },
         FontFamily: theme.HeadingFont, FontSize: 13, FontWeight: 600, Align: 'left', Color: titleColor, MaxLines: 1,
+        IsMono: fontMetrics.HeadingIsMono,
     });
     const subColor = EnsureDiagramContrast(theme.TextSecondary, [headerFill], MIN_TEXT_CONTRAST_RATIO);
     const subLayout = LayoutDiagramText(trimmedSub, {
         Box: { X: subX, Y: headerBox.Y, Width: subBoxW, Height: headerBox.Height },
         FontFamily: theme.BodyFont, FontSize: 11, FontWeight: 400, Align: 'right', Color: subColor, MaxLines: 1,
+        IsMono: fontMetrics.BodyIsMono,
     });
     return {
         Runs: [...titleLayout.Runs, ...subLayout.Runs],
-        Truncated: titleLayout.Truncated || subLayout.Truncated,
+        Truncated: titleLayout.Truncated || subLayout.Truncated || subLayout.Runs.length === 0,
     };
 }
 
@@ -501,6 +568,7 @@ function buildGroupScene(
     clipToPage: boolean,
     layerLocked: boolean,
     theme: DiagramResolvedTheme,
+    fontMetrics: ThemeFontMetrics,
 ): DiagramSceneGroup | null {
     const bounds: DiagramRect = { X: group.Position.X, Y: group.Position.Y, Width: group.Size.Width, Height: group.Size.Height };
     const clipped = ClipRectToBounds(bounds, clipRect);
@@ -524,7 +592,7 @@ function buildGroupScene(
         },
     ];
     const headerBox: DiagramRect = { X: bounds.X + 14, Y: bounds.Y + 2, Width: Math.max(16, bounds.Width - 28), Height: Math.max(16, headerH - 4) };
-    const headerText = layoutGroupHeaderText(group.Label, group.Subtitle, headerBox, headerFill, theme);
+    const headerText = layoutGroupHeaderText(group.Label, group.Subtitle, headerBox, headerFill, theme, fontMetrics);
     return {
         ID: group.ID, Kind: group.Kind, LayerID: group.LayerID!, ZIndex: group.ZIndex ?? 0,
         Bounds: bounds, ClippedBounds: clipped ?? bounds,
@@ -570,13 +638,14 @@ function allocateNodeBadgesAndSlot(
     textBox: DiagramRect,
     cardSlotBox: DiagramRect | undefined,
     theme: DiagramResolvedTheme,
+    fontMetrics: ThemeFontMetrics,
 ): { LabelArea: DiagramRect; SlotBox?: DiagramRect; BadgeLayout: BadgeLayoutResult } {
     const badges = node.Badges;
     if (!badges?.length) {
         return { LabelArea: textBox, SlotBox: cardSlotBox, BadgeLayout: { Badges: [], HiddenBadgeCount: 0, BadgesTruncated: false } };
     }
     if (cardSlotBox) {
-        const neededRows = measureBadgeRows(badges, cardSlotBox.Width);
+        const neededRows = measureBadgeRows(badges, cardSlotBox.Width, fontMetrics.BodyIsMono);
         const minSlotH = Math.max(MIN_CARD_SLOT_HEIGHT_PX, Math.min(PREFERRED_CARD_SLOT_FLOOR_PX, cardSlotBox.Height * 0.45));
         const fittingRows = computeFittingBadgeRows(neededRows, cardSlotBox.Height - CARD_BADGE_GAP_PX - minSlotH, cardSlotBox.Width);
         if (fittingRows <= 0) {
@@ -586,10 +655,10 @@ function allocateNodeBadgesAndSlot(
         const slotH = r2(cardSlotBox.Height - badgeH - CARD_BADGE_GAP_PX);
         const adjustedSlot: DiagramRect = { X: cardSlotBox.X, Y: cardSlotBox.Y, Width: cardSlotBox.Width, Height: slotH };
         const badgeArea: DiagramRect = { X: cardSlotBox.X, Y: r2(cardSlotBox.Y + slotH + CARD_BADGE_GAP_PX), Width: cardSlotBox.Width, Height: badgeH };
-        return { LabelArea: textBox, SlotBox: adjustedSlot, BadgeLayout: layoutNodeBadges(badges, badgeArea, theme) };
+        return { LabelArea: textBox, SlotBox: adjustedSlot, BadgeLayout: layoutNodeBadges(badges, badgeArea, theme, fontMetrics.BodyIsMono) };
     }
     if (node.Kind === 'table') {
-        return { LabelArea: textBox, BadgeLayout: layoutNodeBadges(badges, ComputeTableBodyBox(rect), theme) };
+        return { LabelArea: textBox, BadgeLayout: layoutNodeBadges(badges, ComputeTableBodyBox(rect), theme, fontMetrics.BodyIsMono) };
     }
     const titleLineH = r2(13 * 1.3);
     const subLineH = r2(11 * 1.3);
@@ -599,6 +668,7 @@ function allocateNodeBadgesAndSlot(
         titleLineH,
         LayoutDiagramText(node.Label, {
             Box: probeBox, FontFamily: theme.HeadingFont, FontSize: 13, FontWeight: 600, Align: 'left', Color: theme.TextPrimary,
+            IsMono: fontMetrics.HeadingIsMono,
         }).Bounds.Height,
     );
     const natSubH = hasSubText
@@ -606,12 +676,13 @@ function allocateNodeBadgesAndSlot(
               subLineH,
               LayoutDiagramText(node.Subtitle!, {
                   Box: probeBox, FontFamily: theme.BodyFont, FontSize: 11, FontWeight: 400, Align: 'left', Color: theme.TextSecondary,
+                  IsMono: fontMetrics.BodyIsMono,
               }).Bounds.Height,
           )
         : 0;
     const natLabelH = natTitleH + (hasSubText ? 2 + natSubH : 0);
     const minLabelH = hasSubText ? titleLineH + 2 + subLineH : titleLineH;
-    const neededRows = measureBadgeRows(badges, textBox.Width);
+    const neededRows = measureBadgeRows(badges, textBox.Width, fontMetrics.BodyIsMono);
     const neededBadgeH = badgeRowsHeight(neededRows);
     const fittingRows =
         natLabelH + BADGE_SECTION_GAP_PX + neededBadgeH <= textBox.Height + 0.01
@@ -625,7 +696,7 @@ function allocateNodeBadgesAndSlot(
     const badgeArea: DiagramRect = { X: textBox.X, Y: r2(textBox.Y + textBox.Height - badgeH), Width: textBox.Width, Height: badgeH };
     return {
         LabelArea: { X: textBox.X, Y: textBox.Y, Width: textBox.Width, Height: labelH },
-        BadgeLayout: layoutNodeBadges(badges, badgeArea, theme),
+        BadgeLayout: layoutNodeBadges(badges, badgeArea, theme, fontMetrics.BodyIsMono),
     };
 }
 
@@ -638,6 +709,7 @@ function buildNodeScene(
     flowDir: DiagramLayoutDirection,
     backdropColors: readonly string[],
     theme: DiagramResolvedTheme,
+    fontMetrics: ThemeFontMetrics,
     omittedSides?: DiagramOmittedSideDefaults,
 ): DiagramSceneNode | null {
     const clipped = ClipRectToBounds(rect, clipRect);
@@ -649,13 +721,17 @@ function buildNodeScene(
           ? theme.Statuses[status].Accent
           : theme.Accent;
     const isUnfilled = node.Kind === 'actor';
-    const accent = isUnfilled ? EnsureDiagramContrast(rawAccent, backdropColors, MIN_GRAPHICAL_CONTRAST_RATIO) : rawAccent;
     const fill =
         node.Kind === 'start-end'
-            ? MixDiagramColors(accent, theme.Surface, theme.Appearance === 'dark' ? 0.16 : 0.08)
+            ? MixDiagramColors(rawAccent, theme.Surface, theme.Appearance === 'dark' ? 0.16 : 0.08)
             : node.Kind === 'note' || node.Kind === 'sticky'
               ? theme.Tones.warning.Fill
               : theme.Surface;
+    const accent = isUnfilled
+        ? EnsureDiagramContrast(rawAccent, backdropColors, MIN_GRAPHICAL_CONTRAST_RATIO)
+        : OUTLINE_ACCENT_SHAPES.has(node.Kind)
+          ? EnsureDiagramContrast(rawAccent, [...backdropColors, fill], MIN_GRAPHICAL_CONTRAST_RATIO)
+          : rawAccent;
     const headerFill = MixDiagramColors(accent, theme.SurfaceCard, theme.Appearance === 'dark' ? 0.22 : 0.12);
     const paths = BuildDiagramShapePaths(node.Kind, rect, fill, theme.BorderStrong, accent, headerFill);
     const { TextBox, CardSlotBox } = ComputeShapeContentBoxes(node.Kind, rect, Boolean(node.Card));
@@ -668,9 +744,10 @@ function buildNodeScene(
           ? [headerFill]
           : [fill];
     const { LabelArea: labelArea, SlotBox: effectiveSlotBox, BadgeLayout: badgeLayout } = allocateNodeBadgesAndSlot(
-        node, rect, TextBox, CardSlotBox, theme,
+        node, rect, TextBox, CardSlotBox, theme, fontMetrics,
     );
-    const hasSub = Boolean(node.Subtitle?.trim()) && labelArea.Height >= 22;
+    const hasNonEmptySubtitle = Boolean(node.Subtitle?.trim());
+    const hasSub = hasNonEmptySubtitle && labelArea.Height >= 22;
     const subMinH = r2(11 * 1.3);
     const titleH = hasSub
         ? labelArea.Height >= r2(13 * 1.3) + 2 + subMinH
@@ -685,6 +762,7 @@ function buildNodeScene(
         Box: titleBox, FontFamily: theme.HeadingFont, FontSize: 13, FontWeight: 600, Align: align,
         Color: EnsureDiagramContrast(theme.TextPrimary, textBackdrops, MIN_TEXT_CONTRAST_RATIO),
         VerticalAlign: hasSub && subH > 0 ? 'bottom' : 'middle',
+        IsMono: fontMetrics.HeadingIsMono,
     });
     const subLayout =
         hasSub && subH > 0
@@ -693,11 +771,14 @@ function buildNodeScene(
                   FontFamily: theme.BodyFont, FontSize: 11, FontWeight: 400, Align: align,
                   Color: EnsureDiagramContrast(theme.TextSecondary, textBackdrops, MIN_TEXT_CONTRAST_RATIO),
                   VerticalAlign: 'top',
+                  IsMono: fontMetrics.BodyIsMono,
               })
             : { Runs: [], Bounds: titleBox, Truncated: false };
     const cardSlot = node.Card && effectiveSlotBox
-        ? buildCardSlot(node.ID, 'node', node.Card, effectiveSlotBox, clipRect, clipToPage, theme)
+        ? buildCardSlot(node.ID, 'node', node.Card, effectiveSlotBox, clipRect, clipToPage, theme, fontMetrics.BodyIsMono)
         : undefined;
+    const titleDropped = Boolean(node.Label.trim()) && titleLayout.Runs.length === 0;
+    const subtitleDropped = hasNonEmptySubtitle && subLayout.Runs.length === 0;
     const ports: DiagramScenePort[] = ComputeDiagramPortPlacements(node, rect, flowDir, omittedSides).map((pl) => ({
         ID: pl.Port.ID, Direction: pl.Port.Direction, Side: pl.Side, Ratio: pl.Ratio,
         Point: { X: pl.Point.X, Y: pl.Point.Y }, Disabled: Boolean(pl.Port.Disabled), Label: pl.Port.Label,
@@ -709,7 +790,8 @@ function buildNodeScene(
         Label: node.Label, Subtitle: node.Subtitle, TargetPageID: node.TargetPageID, AccentColor: accent,
         Paths: paths, TextRuns: titleLayout.Runs, SubtitleRuns: subLayout.Runs, Ports: ports,
         Badges: badgeLayout.Badges, HiddenBadgeCount: badgeLayout.HiddenBadgeCount, BadgesTruncated: badgeLayout.BadgesTruncated,
-        CardSlot: cardSlot, TextTruncated: titleLayout.Truncated || subLayout.Truncated,
+        CardSlot: cardSlot, CardSlotOmitted: Boolean(node.Card) && !cardSlot,
+        TextTruncated: titleLayout.Truncated || subLayout.Truncated || titleDropped || subtitleDropped,
     };
 }
 
@@ -965,6 +1047,7 @@ function buildEdgeScene(
     clipToPage: boolean,
     backdropCtx: BackdropSceneContext,
     theme: DiagramResolvedTheme,
+    fontMetrics: ThemeFontMetrics,
 ): DiagramSceneEdge | null {
     const edgeRect: DiagramRect = { X: route.Bounds.MinX, Y: route.Bounds.MinY, Width: route.Bounds.Width, Height: route.Bounds.Height };
     const clipped = ClipRectToBounds(edgeRect, clipRect);
@@ -974,9 +1057,10 @@ function buildEdgeScene(
     const clippedSegments = ClipPolylineToRect(sampledPoints, clipRect);
     const activeSegments = clipToPage && clippedSegments.length > 0 ? clippedSegments : [sampledPoints];
     const backdrops = collectEdgeBackdrops(edge, activeSegments, backdropCtx);
-    const color = edge.Color
+    const rawColor = edge.Color
         ? ResolveConcreteColor(edge.Color, theme.Appearance, theme.CssTokens, backdrops[0] ?? backdropCtx.PageBackground, 'Edge.Color')
-        : EnsureDiagramContrast(theme.EdgeStroke, backdrops, MIN_GRAPHICAL_CONTRAST_RATIO);
+        : theme.EdgeStroke;
+    const color = EnsureDiagramContrast(rawColor, backdrops, MIN_GRAPHICAL_CONTRAST_RATIO);
     const sw = edge.StrokeWidth ?? 2;
     const startTip = route.Points[0]!;
     const endTip = route.Points[route.Points.length - 1]!;
@@ -990,14 +1074,20 @@ function buildEdgeScene(
         ? BuildDiagramMarkerGeometry(ResolveEffectiveMarkerKind(edge.EndMarker, 'arrow', edge.TargetCardinality), 'end', endTip, endpointNeighbor(route.Points, true, route.PenultimatePoint), color, endBg, sw)
         : undefined;
     const labelVisible = Boolean(edge.Label?.trim()) && (!clipToPage || ClipRectToBounds(route.LabelRect, clipRect) !== null);
-    const labelRuns = labelVisible
-        ? LayoutDiagramText(edge.Label!, {
-              Box: { X: route.LabelRect.X + 4, Y: route.LabelRect.Y + 2, Width: Math.max(12, route.LabelRect.Width - 8), Height: Math.max(12, route.LabelRect.Height - 4) },
-              FontFamily: theme.BodyFont, FontSize: 11.5, FontWeight: 500, Align: 'center',
+    const labelLayout = labelVisible
+        ? LayoutDiagramText(edge.Label!.trim(), {
+              Box: {
+                  X: route.LabelRect.X + EDGE_LABEL_PAD_X_PX,
+                  Y: route.LabelRect.Y + EDGE_LABEL_PAD_Y_PX,
+                  Width: Math.max(12, route.LabelRect.Width - EDGE_LABEL_PAD_X_PX * 2),
+                  Height: Math.max(12, route.LabelRect.Height - EDGE_LABEL_PAD_Y_PX * 2),
+              },
+              FontFamily: theme.BodyFont, FontSize: EDGE_LABEL_FONT_SIZE_PX, FontWeight: 500, Align: 'center',
               Color: EnsureDiagramContrast(theme.TextPrimary, [theme.Surface], MIN_TEXT_CONTRAST_RATIO),
-              MaxLines: 1,
-          }).Runs
-        : [];
+              MaxLines: MAX_EDGE_LABEL_LINES,
+              IsMono: fontMetrics.BodyIsMono,
+          })
+        : null;
     return {
         ID: edge.ID, LayerID: edge.LayerID!, ZIndex: edge.ZIndex ?? 0,
         SourceNodeID: edge.SourceNodeID, TargetNodeID: edge.TargetNodeID,
@@ -1011,7 +1101,8 @@ function buildEdgeScene(
         LabelBounds: labelVisible ? { ...route.LabelRect } : undefined,
         LabelFill: labelVisible ? theme.Surface : undefined,
         LabelBorder: labelVisible ? theme.BorderStrong : undefined,
-        LabelRuns: labelRuns,
+        LabelRuns: labelLayout ? labelLayout.Runs : [],
+        LabelTruncated: labelLayout ? labelLayout.Truncated : false,
     };
 }
 
@@ -1022,6 +1113,7 @@ function buildAnnotationScene(
     layerLocked: boolean,
     backdropCtx: BackdropSceneContext,
     theme: DiagramResolvedTheme,
+    fontMetrics: ThemeFontMetrics,
     anchorPoint?: DiagramPoint,
 ): DiagramSceneAnnotation | null {
     const rect: DiagramRect = { X: ann.Position.X, Y: ann.Position.Y, Width: ann.Size.Width, Height: ann.Size.Height };
@@ -1057,15 +1149,19 @@ function buildAnnotationScene(
         FontWeight: ann.Kind === 'label' ? 600 : 500,
         Align: ann.Kind === 'label' ? 'center' : 'left',
         Color: textColor,
+        IsMono: fontMetrics.BodyIsMono,
     });
     const cardSlot = ann.Card && CardSlotBox
-        ? buildCardSlot(ann.ID, 'annotation', ann.Card, CardSlotBox, clipRect, clipToPage, theme)
+        ? buildCardSlot(ann.ID, 'annotation', ann.Card, CardSlotBox, clipRect, clipToPage, theme, fontMetrics.BodyIsMono)
         : undefined;
+    const textDropped = Boolean(ann.Text.trim()) && textLayout.Runs.length === 0;
     return {
         ID: ann.ID, Kind: ann.Kind, LayerID: ann.LayerID, ZIndex: ann.ZIndex ?? 0,
         Bounds: rect, ClippedBounds: clipped ?? rect, Clipped: !IsRectInsideBounds(rect, clipRect),
         Locked: Boolean(ann.Locked) || layerLocked, Tone: tone, Text: ann.Text, AnchorPoint: anchorPoint,
-        Paths: paths, TextRuns: textLayout.Runs, CardSlot: cardSlot, TextTruncated: textLayout.Truncated,
+        Paths: paths, TextRuns: textLayout.Runs, CardSlot: cardSlot,
+        CardSlotOmitted: Boolean(ann.Card) && !cardSlot,
+        TextTruncated: textLayout.Truncated || textDropped,
     };
 }
 
@@ -1169,6 +1265,7 @@ export function BuildDiagramScene(
     const rawTheme = resolvedTheme ?? ResolveDiagramExportTheme({ ThemeBinding: normalized.Theme });
     ValidateResolvedDiagramTheme(rawTheme);
     const theme = CloneResolvedDiagramTheme(rawTheme);
+    const fontMetrics = resolveThemeFontMetrics(theme);
     const pageID = typeof page === 'string' ? page : page?.ID ?? normalized.Pages![0]!.ID;
     const activePage = normalized.Pages!.find((p) => DiagramIdsEqual(p.ID, pageID));
     if (!activePage) throw new Error(`Unknown diagram page "${pageID}"`);
@@ -1181,7 +1278,8 @@ export function BuildDiagramScene(
         { Nodes: slice.Nodes, Edges: slice.Edges, Direction: flowDir, DefaultRouting: defaultRouting },
         {
             MeasuredSizes: options?.MeasuredSizes, DefaultDirection: flowDir, DefaultRouting: defaultRouting,
-            EstimateLabelSize: EstimateDiagramEdgeLabelSize, Cache: options?.RouteCache, OmittedSideDefaults: options?.OmittedSideDefaults,
+            EstimateLabelSize: (label) => measureEdgeLabelSize(label, theme, fontMetrics.BodyIsMono),
+            Cache: options?.RouteCache, OmittedSideDefaults: options?.OmittedSideDefaults,
         },
     );
     const nodeRects = new DiagramIdMap<DiagramRect>();
@@ -1199,7 +1297,7 @@ export function BuildDiagramScene(
     for (const a of slice.Annotations) annMap.Set(a.ID, a);
 
     const groups = slice.Groups
-        .map((g) => buildGroupScene(g, ViewBox, ClipToPage, slice.LockedLayers.Has(g.LayerID), theme))
+        .map((g) => buildGroupScene(g, ViewBox, ClipToPage, slice.LockedLayers.Has(g.LayerID), theme, fontMetrics))
         .filter((g): g is DiagramSceneGroup => g !== null);
     const groupSceneMap = new DiagramIdMap<DiagramSceneGroup>();
     for (const g of groups) groupSceneMap.Set(g.ID, g);
@@ -1214,6 +1312,7 @@ export function BuildDiagramScene(
                 flowDir,
                 resolveGroupBackdropColors(n.GroupID, groupMap, groupSceneMap, background),
                 theme,
+                fontMetrics,
                 options?.OmittedSideDefaults,
             ),
         )
@@ -1229,11 +1328,11 @@ export function BuildDiagramScene(
     const edges = slice.Edges
         .map((e) => {
             const r = routes.Get(e.ID);
-            return r ? buildEdgeScene(e, r, defaultRouting, ViewBox, ClipToPage, backdropCtx, theme) : null;
+            return r ? buildEdgeScene(e, r, defaultRouting, ViewBox, ClipToPage, backdropCtx, theme, fontMetrics) : null;
         })
         .filter((e): e is DiagramSceneEdge => e !== null);
     const annotations = slice.Annotations
-        .map((a) => buildAnnotationScene(a, ViewBox, ClipToPage, slice.LockedLayers.Has(a.LayerID), backdropCtx, theme, resolveAnchor(a, nodeRects, groupMap, routes, annMap)))
+        .map((a) => buildAnnotationScene(a, ViewBox, ClipToPage, slice.LockedLayers.Has(a.LayerID), backdropCtx, theme, fontMetrics, resolveAnchor(a, nodeRects, groupMap, routes, annMap)))
         .filter((a): a is DiagramSceneAnnotation => a !== null);
 
     const cardSlots = [...nodes.map((n) => n.CardSlot), ...annotations.map((a) => a.CardSlot)].filter(

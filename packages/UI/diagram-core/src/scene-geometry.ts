@@ -449,9 +449,9 @@ export function ComputeShapeContentBoxes(
 }
 
 function charAdvance(ch: string, isMono: boolean): number {
-    if (isMono) return 0.6;
     const cp = ch.codePointAt(0) ?? 32;
     if (cp > 0x2e7f) return 1.0;
+    if (isMono) return 0.6;
     const base = cp > 127 ? ch.normalize('NFD')[0] ?? ch : ch;
     if (base === ' ') return 0.28;
     if ('ilI1!|.,:;\'`'.includes(base)) return 0.3;
@@ -514,7 +514,7 @@ export function LayoutDiagramText(text: string, options: DiagramTextLayoutOption
     const lineH = r2(FontSize * (options.LineHeightRatio ?? DEFAULT_LINE_HEIGHT_RATIO));
     const maxW = Math.max(FontSize, box.Width);
     const maxLines = Math.max(1, options.MaxLines ?? Math.floor(Math.max(lineH, box.Height) / lineH));
-    const paragraphs = text.replace(/\r\n?/g, '\n').split('\n');
+    const paragraphs = text.trim().replace(/\r\n?/g, '\n').split('\n');
     const rawLines: string[] = [];
     for (const para of paragraphs) {
         const words = para.trim().split(/\s+/).filter(Boolean);

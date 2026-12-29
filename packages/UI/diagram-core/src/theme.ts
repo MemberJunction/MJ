@@ -83,6 +83,8 @@ export const MIN_TEXT_CONTRAST_RATIO = 4.5;
 export const MIN_GRAPHICAL_CONTRAST_RATIO = 3.0;
 /** Default portable sans-serif stack for stylesheet-free output. */
 export const DEFAULT_DIAGRAM_SANS_FONT = 'Helvetica, Arial, sans-serif';
+/** Default portable serif stack for stylesheet-free output. */
+export const DEFAULT_DIAGRAM_SERIF_FONT = 'Times New Roman, Times, serif';
 /** Default portable monospace stack for stylesheet-free output. */
 export const DEFAULT_DIAGRAM_MONO_FONT = 'Courier New, Courier, monospace';
 const MAX_COLOR_NESTING_DEPTH = 12; // Prevents unbounded recursion in nested var()/color-mix() inputs.
@@ -841,6 +843,7 @@ interface ParsedFontStack {
     Cleaned: string[];
     PrimaryFamily: string;
     StandardFace?: DiagramStandardFontFace;
+    HasDirectFace: boolean;
 }
 
 function parseFontStack(
@@ -858,6 +861,7 @@ function parseFontStack(
     }
     const cleaned: string[] = [];
     let standardFace: DiagramStandardFontFace | undefined;
+    let hasDirectFace = false;
     for (const raw of stack.split(',').map((s) => s.trim())) {
         const q = /^'([^']+)'$|^"([^"]+)"$/.exec(raw);
         const fam = q ? (q[1] ?? q[2] ?? '').trim() : raw;
@@ -871,6 +875,7 @@ function parseFontStack(
             REJECTED_FONT_FAMILIES.has(fam.toLowerCase());
         if (invalidFormat) throw new Error(`${path}: unsupported font family "${fam || raw}"`);
         const lower = fam.toLowerCase();
+        if (Object.hasOwn(DIRECT_PDF_FACES, lower)) hasDirectFace = true;
         if (!standardFace) {
             standardFace = KNOWN_MONO.has(lower)
                 ? 'Courier'
@@ -887,7 +892,14 @@ function parseFontStack(
         Cleaned: cleaned,
         PrimaryFamily: cleaned[0]!.replace(/^'|'$/g, ''),
         StandardFace: standardFace,
+        HasDirectFace: hasDirectFace,
     };
+}
+
+function fallbackStackForFace(face: DiagramStandardFontFace): string {
+    if (face === 'Courier') return DEFAULT_DIAGRAM_MONO_FONT;
+    if (face === 'Times-Roman') return DEFAULT_DIAGRAM_SERIF_FONT;
+    return DEFAULT_DIAGRAM_SANS_FONT;
 }
 
 /** Validates a CSS font stack, resolves `var(--mj-*)` tokens, and reports standard PDF font substitutions. */
@@ -897,7 +909,7 @@ export function ValidateDiagramFontStack(
     path = 'FontFamily',
 ): DiagramResolvedFontStack {
     const parsed = parseFontStack(rawStack, cssTokens, path);
-    if (!parsed.StandardFace) {
+    if (!parsed.StandardFace || !parsed.HasDirectFace) {
         throw new Error(`${path}: font stack "${parsed.Stack}" lacks a supported portable fallback family`);
     }
     return {
@@ -918,7 +930,7 @@ function resolveThemeFontStack(
     path: string,
 ): DiagramResolvedFontStack {
     const parsed = parseFontStack(rawStack, cssTokens, path);
-    if (parsed.StandardFace) {
+    if (parsed.StandardFace && parsed.HasDirectFace) {
         return {
             Stack: parsed.Cleaned.join(', '),
             PrimaryFamily: parsed.PrimaryFamily,
@@ -929,8 +941,14 @@ function resolveThemeFontStack(
                     : `${parsed.PrimaryFamily} -> ${parsed.StandardFace}`,
         };
     }
-    const useMono = isMonoSlot || parsed.Cleaned.some((f) => /\bmono\b/i.test(f));
-    const fallback = useMono ? DEFAULT_DIAGRAM_MONO_FONT : DEFAULT_DIAGRAM_SANS_FONT;
+    const targetFace: DiagramStandardFontFace =
+        parsed.StandardFace ??
+        (isMonoSlot || parsed.Cleaned.some((f) => /\bmono\b/i.test(f))
+            ? 'Courier'
+            : parsed.Cleaned.some((f) => /\bserif\b/i.test(f) && !/\bsans\b/i.test(f))
+              ? 'Times-Roman'
+              : 'Helvetica');
+    const fallback = fallbackStackForFace(targetFace);
     return ValidateDiagramFontStack(`${parsed.Cleaned.join(', ')}, ${fallback}`, cssTokens, path);
 }
 
