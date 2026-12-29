@@ -71,6 +71,7 @@ import {
     ClearMediaProjectFromYDoc,
     EvaluateMediaYDocRecovery,
     FilterMediaSuggestionsForYDoc,
+    HasLiveLegacyMediaContent,
     HasStructuredMediaProject,
     IsMediaArtifactTypeName,
     MEDIA_YJS_MAX_BYTES,
@@ -132,7 +133,7 @@ function allowsLegacyVideoType(artifactTypeName: string | undefined): boolean {
 }
 
 function isDocEmptyForMedia(doc: Y.Doc): boolean {
-    return !HasStructuredMediaProject(doc) && doc.getText('content').length === 0;
+    return !HasStructuredMediaProject(doc) && !HasLiveLegacyMediaContent(doc);
 }
 
 /**
@@ -7288,11 +7289,7 @@ export class ArtifactCollaborationServer extends BaseSingleton<ArtifactCollabora
                 return ValidateMediaYDocState(probe).Valid ? 'media-structured' : 'invalid';
             }
             if (textContent.length === 0) {
-                const hasForeignMaps =
-                    probe.getMap(WORKFLOW_DRAFT_MAP).size > 0 ||
-                    probe.getMap('slidesById').size > 0 ||
-                    probe.getMap('worksheetsById').size > 0;
-                return hasForeignMaps ? 'invalid' : 'empty';
+                return ValidateMediaYDocState(probe, { AllowEmptySpec: true }).Valid ? 'empty' : 'invalid';
             }
             if (ParseMediaProjectContent(textContent) !== null) {
                 return 'media-legacy-text';
@@ -7331,7 +7328,11 @@ export class ArtifactCollaborationServer extends BaseSingleton<ArtifactCollabora
                 return { applied: true, changed: false };
             }
             const text = probe.getText('content');
-            if (!HasStructuredMediaProject(probe) && ParseMediaProjectContent(text.toString())) {
+            if (
+                !HasStructuredMediaProject(probe) &&
+                Object.keys(text.getAttributes()).length === 0 &&
+                ParseMediaProjectContent(text.toString())
+            ) {
                 const content = text.toString();
                 probe.clientID = this.deterministicClientIdFromSeed('media:' + seed + ':' + this.computeSha256Hex(content));
                 let wrote = false;

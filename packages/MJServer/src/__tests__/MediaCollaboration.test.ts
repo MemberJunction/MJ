@@ -2287,4 +2287,116 @@ describe('ArtifactCollaborationServer native Media rooms', () => {
       expect(liveResult.RejectedSuggestions.map((r) => r.SuggestionID)).toEqual(['sug-legacy-live-svg']);
     });
   });
+
+  describe('Y.Text attribute smuggling guard and recovery (F-1)', () => {
+    it('rejects binary, base64, and HTML Y.Text attributes on narrationLinesById and root content via CheckIncomingUpdate while permitting attribute-removal recovery', async () => {
+      const base = buildAudioBase();
+      const baseJson = JSON.stringify(base);
+      const { room } = await openRoom('Audio Production', baseJson);
+      expect(room.IsMedia).toBe(true);
+
+      // 1. Binary 500 KB, base64 data URI, and HTML/SVG attributes on narrationLinesById.get('line-1') are ALL rejected
+      const narrationCases: Array<{ label: string; key: string; val: unknown }> = [
+        { label: '500 KB binary Uint8Array', key: 'x', val: new Uint8Array(500_000) },
+        { label: 'base64 data URI', key: 'img', val: 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUg==' },
+        { label: 'HTML/SVG script', key: 'svg', val: '<svg><script>alert(1)</script></svg>' },
+      ];
+      for (const c of narrationCases) {
+        const badDelta = buildClientDelta(room, (doc) => {
+          doc.getMap<Y.Text>(MEDIA_YJS_MAP_NAMES.NarrationLinesById).get('line-1')!.setAttribute(c.key, c.val);
+        });
+        const check = server.CheckIncomingUpdate(room, CLAIRE, badDelta);
+        expect(check.Allowed, `narration attribute (${c.label}) must be rejected`).toBe(false);
+      }
+
+      // 2. Binary, base64, and HTML attributes on root Y.Text('content') are ALL rejected
+      const contentCases: Array<{ label: string; key: string; val: unknown }> = [
+        { label: '200 KB binary Uint8Array', key: 'bin', val: new Uint8Array(200_000) },
+        { label: 'base64 data URI', key: 'uri', val: 'data:audio/mp3;base64,SUQzAwAAAAAA' },
+        { label: 'HTML/SVG script', key: 'html', val: '<svg><script>evil()</script></svg>' },
+      ];
+      for (const c of contentCases) {
+        const badContentDelta = buildClientDelta(room, (doc) => {
+          doc.getText('content').setAttribute(c.key, c.val);
+        });
+        const check = server.CheckIncomingUpdate(room, CLAIRE, badContentDelta);
+        expect(check.Allowed, `content attribute (${c.label}) must be rejected`).toBe(false);
+      }
+
+      // 3. Valid 30 KB narration edit still succeeds cleanly after rejecting those updates
+      const valid30KbText = 'ICF regional transit update. '.repeat(1_050); // ~30 KB
+      const valid30KbDelta = buildClientDelta(room, (doc) => {
+        UpdateMediaNarrationLineTextInYDoc(doc, 'line-1', valid30KbText, 'local');
+      });
+      expect(server.CheckIncomingUpdate(room, CLAIRE, valid30KbDelta).Allowed).toBe(true);
+      Y.applyUpdate(room.Doc, valid30KbDelta, 'human');
+      expect(ValidateMediaYDocState(room.Doc).Valid).toBe(true);
+
+      // 4. Empty-Content Media room also rejects root Y.Text('content') attributes via CheckIncomingUpdate
+      await server.Shutdown();
+      server = new MediaRoomServer();
+      const emptyEnv = await openRoom('Audio Production', '');
+      expect(emptyEnv.room.IsMedia).toBe(true);
+      const emptyContentAttrDelta = buildClientDelta(emptyEnv.room, (doc) => {
+        doc.getText('content').setAttribute('x', new Uint8Array(100_000));
+      });
+      expect(server.CheckIncomingUpdate(emptyEnv.room, CLAIRE, emptyContentAttrDelta).Allowed).toBe(false);
+
+      // 5. Already-affected room with hidden 500 KB narration attribute AND content HTML attribute can be repaired via CheckIncomingUpdate
+      await server.Shutdown();
+      server = new MediaRoomServer();
+      const repairEnv = await openRoom('Audio Production', baseJson);
+      repairEnv.room.Doc.transact(() => {
+        repairEnv.room.Doc
+          .getMap<Y.Text>(MEDIA_YJS_MAP_NAMES.NarrationLinesById)
+          .get('line-1')!
+          .setAttribute('x', new Uint8Array(500_000));
+        repairEnv.room.Doc.getText('content').setAttribute('bad', '<svg><script>x</script></svg>');
+      }, 'legacy-poisoned-state');
+      expect(ValidateMediaYDocState(repairEnv.room.Doc).Valid).toBe(false);
+
+      // While poisoned, an unrelated 30 KB edit that leaves the attributes intact is rejected
+      const blocked30KbDelta = buildClientDelta(repairEnv.room, (doc) => {
+        UpdateMediaNarrationLineTextInYDoc(doc, 'line-1', valid30KbText, 'local');
+      });
+      expect(server.CheckIncomingUpdate(repairEnv.room, CLAIRE, blocked30KbDelta).Allowed).toBe(false);
+
+      // Step 1 recovery: removing the 500 KB narration attribute is accepted by CheckIncomingUpdate
+      const removeNarrationAttrDelta = buildClientDelta(repairEnv.room, (doc) => {
+        doc.getMap<Y.Text>(MEDIA_YJS_MAP_NAMES.NarrationLinesById).get('line-1')!.removeAttribute('x');
+      });
+      expect(server.CheckIncomingUpdate(repairEnv.room, CLAIRE, removeNarrationAttrDelta).Allowed).toBe(true);
+      Y.applyUpdate(repairEnv.room.Doc, removeNarrationAttrDelta, 'human');
+      expect(ValidateMediaYDocState(repairEnv.room.Doc).Valid).toBe(false);
+
+      // Step 2 recovery: removing the content HTML attribute restores full room validity
+      const removeContentAttrDelta = buildClientDelta(repairEnv.room, (doc) => {
+        doc.getText('content').removeAttribute('bad');
+      });
+      expect(server.CheckIncomingUpdate(repairEnv.room, CLAIRE, removeContentAttrDelta).Allowed).toBe(true);
+      Y.applyUpdate(repairEnv.room.Doc, removeContentAttrDelta, 'human');
+      expect(ValidateMediaYDocState(repairEnv.room.Doc).Valid).toBe(true);
+
+      // After recovery, the 30 KB narration edit and working-state flush succeed cleanly
+      const postRepair30KbDelta = buildClientDelta(repairEnv.room, (doc) => {
+        UpdateMediaNarrationLineTextInYDoc(doc, 'line-1', valid30KbText, 'local');
+      });
+      expect(server.CheckIncomingUpdate(repairEnv.room, CLAIRE, postRepair30KbDelta).Allowed).toBe(true);
+      Y.applyUpdate(repairEnv.room.Doc, postRepair30KbDelta, 'human');
+      expect(await server.FlushWorkingState(ARTIFACT_ID, CLAIRE)).toBe(true);
+
+      // 6. Persisted working-state checkpoint with hidden content attribute is rejected during hydrate (never treated as empty)
+      const poisonedCheckpointDoc = new Y.Doc();
+      poisonedCheckpointDoc.getText('content').setAttribute('bin', new Uint8Array(50_000));
+      const poisonedCheckpointB64 = BytesToBase64(Y.encodeStateAsUpdate(poisonedCheckpointDoc));
+      poisonedCheckpointDoc.destroy();
+
+      await server.Shutdown();
+      server = new MediaRoomServer();
+      const hydratedEnv = await openRoom('Audio Production', baseJson, poisonedCheckpointB64);
+      expect(ValidateMediaYDocState(hydratedEnv.room.Doc).Valid).toBe(true);
+      expect(Object.keys(hydratedEnv.room.Doc.getText('content').getAttributes())).toEqual([]);
+      expect(ReadMediaProjectFromYDoc(hydratedEnv.room.Doc)).toEqual(base);
+    });
+  });
 });

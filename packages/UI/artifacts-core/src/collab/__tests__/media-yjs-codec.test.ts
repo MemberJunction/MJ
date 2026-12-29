@@ -783,4 +783,146 @@ describe('media-yjs-codec (Pure L0 Yjs CRDT)', () => {
       doc.destroy();
     }
   });
+
+  it('rejects Y.Text attributes (binary, base64, HTML, scalar) on narration lines and root content, Y.Array _map entries, and Y.XmlText, and allows attribute-removal recovery (F-1)', () => {
+    const base = makeAudioFixture();
+
+    const makeBaseDoc = (): Y.Doc => {
+      const doc = new Y.Doc();
+      expect(WriteMediaProjectToYDoc(doc, base)).toBe(true);
+      return doc;
+    };
+
+    // 1. Narration line Y.Text attributes: binary (200 KB & 500 KB), base64, HTML/SVG, and scalar
+    const narrationPayloads: Array<{ Label: string; AttrKey: string; Value: unknown }> = [
+      { Label: 'binary 200 KB Uint8Array', AttrKey: 'bin', Value: new Uint8Array(200_000) },
+      { Label: 'binary 500 KB Uint8Array', AttrKey: 'x', Value: new Uint8Array(500_000) },
+      { Label: 'base64 data URI', AttrKey: 'img', Value: 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUg==' },
+      { Label: 'HTML/SVG script', AttrKey: 'markup', Value: '<svg><script>alert(1)</script></svg>' },
+      { Label: 'scalar metadata', AttrKey: 'note', Value: 'hidden-attr' },
+    ];
+
+    for (const payload of narrationPayloads) {
+      const doc = makeBaseDoc();
+      const roundTripDoc = new Y.Doc();
+      try {
+        const yLine = doc.getMap<Y.Text>(MEDIA_YJS_MAP_NAMES.NarrationLinesById).get('line-1')!;
+        yLine.setAttribute(payload.AttrKey, payload.Value);
+
+        const directCheck = ValidateMediaYDocState(doc);
+        expect(directCheck.Valid, `direct narration attr (${payload.Label}) must fail`).toBe(false);
+        expect(directCheck.Errors.some((e) => e.includes(payload.AttrKey))).toBe(true);
+
+        // Survives encode/apply round-trip and is still rejected on the receiving doc
+        Y.applyUpdate(roundTripDoc, Y.encodeStateAsUpdate(doc));
+        const roundTripCheck = ValidateMediaYDocState(roundTripDoc);
+        expect(roundTripCheck.Valid, `round-trip narration attr (${payload.Label}) must fail`).toBe(false);
+      } finally {
+        doc.destroy();
+        roundTripDoc.destroy();
+      }
+    }
+
+    // 2. Root Y.Text('content') attributes: binary, base64, HTML — direct, remote-untyped, and AllowEmptySpec
+    const contentPayloads: Array<{ Label: string; AttrKey: string; Value: unknown }> = [
+      { Label: 'binary 200 KB Uint8Array', AttrKey: 'bin', Value: new Uint8Array(200_000) },
+      { Label: 'base64 data URI', AttrKey: 'uri', Value: 'data:audio/mp3;base64,SUQzAwAAAAAA' },
+      { Label: 'HTML/SVG script', AttrKey: 'html', Value: '<svg><script>evil()</script></svg>' },
+    ];
+
+    for (const payload of contentPayloads) {
+      const doc = makeBaseDoc();
+      const remoteDoc = new Y.Doc();
+      const emptyAttrDoc = new Y.Doc();
+      try {
+        doc.getText('content').setAttribute(payload.AttrKey, payload.Value);
+        expect(ValidateMediaYDocState(doc).Valid, `direct content attr (${payload.Label}) must fail`).toBe(false);
+
+        // Fresh doc never opened 'content' (untyped Y.AbstractType) still rejects it
+        Y.applyUpdate(remoteDoc, Y.encodeStateAsUpdate(doc));
+        expect(ValidateMediaYDocState(remoteDoc).Valid, `remote content attr (${payload.Label}) must fail`).toBe(false);
+
+        // Empty-spec Media doc with ONLY a content attribute also fails even with AllowEmptySpec: true
+        emptyAttrDoc.getText('content').setAttribute(payload.AttrKey, payload.Value);
+        expect(
+          ValidateMediaYDocState(emptyAttrDoc, { AllowEmptySpec: true }).Valid,
+          `AllowEmptySpec content attr (${payload.Label}) must fail`,
+        ).toBe(false);
+      } finally {
+        doc.destroy();
+        remoteDoc.destroy();
+        emptyAttrDoc.destroy();
+      }
+    }
+
+    // 3. Y.Array root with non-deleted _map entries (via remote Y.Map update applied to opened Y.Array)
+    const mapSourceDoc = new Y.Doc();
+    const arrayTargetDoc = makeBaseDoc();
+    try {
+      mapSourceDoc.getMap('hiddenRoot').set('blob', new Uint8Array(1024));
+      arrayTargetDoc.getArray('hiddenRoot');
+      Y.applyUpdate(arrayTargetDoc, Y.encodeStateAsUpdate(mapSourceDoc));
+      expect(arrayTargetDoc.getArray('hiddenRoot').length).toBe(0);
+      const arrCheck = ValidateMediaYDocState(arrayTargetDoc);
+      expect(arrCheck.Valid).toBe(false);
+      expect(arrCheck.Errors.some((e) => e.includes('hiddenRoot') && e.includes('blob'))).toBe(true);
+    } finally {
+      mapSourceDoc.destroy();
+      arrayTargetDoc.destroy();
+    }
+
+    // 4. Y.XmlText inserted into narrationLinesById is rejected
+    const xmlDoc = makeBaseDoc();
+    try {
+      const xmlText = new Y.XmlText();
+      xmlText.insert(0, 'ICF xml narration');
+      xmlDoc.getMap<unknown>(MEDIA_YJS_MAP_NAMES.NarrationLinesById).set('line-1', xmlText);
+      expect(ValidateMediaYDocState(xmlDoc).Valid).toBe(false);
+    } finally {
+      xmlDoc.destroy();
+    }
+
+    // 5. EvaluateMediaYDocRecovery accepts removing poisoned attributes (both single-step and staged multi-attr)
+    const poisonedDoc = makeBaseDoc();
+    try {
+      const yLine = poisonedDoc.getMap<Y.Text>(MEDIA_YJS_MAP_NAMES.NarrationLinesById).get('line-1')!;
+      yLine.setAttribute('bigBin', new Uint8Array(500_000));
+      yLine.setAttribute('badHtml', '<svg><script>x</script></svg>');
+      poisonedDoc.getText('content').setAttribute('contentBin', new Uint8Array(100_000));
+      expect(ValidateMediaYDocState(poisonedDoc).Valid).toBe(false);
+
+      // Step 1: removing bigBin from line-1 reduces both StateExcessBytes and RawErrors
+      const step1Doc = new Y.Doc();
+      Y.applyUpdate(step1Doc, Y.encodeStateAsUpdate(poisonedDoc));
+      step1Doc.getMap<Y.Text>(MEDIA_YJS_MAP_NAMES.NarrationLinesById).get('line-1')!.removeAttribute('bigBin');
+      expect(EvaluateMediaYDocRecovery(poisonedDoc, step1Doc).IsRecovery).toBe(true);
+
+      // Step 2: removing badHtml from line-1 (while content attribute still exists) reduces RawErrors
+      const step2Doc = new Y.Doc();
+      Y.applyUpdate(step2Doc, Y.encodeStateAsUpdate(step1Doc));
+      step2Doc.getMap<Y.Text>(MEDIA_YJS_MAP_NAMES.NarrationLinesById).get('line-1')!.removeAttribute('badHtml');
+      expect(EvaluateMediaYDocRecovery(step1Doc, step2Doc).IsRecovery).toBe(true);
+
+      // Step 3: removing contentBin from content restores full validity
+      const step3Doc = new Y.Doc();
+      Y.applyUpdate(step3Doc, Y.encodeStateAsUpdate(step2Doc));
+      step3Doc.getText('content').removeAttribute('contentBin');
+      expect(EvaluateMediaYDocRecovery(step2Doc, step3Doc).IsRecovery).toBe(true);
+      expect(ValidateMediaYDocState(step3Doc).Valid).toBe(true);
+
+      // Negative recovery: adding a new attribute while removing an old one is REJECTED
+      const swapAttrDoc = new Y.Doc();
+      Y.applyUpdate(swapAttrDoc, Y.encodeStateAsUpdate(step2Doc));
+      swapAttrDoc.getText('content').removeAttribute('contentBin');
+      swapAttrDoc.getText('content').setAttribute('newBad', 'still-bad');
+      expect(EvaluateMediaYDocRecovery(step2Doc, swapAttrDoc).IsRecovery).toBe(false);
+
+      step1Doc.destroy();
+      step2Doc.destroy();
+      step3Doc.destroy();
+      swapAttrDoc.destroy();
+    } finally {
+      poisonedDoc.destroy();
+    }
+  });
 });

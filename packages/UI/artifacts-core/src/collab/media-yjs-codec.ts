@@ -313,7 +313,10 @@ function syncNarrationLinesMap(
   for (const lineId of sortedLineIds) {
     const text = linesById[lineId];
     const existing = yLines.get(lineId);
-    if (!replaceTextObjects && existing instanceof Y.Text) {
+    if (!replaceTextObjects && existing instanceof Y.Text && !(existing instanceof Y.XmlText)) {
+      for (const attrKey of Object.keys(existing.getAttributes())) {
+        existing.removeAttribute(attrKey);
+      }
       applyTextDiff(existing, text);
     } else {
       const yText = new Y.Text();
@@ -477,15 +480,26 @@ function clearAudioAndVideoMetaKeys(meta: Y.Map<string>): void {
   clearVideoMetaKeys(meta);
 }
 
+function clearLegacyContentRoot(doc: Y.Doc): void {
+  const contentShared = doc.share.get('content');
+  if (!contentShared || contentShared instanceof Y.Map || contentShared instanceof Y.Array) {
+    return;
+  }
+  const legacyText = doc.getText('content');
+  if (legacyText.length > 0) {
+    legacyText.delete(0, legacyText.length);
+  }
+  for (const attrKey of Object.keys(legacyText.getAttributes())) {
+    legacyText.removeAttribute(attrKey);
+  }
+}
+
 function applyMediaSpecToYDoc(
   doc: Y.Doc,
   spec: MediaProjectSpec,
   replaceNarrationTextObjects: boolean = false,
 ): void {
-  const legacyText = doc.getText('content');
-  if (legacyText.length > 0) {
-    legacyText.delete(0, legacyText.length);
-  }
+  clearLegacyContentRoot(doc);
 
   const meta = doc.getMap<string>(MEDIA_YJS_MAP_NAMES.MediaMeta);
   setOrDeleteMeta(meta, 'StructuredInitialized', 'true');
@@ -913,13 +927,33 @@ const ALLOWED_MEDIA_ROOT_SHARED_TYPES: ReadonlySet<string> = new Set<string>([
 ]);
 
 type YDocSharedType = Y.Doc['share'] extends Map<string, infer T> ? T : never;
+type YSharedInternalShape = Pick<YDocSharedType, '_map' | '_start'>;
 
 interface YTextDeltaOp {
   insert?: unknown;
   attributes?: Record<string, unknown>;
 }
 
-function hasLiveSequenceItems(shared: YDocSharedType): boolean {
+function hasLiveMapEntries(shared: YSharedInternalShape): boolean {
+  for (const item of shared._map.values()) {
+    if (!item.deleted) {
+      return true;
+    }
+  }
+  return false;
+}
+
+function getLiveMapKeys(shared: YSharedInternalShape): string[] {
+  const keys: string[] = [];
+  for (const [key, item] of shared._map.entries()) {
+    if (!item.deleted) {
+      keys.push(key);
+    }
+  }
+  return keys.sort();
+}
+
+function hasLiveSequenceItems(shared: YSharedInternalShape): boolean {
   for (let item = shared._start; item !== null; item = item.right) {
     if (!item.deleted) {
       return true;
@@ -930,18 +964,23 @@ function hasLiveSequenceItems(shared: YDocSharedType): boolean {
 
 function hasLiveContentInSharedType(shared: YDocSharedType): boolean {
   if (shared instanceof Y.Map) {
-    return shared.size > 0;
+    return shared.size > 0 || hasLiveSequenceItems(shared);
   }
   if (shared instanceof Y.Array || shared instanceof Y.Text) {
-    return shared.length > 0;
+    return shared.length > 0 || hasLiveMapEntries(shared);
   }
-  // Untyped Y.AbstractType created by applying a remote update for a root key this Y.Doc never opened
-  for (const item of shared._map.values()) {
-    if (!item.deleted) {
-      return true;
-    }
-  }
-  return hasLiveSequenceItems(shared);
+  // Untyped Y.AbstractType (or Y.Xml*) created by applying a remote update for a root key this Y.Doc never opened
+  return hasLiveMapEntries(shared) || hasLiveSequenceItems(shared);
+}
+
+function hasLiveContentAtRoot(doc: Y.Doc, rootName: string): boolean {
+  const shared = doc.share.get(rootName);
+  return shared !== undefined && hasLiveContentInSharedType(shared);
+}
+
+/** Returns `true` when legacy root `'content'` carries any live text, sequence items, or attributes. */
+export function HasLiveLegacyMediaContent(doc: Y.Doc): boolean {
+  return hasLiveContentAtRoot(doc, 'content');
 }
 
 const MEDIA_META_SCALAR_KEYS: ReadonlySet<string> = new Set([
@@ -1056,18 +1095,28 @@ function scanServerMetaRoot(doc: Y.Doc, errors: string[]): void {
 }
 
 function scanNarrationYTextEntry(key: string, value: Y.Text, errors: string[]): void {
+  const attrNames = Object.keys(value.getAttributes()).sort();
+  for (const attrName of attrNames) {
+    errors.push(`Narration line "${key}" must not contain Y.Text attribute "${attrName}".`);
+  }
   const delta = value.toDelta() as YTextDeltaOp[];
+  let hasEmbed = false;
+  let hasFormatting = false;
   for (const op of delta) {
     if (typeof op.insert !== 'string') {
-      errors.push(
-        `Narration line "${key}" must contain plain UTF-8 text only; Y.Text embeds are forbidden.`,
-      );
-      return;
+      hasEmbed = true;
     }
     if (op.attributes !== undefined && op.attributes !== null && Object.keys(op.attributes).length > 0) {
-      errors.push(`Narration line "${key}" must not contain Y.Text formatting attributes.`);
-      return;
+      hasFormatting = true;
     }
+  }
+  if (hasEmbed) {
+    errors.push(
+      `Narration line "${key}" must contain plain UTF-8 text only; Y.Text embeds are forbidden.`,
+    );
+  }
+  if (hasFormatting) {
+    errors.push(`Narration line "${key}" must not contain Y.Text formatting attributes.`);
   }
   scanRawStringProhibitedContent(value.toString(), `Narration line "${key}"`, errors);
 }
@@ -1103,12 +1152,19 @@ function scanSuggestionsYMapEntries(doc: Y.Doc, errors: string[]): void {
   });
 }
 
-function scanRawYMapEntries(doc: Y.Doc, errors: string[]): void {
+function scanUnexpectedRootSharedTypes(doc: Y.Doc, errors: string[]): void {
   for (const [rootName, shared] of doc.share.entries()) {
     if (!ALLOWED_MEDIA_ROOT_SHARED_TYPES.has(rootName)) {
-      if (hasLiveContentInSharedType(shared)) {
+      const hasSeq = hasLiveSequenceItems(shared);
+      const mapKeys = getLiveMapKeys(shared);
+      if (hasSeq || (mapKeys.length === 0 && hasLiveContentInSharedType(shared))) {
         errors.push(
           `Unexpected root shared type "${rootName}" is not permitted in Media collaboration rooms.`,
+        );
+      }
+      for (const attrKey of mapKeys) {
+        errors.push(
+          `Unexpected root shared type "${rootName}" must not contain attribute/entry "${attrKey}".`,
         );
       }
       continue;
@@ -1119,6 +1175,10 @@ function scanRawYMapEntries(doc: Y.Doc, errors: string[]): void {
       );
     }
   }
+}
+
+function scanRawYMapEntries(doc: Y.Doc, errors: string[]): void {
+  scanUnexpectedRootSharedTypes(doc, errors);
 
   scanServerMetaRoot(doc, errors);
 
@@ -1147,7 +1207,7 @@ function scanRawYMapEntries(doc: Y.Doc, errors: string[]): void {
 
   const linesMap = doc.getMap<unknown>(MEDIA_YJS_MAP_NAMES.NarrationLinesById);
   linesMap.forEach((value, key) => {
-    if (!(value instanceof Y.Text)) {
+    if (!(value instanceof Y.Text) || value instanceof Y.XmlText) {
       errors.push(`Y.Map('narrationLinesById') entry "${key}" must be a Y.Text instance.`);
       return;
     }
@@ -1158,8 +1218,8 @@ function scanRawYMapEntries(doc: Y.Doc, errors: string[]): void {
 /**
  * Validates a Media collaboration `Y.Doc` fail-closed:
  * - Encoded Yjs state bytes must not exceed `MEDIA_YJS_MAX_BYTES` (512 KiB) — returned early before any content scan
- * - Legacy `Y.Text('content')` and non-Media maps (`workflowDraft`, `slidesById`, `worksheetsById`) must be empty
- * - All map values must be strictly typed (strings / `Y.Text`), with zero binary or base64 payloads
+ * - Legacy `Y.Text('content')` (text and attributes) and non-Media maps (`workflowDraft`, `slidesById`, `worksheetsById`) must be empty
+ * - All map values must be strictly typed (strings / plain attribute-free `Y.Text`), with zero binary or base64 payloads
  * - Reconstructed `MediaProjectSpec` must pass `ValidateMediaProjectSpec`
  */
 export function ValidateMediaYDocState(
@@ -1182,14 +1242,14 @@ export function ValidateMediaYDocState(
 
   const errors: string[] = [];
 
-  if (doc.getText('content').length > 0) {
+  if (hasLiveContentAtRoot(doc, 'content')) {
     errors.push("Media rooms must use keyed Y.Maps exclusively; legacy Y.Text('content') must remain empty.");
   }
 
   if (
-    doc.getMap('workflowDraft').size > 0 ||
-    doc.getMap('slidesById').size > 0 ||
-    doc.getMap('worksheetsById').size > 0
+    hasLiveContentAtRoot(doc, 'workflowDraft') ||
+    hasLiveContentAtRoot(doc, 'slidesById') ||
+    hasLiveContentAtRoot(doc, 'worksheetsById')
   ) {
     errors.push('Media rooms must not contain unrelated Workflow, Slide, or Spreadsheet CRDT maps.');
   }
@@ -1539,7 +1599,7 @@ export function FilterMediaSuggestionsForYDoc(
   const incomingIds = new Set(orderedEntries.map((entry) => entry.SuggestionID));
   const deleteKeys =
     options?.Replace === true ? Array.from(existingMap.keys()).filter((key) => !incomingIds.has(key)) : [];
-  const allowEmptySpec = !HasStructuredMediaProject(doc) && doc.getText('content').length === 0;
+  const allowEmptySpec = !HasStructuredMediaProject(doc) && !hasLiveContentAtRoot(doc, 'content');
   const maxAllowedBytes = Math.max(0, MEDIA_YJS_MAX_BYTES - Math.max(0, options?.ReservedHeadroomBytes ?? 0));
 
   const fastProbe = probeSuggestionBatch(doc, orderedEntries, deleteKeys, allowEmptySpec, maxAllowedBytes);
@@ -1640,10 +1700,10 @@ function computeAudioDurationExcessTicks(spec: MediaProjectSpec | null): number 
 function measureMediaYDocViolations(doc: Y.Doc): MediaYDocViolationMetrics {
   const stateBytes = Y.encodeStateAsUpdate(doc).byteLength;
   const hasDisallowedRootMaps =
-    doc.getText('content').length > 0 ||
-    doc.getMap('workflowDraft').size > 0 ||
-    doc.getMap('slidesById').size > 0 ||
-    doc.getMap('worksheetsById').size > 0;
+    hasLiveContentAtRoot(doc, 'content') ||
+    hasLiveContentAtRoot(doc, 'workflowDraft') ||
+    hasLiveContentAtRoot(doc, 'slidesById') ||
+    hasLiveContentAtRoot(doc, 'worksheetsById');
 
   const rawErrorList: string[] = [];
   scanRawYMapEntries(doc, rawErrorList);
@@ -1692,7 +1752,7 @@ export function EvaluateMediaYDocRecovery(beforeDoc: Y.Doc, afterDoc: Y.Doc): Me
   const before = measureMediaYDocViolations(beforeDoc);
   const after = measureMediaYDocViolations(afterDoc);
 
-  if (after.HasDisallowedRootMaps) {
+  if (!before.HasDisallowedRootMaps && after.HasDisallowedRootMaps) {
     return { IsRecovery: false, Reason: 'Recovery edit cannot introduce legacy text or non-Media maps.' };
   }
   if (before.HasReconstructedSpec && !after.HasReconstructedSpec) {

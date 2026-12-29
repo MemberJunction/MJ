@@ -11,6 +11,7 @@ import {
 } from '@memberjunction/ai-agents';
 import {
     IsMediaArtifactTypeName,
+    NormalizeMediaSuggestion,
     ParseMediaProjectContent,
     type ArtifactSuggestionDomain,
     type MediaKind,
@@ -1687,11 +1688,21 @@ export class DocumentCollaborationResolver extends ResolverBase {
                 isMediaArtifact,
                 params.anchorType
             );
+            const parsedAnchor = this.parseSuggestionAnchorFields(params.rawAnchorMetadata, params.anchorType);
             const record = this.buildStructuredSuggestionRecord(domain, user, {
                 ...params,
                 artifactTypeName,
                 parsedMediaSpec
             });
+            if (domain === 'media') {
+                const targetCheck = this.validateMediaSuggestionTarget(record, parsedAnchor, parsedMediaSpec);
+                if (!targetCheck.Valid) {
+                    LogError(
+                        `DocumentCollaborationResolver.persistStructuredSuggestion rejected unresolvable Media suggestion for artifact '${params.artifactId}': ${targetCheck.Reason}`
+                    );
+                    return { Persisted: false, RejectedReason: targetCheck.Reason };
+                }
+            }
             const existing = await this.loadExistingSuggestions(provider, user, params.artifactId);
             let nextSuggestions: Array<Record<string, ArtifactJsonValue>> = [
                 ...existing.filter((item) => item.SuggestionID !== record.SuggestionID),
@@ -1970,15 +1981,56 @@ export class DocumentCollaborationResolver extends ResolverBase {
             return undefined;
         }
         const quote = anchorQuote.trim();
-        const exactMatch = activeLineIds.find((id) => (timeline.NarrationLinesById[id] ?? '').trim() === quote);
-        if (exactMatch) {
-            return exactMatch;
-        }
-        const substringMatch = activeLineIds.find((id) => (timeline.NarrationLinesById[id] ?? '').includes(quote));
-        if (substringMatch) {
-            return substringMatch;
+        if (quote.length > 0) {
+            const exactMatches = activeLineIds.filter((id) => (timeline.NarrationLinesById[id] ?? '').trim() === quote);
+            if (exactMatches.length === 1) {
+                return exactMatches[0];
+            }
+            const substringMatches = activeLineIds.filter((id) => (timeline.NarrationLinesById[id] ?? '').includes(quote));
+            if (substringMatches.length === 1) {
+                return substringMatches[0];
+            }
         }
         return activeLineIds.length === 1 ? activeLineIds[0] : undefined;
+    }
+
+    private validateMediaSuggestionTarget(
+        suggestionPayload: Record<string, ArtifactJsonValue>,
+        parsedAnchor: ReturnType<DocumentCollaborationResolver['parseSuggestionAnchorFields']>,
+        parsedMediaSpec: MediaProjectSpec | null
+    ): { Valid: boolean; Reason?: string } {
+        if (NormalizeMediaSuggestion(JSON.stringify(suggestionPayload)) !== null) {
+            return { Valid: true };
+        }
+        const beatId = parsedAnchor.BeatID;
+        if (beatId && !parsedAnchor.SlotKey && !parsedAnchor.LineID) {
+            if (parsedMediaSpec && parsedMediaSpec.MediaKind !== 'image') {
+                const timeline = parsedMediaSpec.MediaKind === 'audio' ? parsedMediaSpec.Audio : parsedMediaSpec.Video;
+                const activeLineCount = Object.values(timeline.LineMetaById).filter(
+                    (meta) => !meta.DeletedAt && meta.BeatID === beatId
+                ).length;
+                if (activeLineCount === 0) {
+                    return {
+                        Valid: false,
+                        Reason: `Cannot save Media suggestion for beat "${beatId}": beat has no active narration lines and no SlotKey was specified. Specify an explicit LineID or SlotKey.`
+                    };
+                }
+                if (activeLineCount > 1) {
+                    return {
+                        Valid: false,
+                        Reason: `Cannot save Media suggestion for beat "${beatId}": beat has ${activeLineCount} active narration lines and none uniquely matched the anchored quote. Specify an explicit LineID or SlotKey.`
+                    };
+                }
+            }
+            return {
+                Valid: false,
+                Reason: `Cannot save Media suggestion for beat "${beatId}": unable to resolve a target narration line or beat slot. Specify an explicit LineID or SlotKey.`
+            };
+        }
+        return {
+            Valid: false,
+            Reason: 'Cannot save Media suggestion: unable to resolve a valid Suggesting View target (beat-slot, narration-line, or image-prompt). Specify a BeatID with SlotKey, a LineID, an IterationID, or a VariantID.'
+        };
     }
 
     private applyMediaFieldsToSuggestionRecord(
