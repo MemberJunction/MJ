@@ -68,8 +68,9 @@ import {
     CohereReranker,
 } from '@memberjunction/ai-cohere';
 
-// @memberjunction/ai-gemini (6 classes)
+// @memberjunction/ai-gemini (7 classes)
 import {
+    GeminiAudioGenerator,
     GeminiDecision,
     GeminiEmbedding,
     GeminiImageGenerator,
@@ -2248,10 +2249,12 @@ import {
     ToursRecordEventsServerOperation,
 } from '@memberjunction/tours-server';
 
-// @memberjunction/video-studio (11 classes)
+// @memberjunction/video-studio (13 classes)
 import {
     DockerRenderDriver,
     LocalWorkerRenderDriver,
+    MediaStudioGetTTSCatalogServerOperation,
+    MediaStudioPreviewTTSVoiceServerOperation,
     ProduceVideoAction,
     RemoteRenderDriver,
     VideoStudioAgent,
@@ -2312,6 +2315,7 @@ const CLASS_REGISTRATIONS_0: any[] = [
     CloudflareDecision,
     CohereEmbedding,
     CohereReranker,
+    GeminiAudioGenerator,
     GeminiDecision,
     GeminiEmbedding,
     GeminiImageGenerator,
@@ -2494,11 +2498,11 @@ const CLASS_REGISTRATIONS_0: any[] = [
     MJAIAgentRhythmTemplateEntity,
     MJAIAgentRubricEntity,
     MJAIAgentRunEntity,
-    MJAIAgentRunMediaEntity,
 ];
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 const CLASS_REGISTRATIONS_1: any[] = [
+    MJAIAgentRunMediaEntity,
     MJAIAgentRunStepEntity,
     MJAIAgentSearchScopeEntity,
     MJAIAgentSessionBridgeEntity,
@@ -2698,11 +2702,11 @@ const CLASS_REGISTRATIONS_1: any[] = [
     MJDashboardPermissionEntity,
     MJDashboardPermissionEntityExtended,
     MJDashboardUserPreferenceEntity,
-    MJDashboardUserStateEntity,
 ];
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 const CLASS_REGISTRATIONS_2: any[] = [
+    MJDashboardUserStateEntity,
     MJDataContextEntity,
     MJDataContextItemEntity,
     MJDatasetEntity,
@@ -2902,11 +2906,11 @@ const CLASS_REGISTRATIONS_2: any[] = [
     MJPrincipalGroupMemberEntity,
     MJProcessRunDetailEntity,
     MJProcessRunEntity,
-    MJProjectEntity,
 ];
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 const CLASS_REGISTRATIONS_3: any[] = [
+    MJProjectEntity,
     MJProjectEntityExtended,
     MJPublicEndpointEntity,
     MJPublicLinkEntity,
@@ -3106,11 +3110,11 @@ const CLASS_REGISTRATIONS_3: any[] = [
     UserViewCanonMemberAdapter,
     MJActionEntityExtended,
     MJEntityActionEntityExtended,
-    LoopbackBridge,
 ];
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 const CLASS_REGISTRATIONS_4: any[] = [
+    LoopbackBridge,
     OpenAISipBridge,
     MJAIAgentEntityExtended,
     MJAIAgentRunEntityExtended,
@@ -3310,11 +3314,11 @@ const CLASS_REGISTRATIONS_4: any[] = [
     GetGLEntriesAction,
     GetQuickBooksAccountBalancesAction,
     GetQuickBooksDimensionsAction,
-    GetQuickBooksGLCodesAction,
 ];
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 const CLASS_REGISTRATIONS_5: any[] = [
+    GetQuickBooksGLCodesAction,
     GetQuickBooksTransactionsAction,
     GetSalesInvoicesAction,
     GetVendorBillsAction,
@@ -3514,11 +3518,11 @@ const CLASS_REGISTRATIONS_5: any[] = [
     HeadlessPageRenderer,
     HtmlExtractor,
     ManagedPromptClassifier,
-    ManagedPromptConceptSynthesizer,
 ];
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 const CLASS_REGISTRATIONS_6: any[] = [
+    ManagedPromptConceptSynthesizer,
     ManagedPromptSectionSummarizer,
     ManifestExtractor,
     NoOpStage,
@@ -3718,11 +3722,11 @@ const CLASS_REGISTRATIONS_6: any[] = [
     MJSearchScopeEntityServer,
     MJSearchScopeGraphEntityServer,
     MJSplitTestEntityServer,
-    MJSplitTestGoalEntityServer,
 ];
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 const CLASS_REGISTRATIONS_7: any[] = [
+    MJSplitTestGoalEntityServer,
     MJSplitTestSnapshotEntityServer,
     MJSplitTestVariantEntityServer,
     MJTagEntityServer,
@@ -3922,11 +3926,11 @@ const CLASS_REGISTRATIONS_7: any[] = [
     ListMyPendingApprovalsAction,
     ListObjectsAction,
     ListStorageAccountsAction,
-    ListUserViewsAction,
 ];
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 const CLASS_REGISTRATIONS_8: any[] = [
+    ListUserViewsAction,
     ListWorkspaceArtifactsAction,
     LoadAgentSpecAction,
     LoopAction,
@@ -4126,11 +4130,11 @@ const CLASS_REGISTRATIONS_8: any[] = [
     SnoozeOrArchiveInboxThreadAction,
     TeamsDelegatedChatInboxProvider,
     CreateScheduledJobAction,
-    DeleteScheduledJobAction,
 ];
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 const CLASS_REGISTRATIONS_9: any[] = [
+    DeleteScheduledJobAction,
     ExecuteScheduledJobNowAction,
     GetScheduledJobStatisticsAction,
     QueryScheduledJobsAction,
@@ -4198,6 +4202,8 @@ const CLASS_REGISTRATIONS_9: any[] = [
     ToursRecordEventsServerOperation,
     DockerRenderDriver,
     LocalWorkerRenderDriver,
+    MediaStudioGetTTSCatalogServerOperation,
+    MediaStudioPreviewTTSVoiceServerOperation,
     ProduceVideoAction,
     RemoteRenderDriver,
     VideoStudioAgent,
@@ -4242,7 +4248,7 @@ export const CLASS_REGISTRATIONS: any[] = [
 export const CLASS_REGISTRATIONS_MANIFEST_LOADED = true;
 
 /** Total @RegisterClass decorated classes discovered in dependency tree */
-export const CLASS_REGISTRATIONS_COUNT = 1891;
+export const CLASS_REGISTRATIONS_COUNT = 1894;
 
 /** Packages imported by this manifest */
 export const CLASS_REGISTRATIONS_PACKAGES = [

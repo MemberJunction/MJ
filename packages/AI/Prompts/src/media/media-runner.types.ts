@@ -24,6 +24,13 @@ export interface AIMediaRunOptions {
   ModelID?: string;
 
   /**
+   * Optional preferred `MJ: AI Vendors.ID` when a model is served by multiple inference vendors.
+   * Promoted to the front of the vendor candidate list while retaining failover to other vendors
+   * when allowed by the carrier prompt's failover strategy.
+   */
+  VendorID?: string;
+
+  /**
    * The `MJ: AI Prompts` row whose bindings choose the model and whose failover settings apply.
    * Defaults to the runner's default carrier prompt, found by name.
    */

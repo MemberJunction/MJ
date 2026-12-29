@@ -10,10 +10,11 @@
  */
 
 import { createHash } from 'node:crypto';
-import { type AIAPIKey, type AICredentialScope, DeriveWordTimings, SpeechResult } from '@memberjunction/ai';
+import { type AIAPIKey, type AICredentialScope, DeriveWordTimings, SpeechResult, type VoiceSettings } from '@memberjunction/ai';
 import { AIEngineBase } from '@memberjunction/ai-engine-base';
 import { AITextToSpeechRunner } from '@memberjunction/ai-prompts';
 import { IMetadataProvider, UserInfo } from '@memberjunction/core';
+import { NormalizeUUID, UUIDsEqual } from '@memberjunction/global';
 import {
     NarrationLine,
     NarrationWordTiming,
@@ -62,12 +63,26 @@ export interface NarrationStemDigestInput {
     Text: string;
     /** Target TTS voice identifier (`Audio.Narration.VoiceID`). */
     VoiceID: string;
-    /** Optional TTS provider identifier (e.g. `'ElevenLabs'`, `'OpenAI'`). */
+    /** Optional TTS provider identifier (e.g. `'ElevenLabs'`, `'OpenAI'`, `'Google'`). */
     Provider?: string;
+    /** Optional explicit `MJ: AI Models.ID` pinning the TTS model. */
+    ModelID?: string;
+    /** Optional explicit `MJ: AI Vendors.ID` pinning the preferred vendor. */
+    VendorID?: string;
     /** Optional pronunciation rules/notes or rewritten spoken form affecting audio synthesis. */
     Pronunciation?: string;
     /** Optional speaking speed multiplier (defaults to `1`). */
     Speed?: number;
+    /** Optional provider stability (`0`–`1`). */
+    Stability?: number;
+    /** Optional provider similarity boost (`0`–`1`). */
+    SimilarityBoost?: number;
+    /** Optional provider style exaggeration (`0`–`1`). */
+    Style?: number;
+    /** Optional provider speaker boost toggle. */
+    UseSpeakerBoost?: boolean;
+    /** Optional tone/delivery instructions for instruction-capable TTS models. */
+    Instructions?: string;
     /** Optional audio output format (defaults to {@link NARRATION_OUTPUT_FORMAT}). */
     OutputFormat?: string;
 }
@@ -133,14 +148,38 @@ export function ComputeNarrationStemDigest(input: NarrationStemDigestInput): str
     const normalizedSpeed = Math.round(rawSpeed * 10_000) / 10_000;
     const normalizedFormat = (input.OutputFormat ?? NARRATION_OUTPUT_FORMAT).trim().toLowerCase();
 
-    const canonicalPayload = JSON.stringify([
+    const extendedControls: Record<string, string | number | boolean> = {};
+    if (input.ModelID?.trim()) extendedControls['modelId'] = input.ModelID.trim().toLowerCase();
+    if (input.VendorID?.trim()) extendedControls['vendorId'] = input.VendorID.trim().toLowerCase();
+    if (typeof input.Stability === 'number' && Number.isFinite(input.Stability)) {
+        extendedControls['stability'] = Math.round(input.Stability * 10_000) / 10_000;
+    }
+    if (typeof input.SimilarityBoost === 'number' && Number.isFinite(input.SimilarityBoost)) {
+        extendedControls['similarityBoost'] = Math.round(input.SimilarityBoost * 10_000) / 10_000;
+    }
+    if (typeof input.Style === 'number' && Number.isFinite(input.Style)) {
+        extendedControls['style'] = Math.round(input.Style * 10_000) / 10_000;
+    }
+    if (typeof input.UseSpeakerBoost === 'boolean') {
+        extendedControls['useSpeakerBoost'] = input.UseSpeakerBoost;
+    }
+    if (input.Instructions?.trim()) {
+        extendedControls['instructions'] = input.Instructions.trim();
+    }
+
+    const baseTuple: unknown[] = [
         normalizedText,
         normalizedVoiceId,
         normalizedPronunciation,
         normalizedSpeed,
         normalizedProvider,
         normalizedFormat,
-    ]);
+    ];
+    if (Object.keys(extendedControls).length > 0) {
+        baseTuple.push(extendedControls);
+    }
+
+    const canonicalPayload = JSON.stringify(baseTuple);
     return createHash('sha256').update(canonicalPayload, 'utf8').digest('hex');
 }
 
@@ -152,8 +191,10 @@ export interface NarrationOptions {
     ContextUser: UserInfo;
     /** Optional scoped metadata provider forwarded to the runner and storage engine. */
     Provider?: IMetadataProvider;
-    /** Optional explicit `AIModel.ID` override; when omitted, resolved from `Audio.Narration.Provider`. */
+    /** Optional explicit `AIModel.ID` override; when omitted, resolved from `Audio.Narration.ModelID` or `Provider`. */
     ModelID?: string;
+    /** Optional explicit `AIVendor.ID` override when a model has multiple inference vendors. */
+    VendorID?: string;
     /** Map of binding keys to pre-formatted display text for `{Key}` placeholder substitution. */
     BindingText?: Record<string, string>;
     /** Optional explicit `FileStorageAccount.ID` for clip and caption uploads. */
@@ -181,6 +222,16 @@ export interface NarrationOptions {
      * Optional speaking rate multiplier included in {@link ComputeNarrationStemDigest} (defaults to `1`).
      */
     Speed?: number;
+    /** Optional provider stability (`0`–`1`) forwarded to `voice_settings.stability`. */
+    Stability?: number;
+    /** Optional provider similarity boost (`0`–`1`) forwarded to `voice_settings.similarity_boost`. */
+    SimilarityBoost?: number;
+    /** Optional provider style exaggeration (`0`–`1`) forwarded to `voice_settings.style`. */
+    Style?: number;
+    /** Optional provider speaker boost toggle forwarded to `voice_settings.use_speaker_boost`. */
+    UseSpeakerBoost?: boolean;
+    /** Optional delivery/tone instructions forwarded to instruction-capable TTS models. */
+    Instructions?: string;
     /**
      * Optional cross-run content-hash speech stem cache keyed by {@link ComputeNarrationStemDigest}.
      * Unchanged narration lines reuse cached stems with 0 redundant TTS calls.
@@ -237,6 +288,125 @@ function normalizeVendorKey(name: string): string {
     return name.toLowerCase().replace(/[^a-z0-9]/g, '');
 }
 
+function isActiveTtsModelType(modelType: string | null | undefined): boolean {
+    const normalized = (modelType ?? '').trim().toLowerCase();
+    return normalized === 'tts' || normalized === 'audio generation';
+}
+
+/** Lookup inputs for {@link ResolveNarrationModel}. */
+export interface NarrationModelLookup {
+    ModelID?: string;
+    ModelName?: string;
+    VendorID?: string;
+    Provider?: string;
+}
+
+/** Resolved TTS model/vendor tuple returned by {@link ResolveNarrationModel}. */
+export interface ResolvedNarrationModel {
+    ModelID?: string;
+    VendorID?: string;
+    ErrorMessage?: string;
+}
+
+/**
+ * Resolves a catalog TTS model from `AIEngineBase` honoring explicit `ModelID` / `ModelName` pins
+ * (failing closed if an explicitly requested model is missing or inactive), `VendorID` / `Provider`
+ * filtering, or falling back to the highest-`PowerRank` active TTS model when nothing is pinned.
+ */
+export function ResolveNarrationModel(lookup: NarrationModelLookup): ResolvedNarrationModel {
+    const engine = AIEngineBase.Instance;
+    const activeTtsModels = (engine.Models ?? []).filter(
+        (m) =>
+            m?.IsActive &&
+            isActiveTtsModelType(m.AIModelType) &&
+            Array.isArray(m.ModelVendors) &&
+            m.ModelVendors.some((mv) => mv?.Status === 'Active' && engine.IsInferenceProvider(mv)),
+    );
+
+    const explicitId = lookup.ModelID?.trim();
+    if (explicitId) {
+        const matched = activeTtsModels.find((m) => UUIDsEqual(m.ID, explicitId));
+        if (!matched) {
+            return {
+                ErrorMessage: `Requested TTS model "${explicitId}" was not found or is not an active TTS model in MJ: AI Models.`,
+            };
+        }
+        const preferredVendorId = lookup.VendorID?.trim();
+        if (preferredVendorId) {
+            const matchedVendor = matched.ModelVendors.find(
+                (mv) => mv.Status === 'Active' && engine.IsInferenceProvider(mv) && UUIDsEqual(mv.VendorID, preferredVendorId),
+            );
+            if (!matchedVendor) {
+                return {
+                    ErrorMessage: `Requested TTS vendor "${preferredVendorId}" is not an active inference vendor for model "${matched.Name}".`,
+                };
+            }
+            return { ModelID: matched.ID, VendorID: matchedVendor.VendorID };
+        }
+        return { ModelID: matched.ID };
+    }
+
+    const explicitName = lookup.ModelName?.trim().toLowerCase();
+    if (explicitName) {
+        const matched = activeTtsModels.find(
+            (m) =>
+                (m.Name ?? '').trim().toLowerCase() === explicitName ||
+                (m.APIName ?? '').trim().toLowerCase() === explicitName,
+        );
+        if (!matched) {
+            return {
+                ErrorMessage: `Requested TTS model "${lookup.ModelName?.trim()}" was not found or is not an active TTS model in MJ: AI Models.`,
+            };
+        }
+        const preferredVendorId = lookup.VendorID?.trim();
+        if (preferredVendorId) {
+            const matchedVendor = matched.ModelVendors.find(
+                (mv) => mv.Status === 'Active' && engine.IsInferenceProvider(mv) && UUIDsEqual(mv.VendorID, preferredVendorId),
+            );
+            if (!matchedVendor) {
+                return {
+                    ErrorMessage: `Requested TTS vendor "${preferredVendorId}" is not an active inference vendor for model "${matched.Name}".`,
+                };
+            }
+            return { ModelID: matched.ID, VendorID: matchedVendor.VendorID };
+        }
+        return { ModelID: matched.ID };
+    }
+
+    const preferredVendorId = lookup.VendorID?.trim();
+    if (preferredVendorId) {
+        const normalizedPreferredVendor = NormalizeUUID(preferredVendorId);
+        const vendorMatches = activeTtsModels.filter((m) =>
+            m.ModelVendors.some(
+                (mv) =>
+                    mv.Status === 'Active' &&
+                    engine.IsInferenceProvider(mv) &&
+                    NormalizeUUID(mv.VendorID) === normalizedPreferredVendor,
+            ),
+        );
+        if (vendorMatches.length > 0) {
+            vendorMatches.sort((a, b) => (b.PowerRank ?? 0) - (a.PowerRank ?? 0));
+            return { ModelID: vendorMatches[0].ID, VendorID: preferredVendorId };
+        }
+    }
+
+    if (lookup.Provider?.trim()) {
+        const byProvider = ResolveNarrationModelID(lookup.Provider);
+        if (byProvider) {
+            return { ModelID: byProvider };
+        }
+        return {
+            ErrorMessage: `No active TTS model with an active inference vendor matching provider "${lookup.Provider}" was found.`,
+        };
+    }
+
+    if (activeTtsModels.length === 0) {
+        return { ErrorMessage: 'No active TTS models are configured in MJ: AI Models.' };
+    }
+    activeTtsModels.sort((a, b) => (b.PowerRank ?? 0) - (a.PowerRank ?? 0));
+    return { ModelID: activeTtsModels[0].ID };
+}
+
 /**
  * Resolves the highest-`PowerRank` active `TTS` model with an active inference vendor matching `provider`.
  *
@@ -254,7 +424,7 @@ export function ResolveNarrationModelID(provider: string): string | undefined {
     const candidates = engine.Models.filter(
         (m) =>
             m.IsActive &&
-            m.AIModelType.trim().toLowerCase() === 'tts' &&
+            isActiveTtsModelType(m.AIModelType) &&
             m.ModelVendors.some(
                 (mv) =>
                     mv.Status === 'Active' &&
@@ -363,6 +533,58 @@ function resolveClipDurationSeconds(
     return (audioBuffer.byteLength * 8) / MP3_128_KBPS_BITS_PER_SECOND;
 }
 
+function detectSynthesizedAudioMimeType(audioBuffer: Buffer): string {
+    if (
+        audioBuffer.byteLength >= 12 &&
+        audioBuffer.subarray(0, 4).toString('ascii') === 'RIFF' &&
+        audioBuffer.subarray(8, 12).toString('ascii') === 'WAVE'
+    ) {
+        return 'audio/wav';
+    }
+    if (audioBuffer.byteLength >= 4 && audioBuffer.subarray(0, 4).toString('ascii') === 'OggS') {
+        return 'audio/ogg';
+    }
+    if (audioBuffer.byteLength >= 4 && audioBuffer.subarray(0, 4).toString('ascii') === 'fLaC') {
+        return 'audio/flac';
+    }
+    return 'audio/mpeg';
+}
+
+interface EffectiveSynthesisSettings {
+    Speed?: number;
+    Stability?: number;
+    SimilarityBoost?: number;
+    Style?: number;
+    UseSpeakerBoost?: boolean;
+    Instructions?: string;
+}
+
+function buildVoiceSettingsPayload(settings: EffectiveSynthesisSettings): VoiceSettings | undefined {
+    const voiceSettings: VoiceSettings = {};
+    let hasAny = false;
+    if (typeof settings.Speed === 'number' && Number.isFinite(settings.Speed) && settings.Speed > 0) {
+        voiceSettings.speed = settings.Speed;
+        hasAny = true;
+    }
+    if (typeof settings.Stability === 'number' && Number.isFinite(settings.Stability)) {
+        voiceSettings.stability = settings.Stability;
+        hasAny = true;
+    }
+    if (typeof settings.SimilarityBoost === 'number' && Number.isFinite(settings.SimilarityBoost)) {
+        voiceSettings.similarity_boost = settings.SimilarityBoost;
+        hasAny = true;
+    }
+    if (typeof settings.Style === 'number' && Number.isFinite(settings.Style)) {
+        voiceSettings.style = settings.Style;
+        hasAny = true;
+    }
+    if (typeof settings.UseSpeakerBoost === 'boolean') {
+        voiceSettings.use_speaker_boost = settings.UseSpeakerBoost;
+        hasAny = true;
+    }
+    return hasAny ? voiceSettings : undefined;
+}
+
 /**
  * Synthesizes a single narration line, uploads the audio clip, and populates timing metadata on `line`.
  */
@@ -372,6 +594,8 @@ async function synthesizeAndStoreLine(
     stemDigest: string,
     voiceId: string,
     modelId: string,
+    vendorId: string | undefined,
+    synthesisSettings: EffectiveSynthesisSettings,
     runner: AITextToSpeechRunner,
     options: NarrationOptions,
     clips: NarrationClip[],
@@ -387,17 +611,17 @@ async function synthesizeAndStoreLine(
         });
         return { TerminalStorageFailure: false, Cancelled: true };
     }
-    const requestedSpeed =
-        typeof options.Speed === 'number' && Number.isFinite(options.Speed) && options.Speed > 0
-            ? options.Speed
-            : undefined;
+    const voiceSettings = buildVoiceSettingsPayload(synthesisSettings);
+    const trimmedInstructions = synthesisSettings.Instructions?.trim();
     const runResult = await runner.RunTextToSpeech({
         text: normalized.SpokenText,
         voice: voiceId,
         output_format: NARRATION_OUTPUT_FORMAT,
-        ...(requestedSpeed !== undefined ? { voice_settings: { speed: requestedSpeed } } : {}),
+        ...(voiceSettings ? { voice_settings: voiceSettings } : {}),
+        ...(trimmedInstructions ? { instructions: trimmedInstructions } : {}),
         IncludeTimestamps: true,
         ModelID: modelId,
+        ...(vendorId ? { VendorID: vendorId } : {}),
         ContextUser: options.ContextUser,
         AgentID: options.AgentID,
         AgentRunID: options.AgentRunID,
@@ -441,6 +665,7 @@ async function synthesizeAndStoreLine(
     }
 
     const durationSeconds = resolveClipDurationSeconds(speechResult, wordTimings, audioBuffer);
+    const audioMimeType = detectSynthesizedAudioMimeType(audioBuffer);
     const stemMetadataDescription = FormatNarrationStemDescription(
         {
             Digest: stemDigest,
@@ -456,7 +681,7 @@ async function synthesizeAndStoreLine(
         fileId = await StoreFile({
             Content: audioBuffer,
             FileName: FormatNarrationStemFileName(stemDigest),
-            MimeType: 'audio/mpeg',
+            MimeType: audioMimeType,
             Description: stemMetadataDescription,
             ContextUser: options.ContextUser,
             StorageAccountID: options.StorageAccountID,
@@ -507,7 +732,7 @@ async function synthesizeAndStoreLine(
 
     clips.push({
         LineKey: line.Key,
-        MimeType: 'audio/mpeg',
+        MimeType: audioMimeType,
         Data: audioBuffer,
         FileID: fileId,
         PromptRunID: runResult.PromptRunID,
@@ -518,7 +743,7 @@ async function synthesizeAndStoreLine(
         TerminalStorageFailure: false,
         CachedStem: {
             Digest: stemDigest,
-            MimeType: 'audio/mpeg',
+            MimeType: audioMimeType,
             Data: audioBuffer,
             DurationSeconds: durationSeconds,
             FileID: fileId,
@@ -596,17 +821,26 @@ async function applyCachedStemToLine(
 }
 
 /**
- * Resolves the TTS model ID from `options.ModelID` or `AIEngineBase` metadata for `provider`.
+ * Resolves the TTS model and optional preferred vendor ID from explicit options, spec narration
+ * fields, or `AIEngineBase` metadata.
  */
-async function resolvePinnedModelId(
-    provider: string,
+async function resolvePinnedModelAndVendor(
+    narration: NonNullable<VideoGenerationSpec['Audio']['Narration']>,
     options: NarrationOptions,
-): Promise<string | undefined> {
-    if (options.ModelID && options.ModelID.trim().length > 0) {
-        return options.ModelID;
+): Promise<ResolvedNarrationModel> {
+    const explicitModelId = options.ModelID?.trim();
+    const explicitVendorId = options.VendorID?.trim() ?? narration.VendorID?.trim();
+    if (explicitModelId && !narration.ModelID) {
+        // Preserve direct caller override fast path without requiring AIEngineBase metadata in unit tests.
+        return { ModelID: explicitModelId, ...(explicitVendorId ? { VendorID: explicitVendorId } : {}) };
     }
     await AIEngineBase.Instance.Config(false, options.ContextUser, options.Provider);
-    return ResolveNarrationModelID(provider);
+    return ResolveNarrationModel({
+        ModelID: explicitModelId || narration.ModelID?.trim(),
+        ModelName: narration.ModelName?.trim(),
+        VendorID: explicitVendorId,
+        Provider: narration.Provider?.trim(),
+    });
 }
 
 /**
@@ -704,6 +938,17 @@ export async function RunNarrationPipeline(
     const preparedEntries: PreparedNarrationEntry[] = [];
     let anyNeedsSynthesis = false;
 
+    const effectiveSynthesisSettings: EffectiveSynthesisSettings = {
+        Speed: options.Speed ?? narration.Speed,
+        Stability: options.Stability ?? narration.Stability,
+        SimilarityBoost: options.SimilarityBoost ?? narration.SimilarityBoost,
+        Style: options.Style ?? narration.Style,
+        UseSpeakerBoost: options.UseSpeakerBoost ?? narration.UseSpeakerBoost,
+        Instructions: options.Instructions ?? narration.Instructions,
+    };
+    const effectiveModelIdHint = options.ModelID?.trim() || narration.ModelID?.trim();
+    const effectiveVendorIdHint = options.VendorID?.trim() || narration.VendorID?.trim();
+
     for (const line of narration.Script) {
         if (options.CancellationToken?.aborted) {
             issues.push({
@@ -734,8 +979,15 @@ export async function RunNarrationPipeline(
             Text: spokenText,
             VoiceID: narration.VoiceID,
             Provider: narration.Provider,
+            ...(effectiveModelIdHint ? { ModelID: effectiveModelIdHint } : {}),
+            ...(effectiveVendorIdHint ? { VendorID: effectiveVendorIdHint } : {}),
             Pronunciation: pronunciationSignature,
-            Speed: options.Speed,
+            Speed: effectiveSynthesisSettings.Speed,
+            ...(effectiveSynthesisSettings.Stability !== undefined ? { Stability: effectiveSynthesisSettings.Stability } : {}),
+            ...(effectiveSynthesisSettings.SimilarityBoost !== undefined ? { SimilarityBoost: effectiveSynthesisSettings.SimilarityBoost } : {}),
+            ...(effectiveSynthesisSettings.Style !== undefined ? { Style: effectiveSynthesisSettings.Style } : {}),
+            ...(effectiveSynthesisSettings.UseSpeakerBoost !== undefined ? { UseSpeakerBoost: effectiveSynthesisSettings.UseSpeakerBoost } : {}),
+            ...(effectiveSynthesisSettings.Instructions ? { Instructions: effectiveSynthesisSettings.Instructions } : {}),
             OutputFormat: NARRATION_OUTPUT_FORMAT,
         });
         const cached = options.StemCache ? await options.StemCache.Get(digest) : undefined;
@@ -752,14 +1004,19 @@ export async function RunNarrationPipeline(
     }
 
     let modelId: string | undefined;
+    let vendorId: string | undefined;
     let runner: AITextToSpeechRunner | undefined;
     if (anyNeedsSynthesis) {
-        modelId = await resolvePinnedModelId(narration.Provider, options);
+        const resolvedModel = await resolvePinnedModelAndVendor(narration, options);
+        modelId = resolvedModel.ModelID;
+        vendorId = resolvedModel.VendorID;
         if (!modelId) {
             issues.push({
                 Code: 'NarrationModelNotFound',
                 Severity: 'Error',
-                Message: `No active TTS model with an active inference vendor matching provider "${narration.Provider}" was found.`,
+                Message:
+                    resolvedModel.ErrorMessage ??
+                    `No active TTS model with an active inference vendor matching provider "${narration.Provider}" was found.`,
             });
             return {
                 Spec: specCopy,
@@ -838,6 +1095,8 @@ export async function RunNarrationPipeline(
             entry.Digest,
             narration.VoiceID,
             modelId!,
+            vendorId,
+            effectiveSynthesisSettings,
             runner!,
             options,
             clips,
