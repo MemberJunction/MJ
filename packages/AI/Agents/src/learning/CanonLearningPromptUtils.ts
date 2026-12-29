@@ -302,7 +302,11 @@ export function SelectDistinctLearningJudgeModelID(
     if (explicitJudgeModelId?.trim()) {
         const trimmedExplicit = explicitJudgeModelId.trim();
         AssertDistinctLearningJudgeModel(proposer, trimmedExplicit, contextLabel, requireKnownProposer);
-        if (Array.isArray(aiEngine.ModelTypes) && aiEngine.ModelTypes.length > 0) {
+        if (
+            Array.isArray(aiEngine.ModelTypes) &&
+            aiEngine.ModelTypes.length > 0 &&
+            typeof runner.PreviewModelSelection === 'function'
+        ) {
             const credentialedIds = CollectOrderedPromptModelIDs(prompt, runner, configurationId, true, aiEngine, isSecondary);
             if (!credentialedIds.some((id) => UUIDsEqual(id, trimmedExplicit))) {
                 throw new CanonGovernanceError(
