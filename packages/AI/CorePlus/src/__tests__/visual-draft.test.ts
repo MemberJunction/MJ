@@ -7,7 +7,13 @@ import {
 import { ApplyWorkflowVisualOperation } from '@memberjunction/workflow-studio-core/diagram';
 import { AgentSpecToWorkflowDraft, WorkflowDraftToAgentSpec } from '../workflow-draft/workflow-draft-adapter';
 import { RequirePublishableFields } from '../workflow-draft/strict-workflow-fields';
-import { ReadWorkflowDraftMap, WriteWorkflowDraftMap, type WorkflowMapValue } from '../workflow-draft/workflow-collaboration';
+import {
+    AreWorkflowDraftContentsEqual,
+    ReadWorkflowDraftMap,
+    SerializeWorkflowDraftForCollaboration,
+    WriteWorkflowDraftMap,
+    type WorkflowMapValue,
+} from '../workflow-draft/workflow-collaboration';
 import { CompileFlowToTaskGraph } from '../task-graph/flow-graph-compiler';
 import type { AgentSpec } from '../agent-spec';
 
@@ -169,6 +175,48 @@ describe('Workflow visual overlay adapter, strict publish, Yjs map codec, and co
         expect(afterLegacyGeom.VisualNodesByID?.s1?.Size).toEqual({ Width: 280, Height: 112 });
         expect(afterLegacyGeom.StepsByID.s1.PositionX).toBe(340);
         expect(afterLegacyGeom.StepsByID.s1.Width).toBe(280);
+    });
+
+    it('reaches the collaboration room when undoing the very first visual edit while keeping preserve-on-absence for legacy clients (F-4)', () => {
+        const preVisualDraft = CreateWorkflowDraft({ Name: 'ICF First Visual Undo' });
+        preVisualDraft.StepsByID = { s1: { Name: 'Intake', StepType: 'Human', StartingStep: true } };
+        expect(preVisualDraft.VisualAnnotationsByID).toBeUndefined();
+        expect(preVisualDraft.VisualSettings).toBeUndefined();
+
+        const root = createFakeSharedMap();
+        // 1. Seed room from a draft with no visual roots.
+        expect(WriteWorkflowDraftMap(root, JSON.stringify(preVisualDraft), createFakeSharedMap)).toBe(true);
+        expect(AreWorkflowDraftContentsEqual(JSON.stringify(preVisualDraft), ReadWorkflowDraftMap(root)!)).toBe(true);
+
+        // 2. First visual edit: add a sticky note and switch direction to LR.
+        let edited = ApplyWorkflowVisualOperation(preVisualDraft, {
+            ExpectedRevision: preVisualDraft.Revision,
+            Type: 'upsert_visual_annotation',
+            AnnotationID: 'first-note',
+            Annotation: {
+                Kind: 'sticky',
+                Text: 'Temporary note from Claire',
+                Position: { X: 320, Y: 80 },
+                Size: { Width: 180, Height: 90 },
+            },
+        });
+        edited = ApplyWorkflowVisualOperation(edited, {
+            ExpectedRevision: edited.Revision,
+            Type: 'set_visual_direction',
+            Direction: 'LR',
+        });
+        expect(WriteWorkflowDraftMap(root, SerializeWorkflowDraftForCollaboration(edited), createFakeSharedMap)).toBe(true);
+        const afterEdit = JSON.parse(ReadWorkflowDraftMap(root)!) as typeof preVisualDraft;
+        expect(afterEdit.VisualAnnotationsByID?.['first-note']?.Text).toBe('Temporary note from Claire');
+        expect(afterEdit.VisualSettings?.Direction).toBe('LR');
+
+        // 3. Modern client undoes back to pre-note snapshot at higher revision via SerializeWorkflowDraftForCollaboration.
+        const undoSnapshot = { ...structuredClone(preVisualDraft), Revision: edited.Revision + 1 };
+        expect(WriteWorkflowDraftMap(root, SerializeWorkflowDraftForCollaboration(undoSnapshot), createFakeSharedMap)).toBe(true);
+
+        const afterUndo = JSON.parse(ReadWorkflowDraftMap(root)!) as typeof preVisualDraft;
+        expect(afterUndo.VisualAnnotationsByID).toEqual({});
+        expect(afterUndo.VisualSettings?.Direction).toBeUndefined();
     });
 
     it('guarantees zero execution drift in CompileFlowToTaskGraph after adding decorative groups, annotations, and layout changes', () => {

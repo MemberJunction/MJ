@@ -3,7 +3,17 @@ import { Subject } from 'rxjs';
 import { TestBed } from '@angular/core/testing';
 import { CreateFakeProvider } from '@memberjunction/ng-test-utils';
 import { BuildDiagramScene } from '@memberjunction/diagram-core';
-import { CreateWorkflowDraft, type WorkflowDraftDocument } from '@memberjunction/workflow-studio-core';
+import {
+    ReadWorkflowDraftMap,
+    WriteWorkflowDraftMap,
+    type WorkflowMapValue,
+} from '@memberjunction/ai-core-plus';
+import {
+    ApplyWorkflowDraftOperation,
+    CreateWorkflowDraft,
+    type WorkflowDraftDocument,
+    type WorkflowObject,
+} from '@memberjunction/workflow-studio-core';
 import { ProjectWorkflowToDiagram } from '@memberjunction/workflow-studio-core/diagram';
 import { WorkflowStudioComponent, type WorkflowExportCompletedEvent, type WorkflowVisualSuggestionItem } from './workflow-studio.component';
 import { WorkflowStudioModule } from './workflow-studio.module';
@@ -377,5 +387,166 @@ describe('Workflow Studio specialized visual authoring, review, diff, and one-cl
         }
         expect(exports.map((e) => e.Format)).toEqual(['vsdx', 'lucid', 'drawio', 'mermaid', 'svg']);
         expect(component.LastExportNotice).toContain('freeform visual copy');
+    });
+
+    it('reaches the collaboration room on first-visual undo while preserving a collaborator step and clears undo stacks on refresh and conflict resolution (F-1, F-4)', async () => {
+        const createFakeSharedMap = () => {
+            const store = new Map<string, WorkflowMapValue>();
+            return {
+                get size() { return store.size; },
+                keys() { return store.keys(); },
+                get(key: string) { return store.get(key); },
+                set(key: string, value: WorkflowMapValue) { store.set(key, value); },
+                delete(key: string) { store.delete(key); },
+                toJSON(): WorkflowObject {
+                    const out: WorkflowObject = {};
+                    for (const [k, v] of store.entries()) {
+                        out[k] = typeof v === 'object' && v !== null && 'toJSON' in v && typeof v.toJSON === 'function'
+                            ? v.toJSON()
+                            : (v as WorkflowObject[string]);
+                    }
+                    return out;
+                },
+            };
+        };
+
+        const remote = new Subject<string>();
+        const room = {
+            Connect: vi.fn().mockResolvedValue(undefined),
+            SetContent: vi.fn(),
+            SetActiveBlock: vi.fn(),
+            Destroy: vi.fn(),
+            AdoptOutOfBandCommittedContent: vi.fn(),
+            GetSharedSuggestionsRaw: vi.fn(() => new Map<string, string>()),
+            CollaboratorsChanged$: new Subject(),
+            RemoteContent$: remote,
+            SuggestionsChanged$: new Subject<void>(),
+            VersionSaved$: new Subject(),
+            MergeConflict$: new Subject(),
+        };
+        const initialDraft: WorkflowDraftDocument = CreateWorkflowDraft({ Name: 'ICF Artisan Certification Flow' });
+        initialDraft.StepsByID = {
+            intake: { Name: 'Evidence Intake', StepType: 'Human', StartingStep: true },
+            review: { Name: 'Claire Dubois Panel Review', StepType: 'Human', StartingStep: false },
+        };
+        initialDraft.PathsByID = {
+            route: { OriginStepID: 'intake', DestinationStepID: 'review', Sequence: 0, Priority: 0 },
+        };
+        const latestSpy = vi.spyOn(WorkflowStudioSessionService.prototype, 'Latest').mockResolvedValue({
+            VersionID: 'v1',
+            Number: 1,
+            Draft: initialDraft,
+            Published: false,
+            AgentID: null,
+            Configuration: null,
+        });
+        vi.spyOn(WorkflowStudioSessionService.prototype, 'Room').mockReturnValue(room as unknown as ReturnType<WorkflowStudioSessionService['Room']>);
+        vi.spyOn(WorkflowStudioSessionService.prototype, 'Prompts').mockResolvedValue([]);
+        vi.spyOn(WorkflowStudioSessionService.prototype, 'Actions').mockResolvedValue([]);
+
+        // Mount WorkflowStudioModule without overrideComponent so AOT-compiled <mj-flow-agent-editor>
+        // and <mj-diagram-canvas> instantiate live inside WorkflowStudioComponent.
+        TestBed.configureTestingModule({ imports: [WorkflowStudioModule] });
+        const fixture = TestBed.createComponent(WorkflowStudioComponent);
+        fixture.componentRef.setInput('Provider', CreateFakeProvider());
+        fixture.componentRef.setInput('ArtifactID', 'icf-cert');
+        fixture.detectChanges();
+        const component = fixture.componentInstance;
+        const root: HTMLElement = fixture.nativeElement;
+        const session = { Latest: latestSpy };
+        await vi.waitFor(() => expect(component.Busy).toBe(''));
+        await fixture.whenStable();
+        fixture.changeDetectorRef.markForCheck();
+        fixture.detectChanges();
+
+        // Back room.SetContent with the real WriteWorkflowDraftMap codec on a shared Y.Map equivalent.
+        const roomRoot = createFakeSharedMap();
+        WriteWorkflowDraftMap(roomRoot, JSON.stringify(component.Document!), createFakeSharedMap);
+        room.SetContent.mockImplementation((content: string) => {
+            WriteWorkflowDraftMap(roomRoot, content, createFakeSharedMap);
+        });
+
+        const flowEditor = component['flowEditor']!;
+        expect(flowEditor).toBeTruthy();
+        expect(component.DraftHistoryKey).toBe('artifact:icf-cert');
+        expect(flowEditor.CanUndoDraft).toBe(false);
+
+        // 1. User A adds their very first sticky note (draft started with no visual roots).
+        component.AddVisualElement('sticky');
+        fixture.detectChanges();
+        const noteId = Object.keys(component.Document!.VisualAnnotationsByID ?? {})[0]!;
+        expect(noteId).toBeTruthy();
+        expect(flowEditor.CanUndoDraft).toBe(true);
+        expect(JSON.parse(ReadWorkflowDraftMap(roomRoot)!).VisualAnnotationsByID?.[noteId]).toBeDefined();
+
+        // 2. Collaborator B adds step 'collab_c' to the room; room broadcasts merged draft to User A.
+        const collabDoc = ApplyWorkflowDraftOperation(
+            JSON.parse(ReadWorkflowDraftMap(roomRoot)!) as WorkflowDraftDocument,
+            {
+                ExpectedRevision: component.Document!.Revision,
+                Type: 'add_step',
+                StepID: 'collab_c',
+                Step: { Name: 'Collaborator Step C', StepType: 'Human', StartingStep: false },
+            },
+        );
+        WriteWorkflowDraftMap(roomRoot, JSON.stringify(collabDoc), createFakeSharedMap);
+        remote.next(ReadWorkflowDraftMap(roomRoot)!);
+        fixture.detectChanges();
+
+        expect(component.Document!.StepsByID['collab_c']?.Name).toBe('Collaborator Step C');
+        expect(component.Document!.VisualAnnotationsByID?.[noteId]).toBeDefined();
+
+        // 3. User A presses the real canvas toolbar Undo button.
+        const undoBtn = root.querySelector<HTMLButtonElement>('[data-tool-id="undo"]')!;
+        expect(undoBtn).not.toBeNull();
+        expect(undoBtn.disabled).toBe(false);
+        undoBtn.click();
+        fixture.detectChanges();
+
+        // Collaborator B's step 'collab_c' MUST survive, and User A's note MUST be removed from BOTH Studio AND the room!
+        expect(component.Document!.StepsByID['collab_c']?.Name).toBe('Collaborator Step C');
+        expect(component.Document!.VisualAnnotationsByID).toEqual({});
+        const roomAfterUndo = JSON.parse(ReadWorkflowDraftMap(roomRoot)!) as WorkflowDraftDocument;
+        expect(roomAfterUndo.StepsByID['collab_c']?.Name).toBe('Collaborator Step C');
+        expect(roomAfterUndo.VisualAnnotationsByID).toEqual({});
+
+        // 4. Refresh (new persisted version) clears local undo/redo history.
+        component.AddVisualElement('sticky');
+        fixture.detectChanges();
+        expect(flowEditor.CanUndoDraft).toBe(true);
+        const refreshedDraft = ApplyWorkflowDraftOperation(component.Document!, {
+            ExpectedRevision: component.Document!.Revision,
+            Type: 'set_agent_fields',
+            Changes: { Description: 'Server refresh description' },
+        });
+        session.Latest.mockResolvedValueOnce({
+            VersionID: 'v2-refresh',
+            Number: 2,
+            Draft: refreshedDraft,
+            Published: false,
+            AgentID: null,
+            Configuration: null,
+        });
+        await component.Refresh();
+        fixture.detectChanges();
+        expect(flowEditor.CanUndoDraft).toBe(false);
+        expect(flowEditor.CanRedoDraft).toBe(false);
+
+        // 5. Conflict resolution clears local undo/redo history.
+        component.Rename('Local Conflict Title');
+        fixture.detectChanges();
+        expect(flowEditor.CanUndoDraft).toBe(true);
+        const conflictingRemote = ApplyWorkflowDraftOperation(refreshedDraft, {
+            ExpectedRevision: refreshedDraft.Revision,
+            Type: 'set_agent_fields',
+            Changes: { Name: 'Remote Conflict Title' },
+        });
+        remote.next(JSON.stringify(conflictingRemote));
+        fixture.detectChanges();
+        expect(component.Conflict).not.toBeNull();
+        component.Resolve(true);
+        fixture.detectChanges();
+        expect(flowEditor.CanUndoDraft).toBe(false);
+        expect(flowEditor.CanRedoDraft).toBe(false);
     });
 });

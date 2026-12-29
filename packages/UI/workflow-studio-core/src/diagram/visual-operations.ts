@@ -157,7 +157,9 @@ function applySingleVisualOperation(
                 ...(accentToken ? { AccentToken: accentToken } : {}),
             };
             candidate.VisualAnnotationsByID[annId] = row;
-            const issues = ValidateWorkflowVisualRoots(candidate, { StrictReferences: true }).filter((i) => i.Severity === 'error');
+            const issues = ValidateWorkflowVisualRoots(candidate, { StrictReferences: false }).filter(
+                (i) => i.Severity === 'error' || (i.Code === 'OrphanVisualAnchor' && i.Key === annId),
+            );
             if (issues.length > 0) {
                 throw new Error(issues[0]!.Message);
             }

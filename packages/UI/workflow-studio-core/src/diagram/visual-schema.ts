@@ -641,6 +641,24 @@ export function NormalizeWorkflowVisualContainers(draft: WorkflowDraftDocument):
     };
 }
 
+/**
+ * Returns a cloned `WorkflowDraftDocument` with all five optional lifted visual roots
+ * explicitly materialized (`VisualNodesByID`, `VisualEdgesByID`, `VisualGroupsByID`,
+ * `VisualAnnotationsByID`, `VisualSettings`) so modern collaboration writers never
+ * trip the legacy preserve-on-absence rule when undoing or deleting the first visual edit (§2.4.3).
+ */
+export function WithNormalizedWorkflowVisualRoots(draft: WorkflowDraftDocument): WorkflowDraftDocument {
+    const visuals = NormalizeWorkflowVisualContainers(draft);
+    return {
+        ...draft,
+        VisualNodesByID: visuals.VisualNodesByID,
+        VisualEdgesByID: visuals.VisualEdgesByID,
+        VisualGroupsByID: visuals.VisualGroupsByID,
+        VisualAnnotationsByID: visuals.VisualAnnotationsByID,
+        VisualSettings: visuals.VisualSettings,
+    };
+}
+
 /** Type guard confirming a value is a structurally valid `WorkflowDiagramOverlay`. */
 export function IsWorkflowDiagramOverlay(value: unknown): value is WorkflowDiagramOverlay {
     return !ValidateWorkflowDiagramOverlay(value).some((issue) => issue.Severity === 'error');

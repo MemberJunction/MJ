@@ -165,6 +165,23 @@ export class DiagramCanvasComponent implements AfterViewInit, OnDestroy {
     }
   }
 
+  /**
+   * Resets controlled undo/redo history in the underlying L1 canvas controller when switching
+   * sessions, refreshing versions, resolving conflicts, or rebasing (§2.4.2).
+   */
+  public ResetControlledHistory(document?: DiagramDocument): void {
+    const next = document ?? this._document;
+    this._document = next;
+    this.lastEmittedDocument = next;
+    if (this.controller && !this.controller.IsDestroyed) {
+      this.controller.SetDocument(next, {
+        PreserveHistory: false,
+        AutoFit: this._autoFitOnDocumentChange,
+      });
+      this.cdr.markForCheck();
+    }
+  }
+
   private _controlled = false;
   @Input()
   public get Controlled(): boolean {

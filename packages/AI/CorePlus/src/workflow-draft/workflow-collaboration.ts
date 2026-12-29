@@ -2,6 +2,7 @@ import {
     CanonicalWorkflowJSON,
     HasWorkflowDraftSchema,
     ReconcileLegacyWorkflowGeometry,
+    WithNormalizedWorkflowVisualRoots,
     WORKFLOW_VISUAL_ROOT_KEYS,
     type WorkflowDraftDocument,
     type WorkflowObject,
@@ -19,11 +20,27 @@ export function ParseWorkflowDraftContent(content: string): (WorkflowDraftDocume
     }
 }
 
+/**
+ * Serializes a Workflow draft for modern collaboration writers (`SetContent`,
+ * `AdoptOutOfBandCommittedContent`, and undo/redo checkpoints) with all five lifted
+ * visual roots explicitly materialized so undoing or deleting the first visual edit
+ * clears entries in the Yjs room while legacy partial writes omitting roots still
+ * preserve existing visuals (§2.4.3).
+ */
+export function SerializeWorkflowDraftForCollaboration(draft: WorkflowDraftDocument): string {
+    return JSON.stringify(WithNormalizedWorkflowVisualRoots(draft));
+}
+
 /** Y.Map and an imported publication receipt can enumerate the same draft fields in different orders. */
 export function AreWorkflowDraftContentsEqual(left: string, right: string): boolean {
     const first = ParseWorkflowDraftContent(left);
     const second = ParseWorkflowDraftContent(right);
-    return first !== null && second !== null && CanonicalWorkflowJSON(first) === CanonicalWorkflowJSON(second);
+    return (
+        first !== null &&
+        second !== null &&
+        CanonicalWorkflowJSON(WithNormalizedWorkflowVisualRoots(first)) ===
+            CanonicalWorkflowJSON(WithNormalizedWorkflowVisualRoots(second))
+    );
 }
 
 /** Minimal Y.Map surface. Both hosts supply their own Yjs constructor to preserve type identity. */

@@ -543,4 +543,69 @@ describe('Workflow diagram projection, TB layout, visual ops, and flowchart conv
         expect(sceneCallout.Paths[0]?.Fill).not.toBe(scenePlain.Paths[0]?.Fill);
         expect(sceneCallout.Paths[0]?.Stroke).not.toBe(scenePlain.Paths[0]?.Stroke);
     });
+
+    it('allows adding, moving, and editing annotations in a draft containing orphan node/edge overlay rows while enforcing strict anchors on the written note (F-3)', () => {
+        let draft = createIcfWorkflow();
+        draft.VisualNodesByID = {
+            '44444444-4444-4444-8444-444444444444': { Position: { X: 200, Y: 200 } },
+        };
+        draft.VisualEdgesByID = {
+            '55555555-5555-4555-8555-555555555555': { Routing: 'curved' },
+        };
+        draft.VisualAnnotationsByID = {
+            'note-claire': {
+                ID: 'note-claire',
+                Kind: 'sticky',
+                Text: 'Initial Claire reminder',
+                Position: { X: 400, Y: 60 },
+                Size: { Width: 180, Height: 90 },
+            },
+        };
+
+        // Editing an existing sticky note succeeds despite the unrelated orphan VisualNodesByID/VisualEdgesByID rows.
+        draft = ApplyWorkflowVisualOperation(draft, {
+            ExpectedRevision: draft.Revision,
+            Type: 'upsert_visual_annotation',
+            AnnotationID: 'note-claire',
+            Annotation: {
+                Kind: 'sticky',
+                Text: 'Updated Claire reminder',
+                Position: { X: 440, Y: 96 },
+                Size: { Width: 200, Height: 100 },
+                Anchor: { Kind: 'step', ElementID: 'intake' },
+            },
+        });
+        expect(draft.VisualAnnotationsByID?.['note-claire']?.Text).toBe('Updated Claire reminder');
+        expect(draft.VisualAnnotationsByID?.['note-claire']?.Position).toEqual({ X: 440, Y: 96 });
+
+        // Adding a brand-new note also succeeds.
+        draft = ApplyWorkflowVisualOperation(draft, {
+            ExpectedRevision: draft.Revision,
+            Type: 'upsert_visual_annotation',
+            AnnotationID: 'note-new',
+            Annotation: {
+                Kind: 'callout',
+                Text: 'ICF compliance check',
+                Position: { X: 440, Y: 220 },
+                Size: { Width: 200, Height: 90 },
+            },
+        });
+        expect(draft.VisualAnnotationsByID?.['note-new']?.Text).toBe('ICF compliance check');
+
+        // Strict reference validation STILL rejects an invalid anchor on the annotation being written.
+        expect(() =>
+            ApplyWorkflowVisualOperation(draft, {
+                ExpectedRevision: draft.Revision,
+                Type: 'upsert_visual_annotation',
+                AnnotationID: 'note-bad-anchor',
+                Annotation: {
+                    Kind: 'sticky',
+                    Text: 'Broken anchor',
+                    Position: { X: 440, Y: 340 },
+                    Size: { Width: 180, Height: 90 },
+                    Anchor: { Kind: 'step', ElementID: '44444444-4444-4444-8444-444444444444' },
+                },
+            }),
+        ).toThrow(/anchor references missing step/i);
+    });
 });

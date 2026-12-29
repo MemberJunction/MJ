@@ -1,5 +1,7 @@
 import {
+  ApplyWorkflowDraftHistoryTransition,
   ApplyWorkflowDraftOperation,
+  WithNormalizedWorkflowVisualRoots,
   type WorkflowDiagramOverlay,
   type WorkflowDraftDocument,
 } from '@memberjunction/workflow-studio-core';
@@ -64,6 +66,11 @@ import {
 
 /** View mode for the agent editor: Canvas ('diagram'), synchronized Split Playbook ('split'), or Playbook ('list'). */
 export type AgentEditorViewMode = 'diagram' | 'split' | 'list';
+
+interface DraftHistoryEntry {
+  Before: WorkflowDraftDocument;
+  After: WorkflowDraftDocument;
+}
 
 /**
  * Generates a unique Decision step key among existing flow steps.
@@ -175,28 +182,66 @@ export class FlowAgentEditorComponent extends BaseAngularComponent implements On
 
   private static readonly MAX_DRAFT_HISTORY_ENTRIES = 100; // Matches diagram-core history depth bound
 
+  private readonly fallbackDraftSessionKey = 'draft:' + crypto.randomUUID();
   private draft: WorkflowDraftDocument | null = null;
+  private _draftSessionKeyInput: string | null = null;
   private draftSessionKey: string | null = null;
-  private draftUndoStack: WorkflowDraftDocument[] = [];
-  private draftRedoStack: WorkflowDraftDocument[] = [];
-  private isApplyingHistoryTransition = false;
+  private draftUndoStack: DraftHistoryEntry[] = [];
+  private draftRedoStack: DraftHistoryEntry[] = [];
   private pendingMixedNodePositions: Map<string, DiagramPoint> | null = null;
   private presence: string | null = null;
   private statuses: Record<string, string> | null = null;
   private studioMode: 'simple' | 'pro' = 'simple';
+
+  /**
+   * Optional artifact/session key isolating local draft undo/redo history across drafts
+   * (especially unsaved new drafts whose `Base.AgentID` is undefined, §2.4.2).
+   */
+  @Input()
+  public set DraftSessionKey(value: string | null) {
+    const normalized = value?.trim() || null;
+    if (normalized === this._draftSessionKeyInput) return;
+    this._draftSessionKeyInput = normalized;
+    const nextKey = this.resolveDraftSessionKey(this.draft);
+    if (nextKey !== this.draftSessionKey) {
+      this.draftSessionKey = nextKey;
+      this.ClearDraftHistory();
+    }
+  }
+  public get DraftSessionKey(): string | null {
+    return this._draftSessionKeyInput;
+  }
+
+  private resolveDraftSessionKey(doc: WorkflowDraftDocument | null): string | null {
+    if (!doc) return null;
+    if (this._draftSessionKeyInput) return this._draftSessionKeyInput;
+    if (doc.Base.AgentID) return `agent:${doc.Base.AgentID.toLowerCase()}`;
+    return this.fallbackDraftSessionKey;
+  }
+
   @Input() public set DraftDocument(doc: WorkflowDraftDocument | null) {
     if (doc === this.draft) return;
-    const nextSessionKey = doc ? (doc.Base.AgentID ?? '__new_workflow_draft__') : null;
-    if (nextSessionKey !== this.draftSessionKey) {
+    const nextSessionKey = this.resolveDraftSessionKey(doc);
+    const sessionChanged = nextSessionKey !== this.draftSessionKey;
+    if (sessionChanged) {
       this.draftUndoStack = [];
       this.draftRedoStack = [];
       this.draftSessionKey = nextSessionKey;
-    } else if (this.draft && doc && !this.isApplyingHistoryTransition) {
-      this.recordDraftUndoSnapshot(this.draft, doc);
     }
+    // Never record parent-bound DraftDocument changes (remote room merges, refreshes, agent edits)
+    // onto the local undo stack (§2.4.2). Local edits are recorded explicitly via emitDraft / RecordLocalDraftEdit.
     this.draft = doc;
-    if (doc) this.drawDraft();
-    else {
+    if (doc) {
+      this.drawDraft();
+      if (this.diagramDocument && this.diagramCanvas) {
+        this.diagramCanvas.LayoutDirection = this.EffectiveLayoutDirection;
+        if (sessionChanged) {
+          this.diagramCanvas.ResetControlledHistory(this.diagramDocument);
+        } else {
+          this.diagramCanvas.ApplyControlledDocument(this.diagramDocument, 'none');
+        }
+      }
+    } else {
       this.nodes = [];
       this.connections = [];
       this.diagramDocument = null;
@@ -206,6 +251,63 @@ export class FlowAgentEditorComponent extends BaseAngularComponent implements On
   public get DraftDocument(): WorkflowDraftDocument | null { return this.draft; }
   public get CanUndoDraft(): boolean { return this.draftUndoStack.length > 0; }
   public get CanRedoDraft(): boolean { return this.draftRedoStack.length > 0; }
+
+  /**
+   * Records a local user edit authored outside the canvas (e.g. Studio toolbar or inspector)
+   * onto the selective local undo stack and keeps the controlled canvas toolbar synced (§2.4.2).
+   */
+  public RecordLocalDraftEdit(before: WorkflowDraftDocument, after: WorkflowDraftDocument): void {
+    if (!this.EditMode || before === after) return;
+    const nextKey = this.resolveDraftSessionKey(after);
+    if (nextKey !== this.draftSessionKey) {
+      this.draftSessionKey = nextKey;
+      this.draftUndoStack = [];
+      this.draftRedoStack = [];
+    }
+    this.recordDraftUndoSnapshot(before, after);
+    this.draft = after;
+    this.drawDraft();
+    if (this.diagramDocument && this.diagramCanvas) {
+      this.diagramCanvas.LayoutDirection = this.EffectiveLayoutDirection;
+      this.diagramCanvas.ApplyControlledDocument(this.diagramDocument, 'record');
+    }
+    this.cdr.markForCheck();
+  }
+
+  /**
+   * Applies an external/remote draft update (room merge, agent edit, suggestion accept) without
+   * recording it onto local undo/redo history (§2.4.2).
+   */
+  public SyncExternalDraft(doc: WorkflowDraftDocument): void {
+    const nextKey = this.resolveDraftSessionKey(doc);
+    const sessionChanged = nextKey !== this.draftSessionKey;
+    if (sessionChanged) {
+      this.draftSessionKey = nextKey;
+      this.draftUndoStack = [];
+      this.draftRedoStack = [];
+    }
+    this.draft = doc;
+    this.drawDraft();
+    if (this.diagramDocument && this.diagramCanvas) {
+      this.diagramCanvas.LayoutDirection = this.EffectiveLayoutDirection;
+      if (sessionChanged) {
+        this.diagramCanvas.ResetControlledHistory(this.diagramDocument);
+      } else {
+        this.diagramCanvas.ApplyControlledDocument(this.diagramDocument, 'none');
+      }
+    }
+    this.cdr.markForCheck();
+  }
+
+  /** Clears local draft undo/redo stacks and resets canvas toolbar history on refresh, conflict resolution, rebase, publish, or session switch (§2.4.2). */
+  public ClearDraftHistory(): void {
+    this.draftUndoStack = [];
+    this.draftRedoStack = [];
+    if (this.diagramDocument && this.diagramCanvas) {
+      this.diagramCanvas.ResetControlledHistory(this.diagramDocument);
+    }
+    this.cdr.markForCheck();
+  }
   @Input() public set StudioMode(value: 'simple' | 'pro') { this.studioMode = value; this.drawDraft(); }
   public get StudioMode(): 'simple' | 'pro' { return this.studioMode; }
   @Input() public set ActivePresenceStepID(id: string | null) { this.presence = id; this.drawDraft(); }
@@ -370,24 +472,36 @@ export class FlowAgentEditorComponent extends BaseAngularComponent implements On
     this.AnnotationSelected.emit(args.AnnotationID);
   }
 
-  /** Undoes the last draft mutation (visual or executable) in controlled mode (F-5). */
+  /** Selectively undoes the last local draft mutation while preserving concurrent collaborator/agent additions (§2.4.2). */
   public UndoDraft(): boolean {
     if (!this.draft || !this.IsEditingActive || this.draftUndoStack.length === 0) return false;
-    const previous = this.draftUndoStack.pop()!;
-    this.draftRedoStack.push(structuredClone(this.draft));
-    const restored = structuredClone(previous);
-    restored.Revision = this.draft.Revision + 1;
+    const entry = this.draftUndoStack.pop()!;
+    const restored = ApplyWorkflowDraftHistoryTransition(this.draft, entry.After, entry.Before);
+    if (!restored) {
+      if (this.draftUndoStack.length === 0 && this.draftRedoStack.length === 0) {
+        this.diagramCanvas?.ResetControlledHistory(this.diagramDocument ?? undefined);
+      }
+      this.cdr.markForCheck();
+      return false;
+    }
+    this.draftRedoStack.push(entry);
     this.emitDraft(restored, 'undo');
     return true;
   }
 
-  /** Redoes the last undone draft mutation in controlled mode (F-5). */
+  /** Selectively redoes the last undone local draft mutation while preserving concurrent collaborator/agent additions (§2.4.2). */
   public RedoDraft(): boolean {
     if (!this.draft || !this.IsEditingActive || this.draftRedoStack.length === 0) return false;
-    const next = this.draftRedoStack.pop()!;
-    this.draftUndoStack.push(structuredClone(this.draft));
-    const restored = structuredClone(next);
-    restored.Revision = this.draft.Revision + 1;
+    const entry = this.draftRedoStack.pop()!;
+    const restored = ApplyWorkflowDraftHistoryTransition(this.draft, entry.Before, entry.After);
+    if (!restored) {
+      if (this.draftUndoStack.length === 0 && this.draftRedoStack.length === 0) {
+        this.diagramCanvas?.ResetControlledHistory(this.diagramDocument ?? undefined);
+      }
+      this.cdr.markForCheck();
+      return false;
+    }
+    this.draftUndoStack.push(entry);
     this.emitDraft(restored, 'redo');
     return true;
   }
@@ -538,7 +652,10 @@ export class FlowAgentEditorComponent extends BaseAngularComponent implements On
 
   private recordDraftUndoSnapshot(previous: WorkflowDraftDocument, next: WorkflowDraftDocument): void {
     if (previous === next || previous.Revision === next.Revision) return;
-    this.draftUndoStack.push(structuredClone(previous));
+    this.draftUndoStack.push({
+      Before: WithNormalizedWorkflowVisualRoots(structuredClone(previous)),
+      After: WithNormalizedWorkflowVisualRoots(structuredClone(next)),
+    });
     if (this.draftUndoStack.length > FlowAgentEditorComponent.MAX_DRAFT_HISTORY_ENTRIES) {
       this.draftUndoStack.shift();
     }
@@ -564,16 +681,11 @@ export class FlowAgentEditorComponent extends BaseAngularComponent implements On
     if (historyAction === 'record' && this.draft) {
       this.recordDraftUndoSnapshot(this.draft, doc);
     }
-    this.isApplyingHistoryTransition = historyAction !== 'record';
-    try {
-      this.draft = doc;
-      this.drawDraft();
-      if (this.diagramDocument && this.diagramCanvas) {
-        this.diagramCanvas.LayoutDirection = this.EffectiveLayoutDirection;
-        this.diagramCanvas.ApplyControlledDocument(this.diagramDocument, historyAction);
-      }
-    } finally {
-      this.isApplyingHistoryTransition = false;
+    this.draft = doc;
+    this.drawDraft();
+    if (this.diagramDocument && this.diagramCanvas) {
+      this.diagramCanvas.LayoutDirection = this.EffectiveLayoutDirection;
+      this.diagramCanvas.ApplyControlledDocument(this.diagramDocument, historyAction);
     }
     this.DraftDocumentChange.emit(doc);
     this.cdr.markForCheck();
@@ -1633,6 +1745,24 @@ export class FlowAgentEditorComponent extends BaseAngularComponent implements On
     this.loadViewPreferences();
   }
 
+  private readStoredLayoutDirection(): FlowLayoutDirection | null {
+    let raw: string | undefined;
+    try {
+      raw = UserInfoEngine.Instance.GetSetting(FlowAgentEditorComponent.PREF_KEY);
+    } catch {
+      return null;
+    }
+    if (!raw) return null;
+    try {
+      const prefs = JSON.parse(raw) as { layoutDirection?: FlowLayoutDirection };
+      return prefs.layoutDirection === 'horizontal' || prefs.layoutDirection === 'vertical'
+        ? prefs.layoutDirection
+        : null;
+    } catch {
+      return null;
+    }
+  }
+
   private loadViewPreferences(): void {
     let raw: string | undefined;
     try {
@@ -1652,8 +1782,9 @@ export class FlowAgentEditorComponent extends BaseAngularComponent implements On
         if (prefs.grid != null) this.prefShowGrid = prefs.grid;
         if (prefs.minimap != null) this.prefShowMinimap = prefs.minimap;
         if (prefs.legend != null) this.prefShowLegend = prefs.legend;
-        // Never overwrite draft direction when a Workflow draft is open (§5.3).
-        if (!this.draft && (prefs.layoutDirection === 'horizontal' || prefs.layoutDirection === 'vertical')) {
+        // Always load stored layoutDirection so toggling other view prefs while a draft is open
+        // never clobbers the user's saved classic preference; EffectiveLayoutDirection already ignores it for drafts (§5.3).
+        if (prefs.layoutDirection === 'horizontal' || prefs.layoutDirection === 'vertical') {
           this.prefLayoutDirection = prefs.layoutDirection;
         }
         if (prefs.routingStyle === 'orthogonal' || prefs.routingStyle === 'curved') {
@@ -1666,11 +1797,15 @@ export class FlowAgentEditorComponent extends BaseAngularComponent implements On
   }
 
   private saveViewPreferences(): void {
+    // Carry any stored classic layoutDirection through unchanged while a Workflow draft is open (§5.3).
+    const layoutDirection = this.draft
+      ? (this.readStoredLayoutDirection() ?? this.prefLayoutDirection)
+      : this.prefLayoutDirection;
     const prefs = JSON.stringify({
       grid: this.prefShowGrid,
       minimap: this.prefShowMinimap,
       legend: this.prefShowLegend,
-      layoutDirection: this.prefLayoutDirection,
+      layoutDirection,
       routingStyle: this.prefRoutingStyle
     });
     // Fire-and-forget — preference save errors are non-critical

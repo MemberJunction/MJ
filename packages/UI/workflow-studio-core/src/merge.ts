@@ -1,7 +1,8 @@
 import { CloneDiagramValue } from '@memberjunction/diagram-core';
 import { CanonicalWorkflowJSON, ComputeWorkflowDraftDiff } from './diff.js';
 import { ReconcileLegacyWorkflowGeometry, SyncWorkflowVisualMirrorsInPlace } from './diagram/visual-geometry.js';
-import { NormalizeWorkflowVisualContainers } from './diagram/visual-schema.js';
+import { ResolveWorkflowVisualKey } from './diagram/visual-identity.js';
+import { NormalizeWorkflowVisualContainers, WithNormalizedWorkflowVisualRoots } from './diagram/visual-schema.js';
 import { DetectWorkflowDraftConflicts } from './operations.js';
 import { HasWorkflowDraftSchema } from './validate.js';
 import type { WorkflowDraftChange, WorkflowDraftDocument, WorkflowObject, WorkflowValue } from './types.js';
@@ -26,6 +27,77 @@ function normalizeDraftForComparison(draft: WorkflowDraftDocument): WorkflowObje
     cloned.VisualAnnotationsByID = toWorkflowObj(visuals.VisualAnnotationsByID);
     cloned.VisualSettings = toWorkflowObj(visuals.VisualSettings);
     return cloned;
+}
+
+function hasNonEmptyWaypoints(value: WorkflowValue | undefined): boolean {
+    if (!value || typeof value !== 'object' || Array.isArray(value)) return false;
+    const waypoints = (value as WorkflowObject).Waypoints;
+    return Array.isArray(waypoints) && waypoints.length > 0;
+}
+
+function hasObjectProperty(value: WorkflowValue | undefined, property: string): boolean {
+    if (!value || typeof value !== 'object' || Array.isArray(value)) return false;
+    return (value as WorkflowObject)[property] !== undefined;
+}
+
+function clearPathPointsMirror(target: WorkflowObject, pathKey: string): void {
+    const pathsSection = target.PathsByID;
+    if (!pathsSection || typeof pathsSection !== 'object' || Array.isArray(pathsSection)) return;
+    const pathsMap = pathsSection as Record<string, WorkflowValue>;
+    const resolvedKey = ResolveWorkflowVisualKey(pathsMap, pathKey);
+    if (!resolvedKey) return;
+    const pathRow = pathsMap[resolvedKey];
+    if (pathRow && typeof pathRow === 'object' && !Array.isArray(pathRow)) {
+        delete (pathRow as WorkflowObject).PathPoints;
+    }
+}
+
+function clearStepGeometryMirrors(
+    target: WorkflowObject,
+    stepKey: string,
+    fields: readonly ('PositionX' | 'PositionY' | 'Width' | 'Height')[],
+): void {
+    const stepsSection = target.StepsByID;
+    if (!stepsSection || typeof stepsSection !== 'object' || Array.isArray(stepsSection)) return;
+    const stepsMap = stepsSection as Record<string, WorkflowValue>;
+    const resolvedKey = ResolveWorkflowVisualKey(stepsMap, stepKey);
+    if (!resolvedKey) return;
+    const stepRow = stepsMap[resolvedKey];
+    if (stepRow && typeof stepRow === 'object' && !Array.isArray(stepRow)) {
+        for (const field of fields) delete (stepRow as WorkflowObject)[field];
+    }
+}
+
+/**
+ * When a merged visual change clears or removes `Waypoints` (or node `Position`/`Size`),
+ * also clear the corresponding suppressed legacy mirror columns so stale coordinates or
+ * waypoints cannot re-emerge on projection after merge/rebase (§2.5.2, §2.5.3).
+ */
+function syncClearedVisualMirrors(target: WorkflowObject, change: WorkflowDraftChange): void {
+    const { Section, Key, Field, Before, After } = change;
+    if (Section === 'VisualEdgesByID') {
+        const clearedField =
+            Field === 'Waypoints' && (After === undefined || (Array.isArray(After) && After.length === 0));
+        const clearedRow = !Field && hasNonEmptyWaypoints(Before) && !hasNonEmptyWaypoints(After);
+        if (clearedField || clearedRow) {
+            clearPathPointsMirror(target, Key);
+        }
+        return;
+    }
+    if (Section === 'VisualNodesByID') {
+        const clearedPosition =
+            (Field === 'Position' && After === undefined) ||
+            (!Field && hasObjectProperty(Before, 'Position') && !hasObjectProperty(After, 'Position'));
+        if (clearedPosition) {
+            clearStepGeometryMirrors(target, Key, ['PositionX', 'PositionY']);
+        }
+        const clearedSize =
+            (Field === 'Size' && After === undefined) ||
+            (!Field && hasObjectProperty(Before, 'Size') && !hasObjectProperty(After, 'Size'));
+        if (clearedSize) {
+            clearStepGeometryMirrors(target, Key, ['Width', 'Height']);
+        }
+    }
 }
 
 /**
@@ -65,6 +137,7 @@ export function ApplyWorkflowDraftChange(target: WorkflowObject, change: Workflo
         const row = section[Key] as WorkflowObject;
         if (After === undefined) delete row[Field];
         else Object.defineProperty(row, Field, { value: CloneDiagramValue(After), writable: true, enumerable: true, configurable: true });
+        syncClearedVisualMirrors(target, change);
         return;
     }
 
@@ -90,6 +163,7 @@ export function ApplyWorkflowDraftChange(target: WorkflowObject, change: Workflo
 
     if (After === undefined) delete section[Key];
     else Object.defineProperty(section, Key, { value: CloneDiagramValue(After), writable: true, enumerable: true, configurable: true });
+    syncClearedVisualMirrors(target, change);
 }
 
 /**
@@ -125,4 +199,76 @@ export function MergeWorkflowDrafts(
     merged.Revision = Math.max(reconciledLocal.Revision, reconciledRemote.Revision) + 1;
     if (!HasWorkflowDraftSchema(merged)) return null;
     return merged;
+}
+
+function restorePreOverlayLegacyMirrors(
+    base: WorkflowDraftDocument,
+    target: WorkflowDraftDocument,
+    merged: WorkflowDraftDocument,
+): void {
+    for (const [stepKey, step] of Object.entries(merged.StepsByID)) {
+        const targetStep = target.StepsByID[stepKey];
+        if (!targetStep) continue;
+        if (
+            base.VisualNodesByID?.[stepKey]?.Position !== undefined &&
+            target.VisualNodesByID?.[stepKey]?.Position === undefined &&
+            merged.VisualNodesByID?.[stepKey]?.Position === undefined
+        ) {
+            if (targetStep.PositionX !== undefined) step.PositionX = targetStep.PositionX;
+            if (targetStep.PositionY !== undefined) step.PositionY = targetStep.PositionY;
+        }
+        if (
+            base.VisualNodesByID?.[stepKey]?.Size !== undefined &&
+            target.VisualNodesByID?.[stepKey]?.Size === undefined &&
+            merged.VisualNodesByID?.[stepKey]?.Size === undefined
+        ) {
+            if (targetStep.Width !== undefined) step.Width = targetStep.Width;
+            if (targetStep.Height !== undefined) step.Height = targetStep.Height;
+        }
+    }
+    for (const [pathKey, path] of Object.entries(merged.PathsByID)) {
+        const targetPath = target.PathsByID[pathKey];
+        if (!targetPath) continue;
+        if (
+            Boolean(base.VisualEdgesByID?.[pathKey]?.Waypoints?.length) &&
+            !target.VisualEdgesByID?.[pathKey]?.Waypoints?.length &&
+            !merged.VisualEdgesByID?.[pathKey]?.Waypoints?.length &&
+            targetPath.PathPoints !== undefined
+        ) {
+            path.PathPoints = targetPath.PathPoints;
+        }
+    }
+}
+
+/**
+ * Applies a selective local undo or redo transition (`fromState -> toState`) onto `current`
+ * via three-way merge so concurrent collaborator or Agent Manager additions are preserved
+ * and remote deletions/conflicts are never silently overwritten (§2.4.2).
+ * Always returns explicit normalized visual roots so undoing the first visual edit reaches
+ * the collaboration room cleanly (§2.4.3).
+ */
+export function ApplyWorkflowDraftHistoryTransition(
+    current: WorkflowDraftDocument,
+    fromState: WorkflowDraftDocument,
+    toState: WorkflowDraftDocument,
+): WorkflowDraftDocument | null {
+    const base = WithNormalizedWorkflowVisualRoots(CloneDiagramValue(fromState));
+    const target = WithNormalizedWorkflowVisualRoots(CloneDiagramValue(toState));
+    const live = WithNormalizedWorkflowVisualRoots(CloneDiagramValue(current));
+
+    if (ComputeWorkflowDraftDiff(base, target).length === 0) return null;
+    if (CanonicalWorkflowJSON(base.Base) !== CanonicalWorkflowJSON(live.Base)) return null;
+
+    if (ComputeWorkflowDraftDiff(base, live).length === 0) {
+        const restored = WithNormalizedWorkflowVisualRoots(CloneDiagramValue(toState));
+        restored.Revision = live.Revision + 1;
+        return restored;
+    }
+
+    const merged = MergeWorkflowDrafts(base, target, live);
+    if (!merged) return null;
+    restorePreOverlayLegacyMirrors(base, target, merged);
+    const normalized = WithNormalizedWorkflowVisualRoots(merged);
+    normalized.Revision = Math.max(normalized.Revision, live.Revision + 1);
+    return normalized;
 }

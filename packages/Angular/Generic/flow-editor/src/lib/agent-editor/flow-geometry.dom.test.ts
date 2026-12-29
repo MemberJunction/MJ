@@ -4,6 +4,7 @@ import { TestBed } from '@angular/core/testing';
 import { describe, expect, it, vi, afterEach } from 'vitest';
 import { UserInfoEngine, type MJAIAgentStepEntity } from '@memberjunction/core-entities';
 import {
+  ApplyWorkflowDraftOperation,
   CreateWorkflowDraft,
   type WorkflowDiagramOverlay,
   type WorkflowDraftDocument,
@@ -443,5 +444,167 @@ describe('FlowAgentEditor unified geometry, TB preference isolation, and decorat
     undoBtn().click();
     fixture.detectChanges();
     expect(Object.keys(comp.DraftDocument!.StepsByID).length).toBe(stepCountBeforeDup);
+  });
+
+  it('performs selective local undo preserving collaborator steps, excludes parent-bound remote edits, refuses remote deletion restores, and isolates stacks by DraftSessionKey (F-1)', () => {
+    vi.spyOn(UserInfoEngine.Instance, 'GetSetting').mockReturnValue(undefined);
+
+    TestBed.configureTestingModule({
+      imports: [
+        CommonModule,
+        DiagramCanvasComponent,
+        StubLoadingComponent,
+        StubAlertComponent,
+        StubStepListComponent,
+        StubFlowEditorComponent,
+        StubAgentPropertiesPanelComponent,
+      ],
+      declarations: [FlowAgentEditorComponent],
+    });
+
+    const fixture = TestBed.createComponent(FlowAgentEditorComponent);
+    const comp = fixture.componentInstance;
+    const initial = createDraftFixture();
+    const emitted: WorkflowDraftDocument[] = [];
+    comp.DraftDocumentChange.subscribe((next) => emitted.push(next));
+
+    fixture.componentRef.setInput('DraftSessionKey', 'artifact:new-draft-a');
+    fixture.componentRef.setInput('DraftDocument', initial);
+    fixture.componentRef.setInput('EditMode', true);
+    fixture.detectChanges();
+
+    const root: HTMLElement = fixture.nativeElement;
+    const undoBtn = () => root.querySelector<HTMLButtonElement>('[data-tool-id="undo"]')!;
+
+    // 1. Remote parent-bound edit alone (no local edits) MUST NOT enable UndoDraft or toolbar undo.
+    const remoteStepBeforeLocal = ApplyWorkflowDraftOperation(initial, {
+      ExpectedRevision: initial.Revision,
+      Type: 'add_step',
+      StepID: 'remote_audit',
+      Step: { Name: 'Remote Audit', StepType: 'Human', StartingStep: false },
+    });
+    fixture.componentRef.setInput('DraftDocument', remoteStepBeforeLocal);
+    fixture.detectChanges();
+    expect(comp.CanUndoDraft).toBe(false);
+    expect(undoBtn().disabled).toBe(true);
+    expect(comp.UndoDraft()).toBe(false);
+
+    // 2. Local user adds a sticky note; then collaborator adds step 'collab_c' via parent binding.
+    comp.AddDecorativeElement('sticky');
+    fixture.detectChanges();
+    expect(comp.CanUndoDraft).toBe(true);
+    expect(undoBtn().disabled).toBe(false);
+    const afterNote = comp.DraftDocument!;
+    const addedNoteID = Object.keys(afterNote.VisualAnnotationsByID ?? {})[0]!;
+    expect(addedNoteID).toBeTruthy();
+
+    const mergedWithCollab = ApplyWorkflowDraftOperation(afterNote, {
+      ExpectedRevision: afterNote.Revision,
+      Type: 'add_step',
+      StepID: 'collab_c',
+      Step: { Name: 'Collaborator Step C', StepType: 'Human', StartingStep: false },
+    });
+    fixture.componentRef.setInput('DraftDocument', mergedWithCollab);
+    fixture.detectChanges();
+
+    // 3. Pressing UndoDraft removes ONLY the local sticky note, preserves collaborator's 'collab_c',
+    // and normalizes all five lifted visual roots for the collaboration room (F-1 + F-4).
+    expect(comp.UndoDraft()).toBe(true);
+    fixture.detectChanges();
+    expect(comp.DraftDocument!.StepsByID['collab_c']?.Name).toBe('Collaborator Step C');
+    expect(comp.DraftDocument!.StepsByID['remote_audit']?.Name).toBe('Remote Audit');
+    expect(comp.DraftDocument!.VisualAnnotationsByID).toEqual({});
+    expect(comp.CanUndoDraft).toBe(false);
+    expect(comp.CanRedoDraft).toBe(true);
+
+    // Redo restores the local sticky note while keeping collaborator's 'collab_c'.
+    expect(comp.RedoDraft()).toBe(true);
+    fixture.detectChanges();
+    expect(comp.DraftDocument!.StepsByID['collab_c']?.Name).toBe('Collaborator Step C');
+    expect(comp.DraftDocument!.VisualAnnotationsByID?.[addedNoteID]).toBeDefined();
+
+    // 4. Local user moves step 'decision', then collaborator DELETES 'decision': Undo MUST NOT silently restore it (§2.4.2).
+    const beforeLocalMove = comp.DraftDocument!;
+    const afterLocalMove = ApplyWorkflowDraftOperation(beforeLocalMove, {
+      ExpectedRevision: beforeLocalMove.Revision,
+      Type: 'update_step',
+      StepID: 'decision',
+      Changes: { Name: 'Local Rename Decision' },
+    });
+    comp.RecordLocalDraftEdit(beforeLocalMove, afterLocalMove);
+    fixture.detectChanges();
+    const afterRemoteDelete = ApplyWorkflowDraftOperation(afterLocalMove, {
+      ExpectedRevision: afterLocalMove.Revision,
+      Type: 'remove_step',
+      StepID: 'decision',
+    });
+    fixture.componentRef.setInput('DraftDocument', afterRemoteDelete);
+    fixture.detectChanges();
+    expect(comp.UndoDraft()).toBe(false);
+    expect(comp.DraftDocument!.StepsByID['decision']).toBeUndefined();
+
+    // 5. Switching DraftSessionKey between two unsaved new drafts (both Base.AgentID === undefined) resets history.
+    expect(comp.CanUndoDraft).toBe(true);
+    fixture.componentRef.setInput('DraftSessionKey', 'artifact:new-draft-b');
+    fixture.componentRef.setInput('DraftDocument', createDraftFixture());
+    fixture.detectChanges();
+    expect(comp.CanUndoDraft).toBe(false);
+    expect(comp.CanRedoDraft).toBe(false);
+  });
+
+  it('preserves stored horizontal layoutDirection in flow-editor/view-prefs when toggling grid, minimap, legend, or routing in a Workflow draft (F-5)', () => {
+    vi.spyOn(UserInfoEngine.Instance, 'GetSetting').mockReturnValue(
+      JSON.stringify({ layoutDirection: 'horizontal', grid: true, minimap: true, legend: false, routingStyle: 'orthogonal' }),
+    );
+    const setSettingSpy = vi.spyOn(UserInfoEngine.Instance, 'SetSettingDebounced').mockImplementation(() => {});
+
+    TestBed.configureTestingModule({
+      imports: [
+        CommonModule,
+        DiagramCanvasComponent,
+        StubLoadingComponent,
+        StubAlertComponent,
+        StubStepListComponent,
+        StubFlowEditorComponent,
+        StubAgentPropertiesPanelComponent,
+      ],
+      declarations: [FlowAgentEditorComponent],
+    });
+
+    const fixture = TestBed.createComponent(FlowAgentEditorComponent);
+    const comp = fixture.componentInstance;
+    fixture.componentRef.setInput('DraftDocument', createDraftFixture());
+    fixture.componentRef.setInput('EditMode', true);
+    fixture.detectChanges();
+
+    // Draft still defaults to TB vertical layout.
+    expect(comp.EffectiveWorkflowDirection).toBe('TB');
+    expect(comp.EffectiveLayoutDirection).toBe('vertical');
+
+    // Toggling grid, minimap, legend, and routing in a draft MUST carry layoutDirection: 'horizontal' unchanged.
+    comp['onGridPrefChanged'](false);
+    comp['onMinimapPrefChanged'](false);
+    comp['onLegendPrefChanged'](true);
+    comp['onRoutingStylePrefChanged']('curved');
+
+    expect(setSettingSpy).toHaveBeenCalledTimes(4);
+    for (const call of setSettingSpy.mock.calls) {
+      const saved = JSON.parse(String(call[1])) as { layoutDirection?: string };
+      expect(saved.layoutDirection).toBe('horizontal');
+    }
+    const lastSaved = JSON.parse(String(setSettingSpy.mock.calls[3]![1])) as {
+      grid: boolean;
+      minimap: boolean;
+      legend: boolean;
+      layoutDirection: string;
+      routingStyle: string;
+    };
+    expect(lastSaved).toEqual({
+      grid: false,
+      minimap: false,
+      legend: true,
+      layoutDirection: 'horizontal',
+      routingStyle: 'curved',
+    });
   });
 });

@@ -1,6 +1,8 @@
 import { describe, expect, it } from 'vitest';
 import {
+    ApplyWorkflowDraftHistoryTransition,
     ApplyWorkflowDraftOperation,
+    ApplyWorkflowEdgeGeometry,
     ApplyWorkflowNodeGeometry,
     ComputeWorkflowDraftDiff,
     CreateWorkflowDraft,
@@ -10,7 +12,7 @@ import {
     ValidateWorkflowDraftStructure,
     type WorkflowDraftDocument,
 } from '../index.js';
-import { ApplyWorkflowVisualOperation } from '../diagram/index.js';
+import { ApplyWorkflowVisualOperation, ProjectWorkflowToDiagram } from '../diagram/index.js';
 
 function createBaseDraft(): WorkflowDraftDocument {
     const draft = CreateWorkflowDraft({ Name: 'ICF Competition Judging' });
@@ -183,5 +185,112 @@ describe('Workflow visual roots wire contract, diff, merge, and delete paths (PR
         expect(merged!.StepsByID.intake.PositionX).toBe(320);
         expect(merged!.StepsByID.intake.Width).toBe(300);
         expect(merged!.StepsByID.jury.Name).toBe('ICF Jury Panel');
+    });
+
+    it('clears legacy PathPoints when relayout or edge edit clears Waypoints on one side of a merge (F-2)', () => {
+        let base = ApplyWorkflowNodeGeometry(createBaseDraft(), 'intake', { Position: { X: 100, Y: 60 } });
+        base = ApplyWorkflowNodeGeometry(base, 'jury', { Position: { X: 100, Y: 260 } });
+        base = ApplyWorkflowEdgeGeometry(base, 'to-jury', {
+            Waypoints: [
+                { X: 900, Y: 10 },
+                { X: 900, Y: 290 },
+            ],
+        });
+        expect(base.PathsByID['to-jury']?.PathPoints).toContain('900');
+
+        // Local switches direction TB -> LR with Relayout (clears Waypoints and PathPoints).
+        const local = ApplyWorkflowVisualOperation(base, {
+            ExpectedRevision: base.Revision,
+            Type: 'set_visual_direction',
+            Direction: 'LR',
+            Relayout: true,
+        });
+        expect(local.VisualEdgesByID?.['to-jury']?.Waypoints).toBeUndefined();
+        expect(local.PathsByID['to-jury']?.PathPoints).toBeUndefined();
+
+        // Remote edits only Agent.Description.
+        const remote = ApplyWorkflowDraftOperation(base, {
+            ExpectedRevision: base.Revision,
+            Type: 'set_agent_fields',
+            Changes: { Description: 'Updated ICF judging rubric description' },
+        });
+
+        // Both merge orders must keep PathPoints cleared and project zero stale (900,10)/(900,290) waypoints.
+        for (const merged of [MergeWorkflowDrafts(base, local, remote), MergeWorkflowDrafts(base, remote, local)]) {
+            expect(merged).not.toBeNull();
+            expect(merged!.VisualSettings?.Direction).toBe('LR');
+            expect(merged!.Agent.Description).toBe('Updated ICF judging rubric description');
+            expect(merged!.VisualEdgesByID?.['to-jury']?.Waypoints).toBeUndefined();
+            expect(merged!.PathsByID['to-jury']?.PathPoints).toBeUndefined();
+            const projected = ProjectWorkflowToDiagram(merged!, { SafeLabelsOnly: false });
+            const edge = projected.Edges.find((e) => e.ID === 'to-jury');
+            expect(edge?.Waypoints ?? []).not.toContainEqual({ X: 900, Y: 10 });
+            expect(edge?.Waypoints ?? []).not.toContainEqual({ X: 900, Y: 290 });
+        }
+
+        // Also cover field-level Waypoints removal when Routing remains on VisualEdgesByID.
+        const routedBase = ApplyWorkflowEdgeGeometry(base, 'to-jury', { Routing: 'curved' });
+        const clearedOnlyWaypoints = ApplyWorkflowEdgeGeometry(routedBase, 'to-jury', { Waypoints: null });
+        const remoteDesc = ApplyWorkflowDraftOperation(routedBase, {
+            ExpectedRevision: routedBase.Revision,
+            Type: 'set_agent_fields',
+            Changes: { Description: 'Curved routing description' },
+        });
+        const mergedRouted = MergeWorkflowDrafts(routedBase, clearedOnlyWaypoints, remoteDesc);
+        expect(mergedRouted).not.toBeNull();
+        expect(mergedRouted!.VisualEdgesByID?.['to-jury']?.Routing).toBe('curved');
+        expect(mergedRouted!.VisualEdgesByID?.['to-jury']?.Waypoints).toBeUndefined();
+        expect(mergedRouted!.PathsByID['to-jury']?.PathPoints).toBeUndefined();
+    });
+
+    it('applies selective undo/redo preserving concurrent collaborator steps and refusing remote deletion conflicts (F-1)', () => {
+        const before = createBaseDraft();
+        // Local adds first sticky note.
+        const afterNote = ApplyWorkflowVisualOperation(before, {
+            ExpectedRevision: before.Revision,
+            Type: 'upsert_visual_annotation',
+            AnnotationID: 'claire-note',
+            Annotation: {
+                Kind: 'sticky',
+                Text: 'Check anonymized scores',
+                Position: { X: 420, Y: 80 },
+                Size: { Width: 180, Height: 90 },
+            },
+        });
+        // Collaborator adds step 'certify' while note is present.
+        const currentWithCollab = ApplyWorkflowDraftOperation(afterNote, {
+            ExpectedRevision: afterNote.Revision,
+            Type: 'add_step',
+            StepID: 'certify',
+            Step: { Name: 'Issue Certificate', StepType: 'Human', StartingStep: false },
+        });
+
+        // Selective Undo removes 'claire-note', keeps collaborator's 'certify', and emits explicit visual roots.
+        const undone = ApplyWorkflowDraftHistoryTransition(currentWithCollab, afterNote, before);
+        expect(undone).not.toBeNull();
+        expect(undone!.StepsByID.certify?.Name).toBe('Issue Certificate');
+        expect(undone!.VisualAnnotationsByID).toEqual({});
+        expect(undone!.VisualNodesByID).toEqual({});
+        expect(undone!.Revision).toBe(currentWithCollab.Revision + 1);
+
+        // Selective Redo restores 'claire-note' while keeping 'certify'.
+        const redone = ApplyWorkflowDraftHistoryTransition(undone!, before, afterNote);
+        expect(redone).not.toBeNull();
+        expect(redone!.StepsByID.certify?.Name).toBe('Issue Certificate');
+        expect(redone!.VisualAnnotationsByID?.['claire-note']?.Text).toBe('Check anonymized scores');
+
+        // Refuses to silently restore a step deleted by another user (§2.4.2).
+        const localEditedJury = ApplyWorkflowDraftOperation(before, {
+            ExpectedRevision: before.Revision,
+            Type: 'update_step',
+            StepID: 'jury',
+            Changes: { Name: 'Blind Jury Review' },
+        });
+        const remoteDeletedJury = ApplyWorkflowDraftOperation(localEditedJury, {
+            ExpectedRevision: localEditedJury.Revision,
+            Type: 'remove_step',
+            StepID: 'jury',
+        });
+        expect(ApplyWorkflowDraftHistoryTransition(remoteDeletedJury, localEditedJury, before)).toBeNull();
     });
 });

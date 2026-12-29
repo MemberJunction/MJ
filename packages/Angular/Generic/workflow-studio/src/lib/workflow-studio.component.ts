@@ -1,4 +1,8 @@
-import { WORKFLOW_TRIGGER_INVOCATION_TYPES, type TaskGraphSpec } from '@memberjunction/ai-core-plus';
+import {
+    SerializeWorkflowDraftForCollaboration,
+    WORKFLOW_TRIGGER_INVOCATION_TYPES,
+    type TaskGraphSpec,
+} from '@memberjunction/ai-core-plus';
 import { ChangeDetectorRef, Component, ElementRef, EventEmitter, Input, Output, ViewChild, ViewEncapsulation, inject, type OnDestroy, type OnInit } from '@angular/core';
 import { BaseAngularComponent } from '@memberjunction/ng-base-types';
 import { SafeJSONParse, UUIDsEqual } from '@memberjunction/global';
@@ -20,6 +24,7 @@ import {
     ComputeWorkflowDraftDiff,
     MergeWorkflowDrafts,
     ValidateWorkflowDraftStructure,
+    WithNormalizedWorkflowVisualRoots,
     type WorkflowDraftChange,
     type WorkflowDraftDocument,
     type WorkflowDraftOperation,
@@ -240,8 +245,16 @@ export class WorkflowStudioComponent extends BaseAngularComponent implements OnI
     private loadedSuggestions: WorkflowVisualSuggestionItem[] = [];
     private currentRevisionHash: string | undefined = undefined;
     private revisionHashToken = 0;
+    private readonly fallbackDraftHistoryKey = 'studio:' + crypto.randomUUID();
 
     @ViewChild(FlowAgentEditorComponent) private flowEditor?: FlowAgentEditorComponent;
+
+    /** Unique session key isolating local undo/redo stacks per artifact/draft (§2.4.2). */
+    public get DraftHistoryKey(): string {
+        if (this.ArtifactID) return `artifact:${this.ArtifactID.toLowerCase()}`;
+        if (this.Document?.Base.AgentID) return `agent:${this.Document.Base.AgentID.toLowerCase()}`;
+        return this.fallbackDraftHistoryKey;
+    }
 
     @ViewChild('widget') public set Widget(ref: ElementRef<HTMLElement> | undefined) {
         this.host = ref?.nativeElement;
@@ -437,11 +450,14 @@ export class WorkflowStudioComponent extends BaseAngularComponent implements OnI
     /** Adds a decorative section box, swimlane, sticky note, callout, or floating text label (0 execution impact). */
     public AddVisualElement(kind: WorkflowDecorativeStencilKind): void {
         if (!this.CanWrite || !this.Document) return;
+        const previous = this.Document;
         const count =
-            Object.keys(this.Document.VisualGroupsByID ?? {}).length +
-            Object.keys(this.Document.VisualAnnotationsByID ?? {}).length;
-        const added = AddDecorativeElementToDraft(this.Document, kind, { X: 80 + (count % 5) * 32, Y: 64 + (count % 5) * 28 });
-        this.Change(added.Draft);
+            Object.keys(previous.VisualGroupsByID ?? {}).length +
+            Object.keys(previous.VisualAnnotationsByID ?? {}).length;
+        const added = AddDecorativeElementToDraft(previous, kind, { X: 80 + (count % 5) * 32, Y: 64 + (count % 5) * 28 });
+        this.replace(added.Draft);
+        this.flowEditor?.RecordLocalDraftEdit(previous, added.Draft);
+        this.room?.SetContent(SerializeWorkflowDraftForCollaboration(added.Draft));
         if (added.ElementKind === 'group') this.SelectGroup(added.ElementID);
         else this.SelectAnnotation(added.ElementID);
     }
@@ -633,10 +649,13 @@ export class WorkflowStudioComponent extends BaseAngularComponent implements OnI
         if (decision === 'accept' && candidateDraft) {
             if (persistedOnServer && this.saved === candidateDraft) {
                 this.replace(candidateDraft);
-                this.room?.AdoptOutOfBandCommittedContent(JSON.stringify(candidateDraft));
+                this.flowEditor?.SyncExternalDraft(candidateDraft);
+                this.room?.AdoptOutOfBandCommittedContent(SerializeWorkflowDraftForCollaboration(candidateDraft));
                 this.DraftSaved.emit(candidateDraft);
             } else {
-                this.Change(candidateDraft);
+                this.replace(candidateDraft);
+                this.flowEditor?.SyncExternalDraft(candidateDraft);
+                this.room?.SetContent(SerializeWorkflowDraftForCollaboration(candidateDraft));
             }
         }
 
@@ -815,7 +834,7 @@ export class WorkflowStudioComponent extends BaseAngularComponent implements OnI
                 throw new Error('A newer version exists. Open the latest version to edit.');
             }
             const importRun = !!this.InitialGraph && !version.Draft.Revision && !Object.keys(version.Draft.StepsByID).length;
-            this.adopt(version, this.ReadOnly || (!importRun && !this.InitialBrief));
+            this.adopt(version, this.ReadOnly || (!importRun && !this.InitialBrief), true);
             this.initial = version.Draft;
             if (!this.ReadOnly) this.join();
             if (importRun && this.InitialGraph && !this.ReadOnly) {
@@ -853,12 +872,15 @@ export class WorkflowStudioComponent extends BaseAngularComponent implements OnI
         if (room.SuggestionsChanged$) {
             this.subscriptions.add(room.SuggestionsChanged$.subscribe(() => this.hydratePersistedSuggestions()));
         }
-        this.subscriptions.add(room.MergeConflict$.subscribe(() => this.fail(new Error('Conflicting edits. Refresh and review before publishing.'))));
+        this.subscriptions.add(room.MergeConflict$.subscribe(() => {
+            this.flowEditor?.ClearDraftHistory();
+            this.fail(new Error('Conflicting edits. Refresh and review before publishing.'));
+        }));
         void room.Connect(null, this.ProviderToUse).catch(e => this.fail(e instanceof Error ? e : String(e)));
         this.hydratePersistedSuggestions();
     }
 
-    private adopt(version: StudioVersion, announce = true): void {
+    private adopt(version: StudioVersion, announce = true, clearHistory = false): void {
         this.Version = version;
         if (version.Configuration !== undefined) {
             this.versionConfiguration = version.Configuration ?? null;
@@ -866,6 +888,10 @@ export class WorkflowStudioComponent extends BaseAngularComponent implements OnI
         this.Document = this.saved = this.remoteBase = version.Draft;
         this.Dirty = false;
         this.Conflict = null;
+        if (clearHistory) {
+            this.flowEditor?.SyncExternalDraft(version.Draft);
+            this.flowEditor?.ClearDraftHistory();
+        }
         this.hydratePersistedSuggestions();
         this.refreshRevisionHash();
         if (announce) this.ContextChanged.emit(this.Context);
@@ -892,7 +918,13 @@ export class WorkflowStudioComponent extends BaseAngularComponent implements OnI
     private reconcile(remote: WorkflowDraftDocument, version?: StudioVersion): void {
         if (!this.Document || !this.saved || this.destroyed) return;
         const previous = this.remoteBase ?? this.saved;
-        if (!version && CanonicalWorkflowJSON(remote) === CanonicalWorkflowJSON(previous)) return;
+        if (
+            !version &&
+            CanonicalWorkflowJSON(WithNormalizedWorkflowVisualRoots(remote)) ===
+                CanonicalWorkflowJSON(WithNormalizedWorkflowVisualRoots(previous))
+        ) {
+            return;
+        }
         const merged = this.Conflict ? null : MergeWorkflowDrafts(previous, this.Document, remote);
         this.Approval = null;
         this.remoteBase = remote;
@@ -904,8 +936,16 @@ export class WorkflowStudioComponent extends BaseAngularComponent implements OnI
             this.saved = remote;
             this.ContextChanged.emit(this.Context);
         }
-        if (!merged) { this.Conflict = remote; this.Error = 'Both authors changed the same fields. Choose which draft to keep.'; }
-        else { this.replace(merged); this.mount(); }
+        if (!merged) {
+            this.Conflict = remote;
+            this.Error = 'Both authors changed the same fields. Choose which draft to keep.';
+            if (version) this.flowEditor?.ClearDraftHistory();
+        } else {
+            this.replace(merged);
+            this.flowEditor?.SyncExternalDraft(merged);
+            if (version) this.flowEditor?.ClearDraftHistory();
+            this.mount();
+        }
         this.hydratePersistedSuggestions();
         this.cdr.markForCheck();
     }
@@ -915,7 +955,10 @@ export class WorkflowStudioComponent extends BaseAngularComponent implements OnI
         const chosen = useRemote ? this.Conflict : { ...this.Document, Revision: Math.max(this.Document.Revision, this.Conflict.Revision) + 1 };
         this.Conflict = null;
         this.Error = '';
-        this.Change(chosen);
+        this.replace(chosen);
+        this.flowEditor?.SyncExternalDraft(chosen);
+        this.flowEditor?.ClearDraftHistory();
+        this.room?.SetContent(SerializeWorkflowDraftForCollaboration(chosen));
         this.mount();
     }
 
@@ -926,7 +969,7 @@ export class WorkflowStudioComponent extends BaseAngularComponent implements OnI
         const saved = await this.session.Save(this.ArtifactID, draft, this.Version.VersionID);
         if (this.Document !== draft || this.Conflict || this.destroyed) throw new Error('Draft changed during save. Refresh and review.');
         this.adopt(saved);
-        this.room?.AdoptOutOfBandCommittedContent(JSON.stringify(saved.Draft));
+        this.room?.AdoptOutOfBandCommittedContent(SerializeWorkflowDraftForCollaboration(saved.Draft));
         this.DraftSaved.emit(saved.Draft);
     }
     public Save(): Promise<void> { return this.work('Saving draft', () => this.flush()); }
@@ -978,11 +1021,14 @@ export class WorkflowStudioComponent extends BaseAngularComponent implements OnI
     public Change(doc: WorkflowDraftDocument): void {
         if (!this.CanWrite) return;
         this.replace(doc);
-        this.room?.SetContent(JSON.stringify(doc));
+        this.room?.SetContent(SerializeWorkflowDraftForCollaboration(doc));
     }
     private replace(doc: WorkflowDraftDocument): void {
         this.Document = doc;
-        this.Dirty = !this.saved || CanonicalWorkflowJSON(this.saved) !== CanonicalWorkflowJSON(doc);
+        this.Dirty =
+            !this.saved ||
+            CanonicalWorkflowJSON(WithNormalizedWorkflowVisualRoots(this.saved)) !==
+                CanonicalWorkflowJSON(WithNormalizedWorkflowVisualRoots(doc));
         this.Approval = null;
         this.PreviewResult = null;
         this.Badges = {};
@@ -997,15 +1043,21 @@ export class WorkflowStudioComponent extends BaseAngularComponent implements OnI
     }
     private apply(edit: Edit<WorkflowDraftOperation>): void {
         if (!this.Document || this.ReadOnly || this.Conflict || this.Approval) return;
-        const next = ApplyWorkflowDraftOperation(this.Document, { ...edit, ExpectedRevision: this.Document.Revision });
+        const previous = this.Document;
+        const next = ApplyWorkflowDraftOperation(previous, { ...edit, ExpectedRevision: previous.Revision });
+        if (next === previous) return;
         this.replace(next);
-        this.room?.SetContent(JSON.stringify(next));
+        this.flowEditor?.RecordLocalDraftEdit(previous, next);
+        this.room?.SetContent(SerializeWorkflowDraftForCollaboration(next));
     }
     private applyVisual(edit: VisualEdit<WorkflowVisualOperation>): void {
         if (!this.Document || this.ReadOnly || this.Conflict || this.Approval) return;
-        const next = ApplyWorkflowVisualOperation(this.Document, { ...edit, ExpectedRevision: this.Document.Revision } as WorkflowVisualOperation);
+        const previous = this.Document;
+        const next = ApplyWorkflowVisualOperation(previous, { ...edit, ExpectedRevision: previous.Revision } as WorkflowVisualOperation);
+        if (next === previous) return;
         this.replace(next);
-        this.room?.SetContent(JSON.stringify(next));
+        this.flowEditor?.RecordLocalDraftEdit(previous, next);
+        this.room?.SetContent(SerializeWorkflowDraftForCollaboration(next));
     }
 
     public SelectStep(id: string | null): void {
@@ -1243,16 +1295,17 @@ export class WorkflowStudioComponent extends BaseAngularComponent implements OnI
             }
             const { Draft, ArtifactVersionID: VersionID, VersionNumber } = result.Rebased;
             if (this.Approval !== approval && (this.Conflict || !this.Document ||
-                CanonicalWorkflowJSON(this.Document) !== CanonicalWorkflowJSON(Draft))) {
+                CanonicalWorkflowJSON(WithNormalizedWorkflowVisualRoots(this.Document)) !==
+                    CanonicalWorkflowJSON(WithNormalizedWorkflowVisualRoots(Draft)))) {
                 this.pendingRefresh = true;
                 return;
             }
             this.Approval = null;
             this.RebaseConflicts = null;
-            this.adopt({ Draft, VersionID, Number: VersionNumber, AgentID: Draft.Base.AgentID ?? null, Published: false });
+            this.adopt({ Draft, VersionID, Number: VersionNumber, AgentID: Draft.Base.AgentID ?? null, Published: false }, true, true);
             this.initial = Draft;
             this.CloseDrawer();
-            this.room?.AdoptOutOfBandCommittedContent(JSON.stringify(Draft));
+            this.room?.AdoptOutOfBandCommittedContent(SerializeWorkflowDraftForCollaboration(Draft));
             this.DraftSaved.emit(Draft);
             this.mount();
         });
@@ -1270,10 +1323,10 @@ export class WorkflowStudioComponent extends BaseAngularComponent implements OnI
             const { ArtifactID, ArtifactVersionID, ContentHash, LiveFingerprint } = this.Approval;
             this.Approval = null;
             const result = await this.session.Publish({ ArtifactID, ArtifactVersionID, ContentHash, LiveFingerprint });
-            this.adopt({ Draft: result.Draft, VersionID: result.ArtifactVersionID, AgentID: result.AgentID, Number: (this.Version?.Number ?? 0) + 1, Published: true });
+            this.adopt({ Draft: result.Draft, VersionID: result.ArtifactVersionID, AgentID: result.AgentID, Number: (this.Version?.Number ?? 0) + 1, Published: true }, true, true);
             this.initial = result.Draft;
             this.CloseDrawer();
-            this.room?.AdoptOutOfBandCommittedContent(JSON.stringify(result.Draft));
+            this.room?.AdoptOutOfBandCommittedContent(SerializeWorkflowDraftForCollaboration(result.Draft));
             this.DraftSaved.emit(result.Draft);
             this.DraftPublished.emit(result);
         });

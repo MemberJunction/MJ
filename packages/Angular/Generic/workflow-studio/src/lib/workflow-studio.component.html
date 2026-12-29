@@ -146,7 +146,7 @@
     <div class="ws-body">
       <as-split direction="horizontal" unit="percent" [gutterSize]="6" [gutterDblClickDuration]="300" [disabled]="!ShowDrawer" (dragEnd)="OnDrawerSplitDragEnd($event.sizes)" (gutterDblClick)="OnResetDrawerSplit()">
         <as-split-area [size]="CanvasAreaSize" [minSize]="36">
-          <mj-flow-agent-editor [Provider]="Provider" [DraftDocument]="draft" [EditMode]="CanWrite"
+          <mj-flow-agent-editor [Provider]="Provider" [DraftDocument]="draft" [DraftSessionKey]="DraftHistoryKey" [EditMode]="CanWrite"
             [StudioMode]="Mode" [CanvasTitle]="null" [ActivePresenceStepID]="Presence" [PreviewStepStatuses]="Badges"
             [CompactChrome]="IsCleanEmbeddedView"
             [ShowPaletteOverride]="EffectiveShowPalette"

@@ -1,4 +1,9 @@
-import {AgentSpecToWorkflowDraft, ConvertTaskGraphToAgentSpec, type TaskGraphSpec} from '@memberjunction/ai-core-plus';
+import {
+    AgentSpecToWorkflowDraft,
+    ConvertTaskGraphToAgentSpec,
+    SerializeWorkflowDraftForCollaboration,
+    type TaskGraphSpec,
+} from '@memberjunction/ai-core-plus';
 import { Injectable, inject } from '@angular/core';
 import { RunView, type IMetadataProvider, type IRemoteOperationProvider } from '@memberjunction/core';
 import type {
@@ -17,7 +22,14 @@ import type {
     WorkflowOpenDraftInput, WorkflowOpenDraftOutput, WorkflowPreparePublishInput, WorkflowPreparePublishOutput,
     WorkflowPublishInput, WorkflowPublishOutput, WorkflowPreviewInput, WorkflowPreviewOutput
 } from '@memberjunction/ai-core-plus';
-import { CanonicalWorkflowJSON, ValidateWorkflowDraftStructure, type WorkflowDraftDocument, type WorkflowDraftStep, type WorkflowObject } from '@memberjunction/workflow-studio-core';
+import {
+    CanonicalWorkflowJSON,
+    ValidateWorkflowDraftStructure,
+    WithNormalizedWorkflowVisualRoots,
+    type WorkflowDraftDocument,
+    type WorkflowDraftStep,
+    type WorkflowObject,
+} from '@memberjunction/workflow-studio-core';
 import type { ActionParamDescriptor, WorkflowAccountBinding } from '@memberjunction/workflow-studio-core/dom';
 
 type Action = Pick<MJActionEntity, 'ID' | 'Name'>;
@@ -84,7 +96,7 @@ export class WorkflowStudioSessionService {
     public Room(id: string, draft: WorkflowDraftDocument): DocumentCollaborationSession | null {
         const user = this.ProviderToUse.CurrentUser;
         if (!user || !this.collaboration.HasCollaborationBackend(this.ProviderToUse)) return null;
-        return this.collaboration.CreateSession(id, JSON.stringify(draft), { id: user.ID, name: user.Name }, true, true);
+        return this.collaboration.CreateSession(id, SerializeWorkflowDraftForCollaboration(draft), { id: user.ID, name: user.Name }, true, true);
     }
 
     public async Latest(id: string): Promise<StudioVersion> {
@@ -130,7 +142,9 @@ export class WorkflowStudioSessionService {
 
     public async Save(id: string, draft: WorkflowDraftDocument, expected: string): Promise<StudioVersion> {
         const latest = await this.Latest(id);
-        const same = (v: StudioVersion) => CanonicalWorkflowJSON(v.Draft) === CanonicalWorkflowJSON(draft);
+        const same = (v: StudioVersion) =>
+            CanonicalWorkflowJSON(WithNormalizedWorkflowVisualRoots(v.Draft)) ===
+            CanonicalWorkflowJSON(WithNormalizedWorkflowVisualRoots(draft));
         if (same(latest)) return latest;
         if (!UUIDsEqual(latest.VersionID, expected)) throw new Error('The draft changed. Refresh to reconcile before saving.');
         const saved = await this.collaboration.CommitInlineEditOnServer(id, JSON.stringify(draft), true, this.ProviderToUse);
