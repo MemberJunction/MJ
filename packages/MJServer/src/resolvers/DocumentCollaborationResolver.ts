@@ -16,7 +16,8 @@ import {
     type ArtifactSuggestionDomain,
     type MediaKind,
     type MediaProjectSpec,
-    type MediaSuggestionTargetKind
+    type MediaSuggestionTargetKind,
+    type NormalizedMediaSuggestion
 } from '@memberjunction/artifacts-core';
 import type { ArtifactJsonValue, ExecuteAgentResult, MJAIAgentEntityExtended } from '@memberjunction/ai-core-plus';
 import { AIEngineBase } from '@memberjunction/ai-engine-base';
@@ -1965,6 +1966,10 @@ export class DocumentCollaborationResolver extends ResolverBase {
         return undefined;
     }
 
+    private isMediaRecordActive(deletedAt: string | null | undefined): boolean {
+        return deletedAt === undefined || deletedAt === null || deletedAt.trim().length === 0;
+    }
+
     private resolveFallbackLineIdForBeat(
         parsedMediaSpec: MediaProjectSpec | null | undefined,
         beatId: string,
@@ -1974,8 +1979,12 @@ export class DocumentCollaborationResolver extends ResolverBase {
             return undefined;
         }
         const timeline = parsedMediaSpec.MediaKind === 'audio' ? parsedMediaSpec.Audio : parsedMediaSpec.Video;
+        const beat = timeline.BeatsById[beatId];
+        if (!beat || !this.isMediaRecordActive(beat.DeletedAt)) {
+            return undefined;
+        }
         const activeLineIds = Object.values(timeline.LineMetaById)
-            .filter((meta) => !meta.DeletedAt && meta.BeatID === beatId)
+            .filter((meta) => this.isMediaRecordActive(meta.DeletedAt) && meta.BeatID === beatId)
             .map((meta) => meta.LineID);
         if (activeLineIds.length === 0) {
             return undefined;
@@ -1994,37 +2003,198 @@ export class DocumentCollaborationResolver extends ResolverBase {
         return activeLineIds.length === 1 ? activeLineIds[0] : undefined;
     }
 
+    private validateNarrationLineTarget(
+        normalized: NormalizedMediaSuggestion,
+        spec: MediaProjectSpec
+    ): { Valid: boolean; Reason?: string } {
+        if (spec.MediaKind === 'image') {
+            return {
+                Valid: false,
+                Reason: 'Cannot save Media suggestion: narration-line targets are not valid on an Image Production artifact.'
+            };
+        }
+        const lineId = normalized.LineID;
+        if (!lineId) {
+            return {
+                Valid: false,
+                Reason: 'Cannot save Media suggestion: narration-line target requires a LineID.'
+            };
+        }
+        const timeline = spec.MediaKind === 'audio' ? spec.Audio : spec.Video;
+        const lineMeta = timeline.LineMetaById[lineId];
+        if (!lineMeta) {
+            return {
+                Valid: false,
+                Reason: `Cannot save Media suggestion: narration line "${lineId}" does not exist.`
+            };
+        }
+        if (!this.isMediaRecordActive(lineMeta.DeletedAt)) {
+            return {
+                Valid: false,
+                Reason: `Cannot save Media suggestion: narration line "${lineId}" has been deleted.`
+            };
+        }
+        const owningBeat = timeline.BeatsById[lineMeta.BeatID];
+        if (!owningBeat) {
+            return {
+                Valid: false,
+                Reason: `Cannot save Media suggestion: owning beat "${lineMeta.BeatID}" for narration line "${lineId}" does not exist.`
+            };
+        }
+        if (!this.isMediaRecordActive(owningBeat.DeletedAt)) {
+            return {
+                Valid: false,
+                Reason: `Cannot save Media suggestion: owning beat "${lineMeta.BeatID}" for narration line "${lineId}" has been deleted.`
+            };
+        }
+        return { Valid: true };
+    }
+
+    private validateBeatSlotTarget(
+        normalized: NormalizedMediaSuggestion,
+        spec: MediaProjectSpec
+    ): { Valid: boolean; Reason?: string } {
+        if (spec.MediaKind === 'image') {
+            return {
+                Valid: false,
+                Reason: 'Cannot save Media suggestion: beat-slot targets are not valid on an Image Production artifact.'
+            };
+        }
+        const beatId = normalized.BeatID;
+        if (!beatId) {
+            return {
+                Valid: false,
+                Reason: 'Cannot save Media suggestion: beat-slot target requires a BeatID.'
+            };
+        }
+        const timeline = spec.MediaKind === 'audio' ? spec.Audio : spec.Video;
+        const beat = timeline.BeatsById[beatId];
+        if (!beat) {
+            return {
+                Valid: false,
+                Reason: `Cannot save Media suggestion: beat "${beatId}" does not exist.`
+            };
+        }
+        if (!this.isMediaRecordActive(beat.DeletedAt)) {
+            return {
+                Valid: false,
+                Reason: `Cannot save Media suggestion: beat "${beatId}" has been deleted.`
+            };
+        }
+        return { Valid: true };
+    }
+
+    private validateImagePromptTarget(
+        normalized: NormalizedMediaSuggestion,
+        spec: MediaProjectSpec
+    ): { Valid: boolean; Reason?: string } {
+        if (spec.MediaKind !== 'image') {
+            return {
+                Valid: false,
+                Reason: `Cannot save Media suggestion: image-prompt targets are not valid on a "${spec.MediaKind}" Media artifact.`
+            };
+        }
+        if (normalized.VariantID) {
+            const variant = spec.Image.VariantsById[normalized.VariantID];
+            if (!variant) {
+                return {
+                    Valid: false,
+                    Reason: `Cannot save Media suggestion: image variant "${normalized.VariantID}" does not exist.`
+                };
+            }
+            if (!this.isMediaRecordActive(variant.DeletedAt)) {
+                return {
+                    Valid: false,
+                    Reason: `Cannot save Media suggestion: image variant "${normalized.VariantID}" has been deleted.`
+                };
+            }
+            const owningIteration = spec.Image.IterationsById[variant.IterationID];
+            if (!owningIteration) {
+                return {
+                    Valid: false,
+                    Reason: `Cannot save Media suggestion: owning iteration "${variant.IterationID}" for image variant "${normalized.VariantID}" does not exist.`
+                };
+            }
+            if (!this.isMediaRecordActive(owningIteration.DeletedAt)) {
+                return {
+                    Valid: false,
+                    Reason: `Cannot save Media suggestion: owning iteration "${variant.IterationID}" for image variant "${normalized.VariantID}" has been deleted.`
+                };
+            }
+        }
+        if (normalized.IterationID) {
+            const iteration = spec.Image.IterationsById[normalized.IterationID];
+            if (!iteration) {
+                return {
+                    Valid: false,
+                    Reason: `Cannot save Media suggestion: image iteration "${normalized.IterationID}" does not exist.`
+                };
+            }
+            if (!this.isMediaRecordActive(iteration.DeletedAt)) {
+                return {
+                    Valid: false,
+                    Reason: `Cannot save Media suggestion: image iteration "${normalized.IterationID}" has been deleted.`
+                };
+            }
+        }
+        return { Valid: true };
+    }
+
+    private validateResolvedMediaSuggestionAgainstSpec(
+        normalized: NormalizedMediaSuggestion,
+        spec: MediaProjectSpec
+    ): { Valid: boolean; Reason?: string } {
+        if (normalized.TargetKind === 'narration-line') {
+            return this.validateNarrationLineTarget(normalized, spec);
+        }
+        if (normalized.TargetKind === 'beat-slot') {
+            return this.validateBeatSlotTarget(normalized, spec);
+        }
+        return this.validateImagePromptTarget(normalized, spec);
+    }
+
+    private describeUnresolvableMediaBeatTarget(
+        beatId: string,
+        parsedMediaSpec: MediaProjectSpec | null
+    ): string {
+        if (parsedMediaSpec && parsedMediaSpec.MediaKind !== 'image') {
+            const timeline = parsedMediaSpec.MediaKind === 'audio' ? parsedMediaSpec.Audio : parsedMediaSpec.Video;
+            const beat = timeline.BeatsById[beatId];
+            if (!beat) {
+                return `Cannot save Media suggestion: beat "${beatId}" does not exist.`;
+            }
+            if (!this.isMediaRecordActive(beat.DeletedAt)) {
+                return `Cannot save Media suggestion: beat "${beatId}" has been deleted.`;
+            }
+            const activeLineCount = Object.values(timeline.LineMetaById).filter(
+                (meta) => this.isMediaRecordActive(meta.DeletedAt) && meta.BeatID === beatId
+            ).length;
+            if (activeLineCount === 0) {
+                return `Cannot save Media suggestion for beat "${beatId}": beat has no active narration lines and no SlotKey was specified. Specify an explicit LineID or SlotKey.`;
+            }
+            if (activeLineCount > 1) {
+                return `Cannot save Media suggestion for beat "${beatId}": beat has ${activeLineCount} active narration lines and none uniquely matched the anchored quote. Specify an explicit LineID or SlotKey.`;
+            }
+        }
+        return `Cannot save Media suggestion for beat "${beatId}": unable to resolve a target narration line or beat slot. Specify an explicit LineID or SlotKey.`;
+    }
+
     private validateMediaSuggestionTarget(
         suggestionPayload: Record<string, ArtifactJsonValue>,
         parsedAnchor: ReturnType<DocumentCollaborationResolver['parseSuggestionAnchorFields']>,
         parsedMediaSpec: MediaProjectSpec | null
     ): { Valid: boolean; Reason?: string } {
-        if (NormalizeMediaSuggestion(JSON.stringify(suggestionPayload)) !== null) {
-            return { Valid: true };
+        const normalized = NormalizeMediaSuggestion(JSON.stringify(suggestionPayload));
+        if (normalized !== null) {
+            return parsedMediaSpec
+                ? this.validateResolvedMediaSuggestionAgainstSpec(normalized, parsedMediaSpec)
+                : { Valid: true };
         }
         const beatId = parsedAnchor.BeatID;
         if (beatId && !parsedAnchor.SlotKey && !parsedAnchor.LineID) {
-            if (parsedMediaSpec && parsedMediaSpec.MediaKind !== 'image') {
-                const timeline = parsedMediaSpec.MediaKind === 'audio' ? parsedMediaSpec.Audio : parsedMediaSpec.Video;
-                const activeLineCount = Object.values(timeline.LineMetaById).filter(
-                    (meta) => !meta.DeletedAt && meta.BeatID === beatId
-                ).length;
-                if (activeLineCount === 0) {
-                    return {
-                        Valid: false,
-                        Reason: `Cannot save Media suggestion for beat "${beatId}": beat has no active narration lines and no SlotKey was specified. Specify an explicit LineID or SlotKey.`
-                    };
-                }
-                if (activeLineCount > 1) {
-                    return {
-                        Valid: false,
-                        Reason: `Cannot save Media suggestion for beat "${beatId}": beat has ${activeLineCount} active narration lines and none uniquely matched the anchored quote. Specify an explicit LineID or SlotKey.`
-                    };
-                }
-            }
             return {
                 Valid: false,
-                Reason: `Cannot save Media suggestion for beat "${beatId}": unable to resolve a target narration line or beat slot. Specify an explicit LineID or SlotKey.`
+                Reason: this.describeUnresolvableMediaBeatTarget(beatId, parsedMediaSpec)
             };
         }
         return {

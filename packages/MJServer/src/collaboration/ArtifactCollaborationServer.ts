@@ -1272,7 +1272,13 @@ export class ArtifactCollaborationServer extends BaseSingleton<ArtifactCollabora
         }
         const summary = rejected
             .slice(0, 5)
-            .map((entry) => `${entry.SuggestionID}: ${entry.Reason}`)
+            .map((entry) => {
+                const safeId =
+                    entry.SuggestionID.length > 80
+                        ? `${entry.SuggestionID.slice(0, 64)}...[len=${entry.SuggestionID.length}]`
+                        : entry.SuggestionID;
+                return `${safeId}: ${entry.Reason}`;
+            })
             .join('; ');
         const overflow = rejected.length > 5 ? ` (+${rejected.length - 5} more)` : '';
         LogError(

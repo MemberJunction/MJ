@@ -1658,4 +1658,329 @@ describe('DocumentCollaborationResolver A19 & structured suggestions', () => {
             IsAgent: true
         });
     });
+
+    it('refuses explicit Media suggestions targeting a soft-deleted line, a deleted/unknown beat, or an unknown/deleted variant or iteration while persisting the agent reply (Cycle 4 F-3)', async () => {
+        const resolver = new DocumentCollaborationResolver();
+        const user = makeUser({ Name: 'Claire Dubois', Email: 'claire.dubois@icf.example' });
+        const [beat1Key, beatDeletedKey] = GenerateOrderKeySequence(2);
+        const [line1Key, lineDeletedKey, lineInDeletedBeatKey] = GenerateOrderKeySequence(3);
+
+        const videoSpec = CreateVideoMediaProjectSpec(
+            'icf-video-f3-targets',
+            'ICF Corridor Upgrade Briefing',
+            {
+                OneSentence: 'Regional transit corridor summary.',
+                Audience: 'ICF Executive Committee',
+                Purpose: 'Board update',
+                TargetDurationTicks: 30_000,
+                Formats: ['16:9'],
+                Language: 'en-US'
+            },
+            { CreatedAt: '2026-10-12T09:00:00.000Z' }
+        );
+        videoSpec.Video.BeatsById['beat-active'] = {
+            BeatID: 'beat-active',
+            OrderKey: beat1Key,
+            Label: 'Active Opening',
+            DurationTicks: 10_000
+        };
+        videoSpec.Video.BeatsById['beat-deleted'] = {
+            BeatID: 'beat-deleted',
+            OrderKey: beatDeletedKey,
+            Label: 'Removed Section',
+            DurationTicks: 8_000,
+            DeletedAt: '2026-10-12T10:00:00.000Z'
+        };
+        videoSpec.Video.NarrationLinesById['line-active'] = 'ICF regional transit ridership rose 18 percent.';
+        videoSpec.Video.NarrationLinesById['line-deleted'] = 'Draft line removed during review.';
+        videoSpec.Video.NarrationLinesById['line-in-deleted-beat'] = 'Line whose owning beat was deleted.';
+        videoSpec.Video.LineMetaById['line-active'] = {
+            LineID: 'line-active',
+            BeatID: 'beat-active',
+            OrderKey: line1Key,
+            DurationTicks: 5_000
+        };
+        videoSpec.Video.LineMetaById['line-deleted'] = {
+            LineID: 'line-deleted',
+            BeatID: 'beat-active',
+            OrderKey: lineDeletedKey,
+            DurationTicks: 4_000,
+            DeletedAt: '2026-10-12T10:05:00.000Z'
+        };
+        videoSpec.Video.LineMetaById['line-in-deleted-beat'] = {
+            LineID: 'line-in-deleted-beat',
+            BeatID: 'beat-deleted',
+            OrderKey: lineInDeletedBeatKey,
+            DurationTicks: 4_000
+        };
+        const videoJson = JSON.stringify(videoSpec);
+
+        const imageSpec = CreateImageMediaProjectSpec(
+            'icf-image-f3-targets',
+            'ICF Transit Hub Concept',
+            {
+                Objective: 'Cover visual for ICF Q4 board deck',
+                Audience: 'ICF Board',
+                Subject: 'Electric tram station plaza',
+                StylePreset: 'editorial',
+                AspectRatio: '16:9',
+                OutputFormat: 'webp'
+            },
+            { CreatedAt: '2026-10-12T09:00:00.000Z' }
+        );
+        const [iter1Key, iterDeletedKey] = GenerateOrderKeySequence(2);
+        imageSpec.Image.IterationsById['iter-active'] = {
+            IterationID: 'iter-active',
+            OrderKey: iter1Key,
+            Prompt: 'Sunlit electric tram station plaza',
+            EditMode: 'generate',
+            CreatedAt: '2026-10-12T09:00:00.000Z'
+        };
+        imageSpec.Image.IterationsById['iter-deleted'] = {
+            IterationID: 'iter-deleted',
+            OrderKey: iterDeletedKey,
+            Prompt: 'Superseded night concept',
+            EditMode: 'restyle',
+            CreatedAt: '2026-10-12T09:15:00.000Z',
+            DeletedAt: '2026-10-12T10:00:00.000Z'
+        };
+        imageSpec.Image.VariantsById['var-active'] = {
+            VariantID: 'var-active',
+            IterationID: 'iter-active',
+            FileID: 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa',
+            Width: 1920,
+            Height: 1080,
+            Format: 'webp',
+            IsSelected: true,
+            IsPublished: false
+        };
+        imageSpec.Image.VariantsById['var-deleted'] = {
+            VariantID: 'var-deleted',
+            IterationID: 'iter-active',
+            FileID: 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb',
+            Width: 1920,
+            Height: 1080,
+            Format: 'webp',
+            IsSelected: false,
+            IsPublished: false,
+            DeletedAt: '2026-10-12T10:10:00.000Z'
+        };
+        imageSpec.Image.VariantsById['var-in-deleted-iter'] = {
+            VariantID: 'var-in-deleted-iter',
+            IterationID: 'iter-deleted',
+            FileID: 'cccccccc-cccc-4ccc-8ccc-cccccccccccc',
+            Width: 1920,
+            Height: 1080,
+            Format: 'webp',
+            IsSelected: false,
+            IsPublished: false
+        };
+        const imageJson = JSON.stringify(imageSpec);
+
+        const rejectionCases: Array<{
+            Name: string;
+            ArtifactType: string;
+            Content: string;
+            AnchorType: string;
+            AnchorMetadata: Record<string, unknown>;
+            Quote: string;
+            ExpectedPattern: RegExp;
+        }> = [
+            {
+                Name: 'explicit soft-deleted LineID',
+                ArtifactType: 'Video Production',
+                Content: videoJson,
+                AnchorType: 'TimelineRange',
+                AnchorMetadata: { AnchorType: 'TimelineRange', BeatID: 'beat-active', LineID: 'line-deleted' },
+                Quote: 'Draft line removed during review.',
+                ExpectedPattern: /narration line "line-deleted" has been deleted/i
+            },
+            {
+                Name: 'explicit unknown LineID',
+                ArtifactType: 'Video Production',
+                Content: videoJson,
+                AnchorType: 'TimelineRange',
+                AnchorMetadata: { AnchorType: 'TimelineRange', BeatID: 'beat-active', LineID: 'line-unknown' },
+                Quote: 'Non-existent line.',
+                ExpectedPattern: /narration line "line-unknown" does not exist/i
+            },
+            {
+                Name: 'active LineID whose owning beat is soft-deleted',
+                ArtifactType: 'Video Production',
+                Content: videoJson,
+                AnchorType: 'TimelineRange',
+                AnchorMetadata: { AnchorType: 'TimelineRange', BeatID: 'beat-deleted', LineID: 'line-in-deleted-beat' },
+                Quote: 'Line whose owning beat was deleted.',
+                ExpectedPattern: /owning beat "beat-deleted" for narration line "line-in-deleted-beat" has been deleted/i
+            },
+            {
+                Name: 'beat-only anchor targeting soft-deleted beat (even with non-deleted child line)',
+                ArtifactType: 'Video Production',
+                Content: videoJson,
+                AnchorType: 'TimelineRange',
+                AnchorMetadata: { AnchorType: 'TimelineRange', BeatID: 'beat-deleted' },
+                Quote: 'Line whose owning beat was deleted.',
+                ExpectedPattern: /beat "beat-deleted" has been deleted/i
+            },
+            {
+                Name: 'beat-slot anchor targeting soft-deleted beat',
+                ArtifactType: 'Video Production',
+                Content: videoJson,
+                AnchorType: 'TimelineRange',
+                AnchorMetadata: { AnchorType: 'TimelineRange', BeatID: 'beat-deleted', SlotKey: 'headline' },
+                Quote: 'Old headline',
+                ExpectedPattern: /beat "beat-deleted" has been deleted/i
+            },
+            {
+                Name: 'beat-slot anchor targeting unknown beat',
+                ArtifactType: 'Video Production',
+                Content: videoJson,
+                AnchorType: 'TimelineRange',
+                AnchorMetadata: { AnchorType: 'TimelineRange', BeatID: 'beat-missing', SlotKey: 'headline' },
+                Quote: 'Missing beat headline',
+                ExpectedPattern: /beat "beat-missing" does not exist/i
+            },
+            {
+                Name: 'ImageRegion anchor targeting unknown VariantID',
+                ArtifactType: 'Image Production',
+                Content: imageJson,
+                AnchorType: 'ImageRegion',
+                AnchorMetadata: { AnchorType: 'ImageRegion', VariantID: 'var-unknown', X: 0.2, Y: 0.2 },
+                Quote: 'Sky reflection',
+                ExpectedPattern: /image variant "var-unknown" does not exist/i
+            },
+            {
+                Name: 'ImageRegion anchor targeting soft-deleted VariantID',
+                ArtifactType: 'Image Production',
+                Content: imageJson,
+                AnchorType: 'ImageRegion',
+                AnchorMetadata: { AnchorType: 'ImageRegion', VariantID: 'var-deleted', X: 0.2, Y: 0.2 },
+                Quote: 'Deleted variant region',
+                ExpectedPattern: /image variant "var-deleted" has been deleted/i
+            },
+            {
+                Name: 'ImageRegion anchor targeting variant whose owning iteration is soft-deleted',
+                ArtifactType: 'Image Production',
+                Content: imageJson,
+                AnchorType: 'ImageRegion',
+                AnchorMetadata: { AnchorType: 'ImageRegion', VariantID: 'var-in-deleted-iter', X: 0.2, Y: 0.2 },
+                Quote: 'Night sky',
+                ExpectedPattern: /owning iteration "iter-deleted" for image variant "var-in-deleted-iter" has been deleted/i
+            },
+            {
+                Name: 'Image anchor targeting soft-deleted IterationID',
+                ArtifactType: 'Image Production',
+                Content: imageJson,
+                AnchorType: 'ImageRegion',
+                AnchorMetadata: { AnchorType: 'ImageRegion', IterationID: 'iter-deleted' },
+                Quote: 'Superseded night concept',
+                ExpectedPattern: /image iteration "iter-deleted" has been deleted/i
+            }
+        ];
+
+        for (const testCase of rejectionCases) {
+            const savedDetails: SavedDetailRecord[] = [];
+            const savedVersions: Array<{ ID: string; Configuration: string | null }> = [];
+            const mutations: ArtifactLiveMutationEvent[] = [];
+
+            SetArtifactLiveMutationHook((evt) => {
+                mutations.push(evt);
+            });
+            SetArtifactLiveContentReaderHook(async () => ({
+                Content: testCase.Content,
+                VersionNumber: 1,
+                VersionID: VERSION_ID
+            }));
+            vi.spyOn(ArtifactCollaborationServer.Instance, 'GetRoomContent').mockResolvedValue(testCase.Content);
+            vi.spyOn(AgentRunner.prototype, 'RunAgent').mockResolvedValueOnce({
+                success: true,
+                payload: {
+                    reply: `Reviewed ${testCase.Name}.`,
+                    replacement: 'Proposed refined ICF copy.'
+                },
+                agentRun: { ID: `run-f3-${testCase.Name.slice(0, 16)}`, Status: 'Completed' }
+            } as never);
+
+            const provider = createMockProvider({
+                entities: [makeArtifactEntityInfo()],
+                artifacts: [{ ID: ARTIFACT_ID, Name: 'ICF F-3 Target Validation Artifact', Type: testCase.ArtifactType }],
+                conversations: [
+                    {
+                        ID: CONVERSATION_ID,
+                        LinkedEntityID: ARTIFACT_ENTITY_ID,
+                        LinkedRecordID: ARTIFACT_ID,
+                        AnchorType: testCase.AnchorType,
+                        AnchorMetadata: JSON.stringify(testCase.AnchorMetadata)
+                    }
+                ],
+                versions: [{ ID: VERSION_ID, VersionNumber: 1, Content: testCase.Content, Configuration: null }],
+                savedDetails,
+                savedVersions
+            });
+
+            const res = await resolver.ExecuteAnchoredCommentAgentMention(
+                ARTIFACT_ID,
+                'EditorAgent',
+                'suggest',
+                '@EditorAgent suggest refinement',
+                testCase.Quote,
+                makeContext(user, provider),
+                CONVERSATION_ID
+            );
+
+            expect(res.Success, `${testCase.Name} must be rejected`).toBe(false);
+            expect(res.ErrorMessage, `${testCase.Name} error message`).toMatch(/Media suggestion rejected/i);
+            expect(res.ErrorMessage, `${testCase.Name} specific reason`).toMatch(testCase.ExpectedPattern);
+            expect(res.ReplyBody).toBe(`Reviewed ${testCase.Name}.`);
+            expect(savedVersions, `${testCase.Name} must not save a suggestion version`).toHaveLength(0);
+            expect(mutations, `${testCase.Name} must not emit live mutation`).toHaveLength(0);
+            expect(savedDetails, `${testCase.Name} must still persist AI reply`).toHaveLength(1);
+            expect(savedDetails[0]).toMatchObject({
+                ConversationID: CONVERSATION_ID,
+                Role: 'AI',
+                Message: `Reviewed ${testCase.Name}.`,
+                MarkedServerAuthored: true
+            });
+        }
+
+        // Positive control: active variant with active iteration succeeds cleanly
+        const okVersions: Array<{ ID: string; Configuration: string | null }> = [];
+        SetArtifactLiveContentReaderHook(async () => ({ Content: imageJson, VersionNumber: 1, VersionID: VERSION_ID }));
+        vi.spyOn(ArtifactCollaborationServer.Instance, 'GetRoomContent').mockResolvedValue(imageJson);
+        vi.spyOn(AgentRunner.prototype, 'RunAgent').mockResolvedValueOnce({
+            success: true,
+            payload: {
+                reply: 'Brighten sunlit plaza foreground.',
+                replacement: 'Add warmer morning sunlight across the ICF tram platform.'
+            },
+            agentRun: { ID: 'run-f3-ok', Status: 'Completed' }
+        } as never);
+        const okProvider = createMockProvider({
+            entities: [makeArtifactEntityInfo()],
+            artifacts: [{ ID: ARTIFACT_ID, Name: 'ICF Transit Hub Concept', Type: 'Image Production' }],
+            conversations: [
+                {
+                    ID: CONVERSATION_ID,
+                    LinkedEntityID: ARTIFACT_ENTITY_ID,
+                    LinkedRecordID: ARTIFACT_ID,
+                    AnchorType: 'ImageRegion',
+                    AnchorMetadata: JSON.stringify({ AnchorType: 'ImageRegion', VariantID: 'var-active', X: 0.4, Y: 0.5 })
+                }
+            ],
+            versions: [{ ID: VERSION_ID, VersionNumber: 1, Content: imageJson, Configuration: null }],
+            savedDetails: [],
+            savedVersions: okVersions
+        });
+        const okRes = await resolver.ExecuteAnchoredCommentAgentMention(
+            ARTIFACT_ID,
+            'EditorAgent',
+            'suggest',
+            '@EditorAgent brighten foreground',
+            'Tram platform',
+            makeContext(user, okProvider),
+            CONVERSATION_ID
+        );
+        expect(okRes.Success).toBe(true);
+        expect(okVersions).toHaveLength(1);
+    });
 });

@@ -60,6 +60,12 @@ import {
 /** Maximum allowed Yjs encoded state byte length for a Media collaboration room (512 KiB). */
 export const MEDIA_YJS_MAX_BYTES = 524_288; // 512 KiB hard ceiling enforcing binary-free Media CRDT state (D6)
 
+/** Maximum allowed character length for a `Y.Map('suggestions')` key and its matching `SuggestionID`. */
+export const MAX_MEDIA_SUGGESTION_ID_LENGTH = 128; // Bounded SuggestionID ceiling (UUID is 36 chars; prevents map-key budget exhaustion)
+
+const MAX_ERROR_KEY_PREVIEW_CHARS = 80; // Truncates oversized map keys in validation errors so rejected blobs never echo into logs or WS frames
+const ERROR_KEY_PREFIX_CHARS = 64; // Prefix length retained before length/hash fingerprint when truncating oversized keys
+
 /** Canonical root `Y.Map` names owned by the Media CRDT codec. */
 export const MEDIA_YJS_MAP_NAMES = {
   MediaMeta: 'mediaMeta',
@@ -298,6 +304,15 @@ function syncPrefixedMetaRecords<T>(
   }
 }
 
+function hasNonStringLiveYTextItems(yText: Y.Text): boolean {
+  for (let item = yText._start; item !== null; item = item.right) {
+    if (!item.deleted && !(item.content instanceof Y.ContentString)) {
+      return true;
+    }
+  }
+  return false;
+}
+
 function syncNarrationLinesMap(
   yLines: Y.Map<Y.Text>,
   linesById: Record<string, string>,
@@ -313,7 +328,12 @@ function syncNarrationLinesMap(
   for (const lineId of sortedLineIds) {
     const text = linesById[lineId];
     const existing = yLines.get(lineId);
-    if (!replaceTextObjects && existing instanceof Y.Text && !(existing instanceof Y.XmlText)) {
+    if (
+      !replaceTextObjects &&
+      existing instanceof Y.Text &&
+      !(existing instanceof Y.XmlText) &&
+      !hasNonStringLiveYTextItems(existing)
+    ) {
       for (const attrKey of Object.keys(existing.getAttributes())) {
         existing.removeAttribute(attrKey);
       }
@@ -492,6 +512,33 @@ function clearLegacyContentRoot(doc: Y.Doc): void {
   for (const attrKey of Object.keys(legacyText.getAttributes())) {
     legacyText.removeAttribute(attrKey);
   }
+  if (hasLiveSequenceItems(legacyText)) {
+    doc.transact((tr) => {
+      for (let item = legacyText._start; item !== null; item = item.right) {
+        if (!item.deleted) {
+          item.delete(tr);
+        }
+      }
+    });
+  }
+}
+
+function pruneUnknownMediaMetaKeys(meta: Y.Map<string>, mediaKind: MediaKind): void {
+  for (const existingKey of Array.from(meta.keys())) {
+    if (!isAllowedMediaMetaKey(existingKey, mediaKind)) {
+      meta.delete(existingKey);
+    }
+  }
+}
+
+function pruneInvalidSuggestions(doc: Y.Doc): void {
+  const suggestionsMap = doc.getMap<unknown>(MEDIA_YJS_MAP_NAMES.Suggestions);
+  for (const key of Array.from(suggestionsMap.keys())) {
+    const value = suggestionsMap.get(key);
+    if (typeof value !== 'string' || ValidateMediaSuggestionEntry(key, value).length > 0) {
+      suggestionsMap.delete(key);
+    }
+  }
 }
 
 function applyMediaSpecToYDoc(
@@ -517,6 +564,8 @@ function applyMediaSpecToYDoc(
   syncStringJsonMap(doc.getMap<string>(MEDIA_YJS_MAP_NAMES.DataBindingsById), spec.DataBindingsById);
   syncPrefixedMetaRecords(meta, RENDITION_PREFIX, spec.RenditionsById);
   writeKindSpecificPayload(doc, meta, spec, replaceNarrationTextObjects);
+  pruneUnknownMediaMetaKeys(meta, spec.MediaKind);
+  pruneInvalidSuggestions(doc);
 }
 
 /**
@@ -929,9 +978,21 @@ const ALLOWED_MEDIA_ROOT_SHARED_TYPES: ReadonlySet<string> = new Set<string>([
 type YDocSharedType = Y.Doc['share'] extends Map<string, infer T> ? T : never;
 type YSharedInternalShape = Pick<YDocSharedType, '_map' | '_start'>;
 
-interface YTextDeltaOp {
-  insert?: unknown;
-  attributes?: Record<string, unknown>;
+function computeShortFnv1aHex(text: string): string {
+  let hash = 0x811c9dc5;
+  for (let i = 0; i < text.length; i++) {
+    hash ^= text.charCodeAt(i);
+    hash = Math.imul(hash, 0x01000193);
+  }
+  return (hash >>> 0).toString(16).padStart(8, '0');
+}
+
+function formatKeyForError(key: string): string {
+  if (key.length <= MAX_ERROR_KEY_PREVIEW_CHARS) {
+    return key;
+  }
+  const preview = key.slice(0, ERROR_KEY_PREFIX_CHARS).replace(/[\r\n]+/g, ' ');
+  return `${preview}...[len=${key.length},h=${computeShortFnv1aHex(key)}]`;
 }
 
 function hasLiveMapEntries(shared: YSharedInternalShape): boolean {
@@ -967,7 +1028,7 @@ function hasLiveContentInSharedType(shared: YDocSharedType): boolean {
     return shared.size > 0 || hasLiveSequenceItems(shared);
   }
   if (shared instanceof Y.Array || shared instanceof Y.Text) {
-    return shared.length > 0 || hasLiveMapEntries(shared);
+    return shared.length > 0 || hasLiveMapEntries(shared) || hasLiveSequenceItems(shared);
   }
   // Untyped Y.AbstractType (or Y.Xml*) created by applying a remote update for a root key this Y.Doc never opened
   return hasLiveMapEntries(shared) || hasLiveSequenceItems(shared);
@@ -983,7 +1044,7 @@ export function HasLiveLegacyMediaContent(doc: Y.Doc): boolean {
   return hasLiveContentAtRoot(doc, 'content');
 }
 
-const MEDIA_META_SCALAR_KEYS: ReadonlySet<string> = new Set([
+const MEDIA_META_COMMON_SCALAR_KEYS: ReadonlySet<string> = new Set([
   'StructuredInitialized',
   'SpecVersion',
   'ProjectID',
@@ -994,16 +1055,115 @@ const MEDIA_META_SCALAR_KEYS: ReadonlySet<string> = new Set([
   'BrandKitVersionID',
   'CreatedAt',
   'UpdatedAt',
+]);
+
+const MEDIA_META_AUDIO_SCALAR_KEYS: ReadonlySet<string> = new Set([
   'AudioTargetLoudnessLufs',
   'AudioMaxDurationSeconds',
   'AudioOutputFormat',
   'AudioIncludeCaptions',
   'AudioIncludeWaveformPeaks',
+]);
+
+const MEDIA_META_VIDEO_SCALAR_KEYS: ReadonlySet<string> = new Set([
   'VideoStatus',
   'VideoCompanyID',
   'VideoCaptionsMode',
   'VideoNarrationEnabled',
 ]);
+
+const MEDIA_META_SCALAR_KEYS: ReadonlySet<string> = new Set([
+  ...MEDIA_META_COMMON_SCALAR_KEYS,
+  ...MEDIA_META_AUDIO_SCALAR_KEYS,
+  ...MEDIA_META_VIDEO_SCALAR_KEYS,
+]);
+
+const MEDIA_META_IMAGE_JSON_KEYS: ReadonlySet<string> = new Set(['ImageBrief']);
+const MEDIA_META_AUDIO_JSON_KEYS: ReadonlySet<string> = new Set(['AudioBrief']);
+const MEDIA_META_VIDEO_JSON_KEYS: ReadonlySet<string> = new Set([
+  'VideoArchetype',
+  'VideoBrief',
+  'VideoStateList',
+  'VideoStyle',
+  'VideoAssetsMeta',
+  'VideoDataSnapshot',
+  'VideoRender',
+  'VideoInteraction',
+  'VideoDeliverables',
+  'VideoReview',
+  'VideoOutputManifest',
+  'VideoImportedTiming',
+]);
+
+const MEDIA_META_ALL_KNOWN_KEYS: ReadonlySet<string> = new Set([
+  ...MEDIA_META_SCALAR_KEYS,
+  ...MEDIA_META_IMAGE_JSON_KEYS,
+  ...MEDIA_META_AUDIO_JSON_KEYS,
+  ...MEDIA_META_VIDEO_JSON_KEYS,
+]);
+
+const IMAGE_ONLY_ROOT_MAPS: ReadonlySet<string> = new Set([
+  MEDIA_YJS_MAP_NAMES.IterationsById,
+  MEDIA_YJS_MAP_NAMES.VariantsById,
+]);
+
+const TIMELINE_ONLY_ROOT_MAPS: ReadonlySet<string> = new Set([
+  MEDIA_YJS_MAP_NAMES.BeatsById,
+  MEDIA_YJS_MAP_NAMES.LineMetaById,
+  MEDIA_YJS_MAP_NAMES.SpeakersById,
+  MEDIA_YJS_MAP_NAMES.AudioTracksById,
+]);
+
+function hasValidPrefixedKey(key: string, prefix: string): boolean {
+  if (!key.startsWith(prefix)) {
+    return false;
+  }
+  const suffix = key.slice(prefix.length);
+  return suffix.length > 0 && suffix.trim() === suffix;
+}
+
+function isAllowedMediaMetaKey(key: string, mediaKind: MediaKind | undefined): boolean {
+  if (MEDIA_META_COMMON_SCALAR_KEYS.has(key) || hasValidPrefixedKey(key, RENDITION_PREFIX)) {
+    return true;
+  }
+  if (mediaKind === 'image') {
+    return MEDIA_META_IMAGE_JSON_KEYS.has(key) || hasValidPrefixedKey(key, REGION_ANNOTATION_PREFIX);
+  }
+  if (mediaKind === 'audio') {
+    return MEDIA_META_AUDIO_SCALAR_KEYS.has(key) || MEDIA_META_AUDIO_JSON_KEYS.has(key);
+  }
+  if (mediaKind === 'video') {
+    return (
+      MEDIA_META_VIDEO_SCALAR_KEYS.has(key) ||
+      MEDIA_META_VIDEO_JSON_KEYS.has(key) ||
+      hasValidPrefixedKey(key, SLOTTED_MODULE_PREFIX)
+    );
+  }
+  return (
+    MEDIA_META_ALL_KNOWN_KEYS.has(key) ||
+    hasValidPrefixedKey(key, REGION_ANNOTATION_PREFIX) ||
+    hasValidPrefixedKey(key, SLOTTED_MODULE_PREFIX)
+  );
+}
+
+function isMapAllowedForMediaKind(mapName: string, mediaKind: MediaKind | undefined): boolean {
+  if (mediaKind === 'image') {
+    return !TIMELINE_ONLY_ROOT_MAPS.has(mapName);
+  }
+  if (mediaKind === 'audio' || mediaKind === 'video') {
+    return !IMAGE_ONLY_ROOT_MAPS.has(mapName);
+  }
+  return true;
+}
+
+function readDocMediaKind(doc: Y.Doc): MediaKind | undefined {
+  const raw = readMetaString(doc.getMap<unknown>(MEDIA_YJS_MAP_NAMES.MediaMeta), 'MediaKind');
+  return raw === 'image' || raw === 'audio' || raw === 'video' ? raw : undefined;
+}
+
+function isPlainJsonRecord(value: unknown): value is Record<string, unknown> {
+  return value !== null && typeof value === 'object' && !Array.isArray(value);
+}
 
 function scanRawStringProhibitedContent(
   rawText: string,
@@ -1066,6 +1226,8 @@ function scanServerMetaRoot(doc: Y.Doc, errors: string[]): void {
   }
   const metaMap = doc.getMap<unknown>('meta');
   metaMap.forEach((value, key) => {
+    const safeKey = formatKeyForError(key);
+    scanRawStringProhibitedContent(key, `Y.Map('meta') key "${safeKey}"`, errors);
     const isAllowedPrimitive =
       typeof value === 'string' ||
       typeof value === 'number' ||
@@ -1073,7 +1235,7 @@ function scanServerMetaRoot(doc: Y.Doc, errors: string[]): void {
       value === null;
     if (!isAllowedPrimitive) {
       errors.push(
-        `Y.Map('meta') entry "${key}" must be a primitive scalar (binary or nested values are forbidden).`,
+        `Y.Map('meta') entry "${safeKey}" must be a primitive scalar (binary or nested values are forbidden).`,
       );
       return;
     }
@@ -1081,8 +1243,8 @@ function scanServerMetaRoot(doc: Y.Doc, errors: string[]): void {
       const isServerVersionVectorEntry = key.startsWith('art:');
       scanYMapStringEntry(
         value,
-        `Y.Map('meta') entry "${key}"`,
-        `meta.${key}`,
+        `Y.Map('meta') entry "${safeKey}"`,
+        `meta.${safeKey}`,
         {
           RequireValidJson: false,
           ForcePlainString: isServerVersionVectorEntry,
@@ -1095,54 +1257,101 @@ function scanServerMetaRoot(doc: Y.Doc, errors: string[]): void {
 }
 
 function scanNarrationYTextEntry(key: string, value: Y.Text, errors: string[]): void {
+  const safeKey = formatKeyForError(key);
   const attrNames = Object.keys(value.getAttributes()).sort();
   for (const attrName of attrNames) {
-    errors.push(`Narration line "${key}" must not contain Y.Text attribute "${attrName}".`);
+    errors.push(
+      `Narration line "${safeKey}" must not contain Y.Text attribute "${formatKeyForError(attrName)}".`,
+    );
   }
-  const delta = value.toDelta() as YTextDeltaOp[];
   let hasEmbed = false;
   let hasFormatting = false;
-  for (const op of delta) {
-    if (typeof op.insert !== 'string') {
-      hasEmbed = true;
+  let hasOtherNonString = false;
+  for (let item = value._start; item !== null; item = item.right) {
+    if (item.deleted || item.content instanceof Y.ContentString) {
+      continue;
     }
-    if (op.attributes !== undefined && op.attributes !== null && Object.keys(op.attributes).length > 0) {
+    if (item.content instanceof Y.ContentFormat) {
       hasFormatting = true;
+    } else if (item.content instanceof Y.ContentEmbed) {
+      hasEmbed = true;
+    } else {
+      hasOtherNonString = true;
     }
   }
   if (hasEmbed) {
     errors.push(
-      `Narration line "${key}" must contain plain UTF-8 text only; Y.Text embeds are forbidden.`,
+      `Narration line "${safeKey}" must contain plain UTF-8 text only; Y.Text embeds are forbidden.`,
     );
   }
   if (hasFormatting) {
-    errors.push(`Narration line "${key}" must not contain Y.Text formatting attributes.`);
+    errors.push(`Narration line "${safeKey}" must not contain Y.Text formatting attributes.`);
   }
-  scanRawStringProhibitedContent(value.toString(), `Narration line "${key}"`, errors);
+  if (hasOtherNonString) {
+    errors.push(
+      `Narration line "${safeKey}" must contain plain UTF-8 text only; non-string Y.Text items (nested types, binary, or object embeds) are forbidden.`,
+    );
+  }
+  scanRawStringProhibitedContent(value.toString(), `Narration line "${safeKey}"`, errors);
 }
 
 /**
  * Validates a single serialized `Y.Map('suggestions')` entry against all Media prohibited-content
- * rules (valid UTF-8 JSON, zero inline base64 data URIs, zero raw base64 binary blobs, zero
- * raw HTML/SVG source blobs, and zero `WordTimings` arrays or prohibited binary keys).
+ * rules (bounded key matching the JSON `SuggestionID`, valid UTF-8 JSON object, zero inline base64
+ * data URIs, zero raw base64 binary blobs, zero raw HTML/SVG source blobs, and zero `WordTimings`
+ * arrays or prohibited binary keys).
  */
 export function ValidateMediaSuggestionEntry(suggestionId: string, rawJson: string): string[] {
   const errors: string[] = [];
-  scanYMapStringEntry(
-    rawJson,
-    `Y.Map('suggestions') entry "${suggestionId}"`,
-    `suggestions.${suggestionId}`,
-    { RequireValidJson: true },
-    errors,
-  );
+  const safeId = formatKeyForError(suggestionId);
+  scanRawStringProhibitedContent(suggestionId, `Y.Map('suggestions') key "${safeId}"`, errors);
+
+  if (suggestionId.length === 0 || suggestionId.trim() !== suggestionId) {
+    errors.push(`Y.Map('suggestions') key "${safeId}" must be a non-empty trimmed SuggestionID.`);
+  } else if (suggestionId.length > MAX_MEDIA_SUGGESTION_ID_LENGTH) {
+    errors.push(
+      `Y.Map('suggestions') key "${safeId}" exceeds the ${MAX_MEDIA_SUGGESTION_ID_LENGTH}-character SuggestionID length limit.`,
+    );
+  }
+
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(rawJson);
+  } catch {
+    errors.push(`suggestions.${safeId} must be valid UTF-8 JSON.`);
+    scanRawStringProhibitedContent(rawJson, `Y.Map('suggestions') entry "${safeId}"`, errors);
+    return errors;
+  }
+
+  if (!isPlainJsonRecord(parsed)) {
+    errors.push(`suggestions.${safeId} must be a JSON object.`);
+  } else {
+    const embeddedId = parsed['SuggestionID'];
+    if (typeof embeddedId !== 'string' || embeddedId.trim().length === 0) {
+      errors.push(`suggestions.${safeId} must include a non-empty string SuggestionID matching its map key.`);
+    } else if (embeddedId !== suggestionId) {
+      errors.push(
+        `suggestions.${safeId} SuggestionID ("${formatKeyForError(embeddedId)}") must match its map key ("${safeId}").`,
+      );
+    }
+  }
+
+  const issues = ScanValueForProhibitedMediaContent(parsed, `suggestions.${safeId}`);
+  for (const issue of issues) {
+    errors.push(`${issue.Path || `suggestions.${safeId}`}: ${issue.Message}`);
+  }
   return errors;
 }
 
 function scanSuggestionsYMapEntries(doc: Y.Doc, errors: string[]): void {
   const suggestionsMap = doc.getMap<unknown>(MEDIA_YJS_MAP_NAMES.Suggestions);
   suggestionsMap.forEach((value, key) => {
+    const safeKey = formatKeyForError(key);
     if (typeof value !== 'string') {
-      errors.push(`Y.Map('suggestions') entry "${key}" must be a UTF-8 string (binary or non-string values are forbidden).`);
+      scanRawStringProhibitedContent(key, `Y.Map('suggestions') key "${safeKey}"`, errors);
+      errors.push(
+        `Y.Map('suggestions') entry "${safeKey}" must be a UTF-8 string (binary or non-string values are forbidden).`,
+      );
       return;
     }
     const entryErrors = ValidateMediaSuggestionEntry(key, value);
@@ -1154,27 +1363,64 @@ function scanSuggestionsYMapEntries(doc: Y.Doc, errors: string[]): void {
 
 function scanUnexpectedRootSharedTypes(doc: Y.Doc, errors: string[]): void {
   for (const [rootName, shared] of doc.share.entries()) {
+    const safeRootName = formatKeyForError(rootName);
     if (!ALLOWED_MEDIA_ROOT_SHARED_TYPES.has(rootName)) {
       const hasSeq = hasLiveSequenceItems(shared);
       const mapKeys = getLiveMapKeys(shared);
       if (hasSeq || (mapKeys.length === 0 && hasLiveContentInSharedType(shared))) {
         errors.push(
-          `Unexpected root shared type "${rootName}" is not permitted in Media collaboration rooms.`,
+          `Unexpected root shared type "${safeRootName}" is not permitted in Media collaboration rooms.`,
         );
       }
       for (const attrKey of mapKeys) {
         errors.push(
-          `Unexpected root shared type "${rootName}" must not contain attribute/entry "${attrKey}".`,
+          `Unexpected root shared type "${safeRootName}" must not contain attribute/entry "${formatKeyForError(attrKey)}".`,
         );
       }
       continue;
     }
     if (hasLiveSequenceItems(shared)) {
       errors.push(
-        `Root shared type "${rootName}" must be a keyed Y.Map without sequence items.`,
+        `Root shared type "${safeRootName}" must be a keyed Y.Map without sequence items.`,
       );
     }
   }
+}
+
+function scanMediaStringMap(
+  doc: Y.Doc,
+  mapName: string,
+  mediaKind: MediaKind | undefined,
+  errors: string[],
+): void {
+  const yMap = doc.getMap<unknown>(mapName);
+  const isMediaMetaMap = mapName === MEDIA_YJS_MAP_NAMES.MediaMeta;
+  const mapAllowedForKind = isMapAllowedForMediaKind(mapName, mediaKind);
+  yMap.forEach((value, key) => {
+    const safeKey = formatKeyForError(key);
+    scanRawStringProhibitedContent(key, `Y.Map('${mapName}') key "${safeKey}"`, errors);
+    if (isMediaMetaMap && !isAllowedMediaMetaKey(key, mediaKind)) {
+      errors.push(`Y.Map('mediaMeta') contains disallowed key "${safeKey}".`);
+    } else if (!mapAllowedForKind && mediaKind) {
+      errors.push(`Y.Map('${mapName}') entry "${safeKey}" is not permitted for MediaKind "${mediaKind}".`);
+    }
+    if (typeof value !== 'string') {
+      errors.push(
+        `Y.Map('${mapName}') entry "${safeKey}" must be a UTF-8 string (binary or non-string values are forbidden).`,
+      );
+      return;
+    }
+    scanYMapStringEntry(
+      value,
+      `Y.Map('${mapName}') entry "${safeKey}"`,
+      `${mapName}.${safeKey}`,
+      {
+        RequireValidJson: false,
+        ForcePlainString: isMediaMetaMap && MEDIA_META_SCALAR_KEYS.has(key),
+      },
+      errors,
+    );
+  });
 }
 
 function scanRawYMapEntries(doc: Y.Doc, errors: string[]): void {
@@ -1182,33 +1428,22 @@ function scanRawYMapEntries(doc: Y.Doc, errors: string[]): void {
 
   scanServerMetaRoot(doc, errors);
 
+  const mediaKind = readDocMediaKind(doc);
   for (const mapName of MEDIA_STRING_MAP_NAMES) {
-    const yMap = doc.getMap<unknown>(mapName);
-    const isMediaMetaMap = mapName === MEDIA_YJS_MAP_NAMES.MediaMeta;
-    yMap.forEach((value, key) => {
-      if (typeof value !== 'string') {
-        errors.push(`Y.Map('${mapName}') entry "${key}" must be a UTF-8 string (binary or non-string values are forbidden).`);
-        return;
-      }
-      scanYMapStringEntry(
-        value,
-        `Y.Map('${mapName}') entry "${key}"`,
-        `${mapName}.${key}`,
-        {
-          RequireValidJson: false,
-          ForcePlainString: isMediaMetaMap && MEDIA_META_SCALAR_KEYS.has(key),
-        },
-        errors,
-      );
-    });
+    scanMediaStringMap(doc, mapName, mediaKind, errors);
   }
 
   scanSuggestionsYMapEntries(doc, errors);
 
   const linesMap = doc.getMap<unknown>(MEDIA_YJS_MAP_NAMES.NarrationLinesById);
   linesMap.forEach((value, key) => {
+    const safeKey = formatKeyForError(key);
+    scanRawStringProhibitedContent(key, `Y.Map('narrationLinesById') key "${safeKey}"`, errors);
+    if (mediaKind === 'image') {
+      errors.push(`Y.Map('narrationLinesById') entry "${safeKey}" is not permitted for MediaKind "image".`);
+    }
     if (!(value instanceof Y.Text) || value instanceof Y.XmlText) {
-      errors.push(`Y.Map('narrationLinesById') entry "${key}" must be a Y.Text instance.`);
+      errors.push(`Y.Map('narrationLinesById') entry "${safeKey}" must be a Y.Text instance.`);
       return;
     }
     scanNarrationYTextEntry(key, value, errors);
@@ -1798,7 +2033,11 @@ export function UpdateMediaNarrationLineTextInYDoc(
   doc.transact(() => {
     const linesMap = doc.getMap<Y.Text>(MEDIA_YJS_MAP_NAMES.NarrationLinesById);
     const existing = linesMap.get(lineId);
-    if (existing instanceof Y.Text) {
+    if (
+      existing instanceof Y.Text &&
+      !(existing instanceof Y.XmlText) &&
+      !hasNonStringLiveYTextItems(existing)
+    ) {
       applyTextDiff(existing, nextText);
     } else {
       const created = new Y.Text();

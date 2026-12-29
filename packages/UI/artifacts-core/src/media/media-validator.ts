@@ -231,6 +231,16 @@ const ALLOWED_RENDITION_FIELDS: ReadonlySet<string> = new Set([
 ]);
 
 const MAX_SCAN_DEPTH = 32; // Recursion ceiling guarding against deeply nested adversarial JSON payloads
+const MAX_ERROR_KEY_PREVIEW_CHARS = 80; // Truncates oversized JSON keys in validation diagnostics to prevent log/frame echo
+const ERROR_KEY_PREFIX_CHARS = 64; // Retained prefix length before length summary when truncating oversized keys
+
+function formatSafeKeyForError(key: string): string {
+  if (key.length <= MAX_ERROR_KEY_PREVIEW_CHARS) {
+    return key;
+  }
+  const preview = key.slice(0, ERROR_KEY_PREFIX_CHARS).replace(/[\r\n]+/g, ' ');
+  return `${preview}...[len=${key.length}]`;
+}
 
 /** Options controlling how {@link ScanValueForProhibitedMediaContent} scans decoded JSON values. */
 export interface ProhibitedContentScanOptions {
@@ -886,7 +896,8 @@ function scanValueForProhibitedContent(
   }
 
   for (const [key, child] of Object.entries(value)) {
-    const childPath = path ? `${path}.${key}` : key;
+    const safeKey = formatSafeKeyForError(key);
+    const childPath = path ? `${path}.${safeKey}` : safeKey;
     const lowered = key.toLowerCase();
 
     scanProhibitedString(key, childPath, errors, skipRawBase64RunCheck);
@@ -906,7 +917,7 @@ function scanValueForProhibitedContent(
       errors.push({
         Code: 'PROHIBITED_BASE64_MEDIA',
         Path: childPath,
-        Message: `Inline base64/binary field "${key}" is forbidden; store binaries in MJ: Files and reference by FileID.`,
+        Message: `Inline base64/binary field "${safeKey}" is forbidden; store binaries in MJ: Files and reference by FileID.`,
       });
       continue;
     }
@@ -924,10 +935,11 @@ function validateAllowedObjectKeys(
 ): void {
   for (const key of Object.keys(record)) {
     if (!allowedKeys.has(key)) {
+      const safeKey = formatSafeKeyForError(key);
       errors.push({
         Code: 'INVALID_FIELD',
-        Path: `${basePath}.${key}`,
-        Message: `Unexpected field "${key}" is not allowed on ${recordLabel}.`,
+        Path: `${basePath}.${safeKey}`,
+        Message: `Unexpected field "${safeKey}" is not allowed on ${recordLabel}.`,
       });
     }
   }
@@ -1031,7 +1043,7 @@ function validateRecordIdMatchesKey(
     errors.push({
       Code: 'INVALID_FIELD',
       Path: `${basePath}.${idField}`,
-      Message: `${idField} ("${id}") must match its map key ("${mapKey}").`,
+      Message: `${idField} ("${formatSafeKeyForError(id)}") must match its map key ("${formatSafeKeyForError(mapKey)}").`,
     });
   }
 }
