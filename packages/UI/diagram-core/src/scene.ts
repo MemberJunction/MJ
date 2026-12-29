@@ -45,9 +45,11 @@ import {
     CloneResolvedDiagramTheme,
     ComputeDiagramContrastRatio,
     EnsureDiagramContrast,
+    FormatDiagramHexColor,
     MIN_GRAPHICAL_CONTRAST_RATIO,
     MIN_TEXT_CONTRAST_RATIO,
     MixDiagramColors,
+    ParseDiagramColorRgba,
     ResolveConcreteColor,
     ResolveDiagramExportTheme,
     ValidateDiagramFontStack,
@@ -107,6 +109,8 @@ const MIN_SPATIAL_CELL_SIZE_PX = 64; // Minimum spatial grid bucket span (px) pr
 const MAX_SPATIAL_CELL_SIZE_PX = 2048; // Maximum spatial grid bucket span (px) preserving fine query locality.
 const MAX_GRID_CELLS_PER_ITEM = 64; // Items spanning more cells go to the oversized bucket to bound insert cost.
 const MAX_GRID_QUERY_CELLS_BBOX = 64; // Polyline segments spanning more AABB cells switch to linear DDA traversal.
+const MAX_DESCENDING_MERGE_BUCKETS = 32; // Above 32 touching cells, reverse-scanning grid items avoids k-way merge overhead.
+const OPAQUE_TRANSMITTANCE_THRESHOLD = 0.1 / 255; // Remaining transmittance contributing < 0.1/255 per 8-bit channel (4x at 0.88 opacity leaves 0.053/255).
 
 const OUTLINE_ACCENT_SHAPES = new Set<DiagramShapeKind>([
     'decision', 'start-end', 'database', 'subprocess', 'data', 'document',
@@ -617,6 +621,7 @@ function buildGroupScene(
         { ID: group.ID, LayerID: group.LayerID!, ZIndex: group.ZIndex },
         0,
         backdropCtx,
+        true,
     );
     const accent = group.AccentColor
         ? ResolveConcreteColor(group.AccentColor, theme.Appearance, theme.CssTokens, theme.SurfaceCard, 'Group.AccentColor')
@@ -667,33 +672,86 @@ function buildGroupScene(
     };
 }
 
+interface OverlayAccumulator {
+    R: number;
+    G: number;
+    B: number;
+    Transmittance: number;
+}
+
+function createOverlayAccumulator(): OverlayAccumulator {
+    return { R: 0, G: 0, B: 0, Transmittance: 1 };
+}
+
+function compositeOverAccumulator(acc: OverlayAccumulator, baseHex: string): string {
+    if (acc.Transmittance >= 1) return baseHex;
+    const rgba = ParseDiagramColorRgba(baseHex);
+    if (!rgba) return FormatDiagramHexColor(acc);
+    return FormatDiagramHexColor({
+        R: acc.R + acc.Transmittance * rgba.R,
+        G: acc.G + acc.Transmittance * rgba.G,
+        B: acc.B + acc.Transmittance * rgba.B,
+    });
+}
+
+function pushOverlayUnderAccumulator(acc: OverlayAccumulator, fillHex: string, opacity: number): boolean {
+    const alpha = Math.max(0, Math.min(1, opacity));
+    if (alpha <= 0) return false;
+    const rgba = ParseDiagramColorRgba(fillHex);
+    if (rgba) {
+        const weight = acc.Transmittance * alpha;
+        acc.R += weight * rgba.R;
+        acc.G += weight * rgba.G;
+        acc.B += weight * rgba.B;
+    }
+    acc.Transmittance *= 1 - alpha;
+    return acc.Transmittance <= OPAQUE_TRANSMITTANCE_THRESHOLD;
+}
+
 function resolveGroupBackdropColors(
     groupID: string | null | undefined,
-    groupMap: DiagramIdMap<DiagramGroup>,
-    groupSceneMap: DiagramIdMap<DiagramSceneGroup>,
-    pageBackground: string,
+    ctx: BackdropSceneContext,
 ): readonly string[] {
-    if (!groupID) return [pageBackground];
-    const chain: DiagramSceneGroup[] = [];
+    if (!groupID) return [ctx.PageBackground];
+    const cached = ctx.GroupBackdropCache.Get(groupID);
+    if (cached) return cached;
+
+    const acc = createOverlayAccumulator();
+    let innermostRaw: string | undefined;
+    let lastFill = ctx.PageBackground;
+    let fullyCovered = false;
+    let allAncestorsBuilt = true;
     const seen = new DiagramIdSet();
     let curID: string | null | undefined = groupID;
     while (curID && !seen.Has(curID)) {
         seen.Add(curID);
-        const sceneGroup = groupSceneMap.Get(curID);
-        if (sceneGroup) chain.push(sceneGroup);
-        curID = groupMap.Get(curID)?.ParentGroupID;
-    }
-    if (chain.length === 0) return [pageBackground];
-    let composited = pageBackground;
-    let innermostRaw = pageBackground;
-    for (let i = chain.length - 1; i >= 0; i--) {
-        const body = chain[i]!.Paths[0];
-        if (body && body.Fill !== 'none') {
-            innermostRaw = body.Fill;
-            composited = MixDiagramColors(body.Fill, composited, body.FillOpacity ?? 1);
+        const sceneGroup = ctx.GroupSceneMap.Get(curID);
+        if (!sceneGroup) {
+            if (ctx.GroupMap.Has(curID)) allAncestorsBuilt = false;
+        } else {
+            const body = sceneGroup.Paths[0];
+            const opacity = body?.FillOpacity ?? 1;
+            if (body && body.Fill !== 'none' && opacity > 0) {
+                if (innermostRaw === undefined) innermostRaw = body.Fill;
+                lastFill = body.Fill;
+                if (pushOverlayUnderAccumulator(acc, body.Fill, opacity)) {
+                    fullyCovered = true;
+                    break;
+                }
+            }
         }
+        curID = ctx.GroupMap.Get(curID)?.ParentGroupID;
     }
-    return composited === innermostRaw ? [composited] : [composited, innermostRaw];
+
+    let result: readonly string[];
+    if (innermostRaw === undefined) {
+        result = [ctx.PageBackground];
+    } else {
+        const composited = compositeOverAccumulator(acc, fullyCovered ? lastFill : ctx.PageBackground);
+        result = composited === innermostRaw ? [composited] : [composited, innermostRaw];
+    }
+    if (allAncestorsBuilt) ctx.GroupBackdropCache.Set(groupID, result);
+    return result;
 }
 
 function allocateNodeBadgesAndSlot(
@@ -791,7 +849,7 @@ function resolveNodeTextColorsAndBacking(
     const activeLabelRect = clipToPage ? (ClipRectToBounds(labelArea, clipRect) ?? labelArea) : labelArea;
     const labelBackdrops =
         activeLabelRect.Width > 0 && activeLabelRect.Height > 0
-            ? collectRectBackdrops(activeLabelRect, nodeMeta, 2, backdropCtx)
+            ? collectRectBackdrops(activeLabelRect, nodeMeta, 2, backdropCtx, true)
             : nodeBackdrops;
     const titleCand = EnsureDiagramContrast(theme.TextPrimary, labelBackdrops, MIN_TEXT_CONTRAST_RATIO);
     const subCand = EnsureDiagramContrast(theme.TextSecondary, labelBackdrops, MIN_TEXT_CONTRAST_RATIO);
@@ -838,7 +896,7 @@ function buildNodeScene(
     const clipped = ClipRectToBounds(rect, clipRect);
     if (clipToPage && !clipped) return null;
     const nodeMeta = { ID: node.ID, LayerID: node.LayerID!, ZIndex: node.ZIndex };
-    const nodeBackdrops = collectRectBackdrops(clipToPage && clipped ? clipped : rect, nodeMeta, 2, backdropCtx);
+    const nodeBackdrops = collectRectBackdrops(clipToPage && clipped ? clipped : rect, nodeMeta, 2, backdropCtx, true);
     const status: DiagramNodeStatus = node.Status ?? 'default';
     const rawAccent = node.AccentColor
         ? ResolveConcreteColor(node.AccentColor, theme.Appearance, theme.CssTokens, nodeBackdrops[0] ?? theme.Surface, 'Node.AccentColor')
@@ -1032,9 +1090,106 @@ function computeSpatialCellSize(rects: Iterable<DiagramRect>): number {
     return Math.max(MIN_SPATIAL_CELL_SIZE_PX, Math.min(MAX_SPATIAL_CELL_SIZE_PX, Math.round((sum / count) * 1.5)));
 }
 
+interface SpatialGridItem<T> {
+    Rect: DiagramRect;
+    Seq: number;
+    Value: T;
+}
+
+class DescendingRectStream<T> {
+    private readonly items: readonly SpatialGridItem<T>[];
+    private readonly rect: DiagramRect;
+    private readonly buckets: readonly (readonly number[])[] | null;
+    private readonly cursors: number[] | null;
+    private readonly visitedStamp: number[];
+    private readonly stamp: number;
+    private directIndex: number;
+    private current: SpatialGridItem<T> | undefined;
+
+    public constructor(
+        items: readonly SpatialGridItem<T>[],
+        rect: DiagramRect,
+        buckets: readonly (readonly number[])[] | null,
+        visitedStamp: number[],
+        stamp: number,
+    ) {
+        this.items = items;
+        this.rect = rect;
+        this.buckets = buckets;
+        this.cursors = buckets ? buckets.map((b) => b.length - 1) : null;
+        this.visitedStamp = visitedStamp;
+        this.stamp = stamp;
+        this.directIndex = buckets ? -1 : items.length - 1;
+        this.advance();
+    }
+
+    public PeekSeq(): number {
+        return this.current ? this.current.Seq : -1;
+    }
+
+    public Pop(): T {
+        const value = this.current!.Value;
+        this.advance();
+        return value;
+    }
+
+    private advance(): void {
+        if (!this.buckets || !this.cursors) {
+            while (this.directIndex >= 0) {
+                const entry = this.items[this.directIndex--]!;
+                if (rectsTouchOrOverlap(this.rect, entry.Rect)) {
+                    this.current = entry;
+                    return;
+                }
+            }
+            this.current = undefined;
+            return;
+        }
+        while (true) {
+            const idx = this.popMaxBucketIndex();
+            if (idx < 0) {
+                this.current = undefined;
+                return;
+            }
+            if (this.visitedStamp[idx] === this.stamp) continue;
+            this.visitedStamp[idx] = this.stamp;
+            const entry = this.items[idx]!;
+            if (rectsTouchOrOverlap(this.rect, entry.Rect)) {
+                this.current = entry;
+                return;
+            }
+        }
+    }
+
+    private popMaxBucketIndex(): number {
+        const buckets = this.buckets!;
+        const cursors = this.cursors!;
+        if (buckets.length === 1) {
+            const pos = cursors[0]!;
+            if (pos < 0) return -1;
+            cursors[0] = pos - 1;
+            return buckets[0]![pos]!;
+        }
+        let bestBucket = -1;
+        let bestIdx = -1;
+        for (let b = 0; b < buckets.length; b++) {
+            const pos = cursors[b]!;
+            if (pos < 0) continue;
+            const idx = buckets[b]![pos]!;
+            if (idx > bestIdx) {
+                bestIdx = idx;
+                bestBucket = b;
+            }
+        }
+        if (bestBucket < 0) return -1;
+        cursors[bestBucket] = cursors[bestBucket]! - 1;
+        return bestIdx;
+    }
+}
+
 class SpatialRectGrid<T> {
     private readonly cellSize: number;
-    private readonly items: Array<{ Rect: DiagramRect; Value: T }> = [];
+    private readonly items: SpatialGridItem<T>[] = [];
     private readonly rows = new Map<number, Map<number, number[]>>();
     private readonly oversized: number[] = [];
     private readonly visitedStamp: number[] = [];
@@ -1048,9 +1203,9 @@ class SpatialRectGrid<T> {
         this.cellSize = Math.max(MIN_SPATIAL_CELL_SIZE_PX, cellSize);
     }
 
-    public Insert(rect: DiagramRect, value: T): void {
+    public Insert(rect: DiagramRect, value: T, seq: number): void {
         const idx = this.items.length;
-        this.items.push({ Rect: rect, Value: value });
+        this.items.push({ Rect: rect, Seq: seq, Value: value });
         this.visitedStamp.push(0);
         const cs = this.cellSize;
         const c0x = Math.floor(rect.X / cs);
@@ -1083,48 +1238,58 @@ class SpatialRectGrid<T> {
         }
     }
 
-    public QueryPoint(pt: DiagramPoint): T[] {
-        if (this.items.length === 0) return [];
-        const stamp = ++this.queryStamp;
-        const out: T[] = [];
-        const match = (r: DiagramRect) => pointInRect(pt, r);
-        this.visitBucket(this.oversized, stamp, out, match);
+    public QueryPointHighest(pt: DiagramPoint, predicate: (value: T) => boolean): T | undefined {
+        if (this.items.length === 0) return undefined;
+        const bestOversized = this.findHighestInBucket(this.oversized, pt, predicate);
         const cs = this.cellSize;
-        this.visitCell(Math.floor(pt.X / cs), Math.floor(pt.Y / cs), stamp, out, match);
-        return out;
+        const cellBucket = this.rows.get(Math.floor(pt.Y / cs))?.get(Math.floor(pt.X / cs));
+        const bestCell = cellBucket ? this.findHighestInBucket(cellBucket, pt, predicate) : undefined;
+        if (!bestOversized) return bestCell?.Value;
+        if (!bestCell) return bestOversized.Value;
+        return bestOversized.Seq > bestCell.Seq ? bestOversized.Value : bestCell.Value;
     }
 
-    public QueryRect(rect: DiagramRect): T[] {
-        if (this.items.length === 0) return [];
-        const stamp = ++this.queryStamp;
-        const out: T[] = [];
-        const match = (r: DiagramRect) => rectsTouchOrOverlap(rect, r);
-        this.visitBucket(this.oversized, stamp, out, match);
-        if (this.rows.size === 0) return out;
-        const cs = this.cellSize;
-        const c0x = Math.max(this.minCx, Math.floor(rect.X / cs));
-        const c1x = Math.min(this.maxCx, Math.floor((rect.X + Math.max(0, rect.Width)) / cs));
-        const c0y = Math.max(this.minCy, Math.floor(rect.Y / cs));
-        const c1y = Math.min(this.maxCy, Math.floor((rect.Y + Math.max(0, rect.Height)) / cs));
-        if (c0x > c1x || c0y > c1y) return out;
-        if ((c1x - c0x + 1) * (c1y - c0y + 1) > this.items.length) {
-            for (let i = 0; i < this.items.length; i++) {
-                if (this.visitedStamp[i] !== stamp) {
-                    this.visitedStamp[i] = stamp;
-                    if (match(this.items[i]!.Rect)) out.push(this.items[i]!.Value);
+    public OpenRectDescending(rect: DiagramRect): DescendingRectStream<T> {
+        if (this.items.length === 0) return new DescendingRectStream(this.items, rect, [], this.visitedStamp, 0);
+        const buckets: Array<readonly number[]> = [];
+        if (this.oversized.length > 0) buckets.push(this.oversized);
+        if (this.rows.size > 0) {
+            const cs = this.cellSize;
+            const c0x = Math.max(this.minCx, Math.floor(rect.X / cs));
+            const c1x = Math.min(this.maxCx, Math.floor((rect.X + Math.max(0, rect.Width)) / cs));
+            const c0y = Math.max(this.minCy, Math.floor(rect.Y / cs));
+            const c1y = Math.min(this.maxCy, Math.floor((rect.Y + Math.max(0, rect.Height)) / cs));
+            if (c0x <= c1x && c0y <= c1y) {
+                if ((c1x - c0x + 1) * (c1y - c0y + 1) > this.items.length) {
+                    return new DescendingRectStream(this.items, rect, null, this.visitedStamp, 0);
+                }
+                for (let cy = c0y; cy <= c1y; cy++) {
+                    const row = this.rows.get(cy);
+                    if (!row) continue;
+                    for (let cx = c0x; cx <= c1x; cx++) {
+                        const bucket = row.get(cx);
+                        if (!bucket || bucket.length === 0) continue;
+                        buckets.push(bucket);
+                        if (buckets.length > MAX_DESCENDING_MERGE_BUCKETS) {
+                            return new DescendingRectStream(this.items, rect, null, this.visitedStamp, 0);
+                        }
+                    }
                 }
             }
-            return out;
         }
-        for (let cy = c0y; cy <= c1y; cy++) {
-            const row = this.rows.get(cy);
-            if (!row) continue;
-            for (let cx = c0x; cx <= c1x; cx++) {
-                const bucket = row.get(cx);
-                if (bucket) this.visitBucket(bucket, stamp, out, match);
-            }
+        return new DescendingRectStream(this.items, rect, buckets, this.visitedStamp, ++this.queryStamp);
+    }
+
+    private findHighestInBucket(
+        bucket: readonly number[],
+        pt: DiagramPoint,
+        predicate: (value: T) => boolean,
+    ): SpatialGridItem<T> | undefined {
+        for (let i = bucket.length - 1; i >= 0; i--) {
+            const entry = this.items[bucket[i]!]!;
+            if (pointInRect(pt, entry.Rect) && predicate(entry.Value)) return entry;
         }
-        return out;
+        return undefined;
     }
 
     public QueryPolyline(segments: readonly (readonly DiagramPoint[])[]): T[] {
@@ -1258,6 +1423,7 @@ interface BackdropSceneContext {
     NodeGrid: SpatialRectGrid<NodeGridEntry>;
     GroupMap: DiagramIdMap<DiagramGroup>;
     GroupSceneMap: DiagramIdMap<DiagramSceneGroup>;
+    GroupBackdropCache: DiagramIdMap<readonly string[]>;
     PageBackground: string;
 }
 
@@ -1297,18 +1463,14 @@ function resolvePointBackdrop(
 ): string {
     const cmp = ctx.PaintComparator;
     const target = { item: targetItem, rank: targetRank };
-    let winner: { Group: DiagramSceneGroup; Entry: { item: DiagramSceneGroup; rank: number } } | undefined;
-    for (const g of ctx.GroupGrid.QueryPoint(tip)) {
-        if (excludeGroupID && DiagramIdsEqual(g.ID, excludeGroupID)) continue;
-        const entry = { item: g, rank: 0 };
-        if (cmp(entry, target) >= 0) continue;
-        if (!winner || cmp(winner.Entry, entry) < 0) winner = { Group: g, Entry: entry };
-    }
+    const winner = ctx.GroupGrid.QueryPointHighest(
+        tip,
+        (g) => (!excludeGroupID || !DiagramIdsEqual(g.ID, excludeGroupID)) && cmp({ item: g, rank: 0 }, target) < 0,
+    );
     if (!winner) return ctx.PageBackground;
-    const g = winner.Group;
-    const headerPath = g.Paths[1] ?? g.Paths[0];
-    if (pointInRect(tip, g.HeaderBounds) && headerPath && headerPath.Fill !== 'none') return headerPath.Fill;
-    return resolveGroupBackdropColors(g.ID, ctx.GroupMap, ctx.GroupSceneMap, ctx.PageBackground)[0] ?? ctx.PageBackground;
+    const headerPath = winner.Paths[1] ?? winner.Paths[0];
+    if (pointInRect(tip, winner.HeaderBounds) && headerPath && headerPath.Fill !== 'none') return headerPath.Fill;
+    return resolveGroupBackdropColors(winner.ID, ctx)[0] ?? ctx.PageBackground;
 }
 
 function collectNodeOverlapColors(
@@ -1339,37 +1501,37 @@ function collectNodeOverlapColors(
     if (n.CardSlot && overlaps(n.CardSlot.Bounds)) addColor(n.CardSlot.Fill);
 }
 
-type PaintedBackdropItem =
-    | { Kind: 'group'; Group: DiagramSceneGroup; Entry: { item: DiagramSceneGroup; rank: number } }
-    | { Kind: 'node'; Node: DiagramSceneNode; Filled: DiagramRect; Entry: { item: DiagramSceneNode; rank: number } };
-
 function nodeOpaquelyCoversRect(n: DiagramSceneNode, filled: DiagramRect, rect: DiagramRect): boolean {
     if (RECTANGULAR_FILLED_KINDS.has(n.Kind) && IsRectInsideBounds(rect, filled)) return true;
     return IsRectInsideBounds(rect, ComputeShapeContentBoxes(n.Kind, n.Bounds, false).TextBox);
 }
 
-function collectLowerPaintedItems(
+function processGroupBackdrop(
+    g: DiagramSceneGroup,
     rect: DiagramRect,
-    targetItem: { ID: string; LayerID: string; ZIndex?: number },
-    targetRank: number,
+    acc: OverlayAccumulator,
+    addColor: (base: string) => void,
     ctx: BackdropSceneContext,
-): PaintedBackdropItem[] {
-    const cmp = ctx.PaintComparator;
-    const target = { item: targetItem, rank: targetRank };
-    const painted: PaintedBackdropItem[] = [];
-    for (const g of ctx.GroupGrid.QueryRect(rect)) {
-        const entry = { item: g, rank: 0 };
-        if (cmp(entry, target) < 0 && ClipRectToBounds(rect, g.Bounds)) {
-            painted.push({ Kind: 'group', Group: g, Entry: entry });
+): boolean {
+    const headerPath = g.Paths[1] ?? g.Paths[0];
+    if (ClipRectToBounds(rect, g.HeaderBounds) && headerPath && headerPath.Fill !== 'none') {
+        addColor(headerPath.Fill);
+        if (IsRectInsideBounds(rect, g.HeaderBounds)) return true;
+    }
+    const bodyRect = groupBodyRect(g);
+    if (bodyRect.Width > 0 && bodyRect.Height > 0 && ClipRectToBounds(rect, bodyRect)) {
+        const body = g.Paths[0];
+        if (IsRectInsideBounds(rect, g.Bounds) && body && body.Fill !== 'none') {
+            const opacity = body.FillOpacity ?? 1;
+            if (opacity > 0) {
+                addColor(body.Fill);
+                if (opacity >= 1 || pushOverlayUnderAccumulator(acc, body.Fill, opacity)) return true;
+            }
+        } else {
+            for (const c of resolveGroupBackdropColors(g.ID, ctx)) addColor(c);
         }
     }
-    for (const item of ctx.NodeGrid.QueryRect(rect)) {
-        const entry = { item: item.Node, rank: 2 };
-        if (cmp(entry, target) < 0 && ClipRectToBounds(rect, item.Filled)) {
-            painted.push({ Kind: 'node', Node: item.Node, Filled: item.Filled, Entry: entry });
-        }
-    }
-    return painted.sort((a, b) => cmp(b.Entry, a.Entry));
+    return false;
 }
 
 function collectRectBackdrops(
@@ -1377,53 +1539,34 @@ function collectRectBackdrops(
     targetItem: { ID: string; LayerID: string; ZIndex?: number },
     targetRank: number,
     ctx: BackdropSceneContext,
+    allLower = false,
 ): readonly string[] {
-    const painted = collectLowerPaintedItems(rect, targetItem, targetRank, ctx);
+    const cmp = ctx.PaintComparator;
+    const target = { item: targetItem, rank: targetRank };
     const colors = new Set<string>();
-    const overlays: Array<{ Fill: string; Opacity: number }> = [];
+    const acc = createOverlayAccumulator();
     const addColor = (base: string): void => {
-        let c = base;
-        for (let i = overlays.length - 1; i >= 0; i--) {
-            c = MixDiagramColors(overlays[i]!.Fill, c, overlays[i]!.Opacity);
-        }
-        colors.add(c);
+        colors.add(compositeOverAccumulator(acc, base));
     };
 
+    const groupStream = ctx.GroupGrid.OpenRectDescending(rect);
+    const nodeStream = ctx.NodeGrid.OpenRectDescending(rect);
     let fullyCovered = false;
-    for (const item of painted) {
-        if (item.Kind === 'node') {
+    while (!fullyCovered) {
+        const gSeq = groupStream.PeekSeq();
+        const nSeq = nodeStream.PeekSeq();
+        if (gSeq < 0 && nSeq < 0) break;
+        if (nSeq > gSeq) {
+            const item = nodeStream.Pop();
+            if (!allLower && cmp({ item: item.Node, rank: 2 }, target) >= 0) continue;
+            if (!ClipRectToBounds(rect, item.Filled)) continue;
             collectNodeOverlapColors(item.Node, (r) => ClipRectToBounds(rect, r) !== null, addColor);
-            if (nodeOpaquelyCoversRect(item.Node, item.Filled, rect)) {
-                fullyCovered = true;
-                break;
-            }
-            continue;
-        }
-        const g = item.Group;
-        const headerPath = g.Paths[1] ?? g.Paths[0];
-        if (ClipRectToBounds(rect, g.HeaderBounds) && headerPath && headerPath.Fill !== 'none') {
-            addColor(headerPath.Fill);
-            if (IsRectInsideBounds(rect, g.HeaderBounds)) {
-                fullyCovered = true;
-                break;
-            }
-        }
-        const bodyRect = groupBodyRect(g);
-        if (bodyRect.Width > 0 && bodyRect.Height > 0 && ClipRectToBounds(rect, bodyRect)) {
-            const body = g.Paths[0];
-            if (IsRectInsideBounds(rect, g.Bounds) && body && body.Fill !== 'none') {
-                addColor(body.Fill);
-                const opacity = body.FillOpacity ?? 1;
-                if (opacity >= 1) {
-                    fullyCovered = true;
-                    break;
-                }
-                overlays.push({ Fill: body.Fill, Opacity: opacity });
-            } else {
-                for (const c of resolveGroupBackdropColors(g.ID, ctx.GroupMap, ctx.GroupSceneMap, ctx.PageBackground)) {
-                    addColor(c);
-                }
-            }
+            if (nodeOpaquelyCoversRect(item.Node, item.Filled, rect)) fullyCovered = true;
+        } else {
+            const g = groupStream.Pop();
+            if (!allLower && cmp({ item: g, rank: 0 }, target) >= 0) continue;
+            if (!ClipRectToBounds(rect, g.Bounds)) continue;
+            fullyCovered = processGroupBackdrop(g, rect, acc, addColor, ctx);
         }
     }
     if (!fullyCovered || colors.size === 0) addColor(ctx.PageBackground);
@@ -1451,7 +1594,7 @@ function collectEdgeBackdrops(
         }
         const body = groupBodyRect(g);
         if (body.Width > 0 && body.Height > 0 && segments.some((seg) => polylineIntersectsRect(seg, body))) {
-            for (const c of resolveGroupBackdropColors(g.ID, ctx.GroupMap, ctx.GroupSceneMap, ctx.PageBackground)) colors.add(c);
+            for (const c of resolveGroupBackdropColors(g.ID, ctx)) colors.add(c);
         }
     }
     for (const item of ctx.NodeGrid.QueryPolyline(segments)) {
@@ -1689,16 +1832,37 @@ interface VisiblePageSlice {
 function findOutermostCollapsedGroup(
     startGroupID: string | null | undefined,
     groupById: DiagramIdMap<DiagramGroup>,
+    cache: DiagramIdMap<DiagramGroup | null>,
 ): DiagramGroup | undefined {
-    let outermost: DiagramGroup | undefined;
-    const visited = new DiagramIdSet();
+    if (!startGroupID) return undefined;
+    const cached = cache.Get(startGroupID);
+    if (cached !== undefined) return cached ?? undefined;
+    const chain: DiagramGroup[] = [];
+    const seen = new DiagramIdSet();
     let curID: string | null | undefined = startGroupID;
-    while (curID && !visited.Has(curID)) {
-        visited.Add(curID);
+    let inherited: DiagramGroup | undefined;
+    let hitCycle = false;
+    while (curID) {
+        if (seen.Has(curID)) {
+            hitCycle = true;
+            break;
+        }
+        const hit = cache.Get(curID);
+        if (hit !== undefined) {
+            inherited = hit ?? undefined;
+            break;
+        }
+        seen.Add(curID);
         const grp = groupById.Get(curID);
         if (!grp) break;
-        if (grp.Collapsed) outermost = grp;
+        chain.push(grp);
         curID = grp.ParentGroupID;
+    }
+    let outermost = inherited;
+    for (let i = chain.length - 1; i >= 0; i--) {
+        const grp = chain[i]!;
+        if (grp.Collapsed) outermost = grp;
+        if (!hitCycle) cache.Set(grp.ID, outermost ?? null);
     }
     return outermost;
 }
@@ -1714,13 +1878,14 @@ function collectVisiblePageSlice(doc: DiagramDocument, pageID: string): VisibleP
     const layerGroups = doc.Groups.filter(isVisible);
     const layerGroupById = new DiagramIdMap<DiagramGroup>();
     for (const g of layerGroups) layerGroupById.Set(g.ID, g);
+    const collapsedAncestorCache = new DiagramIdMap<DiagramGroup | null>();
 
     const groups: DiagramGroup[] = [];
     const collapsedGroupProxies: DiagramNode[] = [];
     const collapsedGroupHeightMap = new DiagramIdMap<number>();
     const collapsedOwnerByGroupID = new DiagramIdMap<DiagramGroup>();
     for (const g of layerGroups) {
-        const collapsedAncestor = findOutermostCollapsedGroup(g.ParentGroupID, layerGroupById);
+        const collapsedAncestor = findOutermostCollapsedGroup(g.ParentGroupID, layerGroupById, collapsedAncestorCache);
         if (collapsedAncestor) {
             collapsedOwnerByGroupID.Set(g.ID, collapsedAncestor);
             continue;
@@ -1741,7 +1906,7 @@ function collectVisiblePageSlice(doc: DiagramDocument, pageID: string): VisibleP
     const nodes: DiagramNode[] = [];
     const collapsedOwnerByNodeID = new DiagramIdMap<DiagramGroup>();
     for (const n of layerNodes) {
-        const collapsedOwner = findOutermostCollapsedGroup(n.GroupID, layerGroupById);
+        const collapsedOwner = findOutermostCollapsedGroup(n.GroupID, layerGroupById, collapsedAncestorCache);
         if (collapsedOwner) collapsedOwnerByNodeID.Set(n.ID, collapsedOwner);
         else nodes.push(n);
     }
@@ -1900,6 +2065,7 @@ export function BuildDiagramScene(
         NodeGrid: new SpatialRectGrid<NodeGridEntry>(nodeCellSize),
         GroupMap: groupMap,
         GroupSceneMap: groupSceneMap,
+        GroupBackdropCache: new DiagramIdMap<readonly string[]>(),
         PageBackground: background,
     };
     const paintBuildQueue: Array<
@@ -1910,6 +2076,7 @@ export function BuildDiagramScene(
         ...slice.Nodes.map((item) => ({ Kind: 'node' as const, item, rank: 2 as const })),
     ].sort(paintCmp);
 
+    let paintSeq = 0;
     for (const entry of paintBuildQueue) {
         if (entry.Kind === 'group') {
             const built = buildGroupScene(
@@ -1917,7 +2084,7 @@ export function BuildDiagramScene(
             );
             if (built) {
                 groupSceneMap.Set(built.ID, built);
-                backdropCtx.GroupGrid.Insert(built.Bounds, built);
+                backdropCtx.GroupGrid.Insert(built.Bounds, built, paintSeq++);
             }
         } else {
             const built = buildNodeScene(
@@ -1927,7 +2094,7 @@ export function BuildDiagramScene(
             if (built) {
                 builtNodeMap.Set(built.ID, built);
                 const filled = nodeFilledRect(built);
-                if (filled) backdropCtx.NodeGrid.Insert(filled, { Node: built, Filled: filled });
+                if (filled) backdropCtx.NodeGrid.Insert(filled, { Node: built, Filled: filled }, paintSeq++);
             }
         }
     }

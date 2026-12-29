@@ -1,3 +1,6 @@
+import { readFileSync } from 'node:fs';
+import { dirname, resolve } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { describe, expect, it } from 'vitest';
 import {
     ComputeDiagramPortPlacements,
@@ -34,9 +37,11 @@ import {
 } from '../scene-geometry.js';
 import {
     AssertConcreteCssColor,
+    BuildDiagramCssTokenTable,
     CloneResolvedDiagramTheme,
     ComputeDiagramContrastRatio,
     DARK_DIAGRAM_THEME,
+    FormatDiagramHexColor,
     LIGHT_DIAGRAM_THEME,
     MIN_GRAPHICAL_CONTRAST_RATIO,
     MIN_TEXT_CONTRAST_RATIO,
@@ -2842,5 +2847,284 @@ describe('BuildDiagramScene end-to-end invariants (§3.3, §2.7.2)', () => {
         expect(ComputeDiagramContrastRatio(callout.Paths[0]!.Stroke, scene.Background)).toBeGreaterThanOrEqual(MIN_GRAPHICAL_CONTRAST_RATIO);
         expect(ComputeDiagramContrastRatio(callout.CardSlot!.Border, callout.CardSlot!.Fill)).toBeGreaterThanOrEqual(MIN_GRAPHICAL_CONTRAST_RATIO);
         expect(ComputeDiagramContrastRatio(callout.CardSlot!.Border, callout.Paths[0]!.Fill)).toBeGreaterThanOrEqual(MIN_GRAPHICAL_CONTRAST_RATIO);
+    });
+
+    it('bounds backdrop compositing on 1,000 coincident groups and 300 nested groups while preserving shallow-stack contrast', () => {
+        // 1. 1,000 coincident groups + top actor, label annotation, and crossing edge complete quickly without cubic blowup
+        const coincidentDoc: DiagramDocument = {
+            SchemaVersion: 2,
+            ID: 'coincident-1000-groups',
+            Pages: [{ ID: 'p1', Name: 'Coincident', Order: 0 }],
+            Layers: [{ ID: 'l1', PageID: 'p1', Name: 'Base', Order: 0, Visible: true, Locked: false }],
+            Groups: Array.from({ length: 1000 }, (_, i) => ({
+                ID: `cg-${String(i).padStart(4, '0')}`,
+                Kind: 'group',
+                Label: `Group ${i}`,
+                PageID: 'p1',
+                LayerID: 'l1',
+                Position: { X: 0, Y: 0 },
+                Size: { Width: 400, Height: 300 },
+            })),
+            Nodes: [
+                {
+                    ID: 'n-actor-over-coincident', Kind: 'actor', Label: 'Operator', PageID: 'p1', LayerID: 'l1',
+                    Position: { X: 140, Y: 100 }, Size: { Width: 110, Height: 90 }, Ports: [],
+                },
+                {
+                    ID: 'n-outside', Kind: 'process', Label: 'Outside', PageID: 'p1', LayerID: 'l1',
+                    Position: { X: 520, Y: 110 }, Size: { Width: 120, Height: 60 }, Ports: [],
+                },
+            ],
+            Edges: [
+                {
+                    ID: 'e-coincident', PageID: 'p1', LayerID: 'l1',
+                    SourceNodeID: 'n-actor-over-coincident', TargetNodeID: 'n-outside',
+                    Routing: 'straight', StartMarker: 'open-diamond', Label: 'Link',
+                },
+            ],
+            Annotations: [
+                {
+                    ID: 'ann-coincident-label', Kind: 'label', Text: 'Overlay Label', PageID: 'p1', LayerID: 'l1',
+                    Position: { X: 60, Y: 220 }, Size: { Width: 160, Height: 30 },
+                },
+            ],
+        };
+        const tCoincidentStart = performance.now();
+        const coincidentScene = BuildDiagramScene(coincidentDoc, 'p1', LIGHT_DIAGRAM_THEME);
+        const coincidentMs = performance.now() - tCoincidentStart;
+        expect(coincidentMs).toBeLessThan(5000);
+        expect(coincidentScene.Groups).toHaveLength(1000);
+        assertNoCssExpressionsInScene(coincidentScene);
+        const topActor = coincidentScene.Nodes.find((n) => n.ID === 'n-actor-over-coincident')!;
+        expect(ComputeDiagramContrastRatio(topActor.AccentColor, LIGHT_DIAGRAM_THEME.SurfaceCard)).toBeGreaterThanOrEqual(MIN_GRAPHICAL_CONTRAST_RATIO);
+        expect(ComputeDiagramContrastRatio(topActor.TextRuns[0]!.Color, LIGHT_DIAGRAM_THEME.SurfaceCard)).toBeGreaterThanOrEqual(MIN_TEXT_CONTRAST_RATIO);
+
+        // 2. 300 properly nested groups + deep actor + crossing edge stay fast and exercise memoized ancestor compositing
+        const nestedDoc: DiagramDocument = {
+            SchemaVersion: 2,
+            ID: 'nested-300-groups',
+            Pages: [{ ID: 'p1', Name: 'Nested', Order: 0 }],
+            Layers: [{ ID: 'l1', PageID: 'p1', Name: 'Base', Order: 0, Visible: true, Locked: false }],
+            Groups: Array.from({ length: 300 }, (_, i) => ({
+                ID: `ng-${String(i).padStart(4, '0')}`,
+                Kind: i % 2 === 0 ? 'swimlane' : 'group',
+                Label: `Nested ${i}`,
+                ParentGroupID: i > 0 ? `ng-${String(i - 1).padStart(4, '0')}` : undefined,
+                PageID: 'p1',
+                LayerID: 'l1',
+                Position: { X: i * 2, Y: i * 2 },
+                Size: { Width: 2000 - i * 4, Height: 2000 - i * 4 },
+            })),
+            Nodes: [
+                {
+                    ID: 'n-deep', Kind: 'actor', Label: 'Deep Actor', GroupID: 'ng-0299', PageID: 'p1', LayerID: 'l1',
+                    Position: { X: 860, Y: 860 }, Size: { Width: 120, Height: 80 }, Ports: [],
+                },
+                {
+                    ID: 'n-ext', Kind: 'process', Label: 'External', PageID: 'p1', LayerID: 'l1',
+                    Position: { X: 2150, Y: 870 }, Size: { Width: 120, Height: 60 }, Ports: [],
+                },
+            ],
+            Edges: [
+                {
+                    ID: 'e-nested-cross', PageID: 'p1', LayerID: 'l1',
+                    SourceNodeID: 'n-deep', TargetNodeID: 'n-ext',
+                    Routing: 'straight', StartMarker: 'open-diamond', Label: 'Deep Cross',
+                },
+            ],
+        };
+        const tNestedStart = performance.now();
+        const nestedScene = BuildDiagramScene(nestedDoc, 'p1', LIGHT_DIAGRAM_THEME);
+        const nestedMs = performance.now() - tNestedStart;
+        expect(nestedMs).toBeLessThan(5000);
+        expect(nestedScene.Groups).toHaveLength(300);
+        assertNoCssExpressionsInScene(nestedScene);
+
+        // Collapsing an outer group in the 300-deep chain still resolves collapsed ancestors quickly
+        const collapsedNestedDoc: DiagramDocument = {
+            ...nestedDoc,
+            Groups: nestedDoc.Groups.map((g, idx) => (idx === 10 ? { ...g, Collapsed: true } : g)),
+        };
+        const collapsedNestedScene = BuildDiagramScene(collapsedNestedDoc, 'p1', LIGHT_DIAGRAM_THEME);
+        expect(collapsedNestedScene.Groups).toHaveLength(11);
+        expect(collapsedNestedScene.Nodes.map((n) => n.ID)).toEqual(['n-ext']);
+
+        // 3. Shallow stacks (1, 2, 3 translucent groups) composite exact Source-Over colors including page background
+        const sourceOverExact = (fillsTopToBottom: readonly string[], pageBg: string): string => {
+            let r = 0;
+            let g = 0;
+            let b = 0;
+            let t = 1;
+            for (const hex of fillsTopToBottom) {
+                const c = ParseDiagramColorRgba(hex)!;
+                r += t * 0.88 * c.R;
+                g += t * 0.88 * c.G;
+                b += t * 0.88 * c.B;
+                t *= 0.12;
+            }
+            const bg = ParseDiagramColorRgba(pageBg)!;
+            return FormatDiagramHexColor({ R: r + t * bg.R, G: g + t * bg.G, B: b + t * bg.B });
+        };
+
+        const accentSwatches = ['#dc2626', '#15803d', '#2563eb'];
+        for (const depth of [1, 2, 3] as const) {
+            const shallowDoc: DiagramDocument = {
+                SchemaVersion: 2,
+                ID: `shallow-stack-${depth}`,
+                Pages: [{ ID: 'p1', Name: 'Dark', Order: 0, BackgroundToken: '--mj-brand-secondary' }],
+                Layers: [{ ID: 'l1', PageID: 'p1', Name: 'Base', Order: 0, Visible: true, Locked: false }],
+                Groups: Array.from({ length: depth }, (_, i) => ({
+                    ID: `sg-${i}`,
+                    Kind: 'swimlane',
+                    Label: `Layer ${i}`,
+                    AccentColor: accentSwatches[i]!,
+                    ParentGroupID: i > 0 ? `sg-${i - 1}` : undefined,
+                    PageID: 'p1',
+                    LayerID: 'l1',
+                    Position: { X: 20 + i * 20, Y: 20 + i * 44 },
+                    Size: { Width: 560 - i * 40, Height: 420 - i * 54 },
+                })),
+                Nodes: [
+                    {
+                        ID: 'n-shallow-actor', Kind: 'actor', Label: 'Shallow', GroupID: `sg-${depth - 1}`,
+                        PageID: 'p1', LayerID: 'l1',
+                        Position: { X: 220, Y: 220 }, Size: { Width: 110, Height: 80 }, Ports: [],
+                    },
+                    {
+                        ID: 'n-shallow-out', Kind: 'process', Label: 'Out', PageID: 'p1', LayerID: 'l1',
+                        Position: { X: 680, Y: 230 }, Size: { Width: 110, Height: 60 }, Ports: [],
+                    },
+                ],
+                Edges: [
+                    {
+                        ID: 'e-shallow', PageID: 'p1', LayerID: 'l1',
+                        SourceNodeID: 'n-shallow-out', TargetNodeID: 'n-shallow-actor',
+                        Routing: 'straight', EndMarker: 'open-diamond',
+                    },
+                ],
+                Annotations: [
+                    {
+                        ID: 'ann-shallow', Kind: 'label', Text: 'Check', PageID: 'p1', LayerID: 'l1',
+                        Position: { X: 210, Y: 315 }, Size: { Width: 120, Height: 28 },
+                    },
+                ],
+            };
+            const shallowScene = BuildDiagramScene(shallowDoc, 'p1', LIGHT_DIAGRAM_THEME);
+            const orderedBodiesTopToBottom = Array.from({ length: depth }, (_, i) =>
+                shallowScene.Groups.find((g) => g.ID === `sg-${depth - 1 - i}`)!.Paths[0]!.Fill,
+            );
+            const expectedComposite = sourceOverExact(orderedBodiesTopToBottom, shallowScene.Background);
+            const edge = shallowScene.Edges.find((e) => e.ID === 'e-shallow')!;
+            expect(edge.EndMarker?.Paths[0]?.Fill).toBe(expectedComposite);
+
+            const actor = shallowScene.Nodes.find((n) => n.ID === 'n-shallow-actor')!;
+            expect(ComputeDiagramContrastRatio(actor.AccentColor, expectedComposite)).toBeGreaterThanOrEqual(MIN_GRAPHICAL_CONTRAST_RATIO);
+            expect(ComputeDiagramContrastRatio(actor.TextRuns[0]!.Color, expectedComposite)).toBeGreaterThanOrEqual(MIN_TEXT_CONTRAST_RATIO);
+
+            const label = shallowScene.Annotations.find((a) => a.ID === 'ann-shallow')!;
+            const labelBg = label.Paths[0]?.Fill ?? expectedComposite;
+            expect(ComputeDiagramContrastRatio(label.TextRuns[0]!.Color, labelBg)).toBeGreaterThanOrEqual(MIN_TEXT_CONTRAST_RATIO);
+        }
+
+        // 4+ overlays at 0.88 opacity reduce page transmittance to 0.053/255, yielding identical backdrop over black vs white canvas
+        const buildDepth4MarkerFill = (pageBgToken: string): string => {
+            const d4Doc: DiagramDocument = {
+                SchemaVersion: 2,
+                ID: 'depth-4-opaque',
+                Pages: [{ ID: 'p1', Name: 'P1', Order: 0, BackgroundToken: pageBgToken }],
+                Layers: [{ ID: 'l1', PageID: 'p1', Name: 'Base', Order: 0, Visible: true, Locked: false }],
+                Groups: Array.from({ length: 4 }, (_, i) => ({
+                    ID: `d4-${i}`, Kind: 'group', Label: `D${i}`,
+                    ParentGroupID: i > 0 ? `d4-${i - 1}` : undefined,
+                    PageID: 'p1', LayerID: 'l1',
+                    Position: { X: 10 + i * 10, Y: 10 + i * 40 },
+                    Size: { Width: 500 - i * 20, Height: 460 - i * 50 },
+                })),
+                Nodes: [
+                    { ID: 'n-d4-in', Kind: 'actor', Label: 'In', GroupID: 'd4-3', PageID: 'p1', LayerID: 'l1', Position: { X: 200, Y: 250 }, Size: { Width: 80, Height: 70 }, Ports: [] },
+                    { ID: 'n-d4-out', Kind: 'process', Label: 'Out', PageID: 'p1', LayerID: 'l1', Position: { X: 620, Y: 255 }, Size: { Width: 100, Height: 60 }, Ports: [] },
+                ],
+                Edges: [{ ID: 'e-d4', PageID: 'p1', LayerID: 'l1', SourceNodeID: 'n-d4-out', TargetNodeID: 'n-d4-in', Routing: 'straight', EndMarker: 'open-diamond' }],
+            };
+            return BuildDiagramScene(d4Doc, 'p1', LIGHT_DIAGRAM_THEME).Edges[0]!.EndMarker!.Paths[0]!.Fill;
+        };
+        expect(buildDepth4MarkerFill('--mj-bg-surface')).toBe(buildDepth4MarkerFill('--mj-brand-secondary'));
+    });
+
+    it('covers all published MJ semantic --mj-bg/text/border/brand/status color tokens in light and dark Node tables while failing closed on unknown tokens', () => {
+        const tokensCssPath = resolve(dirname(fileURLToPath(import.meta.url)), '../../../primitives-core/styles/tokens.css');
+        const css = readFileSync(tokensCssPath, 'utf8').replace(/\/\*[\s\S]*?\*\//g, '');
+        const nonColorTextSizeTokens = new Set([
+            '--mj-text-xs', '--mj-text-sm', '--mj-text-base', '--mj-text-lg', '--mj-text-xl',
+            '--mj-text-2xl', '--mj-text-3xl', '--mj-text-4xl', '--mj-text-5xl', '--mj-text-6xl', '--mj-text-display',
+        ]);
+        const publishedColorTokens = new Set<string>();
+        for (const match of css.matchAll(/(--mj-(?:bg|text|border|brand|status)-[\w-]+)\s*:/g)) {
+            const name = match[1]!;
+            if (!nonColorTextSizeTokens.has(name)) publishedColorTokens.add(name);
+        }
+        expect(publishedColorTokens.size).toBeGreaterThanOrEqual(63);
+
+        const lightRaw = BuildDiagramCssTokenTable('light');
+        const darkRaw = BuildDiagramCssTokenTable('dark');
+        for (const token of publishedColorTokens) {
+            expect(lightRaw[token], `Missing light raw token ${token}`).toMatch(HEX_COLOR_RE);
+            expect(darkRaw[token], `Missing dark raw token ${token}`).toMatch(HEX_COLOR_RE);
+            expect(LIGHT_DIAGRAM_THEME.CssTokens[token], `Missing light resolved token ${token}`).toMatch(HEX_COLOR_RE);
+            expect(DARK_DIAGRAM_THEME.CssTokens[token], `Missing dark resolved token ${token}`).toMatch(HEX_COLOR_RE);
+            expect(ResolveConcreteColor(`var(${token})`, 'light', LIGHT_DIAGRAM_THEME.CssTokens)).toMatch(HEX_COLOR_RE);
+            expect(ResolveConcreteColor(`var(${token})`, 'dark', DARK_DIAGRAM_THEME.CssTokens)).toMatch(HEX_COLOR_RE);
+        }
+
+        // End-to-end scene build in both appearances using previously missing semantic tokens across page, group, node, badge, and edge
+        const tokenDoc: DiagramDocument = {
+            SchemaVersion: 2,
+            ID: 'semantic-token-coverage',
+            Pages: [{ ID: 'p1', Name: 'Hover Surface', Order: 0, BackgroundToken: '--mj-bg-surface-hover' }],
+            Layers: [{ ID: 'l1', PageID: 'p1', Name: 'Base', Order: 0, Visible: true, Locked: false }],
+            Groups: [
+                {
+                    ID: 'g-tok', Kind: 'swimlane', Label: 'Violet Group', AccentColor: 'var(--mj-text-violet)',
+                    PageID: 'p1', LayerID: 'l1', Position: { X: 20, Y: 20 }, Size: { Width: 460, Height: 200 },
+                },
+            ],
+            Nodes: [
+                {
+                    ID: 'n-tertiary', Kind: 'process', Label: 'Tertiary Node', AccentColor: 'var(--mj-brand-tertiary)',
+                    PageID: 'p1', LayerID: 'l1', Position: { X: 40, Y: 80 }, Size: { Width: 160, Height: 80 }, Ports: [],
+                    Badges: [{ Label: 'Hover', Value: 'Active', Color: 'var(--mj-bg-surface-active)' }],
+                },
+                {
+                    ID: 'n-link', Kind: 'decision', Label: 'Link Node', AccentColor: 'var(--mj-text-link)',
+                    PageID: 'p1', LayerID: 'l1', Position: { X: 540, Y: 80 }, Size: { Width: 160, Height: 80 }, Ports: [],
+                },
+            ],
+            Edges: [
+                {
+                    ID: 'e-disabled', PageID: 'p1', LayerID: 'l1',
+                    SourceNodeID: 'n-tertiary', TargetNodeID: 'n-link',
+                    Color: 'var(--mj-text-disabled)', Label: 'Inactive link',
+                },
+            ],
+        };
+        expect(ValidateDiagramDocument(tokenDoc)).toEqual([]);
+        for (const theme of [LIGHT_DIAGRAM_THEME, DARK_DIAGRAM_THEME]) {
+            const built = BuildDiagramScene(tokenDoc, 'p1', theme);
+            assertNoCssExpressionsInScene(built);
+            expect(built.Background).toBe(theme.CssTokens['--mj-bg-surface-hover']);
+            expect(built.Edges[0]!.Color).toMatch(HEX_COLOR_RE);
+            expect(ComputeDiagramContrastRatio(built.Edges[0]!.Color, built.Background)).toBeGreaterThanOrEqual(MIN_GRAPHICAL_CONTRAST_RATIO);
+        }
+
+        // Unknown tokens and non-color font-size tokens must still fail closed
+        for (const invalidToken of ['--mj-brand-does-not-exist', '--mj-bg-unknown', '--mj-text-xs', '--mj-text-display']) {
+            expect(() => ResolveConcreteColor(`var(${invalidToken})`, 'light', LIGHT_DIAGRAM_THEME.CssTokens)).toThrow(/unresolved CSS variable/);
+            expect(() => ResolveConcreteColor(`var(${invalidToken})`, 'dark', DARK_DIAGRAM_THEME.CssTokens)).toThrow(/unresolved CSS variable/);
+        }
+        const badBgDoc: DiagramDocument = {
+            ...tokenDoc,
+            Pages: [{ ID: 'p1', Name: 'Bad', Order: 0, BackgroundToken: '--mj-bg-does-not-exist' }],
+        };
+        expect(() => BuildDiagramScene(badBgDoc, 'p1', LIGHT_DIAGRAM_THEME)).toThrow(/unresolved CSS variable/);
     });
 });
