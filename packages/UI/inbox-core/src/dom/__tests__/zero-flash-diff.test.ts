@@ -348,8 +348,11 @@ describe('Zero-Flash Diff & DOM Identity Preservation (L1)', () => {
       expect(iframeBefore).toBeTruthy();
       scrollWrap.scrollTop = 260;
 
-      // Open the tag input so we also prove no-op Update() does not wipe active user interaction state
-      host.querySelector<HTMLButtonElement>('[data-testid="inbox-thread-add-tag-btn"]')?.click();
+      // Open the tag picker popover so we also prove no-op Update() does not wipe active user interaction state
+      (
+        host.querySelector<HTMLButtonElement>('[data-testid="inbox-thread-add-tag-btn"]') ??
+        host.querySelector<HTMLButtonElement>('[data-testid="inbox-header-tag-btn"]')
+      )?.click();
       const tagInputBefore = host.querySelector<HTMLInputElement>('[data-testid="inbox-thread-add-tag-input"]');
       expect(tagInputBefore).toBeTruthy();
       const iframeAfterTagOpen = host.querySelector<HTMLIFrameElement>('iframe.mj-inbox-sandbox-frame');

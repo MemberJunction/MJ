@@ -1183,7 +1183,8 @@ describe('MJInboxConnectedWorkspaceComponent', () => {
             failNextList = false;
             return { Success: false, ResultCode: 'ERROR', ErrorMessage: 'Transient list failure' };
           }
-          const effectiveLimit = capListAt50 ? Math.min(limit, 50) : limit;
+          const remaining = Math.max(0, 100 - offset);
+          const effectiveLimit = Math.min(remaining, capListAt50 ? Math.min(limit, 50) : limit);
           const rows = Array.from({ length: effectiveLimit }, (_, i) => makeRow(offset + i + 1, listSuffix));
           return {
             Success: true,
@@ -1268,9 +1269,11 @@ describe('MJInboxConnectedWorkspaceComponent', () => {
     await flushMicrotasks();
     expect(comp.WorkspaceData.SlotContributions).toHaveLength(0);
 
-    // 3) R7-M1: Load 100 authorized rows (2 pages), select thread 76, invalidate -> MUST request full 100-row range AND keep thread 76 selected!
-    await comp.WorkspaceCallbacks.OnLoadMoreThreads!();
-    await flushMicrotasks();
+    // 3) R7-M1: Load all 100 authorized rows via incremental prefetch batches (50 -> 70 -> 90 -> 100), select thread 76, invalidate -> MUST request full 100-row range AND keep thread 76 selected!
+    while (comp.WorkspaceData.Threads.length < 100) {
+      await comp.WorkspaceCallbacks.OnLoadMoreThreads!();
+      await flushMicrotasks();
+    }
     expect(comp.WorkspaceData.Threads.length).toBe(100);
     comp.ApplyNavigationState({ SelectedThreadID: THR_76 });
     await flushMicrotasks();

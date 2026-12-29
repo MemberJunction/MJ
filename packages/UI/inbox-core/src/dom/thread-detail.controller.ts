@@ -12,6 +12,10 @@ import { ApplyInboxTargetFeedback, BeginInboxMentionFeedback, IsInboxFeedbackSib
 import { CreateSemanticMentionTrigger, PatchInboxMentionTriggers } from './semantic-mention-trigger.js';
 import { SendSemanticFrameFeedback } from './semantic-email-frame-bridge.js';
 import {
+  IsChatConversationModel,
+  ResolveThreadCapabilities,
+} from '../engines/channel-capabilities.engine.js';
+import {
   ClassifyAttachmentForPreview,
   InferAttachmentSourceLabel,
   ResolveAttachmentFileTypeBadge,
@@ -29,7 +33,6 @@ import {
   CHAT_LOAD_EARLIER_PAGE_SIZE,
   DEFAULT_CHAT_INITIAL_VISIBLE_COUNT,
   IsChatMessageFromSelf,
-  IsChatStreamThread,
 } from '../engines/chat-stream.engine.js';
 import {
   ComputeInboxMessageFingerprint,
@@ -69,6 +72,7 @@ import {
 import type {
   InboxAttachmentContentResult,
   InboxAttachmentModel,
+  InboxChannelTypeModel,
   InboxConfirmSenderCandidateRequest,
   InboxConfirmSenderCandidateResult,
   InboxCrossSystemDiscrepancyModel,
@@ -107,6 +111,7 @@ import type {
 } from '../types/inbox-models.js';
 import {
   AttachLazyAvatarPhoto,
+  BuildThreadAvatarElement,
   ClearEl,
   CreateBtn,
   CreateEl,
@@ -131,7 +136,10 @@ import {
 } from './dom-helpers.js';
 import { MJInboxAttachmentPreviewModalController } from './attachment-preview-modal.controller.js';
 import { MJInboxMessageActionPopoverController } from './message-action-popover.controller.js';
-import { BuildMessageReactionsBar } from './reaction-bar.js';
+import {
+  AppendProviderQuickReactionButtons,
+  BuildMessageReactionsBar,
+} from './reaction-bar.js';
 import { BuildMeetingInviteCard } from './meeting-invite-card.js';
 import { InboxRecordPreviewHost, type InboxLinkFeedbackExecutionResult } from './record-preview-host.js';
 
@@ -140,6 +148,10 @@ export interface InboxThreadDetailControllerOptions {
   Thread: InboxThreadModel | null;
   CurrentUserAddress?: string | null;
   AccountAddress?: string | null;
+  /** Connected channel type metadata for provider-capability-driven rendering. */
+  ChannelTypes?: ReadonlyArray<InboxChannelTypeModel>;
+  /** Known tag names across workspace threads/categories powering instant search in the tag picker popover. */
+  AvailableTags?: ReadonlyArray<string>;
   /** Org/internal email domains eligible for automatic external-image loading (unless forwarded). */
   InternalDomains?: ReadonlyArray<string>;
   /** User-saved trusted email senders/domains eligible for automatic external-image loading (unless forwarded). */
@@ -268,7 +280,12 @@ export class MJInboxThreadDetailController {
   private actionPopoverCtrl: MJInboxMessageActionPopoverController | null = null;
   private actionPopoverHost: HTMLElement | null = null;
   private openMessageActionsMenuId: string | null = null;
+  private openOverflowMenuMsgId: string | null = null;
+  private headerAttachmentsPopoverOpen = false;
+  private tagPickerOpen = false;
+  private tagPickerSearch = '';
   private readonly messageOffersByMsgId = new Map<string, InboxMessageActionOfferModel[]>();
+  private readonly loadingMessageOfferKeys = new Set<string>();
   private loadingMessageOffersId: string | null = null;
   private messageOffersCacheSignature = '';
   private messageOffersRequestSeq = 0;
@@ -470,7 +487,11 @@ export class MJInboxThreadDetailController {
       this.isAddingTag = false;
       this.tagInputDraft = '';
       this.isSavingTags = false;
+      this.tagPickerOpen = false;
+      this.tagPickerSearch = '';
+      this.headerAttachmentsPopoverOpen = false;
       this.openMessageActionsMenuId = null;
+      this.openOverflowMenuMsgId = null;
       this.chatRawViewMessageIds.clear();
       this.expandedQuoteMessageIds.clear();
       this.pendingChatPrependScrollAdjust = null;
@@ -577,6 +598,10 @@ export class MJInboxThreadDetailController {
         ]),
       ]),
       this.openMessageActionsMenuId ?? '',
+      this.openOverflowMenuMsgId ?? '',
+      this.headerAttachmentsPopoverOpen,
+      this.tagPickerOpen,
+      (this.options.AvailableTags ?? []).join('|'),
       this.openMoreReactionsMsgId ?? '',
       [...this.reactionErrorByMsgId.entries()],
       Boolean(this.options.OnRespondToMeetingInvite),
@@ -651,11 +676,33 @@ export class MJInboxThreadDetailController {
     this.previewHost?.Close();
   }
 
+  /** Programmatically open the searchable tag picker popover (bound to `L` shortcut & context menu). */
+  public OpenTagPicker(): void {
+    if (!this.options.Thread || !this.options.OnSetThreadTags) return;
+    this.headerAttachmentsPopoverOpen = false;
+    this.participantsPopoverOpen = false;
+    this.provenancePopoverOpen = false;
+    this.tagPickerOpen = true;
+    this.tagPickerSearch = '';
+    this.isAddingTag = true;
+    this.tagInputDraft = '';
+    this.Render();
+    const inputEl = this.contentHostEl?.querySelector<HTMLInputElement>(
+      '[data-testid="inbox-thread-add-tag-input"]',
+    );
+    inputEl?.focus();
+  }
+
+  private isChatStreamMode(thread: InboxThreadModel | null | undefined): boolean {
+    if (!thread) return false;
+    return IsChatConversationModel(ResolveThreadCapabilities(thread, this.options.ChannelTypes));
+  }
+
   /** Toggle the inline raw message inspector for a specific message card. */
   public ToggleRawView(messageID: string): void {
     const key = messageID.trim().toLowerCase();
     if (!key) return;
-    if (this.options.Thread && IsChatStreamThread(this.options.Thread)) {
+    if (this.isChatStreamMode(this.options.Thread)) {
       if (this.chatRawViewMessageIds.has(key)) {
         this.chatRawViewMessageIds.delete(key);
       } else {
@@ -834,7 +881,7 @@ export class MJInboxThreadDetailController {
       return;
     }
 
-    const isChatMode = IsChatStreamThread(thread);
+    const isChatMode = this.isChatStreamMode(thread);
     const visibleChatMessages = isChatMode
       ? thread.Messages.filter((m) => !this.isHiddenRestoredUndoMessage(m))
       : [];
@@ -922,7 +969,7 @@ export class MJInboxThreadDetailController {
     }
     this.pendingInitialChatBottomSnap = false;
     const scrollEl = this.getScrollContainer();
-    if (scrollEl && this.options.Thread && IsChatStreamThread(this.options.Thread)) {
+    if (scrollEl && this.isChatStreamMode(this.options.Thread)) {
       scrollEl.scrollTop = scrollEl.scrollHeight;
     }
   }
@@ -1041,7 +1088,7 @@ export class MJInboxThreadDetailController {
     }
     this.themeObserver = new MutationObserver(() => {
       if (this.isDestroyed || !this.container) return;
-      if (this.options.Thread && IsChatStreamThread(this.options.Thread)) {
+      if (this.isChatStreamMode(this.options.Thread)) {
         return;
       }
       const hasVisibleHtmlFrame = this.options.Thread?.Messages.some((m) =>
@@ -1240,6 +1287,7 @@ export class MJInboxThreadDetailController {
     const isOpen = InboxIdsEqual(this.openMessageActionsMenuId, message.ID);
     const isBusy = Boolean(this.options.ExecutingMessageActionOfferID);
     const wrap = CreateEl(doc, 'div', 'mj-inbox-msg-actions-wrap');
+    const resolvedOffers = this.resolveOffersForMessage(thread, message, threadOffers);
 
     const trigger = CreateBtn(
       doc,
@@ -1254,7 +1302,8 @@ export class MJInboxThreadDetailController {
     boltIcon.setAttribute('aria-hidden', 'true');
     const caretIcon = CreateEl(doc, 'i', 'fa-solid fa-chevron-down');
     caretIcon.setAttribute('aria-hidden', 'true');
-    trigger.append(boltIcon, CreateEl(doc, 'span', undefined, 'Actions'), caretIcon);
+    const actionCountLabel = resolvedOffers.length > 0 ? `Actions (${resolvedOffers.length})` : 'Actions';
+    trigger.append(boltIcon, CreateEl(doc, 'span', undefined, actionCountLabel), caretIcon);
     this.listeners.Add(trigger, 'click', (evt) => {
       evt.stopPropagation();
       if (isOpen) {
@@ -1272,48 +1321,7 @@ export class MJInboxThreadDetailController {
       const menu = CreateEl(doc, 'div', 'mj-inbox-msg-actions-menu');
       menu.setAttribute('role', 'menu');
       menu.dataset['testid'] = `inbox-msg-actions-menu-${message.ID}`;
-
-      const resolvedOffers = this.resolveOffersForMessage(thread, message, threadOffers);
-      const isLoadingThisMsg = InboxIdsEqual(this.loadingMessageOffersId, message.ID);
-
-      if (isLoadingThisMsg) {
-        menu.appendChild(CreateEl(doc, 'div', 'mj-inbox-msg-actions-empty', 'Loading actions…'));
-      } else if (resolvedOffers.length === 0) {
-        menu.appendChild(
-          CreateEl(doc, 'div', 'mj-inbox-msg-actions-empty', 'No actions available for this message.'),
-        );
-      } else {
-        for (const offer of resolvedOffers) {
-          const item = doc.createElement('button');
-          item.type = 'button';
-          item.className = 'mj-inbox-msg-actions-item';
-          item.setAttribute('role', 'menuitem');
-          item.dataset['testid'] = `inbox-msg-action-${message.ID}-${offer.OfferID}`;
-          item.disabled = isBusy || !this.options.OnExecuteMessageAction;
-
-          const itemIcon = CreateEl(doc, 'i', offer.IconClass || 'fa-solid fa-bolt');
-          itemIcon.setAttribute('aria-hidden', 'true');
-          const textWrap = CreateEl(doc, 'span', 'mj-inbox-msg-actions-item-text');
-          textWrap.appendChild(
-            CreateEl(doc, 'span', 'mj-inbox-msg-actions-item-label', offer.Label),
-          );
-          if (offer.Subtitle) {
-            textWrap.appendChild(
-              CreateEl(doc, 'span', 'mj-inbox-msg-actions-item-sub', offer.Subtitle),
-            );
-          }
-          const badge = CreateEl(doc, 'span', 'mj-inbox-action-app-badge', offer.AppName);
-          item.append(itemIcon, textWrap, badge);
-
-          this.listeners.Add(item, 'click', (evt) => {
-            evt.stopPropagation();
-            this.openMessageActionsMenuId = null;
-            this.Render();
-            this.triggerMessageActionOffer(offer, message.ID);
-          });
-          menu.appendChild(item);
-        }
-      }
+      this.appendMessageActionMenuItems(doc, menu, message, resolvedOffers, isBusy);
       wrap.appendChild(menu);
 
       this.listeners.Add(doc, 'click', (evt) => {
@@ -1334,9 +1342,58 @@ export class MJInboxThreadDetailController {
     return wrap;
   }
 
+  private appendMessageActionMenuItems(
+    doc: Document,
+    menu: HTMLElement,
+    message: InboxMessageModel,
+    resolvedOffers: ReadonlyArray<InboxMessageActionOfferModel>,
+    isBusy: boolean,
+  ): void {
+    const isLoadingThisMsg = InboxIdsEqual(this.loadingMessageOffersId, message.ID);
+    if (isLoadingThisMsg) {
+      menu.appendChild(CreateEl(doc, 'div', 'mj-inbox-msg-actions-empty', 'Loading actions…'));
+      return;
+    }
+    if (resolvedOffers.length === 0) {
+      return;
+    }
+    for (const offer of resolvedOffers) {
+      const item = doc.createElement('button');
+      item.type = 'button';
+      item.className = 'mj-inbox-msg-actions-item';
+      item.setAttribute('role', 'menuitem');
+      item.dataset['testid'] = `inbox-msg-action-${message.ID}-${offer.OfferID}`;
+      item.disabled = isBusy || !this.options.OnExecuteMessageAction;
+
+      const itemIcon = CreateEl(doc, 'i', offer.IconClass || 'fa-solid fa-bolt');
+      itemIcon.setAttribute('aria-hidden', 'true');
+      const textWrap = CreateEl(doc, 'span', 'mj-inbox-msg-actions-item-text');
+      textWrap.appendChild(
+        CreateEl(doc, 'span', 'mj-inbox-msg-actions-item-label', offer.Label),
+      );
+      if (offer.Subtitle) {
+        textWrap.appendChild(
+          CreateEl(doc, 'span', 'mj-inbox-msg-actions-item-sub', offer.Subtitle),
+        );
+      }
+      const badge = CreateEl(doc, 'span', 'mj-inbox-action-app-badge', offer.AppName);
+      item.append(itemIcon, textWrap, badge);
+
+      this.listeners.Add(item, 'click', (evt) => {
+        evt.stopPropagation();
+        this.openMessageActionsMenuId = null;
+        this.openOverflowMenuMsgId = null;
+        this.Render();
+        this.triggerMessageActionOffer(offer, message.ID);
+      });
+      menu.appendChild(item);
+    }
+  }
+
   private clearPerMessageOffersCache(): void {
     this.messageOffersRequestSeq += 1;
     this.messageOffersByMsgId.clear();
+    this.loadingMessageOfferKeys.clear();
     this.loadingMessageOffersId = null;
   }
 
@@ -1385,21 +1442,25 @@ export class MJInboxThreadDetailController {
       return;
     }
     const cacheKey = message.ID.trim().toLowerCase();
-    if (this.messageOffersByMsgId.has(cacheKey)) {
+    if (this.messageOffersByMsgId.has(cacheKey) || this.loadingMessageOfferKeys.has(cacheKey)) {
       return;
     }
-    const seq = ++this.messageOffersRequestSeq;
+    const epoch = this.messageOffersRequestSeq;
     const targetThreadId = thread.ID;
     const targetMessageId = message.ID;
+    this.loadingMessageOfferKeys.add(cacheKey);
     this.loadingMessageOffersId = targetMessageId;
 
     void this.options
       .OnListMessageActions(targetThreadId, targetMessageId)
       .then((res) => {
-        if (this.isDestroyed || seq !== this.messageOffersRequestSeq) return;
+        this.loadingMessageOfferKeys.delete(cacheKey);
+        if (this.isDestroyed || epoch !== this.messageOffersRequestSeq) return;
         if (!InboxIdsEqual(this.options.Thread?.ID, targetThreadId)) return;
         if (res.Success && Array.isArray(res.Offers)) {
           this.messageOffersByMsgId.set(cacheKey, [...res.Offers]);
+        } else {
+          this.messageOffersByMsgId.set(cacheKey, []);
         }
         if (InboxIdsEqual(this.loadingMessageOffersId, targetMessageId)) {
           this.loadingMessageOffersId = null;
@@ -1407,7 +1468,8 @@ export class MJInboxThreadDetailController {
         this.Render();
       })
       .catch(() => {
-        if (this.isDestroyed || seq !== this.messageOffersRequestSeq) return;
+        this.loadingMessageOfferKeys.delete(cacheKey);
+        if (this.isDestroyed || epoch !== this.messageOffersRequestSeq) return;
         if (InboxIdsEqual(this.loadingMessageOffersId, targetMessageId)) {
           this.loadingMessageOffersId = null;
         }
@@ -1464,9 +1526,14 @@ export class MJInboxThreadDetailController {
   }
 
   private buildHeader(doc: Document, thread: InboxThreadModel, count: number): HTMLElement {
-    const isChatThread = IsChatChannelThread(thread);
+    const caps = ResolveThreadCapabilities(thread, this.options.ChannelTypes);
+    const isChatThread = IsChatConversationModel(caps);
     const header = CreateEl(doc, 'div', 'mj-inbox-reader-header');
     header.dataset['channelKind'] = isChatThread ? 'chat' : 'email';
+
+    const visibleMessages = thread.Messages.filter((m) => !this.isHiddenRestoredUndoMessage(m));
+    const threadAttachments = this.collectThreadAttachments(visibleMessages);
+    const threadTags = (thread.Tags ?? []).map((t) => t.trim()).filter(Boolean);
 
     const actions = CreateEl(doc, 'div', 'mj-inbox-reader-actions');
     if (this.options.OnTriageThread) {
@@ -1482,7 +1549,18 @@ export class MJInboxThreadDetailController {
       });
       actions.appendChild(triageBtn);
     }
+
+    if (threadAttachments.length > 0) {
+      actions.appendChild(this.buildHeaderAttachmentsPopoverControl(doc, threadAttachments));
+    }
+
     actions.appendChild(this.buildRecordsToggle(doc, count));
+
+    // Zero-chrome smart Tag button in top-right action bar when the thread has no tags yet
+    if (this.options.OnSetThreadTags && threadTags.length === 0) {
+      actions.appendChild(this.buildHeaderTagButtonControl(doc, thread));
+    }
+
     const quick = CreateEl(doc, 'div', 'mj-inbox-quick-actions');
     quick.append(
       this.makeActionBtn(doc, thread, thread.IsRead ? 'MarkUnread' : 'MarkRead', thread.IsRead ? 'Mark Unread' : 'Mark Read', 'inbox-action-read'),
@@ -1491,10 +1569,19 @@ export class MJInboxThreadDetailController {
       this.makeActionBtn(doc, thread, thread.IsStarred ? 'Unstar' : 'Star', thread.IsStarred ? 'Unstar' : 'Star', 'inbox-action-star'),
     );
     actions.appendChild(quick);
-    const isChatHeader = IsChatStreamThread(thread) || isChatThread;
+    const isChatHeader = isChatThread;
     if (isChatHeader) {
       const topRow = CreateEl(doc, 'div', 'mj-inbox-chat-header-top');
-      topRow.append(CreateEl(doc, 'h2', 'mj-inbox-reader-subject', thread.Subject), actions);
+      const chatTitleGroup = CreateEl(doc, 'div', 'mj-inbox-chat-header-title-group');
+      const headerAvatar = BuildThreadAvatarElement(doc, thread, this.options.OnResolveParticipantAvatar, {
+        CurrentUserAddresses: [this.options.CurrentUserAddress, this.options.AccountAddress].filter(
+          (a): a is string => Boolean(a && a.trim()),
+        ),
+        ChannelTypes: this.options.ChannelTypes,
+        Size: 'header',
+      });
+      chatTitleGroup.append(headerAvatar, CreateEl(doc, 'h2', 'mj-inbox-reader-subject', thread.Subject));
+      topRow.append(chatTitleGroup, actions);
       header.appendChild(topRow);
       const subRow = CreateEl(doc, 'div', 'mj-inbox-chat-header-sub');
       const participantStack = this.buildParticipantStack(doc, thread);
@@ -1508,8 +1595,7 @@ export class MJInboxThreadDetailController {
         header.appendChild(frontDoorSection);
       }
     } else {
-      // Email threads: crisp 2-line chrome (no redundant participant avatar strip).
-      // Line 1: 17px semibold Subject + inline External / Promotion / Tag pills | right-aligned actions.
+      // Email threads: crisp 2-line chrome (no redundant participant avatar strip or empty + Tag row).
       const topRow = CreateEl(doc, 'div', 'mj-inbox-reader-header-top');
       topRow.dataset['testid'] = 'inbox-email-header-line1';
       const titleGroup = CreateEl(doc, 'div', 'mj-inbox-reader-header-title-group');
@@ -1520,11 +1606,15 @@ export class MJInboxThreadDetailController {
       if (thread.PromotionState && thread.PromotionState !== 'None') {
         titleGroup.appendChild(CreateEl(doc, 'span', 'mj-inbox-chip mj-inbox-chip-link', thread.PromotionState));
       }
-      this.appendThreadTagPills(doc, titleGroup, thread);
+      if (threadTags.length > 0) {
+        this.appendThreadTagPills(doc, titleGroup, thread);
+        const inlineAdd = this.buildInlineAddTagControl(doc, thread);
+        if (inlineAdd) titleGroup.appendChild(inlineAdd);
+      }
       topRow.append(titleGroup, actions);
       header.appendChild(topRow);
 
-      // Line 2: muted meta (`Outlook · N messages` + `+ Tag`).
+      // Line 2: muted meta (`Outlook · N messages` — zero empty tag chrome).
       header.appendChild(this.buildMetadata(doc, thread, true));
 
       // Phase 1 Deterministic Front Door ($0, <150ms, 0px when unverified/resolved):
@@ -1546,15 +1636,6 @@ export class MJInboxThreadDetailController {
       }
     }
 
-    // Surface attachments from multi-message threads directly in the header so files on
-    // collapsed earlier turns (e.g. initial email in a multi-reply thread) are 1-click accessible.
-    const visibleMessages = thread.Messages.filter((m) => !this.isHiddenRestoredUndoMessage(m));
-    if (visibleMessages.length > 1) {
-      const threadAttachments = this.collectThreadAttachments(visibleMessages);
-      if (threadAttachments.length > 0) {
-        header.appendChild(this.buildThreadAttachmentsBar(doc, threadAttachments));
-      }
-    }
     return header;
   }
 
@@ -1571,23 +1652,331 @@ export class MJInboxThreadDetailController {
     return out;
   }
 
-  private buildThreadAttachmentsBar(
+  private buildHeaderAttachmentsPopoverControl(
     doc: Document,
     entries: ReadonlyArray<{ Message: InboxMessageModel; Attachment: InboxAttachmentModel }>,
   ): HTMLElement {
-    const bar = CreateEl(doc, 'div', 'mj-inbox-thread-attachments');
-    bar.dataset['testid'] = 'inbox-thread-attachments';
-    for (const entry of entries) {
-      bar.appendChild(
-        this.buildAttachmentChip(
-          doc,
-          entry.Message,
-          entry.Attachment,
-          `inbox-thread-attachment-${entry.Attachment.ID}`,
-        ),
+    const wrap = CreateEl(doc, 'div', 'mj-inbox-header-popover-wrap');
+    const isOpen = this.headerAttachmentsPopoverOpen;
+    const btn = CreateBtn(
+      doc,
+      'mj-inbox-btn-subtle mj-inbox-header-att-btn',
+      '',
+      'inbox-header-attachments-btn',
+    );
+    btn.setAttribute('aria-haspopup', 'dialog');
+    btn.setAttribute('aria-expanded', String(isOpen));
+    btn.title = `${entries.length} attachment${entries.length === 1 ? '' : 's'} in this conversation`;
+    const clipIcon = CreateEl(doc, 'i', 'fa-solid fa-paperclip');
+    clipIcon.setAttribute('aria-hidden', 'true');
+    const countPill = CreateEl(doc, 'span', 'mj-inbox-header-att-count', String(entries.length));
+    btn.append(clipIcon, countPill);
+    this.listeners.Add(btn, 'click', (evt) => {
+      evt.stopPropagation();
+      this.tagPickerOpen = false;
+      this.headerAttachmentsPopoverOpen = !this.headerAttachmentsPopoverOpen;
+      this.Render();
+    });
+    wrap.appendChild(btn);
+
+    if (isOpen) {
+      const popover = CreateEl(doc, 'div', 'mj-inbox-header-att-popover');
+      popover.setAttribute('role', 'dialog');
+      popover.setAttribute('aria-label', `Thread attachments (${entries.length})`);
+      popover.dataset['testid'] = 'inbox-header-attachments-popover';
+
+      const head = CreateEl(doc, 'div', 'mj-inbox-header-att-popover-head');
+      head.append(
+        CreateEl(doc, 'strong', undefined, `Attachments (${entries.length})`),
       );
+      popover.appendChild(head);
+
+      const list = CreateEl(doc, 'div', 'mj-inbox-header-att-popover-list');
+      for (const entry of entries) {
+        const badge = ResolveAttachmentFileTypeBadge(entry.Attachment.FileName, entry.Attachment.ContentType);
+        const safeExt = ValidateSafeHttpsUrl(entry.Attachment.ExternalUrl);
+        const sourceLabel =
+          entry.Attachment.SourceLabel ||
+          (safeExt ? InferAttachmentSourceLabel(safeExt) : undefined) ||
+          null;
+        const sizeLabel = entry.Attachment.SizeBytes > 0 ? FormatAttachmentSize(entry.Attachment.SizeBytes) : null;
+        const subParts = [sourceLabel, sizeLabel, entry.Message.SenderName].filter(Boolean);
+
+        const rowBtn = CreateBtn(
+          doc,
+          'mj-inbox-header-att-row',
+          '',
+          `inbox-thread-attachment-${entry.Attachment.ID}`,
+        );
+        const badgeEl = CreateEl(doc, 'span', 'mj-inbox-att-type-badge', badge.Label);
+        badgeEl.dataset['tone'] = badge.Tone;
+        const info = CreateEl(doc, 'span', 'mj-inbox-header-att-row-info');
+        info.append(
+          CreateEl(doc, 'span', 'mj-inbox-header-att-row-name', entry.Attachment.FileName),
+          CreateEl(doc, 'span', 'mj-inbox-header-att-row-meta', subParts.join(' · ')),
+        );
+        const previewIcon = CreateEl(doc, 'i', 'fa-solid fa-eye mj-inbox-header-att-row-icon');
+        previewIcon.setAttribute('aria-hidden', 'true');
+        rowBtn.append(badgeEl, info, previewIcon);
+        this.listeners.Add(rowBtn, 'click', (evt) => {
+          evt.stopPropagation();
+          this.headerAttachmentsPopoverOpen = false;
+          this.Render();
+          this.handleOpenAttachment(doc, entry.Message, entry.Attachment);
+        });
+        list.appendChild(rowBtn);
+      }
+      popover.appendChild(list);
+      wrap.appendChild(popover);
+      this.alignHeaderPopover(popover);
+
+      this.listeners.Add(doc, 'click', (evt) => {
+        const target = evt.target as Node | null;
+        if (target && !wrap.contains(target)) {
+          this.headerAttachmentsPopoverOpen = false;
+          this.Render();
+        }
+      });
+      this.listeners.Add(doc, 'keydown', (evt) => {
+        if ((evt as KeyboardEvent).key === 'Escape') {
+          this.headerAttachmentsPopoverOpen = false;
+          this.Render();
+        }
+      });
     }
-    return bar;
+
+    return wrap;
+  }
+
+  private buildHeaderTagButtonControl(doc: Document, thread: InboxThreadModel): HTMLElement {
+    const wrap = CreateEl(doc, 'div', 'mj-inbox-header-popover-wrap');
+    const btn = CreateInboxIconButton(
+      doc,
+      'fa-solid fa-tag',
+      'Add tag (L)',
+      'inbox-header-tag-btn',
+    );
+    btn.setAttribute('aria-haspopup', 'dialog');
+    btn.setAttribute('aria-expanded', String(this.tagPickerOpen));
+    btn.disabled = this.isSavingTags;
+    this.listeners.Add(btn, 'click', (evt) => {
+      evt.stopPropagation();
+      this.headerAttachmentsPopoverOpen = false;
+      this.tagPickerOpen = !this.tagPickerOpen;
+      this.tagPickerSearch = '';
+      this.isAddingTag = this.tagPickerOpen;
+      this.tagInputDraft = '';
+      this.Render();
+      if (this.tagPickerOpen) {
+        this.contentHostEl
+          ?.querySelector<HTMLInputElement>('[data-testid="inbox-thread-add-tag-input"]')
+          ?.focus();
+      }
+    });
+    wrap.appendChild(btn);
+    if (this.tagPickerOpen) {
+      const pop = this.buildSearchableTagPickerPopover(doc, thread, wrap);
+      wrap.appendChild(pop);
+      this.alignHeaderPopover(pop);
+    }
+    return wrap;
+  }
+
+  private buildInlineAddTagControl(doc: Document, thread: InboxThreadModel): HTMLElement | null {
+    if (!this.options.OnSetThreadTags) return null;
+    const wrap = CreateEl(doc, 'div', 'mj-inbox-header-popover-wrap mj-inbox-inline-tag-add-wrap');
+    const addBtn = CreateBtn(doc, 'mj-inbox-tag-plus-btn', '', 'inbox-thread-add-tag-btn');
+    addBtn.title = 'Add or manage tags (L)';
+    addBtn.setAttribute('aria-label', 'Add tag');
+    addBtn.setAttribute('aria-haspopup', 'dialog');
+    addBtn.setAttribute('aria-expanded', String(this.tagPickerOpen));
+    addBtn.disabled = this.isSavingTags;
+    const plusIcon = CreateEl(doc, 'i', 'fa-solid fa-plus');
+    plusIcon.setAttribute('aria-hidden', 'true');
+    addBtn.appendChild(plusIcon);
+    this.listeners.Add(addBtn, 'click', (evt) => {
+      evt.stopPropagation();
+      this.headerAttachmentsPopoverOpen = false;
+      this.tagPickerOpen = !this.tagPickerOpen;
+      this.tagPickerSearch = '';
+      this.isAddingTag = this.tagPickerOpen;
+      this.tagInputDraft = '';
+      this.Render();
+      if (this.tagPickerOpen) {
+        this.contentHostEl
+          ?.querySelector<HTMLInputElement>('[data-testid="inbox-thread-add-tag-input"]')
+          ?.focus();
+      }
+    });
+    wrap.appendChild(addBtn);
+    if (this.tagPickerOpen) {
+      const pop = this.buildSearchableTagPickerPopover(doc, thread, wrap);
+      wrap.appendChild(pop);
+      this.alignHeaderPopover(pop);
+    }
+    return wrap;
+  }
+
+  private alignHeaderPopover(popover: HTMLElement): void {
+    const adjust = (): void => {
+      if (this.isDestroyed || !this.container || !popover.isConnected) return;
+      const hostRect = this.container.getBoundingClientRect();
+      const popRect = popover.getBoundingClientRect();
+      if (hostRect.width <= 0 || popRect.width <= 0) return;
+      if (popRect.left < hostRect.left + 8) {
+        popover.classList.add('mj-inbox-header-popover--align-left');
+      } else {
+        popover.classList.remove('mj-inbox-header-popover--align-left');
+      }
+    };
+    const win = this.container?.ownerDocument.defaultView;
+    if (win && typeof win.requestAnimationFrame === 'function') {
+      win.requestAnimationFrame(adjust);
+    } else {
+      adjust();
+    }
+  }
+
+  private buildSearchableTagPickerPopover(
+    doc: Document,
+    thread: InboxThreadModel,
+    anchorWrap: HTMLElement,
+  ): HTMLElement {
+    const popover = CreateEl(doc, 'div', 'mj-inbox-tag-picker-popover');
+    popover.setAttribute('role', 'dialog');
+    popover.setAttribute('aria-label', 'Manage thread tags');
+    popover.dataset['testid'] = 'inbox-tag-picker-popover';
+
+    const existingTags = (thread.Tags ?? []).map((t) => t.trim()).filter(Boolean);
+    const existingLower = new Set(existingTags.map((t) => t.toLowerCase()));
+    const knownTagSet = new Map<string, string>();
+    for (const tag of [...existingTags, ...(this.options.AvailableTags ?? [])]) {
+      const cleaned = tag.trim();
+      if (cleaned && !knownTagSet.has(cleaned.toLowerCase())) {
+        knownTagSet.set(cleaned.toLowerCase(), cleaned);
+      }
+    }
+    const allKnownTags = [...knownTagSet.values()].sort((a, b) => a.localeCompare(b));
+
+    const inputRow = CreateEl(doc, 'div', 'mj-inbox-tag-picker-input-row');
+    const input = doc.createElement('input');
+    input.type = 'text';
+    input.className = 'mj-inbox-input mj-inbox-tag-picker-input';
+    input.placeholder = 'Search or create tag…';
+    input.value = this.tagPickerSearch;
+    input.disabled = this.isSavingTags;
+    input.dataset['testid'] = 'inbox-thread-add-tag-input';
+    input.setAttribute('aria-label', 'Search or create tag');
+
+    const listEl = CreateEl(doc, 'div', 'mj-inbox-tag-picker-list');
+
+    const commitNewTag = (name: string): void => {
+      const trimmed = name.trim();
+      if (!trimmed) return;
+      const mode: 'add' | 'remove' = existingLower.has(trimmed.toLowerCase()) ? 'remove' : 'add';
+      this.tagPickerOpen = false;
+      this.tagPickerSearch = '';
+      this.isAddingTag = false;
+      this.tagInputDraft = '';
+      void this.handleSetThreadTags(thread.ID, [trimmed], mode);
+    };
+
+    const renderOptions = (): void => {
+      ClearEl(listEl);
+      const query = this.tagPickerSearch.trim();
+      const queryLower = query.toLowerCase();
+      const matches = queryLower
+        ? allKnownTags.filter((t) => t.toLowerCase().includes(queryLower))
+        : allKnownTags;
+
+      for (const tag of matches) {
+        const applied = existingLower.has(tag.toLowerCase());
+        const optBtn = CreateBtn(doc, 'mj-inbox-tag-picker-option', '', `inbox-tag-picker-opt-${tag}`);
+        optBtn.setAttribute('aria-pressed', String(applied));
+        const checkIcon = CreateEl(
+          doc,
+          'i',
+          applied ? 'fa-solid fa-check mj-inbox-tag-picker-check' : 'fa-solid fa-tag mj-inbox-tag-picker-icon',
+        );
+        checkIcon.setAttribute('aria-hidden', 'true');
+        optBtn.append(checkIcon, CreateEl(doc, 'span', undefined, tag));
+        optBtn.addEventListener('click', (evt) => {
+          evt.stopPropagation();
+          commitNewTag(tag);
+        });
+        listEl.appendChild(optBtn);
+      }
+
+      const exactExists = queryLower.length > 0 && knownTagSet.has(queryLower);
+      if (query.length > 0 && !exactExists) {
+        const createBtn = CreateBtn(
+          doc,
+          'mj-inbox-tag-picker-option mj-inbox-tag-picker-create',
+          '',
+          'inbox-thread-add-tag-submit',
+        );
+        const plusIc = CreateEl(doc, 'i', 'fa-solid fa-plus');
+        plusIc.setAttribute('aria-hidden', 'true');
+        createBtn.append(plusIc, CreateEl(doc, 'span', undefined, `Create tag "${query}"`));
+        createBtn.addEventListener('click', (evt) => {
+          evt.stopPropagation();
+          commitNewTag(query);
+        });
+        listEl.appendChild(createBtn);
+      } else if (matches.length === 0 && query.length === 0) {
+        listEl.appendChild(
+          CreateEl(doc, 'div', 'mj-inbox-tag-picker-empty', 'Type a tag name and press Enter'),
+        );
+      }
+    };
+
+    this.listeners.Add(input, 'input', () => {
+      this.tagPickerSearch = input.value;
+      this.tagInputDraft = input.value;
+      renderOptions();
+    });
+    this.listeners.Add(input, 'keydown', (evt) => {
+      const key = (evt as KeyboardEvent).key;
+      if (key === 'Escape') {
+        evt.preventDefault();
+        evt.stopPropagation();
+        this.tagPickerOpen = false;
+        this.tagPickerSearch = '';
+        this.isAddingTag = false;
+        this.Render();
+      } else if (key === 'Enter') {
+        evt.preventDefault();
+        evt.stopPropagation();
+        const trimmed = input.value.trim();
+        if (trimmed) {
+          commitNewTag(trimmed);
+        }
+      }
+    });
+
+    inputRow.appendChild(input);
+    renderOptions();
+    popover.append(inputRow, listEl);
+
+    this.listeners.Add(doc, 'click', (evt) => {
+      const target = evt.target as Node | null;
+      if (target && !anchorWrap.contains(target)) {
+        this.tagPickerOpen = false;
+        this.tagPickerSearch = '';
+        this.isAddingTag = false;
+        this.Render();
+      }
+    });
+    this.listeners.Add(doc, 'keydown', (evt) => {
+      if ((evt as KeyboardEvent).key === 'Escape') {
+        this.tagPickerOpen = false;
+        this.tagPickerSearch = '';
+        this.isAddingTag = false;
+        this.Render();
+      }
+    });
+
+    return popover;
   }
 
   private collectUniqueParticipants(thread: InboxThreadModel): InboxParticipantModel[] {
@@ -1791,6 +2180,7 @@ export class MJInboxThreadDetailController {
       }
       popover.appendChild(list);
       wrap.appendChild(popover);
+      this.alignHeaderPopover(popover);
 
       this.listeners.Add(doc, 'click', (evt) => {
         const target = evt.target as Node | null;
@@ -2179,10 +2569,6 @@ export class MJInboxThreadDetailController {
 
     if (compactEmailLine) {
       meta.append(source, CreateEl(doc, 'span', undefined, `· ${countLabel}`));
-      const addTagControl = this.buildAddTagControl(doc, thread);
-      if (addTagControl) {
-        meta.appendChild(addTagControl);
-      }
       return meta;
     }
 
@@ -2222,100 +2608,17 @@ export class MJInboxThreadDetailController {
     }
   }
 
-  private buildAddTagControl(doc: Document, thread: InboxThreadModel): HTMLElement | null {
-    if (!this.options.OnSetThreadTags) {
-      return null;
-    }
-    if (this.isAddingTag) {
-      const form = CreateEl(doc, 'form', 'mj-inbox-tag-add-form');
-      const input = doc.createElement('input');
-      input.type = 'text';
-      input.className = 'mj-inbox-input mj-inbox-tag-add-input';
-      input.placeholder = 'Tag name...';
-      input.value = this.tagInputDraft;
-      input.disabled = this.isSavingTags;
-      input.dataset['testid'] = 'inbox-thread-add-tag-input';
-      input.setAttribute('aria-label', 'New tag name');
-      this.listeners.Add(input, 'input', () => {
-        this.tagInputDraft = input.value;
-      });
-      const submitNewTag = (): void => {
-        const trimmed = this.tagInputDraft.trim();
-        if (!trimmed) return;
-        void this.handleSetThreadTags(thread.ID, [trimmed], 'add');
-      };
-      this.listeners.Add(input, 'keydown', (evt) => {
-        const key = (evt as KeyboardEvent).key;
-        if (key === 'Escape') {
-          evt.preventDefault();
-          this.isAddingTag = false;
-          this.tagInputDraft = '';
-          this.Render();
-        } else if (key === 'Enter') {
-          evt.preventDefault();
-          submitNewTag();
-        }
-      });
-      const submitBtn = CreateBtn(
-        doc,
-        'mj-inbox-btn-subtle mj-inbox-tag-add-submit',
-        this.isSavingTags ? 'Adding…' : 'Add',
-        'inbox-thread-add-tag-submit',
-      );
-      submitBtn.disabled = this.isSavingTags;
-      this.listeners.Add(submitBtn, 'click', () => {
-        submitNewTag();
-      });
-      const cancelBtn = CreateBtn(
-        doc,
-        'mj-inbox-icon-btn mj-inbox-tag-add-cancel',
-        '×',
-        'inbox-thread-add-tag-cancel',
-      );
-      cancelBtn.setAttribute('aria-label', 'Cancel adding tag');
-      this.listeners.Add(cancelBtn, 'click', () => {
-        this.isAddingTag = false;
-        this.tagInputDraft = '';
-        this.Render();
-      });
-      this.listeners.Add(form, 'submit', (evt) => {
-        evt.preventDefault();
-        submitNewTag();
-      });
-      form.append(input, submitBtn, cancelBtn);
-      return form;
-    }
-
-    const addBtn = CreateBtn(
-      doc,
-      'mj-inbox-tag-add-btn',
-      '+ Tag',
-      'inbox-thread-add-tag-btn',
-    );
-    addBtn.disabled = this.isSavingTags;
-    this.listeners.Add(addBtn, 'click', () => {
-      this.isAddingTag = true;
-      this.tagInputDraft = '';
-      this.Render();
-      const inputEl = this.contentHostEl?.querySelector<HTMLInputElement>(
-        '[data-testid="inbox-thread-add-tag-input"]',
-      );
-      inputEl?.focus();
-    });
-    return addBtn;
-  }
-
   private buildTagBar(doc: Document, thread: InboxThreadModel): HTMLElement | null {
     const tags = (thread.Tags ?? []).map((t) => t.trim()).filter(Boolean);
-    const canEdit = Boolean(this.options.OnSetThreadTags);
-    if (tags.length === 0 && !canEdit) {
+    // Zero-chrome smart tag bar: completely hidden when thread has no tags (tag icon lives in top-right actions).
+    if (tags.length === 0) {
       return null;
     }
 
     const bar = CreateEl(doc, 'div', 'mj-inbox-tag-bar');
     bar.dataset['testid'] = 'inbox-thread-tags-bar';
     this.appendThreadTagPills(doc, bar, thread);
-    const addControl = this.buildAddTagControl(doc, thread);
+    const addControl = this.buildInlineAddTagControl(doc, thread);
     if (addControl) {
       bar.appendChild(addControl);
     }
@@ -2823,7 +3126,7 @@ export class MJInboxThreadDetailController {
 
   private buildMessagesSection(doc: Document, thread: InboxThreadModel): HTMLElement {
     const visibleMessages = thread.Messages.filter((m) => !this.isHiddenRestoredUndoMessage(m));
-    if (IsChatStreamThread(thread)) {
+    if (this.isChatStreamMode(thread)) {
       return this.buildChatStreamSection(doc, thread, visibleMessages);
     }
 
@@ -2883,7 +3186,7 @@ export class MJInboxThreadDetailController {
       const override = this.messageExpandedOverrides.get(message.ID.toLowerCase());
       const isExpanded = override ?? (forceExpanded || grouped || timeline);
       if (!isExpanded && messagesToRender.length > 1) {
-        list.appendChild(this.buildCollapsedMessageBar(doc, message));
+        list.appendChild(this.buildCollapsedMessageBar(doc, thread, message));
       } else {
         list.appendChild(this.buildMessageCard(doc, thread, message, messagesToRender.length > 1 && !forceExpanded));
       }
@@ -2924,7 +3227,6 @@ export class MJInboxThreadDetailController {
     const threadKey = thread.ID.toLowerCase();
     const visibleCount = this.chatVisibleCountByThread.get(threadKey) ?? DEFAULT_CHAT_INITIAL_VISIBLE_COUNT;
     const offers = this.options.MessageActionOffers ?? [];
-    const realMessageCount = thread.Messages.filter((m) => IsRealInboxMessage(m)).length;
 
     const loadEarlier = (preserveButtonFocus: boolean): void => {
       const scrollEl = this.getScrollContainer();
@@ -2948,6 +3250,7 @@ export class MJInboxThreadDetailController {
       this.Render();
     };
 
+    const threadCaps = ResolveThreadCapabilities(thread, this.options.ChannelTypes);
     const result = RenderChatStreamList({
       Document: doc,
       Thread: thread,
@@ -2960,22 +3263,44 @@ export class MJInboxThreadDetailController {
       RawViewMessageIds: this.chatRawViewMessageIds,
       ExpandedQuoteMessageIds: this.expandedQuoteMessageIds,
       OpenMessageActionsMenuId: this.openMessageActionsMenuId,
+      OpenOverflowMenuMsgId: this.openOverflowMenuMsgId,
+      OnToggleOverflowMenu: (messageID) => {
+        const nextOpen = InboxIdsEqual(this.openOverflowMenuMsgId, messageID) ? null : messageID;
+        this.openOverflowMenuMsgId = nextOpen;
+        if (nextOpen) {
+          const targetMsg = thread.Messages.find((m) => InboxIdsEqual(m.ID, nextOpen));
+          if (targetMsg) {
+            this.ensurePerMessageOffersLoaded(thread, targetMsg);
+          }
+        }
+        this.Render();
+      },
       MessageActionOffers: offers,
       CanShowMessageActions: (message) => {
         const isNotSent = message.OutboxState === 'Cancelled' || message.OutboxState === 'Failed';
         const isPersistedDraft =
           Boolean(message.IsDraft) && (!message.OutboxState || message.OutboxState === 'None');
-        return (
-          Boolean(this.options.OnExecuteMessageAction) &&
-          !isPersistedDraft &&
-          !isNotSent &&
-          (offers.length > 0 || (Boolean(this.options.OnListMessageActions) && realMessageCount > 1))
-        );
+        if (!this.options.OnExecuteMessageAction || isPersistedDraft || isNotSent) {
+          return false;
+        }
+        const resolved = this.resolveOffersForMessage(thread, message, offers);
+        return resolved.length > 0;
       },
       BuildMessageActionsDropdown: (message) =>
         this.buildMessageActionsDropdown(doc, thread, message, offers),
-      IsReactionCapable: ResolveEffectiveReactionCapabilities(thread).Supported,
-      ReactionCapabilities: ResolveEffectiveReactionCapabilities(thread),
+      AppendOverflowMessageActions: (menu, message) => {
+        const resolved = this.resolveOffersForMessage(thread, message, offers);
+        this.appendMessageActionMenuItems(
+          doc,
+          menu,
+          message,
+          resolved,
+          Boolean(this.options.ExecutingMessageActionOfferID),
+        );
+      },
+      SupportsQuoteReply: threadCaps.SupportsQuoteReply,
+      IsReactionCapable: threadCaps.SupportsReactions,
+      ReactionCapabilities: threadCaps.ReactionCapabilities,
       OpenMoreReactionsMsgId: this.openMoreReactionsMsgId,
       GetEffectiveReactions: (message) => this.getEffectiveReactions(message),
       GetReactionError: (messageID) => this.reactionErrorByMsgId.get(messageID.toLowerCase()) ?? null,
@@ -3094,7 +3419,11 @@ export class MJInboxThreadDetailController {
     this.options.OnNotifyError?.('Clipboard access is unavailable in this browser.');
   }
 
-  private buildCollapsedMessageBar(doc: Document, message: InboxMessageModel): HTMLButtonElement {
+  private buildCollapsedMessageBar(
+    doc: Document,
+    thread: InboxThreadModel,
+    message: InboxMessageModel,
+  ): HTMLButtonElement {
     const bar = doc.createElement('button');
     bar.type = 'button';
     bar.className = 'mj-inbox-msg-collapsed';
@@ -3140,6 +3469,7 @@ export class MJInboxThreadDetailController {
     bar.append(left, right);
     this.listeners.Add(bar, 'click', () => {
       this.messageExpandedOverrides.set(message.ID.toLowerCase(), true);
+      this.ensurePerMessageOffersLoaded(thread, message);
       this.Render();
     });
     return bar;
@@ -3324,12 +3654,15 @@ export class MJInboxThreadDetailController {
       headRight.appendChild(collapseMsgBtn);
     }
     const offers = this.options.MessageActionOffers ?? [];
-    const realMessageCount = thread.Messages.filter((m) => IsRealInboxMessage(m)).length;
+    if (this.options.OnExecuteMessageAction && !isPersistedDraft && !isNotSent) {
+      this.ensurePerMessageOffersLoaded(thread, message);
+    }
+    const resolvedMsgOffers = this.resolveOffersForMessage(thread, message, offers);
     const canShowMsgActions =
       Boolean(this.options.OnExecuteMessageAction) &&
       !isPersistedDraft &&
       !isNotSent &&
-      (offers.length > 0 || (Boolean(this.options.OnListMessageActions) && realMessageCount > 1));
+      resolvedMsgOffers.length > 0;
     if (canShowMsgActions) {
       headRight.appendChild(this.buildMessageActionsDropdown(doc, thread, message, offers));
     }
@@ -3556,6 +3889,32 @@ export class MJInboxThreadDetailController {
       card.appendChild(this.buildAttachmentsRow(doc, message, visibleAttachments));
     }
 
+    const cardCaps = ResolveThreadCapabilities(thread, this.options.ChannelTypes);
+    if (cardCaps.SupportsReactions && !message.IsDraft) {
+      const hoverPill = CreateEl(doc, 'div', 'mj-inbox-card-hover-pill');
+      hoverPill.setAttribute('role', 'toolbar');
+      hoverPill.setAttribute('aria-label', `Quick reactions for ${displaySenderName}`);
+      hoverPill.dataset['testid'] = `inbox-msg-quick-react-${message.ID}`;
+      hoverPill.dataset['restricted'] = String(cardCaps.ReactionCapabilities.AllowedEmojis !== null);
+      AppendProviderQuickReactionButtons(hoverPill, {
+        Document: doc,
+        Listeners: this.listeners,
+        Message: message,
+        Capabilities: cardCaps.ReactionCapabilities,
+        Reactions: this.getEffectiveReactions(message),
+        IsMorePickerOpen: InboxIdsEqual(this.openMoreReactionsMsgId, message.ID),
+        ButtonClassName: 'mj-inbox-chat-hover-btn mj-inbox-chat-hover-emoji mj-inbox-quick-react-btn',
+        OnToggleReaction: (msg, reactionType, emoji, action) => {
+          void this.handleToggleReaction(msg, reactionType, emoji, action);
+        },
+        OnToggleMorePicker: (messageID) => {
+          this.openMoreReactionsMsgId = InboxIdsEqual(this.openMoreReactionsMsgId, messageID) ? null : messageID;
+          this.Render();
+        },
+      });
+      card.appendChild(hoverPill);
+    }
+
     const reactionsRow = this.buildReactionsBar(doc, thread, message);
     if (reactionsRow) {
       card.appendChild(reactionsRow);
@@ -3704,7 +4063,7 @@ export class MJInboxThreadDetailController {
     thread: InboxThreadModel,
     message: InboxMessageModel,
   ): HTMLElement | null {
-    const caps = ResolveEffectiveReactionCapabilities(thread);
+    const caps = ResolveThreadCapabilities(thread, this.options.ChannelTypes).ReactionCapabilities;
     const msgKey = message.ID.toLowerCase();
     return BuildMessageReactionsBar({
       Document: doc,
@@ -3714,6 +4073,7 @@ export class MJInboxThreadDetailController {
       Reactions: this.getEffectiveReactions(message),
       IsMorePickerOpen: InboxIdsEqual(this.openMoreReactionsMsgId, message.ID),
       InlineErrorMessage: this.reactionErrorByMsgId.get(msgKey) ?? null,
+      ShowQuickPicker: false,
       OnToggleReaction: (msg, reactionType, emoji, action) => {
         void this.handleToggleReaction(msg, reactionType, emoji, action);
       },
