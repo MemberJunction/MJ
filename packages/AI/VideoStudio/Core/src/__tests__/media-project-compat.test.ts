@@ -5,6 +5,7 @@ import {
   GenerateOrderKeyBetween,
   ParseMediaProjectContent,
   RecomputeTimelineAnchorSeconds,
+  ReorderMediaBeat,
   ValidateMediaProjectSpec,
   ValidateMediaProjectYjsRoundTrip,
   VerifyThemeWcagAA,
@@ -371,6 +372,188 @@ describe('VideoGenerationSpec 1.0 <-> MediaProjectSpec lossless bidirectional co
       ['line-1', 8.3],
       ['line-2', 18.2],
     ]);
+    // Beat-bound audio cues also retime cleanly with their owning beats
+    expect(reorderedVideo.Audio.Cues.map((c) => [c.Key, c.TimestampSeconds])).toEqual([
+      ['cue-kpi-tick', 19.5],
+      ['cue-close-swell', 6],
+    ]);
+  });
+
+  it('retimes beat-bound audio cues on beat reorder and beat lengthening identically across timeline and export (F-4)', () => {
+    const base = createIcfVideoGenerationSpec();
+    base.Film.DurationSeconds = 15;
+    base.Beats = [
+      { ...base.Beats[0], Key: 'beat-a', Label: 'Beat A', StartSeconds: 0, EndSeconds: 5, NarrationKey: 'line-a' },
+      { ...base.Beats[1], Key: 'beat-b', Label: 'Beat B', StartSeconds: 5, EndSeconds: 15, NarrationKey: 'line-b' },
+    ];
+    base.Audio.Narration!.Script = [
+      { Key: 'line-a', BeatKey: 'beat-a', Text: 'Beat A narration', StartSeconds: 0.3, DurationSeconds: 4 },
+      { Key: 'line-b', BeatKey: 'beat-b', Text: 'Beat B narration', StartSeconds: 5.3, DurationSeconds: 9 },
+    ];
+    base.Audio.Cues = [
+      { Key: 'duck-b', Kind: 'MusicDuck', BeatKey: 'beat-b', TimestampSeconds: 5.3, DurationSeconds: 4, GainDb: -8 },
+      { Key: 'sfx-a', Kind: 'Sfx', Synth: 'Tick', BeatKey: 'beat-a', TimestampSeconds: 1.0, GainDb: -6 },
+      { Key: 'global-ambience-swell', Kind: 'MusicSwell', TimestampSeconds: 2.5, DurationSeconds: 1.5, GainDb: 2 },
+    ];
+
+    const mediaSpec = VideoGenerationSpecToMediaProjectSpec(base);
+    expect(ValidateMediaProjectSpec(mediaSpec).Valid).toBe(true);
+
+    // Beat-bound tracks carry OffsetInBeatTicks (and no StartTicks); unanchored track keeps StartTicks
+    expect(mediaSpec.Video.AudioTracksById['cue:duck-b'].OffsetInBeatTicks).toBe(300);
+    expect(mediaSpec.Video.AudioTracksById['cue:duck-b'].StartTicks).toBeUndefined();
+    expect(mediaSpec.Video.AudioTracksById['cue:sfx-a'].OffsetInBeatTicks).toBe(1_000);
+    expect(mediaSpec.Video.AudioTracksById['cue:sfx-a'].StartTicks).toBeUndefined();
+    expect(mediaSpec.Video.AudioTracksById['cue:global-ambience-swell'].StartTicks).toBe(2_500);
+    expect(mediaSpec.Video.AudioTracksById['cue:global-ambience-swell'].OffsetInBeatTicks).toBeUndefined();
+
+    // 1. Reorder: move Beat B before Beat A
+    mediaSpec.Video.BeatsById['beat-b'] = ReorderMediaBeat(
+      mediaSpec.Video.BeatsById['beat-b'],
+      null,
+      mediaSpec.Video.BeatsById['beat-a'].OrderKey,
+    );
+
+    const reorderedTimeline = ComputeMediaMasterTimeline(mediaSpec);
+    const reorderedExport = MediaProjectSpecToVideoGenerationSpec(mediaSpec);
+
+    expect(reorderedTimeline.Beats.map((b) => [b.BeatID, b.StartSeconds, b.EndSeconds])).toEqual([
+      ['beat-b', 0, 10],
+      ['beat-a', 10, 15],
+    ]);
+    expect(reorderedTimeline.TracksById['cue:duck-b'].StartSeconds).toBe(0.3);
+    expect(reorderedTimeline.TracksById['cue:sfx-a'].StartSeconds).toBe(11);
+    expect(reorderedTimeline.TracksById['cue:global-ambience-swell'].StartSeconds).toBe(2.5);
+
+    expect(reorderedExport.Audio.Narration?.Script.map((l) => [l.Key, l.StartSeconds])).toEqual([
+      ['line-b', 0.3],
+      ['line-a', 10.3],
+    ]);
+    expect(reorderedExport.Audio.Cues.map((c) => [c.Key, c.TimestampSeconds])).toEqual([
+      ['duck-b', 0.3],
+      ['sfx-a', 11],
+      ['global-ambience-swell', 2.5],
+    ]);
+
+    // 2. Beat lengthening: lengthen Beat B from 10s to 14s (via narration overflow) -> Beat A shifts to 14-19s and sfx-a shifts to 15s
+    mediaSpec.Video.LineMetaById['line-b'].DurationTicks = 13_700;
+    const lengthenedTimeline = ComputeMediaMasterTimeline(mediaSpec);
+    const lengthenedExport = MediaProjectSpecToVideoGenerationSpec(mediaSpec);
+
+    expect(lengthenedTimeline.Beats.map((b) => [b.BeatID, b.StartSeconds, b.EndSeconds])).toEqual([
+      ['beat-b', 0, 14],
+      ['beat-a', 14, 19],
+    ]);
+    expect(lengthenedTimeline.TracksById['cue:duck-b'].StartSeconds).toBe(0.3);
+    expect(lengthenedTimeline.TracksById['cue:sfx-a'].StartSeconds).toBe(15);
+    expect(lengthenedExport.Film.DurationSeconds).toBe(19);
+    expect(lengthenedExport.Audio.Cues.map((c) => [c.Key, c.TimestampSeconds])).toEqual([
+      ['duck-b', 0.3],
+      ['sfx-a', 15],
+      ['global-ambience-swell', 2.5],
+    ]);
+    const validation = ValidateVideoGenerationSpec(lengthenedExport);
+    expect(validation.Errors.some((e) => e.Code === 'AudioCueOutsideTimeline')).toBe(false);
+  });
+
+  it('losslessly preserves SlottedModulesById, beat SlotValues, BrandKitVersionID, BrandConstraints, and RenditionsById across Media -> VideoGenerationSpec -> Media (F-7)', () => {
+    const base = createIcfVideoGenerationSpec();
+    base.Output!.Videos['9:16'] = {
+      Format: '9:16',
+      FileID: 'fefefefe-fefe-4fef-8fef-fefefefefefe',
+      MimeType: 'video/mp4',
+      Width: 1080,
+      Height: 1920,
+      DurationSeconds: 30,
+      FileSizeBytes: 6_120_000,
+    };
+    const mediaSpec = VideoGenerationSpecToMediaProjectSpec(base, {
+      ProjectID: 'icf-slotted-video',
+      Timestamp: '2026-10-01T12:00:00.000Z',
+    });
+
+    mediaSpec.BrandKitVersionID = 'bbbb1111-1111-4111-8111-111111111111';
+    mediaSpec.Video.Brief.BrandConstraints = {
+      PaletteHexes: ['#1e3a8a', '#0f766e'],
+      TypographyMood: 'Editorial sans',
+      LogoPlacementRules: 'Bottom right 48px',
+    };
+    mediaSpec.RenditionsById = {
+      'ren-16x9': {
+        RenditionID: 'ren-16x9',
+        FileID: 'eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee',
+        RecipeKey: 'video-16x9-final',
+        Format: 'mp4',
+        Width: 1920,
+        Height: 1080,
+        DurationTicks: 30_000,
+        Status: 'Ready',
+      },
+    };
+    mediaSpec.Video.SlottedModulesById = {
+      'mod-kpi': {
+        ModuleID: 'mod-kpi',
+        BeatKey: 'beat-2-kpi',
+        Name: 'ICF KPI Split Card',
+        RuntimeHook: 'MJVideo.OnFrame',
+        TemplateKind: 'kpi-chart',
+        EntryFile: 'beats/beat-2-kpi.js',
+        SlotSchema: [
+          { Key: 'headline', Label: 'Headline', Type: 'text', Required: true, MaxLength: 80 },
+          { Key: 'accentColor', Label: 'Accent', Type: 'color', DefaultValue: '#14b8a6' },
+        ],
+        SlotValues: {
+          headline: 'Q3 Municipal Transit Ridership',
+          accentColor: '#0f766e',
+        },
+      },
+    };
+    mediaSpec.Video.BeatsById['beat-2-kpi'].SlotModuleID = 'mod-kpi';
+    mediaSpec.Video.BeatsById['beat-2-kpi'].SlotValues = {
+      headline: 'Q3 Municipal Transit Ridership',
+      accentColor: '#0f766e',
+    };
+    mediaSpec.Video.BeatsById['beat-2-kpi'].Notes = 'Reviewed by Claire Dubois.';
+
+    expect(ValidateMediaProjectSpec(mediaSpec).Valid).toBe(true);
+
+    // Export to VideoGenerationSpec 1.0 -> passes ValidateVideoGenerationSpec
+    const exported = MediaProjectSpecToVideoGenerationSpec(mediaSpec);
+    expect(exported.MediaExtensions?.BrandKitVersionID).toBe('bbbb1111-1111-4111-8111-111111111111');
+    expect(exported.MediaExtensions?.SlottedModulesById?.['mod-kpi']?.SlotValues).toEqual({
+      headline: 'Q3 Municipal Transit Ridership',
+      accentColor: '#0f766e',
+    });
+    expect(exported.MediaExtensions?.BeatSlotsByKey?.['beat-2-kpi']).toEqual({
+      SlotModuleID: 'mod-kpi',
+      SlotValues: { headline: 'Q3 Municipal Transit Ridership', accentColor: '#0f766e' },
+      Notes: 'Reviewed by Claire Dubois.',
+    });
+    expect(ValidateVideoGenerationSpec(exported).Valid).toBe(true);
+
+    // Re-import back into MediaProjectSpec -> all Media fields return intact
+    const reimported = VideoGenerationSpecToMediaProjectSpec(exported, {
+      ProjectID: mediaSpec.ProjectID,
+      Title: mediaSpec.Title,
+      Timestamp: mediaSpec.CreatedAt,
+    });
+    expect(reimported.BrandKitVersionID).toBe(mediaSpec.BrandKitVersionID);
+    expect(reimported.Video.SlottedModulesById).toEqual(mediaSpec.Video.SlottedModulesById);
+    expect(reimported.Video.BeatsById['beat-2-kpi'].SlotModuleID).toBe('mod-kpi');
+    expect(reimported.Video.BeatsById['beat-2-kpi'].SlotValues).toEqual(mediaSpec.Video.BeatsById['beat-2-kpi'].SlotValues);
+    expect(reimported.Video.BeatsById['beat-2-kpi'].Notes).toBe('Reviewed by Claire Dubois.');
+    expect(reimported.Video.Brief.BrandConstraints).toEqual(mediaSpec.Video.Brief.BrandConstraints);
+    expect(reimported.RenditionsById).toEqual(mediaSpec.RenditionsById);
+    expect(ValidateMediaProjectSpec(reimported).Valid).toBe(true);
+
+    // Report soft-deleted tombstones via OnDroppedField callback
+    const withTombstone = structuredClone(mediaSpec);
+    withTombstone.Video.BeatsById['beat-3-close'].DeletedAt = '2026-10-01T13:00:00.000Z';
+    const dropped: string[] = [];
+    MediaProjectSpecToVideoGenerationSpec(withTombstone, {
+      OnDroppedField: (path) => dropped.push(path),
+    });
+    expect(dropped).toContain('Video.BeatsById.beat-3-close');
   });
 
   it('keeps timeline, anchors, and export identical for gapped legacy specs, beat reorder, and narration overflow (F-3)', () => {

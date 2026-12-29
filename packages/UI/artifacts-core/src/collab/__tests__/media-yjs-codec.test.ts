@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest';
 import * as Y from 'yjs';
 import {
   AreMediaProjectContentsEqual,
+  ClearMediaProjectFromYDoc,
   CreateAudioMediaProjectSpec,
   CreateImageMediaProjectSpec,
   DeriveActiveBlockIdFromAgentLocation,
@@ -341,17 +342,60 @@ describe('media-yjs-codec (Pure L0 Yjs CRDT)', () => {
     expect(ValidateMediaYDocState(escapedHtmlSugDoc).Valid).toBe(false);
     escapedHtmlSugDoc.destroy();
 
-    // 4. Uint8Array binary smuggled into allowed 'meta' root fails L0 validator while scalar meta passes
+    // 4. Uint8Array binary smuggled into allowed 'meta' root fails L0 validator while scalar meta & server art:* version vectors pass
     const validMetaDoc = new Y.Doc();
     Y.applyUpdate(validMetaDoc, Y.encodeStateAsUpdate(baseDoc));
     validMetaDoc.getMap<unknown>('meta').set('versionNumber', 2);
     validMetaDoc.getMap<unknown>('meta').set('roomEpoch', 'epoch-2');
+    validMetaDoc.getMap<unknown>('meta').set(
+      'art:9c9a7647-dd70-401c-b323-a761dcea99af:v:2',
+      JSON.stringify({ sv: 'A'.repeat(400), snap: 'B'.repeat(600), versionId: 'v2', versionNumber: 2 }),
+    );
     expect(ValidateMediaYDocState(validMetaDoc).Valid).toBe(true);
     validMetaDoc.getMap<unknown>('meta').set('smuggled', new Uint8Array([0x89, 0x50, 0x4e, 0x47]));
     const badMetaCheck = ValidateMediaYDocState(validMetaDoc);
     expect(badMetaCheck.Valid).toBe(false);
     expect(badMetaCheck.Errors.some((e) => e.includes("Y.Map('meta')"))).toBe(true);
     validMetaDoc.destroy();
+
+    // 5. F-5: Raw base64 bytes under b64_json and data:application/octet-stream;base64 rejected in Yjs maps
+    const rawB64Doc = new Y.Doc();
+    expect(WriteMediaProjectToYDoc(rawB64Doc, makeImageFixture())).toBe(true);
+    const rawBase64 = Buffer.alloc(3000, 0x89).toString('base64');
+    rawB64Doc.getMap<string>(MEDIA_YJS_MAP_NAMES.VariantsById).set(
+      'var-1',
+      JSON.stringify({
+        VariantID: 'var-1',
+        IterationID: 'iter-1',
+        Width: 1920,
+        Height: 1080,
+        Format: 'png',
+        IsSelected: false,
+        IsPublished: false,
+        b64_json: rawBase64,
+      }),
+    );
+    expect(ValidateMediaYDocState(rawB64Doc).Valid).toBe(false);
+    rawB64Doc.destroy();
+
+    const octetSugDoc = new Y.Doc();
+    Y.applyUpdate(octetSugDoc, Y.encodeStateAsUpdate(baseDoc));
+    octetSugDoc
+      .getMap<string>(MEDIA_YJS_MAP_NAMES.Suggestions)
+      .set('s-octet', '{"ProposedValue":"data:application/octet-stream;base64,iVBORw0KGgo="}');
+    expect(ValidateMediaYDocState(octetSugDoc).Valid).toBe(false);
+    octetSugDoc.destroy();
+
+    // 6. ClearMediaProjectFromYDoc removes all Media content maps while preserving server meta and suggestions
+    const clearDoc = new Y.Doc();
+    Y.applyUpdate(clearDoc, Y.encodeStateAsUpdate(baseDoc));
+    clearDoc.getMap<unknown>('meta').set('roomEpoch', 'epoch-keep');
+    clearDoc.getMap<string>(MEDIA_YJS_MAP_NAMES.Suggestions).set('s-keep', '{"Note":"keep"}');
+    ClearMediaProjectFromYDoc(clearDoc);
+    expect(ReadMediaProjectFromYDoc(clearDoc)).toBeNull();
+    expect(clearDoc.getMap<unknown>('meta').get('roomEpoch')).toBe('epoch-keep');
+    expect(clearDoc.getMap<string>(MEDIA_YJS_MAP_NAMES.Suggestions).get('s-keep')).toBe('{"Note":"keep"}');
+    clearDoc.destroy();
 
     baseDoc.destroy();
   });

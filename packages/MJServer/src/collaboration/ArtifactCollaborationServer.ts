@@ -68,6 +68,7 @@ import {
 } from '@memberjunction/ai-core-plus';
 import {
     AreMediaProjectContentsEqual,
+    ClearMediaProjectFromYDoc,
     HasStructuredMediaProject,
     IsMediaArtifactTypeName,
     MEDIA_YJS_MAX_BYTES,
@@ -108,14 +109,33 @@ function isLegacyVideoGenerationSpecJson(content: string): boolean {
         return (
             parsed !== null &&
             typeof parsed === 'object' &&
+            !Array.isArray(parsed) &&
             parsed['SpecVersion'] === '1.0' &&
             parsed['MediaKind'] === undefined &&
             typeof parsed['Film'] === 'object' &&
-            parsed['Film'] !== null
+            parsed['Film'] !== null &&
+            !Array.isArray(parsed['Film'])
         );
     } catch {
         return false;
     }
+}
+
+function allowsLegacyVideoType(artifactTypeName: string | undefined): boolean {
+    const normalized = artifactTypeName?.trim().toLowerCase();
+    return normalized === 'video production' || normalized === 'media';
+}
+
+function isDocEmptyForMedia(doc: Y.Doc): boolean {
+    return !HasStructuredMediaProject(doc) && doc.getText('content').length === 0;
+}
+
+function bytesEqual(left: Uint8Array, right: Uint8Array): boolean {
+    if (left.byteLength !== right.byteLength) return false;
+    for (let i = 0; i < left.byteLength; i++) {
+        if (left[i] !== right[i]) return false;
+    }
+    return true;
 }
 
 /** Compare workflow and media values for version decisions. Relay and snapshot hashes still verify the original bytes. */
@@ -136,12 +156,47 @@ function validWorkflowState(room: CollaborationRoom, doc: Y.Doc, content: string
         ParseWorkflowDraftContent(content) !== null;
 }
 
+interface MediaStateCheckOptions {
+    AllowUnchangedEmpty?: boolean;
+    AllowClientUpgrade?: boolean;
+}
+
 /** Check the trusted Media room type, 512 KiB state ceiling, and zero binary/base64/HTML invariants. */
-function validMediaState(room: CollaborationRoom, doc: Y.Doc, content: string): { Valid: boolean; Reason?: string } {
+function validMediaState(
+    room: CollaborationRoom,
+    doc: Y.Doc,
+    content: string,
+    options?: MediaStateCheckOptions
+): { Valid: boolean; Reason?: string; UpgradedToMedia?: boolean } {
     if (!room.IsMedia) {
-        return HasStructuredMediaProject(doc)
-            ? { Valid: false, Reason: 'Write rejected: Media CRDT maps are not allowed in non-Media rooms.' }
-            : { Valid: true };
+        if (!HasStructuredMediaProject(doc)) {
+            return { Valid: true };
+        }
+        if (options?.AllowClientUpgrade === true && room.IsMediaArtifactType === true) {
+            const upgradeCheck = ValidateMediaYDocState(doc);
+            if (!upgradeCheck.Valid) {
+                return {
+                    Valid: false,
+                    Reason: `Write rejected: invalid Media upgrade state (${upgradeCheck.Errors[0] ?? 'schema validation failed'}).`
+                };
+            }
+            if (ParseMediaProjectContent(content) === null) {
+                return { Valid: false, Reason: 'Write rejected: invalid MediaProjectSpec payload.' };
+            }
+            return { Valid: true, UpgradedToMedia: true };
+        }
+        return { Valid: false, Reason: 'Write rejected: Media CRDT maps are not allowed in non-Media rooms.' };
+    }
+    if (options?.AllowUnchangedEmpty === true && isDocEmptyForMedia(doc)) {
+        const stateBytes = Y.encodeStateAsUpdate(doc);
+        if (
+            stateBytes.byteLength <= MEDIA_YJS_MAX_BYTES &&
+            doc.getMap(WORKFLOW_DRAFT_MAP).size === 0 &&
+            doc.getMap('slidesById').size === 0 &&
+            doc.getMap('worksheetsById').size === 0
+        ) {
+            return { Valid: true };
+        }
     }
     const yDocCheck = ValidateMediaYDocState(doc);
     if (!yDocCheck.Valid) {
@@ -458,7 +513,11 @@ export interface CollaborationRoom {
     DelegateRecordID: string | null;
     /** Server-owned artifact type flag. Clients must not be able to disable schema validation. */
     IsWorkflow?: boolean;
-    /** Server-owned artifact type flag for Media, Image Production, Video Production, and Audio Production rooms. */
+    /** Server-owned trusted artifact-type flag for the Media family (Media, Image/Video/Audio Production). */
+    IsMediaArtifactType?: boolean;
+    /** Server-owned flag permitting legacy VideoGenerationSpec 1.0 text mode (Video Production & Media types). */
+    AllowsLegacyVideo?: boolean;
+    /** Server-owned active CRDT mode flag: true when storing structured Media keyed Y.Maps. */
     IsMedia?: boolean;
     /** Shared Yjs document. Workflows and Media productions use keyed maps exclusively. */
     Doc: Y.Doc;
@@ -2494,7 +2553,7 @@ export class ArtifactCollaborationServer extends BaseSingleton<ArtifactCollabora
         if (options?.dryRun === true) {
             const tempDoc = new Y.Doc();
             try {
-                const liveRoom = this.findRoomForArtifact(artifactId, provider, user);
+                let liveRoom = this.findRoomForArtifact(artifactId, provider, user);
                 if (liveRoom) {
                     Y.applyUpdate(tempDoc, Y.encodeStateAsUpdate(liveRoom.Doc));
                 } else {
@@ -2502,6 +2561,7 @@ export class ArtifactCollaborationServer extends BaseSingleton<ArtifactCollabora
                     if (hasWorking) {
                         const hydratedRoom = await this.GetOrCreateRoom(artifactId, user, provider);
                         if (hydratedRoom) {
+                            liveRoom = hydratedRoom;
                             Y.applyUpdate(tempDoc, Y.encodeStateAsUpdate(hydratedRoom.Doc));
                         }
                     }
@@ -2511,9 +2571,16 @@ export class ArtifactCollaborationServer extends BaseSingleton<ArtifactCollabora
                 if ((liveRoom?.IsWorkflow || tempDoc.getMap(WORKFLOW_DRAFT_MAP).size) && !ParseWorkflowDraftContent(newContent)) {
                     return { Success: false, ErrorMessage: 'Invalid Workflow draft content.' };
                 }
-                if ((liveRoom?.IsMedia || HasStructuredMediaProject(tempDoc)) && !ParseMediaProjectContent(newContent)) {
+                const isCurrentlyMedia = liveRoom?.IsMedia === true || HasStructuredMediaProject(tempDoc);
+                const targetIsMedia = ParseMediaProjectContent(newContent) !== null;
+                const targetIsLegacyVideo =
+                    liveRoom?.AllowsLegacyVideo === true && isLegacyVideoGenerationSpecJson(newContent);
+                if (isCurrentlyMedia && !targetIsMedia && !targetIsLegacyVideo) {
                     return { Success: false, ErrorMessage: 'Invalid MediaProjectSpec content.' };
                 }
+                const upgradingLegacyToMedia =
+                    liveRoom?.IsMediaArtifactType === true && !isCurrentlyMedia && targetIsMedia;
+                const downgradingMediaToLegacy = isCurrentlyMedia && targetIsLegacyVideo;
                 if (options?.isRestore !== true) {
                     const lockValidation = this.validateContentMutationAgainstLocks(
                         existingTempContent,
@@ -2541,9 +2608,22 @@ export class ArtifactCollaborationServer extends BaseSingleton<ArtifactCollabora
                         : undefined;
 
                 tempDoc.transact(() => {
-                    if (options?.isRestore === true) {
-                        const isMediaDryRun = liveRoom?.IsMedia === true || HasStructuredMediaProject(tempDoc);
-                        if (isMediaDryRun) {
+                    if (upgradingLegacyToMedia) {
+                        const mediaRes = writeMediaDetailed(tempDoc, newContent);
+                        if (!mediaRes.Written) {
+                            dryRunRejectionReason = mediaRes.Reason ?? 'Invalid MediaProjectSpec content.';
+                            return;
+                        }
+                    } else if (downgradingMediaToLegacy) {
+                        ClearMediaProjectFromYDoc(tempDoc, { Transact: false });
+                        if (tempYText.length > 0) {
+                            tempYText.delete(0, tempYText.length);
+                        }
+                        if (newContent.length > 0) {
+                            tempYText.insert(0, newContent);
+                        }
+                    } else if (options?.isRestore === true) {
+                        if (isCurrentlyMedia) {
                             const mediaRes = writeMediaDetailed(tempDoc, newContent);
                             if (!mediaRes.Written) {
                                 dryRunRejectionReason = mediaRes.Reason ?? 'Invalid MediaProjectSpec content.';
@@ -2567,8 +2647,8 @@ export class ArtifactCollaborationServer extends BaseSingleton<ArtifactCollabora
                             tempYText,
                             tempYText.toString(),
                             newContent,
-                            previousContent ?? (liveRoom?.IsWorkflow || liveRoom?.IsMedia ? liveRoom.BaseVersionText : undefined),
-                            liveRoom?.IsMedia === true
+                            previousContent ?? (liveRoom?.IsWorkflow || isCurrentlyMedia ? liveRoom?.BaseVersionText : undefined),
+                            isCurrentlyMedia
                         );
                         if (mutationMergeResult?.ValidationError) {
                             dryRunRejectionReason = mutationMergeResult.ValidationError;
@@ -2635,7 +2715,10 @@ export class ArtifactCollaborationServer extends BaseSingleton<ArtifactCollabora
         if (room.IsWorkflow && !ParseWorkflowDraftContent(newContent)) {
             return { Success: false, ErrorMessage: 'Invalid Workflow draft content.' };
         }
-        if (room.IsMedia && !ParseMediaProjectContent(newContent)) {
+        const liveTargetIsMedia = ParseMediaProjectContent(newContent) !== null;
+        const liveTargetIsLegacyVideo =
+            room.AllowsLegacyVideo === true && isLegacyVideoGenerationSpecJson(newContent);
+        if (room.IsMedia && !liveTargetIsMedia && !liveTargetIsLegacyVideo) {
             return { Success: false, ErrorMessage: 'Invalid MediaProjectSpec content.' };
         }
         const isRestore = options?.isRestore === true;
@@ -2647,6 +2730,7 @@ export class ArtifactCollaborationServer extends BaseSingleton<ArtifactCollabora
 
         let mutationMergeResult: ConcurrentDocumentMergeResult | null = null;
         let isStructuredSlideOrSheet = false;
+        let modeTransitioned = false;
         let rejectionReason: string | undefined;
         let mergedContent = '';
 
@@ -2704,8 +2788,15 @@ export class ArtifactCollaborationServer extends BaseSingleton<ArtifactCollabora
                 }
             }
 
+            const upgradingLegacyToMedia =
+                room.IsMediaArtifactType === true && !room.IsMedia && liveTargetIsMedia;
+            const downgradingMediaToLegacy =
+                room.IsMedia === true && liveTargetIsLegacyVideo;
+            const isModeTransition = upgradingLegacyToMedia || downgradingMediaToLegacy;
+
             const alreadyReconciledFromSameBaseline =
                 !isRestore &&
+                !isModeTransition &&
                 !saveVersion &&
                 typeof previousContent === 'string' &&
                 !sameRoomContent(room, previousContent, newContent) &&
@@ -2716,10 +2807,78 @@ export class ArtifactCollaborationServer extends BaseSingleton<ArtifactCollabora
                 if (options?.persistedVersionId && UUIDsEqual(room.LastReconciledOobVersionID, options.persistedVersionId)) {
                     mutationMergeResult = room.LastReconciledOobMergeResult;
                 }
-            } else if (isRestore || !sameRoomContent(room, authoritativeExisting, newContent)) {
+            } else if (isRestore || isModeTransition || !sameRoomContent(room, authoritativeExisting, newContent)) {
                 const preMutationState = Y.encodeStateAsUpdate(room.Doc);
-                const nextEpoch = `epoch-${isRestore ? 'restore-' : ''}${Date.now()}-${randomBytes(4).toString('hex')}`;
-                if (isRestore) {
+                const nextEpoch = `epoch-${isRestore ? 'restore-' : isModeTransition ? 'mode-' : ''}${Date.now()}-${randomBytes(4).toString('hex')}`;
+                if (upgradingLegacyToMedia) {
+                    const isMatchingBase = sameRoomContent(room, room.BaseVersionText, newContent);
+                    const restoreVerId = options?.persistedVersionId ?? (isMatchingBase ? room.BaseVersionID : undefined);
+                    const restoreVerNum = options?.persistedVersionNumber ?? (isMatchingBase ? room.BaseVersionNumber : undefined);
+                    if (isRestore) {
+                        const restoreResult = this.applyDeterministicRestoreTextToDoc(
+                            room.Doc,
+                            room.ArtifactID,
+                            restoreVerId,
+                            restoreVerNum,
+                            newContent,
+                            'server-restore',
+                            true
+                        );
+                        if (!restoreResult.Applied) {
+                            rejectionReason = restoreResult.ErrorMessage ?? 'Invalid MediaProjectSpec restore content.';
+                            return;
+                        }
+                    } else {
+                        const upgradeRes = WriteMediaProjectToYDocDetailed(room.Doc, newContent, {
+                            Origin: 'server-agent',
+                            Transact: true
+                        });
+                        if (!upgradeRes.Written) {
+                            rejectionReason = upgradeRes.Errors[0] ?? 'Invalid MediaProjectSpec content.';
+                            return;
+                        }
+                    }
+                    room.IsMedia = true;
+                    modeTransitioned = true;
+                    room.PreOutOfBandDocState = preMutationState;
+                    room.RoomEpoch = nextEpoch;
+                    room.Doc.transact(() => {
+                        room.Doc.getMap('meta').set('roomEpoch', nextEpoch);
+                    }, isRestore ? 'server-restore' : 'server-agent');
+                } else if (downgradingMediaToLegacy) {
+                    const isMatchingBase = sameRoomContent(room, room.BaseVersionText, newContent);
+                    const restoreVerId = options?.persistedVersionId ?? (isMatchingBase ? room.BaseVersionID : undefined);
+                    const restoreVerNum = options?.persistedVersionNumber ?? (isMatchingBase ? room.BaseVersionNumber : undefined);
+                    if (isRestore) {
+                        this.applyDeterministicRestoreTextToDoc(
+                            room.Doc,
+                            room.ArtifactID,
+                            restoreVerId,
+                            restoreVerNum,
+                            newContent,
+                            'server-restore',
+                            false,
+                            true
+                        );
+                    } else {
+                        room.Doc.transact(() => {
+                            ClearMediaProjectFromYDoc(room.Doc, { Transact: false });
+                            if (yText.length > 0) {
+                                yText.delete(0, yText.length);
+                            }
+                            if (newContent.length > 0) {
+                                yText.insert(0, newContent);
+                            }
+                        }, 'server-agent');
+                    }
+                    room.IsMedia = false;
+                    modeTransitioned = true;
+                    room.PreOutOfBandDocState = preMutationState;
+                    room.RoomEpoch = nextEpoch;
+                    room.Doc.transact(() => {
+                        room.Doc.getMap('meta').set('roomEpoch', nextEpoch);
+                    }, isRestore ? 'server-restore' : 'server-agent');
+                } else if (isRestore) {
                     const isMatchingBase = sameRoomContent(room, room.BaseVersionText, newContent);
                     const restoreVerId = options?.persistedVersionId ?? (isMatchingBase ? room.BaseVersionID : undefined);
                     const restoreVerNum = options?.persistedVersionNumber ?? (isMatchingBase ? room.BaseVersionNumber : undefined);
@@ -2858,6 +3017,15 @@ export class ArtifactCollaborationServer extends BaseSingleton<ArtifactCollabora
                 });
             }
             const postCompactContent = this.extractRoomSerializedContent(room.Doc);
+            if (modeTransitioned) {
+                this.broadcastControlFrame(room, {
+                    action: 'room-reset',
+                    payload: BytesToBase64(Y.encodeStateAsUpdate(room.Doc)),
+                    roomEpoch: room.RoomEpoch,
+                    versionId: compacted.VersionID ?? room.BaseVersionID ?? undefined,
+                    versionNumber: compacted.VersionNumber ?? (room.BaseVersionNumber || undefined)
+                });
+            }
             if (room.Connections.size === 0 && !this._shuttingDown) {
                 this.scheduleIdleRoomDisposal(room);
             }
@@ -2933,6 +3101,15 @@ export class ArtifactCollaborationServer extends BaseSingleton<ArtifactCollabora
         }
         this.recordServerWatermark(room);
         await this.FlushWorkingState(artifactId, user, { provider: room.Provider });
+        if (modeTransitioned) {
+            this.broadcastControlFrame(room, {
+                action: 'room-reset',
+                payload: BytesToBase64(Y.encodeStateAsUpdate(room.Doc)),
+                roomEpoch: room.RoomEpoch,
+                versionId: room.BaseVersionID ?? undefined,
+                versionNumber: room.BaseVersionNumber || undefined
+            });
+        }
         if (isRestore) {
             this.broadcastControlFrame(room, {
                 action: 'version-saved',
@@ -5308,6 +5485,14 @@ export class ArtifactCollaborationServer extends BaseSingleton<ArtifactCollabora
             const preRestoreSv = Y.encodeStateVector(room.Doc);
             const preRestoreSvB64 = BytesToBase64(preRestoreSv);
 
+            const oobRestoreTargetIsMedia = ParseMediaProjectContent(targetText) !== null;
+            const oobRestoreTargetIsLegacyVideo =
+                room.AllowsLegacyVideo === true && isLegacyVideoGenerationSpecJson(targetText);
+            const oobRestoreUpgrading =
+                room.IsMediaArtifactType === true && !room.IsMedia && oobRestoreTargetIsMedia;
+            const oobRestoreDowngrading =
+                room.IsMedia === true && oobRestoreTargetIsLegacyVideo;
+
             const restoreResult = this.applyDeterministicRestoreTextToDoc(
                 room.Doc,
                 room.ArtifactID,
@@ -5315,7 +5500,8 @@ export class ArtifactCollaborationServer extends BaseSingleton<ArtifactCollabora
                 version.VersionNumber,
                 targetText,
                 'server-restore',
-                room.IsMedia === true
+                oobRestoreUpgrading ? true : oobRestoreDowngrading ? false : room.IsMedia === true,
+                oobRestoreDowngrading
             );
             if (!restoreResult.Applied) {
                 LogError(
@@ -5324,6 +5510,11 @@ export class ArtifactCollaborationServer extends BaseSingleton<ArtifactCollabora
                     }`
                 );
                 return;
+            }
+            if (oobRestoreUpgrading) {
+                room.IsMedia = true;
+            } else if (oobRestoreDowngrading) {
+                room.IsMedia = false;
             }
             room.PreOutOfBandDocState = preRestoreState;
             room.Doc.transact(() => {
@@ -5417,6 +5608,15 @@ export class ArtifactCollaborationServer extends BaseSingleton<ArtifactCollabora
                 void this.FlushWorkingState(room.ArtifactID, flushUser, { provider: room.Provider });
             }
 
+            if (oobRestoreUpgrading || oobRestoreDowngrading) {
+                this.broadcastControlFrame(room, {
+                    action: 'room-reset',
+                    payload: BytesToBase64(Y.encodeStateAsUpdate(room.Doc)),
+                    roomEpoch: room.RoomEpoch,
+                    versionId: version.ID,
+                    versionNumber: version.VersionNumber
+                });
+            }
             this.broadcastControlFrame(room, {
                 action: 'version-saved',
                 versionId: version.ID,
@@ -5428,7 +5628,16 @@ export class ArtifactCollaborationServer extends BaseSingleton<ArtifactCollabora
 
         let oobMergeResult: ConcurrentDocumentMergeResult | null = null;
         let oobValidationError: string | undefined;
+        let oobModeTransitioned = false;
         let isStructuredSlideOrSheet = false;
+
+        const oobTargetIsMedia = ParseMediaProjectContent(targetText) !== null;
+        const oobTargetIsLegacyVideo =
+            room.AllowsLegacyVideo === true && isLegacyVideoGenerationSpecJson(targetText);
+        const oobUpgradingLegacyToMedia =
+            room.IsMediaArtifactType === true && !room.IsMedia && oobTargetIsMedia;
+        const oobDowngradingMediaToLegacy =
+            room.IsMedia === true && oobTargetIsLegacyVideo;
 
         if (alreadyContainsCompactedOps) {
             // Room CRDT state already includes every Yjs operation (including DeleteSet when CRDT-synced)
@@ -5445,6 +5654,46 @@ export class ArtifactCollaborationServer extends BaseSingleton<ArtifactCollabora
                 const decodedSv = this.decodeStrictBase64Bytes(effectiveVectorB64);
                 room.LastCompactedStateVector = decodedSv && decodedSv.byteLength > 0 ? decodedSv : null;
             }
+        } else if (oobUpgradingLegacyToMedia) {
+            const preOobState = Y.encodeStateAsUpdate(room.Doc);
+            room.Doc.transact(() => {
+                const upgradeRes = writeMediaDetailed(room.Doc, targetText);
+                if (!upgradeRes.Written) {
+                    oobValidationError = upgradeRes.Reason ?? 'Invalid MediaProjectSpec content.';
+                    return;
+                }
+                setBaseMeta();
+            }, 'server-oob-version');
+            if (oobValidationError !== undefined) {
+                LogError(
+                    `ArtifactCollaborationServer.reconcileOutOfBandVersionIntoRoom rejected invalid Media upgrade v${version.VersionNumber}: ${oobValidationError}`
+                );
+                room.DirtyVersion = true;
+                room.LastCompactedStateVector = null;
+                return;
+            }
+            room.IsMedia = true;
+            oobModeTransitioned = true;
+            room.PreOutOfBandDocState = preOobState;
+            room.DirtyVersion = false;
+            room.LastCompactedStateVector = Y.encodeStateVector(room.Doc);
+        } else if (oobDowngradingMediaToLegacy) {
+            const preOobState = Y.encodeStateAsUpdate(room.Doc);
+            room.Doc.transact(() => {
+                ClearMediaProjectFromYDoc(room.Doc, { Transact: false });
+                if (yText.length > 0) {
+                    yText.delete(0, yText.length);
+                }
+                if (targetText.length > 0) {
+                    yText.insert(0, targetText);
+                }
+                setBaseMeta();
+            }, 'server-oob-version');
+            room.IsMedia = false;
+            oobModeTransitioned = true;
+            room.PreOutOfBandDocState = preOobState;
+            room.DirtyVersion = false;
+            room.LastCompactedStateVector = Y.encodeStateVector(room.Doc);
         } else if (sameRoomContent(room, liveText, targetText)) {
             room.Doc.transact(() => {
                 setBaseMeta();
@@ -5617,6 +5866,16 @@ export class ArtifactCollaborationServer extends BaseSingleton<ArtifactCollabora
         room.DirtyWorkingState = true;
         this.recordServerWatermark(room);
         this.scheduleWorkingStateFlush(room);
+
+        if (oobModeTransitioned) {
+            this.broadcastControlFrame(room, {
+                action: 'room-reset',
+                payload: BytesToBase64(Y.encodeStateAsUpdate(room.Doc)),
+                roomEpoch: room.RoomEpoch,
+                versionId: version.ID,
+                versionNumber: version.VersionNumber
+            });
+        }
 
         this.broadcastControlFrame(room, {
             action: 'version-saved',
@@ -6154,6 +6413,44 @@ export class ArtifactCollaborationServer extends BaseSingleton<ArtifactCollabora
         return candidateClientId;
     }
 
+    private applyDeterministicMediaRestoreToDoc(
+        doc: Y.Doc,
+        candidateClientId: number,
+        targetText: string,
+        origin: string
+    ): { ClientID: number; Applied: boolean; ErrorMessage?: string } {
+        const parsedTarget = ParseMediaProjectContent(targetText);
+        if (!parsedTarget) {
+            return {
+                ClientID: candidateClientId,
+                Applied: false,
+                ErrorMessage: 'Invalid MediaProjectSpec restore content.'
+            };
+        }
+
+        // Write the authoritative restore using `ReplaceNarrationTextObjects: true` inside a
+        // pre-validated transaction:
+        // - Every `Y.Map` entry uses `doc`'s causal chain (origin = prior rightmost item) so repeated
+        //   restores can never hide behind an older higher-clientID tombstone.
+        // - Every `narrationLinesById` entry receives a fresh `Y.Text` object resolved by `Y.Map` LWW
+        //   rather than concatenating character inserts, so partitioned nodes restoring the same
+        //   version (from identical OR diverged prior states) converge with zero narration duplication.
+        const writeRes = WriteMediaProjectToYDocDetailed(doc, parsedTarget, {
+            Origin: origin,
+            Transact: true,
+            ReplaceNarrationTextObjects: true
+        });
+        if (!writeRes.Written) {
+            return {
+                ClientID: candidateClientId,
+                Applied: false,
+                ErrorMessage: writeRes.Errors[0] ?? 'Invalid MediaProjectSpec restore state.'
+            };
+        }
+
+        return { ClientID: candidateClientId, Applied: true };
+    }
+
     private applyDeterministicRestoreTextToDoc(
         doc: Y.Doc,
         artifactId: string,
@@ -6161,7 +6458,8 @@ export class ArtifactCollaborationServer extends BaseSingleton<ArtifactCollabora
         versionNumber: number | undefined,
         targetText: string,
         origin: string = 'server-restore',
-        isMedia: boolean = false
+        isMedia: boolean = false,
+        clearMediaMaps: boolean = false
     ): { ClientID: number; Applied: boolean; ErrorMessage?: string } {
         const candidateClientId = this.ComputeDeterministicRestoreClientId(
             doc,
@@ -6170,20 +6468,36 @@ export class ArtifactCollaborationServer extends BaseSingleton<ArtifactCollabora
             versionNumber,
             targetText
         );
-        if (isMedia || HasStructuredMediaProject(doc)) {
-            const mediaRes = WriteMediaProjectToYDocDetailed(doc, targetText, {
-                Origin: origin,
-                Transact: true
-            });
-            if (!mediaRes.Written) {
-                return {
-                    ClientID: candidateClientId,
-                    Applied: false,
-                    ErrorMessage: mediaRes.Errors[0] ?? 'Invalid MediaProjectSpec restore content.'
-                };
+        if (!clearMediaMaps && (isMedia || HasStructuredMediaProject(doc))) {
+            return this.applyDeterministicMediaRestoreToDoc(doc, candidateClientId, targetText, origin);
+        }
+        const restoreInsertBytes = targetText.length > 0 ? (() => {
+            const restoreSeedDoc = new Y.Doc();
+            try {
+                restoreSeedDoc.clientID = candidateClientId;
+                restoreSeedDoc.transact(() => {
+                    restoreSeedDoc.getText('content').insert(0, targetText);
+                }, 'restore-seed');
+                return Y.encodeStateAsUpdate(restoreSeedDoc);
+            } finally {
+                restoreSeedDoc.destroy();
             }
+        })() : null;
+
+        if (clearMediaMaps) {
+            doc.transact(() => {
+                ClearMediaProjectFromYDoc(doc, { Transact: false });
+                const yText = doc.getText('content');
+                if (yText.length > 0) {
+                    yText.delete(0, yText.length);
+                }
+                if (restoreInsertBytes) {
+                    Y.applyUpdate(doc, restoreInsertBytes, origin);
+                }
+            }, origin);
             return { ClientID: candidateClientId, Applied: true };
         }
+
         const yText = doc.getText('content');
         if (yText.length > 0) {
             yText.delete(0, yText.length);
@@ -6192,14 +6506,7 @@ export class ArtifactCollaborationServer extends BaseSingleton<ArtifactCollabora
             doc.transact(() => writeWorkflow(doc, targetText), origin);
             return { ClientID: candidateClientId, Applied: true };
         }
-        if (targetText.length > 0) {
-            const restoreSeedDoc = new Y.Doc();
-            restoreSeedDoc.clientID = candidateClientId;
-            restoreSeedDoc.transact(() => {
-                restoreSeedDoc.getText('content').insert(0, targetText);
-            }, 'restore-seed');
-            const restoreInsertBytes = Y.encodeStateAsUpdate(restoreSeedDoc);
-            restoreSeedDoc.destroy();
+        if (restoreInsertBytes) {
             Y.applyUpdate(doc, restoreInsertBytes, origin);
         }
         return { ClientID: candidateClientId, Applied: true };
@@ -6403,6 +6710,53 @@ export class ArtifactCollaborationServer extends BaseSingleton<ArtifactCollabora
         }
     }
 
+    /** Classifies a persisted Yjs working-state checkpoint for Media-family rooms without mutating room.Doc. */
+    private inspectMediaWorkingStateCheckpoint(
+        stateBytes: Uint8Array,
+        allowsLegacyVideo: boolean
+    ): 'empty' | 'media-structured' | 'media-legacy-text' | 'legacy-video-1.0' | 'invalid' {
+        const probe = new Y.Doc();
+        try {
+            Y.applyUpdate(probe, stateBytes, 'hydrate-probe');
+            const hasMediaMaps = HasStructuredMediaProject(probe);
+            const textContent = probe.getText('content').toString();
+            if (hasMediaMaps) {
+                return ValidateMediaYDocState(probe).Valid ? 'media-structured' : 'invalid';
+            }
+            if (textContent.length === 0) {
+                const hasForeignMaps =
+                    probe.getMap(WORKFLOW_DRAFT_MAP).size > 0 ||
+                    probe.getMap('slidesById').size > 0 ||
+                    probe.getMap('worksheetsById').size > 0;
+                return hasForeignMaps ? 'invalid' : 'empty';
+            }
+            if (ParseMediaProjectContent(textContent) !== null) {
+                return 'media-legacy-text';
+            }
+            if (allowsLegacyVideo && isLegacyVideoGenerationSpecJson(textContent)) {
+                return 'legacy-video-1.0';
+            }
+            return 'invalid';
+        } catch {
+            return 'invalid';
+        } finally {
+            probe.destroy();
+        }
+    }
+
+    /** Returns true when a persisted checkpoint contains structured Media CRDT maps. */
+    private checkpointHasMediaMaps(stateBytes: Uint8Array): boolean {
+        const probe = new Y.Doc();
+        try {
+            Y.applyUpdate(probe, stateBytes, 'hydrate-probe');
+            return HasStructuredMediaProject(probe);
+        } catch {
+            return false;
+        } finally {
+            probe.destroy();
+        }
+    }
+
     /** Upgrade a legacy text Media room on first open. Never hydrate a corrupt/oversize/base64 checkpoint over a valid saved version. */
     private hydrateMediaState(doc: Y.Doc, stateBytes: Uint8Array, seed: string): { applied: boolean; changed: boolean } {
         const probe = new Y.Doc();
@@ -6498,7 +6852,9 @@ export class ArtifactCollaborationServer extends BaseSingleton<ArtifactCollabora
                 if (artRow.Type) {
                     artifactTypeName = artRow.Type.trim();
                     room.IsWorkflow = artifactTypeName.toLowerCase() === 'workflow';
-                    room.IsMedia = IsMediaArtifactTypeName(artifactTypeName);
+                    room.IsMediaArtifactType = IsMediaArtifactTypeName(artifactTypeName);
+                    room.AllowsLegacyVideo = allowsLegacyVideoType(artifactTypeName);
+                    room.IsMedia = room.IsMediaArtifactType;
                 }
                 room.ArtifactOwnerUserID = artRow.UserID ?? null;
                 room.DelegateEntityID = artRow.DelegateEntityID ?? null;
@@ -6509,47 +6865,9 @@ export class ArtifactCollaborationServer extends BaseSingleton<ArtifactCollabora
             const versionRow = versionRes.Results?.[0] as VersionRowProjection | undefined;
             const versionTargetText = versionRow?.Content || versionRow?.Configuration || '';
             room.IsWorkflow ??= ParseWorkflowDraftContent(versionTargetText) !== null;
-            if (
-                room.IsMedia === true &&
-                artifactTypeName?.toLowerCase() === 'video production' &&
-                versionTargetText.length > 0 &&
-                isLegacyVideoGenerationSpecJson(versionTargetText)
-            ) {
-                // Legacy VideoGenerationSpec 1.0 saved before MediaProjectSpec conversion stays in text mode until migrated
-                room.IsMedia = false;
-            }
-            room.IsMedia ??= ParseMediaProjectContent(versionTargetText) !== null;
-
-            let appliedWorkingState = false;
-            let sanitizedLegacyMeta = false;
-            if (workingRow?.YjsState) {
-                const stateBytes = DecodeWorkingStateBytes(workingRow.YjsState);
-                if (stateBytes.byteLength > 0) {
-                    // Always apply the persisted Yjs working state first so CRDT item IDs (`clientID, clock`)
-                    // are preserved across room disposals and client reconnections (`Blocker 1` & `Blocker 2`).
-                    if (room.IsWorkflow) {
-                        const migrated = this.hydrateWorkflowState(room.Doc, stateBytes, versionRow?.ID ?? room.ArtifactID);
-                        appliedWorkingState = migrated.applied;
-                        sanitizedLegacyMeta = migrated.changed;
-                    } else if (room.IsMedia) {
-                        const migrated = this.hydrateMediaState(room.Doc, stateBytes, versionRow?.ID ?? room.ArtifactID);
-                        appliedWorkingState = migrated.applied;
-                        sanitizedLegacyMeta = migrated.changed;
-                    } else {
-                        Y.applyUpdate(room.Doc, stateBytes, 'hydrate');
-                        room.Doc.transact(() => {
-                            sanitizedLegacyMeta = SlideDeckEngine.Instance.InitializeCollaborativeDeck(room.Doc);
-                        }, 'hydrate');
-                        appliedWorkingState = true;
-                    }
-                    // Strip any legacy nested `preOutOfBandStateB64` stored in `Y.Map('meta')` so bloated rows shrink (`B2`).
-                    if (room.Doc.getMap('meta').has('preOutOfBandStateB64')) {
-                        room.Doc.transact(() => {
-                            room.Doc.getMap('meta').delete('preOutOfBandStateB64');
-                        }, 'hydrate');
-                        sanitizedLegacyMeta = true;
-                    }
-                }
+            if (room.IsMediaArtifactType === undefined) {
+                room.IsMediaArtifactType = ParseMediaProjectContent(versionTargetText) !== null;
+                room.IsMedia = room.IsMediaArtifactType;
             }
 
             const sharedState = ArtifactCollaborationServer.getSharedCollabState();
@@ -6592,14 +6910,106 @@ export class ArtifactCollaborationServer extends BaseSingleton<ArtifactCollabora
                 versionRow!.VersionNumber > (workingVersionNum ?? 0) &&
                 !(Number.isFinite(versionCreatedMs) && Number.isFinite(workingUpdatedMs) && workingUpdatedMs > versionCreatedMs);
 
-            const yText = room.Doc.getText('content');
-            const versionSuggestions = this.readSuggestionsFromVersionConfiguration(versionRow?.Configuration);
             const versionNewerThanWorkingState =
                 Boolean(versionRow) &&
                 Boolean(workingRow?.YjsState) &&
                 (workingVersionId
                     ? !UUIDsEqual(workingVersionId, versionRow!.ID)
                     : timestampNewer || versionLineageNewer);
+
+            const checkpointProvablyNewerThanVersion =
+                Number.isFinite(workingUpdatedMs) &&
+                Number.isFinite(versionCreatedMs) &&
+                workingUpdatedMs > versionCreatedMs &&
+                !versionNewerThanWorkingState;
+
+            let appliedWorkingState = false;
+            let sanitizedLegacyMeta = false;
+            const stateBytes = workingRow?.YjsState ? DecodeWorkingStateBytes(workingRow.YjsState) : new Uint8Array(0);
+
+            if (room.IsMediaArtifactType) {
+                const versionIsLegacyVideo =
+                    room.AllowsLegacyVideo === true &&
+                    versionTargetText.length > 0 &&
+                    isLegacyVideoGenerationSpecJson(versionTargetText);
+                const checkpointKind =
+                    stateBytes.byteLength > 0
+                        ? this.inspectMediaWorkingStateCheckpoint(stateBytes, room.AllowsLegacyVideo === true)
+                        : null;
+
+                if (versionIsLegacyVideo) {
+                    const keepNewerMediaCheckpoint =
+                        checkpointProvablyNewerThanVersion &&
+                        (checkpointKind === 'media-structured' || checkpointKind === 'media-legacy-text');
+                    if (keepNewerMediaCheckpoint) {
+                        room.IsMedia = true;
+                        const migrated = this.hydrateMediaState(room.Doc, stateBytes, versionRow?.ID ?? room.ArtifactID);
+                        appliedWorkingState = migrated.applied;
+                        sanitizedLegacyMeta = migrated.changed;
+                    } else {
+                        room.IsMedia = false;
+                        if (checkpointKind === 'legacy-video-1.0') {
+                            Y.applyUpdate(room.Doc, stateBytes, 'hydrate');
+                            appliedWorkingState = true;
+                        } else if (stateBytes.byteLength > 0) {
+                            // Discard incompatible Media/corrupt checkpoint so IsMedia=false room never holds Media maps
+                            appliedWorkingState = false;
+                            sanitizedLegacyMeta = true;
+                        }
+                    }
+                } else {
+                    const keepNewerLegacyCheckpoint =
+                        checkpointProvablyNewerThanVersion && checkpointKind === 'legacy-video-1.0';
+                    if (keepNewerLegacyCheckpoint) {
+                        room.IsMedia = false;
+                        Y.applyUpdate(room.Doc, stateBytes, 'hydrate');
+                        appliedWorkingState = true;
+                    } else {
+                        room.IsMedia = true;
+                        if (checkpointKind === 'media-structured' || checkpointKind === 'media-legacy-text') {
+                            const migrated = this.hydrateMediaState(room.Doc, stateBytes, versionRow?.ID ?? room.ArtifactID);
+                            appliedWorkingState = migrated.applied;
+                            sanitizedLegacyMeta = migrated.changed;
+                        } else if (checkpointKind === 'empty' && !versionTargetText) {
+                            Y.applyUpdate(room.Doc, stateBytes, 'hydrate');
+                            appliedWorkingState = true;
+                        } else if (stateBytes.byteLength > 0) {
+                            // Discard incompatible legacy-text or corrupt checkpoint and reseed structured Media maps
+                            appliedWorkingState = false;
+                            sanitizedLegacyMeta = true;
+                        }
+                    }
+                }
+            } else if (stateBytes.byteLength > 0) {
+                // Always apply the persisted Yjs working state first so CRDT item IDs (`clientID, clock`)
+                // are preserved across room disposals and client reconnections (`Blocker 1` & `Blocker 2`).
+                if (room.IsWorkflow) {
+                    const migrated = this.hydrateWorkflowState(room.Doc, stateBytes, versionRow?.ID ?? room.ArtifactID);
+                    appliedWorkingState = migrated.applied;
+                    sanitizedLegacyMeta = migrated.changed;
+                } else if (this.checkpointHasMediaMaps(stateBytes)) {
+                    // Never load Media CRDT maps into a non-Media room
+                    appliedWorkingState = false;
+                    sanitizedLegacyMeta = true;
+                } else {
+                    Y.applyUpdate(room.Doc, stateBytes, 'hydrate');
+                    room.Doc.transact(() => {
+                        sanitizedLegacyMeta = SlideDeckEngine.Instance.InitializeCollaborativeDeck(room.Doc);
+                    }, 'hydrate');
+                    appliedWorkingState = true;
+                }
+            }
+
+            // Strip any legacy nested `preOutOfBandStateB64` stored in `Y.Map('meta')` so bloated rows shrink (`B2`).
+            if (appliedWorkingState && room.Doc.getMap('meta').has('preOutOfBandStateB64')) {
+                room.Doc.transact(() => {
+                    room.Doc.getMap('meta').delete('preOutOfBandStateB64');
+                }, 'hydrate');
+                sanitizedLegacyMeta = true;
+            }
+
+            const yText = room.Doc.getText('content');
+            const versionSuggestions = this.readSuggestionsFromVersionConfiguration(versionRow?.Configuration);
 
             let seededOrUpdatedWorkingState = sanitizedLegacyMeta;
 
@@ -7213,7 +7623,7 @@ export class ArtifactCollaborationServer extends BaseSingleton<ArtifactCollabora
         room: CollaborationRoom,
         conn: Pick<CollaborationClientConnection, 'User' | 'IsOwner'>,
         incomingUpdateBytes: Uint8Array
-    ): { Allowed: boolean; Reason?: string } {
+    ): { Allowed: boolean; Reason?: string; UpgradedToMedia?: boolean; IsNoOpOnEmptyMedia?: boolean } {
         if (incomingUpdateBytes.byteLength === 0) {
             return { Allowed: true };
         }
@@ -7245,7 +7655,14 @@ export class ArtifactCollaborationServer extends BaseSingleton<ArtifactCollabora
             // Any update containing deletes (`ds.clients.size > 0`) MUST go through the slow path (`R3`).
             // Note (`L2`): Yjs omits `item.parent` on normal delta items that specify an `origin`, so
             // `readStructParent(struct) !== 'content'` conservatively routes those to the slow path as well.
-            if (!room.IsWorkflow && !room.IsMedia && decodedUpdate.ds.clients.size === 0 && !room.HasActiveLocks && !currentContent.trimStart().startsWith('{')) {
+            if (
+                !room.IsWorkflow &&
+                !room.IsMedia &&
+                !room.IsMediaArtifactType &&
+                decodedUpdate.ds.clients.size === 0 &&
+                !room.HasActiveLocks &&
+                !currentContent.trimStart().startsWith('{')
+            ) {
                 const expectedNextClockByClient = new Map<number, number>(serverStateVector);
                 let safeFastPath = true;
                 for (const struct of decodedUpdate.structs) {
@@ -7275,7 +7692,8 @@ export class ArtifactCollaborationServer extends BaseSingleton<ArtifactCollabora
                 }
             }
 
-            Y.applyUpdate(probeDoc, Y.encodeStateAsUpdate(room.Doc));
+            const beforeRoomStateBytes = Y.encodeStateAsUpdate(room.Doc);
+            Y.applyUpdate(probeDoc, beforeRoomStateBytes);
             const probeStore = probeDoc.store as {
                 pendingStructs: { missing: Map<number, number>; update: Uint8Array } | null;
                 pendingDs: Uint8Array | null;
@@ -7335,16 +7753,32 @@ export class ArtifactCollaborationServer extends BaseSingleton<ArtifactCollabora
             if (!validWorkflowState(room, probeDoc, nextContent)) {
                 return { Allowed: false, Reason: 'Write rejected: invalid Workflow draft.' };
             }
-            const mediaValidation = validMediaState(room, probeDoc, nextContent);
+            const isNoOpOnEmptyMedia =
+                room.IsMedia === true &&
+                isDocEmptyForMedia(room.Doc) &&
+                isDocEmptyForMedia(probeDoc) &&
+                bytesEqual(Y.encodeStateAsUpdate(probeDoc), beforeRoomStateBytes);
+            const mediaValidation = validMediaState(room, probeDoc, nextContent, {
+                AllowUnchangedEmpty: isNoOpOnEmptyMedia,
+                AllowClientUpgrade: room.IsMediaArtifactType === true && !room.IsMedia
+            });
             if (!mediaValidation.Valid) {
                 return { Allowed: false, Reason: mediaValidation.Reason ?? 'Write rejected: invalid Media state.' };
             }
-            return this.validateContentMutationAgainstLocks(
+            const lockResult = this.validateContentMutationAgainstLocks(
                 currentContent,
                 nextContent,
                 conn.User?.ID,
                 conn.IsOwner === true
             );
+            if (!lockResult.Allowed) {
+                return lockResult;
+            }
+            return {
+                Allowed: true,
+                ...(mediaValidation.UpgradedToMedia ? { UpgradedToMedia: true } : {}),
+                ...(isNoOpOnEmptyMedia ? { IsNoOpOnEmptyMedia: true } : {})
+            };
         } catch {
             // Fail closed when lock validation cannot parse/apply the update cleanly (`P0-12`).
             return {
@@ -7414,6 +7848,7 @@ export class ArtifactCollaborationServer extends BaseSingleton<ArtifactCollabora
                         return;
                     }
 
+                    let clientUpgradedToMedia = false;
                     if (isWriteFrame) {
                         const incomingUpdateBytes = decoding.readVarUint8Array(subDecoder);
                         const currentDocBytes = Y.encodeStateAsUpdate(room.Doc).byteLength;
@@ -7456,15 +7891,48 @@ export class ArtifactCollaborationServer extends BaseSingleton<ArtifactCollabora
                             });
                             return;
                         }
-                        room.LastModifiedByUser = conn.User;
-                        room.DirtyWorkingState = true;
-                        room.DirtyVersion = true;
-                        this.scheduleWorkingStateFlush(room);
+                        clientUpgradedToMedia = lockCheck.UpgradedToMedia === true;
+                        if (!lockCheck.IsNoOpOnEmptyMedia) {
+                            room.LastModifiedByUser = conn.User;
+                            room.DirtyWorkingState = true;
+                            room.DirtyVersion = true;
+                            this.scheduleWorkingStateFlush(room);
+                        }
                     }
 
                     const encoder = encoding.createEncoder();
                     encoding.writeVarUint(encoder, YJS_MESSAGE_SYNC);
                     syncProtocol.readSyncMessage(decoder, encoder, room.Doc, conn);
+                    if (isWriteFrame && room.IsMediaArtifactType === true) {
+                        let transitionedClientToMedia = clientUpgradedToMedia;
+                        if (!transitionedClientToMedia && !room.IsMedia) {
+                            const legacyTextContent = room.Doc.getText('content').toString();
+                            if (ParseMediaProjectContent(legacyTextContent) !== null) {
+                                const convRes = WriteMediaProjectToYDocDetailed(room.Doc, legacyTextContent, {
+                                    Origin: 'server-media-upgrade',
+                                    Transact: true
+                                });
+                                if (convRes.Written) {
+                                    transitionedClientToMedia = true;
+                                }
+                            }
+                        }
+                        if (transitionedClientToMedia) {
+                            room.IsMedia = true;
+                            const nextEpoch = `epoch-media-upgrade-${Date.now()}-${randomBytes(4).toString('hex')}`;
+                            room.RoomEpoch = nextEpoch;
+                            room.Doc.transact(() => {
+                                room.Doc.getMap('meta').set('roomEpoch', nextEpoch);
+                            }, 'server-media-upgrade');
+                            this.broadcastControlFrame(room, {
+                                action: 'room-reset',
+                                payload: BytesToBase64(Y.encodeStateAsUpdate(room.Doc)),
+                                roomEpoch: room.RoomEpoch,
+                                versionId: room.BaseVersionID ?? undefined,
+                                versionNumber: room.BaseVersionNumber || undefined
+                            });
+                        }
+                    }
                     if (encoding.length(encoder) > 1) {
                         this.sendBinaryFrame(conn.Socket, encoding.toUint8Array(encoder));
                     }
@@ -7649,6 +8117,21 @@ export class ArtifactCollaborationServer extends BaseSingleton<ArtifactCollabora
     ): void {
         if (origin === 'hydrate') {
             return;
+        }
+        if (
+            room.IsMediaArtifactType === true &&
+            !room.IsMedia &&
+            HasStructuredMediaProject(room.Doc) &&
+            ValidateMediaYDocState(room.Doc).Valid
+        ) {
+            room.IsMedia = true;
+        } else if (
+            room.AllowsLegacyVideo === true &&
+            room.IsMedia === true &&
+            !HasStructuredMediaProject(room.Doc) &&
+            isLegacyVideoGenerationSpecJson(room.Doc.getText('content').toString())
+        ) {
+            room.IsMedia = false;
         }
         room.EditGeneration = (room.EditGeneration ?? 0) + 1;
         if (origin !== 'version-meta') {

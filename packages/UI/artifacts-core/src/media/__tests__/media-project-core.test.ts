@@ -452,6 +452,79 @@ describe('MediaProjectSpec timeline, tombstones, and strict payload validator', 
     const attributedScriptSpec = createIcfAudioBriefingSpec();
     attributedScriptSpec.Audio.BeatsById['beat-1'].Notes = '<script src="https://evil.example/a.js">';
     expect(ValidateMediaProjectSpec(attributedScriptSpec).Errors.some((e) => e.Code === 'PROHIBITED_RAW_HTML')).toBe(true);
+
+    // 11. F-5: Reject raw base64 bytes under common API field names, arbitrary keys, data:*;base64 URIs, and unallowlisted fields
+    const rawBase64Blob = Buffer.alloc(3000, 0x89).toString('base64');
+    expect(rawBase64Blob.length).toBeGreaterThanOrEqual(4000);
+    for (const fieldName of ['b64_json', 'Base64', 'ImageBytes', 'Data'] as const) {
+      const injected = JSON.parse(JSON.stringify(createIcfImageSpec())) as Record<string, unknown>;
+      const variants = (injected['Image'] as Record<string, unknown>)['VariantsById'] as Record<string, Record<string, unknown>>;
+      variants['var-1a'][fieldName] = rawBase64Blob;
+      const res = ValidateMediaProjectSpec(injected);
+      expect(res.Valid).toBe(false);
+      expect(res.Errors.some((e) => e.Code === 'PROHIBITED_BASE64_MEDIA')).toBe(true);
+    }
+
+    // Generic non-media data:*;base64 URI in Label rejected
+    const octetUriSpec = createIcfImageSpec();
+    octetUriSpec.Image.VariantsById['var-1a'].Label = 'data:application/octet-stream;base64,iVBORw0KGgo=';
+    expect(ValidateMediaProjectSpec(octetUriSpec).Errors.some((e) => e.Code === 'PROHIBITED_BASE64_MEDIA')).toBe(true);
+
+    // Long unbroken raw base64 payload even inside an allowed field (ReviewNotes) rejected
+    const allowedFieldRawB64 = createIcfImageSpec();
+    allowedFieldRawB64.Image.VariantsById['var-1a'].ReviewNotes = rawBase64Blob;
+    expect(ValidateMediaProjectSpec(allowedFieldRawB64).Errors.some((e) => e.Code === 'PROHIBITED_BASE64_MEDIA')).toBe(true);
+
+    // Unallowlisted extra field on variant, iteration, and rendition rejected even when short
+    const extraVariantField = JSON.parse(JSON.stringify(createIcfImageSpec())) as Record<string, unknown>;
+    ((extraVariantField['Image'] as Record<string, unknown>)['VariantsById'] as Record<string, Record<string, unknown>>)['var-1a']['Data'] = 'tiny';
+    expect(ValidateMediaProjectSpec(extraVariantField).Errors.some((e) => e.Path === 'Image.VariantsById.var-1a.Data')).toBe(true);
+
+    const extraIterField = JSON.parse(JSON.stringify(createIcfImageSpec())) as Record<string, unknown>;
+    ((extraIterField['Image'] as Record<string, unknown>)['IterationsById'] as Record<string, Record<string, unknown>>)['iter-1']['RawPayload'] = 'short';
+    expect(ValidateMediaProjectSpec(extraIterField).Errors.some((e) => e.Path === 'Image.IterationsById.iter-1.RawPayload')).toBe(true);
+
+    const extraRenditionField = createIcfImageSpec();
+    extraRenditionField.RenditionsById = {
+      'ren-1': { RenditionID: 'ren-1', FileID: 'file-1', ...({ b64_json: 'AAAA' } as Record<string, unknown>) } as never,
+    };
+    const renRes = ValidateMediaProjectSpec(extraRenditionField);
+    expect(renRes.Valid).toBe(false);
+    expect(renRes.Errors.some((e) => e.Code === 'PROHIBITED_BASE64_MEDIA')).toBe(true);
+
+    // 12. F-4: Beat-relative OffsetInBeatTicks audio track timing validation & derived timeline track timestamps
+    const trackSpec = createIcfAudioBriefingSpec();
+    trackSpec.Audio.AudioTracksById['cue-beat4'] = {
+      TrackID: 'cue-beat4',
+      OrderKey: GenerateOrderKeyBetween(trackSpec.Audio.AudioTracksById['track-bed'].OrderKey, null),
+      Kind: 'sfx',
+      CueKind: 'Sfx',
+      BeatID: 'beat-4',
+      OffsetInBeatTicks: 500,
+      DurationTicks: 800,
+    };
+    expect(ValidateMediaProjectSpec(trackSpec).Valid).toBe(true);
+    const trackTimeline = ComputeMediaMasterTimeline(trackSpec);
+    expect(trackTimeline.TracksById['cue-beat4'].StartSeconds).toBe(45.5);
+    expect(trackTimeline.TracksById['cue-beat4'].EndSeconds).toBe(46.3);
+
+    // OffsetInBeatTicks without BeatID rejected; track with neither StartTicks nor OffsetInBeatTicks rejected
+    const badTrackSpec = createIcfAudioBriefingSpec();
+    badTrackSpec.Audio.AudioTracksById['cue-orphan'] = {
+      TrackID: 'cue-orphan',
+      OrderKey: GenerateOrderKeyBetween(badTrackSpec.Audio.AudioTracksById['track-bed'].OrderKey, null),
+      Kind: 'sfx',
+      OffsetInBeatTicks: 200,
+    };
+    badTrackSpec.Audio.AudioTracksById['cue-untimed'] = {
+      TrackID: 'cue-untimed',
+      OrderKey: GenerateOrderKeyBetween(badTrackSpec.Audio.AudioTracksById['cue-orphan'].OrderKey, null),
+      Kind: 'sfx',
+    };
+    const badTrackRes = ValidateMediaProjectSpec(badTrackSpec);
+    expect(badTrackRes.Valid).toBe(false);
+    expect(badTrackRes.Errors.some((e) => e.Path === 'Audio.AudioTracksById.cue-orphan.BeatID')).toBe(true);
+    expect(badTrackRes.Errors.some((e) => e.Path === 'Audio.AudioTracksById.cue-untimed.StartTicks')).toBe(true);
   });
 
   it('honors Beat StartTicksOverride, GapBeforeTicks, and explicit LineMeta.StartTicks while keeping Beat 0 at zero on reorder', () => {

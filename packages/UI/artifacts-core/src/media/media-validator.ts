@@ -105,6 +105,10 @@ const VALID_AUDIO_TRACK_KINDS: ReadonlySet<string> = new Set([
 ]);
 
 const BASE64_MEDIA_URI_PATTERN = /data:(?:image|video|audio)\//i;
+const GENERIC_BASE64_DATA_URI_PATTERN = /data:[^,\s]{0,128};base64,/i;
+const MIN_RAW_BASE64_STANDALONE_LENGTH = 256; // 256+ unbroken base64 chars (~192+ binary bytes) catches raw binary blobs while ignoring hashes/UUIDs
+const STANDALONE_BASE64_PATTERN = /^[A-Za-z0-9+/_-]+={0,2}$/;
+const EMBEDDED_BASE64_PATTERN = /(?:^|[\s,:;'"({[])([A-Za-z0-9+/_-]{512,}={0,2})(?:$|[\s,;'"})\]]|$)/;
 const RAW_HTML_DOCTYPE_PATTERN = /<!doctype\s+html\b/i;
 const RAW_HTML_PAIRED_TAG_PATTERN =
   /<(html|head|body|script|style|iframe|svg)\b[^>]*>[\s\S]*?<\/\1\s*>/i;
@@ -120,13 +124,99 @@ const PROHIBITED_BASE64_KEYS: ReadonlySet<string> = new Set([
   'audiobase64',
   'videobase64',
   'binarybase64',
+  'base64',
+  'base64data',
+  'base64content',
+  'b64',
+  'b64_json',
+  'b64json',
+  'imagebytes',
+  'audiobytes',
+  'videobytes',
+  'binarybytes',
+  'rawbytes',
+  'imagedata',
 ]);
 const PROHIBITED_WORD_TIMING_KEYS: ReadonlySet<string> = new Set([
   'wordtimings',
   'word_timings',
 ]);
 
+const ALLOWED_IMAGE_ITERATION_FIELDS: ReadonlySet<string> = new Set([
+  'IterationID',
+  'OrderKey',
+  'ParentIterationID',
+  'Prompt',
+  'RevisedPrompt',
+  'EditMode',
+  'SourceVariantID',
+  'MaskFileID',
+  'ModelName',
+  'Parameters',
+  'CreatedAt',
+  'DeletedAt',
+]);
+const ALLOWED_IMAGE_VARIANT_FIELDS: ReadonlySet<string> = new Set([
+  'VariantID',
+  'IterationID',
+  'RenditionID',
+  'FileID',
+  'Width',
+  'Height',
+  'Format',
+  'IsSelected',
+  'IsPublished',
+  'Label',
+  'ReviewNotes',
+  'Provenance',
+  'CreatedAt',
+  'DeletedAt',
+]);
+const ALLOWED_IMAGE_PROVENANCE_FIELDS: ReadonlySet<string> = new Set([
+  'PromptRunID',
+  'ModelID',
+  'ModelName',
+  'Seed',
+  'Revision',
+  'Cost',
+  'C2PA',
+]);
+const ALLOWED_IMAGE_ANNOTATION_FIELDS: ReadonlySet<string> = new Set([
+  'AnnotationID',
+  'VariantID',
+  'RenditionID',
+  'X',
+  'Y',
+  'Width',
+  'Height',
+  'Label',
+  'Note',
+  'ConversationID',
+  'CreatedAt',
+  'DeletedAt',
+]);
+const ALLOWED_RENDITION_FIELDS: ReadonlySet<string> = new Set([
+  'RenditionID',
+  'FileID',
+  'OutputArtifactVersionID',
+  'RecipeKey',
+  'Format',
+  'Width',
+  'Height',
+  'DurationTicks',
+  'SizeBytes',
+  'Status',
+  'CreatedAt',
+  'DeletedAt',
+]);
+
 const MAX_SCAN_DEPTH = 32; // Recursion ceiling guarding against deeply nested adversarial JSON payloads
+
+/** Options controlling how {@link ScanValueForProhibitedMediaContent} scans decoded JSON values. */
+export interface ProhibitedContentScanOptions {
+  /** Skip unbroken raw-base64 string checks (reserved for server-owned Yjs version-vector metadata). */
+  SkipRawBase64RunCheck?: boolean;
+}
 
 function isPlainObject(value: unknown): value is Record<string, unknown> {
   return value !== null && typeof value === 'object' && !Array.isArray(value);
@@ -138,11 +228,27 @@ export function MeasureUtf8ByteLength(text: string): number {
 }
 
 /**
- * Returns `true` when `text` contains an inline base64 media data URI (`data:image/`,
- * `data:video/`, or `data:audio/`).
+ * Returns `true` when `text` contains an inline media data URI (`data:image/`, `data:video/`,
+ * `data:audio/`) or any base64-encoded data URI (`data:*;base64,`).
  */
 export function ContainsProhibitedMediaDataUri(text: string): boolean {
-  return BASE64_MEDIA_URI_PATTERN.test(text);
+  return BASE64_MEDIA_URI_PATTERN.test(text) || GENERIC_BASE64_DATA_URI_PATTERN.test(text);
+}
+
+/**
+ * Returns `true` when `text` contains a long unbroken base64-alphabet payload (standalone
+ * `>= 256` chars after stripping line breaks, or embedded `>= 512` chars) indicative of raw
+ * binary bytes smuggled into a collaborative Media JSON field.
+ */
+export function ContainsProhibitedRawBase64Blob(text: string): boolean {
+  if (text.length < MIN_RAW_BASE64_STANDALONE_LENGTH) {
+    return false;
+  }
+  const compact = text.trim().replace(/[\r\n]+/g, '');
+  if (compact.length >= MIN_RAW_BASE64_STANDALONE_LENGTH && STANDALONE_BASE64_PATTERN.test(compact)) {
+    return true;
+  }
+  return EMBEDDED_BASE64_PATTERN.test(text);
 }
 
 /**
@@ -162,15 +268,16 @@ export function ContainsProhibitedRawHtmlBlob(text: string): boolean {
 }
 
 /**
- * Recursively scans a decoded JSON value for prohibited inline base64 media data URIs,
- * raw HTML/SVG markup documents, and word-timing keys.
+ * Recursively scans a decoded JSON value for prohibited inline base64 data URIs, raw base64
+ * binary blobs, raw HTML/SVG markup documents, and word-timing keys.
  */
 export function ScanValueForProhibitedMediaContent(
   value: unknown,
   path: string,
+  options?: ProhibitedContentScanOptions,
 ): MediaValidationIssue[] {
   const issues: MediaValidationIssue[] = [];
-  scanValueForProhibitedContent(value, path, issues, 0);
+  scanValueForProhibitedContent(value, path, issues, 0, options?.SkipRawBase64RunCheck === true);
   return issues;
 }
 
@@ -179,6 +286,7 @@ function scanValueForProhibitedContent(
   path: string,
   errors: MediaValidationIssue[],
   depth: number,
+  skipRawBase64RunCheck: boolean,
 ): void {
   if (depth > MAX_SCAN_DEPTH) {
     errors.push({
@@ -194,7 +302,13 @@ function scanValueForProhibitedContent(
       errors.push({
         Code: 'PROHIBITED_BASE64_MEDIA',
         Path: path,
-        Message: 'Inline base64 media data URIs (data:image/, data:video/, data:audio/) are forbidden; store binaries in MJ: Files and reference by FileID.',
+        Message: 'Inline base64/media data URIs (data:*;base64, data:image/, data:video/, data:audio/) are forbidden; store binaries in MJ: Files and reference by FileID.',
+      });
+    } else if (!skipRawBase64RunCheck && ContainsProhibitedRawBase64Blob(value)) {
+      errors.push({
+        Code: 'PROHIBITED_BASE64_MEDIA',
+        Path: path,
+        Message: 'Raw base64 binary payloads are forbidden inside MediaProjectSpec; store binaries in MJ: Files and reference by FileID.',
       });
     }
     if (ContainsProhibitedRawHtmlBlob(value)) {
@@ -209,7 +323,7 @@ function scanValueForProhibitedContent(
 
   if (Array.isArray(value)) {
     for (let i = 0; i < value.length; i++) {
-      scanValueForProhibitedContent(value[i], `${path}[${i}]`, errors, depth + 1);
+      scanValueForProhibitedContent(value[i], `${path}[${i}]`, errors, depth + 1, skipRawBase64RunCheck);
     }
     return;
   }
@@ -231,16 +345,36 @@ function scanValueForProhibitedContent(
       continue;
     }
 
-    if (PROHIBITED_BASE64_KEYS.has(lowered) && typeof child === 'string' && child.trim().length > 0) {
+    const hasBase64Value =
+      typeof child === 'string' ? child.trim().length > 0 : child !== undefined && child !== null;
+    if (PROHIBITED_BASE64_KEYS.has(lowered) && hasBase64Value) {
       errors.push({
         Code: 'PROHIBITED_BASE64_MEDIA',
         Path: childPath,
-        Message: `Inline base64 field "${key}" is forbidden; store binaries in MJ: Files and reference by FileID.`,
+        Message: `Inline base64/binary field "${key}" is forbidden; store binaries in MJ: Files and reference by FileID.`,
       });
       continue;
     }
 
-    scanValueForProhibitedContent(child, childPath, errors, depth + 1);
+    scanValueForProhibitedContent(child, childPath, errors, depth + 1, skipRawBase64RunCheck);
+  }
+}
+
+function validateAllowedObjectKeys(
+  record: Record<string, unknown>,
+  allowedKeys: ReadonlySet<string>,
+  basePath: string,
+  recordLabel: string,
+  errors: MediaValidationIssue[],
+): void {
+  for (const key of Object.keys(record)) {
+    if (!allowedKeys.has(key)) {
+      errors.push({
+        Code: 'INVALID_FIELD',
+        Path: `${basePath}.${key}`,
+        Message: `Unexpected field "${key}" is not allowed on ${recordLabel}.`,
+      });
+    }
   }
 }
 
@@ -427,6 +561,7 @@ function validateRenditionsMap(renditionsById: unknown, errors: MediaValidationI
       errors.push({ Code: 'INVALID_FIELD', Path: base, Message: 'Rendition entry must be an object.' });
       continue;
     }
+    validateAllowedObjectKeys(item, ALLOWED_RENDITION_FIELDS, base, 'MediaRenditionRef', errors);
     validateRecordIdMatchesKey(item.RenditionID, 'RenditionID', key, base, errors);
     validateDeletedAtField(item.DeletedAt, base, errors);
     validateOptionalNonNegativeInt(item.Width, `${base}.Width`, 'Width', 'INVALID_FIELD', errors);
@@ -478,6 +613,7 @@ function validateImageIterations(iterations: unknown, errors: MediaValidationIss
       errors.push({ Code: 'INVALID_FIELD', Path: base, Message: 'Iteration entry must be an object.' });
       continue;
     }
+    validateAllowedObjectKeys(item, ALLOWED_IMAGE_ITERATION_FIELDS, base, 'ImageIterationSpec', errors);
     validateRecordIdMatchesKey(item.IterationID, 'IterationID', key, base, errors);
     validateDeletedAtField(item.DeletedAt, base, errors);
     if (!IsValidOrderKey(item.OrderKey as string)) {
@@ -503,8 +639,22 @@ function validateImageVariants(variants: unknown, errors: MediaValidationIssue[]
       errors.push({ Code: 'INVALID_FIELD', Path: base, Message: 'Variant entry must be an object.' });
       continue;
     }
+    validateAllowedObjectKeys(item, ALLOWED_IMAGE_VARIANT_FIELDS, base, 'ImageVariantSpec', errors);
     validateRecordIdMatchesKey(item.VariantID, 'VariantID', key, base, errors);
     validateDeletedAtField(item.DeletedAt, base, errors);
+    if (item.Provenance !== undefined) {
+      if (!isPlainObject(item.Provenance)) {
+        errors.push({ Code: 'INVALID_FIELD', Path: `${base}.Provenance`, Message: 'Variant Provenance must be an object when provided.' });
+      } else {
+        validateAllowedObjectKeys(
+          item.Provenance,
+          ALLOWED_IMAGE_PROVENANCE_FIELDS,
+          `${base}.Provenance`,
+          'ImageVariantProvenance',
+          errors,
+        );
+      }
+    }
     if (typeof item.IterationID !== 'string' || item.IterationID.trim().length === 0) {
       errors.push({ Code: 'INVALID_FIELD', Path: `${base}.IterationID`, Message: 'IterationID must be a non-empty string.' });
     }
@@ -534,6 +684,7 @@ function validateImageAnnotations(annotations: unknown, errors: MediaValidationI
       errors.push({ Code: 'INVALID_FIELD', Path: base, Message: 'RegionAnnotation must be an object.' });
       continue;
     }
+    validateAllowedObjectKeys(item, ALLOWED_IMAGE_ANNOTATION_FIELDS, base, 'ImageRegionAnnotation', errors);
     validateRecordIdMatchesKey(item.AnnotationID, 'AnnotationID', key, base, errors);
     validateDeletedAtField(item.DeletedAt, base, errors);
     if (typeof item.VariantID !== 'string' || item.VariantID.trim().length === 0) {
@@ -649,8 +800,30 @@ function validateTimelineCollections(
       if (!IsValidOrderKey(raw.OrderKey as string)) {
         errors.push({ Code: 'INVALID_ORDER_KEY', Path: `${base}.OrderKey`, Message: 'AudioTrack OrderKey is invalid.' });
       }
-      if (typeof raw.StartTicks !== 'number' || !Number.isInteger(raw.StartTicks) || raw.StartTicks < 0) {
-        errors.push({ Code: 'INVALID_TICKS', Path: `${base}.StartTicks`, Message: 'StartTicks must be a non-negative integer.' });
+      validateOptionalNonNegativeInt(raw.StartTicks, `${base}.StartTicks`, 'StartTicks', 'INVALID_TICKS', errors);
+      validateOptionalNonNegativeInt(
+        raw.OffsetInBeatTicks,
+        `${base}.OffsetInBeatTicks`,
+        'OffsetInBeatTicks',
+        'INVALID_TICKS',
+        errors,
+      );
+      if (raw.StartTicks === undefined && raw.OffsetInBeatTicks === undefined) {
+        errors.push({
+          Code: 'INVALID_TICKS',
+          Path: `${base}.StartTicks`,
+          Message: 'AudioTrack must specify StartTicks or beat-relative OffsetInBeatTicks.',
+        });
+      }
+      if (
+        raw.OffsetInBeatTicks !== undefined &&
+        (typeof raw.BeatID !== 'string' || raw.BeatID.trim().length === 0)
+      ) {
+        errors.push({
+          Code: 'INVALID_FIELD',
+          Path: `${base}.BeatID`,
+          Message: 'AudioTrack OffsetInBeatTicks requires a non-empty BeatID.',
+        });
       }
       validateOptionalNonNegativeInt(raw.DurationTicks, `${base}.DurationTicks`, 'DurationTicks', 'INVALID_TICKS', errors);
       if (raw.BeatGridTicks !== undefined) {
@@ -878,7 +1051,7 @@ function validateMediaProjectSpecInternal(input: unknown): MediaValidationResult
       Message: 'MediaKind must be one of "image", "video", or "audio".',
     });
   } else {
-    scanValueForProhibitedContent(input, '', errors, 0);
+    scanValueForProhibitedContent(input, '', errors, 0, false);
     if (kind === 'image') {
       validateImageSpec(input.Image, errors);
     } else if (kind === 'audio') {

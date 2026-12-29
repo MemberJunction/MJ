@@ -339,7 +339,17 @@ export interface MediaAudioTrackSpec extends MediaOrderedRecord {
   FileID?: string;
   SynthKind?: string;
   SynthesizedMusic?: MediaSynthesizedMusicRef;
-  StartTicks: number;
+  /**
+   * Optional start offset in integer ticks relative to `BeatID`'s derived start on the master
+   * timeline. Preferred for beat-bound cues so reordering or lengthening beats retimes cues
+   * automatically.
+   */
+  OffsetInBeatTicks?: number;
+  /**
+   * Absolute master-timeline start time in integer ticks. Used for unanchored tracks (no `BeatID`)
+   * or as a fallback when `OffsetInBeatTicks` is omitted.
+   */
+  StartTicks?: number;
   DurationTicks?: number;
   GainDb?: number;
   BeatID?: string;

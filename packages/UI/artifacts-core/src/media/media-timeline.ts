@@ -11,6 +11,8 @@ import {
 } from './media-order-key.js';
 import {
   MEDIA_TICKS_PER_SECOND,
+  type MediaAudioTrackKind,
+  type MediaAudioTrackSpec,
   type MediaBeatSpec,
   type MediaNarrationLineMeta,
   type MediaProjectSpec,
@@ -45,15 +47,33 @@ export interface MediaTimelineLineEntry {
   Text: string;
 }
 
-/** Complete derived master timeline calculated deterministically from active beats and lines. */
+/** Derived timeline span for a single active audio track or cue on the master timeline. */
+export interface MediaTimelineAudioTrackEntry {
+  TrackID: string;
+  OrderKey: string;
+  Kind: MediaAudioTrackKind;
+  Label?: string;
+  CueKind?: MediaAudioTrackSpec['CueKind'];
+  BeatID?: string;
+  StartTicks: number;
+  EndTicks: number;
+  DurationTicks?: number;
+  StartSeconds: number;
+  EndSeconds: number;
+  DurationSeconds?: number;
+}
+
+/** Complete derived master timeline calculated deterministically from active beats, lines, and tracks. */
 export interface MediaMasterTimeline {
   TicksPerSecond: number;
   TotalDurationTicks: number;
   TotalDurationSeconds: number;
   Beats: MediaTimelineBeatEntry[];
   Lines: MediaTimelineLineEntry[];
+  Tracks: MediaTimelineAudioTrackEntry[];
   BeatsById: Record<string, MediaTimelineBeatEntry>;
   LinesById: Record<string, MediaTimelineLineEntry>;
+  TracksById: Record<string, MediaTimelineAudioTrackEntry>;
 }
 
 /** Internal extraction of timeline maps from an Audio or Video MediaProjectSpec. */
@@ -61,6 +81,7 @@ interface TimelineCollections {
   BeatsById: Record<string, MediaBeatSpec>;
   NarrationLinesById: Record<string, string>;
   LineMetaById: Record<string, MediaNarrationLineMeta>;
+  AudioTracksById: Record<string, MediaAudioTrackSpec>;
 }
 
 function extractTimelineCollections(spec: MediaProjectSpec): TimelineCollections | null {
@@ -69,6 +90,7 @@ function extractTimelineCollections(spec: MediaProjectSpec): TimelineCollections
       BeatsById: spec.Audio.BeatsById,
       NarrationLinesById: spec.Audio.NarrationLinesById,
       LineMetaById: spec.Audio.LineMetaById,
+      AudioTracksById: spec.Audio.AudioTracksById,
     };
   }
   if (spec.MediaKind === 'video') {
@@ -76,6 +98,7 @@ function extractTimelineCollections(spec: MediaProjectSpec): TimelineCollections
       BeatsById: spec.Video.BeatsById,
       NarrationLinesById: spec.Video.NarrationLinesById,
       LineMetaById: spec.Video.LineMetaById,
+      AudioTracksById: spec.Video.AudioTracksById,
     };
   }
   return null;
@@ -189,6 +212,61 @@ function computeLinesForBeat(
   return { Entries: entries, EndCursorTicks: cursorTicks };
 }
 
+function computeAudioTracksForTimeline(
+  audioTracksById: Record<string, MediaAudioTrackSpec>,
+  rawBeatsById: Record<string, MediaBeatSpec>,
+  beatsById: Record<string, MediaTimelineBeatEntry>,
+  ticksPerSecond: number,
+): { Tracks: MediaTimelineAudioTrackEntry[]; TracksById: Record<string, MediaTimelineAudioTrackEntry> } {
+  const activeTracks = SortByOrderKey(
+    Object.values(audioTracksById).filter((track) => track && isRecordActive(track.DeletedAt)),
+    (a, b) => CompareOrderKeys(a.TrackID, b.TrackID),
+  );
+  const tracks: MediaTimelineAudioTrackEntry[] = [];
+  const tracksById: Record<string, MediaTimelineAudioTrackEntry> = {};
+
+  for (const track of activeTracks) {
+    let startTicks: number;
+    if (track.BeatID !== undefined) {
+      const rawBeat = rawBeatsById[track.BeatID];
+      if (rawBeat && !isRecordActive(rawBeat.DeletedAt)) {
+        // Owning beat was soft-deleted; omit beat-bound cue from active timeline
+        continue;
+      }
+      const beatEntry = beatsById[track.BeatID];
+      if (beatEntry && track.OffsetInBeatTicks !== undefined) {
+        const clampedOffset = Math.min(toSafeTicks(track.OffsetInBeatTicks), beatEntry.DurationTicks);
+        startTicks = beatEntry.StartTicks + clampedOffset;
+      } else {
+        startTicks = toSafeTicks(track.StartTicks ?? track.OffsetInBeatTicks);
+      }
+    } else {
+      startTicks = toSafeTicks(track.StartTicks);
+    }
+
+    const durationTicks = track.DurationTicks !== undefined ? toSafeTicks(track.DurationTicks) : undefined;
+    const endTicks = startTicks + (durationTicks ?? 0);
+    const entry: MediaTimelineAudioTrackEntry = {
+      TrackID: track.TrackID,
+      OrderKey: track.OrderKey,
+      Kind: track.Kind,
+      ...(track.Label !== undefined ? { Label: track.Label } : {}),
+      ...(track.CueKind !== undefined ? { CueKind: track.CueKind } : {}),
+      ...(track.BeatID !== undefined ? { BeatID: track.BeatID } : {}),
+      StartTicks: startTicks,
+      EndTicks: endTicks,
+      ...(durationTicks !== undefined ? { DurationTicks: durationTicks } : {}),
+      StartSeconds: ticksToSeconds(startTicks, ticksPerSecond),
+      EndSeconds: ticksToSeconds(endTicks, ticksPerSecond),
+      ...(durationTicks !== undefined ? { DurationSeconds: ticksToSeconds(durationTicks, ticksPerSecond) } : {}),
+    };
+    tracks.push(entry);
+    tracksById[track.TrackID] = entry;
+  }
+
+  return { Tracks: tracks, TracksById: tracksById };
+}
+
 /**
  * Deterministically computes the derived master timeline (in both integer ticks and seconds)
  * for a `MediaProjectSpec`. Serves as the single shared calculation for the Studio timeline,
@@ -217,8 +295,10 @@ export function ComputeMediaMasterTimeline(spec: MediaProjectSpec): MediaMasterT
       TotalDurationSeconds: 0,
       Beats: [],
       Lines: [],
+      Tracks: [],
       BeatsById: {},
       LinesById: {},
+      TracksById: {},
     };
   }
 
@@ -275,14 +355,23 @@ export function ComputeMediaMasterTimeline(spec: MediaProjectSpec): MediaMasterT
     cursorTicks = beatEndTicks;
   }
 
+  const { Tracks: tracks, TracksById: tracksById } = computeAudioTracksForTimeline(
+    collections.AudioTracksById,
+    collections.BeatsById,
+    beatsById,
+    ticksPerSecond,
+  );
+
   return {
     TicksPerSecond: ticksPerSecond,
     TotalDurationTicks: cursorTicks,
     TotalDurationSeconds: ticksToSeconds(cursorTicks, ticksPerSecond),
     Beats: beats,
     Lines: lines,
+    Tracks: tracks,
     BeatsById: beatsById,
     LinesById: linesById,
+    TracksById: tracksById,
   };
 }
 

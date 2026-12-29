@@ -21,6 +21,8 @@ import {
   type MediaDataSnapshotRef,
   type MediaMasterTimeline,
   type MediaNarrationLineMeta,
+  type MediaRenditionRef,
+  type MediaSlottedBeatModuleSpec,
   type MediaSourceRef,
   type MediaSpeakerSpec,
   type VideoMediaProjectSpec,
@@ -30,6 +32,7 @@ import type {
   AudioCue,
   AudioSynthKind,
   NarrationLine,
+  SlottedBeatModuleSpec,
   SynthesizedMusicMood,
   VideoAsset,
   VideoAssetGenerationMetadata,
@@ -42,6 +45,9 @@ import type {
   VideoDataSnapshot,
   VideoFormat,
   VideoGenerationSpec,
+  VideoMediaBeatSlotBinding,
+  VideoMediaExtensions,
+  VideoMediaRenditionExtension,
   VideoMusicSpec,
   VideoNarrationSpec,
   VideoProductionManifest,
@@ -67,6 +73,17 @@ export interface VideoToMediaCompatOptions {
   Timestamp?: string;
   /** Optional callback notified whenever prohibited legacy blobs (WordTimings, InlineBase64, raw HTML) are stripped. */
   OnStrippedProhibitedField?: (path: string, reason: string) => void;
+}
+
+/** Options controlling export from `VideoMediaProjectSpec` into `VideoGenerationSpec` 1.0. */
+export interface MediaToVideoCompatOptions {
+  /** Optional callback notified when CRDT-only tombstones or unrepresentable secondary speakers are omitted. */
+  OnDroppedField?: (path: string, reason: string) => void;
+}
+
+interface ConvertedBeatSpan {
+  StartTicks: number;
+  EndTicks: number;
 }
 
 function secondsToTicks(seconds: number): number {
@@ -191,12 +208,15 @@ function convertDataBindings(bindings: ReadonlyArray<VideoDataBinding>): Record<
   return result;
 }
 
-function convertVideoBeats(beats: ReadonlyArray<VideoBeat>): {
+function convertVideoBeats(
+  beats: ReadonlyArray<VideoBeat>,
+  beatSlotsByKey?: Record<string, VideoMediaBeatSlotBinding>,
+): {
   BeatsById: Record<string, MediaBeatSpec>;
-  BeatStartTicksById: Map<string, number>;
+  BeatSpansById: Map<string, ConvertedBeatSpan>;
 } {
   const beatsById: Record<string, MediaBeatSpec> = {};
-  const beatStartTicksById = new Map<string, number>();
+  const beatSpansById = new Map<string, ConvertedBeatSpan>();
   const orderKeys = GenerateOrderKeySequence(beats.length);
   let cursorTicks = 0;
 
@@ -206,8 +226,9 @@ function convertVideoBeats(beats: ReadonlyArray<VideoBeat>): {
     const endTicks = secondsToTicks(beat.EndSeconds);
     const durationTicks = Math.max(0, endTicks - startTicks);
     const gapBeforeTicks = i > 0 && startTicks > cursorTicks ? startTicks - cursorTicks : 0;
+    const slotBinding = beatSlotsByKey?.[beat.Key];
 
-    beatStartTicksById.set(beat.Key, startTicks);
+    beatSpansById.set(beat.Key, { StartTicks: startTicks, EndTicks: endTicks });
     beatsById[beat.Key] = {
       BeatID: beat.Key,
       OrderKey: orderKeys[i],
@@ -222,17 +243,20 @@ function convertVideoBeats(beats: ReadonlyArray<VideoBeat>): {
       AssetRefs: [...beat.AssetRefs],
       ...(beat.NarrationKey !== undefined ? { NarrationKey: beat.NarrationKey } : {}),
       LayoutNotes: { ...beat.LayoutNotes } as Record<string, string>,
+      ...(slotBinding?.SlotModuleID !== undefined ? { SlotModuleID: slotBinding.SlotModuleID } : {}),
+      ...(slotBinding?.SlotValues !== undefined ? { SlotValues: structuredClone(slotBinding.SlotValues) } : {}),
+      ...(slotBinding?.Notes !== undefined ? { Notes: slotBinding.Notes } : {}),
     };
 
     cursorTicks = Math.max(cursorTicks, startTicks) + durationTicks;
   }
 
-  return { BeatsById: beatsById, BeatStartTicksById: beatStartTicksById };
+  return { BeatsById: beatsById, BeatSpansById: beatSpansById };
 }
 
 function convertVideoAudio(
   audio: VideoAudioSpec,
-  beatStartTicksById: ReadonlyMap<string, number>,
+  beatSpansById: ReadonlyMap<string, ConvertedBeatSpan>,
   onStripped?: (path: string, reason: string) => void,
 ): {
   SpeakersById: Record<string, MediaSpeakerSpec>;
@@ -261,7 +285,7 @@ function convertVideoAudio(
       if (line.WordTimings !== undefined) {
         onStripped?.(`Audio.Narration.Script[${i}].WordTimings`, 'Stripped word timings from collaborative spec.');
       }
-      const timingFields = computeConvertedLineTimingFields(line, beatStartTicksById);
+      const timingFields = computeConvertedLineTimingFields(line, beatSpansById);
       narrationLinesById[line.Key] = line.Text;
       lineMetaById[line.Key] = {
         LineID: line.Key,
@@ -298,13 +322,14 @@ function convertVideoAudio(
 
   for (const cue of audio.Cues) {
     const trackId = `${CUE_TRACK_PREFIX}${cue.Key}`;
+    const cueTimingFields = computeConvertedCueTimingFields(cue, beatSpansById);
     audioTracksById[trackId] = {
       TrackID: trackId,
       OrderKey: trackOrderKeys[trackIdx++],
       Kind: cue.Kind === 'Sfx' ? 'sfx' : 'music',
       Label: cue.Key,
       CueKind: cue.Kind,
-      StartTicks: secondsToTicks(cue.TimestampSeconds),
+      ...cueTimingFields,
       ...(cue.AssetKey !== undefined ? { AssetKey: cue.AssetKey } : {}),
       ...(cue.Synth !== undefined ? { SynthKind: cue.Synth } : {}),
       ...(cue.DurationSeconds !== undefined ? { DurationTicks: secondsToTicks(cue.DurationSeconds) } : {}),
@@ -325,33 +350,49 @@ function convertVideoAudio(
 
 function computeConvertedLineTimingFields(
   line: NarrationLine,
-  beatStartTicksById: ReadonlyMap<string, number>,
+  beatSpansById: ReadonlyMap<string, ConvertedBeatSpan>,
 ): { OffsetInBeatTicks?: number; StartTicks?: number } {
   if (line.StartSeconds === undefined) {
     return {};
   }
   const lineStartTicks = secondsToTicks(line.StartSeconds);
-  const beatStartTicks = beatStartTicksById.get(line.BeatKey);
-  if (beatStartTicks !== undefined && lineStartTicks >= beatStartTicks) {
-    return { OffsetInBeatTicks: lineStartTicks - beatStartTicks };
+  const beatSpan = beatSpansById.get(line.BeatKey);
+  if (beatSpan !== undefined && lineStartTicks >= beatSpan.StartTicks) {
+    return { OffsetInBeatTicks: lineStartTicks - beatSpan.StartTicks };
   }
   return { StartTicks: lineStartTicks };
+}
+
+function computeConvertedCueTimingFields(
+  cue: AudioCue,
+  beatSpansById: ReadonlyMap<string, ConvertedBeatSpan>,
+): { OffsetInBeatTicks?: number; StartTicks?: number } {
+  const cueStartTicks = secondsToTicks(cue.TimestampSeconds);
+  if (cue.BeatKey !== undefined) {
+    const beatSpan = beatSpansById.get(cue.BeatKey);
+    if (beatSpan !== undefined && cueStartTicks >= beatSpan.StartTicks && cueStartTicks <= beatSpan.EndTicks) {
+      return { OffsetInBeatTicks: cueStartTicks - beatSpan.StartTicks };
+    }
+  }
+  return { StartTicks: cueStartTicks };
 }
 
 /**
  * Losslessly converts a `VideoGenerationSpec` 1.0 document into a unified `MediaProjectSpec`
  * (`MediaKind: 'video'`), preserving every editorial, styling, beat, narration, audio cue,
- * data-binding, render, interaction, review, and storage-backed output field while stripping
- * collaborative-prohibited binary/HTML/word-timing payloads.
+ * data-binding, render, interaction, review, Media extension (slotted modules, beat slot values,
+ * brand kit version), and storage-backed output field while stripping collaborative-prohibited
+ * binary/HTML/word-timing payloads.
  */
 export function VideoGenerationSpecToMediaProjectSpec(
   spec: VideoGenerationSpec,
   options?: VideoToMediaCompatOptions,
 ): VideoMediaProjectSpec {
+  const extensions = spec.MediaExtensions;
   const { SourcesById, ApprovedGenerationByKey } = convertAssetsToSources(spec.Assets);
   const dataBindingsById = convertDataBindings(spec.DataBindings);
-  const { BeatsById: beatsById, BeatStartTicksById } = convertVideoBeats(spec.Beats);
-  const audioConverted = convertVideoAudio(spec.Audio, BeatStartTicksById, options?.OnStrippedProhibitedField);
+  const { BeatsById: beatsById, BeatSpansById } = convertVideoBeats(spec.Beats, extensions?.BeatSlotsByKey);
+  const audioConverted = convertVideoAudio(spec.Audio, BeatSpansById, options?.OnStrippedProhibitedField);
   const sanitizedOutput = sanitizeOutputManifest(spec.Output, options?.OnStrippedProhibitedField);
 
   const projectId =
@@ -369,12 +410,23 @@ export function VideoGenerationSpecToMediaProjectSpec(
       TargetDurationTicks: secondsToTicks(spec.Film.DurationSeconds),
       Formats: [...spec.Film.Formats],
       ...(spec.Film.Language !== undefined ? { Language: spec.Film.Language } : {}),
+      ...(extensions?.BrandConstraints !== undefined
+        ? { BrandConstraints: structuredClone(extensions.BrandConstraints) }
+        : {}),
     },
     SpeakersById: audioConverted.SpeakersById,
     BeatsById: beatsById,
     NarrationLinesById: audioConverted.NarrationLinesById,
     LineMetaById: audioConverted.LineMetaById,
     AudioTracksById: audioConverted.AudioTracksById,
+    ...(extensions?.SlottedModulesById && Object.keys(extensions.SlottedModulesById).length > 0
+      ? {
+          SlottedModulesById: structuredClone(extensions.SlottedModulesById) as Record<
+            string,
+            MediaSlottedBeatModuleSpec
+          >,
+        }
+      : {}),
     CaptionsMode: spec.Audio.Captions,
     ...(audioConverted.NarrationEnabled !== undefined ? { NarrationEnabled: audioConverted.NarrationEnabled } : {}),
     ...(spec.StateList !== undefined ? { StateList: [...spec.StateList] } : {}),
@@ -402,9 +454,15 @@ export function VideoGenerationSpecToMediaProjectSpec(
     MediaKind: 'video',
     TimebaseTicksPerSecond: MEDIA_TICKS_PER_SECOND,
     ...(spec.BrandKitID !== undefined ? { BrandKitID: spec.BrandKitID } : {}),
+    ...(extensions?.BrandKitVersionID !== undefined ? { BrandKitVersionID: extensions.BrandKitVersionID } : {}),
     ...(options?.Timestamp ? { CreatedAt: options.Timestamp, UpdatedAt: options.Timestamp } : {}),
     SourcesById,
     DataBindingsById: dataBindingsById,
+    ...(extensions?.RenditionsById && Object.keys(extensions.RenditionsById).length > 0
+      ? {
+          RenditionsById: structuredClone(extensions.RenditionsById) as Record<string, MediaRenditionRef>,
+        }
+      : {}),
     Video: videoPayload,
   };
 }
@@ -508,10 +566,21 @@ function reconstructVideoAudio(
   mediaSpec: VideoMediaProjectSpec,
   timeline: MediaMasterTimeline,
   ticksPerSecond: number,
+  onDroppedField?: (path: string, reason: string) => void,
 ): VideoAudioSpec {
+  const activeSpeakers = Object.values(mediaSpec.Video.SpeakersById).filter((s) => s && isActiveRecord(s.DeletedAt));
   const speaker =
-    mediaSpec.Video.SpeakersById[PRIMARY_NARRATOR_SPEAKER_ID] ??
-    Object.values(mediaSpec.Video.SpeakersById).find((s) => s && isActiveRecord(s.DeletedAt));
+    mediaSpec.Video.SpeakersById[PRIMARY_NARRATOR_SPEAKER_ID] ?? activeSpeakers[0];
+  if (activeSpeakers.length > 1) {
+    for (const extraSpeaker of activeSpeakers) {
+      if (extraSpeaker !== speaker) {
+        onDroppedField?.(
+          `Video.SpeakersById.${extraSpeaker.SpeakerID}`,
+          'VideoGenerationSpec 1.0 supports a single primary narrator voice.',
+        );
+      }
+    }
+  }
 
   const timelineOrder = new Map<string, number>();
   for (let i = 0; i < timeline.Lines.length; i++) {
@@ -594,10 +663,20 @@ function reconstructVideoAudio(
       continue;
     }
 
+    const derivedTrack = timeline.TracksById[track.TrackID];
+    if (!derivedTrack) {
+      // Beat-bound cue whose owning beat was soft-deleted
+      onDroppedField?.(
+        `Video.AudioTracksById.${track.TrackID}`,
+        `Omitted beat-bound cue because owning beat "${track.BeatID ?? ''}" is soft-deleted.`,
+      );
+      continue;
+    }
+
     const cueKey = track.Label ?? (track.TrackID.startsWith(CUE_TRACK_PREFIX) ? track.TrackID.slice(CUE_TRACK_PREFIX.length) : track.TrackID);
     cues.push({
       Key: cueKey,
-      TimestampSeconds: ticksToSeconds(track.StartTicks, ticksPerSecond),
+      TimestampSeconds: derivedTrack.StartSeconds,
       Kind: track.CueKind ?? (track.Kind === 'sfx' ? 'Sfx' : 'MusicDuck'),
       ...(track.AssetKey !== undefined ? { AssetKey: track.AssetKey } : {}),
       ...(track.SynthKind !== undefined ? { Synth: track.SynthKind as AudioSynthKind } : {}),
@@ -616,15 +695,114 @@ function reconstructVideoAudio(
   };
 }
 
+function buildVideoMediaExtensions(
+  mediaSpec: VideoMediaProjectSpec,
+  timeline: MediaMasterTimeline,
+): VideoMediaExtensions | undefined {
+  const extensions: VideoMediaExtensions = {};
+  let hasAny = false;
+
+  if (mediaSpec.BrandKitVersionID !== undefined) {
+    extensions.BrandKitVersionID = mediaSpec.BrandKitVersionID;
+    hasAny = true;
+  }
+
+  const slottedEntries = Object.entries(mediaSpec.Video.SlottedModulesById ?? {});
+  if (slottedEntries.length > 0) {
+    const slottedById: Record<string, SlottedBeatModuleSpec> = {};
+    for (const [moduleId, mod] of slottedEntries) {
+      if (mod) {
+        slottedById[moduleId] = structuredClone(mod) as unknown as SlottedBeatModuleSpec;
+      }
+    }
+    if (Object.keys(slottedById).length > 0) {
+      extensions.SlottedModulesById = slottedById;
+      hasAny = true;
+    }
+  }
+
+  const beatSlotsByKey: Record<string, VideoMediaBeatSlotBinding> = {};
+  for (const entry of timeline.Beats) {
+    const beat = mediaSpec.Video.BeatsById[entry.BeatID];
+    if (!beat) {
+      continue;
+    }
+    if (beat.SlotModuleID !== undefined || beat.SlotValues !== undefined || beat.Notes !== undefined) {
+      beatSlotsByKey[entry.BeatID] = {
+        ...(beat.SlotModuleID !== undefined ? { SlotModuleID: beat.SlotModuleID } : {}),
+        ...(beat.SlotValues !== undefined ? { SlotValues: structuredClone(beat.SlotValues) } : {}),
+        ...(beat.Notes !== undefined ? { Notes: beat.Notes } : {}),
+      };
+    }
+  }
+  if (Object.keys(beatSlotsByKey).length > 0) {
+    extensions.BeatSlotsByKey = beatSlotsByKey;
+    hasAny = true;
+  }
+
+  if (mediaSpec.Video.Brief.BrandConstraints !== undefined) {
+    extensions.BrandConstraints = structuredClone(mediaSpec.Video.Brief.BrandConstraints);
+    hasAny = true;
+  }
+
+  const activeRenditions = Object.entries(mediaSpec.RenditionsById ?? {}).filter(
+    ([, ref]) => ref && isActiveRecord(ref.DeletedAt),
+  );
+  if (activeRenditions.length > 0) {
+    const renditionsById: Record<string, VideoMediaRenditionExtension> = {};
+    for (const [id, ref] of activeRenditions) {
+      const { DeletedAt: _deletedAt, ...cleanRef } = ref;
+      renditionsById[id] = structuredClone(cleanRef);
+    }
+    extensions.RenditionsById = renditionsById;
+    hasAny = true;
+  }
+
+  return hasAny ? extensions : undefined;
+}
+
+function reportDroppedTombstones(
+  mediaSpec: VideoMediaProjectSpec,
+  onDroppedField?: (path: string, reason: string) => void,
+): void {
+  if (!onDroppedField) {
+    return;
+  }
+  for (const [id, beat] of Object.entries(mediaSpec.Video.BeatsById)) {
+    if (beat && !isActiveRecord(beat.DeletedAt)) {
+      onDroppedField(`Video.BeatsById.${id}`, 'Soft-deleted beat tombstones are omitted from VideoGenerationSpec 1.0.');
+    }
+  }
+  for (const [id, meta] of Object.entries(mediaSpec.Video.LineMetaById)) {
+    if (meta && !isActiveRecord(meta.DeletedAt)) {
+      onDroppedField(`Video.LineMetaById.${id}`, 'Soft-deleted narration line tombstones are omitted from VideoGenerationSpec 1.0.');
+    }
+  }
+  for (const [id, track] of Object.entries(mediaSpec.Video.AudioTracksById)) {
+    if (track && !isActiveRecord(track.DeletedAt)) {
+      onDroppedField(`Video.AudioTracksById.${id}`, 'Soft-deleted audio track tombstones are omitted from VideoGenerationSpec 1.0.');
+    }
+  }
+}
+
 /**
- * Losslessly reconstructs a `VideoGenerationSpec` 1.0 document from a `VideoMediaProjectSpec`.
+ * Reconstructs a `VideoGenerationSpec` 1.0 document from a `VideoMediaProjectSpec`, resolving
+ * beat, narration, and beat-bound audio cue timestamps from the shared {@link ComputeMediaMasterTimeline}
+ * and preserving Media-only fields (`BrandKitVersionID`, `SlottedModulesById`, per-beat `SlotModuleID`/
+ * `SlotValues`/`Notes`, `BrandConstraints`, and `RenditionsById`) inside `MediaExtensions`.
+ * Soft-deleted tombstones and secondary speakers are omitted and optionally reported via
+ * `options.OnDroppedField`.
  */
-export function MediaProjectSpecToVideoGenerationSpec(mediaSpec: VideoMediaProjectSpec): VideoGenerationSpec {
+export function MediaProjectSpecToVideoGenerationSpec(
+  mediaSpec: VideoMediaProjectSpec,
+  options?: MediaToVideoCompatOptions,
+): VideoGenerationSpec {
   const ticksPerSecond =
     Number.isInteger(mediaSpec.TimebaseTicksPerSecond) && mediaSpec.TimebaseTicksPerSecond > 0
       ? mediaSpec.TimebaseTicksPerSecond
       : MEDIA_TICKS_PER_SECOND;
   const timeline = ComputeMediaMasterTimeline(mediaSpec);
+  reportDroppedTombstones(mediaSpec, options?.OnDroppedField);
 
   const video = mediaSpec.Video;
   const style: VideoStyleGuide = video.Style
@@ -633,6 +811,9 @@ export function MediaProjectSpecToVideoGenerationSpec(mediaSpec: VideoMediaProje
   const review: VideoReviewRecord = video.Review
     ? (structuredClone(video.Review) as unknown as VideoReviewRecord)
     : { Gates: [], Rounds: [] };
+  const targetDurationSeconds = ticksToSeconds(video.Brief.TargetDurationTicks, ticksPerSecond);
+  const effectiveDurationSeconds = Math.max(targetDurationSeconds, timeline.TotalDurationSeconds);
+  const mediaExtensions = buildVideoMediaExtensions(mediaSpec, timeline);
 
   return {
     SpecVersion: VIDEO_STUDIO_SPEC_VERSION,
@@ -644,7 +825,7 @@ export function MediaProjectSpecToVideoGenerationSpec(mediaSpec: VideoMediaProje
       OneSentence: video.Brief.OneSentence,
       Audience: video.Brief.Audience,
       Purpose: video.Brief.Purpose,
-      DurationSeconds: ticksToSeconds(video.Brief.TargetDurationTicks, ticksPerSecond),
+      DurationSeconds: effectiveDurationSeconds,
       Formats: [...video.Brief.Formats],
       ...(video.Brief.Language !== undefined ? { Language: video.Brief.Language } : {}),
     },
@@ -656,7 +837,7 @@ export function MediaProjectSpecToVideoGenerationSpec(mediaSpec: VideoMediaProje
     ...(video.DataSnapshot !== undefined
       ? { DataSnapshot: structuredClone(video.DataSnapshot) as VideoDataSnapshot }
       : {}),
-    Audio: reconstructVideoAudio(mediaSpec, timeline, ticksPerSecond),
+    Audio: reconstructVideoAudio(mediaSpec, timeline, ticksPerSecond, options?.OnDroppedField),
     Render: video.Render
       ? structuredClone(video.Render)
       : {
@@ -685,6 +866,7 @@ export function MediaProjectSpecToVideoGenerationSpec(mediaSpec: VideoMediaProje
     ...(video.OutputManifest !== undefined
       ? { Output: structuredClone(video.OutputManifest) as unknown as VideoProductionManifest }
       : {}),
+    ...(mediaExtensions !== undefined ? { MediaExtensions: mediaExtensions } : {}),
   };
 }
 

@@ -47,6 +47,7 @@ import {
 } from '../media/media-project-spec.js';
 import {
   ContainsProhibitedMediaDataUri,
+  ContainsProhibitedRawBase64Blob,
   ContainsProhibitedRawHtmlBlob,
   ScanValueForProhibitedMediaContent,
   ValidateMediaProjectSpec,
@@ -108,6 +109,14 @@ export interface WriteMediaYDocOptions {
   Origin?: string;
   /** Whether to wrap mutations in `doc.transact(...)` (set `false` when already inside a transaction). */
   Transact?: boolean;
+  /**
+   * When `true` (used by authoritative restores), replaces every `narrationLinesById` entry with
+   * a fresh `Y.Text` instance rather than diffing into the existing `Y.Text`. Because `Y.Map`
+   * resolves concurrent key replacements by LWW rather than concatenating character inserts,
+   * partitioned nodes restoring the same version converge cleanly with zero text duplication
+   * for both identical and diverged prior states across repeated restores.
+   */
+  ReplaceNarrationTextObjects?: boolean;
 }
 
 function safeParseJson<T>(raw: string | undefined): T | null {
@@ -210,8 +219,9 @@ function syncStringJsonMap<T>(yMap: Y.Map<string>, entries: Record<string, T>): 
       yMap.delete(existingKey);
     }
   }
-  for (const [key, value] of Object.entries(entries)) {
-    const serialized = JSON.stringify(sortJsonValue(value));
+  const sortedKeys = Object.keys(entries).sort((a, b) => (a < b ? -1 : a > b ? 1 : 0));
+  for (const key of sortedKeys) {
+    const serialized = JSON.stringify(sortJsonValue(entries[key]));
     if (yMap.get(key) !== serialized) {
       yMap.set(key, serialized);
     }
@@ -234,25 +244,32 @@ function syncPrefixedMetaRecords<T>(
   if (!records) {
     return;
   }
-  for (const [id, value] of Object.entries(records)) {
+  const sortedIds = Object.keys(records).sort((a, b) => (a < b ? -1 : a > b ? 1 : 0));
+  for (const id of sortedIds) {
     const metaKey = `${prefix}${id}`;
-    const serialized = JSON.stringify(sortJsonValue(value));
+    const serialized = JSON.stringify(sortJsonValue(records[id]));
     if (meta.get(metaKey) !== serialized) {
       meta.set(metaKey, serialized);
     }
   }
 }
 
-function syncNarrationLinesMap(yLines: Y.Map<Y.Text>, linesById: Record<string, string>): void {
+function syncNarrationLinesMap(
+  yLines: Y.Map<Y.Text>,
+  linesById: Record<string, string>,
+  replaceTextObjects: boolean = false,
+): void {
   const nextKeys = new Set<string>(Object.keys(linesById));
   for (const existingKey of Array.from(yLines.keys())) {
     if (!nextKeys.has(existingKey)) {
       yLines.delete(existingKey);
     }
   }
-  for (const [lineId, text] of Object.entries(linesById)) {
+  const sortedLineIds = Object.keys(linesById).sort((a, b) => (a < b ? -1 : a > b ? 1 : 0));
+  for (const lineId of sortedLineIds) {
+    const text = linesById[lineId];
     const existing = yLines.get(lineId);
-    if (existing instanceof Y.Text) {
+    if (!replaceTextObjects && existing instanceof Y.Text) {
       applyTextDiff(existing, text);
     } else {
       const yText = new Y.Text();
@@ -284,7 +301,12 @@ function setOrDeleteMetaJson(meta: Y.Map<string>, key: string, value: unknown): 
   setOrDeleteMeta(meta, key, JSON.stringify(sortJsonValue(value)));
 }
 
-function writeKindSpecificPayload(doc: Y.Doc, meta: Y.Map<string>, spec: MediaProjectSpec): void {
+function writeKindSpecificPayload(
+  doc: Y.Doc,
+  meta: Y.Map<string>,
+  spec: MediaProjectSpec,
+  replaceNarrationTextObjects: boolean,
+): void {
   const beatsMap = doc.getMap<string>(MEDIA_YJS_MAP_NAMES.BeatsById);
   const linesMap = doc.getMap<Y.Text>(MEDIA_YJS_MAP_NAMES.NarrationLinesById);
   const lineMetaMap = doc.getMap<string>(MEDIA_YJS_MAP_NAMES.LineMetaById);
@@ -299,7 +321,7 @@ function writeKindSpecificPayload(doc: Y.Doc, meta: Y.Map<string>, spec: MediaPr
     syncStringJsonMap(iterationsMap, spec.Image.IterationsById);
     syncStringJsonMap(variantsMap, spec.Image.VariantsById);
     syncStringJsonMap(beatsMap, {});
-    syncNarrationLinesMap(linesMap, {});
+    syncNarrationLinesMap(linesMap, {}, replaceNarrationTextObjects);
     syncStringJsonMap(lineMetaMap, {});
     syncStringJsonMap(speakersMap, {});
     syncStringJsonMap(tracksMap, {});
@@ -329,7 +351,7 @@ function writeKindSpecificPayload(doc: Y.Doc, meta: Y.Map<string>, spec: MediaPr
     );
     clearVideoMetaKeys(meta);
     syncStringJsonMap(beatsMap, spec.Audio.BeatsById);
-    syncNarrationLinesMap(linesMap, spec.Audio.NarrationLinesById);
+    syncNarrationLinesMap(linesMap, spec.Audio.NarrationLinesById, replaceNarrationTextObjects);
     syncStringJsonMap(lineMetaMap, spec.Audio.LineMetaById);
     syncStringJsonMap(speakersMap, spec.Audio.SpeakersById);
     syncStringJsonMap(tracksMap, spec.Audio.AudioTracksById);
@@ -358,7 +380,7 @@ function writeKindSpecificPayload(doc: Y.Doc, meta: Y.Map<string>, spec: MediaPr
   setOrDeleteMetaJson(meta, 'VideoOutputManifest', spec.Video.OutputManifest);
   syncPrefixedMetaRecords(meta, SLOTTED_MODULE_PREFIX, spec.Video.SlottedModulesById);
   syncStringJsonMap(beatsMap, spec.Video.BeatsById);
-  syncNarrationLinesMap(linesMap, spec.Video.NarrationLinesById);
+  syncNarrationLinesMap(linesMap, spec.Video.NarrationLinesById, replaceNarrationTextObjects);
   syncStringJsonMap(lineMetaMap, spec.Video.LineMetaById);
   syncStringJsonMap(speakersMap, spec.Video.SpeakersById);
   syncStringJsonMap(tracksMap, spec.Video.AudioTracksById);
@@ -409,7 +431,11 @@ function clearAudioAndVideoMetaKeys(meta: Y.Map<string>): void {
   clearVideoMetaKeys(meta);
 }
 
-function applyMediaSpecToYDoc(doc: Y.Doc, spec: MediaProjectSpec): void {
+function applyMediaSpecToYDoc(
+  doc: Y.Doc,
+  spec: MediaProjectSpec,
+  replaceNarrationTextObjects: boolean = false,
+): void {
   const legacyText = doc.getText('content');
   if (legacyText.length > 0) {
     legacyText.delete(0, legacyText.length);
@@ -430,7 +456,33 @@ function applyMediaSpecToYDoc(doc: Y.Doc, spec: MediaProjectSpec): void {
   syncStringJsonMap(doc.getMap<string>(MEDIA_YJS_MAP_NAMES.SourcesById), spec.SourcesById);
   syncStringJsonMap(doc.getMap<string>(MEDIA_YJS_MAP_NAMES.DataBindingsById), spec.DataBindingsById);
   syncPrefixedMetaRecords(meta, RENDITION_PREFIX, spec.RenditionsById);
-  writeKindSpecificPayload(doc, meta, spec);
+  writeKindSpecificPayload(doc, meta, spec, replaceNarrationTextObjects);
+}
+
+/**
+ * Clears all Media CRDT content maps (`mediaMeta`, `beatsById`, `narrationLinesById`,
+ * `lineMetaById`, `speakersById`, `audioTracksById`, `iterationsById`, `variantsById`,
+ * `sourcesById`, `dataBindingsById`) so `HasStructuredMediaProject(doc)` becomes `false`.
+ * Preserves server `meta` and `suggestions`.
+ */
+export function ClearMediaProjectFromYDoc(doc: Y.Doc, options?: WriteMediaYDocOptions): void {
+  const clear = (): void => {
+    for (const mapName of MEDIA_STRING_MAP_NAMES) {
+      const yMap = doc.getMap<unknown>(mapName);
+      for (const key of Array.from(yMap.keys())) {
+        yMap.delete(key);
+      }
+    }
+    const linesMap = doc.getMap<unknown>(MEDIA_YJS_MAP_NAMES.NarrationLinesById);
+    for (const key of Array.from(linesMap.keys())) {
+      linesMap.delete(key);
+    }
+  };
+  if (options?.Transact === false) {
+    clear();
+  } else {
+    doc.transact(clear, options?.Origin ?? 'local');
+  }
 }
 
 /**
@@ -479,6 +531,7 @@ export function WriteMediaProjectToYDocDetailed(
   }
 
   const spec = candidate as MediaProjectSpec;
+  const replaceNarrationTextObjects = options?.ReplaceNarrationTextObjects === true;
   const scratch = new Y.Doc();
   let stateCheck: MediaYDocValidationResult;
   try {
@@ -487,7 +540,7 @@ export function WriteMediaProjectToYDocDetailed(
       Y.applyUpdate(scratch, existingBytes, 'scratch-clone');
     }
     scratch.clientID = doc.clientID;
-    scratch.transact(() => applyMediaSpecToYDoc(scratch, spec), 'scratch-validate');
+    scratch.transact(() => applyMediaSpecToYDoc(scratch, spec, replaceNarrationTextObjects), 'scratch-validate');
     stateCheck = ValidateMediaYDocState(scratch);
   } finally {
     scratch.destroy();
@@ -503,9 +556,9 @@ export function WriteMediaProjectToYDocDetailed(
   }
 
   if (options?.Transact === false) {
-    applyMediaSpecToYDoc(doc, spec);
+    applyMediaSpecToYDoc(doc, spec, replaceNarrationTextObjects);
   } else {
-    doc.transact(() => applyMediaSpecToYDoc(doc, spec), options?.Origin ?? 'local');
+    doc.transact(() => applyMediaSpecToYDoc(doc, spec, replaceNarrationTextObjects), options?.Origin ?? 'local');
   }
   return {
     Written: true,
@@ -847,6 +900,7 @@ function scanDecodedJsonValue(
   pathPrefix: string,
   requireValidJson: boolean,
   errors: string[],
+  skipRawBase64RunCheck: boolean = false,
 ): void {
   const trimmed = rawJson.trim();
   const looksStructured = trimmed.startsWith('{') || trimmed.startsWith('[') || trimmed.startsWith('"');
@@ -862,7 +916,9 @@ function scanDecodedJsonValue(
     }
     return;
   }
-  const issues = ScanValueForProhibitedMediaContent(parsed, pathPrefix);
+  const issues = ScanValueForProhibitedMediaContent(parsed, pathPrefix, {
+    SkipRawBase64RunCheck: skipRawBase64RunCheck,
+  });
   for (const issue of issues) {
     errors.push(`${issue.Path || pathPrefix}: ${issue.Message}`);
   }
@@ -886,13 +942,16 @@ function scanServerMetaRoot(doc: Y.Doc, errors: string[]): void {
       return;
     }
     if (typeof value === 'string') {
+      const isServerVersionVectorEntry = key.startsWith('art:');
       if (ContainsProhibitedMediaDataUri(value)) {
         errors.push(`Y.Map('meta') entry "${key}" contains a prohibited inline base64 media data URI.`);
+      } else if (!isServerVersionVectorEntry && ContainsProhibitedRawBase64Blob(value)) {
+        errors.push(`Y.Map('meta') entry "${key}" contains a prohibited raw base64 binary payload.`);
       }
       if (ContainsProhibitedRawHtmlBlob(value)) {
         errors.push(`Y.Map('meta') entry "${key}" contains a prohibited raw HTML/SVG source blob.`);
       }
-      scanDecodedJsonValue(value, `meta.${key}`, false, errors);
+      scanDecodedJsonValue(value, `meta.${key}`, false, errors, isServerVersionVectorEntry);
     }
   });
 }
@@ -914,6 +973,8 @@ function scanNarrationYTextEntry(key: string, value: Y.Text, errors: string[]): 
   const text = value.toString();
   if (ContainsProhibitedMediaDataUri(text)) {
     errors.push(`Narration line "${key}" contains a prohibited inline base64 media data URI.`);
+  } else if (ContainsProhibitedRawBase64Blob(text)) {
+    errors.push(`Narration line "${key}" contains a prohibited raw base64 binary payload.`);
   }
   if (ContainsProhibitedRawHtmlBlob(text)) {
     errors.push(`Narration line "${key}" contains a prohibited raw HTML/SVG source blob.`);
@@ -948,6 +1009,8 @@ function scanRawYMapEntries(doc: Y.Doc, errors: string[]): void {
       }
       if (ContainsProhibitedMediaDataUri(value)) {
         errors.push(`Y.Map('${mapName}') entry "${key}" contains a prohibited inline base64 media data URI.`);
+      } else if (ContainsProhibitedRawBase64Blob(value)) {
+        errors.push(`Y.Map('${mapName}') entry "${key}" contains a prohibited raw base64 binary payload.`);
       }
       if (ContainsProhibitedRawHtmlBlob(value)) {
         errors.push(`Y.Map('${mapName}') entry "${key}" contains a prohibited raw HTML/SVG source blob.`);
@@ -964,6 +1027,8 @@ function scanRawYMapEntries(doc: Y.Doc, errors: string[]): void {
     }
     if (ContainsProhibitedMediaDataUri(value)) {
       errors.push(`Y.Map('suggestions') entry "${key}" contains a prohibited inline base64 media data URI.`);
+    } else if (ContainsProhibitedRawBase64Blob(value)) {
+      errors.push(`Y.Map('suggestions') entry "${key}" contains a prohibited raw base64 binary payload.`);
     }
     if (ContainsProhibitedRawHtmlBlob(value)) {
       errors.push(`Y.Map('suggestions') entry "${key}" contains a prohibited raw HTML/SVG source blob.`);

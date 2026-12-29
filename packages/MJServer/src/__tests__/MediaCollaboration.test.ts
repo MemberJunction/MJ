@@ -5,8 +5,10 @@ import { ArtifactMetadataEngine, ArtifactPermissionEngine } from '@memberjunctio
 import {
   CreateAudioMediaProjectSpec,
   CreateImageMediaProjectSpec,
+  CreateVideoMediaProjectSpec,
   GenerateOrderKeyBetween,
   GenerateOrderKeySequence,
+  HasStructuredMediaProject,
   MEDIA_YJS_MAP_NAMES,
   MEDIA_YJS_MAX_BYTES,
   ParseMediaProjectContent,
@@ -17,6 +19,7 @@ import {
   WriteMediaProjectToYDoc,
   type AudioMediaProjectSpec,
   type ImageMediaProjectSpec,
+  type VideoMediaProjectSpec,
 } from '@memberjunction/artifacts-core';
 import { BytesToBase64 } from '@memberjunction/global';
 import { ArtifactCollaborationServer, type CollaborationRoom } from '../collaboration/ArtifactCollaborationServer.js';
@@ -29,8 +32,20 @@ class MediaRoomServer extends ArtifactCollaborationServer {
     super();
   }
 
-  public CheckIncomingUpdate(room: CollaborationRoom, user: UserInfo, update: Uint8Array): { Allowed: boolean; Reason?: string } {
+  public CheckIncomingUpdate(
+    room: CollaborationRoom,
+    user: UserInfo,
+    update: Uint8Array,
+  ): { Allowed: boolean; Reason?: string; UpgradedToMedia?: boolean; IsNoOpOnEmptyMedia?: boolean } {
     return this.isIncomingUpdateBlockedByLocks(room, { User: user }, update);
+  }
+
+  public async ReconcileOobVersion(
+    room: CollaborationRoom,
+    version: { ID: string; VersionNumber: number; Content?: string | null; Configuration?: string | null },
+    options?: { isRestore?: boolean },
+  ): Promise<void> {
+    await this.reconcileOutOfBandVersionIntoRoom(room, version, options);
   }
 }
 
@@ -96,16 +111,78 @@ function buildImageBase(): ImageMediaProjectSpec {
   return spec;
 }
 
+function buildVideoBase(): VideoMediaProjectSpec {
+  const spec = CreateVideoMediaProjectSpec(
+    'icf-video-room',
+    'ICF Q3 Civic Mobility Film',
+    {
+      OneSentence: 'ICF transit corridors lifted ridership 18% in Q3.',
+      Audience: 'ICF Regional Policy Directors',
+      Purpose: 'Confirm Q4 funding allocation',
+      TargetDurationTicks: 20_000,
+      Formats: ['16:9'],
+      Language: 'en-US',
+    },
+    { CreatedAt: '2026-10-10T09:00:00.000Z' },
+  );
+  const [b1, b2] = GenerateOrderKeySequence(2);
+  spec.Video.BeatsById['beat-1'] = { BeatID: 'beat-1', OrderKey: b1, Label: 'Opening', DurationTicks: 10_000 };
+  spec.Video.BeatsById['beat-2'] = { BeatID: 'beat-2', OrderKey: b2, Label: 'Proof', DurationTicks: 10_000 };
+  const [l1] = GenerateOrderKeySequence(1);
+  spec.Video.NarrationLinesById['line-1'] = 'Welcome to the ICF transit film.';
+  spec.Video.LineMetaById['line-1'] = { LineID: 'line-1', BeatID: 'beat-1', OrderKey: l1, DurationTicks: 8_000 };
+  return spec;
+}
+
+function buildLegacyVideoJson(oneSentence = 'ICF legacy video brief'): string {
+  return JSON.stringify({
+    SpecVersion: '1.0',
+    Status: 'Briefing',
+    Archetype: { Name: 'KPI Briefing' },
+    Film: {
+      OneSentence: oneSentence,
+      Audience: 'ICF Regional Policy Directors',
+      Purpose: 'Quarterly corridor review',
+      DurationSeconds: 20,
+      Formats: ['16:9'],
+    },
+  });
+}
+
+interface RoomStorageOptions {
+  VersionCreatedAt?: string;
+  WorkingUpdatedAt?: string;
+  VersionNumber?: number;
+  VersionID?: string;
+}
+
 function createRoomStorage(
   artifactType: string,
   initialContent: string,
   workingState?: string,
+  storageOpts?: RoomStorageOptions,
 ) {
-  const versions = [{ ID: 'v1', VersionNumber: 1, Content: initialContent }];
+  const versions: Array<{ ID: string; VersionNumber: number; Content: string; __mj_CreatedAt?: string }> = [
+    {
+      ID: storageOpts?.VersionID ?? 'v1',
+      VersionNumber: storageOpts?.VersionNumber ?? 1,
+      Content: initialContent,
+      ...(storageOpts?.VersionCreatedAt ? { __mj_CreatedAt: storageOpts.VersionCreatedAt } : {}),
+    },
+  ];
   const rows = ({ EntityName }: RunViewParams) => {
     if (EntityName === 'MJ: Artifacts') return [{ ID: ARTIFACT_ID, Type: artifactType }];
     if (EntityName === 'MJ: Artifact Versions') return versions.slice(-1);
-    return workingState ? [{ ID: 'checkpoint', ArtifactID: ARTIFACT_ID, YjsState: workingState }] : [];
+    return workingState
+      ? [
+          {
+            ID: 'checkpoint',
+            ArtifactID: ARTIFACT_ID,
+            YjsState: workingState,
+            ...(storageOpts?.WorkingUpdatedAt ? { __mj_UpdatedAt: storageOpts.WorkingUpdatedAt } : {}),
+          },
+        ]
+      : [];
   };
   const query = (request: RunViewParams) => ({ Success: true, Results: rows(request) });
   const save = vi.fn();
@@ -168,8 +245,13 @@ describe('ArtifactCollaborationServer native Media rooms', () => {
     vi.restoreAllMocks();
   });
 
-  async function openRoom(artifactType: string, initialContent: string, workingState?: string) {
-    const db = createRoomStorage(artifactType, initialContent, workingState);
+  async function openRoom(
+    artifactType: string,
+    initialContent: string,
+    workingState?: string,
+    storageOpts?: RoomStorageOptions,
+  ) {
+    const db = createRoomStorage(artifactType, initialContent, workingState, storageOpts);
     server.SetMetadataProviderOverride(db.provider);
     const room = await server.GetOrCreateRoom(ARTIFACT_ID, CLAIRE);
     if (!room) {
@@ -462,5 +544,285 @@ describe('ArtifactCollaborationServer native Media rooms', () => {
     expect(restoreRes.Success).toBe(false);
     expect(restoreRes.ErrorMessage).toContain('512 KiB');
     expect(ReadMediaProjectFromYDoc(room.Doc)).toEqual(base);
+  });
+
+  it('migrates a live legacy Video Production room to structured Media mode on server mutation, client upgrade, and OOB version (F-1)', async () => {
+    const legacyJson = buildLegacyVideoJson();
+    const migratedSpec = buildVideoBase();
+
+    // 1. Server mutation migration: legacy Video 1.0 -> MediaProjectSpec + saveVersion=true -> structured client edit succeeds
+    const { room, versions } = await openRoom('Video Production', legacyJson);
+    expect(room.IsMediaArtifactType).toBe(true);
+    expect(room.AllowsLegacyVideo).toBe(true);
+    expect(room.IsMedia).toBe(false);
+    const epochBefore = room.RoomEpoch;
+
+    const mutation = await server.ApplyServerContentMutation(
+      ARTIFACT_ID,
+      JSON.stringify(migratedSpec),
+      CLAIRE,
+      true,
+    );
+    expect(mutation.Success).toBe(true);
+    expect(versions).toHaveLength(2);
+    expect(room.IsMedia).toBe(true);
+    expect(room.RoomEpoch).not.toBe(epochBefore);
+    expect(room.Doc.getText('content').length).toBe(0);
+    expect(HasStructuredMediaProject(room.Doc)).toBe(true);
+    expect(ReadMediaProjectFromYDoc(room.Doc)).toEqual(migratedSpec);
+
+    // Subsequent structured Yjs client beat edit is accepted
+    const beatUpdate = buildClientDelta(room, (doc) => {
+      UpsertMediaBeatInYDoc(
+        doc,
+        { ...migratedSpec.Video.BeatsById['beat-1'], Label: 'Claire Updated Hook' },
+        'local',
+      );
+    });
+    expect(server.CheckIncomingUpdate(room, CLAIRE, beatUpdate).Allowed).toBe(true);
+    Y.applyUpdate(room.Doc, beatUpdate, 'human');
+    const afterBeatEdit = ReadMediaProjectFromYDoc(room.Doc);
+    expect(afterBeatEdit?.MediaKind === 'video' ? afterBeatEdit.Video.BeatsById['beat-1'].Label : '').toBe('Claire Updated Hook');
+
+    // 2. Client self-upgrade via WriteMediaProjectToYDoc on a live legacy room
+    await server.Shutdown();
+    server = new MediaRoomServer();
+    const clientUpgradeEnv = await openRoom('Video Production', legacyJson);
+    expect(clientUpgradeEnv.room.IsMedia).toBe(false);
+    const clientUpgradeDelta = buildClientDelta(clientUpgradeEnv.room, (doc) => {
+      expect(WriteMediaProjectToYDoc(doc, migratedSpec)).toBe(true);
+    });
+    const upgradeCheck = server.CheckIncomingUpdate(clientUpgradeEnv.room, CLAIRE, clientUpgradeDelta);
+    expect(upgradeCheck.Allowed).toBe(true);
+    expect(upgradeCheck.UpgradedToMedia).toBe(true);
+    Y.applyUpdate(clientUpgradeEnv.room.Doc, clientUpgradeDelta, 'human');
+    expect(clientUpgradeEnv.room.IsMedia).toBe(true);
+    expect(clientUpgradeEnv.room.Doc.getText('content').length).toBe(0);
+
+    const postUpgradeEdit = buildClientDelta(clientUpgradeEnv.room, (doc) => {
+      UpsertMediaBeatInYDoc(doc, { ...migratedSpec.Video.BeatsById['beat-2'], Label: 'Client Proof Beat' }, 'local');
+    });
+    expect(server.CheckIncomingUpdate(clientUpgradeEnv.room, CLAIRE, postUpgradeEdit).Allowed).toBe(true);
+
+    // 3. Out-of-band version migration on a live legacy room
+    await server.Shutdown();
+    server = new MediaRoomServer();
+    const oobEnv = await openRoom('Video Production', legacyJson);
+    expect(oobEnv.room.IsMedia).toBe(false);
+    await server.ReconcileOobVersion(oobEnv.room, {
+      ID: 'v2-media-oob',
+      VersionNumber: 2,
+      Content: JSON.stringify(migratedSpec),
+    });
+    expect(oobEnv.room.IsMedia).toBe(true);
+    expect(oobEnv.room.Doc.getText('content').length).toBe(0);
+    expect(ReadMediaProjectFromYDoc(oobEnv.room.Doc)).toEqual(migratedSpec);
+    const oobFollowupEdit = buildClientDelta(oobEnv.room, (doc) => {
+      UpsertMediaBeatInYDoc(doc, { ...migratedSpec.Video.BeatsById['beat-1'], Label: 'Post-OOB Beat' }, 'local');
+    });
+    expect(server.CheckIncomingUpdate(oobEnv.room, CLAIRE, oobFollowupEdit).Allowed).toBe(true);
+  });
+
+  it('handles Media checkpoint + newer legacy version, reverse Media->legacy restore/save, and Media-typed legacy artifacts cleanly (F-2)', async () => {
+    const legacyV1 = buildLegacyVideoJson('ICF legacy v1 brief');
+    const legacyV2 = buildLegacyVideoJson('ICF restored legacy v2 brief');
+    const mediaSpec = buildVideoBase();
+
+    // 1. Working state holds Media maps, while newer latest DB version holds legacy VideoGenerationSpec 1.0
+    const staleMediaDoc = new Y.Doc();
+    expect(WriteMediaProjectToYDoc(staleMediaDoc, mediaSpec)).toBe(true);
+    const staleMediaB64 = BytesToBase64(Y.encodeStateAsUpdate(staleMediaDoc));
+    staleMediaDoc.destroy();
+
+    const env1 = await openRoom('Video Production', legacyV2, staleMediaB64, {
+      VersionID: 'v2',
+      VersionNumber: 2,
+      WorkingUpdatedAt: '2026-10-10T09:00:00.000Z',
+      VersionCreatedAt: '2026-10-10T10:00:00.000Z',
+    });
+    expect(env1.room.IsMedia).toBe(false);
+    expect(HasStructuredMediaProject(env1.room.Doc)).toBe(false);
+    expect(await server.GetRoomContent(ARTIFACT_ID, CLAIRE)).toBe(legacyV2);
+    // Plain-text edit in the legacy room is accepted (never blocked by leftover Media maps)
+    const plainEdit = buildClientDelta(env1.room, (doc) => {
+      const yText = doc.getText('content');
+      yText.delete(0, yText.length);
+      yText.insert(0, buildLegacyVideoJson('ICF edited legacy text'));
+    });
+    expect(server.CheckIncomingUpdate(env1.room, CLAIRE, plainEdit).Allowed).toBe(true);
+
+    // 2. Reverse case: room currently in Media mode accepts BOTH agent save and isRestore=true back to legacy 1.0
+    await server.Shutdown();
+    server = new MediaRoomServer();
+    const env2 = await openRoom('Video Production', JSON.stringify(mediaSpec));
+    expect(env2.room.IsMedia).toBe(true);
+
+    // 2a. Restore to pre-migration legacy 1.0 version
+    const restoreToLegacy = await server.ApplyServerContentMutation(ARTIFACT_ID, legacyV1, CLAIRE, true, undefined, {
+      isRestore: true,
+    });
+    expect(restoreToLegacy.Success).toBe(true);
+    expect(env2.room.IsMedia).toBe(false);
+    expect(HasStructuredMediaProject(env2.room.Doc)).toBe(false);
+    expect(await server.GetRoomContent(ARTIFACT_ID, CLAIRE)).toBe(legacyV1);
+
+    // Re-migrate forward to Media, then test non-restore agent save back to legacy 1.0
+    const backToMedia = await server.ApplyServerContentMutation(ARTIFACT_ID, JSON.stringify(mediaSpec), CLAIRE, false);
+    expect(backToMedia.Success).toBe(true);
+    expect(env2.room.IsMedia).toBe(true);
+
+    const agentSaveLegacy = await server.ApplyServerContentMutation(ARTIFACT_ID, legacyV2, CLAIRE, true);
+    expect(agentSaveLegacy.Success).toBe(true);
+    expect(env2.room.IsMedia).toBe(false);
+    expect(HasStructuredMediaProject(env2.room.Doc)).toBe(false);
+    expect(await server.GetRoomContent(ARTIFACT_ID, CLAIRE)).toBe(legacyV2);
+
+    // 3. Artifact typed 'Media' with saved legacy VideoGenerationSpec 1.0 hydrates without throwing
+    await server.Shutdown();
+    server = new MediaRoomServer();
+    const env3 = await openRoom('Media', legacyV1);
+    expect(env3.room.IsMediaArtifactType).toBe(true);
+    expect(env3.room.AllowsLegacyVideo).toBe(true);
+    expect(env3.room.IsMedia).toBe(false);
+    expect(await server.GetRoomContent(ARTIFACT_ID, CLAIRE)).toBe(legacyV1);
+
+    // 4. Image Production room STILL rejects legacy VideoGenerationSpec 1.0
+    await server.Shutdown();
+    server = new MediaRoomServer();
+    const env4 = await openRoom('Image Production', JSON.stringify(buildImageBase()));
+    const badLegacyOnImage = await server.ApplyServerContentMutation(ARTIFACT_ID, legacyV1, CLAIRE, false, undefined, {
+      isRestore: true,
+    });
+    expect(badLegacyOnImage.Success).toBe(false);
+  });
+
+  it('R11-1 / N6 (Media): independent Media restores on two nodes converge with zero narration text duplication for same and diverged states (F-3)', async () => {
+    const v1Target = buildAudioBase();
+    v1Target.Audio.NarrationLinesById['line-1'] = 'Welcome to the ICF briefing';
+    const v2Draft = buildAudioBase();
+    v2Draft.Audio.NarrationLinesById['line-1'] = 'Welcome';
+
+    // Case 1: Identical prior state ('Welcome') on two nodes restoring v1 ('Welcome to the ICF briefing')
+    const nodeA = new MediaRoomServer();
+    const nodeB = new MediaRoomServer();
+    try {
+      const dbA = createRoomStorage('Audio Production', JSON.stringify(v2Draft));
+      const dbB = createRoomStorage('Audio Production', JSON.stringify(v2Draft));
+      nodeA.SetMetadataProviderOverride(dbA.provider);
+      nodeB.SetMetadataProviderOverride(dbB.provider);
+
+      const roomA = (await nodeA.GetOrCreateRoom(ARTIFACT_ID, CLAIRE))!;
+      const roomB = (await nodeB.GetOrCreateRoom(ARTIFACT_ID, CLAIRE))!;
+      expect(roomA.IsMedia).toBe(true);
+      expect(roomB.IsMedia).toBe(true);
+
+      const restoreVersion = {
+        ID: 'ver-restore-media-3',
+        VersionNumber: 3,
+        Content: JSON.stringify(v1Target),
+      };
+      await nodeA.ReconcileOobVersion(roomA, restoreVersion, { isRestore: true });
+      await nodeB.ReconcileOobVersion(roomB, restoreVersion, { isRestore: true });
+
+      const stateA = Y.encodeStateAsUpdate(roomA.Doc);
+      const stateB = Y.encodeStateAsUpdate(roomB.Doc);
+      Y.applyUpdate(roomA.Doc, stateB, 'relay');
+      Y.applyUpdate(roomB.Doc, stateA, 'relay');
+
+      const mergedA = ReadMediaProjectFromYDoc(roomA.Doc);
+      const mergedB = ReadMediaProjectFromYDoc(roomB.Doc);
+      expect(mergedA).toEqual(v1Target);
+      expect(mergedB).toEqual(v1Target);
+      expect(mergedA?.MediaKind === 'audio' ? mergedA.Audio.NarrationLinesById['line-1'] : '').toBe(
+        'Welcome to the ICF briefing',
+      );
+      expect(ValidateMediaYDocState(roomA.Doc).Valid).toBe(true);
+      expect(ValidateMediaYDocState(roomB.Doc).Valid).toBe(true);
+
+      // Case 2: Diverged prior states while partitioned (each node edits line-1 and adds a different beat)
+      UpdateMediaNarrationLineTextInYDoc(roomA.Doc, 'line-1', 'Welcome, Claire Dubois!', 'human');
+      UpsertMediaBeatInYDoc(
+        roomA.Doc,
+        {
+          BeatID: 'beat-partition-a',
+          OrderKey: GenerateOrderKeyBetween(v1Target.Audio.BeatsById['beat-2'].OrderKey, null, { ClientToken: 'a' }),
+          Label: 'Partition A',
+          DurationTicks: 5_000,
+        },
+        'human',
+      );
+
+      UpdateMediaNarrationLineTextInYDoc(roomB.Doc, 'line-1', 'Welcome, Marc Laurent!', 'human');
+      UpsertMediaBeatInYDoc(
+        roomB.Doc,
+        {
+          BeatID: 'beat-partition-b',
+          OrderKey: GenerateOrderKeyBetween(v1Target.Audio.BeatsById['beat-2'].OrderKey, null, { ClientToken: 'b' }),
+          Label: 'Partition B',
+          DurationTicks: 6_000,
+        },
+        'human',
+      );
+
+      const restoreVersion4 = {
+        ID: 'ver-restore-media-4',
+        VersionNumber: 4,
+        Content: JSON.stringify(v1Target),
+      };
+      await nodeA.ReconcileOobVersion(roomA, restoreVersion4, { isRestore: true });
+      await nodeB.ReconcileOobVersion(roomB, restoreVersion4, { isRestore: true });
+
+      const divStateA = Y.encodeStateAsUpdate(roomA.Doc);
+      const divStateB = Y.encodeStateAsUpdate(roomB.Doc);
+      Y.applyUpdate(roomA.Doc, divStateB, 'relay');
+      Y.applyUpdate(roomB.Doc, divStateA, 'relay');
+
+      const divMergedA = ReadMediaProjectFromYDoc(roomA.Doc);
+      const divMergedB = ReadMediaProjectFromYDoc(roomB.Doc);
+      expect(divMergedA).toEqual(v1Target);
+      expect(divMergedB).toEqual(v1Target);
+      expect(divMergedA?.MediaKind === 'audio' ? Object.keys(divMergedA.Audio.BeatsById).sort() : []).toEqual([
+        'beat-1',
+        'beat-2',
+      ]);
+      expect(ValidateMediaYDocState(roomA.Doc).Valid).toBe(true);
+      expect(ValidateMediaYDocState(roomB.Doc).Valid).toBe(true);
+    } finally {
+      await nodeA.Shutdown();
+      await nodeB.Shutdown();
+    }
+  });
+
+  it('allows an initial empty client sync in an uninitialized Media room while still requiring the first real write to be valid (F-6)', async () => {
+    const { room } = await openRoom('Image Production', '');
+    expect(room.IsMedia).toBe(true);
+    expect(HasStructuredMediaProject(room.Doc)).toBe(false);
+
+    // 1. Client's initial empty SyncStep2 update (Y.encodeStateAsUpdate(new Y.Doc()) -> 2 bytes [0, 0]) is ALLOWED
+    const emptyClient = new Y.Doc();
+    const emptyUpdate = Y.encodeStateAsUpdate(emptyClient);
+    emptyClient.destroy();
+    expect(emptyUpdate.byteLength).toBeGreaterThan(0);
+
+    const emptyCheck = server.CheckIncomingUpdate(room, CLAIRE, emptyUpdate);
+    expect(emptyCheck.Allowed).toBe(true);
+    expect(emptyCheck.IsNoOpOnEmptyMedia).toBe(true);
+
+    // 2. Partial/incomplete first write is STILL rejected
+    const partialUpdate = buildClientDelta(room, (doc) => {
+      doc.getMap<string>(MEDIA_YJS_MAP_NAMES.MediaMeta).set('Title', 'Incomplete Image');
+    });
+    expect(server.CheckIncomingUpdate(room, CLAIRE, partialUpdate).Allowed).toBe(false);
+
+    // 3. Complete valid first write initializes the empty Media room cleanly
+    const initialSpec = buildImageBase();
+    const initUpdate = buildClientDelta(room, (doc) => {
+      expect(WriteMediaProjectToYDoc(doc, initialSpec)).toBe(true);
+    });
+    const initCheck = server.CheckIncomingUpdate(room, CLAIRE, initUpdate);
+    expect(initCheck.Allowed).toBe(true);
+    Y.applyUpdate(room.Doc, initUpdate, 'human');
+    expect(ValidateMediaYDocState(room.Doc).Valid).toBe(true);
+    expect(ReadMediaProjectFromYDoc(room.Doc)).toEqual(initialSpec);
   });
 });

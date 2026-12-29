@@ -10,74 +10,23 @@ import {
   ContainsProhibitedMediaDataUri,
   ContainsProhibitedRawHtmlBlob,
 } from '@memberjunction/artifacts-core';
+import type {
+  BeatSlotDefinition,
+  BeatSlotType,
+  BeatSlotValue,
+  BeatSlotValueMap,
+  SlottedBeatModuleSpec,
+  SlottedBeatTemplateKind,
+} from './video-generation-spec.js';
 
-/** Supported primitive or array value assigned to a beat module slot. */
-export type BeatSlotValue = string | number | boolean | null | Array<string | number>;
-
-/** Declared data type for a single slot in {@link SlottedBeatModuleSpec.SlotSchema}. */
-export type BeatSlotType =
-  | 'text'
-  | 'number'
-  | 'color'
-  | 'asset'
-  | 'data-binding'
-  | 'boolean'
-  | 'enum';
-
-/** Declarative definition for one editable parameter exposed by a per-beat visual module. */
-export interface BeatSlotDefinition {
-  /** Stable slot identifier referenced in `SlotValues` and Suggesting View proposals. */
-  Key: string;
-  /** Human-readable inspector label for this slot. */
-  Label: string;
-  /** Data type controlling validation and UI editor rendering. */
-  Type: BeatSlotType;
-  /** Whether a non-null, non-empty value must be supplied before rendering. */
-  Required?: boolean;
-  /** Optional editorial guidance explaining how this slot affects the beat frame. */
-  Description?: string;
-  /** Optional fallback value used when `SlotValues[Key]` is omitted. */
-  DefaultValue?: BeatSlotValue;
-  /** Allowed choices when `Type === 'enum'`. */
-  AllowedValues?: Array<string | number>;
-  /** Inclusive lower bound when `Type === 'number'`. */
-  Min?: number;
-  /** Inclusive upper bound when `Type === 'number'`. */
-  Max?: number;
-  /** Maximum character count when `Type === 'text'`. */
-  MaxLength?: number;
-}
-
-/** Map from slot `Key` to its bound value for a single beat module instance. */
-export type BeatSlotValueMap = Record<string, BeatSlotValue>;
-
-/** Template fast-path category or custom frontier `MJVideo.OnFrame(t)` module identifier. */
-export type SlottedBeatTemplateKind = 'custom' | 'title' | 'statement' | 'kpi-chart' | 'slide';
-
-/**
- * Per-beat slotted module specification binding a beat's runtime `MJVideo.OnFrame(t)` scene
- * to a declarative `SlotSchema` and editable `SlotValues` (strictly zero inline HTML/base64).
- */
-export interface SlottedBeatModuleSpec {
-  /** Stable unique identifier for this module instance. */
-  ModuleID: string;
-  /** Owning beat identifier (`VideoBeat.Key` / `MediaBeatSpec.BeatID`). */
-  BeatKey: string;
-  /** Human-readable name shown in the beat inspector. */
-  Name: string;
-  /** Optional summary of the visual module's layout and animation behavior. */
-  Description?: string;
-  /** Runtime animation hook contract (defaults to `'MJVideo.OnFrame'`). */
-  RuntimeHook?: 'MJVideo.OnFrame';
-  /** Distinguishes custom Loop Agent modules from deterministic fast-path templates. */
-  TemplateKind?: SlottedBeatTemplateKind;
-  /** Declarative list of editable slots exposed by this beat module. */
-  SlotSchema: BeatSlotDefinition[];
-  /** Current values assigned to the module's slots. */
-  SlotValues: BeatSlotValueMap;
-  /** Relative composition entry file path (never inline HTML source). */
-  EntryFile?: string;
-}
+export type {
+  BeatSlotDefinition,
+  BeatSlotType,
+  BeatSlotValue,
+  BeatSlotValueMap,
+  SlottedBeatModuleSpec,
+  SlottedBeatTemplateKind,
+};
 
 const VALID_SLOT_TYPES: ReadonlySet<string> = new Set<BeatSlotType>([
   'text',
