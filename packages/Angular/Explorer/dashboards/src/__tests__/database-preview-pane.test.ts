@@ -19,6 +19,8 @@ import { describe, it, expect, vi } from 'vitest';
 vi.mock('@angular/core', () => ({
   Component: () => (target: Function) => target,
   Input: () => () => {},
+  Output: () => () => {},
+  EventEmitter: class { emit() {} },
   ChangeDetectionStrategy: { OnPush: 1 },
   ChangeDetectorRef: class { markForCheck() {} detectChanges() {} },
   inject: () => ({ markForCheck() {}, detectChanges() {} }),
