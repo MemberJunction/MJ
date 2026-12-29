@@ -2065,10 +2065,14 @@ export class GraphEngine extends BaseEngine<GraphEngine> {
                 personalGraphIds.Add(g.ID);
             }
         }
-        // Invalidate both the user's personal graphs and all concept/edge caches that may hold
-        // revoked business-record visibility for this user.
-        this.invalidatePreloadedEdges(personalGraphIds.Size > 0 ? (gid) => personalGraphIds.Has(gid) : null);
-        this.invalidatePreloadedConcepts(personalGraphIds.Size > 0 ? (gid) => personalGraphIds.Has(gid) : null);
+        // Only evict cached partitions belonging to this user's personal graphs. Shared graphs
+        // never cache per-user visibility decisions (every read filters live via FilterNodesForUser
+        // + RLS/FLS), so a user with zero personal graphs must NOT wipe every shared graph in the
+        // process (which breaks FLS date-denied lookups that rely on the shared concept cache).
+        if (personalGraphIds.Size > 0) {
+            this.invalidatePreloadedEdges((gid) => personalGraphIds.Has(gid));
+            this.invalidatePreloadedConcepts((gid) => personalGraphIds.Has(gid));
+        }
     }
 
     private readingGraphsGuard = false;
