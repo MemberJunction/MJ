@@ -83,7 +83,10 @@ import {
 } from '../crypto/inbox-crypto.js';
 import {
   IsPlaceholderProviderMessageId,
+  LockFreshInboxMessageMetadataJson,
   RunInInboxServerWriteScope,
+  RunInOptionalInboxMessageMetadataTx,
+  WithInboxMessageMetadataLock,
 } from '../entities/inbox-server-scope.js';
 import type { InboxPrincipalContext } from './base-agent-extension.js';
 import {
@@ -2383,54 +2386,69 @@ async function upsertSyncedMessage(
         needsRecipientsBackfill ||
         needsReadStateUpdate
       ) {
-        const existingEntityRes = await rv.RunView<MJInboxMessageEntity>(
-          {
-            EntityName: 'MJ: Inbox Messages',
-            ExtraFilter: `ID = '${EscapeSQLString(existingExact.ID)}'`,
-            MaxRows: 1,
-            ResultType: 'entity_object',
-          },
-          lookupUser,
+        // Astra R7-M14: Route provider metadata backfill through the same per-(database, messageId)
+        // lock + optional SQL row lock used by InboxService so concurrent automation reservations,
+        // escalation claims, or reactions committed between reads are NEVER erased!
+        await WithInboxMessageMetadataLock(ctx.Provider, existingExact.ID, () =>
+          RunInOptionalInboxMessageMetadataTx(ctx.Provider, async () => {
+            const existingEntityRes = await rv.RunView<MJInboxMessageEntity>(
+              {
+                EntityName: 'MJ: Inbox Messages',
+                ExtraFilter: `ID = '${EscapeSQLString(existingExact.ID)}'`,
+                MaxRows: 1,
+                BypassCache: true,
+                ResultType: 'entity_object',
+              },
+              lookupUser,
+            );
+            const existingEntity = existingEntityRes.Success ? existingEntityRes.Results[0] : undefined;
+            if (!existingEntity) {
+              return;
+            }
+            if (needsAttachmentBackfill && data.Attachments) {
+              existingEntity.AttachmentsJSON = JSON.stringify(data.Attachments);
+            }
+            if (needsDirectionBackfill) {
+              existingEntity.Direction = 'Outbound';
+              existingEntity.IsRead = true;
+              existingEntity.OutboxState = 'Sent';
+              existingEntity.AuthoredBy = data.AuthoredBy ?? 'Human';
+            }
+            if (needsBodyPlainTextBackfill) {
+              existingEntity.BodyPlainText = normalizedBody;
+              existingEntity.CanonicalDigest = bodyDigest;
+            }
+            if (needsBodyHtmlBackfill) {
+              existingEntity.BodyHTML = data.BodyHTML ?? null;
+            }
+            if (needsSenderBackfill) {
+              existingEntity.SenderAddress = nextAddr || null;
+            }
+            if (needsRecipientsBackfill) {
+              existingEntity.RecipientsJSON = nextRecipientsJson;
+            }
+            if (needsMetaBackfill && nextExtraMeta) {
+              const freshMeta = await LockFreshInboxMessageMetadataJson(
+                ctx.Provider,
+                lookupUser,
+                existingEntity,
+                false,
+              );
+              existingEntity.MetadataJSON = MergeInboxMetadataJson(freshMeta, nextExtraMeta);
+            }
+            if (needsReadStateUpdate && providerReadTarget !== undefined && !needsDirectionBackfill) {
+              existingEntity.IsRead = providerReadTarget;
+            }
+            const saved = await RunInInboxServerWriteScope(
+              ctx.Principal.UserID,
+              ['MJ: Inbox Messages'],
+              () => existingEntity.Save(),
+            );
+            if (saved && needsReadStateUpdate) {
+              readStateUpdated = true;
+            }
+          }),
         );
-        const existingEntity = existingEntityRes.Success ? existingEntityRes.Results[0] : undefined;
-        if (existingEntity) {
-          if (needsAttachmentBackfill && data.Attachments) {
-            existingEntity.AttachmentsJSON = JSON.stringify(data.Attachments);
-          }
-          if (needsDirectionBackfill) {
-            existingEntity.Direction = 'Outbound';
-            existingEntity.IsRead = true;
-            existingEntity.OutboxState = 'Sent';
-            existingEntity.AuthoredBy = data.AuthoredBy ?? 'Human';
-          }
-          if (needsBodyPlainTextBackfill) {
-            existingEntity.BodyPlainText = normalizedBody;
-            existingEntity.CanonicalDigest = bodyDigest;
-          }
-          if (needsBodyHtmlBackfill) {
-            existingEntity.BodyHTML = data.BodyHTML ?? null;
-          }
-          if (needsSenderBackfill) {
-            existingEntity.SenderAddress = nextAddr || null;
-          }
-          if (needsRecipientsBackfill) {
-            existingEntity.RecipientsJSON = nextRecipientsJson;
-          }
-          if (needsMetaBackfill && mergedMetaCandidate !== null) {
-            existingEntity.MetadataJSON = mergedMetaCandidate;
-          }
-          if (needsReadStateUpdate && providerReadTarget !== undefined && !needsDirectionBackfill) {
-            existingEntity.IsRead = providerReadTarget;
-          }
-          const saved = await RunInInboxServerWriteScope(
-            ctx.Principal.UserID,
-            ['MJ: Inbox Messages'],
-            () => existingEntity.Save(),
-          );
-          if (saved && needsReadStateUpdate) {
-            readStateUpdated = true;
-          }
-        }
       }
       const needsThreadCheck =
         data.AuthoritativeIsExternal !== undefined ||

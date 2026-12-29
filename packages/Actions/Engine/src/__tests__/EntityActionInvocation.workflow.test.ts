@@ -93,7 +93,7 @@ vi.mock('../generic/ActionEngine', () => ({
     ActionEngineServer: {
         Instance: {
             Config: vi.fn().mockResolvedValue(undefined),
-            Actions: [{ ID: 'ACTION-1', Name: 'Notify', Params: { Items: [{ ID: 'p1', Name: 'Record', Type: 'Input' }] } }],
+            Actions: [{ ID: 'ACTION-1', Name: 'Notify', Status: 'Active', Params: { Items: [{ ID: 'p1', Name: 'Record', Type: 'Input' }] } }],
             ActionFilters: actionFilters,
             ActionParams: liveActionParams,
             RunAction: mockRunAction

@@ -226,8 +226,12 @@ export async function ExecuteSemanticConceptResolution(
         input.ContextUser,
         input.Provider,
     );
+    const providerConcepts =
+        typeof GraphEngine.Instance.GetConceptsForProvider === 'function'
+            ? GraphEngine.Instance.GetConceptsForProvider(input.Provider)
+            : GraphEngine.Instance.Concepts;
     let ineffectiveInScope = 0;
-    for (const c of GraphEngine.Instance.Concepts) {
+    for (const c of providerConcepts) {
         if (
             allowedGraphIds.Has(c.GraphID) &&
             (c.EffectiveFrom != null || c.EffectiveTo != null) &&
@@ -249,7 +253,10 @@ export async function ExecuteSemanticConceptResolution(
     }
 
     const activeGraphsById = IndexByUUID(input.ReadableGraphs);
-    const cachedConceptsById = GraphEngine.Instance.ConceptsByID;
+    const cachedConceptsById =
+        typeof GraphEngine.Instance.GetConceptsByIDForProvider === 'function'
+            ? GraphEngine.Instance.GetConceptsByIDForProvider(input.Provider)
+            : GraphEngine.Instance.ConceptsByID;
     const reportedWithheld = new UUIDSet();
     let visibleMatches: ConceptMatch[] = [];
     let cachedQueryVector: readonly number[] | undefined;

@@ -33,6 +33,7 @@ import type {
     StopContinuationMode,
 } from '@memberjunction/ai-core-plus';
 import { AIEngine } from '@memberjunction/aiengine';
+import { AssertSameDatabaseForAgentExecution } from './learning/CanonProviderCatalogCache';
 import {
     AgentExecutionContext,
     CODE_FALLBACK_LIMITS,
@@ -277,9 +278,15 @@ export class BaseAgent extends BaseAgentContextBase {
         // ResetForRun on a reused BaseAgent instance never returns a stale previous agentRun.
         this._agentRun = null;
         try {
+            AssertSameDatabaseForAgentExecution(params.provider ?? this.ProviderToUse, 'BaseAgent');
             // Reset per-run helper bindings BEFORE resolving any helper seam so per-agent
-            // helperPlugins apply on Run 1 and never leak across runs on a reused instance.
-            const plugins = ResolveAgentHelperPluginsForRun(params.agent, params.helperPlugins);
+            // helperPlugins apply on Run 1 and never leak across runs on a reused instance (Astra R11-M2).
+            const plugins = ResolveAgentHelperPluginsForRun(
+                params.agent,
+                params.helperPlugins,
+                params.provider ?? this.ProviderToUse,
+                params.contextUser,
+            );
             this.helperCache.ResetForRun(plugins.length > 0 ? plugins : undefined);
             const runBody = (): Promise<ExecuteAgentResult<R>> =>
                 ServerOperationScopeManager.Instance.RunAsServerWork(() => this.executeRun<C, R>(params));
@@ -358,7 +365,13 @@ export class BaseAgent extends BaseAgentContextBase {
 
     /** Opens a raw bridged {@link IRealtimeSession} for voice/video transports. */
     public StartBridgeRealtimeSession(params: ExecuteAgentParams): Promise<IRealtimeSession> {
-        const plugins = ResolveAgentHelperPluginsForRun(params.agent, params.helperPlugins);
+        AssertSameDatabaseForAgentExecution(params.provider ?? this.ProviderToUse, 'BaseAgent.StartBridgeRealtimeSession');
+        const plugins = ResolveAgentHelperPluginsForRun(
+            params.agent,
+            params.helperPlugins,
+            params.provider ?? this.ProviderToUse,
+            params.contextUser,
+        );
         this.helperCache.ResetForRun(plugins.length > 0 ? plugins : undefined);
         const start = (): Promise<IRealtimeSession> =>
             this.getRealtimeHelper().StartBridgeRealtimeSession(this.getRunContext(), params);

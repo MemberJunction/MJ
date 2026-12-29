@@ -8943,7 +8943,8 @@ describe('Cycle 17 Review Fixes — Over-Length Truncation, Record-and-Continue,
     const run2 = await svc.SyncAccount(provider, makeUser(), ACCOUNT_ID, false);
     expect(run1.Success).toBe(false);
     expect(run2.Success).toBe(false);
-    expect(commits).toBe(1);
+    // 1 sync tx commit for msg 1 + 2 transactional triage core/metadata commits for msg 1 (Astra R12-H13)
+    expect(commits).toBe(3);
     expect(rollbacks).toBe(2);
 
     const thread = tables['MJ: Inbox Threads'].find((t) => t.ProviderThreadID === 'gthr-c17-f3')!;
@@ -8959,7 +8960,8 @@ describe('Cycle 17 Review Fixes — Over-Length Truncation, Record-and-Continue,
     expect(thread.MessageCount).toBe(2);
     expect(thread.UnreadCount).toBe(2);
     expect(thread.Snippet).toBe('Failing reply body');
-    expect(commits).toBe(2);
+    // +1 sync tx commit for msg 2 + 2 transactional triage core/metadata commits for msg 2 (Astra R12-H13)
+    expect(commits).toBe(6);
   });
 
   it('F-4: OutlookGraph and SharedMailbox exclude Drafts/Deleted Items/Junk Email and skip SourceData items with isDraft=true', async () => {
@@ -16458,7 +16460,10 @@ describe('Source Tagging, Correlation Write-Back & Prompt-Injection Hardening', 
       UserTriagePreferences: 'Tag funny emails as Funny Message',
     });
 
-    expect(String(seenData['senderName'])).toBe('Attacker');
+    expect(String(seenData['senderName'])).toContain('Attacker');
+    expect(String(seenData['senderName'])).not.toContain('</untrusted_message>');
+    expect(String(seenData['senderName'])).not.toContain('<');
+    expect(String(seenData['senderName'])).not.toContain('>');
     expect(String(seenData['senderAddress'])).toBe('evil@bad.test');
     expect(String(seenData['subject'])).not.toContain('<user_triage_preferences>');
     expect(String(seenData['bodyText'])).not.toContain('</untrusted_message>');

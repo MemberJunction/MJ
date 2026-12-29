@@ -1,0 +1,57 @@
+[
+  {
+    "fields": {
+      "Name": "Agent Learning: Canon Cycle Workflow",
+      "Description": "Runs the 'Run Agent Learning Cycle' orchestrator action on a daily schedule (04:07 UTC, staggered 7 minutes after the 04:00 Memory Manager tick and 8 minutes before 04:15 so steady-state cycles stay within cooldown with fresh notes). Resolves the org-configured Flow workflow via AgentLearning.CycleWorkflow (defaulting to 'Agent Learning: Canon Cycle Workflow'). Coordinates Owner/System-User idempotent Memory Manager extraction/consolidation (bounded by Memory Manager's own batch settings and cooldown), smart-ON offline Dreaming + AI proposal review (sharing the pre-call canon.learning.maxDreamCycleCostUSD = $1.00 USD budget ceiling on scheduled runs, allowing at most one in-flight call to cross the remaining budget, with stage-level $0 no-op guards when zero D61-eligible uncovered samples remain under V4 watermark/window checkpoints or fewer than 2 distinct credentialed models exist, and $0 when 0 active Canon graphs or 0 credentialed independent reviewer models exist), deterministic $0 D28 expired-Provisional ratification sweeps, deterministic $0 cycle finalization, and conditional steward queue notifications. Shipped Active with MaxRuntimeMinutes=60 and $0 no-op guards so fresh/dev/CI installs spend $0 and raise zero errors while active orgs get autonomous learning out of the box; set AgentLearning.CycleWorkflow = 'disabled' or pause this job to opt out. When OwnerUserID is unset, ActionScheduledJobDriver executes under the scheduling daemon's system user; administrators may set OwnerUserID to scope execution to a specific steward account. Automatic Dreaming is serialized by a per-(Database, Agent, Company, User) overlap lease (Dreaming samples agent notes/runs rather than graphs), so do not enable overlapping schedules targeting the same agent/company across different GraphName values — partition Dreaming schedules by AgentName/Company and review/expiry schedules by GraphName.",
+      "JobTypeID": "@lookup:MJ: Scheduled Job Types.DriverClass=ActionScheduledJobDriver",
+      "CronExpression": "0 7 4 * * *",
+      "Timezone": "UTC",
+      "Status": "Active",
+      "ConcurrencyMode": "Skip",
+      "MaxRuntimeMinutes": 60,
+      "Configuration": {
+        "ActionID": "@lookup:MJ: Actions.Name=Run Agent Learning Cycle",
+        "Params": [
+          {
+            "ActionParamID": "@lookup:MJ: Action Params.Name=TriggerSource&Action=Run Agent Learning Cycle",
+            "ValueType": "Static",
+            "Value": "Scheduled"
+          },
+          {
+            "ActionParamID": "@lookup:MJ: Action Params.Name=DryRun&Action=Run Agent Learning Cycle",
+            "ValueType": "Static",
+            "Value": "false"
+          },
+          {
+            "ActionParamID": "@lookup:MJ: Action Params.Name=RunMemoryConsolidation&Action=Run Agent Learning Cycle",
+            "ValueType": "Static",
+            "Value": "true"
+          },
+          {
+            "ActionParamID": "@lookup:MJ: Action Params.Name=RunDreaming&Action=Run Agent Learning Cycle",
+            "ValueType": "Static",
+            "Value": "true"
+          },
+          {
+            "ActionParamID": "@lookup:MJ: Action Params.Name=RunAIReview&Action=Run Agent Learning Cycle",
+            "ValueType": "Static",
+            "Value": "true"
+          },
+          {
+            "ActionParamID": "@lookup:MJ: Action Params.Name=RunProvisionalExpiry&Action=Run Agent Learning Cycle",
+            "ValueType": "Static",
+            "Value": "true"
+          },
+          {
+            "ActionParamID": "@lookup:MJ: Action Params.Name=AutoPromote&Action=Run Agent Learning Cycle",
+            "ValueType": "Static",
+            "Value": "true"
+          }
+        ]
+      }
+    },
+    "primaryKey": {
+      "ID": "AEB6FBCE-080C-48B0-BDD2-8701FD258DF3"
+    }
+  }
+]
