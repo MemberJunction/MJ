@@ -171,16 +171,15 @@ export function IsChatChannelThread(
   if (resolvedCaps) {
     return IsChatConversationModel(resolvedCaps);
   }
-  if (thread.Capabilities?.ConversationModel) {
-    return IsChatConversationModel(ResolveThreadCapabilities(thread, channelTypes));
-  }
   const matchedChannel =
     channelTypes && thread.ChannelTypeID
       ? channelTypes.find(
           (c) => c.ID.trim().toLowerCase() === thread.ChannelTypeID!.trim().toLowerCase(),
         )
       : undefined;
-  if (matchedChannel?.Capabilities?.ConversationModel) {
+  // When thread or channel metadata declares capabilities (even shape-only Mail/Conversation),
+  // resolve strictly from metadata so driver-name regex heuristics never contradict capabilities.
+  if (thread.Capabilities || matchedChannel?.Capabilities) {
     return IsChatConversationModel(ResolveThreadCapabilities(thread, channelTypes));
   }
   if (thread.ChannelShape === 'Conversation') return true;

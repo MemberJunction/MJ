@@ -399,7 +399,7 @@ describe('Outbound Attachments, Compose Provider Selector & Smart Recipient Auto
       expect(host.querySelector('[data-testid="inbox-compose-cc-bcc-row"]')).toBeNull();
       expect(host.querySelector('[data-testid="inbox-compose-subject"]')).toBeNull();
       expect(host.querySelector('[data-testid="inbox-compose-attach-btn"]')).toBeNull();
-      expect(host.querySelector('[data-testid="inbox-compose-error"]')?.textContent).toContain('does not support outbound file attachments');
+      expect(host.querySelector('[data-testid="inbox-compose-attachment-error"]')?.textContent).toContain('does not support outbound file attachments');
 
       // Remove staged attachment -> chat compose can now send WITHOUT a subject!
       host.querySelector<HTMLButtonElement>('[data-testid^="inbox-compose-remove-att-"]')!.click();
@@ -610,6 +610,12 @@ describe('Outbound Attachments, Compose Provider Selector & Smart Recipient Auto
     fwdInput2.dispatchEvent(new Event('input', { bubbles: true }));
     fwdInput2.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true }));
     expect(fwdCtrl.GetDraftSnapshot()?.To.map((p) => p.Address)).toEqual(['bob@cheese-federation.org']);
+    // H1 (Round 2): Manually editing Forward input and re-rendering before change/submit preserves edited value!
+    const liveFwd = () => host.querySelector<HTMLInputElement>('[data-testid="inbox-forward-to-input"]')!;
+    liveFwd().value = 'alice@cheese-federation.org';
+    liveFwd().dispatchEvent(new Event('input', { bubbles: true }));
+    fwdCtrl.Render();
+    expect(liveFwd().value).toBe('alice@cheese-federation.org');
     fwdCtrl.Destroy();
 
     // H3 + L5: Tab does NOT hijack an explicitly typed complete email (`ann@cheese-federation.org`) with `joann@...`,
@@ -642,8 +648,20 @@ describe('Outbound Attachments, Compose Provider Selector & Smart Recipient Auto
       Element.prototype.scrollIntoView = origScrollIntoView;
     }
 
-    // H8: Email channel with driver name containing "Slack" (`SlackMailBridge`) honors channel email capabilities and submits recipients
+    // H8 (including shape-only Mail without ConversationModel): Email channel with driver name
+    // containing "Slack" (`SlackMailBridge`) honors channel email capabilities and submits recipients!
     const submitSpy = vi.fn().mockResolvedValue({ Success: true, OutboxState: 'Sent' as const });
+    const shapeOnlyChannelTypes: InboxChannelTypeModel[] = channelTypes.map((c, idx) =>
+      idx === 0
+        ? {
+            ...c,
+            Capabilities: {
+              ...c.Capabilities,
+              ConversationModel: undefined,
+            },
+          }
+        : c,
+    );
     const bridgeThread: InboxThreadModel = {
       ...thread,
       Capabilities: undefined,
@@ -652,7 +670,7 @@ describe('Outbound Attachments, Compose Provider Selector & Smart Recipient Auto
     const h8Ctrl = new MJInboxComposerController({
       Thread: bridgeThread,
       Governance: makeGovernance(),
-      ChannelTypes: channelTypes,
+      ChannelTypes: shapeOnlyChannelTypes,
       AlwaysShowEmailComposer: true,
       CurrentUserAddress: 'claire.dubois@cheese-federation.org',
       OnSendReply: submitSpy,
@@ -1006,18 +1024,135 @@ describe('Outbound Attachments, Compose Provider Selector & Smart Recipient Auto
       host.querySelector<HTMLButtonElement>('[data-testid="inbox-compose-send-btn"]')!.click();
       await vi.advanceTimersByTimeAsync(10);
 
-      // H6: Newly queued Compose thread is immediately selected with visible inline [Undo] button!
+      // H6: Newly queued Compose thread is immediately selected with visible inline [Undo] button,
+      // AND survives a subsequent UpdateData() refresh that does not yet contain the new thread!
       const newUndoBtn = host.querySelector<HTMLButtonElement>('[data-testid="inbox-queued-undo-msg-brand-new-compose-1"]');
       expect(newUndoBtn).not.toBeNull();
       expect(host.querySelector('[data-testid="inbox-outbox-toast"]')).toBeNull();
 
-      // H5: Failed Undo keeps deadline timer alive and fires OnOutboxWindowElapsed when window expires!
-      newUndoBtn!.click();
+      wsCompose.UpdateData({
+        Threads: [threadA],
+        TotalThreadCount: 1,
+        ChannelTypes: channelTypes,
+        Accounts: makeAccounts(),
+        Rules: [],
+        Governance: makeGovernance({ UndoWindowSeconds: 5 }),
+        PromotionSinks: [],
+        PromotionTargets: [],
+        RecipientCandidates: [],
+        TriagePromptOptions: [],
+        DraftPromptOptions: [],
+        SlotContributions: [],
+      });
+      const survivingUndoBtn = host.querySelector<HTMLButtonElement>(
+        '[data-testid="inbox-queued-undo-msg-brand-new-compose-1"]',
+      );
+      expect(survivingUndoBtn).not.toBeNull();
+
+      // H5: Failed Undo keeps deadline timer alive and fires OnOutboxWindowElapsed EXACTLY ONCE (never twice)!
+      survivingUndoBtn!.click();
       await vi.advanceTimersByTimeAsync(10);
       expect(elapsedSpy).toHaveBeenCalledTimes(0);
       await vi.advanceTimersByTimeAsync(5_500);
       expect(elapsedSpy).toHaveBeenCalledTimes(1);
       wsCompose.Destroy();
+    } finally {
+      vi.useRealTimers();
+    }
+
+    // Round 2 H3 + M2 + H5 late-cancel regressions:
+    // H3: Preserves explicit keyboard selection by normalized address across delayed remote reranking!
+    const person = (Name: string): InboxRecipientCandidate => ({
+      ID: Name,
+      Name,
+      Address: `${Name.toLowerCase()}@cheese-federation.org`,
+      IsExternal: false,
+    });
+    const h3Modal = new MJInboxComposeModalController({
+      Accounts: makeAccounts(),
+      ChannelTypes: channelTypes,
+      IsOpen: true,
+      Governance: makeGovernance(),
+      RecipientCandidates: [person('Alan'), person('Alice')],
+      OnSearchRecipients: async () => [{ ...person('Alfred'), Source: 'Recent' as const, Frequency: 20 }],
+    });
+    h3Modal.Mount(host);
+    const h3Input = host.querySelector<HTMLInputElement>('[data-testid="inbox-compose-to-input"]')!;
+    h3Input.value = 'al';
+    h3Input.dispatchEvent(new Event('input', { bubbles: true }));
+    h3Input.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowDown', bubbles: true, cancelable: true }));
+    await Promise.resolve();
+    await Promise.resolve();
+    h3Input.dispatchEvent(new KeyboardEvent('keydown', { key: 'Tab', bubbles: true, cancelable: true }));
+    expect(h3Modal.GetDraftSnapshot().To[0]?.Name).toBe('Alice');
+    h3Modal.Destroy();
+
+    // M2 (Round 2): Updating the SAME thread with a different AccountID updates search scope immediately!
+    const m2SameThreadSpy = vi.fn().mockResolvedValue([]);
+    const m2SameCtrl = new MJInboxComposerController({
+      Thread: threadA,
+      Governance: makeGovernance(),
+      ChannelTypes: channelTypes,
+      AlwaysShowEmailComposer: true,
+      OnSearchRecipients: m2SameThreadSpy,
+    });
+    m2SameCtrl.Mount(host);
+    m2SameCtrl.Update({ Thread: { ...threadA, AccountID: 'acct-strict-1' } });
+    const sameTo = host.querySelector<HTMLInputElement>('[data-testid="inbox-composer-to-input"]')!;
+    sameTo.value = 'al';
+    sameTo.dispatchEvent(new Event('input', { bubbles: true }));
+    expect(m2SameThreadSpy).toHaveBeenCalledWith('al', 'acct-strict-1');
+    m2SameCtrl.Destroy();
+
+    // H5 (Round 2): Slow failed cancel returning AFTER timer expiry MUST NOT invoke OnOutboxWindowElapsed twice!
+    vi.useFakeTimers();
+    try {
+      let resolveSlowCancel!: (ok: boolean) => void;
+      const slowElapsedSpy = vi.fn().mockResolvedValue(null);
+      const wsSlow = new MJInboxWorkspaceController({
+        Data: {
+          Threads: [threadA],
+          TotalThreadCount: 1,
+          ChannelTypes: channelTypes,
+          Accounts: makeAccounts(),
+          Rules: [],
+          Governance: makeGovernance({ UndoWindowSeconds: 5 }),
+          PromotionSinks: [],
+          PromotionTargets: [],
+          RecipientCandidates: [],
+          TriagePromptOptions: [],
+          DraftPromptOptions: [],
+          SlotContributions: [],
+        },
+        LayoutPrefs: { AlwaysShowEmailComposer: true },
+        CurrentUserAddress: 'claire.dubois@cheese-federation.org',
+        Callbacks: {
+          OnSendReply: vi.fn().mockResolvedValue({
+            Success: true,
+            ThreadID: threadA.ID,
+            MessageID: 'msg-slow-cancel-1',
+            OutboxState: 'Queued',
+            OutboxSendsAt: new Date(Date.now() + 5_000).toISOString(),
+          }),
+          OnCancelUndoOutbox: () => new Promise<boolean>((r) => { resolveSlowCancel = r; }),
+          OnOutboxWindowElapsed: slowElapsedSpy,
+        },
+      });
+      wsSlow.Mount(host);
+      const rBody = host.querySelector<HTMLTextAreaElement>('[data-testid="inbox-composer-textarea"]')!;
+      rBody.value = 'Slow cancel reply';
+      rBody.dispatchEvent(new Event('input'));
+      host.querySelector<HTMLButtonElement>('[data-testid="inbox-composer-send-btn"]')!.click();
+      await vi.advanceTimersByTimeAsync(10);
+      host.querySelector<HTMLButtonElement>('[data-testid="inbox-queued-undo-msg-slow-cancel-1"]')!.click();
+      // Deadline passes while cancel is still in flight -> timer fires settlement ONCE
+      await vi.advanceTimersByTimeAsync(5_500);
+      expect(slowElapsedSpy).toHaveBeenCalledTimes(1);
+      // Now slow cancel resolves false -> MUST NOT fire settlement a second time!
+      resolveSlowCancel(false);
+      await vi.advanceTimersByTimeAsync(10);
+      expect(slowElapsedSpy).toHaveBeenCalledTimes(1);
+      wsSlow.Destroy();
     } finally {
       vi.useRealTimers();
     }

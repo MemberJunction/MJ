@@ -8882,7 +8882,8 @@
   justify-content: center;
   border-radius: inherit;
   border: 2px dashed var(--mj-brand-primary);
-  background: color-mix(in srgb, var(--mj-brand-primary) 10%, var(--mj-bg-surface));
+  background: color-mix(in srgb, var(--mj-bg-surface) 82%, transparent);
+  backdrop-filter: blur(2px);
   pointer-events: none;
 }
 

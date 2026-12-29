@@ -826,9 +826,9 @@ export class MJInboxComposeModalController {
       this.draft.Attachments.some((a) => a.SizeBytes > nextCaps.MaxAttachmentSizeBytes)
     ) {
       this.attachmentErrorMessage = check.BlockingReason;
-      this.errorMessage = check.BlockingReason;
+      this.errorMessage = null;
     } else if (unbacked.length > 0) {
-      this.attachmentErrorMessage = check.BlockingReason;
+      this.attachmentErrorMessage = null;
       this.errorMessage = check.BlockingReason;
     }
   }
@@ -837,7 +837,7 @@ export class MJInboxComposeModalController {
     const host = this.errorHostEl;
     if (!host) return;
     ClearEl(host);
-    if (!this.errorMessage) return;
+    if (!this.errorMessage || this.errorMessage === this.attachmentErrorMessage) return;
     const errEl = CreateEl(doc, 'div', 'mj-inbox-preflight', this.errorMessage);
     errEl.dataset['testid'] = 'inbox-compose-error';
     host.appendChild(errEl);
@@ -963,7 +963,6 @@ export class MJInboxComposeModalController {
         );
         if (check.Valid === false) {
           this.attachmentErrorMessage = check.ErrorMessage;
-          this.errorMessage = check.ErrorMessage;
           this.Render();
           continue;
         }
@@ -1040,6 +1039,7 @@ export class MJInboxComposeModalController {
       this.autocompleteState[role].IsDismissed = false;
       this.autocompleteState[role].ActiveIndex = 0;
       this.autocompleteState[role].HasExplicitSelection = false;
+      this.autocompleteState[role].SelectedAddressKey = null;
       if (this.errorMessage) {
         this.errorMessage = null;
         this.renderErrorInPlace(doc);

@@ -24,6 +24,8 @@ export interface RecipientAutocompleteState {
   IsDismissed: boolean;
   /** True only after the user explicitly navigated suggestions via ArrowDown/ArrowUp. */
   HasExplicitSelection: boolean;
+  /** Normalized address of the user's keyboard-selected candidate so async reranking preserves intent. */
+  SelectedAddressKey: string | null;
 }
 
 /** Create a clean initial {@link RecipientAutocompleteState}. */
@@ -33,6 +35,7 @@ export function CreateRecipientAutocompleteState(): RecipientAutocompleteState {
     VisibleMatches: [],
     IsDismissed: false,
     HasExplicitSelection: false,
+    SelectedAddressKey: null,
   };
 }
 
@@ -47,6 +50,7 @@ export function ResetRecipientAutocompleteState(
   state.ActiveIndex = -1;
   state.IsDismissed = markDismissed;
   state.HasExplicitSelection = false;
+  state.SelectedAddressKey = null;
   if (inputEl && listboxId) {
     updateInputAria(inputEl, false, listboxId, null);
   } else if (inputEl) {
@@ -86,13 +90,28 @@ export function RenderRecipientAutocompleteList(
   }
 
   State.VisibleMatches = [...Matches];
-  if (State.ActiveIndex >= Matches.length) {
-    State.ActiveIndex = 0;
-    State.HasExplicitSelection = false;
-  }
-  if (State.ActiveIndex < 0) {
-    State.ActiveIndex = 0;
-    State.HasExplicitSelection = false;
+  if (State.HasExplicitSelection && State.SelectedAddressKey) {
+    const preservedIdx = Matches.findIndex(
+      (c) => c.Address.trim().toLowerCase() === State.SelectedAddressKey,
+    );
+    if (preservedIdx >= 0) {
+      State.ActiveIndex = preservedIdx;
+    } else {
+      State.ActiveIndex = 0;
+      State.HasExplicitSelection = false;
+      State.SelectedAddressKey = null;
+    }
+  } else {
+    if (State.ActiveIndex >= Matches.length) {
+      State.ActiveIndex = 0;
+      State.HasExplicitSelection = false;
+      State.SelectedAddressKey = null;
+    }
+    if (State.ActiveIndex < 0) {
+      State.ActiveIndex = 0;
+      State.HasExplicitSelection = false;
+      State.SelectedAddressKey = null;
+    }
   }
 
   const list = CreateEl(doc, 'div', 'mj-inbox-recipient-suggestions');
@@ -109,6 +128,7 @@ export function RenderRecipientAutocompleteList(
     Listeners.Add(btn, 'mouseenter', () => {
       if (State.ActiveIndex !== i) {
         State.ActiveIndex = i;
+        State.SelectedAddressKey = candidate.Address.trim().toLowerCase();
         syncActiveOptionHighlight(list, InputEl, i, options.ListboxId);
       }
     });
@@ -160,6 +180,8 @@ export function HandleRecipientAutocompleteKeyDown(
     keyEvt.preventDefault();
     state.ActiveIndex = state.ActiveIndex < 0 ? 0 : (state.ActiveIndex + 1) % count;
     state.HasExplicitSelection = true;
+    state.SelectedAddressKey =
+      state.VisibleMatches[state.ActiveIndex]?.Address.trim().toLowerCase() ?? null;
     syncActiveOptionHighlight(listEl, inputEl, state.ActiveIndex, listboxId, true);
     return true;
   }
@@ -167,6 +189,8 @@ export function HandleRecipientAutocompleteKeyDown(
     keyEvt.preventDefault();
     state.ActiveIndex = state.ActiveIndex <= 0 ? count - 1 : state.ActiveIndex - 1;
     state.HasExplicitSelection = true;
+    state.SelectedAddressKey =
+      state.VisibleMatches[state.ActiveIndex]?.Address.trim().toLowerCase() ?? null;
     syncActiveOptionHighlight(listEl, inputEl, state.ActiveIndex, listboxId, true);
     return true;
   }
