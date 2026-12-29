@@ -9,6 +9,7 @@
         [artifactId]="ActiveArtifactId"
         [Provider]="Provider"
         [VersionNumber]="ActiveVersionNumber"
+        [NavigationAnchor]="ActiveNavigationAnchor"
         [CurrentUser]="EffectiveUser"
         [EnvironmentId]="EffectiveEnvironmentId"
         [ViewContext]="SelectedCollectionId ? 'collection' : null"
@@ -407,6 +408,15 @@
               <button
                 type="button"
                 class="cat-chip"
+                [class.active]="CategoryFilter === 'diagrams'"
+                (click)="SetCategoryFilter('diagrams')"
+                data-testid="library-category-diagrams"
+              >
+                <i class="fa-solid fa-shapes"></i> Diagrams
+              </button>
+              <button
+                type="button"
+                class="cat-chip"
                 [class.active]="CategoryFilter === 'interactive'"
                 (click)="SetCategoryFilter('interactive')"
               >
@@ -488,6 +498,7 @@
                     [artifactId]="ActiveArtifactId"
                     [Provider]="Provider"
                     [VersionNumber]="ActiveVersionNumber"
+                    [NavigationAnchor]="ActiveNavigationAnchor"
                     [CurrentUser]="EffectiveUser"
                     [EnvironmentId]="EffectiveEnvironmentId"
                     [ViewContext]="SelectedCollectionId ? 'collection' : null"
@@ -573,6 +584,21 @@
                       <div class="starter-meta">
                         <div class="starter-name">Presentation</div>
                         <div class="starter-desc">16:9 structured slides & live KPIs</div>
+                      </div>
+                    </button>
+
+                    <button
+                      type="button"
+                      class="starter-card"
+                      (click)="OpenCreateBlankDialog('diagram')"
+                      data-testid="hub-starter-diagram"
+                    >
+                      <div class="starter-glyph tone-diagram">
+                        <i class="fa-solid fa-shapes"></i>
+                      </div>
+                      <div class="starter-meta">
+                        <div class="starter-name">Diagram</div>
+                        <div class="starter-desc">Multi-page stencils, connectors & live cards</div>
                       </div>
                     </button>
 
@@ -1151,6 +1177,13 @@
                     <div class="mini-slide-col"></div>
                     <div class="mini-slide-col accent"></div>
                   </div>
+                </div>
+              }
+              @case ('diagrams') {
+                <div class="mini-diagram-stage" aria-hidden="true">
+                  <span class="mini-diagram-node"></span>
+                  <span class="mini-diagram-edge"></span>
+                  <span class="mini-diagram-node accent"></span>
                 </div>
               }
               @default {

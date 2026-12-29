@@ -1625,7 +1625,7 @@ import {
     VoyageReRanker,
 } from '@memberjunction/search-engine';
 
-// @memberjunction/ai-agents (78 classes)
+// @memberjunction/ai-agents (79 classes)
 import {
     AISkillExportMarkdownServerOperation,
     AISkillImportMarkdownServerOperation,
@@ -1652,6 +1652,7 @@ import {
     ClientToolsStepHandler,
     DataSnapshotToolLibrary,
     DecisionStepHandler,
+    DiagramToolLibrary,
     DocumentToolLibrary,
     DocxToolLibrary,
     DuplicateReasoningAgentProvider,
@@ -3845,6 +3846,7 @@ const CLASS_REGISTRATIONS_5: any[] = [
     ClientToolsStepHandler,
     DataSnapshotToolLibrary,
     DecisionStepHandler,
+    DiagramToolLibrary,
     DocumentToolLibrary,
     DocxToolLibrary,
     DuplicateReasoningAgentProvider,
@@ -3861,11 +3863,11 @@ const CLASS_REGISTRATIONS_5: any[] = [
     InteractiveComponentChannelServer,
     JSONToolLibrary,
     LimitsGetDiagnosticsServerOperation,
-    LimitsPauseRunServerOperation,
 ];
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 const CLASS_REGISTRATIONS_6: any[] = [
+    LimitsPauseRunServerOperation,
     LimitsResumePausedRunServerOperation,
     LoopAgentType,
     MJAIAgentRequestEntityServer,
@@ -4065,11 +4067,11 @@ const CLASS_REGISTRATIONS_6: any[] = [
     MJAIAgentTypeEntityServer,
     MJAIAgentUserPolicyCommunicationChannelEntityServer,
     MJAIAgentUserPolicyEntityServer,
-    MJAIBridgeAgentIdentityEntityServer,
 ];
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 const CLASS_REGISTRATIONS_7: any[] = [
+    MJAIBridgeAgentIdentityEntityServer,
     MJAIBridgeProviderChannelEntityServer,
     MJAIBridgeProviderEntityServer,
     MJAIPromptEntityServer,
@@ -4269,11 +4271,11 @@ const CLASS_REGISTRATIONS_7: any[] = [
     PredictiveStudioTrainModelAction,
     PredictiveStudioTrainModelServerOperation,
     PredictiveStudioWithdrawScoringBindingServerOperation,
-    ProfilePredictionTargetAction,
 ];
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 const CLASS_REGISTRATIONS_8: any[] = [
+    ProfilePredictionTargetAction,
     IntegrationTestDriver,
     AssignLearningPathAction,
     AuthorizationHeldPredicate,
@@ -4473,11 +4475,11 @@ const CLASS_REGISTRATIONS_8: any[] = [
     PDFExtractorAction,
     ParallelExecuteAction,
     PasswordStrengthAction,
-    PerplexitySearchAction,
 ];
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 const CLASS_REGISTRATIONS_9: any[] = [
+    PerplexitySearchAction,
     PostalCodeLookupAction,
     PrepareOutboundCallBriefAction,
     PreviewDocumentAction,
@@ -4677,11 +4679,11 @@ const CLASS_REGISTRATIONS_9: any[] = [
     CommsSimulateComplianceGateServerOperation,
     CommsTransitionPrincipalPreferenceServerOperation,
     CommsVerifySendingDomainServerOperation,
-    CommunicationSubscriptionRenewalDriver,
 ];
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 const CLASS_REGISTRATIONS_10: any[] = [
+    CommunicationSubscriptionRenewalDriver,
     CreateGuestShareLinkServerOperation,
     CreatePageFromBriefAction,
     EngagementIngestWorkHandler,
@@ -4745,7 +4747,7 @@ export const CLASS_REGISTRATIONS: any[] = [
 export const CLASS_REGISTRATIONS_MANIFEST_LOADED = true;
 
 /** Total @RegisterClass decorated classes discovered in dependency tree */
-export const CLASS_REGISTRATIONS_COUNT = 2042;
+export const CLASS_REGISTRATIONS_COUNT = 2043;
 
 /** Packages imported by this manifest */
 export const CLASS_REGISTRATIONS_PACKAGES = [

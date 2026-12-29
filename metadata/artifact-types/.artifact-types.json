@@ -96,6 +96,30 @@
   },
   {
     "fields": {
+      "Name": "Diagram",
+      "Description": "Collaborative diagrams with pages, shapes, connectors, data cards and visual review.",
+      "ParentID": "@lookup:MJ: Artifact Types.Name=JSON",
+      "ContentType": "application/vnd.mj.diagram+json",
+      "ContentCategory": "Text",
+      "DriverClass": "DiagramArtifactViewerPlugin",
+      "ToolLibraryClass": "DiagramToolLibrary",
+      "Icon": "fa-solid fa-shapes",
+      "IsEnabled": true,
+      "ExtractRules": "@file:extract-rules/diagram-artifact.json",
+      "Configuration": {
+        "Thumbnail": {
+          "Enabled": true,
+          "Mode": "Structural",
+          "MaskLiveDataBlocks": true
+        }
+      }
+    },
+    "primaryKey": {
+      "ID": "09FC9968-3B68-4266-98C8-D55E79A62885"
+    }
+  },
+  {
+    "fields": {
       "Name": "Report",
       "Description": "Interactive Report",
       "ParentID": null,
@@ -550,12 +574,19 @@
     "fields": {
       "Name": "Workflow",
       "Description": "Collaborative Flow workflow draft with steps, paths, triggers and sample references.",
-      "ParentID": null,
+      "ParentID": "@lookup:MJ: Artifact Types.Name=Diagram",
       "DriverClass": "WorkflowArtifactViewerPlugin",
       "ToolLibraryClass": "WorkflowToolLibrary",
       "ContentType": "application/json",
       "IsEnabled": true,
-      "Icon": "fa-solid fa-diagram-project"
+      "Icon": "fa-solid fa-diagram-project",
+      "Configuration": {
+        "Thumbnail": {
+          "Enabled": true,
+          "Mode": "Structural",
+          "MaskLiveDataBlocks": true
+        }
+      }
     },
     "primaryKey": {
       "ID": "F79C8599-A2F6-4AC4-B5CF-A58DB3FFD232"

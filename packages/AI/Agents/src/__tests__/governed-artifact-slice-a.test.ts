@@ -45,8 +45,8 @@ class SpyToolLibrary extends BaseArtifactToolLibrary {
 
     protected override getSubclassToolList(): ArtifactToolDefinition[] {
         return [
-            { name: 'clear_range', description: 'clear range', inputSchema: { type: 'object', properties: {} } },
-            { name: 'custom_probe', description: 'custom probe', inputSchema: { type: 'object', properties: {} } },
+            { name: 'clear_range', description: 'clear range', inputSchema: { type: 'object', properties: {} }, Mutates: true, Permission: 'edit' },
+            { name: 'custom_probe', description: 'custom probe', inputSchema: { type: 'object', properties: {} }, Mutates: false, Permission: 'read' },
         ];
     }
 
@@ -367,7 +367,7 @@ describe('SLICE A governed artifact security, concurrency, discovery & realtime 
             provider: provider as IMetadataProvider,
             contextUser: actor,
             artifactId: ART_ID,
-            tool: 'custom_probe',
+            tool: 'clear_range',
             input: {},
         });
         expect(failCommitOutcome.success).toBe(false);
@@ -434,6 +434,9 @@ describe('SLICE A governed artifact security, concurrency, discovery & realtime 
 
         vi.spyOn(GovernedArtifactService.Instance, 'ResolveLibrary').mockReturnValue(
             new (class extends BaseArtifactToolLibrary {
+                protected override getSubclassToolList(): ArtifactToolDefinition[] {
+                    return [{ name: 'write_cells', description: 'write cells', inputSchema: { type: 'object', properties: {} }, Mutates: true, Permission: 'edit' }];
+                }
                 protected override async invokeSubclassTool(): Promise<ArtifactToolResult> {
                     return {
                         success: true,
@@ -680,6 +683,9 @@ describe('SLICE A governed artifact security, concurrency, discovery & realtime 
         });
         vi.spyOn(GovernedArtifactService.Instance, 'ResolveLibrary').mockReturnValue(
             new (class extends BaseArtifactToolLibrary {
+                protected override getSubclassToolList(): ArtifactToolDefinition[] {
+                    return [{ name: 'custom_probe', description: 'custom probe', inputSchema: { type: 'object', properties: {} }, Mutates: false, Permission: 'read' }];
+                }
                 protected override async invokeSubclassTool(): Promise<ArtifactToolResult> {
                     return { success: false, data: null, errorMessage: 'boom' };
                 }
@@ -775,7 +781,7 @@ describe('SLICE A governed artifact security, concurrency, discovery & realtime 
             provider: conflictProvider as IMetadataProvider,
             contextUser: actor,
             artifactId: ART_ID,
-            tool: 'custom_probe',
+            tool: 'clear_range',
             input: {},
         });
         expect(conflictRes.success).toBe(false);
@@ -798,6 +804,9 @@ describe('SLICE A governed artifact security, concurrency, discovery & realtime 
         const editedJson = SpreadsheetEngine.Instance.SerializeWorkbook(editedWb);
         vi.spyOn(GovernedArtifactService.Instance, 'ResolveLibrary').mockReturnValue(
             new (class extends BaseArtifactToolLibrary {
+                protected override getSubclassToolList(): ArtifactToolDefinition[] {
+                    return [{ name: 'write_cells', description: 'write cells', inputSchema: { type: 'object', properties: {} }, Mutates: true, Permission: 'edit' }];
+                }
                 protected override async invokeSubclassTool(): Promise<ArtifactToolResult> {
                     return { success: true, data: { updatedContent: editedJson } };
                 }
@@ -912,7 +921,7 @@ describe('SLICE A governed artifact security, concurrency, discovery & realtime 
             provider: textProvider as IMetadataProvider,
             contextUser: actor,
             artifactId: ART_ID,
-            tool: 'custom_probe',
+            tool: 'clear_range',
             input: {},
         });
         expect(saveFailRes.success).toBe(false);
@@ -935,7 +944,7 @@ describe('SLICE A governed artifact security, concurrency, discovery & realtime 
             provider: textProvider as IMetadataProvider,
             contextUser: actor,
             artifactId: ART_ID,
-            tool: 'custom_probe',
+            tool: 'clear_range',
             input: {},
         });
         expect(commitThrowRes.success).toBe(false);
@@ -962,7 +971,7 @@ describe('SLICE A governed artifact security, concurrency, discovery & realtime 
             provider: textProvider as IMetadataProvider,
             contextUser: actor,
             artifactId: ART_ID,
-            tool: 'custom_probe',
+            tool: 'clear_range',
             input: {},
         });
         expect(commitRejectRes.success).toBe(false);

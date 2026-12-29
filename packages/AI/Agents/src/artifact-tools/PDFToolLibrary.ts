@@ -75,7 +75,7 @@ export class PDFToolLibrary extends BaseArtifactToolLibrary {
       {
         name: 'get_page_count',
         description: 'Returns the total number of pages in the PDF.',
-        inputSchema: { type: 'object', properties: {}, required: [] },
+        inputSchema: { type: 'object', properties: {}, required: [] }, Mutates: false, Permission: 'read',
       },
       {
         name: 'get_text',
@@ -87,7 +87,7 @@ export class PDFToolLibrary extends BaseArtifactToolLibrary {
             endPage: { type: 'number', description: '1-based end page (inclusive)' },
           },
           required: [],
-        },
+        }, Mutates: false, Permission: 'read',
       },
       {
         name: 'search_text',
@@ -98,12 +98,12 @@ export class PDFToolLibrary extends BaseArtifactToolLibrary {
             query: { type: 'string', description: 'Search string' },
           },
           required: ['query'],
-        },
+        }, Mutates: false, Permission: 'read',
       },
       {
         name: 'get_metadata',
         description: 'Returns PDF metadata (title, author, subject, creator, creationDate, pageCount).',
-        inputSchema: { type: 'object', properties: {}, required: [] },
+        inputSchema: { type: 'object', properties: {}, required: [] }, Mutates: false, Permission: 'read',
       },
     ];
   }
@@ -114,7 +114,7 @@ export class PDFToolLibrary extends BaseArtifactToolLibrary {
     return {
       name: 'get_full',
       description: 'Returns all text from every page concatenated. Use get_text for page-range slices or search_text to locate content first.',
-      inputSchema: { type: 'object', properties: {}, required: [] },
+      inputSchema: { type: 'object', properties: {}, required: [] }, Mutates: false, Permission: 'read',
     };
   }
 

@@ -139,17 +139,19 @@ export const SLIDE_DESIGN_TOOLS: ArtifactToolDefinition[] = [
     {
         name: 'analyze_deck_design',
         description: 'Inspect deck pacing, composition and per-slide content density without changing the presentation.',
-        inputSchema: { type: 'object', properties: {} },
+        inputSchema: { type: 'object', properties: {} }, Mutates: false, Permission: 'read',
     },
     {
         name: 'split_slide',
         description: 'Split an over-budget slide at a semantic boundary, or paginate its table. Retain all content.',
         inputSchema: repairSchema,
+            Mutates: true, Permission: 'edit',
     },
     {
         name: 'move_detail_to_notes',
         description: 'Keep the leading point on the slide and append supporting detail to the existing speaker notes.',
         inputSchema: repairSchema,
+            Mutates: true, Permission: 'edit',
     },
 ];
 
