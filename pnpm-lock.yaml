@@ -5123,6 +5123,9 @@ importers:
       '@memberjunction/global':
         specifier: 6.3.0-edge.7
         version: link:../../../MJGlobal
+      '@memberjunction/ng-auth-services':
+        specifier: 6.3.0-edge.7
+        version: link:../../Generic/auth-services
       golden-layout:
         specifier: ^2.6.0
         version: 2.6.0
