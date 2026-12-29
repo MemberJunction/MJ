@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest';
-import { ComputeActiveCueIndex, ResolveCueEndMs } from '../lib/media-player/cue-utils';
+import { ComputeActiveCueIndex, ParseWebVttToCues, ResolveCueEndMs } from '../lib/media-player/cue-utils';
 import { MediaTranscriptCue } from '../lib/media-player.types';
 
 const cues: MediaTranscriptCue[] = [
@@ -57,5 +57,43 @@ describe('resolveCueEndMs', () => {
 
   it('returns +Infinity for the last EndMs-absent cue', () => {
     expect(ResolveCueEndMs(cues, 3)).toBe(Number.POSITIVE_INFINITY);
+  });
+});
+
+describe('ParseWebVttToCues', () => {
+  it('parses WebVTT timestamps, voice tags, and multi-line captions into transcript cues', () => {
+    const vtt = [
+      'WEBVTT',
+      '',
+      'cue-1',
+      '00:00:00.500 --> 00:00:03.250 align:start',
+      '<v Host>Welcome to Q3 revenue review.',
+      '',
+      '00:03.500 --> 00:08.000',
+      'Enterprise ARR grew',
+      '<b>28% year over year.</b>',
+    ].join('\n');
+
+    const parsed = ParseWebVttToCues(vtt);
+    expect(parsed).toHaveLength(2);
+    expect(parsed[0]).toEqual({
+      Id: 'cue-1',
+      StartMs: 500,
+      EndMs: 3250,
+      SpeakerLabel: 'Host',
+      Text: 'Welcome to Q3 revenue review.',
+    });
+    expect(parsed[1]).toEqual({
+      Id: 'vtt-cue-2',
+      StartMs: 3500,
+      EndMs: 8000,
+      Text: 'Enterprise ARR grew 28% year over year.',
+    });
+  });
+
+  it('returns empty array for blank or non-WebVTT text', () => {
+    expect(ParseWebVttToCues('')).toEqual([]);
+    expect(ParseWebVttToCues(null)).toEqual([]);
+    expect(ParseWebVttToCues('plain text without timestamps')).toEqual([]);
   });
 });

@@ -3863,6 +3863,10 @@ importers:
         version: 5.9.3
 
   packages/AI/VideoStudio/Core:
+    dependencies:
+      '@memberjunction/artifacts-core':
+        specifier: 6.3.0-edge.7
+        version: link:../../../UI/artifacts-core
     devDependencies:
       '@types/node':
         specifier: 24.10.11
@@ -3906,6 +3910,9 @@ importers:
       '@memberjunction/aiengine':
         specifier: 6.3.0-edge.7
         version: link:../../Engine
+      '@memberjunction/artifacts-core':
+        specifier: 6.3.0-edge.7
+        version: link:../../../UI/artifacts-core
       '@memberjunction/core':
         specifier: 6.3.0-edge.7
         version: link:../../../MJCore
@@ -16200,6 +16207,9 @@ importers:
       '@memberjunction/api-keys':
         specifier: 6.3.0-edge.7
         version: link:../APIKeys/Engine
+      '@memberjunction/artifacts-core':
+        specifier: 6.3.0-edge.7
+        version: link:../UI/artifacts-core
       '@memberjunction/auth-providers':
         specifier: 6.3.0-edge.7
         version: link:../AuthProviders
@@ -19966,6 +19976,9 @@ importers:
       '@memberjunction/archiving-engine':
         specifier: 6.3.0-edge.7
         version: link:../../Archiving/Engine
+      '@memberjunction/artifacts-core':
+        specifier: 6.3.0-edge.7
+        version: link:../../UI/artifacts-core
       '@memberjunction/auth-providers':
         specifier: 6.3.0-edge.7
         version: link:../../AuthProviders

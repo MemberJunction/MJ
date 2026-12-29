@@ -3,7 +3,7 @@
     <mj-page-header
       Title="Productions"
       Icon="fa-solid fa-clapperboard"
-      Subtitle="Browse, preview, and iterate on video productions"
+      Subtitle="Browse, preview, and iterate on video, audio, and image productions"
       data-mj-tour-anchor="video.productions-header"
     >
     <div meta>
@@ -152,7 +152,7 @@
                       />
                     } @else {
                       <div class="vs-production-poster-placeholder">
-                        <i class="fa-solid fa-film" aria-hidden="true"></i>
+                        <i [class]="MediaKindIcon(item.MediaKind)" aria-hidden="true"></i>
                       </div>
                     }
 
@@ -163,6 +163,15 @@
                     >
                       {{ item.Status }}
                     </mj-video-badge>
+
+                    <span
+                      class="vs-production-poster__kind"
+                      [attr.data-media-kind]="item.MediaKind || 'video'"
+                      data-testid="production-media-kind-badge"
+                    >
+                      <i [class]="MediaKindIcon(item.MediaKind)" aria-hidden="true"></i>
+                      <span>{{ MediaKindLabel(item.MediaKind) }}</span>
+                    </span>
 
                     @if (item.DurationSeconds !== null) {
                       <span class="vs-production-duration">
@@ -320,12 +329,43 @@
                       ></mj-empty-state>
                     </div>
                   } @else if (SelectedVersionEntity) {
-                    <mj-video-production-viewer
+                    @if (StudioSaveError) {
+                      <mj-alert
+                        [Variant]="StudioSaveConflictVersionNumber !== null ? 'warning' : 'error'"
+                        data-testid="production-save-error"
+                      >
+                        <div class="vs-save-error-row">
+                          <span>{{ StudioSaveError }}</span>
+                          @if (StudioSaveConflictVersionNumber !== null) {
+                            <button
+                              type="button"
+                              mjButton
+                              Size="sm"
+                              Variant="outline"
+                              data-testid="production-save-conflict-reload-btn"
+                              (click)="ReloadAfterStudioSaveConflict()"
+                            >
+                              <i class="fa-solid fa-rotate" aria-hidden="true"></i>
+                              <span>Reload v{{ StudioSaveConflictVersionNumber }}</span>
+                            </button>
+                          }
+                        </div>
+                      </mj-alert>
+                    }
+                    <mj-media-studio
                       data-testid="production-overview-viewer"
-                      [artifactVersion]="SelectedVersionEntity"
+                      [ArtifactVersion]="SelectedVersionEntity"
+                      [ArtifactTypeName]="SelectedProduction.ArtifactTypeName || null"
                       [Provider]="ProviderToUse"
                       [BrandKitName]="SelectedProduction.BrandKitName"
-                    ></mj-video-production-viewer>
+                      [Readonly]="!CanEditSelected"
+                      [ShowOpenInStudioButton]="false"
+                      [EnvironmentID]="EnvironmentId"
+                      [CanRunGeneration]="CanRunStudioGeneration"
+                      (ContentCommitted)="OnStudioContentCommitted($event)"
+                      (GenerationRequested)="OnStudioGenerationRequested($event)"
+                      (Published)="OnStudioPublished($event)"
+                    ></mj-media-studio>
                   }
                 </div>
               </div>

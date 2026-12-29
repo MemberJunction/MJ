@@ -13,6 +13,12 @@ vi.mock('type-graphql', () => {
     return {
         Resolver: noopDecorator,
         Query: noopDecorator,
+        Mutation: noopDecorator,
+        InputType: noopDecorator,
+        ObjectType: noopDecorator,
+        Field: noopDecorator,
+        Int: 'Int',
+        Float: 'Float',
         Arg: noopDecorator,
         Ctx: noopDecorator,
     };

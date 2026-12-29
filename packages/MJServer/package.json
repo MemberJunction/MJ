@@ -133,6 +133,7 @@
     "@memberjunction/ai-vectors-pinecone": "6.3.0-edge.7",
     "@memberjunction/aiengine": "6.3.0-edge.7",
     "@memberjunction/api-keys": "6.3.0-edge.7",
+    "@memberjunction/artifacts-core": "6.3.0-edge.7",
     "@memberjunction/auth-providers": "6.3.0-edge.7",
     "@memberjunction/clustering-engine": "6.3.0-edge.7",
     "@memberjunction/codegen-lib": "6.3.0-edge.7",

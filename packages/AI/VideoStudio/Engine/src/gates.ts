@@ -1020,17 +1020,78 @@ function clearRenderEvidenceOnSpec(spec: Partial<VideoGenerationSpec>): void {
 }
 
 /**
+ * Optional scoping controls for {@link ClearStaleEvidence} allowing targeted beat or slot edits
+ * to invalidate only affected outputs without wiping untouched per-beat slotted modules.
+ */
+export interface ClearStaleEvidenceOptions {
+    /**
+     * When provided alongside `MediaExtensions.SlottedModulesById`, removes only the listed beats'
+     * slotted module files from `Output.Source[fmt].Files` while preserving untouched beat modules.
+     */
+    ChangedBeatKeys?: ReadonlyArray<string>;
+    /**
+     * When `true` (deterministic human/agent slot edit), preserves `G2` approval and all
+     * `Output.Source` beat modules while clearing only rendered media/stills (`G3`, `G4`,
+     * `Videos`, `ContactSheetFileIDs`, `PosterFileID`, `RenderMetadata`).
+     */
+    SlotEditOnly?: boolean;
+}
+
+function clearChangedBeatModuleFiles(
+    spec: Partial<VideoGenerationSpec>,
+    changedBeatKeys: ReadonlyArray<string>,
+): boolean {
+    const modulesById = spec.MediaExtensions?.SlottedModulesById;
+    if (!modulesById || Object.keys(modulesById).length === 0 || !spec.Output?.Source) {
+        return false;
+    }
+
+    const changedSet = new Set(changedBeatKeys.map((k) => k.trim()).filter((k) => k.length > 0));
+    if (changedSet.size === 0) {
+        return false;
+    }
+
+    const filesToRemove = new Set<string>();
+    for (const mod of Object.values(modulesById)) {
+        if (mod && changedSet.has(mod.BeatKey.trim()) && mod.EntryFile?.trim()) {
+            filesToRemove.add(mod.EntryFile.trim());
+        }
+    }
+
+    for (const source of Object.values(spec.Output.Source)) {
+        if (!source?.Files) {
+            continue;
+        }
+        for (const filePath of filesToRemove) {
+            delete source.Files[filePath];
+        }
+    }
+    return true;
+}
+
+/**
  * Clears downstream approvals, compositions, and/or render evidence invalidated when an earlier
  * stage re-runs. Mutates `spec` in place and returns it.
+ *
+ * When `options.SlotEditOnly` is `true` or `options.ChangedBeatKeys` targets specific slotted
+ * beats, preserves untouched beat modules in `Output.Source` so human copy/KPI edits re-render
+ * without wiping unaffected compositions.
  */
 export function ClearStaleEvidence<T extends Partial<VideoGenerationSpec>>(
     stageName: string,
     spec: T,
+    options?: ClearStaleEvidenceOptions,
 ): T {
     if (!spec) {
         return spec;
     }
+    if (options?.SlotEditOnly) {
+        clearRenderEvidenceOnSpec(spec);
+        return spec;
+    }
+
     const stage = NormalizeStageName(stageName);
+    const hasScopedBeats = Array.isArray(options?.ChangedBeatKeys) && options.ChangedBeatKeys.length > 0;
 
     if (stage === 'Director' || stage === 'Art Director' || stage === 'Storyboard') {
         if (Array.isArray(spec.Review?.Gates)) {
@@ -1039,13 +1100,22 @@ export function ClearStaleEvidence<T extends Partial<VideoGenerationSpec>>(
             );
         }
         if (spec.Output) {
-            delete spec.Output.Source;
+            const preservedUntouched =
+                stage === 'Storyboard' &&
+                hasScopedBeats &&
+                clearChangedBeatModuleFiles(spec, options!.ChangedBeatKeys!);
+            if (!preservedUntouched) {
+                delete spec.Output.Source;
+            }
         }
         clearRenderEvidenceOnSpec(spec);
         return spec;
     }
 
     if (stage === 'Pre-Production' || stage === 'Motion Engineer') {
+        if (stage === 'Motion Engineer' && hasScopedBeats) {
+            clearChangedBeatModuleFiles(spec, options!.ChangedBeatKeys!);
+        }
         clearRenderEvidenceOnSpec(spec);
         return spec;
     }

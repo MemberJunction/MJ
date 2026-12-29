@@ -1705,13 +1705,15 @@ describe('recordAccessTemplateCompiler', () => {
             BuildSlice4CoreFilterOutputs: () => Promise<{
                 conversationRlsTargetsContent: string;
                 artifactFileContent: string;
+                artifactRenditionsContent: string;
                 corePgContent: string;
                 itFilterContent: string;
-                stats: { artifactFilterCount: number; templateCount: number };
+                stats: { artifactFilterCount: number; artifactRenditionFilterCount: number; templateCount: number };
             }>;
         };
         const outputs = await genMod.BuildSlice4CoreFilterOutputs();
         expect(outputs.stats.artifactFilterCount).toBe(24);
+        expect(outputs.stats.artifactRenditionFilterCount).toBe(1);
         expect(outputs.stats.templateCount).toBe(8);
 
         const convOutput = JSON.parse(outputs.artifactFileContent) as Array<{ fields: Record<string, string> }>;
@@ -1754,6 +1756,9 @@ describe('recordAccessTemplateCompiler', () => {
         expect(normJson(fs.readFileSync(path.join(filterDir, '.artifact-file-rls-filters.json'), 'utf8'))).toBe(
             normJson(outputs.artifactFileContent)
         );
+        expect(normJson(fs.readFileSync(path.join(filterDir, '.artifact-renditions-rls-filters.json'), 'utf8'))).toBe(
+            normJson(outputs.artifactRenditionsContent)
+        );
         expect(normJson(fs.readFileSync(path.join(filterDir, '.core-pg-rls-variants.json'), 'utf8'))).toBe(
             normJson(outputs.corePgContent)
         );
@@ -1791,23 +1796,51 @@ describe('recordAccessTemplateCompiler', () => {
                 Perms: ReadonlyArray<readonly [string, string, string]>;
             }>;
         };
-        const snapEntities = snapMod.CORE_ENTITY_SNAPSHOT.map((s) =>
-            buildEntity({
+        const extraCols = new Map<string, string[]>([
+            ['conversation', ['LinkedRecordUUID']],
+            ['artifact', ['DelegateRecordUUID']],
+            ['recordartifact', ['RecordUUID']],
+            ['fileentityrecordlink', ['RecordUUID']],
+            ['collectionartifact', ['ArtifactID']],
+        ]);
+        const snapEntities = snapMod.CORE_ENTITY_SNAPSHOT.map((s) => {
+            const fields = s.Fields.map(([Name, Type, IsPrimaryKey, IsVirtual]) => ({
+                Name,
+                Type,
+                IsPrimaryKey: IsPrimaryKey === 1,
+                IsVirtual: IsVirtual === 1,
+            }));
+            for (const col of extraCols.get(s.BaseTable.toLowerCase()) ?? []) {
+                if (!fields.some((f) => f.Name === col)) {
+                    fields.push({ Name: col, Type: 'uniqueidentifier', IsPrimaryKey: false, IsVirtual: false });
+                }
+            }
+            return buildEntity({
                 ID: s.ID,
                 Name: s.Name,
                 SchemaName: s.SchemaName,
                 BaseTable: s.BaseTable,
                 BaseView: s.BaseView ?? `vw${s.BaseTable}s`,
-                Fields: s.Fields.map(([Name, Type, IsPrimaryKey, IsVirtual]) => ({
-                    Name,
-                    Type,
-                    IsPrimaryKey: IsPrimaryKey === 1,
-                    IsVirtual: IsVirtual === 1,
-                })),
-            })
-        );
+                Fields: fields,
+            });
+        });
         const snapBaseTables = new Set(snapEntities.map((e) => e.BaseTable.toLowerCase()));
         const baseCatEntities = buildCatalogEntities().filter((e) => !snapBaseTables.has(e.BaseTable.toLowerCase()));
+        if (!snapBaseTables.has('mlmodelscoringbinding')) {
+            baseCatEntities.push(
+                buildEntity({
+                    ID: '00000000-0000-4000-8000-000000000009',
+                    Name: 'MJ: ML Model Scoring Bindings',
+                    SchemaName: '__mj',
+                    BaseTable: 'MLModelScoringBinding',
+                    BaseView: 'vwMLModelScoringBindings',
+                    Fields: [
+                        { Name: 'ID', Type: 'uniqueidentifier', IsPrimaryKey: true, IsVirtual: false },
+                        { Name: 'ViewAuthorizationID', Type: 'uniqueidentifier', IsPrimaryKey: false, IsVirtual: false },
+                    ],
+                })
+            );
+        }
         const snapCatalog = BuildRLSFilterCatalogFromMetadata([...snapEntities, ...baseCatEntities]);
         const tnByFilterId = new Map<string, EntityInfo[]>();
         for (const s of snapMod.CORE_ENTITY_SNAPSHOT) {
@@ -1956,4 +1989,157 @@ describe('recordAccessTemplateCompiler', () => {
         expect(strictWrite.SqlServerFilterText).toContain('[ep_op].[CanUpdate] = 1');
         expect(strictWrite.PostgresFilterText).toContain('ep_op."CanUpdate" = TRUE');
     });
+
+    it('keeps UI: Accessible Artifact Renditions in exact collection, containment, and delegate parity with UI: Accessible Artifact Versions across SQL Server and PostgreSQL (F-3)', async () => {
+        const repoRoot = path.resolve(__dirname, '../../../..');
+        const filterDir = path.join(repoRoot, 'metadata/row-level-security-filters');
+
+        const artifactFileFilters = JSON.parse(
+            fs.readFileSync(path.join(filterDir, '.artifact-file-rls-filters.json'), 'utf8')
+        ) as Array<{ fields: { Name: string; FilterText: string; PlatformVariants: string }; primaryKey: { ID: string } }>;
+        const renditionFilters = JSON.parse(
+            fs.readFileSync(path.join(filterDir, '.artifact-renditions-rls-filters.json'), 'utf8')
+        ) as Array<{ fields: { Name: string; FilterText: string; PlatformVariants: string }; primaryKey: { ID: string } }>;
+
+        const versionsRec = artifactFileFilters.find((r) => r.primaryKey.ID.toUpperCase() === '4A10F2E1-6C11-4A10-9F11-111111110003')!;
+        const filesRec = artifactFileFilters.find((r) => r.primaryKey.ID.toUpperCase() === '4A10F2E1-6C11-4A10-9F11-111111110009')!;
+        const renditionsRec = renditionFilters.find((r) => r.primaryKey.ID.toUpperCase() === 'FDD55674-8311-45E9-8826-08E6C6214249')!;
+        expect(versionsRec).toBeDefined();
+        expect(filesRec).toBeDefined();
+        expect(renditionsRec).toBeDefined();
+
+        const versionsPg = (JSON.parse(versionsRec.fields.PlatformVariants) as { FilterText: { postgresql: string } }).FilterText.postgresql;
+        const renditionsPg = (JSON.parse(renditionsRec.fields.PlatformVariants) as { FilterText: { postgresql: string } }).FilterText.postgresql;
+        const filesPg = (JSON.parse(filesRec.fields.PlatformVariants) as { FilterText: { postgresql: string } }).FilterText.postgresql;
+
+        // Extract the exact canonical `artAliasRead` predicate embedded in UI: Accessible Artifact Versions
+        const ssPrefix = '[ArtifactID] IN (SELECT [a].[ID] FROM [__mj].[Artifact] [a] WHERE ';
+        expect(versionsRec.fields.FilterText.startsWith(ssPrefix)).toBe(true);
+        const canonicalArtifactPredSs = versionsRec.fields.FilterText.slice(ssPrefix.length, -1);
+
+        const pgPrefix = '"ArtifactID" IN (SELECT a."ID" FROM "__mj"."Artifact" a WHERE ';
+        expect(versionsPg.startsWith(pgPrefix)).toBe(true);
+        const canonicalArtifactPredPg = versionsPg.slice(pgPrefix.length, -1);
+
+        // 1. UI: Accessible Artifact Renditions MUST embed the EXACT SAME canonical artifact access predicate
+        //    as UI: Accessible Artifact Versions for both SourceArtifactVersionID and OutputArtifactVersionID,
+        //    plus the non-anonymous RequestedByUserID branch.
+        expect(renditionsRec.fields.FilterText).toContain("[RequestedByUserID] = '{{UserID}}'");
+        expect(renditionsRec.fields.FilterText).toContain('[av].[ID] = [SourceArtifactVersionID] OR [av].[ID] = [OutputArtifactVersionID]');
+        expect(renditionsRec.fields.FilterText).toContain(canonicalArtifactPredSs);
+
+        expect(renditionsPg).toContain('"RequestedByUserID" = \'{{UserID}}\'');
+        expect(renditionsPg).toContain('av."ID" = "SourceArtifactVersionID" OR av."ID" = "OutputArtifactVersionID"');
+        expect(renditionsPg).toContain(canonicalArtifactPredPg);
+
+        // 2. Explicitly assert all three parity paths on BOTH SQL Server and PostgreSQL:
+        //    (a) Collection membership (CollectionArtifact + Collection grants + Collection containment + Notetaker Shared)
+        for (const [label, sql] of [
+            ['SQL Server', renditionsRec.fields.FilterText],
+            ['PostgreSQL', renditionsPg],
+        ] as const) {
+            expect(sql, `${label}: collection membership (CollectionArtifact)`).toContain('CollectionArtifact');
+            expect(sql, `${label}: collection entity grants`).toContain('FA0D11D1-4E8D-44D6-8C2B-55EEB3208E3E');
+            expect(sql, `${label}: Notetaker Shared defer-delegate`).toContain('NotetakerSession');
+            // (b) Containment hierarchy (RecordHierarchyClosure)
+            expect(sql, `${label}: containment hierarchy (RecordHierarchyClosure)`).toContain('RecordHierarchyClosure');
+            expect(sql, `${label}: containment scope`).toContain("Containment");
+            // (c) Polymorphic delegate record access (RecordGrant, Catalog, LegacyRowFilter)
+            expect(sql, `${label}: delegate entity column`).toContain('DelegateEntityID');
+            expect(sql, `${label}: delegate record UUID`).toContain('DelegateRecordUUID');
+            expect(sql, `${label}: delegate RecordGrant model`).toContain('RecordGrant');
+            expect(sql, `${label}: delegate Catalog model`).toContain('Catalog');
+            expect(sql, `${label}: delegate LegacyRowFilter model`).toContain('LegacyRowFilter');
+        }
+
+        // 3. UI: Accessible Files also retains rendition access via ArtifactRendition.FileID (both source & output)
+        //    and via FileEntityRecordLink targeting MJ: Artifact Renditions (81E9FF8B-4569-43C5-ADC9-55C24988FEB5)
+        //    with collection, containment, and delegate parity.
+        expect(filesRec.fields.FilterText).toContain('81E9FF8B-4569-43C5-ADC9-55C24988FEB5');
+        expect(filesRec.fields.FilterText).toContain('[ar_out_f]');
+        expect(filesPg).toContain('81E9FF8B-4569-43C5-ADC9-55C24988FEB5');
+        expect(filesPg).toContain('ar_out_f');
+
+        // 4. Validate SQL safety and Native/Native RLS classification against the production entity snapshot
+        const { SQLExpressionValidator } = await import('@memberjunction/global');
+        for (const sql of [renditionsRec.fields.FilterText, renditionsPg]) {
+            const calledFns = [...sql.matchAll(/\b([A-Za-z_][A-Za-z0-9_]*)\s*\(/g)].map((m) => m[1]);
+            expect(
+                SQLExpressionValidator.Instance.validate(sql, {
+                    context: 'where_clause',
+                    allowSubqueries: true,
+                    additionalAllowed: calledFns,
+                })
+            ).toEqual({ valid: true });
+        }
+
+        const snapMod = (await import(pathToFileURL(path.join(filterDir, 'core-rls-snapshot.mjs')).href)) as {
+            CORE_ENTITY_SNAPSHOT: ReadonlyArray<{
+                ID: string;
+                Name: string;
+                SchemaName: string;
+                BaseTable: string;
+                BaseView?: string;
+                Fields: ReadonlyArray<readonly [string, string, number, number, number]>;
+            }>;
+        };
+        const extraCols = new Map<string, string[]>([
+            ['conversation', ['LinkedRecordUUID']],
+            ['artifact', ['DelegateRecordUUID']],
+            ['recordartifact', ['RecordUUID']],
+            ['fileentityrecordlink', ['RecordUUID']],
+            ['collectionartifact', ['ArtifactID']],
+        ]);
+        const snapEntities = snapMod.CORE_ENTITY_SNAPSHOT.map((s) => {
+            const fields = s.Fields.map(([Name, Type, IsPrimaryKey, IsVirtual]) => ({
+                Name,
+                Type,
+                IsPrimaryKey: IsPrimaryKey === 1,
+                IsVirtual: IsVirtual === 1,
+            }));
+            for (const col of extraCols.get(s.BaseTable.toLowerCase()) ?? []) {
+                if (!fields.some((f) => f.Name === col)) {
+                    fields.push({ Name: col, Type: 'uniqueidentifier', IsPrimaryKey: false, IsVirtual: false });
+                }
+            }
+            return buildEntity({
+                ID: s.ID,
+                Name: s.Name,
+                SchemaName: s.SchemaName,
+                BaseTable: s.BaseTable,
+                BaseView: s.BaseView ?? `vw${s.BaseTable}s`,
+                Fields: fields,
+            });
+        });
+        const snapBaseTables = new Set(snapEntities.map((e) => e.BaseTable.toLowerCase()));
+        const baseCatEntities = buildCatalogEntities().filter((e) => !snapBaseTables.has(e.BaseTable.toLowerCase()));
+        if (!snapBaseTables.has('mlmodelscoringbinding')) {
+            baseCatEntities.push(
+                buildEntity({
+                    ID: '00000000-0000-4000-8000-000000000009',
+                    Name: 'MJ: ML Model Scoring Bindings',
+                    SchemaName: '__mj',
+                    BaseTable: 'MLModelScoringBinding',
+                    BaseView: 'vwMLModelScoringBindings',
+                    Fields: [
+                        { Name: 'ID', Type: 'uniqueidentifier', IsPrimaryKey: true, IsVirtual: false },
+                        { Name: 'ViewAuthorizationID', Type: 'uniqueidentifier', IsPrimaryKey: false, IsVirtual: false },
+                    ],
+                })
+            );
+        }
+        const snapCatalog = BuildRLSFilterCatalogFromMetadata([...snapEntities, ...baseCatEntities]);
+        const renditionEnt = snapEntities.find((e) => e.Name === 'MJ: Artifact Renditions')!;
+        expect(renditionEnt).toBeDefined();
+
+        const renditionFilterInfo = new RowLevelSecurityFilterInfo({
+            ID: renditionsRec.primaryKey.ID,
+            Name: renditionsRec.fields.Name,
+            FilterText: renditionsRec.fields.FilterText,
+            PlatformVariants: renditionsRec.fields.PlatformVariants,
+        });
+        const cls = ClassifyRLSFilterRecord(renditionFilterInfo, [renditionEnt], snapCatalog);
+        expect(cls.Platforms.sqlserver.Layer).toBe('Native');
+        expect(cls.Platforms.postgresql.Layer).toBe('Native');
+    }, 60_000);
 });

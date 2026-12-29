@@ -2936,7 +2936,19 @@ export class LibraryWorkspaceComponent extends BaseAngularComponent implements O
     if (lowerName === 'sql' || driverClass === 'DataArtifactViewerPlugin') {
       return { Category: 'queries', Badge: lowerName === 'sql' ? 'SQL Query' : 'Data' };
     }
-    if (contentMode === 'File' || driverClass.includes('Pdf') || driverClass.includes('Docx') || driverClass.includes('Image') || driverClass.includes('Video') || driverClass.includes('Audio')) {
+    if (
+      contentMode === 'File' ||
+      driverClass === 'MediaStudioViewerPlugin' ||
+      driverClass.includes('Pdf') ||
+      driverClass.includes('Docx') ||
+      driverClass.includes('Image') ||
+      driverClass.includes('Video') ||
+      driverClass.includes('Audio') ||
+      lowerName === 'media' ||
+      lowerName === 'image production' ||
+      lowerName === 'video production' ||
+      lowerName === 'audio production'
+    ) {
       return { Category: 'files', Badge: typeName };
     }
     return { Category: 'documents', Badge: typeName };

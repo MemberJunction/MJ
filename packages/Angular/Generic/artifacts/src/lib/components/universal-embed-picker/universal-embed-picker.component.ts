@@ -572,11 +572,25 @@ export class UniversalEmbedPickerComponent extends BaseAngularComponent implemen
           ? 'fa-solid fa-file-excel'
           : isComponent
             ? 'fa-solid fa-bolt'
-            : lower.includes('slide') || lower.includes('present')
-              ? 'fa-solid fa-display'
-              : lower.includes('whiteboard')
-                ? 'fa-solid fa-chalkboard'
-                : 'fa-solid fa-file-lines',
+            : lower === 'image production'
+              ? 'fa-solid fa-wand-magic-sparkles'
+              : lower === 'video production'
+                ? 'fa-solid fa-clapperboard'
+                : lower === 'audio production'
+                  ? 'fa-solid fa-microphone-lines'
+                  : lower === 'media'
+                    ? 'fa-solid fa-photo-film'
+                    : lower === 'image'
+                      ? 'fa-solid fa-image'
+                      : lower === 'video'
+                        ? 'fa-solid fa-video'
+                        : lower === 'audio'
+                          ? 'fa-solid fa-volume-high'
+                          : lower.includes('slide') || lower.includes('present')
+                            ? 'fa-solid fa-display'
+                            : lower.includes('whiteboard')
+                              ? 'fa-solid fa-chalkboard'
+                              : 'fa-solid fa-file-lines',
         Badge: typeName,
         ArtifactTypeName: typeName,
       });

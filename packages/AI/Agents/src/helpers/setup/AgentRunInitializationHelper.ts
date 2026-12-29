@@ -53,6 +53,7 @@ export class AgentRunInitializationHelper {
             getAgentRun: () => ctx.AgentRun,
             agentName: params.agent?.Name ?? undefined,
             workspaceEnabled,
+            cancellationToken: params.cancellationToken,
         });
         if (!workspaceEnabled) {
             ctx.Hooks.LogStatus(`[ArtifactTools] Workspace disabled for unverified external sender turn`, true, params);
@@ -80,6 +81,7 @@ export class AgentRunInitializationHelper {
                 getAgentRun: () => ctx.AgentRun,
                 agentName: params.agent?.Name ?? undefined,
                 workspaceEnabled: false,
+                cancellationToken: params.cancellationToken,
             });
         }
     }
