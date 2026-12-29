@@ -44,11 +44,13 @@ import {
   type InboxReactionCapabilities,
 } from '@memberjunction/inbox-core';
 import {
+  AgentUserPolicyEngine,
   BOUND_APPROVAL_REQUEST_CONSUME_OPERATION,
   BOUND_APPROVAL_REQUEST_CREATE_OPERATION,
 } from '@memberjunction/ai-core-plus';
 import type {
   MJAIAgentRequestEntity,
+  MJAIAgentUserPolicyEntity,
   MJGraphConceptEntity,
   MJGraphEdgeEntity,
   MJGraphEntity,
@@ -5872,6 +5874,39 @@ export class InboxService implements InboxTriageWorkflowServiceRuntime {
   }
 
   /**
+   * Fail-closed binding check for user-wide Inbox mutations (e.g. `ApplyTriagePlan` and
+   * `RollbackTriagePlan`) that write personal rules or AI steering affecting ALL of the user's
+   * accounts. Unlike `evaluateAgentListScope` (which allows scoped reads when at least one OAuth
+   * account is bound), user-wide rule/steering mutations require ZERO unbound OAuth accounts so
+   * a partially bound agent cannot write archive/move rules that mutate unbound OAuth accounts.
+   */
+  public async CheckAgentFullInboxBinding(
+    provider: IMetadataProvider,
+    user: UserInfo,
+    trustedAgentId?: string | null,
+  ): Promise<{ Allowed: true } | { Allowed: false; Denial: InboxAgentBindingDenial }> {
+    const normalizedAgent = trustedAgentId?.trim() || null;
+    if (!normalizedAgent) {
+      return { Allowed: true };
+    }
+    try {
+      const resolved = await ResolveAgentAccessibleInboxAccounts(provider, user, normalizedAgent);
+      if (resolved.UnboundConnectedAccounts.length > 0) {
+        return {
+          Allowed: false,
+          Denial: BuildAgentBindingDenial(normalizedAgent, resolved.UnboundConnectedAccounts),
+        };
+      }
+      return { Allowed: true };
+    } catch (err) {
+      if (err instanceof AgentInboxBindingError) {
+        return { Allowed: false, Denial: err.Denial };
+      }
+      throw err;
+    }
+  }
+
+  /**
    * Persist a rollback snapshot of the caller's current personal rules + steering under
    * `MJ: User Settings` (`Inbox/TriagePlanSnapshots`, keeping last 10 snapshots), then apply
    * the proposed user rules and/or personal AI steering in one coordinated operation.
@@ -5881,6 +5916,19 @@ export class InboxService implements InboxTriageWorkflowServiceRuntime {
     user: UserInfo,
     input: InboxApplyTriagePlanInput,
   ): Promise<InboxApplyTriagePlanResult> {
+    const fullBinding = await this.CheckAgentFullInboxBinding(provider, user, input.TrustedAgentID);
+    if (fullBinding.Allowed === false) {
+      return {
+        Success: false,
+        CreatedRuleIDs: [],
+        UpdatedRuleIDs: [],
+        UpdatedSteering: false,
+        ErrorCode: fullBinding.Denial.ErrorCode,
+        ErrorMessage: fullBinding.Denial.ErrorMessage,
+        BindingDenial: fullBinding.Denial,
+      };
+    }
+
     const rv = RunView.FromMetadataProvider(provider);
     const [existingUserRulesRes, priorSteering, existingSnapshotsRaw] = await Promise.all([
       rv.RunView<MJInboxRuleEntity>(
@@ -6042,7 +6090,21 @@ export class InboxService implements InboxTriageWorkflowServiceRuntime {
     provider: IMetadataProvider,
     user: UserInfo,
     revisionId?: string | null,
+    trustedAgentId?: string | null,
   ): Promise<InboxRollbackTriagePlanResult> {
+    const fullBinding = await this.CheckAgentFullInboxBinding(provider, user, trustedAgentId);
+    if (fullBinding.Allowed === false) {
+      return {
+        Success: false,
+        DeactivatedRuleIDs: [],
+        RestoredRuleIDs: [],
+        RestoredSteering: false,
+        ErrorCode: fullBinding.Denial.ErrorCode,
+        ErrorMessage: fullBinding.Denial.ErrorMessage,
+        BindingDenial: fullBinding.Denial,
+      };
+    }
+
     const rawSnapshots = await this.loadUserSettingRawValue(
       provider,
       user,
@@ -9370,6 +9432,10 @@ export class InboxService implements InboxTriageWorkflowServiceRuntime {
       ThreadID: string;
       MessageKind?: string;
       Instructions?: string;
+      /** Optional pre-composed plain-text reply body; persists a governed draft without a nested LLM call while enforcing AllowAgentDrafting and audience checks. */
+      BodyPlainText?: string;
+      /** Optional explicit reply subject when `BodyPlainText` is supplied directly. */
+      Subject?: string;
       PersistDraft?: boolean;
       /** Trusted server-side AgentID stamped by `BaseAgent.StampActionContext` — never from LLM params. */
       TrustedAgentID?: string | null;
@@ -9462,20 +9528,74 @@ export class InboxService implements InboxTriageWorkflowServiceRuntime {
       recipientEmails,
       audienceResolved,
     );
-    const userStylePrefs = await this.loadUserDraftStylePreferences(provider, user);
-    const draft = await this.AIService.GenerateDraftReply(provider, user, policy, {
-      ChannelKind: sourceChannelKind,
-      MessageKind: input.MessageKind ?? 'Reply',
-      IsExternalAudience: effectiveExternalAudience || !audienceResolved,
-      Subject: data.Thread.Subject ?? '',
-      Instructions: input.Instructions,
-      ThreadHistory: history,
-      VerifiedFacts: grounding.VerifiedFacts,
-      PermittedExternalWording: grounding.PermittedExternalWording.join('\n'),
-      InternalOnlyDoNotDisclose: grounding.InternalOnlyDoNotDisclose,
-      Discrepancies: grounding.Discrepancies,
-      UserStylePreferences: userStylePrefs,
-    });
+    const directBody = typeof input.BodyPlainText === 'string' ? input.BodyPlainText.trim() : '';
+    let draft: {
+      Success: boolean;
+      Subject?: string;
+      BodyPlainText?: string;
+      Cautions?: string[];
+      PromptRunID?: string;
+      ErrorMessage?: string;
+    };
+    if (directBody.length > 0) {
+      if (!policy.EffectivePolicy.AllowAgentDrafting) {
+        return {
+          Success: false,
+          ErrorCode: 'DRAFT_BLOCKED',
+          ErrorMessage: 'Agent drafting is disabled by effective governance policy.',
+        };
+      }
+      const existingSubject = (data.Thread.Subject ?? '').trim();
+      const defaultReplySubject =
+        finalKind === 'Forward'
+          ? /^fwd:/i.test(existingSubject)
+            ? existingSubject
+            : `Fwd: ${existingSubject}`
+          : /^re:/i.test(existingSubject)
+            ? existingSubject
+            : `Re: ${existingSubject}`;
+      const directCautions: string[] = [];
+      if (!audienceResolved) {
+        directCautions.push(
+          'Recipient audience could not be fully verified; review To/CC recipients carefully before sending.',
+        );
+      } else if (effectiveExternalAudience) {
+        directCautions.push(
+          'External recipient(s) detected; verify the draft does not disclose internal-only information before sending.',
+        );
+      }
+      if (grounding.InternalOnlyDoNotDisclose.length > 0) {
+        directCautions.push(
+          'Linked records contain internal-only fields; confirm no restricted details were included in this draft.',
+        );
+      }
+      for (const discrepancy of grounding.Discrepancies) {
+        if (discrepancy && discrepancy.trim()) {
+          directCautions.push(discrepancy.trim());
+        }
+      }
+      draft = {
+        Success: true,
+        Subject: input.Subject?.trim() || defaultReplySubject,
+        BodyPlainText: directBody,
+        Cautions: directCautions,
+      };
+    } else {
+      const userStylePrefs = await this.loadUserDraftStylePreferences(provider, user);
+      draft = await this.AIService.GenerateDraftReply(provider, user, policy, {
+        ChannelKind: sourceChannelKind,
+        MessageKind: input.MessageKind ?? 'Reply',
+        IsExternalAudience: effectiveExternalAudience || !audienceResolved,
+        Subject: data.Thread.Subject ?? '',
+        Instructions: input.Instructions,
+        ThreadHistory: history,
+        VerifiedFacts: grounding.VerifiedFacts,
+        PermittedExternalWording: grounding.PermittedExternalWording.join('\n'),
+        InternalOnlyDoNotDisclose: grounding.InternalOnlyDoNotDisclose,
+        Discrepancies: grounding.Discrepancies,
+        UserStylePreferences: userStylePrefs,
+      });
+    }
     if (!draft.Success) {
       return {
         Success: false,
@@ -9941,6 +10061,112 @@ export class InboxService implements InboxTriageWorkflowServiceRuntime {
   }
 
   /**
+   * Resolve a single unambiguous active send-capable Inbox account when an action caller
+   * omits `AccountID` on a fresh compose (e.g. an agent sending an external email without
+   * hardcoding an account UUID). Strictly enforces the per-user agent binding gate first
+   * and refuses to guess if zero or multiple candidate accounts match.
+   */
+  public async ResolveDefaultSendAccount(
+    provider: IMetadataProvider,
+    user: UserInfo,
+    trustedAgentId?: string | null,
+    preferEmail: boolean = true,
+  ): Promise<
+    | { Status: 'resolved'; AccountID: string }
+    | { Status: 'not_bound'; Denial: InboxAgentBindingDenial }
+    | { Status: 'none' }
+    | { Status: 'ambiguous'; CandidateCount: number }
+  > {
+    const agentScope = await this.evaluateAgentListScope(provider, user, trustedAgentId, undefined);
+    if (agentScope.Status === 'not_bound') {
+      return { Status: 'not_bound', Denial: agentScope.Denial };
+    }
+    if (agentScope.Status === 'empty') {
+      return { Status: 'none' };
+    }
+
+    const rv = RunView.FromMetadataProvider(provider);
+    const accountsRes = await rv.RunView<MJInboxAccountEntity>(
+      {
+        EntityName: 'MJ: Inbox Accounts',
+        ExtraFilter: `IsActive = 1 AND OwnerUserID = '${EscapeSQLString(user.ID)}'`,
+        ResultType: 'entity_object',
+      },
+      user,
+    );
+    const ownActive = accountsRes.Success ? accountsRes.Results : [];
+    const candidates = ownActive.filter((acc) => {
+      if (!acc.IsActive) return false;
+      if (!this.canSendFromAccount(user, acc)) return false;
+      if (agentScope.AllowedAccountIDs && !agentScope.AllowedAccountIDs.Has(acc.ID)) return false;
+      return true;
+    });
+    if (candidates.length === 0) {
+      return { Status: 'none' };
+    }
+    if (!preferEmail) {
+      return candidates.length === 1
+        ? { Status: 'resolved', AccountID: candidates[0]!.ID }
+        : { Status: 'ambiguous', CandidateCount: candidates.length };
+    }
+
+    const channelTypeIds = Array.from(new Set(candidates.map((c) => c.ChannelTypeID).filter(Boolean)));
+    const channelTypesRes = channelTypeIds.length > 0
+      ? await rv.RunView<MJInboxChannelTypeEntity>(
+          {
+            EntityName: 'MJ: Inbox Channel Types',
+            ExtraFilter: `ID IN (${channelTypeIds.map((id) => `'${EscapeSQLString(id)}'`).join(', ')})`,
+            ResultType: 'entity_object',
+          },
+          user,
+        )
+      : { Success: true, Results: [] as MJInboxChannelTypeEntity[] };
+    const channelById = new UUIDMap<MJInboxChannelTypeEntity>();
+    for (const ct of channelTypesRes.Success ? channelTypesRes.Results : []) {
+      channelById.Set(ct.ID, ct);
+    }
+    const isMailShapedChannel = (ct: MJInboxChannelTypeEntity | undefined): { IsMail: boolean; IsLocalFixture: boolean } => {
+      const driver = (ct?.DriverClass ?? '').trim().toLowerCase();
+      const isLocalFixture = driver === 'localjsonmultisource' || ct?.AuthMode === 'Local Fixture';
+      if (ct?.CapabilitiesJSON) {
+        try {
+          const parsed = JSON.parse(ct.CapabilitiesJSON) as { Shape?: unknown };
+          if (typeof parsed?.Shape === 'string') {
+            return { IsMail: parsed.Shape.trim().toLowerCase() === 'mail', IsLocalFixture: isLocalFixture };
+          }
+        } catch {
+          // Fall through to driver-class heuristic when CapabilitiesJSON is malformed.
+        }
+      }
+      const isFirstPartyMailDriver =
+        driver === 'outlookgraph' || driver === 'gmailoauth' || driver === 'sharedmailbox';
+      return { IsMail: isFirstPartyMailDriver || isLocalFixture, IsLocalFixture: isLocalFixture };
+    };
+    const firstPartyEmailCandidates = candidates.filter((acc) => {
+      const info = isMailShapedChannel(channelById.Get(acc.ChannelTypeID));
+      return info.IsMail && !info.IsLocalFixture;
+    });
+    if (firstPartyEmailCandidates.length === 1) {
+      return { Status: 'resolved', AccountID: firstPartyEmailCandidates[0]!.ID };
+    }
+    if (firstPartyEmailCandidates.length > 1) {
+      return { Status: 'ambiguous', CandidateCount: firstPartyEmailCandidates.length };
+    }
+    const localEmailCandidates = candidates.filter((acc) => {
+      const info = isMailShapedChannel(channelById.Get(acc.ChannelTypeID));
+      return info.IsMail && info.IsLocalFixture;
+    });
+    if (localEmailCandidates.length === 1) {
+      return { Status: 'resolved', AccountID: localEmailCandidates[0]!.ID };
+    }
+    if (localEmailCandidates.length > 1) {
+      return { Status: 'ambiguous', CandidateCount: localEmailCandidates.length };
+    }
+
+    return { Status: 'none' };
+  }
+
+  /**
    * Queue (or immediately dispatch when `UndoWindowSeconds === 0`) a composed message or
    * Reply / Reply All / Forward through:
    * - Recipient boundary validation + server-side external classification (Org-only domains)
@@ -10350,6 +10576,53 @@ export class InboxService implements InboxTriageWorkflowServiceRuntime {
         recentAgentSends,
         isAgentInitiated,
       );
+
+      // Enforce per-agent user policy ceiling (MJ: AI Agent User Policies.EmailChannelMode &
+      // RequireApprovalForExternalComms) monotonically server-side whenever a trusted agent invokes
+      // SendOrReply. Prevents internal-recipient sends from bypassing DraftOnly/Disabled even when
+      // Org Inbox policy enables AllowInternalAutoSend.
+      if (isAgentInitiated && input.TrustedAgentID?.trim()) {
+        const agentPolicyCheck = await this.resolveAgentUserSendPolicyCeiling(
+          provider,
+          user,
+          input.TrustedAgentID.trim(),
+        );
+        if (agentPolicyCheck.Status === 'error') {
+          decision.AllowedToSend = false;
+          decision.RequiresApproval = true;
+          decision.Reasons.push(
+            `Unable to verify active AI Agent User Policy (${agentPolicyCheck.ErrorMessage}); failing closed to human approval.`,
+          );
+        } else if (agentPolicyCheck.Status === 'found' && agentPolicyCheck.Policy) {
+          const ap = agentPolicyCheck.Policy;
+          if (ap.EmailChannelMode === 'Disabled') {
+            return {
+              EarlyReturn: {
+                Success: false,
+                OutboxState: 'None',
+                AudienceHash: audienceHash,
+                ErrorCode: 'CHANNEL_POLICY_BLOCKED',
+                ErrorMessage:
+                  "Outbound sending is disabled by the user's active AI Agent User Policy (EmailChannelMode='Disabled').",
+              },
+            };
+          }
+          if (ap.EmailChannelMode === 'DraftOnly') {
+            decision.AllowedToSend = false;
+            decision.RequiresApproval = true;
+            decision.Reasons.push(
+              "User's active AI Agent User Policy enforces EmailChannelMode='DraftOnly'; autonomous sending is blocked and routed for human approval.",
+            );
+          }
+          if (ap.RequireApprovalForExternalComms && hasExternal) {
+            decision.AllowedToSend = false;
+            decision.RequiresApproval = true;
+            decision.Reasons.push(
+              "User's active AI Agent User Policy requires explicit approval for external communications.",
+            );
+          }
+        }
+      }
 
       // Channel allowlist is strictly enforced for ALL senders (human AND agent).
       if (!decision.ChannelAllowed) {
@@ -15838,6 +16111,80 @@ export class InboxService implements InboxTriageWorkflowServiceRuntime {
 
   private canSendFromAccount(user: UserInfo, account: MJInboxAccountEntity): boolean {
     return canUserAccessInboxAccount(user, account);
+  }
+
+  /**
+   * Resolves the strictest active `MJ: AI Agent User Policies` ceiling across the agent's
+   * `BaseAgentID` inheritance chain for `(trustedAgentId, user.ID)` so `EmailChannelMode`
+   * (`DraftOnly` / `Disabled`) and `RequireApprovalForExternalComms` are enforced server-side
+   * inside `SendOrReply` — not merely by prompt instruction.
+   */
+  private async resolveAgentUserSendPolicyCeiling(
+    provider: IMetadataProvider,
+    user: UserInfo,
+    trustedAgentId: string,
+  ): Promise<
+    | { Status: 'found'; Policy: MJAIAgentUserPolicyEntity }
+    | { Status: 'none'; Policy: null }
+    | { Status: 'error'; ErrorMessage: string }
+  > {
+    if (!provider.EntityByName?.('MJ: AI Agent User Policies')) {
+      return { Status: 'none', Policy: null };
+    }
+    const maxInheritanceHops = 5; // matches MJ BaseAgentID prototype inheritance MaxDepth = 5
+    const chainIds: string[] = [trustedAgentId];
+    const visited = new UUIDSet(chainIds);
+    if (provider.EntityByName?.('MJ: AI Agents')) {
+      const rv = RunView.FromMetadataProvider(provider);
+      let cursorId: string | null = trustedAgentId;
+      for (let hop = 0; hop < maxInheritanceHops && cursorId; hop++) {
+        const res = await rv.RunView<{ ID: string; BaseAgentID?: string | null }>(
+          {
+            EntityName: 'MJ: AI Agents',
+            Fields: ['ID', 'BaseAgentID'],
+            ExtraFilter: `ID = '${EscapeSQLString(cursorId)}'`,
+            MaxRows: 1,
+            ResultType: 'simple',
+          },
+          user,
+        );
+        if (!res.Success) {
+          return { Status: 'error', ErrorMessage: res.ErrorMessage ?? 'Failed loading agent inheritance chain.' };
+        }
+        const parentId = res.Results[0]?.BaseAgentID?.trim() || null;
+        if (!parentId || visited.Has(parentId)) break;
+        visited.Add(parentId);
+        chainIds.unshift(parentId);
+        cursorId = parentId;
+      }
+    }
+
+    try {
+      const lookups = await Promise.all(
+        chainIds.map((id) =>
+          AgentUserPolicyEngine.Instance.ResolvePolicyForAgentAndUser(id, user.ID, user, {
+            provider,
+            forceRefresh: true,
+          }),
+        ),
+      );
+      const policies: MJAIAgentUserPolicyEntity[] = [];
+      for (const lookup of lookups) {
+        if (lookup.status === 'error') {
+          return { Status: 'error', ErrorMessage: lookup.errorMessage ?? 'Policy lookup failed.' };
+        }
+        if (lookup.status === 'found' && lookup.policy) {
+          policies.push(lookup.policy);
+        }
+      }
+      if (policies.length === 0) {
+        return { Status: 'none', Policy: null };
+      }
+      const intersected = AgentUserPolicyEngine.Instance.IntersectPolicies(policies);
+      return intersected ? { Status: 'found', Policy: intersected } : { Status: 'none', Policy: null };
+    } catch (err) {
+      return { Status: 'error', ErrorMessage: err instanceof Error ? err.message : String(err) };
+    }
   }
 
   /**

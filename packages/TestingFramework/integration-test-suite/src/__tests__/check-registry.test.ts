@@ -192,6 +192,8 @@ import { GraphQLResolverPenItChecks } from '../checks/graphql-resolver-pen-it.ch
 import { GraphQLWireAuthWsPenItChecks } from '../checks/graphql-wire-auth-ws-pen-it.checks';
 import { GraphQLFlsSqliXssPenItChecks } from '../checks/graphql-fls-sqli-xss-pen-it.checks';
 import { MJCoreWorkflowsDogfoodChecks } from '../checks/mj-core-workflows-dogfood.checks';
+import { InboxManagementSkillChecks } from '../checks/inbox-management-skill.checks';
+import { CosInboxSkillLiveChecks } from '../checks/cos-inbox-skill-live.checks';
 
 const makeCheck = (id: string): NamedCheck => ({ Id: id, Name: id, Fn: async () => { /* pass */ } });
 
@@ -447,6 +449,8 @@ describe('migrated bundles (coverage-loss guard)', () => {
         ['graphql-wire-auth-ws-pen-it', GraphQLWireAuthWsPenItChecks, 4], // WA1-WA4 Live-Wire HTTP/WS JWT & Subscription Isolation Pen-IT (IT-MJ-0352)
         ['graphql-fls-sqli-xss-pen-it', GraphQLFlsSqliXssPenItChecks, 5], // FS1-FS5 FLS Exfiltration, SQLi Escape & Stored-XSS Pen-IT (IT-MJ-0353)
         ['mj-core-workflows-dogfood', MJCoreWorkflowsDogfoodChecks, 6], // WF1-WF6 MJ Core Workflows Dogfood (C1 Inbox Triage + C2 Agent Learning Canon Cycle, Memory Manager coordination, Smart-ON $0 no-op guards, security, LogValue:false redaction & live Inbox Flow contract) (IT251)
+        ['inbox-management-skill', InboxManagementSkillChecks, 8], // IMS1-IMS8 Governed Unified Inbox Management Skill & all 12 actions end-to-end, cross-user RLS isolation, and fail-closed OAuth AGENT_NOT_BOUND gate (IT252)
+        ['cos-inbox-skill-live', CosInboxSkillLiveChecks, 3], // COSIB1-COSIB3 Live-model derived Chief of Staff using Inbox Management skill across Email + Teams with zero direct OAuth bound (IT253)
     ];
 
     for (const [prefix, checks, expectedCount] of bundles) {
@@ -598,6 +602,7 @@ describe('ALL-bundle coverage-loss guard (auto-derived from the registry)', () =
         'conversation-delete-client': 3,
         'conversation-compaction': 23,
         'conversation-read-hardening': 13,
+        'cos-inbox-skill-live': 3,
         'dataset-cache': 4,
         'diagnostics': 4,
         'docs-slides-sheets-library': 13,
@@ -640,6 +645,7 @@ describe('ALL-bundle coverage-loss guard (auto-derived from the registry)', () =
         'guided-tours': 6,
         'ai-canary-scoring': 4,
         'harbor-substrate-driver': 6,
+        'inbox-management-skill': 8,
         'integration-schema-pipeline': 5,
         'isa-soft-delete': 4,
         'jsontype-live-sync': 9,
@@ -891,7 +897,7 @@ describe('ALL-bundle coverage-loss guard (auto-derived from the registry)', () =
     });
 
     it('the pinned catalog covers exactly the bundles the IT metadata selects (sibling-parity owns name matching; this pins the COUNT of bundles)', () => {
-        expect(Object.keys(EXPECTED_BUNDLE_COUNTS)).toHaveLength(366);
+        expect(Object.keys(EXPECTED_BUNDLE_COUNTS)).toHaveLength(368);
     });
 });
 
@@ -1620,6 +1626,9 @@ describe('gated-skip snapshot (a check must not start self-skipping silently)', 
         'chief-of-staff-live.COSL3',
         'chief-of-staff-live.COSL4',
         'content-pipeline.CP26',
+        'cos-inbox-skill-live.COSIB1',
+        'cos-inbox-skill-live.COSIB2',
+        'cos-inbox-skill-live.COSIB3',
         'document-structure.DS8',
         'fp-live-jobtitle.L1',
         'native-tool-calling-live.NTC1',

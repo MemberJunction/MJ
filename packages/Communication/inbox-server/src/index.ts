@@ -39,6 +39,20 @@ export * from './actions/triage-workflow-actions.js';
 
 import { RegisterInboxAgentBindingEntityGuard } from './entities/inbox-agent-binding-entity-guard.js';
 import {
+  ApplyInboxTriagePlanAction,
+  AttachInboxMessageToRecordAction,
+  CategorizeAndTagInboxThreadAction,
+  DraftInboxReplyAction,
+  ExecuteInboxProviderActionAction,
+  ExplainInboxThreadTriageAction,
+  GetInboxThreadAction,
+  RollbackInboxTriagePlanAction,
+  SearchInboxMessagesAction,
+  SendInboxMessageAction,
+  SimulateInboxTriagePlanAction,
+  SnoozeOrArchiveInboxThreadAction,
+} from './actions/inbox-actions.js';
+import {
   InboxAIClassifyThreadAction,
   InboxApplyTriageOutcomesAction,
   InboxEvaluateDeterministicRulesAction,
@@ -55,6 +69,18 @@ RegisterInboxAgentBindingEntityGuard();
 /** Tree-shaking anchor called by ServerBootstrap / manifests to register all Inbox classes. */
 export function LoadInboxServer(): void {
   RegisterInboxAgentBindingEntityGuard();
+  void SearchInboxMessagesAction;
+  void GetInboxThreadAction;
+  void DraftInboxReplyAction;
+  void SendInboxMessageAction;
+  void CategorizeAndTagInboxThreadAction;
+  void AttachInboxMessageToRecordAction;
+  void SnoozeOrArchiveInboxThreadAction;
+  void SimulateInboxTriagePlanAction;
+  void ApplyInboxTriagePlanAction;
+  void RollbackInboxTriagePlanAction;
+  void ExplainInboxThreadTriageAction;
+  void ExecuteInboxProviderActionAction;
   void InboxLoadTriageContextAction;
   void InboxEvaluateDeterministicRulesAction;
   void InboxFastDecisionTriageAction;

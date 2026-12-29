@@ -1,4 +1,4 @@
-import { RegisterClass } from '@memberjunction/global';
+import { RegisterClass, UUIDMap } from '@memberjunction/global';
 import { BaseAction } from '@memberjunction/actions';
 import type { ActionResultSimple, RunActionParams } from '@memberjunction/actions-base';
 import {
@@ -15,15 +15,95 @@ import type {
 } from '../registries/base-channel-provider.js';
 import type { InboxProposedRuleSpec } from '../engine/inbox-triage-workflow-helpers.js';
 import type { InboxAgentBindingDenial } from '../engine/inbox-agent-binding-gate.js';
-import { InboxService, ParseAndValidateSnoozeUntil } from '../engine/inbox-service.js';
+import {
+  InboxService,
+  type InboxThreadSummary,
+  ParseAndValidateSnoozeUntil,
+  ResolveInboxHmacSecret,
+} from '../engine/inbox-service.js';
 
-let cachedActionInboxService: InboxService | null = null;
+const DEFAULT_SEARCH_ACTION_LIMIT = 25; // matches Search Inbox Messages metadata DefaultValue
+const MAX_SEARCH_ACTION_LIMIT = 100; // caps per-call agent search result size
+
+let cachedActionInboxService: { Secret: string; Service: InboxService } | null = null;
 
 function getActionInboxService(): InboxService {
-  if (!cachedActionInboxService) {
-    cachedActionInboxService = new InboxService();
+  const currentSecret = ResolveInboxHmacSecret();
+  if (!cachedActionInboxService || cachedActionInboxService.Secret !== currentSecret) {
+    cachedActionInboxService = {
+      Secret: currentSecret,
+      Service: new InboxService({ HmacSecret: currentSecret }),
+    };
   }
-  return cachedActionInboxService;
+  return cachedActionInboxService.Service;
+}
+
+function normalizePriorityParam(raw: unknown): MJInboxThreadEntity['TriagePriority'] | undefined {
+  if (typeof raw !== 'string') return undefined;
+  switch (raw.trim().toLowerCase()) {
+    case 'urgent':
+      return 'Urgent';
+    case 'high':
+      return 'High';
+    case 'normal':
+      return 'Normal';
+    case 'low':
+      return 'Low';
+    default:
+      return undefined;
+  }
+}
+
+function parseOptionalBooleanParam(raw: unknown): boolean | undefined {
+  if (raw === undefined || raw === null || raw === '') return undefined;
+  if (typeof raw === 'boolean') return raw;
+  if (typeof raw === 'string') {
+    const lower = raw.trim().toLowerCase();
+    if (lower === 'true' || lower === '1' || lower === 'yes') return true;
+    if (lower === 'false' || lower === '0' || lower === 'no') return false;
+  }
+  return undefined;
+}
+
+function parsePositiveLimitParam(raw: unknown): number {
+  if (raw === undefined || raw === null || (typeof raw === 'string' && !raw.trim())) {
+    return DEFAULT_SEARCH_ACTION_LIMIT;
+  }
+  const n = Number(raw);
+  if (!Number.isFinite(n) || n <= 0) {
+    return DEFAULT_SEARCH_ACTION_LIMIT;
+  }
+  return Math.min(Math.floor(n), MAX_SEARCH_ACTION_LIMIT);
+}
+
+function parseTagListParam(raw: unknown): string[] {
+  if (raw === undefined || raw === null) return [];
+  if (Array.isArray(raw)) {
+    return raw
+      .map((item) => (typeof item === 'string' ? item.trim() : ''))
+      .filter((item) => item.length > 0);
+  }
+  if (typeof raw === 'string') {
+    const trimmed = raw.trim();
+    if (!trimmed) return [];
+    if (trimmed.startsWith('[')) {
+      try {
+        const parsed: unknown = JSON.parse(trimmed);
+        if (Array.isArray(parsed)) {
+          return parsed
+            .map((item) => (typeof item === 'string' ? item.trim() : ''))
+            .filter((item) => item.length > 0);
+        }
+      } catch {
+        // Fall through to comma-separated parsing if string is not valid JSON.
+      }
+    }
+    return trimmed
+      .split(',')
+      .map((item) => item.trim())
+      .filter((item) => item.length > 0);
+  }
+  return [];
 }
 
 function getParamValue<T>(params: RunActionParams, name: string): T | undefined {
@@ -118,11 +198,14 @@ export class SearchInboxMessagesAction extends BaseAction {
     const provider = getProvider(params);
     const trusted = extractTrustedAgentContext(params);
     const res = await getActionInboxService().Search(provider, params.ContextUser, {
-      AccountID: getParamValue<string>(params, 'AccountID'),
+      AccountID: getParamValue<string>(params, 'AccountID')?.trim() || undefined,
       Query: getParamValue<string>(params, 'Query'),
-      Status: getParamValue<string>(params, 'Status'),
-      CategoryID: getParamValue<string>(params, 'CategoryID'),
-      Limit: Number(getParamValue<number | string>(params, 'Limit') ?? 25),
+      Status: getParamValue<string>(params, 'Status')?.trim() || undefined,
+      CategoryID: getParamValue<string>(params, 'CategoryID')?.trim() || undefined,
+      Priority: normalizePriorityParam(getParamValue<unknown>(params, 'Priority')),
+      UnreadOnly: parseOptionalBooleanParam(getParamValue<unknown>(params, 'UnreadOnly')),
+      TagName: getParamValue<string>(params, 'TagName')?.trim() || undefined,
+      Limit: parsePositiveLimitParam(getParamValue<number | string>(params, 'Limit')),
       TrustedAgentID: trusted.AgentID,
     });
     if (res.ErrorCode === 'AGENT_NOT_BOUND' && res.BindingDenial) {
@@ -131,11 +214,29 @@ export class SearchInboxMessagesAction extends BaseAction {
     const threadEntity = provider.EntityByName('MJ: Inbox Threads');
     // fls-guard: projected for params.ContextUser via ProjectEntityValueRowsForUser immediately below
     const rawRows = res.Threads.map((t) => t.GetAll());
-    setOutputParam(
-      params,
-      'ThreadsJSON',
-      ProjectEntityValueRowsForUser(provider, threadEntity, rawRows, params.ContextUser) ?? rawRows,
-    );
+    const projectedRows = ProjectEntityValueRowsForUser(provider, threadEntity, rawRows, params.ContextUser) ?? rawRows;
+    const summaryByThreadId = new UUIDMap<InboxThreadSummary>();
+    for (const s of res.ThreadSummaries) {
+      if (s.ThreadID) summaryByThreadId.Set(s.ThreadID, s);
+    }
+    // Enrich projected thread rows with FLS-filtered summary provenance (channel kind, sender, tags)
+    // computed by InboxService.buildThreadSummaries so agents can distinguish Email vs Teams in one call.
+    const enrichedRows = projectedRows.map((row) => {
+      const id = typeof row.ID === 'string' ? row.ID : '';
+      const summary = id ? summaryByThreadId.Get(id) : undefined;
+      if (!summary) return row;
+      return {
+        ...row,
+        ...(summary.SenderName ? { SenderName: summary.SenderName } : {}),
+        ...(summary.SenderAddress ? { SenderAddress: summary.SenderAddress } : {}),
+        ...(summary.SourceChannelKind ? { SourceChannelKind: summary.SourceChannelKind } : {}),
+        ...(summary.ChannelDisplayName ? { ChannelDisplayName: summary.ChannelDisplayName } : {}),
+        ...(summary.ChannelCategory ? { ChannelCategory: summary.ChannelCategory } : {}),
+        ...(summary.ChannelShape ? { ChannelShape: summary.ChannelShape } : {}),
+        Tags: summary.Tags,
+      };
+    });
+    setOutputParam(params, 'ThreadsJSON', enrichedRows);
     return { Success: true, ResultCode: 'SUCCESS', Message: `Found ${res.TotalCount} thread(s).` };
   }
 }
@@ -184,6 +285,8 @@ export class DraftInboxReplyAction extends BaseAction {
       ThreadID: threadId,
       MessageKind: getParamValue<string>(params, 'MessageKind'),
       Instructions: getParamValue<string>(params, 'Instructions'),
+      BodyPlainText: getParamValue<string>(params, 'BodyPlainText'),
+      Subject: getParamValue<string>(params, 'Subject'),
       PersistDraft: true,
       TrustedAgentID: trusted.AgentID,
     });
@@ -203,37 +306,74 @@ export class DraftInboxReplyAction extends BaseAction {
 export class SendInboxMessageAction extends BaseAction {
   protected async InternalRunAction(params: RunActionParams): Promise<ActionResultSimple> {
     if (!params.ContextUser) return fail('MISSING_USER', 'ContextUser is required.');
-    const accountId = getParamValue<string>(params, 'AccountID');
-    const subject = getParamValue<string>(params, 'Subject');
-    const body = getParamValue<string>(params, 'BodyPlainText');
-    const rawRecipients = getParamValue<unknown>(params, 'RecipientsJSON');
-    if (!accountId || !subject || !body || rawRecipients === undefined) {
-      return fail('MISSING_PARAM', 'AccountID, RecipientsJSON, Subject, and BodyPlainText are required.');
-    }
-
-    let parsedRecipients: unknown;
-    try {
-      parsedRecipients = typeof rawRecipients === 'string' ? JSON.parse(rawRecipients) : rawRecipients;
-    } catch {
-      return fail('INVALID_RECIPIENTS', 'RecipientsJSON is not valid JSON.');
-    }
-
+    const provider = getProvider(params);
+    const svc = getActionInboxService();
     const rawKind = getParamValue<string>(params, 'MessageKind') ?? 'Original';
     const messageKind: MJInboxMessageEntity['MessageKind'] =
       rawKind === 'Reply' || rawKind === 'Reply All' || rawKind === 'Forward' || rawKind === 'Draft' ? rawKind : 'Original';
+    const isReplyLike = messageKind === 'Reply' || messageKind === 'Reply All';
+
+    let accountId = getParamValue<string>(params, 'AccountID')?.trim() || undefined;
+    const threadId = getParamValue<string>(params, 'ThreadID')?.trim() || null;
+    const subject = getParamValue<string>(params, 'Subject')?.trim() || '';
+    const body = getParamValue<string>(params, 'BodyPlainText');
+    const rawRecipients = getParamValue<unknown>(params, 'RecipientsJSON');
 
     // Trusted execution identity comes strictly from BaseAgent.StampActionContext,
     // NEVER from an LLM-supplied parameter.
     const trusted = extractTrustedAgentContext(params);
+
+    const hasRecipients =
+      rawRecipients !== undefined &&
+      rawRecipients !== null &&
+      !(typeof rawRecipients === 'string' && !rawRecipients.trim());
+
+    if (!body || (!isReplyLike && (!subject || !hasRecipients)) || (isReplyLike && !threadId && !hasRecipients)) {
+      return fail(
+        'MISSING_PARAM',
+        isReplyLike
+          ? 'BodyPlainText is required for replies, along with either ThreadID or RecipientsJSON.'
+          : 'RecipientsJSON, Subject, and BodyPlainText are required.',
+      );
+    }
+
+    if (!accountId && !threadId) {
+      const resolved = await svc.ResolveDefaultSendAccount(provider, params.ContextUser, trusted.AgentID, true);
+      if (resolved.Status === 'not_bound') {
+        return failAgentNotBound(params, resolved.Denial);
+      }
+      if (resolved.Status === 'resolved') {
+        accountId = resolved.AccountID;
+      } else if (resolved.Status === 'ambiguous') {
+        return fail(
+          'ACCOUNT_AMBIGUOUS',
+          `AccountID is required because ${resolved.CandidateCount} active Inbox accounts are eligible for sending.`,
+        );
+      } else {
+        return fail(
+          'MISSING_PARAM',
+          'AccountID is required (no active send-capable Inbox account found for the current user).',
+        );
+      }
+    }
+
+    let parsedRecipients: unknown;
+    if (hasRecipients) {
+      try {
+        parsedRecipients = typeof rawRecipients === 'string' ? JSON.parse(rawRecipients) : rawRecipients;
+      } catch {
+        return fail('INVALID_RECIPIENTS', 'RecipientsJSON is not valid JSON.');
+      }
+    }
 
     // Await real persistence of the ActionExecutionLog row before storing its FK.
     const actionExecutionLogId = params.AwaitActionExecutionLog
       ? await params.AwaitActionExecutionLog()
       : (params.ActionExecutionLogID ?? null);
 
-    const result = await getActionInboxService().SendOrReply(getProvider(params), params.ContextUser, {
+    const result = await svc.SendOrReply(provider, params.ContextUser, {
       AccountID: accountId,
-      ThreadID: getParamValue<string>(params, 'ThreadID') ?? null,
+      ThreadID: threadId,
       MessageKind: messageKind,
       Recipients: parsedRecipients,
       Subject: subject,
@@ -292,9 +432,9 @@ export class CategorizeAndTagInboxThreadAction extends BaseAction {
       const cat = await svc.FindCategoryByName(provider, params.ContextUser, categoryName, access.IsSharedGrant);
       if (cat) patch.TriageCategoryID = cat.ID;
     }
-    const priority = getParamValue<string>(params, 'Priority');
-    if (priority === 'Urgent' || priority === 'High' || priority === 'Normal' || priority === 'Low') {
-      patch.TriagePriority = priority;
+    const normalizedPriority = normalizePriorityParam(getParamValue<unknown>(params, 'Priority'));
+    if (normalizedPriority) {
+      patch.TriagePriority = normalizedPriority;
     }
     const summary = getParamValue<string>(params, 'Summary');
     if (summary !== undefined) patch.TriageSummary = summary;
@@ -307,8 +447,8 @@ export class CategorizeAndTagInboxThreadAction extends BaseAction {
       return fail(updated.ErrorMessage === 'Thread not found.' ? 'NOT_FOUND' : 'SAVE_FAILED', updated.ErrorMessage ?? 'Failed to update thread.');
     }
 
-    const tags = getParamValue<string[]>(params, 'Tags');
-    if (Array.isArray(tags) && tags.length > 0) {
+    const tags = parseTagListParam(getParamValue<unknown>(params, 'Tags'));
+    if (tags.length > 0) {
       await svc.ApplyNativeTags(provider, params.ContextUser, threadId, tags);
     }
     return { Success: true, ResultCode: 'SUCCESS', Message: 'Thread categorized and tagged.' };
@@ -491,17 +631,31 @@ export class SimulateInboxTriagePlanAction extends BaseAction {
 export class ApplyInboxTriagePlanAction extends BaseAction {
   protected async InternalRunAction(params: RunActionParams): Promise<ActionResultSimple> {
     if (!params.ContextUser) return fail('MISSING_USER', 'ContextUser is required.');
+    const provider = getProvider(params);
+    const svc = getActionInboxService();
+    const trusted = extractTrustedAgentContext(params);
+
+    // Fail closed on unbound OAuth accounts BEFORE returning any rule-validation feedback.
+    const fullBinding = await svc.CheckAgentFullInboxBinding(provider, params.ContextUser, trusted.AgentID);
+    if (fullBinding.Allowed === false) {
+      return failAgentNotBound(params, fullBinding.Denial);
+    }
+
     const parsedRules = parseActionProposedRules(getParamValue<unknown>(params, 'ProposedRulesJSON'));
     if (parsedRules.Ok === false) return fail('INVALID_RULES', parsedRules.Message);
 
     const replaceUserRules = String(getParamValue<boolean | string>(params, 'ReplaceUserRules') ?? 'false').toLowerCase() === 'true';
-    const res = await getActionInboxService().ApplyTriagePlan(getProvider(params), params.ContextUser, {
+    const res = await svc.ApplyTriagePlan(provider, params.ContextUser, {
       ProposedRules: parsedRules.Rules,
       ReplaceUserRules: replaceUserRules,
       ProposedSteeringText: getParamValue<string>(params, 'ProposedSteeringText'),
       Summary: getParamValue<string>(params, 'Summary'),
+      TrustedAgentID: trusted.AgentID,
     });
     if (!res.Success) {
+      if (res.ErrorCode === 'AGENT_NOT_BOUND' && res.BindingDenial) {
+        return failAgentNotBound(params, res.BindingDenial);
+      }
       return fail('APPLY_FAILED', res.ErrorMessage ?? 'Failed to apply triage plan.');
     }
     setOutputParam(params, 'PlanRevisionID', res.PlanRevisionID ?? '');
@@ -519,12 +673,17 @@ export class RollbackInboxTriagePlanAction extends BaseAction {
   protected async InternalRunAction(params: RunActionParams): Promise<ActionResultSimple> {
     if (!params.ContextUser) return fail('MISSING_USER', 'ContextUser is required.');
     const revisionId = getParamValue<string>(params, 'RevisionID');
+    const trusted = extractTrustedAgentContext(params);
     const res = await getActionInboxService().RollbackTriagePlan(
       getProvider(params),
       params.ContextUser,
       revisionId,
+      trusted.AgentID,
     );
     if (!res.Success) {
+      if (res.ErrorCode === 'AGENT_NOT_BOUND' && res.BindingDenial) {
+        return failAgentNotBound(params, res.BindingDenial);
+      }
       return fail('ROLLBACK_FAILED', res.ErrorMessage ?? 'Failed to roll back triage plan.');
     }
     setOutputParam(params, 'RollbackResultJSON', res);

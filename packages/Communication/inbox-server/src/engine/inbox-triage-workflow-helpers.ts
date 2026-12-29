@@ -414,6 +414,8 @@ export interface InboxApplyTriagePlanInput {
   ReplaceUserRules?: boolean;
   ProposedSteeringText?: string | null;
   Summary?: string;
+  /** Trusted server-side AgentID stamped by `BaseAgent.StampActionContext` — never from LLM params. */
+  TrustedAgentID?: string | null;
 }
 
 /** Result returned by `InboxService.ApplyTriagePlan`. */
@@ -423,7 +425,9 @@ export interface InboxApplyTriagePlanResult {
   CreatedRuleIDs: string[];
   UpdatedRuleIDs: string[];
   UpdatedSteering: boolean;
+  ErrorCode?: string;
   ErrorMessage?: string;
+  BindingDenial?: InboxAgentBindingDenial;
 }
 
 /** Result returned by `InboxService.RollbackTriagePlan`. */
@@ -433,7 +437,9 @@ export interface InboxRollbackTriagePlanResult {
   DeactivatedRuleIDs: string[];
   RestoredRuleIDs: string[];
   RestoredSteering: boolean;
+  ErrorCode?: string;
   ErrorMessage?: string;
+  BindingDenial?: InboxAgentBindingDenial;
 }
 
 /** Governance-annotated provider action exposed by `InboxService.ExplainThreadTriage`. */
