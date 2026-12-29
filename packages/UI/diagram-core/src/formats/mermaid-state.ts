@@ -1,17 +1,17 @@
 /**
  * ReDoS-safe Mermaid `stateDiagram` reader and writer (§3.2, PR1-S14).
  */
-import { CanonicalDiagramKey, DiagramIdMap, DiagramIdsEqual } from '../ids.js';
+import { CanonicalDiagramKey, DiagramIdMap } from '../ids.js';
 import { ComputeHierarchicalLayout } from '../layout.js';
 import { NormalizeDiagramDocument } from '../model-validation.js';
 import { DIAGRAM_SCHEMA_VERSION, type DiagramDocument, type DiagramEdge, type DiagramLayoutDirection, type DiagramNode } from '../types.js';
 import {
-    BumpImportedElements, EncodeDiagramUtf8, FailFormat, SanitizeExportFileStem,
+    BumpImportedElements, EncodeDiagramUtf8, EnforceStrictExport, FailFormat, SanitizeExportFileStem,
     type DiagramExportOptions, type DiagramExportResult, type DiagramFormatDiagnostic,
     type DiagramImportOptions, type DiagramImportResult,
 } from './contract.js';
 import type { DiagramFormatLimits } from './limits.js';
-import { EscapeMermaidLabel, MermaidSymbolTable, ScanMermaidLines, UnescapeMermaidLabel, type MermaidSourceLine } from './mermaid-lexer.js';
+import { CollectMermaidExportScope, EscapeMermaidLabel, MermaidSymbolTable, ScanMermaidLines, UnescapeMermaidLabel, type MermaidSourceLine } from './mermaid-lexer.js';
 
 type StateKind = 'state' | 'start' | 'end' | 'choice' | 'composite';
 const DEFAULT_STATE_W = 190; // Default width (px) for imported state nodes
@@ -81,6 +81,19 @@ export function ParseMermaidStateLines(lines: readonly MermaidSourceLine[], limi
         }
         if (lower.startsWith('note ')) {
             warnings.push({ Code: 'MERMAID_STATE_NOTE_SKIPPED', Message: `State note on line ${line.Line} was omitted.`, Location: loc });
+            if (!text.includes(':')) {
+                let closed = false;
+                while (i + 1 < lines.length) {
+                    i++;
+                    if (/^end\s+note$/i.test(lines[i]!.Text)) {
+                        closed = true;
+                        break;
+                    }
+                }
+                if (!closed) {
+                    FailFormat('MERMAID_UNCLOSED_NOTE', `Unclosed multi-line state note starting on line ${line.Line}.`, 'mermaid', loc);
+                }
+            }
             continue;
         }
         if (lower.startsWith('state ')) {
@@ -147,9 +160,8 @@ function parseStateAlias(body: string): { ID: string; Label: string } {
 
 export function ExportMermaidStateDiagram(doc: DiagramDocument, options: DiagramExportOptions): DiagramExportResult {
     const normalized = NormalizeDiagramDocument(doc, { wire: true });
-    const pageId = options.PageID ?? normalized.Pages![0]!.ID;
-    const pageNodes = normalized.Nodes.filter((n) => DiagramIdsEqual(n.PageID, pageId));
-    const pageEdges = normalized.Edges.filter((e) => DiagramIdsEqual(e.PageID, pageId));
+    const scope = CollectMermaidExportScope(normalized, options, 'state', false, false);
+    const { Nodes: pageNodes, Edges: pageEdges, Losses: losses } = scope;
     const stateSem = normalized.SemanticModel?.Kind === 'state' ? normalized.SemanticModel : undefined;
     const symbols = new MermaidSymbolTable(), kindById = new DiagramIdMap<StateKind>(), parentById = new DiagramIdMap<string>(), childrenByParent = new DiagramIdMap<DiagramNode[]>();
 
@@ -165,6 +177,17 @@ export function ExportMermaidStateDiagram(doc: DiagramDocument, options: Diagram
             childrenByParent.Set(sem.ParentID, list);
         }
     });
+
+    for (const e of pageEdges) {
+        if (
+            e.LineStyle === 'dashed' || e.LineStyle === 'dotted' ||
+            e.SourceCardinality || e.TargetCardinality ||
+            (e.StartMarker && e.StartMarker !== 'none') ||
+            (e.EndMarker && e.EndMarker !== 'arrow')
+        ) {
+            losses.push({ Code: 'MERMAID_RELATION_FLATTENED', Message: `Transition '${e.ID}' styling or markers were flattened to a plain state transition.`, PageID: scope.PageID, ElementID: e.ID });
+        }
+    }
 
     const lines: string[] = ['stateDiagram'];
     if (normalized.Direction === 'horizontal') lines.push('    direction LR');
@@ -199,8 +222,11 @@ export function ExportMermaidStateDiagram(doc: DiagramDocument, options: Diagram
     for (const e of pageEdges) {
         if (!emittedEdges.has(e.ID)) lines.push(`    ${ref(e.SourceNodeID)} --> ${ref(e.TargetNodeID)}${e.Label?.trim() ? ` : ${EscapeMermaidLabel(e.Label.trim())}` : ''}`);
     }
-    return {
-        Format: 'mermaid', MimeType: 'text/vnd.mermaid', FileName: `${SanitizeExportFileStem(options.FileName ?? normalized.Title, 'state')}.mmd`,
-        Bytes: EncodeDiagramUtf8(lines.join('\n')), Warnings: [], Losses: [],
-    };
+    return EnforceStrictExport(
+        {
+            Format: 'mermaid', MimeType: 'text/vnd.mermaid', FileName: `${SanitizeExportFileStem(options.FileName ?? normalized.Title, 'state')}.mmd`,
+            Bytes: EncodeDiagramUtf8(lines.join('\n')), Warnings: [], Losses: losses,
+        },
+        options,
+    );
 }

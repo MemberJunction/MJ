@@ -3,17 +3,19 @@
  * for `@memberjunction/diagram-core/formats` (§3.1–3.3, PR1-S16).
  */
 import { ExportDiagramToJson, ExportDiagramToSvg, ImportDiagramFromJson } from '../export.js';
+import { DiagramIdsEqual } from '../ids.js';
 import { NormalizeDiagramDocument } from '../model-validation.js';
 import type { DiagramDocument } from '../types.js';
 import { ToDiagramArchiveLimits, type DiagramArchivePort } from './archive-port.js';
 import {
-    AssertFormatNotAborted, DecodeDiagramUtf8, DetectUnsupportedBinaryFormat, EncodeDiagramUtf8, FailFormat,
-    IsZipSignature, ResolveConcreteExportTheme, SanitizeExportFileStem, type DiagramExportOptions,
-    type DiagramExportResult, type DiagramFormatCapability, type DiagramFormatId, type DiagramImportOptions,
-    type DiagramImportResult, type DiagramMermaidDialect,
+    AssertFormatNotAborted, DecodeDiagramUtf8, DetectUnsupportedBinaryFormat, EncodeDiagramUtf8,
+    EnforceStrictExport, FailFormat, IsZipSignature, ResolveConcreteExportTheme, SanitizeExportFileStem,
+    SliceUtf8Prefix, type DiagramExportOptions, type DiagramExportResult, type DiagramFormatCapability,
+    type DiagramFormatDiagnostic, type DiagramFormatId, type DiagramImportOptions, type DiagramImportResult,
+    type DiagramMermaidDialect,
 } from './contract.js';
 import { ExportDrawioDiagram, ImportDrawioDiagram } from './drawio.js';
-import { DEFAULT_DIAGRAM_FORMAT_LIMITS, ResolveDiagramFormatLimits } from './limits.js';
+import { DEFAULT_DIAGRAM_FORMAT_LIMITS, ResolveDiagramFormatLimits, type DiagramFormatLimits } from './limits.js';
 import { ExportLucidDiagram, ImportLucidDiagram } from './lucid.js';
 import { ExportMermaidClassDiagram, ParseMermaidClassLines } from './mermaid-class.js';
 import { ExportMermaidErDiagram, ParseMermaidErLines } from './mermaid-er.js';
@@ -56,24 +58,37 @@ export function GetDiagramEnvironmentCapabilityMatrix(runtime: 'node' | 'browser
     return Object.freeze(base);
 }
 
-export function DetectDiagramFormat(input: string | Uint8Array, fileName?: string, archive?: DiagramArchivePort): DiagramFormatId | null {
+const DETECT_PREVIEW_BYTES = 4096; // 4 KiB UTF-8 prefix scanned for text format detection
+const ZIP_CD_SIG = 0x02014b50; // PKZIP central directory header signature
+const ZIP_EOCD_SIG = 0x06054b50; // PKZIP end-of-central-directory signature
+const MAX_EOCD_SCAN_BYTES = 65_557; // 22-byte EOCD + 65,535-byte max ZIP comment
+
+export function DetectDiagramFormat(
+    input: string | Uint8Array,
+    fileName?: string,
+    archive?: DiagramArchivePort,
+    limits?: Partial<DiagramFormatLimits>,
+): DiagramFormatId | null {
     const ext = fileName && fileName.includes('.') ? fileName.slice(fileName.lastIndexOf('.') + 1).trim().toLowerCase() : '';
     if (ext === 'png' || ext === 'pdf') FailFormat('UNSUPPORTED_IMPORT_FORMAT', `Importing '.${ext}' files is not supported.`, undefined, fileName ? { File: fileName } : undefined);
+    const resolvedLimits = ResolveDiagramFormatLimits(limits, DEFAULT_DIAGRAM_FORMAT_LIMITS);
     if (input instanceof Uint8Array) {
         const unsupported = DetectUnsupportedBinaryFormat(input);
         if (unsupported) FailFormat('UNSUPPORTED_IMPORT_FORMAT', `Importing '${unsupported.toUpperCase()}' binary files is not supported.`, undefined, fileName ? { File: fileName } : undefined);
         if (IsZipSignature(input)) {
-            if (archive) {
-                try {
-                    const entries = archive.ReadZip(input, ToDiagramArchiveLimits(DEFAULT_DIAGRAM_FORMAT_LIMITS, false));
-                    if (entries.has('document.json')) return 'lucid';
-                    if (entries.has('visio/document.xml') || entries.has('[Content_Types].xml')) return 'vsdx';
-                } catch { /* fall through to extension */ }
+            const detected = detectZipFormatFromHeaders(input, resolvedLimits, fileName);
+            if (detected) return detected;
+            if (archive && !hasZipEocd(input)) {
+                const entries = archive.ReadZip(input, ToDiagramArchiveLimits(resolvedLimits, false));
+                if (entries.has('document.json')) return 'lucid';
+                if (entries.has('visio/document.xml') || entries.has('[Content_Types].xml')) return 'vsdx';
             }
             return ext === 'lucid' ? 'lucid' : 'vsdx';
         }
     }
-    const preview = (typeof input === 'string' ? input.slice(0, 4096) : DecodeDiagramUtf8(input.subarray(0, Math.min(input.byteLength, 4096)))).trimStart();
+    const preview = (typeof input === 'string'
+        ? input.slice(0, DETECT_PREVIEW_BYTES)
+        : DecodeDiagramUtf8(SliceUtf8Prefix(input, DETECT_PREVIEW_BYTES), undefined, fileName)).trimStart();
     if (preview.startsWith('{')) return /"version"\s*:\s*1\b/.test(preview) && /"pages"\s*:/.test(preview) ? 'lucid' : 'json';
     if (preview.startsWith('<')) {
         const lower = preview.toLowerCase();
@@ -83,6 +98,64 @@ export function DetectDiagramFormat(input: string | Uint8Array, fileName?: strin
     if (looksLikeMermaid(preview)) return 'mermaid';
     const extMap: Record<string, DiagramFormatId> = { vsdx: 'vsdx', drawio: 'drawio', lucid: 'lucid', mmd: 'mermaid', mermaid: 'mermaid', svg: 'svg', json: 'json' };
     return extMap[ext] ?? null;
+}
+
+function hasZipEocd(bytes: Uint8Array): boolean {
+    return locateZipEocdOffset(bytes) >= 0;
+}
+
+function locateZipEocdOffset(bytes: Uint8Array): number {
+    if (bytes.byteLength < 22) return -1;
+    const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+    const start = Math.max(0, bytes.byteLength - MAX_EOCD_SCAN_BYTES);
+    for (let i = bytes.byteLength - 22; i >= start; i--) {
+        if (view.getUint32(i, true) === ZIP_EOCD_SIG) return i;
+    }
+    return -1;
+}
+
+/** Classifies a PKZIP payload by scanning Central Directory entry names with zero decompression while enforcing caller limits. */
+function detectZipFormatFromHeaders(bytes: Uint8Array, limits: Readonly<DiagramFormatLimits>, fileName?: string): 'lucid' | 'vsdx' | null {
+    if (bytes.byteLength > limits.ZipMaxCompressedBytes) {
+        FailFormat('BYTE_LIMIT_EXCEEDED', `ZIP archive size (${bytes.byteLength} bytes) exceeds limit (${limits.ZipMaxCompressedBytes} bytes).`, undefined, fileName ? { File: fileName } : undefined);
+    }
+    const eocdOffset = locateZipEocdOffset(bytes);
+    if (eocdOffset < 0) return null;
+    const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+    const totalEntries = view.getUint16(eocdOffset + 10, true);
+    if (totalEntries > limits.ZipMaxEntries) {
+        FailFormat('ZIP_ENTRY_LIMIT_EXCEEDED', `ZIP archive contains ${totalEntries} entries, exceeding limit (${limits.ZipMaxEntries}).`, undefined, fileName ? { File: fileName } : undefined);
+    }
+    let cdOffset = view.getUint32(eocdOffset + 16, true);
+    let totalDeclared = 0;
+    let hasDocumentJson = false;
+    let hasVsdxPart = false;
+    for (let i = 0; i < totalEntries; i++) {
+        if (cdOffset + 46 > bytes.byteLength || view.getUint32(cdOffset, true) !== ZIP_CD_SIG) return null;
+        const uncompSize = view.getUint32(cdOffset + 24, true);
+        if (uncompSize > limits.ZipMaxSingleEntryBytes) {
+            FailFormat('ZIP_ENTRY_SIZE_LIMIT_EXCEEDED', `ZIP entry declared size (${uncompSize} bytes) exceeds limit (${limits.ZipMaxSingleEntryBytes} bytes).`, undefined, fileName ? { File: fileName } : undefined);
+        }
+        totalDeclared += uncompSize;
+        if (totalDeclared > limits.ZipMaxTotalUncompressedBytes) {
+            FailFormat('ZIP_TOTAL_SIZE_LIMIT_EXCEEDED', `ZIP aggregate declared size (${totalDeclared} bytes) exceeds limit (${limits.ZipMaxTotalUncompressedBytes} bytes).`, undefined, fileName ? { File: fileName } : undefined);
+        }
+        const nameLen = view.getUint16(cdOffset + 28, true);
+        const extraLen = view.getUint16(cdOffset + 30, true);
+        const commentLen = view.getUint16(cdOffset + 32, true);
+        if (cdOffset + 46 + nameLen + extraLen + commentLen > bytes.byteLength) return null;
+        try {
+            const rawName = DecodeDiagramUtf8(bytes.subarray(cdOffset + 46, cdOffset + 46 + nameLen));
+            const clean = rawName.replace(/\\/g, '/').replace(/^\.\//, '').trim();
+            const lower = clean.toLowerCase();
+            if (clean === 'document.json') hasDocumentJson = true;
+            if (lower === 'visio/document.xml' || lower === '[content_types].xml') hasVsdxPart = true;
+        } catch { /* let format reader report invalid UTF-8 entry name */ }
+        cdOffset += 46 + nameLen + extraLen + commentLen;
+    }
+    if (hasDocumentJson) return 'lucid';
+    if (hasVsdxPart) return 'vsdx';
+    return null;
 }
 
 function looksLikeMermaid(preview: string): boolean {
@@ -118,7 +191,7 @@ export function ExportMermaidDiagram(doc: DiagramDocument, options: DiagramExpor
 
 export function ImportDiagram(input: string | Uint8Array, options: DiagramImportOptions = {}): DiagramImportResult {
     AssertFormatNotAborted(options.Signal, options.Format);
-    const format = options.Format ?? DetectDiagramFormat(input, options.FileName, options.Archive);
+    const format = options.Format ?? DetectDiagramFormat(input, options.FileName, options.Archive, options.Limits);
     if (!format) FailFormat('UNKNOWN_DIAGRAM_FORMAT', 'Unable to detect a supported diagram format from input.', undefined, options.FileName ? { File: options.FileName } : undefined);
     if (format === 'vsdx') return ImportVsdxDiagram(typeof input === 'string' ? EncodeDiagramUtf8(input) : input, options);
     if (format === 'drawio') return ImportDrawioDiagram(input, options);
@@ -137,11 +210,44 @@ export function ExportDiagram(doc: DiagramDocument, options: DiagramExportOption
     if (options.Format === 'mermaid') return ExportMermaidDiagram(doc, options);
     if (options.Format === 'svg') {
         const normalized = NormalizeDiagramDocument(doc, { wire: true });
+        const pageId = options.PageID ?? normalized.Pages![0]!.ID;
+        const losses = collectSvgExportLosses(normalized, pageId);
         const svg = ExportDiagramToSvg(normalized, { PageID: options.PageID, UseSemanticTokens: false, Theme: ResolveConcreteExportTheme(normalized.Theme?.Tokens, options.Theme) });
         if (/\bvar\s*\(|\bcurrentcolor\b/i.test(svg)) FailFormat('UNRESOLVED_SVG_STYLE', 'Standalone SVG export contains unresolved CSS variables or currentColor.', 'svg');
-        return { Format: 'svg', MimeType: DIAGRAM_FORMAT_CAPABILITIES.svg.MimeType, FileName: `${SanitizeExportFileStem(options.FileName ?? normalized.Title, 'diagram')}.svg`, Bytes: EncodeDiagramUtf8(svg), Warnings: [], Losses: [] };
+        return EnforceStrictExport(
+            { Format: 'svg', MimeType: DIAGRAM_FORMAT_CAPABILITIES.svg.MimeType, FileName: `${SanitizeExportFileStem(options.FileName ?? normalized.Title, 'diagram')}.svg`, Bytes: EncodeDiagramUtf8(svg), Warnings: [], Losses: losses },
+            options,
+        );
     }
     const limits = ResolveDiagramFormatLimits(options.Limits, DEFAULT_DIAGRAM_FORMAT_LIMITS);
     const json = ExportDiagramToJson(doc, options.PrettyJson ?? true, undefined, limits.JsonMaxTokens);
-    return { Format: 'json', MimeType: DIAGRAM_FORMAT_CAPABILITIES.json.MimeType, FileName: `${SanitizeExportFileStem(options.FileName ?? doc.Title, 'diagram')}.json`, Bytes: EncodeDiagramUtf8(json), Warnings: [], Losses: [] };
+    return EnforceStrictExport(
+        { Format: 'json', MimeType: DIAGRAM_FORMAT_CAPABILITIES.json.MimeType, FileName: `${SanitizeExportFileStem(options.FileName ?? doc.Title, 'diagram')}.json`, Bytes: EncodeDiagramUtf8(json), Warnings: [], Losses: [] },
+        options,
+    );
+}
+
+function collectSvgExportLosses(doc: DiagramDocument, pageId: string): DiagramFormatDiagnostic[] {
+    const losses: DiagramFormatDiagnostic[] = [];
+    for (const p of doc.Pages ?? []) {
+        if (!DiagramIdsEqual(p.ID, pageId)) {
+            losses.push({ Code: 'SVG_PAGE_OMITTED', Message: `Page '${p.Name}' was omitted because standalone SVG exports a single page.`, PageID: p.ID });
+        }
+    }
+    for (const l of doc.Layers ?? []) {
+        if (DiagramIdsEqual(l.PageID, pageId) && !l.Visible) {
+            losses.push({ Code: 'SVG_HIDDEN_LAYER_OMITTED', Message: `Hidden layer '${l.Name}' was omitted from standalone SVG export.`, PageID: pageId, ElementID: l.ID });
+        }
+    }
+    for (const n of doc.Nodes) {
+        if (DiagramIdsEqual(n.PageID, pageId) && n.Card) {
+            losses.push({ Code: 'SVG_CARD_FLATTENED', Message: `Data card on node '${n.ID}' was exported as static vector artwork.`, PageID: pageId, ElementID: n.ID });
+        }
+    }
+    for (const a of doc.Annotations ?? []) {
+        if (DiagramIdsEqual(a.PageID, pageId) && a.Card) {
+            losses.push({ Code: 'SVG_CARD_FLATTENED', Message: `Data card on annotation '${a.ID}' was exported as static vector artwork.`, PageID: pageId, ElementID: a.ID });
+        }
+    }
+    return losses;
 }

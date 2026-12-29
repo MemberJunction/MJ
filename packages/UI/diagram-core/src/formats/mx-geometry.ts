@@ -1,17 +1,18 @@
 /**
  * Typed mxGraph style parser/serializer and shape/marker mappings for `.drawio` (§3.2).
  */
-import type { DiagramCardinality, DiagramEdgeLineStyle, DiagramEdgeRouting, DiagramMarkerKind, DiagramShapeKind, DiagramSide } from '../types.js';
-import { SanitizeImportedColor } from './contract.js';
+import { DiagramIdsEqual } from '../ids.js';
+import type { DiagramCardinality, DiagramEdgeLineStyle, DiagramEdgeRouting, DiagramMarkerKind, DiagramNode, DiagramShapeKind, DiagramSide } from '../types.js';
+import { RoundFormatPx, SanitizeImportedColor } from './contract.js';
 
 export interface MxCellStyle {
     BaseShape?: string; Shape?: string; Rounded: boolean; Dashed: boolean; Dotted: boolean; Curved: boolean; Html: boolean;
     FillColor?: string; StrokeColor?: string; StrokeWidth?: number; StartArrow?: string; EndArrow?: string; EdgeStyle?: string;
-    ExitX?: number; ExitY?: number; EntryX?: number; EntryY?: number; Swimlane: boolean; Group: boolean; TextOnly: boolean;
+    ExitX?: number; ExitY?: number; EntryX?: number; EntryY?: number; Swimlane: boolean; Group: boolean; TextOnly: boolean; EdgeLabel: boolean;
 }
 
 export function ParseMxStyle(raw: string | undefined): MxCellStyle {
-    const r: MxCellStyle = { Rounded: false, Dashed: false, Dotted: false, Curved: false, Html: false, Swimlane: false, Group: false, TextOnly: false };
+    const r: MxCellStyle = { Rounded: false, Dashed: false, Dotted: false, Curved: false, Html: false, Swimlane: false, Group: false, TextOnly: false, EdgeLabel: false };
     if (!raw) return r;
     const entries = raw.split(';');
     for (let i = 0; i < entries.length; i++) {
@@ -24,6 +25,7 @@ export function ParseMxStyle(raw: string | undefined): MxCellStyle {
             if (tok === 'swimlane') r.Swimlane = true;
             if (tok === 'group') r.Group = true;
             if (tok === 'text') r.TextOnly = true;
+            if (tok === 'edgelabel') r.EdgeLabel = true;
             continue;
         }
         const k = part.slice(0, eq).trim(), v = part.slice(eq + 1).trim();
@@ -113,6 +115,7 @@ export function InferMxSideFromRatios(x: number | undefined, y: number | undefin
     if (x === undefined || y === undefined) return undefined;
     const cx = Math.max(0, Math.min(1, x)), cy = Math.max(0, Math.min(1, y));
     const m = Math.min(cx, 1 - cx, cy, 1 - cy);
+    if (m >= 0.45) return undefined;
     return m === cx ? 'left' : m === 1 - cx ? 'right' : m === cy ? 'top' : 'bottom';
 }
 
@@ -121,4 +124,24 @@ export function SideToMxRatios(side: DiagramSide | undefined): { X: number; Y: n
         left: { X: 0, Y: 0.5 }, right: { X: 1, Y: 0.5 }, top: { X: 0.5, Y: 0 }, bottom: { X: 0.5, Y: 1 },
     };
     return side ? map[side] : undefined;
+}
+
+/** Derives mxGraph perimeter ratios from an edge's port attachment or explicit side, signaling loss for unresolvable ports. */
+export function PortOrSideToMxRatios(
+    node: DiagramNode | undefined,
+    portId: string | undefined,
+    side: DiagramSide | undefined,
+): { Ratios?: { X: number; Y: number }; PortLost: boolean } {
+    if (portId) {
+        const port = node?.Ports.find((p) => DiagramIdsEqual(p.ID, portId));
+        if (port && port.Side !== 'auto') {
+            const r = RoundFormatPx(Math.max(0, Math.min(1, port.OffsetRatio ?? 0.5)));
+            if (port.Side === 'left') return { Ratios: { X: 0, Y: r }, PortLost: false };
+            if (port.Side === 'right') return { Ratios: { X: 1, Y: r }, PortLost: false };
+            if (port.Side === 'top') return { Ratios: { X: r, Y: 0 }, PortLost: false };
+            if (port.Side === 'bottom') return { Ratios: { X: r, Y: 1 }, PortLost: false };
+        }
+        return { Ratios: SideToMxRatios(side), PortLost: true };
+    }
+    return { Ratios: SideToMxRatios(side), PortLost: false };
 }

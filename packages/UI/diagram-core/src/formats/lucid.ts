@@ -9,16 +9,18 @@ import {
 } from '../types.js';
 import { ToDiagramArchiveLimits } from './archive-port.js';
 import {
-    AssertFormatNotAborted, BumpImportedElements, DecodeDiagramUtf8, EncodeDiagramUtf8, FailFormat,
-    IsZipSignature, ParseBoundedJson, ResolveConcreteColorOrFallback, ResolveConcreteExportTheme,
-    RoundFormatPx, SanitizeExportFileStem, SanitizeFormatId, type DiagramExportOptions,
-    type DiagramExportResult, type DiagramFormatDiagnostic, type DiagramImportOptions, type DiagramImportResult,
+    AssertFormatNotAborted, BumpImportedElements, DecodeDiagramUtf8, EncodeDiagramUtf8,
+    EnforceStrictExport, FailFormat, FormatIdAllocator, IsZipSignature, ParseBoundedJson,
+    ResolveConcreteColorOrFallback, ResolveConcreteExportTheme, RoundFormatPx, SanitizeExportFileStem,
+    SanitizeFormatId, SanitizeImportedColor, type DiagramExportOptions, type DiagramExportResult,
+    type DiagramFormatDiagnostic, type DiagramImportOptions, type DiagramImportResult,
 } from './contract.js';
 import { DEFAULT_DIAGRAM_FORMAT_LIMITS, ResolveDiagramFormatLimits, type DiagramFormatLimits } from './limits.js';
 import {
     AssertNoExternalAssetUrl, ExtractStandardStyleColor, InferStandardEndpointSide,
-    MapKindToStandardShapeType, MapMarkerToStandardEndpoint, MapStandardEndpointMarker,
-    MapStandardLineRouting, MapStandardShapeTypeToKind, MapStandardStrokeStyle, SideToStandardPosition,
+    MapKindToStandardShapeType, MapMarkerToStandardEndpoint, MapRoutingToStandardLineType,
+    MapStandardEndpointStyle, MapStandardLineRouting, MapStandardShapeTypeToKind,
+    MapStandardStrokeStyle, PortOrSideToStandardPosition,
 } from './standard-shapes.js';
 
 const IMAGE_EXT_RE = /\.(?:png|jpe?g|gif|webp|svg)$/i;
@@ -40,16 +42,24 @@ export function ImportLucidDiagram(input: string | Uint8Array, options: DiagramI
     const pages: DiagramPage[] = [], layers: DiagramLayer[] = [], allNodes: DiagramNode[] = [], allGroups: DiagramGroup[] = [], allEdges: DiagramEdge[] = [];
     const warnings: DiagramFormatDiagnostic[] = [], losses: DiagramFormatDiagnostic[] = [];
     const totalElements = { Count: 0 };
+    const idAlloc = new FormatIdAllocator();
+    const pageIdByRawId = new Map<string, string>();
+    const parsedPages: Array<{ Obj: PlainRecord; PageID: string }> = [];
 
     for (let idx = 0; idx < rawPages.length; idx++) {
         AssertFormatNotAborted(options.Signal, 'lucid');
         const pageObj = asRecord(rawPages[idx]);
         if (!pageObj) FailFormat('LUCID_INVALID_PAGE', `Page entry at index ${idx} must be an object.`, 'lucid', { File: 'document.json' });
         const rawPageId = typeof pageObj.id === 'string' && pageObj.id.trim() ? pageObj.id.trim() : String(idx + 1);
-        const pageId = `page-${SanitizeFormatId(rawPageId, idx + 1)}`;
+        const pageId = idAlloc.Allocate(`page-${SanitizeFormatId(rawPageId, idx + 1)}`, `page-${idx + 1}`);
         const pageName = typeof pageObj.title === 'string' && pageObj.title.trim() ? pageObj.title.trim() : `Page ${idx + 1}`;
+        pageIdByRawId.set(rawPageId, pageId);
         pages.push({ ID: pageId, Name: pageName, Order: idx });
-        importStandardPage(pageObj, pageId, limits, totalElements, layers, allNodes, allGroups, allEdges, warnings, losses);
+        parsedPages.push({ Obj: pageObj, PageID: pageId });
+    }
+    for (const { Obj: pageObj, PageID: pageId } of parsedPages) {
+        AssertFormatNotAborted(options.Signal, 'lucid');
+        importStandardPage(pageObj, pageId, pageIdByRawId, limits, idAlloc, totalElements, layers, allNodes, allGroups, allEdges, warnings, losses);
     }
 
     const title = (typeof root.title === 'string' && root.title.trim()) || SanitizeExportFileStem(options.FileName, pages[0]?.Name ?? 'Imported Standard Diagram');
@@ -89,9 +99,9 @@ function extractDocumentJsonText(input: string | Uint8Array, options: DiagramImp
 }
 
 function importStandardPage(
-    pageObj: PlainRecord, pageId: string, limits: Readonly<DiagramFormatLimits>, totalElements: { Count: number },
-    layersOut: DiagramLayer[], nodesOut: DiagramNode[], groupsOut: DiagramGroup[], edgesOut: DiagramEdge[],
-    warnings: DiagramFormatDiagnostic[], losses: DiagramFormatDiagnostic[],
+    pageObj: PlainRecord, pageId: string, pageIdByRawId: ReadonlyMap<string, string>, limits: Readonly<DiagramFormatLimits>, idAlloc: FormatIdAllocator,
+    totalElements: { Count: number }, layersOut: DiagramLayer[], nodesOut: DiagramNode[], groupsOut: DiagramGroup[],
+    edgesOut: DiagramEdge[], warnings: DiagramFormatDiagnostic[], losses: DiagramFormatDiagnostic[],
 ): void {
     const itemLayerMap = new Map<string, string>();
     const pageLayers: DiagramLayer[] = [];
@@ -99,16 +109,19 @@ function importStandardPage(
         const lObj = asRecord(rawLayer);
         if (!lObj) continue;
         const rawLid = typeof lObj.id === 'string' && lObj.id.trim() ? lObj.id.trim() : String(pageLayers.length + 1);
-        const layerId = `${pageId}-layer-${SanitizeFormatId(rawLid, pageLayers.length + 1)}`;
+        const layerId = idAlloc.Allocate(`${pageId}-layer-${SanitizeFormatId(rawLid, pageLayers.length + 1)}`, `${pageId}-layer`);
+        const layerTitle = extractFirstNonEmptyString(lObj.title, lObj.name) || `Layer ${pageLayers.length + 1}`;
+        const order = typeof lObj.layerIndex === 'number' && Number.isFinite(lObj.layerIndex) ? lObj.layerIndex : pageLayers.length;
         pageLayers.push({
-            ID: layerId, PageID: pageId, Name: typeof lObj.name === 'string' && lObj.name.trim() ? lObj.name.trim() : `Layer ${pageLayers.length + 1}`,
-            Order: pageLayers.length, Visible: lObj.visible !== false, Locked: lObj.locked === true,
+            ID: layerId, PageID: pageId, Name: layerTitle, Order: order, Visible: lObj.visible !== false, Locked: lObj.locked === true,
         });
-        for (const itemId of Array.isArray(lObj.itemIds) ? lObj.itemIds : Array.isArray(lObj.items) ? lObj.items : []) {
+        const layerItems = Array.isArray(lObj.items) ? lObj.items : Array.isArray(lObj.itemIds) ? lObj.itemIds : [];
+        for (const itemId of layerItems) {
             if (typeof itemId === 'string' && itemId.trim()) itemLayerMap.set(itemId.trim(), layerId);
         }
     }
-    if (pageLayers.length === 0) pageLayers.push({ ID: `${pageId}-layer-1`, PageID: pageId, Name: 'Layer 1', Order: 0, Visible: true, Locked: false });
+    if (pageLayers.length === 0) pageLayers.push({ ID: idAlloc.Allocate(`${pageId}-layer-1`, `${pageId}-layer-1`), PageID: pageId, Name: 'Layer 1', Order: 0, Visible: true, Locked: false });
+    pageLayers.sort((a, b) => a.Order - b.Order);
     layersOut.push(...pageLayers);
     const defaultLayerId = pageLayers[0]!.ID;
 
@@ -124,39 +137,92 @@ function importStandardPage(
             AssertNoExternalAssetUrl(asRecord(styleObj.fill)?.url, `pages.${pageId}.shapes[${i}].style.fill.url`);
         }
         const rawId = typeof sObj.id === 'string' && sObj.id.trim() ? sObj.id.trim() : `shape-${i + 1}`;
-        const nodeId = `${pageId}-s-${SanitizeFormatId(rawId, i + 1)}`;
+        const nodeId = idAlloc.Allocate(`${pageId}-s-${SanitizeFormatId(rawId, i + 1)}`, `${pageId}-s`);
         const rawType = typeof sObj.type === 'string' ? sObj.type : 'process';
-        const { Kind, Unsupported } = MapStandardShapeTypeToKind(rawType);
-        if (Unsupported) losses.push({ Code: 'LUCID_UNSUPPORTED_SHAPE', Message: `Standard Import shape type '${rawType}' on '${rawId}' mapped to fallback 'process'.`, PageID: pageId, ElementID: nodeId });
+        const mapped = MapStandardShapeTypeToKind(rawType);
+        let kind = mapped.Kind;
+        if (mapped.Unsupported) losses.push({ Code: 'LUCID_UNSUPPORTED_SHAPE', Message: `Standard Import shape type '${rawType}' on '${rawId}' mapped to fallback 'process'.`, PageID: pageId, ElementID: nodeId });
+        let targetPageId: string | undefined;
+        if (kind === 'page-reference') {
+            const rawTarget = extractFirstNonEmptyString(sObj.targetPageId, asRecord(sObj.action)?.pageId, asRecord(sObj.link)?.pageId);
+            const resolvedTarget = rawTarget ? pageIdByRawId.get(rawTarget) : undefined;
+            if (resolvedTarget && !DiagramIdsEqual(resolvedTarget, pageId)) {
+                targetPageId = resolvedTarget;
+            } else {
+                kind = 'process';
+                losses.push({ Code: 'LUCID_UNLINKED_PAGE_REFERENCE', Message: `Off-page shape '${rawId}' had no valid cross-page target and was imported as 'process'.`, PageID: pageId, ElementID: nodeId });
+            }
+        }
         const box = extractBoundingBox(sObj, pageId, rawId);
-        if (box.Rotation !== 0) warnings.push({ Code: 'LUCID_SHAPE_ROTATION_APPROXIMATED', Message: `Rotation (${box.Rotation} rad) on shape '${rawId}' was flattened to axis-aligned bounds.`, PageID: pageId, ElementID: nodeId });
+        if (box.Rotation !== 0) warnings.push({ Code: 'LUCID_SHAPE_ROTATION_APPROXIMATED', Message: `Rotation (${box.Rotation} deg) on shape '${rawId}' was flattened to axis-aligned bounds.`, PageID: pageId, ElementID: nodeId });
         const accent = ExtractStandardStyleColor(styleObj, 'stroke') ?? ExtractStandardStyleColor(styleObj, 'fill');
         const layerId = itemLayerMap.get(rawId) ?? defaultLayerId;
         shapeLayerByRawId.set(rawId, layerId);
         const node: DiagramNode = {
-            ID: nodeId, PageID: pageId, LayerID: layerId, Kind, Label: extractStandardText(sObj.text) || rawId,
-            Position: { X: box.X, Y: box.Y }, Size: { Width: box.Width, Height: box.Height }, Ports: [], ...(accent ? { AccentColor: accent } : {}),
+            ID: nodeId, PageID: pageId, LayerID: layerId, Kind: kind, Label: extractStandardText(sObj.text) || rawId,
+            Position: { X: box.X, Y: box.Y }, Size: { Width: box.Width, Height: box.Height }, Ports: [],
+            ...(targetPageId ? { TargetPageID: targetPageId } : {}), ...(accent ? { AccentColor: accent } : {}),
         };
         nodesOut.push(node);
         nodeByRawId.set(rawId, node);
     }
 
-    for (const [i, rawGroup] of (Array.isArray(pageObj.groups) ? pageObj.groups : []).entries()) {
-        const gObj = asRecord(rawGroup);
-        if (!gObj) continue;
+    const rawGroups = (Array.isArray(pageObj.groups) ? pageObj.groups : [])
+        .map((g, i) => ({ Obj: asRecord(g), Index: i }))
+        .filter((g): g is { Obj: PlainRecord; Index: number } => Boolean(g.Obj));
+    const groupByRawId = new Map<string, DiagramGroup>();
+    const groupRecords: Array<{ RawId: string; Obj: PlainRecord; Group: DiagramGroup; MemberRawIds: string[] }> = [];
+    for (const { Obj: gObj, Index: i } of rawGroups) {
         BumpImportedElements(totalElements, limits, 'lucid');
         const rawId = typeof gObj.id === 'string' && gObj.id.trim() ? gObj.id.trim() : `group-${i + 1}`;
-        const memberRaw = Array.isArray(gObj.members) ? gObj.members : Array.isArray(gObj.itemIds) ? gObj.itemIds : [];
-        const members = memberRaw.map((m) => (typeof m === 'string' ? nodeByRawId.get(m.trim()) : undefined)).filter((n): n is DiagramNode => Boolean(n));
-        const groupId = `${pageId}-g-${SanitizeFormatId(rawId, i + 1)}`;
-        const groupLayerId = itemLayerMap.get(rawId) ?? members[0]?.LayerID ?? defaultLayerId;
-        const bounds = computeGroupBox(gObj, members);
-        groupsOut.push({
+        const memberRaw = Array.isArray(gObj.items) ? gObj.items : Array.isArray(gObj.members) ? gObj.members : Array.isArray(gObj.itemIds) ? gObj.itemIds : [];
+        const memberRawIds = memberRaw.filter((m): m is string => typeof m === 'string' && m.trim().length > 0).map((m) => m.trim());
+        const groupId = idAlloc.Allocate(`${pageId}-g-${SanitizeFormatId(rawId, i + 1)}`, `${pageId}-g`);
+        const firstNode = memberRawIds.map((m) => nodeByRawId.get(m)).find((n): n is DiagramNode => Boolean(n));
+        const groupLayerId = itemLayerMap.get(rawId) ?? firstNode?.LayerID ?? defaultLayerId;
+        const group: DiagramGroup = {
             ID: groupId, PageID: pageId, LayerID: groupLayerId, Kind: gObj.type === 'swimlane' ? 'swimlane' : 'group',
-            Label: extractStandardText(gObj.title) || extractStandardText(gObj.name) || extractStandardText(gObj.text) || `Group ${i + 1}`,
-            Position: { X: bounds.X, Y: bounds.Y }, Size: { Width: bounds.Width, Height: bounds.Height },
-        });
-        for (const m of members) { m.LayerID = groupLayerId; m.GroupID = groupId; }
+            Label: extractStandardText(gObj.title) || extractStandardText(gObj.name) || extractStandardText(gObj.note) || extractStandardText(gObj.text) || `Group ${i + 1}`,
+            Position: { X: 0, Y: 0 }, Size: { Width: 240, Height: 140 },
+        };
+        groupByRawId.set(rawId, group);
+        groupRecords.push({ RawId: rawId, Obj: gObj, Group: group, MemberRawIds: memberRawIds });
+    }
+    const allPageGroups = groupRecords.map((r) => r.Group);
+    const groupMembersById = new DiagramIdMap<{ Nodes: DiagramNode[]; Groups: DiagramGroup[] }>();
+    for (const rec of groupRecords) {
+        const memberNodes: DiagramNode[] = [];
+        const memberGroups: DiagramGroup[] = [];
+        for (const mid of rec.MemberRawIds) {
+            const n = nodeByRawId.get(mid);
+            if (n) { n.LayerID = rec.Group.LayerID; n.GroupID = rec.Group.ID; memberNodes.push(n); continue; }
+            const childG = groupByRawId.get(mid);
+            if (childG && !DiagramIdsEqual(childG.ID, rec.Group.ID) && !createsGroupCycle(childG, rec.Group, allPageGroups)) {
+                childG.LayerID = rec.Group.LayerID;
+                childG.ParentGroupID = rec.Group.ID;
+                memberGroups.push(childG);
+            }
+        }
+        groupMembersById.Set(rec.Group.ID, { Nodes: memberNodes, Groups: memberGroups });
+    }
+    const computedBounds = new DiagramIdMap<boolean>();
+    const recById = new DiagramIdMap<(typeof groupRecords)[number]>();
+    for (const rec of groupRecords) recById.Set(rec.Group.ID, rec);
+    const computeGroupBoundsRecursive = (rec: (typeof groupRecords)[number]): void => {
+        if (computedBounds.Get(rec.Group.ID)) return;
+        computedBounds.Set(rec.Group.ID, true);
+        const members = groupMembersById.Get(rec.Group.ID);
+        for (const childG of members?.Groups ?? []) {
+            const childRec = recById.Get(childG.ID);
+            if (childRec) computeGroupBoundsRecursive(childRec);
+        }
+        const bounds = computeGroupBox(rec.Obj, [...(members?.Nodes ?? []), ...(members?.Groups ?? [])]);
+        rec.Group.Position = { X: bounds.X, Y: bounds.Y };
+        rec.Group.Size = { Width: bounds.Width, Height: bounds.Height };
+    };
+    for (const rec of groupRecords) {
+        computeGroupBoundsRecursive(rec);
+        groupsOut.push(rec.Group);
     }
 
     for (const [i, rawLine] of (Array.isArray(pageObj.lines) ? pageObj.lines : []).entries()) {
@@ -180,21 +246,52 @@ function importStandardPage(
             continue;
         }
         BumpImportedElements(totalElements, limits, 'lucid');
-        const styleObj = asRecord(lObj.style), strokeObj = asRecord(styleObj?.stroke);
-        const color = ExtractStandardStyleColor(styleObj, 'stroke');
+        const edgeId = idAlloc.Allocate(`${pageId}-e-${SanitizeFormatId(rawId, i + 1)}`, `${pageId}-e`);
+        const styleObj = asRecord(lObj.style);
+        const strokeObj = asRecord(lObj.stroke) ?? asRecord(styleObj?.stroke);
+        const color = (typeof strokeObj?.color === 'string' ? SanitizeImportedColor(strokeObj.color) : undefined)
+            ?? ExtractStandardStyleColor(styleObj, 'stroke');
+        const strokeWidth = typeof strokeObj?.width === 'number' && Number.isFinite(strokeObj.width) && strokeObj.width > 0 ? strokeObj.width : undefined;
         const sourceSide = InferStandardEndpointSide(asRecord(ep1?.position)), targetSide = InferStandardEndpointSide(asRecord(ep2?.position));
-        const label = extractLineLabel(lObj), waypoints = extractLineWaypoints(lObj.waypoints);
+        const ep1Style = MapStandardEndpointStyle(typeof ep1?.style === 'string' ? ep1.style : undefined, 'none');
+        const ep2Style = MapStandardEndpointStyle(typeof ep2?.style === 'string' ? ep2.style : undefined, 'arrow');
+        if (ep1Style.Unsupported) losses.push({ Code: 'LUCID_UNSUPPORTED_ENDPOINT_STYLE', Message: `Unsupported endpoint1 style '${String(ep1?.style)}' on line '${rawId}' fell back to 'arrow'.`, PageID: pageId, ElementID: edgeId });
+        if (ep2Style.Unsupported) losses.push({ Code: 'LUCID_UNSUPPORTED_ENDPOINT_STYLE', Message: `Unsupported endpoint2 style '${String(ep2?.style)}' on line '${rawId}' fell back to 'arrow'.`, PageID: pageId, ElementID: edgeId });
+        const label = extractLineLabel(lObj);
+        const waypoints = extractLineWaypoints(lObj.elbowControlPoints ?? lObj.joints ?? lObj.waypoints);
         edgesOut.push({
-            ID: `${pageId}-e-${SanitizeFormatId(rawId, i + 1)}`, PageID: pageId, LayerID: itemLayerMap.get(rawId) ?? shapeLayerByRawId.get(srcRaw) ?? defaultLayerId,
+            ID: edgeId, PageID: pageId, LayerID: itemLayerMap.get(rawId) ?? shapeLayerByRawId.get(srcRaw) ?? defaultLayerId,
             SourceNodeID: src.ID, TargetNodeID: tgt.ID, ...(sourceSide ? { SourceSide: sourceSide } : {}), ...(targetSide ? { TargetSide: targetSide } : {}),
             ...(label ? { Label: label } : {}), Routing: MapStandardLineRouting(typeof lObj.lineType === 'string' ? lObj.lineType : undefined),
             LineStyle: MapStandardStrokeStyle(typeof strokeObj?.style === 'string' ? strokeObj.style : undefined),
-            ...(color ? { Color: color } : {}),
-            StartMarker: MapStandardEndpointMarker(typeof ep1?.style === 'string' ? ep1.style : 'none'),
-            EndMarker: MapStandardEndpointMarker(typeof ep2?.style === 'string' ? ep2.style : 'arrow'),
+            ...(color ? { Color: color } : {}), ...(strokeWidth ? { StrokeWidth: strokeWidth } : {}),
+            StartMarker: ep1Style.Marker, EndMarker: ep2Style.Marker,
+            ...(ep1Style.Cardinality ? { SourceCardinality: ep1Style.Cardinality } : {}),
+            ...(ep2Style.Cardinality ? { TargetCardinality: ep2Style.Cardinality } : {}),
             ...(waypoints.length > 0 ? { Waypoints: waypoints } : {}),
         });
     }
+}
+
+function createsGroupCycle(child: DiagramGroup, candidateParent: DiagramGroup, allGroups: readonly DiagramGroup[]): boolean {
+    const byId = new DiagramIdMap<DiagramGroup>();
+    for (const g of allGroups) byId.Set(g.ID, g);
+    let cur: string | null | undefined = candidateParent.ParentGroupID;
+    const seen = new Set<string>();
+    while (cur) {
+        if (DiagramIdsEqual(cur, child.ID)) return true;
+        if (seen.has(cur)) break;
+        seen.add(cur);
+        cur = byId.Get(cur)?.ParentGroupID;
+    }
+    return false;
+}
+
+function extractFirstNonEmptyString(...values: unknown[]): string {
+    for (const v of values) {
+        if (typeof v === 'string' && v.trim()) return v.trim();
+    }
+    return '';
 }
 
 function extractBoundingBox(sObj: PlainRecord, pageId: string, rawId: string): { X: number; Y: number; Width: number; Height: number; Rotation: number } {
@@ -210,7 +307,7 @@ function extractBoundingBox(sObj: PlainRecord, pageId: string, rawId: string): {
     return { X: RoundFormatPx(x), Y: RoundFormatPx(y), Width: RoundFormatPx(w), Height: RoundFormatPx(h), Rotation: typeof bb.rotation === 'number' && Number.isFinite(bb.rotation) ? bb.rotation : 0 };
 }
 
-function computeGroupBox(gObj: PlainRecord, members: readonly DiagramNode[]): { X: number; Y: number; Width: number; Height: number } {
+function computeGroupBox(gObj: PlainRecord, members: readonly { Position: DiagramPoint; Size: { Width: number; Height: number } }[]): { X: number; Y: number; Width: number; Height: number } {
     const bb = asRecord(gObj.boundingBox);
     if (bb && typeof bb.x === 'number' && typeof bb.y === 'number' && typeof bb.w === 'number' && typeof bb.h === 'number' && bb.w > 0 && bb.h > 0) {
         return { X: RoundFormatPx(bb.x), Y: RoundFormatPx(bb.y), Width: RoundFormatPx(bb.w), Height: RoundFormatPx(bb.h) };
@@ -262,46 +359,79 @@ export function ExportLucidDiagram(doc: DiagramDocument, options: DiagramExportO
         const pageNodes = normalized.Nodes.filter((n) => DiagramIdsEqual(n.PageID, page.ID));
         const pageGroups = normalized.Groups.filter((g) => DiagramIdsEqual(g.PageID, page.ID));
         const pageEdges = normalized.Edges.filter((e) => DiagramIdsEqual(e.PageID, page.ID));
+        const pageNotes = (normalized.Annotations ?? []).filter((a) => DiagramIdsEqual(a.PageID, page.ID));
+        const nodeById = new DiagramIdMap<DiagramNode>();
+        for (const n of pageNodes) nodeById.Set(n.ID, n);
         const layerItems = new DiagramIdMap<string[]>();
         for (const l of pageLayers) layerItems.Set(l.ID, []);
 
-        const shapes = pageNodes.map((n) => {
-            if (n.Card) losses.push({ Code: 'LUCID_CARD_FLATTENED', Message: `Data card on node '${n.ID}' exported as standard shape.`, PageID: page.ID, ElementID: n.ID });
-            layerItems.Get(n.LayerID)?.push(n.ID);
-            return {
-                id: n.ID, type: MapKindToStandardShapeType(n.Kind),
-                boundingBox: { x: RoundFormatPx(n.Position.X), y: RoundFormatPx(n.Position.Y), w: RoundFormatPx(n.Size.Width), h: RoundFormatPx(n.Size.Height) },
-                text: n.Label,
-                style: { fill: { type: 'color', color: theme.Surface }, stroke: { color: ResolveConcreteColorOrFallback(n.AccentColor, theme.Accent), width: 2 } },
-            };
-        });
+        const shapes = [
+            ...pageNodes.map((n) => {
+                if (n.Card) losses.push({ Code: 'LUCID_CARD_FLATTENED', Message: `Data card on node '${n.ID}' exported as standard shape.`, PageID: page.ID, ElementID: n.ID });
+                layerItems.Get(n.LayerID)?.push(n.ID);
+                return {
+                    id: n.ID, type: MapKindToStandardShapeType(n.Kind),
+                    boundingBox: { x: RoundFormatPx(n.Position.X), y: RoundFormatPx(n.Position.Y), w: RoundFormatPx(n.Size.Width), h: RoundFormatPx(n.Size.Height) },
+                    text: n.Label,
+                    style: { fill: { type: 'color', color: theme.Surface }, stroke: { color: ResolveConcreteColorOrFallback(n.AccentColor, theme.Accent), width: 2 } },
+                };
+            }),
+            ...pageNotes.map((a) => {
+                if (a.Card) losses.push({ Code: 'LUCID_CARD_FLATTENED', Message: `Data card on annotation '${a.ID}' exported as standard shape.`, PageID: page.ID, ElementID: a.ID });
+                if (a.Anchor) losses.push({ Code: 'LUCID_ANNOTATION_ANCHOR_FLATTENED', Message: `Annotation anchor on '${a.ID}' cannot be represented in Standard Import.`, PageID: page.ID, ElementID: a.ID });
+                layerItems.Get(a.LayerID)?.push(a.ID);
+                return {
+                    id: a.ID, type: a.Kind === 'callout' ? 'callout' : a.Kind === 'label' ? 'text' : 'stickyNote',
+                    boundingBox: { x: RoundFormatPx(a.Position.X), y: RoundFormatPx(a.Position.Y), w: RoundFormatPx(a.Size.Width), h: RoundFormatPx(a.Size.Height) },
+                    text: a.Text,
+                    style: { fill: { type: 'color', color: theme.Surface }, stroke: { color: theme.BorderStrong, width: 1 } },
+                };
+            }),
+        ];
         const groups = pageGroups.map((g) => {
             layerItems.Get(g.LayerID)?.push(g.ID);
-            return {
-                id: g.ID, type: g.Kind, title: g.Label,
-                boundingBox: { x: RoundFormatPx(g.Position.X), y: RoundFormatPx(g.Position.Y), w: RoundFormatPx(g.Size.Width), h: RoundFormatPx(g.Size.Height) },
-                members: pageNodes.filter((n) => n.GroupID && DiagramIdsEqual(n.GroupID, g.ID)).map((n) => n.ID),
-            };
+            const items = [
+                ...pageNodes.filter((n) => n.GroupID && DiagramIdsEqual(n.GroupID, g.ID)).map((n) => n.ID),
+                ...pageGroups.filter((sg) => sg.ParentGroupID && DiagramIdsEqual(sg.ParentGroupID, g.ID)).map((sg) => sg.ID),
+            ];
+            return { id: g.ID, items, ...(g.Label ? { note: g.Label } : {}) };
         });
         const lines = pageEdges.map((e) => {
             layerItems.Get(e.LayerID)?.push(e.ID);
+            const lineType = MapRoutingToStandardLineType(e.Routing);
+            const srcPos = PortOrSideToStandardPosition(nodeById.Get(e.SourceNodeID), e.SourcePortID, e.SourceSide);
+            const tgtPos = PortOrSideToStandardPosition(nodeById.Get(e.TargetNodeID), e.TargetPortID, e.TargetSide);
+            if (srcPos.PortLost) losses.push({ Code: 'LUCID_PORT_ATTACHMENT_LOST', Message: `Source port '${e.SourcePortID}' on edge '${e.ID}' could not be mapped to Standard Import endpoint coordinates.`, PageID: page.ID, ElementID: e.ID });
+            if (tgtPos.PortLost) losses.push({ Code: 'LUCID_PORT_ATTACHMENT_LOST', Message: `Target port '${e.TargetPortID}' on edge '${e.ID}' could not be mapped to Standard Import endpoint coordinates.`, PageID: page.ID, ElementID: e.ID });
+            const pts = e.Waypoints?.map((pt) => ({ x: RoundFormatPx(pt.X), y: RoundFormatPx(pt.Y) }));
+            if (lineType === 'curved' && pts?.length) {
+                losses.push({ Code: 'LUCID_CURVED_WAYPOINTS_APPROXIMATED', Message: `Curved edge '${e.ID}' waypoints exported as straight joints.`, PageID: page.ID, ElementID: e.ID });
+            }
             return {
-                id: e.ID, lineType: e.Routing ?? 'orthogonal',
-                endpoint1: { type: 'shapeEndpoint', shapeId: e.SourceNodeID, position: SideToStandardPosition(e.SourceSide), style: MapMarkerToStandardEndpoint(e.SourceCardinality ?? e.StartMarker ?? 'none') },
-                endpoint2: { type: 'shapeEndpoint', shapeId: e.TargetNodeID, position: SideToStandardPosition(e.TargetSide), style: MapMarkerToStandardEndpoint(e.TargetCardinality ?? e.EndMarker ?? 'arrow') },
+                id: e.ID, lineType,
+                endpoint1: {
+                    type: 'shapeEndpoint', shapeId: e.SourceNodeID,
+                    ...(srcPos.Position ? { position: srcPos.Position } : {}),
+                    style: MapMarkerToStandardEndpoint(e.SourceCardinality ?? e.StartMarker ?? 'none'),
+                },
+                endpoint2: {
+                    type: 'shapeEndpoint', shapeId: e.TargetNodeID,
+                    ...(tgtPos.Position ? { position: tgtPos.Position } : {}),
+                    style: MapMarkerToStandardEndpoint(e.TargetCardinality ?? e.EndMarker ?? 'arrow'),
+                },
                 ...(e.Label ? { text: [{ text: e.Label, position: 0.5, side: 'middle' }] } : {}),
-                ...(e.Waypoints?.length ? { waypoints: e.Waypoints.map((pt) => ({ x: RoundFormatPx(pt.X), y: RoundFormatPx(pt.Y) })) } : {}),
-                style: { stroke: { color: ResolveConcreteColorOrFallback(e.Color, theme.EdgeStroke), width: e.StrokeWidth ?? 2, style: e.LineStyle ?? 'solid' } },
+                ...(pts?.length ? (lineType === 'elbow' ? { elbowControlPoints: pts } : { joints: pts }) : {}),
+                stroke: { color: ResolveConcreteColorOrFallback(e.Color, theme.EdgeStroke), width: e.StrokeWidth ?? 2, style: e.LineStyle ?? 'solid' },
             };
         });
-        const layers = pageLayers.map((l) => ({ id: l.ID, name: l.Name, visible: l.Visible, locked: l.Locked, itemIds: layerItems.Get(l.ID) ?? [] }));
+        const layers = pageLayers.map((l, idx) => ({ id: l.ID, title: l.Name, visible: l.Visible, locked: l.Locked, layerIndex: idx, items: layerItems.Get(l.ID) ?? [] }));
         return { id: page.ID, title: page.Name, shapes, lines, groups, layers };
     });
 
     const jsonBytes = EncodeDiagramUtf8(JSON.stringify({ version: 1, title: normalized.Title ?? 'Diagram', pages }, null, 2));
     const stem = SanitizeExportFileStem(options.FileName ?? normalized.Title, 'diagram');
-    if (options.Archive) {
-        return { Format: 'lucid', MimeType: 'application/zip', FileName: `${stem}.lucid`, Bytes: options.Archive.WriteZip([{ Name: 'document.json', Data: jsonBytes }]), Warnings: [], Losses: losses };
-    }
-    return { Format: 'lucid', MimeType: 'application/json', FileName: `${stem}.lucid.json`, Bytes: jsonBytes, Warnings: [], Losses: losses };
+    const result: DiagramExportResult = options.Archive
+        ? { Format: 'lucid', MimeType: 'application/zip', FileName: `${stem}.lucid`, Bytes: options.Archive.WriteZip([{ Name: 'document.json', Data: jsonBytes }]), Warnings: [], Losses: losses }
+        : { Format: 'lucid', MimeType: 'application/json', FileName: `${stem}.lucid.json`, Bytes: jsonBytes, Warnings: [], Losses: losses };
+    return EnforceStrictExport(result, options);
 }

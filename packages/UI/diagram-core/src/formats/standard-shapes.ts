@@ -1,8 +1,12 @@
 /**
  * Standard Import (`.lucid`) shape, endpoint, style, and safety validation helpers (§3.2).
  */
-import type { DiagramEdgeLineStyle, DiagramEdgeRouting, DiagramMarkerKind, DiagramShapeKind, DiagramSide } from '../types.js';
-import { FailFormat, SanitizeImportedColor } from './contract.js';
+import { DiagramIdsEqual } from '../ids.js';
+import type {
+    DiagramCardinality, DiagramEdgeLineStyle, DiagramEdgeRouting, DiagramMarkerKind,
+    DiagramNode, DiagramShapeKind, DiagramSide,
+} from '../types.js';
+import { FailFormat, RoundFormatPx, SanitizeImportedColor } from './contract.js';
 
 const EXTERNAL_ASSET_RE = /^(?:https?:|\/\/|file:|javascript:|vbscript:|data:)/i;
 
@@ -13,26 +17,60 @@ const STANDARD_TO_KIND: Record<string, DiagramShapeKind> = {
     data: 'data', parallelogram: 'data', document: 'document', actor: 'actor', person: 'actor',
     manualoperation: 'manual-operation', trapezoid: 'manual-operation', note: 'note', stickynote: 'sticky', sticky: 'sticky',
     callout: 'callout', swimlane: 'swimlane', container: 'group', group: 'group', table: 'table', entity: 'table',
-    lifeline: 'lifeline', pagelink: 'page-reference', offpagereference: 'page-reference', 'page-reference': 'page-reference', text: 'custom',
+    lifeline: 'lifeline', pagelink: 'page-reference', offpage: 'page-reference', offpagelink: 'page-reference',
+    offpagereference: 'page-reference', 'page-reference': 'page-reference', text: 'custom',
 };
 
 const KIND_TO_STANDARD: Partial<Record<DiagramShapeKind, string>> = {
     decision: 'decision', 'start-end': 'terminator', database: 'database', subprocess: 'predefinedProcess',
     data: 'data', document: 'document', actor: 'actor', 'manual-operation': 'manualOperation', note: 'note',
     sticky: 'stickyNote', callout: 'callout', swimlane: 'swimlane', group: 'container', table: 'table',
-    lifeline: 'lifeline', 'page-reference': 'offPageReference',
+    lifeline: 'lifeline', 'page-reference': 'offPageLink',
 };
 
-const STANDARD_TO_MARKER: Record<string, DiagramMarkerKind> = {
-    '': 'none', none: 'none', openarrow: 'open-arrow', 'open-arrow': 'open-arrow', diamond: 'diamond',
-    filleddiamond: 'diamond', opendiamond: 'open-diamond', hollowdiamond: 'open-diamond', circle: 'circle',
-    dot: 'circle', crowfoot: 'crow-foot', many: 'crow-foot', one: 'one', zeroorone: 'zero-or-one',
-    oneormany: 'one-or-many', zeroormany: 'zero-or-many',
+const STANDARD_TO_ENDPOINT: Record<string, { Marker: DiagramMarkerKind; Cardinality?: DiagramCardinality }> = {
+    '': { Marker: 'none' },
+    none: { Marker: 'none' },
+    arrow: { Marker: 'arrow' },
+    openarrow: { Marker: 'open-arrow' },
+    'open-arrow': { Marker: 'open-arrow' },
+    hollowarrow: { Marker: 'open-triangle' },
+    generalization: { Marker: 'open-triangle' },
+    composition: { Marker: 'diamond' },
+    diamond: { Marker: 'diamond' },
+    filleddiamond: { Marker: 'diamond' },
+    aggregation: { Marker: 'open-diamond' },
+    opendiamond: { Marker: 'open-diamond' },
+    hollowdiamond: { Marker: 'open-diamond' },
+    closedcircle: { Marker: 'circle' },
+    opencircle: { Marker: 'circle' },
+    circle: { Marker: 'circle' },
+    dot: { Marker: 'circle' },
+    many: { Marker: 'crow-foot' },
+    crowfoot: { Marker: 'crow-foot' },
+    one: { Marker: 'one', Cardinality: 'one' },
+    exactlyone: { Marker: 'one', Cardinality: 'one' },
+    zeroorone: { Marker: 'zero-or-one', Cardinality: 'zero-or-one' },
+    oneormore: { Marker: 'one-or-many', Cardinality: 'one-or-many' },
+    oneormany: { Marker: 'one-or-many', Cardinality: 'one-or-many' },
+    zeroormore: { Marker: 'zero-or-many', Cardinality: 'zero-or-many' },
+    zeroormany: { Marker: 'zero-or-many', Cardinality: 'zero-or-many' },
 };
 
 const MARKER_TO_STANDARD: Partial<Record<DiagramMarkerKind, string>> = {
-    none: 'none', 'open-arrow': 'openArrow', diamond: 'diamond', 'open-diamond': 'openDiamond', circle: 'circle',
-    'crow-foot': 'crowFoot', one: 'one', 'zero-or-one': 'zeroOrOne', 'one-or-many': 'oneOrMany', 'zero-or-many': 'zeroOrMany',
+    none: 'none',
+    arrow: 'arrow',
+    'open-arrow': 'openArrow',
+    'open-triangle': 'hollowArrow',
+    triangle: 'hollowArrow',
+    diamond: 'composition',
+    'open-diamond': 'aggregation',
+    circle: 'closedCircle',
+    'crow-foot': 'many',
+    one: 'exactlyOne',
+    'zero-or-one': 'zeroOrOne',
+    'one-or-many': 'oneOrMore',
+    'zero-or-many': 'zeroOrMore',
 };
 
 export function MapStandardShapeTypeToKind(rawType: string): { Kind: DiagramShapeKind; Unsupported: boolean } {
@@ -44,9 +82,21 @@ export function MapKindToStandardShapeType(kind: DiagramShapeKind): string {
     return KIND_TO_STANDARD[kind] ?? 'process';
 }
 
+export function MapStandardEndpointStyle(
+    raw: string | undefined,
+    fallbackMarker: DiagramMarkerKind = 'arrow',
+): { Marker: DiagramMarkerKind; Cardinality?: DiagramCardinality; Unsupported: boolean } {
+    if (raw === undefined) return { Marker: fallbackMarker, Unsupported: false };
+    const key = raw.trim().toLowerCase();
+    if (Object.hasOwn(STANDARD_TO_ENDPOINT, key)) {
+        const match = STANDARD_TO_ENDPOINT[key]!;
+        return { Marker: match.Marker, ...(match.Cardinality ? { Cardinality: match.Cardinality } : {}), Unsupported: false };
+    }
+    return { Marker: 'arrow', Unsupported: true };
+}
+
 export function MapStandardEndpointMarker(raw: string | undefined): DiagramMarkerKind {
-    const key = (raw ?? '').trim().toLowerCase();
-    return Object.hasOwn(STANDARD_TO_MARKER, key) ? STANDARD_TO_MARKER[key]! : 'arrow';
+    return MapStandardEndpointStyle(raw, 'arrow').Marker;
 }
 
 export function MapMarkerToStandardEndpoint(marker: DiagramMarkerKind | undefined): string {
@@ -63,18 +113,43 @@ export function MapStandardLineRouting(raw: string | undefined): DiagramEdgeRout
     return v === 'curved' ? 'curved' : v === 'straight' ? 'straight' : 'orthogonal';
 }
 
+export function MapRoutingToStandardLineType(routing: DiagramEdgeRouting | undefined): 'straight' | 'elbow' | 'curved' {
+    return routing === 'straight' ? 'straight' : routing === 'curved' ? 'curved' : 'elbow';
+}
+
 export function InferStandardEndpointSide(pos: { x?: unknown; y?: unknown } | undefined): DiagramSide | undefined {
     if (!pos || typeof pos.x !== 'number' || typeof pos.y !== 'number' || !Number.isFinite(pos.x) || !Number.isFinite(pos.y)) return undefined;
     const cx = Math.max(0, Math.min(1, pos.x)), cy = Math.max(0, Math.min(1, pos.y));
     const m = Math.min(cx, 1 - cx, cy, 1 - cy);
+    if (m >= 0.45) return undefined;
     return m === cx ? 'left' : m === 1 - cx ? 'right' : m === cy ? 'top' : 'bottom';
 }
 
-export function SideToStandardPosition(side: DiagramSide | undefined): { x: number; y: number } {
+export function SideToStandardPosition(side: DiagramSide | undefined): { x: number; y: number } | undefined {
     const map: Partial<Record<DiagramSide, { x: number; y: number }>> = {
         left: { x: 0, y: 0.5 }, right: { x: 1, y: 0.5 }, top: { x: 0.5, y: 0 }, bottom: { x: 0.5, y: 1 },
     };
-    return (side && map[side]) ?? { x: 0.5, y: 0.5 };
+    return side ? map[side] : undefined;
+}
+
+/** Derives Standard Import relative position from a port attachment or explicit side, signaling loss for unresolvable ports. */
+export function PortOrSideToStandardPosition(
+    node: DiagramNode | undefined,
+    portId: string | undefined,
+    side: DiagramSide | undefined,
+): { Position?: { x: number; y: number }; PortLost: boolean } {
+    if (portId) {
+        const port = node?.Ports.find((p) => DiagramIdsEqual(p.ID, portId));
+        if (port && port.Side !== 'auto') {
+            const r = RoundFormatPx(Math.max(0, Math.min(1, port.OffsetRatio ?? 0.5)));
+            if (port.Side === 'left') return { Position: { x: 0, y: r }, PortLost: false };
+            if (port.Side === 'right') return { Position: { x: 1, y: r }, PortLost: false };
+            if (port.Side === 'top') return { Position: { x: r, y: 0 }, PortLost: false };
+            if (port.Side === 'bottom') return { Position: { x: r, y: 1 }, PortLost: false };
+        }
+        return { Position: SideToStandardPosition(side), PortLost: true };
+    }
+    return { Position: SideToStandardPosition(side), PortLost: false };
 }
 
 export function AssertNoExternalAssetUrl(raw: unknown, fieldPath: string): void {

@@ -199,7 +199,7 @@ function buildIcfVsdxFixture(archive: DiagramArchivePort): Uint8Array {
     <Cell N="Width" V="2"/><Cell N="Height" V="1"/>
     <Cell N="LineColor" V="#0076b6"/>
     <Section N="Connection">
-      <Row IX="1" N="RightPort"><Cell N="X" V="2"/><Cell N="Y" V="0.5"/></Row>
+      <Row IX="0" N="RightPort"><Cell N="X" V="2"/><Cell N="Y" V="0.5"/></Row>
     </Section>
   </Shape>
 </Shapes></MasterContents>`),
@@ -212,7 +212,7 @@ function buildIcfVsdxFixture(archive: DiagramArchivePort): Uint8Array {
     <Cell N="Width" V="1.5"/><Cell N="Height" V="1.5"/>
     <Cell N="LineColor" V="#b45309"/>
     <Section N="Connection">
-      <Row IX="1" N="LeftPort"><Cell N="X" V="0"/><Cell N="Y" V="0.75"/></Row>
+      <Row IX="0" N="LeftPort"><Cell N="X" V="0"/><Cell N="Y" V="0.75"/></Row>
     </Section>
   </Shape>
 </Shapes></MasterContents>`),
@@ -435,5 +435,69 @@ describe('PR1-S10: OPC .vsdx drawing reader', () => {
             },
         ]);
         expect(() => ImportVsdxDiagram(cycleZip, { Archive: archive })).toThrow(/VSDX_MASTER_CYCLE/);
+    });
+
+    it('F-5: maps 1-based Connections.Xn glue to 0-based Connection Row IX=(n-1) and reports missing glued ports', () => {
+        const archive = createTestArchivePort();
+        const NS = 'http://schemas.microsoft.com/office/visio/2012/main';
+        const R = 'http://schemas.openxmlformats.org/officeDocument/2006/relationships';
+        const CT = 'http://schemas.openxmlformats.org/package/2006/content-types';
+        const RELS = 'http://schemas.openxmlformats.org/package/2006/relationships';
+
+        const zip = archive.WriteZip([
+            { Name: '[Content_Types].xml', Data: EncodeDiagramUtf8(`<Types xmlns="${CT}"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Default Extension="xml" ContentType="application/xml"/></Types>`) },
+            { Name: '_rels/.rels', Data: EncodeDiagramUtf8(`<Relationships xmlns="${RELS}"><Relationship Id="rId1" Type="http://schemas.microsoft.com/visio/2010/relationships/document" Target="visio/document.xml"/></Relationships>`) },
+            { Name: 'visio/document.xml', Data: EncodeDiagramUtf8(`<VisioDocument xmlns="${NS}"/>`) },
+            { Name: 'visio/_rels/document.xml.rels', Data: EncodeDiagramUtf8(`<Relationships xmlns="${RELS}"><Relationship Id="rId1" Type="http://schemas.microsoft.com/visio/2010/relationships/pages" Target="pages/pages.xml"/></Relationships>`) },
+            { Name: 'visio/pages/pages.xml', Data: EncodeDiagramUtf8(`<Pages xmlns="${NS}" xmlns:r="${R}"><Page ID="0" Name="Glue"><PageSheet><Cell N="PageWidth" V="10"/><Cell N="PageHeight" V="8"/></PageSheet><Rel r:id="rId1"/></Page></Pages>`) },
+            { Name: 'visio/pages/_rels/pages.xml.rels', Data: EncodeDiagramUtf8(`<Relationships xmlns="${RELS}"><Relationship Id="rId1" Type="http://schemas.microsoft.com/visio/2010/relationships/page" Target="page1.xml"/></Relationships>`) },
+            {
+                Name: 'visio/pages/page1.xml',
+                Data: EncodeDiagramUtf8(`<PageContents xmlns="${NS}"><Shapes>
+                    <Shape ID="1" NameU="Process" Type="Shape">
+                        <Cell N="PinX" V="2"/><Cell N="PinY" V="4"/><Cell N="Width" V="2"/><Cell N="Height" V="1"/>
+                        <Section N="Connection">
+                            <Row IX="0" N="Left"><Cell N="X" V="0"/><Cell N="Y" V="0.5"/></Row>
+                            <Row IX="1" N="Right"><Cell N="X" V="2"/><Cell N="Y" V="0.5"/></Row>
+                        </Section>
+                        <Text>Node A</Text>
+                    </Shape>
+                    <Shape ID="2" NameU="Process" Type="Shape">
+                        <Cell N="PinX" V="6"/><Cell N="PinY" V="4"/><Cell N="Width" V="2"/><Cell N="Height" V="1"/>
+                        <Section N="Connection">
+                            <Row IX="0" N="Left"><Cell N="X" V="0"/><Cell N="Y" V="0.5"/></Row>
+                            <Row IX="1" N="Right"><Cell N="X" V="2"/><Cell N="Y" V="0.5"/></Row>
+                        </Section>
+                        <Text>Node B</Text>
+                    </Shape>
+                    <Shape ID="10" NameU="Dynamic Connector" Type="Shape"><Cell N="ObjType" V="2"/><Cell N="BeginX" V="1"/><Cell N="BeginY" V="4"/><Cell N="EndX" V="7"/><Cell N="EndY" V="4"/></Shape>
+                    <Shape ID="11" NameU="Dynamic Connector" Type="Shape"><Cell N="ObjType" V="2"/><Cell N="BeginX" V="1"/><Cell N="BeginY" V="4"/><Cell N="EndX" V="7"/><Cell N="EndY" V="4"/></Shape>
+                </Shapes><Connects>
+                    <Connect FromSheet="10" FromCell="BeginX" ToSheet="1" ToCell="Connections.X1"/>
+                    <Connect FromSheet="10" FromCell="EndX" ToSheet="2" ToCell="Connections.X2"/>
+                    <Connect FromSheet="11" FromCell="BeginX" ToSheet="1" ToCell="Connections.X3"/>
+                    <Connect FromSheet="11" FromCell="EndX" ToSheet="2" ToCell="Connections.X1"/>
+                </Connects></PageContents>`),
+            },
+        ]);
+
+        const res = ImportVsdxDiagram(zip, { Archive: archive });
+        const nodeA = res.Document.Nodes.find((n) => n.Label === 'Node A')!;
+        const nodeB = res.Document.Nodes.find((n) => n.Label === 'Node B')!;
+        expect(nodeA.Ports.map((p) => [p.ID, p.Side])).toEqual([
+            [`${nodeA.ID}-conn-0`, 'left'],
+            [`${nodeA.ID}-conn-1`, 'right'],
+        ]);
+
+        const edge10 = res.Document.Edges.find((e) => e.ID.endsWith('-e-10'))!;
+        // Connections.X1 -> Row IX="0" (left); Connections.X2 -> Row IX="1" (right)
+        expect(edge10.SourcePortID).toBe(`${nodeA.ID}-conn-0`);
+        expect(edge10.TargetPortID).toBe(`${nodeB.ID}-conn-1`);
+
+        // Connections.X3 -> Row IX="2" (missing) emits VSDX_MISSING_GLUED_PORT loss
+        const edge11 = res.Document.Edges.find((e) => e.ID.endsWith('-e-11'))!;
+        expect(edge11.SourcePortID).toBeUndefined();
+        expect(edge11.TargetPortID).toBe(`${nodeB.ID}-conn-0`);
+        expect(res.Losses.some((l) => l.Code === 'VSDX_MISSING_GLUED_PORT' && l.ElementID === edge11.ID)).toBe(true);
     });
 });

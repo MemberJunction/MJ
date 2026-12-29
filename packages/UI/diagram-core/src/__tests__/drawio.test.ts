@@ -216,4 +216,141 @@ describe('PR1-S12: Compressed and plain mxGraph (.drawio) codec', () => {
             }),
         ).toThrow(/BASE64_LIMIT_EXCEEDED|DRAWIO_INFLATE_FAILED|DRAWIO_AGGREGATE_LIMIT_EXCEEDED|DRAWIO_DECODED_LIMIT_EXCEEDED|DRAWIO_PAGE_LIMIT_EXCEEDED/);
     });
+
+    it('F-2: memoizes parent chains in O(N), caps parent depth, and counts non-vertex mxCells', () => {
+        // 1. Deep chain exceeding parent depth cap fails fast
+        const deepCells: string[] = ['<mxCell id="0"/>', '<mxCell id="1" parent="0"/>'];
+        let prev = '1';
+        for (let i = 2; i <= 160; i++) {
+            deepCells.push(`<mxCell id="p${i}" parent="${prev}"/>`);
+            prev = `p${i}`;
+        }
+        deepCells.push(`<mxCell id="leaf" value="Leaf" vertex="1" parent="${prev}"><mxGeometry x="10" y="10" width="80" height="40" as="geometry"/></mxCell>`);
+        expect(() => ImportDrawioDiagram(`<mxGraphModel><root>${deepCells.join('')}</root></mxGraphModel>`)).toThrow(/DRAWIO_PARENT_DEPTH_EXCEEDED/);
+
+        // 2. Non-vertex plain mxCells count against MaxImportedElements
+        const manyPlain = ['<mxCell id="0"/>', '<mxCell id="1" parent="0"/>'];
+        for (let i = 2; i <= 105; i++) manyPlain.push(`<mxCell id="c${i}" parent="1"/>`);
+        expect(() =>
+            ImportDrawioDiagram(`<mxGraphModel><root>${manyPlain.join('')}</root></mxGraphModel>`, { Limits: { MaxImportedElements: 50 } }),
+        ).toThrow(/ELEMENT_LIMIT_EXCEEDED/);
+
+        // 3. 100-deep chain with 1,500 vertices attached at its tail completes fast via ancestor memoization
+        const memoCells: string[] = ['<mxCell id="0"/>', '<mxCell id="1" parent="0"/>'];
+        let tail = '1';
+        for (let i = 2; i <= 100; i++) {
+            memoCells.push(`<mxCell id="m${i}" parent="${tail}"><mxGeometry x="1" y="1" width="10" height="10" as="geometry"/></mxCell>`);
+            tail = `m${i}`;
+        }
+        for (let v = 0; v < 1_500; v++) {
+            memoCells.push(`<mxCell id="v${v}" value="V${v}" vertex="1" parent="${tail}"><mxGeometry x="${v}" y="5" width="40" height="20" as="geometry"/></mxCell>`);
+        }
+        const t0 = performance.now();
+        const res = ImportDrawioDiagram(`<mxGraphModel><root>${memoCells.join('')}</root></mxGraphModel>`);
+        expect(performance.now() - t0).toBeLessThan(1500);
+        expect(res.Document.Nodes).toHaveLength(1_500);
+        expect(res.Document.Nodes[0]?.Position).toEqual({ X: 99, Y: 104 });
+    });
+
+    it('F-8: resolves container-parented edge waypoints, edgeLabel children, and relative child vertices', () => {
+        const xml = `<mxGraphModel>
+  <root>
+    <mxCell id="0"/>
+    <mxCell id="1" parent="0"/>
+    <mxCell id="lane" value="Review Lane" style="swimlane;" vertex="1" parent="1">
+      <mxGeometry x="400" y="300" width="400" height="200" as="geometry"/>
+    </mxCell>
+    <mxCell id="n1" value="Start" style="rounded=1;" vertex="1" parent="lane">
+      <mxGeometry x="20" y="40" width="100" height="50" as="geometry"/>
+    </mxCell>
+    <mxCell id="n2" value="Badge" style="rounded=1;" vertex="1" parent="lane">
+      <mxGeometry x="0.5" y="0.25" width="80" height="40" relative="1" as="geometry">
+        <mxPoint x="10" y="-5" as="offset"/>
+      </mxGeometry>
+    </mxCell>
+    <mxCell id="e1" value="" style="edgeStyle=orthogonalEdgeStyle;" edge="1" parent="lane" source="n1" target="n2">
+      <mxGeometry relative="1" as="geometry">
+        <Array as="points"><mxPoint x="200" y="120"/></Array>
+      </mxGeometry>
+    </mxCell>
+    <mxCell id="el1" value="approved" style="edgeLabel;html=0;" vertex="1" connectable="0" parent="e1">
+      <mxGeometry x="-0.2" relative="1" as="geometry"><mxPoint as="offset"/></mxGeometry>
+    </mxCell>
+  </root>
+</mxGraphModel>`;
+
+        const res = ImportDrawioDiagram(xml);
+        // No stray node created for the edgeLabel child
+        expect(res.Document.Nodes).toHaveLength(2);
+        // Relative child vertex: (400 + 0.5*400 + 10, 300 + 0.25*200 - 5) = (610, 345)
+        const relNode = res.Document.Nodes.find((n) => n.Label === 'Badge');
+        expect(relNode?.Position).toEqual({ X: 610, Y: 345 });
+        // Container-parented edge waypoint translated by lane offset (400,300) + (200,120) = (600,420)
+        expect(res.Document.Edges).toHaveLength(1);
+        expect(res.Document.Edges[0]?.Waypoints).toEqual([{ X: 600, Y: 420 }]);
+        expect(res.Document.Edges[0]?.Label).toBe('approved');
+    });
+
+    it('F-9, F-14, F-16: preserves "<" comparison operators, derives port ratios, handles sanitized ID collisions, and enforces Strict', () => {
+        const doc: DiagramDocument = {
+            SchemaVersion: DIAGRAM_SCHEMA_VERSION,
+            ID: 'icf-thresholds',
+            Title: 'ICF Threshold Rules',
+            Pages: [{ ID: 'p1', Name: 'Rules', Order: 0 }],
+            Layers: [{ ID: 'l1', PageID: 'p1', Name: 'L1', Order: 0, Visible: true, Locked: false }],
+            Groups: [],
+            Nodes: [
+                {
+                    ID: 'n1', PageID: 'p1', LayerID: 'l1', Kind: 'decision', Label: 'Amount < 500 EUR',
+                    Position: { X: 40, Y: 40 }, Size: { Width: 160, Height: 80 },
+                    Ports: [
+                        { ID: 'n1-r', Direction: 'output', Side: 'right', OffsetRatio: 0.25 },
+                        { ID: 'n1-auto', Direction: 'output', Side: 'auto' },
+                    ],
+                },
+                {
+                    ID: 'n2', PageID: 'p1', LayerID: 'l1', Kind: 'process', Label: 'Rate <10% or >20%',
+                    Position: { X: 300, Y: 40 }, Size: { Width: 160, Height: 80 },
+                    Ports: [{ ID: 'n2-l', Direction: 'input', Side: 'left', OffsetRatio: 0.75 }],
+                },
+            ],
+            Edges: [
+                {
+                    ID: 'e1', PageID: 'p1', LayerID: 'l1', SourceNodeID: 'n1', SourcePortID: 'n1-r',
+                    TargetNodeID: 'n2', TargetPortID: 'n2-l', Label: 'Score < 85',
+                },
+            ],
+        };
+
+        const exported = ExportDrawioDiagram(doc, { Format: 'drawio', Strict: true });
+        const emitted = DecodeDiagramUtf8(exported.Bytes);
+        expect(emitted).toContain('exitX=1;exitY=0.25');
+        expect(emitted).toContain('entryX=0;entryY=0.75');
+
+        const reopened = ImportDrawioDiagram(exported.Bytes);
+        expect(reopened.Document.Nodes.find((n) => n.Label === 'Amount < 500 EUR')).toBeDefined();
+        expect(reopened.Document.Nodes.find((n) => n.Label === 'Rate <10% or >20%')).toBeDefined();
+        expect(reopened.Document.Edges[0]?.Label).toBe('Score < 85');
+
+        // Unresolvable 'auto' port records loss and fails Strict:true
+        const autoPortDoc: DiagramDocument = {
+            ...doc,
+            Edges: [{ ID: 'e-auto', PageID: 'p1', LayerID: 'l1', SourceNodeID: 'n1', SourcePortID: 'n1-auto', TargetNodeID: 'n2' }],
+        };
+        const autoExport = ExportDrawioDiagram(autoPortDoc, { Format: 'drawio' });
+        expect(autoExport.Losses.some((l) => l.Code === 'DRAWIO_PORT_ATTACHMENT_LOST')).toBe(true);
+        expect(() => ExportDrawioDiagram(autoPortDoc, { Format: 'drawio', Strict: true })).toThrow(/STRICT_EXPORT_LOSS/);
+
+        // F-16: distinct source IDs ('node.1' and 'node_1') that sanitize identically do not throw duplicate ID
+        const collidingIds = `<mxGraphModel><root>
+            <mxCell id="0"/><mxCell id="1" parent="0"/>
+            <mxCell id="node.1" value="First" vertex="1" parent="1"><mxGeometry x="10" y="10" width="100" height="50" as="geometry"/></mxCell>
+            <mxCell id="node_1" value="Second" vertex="1" parent="1"><mxGeometry x="200" y="10" width="100" height="50" as="geometry"/></mxCell>
+            <mxCell id="edge.1" value="Link" edge="1" parent="1" source="node.1" target="node_1"><mxGeometry relative="1" as="geometry"/></mxCell>
+        </root></mxGraphModel>`;
+        const colRes = ImportDrawioDiagram(collidingIds);
+        expect(colRes.Document.Nodes).toHaveLength(2);
+        expect(new Set(colRes.Document.Nodes.map((n) => n.ID)).size).toBe(2);
+        expect(colRes.Document.Edges).toHaveLength(1);
+    });
 });

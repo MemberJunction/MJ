@@ -1,16 +1,16 @@
 /**
  * ReDoS-safe Mermaid `erDiagram` reader and writer (§3.2, PR1-S15).
  */
-import { CanonicalDiagramKey, DiagramIdMap, DiagramIdsEqual } from '../ids.js';
+import { CanonicalDiagramKey, DiagramIdMap } from '../ids.js';
 import { ComputeHierarchicalLayout } from '../layout.js';
 import { NormalizeDiagramDocument } from '../model-validation.js';
 import { DIAGRAM_SCHEMA_VERSION, type DiagramCardinality, type DiagramDocument, type DiagramEdge, type DiagramNode } from '../types.js';
 import {
-    BumpImportedElements, EncodeDiagramUtf8, FailFormat, SanitizeExportFileStem,
+    BumpImportedElements, EncodeDiagramUtf8, EnforceStrictExport, FailFormat, SanitizeExportFileStem,
     type DiagramExportOptions, type DiagramExportResult, type DiagramImportOptions, type DiagramImportResult,
 } from './contract.js';
 import type { DiagramFormatLimits } from './limits.js';
-import { EscapeMermaidLabel, MermaidSymbolTable, ScanMermaidLines, UnescapeMermaidLabel, type MermaidSourceLine } from './mermaid-lexer.js';
+import { CollectMermaidExportScope, EscapeMermaidLabel, MermaidSymbolTable, ScanMermaidLines, UnescapeMermaidLabel, type MermaidSourceLine } from './mermaid-lexer.js';
 
 interface ErAttribute { Name: string; Type: string; PK?: boolean; FK?: boolean; }
 const ER_TABLE_WIDTH = 220; // Default ER entity box width (px)
@@ -121,18 +121,21 @@ function parseErRelationshipLine(text: string): { Left: string; Right: string; S
 
 export function ExportMermaidErDiagram(doc: DiagramDocument, options: DiagramExportOptions): DiagramExportResult {
     const normalized = NormalizeDiagramDocument(doc, { wire: true });
-    const pageId = options.PageID ?? normalized.Pages![0]!.ID;
-    const pageNodes = normalized.Nodes.filter((n) => DiagramIdsEqual(n.PageID, pageId));
-    const pageEdges = normalized.Edges.filter((e) => DiagramIdsEqual(e.PageID, pageId));
+    const scope = CollectMermaidExportScope(normalized, options, 'er', false, false);
+    const { Nodes: pageNodes, Edges: pageEdges, Losses: losses } = scope;
     const sem = normalized.SemanticModel?.Kind === 'er' ? normalized.SemanticModel : undefined;
     const symbols = new MermaidSymbolTable();
     pageNodes.forEach((n, i) => symbols.Allocate(n.ID, 'E', i));
 
     const lines: string[] = ['erDiagram'];
     for (const n of pageNodes) {
+        const sid = symbols.Lookup(n.ID)!;
         const attrs = sem?.Entities[CanonicalDiagramKey(n.ID)] ?? [];
-        if (attrs.length === 0) continue;
-        lines.push(`    ${symbols.Lookup(n.ID)!} {`);
+        if (attrs.length === 0) {
+            lines.push(`    ${sid}`);
+            continue;
+        }
+        lines.push(`    ${sid} {`);
         for (const a of attrs) {
             const keys = [a.PK ? 'PK' : '', a.FK ? 'FK' : ''].filter(Boolean);
             lines.push(`        ${a.Type} ${a.Name}${keys.length ? ` ${keys.join(',')}` : ''}`);
@@ -142,12 +145,21 @@ export function ExportMermaidErDiagram(doc: DiagramDocument, options: DiagramExp
     for (const e of pageEdges) {
         const src = symbols.Lookup(e.SourceNodeID), tgt = symbols.Lookup(e.TargetNodeID);
         if (!src || !tgt) continue;
+        if (!e.SourceCardinality && !e.TargetCardinality && (
+            (e.StartMarker && e.StartMarker !== 'none' && e.StartMarker !== 'one') ||
+            (e.EndMarker && e.EndMarker !== 'arrow' && e.EndMarker !== 'zero-or-many')
+        )) {
+            losses.push({ Code: 'MERMAID_RELATION_FLATTENED', Message: `Edge '${e.ID}' non-ER markers were flattened to default ER cardinalities.`, PageID: scope.PageID, ElementID: e.ID });
+        }
         const left = LEFT_CARD_OUT[e.SourceCardinality ?? 'one'], right = RIGHT_CARD_OUT[e.TargetCardinality ?? 'zero-or-many'];
         const mid = e.LineStyle === 'dashed' || e.LineStyle === 'dotted' ? '..' : '--';
         lines.push(`    ${src} ${left}${mid}${right} ${tgt} : "${e.Label?.trim() ? EscapeMermaidLabel(e.Label.trim()) : 'relates'}"`);
     }
-    return {
-        Format: 'mermaid', MimeType: 'text/vnd.mermaid', FileName: `${SanitizeExportFileStem(options.FileName ?? normalized.Title, 'er')}.mmd`,
-        Bytes: EncodeDiagramUtf8(lines.join('\n')), Warnings: [], Losses: [],
-    };
+    return EnforceStrictExport(
+        {
+            Format: 'mermaid', MimeType: 'text/vnd.mermaid', FileName: `${SanitizeExportFileStem(options.FileName ?? normalized.Title, 'er')}.mmd`,
+            Bytes: EncodeDiagramUtf8(lines.join('\n')), Warnings: [], Losses: losses,
+        },
+        options,
+    );
 }

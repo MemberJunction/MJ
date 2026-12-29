@@ -21,6 +21,7 @@ function buildRawZipEntries(
         OverrideUncompSize?: number;
         OverrideCrc?: number;
         OverlapPreviousBy?: number;
+        DataDescriptor?: { WithSignature: boolean; Crc?: number; CompSize?: number; UncompSize?: number; TruncatedBytes?: number };
     }>,
 ): Uint8Array {
     const localParts: Uint8Array[] = [];
@@ -35,7 +36,7 @@ function buildRawZipEntries(
         const crc = entry.OverrideCrc ?? ComputeZipCrc32(entry.Data);
         const uncompSize = entry.OverrideUncompSize ?? entry.Data.byteLength;
         const compSize = payload.byteLength;
-        const cdFlags = entry.CdFlags ?? 0x0800;
+        const cdFlags = entry.CdFlags ?? (entry.DataDescriptor ? 0x0808 : 0x0800);
         const lfhFlags = entry.LfhFlags ?? cdFlags;
 
         const entryOffset = entry.OverlapPreviousBy ? Math.max(0, offset - entry.OverlapPreviousBy) : offset;
@@ -51,6 +52,22 @@ function buildRawZipEntries(
         lv.setUint32(22, (lfhFlags & 0x0008) !== 0 ? 0 : uncompSize, true);
         lv.setUint16(26, localNameBytes.byteLength, true);
         lfh.set(localNameBytes, 30);
+
+        let ddBytes: Uint8Array | undefined;
+        if (entry.DataDescriptor) {
+            const fullLen = entry.DataDescriptor.WithSignature ? 16 : 12;
+            const full = new Uint8Array(fullLen);
+            const dv = new DataView(full.buffer);
+            let pos = 0;
+            if (entry.DataDescriptor.WithSignature) {
+                dv.setUint32(0, 0x08074b50, true);
+                pos = 4;
+            }
+            dv.setUint32(pos, entry.DataDescriptor.Crc ?? crc, true);
+            dv.setUint32(pos + 4, entry.DataDescriptor.CompSize ?? compSize, true);
+            dv.setUint32(pos + 8, entry.DataDescriptor.UncompSize ?? uncompSize, true);
+            ddBytes = entry.DataDescriptor.TruncatedBytes !== undefined ? full.subarray(0, entry.DataDescriptor.TruncatedBytes) : full;
+        }
 
         const cdh = new Uint8Array(46 + rawNameBytes.byteLength);
         const cv = new DataView(cdh.buffer);
@@ -69,6 +86,10 @@ function buildRawZipEntries(
         if (!entry.OverlapPreviousBy) {
             localParts.push(lfh, payload);
             offset += lfh.byteLength + compSize;
+            if (ddBytes) {
+                localParts.push(ddBytes);
+                offset += ddBytes.byteLength;
+            }
         }
         centralParts.push(cdh);
     }
@@ -203,4 +224,159 @@ describe('PR1-S09: Strict duplicate rejection, ZIP hardening & ArtifactsDiagramA
         expect(Array.from(adapter.DecodeBase64(b64))).toEqual(Array.from(payload));
         expect(adapter.NormalizePath('visio\\pages/./page1.xml')).toBe('visio/pages/page1.xml');
     });
+
+    it('F-17: validates trailing data descriptors (16-byte & 12-byte), descriptor overlap spans, and directory-entry local headers in strict mode', () => {
+        const adapter = CreateDiagramArchiveAdapter();
+
+        // Valid 16-byte data descriptor with signature + valid 12-byte signatureless descriptor + clean directory entry
+        const validDdZip = buildRawZipEntries([
+            { RawName: 'visio/', Data: new Uint8Array(0) },
+            { RawName: 'visio/a.xml', Data: EncodeUtf8('<a/>'), Method: 8, DataDescriptor: { WithSignature: true } },
+            { RawName: 'visio/b.xml', Data: EncodeUtf8('<b/>'), Method: 8, DataDescriptor: { WithSignature: false } },
+        ]);
+        const extracted = adapter.ReadZip(validDdZip);
+        expect(DecodeUtf8(extracted.get('visio/a.xml')!)).toBe('<a/>');
+        expect(DecodeUtf8(extracted.get('visio/b.xml')!)).toBe('<b/>');
+
+        // Tampered data descriptor CRC must fail in strict mode
+        const tamperedDd = buildRawZipEntries([
+            { RawName: 'visio/a.xml', Data: EncodeUtf8('<a/>'), Method: 8, DataDescriptor: { WithSignature: true, Crc: 0xdeadbeef } },
+        ]);
+        expect(() => adapter.ReadZip(tamperedDd)).toThrow(/data descriptor/i);
+
+        // Truncated data descriptor must fail in strict mode
+        const truncatedDd = buildRawZipEntries([
+            { RawName: 'visio/a.xml', Data: EncodeUtf8('<a/>'), Method: 8, DataDescriptor: { WithSignature: true, TruncatedBytes: 8 } },
+        ]);
+        expect(() => adapter.ReadZip(truncatedDd)).toThrow(/data descriptor/i);
+
+        // Next entry overlapping a 16-byte data descriptor (starting at dataEnd + 4) must fail overlap detection in strict mode.
+        // Craft an 8-byte payload whose CRC-32 equals ZIP_LFH_SIG (0x04034b50) so Entry 2's LFH begins inside Entry 1's descriptor.
+        const ddPayload = craftBytesWithTargetCrc32(8, 0x04034b50);
+        const ddDeflated = DeflateRawFixedHuffman(ddPayload);
+        const e1Name = EncodeUtf8('visio/a.xml');
+        const e1Lfh = new Uint8Array(30 + e1Name.byteLength);
+        const e1v = new DataView(e1Lfh.buffer);
+        e1v.setUint32(0, 0x04034b50, true);
+        e1v.setUint16(4, 20, true);
+        e1v.setUint16(6, 0x0808, true);
+        e1v.setUint16(8, 8, true);
+        e1v.setUint16(26, e1Name.byteLength, true);
+        e1Lfh.set(e1Name, 30);
+
+        const e1Dd = new Uint8Array(16);
+        const ddv = new DataView(e1Dd.buffer);
+        ddv.setUint32(0, 0x08074b50, true);
+        ddv.setUint32(4, 0x04034b50, true); // doubles as Entry 2 ZIP_LFH_SIG
+        ddv.setUint32(8, ddDeflated.byteLength, true); // Entry 2 version = compSize, flags = 0
+        ddv.setUint32(12, ddPayload.byteLength, true); // Entry 2 method = 8 (DEFLATE), modTime = 0
+
+        const e2Name = EncodeUtf8('visio/next.xml');
+        const e2Data = EncodeUtf8('<n/>');
+        const e2Deflated = DeflateRawFixedHuffman(e2Data);
+        const e2Crc = ComputeZipCrc32(e2Data);
+        // Entry 2's remaining LFH bytes [12..30+nameLen] sit immediately after Entry 1's 16-byte descriptor
+        const e2Tail = new Uint8Array(18 + e2Name.byteLength + e2Deflated.byteLength);
+        const e2tv = new DataView(e2Tail.buffer);
+        e2tv.setUint16(0, 0x0021, true); // modDate (LFH +12)
+        e2tv.setUint32(2, e2Crc, true); // CRC (LFH +14)
+        e2tv.setUint32(6, e2Deflated.byteLength, true); // compSize (LFH +18)
+        e2tv.setUint32(10, e2Data.byteLength, true); // uncompSize (LFH +22)
+        e2tv.setUint16(14, e2Name.byteLength, true); // nameLen (LFH +26)
+        e2tv.setUint16(16, 0, true); // extraLen (LFH +28)
+        e2Tail.set(e2Name, 18);
+        e2Tail.set(e2Deflated, 18 + e2Name.byteLength);
+
+        const e2Offset = e1Lfh.byteLength + ddDeflated.byteLength + 4; // inside Entry 1's 16-byte descriptor!
+        const cd1 = new Uint8Array(46 + e1Name.byteLength);
+        const cd1v = new DataView(cd1.buffer);
+        cd1v.setUint32(0, 0x02014b50, true);
+        cd1v.setUint16(4, 20, true);
+        cd1v.setUint16(6, 20, true);
+        cd1v.setUint16(8, 0x0808, true);
+        cd1v.setUint16(10, 8, true);
+        cd1v.setUint32(16, 0x04034b50, true);
+        cd1v.setUint32(20, ddDeflated.byteLength, true);
+        cd1v.setUint32(24, ddPayload.byteLength, true);
+        cd1v.setUint16(28, e1Name.byteLength, true);
+        cd1v.setUint32(42, 0, true);
+        cd1.set(e1Name, 46);
+
+        const cd2 = new Uint8Array(46 + e2Name.byteLength);
+        const cd2v = new DataView(cd2.buffer);
+        cd2v.setUint32(0, 0x02014b50, true);
+        cd2v.setUint16(4, 20, true);
+        cd2v.setUint16(6, ddDeflated.byteLength, true);
+        cd2v.setUint16(8, 0, true);
+        cd2v.setUint16(10, 8, true);
+        cd2v.setUint32(16, e2Crc, true);
+        cd2v.setUint32(20, e2Deflated.byteLength, true);
+        cd2v.setUint32(24, e2Data.byteLength, true);
+        cd2v.setUint16(28, e2Name.byteLength, true);
+        cd2v.setUint32(42, e2Offset, true);
+        cd2.set(e2Name, 46);
+
+        const cdStart = e1Lfh.byteLength + ddDeflated.byteLength + e1Dd.byteLength + e2Tail.byteLength;
+        const eocd = new Uint8Array(22);
+        const eocdv = new DataView(eocd.buffer);
+        eocdv.setUint32(0, 0x06054b50, true);
+        eocdv.setUint16(8, 2, true);
+        eocdv.setUint16(10, 2, true);
+        eocdv.setUint32(12, cd1.byteLength + cd2.byteLength, true);
+        eocdv.setUint32(16, cdStart, true);
+
+        const overlapDd = new Uint8Array(cdStart + cd1.byteLength + cd2.byteLength + 22);
+        let cur = 0;
+        for (const p of [e1Lfh, ddDeflated, e1Dd, e2Tail, cd1, cd2, eocd]) { overlapDd.set(p, cur); cur += p.byteLength; }
+        expect(() => adapter.ReadZip(overlapDd)).toThrow(/Overlapping ZIP entries/i);
+
+        // Directory entry with mismatched local header filename must fail in strict mode
+        const badDirHeader = buildRawZipEntries([
+            { RawName: 'visio/', LocalRawName: 'other/', Data: new Uint8Array(0) },
+            { RawName: 'visio/ok.xml', Data: EncodeUtf8('<ok/>') },
+        ]);
+        expect(() => adapter.ReadZip(badDirHeader)).toThrow(/filename mismatch/i);
+
+        // Directory entry carrying non-zero payload must fail in strict mode
+        const payloadDir = buildRawZipEntries([
+            { RawName: 'visio/', Data: EncodeUtf8('hidden-bytes') },
+        ]);
+        expect(() => adapter.ReadZip(payloadDir)).toThrow(/zero uncompressed size/i);
+    });
 });
+
+/** Produces a buffer of length `len` (>= 4) whose IEEE CRC-32 equals `targetCrc` by patching the final 4 bytes. */
+function craftBytesWithTargetCrc32(len: number, targetCrc: number): Uint8Array {
+    const buf = new Uint8Array(len).fill(0x41);
+    const poly = 0xedb88320;
+    const revTable = new Uint32Array(256);
+    for (let i = 0; i < 256; i++) {
+        let c = i;
+        for (let b = 0; b < 8; b++) c = c & 1 ? poly ^ (c >>> 1) : c >>> 1;
+        revTable[c >>> 24] = ((c << 8) ^ i) >>> 0;
+    }
+    const prefixCrc = ComputeZipCrc32(buf.subarray(0, len - 4)) ^ 0xffffffff;
+    let state = (targetCrc ^ 0xffffffff) >>> 0;
+    const patch = new Uint8Array(4);
+    for (let i = 3; i >= 0; i--) {
+        const top = state >>> 24;
+        const entry = revTable[top]!;
+        const idx = entry & 0xff;
+        let prev = state;
+        // Reverse one table step: state = crcTable[idx] ^ (prev >>> 8)
+        let tbl = idx;
+        for (let b = 0; b < 8; b++) tbl = tbl & 1 ? poly ^ (tbl >>> 1) : tbl >>> 1;
+        prev = ((state ^ tbl) << 8) >>> 0;
+        patch[i] = idx;
+        state = prev;
+    }
+    let cur = prefixCrc >>> 0;
+    for (let i = 0; i < 4; i++) {
+        const byte = (patch[i]! ^ (cur & 0xff)) & 0xff;
+        buf[len - 4 + i] = byte;
+        let tbl = (cur ^ byte) & 0xff;
+        for (let b = 0; b < 8; b++) tbl = tbl & 1 ? poly ^ (tbl >>> 1) : tbl >>> 1;
+        cur = (tbl ^ (cur >>> 8)) >>> 0;
+    }
+    return buf;
+}

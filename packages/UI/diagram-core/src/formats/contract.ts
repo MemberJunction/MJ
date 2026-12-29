@@ -3,6 +3,7 @@
  * and linear-time sanitization helpers for `@memberjunction/diagram-core/formats`.
  */
 import type { DiagramSvgExportTheme } from '../export.js';
+import { CanonicalDiagramKey, DiagramIdSet } from '../ids.js';
 import { CheckDiagramColor } from '../model-validation.js';
 import type { DiagramDocument } from '../types.js';
 import type { DiagramArchivePort } from './archive-port.js';
@@ -109,6 +110,68 @@ export function RoundFormatPx(value: number): number {
 export function SanitizeFormatId(raw: string, fallback: string | number): string {
     const cleaned = raw.replace(/[^a-zA-Z0-9_-]/g, '_').replace(/^_+|_+$/g, '');
     return cleaned || String(fallback);
+}
+
+/** Per-import O(1) amortized collision-free ID allocator preserving distinct sanitized keys. */
+export class FormatIdAllocator {
+    private readonly used = new DiagramIdSet();
+    private readonly nextSuffix = new Map<string, number>();
+
+    public Reserve(id: string): void {
+        this.used.Add(id);
+    }
+
+    public Allocate(rawBase: string, fallback: string | number = 'el'): string {
+        const base = SanitizeFormatId(rawBase, fallback);
+        const key = CanonicalDiagramKey(base);
+        if (!this.used.Has(base)) {
+            this.used.Add(base);
+            return base;
+        }
+        let suffix = this.nextSuffix.get(key) ?? 2;
+        while (this.used.Has(`${base}_${suffix}`)) {
+            suffix++;
+        }
+        const candidate = `${base}_${suffix}`;
+        this.nextSuffix.set(key, suffix + 1);
+        this.used.Add(candidate);
+        return candidate;
+    }
+}
+
+/** Enforces `options.Strict` by failing closed when an export produced any fidelity loss. */
+export function EnforceStrictExport(result: DiagramExportResult, options: DiagramExportOptions): DiagramExportResult {
+    if (options.Strict && result.Losses.length > 0) {
+        const detail = result.Losses.slice(0, 3)
+            .map((l) => `${l.Code}: ${l.Message}`)
+            .join('; ');
+        FailFormat(
+            'STRICT_EXPORT_LOSS',
+            `Strict export to '${result.Format}' refused because ${result.Losses.length} loss(es) occurred: ${detail}`,
+            result.Format,
+        );
+    }
+    return result;
+}
+
+/** Slices a UTF-8 byte buffer to at most `maxBytes` without splitting a valid multi-byte code point. */
+export function SliceUtf8Prefix(bytes: Uint8Array, maxBytes: number): Uint8Array {
+    if (bytes.byteLength <= maxBytes) return bytes;
+    let end = maxBytes;
+    if (end > 0 && (bytes[end]! & 0xc0) === 0x80) {
+        let lead = end - 1;
+        let steps = 0;
+        while (lead > 0 && steps < 3 && (bytes[lead]! & 0xc0) === 0x80) {
+            lead--;
+            steps++;
+        }
+        const b0 = bytes[lead]!;
+        const seqLen = (b0 & 0xe0) === 0xc0 ? 2 : (b0 & 0xf0) === 0xe0 ? 3 : (b0 & 0xf8) === 0xf0 ? 4 : 0;
+        if (seqLen > 0 && lead + seqLen > end) {
+            end = lead;
+        }
+    }
+    return bytes.subarray(0, end);
 }
 
 export function BumpImportedElements(
@@ -261,31 +324,69 @@ export function StripHtmlToPlainText(raw: string): string {
         const lt = raw.indexOf('<', i);
         if (lt < 0) { if (!skipUntilTag) out += decodeBasicEntities(raw.slice(i)); break; }
         if (!skipUntilTag && lt > i) out += decodeBasicEntities(raw.slice(i, lt));
-        const gt = raw.indexOf('>', lt + 1);
-        if (gt < 0) break;
-        const tagContent = raw.slice(lt + 1, gt).trim();
-        const tagName = extractTagName(tagContent);
+        if (raw.startsWith('<!--', lt)) {
+            const endComment = raw.indexOf('-->', lt + 4);
+            if (endComment < 0) { if (!skipUntilTag) out += '<'; i = lt + 1; continue; }
+            i = endComment + 3;
+            continue;
+        }
+        const tag = matchHtmlTag(raw, lt);
+        if (!tag) {
+            if (!skipUntilTag) out += '<';
+            i = lt + 1;
+            continue;
+        }
         if (skipUntilTag) {
-            if (tagContent.startsWith('/') && tagName === skipUntilTag) skipUntilTag = null;
-        } else if (!tagContent.startsWith('/') && (tagName === 'script' || tagName === 'style')) {
-            if (!tagContent.endsWith('/')) skipUntilTag = tagName;
-        } else if ((tagName === 'br' || tagName === 'p' || tagName === 'div' || tagName === 'li') && out.length > 0 && !out.endsWith('\n')) {
+            if (tag.Closing && tag.Name === skipUntilTag) skipUntilTag = null;
+        } else if (!tag.Closing && (tag.Name === 'script' || tag.Name === 'style')) {
+            if (!tag.SelfClosing) skipUntilTag = tag.Name;
+        } else if ((tag.Name === 'br' || tag.Name === 'p' || tag.Name === 'div' || tag.Name === 'li') && out.length > 0 && !out.endsWith('\n')) {
             out += '\n';
         }
-        i = gt + 1;
+        i = tag.EndIndex;
     }
     return out.replace(/\r\n?/g, '\n').trim();
 }
 
-function extractTagName(tagContent: string): string {
-    const start = tagContent[0] === '/' ? 1 : 0;
-    let end = start;
-    while (end < tagContent.length) {
-        const ch = tagContent.charCodeAt(end);
-        if (!((ch >= 65 && ch <= 90) || (ch >= 97 && ch <= 122) || (ch >= 48 && ch <= 57) || ch === 45)) break;
-        end++;
+function matchHtmlTag(raw: string, lt: number): { Name: string; Closing: boolean; SelfClosing: boolean; EndIndex: number } | null {
+    let pos = lt + 1;
+    if (pos >= raw.length) return null;
+    const closing = raw[pos] === '/';
+    if (closing) pos++;
+    const isDecl = !closing && raw[pos] === '!';
+    if (isDecl) pos++;
+    const nameStart = pos;
+    if (pos >= raw.length || !isAsciiAlpha(raw.charCodeAt(pos))) return null;
+    pos++;
+    while (pos < raw.length && isTagNameChar(raw.charCodeAt(pos))) pos++;
+    const name = raw.slice(nameStart, pos).toLowerCase();
+    const afterName = raw[pos];
+    if (afterName !== undefined && afterName !== '>' && afterName !== '/' && !isHtmlSpace(afterName)) return null;
+    let quote: string | null = null;
+    while (pos < raw.length) {
+        const ch = raw[pos]!;
+        if (quote) {
+            if (ch === quote) quote = null;
+        } else if (ch === '"' || ch === "'") {
+            quote = ch;
+        } else if (ch === '>') {
+            return { Name: name, Closing: closing, SelfClosing: !closing && raw[pos - 1] === '/', EndIndex: pos + 1 };
+        }
+        pos++;
     }
-    return tagContent.slice(start, end).toLowerCase();
+    return null;
+}
+
+function isAsciiAlpha(ch: number): boolean {
+    return (ch >= 65 && ch <= 90) || (ch >= 97 && ch <= 122);
+}
+
+function isTagNameChar(ch: number): boolean {
+    return isAsciiAlpha(ch) || (ch >= 48 && ch <= 57) || ch === 45 || ch === 58;
+}
+
+function isHtmlSpace(ch: string): boolean {
+    return ch === ' ' || ch === '\t' || ch === '\n' || ch === '\r' || ch === '\f';
 }
 
 function decodeBasicEntities(text: string): string {

@@ -46,7 +46,7 @@ export function ParseDrawingShapeElement(element: StrictXmlElement, maxPathComma
     if (depth > maxDepth) FailFormat('VSDX_SHAPE_DEPTH_EXCEEDED', `Nested shape depth exceeded ${maxDepth}.`, 'vsdx', element.Location);
     const id = GetXmlAttribute(element, 'ID')?.trim() ?? '';
     const name = GetXmlAttribute(element, 'Name')?.trim() ?? '';
-    const nameU = GetXmlAttribute(element, 'NameU')?.trim() ?? name;
+    const nameU = GetXmlAttribute(element, 'NameU')?.trim() ?? '';
     const rawType = GetXmlAttribute(element, 'Type')?.trim() ?? 'Shape';
     const type: ParsedDrawingShape['Type'] = rawType === 'Group' || rawType === 'Foreign' || rawType === 'Guide' ? rawType : 'Shape';
     const cells = new Map<string, string>();
@@ -69,7 +69,7 @@ export function ParseDrawingShapeElement(element: StrictXmlElement, maxPathComma
                 const x = parseFiniteNumber(rc.get('X')), y = parseFiniteNumber(rc.get('Y'));
                 if (x !== undefined && y !== undefined) {
                     connectionPoints.push({
-                        Ix: GetXmlAttribute(row, 'IX')?.trim() ?? String(connectionPoints.length + 1),
+                        Ix: GetXmlAttribute(row, 'IX')?.trim() ?? String(connectionPoints.length),
                         Name: GetXmlAttribute(row, 'N')?.trim() || undefined,
                         X: x, Y: y, DirX: parseFiniteNumber(rc.get('DirX')), DirY: parseFiniteNumber(rc.get('DirY')),
                     });
@@ -127,7 +127,7 @@ export function ResolveShapeWithMaster(
     inheritedMasterId?: string,
 ): { Resolved: ParsedDrawingShape; MasterName: string } {
     const effectiveMasterId = shape.MasterID ?? inheritedMasterId;
-    if (!effectiveMasterId) return { Resolved: shape, MasterName: shape.NameU || shape.Name };
+    if (!effectiveMasterId) return { Resolved: shape, MasterName: '' };
     const chain: ParsedDrawingShape[] = [];
     const visited = new Set<string>();
     let curMasterId: string | undefined = effectiveMasterId;
@@ -144,7 +144,7 @@ export function ResolveShapeWithMaster(
         if (mShape) { chain.push(mShape); curMasterId = mShape.MasterID ?? master.BaseMasterID; curShapeId = mShape.MasterShapeID; }
         else { curMasterId = master.BaseMasterID; curShapeId = undefined; }
     }
-    if (chain.length === 0) return { Resolved: shape, MasterName: masterName || shape.NameU || shape.Name };
+    if (chain.length === 0) return { Resolved: shape, MasterName: masterName };
     const mergedCells = new Map<string, string>();
     const connByIx = new Map<string, DrawingConnectionPoint>();
     let mergedGeom: DrawingGeometryRow[] = [], mergedText = '', hasApprox = false, hasEffect = false;
@@ -161,7 +161,7 @@ export function ResolveShapeWithMaster(
             ...shape, MasterID: effectiveMasterId, Cells: mergedCells, ConnectionPoints: [...connByIx.values()],
             GeometryRows: mergedGeom, HasApproximatedGeometry: hasApprox, HasUnsupportedEffect: hasEffect, Text: mergedText,
         },
-        MasterName: masterName || shape.NameU || shape.Name,
+        MasterName: masterName,
     };
 }
 
@@ -234,6 +234,7 @@ export function BuildPortsFromConnectionPoints(nodeId: string, points: readonly 
 function clamp01(n: number): number { return Number.isFinite(n) ? Math.max(0, Math.min(1, n)) : 0.5; }
 
 const KIND_PATTERNS: ReadonlyArray<[RegExp, DiagramShapeKind]> = [
+    [/\b(?:off-page|page-reference)\b/, 'page-reference'],
     [/\b(?:decision|diamond|gateway|branch)\b/, 'decision'],
     [/\b(?:start|end|terminator|terminal|pill)\b/, 'start-end'],
     [/\b(?:database|cylinder|datastore|storage)\b/, 'database'],
@@ -251,8 +252,11 @@ const KIND_PATTERNS: ReadonlyArray<[RegExp, DiagramShapeKind]> = [
     [/\b(?:group|container|phase)\b/, 'group'],
 ];
 
+/** Classifies a shape stencil from its master name first, falling back to NameU only when unmastered (never label-derived Name). */
 export function ClassifyDrawingShapeKind(shape: ParsedDrawingShape, masterName: string): DiagramShapeKind {
-    const token = `${masterName} ${shape.NameU} ${shape.Name}`.toLowerCase();
+    const primary = masterName.trim();
+    const token = (primary || shape.NameU.trim()).toLowerCase();
+    if (!token) return 'process';
     return KIND_PATTERNS.find(([re]) => re.test(token))?.[1] ?? 'process';
 }
 

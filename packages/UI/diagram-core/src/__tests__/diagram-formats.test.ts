@@ -1,14 +1,127 @@
+import { deflateRawSync, inflateRawSync } from 'node:zlib';
 import { describe, expect, it } from 'vitest';
 import { DIAGRAM_SCHEMA_VERSION, type DiagramDocument } from '../types.js';
 import {
+    DecodeDiagramBase64Strict,
     DecodeDiagramUtf8,
     DetectDiagramFormat,
+    EncodeDiagramBase64,
+    EncodeDiagramUtf8,
     ExportDiagram,
     GetDiagramEnvironmentCapabilityMatrix,
     ImportDiagram,
     ImportSvgDiagram,
     ListDiagramFormatCapabilities,
+    NormalizeDiagramArchivePath,
+    type DiagramArchiveEntry,
+    type DiagramArchiveLimits,
+    type DiagramArchivePort,
 } from '../formats/index.js';
+
+function createSpyZipPort(): { Port: DiagramArchivePort; ReadCalls: Array<Partial<DiagramArchiveLimits> | undefined> } {
+    const crcTable = new Uint32Array(256);
+    for (let i = 0; i < 256; i++) {
+        let c = i;
+        for (let j = 0; j < 8; j++) c = c & 1 ? 0xedb88320 ^ (c >>> 1) : c >>> 1;
+        crcTable[i] = c >>> 0;
+    }
+    const crc32 = (data: Uint8Array): number => {
+        let c = 0xffffffff;
+        for (let i = 0; i < data.length; i++) c = crcTable[(c ^ data[i]!) & 0xff]! ^ (c >>> 8);
+        return (c ^ 0xffffffff) >>> 0;
+    };
+    const ReadCalls: Array<Partial<DiagramArchiveLimits> | undefined> = [];
+    const Port: DiagramArchivePort = {
+        ReadZip(bytes: Uint8Array, limits?: Partial<DiagramArchiveLimits>): Map<string, Uint8Array> {
+            ReadCalls.push(limits);
+            const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+            let eocd = -1;
+            for (let i = bytes.byteLength - 22; i >= Math.max(0, bytes.byteLength - 65557); i--) {
+                if (view.getUint32(i, true) === 0x06054b50) { eocd = i; break; }
+            }
+            const total = view.getUint16(eocd + 10, true);
+            let cd = view.getUint32(eocd + 16, true);
+            const map = new Map<string, Uint8Array>();
+            for (let i = 0; i < total; i++) {
+                const method = view.getUint16(cd + 10, true);
+                const compSize = view.getUint32(cd + 20, true);
+                const nameLen = view.getUint16(cd + 28, true);
+                const extraLen = view.getUint16(cd + 30, true);
+                const commentLen = view.getUint16(cd + 32, true);
+                const lfhOff = view.getUint32(cd + 42, true);
+                const rawName = DecodeDiagramUtf8(bytes.subarray(cd + 46, cd + 46 + nameLen));
+                cd += 46 + nameLen + extraLen + commentLen;
+                const safeName = NormalizeDiagramArchivePath(rawName);
+                const lNameLen = view.getUint16(lfhOff + 26, true);
+                const lExtraLen = view.getUint16(lfhOff + 28, true);
+                const start = lfhOff + 30 + lNameLen + lExtraLen;
+                const slice = bytes.subarray(start, start + compSize);
+                map.set(safeName, method === 0 ? slice.slice() : new Uint8Array(inflateRawSync(slice)));
+            }
+            return map;
+        },
+        WriteZip(entries: readonly DiagramArchiveEntry[]): Uint8Array {
+            const localParts: Uint8Array[] = [];
+            const centralParts: Uint8Array[] = [];
+            let offset = 0;
+            for (const entry of entries) {
+                const nameBytes = EncodeDiagramUtf8(NormalizeDiagramArchivePath(entry.Name));
+                const crc = crc32(entry.Data);
+                const deflated = new Uint8Array(deflateRawSync(entry.Data));
+                const lfh = new Uint8Array(30 + nameBytes.byteLength);
+                const lv = new DataView(lfh.buffer);
+                lv.setUint32(0, 0x04034b50, true);
+                lv.setUint16(4, 20, true);
+                lv.setUint16(6, 0x0800, true);
+                lv.setUint16(8, 8, true);
+                lv.setUint32(14, crc, true);
+                lv.setUint32(18, deflated.byteLength, true);
+                lv.setUint32(22, entry.Data.byteLength, true);
+                lv.setUint16(26, nameBytes.byteLength, true);
+                lfh.set(nameBytes, 30);
+
+                const cdh = new Uint8Array(46 + nameBytes.byteLength);
+                const cv = new DataView(cdh.buffer);
+                cv.setUint32(0, 0x02014b50, true);
+                cv.setUint16(4, 20, true);
+                cv.setUint16(6, 20, true);
+                cv.setUint16(8, 0x0800, true);
+                cv.setUint16(10, 8, true);
+                cv.setUint32(16, crc, true);
+                cv.setUint32(20, deflated.byteLength, true);
+                cv.setUint32(24, entry.Data.byteLength, true);
+                cv.setUint16(28, nameBytes.byteLength, true);
+                cv.setUint32(42, offset, true);
+                cdh.set(nameBytes, 46);
+                localParts.push(lfh, deflated);
+                centralParts.push(cdh);
+                offset += lfh.byteLength + deflated.byteLength;
+            }
+            const centralSize = centralParts.reduce((s, p) => s + p.byteLength, 0);
+            const eocd = new Uint8Array(22);
+            const ev = new DataView(eocd.buffer);
+            ev.setUint32(0, 0x06054b50, true);
+            ev.setUint16(8, entries.length, true);
+            ev.setUint16(10, entries.length, true);
+            ev.setUint32(12, centralSize, true);
+            ev.setUint32(16, offset, true);
+            const out = new Uint8Array(offset + centralSize + 22);
+            let cur = 0;
+            for (const p of localParts) { out.set(p, cur); cur += p.byteLength; }
+            for (const p of centralParts) { out.set(p, cur); cur += p.byteLength; }
+            out.set(eocd, cur);
+            return out;
+        },
+        InflateRaw: (b, max) => new Uint8Array(inflateRawSync(b, { maxOutputLength: max })),
+        DeflateRaw: (b) => new Uint8Array(deflateRawSync(b)),
+        NormalizePath: NormalizeDiagramArchivePath,
+        EncodeUtf8: EncodeDiagramUtf8,
+        DecodeUtf8: DecodeDiagramUtf8,
+        EncodeBase64: EncodeDiagramBase64,
+        DecodeBase64: DecodeDiagramBase64Strict,
+    };
+    return { Port, ReadCalls };
+}
 
 describe('PR1-S16: Formats registry, safe SVG reconstruction, and Node vs browser capability matrix', () => {
     it('reconstructs geometry and text from clean SVG and exports concrete standalone SVG without CSS vars', () => {
@@ -123,5 +236,114 @@ describe('PR1-S16: Formats registry, safe SVG reconstruction, and Node vs browse
         const fromJson = ImportDiagram(exportedJson.Bytes);
         expect(fromJson.Format).toBe('json');
         expect(fromJson.Document.Nodes).toHaveLength(2);
+    });
+
+    it('F-1: rejects >10,000 id-less SVG lines and repeated rect IDs in linear time without blocking', () => {
+        const lineBomb = `<svg xmlns="http://www.w3.org/2000/svg">${'<line/>'.repeat(10_005)}</svg>`;
+        const t0 = performance.now();
+        expect(() => ImportSvgDiagram(lineBomb)).toThrow(/ELEMENT_LIMIT_EXCEEDED/);
+        expect(performance.now() - t0).toBeLessThan(1500);
+
+        const dupRectsOver = `<svg xmlns="http://www.w3.org/2000/svg">${'<rect id="dup" x="0" y="0" width="10" height="10"/>'.repeat(10_005)}</svg>`;
+        const t1 = performance.now();
+        expect(() => ImportSvgDiagram(dupRectsOver)).toThrow(/ELEMENT_LIMIT_EXCEEDED/);
+        expect(performance.now() - t1).toBeLessThan(1500);
+
+        const dupRectsValid = `<svg xmlns="http://www.w3.org/2000/svg">${'<rect id="dup" x="0" y="0" width="10" height="10"/>'.repeat(2_000)}</svg>`;
+        const t2 = performance.now();
+        const res = ImportSvgDiagram(dupRectsValid);
+        expect(performance.now() - t2).toBeLessThan(1500);
+        expect(res.Document.Nodes).toHaveLength(2_000);
+        expect(new Set(res.Document.Nodes.map((n) => n.ID)).size).toBe(2_000);
+    });
+
+    it('F-7: detects and imports UTF-8 files when 2-, 3-, and 4-byte characters cross the 4096-byte preview boundary', () => {
+        for (const [char, padOffset] of [['é', 4095], ['—', 4094], ['中', 4095], ['🧀', 4093], ['🧀', 4095]] as const) {
+            const merPrefix = 'flowchart LR\n    A["';
+            const merPad = 'x'.repeat(Math.max(1, padOffset - EncodeDiagramUtf8(merPrefix).byteLength));
+            const merBytes = EncodeDiagramUtf8(`${merPrefix}${merPad}${char} Claire"] --> B["End"]`);
+            const merRes = ImportDiagram(merBytes);
+            expect(merRes.Format).toBe('mermaid');
+            expect(merRes.Document.Nodes.some((n) => n.Label.includes(char))).toBe(true);
+
+            const svgPrefix = '<svg xmlns="http://www.w3.org/2000/svg"><title>';
+            const svgPad = 'y'.repeat(Math.max(1, padOffset - EncodeDiagramUtf8(svgPrefix).byteLength));
+            const svgBytes = EncodeDiagramUtf8(`${svgPrefix}${svgPad}${char}</title><rect x="10" y="10" width="100" height="50"/></svg>`);
+            const svgRes = ImportDiagram(svgBytes);
+            expect(svgRes.Format).toBe('svg');
+            expect(svgRes.Document.Title).toContain(char);
+        }
+    });
+
+    it('F-15: permits plain-text attributes containing "data:" on SVG export/re-import while still blocking URI/CSS active schemes', () => {
+        const doc: DiagramDocument = {
+            SchemaVersion: DIAGRAM_SCHEMA_VERSION,
+            ID: 'icf-data-title',
+            Title: 'Member data: ICF intake',
+            Pages: [{ ID: 'p1', Name: 'P1', Order: 0 }],
+            Layers: [{ ID: 'l1', PageID: 'p1', Name: 'L1', Order: 0, Visible: true, Locked: false }],
+            Groups: [],
+            Nodes: [
+                { ID: 'n1', PageID: 'p1', LayerID: 'l1', Kind: 'process', Label: 'Review data: raw milk', Position: { X: 20, Y: 20 }, Size: { Width: 180, Height: 60 }, Ports: [] },
+            ],
+            Edges: [],
+        };
+        const exported = ExportDiagram(doc, { Format: 'svg' });
+        const reopened = ImportDiagram(exported.Bytes);
+        expect(reopened.Format).toBe('svg');
+        expect(reopened.Document.Title).toBe('Member data: ICF intake');
+        expect(reopened.Document.Nodes[0]?.Label).toBe('Review data: raw milk');
+
+        expect(() => ImportSvgDiagram('<svg xmlns="http://www.w3.org/2000/svg"><rect fill="url(data:text/html,x)" width="10" height="10"/></svg>')).toThrow(/SVG_ACTIVE_CONTENT_FORBIDDEN/);
+    });
+
+    it('F-12: enforces caller ZIP limits during format detection without double-inflating the archive', () => {
+        const { Port, ReadCalls } = createSpyZipPort();
+        const lucidZip = Port.WriteZip([
+            { Name: 'document.json', Data: EncodeDiagramUtf8(JSON.stringify({ version: 1, title: 'ICF', pages: [{ id: 'p1', shapes: [] }] })) },
+        ]);
+        const imported = ImportDiagram(lucidZip, { Archive: Port, Limits: { ZipMaxEntries: 4, ZipMaxTotalUncompressedBytes: 50_000 } });
+        expect(imported.Format).toBe('lucid');
+        expect(ReadCalls).toHaveLength(1);
+        expect(ReadCalls[0]?.MaxEntries).toBe(4);
+        expect(ReadCalls[0]?.MaxTotalUncompressedBytes).toBe(50_000);
+
+        const threeEntryZip = Port.WriteZip([
+            { Name: 'document.json', Data: EncodeDiagramUtf8(JSON.stringify({ version: 1, pages: [{ id: 'p1', shapes: [] }] })) },
+            { Name: 'data/a.csv', Data: EncodeDiagramUtf8('a,b\n1,2') },
+            { Name: 'data/b.csv', Data: EncodeDiagramUtf8('c,d\n3,4') },
+        ]);
+        ReadCalls.length = 0;
+        expect(() => ImportDiagram(threeEntryZip, { Archive: Port, Limits: { ZipMaxEntries: 2 } })).toThrow(/ZIP_ENTRY_LIMIT_EXCEEDED/);
+        expect(ReadCalls).toHaveLength(0);
+
+        expect(() => DetectDiagramFormat(lucidZip, undefined, Port, { ZipMaxTotalUncompressedBytes: 10 })).toThrow(/ZIP_TOTAL_SIZE_LIMIT_EXCEEDED/);
+    });
+
+    it('F-11: enforces Strict export option for SVG when pages, hidden layers, or cards are omitted', () => {
+        const multiPageDoc: DiagramDocument = {
+            SchemaVersion: DIAGRAM_SCHEMA_VERSION,
+            ID: 'icf-strict-svg',
+            Title: 'Strict SVG Check',
+            Pages: [
+                { ID: 'p1', Name: 'Page 1', Order: 0 },
+                { ID: 'p2', Name: 'Page 2', Order: 1 },
+            ],
+            Layers: [
+                { ID: 'l1', PageID: 'p1', Name: 'Visible', Order: 0, Visible: true, Locked: false },
+                { ID: 'l2', PageID: 'p1', Name: 'Hidden', Order: 1, Visible: false, Locked: false },
+                { ID: 'l3', PageID: 'p2', Name: 'P2', Order: 0, Visible: true, Locked: false },
+            ],
+            Groups: [],
+            Nodes: [
+                { ID: 'n1', PageID: 'p1', LayerID: 'l1', Kind: 'card', Label: 'KPI', Position: { X: 10, Y: 10 }, Size: { Width: 150, Height: 60 }, Ports: [], Card: { Kind: 'EntityView', ViewID: 'v1', EntityName: 'ICF', Display: 'kpi' } },
+            ],
+            Edges: [],
+        };
+        const lossy = ExportDiagram(multiPageDoc, { Format: 'svg' });
+        expect(lossy.Losses.some((l) => l.Code === 'SVG_PAGE_OMITTED')).toBe(true);
+        expect(lossy.Losses.some((l) => l.Code === 'SVG_HIDDEN_LAYER_OMITTED')).toBe(true);
+        expect(lossy.Losses.some((l) => l.Code === 'SVG_CARD_FLATTENED')).toBe(true);
+        expect(() => ExportDiagram(multiPageDoc, { Format: 'svg', Strict: true })).toThrow(/STRICT_EXPORT_LOSS/);
     });
 });

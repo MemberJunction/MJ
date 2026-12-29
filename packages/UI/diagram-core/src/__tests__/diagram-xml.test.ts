@@ -2,16 +2,19 @@ import { describe, expect, it } from 'vitest';
 import {
     CanonicalOpcPartKey,
     DecodeDiagramBase64Strict,
+    DecodeDiagramUtf8,
     DEFAULT_DIAGRAM_FORMAT_LIMITS,
     DiagramFormatError,
     EncodeDiagramBase64,
     EncodeDiagramUtf8,
+    FormatIdAllocator,
     GetXmlAttribute,
     NormalizeDiagramArchivePath,
     ParseBoundedJson,
     ParseStrictXmlTree,
     ResolveDiagramFormatLimits,
     ResolveOpcRelationshipTarget,
+    SliceUtf8Prefix,
     StreamStrictXml,
     StripHtmlToPlainText,
 } from '../formats/index.js';
@@ -140,8 +143,25 @@ describe('PR1-S09: Strict XML reader, policy limits, JSON/Base64/OPC bounds', ()
         expect(() => ResolveOpcRelationshipTarget('visio/document.xml', '../../escape.xml')).toThrow(/escapes/i);
     });
 
-    it('strips HTML tags and script/style bodies in linear time', () => {
+    it('strips HTML tags and script/style bodies in linear time while preserving literal < comparisons', () => {
         const dirty = '<div><b>Claire Dubois</b><script>alert("xss")</script><br/>ICF Jury<style>body{background:url(x)}</style></div>';
         expect(StripHtmlToPlainText(dirty)).toBe('Claire Dubois\nICF Jury');
+        expect(StripHtmlToPlainText('Amount < 500 EUR')).toBe('Amount < 500 EUR');
+        expect(StripHtmlToPlainText('Rate <10% or >20%')).toBe('Rate <10% or >20%');
+        expect(StripHtmlToPlainText('<span>A &lt; B and C < 10</span>')).toBe('A < B and C < 10');
+    });
+
+    it('allocates distinct sanitized IDs in amortized O(1) time and trims UTF-8 previews on character boundaries', () => {
+        const alloc = new FormatIdAllocator();
+        expect(alloc.Allocate('node.1')).toBe('node_1');
+        expect(alloc.Allocate('node_1')).toBe('node_1_2');
+        expect(alloc.Allocate('node-1')).toBe('node-1');
+
+        const buf2 = EncodeDiagramUtf8(`${'a'.repeat(4095)}é!`);
+        expect(DecodeDiagramUtf8(SliceUtf8Prefix(buf2, 4096))).toBe('a'.repeat(4095));
+        const buf3 = EncodeDiagramUtf8(`${'a'.repeat(4094)}—!`);
+        expect(DecodeDiagramUtf8(SliceUtf8Prefix(buf3, 4096))).toBe('a'.repeat(4094));
+        const buf4 = EncodeDiagramUtf8(`${'a'.repeat(4093)}🧀!`);
+        expect(DecodeDiagramUtf8(SliceUtf8Prefix(buf4, 4096))).toBe('a'.repeat(4093));
     });
 });

@@ -8,8 +8,9 @@ import type {
     DiagramLayer, DiagramMarkerKind, DiagramNode, DiagramPage, DiagramPort, DiagramShapeKind,
 } from '../types.js';
 import {
-    EscapeFormatXml, FailFormat, ResolveConcreteColorOrFallback, ResolveConcreteExportTheme,
-    SanitizeExportFileStem, type DiagramExportOptions, type DiagramExportResult, type DiagramFormatDiagnostic,
+    EnforceStrictExport, EscapeFormatXml, FailFormat, ResolveConcreteColorOrFallback,
+    ResolveConcreteExportTheme, SanitizeExportFileStem, type DiagramExportOptions,
+    type DiagramExportResult, type DiagramFormatDiagnostic,
 } from './contract.js';
 import { DRAWING_PX_PER_INCH } from './master-shapes.js';
 import { DRAWING_CONTENT_TYPES, DRAWING_REL_TYPES, DRAWING_XML_NAMESPACE, OFFICE_DOC_RELS_NAMESPACE } from './opc-parts.js';
@@ -18,15 +19,31 @@ import { OpcPackageBuilder } from './opc-writer.js';
 const VSDX_MIME_TYPE = 'application/vnd.ms-visio.drawing.main+xml';
 const PAGE_MARGIN_PX = 72; // 0.75-inch outer page margin when computing bounds-based page size
 
-const MASTER_NAMES: Partial<Record<DiagramShapeKind | 'connector', string>> = {
-    decision: 'Decision', 'start-end': 'Start/End', database: 'Database', subprocess: 'Subprocess',
-    data: 'Data', document: 'Document', actor: 'Actor', 'manual-operation': 'Manual Operation',
-    note: 'Note', sticky: 'Sticky', callout: 'Callout', swimlane: 'Swimlane', group: 'Group',
-    lifeline: 'Lifeline', table: 'Table', connector: 'Dynamic Connector',
+const MASTER_NAMES: Record<DiagramShapeKind | 'connector', string> = {
+    process: 'Process', decision: 'Decision', 'start-end': 'Start/End', database: 'Database',
+    subprocess: 'Subprocess', data: 'Data', document: 'Document', actor: 'Actor',
+    'manual-operation': 'Manual Operation', note: 'Note', sticky: 'Sticky', callout: 'Callout',
+    swimlane: 'Swimlane', group: 'Group', lifeline: 'Lifeline', table: 'Table',
+    'page-reference': 'Off-page reference', card: 'Process', custom: 'Process', connector: 'Dynamic Connector',
+};
+
+const RECT_OUTLINE: ReadonlyArray<readonly [number, number]> = [[0, 0], [1, 0], [1, 1], [0, 1], [0, 0]];
+const STENCIL_REL_OUTLINES: Partial<Record<DiagramShapeKind, ReadonlyArray<readonly [number, number]>>> = {
+    decision: [[0.5, 1], [1, 0.5], [0.5, 0], [0, 0.5], [0.5, 1]],
+    'start-end': [[0.2, 1], [0.8, 1], [0.95, 0.8], [1, 0.5], [0.95, 0.2], [0.8, 0], [0.2, 0], [0.05, 0.2], [0, 0.5], [0.05, 0.8], [0.2, 1]],
+    data: [[0.15, 1], [1, 1], [0.85, 0], [0, 0], [0.15, 1]],
+    'manual-operation': [[0, 1], [1, 1], [0.85, 0], [0.15, 0], [0, 1]],
+    database: [[0, 0.85], [0.25, 1], [0.75, 1], [1, 0.85], [1, 0.15], [0.75, 0], [0.25, 0], [0, 0.15], [0, 0.85]],
+    document: [[0, 1], [1, 1], [1, 0.15], [0.75, 0.05], [0.5, 0.15], [0.25, 0.22], [0, 0.12], [0, 1]],
+    note: [[0, 1], [0.82, 1], [1, 0.82], [1, 0], [0, 0], [0, 1]],
+    sticky: [[0, 1], [0.82, 1], [1, 0.82], [1, 0], [0, 0], [0, 1]],
+    callout: [[0, 1], [1, 1], [1, 0.2], [0.4, 0.2], [0.2, 0], [0.2, 0.2], [0, 0.2], [0, 1]],
+    'page-reference': [[0, 1], [1, 1], [1, 0.3], [0.5, 0], [0, 0.3], [0, 1]],
+    actor: [[0.35, 1], [0.65, 1], [0.65, 0.7], [0.85, 0.55], [0.65, 0.45], [0.75, 0], [0.5, 0.3], [0.25, 0], [0.35, 0.45], [0.15, 0.55], [0.35, 0.7], [0.35, 1]],
 };
 
 interface MasterEntry { MasterId: string; Kind: DiagramShapeKind | 'connector'; Name: string; PartPath: string; }
-interface WrittenRef { SheetId: string; PortIxByPortId: Map<string, string>; }
+interface WrittenRef { SheetId: string; PortCellByPortId: Map<string, string>; }
 
 export function ExportVsdxDiagram(doc: DiagramDocument, options: DiagramExportOptions): DiagramExportResult {
     if (!options.Archive) FailFormat('ARCHIVE_PORT_REQUIRED', 'Exporting .vsdx archives requires a DiagramArchivePort instance.', 'vsdx');
@@ -67,10 +84,13 @@ export function ExportVsdxDiagram(doc: DiagramDocument, options: DiagramExportOp
     }
 
     pkg.AddXmlPart(pagesPart, `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>\n<Pages xmlns="${DRAWING_XML_NAMESPACE}" xmlns:r="${OFFICE_DOC_RELS_NAMESPACE}">\n${pageEntriesXml.join('\n')}\n</Pages>`, DRAWING_CONTENT_TYPES.Pages);
-    return {
-        Format: 'vsdx', MimeType: VSDX_MIME_TYPE, FileName: `${SanitizeExportFileStem(options.FileName ?? normalized.Title, 'diagram')}.vsdx`,
-        Bytes: pkg.Build(options.Archive), Warnings: [], Losses: losses,
-    };
+    return EnforceStrictExport(
+        {
+            Format: 'vsdx', MimeType: VSDX_MIME_TYPE, FileName: `${SanitizeExportFileStem(options.FileName ?? normalized.Title, 'diagram')}.vsdx`,
+            Bytes: pkg.Build(options.Archive), Warnings: [], Losses: losses,
+        },
+        options,
+    );
 }
 
 function buildMasterCatalog(doc: DiagramDocument): Map<DiagramShapeKind | 'connector', MasterEntry> {
@@ -96,8 +116,8 @@ function writeMasters(pkg: OpcPackageBuilder, docPart: string, masters: Readonly
     for (const e of masters.values()) {
         const relId = pkg.AddRelationship(mastersPart, DRAWING_REL_TYPES.Master, e.PartPath);
         const shapeXml = e.Kind === 'connector'
-            ? `<Shape ID="1" NameU="Dynamic Connector" Type="Shape"><Cell N="ObjType" V="2"/><Cell N="LinePattern" V="1"/><Cell N="EndArrow" V="4"/></Shape>`
-            : `<Shape ID="1" NameU="${EscapeFormatXml(e.Name)}" Type="Shape"><Cell N="Width" V="1.5"/><Cell N="Height" V="0.75"/><Cell N="FillForegnd" V="${EscapeFormatXml(surface)}"/><Cell N="LineColor" V="${EscapeFormatXml(accent)}"/></Shape>`;
+            ? `<Shape ID="1" NameU="Dynamic Connector" Type="Shape"><Cell N="ObjType" V="2"/><Cell N="LinePattern" V="1"/><Cell N="EndArrow" V="4"/>${renderMasterConnectorGeometryXml()}</Shape>`
+            : `<Shape ID="1" NameU="${EscapeFormatXml(e.Name)}" Type="Shape"><Cell N="Width" V="1.5"/><Cell N="Height" V="0.75"/><Cell N="FillForegnd" V="${EscapeFormatXml(surface)}"/><Cell N="LineColor" V="${EscapeFormatXml(accent)}"/>${renderRelativeGeometryXml(e.Kind)}</Shape>`;
         pkg.AddXmlPart(e.PartPath, `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>\n<MasterContents xmlns="${DRAWING_XML_NAMESPACE}"><Shapes>${shapeXml}</Shapes></MasterContents>`, DRAWING_CONTENT_TYPES.Master);
         entries.push(`<Master ID="${e.MasterId}" Name="${EscapeFormatXml(e.Name)}" NameU="${EscapeFormatXml(e.Name)}"><Rel r:id="${relId}"/></Master>`);
     }
@@ -143,10 +163,11 @@ function renderPageXml(
         const pinX = inGroup ? roundIn(n.Position.X / DRAWING_PX_PER_INCH - originXIn + locX) : roundIn(n.Position.X / DRAWING_PX_PER_INCH + locX);
         const pinY = inGroup ? roundIn(bottomIn - originBottomYIn + locY) : roundIn(parentHIn - (n.Position.Y + n.Size.Height / 2) / DRAWING_PX_PER_INCH);
         if (n.Card) losses.push({ Code: 'VSDX_CARD_FLATTENED', Message: `Data card on node '${n.ID}' exported as static shape placeholder.`, PageID: page.ID, ElementID: n.ID });
-        const portIx = new Map<string, string>();
-        const connSec = renderConnectionsXml(n.Ports, wIn, hIn, portIx);
-        refs.Set(n.ID, { SheetId: sheetId, PortIxByPortId: portIx });
-        return `<Shape ID="${sheetId}" Name="${EscapeFormatXml(n.Label)}" NameU="${EscapeFormatXml(master.Name)}" Type="Shape" Master="${master.MasterId}"><Cell N="PinX" V="${pinX}"/><Cell N="PinY" V="${pinY}"/><Cell N="Width" V="${wIn}"/><Cell N="Height" V="${hIn}"/><Cell N="LocPinX" V="${locX}"/><Cell N="LocPinY" V="${locY}"/><Cell N="LayerMember" V="${layerIx.Get(n.LayerID) ?? '0'}"/><Cell N="FillForegnd" V="${EscapeFormatXml(theme.Surface)}"/><Cell N="LineColor" V="${EscapeFormatXml(ResolveConcreteColorOrFallback(n.AccentColor, theme.Accent))}"/>${connSec}<Text>${EscapeFormatXml(n.Label)}</Text></Shape>`;
+        const portCell = new Map<string, string>();
+        const connSec = renderConnectionsXml(n.Ports, wIn, hIn, portCell);
+        const geomSec = renderAbsoluteShapeGeometryXml(n.Kind, wIn, hIn);
+        refs.Set(n.ID, { SheetId: sheetId, PortCellByPortId: portCell });
+        return `<Shape ID="${sheetId}" Name="${EscapeFormatXml(`${master.Name}.${sheetId}`)}" NameU="${EscapeFormatXml(master.Name)}" Type="Shape" Master="${master.MasterId}"><Cell N="PinX" V="${pinX}"/><Cell N="PinY" V="${pinY}"/><Cell N="Width" V="${wIn}"/><Cell N="Height" V="${hIn}"/><Cell N="LocPinX" V="${locX}"/><Cell N="LocPinY" V="${locY}"/><Cell N="LayerMember" V="${layerIx.Get(n.LayerID) ?? '0'}"/><Cell N="FillForegnd" V="${EscapeFormatXml(theme.Surface)}"/><Cell N="LineColor" V="${EscapeFormatXml(ResolveConcreteColorOrFallback(n.AccentColor, theme.Accent))}"/>${geomSec}${connSec}<Text>${EscapeFormatXml(n.Label)}</Text></Shape>`;
     };
 
     const writeGroup = (g: DiagramGroup, originXIn: number, originBottomYIn: number, inGroup: boolean): string => {
@@ -156,11 +177,12 @@ function renderPageXml(
         const leftIn = g.Position.X / DRAWING_PX_PER_INCH, bottomIn = pageHIn - (g.Position.Y + g.Size.Height) / DRAWING_PX_PER_INCH;
         const pinX = inGroup ? roundIn(leftIn - originXIn + locX) : roundIn(leftIn + locX);
         const pinY = inGroup ? roundIn(bottomIn - originBottomYIn + locY) : roundIn(bottomIn + locY);
+        const geomSec = renderAbsoluteShapeGeometryXml(g.Kind, wIn, hIn);
         const kids = [
             ...(groupKids.Get(g.ID) ?? []).map((sg) => writeGroup(sg, leftIn, bottomIn, true)),
             ...(groupNodes.Get(g.ID) ?? []).map((m) => writeNode(m, leftIn, bottomIn, hIn, true)),
         ];
-        return `<Shape ID="${sheetId}" Name="${EscapeFormatXml(g.Label)}" NameU="${EscapeFormatXml(master.Name)}" Type="Group" Master="${master.MasterId}"><Cell N="PinX" V="${pinX}"/><Cell N="PinY" V="${pinY}"/><Cell N="Width" V="${wIn}"/><Cell N="Height" V="${hIn}"/><Cell N="LocPinX" V="${locX}"/><Cell N="LocPinY" V="${locY}"/><Cell N="LayerMember" V="${layerIx.Get(g.LayerID) ?? '0'}"/><Cell N="LineColor" V="${EscapeFormatXml(ResolveConcreteColorOrFallback(g.AccentColor, theme.Accent))}"/><Text>${EscapeFormatXml(g.Label)}</Text>${kids.length ? `<Shapes>${kids.join('')}</Shapes>` : ''}</Shape>`;
+        return `<Shape ID="${sheetId}" Name="${EscapeFormatXml(`${master.Name}.${sheetId}`)}" NameU="${EscapeFormatXml(master.Name)}" Type="Group" Master="${master.MasterId}"><Cell N="PinX" V="${pinX}"/><Cell N="PinY" V="${pinY}"/><Cell N="Width" V="${wIn}"/><Cell N="Height" V="${hIn}"/><Cell N="LocPinX" V="${locX}"/><Cell N="LocPinY" V="${locY}"/><Cell N="LayerMember" V="${layerIx.Get(g.LayerID) ?? '0'}"/><Cell N="LineColor" V="${EscapeFormatXml(ResolveConcreteColorOrFallback(g.AccentColor, theme.Accent))}"/>${geomSec}<Text>${EscapeFormatXml(g.Label)}</Text>${kids.length ? `<Shapes>${kids.join('')}</Shapes>` : ''}</Shape>`;
     };
 
     const shapesXml = [
@@ -181,35 +203,50 @@ function renderPageXml(
         const bx = roundIn((sNode.Position.X + sNode.Size.Width / 2) / DRAWING_PX_PER_INCH), by = roundIn(pageHIn - (sNode.Position.Y + sNode.Size.Height / 2) / DRAWING_PX_PER_INCH);
         const ex = roundIn((tNode.Position.X + tNode.Size.Width / 2) / DRAWING_PX_PER_INCH), ey = roundIn(pageHIn - (tNode.Position.Y + tNode.Size.Height / 2) / DRAWING_PX_PER_INCH);
         const geomXml = renderConnectorGeometryXml(e, bx, by, ex, ey, pageHIn);
-        shapesXml.push(`<Shape ID="${sheetId}" Name="Connector ${sheetId}" NameU="Dynamic Connector" Type="Shape"${connMaster ? ` Master="${connMaster.MasterId}"` : ''}><Cell N="ObjType" V="2"/><Cell N="BeginX" V="${bx}"/><Cell N="BeginY" V="${by}"/><Cell N="EndX" V="${ex}"/><Cell N="EndY" V="${ey}"/><Cell N="LayerMember" V="${layerIx.Get(e.LayerID) ?? '0'}"/><Cell N="LinePattern" V="${toDrawingLinePattern(e.LineStyle)}"/><Cell N="LineColor" V="${EscapeFormatXml(ResolveConcreteColorOrFallback(e.Color, theme.EdgeStroke))}"/><Cell N="BeginArrow" V="${toDrawingArrow(e.StartMarker ?? 'none')}"/><Cell N="EndArrow" V="${toDrawingArrow(e.EndMarker ?? 'arrow')}"/>${geomXml}${e.Label ? `<Text>${EscapeFormatXml(e.Label)}</Text>` : ''}</Shape>`);
-        const sPort = e.SourcePortID ? sRef.PortIxByPortId.get(e.SourcePortID) : undefined;
-        const tPort = e.TargetPortID ? tRef.PortIxByPortId.get(e.TargetPortID) : undefined;
-        connectsXml.push(`<Connect FromSheet="${sheetId}" FromCell="BeginX" ToSheet="${sRef.SheetId}" ToCell="${sPort ? `Connections.X${sPort}` : 'PinX'}"/><Connect FromSheet="${sheetId}" FromCell="EndX" ToSheet="${tRef.SheetId}" ToCell="${tPort ? `Connections.X${tPort}` : 'PinX'}"/>`);
+        shapesXml.push(`<Shape ID="${sheetId}" Name="Dynamic Connector.${sheetId}" NameU="Dynamic Connector" Type="Shape"${connMaster ? ` Master="${connMaster.MasterId}"` : ''}><Cell N="ObjType" V="2"/><Cell N="BeginX" V="${bx}"/><Cell N="BeginY" V="${by}"/><Cell N="EndX" V="${ex}"/><Cell N="EndY" V="${ey}"/><Cell N="LayerMember" V="${layerIx.Get(e.LayerID) ?? '0'}"/><Cell N="LinePattern" V="${toDrawingLinePattern(e.LineStyle)}"/><Cell N="LineColor" V="${EscapeFormatXml(ResolveConcreteColorOrFallback(e.Color, theme.EdgeStroke))}"/><Cell N="BeginArrow" V="${toDrawingArrow(e.StartMarker ?? 'none')}"/><Cell N="EndArrow" V="${toDrawingArrow(e.EndMarker ?? 'arrow')}"/>${geomXml}${e.Label ? `<Text>${EscapeFormatXml(e.Label)}</Text>` : ''}</Shape>`);
+        const sCell = e.SourcePortID ? sRef.PortCellByPortId.get(e.SourcePortID) : undefined;
+        const tCell = e.TargetPortID ? tRef.PortCellByPortId.get(e.TargetPortID) : undefined;
+        connectsXml.push(`<Connect FromSheet="${sheetId}" FromCell="BeginX" ToSheet="${sRef.SheetId}" ToCell="${sCell ? `Connections.X${sCell}` : 'PinX'}"/><Connect FromSheet="${sheetId}" FromCell="EndX" ToSheet="${tRef.SheetId}" ToCell="${tCell ? `Connections.X${tCell}` : 'PinX'}"/>`);
     }
     return `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>\n<PageContents xmlns="${DRAWING_XML_NAMESPACE}"><Shapes>${shapesXml.join('')}</Shapes>${connectsXml.length ? `<Connects>${connectsXml.join('')}</Connects>` : ''}</PageContents>`;
 }
 
-function renderConnectionsXml(ports: readonly DiagramPort[], wIn: number, hIn: number, portIxByPortId: Map<string, string>): string {
+function renderRelativeGeometryXml(kind: DiagramShapeKind): string {
+    const pts = STENCIL_REL_OUTLINES[kind] ?? RECT_OUTLINE;
+    const rows = pts.map(([rx, ry], idx) => `<Row T="${idx === 0 ? 'RelMoveTo' : 'RelLineTo'}" IX="${idx + 1}"><Cell N="X" V="${rx}"/><Cell N="Y" V="${ry}"/></Row>`);
+    return `<Section N="Geometry" IX="0"><Cell N="NoFill" V="0"/><Cell N="NoLine" V="0"/>${rows.join('')}</Section>`;
+}
+
+function renderAbsoluteShapeGeometryXml(kind: DiagramShapeKind, wIn: number, hIn: number): string {
+    const pts = STENCIL_REL_OUTLINES[kind] ?? RECT_OUTLINE;
+    const rows = pts.map(([rx, ry], idx) => `<Row T="${idx === 0 ? 'MoveTo' : 'LineTo'}" IX="${idx + 1}"><Cell N="X" V="${roundIn(rx * wIn)}"/><Cell N="Y" V="${roundIn(ry * hIn)}"/></Row>`);
+    return `<Section N="Geometry" IX="0"><Cell N="NoFill" V="0"/><Cell N="NoLine" V="0"/>${rows.join('')}</Section>`;
+}
+
+function renderMasterConnectorGeometryXml(): string {
+    return '<Section N="Geometry" IX="0"><Cell N="NoFill" V="1"/><Cell N="NoLine" V="0"/><Row T="MoveTo" IX="1"><Cell N="X" V="0"/><Cell N="Y" V="0"/></Row><Row T="LineTo" IX="2"><Cell N="X" V="1"/><Cell N="Y" V="0"/></Row></Section>';
+}
+
+function renderConnectionsXml(ports: readonly DiagramPort[], wIn: number, hIn: number, portCellByPortId: Map<string, string>): string {
     if (ports.length === 0) return '';
     const rows = ports.map((p, i) => {
-        const ix = String(i + 1), r = p.OffsetRatio ?? 0.5;
-        portIxByPortId.set(p.ID, ix);
+        const r = p.OffsetRatio ?? 0.5;
+        portCellByPortId.set(p.ID, String(i + 1)); // Visio Connection rows are 0-based (IX=0..) while Connect ToCell is 1-based (Connections.X1..)
         const x = p.Side === 'left' ? 0 : p.Side === 'right' ? wIn : p.Side === 'top' || p.Side === 'bottom' ? wIn * r : wIn / 2;
         const y = p.Side === 'left' || p.Side === 'right' ? hIn * (1 - r) : p.Side === 'top' ? hIn : p.Side === 'bottom' ? 0 : hIn / 2;
-        return `<Row IX="${ix}"${p.Label ? ` N="${EscapeFormatXml(p.Label)}"` : ''}><Cell N="X" V="${roundIn(x)}"/><Cell N="Y" V="${roundIn(y)}"/></Row>`;
+        return `<Row IX="${i}"${p.Label ? ` N="${EscapeFormatXml(p.Label)}"` : ''}><Cell N="X" V="${roundIn(x)}"/><Cell N="Y" V="${roundIn(y)}"/></Row>`;
     });
     return `<Section N="Connection">${rows.join('')}</Section>`;
 }
 
 function renderConnectorGeometryXml(edge: DiagramEdge, bx: number, by: number, ex: number, ey: number, pageHIn: number): string {
     const wps = edge.Waypoints ?? [];
-    if (wps.length === 0) return '';
     const rows = [
         '<Row T="MoveTo" IX="1"><Cell N="X" V="0"/><Cell N="Y" V="0"/></Row>',
         ...wps.map((wp, i) => `<Row T="LineTo" IX="${i + 2}"><Cell N="X" V="${roundIn(wp.X / DRAWING_PX_PER_INCH - bx)}"/><Cell N="Y" V="${roundIn(pageHIn - wp.Y / DRAWING_PX_PER_INCH - by)}"/></Row>`),
         `<Row T="LineTo" IX="${wps.length + 2}"><Cell N="X" V="${roundIn(ex - bx)}"/><Cell N="Y" V="${roundIn(ey - by)}"/></Row>`,
     ];
-    return `<Section N="Geometry" IX="0">${rows.join('')}</Section>`;
+    return `<Section N="Geometry" IX="0"><Cell N="NoFill" V="1"/><Cell N="NoLine" V="0"/>${rows.join('')}</Section>`;
 }
 
 function toDrawingLinePattern(style: DiagramEdgeLineStyle | undefined): string { return style === 'dashed' ? '2' : style === 'dotted' ? '3' : '1'; }

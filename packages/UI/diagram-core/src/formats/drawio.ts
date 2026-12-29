@@ -9,25 +9,28 @@ import {
 } from '../types.js';
 import {
     AssertFormatNotAborted, BumpImportedElements, DecodeDiagramBase64Strict, DecodeDiagramUtf8,
-    EncodeDiagramBase64, EncodeDiagramUtf8, EscapeFormatXml, FailFormat, MeasureUtf8ByteLength,
-    ResolveConcreteColorOrFallback, ResolveConcreteExportTheme, RoundFormatPx, SanitizeExportFileStem,
-    SanitizeFormatId, StripHtmlToPlainText, type DiagramExportOptions, type DiagramExportResult,
+    EncodeDiagramBase64, EncodeDiagramUtf8, EnforceStrictExport, EscapeFormatXml, FailFormat,
+    FormatIdAllocator, MeasureUtf8ByteLength, ResolveConcreteColorOrFallback, ResolveConcreteExportTheme,
+    RoundFormatPx, SanitizeExportFileStem, SanitizeFormatId, StripHtmlToPlainText,
+    type DiagramAbortSignalLike, type DiagramExportOptions, type DiagramExportResult,
     type DiagramFormatDiagnostic, type DiagramImportOptions, type DiagramImportResult,
 } from './contract.js';
 import { DEFAULT_DIAGRAM_FORMAT_LIMITS, ResolveDiagramFormatLimits, type DiagramFormatLimits } from './limits.js';
 import {
     FormatMxVertexStyle, InferMxSideFromRatios, MapMarkerToMxArrow, MapMxArrowToMarker,
-    MapMxEdgeRouting, MapMxStyleToShapeKind, ParseMxStyle, SideToMxRatios, type MxCellStyle,
+    MapMxEdgeRouting, MapMxStyleToShapeKind, ParseMxStyle, PortOrSideToMxRatios, type MxCellStyle,
 } from './mx-geometry.js';
 import { FindXmlChild, FindXmlChildren, GetXmlAttribute, ParseStrictXmlTree, type StrictXmlElement } from './xml-reader.js';
 
 const DRAWIO_MIME_TYPE = 'application/vnd.jgraph.mxfile';
 const EMPTY_NAMESPACES: ReadonlySet<string> = new Set();
+const MAX_MX_PARENT_DEPTH = 128; // Maximum mxCell parent-chain nesting depth bounding ancestor traversal
 
 interface RawMxCell {
     ID: string; Value: string; Style: MxCellStyle; Vertex: boolean; Edge: boolean;
     Parent?: string; Source?: string; Target?: string; Visible: boolean; Locked: boolean;
-    X: number; Y: number; Width: number; Height: number; Relative: boolean; Waypoints: DiagramPoint[];
+    X: number; Y: number; Width: number; Height: number; OffsetX: number; OffsetY: number;
+    Relative: boolean; Waypoints: DiagramPoint[];
 }
 
 export function ImportDrawioDiagram(input: string | Uint8Array, options: DiagramImportOptions = {}): DiagramImportResult {
@@ -41,18 +44,20 @@ export function ImportDrawioDiagram(input: string | Uint8Array, options: Diagram
     const warnings: DiagramFormatDiagnostic[] = [], losses: DiagramFormatDiagnostic[] = [];
     const pages: DiagramPage[] = [], layers: DiagramLayer[] = [], allNodes: DiagramNode[] = [], allGroups: DiagramGroup[] = [], allEdges: DiagramEdge[] = [], allNotes: DiagramAnnotation[] = [];
     const totalElements = { Count: 0 };
+    const idAlloc = new FormatIdAllocator();
     let aggregateBytes = 0;
 
     if (root.LocalName === 'mxGraphModel') {
-        pages.push({ ID: 'page-1', Name: 'Page 1', Order: 0 });
-        extractMxGraphModel(root, 'page-1', limits, totalElements, layers, allNodes, allGroups, allEdges, allNotes, warnings, losses);
+        const pageId = idAlloc.Allocate('page-1', 'page-1');
+        pages.push({ ID: pageId, Name: 'Page 1', Order: 0 });
+        extractMxGraphModel(root, pageId, limits, options.Signal, idAlloc, totalElements, layers, allNodes, allGroups, allEdges, allNotes, warnings, losses);
     } else if (root.LocalName === 'mxfile') {
         const diagEls = FindXmlChildren(root, 'diagram');
         if (diagEls.length === 0) FailFormat('DRAWIO_EMPTY_MXFILE', '<mxfile> contains no <diagram> pages.', 'drawio', root.Location);
         for (let idx = 0; idx < diagEls.length; idx++) {
             AssertFormatNotAborted(options.Signal, 'drawio');
             const diagEl = diagEls[idx]!;
-            const pageId = `page-${SanitizeFormatId(GetXmlAttribute(diagEl, 'id')?.trim() ?? '', idx + 1)}`;
+            const pageId = idAlloc.Allocate(`page-${SanitizeFormatId(GetXmlAttribute(diagEl, 'id')?.trim() ?? '', idx + 1)}`, `page-${idx + 1}`);
             const pageName = GetXmlAttribute(diagEl, 'name')?.trim() || `Page ${idx + 1}`;
             pages.push({ ID: pageId, Name: pageName, Order: idx });
             let modelEl = FindXmlChild(diagEl, 'mxGraphModel');
@@ -64,7 +69,7 @@ export function ImportDrawioDiagram(input: string | Uint8Array, options: Diagram
                 modelEl = ParseStrictXmlTree(decoded.Xml, { FileName: options.FileName, Limits: limits, MaxTextBytes: decoded.ConsumedBytes, AllowedNamespaces: EMPTY_NAMESPACES, AllowUnqualified: true, Signal: options.Signal });
                 if (modelEl.LocalName !== 'mxGraphModel') FailFormat('DRAWIO_INVALID_MODEL', `Decoded compressed page root must be <mxGraphModel>, got <${modelEl.LocalName}>.`, 'drawio', modelEl.Location);
             }
-            extractMxGraphModel(modelEl, pageId, limits, totalElements, layers, allNodes, allGroups, allEdges, allNotes, warnings, losses);
+            extractMxGraphModel(modelEl, pageId, limits, options.Signal, idAlloc, totalElements, layers, allNodes, allGroups, allEdges, allNotes, warnings, losses);
         }
     } else {
         FailFormat('DRAWIO_INVALID_ROOT', `Expected <mxfile> or <mxGraphModel> root element, got <${root.LocalName}>.`, 'drawio', root.Location);
@@ -98,72 +103,137 @@ function decodeCompressedMxPage(encoded: string, options: DiagramImportOptions, 
 }
 
 function extractMxGraphModel(
-    modelEl: StrictXmlElement, pageId: string, limits: Readonly<DiagramFormatLimits>, totalElements: { Count: number },
+    modelEl: StrictXmlElement, pageId: string, limits: Readonly<DiagramFormatLimits>, signal: DiagramAbortSignalLike | undefined,
+    idAlloc: FormatIdAllocator, totalElements: { Count: number },
     layersOut: DiagramLayer[], nodesOut: DiagramNode[], groupsOut: DiagramGroup[], edgesOut: DiagramEdge[],
     notesOut: DiagramAnnotation[], warnings: DiagramFormatDiagnostic[], losses: DiagramFormatDiagnostic[],
 ): void {
     const rootEl = FindXmlChild(modelEl, 'root');
     if (!rootEl) FailFormat('DRAWIO_MISSING_ROOT_CELL', '<mxGraphModel> is missing its <root> element.', 'drawio', modelEl.Location);
-    const cells = collectRawMxCells(rootEl);
+    const cells = collectRawMxCells(rootEl, totalElements, limits, signal);
     const cellById = new Map(cells.map((c) => [c.ID, c]));
     const rootId = (cells.find((c) => !c.Parent) ?? cells.find((c) => c.ID === '0'))?.ID ?? '0';
+    const maxParentDepth = Math.min(MAX_MX_PARENT_DEPTH, limits.XmlMaxDepth);
     const layerIdByCellId = new Map<string, string>();
     const pageLayers: DiagramLayer[] = [];
 
     for (const lc of cells.filter((c) => c.Parent === rootId && !c.Vertex && !c.Edge)) {
-        const lid = `${pageId}-layer-${SanitizeFormatId(lc.ID, pageLayers.length + 1)}`;
+        const lid = idAlloc.Allocate(`${pageId}-layer-${SanitizeFormatId(lc.ID, pageLayers.length + 1)}`, `${pageId}-layer`);
         layerIdByCellId.set(lc.ID, lid);
         pageLayers.push({ ID: lid, PageID: pageId, Name: lc.Value || `Layer ${pageLayers.length + 1}`, Order: pageLayers.length, Visible: lc.Visible, Locked: lc.Locked });
     }
     if (pageLayers.length === 0) {
-        layerIdByCellId.set('1', `${pageId}-layer-1`);
-        pageLayers.push({ ID: `${pageId}-layer-1`, PageID: pageId, Name: 'Layer 1', Order: 0, Visible: true, Locked: false });
+        const lid = idAlloc.Allocate(`${pageId}-layer-1`, `${pageId}-layer-1`);
+        layerIdByCellId.set('1', lid);
+        pageLayers.push({ ID: lid, PageID: pageId, Name: 'Layer 1', Order: 0, Visible: true, Locked: false });
     }
     layersOut.push(...pageLayers);
     const defaultLayerId = pageLayers[0]!.ID;
 
+    const edgeLabelCellIds = new Set<string>();
+    const edgeLabelsByEdgeId = new Map<string, string[]>();
+    for (const c of cells) {
+        if (!c.Parent || c.Edge) continue;
+        const parentCell = cellById.get(c.Parent);
+        if (parentCell?.Edge || c.Style.EdgeLabel) {
+            edgeLabelCellIds.add(c.ID);
+            if (parentCell?.Edge && c.Value.trim()) {
+                const list = edgeLabelsByEdgeId.get(parentCell.ID) ?? [];
+                list.push(c.Value.trim());
+                edgeLabelsByEdgeId.set(parentCell.ID, list);
+            }
+        }
+    }
+
     const childCount = new Map<string, number>();
     for (const c of cells) {
-        if (c.Vertex && c.Parent && !layerIdByCellId.has(c.Parent) && c.Parent !== rootId) childCount.set(c.Parent, (childCount.get(c.Parent) ?? 0) + 1);
+        if (c.Vertex && !edgeLabelCellIds.has(c.ID) && c.Parent && !layerIdByCellId.has(c.Parent) && c.Parent !== rootId) {
+            childCount.set(c.Parent, (childCount.get(c.Parent) ?? 0) + 1);
+        }
     }
+
     const absCache = new Map<string, DiagramPoint>();
+    const depthCache = new Map<string, number>();
     const resolveAbs = (cell: RawMxCell): DiagramPoint => {
         const hit = absCache.get(cell.ID);
         if (hit) return hit;
-        const visited = new Set([cell.ID]);
-        let x = cell.X, y = cell.Y, pid = cell.Parent;
-        while (pid && pid !== rootId && !layerIdByCellId.has(pid)) {
-            if (visited.has(pid)) FailFormat('DRAWIO_PARENT_CYCLE', `Cyclic mxCell parent chain at '${cell.ID}'.`, 'drawio');
-            visited.add(pid);
-            const p = cellById.get(pid);
-            if (!p) break;
-            x += p.X; y += p.Y; pid = p.Parent;
+        const chain: RawMxCell[] = [];
+        const inChain = new Set<string>();
+        let cur: RawMxCell | undefined = cell;
+        let basePt: DiagramPoint = { X: 0, Y: 0 };
+        let baseDepth = 0;
+        let baseParent: RawMxCell | undefined;
+        while (cur && !DiagramIdsEqual(cur.ID, rootId) && !layerIdByCellId.has(cur.ID)) {
+            AssertFormatNotAborted(signal, 'drawio');
+            const cached = absCache.get(cur.ID);
+            if (cached) {
+                basePt = cached;
+                baseDepth = depthCache.get(cur.ID) ?? 0;
+                baseParent = cur;
+                break;
+            }
+            if (inChain.has(cur.ID)) FailFormat('DRAWIO_PARENT_CYCLE', `Cyclic mxCell parent chain at '${cell.ID}'.`, 'drawio');
+            inChain.add(cur.ID);
+            chain.push(cur);
+            if (chain.length > maxParentDepth) {
+                FailFormat('DRAWIO_PARENT_DEPTH_EXCEEDED', `mxCell parent chain depth exceeded limit (${maxParentDepth}).`, 'drawio');
+            }
+            const pid = cur.Parent;
+            if (!pid || pid === rootId || layerIdByCellId.has(pid)) break;
+            cur = cellById.get(pid);
         }
-        const pt = { X: RoundFormatPx(x), Y: RoundFormatPx(y) };
-        absCache.set(cell.ID, pt);
-        return pt;
+        if (baseDepth + chain.length > maxParentDepth) {
+            FailFormat('DRAWIO_PARENT_DEPTH_EXCEEDED', `mxCell parent chain depth exceeded limit (${maxParentDepth}).`, 'drawio');
+        }
+        let curPt = basePt;
+        let curDepth = baseDepth;
+        let parentCell = baseParent;
+        for (let i = chain.length - 1; i >= 0; i--) {
+            const item = chain[i]!;
+            curDepth++;
+            const nextX = item.Relative && parentCell ? curPt.X + item.X * parentCell.Width + item.OffsetX : curPt.X + item.X;
+            const nextY = item.Relative && parentCell ? curPt.Y + item.Y * parentCell.Height + item.OffsetY : curPt.Y + item.Y;
+            curPt = { X: RoundFormatPx(nextX), Y: RoundFormatPx(nextY) };
+            absCache.set(item.ID, curPt);
+            depthCache.set(item.ID, curDepth);
+            parentCell = item;
+        }
+        return absCache.get(cell.ID) ?? { X: RoundFormatPx(cell.X), Y: RoundFormatPx(cell.Y) };
     };
+
+    const layerCache = new Map<string, string>();
     const resolveLayer = (cell: RawMxCell): string => {
-        const visited = new Set([cell.ID]);
+        const hit = layerCache.get(cell.ID);
+        if (hit) return hit;
+        const chain: string[] = [cell.ID];
+        const inChain = new Set<string>([cell.ID]);
         let cur = cell.Parent;
+        let resolved = defaultLayerId;
         while (cur && cur !== rootId) {
-            const lid = layerIdByCellId.get(cur);
-            if (lid) return lid;
-            if (visited.has(cur)) break;
-            visited.add(cur);
+            AssertFormatNotAborted(signal, 'drawio');
+            const direct = layerIdByCellId.get(cur) ?? layerCache.get(cur);
+            if (direct) { resolved = direct; break; }
+            if (inChain.has(cur)) FailFormat('DRAWIO_PARENT_CYCLE', `Cyclic mxCell parent chain at '${cell.ID}'.`, 'drawio');
+            if (chain.length > maxParentDepth) {
+                FailFormat('DRAWIO_PARENT_DEPTH_EXCEEDED', `mxCell parent chain depth exceeded limit (${maxParentDepth}).`, 'drawio');
+            }
+            inChain.add(cur);
+            chain.push(cur);
             cur = cellById.get(cur)?.Parent;
         }
-        return defaultLayerId;
+        for (const cid of chain) layerCache.set(cid, resolved);
+        return resolved;
     };
 
     const groupIdByCell = new Map<string, string>(), nodeIdByCell = new Map<string, string>();
     for (const c of cells) {
-        if (c.Vertex && (c.Style.Swimlane || c.Style.Group || (childCount.get(c.ID) ?? 0) > 0)) {
-            BumpImportedElements(totalElements, limits, 'drawio');
-            groupIdByCell.set(c.ID, `${pageId}-g-${SanitizeFormatId(c.ID, totalElements.Count)}`);
+        AssertFormatNotAborted(signal, 'drawio');
+        if (c.Vertex && !edgeLabelCellIds.has(c.ID) && (c.Style.Swimlane || c.Style.Group || (childCount.get(c.ID) ?? 0) > 0)) {
+            groupIdByCell.set(c.ID, idAlloc.Allocate(`${pageId}-g-${SanitizeFormatId(c.ID, groupIdByCell.size + 1)}`, `${pageId}-g`));
         }
     }
     for (const c of cells) {
+        AssertFormatNotAborted(signal, 'drawio');
         const gid = groupIdByCell.get(c.ID);
         if (!gid) continue;
         const parentGid = c.Parent ? groupIdByCell.get(c.Parent) : undefined;
@@ -174,57 +244,81 @@ function extractMxGraphModel(
         });
     }
     for (const c of cells) {
-        if (!c.Vertex || groupIdByCell.has(c.ID)) continue;
-        BumpImportedElements(totalElements, limits, 'drawio');
+        AssertFormatNotAborted(signal, 'drawio');
+        if (!c.Vertex || groupIdByCell.has(c.ID) || edgeLabelCellIds.has(c.ID)) continue;
         const abs = resolveAbs(c), layerId = resolveLayer(c);
         if (c.Style.TextOnly && !c.Parent?.startsWith('group')) {
-            notesOut.push({ ID: `${pageId}-a-${SanitizeFormatId(c.ID, totalElements.Count)}`, PageID: pageId, LayerID: layerId, Kind: 'label', Text: c.Value || '', Position: abs, Size: { Width: Math.max(20, RoundFormatPx(c.Width)), Height: Math.max(20, RoundFormatPx(c.Height)) } });
+            notesOut.push({ ID: idAlloc.Allocate(`${pageId}-a-${SanitizeFormatId(c.ID, notesOut.length + 1)}`, `${pageId}-a`), PageID: pageId, LayerID: layerId, Kind: 'label', Text: c.Value || '', Position: abs, Size: { Width: Math.max(20, RoundFormatPx(c.Width)), Height: Math.max(20, RoundFormatPx(c.Height)) } });
             continue;
         }
-        const nid = `${pageId}-n-${SanitizeFormatId(c.ID, totalElements.Count)}`;
+        const nid = idAlloc.Allocate(`${pageId}-n-${SanitizeFormatId(c.ID, nodesOut.length + 1)}`, `${pageId}-n`);
         nodeIdByCell.set(c.ID, nid);
         const parentGid = c.Parent ? groupIdByCell.get(c.Parent) : undefined;
         const accent = c.Style.StrokeColor ?? c.Style.FillColor;
+        let kind = MapMxStyleToShapeKind(c.Style);
+        if (kind === 'page-reference') {
+            kind = 'process';
+            losses.push({ Code: 'DRAWIO_UNLINKED_PAGE_REFERENCE', Message: `Off-page shape '${c.ID}' had no valid cross-page target and was imported as 'process'.`, PageID: pageId, ElementID: nid });
+        }
         nodesOut.push({
-            ID: nid, PageID: pageId, LayerID: layerId, Kind: MapMxStyleToShapeKind(c.Style), Label: c.Value || 'Node',
+            ID: nid, PageID: pageId, LayerID: layerId, Kind: kind, Label: c.Value || 'Node',
             Position: abs, Size: { Width: Math.max(20, RoundFormatPx(c.Width)), Height: Math.max(20, RoundFormatPx(c.Height)) }, Ports: [],
             ...(parentGid ? { GroupID: parentGid } : {}), ...(accent ? { AccentColor: accent } : {}),
         });
     }
     for (const c of cells) {
+        AssertFormatNotAborted(signal, 'drawio');
         if (!c.Edge) continue;
         const srcId = c.Source ? nodeIdByCell.get(c.Source) : undefined, tgtId = c.Target ? nodeIdByCell.get(c.Target) : undefined;
         if (!srcId || !tgtId) {
             losses.push({ Code: 'DRAWIO_UNATTACHED_EDGE', Message: `Edge cell '${c.ID}' does not attach to two vertex nodes and was omitted.`, PageID: pageId, ElementID: c.ID });
             continue;
         }
-        BumpImportedElements(totalElements, limits, 'drawio');
-        const eid = `${pageId}-e-${SanitizeFormatId(c.ID, totalElements.Count)}`;
+        const eid = idAlloc.Allocate(`${pageId}-e-${SanitizeFormatId(c.ID, edgesOut.length + 1)}`, `${pageId}-e`);
         const { Routing, LineStyle } = MapMxEdgeRouting(c.Style);
         const start = MapMxArrowToMarker(c.Style.StartArrow), end = MapMxArrowToMarker(c.Style.EndArrow);
         const sourceSide = InferMxSideFromRatios(c.Style.ExitX, c.Style.ExitY), targetSide = InferMxSideFromRatios(c.Style.EntryX, c.Style.EntryY);
-        if (c.Relative && c.Waypoints.length > 0 && c.Parent && !layerIdByCellId.has(c.Parent) && c.Parent !== rootId) {
-            warnings.push({ Code: 'DRAWIO_RELATIVE_EDGE_WAYPOINTS', Message: `Relative edge '${eid}' waypoints were converted to page coordinates.`, PageID: pageId, ElementID: eid });
+        const childLabels = edgeLabelsByEdgeId.get(c.ID);
+        const combinedLabel = [c.Value.trim(), ...(childLabels ?? [])].filter(Boolean).join('\n');
+        let resolvedWaypoints = c.Waypoints;
+        if (c.Waypoints.length > 0 && c.Parent && !layerIdByCellId.has(c.Parent) && c.Parent !== rootId) {
+            const parentCell = cellById.get(c.Parent);
+            if (parentCell) {
+                const offset = resolveAbs(parentCell);
+                resolvedWaypoints = c.Waypoints.map((wp) => ({ X: RoundFormatPx(wp.X + offset.X), Y: RoundFormatPx(wp.Y + offset.Y) }));
+                warnings.push({ Code: 'DRAWIO_RELATIVE_EDGE_WAYPOINTS', Message: `Container-parented edge '${eid}' waypoints were translated to page coordinates.`, PageID: pageId, ElementID: eid });
+            }
         }
         edgesOut.push({
             ID: eid, PageID: pageId, LayerID: resolveLayer(c), SourceNodeID: srcId, TargetNodeID: tgtId,
             ...(sourceSide ? { SourceSide: sourceSide } : {}), ...(targetSide ? { TargetSide: targetSide } : {}),
-            ...(c.Value ? { Label: c.Value } : {}), Routing, LineStyle,
+            ...(combinedLabel ? { Label: combinedLabel } : {}), Routing, LineStyle,
             ...(c.Style.StrokeColor ? { Color: c.Style.StrokeColor } : {}), ...(c.Style.StrokeWidth ? { StrokeWidth: c.Style.StrokeWidth } : {}),
             StartMarker: start.Marker ?? 'none', EndMarker: end.Marker ?? 'arrow',
             ...(start.Cardinality ? { SourceCardinality: start.Cardinality } : {}), ...(end.Cardinality ? { TargetCardinality: end.Cardinality } : {}),
-            ...(c.Waypoints.length > 0 ? { Waypoints: c.Waypoints } : {}),
+            ...(resolvedWaypoints.length > 0 ? { Waypoints: resolvedWaypoints } : {}),
         });
     }
 }
 
-function collectRawMxCells(rootEl: StrictXmlElement): RawMxCell[] {
+function collectRawMxCells(
+    rootEl: StrictXmlElement,
+    totalElements: { Count: number },
+    limits: Readonly<DiagramFormatLimits>,
+    signal?: DiagramAbortSignalLike,
+): RawMxCell[] {
     const out: RawMxCell[] = [];
     for (const child of rootEl.Children) {
-        if (child.LocalName === 'mxCell') out.push(parseSingleMxCell(child));
-        else if (child.LocalName === 'UserObject' || child.LocalName === 'object') {
+        AssertFormatNotAborted(signal, 'drawio');
+        if (child.LocalName === 'mxCell') {
+            BumpImportedElements(totalElements, limits, 'drawio', child.Location);
+            out.push(parseSingleMxCell(child));
+        } else if (child.LocalName === 'UserObject' || child.LocalName === 'object') {
             const inner = FindXmlChild(child, 'mxCell');
-            if (inner) out.push(parseSingleMxCell(inner, GetXmlAttribute(child, 'id')?.trim(), GetXmlAttribute(child, 'label')));
+            if (inner) {
+                BumpImportedElements(totalElements, limits, 'drawio', child.Location);
+                out.push(parseSingleMxCell(inner, GetXmlAttribute(child, 'id')?.trim(), GetXmlAttribute(child, 'label')));
+            }
         }
     }
     return out;
@@ -235,7 +329,14 @@ function parseSingleMxCell(cellEl: StrictXmlElement, overrideId?: string, overri
     const rawValue = overrideLabel ?? GetXmlAttribute(cellEl, 'value') ?? '';
     const geom = FindXmlChild(cellEl, 'mxGeometry');
     const waypoints: DiagramPoint[] = [];
+    let offsetX = 0, offsetY = 0;
     if (geom) {
+        for (const ptEl of FindXmlChildren(geom, 'mxPoint')) {
+            if (GetXmlAttribute(ptEl, 'as') === 'offset') {
+                offsetX = parseNumAttr(ptEl, 'x', 0);
+                offsetY = parseNumAttr(ptEl, 'y', 0);
+            }
+        }
         for (const arr of FindXmlChildren(geom, 'Array')) {
             if (GetXmlAttribute(arr, 'as') !== 'points') continue;
             for (const ptEl of FindXmlChildren(arr, 'mxPoint')) {
@@ -246,13 +347,13 @@ function parseSingleMxCell(cellEl: StrictXmlElement, overrideId?: string, overri
     }
     return {
         ID: overrideId || GetXmlAttribute(cellEl, 'id')?.trim() || '',
-        Value: style.Html || rawValue.includes('<') ? StripHtmlToPlainText(rawValue) : rawValue,
+        Value: style.Html ? StripHtmlToPlainText(rawValue) : rawValue,
         Style: style, Vertex: GetXmlAttribute(cellEl, 'vertex') === '1', Edge: GetXmlAttribute(cellEl, 'edge') === '1',
         Parent: GetXmlAttribute(cellEl, 'parent')?.trim() || undefined, Source: GetXmlAttribute(cellEl, 'source')?.trim() || undefined,
         Target: GetXmlAttribute(cellEl, 'target')?.trim() || undefined, Visible: GetXmlAttribute(cellEl, 'visible') !== '0',
         Locked: GetXmlAttribute(cellEl, 'locked') === '1', X: parseNumAttr(geom, 'x', 0), Y: parseNumAttr(geom, 'y', 0),
         Width: parseNumAttr(geom, 'width', 140), Height: parseNumAttr(geom, 'height', 60),
-        Relative: geom ? GetXmlAttribute(geom, 'relative') === '1' : false, Waypoints: waypoints,
+        OffsetX: offsetX, OffsetY: offsetY, Relative: geom ? GetXmlAttribute(geom, 'relative') === '1' : false, Waypoints: waypoints,
     };
 }
 
@@ -282,10 +383,13 @@ export function ExportDrawioDiagram(doc: DiagramDocument, options: DiagramExport
     });
 
     const xml = `<?xml version="1.0" encoding="UTF-8"?>\n<mxfile host="MemberJunction">\n${chunks.join('\n')}\n</mxfile>`;
-    return {
-        Format: 'drawio', MimeType: DRAWIO_MIME_TYPE, FileName: `${SanitizeExportFileStem(options.FileName ?? normalized.Title, 'diagram')}.drawio`,
-        Bytes: EncodeDiagramUtf8(xml), Warnings: [], Losses: losses,
-    };
+    return EnforceStrictExport(
+        {
+            Format: 'drawio', MimeType: DRAWIO_MIME_TYPE, FileName: `${SanitizeExportFileStem(options.FileName ?? normalized.Title, 'diagram')}.drawio`,
+            Bytes: EncodeDiagramUtf8(xml), Warnings: [], Losses: losses,
+        },
+        options,
+    );
 }
 
 function renderMxGraphModelXml(
@@ -327,6 +431,8 @@ function renderMxGraphModelXml(
         const style = a.Kind === 'label' ? `text;html=0;strokeColor=none;fillColor=none;fontColor=${theme.TextPrimary};` : FormatMxVertexStyle(a.Kind, theme.Surface, theme.BorderStrong, theme.TextPrimary);
         cells.push(`      <mxCell id="a_${seq++}" value="${EscapeFormatXml(a.Text)}" style="${EscapeFormatXml(style)}" vertex="1" parent="${layerCell.Get(a.LayerID) ?? '1'}"><mxGeometry x="${RoundFormatPx(a.Position.X)}" y="${RoundFormatPx(a.Position.Y)}" width="${RoundFormatPx(a.Size.Width)}" height="${RoundFormatPx(a.Size.Height)}" as="geometry"/></mxCell>`);
     }
+    const nodeById = new DiagramIdMap<DiagramNode>();
+    for (const n of nodes) nodeById.Set(n.ID, n);
     for (const e of edges) {
         const src = nodeCell.Get(e.SourceNodeID), tgt = nodeCell.Get(e.TargetNodeID);
         if (!src || !tgt) continue;
@@ -337,9 +443,12 @@ function renderMxGraphModelXml(
         sp.push(`strokeColor=${ResolveConcreteColorOrFallback(e.Color, theme.EdgeStroke)}`);
         if (e.StrokeWidth) sp.push(`strokeWidth=${e.StrokeWidth}`);
         sp.push(`startArrow=${MapMarkerToMxArrow(e.StartMarker, e.SourceCardinality)}`, `endArrow=${MapMarkerToMxArrow(e.EndMarker ?? 'arrow', e.TargetCardinality)}`);
-        const ex = SideToMxRatios(e.SourceSide), en = SideToMxRatios(e.TargetSide);
-        if (ex) sp.push(`exitX=${ex.X}`, `exitY=${ex.Y}`);
-        if (en) sp.push(`entryX=${en.X}`, `entryY=${en.Y}`);
+        const exRes = PortOrSideToMxRatios(nodeById.Get(e.SourceNodeID), e.SourcePortID, e.SourceSide);
+        const enRes = PortOrSideToMxRatios(nodeById.Get(e.TargetNodeID), e.TargetPortID, e.TargetSide);
+        if (exRes.PortLost) losses.push({ Code: 'DRAWIO_PORT_ATTACHMENT_LOST', Message: `Source port '${e.SourcePortID}' on edge '${e.ID}' could not be mapped to concrete mxGraph exit coordinates.`, PageID: page.ID, ElementID: e.ID });
+        if (enRes.PortLost) losses.push({ Code: 'DRAWIO_PORT_ATTACHMENT_LOST', Message: `Target port '${e.TargetPortID}' on edge '${e.ID}' could not be mapped to concrete mxGraph entry coordinates.`, PageID: page.ID, ElementID: e.ID });
+        if (exRes.Ratios) sp.push(`exitX=${exRes.Ratios.X}`, `exitY=${exRes.Ratios.Y}`);
+        if (enRes.Ratios) sp.push(`entryX=${enRes.Ratios.X}`, `entryY=${enRes.Ratios.Y}`);
         const pts = e.Waypoints?.length ? `<Array as="points">${e.Waypoints.map((pt) => `<mxPoint x="${RoundFormatPx(pt.X)}" y="${RoundFormatPx(pt.Y)}"/>`).join('')}</Array>` : '';
         cells.push(`      <mxCell id="e_${seq++}" value="${EscapeFormatXml(e.Label ?? '')}" style="${EscapeFormatXml(sp.join(';') + ';')}" edge="1" parent="${layerCell.Get(e.LayerID) ?? '1'}" source="${src}" target="${tgt}"><mxGeometry relative="1" as="geometry">${pts}</mxGeometry></mxCell>`);
     }

@@ -1,15 +1,15 @@
 /**
  * ReDoS-safe Mermaid `sequenceDiagram` reader and writer (§3.2, PR1-S15).
  */
-import { CanonicalDiagramKey, DiagramIdMap, DiagramIdsEqual } from '../ids.js';
+import { CanonicalDiagramKey, DiagramIdMap, DiagramIdSet } from '../ids.js';
 import { NormalizeDiagramDocument } from '../model-validation.js';
 import { DIAGRAM_SCHEMA_VERSION, type DiagramAnnotation, type DiagramDocument, type DiagramEdge, type DiagramNode, type DiagramSequenceEvent } from '../types.js';
 import {
-    BumpImportedElements, EncodeDiagramUtf8, FailFormat, SanitizeExportFileStem,
+    BumpImportedElements, EncodeDiagramUtf8, EnforceStrictExport, FailFormat, SanitizeExportFileStem,
     type DiagramExportOptions, type DiagramExportResult, type DiagramImportOptions, type DiagramImportResult,
 } from './contract.js';
 import type { DiagramFormatLimits } from './limits.js';
-import { EscapeMermaidLabel, MermaidSymbolTable, ScanMermaidLines, UnescapeMermaidLabel, type MermaidSourceLine } from './mermaid-lexer.js';
+import { CollectMermaidExportScope, EscapeMermaidLabel, MermaidSymbolTable, ScanMermaidLines, UnescapeMermaidLabel, type MermaidSourceLine } from './mermaid-lexer.js';
 
 const LIFELINE_SPACING_X = 240; // Horizontal spacing (px) between sequence lifelines
 const LIFELINE_WIDTH = 160; // Default lifeline header width (px)
@@ -156,17 +156,15 @@ function parseSequenceMessage(text: string): { From: string; To: string; Label: 
 
 export function ExportMermaidSequenceDiagram(doc: DiagramDocument, options: DiagramExportOptions): DiagramExportResult {
     const normalized = NormalizeDiagramDocument(doc, { wire: true });
-    const pageId = options.PageID ?? normalized.Pages![0]!.ID;
-    const pageNodes = normalized.Nodes.filter((n) => DiagramIdsEqual(n.PageID, pageId));
-    const pageEdges = normalized.Edges.filter((e) => DiagramIdsEqual(e.PageID, pageId));
-    const pageNotes = (normalized.Annotations ?? []).filter((a) => DiagramIdsEqual(a.PageID, pageId));
+    const scope = CollectMermaidExportScope(normalized, options, 'sequence', false, true);
+    const { Nodes: pageNodes, Edges: pageEdges, Annotations: pageNotes, Losses: losses } = scope;
     const nodeById = new DiagramIdMap<DiagramNode>(), edgeById = new DiagramIdMap<DiagramEdge>(), noteById = new DiagramIdMap<DiagramAnnotation>();
     for (const n of pageNodes) nodeById.Set(n.ID, n);
     for (const e of pageEdges) edgeById.Set(e.ID, e);
     for (const a of pageNotes) noteById.Set(a.ID, a);
 
     const sem = normalized.SemanticModel?.Kind === 'sequence' ? normalized.SemanticModel : undefined;
-    const orderedIds = sem ? sem.Participants : pageNodes.map((n) => n.ID);
+    const orderedIds = (sem ? sem.Participants : pageNodes.map((n) => n.ID)).filter((id) => nodeById.Has(id));
     const symbols = new MermaidSymbolTable();
     orderedIds.forEach((id, i) => symbols.Allocate(id, 'p', i));
 
@@ -180,6 +178,7 @@ export function ExportMermaidSequenceDiagram(doc: DiagramDocument, options: Diag
     let indentLevel = 1;
     const indent = (): string => '    '.repeat(indentLevel);
     const events: DiagramSequenceEvent[] = sem?.Events ?? pageEdges.map((e) => ({ Kind: e.LineStyle === 'dashed' ? 'return' : 'call', EdgeID: e.ID }));
+    const emittedNotes = new DiagramIdSet();
 
     for (const ev of events) {
         if ('EdgeID' in ev) {
@@ -187,12 +186,23 @@ export function ExportMermaidSequenceDiagram(doc: DiagramDocument, options: Diag
             if (!e) continue;
             const src = symbols.Lookup(e.SourceNodeID), tgt = symbols.Lookup(e.TargetNodeID);
             if (!src || !tgt) continue;
+            if (
+                e.SourceCardinality || e.TargetCardinality ||
+                (e.StartMarker && e.StartMarker !== 'none') ||
+                (e.EndMarker && e.EndMarker !== 'arrow' && e.EndMarker !== 'open-arrow')
+            ) {
+                losses.push({ Code: 'MERMAID_RELATION_FLATTENED', Message: `Sequence message '${e.ID}' markers or cardinalities were flattened.`, PageID: scope.PageID, ElementID: e.ID });
+            }
             const op = ev.Kind === 'return' || e.LineStyle === 'dashed' ? (e.EndMarker === 'open-arrow' ? '-->' : '-->>') : e.EndMarker === 'open-arrow' ? '->' : '->>';
             lines.push(`${indent()}${src}${op}${tgt}: ${EscapeMermaidLabel(e.Label ?? '')}`);
         } else if ('AnnotationID' in ev) {
             const note = noteById.Get(ev.AnnotationID);
             const anchorId = note ? (note.Anchor?.Kind === 'node' ? symbols.Lookup(note.Anchor.ElementID) : symbols.Lookup(orderedIds[0] ?? '')) : undefined;
-            if (note && anchorId) lines.push(`${indent()}Note right of ${anchorId}: ${EscapeMermaidLabel(note.Text)}`);
+            if (note && anchorId) {
+                emittedNotes.Add(note.ID);
+                if (note.Card) losses.push({ Code: 'MERMAID_CARD_OMITTED', Message: `Data card on annotation '${note.ID}' cannot be represented in Mermaid sequence export.`, PageID: scope.PageID, ElementID: note.ID });
+                lines.push(`${indent()}Note right of ${anchorId}: ${EscapeMermaidLabel(note.Text)}`);
+            }
         } else if (ev.Kind === 'end') {
             indentLevel = Math.max(1, indentLevel - 1);
             lines.push(`${indent()}end`);
@@ -203,8 +213,16 @@ export function ExportMermaidSequenceDiagram(doc: DiagramDocument, options: Diag
             indentLevel++;
         }
     }
-    return {
-        Format: 'mermaid', MimeType: 'text/vnd.mermaid', FileName: `${SanitizeExportFileStem(options.FileName ?? normalized.Title, 'sequence')}.mmd`,
-        Bytes: EncodeDiagramUtf8(lines.join('\n')), Warnings: [], Losses: [],
-    };
+    for (const a of pageNotes) {
+        if (!emittedNotes.Has(a.ID)) {
+            losses.push({ Code: 'MERMAID_ANNOTATION_OMITTED', Message: `Annotation '${a.ID}' was omitted in Mermaid sequence export.`, PageID: scope.PageID, ElementID: a.ID });
+        }
+    }
+    return EnforceStrictExport(
+        {
+            Format: 'mermaid', MimeType: 'text/vnd.mermaid', FileName: `${SanitizeExportFileStem(options.FileName ?? normalized.Title, 'sequence')}.mmd`,
+            Bytes: EncodeDiagramUtf8(lines.join('\n')), Warnings: [], Losses: losses,
+        },
+        options,
+    );
 }

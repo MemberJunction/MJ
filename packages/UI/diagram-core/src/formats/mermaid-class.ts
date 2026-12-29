@@ -1,16 +1,16 @@
 /**
  * ReDoS-safe Mermaid `classDiagram` reader and writer (§3.2, PR1-S15).
  */
-import { CanonicalDiagramKey, DiagramIdMap, DiagramIdsEqual } from '../ids.js';
+import { CanonicalDiagramKey, DiagramIdMap } from '../ids.js';
 import { ComputeHierarchicalLayout } from '../layout.js';
 import { NormalizeDiagramDocument } from '../model-validation.js';
 import { DIAGRAM_SCHEMA_VERSION, type DiagramClassMember, type DiagramDocument, type DiagramEdge, type DiagramNode } from '../types.js';
 import {
-    BumpImportedElements, EncodeDiagramUtf8, FailFormat, SanitizeExportFileStem,
+    BumpImportedElements, EncodeDiagramUtf8, EnforceStrictExport, FailFormat, SanitizeExportFileStem,
     type DiagramExportOptions, type DiagramExportResult, type DiagramImportOptions, type DiagramImportResult,
 } from './contract.js';
 import type { DiagramFormatLimits } from './limits.js';
-import { EscapeMermaidLabel, MermaidSymbolTable, ScanMermaidLines, UnescapeMermaidLabel, type MermaidSourceLine } from './mermaid-lexer.js';
+import { CollectMermaidExportScope, EscapeMermaidLabel, MermaidSymbolTable, ScanMermaidLines, UnescapeMermaidLabel, type MermaidSourceLine } from './mermaid-lexer.js';
 
 type ClassRelationKind = 'association' | 'inheritance' | 'composition';
 const CLASS_WIDTH = 220; // Default class box width (px)
@@ -157,9 +157,8 @@ function parseClassRelationship(text: string): { Left: string; Right: string; Ki
 
 export function ExportMermaidClassDiagram(doc: DiagramDocument, options: DiagramExportOptions): DiagramExportResult {
     const normalized = NormalizeDiagramDocument(doc, { wire: true });
-    const pageId = options.PageID ?? normalized.Pages![0]!.ID;
-    const pageNodes = normalized.Nodes.filter((n) => DiagramIdsEqual(n.PageID, pageId));
-    const pageEdges = normalized.Edges.filter((e) => DiagramIdsEqual(e.PageID, pageId));
+    const scope = CollectMermaidExportScope(normalized, options, 'class', false, false);
+    const { Nodes: pageNodes, Edges: pageEdges, Losses: losses } = scope;
     const sem = normalized.SemanticModel?.Kind === 'class' ? normalized.SemanticModel : undefined;
     const symbols = new MermaidSymbolTable();
     pageNodes.forEach((n, i) => symbols.Allocate(n.ID, 'C', i));
@@ -179,13 +178,21 @@ export function ExportMermaidClassDiagram(doc: DiagramDocument, options: Diagram
     for (const e of pageEdges) {
         const src = symbols.Lookup(e.SourceNodeID), tgt = symbols.Lookup(e.TargetNodeID);
         if (!src || !tgt) continue;
-        const kind = sem?.Relationships[CanonicalDiagramKey(e.ID)] ?? (e.EndMarker === 'open-triangle' || e.EndMarker === 'triangle' ? 'inheritance' : e.StartMarker === 'diamond' || e.EndMarker === 'diamond' ? 'composition' : 'association');
-        const dashed = e.LineStyle === 'dashed';
-        const op = kind === 'inheritance' ? (dashed ? '..|>' : '--|>') : kind === 'composition' ? '*--' : dashed ? '..>' : '-->';
+        const explicitKind = sem?.Relationships[CanonicalDiagramKey(e.ID)];
+        const isAggregation = !explicitKind && (e.StartMarker === 'open-diamond' || e.EndMarker === 'open-diamond');
+        const kind = explicitKind ?? (e.EndMarker === 'open-triangle' || e.EndMarker === 'triangle' ? 'inheritance' : e.StartMarker === 'diamond' || e.EndMarker === 'diamond' ? 'composition' : 'association');
+        if (e.SourceCardinality || e.TargetCardinality || e.LineStyle === 'dotted' || e.EndMarker === 'circle' || e.EndMarker === 'crow-foot' || e.StartMarker === 'circle' || e.StartMarker === 'crow-foot') {
+            losses.push({ Code: 'MERMAID_RELATION_FLATTENED', Message: `Class relationship '${e.ID}' markers or line style were flattened.`, PageID: scope.PageID, ElementID: e.ID });
+        }
+        const dashed = e.LineStyle === 'dashed' || e.LineStyle === 'dotted';
+        const op = isAggregation ? 'o--' : kind === 'inheritance' ? (dashed ? '..|>' : '--|>') : kind === 'composition' ? '*--' : dashed ? '..>' : '-->';
         lines.push(`    ${src} ${op} ${tgt}${e.Label?.trim() ? ` : ${EscapeMermaidLabel(e.Label.trim())}` : ''}`);
     }
-    return {
-        Format: 'mermaid', MimeType: 'text/vnd.mermaid', FileName: `${SanitizeExportFileStem(options.FileName ?? normalized.Title, 'class')}.mmd`,
-        Bytes: EncodeDiagramUtf8(lines.join('\n')), Warnings: [], Losses: [],
-    };
+    return EnforceStrictExport(
+        {
+            Format: 'mermaid', MimeType: 'text/vnd.mermaid', FileName: `${SanitizeExportFileStem(options.FileName ?? normalized.Title, 'class')}.mmd`,
+            Bytes: EncodeDiagramUtf8(lines.join('\n')), Warnings: [], Losses: losses,
+        },
+        options,
+    );
 }

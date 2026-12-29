@@ -2,10 +2,12 @@
  * Single-pass, O(n), ReDoS-safe Mermaid lexer, directive/callback sanitizer,
  * non-advancing token guard, and reversible symbol table (§3.1–3.2, PR1-S14).
  */
-import { DiagramIdMap } from '../ids.js';
+import { DiagramIdMap, DiagramIdSet, DiagramIdsEqual } from '../ids.js';
+import type { DiagramAnnotation, DiagramDocument, DiagramEdge, DiagramGroup, DiagramNode } from '../types.js';
 import {
     AssertFormatNotAborted, DecodeDiagramUtf8, FailFormat, MeasureUtf8ByteLength,
-    type DiagramAbortSignalLike, type DiagramFormatLocation, type DiagramMermaidDialect,
+    type DiagramAbortSignalLike, type DiagramExportOptions, type DiagramFormatDiagnostic,
+    type DiagramFormatLocation, type DiagramMermaidDialect,
 } from './contract.js';
 import { DEFAULT_DIAGRAM_FORMAT_LIMITS, ResolveDiagramFormatLimits, type DiagramFormatLimits } from './limits.js';
 
@@ -148,17 +150,41 @@ function isWordChar(ch: string, allowDash: boolean): boolean {
     return (c >= 65 && c <= 90) || (c >= 97 && c <= 122) || (c >= 48 && c <= 57) || ch === '_' || (allowDash && ch === '-');
 }
 
+const MERMAID_ESCAPE_MAP: Record<string, string> = {
+    '#': '#35;',
+    ';': '#59;',
+    '&': '#38;',
+    '<': '#60;',
+    '>': '#62;',
+    '"': '#34;',
+    '|': '#124;',
+};
+
+const MERMAID_UNESCAPE_MAP: Record<string, string> = {
+    '#35;': '#', '#59;': ';', '#38;': '&', '#60;': '<', '#62;': '>', '#34;': '"', '#124;': '|',
+    '#quot;': '"', '#amp;': '&', '#lt;': '<', '#gt;': '>', '#semi;': ';', '#hash;': '#',
+    '&amp;': '&', '&lt;': '<', '&gt;': '>', '&quot;': '"', '&apos;': "'", '&#39;': "'",
+};
+
+/** Escapes special characters using Mermaid's `#code;` syntax so unquoted labels stay valid across all five dialects. */
 export function EscapeMermaidLabel(raw: string): string {
-    return raw.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;').replace(/\r\n?|\n/g, '<br/>').replace(/\|/g, '#124;');
+    return raw
+        .replace(/[#;&<>"|]/g, (ch) => MERMAID_ESCAPE_MAP[ch]!)
+        .replace(/\r\n?|\n/g, '<br/>');
 }
 
+/** Reverses Mermaid `#code;` and legacy HTML entity escapes in a single pass. */
 export function UnescapeMermaidLabel(raw: string): string {
-    return raw.replace(/<br\s*\/?>/gi, '\n').replace(/#124;/g, '|').replace(/&quot;/g, '"').replace(/&gt;/g, '>').replace(/&lt;/g, '<').replace(/&amp;/g, '&').trim();
+    return raw
+        .replace(/<br\s*\/?>/gi, '\n')
+        .replace(/#(?:35|59|38|60|62|34|124|quot|amp|lt|gt|semi|hash);|&(?:amp|lt|gt|quot|apos|#39);/g, (tok) => MERMAID_UNESCAPE_MAP[tok] ?? tok)
+        .trim();
 }
 
 export class MermaidSymbolTable {
     private readonly toSafe = new DiagramIdMap<string>();
     private readonly usedSafe = new Set<string>();
+    private readonly nextSuffix = new Map<string, number>();
 
     public Allocate(canonicalId: string, prefix: string, fallbackIndex: number): string {
         const existing = this.toSafe.Get(canonicalId);
@@ -168,8 +194,15 @@ export class MermaidSymbolTable {
         const startsAlpha = cleaned.length > 0 && ((c0 >= 65 && c0 <= 90) || (c0 >= 97 && c0 <= 122));
         const reserved = MERMAID_RESERVED_WORDS.has(cleaned.toLowerCase());
         const base = startsAlpha && !reserved ? cleaned : `${prefix}_${reserved ? cleaned : `${fallbackIndex}_${cleaned}`}`;
-        let candidate = base, suffix = 2;
-        while (this.usedSafe.has(candidate)) candidate = `${base}_${suffix++}`;
+        if (!this.usedSafe.has(base)) {
+            this.usedSafe.add(base);
+            this.toSafe.Set(canonicalId, base);
+            return base;
+        }
+        let suffix = this.nextSuffix.get(base) ?? 2;
+        while (this.usedSafe.has(`${base}_${suffix}`)) suffix++;
+        const candidate = `${base}_${suffix}`;
+        this.nextSuffix.set(base, suffix + 1);
         this.usedSafe.add(candidate);
         this.toSafe.Set(canonicalId, candidate);
         return candidate;
@@ -178,12 +211,81 @@ export class MermaidSymbolTable {
     public Lookup(canonicalId: string): string | undefined { return this.toSafe.Get(canonicalId); }
 }
 
+export interface MermaidExportScope {
+    PageID: string;
+    Nodes: DiagramNode[];
+    Edges: DiagramEdge[];
+    Groups: DiagramGroup[];
+    Annotations: DiagramAnnotation[];
+    Losses: DiagramFormatDiagnostic[];
+}
+
+/** Filters a document to one visible page for Mermaid export and records honest losses for omitted elements. */
+export function CollectMermaidExportScope(
+    normalized: DiagramDocument,
+    options: DiagramExportOptions,
+    dialect: DiagramMermaidDialect,
+    supportsGroups: boolean,
+    supportsAnnotations: boolean,
+): MermaidExportScope {
+    const pages = normalized.Pages ?? [];
+    const pageId = options.PageID ?? pages[0]!.ID;
+    if (!pages.some((p) => DiagramIdsEqual(p.ID, pageId))) {
+        FailFormat('MERMAID_UNKNOWN_PAGE', `Requested page '${pageId}' does not exist in diagram.`, 'mermaid');
+    }
+    const losses: DiagramFormatDiagnostic[] = [];
+    for (const p of pages) {
+        if (!DiagramIdsEqual(p.ID, pageId)) {
+            losses.push({ Code: 'MERMAID_PAGE_OMITTED', Message: `Page '${p.Name}' was omitted because Mermaid exports a single page.`, PageID: p.ID });
+        }
+    }
+    const visLayers = new DiagramIdSet();
+    for (const l of normalized.Layers ?? []) {
+        if (!DiagramIdsEqual(l.PageID, pageId)) continue;
+        if (l.Visible) visLayers.Add(l.ID);
+        else losses.push({ Code: 'MERMAID_HIDDEN_LAYER_OMITTED', Message: `Hidden layer '${l.Name}' was omitted from Mermaid '${dialect}' export.`, PageID: pageId, ElementID: l.ID });
+    }
+    const nodes = normalized.Nodes.filter((n) => DiagramIdsEqual(n.PageID, pageId) && visLayers.Has(n.LayerID));
+    const groups = normalized.Groups.filter((g) => DiagramIdsEqual(g.PageID, pageId) && visLayers.Has(g.LayerID));
+    const visibleNodeIds = new DiagramIdSet(nodes.map((n) => n.ID));
+    const edges = normalized.Edges.filter(
+        (e) => DiagramIdsEqual(e.PageID, pageId) && visLayers.Has(e.LayerID) && visibleNodeIds.Has(e.SourceNodeID) && visibleNodeIds.Has(e.TargetNodeID),
+    );
+    const annotations = (normalized.Annotations ?? []).filter((a) => DiagramIdsEqual(a.PageID, pageId) && visLayers.Has(a.LayerID));
+
+    if (normalized.SemanticModel && normalized.SemanticModel.Kind !== dialect) {
+        losses.push({ Code: 'MERMAID_SEMANTIC_MODEL_FLATTENED', Message: `Semantic model '${normalized.SemanticModel.Kind}' was flattened for Mermaid '${dialect}' export.`, PageID: pageId });
+    }
+    for (const n of nodes) {
+        if (n.Card) losses.push({ Code: 'MERMAID_CARD_OMITTED', Message: `Data card on node '${n.ID}' cannot be represented in Mermaid '${dialect}' export.`, PageID: pageId, ElementID: n.ID });
+    }
+    if (!supportsGroups) {
+        for (const g of groups) {
+            losses.push({ Code: 'MERMAID_GROUP_OMITTED', Message: `Group '${g.Label}' was omitted in Mermaid '${dialect}' export.`, PageID: pageId, ElementID: g.ID });
+        }
+    }
+    if (!supportsAnnotations) {
+        for (const a of annotations) {
+            losses.push({ Code: 'MERMAID_ANNOTATION_OMITTED', Message: `Annotation '${a.ID}' was omitted in Mermaid '${dialect}' export.`, PageID: pageId, ElementID: a.ID });
+        }
+    }
+    return { PageID: pageId, Nodes: nodes, Edges: edges, Groups: groups, Annotations: annotations, Losses: losses };
+}
+
 export function SplitMermaidStatements(line: MermaidSourceLine): MermaidSourceLine[] {
     const out: MermaidSourceLine[] = [], text = line.Text;
-    let inQuotes = false, start = 0;
+    let inQuotes = false, bracketDepth = 0, parenDepth = 0, braceDepth = 0, start = 0;
     for (let i = 0; i < text.length; i++) {
-        if (text[i] === '"' && text[i - 1] !== '\\') inQuotes = !inQuotes;
-        else if (text[i] === ';' && !inQuotes) {
+        const ch = text[i]!;
+        if (ch === '"' && text[i - 1] !== '\\') { inQuotes = !inQuotes; continue; }
+        if (inQuotes) continue;
+        if (ch === '[') bracketDepth++;
+        else if (ch === ']' && bracketDepth > 0) bracketDepth--;
+        else if (ch === '(') parenDepth++;
+        else if (ch === ')' && parenDepth > 0) parenDepth--;
+        else if (ch === '{') braceDepth++;
+        else if (ch === '}' && braceDepth > 0) braceDepth--;
+        else if (ch === ';' && bracketDepth === 0 && parenDepth === 0 && braceDepth === 0 && !endsMermaidEntity(text, i)) {
             const slice = text.slice(start, i).trim();
             if (slice) out.push({ Text: slice, Line: line.Line, Column: line.Column + start, Offset: line.Offset + start });
             start = i + 1;
@@ -192,4 +294,10 @@ export function SplitMermaidStatements(line: MermaidSourceLine): MermaidSourceLi
     const tail = text.slice(start).trim();
     if (tail) out.push({ Text: tail, Line: line.Line, Column: line.Column + start, Offset: line.Offset + start });
     return out;
+}
+
+function endsMermaidEntity(text: string, semiIdx: number): boolean {
+    let j = semiIdx - 1;
+    while (j >= 0 && /[a-zA-Z0-9]/.test(text[j]!)) j--;
+    return j >= 0 && j < semiIdx - 1 && (text[j] === '#' || text[j] === '&');
 }

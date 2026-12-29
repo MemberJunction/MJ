@@ -53,6 +53,7 @@ export const DEFAULT_OFFICE_ZIP_LIMITS: Readonly<OfficeZipLimits> = {
 const ZIP_LFH_SIG = 0x04034b50;
 const ZIP_CD_SIG = 0x02014b50;
 const ZIP_EOCD_SIG = 0x06054b50;
+const ZIP_DD_SIG = 0x08074b50; // Optional PKZIP data descriptor signature (APPNOTE 4.3.9)
 const MAX_EOCD_SEARCH_BYTES = 65557; // ZIP spec: 22-byte EOCD + up to 65,535-byte comment field
 
 const FORBIDDEN_OBJECT_KEYS: ReadonlySet<string> = new Set(['__proto__', 'constructor', 'prototype']);
@@ -770,6 +771,23 @@ export function ExtractSafeZipArchive(
             if (strict || rejectDuplicates) {
                 validateDirectoryEntryPath(rawName);
             }
+            if (strict) {
+                if (uncompSize !== 0) {
+                    throw new Error(`ZIP directory entry '${rawName}' must have zero uncompressed size.`);
+                }
+                const dirBounds = validateStrictLocalEntry(bytes, view, {
+                    safeName: rawName,
+                    rawName,
+                    cdFlags,
+                    cdMethod: method,
+                    cdCrc: expectedCrc,
+                    cdCompSize: compSize,
+                    cdUncompSize: uncompSize,
+                    localHeaderOffset,
+                    cdStartOffset,
+                });
+                entrySpans.push({ Start: localHeaderOffset, End: dirBounds.EntryEnd, Name: rawName });
+            }
             continue;
         }
         const safeName = NormalizeSafeArchivePath(rawName);
@@ -786,46 +804,38 @@ export function ExtractSafeZipArchive(
             }
             seenOpcKeys.add(opcKey);
         }
-        if (localHeaderOffset + 30 > bytes.byteLength || view.getUint32(localHeaderOffset, true) !== ZIP_LFH_SIG) {
-            throw new Error(`Invalid or truncated local ZIP header for '${safeName}'.`);
-        }
-
-        const lfhFlags = view.getUint16(localHeaderOffset + 6, true);
-        const lfhMethod = view.getUint16(localHeaderOffset + 8, true);
-        const lfhCrc = view.getUint32(localHeaderOffset + 14, true);
-        const lfhCompSize = view.getUint32(localHeaderOffset + 18, true);
-        const lfhUncompSize = view.getUint32(localHeaderOffset + 22, true);
-        const localNameLen = view.getUint16(localHeaderOffset + 26, true);
-        const localExtraLen = view.getUint16(localHeaderOffset + 28, true);
-        const dataStart = localHeaderOffset + 30 + localNameLen + localExtraLen;
-        const dataEnd = dataStart + compSize;
-        if (dataEnd > bytes.byteLength) {
-            throw new Error(`Truncated compressed payload for ZIP entry '${safeName}'.`);
-        }
-        if ((lfhFlags & 0x0001) !== 0) {
-            throw new Error(`Encrypted local ZIP entry rejected: '${safeName}'.`);
-        }
+        let dataStart: number;
+        let dataEnd: number;
         if (strict) {
-            const localRawName = DecodeUtf8(bytes.subarray(localHeaderOffset + 30, localHeaderOffset + 30 + localNameLen));
-            validateStrictLocalHeader({
+            const strictBounds = validateStrictLocalEntry(bytes, view, {
                 safeName,
                 rawName,
-                localRawName,
                 cdFlags,
-                lfhFlags,
                 cdMethod: method,
-                lfhMethod,
                 cdCrc: expectedCrc,
-                lfhCrc,
                 cdCompSize: compSize,
-                lfhCompSize,
                 cdUncompSize: uncompSize,
-                lfhUncompSize,
                 localHeaderOffset,
-                dataEnd,
                 cdStartOffset,
             });
-            entrySpans.push({ Start: localHeaderOffset, End: dataEnd, Name: safeName });
+            dataStart = strictBounds.DataStart;
+            dataEnd = strictBounds.DataEnd;
+            entrySpans.push({ Start: localHeaderOffset, End: strictBounds.EntryEnd, Name: safeName });
+        } else {
+            if (localHeaderOffset + 30 > bytes.byteLength || view.getUint32(localHeaderOffset, true) !== ZIP_LFH_SIG) {
+                throw new Error(`Invalid or truncated local ZIP header for '${safeName}'.`);
+            }
+            const lfhFlags = view.getUint16(localHeaderOffset + 6, true);
+            const localNameLen = view.getUint16(localHeaderOffset + 26, true);
+            const localExtraLen = view.getUint16(localHeaderOffset + 28, true);
+            dataStart = localHeaderOffset + 30 + localNameLen + localExtraLen;
+            dataEnd = dataStart + compSize;
+            if (dataEnd > bytes.byteLength) {
+                throw new Error(`Truncated compressed payload for ZIP entry '${safeName}'.`);
+            }
+            if ((lfhFlags & 0x0001) !== 0) {
+                throw new Error(`Encrypted local ZIP entry rejected: '${safeName}'.`);
+            }
         }
 
         const rawSlice = bytes.subarray(dataStart, dataEnd);
@@ -901,50 +911,102 @@ function canonicalOpcDuplicateKey(safeName: string): string {
     }
 }
 
-interface StrictLocalHeaderCheckInput {
+interface StrictLocalEntryCheckInput {
     safeName: string;
     rawName: string;
-    localRawName: string;
     cdFlags: number;
-    lfhFlags: number;
     cdMethod: number;
-    lfhMethod: number;
     cdCrc: number;
-    lfhCrc: number;
     cdCompSize: number;
-    lfhCompSize: number;
     cdUncompSize: number;
-    lfhUncompSize: number;
     localHeaderOffset: number;
-    dataEnd: number;
     cdStartOffset: number;
 }
 
-function validateStrictLocalHeader(input: StrictLocalHeaderCheckInput): void {
-    if (input.localRawName !== input.rawName) {
+function validateStrictLocalEntry(
+    bytes: Uint8Array,
+    view: DataView,
+    input: StrictLocalEntryCheckInput,
+): { DataStart: number; DataEnd: number; EntryEnd: number } {
+    const off = input.localHeaderOffset;
+    if (off + 30 > bytes.byteLength || view.getUint32(off, true) !== ZIP_LFH_SIG) {
+        throw new Error(`Invalid or truncated local ZIP header for '${input.safeName}'.`);
+    }
+    const lfhFlags = view.getUint16(off + 6, true);
+    const lfhMethod = view.getUint16(off + 8, true);
+    const lfhCrc = view.getUint32(off + 14, true);
+    const lfhCompSize = view.getUint32(off + 18, true);
+    const lfhUncompSize = view.getUint32(off + 22, true);
+    const localNameLen = view.getUint16(off + 26, true);
+    const localExtraLen = view.getUint16(off + 28, true);
+    const dataStart = off + 30 + localNameLen + localExtraLen;
+    const dataEnd = dataStart + input.cdCompSize;
+    if (dataStart > bytes.byteLength || dataEnd > bytes.byteLength) {
+        throw new Error(`Truncated compressed payload for ZIP entry '${input.safeName}'.`);
+    }
+    if ((lfhFlags & 0x0001) !== 0) {
+        throw new Error(`Encrypted local ZIP entry rejected: '${input.safeName}'.`);
+    }
+    const localRawName = DecodeUtf8(bytes.subarray(off + 30, off + 30 + localNameLen));
+    if (localRawName !== input.rawName) {
         throw new Error(`ZIP local/central filename mismatch for '${input.safeName}'.`);
     }
-    if (input.cdMethod !== input.lfhMethod) {
+    if (input.cdMethod !== lfhMethod) {
         throw new Error(`ZIP local/central compression method mismatch for '${input.safeName}'.`);
     }
-    if (input.cdFlags !== input.lfhFlags) {
+    if (input.cdFlags !== lfhFlags) {
         throw new Error(`ZIP local/central flags mismatch for '${input.safeName}'.`);
     }
-    const usesDescriptor = (input.lfhFlags & 0x0008) !== 0;
-    if (usesDescriptor) {
-        if (input.lfhCrc !== 0 || input.lfhCompSize !== 0 || input.lfhUncompSize !== 0) {
+    let entryEnd = dataEnd;
+    if ((lfhFlags & 0x0008) !== 0) {
+        if (lfhCrc !== 0 || lfhCompSize !== 0 || lfhUncompSize !== 0) {
             throw new Error(`ZIP data-descriptor local header must carry zeroed CRC/sizes for '${input.safeName}'.`);
         }
-    } else if (
-        input.lfhCrc !== input.cdCrc ||
-        input.lfhCompSize !== input.cdCompSize ||
-        input.lfhUncompSize !== input.cdUncompSize
-    ) {
+        entryEnd = validateStrictDataDescriptor(
+            view,
+            dataEnd,
+            input.cdStartOffset,
+            input.cdCrc,
+            input.cdCompSize,
+            input.cdUncompSize,
+            input.safeName,
+        );
+    } else if (lfhCrc !== input.cdCrc || lfhCompSize !== input.cdCompSize || lfhUncompSize !== input.cdUncompSize) {
         throw new Error(`ZIP local/central size or CRC mismatch for '${input.safeName}'.`);
     }
-    if (input.dataEnd > input.cdStartOffset) {
+    if (entryEnd > input.cdStartOffset) {
         throw new Error(`ZIP entry '${input.safeName}' overlaps the Central Directory.`);
     }
+    return { DataStart: dataStart, DataEnd: dataEnd, EntryEnd: entryEnd };
+}
+
+function validateStrictDataDescriptor(
+    view: DataView,
+    dataEnd: number,
+    cdStartOffset: number,
+    expectedCrc: number,
+    expectedCompSize: number,
+    expectedUncompSize: number,
+    safeName: string,
+): number {
+    if (
+        dataEnd + 16 <= cdStartOffset &&
+        view.getUint32(dataEnd, true) === ZIP_DD_SIG &&
+        view.getUint32(dataEnd + 4, true) === expectedCrc &&
+        view.getUint32(dataEnd + 8, true) === expectedCompSize &&
+        view.getUint32(dataEnd + 12, true) === expectedUncompSize
+    ) {
+        return dataEnd + 16;
+    }
+    if (
+        dataEnd + 12 <= cdStartOffset &&
+        view.getUint32(dataEnd, true) === expectedCrc &&
+        view.getUint32(dataEnd + 4, true) === expectedCompSize &&
+        view.getUint32(dataEnd + 8, true) === expectedUncompSize
+    ) {
+        return dataEnd + 12;
+    }
+    throw new Error(`ZIP data descriptor mismatch or truncation for '${safeName}'.`);
 }
 
 function assertNonOverlappingSpans(spans: Array<{ Start: number; End: number; Name: string }>): void {

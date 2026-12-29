@@ -265,4 +265,110 @@ describe('PR1-S11: OPC .vsdx writer and independent glue verification', () => {
             ExportVsdxDiagram(doc, { Format: 'vsdx', Archive: archive, Theme: { Accent: 'var(--mj-brand-primary)' } }),
         ).toThrow(/UNRESOLVED_COLOR/);
     });
+
+    it('F-5, F-6, F-11, F-13: emits 0-based connection rows, Geometry sections on masters/shapes/straight connectors, preserves process kind for keyword labels, and enforces Strict', () => {
+        const archive = createLocalZipPort();
+        const doc: DiagramDocument = {
+            SchemaVersion: DIAGRAM_SCHEMA_VERSION,
+            ID: 'icf-keyword-labels',
+            Title: 'ICF Process Stencils',
+            Pages: [{ ID: 'p1', Name: 'Intake', Order: 0, Size: { Width: 960, Height: 600 } }],
+            Layers: [{ ID: 'l1', PageID: 'p1', Name: 'Main', Order: 0, Visible: true, Locked: false }],
+            Groups: [],
+            Nodes: [
+                {
+                    ID: 'n1', PageID: 'p1', LayerID: 'l1', Kind: 'process', Label: 'Review member data',
+                    Position: { X: 40, Y: 100 }, Size: { Width: 180, Height: 70 },
+                    Ports: [
+                        { ID: 'n1-left', Direction: 'input', Side: 'left', OffsetRatio: 0.5 },
+                        { ID: 'n1-right', Direction: 'output', Side: 'right', OffsetRatio: 0.5 },
+                    ],
+                },
+                {
+                    ID: 'n2', PageID: 'p1', LayerID: 'l1', Kind: 'process', Label: 'Start intake',
+                    Position: { X: 300, Y: 100 }, Size: { Width: 180, Height: 70 },
+                    Ports: [
+                        { ID: 'n2-left', Direction: 'input', Side: 'left', OffsetRatio: 0.5 },
+                        { ID: 'n2-right', Direction: 'output', Side: 'right', OffsetRatio: 0.5 },
+                    ],
+                },
+                {
+                    ID: 'n3', PageID: 'p1', LayerID: 'l1', Kind: 'process', Label: 'User approval',
+                    Position: { X: 560, Y: 100 }, Size: { Width: 180, Height: 70 },
+                    Ports: [{ ID: 'n3-left', Direction: 'input', Side: 'left', OffsetRatio: 0.5 }],
+                },
+            ],
+            Edges: [
+                {
+                    ID: 'e1', PageID: 'p1', LayerID: 'l1',
+                    SourceNodeID: 'n1', SourcePortID: 'n1-right',
+                    TargetNodeID: 'n2', TargetPortID: 'n2-left',
+                    Label: 'Forward',
+                },
+                {
+                    ID: 'e2', PageID: 'p1', LayerID: 'l1',
+                    SourceNodeID: 'n2', SourcePortID: 'n2-right',
+                    TargetNodeID: 'n3', TargetPortID: 'n3-left',
+                },
+            ],
+        };
+
+        // Strict export succeeds when there are no losses
+        const exported = ExportVsdxDiagram(doc, { Format: 'vsdx', Archive: archive, Strict: true });
+        expect(exported.Losses).toHaveLength(0);
+
+        const pkg = new OpcPackageReader(exported.Bytes, archive, DEFAULT_DIAGRAM_FORMAT_LIMITS);
+        // F-13: every written master contains a Geometry section
+        const mastersXml = pkg.ReadPartXml('visio/masters/masters.xml', new Set([DRAWING_XML_NAMESPACE, 'http://schemas.openxmlformats.org/officeDocument/2006/relationships']));
+        const masterEls = FindXmlChildren(mastersXml, 'Master', DRAWING_XML_NAMESPACE);
+        expect(masterEls.length).toBeGreaterThanOrEqual(2);
+        for (const mEl of masterEls) {
+            const relId = GetXmlAttribute(FindXmlChild(mEl, 'Rel', DRAWING_XML_NAMESPACE)!, 'id', 'http://schemas.openxmlformats.org/officeDocument/2006/relationships')!;
+            const mPath = pkg.ResolveTargetById('visio/masters/masters.xml', relId)!;
+            const mXml = pkg.ReadPartXml(mPath, new Set([DRAWING_XML_NAMESPACE]));
+            const mShape = FindXmlChild(FindXmlChild(mXml, 'Shapes', DRAWING_XML_NAMESPACE)!, 'Shape', DRAWING_XML_NAMESPACE)!;
+            const geomSec = FindXmlChildren(mShape, 'Section', DRAWING_XML_NAMESPACE).find((s) => GetXmlAttribute(s, 'N') === 'Geometry');
+            expect(geomSec).toBeDefined();
+            expect(FindXmlChildren(geomSec!, 'Row', DRAWING_XML_NAMESPACE).length).toBeGreaterThanOrEqual(2);
+        }
+
+        // F-5, F-6, F-13: inspect page1.xml directly
+        const page1Xml = pkg.ReadPartXml('visio/pages/page1.xml', new Set([DRAWING_XML_NAMESPACE]));
+        const pageShapes = FindXmlChildren(FindXmlChild(page1Xml, 'Shapes', DRAWING_XML_NAMESPACE)!, 'Shape', DRAWING_XML_NAMESPACE);
+        for (const sh of pageShapes) {
+            // Shape Name must not equal user label
+            expect(['Review member data', 'Start intake', 'User approval']).not.toContain(GetXmlAttribute(sh, 'Name'));
+            // Every shape AND straight connector (0 waypoints) has a Geometry section
+            const geomSec = FindXmlChildren(sh, 'Section', DRAWING_XML_NAMESPACE).find((s) => GetXmlAttribute(s, 'N') === 'Geometry');
+            expect(geomSec).toBeDefined();
+            expect(FindXmlChildren(geomSec!, 'Row', DRAWING_XML_NAMESPACE).length).toBeGreaterThanOrEqual(2);
+        }
+        // Connection rows are 0-based (IX="0", IX="1") while Connects reference Connections.X2 (for right port at IX="1") and Connections.X1 (for left port at IX="0")
+        const firstConnSec = FindXmlChildren(pageShapes[0]!, 'Section', DRAWING_XML_NAMESPACE).find((s) => GetXmlAttribute(s, 'N') === 'Connection')!;
+        expect(FindXmlChildren(firstConnSec, 'Row', DRAWING_XML_NAMESPACE).map((r) => GetXmlAttribute(r, 'IX'))).toEqual(['0', '1']);
+        const connects = FindXmlChildren(FindXmlChild(page1Xml, 'Connects', DRAWING_XML_NAMESPACE)!, 'Connect', DRAWING_XML_NAMESPACE);
+        expect(GetXmlAttribute(connects[0]!, 'ToCell')).toBe('Connections.X2');
+        expect(GetXmlAttribute(connects[1]!, 'ToCell')).toBe('Connections.X1');
+
+        // Reopen: all three nodes stay 'process' despite stencil keywords in labels, with zero approximated-geometry warnings and exact port glue
+        const reopened = ImportVsdxDiagram(exported.Bytes, { Archive: archive });
+        expect(reopened.Warnings.filter((w) => w.Code === 'VSDX_APPROXIMATED_GEOMETRY')).toHaveLength(0);
+        for (const lbl of ['Review member data', 'Start intake', 'User approval']) {
+            const node = reopened.Document.Nodes.find((n) => n.Label === lbl);
+            expect(node?.Kind).toBe('process');
+        }
+        const reN1 = reopened.Document.Nodes.find((n) => n.Label === 'Review member data')!;
+        const reN2 = reopened.Document.Nodes.find((n) => n.Label === 'Start intake')!;
+        const reE1 = reopened.Document.Edges.find((e) => e.Label === 'Forward')!;
+        expect(reE1.SourcePortID).toBe(`${reN1.ID}-conn-1`);
+        expect(reE1.TargetPortID).toBe(`${reN2.ID}-conn-0`);
+
+        // F-11: Strict:true rejects lossy .vsdx export (e.g., data card flattened)
+        const cardDoc: DiagramDocument = {
+            ...doc,
+            Nodes: [{ ...doc.Nodes[0]!, Kind: 'card', Card: { Kind: 'EntityView', ViewID: 'v1', EntityName: 'ICF', Display: 'kpi' } }],
+            Edges: [],
+        };
+        expect(() => ExportVsdxDiagram(cardDoc, { Format: 'vsdx', Archive: archive, Strict: true })).toThrow(/STRICT_EXPORT_LOSS/);
+    });
 });

@@ -290,4 +290,168 @@ describe('PR1-S13: Standard Import (.lucid) codec and budgets', () => {
             }),
         ).toThrow(/LUCID_DATA_LIMIT_EXCEEDED/);
     });
+
+    it('F-4, F-14, F-16: supports published Standard Import schema (items/title/top-level stroke/elbow/endpoints), omits unset side positions, resolves ports, and handles ID collisions', () => {
+        const publishedDoc = JSON.stringify({
+            version: 1,
+            title: 'ICF Artisan Standards — Published SI Fixture',
+            pages: [
+                {
+                    id: 'page.1',
+                    title: 'Published SI Page',
+                    layers: [
+                        { id: 'lay.1', title: 'Primary Flow', visible: true, locked: false, layerIndex: 0, items: ['node.1', 'node_1', 'grp1', 'line1'] },
+                        { id: 'lay_1', title: 'Review Overlay', visible: false, locked: true, layerIndex: 1, items: [] },
+                    ],
+                    shapes: [
+                        {
+                            id: 'node.1',
+                            type: 'process',
+                            boundingBox: { x: 40, y: 60, w: 160, h: 70, rotation: 30 },
+                            text: 'Intake Entry',
+                        },
+                        {
+                            id: 'node_1',
+                            type: 'offPageLink',
+                            targetPageId: 'page.2',
+                            boundingBox: { x: 320, y: 60, w: 140, h: 70 },
+                            text: 'Escalation Page',
+                        },
+                    ],
+                    groups: [
+                        { id: 'grp1', items: ['node.1', 'node_1'], note: 'ICF Judging Group' },
+                    ],
+                    lines: [
+                        {
+                            id: 'line1',
+                            lineType: 'elbow',
+                            endpoint1: { type: 'shapeEndpoint', shapeId: 'node.1', style: 'composition' },
+                            endpoint2: { type: 'shapeEndpoint', shapeId: 'node_1', style: 'zeroOrMore' },
+                            elbowControlPoints: [{ x: 250, y: 95 }, { x: 250, y: 120 }],
+                            stroke: { color: '#0076b6', width: 3, style: 'dashed' },
+                            text: [{ text: 'Contains', position: 0.5, side: 'middle' }],
+                        },
+                        {
+                            id: 'line2',
+                            lineType: 'straight',
+                            endpoint1: { type: 'shapeEndpoint', shapeId: 'node.1', style: 'aggregation' },
+                            endpoint2: { type: 'shapeEndpoint', shapeId: 'node_1', style: 'bpmnConditional' },
+                            joints: [{ x: 240, y: 80 }],
+                            stroke: { color: '#475569', width: 1.5, style: 'dotted' },
+                        },
+                    ],
+                },
+                {
+                    id: 'page.2',
+                    title: 'Escalation Target',
+                    shapes: [],
+                    lines: [],
+                },
+            ],
+        });
+
+        const imported = ImportLucidDiagram(publishedDoc);
+        // Layer titles and colliding layer/shape IDs resolved cleanly
+        expect(imported.Document.Layers?.filter((l) => l.PageID === imported.Document.Pages?.[0]?.ID).map((l) => l.Name)).toEqual(['Primary Flow', 'Review Overlay']);
+        expect(imported.Document.Nodes).toHaveLength(2);
+        expect(new Set(imported.Document.Nodes.map((n) => n.ID)).size).toBe(2);
+        expect(imported.Document.Nodes.find((n) => n.Label === 'Escalation Page')?.Kind).toBe('page-reference');
+        expect(imported.Document.Nodes.find((n) => n.Label === 'Escalation Page')?.TargetPageID).toBe(imported.Document.Pages?.[1]?.ID);
+
+        // Group populated from `group.items` with computed bounding box (not empty 0,0 240x140)
+        expect(imported.Document.Groups).toHaveLength(1);
+        expect(imported.Document.Groups[0]?.Label).toBe('ICF Judging Group');
+        expect(imported.Document.Groups[0]?.Position.X).toBe(16);
+        expect(imported.Document.Nodes.every((n) => n.GroupID === imported.Document.Groups[0]?.ID)).toBe(true);
+
+        // Rotation warning uses degrees
+        expect(imported.Warnings.some((w) => w.Code === 'LUCID_SHAPE_ROTATION_APPROXIMATED' && w.Message.includes('30 deg'))).toBe(true);
+
+        // Line 1: top-level stroke, elbowControlPoints, composition -> diamond, zeroOrMore -> zero-or-many, unset sides remain undefined
+        const l1 = imported.Document.Edges.find((e) => e.Label === 'Contains')!;
+        expect(l1.Routing).toBe('orthogonal');
+        expect(l1.Color).toBe('#0076b6');
+        expect(l1.StrokeWidth).toBe(3);
+        expect(l1.LineStyle).toBe('dashed');
+        expect(l1.StartMarker).toBe('diamond');
+        expect(l1.EndMarker).toBe('zero-or-many');
+        expect(l1.TargetCardinality).toBe('zero-or-many');
+        expect(l1.Waypoints).toEqual([{ X: 250, Y: 95 }, { X: 250, Y: 120 }]);
+        expect(l1.SourceSide).toBeUndefined();
+        expect(l1.TargetSide).toBeUndefined();
+
+        // Line 2: aggregation -> open-diamond, unknown endpoint style emits loss
+        const l2 = imported.Document.Edges.find((e) => e.ID !== l1.ID)!;
+        expect(l2.StartMarker).toBe('open-diamond');
+        expect(l2.Waypoints).toEqual([{ X: 240, Y: 80 }]);
+        expect(imported.Losses.some((loss) => loss.Code === 'LUCID_UNSUPPORTED_ENDPOINT_STYLE')).toBe(true);
+
+        // Export emits published schema only (items, title, top-level stroke, elbow/elbowControlPoints, composition/zeroOrMore, omits unset side positions, derives port ratios)
+        const portDoc: DiagramDocument = {
+            SchemaVersion: DIAGRAM_SCHEMA_VERSION,
+            ID: 'icf-export-si',
+            Title: 'Published SI Export',
+            Pages: [{ ID: 'p1', Name: 'P1', Order: 0 }],
+            Layers: [{ ID: 'l1', PageID: 'p1', Name: 'Flow Layer', Order: 0, Visible: true, Locked: false }],
+            Groups: [{ ID: 'g1', PageID: 'p1', LayerID: 'l1', Kind: 'group', Label: 'Phase 1', Position: { X: 10, Y: 10 }, Size: { Width: 400, Height: 200 } }],
+            Nodes: [
+                {
+                    ID: 'n1', PageID: 'p1', LayerID: 'l1', GroupID: 'g1', Kind: 'process', Label: 'A',
+                    Position: { X: 20, Y: 40 }, Size: { Width: 140, Height: 60 },
+                    Ports: [{ ID: 'n1-p', Direction: 'output', Side: 'right', OffsetRatio: 0.25 }],
+                },
+                {
+                    ID: 'n2', PageID: 'p1', LayerID: 'l1', GroupID: 'g1', Kind: 'process', Label: 'B',
+                    Position: { X: 240, Y: 40 }, Size: { Width: 140, Height: 60 }, Ports: [],
+                },
+            ],
+            Edges: [
+                {
+                    ID: 'e-free', PageID: 'p1', LayerID: 'l1', SourceNodeID: 'n1', TargetNodeID: 'n2',
+                    Routing: 'orthogonal', StartMarker: 'diamond', EndMarker: 'zero-or-many', TargetCardinality: 'zero-or-many',
+                    Waypoints: [{ X: 190, Y: 70 }],
+                },
+                {
+                    ID: 'e-port', PageID: 'p1', LayerID: 'l1', SourceNodeID: 'n1', SourcePortID: 'n1-p', TargetNodeID: 'n2',
+                    Routing: 'straight', StartMarker: 'open-diamond', EndMarker: 'circle',
+                },
+            ],
+        };
+
+        const out = ExportLucidDiagram(portDoc, { Format: 'lucid', Strict: true });
+        const emitted = JSON.parse(DecodeDiagramUtf8(out.Bytes)) as {
+            pages: Array<{
+                layers: Array<Record<string, unknown>>;
+                groups: Array<Record<string, unknown>>;
+                lines: Array<Record<string, unknown>>;
+            }>;
+        };
+        const p0 = emitted.pages[0]!;
+        expect(p0.layers[0]?.title).toBe('Flow Layer');
+        expect(p0.layers[0]?.items).toBeDefined();
+        expect(p0.layers[0]?.name).toBeUndefined();
+        expect(p0.groups[0]?.items).toEqual(['n1', 'n2']);
+        expect(p0.groups[0]?.members).toBeUndefined();
+
+        const freeLine = p0.lines.find((l) => l.id === 'e-free') as Record<string, unknown>;
+        expect(freeLine.lineType).toBe('elbow');
+        expect(freeLine.stroke).toBeDefined();
+        expect(freeLine.style).toBeUndefined();
+        expect(freeLine.elbowControlPoints).toEqual([{ x: 190, y: 70 }]);
+        expect((freeLine.endpoint1 as Record<string, unknown>).position).toBeUndefined();
+        expect((freeLine.endpoint1 as Record<string, unknown>).style).toBe('composition');
+        expect((freeLine.endpoint2 as Record<string, unknown>).position).toBeUndefined();
+        expect((freeLine.endpoint2 as Record<string, unknown>).style).toBe('zeroOrMore');
+
+        const portLine = p0.lines.find((l) => l.id === 'e-port') as Record<string, unknown>;
+        expect((portLine.endpoint1 as Record<string, unknown>).position).toEqual({ x: 1, y: 0.25 });
+        expect((portLine.endpoint1 as Record<string, unknown>).style).toBe('aggregation');
+        expect((portLine.endpoint2 as Record<string, unknown>).style).toBe('closedCircle');
+
+        // Re-importing the unset-side edge keeps SourceSide & TargetSide undefined (not pinned 'left')
+        const roundTripped = ImportLucidDiagram(out.Bytes);
+        const reFree = roundTripped.Document.Edges.find((e) => e.ID.endsWith('e_free') || e.ID.endsWith('e-free'));
+        expect(reFree?.SourceSide).toBeUndefined();
+        expect(reFree?.TargetSide).toBeUndefined();
+    });
 });
