@@ -6,6 +6,7 @@ export const PACKAGE_NAME = '@memberjunction/video-studio' as const;
 export * from './storage.js';
 export * from './narration/narration-timeline.js';
 export * from './narration/captions.js';
+export * from './narration/narration-stem-cache.js';
 export * from './narration/narration-pipeline.js';
 export * from './narration/pronunciation.js';
 export * from './data/data-snapshot.js';
@@ -204,6 +205,7 @@ export * from './generation/generation-policy.js';
 export * from './generation/generation-screen.js';
 export * from './generation/generate-assets.js';
 export * from './image/image-production-engine.js';
+export * from './media/media-tool-runtime-host.js';
 
 export {
     DEFAULT_SETUP_HEALTH_RENDER_TIMEOUT_MS,

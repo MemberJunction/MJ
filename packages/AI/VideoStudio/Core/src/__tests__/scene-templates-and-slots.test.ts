@@ -235,6 +235,68 @@ describe('Slotted beat modules and deterministic hydration', () => {
     expect(slotsJs.Content).toContain('Clarity drives execution.');
     expect(BuildBeatSlotsRuntimeScript({ [compiled.SlottedModule.ModuleID]: compiled.SlottedModule })).toContain('MJBeatSlots');
   });
+
+  it('preserves {{slot:Key}} template tokens across successive ApplyBeatSlotEdits calls and hydrates fresh values at bundle time (F-1)', () => {
+    const mod: SlottedBeatModuleSpec = {
+      ModuleID: 'mod-mustache',
+      BeatKey: 'beat-1',
+      Name: 'Mustache Hero',
+      EntryFile: 'beats/beat-1.html',
+      SlotSchema: [
+        { Key: 'headline', Label: 'Headline', Type: 'text', Required: true },
+        { Key: 'metric', Label: 'Metric', Type: 'text', DefaultValue: '$10M' },
+      ],
+      SlotValues: { headline: 'First', metric: '$10M' },
+    };
+
+    const spec = createBaseVideoSpec(
+      { 'mod-mustache': mod },
+      {
+        'index.html': '<!doctype html><html><head></head><body></body></html>',
+        'beats/beat-1.html': '<h1>{{slot:headline}}</h1><p>{{slot:metric}}</p>',
+      },
+    );
+
+    const edit1 = ApplyBeatSlotEdits(spec, [{ BeatKey: 'beat-1', SlotValues: { headline: 'Second' } }]);
+    expect(edit1.Valid).toBe(true);
+    expect(edit1.Spec.MediaExtensions!.SlottedModulesById!['mod-mustache'].SlotValues.headline).toBe('Second');
+    // Un-hydrated placeholder template remains intact in Output.Source
+    expect(edit1.Spec.Output!.Source!['16:9']!.Files['beats/beat-1.html']).toBe(
+      '<h1>{{slot:headline}}</h1><p>{{slot:metric}}</p>',
+    );
+    const bundle1 = WithBeatSlots(
+      {
+        Format: '16:9',
+        EntryFile: 'index.html',
+        Files: Object.entries(edit1.Spec.Output!.Source!['16:9']!.Files).map(([Path, Content]) => ({ Path, Content })),
+        Assets: [],
+        Seed: 1,
+      },
+      edit1.Spec.MediaExtensions!.SlottedModulesById,
+    );
+    expect(bundle1.Files.find((f) => f.Path === 'beats/beat-1.html')?.Content).toBe('<h1>Second</h1><p>$10M</p>');
+
+    // Second successive edit MUST update the hydrated bundle output to 'Third'
+    const edit2 = ApplyBeatSlotEdits(edit1.Spec, [
+      { BeatKey: 'beat-1', SlotValues: { headline: 'Third', metric: '$18M' } },
+    ]);
+    expect(edit2.Valid).toBe(true);
+    expect(edit2.Spec.MediaExtensions!.SlottedModulesById!['mod-mustache'].SlotValues.headline).toBe('Third');
+    expect(edit2.Spec.Output!.Source!['16:9']!.Files['beats/beat-1.html']).toBe(
+      '<h1>{{slot:headline}}</h1><p>{{slot:metric}}</p>',
+    );
+    const bundle2 = WithBeatSlots(
+      {
+        Format: '16:9',
+        EntryFile: 'index.html',
+        Files: Object.entries(edit2.Spec.Output!.Source!['16:9']!.Files).map(([Path, Content]) => ({ Path, Content })),
+        Assets: [],
+        Seed: 1,
+      },
+      edit2.Spec.MediaExtensions!.SlottedModulesById,
+    );
+    expect(bundle2.Files.find((f) => f.Path === 'beats/beat-1.html')?.Content).toBe('<h1>Third</h1><p>$18M</p>');
+  });
 });
 
 describe('CompileScene deterministic fast-path template compiler', () => {

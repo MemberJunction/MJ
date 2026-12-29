@@ -285,7 +285,25 @@ describe('MediaToolLibrary, inheritance override, realtime workspace & AI Skill'
         expect((blockedRes.data as { BrandKitSelectionRequired: boolean }).BrandKitSelectionRequired).toBe(true);
         expect(requestRenditionSpy).not.toHaveBeenCalled();
 
-        // Pin Brand Kit A, then request_rendition proceeds to runtime host
+        // Pin Brand Kit A with a version, then switch to Brand Kit B without a version => stale version is cleared (F-9)
+        const verA1 = '66666666-6666-4666-8666-666666666666';
+        const kitARes = await lib.InvokeTool(
+            'set_brand_kit',
+            { brandKitId: KIT_A_ID, brandKitVersionId: verA1 },
+            content,
+            ctx,
+        );
+        expect(kitARes.success).toBe(true);
+        content = String((kitARes.data as { updatedContent: string }).updatedContent);
+        expect((JSON.parse(content) as MediaProjectSpec).BrandKitVersionID).toBe(verA1);
+
+        const kitBRes = await lib.InvokeTool('set_brand_kit', { brandKitId: KIT_B_ID }, content, ctx);
+        expect(kitBRes.success).toBe(true);
+        content = String((kitBRes.data as { updatedContent: string }).updatedContent);
+        expect((JSON.parse(content) as MediaProjectSpec).BrandKitID).toBe(KIT_B_ID);
+        expect((JSON.parse(content) as MediaProjectSpec).BrandKitVersionID).toBeUndefined();
+
+        // Pin Brand Kit A back, then request_rendition proceeds to runtime host
         const kitRes = await lib.InvokeTool('set_brand_kit', { brandKitId: KIT_A_ID }, content, ctx);
         expect(kitRes.success).toBe(true);
         content = String((kitRes.data as { updatedContent: string }).updatedContent);

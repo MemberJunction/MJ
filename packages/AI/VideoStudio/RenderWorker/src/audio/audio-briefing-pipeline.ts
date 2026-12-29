@@ -326,21 +326,26 @@ function planHasAnyAudioSource(plan: RenderAudioMixPlan): boolean {
     return plan.Narration.length > 0 || Boolean(plan.Music) || plan.Sfx.length > 0;
 }
 
-async function resolveDeliveredStereoForPeaks(
+async function resolveDeliveredStereo(
     ffmpeg: FfmpegRunner,
     outputPath: string,
     fallbackStereo: StereoBuffer,
     signal?: AbortSignal,
-): Promise<StereoBuffer> {
+): Promise<{ Stereo: StereoBuffer; DecodedFromDelivered: boolean }> {
     try {
         const decoded = await DecodeAudioToPcm(ffmpeg, outputPath, 2, signal);
         if (decoded.length >= 2 && decoded[0].length > 0) {
-            return { Left: decoded[0], Right: decoded[1] };
+            return { Stereo: { Left: decoded[0], Right: decoded[1] }, DecodedFromDelivered: true };
         }
     } catch {
         // Fall back to the pre-encoded mixed stereo buffer when running with a minimal mocked runner.
     }
-    return fallbackStereo;
+    return { Stereo: fallbackStereo, DecodedFromDelivered: false };
+}
+
+function measureStereoDurationSeconds(stereo: StereoBuffer, sampleRate = MIX_SAMPLE_RATE): number {
+    const totalFrames = Math.min(stereo.Left.length, stereo.Right.length);
+    return sampleRate > 0 ? Number((totalFrames / sampleRate).toFixed(3)) : 0;
 }
 
 /**
@@ -353,6 +358,10 @@ export async function RenderStandaloneAudioBriefing(
     signal?: AbortSignal,
 ): Promise<StandaloneAudioBriefingResult> {
     const effectiveDuration = ValidateAudioBriefingDuration(params.Plan, params.MaxDurationSeconds);
+    const effectivePlan: RenderAudioMixPlan =
+        effectiveDuration > params.Plan.DurationSeconds
+            ? { ...params.Plan, DurationSeconds: effectiveDuration }
+            : params.Plan;
     const workDir = params.WorkDir ?? params.RootDir;
     await fs.mkdir(workDir, { recursive: true });
 
@@ -364,7 +373,7 @@ export async function RenderStandaloneAudioBriefing(
         {
             Ffmpeg: params.Ffmpeg,
             RootDir: params.RootDir,
-            Plan: params.Plan,
+            Plan: effectivePlan,
             WorkDir: workDir,
             TailPadSeconds: 0,
         },
@@ -376,8 +385,8 @@ export async function RenderStandaloneAudioBriefing(
             Ffmpeg: params.Ffmpeg,
             AudioPath: mixed.MixWavPath,
             WorkDir: workDir,
-            Target: params.Plan.Loudness,
-            Thresholds: params.Plan.Checks,
+            Target: effectivePlan.Loudness,
+            Thresholds: effectivePlan.Checks,
             AllowRecovery: true,
             Mode: {
                 Kind: 'standalone',
@@ -393,30 +402,32 @@ export async function RenderStandaloneAudioBriefing(
     const delivered = encoded.Delivered;
 
     const issues = EvaluateAudioChecks({
-        AudioExpected: planHasAnyAudioSource(params.Plan),
+        AudioExpected: planHasAnyAudioSource(effectivePlan),
         HasAudioStream: true,
         MissingSources: mixed.MissingSources,
         Loudness: delivered.Loudness,
         Peaks: delivered.Peaks,
-        Target: params.Plan.Loudness,
+        Target: effectivePlan.Loudness,
         Masking: mixed.Masking,
         LinePauses: mixed.Pauses,
-        Thresholds: params.Plan.Checks,
+        Thresholds: effectivePlan.Checks,
     });
     const finiteRatios = mixed.Masking.map((m) => m.RatioDb).filter((r) => Number.isFinite(r));
+
+    const deliveredAudio = await resolveDeliveredStereo(
+        params.Ffmpeg,
+        encoded.OutputPath,
+        mixed.MixStereo,
+        signal,
+    );
+    const deliveredDurationSeconds = measureStereoDurationSeconds(deliveredAudio.Stereo, MIX_SAMPLE_RATE);
 
     const includePeaks = params.IncludeWaveformPeaks !== false;
     let waveformPeaks: WaveformPeaksDocument | undefined;
     let waveformPeaksPath: string | undefined;
     let waveformPeaksJson: string | undefined;
     if (includePeaks) {
-        const peakSource = await resolveDeliveredStereoForPeaks(
-            params.Ffmpeg,
-            encoded.OutputPath,
-            mixed.MixStereo,
-            signal,
-        );
-        waveformPeaks = ComputeWaveformPeaks(peakSource, params.PeakBinCount, MIX_SAMPLE_RATE);
+        waveformPeaks = ComputeWaveformPeaks(deliveredAudio.Stereo, params.PeakBinCount, MIX_SAMPLE_RATE);
         waveformPeaksJson = JSON.stringify(waveformPeaks);
         waveformPeaksPath = path.join(workDir, `${stem}.peaks.json`);
         await fs.writeFile(waveformPeaksPath, waveformPeaksJson, 'utf8');
@@ -426,7 +437,7 @@ export async function RenderStandaloneAudioBriefing(
     let captionsVtt: string | undefined;
     let captionsPath: string | undefined;
     if (includeCaptions) {
-        captionsVtt = BuildAudioBriefingWebVtt(params.Plan.Narration);
+        captionsVtt = BuildAudioBriefingWebVtt(effectivePlan.Narration);
         captionsPath = path.join(workDir, `${stem}.captions.vtt`);
         await fs.writeFile(captionsPath, captionsVtt, 'utf8');
     }
@@ -437,7 +448,7 @@ export async function RenderStandaloneAudioBriefing(
         MimeType: format === 'wav' ? 'audio/wav' : 'audio/mpeg',
         AudioBytes: audioBytes,
         SizeBytes: audioBytes.byteLength,
-        DurationSeconds: effectiveDuration,
+        DurationSeconds: deliveredDurationSeconds,
         ...(waveformPeaks ? { WaveformPeaks: waveformPeaks, WaveformPeaksPath: waveformPeaksPath, WaveformPeaksJson: waveformPeaksJson } : {}),
         ...(captionsVtt !== undefined ? { CaptionsVtt: captionsVtt, CaptionsPath: captionsPath } : {}),
         Report: {

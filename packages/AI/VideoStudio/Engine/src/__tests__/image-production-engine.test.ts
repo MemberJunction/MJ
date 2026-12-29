@@ -1,3 +1,5 @@
+import { execFileSync } from 'node:child_process';
+import { existsSync } from 'node:fs';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { ImageGenerationResult, ModelUsage } from '@memberjunction/ai';
 import type { BaseEntity, IMetadataProvider, RunViewParams, UserInfo } from '@memberjunction/core';
@@ -47,8 +49,11 @@ vi.mock('@memberjunction/core-entities', async (importOriginal) => {
 import {
     BuildImageRecipeKey,
     ComputeImageRenditionInputDigest,
+    DetectImageDimensions,
+    DetectImageFormatFromBytes,
     EnrichImagePromptWithBrandKit,
     ImageProductionEngine,
+    ParseImageDimensionsFromBytes,
 } from '../image/image-production-engine.js';
 
 const USER_ID = '11111111-1111-4111-8111-111111111111';
@@ -60,8 +65,10 @@ const MASK_FILE_ID = '66666666-6666-4666-8666-666666666666';
 const RENDITION_ID_1 = '77777777-7777-4777-8777-777777777777';
 const KIT_A_ID = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa';
 const KIT_B_ID = 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb';
+const KIT_VER_1_ID = '11111111-aaaa-4aaa-8aaa-aaaaaaaaaaa1';
+const KIT_VER_2_ID = '22222222-aaaa-4aaa-8aaa-aaaaaaaaaaa2';
 
-// Valid minimal PNG header with 1536x864 IHDR dimensions
+// Valid minimal PNG header with explicit IHDR dimensions
 function createPngWithDimensions(width: number, height: number): Buffer {
     const buf = Buffer.alloc(32);
     Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]).copy(buf, 0);
@@ -69,6 +76,72 @@ function createPngWithDimensions(width: number, height: number): Buffer {
     buf.write('IHDR', 12, 'ascii');
     buf.writeUInt32BE(width, 16);
     buf.writeUInt32BE(height, 20);
+    return buf;
+}
+
+// Valid minimal JPEG header with SOF0 dimensions
+function createJpegWithDimensions(width: number, height: number): Buffer {
+    const buf = Buffer.alloc(20);
+    buf[0] = 0xff;
+    buf[1] = 0xd8; // SOI
+    buf[2] = 0xff;
+    buf[3] = 0xc0; // SOF0
+    buf.writeUInt16BE(11, 4); // segment length
+    buf[6] = 8; // precision
+    buf.writeUInt16BE(height, 7);
+    buf.writeUInt16BE(width, 9);
+    buf[11] = 3; // components
+    buf[18] = 0xff;
+    buf[19] = 0xd9; // EOI
+    return buf;
+}
+
+// Valid minimal WebP VP8X header with 24-bit width/height
+function createWebpVp8xWithDimensions(width: number, height: number): Buffer {
+    const buf = Buffer.alloc(30);
+    buf.write('RIFF', 0, 'ascii');
+    buf.writeUInt32LE(22, 4);
+    buf.write('WEBP', 8, 'ascii');
+    buf.write('VP8X', 12, 'ascii');
+    buf.writeUInt32LE(10, 16);
+    const wMinus1 = width - 1;
+    const hMinus1 = height - 1;
+    buf[24] = wMinus1 & 0xff;
+    buf[25] = (wMinus1 >> 8) & 0xff;
+    buf[26] = (wMinus1 >> 16) & 0xff;
+    buf[27] = hMinus1 & 0xff;
+    buf[28] = (hMinus1 >> 8) & 0xff;
+    buf[29] = (hMinus1 >> 16) & 0xff;
+    return buf;
+}
+
+// Valid minimal WebP VP8L header
+function createWebpVp8lWithDimensions(width: number, height: number): Buffer {
+    const buf = Buffer.alloc(25);
+    buf.write('RIFF', 0, 'ascii');
+    buf.writeUInt32LE(17, 4);
+    buf.write('WEBP', 8, 'ascii');
+    buf.write('VP8L', 12, 'ascii');
+    buf.writeUInt32LE(5, 16);
+    buf[20] = 0x2f;
+    const bits = ((width - 1) & 0x3fff) | (((height - 1) & 0x3fff) << 14);
+    buf.writeUInt32LE(bits >>> 0, 21);
+    return buf;
+}
+
+// Valid minimal WebP VP8 (lossy) header
+function createWebpVp8WithDimensions(width: number, height: number): Buffer {
+    const buf = Buffer.alloc(30);
+    buf.write('RIFF', 0, 'ascii');
+    buf.writeUInt32LE(22, 4);
+    buf.write('WEBP', 8, 'ascii');
+    buf.write('VP8 ', 12, 'ascii');
+    buf.writeUInt32LE(10, 16);
+    buf[23] = 0x9d;
+    buf[24] = 0x01;
+    buf[25] = 0x2a;
+    buf.writeUInt16LE(width & 0x3fff, 26);
+    buf.writeUInt16LE(height & 0x3fff, 28);
     return buf;
 }
 
@@ -409,5 +482,772 @@ describe('ImageProductionEngine', () => {
         expect(res.Success).toBe(false);
         expect(res.Cancelled).toBe(true);
         expect(runGenSpy).not.toHaveBeenCalled();
+    });
+
+    it('enforces AvoidSubjects, AllowSyntheticPeople=false, and NegativePrompt in BOTH generate and edit modes and in positive prompt text (F-2)', async () => {
+        const renditions: MockRenditionRow[] = [];
+        const provider = buildMockProvider(renditions);
+        const pngBytes = createPngWithDimensions(1024, 1024);
+
+        const kitWithPolicy = {
+            ...makeBrandKitCandidate(KIT_A_ID, 'Strict Brand', '#1E3A8A'),
+            GenerationPolicy: {
+                AllowGeneratedImages: true,
+                AllowSyntheticPeople: false,
+                AvoidSubjects: ['competitor logos', 'stock watermarks'],
+            },
+        } as unknown as MediaBrandKitCandidate;
+
+        const spec = CreateImageMediaProjectSpec('img-f2', 'Strict Guardrail', {
+            Objective: 'Product launch visual',
+            Audience: 'Buyers',
+            Subject: 'Studio workspace',
+            StylePreset: 'editorial',
+            AspectRatio: '1:1',
+            OutputFormat: 'png',
+            NegativePrompt: 'neon clutter',
+        });
+
+        const imgRes = new ImageGenerationResult(true, new Date(), new Date());
+        imgRes.images = [{ data: pngBytes, format: 'png' }];
+        const runGenSpy = vi.fn().mockResolvedValue({
+            Success: true,
+            ImageResult: imgRes,
+            PromptRunID: 'pr-f2-gen',
+            ModelID: 'm-1',
+            ModelName: 'OpenAIImage',
+            DriverClass: 'OpenAIImageGenerator',
+            ExecutionTimeMS: 100,
+        });
+        const runEditSpy = vi.fn().mockResolvedValue({
+            Success: true,
+            ImageResult: imgRes,
+            PromptRunID: 'pr-f2-edit',
+            ModelID: 'm-1',
+            ModelName: 'FLUXImage',
+            DriverClass: 'FLUXImageGenerator',
+            ExecutionTimeMS: 100,
+        });
+
+        // Generate mode
+        const genRes = await ImageProductionEngine.Instance.GenerateOrEdit({
+            Spec: spec,
+            ContextUser: contextUser,
+            Provider: provider,
+            Prompt: 'Create a minimalist architectural studio banner',
+            Seed: 7,
+            ActiveBrandKits: [kitWithPolicy],
+            ImageRunner: { RunImageGeneration: runGenSpy, RunImageEdit: runEditSpy },
+        });
+        expect(genRes.Success, genRes.ErrorMessage).toBe(true);
+        expect(runGenSpy).toHaveBeenCalledOnce();
+        const genParams = runGenSpy.mock.calls[0][0];
+        expect(genParams.negativePrompt).toContain('competitor logos');
+        expect(genParams.negativePrompt).toContain('synthetic people');
+        expect(genParams.negativePrompt).toContain('neon clutter');
+        // Positive prompt also carries prohibitions so OpenAI/FLUX drivers enforce them on failover
+        expect(genParams.prompt).toContain('competitor logos');
+        expect(genParams.prompt).toContain('synthetic people');
+        expect(genParams.prompt).toContain('neon clutter');
+        // F-10: Seed is forwarded to RunImageGeneration
+        expect(genParams.seed).toBe(7);
+
+        // Edit mode (restyle)
+        const editRes = await ImageProductionEngine.Instance.GenerateOrEdit({
+            Spec: spec,
+            ContextUser: contextUser,
+            Provider: provider,
+            Prompt: 'Restyle with warmer wood accents',
+            EditMode: 'restyle',
+            SourceImage: pngBytes,
+            ActiveBrandKits: [kitWithPolicy],
+            ImageRunner: { RunImageGeneration: runGenSpy, RunImageEdit: runEditSpy },
+        });
+        expect(editRes.Success, editRes.ErrorMessage).toBe(true);
+        expect(runEditSpy).toHaveBeenCalledOnce();
+        const editParams = runEditSpy.mock.calls[0][0];
+        expect(editParams.negativePrompt).toContain('competitor logos');
+        expect(editParams.negativePrompt).toContain('synthetic people');
+        expect(editParams.negativePrompt).toContain('neon clutter');
+        expect(editParams.prompt).toContain('competitor logos');
+        expect(editParams.prompt).toContain('synthetic people');
+        expect(editParams.prompt).toContain('neon clutter');
+    });
+
+    it('fails closed with zero runner calls when BrandKitEngine.Config throws or an active kit fails to resolve (F-3)', async () => {
+        const provider = buildMockProvider([]);
+        const runGenSpy = vi.fn();
+        const spec = CreateImageMediaProjectSpec('img-f3', 'Brand Failure', {
+            Objective: 'Test',
+            Audience: 'Team',
+            Subject: 'Banner',
+            StylePreset: 'editorial',
+            AspectRatio: '16:9',
+            OutputFormat: 'png',
+        }, { BrandKitID: KIT_A_ID });
+
+        // Case 1: BrandKitEngine.Config throws
+        mockBrandKitEngine.Config.mockRejectedValueOnce(new Error('DB timeout loading Brand Kits'));
+        const errRes = await ImageProductionEngine.Instance.GenerateOrEdit({
+            Spec: spec,
+            ContextUser: contextUser,
+            Provider: provider,
+            Prompt: 'Should abort cleanly',
+            ImageRunner: { RunImageGeneration: runGenSpy, RunImageEdit: vi.fn() },
+        });
+        expect(errRes.Success).toBe(false);
+        expect(errRes.ErrorMessage).toContain('DB timeout loading Brand Kits');
+        expect(runGenSpy).not.toHaveBeenCalled();
+
+        // Case 2: 2 active kits exist, second kit resolves to null => must NOT silently auto-apply kit 1!
+        mockBrandKitEngine.Config.mockResolvedValueOnce(undefined);
+        mockBrandKitEngine.BrandKits = [
+            { ID: KIT_A_ID, Name: 'Kit A' },
+            { ID: KIT_B_ID, Name: 'Kit B' },
+        ];
+        mockBrandKitEngine.ResolveBrandKit
+            .mockResolvedValueOnce(makeBrandKitCandidate(KIT_A_ID, 'Kit A', '#1E3A8A'))
+            .mockResolvedValueOnce(null);
+
+        const partialSpec = CreateImageMediaProjectSpec('img-f3-b', 'Partial Resolve', {
+            Objective: 'Test',
+            Audience: 'Team',
+            Subject: 'Banner',
+            StylePreset: 'editorial',
+            AspectRatio: '16:9',
+            OutputFormat: 'png',
+        });
+        const nullRes = await ImageProductionEngine.Instance.GenerateOrEdit({
+            Spec: partialSpec,
+            ContextUser: contextUser,
+            Provider: provider,
+            Prompt: 'Must fail closed',
+            ImageRunner: { RunImageGeneration: runGenSpy, RunImageEdit: vi.fn() },
+        });
+        expect(nullRes.Success).toBe(false);
+        expect(nullRes.ErrorMessage).toContain('Kit B');
+        expect(runGenSpy).not.toHaveBeenCalled();
+    });
+
+    it('hashes SourceImage, MaskImage, ReferenceImages, and PromptID into InputDigest so different inputs never collide in cache (F-4)', async () => {
+        const renditions: MockRenditionRow[] = [];
+        const provider = buildMockProvider(renditions);
+        const outPng = createPngWithDimensions(1024, 1024);
+        const imgRes = new ImageGenerationResult(true, new Date(), new Date());
+        imgRes.images = [{ data: outPng, format: 'png' }];
+
+        const runGenSpy = vi.fn().mockResolvedValue({
+            Success: true,
+            ImageResult: imgRes,
+            PromptRunID: 'pr-f4-gen',
+            ModelID: 'm-1',
+            ModelName: 'GeminiImage',
+            DriverClass: 'GeminiImageGenerator',
+            ExecutionTimeMS: 100,
+        });
+        const runEditSpy = vi.fn().mockResolvedValue({
+            Success: true,
+            ImageResult: imgRes,
+            PromptRunID: 'pr-f4-edit',
+            ModelID: 'm-1',
+            ModelName: 'GeminiImage',
+            DriverClass: 'GeminiImageGenerator',
+            ExecutionTimeMS: 100,
+        });
+
+        const spec = CreateImageMediaProjectSpec('img-f4', 'Digest Test', {
+            Objective: 'Restyle',
+            Audience: 'Team',
+            Subject: 'Logo',
+            StylePreset: 'editorial',
+            AspectRatio: '1:1',
+            OutputFormat: 'png',
+        });
+
+        // Restyle SourceImage A then SourceImage B with identical prompt => MUST NOT cache-hit!
+        const srcA = Buffer.concat([createPngWithDimensions(512, 512), Buffer.from('IMAGE-A')]);
+        const srcB = Buffer.concat([createPngWithDimensions(512, 512), Buffer.from('IMAGE-B')]);
+
+        const editA = await ImageProductionEngine.Instance.GenerateOrEdit({
+            Spec: spec,
+            ContextUser: contextUser,
+            Provider: provider,
+            ArtifactID: ARTIFACT_ID,
+            SourceArtifactVersionID: VERSION_ID,
+            Prompt: 'Apply watercolor texture',
+            EditMode: 'restyle',
+            SourceImage: srcA,
+            ActiveBrandKits: [],
+            ImageRunner: { RunImageGeneration: runGenSpy, RunImageEdit: runEditSpy },
+        });
+        const editB = await ImageProductionEngine.Instance.GenerateOrEdit({
+            Spec: editA.Spec,
+            ContextUser: contextUser,
+            Provider: provider,
+            ArtifactID: ARTIFACT_ID,
+            SourceArtifactVersionID: VERSION_ID,
+            Prompt: 'Apply watercolor texture',
+            EditMode: 'restyle',
+            SourceImage: srcB,
+            ActiveBrandKits: [],
+            ImageRunner: { RunImageGeneration: runGenSpy, RunImageEdit: runEditSpy },
+        });
+
+        expect(editA.Success).toBe(true);
+        expect(editB.Success).toBe(true);
+        expect(editB.CacheHits).toBe(0);
+        expect(editA.Variants[0].InputDigest).not.toBe(editB.Variants[0].InputDigest);
+        expect(runEditSpy).toHaveBeenCalledTimes(2);
+
+        // Changing MaskImage only => fresh edit call
+        const mask1 = Buffer.from('MASK-1');
+        const mask2 = Buffer.from('MASK-2');
+        const inpaint1 = await ImageProductionEngine.Instance.GenerateOrEdit({
+            Spec: spec,
+            ContextUser: contextUser,
+            Provider: provider,
+            ArtifactID: ARTIFACT_ID,
+            SourceArtifactVersionID: VERSION_ID,
+            Prompt: 'Fill masked region',
+            EditMode: 'inpaint',
+            SourceImage: srcA,
+            MaskImage: mask1,
+            ActiveBrandKits: [],
+            ImageRunner: { RunImageGeneration: runGenSpy, RunImageEdit: runEditSpy },
+        });
+        const inpaint2 = await ImageProductionEngine.Instance.GenerateOrEdit({
+            Spec: spec,
+            ContextUser: contextUser,
+            Provider: provider,
+            ArtifactID: ARTIFACT_ID,
+            SourceArtifactVersionID: VERSION_ID,
+            Prompt: 'Fill masked region',
+            EditMode: 'inpaint',
+            SourceImage: srcA,
+            MaskImage: mask2,
+            ActiveBrandKits: [],
+            ImageRunner: { RunImageGeneration: runGenSpy, RunImageEdit: runEditSpy },
+        });
+        expect(inpaint1.Variants[0].InputDigest).not.toBe(inpaint2.Variants[0].InputDigest);
+        expect(inpaint2.CacheHits).toBe(0);
+        expect(runEditSpy).toHaveBeenCalledTimes(4);
+
+        // Changing ReferenceImages or PromptID in generate mode => fresh generate calls
+        const genRef1 = await ImageProductionEngine.Instance.GenerateOrEdit({
+            Spec: spec,
+            ContextUser: contextUser,
+            Provider: provider,
+            ArtifactID: ARTIFACT_ID,
+            SourceArtifactVersionID: VERSION_ID,
+            Prompt: 'Hero graphic',
+            PromptID: 'prompt-A',
+            ReferenceImages: [{ Data: Buffer.from('REF-1'), MimeType: 'image/png' }],
+            ActiveBrandKits: [],
+            ImageRunner: { RunImageGeneration: runGenSpy, RunImageEdit: runEditSpy },
+        });
+        const genRef2 = await ImageProductionEngine.Instance.GenerateOrEdit({
+            Spec: spec,
+            ContextUser: contextUser,
+            Provider: provider,
+            ArtifactID: ARTIFACT_ID,
+            SourceArtifactVersionID: VERSION_ID,
+            Prompt: 'Hero graphic',
+            PromptID: 'prompt-A',
+            ReferenceImages: [{ Data: Buffer.from('REF-2'), MimeType: 'image/png' }],
+            ActiveBrandKits: [],
+            ImageRunner: { RunImageGeneration: runGenSpy, RunImageEdit: runEditSpy },
+        });
+        const genPromptB = await ImageProductionEngine.Instance.GenerateOrEdit({
+            Spec: spec,
+            ContextUser: contextUser,
+            Provider: provider,
+            ArtifactID: ARTIFACT_ID,
+            SourceArtifactVersionID: VERSION_ID,
+            Prompt: 'Hero graphic',
+            PromptID: 'prompt-B',
+            ReferenceImages: [{ Data: Buffer.from('REF-2'), MimeType: 'image/png' }],
+            ActiveBrandKits: [],
+            ImageRunner: { RunImageGeneration: runGenSpy, RunImageEdit: runEditSpy },
+        });
+
+        expect(genRef1.Variants[0].InputDigest).not.toBe(genRef2.Variants[0].InputDigest);
+        expect(genRef2.Variants[0].InputDigest).not.toBe(genPromptB.Variants[0].InputDigest);
+        expect(runGenSpy).toHaveBeenCalledTimes(3);
+    });
+
+    it('detects magic bytes, parses PNG/JPEG/WebP/SVG dimensions, transcodes mismatched raster formats, and rejects raster output for SVG (F-5)', async () => {
+        // Pure dimension & magic-byte parsing verification across PNG, JPEG, WebP (VP8X/VP8L/VP8), SVG
+        const jpeg640x360 = createJpegWithDimensions(640, 360);
+        const vp8x800x450 = createWebpVp8xWithDimensions(800, 450);
+        const vp8l512x256 = createWebpVp8lWithDimensions(512, 256);
+        const vp8320x240 = createWebpVp8WithDimensions(320, 240);
+        const svg720x405 = Buffer.from('<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 720 405"><rect width="720" height="405"/></svg>', 'utf8');
+
+        expect(DetectImageFormatFromBytes(jpeg640x360)).toBe('jpeg');
+        expect(ParseImageDimensionsFromBytes(jpeg640x360)).toEqual({ Width: 640, Height: 360 });
+        expect(DetectImageFormatFromBytes(vp8x800x450)).toBe('webp');
+        expect(ParseImageDimensionsFromBytes(vp8x800x450)).toEqual({ Width: 800, Height: 450 });
+        expect(DetectImageDimensions(vp8l512x256, 'webp', '16:9')).toEqual({ Width: 512, Height: 256 });
+        expect(DetectImageDimensions(vp8320x240, 'webp', '16:9')).toEqual({ Width: 320, Height: 240 });
+        expect(DetectImageFormatFromBytes(svg720x405)).toBe('svg');
+        expect(DetectImageDimensions(svg720x405, 'svg', '16:9')).toEqual({ Width: 720, Height: 405 });
+
+        const renditions: MockRenditionRow[] = [];
+        const provider = buildMockProvider(renditions);
+
+        // Case 1: Provider returns JPEG bytes (format='jpeg') when PNG requested -> transcoder converts JPEG -> PNG
+        const jpegImgRes = new ImageGenerationResult(true, new Date(), new Date());
+        jpegImgRes.images = [{ data: jpeg640x360, format: 'jpeg' }];
+        const transcoderSpy = vi.fn(async (_bytes: Buffer, srcFmt: string, targetFmt: 'png' | 'webp') => {
+            expect(srcFmt).toBe('jpeg');
+            expect(targetFmt).toBe('png');
+            return createPngWithDimensions(640, 360);
+        });
+
+        const pngSpec = CreateImageMediaProjectSpec('img-f5-jpeg', 'JPEG Transcode', {
+            Objective: 'Test',
+            Audience: 'Team',
+            Subject: 'Photo',
+            StylePreset: 'photorealistic',
+            AspectRatio: '16:9',
+            OutputFormat: 'png',
+        });
+        const jpegToPng = await ImageProductionEngine.Instance.GenerateOrEdit({
+            Spec: pngSpec,
+            ContextUser: contextUser,
+            Provider: provider,
+            ArtifactID: ARTIFACT_ID,
+            SourceArtifactVersionID: VERSION_ID,
+            Prompt: 'Photo',
+            ActiveBrandKits: [],
+            ImageTranscoder: transcoderSpy,
+            ImageRunner: {
+                RunImageGeneration: vi.fn().mockResolvedValue({
+                    Success: true,
+                    ImageResult: jpegImgRes,
+                    PromptRunID: 'pr-jpeg',
+                    ModelID: 'm-gemini',
+                    ModelName: 'GeminiImage',
+                    DriverClass: 'GeminiImageGenerator',
+                    ExecutionTimeMS: 90,
+                }),
+                RunImageEdit: vi.fn(),
+            },
+        });
+        expect(jpegToPng.Success, jpegToPng.ErrorMessage).toBe(true);
+        expect(transcoderSpy).toHaveBeenCalledOnce();
+        expect(jpegToPng.Variants[0].Variant.Format).toBe('png');
+        expect(jpegToPng.Variants[0].Variant.Width).toBe(640);
+        expect(jpegToPng.Variants[0].Variant.Height).toBe(360);
+        // Stored bytes must be real PNG magic bytes, NEVER raw JPEG stored under .png!
+        const storedPngCall = mockStoreFile.mock.calls[0][0];
+        expect(DetectImageFormatFromBytes(storedPngCall.Content)).toBe('png');
+        expect(storedPngCall.MimeType).toBe('image/png');
+
+        // Case 2: Provider returns PNG when WebP requested -> transcoded to real WebP with parsed VP8X dimensions
+        mockStoreFile.mockClear();
+        const pngImgRes = new ImageGenerationResult(true, new Date(), new Date());
+        pngImgRes.images = [{ data: createPngWithDimensions(800, 450), format: 'png' }];
+        const webpSpec = CreateImageMediaProjectSpec('img-f5-webp', 'WebP Output', {
+            Objective: 'Test',
+            Audience: 'Team',
+            Subject: 'Banner',
+            StylePreset: 'editorial',
+            AspectRatio: '16:9',
+            OutputFormat: 'webp',
+        });
+        const pngToWebp = await ImageProductionEngine.Instance.GenerateOrEdit({
+            Spec: webpSpec,
+            ContextUser: contextUser,
+            Provider: provider,
+            ArtifactID: ARTIFACT_ID,
+            SourceArtifactVersionID: VERSION_ID,
+            Prompt: 'WebP banner',
+            ActiveBrandKits: [],
+            ImageTranscoder: vi.fn(async () => vp8x800x450),
+            ImageRunner: {
+                RunImageGeneration: vi.fn().mockResolvedValue({
+                    Success: true,
+                    ImageResult: pngImgRes,
+                    PromptRunID: 'pr-webp',
+                    ModelID: 'm-openai',
+                    ModelName: 'OpenAIImage',
+                    DriverClass: 'OpenAIImageGenerator',
+                    ExecutionTimeMS: 90,
+                }),
+                RunImageEdit: vi.fn(),
+            },
+        });
+        expect(pngToWebp.Success, pngToWebp.ErrorMessage).toBe(true);
+        expect(pngToWebp.Variants[0].Variant.Format).toBe('webp');
+        expect(pngToWebp.Variants[0].Variant.Width).toBe(800);
+        expect(pngToWebp.Variants[0].Variant.Height).toBe(450);
+        expect(DetectImageFormatFromBytes(mockStoreFile.mock.calls[0][0].Content)).toBe('webp');
+        expect(mockStoreFile.mock.calls[0][0].MimeType).toBe('image/webp');
+
+        // Case 3: Provider returns raster PNG when SVG requested -> explicit unsupported-format error & 0 uploads!
+        mockStoreFile.mockClear();
+        const svgSpec = CreateImageMediaProjectSpec('img-f5-svg', 'Vector SVG', {
+            Objective: 'Test',
+            Audience: 'Team',
+            Subject: 'Icon',
+            StylePreset: 'diagram-visual',
+            AspectRatio: '16:9',
+            OutputFormat: 'svg',
+        });
+        const rasterForSvg = await ImageProductionEngine.Instance.GenerateOrEdit({
+            Spec: svgSpec,
+            ContextUser: contextUser,
+            Provider: provider,
+            Prompt: 'Vector icon',
+            ActiveBrandKits: [],
+            ImageRunner: {
+                RunImageGeneration: vi.fn().mockResolvedValue({
+                    Success: true,
+                    ImageResult: pngImgRes,
+                    PromptRunID: 'pr-svg-fail',
+                    ModelID: 'm-openai',
+                    ModelName: 'OpenAIImage',
+                    DriverClass: 'OpenAIImageGenerator',
+                    ExecutionTimeMS: 90,
+                }),
+                RunImageEdit: vi.fn(),
+            },
+        });
+        expect(rasterForSvg.Success).toBe(false);
+        expect(rasterForSvg.ErrorMessage).toContain('OutputFormat "svg"');
+        expect(rasterForSvg.PromptRunID).toBe('pr-svg-fail');
+        expect(mockStoreFile).not.toHaveBeenCalled();
+
+        // Case 4: Provider returns real SVG bytes when SVG requested -> succeeds with parsed viewBox dimensions
+        const svgImgRes = new ImageGenerationResult(true, new Date(), new Date());
+        svgImgRes.images = [{ data: svg720x405, format: 'png' }]; // even if driver misreports format, magic bytes win!
+        const realSvgRes = await ImageProductionEngine.Instance.GenerateOrEdit({
+            Spec: svgSpec,
+            ContextUser: contextUser,
+            Provider: provider,
+            Prompt: 'Vector icon',
+            ActiveBrandKits: [],
+            ImageRunner: {
+                RunImageGeneration: vi.fn().mockResolvedValue({
+                    Success: true,
+                    ImageResult: svgImgRes,
+                    PromptRunID: 'pr-svg-ok',
+                    ModelID: 'm-svg',
+                    ModelName: 'SvgModel',
+                    DriverClass: 'SvgDriver',
+                    ExecutionTimeMS: 50,
+                }),
+                RunImageEdit: vi.fn(),
+            },
+        });
+        expect(realSvgRes.Success, realSvgRes.ErrorMessage).toBe(true);
+        expect(realSvgRes.Variants[0].Variant.Format).toBe('svg');
+        expect(realSvgRes.Variants[0].Variant.Width).toBe(720);
+        expect(realSvgRes.Variants[0].Variant.Height).toBe(405);
+        expect(mockStoreFile.mock.calls[0][0].MimeType).toBe('image/svg+xml');
+    });
+
+    it('resolves pinned BrandKitVersionID on request or spec and fails explicitly when pinned version does not exist (F-9)', async () => {
+        const provider = buildMockProvider([]);
+        const pngBytes = createPngWithDimensions(1024, 1024);
+        const imgRes = new ImageGenerationResult(true, new Date(), new Date());
+        imgRes.images = [{ data: pngBytes, format: 'png' }];
+        const runGenSpy = vi.fn().mockResolvedValue({
+            Success: true,
+            ImageResult: imgRes,
+            PromptRunID: 'pr-f9',
+            ModelID: 'm-1',
+            ModelName: 'GeminiImage',
+            DriverClass: 'GeminiImageGenerator',
+            ExecutionTimeMS: 80,
+        });
+
+        const kitV1 = {
+            ...makeBrandKitCandidate(KIT_A_ID, 'Acme Kit', '#112233'),
+            BrandKitVersion: { ID: KIT_VER_1_ID, VersionNumber: 1 },
+        };
+        const kitV2 = {
+            ...makeBrandKitCandidate(KIT_A_ID, 'Acme Kit', '#998877'),
+            BrandKitVersion: { ID: KIT_VER_2_ID, VersionNumber: 2 },
+        };
+
+        mockBrandKitEngine.Config.mockResolvedValue(undefined);
+        mockBrandKitEngine.BrandKits = [{ ID: KIT_A_ID, Name: 'Acme Kit' }];
+        mockBrandKitEngine.ResolveBrandKit.mockImplementation(
+            async (opts: { brandKitId?: string; brandKitVersionId?: string }) => {
+                if (opts.brandKitVersionId === KIT_VER_1_ID) return kitV1;
+                if (opts.brandKitVersionId === 'missing-ver') return null;
+                return kitV2;
+            },
+        );
+
+        // Spec pins BrandKitVersionID = first version -> MUST resolve version 1 (#112233) and NOT overwrite with latest version!
+        const specPinnedV1 = CreateImageMediaProjectSpec(
+            'img-f9-spec',
+            'Pinned V1',
+            {
+                Objective: 'Test',
+                Audience: 'Team',
+                Subject: 'Hero',
+                StylePreset: 'editorial',
+                AspectRatio: '1:1',
+                OutputFormat: 'png',
+            },
+            { BrandKitID: KIT_A_ID, BrandKitVersionID: KIT_VER_1_ID },
+        );
+
+        const resV1 = await ImageProductionEngine.Instance.GenerateOrEdit({
+            Spec: specPinnedV1,
+            ContextUser: contextUser,
+            Provider: provider,
+            Prompt: 'Hero visual',
+            ImageRunner: { RunImageGeneration: runGenSpy, RunImageEdit: vi.fn() },
+        });
+        expect(resV1.Success, resV1.ErrorMessage).toBe(true);
+        expect(mockBrandKitEngine.ResolveBrandKit).toHaveBeenCalledWith({
+            brandKitId: KIT_A_ID,
+            brandKitVersionId: KIT_VER_1_ID,
+        });
+        expect(runGenSpy.mock.calls[0][0].prompt.toLowerCase()).toContain('#112233');
+        expect(runGenSpy.mock.calls[0][0].prompt.toLowerCase()).not.toContain('#998877');
+        expect(resV1.Spec.BrandKitVersionID).toBe(KIT_VER_1_ID);
+
+        // Missing pinned version fails explicitly with 0 additional runner calls
+        const badRes = await ImageProductionEngine.Instance.GenerateOrEdit({
+            Spec: specPinnedV1,
+            ContextUser: contextUser,
+            Provider: provider,
+            Prompt: 'Hero visual',
+            BrandKitVersionID: 'missing-ver',
+            ImageRunner: { RunImageGeneration: runGenSpy, RunImageEdit: vi.fn() },
+        });
+        expect(badRes.Success).toBe(false);
+        expect(badRes.ErrorMessage).toContain('missing-ver');
+        expect(runGenSpy).toHaveBeenCalledTimes(1);
+    });
+
+    it('returns a structured failure preserving PromptRunID, cost, and variant 1 when variant 2 fails during persistence (F-11)', async () => {
+        const renditions: MockRenditionRow[] = [];
+        const provider = buildMockProvider(renditions);
+        const png1 = createPngWithDimensions(1024, 1024);
+        const png2 = createPngWithDimensions(1024, 1024);
+
+        const imgRes = new ImageGenerationResult(true, new Date(), new Date());
+        imgRes.images = [
+            { data: png1, format: 'png' },
+            { data: png2, format: 'png' },
+        ];
+        const usage = ModelUsage.ForMedia('Images', 0, 2);
+        usage.cost = 0.16;
+        imgRes.usage = usage;
+
+        // Variant 1 uploads cleanly; variant 2 throws a storage error!
+        mockStoreFile
+            .mockResolvedValueOnce(FILE_ID_1)
+            .mockRejectedValueOnce(new Error('S3 PutObject 503 on variant 2'));
+
+        const spec = CreateImageMediaProjectSpec('img-f11', 'Multi Variant', {
+            Objective: 'Test partial failure',
+            Audience: 'Team',
+            Subject: 'Gallery',
+            StylePreset: 'editorial',
+            AspectRatio: '1:1',
+            OutputFormat: 'png',
+        });
+
+        const result = await ImageProductionEngine.Instance.GenerateOrEdit({
+            Spec: spec,
+            ContextUser: contextUser,
+            Provider: provider,
+            ArtifactID: ARTIFACT_ID,
+            SourceArtifactVersionID: VERSION_ID,
+            Prompt: 'Two hero variants',
+            VariantCount: 2,
+            ActiveBrandKits: [],
+            ImageRunner: {
+                RunImageGeneration: vi.fn().mockResolvedValue({
+                    Success: true,
+                    ImageResult: imgRes,
+                    PromptRunID: 'pr-f11-partial',
+                    ModelID: 'm-gemini',
+                    ModelName: 'GeminiImage',
+                    DriverClass: 'GeminiImageGenerator',
+                    ExecutionTimeMS: 250,
+                }),
+                RunImageEdit: vi.fn(),
+            },
+        });
+
+        // Must NEVER throw; returns structured failure preserving PromptRunID, model, cost, and persisted variant 1!
+        expect(result.Success).toBe(false);
+        expect(result.ErrorMessage).toContain('S3 PutObject 503 on variant 2');
+        expect(result.PromptRunID).toBe('pr-f11-partial');
+        expect(result.ModelID).toBe('m-gemini');
+        expect(result.ModelName).toBe('GeminiImage');
+        expect(result.DriverClass).toBe('GeminiImageGenerator');
+        expect(result.ActualCost).toBeCloseTo(0.16, 4);
+        expect(result.Variants).toHaveLength(1);
+        expect(result.Variants[0].FileID).toBe(FILE_ID_1);
+        expect(result.Variants[0].RenditionID).toBe(RENDITION_ID_1);
+        expect(Object.keys(result.Spec.Image.VariantsById)).toHaveLength(1);
+
+        // Pre-runner edit source error also returns structured failure instead of throwing
+        mockReadStoredFileWithType.mockRejectedValueOnce(new Error('Storage read denied'));
+        const editFailSpec = CreateImageMediaProjectSpec('img-f11-edit', 'Bad Edit Src', {
+            Objective: 'Edit',
+            Audience: 'Team',
+            Subject: 'Edit',
+            StylePreset: 'editorial',
+            AspectRatio: '1:1',
+            OutputFormat: 'png',
+        });
+        editFailSpec.Image.VariantsById['var-1'] = {
+            VariantID: 'var-1',
+            IterationID: 'iter-0',
+            FileID: FILE_ID_1,
+            Width: 1024,
+            Height: 1024,
+            Format: 'png',
+            IsSelected: true,
+            IsPublished: false,
+        };
+        const runEditSpy = vi.fn();
+        const editErrResult = await ImageProductionEngine.Instance.GenerateOrEdit({
+            Spec: editFailSpec,
+            ContextUser: contextUser,
+            Provider: provider,
+            Prompt: 'Inpaint',
+            EditMode: 'inpaint',
+            SourceVariantID: 'var-1',
+            ActiveBrandKits: [],
+            ImageRunner: { RunImageGeneration: vi.fn(), RunImageEdit: runEditSpy },
+        });
+        expect(editErrResult.Success).toBe(false);
+        expect(editErrResult.ErrorMessage).toContain('Storage read denied');
+        expect(runEditSpy).not.toHaveBeenCalled();
+
+        // Mid-persistence cancellation sets Cancelled=true while preserving PromptRunID and variant 1
+        const controller = new AbortController();
+        mockStoreFile
+            .mockResolvedValueOnce(FILE_ID_2)
+            .mockImplementationOnce(async () => {
+                controller.abort();
+                throw new Error('Aborted during upload');
+            });
+        const cancelResult = await ImageProductionEngine.Instance.GenerateOrEdit({
+            Spec: spec,
+            ContextUser: contextUser,
+            Provider: provider,
+            Prompt: 'Cancel mid-save',
+            VariantCount: 2,
+            CancellationToken: controller.signal,
+            ActiveBrandKits: [],
+            ImageRunner: {
+                RunImageGeneration: vi.fn().mockResolvedValue({
+                    Success: true,
+                    ImageResult: imgRes,
+                    PromptRunID: 'pr-f11-cancel',
+                    ModelID: 'm-gemini',
+                    ModelName: 'GeminiImage',
+                    DriverClass: 'GeminiImageGenerator',
+                    ExecutionTimeMS: 180,
+                }),
+                RunImageEdit: vi.fn(),
+            },
+        });
+        expect(cancelResult.Success).toBe(false);
+        expect(cancelResult.Cancelled).toBe(true);
+        expect(cancelResult.PromptRunID).toBe('pr-f11-cancel');
+        expect(cancelResult.Variants).toHaveLength(1);
+    });
+
+    it('transcodes real JPEG->PNG and PNG->WebP via default CLI transcoder when ffmpeg/cwebp are available (F-5 real binaries)', async () => {
+        const ffmpegBin = ['/opt/homebrew/bin/ffmpeg', '/usr/local/bin/ffmpeg', '/usr/bin/ffmpeg'].find((p) => existsSync(p));
+        const cwebpBin = ['/opt/homebrew/bin/cwebp', '/usr/local/bin/cwebp', '/usr/bin/cwebp'].find((p) => existsSync(p));
+        if (!ffmpegBin || !cwebpBin) {
+            return;
+        }
+
+        // Synthesize a real 160x90 JPEG via ffmpeg
+        const realJpegBytes = execFileSync(ffmpegBin, [
+            '-v', 'error', '-f', 'lavfi', '-i', 'color=c=blue:s=160x90:d=1',
+            '-frames:v', '1', '-f', 'image2pipe', '-vcodec', 'mjpeg', 'pipe:1',
+        ]);
+        expect(DetectImageFormatFromBytes(realJpegBytes)).toBe('jpeg');
+        expect(ParseImageDimensionsFromBytes(realJpegBytes)).toEqual({ Width: 160, Height: 90 });
+
+        const provider = buildMockProvider([]);
+        const imgRes = new ImageGenerationResult(true, new Date(), new Date());
+        imgRes.images = [{ data: realJpegBytes, format: 'jpeg' }];
+
+        // 1. Real JPEG -> PNG default CLI transcode
+        const pngSpec = CreateImageMediaProjectSpec('img-f5-real-png', 'Real PNG', {
+            Objective: 'Test',
+            Audience: 'Team',
+            Subject: 'Test',
+            StylePreset: 'editorial',
+            AspectRatio: '16:9',
+            OutputFormat: 'png',
+        });
+        const pngRes = await ImageProductionEngine.Instance.GenerateOrEdit({
+            Spec: pngSpec,
+            ContextUser: contextUser,
+            Provider: provider,
+            Prompt: 'Real JPEG to PNG',
+            ActiveBrandKits: [],
+            ImageRunner: {
+                RunImageGeneration: vi.fn().mockResolvedValue({
+                    Success: true,
+                    ImageResult: imgRes,
+                    PromptRunID: 'pr-real-png',
+                    ModelID: 'm-1',
+                    ModelName: 'GeminiImage',
+                    DriverClass: 'GeminiImageGenerator',
+                    ExecutionTimeMS: 50,
+                }),
+                RunImageEdit: vi.fn(),
+            },
+        });
+        expect(pngRes.Success, pngRes.ErrorMessage).toBe(true);
+        expect(pngRes.Variants[0].Variant.Format).toBe('png');
+        expect(pngRes.Variants[0].Variant.Width).toBe(160);
+        expect(pngRes.Variants[0].Variant.Height).toBe(90);
+        expect(DetectImageFormatFromBytes(mockStoreFile.mock.calls[0][0].Content)).toBe('png');
+
+        // 2. Real JPEG -> WebP default CLI transcode (cwebp)
+        mockStoreFile.mockClear();
+        const webpSpec = CreateImageMediaProjectSpec('img-f5-real-webp', 'Real WebP', {
+            Objective: 'Test',
+            Audience: 'Team',
+            Subject: 'Test',
+            StylePreset: 'editorial',
+            AspectRatio: '16:9',
+            OutputFormat: 'webp',
+        });
+        const webpRes = await ImageProductionEngine.Instance.GenerateOrEdit({
+            Spec: webpSpec,
+            ContextUser: contextUser,
+            Provider: provider,
+            Prompt: 'Real JPEG to WebP',
+            ActiveBrandKits: [],
+            ImageRunner: {
+                RunImageGeneration: vi.fn().mockResolvedValue({
+                    Success: true,
+                    ImageResult: imgRes,
+                    PromptRunID: 'pr-real-webp',
+                    ModelID: 'm-1',
+                    ModelName: 'GeminiImage',
+                    DriverClass: 'GeminiImageGenerator',
+                    ExecutionTimeMS: 50,
+                }),
+                RunImageEdit: vi.fn(),
+            },
+        });
+        expect(webpRes.Success, webpRes.ErrorMessage).toBe(true);
+        expect(webpRes.Variants[0].Variant.Format).toBe('webp');
+        expect(webpRes.Variants[0].Variant.Width).toBe(160);
+        expect(webpRes.Variants[0].Variant.Height).toBe(90);
+        expect(DetectImageFormatFromBytes(mockStoreFile.mock.calls[0][0].Content)).toBe('webp');
     });
 });

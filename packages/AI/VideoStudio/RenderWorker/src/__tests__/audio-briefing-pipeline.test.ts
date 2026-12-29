@@ -244,6 +244,102 @@ describe('AudioBriefingRenderer & RenderStandaloneAudioBriefing (unit)', () => {
             await fs.rm(tmpDir, { recursive: true, force: true });
         }
     });
+
+    it('extends mix allocation when narration exceeds Plan.DurationSeconds so late speech is not truncated (F-8)', async () => {
+        const tmpDir = await fs.mkdtemp(path.join(os.tmpdir(), 'mj-audio-briefing-overflow-'));
+        try {
+            await fs.mkdir(path.join(tmpDir, 'audio'), { recursive: true });
+            const lineFrames = MIX_SAMPLE_RATE * 2;
+            const tone = new Float32Array(lineFrames);
+            for (let i = 0; i < lineFrames; i++) {
+                tone[i] = 0.4 * Math.sin((2 * Math.PI * 330 * i) / MIX_SAMPLE_RATE);
+            }
+            const wavBuf = EncodeWavFloat32([tone], lineFrames);
+            await fs.writeFile(path.join(tmpDir, 'audio/late-line.wav'), wavBuf);
+
+            const mockFfmpeg: FfmpegRunner = async (args) => {
+                const filterIdx = args.indexOf('-af');
+                const filterVal = filterIdx >= 0 ? args[filterIdx + 1] ?? '' : '';
+                if (filterVal.includes('print_format=json')) {
+                    return {
+                        Stdout: Buffer.alloc(0),
+                        Stderr: JSON.stringify({
+                            input_i: '-18.0',
+                            input_tp: '-2.0',
+                            input_lra: '5.0',
+                            input_thresh: '-28.0',
+                            target_offset: '0.0',
+                        }),
+                    };
+                }
+                if (filterVal.includes('ebur128')) {
+                    return {
+                        Stdout: Buffer.alloc(0),
+                        Stderr: [
+                            'Summary:',
+                            '  Integrated loudness:',
+                            '    I:         -16.0 LUFS',
+                            '    LRA:         5.0 LU',
+                            '  True peak:',
+                            '    Peak:       -2.0 dBFS',
+                            '[Parsed_astats_1] Overall',
+                            'Peak level dB: -2.0',
+                            'Peak count: 0',
+                        ].join('\n'),
+                    };
+                }
+                if (filterVal.includes('silencedetect')) {
+                    return { Stdout: Buffer.alloc(0), Stderr: '' };
+                }
+                if (args.includes('pipe:1')) {
+                    const inputIdx = args.indexOf('-i');
+                    const inputFile = inputIdx >= 0 ? args[inputIdx + 1] ?? '' : '';
+                    if (inputFile.endsWith('late-line.wav')) {
+                        // Return raw mono float32 PCM for the 2s narration clip
+                        return { Stdout: Buffer.from(tone.buffer, tone.byteOffset, tone.byteLength), Stderr: '' };
+                    }
+                    // Force delivered decode fallback to mixed stereo so we inspect the mixed stereo length & energy directly
+                    throw new Error('decode-fallback-to-mixed');
+                }
+                const outPath = args[args.length - 1]!;
+                await fs.writeFile(outPath, Buffer.from('FAKE-WAV'));
+                return { Stdout: Buffer.alloc(0), Stderr: '' };
+            };
+
+            // Plan says DurationSeconds=4, but narration spans 4.0s..6.0s
+            const plan = buildSamplePlan({
+                DurationSeconds: 4,
+                Music: undefined,
+                Sfx: [],
+                Narration: [
+                    {
+                        Key: 'late-line',
+                        BeatKey: 'beat-2',
+                        Src: 'audio/late-line.wav',
+                        StartSeconds: 4.0,
+                        DurationSeconds: 2.0,
+                        Text: 'Late speech must not be truncated.',
+                    },
+                ],
+            });
+
+            const res = await RenderStandaloneAudioBriefing({
+                Ffmpeg: mockFfmpeg,
+                RootDir: tmpDir,
+                Plan: plan,
+                OutputFormat: 'wav',
+                PeakBinCount: 6,
+            });
+
+            expect(res.DurationSeconds).toBeCloseTo(6, 2);
+            expect(res.WaveformPeaks?.DurationSeconds).toBeCloseTo(6, 2);
+            // Bins 0..3 cover 0..4s (silent), bins 4..5 cover 4..6s (active speech!)
+            expect(res.WaveformPeaks!.Peaks[4]).toBeGreaterThan(0.3);
+            expect(res.WaveformPeaks!.Peaks[5]).toBeGreaterThan(0.3);
+        } finally {
+            await fs.rm(tmpDir, { recursive: true, force: true });
+        }
+    });
 });
 
 describe.skipIf(!HAS_REAL_FFMPEG)('RenderStandaloneAudioBriefing (real FFmpeg, zero Chromium)', () => {
@@ -311,5 +407,41 @@ describe.skipIf(!HAS_REAL_FFMPEG)('RenderStandaloneAudioBriefing (real FFmpeg, z
         expect(wavRes.MimeType).toBe('audio/wav');
         expect(wavRes.AudioBytes.subarray(0, 4).toString('ascii')).toBe('RIFF');
         expect(Math.abs((wavRes.Report.Measurements.IntegratedLufs ?? 0) - -16)).toBeLessThanOrEqual(1.5);
+
+        // F-8 real FFmpeg check: narration extends past Plan.DurationSeconds (3s nominal, line ends at 5s)
+        const overflowPlan = buildSamplePlan({
+            DurationSeconds: 3,
+            Music: undefined,
+            Sfx: [],
+            Narration: [
+                {
+                    Key: 'line-2',
+                    BeatKey: 'beat-2',
+                    Src: 'audio/line-2.wav',
+                    StartSeconds: 3.0,
+                    DurationSeconds: 2.0,
+                    Text: 'Delivered audio extends cleanly past Plan.DurationSeconds.',
+                },
+            ],
+        });
+        const overflowRes = await RenderStandaloneAudioBriefing({
+            Ffmpeg: ffmpeg,
+            RootDir: workRoot,
+            WorkDir: path.join(workRoot, 'out-overflow-wav'),
+            Plan: overflowPlan,
+            OutputFormat: 'wav',
+            PeakBinCount: 10,
+        });
+        const probedDuration = Number(
+            execFileSync(FFPROBE_BIN!, [
+                '-v', 'error', '-show_entries', 'format=duration', '-of', 'csv=p=0', overflowRes.OutputPath,
+            ])
+                .toString()
+                .trim(),
+        );
+        expect(probedDuration).toBeGreaterThanOrEqual(4.95);
+        expect(overflowRes.DurationSeconds).toBeCloseTo(probedDuration, 1);
+        // Late bins (3..5s = bins 6..9) carry non-silent speech energy
+        expect(overflowRes.WaveformPeaks!.Peaks.slice(6).some((p) => p > 0.1)).toBe(true);
     }, 60_000);
 });

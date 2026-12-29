@@ -17,7 +17,7 @@
  * @module @memberjunction/ai-agents
  */
 
-import { createHash, randomUUID } from 'node:crypto';
+import { randomUUID } from 'node:crypto';
 import type { IMetadataProvider, UserInfo } from '@memberjunction/core';
 import { GetGlobalObjectStore, IsValidUUID, RegisterClass, UUIDsEqual } from '@memberjunction/global';
 import {
@@ -29,13 +29,8 @@ import {
     type ArtifactToolResult,
 } from '@memberjunction/ai-core-plus';
 import {
-    CompareOrderKeys,
     ComputeMediaMasterTimeline,
-    ContainsProhibitedMediaDataUri,
-    ContainsProhibitedRawHtmlBlob,
-    GenerateOrderKeyBetween,
     ResolveMediaBrandKitPolicy,
-    SortByOrderKey,
     ValidateMediaImageRegionAnchor,
     ValidateMediaProjectSpec,
     type ImageAspectRatio,
@@ -45,7 +40,6 @@ import {
     type ImageOutputFormat,
     type ImageRegionAnnotation,
     type ImageStylePreset,
-    type MediaBeatSlotDefinition,
     type MediaBeatSlotValue,
     type MediaBeatSlotValueMap,
     type MediaBeatSpec,
@@ -56,6 +50,21 @@ import {
     type MediaSlottedBeatModuleSpec,
     type MediaVideoFormat,
 } from '@memberjunction/artifacts-core';
+import {
+    CheckMediaOptimisticRevision,
+    ComputeMediaContentHash,
+    EnsureMediaEditAuthorized,
+    FinalizeValidatedMediaMutation,
+    MEDIA_TOOL_DEFINITIONS,
+    ParseMediaProjectSpecContent,
+    ReadMediaToolInteger,
+    ReadMediaToolNumber,
+    ReadMediaToolPlainRecord,
+    ReadMediaToolString,
+    ReadMediaToolStringArray,
+    ResolveMediaOrderKeyBetweenIds,
+    ValidateMediaSlotValueAgainstSchema,
+} from './media-tool-helpers';
 
 const GLOBAL_KEY_MEDIA_TOOL_RUNTIME_HOST = '__MJ_MEDIA_TOOL_RUNTIME_HOST__';
 
@@ -77,17 +86,21 @@ export interface MediaRenditionToolRequest {
 export interface MediaRenditionToolResult {
     Queued: boolean;
     RenditionID?: string;
+    FileID?: string;
     Status: string;
     RecipeKey?: string;
     EstimatedCost?: number;
     Message: string;
     BrandKitSelectionRequired?: boolean;
     BrandKitCandidates?: Array<{ ID: string; Name: string }>;
+    /** Optional updated collaborative spec (e.g. appended image variants or rendition refs). */
+    UpdatedSpec?: MediaProjectSpec;
 }
 
 /** Lookup request passed to {@link IMediaToolRuntimeHost.ResolveBrandKits}. */
 export interface MediaBrandKitLookupRequest {
     BrandKitID?: string;
+    BrandKitVersionID?: string;
     CompanyID?: string;
     ContextUser: UserInfo;
     Provider: IMetadataProvider;
@@ -150,165 +163,18 @@ const VALID_IMAGE_OUTPUT_FORMATS = new Set<ImageOutputFormat>(['png', 'webp', 's
 const VALID_IMAGE_EDIT_MODES = new Set<ImageEditMode>(['generate', 'variation', 'inpaint', 'restyle']);
 const VALID_VIDEO_FORMATS = new Set<MediaVideoFormat>(['16:9', '9:16', '1:1']);
 
-function readString(val: ArtifactJsonValue | undefined): string | undefined {
-    return typeof val === 'string' && val.trim().length > 0 ? val.trim() : undefined;
-}
-
-function readNumber(val: ArtifactJsonValue | undefined): number | undefined {
-    return typeof val === 'number' && Number.isFinite(val) ? val : undefined;
-}
-
-function readInteger(val: ArtifactJsonValue | undefined): number | undefined {
-    return typeof val === 'number' && Number.isInteger(val) ? val : undefined;
-}
-
-function readStringArray(val: ArtifactJsonValue | undefined): string[] | undefined {
-    if (!Array.isArray(val)) return undefined;
-    return val.filter((item): item is string => typeof item === 'string');
-}
-
-function readPlainRecord(val: ArtifactJsonValue | undefined): Record<string, ArtifactJsonValue | undefined> | undefined {
-    if (val !== null && typeof val === 'object' && !Array.isArray(val)) {
-        return val as Record<string, ArtifactJsonValue | undefined>;
-    }
-    return undefined;
-}
-
-function parseMediaProjectSpec(content: string | Buffer): MediaProjectSpec {
-    const raw = typeof content === 'string' ? content : content.toString('utf8');
-    let parsed: unknown;
-    try {
-        parsed = JSON.parse(raw);
-    } catch {
-        throw new Error('Invalid Media artifact JSON: failed to parse MediaProjectSpec.');
-    }
-    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
-        throw new Error('Media artifact content must be a JSON object.');
-    }
-    const spec = parsed as Record<string, unknown>;
-    if (spec.MediaKind !== 'image' && spec.MediaKind !== 'video' && spec.MediaKind !== 'audio') {
-        throw new Error(
-            `Expected a unified MediaProjectSpec with MediaKind "image", "video", or "audio" (received "${String(spec.MediaKind)}").`,
-        );
-    }
-    return parsed as MediaProjectSpec;
-}
-
-function computeContentHash(content: string): string {
-    return createHash('sha256').update(content, 'utf8').digest('hex').slice(0, 16);
-}
-
-function ensureEditAuthorized(toolName: string, context?: ArtifactToolExecutionContext): string | null {
-    if (!context) {
-        return null;
-    }
-    if (context.artifactId && !context.contextUser?.ID) {
-        return `Authenticated user context is required to invoke "${toolName}" on a persisted Media artifact.`;
-    }
-    if (context.isEditor === false) {
-        return `Permission denied: edit access is required to invoke "${toolName}".`;
-    }
-    return null;
-}
-
-function checkOptimisticRevision(
-    input: ArtifactToolArgs,
-    rawContent: string,
-): string | null {
-    const expected = readString(input.expectedRevisionHash);
-    if (!expected) {
-        return null;
-    }
-    const actual = computeContentHash(rawContent);
-    if (expected !== actual) {
-        return `Revision conflict: expectedRevisionHash "${expected}" does not match current revision "${actual}". Re-read with get_media_project and retry.`;
-    }
-    return null;
-}
-
-function resolveOrderKeyBetweenIds<T extends { OrderKey: string; DeletedAt?: string | null }>(
-    itemsById: Record<string, T>,
-    idSelector: (item: T) => string,
-    afterId?: string,
-    beforeId?: string,
-    existingOrderKey?: string,
-): string {
-    if (!afterId && !beforeId && existingOrderKey) {
-        return existingOrderKey;
-    }
-    const active = SortByOrderKey(
-        Object.values(itemsById).filter((item) => item && !item.DeletedAt),
-        (a, b) => CompareOrderKeys(idSelector(a), idSelector(b)),
-    );
-    if (afterId || beforeId) {
-        const afterItem = afterId ? itemsById[afterId] : undefined;
-        const beforeItem = beforeId ? itemsById[beforeId] : undefined;
-        return GenerateOrderKeyBetween(afterItem?.OrderKey ?? null, beforeItem?.OrderKey ?? null);
-    }
-    const last = active.length > 0 ? active[active.length - 1] : undefined;
-    return GenerateOrderKeyBetween(last?.OrderKey ?? null, null);
-}
-
-function validateSlotValueAgainstSchema(
-    def: MediaBeatSlotDefinition,
-    value: MediaBeatSlotValue,
-): string | null {
-    if (typeof value === 'string') {
-        if (ContainsProhibitedMediaDataUri(value)) {
-            return `Slot "${def.Key}" cannot contain inline base64 media data URIs.`;
-        }
-        if (ContainsProhibitedRawHtmlBlob(value)) {
-            return `Slot "${def.Key}" cannot contain raw HTML/SVG markup.`;
-        }
-    }
-    if (def.Type === 'text' || def.Type === 'color' || def.Type === 'asset' || def.Type === 'data-binding') {
-        if (typeof value !== 'string') return `Slot "${def.Key}" expects a string (${def.Type}).`;
-        if (def.Type === 'text' && typeof def.MaxLength === 'number' && value.length > def.MaxLength) {
-            return `Slot "${def.Key}" exceeds MaxLength (${def.MaxLength}).`;
-        }
-        return null;
-    }
-    if (def.Type === 'number') {
-        if (typeof value !== 'number' || !Number.isFinite(value)) return `Slot "${def.Key}" expects a finite number.`;
-        if (typeof def.Min === 'number' && value < def.Min) return `Slot "${def.Key}" is below Min (${def.Min}).`;
-        if (typeof def.Max === 'number' && value > def.Max) return `Slot "${def.Key}" exceeds Max (${def.Max}).`;
-        return null;
-    }
-    if (def.Type === 'boolean') {
-        return typeof value === 'boolean' ? null : `Slot "${def.Key}" expects a boolean.`;
-    }
-    if (def.Type === 'enum') {
-        const allowed = def.AllowedValues ?? [];
-        if ((typeof value !== 'string' && typeof value !== 'number') || (allowed.length > 0 && !allowed.includes(value))) {
-            return `Slot "${def.Key}" value "${String(value)}" is not in AllowedValues.`;
-        }
-    }
-    return null;
-}
-
-function finalizeValidatedMutation(
-    spec: MediaProjectSpec,
-    extra: Record<string, ArtifactJsonValue | object | undefined>,
-): ArtifactToolResult {
-    spec.UpdatedAt = new Date().toISOString();
-    const validation = ValidateMediaProjectSpec(spec);
-    if (!validation.Valid) {
-        return {
-            success: false,
-            data: { validationErrors: validation.Errors },
-            errorMessage: `MediaProjectSpec validation failed: ${validation.Errors.map((e) => `${e.Path}: ${e.Message}`).join('; ')}`,
-        };
-    }
-    const updatedContent = JSON.stringify(spec, null, 2);
-    return {
-        success: true,
-        data: {
-            ...extra,
-            updatedContent,
-            revisionHash: computeContentHash(updatedContent),
-        },
-    };
-}
+const readString = ReadMediaToolString;
+const readNumber = ReadMediaToolNumber;
+const readInteger = ReadMediaToolInteger;
+const readStringArray = ReadMediaToolStringArray;
+const readPlainRecord = ReadMediaToolPlainRecord;
+const parseMediaProjectSpec = ParseMediaProjectSpecContent;
+const computeContentHash = ComputeMediaContentHash;
+const ensureEditAuthorized = EnsureMediaEditAuthorized;
+const checkOptimisticRevision = CheckMediaOptimisticRevision;
+const resolveOrderKeyBetweenIds = ResolveMediaOrderKeyBetweenIds;
+const validateSlotValueAgainstSchema = ValidateMediaSlotValueAgainstSchema;
+const finalizeValidatedMutation = FinalizeValidatedMediaMutation;
 
 /**
  * Semantic tool library for `Media`, `Image Production`, `Video Production`, and `Audio Production`
@@ -325,175 +191,7 @@ export class MediaToolLibrary extends BaseArtifactToolLibrary {
     }
 
     protected override getSubclassToolList(): ArtifactToolDefinition[] {
-        return [
-            {
-                name: 'get_media_project',
-                description:
-                    'Passive read returning the structured MediaProjectSpec summary, Brand Kit metadata, derived timeline (for Video/Audio), or iterations/variants/annotations (for Image). Never triggers paid rendering, TTS, or image generation.',
-                inputSchema: { type: 'object', properties: {} },
-            },
-            {
-                name: 'set_brief',
-                description:
-                    'Updates the project Title and modality-specific creative/production brief (Image.CreativeBrief, Video.Brief, or Audio.Brief). Does not trigger rendering or generation.',
-                inputSchema: {
-                    type: 'object',
-                    properties: {
-                        title: { type: 'string', description: 'Optional updated project title.' },
-                        brief: { type: 'object', description: 'Partial modality brief fields to merge.' },
-                        expectedRevisionHash: { type: 'string', description: 'Optional optimistic concurrency revision hash.' },
-                    },
-                },
-            },
-            {
-                name: 'upsert_beat',
-                description:
-                    'Inserts or updates a narrative beat/chapter in a Video or Audio production using fractional OrderKey and integer tick duration. Does not trigger rendering or TTS.',
-                inputSchema: {
-                    type: 'object',
-                    properties: {
-                        beatId: { type: 'string', description: 'Stable BeatID (generated when omitted).' },
-                        label: { type: 'string', description: 'Human-readable beat or chapter label.' },
-                        durationTicks: { type: 'integer', minimum: 0, description: 'Nominal duration in integer ticks (1000 ticks = 1 second).' },
-                        afterBeatId: { type: 'string', description: 'Optional neighbor BeatID to position this beat after.' },
-                        beforeBeatId: { type: 'string', description: 'Optional neighbor BeatID to position this beat before.' },
-                        purpose: { type: 'string' },
-                        onScreenText: { type: 'array', items: { type: 'string' } },
-                        slotModuleId: { type: 'string' },
-                        notes: { type: 'string' },
-                        deletedAt: { type: ['string', 'null'] },
-                        expectedRevisionHash: { type: 'string' },
-                    },
-                },
-            },
-            {
-                name: 'update_beat_slots',
-                description:
-                    'Updates typed editable SlotValues on a Video Production beat slotted module (MJVideo.OnFrame) without invoking LLMs or triggering paid rendering.',
-                inputSchema: {
-                    type: 'object',
-                    properties: {
-                        beatId: { type: 'string', description: 'Target BeatID owning the slotted module.' },
-                        moduleId: { type: 'string', description: 'Optional explicit SlottedModulesById key.' },
-                        slotValues: { type: 'object', description: 'Map of slot keys to updated typed values.' },
-                        expectedRevisionHash: { type: 'string' },
-                    },
-                    required: ['slotValues'],
-                },
-            },
-            {
-                name: 'set_narration_line',
-                description:
-                    'Creates or updates a spoken narration line on a Video or Audio production timeline. Strictly passive text/timing update — never invokes paid TTS.',
-                inputSchema: {
-                    type: 'object',
-                    properties: {
-                        lineId: { type: 'string', description: 'Stable LineID (generated when omitted).' },
-                        beatId: { type: 'string', description: 'Owning BeatID on the timeline.' },
-                        text: { type: 'string', description: 'Display/script text for the narration line.' },
-                        speakerId: { type: 'string' },
-                        spokenText: { type: 'string' },
-                        durationTicks: { type: 'integer', minimum: 0 },
-                        pauseBeforeTicks: { type: 'integer', minimum: 0 },
-                        pauseAfterTicks: { type: 'integer', minimum: 0 },
-                        afterLineId: { type: 'string' },
-                        beforeLineId: { type: 'string' },
-                        deletedAt: { type: ['string', 'null'] },
-                        expectedRevisionHash: { type: 'string' },
-                    },
-                    required: ['beatId', 'text'],
-                },
-            },
-            {
-                name: 'propose_image_iteration',
-                description:
-                    'Records a planned image generation or edit prompt iteration in Image.IterationsById without executing paid image generation. Call request_rendition explicitly to render.',
-                inputSchema: {
-                    type: 'object',
-                    properties: {
-                        iterationId: { type: 'string' },
-                        parentIterationId: { type: ['string', 'null'] },
-                        prompt: { type: 'string', description: 'Image generation or edit prompt.' },
-                        editMode: { type: 'string', enum: ['generate', 'variation', 'inpaint', 'restyle'] },
-                        sourceVariantId: { type: 'string' },
-                        maskFileId: { type: 'string' },
-                        modelName: { type: 'string' },
-                        expectedRevisionHash: { type: 'string' },
-                    },
-                    required: ['prompt'],
-                },
-            },
-            {
-                name: 'select_image_variant',
-                description:
-                    'Marks a generated Image Production variant as the active selection (`IsSelected = true`) and optionally records review notes or label. Never triggers paid generation or publishing.',
-                inputSchema: {
-                    type: 'object',
-                    properties: {
-                        variantId: { type: 'string', description: 'Target active VariantID in Image.VariantsById.' },
-                        label: { type: 'string' },
-                        reviewNotes: { type: 'string' },
-                        expectedRevisionHash: { type: 'string' },
-                    },
-                    required: ['variantId'],
-                },
-            },
-            {
-                name: 'set_brand_kit',
-                description:
-                    'Pins or clears the BrandKitID (and optional BrandKitVersionID / BrandConstraints) on the Media production.',
-                inputSchema: {
-                    type: 'object',
-                    properties: {
-                        brandKitId: { type: ['string', 'null'], description: 'MJ: Brand Kits UUID to pin, or null to clear.' },
-                        brandKitVersionId: { type: ['string', 'null'] },
-                        brandConstraints: { type: 'object' },
-                        expectedRevisionHash: { type: 'string' },
-                    },
-                    required: ['brandKitId'],
-                },
-            },
-            {
-                name: 'add_region_annotation',
-                description:
-                    'Pins a normalized [0..1] region annotation (point or bounding box) onto an active Image Production variant for visual review or @Agent feedback.',
-                inputSchema: {
-                    type: 'object',
-                    properties: {
-                        annotationId: { type: 'string' },
-                        variantId: { type: 'string' },
-                        x: { type: 'number', minimum: 0, maximum: 1 },
-                        y: { type: 'number', minimum: 0, maximum: 1 },
-                        width: { type: 'number', minimum: 0, maximum: 1 },
-                        height: { type: 'number', minimum: 0, maximum: 1 },
-                        label: { type: 'string' },
-                        note: { type: 'string' },
-                        expectedRevisionHash: { type: 'string' },
-                    },
-                    required: ['variantId', 'x', 'y'],
-                },
-            },
-            {
-                name: 'request_rendition',
-                description:
-                    'Explicitly requests a paid rendition (Image generation/edit, Video render, or Audio briefing export) through the registered Media runtime host after validating the spec and Brand Kit policy.',
-                inputSchema: {
-                    type: 'object',
-                    properties: {
-                        recipeKey: { type: 'string', description: 'Optional target recipe key (e.g. image-16x9-png, video-16x9-final, audio-mp3-briefing).' },
-                        format: { type: 'string', description: 'Optional output format override (png, webp, svg, mp4, mp3, wav).' },
-                        variantCount: { type: 'integer', minimum: 1, maximum: 4 },
-                        iterationId: { type: 'string' },
-                    },
-                },
-            },
-            {
-                name: 'validate_media_project',
-                description:
-                    'Passive read validating the MediaProjectSpec against schema, 512 KiB size cap, zero-base64/zero-HTML rules, fractional OrderKeys, and Phase 1 audio duration bounds. Never triggers paid rendering.',
-                inputSchema: { type: 'object', properties: {} },
-            },
-        ];
+        return [...MEDIA_TOOL_DEFINITIONS];
     }
 
     protected override async invokeSubclassTool(
@@ -995,11 +693,12 @@ export class MediaToolLibrary extends BaseArtifactToolLibrary {
             }
         }
 
+        const kitChanged = !spec.BrandKitID || !UUIDsEqual(spec.BrandKitID, brandKitId);
         spec.BrandKitID = brandKitId;
         const versionId = input.brandKitVersionId === null ? undefined : readString(input.brandKitVersionId);
         if (versionId) {
             spec.BrandKitVersionID = versionId;
-        } else if (input.brandKitVersionId === null) {
+        } else if (input.brandKitVersionId === null || kitChanged) {
             delete spec.BrandKitVersionID;
         }
 
@@ -1110,6 +809,7 @@ export class MediaToolLibrary extends BaseArtifactToolLibrary {
         if (host.ResolveBrandKits) {
             const activeKits = await host.ResolveBrandKits({
                 BrandKitID: spec.BrandKitID,
+                ...(spec.BrandKitVersionID ? { BrandKitVersionID: spec.BrandKitVersionID } : {}),
                 ContextUser: context.contextUser,
                 Provider: context.provider,
             });
@@ -1144,9 +844,25 @@ export class MediaToolLibrary extends BaseArtifactToolLibrary {
             AgentName: context.agentName,
         });
 
+        const { UpdatedSpec, ...receipt } = outcome;
+        if (UpdatedSpec) {
+            const updatedValidation = ValidateMediaProjectSpec(UpdatedSpec);
+            if (updatedValidation.Valid) {
+                const updatedContent = JSON.stringify(UpdatedSpec, null, 2);
+                return {
+                    success: true,
+                    data: {
+                        ...receipt,
+                        updatedContent,
+                        revisionHash: computeContentHash(updatedContent),
+                    },
+                };
+            }
+        }
+
         return {
             success: true,
-            data: outcome,
+            data: receipt,
         };
     }
 }

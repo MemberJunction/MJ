@@ -5,18 +5,28 @@
  * Image Productions automatically inherit provider failover (`GeminiImage`, `OpenAIImage`,
  * `FLUXImageGenerator`), `MJ: AI Prompt Runs` cost accounting, and cancellation while enforcing:
  * - {@link ResolveMediaBrandKitPolicy} (1 active → auto-apply; >1 unpinned → structured
- *   `BrandKitSelectionRequired` without spending; 0 → WCAG AA neutral editorial fallback)
- * - Brand Kit palette, typography, logo, and `NeverInvent` prompt guardrails
+ *   `BrandKitSelectionRequired` without spending; 0 → WCAG AA neutral editorial fallback;
+ *   Brand Kit load/resolution failures fail closed with zero model calls)
+ * - Brand Kit palette, typography, logo, `NeverInvent`, `AvoidSubjects`, and `AllowSyntheticPeople`
+ *   guardrails in both negative AND positive prompt instructions across generate and edit modes
+ * - Magic-byte format detection, real pixel dimension parsing (PNG, JPEG, WebP VP8/VP8L/VP8X,
+ *   GIF, SVG), and faithful transcoding to the requested output format (or explicit failure)
  * - Direct upload of rendered PNG/WebP/SVG bytes to `MJ: Files` via `FileStorageEngine` / `StoreFile`
  *   (strictly ZERO base64 blobs in SQL or `MediaProjectSpec`)
- * - Deterministic SHA-256 `InputDigest` and idempotent upsert of `MJ: Artifact Renditions`
+ * - Deterministic SHA-256 `InputDigest` (including source/mask/reference hashes and `PromptID`)
+ *   and idempotent upsert of `MJ: Artifact Renditions`
  * - Sidecar file linking via `MJ: File Entity Record Links`
- * - Collaborative updates to `Image.IterationsById`, `Image.VariantsById`, and `RenditionsById`
+ * - Structured non-throwing failures preserving `PromptRunID`, cost, and already-persisted variants
  *
  * @module @memberjunction/video-studio
  */
 
+import { execFile } from 'node:child_process';
 import { createHash, randomUUID } from 'node:crypto';
+import { existsSync } from 'node:fs';
+import * as fs from 'node:fs/promises';
+import * as os from 'node:os';
+import * as path from 'node:path';
 import type {
     AIAPIKey,
     AICredentialScope,
@@ -70,6 +80,23 @@ import {
 /** Maximum number of image variants generated in a single turn. */
 export const MAX_IMAGE_VARIANTS_PER_TURN = 4; // Caps single-turn fan-out spend while supporting multi-variant galleries
 
+/** Subprocess stdout/stderr cap for raster image transcoding CLI invocations (16 MiB). */
+const TRANSCODE_MAX_BUFFER_BYTES = 16 * 1024 * 1024; // Bounds CLI process buffer when invoking ffmpeg/cwebp
+
+/** Default WebP quality parameter passed to `cwebp` / `ffmpeg libwebp`. */
+const DEFAULT_WEBP_QUALITY = 92; // High visual fidelity for WebP image renditions
+
+/** Image format detected directly from magic bytes or reported provider format. */
+export type DetectedImageFormat = 'png' | 'webp' | 'svg' | 'jpeg' | 'gif' | 'unknown';
+
+/** Optional raster image transcoder callback used when provider output format differs from requested format. */
+export type ImageTranscoderFn = (
+    bytes: Buffer,
+    sourceFormat: DetectedImageFormat,
+    targetFormat: 'png' | 'webp',
+    signal?: AbortSignal,
+) => Promise<Buffer>;
+
 const DEFAULT_FALLBACK_DIMENSIONS: Readonly<Record<ImageAspectRatio, { Width: number; Height: number }>> = {
     '16:9': { Width: 1536, Height: 864 },
     '1:1': { Width: 1024, Height: 1024 },
@@ -108,9 +135,16 @@ export interface ImageRenditionDigestInput {
     OutputFormat: ImageOutputFormat;
     EditMode: ImageEditMode;
     SourceVariantID?: string;
+    /** SHA-256 hex hash of the effective source image bytes (edit modes / raw SourceImage). */
+    SourceImageHash?: string;
     MaskFileID?: string;
+    /** SHA-256 hex hash of the effective mask image bytes (`MaskImage` or loaded `MaskFileID`). */
+    MaskImageHash?: string;
+    /** Ordered SHA-256 hex hashes of `ReferenceImages` content/URLs. */
+    ReferenceImageHashes?: string[];
     BrandKitID?: string;
     BrandKitVersionID?: string;
+    PromptID?: string;
     ModelID?: string;
     Seed?: number;
     VariantIndex?: number;
@@ -164,7 +198,7 @@ export interface ImageProductionRequest {
     ActiveBrandKits?: ReadonlyArray<MediaBrandKitCandidate>;
     /** Number of variants to produce (`1..4`, defaults to `1`). */
     VariantCount?: number;
-    /** Optional deterministic seed recorded in `InputDigest` and variant provenance. */
+    /** Optional deterministic seed forwarded to `ImageGenerationParams.seed` and recorded in `InputDigest`. */
     Seed?: number;
     /** Optional explicit `MJ: AI Models` ID pin (leave unset for prompt-bound provider failover). */
     ModelID?: string;
@@ -198,6 +232,8 @@ export interface ImageProductionRequest {
     ForceRegenerate?: boolean;
     /** Optional custom runner override (defaults to `new AIImageGenerationRunner()`). */
     ImageRunner?: Pick<AIImageGenerationRunner, 'RunImageGeneration' | 'RunImageEdit'>;
+    /** Optional custom raster transcoder override (defaults to CLI `ffmpeg` / `cwebp`). */
+    ImageTranscoder?: ImageTranscoderFn;
 }
 
 /** Per-variant persistence summary returned by {@link ImageProductionEngine.GenerateOrEdit}. */
@@ -227,7 +263,7 @@ export interface ImageProductionResult {
     Cancelled?: boolean;
     /** Updated immutable copy of `MediaProjectSpec` with `IterationsById`, `VariantsById`, and `RenditionsById`. */
     Spec: ImageMediaProjectSpec;
-    /** Newly created `ImageIterationSpec` when generation or cache reuse succeeded. */
+    /** Newly created `ImageIterationSpec` when generation or cache reuse succeeded (or partially persisted). */
     Iteration?: ImageIterationSpec;
     /** Produced or cache-reused image variants with storage + rendition pointers. */
     Variants: ProducedImageVariantSummary[];
@@ -259,6 +295,13 @@ interface ExistingRenditionProjection {
     EvidenceJSON?: string | null;
 }
 
+type BrandKitLoadOutcome = {
+    Success: boolean;
+    Candidates?: MediaBrandKitCandidate[];
+    ResolvedPinnedKitID?: string;
+    ErrorMessage?: string;
+};
+
 /**
  * Builds a stable, deterministic rendition `RecipeKey` for an Image Production output
  * (for example `image-16x9-png` or `image-16x9-png-slot-2`).
@@ -277,7 +320,8 @@ export function BuildImageRecipeKey(
 
 /**
  * Computes a deterministic 64-character SHA-256 hex digest over all resolved image generation
- * inputs for idempotent `MJ: Artifact Renditions` lookup and deduplication.
+ * inputs — including prompt, negative prompt, style, aspect ratio, format, edit mode, source/mask
+ * content hashes, reference image hashes, Brand Kit + version, `PromptID`, `ModelID`, and `Seed`.
  */
 export function ComputeImageRenditionInputDigest(input: ImageRenditionDigestInput): string {
     const canonical = JSON.stringify([
@@ -288,14 +332,38 @@ export function ComputeImageRenditionInputDigest(input: ImageRenditionDigestInpu
         input.OutputFormat,
         input.EditMode,
         (input.SourceVariantID ?? '').trim(),
+        (input.SourceImageHash ?? '').trim().toLowerCase(),
         (input.MaskFileID ?? '').trim(),
+        (input.MaskImageHash ?? '').trim().toLowerCase(),
+        (input.ReferenceImageHashes ?? []).map((h) => h.trim().toLowerCase()),
         (input.BrandKitID ?? '').trim().toLowerCase(),
         (input.BrandKitVersionID ?? '').trim().toLowerCase(),
+        (input.PromptID ?? '').trim().toLowerCase(),
         (input.ModelID ?? '').trim().toLowerCase(),
         input.Seed ?? null,
         input.VariantIndex ?? 0,
     ]);
     return createHash('sha256').update(canonical, 'utf8').digest('hex');
+}
+
+function hashBufferSha256(bytes: Buffer): string {
+    return createHash('sha256').update(bytes).digest('hex');
+}
+
+function hashReferenceInputs(references: ReadonlyArray<MediaInput> | undefined): string[] | undefined {
+    if (!references || references.length === 0) {
+        return undefined;
+    }
+    return references.map((ref) => {
+        const hasher = createHash('sha256');
+        if ('URL' in ref && typeof ref.URL === 'string') {
+            hasher.update(`url:${(ref.MimeType ?? '').trim().toLowerCase()}:${ref.URL.trim()}`, 'utf8');
+        } else if ('Data' in ref && ref.Data !== undefined) {
+            hasher.update(`data:${(ref.MimeType ?? '').trim().toLowerCase()}:`, 'utf8');
+            hasher.update(Buffer.isBuffer(ref.Data) ? ref.Data : Buffer.from(ref.Data, 'utf8'));
+        }
+        return hasher.digest('hex');
+    });
 }
 
 function readCandidateBrandConstraints(
@@ -367,13 +435,17 @@ function readCandidateBrandConstraints(
             ...(prohibitedMotifs.length > 0 ? { ProhibitedVisualMotifs: prohibitedMotifs } : {}),
         },
         StylePrompt: stylePrompt,
-        ProhibitedSubjects: prohibitedSubjects,
+        ProhibitedSubjects: [...prohibitedSubjects, ...syntheticPeopleGuard],
     };
 }
 
 /**
  * Enriches an image generation or edit prompt with Brand Kit palette hexes, typography mood,
  * style preset direction, logo placement rules, and negative/prohibited-motif guardrails.
+ *
+ * Writes prohibited subjects, `AllowSyntheticPeople = false` guards, and `NegativePrompt` items
+ * into BOTH `EffectiveNegativePrompt` AND the positive `EnrichedPrompt` text so providers that
+ * ignore `negativePrompt` (such as OpenAI and FLUX during failover) still receive every guardrail.
  */
 export function EnrichImagePromptWithBrandKit(
     basePrompt: string,
@@ -420,6 +492,10 @@ export function EnrichImagePromptWithBrandKit(
     ].filter((item): item is string => Boolean(item && item.length > 0));
     const effectiveNegative = negativeParts.length > 0 ? Array.from(new Set(negativeParts)).join(', ') : undefined;
 
+    if (effectiveNegative) {
+        sections.push(`Strictly avoid and exclude: ${effectiveNegative}.`);
+    }
+
     return {
         EnrichedPrompt: sections.join('\n'),
         ...(effectiveNegative ? { EffectiveNegativePrompt: effectiveNegative } : {}),
@@ -428,16 +504,220 @@ export function EnrichImagePromptWithBrandKit(
 }
 
 /**
- * Detects pixel dimensions (`Width`, `Height`) from PNG IHDR, WebP VP8/VP8L/VP8X, or SVG
- * attributes, falling back cleanly to driver metadata or aspect-ratio defaults.
+ * Inspects image magic bytes (falling back to `reportedFormat` only when bytes are empty or
+ * ambiguous) to detect the true binary image format (`png`, `jpeg`, `webp`, `gif`, `svg`, or `unknown`).
+ */
+export function DetectImageFormatFromBytes(
+    bytes: Buffer | undefined,
+    reportedFormat?: string,
+): DetectedImageFormat {
+    if (bytes && bytes.length > 0) {
+        if (
+            bytes.length >= 8 &&
+            bytes[0] === 0x89 &&
+            bytes[1] === 0x50 &&
+            bytes[2] === 0x4e &&
+            bytes[3] === 0x47 &&
+            bytes[4] === 0x0d &&
+            bytes[5] === 0x0a &&
+            bytes[6] === 0x1a &&
+            bytes[7] === 0x0a
+        ) {
+            return 'png';
+        }
+        if (bytes.length >= 3 && bytes[0] === 0xff && bytes[1] === 0xd8 && bytes[2] === 0xff) {
+            return 'jpeg';
+        }
+        if (
+            bytes.length >= 12 &&
+            bytes.subarray(0, 4).toString('ascii') === 'RIFF' &&
+            bytes.subarray(8, 12).toString('ascii') === 'WEBP'
+        ) {
+            return 'webp';
+        }
+        if (bytes.length >= 6) {
+            const gifMagic = bytes.subarray(0, 6).toString('ascii');
+            if (gifMagic === 'GIF87a' || gifMagic === 'GIF89a') {
+                return 'gif';
+            }
+        }
+        const headText = bytes.subarray(0, Math.min(bytes.length, 512)).toString('utf8').trimStart();
+        if (
+            /^<svg\b/i.test(headText) ||
+            ((headText.startsWith('<?xml') || headText.startsWith('<!--')) && /<svg\b/i.test(headText))
+        ) {
+            return 'svg';
+        }
+        return 'unknown';
+    }
+
+    const lower = (reportedFormat ?? '').trim().toLowerCase();
+    if (lower === 'png') return 'png';
+    if (lower === 'webp') return 'webp';
+    if (lower === 'svg' || lower === 'svg+xml') return 'svg';
+    if (lower === 'jpeg' || lower === 'jpg') return 'jpeg';
+    if (lower === 'gif') return 'gif';
+    return 'unknown';
+}
+
+function parsePngDimensions(bytes: Buffer): { Width: number; Height: number } | null {
+    if (bytes.length < 24 || bytes.subarray(12, 16).toString('ascii') !== 'IHDR') {
+        return null;
+    }
+    const w = bytes.readUInt32BE(16);
+    const h = bytes.readUInt32BE(20);
+    return w > 0 && h > 0 ? { Width: w, Height: h } : null;
+}
+
+function parseWebpDimensions(bytes: Buffer): { Width: number; Height: number } | null {
+    if (bytes.length < 24) {
+        return null;
+    }
+    const chunkTag = bytes.subarray(12, 16).toString('ascii');
+    if (chunkTag === 'VP8X' && bytes.length >= 30) {
+        const w = 1 + (bytes[24] | (bytes[25] << 8) | (bytes[26] << 16));
+        const h = 1 + (bytes[27] | (bytes[28] << 8) | (bytes[29] << 16));
+        return w > 0 && h > 0 ? { Width: w, Height: h } : null;
+    }
+    if (chunkTag === 'VP8L' && bytes.length >= 25 && bytes[20] === 0x2f) {
+        const bits = bytes.readUInt32LE(21);
+        const w = (bits & 0x3fff) + 1;
+        const h = ((bits >> 14) & 0x3fff) + 1;
+        return w > 0 && h > 0 ? { Width: w, Height: h } : null;
+    }
+    if (
+        chunkTag === 'VP8 ' &&
+        bytes.length >= 30 &&
+        bytes[23] === 0x9d &&
+        bytes[24] === 0x01 &&
+        bytes[25] === 0x2a
+    ) {
+        const w = bytes.readUInt16LE(26) & 0x3fff;
+        const h = bytes.readUInt16LE(28) & 0x3fff;
+        return w > 0 && h > 0 ? { Width: w, Height: h } : null;
+    }
+    return null;
+}
+
+function parseJpegDimensions(bytes: Buffer): { Width: number; Height: number } | null {
+    if (bytes.length < 4 || bytes[0] !== 0xff || bytes[1] !== 0xd8) {
+        return null;
+    }
+    let offset = 2;
+    while (offset + 1 < bytes.length) {
+        while (offset < bytes.length && bytes[offset] !== 0xff) {
+            offset++;
+        }
+        while (offset < bytes.length && bytes[offset] === 0xff) {
+            offset++;
+        }
+        if (offset >= bytes.length) {
+            break;
+        }
+        const marker = bytes[offset];
+        offset++;
+
+        if (marker === 0xd8 || marker === 0xd9 || marker === 0x01 || (marker >= 0xd0 && marker <= 0xd7)) {
+            continue;
+        }
+        if (offset + 2 > bytes.length) {
+            break;
+        }
+        const segmentLength = bytes.readUInt16BE(offset);
+        if (segmentLength < 2 || offset + segmentLength > bytes.length) {
+            break;
+        }
+
+        const isSofMarker =
+            (marker >= 0xc0 && marker <= 0xc3) ||
+            (marker >= 0xc5 && marker <= 0xc7) ||
+            (marker >= 0xc9 && marker <= 0xcb) ||
+            (marker >= 0xcd && marker <= 0xcf);
+        if (isSofMarker && offset + 7 <= bytes.length) {
+            const h = bytes.readUInt16BE(offset + 3);
+            const w = bytes.readUInt16BE(offset + 5);
+            return w > 0 && h > 0 ? { Width: w, Height: h } : null;
+        }
+        offset += segmentLength;
+    }
+    return null;
+}
+
+function parseGifDimensions(bytes: Buffer): { Width: number; Height: number } | null {
+    if (bytes.length < 10) {
+        return null;
+    }
+    const w = bytes.readUInt16LE(6);
+    const h = bytes.readUInt16LE(8);
+    return w > 0 && h > 0 ? { Width: w, Height: h } : null;
+}
+
+function parseSvgDimensions(bytes: Buffer): { Width: number; Height: number } | null {
+    const head = bytes.subarray(0, Math.min(bytes.length, 2048)).toString('utf8');
+    const vbMatch = /viewBox\s*=\s*["']\s*[\d.-]+\s+[\d.-]+\s+([\d.]+)\s+([\d.]+)\s*["']/i.exec(head);
+    if (vbMatch) {
+        const w = Math.round(Number(vbMatch[1]));
+        const h = Math.round(Number(vbMatch[2]));
+        if (w > 0 && h > 0) {
+            return { Width: w, Height: h };
+        }
+    }
+    const svgOpenTag = /<svg\b[^>]*>/i.exec(head)?.[0] ?? '';
+    const wMatch = /\bwidth\s*=\s*["']\s*([\d.]+)(?:px)?\s*["']/i.exec(svgOpenTag);
+    const hMatch = /\bheight\s*=\s*["']\s*([\d.]+)(?:px)?\s*["']/i.exec(svgOpenTag);
+    if (wMatch && hMatch) {
+        const w = Math.round(Number(wMatch[1]));
+        const h = Math.round(Number(hMatch[1]));
+        if (w > 0 && h > 0) {
+            return { Width: w, Height: h };
+        }
+    }
+    return null;
+}
+
+/**
+ * Parses pixel dimensions directly from image binary headers (PNG IHDR, WebP VP8/VP8L/VP8X,
+ * JPEG SOF, GIF logical screen descriptor, or SVG `viewBox`/dimensions).
+ */
+export function ParseImageDimensionsFromBytes(
+    bytes: Buffer,
+    format?: DetectedImageFormat,
+): { Width: number; Height: number } | null {
+    const detected = format ?? DetectImageFormatFromBytes(bytes);
+    switch (detected) {
+        case 'png':
+            return parsePngDimensions(bytes);
+        case 'webp':
+            return parseWebpDimensions(bytes);
+        case 'jpeg':
+            return parseJpegDimensions(bytes);
+        case 'gif':
+            return parseGifDimensions(bytes);
+        case 'svg':
+            return parseSvgDimensions(bytes);
+        default:
+            return null;
+    }
+}
+
+/**
+ * Detects pixel dimensions (`Width`, `Height`) from actual image bytes (PNG IHDR, WebP
+ * VP8/VP8L/VP8X, JPEG SOF, GIF, or SVG attributes), falling back to driver metadata and finally
+ * aspect-ratio defaults.
  */
 export function DetectImageDimensions(
     bytes: Buffer,
-    format: ImageOutputFormat,
+    format: ImageOutputFormat | DetectedImageFormat,
     aspectRatio: ImageAspectRatio,
     reportedWidth?: number,
     reportedHeight?: number,
 ): { Width: number; Height: number } {
+    const actualFormat = DetectImageFormatFromBytes(bytes, format);
+    const fromBytes = ParseImageDimensionsFromBytes(bytes, actualFormat);
+    if (fromBytes) {
+        return fromBytes;
+    }
+
     if (
         typeof reportedWidth === 'number' &&
         Number.isFinite(reportedWidth) &&
@@ -449,51 +729,174 @@ export function DetectImageDimensions(
         return { Width: Math.round(reportedWidth), Height: Math.round(reportedHeight) };
     }
 
-    if (
-        format === 'png' &&
-        bytes.length >= 24 &&
-        bytes[0] === 0x89 &&
-        bytes[1] === 0x50 &&
-        bytes[2] === 0x4e &&
-        bytes[3] === 0x47
-    ) {
-        const w = bytes.readUInt32BE(16);
-        const h = bytes.readUInt32BE(20);
-        if (w > 0 && h > 0) {
-            return { Width: w, Height: h };
-        }
-    }
-
-    if (format === 'svg') {
-        const head = bytes.subarray(0, 1024).toString('utf8');
-        const vbMatch = /viewBox\s*=\s*["']\s*[\d.-]+\s+[\d.-]+\s+([\d.]+)\s+([\d.]+)\s*["']/i.exec(head);
-        if (vbMatch) {
-            const w = Math.round(Number(vbMatch[1]));
-            const h = Math.round(Number(vbMatch[2]));
-            if (w > 0 && h > 0) {
-                return { Width: w, Height: h };
-            }
-        }
-    }
-
     return DEFAULT_FALLBACK_DIMENSIONS[aspectRatio] ?? DEFAULT_FALLBACK_DIMENSIONS['16:9'];
 }
 
-function normalizeImageFormat(
+function resolveExecutablePath(envVar: string, candidates: readonly string[], fallbackName: string): string {
+    const fromEnv = process.env[envVar]?.trim();
+    if (fromEnv && existsSync(fromEnv)) {
+        return fromEnv;
+    }
+    for (const candidate of candidates) {
+        if (existsSync(candidate)) {
+            return candidate;
+        }
+    }
+    return fallbackName;
+}
+
+function execBinary(
+    binary: string,
+    args: readonly string[],
+    signal?: AbortSignal,
+): Promise<void> {
+    return new Promise<void>((resolve, reject) => {
+        execFile(
+            binary,
+            [...args],
+            { encoding: 'buffer', maxBuffer: TRANSCODE_MAX_BUFFER_BYTES, signal, windowsHide: true },
+            (error, _stdout, stderr) => {
+                if (error) {
+                    const tail = Buffer.isBuffer(stderr) ? stderr.toString('utf8').trim() : String(stderr ?? '').trim();
+                    reject(new Error(`${binary} failed: ${error.message}${tail ? ` (${tail.slice(-300)})` : ''}`));
+                    return;
+                }
+                resolve();
+            },
+        );
+    });
+}
+
+async function transcodeRasterWithCli(
+    bytes: Buffer,
+    sourceFormat: DetectedImageFormat,
+    targetFormat: 'png' | 'webp',
+    signal?: AbortSignal,
+): Promise<Buffer> {
+    const tmpDir = await fs.mkdtemp(path.join(os.tmpdir(), 'mj-image-transcode-'));
+    const srcExt = sourceFormat === 'jpeg' ? 'jpg' : sourceFormat;
+    const inputPath = path.join(tmpDir, `input.${srcExt}`);
+    const outputPath = path.join(tmpDir, `output.${targetFormat}`);
+    const ffmpegBin = resolveExecutablePath(
+        'FFMPEG_PATH',
+        ['/opt/homebrew/bin/ffmpeg', '/usr/local/bin/ffmpeg', '/usr/bin/ffmpeg'],
+        'ffmpeg',
+    );
+
+    try {
+        await fs.writeFile(inputPath, bytes);
+        if (targetFormat === 'png') {
+            await execBinary(
+                ffmpegBin,
+                ['-hide_banner', '-nostdin', '-y', '-v', 'error', '-i', inputPath, '-frames:v', '1', '-c:v', 'png', outputPath],
+                signal,
+            );
+            return await fs.readFile(outputPath);
+        }
+
+        const cwebpBin = resolveExecutablePath(
+            'CWEBP_PATH',
+            ['/opt/homebrew/bin/cwebp', '/usr/local/bin/cwebp', '/usr/bin/cwebp'],
+            'cwebp',
+        );
+        let cwebpErr: unknown;
+        try {
+            let cwebpInput = inputPath;
+            if (sourceFormat === 'gif') {
+                const intermediatePng = path.join(tmpDir, 'intermediate.png');
+                await execBinary(
+                    ffmpegBin,
+                    ['-hide_banner', '-nostdin', '-y', '-v', 'error', '-i', inputPath, '-frames:v', '1', '-c:v', 'png', intermediatePng],
+                    signal,
+                );
+                cwebpInput = intermediatePng;
+            }
+            await execBinary(cwebpBin, ['-quiet', '-q', String(DEFAULT_WEBP_QUALITY), cwebpInput, '-o', outputPath], signal);
+            return await fs.readFile(outputPath);
+        } catch (err) {
+            cwebpErr = err;
+        }
+
+        try {
+            await execBinary(
+                ffmpegBin,
+                [
+                    '-hide_banner',
+                    '-nostdin',
+                    '-y',
+                    '-v',
+                    'error',
+                    '-i',
+                    inputPath,
+                    '-frames:v',
+                    '1',
+                    '-c:v',
+                    'libwebp',
+                    '-quality',
+                    String(DEFAULT_WEBP_QUALITY),
+                    outputPath,
+                ],
+                signal,
+            );
+            return await fs.readFile(outputPath);
+        } catch (ffmpegErr) {
+            const cwebpMsg = cwebpErr instanceof Error ? cwebpErr.message : String(cwebpErr);
+            const ffmpegMsg = ffmpegErr instanceof Error ? ffmpegErr.message : String(ffmpegErr);
+            throw new Error(
+                `Unable to transcode "${sourceFormat}" image to requested "webp" format (cwebp: ${cwebpMsg}; ffmpeg: ${ffmpegMsg}).`,
+            );
+        }
+    } finally {
+        await fs.rm(tmpDir, { recursive: true, force: true });
+    }
+}
+
+async function normalizeImageBytesToRequestedFormat(
+    bytes: Buffer,
+    reportedFormat: string | undefined,
+    requestedFormat: ImageOutputFormat,
+    customTranscoder?: ImageTranscoderFn,
+    signal?: AbortSignal,
+): Promise<{ Bytes: Buffer; Format: ImageOutputFormat }> {
+    const detected = DetectImageFormatFromBytes(bytes, reportedFormat);
+    if (detected === 'unknown') {
+        throw new Error(
+            `Generated image payload has unrecognized binary magic bytes and cannot satisfy requested OutputFormat "${requestedFormat}".`,
+        );
+    }
+    if (detected === requestedFormat) {
+        return { Bytes: bytes, Format: requestedFormat };
+    }
+    if (requestedFormat === 'svg') {
+        throw new Error(
+            `Requested OutputFormat "svg" cannot be fulfilled: image provider returned raster "${detected}" bytes and raster-to-SVG vectorization is not supported.`,
+        );
+    }
+    if (detected === 'svg' && !customTranscoder) {
+        throw new Error(
+            `Provider returned vector "svg" output which cannot be rasterized to requested OutputFormat "${requestedFormat}" without an explicit rasterizer.`,
+        );
+    }
+
+    const transcoder = customTranscoder ?? transcodeRasterWithCli;
+    const transcoded = await transcoder(bytes, detected, requestedFormat, signal);
+    const verified = DetectImageFormatFromBytes(transcoded);
+    if (verified !== requestedFormat) {
+        throw new Error(
+            `Image transcoding from "${detected}" to "${requestedFormat}" produced invalid "${verified}" output bytes.`,
+        );
+    }
+    return { Bytes: transcoded, Format: requestedFormat };
+}
+
+function normalizePersistedFormat(
     requested: ImageOutputFormat,
-    reportedFormat?: string,
-    bytes?: Buffer,
+    storedFormat?: string,
 ): ImageOutputFormat {
-    const lower = (reportedFormat ?? '').trim().toLowerCase();
+    const lower = (storedFormat ?? '').trim().toLowerCase();
     if (lower === 'webp') return 'webp';
     if (lower === 'svg' || lower === 'svg+xml') return 'svg';
     if (lower === 'png') return 'png';
-    if (bytes && bytes.length >= 12 && bytes.subarray(0, 4).toString('ascii') === 'RIFF' && bytes.subarray(8, 12).toString('ascii') === 'WEBP') {
-        return 'webp';
-    }
-    if (bytes && bytes.subarray(0, 64).toString('utf8').trimStart().startsWith('<svg')) {
-        return 'svg';
-    }
     return requested;
 }
 
@@ -519,6 +922,35 @@ async function extractImageBuffer(
     throw new Error('Image generator returned an empty image payload.');
 }
 
+function resolvePinnedBrandKitRefs(
+    request: ImageProductionRequest,
+    specCopy: ImageMediaProjectSpec,
+): { PinnedBrandKitID: string | null; PinnedBrandKitVersionID?: string } {
+    const pinnedBrandKitId =
+        request.BrandKitID !== undefined
+            ? (request.BrandKitID?.trim() || null)
+            : (specCopy.BrandKitID?.trim() || specCopy.Image.CreativeBrief.BrandKitID?.trim() || null);
+
+    let pinnedBrandKitVersionId: string | undefined;
+    if (request.BrandKitVersionID !== undefined) {
+        pinnedBrandKitVersionId = request.BrandKitVersionID?.trim() || undefined;
+    } else if (
+        request.BrandKitID !== undefined &&
+        specCopy.BrandKitID?.trim() &&
+        (!pinnedBrandKitId || !UUIDsEqual(pinnedBrandKitId, specCopy.BrandKitID))
+    ) {
+        // Explicit switch to a different (or cleared) Brand Kit must not carry over a stale version pin.
+        pinnedBrandKitVersionId = undefined;
+    } else {
+        pinnedBrandKitVersionId = specCopy.BrandKitVersionID?.trim() || undefined;
+    }
+
+    return {
+        PinnedBrandKitID: pinnedBrandKitId,
+        PinnedBrandKitVersionID: pinnedBrandKitVersionId,
+    };
+}
+
 /**
  * Frontier Image Production engine managing Brand Kit policy resolution, `AIImageGenerationRunner`
  * failover/cost-tracked execution, direct `MJ: Files` storage uploads (zero base64 in SQL or spec),
@@ -536,6 +968,8 @@ export class ImageProductionEngine extends BaseSingleton<ImageProductionEngine> 
     /**
      * Generates or edits one or more image variants for an `ImageMediaProjectSpec`, enforcing
      * Brand Kit policy before any spend and persisting outputs to `MJ: Files` + `MJ: Artifact Renditions`.
+     * Never throws unhandled stage errors; returns structured failures preserving `PromptRunID`,
+     * cost, and any already-persisted variants.
      */
     public async GenerateOrEdit(request: ImageProductionRequest): Promise<ImageProductionResult> {
         const specCopy = structuredClone(request.Spec);
@@ -554,13 +988,20 @@ export class ImageProductionEngine extends BaseSingleton<ImageProductionEngine> 
         const editMode: ImageEditMode = request.EditMode ?? 'generate';
         const variantCount = Math.max(1, Math.min(Math.floor(request.VariantCount ?? 1), MAX_IMAGE_VARIANTS_PER_TURN));
 
-        // 1. Resolve Brand Kit Policy BEFORE any paid call (Blueprint D4)
-        const activeKits = await this.resolveActiveBrandKitCandidates(request, provider);
-        const pinnedBrandKitId =
-            request.BrandKitID !== undefined
-                ? request.BrandKitID
-                : (specCopy.BrandKitID ?? specCopy.Image.CreativeBrief.BrandKitID ?? null);
-        const policy = ResolveMediaBrandKitPolicy(activeKits, pinnedBrandKitId);
+        // 1. Resolve Brand Kit Policy BEFORE any paid call (Blueprint D4, fail-closed on load/version errors)
+        const { PinnedBrandKitID, PinnedBrandKitVersionID } = resolvePinnedBrandKitRefs(request, specCopy);
+        const brandKitLoad = await this.loadActiveBrandKitCandidates(
+            request,
+            PinnedBrandKitID,
+            PinnedBrandKitVersionID,
+            provider,
+        );
+        if (!brandKitLoad.Success || !brandKitLoad.Candidates) {
+            return this.buildFailure(specCopy, brandKitLoad.ErrorMessage ?? 'Failed loading Brand Kits.');
+        }
+
+        const effectivePinnedKitId = brandKitLoad.ResolvedPinnedKitID ?? PinnedBrandKitID;
+        const policy = ResolveMediaBrandKitPolicy(brandKitLoad.Candidates, effectivePinnedKitId);
 
         if (policy.Mode === 'selection-required') {
             return {
@@ -595,16 +1036,39 @@ export class ImageProductionEngine extends BaseSingleton<ImageProductionEngine> 
         const resolvedBrandKitId =
             policy.Mode === 'pinned' || policy.Mode === 'auto-applied' ? policy.BrandKit.BrandKit.ID : undefined;
         const resolvedBrandKitVersionId =
-            request.BrandKitVersionID ??
-            (policy.Mode === 'pinned' || policy.Mode === 'auto-applied'
-                ? (policy.BrandKit as Partial<ResolvedBrandKit>).BrandKitVersion?.ID
-                : undefined) ??
-            specCopy.BrandKitVersionID;
+            policy.Mode === 'pinned' || policy.Mode === 'auto-applied'
+                ? ((policy.Mode === 'pinned' ? PinnedBrandKitVersionID : undefined) ??
+                  (policy.BrandKit as Partial<ResolvedBrandKit>).BrandKitVersion?.ID)
+                : undefined;
+
+        // 2. Load edit source/mask bytes before digest computation so InputDigest covers real bytes
+        let effectiveSourceImage: Buffer | undefined;
+        let effectiveMaskImage: Buffer | undefined;
+        try {
+            if (editMode !== 'generate') {
+                effectiveSourceImage = await this.loadEditSourceImage(request, specCopy, provider);
+            } else if (request.SourceImage && request.SourceImage.length > 0) {
+                effectiveSourceImage = request.SourceImage;
+            }
+            effectiveMaskImage = await this.loadEditMaskImage(request, provider);
+        } catch (err) {
+            return {
+                ...this.buildFailure(
+                    specCopy,
+                    err instanceof Error ? err.message : String(err),
+                ),
+                Cancelled: Boolean(request.CancellationToken?.aborted),
+                BrandKitPolicy: policy,
+            };
+        }
 
         const aspectRatio = specCopy.Image.CreativeBrief.AspectRatio;
         const requestedFormat = specCopy.Image.CreativeBrief.OutputFormat;
+        const sourceImageHash = effectiveSourceImage ? hashBufferSha256(effectiveSourceImage) : undefined;
+        const maskImageHash = effectiveMaskImage ? hashBufferSha256(effectiveMaskImage) : undefined;
+        const referenceImageHashes = hashReferenceInputs(request.ReferenceImages);
 
-        // 2. Compute deterministic RecipeKeys + InputDigests and check idempotent rendition cache
+        // 3. Compute deterministic RecipeKeys + InputDigests and check idempotent rendition cache
         const slotSpecs = Array.from({ length: variantCount }, (_v, index) => {
             const recipeKey = BuildImageRecipeKey(aspectRatio, requestedFormat, editMode, index);
             const inputDigest = ComputeImageRenditionInputDigest({
@@ -615,9 +1079,13 @@ export class ImageProductionEngine extends BaseSingleton<ImageProductionEngine> 
                 OutputFormat: requestedFormat,
                 EditMode: editMode,
                 SourceVariantID: request.SourceVariantID,
+                SourceImageHash: sourceImageHash,
                 MaskFileID: request.MaskFileID,
+                MaskImageHash: maskImageHash,
+                ReferenceImageHashes: referenceImageHashes,
                 BrandKitID: resolvedBrandKitId,
                 BrandKitVersionID: resolvedBrandKitVersionId,
+                PromptID: request.PromptID,
                 ModelID: request.ModelID,
                 Seed: request.Seed,
                 VariantIndex: index,
@@ -626,32 +1094,57 @@ export class ImageProductionEngine extends BaseSingleton<ImageProductionEngine> 
         });
 
         if (request.SourceArtifactVersionID && !request.ForceRegenerate) {
-            const cachedResult = await this.tryReuseCachedRenditions({
-                request,
-                specCopy,
-                slotSpecs,
-                policy,
-                enriched,
-                resolvedBrandKitId,
-                resolvedBrandKitVersionId,
-                editMode,
-                provider,
-            });
-            if (cachedResult) {
-                return cachedResult;
+            try {
+                const cachedResult = await this.tryReuseCachedRenditions({
+                    request,
+                    specCopy,
+                    slotSpecs,
+                    policy,
+                    enriched,
+                    resolvedBrandKitId,
+                    resolvedBrandKitVersionId,
+                    editMode,
+                    provider,
+                });
+                if (cachedResult) {
+                    return cachedResult;
+                }
+            } catch (err) {
+                return {
+                    ...this.buildFailure(
+                        specCopy,
+                        `Failed checking cached image renditions: ${err instanceof Error ? err.message : String(err)}`,
+                    ),
+                    Cancelled: Boolean(request.CancellationToken?.aborted),
+                    BrandKitPolicy: policy,
+                };
             }
         }
 
-        // 3. Execute frontier image generation or edit via AIImageGenerationRunner
+        // 4. Execute frontier image generation or edit via AIImageGenerationRunner
         const startedAt = new Date();
-        const runResult = await this.invokeImageRunner({
-            request,
-            specCopy,
-            editMode,
-            variantCount,
-            enriched,
-            provider,
-        });
+        let runResult: AIImageRunResult;
+        try {
+            runResult = await this.invokeImageRunner({
+                request,
+                specCopy,
+                editMode,
+                variantCount,
+                enriched,
+                sourceImage: effectiveSourceImage,
+                maskImage: effectiveMaskImage,
+                provider,
+            });
+        } catch (err) {
+            return {
+                ...this.buildFailure(
+                    specCopy,
+                    `Image runner invocation failed: ${err instanceof Error ? err.message : String(err)}`,
+                ),
+                Cancelled: Boolean(request.CancellationToken?.aborted),
+                BrandKitPolicy: policy,
+            };
+        }
 
         if (!runResult.Success || !runResult.ImageResult?.images?.length) {
             const isCancelled = Boolean(
@@ -672,7 +1165,7 @@ export class ImageProductionEngine extends BaseSingleton<ImageProductionEngine> 
             };
         }
 
-        // 4. Upload bytes directly to MJ: Files, upsert idempotent MJ: Artifact Renditions, link sidecars
+        // 5. Upload bytes directly to MJ: Files, upsert idempotent MJ: Artifact Renditions, link sidecars
         const actualCost = await this.resolvePromptRunCost(
             runResult.PromptRunID,
             runResult.ImageResult.usage?.cost,
@@ -684,118 +1177,173 @@ export class ImageProductionEngine extends BaseSingleton<ImageProductionEngine> 
         const iterationId = `iter-${randomUUID()}`;
         const producedVariants: ProducedImageVariantSummary[] = [];
 
-        const sidecarFileIds = await this.prepareSidecarFileIds(request, provider);
+        const buildPostRunFailure = (message: string): ImageProductionResult => {
+            const partialIteration =
+                producedVariants.length > 0
+                    ? this.appendIterationAndVariants(specCopy, {
+                          IterationID: iterationId,
+                          ParentIterationID: request.ParentIterationID ?? null,
+                          Prompt: trimmedPrompt,
+                          RevisedPrompt: runResult.ImageResult?.revisedPrompt,
+                          EditMode: editMode,
+                          SourceVariantID: request.SourceVariantID,
+                          MaskFileID: request.MaskFileID,
+                          ModelName: runResult.ModelName,
+                          CreatedAt: nowIso,
+                          BrandKitID: resolvedBrandKitId,
+                          BrandKitVersionID: resolvedBrandKitVersionId,
+                          BrandConstraints: enriched.AppliedBrandConstraints,
+                          ProducedVariants: producedVariants,
+                      })
+                    : undefined;
+            return {
+                Success: false,
+                ErrorMessage: message,
+                ...(request.CancellationToken?.aborted ? { Cancelled: true } : {}),
+                BrandKitPolicy: policy,
+                ...(policy.Mode === 'neutral-fallback' ? { BrandKitNotice: policy.Notice } : {}),
+                Spec: specCopy,
+                ...(partialIteration ? { Iteration: partialIteration } : {}),
+                Variants: producedVariants,
+                PromptRunID: runResult.PromptRunID,
+                ModelID: runResult.ModelID,
+                ModelName: runResult.ModelName,
+                DriverClass: runResult.DriverClass,
+                ActualCost: actualCost,
+                CacheHits: 0,
+            };
+        };
+
+        let sidecarFileIds: string[];
+        try {
+            sidecarFileIds = await this.prepareSidecarFileIds(request, provider);
+        } catch (err) {
+            return buildPostRunFailure(
+                `Failed preparing sidecar files: ${err instanceof Error ? err.message : String(err)}`,
+            );
+        }
 
         const images = runResult.ImageResult.images.slice(0, variantCount);
         for (let i = 0; i < images.length; i++) {
+            if (request.CancellationToken?.aborted) {
+                return buildPostRunFailure(`Image production was cancelled while persisting variant ${i + 1} of ${images.length}.`);
+            }
             const generated = images[i];
             const slot = slotSpecs[i] ?? slotSpecs[0];
-            const bytes = await extractImageBuffer(generated, request.CancellationToken);
-            const actualFormat = normalizeImageFormat(requestedFormat, generated.format, bytes);
-            const mimeType = FORMAT_TO_MIME[actualFormat] ?? 'image/png';
-            const dims = DetectImageDimensions(bytes, actualFormat, aspectRatio, generated.width, generated.height);
-            const variantId = `var-${randomUUID()}`;
+            try {
+                const rawBytes = await extractImageBuffer(generated, request.CancellationToken);
+                const normalized = await normalizeImageBytesToRequestedFormat(
+                    rawBytes,
+                    generated.format,
+                    requestedFormat,
+                    request.ImageTranscoder,
+                    request.CancellationToken,
+                );
+                const bytes = normalized.Bytes;
+                const actualFormat = normalized.Format;
+                const mimeType = FORMAT_TO_MIME[actualFormat];
+                const dims = DetectImageDimensions(bytes, actualFormat, aspectRatio, generated.width, generated.height);
+                const variantId = `var-${randomUUID()}`;
 
-            const fileId = await StoreFile({
-                Content: bytes,
-                FileName: `${slot.RecipeKey}-${variantId.slice(0, 12)}.${actualFormat}`,
-                MimeType: mimeType,
-                Description: `AI-generated ${actualFormat.toUpperCase()} image variant (${runResult.ModelName ?? runResult.ModelID ?? 'model'}); PromptRun ${runResult.PromptRunID ?? 'none'}`,
-                ContextUser: request.ContextUser,
-                StorageAccountID: request.StorageAccountID,
-                ArtifactID: request.ArtifactID,
-                AgentRunID: request.AgentRunID,
-                Provider: provider,
-            });
-            if (!fileId) {
-                return {
-                    ...this.buildFailure(
-                        specCopy,
-                        'No active MJ File Storage account resolved. Image bytes are never stored as base64 in SQL or MediaProjectSpec.',
-                    ),
-                    BrandKitPolicy: policy,
-                    PromptRunID: runResult.PromptRunID,
-                    ModelID: runResult.ModelID,
-                    ModelName: runResult.ModelName,
-                    DriverClass: runResult.DriverClass,
-                };
-            }
-
-            let renditionId: string | undefined;
-            if (request.SourceArtifactVersionID) {
-                renditionId = await this.upsertImageRendition({
-                    SourceArtifactVersionID: request.SourceArtifactVersionID,
-                    RecipeKey: slot.RecipeKey,
-                    InputDigest: slot.InputDigest,
-                    FileID: fileId,
-                    Format: actualFormat,
-                    Width: dims.Width,
-                    Height: dims.Height,
-                    SizeBytes: bytes.byteLength,
+                const fileId = await StoreFile({
+                    Content: bytes,
+                    FileName: `${slot.RecipeKey}-${variantId.slice(0, 12)}.${actualFormat}`,
+                    MimeType: mimeType,
+                    Description: `AI-generated ${actualFormat.toUpperCase()} image variant (${runResult.ModelName ?? runResult.ModelID ?? 'model'}); PromptRun ${runResult.PromptRunID ?? 'none'}`,
                     ContextUser: request.ContextUser,
+                    StorageAccountID: request.StorageAccountID,
+                    ArtifactID: request.ArtifactID,
+                    AgentRunID: request.AgentRunID,
                     Provider: provider,
-                    ActualCost: actualCost !== undefined ? actualCost / images.length : undefined,
-                    ContainsRestrictedData: request.ContainsRestrictedData,
-                    DataPolicyJSON: request.DataPolicyJSON,
-                    EvidenceJSON: JSON.stringify({
-                        PromptRunID: runResult.PromptRunID ?? null,
-                        ModelID: runResult.ModelID ?? null,
-                        ModelName: runResult.ModelName ?? null,
-                        DriverClass: runResult.DriverClass ?? null,
-                        IterationID: iterationId,
-                        VariantID: variantId,
-                        RevisedPrompt: runResult.ImageResult.revisedPrompt ?? null,
-                        SidecarFileIDs: sidecarFileIds,
-                    }),
-                    StartedAt: startedAt,
-                    CompletedAt: completedAt,
                 });
+                if (!fileId) {
+                    return buildPostRunFailure(
+                        'No active MJ File Storage account resolved. Image bytes are never stored as base64 in SQL or MediaProjectSpec.',
+                    );
+                }
 
-                for (const sidecarFileId of sidecarFileIds) {
-                    await LinkFileToEntityRecord({
-                        FileID: sidecarFileId,
-                        EntityName: 'MJ: Artifact Renditions',
-                        RecordID: renditionId,
+                let renditionId: string | undefined;
+                if (request.SourceArtifactVersionID) {
+                    renditionId = await this.upsertImageRendition({
+                        SourceArtifactVersionID: request.SourceArtifactVersionID,
+                        RecipeKey: slot.RecipeKey,
+                        InputDigest: slot.InputDigest,
+                        FileID: fileId,
+                        Format: actualFormat,
+                        Width: dims.Width,
+                        Height: dims.Height,
+                        SizeBytes: bytes.byteLength,
                         ContextUser: request.ContextUser,
                         Provider: provider,
+                        ActualCost: actualCost !== undefined ? actualCost / images.length : undefined,
+                        ContainsRestrictedData: request.ContainsRestrictedData,
+                        DataPolicyJSON: request.DataPolicyJSON,
+                        EvidenceJSON: JSON.stringify({
+                            PromptRunID: runResult.PromptRunID ?? null,
+                            ModelID: runResult.ModelID ?? null,
+                            ModelName: runResult.ModelName ?? null,
+                            DriverClass: runResult.DriverClass ?? null,
+                            IterationID: iterationId,
+                            VariantID: variantId,
+                            RevisedPrompt: runResult.ImageResult.revisedPrompt ?? null,
+                            SidecarFileIDs: sidecarFileIds,
+                        }),
+                        StartedAt: startedAt,
+                        CompletedAt: completedAt,
                     });
+
+                    for (const sidecarFileId of sidecarFileIds) {
+                        await LinkFileToEntityRecord({
+                            FileID: sidecarFileId,
+                            EntityName: 'MJ: Artifact Renditions',
+                            RecordID: renditionId,
+                            ContextUser: request.ContextUser,
+                            Provider: provider,
+                        });
+                    }
                 }
+
+                const variantSpec: ImageVariantSpec = {
+                    VariantID: variantId,
+                    IterationID: iterationId,
+                    ...(renditionId ? { RenditionID: renditionId } : {}),
+                    FileID: fileId,
+                    Width: dims.Width,
+                    Height: dims.Height,
+                    Format: actualFormat,
+                    IsSelected: false,
+                    IsPublished: false,
+                    Label: `Variant ${i + 1}`,
+                    Provenance: {
+                        ...(runResult.PromptRunID ? { PromptRunID: runResult.PromptRunID } : {}),
+                        ...(runResult.ModelID ? { ModelID: runResult.ModelID } : {}),
+                        ...(runResult.ModelName ? { ModelName: runResult.ModelName } : {}),
+                        ...(request.Seed !== undefined && editMode === 'generate' ? { Seed: request.Seed } : {}),
+                        ...(actualCost !== undefined ? { Cost: actualCost / images.length } : {}),
+                    },
+                    CreatedAt: nowIso,
+                };
+
+                producedVariants.push({
+                    Variant: variantSpec,
+                    RenditionID: renditionId,
+                    FileID: fileId,
+                    RecipeKey: slot.RecipeKey,
+                    InputDigest: slot.InputDigest,
+                    SizeBytes: bytes.byteLength,
+                    CacheHit: false,
+                    SidecarFileIDs: sidecarFileIds,
+                });
+            } catch (err) {
+                return buildPostRunFailure(
+                    `Failed persisting generated image variant ${i + 1} of ${images.length}: ${
+                        err instanceof Error ? err.message : String(err)
+                    }`,
+                );
             }
-
-            const variantSpec: ImageVariantSpec = {
-                VariantID: variantId,
-                IterationID: iterationId,
-                ...(renditionId ? { RenditionID: renditionId } : {}),
-                FileID: fileId,
-                Width: dims.Width,
-                Height: dims.Height,
-                Format: actualFormat,
-                IsSelected: false,
-                IsPublished: false,
-                Label: `Variant ${i + 1}`,
-                Provenance: {
-                    ...(runResult.PromptRunID ? { PromptRunID: runResult.PromptRunID } : {}),
-                    ...(runResult.ModelID ? { ModelID: runResult.ModelID } : {}),
-                    ...(runResult.ModelName ? { ModelName: runResult.ModelName } : {}),
-                    ...(request.Seed !== undefined ? { Seed: request.Seed } : {}),
-                    ...(actualCost !== undefined ? { Cost: actualCost / images.length } : {}),
-                },
-                CreatedAt: nowIso,
-            };
-
-            producedVariants.push({
-                Variant: variantSpec,
-                RenditionID: renditionId,
-                FileID: fileId,
-                RecipeKey: slot.RecipeKey,
-                InputDigest: slot.InputDigest,
-                SizeBytes: bytes.byteLength,
-                CacheHit: false,
-                SidecarFileIDs: sidecarFileIds,
-            });
         }
 
-        // 5. Commit Brand Kit metadata, Iteration, Variants, and Rendition refs onto specCopy
+        // 6. Commit Brand Kit metadata, Iteration, Variants, and Rendition refs onto specCopy
         const iteration = this.appendIterationAndVariants(specCopy, {
             IterationID: iterationId,
             ParentIterationID: request.ParentIterationID ?? null,
@@ -815,11 +1363,18 @@ export class ImageProductionEngine extends BaseSingleton<ImageProductionEngine> 
         const validation = ValidateMediaProjectSpec(specCopy);
         if (!validation.Valid) {
             return {
-                ...this.buildFailure(
-                    specCopy,
-                    `Updated ImageMediaProjectSpec failed validation: ${validation.Errors.map((e) => e.Message).join('; ')}`,
-                ),
+                Success: false,
+                ErrorMessage: `Updated ImageMediaProjectSpec failed validation: ${validation.Errors.map((e) => e.Message).join('; ')}`,
                 BrandKitPolicy: policy,
+                Spec: specCopy,
+                Iteration: iteration,
+                Variants: producedVariants,
+                PromptRunID: runResult.PromptRunID,
+                ModelID: runResult.ModelID,
+                ModelName: runResult.ModelName,
+                DriverClass: runResult.DriverClass,
+                ActualCost: actualCost,
+                CacheHits: 0,
             };
         }
 
@@ -839,36 +1394,99 @@ export class ImageProductionEngine extends BaseSingleton<ImageProductionEngine> 
         };
     }
 
-    private async resolveActiveBrandKitCandidates(
+    private async loadActiveBrandKitCandidates(
         request: ImageProductionRequest,
+        pinnedBrandKitId: string | null,
+        pinnedBrandKitVersionId: string | undefined,
         provider: IMetadataProvider,
-    ): Promise<MediaBrandKitCandidate[]> {
+    ): Promise<BrandKitLoadOutcome> {
         if (request.ActiveBrandKits) {
-            return [...request.ActiveBrandKits];
+            if (pinnedBrandKitVersionId) {
+                const matched = request.ActiveBrandKits.find(
+                    (c) =>
+                        (pinnedBrandKitId && UUIDsEqual(c.BrandKit.ID, pinnedBrandKitId)) ||
+                        UUIDsEqual((c as Partial<ResolvedBrandKit>).BrandKitVersion?.ID ?? '', pinnedBrandKitVersionId),
+                );
+                const candidateVersionId = (matched as Partial<ResolvedBrandKit> | undefined)?.BrandKitVersion?.ID;
+                if (candidateVersionId && !UUIDsEqual(candidateVersionId, pinnedBrandKitVersionId)) {
+                    return {
+                        Success: false,
+                        ErrorMessage: `Pinned Brand Kit version "${pinnedBrandKitVersionId}" does not match supplied Brand Kit version "${candidateVersionId}".`,
+                    };
+                }
+            }
+            return { Success: true, Candidates: [...request.ActiveBrandKits] };
         }
+
         try {
             await BrandKitEngine.Instance.Config(false, request.ContextUser, provider);
             const rawKits = request.CompanyID
                 ? BrandKitEngine.Instance.GetKitsForCompany(request.CompanyID)
-                : BrandKitEngine.Instance.BrandKits;
+                : (BrandKitEngine.Instance.BrandKits ?? []).filter(
+                      (k) => k?.ID && (k.Status === undefined || k.Status === 'Active'),
+                  );
+
             const resolved: MediaBrandKitCandidate[] = [];
+            let pinnedVersionResolved = false;
+
             for (const kit of rawKits ?? []) {
                 if (!kit?.ID) {
                     continue;
                 }
-                const full = await BrandKitEngine.Instance.ResolveBrandKit({ brandKitId: kit.ID });
-                if (full) {
-                    resolved.push(full as unknown as MediaBrandKitCandidate);
+                const isPinnedKit = Boolean(pinnedBrandKitId && UUIDsEqual(kit.ID, pinnedBrandKitId));
+                const full = await BrandKitEngine.Instance.ResolveBrandKit(
+                    isPinnedKit && pinnedBrandKitVersionId
+                        ? { brandKitId: kit.ID, brandKitVersionId: pinnedBrandKitVersionId }
+                        : { brandKitId: kit.ID },
+                );
+                if (!full) {
+                    const detail =
+                        isPinnedKit && pinnedBrandKitVersionId
+                            ? `Pinned Brand Kit "${kit.Name ?? kit.ID}" version "${pinnedBrandKitVersionId}" could not be resolved.`
+                            : `Active Brand Kit "${kit.Name ?? kit.ID}" (${kit.ID}) could not be resolved.`;
+                    return {
+                        Success: false,
+                        ErrorMessage: `${detail} Aborting before image generation so Brand Kit policy cannot be bypassed.`,
+                    };
                 }
+                if (isPinnedKit && pinnedBrandKitVersionId) {
+                    pinnedVersionResolved = true;
+                }
+                resolved.push(full as unknown as MediaBrandKitCandidate);
             }
-            return resolved;
+
+            if (pinnedBrandKitVersionId && !pinnedVersionResolved) {
+                const pinnedResolved = await BrandKitEngine.Instance.ResolveBrandKit({
+                    ...(pinnedBrandKitId ? { brandKitId: pinnedBrandKitId } : {}),
+                    brandKitVersionId: pinnedBrandKitVersionId,
+                });
+                if (!pinnedResolved) {
+                    return {
+                        Success: false,
+                        ErrorMessage: `Pinned Brand Kit version "${pinnedBrandKitVersionId}" could not be resolved. Aborting before image generation.`,
+                    };
+                }
+                const existingIdx = resolved.findIndex((c) => UUIDsEqual(c.BrandKit.ID, pinnedResolved.BrandKit.ID));
+                if (existingIdx >= 0) {
+                    resolved[existingIdx] = pinnedResolved as unknown as MediaBrandKitCandidate;
+                } else {
+                    resolved.push(pinnedResolved as unknown as MediaBrandKitCandidate);
+                }
+                return {
+                    Success: true,
+                    Candidates: resolved,
+                    ResolvedPinnedKitID: pinnedResolved.BrandKit.ID,
+                };
+            }
+
+            return { Success: true, Candidates: resolved };
         } catch (err) {
-            LogError(
-                `ImageProductionEngine failed loading Brand Kits (falling back to neutral editorial theme): ${
-                    err instanceof Error ? err.message : String(err)
-                }`,
-            );
-            return [];
+            const msg = err instanceof Error ? err.message : String(err);
+            LogError(`ImageProductionEngine failed loading Brand Kits (failing closed with 0 runner calls): ${msg}`);
+            return {
+                Success: false,
+                ErrorMessage: `Failed loading Brand Kits; aborting before image generation so Brand Kit policy cannot be bypassed: ${msg}`,
+            };
         }
     }
 
@@ -878,9 +1496,11 @@ export class ImageProductionEngine extends BaseSingleton<ImageProductionEngine> 
         editMode: ImageEditMode;
         variantCount: number;
         enriched: BrandEnrichedImagePromptResult;
+        sourceImage?: Buffer;
+        maskImage?: Buffer;
         provider: IMetadataProvider;
     }): Promise<AIImageRunResult> {
-        const { request, specCopy, editMode, variantCount, enriched, provider } = params;
+        const { request, specCopy, editMode, variantCount, enriched, sourceImage, maskImage, provider } = params;
         const runner = request.ImageRunner ?? this.createDefaultRunner(provider);
         const aspectRatio = specCopy.Image.CreativeBrief.AspectRatio;
 
@@ -890,6 +1510,7 @@ export class ImageProductionEngine extends BaseSingleton<ImageProductionEngine> 
                 ...(enriched.EffectiveNegativePrompt ? { negativePrompt: enriched.EffectiveNegativePrompt } : {}),
                 aspectRatio,
                 n: variantCount,
+                ...(request.Seed !== undefined ? { seed: request.Seed } : {}),
                 ...(request.ReferenceImages?.length ? { ReferenceImages: request.ReferenceImages } : {}),
                 ContextUser: request.ContextUser,
                 ...(request.ModelID ? { ModelID: request.ModelID } : {}),
@@ -904,12 +1525,14 @@ export class ImageProductionEngine extends BaseSingleton<ImageProductionEngine> 
             return runner.RunImageGeneration(genParams);
         }
 
-        const sourceImage = await this.loadEditSourceImage(request, specCopy, provider);
-        const maskImage = await this.loadEditMaskImage(request, provider);
+        if (!sourceImage || sourceImage.length === 0) {
+            throw new Error(`EditMode "${editMode}" requires SourceVariantID or SourceImage.`);
+        }
         const editParams: AIImageEditRunParams = {
             image: sourceImage,
             ...(maskImage ? { mask: maskImage } : {}),
             prompt: enriched.EnrichedPrompt,
+            ...(enriched.EffectiveNegativePrompt ? { negativePrompt: enriched.EffectiveNegativePrompt } : {}),
             n: variantCount,
             ContextUser: request.ContextUser,
             ...(request.ModelID ? { ModelID: request.ModelID } : {}),
@@ -1066,7 +1689,7 @@ export class ImageProductionEngine extends BaseSingleton<ImageProductionEngine> 
         const nowIso = new Date().toISOString();
         const iterationId = `iter-${randomUUID()}`;
         const producedVariants: ProducedImageVariantSummary[] = matches.map(({ Slot, Row }, idx) => {
-            const fmt = normalizeImageFormat(specCopy.Image.CreativeBrief.OutputFormat, Row.Format ?? undefined);
+            const fmt = normalizePersistedFormat(specCopy.Image.CreativeBrief.OutputFormat, Row.Format ?? undefined);
             const fallbackDims = DEFAULT_FALLBACK_DIMENSIONS[specCopy.Image.CreativeBrief.AspectRatio];
             const variantId = `var-${randomUUID()}`;
             return {
@@ -1311,6 +1934,8 @@ export class ImageProductionEngine extends BaseSingleton<ImageProductionEngine> 
         }
         if (input.BrandKitVersionID) {
             specCopy.BrandKitVersionID = input.BrandKitVersionID;
+        } else if (input.BrandKitID) {
+            delete specCopy.BrandKitVersionID;
         }
         specCopy.Image.CreativeBrief.BrandConstraints = input.BrandConstraints;
         specCopy.UpdatedAt = input.CreatedAt;

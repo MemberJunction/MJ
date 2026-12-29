@@ -234,6 +234,14 @@ function formatSlotValueForHtml(value: BeatSlotValue | undefined): string {
   return escapeHtmlText(String(value));
 }
 
+function hydrateInlineSlotValueBlocks(source: string, resolvedValues: BeatSlotValueMap): string {
+  const jsonPayload = escapeInlineJsonScript(resolvedValues);
+  return source.replace(
+    /\/\*__MJ_SLOT_VALUES_START__\*\/[\s\S]*?\/\*__MJ_SLOT_VALUES_END__\*\//g,
+    `/*__MJ_SLOT_VALUES_START__*/${jsonPayload}/*__MJ_SLOT_VALUES_END__*/`,
+  );
+}
+
 function hydrateTemplateSourceText(source: string, resolvedValues: BeatSlotValueMap): string {
   const withPlaceholders = source.replace(/\{\{\s*slot:([A-Za-z0-9_.-]+)\s*\}\}/g, (_match, rawKey: string) => {
     if (!Object.prototype.hasOwnProperty.call(resolvedValues, rawKey)) {
@@ -241,11 +249,7 @@ function hydrateTemplateSourceText(source: string, resolvedValues: BeatSlotValue
     }
     return formatSlotValueForHtml(resolvedValues[rawKey]);
   });
-  const jsonPayload = escapeInlineJsonScript(resolvedValues);
-  return withPlaceholders.replace(
-    /\/\*__MJ_SLOT_VALUES_START__\*\/[\s\S]*?\/\*__MJ_SLOT_VALUES_END__\*\//g,
-    `/*__MJ_SLOT_VALUES_START__*/${jsonPayload}/*__MJ_SLOT_VALUES_END__*/`,
-  );
+  return hydrateInlineSlotValueBlocks(withPlaceholders, resolvedValues);
 }
 
 /**
@@ -442,7 +446,9 @@ export function WithBeatSlots(
     }
     const hydrated = HydrateSlottedBeatModule(mod);
     if (hydrated.Valid) {
-      hydratedByEntryFile.set(mod.EntryFile.trim(), hydrated.ResolvedValues);
+      const entryKey = mod.EntryFile.trim();
+      const existing = hydratedByEntryFile.get(entryKey);
+      hydratedByEntryFile.set(entryKey, existing ? { ...existing, ...hydrated.ResolvedValues } : hydrated.ResolvedValues);
     }
   }
 
@@ -542,7 +548,12 @@ export function ApplyBeatSlotEdits(
     };
 
     if (hydrated.Module.EntryFile?.trim()) {
-      hydratedByEntryFile.set(hydrated.Module.EntryFile.trim(), hydrated.ResolvedValues);
+      const entryKey = hydrated.Module.EntryFile.trim();
+      const existingEntryValues = hydratedByEntryFile.get(entryKey);
+      hydratedByEntryFile.set(
+        entryKey,
+        existingEntryValues ? { ...existingEntryValues, ...hydrated.ResolvedValues } : hydrated.ResolvedValues,
+      );
     }
   }
 
@@ -558,7 +569,9 @@ export function ApplyBeatSlotEdits(
     };
   }
 
-  // Deterministically refresh only mj/beat-slots.js and touched module entry files in Output.Source
+  // Deterministically refresh mj/beat-slots.js and idempotent inline slot-value blocks inside
+  // Output.Source while keeping `{{slot:Key}}` template tokens intact so subsequent edits re-hydrate
+  // cleanly at bundle time via `WithBeatSlots`.
   if (specCopy.Output?.Source) {
     const runtimeScript = BuildBeatSlotsRuntimeScript(modulesById);
     for (const source of Object.values(specCopy.Output.Source)) {
@@ -568,7 +581,7 @@ export function ApplyBeatSlotEdits(
       source.Files[MJ_BEAT_SLOTS_SCRIPT_PATH] = runtimeScript;
       for (const [entryFile, values] of hydratedByEntryFile.entries()) {
         if (typeof source.Files[entryFile] === 'string') {
-          source.Files[entryFile] = hydrateTemplateSourceText(source.Files[entryFile], values);
+          source.Files[entryFile] = hydrateInlineSlotValueBlocks(source.Files[entryFile], values);
         }
       }
       const rootEntry = source.EntryFile?.trim() || 'index.html';

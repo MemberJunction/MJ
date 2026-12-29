@@ -1,5 +1,7 @@
 ---
 "@memberjunction/core": minor
+"@memberjunction/ai": minor
+"@memberjunction/ai-openai": minor
 "@memberjunction/ai-core-plus": minor
 "@memberjunction/ai-agents": minor
 "@memberjunction/video-studio-core": minor

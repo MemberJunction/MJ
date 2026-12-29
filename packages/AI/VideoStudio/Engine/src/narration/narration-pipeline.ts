@@ -20,6 +20,14 @@ import {
     VideoGenerationSpec,
 } from '@memberjunction/video-studio-core';
 import { IsTerminalStorageError, StoreFile, VerifyDurableStorageAvailable } from '../storage.js';
+import {
+    FormatNarrationStemDescription,
+    FormatNarrationStemFileName,
+    type CachedNarrationStem,
+    type NarrationStemCache,
+} from './narration-stem-cache.js';
+
+export type { CachedNarrationStem, NarrationStemCache };
 import { BuildWebVtt } from './captions.js';
 import {
     FilmDurationBounds,
@@ -62,29 +70,6 @@ export interface NarrationStemDigestInput {
     Speed?: number;
     /** Optional audio output format (defaults to {@link NARRATION_OUTPUT_FORMAT}). */
     OutputFormat?: string;
-}
-
-/**
- * Cached synthesized narration stem stored and retrieved by content hash (`Digest`).
- */
-export interface CachedNarrationStem {
-    Digest: string;
-    MimeType: string;
-    Data: Buffer;
-    DurationSeconds: number;
-    FileID?: string;
-    PromptRunID?: string;
-    SpokenText?: string;
-    WordTimings?: NarrationWordTiming[];
-}
-
-/**
- * Pluggable content-addressed speech stem cache keyed by {@link ComputeNarrationStemDigest}.
- * Reuse across renders guarantees unchanged narration lines incur 0 redundant TTS calls.
- */
-export interface NarrationStemCache {
-    Get(digest: string): Promise<CachedNarrationStem | undefined> | CachedNarrationStem | undefined;
-    Set(digest: string, stem: CachedNarrationStem): Promise<void> | void;
 }
 
 /**
@@ -392,10 +377,15 @@ async function synthesizeAndStoreLine(
     clips: NarrationClip[],
     issues: NarrationIssue[],
 ): Promise<{ TerminalStorageFailure: boolean; CachedStem?: CachedNarrationStem }> {
+    const requestedSpeed =
+        typeof options.Speed === 'number' && Number.isFinite(options.Speed) && options.Speed > 0
+            ? options.Speed
+            : undefined;
     const runResult = await runner.RunTextToSpeech({
         text: normalized.SpokenText,
         voice: voiceId,
         output_format: NARRATION_OUTPUT_FORMAT,
+        ...(requestedSpeed !== undefined ? { voice_settings: { speed: requestedSpeed } } : {}),
         IncludeTimestamps: true,
         ModelID: modelId,
         ContextUser: options.ContextUser,
@@ -436,13 +426,23 @@ async function synthesizeAndStoreLine(
     }
 
     const durationSeconds = resolveClipDurationSeconds(speechResult, wordTimings, audioBuffer);
+    const stemMetadataDescription = FormatNarrationStemDescription(
+        {
+            Digest: stemDigest,
+            DurationSeconds: durationSeconds,
+            PromptRunID: runResult.PromptRunID,
+            ...(normalized.Changed ? { SpokenText: normalized.SpokenText } : {}),
+            ...(wordTimings.length > 0 ? { WordTimings: wordTimings } : {}),
+        },
+        `AI-synthesized narration (${line.Key}), AI Prompt Run ${runResult.PromptRunID ?? 'unknown'}`,
+    );
     let fileId: string | undefined;
     try {
         fileId = await StoreFile({
             Content: audioBuffer,
-            FileName: `narration-${line.Key}.mp3`,
+            FileName: FormatNarrationStemFileName(stemDigest),
             MimeType: 'audio/mpeg',
-            Description: `AI-synthesized narration, AI Prompt Run ${runResult.PromptRunID ?? 'unknown'}`,
+            Description: stemMetadataDescription,
             ContextUser: options.ContextUser,
             StorageAccountID: options.StorageAccountID,
             ArtifactID: options.ArtifactID,
@@ -527,9 +527,12 @@ async function applyCachedStemToLine(
         try {
             fileId = await StoreFile({
                 Content: cached.Data,
-                FileName: `narration-${line.Key}.mp3`,
+                FileName: FormatNarrationStemFileName(cached.Digest),
                 MimeType: cached.MimeType || 'audio/mpeg',
-                Description: `Cached AI-synthesized narration stem ${cached.Digest.slice(0, 12)}`,
+                Description: FormatNarrationStemDescription(
+                    cached,
+                    `Cached AI-synthesized narration stem (${line.Key}) ${cached.Digest.slice(0, 12)}`,
+                ),
                 ContextUser: options.ContextUser,
                 StorageAccountID: options.StorageAccountID,
                 ArtifactID: options.ArtifactID,

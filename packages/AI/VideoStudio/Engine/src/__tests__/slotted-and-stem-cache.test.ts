@@ -382,5 +382,22 @@ describe('Video Studio slotted zero-LLM re-render, gate preservation, and speech
         expect(run3.SynthesizedCount).toBe(1);
         expect(run3.Clips[0].CacheHit).toBe(true);
         expect(run3.Clips[1].CacheHit).toBe(false);
+
+        // Fourth run changing Speed => forwards voice_settings.speed to RunTextToSpeech and triggers new synthesis (F-10)
+        const run4 = await RunNarrationPipeline(editedSpec, {
+            ContextUser: user,
+            ArtifactID: '22222222-2222-4222-8222-222222222222',
+            StemCache: stemCache,
+            Speed: 1.25,
+        });
+        expect(mockRunTextToSpeech).toHaveBeenCalledTimes(5);
+        expect(run4.CacheHits).toBe(0);
+        expect(run4.SynthesizedCount).toBe(2);
+        expect(mockRunTextToSpeech.mock.calls[3][0]).toMatchObject({
+            voice_settings: { speed: 1.25 },
+        });
+        expect(mockRunTextToSpeech.mock.calls[4][0]).toMatchObject({
+            voice_settings: { speed: 1.25 },
+        });
     });
 });
