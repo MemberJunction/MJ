@@ -2,6 +2,8 @@
 // ZERO agent coupling: no imports of Chief of Staff or any specific agent.
 
 export * from './crypto/inbox-crypto.js';
+export * from './parsers/ics-parser.js';
+export * from './parsers/outlook-meeting-parser.js';
 export * from './governance/governance-policy-engine.js';
 export * from './rules/deterministic-rule-engine.js';
 export * from './promotion/promotion-service.js';
@@ -33,6 +35,7 @@ export * from './search/inbox-semantic-search.js';
 export * from './engine/inbox-user-views.js';
 export * from './engine/inbox-service.js';
 export * from './engine/inbox-outbox-dispatcher.js';
+export * from './diagnostics/inbox-deployment-preflight.js';
 export * from './operations/inbox-remote-operations.js';
 export * from './actions/inbox-actions.js';
 export * from './actions/triage-workflow-actions.js';

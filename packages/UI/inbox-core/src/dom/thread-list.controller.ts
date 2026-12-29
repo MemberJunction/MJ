@@ -6,6 +6,10 @@
 import { CoalesceInboxConnectedRecords, CollectInboxRecordLinks } from '../engines/connected-records.engine.js';
 import { ComputeInboxThreadRowFingerprint } from '../engines/fingerprint.engine.js';
 import {
+  FormatCompactMeetingPreview,
+  FormatMeetingStatusPill,
+} from '../engines/meeting-invite.engine.js';
+import {
   DecideSurface,
   DEFAULT_BUSY_CHAT_COLLAPSE_THRESHOLD,
   INBOX_VIEW_LABELS,
@@ -17,6 +21,7 @@ import {
 } from '../events/inbox-events.js';
 import type {
   InboxDensity,
+  InboxMeetingInviteModel,
   InboxThreadModel,
   InboxViewKey,
 } from '../types/inbox-models.js';
@@ -534,16 +539,64 @@ export class MJInboxThreadListController {
     const top = isGroupConversation
       ? this.buildGroupConversationTop(doc, thread)
       : this.buildStandardThreadTop(doc, thread);
+    const meetingPreview = this.buildThreadMeetingPreview(doc, thread);
     const snippet = this.buildThreadSnippet(doc, thread, isGroupConversation);
     const meta = this.buildThreadMetaChips(doc, thread, threshold);
 
     if (isGroupConversation) {
-      row.append(top, snippet, meta);
+      if (meetingPreview) {
+        row.append(top, meetingPreview, snippet, meta);
+      } else {
+        row.append(top, snippet, meta);
+      }
     } else {
       const subject = CreateEl(doc, 'div', 'mj-inbox-thread-subject', thread.Subject);
-      row.append(top, subject, snippet, meta);
+      if (meetingPreview) {
+        row.append(top, subject, meetingPreview, snippet, meta);
+      } else {
+        row.append(top, subject, snippet, meta);
+      }
     }
     return row;
+  }
+
+  private resolveThreadMeetingInvite(thread: InboxThreadModel): InboxMeetingInviteModel | null {
+    if (thread.MeetingInvite) return thread.MeetingInvite;
+    for (let i = thread.Messages.length - 1; i >= 0; i--) {
+      if (thread.Messages[i]?.MeetingInvite) {
+        return thread.Messages[i]!.MeetingInvite ?? null;
+      }
+    }
+    return null;
+  }
+
+  private buildThreadMeetingPreview(doc: Document, thread: InboxThreadModel): HTMLElement | null {
+    const invite = this.resolveThreadMeetingInvite(thread);
+    if (!invite) return null;
+    const pillInfo = FormatMeetingStatusPill(invite);
+    const preview = CreateEl(doc, 'div', 'mj-inbox-thread-meeting-preview');
+    preview.dataset['testid'] = `inbox-thread-meeting-preview-${thread.ID}`;
+    preview.dataset['tone'] = pillInfo.Tone;
+
+    const icon = CreateEl(
+      doc,
+      'i',
+      invite.MeetingMessageType === 'Cancellation'
+        ? 'fa-regular fa-calendar-xmark'
+        : 'fa-regular fa-calendar',
+    );
+    icon.setAttribute('aria-hidden', 'true');
+    const whenSpan = CreateEl(
+      doc,
+      'span',
+      'mj-inbox-thread-meeting-when',
+      FormatCompactMeetingPreview(invite),
+    );
+    const badge = CreateEl(doc, 'span', 'mj-inbox-thread-meeting-badge', pillInfo.CompactLabel);
+    badge.dataset['tone'] = pillInfo.Tone;
+
+    preview.append(icon, whenSpan, badge);
+    return preview;
   }
 
   private buildStandardThreadTop(doc: Document, thread: InboxThreadModel): HTMLElement {

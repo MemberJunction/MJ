@@ -1,5 +1,5 @@
 import { GraphEngine } from '@memberjunction/core-entities';
-import { createHash, createHmac, randomUUID, timingSafeEqual } from 'node:crypto';
+import { createHash, createHmac, randomBytes, randomUUID, timingSafeEqual } from 'node:crypto';
 import {
   EscapeSQLString,
   GetGlobalObjectStore,
@@ -33,7 +33,9 @@ import {
 } from '@memberjunction/core';
 import { CompareSlackTs } from '@memberjunction/communication-engine';
 import {
+  ApplyOptimisticMeetingRsvp,
   DeriveCanonicalReactionType,
+  NormalizeMeetingInvite,
   NormalizeReactionEmoji,
   ReactionEmojisEqual,
   RenderInboxMarkdownToSafeHtml,
@@ -41,6 +43,7 @@ import {
   ValidateReactionAgainstCapabilities,
   ValidateSafeHttpsUrl,
   type InboxChannelType,
+  type InboxMeetingInviteModel,
   type InboxReactionCapabilities,
 } from '@memberjunction/inbox-core';
 import {
@@ -80,6 +83,7 @@ import {
   type TextQuoteAnchor,
 } from '../crypto/inbox-crypto.js';
 import {
+  CONSUMER_EMAIL_DOMAINS,
   DEFAULT_INBOX_BUSY_CHAT_THRESHOLD,
   DEFAULT_INBOX_READ_DWELL_MS,
   EvaluateProviderActionGovernance,
@@ -89,7 +93,9 @@ import {
   IsWorkflowAgentAllowed,
   LoadAndResolveEffectiveInboxPolicy,
   LoadAndResolveOrgInboxPolicy,
+  MICROSOFT_PERSONAL_ACCOUNT_TENANT_ID,
   MergeExplicitUserGovernanceOverrides,
+  NormalizeAndValidateInternalDomains,
   type ExplicitUserGovernanceField,
   type ResolvedInboxPolicyResult,
 } from '../governance/governance-policy-engine.js';
@@ -111,6 +117,7 @@ import {
   ClassifyProviderFailureKind,
   BeginLocalReadStatePush,
   ClassifyRecipientsServerSide,
+  ComputeEmailThreadExternalStatusFromMessages,
   ComputeMergedSourceTags,
   DeriveSourceChannelKind,
   EndLocalReadStatePush,
@@ -123,6 +130,7 @@ import {
   NormalizeReactionTypeForTeams,
   ParseAccountIncludedFolders,
   ParseAccountSourceSyncOptions,
+  ReclassifyRecipientsFromAddresses,
   ResolveSourceChannelKind,
   TruncateToEntityFieldMaxLength,
   type InboxAccountFolderInfo,
@@ -926,6 +934,8 @@ export interface InboxThreadSummary {
   ChannelShape?: 'Mail' | 'Conversation' | 'Ticket';
   SourceChannelKind?: MJInboxMessageEntity['SourceChannelKind'];
   ReactionCapabilities?: InboxReactionCapabilities;
+  /** Latest normalized meeting invite metadata on the thread for compact list previews. */
+  MeetingInvite?: InboxMeetingInviteModel | null;
 }
 
 /**
@@ -1384,46 +1394,41 @@ export class InboxParticipantAvatarCache {
   }
 }
 
-const CONSUMER_EMAIL_DOMAINS = new Set([
-  'gmail.com',
-  'googlemail.com',
-  'outlook.com',
-  'hotmail.com',
-  'live.com',
-  'msn.com',
-  'yahoo.com',
-  'icloud.com',
-  'me.com',
-  'aol.com',
-  'proton.me',
-  'protonmail.com',
-]);
-
 /**
  * Combine organization-configured `InternalDomains` with the connected account's own non-consumer
  * email domain (e.g. `cheese-federation.org` for `claire@cheese-federation.org`) so replying to yourself or a
  * colleague on the same work domain doesn't falsely trigger the External recipient warning.
+ *
+ * Security invariants:
+ * - Never appends a consumer/ISP domain (`CONSUMER_EMAIL_DOMAINS`) or Microsoft personal-account tenant (`9188040d-...`).
+ * - When `options.LockedByLowerTier === true` (a Department/Role/User policy explicitly narrowed `InternalDomains`,
+ *   including to `[]`), strictly respects that narrowing and NEVER re-widens via account inference.
  */
 export function ResolveEffectiveInternalDomains(
   orgInternalDomains: ReadonlyArray<string>,
   accountAddressOrHandle: string | null | undefined,
+  options?: { LockedByLowerTier?: boolean; AccountTenantID?: string | null },
 ): string[] {
-  const seen = new Set<string>();
-  const out: string[] = [];
-  for (const d of orgInternalDomains) {
-    const cleaned = d.trim().toLowerCase().replace(/^@/, '');
-    if (cleaned && !seen.has(cleaned)) {
-      seen.add(cleaned);
-      out.push(cleaned);
-    }
+  const normalizedOrg = NormalizeAndValidateInternalDomains(orgInternalDomains).Valid;
+  if (options?.LockedByLowerTier) {
+    return normalizedOrg;
   }
+  const tenantLower = (options?.AccountTenantID ?? '').trim().toLowerCase();
+  if (tenantLower && tenantLower === MICROSOFT_PERSONAL_ACCOUNT_TENANT_ID) {
+    return normalizedOrg;
+  }
+  const seen = new Set<string>(normalizedOrg);
+  const out = [...normalizedOrg];
   const addr = (accountAddressOrHandle ?? '').trim().toLowerCase();
   const at = addr.lastIndexOf('@');
   if (at > 0) {
     const acctDomain = addr.slice(at + 1).trim();
-    if (acctDomain && !CONSUMER_EMAIL_DOMAINS.has(acctDomain) && !seen.has(acctDomain)) {
-      seen.add(acctDomain);
-      out.push(acctDomain);
+    const validatedAcct = NormalizeAndValidateInternalDomains([acctDomain]).Valid;
+    for (const d of validatedAcct) {
+      if (!CONSUMER_EMAIL_DOMAINS.has(d) && !seen.has(d)) {
+        seen.add(d);
+        out.push(d);
+      }
     }
   }
   return out;
@@ -1578,6 +1583,8 @@ export class InboxService implements InboxTriageWorkflowServiceRuntime {
   private static readonly senderConfirmLocks = new Map<string, Promise<unknown>>();
   /** Per-message serialization queue preventing overlapping reaction toggles from clobbering MetadataJSON (M2). */
   private static readonly reactionLocks = new Map<string, Promise<unknown>>();
+  /** Per-message serialization queue preventing overlapping RSVP writes from clobbering MetadataJSON. */
+  private static readonly rsvpLocks = new Map<string, Promise<unknown>>();
 
   constructor(options?: {
     HmacSecret?: string;
@@ -1993,7 +2000,10 @@ export class InboxService implements InboxTriageWorkflowServiceRuntime {
         'Microsoft Graph',
         user,
         provider,
-        { ConnectedAccountID: account.UserConnectedAccountID },
+        {
+          ConnectedAccountID: account.UserConnectedAccountID,
+          SkipMailboxScopeCheck: channelType.DriverClass === 'TeamsDelegatedChat',
+        },
       );
       if (!token || !UUIDsEqual(token.ConnectedAccountID, account.UserConnectedAccountID)) {
         return { Success: false, DataUrl: null, ErrorMessage: 'Delegated Microsoft Graph token unavailable.' };
@@ -2008,7 +2018,7 @@ export class InboxService implements InboxTriageWorkflowServiceRuntime {
         method: 'GET',
         headers: { Authorization: `Bearer ${accessToken}` },
       });
-      if (res.status === 404 || res.status === 400) {
+      if (res.status === 404 || res.status === 400 || res.status === 403) {
         this.avatarCache.Set(account.ID, identifier, null);
         return { Success: true, DataUrl: null, Cached: false };
       }
@@ -2304,6 +2314,231 @@ export class InboxService implements InboxTriageWorkflowServiceRuntime {
       Success: true,
       MessageID: freshMsg.ID,
       Reactions: projectForCaller(updatedReactions),
+    };
+  }
+
+  /**
+   * Submit an RSVP (`Accept`, `TentativelyAccept`, `Decline`) for a meeting invite stored in
+   * `MJ: Inbox Messages.MetadataJSON.meetingInvite` (principal-scoped).
+   * Enforces account/thread ownership, delegates to the channel provider's `RespondToCalendarEvent`,
+   * and atomically updates `MetadataJSON.meetingInvite` with the new response status.
+   */
+  public async RespondToMeetingInvite(
+    provider: IMetadataProvider,
+    user: UserInfo,
+    input: {
+      MessageID: string;
+      Response: InboxCalendarRsvpResponse;
+      Comment?: string;
+    },
+  ): Promise<{
+    Success: boolean;
+    MessageID: string;
+    MeetingInvite?: InboxMeetingInviteModel | null;
+    PropagatedToSource: boolean;
+    Warning?: string;
+    ErrorMessage?: string;
+  }> {
+    const messageId = input.MessageID?.trim() ?? '';
+    const response = input.Response;
+    if (
+      !messageId ||
+      (response !== 'Accept' && response !== 'TentativelyAccept' && response !== 'Decline')
+    ) {
+      return {
+        Success: false,
+        MessageID: messageId,
+        PropagatedToSource: false,
+        ErrorMessage: 'MessageID and a valid Response (Accept | TentativelyAccept | Decline) are required.',
+      };
+    }
+
+    const lockKey = messageId.toLowerCase();
+    const previous = InboxService.rsvpLocks.get(lockKey) ?? Promise.resolve();
+    const runTask = previous.then(() =>
+      this.executeSerializedRespondToMeetingInvite(
+        provider,
+        user,
+        messageId,
+        response,
+        input.Comment?.trim() || undefined,
+      ),
+    );
+    const tracked = runTask.catch(() => undefined);
+    InboxService.rsvpLocks.set(lockKey, tracked);
+    try {
+      return await runTask;
+    } finally {
+      if (InboxService.rsvpLocks.get(lockKey) === tracked) {
+        InboxService.rsvpLocks.delete(lockKey);
+      }
+    }
+  }
+
+  private async executeSerializedRespondToMeetingInvite(
+    provider: IMetadataProvider,
+    user: UserInfo,
+    messageId: string,
+    response: InboxCalendarRsvpResponse,
+    comment: string | undefined,
+  ): Promise<{
+    Success: boolean;
+    MessageID: string;
+    MeetingInvite?: InboxMeetingInviteModel | null;
+    PropagatedToSource: boolean;
+    Warning?: string;
+    ErrorMessage?: string;
+  }> {
+    const msg = await this.loadMessageForReactionMutation(provider, user, messageId);
+    if (!msg) {
+      return { Success: false, MessageID: messageId, PropagatedToSource: false, ErrorMessage: 'Message not found.' };
+    }
+    const access = await this.LoadAccessibleThread(provider, user, msg.ThreadID, true);
+    if (!access) {
+      return {
+        Success: false,
+        MessageID: messageId,
+        PropagatedToSource: false,
+        ErrorMessage: 'Message thread is not accessible to caller.',
+      };
+    }
+    if (!UUIDsEqual(msg.AccountID, access.Thread.AccountID)) {
+      return {
+        Success: false,
+        MessageID: messageId,
+        PropagatedToSource: false,
+        ErrorMessage: 'Message account mismatch with accessible thread.',
+      };
+    }
+    if (msg.IsDraft) {
+      return {
+        Success: false,
+        MessageID: msg.ID,
+        PropagatedToSource: false,
+        ErrorMessage: 'Cannot RSVP to an unsent draft message.',
+      };
+    }
+
+    const currentInvite = parseMeetingInviteFromMetadataJson(msg.MetadataJSON);
+    if (!currentInvite) {
+      return {
+        Success: false,
+        MessageID: msg.ID,
+        PropagatedToSource: false,
+        ErrorMessage: 'Message does not contain a meeting invitation.',
+      };
+    }
+    if (
+      !currentInvite.CanRespond ||
+      currentInvite.MeetingMessageType === 'Cancellation' ||
+      currentInvite.MyResponseStatus === 'Organizer'
+    ) {
+      return {
+        Success: false,
+        MessageID: msg.ID,
+        MeetingInvite: currentInvite,
+        PropagatedToSource: false,
+        ErrorMessage: 'This meeting invitation cannot be responded to directly from Inbox.',
+      };
+    }
+
+    const account = await this.loadAccount(provider, user, msg.AccountID);
+    if (!account || !account.IsActive) {
+      return {
+        Success: false,
+        MessageID: msg.ID,
+        MeetingInvite: currentInvite,
+        PropagatedToSource: false,
+        ErrorMessage: 'Inbox account not found or inactive.',
+      };
+    }
+    const isSharedNonOwner = isSharedNonOwnerThread(access.Thread, user.ID, access.IsSharedGrant);
+    if (isSharedNonOwner && account.AccountScope !== 'Org Shared') {
+      return {
+        Success: false,
+        MessageID: msg.ID,
+        MeetingInvite: { ...currentInvite, CanRespond: false },
+        PropagatedToSource: false,
+        ErrorMessage: 'Only the mailbox owner can respond to this meeting invitation.',
+      };
+    }
+    const channelType = await this.loadChannelType(provider, user, account.ChannelTypeID);
+    if (!channelType || !channelType.IsActive) {
+      return {
+        Success: false,
+        MessageID: msg.ID,
+        MeetingInvite: currentInvite,
+        PropagatedToSource: false,
+        ErrorMessage: 'Channel type not found or inactive.',
+      };
+    }
+
+    const resolvedPolicy = await LoadAndResolveEffectiveInboxPolicy(provider, user);
+    const driver = this.ChannelRegistry.ResolveDriver(channelType);
+    const channelCtx = this.buildChannelContext(
+      provider,
+      user,
+      channelType,
+      account,
+      resolvedPolicy.EffectivePolicy.InternalDomains,
+    );
+
+    const providerRes = await driver.RespondToCalendarEvent(channelCtx, {
+      ThreadProviderID: access.Thread.ProviderThreadID,
+      EventID: currentInvite.EventID,
+      ProviderMessageID: msg.ProviderMessageID,
+      Response: response,
+      Comment: comment,
+    });
+    if (!providerRes.Success) {
+      return {
+        Success: false,
+        MessageID: msg.ID,
+        MeetingInvite: currentInvite,
+        PropagatedToSource: false,
+        ErrorMessage: providerRes.ErrorMessage || 'Failed to send meeting response to calendar provider.',
+      };
+    }
+
+    const selfEmail = account.AddressOrHandle?.trim() || user.Email?.trim() || null;
+    const freshMsg = (await this.loadMessageForReactionMutation(provider, user, msg.ID)) ?? msg;
+    let updatedInvite = ApplyOptimisticMeetingRsvp(currentInvite, response, selfEmail);
+    const saved = await this.persistMessageMetadataJsonTransform(
+      provider,
+      user,
+      freshMsg,
+      (liveBase) => {
+        const liveInvite = parseMeetingInviteFromMetadataJson(liveBase) ?? currentInvite;
+        updatedInvite = ApplyOptimisticMeetingRsvp(
+          providerRes.EventID && !liveInvite.EventID
+            ? { ...liveInvite, EventID: providerRes.EventID }
+            : liveInvite,
+          response,
+          selfEmail,
+        );
+        return { meetingInvite: updatedInvite };
+      },
+      isSharedNonOwner,
+    );
+    if (!saved) {
+      LogError(
+        `InboxService.RespondToMeetingInvite: calendar provider accepted RSVP for message '${freshMsg.ID}', ` +
+          `but local MetadataJSON persistence failed: ${freshMsg.LatestResult?.CompleteMessage || 'unknown error'}`,
+      );
+      return {
+        Success: true,
+        MessageID: freshMsg.ID,
+        MeetingInvite: updatedInvite,
+        PropagatedToSource: true,
+        Warning: 'Response sent to organizer, but local cache sync failed and will refresh shortly.',
+      };
+    }
+
+    return {
+      Success: true,
+      MessageID: freshMsg.ID,
+      MeetingInvite: updatedInvite,
+      PropagatedToSource: true,
     };
   }
 
@@ -7237,7 +7472,14 @@ export class InboxService implements InboxTriageWorkflowServiceRuntime {
     let syncResult;
     try {
       syncResult = await driver.SyncAccount(
-        this.buildChannelContext(provider, user, channelType, account, resolvedPolicy.EffectivePolicy.InternalDomains),
+        this.buildChannelContext(
+          provider,
+          user,
+          channelType,
+          account,
+          resolvedPolicy.EffectivePolicy.InternalDomains,
+          resolvedPolicy.EffectivePolicy.InternalDomainsLockedByLowerTier,
+        ),
         forceFullSync,
       );
     } catch (err) {
@@ -8286,7 +8528,40 @@ export class InboxService implements InboxTriageWorkflowServiceRuntime {
     const effectiveInternalDomains = ResolveEffectiveInternalDomains(
       resolvedPolicy.EffectivePolicy.InternalDomains,
       account?.AddressOrHandle,
+      { LockedByLowerTier: resolvedPolicy.EffectivePolicy.InternalDomainsLockedByLowerTier },
     );
+
+    // Lazy self-heal for stale email IsExternalAudience flags (e.g. threads synced before
+    // InternalDomains configuration or outside the active sync window). Strictly owner-only
+    // (!IsSharedGrant) and email-only so a shared viewer's broader policy can NEVER de-escalate
+    // an owner's narrowed InternalDomains governance, and Teams/Slack classifications stay untouched (M1).
+    if (
+      !IsSharedGrant &&
+      canExposeThreadAudience &&
+      effectiveInternalDomains.length > 0 &&
+      rawMessages.length > 0 &&
+      rawMessages.every((m) => !m.SourceChannelKind || m.SourceChannelKind === 'Email')
+    ) {
+      const recomputed = ComputeEmailThreadExternalStatusFromMessages(rawMessages, effectiveInternalDomains);
+      const nextExtJson =
+        recomputed.IsExternalAudience && recomputed.ExternalParticipants.length > 0
+          ? JSON.stringify(recomputed.ExternalParticipants)
+          : null;
+      if (
+        rawThread.IsExternalAudience !== recomputed.IsExternalAudience ||
+        (rawThread.ExternalParticipantsJSON ?? null) !== nextExtJson
+      ) {
+        rawThread.IsExternalAudience = recomputed.IsExternalAudience;
+        rawThread.ExternalParticipantsJSON = nextExtJson;
+        thread.IsExternalAudience = recomputed.IsExternalAudience;
+        thread.ExternalParticipantsJSON = nextExtJson;
+        try {
+          await RunInInboxServerWriteScope(user.ID, ['MJ: Inbox Threads'], () => rawThread.Save());
+        } catch {
+          // Best-effort lazy heal: never fail GetThread on read-only permissions
+        }
+      }
+    }
     const canonicalReply = canExposeThreadAudience
       ? BuildCanonicalReplyAudience(
           messages,
@@ -8364,6 +8639,17 @@ export class InboxService implements InboxTriageWorkflowServiceRuntime {
         );
         nextMeta['reactions'] = projected;
         msg.MetadataJSON = JSON.stringify(nextMeta);
+      }
+      // Shared non-owners viewing a personal mailbox thread cannot RSVP on the owner's calendar.
+      const isPersonalSharedNonOwner =
+        account?.AccountScope !== 'Org Shared' &&
+        isSharedNonOwnerThread(rawThread, user.ID, IsSharedGrant);
+      if (isPersonalSharedNonOwner && nextMeta['meetingInvite']) {
+        const parsedInvite = parseMeetingInviteFromMetadataJson(msg.MetadataJSON);
+        if (parsedInvite && parsedInvite.CanRespond) {
+          nextMeta['meetingInvite'] = { ...parsedInvite, CanRespond: false };
+          msg.MetadataJSON = JSON.stringify(nextMeta);
+        }
       }
     }
 
@@ -9426,6 +9712,7 @@ export class InboxService implements InboxTriageWorkflowServiceRuntime {
     const effectiveInternalDomains = ResolveEffectiveInternalDomains(
       policy.EffectivePolicy.InternalDomains,
       account?.AddressOrHandle,
+      { LockedByLowerTier: policy.EffectivePolicy.InternalDomainsLockedByLowerTier },
     );
     const fallbackRecipients = BuildCanonicalReplyAudience(
       data.Messages,
@@ -10142,6 +10429,7 @@ export class InboxService implements InboxTriageWorkflowServiceRuntime {
     const effectiveInternalDomains = ResolveEffectiveInternalDomains(
       resolvedPolicy.EffectivePolicy.InternalDomains,
       account.AddressOrHandle,
+      { LockedByLowerTier: resolvedPolicy.EffectivePolicy.InternalDomainsLockedByLowerTier },
     );
     const channelCtx = this.buildChannelContext(
       provider,
@@ -10828,6 +11116,7 @@ export class InboxService implements InboxTriageWorkflowServiceRuntime {
           const effectiveInternalDomains = ResolveEffectiveInternalDomains(
             resolvedPolicy.EffectivePolicy.InternalDomains,
             account?.AddressOrHandle,
+            { LockedByLowerTier: resolvedPolicy.EffectivePolicy.InternalDomainsLockedByLowerTier },
           );
           const classified = ClassifyRecipientsServerSide(validated, effectiveInternalDomains);
           normalizedRecipientsJson = JSON.stringify(classified);
@@ -11126,6 +11415,7 @@ export class InboxService implements InboxTriageWorkflowServiceRuntime {
       const effectiveInternalDomains = ResolveEffectiveInternalDomains(
         resolvedPolicy.EffectivePolicy.InternalDomains,
         account.AddressOrHandle,
+        { LockedByLowerTier: resolvedPolicy.EffectivePolicy.InternalDomainsLockedByLowerTier },
       );
       const channelCtx = this.buildChannelContext(
         provider,
@@ -13271,7 +13561,42 @@ export class InboxService implements InboxTriageWorkflowServiceRuntime {
     if (input.DefaultTriagePromptID !== undefined) policy.DefaultTriagePromptID = input.DefaultTriagePromptID || null;
     if (input.DefaultDraftPromptID !== undefined) policy.DefaultDraftPromptID = input.DefaultDraftPromptID || null;
     if (input.DefaultEntityLinkPromptID !== undefined) policy.DefaultEntityLinkPromptID = input.DefaultEntityLinkPromptID || null;
-    if (input.ConfigJSON !== undefined) policy.ConfigJSON = input.ConfigJSON;
+    if (input.ConfigJSON !== undefined) {
+      if (input.ConfigJSON && input.ConfigJSON.trim()) {
+        let parsedCfg: unknown;
+        try {
+          parsedCfg = JSON.parse(input.ConfigJSON);
+        } catch {
+          return { Success: false, ErrorMessage: 'ConfigJSON must be a valid JSON object.' };
+        }
+        if (!parsedCfg || typeof parsedCfg !== 'object' || Array.isArray(parsedCfg)) {
+          return { Success: false, ErrorMessage: 'ConfigJSON must be a JSON object.' };
+        }
+        const cfgObj = parsedCfg as Record<string, unknown>;
+        if ('InternalDomains' in cfgObj && cfgObj['InternalDomains'] !== undefined) {
+          if (!Array.isArray(cfgObj['InternalDomains'])) {
+            return { Success: false, ErrorMessage: 'ConfigJSON.InternalDomains must be an array of domain strings.' };
+          }
+          const rawDomains = cfgObj['InternalDomains'];
+          if (rawDomains.some((d) => typeof d !== 'string')) {
+            return { Success: false, ErrorMessage: 'ConfigJSON.InternalDomains must contain only strings.' };
+          }
+          const validated = NormalizeAndValidateInternalDomains(rawDomains as string[]);
+          if (validated.Rejected.length > 0) {
+            const detail = validated.Rejected.map((r) => `'${r.Raw}': ${r.Reason}`).join('; ');
+            return {
+              Success: false,
+              ErrorMessage: `Invalid ConfigJSON.InternalDomains entry: ${detail}`,
+            };
+          }
+          policy.ConfigJSON = JSON.stringify({ ...cfgObj, InternalDomains: validated.Valid });
+        } else {
+          policy.ConfigJSON = input.ConfigJSON;
+        }
+      } else {
+        policy.ConfigJSON = input.ConfigJSON;
+      }
+    }
     if (input.IsActive !== undefined) policy.IsActive = input.IsActive;
 
     if (policy.ScopeLevel === 'User') {
@@ -15097,6 +15422,7 @@ export class InboxService implements InboxTriageWorkflowServiceRuntime {
         const effectiveInternalDomains = ResolveEffectiveInternalDomains(
           resolvedPolicy.EffectivePolicy.InternalDomains,
           account?.AddressOrHandle,
+          { LockedByLowerTier: resolvedPolicy.EffectivePolicy.InternalDomainsLockedByLowerTier },
         );
         const fallbackAudience = BuildCanonicalReplyAudience(
           threadMessages,
@@ -15339,6 +15665,7 @@ export class InboxService implements InboxTriageWorkflowServiceRuntime {
     const effectiveInternalDomains = ResolveEffectiveInternalDomains(
       resolvedPolicy.EffectivePolicy.InternalDomains,
       account.AddressOrHandle,
+      { LockedByLowerTier: resolvedPolicy.EffectivePolicy.InternalDomainsLockedByLowerTier },
     );
     const channelCtx = this.buildChannelContext(
       provider,
@@ -15346,6 +15673,7 @@ export class InboxService implements InboxTriageWorkflowServiceRuntime {
       channelType,
       account,
       effectiveInternalDomains,
+      resolvedPolicy.EffectivePolicy.InternalDomainsLockedByLowerTier,
     );
 
     const rawRecipients = parseRecipientsStrict(msg.RecipientsJSON);
@@ -15357,6 +15685,7 @@ export class InboxService implements InboxTriageWorkflowServiceRuntime {
       channelType,
       driver,
       orgInternalDomains: resolvedPolicy.EffectivePolicy.InternalDomains,
+      internalDomainsLockedByLowerTier: resolvedPolicy.EffectivePolicy.InternalDomainsLockedByLowerTier,
       threadProviderId,
       messageKind: msg.MessageKind,
       threadMessages,
@@ -15413,7 +15742,20 @@ export class InboxService implements InboxTriageWorkflowServiceRuntime {
       };
     }
 
-    if (!msg.AudienceHash || !VerifyAudienceHash(classified, msg.AudienceHash, this.hmacSecret)) {
+    // Backward-compatible de-escalation shim: if a queued/approved message was hashed before
+    // InternalDomains was configured (acknowledging the exact same recipient roster as all-external,
+    // the strictest state), allow strict de-escalation without cancelling legitimate queued/approved sends.
+    // Escalation (internal -> external) or any address/role change STILL fails closed immediately.
+    const audienceHashValid = Boolean(
+      msg.AudienceHash &&
+        (VerifyAudienceHash(classified, msg.AudienceHash, this.hmacSecret) ||
+          VerifyAudienceHash(
+            classified.map((r) => ({ ...r, IsExternal: true })),
+            msg.AudienceHash,
+            this.hmacSecret,
+          )),
+    );
+    if (!audienceHashValid) {
       await this.cancelLoadedMessage(msg, 'Dispatch blocked: AudienceHash missing or does not match current recipients.');
       return {
         Dispatched: false,
@@ -15825,6 +16167,7 @@ export class InboxService implements InboxTriageWorkflowServiceRuntime {
     channelType: MJInboxChannelTypeEntity,
     account: MJInboxAccountEntity,
     internalDomains?: ReadonlyArray<string>,
+    internalDomainsLockedByLowerTier?: boolean,
   ): InboxChannelProviderContext {
     return {
       Provider: provider,
@@ -15832,7 +16175,9 @@ export class InboxService implements InboxTriageWorkflowServiceRuntime {
       ChannelType: channelType,
       Account: account,
       HmacSecret: this.hmacSecret,
-      InternalDomains: ResolveEffectiveInternalDomains(internalDomains ?? [], account.AddressOrHandle),
+      InternalDomains: ResolveEffectiveInternalDomains(internalDomains ?? [], account.AddressOrHandle, {
+        LockedByLowerTier: internalDomainsLockedByLowerTier,
+      }),
     };
   }
 
@@ -17443,6 +17788,20 @@ export class InboxService implements InboxTriageWorkflowServiceRuntime {
       const reactionCapabilities = provenance
         ? this.ResolveReactionCapabilitiesForDriver(provenance.ChannelDriverClass, sourceChannelKind)
         : { ...UNSUPPORTED_REACTION_CAPABILITIES };
+      let latestMeetingInvite: InboxMeetingInviteModel | null = null;
+      const isPersonalSharedSummaryViewer =
+        provenance?.AccountScope !== 'Org Shared' &&
+        isSharedNonOwnerThread(thread, user.ID, sharedSet.Has(thread.AccountID));
+      for (let i = nonDrafts.length - 1; i >= 0; i--) {
+        const parsedInvite = parseMeetingInviteFromMetadataJson(nonDrafts[i]?.MetadataJSON);
+        if (parsedInvite) {
+          latestMeetingInvite =
+            isPersonalSharedSummaryViewer && parsedInvite.CanRespond
+              ? { ...parsedInvite, CanRespond: false }
+              : parsedInvite;
+          break;
+        }
+      }
       return {
         ThreadID: thread.ID,
         SenderName: (primary?.SenderName ?? '').trim() || (primary?.SenderAddress ?? '').trim(),
@@ -17458,6 +17817,7 @@ export class InboxService implements InboxTriageWorkflowServiceRuntime {
         Tags: tagsByThread.Get(thread.ID) ?? [],
         SourceChannelKind: sourceChannelKind,
         ReactionCapabilities: reactionCapabilities,
+        ...(latestMeetingInvite ? { MeetingInvite: latestMeetingInvite } : {}),
         ...(provenance
           ? {
               ChannelTypeID: provenance.ChannelTypeID,
@@ -19168,6 +19528,7 @@ export class InboxService implements InboxTriageWorkflowServiceRuntime {
     channelType: MJInboxChannelTypeEntity;
     driver: BaseInboxChannelProvider;
     orgInternalDomains: ReadonlyArray<string>;
+    internalDomainsLockedByLowerTier?: boolean;
     threadProviderId: string | null | undefined;
     messageKind: MJInboxMessageEntity['MessageKind'];
     threadMessages: ReadonlyArray<MJInboxMessageEntity>;
@@ -19196,6 +19557,7 @@ export class InboxService implements InboxTriageWorkflowServiceRuntime {
     const effectiveInternalDomains = ResolveEffectiveInternalDomains(
       params.orgInternalDomains,
       params.account.AddressOrHandle,
+      { LockedByLowerTier: params.internalDomainsLockedByLowerTier },
     );
     const channelCtx = this.buildChannelContext(
       params.provider,
@@ -19203,6 +19565,7 @@ export class InboxService implements InboxTriageWorkflowServiceRuntime {
       params.channelType,
       params.account,
       effectiveInternalDomains,
+      params.internalDomainsLockedByLowerTier,
     );
 
     const requestedForConversation =
@@ -20746,6 +21109,19 @@ function sortMessagesByEffectiveTime<
   });
 }
 
+function parseMeetingInviteFromMetadataJson(
+  raw: string | null | undefined,
+): InboxMeetingInviteModel | null {
+  if (!raw || !raw.trim()) return null;
+  try {
+    const parsed: unknown = JSON.parse(raw);
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return null;
+    return NormalizeMeetingInvite((parsed as { meetingInvite?: unknown }).meetingInvite);
+  } catch {
+    return null;
+  }
+}
+
 function parseReactionsFromMetadataJson(raw: string | null | undefined): InboxMessageReaction[] {
   if (!raw || !raw.trim()) return [];
   try {
@@ -21434,6 +21810,20 @@ function trackInboxRevocationTask(task: Promise<void>): void {
   });
 }
 
+const EPHEMERAL_REVOCATION_HMAC_BYTES = 32; // 256-bit CSPRNG fallback for internal revocation callbacks when INBOX_HMAC_SECRET is unset
+let ephemeralRevocationListenerSecret: string | null = null;
+
+function resolveRevocationListenerHmacSecret(): string {
+  const configured = process.env[INBOX_HMAC_SECRET_ENV]?.trim();
+  if (configured) {
+    return configured;
+  }
+  if (!ephemeralRevocationListenerSecret) {
+    ephemeralRevocationListenerSecret = randomBytes(EPHEMERAL_REVOCATION_HMAC_BYTES).toString('hex');
+  }
+  return ephemeralRevocationListenerSecret;
+}
+
 /**
  * Retries any failed automatic revocation reconciliation tasks preserved from earlier
  * transient database or permission lookup outages (R7-H1, R8-H2).
@@ -21443,7 +21833,7 @@ export async function DrainFailedInboxRevocationTasks(
 ): Promise<{ Succeeded: number; Remaining: number }> {
   const queue = getFailedRevocationQueue();
   if (queue.size === 0) return { Succeeded: 0, Remaining: 0 };
-  const hmacFallback = process.env[INBOX_HMAC_SECRET_ENV]?.trim() || 'inbox-revocation-listener-internal';
+  const hmacFallback = resolveRevocationListenerHmacSecret();
   const service = new InboxService({ HmacSecret: hmacFallback });
   const entries = Array.from(queue.entries()).filter(([k]) => !onlyKeys || onlyKeys.has(k));
   let succeeded = 0;
@@ -21689,9 +22079,9 @@ async function executeAutomaticSpaceGrantRevocation(
       GetInboxSemanticVectorService().InvalidateUserRevocationCaches(null);
       return;
     }
-    // HandleSpaceGrantRevoked does not sign or verify HMAC tokens; avoid failing closed when
-    // a background listener runs in a process that constructed InboxService with a custom secret.
-    const hmacFallback = process.env[INBOX_HMAC_SECRET_ENV]?.trim() || 'inbox-revocation-listener-internal';
+    // HandleSpaceGrantRevoked does not sign or verify HMAC tokens; use a per-process CSPRNG fallback
+    // rather than a hardcoded public string when a background listener runs without INBOX_HMAC_SECRET.
+    const hmacFallback = resolveRevocationListenerHmacSecret();
     const service = new InboxService({ HmacSecret: hmacFallback });
     const failedQueue = getFailedRevocationQueue();
     for (const uid of uniqueIds) {

@@ -58,6 +58,7 @@ import {
   ValidateSafeHttpsUrl,
   type InboxAttachmentKind,
   type InboxChannelType,
+  type InboxMeetingInviteModel,
   type InboxReactionCapabilities,
 } from '@memberjunction/inbox-core';
 import {
@@ -81,6 +82,7 @@ import {
   VerifyAudienceHash,
   type InboxRecipient,
 } from '../crypto/inbox-crypto.js';
+import { IsDomainInInternalSet } from '../governance/governance-policy-engine.js';
 import {
   IsPlaceholderProviderMessageId,
   LockFreshInboxMessageMetadataJson,
@@ -89,6 +91,11 @@ import {
   WithInboxMessageMetadataLock,
 } from '../entities/inbox-server-scope.js';
 import type { InboxPrincipalContext } from './base-agent-extension.js';
+import { MAX_ICS_INPUT_BYTES, ParseIcsCalendarInvite } from '../parsers/ics-parser.js';
+import {
+  IsOutlookEventMessageSource,
+  ParseOutlookGraphEventMessage,
+} from '../parsers/outlook-meeting-parser.js';
 import {
   BuildComposeTargetProviderThreadId,
   BuildLocalJsonSourceCapabilities,
@@ -830,6 +837,10 @@ export type InboxCalendarRsvpResponse = 'Accept' | 'TentativelyAccept' | 'Declin
 /** Input passed to {@link BaseInboxChannelProvider.RespondToCalendarEvent}. */
 export interface InboxCalendarRsvpInput {
   ThreadProviderID: string;
+  /** Optional provider calendar event ID (e.g. Microsoft Graph `event.id` for eventMessage invites). */
+  EventID?: string;
+  /** Optional provider message ID used to resolve `event.id` lazily when absent. */
+  ProviderMessageID?: string;
   Response: InboxCalendarRsvpResponse;
   Comment?: string;
 }
@@ -1088,16 +1099,95 @@ export function ClassifyRecipientsServerSide(
   recipients: ReadonlyArray<InboxRecipient>,
   internalDomains: ReadonlyArray<string>,
 ): InboxRecipient[] {
-  const domainSet = new Set(internalDomains.map((d) => d.trim().toLowerCase().replace(/^@/, '')).filter(Boolean));
   return recipients.map((r) => {
     const at = r.Address.lastIndexOf('@');
     const domain = at >= 0 ? r.Address.slice(at + 1).trim().toLowerCase() : '';
-    const isInternal = domainSet.size > 0 && domain.length > 0 && domainSet.has(domain);
+    const isInternal = domain.length > 0 && IsDomainInInternalSet(domain, internalDomains);
     return {
       ...r,
       IsExternal: r.IsExternal || !isInternal,
     };
   });
+}
+
+/**
+ * Non-sticky recipient reclassification derived strictly from raw email addresses and
+ * `internalDomains`. Used ONLY on non-authoritative email resync/reclassification so previously
+ * over-flagged internal recipients (`IsExternal: true` before `InternalDomains` was configured)
+ * heal accurately to `false` while external addresses remain `true`.
+ */
+export function ReclassifyRecipientsFromAddresses(
+  recipients: ReadonlyArray<InboxRecipient>,
+  internalDomains: ReadonlyArray<string>,
+): InboxRecipient[] {
+  return recipients.map((r) => {
+    const at = r.Address.lastIndexOf('@');
+    const domain = at >= 0 ? r.Address.slice(at + 1).trim().toLowerCase() : '';
+    const isInternal = domain.length > 0 && IsDomainInInternalSet(domain, internalDomains);
+    return {
+      ...r,
+      IsExternal: !isInternal,
+    };
+  });
+}
+
+/**
+ * Compute authoritative email thread `IsExternalAudience` and external participant list from
+ * all non-draft messages' raw `SenderAddress` and `RecipientsJSON` addresses against `internalDomains`.
+ * Uses a non-sticky address check so stale `true` flags heal cleanly when org domains are configured,
+ * and fails closed (`IsExternalAudience: true`) when `internalDomains` is empty.
+ */
+export function ComputeEmailThreadExternalStatusFromMessages(
+  messages: ReadonlyArray<{
+    SenderAddress?: string | null;
+    SenderName?: string | null;
+    RecipientsJSON?: string | null;
+    Direction?: MJInboxMessageEntity['Direction'] | string | null;
+    IsDraft?: boolean | null;
+  }>,
+  internalDomains: ReadonlyArray<string>,
+): {
+  IsExternalAudience: boolean;
+  ExternalParticipants: Array<{ Name: string; Address: string }>;
+} {
+  const nonDrafts = messages.filter((m) => !m.IsDraft);
+  const targetMessages = nonDrafts.length > 0 ? nonDrafts : messages;
+  const externalByAddr = new Map<string, { Name: string; Address: string }>();
+  let anyExternal = false;
+
+  const inspectAddress = (addrRaw: string | null | undefined, displayName?: string | null): void => {
+    const addr = (addrRaw ?? '').trim();
+    if (!addr || IsUuidIdentifier(addr)) {
+      return;
+    }
+    const at = addr.lastIndexOf('@');
+    const domain = at >= 0 ? addr.slice(at + 1).trim().toLowerCase() : '';
+    const isInternal = domain.length > 0 && IsDomainInInternalSet(domain, internalDomains);
+    if (!isInternal) {
+      anyExternal = true;
+      const key = addr.toLowerCase();
+      if (!externalByAddr.has(key)) {
+        externalByAddr.set(key, {
+          Name: (displayName ?? '').trim() || addr,
+          Address: addr,
+        });
+      }
+    }
+  };
+
+  for (const m of targetMessages) {
+    if (m.Direction !== 'Outbound') {
+      inspectAddress(m.SenderAddress, m.SenderName);
+    }
+    for (const r of parseStoredRecipients(m.RecipientsJSON)) {
+      inspectAddress(r.Address, r.Name);
+    }
+  }
+
+  return {
+    IsExternalAudience: anyExternal,
+    ExternalParticipants: Array.from(externalByAddr.values()),
+  };
 }
 
 /**
@@ -2229,6 +2319,7 @@ async function upsertSyncedMessage(
     ThreadExternalParticipants?: ReadonlyArray<InboxRecipient>;
     SkipDedupeCheck?: boolean;
   },
+  syncBatchMemo?: { ReclassifiedEmailThreadIds: Set<string> },
 ): Promise<{ CreatedThread: boolean; CreatedMessage: boolean; MessageID?: string }> {
   const rv = RunView.FromMetadataProvider(ctx.Provider);
   const isOrgShared = ctx.Account.AccountScope === 'Org Shared';
@@ -2341,11 +2432,38 @@ async function upsertSyncedMessage(
         : null;
       const needsMetaBackfill =
         mergedMetaCandidate !== null && mergedMetaCandidate !== (existingExact.MetadataJSON ?? '');
-      const nextRecipientsJson = JSON.stringify(data.Recipients);
+      const effectiveChannelKind = data.SourceChannelKind ?? DeriveSourceChannelKind(ctx.ChannelType);
+      const isEmailNonAuthoritative =
+        !isTeamsChannel &&
+        data.AuthoritativeIsExternal === undefined &&
+        effectiveChannelKind === 'Email';
+      const reclassifiedEmailRecipients =
+        isEmailNonAuthoritative && data.Recipients.length > 0
+          ? ReclassifyRecipientsFromAddresses(data.Recipients, ctx.InternalDomains ?? [])
+          : data.Recipients;
+      const nextRecipientsJson = JSON.stringify(reclassifiedEmailRecipients);
+      const needsEmailRecipientsReclassify = (() => {
+        if (!isEmailNonAuthoritative || reclassifiedEmailRecipients.length === 0) {
+          return false;
+        }
+        const stored = parseStoredRecipients(existingExact.RecipientsJSON);
+        if (stored.length !== reclassifiedEmailRecipients.length) {
+          return stored.length === 0;
+        }
+        return stored.some((prev, idx) => {
+          const next = reclassifiedEmailRecipients[idx];
+          return (
+            !next ||
+            prev.Address.trim().toLowerCase() !== next.Address.trim().toLowerCase() ||
+            Boolean(prev.IsExternal) !== Boolean(next.IsExternal)
+          );
+        });
+      })();
       const needsRecipientsBackfill =
-        data.SourceChannelKind === 'Teams' &&
-        data.Recipients.length > 0 &&
-        nextRecipientsJson !== (existingExact.RecipientsJSON ?? '');
+        needsEmailRecipientsReclassify ||
+        (data.SourceChannelKind === 'Teams' &&
+          data.Recipients.length > 0 &&
+          nextRecipientsJson !== (existingExact.RecipientsJSON ?? ''));
 
       const prevTeamsWatermarkMs = isTeamsChannel
         ? extractTeamsReadWatermarkMsFromMetadata(existingExact.MetadataJSON ?? null)
@@ -2450,11 +2568,21 @@ async function upsertSyncedMessage(
           }),
         );
       }
+      // M3: Avoid N+1 queries on every unchanged existing email message during incremental sync:
+      // only recompute thread-level IsExternalAudience when RecipientsJSON actually changed,
+      // and memoize by ThreadID within a sync batch so multi-message threads recompute once.
+      const emailThreadKey = existingExact.ThreadID ? existingExact.ThreadID.trim().toLowerCase() : '';
+      const shouldRecomputeEmailThreadExternal =
+        isEmailNonAuthoritative &&
+        needsEmailRecipientsReclassify &&
+        Boolean(emailThreadKey) &&
+        !syncBatchMemo?.ReclassifiedEmailThreadIds.has(emailThreadKey);
       const needsThreadCheck =
         data.AuthoritativeIsExternal !== undefined ||
         isTeamsChannel ||
         needsDirectionBackfill ||
         needsBodyPlainTextBackfill ||
+        shouldRecomputeEmailThreadExternal ||
         (needsAttachmentBackfill && existingBodyHasAttachmentTag);
       let existingThr: MJInboxThreadEntity | undefined;
       if (needsThreadCheck && existingExact.ThreadID) {
@@ -2483,6 +2611,42 @@ async function upsertSyncedMessage(
               existingThr.IsExternalAudience = data.AuthoritativeIsExternal;
               existingThr.ExternalParticipantsJSON = data.AuthoritativeIsExternal ? extJson : null;
               threadChanged = true;
+            }
+          } else if (shouldRecomputeEmailThreadExternal) {
+            syncBatchMemo?.ReclassifiedEmailThreadIds.add(emailThreadKey);
+            const thrMsgsRes = await rv.RunView<{
+              SenderAddress?: string | null;
+              SenderName?: string | null;
+              RecipientsJSON?: string | null;
+              Direction?: MJInboxMessageEntity['Direction'] | null;
+              IsDraft?: boolean | null;
+            }>(
+              {
+                EntityName: 'MJ: Inbox Messages',
+                Fields: ['SenderAddress', 'SenderName', 'RecipientsJSON', 'Direction', 'IsDraft'],
+                ExtraFilter: `ThreadID = '${EscapeSQLString(existingThr.ID)}'`,
+                BypassCache: true,
+                ResultType: 'simple',
+              },
+              lookupUser,
+            );
+            if (thrMsgsRes.Success && thrMsgsRes.Results.length > 0) {
+              const recomputed = ComputeEmailThreadExternalStatusFromMessages(
+                thrMsgsRes.Results,
+                ctx.InternalDomains ?? [],
+              );
+              const nextExtJson =
+                recomputed.IsExternalAudience && recomputed.ExternalParticipants.length > 0
+                  ? JSON.stringify(recomputed.ExternalParticipants)
+                  : null;
+              if (
+                existingThr.IsExternalAudience !== recomputed.IsExternalAudience ||
+                (existingThr.ExternalParticipantsJSON ?? null) !== nextExtJson
+              ) {
+                existingThr.IsExternalAudience = recomputed.IsExternalAudience;
+                existingThr.ExternalParticipantsJSON = nextExtJson;
+                threadChanged = true;
+              }
             }
           }
           if (
@@ -2604,14 +2768,12 @@ async function upsertSyncedMessage(
     const at = addr.lastIndexOf('@');
     return at >= 0 ? addr.slice(at + 1) : '';
   })();
-  const internalSet = new Set(
-    (ctx.InternalDomains ?? []).map((d) => d.trim().toLowerCase().replace(/^@/, '')).filter(Boolean),
-  );
+  const internalDomainsList = ctx.InternalDomains ?? [];
   const senderIsExternal =
     data.Direction === 'Inbound' &&
     Boolean(data.SenderAddress?.trim()) &&
     !IsUuidIdentifier(data.SenderAddress) &&
-    (internalSet.size === 0 || !senderDomain || !internalSet.has(senderDomain));
+    (!senderDomain || !IsDomainInInternalSet(senderDomain, internalDomainsList));
   const hasExternal =
     data.AuthoritativeIsExternal !== undefined
       ? data.AuthoritativeIsExternal
@@ -3086,6 +3248,8 @@ interface ExtractedSourceItemMetadata {
   SenderAddress?: string | null;
   SourceTags?: string[];
   Reactions?: InboxMessageReaction[];
+  IsEventMessage?: boolean;
+  RawEventMessage?: unknown;
 }
 
 /**
@@ -3341,6 +3505,7 @@ async function fetchAllMessagesPaged(
         DisplayName: selfDisplayName,
         IsOrgShared: isOrgShared,
       });
+      const isEventMessage = IsOutlookEventMessageSource(sourceArr[i]);
       if (
         declaredBody.ContentType !== 'unknown' ||
         internetMessageId !== null ||
@@ -3350,7 +3515,8 @@ async function fetchAllMessagesPaged(
         senderName !== null ||
         senderAddress !== null ||
         sourceTags.length > 0 ||
-        reactions.length > 0
+        reactions.length > 0 ||
+        isEventMessage
       ) {
         sourceMetadataByMessageId.set(id, {
           DeclaredBody: declaredBody,
@@ -3362,6 +3528,7 @@ async function fetchAllMessagesPaged(
           ...(senderAddress !== null ? { SenderAddress: senderAddress } : {}),
           ...(sourceTags.length > 0 ? { SourceTags: sourceTags } : {}),
           ...(reactions.length > 0 ? { Reactions: reactions } : {}),
+          ...(isEventMessage ? { IsEventMessage: true, RawEventMessage: sourceArr[i] } : {}),
         });
       }
     }
@@ -3737,6 +3904,15 @@ export class OutlookGraphInboxProvider extends AudienceAwareChannelProviderBase 
       fetched.Messages,
       fetched.SourceMetadataByMessageId,
     );
+    const meetingInvitesByMessageId = await fetchOutlookMeetingInvitesBatch(
+      ctx,
+      driver,
+      credentials,
+      mailbox,
+      fetched.Messages,
+      fetched.SourceMetadataByMessageId,
+      attachmentsByMessageId,
+    );
     const sentFolderIds = await resolveSentFolderIdsForMailSync(
       driver,
       credentials,
@@ -3750,6 +3926,7 @@ export class OutlookGraphInboxProvider extends AudienceAwareChannelProviderBase 
       attachmentsByMessageId,
       Boolean(fetched.ReactionsSynced),
       sentFolderIds,
+      meetingInvitesByMessageId,
     );
     const alreadyCheckedIds = new Set<string>(
       fetched.Messages
@@ -3908,6 +4085,13 @@ export class OutlookGraphInboxProvider extends AudienceAwareChannelProviderBase 
     input: InboxSourceCorrelationInput,
   ): Promise<InboxSourceCorrelationResult> {
     return graphWriteSourceCorrelationMetadata(ctx, input);
+  }
+
+  public override async RespondToCalendarEvent(
+    ctx: InboxChannelProviderContext,
+    input: InboxCalendarRsvpInput,
+  ): Promise<InboxCalendarRsvpResult> {
+    return graphRespondToOutlookCalendarEvent(ctx, input);
   }
 }
 
@@ -4903,6 +5087,290 @@ async function fetchOutlookMessageAttachmentsBatch(
   return result;
 }
 
+function isIcsAttachmentCandidate(att: PersistedInboxAttachmentMetadata): boolean {
+  const ct = (att.ContentType || '').toLowerCase();
+  const name = (att.FileName || '').toLowerCase();
+  const isCalendarType = ct.includes('text/calendar') || ct.includes('application/ics') || name.endsWith('.ics');
+  return isCalendarType && att.SizeBytes <= MAX_ICS_INPUT_BYTES;
+}
+
+function buildGraphEventsBaseUrl(messagesBaseUrl: string): string {
+  if (messagesBaseUrl.endsWith('/messages')) {
+    return `${messagesBaseUrl.slice(0, -'/messages'.length)}/events`;
+  }
+  return `${GRAPH_V1_BASE_URL}/me/events`;
+}
+
+const OUTLOOK_MEETING_INVITE_FETCH_CONCURRENCY = 4; // bounds parallel Graph eventMessage lookups to avoid 429 throttling during backfills
+
+const GRAPH_EXPANDED_EVENT_SELECT =
+  'id,iCalUId,subject,start,end,isAllDay,isCancelled,location,onlineMeeting,attendees,organizer,responseStatus,recurrence';
+
+function isGraphEventMessageRequestSource(raw: unknown): boolean {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return false;
+  const rawType = (raw as Record<string, unknown>)['@odata.type'];
+  if (typeof rawType !== 'string') return false;
+  const lower = rawType.trim().toLowerCase();
+  return lower === '#microsoft.graph.eventmessagerequest' || lower.endsWith('.eventmessagerequest');
+}
+
+async function fetchGraphEventMessageWithFallback(
+  endpoint: GraphRestEndpointInfo,
+  providerMessageId: string,
+  rawEventMessage?: unknown,
+): Promise<unknown | null> {
+  const headers: Record<string, string> = {
+    Authorization: `Bearer ${endpoint.AccessToken}`,
+    Accept: 'application/json',
+    Prefer: 'IdType="ImmutableId"',
+  };
+  const encodedId = encodeURIComponent(providerMessageId);
+
+  if (isGraphEventMessageRequestSource(rawEventMessage)) {
+    const requestCastBase = `${endpoint.MessagesBaseUrl}/${encodedId}/microsoft.graph.eventMessageRequest`;
+    const requestExpandedUrl =
+      `${requestCastBase}?$select=meetingMessageType,meetingRequestType,isAllDay,startDateTime,endDateTime,location,recurrence` +
+      `&$expand=event($select=${GRAPH_EXPANDED_EVENT_SELECT})`;
+    const requestExpandedRes = await fetch(requestExpandedUrl, { method: 'GET', headers });
+    if (requestExpandedRes.ok) {
+      return (await requestExpandedRes.json()) as unknown;
+    }
+    if (requestExpandedRes.status !== 400 && requestExpandedRes.status !== 404) {
+      return null;
+    }
+  }
+
+  const castBase = `${endpoint.MessagesBaseUrl}/${encodedId}/microsoft.graph.eventMessage`;
+  const expandedUrl =
+    `${castBase}?$select=meetingMessageType,isAllDay,startDateTime,endDateTime,location,recurrence` +
+    `&$expand=event($select=${GRAPH_EXPANDED_EVENT_SELECT})`;
+
+  const expandedRes = await fetch(expandedUrl, { method: 'GET', headers });
+  if (expandedRes.ok) {
+    return (await expandedRes.json()) as unknown;
+  }
+  if (expandedRes.status === 400 || expandedRes.status === 404) {
+    const simpleUrl = `${castBase}?$select=meetingMessageType,isAllDay,startDateTime,endDateTime,location`;
+    const simpleRes = await fetch(simpleUrl, { method: 'GET', headers });
+    if (simpleRes.ok) {
+      return (await simpleRes.json()) as unknown;
+    }
+  }
+  return null;
+}
+
+async function downloadOutlookIcsText(
+  driver: BaseCommunicationProvider,
+  credentials: ProviderCredentialsBase,
+  mailbox: string,
+  providerMessageId: string,
+  attachment: PersistedInboxAttachmentMetadata,
+  endpoint: GraphRestEndpointInfo | null,
+): Promise<string | null> {
+  if (endpoint) {
+    const url = `${endpoint.MessagesBaseUrl}/${encodeURIComponent(providerMessageId)}/attachments/${encodeURIComponent(attachment.ID)}`;
+    const res = await fetch(url, {
+      method: 'GET',
+      headers: {
+        Authorization: `Bearer ${endpoint.AccessToken}`,
+        Accept: 'application/json',
+        Prefer: 'IdType="ImmutableId"',
+      },
+    });
+    if (res.ok) {
+      const payload = (await res.json()) as { contentBytes?: unknown };
+      if (typeof payload.contentBytes === 'string' && payload.contentBytes.trim()) {
+        return Buffer.from(payload.contentBytes, 'base64').toString('utf8');
+      }
+    }
+    return null;
+  }
+  const dl = await driver.DownloadAttachment(
+    { MessageID: providerMessageId, AttachmentID: attachment.ID, ContextData: { Email: mailbox } },
+    credentials,
+  );
+  if (dl.Success && dl.ContentBase64) {
+    return Buffer.from(dl.ContentBase64, 'base64').toString('utf8');
+  }
+  return null;
+}
+
+async function fetchOutlookMeetingInvitesBatch(
+  ctx: InboxChannelProviderContext,
+  driver: BaseCommunicationProvider,
+  credentials: ProviderCredentialsBase,
+  mailbox: string,
+  messages: ReadonlyArray<GetMessageMessage>,
+  sourceMetadataByMessageId: Map<string, ExtractedSourceItemMetadata>,
+  attachmentsByMessageId: Map<string, PersistedInboxAttachmentMetadata[]> | undefined,
+): Promise<Map<string, InboxMeetingInviteModel>> {
+  const result = new Map<string, InboxMeetingInviteModel>();
+  const candidates: Array<{
+    MessageID: string;
+    Raw: GetMessageMessage;
+    SourceMeta: ExtractedSourceItemMetadata | undefined;
+    IcsAttachment: PersistedInboxAttachmentMetadata | undefined;
+  }> = [];
+
+  for (const raw of messages) {
+    const id = raw.ExternalSystemRecordID?.trim();
+    if (!id) continue;
+    const sourceMeta = sourceMetadataByMessageId.get(id);
+    const icsAttachment = (attachmentsByMessageId?.get(id) ?? []).find(isIcsAttachmentCandidate);
+    if (!sourceMeta?.IsEventMessage && !icsAttachment) continue;
+    candidates.push({ MessageID: id, Raw: raw, SourceMeta: sourceMeta, IcsAttachment: icsAttachment });
+  }
+
+  if (candidates.length === 0) {
+    return result;
+  }
+
+  const endpointRes = await resolveGraphRestEndpoint(ctx);
+  const endpoint = endpointRes.Ok ? endpointRes.Endpoint : null;
+
+  let cursor = 0;
+  const workerCount = Math.min(OUTLOOK_MEETING_INVITE_FETCH_CONCURRENCY, candidates.length);
+  const workers = Array.from({ length: workerCount }, async () => {
+    while (cursor < candidates.length) {
+      const idx = cursor++;
+      const candidate = candidates[idx];
+      if (!candidate) break;
+      const { MessageID: id, Raw: raw, SourceMeta: sourceMeta, IcsAttachment: icsAttachment } = candidate;
+      try {
+        let invite: InboxMeetingInviteModel | null = null;
+        if (sourceMeta?.IsEventMessage) {
+          const fetchedEventMsg = endpoint
+            ? await fetchGraphEventMessageWithFallback(endpoint, id, sourceMeta.RawEventMessage)
+            : null;
+          invite = ParseOutlookGraphEventMessage(fetchedEventMsg ?? sourceMeta.RawEventMessage, {
+            SelfEmail: mailbox,
+            FallbackSubject: raw.Subject,
+            FallbackBodyText: raw.Body,
+          });
+        }
+        if (!invite && icsAttachment) {
+          const icsText = await downloadOutlookIcsText(driver, credentials, mailbox, id, icsAttachment, endpoint);
+          if (icsText) {
+            invite = ParseIcsCalendarInvite(icsText, { SelfEmail: mailbox });
+          }
+        }
+        if (invite) {
+          result.set(id, invite);
+        }
+      } catch (err) {
+        LogError(
+          `Inbox OutlookGraph meeting invite parse warning for '${id}' (non-fatal): ${err instanceof Error ? err.message : String(err)}`,
+        );
+      }
+    }
+  });
+  await Promise.all(workers);
+  return result;
+}
+
+function mapRsvpToGraphActionPath(response: InboxCalendarRsvpResponse): string {
+  switch (response) {
+    case 'Accept':
+      return 'accept';
+    case 'TentativelyAccept':
+      return 'tentativelyAccept';
+    case 'Decline':
+      return 'decline';
+  }
+}
+
+async function resolveGraphEventIdForRsvp(
+  endpoint: GraphRestEndpointInfo,
+  input: InboxCalendarRsvpInput,
+): Promise<string | null> {
+  const explicitId = input.EventID?.trim();
+  if (explicitId) return explicitId;
+  const msgId = input.ProviderMessageID?.trim();
+  if (!msgId || IsPlaceholderProviderMessageId(msgId)) return null;
+  const url = `${endpoint.MessagesBaseUrl}/${encodeURIComponent(msgId)}/microsoft.graph.eventMessage?$select=id&$expand=event($select=id)`;
+  const res = await fetch(url, {
+    method: 'GET',
+    headers: {
+      Authorization: `Bearer ${endpoint.AccessToken}`,
+      Accept: 'application/json',
+      Prefer: 'IdType="ImmutableId"',
+    },
+  });
+  if (!res.ok) return null;
+  const payload = (await res.json()) as { event?: { id?: unknown } | null };
+  return typeof payload.event?.id === 'string' && payload.event.id.trim()
+    ? payload.event.id.trim()
+    : null;
+}
+
+async function graphRespondToOutlookCalendarEvent(
+  ctx: InboxChannelProviderContext,
+  input: InboxCalendarRsvpInput,
+): Promise<InboxCalendarRsvpResult> {
+  const resolved = await resolveGraphRestEndpoint(ctx);
+  if (resolved.Ok === false) {
+    return { Success: false, ErrorMessage: resolved.ErrorMessage };
+  }
+  const eventId = await resolveGraphEventIdForRsvp(resolved.Endpoint, input);
+  if (!eventId) {
+    return {
+      Success: false,
+      ErrorMessage: 'Unable to locate the Microsoft 365 calendar event for this meeting invite.',
+    };
+  }
+
+  const actionSegment = mapRsvpToGraphActionPath(input.Response);
+  const eventsBaseUrl = buildGraphEventsBaseUrl(resolved.Endpoint.MessagesBaseUrl);
+  const postUrl = `${eventsBaseUrl}/${encodeURIComponent(eventId)}/${actionSegment}`;
+  const bodyPayload: { sendResponse: boolean; comment?: string } = {
+    sendResponse: true,
+    ...(input.Comment?.trim() ? { comment: input.Comment.trim() } : {}),
+  };
+
+  try {
+    const res = await fetch(postUrl, {
+      method: 'POST',
+      headers: {
+        Authorization: `Bearer ${resolved.Endpoint.AccessToken}`,
+        'Content-Type': 'application/json',
+        Accept: 'application/json',
+        Prefer: 'IdType="ImmutableId"',
+      },
+      body: JSON.stringify(bodyPayload),
+    });
+    if (res.ok) {
+      return { Success: true, EventID: eventId, Response: input.Response };
+    }
+    if (res.status === 401 || res.status === 403) {
+      return {
+        Success: false,
+        EventID: eventId,
+        ErrorMessage:
+          'Microsoft 365 calendar permission (Calendars.ReadWrite) is required to respond to meeting invites. Reconnect your account in My Connected Accounts.',
+      };
+    }
+    if (res.status === 404) {
+      return {
+        Success: false,
+        EventID: eventId,
+        ErrorMessage: 'This calendar event no longer exists or was removed from your calendar.',
+      };
+    }
+    const errBody = await res.text().catch(() => '');
+    return {
+      Success: false,
+      EventID: eventId,
+      ErrorMessage: `Microsoft Graph meeting RSVP failed (HTTP ${res.status}): ${errBody.slice(0, 200).trim() || res.statusText}`,
+    };
+  } catch (err) {
+    return {
+      Success: false,
+      EventID: eventId,
+      ErrorMessage: `Microsoft Graph meeting RSVP request failed: ${err instanceof Error ? err.message : String(err)}`,
+    };
+  }
+}
+
 function sortOutlookAccountFolders(folders: InboxAccountFolderInfo[]): InboxAccountFolderInfo[] {
   const rank = (name: string): number => {
     const lower = name.trim().toLowerCase();
@@ -5028,7 +5496,9 @@ async function reconcileOutlookReadStateChanges(
         `&$filter=${encodeURIComponent(`lastModifiedDateTime ge ${sinceIso}`)}` +
         `&$orderby=${encodeURIComponent('lastModifiedDateTime desc')}` +
         `&$top=${OUTLOOK_READ_SYNC_DELTA_TOP}`;
+      const visitedDeltaUrls = new Set<string>();
       for (let page = 0; page < OUTLOOK_READ_SYNC_MAX_DELTA_PAGES && nextDeltaUrl; page++) {
+        visitedDeltaUrls.add(nextDeltaUrl);
         const deltaRes = await fetch(nextDeltaUrl, {
           method: 'GET',
           headers: {
@@ -5051,10 +5521,15 @@ async function reconcileOutlookReadStateChanges(
             updates.push({ ProviderMessageID: id, IsRead: item.isRead });
           }
         }
-        nextDeltaUrl =
-          typeof payload['@odata.nextLink'] === 'string' && payload['@odata.nextLink'].trim()
-            ? payload['@odata.nextLink'].trim()
-            : null;
+        const rawNext = typeof payload['@odata.nextLink'] === 'string' ? payload['@odata.nextLink'].trim() : '';
+        if (rawNext && rawNext.startsWith(`${GRAPH_V1_BASE_URL}/`) && !visitedDeltaUrls.has(rawNext)) {
+          nextDeltaUrl = rawNext;
+        } else {
+          if (rawNext && !rawNext.startsWith(`${GRAPH_V1_BASE_URL}/`)) {
+            LogError('Inbox Outlook read-state reconciliation rejected off-host @odata.nextLink.');
+          }
+          nextDeltaUrl = null;
+        }
       }
     }
 
@@ -5214,7 +5689,7 @@ async function resolveTeamsDelegatedToken(
     'Microsoft Graph',
     ctx.Principal.ContextUser,
     ctx.Provider,
-    { ConnectedAccountID: ctx.Account.UserConnectedAccountID },
+    { ConnectedAccountID: ctx.Account.UserConnectedAccountID, SkipMailboxScopeCheck: true },
   );
   if (!token || !UUIDsEqual(token.ConnectedAccountID, ctx.Account.UserConnectedAccountID)) {
     throw new InboxChannelError(
@@ -9273,6 +9748,22 @@ export class SharedMailboxInboxProvider extends AudienceAwareChannelProviderBase
       ctx.Account.DisplayLabel || mailbox,
       true,
     );
+    const attachmentsByMessageId = await fetchOutlookMessageAttachmentsBatch(
+      driver,
+      credentials,
+      mailbox,
+      fetched.Messages,
+      fetched.SourceMetadataByMessageId,
+    );
+    const meetingInvitesByMessageId = await fetchOutlookMeetingInvitesBatch(
+      ctx,
+      driver,
+      credentials,
+      mailbox,
+      fetched.Messages,
+      fetched.SourceMetadataByMessageId,
+      attachmentsByMessageId,
+    );
     const sentFolderIds = await resolveSentFolderIdsForMailSync(
       driver,
       credentials,
@@ -9283,9 +9774,10 @@ export class SharedMailboxInboxProvider extends AudienceAwareChannelProviderBase
       ctx,
       fetched.Messages,
       fetched.SourceMetadataByMessageId,
-      undefined,
+      attachmentsByMessageId,
       Boolean(fetched.ReactionsSynced),
       sentFolderIds,
+      meetingInvitesByMessageId,
     );
     const alreadyCheckedIds = new Set<string>(
       fetched.Messages
@@ -9350,6 +9842,13 @@ export class SharedMailboxInboxProvider extends AudienceAwareChannelProviderBase
     input: InboxSourceCorrelationInput,
   ): Promise<InboxSourceCorrelationResult> {
     return graphWriteSourceCorrelationMetadata(ctx, input);
+  }
+
+  public override async RespondToCalendarEvent(
+    ctx: InboxChannelProviderContext,
+    input: InboxCalendarRsvpInput,
+  ): Promise<InboxCalendarRsvpResult> {
+    return graphRespondToOutlookCalendarEvent(ctx, input);
   }
 }
 
@@ -10085,7 +10584,7 @@ export class LocalJsonMultiSourceInboxProvider extends AudienceAwareChannelProvi
     ctx: InboxChannelProviderContext,
     input: InboxCalendarRsvpInput,
   ): Promise<InboxCalendarRsvpResult> {
-    const eventId = ParseCalendarThreadProviderId(input.ThreadProviderID);
+    const eventId = input.EventID?.trim() || ParseCalendarThreadProviderId(input.ThreadProviderID);
     if (!eventId) {
       return {
         Success: false,
@@ -10929,6 +11428,7 @@ export async function PersistNormalizedSyncItems(
   let hasFailedWithoutTimestamp = false;
   const errorMessages: string[] = [];
   let errorHealthStatus: MJInboxAccountEntity['HealthStatus'] | undefined;
+  const syncBatchMemo = { ReclassifiedEmailThreadIds: new Set<string>() };
 
   for (const item of items) {
     if (item.AlreadyPersisted) {
@@ -10939,29 +11439,33 @@ export async function PersistNormalizedSyncItems(
     }
 
     try {
-      const outcome = await upsertSyncedMessage(ctx, {
-        ProviderThreadID: item.ProviderThreadID,
-        ProviderMessageID: item.ProviderMessageID,
-        InternetMessageID: item.InternetMessageID,
-        SourceChannelKind: item.SourceChannelKind,
-        Direction: item.Direction,
-        AuthoredBy: item.AuthoredBy,
-        SenderName: item.SenderName,
-        SenderAddress: item.SenderAddress,
-        Recipients: item.Recipients,
-        Subject: item.Subject,
-        BodyPlainText: item.BodyPlainText,
-        BodyHTML: item.BodyHTML,
-        Attachments: item.Attachments,
-        SentAt: item.SentAt,
-        ReceivedAt: item.ReceivedAt,
-        IsRead: item.IsRead,
-        HasExplicitReadState: item.HasExplicitReadState,
-        IsArchived: item.IsArchived,
-        OutboundVerified: item.OutboundVerified,
-        ExtraMetadata: item.ExtraMetadata,
-        SkipDedupeCheck: item.SkipDedupeCheck,
-      });
+      const outcome = await upsertSyncedMessage(
+        ctx,
+        {
+          ProviderThreadID: item.ProviderThreadID,
+          ProviderMessageID: item.ProviderMessageID,
+          InternetMessageID: item.InternetMessageID,
+          SourceChannelKind: item.SourceChannelKind,
+          Direction: item.Direction,
+          AuthoredBy: item.AuthoredBy,
+          SenderName: item.SenderName,
+          SenderAddress: item.SenderAddress,
+          Recipients: item.Recipients,
+          Subject: item.Subject,
+          BodyPlainText: item.BodyPlainText,
+          BodyHTML: item.BodyHTML,
+          Attachments: item.Attachments,
+          SentAt: item.SentAt,
+          ReceivedAt: item.ReceivedAt,
+          IsRead: item.IsRead,
+          HasExplicitReadState: item.HasExplicitReadState,
+          IsArchived: item.IsArchived,
+          OutboundVerified: item.OutboundVerified,
+          ExtraMetadata: item.ExtraMetadata,
+          SkipDedupeCheck: item.SkipDedupeCheck,
+        },
+        syncBatchMemo,
+      );
       if (outcome.CreatedThread) syncedThreads++;
       if (outcome.CreatedMessage) {
         syncedMessages++;
@@ -11062,6 +11566,7 @@ async function persistFetchedMessages(
   attachmentsByMessageId?: Map<string, PersistedInboxAttachmentMetadata[]>,
   reactionsSynced: boolean = false,
   sentFolderIds?: ReadonlySet<string>,
+  meetingInvitesByMessageId?: Map<string, InboxMeetingInviteModel>,
 ): Promise<InboxChannelSyncResult> {
   const internalDomains = ctx.InternalDomains ?? [];
   const effectiveSentFolderIds = sentFolderIds ?? new Set<string>(['sentitems', 'sent', 'sent items']);
@@ -11126,9 +11631,17 @@ async function persistFetchedMessages(
       ...(sourceMeta?.SourceTags && sourceMeta.SourceTags.length > 0
         ? { SourceTags: sourceMeta.SourceTags }
         : {}),
-      ...(reactionsSynced || (sourceMeta?.Reactions && sourceMeta.Reactions.length > 0)
-        ? { ExtraMetadata: { reactions: sourceMeta?.Reactions ?? [] } }
-        : {}),
+      ...(() => {
+        const extraMeta: Record<string, unknown> = {};
+        if (reactionsSynced || (sourceMeta?.Reactions && sourceMeta.Reactions.length > 0)) {
+          extraMeta['reactions'] = sourceMeta?.Reactions ?? [];
+        }
+        const meetingInvite = meetingInvitesByMessageId?.get(providerMessageId);
+        if (meetingInvite) {
+          extraMeta['meetingInvite'] = meetingInvite;
+        }
+        return Object.keys(extraMeta).length > 0 ? { ExtraMetadata: extraMeta } : {};
+      })(),
       CursorTimestampMs: Number.isFinite(receivedMs) ? receivedMs : null,
     });
   }
