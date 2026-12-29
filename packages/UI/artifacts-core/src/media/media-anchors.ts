@@ -232,6 +232,9 @@ export function ValidateMediaCommentAnchor(
  *
  * When earlier beats are reordered, inserted, shortened, or lengthened, downstream anchors shift
  * their derived seconds cleanly while preserving their beat/line anchor identity and tick offsets.
+ * When `LineID` is specified but cannot be resolved on the active timeline (for example, the line
+ * or its owning beat was soft-deleted), `ComputedStartSec` and `ComputedEndSec` are cleared to
+ * `undefined` rather than applying line-relative offsets to the beat start.
  */
 export function RecomputeTimelineAnchorSeconds(
   spec: MediaProjectSpec,
@@ -239,18 +242,24 @@ export function RecomputeTimelineAnchorSeconds(
 ): MediaTimelineRangeAnchor {
   const timeline = ComputeMediaMasterTimeline(spec);
 
-  if (anchor.LineID) {
-    const lineEntry = timeline.LinesById[anchor.LineID];
-    if (lineEntry) {
-      const startTicks = lineEntry.StartTicks + anchor.StartOffsetTicks;
-      const endTicks = lineEntry.StartTicks + anchor.EndOffsetTicks;
+  if (anchor.LineID !== undefined) {
+    const lineId = anchor.LineID.trim();
+    const lineEntry = lineId.length > 0 ? timeline.LinesById[lineId] : undefined;
+    if (!lineEntry) {
       return {
         ...anchor,
-        BeatID: lineEntry.BeatID,
-        ComputedStartSec: startTicks / timeline.TicksPerSecond,
-        ComputedEndSec: endTicks / timeline.TicksPerSecond,
+        ComputedStartSec: undefined,
+        ComputedEndSec: undefined,
       };
     }
+    const startTicks = lineEntry.StartTicks + anchor.StartOffsetTicks;
+    const endTicks = lineEntry.StartTicks + anchor.EndOffsetTicks;
+    return {
+      ...anchor,
+      BeatID: lineEntry.BeatID,
+      ComputedStartSec: startTicks / timeline.TicksPerSecond,
+      ComputedEndSec: endTicks / timeline.TicksPerSecond,
+    };
   }
 
   const beatEntry = timeline.BeatsById[anchor.BeatID];

@@ -550,10 +550,236 @@ describe('VideoGenerationSpec 1.0 <-> MediaProjectSpec lossless bidirectional co
     const withTombstone = structuredClone(mediaSpec);
     withTombstone.Video.BeatsById['beat-3-close'].DeletedAt = '2026-10-01T13:00:00.000Z';
     const dropped: string[] = [];
-    MediaProjectSpecToVideoGenerationSpec(withTombstone, {
+    const tombstonedExport = MediaProjectSpecToVideoGenerationSpec(withTombstone, {
       OnDroppedField: (path) => dropped.push(path),
     });
     expect(dropped).toContain('Video.BeatsById.beat-3-close');
+    expect(dropped).toContain('Video.LineMetaById.line-3');
+    expect(tombstonedExport.Film.DurationSeconds).toBe(22);
+    expect(ValidateVideoGenerationSpec(tombstonedExport).Valid).toBe(true);
+  });
+
+  it('omits orphaned narration and matches Film.DurationSeconds to timeline when a beat is soft-deleted or missing (F-1)', () => {
+    const base = createIcfVideoGenerationSpec();
+    base.Status = 'Storyboarded';
+    base.Output = undefined;
+    base.Film.DurationSeconds = 10;
+    base.Beats = [
+      { ...base.Beats[0], Key: 'b1', Label: 'Beat 1', StartSeconds: 0, EndSeconds: 5, NarrationKey: 'l1' },
+      { ...base.Beats[1], Key: 'b2', Label: 'Beat 2', StartSeconds: 5, EndSeconds: 10, NarrationKey: 'l2' },
+    ];
+    base.Audio.Narration!.Script = [
+      { Key: 'l1', BeatKey: 'b1', Text: 'First beat narration by Claire Dubois.', StartSeconds: 0.2, DurationSeconds: 4 },
+      { Key: 'l2', BeatKey: 'b2', Text: 'Second beat narration slated for deletion.', StartSeconds: 5.2, DurationSeconds: 4 },
+    ];
+    base.Audio.Cues = [
+      { Key: 'cue-b2', Kind: 'Sfx', Synth: 'Tick', BeatKey: 'b2', TimestampSeconds: 6, GainDb: -6 },
+    ];
+
+    const mediaSpec = VideoGenerationSpecToMediaProjectSpec(base);
+    mediaSpec.Video.BeatsById['b2'].DeletedAt = '2026-10-01T14:00:00.000Z';
+    // Also add a line whose owning beat is completely missing
+    mediaSpec.Video.NarrationLinesById['l-missing'] = 'Orphaned line referencing missing beat.';
+    mediaSpec.Video.LineMetaById['l-missing'] = {
+      LineID: 'l-missing',
+      BeatID: 'b-nonexistent',
+      OrderKey: GenerateOrderKeyBetween(mediaSpec.Video.LineMetaById['l2'].OrderKey, null),
+      SpeakerID: 'narrator-primary',
+      DurationTicks: 2_000,
+    };
+
+    expect(ValidateMediaProjectSpec(mediaSpec).Valid).toBe(true);
+    const timeline = ComputeMediaMasterTimeline(mediaSpec);
+    expect(timeline.Beats.map((b) => b.BeatID)).toEqual(['b1']);
+    expect(timeline.Lines.map((l) => l.LineID)).toEqual(['l1']);
+    expect(timeline.TotalDurationSeconds).toBe(5);
+
+    const dropped: Array<{ Path: string; Reason: string }> = [];
+    const exported = MediaProjectSpecToVideoGenerationSpec(mediaSpec, {
+      OnDroppedField: (path, reason) => dropped.push({ Path: path, Reason: reason }),
+    });
+
+    expect(exported.Beats.map((b) => [b.Key, b.StartSeconds, b.EndSeconds])).toEqual([['b1', 0, 5]]);
+    expect(exported.Film.DurationSeconds).toBe(5);
+    expect(exported.Audio.Narration?.Script.map((l) => l.Key)).toEqual(['l1']);
+    expect(exported.Audio.Cues).toEqual([]);
+    expect(dropped.map((d) => d.Path)).toEqual(
+      expect.arrayContaining([
+        'Video.BeatsById.b2',
+        'Video.LineMetaById.l2',
+        'Video.LineMetaById.l-missing',
+        'Video.AudioTracksById.cue:cue-b2',
+      ]),
+    );
+
+    const validation = ValidateVideoGenerationSpec(exported);
+    expect(validation.Errors.some((e) => e.Code === 'UnresolvedReferenceKey')).toBe(false);
+    expect(validation.Errors.some((e) => e.Code === 'BeatsDurationMismatch')).toBe(false);
+    expect(validation.Valid).toBe(true);
+  });
+
+  it('maps any non-"music-bed" active Kind "music" track without CueKind to Audio.Music and reports extra beds and ambience/voice-bed tracks (F-2)', () => {
+    const base = createIcfVideoGenerationSpec();
+    base.Status = 'Storyboarded';
+    base.Output = undefined;
+    base.Assets.Approved.push(
+      {
+        Key: 'bed',
+        Kind: 'Music',
+        FileID: 'abababab-abab-4bab-8bab-abababababab',
+        Source: 'ICF Licensed Civic Theme',
+        Provenance: 'BrandKit',
+        Usage: 'Primary background music bed',
+        MustUse: false,
+      },
+      {
+        Key: 'bed-secondary',
+        Kind: 'Music',
+        FileID: 'cdcdcdcd-cdcd-4dcd-8dcd-cdcdcdcdcdcd',
+        Source: 'ICF Alternate Theme',
+        Provenance: 'BrandKit',
+        Usage: 'Secondary music bed',
+        MustUse: false,
+      },
+    );
+    base.Audio.Music = undefined;
+    base.Audio.Cues = [];
+
+    const mediaSpec = VideoGenerationSpecToMediaProjectSpec(base);
+    const k1 = GenerateOrderKeyBetween();
+    const k2 = GenerateOrderKeyBetween(k1, null);
+    const k3 = GenerateOrderKeyBetween(k2, null);
+    const k4 = GenerateOrderKeyBetween(k3, null);
+    const k5 = GenerateOrderKeyBetween(k4, null);
+
+    mediaSpec.Video.AudioTracksById = {
+      'trk-1': {
+        TrackID: 'trk-1',
+        OrderKey: k1,
+        Kind: 'music',
+        AssetKey: 'bed',
+        StartTicks: 0,
+        GainDb: -18,
+      },
+      'trk-2': {
+        TrackID: 'trk-2',
+        OrderKey: k2,
+        Kind: 'music',
+        AssetKey: 'bed-secondary',
+        StartTicks: 0,
+        GainDb: -20,
+      },
+      'trk-ambience': {
+        TrackID: 'trk-ambience',
+        OrderKey: k3,
+        Kind: 'ambience',
+        Label: 'Atrium Room Tone',
+        StartTicks: 0,
+        GainDb: -24,
+      },
+      'trk-voice-bed': {
+        TrackID: 'trk-voice-bed',
+        OrderKey: k4,
+        Kind: 'voice-bed',
+        Label: 'Choral Swell',
+        StartTicks: 0,
+        GainDb: -22,
+      },
+      'trk-duck': {
+        TrackID: 'trk-duck',
+        OrderKey: k5,
+        Kind: 'music',
+        CueKind: 'MusicDuck',
+        Label: 'duck-hook',
+        BeatID: 'beat-1-hook',
+        OffsetInBeatTicks: 500,
+        DurationTicks: 2_000,
+        GainDb: -10,
+      },
+    };
+
+    expect(ValidateMediaProjectSpec(mediaSpec).Valid).toBe(true);
+
+    const dropped: Array<{ Path: string; Reason: string }> = [];
+    const exported = MediaProjectSpecToVideoGenerationSpec(mediaSpec, {
+      OnDroppedField: (path, reason) => dropped.push({ Path: path, Reason: reason }),
+    });
+
+    // First active music track without CueKind maps to Audio.Music regardless of TrackID
+    expect(exported.Audio.Music).toEqual({
+      AssetKey: 'bed',
+      GainDb: -18,
+    });
+    // Only the explicit MusicDuck cue is emitted in Cues — never trk-1, trk-2, ambience, or voice-bed
+    expect(exported.Audio.Cues).toHaveLength(1);
+    expect(exported.Audio.Cues[0]).toMatchObject({
+      Key: 'duck-hook',
+      Kind: 'MusicDuck',
+      TimestampSeconds: 0.5,
+      DurationSeconds: 2,
+      GainDb: -10,
+      BeatKey: 'beat-1-hook',
+    });
+    expect(dropped.map((d) => d.Path)).toEqual([
+      'Video.AudioTracksById.trk-2',
+      'Video.AudioTracksById.trk-ambience',
+      'Video.AudioTracksById.trk-voice-bed',
+    ]);
+    expect(ValidateVideoGenerationSpec(exported).Valid).toBe(true);
+  });
+
+  it('uses active replacement speaker instead of soft-deleted narrator-primary and reports dropped narrator (F-3)', () => {
+    const base = createIcfVideoGenerationSpec();
+    base.Status = 'Storyboarded';
+    base.Output = undefined;
+    base.Audio.Narration!.Provider = 'ElevenLabs';
+    base.Audio.Narration!.VoiceID = 'OLD';
+
+    const mediaSpec = VideoGenerationSpecToMediaProjectSpec(base);
+    // Tombstone narrator-primary and replace with active speaker 'claire'
+    mediaSpec.Video.SpeakersById['narrator-primary'].DeletedAt = '2026-10-01T15:00:00.000Z';
+    mediaSpec.Video.SpeakersById['claire'] = {
+      SpeakerID: 'claire',
+      Name: 'Claire Dubois',
+      Role: 'Host',
+      Provider: 'OpenAI',
+      VoiceID: 'NEW',
+    };
+    for (const meta of Object.values(mediaSpec.Video.LineMetaById)) {
+      meta.SpeakerID = 'claire';
+    }
+
+    expect(ValidateMediaProjectSpec(mediaSpec).Valid).toBe(true);
+
+    const dropped: Array<{ Path: string; Reason: string }> = [];
+    const exported = MediaProjectSpecToVideoGenerationSpec(mediaSpec, {
+      OnDroppedField: (path, reason) => dropped.push({ Path: path, Reason: reason }),
+    });
+
+    expect(exported.Audio.Narration?.Provider).toBe('OpenAI');
+    expect(exported.Audio.Narration?.VoiceID).toBe('NEW');
+    expect(dropped.map((d) => d.Path)).toContain('Video.SpeakersById.narrator-primary');
+    expect(ValidateVideoGenerationSpec(exported).Valid).toBe(true);
+
+    // Also verify when narrator-primary is still active, active speaker referenced by active lines takes precedence
+    const activeBoth = structuredClone(mediaSpec);
+    activeBoth.Video.SpeakersById['narrator-primary'].DeletedAt = null;
+    const droppedBoth: string[] = [];
+    const exportedBoth = MediaProjectSpecToVideoGenerationSpec(activeBoth, {
+      OnDroppedField: (path) => droppedBoth.push(path),
+    });
+    expect(exportedBoth.Audio.Narration?.Provider).toBe('OpenAI');
+    expect(exportedBoth.Audio.Narration?.VoiceID).toBe('NEW');
+    expect(droppedBoth).toContain('Video.SpeakersById.narrator-primary');
+
+    // And when narrator-primary is tombstoned and lines still reference deleted ID, falls back to active speaker
+    const staleLineSpeaker = structuredClone(mediaSpec);
+    for (const meta of Object.values(staleLineSpeaker.Video.LineMetaById)) {
+      meta.SpeakerID = 'narrator-primary';
+    }
+    const exportedFallback = MediaProjectSpecToVideoGenerationSpec(staleLineSpeaker);
+    expect(exportedFallback.Audio.Narration?.Provider).toBe('OpenAI');
+    expect(exportedFallback.Audio.Narration?.VoiceID).toBe('NEW');
   });
 
   it('keeps timeline, anchors, and export identical for gapped legacy specs, beat reorder, and narration overflow (F-3)', () => {

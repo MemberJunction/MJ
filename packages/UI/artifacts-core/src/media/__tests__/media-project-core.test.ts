@@ -716,6 +716,83 @@ describe('Timecode-Anchored (TimelineRange) & Region-Pinned (ImageRegion) Commen
     expect(afterInsert.ComputedEndSec).toBe(49);
   });
 
+  it('clears ComputedStartSec/ComputedEndSec instead of falling back to beat start when anchored LineID is soft-deleted or unresolved (F-4)', () => {
+    const spec = createIcfAudioBriefingSpec();
+    const [b1] = GenerateOrderKeySequence(1);
+    const [l1, l2] = GenerateOrderKeySequence(2);
+    spec.Audio.BeatsById = {
+      'beat-1': { BeatID: 'beat-1', OrderKey: b1, Label: 'Opening Hook', DurationTicks: 10_000 },
+    };
+    spec.Audio.NarrationLinesById = {
+      'line-1': 'First narration sentence in beat 1.',
+      'line-2': 'Second narration sentence starting at 3 seconds.',
+    };
+    spec.Audio.LineMetaById = {
+      'line-1': { LineID: 'line-1', BeatID: 'beat-1', OrderKey: l1, SpeakerID: 'spk-claire', DurationTicks: 3_000 },
+      'line-2': { LineID: 'line-2', BeatID: 'beat-1', OrderKey: l2, SpeakerID: 'spk-claire', DurationTicks: 4_000 },
+    };
+
+    const lineAnchor: MediaTimelineRangeAnchor = {
+      AnchorType: 'TimelineRange',
+      BeatID: 'beat-1',
+      LineID: 'line-2',
+      StartOffsetTicks: 100,
+      EndOffsetTicks: 600,
+      QuotedText: 'Second narration sentence',
+    };
+
+    const resolvedActive = RecomputeTimelineAnchorSeconds(spec, lineAnchor);
+    expect(resolvedActive.ComputedStartSec).toBe(3.1);
+    expect(resolvedActive.ComputedEndSec).toBe(3.6);
+
+    // Soft-delete line-2 while beat-1 remains active -> must NOT jump to 0.1s..0.6s
+    spec.Audio.LineMetaById['line-2'].DeletedAt = '2026-10-02T16:00:00.000Z';
+    const afterLineDelete = RecomputeTimelineAnchorSeconds(spec, resolvedActive);
+    expect(afterLineDelete.BeatID).toBe('beat-1');
+    expect(afterLineDelete.LineID).toBe('line-2');
+    expect(afterLineDelete.StartOffsetTicks).toBe(100);
+    expect(afterLineDelete.EndOffsetTicks).toBe(600);
+    expect(afterLineDelete.ComputedStartSec).toBeUndefined();
+    expect(afterLineDelete.ComputedEndSec).toBeUndefined();
+
+    // Missing / unknown LineID also returns undefined rather than falling back to beat start
+    const unknownLine = RecomputeTimelineAnchorSeconds(spec, {
+      AnchorType: 'TimelineRange',
+      BeatID: 'beat-1',
+      LineID: 'line-does-not-exist',
+      StartOffsetTicks: 100,
+      EndOffsetTicks: 600,
+      ComputedStartSec: 3.1,
+      ComputedEndSec: 3.6,
+    });
+    expect(unknownLine.ComputedStartSec).toBeUndefined();
+    expect(unknownLine.ComputedEndSec).toBeUndefined();
+
+    // Beat-level anchor (no LineID) on the still-active beat-1 continues to resolve cleanly
+    const beatOnlyAnchor = RecomputeTimelineAnchorSeconds(spec, {
+      AnchorType: 'TimelineRange',
+      BeatID: 'beat-1',
+      StartOffsetTicks: 100,
+      EndOffsetTicks: 600,
+    });
+    expect(beatOnlyAnchor.ComputedStartSec).toBe(0.1);
+    expect(beatOnlyAnchor.ComputedEndSec).toBe(0.6);
+
+    // Soft-deleting beat-1 clears both beat-level and line-level anchors for lines on beat-1
+    spec.Audio.BeatsById['beat-1'].DeletedAt = '2026-10-02T16:05:00.000Z';
+    const afterBeatDelete = RecomputeTimelineAnchorSeconds(spec, {
+      AnchorType: 'TimelineRange',
+      BeatID: 'beat-1',
+      LineID: 'line-1',
+      StartOffsetTicks: 100,
+      EndOffsetTicks: 600,
+      ComputedStartSec: 0.1,
+      ComputedEndSec: 0.6,
+    });
+    expect(afterBeatDelete.ComputedStartSec).toBeUndefined();
+    expect(afterBeatDelete.ComputedEndSec).toBeUndefined();
+  });
+
   it('validates ImageRegion normalized [0..1] bounds and rejects out-of-range pins or boxes', () => {
     const imgSpec = createIcfImageSpec();
 
