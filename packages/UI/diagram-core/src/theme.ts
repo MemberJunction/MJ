@@ -46,6 +46,7 @@ export interface DiagramBrandThemeInput {
     BorderColor?: string;
     HeadingFont?: string;
     BodyFont?: string;
+    MonoFont?: string;
 }
 
 export interface DiagramThemeResolutionOptions {
@@ -817,23 +818,36 @@ export function ResolveConcreteColor(
     });
 }
 
-/** Ensures a color string is already a concrete literal (no `var(`, `currentColor`, `url(`, or CSS functions). */
+/** Ensures a color string is already an opaque concrete hex literal (`#rgb` or `#rrggbb`) with no alpha or CSS functions. */
 export function AssertConcreteCssColor(color: string, path = 'Color'): string {
+    if (typeof color !== 'string') throw new Error(`${path}: invalid concrete color`);
     const t = color.trim();
     if (/^(?:var|color-mix|light-dark|url|expression)\(/i.test(t) || REJECTED_COLOR_KEYWORDS.has(t.toLowerCase())) {
         throw new Error(`${path}: non-concrete CSS color "${t}" rejected at serialization`);
     }
-    const parsed = ParseDiagramColorRgba(t);
-    if (!parsed) throw new Error(`${path}: invalid concrete color "${t}"`);
-    return FormatDiagramHexColor(parsed);
+    if (/^#[\da-f]{6}$/i.test(t)) return t.toLowerCase();
+    if (/^#[\da-f]{3}$/i.test(t)) {
+        const h = t.slice(1).toLowerCase();
+        return `#${h[0]}${h[0]}${h[1]}${h[1]}${h[2]}${h[2]}`;
+    }
+    if (/^#(?:[\da-f]{4}|[\da-f]{8})$/i.test(t) || t.toLowerCase() === 'transparent') {
+        throw new Error(`${path}: translucent CSS color "${t}" rejected at serialization`);
+    }
+    throw new Error(`${path}: non-concrete or non-hex CSS color "${t}" rejected at serialization`);
 }
 
-/** Validates a CSS font stack, resolves `var(--mj-*)` tokens, and reports standard PDF font substitutions. */
-export function ValidateDiagramFontStack(
+interface ParsedFontStack {
+    Stack: string;
+    Cleaned: string[];
+    PrimaryFamily: string;
+    StandardFace?: DiagramStandardFontFace;
+}
+
+function parseFontStack(
     rawStack: string,
-    cssTokens: Readonly<Record<string, string>> = LIGHT_TOKENS,
-    path = 'FontFamily',
-): DiagramResolvedFontStack {
+    cssTokens: Readonly<Record<string, string>>,
+    path: string,
+): ParsedFontStack {
     const stack = expandInlineVars(rawStack.trim(), cssTokens, path, 0, new Set()).trim();
     if (
         !stack ||
@@ -868,14 +882,113 @@ export function ValidateDiagramFontStack(
         }
         cleaned.push(fam.includes(' ') ? `'${fam}'` : fam);
     }
-    if (!standardFace) throw new Error(`${path}: font stack "${stack}" lacks a supported portable fallback family`);
-    const primary = cleaned[0]!.replace(/^'|'$/g, '');
     return {
-        Stack: cleaned.join(', '),
-        PrimaryFamily: primary,
+        Stack: stack,
+        Cleaned: cleaned,
+        PrimaryFamily: cleaned[0]!.replace(/^'|'$/g, ''),
         StandardFace: standardFace,
-        Substitution: DIRECT_PDF_FACES[primary.toLowerCase()] === standardFace ? undefined : `${primary} -> ${standardFace}`,
     };
+}
+
+/** Validates a CSS font stack, resolves `var(--mj-*)` tokens, and reports standard PDF font substitutions. */
+export function ValidateDiagramFontStack(
+    rawStack: string,
+    cssTokens: Readonly<Record<string, string>> = LIGHT_TOKENS,
+    path = 'FontFamily',
+): DiagramResolvedFontStack {
+    const parsed = parseFontStack(rawStack, cssTokens, path);
+    if (!parsed.StandardFace) {
+        throw new Error(`${path}: font stack "${parsed.Stack}" lacks a supported portable fallback family`);
+    }
+    return {
+        Stack: parsed.Cleaned.join(', '),
+        PrimaryFamily: parsed.PrimaryFamily,
+        StandardFace: parsed.StandardFace,
+        Substitution:
+            DIRECT_PDF_FACES[parsed.PrimaryFamily.toLowerCase()] === parsed.StandardFace
+                ? undefined
+                : `${parsed.PrimaryFamily} -> ${parsed.StandardFace}`,
+    };
+}
+
+function resolveThemeFontStack(
+    rawStack: string,
+    isMonoSlot: boolean,
+    cssTokens: Readonly<Record<string, string>>,
+    path: string,
+): DiagramResolvedFontStack {
+    const parsed = parseFontStack(rawStack, cssTokens, path);
+    if (parsed.StandardFace) {
+        return {
+            Stack: parsed.Cleaned.join(', '),
+            PrimaryFamily: parsed.PrimaryFamily,
+            StandardFace: parsed.StandardFace,
+            Substitution:
+                DIRECT_PDF_FACES[parsed.PrimaryFamily.toLowerCase()] === parsed.StandardFace
+                    ? undefined
+                    : `${parsed.PrimaryFamily} -> ${parsed.StandardFace}`,
+        };
+    }
+    const useMono = isMonoSlot || parsed.Cleaned.some((f) => /\bmono\b/i.test(f));
+    const fallback = useMono ? DEFAULT_DIAGRAM_MONO_FONT : DEFAULT_DIAGRAM_SANS_FONT;
+    return ValidateDiagramFontStack(`${parsed.Cleaned.join(', ')}, ${fallback}`, cssTokens, path);
+}
+
+function mixToTargetLuminance(baseHex: string, targetL: number): string {
+    const baseL = ComputeDiagramRelativeLuminance(baseHex) ?? 0.5;
+    const ink = targetL >= baseL ? '#ffffff' : '#000000';
+    let lo = 0;
+    let hi = 1;
+    let best = baseHex;
+    let bestErr = Math.abs(baseL - targetL);
+    for (let i = 0; i < CONTRAST_SEARCH_STEPS; i++) {
+        const mid = (lo + hi) / 2;
+        const cand = MixDiagramColors(ink, baseHex, mid);
+        const l = ComputeDiagramRelativeLuminance(cand) ?? baseL;
+        const err = Math.abs(l - targetL);
+        if (err < bestErr) {
+            bestErr = err;
+            best = cand;
+        }
+        if ((targetL >= baseL && l < targetL) || (targetL < baseL && l > targetL)) lo = mid;
+        else hi = mid;
+    }
+    return best;
+}
+
+function grayAtLuminance(targetL: number): string {
+    const clamped = clampUnit(targetL);
+    const ch = clampByte(linearToSrgb(clamped) * 255);
+    return FormatDiagramHexColor({ R: ch, G: ch, B: ch });
+}
+
+function searchOptimalMixedBackdropColor(
+    fgHex: string,
+    backgrounds: readonly string[],
+    worst: (fg: string) => number,
+): string {
+    const lums = backgrounds
+        .map((bg) => ComputeDiagramRelativeLuminance(bg) ?? 0.5)
+        .sort((a, b) => a - b);
+    const candidates: string[] = ['#ffffff', '#000000'];
+    for (let i = 0; i < lums.length - 1; i++) {
+        const loL = lums[i]!;
+        const hiL = lums[i + 1]!;
+        const optL = Math.sqrt((loL + 0.05) * (hiL + 0.05)) - 0.05;
+        if (optL > 0 && optL < 1) {
+            candidates.push(mixToTargetLuminance(fgHex, optL), grayAtLuminance(optL));
+        }
+    }
+    let best = candidates[0]!;
+    let bestScore = worst(best);
+    for (let i = 1; i < candidates.length; i++) {
+        const score = worst(candidates[i]!);
+        if (score > bestScore) {
+            bestScore = score;
+            best = candidates[i]!;
+        }
+    }
+    return best;
 }
 
 /** Adjusts `fgHex` toward high-contrast ink when its WCAG contrast against any background falls below `minRatio`. */
@@ -884,14 +997,16 @@ export function EnsureDiagramContrast(fgHex: string, backgrounds: readonly strin
     if (worst(fgHex) >= minRatio) return fgHex;
     const whiteScore = worst('#ffffff');
     const darkSlateScore = worst('#0f172a');
+    const blackScore = worst('#000000');
     const ink =
         whiteScore >= darkSlateScore && whiteScore >= minRatio
             ? '#ffffff'
             : darkSlateScore >= minRatio
               ? '#0f172a'
-              : whiteScore >= worst('#000000')
-                ? '#ffffff'
-                : '#000000';
+              : blackScore >= minRatio
+                ? '#000000'
+                : undefined;
+    if (!ink) return searchOptimalMixedBackdropColor(fgHex, backgrounds, worst);
     let lo = 0;
     let hi = 1;
     let best = ink;
@@ -905,7 +1020,7 @@ export function EnsureDiagramContrast(fgHex: string, backgrounds: readonly strin
             lo = mid;
         }
     }
-    return worst(best) >= minRatio ? best : whiteScore >= worst('#000000') ? '#ffffff' : '#000000';
+    return worst(best) >= minRatio ? best : searchOptimalMixedBackdropColor(fgHex, backgrounds, worst);
 }
 
 /** Merges literal Node role defaults with browser-computed CSS token values. */
@@ -1002,9 +1117,9 @@ export function ResolveDiagramExportTheme(options: DiagramThemeResolutionOptions
         EdgeStroke = EnsureDiagramContrast(EdgeStroke, [Background, Surface], MIN_GRAPHICAL_CONTRAST_RATIO);
     }
 
-    const heading = ValidateDiagramFontStack(options.HeadingFont ?? brand?.HeadingFont ?? 'var(--mj-font-family)', tokens, 'Theme.HeadingFont');
-    const body = ValidateDiagramFontStack(options.BodyFont ?? brand?.BodyFont ?? 'var(--mj-font-family)', tokens, 'Theme.BodyFont');
-    const mono = ValidateDiagramFontStack(options.MonoFont ?? 'var(--mj-font-family-mono)', tokens, 'Theme.MonoFont');
+    const heading = resolveThemeFontStack(options.HeadingFont ?? brand?.HeadingFont ?? 'var(--mj-font-family)', false, tokens, 'Theme.HeadingFont');
+    const body = resolveThemeFontStack(options.BodyFont ?? brand?.BodyFont ?? 'var(--mj-font-family)', false, tokens, 'Theme.BodyFont');
+    const mono = resolveThemeFontStack(options.MonoFont ?? brand?.MonoFont ?? 'var(--mj-font-family-mono)', true, tokens, 'Theme.MonoFont');
     const FontSubstitutions = [
         ...new Set([heading.Substitution, body.Substitution, mono.Substitution].filter((s): s is string => Boolean(s))),
     ];
@@ -1022,6 +1137,7 @@ export function ResolveDiagramExportTheme(options: DiagramThemeResolutionOptions
             '--mj-bg-canvas': Background, '--mj-bg-surface': Surface, '--mj-bg-surface-card': SurfaceCard,
             '--mj-brand-primary': Primary, '--mj-brand-accent': Accent, '--mj-text-primary': TextPrimary,
             '--mj-text-secondary': TextSecondary, '--mj-border-default': Border, '--mj-border-strong': BorderStrong,
+            '--mj-font-family': body.Stack, '--mj-font-family-mono': mono.Stack,
         },
     };
 }
@@ -1053,18 +1169,49 @@ export function ValidateResolvedDiagramTheme(theme: DiagramResolvedTheme): void 
     ValidateDiagramFontStack(theme.MonoFont, theme.CssTokens, 'Theme.MonoFont');
 }
 
-/** Deeply clones a `DiagramResolvedTheme` so scenes never freeze or alias caller-owned theme objects. */
+/** Deeply clones a validated `DiagramResolvedTheme`, normalizing hex colors and font stacks without aliasing caller objects. */
 export function CloneResolvedDiagramTheme(theme: DiagramResolvedTheme): DiagramResolvedTheme {
     const tones = {} as Record<DiagramBadgeTone, DiagramTonePalette>;
-    for (const tone of REQUIRED_TONES) tones[tone] = { ...theme.Tones[tone] };
+    for (const tone of REQUIRED_TONES) {
+        const p = theme.Tones[tone];
+        tones[tone] = {
+            Fill: AssertConcreteCssColor(p.Fill, `Theme.Tones.${tone}.Fill`),
+            Text: AssertConcreteCssColor(p.Text, `Theme.Tones.${tone}.Text`),
+            Border: AssertConcreteCssColor(p.Border, `Theme.Tones.${tone}.Border`),
+        };
+    }
     const statuses = {} as Record<DiagramNodeStatus, DiagramStatusPalette>;
-    for (const status of REQUIRED_STATUSES) statuses[status] = { ...theme.Statuses[status] };
+    for (const status of REQUIRED_STATUSES) {
+        const p = theme.Statuses[status];
+        statuses[status] = {
+            Accent: AssertConcreteCssColor(p.Accent, `Theme.Statuses.${status}.Accent`),
+            Fill: AssertConcreteCssColor(p.Fill, `Theme.Statuses.${status}.Fill`),
+            Text: AssertConcreteCssColor(p.Text, `Theme.Statuses.${status}.Text`),
+            Border: AssertConcreteCssColor(p.Border, `Theme.Statuses.${status}.Border`),
+        };
+    }
+    const cssTokens = { ...theme.CssTokens };
     return {
-        ...theme,
+        Appearance: theme.Appearance,
+        Background: AssertConcreteCssColor(theme.Background, 'Theme.Background'),
+        Surface: AssertConcreteCssColor(theme.Surface, 'Theme.Surface'),
+        SurfaceCard: AssertConcreteCssColor(theme.SurfaceCard, 'Theme.SurfaceCard'),
+        SurfaceSunken: AssertConcreteCssColor(theme.SurfaceSunken, 'Theme.SurfaceSunken'),
+        Border: AssertConcreteCssColor(theme.Border, 'Theme.Border'),
+        BorderStrong: AssertConcreteCssColor(theme.BorderStrong, 'Theme.BorderStrong'),
+        TextPrimary: AssertConcreteCssColor(theme.TextPrimary, 'Theme.TextPrimary'),
+        TextSecondary: AssertConcreteCssColor(theme.TextSecondary, 'Theme.TextSecondary'),
+        TextMuted: AssertConcreteCssColor(theme.TextMuted, 'Theme.TextMuted'),
+        Primary: AssertConcreteCssColor(theme.Primary, 'Theme.Primary'),
+        Accent: AssertConcreteCssColor(theme.Accent, 'Theme.Accent'),
+        EdgeStroke: AssertConcreteCssColor(theme.EdgeStroke, 'Theme.EdgeStroke'),
+        HeadingFont: ValidateDiagramFontStack(theme.HeadingFont, cssTokens, 'Theme.HeadingFont').Stack,
+        BodyFont: ValidateDiagramFontStack(theme.BodyFont, cssTokens, 'Theme.BodyFont').Stack,
+        MonoFont: ValidateDiagramFontStack(theme.MonoFont, cssTokens, 'Theme.MonoFont').Stack,
         Tones: tones,
         Statuses: statuses,
         FontSubstitutions: [...theme.FontSubstitutions],
-        CssTokens: { ...theme.CssTokens },
+        CssTokens: cssTokens,
     };
 }
 

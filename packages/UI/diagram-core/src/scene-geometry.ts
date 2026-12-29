@@ -64,6 +64,7 @@ export const MIN_CARD_SLOT_WIDTH_PX = 24;
 export const MIN_CARD_SLOT_HEIGHT_PX = 18;
 const MIN_CARD_HEADER_HEIGHT_PX = 16; // Minimum label header height (px) retained above a mounted card slot.
 const CARD_SLOT_GAP_PX = 4; // Vertical separation (px) between shape label header and card slot.
+const DOCUMENT_WAVE_CREST_RATIO = 0.79; // Analytical Bézier crest of document bottom wave (0.86 - 0.24/(2*sqrt(3)) ≈ 0.7907).
 const BEZIER_CIRCLE_KAPPA = 0.5522847498; // Standard 4-segment cubic Bézier circle constant (4*(sqrt(2)-1)/3).
 const DEFAULT_LINE_HEIGHT_RATIO = 1.3; // Multi-line vertical rhythm for wrapped diagram labels.
 const BASELINE_ASCENT_RATIO = 0.78; // Ascent fraction from line top to SVG/PDF/Canvas baseline.
@@ -267,22 +268,80 @@ function clampBoxToRect(candidate: DiagramRect, container: DiagramRect): Diagram
     return { X: x1, Y: y1, Width: r2(Math.max(0, x2 - x1)), Height: r2(Math.max(0, y2 - y1)) };
 }
 
+function diamondInscribedRectForYRange(rect: DiagramRect, y1: number, y2: number): DiagramRect {
+    const cx = rect.X + rect.Width / 2;
+    const cy = rect.Y + rect.Height / 2;
+    const rx = rect.Width / 2;
+    const ry = rect.Height / 2;
+    if (rx <= 0 || ry <= 0 || y2 <= y1) return { X: r2(cx), Y: r2(y1), Width: 0, Height: 0 };
+    const pad = Math.min(3, Math.max(1.5, Math.min(rect.Width, rect.Height) * 0.02));
+    const maxDy = Math.max(Math.abs(y1 - cy), Math.abs(y2 - cy));
+    const availHalfW = Math.max(0, rx * (1 - maxDy / ry) - pad);
+    return clampBoxToRect({ X: cx - availHalfW, Y: y1, Width: availHalfW * 2, Height: y2 - y1 }, rect);
+}
+
+function pillInscribedRect(rect: DiagramRect): DiagramRect {
+    const { X: x, Y: y, Width: w, Height: h } = rect;
+    const r = Math.min(w, h) / 2;
+    const pad = Math.min(3, Math.max(1.5, r * 0.12));
+    if (w >= h) {
+        const py = Math.max(1, Math.min(r - pad - 0.5, Math.max(3, Math.min(h * 0.14, r * 0.28))));
+        const dy = Math.max(0, r - py);
+        const px = r - Math.sqrt(Math.max(0, r * r - dy * dy)) + pad;
+        return clampBoxToRect({ X: x + px, Y: y + py, Width: w - px * 2, Height: h - py * 2 }, rect);
+    }
+    const px = Math.max(1, Math.min(r - pad - 0.5, Math.max(3, Math.min(w * 0.14, r * 0.28))));
+    const dx = Math.max(0, r - px);
+    const py = r - Math.sqrt(Math.max(0, r * r - dx * dx)) + pad;
+    return clampBoxToRect({ X: x + px, Y: y + py, Width: w - px * 2, Height: h - py * 2 }, rect);
+}
+
+function stickyLeftOfFoldRect(rect: DiagramRect): DiagramRect {
+    const { X: x, Y: y, Width: w, Height: h } = rect;
+    const px = Math.min(10, w * 0.1);
+    const py = Math.min(8, h * 0.12);
+    const foldPad = Math.min(4, Math.max(2, Math.min(w, h) * 0.03));
+    const rightX = x + w * 0.8 - foldPad;
+    return clampBoxToRect({ X: x + px, Y: y + py, Width: rightX - (x + px), Height: h - py * 2 }, rect);
+}
+
+/** Computes the silhouette-safe body rectangle below the header divider of a `table` node. */
+export function ComputeTableBodyBox(rect: DiagramRect): DiagramRect {
+    const hh = Math.min(34, rect.Height * 0.3);
+    const pxS = Math.min(8, rect.Width * 0.08);
+    const bodyContainer: DiagramRect = { X: rect.X, Y: rect.Y + hh, Width: rect.Width, Height: Math.max(0, rect.Height - hh) };
+    return clampBoxToRect(
+        { X: rect.X + pxS, Y: rect.Y + hh + 6, Width: rect.Width - pxS * 2, Height: rect.Height - hh - 12 },
+        bodyContainer,
+    );
+}
+
 function shapeUsableRect(kind: DiagramShapeKind, rect: DiagramRect): DiagramRect {
     const { X: x, Y: y, Width: w, Height: h } = rect;
     const inset = (dx: number, dy: number, dw: number, dh: number): DiagramRect =>
         clampBoxToRect({ X: x + dx, Y: y + dy, Width: dw, Height: dh }, rect);
     switch (kind) {
-        case 'decision': return inset(w * 0.2, h * 0.2, w * 0.6, h * 0.6);
+        case 'decision': {
+            const padY = Math.min(3, Math.max(1.5, h * 0.02));
+            return diamondInscribedRectForYRange(rect, y + h * 0.25 + padY, y + h * 0.75 - padY);
+        }
         case 'database': {
             const ry = Math.min(14, h * 0.22, Math.max(6, Math.round(h * 0.14)));
             const cap = ry * 2 + Math.min(4, h * 0.08);
-            const bottomPad = Math.min(10, ry);
-            return inset(Math.min(10, w * 0.1), cap, w - Math.min(20, w * 0.2), h - cap - bottomPad);
+            const bottomPad = ry + Math.min(2, h * 0.04);
+            const px = Math.min(10, w * 0.1);
+            return inset(px, cap, w - px * 2, h - cap - bottomPad);
+        }
+        case 'document': {
+            const px = Math.min(10, w * 0.1);
+            const py = Math.min(8, h * 0.12);
+            const bottomY = y + Math.min(h * 0.76, h * DOCUMENT_WAVE_CREST_RATIO - Math.min(2.5, h * 0.05));
+            return inset(px, py, w - px * 2, bottomY - (y + py));
         }
         case 'actor': return inset(Math.min(4, w * 0.08), h * 0.72, w - Math.min(8, w * 0.16), h * 0.28);
         case 'lifeline': {
             const hh = Math.min(44, h * 0.3);
-            const px = Math.min(8, w * 0.1), py = Math.min(4, hh * 0.15);
+            const px = Math.min(8, w * 0.1), py = Math.min(3, hh * 0.1);
             return inset(px, py, w - px * 2, hh - py * 2);
         }
         case 'table': {
@@ -302,23 +361,31 @@ function shapeUsableRect(kind: DiagramShapeKind, rect: DiagramRect): DiagramRect
         }
         case 'data':
         case 'manual-operation': {
-            const py = Math.min(8, h * 0.15);
-            return inset(w * 0.16, py, w * 0.68, h - py * 2);
+            const dx = Math.max(w * 0.15 + Math.min(3, Math.max(1.5, w * 0.02)), w * 0.16);
+            const py = Math.min(8, h * 0.14);
+            return inset(dx, py, w - dx * 2, h - py * 2);
         }
         case 'subprocess': {
             const ins = Math.min(14, w * 0.1) + Math.min(6, w * 0.06);
             const py = Math.min(8, h * 0.15);
             return inset(ins, py, w - ins * 2, h - py * 2);
         }
-        case 'note':
-        case 'sticky': {
-            const pxL = Math.min(10, w * 0.1), pxR = Math.min(16, w * 0.18), py = Math.min(8, h * 0.15);
+        case 'note': {
+            const f = Math.min(16, w * 0.25, h * 0.25);
+            const pxL = Math.min(10, w * 0.1);
+            const pxR = f + Math.min(4, Math.max(2, w * 0.03));
+            const py = Math.min(8, h * 0.12);
             return inset(pxL, py, w - pxL - pxR, h - py * 2);
         }
-        case 'start-end': {
-            const px = Math.min(24, w * 0.16), py = Math.min(8, h * 0.15);
-            return inset(px, py, w - px * 2, h - py * 2);
+        case 'sticky': {
+            const px = Math.min(10, w * 0.1);
+            const py = Math.min(8, h * 0.12);
+            const foldPad = Math.min(4, Math.max(2, Math.min(w, h) * 0.03));
+            const bottomY = y + h * 0.75 - foldPad;
+            return inset(px, py, w - px * 2, bottomY - (y + py));
         }
+        case 'start-end':
+            return pillInscribedRect(rect);
         default: {
             const pxL = Math.min(14, w * 0.12), pxR = Math.min(10, w * 0.1), py = Math.min(8, h * 0.15);
             return inset(pxL, py, w - pxL - pxR, h - py * 2);
@@ -326,7 +393,32 @@ function shapeUsableRect(kind: DiagramShapeKind, rect: DiagramRect): DiagramRect
     }
 }
 
-/** Computes safe inner text and optional card-slot boxes strictly enclosed inside `rect`. */
+function splitUsableBoxForCard(
+    kind: DiagramShapeKind,
+    rect: DiagramRect,
+    inner: DiagramRect,
+): { TextBox: DiagramRect; CardSlotBox?: DiagramRect } {
+    const maxHeaderH = inner.Height - CARD_SLOT_GAP_PX - MIN_CARD_SLOT_HEIGHT_PX;
+    if (inner.Width < MIN_CARD_SLOT_WIDTH_PX || maxHeaderH < MIN_CARD_HEADER_HEIGHT_PX) {
+        return { TextBox: inner };
+    }
+    const headerH = Math.min(Math.max(20, inner.Height * 0.34), maxHeaderH);
+    const textBox =
+        kind === 'decision'
+            ? diamondInscribedRectForYRange(rect, inner.Y, inner.Y + headerH)
+            : clampBoxToRect({ X: inner.X, Y: inner.Y, Width: inner.Width, Height: headerH }, inner);
+    const slotTop = textBox.Y + textBox.Height + CARD_SLOT_GAP_PX;
+    const slotBot = inner.Y + inner.Height;
+    const slot =
+        kind === 'decision'
+            ? diamondInscribedRectForYRange(rect, slotTop, slotBot)
+            : clampBoxToRect({ X: inner.X, Y: slotTop, Width: inner.Width, Height: slotBot - slotTop }, inner);
+    return slot.Width >= MIN_CARD_SLOT_WIDTH_PX && slot.Height >= MIN_CARD_SLOT_HEIGHT_PX
+        ? { TextBox: textBox, CardSlotBox: slot }
+        : { TextBox: inner };
+}
+
+/** Computes safe inner text and optional card-slot boxes strictly enclosed inside the drawn silhouette of `rect`. */
 export function ComputeShapeContentBoxes(
     kind: DiagramShapeKind,
     rect: DiagramRect,
@@ -335,34 +427,25 @@ export function ComputeShapeContentBoxes(
     const { X: x, Y: y, Width: w, Height: h } = rect;
     if ((kind === 'card' || kind === 'table') && hasCardSlot) {
         const hh = kind === 'card' ? Math.min(h, Math.min(30, Math.max(20, h * 0.22))) : Math.min(34, h * 0.3);
-        const pxH = Math.min(10, w * 0.1), pyH = Math.min(2, hh * 0.12);
+        const pxH = Math.min(10, w * 0.1), pyH = Math.min(4, hh * 0.18);
         const textBox = clampBoxToRect({ X: x + pxH, Y: y + pyH, Width: w - pxH * 2, Height: hh - pyH * 2 }, { X: x, Y: y, Width: w, Height: hh });
-        const pxS = Math.min(8, w * 0.08);
-        const bodyContainer: DiagramRect = { X: x, Y: y + hh, Width: w, Height: Math.max(0, h - hh) };
-        const slot = clampBoxToRect(
-            { X: x + pxS, Y: y + hh + 6, Width: w - pxS * 2, Height: h - hh - 12 },
-            bodyContainer,
-        );
+        const slot =
+            kind === 'table'
+                ? ComputeTableBodyBox(rect)
+                : clampBoxToRect(
+                      { X: x + Math.min(8, w * 0.08), Y: y + hh + 6, Width: w - Math.min(8, w * 0.08) * 2, Height: h - hh - 12 },
+                      { X: x, Y: y + hh, Width: w, Height: Math.max(0, h - hh) },
+                  );
         return slot.Width >= MIN_CARD_SLOT_WIDTH_PX && slot.Height >= MIN_CARD_SLOT_HEIGHT_PX
             ? { TextBox: textBox, CardSlotBox: slot }
             : { TextBox: textBox };
     }
     const inner = shapeUsableRect(kind, rect);
     if (!hasCardSlot) return { TextBox: inner };
-    const maxHeaderH = inner.Height - CARD_SLOT_GAP_PX - MIN_CARD_SLOT_HEIGHT_PX;
-    if (inner.Width < MIN_CARD_SLOT_WIDTH_PX || maxHeaderH < MIN_CARD_HEADER_HEIGHT_PX) {
-        return { TextBox: inner };
-    }
-    const headerH = Math.min(Math.max(20, inner.Height * 0.34), maxHeaderH);
-    const textBox = clampBoxToRect({ X: inner.X, Y: inner.Y, Width: inner.Width, Height: headerH }, inner);
-    const slotTop = textBox.Y + textBox.Height + CARD_SLOT_GAP_PX;
-    const slot = clampBoxToRect(
-        { X: inner.X, Y: slotTop, Width: inner.Width, Height: inner.Y + inner.Height - slotTop },
-        inner,
-    );
-    return slot.Width >= MIN_CARD_SLOT_WIDTH_PX && slot.Height >= MIN_CARD_SLOT_HEIGHT_PX
-        ? { TextBox: textBox, CardSlotBox: slot }
-        : { TextBox: inner };
+    const primary = splitUsableBoxForCard(kind, rect, inner);
+    if (primary.CardSlotBox || kind !== 'sticky') return primary;
+    const alt = splitUsableBoxForCard(kind, rect, stickyLeftOfFoldRect(rect));
+    return alt.CardSlotBox ? alt : { TextBox: inner };
 }
 
 function charAdvance(ch: string, isMono: boolean): number {

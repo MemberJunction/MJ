@@ -27,6 +27,7 @@ import {
 } from '../scene-geometry.js';
 import {
     AssertConcreteCssColor,
+    CloneResolvedDiagramTheme,
     ComputeDiagramContrastRatio,
     DARK_DIAGRAM_THEME,
     LIGHT_DIAGRAM_THEME,
@@ -1079,5 +1080,607 @@ describe('BuildDiagramScene end-to-end invariants (§3.3, §2.7.2)', () => {
         expect(Object.isFrozen(callerScene.Theme.Tones)).toBe(true);
         expect(Object.isFrozen(callerScene.Theme.Tones.brand)).toBe(true);
         expect(Object.isFrozen(callerScene.Theme.CssTokens)).toBe(true);
+    });
+
+    it('appends portable sans/mono fallbacks for bare brand fonts like MJ Sans, MJ Mono, and Poppins while keeping ValidateDiagramFontStack strict (Cycle 3 F-1)', () => {
+        // Exact palette & typography emitted by DeriveThemeFromBrandKit for metadata/brand-kits/.brand-kits.json
+        const mjBrandTheme = ResolveDiagramExportTheme({
+            Appearance: 'light',
+            BrandTheme: {
+                PrimaryColor: '#0076B6',
+                AccentColor: '#5CC0ED',
+                BackgroundColor: '#ffffff',
+                SurfaceColor: '#f8fafc',
+                TextColor: '#0f172a',
+                MutedTextColor: '#475569',
+                HeadingFont: 'MJ Sans',
+                BodyFont: 'MJ Sans',
+                MonoFont: 'MJ Mono',
+            },
+        });
+        expect(mjBrandTheme.HeadingFont).toBe("'MJ Sans', Helvetica, Arial, sans-serif");
+        expect(mjBrandTheme.BodyFont).toBe("'MJ Sans', Helvetica, Arial, sans-serif");
+        expect(mjBrandTheme.MonoFont).toBe("'MJ Mono', 'Courier New', Courier, monospace");
+        expect(mjBrandTheme.FontSubstitutions).toEqual(['MJ Sans -> Helvetica', 'MJ Mono -> Courier']);
+        expect(() => ValidateResolvedDiagramTheme(mjBrandTheme)).not.toThrow();
+        assertThemeMeetsContrastTargets(mjBrandTheme);
+
+        // Bare non-KNOWN family like Poppins and explicit MonoFont option
+        const poppinsTheme = ResolveDiagramExportTheme({
+            Appearance: 'dark',
+            BrandTheme: { HeadingFont: 'Poppins', BodyFont: 'Plus Jakarta Sans' },
+            MonoFont: 'MJ Mono',
+        });
+        expect(poppinsTheme.HeadingFont).toBe('Poppins, Helvetica, Arial, sans-serif');
+        expect(poppinsTheme.BodyFont).toBe("'Plus Jakarta Sans', Helvetica, Arial, sans-serif");
+        expect(poppinsTheme.MonoFont).toBe("'MJ Mono', 'Courier New', Courier, monospace");
+        expect(poppinsTheme.FontSubstitutions).toEqual([
+            'Poppins -> Helvetica',
+            'Plus Jakarta Sans -> Helvetica',
+            'MJ Mono -> Courier',
+        ]);
+
+        // Builds a full scene with the shipped MemberJunction Brand Kit without throwing
+        const doc: DiagramDocument = {
+            SchemaVersion: 2,
+            ID: 'mj-brand-scene',
+            Nodes: [{ ID: 'n1', Kind: 'process', Label: 'Branded Step', Position: { X: 20, Y: 20 }, Size: { Width: 180, Height: 70 }, Ports: [] }],
+            Edges: [],
+            Groups: [],
+        };
+        const scene = BuildDiagramScene(doc, undefined, mjBrandTheme);
+        expect(scene.Theme.HeadingFont).toBe("'MJ Sans', Helvetica, Arial, sans-serif");
+        assertNoCssExpressionsInScene(scene);
+
+        // Unsafe or malformed stacks are still rejected by ResolveDiagramExportTheme
+        for (const unsafeFont of [
+            '',
+            '   ',
+            'url(https://cdn.example/font.woff2)',
+            "'Unclosed",
+            'cursive',
+            'fantasy',
+            'Arial; color: red',
+            '12px',
+            'var(--missing-brand-font)',
+        ]) {
+            expect(() => ResolveDiagramExportTheme({ BrandTheme: { HeadingFont: unsafeFont } })).toThrow();
+        }
+
+        // Serialization validator remains strict for bare families without portable fallbacks
+        expect(() => ValidateDiagramFontStack('MJ Sans')).toThrow(/portable fallback/i);
+        expect(() => ValidateDiagramFontStack('MJ Mono')).toThrow(/portable fallback/i);
+        expect(() => ValidateDiagramFontStack('Poppins')).toThrow(/portable fallback/i);
+        expect(() => ValidateResolvedDiagramTheme({ ...LIGHT_DIAGRAM_THEME, HeadingFont: 'MJ Sans' })).toThrow(/portable fallback/i);
+    });
+
+    it('strictly encloses all four card-slot and text-box corners inside the drawn outline path of every closed shape at normal and large sizes (Cycle 3 F-2)', () => {
+        // Flatten world-space M/L/C/Z path string to dense polygon vertices
+        const flattenPathToPolygon = (pathD: string): Array<{ X: number; Y: number }> => {
+            const tokens = pathD.match(/[MLCZmlcz]|-?\d+(?:\.\d+)?/g) ?? [];
+            const pts: Array<{ X: number; Y: number }> = [];
+            let i = 0;
+            let cx = 0;
+            let cy = 0;
+            let sx = 0;
+            let sy = 0;
+            while (i < tokens.length) {
+                const cmd = tokens[i++]!;
+                if (cmd === 'M') {
+                    cx = Number(tokens[i++]!);
+                    cy = Number(tokens[i++]!);
+                    sx = cx;
+                    sy = cy;
+                    pts.push({ X: cx, Y: cy });
+                } else if (cmd === 'L') {
+                    cx = Number(tokens[i++]!);
+                    cy = Number(tokens[i++]!);
+                    pts.push({ X: cx, Y: cy });
+                } else if (cmd === 'C') {
+                    const x1 = Number(tokens[i++]!), y1 = Number(tokens[i++]!);
+                    const x2 = Number(tokens[i++]!), y2 = Number(tokens[i++]!);
+                    const x3 = Number(tokens[i++]!), y3 = Number(tokens[i++]!);
+                    const steps = 48;
+                    for (let s = 1; s <= steps; s++) {
+                        const t = s / steps;
+                        const mt = 1 - t;
+                        pts.push({
+                            X: mt ** 3 * cx + 3 * mt ** 2 * t * x1 + 3 * mt * t ** 2 * x2 + t ** 3 * x3,
+                            Y: mt ** 3 * cy + 3 * mt ** 2 * t * y1 + 3 * mt * t ** 2 * y2 + t ** 3 * y3,
+                        });
+                    }
+                    cx = x3;
+                    cy = y3;
+                } else if (cmd === 'Z') {
+                    if (pts.length > 0 && (cx !== sx || cy !== sy)) pts.push({ X: sx, Y: sy });
+                    cx = sx;
+                    cy = sy;
+                }
+            }
+            return pts;
+        };
+
+        const pointStrictlyInsidePolygon = (px: number, py: number, poly: ReadonlyArray<{ X: number; Y: number }>): boolean => {
+            let inside = false;
+            let minDist = Infinity;
+            for (let i = 0, j = poly.length - 1; i < poly.length; j = i++) {
+                const a = poly[j]!;
+                const b = poly[i]!;
+                const dx = b.X - a.X;
+                const dy = b.Y - a.Y;
+                const lenSq = dx * dx + dy * dy;
+                const t = lenSq > 0 ? Math.max(0, Math.min(1, ((px - a.X) * dx + (py - a.Y) * dy) / lenSq)) : 0;
+                minDist = Math.min(minDist, Math.hypot(px - (a.X + t * dx), py - (a.Y + t * dy)));
+                const intersects = (a.Y > py) !== (b.Y > py) && px < ((b.X - a.X) * (py - a.Y)) / (b.Y - a.Y) + a.X;
+                if (intersects) inside = !inside;
+            }
+            return inside && minDist > 0.25;
+        };
+
+        const rectCorners = (r: { X: number; Y: number; Width: number; Height: number }) => [
+            { X: r.X, Y: r.Y },
+            { X: r.X + r.Width, Y: r.Y },
+            { X: r.X, Y: r.Y + r.Height },
+            { X: r.X + r.Width, Y: r.Y + r.Height },
+        ];
+
+        const closedShapes: readonly DiagramShapeKind[] = [
+            'process', 'decision', 'start-end', 'database', 'note', 'swimlane', 'group',
+            'subprocess', 'data', 'document', 'manual-operation', 'sticky',
+            'callout', 'page-reference', 'table', 'card', 'custom',
+        ];
+        const sizes = [
+            { Width: 220, Height: 140 },
+            { Width: 440, Height: 280 },
+            { Width: 600, Height: 160 },
+            { Width: 176, Height: 112 },
+            { Width: 160, Height: 260 },
+        ];
+
+        for (const kind of closedShapes) {
+            for (const sz of sizes) {
+                const doc: DiagramDocument = {
+                    SchemaVersion: 2,
+                    ID: `silhouette-${kind}-${sz.Width}x${sz.Height}`,
+                    Pages: [{ ID: 'p1', Name: 'Main', Order: 0 }, { ID: 'p2', Name: 'Ref', Order: 1 }],
+                    Layers: [
+                        { ID: 'l1', PageID: 'p1', Name: 'Base', Order: 0, Visible: true, Locked: false },
+                        { ID: 'l2', PageID: 'p2', Name: 'Base', Order: 0, Visible: true, Locked: false },
+                    ],
+                    Nodes: [{
+                        ID: 'n1', Kind: kind, Label: `Shape ${kind}`, PageID: 'p1', LayerID: 'l1',
+                        ...(kind === 'page-reference' ? { TargetPageID: 'p2' } : {}),
+                        Position: { X: 0, Y: 0 }, Size: sz, Ports: [],
+                        Card: { Kind: 'EntityView', ViewID: 'v1', EntityName: 'Orders', Display: 'kpi' },
+                    }],
+                    Edges: [], Groups: [],
+                };
+                const scene = BuildDiagramScene(doc, 'p1');
+                const node = scene.Nodes[0]!;
+                const outlinePoly = flattenPathToPolygon(node.Paths[0]!.PathD);
+                const { TextBox, CardSlotBox } = ComputeShapeContentBoxes(kind, node.Bounds, true);
+
+                // At 220x140 and 440x280, every closed shape fits a non-empty card slot strictly inside its outline
+                if ((sz.Width === 220 && sz.Height === 140) || (sz.Width === 440 && sz.Height === 280)) {
+                    expect(node.CardSlot, `${kind} at ${sz.Width}x${sz.Height} should fit a card slot`).toBeDefined();
+                }
+
+                for (const box of [TextBox, ...(CardSlotBox ? [CardSlotBox] : []), ...(node.CardSlot ? [node.CardSlot.Bounds] : [])]) {
+                    for (const corner of rectCorners(box)) {
+                        expect(
+                            pointStrictlyInsidePolygon(corner.X, corner.Y, outlinePoly),
+                            `${kind} ${sz.Width}x${sz.Height} corner (${corner.X},${corner.Y}) must be strictly inside outline`,
+                        ).toBe(true);
+                    }
+                    // Verify fold clearance on sticky (above fy or left of fx) and note (left of x2-f)
+                    if (kind === 'sticky') {
+                        const aboveFold = box.Y + box.Height < sz.Height * 0.75;
+                        const leftOfFold = box.X + box.Width < sz.Width * 0.8;
+                        expect(aboveFold || leftOfFold).toBe(true);
+                    }
+                    if (kind === 'note') {
+                        const f = Math.min(16, sz.Width * 0.25, sz.Height * 0.25);
+                        expect(box.X + box.Width).toBeLessThan(sz.Width - f);
+                    }
+                }
+            }
+        }
+
+        // Wide short sticky (220x60) falls back to left-of-fold slot strictly inside outline
+        const shortWideSticky: DiagramDocument = {
+            SchemaVersion: 2,
+            ID: 'sticky-left-fold',
+            Nodes: [{
+                ID: 's1', Kind: 'sticky', Label: 'Sticky',
+                Position: { X: 0, Y: 0 }, Size: { Width: 220, Height: 60 }, Ports: [],
+                Card: { Kind: 'EntityView', ViewID: 'v1', EntityName: 'Orders', Display: 'kpi' },
+            }],
+            Edges: [], Groups: [],
+        };
+        const stickyScene = BuildDiagramScene(shortWideSticky);
+        const stickyNode = stickyScene.Nodes[0]!;
+        expect(stickyNode.CardSlot).toBeDefined();
+        expect(stickyNode.CardSlot!.Bounds.X + stickyNode.CardSlot!.Bounds.Width).toBeLessThan(220 * 0.8);
+        const stickyPoly = flattenPathToPolygon(stickyNode.Paths[0]!.PathD);
+        for (const c of rectCorners(stickyNode.CardSlot!.Bounds)) {
+            expect(pointStrictlyInsidePolygon(c.X, c.Y, stickyPoly)).toBe(true);
+        }
+
+        // Small decision (100x60) omits slot rather than poking outside diamond
+        const smallDecision = ComputeShapeContentBoxes('decision', { X: 0, Y: 0, Width: 100, Height: 60 }, true);
+        expect(smallDecision.CardSlotBox).toBeUndefined();
+    });
+
+    it('lays out multi-row badges on default, table, lifeline, and card-slot nodes and signals overflow explicitly (Cycle 3 F-3)', () => {
+        const threeBadges = [
+            { Label: 'Owner', Value: 'Claire', Tone: 'neutral' as const },
+            { Label: 'SLA', Value: '2d', Tone: 'info' as const },
+            { Label: 'Risk', Value: 'High', Tone: 'error' as const },
+        ];
+        const sixBadges = [
+            ...threeBadges,
+            { Label: 'Region', Value: 'EMEA', Tone: 'brand' as const },
+            { Label: 'Audit', Value: 'Pass', Tone: 'success' as const },
+            { Label: 'Queue', Value: 'P1', Tone: 'warning' as const },
+        ];
+
+        const doc: DiagramDocument = {
+            SchemaVersion: 2,
+            ID: 'badges-suite',
+            Nodes: [
+                // Default 220x92 process node with Owner, SLA, and error-toned Risk
+                {
+                    ID: 'proc-220', Kind: 'process', Label: 'Approve Invoice', Subtitle: 'Finance review',
+                    Position: { X: 0, Y: 0 }, Size: { Width: 220, Height: 92 }, Ports: [],
+                    Badges: threeBadges,
+                },
+                // 180x92 process node wraps Owner/SLA/Risk cleanly across 2 rows
+                {
+                    ID: 'proc-180', Kind: 'process', Label: 'Verify PO', Subtitle: 'Ops check',
+                    Position: { X: 260, Y: 0 }, Size: { Width: 180, Height: 92 }, Ports: [],
+                    Badges: threeBadges,
+                },
+                // Tall 220x180 process node renders all 6 badges across multiple rows
+                {
+                    ID: 'proc-multi', Kind: 'process', Label: 'Full Audit',
+                    Position: { X: 480, Y: 0 }, Size: { Width: 220, Height: 180 }, Ports: [],
+                    Badges: sixBadges,
+                },
+                // Compact 180x92 process node with 6 badges overflows explicitly with +N badge & HiddenBadgeCount
+                {
+                    ID: 'proc-overflow', Kind: 'process', Label: 'Tight Node', Subtitle: 'Many tags',
+                    Position: { X: 0, Y: 140 }, Size: { Width: 180, Height: 92 }, Ports: [],
+                    Badges: sixBadges,
+                },
+                // Default 168x64 start-end keeps badges cleanly without reserve/draw mismatch
+                {
+                    ID: 'se-default', Kind: 'start-end', Label: 'Start',
+                    Position: { X: 220, Y: 140 }, Size: { Width: 168, Height: 64 }, Ports: [],
+                    Badges: [{ Label: 'SLA', Value: '2d', Tone: 'info' }, { Label: 'Risk', Value: 'Low', Tone: 'success' }],
+                },
+                // Tiny 100x34 process node cannot fit any badge: reserves 0 height and reports HiddenBadgeCount
+                {
+                    ID: 'tiny-none', Kind: 'process', Label: 'Tiny',
+                    Position: { X: 420, Y: 140 }, Size: { Width: 100, Height: 34 }, Ports: [],
+                    Badges: threeBadges,
+                },
+                // Table node keeps multi-row badges in table body
+                {
+                    ID: 'tbl-badges', Kind: 'table', Label: 'Invoices',
+                    Position: { X: 0, Y: 280 }, Size: { Width: 240, Height: 150 }, Ports: [],
+                    Badges: sixBadges,
+                },
+                // Lifeline node keeps badges in head box
+                {
+                    ID: 'life-badges', Kind: 'lifeline', Label: 'Billing API',
+                    Position: { X: 280, Y: 280 }, Size: { Width: 200, Height: 200 }, Ports: [],
+                    Badges: [{ Label: 'SLA', Value: '99.9%', Tone: 'success' }],
+                },
+                // Node with BOTH a CardSlot and Badges renders both cleanly without overlap
+                {
+                    ID: 'card-and-badges', Kind: 'card', Label: 'Revenue KPI',
+                    Position: { X: 520, Y: 280 }, Size: { Width: 220, Height: 140 }, Ports: [],
+                    Badges: [{ Label: 'Owner', Value: 'Claire', Tone: 'brand' }, { Label: 'Risk', Value: 'High', Tone: 'error' }],
+                    Card: { Kind: 'EntityView', ViewID: 'v1', EntityName: 'Orders', Display: 'kpi' },
+                },
+                // Process node with BOTH a CardSlot and Badges renders both cleanly without overlap
+                {
+                    ID: 'proc-card-badges', Kind: 'process', Label: 'Review Deal',
+                    Position: { X: 780, Y: 280 }, Size: { Width: 220, Height: 140 }, Ports: [],
+                    Badges: [{ Label: 'SLA', Value: '1d', Tone: 'info' }, { Label: 'Risk', Value: 'High', Tone: 'error' }],
+                    Card: { Kind: 'SavedQuery', QueryID: 'q1', Display: 'summary' },
+                },
+            ],
+            Edges: [], Groups: [],
+        };
+
+        const scene = BuildDiagramScene(doc);
+        const byId = (id: string) => scene.Nodes.find((n) => n.ID === id)!;
+
+        // 220x92 default process keeps Owner, SLA, and error-toned Risk
+        const p220 = byId('proc-220');
+        expect(p220.Badges.map((b) => b.Label)).toEqual(['Owner', 'SLA', 'Risk']);
+        expect(p220.Badges.find((b) => b.Label === 'Risk')?.Tone).toBe('error');
+        expect(p220.HiddenBadgeCount).toBe(0);
+        expect(p220.BadgesTruncated).toBe(false);
+
+        // 180x92 process wraps across 2 rows and keeps all 3 badges
+        const p180 = byId('proc-180');
+        expect(p180.Badges.map((b) => b.Label)).toEqual(['Owner', 'SLA', 'Risk']);
+        expect(new Set(p180.Badges.map((b) => b.Bounds.Y)).size).toBe(2);
+        expect(p180.HiddenBadgeCount).toBe(0);
+        expect(p180.BadgesTruncated).toBe(false);
+
+        // Multi-row tall node renders all 6 badges on >= 2 distinct rows
+        const pMulti = byId('proc-multi');
+        expect(pMulti.Badges).toHaveLength(6);
+        expect(new Set(pMulti.Badges.map((b) => b.Bounds.Y)).size).toBeGreaterThanOrEqual(2);
+        expect(pMulti.HiddenBadgeCount).toBe(0);
+        expect(pMulti.BadgesTruncated).toBe(false);
+
+        // Overflow node renders +N pill, exposes HiddenBadgeCount & BadgesTruncated, and preserves exact count
+        const pOver = byId('proc-overflow');
+        expect(pOver.BadgesTruncated).toBe(true);
+        expect(pOver.HiddenBadgeCount).toBeGreaterThan(0);
+        const overflowPill = pOver.Badges[pOver.Badges.length - 1]!;
+        expect(overflowPill.IsOverflow).toBe(true);
+        expect(overflowPill.Text).toBe(`+${pOver.HiddenBadgeCount}`);
+        expect(pOver.Badges.filter((b) => !b.IsOverflow).length + pOver.HiddenBadgeCount).toBe(sixBadges.length);
+
+        // Default 168x64 start-end renders badges (no reserve/draw mismatch)
+        const se = byId('se-default');
+        expect(se.Badges.length).toBeGreaterThanOrEqual(2);
+        expect(se.HiddenBadgeCount).toBe(0);
+        expect(se.BadgesTruncated).toBe(false);
+
+        // Tiny node reserves 0 height for badges and reports all 3 as hidden
+        const tiny = byId('tiny-none');
+        expect(tiny.Badges).toEqual([]);
+        expect(tiny.HiddenBadgeCount).toBe(3);
+        expect(tiny.BadgesTruncated).toBe(true);
+        expect(tiny.TextRuns.length).toBe(1);
+
+        // Table renders all 6 badges across rows inside table body below header
+        const tbl = byId('tbl-badges');
+        expect(tbl.Badges).toHaveLength(6);
+        expect(tbl.HiddenBadgeCount).toBe(0);
+        expect(tbl.BadgesTruncated).toBe(false);
+        for (const b of tbl.Badges) {
+            expect(b.Bounds.Y).toBeGreaterThanOrEqual(tbl.Bounds.Y + 34);
+            expect(IsRectInsideBounds(b.Bounds, tbl.Bounds)).toBe(true);
+        }
+
+        // Lifeline renders badge cleanly inside head box
+        const life = byId('life-badges');
+        expect(life.Badges).toHaveLength(1);
+        expect(life.HiddenBadgeCount).toBe(0);
+        expect(life.Badges[0]!.Bounds.Y + life.Badges[0]!.Bounds.Height).toBeLessThanOrEqual(life.Bounds.Y + 44);
+
+        // Card-slot nodes keep BOTH CardSlot and Badges with zero overlap
+        for (const id of ['card-and-badges', 'proc-card-badges']) {
+            const cn = byId(id);
+            expect(cn.CardSlot).toBeDefined();
+            expect(cn.Badges).toHaveLength(2);
+            expect(cn.HiddenBadgeCount).toBe(0);
+            expect(cn.BadgesTruncated).toBe(false);
+            for (const b of cn.Badges) {
+                expect(IsRectInsideBounds(b.Bounds, cn.Bounds)).toBe(true);
+                expect(ClipRectToBounds(b.Bounds, cn.CardSlot!.Bounds)).toBeNull();
+            }
+        }
+    });
+
+    it('splits group header width between title and subtitle without overlap, truncating or omitting subtitle first (Cycle 3 F-4)', () => {
+        const doc: DiagramDocument = {
+            SchemaVersion: 2,
+            ID: 'group-header-split',
+            Groups: [
+                // 300px swimlane repro from F-4
+                {
+                    ID: 'g-300', Kind: 'swimlane',
+                    Label: 'Human Resources Operations',
+                    Subtitle: 'Weekly approvals and exceptions',
+                    Position: { X: 0, Y: 0 }, Size: { Width: 300, Height: 180 },
+                },
+                // 440px default palette swimlane repro from F-4
+                {
+                    ID: 'g-440', Kind: 'swimlane',
+                    Label: 'Accounts Payable Processing and Review',
+                    Subtitle: 'Owner: Claire Whitmore, Finance Operations',
+                    Position: { X: 0, Y: 220 }, Size: { Width: 440, Height: 240 },
+                },
+                // Narrow 180px group omits subtitle so title stays legible
+                {
+                    ID: 'g-narrow', Kind: 'group',
+                    Label: 'Human Resources Operations',
+                    Subtitle: 'Weekly approvals',
+                    Position: { X: 480, Y: 0 }, Size: { Width: 180, Height: 140 },
+                },
+                // Wide 600px group fits both without truncation
+                {
+                    ID: 'g-wide', Kind: 'swimlane',
+                    Label: 'Intake',
+                    Subtitle: 'ICF Desk',
+                    Position: { X: 480, Y: 220 }, Size: { Width: 600, Height: 180 },
+                },
+            ],
+            Nodes: [], Edges: [],
+        };
+
+        const scene = BuildDiagramScene(doc);
+        const byId = (id: string) => scene.Groups.find((g) => g.ID === id)!;
+
+        for (const id of ['g-300', 'g-440']) {
+            const g = byId(id);
+            expect(g.TextRuns).toHaveLength(2);
+            expect(g.TextTruncated).toBe(true);
+            const titleRun = g.TextRuns[0]!;
+            const subRun = g.TextRuns[1]!;
+            // Title is preserved intact; subtitle is truncated first
+            expect(titleRun.Text.endsWith('…')).toBe(false);
+            expect(subRun.Text.endsWith('…')).toBe(true);
+            const titleRight = titleRun.X + titleRun.Width;
+            const subLeft = subRun.X - subRun.Width;
+            expect(subLeft - titleRight).toBeGreaterThanOrEqual(11.5);
+        }
+
+        // Narrow group omits subtitle and flags TextTruncated
+        const narrow = byId('g-narrow');
+        expect(narrow.TextRuns).toHaveLength(1);
+        expect(narrow.TextTruncated).toBe(true);
+
+        // Wide group renders both intact with TextTruncated: false
+        const wide = byId('g-wide');
+        expect(wide.TextRuns).toHaveLength(2);
+        expect(wide.TextTruncated).toBe(false);
+        expect(wide.TextRuns[0]!.Text).toBe('Intake');
+        expect(wide.TextRuns[1]!.Text).toBe('ICF Desk');
+        expect((wide.TextRuns[1]!.X - wide.TextRuns[1]!.Width) - (wide.TextRuns[0]!.X + wide.TextRuns[0]!.Width)).toBeGreaterThanOrEqual(12);
+    });
+
+    it('checks label annotations and default edge strokes against painted groups and nodes, adding opaque label backing on mixed backdrops (Cycle 3 F-5)', () => {
+        const doc: DiagramDocument = {
+            SchemaVersion: 2,
+            ID: 'mixed-backdrop-contrast',
+            Pages: [{ ID: 'p1', Name: 'Dark Canvas', Order: 0, BackgroundToken: '--mj-brand-secondary' }],
+            Layers: [{ ID: 'l1', PageID: 'p1', Name: 'Main', Order: 0, Visible: true, Locked: false }],
+            Groups: [{
+                ID: 'g-light', Kind: 'group', Label: 'Light Zone',
+                PageID: 'p1', LayerID: 'l1',
+                Position: { X: 20, Y: 20 }, Size: { Width: 380, Height: 240 },
+            }],
+            Nodes: [
+                { ID: 'n-in-1', Kind: 'process', Label: 'In 1', PageID: 'p1', LayerID: 'l1', GroupID: 'g-light', Position: { X: 40, Y: 70 }, Size: { Width: 110, Height: 50 }, Ports: [] },
+                { ID: 'n-in-2', Kind: 'process', Label: 'In 2', PageID: 'p1', LayerID: 'l1', GroupID: 'g-light', Position: { X: 250, Y: 70 }, Size: { Width: 110, Height: 50 }, Ports: [] },
+                { ID: 'n-out', Kind: 'process', Label: 'Out', PageID: 'p1', LayerID: 'l1', Position: { X: 480, Y: 70 }, Size: { Width: 110, Height: 50 }, Ports: [] },
+            ],
+            Edges: [
+                { ID: 'e-inside', PageID: 'p1', LayerID: 'l1', SourceNodeID: 'n-in-1', TargetNodeID: 'n-in-2', Routing: 'straight' },
+                { ID: 'e-cross', PageID: 'p1', LayerID: 'l1', SourceNodeID: 'n-in-2', TargetNodeID: 'n-out', Routing: 'straight', StartMarker: 'zero-or-one', EndMarker: 'open-diamond' },
+            ],
+            Annotations: [
+                // Completely over the light group body
+                { ID: 'lbl-in-group', Kind: 'label', Text: 'Inside Group Label', PageID: 'p1', LayerID: 'l1', Position: { X: 60, Y: 160 }, Size: { Width: 180, Height: 30 } },
+                // Straddles light group body and dark #092340 page -> must receive opaque backing
+                { ID: 'lbl-straddle', Kind: 'label', Text: 'Straddling Label', PageID: 'p1', LayerID: 'l1', Position: { X: 320, Y: 160 }, Size: { Width: 180, Height: 30 } },
+                // Completely on dark #092340 page
+                { ID: 'lbl-on-page', Kind: 'label', Text: 'On Dark Page', PageID: 'p1', LayerID: 'l1', Position: { X: 480, Y: 160 }, Size: { Width: 140, Height: 30 } },
+            ],
+        };
+
+        const scene = BuildDiagramScene(doc, 'p1', LIGHT_DIAGRAM_THEME);
+        const grp = scene.Groups[0]!;
+        const grpRawFill = grp.Paths[0]!.Fill;
+        const grpComposited = MixDiagramColors(grpRawFill, scene.Background, grp.Paths[0]!.FillOpacity ?? 1);
+        expect(scene.Background).toBe('#092340');
+
+        // 1. Label completely inside light group contrasts >= 4.5:1 against composited & raw group body
+        const lblIn = scene.Annotations.find((a) => a.ID === 'lbl-in-group')!;
+        expect(lblIn.Paths).toHaveLength(0);
+        expect(ComputeDiagramContrastRatio(lblIn.TextRuns[0]!.Color, grpComposited)).toBeGreaterThanOrEqual(MIN_TEXT_CONTRAST_RATIO);
+        expect(ComputeDiagramContrastRatio(lblIn.TextRuns[0]!.Color, grpRawFill)).toBeGreaterThanOrEqual(MIN_TEXT_CONTRAST_RATIO);
+
+        // 2. Label straddling dark page + light group gets an opaque backing with >= 4.5:1 text contrast
+        const lblStraddle = scene.Annotations.find((a) => a.ID === 'lbl-straddle')!;
+        expect(lblStraddle.Paths).toHaveLength(1);
+        expect(lblStraddle.Paths[0]!.Fill).toMatch(HEX_COLOR_RE);
+        expect(lblStraddle.Paths[0]!.FillOpacity).toBeUndefined();
+        expect(ComputeDiagramContrastRatio(lblStraddle.TextRuns[0]!.Color, lblStraddle.Paths[0]!.Fill)).toBeGreaterThanOrEqual(
+            MIN_TEXT_CONTRAST_RATIO,
+        );
+
+        // 3. Label completely on dark page contrasts >= 4.5:1 against page background
+        const lblPage = scene.Annotations.find((a) => a.ID === 'lbl-on-page')!;
+        expect(lblPage.Paths).toHaveLength(0);
+        expect(ComputeDiagramContrastRatio(lblPage.TextRuns[0]!.Color, scene.Background)).toBeGreaterThanOrEqual(MIN_TEXT_CONTRAST_RATIO);
+
+        // 4. Edge inside group contrasts >= 3:1 against group body; edge crossing dark page + light group contrasts >= 3:1 against BOTH
+        const edgeIn = scene.Edges.find((e) => e.ID === 'e-inside')!;
+        expect(ComputeDiagramContrastRatio(edgeIn.Color, grpComposited)).toBeGreaterThanOrEqual(MIN_GRAPHICAL_CONTRAST_RATIO);
+        expect(ComputeDiagramContrastRatio(edgeIn.Color, grpRawFill)).toBeGreaterThanOrEqual(MIN_GRAPHICAL_CONTRAST_RATIO);
+
+        const edgeCross = scene.Edges.find((e) => e.ID === 'e-cross')!;
+        expect(ComputeDiagramContrastRatio(edgeCross.Color, scene.Background)).toBeGreaterThanOrEqual(MIN_GRAPHICAL_CONTRAST_RATIO);
+        expect(ComputeDiagramContrastRatio(edgeCross.Color, grpComposited)).toBeGreaterThanOrEqual(MIN_GRAPHICAL_CONTRAST_RATIO);
+        expect(ComputeDiagramContrastRatio(edgeCross.Color, grpRawFill)).toBeGreaterThanOrEqual(MIN_GRAPHICAL_CONTRAST_RATIO);
+
+        // Even with a light EdgeStroke override on the theme, crossing edge is adjusted to meet 3:1 on BOTH dark page and light group
+        const lightStrokeTheme = ResolveDiagramExportTheme({ Appearance: 'light', TokenOverrides: { EdgeStroke: '#cbd5e1' }, EnforceContrast: false });
+        const crossScene = BuildDiagramScene(doc, 'p1', lightStrokeTheme);
+        const adjustedCross = crossScene.Edges.find((e) => e.ID === 'e-cross')!;
+        expect(ComputeDiagramContrastRatio(adjustedCross.Color, crossScene.Background)).toBeGreaterThanOrEqual(MIN_GRAPHICAL_CONTRAST_RATIO);
+        expect(ComputeDiagramContrastRatio(adjustedCross.Color, grpComposited)).toBeGreaterThanOrEqual(MIN_GRAPHICAL_CONTRAST_RATIO);
+    });
+
+    it('rejects translucent and CSS-function colors in AssertConcreteCssColor and ValidateResolvedDiagramTheme, and composites alpha in ResolveDiagramExportTheme without dropping it (Cycle 3 F-6)', () => {
+        // AssertConcreteCssColor rejects transparent, translucent hex, and all CSS color functions / named colors
+        for (const nonOpaqueHex of [
+            'transparent',
+            'rgba(255,0,0,.1)',
+            'rgba(255, 0, 0, 1)',
+            'rgb(255, 0, 0)',
+            'oklch(0.9 0.1 20 / 0.3)',
+            'oklch(0.9 0.1 20)',
+            'hsl(210 100% 50%)',
+            'red',
+            '#ff000080',
+            '#f004',
+            '#ff0000ff',
+        ]) {
+            expect(() => AssertConcreteCssColor(nonOpaqueHex), `Expected AssertConcreteCssColor("${nonOpaqueHex}") to throw`).toThrow();
+        }
+        expect(AssertConcreteCssColor('#FFF')).toBe('#ffffff');
+        expect(AssertConcreteCssColor('#0076B6')).toBe('#0076b6');
+
+        // Caller-crafted DiagramResolvedTheme with transparent or translucent oklch fails closed in both ValidateResolvedDiagramTheme and BuildDiagramScene
+        const doc: DiagramDocument = {
+            SchemaVersion: 2,
+            ID: 'theme-alpha-guard',
+            Nodes: [{ ID: 'n1', Kind: 'process', Label: 'Box', Position: { X: 0, Y: 0 }, Size: { Width: 120, Height: 60 }, Ports: [] }],
+            Edges: [], Groups: [],
+        };
+        const transparentTheme: DiagramResolvedTheme = { ...LIGHT_DIAGRAM_THEME, Background: 'transparent' };
+        const translucentSurfaceTheme: DiagramResolvedTheme = { ...LIGHT_DIAGRAM_THEME, Surface: 'oklch(0.9 0.1 20 / 0.3)' };
+        const rgbaAccentTheme: DiagramResolvedTheme = { ...LIGHT_DIAGRAM_THEME, Accent: 'rgba(255,0,0,.1)' };
+
+        expect(() => ValidateResolvedDiagramTheme(transparentTheme)).toThrow(/translucent/i);
+        expect(() => ValidateResolvedDiagramTheme(translucentSurfaceTheme)).toThrow(/non-concrete|non-hex/i);
+        expect(() => ValidateResolvedDiagramTheme(rgbaAccentTheme)).toThrow(/non-concrete|non-hex/i);
+        expect(() => BuildDiagramScene(doc, undefined, transparentTheme)).toThrow();
+        expect(() => BuildDiagramScene(doc, undefined, translucentSurfaceTheme)).toThrow();
+        expect(() => BuildDiagramScene(doc, undefined, rgbaAccentTheme)).toThrow();
+
+        // Valid uppercase / 3-digit opaque hex in caller theme is normalized to lowercase #rrggbb on the cloned scene theme without mutating caller
+        const shortHexTheme = CloneResolvedDiagramTheme(LIGHT_DIAGRAM_THEME);
+        shortHexTheme.Background = '#FFF';
+        shortHexTheme.Surface = '#F8FAFC';
+        const normalizedScene = BuildDiagramScene(doc, undefined, shortHexTheme);
+        expect(normalizedScene.Background).toBe('#ffffff');
+        expect(normalizedScene.Theme.Background).toBe('#ffffff');
+        expect(normalizedScene.Theme.Surface).toBe('#f8fafc');
+        expect(shortHexTheme.Background).toBe('#FFF');
+        assertNoCssExpressionsInScene(normalizedScene);
+
+        // ResolveDiagramExportTheme composites translucent inputs over the backdrop instead of silently dropping alpha
+        const compositedTheme = ResolveDiagramExportTheme({
+            Appearance: 'light',
+            TokenOverrides: {
+                Background: 'transparent',
+                Surface: 'rgba(255, 0, 0, 0.1)',
+            },
+            EnforceContrast: false,
+        });
+        expect(compositedTheme.Background).toBe('#ffffff');
+        expect(compositedTheme.Surface).toBe('#ffe6e6');
+
+        const compositedOklch = ResolveDiagramExportTheme({
+            Appearance: 'light',
+            TokenOverrides: { Surface: 'oklch(0.9 0.1 20 / 0.3)' },
+            EnforceContrast: false,
+        });
+        expect(compositedOklch.Surface).toMatch(HEX_COLOR_RE);
+        expect(compositedOklch.Surface).not.toBe(
+            ResolveDiagramExportTheme({ Appearance: 'light', TokenOverrides: { Surface: 'oklch(0.9 0.1 20)' }, EnforceContrast: false }).Surface,
+        );
     });
 });
