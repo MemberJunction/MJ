@@ -20,14 +20,16 @@ import {
 } from '@memberjunction/core';
 import {
     ArtifactPermissionEngine,
+    CheckRestrictedRenditionsWideningForCollection,
     MJCollectionArtifactEntity,
     type MJUserViewEntity
 } from '@memberjunction/core-entities';
 import { UserCache } from '@memberjunction/generic-database-provider';
-import { EscapeSQLString, GetGlobalObjectStore, IsValidUUID, NormalizeUUID, RegisterClass, UUIDsEqual } from '@memberjunction/global';
+import { GetGlobalObjectStore, IsValidUUID, NormalizeUUID, RegisterClass, UUIDsEqual } from '@memberjunction/global';
 import {
     BuildSqlArtifactVersionIdReadablePredicateAsync,
     BuildSqlCollectionReadablePredicateAsync,
+    COLLECTION_ARTIFACTS_NATIVE_RLS_BYPASS_GATE,
     EmptyPostRunViewResult,
     ExtractSingleUuidFieldFromFilter,
     FinalizePostRunViewResult,
@@ -201,7 +203,8 @@ async function resolveArtifactIdForVersion(
     const rv = RunView.FromMetadataProvider(provider);
     const params: RunViewParams = {
         EntityName: 'MJ: Artifact Versions',
-        ExtraFilter: `ID='${EscapeSQLString(artifactVersionId)}'`,
+        ExtraFilter: 'ID=@id',
+        Parameters: { id: artifactVersionId },
         Fields: ['ID', 'ArtifactID'],
         SkipTotalRowCount: true,
         ResultType: 'simple'
@@ -239,10 +242,10 @@ async function batchResolveArtifactIdsForVersions(
     const chunkSize = 200;
     for (let i = 0; i < validIds.length; i += chunkSize) {
         const chunk = validIds.slice(i, i + chunkSize);
-        const inList = chunk.map((id) => `'${EscapeSQLString(id)}'`).join(',');
         const params: RunViewParams = {
             EntityName: 'MJ: Artifact Versions',
-            ExtraFilter: `ID IN (${inList})`,
+            ExtraFilter: 'ID IN (@ids)',
+            Parameters: { ids: chunk },
             Fields: ['ID', 'ArtifactID'],
             SkipTotalRowCount: true,
             ResultType: 'simple'
@@ -295,7 +298,8 @@ async function resolveMaxCollectionAncestryGrants(
 
         const colParams: RunViewParams = {
             EntityName: 'MJ: Collections',
-            ExtraFilter: `ID='${EscapeSQLString(currentId)}'`,
+            ExtraFilter: 'ID=@id',
+            Parameters: { id: currentId },
             Fields: ['ID', 'OwnerID', 'ParentID'],
             SkipTotalRowCount: true,
             ResultType: 'simple'
@@ -321,10 +325,10 @@ async function resolveMaxCollectionAncestryGrants(
     }
 
     const grants: CollectionMaxGrants = { CanEdit: false, CanDelete: false, CanShare: false };
-    const inList = chainIds.map((id) => `'${EscapeSQLString(id)}'`).join(',');
     const permParams: RunViewParams = {
         EntityName: 'MJ: Collection Permissions',
-        ExtraFilter: `CollectionID IN (${inList})`,
+        ExtraFilter: 'CollectionID IN (@collectionIds)',
+        Parameters: { collectionIds: chainIds },
         Fields: ['CollectionID', 'CanRead', 'CanEdit', 'CanDelete', 'CanShare'],
         SkipTotalRowCount: true,
         ResultType: 'simple'
@@ -406,7 +410,8 @@ export const CollectionArtifactPreRunViewHook: PreRunViewHook = async (
                             { precomputedCollectionCache: collectionCache }
                         )
                 }
-            ]
+            ],
+            NativeRlsBypassGate: COLLECTION_ARTIFACTS_NATIVE_RLS_BYPASS_GATE
         },
         contextUser,
         hookProvider
@@ -435,7 +440,8 @@ export const CollectionArtifactPostRunViewHook: PostRunViewHook = async (
         getInternalCollectionArtifactQueryParamsSet(),
         getOriginalCollectionArtifactFieldsMap(),
         contextUser,
-        provider
+        provider,
+        COLLECTION_ARTIFACTS_NATIVE_RLS_BYPASS_GATE
     );
     if (bypass) {
         sqlScopedSet.delete(params);
@@ -649,6 +655,22 @@ export class MJCollectionArtifactEntityServer extends MJCollectionArtifactEntity
                     this.IsSaved ? 'update' : 'create',
                     `Permission denied: linking artifact '${targetArtifactId}' into collection '${this.CollectionID}' would grant permissions exceeding caller's own permissions on the artifact.`
                 );
+            }
+
+            if (!this.IsSaved) {
+                const restrictedGuard = await CheckRestrictedRenditionsWideningForCollection(
+                    provider,
+                    [targetArtifactId],
+                    this.CollectionID,
+                    actor
+                );
+                if (!restrictedGuard.Allowed) {
+                    return this.failResult(
+                        'create',
+                        restrictedGuard.Reason ??
+                            `Permission denied: caller is not entitled to expose restricted rendered output on artifact '${targetArtifactId}' via collection '${this.CollectionID}'.`
+                    );
+                }
             }
         }
 

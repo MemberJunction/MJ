@@ -1,4 +1,4 @@
-import { EntityInfo, IMetadataProvider, LogError, LogStatus, Metadata, UserInfo } from "@memberjunction/core";
+import { EntityInfo, IMetadataProvider, LogError, LogStatus, Metadata, RLSSessionContext, UserInfo } from "@memberjunction/core";
 import { setupSQLServerClient, SQLServerProviderConfigData } from "@memberjunction/sqlserver-dataprovider";
 import { DiscoverMJConfig, LoadDynamicPackages } from "@memberjunction/dynamic-packages";
 import { UserCache } from "@memberjunction/generic-database-provider";
@@ -187,7 +187,7 @@ async function authenticateRequest(req: Request, res: Response, next: NextFuncti
         (req as RequestWithUser).apiKeyId = validationResult.APIKeyId;
         (req as RequestWithUser).apiKeyHash = validationResult.APIKeyHash;
 
-        next();
+        RLSSessionContext.Instance.RunWithUser(validationResult.User!, () => next());
     } catch (error) {
         LogError('A2A Server: API key validation error', undefined, error);
         res.status(500).json({
@@ -421,26 +421,28 @@ async function generateAgentCard(): Promise<AgentCard> {
         return BuildAgentCard(a2aServerSettings);
     }
     const contextUser = identity.User;
-    const md = resolveProviderForRequest();
-    const aiEngine = AIEngine.Instance;
-    await aiEngine.Config(false, contextUser);
+    return RLSSessionContext.Instance.RunWithUser(contextUser, async () => {
+        const md = resolveProviderForRequest();
+        const aiEngine = AIEngine.Instance;
+        await aiEngine.Config(false, contextUser);
 
-    if (
-        cachedAgentCard !== null &&
-        cachedAgentCardEntityCount === md.Entities.length &&
-        cachedAgentCardAgentCount === aiEngine.Agents.length
-    ) {
+        if (
+            cachedAgentCard !== null &&
+            cachedAgentCardEntityCount === md.Entities.length &&
+            cachedAgentCardAgentCount === aiEngine.Agents.length
+        ) {
+            return cachedAgentCard;
+        }
+
+        cachedAgentCard = BuildAgentCard(a2aServerSettings, {
+            entities: getEntityCapabilities(md.Entities, contextUser),
+            agents: await getAgentCapabilities(contextUser)
+        });
+        cachedAgentCardEntityCount = md.Entities.length;
+        cachedAgentCardAgentCount = aiEngine.Agents.length;
+
         return cachedAgentCard;
-    }
-
-    cachedAgentCard = BuildAgentCard(a2aServerSettings, {
-        entities: getEntityCapabilities(md.Entities, contextUser),
-        agents: await getAgentCapabilities(contextUser)
     });
-    cachedAgentCardEntityCount = md.Entities.length;
-    cachedAgentCardAgentCount = aiEngine.Agents.length;
-
-    return cachedAgentCard;
 }
 
 function getEntityCapabilities(allEntities: EntityInfo[], contextUser: UserInfo): AgentCardEntityCapability[] {

@@ -4,6 +4,7 @@ export { MockRunView, mockRunView, MockRunViews, mockRunViews, ResetRunViewMocks
 export { InstallCustomMatchers, installCustomMatchers } from './custom-matchers';
 export { EntitiesOnlyProvider } from './entities-only-provider';
 export { DatabaseProviderStub } from './database-provider-stub';
+export { BuildFixturePdf, type FixturePdfSpec, type FixturePdfBookmark } from './fixture-pdf';
 export type {} from './vitest.d';
 
 // ---- Shared AI test harness (real @memberjunction/ai contracts, no structural fakes) ----

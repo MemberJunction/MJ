@@ -105,6 +105,9 @@ export class AppSwitcherComponent {
 | `WorkspaceStateManager` | Service | Persists and restores workspace tab state |
 | `GoldenLayoutManager` | Service | Manages Golden Layout tab container |
 | `TabService` | Service | Programmatic tab management |
+| `MeetActiveSessionService` | Service | Tracks active MJ Meet LiveKit calls across Explorer tab/app navigation |
+| `MEET_APPLICATION_ID` | Constant | Stable `MJ: Applications.ID` of the Meet application |
+| `FormatMeetCallElapsed` | Function | Formats elapsed call seconds as `MM:SS` or `H:MM:SS` |
 | `NavItem` | Interface | Navigation item configuration |
 | `TabRequest` | Interface | Tab creation request |
 | `WorkspaceConfiguration` | Interface | Complete workspace state |

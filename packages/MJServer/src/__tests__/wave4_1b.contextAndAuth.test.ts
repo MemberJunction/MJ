@@ -202,21 +202,15 @@ describe('Wave 6A — AuthCache SHA-256 keying and O(1) UserByID lookup', () => 
 
     it('UserCache.Instance.UserByID resolves users in O(1) regardless of UUID casing/whitespace', () => {
         const targetId = 'A1B2C3D4-E5F6-7890-ABCD-EF1234567890';
-        const fakeUser = { ID: targetId, Email: 'u@example.com', Name: 'U', IsActive: true } as unknown as UserCache['Users'][number];
-        const cache = UserCache.Instance as unknown as {
-            _users: Array<UserCache['Users'][number]>;
-            _indexDirty: boolean;
-        };
-        const prevUsers = cache._users;
+        const fakeUser = { ID: targetId, Email: 'u@example.com', Name: 'U', IsActive: true } as Partial<UserCache['Users'][number]> as UserCache['Users'][number];
+        const prevUsers = UserCache.Instance.Users;
         try {
-            cache._users = [fakeUser];
-            cache._indexDirty = true;
+            UserCache.Instance.SetUsers([fakeUser]);
             expect(UserCache.Instance.UserByID(targetId.toLowerCase())).toBe(fakeUser);
             expect(UserCache.Instance.UserByID(`  ${targetId.toUpperCase()}  `)).toBe(fakeUser);
             expect(UserCache.Instance.UserByID('00000000-0000-0000-0000-000000000000')).toBeUndefined();
         } finally {
-            cache._users = prevUsers;
-            cache._indexDirty = true;
+            UserCache.Instance.SetUsers(prevUsers);
         }
     });
 });

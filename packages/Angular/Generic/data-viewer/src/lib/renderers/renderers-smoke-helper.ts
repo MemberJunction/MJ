@@ -1,0 +1,57 @@
+import type { IDatasetSchema, DisplayRecord } from '@memberjunction/display-core';
+
+export const SAMPLE_RENDERER_SCHEMA: IDatasetSchema = {
+  Name: 'Projects',
+  KeyFields: ['ID'],
+  Fields: [
+    { Name: 'ID', DisplayName: 'ID', DataType: 'string' },
+    { Name: 'Name', DisplayName: 'Name', DataType: 'string' },
+    { Name: 'Status', DisplayName: 'Status', DataType: 'string' },
+    { Name: 'Budget', DisplayName: 'Budget', DataType: 'number' },
+    { Name: 'StartDate', DisplayName: 'Start Date', DataType: 'date' },
+    { Name: 'EndDate', DisplayName: 'End Date', DataType: 'date' },
+    { Name: 'ParentID', DisplayName: 'Parent ID', DataType: 'string' },
+    { Name: 'SourceID', DisplayName: 'Source', DataType: 'string' },
+    { Name: 'TargetID', DisplayName: 'Target', DataType: 'string' },
+    { Name: 'Latitude', DisplayName: 'Lat', DataType: 'number' },
+    { Name: 'Longitude', DisplayName: 'Lng', DataType: 'number' },
+    { Name: 'X', DisplayName: 'X', DataType: 'number' },
+    { Name: 'Y', DisplayName: 'Y', DataType: 'number' },
+    { Name: 'Tags', DisplayName: 'Tags', DataType: 'string' },
+  ],
+};
+
+export const SAMPLE_RENDERER_RECORDS: DisplayRecord[] = [
+  {
+    ID: 'p-1',
+    Name: 'Alpha Launch',
+    Status: 'Active',
+    Budget: 12000,
+    StartDate: '2026-01-01',
+    EndDate: '2026-01-15',
+    ParentID: null,
+    SourceID: 'p-1',
+    TargetID: 'p-2',
+    Latitude: 37.77,
+    Longitude: -122.42,
+    X: 1.2,
+    Y: 3.4,
+    Tags: 'core,ui',
+  },
+  {
+    ID: 'p-2',
+    Name: 'Beta Rollout',
+    Status: 'Planned',
+    Budget: 8500,
+    StartDate: '2026-01-16',
+    EndDate: '2026-02-01',
+    ParentID: 'p-1',
+    SourceID: 'p-2',
+    TargetID: 'p-1',
+    Latitude: 40.71,
+    Longitude: -74.0,
+    X: 2.8,
+    Y: 1.9,
+    Tags: 'analytics,ui',
+  },
+];

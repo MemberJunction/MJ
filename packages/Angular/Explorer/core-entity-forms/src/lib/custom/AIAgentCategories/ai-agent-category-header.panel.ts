@@ -15,7 +15,7 @@ const SETTING_KEY = 'mj.form.aiAgentCategories.headerCollapsed';
         slot: 'before-fields',
         presentation: 'bare',
         contributionKey: 'ai-agent-categories:header',
-        sortKey: 20,
+        sortKey: 300,
     },
 })
 @Component({

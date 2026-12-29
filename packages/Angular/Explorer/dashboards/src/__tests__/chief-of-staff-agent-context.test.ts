@@ -273,15 +273,15 @@ describe('Spent one-shot routines read as fired, and sort below the live schedul
 
 describe('Email approval payload: the draft travels in the request Comments as JSON', () => {
     const comments = JSON.stringify({
-        Operation: 'Send', From: 'paul.christmann@rasa.io', To: 'amith@bluecypress.io', CCRecipients: ['jimmy@rasa.io'],
-        Subject: 'Q4 OKR status', Body: 'Hi Amith,\n\nOn track.\n\nPaul', MessageID: null,
+        Operation: 'Send', From: 'marco@cheese-federation.org', To: 'claire@cheese-federation.org', CCRecipients: ['guest@partner.example'],
+        Subject: 'Q4 OKR status', Body: 'Hi Claire,\n\nOn track.\n\nMarco', MessageID: null,
     }, null, 2);
 
     it('parses an outbound email approval into its parts', () => {
         const draft = ParseEmailApprovalPayload(comments);
         expect(draft).toEqual({
-            Operation: 'Send', From: 'paul.christmann@rasa.io', To: 'amith@bluecypress.io', CC: ['jimmy@rasa.io'],
-            Subject: 'Q4 OKR status', Body: 'Hi Amith,\n\nOn track.\n\nPaul',
+            Operation: 'Send', From: 'marco@cheese-federation.org', To: 'claire@cheese-federation.org', CC: ['guest@partner.example'],
+            Subject: 'Q4 OKR status', Body: 'Hi Claire,\n\nOn track.\n\nMarco',
         });
     });
 
@@ -303,7 +303,7 @@ describe('Email approval payload: the draft travels in the request Comments as J
         const draft = ParseEmailApprovalPayload(comments);
         expect(draft).not.toBeNull();
         expect(FormatEmailDraftForClipboard(draft!)).toBe(
-            'To: amith@bluecypress.io\nCC: jimmy@rasa.io\nSubject: Q4 OKR status\n\nHi Amith,\n\nOn track.\n\nPaul'
+            'To: claire@cheese-federation.org\nCC: guest@partner.example\nSubject: Q4 OKR status\n\nHi Claire,\n\nOn track.\n\nMarco'
         );
     });
 
@@ -583,5 +583,60 @@ describe('Multi-agent picker helpers (Chief of Staff + Software Factory)', () =>
         expect(sanitized.activeAgentSubTab).toBe('activity');
         expect(sanitized.overviewStripDensity).toBe('cards');
         expect(sanitized.overviewCollapsedPanels).toEqual(['wakes']);
+    });
+
+    it('Scenario 6: SelectableAgentsForGovernance & PartitionAgentRoster suppress L1+L2 after L3 onboarding and keep admin-owned L2 template out of MyAgents', () => {
+        const L1_COS = 'aaaa0000-0000-4000-8000-000000000001';
+        const L2_ORG = 'aaaa0000-0000-4000-8000-000000000002';
+        const L3_ALICE = 'aaaa0000-0000-4000-8000-000000000003';
+        const ALICE = 'bbbb0000-0000-4000-8000-000000000001';
+        const ADMIN_BOB = 'bbbb0000-0000-4000-8000-000000000002';
+
+        const l1Cos = {
+            ID: L1_COS,
+            Name: CHIEF_OF_STAFF_AGENT_NAME,
+            ParentID: null,
+            BaseAgentID: null,
+            Status: 'Active',
+            InstantiationMode: 'Required',
+            InvocationMode: 'Any',
+        };
+        const l2Org = {
+            ID: L2_ORG,
+            Name: 'Acme Chief of Staff',
+            ParentID: null,
+            BaseAgentID: L1_COS,
+            OwnerUserID: ADMIN_BOB,
+            Status: 'Active',
+            InstantiationMode: 'Required',
+            InvocationMode: 'Any',
+        };
+
+        // 1. Before Alice onboards: L2 appears (as CoS template), L1 is superseded
+        const beforeAlice = SelectableAgentsForGovernance([l1Cos, l2Org], undefined, ALICE);
+        expect(beforeAlice.map((a) => a.ID)).toEqual([L2_ORG]);
+
+        // 2. For Admin Bob (who owns L2 template): L2 MUST be partitioned into SharedAgents, NOT MyAgents!
+        const bobRoster = PartitionAgentRoster(SelectableAgentsForGovernance([l1Cos, l2Org], undefined, ADMIN_BOB));
+        expect(bobRoster.MyAgents).toEqual([]);
+        expect(bobRoster.SharedAgents.map((a) => a.ID)).toEqual([L2_ORG]);
+
+        // 3. After Alice creates L3 under L2: L3 appears in MyAgents; BOTH L1 and L2 disappear
+        const l3Alice = {
+            ID: L3_ALICE,
+            Name: 'Pepper',
+            ParentID: null,
+            BaseAgentID: L2_ORG,
+            OwnerUserID: ALICE,
+            Status: 'Active',
+            InstantiationMode: 'None',
+            IsPrimaryInstance: true,
+            InvocationMode: 'Any',
+        };
+        const afterAlice = SelectableAgentsForGovernance([l1Cos, l2Org, l3Alice], undefined, ALICE);
+        expect(afterAlice.map((a) => a.ID)).toEqual([L3_ALICE]);
+        const aliceRoster = PartitionAgentRoster(afterAlice);
+        expect(aliceRoster.MyAgents.map((a) => a.ID)).toEqual([L3_ALICE]);
+        expect(aliceRoster.SharedAgents).toEqual([]);
     });
 });

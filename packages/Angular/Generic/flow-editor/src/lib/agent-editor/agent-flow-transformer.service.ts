@@ -5,6 +5,7 @@ import { UUIDsEqual } from '@memberjunction/global';
 import { ReadFlowDecisionStepConfiguration } from '@memberjunction/ai-core-plus';
 import { PathRunProblems, StepRunProblems, type FlowRunProblem } from './flow-run-check';
 import { WaitingStepSubtitle } from './waiting-step-config';
+import { FlowStepDomainPresetRegistry, ReadStepPresetKey, type FlowStepDomainPreset } from '../presets/flow-step-domain-preset';
 
 /** Picker item shape for Actions with optional icon */
 export interface ActionPickerItem { ID: string; Name: string; IconClass?: string | null; }
@@ -137,6 +138,20 @@ type PathVisual = {
  */
 @Injectable()
 export class AgentFlowTransformerService {
+
+  /**
+   * The palette's node types: every built-in step type, then every registered domain step preset
+   * (grouped under its domain). Read on each call so a preset registered after the editor loaded —
+   * an Open App bootstrapping late — still appears the next time the palette is built.
+   */
+  GetNodeTypeConfigs(): FlowNodeTypeConfig[] {
+    return [...AGENT_STEP_TYPE_CONFIGS, ...FlowStepDomainPresetRegistry.Instance.ToNodeTypeConfigs()];
+  }
+
+  /** The registered domain preset a step was created from, or `null` (none, or no longer registered). */
+  GetStepPreset(step: Pick<MJAIAgentStepEntity, 'Configuration'>): FlowStepDomainPreset | null {
+    return FlowStepDomainPresetRegistry.Instance.GetPreset(ReadStepPresetKey(step.Configuration));
+  }
 
   /** Convert MJ step entities to generic FlowNodes, each warning about its share of `problems` */
   StepsToNodes(
@@ -386,12 +401,21 @@ export class AgentFlowTransformerService {
       data['LogoURL'] = resolved.LogoURL;
     }
 
+    // A step made from a domain preset keeps the preset's identity on the canvas: its icon and accent
+    // colour, and its domain ahead of the usual subtitle. The step itself is still its base type.
+    const preset = this.GetStepPreset(step);
+    if (preset) {
+      data['PresetKey'] = preset.Key;
+    }
+    const subtitle = this.BuildStepSubtitle(step);
+
     return {
       ID: stepId,
       Type: step.StepType,
       Label: step.Name,
-      Subtitle: this.BuildStepSubtitle(step),
-      Icon: resolved.Icon,
+      Subtitle: preset ? `${preset.Domain} · ${subtitle}` : subtitle,
+      Icon: preset ? preset.Icon : resolved.Icon,
+      ...(preset ? { IconColor: preset.Color } : {}),
       Status: effectiveStatus,
       StatusMessage: warningMessage ?? undefined,
       IsStartNode: step.StartingStep === true,

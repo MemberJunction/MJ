@@ -99,6 +99,12 @@ export function CreateTenantMiddleware(config: MultiTenancyConfig): RequestHandl
       const sessionUser = CloneUserForSessionContext(userPayload.userRecord as UserInfo);
       AttachTenantContext(sessionUser, tenantId, 'header');
       userPayload.userRecord = sessionUser;
+      // The auth middleware also exposed the user as req['mjUser'], which the REST routes read
+      // directly. Point it at the stamped copy too, or REST would run with no tenant context.
+      const reqRecord = req as unknown as Record<string, unknown>;
+      if (reqRecord['mjUser'] !== undefined) {
+        reqRecord['mjUser'] = sessionUser;
+      }
     }
     next();
   };

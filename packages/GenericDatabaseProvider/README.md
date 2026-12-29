@@ -137,6 +137,12 @@ What this means for query authors:
 - **A composed query's required parameters are checked.** Leaving one out is a parameter error, not a silently dropped filter.
 - **A branch not taken emits nothing.** A composition inside an `{% if %}` that renders false produces no CTE.
 - **Two uses of the same query with the same arguments share one CTE**; different arguments give separate CTEs.
+- **On PostgreSQL, a composed query may run once per reference.** Its CTE is written `AS NOT MATERIALIZED`, so the outer query's filters reach its tables and their indexes instead of the whole query being computed first. What follows from that:
+  - Give a composed query a unique sort order wherever one decides which rows it returns: a `DISTINCT ON`, or a `ROW_NUMBER()` filtered to the first row. With ties, each reference can pick different rows. The same holds for row picks that do not show in the query's own text, such as a database view with a `LIMIT` inside or `TABLESAMPLE`; use the opt-out below for those.
+  - A composed query that caps its rows anywhere (`LIMIT`, `OFFSET`, `FETCH`) and is read more than once, counting reads through the composed queries that wrap it, is written `AS MATERIALIZED` instead and computed once, so every read sees the same rows. The outer filters then no longer reach it: a cap nested inside it, such as a `LATERAL … LIMIT 1` per row, runs for every row before they apply. Read once, a capped query stays inline like any other.
+  - To have any other composed query computed once, write it as `WITH x AS MATERIALIZED (…) SELECT … FROM x`. Its own CTEs keep their text.
+  - Nesting multiplies the work: a composed query that reads the one below it twice, at several levels, runs the bottom one 2, 4, 8… times.
+  - An outer filter can run before the composed query's own joins, as it already could for a query used once. A filter that casts a column a join was meant to clean up (text to a number, say) can fail where it worked before.
 - **Lookup is by category path and name.** There is no name-only fallback. A path that is a whole-segment suffix of exactly one query's full path still runs, with a warning logged once, but saving such a path is refused; write the full path.
 - A saved composed query must be Reusable, Approved and runnable by the user. One the user may not run is refused with the same message as one that does not exist.
 - **Dialect.** Template values render for the dialect of the provider handling the request (`RenderContext.Platform`, or `DialectKey` when it differs, as for a query on an external data source). Two providers on different platforms in one process each render with their own rules.
@@ -241,6 +247,13 @@ When a user is denied read access to some fields, a saved query is checked again
 - A query that names a field the user may not read, anywhere in the statement, is refused before it runs. The message is the same as for a query that does not exist: `Query '<what you asked for>' does not exist or you do not have permission to run it.` It echoes only the identifier the caller supplied.
 - A denied field that reaches the output only through a plain `*` or `alias.*` does not refuse the query. The query runs, and that column is removed from this user's results, so the result columns can differ between users. The columns to remove come from `DescribeStatement`; if the statement cannot be described, the run is refused rather than risk returning a denied column. A query on an external data source that would need this filtering is refused.
 - A query authorized by its own `MJ: Query Permissions` rows runs with the rights its author granted, and field-level security does not change it.
+
+### Query Approval Gate (`RequireApproved`)
+
+When `RunQueryParams.RequireApproved` is `true`, `ValidateQueryApprovalAsync` checks that the query and every query it composes (`Dependencies` and `CTEs`) carry a current approval (`GetQueryApprovalStateAsync` returns `'Current'`):
+
+- `Status === 'Approved'` and the stored `ApprovedFingerprint` matches the fingerprint of the definition being executed.
+- **D55 seeded/pre-fingerprint approvals**: if an `Approved` query has no `ApprovedFingerprint` on record, the run gate triggers and awaits server-side fingerprint recording (`CanonFingerprintRecording.RecordMissingFingerprintAsync` via `CanonFingerprintRecorderServer`) and re-reads the stored approval before comparing. Unedited seeded approved queries execute cleanly, while any subsequent (or pre-evaluation server-saved) definition edit evaluates `'Stale'` and is refused. If no server recorder is available or recording fails, the gate fails closed.
 
 ### Deprecated in this package
 
@@ -353,6 +366,22 @@ When developing against both SQL Server and PostgreSQL on the same URL/port, **c
 
 This package implements the `createViewUserSearchSQL()` method which generates platform-specific full-text search SQL. When `entity.FullTextSearchEnabled` is true, it calls the CodeGen-generated search function. Otherwise, it falls back to `LIKE` on fields with `IncludeInUserSearchAPI`. See the **[Full-Text Search Guide](../MJCore/docs/FULL_TEXT_SEARCH_GUIDE.md)** for the complete architecture.
 
+## Native Row-Level Security (RLS) Enforcement
+
+`GenericDatabaseProvider` owns the dialect-neutral native database RLS orchestration, rollout evaluation, filter classification, and session-stamping helpers shared by SQL Server and PostgreSQL providers:
+
+| Export | Kind | Description |
+|--------|------|-------------|
+| `SENSITIVE_RLS_ENTITY_NAMES` | `ReadonlySet<string>` | Canonical set of sensitive core entities enforced by default when `RLSEnforcementRolloutConfig.Mode === 'sensitive'` (including conversations, AI runs, transcripts/notetaker, connected accounts, notifications/routines, operational/auth logs, collections/artifacts/files, `MJ: Meetings`, `MJ: Meeting Participants`, and `MJ: Meeting Waiting Room Entries`) |
+| `AuditBaseEngineConfigsForSensitiveEntities()` | Function | Audits `BaseEngine` property configs to ensure process-global caches never load entities in `SENSITIVE_RLS_ENTITY_NAMES` |
+| `EvaluateRLSEntityRollout()` / `ValidateRLSRolloutAtStartup()` | Functions | Evaluates per-entity RLS enforcement rollout (`'off'`, `'sensitive'`, `'all'`, and `EntityOverrides`) and emits startup diagnostics |
+| `CompileRLSEntityEnforcementRules()` / `GenerateEntityRLSEnforcementPlan()` | Functions | Compiles `Allow`/`Deny` role permission rules into `Native` / `View` / `Application` enforcement plans via `IRowLevelSecurityEnforcementDriver` |
+| `RLS_HELPER_VIEW_SOURCE_ENTITIES` / `IsRLSHelperViewSourceEntity()` | Set / Function | Infrastructure entities unconditionally excluded from user-row DB RLS enforcement to prevent policy recursion |
+| `DEFAULT_RLS_BYPASS_ROLE` | Constant | Default database bypass role name (`mj_rls_bypass`) for migrations, CodeGen, and metadata sync |
+| `NodeAsyncRLSIdentityTracker` / `AssertRLSEnforcementStartupHealth()` | Class / Function | `AsyncLocalStorage`-backed request identity tracking and startup login/policy health verification |
+
+See the **[Native Database Row-Level Security (RLS) Guide](../../guides/NATIVE_RLS_GUIDE.md)** for full architecture, session stamping, and dual-database policy details.
+
 ## Dependencies
 
 - `@memberjunction/core` — Base class and entity types
@@ -367,3 +396,10 @@ This package implements the `createViewUserSearchSQL()` method which generates p
 - `@memberjunction/query-processor` — Template rendering and parameter validation for queries
 - `sql-formatter` — SQL pretty-printing for log output
 - `uuid` — Session ID generation
+
+## Related Guides
+
+- [Transactions & Batching Guide](../../guides/TRANSACTIONS_AND_BATCHING_GUIDE.md)
+- [Caching & Pub/Sub Guide](../../guides/CACHING_AND_PUBSUB_GUIDE.md)
+- [UUID Comparison Guide](../../guides/UUID_COMPARISON_GUIDE.md)
+- [Field-Level Security Guide](../../guides/FIELD_LEVEL_SECURITY_GUIDE.md)

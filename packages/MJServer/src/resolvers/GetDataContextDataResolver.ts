@@ -3,7 +3,7 @@ import type { DatabaseProviderBase, UserInfo } from "@memberjunction/core";
 import { IsValidUUID, UUIDsEqual } from "@memberjunction/global";
 import { DataContext, DataContextItem } from "@memberjunction/data-context";
 import { MJDataContextEntity, MJDataContextItemEntity } from "@memberjunction/core-entities";
-import { RenderPipeline } from "@memberjunction/generic-database-provider";
+import { ClientClauseScreen, RenderPipeline } from "@memberjunction/generic-database-provider";
 import { AppContext } from "../types.js";
 import { GetReadOnlyProvider } from "../util.js";
 import { ResolverBase } from "../generic/ResolverBase.js";
@@ -211,9 +211,15 @@ export class GetDataContextDataResolver extends ResolverBase {
      * reference is an entity base view `user` may read without row-level or field-level narrowing. It is
      * the check ExecuteAdhocQuery makes on the rendered SQL.
      */
-    private screenItemSQL(sqlText: string, provider: DatabaseProviderBase, user: UserInfo): string | null {
+    protected screenItemSQL(sqlText: string, provider: DatabaseProviderBase, user: UserInfo): string | null {
         try {
-            const rendered = RenderPipeline.Run(sqlText, { Platform: provider.PlatformKey, ContextUser: user, RequireReadStatement: true });
+            const rendered = RenderPipeline.Run(sqlText, {
+                Platform: provider.PlatformKey,
+                ContextUser: user,
+                RequireReadStatement: true,
+                ProtectedBaseTables: ClientClauseScreen.ProtectedBaseTablesOf(provider),
+                Entities: provider.Entities,
+            });
             this.assertFullQueryUsesReadableEntityViews(rendered.Trace.AfterTemplates, provider, user, 'data context SQL');
             return null;
         }

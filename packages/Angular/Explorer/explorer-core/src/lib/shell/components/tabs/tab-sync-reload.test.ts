@@ -37,6 +37,8 @@ vi.mock('@angular/core', () => ({
   createComponent: vi.fn(),
   inject: vi.fn(() => ({})),
 }));
+
+vi.mock('@memberjunction/ng-auth-services', () => ({ DesktopBridgeService: class {} }));
 vi.mock('@memberjunction/ng-base-application', () => ({
   GoldenLayoutManager: class {},
   WorkspaceStateManager: class {},
@@ -218,6 +220,14 @@ describe('TabContainerComponent.IsSameRecordId', () => {
     expect(TabContainerComponent.IsSameRecordId('ID|dash-1', 'dash-1')).toBe(true);
     expect(TabContainerComponent.IsSameRecordId('dash-1', 'ID|dash-1')).toBe(true);
     expect(TabContainerComponent.IsSameRecordId(' ID|dash-1 ', 'dash-1')).toBe(true);
+  });
+
+  it('treats UUIDs differing only in case as the same record', () => {
+    const lower = 'a1b2c3d4-e5f6-4789-abcd-0123456789ab';
+    const upper = lower.toUpperCase();
+    expect(TabContainerComponent.IsSameRecordId(`ID|${upper}`, lower)).toBe(true);
+    expect(TabContainerComponent.IsSameRecordId(`ID|${upper}`, `ID|${lower}`)).toBe(true);
+    expect(TabContainerComponent.IsSameRecordId(lower, upper)).toBe(true);
   });
 
   it('keeps different records different', () => {

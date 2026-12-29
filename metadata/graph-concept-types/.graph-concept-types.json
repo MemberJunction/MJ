@@ -110,5 +110,17 @@
       "lastModified": "2026-11-03T23:46:01.223Z",
       "checksum": "731dad159bf0dc783b3eaf7b8f1fce4ddfcc968f8813891a462644e29ba2d9ea"
     }
+  },
+  {
+    "fields": {
+      "Name": "ExternalDocument",
+      "Description": "Lightweight user-scoped pointer concept referencing an untracked external cloud storage document (SharePoint, Google Drive, Box, Dropbox), live-checked via StorageAccessEvaluator.",
+      "Rank": 70,
+      "IconClass": "fa-solid fa-file-arrow-up",
+      "Status": "Active"
+    },
+    "primaryKey": {
+      "ID": "33CD3059-5896-4AA8-AC71-15EBEB8849A2"
+    }
   }
 ]

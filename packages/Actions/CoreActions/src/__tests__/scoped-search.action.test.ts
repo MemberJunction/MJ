@@ -1,4 +1,5 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
+import { RunView } from '@memberjunction/core';
 import type { RunActionParams, ActionResultSimple } from '@memberjunction/actions-base';
 
 // Mock the class registry so @RegisterClass doesn't actually register during tests
@@ -1208,6 +1209,111 @@ describe('ScopedSearchAction', () => {
             expect(progress).toEqual([{ phase: 'fused', count: 0 }, { phase: 'final', count: 0, elapsedMs: 12 }]);
             expect(JSON.stringify(streamResult.Params)).not.toContain('"provider"');
             expect(streamResult.Params?.some((p: { Name: string }) => p.Name === 'SourceCounts')).toBe(false);
+        });
+    });
+
+    describe('Document outline hints (advisory)', () => {
+        const ITEM_ID = '55555555-5555-4555-8555-555555555555';
+        const CHUNK_1 = 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbb1';
+        const CHUNK_2 = 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbb2';
+
+        beforeEach(() => {
+            loadedAgentStub.SearchScopeAccess = 'All';
+            globalScopeStub = { ID: 'global-id', Name: 'Global', IsGlobal: true };
+        });
+
+        it('attaches DocumentOutline for a chunk hit lacking RawMetadata.ContentItemID (Betty explicit vector metadata)', async () => {
+            const runView = vi.fn(async () => ({
+                Success: true,
+                Results: [{ ID: CHUNK_1, ContentItemID: ITEM_ID }],
+            }));
+            const runViews = vi.fn(async () => [
+                {
+                    Success: true,
+                    Results: [],
+                    TotalRowCount: 2,
+                    AggregateResults: [
+                        { expression: 'COUNT(*)', alias: 'ChunkCount', value: 2 },
+                        { expression: 'COUNT(SegmentTitle)', alias: 'TitledChunkCount', value: 2 },
+                        { expression: 'COUNT(DISTINCT SegmentTitle)', alias: 'TitledSectionCount', value: 2 },
+                        { expression: 'MAX(PageNumber)', alias: 'MaxPage', value: 3 },
+                    ],
+                },
+            ]);
+            const spy = vi.spyOn(RunView, 'FromMetadataProvider').mockReturnValue({ RunView: runView, RunViews: runViews } as never);
+            searchSpy.mockResolvedValue({
+                Success: true,
+                Results: [{
+                    ID: CHUNK_1,
+                    EntityName: 'MJ: Content Item Chunks',
+                    RecordID: CHUNK_1,
+                    SourceType: 'vector',
+                    ResultType: 'content-item',
+                    Title: 'Policy Guide',
+                    Snippet: 'Relevant chunk...',
+                    Score: 0.88,
+                    ScoreBreakdown: { Vector: 0.88 },
+                    Tags: [],
+                    MatchedAt: new Date('2026-01-01T00:00:00Z'),
+                    RawMetadata: JSON.stringify({ ContentSourceID: 'src-1' }),
+                }],
+                TotalCount: 1,
+                ElapsedMs: 4,
+                SourceCounts: { Vector: 1, FullText: 0, Entity: 0, Storage: 0 },
+                Providers: [],
+            });
+            try {
+                const params = mkParams([{ Name: 'Query', Value: 'policy' }, { Name: 'AgentID', Value: 'agent-1' }]);
+                (params as unknown as { Provider: unknown }).Provider = {};
+                const result = await run(new ScopedSearchAction(), params);
+                expect(result.Success).toBe(true);
+                const rows = result.Params?.find((p: { Name: string }) => p.Name === 'Results')?.Value as Array<{ DocumentOutline?: { ContentItemID: string; SectionCount: number; PageCount: number | null; HasHeadings: boolean } }>;
+                expect(rows[0].DocumentOutline).toMatchObject({
+                    ContentItemID: ITEM_ID,
+                    SectionCount: 2,
+                    PageCount: 3,
+                    HasHeadings: true,
+                });
+                expect(result.Message).toContain('Get Document Outline');
+            } finally {
+                spy.mockRestore();
+            }
+        });
+
+        it('skips outline lookup when Audience is present', async () => {
+            const spy = vi.spyOn(RunView, 'FromMetadataProvider');
+            searchSpy.mockResolvedValue({
+                Success: true,
+                Results: [{
+                    ID: ITEM_ID,
+                    EntityName: 'MJ: Content Items',
+                    RecordID: ITEM_ID,
+                    SourceType: 'vector',
+                    ResultType: 'content-item',
+                    Title: 'Policy Guide',
+                    Snippet: 'Excerpt...',
+                    Score: 0.88,
+                    ScoreBreakdown: { Vector: 0.88 },
+                    Tags: [],
+                    MatchedAt: new Date('2026-01-01T00:00:00Z'),
+                }],
+                TotalCount: 1,
+                ElapsedMs: 4,
+                SourceCounts: { Vector: 1, FullText: 0, Entity: 0, Storage: 0 },
+                Providers: [],
+            });
+            try {
+                const params = mkParams([{ Name: 'Query', Value: 'policy' }, { Name: 'AgentID', Value: 'agent-1' }]);
+                (params as unknown as { Audience: unknown; Provider: unknown }).Audience = { Readers: [{ ID: 'reader-a', Name: 'Reader A', UserRoles: [] }] };
+                (params as unknown as { Provider: unknown }).Provider = {};
+                const result = await run(new ScopedSearchAction(), params);
+                expect(result.Success).toBe(true);
+                expect(spy).not.toHaveBeenCalled();
+                const rows = result.Params?.find((p: { Name: string }) => p.Name === 'Results')?.Value as Array<Record<string, unknown>>;
+                expect(rows[0]).not.toHaveProperty('DocumentOutline');
+            } finally {
+                spy.mockRestore();
+            }
         });
     });
 

@@ -1,7 +1,7 @@
 .mj-artifact-slideover-backdrop {
   position: fixed;
   inset: 0;
-  z-index: 1050;
+  z-index: var(--mj-z-drawer);
   display: flex;
   justify-content: flex-end;
   background: var(--mj-bg-overlay);
@@ -22,40 +22,6 @@
 
 .mj-artifact-slideover-drawer--maximized {
   width: min(1360px, 96vw);
-}
-
-.mj-artifact-slideover-chrome {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 12px;
-  padding: 10px 14px;
-  background: var(--mj-bg-surface-card);
-  border-bottom: 1px solid var(--mj-border-subtle);
-  flex-shrink: 0;
-}
-
-.mj-artifact-slideover-chrome__left {
-  display: flex;
-  align-items: center;
-  gap: 10px;
-  min-width: 0;
-}
-
-.mj-artifact-slideover-chrome__title {
-  display: inline-flex;
-  align-items: center;
-  gap: 8px;
-  font-size: 0.9375rem;
-  font-weight: 600;
-  color: var(--mj-text-primary);
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-.mj-artifact-slideover-chrome__title i {
-  color: var(--mj-brand-primary);
 }
 
 .mj-artifact-slideover-badge {
@@ -80,9 +46,23 @@
 }
 
 .mj-artifact-slideover-body {
+  container-type: inline-size;
+  container-name: mj-artifact-host;
   flex: 1 1 auto;
   min-height: 0;
   overflow: hidden;
   display: flex;
   flex-direction: column;
+}
+
+.mj-artifact-slideover-body > mj-artifact-viewer-panel {
+  flex: 1;
+  min-height: 0;
+}
+
+@container mj-artifact-host (max-width: 560px) {
+  .mj-artifact-slideover-badge span,
+  [panelHeaderStart] span {
+    display: none;
+  }
 }

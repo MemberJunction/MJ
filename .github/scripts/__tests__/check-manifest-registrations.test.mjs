@@ -7,6 +7,7 @@ import { spawnSync } from 'node:child_process';
 import {
    extractBaseEntityRegistrations,
    extractMonitoredRegistrations,
+   findManifestIntegrityIssues,
    parseManifestImports,
    stripComments,
 } from '../check-manifest-registrations.mjs';
@@ -188,6 +189,35 @@ describe('extractMonitoredRegistrations', () => {
          ['MyViewerPlugin', 'BaseArtifactViewerPluginComponent'],
       ]);
    });
+
+   it('captures concrete BaseAction, BaseAgent, BaseLLM, BaseRemotableOperation, and BaseScheduledJob classes while skipping excluded non-bootstrap families', () => {
+      const src = [
+         `@RegisterClass(BaseAction, 'Send Alert')`,
+         `export class SendAlertAction extends BaseAction {}`,
+         `@RegisterClass(BaseAction, 'Abstract Base')`,
+         `export abstract class BaseCustomAction extends BaseAction {}`,
+         `@RegisterClass(BaseAgent, 'Planner')`,
+         `export class PlannerAgent extends BaseAgent {}`,
+         `@RegisterClass(BaseLLM, 'CustomLLM')`,
+         `export class CustomLLM extends BaseLLM {}`,
+         `@RegisterClass(BaseRemotableOperation, 'MyOp')`,
+         `export class MyRemoteOp extends BaseRemotableOperation {}`,
+         `@RegisterClass(BaseScheduledJob, 'MyJob')`,
+         `export class MyScheduledJob extends BaseScheduledJob {}`,
+         `@RegisterClass(BaseLintRule, 'no-foo')`,
+         `export class NoFooRule extends BaseLintRule {}`,
+         `@RegisterClass(BaseFormComponent, 'Users')`,
+         `export class UsersFormComponent extends BaseFormComponent {}`,
+      ].join('\n');
+      const hits = extractMonitoredRegistrations(src);
+      expect(hits.map((h) => [h.className, h.baseClass])).toEqual([
+         ['SendAlertAction', 'BaseAction'],
+         ['PlannerAgent', 'BaseAgent'],
+         ['CustomLLM', 'BaseLLM'],
+         ['MyRemoteOp', 'BaseRemotableOperation'],
+         ['MyScheduledJob', 'BaseScheduledJob'],
+      ]);
+   });
 });
 
 describe('stripComments', () => {
@@ -345,5 +375,50 @@ describe('the gate end to end', () => {
       } finally {
          rmSync(root, { recursive: true, force: true });
       }
+   });
+
+   it('detects duplicate class entries across chunks, duplicate/omitted chunk spreads, and runtime CLASS_REGISTRATIONS_COUNT mismatches', () => {
+      const broken = [
+         `const CLASS_REGISTRATIONS_1 = [FooAction, BarAction, FooAction];`,
+         `const CLASS_REGISTRATIONS_2 = [BarAction, BazAction];`,
+         `export const CLASS_REGISTRATIONS = [...CLASS_REGISTRATIONS_1, ...CLASS_REGISTRATIONS_2, ...CLASS_REGISTRATIONS_1];`,
+         `export const CLASS_REGISTRATIONS_COUNT = 3;`,
+      ].join('\n');
+      const res = findManifestIntegrityIssues(broken);
+      expect(res.duplicateClasses).toEqual([
+         { name: 'FooAction', count: 4 },
+         { name: 'BarAction', count: 3 },
+      ]);
+      expect(res.duplicateSpreads).toEqual([{ name: 'CLASS_REGISTRATIONS_1', count: 2 }]);
+      expect(res.omittedChunks).toEqual([]);
+      expect(res.unknownSpreads).toEqual([]);
+      expect(res.countMismatch).toEqual({ declared: 3, actual: 8 });
+
+      const omittedSpread = [
+         `const CLASS_REGISTRATIONS_1 = [FooAction, BarAction];`,
+         `const CLASS_REGISTRATIONS_2 = [BazAction, QuxAction];`,
+         `export const CLASS_REGISTRATIONS = [...CLASS_REGISTRATIONS_1];`,
+         `export const CLASS_REGISTRATIONS_COUNT = 4;`,
+      ].join('\n');
+      expect(findManifestIntegrityIssues(omittedSpread)).toEqual({
+         duplicateClasses: [],
+         duplicateSpreads: [],
+         omittedChunks: ['CLASS_REGISTRATIONS_2'],
+         unknownSpreads: [],
+         countMismatch: { declared: 4, actual: 2 },
+      });
+
+      const clean = [
+         `const CLASS_REGISTRATIONS_1 = [FooAction, BarAction];`,
+         `export const CLASS_REGISTRATIONS = [...CLASS_REGISTRATIONS_1];`,
+         `export const CLASS_REGISTRATIONS_COUNT = 2;`,
+      ].join('\n');
+      expect(findManifestIntegrityIssues(clean)).toEqual({
+         duplicateClasses: [],
+         duplicateSpreads: [],
+         omittedChunks: [],
+         unknownSpreads: [],
+         countMismatch: null,
+      });
    });
 });

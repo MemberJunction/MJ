@@ -5,3 +5,9 @@
 .mj-bkap-container {
   padding: var(--mj-space-2) var(--mj-space-0);
 }
+
+.mj-bkap-unsaved {
+  margin: 0;
+  font-size: var(--mj-text-sm);
+  color: var(--mj-text-muted);
+}

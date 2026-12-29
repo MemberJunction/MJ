@@ -62,6 +62,8 @@ export * from './lib/whiteboard-srcdoc.pipe';
 export * from './lib/whiteboard-context-menu';
 // The host-controllable tool roster (pure): one predicate for toolbar, key map and context menu.
 export * from './lib/whiteboard-tool-roster';
+// Host-controllable item protection (pure): one predicate read by every user-gesture door.
+export * from './lib/whiteboard-item-protection';
 
 // Components (all standalone).
 export * from './lib/whiteboard-board.component';

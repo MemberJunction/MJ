@@ -1,0 +1,103 @@
+[
+  {
+    "fields": {
+      "Name": "Data Views & Visualizations",
+      "Description": "Choose across all 13 MJ View Types (Grid, Cards, Kanban, Chart, Pivot, Timeline, Gantt, Calendar, Map, Cluster, TagCloud, Graph, Hierarchy), decide between User Views and Saved Queries, and author canonical camelCase DisplayState (IDisplayConfiguration) via permission- and FLS-enforced actions.",
+      "Instructions": "@file:templates/data-views-and-visualizations.skill.md",
+      "Status": "Active",
+      "ActivationMode": "Auto",
+      "Category": "Visualization",
+      "IconClass": "fa-solid fa-table-columns",
+      "Color": "#2563EB",
+      "CreatedByUserID": "@lookup:MJ: Users.Name=System"
+    },
+    "relatedEntities": {
+      "MJ: AI Skill Actions": [
+        {
+          "fields": {
+            "SkillID": "@parent:ID",
+            "ActionID": "@lookup:MJ: Actions.Name=Search User Views"
+          },
+          "primaryKey": {
+            "ID": "890FB843-82CA-4EB9-BC7A-2F1F5BB9426E"
+          }
+        },
+        {
+          "fields": {
+            "SkillID": "@parent:ID",
+            "ActionID": "@lookup:MJ: Actions.Name=List User Views"
+          },
+          "primaryKey": {
+            "ID": "0AFC661D-EC58-402D-827D-D729A839D967"
+          }
+        },
+        {
+          "fields": {
+            "SkillID": "@parent:ID",
+            "ActionID": "@lookup:MJ: Actions.Name=Get View Type Schema"
+          },
+          "primaryKey": {
+            "ID": "C2AFC287-422C-4B9C-920E-6D8821DF3AD6"
+          }
+        },
+        {
+          "fields": {
+            "SkillID": "@parent:ID",
+            "ActionID": "@lookup:MJ: Actions.Name=Create User View"
+          },
+          "primaryKey": {
+            "ID": "D96A15EB-C31A-4819-B968-2254C9FA997A"
+          }
+        },
+        {
+          "fields": {
+            "SkillID": "@parent:ID",
+            "ActionID": "@lookup:MJ: Actions.Name=Update User View"
+          },
+          "primaryKey": {
+            "ID": "DF22472F-D5CE-4B70-A9D0-7FDF66D631E0"
+          }
+        },
+        {
+          "fields": {
+            "SkillID": "@parent:ID",
+            "ActionID": "@lookup:MJ: Actions.Name=Search Query Catalog"
+          },
+          "primaryKey": {
+            "ID": "51F6AD2A-8F5F-4393-A92A-6ABEE8CFF2B8"
+          }
+        },
+        {
+          "fields": {
+            "SkillID": "@parent:ID",
+            "ActionID": "@lookup:MJ: Actions.Name=Get Query Display Schema"
+          },
+          "primaryKey": {
+            "ID": "BBB91921-2596-40C1-95F3-50CA3A3B5F82"
+          }
+        },
+        {
+          "fields": {
+            "SkillID": "@parent:ID",
+            "ActionID": "@lookup:MJ: Actions.Name=Create Saved Query"
+          },
+          "primaryKey": {
+            "ID": "DF730D82-F2BB-44F6-9082-5BBEBCBF42A6"
+          }
+        },
+        {
+          "fields": {
+            "SkillID": "@parent:ID",
+            "ActionID": "@lookup:MJ: Actions.Name=Update Saved Query"
+          },
+          "primaryKey": {
+            "ID": "6E36A338-6B81-42FD-8B57-F818AA5C6C1C"
+          }
+        }
+      ]
+    },
+    "primaryKey": {
+      "ID": "68CDA7DB-FEFA-4652-AACC-FA1B3DD13B14"
+    }
+  }
+]

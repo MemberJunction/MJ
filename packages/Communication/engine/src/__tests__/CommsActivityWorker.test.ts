@@ -5,16 +5,19 @@ import {
   CommunicationEngineBase,
   NormalizedActivityEvent,
 } from '@memberjunction/communication-types';
-import { IMetadataProvider, RunView, RunViewParams, UserInfo } from '@memberjunction/core';
-import { LogStatus } from '@memberjunction/core';
+import { IMetadataProvider, RunView, RunViewParams, UserInfo, WellKnownUserSource } from '@memberjunction/core';
+import { LogError, LogStatus } from '@memberjunction/core';
 
 vi.mock('@memberjunction/core', async (importOriginal) => {
   const actual = await importOriginal<typeof import('@memberjunction/core')>();
-  return { ...actual, LogStatus: vi.fn() };
+  return { ...actual, LogStatus: vi.fn(), LogError: vi.fn() };
 });
 import type { MJCommunicationSuppressionPolicyEntity } from '@memberjunction/core-entities';
 import { MJGlobal } from '@memberjunction/global';
-import { CommsActivityWorker } from '../CommsActivityWorker';
+import { BuildErasableLogFilter, CommsActivityWorker } from '../CommsActivityWorker';
+import { IsTrustedCommsErasureActive } from '../CommsErasureScope';
+import type { MJCommunicationLogEntity } from '@memberjunction/core-entities';
+import { CompileExtraFilter } from './helpers/FakeCommsDb';
 
 interface MockRecord {
   ID: string;
@@ -56,11 +59,14 @@ function makeRecord(
   const rec: MockRecord = {
     ID: (initial.ID as string | undefined) ?? `rec-${++idCounter}`,
     ...initial,
+    get PrimaryKey() {
+      return { KeyValuePairs: [{ FieldName: 'ID', Value: this.ID }] };
+    },
     GetAll() {
       const copy: Record<string, unknown> = {};
       for (const [k, v] of Object.entries(this)) {
         if (typeof v !== 'function') {
-          copy[k] = v;
+          if (k !== 'PrimaryKey') copy[k] = v;
         }
       }
       return copy;
@@ -143,6 +149,9 @@ function softBounceEvent(endpointID: string, occurredAt: Date): NormalizedActivi
   };
 }
 
+/** Marks an `IS NOT NULL` predicate in the fake filter parser. */
+const NOT_NULL = '\u0000not-null';
+
 function parseSimpleEqualityFilters(filter: string): Array<[string, string | null]> {
   const parts = filter.split(/\s+AND\s+/i);
   const pairs: Array<[string, string | null]> = [];
@@ -152,9 +161,19 @@ function parseSimpleEqualityFilters(filter: string): Array<[string, string | nul
       pairs.push([eqMatch[1], eqMatch[2]]);
       continue;
     }
+    const lowerMatch = part.trim().match(/^LOWER\((\w+)\)\s*=\s*'([^']*)'$/i);
+    if (lowerMatch) {
+      pairs.push([lowerMatch[1], lowerMatch[2]]);
+      continue;
+    }
     const nullMatch = part.trim().match(/^(\w+)\s+IS\s+NULL$/i);
     if (nullMatch) {
       pairs.push([nullMatch[1], null]);
+      continue;
+    }
+    const notNullMatch = part.trim().match(/^(\w+)\s+IS\s+NOT\s+NULL$/i);
+    if (notNullMatch) {
+      pairs.push([notNullMatch[1], NOT_NULL]);
     }
   }
   return pairs;
@@ -162,6 +181,15 @@ function parseSimpleEqualityFilters(filter: string): Array<[string, string | nul
 
 function matchesFilter(row: MockRecord, filter?: string): boolean {
   if (!filter) return true;
+  // The erasure log filter nests AND inside OR, which the pattern matching below cannot read.
+  if (filter.includes("Direction='")) {
+    return CompileExtraFilter(filter)(row as Parameters<ReturnType<typeof CompileExtraFilter>>[0], new Date());
+  }
+  // `(a OR b) AND (c OR d)`: the shape of the erasure log filter.
+  const grouped = filter.match(/^\((.+)\) AND \((.+)\)$/);
+  if (grouped) {
+    return matchesFilter(row, grouped[1]) && matchesFilter(row, grouped[2]);
+  }
   if (/\s+OR\s+/i.test(filter)) {
     return filter
       .split(/\s+OR\s+/i)
@@ -182,9 +210,17 @@ function matchesFilter(row: MockRecord, filter?: string): boolean {
     return inMatched && (remainder ? matchesFilter(row, remainder) : true);
   }
 
+  // `LOWER(col) LIKE '%text%' ESCAPE '!'`: a case-insensitive "contains", as erasure uses for legacy logs.
+  const likeMatch = filter.trim().match(/^LOWER\((\w+)\)\s+LIKE\s+'%(.*)%'\s+ESCAPE\s+'!'$/i);
+  if (likeMatch) {
+    const needle = likeMatch[2].replace(/''/g, "'").replace(/!(.)/g, '$1');
+    return String(row[likeMatch[1]] ?? '').toLowerCase().includes(needle);
+  }
+
   const pairs = parseSimpleEqualityFilters(filter);
   return pairs.every(([k, v]) => {
     if (v === null) return row[k] === null || row[k] === undefined;
+    if (v === NOT_NULL) return row[k] !== null && row[k] !== undefined;
     return String(row[k] ?? '').toLowerCase() === v.toLowerCase();
   });
 }
@@ -199,9 +235,12 @@ function createMockProvider(store: MockStore): IMetadataProvider {
       ErrorMessage: string;
     }> {
       const entityName = params.EntityName as keyof MockStore;
-      const rows = (store[entityName] ?? []).filter((r) =>
-        matchesFilter(r, params.ExtraFilter),
-      );
+      // Keyset paging as the real provider does it: rows after AfterKey, at most MaxRows.
+      const all = store[entityName] ?? [];
+      const afterID = params.AfterKey?.KeyValuePairs[0]?.Value;
+      const start = afterID === undefined ? 0 : all.findIndex((r) => r.ID === afterID) + 1;
+      const matching = all.slice(start).filter((r) => matchesFilter(r, params.ExtraFilter));
+      const rows = params.MaxRows ? matching.slice(0, params.MaxRows) : matching;
       const results =
         params.ResultType === 'simple'
           ? rows.map((r) => r.GetAll() as T)
@@ -943,6 +982,41 @@ describe('CommsActivityWorker', () => {
     );
   });
 
+  it('says so when a principal driver is not registered, and still runs the suppression policies', async () => {
+    // Not mocked: the real ClassFactory used to hand back a hollow base whose OnActivity does nothing,
+    // so the hook was skipped for events already claimed and nothing was logged (#7922).
+    vi.mocked(LogError).mockClear();
+    const policyEvalSpy = vi.fn().mockResolvedValue(undefined);
+    class RecordingPolicy extends BaseCommunicationSuppressionPolicy {
+      public override Evaluate = policyEvalSpy;
+    }
+    MJGlobal.Instance.ClassFactory.Register(BaseCommunicationSuppressionPolicy, RecordingPolicy, 'RecordingPolicy7922');
+    vi.spyOn(CommunicationEngineBase.Instance, 'Principals', 'get').mockReturnValue([
+      { EntityID: 'ent-1', Status: 'Active', DriverClass: 'NotDeployedHereYet' } as never,
+    ]);
+    vi.spyOn(CommunicationEngineBase.Instance, 'SuppressionPolicies', 'get').mockReturnValue([
+      { ID: 'pol-1', Name: 'P', Status: 'Active', DriverClass: 'RecordingPolicy7922', Parameters: null } as never,
+    ]);
+
+    const result = await worker.ProcessActivityBatch(
+      [
+        {
+          CommunicationProviderID: 'prov-1',
+          Principal: { EntityID: 'ent-1', RecordID: 'r-1' },
+          NormalizedAddress: 'hook@example.com',
+          EventType: 'Delivered',
+          OccurredAt: new Date('2026-02-06T00:00:00Z'),
+          IsMachineEvent: false,
+        },
+      ],
+      mockUser,
+    );
+
+    expect(result.ProcessedCount).toBe(1);
+    expect(LogError).toHaveBeenCalledWith(expect.stringContaining('NotDeployedHereYet'));
+    expect(policyEvalSpy).toHaveBeenCalledTimes(1);
+  });
+
   it('executes EraseEndpointPII: marks Erased, nulls NormalizedValue, keeps ValueHash + Suppressions, scrubs PII', async () => {
     const ep = makeRecord(
       'MJ: Communication Endpoints',
@@ -1033,6 +1107,305 @@ describe('CommsActivityWorker', () => {
     // Append-only consent audit log is never mutated by erasure
     expect(audit.IPAddress).toBe('203.0.113.42');
     expect(audit.UserAgent).toBe('CustomUA/1.0');
+  });
+
+  describe('EraseEndpointPII ordering, idempotency and coverage', () => {
+    const EP_ID = '33333333-3333-3333-3333-333333333333';
+    const ADDRESS = 'person@example.com';
+
+    function seedEndpoint(overrides: Record<string, unknown> = {}): MockRecord {
+      const ep = makeRecord(
+        'MJ: Communication Endpoints',
+        store,
+        { ID: EP_ID, BaseMessageTypeID: 'chan-email', NormalizedValue: ADDRESS, ValueHash: 'h-person', Status: 'Active', ...overrides },
+        false,
+      );
+      store['MJ: Communication Endpoints'].push(ep);
+      return ep;
+    }
+
+    function seedLog(fields: Record<string, unknown>): MockRecord {
+      const log = makeRecord(
+        'MJ: Communication Logs',
+        store,
+        { RecipientAddress: null, SenderAddress: null, CorrelationData: null, DeferredPayload: null, MessageContent: null, ...fields },
+        false,
+      );
+      store['MJ: Communication Logs'].push(log);
+      return log;
+    }
+
+    function failSave(record: MockRecord, message: string): void {
+      record.Save = async function () {
+        this.LatestResult = { Success: false, CompleteMessage: message };
+        return false;
+      };
+    }
+
+    it('leaves the endpoint un-erased when a scrub fails, and a retry finishes the job', async () => {
+      const ep = seedEndpoint();
+      const good = seedLog({ ID: 'log-ok', CommunicationEndpointID: EP_ID, Direction: 'Sending', RecipientAddress: ADDRESS });
+      const bad = seedLog({ ID: 'log-bad', CommunicationEndpointID: EP_ID, Direction: 'Sending', RecipientAddress: ADDRESS });
+      const originalSave = bad.Save;
+      failSave(bad, 'deadlock victim');
+
+      await expect(worker.EraseEndpointPII(EP_ID, 'chan-email', mockUser)).rejects.toThrow(/log-bad: deadlock victim/);
+      // The endpoint must not read Erased while a log still holds the address.
+      expect(ep.Status).toBe('Active');
+      expect(ep.NormalizedValue).toBe(ADDRESS);
+      expect(good.RecipientAddress).toBeNull();
+
+      // The failed save left the row unchanged in the database.
+      bad.RecipientAddress = ADDRESS;
+      bad.Save = originalSave;
+      const retry = await worker.EraseEndpointPII(EP_ID, 'chan-email', mockUser);
+      expect(retry.Found).toBe(true);
+      expect(retry.ScrubbedLogs).toBe(1);
+      expect(bad.RecipientAddress).toBeNull();
+      expect(ep.Status).toBe('Erased');
+      expect(ep.NormalizedValue).toBeNull();
+    });
+
+    it('finishes the scrubbing on an endpoint that is already marked Erased', async () => {
+      const ep = seedEndpoint({ Status: 'Erased', NormalizedValue: null });
+      const endpointSave = vi.spyOn(ep, 'Save');
+      const leftover = seedLog({
+        ID: 'log-left',
+        CommunicationEndpointID: EP_ID,
+        Direction: 'Sending',
+        RecipientAddress: ADDRESS,
+        MessageContent: JSON.stringify({ To: ADDRESS, Body: 'hello' }),
+      });
+      const activity = makeRecord(
+        'MJ: Communication Activities',
+        store,
+        { ID: 'act-left', CommunicationEndpointID: EP_ID, IPAddress: '198.51.100.9', UserAgent: 'UA', RawPayload: null, CorrelationData: null },
+        false,
+      );
+      store['MJ: Communication Activities'].push(activity);
+
+      const res = await worker.EraseEndpointPII(EP_ID, 'chan-email', mockUser);
+      expect(res).toMatchObject({ Found: true, ScrubbedLogs: 1, ScrubbedActivities: 1 });
+      expect(leftover.RecipientAddress).toBeNull();
+      expect(leftover.MessageContent).toBeNull();
+      expect(activity.IPAddress).toBeNull();
+      expect(ep.Status).toBe('Erased');
+      expect(endpointSave).not.toHaveBeenCalled();
+
+      const again = await worker.EraseEndpointPII(EP_ID, 'chan-email', mockUser);
+      expect(again).toMatchObject({ Found: true, ScrubbedLogs: 0, ScrubbedActivities: 0 });
+    });
+
+    it('scrubs MessageContent, and SenderAddress only where the endpoint was the sender', async () => {
+      seedEndpoint();
+      const outbound = seedLog({
+        ID: 'log-out',
+        CommunicationEndpointID: EP_ID,
+        Direction: 'Sending',
+        RecipientAddress: ADDRESS,
+        SenderAddress: 'news@org.example',
+        MessageContent: JSON.stringify({ From: 'news@org.example', To: ADDRESS, Subject: 'Hi', Body: 'Dear Pat' }),
+      });
+      const inboundLinked = seedLog({
+        ID: 'log-in-linked',
+        CommunicationEndpointID: EP_ID,
+        Direction: 'Receiving',
+        RecipientAddress: 'support@org.example',
+        SenderAddress: 'Person@Example.com',
+        MessageContent: JSON.stringify({ From: ADDRESS, Body: 'my reply' }),
+      });
+      const inboundByAddress = seedLog({
+        ID: 'log-in-addr',
+        CommunicationEndpointID: null,
+        Direction: 'Receiving',
+        RecipientAddress: 'support@org.example',
+        SenderAddress: 'PERSON@example.com',
+        MessageContent: JSON.stringify({ From: ADDRESS, Body: 'another reply' }),
+      });
+      const classicOutbound = seedLog({
+        ID: 'log-classic',
+        CommunicationEndpointID: null,
+        Direction: 'Sending',
+        RecipientAddress: ADDRESS,
+        MessageContent: JSON.stringify({ To: ADDRESS, Body: 'classic send' }),
+      });
+      const unrelated = seedLog({
+        ID: 'log-other',
+        CommunicationEndpointID: '44444444-4444-4444-4444-444444444444',
+        Direction: 'Sending',
+        RecipientAddress: 'someone-else@example.com',
+        SenderAddress: 'news@org.example',
+        MessageContent: JSON.stringify({ To: 'someone-else@example.com' }),
+      });
+
+      const res = await worker.EraseEndpointPII(EP_ID, 'chan-email', mockUser);
+      expect(res.ScrubbedLogs).toBe(4);
+
+      expect(outbound.RecipientAddress).toBeNull();
+      expect(outbound.MessageContent).toBeNull();
+      // The organization's own sending address is not the erased person's data.
+      expect(outbound.SenderAddress).toBe('news@org.example');
+
+      expect(inboundLinked.SenderAddress).toBeNull();
+      expect(inboundLinked.MessageContent).toBeNull();
+      expect(inboundByAddress.SenderAddress).toBeNull();
+      expect(inboundByAddress.MessageContent).toBeNull();
+      expect(classicOutbound.RecipientAddress).toBeNull();
+      expect(classicOutbound.MessageContent).toBeNull();
+
+      expect(unrelated.RecipientAddress).toBe('someone-else@example.com');
+      expect(unrelated.MessageContent).not.toBeNull();
+    });
+
+    it('leaves a message the erased address sent to someone else intact, clearing only its sender address', async () => {
+      seedEndpoint();
+      // The erased person's address is the From of a scheduled message to a different recipient.
+      const sentToSomeoneElse = seedLog({
+        ID: 'log-sent-by-person',
+        CommunicationEndpointID: '44444444-4444-4444-4444-444444444444',
+        Direction: 'Sending',
+        Status: 'Pending',
+        RecipientAddress: 'someone-else@example.com',
+        SenderAddress: 'Person@Example.com',
+        CorrelationData: JSON.stringify({ Campaign: 'spring' }),
+        DeferredPayload: JSON.stringify({ Body: 'scheduled body' }),
+        MessageContent: JSON.stringify({ From: ADDRESS, To: 'someone-else@example.com', Body: 'hello' }),
+      });
+
+      const res = await worker.EraseEndpointPII(EP_ID, 'chan-email', mockUser);
+
+      expect(res.ScrubbedLogs).toBe(1);
+      expect(sentToSomeoneElse.SenderAddress).toBeNull();
+      expect(sentToSomeoneElse.RecipientAddress).toBe('someone-else@example.com');
+      expect(sentToSomeoneElse.DeferredPayload).toBe(JSON.stringify({ Body: 'scheduled body' }));
+      expect(sentToSomeoneElse.MessageContent).not.toBeNull();
+      expect(sentToSomeoneElse.CorrelationData).not.toBeNull();
+    });
+
+    it("leaves an inbound message sent to the erased address untouched: it is the other sender's message", async () => {
+      seedEndpoint();
+      const inboundToAddress = seedLog({
+        ID: 'log-in-to-address',
+        CommunicationEndpointID: '44444444-4444-4444-4444-444444444444',
+        Direction: 'Receiving',
+        RecipientAddress: 'Person@Example.com',
+        SenderAddress: 'customer@example.com',
+        MessageContent: JSON.stringify({ From: 'customer@example.com', To: ADDRESS, Body: 'a question' }),
+      });
+
+      const res = await worker.EraseEndpointPII(EP_ID, 'chan-email', mockUser);
+
+      expect(res.ScrubbedLogs).toBe(0);
+      expect(inboundToAddress.RecipientAddress).toBe('Person@Example.com');
+      expect(inboundToAddress.SenderAddress).toBe('customer@example.com');
+      expect(inboundToAddress.MessageContent).not.toBeNull();
+    });
+
+    it('reads and saves logs as the system user, each save inside the erasure scope for that log', async () => {
+      const systemUser = { ID: 'system-user', Name: 'System' } as UserInfo;
+      vi.spyOn(WellKnownUserSource.Instance, 'GetSystemUser').mockResolvedValue(systemUser);
+      const readAs: Array<UserInfo | undefined> = [];
+      const provider = createMockProvider(store);
+      const runView = provider.RunView.bind(provider);
+      provider.RunView = (async (params: RunViewParams, user?: UserInfo) => {
+        if (params.EntityName === 'MJ: Communication Logs') readAs.push(user);
+        return runView(params, user);
+      }) as IMetadataProvider['RunView'];
+      vi.spyOn(CommunicationEngineBase.Instance, 'ProviderToUse', 'get').mockReturnValue(provider);
+      seedEndpoint();
+      const inbound = seedLog({ ID: 'log-in', CommunicationEndpointID: EP_ID, Direction: 'Receiving', SenderAddress: ADDRESS });
+      let scopeActiveDuringSave = false;
+      inbound.Save = async function () {
+        scopeActiveDuringSave = IsTrustedCommsErasureActive(this as unknown as MJCommunicationLogEntity);
+        return true;
+      };
+
+      await worker.EraseEndpointPII(EP_ID, 'chan-email', mockUser);
+
+      expect(readAs.length).toBeGreaterThan(0);
+      expect(readAs.every((user) => user === systemUser)).toBe(true);
+      expect(scopeActiveDuringSave).toBe(true);
+      expect(IsTrustedCommsErasureActive(inbound as unknown as MJCommunicationLogEntity)).toBe(false);
+    });
+
+    it('scrubs a classic-send log that names the recipient only inside MessageContent', async () => {
+      seedEndpoint();
+      // Written by BaseEngine.StartLog before it recorded RecipientAddress: no endpoint link, no address column.
+      const legacyClassic = seedLog({
+        ID: 'log-legacy-classic',
+        Direction: 'Sending',
+        MessageContent: JSON.stringify({ To: 'Person@Example.com', From: 'news@org.example', Subject: 'Hi', TextBody: 'test send' }),
+      });
+      const someoneElse = seedLog({
+        ID: 'log-legacy-other',
+        Direction: 'Sending',
+        MessageContent: JSON.stringify({ To: 'another.person@example.com', From: 'news@org.example', Subject: 'Hi' }),
+      });
+
+      const res = await worker.EraseEndpointPII(EP_ID, 'chan-email', mockUser);
+
+      expect(res.ScrubbedLogs).toBe(1);
+      expect(legacyClassic.MessageContent).toBeNull();
+      expect(someoneElse.MessageContent).not.toBeNull();
+    });
+
+    it('scrubs every log of an endpoint with more than one page of history', async () => {
+      seedEndpoint();
+      const logs = Array.from({ length: 501 }, (_, i) =>
+        seedLog({ ID: `log-page-${i}`, CommunicationEndpointID: EP_ID, Direction: 'Sending', RecipientAddress: ADDRESS }),
+      );
+      const runView = vi.spyOn(CommunicationEngineBase.Instance.ProviderToUse, 'RunView');
+
+      const res = await worker.EraseEndpointPII(EP_ID, 'chan-email', mockUser);
+
+      expect(res.ScrubbedLogs).toBe(501);
+      expect(logs.every((l) => l.RecipientAddress === null)).toBe(true);
+      const logReads = runView.mock.calls.map((c) => c[0]).filter((p) => p.EntityName === 'MJ: Communication Logs');
+      expect(logReads[0]).toMatchObject({ MaxRows: 500, BypassCache: true });
+      // The second page starts after the last row of the first.
+      expect(logReads[1].AfterKey?.KeyValuePairs[0].Value).toBe('log-page-499');
+    });
+
+    it('clears an empty-string sender address on a linked inbound log, so the log stops matching', async () => {
+      seedEndpoint();
+      const inbound = seedLog({ ID: 'log-empty-sender', CommunicationEndpointID: EP_ID, Direction: 'Receiving', SenderAddress: '' });
+
+      const res = await worker.EraseEndpointPII(EP_ID, 'chan-email', mockUser);
+      expect(res.ScrubbedLogs).toBe(1);
+      expect(inbound.SenderAddress).toBeNull();
+      const again = await worker.EraseEndpointPII(EP_ID, 'chan-email', mockUser);
+      expect(again.ScrubbedLogs).toBe(0);
+    });
+
+    it('clears the sender address of a linked inbound log on a retry by ID, when the address is already gone', async () => {
+      seedEndpoint({ Status: 'Erased', NormalizedValue: null });
+      const inbound = seedLog({
+        ID: 'log-in-retry',
+        CommunicationEndpointID: EP_ID,
+        Direction: 'Receiving',
+        SenderAddress: ADDRESS,
+      });
+      const res = await worker.EraseEndpointPII(EP_ID, 'chan-email', mockUser);
+      expect(res.ScrubbedLogs).toBe(1);
+      expect(inbound.SenderAddress).toBeNull();
+    });
+
+    it('catches a log written while the first pass ran, after the endpoint is marked Erased', async () => {
+      const ep = seedEndpoint();
+      seedLog({ ID: 'log-first', CommunicationEndpointID: EP_ID, Direction: 'Sending', RecipientAddress: ADDRESS });
+      let racing: MockRecord | undefined;
+      const endpointSave = ep.Save;
+      ep.Save = async function () {
+        // A send that was already past the gate writes its log just before the status flips.
+        racing = seedLog({ ID: 'log-racing', CommunicationEndpointID: EP_ID, Direction: 'Sending', RecipientAddress: ADDRESS });
+        return endpointSave.call(this);
+      };
+
+      const res = await worker.EraseEndpointPII(EP_ID, 'chan-email', mockUser);
+      expect(res.ScrubbedLogs).toBe(2);
+      expect(racing?.RecipientAddress).toBeNull();
+      expect(ep.Status).toBe('Erased');
+    });
   });
 
   describe('EraseEndpointPII never reports success when it could not scrub', () => {
@@ -1344,5 +1717,26 @@ describe('CommsActivityWorker', () => {
     const saved = String(store['MJ: Communication Activities'][0].TargetURL);
     expect(saved).toHaveLength(2000);
     expect(longUrl.startsWith(saved)).toBe(true);
+  });
+});
+
+describe('BuildErasableLogFilter', () => {
+  it('matches legacy classic logs by the To value in MessageContent, with LIKE wildcards and quotes escaped', () => {
+    const filter = BuildErasableLogFilter('ep-1', "o'neil_50%@example.com");
+    expect(filter).toContain(`LOWER(MessageContent) LIKE '%"to":"o''neil!_50!%@example.com"%' ESCAPE '!'`);
+  });
+
+  it('adds no address clause when the address is unknown', () => {
+    expect(BuildErasableLogFilter('ep-1', undefined)).not.toContain('LIKE');
+  });
+
+  it('ties each address match to the direction in which the address is the endpoint', () => {
+    const filter = BuildErasableLogFilter('ep-1', 'a@example.com');
+    const populated = 'RecipientAddress IS NOT NULL OR CorrelationData IS NOT NULL OR DeferredPayload IS NOT NULL OR MessageContent IS NOT NULL';
+    expect(filter).toBe(
+      `(CommunicationEndpointID='ep-1' AND (${populated} OR (Direction='Receiving' AND SenderAddress IS NOT NULL)))` +
+        ` OR (Direction='Sending' AND (LOWER(RecipientAddress)='a@example.com' OR LOWER(MessageContent) LIKE '%"to":"a@example.com"%' ESCAPE '!') AND (${populated}))` +
+        ` OR LOWER(SenderAddress)='a@example.com'`,
+    );
   });
 });

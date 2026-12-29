@@ -7,17 +7,27 @@ import type {
 } from '@memberjunction/ai-core-plus';
 import { LogError, type UserInfo } from '@memberjunction/core';
 import { RegisterClass } from '@memberjunction/global';
-import type {
-    CheckIssue,
-    VideoFormat,
-    VideoGenerationSpec,
+import {
+    ApplyBeatSlotEdits,
+    HydrateSlottedBeatModule,
+    ValidateSlottedBeatModule,
+    type ApplyBeatSlotEditsResult,
+    type BeatSlotEdit,
+    type CheckIssue,
+    type VideoFormat,
+    type VideoGenerationSpec,
 } from '@memberjunction/video-studio-core';
 import { LoadDataSnapshotValues } from '../data/data-snapshot.js';
+import { ClearStaleEvidence } from '../gates.js';
 import {
     BuildCheckRequest,
     BuildRenderBundle,
+    FormatRootCompositionAttributes,
     ResolveDeliverableFormats,
+    ResolveRenderParameters,
 } from '../render/bundle.js';
+import { ResolveVideoStudioSettings } from '../settings.js';
+import { VideoRenderError } from '../render/video-render-driver-base.js';
 import { VideoRenderEngine } from '../render/video-render-engine.js';
 import { VideoStudioAgentBase } from './video-studio-agent-base.js';
 
@@ -100,6 +110,82 @@ function mergeLintFixFiles(
 }
 
 /**
+ * Result of applying human or agent copy/KPI slot edits deterministically without calling any LLM.
+ */
+export interface SlottedBeatEditWithoutLlmResult {
+    Spec: VideoGenerationSpec;
+    EditResult: ApplyBeatSlotEditsResult;
+    /** Strictly `0`: slotted re-hydration never invokes LLMs. */
+    LlmCalls: 0;
+}
+
+/**
+ * Applies targeted copy/KPI/color slot edits to per-beat `MJVideo.OnFrame(t)` slotted modules
+ * deterministically without invoking LLMs, hydrating only the affected beat files + `mj/beat-slots.js`
+ * and clearing stale render outputs (`SlotEditOnly: true`) while preserving all untouched beat modules.
+ */
+export function ApplySlottedBeatEditsWithoutLlm(
+    spec: VideoGenerationSpec,
+    edits: ReadonlyArray<BeatSlotEdit>,
+): SlottedBeatEditWithoutLlmResult {
+    const editResult = ApplyBeatSlotEdits(spec, edits);
+    if (editResult.Valid && editResult.UpdatedModuleIDs.length > 0) {
+        ClearStaleEvidence('Motion Engineer', editResult.Spec, { SlotEditOnly: true });
+    }
+    return {
+        Spec: editResult.Spec,
+        EditResult: editResult,
+        LlmCalls: 0,
+    };
+}
+
+function validateAndHydrateSlottedModulesOnSpec(
+    workingSpec: Partial<VideoGenerationSpec>,
+): string[] {
+    const modulesById = workingSpec.MediaExtensions?.SlottedModulesById;
+    if (!modulesById || Object.keys(modulesById).length === 0) {
+        return [];
+    }
+
+    const errors: string[] = [];
+    for (const [moduleId, mod] of Object.entries(modulesById)) {
+        if (!mod) {
+            continue;
+        }
+        const moduleErrors = ValidateSlottedBeatModule(mod);
+        if (moduleErrors.length > 0) {
+            errors.push(...moduleErrors.map((e) => `SlottedModule["${moduleId}"]: ${e}`));
+            continue;
+        }
+        const hydrated = HydrateSlottedBeatModule(mod);
+        if (!hydrated.Valid) {
+            errors.push(...hydrated.Errors.map((e) => `SlottedModule["${moduleId}"]: ${e}`));
+            continue;
+        }
+        modulesById[moduleId] = hydrated.Module;
+    }
+
+    if (errors.length === 0 && workingSpec.Output?.Source) {
+        const edits: BeatSlotEdit[] = Object.entries(modulesById)
+            .filter(([, mod]) => Boolean(mod))
+            .map(([moduleId, mod]) => ({
+                ModuleID: moduleId,
+                BeatKey: mod.BeatKey,
+                SlotValues: mod.SlotValues,
+            }));
+        const applied = ApplyBeatSlotEdits(workingSpec as VideoGenerationSpec, edits);
+        if (applied.Valid && applied.Spec.Output?.Source) {
+            workingSpec.Output.Source = applied.Spec.Output.Source;
+            if (applied.Spec.MediaExtensions) {
+                workingSpec.MediaExtensions = applied.Spec.MediaExtensions;
+            }
+        }
+    }
+
+    return errors;
+}
+
+/**
  * Custom driver for the `Video Studio - Motion Engineer` stage (`DriverClass = 'VideoStudioMotionEngineerAgent'`).
  *
  * Intercepts `validateSuccessNextStep` to run a bounded lint-and-fix loop (up to {@link MAX_LINT_ATTEMPTS} = 3
@@ -134,6 +220,18 @@ export class VideoStudioMotionEngineerAgent extends VideoStudioAgentBase {
         const workingSpec = structuredClone(candidateSpec);
         const formats = ResolveDeliverableFormats(workingSpec);
 
+        const slotValidationErrors = validateAndHydrateSlottedModulesOnSpec(workingSpec);
+        if (slotValidationErrors.length > 0) {
+            const msg = `Invalid per-beat slotted module specification:\n- ${slotValidationErrors.join('\n- ')}`;
+            return {
+                ...baseResult,
+                step: 'Retry',
+                terminate: false,
+                retryInstructions: msg,
+                errorMessage: msg,
+            };
+        }
+
         for (const fmt of formats) {
             const sourceEntry = workingSpec.Output?.Source?.[fmt];
             const hasFiles =
@@ -155,6 +253,7 @@ export class VideoStudioMotionEngineerAgent extends VideoStudioAgentBase {
 
         const contextUser = params.contextUser as UserInfo;
         const driver = VideoRenderEngine.Instance.Driver;
+        const settings = ResolveVideoStudioSettings(params.configurationId);
 
         let lastIssuesByFormat: Partial<Record<VideoFormat, CheckIssue[]>> = {};
         let lastFailingFormats: VideoFormat[] = [];
@@ -199,18 +298,52 @@ export class VideoStudioMotionEngineerAgent extends VideoStudioAgentBase {
                         fmt,
                         bundle,
                         loadedValues ?? {},
+                        settings,
                     );
-                    const checkResult = await driver.Check(
-                        checkRequest,
-                        params.cancellationToken,
-                    );
-                    const fmtIssues = Array.isArray(checkResult?.Issues)
-                        ? checkResult.Issues
-                        : [];
+                    let fmtIssues: CheckIssue[];
+                    let blockRender = false;
+                    try {
+                        const checkResult = await driver.Check(
+                            checkRequest,
+                            params.cancellationToken,
+                        );
+                        fmtIssues = Array.isArray(checkResult?.Issues)
+                            ? checkResult.Issues
+                            : [];
+                        blockRender = Boolean(checkResult?.BlockRender);
+                    } catch (checkErr) {
+                        if (
+                            checkErr instanceof VideoRenderError &&
+                            checkErr.Code === 'GEOMETRY_MISMATCH'
+                        ) {
+                            const { Quality, Fps, DurationSeconds } = ResolveRenderParameters(
+                                workingSpec,
+                                settings,
+                            );
+                            const expectedAttrs = FormatRootCompositionAttributes(
+                                fmt,
+                                Quality,
+                                Fps,
+                                DurationSeconds,
+                            );
+                            fmtIssues = [
+                                {
+                                    Category: 'Layout',
+                                    Severity: 'Error',
+                                    Code: 'GEOMETRY_MISMATCH',
+                                    File: bundle.EntryFile,
+                                    Message: `${checkErr.message} Set these exact attributes on the single root composition element for "${fmt}": ${expectedAttrs}.`,
+                                },
+                            ];
+                            blockRender = true;
+                        } else {
+                            throw checkErr;
+                        }
+                    }
                     issuesByFormat[fmt] = fmtIssues;
 
                     const hasError = fmtIssues.some((issue) => issue.Severity === 'Error');
-                    if (hasError || checkResult?.BlockRender) {
+                    if (hasError || blockRender) {
                         failingFormats.push(fmt);
                     }
                 }

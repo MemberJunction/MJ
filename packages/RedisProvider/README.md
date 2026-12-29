@@ -193,11 +193,43 @@ once keys carry a TTL. Category-wide operations use `SCAN` instead:
 
 ### TTL (Time-to-Live)
 
-Redis has native key expiration, so TTL is handled efficiently at the server level:
+The per-call `TTLSeconds` (or a bare number) takes precedence over `categoryTTLSeconds[category]`,
+then `defaultTTLSeconds` (one hour by default). A TTL of `0` stores a persistent key. The built-in
+`default` category has no expiry unless explicitly overridden.
 
-1. **Config default** — `defaultTTLSeconds` applies to every `SetItem()` call. It defaults to **3600 (one hour)**.
-2. **Per-call override** — `SetItem(key, value, category, { TTLSeconds })` (or a bare number) overrides the default
-3. **No TTL** — `0`, either as the default or per call, stores the key without expiry
+`TwoTierCacheStorageProvider` applies the same expiry to local writes. When a reader loads a slot
+from Redis it reads the value and remaining milliseconds together in a single-key Lua script.
+The local deadline starts before the request so time spent in transit counts against the TTL.
+Warm reads use only L1. Repeated access never extends the lifetime of an external result.
+
+Concurrent `GetItem` and `GetItems` misses for the same category and key share one Redis
+lookup within a two-tier provider. Waiting readers check L1 again after the lookup. Writes,
+invalidation and expiry supersede a pending snapshot. If a result exceeds the L1 budget or
+its expiry cannot be verified, each caller retrieves a separate copy. A miss remains retryable.
+
+Provider-owned scaffolding stays mutable. It bypasses L1 so concurrent owners receive
+independent copies. Shared objects go through the same recursive freeze as local cache
+writes, including children of shallow-frozen objects. L1 size accounting estimates array
+sizes from up to nine evenly spaced rows, including the first, middle and last. This
+bounds the work per admission, but unusual rows between samples can skew the estimate.
+
+Promotion requires `EVAL`, `TYPE`, `PTTL` and the applicable read command (`GET` or `HGETALL`).
+If Redis denies the script, the affected read misses. The provider then reads directly from
+Redis without promoting those responses for the rest of its lifetime. Restart the provider
+after changing permissions. Existing JSON strings and RunView hashes need no migration.
+
+Hash writers require `MULTI` and `EXEC` so replacement, all row chunks and expiry are visible
+together. Group registration follows the transaction as a separate command, since the group
+can be on another cluster node. Standalone clients send both without waiting for a response.
+Readers treat missing, malformed, duplicate or unordered rows as a cache miss. If two primary
+keys produce the same hash field after normalization, the writer stores the complete result
+in the existing JSON string format.
+
+A hash delta checks Redis's remaining TTL in the same Lua call. Shortening the lease
+or adding expiry to a persistent key sends a full replacement notification so peers drop
+any longer-lived copy. Other deltas stay compact. A resolved zero TTL clears the previous
+expiry with `PERSIST`. Expiring full writes that request a compact notification check
+`PTTL` within the write transaction. A denied check falls back to full notifications.
 
 Event-driven invalidation stays the primary freshness mechanism. The TTL bounds how long an entry written by
 something that never publishes (direct SQL, another application) can be served, and gives a `volatile-*`
@@ -232,7 +264,7 @@ The interface is **generic-typed** — `T` flows from caller through to retrieve
 | Method | Description |
 |--------|-------------|
 | `GetItem<T>(key, category?)` | Retrieves a cached value. **JSON-deserializes internally** — returns the typed object. Returns `null` on miss, corrupt entry, or Redis unavailability. |
-| `GetItems<T>(keys, category?)` | **Batched read via Redis `MGET`** — one command, one network round-trip, N values. Returns `Map<string, T \| null>`. Missing/corrupt entries map to `null` per-key without failing the batch. ~N× faster than individual `GetItem` calls which each pay full RTT. |
+| `GetItems<T>(keys, category?)` | Returns `Map<string, T \| null>` with one entry per key. Plain string reads use `MGET`. L1 promotions and mixed RunView formats use pipelined single-key scripts or concurrent reads on a cluster client. Missing or unreadable slots return `null`. |
 | `SetItem<T>(key, value, category?, options?)` | Stores a value. `options` is `{ TTLSeconds?, IndexGroup? }` or a bare TTL number. **JSON-serializes internally** — pass plain objects/arrays/primitives. One pipeline for the write and the index-group update. |
 | `Remove(key, category?)` | Deletes a key. Index-group membership is pruned the next time the group is read. |
 | `ClearCategory(category)` | Deletes all keys in a category (found with `SCAN`) and the category's index-group sets. |

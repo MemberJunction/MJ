@@ -10,7 +10,7 @@ import { createHash, timingSafeEqual } from 'node:crypto';
 import { GetReadOnlyDataSource, GetReadOnlyProvider } from '../util.js';
 import { GetDbType } from '../index.js';
 import { GetSystemUser } from '../auth/index.js';
-import sql from 'mssql';
+import { SQLServerDataProvider } from '@memberjunction/sqlserver-dataprovider';
  
 @InputType()
 export class GetDataInputType {
@@ -131,9 +131,11 @@ export class GetDataResolver {
                 throw new Error('Access token is not valid or has expired');
             }
 
-            // Use the read-only connection for executing queries
-            const readOnlyDataSource = GetReadOnlyDataSource(context.dataSources, {allowFallbackToReadWrite: false})
-            if (!readOnlyDataSource) {
+            // Prefer the Read-Only provider so execution travels through provider RLS session stamping
+            // and platform routing; fall back to ExecuteSQLWithPool over the explicit Read-Only pool.
+            const roProvider = context.providers ? GetReadOnlyProvider(context.providers, { allowFallbackToReadWrite: false }) : null;
+            const readOnlyDataSource = roProvider ? null : GetReadOnlyDataSource(context.dataSources, { allowFallbackToReadWrite: false });
+            if (!roProvider && !readOnlyDataSource) {
                 throw new Error('Read-only data source not found');
             }
 
@@ -168,9 +170,10 @@ export class GetDataResolver {
                             return { result: null, error: validation.error || 'SQL validation failed' };
                         }
 
-                        const request = new sql.Request(readOnlyDataSource);
-                        const result = await request.query(sqlToRun);
-                        return { result: result.recordset, error: null };
+                        const rows = roProvider
+                            ? await roProvider.ExecuteSQL<Record<string, unknown>>(sqlToRun, undefined, { description: 'GetDataResolver.GetData' }, systemUser)
+                            : await SQLServerDataProvider.ExecuteSQLWithPool(readOnlyDataSource!, sqlToRun, undefined, systemUser);
+                        return { result: rows, error: null };
                     } catch (err) {
                         // Extract clean SQL error message
                         let errorMessage = err instanceof Error ? err.message : String(err);
@@ -307,12 +310,14 @@ export class GetDataAccessToken {
     TokenUses: TokenUseLog[];
 }
 const __accessTokens: GetDataAccessToken[] = [];
+/** Precomputed SHA-256 digests keyed by active GetDataAccessToken instance to avoid re-hashing on every lookup. */
+const __accessTokenDigests = new Map<GetDataAccessToken, Buffer>();
 const __defaultTokenLifeSpan = 1000 * 60 * 5; // 5 minutes
 
 /**
  * Non-short-circuiting constant-time scan over active access tokens: hashes the presented token
- * once and compares against every stored token digest with `timingSafeEqual` without breaking early,
- * so neither prefix similarity, token length, nor array index leaks through timing.
+ * once and compares against every precomputed stored token digest with `timingSafeEqual` without
+ * breaking early, so neither prefix similarity, token length, nor array index leaks through timing.
  */
 function findMatchingAccessTokenIndex(token: string): number {
     if (typeof token !== 'string' || token.length === 0) {
@@ -321,7 +326,12 @@ function findMatchingAccessTokenIndex(token: string): number {
     const targetDigest = createHash('sha256').update(token).digest();
     let matchedIndex = -1;
     for (let i = 0; i < __accessTokens.length; i++) {
-        const candidateDigest = createHash('sha256').update(__accessTokens[i].Token).digest();
+        const entry = __accessTokens[i];
+        let candidateDigest = __accessTokenDigests.get(entry);
+        if (!candidateDigest) {
+            candidateDigest = createHash('sha256').update(entry.Token).digest();
+            __accessTokenDigests.set(entry, candidateDigest);
+        }
         if (timingSafeEqual(candidateDigest, targetDigest)) {
             matchedIndex = i;
         }
@@ -345,7 +355,10 @@ function findMatchingAccessTokenIndex(token: string): number {
 export function PruneExpiredTokens(now: Date = new Date()): void {
     for (let i = __accessTokens.length - 1; i >= 0; i--) {
         if (__accessTokens[i].ExpiresAt <= now) {
-            __accessTokens.splice(i, 1);
+            const [removed] = __accessTokens.splice(i, 1);
+            if (removed) {
+                __accessTokenDigests.delete(removed);
+            }
         }
     }
 }
@@ -381,6 +394,7 @@ export function RegisterAccessToken(token?: string, lifeSpan: number = __default
     newToken.RequstedAt = new Date();
     newToken.RequestorPayload = requestorPayload;
     __accessTokens.push(newToken);
+    __accessTokenDigests.set(newToken, createHash('sha256').update(tokenToUse).digest());
     return newToken;
 }
 
@@ -391,7 +405,10 @@ export function registerAccessToken(token?: string, lifeSpan: number = __default
 export function DeleteAccessToken(token: string) {
     const index = findMatchingAccessTokenIndex(token);
     if (index >= 0) {
-        __accessTokens.splice(index, 1);
+        const [removed] = __accessTokens.splice(index, 1);
+        if (removed) {
+            __accessTokenDigests.delete(removed);
+        }
     }
     else {
         throw new Error('Access token does not exist');

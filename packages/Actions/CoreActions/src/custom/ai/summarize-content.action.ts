@@ -185,12 +185,20 @@ export class SummarizeContentAction extends BaseAction {
                 };
             }
 
-            // Build action params
-            const actionParams: ActionParam[] = [{
-                Name: "url",
-                Type: "Input",
-                Value: url
-            }];
+            // Build action params — opt into selector-free main-content extraction so navigation/cookie chrome
+            // is stripped before summarization (MJ #7825).
+            const actionParams: ActionParam[] = [
+                {
+                    Name: "url",
+                    Type: "Input",
+                    Value: url
+                },
+                {
+                    Name: "ExtractMainContent",
+                    Type: "Input",
+                    Value: true
+                }
+            ];
 
             const runParams = new RunActionParams();
             runParams.Action = action;

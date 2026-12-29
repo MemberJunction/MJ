@@ -29,6 +29,10 @@ import {
   NavigationRequest,
   PreVerifiedFrozenSnapshotMap,
 } from './base-artifact-viewer.component';
+import {
+  type MediaStudioGenerationRequestEvent,
+  type MediaStudioPublishResult,
+} from './plugins/media-studio/media-studio.types';
 
 /**
  * Maximum nesting depth allowed for embedded OLE artifacts (Doc -> Doc/Sheet/Slide -> ...).
@@ -165,6 +169,9 @@ export class ArtifactTypePluginViewerComponent extends BaseAngularComponent impl
   private loadedArtifactID: string | null = null;
   private loadedVersionID: string | null = null;
 
+  /** Applied together with the version so a reused plugin never opens history as a live document. */
+  @Input() IsHistoricalVersion = false;
+
   @Input() set artifactVersion(value: MJArtifactVersionEntity) {
     const changed = this._artifactVersion !== value;
     this._artifactVersion = value;
@@ -219,6 +226,19 @@ export class ArtifactTypePluginViewerComponent extends BaseAngularComponent impl
     return this.DriverClass;
   }
 
+  private _showToolbar = true;
+
+  @Input() set ShowToolbar(value: boolean) {
+    this._showToolbar = value !== false;
+    if (this.componentRef) {
+      this.componentRef.setInput('ShowToolbar', this._showToolbar);
+      this.componentRef.changeDetectorRef.detectChanges();
+    }
+  }
+  get ShowToolbar(): boolean {
+    return this._showToolbar;
+  }
+
   @Input() set ContentType(value: string | undefined) {
     this._contentType = value;
     if (this.componentRef && value !== undefined) {
@@ -253,7 +273,7 @@ export class ArtifactTypePluginViewerComponent extends BaseAngularComponent impl
   @Input() set readonly(value: boolean) {
     this._readonly = value;
     if (this.componentRef) {
-      this.componentRef.setInput('readonly', value);
+      this.componentRef.setInput('readonly', this.IsHistoricalVersion || value);
       this.componentRef.changeDetectorRef.detectChanges();
     }
   }
@@ -426,6 +446,28 @@ export class ArtifactTypePluginViewerComponent extends BaseAngularComponent impl
 
   /** CamelCase alias for {@link SelectionChanged}. */
   @Output() selectionChanged = this.SelectionChanged;
+
+  /** Bubbled up from Media Studio viewer plugins when a rendition is published. */
+  @Output() Published = new EventEmitter<MediaStudioPublishResult>();
+
+  /** Bubbled up from Media Studio viewer plugins when an image generation/edit run is requested. */
+  @Output() GenerationRequested = new EventEmitter<MediaStudioGenerationRequestEvent>();
+
+  /** Optional host override indicating whether an upstream listener handles `GenerationRequested`. */
+  private _canRunGeneration: boolean | null = null;
+  @Input() set CanRunGeneration(value: boolean | null) {
+    this._canRunGeneration = value;
+    if (this.componentRef && 'CanRunGeneration' in this.componentRef.instance) {
+      this.componentRef.setInput(
+        'CanRunGeneration',
+        value !== null ? value : this.GenerationRequested.observed,
+      );
+      this.componentRef.changeDetectorRef.detectChanges();
+    }
+  }
+  get CanRunGeneration(): boolean | null {
+    return this._canRunGeneration;
+  }
 
   @ViewChild('viewerContainer', { read: ViewContainerRef, static: true })
   ViewerContainer!: ViewContainerRef;
@@ -786,6 +828,27 @@ export class ArtifactTypePluginViewerComponent extends BaseAngularComponent impl
         );
       }
 
+      const mediaStudioPlugin = componentInstance as BaseArtifactViewerPluginComponent & {
+        Published?: EventEmitter<MediaStudioPublishResult>;
+        GenerationRequested?: EventEmitter<MediaStudioGenerationRequestEvent>;
+      };
+      if (mediaStudioPlugin.Published) {
+        this.pluginSubscriptions.push(
+          mediaStudioPlugin.Published.subscribe((result: MediaStudioPublishResult) => {
+            this.Published.emit(result);
+          })
+        );
+      }
+      if (mediaStudioPlugin.GenerationRequested) {
+        this.pluginSubscriptions.push(
+          mediaStudioPlugin.GenerationRequested.subscribe(
+            (event: MediaStudioGenerationRequestEvent) => {
+              this.GenerationRequested.emit(event);
+            },
+          )
+        );
+      }
+
       // Trigger change detection
       this.componentRef.changeDetectorRef.detectChanges();
 
@@ -808,15 +871,16 @@ export class ArtifactTypePluginViewerComponent extends BaseAngularComponent impl
   }
 
   private applyPluginInputs(componentRef: ComponentRef<BaseArtifactViewerPluginComponent>): void {
+    // Some plugins start a session synchronously in their version setter.
+    componentRef.setInput('IsHistoricalVersion', this.IsHistoricalVersion);
+    componentRef.setInput('readonly', this.IsHistoricalVersion || this.readonly);
+    componentRef.setInput('ShowToolbar', this._showToolbar);
     componentRef.setInput('artifactVersion', this.artifactVersion);
     if (this.Provider) {
       componentRef.setInput('Provider', this.Provider);
     }
     if (this.height !== undefined) {
       componentRef.setInput('height', this.height);
-    }
-    if (this.readonly !== undefined) {
-      componentRef.setInput('readonly', this.readonly);
     }
     if (this.cssClass !== undefined) {
       componentRef.setInput('cssClass', this.cssClass);
@@ -838,6 +902,12 @@ export class ArtifactTypePluginViewerComponent extends BaseAngularComponent impl
     }
     if (this._navigationAnchor !== null) {
       componentRef.setInput('NavigationAnchor', this._navigationAnchor);
+    }
+    if ('CanRunGeneration' in componentRef.instance) {
+      componentRef.setInput(
+        'CanRunGeneration',
+        this._canRunGeneration !== null ? this._canRunGeneration : this.GenerationRequested.observed,
+      );
     }
   }
 
@@ -877,8 +947,18 @@ export class ArtifactTypePluginViewerComponent extends BaseAngularComponent impl
     const builtinMap: Record<string, string> = {
       'Markdown Document': 'MarkdownArtifactViewerPlugin',
       'Whiteboard': 'WhiteboardArtifactViewerPlugin',
+      'Workflow': 'WorkflowArtifactViewerPlugin',
       'Presentation': 'SlideDeckArtifactViewerPlugin',
       'Excel Spreadsheet': 'SpreadsheetArtifactViewerPlugin',
+      'Media': 'MediaStudioViewerPlugin',
+      'Image Production': 'MediaStudioViewerPlugin',
+      'Audio Production': 'MediaStudioViewerPlugin',
+      'Video Production': 'VideoProductionViewerPlugin',
+      'Image': 'ImageArtifactViewerPlugin',
+      'Video': 'VideoArtifactViewerPlugin',
+      'Audio': 'AudioArtifactViewerPlugin',
+      'Diagram': 'DiagramArtifactViewerPlugin',
+      'ERD': 'DiagramArtifactViewerPlugin',
     };
     return builtinMap[typeName] ?? null;
   }

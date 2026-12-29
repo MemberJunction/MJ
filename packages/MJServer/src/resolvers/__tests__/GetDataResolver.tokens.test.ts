@@ -20,9 +20,18 @@ vi.mock('@memberjunction/generic-database-provider', () => ({
   }),
 }));
 vi.mock('../../util.js', () => ({ GetReadOnlyDataSource: vi.fn(), GetReadOnlyProvider: vi.fn() }));
-vi.mock('../../auth/index.js', () => ({ GetSystemUser: vi.fn(),
+const mockSystemUser = {
+  ID: 'ecafccac-69b1-48ed-9c12-b570f4f5c762',
+  Name: 'System',
+  Email: 'system@memberjunction.org',
+};
+vi.mock('../../auth/index.js', () => ({ GetSystemUser: vi.fn(async () => mockSystemUser),
     get getSystemUser() { return this.GetSystemUser; } }));
-vi.mock('mssql', () => ({ default: { Request: vi.fn() } }));
+vi.mock('@memberjunction/sqlserver-dataprovider', () => ({
+  SQLServerDataProvider: {
+    ExecuteSQLWithPool: vi.fn(),
+  },
+}));
 
 import {
   GetDataResolver,
@@ -38,7 +47,7 @@ import {
   GetTokenUsesForTest,
 } from '../GetDataResolver.js';
 import { GetReadOnlyDataSource } from '../../util.js';
-import sql from 'mssql';
+import { SQLServerDataProvider } from '@memberjunction/sqlserver-dataprovider';
 import type { AppContext } from '../../types.js';
 
 // ---------------------------------------------------------------------------
@@ -204,13 +213,8 @@ describe('GetDataResolver access-token lifecycle', () => {
     const mockGetReadOnlyDataSource = vi.mocked(GetReadOnlyDataSource);
     mockGetReadOnlyDataSource.mockReturnValue(fakeDataSource as never);
 
-    const mockQuery = vi.fn().mockResolvedValue({
-      recordset: [{ ID: '1', Payload: 'x'.repeat(100_000) }],
-    });
-    const mockRequest = vi.mocked(sql.Request);
-    mockRequest.mockImplementation(function (this: { query: typeof mockQuery }) {
-      this.query = mockQuery;
-    } as never);
+    const mockExec = vi.mocked(SQLServerDataProvider.ExecuteSQLWithPool);
+    mockExec.mockResolvedValue([{ ID: '1', Payload: 'x'.repeat(100_000) }]);
 
     const resolver = new GetDataResolver();
     const input = new GetDataInputType();
@@ -220,6 +224,7 @@ describe('GetDataResolver access-token lifecycle', () => {
     const output = await resolver.GetData(input, { dataSources: [fakeDataSource] } as Partial<AppContext> as AppContext);
     expect(output.Success).toBe(true);
     expect(output.Results).toHaveLength(1);
+    expect(mockExec).toHaveBeenCalledWith(fakeDataSource, 'SELECT ID, Payload FROM SomeTable', undefined, mockSystemUser);
 
     const uses = GetTokenUsesForTest(token);
     expect(uses).toBeDefined();

@@ -1,7 +1,7 @@
 import { BaseSingleton, MJGlobal, MJEventType, IsValueEncrypted, ENCRYPTED_SENTINEL } from "@memberjunction/global";
 import { AggregateResult, DatasetItemFilterType, DatasetResultType, IMetadataProvider, ILocalStorageProvider, LocalStorageWriteOptions } from "./interfaces";
 import { InMemoryLocalStorageProvider } from "./InMemoryLocalStorageProvider";
-import { AggregateExpression, RunViewParams, RunViewParametersKey, IsMaterializedDataSource, NormalizeAlternateBaseViewName } from "../views/runView";
+import { AggregateExpression, GetServerSecurityPredicates, RunViewParams, RunViewParametersKey, IsMaterializedDataSource, NormalizeAlternateBaseViewName } from "../views/runView";
 import { GetEffectiveAlternateBaseViewName } from "./alternateBaseViews";
 import { ViewPropertyValuesKey } from "../views/viewProperties";
 import { CompositeFilter } from "./filters/compositeFilter";
@@ -118,10 +118,11 @@ function deepFreezeCacheValue<T>(value: T): T {
  */
 const fullyFrozenResultArrays = new WeakSet<object>();
 
-/** Adds `payload.results` to {@link fullyFrozenResultArrays} when it is an array. */
+/** Only the array reached by the walk can be trusted. A getter could return a different array on each read. */
 function markResultsFullyFrozen(payload: object): void {
-    if ('results' in payload && Array.isArray(payload.results)) {
-        fullyFrozenResultArrays.add(payload.results);
+    const results = Object.getOwnPropertyDescriptor(payload, 'results')?.value;
+    if (Array.isArray(results) && deeplyFrozenCacheObjects.has(results)) {
+        fullyFrozenResultArrays.add(results);
     }
 }
 
@@ -693,6 +694,15 @@ export class LocalCacheManager extends BaseSingleton<LocalCacheManager> {
      */
     public static get Instance(): LocalCacheManager {
         return super.getInstance<LocalCacheManager>();
+    }
+
+    /**
+     * True only for result arrays recorded by this cache after a successful freeze walk.
+     * A caller's shallow Object.freeze is insufficient. Consumers must still handle Date
+     * internal slots, binary buffers and accessors, which a freeze cannot make immutable.
+     */
+    public static IsFullyFrozenResultArray(rows: readonly object[]): boolean {
+        return fullyFrozenResultArrays.has(rows);
     }
 
     private _storageProvider: ILocalStorageProvider | null = null;
@@ -1279,7 +1289,7 @@ export class LocalCacheManager extends BaseSingleton<LocalCacheManager> {
         const entityName = this.extractEntityFromFingerprint(fingerprint);
         if (!entityName) return null;
 
-        const current = this.computeSchemaSignature(undefined, entityName);
+        const current = this.computeSchemaSignature(undefined, entityName, data.schemaHash);
         if (!current || current.Hash === data.schemaHash) return null;
 
         return {
@@ -1815,6 +1825,8 @@ export class LocalCacheManager extends BaseSingleton<LocalCacheManager> {
             await this.invalidateBatchEntities(batch);
         } catch (e) {
             LogError(`LocalCacheManager.AbandonEntityEventBatch failed: ${e instanceof Error ? e.message : String(e)}`);
+        } finally {
+            this._entityEventBatches.ReleasePending(batch);
         }
     }
 
@@ -1836,6 +1848,8 @@ export class LocalCacheManager extends BaseSingleton<LocalCacheManager> {
             await this.applyEntityEventBatch(batch);
         } catch (e) {
             LogError(`LocalCacheManager: applying an entity-event batch failed: ${e instanceof Error ? e.message : String(e)}`);
+        } finally {
+            this._entityEventBatches.ReleasePending(batch);
         }
     }
 
@@ -2132,6 +2146,13 @@ export class LocalCacheManager extends BaseSingleton<LocalCacheManager> {
                     await this.applyEntityChangesToSlot(fingerprint, changes, nowISO, savesComplete);
                 } catch (err) {
                     LogError(`LocalCacheManager: failed to apply batched changes to "${fingerprint}": ${(err as Error).message}`);
+                    try {
+                        await this.InvalidateRunViewResult(fingerprint);
+                    } catch (invalidateErr) {
+                        LogError(
+                            `LocalCacheManager: failed to invalidate "${fingerprint}" after maintenance error: ${(invalidateErr as Error).message}`,
+                        );
+                    }
                 }
             }));
         }
@@ -2562,7 +2583,11 @@ export class LocalCacheManager extends BaseSingleton<LocalCacheManager> {
             return null;
         }
         try {
-            return cfSegments.map(cfJson => CompositeFilter.FromJSON(cfJson));
+            const filters = cfSegments.map(cfJson => CompositeFilter.FromJSON(cfJson));
+            if (filters.some(f => CompositeFilter.HasUnsupportedInMemoryFeatures(f.ToDescriptor()))) {
+                return null;
+            }
+            return filters;
         } catch {
             return null;
         }
@@ -3092,6 +3117,15 @@ export class LocalCacheManager extends BaseSingleton<LocalCacheManager> {
             parts.push(`rls:${this.HashSecuritySegment(rls)}`);
         }
 
+        // Server-authored PreRunView security predicates (Finding 427): attached via the
+        // AttachServerSecurityPredicate Symbol channel. Hash into the fingerprint so callers
+        // with different server security predicates never share a cache slot, and
+        // hasNarrowingSegment classifies the slot as filtered.
+        const serverSecurityPredicates = GetServerSecurityPredicates(params);
+        if (serverSecurityPredicates.length > 0) {
+            parts.push(`sec:${this.HashSecuritySegment(serverSecurityPredicates.join(' AND '))}`);
+        }
+
         // Field-Level-Security segment — the column counterpart of `rls:`.
         //
         // A slot holds the columns one permission class may read, on both tiers: the server
@@ -3275,13 +3309,16 @@ export class LocalCacheManager extends BaseSingleton<LocalCacheManager> {
      * @returns A hex string hash
      */
     private simpleHash(str: string): string {
-        let hash = 5381;
-        for (let i = 0; i < str.length; i++) {
-            const char = str.charCodeAt(i);
-            hash = ((hash << 5) + hash) + char; // hash * 33 + char
+        return (this.appendHash(5381, str) >>> 0).toString(16);
+    }
+
+    /** Same low 32 bits as the original djb2 shift/add. Feed UTF-16 code units
+     * so the fingerprint stays identical across old and new cache readers. */
+    private appendHash(hash: number, text: string): number {
+        for (let i = 0; i < text.length; i++) {
+            hash = Math.imul(hash, 33) + text.charCodeAt(i);
         }
-        // Convert to hex and ensure positive
-        return (hash >>> 0).toString(16);
+        return hash;
     }
 
     /**
@@ -3293,28 +3330,38 @@ export class LocalCacheManager extends BaseSingleton<LocalCacheManager> {
      * @returns The schema hash string, or undefined if the entity can't be resolved
      */
     public ComputeSchemaHash(provider: IMetadataProvider | undefined, entityName: string): string | undefined {
-        return this.computeSchemaSignature(provider, entityName)?.Hash;
+        return this.computeSchemaSignature(provider, entityName, false)?.Hash;
     }
 
     /**
      * The entity's schema hash (see {@link ComputeSchemaHash}) together with its schema stamp: the
      * newest `__mj_UpdatedAt` across the entity row and its field rows, as an ISO string, or
-     * undefined when the metadata carries no timestamps.
+     * undefined when the metadata carries no timestamps. Writers always need
+     * the stamp. Pass false for hash-only, or the stored hash on a read so
+     * only a mismatch needs the cross-process timestamp comparison.
      */
-    private computeSchemaSignature(provider: IMetadataProvider | undefined, entityName: string): SchemaSignature | undefined {
+    private computeSchemaSignature(provider: IMetadataProvider | undefined, entityName: string, stampUnlessMatching?: string | false): SchemaSignature | undefined {
         try {
             const md = provider ?? new Metadata();
             const entity = md.EntityByName(entityName);
-            if (!entity || !entity.Fields || entity.Fields.length === 0) return undefined;
-            // Use natural sequence order (EntityInfo.Fields is sorted by Sequence).
-            // This detects field additions, removals, AND reorderings.
-            const fieldNames = entity.Fields.map(f => f.Name).join('|');
+            const fields = entity?.Fields;
+            if (!fields?.length) return undefined;
+            // Feed the exact ordered join('|') without allocating a name array
+            // or concatenated string. Re-read the names even on warm hits.
+            let value = 5381; // djb2 seed
+            for (let i = 0; i < fields.length; i++) {
+                if (i) value = this.appendHash(value, '|');
+                value = this.appendHash(value, String(fields[i].Name ?? ''));
+            }
+            const hash = (value >>> 0).toString(16);
+            if (stampUnlessMatching === false || stampUnlessMatching === hash) return { Hash: hash };
+
             let newest = LocalCacheManager.timestampMs(entity.__mj_UpdatedAt);
-            for (const field of entity.Fields) {
+            for (const field of fields) {
                 newest = Math.max(newest, LocalCacheManager.timestampMs(field.__mj_UpdatedAt));
             }
             return {
-                Hash: this.simpleHash(fieldNames),
+                Hash: hash,
                 Stamp: newest > 0 ? new Date(newest).toISOString() : undefined,
             };
         } catch {
@@ -3373,6 +3420,16 @@ export class LocalCacheManager extends BaseSingleton<LocalCacheManager> {
         if (!this.activeProviderSharesReferences()) {
             return payload;
         }
+        return LocalCacheManager.FreezeSharedCachePayload(payload);
+    }
+
+    /**
+     * Freeze a payload in place before sharing its references, including when a storage
+     * provider promotes deserialized rows to a local cache. Only a completed walk here
+     * can establish the proof consumed by {@link IsFullyFrozenResultArray}. Wire flags
+     * and a shallow Object.freeze are insufficient. Previously walked subtrees are reused.
+     */
+    public static FreezeSharedCachePayload<T>(payload: T): T {
         try {
             deepFreezeCacheValue(payload);
             if (payload !== null && typeof payload === 'object') {
@@ -3667,16 +3724,27 @@ export class LocalCacheManager extends BaseSingleton<LocalCacheManager> {
             return out;
         }
 
+        // A pending write may finish while storage is returning an older
+        // snapshot. Exclude it up front, then check for newly pending writes
+        // on receipt. Preseed the output to preserve first-request order.
+        const eligible: string[] = [];
+        for (const fp of fingerprints) {
+            if (out.has(fp)) continue;
+            out.set(fp, null);
+            if (this.isPendingInBatch(fp)) this._stats.misses++;
+            else eligible.push(fp);
+        }
+        if (!eligible.length) return out;
         try {
-            const raw = await this._storageProvider.GetItems<CachedRunViewData>(fingerprints, CacheCategory.RunViewCache);
-            for (const [fp, parsed] of raw) {
-                out.set(fp, this.isPendingInBatch(fp) ? null : this.materializeCachedRunViewResult(fp, parsed, 'serve'));
+            const raw = await this._storageProvider.GetItems<CachedRunViewData>(eligible, CacheCategory.RunViewCache);
+            for (const fp of eligible) {
+                if (this.isPendingInBatch(fp)) this._stats.misses++;
+                else out.set(fp, this.materializeCachedRunViewResult(fp, raw.get(fp), 'serve'));
             }
             return out;
         } catch (e) {
             LogError(`LocalCacheManager.GetRunViewResults failed: ${e}`);
-            // Defensive: count every requested key as a miss and return null entries.
-            for (const fp of new Set(fingerprints)) {
+            for (const fp of eligible) {
                 this._stats.misses++;
                 out.set(fp, null);
             }
@@ -3806,15 +3874,16 @@ export class LocalCacheManager extends BaseSingleton<LocalCacheManager> {
 
         LogStatusEx({ message: `    🗑️ [Cache INVALIDATE] fingerprint="${fingerprint}"`, verboseOnly: true });
 
-        // Remove from entity→fingerprint index before removing the cache entry
-        this.removeFromEntityIndex(fingerprint);
-
-        try {
-            await this._storageProvider.Remove(fingerprint, CacheCategory.RunViewCache);
-            this.unregisterEntry(fingerprint);
-        } catch (e) {
-            LogError(`LocalCacheManager.InvalidateRunViewResult failed: ${e}`);
-        }
+        await this.withLocalFingerprintLock(fingerprint, async () => {
+            if (!this._storageProvider) return;
+            this.removeFromEntityIndex(fingerprint);
+            try {
+                await this._storageProvider.Remove(fingerprint, CacheCategory.RunViewCache);
+                this.unregisterEntry(fingerprint);
+            } catch (e) {
+                LogError(`LocalCacheManager.InvalidateRunViewResult failed: ${e}`);
+            }
+        });
     }
 
     /**
@@ -4004,7 +4073,8 @@ export class LocalCacheManager extends BaseSingleton<LocalCacheManager> {
         }
     }
 
-    private async withFingerprintLock<T>(fingerprint: string, fn: () => Promise<T>): Promise<T> {
+    /** Serializes local in-process operations on a single RunView fingerprint. */
+    private async withLocalFingerprintLock<T>(fingerprint: string, fn: () => Promise<T>): Promise<T> {
         const existing = this._fingerprintLocks.get(fingerprint) ?? Promise.resolve();
 
         let releaseLock: () => void;
@@ -4012,22 +4082,24 @@ export class LocalCacheManager extends BaseSingleton<LocalCacheManager> {
         this._fingerprintLocks.set(fingerprint, lockPromise);
 
         try {
-            await existing; // Wait for any previous operation on this fingerprint
-            // Another server may be rewriting the same shared entry right now; its write and ours
-            // would each start from the same old array, and the later SET would drop the other's
-            // row. A shared provider serializes the whole read-modify-write across processes.
+            await existing;
+            return await fn();
+        } finally {
+            releaseLock!();
+            if (this._fingerprintLocks.get(fingerprint) === lockPromise) {
+                this._fingerprintLocks.delete(fingerprint);
+            }
+        }
+    }
+
+    private async withFingerprintLock<T>(fingerprint: string, fn: () => Promise<T>): Promise<T> {
+        return this.withLocalFingerprintLock(fingerprint, async () => {
             const provider = this._storageProvider;
             if (provider?.WithKeyLock) {
                 return await provider.WithKeyLock(fingerprint, CacheCategory.RunViewCache, fn);
             }
             return await fn();
-        } finally {
-            releaseLock!();
-            // Clean up if we're the last in the chain
-            if (this._fingerprintLocks.get(fingerprint) === lockPromise) {
-                this._fingerprintLocks.delete(fingerprint);
-            }
-        }
+        });
     }
 
     /**
@@ -4465,15 +4537,18 @@ export class LocalCacheManager extends BaseSingleton<LocalCacheManager> {
 
         let removed = 0;
         for (const key of toRemove) {
-            try {
-                await this._storageProvider.Remove(key, CacheCategory.RunViewCache);
-                this._registry.delete(key);
-                this._lastVerifiedAt.delete(key);
-                this.removeFromEntityIndex(key);
-                removed++;
-            } catch (e) {
-                LogError(`LocalCacheManager.InvalidateEntityCaches failed for key ${key}: ${e}`);
-            }
+            await this.withLocalFingerprintLock(key, async () => {
+                if (!this._storageProvider) return;
+                try {
+                    await this._storageProvider.Remove(key, CacheCategory.RunViewCache);
+                    this._registry.delete(key);
+                    this._lastVerifiedAt.delete(key);
+                    this.removeFromEntityIndex(key);
+                    removed++;
+                } catch (e) {
+                    LogError(`LocalCacheManager.InvalidateEntityCaches failed for key ${key}: ${e}`);
+                }
+            });
         }
 
         // Rewriting the registry when nothing changed costs a full storage write per call.
@@ -4524,7 +4599,8 @@ export class LocalCacheManager extends BaseSingleton<LocalCacheManager> {
         queryName?: string,
         parameters?: Record<string, unknown>,
         connectionPrefix?: string,
-        categoryPath?: string
+        categoryPath?: string,
+        callerScope?: string
     ): string {
         const name = queryName?.trim() || 'Unknown';
         const id = queryId || '_';
@@ -4538,12 +4614,16 @@ export class LocalCacheManager extends BaseSingleton<LocalCacheManager> {
         // when absent/unresolvable, so uncategorized and runtime-created queries keep a stable key.
         const category = (categoryPath && categoryPath.trim()) ? categoryPath.trim().toLowerCase() : '_';
 
-        // Format: QueryName|QueryID|Category|Params[|Connection]
+        // Format: QueryName|QueryID|Category|Params[|Connection][|rls:<hash>]
         const parts = [name, id, category, params];
 
         // Only include connection if provided
         if (connection) {
             parts.push(connection);
+        }
+
+        if (callerScope && callerScope.trim().length > 0) {
+            parts.push(`rls:${this.HashSecuritySegment(callerScope.trim())}`);
         }
 
         return parts.join('|');
@@ -4949,19 +5029,8 @@ export class LocalCacheManager extends BaseSingleton<LocalCacheManager> {
         if (!this._storageProvider) return 0;
 
         const entries = this.GetEntriesByType(type);
-        const category = this.getCategoryForType(type);
-
         for (const entry of entries) {
-            try {
-                await this._storageProvider.Remove(entry.key, category);
-                if (entry.type === 'dataset') {
-                    await this._storageProvider.Remove(entry.key + '_date', category);
-                }
-                this._registry.delete(entry.key);
-                this._lastVerifiedAt.delete(entry.key);
-            } catch (e) {
-                LogError(`LocalCacheManager.ClearByType failed for key ${entry.key}: ${e}`);
-            }
+            await this.clearSlot(entry, 'ClearByType');
         }
 
         await this.persistRegistry();
@@ -4969,31 +5038,32 @@ export class LocalCacheManager extends BaseSingleton<LocalCacheManager> {
     }
 
     /**
-     * Clears all cache entries.
+     * Clears the slot of every cache entry registered when the call starts. A new slot stored while it runs is kept.
      *
      * @returns The number of entries cleared
      */
     public async ClearAll(): Promise<number> {
         if (!this._storageProvider) return 0;
 
-        const count = this._registry.size;
-        for (const entry of this._registry.values()) {
-            try {
-                const category = this.getCategoryForType(entry.type);
-                await this._storageProvider.Remove(entry.key, category);
-                if (entry.type === 'dataset') {
-                    await this._storageProvider.Remove(entry.key + '_date', category);
-                }
-            } catch (e) {
-                LogError(`LocalCacheManager.ClearAll failed for key ${entry.key}: ${e}`);
-            }
+        const entries = Array.from(this._registry.values());
+        const count = entries.length;
+        for (const entry of entries) {
+            await this.clearSlot(entry, 'ClearAll');
         }
 
-        this._registry.clear();
-        this._lastVerifiedAt.clear();
         this._stats = { hits: 0, misses: 0 };
         await this.persistRegistry();
         return count;
+    }
+
+    /** Removes the slot of `entry` for `caller`. A run-view slot that is being rewritten is removed after that. */
+    private async clearSlot(entry: CacheEntryInfo, caller: string): Promise<void> {
+        const remove = () => this.removeSlot(entry.key, entry.type);
+        try {
+            await (entry.type === 'runview' ? this.withLocalFingerprintLock(entry.key, remove) : remove());
+        } catch (e) {
+            LogError(`LocalCacheManager.${caller} failed for key ${entry.key}: ${e}`);
+        }
     }
 
     /**
@@ -5068,14 +5138,17 @@ export class LocalCacheManager extends BaseSingleton<LocalCacheManager> {
     }
 
     /**
-     * True when the registry must stay in this process: the storage is shared with other
-     * processes, so a persisted registry would be one key every server overwrites with its own
-     * view (and publishes to every peer on each write), and a booting server would adopt another
-     * server's accounting. Entries written by other processes are found through the provider's
+     * True when the registry must stay in this process: either the storage is shared across a
+     * multi-server fleet (`SharedAcrossProcesses`), or the provider explicitly requests a
+     * process/tab-local registry (`ProcessLocalRegistry`, e.g. browser tabs sharing IndexedDB
+     * through a SharedWorker without multi-server fleet semantics). Keeping the registry in
+     * memory prevents peers/tabs from overwriting one shared registry key with their own
+     * accounting. Entries written by other processes are found through the provider's
      * per-entity index instead ({@link resolveFingerprintsForEntity}).
      */
     private registryIsProcessLocalOnly(): boolean {
-        return this._storageProvider?.SharedAcrossProcesses === true;
+        return this._storageProvider?.SharedAcrossProcesses === true
+            || this._storageProvider?.ProcessLocalRegistry === true;
     }
 
     /**
@@ -5279,12 +5352,50 @@ export class LocalCacheManager extends BaseSingleton<LocalCacheManager> {
     }
 
     /**
+     * Removes one slot, unless its fingerprint lock is held: a slot that is being rewritten is left
+     * alone. Never waits for that lock, because evictions run inside work that can hold one.
+     *
+     * @returns true when the slot was removed
+     */
+    private async tryEvictSlot(key: string): Promise<boolean> {
+        if (this._fingerprintLocks.has(key)) return false;
+
+        return this.withLocalFingerprintLock(key, async () => {
+            const entry = this._registry.get(key);
+            if (!entry) return false;
+            try {
+                await this.removeSlot(key, entry.type);
+                return true;
+            } catch {
+                return false; // The caller continues with the next slot
+            }
+        });
+    }
+
+    /**
+     * Removes one slot from the store and from the registry. A store that runs during the removal takes no
+     * lock, so the entry it registers is kept: its data must stay reachable by invalidation.
+     */
+    private async removeSlot(key: string, type: CacheEntryType): Promise<void> {
+        if (!this._storageProvider) return;
+        const entry = this._registry.get(key);
+        const category = this.getCategoryForType(type);
+        await this._storageProvider.Remove(key, category);
+        if (type === 'dataset') {
+            await this._storageProvider.Remove(key + '_date', category);
+        }
+        if (this._registry.get(key) === entry) {
+            this.forgetRegistryEntry(key);
+        }
+    }
+
+    /**
      * Evicts entries based on the configured eviction policy.
      */
     private async evict(targetBytes: number): Promise<void> {
         if (!this._storageProvider) return;
 
-        const entries = this.GetAllEntries();
+        const entries = this.GetAllEntries().filter(e => !this._fingerprintLocks.has(e.key));
 
         // Sort by eviction policy
         switch (this._config.evictionPolicy) {
@@ -5313,22 +5424,7 @@ export class LocalCacheManager extends BaseSingleton<LocalCacheManager> {
         }
 
         for (const key of toDelete) {
-            try {
-                const entry = this._registry.get(key);
-                const category = this.getCategoryForType(entry?.type);
-                await this._storageProvider.Remove(key, category);
-                if (entry?.type === 'dataset') {
-                    await this._storageProvider.Remove(key + '_date', category);
-                }
-                // Clean up entity→fingerprint index for evicted entries
-                if (entry?.fingerprint) {
-                    this.removeFromEntityIndex(entry.fingerprint);
-                }
-                this._registry.delete(key);
-                this._lastVerifiedAt.delete(key);
-            } catch (e) {
-                // Continue evicting other entries
-            }
+            await this.tryEvictSlot(key);
         }
 
         await this.persistRegistry();
@@ -5375,15 +5471,8 @@ export class LocalCacheManager extends BaseSingleton<LocalCacheManager> {
 
         for (const entry of entries) {
             if (bytesToFree <= 0) break;
-            try {
-                const category = this.getCategoryForType(entry.type);
-                await this._storageProvider.Remove(entry.key, category);
-                this.removeFromEntityIndex(entry.key);
+            if (await this.tryEvictSlot(entry.key)) {
                 bytesToFree -= entry.sizeBytes;
-                this._registry.delete(entry.key);
-                this._lastVerifiedAt.delete(entry.key);
-            } catch {
-                // Continue evicting
             }
         }
 
@@ -5458,6 +5547,8 @@ export class LocalCacheManager extends BaseSingleton<LocalCacheManager> {
         const toForget: string[] = [];
 
         for (const [key, entry] of this._registry) {
+            // A slot that is being rewritten waits for the next sweep
+            if (this._fingerprintLocks.has(key)) continue;
             // TTL expiry check
             if (ttlMs > 0 && entry.cachedAt + ttlMs < now) {
                 toDelete.push(key);
@@ -5476,14 +5567,7 @@ export class LocalCacheManager extends BaseSingleton<LocalCacheManager> {
             }
 
             for (const key of toDelete) {
-                try {
-                    const entry = this._registry.get(key);
-                    const category = this.getCategoryForType(entry?.type);
-                    await this._storageProvider.Remove(key, category);
-                    this.forgetRegistryEntry(key);
-                } catch {
-                    // Continue
-                }
+                await this.tryEvictSlot(key);
             }
             for (const key of toForget) {
                 this.forgetRegistryEntry(key);

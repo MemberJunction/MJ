@@ -92,6 +92,17 @@ function anchorToJson(anchor: ArtifactSelectionAnchor): JSONObject {
   if (anchor.slideNumber !== undefined) out['slideNumber'] = anchor.slideNumber;
   if (anchor.slideId !== undefined) out['slideId'] = anchor.slideId;
   if (anchor.elementId !== undefined) out['elementId'] = anchor.elementId;
+  if (anchor.mediaKind !== undefined) out['mediaKind'] = anchor.mediaKind;
+  if (anchor.beatId !== undefined) out['beatId'] = anchor.beatId;
+  if (anchor.lineId !== undefined) out['lineId'] = anchor.lineId;
+  if (anchor.startOffsetTicks !== undefined) out['startOffsetTicks'] = anchor.startOffsetTicks;
+  if (anchor.endOffsetTicks !== undefined) out['endOffsetTicks'] = anchor.endOffsetTicks;
+  if (anchor.variantId !== undefined) out['variantId'] = anchor.variantId;
+  if (anchor.renditionId !== undefined) out['renditionId'] = anchor.renditionId;
+  if (anchor.regionX !== undefined) out['regionX'] = anchor.regionX;
+  if (anchor.regionY !== undefined) out['regionY'] = anchor.regionY;
+  if (anchor.regionWidth !== undefined) out['regionWidth'] = anchor.regionWidth;
+  if (anchor.regionHeight !== undefined) out['regionHeight'] = anchor.regionHeight;
   return out;
 }
 
@@ -99,6 +110,14 @@ function inferSelectionDomain(
   args: JSONObject,
   artifactTypeName?: string,
 ): ArtifactSelectionDomain {
+  if (
+    readString(args, 'beatId') ||
+    readString(args, 'variantId') ||
+    readNumber(args, 'startOffsetTicks') !== undefined ||
+    readNumber(args, 'regionX') !== undefined
+  ) {
+    return 'media';
+  }
   if (readString(args, 'sheet') || readString(args, 'range')) {
     return 'spreadsheet';
   }
@@ -107,6 +126,14 @@ function inferSelectionDomain(
     return t.includes('whiteboard') ? 'whiteboard' : 'slides';
   }
   const t = artifactTypeName?.trim().toLowerCase() ?? '';
+  if (
+    t === 'media' ||
+    t === 'image production' ||
+    t === 'video production' ||
+    t === 'audio production'
+  ) {
+    return 'media';
+  }
   if (t.includes('spreadsheet') || t.includes('excel')) return 'spreadsheet';
   if (t.includes('presentation') || t.includes('slide')) return 'slides';
   if (t.includes('whiteboard')) return 'whiteboard';
@@ -158,13 +185,19 @@ export class ArtifactWorkspaceChannel extends BaseRealtimeChannelClient<Realtime
     return [];
   }
 
+  /** `get_state` / `peek` inspect open workspace metadata without changing what the user sees. */
+  public override IsReadOnlyVerb(verbName: string): boolean {
+    const normalized = verbName.trim().toLowerCase();
+    return normalized === 'get_state' || normalized === 'peek';
+  }
+
   public override GetOnboardingDetails(): ChannelOnboardingDetails {
     return {
       Heading: 'Artifact Workspace',
       Description:
-        'Open and collaborate on live Docs, Spreadsheets, Slide Decks, and Whiteboards side-by-side with your co-agent.',
+        'Open and collaborate on live Docs, Spreadsheets, Slide Decks, Whiteboards, and Media Productions side-by-side with your co-agent.',
       Tips: [
-        'Agents automatically surface newly created or updated Docs, Sheets, and Slides here.',
+        'Agents automatically surface newly created or updated Docs, Sheets, Slides, and Media Productions here.',
         'You and the agent see active document focus and edits in real time.',
       ],
       IconClass: 'fa-solid fa-file-lines',
@@ -239,7 +272,7 @@ export class ArtifactWorkspaceChannel extends BaseRealtimeChannelClient<Realtime
       },
       {
         Name: 'navigate_to_anchor',
-        Description: 'Scrolls/focuses a specific worksheet range, slide number, heading, or block inside an open workspace artifact.',
+        Description: 'Scrolls/focuses a specific worksheet range, slide number, heading, block, media timeline beat, or image region inside an open workspace artifact.',
         ParametersSchema: {
           type: 'object',
           properties: {
@@ -250,6 +283,16 @@ export class ArtifactWorkspaceChannel extends BaseRealtimeChannelClient<Realtime
             elementId: { type: 'string', description: 'Target slide or whiteboard element ID.' },
             heading: { type: 'string', description: 'Target Markdown heading text.' },
             blockId: { type: 'string', description: 'Target block or section identifier.' },
+            beatId: { type: 'string', description: 'Target Media beat or chapter ID (TimelineRange).' },
+            lineId: { type: 'string', description: 'Optional Media narration line ID (TimelineRange).' },
+            startOffsetTicks: { type: 'number', description: 'Start offset within beat/line in ticks (1000 ticks = 1s).' },
+            endOffsetTicks: { type: 'number', description: 'End offset within beat/line in ticks.' },
+            variantId: { type: 'string', description: 'Target Image Production variant ID (ImageRegion).' },
+            renditionId: { type: 'string', description: 'Optional Media rendition ID (ImageRegion).' },
+            regionX: { type: 'number', description: 'Normalized X coordinate in [0..1] for ImageRegion.' },
+            regionY: { type: 'number', description: 'Normalized Y coordinate in [0..1] for ImageRegion.' },
+            regionWidth: { type: 'number', description: 'Optional normalized region width in [0..1].' },
+            regionHeight: { type: 'number', description: 'Optional normalized region height in [0..1].' },
             highlightMs: { type: 'number', description: 'Optional temporary highlight duration in milliseconds.' },
           },
           additionalProperties: false,
@@ -283,8 +326,9 @@ export class ArtifactWorkspaceChannel extends BaseRealtimeChannelClient<Realtime
       OwningPackage: '@memberjunction/ng-conversations',
       Instructions:
         'Shows collaborative Docs (Markdown Document), Spreadsheets (Excel Spreadsheet), Slide Decks (Presentation), ' +
-        'and Whiteboards beside the conversation. Open with artifactId, artifactVersionId, or name; use focus, refresh, ' +
-        'show_version, and close to manage workspace tabs. For Component artifacts, use InteractiveComponent instead.',
+        'Whiteboards, and Media Productions (Media, Image Production, Video Production, Audio Production) beside the conversation. ' +
+        'Open with artifactId, artifactVersionId, or name; use focus, refresh, show_version, and close to manage workspace tabs. ' +
+        'For Component artifacts, use InteractiveComponent instead.',
       Nouns: [
         {
           Name: 'artifacts',
@@ -889,7 +933,19 @@ export class ArtifactWorkspaceChannel extends BaseRealtimeChannelClient<Realtime
       const elementId = readString(args, 'elementId');
       const heading = readString(args, 'heading');
       const blockId = readString(args, 'blockId');
+      const beatId = readString(args, 'beatId');
+      const lineId = readString(args, 'lineId');
+      const startOffsetTicks = readNumber(args, 'startOffsetTicks');
+      const endOffsetTicks = readNumber(args, 'endOffsetTicks');
+      const variantId = readString(args, 'variantId');
+      const renditionId = readString(args, 'renditionId');
+      const regionX = readNumber(args, 'regionX');
+      const regionY = readNumber(args, 'regionY');
+      const regionWidth = readNumber(args, 'regionWidth');
+      const regionHeight = readNumber(args, 'regionHeight');
       const highlightMs = readNumber(args, 'highlightMs');
+      const isTimelineAnchor = Boolean(beatId || lineId || startOffsetTicks !== undefined);
+      const isImageAnchor = Boolean(variantId || renditionId || regionX !== undefined || regionY !== undefined);
       const anchor: ArtifactSelectionAnchor = {
         domain: inferSelectionDomain(args, record.ArtifactTypeName),
         ...(sheet ? { sheet } : {}),
@@ -898,18 +954,39 @@ export class ArtifactWorkspaceChannel extends BaseRealtimeChannelClient<Realtime
         ...(elementId ? { elementId } : {}),
         ...(heading ? { heading } : {}),
         ...(blockId ? { blockId } : {}),
+        ...(beatId ? { beatId } : {}),
+        ...(lineId ? { lineId } : {}),
+        ...(startOffsetTicks !== undefined ? { startOffsetTicks } : {}),
+        ...(endOffsetTicks !== undefined ? { endOffsetTicks } : {}),
+        ...(variantId ? { variantId } : {}),
+        ...(renditionId ? { renditionId } : {}),
+        ...(regionX !== undefined ? { regionX } : {}),
+        ...(regionY !== undefined ? { regionY } : {}),
+        ...(regionWidth !== undefined ? { regionWidth } : {}),
+        ...(regionHeight !== undefined ? { regionHeight } : {}),
       };
       this.Engine.SetActive(record.InstanceID);
       this.Engine.UpdateSelection(record.InstanceID, anchor);
       this.Engine.RequestNavigateToAnchor({
         InstanceID: record.InstanceID,
         ArtifactID: record.ArtifactID,
+        ...(isTimelineAnchor ? { AnchorType: 'TimelineRange' as const } : isImageAnchor ? { AnchorType: 'ImageRegion' as const } : {}),
         ...(sheet ? { Sheet: sheet } : {}),
         ...(range ? { Range: range } : {}),
         ...(slideNumber !== undefined ? { SlideNumber: slideNumber } : {}),
         ...(elementId ? { ElementID: elementId } : {}),
         ...(heading ? { Heading: heading } : {}),
         ...(blockId ? { BlockID: blockId } : {}),
+        ...(beatId ? { BeatID: beatId } : {}),
+        ...(lineId ? { LineID: lineId } : {}),
+        ...(startOffsetTicks !== undefined ? { StartOffsetTicks: startOffsetTicks } : {}),
+        ...(endOffsetTicks !== undefined ? { EndOffsetTicks: endOffsetTicks } : {}),
+        ...(variantId ? { VariantID: variantId } : {}),
+        ...(renditionId ? { RenditionID: renditionId } : {}),
+        ...(regionX !== undefined ? { RegionX: regionX } : {}),
+        ...(regionY !== undefined ? { RegionY: regionY } : {}),
+        ...(regionWidth !== undefined ? { RegionWidth: regionWidth } : {}),
+        ...(regionHeight !== undefined ? { RegionHeight: regionHeight } : {}),
         ...(highlightMs !== undefined ? { HighlightMs: highlightMs } : {}),
       });
       this.EmitChannelEvent(

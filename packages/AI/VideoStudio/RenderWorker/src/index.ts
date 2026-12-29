@@ -214,16 +214,19 @@ export {
 } from './audio/mixer.js';
 
 export {
+    ApplyPeakLimitingGain,
     BuildLoudnormFilter,
     CreateFfmpegRunner,
     DecodeAudioToPcm,
     DeinterleaveFloat32,
     DetectSilences,
+    EncodeStandaloneAudio,
     EncodeWavFloat32,
     MeasureDeliveredAudio,
     MeasureLoudnorm,
     MuxFinalAudio,
     type DeliveredAudioMeasurement,
+    type EncodeStandaloneAudioParams,
     type FfmpegRunner,
     type FfmpegRunResult,
     type MuxFinalAudioParams,
@@ -231,8 +234,35 @@ export {
 
 export {
     BuildAudioMeasurements,
+    ComputeShortfallPreGainDb,
     FinalizeRenderAudio,
     MIX_TAIL_PAD_SECONDS,
+    MixAudioPlanToWav,
+    NeedsLoudnessShortfallRecovery,
+    NormalizeAndEncodeAudio,
+    ShouldSelectRecoveredAudio,
     type FinalizeRenderAudioParams,
     type FinalizeRenderAudioResult,
+    type MixAudioPlanParams,
+    type MixAudioPlanResult,
+    type NormalizeAndEncodeAudioParams,
+    type NormalizeAndEncodeAudioResult,
+    type NormalizeAudioTargetMode,
 } from './audio/audio-pipeline.js';
+
+export {
+    AUDIO_BRIEFING_DEFAULT_LOUDNESS_LUFS,
+    AUDIO_BRIEFING_DEFAULT_PEAK_BINS,
+    AUDIO_BRIEFING_MAX_DURATION_SECONDS,
+    AudioBriefingRenderer,
+    BuildAudioBriefingWebVtt,
+    ComputeWaveformPeaks,
+    FormatAudioBriefingVttTimestamp,
+    RenderStandaloneAudioBriefing,
+    RenderStandaloneAudioBriefingInWorker,
+    MAX_CONCURRENT_AUDIO_BRIEFING_WORKERS,
+    ValidateAudioBriefingDuration,
+    type StandaloneAudioBriefingParams,
+    type StandaloneAudioBriefingResult,
+    type WaveformPeaksDocument,
+} from './audio/audio-briefing-pipeline.js';

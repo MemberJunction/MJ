@@ -12,16 +12,18 @@ import {
   MJArtifactVersionEntity,
   MJFileEntity,
   SpreadsheetEngine,
+  SYNTHESIS_TARGET_TYPE_NAME_MAP,
   XlsxOpenXmlAdapter,
 } from '@memberjunction/core-entities';
+import { NormalizeSynthesisTargetKindSafe } from './artifact-tools/media-tool-helpers';
 import { FileStorageEngine } from '@memberjunction/storage';
+import { FormatArtifactWorkspaceToolDocs, RenderArtifactWorkspaceToolDocs } from './helpers/agent-doc-templates';
 import { UserCache } from '@memberjunction/generic-database-provider';
 import { AIEngine } from '@memberjunction/aiengine';
 import { AIRerankerRunner } from '@memberjunction/ai-reranker';
 import {
   ArtifactJsonValue,
   ArtifactToolArgs,
-  ArtifactToolExecutionContext,
   ArtifactToolResult,
   BaseArtifactToolLibrary,
   GovernedRunArtifactSummary,
@@ -43,6 +45,8 @@ import {
   ResolvePresenceDomain,
   SetArtifactLiveMutationHook,
 } from './artifact-presence-locator';
+import { ExecuteOpenWorkflowDraftTool, MatchesArtifactId } from './artifact-tools/workflow-draft-tool-handler';
+import type { SlideDeckToolContext } from './artifact-tools/slide-deck-design-tools.helper';
 import { DecodeBinaryArtifactContent } from './artifact-tools/artifact-tool-helpers';
 import { GetPdfJsModule } from './artifact-tools/PDFToolLibrary';
 import {
@@ -92,6 +96,8 @@ export interface ArtifactToolManagerOptions {
   getRunTaint?: () => ActiveRunTaint | undefined;
   /** Out-of-band server flag confirming the human user acknowledged the RLS/FLS snapshot freeze warning (`B7`). */
   allowFreezeFromUserConfirmation?: boolean;
+  /** Optional cancellation signal propagated from the owning agent run to long-running artifact tools. */
+  cancellationToken?: AbortSignal;
 }
 
 /**
@@ -213,6 +219,7 @@ export class ArtifactToolManager {
   private agentName?: string;
   private workspaceEnabled = false;
   private allowFreezeFromUserConfirmation = false;
+  private cancellationToken?: AbortSignal;
   private touchedArtifacts: Map<string, GovernedRunArtifactSummary> = new Map();
   private enteredPresenceArtifactIds: Set<string> = new Set();
 
@@ -249,6 +256,7 @@ export class ArtifactToolManager {
     this.agentName = options?.agentName;
     this.workspaceEnabled = options?.workspaceEnabled ?? Boolean(options?.contextUser || inputArtifacts.length > 0);
     this.allowFreezeFromUserConfirmation = options?.allowFreezeFromUserConfirmation === true;
+    this.cancellationToken = options?.cancellationToken;
     for (const artifact of inputArtifacts) {
       this.RegisterArtifact(artifact);
     }
@@ -358,11 +366,9 @@ export class ArtifactToolManager {
     this.contextUser = undefined;
     this.provider = undefined;
     this.getAgentRun = undefined;
-    this.agentRunId = undefined;
-    this.agentName = undefined;
+    this.agentRunId = undefined; this.agentName = undefined; this.cancellationToken = undefined;
     this.workspaceEnabled = false;
-    this.touchedArtifacts.clear();
-    this.enteredPresenceArtifactIds.clear();
+    this.touchedArtifacts.clear(); this.enteredPresenceArtifactIds.clear();
   }
 
   /** Whether any artifacts are attached/registered in the session */
@@ -639,6 +645,7 @@ export class ArtifactToolManager {
       }
     }
     if (this.IsWorkspaceEnabled()) {
+      if (this.agentName === 'Agent Manager') names.add('create_workflow_draft');
       names.add('create_artifact');
       names.add('open_artifact');
       names.add('list_workspace_artifacts');
@@ -714,55 +721,13 @@ export class ArtifactToolManager {
 
   /** Markdown tool documentation grouped by artifact type and workspace capabilities */
   GetToolDocumentation(): string {
+    return this.IsWorkspaceEnabled() ? FormatArtifactWorkspaceToolDocs(this.artifacts.values()) : '';
+  }
+
+  /** Renders artifact tool documentation from metadata when loaded, falling back to {@link GetToolDocumentation}. */
+  async GetToolDocumentationAsync(contextUser?: UserInfo): Promise<string> {
     if (!this.IsWorkspaceEnabled()) return '';
-
-    // Collect unique type → library pairs
-    const typeLibraries = new Map<string, BaseArtifactToolLibrary>();
-    for (const entry of this.artifacts.values()) {
-      if (!typeLibraries.has(entry.typeName)) {
-        typeLibraries.set(entry.typeName, entry.library);
-      }
-    }
-
-    const sections: string[] = [];
-    for (const [typeName, library] of typeLibraries) {
-      const tools = library.GetToolList();
-      if (tools.length === 0) continue;
-
-      sections.push(`## ${typeName} Artifact Tools`);
-      for (const tool of tools) {
-        const schemaProps = tool.inputSchema.properties;
-        const propObj = schemaProps !== null && typeof schemaProps === 'object' && !Array.isArray(schemaProps)
-          ? (schemaProps as ArtifactToolArgs)
-          : {};
-        const params = Object.keys(propObj).join(', ');
-        sections.push(`- **${tool.name}**(artifactId${params ? ', ' + params : ''}) — ${tool.description}`);
-      }
-      sections.push(
-        `- **reload_artifact**(artifactId) — Reloads the latest persisted version of the artifact from the database to recover after a concurrent modification conflict.`,
-      );
-      sections.push('');
-    }
-
-    sections.push('## Workspace & Cross-Artifact Tools');
-    sections.push(
-      '- **create_artifact**(title, artifactType, description?, content?, sheetNames?, initialOperations?, collectionId?) — Creates and persists a new governed artifact (`"Excel Spreadsheet"`, `"Markdown Document"`, or `"Presentation"`), optionally applying an array of initial `{ tool, input }` domain operations atomically before saving v1 (or registers it in this session with its alpha ID `A`, `B`, ... so you can call domain tools like `upsert_live_table`, `write_cells`, `insert_block_after`, `add_slide`), and streams live edits to connected viewers.',
-    );
-    sections.push(
-      '- **open_artifact**(artifactId) — Opens an existing governed artifact by UUID (checking Read permission and hydrating from any active live collaboration room), registers it in this session, and returns its alpha ID plus available domain tools.',
-    );
-    sections.push(
-      '- **list_workspace_artifacts**(collectionId?, typeFilter?, search?) — Lists readable artifacts in the current workspace (and optionally inside a Collection) along with summaries and Spreadsheet ChartID/range references.',
-    );
-    sections.push(
-      '- **create_synthesized_artifact**(title, targetKind, goal?, sourceArtifactIds?, content?, description?, collectionId?, linkChartsAndRanges?) — Creates and persists a new synthesized governed artifact (`targetKind`: `"presentation"` | `"document"` | `"spreadsheet"`) from multiple source artifacts while enforcing permissions and stripping unauthorized references.',
-    );
-    sections.push(
-      '- **refresh_and_snapshot_artifact**(targetArtifactId, mode?, versionComment?, skipIfUnchanged?, forceRefreshFrozen?) — Refreshes live blocks and `=MJ.*` formulas under Edit permissions (`mode`: `"live_refresh"`; block freezing is disabled for agents and requires a direct human action in the UI), reconciles live collaboration state, preserves `.xlsx` File-mode binaries, and persists a new version when changed.',
-    );
-    sections.push('');
-
-    return sections.join('\n');
+    return (await RenderArtifactWorkspaceToolDocs(this.artifacts.values(), contextUser ?? this.contextUser ?? undefined)) ?? this.GetToolDocumentation();
   }
 
   /**
@@ -916,6 +881,7 @@ export class ArtifactToolManager {
   async ExecuteSingleToolCall(call: ArtifactToolCall): Promise<StoredToolResult> {
     const startedAt = Date.now();
 
+    if (call.tool === 'create_workflow_draft') return this.handleWorkflowDraft(call, startedAt);
     if (call.tool === 'create_artifact') {
       return this.handleCreateArtifactTool(call, startedAt);
     }
@@ -1136,7 +1102,7 @@ export class ArtifactToolManager {
       const ownerUserId = await this.resolveEntryOwnerUserId(targetEntry);
       // Wrap InvokeTool so any exception inside a handler becomes a structured
       // error result instead of propagating up to the agent loop.
-      const toolContext: ArtifactToolExecutionContext = {
+      const toolContext: SlideDeckToolContext = {
         contextUser: this.contextUser,
         actorUserId: this.contextUser?.ID,
         ownerUserId,
@@ -1147,6 +1113,8 @@ export class ArtifactToolManager {
         agentName: activeAgentNameForCall,
         resolveArtifactId: (idOrAlpha: string) => this.ResolveArtifactUuid(idOrAlpha),
         resolveVersionId: (idOrAlpha: string) => this.ResolveArtifactVersionUuid(idOrAlpha),
+        cancellationToken: this.cancellationToken,
+        ResolveChartRefs: (id, version) => this.resolveSlideChartRefs(id, version),
       };
       let result: ArtifactToolResult;
       try {
@@ -2773,6 +2741,22 @@ export class ArtifactToolManager {
     return { operations: ops.length > 0 ? ops : undefined };
   }
 
+  private async handleWorkflowDraft(call: ArtifactToolCall, startedAt: number): Promise<StoredToolResult> {
+    const out = await ExecuteOpenWorkflowDraftTool(call.input, {
+      WorkspaceEnabled: this.IsWorkspaceEnabled(),
+      ContextUser: this.contextUser,
+      Provider: this.provider,
+      AgentName: this.agentName,
+      AgentRunId: this.agentRunId ?? this.getAgentRun?.()?.ID,
+      InheritedTrust: this.resolveCreationTrust(),
+      FindExistingAlphaId: (id) => [...this.artifacts.values()].find((e) => MatchesArtifactId(e.artifactId, id))?.alphaId,
+      RegisterArtifact: (artifact) => this.RegisterArtifact(artifact),
+      GetAvailableToolNames: (alphaId) => this.artifacts.get(alphaId)?.library.GetToolList().map((t) => t.name),
+      RecordTouchedSummary: (summary) => this.recordTouchedArtifactSummary(summary),
+    });
+    return this.recordToolResult(call, startedAt, out.Result, out.Trust);
+  }
+
   private async handleCreateArtifactTool(
     call: ArtifactToolCall,
     startedAt: number,
@@ -2924,7 +2908,7 @@ export class ArtifactToolManager {
           op.tool,
           op.input ?? {},
           workingContent,
-          { artifactId: alphaId },
+          { artifactId: alphaId, cancellationToken: this.cancellationToken },
         );
         if (!opRes.success) {
           this.artifacts.delete(alphaId);
@@ -3128,6 +3112,19 @@ export class ArtifactToolManager {
     );
   }
 
+  /** Called lazily by the slide tool after validating read access to the target artifact. */
+  private async resolveSlideChartRefs(artifactId: string, versionId?: string | null) {
+    for (const entry of this.artifacts.values()) {
+      if (!UUIDsEqual(entry.artifactId, artifactId) || (versionId && !UUIDsEqual(entry.versionId, versionId))) continue;
+      const source = this.entryToSynthesisSourceInput(entry);
+      return ArtifactSynthesisEngine.Instance.ExtractSourceDigest(source).EmbeddedCharts;
+    }
+    // A pinned historical version must not be checked against the current workbook.
+    if (versionId) throw new Error('The pinned workbook chart catalog is unavailable.');
+    const { source } = await this.loadExternalReadableArtifact(artifactId);
+    return source ? ArtifactSynthesisEngine.Instance.ExtractSourceDigest(source).EmbeddedCharts : [];
+  }
+
   private entryToSynthesisSourceInput(entry: ArtifactEntry): ArtifactSynthesisSourceInput {
     return {
       ArtifactID: entry.artifactId || entry.alphaId,
@@ -3291,13 +3288,15 @@ export class ArtifactToolManager {
     startedAt: number,
   ): Promise<StoredToolResult> {
     const input = call.input ?? {};
-    const targetKind = ArtifactSynthesisEngine.Instance.NormalizeTargetKind(
-      typeof input['targetKind'] === 'string' ? input['targetKind'] : 'presentation',
-    );
+    const normalizedTarget = NormalizeSynthesisTargetKindSafe(input['targetKind']);
+    if (!normalizedTarget.TargetKind) {
+      return this.recordToolResult(call, startedAt, { success: false, data: null, errorMessage: normalizedTarget.ErrorMessage });
+    }
+    const targetKind = normalizedTarget.TargetKind;
     const title =
       typeof input['title'] === 'string' && input['title'].trim()
         ? input['title'].trim()
-        : `Synthesized ${targetKind === 'presentation' ? 'Presentation' : targetKind === 'spreadsheet' ? 'Spreadsheet' : 'Document'}`;
+        : `Synthesized ${SYNTHESIS_TARGET_TYPE_NAME_MAP[targetKind]}`;
     const goal = typeof input['goal'] === 'string' ? input['goal'].trim() : '';
     const customDescription =
       typeof input['description'] === 'string' && input['description'].trim()
@@ -3432,7 +3431,7 @@ export class ArtifactToolManager {
           RawOutput: rawContentStr,
           FallbackTitle: title,
           AllowedSourceArtifactIds: allowedIds,
-          AvailableChartRefs: availableCharts,
+          AvailableChartRefs: linkChartsAndRanges ? availableCharts : [],
         })
       : ArtifactSynthesisEngine.Instance.BuildDeterministicFallbackSynthesis(
           digests,

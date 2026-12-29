@@ -1,5 +1,6 @@
-import { describe, it, expect, beforeEach } from 'vitest';
-import type { EntityInfo } from '@memberjunction/core';
+import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
+import { RunView, type EntityInfo, type IMetadataProvider, type RunViewParams } from '@memberjunction/core';
+import type { MJEntityDocumentEntity } from '@memberjunction/core-entities';
 import { NormalizeUUID } from '@memberjunction/global';
 import {
   DEFAULT_CLUSTER_VIEW_CONFIG,
@@ -34,8 +35,28 @@ describe('toClusterViewConfig', () => {
   });
 
   it('preserves valid provided values', () => {
-    const cfg = ToClusterViewConfig({ algorithm: 'dbscan', k: 8, dimensions: 3, colorBy: 'entity', maxRecords: 1000, nameClusters: false });
-    expect(cfg).toEqual({ algorithm: 'dbscan', k: 8, dimensions: 3, colorBy: 'entity', maxRecords: 1000, nameClusters: false });
+    const cfg = ToClusterViewConfig({
+      algorithm: 'dbscan',
+      k: 8,
+      dimensions: 3,
+      colorBy: 'entity',
+      maxRecords: 1000,
+      nameClusters: false,
+      showConvexHulls: false,
+      showOutlierCallouts: false,
+      showSemanticLabels: false,
+    });
+    expect(cfg).toEqual({
+      algorithm: 'dbscan',
+      k: 8,
+      dimensions: 3,
+      colorBy: 'entity',
+      maxRecords: 1000,
+      nameClusters: false,
+      showConvexHulls: false,
+      showOutlierCallouts: false,
+      showSemanticLabels: false,
+    });
   });
 
   it('coerces invalid enum-ish values to safe defaults', () => {
@@ -74,5 +95,41 @@ describe('EntityDocumentAvailabilityEngine.HasVectorsForEntity', () => {
   it('matches UUIDs case-insensitively (SQL Server vs PostgreSQL casing)', () => {
     seedEntitiesWithVectors(['aaaaaaaa-0000-0000-0000-000000000001']);
     expect(EntityDocumentAvailabilityEngine.Instance.HasVectorsForEntity(entity('AAAAAAAA-0000-0000-0000-000000000001'))).toBe(true);
+  });
+});
+
+describe('EntityDocumentAvailabilityEngine — documents whose vectors cannot be fetched', () => {
+  const engine = EntityDocumentAvailabilityEngine.Instance;
+  const internals = engine as unknown as { _entityDocuments: Partial<MJEntityDocumentEntity>[] };
+  const provider = {} as IMetadataProvider;
+  const canonOnly = entity('E-CANON-ONLY');
+  const both = entity('E-BOTH');
+
+  beforeEach(() => {
+    internals._entityDocuments = [
+      { ID: 'DOC-CANON-1', EntityID: canonOnly.ID, VectorIndexID: null, VectorDatabaseID: null },
+      { ID: 'DOC-CANON-2', EntityID: both.ID, VectorIndexID: null, VectorDatabaseID: null },
+      { ID: 'DOC-SEARCH', EntityID: both.ID, VectorIndexID: 'INDEX-1', VectorDatabaseID: 'DB-1' },
+    ];
+    vi.spyOn(engine as unknown as { Load: () => Promise<void> }, 'Load').mockResolvedValue(undefined);
+    // Every probed document has stored vectors: Canon writes rows for its own documents too.
+    const runViews = async (params: RunViewParams[]) => params.map(() => ({ Success: true, Results: [{ ID: 'ERD' }] }));
+    vi.spyOn(RunView, 'FromMetadataProvider').mockReturnValue({ RunViews: runViews } as unknown as RunView);
+  });
+
+  afterEach(() => {
+    vi.restoreAllMocks();
+    internals._entityDocuments = [];
+  });
+
+  it('does not report vectors for an entity whose only document names no vector store', async () => {
+    await engine.Config(true, undefined, provider);
+    expect(engine.HasVectorsForEntity(canonOnly)).toBe(false);
+    expect(engine.HasVectorsForEntity(both)).toBe(true);
+  });
+
+  it('does not offer such a document as a source', () => {
+    expect(engine.GetActiveEntityDocumentsForEntity(canonOnly)).toEqual([]);
+    expect(engine.GetActiveEntityDocumentsForEntity(both).map(d => d.ID)).toEqual(['DOC-SEARCH']);
   });
 });

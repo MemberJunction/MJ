@@ -14,7 +14,18 @@ export * from './telemetry/TelemetrySchemaDsl';
 export * from './telemetry/RouteScrubber';
 export * from './telemetry/LocalTelemetrySignalBridge';
 export * from './telemetry/BaseTelemetrySink';
+export * from './telemetry/BlueCypressProductSink';
 export * from './telemetry/ShareLayerPackager';
+export * from './telemetry/BaseTelemetryPayloadProvider';
+export * from './telemetry/TelemetryConsentStore';
+export * from './telemetry/TelemetrySendRunner';
+export * from './telemetry/StoredPackageCheck';
+export * from './telemetry/TelemetryEndpoint';
+export * from './telemetry/TelemetrySystemUser';
+export * from './telemetry/TelemetryWatermarks';
+export * from './telemetry/TelemetryConsentStartup';
+export * from './telemetry/DatabaseTelemetrySendPorts';
+export * from './telemetry/TelemetrySchedulerStatus';
 export * from './otel/index';
 export * from './operations/index';
 

@@ -1,4 +1,5 @@
 import type { ILocalStorageProvider } from '@memberjunction/core';
+import { KernelStorageOperationError } from './SharedTabKernelProtocol';
 import type { SharedTabKernelClient } from './SharedTabKernelClient';
 
 /**
@@ -47,15 +48,26 @@ export class SharedTabKernelStorageProvider implements ILocalStorageProvider {
     }
 
     /**
-     * `true` while the SharedWorker kernel is active so `LocalCacheManager` keeps its
-     * per-tab eviction registry isolated.
+     * Reflects the fallback provider's cross-process fleet contract (`false` for browser
+     * IndexedDB / in-memory). The SharedWorker kernel is a local single-origin IDB proxy,
+     * NOT a multi-server Redis fleet — returning `true` here would enable rolling-deploy
+     * schema write-holds and disable local TTL expiry in `LocalCacheManager`.
      */
     public get SharedAcrossProcesses(): boolean {
+        return this._getFallbackProvider().SharedAcrossProcesses ?? false;
+    }
+
+    /**
+     * `true` while the SharedWorker kernel is active so `LocalCacheManager` keeps its
+     * per-tab eviction registry (`__MJ_CACHE_REGISTRY__`) isolated in memory without
+     * opting into multi-server Redis fleet semantics (`SharedAcrossProcesses`).
+     */
+    public get ProcessLocalRegistry(): boolean {
         const client = this._getKernelClient();
         if (client && (client.IsKernelConnected || client.Mode === 'connecting')) {
             return true;
         }
-        return this._getFallbackProvider().SharedAcrossProcesses ?? false;
+        return this._getFallbackProvider().ProcessLocalRegistry ?? false;
     }
 
     private async resolveActiveClient(): Promise<SharedTabKernelClient | null> {
@@ -114,8 +126,9 @@ export class SharedTabKernelStorageProvider implements ILocalStorageProvider {
             try {
                 await client.SendStorageRequest('set_item', { Key: key, Value: value, Category: category });
                 return;
-            } catch {
-                // Fall back on transient worker disconnect
+            } catch (error) {
+                // Replaying a rejected mutation outside the queue can undo a newer write.
+                if (error instanceof KernelStorageOperationError) throw error;
             }
         }
         await this._getFallbackProvider().SetItem<T>(key, value, category);
@@ -127,8 +140,9 @@ export class SharedTabKernelStorageProvider implements ILocalStorageProvider {
             try {
                 await client.SendStorageRequest('set_item', { Key: key, Value: value, Category: category });
                 return;
-            } catch {
-                // Fall back
+            } catch (error) {
+                // Replaying a rejected mutation outside the queue can undo a newer write.
+                if (error instanceof KernelStorageOperationError) throw error;
             }
         }
         const fallback = this._getFallbackProvider();
@@ -172,8 +186,9 @@ export class SharedTabKernelStorageProvider implements ILocalStorageProvider {
             try {
                 await client.SendStorageRequest('remove', { Key: key, Category: category });
                 return;
-            } catch {
-                // Fall back
+            } catch (error) {
+                // Replaying a rejected mutation outside the queue can undo a newer write.
+                if (error instanceof KernelStorageOperationError) throw error;
             }
         }
         await this._getFallbackProvider().Remove(key, category);
@@ -185,8 +200,9 @@ export class SharedTabKernelStorageProvider implements ILocalStorageProvider {
             try {
                 await client.SendStorageRequest('clear_category', { Category: category });
                 return;
-            } catch {
-                // Fall back
+            } catch (error) {
+                // Replaying a rejected mutation outside the queue can undo a newer write.
+                if (error instanceof KernelStorageOperationError) throw error;
             }
         }
         await this._getFallbackProvider().ClearCategory(category);

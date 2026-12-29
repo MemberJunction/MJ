@@ -1,5 +1,5 @@
 import crypto from 'node:crypto';
-import { IMetadataProvider, LogError, LogStatus, Metadata, RunView, UserInfo } from '@memberjunction/core';
+import { IMetadataProvider, IsUniqueViolation, LogError, LogStatus, Metadata, RunView, UserInfo } from '@memberjunction/core';
 import { BaseSingleton, EscapeSQLString } from '@memberjunction/global';
 import { MJAIBridgeAgentIdentityEntity, MJUserSettingEntity } from '@memberjunction/core-entities';
 import { UserCache } from '@memberjunction/generic-database-provider';
@@ -67,6 +67,11 @@ export interface InboundMailboxIngestionResult {
 
 const DEDUP_SETTING_PREFIX = 'cos.inbound-email.dedup.';
 
+/**
+ * True when the text of an error THROWN out of a save reads as a duplicate-key failure. A save that
+ * returns false reports one through `LatestResult.ConstraintViolation` (see `IsUniqueViolation`),
+ * because the provider gives `LatestResult` a caller-facing sentence, not the driver's text.
+ */
 function isDuplicateConstraintFailure(message: string): boolean {
     const lower = message.toLowerCase();
     return (
@@ -341,7 +346,7 @@ export class InboundUtilityMailboxIngestionService extends BaseSingleton<Inbound
 
             const saveErr = settingEntity.LatestResult?.CompleteMessage ?? '';
             if (
-                isDuplicateConstraintFailure(saveErr) ||
+                IsUniqueViolation(settingEntity.LatestResult) ||
                 (await this.existsDurableDedupRecord(ownerUser, settingKey, md))
             ) {
                 return 'duplicate';

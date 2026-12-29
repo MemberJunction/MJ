@@ -2,6 +2,7 @@ import {
     DatabaseProviderBase,
     IMetadataProvider,
     LogError,
+    Metadata,
     UserInfo,
     WellKnownUserSource,
 } from '@memberjunction/core';
@@ -55,9 +56,13 @@ export class DatabaseWellKnownUserSource extends WellKnownUserSource {
      * callers degrade rather than crash.
      */
     public override async GetSystemUser(provider: IMetadataProvider): Promise<UserInfo | null> {
+        // Many callers pass `new Metadata()`, a wrapper that delegates to the global provider. Taken
+        // as it is, it fails the check below and the caller silently keeps the restricted user (#7634).
+        const source = provider instanceof Metadata ? Metadata.Provider : provider; // global-provider-ok: a Metadata wrapper already delegates to this same global provider
+
         // Only a database provider can answer this; anything else (a Network provider that
         // somehow reached us in a hybrid process) has no connection to query.
-        if (!(provider instanceof DatabaseProviderBase)) {
+        if (!(source instanceof DatabaseProviderBase)) {
             return null;
         }
 
@@ -68,7 +73,7 @@ export class DatabaseWellKnownUserSource extends WellKnownUserSource {
             return cached;
         }
 
-        return this.querySystemUser(provider);
+        return this.querySystemUser(source);
     }
 
     /**
@@ -78,10 +83,24 @@ export class DatabaseWellKnownUserSource extends WellKnownUserSource {
     private async querySystemUser(provider: DatabaseProviderBase): Promise<UserInfo | null> {
         try {
             const schema = provider.MJCoreSchemaName;
+            // Bootstrap identity used strictly while loading the system user's own row/roles so
+            // cold-boot queries are explicitly stamped as System rather than unstamped or inheriting
+            // an unrelated ambient request user.
+            const bootstrapSystemUser = new UserInfo(provider, {
+                ID: SystemUserID,
+                Email: 'system@memberjunction.org',
+                Name: 'System',
+                UserRoles: [],
+            });
             const userSQL =
                 `SELECT * FROM ${provider.QuoteSchemaAndView(schema, 'vwUsers')} ` +
                 `WHERE ${provider.QuoteIdentifier('ID')} = ${provider.BuildParameterPlaceholder(0)}`;
-            const users = await provider.ExecuteSQL<Record<string, unknown>>(userSQL, [SystemUserID]);
+            const users = await provider.ExecuteSQL<Record<string, unknown>>(
+                userSQL,
+                [SystemUserID],
+                { description: 'DatabaseWellKnownUserSource.querySystemUser(vwUsers)', ignoreLogging: true },
+                bootstrapSystemUser
+            );
             if (!users || users.length === 0) {
                 return null; // no system user on this database — the caller decides how to degrade
             }
@@ -91,7 +110,12 @@ export class DatabaseWellKnownUserSource extends WellKnownUserSource {
             const rolesSQL =
                 `SELECT * FROM ${provider.QuoteSchemaAndView(schema, 'vwUserRoles')} ` +
                 `WHERE ${provider.QuoteIdentifier('UserID')} = ${provider.BuildParameterPlaceholder(0)}`;
-            const roles = await provider.ExecuteSQL<Record<string, unknown>>(rolesSQL, [SystemUserID]);
+            const roles = await provider.ExecuteSQL<Record<string, unknown>>(
+                rolesSQL,
+                [SystemUserID],
+                { description: 'DatabaseWellKnownUserSource.querySystemUser(vwUserRoles)', ignoreLogging: true },
+                bootstrapSystemUser
+            );
 
             // A fresh instance built from this provider's own rows. `UserInfo` holds no per-request
             // state — its constructor keeps the row data and roles and nothing else — so the warm

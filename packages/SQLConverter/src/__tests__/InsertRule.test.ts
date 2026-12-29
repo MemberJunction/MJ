@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest';
-import { InsertRule } from '../rules/InsertRule.js';
+import { FoldSchemaRegistrationLiterals, InsertRule } from '../rules/InsertRule.js';
 import { CreateConversionContext } from '../rules/types.js';
 
 const rule = new InsertRule();
@@ -395,5 +395,110 @@ describe('InsertRule — DELETE through a CTE inside a larger batch (issue #3166
     expect(out).toMatch(/^-- 1\. Remove duplicate memberships/);
     expect(out).toContain('DELETE FROM __mj."ListDetail" WHERE ctid IN (SELECT mj_ctid FROM "NumberedDupes" WHERE "RowNum" > 1);');
     expect(out).toContain(`UPDATE __mj."ListDetail" SET "Status" = 'Active'`);
+  });
+});
+
+describe('InsertRule — V202611271804 JSON_MODIFY / JSON_QUERY / ISJSON backfill UPDATE', () => {
+  it('transpiles the exact V202611271804 derived-agent SearchScopeAccess backfill UPDATE to valid PostgreSQL jsonb_set', () => {
+    const sql = [
+      'UPDATE a',
+      'SET a.[Configuration] = CASE',
+      "    WHEN a.[Configuration] IS NULL OR LTRIM(RTRIM(a.[Configuration])) = N''",
+      '        THEN N\'{"scope":{"searchScopeAccess":"None"}}\'',
+      '    WHEN ISJSON(a.[Configuration]) = 1',
+      "        AND JSON_VALUE(a.[Configuration], '$.scope.searchScopeAccess') IS NULL",
+      '        THEN JSON_MODIFY(',
+      '            CASE',
+      "                WHEN JSON_QUERY(a.[Configuration], '$.scope') IS NULL",
+      "                    THEN JSON_MODIFY(a.[Configuration], '$.scope', JSON_QUERY(N'{}'))",
+      '                ELSE a.[Configuration]',
+      '            END,',
+      "            '$.scope.searchScopeAccess',",
+      "            N'None'",
+      '        )',
+      '    ELSE a.[Configuration]',
+      'END',
+      'FROM [__mj].[AIAgent] a',
+      'WHERE a.[BaseAgentID] IS NOT NULL',
+      "  AND COALESCE(a.[InstantiationMode], N'None') = N'None'",
+      "  AND a.[SearchScopeAccess] = N'None';",
+    ].join('\n');
+
+    const out = convert(sql);
+
+    // Zero unconverted T-SQL JSON functions
+    expect(out).not.toMatch(/\bJSON_MODIFY\s*\(/i);
+    expect(out).not.toMatch(/\bJSON_QUERY\s*\(/i);
+    expect(out).not.toMatch(/\bJSON_VALUE\s*\(/i);
+    expect(out).not.toMatch(/\bISJSON\s*\(/i);
+
+    // Valid PostgreSQL UPDATE ... AS alias + jsonb_set + IS JSON + ::text CASE branch parity
+    expect(out).toContain('UPDATE __mj."AIAgent" AS a');
+    expect(out).toContain('("Configuration") IS JSON');
+    expect(out).toContain(`("Configuration")::jsonb #>> '{scope,searchScopeAccess}' IS NULL`);
+    expect(out).toContain(`("Configuration")::jsonb -> 'scope' IS NULL`);
+    expect(out).toContain(`jsonb_set(("Configuration")::jsonb, '{scope}', ('{}')::jsonb, true)::text`);
+    expect(out).toContain(`'{scope,searchScopeAccess}', to_jsonb('None'::text), true)::text`);
+    expect(out).toContain('WHERE a."BaseAgentID" IS NOT NULL');
+    expect(out).not.toContain('FROM __mj."AIAgent"');
+  });
+});
+
+describe('InsertRule — mixed-case Open App schema registration folding (#5567 item 6)', () => {
+  it('folds mixed-case Open App schema literals in Entity.SchemaName to lowercase', () => {
+    const sql =
+      "INSERT INTO [__mj].[Entity] ([ID], [Name], [SchemaName], [BaseTable]) VALUES ('1111', 'Common: People', '__mj_BizAppsCommon', 'Person'), ('2222', 'Common: Orgs', 'BizAppsCommon', 'Organization');";
+    const out = convert(sql);
+    expect(out).toContain("'__mj_bizappscommon'");
+    expect(out).toContain("'bizappscommon'");
+    expect(out).toContain("'Common: People'"); // Name column untouched
+    expect(out).toContain("'Person'"); // BaseTable column untouched
+  });
+
+  it('folds mixed-case Open App schema literals in SchemaInfo.Name to lowercase', () => {
+    const sql =
+      "INSERT INTO [__mj].[SchemaInfo] ([ID], [Name], [EntityNamePrefix]) VALUES ('1111', '__mj_BizAppsCommon', 'Common: ');";
+    const out = convert(sql);
+    expect(out).toContain("'__mj_bizappscommon'");
+    expect(out).toContain("'Common: '");
+  });
+
+  it('folds mixed-case schema literals in SchemaInfo.SchemaName INSERTs and WHERE/IF guards without mutating Entity.Name or unrelated tables (Opus R5 Med #14)', () => {
+    const insertSql =
+      "INSERT INTO [__mj].[SchemaInfo] ([ID], [SchemaName], [EntityNamePrefix]) VALUES ('1111', 'AppData', 'App: ');";
+    const insertOut = convert(insertSql);
+    expect(insertOut).toContain(`VALUES ('1111', 'appdata', 'App: ')`);
+
+    const guardedPg = [
+      `DO $$`,
+      `BEGIN`,
+      `  IF NOT EXISTS (SELECT 1 FROM __mj."SchemaInfo" WHERE "SchemaName" = 'AppData') THEN`,
+      `    INSERT INTO __mj."SchemaInfo" ("ID", "SchemaName") VALUES ('1111', 'AppData');`,
+      `  END IF;`,
+      `END $$;`,
+      `UPDATE __mj."Entity" SET "Description" = 'AppData' WHERE "SchemaName" = 'AppData' AND "Name" = 'AppData Records';`,
+      `SELECT 1 FROM app."CustomTable" WHERE "SchemaName" = 'AppData';`,
+    ].join('\n');
+    const folded = FoldSchemaRegistrationLiterals(guardedPg);
+    expect(folded).toContain(`FROM __mj."SchemaInfo" WHERE "SchemaName" = 'appdata'`);
+    expect(folded).toContain(`INSERT INTO __mj."SchemaInfo" ("ID", "SchemaName") VALUES ('1111', 'appdata')`);
+    expect(folded).toContain(`WHERE "SchemaName" = 'appdata' AND "Name" = 'AppData Records'`);
+    expect(folded).toContain(`SET "Description" = 'AppData'`);
+    // Unrelated table must NOT be rewritten
+    expect(folded).toContain(`FROM app."CustomTable" WHERE "SchemaName" = 'AppData'`);
+  });
+
+  it('preserves __mj, __mj_UDT, and Flyway placeholders untouched', () => {
+    const sql = [
+      "INSERT INTO [__mj].[Entity] ([ID], [Name], [SchemaName]) VALUES ('1', 'Core', '__mj');",
+      "INSERT INTO [__mj].[Entity] ([ID], [Name], [SchemaName]) VALUES ('2', 'UDT', '__mj_UDT');",
+      "INSERT INTO [${mjSchema}].[Entity] ([ID], [Name], [SchemaName]) VALUES ('3', 'Placeholder', '${flyway:defaultSchema}');",
+      "INSERT INTO [${mjSchema}].[SchemaInfo] ([ID], [Name]) VALUES ('4', '${mjSchema}');",
+    ].join('\n');
+    const out = convert(sql);
+    expect(out).toContain("'__mj'");
+    expect(out).toContain("'__mj_UDT'");
+    expect(out).toContain("'${flyway:defaultSchema}'");
+    expect(out).toContain("'${mjSchema}'");
   });
 });

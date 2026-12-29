@@ -491,7 +491,19 @@ export class SampleQueryGenerator {
       throw new Error(`Query planning failed: ${result.errorMessage || 'Unknown error'}`);
     }
 
-    return result.result.queries || [];
+    const rawQueries = result.result.queries || [];
+    return rawQueries.map((plan) => {
+      const legacyOrPascal = plan as QueryPlan & { RelatedQueryIds?: unknown };
+      const rawRelated = Array.isArray(plan.relatedQueryIds)
+        ? plan.relatedQueryIds
+        : Array.isArray(legacyOrPascal.RelatedQueryIds)
+          ? (legacyOrPascal.RelatedQueryIds as string[])
+          : [];
+      return {
+        ...plan,
+        relatedQueryIds: rawRelated,
+      };
+    });
   }
 
   /**
@@ -508,8 +520,9 @@ export class SampleQueryGenerator {
     const relatedTablesContext = relatedTables.map(t => this.convertToTableContext(t));
 
     // Find related query plans for alignment context
+    const planRelatedIds = queryPlan.relatedQueryIds ?? [];
     const relatedQueryPlans = allPlans.filter(p =>
-      queryPlan.RelatedQueryIds.includes(p.id) || p.RelatedQueryIds.includes(queryPlan.id)
+      planRelatedIds.includes(p.id) || (p.relatedQueryIds ?? []).includes(queryPlan.id)
     );
 
     const promptContext = {

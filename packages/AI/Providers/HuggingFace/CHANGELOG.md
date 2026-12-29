@@ -1,5 +1,78 @@
 # @memberjunction/ai-huggingface
 
+## 6.3.0-edge.7
+
+### Patch Changes
+
+- Updated dependencies [ca889af]
+- Updated dependencies [26782a4]
+- Updated dependencies [567e89a]
+- Updated dependencies [1e799b1]
+- Updated dependencies [19cfc3a]
+- Updated dependencies [6866395]
+- Updated dependencies [15b8d88]
+- Updated dependencies [f122ec3]
+  - @memberjunction/ai@6.3.0-edge.7
+  - @memberjunction/ai-openai@6.3.0-edge.7
+  - @memberjunction/global@6.3.0-edge.7
+
+## 6.3.0-edge.6
+
+### Patch Changes
+
+- Updated dependencies [e8f3172]
+- Updated dependencies [b183e15]
+- Updated dependencies [23a7a6c]
+- Updated dependencies [57a3e8c]
+- Updated dependencies [910f3e1]
+- Updated dependencies [b7aacb7]
+- Updated dependencies [83a7e6a]
+  - @memberjunction/ai@6.3.0-edge.6
+  - @memberjunction/ai-openai@6.3.0-edge.6
+  - @memberjunction/global@6.3.0-edge.6
+
+## 6.3.0-edge.5
+
+### Patch Changes
+
+- Updated dependencies [0d6674c]
+- Updated dependencies [7bb2acf]
+- Updated dependencies [30e7f45]
+- Updated dependencies [7ef1ce4]
+- Updated dependencies [7ba0ca6]
+  - @memberjunction/global@6.3.0-edge.5
+  - @memberjunction/ai@6.3.0-edge.5
+  - @memberjunction/ai-openai@6.3.0-edge.5
+
+## 6.3.0-edge.4
+
+### Minor Changes
+
+- 8d1a878: Revoke `SELECT` on `vwNotetakerSessions` from `cdp_Developer` and `cdp_Integration` again. The Live Call Agent migration's regenerated view had re-granted it, though metadata gives those roles no read access to `MJ: Notetaker Sessions`. Also pin the new `notetaker-live-call-agent` integration bundle in the check-registry coverage guard, and set `supportsTextOnlyOutput: false` on `HUGGINGFACE_REALTIME_PROFILE` (upstream `huggingface/speech-to-speech` ignores session-level `output_modalities`) with matching HuggingFace realtime capability tests.
+
+### Patch Changes
+
+- Updated dependencies [23f0b1d]
+- Updated dependencies [0a2afc0]
+- Updated dependencies [a116cdc]
+- Updated dependencies [8c7acb8]
+- Updated dependencies [590017c]
+  - @memberjunction/ai@6.3.0-edge.4
+  - @memberjunction/ai-openai@6.3.0-edge.4
+  - @memberjunction/global@6.3.0-edge.4
+
+## 6.3.0-edge.3
+
+### Patch Changes
+
+- Updated dependencies [00cb061]
+- Updated dependencies [746f69d]
+- Updated dependencies [1be3deb]
+- Updated dependencies [09041a8]
+  - @memberjunction/global@6.3.0-edge.3
+  - @memberjunction/ai@6.3.0-edge.3
+  - @memberjunction/ai-openai@6.3.0-edge.3
+
 ## 6.3.0-edge.2
 
 ### Patch Changes

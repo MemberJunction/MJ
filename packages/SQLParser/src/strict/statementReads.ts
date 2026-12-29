@@ -1,5 +1,5 @@
 import type { SQLParserDialect } from '@memberjunction/sql-dialect';
-import { LexSQL } from '../sqlLexer.js';
+import { IsKeyword, LexSQL, SignificantTokens } from '../sqlLexer.js';
 import type { StrictRelation, StrictStatementReads } from './strictTypes.js';
 
 /**
@@ -149,7 +149,13 @@ function addFromItems(walk: StatementWalk, from: unknown): void {
     const items: unknown[] = Array.isArray(from) ? from : from ? [from] : [];
     for (const item of items) {
         if (!item || typeof item !== 'object' || item === walk.Skip) continue;
-        const relation = relationOf(item as Record<string, unknown>, walk.Aliases);
+        const record = item as Record<string, unknown>;
+        const expr = record.expr && typeof record.expr === 'object' ? (record.expr as { type?: unknown; expr?: unknown }) : null;
+        if (expr?.type === 'tables' && Array.isArray(expr.expr)) {
+            addFromItems(walk, expr.expr);
+            continue;
+        }
+        const relation = relationOf(record, walk.Aliases);
         if (!relation) continue;
         const name = relation.TableName && !relation.SchemaName ? walk.Names.ReferenceName(relation.TableName) : null;
         relation.IsCTEReference = name !== null && (walk.InScope.get(name) ?? 0) > 0;
@@ -210,11 +216,23 @@ function cteNameRules(parser: ReadableParse, aliases: ReadonlyMap<string, string
  * does not, so its quoting comes from the SQL's tokens: a name with upper-case letters that the
  * SQL writes only quoted is exact, one it writes only unquoted folds to lower case, and one it
  * writes both ways, or not as a token at all, matches no CTE.
+ *
+ * Only tokens that can never be an unqualified relation reference are excluded: dot-qualified
+ * parts (`s."A"`, `"A".k`) and the token immediately after the `AS` keyword when `AS` is not
+ * itself dot-qualified (e.g. column alias `AS "A"` or table alias `FROM t AS "A"`). That keeps
+ * non-AS, non-qualified mentions failing closed so a missed table slot can never trust a real
+ * table as a CTE reference.
  */
 function postgresNameRules(parser: ReadableParse, aliases: ReadonlyMap<string, string> | null): CTENameRules {
     const quoted = new Set<string>();
     const bare = new Set<string>();
-    for (const token of LexSQL(parser.SQL, parser.Dialect)) {
+    const tokens = SignificantTokens(LexSQL(parser.SQL, parser.Dialect));
+    for (let i = 0; i < tokens.length; i++) {
+        const token = tokens[i];
+        const prev = tokens[i - 1];
+        const next = tokens[i + 1];
+        if (prev?.Kind === 'dot' || next?.Kind === 'dot') continue;
+        if (IsKeyword(prev, 'AS') && tokens[i - 2]?.Kind !== 'dot') continue;
         if (token.Kind === 'word') bare.add(token.Text);
         else if (token.Kind === 'identifier' && token.Text.startsWith('"')) quoted.add(token.Text.slice(1, -1).split('""').join('"'));
     }

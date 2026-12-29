@@ -30,10 +30,11 @@ import {
     OracleResult,
     SuiteFixtureContext
 } from '@memberjunction/testing-engine';
-import { DatabaseProviderBase, Metadata, ProviderType } from '@memberjunction/core';
+import { DatabaseProviderBase, Metadata, ProviderType, RLSSessionContext, StartupManager } from '@memberjunction/core';
 import type { UserInfo, IMetadataProvider } from '@memberjunction/core';
 import { SQLServerDataProvider, SQLServerProviderConfigData } from '@memberjunction/sqlserver-dataprovider';
-import { UserCache } from '@memberjunction/generic-database-provider';
+import { GenericDatabaseProvider, UserCache } from '@memberjunction/generic-database-provider';
+import { ArmRLSStampingCensus, IsRLSStampingCensusEnabled, type RLSStampingCensusScope } from './rls-census';
 import type sql from 'mssql';
 import {
     getActiveIntegrationStorage,
@@ -42,6 +43,7 @@ import {
     BootstrapIntegrationServer,
     serverProcessAlreadyClaimed
 } from './bootstrap';
+import { AssertIntegrationStartupSucceeded } from './bootstrap-shared';
 import { BootstrapIntegrationClient } from './bootstrap-client';
 import type { InstrumentedLocalStorageProvider } from './instrumented-cache';
 import type { IntegrationCheckContext, NamedCheck, RlsFixture } from './check';
@@ -84,6 +86,36 @@ const CLIENT_BUNDLES = new Set(['client-cache', 'rls-isolation-client', 'remote-
 const RLS_BUNDLES = new Set(['rls-isolation', 'rls-isolation-client']);
 /** Key under SuiteFixtureContext.Data where the discovered RLS fixture is stashed. */
 const RLS_FIXTURE_KEY = 'rlsFixture';
+
+/** Resolved `noTeardown` policy for an integration test run. */
+export interface NoTeardownResolution {
+    NoTeardown: boolean;
+    Reason?: string;
+}
+
+/**
+ * Determine whether `BundleLifecycle.Teardown` should be skipped for this run.
+ * Precedence: explicit `Configuration.noTeardown` boolean > `MJ_IT_NO_TEARDOWN=1` >
+ * `MJ_ESTATE_CERTIFICATION=1` (defaults `noTeardown = true` during estate certification).
+ */
+export function ResolveNoTeardown(
+    config?: Pick<IntegrationTestConfig, 'noTeardown'>,
+    env: NodeJS.ProcessEnv = process.env
+): NoTeardownResolution {
+    if (config?.noTeardown === true) {
+        return { NoTeardown: true, Reason: 'Configuration.noTeardown=true' };
+    }
+    if (config?.noTeardown === false) {
+        return { NoTeardown: false };
+    }
+    if (env.MJ_IT_NO_TEARDOWN === '1') {
+        return { NoTeardown: true, Reason: 'MJ_IT_NO_TEARDOWN=1' };
+    }
+    if (env.MJ_ESTATE_CERTIFICATION === '1') {
+        return { NoTeardown: true, Reason: 'MJ_ESTATE_CERTIFICATION=1' };
+    }
+    return { NoTeardown: false };
+}
 
 @RegisterClass(BaseTestDriver, 'IntegrationTestDriver')
 export class IntegrationTestDriver extends BaseTestDriver {
@@ -202,6 +234,8 @@ export class IntegrationTestDriver extends BaseTestDriver {
 
         const oracleResults: OracleResult[] = [];
         const outcomes: TestOutcome[] = []; // parallel array for the EMIT_OUTCOMES sidecar
+        const noTeardown = ResolveNoTeardown(config);
+        const skippedTeardownBundles: string[] = [];
         try {
             const checkCtx = await this.buildCheckContext(context, transport);
 
@@ -212,7 +246,7 @@ export class IntegrationTestDriver extends BaseTestDriver {
                     this.recordBudgetSkips(context, IntegrationCheckRegistry.Instance.GetBundle(sel.type), new Set(), oracleResults, outcomes);
                     continue;
                 }
-                await this.runBundle(context, checkCtx, sel.type, sel.config, transport, oracleResults, outcomes, isBudgetExhausted, markTimedOut, deadline);
+                await this.runBundle(context, checkCtx, sel.type, sel.config, transport, oracleResults, outcomes, isBudgetExhausted, markTimedOut, deadline, noTeardown, skippedTeardownBundles);
             }
         } catch (bootErr) {
             clearTimeout(timer);
@@ -241,7 +275,7 @@ export class IntegrationTestDriver extends BaseTestDriver {
         }
 
         // 5b) Assemble the DriverExecutionResult (counts mirror AgentEvalDriver).
-        return this.buildResult(context, startTime, oracleResults, isBudgetExhausted());
+        return this.buildResult(context, startTime, oracleResults, isBudgetExhausted(), noTeardown, skippedTeardownBundles);
     }
 
     /**
@@ -274,7 +308,9 @@ export class IntegrationTestDriver extends BaseTestDriver {
         outcomes: TestOutcome[],
         isTimedOut: () => boolean,
         markTimedOut: () => void,
-        deadline: number
+        deadline: number,
+        noTeardown: NoTeardownResolution,
+        skippedTeardownBundles: string[]
     ): Promise<void> {
         const bundle = IntegrationCheckRegistry.Instance.GetBundle(bundleType);
         if (bundle.length === 0) {
@@ -289,10 +325,16 @@ export class IntegrationTestDriver extends BaseTestDriver {
             return;
         }
 
-        // Expose the selector's opaque config bag to the bundle's checks (e.g. dataset-cache
-        // reads `datasetName`, aggregates-cache reads `entityName`). Set per-bundle since the
-        // check context is shared and reused across bundles within one Execute.
+        // Look up lifecycle early so fail-safe PreserveData reflects whether this bundle
+        // explicitly separates data cleanup (ResourceTeardown or SupportsPreserveData: true).
+        const lifecycle = IntegrationCheckRegistry.Instance.GetLifecycle(bundleType);
+        const supportsPreserveData = Boolean(
+            lifecycle && (lifecycle.ResourceTeardown || lifecycle.SupportsPreserveData === true)
+        );
+
+        // Expose the selector's opaque config bag and active data-preservation policy to the bundle.
         checkCtx.Config = selConfig as Record<string, unknown> | undefined;
+        checkCtx.PreserveData = noTeardown.NoTeardown && supportsPreserveData;
 
         // The rls-isolation bundles need the discovered two-user fixture (suite-scoped via
         // SetupSuite, or lazily discovered for the no-suite `mj test run` path).
@@ -314,16 +356,32 @@ export class IntegrationTestDriver extends BaseTestDriver {
         // context so far (lifecycle Setups publish their fixture handle up-front and append created
         // IDs as they go). A Setup failure short-circuits the bundle with one failing 'fixtures'
         // oracle and skips the checks — but never re-throws and never leaves the fixture orphaned.
-        const lifecycle = IntegrationCheckRegistry.Instance.GetLifecycle(bundleType);
         // This bundle's slice of the shared result arrays: the context and arrays are reused across
         // bundles, so "every outcome skipped" and "which checks reported" are judged on this slice.
         const firstOutcome = outcomes.length;
         const firstOracle = oracleResults.length;
         let setupFailed = false;
+        const censusScope: RLSStampingCensusScope | null =
+            IsRLSStampingCensusEnabled() &&
+            transport === 'server' &&
+            checkCtx.Provider instanceof GenericDatabaseProvider
+                ? ArmRLSStampingCensus(checkCtx.Provider)
+                : null;
+        const stampingActive =
+            censusScope !== null ||
+            (transport === 'server' &&
+                checkCtx.Provider instanceof GenericDatabaseProvider &&
+                checkCtx.Provider.EnableRLSSessionStamping);
+        const runWithEntryUser = async <R>(fn: () => Promise<R>): Promise<R> => {
+            if (stampingActive && checkCtx.User && !RLSSessionContext.Instance.GetAmbientUser()) {
+                return RLSSessionContext.Instance.RunWithUser(checkCtx.User, fn);
+            }
+            return fn();
+        };
         try {
             if (lifecycle) {
                 setupFailed = true;
-                await lifecycle.Setup(checkCtx);
+                await runWithEntryUser(() => lifecycle.Setup(checkCtx));
                 setupFailed = false;
             }
             for (const check of bundle) {
@@ -342,7 +400,9 @@ export class IntegrationTestDriver extends BaseTestDriver {
                         LIVE_MODEL_GATE_ALLOWANCE);
                     continue;
                 }
-                await this.runCheck(context, checkCtx, check.Id, check.Name, check.Fn, transport, oracleResults, outcomes, markTimedOut, deadline);
+                await runWithEntryUser(() =>
+                    this.runCheck(context, checkCtx, check.Id, check.Name, check.Fn, transport, oracleResults, outcomes, markTimedOut, deadline)
+                );
             }
 
             // A bundle whose every check was gated out ran NOTHING, and used to report PASS for it.
@@ -374,11 +434,75 @@ export class IntegrationTestDriver extends BaseTestDriver {
             this.logToTestRun(context, 'error', message);
         } finally {
             if (lifecycle) {
-                // Best-effort — a teardown failure must never mask a check result or leave TestRun 'Running'.
-                try {
-                    await lifecycle.Teardown(checkCtx);
-                } catch (tdErr) {
-                    this.logToTestRun(context, 'warn', `${bundleType} teardown warning: ${(tdErr as Error).message}`);
+                // When Setup throws partway, force full cleanup so half-built fixtures are never leaked.
+                if (setupFailed) {
+                    checkCtx.PreserveData = false;
+                }
+                // Non-data resource and state restoration (timers, LLM/API stubs, env vars,
+                // StartupManager mode, role/FLS resets, harnesses) MUST ALWAYS run — even in
+                // noTeardown mode when DB row deletion is skipped.
+                const hasResourceTeardown = Boolean(lifecycle.ResourceTeardown);
+                if (lifecycle.ResourceTeardown) {
+                    try {
+                        await lifecycle.ResourceTeardown(checkCtx);
+                    } catch (rtErr) {
+                        this.logToTestRun(context, 'warn', `${bundleType} resource teardown warning: ${(rtErr as Error).message}`);
+                    }
+                }
+                if (noTeardown.NoTeardown && supportsPreserveData && !setupFailed) {
+                    skippedTeardownBundles.push(bundleType);
+                    this.logToTestRun(
+                        context,
+                        'info',
+                        `${bundleType}: data teardown skipped (${noTeardown.Reason})${hasResourceTeardown ? '; resource teardown ran' : ''}`,
+                    );
+                    for (let i = firstOracle; i < oracleResults.length; i++) {
+                        const prevDetails = (oracleResults[i].details as Record<string, unknown> | undefined) ?? {};
+                        oracleResults[i].details = {
+                            ...prevDetails,
+                            teardownSkipped: true,
+                            teardownSkippedReason: noTeardown.Reason,
+                            ...(hasResourceTeardown ? { resourceTeardownRan: true } : {}),
+                        };
+                    }
+                } else {
+                    if (noTeardown.NoTeardown && supportsPreserveData && setupFailed) {
+                        this.logToTestRun(
+                            context,
+                            'info',
+                            `${bundleType}: running full Teardown despite noTeardown (${noTeardown.Reason}) because Setup failed`,
+                        );
+                    } else if (noTeardown.NoTeardown && !supportsPreserveData) {
+                        this.logToTestRun(
+                            context,
+                            'info',
+                            `${bundleType}: running combined Teardown despite noTeardown (${noTeardown.Reason}) — bundle does not declare ResourceTeardown or SupportsPreserveData`,
+                        );
+                    }
+                    // Best-effort — a teardown failure must never mask a check result or leave TestRun 'Running'.
+                    try {
+                        await lifecycle.Teardown(checkCtx);
+                    } catch (tdErr) {
+                        this.logToTestRun(context, 'warn', `${bundleType} teardown warning: ${(tdErr as Error).message}`);
+                    }
+                }
+            }
+            if (censusScope) {
+                const unstamped = censusScope.DrainUniqueLabels();
+                censusScope.Restore();
+                if (unstamped.length > 0) {
+                    const censusId = `${bundleType}.rls-stamping-census`;
+                    const censusMsg =
+                        `RLS Stamping Census FAILED in bundle '${bundleType}': ${unstamped.length} unstamped SQL caller label(s) observed: [${unstamped.join(', ')}]`;
+                    oracleResults.push({
+                        oracleType: censusId,
+                        passed: false,
+                        score: 0,
+                        message: censusMsg,
+                        details: { DurationMs: 0, UnstampedLabels: unstamped },
+                    });
+                    outcomes.push({ Name: censusId, Passed: false, DurationMs: 0, Error: censusMsg });
+                    this.logToTestRun(context, 'error', `✗ ${censusMsg}`);
                 }
             }
         }
@@ -528,6 +652,7 @@ export class IntegrationTestDriver extends BaseTestDriver {
             this.recordSkippedCheck(context, oracleResults, outcomes, id, name, budgetSkipReason(id), undefined);
             return;
         }
+        const perfStartIndex = checkCtx.PerfMetrics?.length ?? 0;
         let failure: string | undefined;
         let skipReason: string | undefined;
         try {
@@ -539,6 +664,10 @@ export class IntegrationTestDriver extends BaseTestDriver {
                 failure = (checkErr as Error).message;
             }
         }
+        const recordedPerfMetrics =
+            checkCtx.PerfMetrics && checkCtx.PerfMetrics.length > perfStartIndex
+                ? checkCtx.PerfMetrics.slice(perfStartIndex)
+                : undefined;
         const leftOpen = await this.rollBackLeftoverTransaction(context, checkCtx, id);
         if (leftOpen) {
             failure = failure ? `${failure}; ${leftOpen}` : leftOpen;
@@ -550,7 +679,16 @@ export class IntegrationTestDriver extends BaseTestDriver {
         }
         const durationMs = Date.now() - checkStart;
         if (failure !== undefined) {
-            oracleResults.push({ oracleType: id, passed: false, score: 0, message: failure, details: { DurationMs: durationMs } });
+            oracleResults.push({
+                oracleType: id,
+                passed: false,
+                score: 0,
+                message: failure,
+                details: {
+                    DurationMs: durationMs,
+                    ...(recordedPerfMetrics ? { PerfMetrics: recordedPerfMetrics } : {})
+                }
+            });
             outcomes.push({ Name: name, Passed: false, DurationMs: durationMs, Error: failure });
             this.logToTestRun(context, 'error', `✗ ${id}: ${failure}`);
             return;
@@ -560,7 +698,11 @@ export class IntegrationTestDriver extends BaseTestDriver {
             passed: true,
             score: 1,
             message: name,
-            details: { DurationMs: durationMs, runViewCacheSets: checkCtx.Storage.SetCount('RunViewCache') }
+            details: {
+                DurationMs: durationMs,
+                runViewCacheSets: checkCtx.Storage.SetCount('RunViewCache'),
+                ...(recordedPerfMetrics ? { PerfMetrics: recordedPerfMetrics } : {})
+            }
         });
         outcomes.push({ Name: name, Passed: true, DurationMs: durationMs });
         this.logToTestRun(context, 'info', `✓ ${id}`);
@@ -618,7 +760,8 @@ export class IntegrationTestDriver extends BaseTestDriver {
                 Provider: this.Provider,
                 Storage: client.Storage,
                 Pool: undefined,
-                Schema: process.env.MJ_CORE_SCHEMA ?? '__mj'
+                Schema: process.env.MJ_CORE_SCHEMA ?? '__mj',
+                PerfMetrics: []
             };
         }
 
@@ -664,12 +807,17 @@ export class IntegrationTestDriver extends BaseTestDriver {
                 `Server-transport bundles must be sequenced BEFORE all client-transport bundles in a ` +
                 `suite, or run in their own process. (issue #3251)`);
         }
+        // Flush any deferred @RegisterForStartup timers (e.g. ConversationsRuntime 5s, AIEngine 15s)
+        // before any check runs, so delayed background engine loads never pollute InstrumentedLocalStorageProvider.
+        const flushedDeferred = await StartupManager.Instance.FlushDeferredEngines();
+        AssertIntegrationStartupSucceeded('integration', null, flushedDeferred);
         return {
             User: context.contextUser,
             Provider: provider,
             Storage: storage,
             Pool: pool,
-            Schema: schema ?? (process.env.MJ_CORE_SCHEMA ?? '__mj')
+            Schema: schema ?? (process.env.MJ_CORE_SCHEMA ?? '__mj'),
+            PerfMetrics: []
         };
     }
 
@@ -683,7 +831,9 @@ export class IntegrationTestDriver extends BaseTestDriver {
         context: DriverExecutionContext,
         startTime: number,
         oracleResults: OracleResult[],
-        timedOut: boolean
+        timedOut: boolean,
+        noTeardown: NoTeardownResolution,
+        skippedTeardownBundles: readonly string[]
     ): DriverExecutionResult {
         const skipped = oracleResults.filter(r => (r.details as Record<string, unknown> | undefined)?.Skipped === true);
         const executed = oracleResults.filter(r => !skipped.includes(r));
@@ -709,6 +859,13 @@ export class IntegrationTestDriver extends BaseTestDriver {
             skippedChecks: skipped.length,
             durationMs: Date.now() - startTime
         };
+        if (skippedTeardownBundles.length > 0) {
+            result.actualOutput = {
+                teardownSkipped: true,
+                teardownSkippedReason: noTeardown.Reason,
+                teardownSkippedBundles: [...skippedTeardownBundles],
+            };
+        }
         if (timedOut) {
             result.errorMessage = `Integration run timed out after ${this.getEffectiveTimeout(context.test)}ms`;
         }

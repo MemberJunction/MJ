@@ -33,7 +33,15 @@ export class MJAIPromptRunFormComponent extends BaseFormComponent {
             { sectionKey: 'mJUserRoutineRuns', sectionName: 'User Routine Runs', isExpanded: false },
             { sectionKey: 'mJConversationCompactionRuns', sectionName: 'Conversation Compaction Runs', isExpanded: false },
             { sectionKey: 'mJRubricEvaluations', sectionName: 'Rubric Evaluations', isExpanded: false },
-            { sectionKey: 'mJFieldSuggestions', sectionName: 'Field Suggestions', isExpanded: false }
+            { sectionKey: 'mJFieldSuggestions', sectionName: 'Field Suggestions', isExpanded: false },
+            { sectionKey: 'mJAgentDecisionLogs', sectionName: 'Agent Decision Logs', isExpanded: false },
+            { sectionKey: 'mJNotetakerNotes', sectionName: 'Notetaker Notes', isExpanded: false },
+            { sectionKey: 'mJTranscriptionRuns', sectionName: 'Transcription Runs', isExpanded: false },
+            { sectionKey: 'mJGraphExtractionEvaluationItems', sectionName: 'Graph Extraction Evaluation Items', isExpanded: false },
+            { sectionKey: 'mJGraphContradictionSweepVerdicts', sectionName: 'Graph Contradiction Sweep Verdicts', isExpanded: false },
+            { sectionKey: 'mJSplitTestRunObservations', sectionName: 'Split Test Run Observations', isExpanded: false },
+            { sectionKey: 'mJSplitTestRunScores', sectionName: 'Split Test Run Scores', isExpanded: false },
+            { sectionKey: 'mJInboxThreads', sectionName: 'Inbox Threads', isExpanded: false }
         ]);
     }
 }

@@ -1,6 +1,6 @@
 import { CommunicationEngine, ProcessedMessageServer } from "@memberjunction/communication-engine";
-import { MJCommunicationProviderEntityExtended, Message, MessageRecipient, RenderAndSendParams, SendingEnvelope, SendV2Result } from "@memberjunction/communication-types";
-import { EntityInfo, IMetadataProvider, IRunViewProvider, LogStatus, Metadata, RunView, RunViewParams, RunViewResult, UserInfo } from "@memberjunction/core";
+import { MJCommunicationProviderEntityExtended, Message, MessageRecipient, RenderAndSendParams, SendingEnvelope, CommunicationSendResult } from "@memberjunction/communication-types";
+import { EntityInfo, FieldSecurityError, IMetadataProvider, IRunViewProvider, IsClientSafeRefusal, LogError, LogStatus, Metadata, RunView, RunViewParams, RunViewResult, UserInfo } from "@memberjunction/core";
 import { UUIDsEqual } from "@memberjunction/global";
 import { MJListDetailEntityType, MJListEntityType, MJTemplateEntityExtended, MJTemplateParamEntity } from "@memberjunction/core-entities";
 import { MJEntityCommunicationMessageTypeEntityExtended, EntityCommunicationParams, EntityCommunicationResult, EntityCommunicationResultItem, EntityCommunicationsEngineBase } from "@memberjunction/entity-communications-base";
@@ -70,17 +70,17 @@ export class EntityCommunicationsEngine extends EntityCommunicationsEngineBase {
             const entityMessageType = this.ResolveEntityMessageType(params);
             const records = await this.RunRecipientView(entityInfo, params.RunViewParams, contextUser, provider);
 
-            const optInV2 =
-                params.UseV2 === true ||
-                params.Message.ContextData?.['UseV2'] === true;
-            const usesV1OnlyFeatures = Boolean(
+            const useCompliancePipeline =
+                params.UseCompliancePipeline === true ||
+                params.Message.ContextData?.['UseCompliancePipeline'] === true;
+            const usesLegacyOnlyFeatures = Boolean(
                 params.Message.From ||
                 (params.Message.CCRecipients && params.Message.CCRecipients.length > 0) ||
                 (params.Message.BCCRecipients && params.Message.BCCRecipients.length > 0) ||
                 (params.Message.Subject && (params.Message.BodyTemplate || params.Message.HTMLBodyTemplate) && !params.Message.SubjectTemplate),
             );
-            if (optInV2 && !usesV1OnlyFeatures) {
-                return await this.runEntityCommunicationV2(params, entityInfo, entityMessageType, records, contextUser, provider);
+            if (useCompliancePipeline && !usesLegacyOnlyFeatures) {
+                return await this.runEntityCommunicationWithCompliancePipeline(params, entityInfo, entityMessageType, records, contextUser, provider);
             }
 
             const recipients = await this.PopulateRecipientContextData(entityInfo, entityMessageType, params.Message, records, contextUser, provider);
@@ -182,9 +182,18 @@ export class EntityCommunicationsEngine extends EntityCommunicationsEngineBase {
             Fields: entityInfo.Fields.map(f => f.Name),
             ResultType: 'simple'
         };
-        const result = await this.RunViewFor(provider).RunView<EntityCommunicationRecord>(rvParams, contextUser);
-        if (!result || !result.Success)
-            throw new Error(`Failed to run view ${runViewParams.ViewName ?? runViewParams.ViewID ?? entityInfo.Name}: ${result?.ErrorMessage}`);
+        const viewLabel = runViewParams.ViewName ?? runViewParams.ViewID ?? entityInfo.Name;
+        const result = await this.RunViewFor(provider).RunView<EntityCommunicationRecord>(rvParams, contextUser).catch((e: unknown) => {
+            if (e instanceof Error && e.name === FieldSecurityError.ErrorName) throw e;
+            LogError(`Failed to run view ${viewLabel}: ${e instanceof Error ? e.message : String(e)}`);
+            return null;
+        });
+        if (!result || !result.Success) {
+            // The provider's message stays in the server log: this result goes back to the caller.
+            if (result && IsClientSafeRefusal(result)) throw new Error(result.ErrorMessage);
+            if (result) LogError(`Failed to run view ${viewLabel}: ${result.ErrorMessage}`);
+            throw new Error(`Failed to run view ${viewLabel}. Details are in the server log.`);
+        }
         return this.StripDeniedReadFields(entityInfo, result.Results, contextUser);
     }
 
@@ -409,13 +418,13 @@ export class EntityCommunicationsEngine extends EntityCommunicationsEngineBase {
     }
 
     /**
-     * Routes V1 `RunEntityCommunication()` through the V2 pipeline, preserving V1's
+     * Routes `RunEntityCommunication()` through the compliance-gated send pipeline, preserving the
      * `EntityCommunicationResult` shape. The envelope uses the default sender (`IsDefault = 1`),
-     * `MessageClass = 'Operational'`, no preference, and the provider named in the V1 params.
+     * `MessageClass = 'Operational'`, no preference, and the provider named in `params`.
      * Messages without templates go straight to `CommunicationEngine.Send()`; templated messages go
      * through `TemplatedCommunicationService` with `AutoAppendComplianceFooter = true`.
      */
-    private async runEntityCommunicationV2(
+    private async runEntityCommunicationWithCompliancePipeline(
         params: EntityCommunicationParams,
         entityInfo: EntityInfo,
         entityMessageType: MJEntityCommunicationMessageTypeEntityExtended,
@@ -474,7 +483,7 @@ export class EntityCommunicationsEngine extends EntityCommunicationsEngineBase {
         );
 
         const envelope: SendingEnvelope = {
-            SenderID: undefined, // V2SendService defaults to IsDefault = 1
+            SenderID: undefined, // CommunicationSendService defaults to IsDefault = 1
             MessageClass: 'Operational',
             ChannelID: entityMessageType.BaseMessageTypeID,
             ProviderID: providerEntity?.ID,
@@ -505,7 +514,7 @@ export class EntityCommunicationsEngine extends EntityCommunicationsEngineBase {
                 },
                 contextUser,
             );
-            return this.MapV2SendResult(params, sendResult, skippedUnreadable);
+            return this.MapSendResult(params, sendResult, skippedUnreadable);
         }
 
         const renderParams: RenderAndSendParams = {
@@ -548,7 +557,7 @@ export class EntityCommunicationsEngine extends EntityCommunicationsEngineBase {
                     };
                 }),
             ];
-            // Mirror V1: a recipient whose message could not be built keeps its result item and its
+            // Mirror direct-send semantics: a recipient whose message could not be built keeps its result item and its
             // error, and fails the run; recipients that were skipped do not.
             const renderFailures = preview.Rendered.filter((r) => r.RenderError !== undefined);
             for (const r of renderFailures) {
@@ -574,18 +583,18 @@ export class EntityCommunicationsEngine extends EntityCommunicationsEngineBase {
             provider,
         );
 
-        return this.MapV2SendResult(params, sendResult, skippedUnreadable);
+        return this.MapSendResult(params, sendResult, skippedUnreadable);
     }
 
     /**
-     * Maps a V2 send result onto V1's `EntityCommunicationResult`, with V1's failure semantics:
+     * Maps a `CommunicationSendResult` onto `EntityCommunicationResult` with direct-send failure semantics:
      * `Blocked` and `Deferred` recipients are skipped; a `Failed` recipient keeps its result item,
      * adds its error to `ErrorMessage` and makes the whole result unsuccessful, as a failed send
      * does in `SendToRecipients`.
      */
-    protected MapV2SendResult(
+    protected MapSendResult(
         params: EntityCommunicationParams,
-        sendResult: SendV2Result,
+        sendResult: CommunicationSendResult,
         skippedUnreadable: EntityCommunicationResultItem[],
     ): EntityCommunicationResult {
         const results: EntityCommunicationResultItem[] = [...skippedUnreadable];
@@ -596,7 +605,7 @@ export class EntityCommunicationsEngine extends EntityCommunicationsEngineBase {
                 results.push({ RecipientData: { To: to, ContextData: {} }, Message: undefined, Skipped: true, SkipReason: o.Reason ?? o.Status });
                 continue;
             }
-            // 'Sent' and 'DryRun' are successes (a V1 dry run also reports a successful result with
+            // 'Sent' and 'DryRun' are successes (a direct dry run also reports a successful result with
             // its message); 'Failed', including 'OutcomeUnknown', is a failure.
             const msg = new ProcessedMessageServer(params.Message);
             msg.To = to ?? '';

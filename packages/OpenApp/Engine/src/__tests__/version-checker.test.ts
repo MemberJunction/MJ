@@ -10,6 +10,7 @@ import {
     CheckMJVersionCompatibility,
     CheckDependencyVersionCompatibility,
     CoerceToBaseVersion,
+    IsOnCompatibleMajorLine,
     IsValidUpgrade,
 } from '../dependency/version-checker.js';
 
@@ -247,5 +248,24 @@ describe('IsValidUpgrade', () => {
     it('should accept RC to release upgrade', () => {
         const result = IsValidUpgrade('1.0.0-rc.1', '1.0.0');
         expect(result.Compatible).toBe(true);
+    });
+});
+
+describe('IsOnCompatibleMajorLine', () => {
+    it('returns true when version shares the major line allowed by the range', () => {
+        expect(IsOnCompatibleMajorLine('6.2.0', '>=6.3.0 <7.0.0')).toBe(true);
+        expect(IsOnCompatibleMajorLine('6.3.0-edge.1', '>=6.3.0-edge.2 <7.0.0')).toBe(true);
+        expect(IsOnCompatibleMajorLine('2.0.0-next.0', '^2.1.0')).toBe(true);
+    });
+
+    it('returns false on cross-major mismatches', () => {
+        expect(IsOnCompatibleMajorLine('5.37.0', '>=6.0.0 <7.0.0')).toBe(false);
+        expect(IsOnCompatibleMajorLine('7.0.0-edge.0', '>=6.1.0 <7.0.0')).toBe(false);
+        expect(IsOnCompatibleMajorLine('1.9.0', '^2.0.0')).toBe(false);
+    });
+
+    it('returns false for invalid semver or invalid range', () => {
+        expect(IsOnCompatibleMajorLine('not-a-version', '^6.0.0')).toBe(false);
+        expect(IsOnCompatibleMajorLine('6.2.0', 'invalid-range!!')).toBe(false);
     });
 });

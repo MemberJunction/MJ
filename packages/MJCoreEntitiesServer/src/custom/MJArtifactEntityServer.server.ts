@@ -21,14 +21,17 @@ import {
     ArtifactDelegateContext,
     ArtifactPermissionEngine,
     BaseArtifactPermissionDelegate,
+    CheckRestrictedRenditionsWideningForBroadAudience,
+    CheckRestrictedRenditionsWideningForSingleGrantee,
     DelegatePermissionDecision,
     IArtifactPermissionDelegate,
     MJArtifactEntity,
     type MJUserViewEntity
 } from '@memberjunction/core-entities';
 import { UserCache } from '@memberjunction/generic-database-provider';
-import { EscapeSQLString, GetGlobalObjectStore, IsValidUUID, MJGlobal, NormalizeUUID, RegisterClass, UUIDsEqual } from '@memberjunction/global';
+import { GetGlobalObjectStore, IsValidUUID, MJGlobal, NormalizeUUID, RegisterClass, UUIDsEqual } from '@memberjunction/global';
 import {
+    ARTIFACTS_NATIVE_RLS_BYPASS_GATE,
     BuildSqlArtifactReadablePredicateAsync,
     CascadeDeleteArtifactGuestShareLinks,
     ConsumePreResolvedIdsForParams,
@@ -190,7 +193,8 @@ export const ArtifactPreRunViewHook: PreRunViewHook = async (
             CheckSingleIdReadable: async (prov, artifactId, user) => {
                 const perms = await ArtifactPermissionEngine.Instance.ResolvePermissions(prov, artifactId, user);
                 return perms.CanRead;
-            }
+            },
+            NativeRlsBypassGate: ARTIFACTS_NATIVE_RLS_BYPASS_GATE
         },
         contextUser,
         hookProvider
@@ -218,7 +222,8 @@ export const ArtifactPostRunViewHook: PostRunViewHook = async (
         getInternalArtifactQueryParamsSet(),
         getOriginalArtifactFieldsMap(),
         contextUser,
-        provider
+        provider,
+        ARTIFACTS_NATIVE_RLS_BYPASS_GATE
     );
     if (bypass) {
         sqlScopedSet.delete(params);
@@ -475,6 +480,43 @@ export class MJArtifactEntityServer extends MJArtifactEntity {
                     );
                 }
             }
+
+            // 4. On updates that transfer ownership or attach/re-point delegation on an existing artifact,
+            // enforce the Restricted-Data Entitlement Guard so restricted renditions cannot be widened via
+            // ownership transfer or polymorphic delegation without satisfying DataPolicyJSON.
+            if (wasSaved && provider && this.ID && IsValidUUID(this.ID)) {
+                if (userIdChanged && newUserId && IsValidUUID(newUserId)) {
+                    const transferGuard = await CheckRestrictedRenditionsWideningForSingleGrantee(
+                        provider,
+                        [this.ID],
+                        actor,
+                        newUserId
+                    );
+                    if (!transferGuard.Allowed) {
+                        return this.failResult(
+                            'update',
+                            transferGuard.Reason ??
+                                'Permission denied: caller is not entitled to transfer ownership of an artifact with restricted rendered output.'
+                        );
+                    }
+                }
+                if (newDelegateEntityId && newDelegateRecordId && (delegateEntityChanged || delegateRecordChanged)) {
+                    const delegateLabel = delegateEntityInfo?.Name ?? newDelegateEntityId;
+                    const delegateGuard = await CheckRestrictedRenditionsWideningForBroadAudience(
+                        provider,
+                        [this.ID],
+                        actor,
+                        `delegating artifact '${this.ID}' to ${delegateLabel} (${newDelegateRecordId})`
+                    );
+                    if (!delegateGuard.Allowed) {
+                        return this.failResult(
+                            'update',
+                            delegateGuard.Reason ??
+                                'Permission denied: caller is not entitled to delegate access for an artifact with restricted rendered output.'
+                        );
+                    }
+                }
+            }
         }
 
         const ok = await super.Save(options);
@@ -517,8 +559,9 @@ export class MJArtifactEntityServer extends MJArtifactEntity {
         if (id && IsValidUUID(id)) {
             const cascadeRes = await CascadeDeleteArtifactGuestShareLinks(
                 provider,
-                `ArtifactID='${EscapeSQLString(id)}'`,
-                actor
+                'ArtifactID=@artifactId',
+                actor,
+                { artifactId: id }
             );
             if (!cascadeRes.Success) {
                 return this.failResult(

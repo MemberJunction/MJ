@@ -1,0 +1,40 @@
+:host {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  width: 100%;
+  height: 100%;
+  min-width: 0;
+  min-height: 0;
+}
+
+.mj-ng-l1-host {
+  flex: 1 1 auto;
+  display: flex;
+  flex-direction: column;
+  width: 100%;
+  height: 100%;
+  min-width: 0;
+  min-height: 0;
+}
+
+.mj-ng-l1-loading {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  background: color-mix(in srgb, var(--mj-bg-surface) 78%, transparent);
+  color: var(--mj-text-secondary);
+  font-size: 13px;
+  z-index: 10;
+}
+
+.mj-ng-l1-spinner {
+  width: 16px;
+  height: 16px;
+  border: 2px solid var(--mj-border-default);
+  border-top-color: var(--mj-brand-primary);
+  border-radius: 50%;
+}

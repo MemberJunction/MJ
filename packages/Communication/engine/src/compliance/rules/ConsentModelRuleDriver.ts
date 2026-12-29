@@ -60,7 +60,7 @@ export class ConsentModelRuleDriver extends BaseComplianceRule<ConsentModelMerge
       return { Passed: true };
     }
 
-    if (ctx.PrincipalPreference?.State === 'Opted In') {
+    if (ctx.PrincipalPreference?.State === 'Opted In' || ctx.ExternalOptIn?.Satisfied === true) {
       return { Passed: true };
     }
 

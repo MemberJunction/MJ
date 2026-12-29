@@ -1,17 +1,24 @@
 import { Resolver, Mutation, Query, Arg, Ctx, ObjectType, Field, PubSub, PubSubEngine, Subscription, Root, ResolverFilterData, ID, Int } from 'type-graphql';
 import { AppContext, UserPayload } from '../types.js';
-import { DatabaseProviderBase, LogError, LogStatus, Metadata, RunView, UserInfo, IMetadataProvider, ServerOperationScopeManager } from '@memberjunction/core';
+import { DatabaseProviderBase, EntityPermissionType, LogError, LogStatus, Metadata, RunView, UserInfo, IMetadataProvider, ServerOperationScopeManager } from '@memberjunction/core';
+import { UserCache } from '@memberjunction/generic-database-provider';
 import { MJConversationDetailEntity, MJConversationDetailEntityExtended, MJConversationDetailAttachmentEntity, MJConversationDetailArtifactEntity, MJArtifactVersionEntity, MJAIAgentRequestEntity, ArtifactMetadataEngine, ArtifactPermissionEngine, ConversationEngine } from '@memberjunction/core-entities';
 import { RouteArtifact } from './artifact-routing.js';
 import {
     AgentRunner,
     ArtifactToolManager,
     CanAgentOwnSubAgentConsults,
+    ClientToolOwnersMatch,
+    ClientToolRequestManager,
     DecisionDiscoveryCatalog,
     DecisionDiscoveryRunnableAgents,
+    FormatUserFacingPauseMessage,
     HostAllowedAgentIDs,
     KeepHostAllowedAgents,
     LoadOpenSubAgentConsults,
+    ResolveClientToolOwnerKey,
+    HandleActionableCommandHeadless,
+    LoadRequestBindingCommandHandler,
 } from '@memberjunction/ai-agents';
 import {
     AttachmentData,
@@ -19,10 +26,13 @@ import {
     ConversationUtility,
     EDGE_PRE_DISCOVERY_DATA_KEY,
     ExecuteAgentResult,
+    type FormResponseContent,
     MJAIAgentEntityExtended,
     MJAIAgentRunEntityExtended,
     SanitizeEdgePreDiscoveryHint,
     BuildTaskGraphStartDebug,
+    ParseActionableCommands,
+    SerializeActionableCommands,
 } from '@memberjunction/ai-core-plus';
 import { AIEngine } from '@memberjunction/aiengine';
 import { ChatMessage, ChatMessageContent } from '@memberjunction/ai';
@@ -51,6 +61,9 @@ import { NotificationEngine } from '@memberjunction/notifications';
  * pre-existing per-call MAX_INLINE_ARTIFACT_CHARS / maxInlineChars constants.
  */
 const INLINE_SIZE_CAP = 100 * 1024;
+
+const UNLINKED_FEEDBACK_STATUS_FILTER =
+    "(Status='Requested' OR (Status IN ('Approved','Rejected','Responded') AND ResponseSource='Conversation' AND ResumingAgentRunID IS NULL))";
 
 /** Progress metadata is an untyped bag. A run is an object that carries an ID field. */
 function isAgentRunEntity(value: unknown): value is MJAIAgentRunEntityExtended {
@@ -81,6 +94,21 @@ export class AIAgentRunResult {
 
     @Field()
     result: string; // JSON serialized ExecuteAgentResult with scalars only — case-violation-ok-legacy-back-compat: the property name is the GraphQL schema field name — renaming it breaks every client query
+
+    @Field({ nullable: true })
+    actionableCommandsJSON?: string; // JSON serialized ActionableCommand[] for direct headless GraphQL consumers — case-violation-ok-legacy-back-compat: GraphQL schema field name matches camelCase convention on AIAgentRunResult
+}
+
+@ObjectType()
+export class HandleActionableCommandResult {
+    @Field()
+    success: boolean;  // case-violation-ok-legacy-back-compat: GraphQL schema field name
+
+    @Field({ nullable: true })
+    message?: string;  // case-violation-ok-legacy-back-compat: GraphQL schema field name
+
+    @Field({ nullable: true })
+    dataJSON?: string;  // case-violation-ok-legacy-back-compat: GraphQL schema field name
 }
 
 @ObjectType()
@@ -236,6 +264,12 @@ export class RunAIAgentResolver extends ResolverBase {
             // GetAll() for the full serialized object including extended properties, projected for
             // the recipient: the run comes from the agent engine, not from a load bound to them
             sanitized.agentRun = ProjectEntityObjectForCaller(result.agentRun, recipient);
+            // Keep raw runaway-governance telemetry (e.g. `Progress Stalled (score=...)`) in DB/logs
+            // while sending the friendly plain-English message to live chat clients so they never
+            // render or overwrite ConversationDetail.Message with raw diagnostic metrics.
+            if (sanitized.agentRun && (result.paused || result.agentRun.Status === 'Paused')) {
+                sanitized.agentRun.Message = FormatUserFacingPauseMessage(result);
+            }
         }
         else {
             // shouldn't ever get here
@@ -453,6 +487,9 @@ export class RunAIAgentResolver extends ResolverBase {
                 conversationMessages: [...parsedMessages],
                 payload: payload ? SafeJSONParse(payload) : undefined,
                 contextUser: currentUser,
+                // A widget guest runs as the system user, but its client-tool session stays owned by the guest.
+                // Server-only — never populated from client input (matches PushStatusResolver's StatusUpdateOwnerID).
+                clientToolOwnerUser: userPayload.ElevatedFrom ?? userPayload.userRecord,
                 sessionID: sessionId,
                 onProgress: (progress: Parameters<AgentRunStatusPublisher['OnProgress']>[0]) => {
                     const fromEvent = progress.metadata?.agentRun;
@@ -512,7 +549,9 @@ export class RunAIAgentResolver extends ResolverBase {
                 currentUser,
                 pubSub,
                 userPayload,
-                p
+                p,
+                agentEntity.ID,
+                conversationBranchId ?? null
             );
 
             let handoffPublishedFinal = false;
@@ -614,11 +653,15 @@ export class RunAIAgentResolver extends ResolverBase {
                 LogError(`AI Agent run failed for ${agentEntity.Name}: ${result.agentRun?.ErrorMessage}`);
             }
 
+            const actionableCommandsJSON =
+                SerializeActionableCommands(result.actionableCommands) ?? undefined;
+
             return {
                 success: result.success,
                 errorMessage: result.agentRun?.ErrorMessage || undefined,
                 executionTimeMs: executionTime,
-                result: returnResult
+                result: returnResult,
+                actionableCommandsJSON,
             };
 
         } catch (error) {
@@ -658,11 +701,9 @@ export class RunAIAgentResolver extends ResolverBase {
     }
 
     /**
-     * LATENCY OPTIMIZATION (Opt #6): Runs the three independent post-execution notification/sync
-     * operations in parallel via `Promise.all` (shared by the initial run and each handoff hop):
-     * 1. `syncFeedbackRequestFromConversation` — links a prior Chat-step feedback request to the new run.
-     * 2. `sendFeedbackRequestNotification` — sends an in-app/email/SMS notification when paused for human input.
-     * 3. `createCompletionNotification` — sends an in-app/email/SMS notification when an artifact was created.
+     * Sync a prior request in parallel with at most one notification for this run or handoff hop.
+     * A draft artifact may be available while the agent still needs an answer or is handing
+     * work to another agent. Only the final result can announce completion.
      */
     private async runPostExecutionNotifications(
         result: ExecuteAgentResult,
@@ -675,25 +716,40 @@ export class RunAIAgentResolver extends ResolverBase {
         currentUser: UserInfo,
         pubSub: PubSubEngine,
         userPayload: UserPayload,
-        provider: IMetadataProvider
+        provider: IMetadataProvider,
+        conversationAgentId?: string,
+        conversationBranchId?: string | null
     ): Promise<void> {
         const postExecutionOps: Promise<void>[] = [];
 
-        if (lastRunId && result.agentRun?.ID) {
-            postExecutionOps.push(
-                this.syncFeedbackRequestFromConversation(lastRunId, result.agentRun.ID, userMessage, currentUser, provider)
-            );
+        if (result.agentRun?.ID) {
+            if (lastRunId) {
+                postExecutionOps.push(
+                    this.syncFeedbackRequestFromConversation(lastRunId, result.agentRun.ID, userMessage, currentUser, provider)
+                );
+            } else if (conversationId && conversationAgentId) {
+                postExecutionOps.push(
+                    this.syncFeedbackRequestForUnchainedConversationTurn(
+                        conversationId,
+                        conversationAgentId,
+                        conversationBranchId ?? null,
+                        result.agentRun.ID,
+                        userMessage,
+                        currentUser,
+                        provider
+                    )
+                );
+            }
         }
 
         if (result.feedbackRequestId) {
             postExecutionOps.push(
                 this.sendFeedbackRequestNotification(result, currentUser, pubSub, userPayload)
             );
-        }
-
-        if (
+        } else if (
             createNotification
             && result.success
+            && !result.handoff
             && artifactInfo
             && artifactInfo.artifactId
             && artifactInfo.versionId
@@ -895,6 +951,18 @@ export class RunAIAgentResolver extends ResolverBase {
         /** User-requested skill IDs — symmetric with the other run mutations. */
         @Arg('requestedSkillIDs', () => [String], { nullable: true }) requestedSkillIDs?: string[]
     ): Promise<AIAgentRunResult> {
+        const existingSessionOwner = ClientToolRequestManager.Instance.GetSessionOwner(sessionId);
+        const callerOwnerKey = ResolveClientToolOwnerKey(userPayload?.ElevatedFrom ?? userPayload?.userRecord);
+        if (existingSessionOwner && (!callerOwnerKey || !ClientToolOwnersMatch(existingSessionOwner, callerOwnerKey))) {
+            LogError(`RunAIAgentSystemUser: rejected sessionId "${sessionId}" — owned by another user`);
+            const errorMessage = 'Not authorized: session is owned by another user';
+            return {
+                success: false,
+                errorMessage,
+                executionTimeMs: 0,
+                result: JSON.stringify({ success: false, errorMessage }),
+            };
+        }
         const p = GetReadWriteProvider(providers);
         // @RequireSystemUser admits only the system user, whom the rule trusts; it is still asked, so every
         // resolver entry that takes a client's data decides the same way.
@@ -945,8 +1013,8 @@ export class RunAIAgentResolver extends ResolverBase {
         conversationId: string,
         conversationDetailId: string,
         contextUser: UserInfo,
-        pubSub: PubSubEngine,
-        userPayload: UserPayload
+        _pubSub: PubSubEngine,
+        _userPayload: UserPayload
     ): Promise<void> {
         try {
             // Get agent info for notification message
@@ -994,19 +1062,9 @@ export class RunAIAgentResolver extends ResolverBase {
                 if (result.deliveryChannels.sms) channels.push('SMS');
                 const channelList = channels.length > 0 ? channels.join(', ') : 'None';
                 LogStatus(`📬 Notification sent via ${channelList} (ID: ${result.inAppNotificationId})`);
-
-                // Publish real-time notification event so client updates immediately
-                // NOTE (B49): normalized from a malformed no-sessionId payload
-                this.PublishStatusUpdate(pubSub, userPayload.sessionId, JSON.stringify({
-                    type: 'notification',
-                    notificationId: result.inAppNotificationId,
-                    action: 'create',
-                    title: `${agentName} completed your request`,
-                    message: message,
-                    conversationId: conversationId
-                }), userPayload);
-
-                LogStatus(`📡 Published notification event to client`);
+                // Real-time PUSH_STATUS_UPDATES fan-out to all open tabs of the recipient user
+                // is emitted centrally by UserNotificationPushBridge when the MJ: User Notifications
+                // entity is created — no duplicate single-tab publish needed here.
             } else if (!result.success) {
                 LogError(`Notification failed: ${result.errors?.join(', ')}`);
             }
@@ -1101,36 +1159,141 @@ export class RunAIAgentResolver extends ResolverBase {
                 // Not a workflow step's request (OriginatingTaskID): the graph's own run is its provenance, so a
                 // follow-up message to that run is not an answer to it. A person answers a workflow step on purpose,
                 // through the request itself; resumption and AgentWake skip those requests the same way.
-                ExtraFilter: `OriginatingAgentRunID='${EscapeSQLString(trimmedLastRunId)}' AND Status='Requested' AND OriginatingTaskID IS NULL`,
+                // Also match inline-chat responses that already persisted Status + ResponseSource='Conversation'
+                // prior to emitting the follow-up message so ResumingAgentRunID still gets linked cleanly.
+                ExtraFilter: `OriginatingAgentRunID='${EscapeSQLString(trimmedLastRunId)}' AND OriginatingTaskID IS NULL AND ${UNLINKED_FEEDBACK_STATUS_FILTER}`,
                 MaxRows: 1,
                 SkipTotalRowCount: true,
                 ResultType: 'entity_object'
             }, contextUser);
 
-            if (!result.Success || !result.Results || result.Results.length === 0) {
-                return; // No pending request for this run — normal for non-Chat continuations
+            if (!result?.Success || !result.Results || result.Results.length === 0) {
+                return; // No pending or unlinked conversation-answered request for this run
             }
 
-            const request = result.Results[0];
-            request.Status = 'Responded';
-            request.RespondedAt = new Date();
-            request.ResponseByUserID = contextUser.ID;
-            request.ResumingAgentRunID = newRunId;
-            if (userMessage) {
-                request.Response = userMessage;
-            }
-
-            // The user's own reply, made through this request: saved as their client request, so the server
-            // records them as the responder (`MJAIAgentRequestEntityServer`), as it does for a CRUD save.
-            const saved = await ServerOperationScopeManager.Instance.RunInClientCrudBoundary(() => request.Save());
-            if (saved) {
-                LogStatus(`📋 Synced feedback request ${request.ID} → Responded (via conversation)`);
-            } else {
-                LogError(`Failed to save feedback request sync for ${request.ID}`);
-            }
+            await this.saveFeedbackRequestSync(result.Results[0], newRunId, userMessage, contextUser);
         } catch (error) {
             // Don't let sync failure break the agent execution
             LogError(`Error syncing feedback request: ${(error as Error).message}`);
+        }
+    }
+
+    /**
+     * Links `ResumingAgentRunID` (and syncs status if still `Requested`) on unchained
+     * `FinalStep === 'Chat'` conversation turns where `lastRunId` is intentionally unset.
+     */
+    private async syncFeedbackRequestForUnchainedConversationTurn(
+        conversationId: string,
+        agentId: string,
+        branchId: string | null,
+        newRunId: string,
+        userMessage: string | undefined,
+        contextUser: UserInfo,
+        provider: IMetadataProvider
+    ): Promise<void> {
+        try {
+            const rv = RunView.FromMetadataProvider(provider);
+            const confirmedApprovalId = this.extractConfirmedApprovalRequestId(userMessage);
+            if (confirmedApprovalId) {
+                const byIdResult = await rv.RunView<MJAIAgentRequestEntity>({
+                    EntityName: 'MJ: AI Agent Requests',
+                    ExtraFilter: `ID='${EscapeSQLString(confirmedApprovalId)}' AND RequestForUserID='${EscapeSQLString(contextUser.ID)}' AND OriginatingTaskID IS NULL AND ResumingAgentRunID IS NULL AND ${UNLINKED_FEEDBACK_STATUS_FILTER}`,
+                    MaxRows: 1,
+                    SkipTotalRowCount: true,
+                    ResultType: 'entity_object'
+                }, contextUser);
+
+                const candidateRequest = byIdResult?.Success ? byIdResult.Results?.[0] : undefined;
+                if (candidateRequest && await this.isFeedbackRequestScopedToConversation(candidateRequest, conversationId, agentId, contextUser, rv)) {
+                    await this.saveFeedbackRequestSync(candidateRequest, newRunId, userMessage, contextUser);
+                    return;
+                }
+            }
+
+            const branches = branchId ? await ConversationEngine.LoadBranchesFresh(conversationId, contextUser, provider) : [];
+            const priorChatRun = await rv.RunView<{ ID: string; FinalStep: string | null }>({
+                EntityName: 'MJ: AI Agent Runs',
+                ExtraFilter: `${MJAIAgentRunEntityExtended.BuildStoppedPredecessorFilter(conversationId, agentId, branchId, branches)} AND ID <> '${EscapeSQLString(newRunId)}' AND FinalStep='Chat'`,
+                OrderBy: '__mj_CreatedAt DESC',
+                MaxRows: 1,
+                SkipTotalRowCount: true,
+                Fields: ['ID', 'FinalStep'],
+                ResultType: 'simple',
+                BypassCache: true
+            }, contextUser);
+
+            const priorRunId = priorChatRun?.Success ? priorChatRun.Results?.[0]?.ID : undefined;
+            if (priorRunId && IsValidUUID(priorRunId)) {
+                await this.syncFeedbackRequestFromConversation(priorRunId, newRunId, userMessage, contextUser, provider);
+            }
+        } catch (error) {
+            LogError(`Error syncing unchained conversation feedback request: ${(error as Error).message}`);
+        }
+    }
+
+    private async isFeedbackRequestScopedToConversation(
+        request: MJAIAgentRequestEntity,
+        conversationId: string,
+        agentId: string,
+        contextUser: UserInfo,
+        rv: RunView
+    ): Promise<boolean> {
+        if (request.OriginatingAgentRunID) {
+            const runCheck = await rv.RunView<{ ID: string }>({
+                EntityName: 'MJ: AI Agent Runs',
+                ExtraFilter: `ID='${EscapeSQLString(request.OriginatingAgentRunID)}' AND ConversationID='${EscapeSQLString(conversationId)}'`,
+                MaxRows: 1,
+                SkipTotalRowCount: true,
+                Fields: ['ID'],
+                ResultType: 'simple',
+                BypassCache: true
+            }, contextUser);
+            return Boolean(runCheck?.Success && runCheck.Results && runCheck.Results.length > 0);
+        }
+        return Boolean(request.AgentID && UUIDsEqual(request.AgentID, agentId));
+    }
+
+    private extractConfirmedApprovalRequestId(userMessage: string | undefined): string | null {
+        if (!userMessage || typeof userMessage !== 'string' || !ConversationUtility.ContainsFormResponse(userMessage)) {
+            return null;
+        }
+        const tokens = ConversationUtility.ParseSpecialContent(userMessage);
+        for (const token of tokens) {
+            if (token.mode === 'form' && typeof token.content === 'object' && token.content !== null) {
+                const formContent = token.content as FormResponseContent;
+                const candidate = formContent.approval?.ConfirmedApprovalRequestID;
+                if (typeof candidate === 'string' && IsValidUUID(candidate.trim())) {
+                    return candidate.trim();
+                }
+            }
+        }
+        return null;
+    }
+
+    private async saveFeedbackRequestSync(
+        request: MJAIAgentRequestEntity,
+        newRunId: string,
+        userMessage: string | undefined,
+        contextUser: UserInfo
+    ): Promise<void> {
+        if (request.Status === 'Requested') {
+            request.Status = 'Responded';
+            request.RespondedAt = new Date();
+            request.ResponseByUserID = contextUser.ID;
+            request.ResponseSource = 'Conversation';
+            if (typeof userMessage === 'string' && userMessage) {
+                request.Response = userMessage;
+            }
+        }
+        request.ResumingAgentRunID = newRunId;
+
+        // The user's own reply, made through this request: saved as their client request, so the server
+        // records them as the responder (`MJAIAgentRequestEntityServer`), as it does for a CRUD save.
+        const saved = await ServerOperationScopeManager.Instance.RunInClientCrudBoundary(() => request.Save());
+        if (saved) {
+            LogStatus(`📋 Synced feedback request ${request.ID} → ${request.Status} (via conversation)`);
+        } else {
+            LogError(`Failed to save feedback request sync for ${request.ID}`);
         }
     }
 
@@ -1141,8 +1304,8 @@ export class RunAIAgentResolver extends ResolverBase {
     private async sendFeedbackRequestNotification(
         result: ExecuteAgentResult,
         contextUser: UserInfo,
-        pubSub: PubSubEngine,
-        userPayload: UserPayload
+        _pubSub: PubSubEngine,
+        _userPayload: UserPayload
     ): Promise<void> {
         if (!result.feedbackRequestId) {
             return;
@@ -1173,16 +1336,8 @@ export class RunAIAgentResolver extends ResolverBase {
 
             if (notifResult.success && notifResult.inAppNotificationId) {
                 LogStatus(`📬 Feedback request notification sent (ID: ${notifResult.inAppNotificationId})`);
-
-                // Publish real-time notification event
-                // NOTE (B49): normalized from a malformed no-sessionId payload
-                this.PublishStatusUpdate(pubSub, userPayload.sessionId, JSON.stringify({
-                    type: 'notification',
-                    notificationId: notifResult.inAppNotificationId,
-                    action: 'create',
-                    title: `${agentName} needs your input`,
-                    message: truncatedMessage
-                }), userPayload);
+                // Real-time PUSH_STATUS_UPDATES fan-out to all open tabs of the recipient user
+                // is emitted centrally by UserNotificationPushBridge on notification creation.
             } else if (!notifResult.success) {
                 LogError(`Feedback request notification failed: ${notifResult.errors?.join(', ')}`);
             }
@@ -1655,6 +1810,10 @@ export class RunAIAgentResolver extends ResolverBase {
                 throw new Error(`Request ${requestId} is ${request.Status} and cannot be reassigned`);
             }
 
+            if (!request.CheckPermissions(EntityPermissionType.Update, false)) {
+                throw new Error(`User does not have permission to update agent request ${requestId}`);
+            }
+
             const previousUserID = request.RequestForUserID;
             request.RequestForUserID = newUserID;
 
@@ -1667,9 +1826,43 @@ export class RunAIAgentResolver extends ResolverBase {
                     : reassignEntry;
             }
 
-            // The caller's own reassignment, made through this mutation: saved as their client request, which a
-            // workflow step's request requires (`MJAIAgentRequestEntityServer`), as a CRUD save is.
-            const saved = await ServerOperationScopeManager.Instance.RunInClientCrudBoundary(() => request.Save());
+            // Validate ownership, Canon governance frozen-field rules, and workflow-request invariants
+            // strictly as the caller (`currentUser`) before persisting under System user. Native DB RLS
+            // (`UI: Own AI Agent Requests` UPDATE block predicate) and `trgAIAgentRequest_ImmutableOwnership`
+            // intentionally block arbitrary client updates from mutating `RequestForUserID`; only this
+            // explicit server mutation may persist an authorized reassignment after caller validation.
+            const validation = ServerOperationScopeManager.Instance.RunInClientCrudBoundary(() => request.Validate());
+            if (!validation.Success) {
+                const validationMsg = validation.Errors?.[0]?.Message || `Validation failed when reassigning request ${requestId}`;
+                throw new Error(validationMsg);
+            }
+
+            const systemUser = typeof UserCache.Instance?.GetSystemUser === 'function'
+                ? UserCache.Instance.GetSystemUser()
+                : undefined;
+
+            let saved: boolean;
+            if (systemUser && !UUIDsEqual(systemUser.ID, currentUser.ID)) {
+                const systemRequest = await p.GetEntityObject<MJAIAgentRequestEntity>(
+                    'MJ: AI Agent Requests',
+                    systemUser
+                );
+                if (!(await systemRequest.Load(requestId))) {
+                    throw new Error(`Agent request ${requestId} not found`);
+                }
+                const samePreviousOwner =
+                    (systemRequest.RequestForUserID == null && previousUserID == null) ||
+                    (systemRequest.RequestForUserID != null && previousUserID != null && UUIDsEqual(systemRequest.RequestForUserID, previousUserID));
+                if (systemRequest.Status !== 'Requested' || !samePreviousOwner) {
+                    throw new Error(`Request ${requestId} changed concurrently and cannot be reassigned`);
+                }
+                systemRequest.RequestForUserID = newUserID;
+                systemRequest.Comments = request.Comments;
+                saved = await ServerOperationScopeManager.Instance.RunInClientCrudBoundary(() => systemRequest.Save());
+            } else {
+                // Caller is already System (or System user unavailable in test harness)
+                saved = await ServerOperationScopeManager.Instance.RunInClientCrudBoundary(() => request.Save());
+            }
             if (!saved) {
                 throw new Error(`Failed to save reassignment for request ${requestId}`);
             }
@@ -1863,7 +2056,10 @@ export class RunAIAgentResolver extends ResolverBase {
         for (const windowMessage of window) {
             const detailId = windowMessage.metadata?.conversationDetailId;
             const baseText = typeof windowMessage.content === 'string' ? windowMessage.content : '';
-            const inputArtifacts = detailId ? (inputArtifactsByDetailId.get(detailId) || []) : [];
+            const inputArtifacts =
+                detailId && !windowMessage.metadata?.contentWithheld
+                    ? (inputArtifactsByDetailId.get(detailId) || [])
+                    : [];
             const validAttachments = await this.buildAttachmentsForArtifacts(inputArtifacts, contextUser, provider);
 
             // Build message content (with or without attachments)
@@ -2072,6 +2268,64 @@ export class RunAIAgentResolver extends ResolverBase {
      * Uses the same downloadFileContent path as ConversationAttachmentService
      * to avoid Box driver path resolution issues.
      */
+
+    /**
+     * Headless GraphQL mutation enabling server/CLI/integration callers to respond
+     * programmatically to an `ActionableCommand` emitted by an agent run (for example
+     * approving a `request:binding` or a custom OpenApp plugin command) via the
+     * registered `@RegisterClass(BaseServerActionableCommandHandler, command.type)` handler.
+     */
+    @RefuseScopeLimitedPrincipals()
+    @RefuseImpersonationSessions()
+    @Mutation(() => HandleActionableCommandResult)
+    async HandleAgentActionableCommand(
+        @Arg('commandJSON', () => String) commandJSON: string,
+        @Arg('responsePayloadJSON', () => String, { nullable: true }) responsePayloadJSON: string | null,
+        @Arg('conversationId', () => String, { nullable: true }) conversationId: string | null,
+        @Arg('conversationDetailId', () => String, { nullable: true }) conversationDetailId: string | null,
+        @Ctx() { userPayload, providers }: AppContext
+    ): Promise<HandleActionableCommandResult> {
+        try {
+            LoadRequestBindingCommandHandler();
+            const currentUser = this.GetUserFromPayload(userPayload);
+            if (!currentUser) {
+                return { success: false, message: 'Authentication required to handle actionable commands.' };
+            }
+
+            const parsedArray = ParseActionableCommands(`[${commandJSON}]`);
+            const command = parsedArray[0];
+            if (!command) {
+                return { success: false, message: 'Invalid commandJSON: expected a JSON object with a non-empty type.' };
+            }
+
+            let responsePayload: Record<string, unknown> = {};
+            if (responsePayloadJSON && responsePayloadJSON.trim()) {
+                const rawPayload: unknown = JSON.parse(responsePayloadJSON);
+                if (!rawPayload || typeof rawPayload !== 'object' || Array.isArray(rawPayload)) {
+                    return { success: false, message: 'Invalid responsePayloadJSON: expected a JSON object.' };
+                }
+                responsePayload = rawPayload as Record<string, unknown>;
+            }
+
+            const p = GetReadWriteProvider(providers);
+            const outcome = await HandleActionableCommandHeadless(command, responsePayload, {
+                ContextUser: currentUser,
+                MetadataProvider: p,
+                ConversationId: conversationId,
+                ConversationDetailId: conversationDetailId,
+            });
+            return {
+                success: outcome.Success,
+                message: outcome.Message,
+                dataJSON: outcome.Data ? JSON.stringify(outcome.Data) : undefined,
+            };
+        } catch (error) {
+            const msg = error instanceof Error ? error.message : String(error);
+            LogError(`HandleAgentActionableCommand failed: ${msg}`, undefined, error);
+            return { success: false, message: msg };
+        }
+    }
+
     private async downloadArtifactFileContent(
         artifactVersion: MJArtifactVersionEntity,
         contextUser: UserInfo,

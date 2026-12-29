@@ -11,7 +11,7 @@ source "$(dirname "$0")/lib/common.sh"
 base="${1:?usage: preflight.sh <base-branch> <env-file>}"
 env_file="${2:?usage: preflight.sh <base-branch> <env-file>}"
 
-REQUIRED_KEYS="TEST_SA_PASSWORD MJ_BASE_ENCRYPTION_KEY AUTH0_DOMAIN AUTH0_CLIENTID TEST_UID TEST_PWD"
+REQUIRED_KEYS="TEST_SA_PASSWORD MJ_BASE_ENCRYPTION_KEY"
 AI_KEYS="AI_VENDOR_API_KEY__GeminiLLM AI_VENDOR_API_KEY__AnthropicLLM"
 PORTS="11433 14000 4200"
 MIN_FREE_GB=30

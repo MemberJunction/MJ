@@ -258,11 +258,16 @@ export async function InspectAndStampRestrictedFieldsForComment(params: {
             if (Conversation.IsSaved) {
                 const saved = await Conversation.Save();
                 if (!saved) {
+                    const errMsg = Conversation.LatestResult?.CompleteMessage ?? 'unknown error';
                     LogError(
-                        `InspectAndStampRestrictedFieldsForComment: failed to update AnchorMetadata on conversation ${Conversation.ID}: ${
-                            Conversation.LatestResult?.CompleteMessage ?? 'unknown error'
-                        }`
+                        `InspectAndStampRestrictedFieldsForComment: failed to update AnchorMetadata on conversation ${Conversation.ID}: ${errMsg}`
                     );
+                    return {
+                        Allowed: false,
+                        Reason: 'Unable to persist restricted field protection on this conversation thread.',
+                        DetectedFields: detectedFields,
+                        AuthorDeniedFields: []
+                    };
                 }
             }
         }
@@ -350,17 +355,8 @@ async function runSemanticRestrictedFieldClassifier(
 
     const customClassifier = GetRegisteredRestrictedFieldLLMClassifier();
     if (customClassifier) {
-        try {
-            const rawMatches = await customClassifier(prompt, contextUser);
-            return normalizeMatchedFieldNames(rawMatches, validByLower);
-        } catch (error) {
-            LogError(
-                `Custom RestrictedFieldLLMClassifier threw: ${
-                    error instanceof Error ? error.message : String(error)
-                }`
-            );
-            return [];
-        }
+        const rawMatches = await customClassifier(prompt, contextUser);
+        return normalizeMatchedFieldNames(rawMatches, validByLower);
     }
 
     return runDefaultAIEngineRestrictedFieldClassifier(provider, prompt, contextUser, validByLower);

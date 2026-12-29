@@ -52,11 +52,10 @@ function buildHarness(opts: { target?: string | null; resolve?: (() => Promise<s
         dataCache: { createConversationDetail: vi.fn(async () => { const r = newRow(`row-${created.length + 1}`); created.push(r); return r; }) },
         attachmentService: { saveAttachments: vi.fn(async () => undefined) },
         UploadStateChanged: { emit: vi.fn() },
-        InputBox: { mentionEditor: { clear: vi.fn() } },
+        InputBox: { mentionEditor: { clear: vi.fn() }, focus: vi.fn() },
         MessageSent: messageSentStub,
         messageSent: messageSentStub,
         parseMentionsFromMessage: vi.fn(() => ({ mentions: [], agentMention: null, userMentions: [] })),
-        handleSuccessfulSend: vi.fn(async () => undefined),
         routeMessage,
     });
     return { component, open, created, routeMessage };
@@ -395,8 +394,8 @@ describe('MessageInputComponent — overlapping turns keep their own branch', ()
 describe('message-input.component.ts — every created row is either a user row or a turn row', () => {
     const source = readFileSync(fileURLToPath(new URL('../lib/components/message/message-input.component.ts', import.meta.url)), 'utf8');
 
-    it('creates rows in exactly four places: the reply placeholder and the three user-row paths', () => {
-        expect(source.match(/this\.dataCache\.createConversationDetail\(/g)?.length).toBe(4);
+    it('creates rows only for the reply placeholder and the shared user-row path', () => {
+        expect(source.match(/this\.dataCache\.createConversationDetail\(/g)?.length).toBe(2);
     });
 
     it('never reads the removed CurrentBranchId input', () => {

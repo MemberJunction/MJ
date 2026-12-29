@@ -402,7 +402,7 @@ const ancestors = await category.GetAncestors();
 const children = await category.GetChildren();
 ```
 
-All three methods execute a single optimized `RunView` query using the view's computed `Root<Field>`, `<Field>Depth`, `<Field>Path`, and `<Field>IsLeaf` columns. See the [Recursive Foreign Keys & Hierarchy Traversal Guide](../../guides/RECURSIVE_FOREIGN_KEYS_AND_HIERARCHIES_GUIDE.md).
+`GetDescendants()` follows visible parent links one level at a time, batching parent keys. Depth is relative to the starting record, even in the middle of a tree. A leaf returns an empty array. A failed or incomplete lookup throws so the caller can distinguish a query problem from an empty subtree. See the [Recursive Foreign Keys & Hierarchy Traversal Guide](../../guides/RECURSIVE_FOREIGN_KEYS_AND_HIERARCHIES_GUIDE.md).
 
 #### State Tracking and Events
 
@@ -2174,6 +2174,19 @@ For detailed guides on specific topics, see the [docs/](./docs/) folder:
 - **`ComputeRRF(rankedLists, k?)`** — Reciprocal Rank Fusion for combining ranked result lists from different retrieval methods. Score-scale independent — works on ordinal position, making it ideal for fusing vector similarity results with full-text search results. Located in `@memberjunction/core` (exported from `src/generic/scoring/ReciprocalRankFusion.ts`).
 - **`ScoredCandidate`** — Interface for RRF input/output: `{ ID: string, Score: number, Metadata?: Record<string, unknown> }`
 
+### Form Chrome Configuration (`entityConfiguration.ts`)
+
+- **`DEFAULT_AUTO_LEFT_NAV_AT = 2`** — Default threshold of non-More first-class rail groups at which `'auto'` form layout switches from `'accordion'` to `'left-nav'` (`ResolveFormLayout`). Single-section entities with collapsed `More` items (`Details + More`, 1 non-More group) remain `'accordion'`.
+- **`IEntityFormConfiguration.DefaultWidthMode`** — Optional `'centered' | 'full-width'` default content width mode configured under `Entity.Configuration.UI.Form.DefaultWidthMode` (consumed by `BaseFormComponent` and `<mj-record-form-container>` when the user has not persisted an explicit width preference via `UserInfoEngine`).
+
 ## Support
 
 For support, documentation, and examples, visit [MemberJunction.com](https://www.memberjunction.com).
+
+## Related Guides
+
+- [Caching & Pub/Sub Guide](../../guides/CACHING_AND_PUBSUB_GUIDE.md)
+- [Keyset Pagination Guide](../../guides/KEYSET_PAGINATION_GUIDE.md)
+- [Remote Operations Guide](../../guides/REMOTE_OPERATIONS_GUIDE.md)
+- [Unified Permissions Guide](../../guides/UNIFIED_PERMISSIONS_GUIDE.md)
+- [UUID Comparison Guide](../../guides/UUID_COMPARISON_GUIDE.md)

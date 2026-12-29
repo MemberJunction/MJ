@@ -376,7 +376,12 @@ describe('install orchestrator reads app files only through the resolved source'
 
         expect(result.Success).toBe(true);
         expect(resolvedSources).toContainEqual({ Locator: ROOT_URL, Subpath: 'apps/acme-root', AppName: 'acme-root' });
-        expect(executeSQL).toHaveBeenCalledWith("DELETE FROM [__mj].[Integration] WHERE ID = 'int-1';");
+        expect(executeSQL).toHaveBeenCalledWith(
+            "DELETE FROM [__mj].[Integration] WHERE ID = 'int-1';",
+            undefined,
+            expect.objectContaining({ isMutation: true }),
+            expect.anything(),
+        );
         expect(gitHubCalls).toEqual([]);
     });
 });

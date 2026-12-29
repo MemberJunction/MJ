@@ -51,6 +51,7 @@ export {
     CheckMJVersionCompatibility,
     CheckDependencyVersionCompatibility,
     CoerceToBaseVersion,
+    IsOnCompatibleMajorLine,
     IsValidUpgrade
 } from './dependency/version-checker.js';
 export type { VersionCheckResult } from './dependency/version-checker.js';
@@ -58,11 +59,15 @@ export type { VersionCheckResult } from './dependency/version-checker.js';
 // GitHub client
 export {
     FetchManifestFromGitHub,
+    FetchManifestAtRef,
     ListGitHubReleases,
     ListGitHubTags,
     ValidateGitHubTag,
+    ValidateGitHubRef,
     DownloadMigrations,
+    DownloadMigrationsAtRef,
     ExtractSqlFilesFromTarGz,
+    ExtractSqlFilesFromTarGzStreaming,
     GetLatestVersion,
     DescribeUnresolvedVersion,
     ParseGitHubUrl,
@@ -74,6 +79,7 @@ export type {
     GitHubClientOptions,
     GitHubTokenSource,
     GitHubRelease,
+    GitRefValidationResult,
     ManifestFetchResult,
     MigrationDownloadResult
 } from './github/github-client.js';
@@ -84,12 +90,35 @@ export type { OpenAppSource, SourceContext, VersionValidationResult } from './so
 export { GitHubAppSource } from './source/github-app-source.js';
 export { LocalAppSource, NormalizeAppSource, IsLocalAppLocator, LOCAL_LOCATOR_PREFIX } from './source/local-app-source.js';
 export type { NormalizedAppSource } from './source/local-app-source.js';
-export { CheckWorkspacePackages } from './install/workspace-packages.js';
-export type { WorkspacePackageCheck } from './install/workspace-packages.js';
+export { CheckWorkspacePackages, DiscoverWorkspacePackages, DetectDevWorkspaceParent } from './install/workspace-packages.js';
+export type { WorkspacePackageCheck, WorkspacePackageDiscovery } from './install/workspace-packages.js';
 
 // Install handlers
-export { CheckCanMigrateAppSchema, CreateAppSchema, DropAppSchema, SchemaExists, ValidateSchemaName, EscapeSqlString } from './install/schema-manager.js';
-export type { SchemaOperationResult, SchemaNameValidation, SchemaNameRule, CreateAppSchemaOptions } from './install/schema-manager.js';
+export {
+    AcquirePostgreSQLRlsBypassSchemaCreate,
+    CheckCanMigrateAppSchema,
+    CreateAppSchema,
+    DropAppSchema,
+    EnsurePostgreSQLAppSchemaPrivileges,
+    ReleasePostgreSQLRlsBypassSchemaCreate,
+    RunWithTemporaryGrantSignalCleanup,
+    SchemaExists,
+    ValidateSchemaName,
+    WithPostgreSQLAppSchemaRlsBypassCreate,
+    EscapeSqlString,
+} from './install/schema-manager.js';
+export type {
+    AcquireRlsBypassSchemaCreateResult,
+    PostgreSQLSchemaQueryExecutor,
+    ProcessSignalHooks,
+    ReleaseRlsBypassSchemaCreateResult,
+    SchemaOperationResult,
+    SchemaNameValidation,
+    SchemaNameRule,
+    CreateAppSchemaOptions,
+    TemporaryRlsBypassSchemaCreateOptions,
+    WithPostgreSQLAppSchemaRlsBypassCreateOptions,
+} from './install/schema-manager.js';
 
 export { RunAppMigrations } from './install/migration-runner.js';
 export {
@@ -129,12 +158,15 @@ export {
     DeleteAppDependencies,
     FindInstalledApp,
     ListInstalledApps,
-    FindDependentApps
+    FindDependentApps,
+    FindDependentAppRanges
 } from './install/history-recorder.js';
+export type { DependentAppInfo } from './install/history-recorder.js';
 
 // Orchestrator (main entry point for CLI)
 export {
     InstallApp,
+    InstallAppPackages,
     UpgradeApp,
     RemoveApp,
     DisableApp,
@@ -142,7 +174,7 @@ export {
     RemoveAppEntityMetadata,
     SelectCompatiblePublishedVersion,
 } from './install/install-orchestrator.js';
-export type { OrchestratorContext, SelectCompatibleVersionOptions, SelectCompatibleVersionResult } from './install/install-orchestrator.js';
+export type { OrchestratorContext, PackageStepContext, SelectCompatibleVersionOptions, SelectCompatibleVersionResult } from './install/install-orchestrator.js';
 
 // FK-graph teardown (Solution 1) + migration-declared Application extraction (Solution 2)
 export {

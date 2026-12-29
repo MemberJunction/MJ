@@ -257,20 +257,45 @@ describe('MJDatepickerComponent — accessible name (#4116)', () => {
   standalone: true,
   imports: [MJDialogComponent, MJDatepickerComponent],
   template: `
-    <mj-dialog [Visible]="true" [AutoFocus]="false" Title="Form">
+    <mj-dialog [Visible]="true" [AutoFocus]="false" Title="Form" (Close)="DialogCloses = DialogCloses + 1">
       <button type="button" class="before">Before</button>
       <mj-datepicker AriaLabel="Due date"></mj-datepicker>
       <button type="button" class="after">After</button>
     </mj-dialog>
   `,
 })
-class DatepickerInDialogHostComponent {}
+class DatepickerInDialogHostComponent {
+  DialogCloses = 0;
+}
+
+/** A datepicker in a host that listens for Escape on a wrapper element; specs also listen on document. */
+@Component({
+  standalone: true,
+  imports: [MJDatepickerComponent],
+  template: `
+    <div class="escape-host" (keydown)="OnHostKeyDown($event)">
+      <mj-datepicker AriaLabel="Due date"></mj-datepicker>
+    </div>
+  `,
+})
+class DatepickerEscapeHostComponent {
+  HostKeys: string[] = [];
+  OnHostKeyDown(event: KeyboardEvent): void {
+    this.HostKeys.push(event.key);
+  }
+}
 
 describe('MJDatepickerComponent inside mj-dialog (DOM)', () => {
   afterEach(() => clearOverlayContainers());
 
-  const press = (el: HTMLElement, key: string, init: KeyboardEventInit = {}): KeyboardEvent => {
-    const event = new KeyboardEvent('keydown', { key, bubbles: true, cancelable: true, ...init });
+  const press = (el: EventTarget, key: string, init: KeyboardEventInit = {}): KeyboardEvent => {
+    const event = new KeyboardEvent('keydown', {
+      key,
+      keyCode: key === 'Escape' ? 27 : undefined,
+      bubbles: true,
+      cancelable: true,
+      ...init,
+    });
     el.dispatchEvent(event);
     return event;
   };
@@ -326,5 +351,149 @@ describe('MJDatepickerComponent inside mj-dialog (DOM)', () => {
     expect(overlayQuery('.mj-calendar')).toBeNull();
     expect(document.activeElement).toBe(field);
     expect(document.activeElement).not.toBe(closeBtn);
+  });
+
+  it('Escape in the date input while the calendar is open closes only the calendar; the next Escape closes the dialog', () => {
+    const f = renderComponentFixture(DatepickerInDialogHostComponent, { imports: [DatepickerInDialogHostComponent] });
+    const field = query(f, '.mj-datepicker-input') as HTMLInputElement;
+    (query(f, '.mj-datepicker-toggle') as HTMLButtonElement).click();
+    f.detectChanges();
+    expect(overlayQuery('.mj-calendar')).not.toBeNull();
+    field.focus();
+
+    const firstEscape = press(field, 'Escape');
+    f.detectChanges();
+
+    expect(firstEscape.defaultPrevented).toBe(true);
+    expect(overlayQuery('.mj-calendar')).toBeNull();
+    expect(document.activeElement).toBe(field);
+    expect(f.componentInstance.DialogCloses).toBe(0);
+
+    press(field, 'Escape');
+    f.detectChanges();
+
+    expect(f.componentInstance.DialogCloses).toBe(1);
+  });
+
+  it('Escape on a day cell in the open calendar closes only the calendar, returns focus to the input, and leaves the dialog open', () => {
+    const f = renderComponentFixture(DatepickerInDialogHostComponent, { imports: [DatepickerInDialogHostComponent] });
+    const field = query(f, '.mj-datepicker-input') as HTMLInputElement;
+    (query(f, '.mj-datepicker-toggle') as HTMLButtonElement).click();
+    f.detectChanges();
+    const day = overlayQuery('.mj-calendar-day') as HTMLButtonElement;
+    expect(day).not.toBeNull();
+    day.focus();
+
+    const firstEscape = press(day, 'Escape');
+    f.detectChanges();
+
+    expect(firstEscape.defaultPrevented).toBe(true);
+    expect(overlayQuery('.mj-calendar')).toBeNull();
+    expect(document.activeElement).toBe(field);
+    expect(f.componentInstance.DialogCloses).toBe(0);
+
+    press(field, 'Escape');
+    f.detectChanges();
+
+    expect(f.componentInstance.DialogCloses).toBe(1);
+  });
+
+  it('Escape on the toggle button while the calendar is open closes only the calendar, returns focus to the input, and leaves the dialog open', () => {
+    const f = renderComponentFixture(DatepickerInDialogHostComponent, { imports: [DatepickerInDialogHostComponent] });
+    const field = query(f, '.mj-datepicker-input') as HTMLInputElement;
+    const toggle = query(f, '.mj-datepicker-toggle') as HTMLButtonElement;
+    toggle.focus();
+    toggle.click();
+    f.detectChanges();
+    expect(overlayQuery('.mj-calendar')).not.toBeNull();
+
+    const firstEscape = press(toggle, 'Escape');
+    f.detectChanges();
+
+    expect(firstEscape.defaultPrevented).toBe(true);
+    expect(overlayQuery('.mj-calendar')).toBeNull();
+    expect(document.activeElement).toBe(field);
+    expect(f.componentInstance.DialogCloses).toBe(0);
+
+    press(field, 'Escape');
+    f.detectChanges();
+
+    expect(f.componentInstance.DialogCloses).toBe(1);
+  });
+
+  it('Escape after focus left the calendar for the page closes only the calendar, returns focus to the input, and leaves the dialog open', () => {
+    const f = renderComponentFixture(DatepickerInDialogHostComponent, { imports: [DatepickerInDialogHostComponent] });
+    const field = query(f, '.mj-datepicker-input') as HTMLInputElement;
+    (query(f, '.mj-datepicker-toggle') as HTMLButtonElement).click();
+    f.detectChanges();
+    expect(overlayQuery('.mj-calendar')).not.toBeNull();
+    (document.activeElement as HTMLElement | null)?.blur();
+    expect(document.activeElement).toBe(document.body);
+
+    const firstEscape = press(document.body, 'Escape');
+    f.detectChanges();
+
+    expect(firstEscape.defaultPrevented).toBe(true);
+    expect(overlayQuery('.mj-calendar')).toBeNull();
+    expect(document.activeElement).toBe(field);
+    expect(f.componentInstance.DialogCloses).toBe(0);
+
+    press(field, 'Escape');
+    f.detectChanges();
+
+    expect(f.componentInstance.DialogCloses).toBe(1);
+  });
+});
+
+describe('MJDatepickerComponent — Escape (DOM)', () => {
+  let pageKeys: string[] = [];
+  const onPageKeyDown = (event: KeyboardEvent): void => {
+    pageKeys.push(event.key);
+  };
+  beforeEach(() => {
+    pageKeys = [];
+    document.addEventListener('keydown', onPageKeyDown);
+  });
+  afterEach(() => {
+    document.removeEventListener('keydown', onPageKeyDown);
+    clearOverlayContainers();
+  });
+
+  const pressEscape = (target: EventTarget): KeyboardEvent => {
+    const event = new KeyboardEvent('keydown', { key: 'Escape', keyCode: 27, bubbles: true, cancelable: true });
+    target.dispatchEvent(event);
+    return event;
+  };
+
+  it('Escape while open prevents default and stops propagation before host and document listeners', () => {
+    const f = renderComponentFixture(DatepickerEscapeHostComponent, { imports: [DatepickerEscapeHostComponent] });
+    const field = query(f, '.mj-datepicker-input') as HTMLInputElement;
+    const toggle = query(f, '.mj-datepicker-toggle') as HTMLButtonElement;
+    toggle.focus();
+    toggle.click();
+    f.detectChanges();
+    expect(overlayQuery('.mj-calendar')).not.toBeNull();
+
+    const escape = pressEscape(toggle);
+    f.detectChanges();
+
+    expect(escape.defaultPrevented).toBe(true);
+    expect(overlayQuery('.mj-calendar')).toBeNull();
+    expect(f.componentInstance.HostKeys).toEqual([]);
+    expect(pageKeys).toEqual([]);
+    expect(document.activeElement).toBe(field);
+  });
+
+  it('Escape with the calendar closed still reaches the host and the document', () => {
+    const f = renderComponentFixture(DatepickerEscapeHostComponent, { imports: [DatepickerEscapeHostComponent] });
+    const field = query(f, '.mj-datepicker-input') as HTMLInputElement;
+    field.focus();
+
+    const escape = pressEscape(field);
+    f.detectChanges();
+
+    expect(escape.defaultPrevented).toBe(false);
+    expect(f.componentInstance.HostKeys).toEqual(['Escape']);
+    expect(pageKeys).toEqual(['Escape']);
   });
 });

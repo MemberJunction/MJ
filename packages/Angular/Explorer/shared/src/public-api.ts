@@ -27,6 +27,7 @@ export * from './lib/element-capture';
 export * from './lib/dashboard-favorites';
 export * from './lib/dashboard-favorites.service';
 export { SYSTEM_APP_ID } from './lib/navigation.service';
+export * from './lib/user-preference.helper';
 // Re-export from ng-shared-generic for backwards compatibility
 export * from '@memberjunction/ng-shared-generic';
 export * from './module';

@@ -37,17 +37,49 @@ vi.mock('@memberjunction/global', () => ({
     ToJSONSafe: (value: unknown) => value
 }));
 
+const mockCustomFetch = vi.hoisted(() => vi.fn<() => ((input: RequestInfo | URL, init?: RequestInit) => Promise<Response>) | undefined>(() => undefined));
+
 // Mock @memberjunction/ai
 vi.mock('@memberjunction/ai', () => {
     class BaseModel {
         protected _apiKey: string;
+        protected _additionalSettings: Record<string, unknown> = {};
         constructor(apiKey: string) {
             this._apiKey = apiKey;
         }
+        protected get CustomFetch() {
+            return mockCustomFetch();
+        }
+        protected BuildTransportClientOptions() {
+            const customFetch = this.CustomFetch;
+            return customFetch ? { fetch: customFetch } : {};
+        }
     }
     class BaseLLM extends BaseModel {
-        protected _additionalSettings: Record<string, unknown> = {};
         public get SupportsStreaming(): boolean { return false; }
+        protected BuildNormalizedModelUsage(p: {
+            rawPromptTokens: number;
+            completionTokens: number;
+            cacheReadTokens?: number;
+            cacheWriteTokens?: number;
+            thinkingTokens?: number;
+            cost?: number;
+            costCurrency?: string;
+            promptTokensAlreadyExcludesCache?: boolean;
+        }) {
+            const cacheRead = Math.max(0, p.cacheReadTokens ?? 0);
+            const cacheWrite = Math.max(0, p.cacheWriteTokens ?? 0);
+            const netPrompt = p.promptTokensAlreadyExcludesCache
+                ? Math.max(0, p.rawPromptTokens ?? 0)
+                : Math.max(0, (p.rawPromptTokens ?? 0) - cacheRead);
+            const u = new ModelUsage(netPrompt, Math.max(0, p.completionTokens ?? 0));
+            u.cacheReadTokens = cacheRead;
+            u.cacheWriteTokens = cacheWrite;
+            if (typeof p.thinkingTokens === 'number' && Number.isFinite(p.thinkingTokens)) u.thinkingTokens = Math.max(0, p.thinkingTokens);
+            if (p.cost !== undefined) u.cost = p.cost;
+            if (p.costCurrency !== undefined) u.costCurrency = p.costCurrency;
+            return u;
+        }
         // The trailing volatile-state seam, mirroring @memberjunction/ai's BaseLLM: the base test is
         // the metadata flag alone; AnthropicLLM's override adds its tag-literal fallback on top.
         protected isVolatileStateMessage(message?: { metadata?: { volatileState?: boolean } }): boolean {
@@ -68,6 +100,10 @@ vi.mock('@memberjunction/ai', () => {
         promptTokens: number;
         completionTokens: number;
         totalTokens: number;
+        cacheReadTokens: number = 0;
+        cacheWriteTokens: number = 0;
+        cost?: number;
+        costCurrency?: string;
         constructor(promptTokens: number, completionTokens: number) {
             this.promptTokens = promptTokens;
             this.completionTokens = completionTokens;
@@ -139,7 +175,7 @@ vi.mock('@memberjunction/ai', () => {
             }
             return null;
         },
-    NormalizeFinishReason: actualChatTypes.NormalizeFinishReason,
+        NormalizeFinishReason: actualChatTypes.NormalizeFinishReason,
     };
 });
 
@@ -163,6 +199,19 @@ describe('AnthropicLLM', () => {
         it('should expose the Anthropic client via getter', () => {
             expect(instance.AnthropicClient).toBeDefined();
             expect(instance.AnthropicClient.messages).toBeDefined();
+        });
+
+        it('should forward BaseModel.CustomFetch to the Anthropic SDK constructor when configured (B6 / R2-15)', async () => {
+            const scopedFetch = vi.fn(async () => new Response('ok'));
+            mockCustomFetch.mockReturnValueOnce(scopedFetch);
+            vi.clearAllMocks();
+            new AnthropicLLM('test-key');
+            expect(MockAnthropic).toHaveBeenCalledTimes(1);
+            const passedOptions = MockAnthropic.mock.calls[0]?.[0] as { apiKey?: string; fetch?: (url: RequestInfo | URL, init?: RequestInit) => Promise<Response> };
+            expect(passedOptions.apiKey).toBe('test-key');
+            expect(passedOptions.fetch).toBeTypeOf('function');
+            await passedOptions.fetch!('https://api.anthropic.com/v1/messages', { method: 'POST' });
+            expect(scopedFetch).toHaveBeenCalledWith('https://api.anthropic.com/v1/messages', { method: 'POST' });
         });
     });
 
@@ -413,17 +462,24 @@ describe('AnthropicLLM', () => {
             return (instance as ReturnType<typeof Object.create>)['processStreamingChunk'](chunk);
         };
 
-        it('should handle thinking_delta chunks by accumulating thinking content', () => {
+        it('should handle content_block_delta thinking_delta chunks by accumulating delta.thinking', () => {
             // Reset streaming state first
             (instance as ReturnType<typeof Object.create>)['resetStreamingState']();
 
-            const chunk = {
-                type: 'thinking_delta',
-                delta: { text: 'Thinking about it...' }
-            };
-            const result = callMethod(chunk);
-            expect(result.content).toBe('');
-            expect(result.usage).toBeNull();
+            const first = callMethod({
+                type: 'content_block_delta',
+                index: 0,
+                delta: { type: 'thinking_delta', thinking: 'Thinking ' }
+            });
+            const second = callMethod({
+                type: 'content_block_delta',
+                index: 0,
+                delta: { type: 'thinking_delta', thinking: 'about it...' }
+            });
+            expect(first.content).toBe('');
+            expect(first.usage).toBeNull();
+            expect(second.content).toBe('');
+            expect(second.usage).toBeNull();
 
             const state = (instance as ReturnType<typeof Object.create>)['_streamingState'];
             expect(state.accumulatedThinking).toBe('Thinking about it...');
@@ -1387,12 +1443,23 @@ describe('AnthropicLLM — native tool calling', () => {
             expect(JSON.stringify(sent)).not.toContain('budget_tokens');
         });
 
-        it('Claude 4.5 + effort level + budget → budget-form thinking on the streaming path (unchanged)', async () => {
+        it('Claude 4.5 + effort level + budget → budget-form thinking on the streaming path (with max_tokens > budget_tokens)', async () => {
             mockCreate.mockResolvedValue({});
             await (instance as ReturnType<typeof Object.create>)['createStreamingRequest']({ ...base, model: 'claude-haiku-4-5-20251001', effortLevel: '50', reasoningBudgetTokens: 4096 });
 
             const sent = mockCreate.mock.calls[0][0];
             expect(sent.thinking).toEqual({ type: 'enabled', budget_tokens: 4096 });
+            expect(sent.max_tokens).toBe(5096);
+            expect(sent.output_config).toBeUndefined();
+        });
+
+        it('Claude 4.5 + effort level without reasoningBudgetTokens → defaults budget_tokens on streaming like non-streaming', async () => {
+            mockCreate.mockResolvedValue({});
+            await (instance as ReturnType<typeof Object.create>)['createStreamingRequest']({ ...base, model: 'claude-haiku-4-5-20251001', effortLevel: '50' });
+
+            const sent = mockCreate.mock.calls[0][0];
+            expect(sent.thinking).toEqual({ type: 'enabled', budget_tokens: 31000 });
+            expect(sent.max_tokens).toBe(32000);
             expect(sent.output_config).toBeUndefined();
         });
 
@@ -1421,6 +1488,103 @@ describe('AnthropicLLM — native tool calling', () => {
             const sent = mockStream.mock.calls[0][0];
             expect(sent.thinking).toBeUndefined();
             expect(sent.temperature).toBe(0.7);
+        });
+    });
+
+    describe('thinkingTokens extraction (non-streaming and streaming)', () => {
+        const base = { messages: [{ role: ChatMessageRole.user, content: 'think' }] };
+
+        it('captures usage.output_tokens_details.thinking_tokens on non-streaming and leaves undefined when absent', async () => {
+            mockStream.mockReturnValueOnce({
+                on: vi.fn().mockReturnValue({
+                    finalMessage: vi.fn().mockResolvedValue({
+                        id: 'msg_think',
+                        type: 'message',
+                        role: 'assistant',
+                        model: 'claude-sonnet-4-5',
+                        content: [{ type: 'text', text: 'answer' }],
+                        stop_reason: 'end_turn',
+                        stop_sequence: null,
+                        usage: {
+                            input_tokens: 100,
+                            output_tokens: 300,
+                            output_tokens_details: { thinking_tokens: 210 },
+                        },
+                    }),
+                }),
+            });
+            const withThinking = await (instance as ReturnType<typeof Object.create>)['nonStreamingChatCompletion']({ ...base, model: 'claude-sonnet-4-5' });
+            expect(withThinking.data.usage.completionTokens).toBe(300);
+            expect(withThinking.data.usage.thinkingTokens).toBe(210);
+            expect(withThinking.modelSpecificResponseDetails?.usage?.thinking_tokens).toBe(210);
+
+            mockStream.mockReturnValueOnce({
+                on: vi.fn().mockReturnValue({
+                    finalMessage: vi.fn().mockResolvedValue({
+                        id: 'msg_no_think',
+                        type: 'message',
+                        role: 'assistant',
+                        model: 'claude-sonnet-4-5',
+                        content: [{ type: 'text', text: 'answer' }],
+                        stop_reason: 'end_turn',
+                        stop_sequence: null,
+                        usage: { input_tokens: 100, output_tokens: 40 },
+                    }),
+                }),
+            });
+            const withoutThinking = await (instance as ReturnType<typeof Object.create>)['nonStreamingChatCompletion']({ ...base, model: 'claude-sonnet-4-5' });
+            expect(withoutThinking.data.usage.completionTokens).toBe(40);
+            expect(withoutThinking.data.usage.thinkingTokens).toBeUndefined();
+            expect(withoutThinking.modelSpecificResponseDetails?.usage?.thinking_tokens).toBeUndefined();
+        });
+
+        it('tracks usage.output_tokens_details.thinking_tokens in streaming state and resets between requests', () => {
+            const internals = instance as unknown as {
+                resetStreamingState(): void;
+                processStreamingChunk(chunk: unknown): unknown;
+                finalizeStreamingResponse(content: string, lastChunk: unknown, usage: unknown): {
+                    data: { usage: { completionTokens: number; thinkingTokens?: number } };
+                    modelSpecificResponseDetails?: { usage?: { thinking_tokens?: number } };
+                };
+            };
+
+            internals.resetStreamingState();
+            internals.processStreamingChunk({
+                type: 'message_start',
+                message: {
+                    usage: {
+                        input_tokens: 50,
+                        output_tokens: 0,
+                        output_tokens_details: { thinking_tokens: 12 },
+                    },
+                },
+            });
+            internals.processStreamingChunk({
+                type: 'message_delta',
+                usage: {
+                    output_tokens: 140,
+                    output_tokens_details: { thinking_tokens: 95 },
+                },
+                delta: { stop_reason: 'end_turn' },
+            });
+            const first = internals.finalizeStreamingResponse('answer', null, null);
+            expect(first.data.usage.completionTokens).toBe(140);
+            expect(first.data.usage.thinkingTokens).toBe(95);
+            expect(first.modelSpecificResponseDetails?.usage?.thinking_tokens).toBe(95);
+
+            // Reset clears thinkingTokens so the next request without output_tokens_details reports undefined
+            internals.resetStreamingState();
+            internals.processStreamingChunk({
+                type: 'message_start',
+                message: { usage: { input_tokens: 25, output_tokens: 0 } },
+            });
+            internals.processStreamingChunk({
+                type: 'message_delta',
+                usage: { output_tokens: 30 },
+                delta: { stop_reason: 'end_turn' },
+            });
+            const second = internals.finalizeStreamingResponse('plain', null, null);
+            expect(second.data.usage.thinkingTokens).toBeUndefined();
         });
     });
 });

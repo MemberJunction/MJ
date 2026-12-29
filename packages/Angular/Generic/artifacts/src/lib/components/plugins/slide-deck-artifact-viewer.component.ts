@@ -16,21 +16,24 @@ import {
   inject,
 } from '@angular/core';
 import { Subscription } from 'rxjs';
-import { EscapeSQLString, IsValidUUID, NormalizeUUID, RegisterClass, SafeJSONParse, UUIDsEqual } from '@memberjunction/global';
+import { Canonicalize, EscapeSQLString, IsValidUUID, NormalizeUUID, RegisterClass, SafeJSONParse, UUIDMap, UUIDsEqual } from '@memberjunction/global';
 import { CompositeKey, LogError, RunView, UserInfo, type DataSnapshot, type IMetadataProvider } from '@memberjunction/core';
 import { MJNotificationService } from '@memberjunction/ng-notifications';
 import { CreateJsonSnapshot } from '../../snapshot-helpers';
 import {
   MJArtifactEntity,
   MJArtifactVersionEntity,
+  MJBrandKitEntity,
   MJConversationEntity,
   MJConversationDetailEntity,
   ArtifactMetadataEngine,
+  BrandKitEngine,
   BuildArtifactVersionConfigurationWithPreview,
   UserInfoEngine,
   DocumentLiveBlockEngine,
   ArtifactPermissionEngine,
   FilterReadableAnchoredConversations,
+  HasValidPngDataUri,
   SlideDeckEngine,
   SpreadsheetEngine,
   SLIDE_LAYOUT_CATALOG,
@@ -50,7 +53,16 @@ import {
   type DocumentBlockSpec,
   type DocumentBlockColumn,
   type DocumentBlockExecutionResult,
+  type FrozenBlockSnapshot,
 } from '@memberjunction/core-entities';
+import {
+  NormalizeBuiltInViewTypeName,
+  type BuiltInViewTypeName,
+  type EmbedContractSpec,
+  type EmbedDisplayMode,
+} from '@memberjunction/viewing-core';
+import type { EmbedOpenInTabEvent } from '../artifact-embed-frame/artifact-embed-frame.component';
+import type { UniversalEmbedSelectionEvent } from '../universal-embed-picker/universal-embed-picker.component';
 import {
   ArtifactNavigationAnchor,
   ArtifactViewerViewMode,
@@ -76,22 +88,50 @@ import { CaptureThumbnailForDriverIfAllowed } from '../../utils/artifact-dom-cap
 import { SlidesVersionDiffComponent } from '../version-diff/slides-version-diff.component';
 import { ARTIFACT_AI_ASSISTANT_ENABLED, RequestArtifactAiAssistant } from '../../services/artifact-ai-assistant-bridge';
 import {
+  CommentComposerComponent,
+  ExtractCommentMentionsByType,
+  type CommentComposerSubmitEvent,
+  type CommentMentionItem,
+} from '@memberjunction/ng-base-forms';
+import {
+  ApplyThreadResolvedState,
+  ParseAnchorMetadataRecord,
+  ReadThreadResolvedState,
+} from '../../utils/artifact-comment-sync.util';
+import {
   DocumentCollaborationService,
   DocumentCollaborationSession,
   ExtractAnchoredCommentMentions,
   MERGE_CONFLICT_WARNING_MESSAGE,
+  SubscribeCommentAgentCompletion,
   type CollaboratorPresence,
   type CollaborationConnectionStatus,
   type CollaborationMergeConflictEvent,
+  type CommentAgentMode,
   type DocumentAnchoredThread,
   type DocumentDiffResult,
+  type DocumentWordDiffResult,
   type VerifiedArtifactPermissions,
 } from '../../services/document-collaboration.service';
 import {
   SlideDeckExportService,
-  type PptxExportPackage,
+  type StandaloneHtmlExportPackage,
 } from '../../services/slide-deck-export.service';
-import { EscapeHtml } from '../previews/office-preview.logic';
+import type { SlideDeckPptxPackage } from '@memberjunction/export-engine';
+import { DomSanitizer, type SafeHtml } from '@angular/platform-browser';
+import {
+  IndexSlideBlockOccurrences, IsValidEmbedChrome, NormalizeMediaPlayback,
+  type EmbedChrome, type MediaPlayback, type PreparedMediaPlayback,
+  BuildFrozenSnapshotCacheKey, ExpandSlidesForOverflowSafeOutput, GetSlideRegionBlocks, IsMediaArtifactTypeName, MapSlideRegionBlocks, PrepareSlideDeckForExport,
+  SlideBlockOccurrenceKey, ResolveSlideAxisLabels, ComputeImageFrames, type SlideSceneOptions,
+  BuildSlideRenderPlan, BuildSlideChartModel, ComputeMetricFrames, PlanSlideRepairs,
+  RenderSlideChartHtml, RenderSlideDecoration, RenderSlideMarkdownHtml, SlideCssTokens,
+  GetSlideMarkdownTableSources, GetSlideMarkdownBreaks, RestoreSlideMarkdownDefinitions, ValidateSlideDeckJsonInput, type SlideRect, type SlideRenderPlan, type SlideRepairPlan,
+} from '@memberjunction/artifacts-core';
+import { EnsureMediaPlaybackControls, PauseAndDetachMediaElements, FitSlideSceneGroups, ObserveStage, ToLogicalCoordinates, type SlideFitResult } from '@memberjunction/artifacts-core/dom';
+import { EnsureSlideSceneStyles } from '../slides/slide-miniature.component';
+import { PrepareSlideMedia, type SlideMediaCandidate } from '../slides/presentation-media';
+import { AudienceStage } from '../slides/audience-stage';
 import type { ContextMenuItem } from '../context-menu/context-menu.types';
 import type { ArtifactCommandPaletteItem } from './artifact-command-palette.component';
 import {
@@ -110,9 +150,16 @@ import {
   type SlidesContextMenuZone,
 } from './context-menus/slides-context-menu.helper';
 
-/**
- * Workspace mode for the MJ Slides (`Presentation`) artifact editor (`§ 5`).
- */
+type EditableTableSource = ReturnType<typeof GetSlideMarkdownTableSources>[number] & { Rendered: HTMLTableElement };
+
+interface SlideInlineEdit {
+  SlideID: string;
+  Field: 'Title' | 'Subtitle' | 'MarkdownContent' | 'BigNumberValue' | 'BigNumberLabel' | 'BigNumberDelta' | 'QuoteAttribution';
+  RegionID?: string;
+  Editor: HTMLElement;
+}
+
+/** Workspace mode for the MJ Slides (`Presentation`) artifact editor. */
 export type SlideWorkspaceMode = 'edit' | 'present' | 'presenter' | 'source' | 'diff';
 
 /**
@@ -153,7 +200,7 @@ export interface SlideRegionDriftSummary {
 }
 
 /**
- * Normalized SVG chart geometry rendered on the visual slide canvas for chart-mode blocks.
+ * @deprecated Use BuildSlideChartModel from @memberjunction/artifacts-core for signed, nullable series.
  */
 export interface SlideStageChartModel {
   ChartType: 'bar' | 'line' | 'pie' | 'area';
@@ -166,15 +213,14 @@ export interface SlideStageChartModel {
 /**
  * Right-hand inspector drawer tab in MJ Slides.
  */
-export type SlideRightDrawerTab = 'none' | 'theme' | 'comments';
+export type SlideRightDrawerTab = 'none' | 'theme' | 'comments' | 'embed';
 
 /**
  * Collaborative Presentation (`SlideDeckArtifactViewerPlugin`) editor and viewer component (`§ 5`).
  *
  * Implements:
- * - Structured 16:9 `SlideDeckSpec` visual stage with 10 canonical layouts (`Title`, `SectionHeader`,
- *   `TitleAndBody`, `TwoColumn`, `Comparison`, `LiveDataSlide`, `ChartAndText`, `BigNumber`, `Quote`,
- *   `FullBleedImage`, `Blank`), master header/footer/slide numbers, and speaker notes (`§ 5.1`).
+ * - A scaled 16:9 or 4:3 stage for all 16 slide layouts, with shared master artwork,
+ *   measured fitting, virtualized miniatures and separate speaker notes.
  * - Per-slide Yjs CRDT real-time co-editing (`slidesById` `Y.Map` + `slideOrder` `Y.Array` + `deckMeta` `Y.Map`)
  *   so concurrent edits to different slides and deck reordering merge with zero data loss (`Accept #1`).
  * - Live MJ Blocks (`EntityView`, `SavedQuery`, `DashboardPart`, `InteractiveComponent`) with viewer-scoped
@@ -203,7 +249,9 @@ export type SlidesToolbarItemKey =
   | 'theme'
   | 'md-to-deck'
   | 'export-pptx'
+  | 'export-html'
   | 'export-pdf'
+  | 'export-handout'
   | 'ask-ai'
   | 'lock-slide';
 
@@ -234,11 +282,22 @@ export interface ResolvedSlidesToolbarItem {
     <div
       class="mj-slides-shell"
       [class.mj-slides-fullscreen]="WorkspaceMode === 'present' || WorkspaceMode === 'presenter'"
+      [class.mj-present]="WorkspaceMode === 'present'"
       [class.mj-slides-stage-blackout]="IsPresentationActive && PresentationOverlayMode === 'blackout'"
       [class.mj-slides-stage-whiteout]="IsPresentationActive && PresentationOverlayMode === 'whiteout'"
       (mousemove)="OnPresentShellPointerMove($event)"
       data-testid="mj-slides-shell"
     >
+      @if (!CanDisplay) {
+        <div role="alert" class="mj-slides-presentation-banner" data-testid="slides-permission-verify-error-banner">
+          {{ AccessRevoked ? 'Access revoked' : PermissionVerifyError ? "Couldn't verify permissions" : 'Checking access…' }}
+          @if (PermissionVerifyError || AccessRevoked) {
+            <button type="button" class="mj-slides-tool-btn" data-testid="slides-permission-retry-btn"
+              (click)="RetryVerifyPermissions()">Retry</button>
+          }
+        </div>
+      } @else {
+      @if (WorkspaceMode !== 'present') {
       <!-- Top Presentation Toolbar -->
       <div class="mj-slides-toolbar" data-testid="slides-toolbar">
         <div class="mj-slides-toolbar-group">
@@ -267,7 +326,6 @@ export interface ResolvedSlidesToolbarItem {
           </div>
 
           @if (
-            (WorkspaceMode === 'present' && !IsToolbarItemShownOnBar('present')) ||
             (WorkspaceMode === 'presenter' && !IsToolbarItemShownOnBar('presenter')) ||
             (WorkspaceMode === 'source' && !IsToolbarItemShownOnBar('source-mode')) ||
             (WorkspaceMode === 'diff' && !IsToolbarItemShownOnBar('diff-mode'))
@@ -281,15 +339,12 @@ export interface ResolvedSlidesToolbarItem {
             >
               <i
                 class="fa-solid"
-                [class.fa-play]="WorkspaceMode === 'present'"
                 [class.fa-chalkboard-user]="WorkspaceMode === 'presenter'"
                 [class.fa-code]="WorkspaceMode === 'source'"
                 [class.fa-code-compare]="WorkspaceMode === 'diff'"
               ></i>
               <span>{{
-                WorkspaceMode === 'present'
-                  ? 'Present'
-                  : WorkspaceMode === 'presenter'
+                WorkspaceMode === 'presenter'
                     ? 'Presenter'
                     : WorkspaceMode === 'source'
                       ? 'Source'
@@ -447,6 +502,19 @@ export interface ResolvedSlidesToolbarItem {
 
           <button
             type="button"
+            class="mj-slides-tool-btn mj-slides-redlines-toggle"
+            [class.active]="ShowInlineRedlines"
+            (click)="ToggleInlineRedlines()"
+            [attr.aria-pressed]="ShowInlineRedlines"
+            [title]="ShowInlineRedlines ? 'Showing inline suggested edits (switch to Clean Preview)' : 'Showing clean preview (switch to Suggesting View)'"
+            data-testid="slides-redlines-toggle"
+          >
+            <span class="mj-slides-redlines-dot" aria-hidden="true"></span>
+            <span>{{ ShowInlineRedlines ? 'Suggesting View' : 'Clean Preview' }}</span>
+          </button>
+
+          <button
+            type="button"
             class="mj-slides-tool-btn"
             [class.active]="RightDrawerTab === 'comments'"
             (click)="ToggleRightDrawer('comments')"
@@ -482,68 +550,76 @@ export interface ResolvedSlidesToolbarItem {
             >
               <i class="fa-solid fa-ellipsis"></i>
             </button>
-
-            @if (ShowMoreToolsMenu) {
-              <div class="mj-slides-more-menu" role="menu" data-testid="slides-more-tools-menu">
-                <div class="mj-slides-more-menu-header">
-                  <div>
-                    <span class="mj-slides-more-menu-title">Tools &amp; View</span>
-                    <span class="mj-slides-more-menu-hint">
-                      Pin up to {{ MaxPinnedToolbarActions }} actions ({{ PinnedToolbarActions.length }}/{{ MaxPinnedToolbarActions }})
-                    </span>
-                  </div>
-                  @if (HasCustomToolbarPreferences) {
-                    <button
-                      type="button"
-                      class="mj-slides-more-reset-btn"
-                      data-testid="slides-reset-toolbar-btn"
-                      (click)="ResetToolbarPreferences()"
-                    >
-                      Reset
-                    </button>
-                  }
-                </div>
-
-                @for (section of OverflowToolbarSections; track section.Category) {
-                  <div class="mj-slides-more-section">
-                    <div class="mj-slides-more-section-label">{{ section.Category }}</div>
-                    @for (item of section.Items; track item.Key) {
-                      <div class="mj-slides-more-row">
-                        <button
-                          type="button"
-                          class="mj-slides-more-action"
-                          [class.active]="item.Active"
-                          [disabled]="item.Disabled"
-                          role="menuitem"
-                          [attr.data-testid]="'slides-overflow-' + item.Key"
-                          (click)="ExecuteToolbarItem(item, true)"
-                        >
-                          <i class="fa-solid" [ngClass]="item.Icon"></i>
-                          <div class="mj-slides-more-action-text">
-                            <span class="mj-slides-more-action-label">{{ item.Label }}</span>
-                            <span class="mj-slides-more-action-desc">{{ item.Description }}</span>
-                          </div>
-                        </button>
-                        <button
-                          type="button"
-                          class="mj-slides-pin-btn"
-                          [class.pinned]="IsToolbarItemPinned(item.Key)"
-                          [disabled]="!IsToolbarItemPinned(item.Key) && PinnedToolbarActions.length >= MaxPinnedToolbarActions"
-                          [title]="IsToolbarItemPinned(item.Key) ? 'Unpin from toolbar' : 'Pin to toolbar'"
-                          [attr.data-testid]="'slides-pin-btn-' + item.Key"
-                          (click)="TogglePinToolbarAction(item.Key, $event)"
-                        >
-                          <i class="fa-solid fa-thumbtack"></i>
-                        </button>
-                      </div>
-                    }
-                  </div>
-                }
-              </div>
-            }
           </div>
         </div>
       </div>
+
+      <!-- Rendered outside .mj-slides-toolbar so toolbar horizontal scrolling (overflow-x: auto) never clips the menu -->
+      @if (ShowMoreToolsMenu) {
+        <div
+          class="mj-slides-more-menu"
+          #moreToolsPanel
+          role="menu"
+          [style.top.px]="MoreMenuTopPx"
+          [style.right.px]="MoreMenuRightPx"
+          data-testid="slides-more-tools-menu"
+        >
+          <div class="mj-slides-more-menu-header">
+            <div>
+              <span class="mj-slides-more-menu-title">Tools &amp; View</span>
+              <span class="mj-slides-more-menu-hint">
+                Pin up to {{ MaxPinnedToolbarActions }} actions ({{ PinnedToolbarActions.length }}/{{ MaxPinnedToolbarActions }})
+              </span>
+            </div>
+            @if (HasCustomToolbarPreferences) {
+              <button
+                type="button"
+                class="mj-slides-more-reset-btn"
+                data-testid="slides-reset-toolbar-btn"
+                (click)="ResetToolbarPreferences()"
+              >
+                Reset
+              </button>
+            }
+          </div>
+
+          @for (section of OverflowToolbarSections; track section.Category) {
+            <div class="mj-slides-more-section">
+              <div class="mj-slides-more-section-label">{{ section.Category }}</div>
+              @for (item of section.Items; track item.Key) {
+                <div class="mj-slides-more-row">
+                  <button
+                    type="button"
+                    class="mj-slides-more-action"
+                    [class.active]="item.Active"
+                    [disabled]="item.Disabled"
+                    role="menuitem"
+                    [attr.data-testid]="'slides-overflow-' + item.Key"
+                    (click)="ExecuteToolbarItem(item, true)"
+                  >
+                    <i class="fa-solid" [ngClass]="item.Icon"></i>
+                    <div class="mj-slides-more-action-text">
+                      <span class="mj-slides-more-action-label">{{ item.Label }}</span>
+                      <span class="mj-slides-more-action-desc">{{ item.Description }}</span>
+                    </div>
+                  </button>
+                  <button
+                    type="button"
+                    class="mj-slides-pin-btn"
+                    [class.pinned]="IsToolbarItemPinned(item.Key)"
+                    [disabled]="!IsToolbarItemPinned(item.Key) && PinnedToolbarActions.length >= MaxPinnedToolbarActions"
+                    [title]="IsToolbarItemPinned(item.Key) ? 'Unpin from toolbar' : 'Pin to toolbar'"
+                    [attr.data-testid]="'slides-pin-btn-' + item.Key"
+                    (click)="TogglePinToolbarAction(item.Key, $event)"
+                  >
+                    <i class="fa-solid fa-thumbtack"></i>
+                  </button>
+                </div>
+              }
+            </div>
+          }
+        </div>
+      }
 
       @if (LiveSyncUnavailable) {
         <div
@@ -555,27 +631,6 @@ export interface ResolvedSlidesToolbarItem {
             <i class="fa-solid fa-plug-circle-xmark"></i>
             <span>Live collaborative sync is unavailable on this server — viewing in read-only mode.</span>
           </div>
-        </div>
-      }
-
-      @if (PermissionVerifyError) {
-        <div
-          class="mj-slides-presentation-banner mj-slides-presentation-banner--warning"
-          role="alert"
-          data-testid="slides-permission-verify-error-banner"
-        >
-          <div class="mj-slides-presentation-banner-info">
-            <i class="fa-solid fa-triangle-exclamation"></i>
-            <span>Couldn't verify permissions — Retry</span>
-          </div>
-          <button
-            type="button"
-            class="mj-slides-tool-btn"
-            data-testid="slides-permission-retry-btn"
-            (click)="RetryVerifyPermissions()"
-          >
-            Retry
-          </button>
         </div>
       }
 
@@ -673,7 +728,7 @@ export interface ResolvedSlidesToolbarItem {
         </div>
         @if (ShowDriftComparePopover) {
           <div class="mj-slides-drift-popover" data-testid="slides-nw1-drift-popover">
-            @for (item of ActiveSlideDriftSummaries; track item.BlockID) {
+            @for (item of ActiveSlideDriftSummaries; track item.RegionID + ':' + item.BlockID) {
               <div class="mj-slides-drift-row" [attr.data-has-drift]="item.HasDrift ? 'true' : 'false'">
                 <div class="mj-slides-drift-row-title">
                   <strong>{{ item.BlockTitle }}</strong>
@@ -701,8 +756,8 @@ export interface ResolvedSlidesToolbarItem {
         }
       }
 
-      <!-- Presentation Freeze Banner (shown in Present and Presenter View modes) -->
-      @if (WorkspaceMode === 'present' || WorkspaceMode === 'presenter') {
+      }
+      @if (WorkspaceMode === 'presenter') {
         <div
           class="mj-slides-presentation-banner"
           [attr.data-frozen-at]="PresentationFrozenAt?.toISOString()"
@@ -800,11 +855,11 @@ export interface ResolvedSlidesToolbarItem {
       <!-- Main Workspace Body -->
       <div class="mj-slides-workspace-body">
         <!-- Left Slide Sorter / Filmstrip Rail -->
-        @if (ShowFilmstrip && WorkspaceMode !== 'present') {
+        @if (ShowFilmstrip && !IsPresentationActive) {
           <aside
             class="mj-slides-filmstrip"
             (contextmenu)="OnFilmstripEmptyContextMenu($event)"
-            data-testid="slides-filmstrip-rail"
+            data-testid="slides-filmstrip-rail" data-slide-rail
           >
             <div class="mj-slides-filmstrip-header">
               <span>Slide Sorter</span>
@@ -814,6 +869,11 @@ export interface ResolvedSlidesToolbarItem {
               @for (slide of Deck.Slides; track slide.SlideID; let idx = $index) {
                 <div
                   class="mj-slides-thumbnail-card"
+                  tabindex="0" role="button" [attr.title]="slide.Title"
+                  [attr.aria-current]="slide.SlideID === ActiveSlide.SlideID ? 'page' : null"
+                  (keydown)="OnFilmstripKey($event, slide.SlideID)"
+                  (focusin)="FocusCard(slide.SlideID, $event)" (focusout)="FocusedCardID = ''"
+                  aria-keyshortcuts="Alt+ArrowLeft Alt+ArrowRight Alt+ArrowUp Alt+ArrowDown"
                   [class.active]="slide.SlideID === ActiveSlide.SlideID"
                   [class.hidden-slide]="!!slide.Hidden"
                   [class.dragging]="DraggingSlideID === slide.SlideID"
@@ -831,6 +891,7 @@ export interface ResolvedSlidesToolbarItem {
                 >
                   <div class="mj-slides-thumbnail-top">
                     <span class="mj-slides-thumb-number">{{ idx + 1 }}</span>
+                    <span class="mj-slides-thumb-title">{{ slide.Title }}</span>
                     <span class="mj-slides-thumb-layout">{{ slide.Layout }}</span>
                     @if (slide.Hidden) {
                       <span
@@ -867,10 +928,8 @@ export interface ResolvedSlidesToolbarItem {
                     }
                   </div>
                   <div class="mj-slides-thumbnail-preview">
-                    <div class="mj-slides-thumb-title">{{ slide.Title }}</div>
-                    @if (slide.Subtitle) {
-                      <div class="mj-slides-thumb-subtitle">{{ slide.Subtitle }}</div>
-                    }
+                    <mj-slide-miniature [Deck]="Deck" [Slide]="slide" [Active]="slide.SlideID === ActiveSlideID || slide.SlideID === FocusedCardID"
+                      [PlanForSlide]="PreviewPlan" [Revision]="SlideRevision(slide)" [Scope]="SceneScope" />
                     <div class="mj-slides-thumb-badges">
                       @if (GetSlideOpenCommentCount(slide.SlideID) > 0) {
                         <span
@@ -974,568 +1033,798 @@ export interface ResolvedSlidesToolbarItem {
               </div>
             </div>
           } @else {
-            <!-- 16:9 Visual Slide Stage (used in Edit, Present, and Presenter View) -->
+            @let plan = ActiveRenderPlan;
+            @let geometry = plan.Geometry;
+            @let page = geometry.Canvas;
             <div class="mj-slides-stage-layout" [class.presenter-split]="WorkspaceMode === 'presenter'">
               <div class="mj-slides-canvas-wrapper">
+                <div class="mj-stage-slot">
                 @if (GetActiveSlideAgentPresence(); as slideAgent) {
                   <mj-artifact-agent-region-indicator
                     [Agent]="slideAgent"
                     (JumpToAgent)="JumpToAgentSlideLocation($event)"
                   ></mj-artifact-agent-region-indicator>
                 }
-                <section
-                  class="mj-slide-canvas-stage"
-                  [attr.data-layout]="DisplayedSlide.Layout"
-                  [attr.data-aspect-ratio]="ActiveDeckForDisplay.AspectRatio"
-                  [style.aspect-ratio]="ActiveDeckForDisplay.AspectRatio === '4:3' ? '4 / 3' : '16 / 9'"
-                  [attr.data-theme-id]="ActiveDeckForDisplay.Theme.ThemeID"
-                  [attr.data-bg-style]="SafeTheme.BackgroundStyle"
-                  [attr.data-card-elevation]="SafeTheme.CardElevation"
-                  [attr.data-transition]="DisplayedSlide.Transition || 'fade'"
-                  [style.--deck-bg]="SafeTheme.BackgroundColor"
-                  [style.--deck-secondary-bg]="SafeTheme.SecondaryGradientColor"
-                  [style.--deck-surface]="SafeTheme.SurfaceColor"
-                  [style.--deck-primary]="SafeTheme.PrimaryColor"
-                  [style.--deck-accent]="SafeTheme.AccentColor"
-                  [style.--deck-text]="SafeTheme.TextColor"
-                  [style.--deck-muted]="SafeTheme.MutedTextColor"
-                  [style.--deck-heading-font]="SafeTheme.HeadingFont"
-                  [style.--deck-body-font]="SafeTheme.BodyFont"
-                  [style.--deck-card-radius.px]="SafeTheme.CardRadiusPx"
-                  (contextmenu)="OnSlideStageContextMenu($event)"
-                  data-testid="slide-canvas-stage"
-                >
-                  <!-- Master Slide Header -->
-                  <header class="mj-slide-master-header" data-testid="slide-master-header">
-                    <span class="mj-slide-master-brand">
-                      <i class="fa-solid fa-layer-group"></i>
-                      {{ ActiveDeckForDisplay.Master.HeaderText || ActiveDeckForDisplay.Title }}
-                    </span>
-                    <span class="mj-slide-master-org">
-                      {{ ActiveDeckForDisplay.Master.OrganizationName || 'MemberJunction' }}
-                      @if (ActiveDeckForDisplay.Theme.BrandSeedSource) {
-                        <span class="mj-slide-brand-seed-pill" data-testid="active-brand-seed-badge">
-                          Brand: {{ ActiveDeckForDisplay.Theme.BrandSeedSource }}
-                        </span>
-                      }
-                    </span>
-                  </header>
+                  <div class="mj-stage-viewport" data-testid="slide-viewport">
+                    <div class="mj-stage-canvas" data-testid="active-slide-canvas"
+                      [style.width.px]="page.Width" [style.height.px]="page.Height">
+                      <div class="mj-stage-motion" [attr.data-transition]="DisplayedSlide.Transition || 'fade'">
+                        <section #activeStageRef
+                          [class]="'mj-slide-canvas-stage mj-slide-scene layout-' + plan.Layout.toLowerCase()"
+                          [class.mj-hero]="plan.Layout === 'Title' || plan.Layout === 'SectionHeader'"
+                          [class.mj-bleed]="IsBleed"
+                          [attr.data-slide-id]="plan.SlideID" [attr.data-regions]="plan.Slide.Regions.length"
+                          [attr.data-mode]="WorkspaceMode" [style]="SceneStyle"
+                          (compositionstart)="OnCompositionStart($event)" (compositionend)="OnCompositionEnd()"
+                          (focusout)="ScheduleFit()"
+                          [attr.data-layout]="DisplayedSlide.Layout"
+                          [attr.data-aspect-ratio]="ActiveDeckForDisplay.AspectRatio"
+                          [style.aspect-ratio]="ActiveDeckForDisplay.AspectRatio === '4:3' ? '4 / 3' : '16 / 9'"
+                          [attr.data-theme-id]="ActiveDeckForDisplay.Theme.ThemeID"
 
-                  <!-- Slide Heading Area (In-Place ContentEditable Title & Subtitle) -->
-                  <div class="mj-slide-heading-zone">
-                    <h1
-                      class="mj-slide-title-editable"
-                      [attr.contenteditable]="CanEditSlideElements ? 'true' : 'false'"
-                      (focus)="OnFocusSlideElement(DisplayedSlide.SlideID, 'title')"
-                      (input)="OnSlideContentEditableInput()"
-                      (blur)="OnInlineSlideTitleBlur($event, DisplayedSlide.SlideID)"
-                      (keydown.enter)="OnInlineHeadingEnter($event)"
-                      data-placeholder="Slide Title"
-                      data-testid="editable-slide-title"
-                    >{{ DisplayedSlide.Title }}</h1>
-
-                    @if (DisplayedSlide.Subtitle || (CanEditSlideElements && WorkspaceMode === 'edit')) {
-                      <p
-                        class="mj-slide-subtitle-editable"
-                        [attr.contenteditable]="CanEditSlideElements ? 'true' : 'false'"
-                        (focus)="OnFocusSlideElement(DisplayedSlide.SlideID, 'subtitle')"
-                        (input)="OnSlideContentEditableInput()"
-                        (blur)="OnInlineSlideSubtitleBlur($event, DisplayedSlide.SlideID)"
-                        (keydown.enter)="OnInlineHeadingEnter($event)"
-                        data-placeholder="Add slide subtitle..."
-                        data-testid="editable-slide-subtitle"
-                      >{{ DisplayedSlide.Subtitle || '' }}</p>
-                    }
-                  </div>
-
-                  <!-- Structured Slide Regions Grid -->
-                  <div
-                    class="mj-slide-regions-grid"
-                    [attr.data-layout]="DisplayedSlide.Layout"
-                    data-testid="slide-regions-grid"
-                  >
-                    @for (region of DisplayedSlide.Regions; track region.RegionID) {
-                      <div
-                        class="mj-slide-region-card"
-                        [class.active-region]="FocusedRegionID === region.RegionID"
-                        [class.mj-slide-region--agent-active]="IsRegionEditedByAgent(region.RegionID)"
-                        [class.mj-slide-region--unrevealed]="IsPresentationActive && !IsRegionRevealed(region)"
-                        (click)="FocusedRegionID = region.RegionID"
-                        (contextmenu)="OnSlideRegionContextMenu($event, region)"
-                        [attr.data-region-id]="region.RegionID"
-                        [attr.data-region-kind]="region.Kind"
-                        [attr.data-reveal-step]="region.RevealStep ?? null"
-                        [attr.data-testid]="'slide-region-' + region.RegionID"
-                      >
-                        <!-- Region Authoring Bar (only in Edit mode) -->
-                        @if (WorkspaceMode === 'edit' && IsEditable) {
-                          <div class="mj-slide-region-toolbar">
-                            <span class="mj-slide-region-label">
-                              <i class="fa-solid fa-vector-square"></i> {{ region.Label }}
-                            </span>
-                            <div class="mj-slide-region-actions">
-                              <select
-                                class="mj-slides-mini-select"
-                                [ngModel]="region.Kind"
-                                (ngModelChange)="OnChangeRegionKind(region, $event)"
-                                [disabled]="!CanEditRegion(region)"
-                                [attr.data-testid]="'region-kind-select-' + region.RegionID"
-                              >
-                                <option value="rich-text">Rich Text / Bullets</option>
-                                <option value="callout">Callout Box</option>
-                                <option value="table">Data Table</option>
-                                <option value="image">Image</option>
-                                <option value="big-number">KPI Big Number</option>
-                                <option value="quote">Executive Quote</option>
-                                <option value="mj-block">Live MJ Block / Artifact</option>
-                              </select>
-
-                              <button
-                                type="button"
-                                class="mj-slides-mini-btn"
-                                [disabled]="!CanEditRegion(region)"
-                                (click)="EmbedLiveEntityViewInRegion(region)"
-                                title="Embed Live Viewer-Scoped MJ EntityView Block"
-                                [attr.data-testid]="'region-insert-live-block-' + region.RegionID"
-                              >
-                                <i class="fa-solid fa-table-list"></i> + Live View
-                              </button>
-
-                              <button
-                                type="button"
-                                class="mj-slides-mini-btn"
-                                [disabled]="!CanEditRegion(region)"
-                                (click)="EmbedInlineWhiteboardInRegion(region)"
-                                title="Embed Interactive Whiteboard Canvas"
-                                [attr.data-testid]="'region-insert-whiteboard-' + region.RegionID"
-                              >
-                                <i class="fa-solid fa-chalkboard"></i> + Whiteboard
-                              </button>
-
-                              <button
-                                type="button"
-                                class="mj-slides-mini-btn"
-                                [disabled]="!CanEditRegion(region)"
-                                (click)="OpenSheetEmbedModal(region)"
-                                title="Embed Live Chart or Range from MJ Spreadsheet"
-                                [attr.data-testid]="'region-insert-sheet-embed-' + region.RegionID"
-                              >
-                                <i class="fa-solid fa-chart-column"></i> + Sheet Chart/Range
-                              </button>
-
-                              <button
-                                type="button"
-                                class="mj-slides-mini-btn"
-                                [class.active]="!!region.Locked"
-                                [disabled]="!CanToggleRegionLock(region)"
-                                (click)="ToggleRegionLock(region)"
-                                [title]="region.Locked ? (region.AllowEditors ? 'Locked to collaborators with edit rights (click to unlock)' : 'Locked to owner-only (click to unlock)') : 'Lock region to owner-only'"
-                                [attr.data-testid]="'region-lock-btn-' + region.RegionID"
-                              >
-                                <i class="fa-solid" [ngClass]="region.Locked ? 'fa-lock' : 'fa-lock-open'"></i>
-                              </button>
-
-                              @if (region.Locked && CanToggleRegionLock(region)) {
-                                <button
-                                  type="button"
-                                  class="mj-slides-mini-btn"
-                                  [class.active]="!!region.AllowEditors"
-                                  (click)="ToggleRegionLockScope(region)"
-                                  [title]="region.AllowEditors ? 'Restrict locked region to Owner-only' : 'Allow editors on locked region'"
-                                  [attr.data-testid]="'region-lock-scope-btn-' + region.RegionID"
+                          (contextmenu)="OnSlideStageContextMenu($event)"
+                          data-testid="slide-canvas-stage"
+                        >
+                          <div class="mj-decorations" aria-hidden="true" [innerHTML]="Decorations"></div>
+                          <header class="mj-placed mj-master" [style]="Bounds(geometry.Master)" data-testid="slide-master-header">
+                            @if (plan.Tokens.LogoSource && geometry.Logo; as logo) {
+                              @if (plan.Tokens.LogoBacking; as backing) {
+                                <span
+                                  class="mj-logo-plate"
+                                  [class.mj-logo-plate-light]="backing === 'light'"
+                                  [class.mj-logo-plate-dark]="backing === 'dark'"
+                                  [style.height.px]="logo.Height"
+                                  [style.max-width.px]="logo.Width"
                                 >
-                                  <i class="fa-solid" [ngClass]="region.AllowEditors ? 'fa-users' : 'fa-user-shield'"></i>
-                                </button>
+                                  <img class="deck-master-logo" [src]="plan.Tokens.LogoSource" [alt]="plan.Organization"
+                                    [style.width.px]="logo.Width" [style.height.px]="logo.Height" />
+                                </span>
+                              } @else {
+                                <img class="deck-master-logo" [src]="plan.Tokens.LogoSource" [alt]="plan.Organization"
+                                  [style.width.px]="logo.Width" [style.height.px]="logo.Height" />
                               }
-
-                              <button
-                                type="button"
-                                class="mj-slides-mini-btn"
-                                (click)="OpenCommentForSlideRegion(DisplayedSlide.SlideID, region.RegionID, region.Label)"
-                                title="Comment on this slide section"
-                                [attr.data-testid]="'region-comment-btn-' + region.RegionID"
+                            } @else {
+                              <span class="mj-wordmark">{{ plan.Organization }}</span>
+                            }
+                            @if (plan.Master.HeaderText) { <span class="mj-kicker">{{ plan.Master.HeaderText }}</span> }
+                          </header>
+                          @if (geometry.Ordinal && !HasLeadingSectionOrdinal(DisplayedSlide.Title)) {
+                            <div class="mj-placed mj-ordinal" [style]="Bounds(geometry.Ordinal)">{{ plan.SectionOrdinal }}</div>
+                          }
+                          @if (plan.Layout === 'Quote') { <span class="mj-open-quote" aria-hidden="true">“</span> }
+                          @if (geometry.HorizontalAxis) {
+                            <div class="mj-placed mj-axis mj-vertical" data-fit-group="axis" [style]="Bounds(geometry.VerticalAxis)"><span>↑ {{ AxisLabels.Vertical }}</span></div>
+                            <div class="mj-placed mj-axis" data-fit-group="axis" [style]="Bounds(geometry.HorizontalAxis)"><span>{{ AxisLabels.Horizontal }} →</span></div>
+                          }
+                          @if (geometry.Headline || CanEditSlideElements) {
+                          <div class="mj-placed mj-headline" [class.mj-empty-heading]="!geometry.Headline"
+                            [style]="Bounds(geometry.Headline)" [attr.data-fit-box]="geometry.Headline ? 'headline' : null">
+                            @if (!IsPresentationActive && ShowInlineRedlines && GetPendingTitleSuggestion(DisplayedSlide.SlideID); as titleSug) {
+                              <div
+                                class="mj-slide-title-redline-wrap"
+                                data-testid="slide-title-redline-container"
                               >
-                                <i class="fa-regular fa-comment-dots"></i>
-                                @if (GetRegionOpenCommentCount(DisplayedSlide.SlideID, region.RegionID) > 0) {
-                                  <span
-                                    class="mj-slides-region-pill-count"
-                                    [attr.data-testid]="'region-comment-count-' + region.RegionID"
-                                  >
-                                    {{ GetRegionOpenCommentCount(DisplayedSlide.SlideID, region.RegionID) }}
+                                <div class="mj-slide-redline-meta-bar">
+                                  <span class="mj-slide-redline-pill">
+                                    <i class="fa-solid fa-wand-magic-sparkles" aria-hidden="true"></i>
+                                    Suggested edit by {{ titleSug.AuthorName }}
                                   </span>
-                                }
-                              </button>
-                            </div>
-                          </div>
-                        }
-
-                        <!-- Region Content by Kind -->
-                        @if (region.Kind === 'mj-block' || region.BlockSpec) {
-                          @if (GetRegionBlockSpec(region); as block) {
-                            <div
-                              class="mj-slide-live-block-box"
-                              [attr.data-block-kind]="block.Kind"
-                              [attr.data-block-mode]="block.Mode"
-                              [attr.data-testid]="'slide-block-host-' + region.RegionID"
-                            >
-                              <div class="mj-slide-live-block-header">
-                                <div class="mj-slide-live-block-title">
-                                  <i class="fa-solid" [ngClass]="block.Kind === 'Artifact' ? 'fa-chalkboard' : 'fa-database'"></i>
-                                  <strong>{{ block.Title || region.Label }}</strong>
-                                  <span
-                                    class="mj-slide-block-mode-pill"
-                                    [attr.data-mode]="block.Mode"
-                                    [attr.data-testid]="'slide-block-mode-' + region.RegionID"
-                                  >
-                                    @if (block.Mode === 'Frozen') {
-                                      <i class="fa-solid fa-snowflake"></i> Frozen Snapshot
-                                    } @else {
-                                      <i class="fa-solid fa-bolt"></i> Live
-                                    }
-                                  </span>
-                                </div>
-
-                                @if (WorkspaceMode === 'edit' && !IsInlineOleArtifactBlock(block)) {
-                                  <div class="mj-slide-live-block-controls">
-                                    @if (GetNewerSourceWorkbookVersion(block); as newerWbVer) {
+                                  @if (CanEditSlideElements) {
+                                    <div class="mj-slide-redline-inline-actions">
                                       <button
                                         type="button"
-                                        class="mj-slides-mini-btn primary"
-                                        title="Update pinned snapshot to latest workbook version"
-                                        [attr.data-testid]="'slides-update-from-source-workbook-btn-' + region.RegionID"
-                                        (click)="UpdateRegionBlockToLatestWorkbookVersion(region, block)"
+                                        class="mj-slides-mini-btn mj-slides-mini-btn--accept"
+                                        (click)="AcceptSlideSuggestion(titleSug)"
+                                        [attr.data-testid]="'stage-accept-title-suggestion-' + titleSug.SuggestionID"
                                       >
-                                        <i class="fa-solid fa-arrow-up-from-bracket"></i>
-                                        Update from Source Workbook (v{{ GetEmbeddedVersionNumber(block) }} → v{{ newerWbVer.VersionNumber }})
+                                        <i class="fa-solid fa-check"></i> Accept
                                       </button>
-                                    }
-                                    <button
-                                      type="button"
-                                      class="mj-slides-mini-btn"
-                                      (click)="ExecuteSlideRegionBlock(region, block)"
-                                      [attr.data-testid]="'refresh-slide-block-' + region.RegionID"
-                                    >
-                                      <i class="fa-solid fa-arrows-rotate"></i> Refresh
-                                    </button>
-                                    @if (IsEditable && block.Mode === 'Live') {
                                       <button
                                         type="button"
                                         class="mj-slides-mini-btn"
-                                        (click)="PromptFreezeSlideRegionBlock(region, block)"
-                                        [attr.data-testid]="'freeze-slide-block-' + region.RegionID"
+                                        (click)="RejectSlideSuggestion(titleSug)"
+                                        [attr.data-testid]="'stage-reject-title-suggestion-' + titleSug.SuggestionID"
                                       >
-                                        <i class="fa-solid fa-snowflake"></i> Freeze
+                                        <i class="fa-solid fa-xmark"></i> Reject
                                       </button>
-                                    } @else if (IsEditable && block.Mode === 'Frozen') {
-                                      <button
-                                        type="button"
-                                        class="mj-slides-mini-btn"
-                                        (click)="UnfreezeSlideRegionBlock(region, block)"
-                                        [attr.data-testid]="'unfreeze-slide-block-' + region.RegionID"
-                                      >
-                                        <i class="fa-solid fa-bolt"></i> Switch to Live
-                                      </button>
-                                    }
-                                  </div>
-                                }
-
-                                @if (IsInlineOleArtifactBlock(block) && WorkspaceMode === 'edit' && IsEditable) {
-                                  <div class="mj-slide-live-block-controls">
-                                    <button
-                                      type="button"
-                                      class="mj-slides-mini-btn"
-                                      [class.active]="IsOleRegionEditing(region.RegionID)"
-                                      [disabled]="!CanEditRegion(region)"
-                                      (click)="ToggleOleRegionEditing(region.RegionID)"
-                                      [attr.data-testid]="'slide-ole-toggle-edit-' + region.RegionID"
-                                    >
-                                      <i class="fa-solid fa-pen-to-square"></i>
-                                      {{ IsOleRegionEditing(region.RegionID) ? 'Editing Inline' : 'Edit Inline' }}
-                                    </button>
-                                  </div>
-                                }
-                              </div>
-
-                              <!-- Inline OLE Artifact / Whiteboard Region (§ 3.4.1 & § 5.1) -->
-                              @if (block.Mode === 'Frozen' && block.FrozenSnapshot) {
-                                @if (IsSnapshotVerified(block, region.RegionID, ActiveSlide.SlideID)) {
-                                  @let preVerifiedSnap = GetBlockPreVerifiedSnapshot(block, region.RegionID, ActiveSlide.SlideID);
-                                  <div
-                                    class="mj-slide-block-provenance"
-                                    [attr.data-testid]="'slide-frozen-provenance-' + region.RegionID"
-                                  >
-                                    <i class="fa-solid fa-shield-halved"></i>
-                                    <span>
-                                      Frozen snapshot captured at {{ block.FrozenSnapshot.FrozenAt || preVerifiedSnap?.FrozenAt }}
-                                      @if (block.FrozenSnapshot.FrozenByUserName || preVerifiedSnap?.FrozenByUserName || block.FrozenSnapshot.FrozenByUserID) {
-                                        by
-                                        <strong>{{
-                                          block.FrozenSnapshot.FrozenByUserName ||
-                                            preVerifiedSnap?.FrozenByUserName ||
-                                            block.FrozenSnapshot.FrozenByUserID
-                                        }}</strong>
-                                      }
-                                    </span>
-                                  </div>
-                                } @else {
-                                  <div
-                                    class="mj-slide-block-error"
-                                    data-testid="unverified-snapshot-banner"
-                                    [attr.data-region-id]="region.RegionID"
-                                  >
-                                    <i class="fa-solid fa-triangle-exclamation"></i>
-                                    <span>Unverified Snapshot — signature missing or invalid</span>
-                                  </div>
-                                }
-                              }
-                              @if (IsInlineOleArtifactBlock(block)) {
-                                <div
-                                  class="mj-slide-ole-viewer-container"
-                                  [attr.data-testid]="'slide-ole-artifact-host-' + region.RegionID"
-                                >
-                                  @if (GetOrCreateEmbeddedArtifactVersion(region, block); as childVersion) {
-                                    <mj-artifact-type-plugin-viewer
-                                      [Provider]="Provider"
-                                      [artifactVersion]="childVersion"
-                                      [artifactTypeName]="block.ArtifactType || 'Whiteboard'"
-                                      [AncestorArtifactIDs]="ChildEmbedAncestorIds"
-                                      [readonly]="!(CanEditRegion(region) && IsOleRegionEditing(region.RegionID))"
-                                      (ContentCommitted)="OnEmbeddedArtifactContentCommitted(region, block, $event)"
-                                      (OpenEntityRecord)="OpenEntityRecord.emit($event)"
-                                      (navigationRequest)="navigationRequest.emit($event)"
-                                    ></mj-artifact-type-plugin-viewer>
-                                  } @else {
-                                    <div
-                                      class="mj-slide-empty-block"
-                                      [attr.data-testid]="'slide-ole-placeholder-' + region.RegionID"
-                                    >
-                                      @if (IsEmbeddedArtifactLoading(block)) {
-                                        <i class="fa-solid fa-spinner fa-spin"></i> Loading embedded artifact…
-                                      } @else {
-                                        <span>{{ GetEmbeddedArtifactError(block) || 'Embedded artifact unavailable or access denied.' }}</span>
-                                      }
                                     </div>
                                   }
                                 </div>
-                              } @else {
-                                <!-- Live or Frozen MJ Data Block Table / SVG Chart / Access-Denied Error State -->
-                                @if (GetBlockExecutionError(block); as blockError) {
-                                  <div
-                                    class="mj-slide-block-error"
-                                    [attr.data-access-denied]="blockError.AccessDenied ? 'true' : 'false'"
-                                    [attr.data-testid]="'slide-block-error-' + region.RegionID"
-                                  >
-                                    <i class="fa-solid fa-triangle-exclamation"></i>
-                                    <span>{{ blockError.ErrorMessage || 'Access denied or block execution failed.' }}</span>
-                                  </div>
-                                } @else if (GetDisplayRowsForBlock(block); as displayData) {
-                                  @if (IsChartDisplayBlock(block) && BuildStageChartModel(block, displayData); as chart) {
-                                    <div class="mj-slide-chart-svg-wrap" [attr.data-testid]="'slide-block-chart-' + region.RegionID">
-                                      <svg
-                                        class="mj-slide-chart-svg"
-                                        viewBox="0 0 360 180"
-                                        role="img"
-                                        [attr.aria-label]="block.Title || region.Label"
+                                <h1
+                                  class="mj-slide-title-editable mj-slide-title-redline"
+                                  data-testid="slide-title-inline-redline"
+                                >
+                                  @for (span of GetSuggestionWordDiff(titleSug).Spans; track $index) {
+                                    @if (span.Type === 'delete') {
+                                      <del class="mj-wysiwyg-del">{{ span.Text }}</del>
+                                    } @else if (span.Type === 'insert') {
+                                      <ins class="mj-wysiwyg-ins">{{ span.Text }}</ins>
+                                    } @else {
+                                      <span>{{ span.Text }}</span>
+                                    }
+                                  }
+                                </h1>
+                              </div>
+                            } @else {
+                              <h1
+                                class="mj-slide-title-editable"
+                                [attr.contenteditable]="CanEditSlideElements ? 'true' : 'false'"
+                                (focus)="OnFocusSlideElement(DisplayedSlide.SlideID, 'title')"
+                                data-slide-field="Title" (input)="OnSlideContentEditableInput($event)"
+                                (blur)="OnInlineSlideTitleBlur($event, DisplayedSlide.SlideID)"
+                                (keydown.enter)="OnInlineHeadingEnter($event)"
+                                data-placeholder="Slide Title"
+                                data-testid="editable-slide-title"
+                              >{{ DisplayedSlide.Title }}</h1>
+                            }
+                          </div>
+                          }
+                          @if (geometry.Subtitle || CanEditSlideElements) {
+                              <p
+                                class="mj-placed mj-premise mj-slide-subtitle-editable"
+                                [class.mj-empty-subtitle]="!geometry.Subtitle" [style]="Bounds(geometry.Subtitle)"
+                                [attr.data-fit-box]="geometry.Subtitle ? 'subtitle' : null"
+                                [attr.contenteditable]="CanEditSlideElements ? 'true' : 'false'"
+                                (focus)="OnFocusSlideElement(DisplayedSlide.SlideID, 'subtitle')"
+                                data-slide-field="Subtitle" (input)="OnSlideContentEditableInput($event)"
+                                (blur)="OnInlineSlideSubtitleBlur($event, DisplayedSlide.SlideID)"
+                                (keydown.enter)="OnInlineHeadingEnter($event)"
+                                data-placeholder="Add slide subtitle..."
+                                data-testid="editable-slide-subtitle"
+                              >{{ DisplayedSlide.Subtitle || '' }}</p>
+                            }
+
+                          <div
+                            class="mj-slide-regions-grid"
+                            [attr.data-layout]="DisplayedSlide.Layout"
+                            data-testid="slide-regions-grid"
+                          >
+                            @for (region of DisplayedSlide.Regions; track region.RegionID; let idx = $index) {
+                              @let placement = geometry.Regions[idx];
+                              <div
+                                [class]="'mj-slide-region-card mj-placed mj-region mj-' + placement.Treatment"
+                                [class.mj-compact]="placement.ContentBounds.Height < 240"
+                                [class.mj-emphasis]="region.Visual?.Emphasis === 'primary'"
+                                [style]="Bounds(placement.Bounds)"
+                                [style.padding.px]="placement.ContentBounds.X - placement.Bounds.X"
+                                [style.text-align]="region.Visual?.Alignment ?? 'start'"
+                                [attr.data-fit-group]="placement.FitGroup"
+                                [class.active-region]="FocusedRegionID === region.RegionID"
+                                [class.mj-slide-region--agent-active]="IsRegionEditedByAgent(region.RegionID)"
+                                [class.mj-slide-region--has-suggestion]="HasPendingInlineRedlineOnRegion(DisplayedSlide.SlideID, region.RegionID)"
+                                [class.mj-slide-region--unrevealed]="IsPresentationActive && !IsRegionRevealed(region)"
+                                (click)="FocusedRegionID = region.RegionID"
+                                (contextmenu)="OnSlideRegionContextMenu($event, region)"
+                                [attr.data-region-id]="region.RegionID"
+                                [attr.data-region-kind]="region.Kind"
+                                [attr.data-reveal-step]="region.RevealStep ?? null"
+                                [attr.data-testid]="'slide-region-' + region.RegionID"
+                              >
+                                <!-- Region Authoring Bar (only in Edit mode) -->
+                                @if (WorkspaceMode === 'edit' && IsEditable) {
+                                  <div class="mj-slide-region-toolbar" [class.mj-inside]="placement.Bounds.Y < 52"
+                                    [class.mj-anchor-end]="placement.Bounds.X > page.Width / 2">
+                                    <div class="mj-slide-region-actions">
+                                      @if (RegionParts[idx].length) {
+                                        <button type="button" mjButton size="sm" variant="flat" [disabled]="!CanEditRegion(region)"
+                                                (click)="InspectEmbeds(region)" title="Embed settings" data-testid="inspect-embeds">
+                                          <i class="fa-solid fa-sliders" aria-hidden="true"></i> Embed settings
+                                        </button>
+                                      }
+                                      <select
+                                        class="mj-slides-mini-select"
+                                        [ngModel]="region.Kind"
+                                        (ngModelChange)="OnChangeRegionKind(region, $event)"
+                                        [disabled]="!CanEditRegion(region)"
+                                        [attr.data-testid]="'region-kind-select-' + region.RegionID"
                                       >
-                                        @if (chart.ChartType === 'pie' && chart.PieSlices) {
-                                          @for (slice of chart.PieSlices; track slice.Label) {
-                                            <path [attr.d]="slice.PathData" [attr.fill]="slice.Color"></path>
-                                          }
-                                        } @else if (chart.ChartType === 'line' || chart.ChartType === 'area') {
-                                          @for (ser of chart.Series; track ser.Name) {
-                                            <polyline
-                                              fill="none"
-                                              [attr.stroke]="ser.Color"
-                                              stroke-width="2.5"
-                                              [attr.points]="FormatChartPolylinePoints(ser.Values, chart.MaxValue)"
-                                            ></polyline>
-                                          }
-                                          @for (cat of chart.Categories; track $index) {
-                                            <text
-                                              [attr.x]="GetChartCategoryX($index, chart.Categories.length)"
-                                              y="170"
-                                              text-anchor="middle"
-                                              class="mj-slide-chart-axis-label"
-                                            >{{ cat }}</text>
-                                          }
-                                        } @else {
-                                          @for (ser of chart.Series; track ser.Name; let sIdx = $index) {
-                                            @for (val of ser.Values; track $index; let cIdx = $index) {
-                                              <rect
-                                                [attr.x]="GetChartBarX(cIdx, sIdx, chart.Categories.length, chart.Series.length)"
-                                                [attr.y]="GetChartBarY(val, chart.MaxValue)"
-                                                [attr.width]="GetChartBarWidth(chart.Categories.length, chart.Series.length)"
-                                                [attr.height]="GetChartBarHeight(val, chart.MaxValue)"
-                                                [attr.fill]="ser.Color"
-                                                rx="2"
-                                              ></rect>
-                                            }
-                                          }
-                                          @for (cat of chart.Categories; track $index) {
-                                            <text
-                                              [attr.x]="GetChartCategoryX($index, chart.Categories.length)"
-                                              y="170"
-                                              text-anchor="middle"
-                                              class="mj-slide-chart-axis-label"
-                                            >{{ cat }}</text>
-                                          }
-                                        }
-                                      </svg>
-                                      <div class="mj-slide-chart-legend">
-                                        @for (ser of chart.Series; track ser.Name) {
-                                          <span class="mj-slide-chart-legend-item">
-                                            <span class="mj-slide-chart-swatch" [style.background]="ser.Color"></span>
-                                            {{ ser.Name }}
+                                        <option value="rich-text">Rich Text / Bullets</option>
+                                        <option value="callout">Callout Box</option>
+                                        <option value="table">Data Table</option>
+                                        <option value="image">Image</option>
+                                        <option value="big-number">KPI Big Number</option>
+                                        <option value="quote">Executive Quote</option>
+                                        <option value="mj-block">Live MJ Block / Artifact</option>
+                                      </select>
+
+                                      <button
+                                        type="button"
+                                        class="mj-slides-mini-btn"
+                                        [disabled]="!CanEditRegion(region)"
+                                        (click)="OpenUniversalEmbedPicker(region)"
+                                        title="Embed any Live User View (all 10 ViewTypes), Artifact, Component, Query, or Sheet"
+                                        [attr.data-testid]="'region-insert-universal-embed-' + region.RegionID"
+                                      >
+                                        <i class="fa-solid fa-puzzle-piece"></i> + Embed
+                                      </button>
+
+                                      <button
+                                        type="button"
+                                        class="mj-slides-mini-btn"
+                                        [disabled]="!CanEditRegion(region)"
+                                        (click)="EmbedLiveEntityViewInRegion(region)"
+                                        title="Embed Live Viewer-Scoped MJ EntityView Block"
+                                        [attr.data-testid]="'region-insert-live-block-' + region.RegionID"
+                                      >
+                                        <i class="fa-solid fa-table-list"></i> + Live View
+                                      </button>
+
+                                      <button
+                                        type="button"
+                                        class="mj-slides-mini-btn"
+                                        [disabled]="!CanEditRegion(region)"
+                                        (click)="EmbedInlineWhiteboardInRegion(region)"
+                                        title="Embed Interactive Whiteboard Canvas"
+                                        [attr.data-testid]="'region-insert-whiteboard-' + region.RegionID"
+                                      >
+                                        <i class="fa-solid fa-chalkboard"></i> + Whiteboard
+                                      </button>
+
+                                      <button
+                                        type="button"
+                                        class="mj-slides-mini-btn"
+                                        [disabled]="!CanEditRegion(region)"
+                                        (click)="OpenSheetEmbedModal(region)"
+                                        title="Embed Live Chart or Range from MJ Spreadsheet"
+                                        [attr.data-testid]="'region-insert-sheet-embed-' + region.RegionID"
+                                      >
+                                        <i class="fa-solid fa-chart-column"></i> + Sheet Chart/Range
+                                      </button>
+
+                                      <button
+                                        type="button"
+                                        class="mj-slides-mini-btn"
+                                        [class.active]="!!region.Locked"
+                                        [disabled]="!CanToggleRegionLock(region)"
+                                        (click)="ToggleRegionLock(region)"
+                                        [title]="region.Locked ? (region.AllowEditors ? 'Locked to collaborators with edit rights (click to unlock)' : 'Locked to owner-only (click to unlock)') : 'Lock region to owner-only'"
+                                        [attr.data-testid]="'region-lock-btn-' + region.RegionID"
+                                      >
+                                        <i class="fa-solid" [ngClass]="region.Locked ? 'fa-lock' : 'fa-lock-open'"></i>
+                                      </button>
+
+                                      @if (region.Locked && CanToggleRegionLock(region)) {
+                                        <button
+                                          type="button"
+                                          class="mj-slides-mini-btn"
+                                          [class.active]="!!region.AllowEditors"
+                                          (click)="ToggleRegionLockScope(region)"
+                                          [title]="region.AllowEditors ? 'Restrict locked region to Owner-only' : 'Allow editors on locked region'"
+                                          [attr.data-testid]="'region-lock-scope-btn-' + region.RegionID"
+                                        >
+                                          <i class="fa-solid" [ngClass]="region.AllowEditors ? 'fa-users' : 'fa-user-shield'"></i>
+                                        </button>
+                                      }
+
+                                      <button
+                                        type="button"
+                                        class="mj-slides-mini-btn"
+                                        [disabled]="!CanComment || !CanEditRegion(region)"
+                                        (click)="OpenSuggestEditForRegion(DisplayedSlide.SlideID, region.RegionID, region.MarkdownContent)"
+                                        title="Suggest an edit on this slide section"
+                                        [attr.data-testid]="'region-suggest-edit-btn-' + region.RegionID"
+                                      >
+                                        <i class="fa-solid fa-pen-to-square"></i> Suggest
+                                      </button>
+
+                                      <button
+                                        type="button"
+                                        class="mj-slides-mini-btn"
+                                        (click)="OpenCommentForSlideRegion(DisplayedSlide.SlideID, region.RegionID, region.Label)"
+                                        title="Comment on this slide section"
+                                        [attr.data-testid]="'region-comment-btn-' + region.RegionID"
+                                      >
+                                        <i class="fa-regular fa-comment-dots"></i>
+                                        @if (GetRegionOpenCommentCount(DisplayedSlide.SlideID, region.RegionID) > 0) {
+                                          <span
+                                            class="mj-slides-region-pill-count"
+                                            [attr.data-testid]="'region-comment-count-' + region.RegionID"
+                                          >
+                                            {{ GetRegionOpenCommentCount(DisplayedSlide.SlideID, region.RegionID) }}
                                           </span>
                                         }
-                                      </div>
+                                      </button>
+                                      <button class="mj-slides-mini-btn" type="button" title="Clear region"
+                                        [disabled]="!CanEditRegion(region)" (click)="ClearSlideRegion(plan.SlideID, region.RegionID)"
+                                        [attr.data-testid]="'region-delete-' + region.RegionID"><i class="fa-solid fa-trash-can"></i></button>
                                     </div>
-                                  } @else if (displayData.Columns.length > 0) {
-                                    <div class="mj-slide-data-table-wrap">
-                                      <table
-                                        class="mj-slide-data-table"
-                                        [attr.data-testid]="'slide-live-block-table-' + region.RegionID"
-                                      >
-                                        <thead>
-                                          <tr>
-                                            @for (col of displayData.Columns; track col.Name) {
-                                              <th>{{ col.DisplayName || col.Name }}</th>
-                                            }
-                                          </tr>
-                                        </thead>
-                                        <tbody>
-                                          @for (row of displayData.Rows; track $index) {
-                                            <tr>
-                                              @for (col of displayData.Columns; track col.Name) {
-                                                <td>{{ FormatCellValue(row[col.Name]) }}</td>
-                                              }
-                                            </tr>
+                                  </div>
+                                }
+
+                                <div class="mj-region-content" [attr.data-fit-box]="region.RegionID">
+                                <!-- Region Content by Kind -->
+                                @if (RegionParts[idx].length) {
+                                  <div class="mj-slide-block-flow">
+                                  @for (part of RegionParts[idx]; track $index) {
+                                  @if (part.Block; as block) {
+                                    @let chrome = block.EmbedChrome ?? region.EmbedChrome ?? 'content-only';
+                                    <div
+                                      class="mj-slide-live-block-box"
+                                      [attr.data-chrome]="chrome"
+                                      [attr.data-block-kind]="block.Kind"
+                                      [attr.data-block-mode]="block.Mode"
+                                      [attr.data-testid]="'slide-block-host-' + region.RegionID"
+                                    >
+                                      @if (chrome !== 'content-only' && IsInlineOleArtifactBlock(block)) {
+                                        <div class="mj-slide-artifact-strip">
+                                          <strong>{{ block.Title || region.Label }}</strong>
+                                          <span>{{ GetEmbeddedArtifactTypeName(block) }}</span>
+                                          @if (!IsPresentationActive && block.ArtifactID && !isGuestSnapshotMode) {
+                                            <button type="button" mjButton size="sm" variant="icon" aria-label="Open in Tab"
+                                                    (click)="OnSlideEmbedOpenInTab({ SourceKind: 'artifact', TargetId: block.ArtifactID, ArtifactTypeName: block.ArtifactType })">
+                                              <i class="fa-solid fa-arrow-up-right-from-square" aria-hidden="true"></i>
+                                            </button>
                                           }
-                                        </tbody>
-                                      </table>
+                                        </div>
+                                      }
+                                      @if (chrome === 'full' && !IsPresentationActive) {
+                                      <div class="mj-slide-live-block-header">
+                                        <div class="mj-slide-live-block-title">
+                                          <i class="fa-solid" [ngClass]="GetSlideArtifactBlockIcon(block)"></i>
+                                          <strong>{{ block.Title || region.Label }}</strong>
+                                          <span
+                                            class="mj-slide-block-mode-pill"
+                                            [attr.data-mode]="block.Mode"
+                                            [attr.data-testid]="'slide-block-mode-' + region.RegionID"
+                                          >
+                                            @if (block.Mode === 'Frozen') {
+                                              <i class="fa-solid fa-snowflake"></i> Frozen Snapshot
+                                            } @else if (IsMediaEmbeddedArtifact(block)) {
+                                              <i class="fa-solid fa-play"></i> Playable Media
+                                            } @else {
+                                              <i class="fa-solid fa-bolt"></i> Live
+                                            }
+                                          </span>
+                                        </div>
+
+                                        @if (WorkspaceMode === 'edit' && !IsInlineOleArtifactBlock(block)) {
+                                          <div class="mj-slide-live-block-controls">
+                                            @if (GetNewerSourceWorkbookVersion(block); as newerWbVer) {
+                                              <button
+                                                type="button"
+                                                class="mj-slides-mini-btn primary"
+                                                title="Update pinned snapshot to latest workbook version"
+                                                [attr.data-testid]="'slides-update-from-source-workbook-btn-' + region.RegionID"
+                                                (click)="UpdateRegionBlockToLatestWorkbookVersion(region, block)"
+                                              >
+                                                <i class="fa-solid fa-arrow-up-from-bracket"></i>
+                                                Update from Source Workbook (v{{ GetEmbeddedVersionNumber(block) }} → v{{ newerWbVer.VersionNumber }})
+                                              </button>
+                                            }
+                                            <button
+                                              type="button"
+                                              class="mj-slides-mini-btn"
+                                              (click)="ExecuteSlideRegionBlock(region, block)"
+                                              [attr.data-testid]="'refresh-slide-block-' + region.RegionID"
+                                            >
+                                              <i class="fa-solid fa-arrows-rotate"></i> Refresh
+                                            </button>
+                                            @if (IsEditable && block.Mode === 'Live') {
+                                              <button
+                                                type="button"
+                                                class="mj-slides-mini-btn"
+                                                (click)="PromptFreezeSlideRegionBlock(region, block)"
+                                                [attr.data-testid]="'freeze-slide-block-' + region.RegionID"
+                                              >
+                                                <i class="fa-solid fa-snowflake"></i> Freeze
+                                              </button>
+                                            } @else if (IsEditable && block.Mode === 'Frozen') {
+                                              <button
+                                                type="button"
+                                                class="mj-slides-mini-btn"
+                                                (click)="UnfreezeSlideRegionBlock(region, block)"
+                                                [attr.data-testid]="'unfreeze-slide-block-' + region.RegionID"
+                                              >
+                                                <i class="fa-solid fa-bolt"></i> Switch to Live
+                                              </button>
+                                            }
+                                          </div>
+                                        }
+
+                                        @if (IsInlineOleArtifactBlock(block) && WorkspaceMode === 'edit' && IsEditable) {
+                                          <div class="mj-slide-live-block-controls">
+                                            <button
+                                              type="button"
+                                              class="mj-slides-mini-btn"
+                                              [class.active]="IsOleRegionEditing(region.RegionID)"
+                                              [disabled]="!CanEditRegion(region)"
+                                              (click)="ToggleOleRegionEditing(region.RegionID)"
+                                              [attr.data-testid]="'slide-ole-toggle-edit-' + region.RegionID"
+                                            >
+                                              <i class="fa-solid fa-pen-to-square"></i>
+                                              {{ IsOleRegionEditing(region.RegionID) ? 'Editing Inline' : 'Edit Inline' }}
+                                            </button>
+                                          </div>
+                                        }
+                                      </div>
+
+                                      }
+                                      <!-- Inline OLE Artifact / Whiteboard Region (§ 3.4.1 & § 5.1) -->
+                                      @if (chrome === 'full' && block.Mode === 'Frozen' && block.FrozenSnapshot) {
+                                        @if (IsSnapshotVerified(block, region.RegionID, DisplayedSlide.SlideID)) {
+                                          @let preVerifiedSnap = GetBlockPreVerifiedSnapshot(block, region.RegionID, DisplayedSlide.SlideID);
+                                          <div
+                                            class="mj-slide-block-provenance"
+                                            [attr.data-testid]="'slide-frozen-provenance-' + region.RegionID"
+                                          >
+                                            <i class="fa-solid fa-shield-halved"></i>
+                                            <span>
+                                              Frozen snapshot captured at {{ block.FrozenSnapshot.FrozenAt || preVerifiedSnap?.FrozenAt }}
+                                              @if (block.FrozenSnapshot.FrozenByUserName || preVerifiedSnap?.FrozenByUserName || block.FrozenSnapshot.FrozenByUserID) {
+                                                by
+                                                <strong>{{
+                                                  block.FrozenSnapshot.FrozenByUserName ||
+                                                    preVerifiedSnap?.FrozenByUserName ||
+                                                    block.FrozenSnapshot.FrozenByUserID
+                                                }}</strong>
+                                              }
+                                            </span>
+                                          </div>
+                                        }
+                                      }
+                                      @if (PreparedMediaFor(region, block); as media) {
+                                        @if (IsRegionRevealed(region) && PresentationOverlayMode === 'none') {
+                                          @for (source of [media]; track source.OccurrenceKey) {
+                                            <div class="mj-slide-prepared" (click)="$event.stopPropagation()" (pointerdown)="$event.stopPropagation()">
+                                              @if (source.Kind === 'Image') {
+                                                <img [src]="source.StreamUrl" [alt]="source.AltText || source.Title || 'Image'"
+                                                     (error)="OnMediaError(source)" />
+                                              } @else if (SpeakerPreview) {
+                                                <span><i class="fa-solid fa-volume-xmark" aria-hidden="true"></i>
+                                                  {{ source.Title || source.Kind }} · Audience playback
+                                                </span>
+                                              } @else if (source.Kind === 'Video') {
+                                                <video #video playsinline [controls]="source.Playback.ShowControls !== false"
+                                                       [autoplay]="source.Playback.AutoplayMuted === true" [muted]="source.Playback.AutoplayMuted === true"
+                                                       [loop]="source.Playback.Loop === true" [attr.aria-label]="source.Title || 'Video'"
+                                                       (canplay)="EnsureControls(video)" (error)="OnMediaError(source)" [src]="source.StreamUrl"></video>
+                                              } @else {
+                                                <audio #audio [controls]="source.Playback.ShowControls !== false"
+                                                       [autoplay]="source.Playback.AutoplayMuted === true" [muted]="source.Playback.AutoplayMuted === true"
+                                                       [loop]="source.Playback.Loop === true" [attr.aria-label]="source.Title || 'Audio'"
+                                                       (canplay)="EnsureControls(audio)" (error)="OnMediaError(source)" [src]="source.StreamUrl"></audio>
+                                              }
+                                            </div>
+                                          }
+                                        }
+                                      } @else if ((block.Mode === 'Frozen' && !IsSnapshotVerified(block, region.RegionID, DisplayedSlide.SlideID)) ||
+                                            (block.Mode !== 'Frozen' && IsPresentationActive)) {
+                                        <div class="mj-slide-block-error" data-testid="unverified-snapshot-banner" role="status">
+                                          {{ block.Mode === 'Frozen' ? 'Unverified Snapshot — restricted or unverified data' : 'Unavailable or access denied.' }}
+                                        </div>
+                                      } @else if (IsInlineOleArtifactBlock(block) && !IsPresentationActive) {
+                                        <div
+                                          class="mj-slide-ole-viewer-container"
+                                          [attr.data-testid]="'slide-ole-artifact-host-' + region.RegionID"
+                                        >
+                                          @if (GetOrCreateEmbeddedArtifactVersion(region, block); as childVersion) {
+                                            <mj-artifact-type-plugin-viewer
+                                              [Provider]="Provider"
+                                              [artifactVersion]="childVersion"
+                                              [artifactTypeName]="GetEmbeddedArtifactTypeName(block)"
+                                              [AncestorArtifactIDs]="ChildEmbedAncestorIds"
+                                              [readonly]="!(CanEditRegion(region) && IsOleRegionEditing(region.RegionID))"
+                                              (ContentCommitted)="OnEmbeddedArtifactContentCommitted(region, block, $event)"
+                                              (OpenEntityRecord)="OpenEntityRecord.emit($event)"
+                                              (navigationRequest)="navigationRequest.emit($event)"
+                                            ></mj-artifact-type-plugin-viewer>
+                                          } @else {
+                                            <div
+                                              class="mj-slide-empty-block"
+                                              [attr.data-testid]="'slide-ole-placeholder-' + region.RegionID"
+                                            >
+                                              @if (IsEmbeddedArtifactLoading(block)) {
+                                                <i class="fa-solid fa-spinner fa-spin"></i> Loading embedded artifact…
+                                              } @else {
+                                                <span>{{ GetEmbeddedArtifactError(block) || 'Embedded artifact unavailable or access denied.' }}</span>
+                                              }
+                                            </div>
+                                          }
+                                        </div>
+                                      } @else if (GetBlockExecutionError(block, region.RegionID); as blockError) {
+                                        <div
+                                          class="mj-slide-block-error"
+                                          [attr.data-access-denied]="blockError.AccessDenied ? 'true' : 'false'"
+                                          [attr.data-testid]="'slide-block-error-' + region.RegionID"
+                                        >
+                                          <i class="fa-solid fa-triangle-exclamation"></i>
+                                          <span>{{ blockError.ErrorMessage || 'Access denied or block execution failed.' }}</span>
+                                        </div>
+                                      } @else if (IsLegacyFrozenSlideSvgChart(block)) {
+                                        <div class="deck-block" [attr.data-testid]="'slide-block-chart-' + region.RegionID"
+                                          [innerHTML]="ChartHtml(block, region)"></div>
+                                      } @else {
+                                        <mj-artifact-embed-frame
+                                          [Provider]="Provider"
+                                          [Spec]="GetEmbedSpecForSlideBlock(block, placement.ContentBounds.Height)"
+                                          [EntityName]="block.EntityName || null"
+                                          [ExtraFilter]="block.ExtraFilter || null"
+                                          [QueryParameters]="block.Parameters || null"
+                                          [ArtifactTypeName]="block.ArtifactType || null"
+                                          [FrozenSnapshot]="GetFrozenSnapshotForSlideBlock(block, region.RegionID)"
+                                          [SnapshotVerified]="IsSnapshotVerified(block, region.RegionID, DisplayedSlide.SlideID)"
+                                          [IsSlideSlot]="true"
+                                          [EmbedChrome]="chrome"
+                                          [PreparedMedia]="PreparedMediaFor(region, block)"
+                                          (EmbedChromeChanged)="SetBlockChrome(region, block, $event)"
+                                          [PresentationMode]="IsPresentationActive"
+                                          [Editable]="CanEditRegion(region) && !IsPresentationActive"
+                                          [ShowHeader]="chrome !== 'content-only'"
+                                          [Compact]="true"
+                                          [AncestorArtifactIDs]="ChildEmbedAncestorIds"
+                                          (RefreshRequested)="ExecuteSlideRegionBlock(region, block)"
+                                          (DisplayModeChanged)="OnSlideEmbedDisplayModeChanged(region, block, $event)"
+                                          (ViewTypeOverrideChanged)="OnSlideEmbedViewTypeChanged(region, block, $event)"
+                                          (OpenInTabRequested)="OnSlideEmbedOpenInTab($event)"
+                                          (OpenEntityRecord)="OpenEntityRecord.emit($event)"
+                                          (NavigationRequested)="navigationRequest.emit($event)"
+                                        ></mj-artifact-embed-frame>
+                                      }
                                     </div>
                                   } @else {
-                                    <div class="mj-slide-empty-block">
-                                      No rows returned for {{ block.EntityName || block.QueryName || block.Title }}.
+                                    <div class="deck-markdown" [innerHTML]="part.Html"></div>
+                                  }
+                                  }
+                                  </div>
+                                } @else if (region.Kind === 'big-number') {
+                                  @let metric = MetricFrames(idx);
+                                  <div class="mj-slide-big-number-region" [attr.data-testid]="'slide-big-number-' + region.RegionID">
+                                    <div
+                                      class="mj-placed mj-value mj-slide-big-number-value" data-fit-box="value"
+                                      [style]="Bounds(metric.Value, placement.Bounds)" [style.--value-size]="metric.ValuePx + 'px'"
+                                      [attr.contenteditable]="CanEditRegion(region) ? 'true' : 'false'"
+                                      data-slide-field="BigNumberValue" (input)="OnSlideContentEditableInput($event)"
+                                      (blur)="OnBigNumberFieldBlur(region, 'value', $event, DisplayedSlide.SlideID)"
+                                      data-placeholder="0%"
+                                      [attr.data-testid]="'editable-big-number-value-' + region.RegionID"
+                                    >{{ region.BigNumberValue || '' }}</div>
+                                    <div
+                                      class="mj-placed mj-metric-label mj-slide-big-number-label" data-fit-box="label"
+                                      [style]="Bounds(metric.Label, placement.Bounds)"
+                                      [attr.contenteditable]="CanEditRegion(region) ? 'true' : 'false'"
+                                      data-slide-field="BigNumberLabel" (input)="OnSlideContentEditableInput($event)"
+                                      (blur)="OnBigNumberFieldBlur(region, 'label', $event, DisplayedSlide.SlideID)"
+                                      data-placeholder="Key Performance Indicator"
+                                    >{{ region.BigNumberLabel || (CanEditRegion(region) ? '' : region.Label) }}</div>
+                                    @if (region.BigNumberDelta || (CanEditRegion(region) && WorkspaceMode === 'edit')) {
+                                      <div class="mj-placed mj-trend" data-fit-box="delta" [style]="Bounds(metric.Delta, placement.Bounds)">
+                                      <span class="mj-delta mj-slide-big-number-delta" [class.mj-down]="IsNegative(region.BigNumberDelta)"
+                                        [attr.contenteditable]="CanEditRegion(region) ? 'true' : 'false'"
+                                        data-slide-field="BigNumberDelta" (input)="OnSlideContentEditableInput($event)"
+                                        (blur)="OnBigNumberFieldBlur(region, 'delta', $event, DisplayedSlide.SlideID)"
+                                        data-placeholder="+0% YoY"
+                                      >{{ region.BigNumberDelta || '' }}</span></div>
+                                    }
+                                    <div class="mj-placed mj-narrative deck-markdown" data-fit-box="narrative"
+                                      [style]="Bounds(metric.Narrative, placement.Bounds)"
+                                      (focus)="OnFocusSlideElement(DisplayedSlide.SlideID, region.RegionID)"
+                                      [attr.contenteditable]="CanEditRegion(region)" [innerHTML]="RegionHtml[idx]"
+                                      [attr.data-testid]="'editable-region-content-' + region.RegionID"
+                                      data-slide-field="MarkdownContent" (input)="OnSlideContentEditableInput($event, region.RegionID)" (blur)="OnInlineRegionContentBlur(region, $event, plan.SlideID)"></div>
+                                  </div>
+                                } @else if (region.Kind === 'quote') {
+                                  <blockquote class="mj-slide-quote-region">
+                                    <div
+                                      (focus)="OnFocusSlideElement(DisplayedSlide.SlideID, region.RegionID)"
+                                      class="mj-slide-quote-text deck-markdown" [innerHTML]="RegionHtml[idx]"
+                                      [attr.contenteditable]="CanEditRegion(region) ? 'true' : 'false'"
+                                      data-slide-field="MarkdownContent" (input)="OnSlideContentEditableInput($event, region.RegionID)"
+                                      (blur)="OnInlineRegionContentBlur(region, $event, DisplayedSlide.SlideID)"
+                                      data-placeholder="Enter executive quote..."
+                                      [attr.data-testid]="'editable-region-content-' + region.RegionID"
+                                    ></div>
+                                    <cite
+                                      class="mj-slide-quote-cite"
+                                      [attr.contenteditable]="CanEditRegion(region) ? 'true' : 'false'"
+                                      data-slide-field="QuoteAttribution" (input)="OnSlideContentEditableInput($event)"
+                                      (blur)="OnQuoteAttributionBlur(region, $event, DisplayedSlide.SlideID)"
+                                      data-placeholder="Executive Sponsor"
+                                    >{{ region.QuoteAttribution || '' }}</cite>
+                                  </blockquote>
+                                } @else if (region.Kind === 'image') {
+                                  @let imageFrames = ImageFrames(idx);
+                                  <div class="mj-slide-image-region" [style.height.px]="region.MarkdownContent ? imageFrames.Image.Height : null" [attr.data-testid]="'slide-image-region-' + region.RegionID">
+                                    @if (GetSanitizedRegionImageUrl(region); as safeImageUrl) {
+                                      <img
+                                        class="mj-slide-region-img mj-photo" [style.object-position]="ImagePosition"
+                                        [src]="safeImageUrl"
+                                        [alt]="region.ImageAlt || region.Label"
+                                      />
+                                    } @else {
+                                      <div class="mj-slide-empty-block">
+                                        <span>{{ region.ImageAlt || 'No valid image URL configured' }}</span>
+                                      </div>
+                                    }
+                                  </div>
+                                  @if (IsBleed) { <div class="mj-scrim"></div> }
+                                  @if (region.MarkdownContent) {
+                                    <div class="mj-placed mj-photo-caption deck-markdown" data-fit-box="caption"
+                                      [style]="Bounds(imageFrames.Caption, placement.Bounds)" [innerHTML]="RegionHtml[idx]"></div>
+                                  }
+                                } @else if (region.Kind === 'table') {
+                                  <div class="deck-markdown" [attr.data-testid]="'slide-markdown-table-' + region.RegionID"
+                                    [innerHTML]="RegionHtml[idx]"></div>
+                                } @else {
+                                  @if (RegionLabels[idx]) { <h3>{{ RegionLabels[idx] }}</h3> }
+                                  <!-- Rich Text / Callout / Bullet List Region (with In-Place WYSIWYG Redlines) -->
+                                  @if (!IsPresentationActive && ShowInlineRedlines && GetPendingRegionSuggestions(DisplayedSlide.SlideID, region.RegionID).length > 0) {
+                                    <div
+                                      class="mj-slide-region-redline-list"
+                                      [class.callout-box]="region.Kind === 'callout'"
+                                      [attr.data-testid]="'region-inline-redline-' + region.RegionID"
+                                    >
+                                      @for (sug of GetPendingRegionSuggestions(DisplayedSlide.SlideID, region.RegionID); track sug.SuggestionID) {
+                                        @let redline = GetRegionRedlineSegments(region.MarkdownContent, sug);
+                                        <div
+                                          class="mj-slide-region-redline-item"
+                                          [attr.data-testid]="'region-redline-item-' + sug.SuggestionID"
+                                        >
+                                          <div class="mj-slide-redline-meta-bar">
+                                            <span class="mj-slide-redline-pill">
+                                              <i class="fa-solid fa-wand-magic-sparkles" aria-hidden="true"></i>
+                                              {{ sug.AuthorName }}
+                                            </span>
+                                            @if (CanEditSlideElements) {
+                                              <div class="mj-slide-redline-inline-actions">
+                                                <button
+                                                  type="button"
+                                                  class="mj-slides-mini-btn mj-slides-mini-btn--accept"
+                                                  (click)="AcceptSlideSuggestion(sug); $event.stopPropagation()"
+                                                  [attr.data-testid]="'stage-accept-region-suggestion-' + sug.SuggestionID"
+                                                >
+                                                  <i class="fa-solid fa-check"></i> Accept
+                                                </button>
+                                                <button
+                                                  type="button"
+                                                  class="mj-slides-mini-btn"
+                                                  (click)="RejectSlideSuggestion(sug); $event.stopPropagation()"
+                                                  [attr.data-testid]="'stage-reject-region-suggestion-' + sug.SuggestionID"
+                                                >
+                                                  <i class="fa-solid fa-xmark"></i> Reject
+                                                </button>
+                                              </div>
+                                            }
+                                          </div>
+                                          <div class="mj-slide-region-redline-body">
+                                            @if (redline.Before) {
+                                              <span>{{ redline.Before }}</span>
+                                            }
+                                            @for (span of redline.Diff.Spans; track $index) {
+                                              @if (span.Type === 'delete') {
+                                                <del class="mj-wysiwyg-del">{{ span.Text }}</del>
+                                              } @else if (span.Type === 'insert') {
+                                                <ins class="mj-wysiwyg-ins">{{ span.Text }}</ins>
+                                              } @else {
+                                                <span>{{ span.Text }}</span>
+                                              }
+                                            }
+                                            @if (redline.After) {
+                                              <span>{{ redline.After }}</span>
+                                            }
+                                          </div>
+                                        </div>
+                                      }
                                     </div>
+                                  } @else {
+                                    <div
+                                      class="mj-slide-richtext-region deck-markdown"
+                                      [class.callout-box]="region.Kind === 'callout'"
+                                      [attr.contenteditable]="CanEditRegion(region) ? 'true' : 'false'"
+                                      (focus)="OnFocusSlideElement(DisplayedSlide.SlideID, region.RegionID)"
+                                      data-slide-field="MarkdownContent" (input)="OnSlideContentEditableInput($event, region.RegionID)"
+                                      (blur)="OnInlineRegionContentBlur(region, $event, DisplayedSlide.SlideID)"
+                                      [innerHTML]="RegionHtml[idx]"
+                                      data-placeholder="Click to add slide content..."
+                                      [attr.data-testid]="'editable-region-content-' + region.RegionID"
+                                    ></div>
                                   }
                                 }
-                              }
-                            </div>
-                          }
-                        } @else if (region.Kind === 'big-number') {
-                          <div class="mj-slide-big-number-region" [attr.data-testid]="'slide-big-number-' + region.RegionID">
-                            <div
-                              class="mj-slide-big-number-value"
-                              [attr.contenteditable]="CanEditRegion(region) ? 'true' : 'false'"
-                              (input)="OnSlideContentEditableInput()"
-                              (blur)="OnBigNumberFieldBlur(region, 'value', $event, DisplayedSlide.SlideID)"
-                              data-placeholder="0%"
-                              [attr.data-testid]="'editable-big-number-value-' + region.RegionID"
-                            >{{ region.BigNumberValue || '' }}</div>
-                            <div
-                              class="mj-slide-big-number-label"
-                              [attr.contenteditable]="CanEditRegion(region) ? 'true' : 'false'"
-                              (input)="OnSlideContentEditableInput()"
-                              (blur)="OnBigNumberFieldBlur(region, 'label', $event, DisplayedSlide.SlideID)"
-                              data-placeholder="Key Performance Indicator"
-                            >{{ region.BigNumberLabel || '' }}</div>
-                            @if (region.BigNumberDelta || (CanEditRegion(region) && WorkspaceMode === 'edit')) {
-                              <span
-                                class="mj-slide-big-number-delta"
-                                [attr.contenteditable]="CanEditRegion(region) ? 'true' : 'false'"
-                                (input)="OnSlideContentEditableInput()"
-                                (blur)="OnBigNumberFieldBlur(region, 'delta', $event, DisplayedSlide.SlideID)"
-                                data-placeholder="+0% YoY"
-                              >{{ region.BigNumberDelta || '' }}</span>
-                            }
-                          </div>
-                        } @else if (region.Kind === 'quote') {
-                          <blockquote class="mj-slide-quote-region">
-                            <div
-                              class="mj-slide-quote-text"
-                              [attr.contenteditable]="CanEditRegion(region) ? 'true' : 'false'"
-                              (input)="OnSlideContentEditableInput()"
-                              (blur)="OnInlineRegionContentBlur(region, $event, DisplayedSlide.SlideID)"
-                              data-placeholder="Enter executive quote..."
-                              [attr.data-testid]="'editable-region-content-' + region.RegionID"
-                            >{{ region.MarkdownContent }}</div>
-                            <cite
-                              class="mj-slide-quote-cite"
-                              [attr.contenteditable]="CanEditRegion(region) ? 'true' : 'false'"
-                              (input)="OnSlideContentEditableInput()"
-                              (blur)="OnQuoteAttributionBlur(region, $event, DisplayedSlide.SlideID)"
-                              data-placeholder="Executive Sponsor"
-                            >{{ region.QuoteAttribution || '' }}</cite>
-                          </blockquote>
-                        } @else if (region.Kind === 'image') {
-                          <div class="mj-slide-image-region" [attr.data-testid]="'slide-image-region-' + region.RegionID">
-                            @if (GetSanitizedRegionImageUrl(region); as safeImageUrl) {
-                              <img
-                                class="mj-slide-region-img"
-                                [src]="safeImageUrl"
-                                [alt]="region.ImageAlt || region.Label"
-                              />
-                            } @else {
-                              <div class="mj-slide-empty-block">
-                                <span>{{ region.ImageAlt || 'No valid image URL configured' }}</span>
+                                </div>
+                                @if (WorkspaceMode === 'edit' && IsEditable && !IsPresentationActive && SuggestEditTarget && SuggestEditTarget.SlideID === DisplayedSlide.SlideID && SuggestEditTarget.RegionID === region.RegionID) {
+                                  <div
+                                    class="mj-slide-suggest-composer"
+                                    (click)="$event.stopPropagation()"
+                                    [attr.data-testid]="'region-suggest-composer-' + region.RegionID"
+                                  >
+                                    <div class="mj-slide-suggest-composer-title">
+                                      <i class="fa-solid fa-wand-magic-sparkles" aria-hidden="true"></i>
+                                      Suggest edit · {{ region.Label }}
+                                    </div>
+                                    <textarea
+                                      class="mj-slides-input"
+                                      rows="3"
+                                      [(ngModel)]="SuggestEditDraftText"
+                                      placeholder="Enter proposed replacement text..."
+                                      [attr.data-testid]="'region-suggest-draft-' + region.RegionID"
+                                    ></textarea>
+                                    <input
+                                      type="text"
+                                      class="mj-slides-input"
+                                      [(ngModel)]="SuggestEditRationale"
+                                      placeholder="Optional rationale..."
+                                      [attr.data-testid]="'region-suggest-rationale-' + region.RegionID"
+                                    />
+                                    <div class="mj-slide-suggest-composer-actions">
+                                      <button
+                                        type="button"
+                                        class="mj-slides-mini-btn mj-slides-mini-btn--accept"
+                                        [disabled]="!SuggestEditDraftText.trim()"
+                                        (click)="SubmitSuggestEditForRegion()"
+                                        [attr.data-testid]="'region-suggest-submit-' + region.RegionID"
+                                      >
+                                        <i class="fa-solid fa-check"></i> Propose Edit
+                                      </button>
+                                      <button
+                                        type="button"
+                                        class="mj-slides-mini-btn"
+                                        (click)="CancelSuggestEdit()"
+                                        [attr.data-testid]="'region-suggest-cancel-' + region.RegionID"
+                                      >
+                                        Cancel
+                                      </button>
+                                    </div>
+                                  </div>
+                                }
                               </div>
                             }
                           </div>
-                        } @else if (region.Kind === 'table' && ParseMarkdownTable(region.MarkdownContent); as mdTable) {
-                          <div class="mj-slide-data-table-wrap" [attr.data-testid]="'slide-markdown-table-' + region.RegionID">
-                            <table class="mj-slide-data-table">
-                              <thead>
-                                <tr>
-                                  @for (hdr of mdTable.Headers; track $index) {
-                                    <th>{{ hdr }}</th>
-                                  }
-                                </tr>
-                              </thead>
-                              <tbody>
-                                @for (row of mdTable.Rows; track $index) {
-                                  <tr>
-                                    @for (cell of row; track $index) {
-                                      <td>{{ cell }}</td>
-                                    }
-                                  </tr>
-                                }
-                              </tbody>
-                            </table>
-                          </div>
-                        } @else {
-                          <!-- Rich Text / Callout / Bullet List Region -->
-                          <div
-                            class="mj-slide-richtext-region"
-                            [class.callout-box]="region.Kind === 'callout'"
-                            [attr.contenteditable]="CanEditRegion(region) ? 'true' : 'false'"
-                            (focus)="OnFocusSlideElement(DisplayedSlide.SlideID, region.RegionID)"
-                            (input)="OnSlideContentEditableInput()"
-                            (blur)="OnInlineRegionContentBlur(region, $event, DisplayedSlide.SlideID)"
-                            [innerHTML]="RenderRegionHtml(region.MarkdownContent)"
-                            data-placeholder="Click to add slide content..."
-                            [attr.data-testid]="'editable-region-content-' + region.RegionID"
-                          ></div>
-                        }
+
+                          <footer class="mj-placed mj-footer" [style]="Bounds(geometry.Footer)" data-testid="slide-master-footer">
+                            <span>{{ FooterText }}</span><span data-testid="slide-footer-number">{{ PageLabel }}</span>
+                          </footer>
+                        </section>
                       </div>
+                    </div>
+                    @if (IsPresentationActive && LaserPointerActive) {
+                      <div
+                        class="mj-slides-laser-dot"
+                        [style.left.%]="LaserPointerX"
+                        [style.top.%]="LaserPointerY"
+                        data-testid="present-laser-dot"
+                      ></div>
                     }
                   </div>
-
-                  <!-- Master Slide Footer -->
-                  <footer class="mj-slide-master-footer" data-testid="slide-master-footer">
-                    <span>{{ ActiveDeckForDisplay.Master.FooterText || 'Confidential' }}</span>
-                    @if (ActiveDeckForDisplay.Master.ShowSlideNumbers) {
-                      <span data-testid="slide-footer-number">
-                        Slide {{ ActiveSlideIndex + 1 }} / {{ ActiveDeckForDisplay.Slides.length }}
-                      </span>
-                    }
-                  </footer>
-                </section>
-
-                <!-- Collapsible Speaker Notes Bar (in Edit Mode) -->
+                </div>
                 @if (WorkspaceMode === 'edit') {
+                  @if (HasOverflowRisk) {
+                    <div class="mj-repair-bar" data-testid="slide-overflow-repair-bar" role="status">
+                      <strong><i class="fa-solid fa-triangle-exclamation"></i> Overflow Risk</strong>
+                      @if (OutputAdvisory) { <span>{{ OutputAdvisory }}</span> }
+                      <button type="button" class="mj-slides-mini-btn" (click)="AutoFit()">Auto-Fit</button>
+                      @if (IsEditable) {
+                        <button type="button" class="mj-slides-mini-btn" data-testid="slide-spill-notes"
+                          [disabled]="!CanRepair('spill-to-notes')" (click)="Repair('spill-to-notes')">Move Detail to Notes
+                          @if (RepairPreview('spill-to-notes'); as preview) {
+                            <small>{{ preview }}</small>
+                          }
+                        </button>
+                        <button type="button" class="mj-slides-mini-btn" data-testid="slide-split"
+                          [disabled]="!CanRepair('split')" (click)="Repair('split')">Split Slide
+                          @if (RepairPreview('split'); as preview) {
+                            <small>{{ preview }}</small>
+                          }
+                        </button>
+                      }
+                    </div>
+                  }
+                  <div class="mj-telemetry" data-testid="slide-telemetry">
+                    <button type="button" class="mj-slides-icon-btn" title="Previous slide" (click)="PrevSlide()" [disabled]="!CanNavigatePrevSlide"><i class="fa-solid fa-chevron-left"></i></button>
+                    <strong>{{ ActiveSlideIndex + 1 }} / {{ Deck.Slides.length }}</strong>
+                    <button type="button" class="mj-slides-icon-btn" title="Next slide" (click)="NextSlide()" [disabled]="!CanNavigateNextSlide"><i class="fa-solid fa-chevron-right"></i></button>
+                    <span class="mj-telemetry-hide-narrow">Logical {{ page.Width }}×{{ page.Height }}</span><span>Scale {{ StageScale }}%</span>
+                    <span class="mj-fit-status" [class.risk]="HasOverflowRisk">{{ FitLabel }}</span>
+                    @if (ActiveBrandKitName) {
+                      <span class="mj-telemetry-hide-narrow" data-testid="active-brand-kit-badge">Brand Kit · {{ ActiveBrandKitName }}</span>
+                    } @else if (Deck.Theme.BrandSeedSource) {
+                      <span class="mj-telemetry-hide-narrow" data-testid="active-brand-seed-badge">{{ Deck.Theme.BrandSeedSource }}</span>
+                    }
+                    <button class="mj-slides-mini-btn" type="button" data-testid="toggle-speaker-notes"
+                      [attr.aria-expanded]="NotesOpen" (click)="ToggleNotes()">Speaker Notes {{ NotesOpen ? '▾' : '▸' }}</button>
+                  </div>
+                }
+                @if (WorkspaceMode === 'edit' && NotesOpen) {
                   <div
-                    class="mj-slides-speaker-notes-bar"
+                    class="mj-slides-notes mj-slides-speaker-notes-bar"
                     (contextmenu)="OnSpeakerNotesContextMenu($event)"
                     data-testid="speaker-notes-panel"
                   >
@@ -1604,6 +1893,31 @@ export interface ResolvedSlidesToolbarItem {
                             </button>
                           }
                         </div>
+                        @if (AvailableBrandKits.length > 0 || ActiveBrandKitName) {
+                          <div class="mj-slides-design-section-label">
+                            Brand Kits
+                            @if (ActiveBrandKitName) {
+                              <span class="mj-slides-badge" data-testid="popover-active-brand-kit-badge">{{ ActiveBrandKitName }}</span>
+                            }
+                          </div>
+                          @if (AvailableBrandKits.length > 0) {
+                            <div class="mj-slides-design-swatches">
+                              @for (kit of AvailableBrandKits; track kit.ID) {
+                                <button
+                                  type="button"
+                                  class="mj-slides-design-swatch"
+                                  [class.active]="IsBrandKitActive(kit.ID)"
+                                  [title]="kit.Name"
+                                  [attr.data-testid]="'slide-brand-kit-chip-' + kit.ID"
+                                  (click)="OnApplyBrandKit(kit.ID)"
+                                >
+                                  <i class="fa-solid fa-swatchbook"></i>
+                                  <span>{{ kit.Name }}</span>
+                                </button>
+                              }
+                            </div>
+                          }
+                        }
                       </div>
                     }
 
@@ -1613,7 +1927,7 @@ export interface ResolvedSlidesToolbarItem {
                         class="mj-slides-pill-btn"
                         [class.active]="ShowDesignPopover"
                         [disabled]="!CanEditSlideElements"
-                        (click)="ShowDesignPopover = !ShowDesignPopover"
+                        (click)="ToggleDesignPopover()"
                         title="Choose slide layout or theme preset"
                         data-testid="slides-floating-layout-btn"
                       >
@@ -1669,7 +1983,7 @@ export interface ResolvedSlidesToolbarItem {
                         class="mj-slides-pill-btn polish"
                         (click)="OnPolishActiveSlide()"
                         [disabled]="!CanEditSlideElements"
-                        title="Auto-polish typography, KPI cards, and progressive reveal steps"
+                        title="Polish layout and typography while preserving content"
                         data-testid="polish-slide-btn"
                       >
                         <i class="fa-solid fa-sparkles"></i>
@@ -1699,6 +2013,8 @@ export interface ResolvedSlidesToolbarItem {
                     <div class="mj-presenter-card-label">Next Slide</div>
                     @if (NextSlidePreview; as nextSlide) {
                       <div class="mj-presenter-next-preview">
+                        <mj-slide-miniature [Deck]="ActiveDeckForDisplay" [Slide]="nextSlide" [Active]="true"
+                          [Revision]="SlideRevision(nextSlide)" [Scope]="SceneScope" [PlanForSlide]="PreviewPlan" />
                         <strong>{{ nextSlide.SlideNumber }}. {{ nextSlide.Title }}</strong>
                         @if (nextSlide.Subtitle) {
                           <p>{{ nextSlide.Subtitle }}</p>
@@ -1727,8 +2043,44 @@ export interface ResolvedSlidesToolbarItem {
         </main>
 
         <!-- Right Drawer: Theme & Brand Colors OR Slide Comments -->
-        @if (RightDrawerTab !== 'none' && WorkspaceMode !== 'present') {
+        @if (RightDrawerTab !== 'none' && !IsPresentationActive) {
           <aside class="mj-slides-right-drawer" data-testid="slides-right-drawer">
+            @if (RightDrawerTab === 'embed') {
+              <div class="mj-slides-drawer-header">
+                <strong>Embed settings</strong>
+                <button type="button" mjButton variant="icon" aria-label="Close embed settings" (click)="RightDrawerTab = 'none'">
+                  <i class="fa-solid fa-xmark" aria-hidden="true"></i>
+                </button>
+              </div>
+              @if (InspectedRegion; as region) {
+                @for (block of RegionBlocks(region); track block.BlockID) {
+                  <fieldset class="mj-slide-embed-settings" [disabled]="!CanEditRegion(region)">
+                    <legend>{{ block.Title || region.Label || block.Kind }}</legend>
+                    <label>Embed chrome
+                      <select class="mj-input" [ngModel]="block.EmbedChrome ?? 'content-only'"
+                              (ngModelChange)="SetBlockChrome(region, block, $event)">
+                        <option value="content-only">Content-Only</option>
+                        <option value="minimal">Minimal</option>
+                        <option value="full">Full</option>
+                      </select>
+                    </label>
+                    @if (IsInlineOleArtifactBlock(block)) {
+                      @let playback = PlaybackOptions(block.MediaPlayback);
+                      <span>When presenting video or audio</span>
+                      @for (setting of PlaybackSettings; track setting.Key) {
+                        <label>
+                          <input type="checkbox" class="mj-checkbox" [ngModel]="playback[setting.Key]"
+                                 (ngModelChange)="SetBlockPlayback(region, block, setting.Key, $event)" />
+                          {{ setting.Label }}
+                        </label>
+                      }
+                    }
+                  </fieldset>
+                } @empty {
+                  <p>Select a region with an embed.</p>
+                }
+              }
+            }
             @if (RightDrawerTab === 'theme') {
               <div class="mj-slides-drawer-section" data-testid="theme-brand-drawer">
                 <div class="mj-slides-drawer-header">
@@ -1736,6 +2088,63 @@ export interface ResolvedSlidesToolbarItem {
                   <button type="button" class="mj-slides-icon-btn" (click)="RightDrawerTab = 'none'">
                     <i class="fa-solid fa-xmark"></i>
                   </button>
+                </div>
+
+                <div class="mj-slides-drawer-subtitle">Brand Kits</div>
+                <div class="mj-slides-brand-kit-panel" data-testid="brand-kit-selector">
+                  @if (ActiveBrandKitName) {
+                    <div class="mj-slides-brand-kit-active" data-testid="theme-active-brand-kit-badge">
+                      <i class="fa-solid fa-swatchbook"></i>
+                      <span>Active: <strong>{{ ActiveBrandKitName }}</strong></span>
+                    </div>
+                  }
+                  @if (IsLoadingBrandKits) {
+                    <div class="mj-slides-brand-kit-status">
+                      <i class="fa-solid fa-spinner fa-spin"></i> Loading brand kits…
+                    </div>
+                  } @else if (AvailableBrandKits.length > 0) {
+                    <div class="mj-slides-brand-kit-row">
+                      <select
+                        class="mj-slides-select mj-slides-brand-kit-select"
+                        [(ngModel)]="SelectedBrandKitID"
+                        [disabled]="!IsEditable"
+                        aria-label="Select a Brand Kit"
+                        data-testid="brand-kit-select"
+                      >
+                        <option value="">Choose a Brand Kit…</option>
+                        @for (kit of AvailableBrandKits; track kit.ID) {
+                          <option [value]="kit.ID">{{ kit.Name }}</option>
+                        }
+                      </select>
+                      <button
+                        type="button"
+                        class="mj-slides-tool-btn primary"
+                        [disabled]="!IsEditable || !SelectedBrandKitID"
+                        (click)="OnApplyBrandKit(SelectedBrandKitID)"
+                        data-testid="apply-brand-kit-btn"
+                      >
+                        Apply
+                      </button>
+                    </div>
+                  } @else {
+                    <div class="mj-slides-brand-kit-status">
+                      <span>No Brand Kits available.</span>
+                      <button
+                        type="button"
+                        class="mj-slides-icon-btn"
+                        (click)="LoadAvailableBrandKits(true)"
+                        title="Refresh Brand Kits"
+                        data-testid="refresh-brand-kits-btn"
+                      >
+                        <i class="fa-solid fa-rotate"></i>
+                      </button>
+                    </div>
+                  }
+                  @if (BrandKitApplyError) {
+                    <div class="mj-slides-brand-kit-error" data-testid="brand-kit-error">
+                      {{ BrandKitApplyError }}
+                    </div>
+                  }
                 </div>
 
                 <div class="mj-slides-drawer-subtitle">Preset Themes</div>
@@ -1818,11 +2227,20 @@ export interface ResolvedSlidesToolbarItem {
                     <div>Archive Size: {{ LastExportedPptxSummary.ByteLength }} bytes</div>
                   </div>
                 }
+                @if (LastExportedOfflineHtmlSummary) {
+                  <div class="mj-slides-export-audit" data-testid="html-export-audit-summary">
+                    <strong>Last Offline HTML Export:</strong>
+                    <div>Slides: {{ LastExportedOfflineHtmlSummary.SlideCount }}</div>
+                    <div>Frozen Live Blocks: {{ LastExportedOfflineHtmlSummary.FrozenBlockCount }}</div>
+                    <div>Embedded Images: {{ LastExportedOfflineHtmlSummary.EmbeddedImageCount }}</div>
+                    <div>Size: {{ LastExportedOfflineHtmlSummary.ByteLength }} bytes</div>
+                  </div>
+                }
               </div>
             }
 
             @if (RightDrawerTab === 'comments') {
-              <div class="mj-slides-drawer-section" data-testid="slide-comments-drawer">
+              <div class="mj-slides-drawer-section mj-slides-margin-rail" data-testid="slide-comments-drawer">
                 <div class="mj-slides-drawer-header">
                   <strong>Comments &amp; Suggestions</strong>
                   <button type="button" class="mj-slides-icon-btn" (click)="RightDrawerTab = 'none'">
@@ -1830,8 +2248,8 @@ export interface ResolvedSlidesToolbarItem {
                   </button>
                 </div>
 
-                <!-- NW-3 Filter: This Slide Only vs Entire Deck -->
-                <div class="mj-slides-comment-filter-bar" role="group" aria-label="Filter comment threads">
+                <!-- Scope Filter: This Slide Only vs Entire Deck -->
+                <div class="mj-slides-comment-filter-bar" role="group" aria-label="Filter comment scope">
                   <button
                     type="button"
                     class="mj-slides-mini-btn"
@@ -1852,30 +2270,63 @@ export interface ResolvedSlidesToolbarItem {
                   </button>
                 </div>
 
+                <!-- Status Filter: All / Open / Resolved (parity with Docs & Sheets) -->
+                <div class="mj-slides-status-filter-bar" role="group" aria-label="Filter comment status">
+                  <button
+                    type="button"
+                    class="mj-slides-mini-btn"
+                    [class.active]="CommentStatusFilter === 'all'"
+                    (click)="CommentStatusFilter = 'all'"
+                    data-testid="slides-comment-status-all-btn"
+                  >
+                    All
+                  </button>
+                  <button
+                    type="button"
+                    class="mj-slides-mini-btn"
+                    [class.active]="CommentStatusFilter === 'open'"
+                    (click)="CommentStatusFilter = 'open'"
+                    data-testid="slides-comment-status-open-btn"
+                  >
+                    Open
+                  </button>
+                  <button
+                    type="button"
+                    class="mj-slides-mini-btn"
+                    [class.active]="CommentStatusFilter === 'resolved'"
+                    (click)="CommentStatusFilter = 'resolved'"
+                    data-testid="slides-comment-status-resolved-btn"
+                  >
+                    Resolved
+                  </button>
+                </div>
+
                 @if (CanComment) {
                   <div class="mj-slides-new-comment-box">
                     <div class="mj-slides-comment-target-pill">
-                      Section: <strong>{{ PendingAnchorLabel }}</strong>
+                      <span class="mj-slides-anchor-badge">
+                        <i class="fa-solid fa-thumbtack" aria-hidden="true"></i>
+                        {{ PendingAnchorLabel }}
+                      </span>
                     </div>
-                    <textarea
-                      class="mj-slides-input"
-                      rows="3"
-                      [(ngModel)]="NewCommentDraft"
-                      placeholder="Add a comment or @Agent mention on this slide region..."
+                    <mj-comment-composer
+                      #slideNewCommentComposer
+                      [Provider]="ProviderToUse"
+                      [InputId]="'slide-new-comment-input'"
+                      [ShowAgentMode]="true"
+                      [DefaultAgentMode]="'suggest'"
+                      [DraftText]="NewCommentDraft"
+                      (DraftChange)="NewCommentDraft = $event"
+                      (Submitted)="SubmitSlideRegionComment($event)"
+                      Placeholder="Add a comment, @User, or @Agent..."
+                      SubmitLabel="Post Comment"
+                      [Rows]="2"
                       data-testid="slide-comment-draft-input"
-                    ></textarea>
-                    <button
-                      type="button"
-                      class="mj-slides-tool-btn primary full-width"
-                      (click)="SubmitSlideRegionComment()"
-                      data-testid="submit-slide-comment-btn"
-                    >
-                      <i class="fa-solid fa-paper-plane"></i> Post Comment
-                    </button>
+                    ></mj-comment-composer>
                   </div>
                 }
 
-                <!-- NW-3 Shared Yjs Suggestions -->
+                <!-- Shared Yjs Suggestions (word-level redline cards) -->
                 @if (FilteredSlideSuggestions.length > 0) {
                   <div class="mj-slides-suggestions-section" data-testid="slides-nw3-suggestions-list">
                     <div class="mj-slides-more-section-label">
@@ -1883,32 +2334,49 @@ export interface ResolvedSlidesToolbarItem {
                     </div>
                     @for (sug of FilteredSlideSuggestions; track sug.SuggestionID) {
                       <div
-                        class="mj-slides-suggestion-card"
+                        class="mj-slides-suggestion-card mj-slides-margin-card"
                         [attr.data-status]="sug.Status"
                         [attr.data-testid]="'slides-suggestion-card-' + sug.SuggestionID"
                       >
                         <div class="mj-slides-thread-header">
                           <button
                             type="button"
-                            class="mj-slides-anchor-jump-btn"
+                            class="mj-slides-anchor-badge mj-slides-anchor-jump-btn"
                             (click)="JumpToSlideAnchorKey(sug.SlideID + ':' + (sug.RegionID || 'title'))"
                           >
-                            <i class="fa-solid fa-lightbulb"></i> {{ sug.AuthorName }} · {{ sug.Field }}
+                            <i class="fa-solid fa-wand-magic-sparkles" aria-hidden="true"></i>
+                            {{ FormatSuggestionAnchorLabel(sug) }}
                           </button>
-                          <span class="mj-slides-badge">{{ sug.Status }}</span>
+                          <span class="mj-slides-status-pill" [attr.data-status]="sug.Status">{{ sug.Status }}</span>
                         </div>
-                        @if (sug.OriginalText) {
-                          <div class="mj-slides-suggestion-diff-old">- {{ sug.OriginalText }}</div>
-                        }
-                        <div class="mj-slides-suggestion-diff-new">+ {{ sug.SuggestedText }}</div>
+                        <div class="mj-slides-msg-header">
+                          <span class="mj-slides-msg-avatar mj-slides-msg-avatar--agent" aria-hidden="true">
+                            <i class="fa-solid fa-wand-magic-sparkles"></i>
+                          </span>
+                          <span class="mj-slides-msg-author">{{ sug.AuthorName }}</span>
+                          @if (sug.CreatedAt) {
+                            <span class="mj-slides-msg-time">{{ FormatCommentTimestamp(sug.CreatedAt) }}</span>
+                          }
+                        </div>
+                        <div class="mj-slides-suggestion-word-diff">
+                          @for (span of GetSuggestionWordDiff(sug).Spans; track $index) {
+                            @if (span.Type === 'delete') {
+                              <del class="mj-wysiwyg-del">{{ span.Text }}</del>
+                            } @else if (span.Type === 'insert') {
+                              <ins class="mj-wysiwyg-ins">{{ span.Text }}</ins>
+                            } @else {
+                              <span>{{ span.Text }}</span>
+                            }
+                          }
+                        </div>
                         @if (sug.Rationale) {
-                          <div class="mj-slides-muted-hint">{{ sug.Rationale }}</div>
+                          <div class="mj-slides-suggestion-rationale">{{ sug.Rationale }}</div>
                         }
                         @if (sug.Status === 'Pending' && CanEditSlideElements) {
                           <div class="mj-slides-thread-actions">
                             <button
                               type="button"
-                              class="mj-slides-mini-btn primary"
+                              class="mj-slides-mini-btn mj-slides-mini-btn--accept"
                               (click)="AcceptSlideSuggestion(sug)"
                               [attr.data-testid]="'slides-accept-suggestion-' + sug.SuggestionID"
                             >
@@ -1932,58 +2400,91 @@ export interface ResolvedSlidesToolbarItem {
                 <div class="mj-slides-thread-list" data-testid="slide-comment-thread-list">
                   @for (thread of FilteredAnchoredThreads; track thread.ConversationID) {
                     <div
-                      class="mj-slides-thread-card"
+                      class="mj-slides-thread-card mj-slides-margin-card"
+                      [class.active-card]="FocusedThreadConversationID === thread.ConversationID"
+                      [class.anchor-pulse]="FocusedThreadConversationID === thread.ConversationID"
+                      [attr.data-conversation-id]="thread.ConversationID"
                       [attr.data-status]="thread.Status"
                       [attr.data-testid]="'slide-thread-' + thread.ConversationID"
                     >
                       <div class="mj-slides-thread-header">
                         <button
                           type="button"
-                          class="mj-slides-anchor-jump-btn"
+                          class="mj-slides-anchor-badge mj-slides-anchor-jump-btn"
                           title="Jump to anchored slide section"
                           (click)="JumpToSlideAnchorKey(thread.AnchorKey)"
                           [attr.data-testid]="'jump-slide-thread-' + thread.ConversationID"
                         >
-                          <i class="fa-solid fa-thumbtack"></i> {{ thread.AnchorLabel }}
+                          <i class="fa-solid fa-thumbtack" aria-hidden="true"></i> {{ thread.AnchorLabel }}
                         </button>
-                        <span class="mj-slides-badge">{{ thread.Status }}</span>
+                        <div class="mj-slides-thread-header-right">
+                          <span class="mj-slides-status-pill" [attr.data-status]="thread.Status">{{ thread.Status }}</span>
+                          @if (IsEditable) {
+                            <button
+                              type="button"
+                              class="mj-slides-mini-btn"
+                              (click)="ToggleResolveSlideThread(thread)"
+                              [title]="thread.Status === 'Open' ? 'Resolve thread' : 'Reopen thread'"
+                              [attr.data-testid]="'resolve-slide-thread-' + thread.ConversationID"
+                            >
+                              {{ thread.Status === 'Open' ? 'Resolve' : 'Reopen' }}
+                            </button>
+                          }
+                        </div>
                       </div>
                       @for (msg of thread.Messages; track msg.DetailID) {
                         <div class="mj-slides-thread-msg" [attr.data-role]="msg.Role">
-                          <strong>{{ msg.UserName }}:</strong> {{ msg.Message }}
+                          <div class="mj-slides-msg-header">
+                            <span
+                              class="mj-slides-msg-avatar"
+                              [class.mj-slides-msg-avatar--agent]="msg.Role === 'Agent'"
+                              aria-hidden="true"
+                            >
+                              @if (msg.Role === 'Agent') {
+                                <i class="fa-solid fa-wand-magic-sparkles"></i>
+                              } @else {
+                                {{ GetInitials(msg.UserName) }}
+                              }
+                            </span>
+                            <span class="mj-slides-msg-author">{{ msg.UserName }}</span>
+                            <span class="mj-slides-msg-time">{{ FormatCommentTimestamp(msg.CreatedAt) }}</span>
+                          </div>
+                          <div class="mj-slides-msg-body">
+                            <mj-comment-mention-text
+                              [Text]="msg.Message"
+                              [Provider]="ProviderToUse"
+                            ></mj-comment-mention-text>
+                          </div>
+                        </div>
+                      }
+                      @if (GetActiveAgentForThread(thread.ConversationID); as activeAgent) {
+                        <div
+                          class="mj-slides-agent-working-pill"
+                          role="status"
+                          aria-live="polite"
+                          [attr.data-testid]="'agent-working-pill-' + thread.ConversationID"
+                        >
+                          <span class="mj-slides-agent-working-sparkle" aria-hidden="true">✦</span>
+                          <span class="mj-slides-agent-working-text">
+                            {{ activeAgent.AgentName }} is working…
+                          </span>
+                          <span class="mj-slides-shimmer-bar" aria-hidden="true"></span>
                         </div>
                       }
                       @if (CanComment) {
                         <div class="mj-slides-thread-reply-box">
-                          <input
-                            type="text"
-                            class="mj-slides-input"
-                            [ngModel]="GetThreadReplyDraft(thread.ConversationID)"
-                            (ngModelChange)="SetThreadReplyDraft(thread.ConversationID, $event)"
-                            (keydown.enter)="SubmitReplyToAnchoredSlideThread(thread)"
-                            placeholder="Reply or @Agent..."
+                          <mj-comment-composer
+                            [Provider]="ProviderToUse"
+                            [Compact]="true"
+                            [ShowAgentMode]="true"
+                            [DefaultAgentMode]="thread.AgentMode || 'suggest'"
+                            [DraftText]="GetThreadReplyDraft(thread.ConversationID)"
+                            (DraftChange)="SetThreadReplyDraft(thread.ConversationID, $event)"
+                            (Submitted)="SubmitReplyToAnchoredSlideThread(thread, $event)"
+                            Placeholder="Reply, @User, or @Agent..."
+                            SubmitLabel="Reply"
                             [attr.data-testid]="'reply-input-slide-thread-' + thread.ConversationID"
-                          />
-                          <button
-                            type="button"
-                            class="mj-slides-mini-btn primary"
-                            (click)="SubmitReplyToAnchoredSlideThread(thread)"
-                            [attr.data-testid]="'reply-submit-slide-thread-' + thread.ConversationID"
-                          >
-                            Reply
-                          </button>
-                        </div>
-                      }
-                      @if (IsEditable) {
-                        <div class="mj-slides-thread-actions">
-                          <button
-                            type="button"
-                            class="mj-slides-mini-btn"
-                            (click)="ToggleResolveSlideThread(thread)"
-                            [attr.data-testid]="'resolve-slide-thread-' + thread.ConversationID"
-                          >
-                            {{ thread.Status === 'Open' ? 'Resolve' : 'Reopen' }}
-                          </button>
+                          ></mj-comment-composer>
                         </div>
                       }
                     </div>
@@ -2063,6 +2564,16 @@ export interface ResolvedSlidesToolbarItem {
           </div>
         </div>
       }
+
+      <!-- Universal Embed Picker Modal (+ Embed on Slide Region) -->
+      <mj-universal-embed-picker
+        [Provider]="Provider"
+        [Visible]="ShowUniversalEmbedPicker"
+        [ExcludeArtifactIDs]="ChildEmbedAncestorIds"
+        Title="Embed Live User View, Component, Query, or Artifact on Slide"
+        (EmbedSelected)="OnSlideUniversalEmbedSelected($event)"
+        (Cancelled)="ShowUniversalEmbedPicker = false"
+      ></mj-universal-embed-picker>
 
       <!-- P1.2 Guided Cross-Artifact Sheet Chart / Range Picker Modal -->
       @if (ShowSheetEmbedModal) {
@@ -2212,14 +2723,7 @@ export interface ResolvedSlidesToolbarItem {
         </div>
       }
 
-      @if (IsPresentationActive && LaserPointerActive) {
-        <div
-          class="mj-slides-laser-dot"
-          [style.left.%]="LaserPointerX"
-          [style.top.%]="LaserPointerY"
-          data-testid="present-laser-dot"
-        ></div>
-      }
+
 
       @if (IsPresentationActive) {
         <div
@@ -2295,6 +2799,10 @@ export interface ResolvedSlidesToolbarItem {
           >
             <i class="fa-solid" [ngClass]="IsBrowserFullscreen ? 'fa-compress' : 'fa-expand'"></i>
           </button>
+          <button type="button" class="mj-slides-hud-btn" title="Presenter View" data-testid="hud-presenter-btn"
+            (click)="EnterPresentationMode(WorkspaceMode === 'present' ? 'presenter' : 'present')"><i class="fa-solid fa-chalkboard-user"></i></button>
+          <button type="button" class="mj-slides-hud-btn" title="Audience Window" data-testid="hud-audience-btn"
+            (click)="OpenAudienceStageWindow()"><i class="fa-solid fa-up-right-from-square"></i></button>
           <button
             type="button"
             class="mj-slides-hud-btn"
@@ -2326,6 +2834,7 @@ export interface ResolvedSlidesToolbarItem {
         (Execute)="ExecuteSlidePaletteCommand($event)"
         (Closed)="ShowCommandPalette = false"
       ></mj-artifact-command-palette>
+      }
     </div>
   `,
   styles: [
@@ -2340,7 +2849,9 @@ export interface ResolvedSlidesToolbarItem {
         flex-direction: column;
         width: 100%;
         height: 100%;
-        min-height: 640px;
+        container: slides / inline-size;
+        min-width: 0; min-height: 0;
+        position: relative;
         background: var(--mj-bg-surface);
         color: var(--mj-text-primary);
         font-family: var(--mj-font-family, Inter, system-ui, sans-serif);
@@ -2349,18 +2860,7 @@ export interface ResolvedSlidesToolbarItem {
         position: fixed;
         inset: 0;
         z-index: 9999;
-        background: #090d16;
-      }
-      .mj-slides-fullscreen .mj-slides-center-stage {
-        background: radial-gradient(circle at top center, #111827 0%, #05070c 85%);
-        justify-content: center;
-        align-items: center;
-        padding: 20px 32px;
-      }
-      .mj-slides-fullscreen .mj-slide-canvas-stage {
-        max-width: min(1440px, 94vw);
-        max-height: calc(100vh - 110px);
-        box-shadow: 0 28px 80px rgba(0, 0, 0, 0.55);
+        background: var(--mj-bg-page);
       }
       .mj-slides-stage-overlay {
         position: fixed;
@@ -2373,20 +2873,20 @@ export interface ResolvedSlidesToolbarItem {
         cursor: pointer;
       }
       .mj-slides-stage-overlay.blackout {
-        background: #000000;
-        color: rgba(255, 255, 255, 0.35);
+        background: var(--mj-text-primary);
+        color: var(--mj-bg-surface);
       }
       .mj-slides-stage-overlay.whiteout {
-        background: #ffffff;
-        color: rgba(15, 23, 42, 0.35);
+        background: var(--mj-bg-surface);
+        color: var(--mj-text-primary);
       }
       .mj-slides-laser-dot {
-        position: fixed;
+        position: absolute;
         width: 14px;
         height: 14px;
         border-radius: 50%;
-        background: #ef4444;
-        box-shadow: 0 0 0 4px rgba(239, 68, 68, 0.32), 0 0 18px 4px rgba(239, 68, 68, 0.75);
+        background: var(--mj-status-error);
+        box-shadow: 0 0 0 4px color-mix(in srgb, var(--mj-status-error) 32%, transparent), 0 0 18px 4px var(--mj-status-error);
         transform: translate(-50%, -50%);
         pointer-events: none;
         z-index: 10030;
@@ -2402,11 +2902,11 @@ export interface ResolvedSlidesToolbarItem {
         gap: 6px;
         padding: 6px 12px;
         border-radius: 999px;
-        background: rgba(15, 23, 42, 0.82);
+        background: var(--mj-bg-surface-elevated);
         backdrop-filter: blur(12px);
-        border: 1px solid rgba(255, 255, 255, 0.16);
-        color: #f8fafc;
-        box-shadow: 0 12px 32px rgba(0, 0, 0, 0.35);
+        border: 1px solid var(--mj-border-default);
+        color: var(--mj-text-primary);
+        box-shadow: var(--mj-shadow-lg);
         opacity: 0;
         pointer-events: none;
         transition: opacity 0.2s ease, transform 0.2s ease;
@@ -2419,7 +2919,7 @@ export interface ResolvedSlidesToolbarItem {
       .mj-slides-hud-btn {
         border: none;
         background: transparent;
-        color: #e2e8f0;
+        color: var(--mj-text-secondary);
         width: 28px;
         height: 28px;
         border-radius: 50%;
@@ -2430,8 +2930,8 @@ export interface ResolvedSlidesToolbarItem {
       }
       .mj-slides-hud-btn:hover:not(:disabled),
       .mj-slides-hud-btn.active {
-        background: rgba(255, 255, 255, 0.16);
-        color: #ffffff;
+        background: var(--mj-border-default);
+        color: var(--mj-bg-surface);
       }
       .mj-slides-hud-btn:disabled {
         opacity: 0.35;
@@ -2446,7 +2946,7 @@ export interface ResolvedSlidesToolbarItem {
       .mj-slides-hud-divider {
         width: 1px;
         height: 16px;
-        background: rgba(255, 255, 255, 0.18);
+        background: var(--mj-border-default);
       }
       .mj-slides-polish-btn {
         background: linear-gradient(135deg, color-mix(in srgb, var(--mj-brand-primary) 14%, transparent), color-mix(in srgb, var(--mj-brand-accent, var(--mj-brand-primary)) 12%, transparent));
@@ -2525,8 +3025,8 @@ export interface ResolvedSlidesToolbarItem {
         display: flex;
         flex-direction: column;
         align-items: center;
-        margin-top: 8px;
-        z-index: var(--mj-z-dropdown, 100);
+        margin: 0 0 8px;
+        z-index: 5;
       }
       .mj-slides-floating-pill {
         display: inline-flex;
@@ -2684,11 +3184,11 @@ export interface ResolvedSlidesToolbarItem {
 
       .mj-slides-more-menu {
         position: absolute;
-        top: calc(100% + 6px);
-        right: 0;
-        z-index: 40;
+        top: 44px;
+        right: 10px;
+        z-index: 200;
         width: 310px;
-        max-height: 440px;
+        max-height: min(440px, calc(100% - 56px));
         overflow-y: auto;
         background: var(--mj-bg-surface-card);
         border: 1px solid var(--mj-border-default);
@@ -2964,8 +3464,8 @@ export interface ResolvedSlidesToolbarItem {
       }
       .mj-slides-presentation-banner--warning {
         background: var(--mj-bg-surface-sunken);
-        color: var(--mj-status-warning);
-        border-bottom-color: var(--mj-status-warning);
+        color: var(--mj-status-warning-text);
+        border-bottom-color: var(--mj-status-warning-text);
       }
       .mj-slides-presentation-banner-info,
       .mj-slides-presentation-banner-actions {
@@ -2980,8 +3480,8 @@ export interface ResolvedSlidesToolbarItem {
         overflow: hidden;
       }
       .mj-slides-filmstrip {
-        width: 230px;
-        min-width: 230px;
+        width: 224px;
+        min-width: 224px;
         border-right: 1px solid var(--mj-border-default);
         background: var(--mj-bg-surface-sunken);
         display: flex;
@@ -3047,6 +3547,11 @@ export interface ResolvedSlidesToolbarItem {
         font-weight: 700;
         color: var(--mj-brand-primary);
       }
+      /* The scene is inert and offscreen pages may have no artwork mounted. */
+      .mj-slides-thumb-title {
+        position: absolute; width: 1px; height: 1px; overflow: hidden;
+        white-space: nowrap; clip-path: inset(50%);
+      }
       .mj-slides-thumb-layout {
         font-size: 10px;
         color: var(--mj-text-muted);
@@ -3063,32 +3568,6 @@ export interface ResolvedSlidesToolbarItem {
         padding: 2px 4px;
         font-size: 11px;
       }
-      .mj-slides-thumbnail-preview {
-        aspect-ratio: 16 / 9;
-        background: var(--mj-bg-surface);
-        border: 1px solid var(--mj-border-subtle);
-        border-radius: 4px;
-        padding: 6px;
-        display: flex;
-        flex-direction: column;
-        justify-content: space-between;
-        overflow: hidden;
-      }
-      .mj-slides-thumb-title {
-        font-size: 11px;
-        font-weight: 600;
-        line-height: 1.25;
-        overflow: hidden;
-        text-overflow: ellipsis;
-        white-space: nowrap;
-      }
-      .mj-slides-thumb-subtitle {
-        font-size: 10px;
-        color: var(--mj-text-secondary);
-        overflow: hidden;
-        text-overflow: ellipsis;
-        white-space: nowrap;
-      }
       .mj-slides-mini-tag {
         display: inline-flex;
         align-items: center;
@@ -3100,228 +3579,144 @@ export interface ResolvedSlidesToolbarItem {
         color: var(--mj-brand-primary);
       }
       .mj-slides-center-stage {
-        flex: 1;
-        display: flex;
-        flex-direction: column;
-        overflow-y: auto;
-        padding: 18px 24px;
-        background: var(--mj-bg-page);
+        flex: 1; min-width: 0; min-height: 0; display: flex; flex-direction: column;
+        overflow: auto; background: var(--mj-bg-page);
       }
       .mj-slides-stage-layout {
-        display: flex;
-        flex-direction: column;
-        gap: 16px;
-        height: 100%;
+        display: grid; grid-template-columns: minmax(0, 1fr); grid-template-rows: minmax(0, 1fr);
+        flex: 1; min-height: 0;
       }
       .mj-slides-stage-layout.presenter-split {
-        display: grid;
-        grid-template-columns: 2fr 1fr;
-        gap: 20px;
-        align-items: start;
+        grid-template-columns: minmax(0, 2fr) minmax(0, 1fr);
+        gap: 16px; padding: 16px;
       }
       .mj-slides-canvas-wrapper {
-        display: flex;
-        flex-direction: column;
-        gap: 14px;
+        display: grid; grid-template-columns: minmax(0, 1fr); grid-template-rows: minmax(0, 1fr);
+        min-height: 0; position: relative;
       }
-      .mj-slide-canvas-stage {
-        width: 100%;
-        max-width: 1120px;
-        aspect-ratio: 16 / 9;
-        margin: 0 auto;
-        background: var(--deck-bg, var(--mj-bg-surface-card));
-        color: var(--deck-text, var(--mj-text-primary));
-        font-family: var(--deck-body-font, var(--mj-font-family));
-        border: 2px solid var(--deck-primary, var(--mj-brand-primary));
-        border-radius: 14px;
-        box-shadow: var(--mj-shadow-md);
-        padding: 24px 32px;
-        display: flex;
-        flex-direction: column;
-        justify-content: space-between;
-        overflow: hidden;
-        position: relative;
+      .mj-stage-slot {
+        display: flex; align-items: center; justify-content: center; position: relative;
+        min-width: 0; min-height: 0; padding: 16px 24px; overflow: clip;
+        background: radial-gradient(var(--mj-border-subtle) 0.7px, transparent 1px) center/16px 16px;
       }
-      .mj-slide-canvas-stage[data-bg-style='gradient'] {
-        background: linear-gradient(135deg, var(--deck-bg, #ffffff) 0%, var(--deck-secondary-bg, var(--deck-surface, #f8fafc)) 100%);
+      .mj-stage-slot > mj-artifact-agent-region-indicator { position: absolute; inset: 8px auto auto 8px; z-index: 2; }
+      .mj-stage-viewport {
+        overflow: clip !important; isolation: isolate; contain: layout paint; flex: none;
+        position: relative; box-shadow: var(--mj-shadow-lg);
       }
-      .mj-slide-canvas-stage[data-bg-style='mesh'] {
-        background:
-          radial-gradient(circle at 12% 18%, color-mix(in srgb, var(--deck-primary, #4f46e5) 18%, transparent), transparent 46%),
-          radial-gradient(circle at 88% 82%, color-mix(in srgb, var(--deck-accent, #0ea5e9) 16%, transparent), transparent 48%),
-          linear-gradient(160deg, var(--deck-bg, #0f172a) 0%, var(--deck-secondary-bg, var(--deck-bg, #0f172a)) 100%);
+      .mj-stage-canvas { position: absolute; inset: 0 auto auto 0; transform-origin: top left; }
+      .mj-stage-motion, .mj-slide-canvas-stage { width: 100%; height: 100%; }
+      .mj-slides-fullscreen .mj-stage-slot { padding: 0; background: var(--mj-bg-surface-sunken); }
+      .mj-present .mj-stage-viewport { box-shadow: none; }
+      .mj-slide-scene .mj-slide-region-card { overflow: visible; }
+      .mj-region-content { height: 100%; overflow: clip; }
+      .mj-slide-region-card.mj-slide-region--unrevealed { visibility: hidden; }
+      .mj-slide-region-card.mj-slide-region--agent-active { box-shadow: 0 0 0 2px var(--mj-brand-primary); }
+      .mj-slide-region-card:focus-within, .mj-slide-region-card:hover { z-index: 3; }
+      .mj-slide-region-card:has(.mj-slide-region-toolbar):is(:hover,:focus-within) {
+        outline: 2px solid var(--mj-brand-primary); outline-offset: 2px;
       }
-      .mj-slide-canvas-stage[data-bg-style='accent-strip']::before {
-        content: '';
-        position: absolute;
-        top: 0;
-        left: 0;
-        right: 0;
-        height: 5px;
-        background: linear-gradient(90deg, var(--deck-primary, #4f46e5), var(--deck-accent, #0ea5e9));
+      .mj-slide-region-toolbar, .mj-slide-live-block-header, .mj-slide-block-provenance {
+        position: absolute; z-index: 5; left: 0; bottom: 100%; padding: 6px;
+        background: var(--mj-bg-surface-elevated); color: var(--mj-text-primary);
+        box-shadow: var(--mj-shadow-md); border-radius: 8px; width: max-content;
+        max-width: 100%; overflow-x: auto; opacity: 0; pointer-events: none;
+        transition: opacity .14s; font: 500 13px/1.3 var(--mj-font-family, system-ui);
       }
-      .mj-slide-canvas-stage[data-transition='fade'] {
-        animation: mjSlideFadeIn 0.28s ease-out;
+      .mj-slide-region-toolbar.mj-inside, .mj-slide-live-block-header { bottom: auto; top: 0; }
+      .mj-slide-region-toolbar.mj-anchor-end { left: auto; right: 0; }
+      .mj-slide-region-actions { display: flex; align-items: center; gap: 5px; white-space: nowrap; }
+      .mj-slide-region-actions :is(button,select) { flex: none; min-height: 30px; }
+      .mj-slide-region-toolbar { max-width: min(640px, 150%); }
+      .mj-slide-region-card:is(:hover,:focus-within) :is(.mj-slide-region-toolbar,.mj-slide-live-block-header,.mj-slide-block-provenance) {
+        opacity: 1; pointer-events: auto;
       }
-      .mj-slide-canvas-stage[data-transition='slide'] {
-        animation: mjSlidePushIn 0.28s cubic-bezier(0.22, 1, 0.36, 1);
+      .mj-slide-scene:not([data-mode="edit"]) :is(.mj-slide-live-block-header,.mj-slide-block-provenance) { display: none; }
+      .mj-slide-scene .mj-slide-block-provenance { bottom: 0; }
+      .mj-slide-scene.mj-hero .mj-kicker { color: var(--ink); }
+      .mj-slide-scene .mj-scrim, .mj-slide-scene.mj-bleed .mj-decorations { pointer-events: none; }
+      .mj-slide-scene.mj-bleed .mj-slide-region-card { z-index: -1; }
+      .mj-slide-scene .mj-value.mj-slide-big-number-value { font-size: max(30px, calc(var(--value-size) * var(--fit,1))); }
+      .mj-slide-scene .mj-empty-heading, .mj-slide-scene .mj-empty-subtitle {
+        position: absolute; top: 6px; left: 28%; width: 42%; visibility: hidden;
+        padding: 4px; text-align: center; z-index: 4; background: var(--paper);
       }
-      .mj-slide-canvas-stage[data-transition='zoom'] {
-        animation: mjSlideZoomIn 0.3s cubic-bezier(0.22, 1, 0.36, 1);
+      .mj-slide-scene .mj-empty-subtitle { left: 34%; width: 32%; }
+      .mj-slide-scene:focus-within :is(.mj-empty-heading,.mj-empty-subtitle),
+      .mj-slide-scene:hover :is(.mj-empty-heading,.mj-empty-subtitle) { visibility: visible; }
+      .mj-slide-scene .mj-empty-heading + .mj-empty-subtitle { top: 50px; }
+      .mj-slide-scene [contenteditable=true]:focus-visible {
+        outline: 2px solid var(--mj-brand-primary); outline-offset: -2px;
       }
-      @keyframes mjSlideFadeIn {
-        from { opacity: 0.35; }
-        to { opacity: 1; }
+      .mj-slide-scene .mj-slide-richtext-region { min-height: 1.5em; }
+      .mj-slide-scene :is(.mj-headline,.mj-region-content):has(.mj-slide-redline-meta-bar) {
+        overflow: auto; background: var(--mj-bg-surface); color: var(--mj-text-primary);
       }
-      @keyframes mjSlidePushIn {
-        from { opacity: 0.4; transform: translateX(24px); }
-        to { opacity: 1; transform: translateX(0); }
+      .mj-slide-scene .mj-slide-suggest-composer {
+        position: absolute; z-index: 6; inset: auto 0 0; max-height: 420px; overflow: auto;
+        background: var(--mj-bg-surface-elevated); color: var(--mj-text-primary); box-shadow: var(--mj-shadow-lg);
       }
-      @keyframes mjSlideZoomIn {
-        from { opacity: 0.45; transform: scale(0.96); }
-        to { opacity: 1; transform: scale(1); }
+      .mj-telemetry, .mj-repair-bar {
+        display: flex; align-items: center; gap: 8px; padding: 7px 14px;
+        background: var(--mj-bg-surface); border-top: 1px solid var(--mj-border-subtle);
+        color: var(--mj-text-secondary); font-size: 11px; white-space: nowrap;
+        overflow-x: auto; font-variant-numeric: tabular-nums;
       }
-      .mj-slide-master-header,
-      .mj-slide-master-footer {
-        display: flex;
-        align-items: center;
-        justify-content: space-between;
-        font-size: 11px;
-        color: var(--deck-muted, var(--mj-text-muted));
-        border-bottom: 1px solid var(--mj-border-subtle);
-        padding-bottom: 6px;
-      }
-      .mj-slide-master-footer {
-        border-bottom: none;
-        border-top: 1px solid var(--mj-border-subtle);
-        padding-bottom: 0;
-        padding-top: 6px;
-      }
-      .mj-slide-brand-seed-pill {
-        margin-left: 8px;
-        padding: 2px 6px;
-        border-radius: 999px;
-        font-size: 10px;
-        font-weight: 600;
-        background: var(--deck-accent, var(--mj-brand-accent));
-        color: var(--mj-text-inverse);
-      }
-      .mj-slide-heading-zone {
-        margin: 10px 0;
-      }
-      .mj-slide-title-editable {
-        margin: 0;
-        font-size: 26px;
-        font-weight: 800;
-        color: var(--deck-primary, var(--mj-brand-primary));
-        font-family: var(--deck-heading-font, var(--mj-font-family));
-        outline: none;
-        border-radius: 4px;
-        padding: 2px 4px;
-      }
-      .mj-slide-title-editable:focus,
-      .mj-slide-subtitle-editable:focus {
-        box-shadow: 0 0 0 2px var(--deck-accent, var(--mj-brand-primary));
-      }
-      .mj-slide-subtitle-editable {
-        margin: 4px 0 0;
-        font-size: 14px;
-        color: var(--deck-muted, var(--mj-text-secondary));
-        outline: none;
-        border-radius: 4px;
-        padding: 2px 4px;
-      }
-      .mj-slide-regions-grid {
-        flex: 1;
-        display: grid;
-        grid-template-columns: 1fr;
-        gap: 14px;
-        min-height: 0;
-        overflow-y: auto;
-        margin: 6px 0;
-      }
-      .mj-slide-regions-grid[data-layout='TwoColumn'],
-      .mj-slide-regions-grid[data-layout='Comparison'],
-      .mj-slide-regions-grid[data-layout='LiveDataSlide'],
-      .mj-slide-regions-grid[data-layout='ChartAndText'],
-      .mj-slide-regions-grid[data-layout='BigNumber'] {
-        grid-template-columns: 1fr 1fr;
-      }
-      .mj-slide-regions-grid[data-layout='KpiStrip'] {
-        grid-template-columns: repeat(3, minmax(0, 1fr));
-      }
-      .mj-slide-regions-grid[data-layout='Timeline'] {
-        grid-template-columns: repeat(3, minmax(0, 1fr));
-        position: relative;
-      }
-      .mj-slide-regions-grid[data-layout='BentoGrid'] {
-        grid-template-columns: repeat(3, minmax(0, 1fr));
-      }
-      .mj-slide-regions-grid[data-layout='BentoGrid'] .mj-slide-region-card:first-child {
-        grid-column: 1 / -1;
-      }
-      .mj-slide-regions-grid[data-layout='Quadrant'] {
-        grid-template-columns: 1fr 1fr;
-        grid-template-rows: 1fr 1fr;
-      }
-      .mj-slide-regions-grid[data-layout='MetricComparison'] {
-        grid-template-columns: 1fr 1fr;
-      }
-      .mj-slide-regions-grid[data-layout='MetricComparison'] .mj-slide-region-card:nth-child(3) {
-        grid-column: 1 / -1;
-      }
-      .mj-slide-region-card {
-        background: var(--deck-surface, var(--mj-bg-surface));
-        border: 1px solid var(--mj-border-default);
-        border-radius: var(--deck-card-radius, 12px);
-        padding: 12px 16px;
-        display: flex;
-        flex-direction: column;
-        gap: 8px;
-        min-height: 120px;
-        overflow: auto;
-        transition: opacity 0.25s ease, transform 0.25s ease, box-shadow 0.2s ease;
-      }
-      .mj-slide-canvas-stage[data-card-elevation='soft'] .mj-slide-region-card {
-        box-shadow: 0 6px 20px rgba(15, 23, 42, 0.06);
-      }
-      .mj-slide-canvas-stage[data-card-elevation='glass'] .mj-slide-region-card {
-        background: color-mix(in srgb, var(--deck-surface, #1e293b) 82%, transparent);
-        border-color: color-mix(in srgb, var(--deck-primary, #38bdf8) 28%, rgba(255, 255, 255, 0.14));
-        backdrop-filter: blur(10px);
-        box-shadow: 0 10px 28px rgba(0, 0, 0, 0.22);
-      }
-      .mj-slide-region-card.mj-slide-region--unrevealed {
-        opacity: 0.06;
-        transform: translateY(8px);
-        pointer-events: none;
-      }
-      .mj-slide-region-card.active-region {
-        border-color: var(--deck-primary, var(--mj-brand-primary));
-      }
-      .mj-slide-region-card.mj-slide-region--agent-active {
-        border-color: var(--mj-brand-primary);
-        box-shadow: 0 0 0 2px color-mix(in srgb, var(--mj-brand-primary) 25%, transparent);
-      }
-      .mj-slide-region-toolbar {
-        display: flex;
-        align-items: center;
-        justify-content: space-between;
-        flex-wrap: wrap;
-        gap: 6px;
-        padding-bottom: 6px;
-        border-bottom: 1px dashed var(--mj-border-subtle);
-        font-size: 11px;
-      }
-      .mj-slide-region-label {
-        font-weight: 600;
-        color: var(--deck-muted, var(--mj-text-secondary));
-      }
-      .mj-slide-region-actions {
-        display: inline-flex;
-        align-items: center;
-        flex-wrap: wrap;
-        gap: 4px;
+      .mj-telemetry > span { padding: 3px 7px; border-radius: 6px; background: var(--mj-bg-surface-sunken); }
+      .mj-telemetry > button:last-child { margin-left: auto; }
+      .mj-fit-status { color: var(--mj-status-success-text); font-weight: 600; }
+      .mj-fit-status.risk, .mj-repair-bar { color: var(--mj-status-warning-text); }
+      .mj-repair-bar button:has(small) { display: inline-flex; align-items: baseline; gap: 6px; max-width: 300px; white-space: nowrap; overflow: hidden; }
+      .mj-repair-bar small { font-size: 10.5px; font-weight: normal; color: var(--mj-text-secondary); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; max-width: 170px; }
+      .mj-repair-bar { justify-content: safe center; background: color-mix(in srgb,var(--mj-status-warning) 7%,var(--mj-bg-surface)); }
+      .mj-slides-presenter-cockpit { min-width: 0; min-height: 0; overflow: auto; }
+      .mj-presenter-next-preview { display: grid; gap: 8px; font-size: 13px; }
+      .mj-slides-floating-design-wrap { grid-row: 2; margin: 0 0 8px; min-width: 0; }
+      .mj-slides-floating-pill { max-width: 100%; overflow-x: auto; white-space: nowrap; }
+      .mj-slides-design-popover { position: absolute; bottom: 100%; max-height: 44vh; overflow: auto; }
+      .mj-slides-notes { max-height: 22vh; overflow: auto; box-sizing: border-box; }
+      .mj-slides-notes textarea { box-sizing: border-box; }
+      .mj-slides-workspace-body { position: relative; min-width: 0; }
+      .mj-slides-thumbnail-preview { width: 184px; margin: auto; position: relative; }
+      .mj-slides-thumb-badges { position: absolute; bottom: 3px; right: 3px; display: flex; gap: 3px; }
+      .mj-slides-filmstrip { scrollbar-width: thin; box-sizing: border-box; }
+      .mj-slides-filmstrip-list { align-items: center; }
+      .mj-slides-thumbnail-card:focus-visible { outline: 2px solid var(--mj-brand-primary); outline-offset: 2px; }
+      @container slides (max-width: 900px) {
+        .mj-slides-workspace-body { flex-direction: column; }
+        .mj-stage-slot { padding: 12px 16px; }
+        .mj-slides-shell .mj-slides-filmstrip {
+          order: 2; flex: none; width: 100%; min-width: 0; overflow: auto hidden;
+          border-top: 1px solid var(--mj-border-default); border-right: 0;
+        }
+        .mj-slides-filmstrip .mj-slides-filmstrip-list {
+          flex-direction: row; padding: 6px 12px; gap: 8px; width: max-content;
+        }
+        .mj-slides-filmstrip .mj-slides-thumbnail-card { padding: 3px; flex: none; position: relative; }
+        .mj-slides-filmstrip .mj-slides-thumbnail-top {
+          position: absolute; z-index: 1; inset: 4px 4px auto; margin: 0;
+        }
+        .mj-slides-filmstrip .mj-slides-thumb-number {
+          background: var(--mj-bg-surface); padding: 1px 4px; border-radius: 4px; font-size: 10px;
+        }
+        .mj-slides-filmstrip :is(.mj-slides-filmstrip-header,.mj-slides-thumb-layout,.mj-slides-thumb-title),
+        .mj-slides-notes .mj-slides-muted-hint { display: none; }
+        .mj-slides-thumbnail-preview { width: 96px; }
+        .mj-slides-filmstrip .mj-slides-thumb-reorder { margin-left: auto; background: var(--mj-bg-surface); border-radius: 4px; opacity: 0; transition: opacity 140ms ease; }
+        .mj-slides-filmstrip .mj-slides-thumbnail-card:is(:hover,:focus-within) .mj-slides-thumb-reorder { opacity: 1; }
+        .mj-slides-filmstrip .mj-slides-thumb-reorder button { width: 22px; height: 22px; }
+        .mj-telemetry .mj-telemetry-hide-narrow { display: none; }
+        .mj-slides-toolbar { gap: 4px; padding: 6px 8px; }
+        .mj-slides-toolbar-left, .mj-slides-toolbar-right { gap: 4px; }
+        .mj-slides-tool-btn { padding: 4px 8px; font-size: 11.5px; }
+        .mj-slides-workspace-body .mj-slides-right-drawer {
+          position: absolute; inset: 0 0 0 auto; width: min(360px,100%); min-width: 0;
+          box-sizing: border-box; z-index: 30; box-shadow: var(--mj-shadow-lg);
+        }
+        .mj-slides-shell .mj-slides-floating-design-wrap { z-index: 5; }
+        .mj-slides-shell .mj-slides-speaker-notes-bar { padding: 6px 10px; }
+        .mj-slides-notes .mj-slides-speaker-notes-input { min-height: 36px; }
+        .mj-telemetry { gap: 4px; padding: 5px 8px; }
       }
       .mj-slides-mini-btn {
         border: 1px solid var(--mj-border-default);
@@ -3337,57 +3732,9 @@ export interface ResolvedSlidesToolbarItem {
         color: var(--mj-text-inverse);
         border-color: var(--mj-brand-primary);
       }
-      .mj-slide-richtext-region {
-        flex: 1;
-        font-size: 14px;
-        line-height: 1.55;
-        outline: none;
-      }
-      .mj-slide-richtext-region.callout-box {
-        border-left: 4px solid var(--deck-accent, var(--mj-brand-primary));
-        padding-left: 12px;
-      }
-      .mj-slide-big-number-region {
-        display: flex;
-        flex-direction: column;
-        justify-content: center;
-        align-items: flex-start;
-        gap: 6px;
-        padding: 12px;
-      }
-      .mj-slide-big-number-value {
-        font-size: 46px;
-        font-weight: 800;
-        color: var(--deck-accent, var(--mj-brand-primary));
-        line-height: 1.1;
-      }
-      .mj-slide-big-number-label {
-        font-size: 15px;
-        font-weight: 600;
-      }
-      .mj-slide-big-number-delta {
-        font-size: 12px;
-        font-weight: 600;
-        padding: 2px 8px;
-        border-radius: 999px;
-        background: var(--mj-bg-surface-sunken);
-        color: var(--mj-status-success);
-      }
-      .mj-slide-quote-region {
-        margin: 0;
-        padding: 12px;
-        border-left: 4px solid var(--deck-primary, var(--mj-brand-primary));
-        font-style: italic;
-        font-size: 16px;
-      }
-      .mj-slide-quote-cite {
-        display: block;
-        margin-top: 8px;
-        font-size: 12px;
-        font-style: normal;
-        font-weight: 600;
-        color: var(--deck-muted, var(--mj-text-secondary));
-      }
+      .mj-slide-block-flow { display: flex; flex-direction: column; gap: 8px; height: 100%; }
+      .mj-slide-block-flow > .deck-markdown { flex: none; }
+      .mj-slide-block-flow > .mj-slide-live-block-box { flex: 1 1 0; min-height: 0; }
       .mj-slide-live-block-box {
         display: flex;
         flex-direction: column;
@@ -3412,38 +3759,62 @@ export interface ResolvedSlidesToolbarItem {
         padding: 2px 7px;
         border-radius: 999px;
         background: var(--mj-bg-surface-sunken);
-        color: var(--mj-status-success);
+        color: var(--mj-status-success-text);
       }
       .mj-slide-block-mode-pill[data-mode='Frozen'] {
         color: var(--mj-brand-primary);
       }
-      .mj-slide-data-table-wrap {
-        overflow-x: auto;
-      }
-      .mj-slide-data-table {
-        width: 100%;
-        border-collapse: collapse;
-        font-size: 12px;
-      }
-      .mj-slide-data-table th,
-      .mj-slide-data-table td {
-        border: 1px solid var(--mj-border-default);
-        padding: 5px 8px;
-        text-align: left;
-      }
-      .mj-slide-data-table th {
-        background: var(--mj-bg-surface-sunken);
-        font-weight: 600;
-      }
       .mj-slide-ole-viewer-container {
-        min-height: 220px;
+        min-height: 0; height: 100%;
         border: 1px solid var(--mj-border-default);
         border-radius: 8px;
         overflow: hidden;
         background: var(--mj-bg-surface-card);
       }
+      .mj-slide-live-block-box:not([data-chrome='full']) .mj-slide-ole-viewer-container {
+        border: 0;
+        border-radius: 0;
+        background: transparent;
+      }
+      .mj-slide-artifact-strip {
+        display: flex;
+        align-items: center;
+        gap: 8px;
+        color: var(--mj-text-primary);
+        background: var(--mj-bg-surface);
+        padding: 4px 8px;
+        font-size: 13px;
+      }
+      .mj-slide-artifact-strip span {
+        background: var(--mj-bg-surface-sunken);
+        border-radius: 4px;
+        padding: 2px 4px;
+      }
+      .mj-slide-prepared {
+        display: flex;
+        flex: 1;
+        align-items: center;
+        justify-content: center;
+        min-height: 0;
+      }
+      .mj-slide-prepared :is(video,audio,img) {
+        display: block;
+        width: 100%;
+        max-height: 100%;
+        object-fit: contain;
+      }
+      .mj-slide-embed-settings {
+        display: grid;
+        gap: 12px;
+        padding: 12px;
+        margin-bottom: 16px;
+        border: 1px solid var(--mj-border-default);
+        border-radius: 8px;
+        color: var(--mj-text-primary);
+      }
+      .mj-slide-embed-settings span { color: var(--mj-text-secondary); }
+      .mj-slide-embed-settings select { display: block; width: 100%; margin-top: 6px; }
       .mj-slides-speaker-notes-bar {
-        max-width: 1120px;
         width: 100%;
         margin: 0 auto;
         background: var(--mj-bg-surface-card);
@@ -3618,7 +3989,6 @@ export interface ResolvedSlidesToolbarItem {
       }
       .mj-slides-source-panel,
       .mj-slides-diff-panel {
-        max-width: 1120px;
         width: 100%;
         margin: 0 auto;
         background: var(--mj-bg-surface-card);
@@ -3654,7 +4024,7 @@ export interface ResolvedSlidesToolbarItem {
       }
       .mj-slides-diff-line[data-diff-type='added'] {
         background: var(--mj-bg-surface-sunken);
-        color: var(--mj-status-success);
+        color: var(--mj-status-success-text);
       }
       .mj-slides-diff-line[data-diff-type='removed'] {
         background: var(--mj-bg-surface-sunken);
@@ -3725,53 +4095,21 @@ export interface ResolvedSlidesToolbarItem {
         background: var(--mj-brand-primary);
         color: var(--mj-text-inverse);
       }
-      .mj-slide-title-editable[data-placeholder]:empty::before,
-      .mj-slide-subtitle-editable[data-placeholder]:empty::before,
-      .mj-slide-big-number-value[data-placeholder]:empty::before,
-      .mj-slide-big-number-label[data-placeholder]:empty::before,
-      .mj-slide-big-number-delta[data-placeholder]:empty::before,
-      .mj-slide-quote-text[data-placeholder]:empty::before,
-      .mj-slide-quote-cite[data-placeholder]:empty::before,
-      .mj-slide-richtext-region[data-placeholder]:empty::before {
+      .mj-slide-title-editable[contenteditable=true][data-placeholder]:empty::before,
+      .mj-slide-subtitle-editable[contenteditable=true][data-placeholder]:empty::before,
+      .mj-slide-big-number-value[contenteditable=true][data-placeholder]:empty::before,
+      .mj-slide-big-number-label[contenteditable=true][data-placeholder]:empty::before,
+      .mj-slide-big-number-delta[contenteditable=true][data-placeholder]:empty::before,
+      .mj-slide-quote-text[contenteditable=true][data-placeholder]:empty::before,
+      .mj-slide-quote-cite[contenteditable=true][data-placeholder]:empty::before,
+      .mj-slide-richtext-region[contenteditable=true][data-placeholder]:empty::before {
         content: attr(data-placeholder);
-        color: var(--deck-muted, var(--mj-text-muted));
+        color: var(--mj-text-muted);
         opacity: 0.65;
         pointer-events: none;
       }
       .mj-slide-quote-cite:not(:empty)::before {
         content: '— ';
-      }
-      .mj-slide-chart-svg-wrap {
-        display: flex;
-        flex-direction: column;
-        gap: 8px;
-        width: 100%;
-      }
-      .mj-slide-chart-svg {
-        width: 100%;
-        height: 180px;
-        display: block;
-      }
-      .mj-slide-chart-axis-label {
-        font-size: 9px;
-        fill: var(--deck-muted, var(--mj-text-muted));
-      }
-      .mj-slide-chart-legend {
-        display: flex;
-        flex-wrap: wrap;
-        gap: 10px;
-        font-size: 11px;
-      }
-      .mj-slide-chart-legend-item {
-        display: inline-flex;
-        align-items: center;
-        gap: 4px;
-      }
-      .mj-slide-chart-swatch {
-        width: 10px;
-        height: 10px;
-        border-radius: 2px;
-        display: inline-block;
       }
       .mj-slide-image-region {
         display: flex;
@@ -3779,12 +4117,6 @@ export interface ResolvedSlidesToolbarItem {
         justify-content: center;
         width: 100%;
         height: 100%;
-      }
-      .mj-slide-region-img {
-        max-width: 100%;
-        max-height: 260px;
-        object-fit: contain;
-        border-radius: 8px;
       }
       .mj-slides-drift-banner.has-drift {
         border-color: var(--mj-status-warning, var(--mj-brand-accent));
@@ -3820,22 +4152,310 @@ export interface ResolvedSlidesToolbarItem {
       .mj-slides-comment-filter-bar {
         display: flex;
         gap: 6px;
-        margin-bottom: 10px;
+        margin-bottom: 8px;
+      }
+      .mj-slides-status-filter-bar {
+        display: flex;
+        gap: 4px;
+        margin-bottom: 12px;
+      }
+      .mj-slides-redlines-toggle {
+        display: inline-flex;
+        align-items: center;
+        gap: 6px;
+      }
+      .mj-slides-redlines-dot {
+        width: 7px;
+        height: 7px;
+        border-radius: 50%;
+        background: var(--mj-text-muted);
+        transition: background-color 180ms ease;
+      }
+      .mj-slides-redlines-toggle.active .mj-slides-redlines-dot {
+        background: var(--mj-status-success);
+      }
+      .mj-wysiwyg-ins {
+        color: var(--mj-status-success-text, var(--mj-status-success));
+        text-decoration: underline;
+        text-decoration-color: color-mix(in srgb, var(--mj-status-success) 75%, transparent);
+        text-underline-offset: 3px;
+        text-decoration-thickness: 1.5px;
+        background: color-mix(in srgb, var(--mj-status-success) 12%, transparent);
+        border-radius: 3px;
+        padding: 0 2px;
+        transition: all 200ms ease;
+      }
+      .mj-wysiwyg-del {
+        color: var(--mj-text-muted);
+        text-decoration: line-through;
+        text-decoration-color: color-mix(in srgb, var(--mj-status-error) 55%, var(--mj-text-muted));
+        text-decoration-thickness: 1.5px;
+        opacity: 0.85;
+        padding: 0 2px;
+        transition: all 200ms ease;
+      }
+      .mj-slide-canvas-stage .mj-wysiwyg-ins {
+        color: color-mix(in srgb, var(--mj-status-success) 68%, var(--mj-text-primary));
+        text-decoration-color: color-mix(in srgb, var(--mj-status-success) 75%, var(--mj-text-primary));
+        background: color-mix(in srgb, var(--mj-status-success) 16%, transparent);
+        font-weight: 600;
+      }
+      .mj-slide-canvas-stage .mj-wysiwyg-del {
+        color: var(--mj-text-muted);
+        text-decoration-color: color-mix(in srgb, var(--mj-status-error) 62%, var(--mj-text-muted));
+        opacity: 0.85;
+      }
+      .mj-slide-title-redline-wrap {
+        padding: 8px 12px;
+        border-radius: 10px;
+        background: color-mix(in srgb, var(--mj-status-success) 10%, var(--deck-surface, var(--deck-bg, var(--mj-bg-surface))));
+        border: 1.5px solid color-mix(in srgb, var(--mj-status-success) 55%, var(--mj-border-default));
+        box-shadow: 0 0 0 2px color-mix(in srgb, var(--mj-status-success) 14%, transparent);
+        display: flex;
+        flex-direction: column;
+        gap: 6px;
+      }
+      .mj-slide-title-redline {
+        margin: 0;
+        color: var(--mj-text-primary);
+      }
+      .mj-slide-region-card.mj-slide-region--has-suggestion {
+        background: color-mix(in srgb, var(--mj-status-success) 10%, var(--deck-surface, var(--deck-bg, var(--mj-bg-surface))));
+        border: 1.5px solid color-mix(in srgb, var(--mj-status-success) 55%, var(--mj-border-default));
+        box-shadow: 0 0 0 2px color-mix(in srgb, var(--mj-status-success) 14%, transparent);
+      }
+      .mj-slide-redline-meta-bar {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        gap: 8px;
+        flex-wrap: wrap;
+      }
+      .mj-slide-redline-pill {
+        display: inline-flex;
+        align-items: center;
+        gap: 5px;
+        padding: 2px 8px;
+        border-radius: 9999px;
+        font-size: 11px;
+        font-weight: 600;
+        background: color-mix(in srgb, var(--mj-status-success) 16%, transparent);
+        color: var(--mj-status-success-text, var(--mj-status-success));
+      }
+      .mj-slide-canvas-stage .mj-slide-redline-pill {
+        background: color-mix(in srgb, var(--mj-status-success) 16%, var(--deck-surface, var(--deck-bg, var(--mj-bg-surface))));
+        color: color-mix(in srgb, var(--mj-status-success) 68%, var(--mj-text-primary));
+      }
+      .mj-slide-redline-inline-actions {
+        display: inline-flex;
+        align-items: center;
+        gap: 4px;
+      }
+      .mj-slides-mini-btn--accept {
+        background: var(--mj-status-success);
+        color: var(--mj-status-on-success);
+        border-color: var(--mj-status-success-text);
+        font-weight: 600;
+      }
+      .mj-slides-mini-btn--accept:hover:not(:disabled) {
+        background: var(--mj-status-success-hover);
+      }
+      .mj-slide-region-redline-list {
+        display: flex;
+        flex-direction: column;
+        gap: 8px;
+      }
+      .mj-slide-region-redline-item {
+        display: flex;
+        flex-direction: column;
+        gap: 6px;
+      }
+      .mj-slide-region-redline-body {
+        font-size: 14px;
+        line-height: 1.55;
+        color: var(--mj-text-primary);
+        white-space: pre-wrap;
+        word-break: break-word;
+      }
+      .mj-slide-suggest-composer {
+        margin-top: 8px;
+        padding: 10px;
+        border-radius: 8px;
+        border: 1px solid color-mix(in srgb, var(--mj-status-success) 45%, var(--mj-border-default));
+        background: color-mix(in srgb, var(--mj-status-success) 8%, var(--deck-surface, var(--deck-bg, var(--mj-bg-surface))));
+        display: flex;
+        flex-direction: column;
+        gap: 6px;
+      }
+      .mj-slide-suggest-composer-title {
+        display: inline-flex;
+        align-items: center;
+        gap: 6px;
+        font-size: 11px;
+        font-weight: 600;
+        color: color-mix(in srgb, var(--mj-status-success) 68%, var(--mj-text-primary));
+      }
+      .mj-slide-suggest-composer-actions {
+        display: flex;
+        align-items: center;
+        gap: 6px;
+      }
+      .mj-slides-margin-rail {
+        display: flex;
+        flex-direction: column;
+      }
+      .mj-slides-margin-card {
+        background: var(--mj-bg-surface);
+        border: 1px solid var(--mj-border-default);
+        border-radius: 12px;
+        box-shadow: 0 4px 16px color-mix(in srgb, var(--mj-text-primary) 6%, transparent);
+        transition: border-color 180ms ease, box-shadow 180ms ease;
+      }
+      .mj-slides-margin-card:hover {
+        border-color: color-mix(in srgb, var(--mj-brand-primary) 45%, var(--mj-border-default));
+      }
+      .mj-slides-margin-card.active-card {
+        border-color: color-mix(in srgb, var(--mj-brand-primary) 68%, var(--mj-border-default));
+        box-shadow: 0 6px 22px color-mix(in srgb, var(--mj-brand-primary) 14%, transparent);
+      }
+      .mj-slides-margin-card.anchor-pulse {
+        animation: mjSlidesPulseRing 1.4s ease-out;
+      }
+      @keyframes mjSlidesPulseRing {
+        0% {
+          box-shadow: 0 0 0 0 color-mix(in srgb, var(--mj-brand-primary) 65%, transparent);
+        }
+        70% {
+          box-shadow: 0 0 0 8px transparent;
+        }
+        100% {
+          box-shadow: 0 0 0 0 transparent;
+        }
+      }
+      .mj-slides-anchor-badge {
+        display: inline-flex;
+        align-items: center;
+        gap: 5px;
+        padding: 2px 7px;
+        border-radius: 6px;
+        font-size: 11px;
+        font-weight: 600;
+        background: color-mix(in srgb, var(--mj-status-warning) 16%, transparent);
+        color: var(--mj-status-warning-text);
       }
       .mj-slides-anchor-jump-btn {
-        background: transparent;
         border: none;
-        padding: 0;
-        color: var(--mj-brand-primary);
-        font-size: 12px;
-        font-weight: 600;
         cursor: pointer;
         text-align: left;
       }
+      .mj-slides-anchor-jump-btn:hover {
+        background: color-mix(in srgb, var(--mj-status-warning) 24%, transparent);
+      }
+      .mj-slides-thread-header-right {
+        display: inline-flex;
+        align-items: center;
+        gap: 6px;
+      }
+      .mj-slides-status-pill {
+        display: inline-flex;
+        align-items: center;
+        padding: 1px 7px;
+        border-radius: 9999px;
+        font-size: 10px;
+        font-weight: 600;
+        background: color-mix(in srgb, var(--mj-status-success) 14%, transparent);
+        color: var(--mj-status-success-text);
+      }
+      .mj-slides-status-pill[data-status='Resolved'],
+      .mj-slides-status-pill[data-status='Rejected'] {
+        background: var(--mj-bg-surface-sunken);
+        color: var(--mj-text-muted);
+      }
+      .mj-slides-msg-header {
+        display: flex;
+        align-items: center;
+        gap: 6px;
+        font-size: 11px;
+      }
+      .mj-slides-msg-avatar {
+        width: 22px;
+        height: 22px;
+        border-radius: 50%;
+        flex-shrink: 0;
+        display: inline-flex;
+        align-items: center;
+        justify-content: center;
+        font-size: 10px;
+        font-weight: 700;
+        background: var(--mj-brand-primary);
+        color: var(--mj-brand-on-primary);
+      }
+      .mj-slides-msg-avatar--agent {
+        background: color-mix(in srgb, var(--mj-status-warning) 20%, transparent);
+        color: var(--mj-status-warning-text);
+      }
+      .mj-slides-msg-author {
+        font-weight: 600;
+        color: var(--mj-text-primary);
+      }
+      .mj-slides-msg-time {
+        color: var(--mj-text-muted);
+        font-size: 10px;
+      }
+      .mj-slides-msg-body {
+        padding-left: 28px;
+        font-size: 12px;
+        line-height: 1.45;
+      }
+      .mj-slides-agent-working-pill {
+        position: relative;
+        overflow: hidden;
+        display: flex;
+        align-items: center;
+        gap: 6px;
+        padding: 5px 10px;
+        border-radius: 9999px;
+        font-size: 11px;
+        font-weight: 600;
+        color: var(--mj-brand-primary);
+        background: color-mix(in srgb, var(--mj-brand-primary) 12%, var(--mj-bg-surface));
+        border: 1px solid color-mix(in srgb, var(--mj-brand-primary) 28%, transparent);
+      }
+      .mj-slides-agent-working-sparkle {
+        position: relative;
+        z-index: 1;
+      }
+      .mj-slides-agent-working-text {
+        position: relative;
+        z-index: 1;
+      }
+      .mj-slides-shimmer-bar {
+        position: absolute;
+        inset: 0;
+        background: linear-gradient(
+          90deg,
+          color-mix(in srgb, var(--mj-brand-primary) 8%, transparent) 0%,
+          color-mix(in srgb, var(--mj-brand-primary) 24%, transparent) 50%,
+          color-mix(in srgb, var(--mj-brand-primary) 8%, transparent) 100%
+        );
+        background-size: 200% 100%;
+        animation: mjSlidesShimmerMove 1.4s infinite linear;
+      }
+      @keyframes mjSlidesShimmerMove {
+        0% {
+          background-position: 200% 0;
+        }
+        100% {
+          background-position: -200% 0;
+        }
+      }
       .mj-slides-thread-reply-box {
         display: flex;
+        flex-direction: column;
         gap: 6px;
         margin-top: 8px;
+        padding-top: 8px;
+        border-top: 1px solid var(--mj-border-subtle);
       }
       .mj-slides-suggestions-section {
         display: flex;
@@ -3844,14 +4464,25 @@ export interface ResolvedSlidesToolbarItem {
         margin: 10px 0 14px;
       }
       .mj-slides-suggestion-card {
-        padding: 10px;
-        border-radius: 8px;
-        border: 1px solid var(--mj-border-default);
-        background: var(--mj-bg-surface);
+        padding: 10px 12px;
         display: flex;
         flex-direction: column;
         gap: 6px;
         font-size: 12px;
+      }
+      .mj-slides-suggestion-word-diff {
+        padding-left: 28px;
+        font-size: 12px;
+        line-height: 1.5;
+        color: var(--mj-text-primary);
+        white-space: pre-wrap;
+        word-break: break-word;
+      }
+      .mj-slides-suggestion-rationale {
+        padding-left: 28px;
+        font-size: 11px;
+        color: var(--mj-text-secondary);
+        font-style: italic;
       }
       .mj-slides-suggestion-diff-old {
         color: var(--mj-status-error, var(--mj-text-secondary));
@@ -3870,6 +4501,47 @@ export interface ResolvedSlidesToolbarItem {
         background: var(--mj-bg-surface-sunken);
         border: 1px solid var(--mj-border-default);
         font-size: 11px;
+      }
+      .mj-slides-brand-kit-panel {
+        display: flex;
+        flex-direction: column;
+        gap: 6px;
+        margin-bottom: 10px;
+      }
+      .mj-slides-brand-kit-active {
+        display: flex;
+        align-items: center;
+        gap: 6px;
+        padding: 6px 8px;
+        border-radius: 6px;
+        font-size: 11px;
+        background: color-mix(in srgb, var(--mj-brand-primary) 10%, var(--mj-bg-surface));
+        border: 1px solid color-mix(in srgb, var(--mj-brand-primary) 30%, var(--mj-border-default));
+        color: var(--mj-text-primary);
+      }
+      .mj-slides-brand-kit-row {
+        display: flex;
+        align-items: center;
+        gap: 6px;
+      }
+      .mj-slides-brand-kit-select {
+        flex: 1;
+        min-width: 0;
+      }
+      .mj-slides-brand-kit-status {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        font-size: 11px;
+        color: var(--mj-text-muted);
+      }
+      .mj-slides-brand-kit-error {
+        font-size: 11px;
+        padding: 6px 8px;
+        border-radius: 6px;
+        background: var(--mj-status-error-bg);
+        border: 1px solid var(--mj-status-error-border);
+        color: var(--mj-status-error-text);
       }
     `,
   ],
@@ -3919,6 +4591,423 @@ export class SlideDeckArtifactViewerComponent
 
   @Output() public override navigationRequest = new EventEmitter<NavigationRequest>();
 
+  @ViewChild('activeStageRef') private activeStageRef?: ElementRef<HTMLElement>;
+  private readonly sanitizer = inject(DomSanitizer, { optional: true });
+  private plan?: SlideRenderPlan;
+  private planDeck?: SlideDeckSpec;
+  private boundStage?: HTMLElement;
+  private boundMode?: SlideWorkspaceMode;
+  private boundWidth = 0;
+  private stopStage?: () => void;
+  private fitFrame?: number;
+  private fittedPlan?: SlideRenderPlan;
+  private notesPreference?: boolean;
+  private compactHost = false;
+  private repairPlans?: SlideRepairPlan[];
+  private audience?: AudienceStage;
+  private audienceSource?: SlideRenderPlan;
+  private audienceRevision = '';
+  private readonly slideRevisions = new Map<string, number>();
+  private readonly fitBySlide = new Map<string, { Revision: string; Steps: Readonly<Record<string, number>> }>();
+  private readonly pageIndexes = new WeakMap<SlideDeckSpec, Map<string, {
+    PageNumber: number; PageCount: number; SectionOrdinal: string; Slide: SlideSpec; Index: number;
+  }>>();
+  private readonly providerIds = new WeakMap<IMetadataProvider, number>();
+  private providerSequence = 0;
+  private permissionRevision = 0;
+  private permissionRequest = 0;
+  private authorizedPrincipal?: string;
+
+  private get principal(): string {
+    const provider = this.getSafeProvider();
+    if (provider && !this.providerIds.has(provider)) this.providerIds.set(provider, ++this.providerSequence);
+    return [provider && this.providerIds.get(provider), this.getSafeCurrentUser()?.ID,
+      this.artifactVersion?.ArtifactID, this.sessionInitGeneration, this.isGuestSnapshotMode].join(':');
+  }
+
+  public get CanDisplay(): boolean {
+    if (this.AccessRevoked || this.PermissionVerifyError || this.ConnectionStatus === 'revoked' ||
+        this.ResolvedPermissions?.CanRead === false || this.ResolvedPermissions?.PermissionVerifyError) return false;
+    if (this.isGuestSnapshotMode || !this.artifactVersion?.ArtifactID) return true;
+    return this.ResolvedPermissions?.CanRead === true && (!this.authorizedPrincipal || this.authorizedPrincipal === this.principal);
+  }
+
+  public get SceneScope(): string {
+    return [this.principal, this.permissionRevision, this.SceneRevision, this.CanDisplay].join(':');
+  }
+
+  public SlideRevision(slide: SlideSpec): number {
+    return this.slideRevisions.get(slide.SlideID) ?? 0;
+  }
+
+  private invalidateSlide(id: string): void {
+    this.slideRevisions.set(id, (this.slideRevisions.get(id) ?? 0) + 1);
+    this.fitBySlide.delete(id);
+  }
+
+  private pageIndex(deck: SlideDeckSpec) {
+    let index = this.pageIndexes.get(deck);
+    if (!index) {
+      index = new Map();
+      let page = 0;
+      let section = 0;
+      const presenting = deck === this.PresentationFrozenDeck;
+      const count = presenting ? deck.Slides.filter(slide => !slide.Hidden).length : deck.Slides.length;
+      deck.Slides.forEach((slide, i) => {
+        const visible = !presenting || !slide.Hidden;
+        if (visible && slide.Layout === 'SectionHeader') section++;
+        index!.set(slide.SlideID, { Slide: slide, Index: i, PageNumber: visible ? ++page : 0, PageCount: count,
+          SectionOrdinal: slide.Visual?.SectionOrdinal || String(section || 1).padStart(2, '0') });
+      });
+      this.pageIndexes.set(deck, index);
+    }
+    return index;
+  }
+
+  private buildPagePlan(slide: SlideSpec, deck: SlideDeckSpec, options: SlideSceneOptions): SlideRenderPlan {
+    const page = this.pageIndex(deck).get(slide.SlideID);
+    const plan = BuildSlideRenderPlan(slide, { ...deck, Slides: [slide] }, options);
+    return page ? { ...plan, PageNumber: page.PageNumber, PageCount: page.PageCount, SectionOrdinal: page.SectionOrdinal } : plan;
+  }
+
+  private fitRevision(slide: SlideSpec, deck: SlideDeckSpec): string {
+    return JSON.stringify([deck.AspectRatio, deck.Theme, deck.Master, slide, this.SceneScope]);
+  }
+
+  private measuredFit(slide: SlideSpec, deck: SlideDeckSpec) {
+    const cached = this.fitBySlide.get(slide.SlideID);
+    return cached?.Revision === this.fitRevision(slide, deck) ? cached.Steps : undefined;
+  }
+
+  private audiencePlan?: SlideRenderPlan;
+  public Composing = false;
+  public SceneRevision = 0;
+  public StageScale = 100;
+  public ActiveFitResult: SlideFitResult = { State: 'pending' };
+  private markupSlideID = '';
+  private regionMarkup: string[] = [];
+  public RegionHtml: (SafeHtml | string)[] = [];
+  public RegionLabels: string[] = [];
+  public Decorations: SafeHtml | string = '';
+  public SceneStyle = '';
+  public AxisLabels = { Vertical: '', Horizontal: '' };
+  public RegionParts: { Block?: DocumentBlockSpec; Html?: SafeHtml | string }[][] = [];
+  public IsBleed = false;
+  public ImagePosition = '';
+  public PageLabel = '';
+  public FooterText = '';
+
+  public get ActiveRenderPlan(): SlideRenderPlan {
+    const slide = this.DisplayedSlide;
+    const deck = this.ActiveDeckForDisplay;
+    const mode = this.IsPresentationActive ? 'present' : 'edit';
+    if (!this.plan || this.planDeck !== deck || this.plan.Slide !== slide || this.plan.Options.Mode !== mode ||
+        this.plan.Density.AspectRatio !== deck.AspectRatio || this.plan.Layout !== slide.Layout) {
+      this.planDeck = deck;
+      this.plan = this.buildPagePlan(slide, deck, { Mode: mode, IncludeHiddenSlides: !this.IsPresentationActive });
+      this.prepareArtwork(this.plan);
+    }
+    return this.plan;
+  }
+
+  private prepareArtwork(plan: SlideRenderPlan): void {
+    const { Slide: slide, Layout: layout, Geometry: geometry, Master: master } = plan;
+    this.repairPlans = undefined;
+    this.ActiveFitResult = { State: 'pending' };
+    this.SceneStyle = SlideCssTokens(plan.Tokens) + ';--fit:1';
+    this.AxisLabels = ResolveSlideAxisLabels(slide);
+    this.RegionParts = plan.Markdown.map(nodes => {
+      if (!nodes.some(node => node.Type === 'mj-block')) return [];
+      return nodes.map(node => {
+        if (node.Type === 'mj-block' && node.BlockSpec) return { Block: node.BlockSpec };
+        const prose = RenderSlideMarkdownHtml([node]);
+        return { Html: this.sanitizer?.bypassSecurityTrustHtml(prose) ?? prose };
+      });
+    });
+    this.IsBleed = layout === 'FullBleedImage' && geometry.Regions[0]?.Bounds.Width === geometry.Canvas.Width;
+    const point = slide.Visual?.ImageFocalPoint;
+    this.ImagePosition = point ? `${point.X * 100}% ${point.Y * 100}%` : 'center';
+    const decoration = geometry.Decorations.map(RenderSlideDecoration).join('');
+    this.Decorations = this.sanitizer?.bypassSecurityTrustHtml(decoration) ?? decoration;
+    if (this.markupSlideID !== plan.SlideID) this.dirtyRegionIds.clear();
+    const previousMarkup = this.markupSlideID === plan.SlideID ? this.regionMarkup : [];
+    this.markupSlideID = plan.SlideID;
+    this.regionMarkup = [];
+    this.RegionHtml = plan.Markdown.map((nodes, i) => {
+      const html = RenderSlideMarkdownHtml(nodes, { NumericColumns: slide.Regions[i].Visual?.NumericColumns, TrackTableCells: true });
+      this.regionMarkup.push(html);
+      // Preserve the selection when a remote note or unrelated slide changes during typing.
+      if (previousMarkup[i] === html) return this.RegionHtml[i];
+      // L0 emits only escaped presentation nodes and validated links. Retain data-numeric and data-total.
+      return this.sanitizer?.bypassSecurityTrustHtml(html) ?? html;
+    });
+    this.RegionLabels = slide.Regions.map((region, i) => {
+      const label = region.Visual?.Role || region.Label || '';
+      return ['Timeline','Quadrant','Comparison','BentoGrid','TwoColumn'].includes(layout) &&
+        !/^(?:Primary Content|Left Column|Right Column|Region \d+)$/i.test(label) &&
+        plan.Markdown[i][0]?.Type !== 'heading' ? label : '';
+    });
+    this.FooterText = [...new Set([master.FooterText, master.LegalFooterText].filter(Boolean))].join(' · ');
+    const page = master.ShowSlideNumbers && plan.PageNumber ?
+      [plan.PageNumber,plan.PageCount].map(n => String(n).padStart(2,'0')).join(' / ') : '';
+    this.PageLabel = [master.ShowDate ? new Date().toISOString().slice(0,10) : '', page].filter(Boolean).join(' · ');
+  }
+
+  public readonly PreviewPlan = (slide: SlideSpec, deck: SlideDeckSpec): SlideRenderPlan => {
+    // Only visible pages enter projection. A presentation page is already materialized.
+    const one = { ...deck, Slides: [slide] };
+    const prepared = this.IsPresentationActive ? undefined : this.prepareDisplay(one);
+    const verification = prepared?.Verification ?? this.collectExportVerificationContext(one);
+    return this.buildPagePlan(prepared?.FrozenDeck.Slides[0] ?? slide, deck, {
+      ...verification, HostArtifactID: this.artifactVersion?.ArtifactID,
+      ProjectedSnapshotKeys: prepared?.Verification.ProjectedSnapshotKeys ?? this.verifiedPresentationProjectedKeys,
+      Mode: this.IsPresentationActive ? 'present' : 'thumbnail',
+      MeasuredFitByGroup: this.measuredFit(slide, deck),
+      IncludeHiddenSlides: !this.IsPresentationActive,
+      ContextUser: this.getSafeCurrentUser(), Provider: this.getSafeProvider(),
+      HostAdapter: SlideDeckEngine.Instance.GetHostAdapter(),
+    });
+  };
+
+  public Bounds(box?: SlideRect, origin?: SlideRect): string {
+    if (!box) return '';
+    return `left:${box.X - (origin?.X ?? 0)}px;top:${box.Y - (origin?.Y ?? 0)}px;width:${box.Width}px;height:${box.Height}px`;
+  }
+
+  public ImageFrames(index: number) {
+    return ComputeImageFrames(this.DisplayedSlide, this.ActiveRenderPlan.Geometry.Regions[index].ContentBounds);
+  }
+
+  public MetricFrames(index: number) {
+    const plan = this.ActiveRenderPlan;
+    return ComputeMetricFrames(plan.Layout, plan.Geometry.Regions[index].ContentBounds, plan.Slide.Regions.length);
+  }
+
+  public IsNegative(delta?: string): boolean { return /^[-−↓]/.test(delta ?? ''); }
+
+  private chartCache = new WeakMap<SlideRegionSpec, {
+    Plan: SlideRenderPlan; Revision: string; Html: SafeHtml | string;
+  }>();
+
+  public ChartHtml(block: DocumentBlockSpec, region: SlideRegionSpec): SafeHtml | string {
+    if (!this.CanDisplay || !this.IsSnapshotVerified(block, region.RegionID, this.DisplayedSlide.SlideID)) {
+      this.chartCache.delete(region);
+      return '';
+    }
+    const revision = this.SceneScope + ':' + BuildFrozenSnapshotCacheKey(block, this.artifactVersion?.ArtifactID);
+    const previous = this.chartCache.get(region);
+    if (previous && previous.Plan === this.ActiveRenderPlan && previous.Revision === revision) return previous.Html;
+    const snapshot = this.GetFrozenSnapshotForSlideBlock(block, region.RegionID);
+    if (!snapshot) return '';
+    const chart = BuildSlideChartModel({ ...block, FrozenSnapshot: snapshot }, region.Label);
+    if (!chart) return '';
+    const html = RenderSlideChartHtml(chart, this.ActiveRenderPlan.Tokens.ChartPalette);
+    const trusted = this.sanitizer?.bypassSecurityTrustHtml(html) ?? html;
+    this.chartCache.set(region, { Plan: this.ActiveRenderPlan, Revision: revision, Html: trusted });
+    return trusted;
+  }
+
+  public ngAfterViewChecked(): void {
+    if (!this.CanDisplay && (this.IsPresentationActive || this.boundStage)) this.clearDisplayState();
+    const stage = this.activeStageRef?.nativeElement;
+    if (!stage || !this.CanDisplay) {
+      if (this.boundStage) this.disposeStage();
+      return;
+    }
+    const plan = this.ActiveRenderPlan;
+    if (this.boundStage !== stage || this.boundMode !== this.WorkspaceMode || this.boundWidth !== plan.Geometry.Canvas.Width) {
+      this.disposeStage();
+      this.boundStage = stage;
+      this.boundMode = this.WorkspaceMode;
+      this.boundWidth = plan.Geometry.Canvas.Width;
+      EnsureSlideSceneStyles(stage.ownerDocument);
+      this.ngZone?.runOutsideAngular(() => this.bindStage(stage, plan.Geometry.Canvas));
+    }
+    if (this.fittedPlan !== plan) {
+      if (this.fittedPlan && this.fittedPlan.SlideID !== plan.SlideID) {
+        this.playSlideMotion(stage.parentElement, plan.Slide.Transition ?? 'fade');
+      }
+      this.fittedPlan = plan;
+      // Angular reuses region nodes between slides. Never inherit a prior page's group scale.
+      const steps = this.measuredFit(plan.Slide, this.ActiveDeckForDisplay);
+      stage.querySelectorAll<HTMLElement>('[data-fit-group],.mj-headline,.mj-premise,.mj-master,.mj-footer').forEach(el => {
+        const role = ['headline','premise','master','footer'].find(name => el.classList.contains('mj-' + name));
+        el.style.setProperty('--fit', String(steps?.[el.dataset.fitGroup || role || 'default'] ?? 1));
+      });
+      this.ScheduleFit();
+    }
+  }
+
+  private motion?: Animation;
+
+  private playSlideMotion(layer: HTMLElement | null, transition: SlideTransitionKind): void {
+    this.motion?.cancel();
+    if (!layer?.animate || transition === 'none' ||
+        layer.ownerDocument.defaultView?.matchMedia?.('(prefers-reduced-motion: reduce)').matches) return;
+    const transform = transition === 'slide' ? 'translateX(24px)' : transition === 'zoom' ? 'scale(0.96)' : 'none';
+    this.motion = layer.animate([{ opacity: 0.35, transform }, { opacity: 1, transform: 'none' }],
+      { duration: transition === 'zoom' ? 300 : 280, easing: 'ease-out' });
+  }
+
+  private bindStage(stage: HTMLElement, page: SlideRect): void {
+    const canvas = stage.closest<HTMLElement>('.mj-stage-canvas');
+    const viewport = canvas?.parentElement;
+    const slot = viewport?.parentElement;
+    const shell = slot?.closest<HTMLElement>('.mj-slides-shell');
+    if (!slot || !viewport || !canvas || !shell || !stage.ownerDocument.defaultView?.ResizeObserver) return;
+    this.stopStage = ObserveStage(slot, viewport, canvas, page, event => {
+      const next = Math.round(event.Scale * 100);
+      const compact = shell.clientWidth < 640 || shell.clientHeight < 540;
+      if (this.ActiveFitResult.State === 'pending') this.ScheduleFit();
+      if (next === this.StageScale && compact === this.compactHost) return;
+      if (next !== this.StageScale) this.StageScale = next;
+      this.compactHost = compact;
+      this.cdr.markForCheck();
+    });
+    void stage.ownerDocument.fonts?.ready.then(() => {
+      if (this.boundStage === stage) this.ScheduleFit();
+    });
+  }
+
+  private disposeStage(): void {
+    this.motion?.cancel();
+    this.stopStage?.();
+    this.stopStage = undefined;
+    if (this.fitFrame != null) this.boundStage?.ownerDocument.defaultView?.cancelAnimationFrame(this.fitFrame);
+    this.fitFrame = undefined;
+    this.boundStage = undefined;
+    this.fittedPlan = undefined;
+  }
+
+  public ScheduleFit(): void {
+    const win = this.boundStage?.ownerDocument.defaultView;
+    if (!win?.requestAnimationFrame || this.fitFrame != null) return;
+    this.ngZone?.runOutsideAngular(() => {
+      this.fitFrame = win.requestAnimationFrame(() => {
+        this.fitFrame = undefined;
+        this.AutoFit();
+      });
+    });
+  }
+
+  public AutoFit(): void {
+    const stage = this.boundStage;
+    const focused = stage?.ownerDocument.activeElement;
+    if (!stage || this.Composing || (focused && stage.contains(focused) && focused.closest('[contenteditable=true]'))) return;
+    const slide = this.DisplayedSlide;
+    const measured = FitSlideSceneGroups(stage, [], { FitPolicy: slide.Visual?.FitPolicy });
+    const steps = measured.MeasuredFitByGroup;
+    const step = Object.values(steps).reduce<typeof steps[string]>((a, b) => a < b ? a : b, 1);
+    this.ActiveFitResult = measured.State === 'pending' ? { State: 'pending' }
+      : measured.State === 'fit' ? { State: 'fit', Step: step }
+      : { State: 'overflow', Step: step, OverflowingBoxes: measured.OverflowingBoxes };
+    if (Object.keys(steps).length) {
+      const id = slide.SlideID;
+      const previous = this.measuredFit(slide, this.ActiveDeckForDisplay);
+      if (JSON.stringify(previous) !== JSON.stringify(steps)) {
+        this.invalidateSlide(id);
+        this.fitBySlide.set(id, { Revision: this.fitRevision(slide, this.ActiveDeckForDisplay), Steps: steps });
+        if (this.IsPresentationActive) this.broadcastPresentationState();
+      }
+    }
+    this.cdr.markForCheck();
+  }
+
+  public get NotesOpen(): boolean { return this.notesPreference ?? !this.compactHost; }
+  public ToggleNotes(): void {
+    this.notesPreference = !this.NotesOpen;
+    this.persistWorkspacePreferences();
+  }
+
+  private advisory?: { Plan: SlideRenderPlan; Revision: number; Scope: string; Message: string };
+
+  /** Estimate the active slide once per revision. Full preflight runs on all projected pages at output time. */
+  public get OutputAdvisory(): string {
+    const plan = this.ActiveRenderPlan;
+    const revision = this.SlideRevision(plan.Slide);
+    const scope = this.SceneScope;
+    if (this.advisory?.Plan === plan && this.advisory.Revision === revision && this.advisory.Scope === scope) {
+      return this.advisory.Message;
+    }
+    let message = '';
+    try {
+      const prepared = this.prepareDisplay({ ...this.Deck, Slides: [plan.Slide] });
+      const count = ExpandSlidesForOverflowSafeOutput(prepared.FrozenDeck,
+        { ...prepared.Verification, IncludeHiddenSlides: true }).Slides.length - 1;
+      if (count > 0) message = 'Present and export add ' + count + ' continuation ' + (count === 1 ? 'page.' : 'pages.');
+    } catch (error) {
+      message = error instanceof Error ? error.message : 'Split this slide before presenting.';
+    }
+    this.advisory = { Plan: plan, Revision: revision, Scope: scope, Message: message };
+    return message;
+  }
+
+  public get HasOverflowRisk(): boolean {
+    const measuredOverflow = this.ActiveFitResult.State === 'overflow';
+    const pendingDensityOverflow = this.ActiveFitResult.State === 'pending' && this.ActiveRenderPlan.Density.Status === 'overflow-risk';
+    return measuredOverflow || pendingDensityOverflow || !!this.ActiveRenderPlan.TextFit.Overflow ||
+      (this.WorkspaceMode === 'edit' && !!this.OutputAdvisory);
+  }
+
+  public get FitLabel(): string {
+    if (this.HasOverflowRisk) return '⚠ Overflow Risk';
+    if (this.ActiveFitResult.State === 'fit' && this.ActiveFitResult.Step < 1) {
+      return `✓ Auto-Fit ${Math.round(this.ActiveFitResult.Step * 100)}%`;
+    }
+    return this.ActiveFitResult.State === 'pending' ? 'Measuring…' : '✓ Optimal · 0 Overflow';
+  }
+
+  private repairFor(kind: 'split' | 'spill-to-notes'): SlideRepairPlan | undefined {
+    if (!this.session?.CanMutateDocument || this.Composing) return;
+    if (!this.CanEditSlideElements || this.ActiveSlide.Locked || this.ActiveSlide.Regions.some(r => r.Locked || !this.CanEditRegion(r))) return;
+    const plan = this.ActiveRenderPlan;
+    this.repairPlans ??= PlanSlideRepairs(plan.Slide, plan.Density);
+    // Moving entire regions off the primary slide would orphan thread and suggestion anchors.
+    return this.repairPlans.find(p => (p.Kind === kind || (kind === 'split' && p.Kind === 'paginate-table')) &&
+      p.Slides[0].SlideID === plan.SlideID &&
+      plan.Slide.Regions.every((region, index) => p.Slides[0].Regions[index]?.RegionID === region.RegionID));
+  }
+
+  public CanRepair(kind: 'split' | 'spill-to-notes'): boolean { return !!this.repairFor(kind); }
+
+  public HasLeadingSectionOrdinal(title: string | null | undefined): boolean {
+    return /^\s*\d{1,2}\s*[·.\-–—:]/.test(title || '');
+  }
+
+  public RepairPreview(kind: 'split' | 'spill-to-notes'): string {
+    const plan = this.repairFor(kind);
+    if (!plan) return '';
+    const text = plan.MovedTextPreview.trim().replace(/\s+/g, ' ');
+    const excerpt = text.replace(/^(.{48}).+$/u, '$1…'); // Keep the narrow repair bar to a short excerpt.
+    return plan.PreviewSummary + (excerpt ? ' “' + excerpt + '”' : '');
+  }
+
+  public Repair(kind: 'split' | 'spill-to-notes'): void {
+    if (this.Composing || !this.session) return;
+    this.flushPendingEdits();
+    const repair = this.repairFor(kind);
+    if (!repair) return;
+    const slides = [...this.Deck.Slides];
+    slides.splice(this.ActiveSlideIndex, 1, ...repair.Slides);
+    const proposed = { ...this.Deck, Slides: slides.map((slide, index) => ({ ...slide, SlideNumber: index + 1 })) };
+    if (!this.canApplyStructure(proposed)) return;
+
+    // The session publishes the reconstructed deck synchronously through ContentChanged$.
+    // Avoid assigning the proposal here, as another client may have changed unrelated slides.
+    this.session.StopUndoCapture();
+    try {
+      const [primary, ...continuations] = repair.Slides;
+      if (!this.session.ApplyScopedSlideRepairTransaction(primary, continuations)) {
+        this.StatusBannerMessage = 'Unable to repair this slide. Check the live session and try again.';
+      } else if (kind === 'spill-to-notes') {
+        this.notesPreference = true;
+      }
+    } finally {
+      this.session.StopUndoCapture();
+      this.cdr.markForCheck();
+    }
+  }
+
   private readonly cdr = inject(ChangeDetectorRef);
   private readonly ngZone = inject(NgZone, { optional: true });
   private readonly hostElRef = inject<ElementRef<HTMLElement>>(ElementRef, { optional: true });
@@ -3930,6 +5019,15 @@ export class SlideDeckArtifactViewerComponent
 
   constructor() {
     super();
+    let provider = this.Provider;
+    Object.defineProperty(this, 'Provider', {
+      configurable: true, enumerable: true, get: () => provider,
+      set: (value: IMetadataProvider | null) => {
+        if (provider === value) return;
+        provider = value;
+        if (this.hasComponentInitialized) this.initializePresentationFromArtifactVersion();
+      },
+    });
     this._artifactVersionShadow = this.artifactVersion;
     this._readonlyShadow = this.readonly;
     Object.defineProperty(this, 'artifactVersion', {
@@ -3960,6 +5058,8 @@ export class SlideDeckArtifactViewerComponent
   }
 
   @ViewChild('moreToolsAnchor') private moreToolsAnchorRef?: ElementRef<HTMLElement>;
+  @ViewChild('moreToolsPanel') private moreToolsPanelRef?: ElementRef<HTMLElement>;
+  @ViewChild('slideNewCommentComposer') private slideNewCommentComposer?: CommentComposerComponent;
 
   public readonly MaxPinnedToolbarActions = 4;
   public ShowMoreToolsMenu = false;
@@ -3996,10 +5096,20 @@ export class SlideDeckArtifactViewerComponent
   public readonly LayoutCatalog: ReadonlyArray<SlideLayoutMetadata> = SLIDE_LAYOUT_CATALOG;
   public readonly ThemePresets: ReadonlyArray<SlideDeckThemeSpec> = SLIDE_DECK_THEME_PRESETS;
 
-  public Deck: SlideDeckSpec = SlideDeckEngine.Instance.CreateDefaultDeck();
+  private deck = SlideDeckEngine.Instance.CreateDefaultDeck();
+  public get Deck(): SlideDeckSpec { return this.deck; }
+  public set Deck(value: SlideDeckSpec) {
+    this.deck = value;
+    this.reconcileSources();
+  }
   public PresentationFrozenDeck: SlideDeckSpec | null = null;
   public PresentationFrozenAt: Date | null = null;
   public PresentationRefreshCount = 0;
+  /**
+   * Host-bound canonical cache keys of presentation-mode FLS-projected frozen snapshots
+   * derived directly from original frozen snapshots verified BEFORE projection (`P1-14`).
+   */
+  private verifiedPresentationProjectedKeys = new Set<string>();
 
   public ActiveSlideID = 'slide-1';
   public FocusedRegionID = 'main';
@@ -4085,23 +5195,93 @@ export class SlideDeckArtifactViewerComponent
 
   // NW-1 & NW-3 Next-Wave UI State
   public CommentFilterScope: 'slide' | 'deck' = 'slide';
+  public CommentStatusFilter: 'all' | 'open' | 'resolved' = 'all';
+  public ShowInlineRedlines = true;
+  public FocusedThreadConversationID: string | null = null;
+  public SuggestEditTarget: {
+    SlideID: string;
+    RegionID: string;
+    Label: string;
+    OriginalText: string;
+  } | null = null;
+  public SuggestEditDraftText = '';
+  public SuggestEditRationale = '';
   private readonly threadReplyDrafts = new Map<string, string>();
-  public SharedSuggestions: SlideDeckSuggestion[] = [];
+  private readonly activeAgentByConversation = new Map<
+    string,
+    { AgentName: string; StatusMessage: string; SessionID: string }
+  >();
+  private readonly agentSubscriptionCleanups = new Map<string, () => void>();
+  private readonly wordDiffCache = new Map<string, DocumentWordDiffResult>();
+  private focusedThreadPulseTimer: ReturnType<typeof setTimeout> | null = null;
+  private static readonly THREAD_PULSE_DURATION_MS = 1600; // matches mjSlidesPulseRing animation duration (1.4s) + buffer
+  private suggestions: SlideDeckSuggestion[] = [];
+  private readonly suggestionCounts = new Map<string, number>();
+  public get SharedSuggestions(): SlideDeckSuggestion[] { return this.suggestions; }
+  public set SharedSuggestions(value: SlideDeckSuggestion[]) {
+    this.suggestions = value;
+    this.suggestionCounts.clear();
+    for (const item of value) {
+      if (item.Status === 'Pending') this.suggestionCounts.set(item.SlideID, (this.suggestionCounts.get(item.SlideID) ?? 0) + 1);
+    }
+  }
   public ActiveSlideDriftSummaries: SlideRegionDriftSummary[] = [];
   public ShowDriftComparePopover = false;
   public IsCheckingSlideDrift = false;
   private readonly driftLiveResultsByBlockId = new Map<string, DocumentBlockExecutionResult>();
-  private hasUncommittedDomInput = false;
+  private readonly pendingEditors = new Map<HTMLElement, SlideInlineEdit>();
+  private readonly dirtyRegionIds = new Set<string>();
+  private compositionTarget?: SlideInlineEdit;
+  private deferredCollaborationContent?: string;
 
-  public OnSlideContentEditableInput(): void {
-    if (!this.hasUncommittedDomInput) {
-      this.hasUncommittedDomInput = true;
-      this.cdr.markForCheck();
+  private captureEditor(editor: HTMLElement): SlideInlineEdit | undefined {
+    const SlideID = editor.closest<HTMLElement>('[data-slide-id]')?.dataset.slideId ?? this.editingSlideId ?? this.ActiveSlideID;
+    const RegionID = editor.closest<HTMLElement>('[data-region-id]')?.dataset.regionId;
+    const Field = editor.dataset.slideField ?? (editor.dataset.testid === 'editable-slide-title' ? 'Title' : undefined);
+    switch (Field) {
+      case 'Title': case 'Subtitle': case 'MarkdownContent': case 'QuoteAttribution':
+      case 'BigNumberValue': case 'BigNumberLabel': case 'BigNumberDelta':
+        return { SlideID, Field, RegionID, Editor: editor };
+      default: return;
     }
   }
 
+  public OnCompositionStart(event: CompositionEvent): void {
+    const editor = event.target instanceof HTMLElement ? event.target.closest<HTMLElement>('[data-slide-field]') : null;
+    if (!editor || this.Composing) return;
+    this.compositionTarget = this.captureEditor(editor);
+    this.Composing = !!this.compositionTarget;
+    this.presentationRequest++;
+  }
+
+  public OnCompositionEnd(): void {
+    const target = this.compositionTarget;
+    this.compositionTarget = undefined;
+    this.Composing = false;
+    const deferred = this.deferredCollaborationContent;
+    this.deferredCollaborationContent = undefined;
+    // Rebase first, but never derive the destination from the new active selection.
+    if (deferred) this.receiveSessionContent(deferred);
+    if (target) this.commitEditor(target);
+    this.ScheduleFit();
+  }
+
+  public OnSlideContentEditableInput(event?: Event, regionId?: string): void {
+    const stage = this.activeStageRef?.nativeElement;
+    const editor = event?.currentTarget instanceof HTMLElement ? event.currentTarget :
+      event?.target instanceof HTMLElement ? event.target :
+      !regionId ? stage?.querySelector<HTMLElement>('[data-testid="editable-slide-title"]') : undefined;
+    const edit = editor && (this.compositionTarget?.Editor === editor ? this.compositionTarget : this.captureEditor(editor));
+    if (edit) this.pendingEditors.set(edit.Editor, edit);
+    else if (regionId) this.dirtyRegionIds.add(regionId);
+    this.cdr.markForCheck();
+  }
+
   public get HasUnsavedChanges(): boolean {
-    if (this.hasUncommittedDomInput || this.isRawJsonDirty) {
+    if (this.IsHistoricalVersion) {
+      return false;
+    }
+    if (this.pendingEditors.size || this.dirtyRegionIds.size || this.isRawJsonDirty) {
       return true;
     }
     if (!this.lastSavedComparableDeckJson) {
@@ -4109,6 +5289,11 @@ export class SlideDeckArtifactViewerComponent
     }
     return this.getComparableDeckJson(this.Deck) !== this.lastSavedComparableDeckJson;
   }
+
+  private cachedEffectiveAncestorIdsKey = '';
+  private cachedEffectiveAncestorIds: ReadonlySet<string> = new Set<string>();
+  private cachedChildEmbedAncestorIdsKey = '';
+  private cachedChildEmbedAncestorIds: ReadonlySet<string> = new Set<string>();
 
   public get EffectiveAncestorArtifactIds(): ReadonlySet<string> {
     const merged = new Set<string>();
@@ -4126,7 +5311,12 @@ export class SlideDeckArtifactViewerComponent
         }
       }
     }
-    return merged;
+    const key = Array.from(merged).sort().join('|');
+    if (key !== this.cachedEffectiveAncestorIdsKey) {
+      this.cachedEffectiveAncestorIdsKey = key;
+      this.cachedEffectiveAncestorIds = merged;
+    }
+    return this.cachedEffectiveAncestorIds;
   }
 
   public get ChildEmbedAncestorIds(): ReadonlySet<string> {
@@ -4135,7 +5325,12 @@ export class SlideDeckArtifactViewerComponent
     if (currentArtifactId) {
       next.add(currentArtifactId);
     }
-    return next;
+    const key = Array.from(next).sort().join('|');
+    if (key !== this.cachedChildEmbedAncestorIdsKey) {
+      this.cachedChildEmbedAncestorIdsKey = key;
+      this.cachedChildEmbedAncestorIds = next;
+    }
+    return this.cachedChildEmbedAncestorIds;
   }
 
   private getComparableDeckJson(deck: SlideDeckSpec): string {
@@ -4152,13 +5347,25 @@ export class SlideDeckArtifactViewerComponent
   public BrandSeedAccentColor = '#F59E0B';
   public BrandSeedBackgroundColor = '#0F172A';
 
+  // MJ: Brand Kits Selector State
+  public AvailableBrandKits: MJBrandKitEntity[] = [];
+  public IsLoadingBrandKits = false;
+  public SelectedBrandKitID = '';
+  public BrandKitApplyError = '';
+  private hasLoadedBrandKits = false;
+  private brandKitApplySequence = 0;
+
   // Live MJ Block & Inline OLE Whiteboard State
   private readonly blockResultsByBlockId = new Map<string, DocumentBlockExecutionResult>();
   private readonly embeddedArtifactVersions = new Map<string, MJArtifactVersionEntity>();
+  private readonly embeddedArtifactTypes = new UUIDMap<string>();
   private readonly latestWorkbookVersions = new Map<string, MJArtifactVersionEntity>();
   private readonly inFlightEmbeddedVersionKeys = new Set<string>();
 
   public ShowSheetEmbedModal = false;
+  public ShowUniversalEmbedPicker = false;
+  private targetUniversalEmbedRegionID: string | null = null;
+  private slideEmbedSpecCache = new Map<string, { key: string; spec: EmbedContractSpec }>();
   private targetSheetEmbedRegionID: string | null = null;
   public AvailableSpreadsheetArtifacts: Array<{ ID: string; Name: string }> = [];
   public SheetEmbedArtifactID = '';
@@ -4176,7 +5383,18 @@ export class SlideDeckArtifactViewerComponent
   public PendingFreezeRegion: SlideRegionSpec | null = null;
 
   // Anchored SlideRegion Comment State
-  public AnchoredThreads: DocumentAnchoredThread[] = [];
+  private threads: DocumentAnchoredThread[] = [];
+  private readonly commentCounts = new Map<string, number>();
+  public get AnchoredThreads(): DocumentAnchoredThread[] { return this.threads; }
+  public set AnchoredThreads(value: DocumentAnchoredThread[]) {
+    this.threads = value;
+    this.commentCounts.clear();
+    for (const thread of value) {
+      if (thread.Status !== 'Open') continue;
+      const id = this.parseSlideRegionAnchorKey(thread.AnchorKey).SlideID;
+      this.commentCounts.set(id, (this.commentCounts.get(id) ?? 0) + 1);
+    }
+  }
   public PendingAnchorKey = 'slide-1:main';
   public PendingAnchorLabel = 'Slide 1 · Primary Content';
   public NewCommentDraft = '';
@@ -4217,13 +5435,24 @@ export class SlideDeckArtifactViewerComponent
   private audienceChannel: BroadcastChannel | null = null;
   private popoutAudienceWindow: Window | null = null;
 
-  // Last Exported .pptx Package Audit Summary (for deterministic E2E & unit verification)
-  public LastExportedPptxPackage: PptxExportPackage | null = null;
+  // Last Exported .pptx & Offline HTML Package Audit Summaries (for deterministic E2E & unit verification)
+  public LastExportedPptxPackage: SlideDeckPptxPackage | null = null;
   public LastExportedPptxSummary: {
     SlideCount: number;
     FrozenBlockCount: number;
     ByteLength: number;
   } | null = null;
+  public LastExportedOfflineHtmlSummary: {
+    SlideCount: number;
+    FrozenBlockCount: number;
+    EmbeddedImageCount: number;
+    BrandKitApplied: boolean;
+    ByteLength: number;
+  } | null = null;
+  public IsExportingOfflineHtml = false;
+  public IsExportingPptx = false;
+  private inFlightOfflineHtmlExport: Promise<StandaloneHtmlExportPackage> | null = null;
+  private inFlightPptxExport: Promise<SlideDeckPptxPackage> | null = null;
 
   private session: DocumentCollaborationSession | null = null;
   private liveSyncUnavailable = false;
@@ -4233,7 +5462,7 @@ export class SlideDeckArtifactViewerComponent
   private isComponentDestroyed = false;
 
   private get hasPermissionToEdit(): boolean {
-    if (this.readonly) {
+    if (this.IsHistoricalVersion || this.readonly || !this.CanDisplay) {
       return false;
     }
     if (this.ConnectionStatus === 'revoked') {
@@ -4301,6 +5530,7 @@ export class SlideDeckArtifactViewerComponent
   }
 
   public override GetCurrentStateSnapshot(): DataSnapshot | null {
+    if (!this.CanDisplay) return null;
     const serialized = SlideDeckEngine.Instance.SerializeDeckSpec(this.Deck);
     return CreateJsonSnapshot(serialized, this.Deck.Title || this.getDisplayTitle());
   }
@@ -4308,13 +5538,37 @@ export class SlideDeckArtifactViewerComponent
   public override GetExportOptions(): ArtifactExportOption[] {
     return [
       { Key: 'pptx', Label: 'PowerPoint (.pptx)', Icon: 'fa-solid fa-file-powerpoint', Description: 'Every slide, with data snapshots' },
-      { Key: 'pdf-print', Label: 'PDF (print)', Icon: 'fa-solid fa-file-pdf', Description: 'Opens the print dialog. Choose Save as PDF.' },
+      { Key: 'html-offline', Label: 'Offline HTML (.html)', Icon: 'fa-solid fa-file-code', Description: 'Self-contained single-file presentation for offline presenting' },
+      { Key: 'pdf-print', Label: 'Slides PDF', Icon: 'fa-solid fa-file-pdf', Description: 'Print slides without notes.' },
+      { Key: 'pdf-handout', Label: 'Handout PDF (with Notes)', Icon: 'fa-solid fa-note-sticky', Description: 'Presenter handout with speaker notes.' },
     ];
   }
 
   public override async RunExport(key: string): Promise<void> {
+    this.requireExportAccess();
+    const scope = this.SceneScope;
+    this.flushPendingEdits();
+    if (!this.PresentationFrozenDeck && this.Deck) {
+      const generation = this.sessionInitGeneration;
+      const pending = this.loadSlideBlocks(this.Deck.Slides);
+      if (pending.length) await Promise.all(pending);
+      if (this.isComponentDestroyed || scope !== this.SceneScope || generation !== this.sessionInitGeneration) return;
+    }
     if (key === 'pptx') {
-      this.OnExportPptx();
+      const deckToExport = this.PresentationFrozenDeck ?? this.Deck;
+      if (this.needsRemoteAssets(deckToExport)) {
+        await this.OnExportPptxAsync();
+      } else {
+        this.OnExportPptx();
+      }
+      return;
+    }
+    if (key === 'html-offline') {
+      await this.OnExportOfflineHtml();
+      return;
+    }
+    if (key === 'pdf-handout') {
+      this.OnExportPdf(true);
       return;
     }
     if (key === 'pdf-print') {
@@ -4322,6 +5576,29 @@ export class SlideDeckArtifactViewerComponent
       return;
     }
     return super.RunExport(key);
+  }
+
+  public get ActiveBrandKitName(): string {
+    const theme = this.ActiveDeckForDisplay?.Theme;
+    if (!theme) {
+      return '';
+    }
+    if (theme.BrandName?.trim()) {
+      return theme.BrandName.trim();
+    }
+    const brandKitId = theme.BrandKitID || this.ActiveDeckForDisplay?.Master?.BrandKitID;
+    if (brandKitId) {
+      const matched = this.AvailableBrandKits.find((k) => UUIDsEqual(k.ID, brandKitId));
+      if (matched?.Name?.trim()) {
+        return matched.Name.trim();
+      }
+    }
+    return '';
+  }
+
+  public IsBrandKitActive(brandKitId: string): boolean {
+    const activeId = this.ActiveDeckForDisplay?.Theme?.BrandKitID ?? this.ActiveDeckForDisplay?.Master?.BrandKitID;
+    return Boolean(activeId && brandKitId && UUIDsEqual(activeId, brandKitId));
   }
 
   public get ActiveDeckForDisplay(): SlideDeckSpec {
@@ -4390,19 +5667,16 @@ export class SlideDeckArtifactViewerComponent
 
   public get ActiveSlideIndex(): number {
     const deck = this.ActiveDeckForDisplay;
-    const idx = deck.Slides.findIndex((s) => s.SlideID === this.ActiveSlideID);
-    return idx >= 0 ? idx : 0;
+    return this.pageIndex(deck).get(this.ActiveSlideID)?.Index ?? 0;
   }
 
   public get ActiveSlide(): SlideSpec {
-    const found = this.Deck.Slides.find((s) => s.SlideID === this.ActiveSlideID);
-    return found ?? this.Deck.Slides[0];
+    return this.pageIndex(this.Deck).get(this.ActiveSlideID)?.Slide ?? this.Deck.Slides[0];
   }
 
   public get DisplayedSlide(): SlideSpec {
     const deck = this.ActiveDeckForDisplay;
-    const found = deck.Slides.find((s) => s.SlideID === this.ActiveSlideID);
-    return found ?? deck.Slides[0];
+    return this.pageIndex(deck).get(this.ActiveSlideID)?.Slide ?? deck.Slides[0];
   }
 
   public get IsPresentationActive(): boolean {
@@ -4482,12 +5756,23 @@ export class SlideDeckArtifactViewerComponent
   }
 
   public ngOnDestroy(): void {
+    this.detachStageMedia();
+    this.preparedMedia.clear();
+    this.disposeStage();
+    this.audience?.Destroy();
     this.isComponentDestroyed = true;
+    this.clearExecutions();
     this.sessionInitGeneration++;
     if (this.pendingVersionSaveTimer) {
       clearTimeout(this.pendingVersionSaveTimer);
       this.pendingVersionSaveTimer = null;
     }
+    if (this.focusedThreadPulseTimer) {
+      clearTimeout(this.focusedThreadPulseTimer);
+      this.focusedThreadPulseTimer = null;
+    }
+    this.clearAllAgentSubscriptions();
+    this.wordDiffCache.clear();
     this.cleanupPresentationRuntime();
     this.unbindTouchPointerListeners();
     this.touchMenuMonitor.Destroy();
@@ -4504,7 +5789,7 @@ export class SlideDeckArtifactViewerComponent
   }
 
   public UndoDeck(): void {
-    if (!this.CanUndo || !this.session) {
+    if (this.Composing || !this.CanUndo || !this.session) {
       return;
     }
     if (this.session.Undo()) {
@@ -4513,7 +5798,7 @@ export class SlideDeckArtifactViewerComponent
   }
 
   public RedoDeck(): void {
-    if (!this.CanRedo || !this.session) {
+    if (this.Composing || !this.CanRedo || !this.session) {
       return;
     }
     if (this.session.Redo()) {
@@ -4523,6 +5808,8 @@ export class SlideDeckArtifactViewerComponent
 
   @HostListener('document:keydown', ['$event'])
   public OnGlobalKeyDown(event: KeyboardEvent): void {
+    if (this.Composing || event.isComposing) return;
+    if (event.target instanceof Element && event.target.closest('video, audio')) return;
     if (this.ContextMenuOpen) {
       return;
     }
@@ -4663,25 +5950,65 @@ export class SlideDeckArtifactViewerComponent
   }
 
   /**
-   * Navigates to target slide/region when {@link NavigationAnchor} updates (`NW-6`).
+   * Navigates to target slide/region and optionally opens the comments drawer,
+   * clears restrictive filters, and focuses/pulses the targeted thread or suggestion card (`NW-6`).
    */
   protected override onNavigationAnchorChanged(anchor: ArtifactNavigationAnchor): void {
     const slides = this.Deck?.Slides ?? [];
+    const targetThread = anchor.ConversationID
+      ? this.AnchoredThreads.find((t) => UUIDsEqual(t.ConversationID, anchor.ConversationID))
+      : undefined;
+    const targetSuggestion = anchor.SuggestionID
+      ? this.SharedSuggestions.find((s) => UUIDsEqual(s.SuggestionID, anchor.SuggestionID))
+      : undefined;
+
     let targetSlide: SlideSpec | undefined;
     if (anchor.SlideID) {
       targetSlide = slides.find((s) => UUIDsEqual(s.SlideID, anchor.SlideID));
     } else if (typeof anchor.SlideNumber === 'number') {
       targetSlide = slides.find((s) => s.SlideNumber === anchor.SlideNumber);
+    } else if (targetThread) {
+      const parsed = this.parseSlideRegionAnchorKey(targetThread.AnchorKey);
+      if (parsed.SlideID) {
+        targetSlide = slides.find((s) => UUIDsEqual(s.SlideID, parsed.SlideID));
+      }
+    } else if (targetSuggestion) {
+      targetSlide =
+        slides.find((s) => UUIDsEqual(s.SlideID, targetSuggestion.SlideID)) ??
+        (typeof targetSuggestion.SlideNumber === 'number'
+          ? slides.find((s) => s.SlideNumber === targetSuggestion.SlideNumber)
+          : undefined);
     }
+
     if (targetSlide) {
       this.SelectSlide(targetSlide.SlideID);
-      if (anchor.ElementID) {
-        this.OnFocusSlideElement(targetSlide.SlideID, anchor.ElementID);
+      const elementToFocus =
+        anchor.ElementID ||
+        (targetThread ? this.parseSlideRegionAnchorKey(targetThread.AnchorKey).RegionID : '') ||
+        targetSuggestion?.RegionID ||
+        '';
+      if (elementToFocus) {
+        this.OnFocusSlideElement(targetSlide.SlideID, elementToFocus);
       }
-      return;
-    }
-    if (anchor.ElementID && this.ActiveSlide) {
+    } else if (anchor.ElementID && this.ActiveSlide) {
       this.OnFocusSlideElement(this.ActiveSlide.SlideID, anchor.ElementID);
+    }
+
+    if (anchor.OpenComments || anchor.ConversationID || anchor.SuggestionID) {
+      if (this.WorkspaceMode === 'present') {
+        this.SetWorkspaceMode('edit');
+      }
+      this.RightDrawerTab = 'comments';
+      if (anchor.ConversationID) {
+        this.relaxFiltersForDeepLinkedThread(targetThread, targetSlide?.SlideID);
+        const focusedId = targetThread?.ConversationID ?? anchor.ConversationID;
+        this.focusAndPulseThreadCard(focusedId);
+      } else if (anchor.SuggestionID) {
+        this.relaxFiltersForDeepLinkedSuggestion(targetSuggestion, targetSlide?.SlideID);
+        const sugId = targetSuggestion?.SuggestionID ?? anchor.SuggestionID;
+        this.scrollElementIntoViewSoon(`[data-testid="slides-suggestion-card-${sugId}"]`);
+      }
+      this.cdr.markForCheck();
     }
   }
 
@@ -4689,11 +6016,22 @@ export class SlideDeckArtifactViewerComponent
    * Recomputes drift summaries when server-verified snapshot provenance map changes (`NW-1`).
    */
   protected override onPreVerifiedFrozenSnapshotsChanged(): void {
+    this.SceneRevision++;
+    this.chartCache = new WeakMap();
+    this.guestGrants.clear();
+    this.clearExecutions();
+    this.inFlightOfflineHtmlExport = this.inFlightPptxExport = null;
+    this.IsExportingPptx = this.IsExportingOfflineHtml = false;
+    if (this.IsPresentationActive && this.CanDisplay) {
+      this.freezePresentation();
+      this.broadcastPresentationState();
+    } else if (this.hasComponentInitialized && this.CanDisplay) this.primeVisibleSlides();
     this.refreshDriftSummariesForActiveSlide();
     this.cdr.markForCheck();
   }
 
   public SetWorkspaceMode(mode: SlideWorkspaceMode): void {
+    if (this.Composing) return;
     if (this.WorkspaceMode === 'source' && mode !== 'source' && this.isRawJsonDirty) {
       if (!this.ApplyRawJsonSource()) {
         return;
@@ -4704,7 +6042,8 @@ export class SlideDeckArtifactViewerComponent
       this.EnterPresentationMode(mode);
       return;
     }
-    this.stopPresenterTimer();
+    if (this.IsPresentationActive) this.ExitPresentationMode();
+    this.presentationRequest++;
     this.WorkspaceMode = mode;
     if (mode === 'source' && !this.isRawJsonDirty) {
       this.RawDeckJsonText = SlideDeckEngine.Instance.SerializeDeckSpec(this.Deck);
@@ -4716,11 +6055,106 @@ export class SlideDeckArtifactViewerComponent
     this.cdr.markForCheck();
   }
 
+  private prepareDisplay(deck: SlideDeckSpec) {
+    const verification = this.collectExportVerificationContext(deck);
+    const live = new Map<string, DocumentBlockExecutionResult>();
+    for (const slide of deck.Slides) for (const region of slide.Regions) {
+      for (const block of GetSlideRegionBlocks(region)) {
+        if (block.Mode !== 'Live' || this.isGuestSnapshotMode) continue;
+        const id = SlideBlockOccurrenceKey(slide, region, block);
+        const result = this.currentResult(block, region.RegionID, slide.SlideID);
+        if (result) live.set(id, result);
+      }
+    }
+    return PrepareSlideDeckForExport(deck, live, {
+      ...verification, HostArtifactID: verification.HostArtifactId, ExportedBy: this.getCurrentUserSummary(),
+      ContextUser: this.getSafeCurrentUser(), Provider: this.getSafeProvider(),
+      ProjectFrozenSnapshotForViewer: block => this.projectFrozenSlideBlockForViewer(block),
+    });
+  }
+
+  // This is the only owner of authenticated media URLs. Do not put them on a deck or sync payload.
+  private preparedMedia = new Map<string, PreparedMediaPlayback>();
+  public readonly EnsureControls = EnsureMediaPlaybackControls;
+
+  public get SpeakerPreview(): boolean {
+    return this.WorkspaceMode === 'presenter' || this.HasPopoutAudienceWindow;
+  }
+
+  private preparePresentationMedia(request: number, scope: string) {
+    const provider = this.getSafeProvider();
+    const user = this.getSafeCurrentUser();
+    if (this.isGuestSnapshotMode || !provider || !user) return;
+    const deck = this.Deck;
+    const occurrences: SlideMediaCandidate[] = [];
+    const counts = IndexSlideBlockOccurrences(deck);
+    for (const slide of deck.Slides) for (const region of slide.Regions) {
+      for (const block of GetSlideRegionBlocks(region)) {
+        if (!this.IsInlineOleArtifactBlock(block) || !block.ArtifactID ||
+            this.validateEmbeddedArtifactDepthAndCycle(block.ArtifactID)) continue;
+        const key = SlideBlockOccurrenceKey(slide, region, block);
+        if (counts.get(key) !== 1 || this.deniedResult(this.currentResult(block, region.RegionID, slide.SlideID)) ||
+            this.GetBlockPreVerifiedSnapshot(block, region.RegionID, slide.SlideID)?.Verified === false ||
+            (block.Mode === 'Frozen' && (!block.VersionID || !this.IsSnapshotVerified(block, region.RegionID, slide.SlideID)))) continue;
+        occurrences.push({ OccurrenceKey: key, Block: block });
+      }
+    }
+    if (!occurrences.length) return;
+    return PrepareSlideMedia(provider, user, occurrences, () =>
+      request === this.presentationRequest && scope === this.SceneScope && deck === this.Deck && !this.isComponentDestroyed);
+  }
+
+  public PreparedMediaFor(region: SlideRegionSpec, block: DocumentBlockSpec): PreparedMediaPlayback | null {
+    if (!this.CanDisplay || this.isGuestSnapshotMode || !this.IsPresentationActive || !this.IsInlineOleArtifactBlock(block) ||
+        (block.Mode === 'Frozen' && !this.IsSnapshotVerified(block, region.RegionID, this.DisplayedSlide.SlideID))) return null;
+    const media = this.preparedMedia.get(SlideBlockOccurrenceKey(this.DisplayedSlide, region, block));
+    const rendition = block.RenditionID ?? region.RenditionID;
+    if (!media || !UUIDsEqual(media.ArtifactID, block.ArtifactID) ||
+        (rendition && !UUIDsEqual(rendition, media.RenditionID)) ||
+        (block.VersionID && !UUIDsEqual(media.ArtifactVersionID, block.VersionID))) return null;
+    return media;
+  }
+
+  public OnMediaError(media: PreparedMediaPlayback): void {
+    if (this.preparedMedia.get(media.OccurrenceKey) !== media) return;
+    this.preparedMedia.delete(media.OccurrenceKey);
+    this.broadcastPresentationState();
+    this.cdr.markForCheck();
+  }
+
+  private detachStageMedia(keepImages = false): void {
+    const stage = this.activeStageRef?.nativeElement;
+    stage?.querySelectorAll('.mj-slide-prepared').forEach(host => {
+      if (!keepImages || !host.querySelector('img')) PauseAndDetachMediaElements(host);
+    });
+  }
+
+  private freezePresentation(): boolean {
+    // A refresh must authorize the source occurrence again, independently of previous projected keys.
+    this.PresentationFrozenDeck = null;
+    this.verifiedPresentationProjectedKeys.clear();
+    try {
+      const prepared = this.prepareDisplay(this.Deck);
+      const output = ExpandSlidesForOverflowSafeOutput(prepared.FrozenDeck, prepared.Verification);
+      this.verifiedPresentationProjectedKeys = prepared.Verification.ProjectedSnapshotKeys;
+      this.PresentationFrozenDeck = output;
+      return true;
+    } catch (error) {
+      this.StatusBannerMessage = error instanceof Error ? error.message : 'Split overflowing content before presenting.';
+      if (this.IsPresentationActive) this.ExitPresentationMode();
+      else this.exitShellFullscreen();
+      this.cdr.markForCheck();
+      return false;
+    }
+  }
+
   /**
    * Enters Presentation Mode or Presenter View (`O6`), automatically freezing all live MJ blocks
    * with the viewer's current rendered data so numbers do not shift mid-presentation.
    */
-  public EnterPresentationMode(mode: 'present' | 'presenter', startSlideId?: string): void {
+  public async EnterPresentationMode(mode: 'present' | 'presenter', startSlideId?: string): Promise<void> {
+    if (this.Composing || !this.CanDisplay) return;
+    const scope = this.SceneScope;
     this.flushPendingEdits();
     const alreadyPresenting =
       (this.WorkspaceMode === 'present' || this.WorkspaceMode === 'presenter') &&
@@ -4728,18 +6162,29 @@ export class SlideDeckArtifactViewerComponent
     if (startSlideId) {
       this.SelectSlide(startSlideId);
     }
+    const request = ++this.presentationRequest;
     if (!alreadyPresenting) {
-      this.PresentationFrozenDeck = SlideDeckEngine.Instance.FreezeDeckLiveBlocksForPresentation(
-        this.Deck,
-        this.blockResultsByBlockId,
-        this.getCurrentUserSummary(),
-      );
+      const pending = this.loadSlideBlocks(this.Deck.Slides);
+      if (pending.length) {
+        if (mode === 'present') this.requestShellFullscreen();
+        await Promise.all(pending);
+        if (this.presentationRequest !== request || this.isComponentDestroyed) return;
+      }
+      if (this.Composing || !this.CanDisplay || scope !== this.SceneScope) return;
+      const source = this.Deck;
+      const preparing = this.preparePresentationMedia(request, scope);
+      if (preparing && mode === 'present' && !pending.length) this.requestShellFullscreen();
+      const media = preparing ? await preparing : new Map<string, PreparedMediaPlayback>();
+      if (this.presentationRequest !== request || this.isComponentDestroyed || this.Composing || source !== this.Deck ||
+          !this.CanDisplay || scope !== this.SceneScope || !this.freezePresentation()) return;
+      this.preparedMedia = media;
       this.PresentationRefreshCount = 0;
       this.PresentationFrozenAt = new Date();
       this.CurrentRevealStep = 0;
       this.PresentationOverlayMode = 'none';
       this.LaserPointerActive = false;
     }
+    if (alreadyPresenting && mode !== this.WorkspaceMode) this.detachStageMedia(true);
     this.WorkspaceMode = mode;
     if (mode === 'presenter') {
       this.startPresenterTimer(!alreadyPresenting);
@@ -4760,12 +6205,11 @@ export class SlideDeckArtifactViewerComponent
    * One-click live data refresh during Presentation Mode or Presenter View (`O6`).
    */
   public async RefreshLiveBlocksDuringPresentation(): Promise<void> {
+    if (!this.CanDisplay || !this.IsPresentationActive) return;
+    const request = ++this.presentationRequest;
+    const scope = this.SceneScope;
     await this.executeAllLiveBlocksInDeck(this.Deck, true);
-    this.PresentationFrozenDeck = SlideDeckEngine.Instance.FreezeDeckLiveBlocksForPresentation(
-      this.Deck,
-      this.blockResultsByBlockId,
-      this.getCurrentUserSummary(),
-    );
+    if (request !== this.presentationRequest || scope !== this.SceneScope || !this.freezePresentation()) return;
     this.PresentationRefreshCount++;
     const prevTime = this.PresentationFrozenAt?.getTime() ?? 0;
     const nowTime = Date.now();
@@ -4775,8 +6219,21 @@ export class SlideDeckArtifactViewerComponent
   }
 
   public ExitPresentationMode(): void {
+    if (this.Composing) return;
+    this.presentationRequest++;
+    this.detachStageMedia();
+    this.preparedMedia.clear();
     this.stopPresenterTimer();
+    if (this.PresentationFrozenDeck && !this.pageIndex(this.Deck).has(this.ActiveSlideID)) {
+      // Continuations have output-only IDs. Return to the nearest preceding authored slide.
+      for (let i = this.ActiveSlideIndex; i >= 0; i--) {
+        const id = this.PresentationFrozenDeck.Slides[i]?.SlideID;
+        if (this.pageIndex(this.Deck).has(id)) { this.ActiveSlideID = id; break; }
+      }
+    }
     this.PresentationFrozenDeck = null;
+    this.PresentationFrozenAt = null;
+    this.verifiedPresentationProjectedKeys.clear();
     this.PresentationOverlayMode = 'none';
     this.LaserPointerActive = false;
     this.CurrentRevealStep = 0;
@@ -4799,6 +6256,7 @@ export class SlideDeckArtifactViewerComponent
 
   public TogglePresentationOverlay(mode: 'none' | 'blackout' | 'whiteout'): void {
     this.PresentationOverlayMode = this.PresentationOverlayMode === mode ? 'none' : mode;
+    if (this.PresentationOverlayMode !== 'none') this.detachStageMedia();
     this.broadcastPresentationState();
     this.cdr.markForCheck();
   }
@@ -4831,11 +6289,13 @@ export class SlideDeckArtifactViewerComponent
       return;
     }
     this.KeepPresentHudVisible();
-    if (this.LaserPointerActive && typeof window !== 'undefined' && window.innerWidth > 0 && window.innerHeight > 0) {
-      this.LaserPointerX = Math.max(0, Math.min(100, (event.clientX / window.innerWidth) * 100));
-      this.LaserPointerY = Math.max(0, Math.min(100, (event.clientY / window.innerHeight) * 100));
-      this.broadcastPresentationState();
-    }
+    const canvas = this.activeStageRef?.nativeElement.closest<HTMLElement>('.mj-stage-canvas');
+    if (!this.LaserPointerActive || !canvas) return;
+    const point = ToLogicalCoordinates(event, canvas, this.ActiveRenderPlan.Geometry.Canvas);
+    if (!point) return;
+    this.LaserPointerX = point.U * 100;
+    this.LaserPointerY = point.V * 100;
+    this.broadcastPresentationState();
   }
 
   /**
@@ -4843,6 +6303,7 @@ export class SlideDeckArtifactViewerComponent
    * (zero `localStorage` used, per AGENTS.md § 9).
    */
   public OpenAudienceStageWindow(): void {
+    if (!this.CanDisplay) return;
     if (typeof window === 'undefined' || typeof window.open !== 'function') {
       return;
     }
@@ -4852,24 +6313,39 @@ export class SlideDeckArtifactViewerComponent
     if (!win) {
       return;
     }
-    this.popoutAudienceWindow = win;
-    this.HasPopoutAudienceWindow = true;
     try {
-      initializeAudienceWindowDom(win.document);
+      this.audience?.Destroy();
+      const stage = new AudienceStage(win.document, this.hostElRef?.nativeElement ?? document.documentElement);
+      this.audience = stage;
+      this.popoutAudienceWindow = win;
+      this.HasPopoutAudienceWindow = true;
+      this.detachStageMedia(true);
+      win.addEventListener('pagehide', () => {
+        if (this.audience !== stage) return;
+        stage.Destroy();
+        this.audience = undefined;
+        this.HasPopoutAudienceWindow = false;
+        this.popoutAudienceWindow = null;
+        this.cdr.markForCheck();
+      }, { once: true });
     } catch {
-      // Cross-origin or sandboxed window open guard
+      return; // Cross-origin or sandboxed window.
     }
     this.broadcastPresentationState();
     this.cdr.markForCheck();
   }
 
   public SelectSlide(slideId: string): void {
+    if (this.Composing) return;
     if (this.ActiveSlideID !== slideId) {
       this.flushPendingEdits();
+      if (this.IsPresentationActive) this.detachStageMedia();
+      this.dirtyRegionIds.clear();
     }
     this.ActiveSlideID = slideId;
+    this.primeVisibleSlides();
     this.CurrentRevealStep = 0;
-    const slide = this.ActiveSlide;
+    const slide = this.DisplayedSlide;
     this.FocusedRegionID = slide.Regions[0]?.RegionID ?? 'main';
     this.PendingAnchorKey = `${slide.SlideID}:${this.FocusedRegionID}`;
     this.PendingAnchorLabel = `Slide ${slide.SlideNumber} · ${slide.Regions[0]?.Label ?? 'Primary Content'}`;
@@ -4889,76 +6365,62 @@ export class SlideDeckArtifactViewerComponent
   }
 
   private flushPendingEdits(): void {
-    const hostEl = this.hostElRef?.nativeElement ?? this.captureHostElementRef?.nativeElement ?? null;
-    if (!hostEl) {
-      return;
+    if (this.Composing) return;
+    for (const edit of [...this.pendingEditors.values()]) {
+      this.commitEditor(edit);
     }
-    const targetSlideId = this.editingSlideId ?? this.ActiveSlide?.SlideID;
-    const targetSlide = this.Deck.Slides.find((s) => s.SlideID === targetSlideId);
-    if (!targetSlide) {
-      return;
-    }
+  }
 
-    const activeEl = typeof document !== 'undefined' ? (document.activeElement as HTMLElement | null) : null;
-    if (activeEl && hostEl.contains(activeEl) && activeEl.isContentEditable) {
-      activeEl.blur();
+  private completeBlur(event: FocusEvent, field: SlideInlineEdit['Field'], slideId?: string, regionId?: string): void {
+    if (this.Composing || !(event.target instanceof HTMLElement)) return;
+    const editor = event.target;
+    const edit = this.pendingEditors.get(editor);
+    // Detached programmatic editors can signal input by region ID without a DOM event target.
+    if (edit) this.commitEditor(edit);
+    else if (regionId && this.dirtyRegionIds.delete(regionId)) {
+      this.commitEditor({ Editor: editor, Field: field, SlideID: slideId ?? this.editingSlideId ?? this.ActiveSlideID, RegionID: regionId });
     }
+  }
 
-    if (!this.IsEditable || this.WorkspaceMode !== 'edit') {
-      return;
-    }
-
-    const titleEl = hostEl.querySelector<HTMLElement>('[data-testid="editable-slide-title"]');
-    if (titleEl) {
-      const nextTitle = (titleEl.innerText ?? '').trim();
-      if (nextTitle && nextTitle !== targetSlide.Title) {
-        this.applySingleSlideMetadataPatch(targetSlide.SlideID, { Title: nextTitle });
-      }
-    }
-
-    const subtitleEl = hostEl.querySelector<HTMLElement>('[data-testid="editable-slide-subtitle"]');
-    if (subtitleEl) {
-      const nextSub = (subtitleEl.innerText ?? '').trim();
-      if (nextSub !== (targetSlide.Subtitle ?? '')) {
-        this.applySingleSlideMetadataPatch(targetSlide.SlideID, { Subtitle: nextSub });
-      }
-    }
-
-    for (const region of targetSlide.Regions) {
-      if (region.Kind === 'big-number') {
-        const valEl = hostEl.querySelector<HTMLElement>(
-          `[data-testid="editable-big-number-value-${region.RegionID}"]`,
-        );
-        if (valEl) {
-          const valText = (valEl.innerText ?? '').trim();
-          if (valText !== (region.BigNumberValue ?? '')) {
-            this.applySingleSlideRegionPatch(targetSlide.SlideID, {
-              RegionID: region.RegionID,
-              BigNumberValue: valText,
-            });
-          }
-        }
-      } else if (region.Kind === 'rich-text' || region.Kind === 'callout' || region.Kind === 'quote') {
-        const regEl = hostEl.querySelector<HTMLElement>(
-          `[data-testid="editable-region-content-${region.RegionID}"]`,
-        );
-        if (regEl) {
-          const md = this.convertEditableRegionDomToMarkdown(regEl);
-          if (md !== (region.MarkdownContent ?? '')) {
-            this.applySingleSlideRegionPatch(targetSlide.SlideID, {
-              RegionID: region.RegionID,
-              MarkdownContent: md,
-            });
-          }
-        }
-      }
-    }
-    this.hasUncommittedDomInput = false;
+  /** Complete bookkeeping even for a no-op, reverted edit or remotely removed destination. */
+  private commitEditor(edit: SlideInlineEdit): void {
+    const { SlideID, Field, RegionID, Editor } = edit;
+    this.pendingEditors.delete(Editor);
     this.editingSlideId = null;
+    this.cdr.markForCheck();
+    if (!this.IsEditable || this.WorkspaceMode !== 'edit') return;
+    const slide = this.Deck.Slides.find(item => item.SlideID === SlideID);
+    if (!slide) return;
+    const raw = Editor.innerText ?? Editor.textContent ?? '';
+    if (Field === 'Title' || Field === 'Subtitle') {
+      const original = slide[Field] ?? '';
+      // innerText can collapse edge spaces under the headline's pre-line styling.
+      if (raw === original || (raw === original.trim() && Editor.textContent === original)) return;
+      const text = raw.trim();
+      if (Field === 'Title' && !text && slide.Layout !== 'Blank') {
+        if (Editor.innerText != null) Editor.innerText = original;
+        else Editor.textContent = original;
+        return;
+      }
+      if (text !== original) this.applySingleSlideMetadataPatch(SlideID, { [Field]: text });
+      if (raw !== text) Editor.textContent = text;
+      return;
+    }
+    const text = raw.trim();
+    const region = slide.Regions.find(item => item.RegionID === RegionID);
+    if (!region) return;
+    const value = Field === 'MarkdownContent' ? this.convertEditableRegionDomToMarkdown(Editor, region) :
+      Field === 'QuoteAttribution' ? text.replace(/^—\s*/, '') : text;
+    if (value !== (region[Field] ?? '')) {
+      this.applySingleSlideRegionPatch(SlideID, { RegionID: region.RegionID, [Field]: value });
+    }
   }
 
   public PrevSlide(): void {
     if (this.IsPresentationActive && this.CurrentRevealStep > 0) {
+      const step = this.CurrentRevealStep;
+      this.activeStageRef?.nativeElement.querySelectorAll('[data-reveal-step="' + step + '"] .mj-slide-prepared')
+        .forEach(host => PauseAndDetachMediaElements(host));
       this.CurrentRevealStep--;
       this.broadcastPresentationState();
       this.cdr.markForCheck();
@@ -5000,6 +6462,7 @@ export class SlideDeckArtifactViewerComponent
   }
 
   public CycleActiveSlideTransition(): void {
+    if (this.Composing) return;
     const transitions: ReadonlyArray<SlideTransitionKind> = ['none', 'fade', 'slide', 'zoom'];
     const current = this.ActiveSlide.Transition || 'fade';
     const next = transitions[(transitions.indexOf(current) + 1) % transitions.length];
@@ -5097,6 +6560,7 @@ export class SlideDeckArtifactViewerComponent
   }
 
   public ExecuteSlidePaletteCommand(commandId: string): void {
+    if (this.Composing) return;
     if (commandId === 'present') {
       this.SetWorkspaceMode('present');
       return;
@@ -5139,7 +6603,7 @@ export class SlideDeckArtifactViewerComponent
   }
 
   public OnPolishActiveSlide(): void {
-    if (!this.IsEditable || !this.CanEditSlideElements) {
+    if (this.Composing || !this.IsEditable || !this.CanEditSlideElements) {
       return;
     }
     this.flushPendingEdits();
@@ -5169,7 +6633,7 @@ export class SlideDeckArtifactViewerComponent
   }
 
   public OnChangeActiveSlideTransition(transition: SlideTransitionKind): void {
-    if (!this.CanEditSlideElements) {
+    if (this.Composing || !this.CanEditSlideElements) {
       return;
     }
     this.applySingleSlideMetadataPatch(this.ActiveSlide.SlideID, { Transition: transition });
@@ -5197,7 +6661,18 @@ export class SlideDeckArtifactViewerComponent
 
   public ToggleRightDrawer(tab: 'theme' | 'comments'): void {
     this.RightDrawerTab = this.RightDrawerTab === tab ? 'none' : tab;
+    if (this.RightDrawerTab === 'theme' && !this.hasLoadedBrandKits && !this.IsLoadingBrandKits) {
+      void this.LoadAvailableBrandKits();
+    }
     this.persistWorkspacePreferences();
+    this.cdr.markForCheck();
+  }
+
+  public ToggleDesignPopover(): void {
+    this.ShowDesignPopover = !this.ShowDesignPopover;
+    if (this.ShowDesignPopover && !this.hasLoadedBrandKits && !this.IsLoadingBrandKits) {
+      void this.LoadAvailableBrandKits();
+    }
     this.cdr.markForCheck();
   }
 
@@ -5205,49 +6680,11 @@ export class SlideDeckArtifactViewerComponent
    * Adds a new slide right after the currently active slide and syncs via Yjs (`Accept #1`).
    */
   public OnAddSlide(layout: SlideLayoutKind = 'TitleAndBody'): void {
-    if (!this.IsEditable) {
-      return;
-    }
-    const insertIdx = this.ActiveSlideIndex + 1;
-    const { Deck: updatedDeck, AddedSlide } = SlideDeckEngine.Instance.AddSlide(this.Deck, {
-      Layout: layout,
-      Title: `Slide ${this.Deck.Slides.length + 1}: Strategic Overview`,
-      Subtitle: 'Click to edit subtitle or choose a layout',
-      InsertAtIndex: insertIdx,
-    });
-    const orderedSlideIds = updatedDeck.Slides.map((s) => s.SlideID);
-    this.Deck = updatedDeck;
-    this.ActiveSlideID = AddedSlide.SlideID;
-    this.FocusedRegionID = AddedSlide.Regions[0]?.RegionID ?? 'main';
-
-    if (this.session) {
-      this.session.UpdateSlideInDeck(AddedSlide, updatedDeck);
-      this.session.ReorderSlidesInDeck(orderedSlideIds, updatedDeck);
-    }
-    this.syncRawDeckJson();
-    this.cdr.markForCheck();
+    this.InsertSlideAfter(layout);
   }
 
   public OnDuplicateActiveSlide(): void {
-    if (!this.IsEditable) {
-      return;
-    }
-    const { Deck: updatedDeck, DuplicatedSlide } = SlideDeckEngine.Instance.DuplicateSlide(
-      this.Deck,
-      this.ActiveSlide.SlideID,
-    );
-    if (!DuplicatedSlide) {
-      return;
-    }
-    const orderedSlideIds = updatedDeck.Slides.map((s) => s.SlideID);
-    this.Deck = updatedDeck;
-    this.ActiveSlideID = DuplicatedSlide.SlideID;
-    if (this.session) {
-      this.session.UpdateSlideInDeck(DuplicatedSlide, updatedDeck);
-      this.session.ReorderSlidesInDeck(orderedSlideIds, updatedDeck);
-    }
-    this.syncRawDeckJson();
-    this.cdr.markForCheck();
+    this.DuplicateSlideById(this.ActiveSlide.SlideID);
   }
 
   public OnDeleteActiveSlide(): void {
@@ -5261,15 +6698,42 @@ export class SlideDeckArtifactViewerComponent
    * Moves a slide up (`-1`) or down (`+1`) in the filmstrip rail and broadcasts the new
    * `slideOrder` (`Y.Array`) without overwriting any slide's content (`Accept #1`).
    */
+  public FocusedCardID = '';
+
+  public FocusCard(id: string, event: FocusEvent): void {
+    this.FocusedCardID = id;
+    (event.currentTarget as HTMLElement).scrollIntoView?.({ block: 'nearest', inline: 'nearest' });
+  }
+
+  public OnFilmstripKey(event: KeyboardEvent, id: string): void {
+    if (event.target !== event.currentTarget || event.isComposing || this.Composing) return;
+    if (event.key === ' ' || event.key === 'Enter') {
+      event.preventDefault();
+      this.SelectSlide(id);
+    } else if (event.altKey && this.IsEditable && this.WorkspaceMode === 'edit' &&
+               ['ArrowLeft', 'ArrowRight', 'ArrowUp', 'ArrowDown'].includes(event.key)) {
+      event.preventDefault();
+      const card = event.currentTarget as HTMLElement;
+      this.OnMoveSlide(id, ['ArrowLeft', 'ArrowUp'].includes(event.key) ? -1 : 1);
+      this.cdr.detectChanges();
+      card.focus({ preventScroll: true });
+      card.scrollIntoView?.({ block: 'nearest', inline: 'nearest' });
+    }
+  }
+
   public OnMoveSlide(slideId: string, delta: -1 | 1): void {
-    if (!this.IsEditable) {
+    if (this.Composing || !this.IsEditable) {
       return;
     }
-    this.Deck = SlideDeckEngine.Instance.MoveSlide(this.Deck, slideId, delta);
-    this.session?.ReorderSlidesInDeck(
-      this.Deck.Slides.map((s) => s.SlideID),
-      this.Deck,
-    );
+    this.flushPendingEdits();
+    this.commitSlideOrder(SlideDeckEngine.Instance.MoveSlide(this.Deck, slideId, delta));
+  }
+
+  private commitSlideOrder(proposed: SlideDeckSpec, focusSlideID?: string): void {
+    if (!this.canApplyStructure(proposed)) return;
+    this.Deck = proposed;
+    if (focusSlideID) this.SelectSlide(focusSlideID);
+    this.session?.ReorderSlidesInDeck(proposed.Slides.map(slide => slide.SlideID), proposed);
     this.syncRawDeckJson();
     this.cdr.markForCheck();
   }
@@ -5436,6 +6900,7 @@ export class SlideDeckArtifactViewerComponent
    * Executes a selected context menu command dispatched by `<mj-context-menu>`.
    */
   public OnSlidesContextMenuCommand(command: SlidesContextMenuCommand): void {
+    if (this.Composing) return;
     this.ContextMenuOpen = false;
     this.ContextMenuItems = [];
 
@@ -5489,6 +6954,9 @@ export class SlideDeckArtifactViewerComponent
         break;
       case 'open-theme-drawer':
         this.RightDrawerTab = 'theme';
+        if (!this.hasLoadedBrandKits && !this.IsLoadingBrandKits) {
+          void this.LoadAvailableBrandKits();
+        }
         this.persistWorkspacePreferences();
         this.cdr.markForCheck();
         break;
@@ -5516,11 +6984,7 @@ export class SlideDeckArtifactViewerComponent
         void this.RefreshLiveBlocksDuringPresentation();
         break;
       case 'export':
-        if (command.Format === 'pptx') {
-          this.OnExportPptx();
-        } else {
-          this.OnExportPdf();
-        }
+        void this.RunExport(command.Format === 'pptx' ? 'pptx' : 'pdf-print');
         break;
       case 'insert-region-content':
         this.InsertRegionContentPreset(command.SlideID, command.RegionID, command.Preset);
@@ -5639,9 +7103,8 @@ export class SlideDeckArtifactViewerComponent
    * Inserts a new slide immediately after `afterSlideId` (or after the active slide).
    */
   public InsertSlideAfter(layout: SlideLayoutKind = 'TitleAndBody', afterSlideId?: string): void {
-    if (!this.IsEditable) {
-      return;
-    }
+    if (this.Composing || !this.IsEditable) return;
+    this.flushPendingEdits();
     const afterIdx = afterSlideId
       ? this.Deck.Slides.findIndex((s) => s.SlideID === afterSlideId)
       : this.ActiveSlideIndex;
@@ -5652,15 +7115,19 @@ export class SlideDeckArtifactViewerComponent
       Subtitle: 'Click to edit subtitle or choose a layout',
       InsertAtIndex: insertIdx,
     });
-    const orderedSlideIds = updatedDeck.Slides.map((s) => s.SlideID);
-    this.Deck = updatedDeck;
-    this.ActiveSlideID = AddedSlide.SlideID;
-    this.FocusedRegionID = AddedSlide.Regions[0]?.RegionID ?? 'main';
+    this.commitInsertedSlide(updatedDeck, AddedSlide);
+  }
 
-    if (this.session) {
-      this.session.UpdateSlideInDeck(AddedSlide, updatedDeck);
-      this.session.ReorderSlidesInDeck(orderedSlideIds, updatedDeck);
-    }
+  private commitInsertedSlide(proposed: SlideDeckSpec, added: SlideSpec): void {
+    if (!this.canApplyStructure(proposed)) return;
+    this.Deck = proposed;
+    this.ActiveSlideID = added.SlideID;
+    this.FocusedRegionID = added.Regions[0]?.RegionID ?? 'main';
+    const session = this.session;
+    session?.Doc.transact(() => {
+      session.UpdateSlideInDeck(added, proposed);
+      session.ReorderSlidesInDeck(proposed.Slides.map(slide => slide.SlideID), proposed);
+    }, 'local');
     this.syncRawDeckJson();
     this.cdr.markForCheck();
   }
@@ -5669,60 +7136,28 @@ export class SlideDeckArtifactViewerComponent
    * Duplicates the specified slide and focuses the copy.
    */
   public DuplicateSlideById(slideId: string): void {
-    if (!this.IsEditable) {
-      return;
-    }
+    if (this.Composing || !this.IsEditable) return;
+    this.flushPendingEdits();
     const { Deck: updatedDeck, DuplicatedSlide } = SlideDeckEngine.Instance.DuplicateSlide(
       this.Deck,
       slideId,
     );
-    if (!DuplicatedSlide) {
-      return;
-    }
-    const orderedSlideIds = updatedDeck.Slides.map((s) => s.SlideID);
-    this.Deck = updatedDeck;
-    this.ActiveSlideID = DuplicatedSlide.SlideID;
-    this.FocusedRegionID = DuplicatedSlide.Regions[0]?.RegionID ?? 'main';
-    if (this.session) {
-      this.session.UpdateSlideInDeck(DuplicatedSlide, updatedDeck);
-      this.session.ReorderSlidesInDeck(orderedSlideIds, updatedDeck);
-    }
-    this.syncRawDeckJson();
-    this.cdr.markForCheck();
+    if (DuplicatedSlide) this.commitInsertedSlide(updatedDeck, DuplicatedSlide);
   }
 
   /**
    * Deletes `slideId` when more than one slide exists and the actor may edit the slide.
    */
   public DeleteSlideById(slideId: string): void {
-    if (!this.IsEditable || this.Deck.Slides.length <= 1) {
-      return;
-    }
-    const targetSlide = this.Deck.Slides.find((s) => s.SlideID === slideId);
-    const userId = this.getSafeCurrentUser()?.ID ?? null;
-    const ownerId = this.resolveArtifactOwnerUserId(userId);
-    if (targetSlide) {
-      const check = SlideDeckEngine.Instance.CanActorEditSlide(
-        targetSlide,
-        userId,
-        ownerId,
-        this.IsEditable,
-      );
-      if (!check.Allowed) {
-        this.StatusBannerMessage = check.Reason || 'This slide is locked.';
-        this.cdr.markForCheck();
-        return;
-      }
-    }
-    const targetIdx = this.Deck.Slides.findIndex((s) => s.SlideID === slideId);
-    const { Deck: updatedDeck, Deleted } = SlideDeckEngine.Instance.DeleteSlide(this.Deck, slideId, {
-      ActorUserID: userId,
-      OwnerUserID: ownerId,
-      IsEditor: this.IsEditable,
-    });
-    if (!Deleted) {
-      return;
-    }
+    if (this.Composing || !this.IsEditable || this.Deck.Slides.length <= 1) return;
+    this.flushPendingEdits();
+    const targetIdx = this.Deck.Slides.findIndex(slide => slide.SlideID === slideId);
+    if (targetIdx < 0) return;
+    // Validate before DeleteSlide enforces its narrower slide and region lock contract by throwing.
+    const remaining = this.Deck.Slides.filter((_, index) => index !== targetIdx);
+    if (!this.canApplyStructure({ ...this.Deck, Slides: remaining })) return;
+    const { Deck: updatedDeck, Deleted } = SlideDeckEngine.Instance.DeleteSlide(this.Deck, slideId, this.buildLockContext());
+    if (!Deleted) return;
     this.Deck = updatedDeck;
     if (this.ActiveSlideID === slideId || !this.Deck.Slides.some((s) => s.SlideID === this.ActiveSlideID)) {
       const fallbackIdx = Math.min(Math.max(targetIdx, 0), this.Deck.Slides.length - 1);
@@ -5739,9 +7174,8 @@ export class SlideDeckArtifactViewerComponent
    * Moves `slideId` directly to the beginning (`start`) or end (`end`) of the deck.
    */
   public MoveSlideToEdge(slideId: string, edge: 'start' | 'end'): void {
-    if (!this.IsEditable) {
-      return;
-    }
+    if (this.Composing || !this.IsEditable) return;
+    this.flushPendingEdits();
     const slides = this.Deck.Slides;
     const currentIdx = slides.findIndex((s) => s.SlideID === slideId);
     if (currentIdx < 0) {
@@ -5752,20 +7186,15 @@ export class SlideDeckArtifactViewerComponent
     }
     const remainingIds = slides.filter((s) => s.SlideID !== slideId).map((s) => s.SlideID);
     const orderedSlideIds = edge === 'start' ? [slideId, ...remainingIds] : [...remainingIds, slideId];
-    this.Deck = SlideDeckEngine.Instance.ReorderSlides(this.Deck, orderedSlideIds);
-    this.SelectSlide(slideId);
-    this.session?.ReorderSlidesInDeck(orderedSlideIds, this.Deck);
-    this.syncRawDeckJson();
-    this.cdr.markForCheck();
+    this.commitSlideOrder(SlideDeckEngine.Instance.ReorderSlides(this.Deck, orderedSlideIds), slideId);
   }
 
   /**
    * Changes the layout of a specific slide (selecting it if not already active).
    */
   public ChangeSlideLayoutById(slideId: string, newLayout: SlideLayoutKind): void {
-    if (!this.IsEditable) {
-      return;
-    }
+    if (this.Composing || !this.IsEditable) return;
+    this.flushPendingEdits();
     const targetSlide = this.Deck.Slides.find((s) => s.SlideID === slideId);
     const userId = this.getSafeCurrentUser()?.ID ?? null;
     const ownerId = this.resolveArtifactOwnerUserId(userId);
@@ -5810,7 +7239,7 @@ export class SlideDeckArtifactViewerComponent
    * Sets the slide transition (`none`, `fade`, or `slide`) on `slideId`.
    */
   public SetSlideTransition(slideId: string, transition: SlideTransitionKind): void {
-    if (!this.IsEditable) {
+    if (this.Composing || !this.IsEditable) {
       return;
     }
     this.applySingleSlideMetadataPatch(slideId, { Transition: transition });
@@ -5820,7 +7249,7 @@ export class SlideDeckArtifactViewerComponent
    * Toggles `SlideSpec.Hidden` so the slide shows a skip badge in Studio and is skipped in Presentation Mode.
    */
   public ToggleSlideHidden(slideId: string): void {
-    if (!this.IsEditable) {
+    if (this.Composing || !this.IsEditable) {
       return;
     }
     const target = this.Deck.Slides.find((s) => s.SlideID === slideId);
@@ -5834,6 +7263,7 @@ export class SlideDeckArtifactViewerComponent
    * Toggles the lock state of a specific slide by ID.
    */
   public ToggleSlideLockById(slideId: string): void {
+    if (this.Composing) return;
     this.SelectSlide(slideId);
     this.ToggleCurrentSlideLock();
   }
@@ -5842,7 +7272,9 @@ export class SlideDeckArtifactViewerComponent
    * Selects `slideId` and focuses the speaker notes textarea.
    */
   public FocusSpeakerNotesForSlide(slideId: string): void {
+    if (this.Composing) return;
     this.SelectSlide(slideId);
+    this.notesPreference = true;
     const hostEl = this.hostElRef?.nativeElement ?? this.captureHostElementRef?.nativeElement ?? null;
     const focusNotes = () => {
       const textarea = hostEl?.querySelector<HTMLTextAreaElement>('[data-testid="speaker-notes-input"]');
@@ -5889,7 +7321,7 @@ export class SlideDeckArtifactViewerComponent
     regionId: string,
     preset: 'text' | 'bullets' | 'live-view' | 'sheet-chart' | 'whiteboard',
   ): void {
-    if (!this.IsEditable) {
+    if (this.Composing || !this.IsEditable) {
       return;
     }
     this.SelectSlide(slideId);
@@ -5937,10 +7369,11 @@ export class SlideDeckArtifactViewerComponent
    * Focuses the inline contenteditable surface inside `regionId`.
    */
   public FocusRegionInlineEditor(slideId: string, regionId: string): void {
+    if (this.Composing) return;
     this.SelectSlide(slideId);
     this.FocusedRegionID = regionId;
     this.cdr.detectChanges();
-    const hostEl = this.hostElRef?.nativeElement ?? this.captureHostElementRef?.nativeElement ?? null;
+    const hostEl = this.activeStageRef?.nativeElement;
     const regionCard = hostEl?.querySelector<HTMLElement>(`[data-testid="slide-region-${regionId}"]`);
     const editableEl = regionCard?.querySelector<HTMLElement>('[contenteditable="true"]') ?? regionCard;
     editableEl?.focus();
@@ -5965,7 +7398,7 @@ export class SlideDeckArtifactViewerComponent
    * Copies `regionId` into the region clipboard and clears the original region.
    */
   public CutSlideRegion(slideId: string, regionId: string): void {
-    if (!this.IsEditable) {
+    if (this.Composing || !this.IsEditable) {
       return;
     }
     const slide = this.Deck.Slides.find((s) => s.SlideID === slideId);
@@ -5995,7 +7428,7 @@ export class SlideDeckArtifactViewerComponent
    * Inserts a duplicate copy of `regionId` directly after the source region on `slideId`.
    */
   public DuplicateSlideRegion(slideId: string, regionId: string): void {
-    if (!this.IsEditable) {
+    if (this.Composing || !this.IsEditable) {
       return;
     }
     const slide = this.Deck.Slides.find((s) => s.SlideID === slideId);
@@ -6025,7 +7458,7 @@ export class SlideDeckArtifactViewerComponent
       duplicatedRegion,
       ...slide.Regions.slice(idx + 1),
     ];
-    this.commitSlideRegionsOrder(slideId, nextRegions);
+    if (!this.commitSlideRegionsOrder(slideId, nextRegions)) return;
     this.FocusedRegionID = duplicatedRegion.RegionID;
     this.cdr.markForCheck();
   }
@@ -6034,7 +7467,7 @@ export class SlideDeckArtifactViewerComponent
    * Pastes `copiedSlideRegionSpec` content into `regionId` on `slideId`.
    */
   public PasteIntoSlideRegion(slideId: string, regionId: string): void {
-    if (!this.IsEditable || !this.copiedSlideRegionSpec) {
+    if (this.Composing || !this.IsEditable || !this.copiedSlideRegionSpec) {
       return;
     }
     const copied = this.cloneRegionSpec(this.copiedSlideRegionSpec);
@@ -6050,7 +7483,7 @@ export class SlideDeckArtifactViewerComponent
       CalloutTone: copied.CalloutTone,
       ImageUrl: copied.ImageUrl,
       ImageAlt: copied.ImageAlt,
-    });
+    }, { ReplaceContent: true });
     this.FocusedRegionID = regionId;
   }
 
@@ -6058,7 +7491,7 @@ export class SlideDeckArtifactViewerComponent
    * Swaps `regionId` earlier (`-1`) or later (`+1`) within `slideId.Regions`.
    */
   public SwapSlideRegion(slideId: string, regionId: string, delta: -1 | 1): void {
-    if (!this.IsEditable) {
+    if (this.Composing || !this.IsEditable) {
       return;
     }
     const slide = this.Deck.Slides.find((s) => s.SlideID === slideId);
@@ -6107,7 +7540,7 @@ export class SlideDeckArtifactViewerComponent
    * Resets `regionId` on `slideId` to an empty `rich-text` region while preserving its slot metadata.
    */
   public ClearSlideRegion(slideId: string, regionId: string): void {
-    if (!this.IsEditable) {
+    if (this.Composing || !this.IsEditable) {
       return;
     }
     this.oleEditingRegionIds.delete(regionId);
@@ -6115,21 +7548,14 @@ export class SlideDeckArtifactViewerComponent
       RegionID: regionId,
       Kind: 'rich-text',
       MarkdownContent: '',
-      BlockSpec: undefined,
-      BigNumberValue: undefined,
-      BigNumberLabel: undefined,
-      BigNumberDelta: undefined,
-      QuoteAttribution: undefined,
-      CalloutTone: undefined,
-      ImageUrl: undefined,
-      ImageAlt: undefined,
-    });
+    }, { ReplaceContent: true });
   }
 
   /**
    * Toggles the lock state of `regionId` on `slideId`.
    */
   public ToggleRegionLockById(slideId: string, regionId: string): void {
+    if (this.Composing) return;
     this.SelectSlide(slideId);
     const slide = this.Deck.Slides.find((s) => s.SlideID === slideId);
     const region = slide?.Regions.find((r) => r.RegionID === regionId);
@@ -6178,7 +7604,7 @@ export class SlideDeckArtifactViewerComponent
     this.cdr.markForCheck();
   }
 
-  private commitSlideRegionsOrder(slideId: string, nextRegions: SlideRegionSpec[]): void {
+  private commitSlideRegionsOrder(slideId: string, nextRegions: SlideRegionSpec[]): boolean {
     let updatedSlide: SlideSpec | null = null;
     const nextSlides = this.Deck.Slides.map((s) => {
       if (s.SlideID !== slideId) {
@@ -6188,37 +7614,22 @@ export class SlideDeckArtifactViewerComponent
       return updatedSlide;
     });
     if (!updatedSlide) {
-      return;
+      return false;
     }
-    this.Deck = {
-      ...this.Deck,
-      Slides: nextSlides,
-      UpdatedAt: new Date().toISOString(),
-    };
+    const proposed = { ...this.Deck, Slides: nextSlides, UpdatedAt: new Date().toISOString() };
+    if (!this.canApplyStructure(proposed)) return false;
+    this.Deck = proposed;
     this.session?.UpdateSlideInDeck(updatedSlide, this.Deck);
     this.syncRawDeckJson();
     this.cdr.markForCheck();
+    return true;
   }
 
   private cloneRegionSpec(region: SlideRegionSpec): SlideRegionSpec {
-    let clonedBlock: DocumentBlockSpec | undefined;
-    if (region.BlockSpec) {
-      const parsed = SafeJSONParse<DocumentBlockSpec>(JSON.stringify(region.BlockSpec));
-      const baseBlock: DocumentBlockSpec = parsed ?? { ...region.BlockSpec };
-      clonedBlock = {
-        ...baseBlock,
-        BlockID: generateSlideBlockUuid(),
-      };
-    }
-    const nextMarkdown =
-      clonedBlock && (region.Kind === 'mj-block' || (region.MarkdownContent ?? '').includes(':::mj-block'))
-        ? DocumentLiveBlockEngine.Instance.SerializeBlockToMarkdownDirective(clonedBlock)
-        : region.MarkdownContent;
-    return {
-      ...region,
-      MarkdownContent: nextMarkdown,
-      BlockSpec: clonedBlock,
-    };
+    return MapSlideRegionBlocks(structuredClone(region), block => ({
+      ...block,
+      BlockID: generateSlideBlockUuid(),
+    }));
   }
 
   private writeTextToClipboard(text: string, statusBanner: string): void {
@@ -6466,7 +7877,7 @@ export class SlideDeckArtifactViewerComponent
   }
 
   public OnSlideDragStart(slideId: string, event: DragEvent): void {
-    if (!this.IsEditable) {
+    if (this.Composing || !this.IsEditable) {
       event.preventDefault();
       return;
     }
@@ -6501,6 +7912,11 @@ export class SlideDeckArtifactViewerComponent
 
   public OnSlideDrop(targetSlideId: string, event: DragEvent): void {
     event.preventDefault();
+    if (this.Composing) {
+      this.OnSlideDragEnd();
+      return;
+    }
+    this.flushPendingEdits();
     const draggedId = this.DraggingSlideID || event.dataTransfer?.getData('text/plain') || null;
     this.DraggingSlideID = null;
     this.DragOverSlideID = null;
@@ -6518,11 +7934,7 @@ export class SlideDeckArtifactViewerComponent
     const [moved] = slides.splice(fromIdx, 1);
     slides.splice(toIdx, 0, moved);
     const orderedSlideIds = slides.map((s) => s.SlideID);
-    this.Deck = SlideDeckEngine.Instance.ReorderSlides(this.Deck, orderedSlideIds);
-    this.SelectSlide(draggedId);
-    this.session?.ReorderSlidesInDeck(orderedSlideIds, this.Deck);
-    this.syncRawDeckJson();
-    this.cdr.markForCheck();
+    this.commitSlideOrder(SlideDeckEngine.Instance.ReorderSlides(this.Deck, orderedSlideIds), draggedId);
   }
 
   public OnSlideDragEnd(): void {
@@ -6636,7 +8048,7 @@ export class SlideDeckArtifactViewerComponent
         Key: 'polish-slide',
         Label: 'Polish Slide',
         ShortLabel: 'Polish',
-        Description: 'Auto-beautify typography, KPI layout & progressive reveal steps',
+        Description: 'Polish layout and typography while preserving content',
         Icon: 'fa-sparkles',
         Category: 'Design & AI',
         Placement: 'left',
@@ -6730,10 +8142,27 @@ export class SlideDeckArtifactViewerComponent
         Visible: true,
       },
       {
+        Key: 'export-html',
+        Label: 'Offline HTML (.html)',
+        ShortLabel: '.html',
+        Description: 'Self-contained single-file presentation for offline presenting',
+        Icon: 'fa-file-code',
+        Category: 'View & Export',
+        Placement: 'right',
+        TestId: 'export-html-btn',
+        Active: false,
+        Visible: true,
+      },
+      {
+        Key: 'export-handout', Label: 'Handout PDF (with Notes)', ShortLabel: 'Handout',
+        Description: 'Presenter handout with speaker notes', Icon: 'fa-note-sticky',
+        Category: 'View & Export', Placement: 'right', TestId: 'export-handout-btn', Active: false, Visible: true,
+      },
+      {
         Key: 'export-pdf',
-        Label: 'Export .pdf',
+        Label: 'Slides PDF',
         ShortLabel: '.pdf',
-        Description: 'Export 16:9 Printable PDF (.pdf)',
+        Description: 'Print slides without speaker notes',
         Icon: 'fa-file-pdf',
         Category: 'View & Export',
         Placement: 'right',
@@ -6836,10 +8265,16 @@ export class SlideDeckArtifactViewerComponent
         this.SetWorkspaceMode(this.WorkspaceMode === 'diff' ? 'edit' : 'diff');
         break;
       case 'export-pptx':
-        this.OnExportPptx();
+        void this.RunExport('pptx').catch(() => undefined);
+        break;
+      case 'export-html':
+        void this.RunExport('html-offline').catch(() => undefined);
+        break;
+      case 'export-handout':
+        void this.RunExport('pdf-handout');
         break;
       case 'export-pdf':
-        this.OnExportPdf();
+        void this.RunExport('pdf-print');
         break;
       case 'ask-ai':
         this.OpenAskAiForPresentation();
@@ -6850,9 +8285,23 @@ export class SlideDeckArtifactViewerComponent
     }
   }
 
+  public MoreMenuTopPx = 44;
+  public MoreMenuRightPx = 10;
+
   public ToggleMoreToolsMenu(): void {
     this.ShowMoreToolsMenu = !this.ShowMoreToolsMenu;
     if (this.ShowMoreToolsMenu) {
+      const anchorEl = this.moreToolsAnchorRef?.nativeElement;
+      const shellEl = anchorEl?.closest('.mj-slides-shell') as HTMLElement | null;
+      const anchorRect = anchorEl?.getBoundingClientRect();
+      const shellRect = shellEl?.getBoundingClientRect();
+      if (anchorRect && shellRect && anchorRect.height > 0 && shellRect.width > 0) {
+        this.MoreMenuTopPx = Math.max(36, Math.round(anchorRect.bottom - shellRect.top + 6));
+        this.MoreMenuRightPx = Math.max(8, Math.round(shellRect.right - anchorRect.right));
+      } else {
+        this.MoreMenuTopPx = 44;
+        this.MoreMenuRightPx = 10;
+      }
       this.startMoreMenuDocumentListeners();
     } else {
       this.stopMoreMenuDocumentListeners();
@@ -6873,7 +8322,8 @@ export class SlideDeckArtifactViewerComponent
     const unlistenClick = this.renderer.listen('document', 'click', (evt: MouseEvent) => {
       const target = evt.target as Node | null;
       const anchor = this.moreToolsAnchorRef?.nativeElement;
-      if (anchor && target && anchor.contains(target)) {
+      const panel = this.moreToolsPanelRef?.nativeElement;
+      if (target && ((anchor && anchor.contains(target)) || (panel && panel.contains(target)))) {
         return;
       }
       this.CloseMoreToolsMenu();
@@ -6894,9 +8344,8 @@ export class SlideDeckArtifactViewerComponent
   }
 
   public OnChangeActiveSlideLayout(newLayout: SlideLayoutKind): void {
-    if (!this.IsEditable) {
-      return;
-    }
+    if (this.Composing || !this.IsEditable) return;
+    this.flushPendingEdits();
     const check = SlideDeckEngine.Instance.CanActorEditSlide(
       this.ActiveSlide,
       this.getSafeCurrentUser()?.ID ?? null,
@@ -6921,13 +8370,14 @@ export class SlideDeckArtifactViewerComponent
     }
     this.Deck = updatedDeck;
     this.session?.UpdateSlideInDeck(UpdatedSlide, this.Deck);
-    void this.executeAllLiveBlocksInDeck(this.Deck);
+    this.primeVisibleSlides();
     this.syncRawDeckJson();
     this.cdr.markForCheck();
   }
 
   public OnFocusSlideElement(slideId: string, regionOrFieldId: string): void {
     this.editingSlideId = slideId;
+    this.dirtyRegionIds.delete(regionOrFieldId);
     this.FocusedRegionID = regionOrFieldId;
     this.PendingAnchorKey = `${slideId}:${regionOrFieldId}`;
     this.PendingAnchorLabel = `Slide ${this.ActiveSlide.SlideNumber} · ${regionOrFieldId}`;
@@ -6942,42 +8392,17 @@ export class SlideDeckArtifactViewerComponent
   }
 
   public OnInlineHeadingEnter(event: Event): void {
+    if (this.Composing || (event instanceof KeyboardEvent && event.isComposing)) return;
     event.preventDefault();
     (event.target as HTMLElement | null)?.blur();
   }
 
   public OnInlineSlideTitleBlur(event: FocusEvent, slideId?: string): void {
-    if (!this.IsEditable) {
-      return;
-    }
-    const targetSlideId = slideId ?? this.editingSlideId ?? this.ActiveSlide.SlideID;
-    const targetSlide = this.Deck.Slides.find((s) => s.SlideID === targetSlideId);
-    if (!targetSlide) {
-      return;
-    }
-    const el = event.target as HTMLElement | null;
-    const nextTitle = (el?.innerText ?? '').trim();
-    if (!nextTitle || nextTitle === targetSlide.Title) {
-      return;
-    }
-    this.applySingleSlideMetadataPatch(targetSlide.SlideID, { Title: nextTitle });
+    this.completeBlur(event, 'Title', slideId);
   }
 
   public OnInlineSlideSubtitleBlur(event: FocusEvent, slideId?: string): void {
-    if (!this.IsEditable) {
-      return;
-    }
-    const targetSlideId = slideId ?? this.editingSlideId ?? this.ActiveSlide.SlideID;
-    const targetSlide = this.Deck.Slides.find((s) => s.SlideID === targetSlideId);
-    if (!targetSlide) {
-      return;
-    }
-    const el = event.target as HTMLElement | null;
-    const nextSubtitle = (el?.innerText ?? '').trim();
-    if (nextSubtitle === (targetSlide.Subtitle ?? '')) {
-      return;
-    }
-    this.applySingleSlideMetadataPatch(targetSlide.SlideID, { Subtitle: nextSubtitle });
+    this.completeBlur(event, 'Subtitle', slideId);
   }
 
   public OnSpeakerNotesChange(notes: string): void {
@@ -6987,27 +8412,8 @@ export class SlideDeckArtifactViewerComponent
     this.applySingleSlideMetadataPatch(this.ActiveSlide.SlideID, { SpeakerNotes: notes });
   }
 
-  public OnInlineRegionContentBlur(
-    region: SlideRegionSpec,
-    event: FocusEvent,
-    slideId?: string,
-  ): void {
-    if (!this.IsEditable) {
-      return;
-    }
-    const targetSlideId = slideId ?? this.editingSlideId ?? this.ActiveSlide.SlideID;
-    const el = event.target as HTMLElement | null;
-    if (!el) {
-      return;
-    }
-    const nextMarkdown = this.convertEditableRegionDomToMarkdown(el);
-    if (nextMarkdown === region.MarkdownContent) {
-      return;
-    }
-    this.applySingleSlideRegionPatch(targetSlideId, {
-      RegionID: region.RegionID,
-      MarkdownContent: nextMarkdown,
-    });
+  public OnInlineRegionContentBlur(region: SlideRegionSpec, event: FocusEvent, slideId?: string): void {
+    this.completeBlur(event, 'MarkdownContent', slideId, region.RegionID);
   }
 
   public OnBigNumberFieldBlur(
@@ -7016,40 +8422,16 @@ export class SlideDeckArtifactViewerComponent
     event: FocusEvent,
     slideId?: string,
   ): void {
-    if (!this.IsEditable) {
-      return;
-    }
-    const targetSlideId = slideId ?? this.editingSlideId ?? this.ActiveSlide.SlideID;
-    const text = ((event.target as HTMLElement | null)?.innerText ?? '').trim();
-    const patch: Partial<SlideRegionSpec> & { RegionID: string } = { RegionID: region.RegionID };
-    if (field === 'value') {
-      patch.BigNumberValue = text;
-    } else if (field === 'label') {
-      patch.BigNumberLabel = text;
-    } else {
-      patch.BigNumberDelta = text;
-    }
-    this.applySingleSlideRegionPatch(targetSlideId, patch);
+    const fields = { value: 'BigNumberValue', label: 'BigNumberLabel', delta: 'BigNumberDelta' } as const;
+    this.completeBlur(event, fields[field], slideId, region.RegionID);
   }
 
-  public OnQuoteAttributionBlur(
-    region: SlideRegionSpec,
-    event: FocusEvent,
-    slideId?: string,
-  ): void {
-    if (!this.IsEditable) {
-      return;
-    }
-    const targetSlideId = slideId ?? this.editingSlideId ?? this.ActiveSlide.SlideID;
-    const raw = ((event.target as HTMLElement | null)?.innerText ?? '').replace(/^—\s*/, '').trim();
-    this.applySingleSlideRegionPatch(targetSlideId, {
-      RegionID: region.RegionID,
-      QuoteAttribution: raw,
-    });
+  public OnQuoteAttributionBlur(region: SlideRegionSpec, event: FocusEvent, slideId?: string): void {
+    this.completeBlur(event, 'QuoteAttribution', slideId, region.RegionID);
   }
 
   public OnChangeRegionKind(region: SlideRegionSpec, nextKind: SlideRegionKind): void {
-    if (!this.CanEditRegion(region)) {
+    if (this.Composing || !this.CanEditRegion(region)) {
       return;
     }
     if (nextKind === 'mj-block' && !region.BlockSpec) {
@@ -7081,12 +8463,10 @@ export class SlideDeckArtifactViewerComponent
       ExtraFilter: 'IsActive = 1',
       DisplayMode: 'table',
     };
-    const directive = DocumentLiveBlockEngine.Instance.SerializeBlockToMarkdownDirective(blockSpec);
     this.applySingleSlideRegionPatch(this.ActiveSlide.SlideID, {
       RegionID: region.RegionID,
       Kind: 'mj-block',
       BlockSpec: blockSpec,
-      MarkdownContent: directive,
     });
     void this.ExecuteSlideRegionBlock(region, blockSpec);
   }
@@ -7118,13 +8498,11 @@ export class SlideDeckArtifactViewerComponent
       ArtifactType: 'Whiteboard',
       EmbedMode: 'Inline',
     };
-    const directive = DocumentLiveBlockEngine.Instance.SerializeBlockToMarkdownDirective(blockSpec);
     this.oleEditingRegionIds.add(region.RegionID);
     this.applySingleSlideRegionPatch(targetSlideId, {
       RegionID: region.RegionID,
       Kind: 'mj-block',
       BlockSpec: blockSpec,
-      MarkdownContent: directive,
     });
     this.cdr.markForCheck();
   }
@@ -7231,6 +8609,358 @@ export class SlideDeckArtifactViewerComponent
       Title: c.Title,
       ChartType: c.ChartType,
     }));
+  }
+
+  public readonly RegionBlocks = GetSlideRegionBlocks;
+  public readonly PlaybackOptions = NormalizeMediaPlayback;
+  public readonly PlaybackSettings: ReadonlyArray<{ Key: keyof MediaPlayback; Label: string }> = [
+    { Key: 'AutoplayMuted', Label: 'Autoplay Muted' },
+    { Key: 'Loop', Label: 'Loop' },
+    { Key: 'ShowControls', Label: 'Show Controls' },
+  ];
+
+  public get InspectedRegion(): SlideRegionSpec | undefined {
+    return this.ActiveSlide?.Regions.find(region => region.RegionID === this.FocusedRegionID);
+  }
+
+  public InspectEmbeds(region: SlideRegionSpec): void {
+    if (!this.CanEditRegion(region)) return;
+    this.FocusedRegionID = region.RegionID;
+    this.RightDrawerTab = 'embed';
+  }
+
+  public SetBlockChrome(region: SlideRegionSpec, block: DocumentBlockSpec, chrome: EmbedChrome): void {
+    if (IsValidEmbedChrome(chrome)) this.updateEmbed(region, block, original => ({ ...original, EmbedChrome: chrome }));
+  }
+
+  public SetBlockPlayback(region: SlideRegionSpec, block: DocumentBlockSpec, key: keyof MediaPlayback, value: boolean): void {
+    this.updateEmbed(region, block, original => ({
+      ...original, MediaPlayback: { ...original.MediaPlayback, [key]: value },
+    }));
+  }
+
+  private updateEmbed(
+    region: SlideRegionSpec, block: DocumentBlockSpec, update: (original: DocumentBlockSpec) => DocumentBlockSpec,
+  ): void {
+    if (!this.CanEditRegion(region) || !this.ActiveSlide.Regions.includes(region)) return;
+    const updated = MapSlideRegionBlocks(region, original => original.BlockID === block.BlockID ? update(original) : original);
+    this.applySingleSlideRegionPatch(this.ActiveSlide.SlideID, updated);
+  }
+
+  public OpenUniversalEmbedPicker(region: SlideRegionSpec): void {
+    if (!this.CanEditRegion(region)) return;
+    this.targetUniversalEmbedRegionID = region.RegionID;
+    this.ShowUniversalEmbedPicker = true;
+    this.cdr.markForCheck();
+  }
+
+  public OnSlideUniversalEmbedSelected(event: UniversalEmbedSelectionEvent): void {
+    if (this.Composing) return;
+    this.ShowUniversalEmbedPicker = false;
+    if (!this.IsEditable || !this.targetUniversalEmbedRegionID) {
+      return;
+    }
+    const region = this.ActiveSlide.Regions.find((r) => r.RegionID === this.targetUniversalEmbedRegionID);
+    if (!region || !this.CanEditRegion(region)) {
+      this.targetUniversalEmbedRegionID = null;
+      this.cdr.markForCheck();
+      return;
+    }
+
+    const spec = event.Spec;
+    const blockId = `slide-embed-${Date.now().toString(36)}`;
+    const targetDisplayMode: EmbedDisplayMode = spec.DisplayMode ?? 'live';
+    let blockSpec: DocumentBlockSpec;
+
+    if (spec.SourceKind === 'user_view' || spec.SourceKind === 'entity_records') {
+      blockSpec = {
+        BlockID: blockId,
+        Kind: 'EntityView',
+        Title: event.Label,
+        Mode: 'Live',
+        EntityName: event.EntityName,
+        ViewID: spec.SourceKind === 'user_view' ? spec.TargetId : undefined,
+        ViewName: event.ViewName,
+        ViewTypeID: event.ViewTypeID,
+        ViewTypeName: event.ViewTypeName ?? undefined,
+        ViewTypeOverride: spec.ViewTypeOverride ?? null,
+        EmbedDisplayMode: targetDisplayMode,
+      };
+    } else if (spec.SourceKind === 'saved_query') {
+      blockSpec = {
+        BlockID: blockId,
+        Kind: 'SavedQuery',
+        Title: event.Label,
+        Mode: 'Live',
+        QueryID: spec.TargetId,
+        QueryName: event.QueryName,
+        EmbedDisplayMode: targetDisplayMode,
+      };
+    } else if (spec.SourceKind === 'dashboard_part') {
+      blockSpec = {
+        BlockID: blockId,
+        Kind: 'DashboardPart',
+        Title: event.Label,
+        Mode: 'Live',
+        DashboardID: spec.DashboardID || spec.TargetId,
+        DashboardPartID: spec.DashboardPartID,
+        EmbedDisplayMode: targetDisplayMode,
+      };
+    } else if (spec.SourceKind === 'component_spec') {
+      blockSpec = {
+        BlockID: blockId,
+        Kind: 'InteractiveComponent',
+        Title: event.Label,
+        Mode: 'Live',
+        ComponentID: spec.TargetId,
+        ComponentName: event.ComponentName || event.Label,
+        EmbedDisplayMode: targetDisplayMode,
+      };
+    } else if (spec.SourceKind === 'artifact') {
+      blockSpec = {
+        BlockID: blockId,
+        Kind: 'Artifact',
+        Title: event.Label,
+        Mode: 'Live',
+        ArtifactID: spec.TargetId,
+        ArtifactType: event.ArtifactTypeName || 'Artifact',
+        VersionID: spec.VersionId ?? null,
+        EmbedMode: 'Link',
+        EmbedDisplayMode: targetDisplayMode,
+      };
+    } else {
+      const exhaustive: never = spec.SourceKind;
+      throw new Error(`Unsupported embed source ${exhaustive}`);
+    }
+
+    blockSpec.EmbedChrome = spec.EmbedChrome ?? 'content-only';
+    blockSpec.MediaPlayback = spec.MediaPlayback;
+    blockSpec.RenditionID = spec.RenditionID;
+
+    // P1 #5: Never commit an unsigned/empty Mode:'Frozen' descriptor to the slide deck.
+    // Route snapshot insertion through the acknowledged server freeze workflow first.
+    if (targetDisplayMode === 'snapshot') {
+      this.targetUniversalEmbedRegionID = null;
+      this.PromptFreezeSlideRegionBlock(region, blockSpec);
+      this.StatusBannerMessage = `Review security acknowledgement to capture a signed snapshot for "${event.Label}".`;
+      this.cdr.markForCheck();
+      return;
+    }
+
+    const { Deck: updatedDeck, UpdatedRegion } = SlideDeckEngine.Instance.UpsertSlideRegion(
+      this.Deck,
+      this.ActiveSlide.SlideID,
+      { RegionID: region.RegionID, Kind: 'mj-block', BlockSpec: blockSpec },
+      this.buildLockContext(),
+    );
+    const updatedSlide = updatedDeck.Slides.find((s) => s.SlideID === this.ActiveSlide.SlideID);
+    if (UpdatedRegion && updatedSlide) {
+      this.Deck = updatedDeck;
+      this.session?.UpdateSlideInDeck(updatedSlide, this.Deck);
+      this.syncRawDeckJson();
+      void this.ExecuteSlideRegionBlock(UpdatedRegion, blockSpec);
+    }
+    this.targetUniversalEmbedRegionID = null;
+    this.cdr.markForCheck();
+  }
+
+  public IsLegacyFrozenSlideSvgChart(block: DocumentBlockSpec): boolean {
+    return (
+      block.Mode === 'Frozen' &&
+      this.IsChartDisplayBlock(block) &&
+      !block.ViewTypeID &&
+      !block.ViewTypeName &&
+      !block.ViewTypeOverride
+    );
+  }
+
+  public GetEmbedSpecForSlideBlock(block: DocumentBlockSpec, slotHeight = block.HeightPx ?? 260): EmbedContractSpec {
+    const viewTypeOverride = NormalizeBuiltInViewTypeName(
+      block.ViewTypeOverride ?? block.ViewTypeName ?? null,
+    );
+    const displayMode: EmbedDisplayMode =
+      this.IsPresentationActive || block.Mode === 'Frozen'
+        ? 'snapshot'
+        : block.EmbedDisplayMode ?? 'live';
+    const sourceKind =
+      block.Kind === 'EntityView'
+        ? block.ViewID
+          ? 'user_view'
+          : 'entity_records'
+        : block.Kind === 'SavedQuery'
+          ? 'saved_query'
+          : block.Kind === 'InteractiveComponent'
+            ? 'component_spec'
+            : block.Kind === 'DashboardPart' ? 'dashboard_part' : 'artifact';
+    const targetId =
+      sourceKind === 'user_view'
+        ? block.ViewID || ''
+        : sourceKind === 'entity_records'
+          ? block.EntityName || ''
+          : sourceKind === 'saved_query'
+            ? block.QueryID || block.QueryName || ''
+            : sourceKind === 'component_spec'
+              ? block.ComponentID || block.ComponentName || ''
+              : sourceKind === 'dashboard_part' ? block.DashboardID || block.DashboardName || '' : block.ArtifactID || '';
+    const key = `${sourceKind}|${targetId}|${block.DashboardPartID ?? ''}|${block.VersionID ?? ''}|${displayMode}|${viewTypeOverride ?? ''}|${block.Title ?? ''}|${slotHeight}`;
+    const existing = this.slideEmbedSpecCache.get(block.BlockID);
+    if (existing && existing.key === key) {
+      return existing.spec;
+    }
+    const spec: EmbedContractSpec = {
+      SourceKind: sourceKind,
+      TargetId: targetId,
+      ...(sourceKind === 'dashboard_part' ? { DashboardID: block.DashboardID, DashboardPartID: block.DashboardPartID } : {}),
+      VersionId: block.VersionID ?? null,
+      DisplayMode: displayMode,
+      ViewTypeOverride: viewTypeOverride,
+      TitleOverride: block.Title ?? null,
+      HeightPx: slotHeight,
+      RefreshPolicy: displayMode === 'snapshot' ? 'manual' : 'on_open',
+    };
+    this.slideEmbedSpecCache.set(block.BlockID, { key, spec });
+    return spec;
+  }
+
+  private projectFrozenSlideBlockForViewer(block: DocumentBlockSpec): {
+    Allowed: boolean;
+    Snapshot: FrozenBlockSnapshot | null;
+    Columns: DocumentBlockColumn[];
+    Rows: DocumentBlockExecutionResult['Rows'];
+    ErrorMessage?: string;
+  } {
+    if (!block.FrozenSnapshot) {
+      return {
+        Allowed: false,
+        Snapshot: null,
+        Columns: [],
+        Rows: [],
+        ErrorMessage: 'Frozen block is missing a valid FrozenSnapshot payload.',
+      };
+    }
+    if (this.isGuestSnapshotMode) {
+      return {
+        Allowed: true,
+        Snapshot: block.FrozenSnapshot,
+        Columns: block.FrozenSnapshot.Columns,
+        Rows: block.FrozenSnapshot.Rows,
+      };
+    }
+    return DocumentLiveBlockEngine.Instance.ProjectFrozenSnapshotForViewer(
+      block,
+      this.getSafeCurrentUser(),
+      this.getSafeProvider(),
+    );
+  }
+
+  public GetFrozenSnapshotForSlideBlock(block: DocumentBlockSpec, regionId = this.regionFor(block)): FrozenBlockSnapshot | null {
+    if (!this.CanDisplay) return null;
+    if (block.FrozenSnapshot) {
+      if (!this.IsSnapshotVerified(block, regionId, this.DisplayedSlide.SlideID)) return null;
+      return this.projectFrozenSlideBlockForViewer(block).Snapshot;
+    }
+    const liveResult = this.currentResult(block, regionId);
+    const displayData = this.GetDisplayRowsForBlock(block, regionId);
+    if (displayData && displayData.Columns.length > 0) {
+      return {
+        FrozenAt: new Date().toISOString(),
+        FrozenByUserID: '',
+        FrozenByUserName: '',
+        Columns: displayData.Columns,
+        Rows: displayData.Rows,
+        TotalRowCount: displayData.Rows.length,
+        EntityName: liveResult?.EntityName ?? block.EntityName,
+        ViewID: liveResult?.ViewID ?? block.ViewID,
+        ViewName: liveResult?.ViewName ?? block.ViewName,
+        ViewTypeID: liveResult?.ViewTypeID ?? block.ViewTypeID,
+        ViewTypeName: liveResult?.ViewTypeName ?? block.ViewTypeName,
+        ViewTypeOverride:
+          liveResult?.ViewTypeOverride !== undefined ? liveResult.ViewTypeOverride : block.ViewTypeOverride,
+        DisplayState: liveResult?.DisplayState !== undefined ? liveResult.DisplayState : block.DisplayState,
+        SecurityWarningAcknowledged: true,
+      };
+    }
+    return null;
+  }
+
+  public OnSlideEmbedDisplayModeChanged(
+    region: SlideRegionSpec,
+    block: DocumentBlockSpec,
+    mode: EmbedDisplayMode,
+  ): void {
+    if (!this.CanEditRegion(region)) return;
+    if (mode === 'snapshot' && block.Mode !== 'Frozen') {
+      this.PromptFreezeSlideRegionBlock(region, block);
+      return;
+    }
+    const updatedBlock: DocumentBlockSpec = {
+      ...block,
+      Mode: mode === 'snapshot' ? 'Frozen' : 'Live',
+      FrozenSnapshot: mode === 'snapshot' ? block.FrozenSnapshot : undefined,
+      EmbedDisplayMode: mode,
+    };
+    const { Deck: updatedDeck, UpdatedRegion } = SlideDeckEngine.Instance.UpsertSlideRegion(
+      this.Deck,
+      this.ActiveSlide.SlideID,
+      { RegionID: region.RegionID, Kind: 'mj-block', BlockSpec: updatedBlock },
+      this.buildLockContext(),
+    );
+    const updatedSlide = updatedDeck.Slides.find((s) => s.SlideID === this.ActiveSlide.SlideID);
+    if (UpdatedRegion && updatedSlide) {
+      this.Deck = updatedDeck;
+      this.session?.UpdateSlideInDeck(updatedSlide, this.Deck);
+      this.syncRawDeckJson();
+    }
+    this.cdr.markForCheck();
+  }
+
+  public OnSlideEmbedViewTypeChanged(
+    region: SlideRegionSpec,
+    block: DocumentBlockSpec,
+    viewType: BuiltInViewTypeName | null,
+  ): void {
+    if (!this.CanEditRegion(region)) return;
+    const updatedBlock: DocumentBlockSpec = { ...block, ViewTypeOverride: viewType };
+    const { Deck: updatedDeck, UpdatedRegion } = SlideDeckEngine.Instance.UpsertSlideRegion(
+      this.Deck,
+      this.ActiveSlide.SlideID,
+      { RegionID: region.RegionID, Kind: 'mj-block', BlockSpec: updatedBlock },
+      this.buildLockContext(),
+    );
+    const updatedSlide = updatedDeck.Slides.find((s) => s.SlideID === this.ActiveSlide.SlideID);
+    if (UpdatedRegion && updatedSlide) {
+      this.Deck = updatedDeck;
+      this.session?.UpdateSlideInDeck(updatedSlide, this.Deck);
+      this.syncRawDeckJson();
+    }
+    this.cdr.markForCheck();
+  }
+
+  public OnSlideEmbedOpenInTab(event: EmbedOpenInTabEvent): void {
+    if (event.SourceKind === 'user_view' || event.SourceKind === 'entity_records') {
+      const queryParams: Record<string, string> = {};
+      if (event.EntityName) queryParams['entity'] = event.EntityName;
+      if (event.SourceKind === 'user_view' && event.TargetId) queryParams['viewId'] = event.TargetId;
+      this.navigationRequest.emit({ appName: 'Data Explorer', navItemName: 'Data', queryParams });
+    } else if (event.SourceKind === 'saved_query') {
+      this.navigationRequest.emit({
+        appName: 'Data Explorer',
+        navItemName: 'Queries',
+        queryParams: { queryId: event.TargetId },
+      });
+    } else if (event.SourceKind === 'dashboard_part' || event.SourceKind === 'component_spec') {
+      this.StatusBannerMessage = 'Opening this embed in a separate tab is unsupported.';
+      this.cdr.markForCheck();
+    } else if (event.SourceKind === 'artifact') {
+      this.navigationRequest.emit({
+        navItemName: 'Artifacts',
+        ArtifactID: event.TargetId,
+        ArtifactName: event.ArtifactTypeName,
+      });
+    } else {
+      const exhaustive: never = event.SourceKind;
+      throw new Error(`Unsupported embed source ${exhaustive}`);
+    }
   }
 
   public async OpenSheetEmbedModal(region: SlideRegionSpec): Promise<void> {
@@ -7427,6 +9157,9 @@ export class SlideDeckArtifactViewerComponent
   }
 
   private async loadEmbeddedArtifactVersion(artifactId: string, versionId?: string | null): Promise<void> {
+    if (!this.CanDisplay) return;
+    const scope = this.SceneScope;
+    const stale = () => this.isComponentDestroyed || this.SceneScope !== scope;
     const key = this.getEmbeddedVersionCacheKey(artifactId, versionId);
     if (this.inFlightEmbeddedVersionKeys.has(key)) {
       return;
@@ -7477,6 +9210,7 @@ export class SlideDeckArtifactViewerComponent
         },
         user,
       );
+      if (stale()) return;
       const entity = res.Success ? res.Results?.[0] : undefined;
       if (entity) {
         this.embeddedArtifactVersions.set(key, entity);
@@ -7494,9 +9228,27 @@ export class SlideDeckArtifactViewerComponent
             },
             user,
           );
+          if (stale()) return;
           const latestEntity = latestRes.Success ? latestRes.Results?.[0] : undefined;
           if (latestEntity) {
             this.latestWorkbookVersions.set(normalizedArtifactId, latestEntity);
+          }
+        }
+        if (!this.embeddedArtifactTypes.Has(artifactId)) {
+          const artRes = await rv.RunView<{ ID?: string; Type?: string }>(
+            {
+              EntityName: 'MJ: Artifacts',
+              ExtraFilter: `ID='${EscapeSQLString(artifactId)}'`,
+              Fields: ['ID', 'Type'],
+              MaxRows: 1,
+              ResultType: 'simple',
+            },
+            user,
+          );
+          if (stale()) return;
+          const resolvedType = artRes.Success ? artRes.Results?.[0]?.Type : undefined;
+          if (resolvedType && resolvedType.trim()) {
+            this.embeddedArtifactTypes.Set(artifactId, resolvedType.trim());
           }
         }
         this.failedEmbeddedVersionMessages.delete(key);
@@ -7507,13 +9259,14 @@ export class SlideDeckArtifactViewerComponent
         );
       }
     } catch (err) {
+      if (stale()) return;
       LogError(err);
       this.failedEmbeddedVersionMessages.set(
         key,
         err instanceof Error ? err.message : 'Failed to load embedded artifact.',
       );
     } finally {
-      this.inFlightEmbeddedVersionKeys.delete(key);
+      if (!stale()) this.inFlightEmbeddedVersionKeys.delete(key);
       this.cdr.markForCheck();
     }
   }
@@ -7526,6 +9279,8 @@ export class SlideDeckArtifactViewerComponent
     if (!this.CanEditRegion(region)) {
       return;
     }
+    const targetSlideId = this.ActiveSlide.SlideID;
+    const current = this.blockUpdateGuard(targetSlideId, region, block.BlockID);
     const childArtifactId = block.ArtifactID?.trim();
     const provider = this.getSafeProvider();
     const user = this.getSafeCurrentUser();
@@ -7567,6 +9322,7 @@ export class SlideDeckArtifactViewerComponent
         return;
       }
 
+      if (!current()) return;
       this.cacheEmbeddedVersionEntity(childArtifactId, ver);
 
       if (block.VersionID) {
@@ -7574,11 +9330,10 @@ export class SlideDeckArtifactViewerComponent
           ...block,
           VersionID: ver.ID,
         };
-        this.applySingleSlideRegionPatch(this.ActiveSlide.SlideID, {
+        this.applySingleSlideRegionPatch(targetSlideId, {
           RegionID: region.RegionID,
           Kind: 'mj-block',
           BlockSpec: updatedBlock,
-          MarkdownContent: DocumentLiveBlockEngine.Instance.SerializeBlockToMarkdownDirective(updatedBlock),
         });
       } else {
         this.cdr.markForCheck();
@@ -7589,34 +9344,118 @@ export class SlideDeckArtifactViewerComponent
     }
   }
 
-  public async ExecuteSlideRegionBlock(
-    _region: SlideRegionSpec,
-    block: DocumentBlockSpec,
-    slideId?: string,
-  ): Promise<void> {
-    if (this.IsInlineOleArtifactBlock(block)) {
-      return;
+  public async ExecuteSlideRegionBlock(region: SlideRegionSpec, block: DocumentBlockSpec, slideId = this.ActiveSlideID): Promise<void> {
+    if (!this.CanDisplay || this.isComponentDestroyed) return;
+    const id = slideId + ':' + region.RegionID + ':' + block.BlockID;
+    const revision = this.sourceRevision(block);
+    const generation = ++this.requestGeneration;
+    this.cancelPending.get(id)?.abort();
+    this.loadedBlockSpecs.set(id, { revision, generation, slideId });
+    this.blockResultsByBlockId.delete(id);
+    this.blockTasks.delete(id);
+    this.invalidateSlide(slideId);
+    const stale = () => this.isComponentDestroyed || !this.CanDisplay ||
+      this.loadedBlockSpecs.get(id)?.generation !== generation || this.sourceRevision(block) !== revision;
+    // The live engine has no AbortSignal. Release all waiting consumers now and ignore late transport replies.
+    const abortController = new AbortController();
+    this.cancelPending.set(id, abortController);
+    const cancelled = new Promise<void>(resolve => {
+      abortController.signal.addEventListener('abort', () => resolve(), { once: true });
+    });
+    try {
+      await Promise.race([this.executeBlock(region, block, slideId, id, stale), cancelled]);
+    } catch (error) {
+      if (stale()) return;
+      LogError(error);
+      this.blockResultsByBlockId.set(id, {
+        Success: false, BlockID: block.BlockID, Kind: block.Kind, Mode: block.Mode, AccessDenied: true,
+        Columns: [], Rows: [], TotalRowCount: 0, ErrorMessage: 'Unable to verify the snapshot.',
+      });
+    } finally {
+      if (this.loadedBlockSpecs.get(id)?.generation === generation) this.cancelPending.delete(id);
     }
+    if (stale()) return;
+    this.invalidateSlide(slideId);
+    if (slideId === this.ActiveSlideID) {
+      this.refreshDriftSummariesForActiveSlide();
+      this.ScheduleFit();
+    }
+    this.cdr.markForCheck();
+  }
+
+  private async executeBlock(
+    _region: SlideRegionSpec, block: DocumentBlockSpec, slideId: string, id: string, isStale: () => boolean,
+  ): Promise<void> {
+    if (this.IsInlineOleArtifactBlock(block) && (block.Mode !== 'Frozen' || !block.FrozenSnapshot)) return;
     if (block.Mode === 'Frozen' && block.FrozenSnapshot) {
       const provider = this.getSafeProvider();
+      const hostArtifactId = (this.artifactVersion?.ArtifactID ?? '').trim();
+      const requestKey = DocumentLiveBlockEngine.Instance.BuildFrozenSnapshotCacheKey(
+        block,
+        hostArtifactId || undefined,
+      );
       const verified =
         !this.isGuestSnapshotMode && provider && this.collabService.HasCollaborationBackend(provider)
           ? await this.collabService.VerifyFrozenSnapshotOnServer(
               block,
-              this.artifactVersion?.ArtifactID ?? '',
+              hostArtifactId,
               provider,
             )
           : this.IsSnapshotVerified(block, _region.RegionID, slideId);
-      if (this.isComponentDestroyed) {
+      if (isStale()) return;
+      // Re-compute the canonical key AFTER await; never stamp the pre-request verdict onto a
+      // block whose snapshot or host identity mutated while verification was in-flight (`P0-2`).
+      const currentHostArtifactId = (this.artifactVersion?.ArtifactID ?? '').trim();
+      const currentKey = DocumentLiveBlockEngine.Instance.BuildFrozenSnapshotCacheKey(
+        block,
+        currentHostArtifactId || undefined,
+      );
+      if (!requestKey || currentHostArtifactId !== hostArtifactId || currentKey !== requestKey) return;
+      const denied = this.GetBlockPreVerifiedSnapshot(block, _region.RegionID, slideId)?.Verified === false;
+      if (!verified || denied) {
+        this.blockResultsByBlockId.set(id, {
+          Success: false, BlockID: block.BlockID, Kind: block.Kind, Mode: 'Frozen',
+          AccessDenied: true, Columns: [], Rows: [], TotalRowCount: 0, ErrorMessage: 'Unverified snapshot.',
+        });
         return;
       }
-      this.blockResultsByBlockId.set(block.BlockID, {
+      const projected = this.projectFrozenSlideBlockForViewer(block);
+      if (!projected.Allowed) {
+        this.blockResultsByBlockId.set(id, {
+          Success: false,
+          AccessDenied: true,
+          BlockID: block.BlockID,
+          Kind: block.Kind,
+          Mode: 'Frozen',
+          ErrorMessage: projected.ErrorMessage ?? 'Cannot enforce field-level security on frozen snapshot.',
+          Columns: [],
+          Rows: [],
+          TotalRowCount: 0,
+          FrozenMetadata: {
+            FrozenAt: block.FrozenSnapshot.FrozenAt,
+            FrozenByUserID: verified ? block.FrozenSnapshot.FrozenByUserID : '',
+            FrozenByUserName: verified ? block.FrozenSnapshot.FrozenByUserName : '',
+            SnapshotVerified: verified,
+          },
+          FrozenSnapshot: {
+            SnapshotVerified: verified,
+            FrozenAt: block.FrozenSnapshot.FrozenAt,
+            FrozenByUserID: verified ? block.FrozenSnapshot.FrozenByUserID : '',
+            FrozenByUserName: verified ? block.FrozenSnapshot.FrozenByUserName : '',
+            SnapshotContentHash: block.FrozenSnapshot.SnapshotContentHash,
+            SnapshotCacheKey: requestKey,
+          },
+        });
+        this.cdr.markForCheck();
+        return;
+      }
+      this.blockResultsByBlockId.set(id, {
         Success: true,
         BlockID: block.BlockID,
         Kind: block.Kind,
         Mode: 'Frozen',
-        Columns: block.FrozenSnapshot.Columns,
-        Rows: block.FrozenSnapshot.Rows,
+        Columns: projected.Columns,
+        Rows: projected.Rows,
         TotalRowCount: block.FrozenSnapshot.TotalRowCount,
         FrozenMetadata: {
           FrozenAt: block.FrozenSnapshot.FrozenAt,
@@ -7630,6 +9469,7 @@ export class SlideDeckArtifactViewerComponent
           FrozenByUserID: verified ? block.FrozenSnapshot.FrozenByUserID : '',
           FrozenByUserName: verified ? block.FrozenSnapshot.FrozenByUserName : '',
           SnapshotContentHash: block.FrozenSnapshot.SnapshotContentHash,
+          SnapshotCacheKey: requestKey,
         },
       });
       this.cdr.markForCheck();
@@ -7644,7 +9484,7 @@ export class SlideDeckArtifactViewerComponent
     const currentUser = this.getSafeCurrentUser();
 
     if (!provider || !currentUser) {
-      this.blockResultsByBlockId.set(block.BlockID, {
+      this.blockResultsByBlockId.set(id, {
         Success: false,
         BlockID: block.BlockID,
         Kind: block.Kind,
@@ -7664,10 +9504,12 @@ export class SlideDeckArtifactViewerComponent
         currentUser,
         provider,
       );
-      this.blockResultsByBlockId.set(block.BlockID, execResult);
+      if (isStale()) return;
+      this.blockResultsByBlockId.set(id, execResult);
     } catch (err) {
+      if (isStale()) return;
       LogError(err);
-      this.blockResultsByBlockId.set(block.BlockID, {
+      this.blockResultsByBlockId.set(id, {
         Success: false,
         BlockID: block.BlockID,
         Kind: block.Kind,
@@ -7681,28 +9523,31 @@ export class SlideDeckArtifactViewerComponent
     this.cdr.markForCheck();
   }
 
-  public GetBlockExecutionError(block: DocumentBlockSpec): DocumentBlockExecutionResult | null {
+  public GetBlockExecutionError(block: DocumentBlockSpec, regionId = this.regionFor(block)): DocumentBlockExecutionResult | null {
     if (block.Mode === 'Frozen' && block.FrozenSnapshot) {
       return null;
     }
-    const live = this.blockResultsByBlockId.get(block.BlockID);
+    const live = this.currentResult(block, regionId);
     if (live && !live.Success) {
       return live;
     }
     return null;
   }
 
-  public GetDisplayRowsForBlock(block: DocumentBlockSpec): {
+  public GetDisplayRowsForBlock(block: DocumentBlockSpec, regionId = this.regionFor(block)): {
     Columns: DocumentBlockColumn[];
     Rows: DocumentBlockExecutionResult['Rows'];
   } {
+    if (!this.CanDisplay) return { Columns: [], Rows: [] };
     if (block.Mode === 'Frozen' && block.FrozenSnapshot) {
+      if (!this.IsSnapshotVerified(block, regionId, this.DisplayedSlide.SlideID)) return { Columns: [], Rows: [] };
+      const projected = this.projectFrozenSlideBlockForViewer(block);
       return {
-        Columns: block.FrozenSnapshot.Columns,
-        Rows: block.FrozenSnapshot.Rows,
+        Columns: projected.Columns,
+        Rows: projected.Rows,
       };
     }
-    const live = this.blockResultsByBlockId.get(block.BlockID);
+    const live = this.currentResult(block, regionId);
     if (live && live.Success) {
       return {
         Columns: live.Columns,
@@ -7719,18 +9564,39 @@ export class SlideDeckArtifactViewerComponent
     return String(value);
   }
 
+  private pendingFreezeSlideID?: string;
+
+  /** Reject stale responses after a version, permission, source or target change. */
+  private blockUpdateGuard(slideID: string, region: SlideRegionSpec, blockID: string): () => boolean {
+    const scope = this.SceneScope;
+    const fingerprint = (candidate: SlideRegionSpec): string => {
+      const matches = GetSlideRegionBlocks(candidate).filter(item => item.BlockID === blockID);
+      // A picker can insert a new frozen block. In that case the whole target slot must remain unchanged.
+      return Canonicalize(matches.length ? matches : candidate);
+    };
+    const original = fingerprint(region);
+    return () => {
+      if (this.isComponentDestroyed || !this.IsEditable || this.SceneScope !== scope) return false;
+      const slide = this.pageIndex(this.Deck).get(slideID)?.Slide;
+      const current = slide?.Regions.find(item => item.RegionID === region.RegionID);
+      return !!current && fingerprint(current) === original;
+    };
+  }
+
   public PromptFreezeSlideRegionBlock(region: SlideRegionSpec, block: DocumentBlockSpec): void {
     if (!this.CanEditRegion(region)) {
       this.StatusBannerMessage = 'Cannot freeze block: slide or region is locked.';
       this.cdr.markForCheck();
       return;
     }
+    this.pendingFreezeSlideID = this.ActiveSlide.SlideID;
     this.PendingFreezeRegion = region;
     this.PendingFreezeBlock = block;
     this.cdr.markForCheck();
   }
 
   public CancelFreezeSlideBlock(): void {
+    this.pendingFreezeSlideID = undefined;
     this.PendingFreezeRegion = null;
     this.PendingFreezeBlock = null;
     this.cdr.markForCheck();
@@ -7741,41 +9607,60 @@ export class SlideDeckArtifactViewerComponent
     regionId?: string,
     slideId?: string,
   ): PreVerifiedFrozenSnapshotEntry | null {
-    if (!block) {
+    if (!block || !slideId || !regionId) {
       return null;
     }
-    const compoundKey = slideId && regionId ? `${slideId}:${regionId}` : undefined;
-    return ResolvePreVerifiedFrozenSnapshotState(this.PreVerifiedFrozenSnapshots, [
-      block.BlockID,
-      regionId,
-      compoundKey,
-      slideId,
-    ]);
+    const compound = slideId + ':' + regionId;
+    const id = compound + ':' + block.BlockID;
+    const map = this.PreVerifiedFrozenSnapshots;
+    if (!map) return null;
+    const exact = ResolvePreVerifiedFrozenSnapshotState(map, [id]);
+    const legacy = ResolvePreVerifiedFrozenSnapshotState(map, [compound]);
+    if (exact?.Verified === false || legacy?.Verified === false || map[block.BlockID]?.Verified === false ||
+        map[slideId]?.Verified === false || map[regionId]?.Verified === false) {
+      return { Verified: false };
+    }
+    const slide = this.pageIndex(this.Deck).get(slideId)?.Slide;
+    const matching = slide?.Regions.filter(region => region.RegionID === regionId).flatMap(GetSlideRegionBlocks) ?? [];
+    const candidates = matching.filter(item => item.BlockID === block.BlockID);
+    const entry = exact ?? (matching.length === 1 ? legacy : null);
+    if (!entry || candidates.length !== 1) return null;
+    const hash = (entry as PreVerifiedFrozenSnapshotEntry & { SnapshotContentHash?: string }).SnapshotContentHash;
+    if (hash && hash !== block.FrozenSnapshot?.SnapshotContentHash) return { Verified: false };
+    // A grant supplied for the original payload cannot survive a source mutation.
+    const key = BuildFrozenSnapshotCacheKey(block);
+    if (!this.guestGrants.has(id)) this.guestGrants.set(id, BuildFrozenSnapshotCacheKey(candidates[0]));
+    return this.guestGrants.get(id) === key ? entry : { Verified: false };
   }
+
+  private readonly guestGrants = new Map<string, string>();
 
   public IsSnapshotVerified(
     block: DocumentBlockSpec | null | undefined,
     regionId?: string,
     slideId?: string,
   ): boolean {
-    if (!block) {
-      return false;
-    }
-    const compoundKey = slideId && regionId ? `${slideId}:${regionId}` : undefined;
-    const preVerified = ResolvePreVerifiedFrozenSnapshotState(this.PreVerifiedFrozenSnapshots, [
-      block.BlockID,
-      regionId,
-      compoundKey,
-      slideId,
-    ]);
-    if (preVerified !== null) {
-      return preVerified.Verified;
-    }
-    return this.collabService.IsFrozenSnapshotVerified(
-      block,
-      this.blockResultsByBlockId.get(block.BlockID),
-      this.artifactVersion?.ArtifactID,
-    );
+    const snapshot = block?.FrozenSnapshot;
+    if (!this.CanDisplay || !block || block.Mode !== 'Frozen' || !snapshot?.SecurityWarningAcknowledged ||
+        !regionId || !slideId || ('SnapshotVerified' in snapshot && snapshot.SnapshotVerified === false)) return false;
+    const host = this.artifactVersion?.ArtifactID?.trim() || undefined;
+    if (host && snapshot.Binding?.ArtifactID && !UUIDsEqual(host, snapshot.Binding.ArtifactID)) return false;
+    const page = this.pageIndex(this.ActiveDeckForDisplay).get(slideId)?.Slide;
+    const region = page?.Regions.find(r => r.RegionID === regionId);
+    if (!page || !region) return false;
+    const occurrence = SlideBlockOccurrenceKey(page, region, block);
+    const grant = this.GetBlockPreVerifiedSnapshot(block, regionId, slideId);
+    const result = this.currentResult(block, regionId, slideId);
+    if (grant?.Verified === false || this.deniedResult(result)) return false;
+    const key = BuildFrozenSnapshotCacheKey(block, host);
+    if (this.PresentationFrozenDeck) return this.verifiedPresentationProjectedKeys.has(occurrence + ':' + key);
+    if (host) return this.collabService.IsFrozenSnapshotVerified(block, result, host);
+    return grant?.Verified === true || (!this.isGuestSnapshotMode && this.collabService.IsFrozenSnapshotVerified(block, result));
+  }
+
+  private deniedResult(result?: DocumentBlockExecutionResult): boolean {
+    return !!result?.AccessDenied || result?.FrozenSnapshot?.SnapshotVerified === false ||
+      result?.FrozenMetadata?.SnapshotVerified === false;
   }
 
   public ConfirmFreezeSlideBlock(): void {
@@ -7784,9 +9669,9 @@ export class SlideDeckArtifactViewerComponent
     }
     const region = this.PendingFreezeRegion;
     const block = this.PendingFreezeBlock;
-    this.PendingFreezeRegion = null;
-    this.PendingFreezeBlock = null;
-    void this.FreezeLiveBlock(region, block);
+    const slideID = this.pendingFreezeSlideID;
+    this.CancelFreezeSlideBlock();
+    if (!slideID || slideID === this.ActiveSlideID) void this.FreezeLiveBlock(region, block);
   }
 
   public async FreezeLiveBlock(region: SlideRegionSpec, block: DocumentBlockSpec): Promise<void> {
@@ -7795,6 +9680,7 @@ export class SlideDeckArtifactViewerComponent
       return;
     }
     const targetSlideId = this.ActiveSlide.SlideID;
+    const current = this.blockUpdateGuard(targetSlideId, region, block.BlockID);
     const provider = this.getSafeProvider();
     if (!provider) {
       this.notifyError('Cannot freeze block: metadata provider unavailable.');
@@ -7807,10 +9693,8 @@ export class SlideDeckArtifactViewerComponent
         this.artifactVersion?.ArtifactID,
         provider,
       );
-      if (this.isComponentDestroyed) {
-        return;
-      }
-      if (!serverRes.Success || !serverRes.UpdatedSpec) {
+      if (!current()) return;
+      if (!serverRes.Success || !serverRes.UpdatedSpec?.FrozenSnapshot || serverRes.UpdatedSpec.BlockID !== block.BlockID) {
         this.notifyError(serverRes.ErrorMessage || 'Failed to freeze live block on server.');
         return;
       }
@@ -7818,9 +9702,6 @@ export class SlideDeckArtifactViewerComponent
         RegionID: region.RegionID,
         Kind: 'mj-block',
         BlockSpec: serverRes.UpdatedSpec,
-        MarkdownContent: DocumentLiveBlockEngine.Instance.SerializeBlockToMarkdownDirective(
-          serverRes.UpdatedSpec,
-        ),
       });
       this.refreshDriftSummariesForActiveSlide();
       this.cdr.markForCheck();
@@ -7845,7 +9726,6 @@ export class SlideDeckArtifactViewerComponent
       RegionID: region.RegionID,
       Kind: 'mj-block',
       BlockSpec: liveBlock,
-      MarkdownContent: DocumentLiveBlockEngine.Instance.SerializeBlockToMarkdownDirective(liveBlock),
     });
     this.refreshDriftSummariesForActiveSlide();
     void this.ExecuteSlideRegionBlock(region, liveBlock);
@@ -7858,10 +9738,110 @@ export class SlideDeckArtifactViewerComponent
     if (!this.IsEditable) {
       return;
     }
+    this.brandKitApplySequence++;
     this.Deck = SlideDeckEngine.Instance.ApplyTheme(this.Deck, themeId);
+    this.SelectedBrandKitID = this.Deck.Theme.BrandKitID ?? '';
+    this.BrandKitApplyError = '';
     this.session?.UpdateDeckMeta(this.Deck);
     this.syncRawDeckJson();
     this.cdr.markForCheck();
+  }
+
+  /**
+   * Lazily loads available `MJ: Brand Kits` via `BrandKitEngine.Instance`, falling back safely
+   * to cached kits if `Config()` is unavailable in offline or test environments.
+   */
+  public async LoadAvailableBrandKits(forceRefresh = false): Promise<void> {
+    if (this.IsLoadingBrandKits) {
+      return;
+    }
+    this.IsLoadingBrandKits = true;
+    this.BrandKitApplyError = '';
+    this.cdr.markForCheck();
+    try {
+      const provider = this.getSafeProvider();
+      const user = this.getSafeCurrentUser();
+      if ((provider || forceRefresh) && (!BrandKitEngine.Instance.Loaded || forceRefresh)) {
+        try {
+          await BrandKitEngine.Instance.Config(forceRefresh, user ?? undefined, provider ?? undefined);
+        } catch {
+          // Offline or mock provider without Brand Kit metadata — fall back to cached BrandKits
+        }
+      }
+      if (this.isComponentDestroyed) {
+        return;
+      }
+      const kits = BrandKitEngine.Instance.BrandKits;
+      const currentId = this.Deck.Theme?.BrandKitID ?? this.Deck.Master?.BrandKitID ?? '';
+      this.AvailableBrandKits = Array.isArray(kits)
+        ? kits.filter((k) => k.Status === 'Active' || (Boolean(currentId) && UUIDsEqual(k.ID, currentId)))
+        : [];
+      this.hasLoadedBrandKits = true;
+      if (currentId && !this.SelectedBrandKitID) {
+        this.SelectedBrandKitID = currentId;
+      }
+    } catch {
+      if (!this.isComponentDestroyed) {
+        this.AvailableBrandKits = [];
+      }
+    } finally {
+      this.IsLoadingBrandKits = false;
+      if (!this.isComponentDestroyed) {
+        this.cdr.markForCheck();
+      }
+    }
+  }
+
+  /**
+   * Resolves a selected `MJ: Brand Kits` snapshot via `BrandKitEngine.Instance` and applies its
+   * palette, typography, corner radius, logo, and master chrome to the deck.
+   */
+  public async OnApplyBrandKit(brandKitId: string): Promise<void> {
+    if (!this.IsEditable) {
+      return;
+    }
+    const trimmedId = (brandKitId ?? '').trim();
+    if (!trimmedId) {
+      return;
+    }
+    const requestSeq = ++this.brandKitApplySequence;
+    this.BrandKitApplyError = '';
+    this.SelectedBrandKitID = trimmedId;
+    this.cdr.markForCheck();
+    try {
+      const provider = this.getSafeProvider();
+      const user = this.getSafeCurrentUser();
+      if (provider && !BrandKitEngine.Instance.Loaded) {
+        try {
+          await BrandKitEngine.Instance.Config(false, user ?? undefined, provider);
+        } catch {
+          // Offline or mock provider without Brand Kit metadata — fall through to ResolveBrandKit
+        }
+      }
+      if (this.isComponentDestroyed || requestSeq !== this.brandKitApplySequence) {
+        return;
+      }
+      const resolved = await BrandKitEngine.Instance.ResolveBrandKit({ brandKitId: trimmedId });
+      if (this.isComponentDestroyed || requestSeq !== this.brandKitApplySequence) {
+        return;
+      }
+      if (!resolved) {
+        this.BrandKitApplyError = 'Unable to resolve the selected Brand Kit.';
+        this.cdr.markForCheck();
+        return;
+      }
+      this.Deck = SlideDeckEngine.Instance.ApplyBrandKitToDeck(this.Deck, resolved);
+      this.SelectedBrandKitID = this.Deck.Theme.BrandKitID ?? trimmedId;
+      this.session?.UpdateDeckMeta(this.Deck);
+      this.syncRawDeckJson();
+      this.cdr.markForCheck();
+    } catch (err) {
+      if (this.isComponentDestroyed || requestSeq !== this.brandKitApplySequence) {
+        return;
+      }
+      this.BrandKitApplyError = err instanceof Error ? err.message : 'Failed to apply Brand Kit.';
+      this.cdr.markForCheck();
+    }
   }
 
   /**
@@ -7872,6 +9852,7 @@ export class SlideDeckArtifactViewerComponent
     if (!this.IsEditable) {
       return;
     }
+    this.brandKitApplySequence++;
     this.Deck = SlideDeckEngine.Instance.ApplyTheme(this.Deck, {
       OrganizationName: this.BrandSeedOrgName,
       PrimaryColor: this.BrandSeedPrimaryColor,
@@ -7887,6 +9868,8 @@ export class SlideDeckArtifactViewerComponent
         },
       };
     }
+    this.SelectedBrandKitID = this.Deck.Theme.BrandKitID ?? '';
+    this.BrandKitApplyError = '';
     this.session?.UpdateDeckMeta(this.Deck);
     this.syncRawDeckJson();
     this.cdr.markForCheck();
@@ -7896,7 +9879,7 @@ export class SlideDeckArtifactViewerComponent
    * Converts the Markdown Document in `MarkdownConversionDraft` into a structured `SlideDeckSpec` (`§ 5.2`).
    */
   public ConvertDraftMarkdownToDeck(): void {
-    if (!this.IsEditable) {
+    if (this.Composing || !this.IsEditable) {
       return;
     }
     const lockViolation = this.findDeckLockViolation(this.Deck, null);
@@ -7917,57 +9900,63 @@ export class SlideDeckArtifactViewerComponent
     const serialized = SlideDeckEngine.Instance.SerializeDeckSpec(this.Deck);
     this.session?.SetContent(serialized);
     this.syncRawDeckJson();
-    void this.executeAllLiveBlocksInDeck(this.Deck);
+    this.primeVisibleSlides();
     this.refreshDriftSummariesForActiveSlide();
     this.cdr.markForCheck();
+  }
+
+  private collectExportVerificationContext(deck: SlideDeckSpec) {
+    const host = this.artifactVersion?.ArtifactID?.trim() || undefined;
+    const verified = new Set<string>();
+    const keys = new Set<string>();
+    const denied = new Set<string>();
+    for (const slide of deck.Slides) for (const region of slide.Regions) {
+      for (const block of GetSlideRegionBlocks(region)) {
+        const id = SlideBlockOccurrenceKey(slide, region, block);
+        const result = this.currentResult(block, region.RegionID, slide.SlideID);
+        if (!this.CanDisplay || this.deniedResult(result) ||
+            this.GetBlockPreVerifiedSnapshot(block, region.RegionID, slide.SlideID)?.Verified === false) {
+          denied.add(id);
+        } else if (block.Mode === 'Frozen') {
+          if (!this.IsSnapshotVerified(block, region.RegionID, slide.SlideID)) denied.add(id);
+          else if (host) keys.add(BuildFrozenSnapshotCacheKey(block, host));
+          else verified.add(id);
+        }
+      }
+    }
+    return { HostArtifactId: host, VerifiedBlockIds: verified, VerifiedSnapshotKeys: keys, DeniedBlockIds: denied };
+  }
+
+  private requireExportAccess(): void {
+    if (!this.CanDisplay || this.isComponentDestroyed) throw new Error('Read access is required to export this presentation.');
+    this.reconcileSources();
   }
 
   /**
    * Exports the presentation as an OpenXML `.pptx` file, freezing live MJ blocks (`Accept #2`)
    * and emitting editable `<p:sp>` text shapes, `<a:tbl>` tables, and speaker notes (`Accept #5`).
    */
-  public OnExportPptx(): PptxExportPackage {
+  public OnExportPptx(): SlideDeckPptxPackage {
+    this.requireExportAccess();
     const deckToExport = this.PresentationFrozenDeck ?? this.Deck;
-    const verifiedBlockIds = new Set<string>();
-    for (const slide of deckToExport.Slides) {
-      for (const region of slide.Regions) {
-        const block = SlideDeckEngine.Instance.ExtractRegionBlockSpec(region);
-        if (!block) {
-          continue;
-        }
-        const origSlide = this.Deck.Slides.find((s) => s.SlideID === slide.SlideID);
-        const origRegion = origSlide?.Regions.find((r) => r.RegionID === region.RegionID);
-        const origBlock = origRegion ? SlideDeckEngine.Instance.ExtractRegionBlockSpec(origRegion) : null;
-        const blockResult = this.blockResultsByBlockId.get(block.BlockID);
-        const isFreshlyFrozenLiveResult =
-          origBlock?.Mode !== 'Frozen' &&
-          blockResult?.Success === true &&
-          blockResult.Mode === 'Live' &&
-          blockResult.FrozenSnapshot?.SnapshotVerified !== false &&
-          blockResult.FrozenMetadata?.SnapshotVerified !== false;
-        const isVerified =
-          isFreshlyFrozenLiveResult ||
-          blockResult?.FrozenSnapshot?.SnapshotVerified === true ||
-          blockResult?.FrozenMetadata?.SnapshotVerified === true ||
-          this.IsSnapshotVerified(block, region.RegionID, slide.SlideID);
-        if (isVerified) {
-          verifiedBlockIds.add(block.BlockID);
-          if (region.RegionID) {
-            verifiedBlockIds.add(region.RegionID);
-            if (slide.SlideID) {
-              verifiedBlockIds.add(`${slide.SlideID}:${region.RegionID}`);
-            }
-          }
-        }
-      }
-    }
+    const verification = this.collectExportVerificationContext(deckToExport);
     const fileName = `${(deckToExport.Title || 'presentation').toLowerCase().replace(/[^a-z0-9]+/g, '-')}.pptx`;
+    const exportViewer = this.getSafeCurrentUser();
+    const exportProvider = this.getSafeProvider();
     const pkg = this.exportService.DownloadPptxFile(
       deckToExport,
       this.blockResultsByBlockId,
       fileName,
       this.getCurrentUserSummary(),
-      { VerifiedBlockIds: verifiedBlockIds },
+      {
+        DeniedBlockIds: verification.DeniedBlockIds,
+        VerifiedBlockIds: verification.VerifiedBlockIds,
+        VerifiedSnapshotKeys: verification.VerifiedSnapshotKeys,
+        HostArtifactID: verification.HostArtifactId ?? null,
+        CollaborationService: this.collabService,
+        ContextUser: exportViewer,
+        Provider: exportProvider,
+      },
     );
     this.LastExportedPptxPackage = pkg;
     this.LastExportedPptxSummary = {
@@ -7979,36 +9968,198 @@ export class SlideDeckArtifactViewerComponent
     return pkg;
   }
 
-  public OnExportPdf(): string {
+  private needsRemoteAssets(deck: SlideDeckSpec | undefined | null): boolean {
+    if (!deck) {
+      return false;
+    }
+    const remote = (url?: string | null) => /^https?:/i.test(SlideDeckEngine.Instance.SanitizeImageUrl(url) ?? '');
+    if (remote(deck.Theme?.LogoVariants?.ForLightSurface) || remote(deck.Theme?.LogoVariants?.ForDarkSurface) ||
+        deck.Slides.some(slide => slide.Regions.some(region => remote(region.ImageUrl)))) return true;
+    if (HasValidPngDataUri(deck.Theme?.LogoDataUri)) {
+      return false;
+    }
+    const sanitizedLogoUrl = SlideDeckEngine.Instance.SanitizeImageUrl(deck.Master?.LogoUrl);
+    return Boolean(sanitizedLogoUrl && !sanitizedLogoUrl.toLowerCase().startsWith('data:'));
+  }
+
+  /**
+   * Exports the presentation as an OpenXML `.pptx` file asynchronously, fetching and embedding
+   * approved slide images, the master logo and both surface-specific brand marks.
+   * Coalesces concurrent clicks so duplicate downloads are prevented.
+   */
+  public OnExportPptxAsync(): Promise<SlideDeckPptxPackage> {
+    this.requireExportAccess();
+    const scope = this.SceneScope;
+    if (this.inFlightPptxExport) {
+      return this.inFlightPptxExport;
+    }
+    this.IsExportingPptx = true;
+    this.cdr.markForCheck();
+    const task = (async (): Promise<SlideDeckPptxPackage> => {
+      try {
+        const deckToExport = this.PresentationFrozenDeck ?? this.Deck;
+        const verification = this.collectExportVerificationContext(deckToExport);
+        const fileName = `${(deckToExport.Title || 'presentation').toLowerCase().replace(/[^a-z0-9]+/g, '-')}.pptx`;
+        const exportViewer = this.getSafeCurrentUser();
+        const exportProvider = this.getSafeProvider();
+        const pkg = await this.exportService.DownloadPptxFileAsync(
+          deckToExport,
+          this.blockResultsByBlockId,
+          fileName,
+          this.getCurrentUserSummary(),
+          {
+            OnWarning: message => { this.StatusBannerMessage = message; },
+            BeforeDownload: () => this.CanDisplay && !this.isComponentDestroyed && this.SceneScope === scope,
+            DeniedBlockIds: verification.DeniedBlockIds,
+            VerifiedBlockIds: verification.VerifiedBlockIds,
+            VerifiedSnapshotKeys: verification.VerifiedSnapshotKeys,
+            HostArtifactID: verification.HostArtifactId ?? null,
+            CollaborationService: this.collabService,
+            ContextUser: exportViewer,
+            Provider: exportProvider,
+          },
+        );
+        if (!this.isComponentDestroyed) {
+          this.LastExportedPptxPackage = pkg;
+          this.LastExportedPptxSummary = {
+            SlideCount: pkg.SlideCount,
+            FrozenBlockCount: pkg.FrozenBlockCount,
+            ByteLength: pkg.Bytes.byteLength,
+          };
+          this.cdr.markForCheck();
+        }
+        return pkg;
+      } catch (err) {
+        if (!this.isComponentDestroyed) {
+          this.StatusBannerMessage =
+            err instanceof Error ? `PowerPoint export failed: ${err.message}` : 'PowerPoint export failed.';
+          this.cdr.markForCheck();
+        }
+        throw err;
+      } finally {
+        this.inFlightPptxExport = null;
+        this.IsExportingPptx = false;
+        if (!this.isComponentDestroyed) {
+          this.cdr.markForCheck();
+        }
+      }
+    })();
+    this.inFlightPptxExport = task;
+    return task;
+  }
+
+  /**
+   * Exports the presentation as a self-contained single-file offline HTML5 presentation (`.html`)
+   * with zero external dependencies, frozen viewer-scoped data snapshots, Brand Kit styling,
+   * and base64-inlined brand logos and slide images. Coalesces concurrent clicks.
+   */
+  public OnExportOfflineHtml(): Promise<StandaloneHtmlExportPackage> {
+    this.requireExportAccess();
+    const scope = this.SceneScope;
+    if (this.inFlightOfflineHtmlExport) {
+      return this.inFlightOfflineHtmlExport;
+    }
+    this.IsExportingOfflineHtml = true;
+    this.cdr.markForCheck();
+    const task = (async (): Promise<StandaloneHtmlExportPackage> => {
+      try {
+        const deckToExport = this.PresentationFrozenDeck ?? this.Deck;
+        const verification = this.collectExportVerificationContext(deckToExport);
+        const fileName = `${(deckToExport.Title || 'presentation').toLowerCase().replace(/[^a-z0-9]+/g, '-')}.html`;
+        const exportViewer = this.getSafeCurrentUser();
+        const exportProvider = this.getSafeProvider();
+        const pkg = await this.exportService.DownloadStandaloneHtmlAsync(
+          deckToExport,
+          this.blockResultsByBlockId,
+          fileName,
+          this.getCurrentUserSummary(),
+          {
+            IncludeSpeakerNotes: true,
+            StrictOffline: true,
+            AutoInlineExternalAssets: true,
+            BeforeDownload: () => this.CanDisplay && !this.isComponentDestroyed && this.SceneScope === scope,
+            DeniedBlockIds: verification.DeniedBlockIds,
+            VerifiedBlockIds: verification.VerifiedBlockIds,
+            VerifiedSnapshotKeys: verification.VerifiedSnapshotKeys,
+            HostArtifactID: verification.HostArtifactId ?? null,
+            CollaborationService: this.collabService,
+            ContextUser: exportViewer,
+            Provider: exportProvider,
+          },
+        );
+        if (!this.isComponentDestroyed) {
+          this.LastExportedOfflineHtmlSummary = {
+            SlideCount: pkg.SlideCount,
+            FrozenBlockCount: pkg.FrozenBlockCount,
+            EmbeddedImageCount: pkg.EmbeddedImageCount,
+            BrandKitApplied: pkg.BrandKitApplied,
+            ByteLength: new TextEncoder().encode(pkg.Html).byteLength,
+          };
+          this.cdr.markForCheck();
+        }
+        return pkg;
+      } catch (err) {
+        if (!this.isComponentDestroyed) {
+          this.StatusBannerMessage =
+            err instanceof Error ? `Offline HTML export failed: ${err.message}` : 'Offline HTML export failed.';
+          this.cdr.markForCheck();
+        }
+        throw err;
+      } finally {
+        this.inFlightOfflineHtmlExport = null;
+        this.IsExportingOfflineHtml = false;
+        if (!this.isComponentDestroyed) {
+          this.cdr.markForCheck();
+        }
+      }
+    })();
+    this.inFlightOfflineHtmlExport = task;
+    return task;
+  }
+
+  public OnExportPdf(includeSpeakerNotes = false): string {
+    this.requireExportAccess();
     const deckToExport = this.PresentationFrozenDeck ?? this.Deck;
+    const verification = this.collectExportVerificationContext(deckToExport);
     return this.exportService.ExportPrintablePdf(
       deckToExport,
       this.blockResultsByBlockId,
-      true,
+      includeSpeakerNotes,
       this.getCurrentUserSummary(),
+      {
+        OnReadinessOutcome: outcome => {
+          if (this.isComponentDestroyed || outcome === 'ready') return;
+          const reason = outcome === 'timeout' ? 'Assets took too long to load' : 'An image or font failed to load';
+          this.StatusBannerMessage = `PDF export stopped. ${reason}. Check asset access and retry Export PDF.`;
+          this.cdr.markForCheck();
+        },
+        IncludeSpeakerNotes: includeSpeakerNotes,
+        HostArtifactID: verification.HostArtifactId,
+        DeniedBlockIds: verification.DeniedBlockIds,
+        VerifiedBlockIds: verification.VerifiedBlockIds,
+        VerifiedSnapshotKeys: verification.VerifiedSnapshotKeys,
+        ContextUser: this.getSafeCurrentUser(),
+        Provider: this.getSafeProvider(),
+      },
     );
   }
 
   protected override resolveCaptureRootElement(): HTMLElement | null {
-    const el = this.captureHostElementRef?.nativeElement;
-    if (!el) return null;
-    return (
-      el.querySelector<HTMLElement>('.mj-slide-canvas-stage') ??
-      el.querySelector<HTMLElement>('.mj-slides-center-stage') ??
-      el
-    );
+    return this.activeStageRef?.nativeElement ?? null;
   }
 
   public async OnSaveVersionCheckpoint(): Promise<void> {
-    if (!this.IsEditable || this.IsSavingVersion) {
+    if (this.isComponentDestroyed || this.Composing || !this.IsEditable || this.IsSavingVersion) {
       return;
     }
     this.flushPendingEdits();
     if (!this.HasUnsavedChanges) {
       return;
     }
+    const generation = this.sessionInitGeneration;
     this.IsSavingVersion = true;
     this.cdr.markForCheck();
+    let awaitingWsAck = false;
     try {
       const { Policy, CapturedThumbnailDataUrl } = await CaptureThumbnailForDriverIfAllowed(
         'SlideDeckArtifactViewerPlugin',
@@ -8016,14 +10167,18 @@ export class SlideDeckArtifactViewerComponent
         null,
         this.Provider,
       );
+      if (this.isComponentDestroyed || generation !== this.sessionInitGeneration || !this.IsEditable) {
+        return;
+      }
       const sentOverWs = this.session?.RequestSaveVersion(CapturedThumbnailDataUrl) ?? false;
       if (sentOverWs) {
+        awaitingWsAck = true;
         if (this.pendingVersionSaveTimer) {
           clearTimeout(this.pendingVersionSaveTimer);
         }
         this.pendingVersionSaveTimer = setTimeout(() => {
           this.pendingVersionSaveTimer = null;
-          if (this.IsSavingVersion) {
+          if (!this.isComponentDestroyed && generation === this.sessionInitGeneration && this.IsSavingVersion) {
             this.IsSavingVersion = false;
             this.StatusBannerMessage = 'Save checkpoint timed out waiting for server acknowledgment.';
             this.cdr.markForCheck();
@@ -8031,12 +10186,16 @@ export class SlideDeckArtifactViewerComponent
         }, 15000);
         return;
       }
-      await this.saveArtifactVersionViaProvider(CapturedThumbnailDataUrl, Policy);
-      this.IsSavingVersion = false;
-      this.cdr.markForCheck();
+      await this.saveArtifactVersionViaProvider(CapturedThumbnailDataUrl, Policy, generation);
     } catch (err) {
-      this.IsSavingVersion = false;
-      this.notifyError(err instanceof Error ? err.message : 'Failed to save presentation version.');
+      if (!this.isComponentDestroyed && generation === this.sessionInitGeneration) {
+        this.notifyError(err instanceof Error ? err.message : 'Failed to save presentation version.');
+      }
+    } finally {
+      if (!awaitingWsAck && !this.isComponentDestroyed && generation === this.sessionInitGeneration) {
+        this.IsSavingVersion = false;
+        this.cdr.markForCheck();
+      }
     }
   }
 
@@ -8067,28 +10226,16 @@ export class SlideDeckArtifactViewerComponent
   }
 
   public ApplyRawJsonSource(): boolean {
-    if (!this.IsEditable) {
+    if (this.Composing || !this.IsEditable) {
       return false;
     }
-    let parsedRaw: { Slides?: SlideSpec[] } | null = null;
-    try {
-      const parsedValue = JSON.parse(this.RawDeckJsonText) as { Slides?: SlideSpec[] } | null;
-      if (!parsedValue || typeof parsedValue !== 'object' || Array.isArray(parsedValue) || !Array.isArray(parsedValue.Slides)) {
-        this.RawJsonErrorMessage = 'Invalid SlideDeck JSON schema: root must be an object with a "Slides" array.';
-        this.StatusBannerMessage = this.RawJsonErrorMessage;
-        this.cdr.markForCheck();
-        return false;
-      }
-      parsedRaw = parsedValue;
-    } catch (err) {
-      const detail = err instanceof Error ? err.message : 'Malformed JSON';
-      this.RawJsonErrorMessage = `Invalid JSON syntax: ${detail}`;
+    const validation = ValidateSlideDeckJsonInput(this.RawDeckJsonText);
+    if (!validation.Valid) {
+      this.RawJsonErrorMessage = validation.Errors[0] === 'Invalid JSON'
+        ? 'Invalid JSON syntax. Check the source and try again.'
+        : 'Invalid SlideDeck JSON schema: ' + validation.Errors.join('. ');
       this.StatusBannerMessage = this.RawJsonErrorMessage;
       this.cdr.markForCheck();
-      return false;
-    }
-
-    if (!parsedRaw) {
       return false;
     }
     const candidateDeck = SlideDeckEngine.Instance.ParseDeckSpec(
@@ -8115,25 +10262,36 @@ export class SlideDeckArtifactViewerComponent
     const serialized = SlideDeckEngine.Instance.SerializeDeckSpec(this.Deck);
     this.RawDeckJsonText = serialized;
     this.session?.SetContent(serialized);
-    void this.executeAllLiveBlocksInDeck(this.Deck);
+    this.primeVisibleSlides();
     this.refreshDriftSummariesForActiveSlide();
     this.cdr.markForCheck();
     return true;
   }
 
+  /** Validate the complete proposal before changing selection, local state or shared order. */
+  private canApplyStructure(proposed: SlideDeckSpec): boolean {
+    if (this.Composing || !this.IsEditable) return false;
+    const violation = this.findDeckLockViolation(this.Deck, proposed);
+    if (!violation) return true;
+    this.StatusBannerMessage = violation;
+    this.cdr.markForCheck();
+    return false;
+  }
+
   private findDeckLockViolation(existingDeck: SlideDeckSpec, nextDeck: SlideDeckSpec | null): string | null {
     const userId = this.getSafeCurrentUser()?.ID ?? null;
     const ownerId = this.resolveArtifactOwnerUserId(userId);
-    for (const slide of existingDeck.Slides) {
-      const nextSlide = nextDeck?.Slides.find((s) => s.SlideID === slide.SlideID) ?? null;
+    const nextSlides = new Map(nextDeck?.Slides.map(slide => [slide.SlideID, slide]));
+    for (const [index, slide] of existingDeck.Slides.entries()) {
+      const nextSlide = nextSlides.get(slide.SlideID);
       const slideCheck = SlideDeckEngine.Instance.CanActorEditSlide(slide, userId, ownerId, this.IsEditable);
       if (!slideCheck.Allowed) {
-        if (!nextSlide || JSON.stringify(slide) !== JSON.stringify(nextSlide)) {
+        if (!nextSlide || nextDeck?.Slides[index] !== nextSlide || JSON.stringify(slide) !== JSON.stringify(nextSlide)) {
           return slideCheck.Reason || `Slide ${slide.SlideNumber} (${slide.Title}) is locked.`;
         }
         continue;
       }
-      for (const region of slide.Regions) {
+      for (const [regionIndex, region] of slide.Regions.entries()) {
         const regCheck = SlideDeckEngine.Instance.CanActorEditRegion(
           slide,
           region,
@@ -8142,7 +10300,7 @@ export class SlideDeckArtifactViewerComponent
           this.IsEditable,
         );
         if (!regCheck.Allowed) {
-          const nextRegion = nextSlide?.Regions.find((r) => r.RegionID === region.RegionID) ?? null;
+          const nextRegion = nextSlide?.Regions[regionIndex];
           if (!nextRegion || JSON.stringify(region) !== JSON.stringify(nextRegion)) {
             return regCheck.Reason || `Region "${region.Label}" on Slide ${slide.SlideNumber} is locked.`;
           }
@@ -8158,19 +10316,229 @@ export class SlideDeckArtifactViewerComponent
     this.PendingAnchorLabel = `Slide ${this.ActiveSlide.SlideNumber} · ${label}`;
     this.RightDrawerTab = 'comments';
     this.cdr.markForCheck();
+    setTimeout(() => {
+      if (typeof this.slideNewCommentComposer?.Focus === 'function') {
+        this.slideNewCommentComposer.Focus();
+        return;
+      }
+      if (typeof document !== 'undefined') {
+        const input = document.getElementById('slide-new-comment-input') as HTMLTextAreaElement | null;
+        input?.focus();
+      }
+    }, 0);
+  }
+
+  /**
+   * Toggles between inline WYSIWYG Suggesting View and Clean Preview on the 16:9 canvas stage.
+   */
+  public ToggleInlineRedlines(): void {
+    this.ShowInlineRedlines = !this.ShowInlineRedlines;
+    this.cdr.markForCheck();
+  }
+
+  /**
+   * Returns the pending title suggestion for a slide, if any.
+   */
+  public GetPendingTitleSuggestion(slideId: string): SlideDeckSuggestion | null {
+    if (!slideId) {
+      return null;
+    }
+    return (
+      this.SharedSuggestions.find(
+        (s) => s.Status === 'Pending' && s.Field === 'slide-title' && s.SlideID === slideId,
+      ) ?? null
+    );
+  }
+
+  /**
+   * Returns all pending region-markdown suggestions targeting the given slide region.
+   */
+  public GetPendingRegionSuggestions(slideId: string, regionId: string): SlideDeckSuggestion[] {
+    if (!slideId || !regionId) {
+      return [];
+    }
+    return this.SharedSuggestions.filter(
+      (s) =>
+        s.Status === 'Pending' &&
+        s.Field === 'region-markdown' &&
+        s.SlideID === slideId &&
+        s.RegionID === regionId,
+    );
+  }
+
+  /**
+   * Returns whether inline redline highlighting should be rendered on the given slide region.
+   */
+  public HasPendingInlineRedlineOnRegion(slideId: string, regionId: string): boolean {
+    return this.ShowInlineRedlines && this.GetPendingRegionSuggestions(slideId, regionId).length > 0;
+  }
+
+  /**
+   * Computes (and caches per sync cycle) a word-level diff for a slide suggestion.
+   */
+  public GetSuggestionWordDiff(sug: SlideDeckSuggestion): DocumentWordDiffResult {
+    const cacheKey = `${sug.SuggestionID}::${sug.OriginalText}::${sug.SuggestedText}`;
+    const cached = this.wordDiffCache.get(cacheKey);
+    if (cached) {
+      return cached;
+    }
+    const diff = this.collabService.ComputeWordLevelDiff(
+      sug.OriginalText ?? '',
+      sug.SuggestedText ?? '',
+    );
+    this.wordDiffCache.set(cacheKey, diff);
+    return diff;
+  }
+
+  /**
+   * Computes surrounding unchanged context around a slice suggestion inside a region's Markdown content.
+   */
+  public GetRegionRedlineSegments(
+    markdownContent: string,
+    sug: SlideDeckSuggestion,
+  ): { Before: string; After: string; Diff: DocumentWordDiffResult } {
+    const content = markdownContent ?? '';
+    const original = sug.OriginalText ?? '';
+    const diff = this.GetSuggestionWordDiff(sug);
+    if (original && content.includes(original) && original !== content) {
+      const idx = content.indexOf(original);
+      return {
+        Before: content.slice(0, idx),
+        After: content.slice(idx + original.length),
+        Diff: diff,
+      };
+    }
+    return { Before: '', After: '', Diff: diff };
+  }
+
+  /**
+   * Opens the lightweight inline suggestion composer on an editable slide region so humans can propose edits.
+   */
+  public OpenSuggestEditForRegion(slideId: string, regionId: string, currentText: string): void {
+    const slide = this.Deck.Slides.find((s) => s.SlideID === slideId);
+    const region = slide?.Regions.find((r) => r.RegionID === regionId);
+    this.SuggestEditTarget = {
+      SlideID: slideId,
+      RegionID: regionId,
+      Label: region?.Label ?? 'Region',
+      OriginalText: currentText ?? '',
+    };
+    this.SuggestEditDraftText = currentText ?? '';
+    this.SuggestEditRationale = '';
+    this.FocusedRegionID = regionId;
+    this.cdr.markForCheck();
+  }
+
+  /**
+   * Cancels the active inline region suggestion composer.
+   */
+  public CancelSuggestEdit(): void {
+    this.SuggestEditTarget = null;
+    this.SuggestEditDraftText = '';
+    this.SuggestEditRationale = '';
+    this.cdr.markForCheck();
+  }
+
+  /**
+   * Persists a human-authored region suggestion so it renders inline on the 16:9 stage and in the margin rail.
+   */
+  public SubmitSuggestEditForRegion(): void {
+    const target = this.SuggestEditTarget;
+    const proposed = this.SuggestEditDraftText.trim();
+    if (!target || !proposed || !this.CanComment) {
+      return;
+    }
+    const user = this.getCurrentUserSummary();
+    const targetSlide = this.Deck.Slides.find((s) => s.SlideID === target.SlideID);
+    const newSuggestion: SlideDeckSuggestion = {
+      SuggestionID: `sug-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+      SlideID: target.SlideID,
+      SlideNumber: targetSlide?.SlideNumber,
+      RegionID: target.RegionID,
+      Field: 'region-markdown',
+      AuthorID: user.ID,
+      AuthorName: user.Name,
+      OriginalText: target.OriginalText,
+      SuggestedText: proposed,
+      Rationale: this.SuggestEditRationale.trim() || undefined,
+      Status: 'Pending',
+      CreatedAt: new Date().toISOString(),
+    };
+    this.persistSlideSuggestion(newSuggestion, targetSlide?.SlideNumber);
+    this.SuggestEditTarget = null;
+    this.SuggestEditDraftText = '';
+    this.SuggestEditRationale = '';
+    this.ShowInlineRedlines = true;
+    this.StatusBannerMessage = `Proposed edit on Slide ${targetSlide?.SlideNumber ?? ''} · ${target.Label}.`;
+    this.cdr.markForCheck();
+  }
+
+  /**
+   * Returns active in-flight `@Agent` execution metadata for the given conversation thread, if any.
+   */
+  public GetActiveAgentForThread(
+    conversationId: string,
+  ): { AgentName: string; StatusMessage: string; SessionID: string } | null {
+    return this.activeAgentByConversation.get(conversationId) ?? null;
+  }
+
+  /**
+   * Formats a compact relative timestamp for anchored comment & suggestion cards.
+   */
+  public FormatCommentTimestamp(iso: string | null | undefined): string {
+    if (!iso) {
+      return '';
+    }
+    const ts = Date.parse(iso);
+    if (Number.isNaN(ts)) {
+      return '';
+    }
+    const deltaSec = Math.max(0, Math.floor((Date.now() - ts) / 1000));
+    if (deltaSec < 60) {
+      return 'now';
+    }
+    const deltaMin = Math.floor(deltaSec / 60);
+    if (deltaMin < 60) {
+      return `${deltaMin}m`;
+    }
+    const deltaHr = Math.floor(deltaMin / 60);
+    if (deltaHr < 24) {
+      return `${deltaHr}h`;
+    }
+    return `${Math.floor(deltaHr / 24)}d`;
+  }
+
+  /**
+   * Formats a human-friendly `Slide N · Region` anchor badge label for a suggestion card.
+   */
+  public FormatSuggestionAnchorLabel(sug: SlideDeckSuggestion): string {
+    const slide = this.Deck.Slides.find((s) => s.SlideID === sug.SlideID);
+    const slideNum = slide?.SlideNumber ?? sug.SlideNumber;
+    const prefix = slideNum !== undefined ? `Slide ${slideNum}` : 'Slide';
+    if (sug.Field === 'slide-title') {
+      return `${prefix} · Title`;
+    }
+    if (sug.Field === 'slide-subtitle') {
+      return `${prefix} · Subtitle`;
+    }
+    const region = slide?.Regions.find((r) => r.RegionID === sug.RegionID);
+    return `${prefix} · ${region?.Label ?? sug.RegionID ?? 'Region'}`;
   }
 
   /**
    * Posts an anchored `SlideRegion` comment (`AnchorType = 'SlideRegion'`, `AnchorKey = '<SlideID>:<RegionID>'`),
-   * persisting only the user's real `Role = 'User'` comment to the server.
+   * persisting the user's real `Role = 'User'` comment and dispatching ONLY structured `@Agent` mentions
+   * (never `@User` mentions) via fire-and-forget `InvokeAgentInCommentThread`.
    */
-  public async SubmitSlideRegionComment(): Promise<void> {
-    const trimmed = this.NewCommentDraft.trim();
-    if (!trimmed || !this.CanComment) {
+  public async SubmitSlideRegionComment(event?: CommentComposerSubmitEvent): Promise<void> {
+    const wireText = (event?.WireText ?? this.NewCommentDraft).trim();
+    if (!wireText || !this.CanComment) {
       return;
     }
     const user = this.getCurrentUserSummary();
-    const mentions = ExtractAnchoredCommentMentions(trimmed);
+    const extracted = ExtractCommentMentionsByType(wireText);
+    const agentMentions = event?.AgentMentions ?? extracted.AgentMentions;
+    const agentMode: CommentAgentMode = event?.AgentMode ?? 'suggest';
     const nowIso = new Date().toISOString();
 
     const newThread: DocumentAnchoredThread = {
@@ -8179,16 +10547,16 @@ export class SlideDeckArtifactViewerComponent
       AnchorLabel: this.PendingAnchorLabel,
       QuotedText: this.ActiveSlide.Title,
       Status: 'Open',
-      AgentMode: 'edit',
+      AgentMode: agentMode,
       CreatedAt: nowIso,
       Messages: [
         {
           DetailID: `msg-${Date.now()}-1`,
           UserName: user.Name,
           Role: 'User',
-          Message: trimmed,
+          Message: wireText,
           CreatedAt: nowIso,
-          Mentions: mentions,
+          Mentions: agentMentions.map((m) => m.Name),
         },
       ],
     };
@@ -8203,47 +10571,61 @@ export class SlideDeckArtifactViewerComponent
     this.AnchoredThreads = [newThread, ...this.AnchoredThreads];
     this.NewCommentDraft = '';
     this.cdr.markForCheck();
+
+    if (agentMentions.length > 0 && this.artifactVersion?.ArtifactID) {
+      await this.dispatchAgentMentionsForThread(newThread, agentMentions, wireText, agentMode);
+    }
   }
 
   public async ToggleResolveSlideThread(thread: DocumentAnchoredThread): Promise<void> {
     const previousStatus = thread.Status;
     thread.Status = thread.Status === 'Open' ? 'Resolved' : 'Open';
+    this.AnchoredThreads = [...this.threads];
     const ok = await this.persistThreadStatusUpdateIfPossible(thread);
     if (!ok) {
       thread.Status = previousStatus;
+      this.AnchoredThreads = [...this.threads];
     }
     this.cdr.markForCheck();
   }
 
   public get FilteredAnchoredThreads(): DocumentAnchoredThread[] {
-    if (this.CommentFilterScope === 'deck') {
-      return this.AnchoredThreads;
-    }
     const activeSlideId = this.ActiveSlide?.SlideID ?? this.ActiveSlideID;
     return this.AnchoredThreads.filter((t) => {
-      const parsed = this.parseSlideRegionAnchorKey(t.AnchorKey);
-      return parsed.SlideID === activeSlideId;
+      if (this.CommentFilterScope === 'slide') {
+        const parsed = this.parseSlideRegionAnchorKey(t.AnchorKey);
+        if (parsed.SlideID !== activeSlideId) {
+          return false;
+        }
+      }
+      if (this.CommentStatusFilter === 'open') {
+        return t.Status === 'Open';
+      }
+      if (this.CommentStatusFilter === 'resolved') {
+        return t.Status === 'Resolved';
+      }
+      return true;
     });
   }
 
   public get FilteredSlideSuggestions(): SlideDeckSuggestion[] {
-    if (this.CommentFilterScope === 'deck') {
-      return this.SharedSuggestions;
-    }
     const activeSlideId = this.ActiveSlide?.SlideID ?? this.ActiveSlideID;
-    return this.SharedSuggestions.filter((s) => s.SlideID === activeSlideId);
+    return this.SharedSuggestions.filter((s) => {
+      if (this.CommentFilterScope === 'slide' && s.SlideID !== activeSlideId) {
+        return false;
+      }
+      if (this.CommentStatusFilter === 'open') {
+        return s.Status === 'Pending';
+      }
+      if (this.CommentStatusFilter === 'resolved') {
+        return s.Status !== 'Pending';
+      }
+      return true;
+    });
   }
 
-  public GetSlideOpenCommentCount(slideId: string): number {
-    return this.AnchoredThreads.filter((t) => {
-      if (t.Status !== 'Open') return false;
-      return this.parseSlideRegionAnchorKey(t.AnchorKey).SlideID === slideId;
-    }).length;
-  }
-
-  public GetSlidePendingSuggestionCount(slideId: string): number {
-    return this.SharedSuggestions.filter((s) => s.Status === 'Pending' && s.SlideID === slideId).length;
-  }
+  public GetSlideOpenCommentCount(slideId: string): number { return this.commentCounts.get(slideId) ?? 0; }
+  public GetSlidePendingSuggestionCount(slideId: string): number { return this.suggestionCounts.get(slideId) ?? 0; }
 
   public GetRegionOpenCommentCount(slideId: string, regionId: string): number {
     return this.AnchoredThreads.filter((t) => {
@@ -8279,21 +10661,26 @@ export class SlideDeckArtifactViewerComponent
     this.threadReplyDrafts.set(conversationId, value);
   }
 
-  public async SubmitReplyToAnchoredSlideThread(thread: DocumentAnchoredThread): Promise<void> {
-    const trimmed = (this.threadReplyDrafts.get(thread.ConversationID) ?? '').trim();
-    if (!trimmed || !this.CanComment) {
+  public async SubmitReplyToAnchoredSlideThread(
+    thread: DocumentAnchoredThread,
+    event?: CommentComposerSubmitEvent,
+  ): Promise<void> {
+    const wireText = (event?.WireText ?? this.threadReplyDrafts.get(thread.ConversationID) ?? '').trim();
+    if (!wireText || !this.CanComment) {
       return;
     }
     const user = this.getCurrentUserSummary();
-    const mentions = ExtractAnchoredCommentMentions(trimmed);
+    const extracted = ExtractCommentMentionsByType(wireText);
+    const agentMentions = event?.AgentMentions ?? extracted.AgentMentions;
+    const agentMode: CommentAgentMode = event?.AgentMode ?? thread.AgentMode ?? 'suggest';
     const nowIso = new Date().toISOString();
     const replyMsg = {
       DetailID: `msg-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
       UserName: user.Name,
       Role: 'User' as const,
-      Message: trimmed,
+      Message: wireText,
       CreatedAt: nowIso,
-      Mentions: mentions,
+      Mentions: agentMentions.map((m) => m.Name),
     };
 
     const artifactId = this.artifactVersion?.ArtifactID;
@@ -8308,7 +10695,7 @@ export class SlideDeckArtifactViewerComponent
         detail.NewRecord();
         detail.ConversationID = thread.ConversationID;
         detail.UserID = currentUser.ID;
-        detail.Message = trimmed;
+        detail.Message = wireText;
         detail.Role = 'User';
         const saved = await detail.Save();
         if (!saved) {
@@ -8330,62 +10717,215 @@ export class SlideDeckArtifactViewerComponent
     this.threadReplyDrafts.delete(thread.ConversationID);
     this.cdr.markForCheck();
 
-    if (mentions.length > 0 && artifactId && provider) {
-      const agentHandle = mentions[0];
-      const agentMode = thread.AgentMode ?? 'edit';
-      const mentionRes = await this.collabService.ExecuteAnchoredCommentAgentMention(
-        artifactId,
-        agentHandle,
-        agentMode,
-        trimmed,
-        thread.QuotedText,
-        provider,
-        thread.ConversationID,
-      );
-      if (this.isComponentDestroyed) {
-        return;
-      }
-      if (mentionRes.Success) {
-        if (mentionRes.ReplyBody) {
-          thread.Messages = [
-            ...thread.Messages,
-            {
-              DetailID: `msg-agent-${Date.now()}`,
-              UserName: agentHandle,
-              Role: 'Agent',
-              Message: mentionRes.ReplyBody,
-              CreatedAt: new Date().toISOString(),
-              Mentions: [],
-            },
-          ];
-        }
-        if (mentionRes.UpdatedContent && this.IsEditable) {
-          const nextDeck = SlideDeckEngine.Instance.ParseDeckSpec(
-            mentionRes.UpdatedContent,
-            this.Deck.Title,
-            this.Deck.DeckID,
-          );
-          const lockViolation = this.findDeckLockViolation(this.Deck, nextDeck);
-          if (!lockViolation) {
-            this.Deck = nextDeck;
-            const serialized = SlideDeckEngine.Instance.SerializeDeckSpec(this.Deck);
-            this.session?.SetContent(serialized);
-            this.syncRawDeckJson();
-            void this.executeAllLiveBlocksInDeck(this.Deck);
-            this.refreshDriftSummariesForActiveSlide();
-          } else {
-            this.StatusBannerMessage = lockViolation;
-          }
-        }
-      } else if (mentionRes.HandledByServer && mentionRes.ErrorMessage) {
-        this.notifyError(mentionRes.ErrorMessage);
-      }
-      this.cdr.markForCheck();
+    if (agentMentions.length > 0 && artifactId && provider) {
+      await this.dispatchAgentMentionsForThread(thread, agentMentions, wireText, agentMode);
     }
   }
 
+  private async dispatchAgentMentionsForThread(
+    thread: DocumentAnchoredThread,
+    agentMentions: ReadonlyArray<CommentMentionItem>,
+    commentBody: string,
+    agentMode: CommentAgentMode,
+  ): Promise<void> {
+    const artifactId = this.artifactVersion?.ArtifactID;
+    const provider = this.getSafeProvider();
+    if (!artifactId || !provider || !IsValidUUID(thread.ConversationID)) {
+      return;
+    }
+    const primaryAgent = agentMentions[0];
+    if (!primaryAgent) {
+      return;
+    }
+
+    const agentDisplayName = primaryAgent.Name || 'AI Agent';
+    this.activeAgentByConversation.set(thread.ConversationID, {
+      AgentName: agentDisplayName,
+      StatusMessage: `${agentDisplayName} is working…`,
+      SessionID: '',
+    });
+    this.cdr.markForCheck();
+
+    const result = await this.collabService.InvokeAgentInCommentThread(
+      {
+        ConversationID: thread.ConversationID,
+        CommentBody: commentBody,
+        AgentID: primaryAgent.ID || undefined,
+        AgentHandle: primaryAgent.Name || undefined,
+        AgentMode: agentMode,
+        LinkedEntityName: 'MJ: Artifacts',
+        LinkedRecordID: artifactId,
+        AnchorType: 'SlideRegion',
+        AnchorKey: thread.AnchorKey,
+        QuotedText: thread.QuotedText || undefined,
+      },
+      provider,
+    );
+
+    if (this.isComponentDestroyed) {
+      return;
+    }
+
+    if (!result.Success) {
+      this.activeAgentByConversation.delete(thread.ConversationID);
+      if (result.HandledByServer && result.ErrorMessage) {
+        this.notifyError(result.ErrorMessage);
+      }
+      this.cdr.markForCheck();
+      return;
+    }
+
+    if (!result.SessionID) {
+      this.activeAgentByConversation.delete(thread.ConversationID);
+      await this.refreshCommentsAndSuggestionsAfterAgent();
+      return;
+    }
+
+    this.activeAgentByConversation.set(thread.ConversationID, {
+      AgentName: result.AgentName || agentDisplayName,
+      StatusMessage: `${result.AgentName || agentDisplayName} is working…`,
+      SessionID: result.SessionID,
+    });
+    this.subscribeToCommentAgentRun(thread.ConversationID, result.SessionID, result.AgentName || agentDisplayName);
+    this.cdr.markForCheck();
+  }
+
+  private subscribeToCommentAgentRun(
+    conversationId: string,
+    sessionId: string,
+    agentName: string,
+  ): void {
+    this.clearAgentSubscription(conversationId);
+    const provider = this.getSafeProvider();
+    const teardown = SubscribeCommentAgentCompletion({
+      SessionID: sessionId,
+      Provider: provider,
+      OnProgress: (progress) => {
+        if (this.isComponentDestroyed) {
+          return;
+        }
+        this.activeAgentByConversation.set(conversationId, {
+          AgentName: progress.AgentName || agentName,
+          StatusMessage: progress.Message || `${progress.AgentName || agentName} is working…`,
+          SessionID: sessionId,
+        });
+        this.cdr.markForCheck();
+      },
+      OnComplete: (completion) => {
+        if (this.isComponentDestroyed) {
+          return;
+        }
+        this.agentSubscriptionCleanups.delete(conversationId);
+        this.activeAgentByConversation.delete(conversationId);
+        if (!completion.Success && completion.ErrorMessage) {
+          this.notifyError(completion.ErrorMessage);
+        }
+        void this.refreshCommentsAndSuggestionsAfterAgent();
+        this.cdr.markForCheck();
+      },
+    });
+    this.agentSubscriptionCleanups.set(conversationId, teardown);
+  }
+
+  private async refreshCommentsAndSuggestionsAfterAgent(): Promise<void> {
+    const artifactId = this.artifactVersion?.ArtifactID;
+    const provider = this.getSafeProvider();
+    const user = this.getSafeCurrentUser();
+    if (artifactId && provider && user) {
+      await this.hydrateAnchoredSlideThreadsFromServer(artifactId, user, provider);
+    }
+    this.syncSharedSuggestionsFromSession();
+    this.cdr.markForCheck();
+  }
+
+  private clearAgentSubscription(conversationId: string): void {
+    const teardown = this.agentSubscriptionCleanups.get(conversationId);
+    if (teardown) {
+      this.agentSubscriptionCleanups.delete(conversationId);
+      teardown();
+    }
+  }
+
+  private clearAllAgentSubscriptions(): void {
+    for (const teardown of this.agentSubscriptionCleanups.values()) {
+      teardown();
+    }
+    this.agentSubscriptionCleanups.clear();
+    this.activeAgentByConversation.clear();
+  }
+
+  private relaxFiltersForDeepLinkedThread(
+    targetThread: DocumentAnchoredThread | undefined,
+    targetSlideId: string | undefined,
+  ): void {
+    if (!targetThread) {
+      this.CommentFilterScope = 'deck';
+      this.CommentStatusFilter = 'all';
+      return;
+    }
+    if (targetThread.Status === 'Resolved' && this.CommentStatusFilter === 'open') {
+      this.CommentStatusFilter = 'all';
+    } else if (targetThread.Status === 'Open' && this.CommentStatusFilter === 'resolved') {
+      this.CommentStatusFilter = 'all';
+    }
+    const threadSlideId = this.parseSlideRegionAnchorKey(targetThread.AnchorKey).SlideID;
+    const activeSlideId = targetSlideId ?? this.ActiveSlide?.SlideID ?? this.ActiveSlideID;
+    if (this.CommentFilterScope === 'slide' && threadSlideId && !UUIDsEqual(threadSlideId, activeSlideId)) {
+      this.CommentFilterScope = 'deck';
+    }
+  }
+
+  private relaxFiltersForDeepLinkedSuggestion(
+    targetSuggestion: SlideDeckSuggestion | undefined,
+    targetSlideId: string | undefined,
+  ): void {
+    if (!targetSuggestion) {
+      this.CommentFilterScope = 'deck';
+      this.CommentStatusFilter = 'all';
+      return;
+    }
+    if (targetSuggestion.Status !== 'Pending' && this.CommentStatusFilter === 'open') {
+      this.CommentStatusFilter = 'all';
+    } else if (targetSuggestion.Status === 'Pending' && this.CommentStatusFilter === 'resolved') {
+      this.CommentStatusFilter = 'all';
+    }
+    const activeSlideId = targetSlideId ?? this.ActiveSlide?.SlideID ?? this.ActiveSlideID;
+    if (
+      this.CommentFilterScope === 'slide' &&
+      targetSuggestion.SlideID &&
+      !UUIDsEqual(targetSuggestion.SlideID, activeSlideId)
+    ) {
+      this.CommentFilterScope = 'deck';
+    }
+  }
+
+  private focusAndPulseThreadCard(conversationId: string): void {
+    this.FocusedThreadConversationID = conversationId;
+    if (this.focusedThreadPulseTimer) {
+      clearTimeout(this.focusedThreadPulseTimer);
+    }
+    this.focusedThreadPulseTimer = setTimeout(() => {
+      this.focusedThreadPulseTimer = null;
+      this.FocusedThreadConversationID = null;
+      this.cdr.markForCheck();
+    }, SlideDeckArtifactViewerComponent.THREAD_PULSE_DURATION_MS);
+    this.scrollElementIntoViewSoon(`[data-conversation-id="${conversationId}"]`);
+  }
+
+  private scrollElementIntoViewSoon(selector: string): void {
+    setTimeout(() => {
+      if (this.isComponentDestroyed) {
+        return;
+      }
+      const el = this.hostElRef?.nativeElement?.querySelector<HTMLElement>(selector);
+      if (el && typeof el.scrollIntoView === 'function') {
+        el.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+      }
+    }, 0);
+  }
+
   public AcceptSlideSuggestion(suggestion: SlideDeckSuggestion): void {
-    if (!this.IsEditable) {
+    if (this.Composing || !this.IsEditable) {
       return;
     }
     const targetSlide =
@@ -8537,6 +11077,7 @@ export class SlideDeckArtifactViewerComponent
     const parsedList = Array.from(byId.values()).sort((a, b) =>
       (a.CreatedAt || '').localeCompare(b.CreatedAt || ''),
     );
+    this.wordDiffCache.clear();
     this.SharedSuggestions = parsedList;
   }
 
@@ -8573,20 +11114,26 @@ export class SlideDeckArtifactViewerComponent
     return this.ActiveSlideDriftSummaries.some((d) => d.HasDrift);
   }
 
+  private frozenSlideBlocks(slide: SlideSpec) {
+    return slide.Regions.flatMap(region => GetSlideRegionBlocks(region)
+      .filter(block => block.Mode === 'Frozen' && !this.IsInlineOleArtifactBlock(block))
+      .map(block => ({ region, block })));
+  }
+
   private refreshDriftSummariesForActiveSlide(): void {
     const slide = this.DisplayedSlide ?? this.ActiveSlide;
-    if (!slide) {
+    if (!slide || !this.CanDisplay) {
       this.ActiveSlideDriftSummaries = [];
       return;
     }
     const summaries: SlideRegionDriftSummary[] = [];
-    for (const region of slide.Regions) {
-      const block = SlideDeckEngine.Instance.ExtractRegionBlockSpec(region);
-      if (!block || block.Mode !== 'Frozen' || !block.FrozenSnapshot || this.IsInlineOleArtifactBlock(block)) {
+    for (const { region, block } of this.frozenSlideBlocks(slide)) {
+      if (!block.FrozenSnapshot) {
         continue;
       }
-      const frozenRows = block.FrozenSnapshot.Rows ?? [];
-      const live = this.driftLiveResultsByBlockId.get(block.BlockID) ?? null;
+      const verified = this.IsSnapshotVerified(block, region.RegionID, slide.SlideID);
+      const frozenRows = verified ? this.projectFrozenSlideBlockForViewer(block).Rows : [];
+      const live = this.driftLiveResultsByBlockId.get(SlideBlockOccurrenceKey(slide, region, block)) ?? null;
       let liveRowCount: number | null = null;
       let added = 0;
       let removed = 0;
@@ -8617,7 +11164,7 @@ export class SlideDeckArtifactViewerComponent
       }
 
       const preVerified = this.GetBlockPreVerifiedSnapshot(block, region.RegionID, this.ActiveSlide.SlideID);
-      const signatureVerified = this.IsSnapshotVerified(block, region.RegionID, this.ActiveSlide.SlideID);
+      const signatureVerified = verified;
       summaries.push({
         RegionID: region.RegionID,
         BlockID: block.BlockID,
@@ -8643,6 +11190,8 @@ export class SlideDeckArtifactViewerComponent
   }
 
   public async CompareActiveSlideDriftWithLive(): Promise<void> {
+    if (!this.CanDisplay || this.isGuestSnapshotMode) return;
+    const scope = this.SceneScope;
     if (this.ShowDriftComparePopover && !this.IsCheckingSlideDrift) {
       const allEvaluated = this.ActiveSlideDriftSummaries.every(
         (d) => d.LiveRowCount !== null || Boolean(d.ErrorMessage),
@@ -8665,13 +11214,12 @@ export class SlideDeckArtifactViewerComponent
     this.cdr.markForCheck();
 
     try {
-      for (const region of slide.Regions) {
-        const block = SlideDeckEngine.Instance.ExtractRegionBlockSpec(region);
-        if (!block || block.Mode !== 'Frozen' || !block.FrozenSnapshot || this.IsInlineOleArtifactBlock(block)) {
+      for (const { region, block } of this.frozenSlideBlocks(slide)) {
+        if (!block.FrozenSnapshot) {
           continue;
         }
         if (!provider || !user) {
-          this.driftLiveResultsByBlockId.set(block.BlockID, {
+          this.driftLiveResultsByBlockId.set(SlideBlockOccurrenceKey(slide, region, block), {
             Success: false,
             BlockID: block.BlockID,
             Kind: block.Kind,
@@ -8688,7 +11236,8 @@ export class SlideDeckArtifactViewerComponent
           user,
           provider,
         );
-        this.driftLiveResultsByBlockId.set(block.BlockID, liveRes);
+        if (this.isComponentDestroyed || scope !== this.SceneScope || slide !== this.DisplayedSlide) return;
+        this.driftLiveResultsByBlockId.set(SlideBlockOccurrenceKey(slide, region, block), liveRes);
       }
     } catch (err) {
       LogError(err);
@@ -8703,14 +11252,11 @@ export class SlideDeckArtifactViewerComponent
     if (!this.IsEditable || !this.ActiveSlide) {
       return;
     }
-    for (const region of this.ActiveSlide.Regions) {
-      const block = SlideDeckEngine.Instance.ExtractRegionBlockSpec(region);
-      if (!block || block.Mode !== 'Frozen' || this.IsInlineOleArtifactBlock(block)) {
-        continue;
-      }
-      if (this.CanEditRegion(region)) {
-        await this.FreezeLiveBlock(region, { ...block, Mode: 'Live' });
-      }
+    const slideID = this.ActiveSlideID;
+    const scope = this.SceneScope;
+    for (const { region, block } of this.frozenSlideBlocks(this.ActiveSlide)) {
+      if (this.ActiveSlideID !== slideID || this.SceneScope !== scope || this.isComponentDestroyed) return;
+      if (this.CanEditRegion(region)) await this.FreezeLiveBlock(region, { ...block, Mode: 'Live' });
     }
     this.driftLiveResultsByBlockId.clear();
     this.refreshDriftSummariesForActiveSlide();
@@ -8721,14 +11267,8 @@ export class SlideDeckArtifactViewerComponent
     if (!this.IsEditable || !this.ActiveSlide) {
       return;
     }
-    for (const region of this.ActiveSlide.Regions) {
-      const block = SlideDeckEngine.Instance.ExtractRegionBlockSpec(region);
-      if (!block || block.Mode !== 'Frozen' || this.IsInlineOleArtifactBlock(block)) {
-        continue;
-      }
-      if (this.CanEditRegion(region)) {
-        this.UnfreezeSlideRegionBlock(region, block);
-      }
+    for (const { region, block } of this.frozenSlideBlocks(this.ActiveSlide)) {
+      if (this.CanEditRegion(region)) this.UnfreezeSlideRegionBlock(region, block);
     }
     this.ShowDriftComparePopover = false;
     this.refreshDriftSummariesForActiveSlide();
@@ -8739,217 +11279,12 @@ export class SlideDeckArtifactViewerComponent
     return SlideDeckEngine.Instance.SanitizeImageUrl(region.ImageUrl) ?? null;
   }
 
-  public ParseMarkdownTable(markdown: string): { Headers: string[]; Rows: string[][] } | null {
-    const lines = (markdown ?? '')
-      .split('\n')
-      .map((l) => l.trim())
-      .filter((l) => l.startsWith('|') && l.includes('|', 1));
-    if (lines.length < 2) {
-      return null;
-    }
-    const splitRow = (line: string): string[] =>
-      line
-        .replace(/^\|/, '')
-        .replace(/\|$/, '')
-        .split('|')
-        .map((c) => c.trim());
-
-    const headers = splitRow(lines[0]);
-    if (headers.length === 0) {
-      return null;
-    }
-    const rows: string[][] = [];
-    for (let i = 1; i < lines.length; i++) {
-      const cells = splitRow(lines[i]);
-      const isSeparator = cells.every((c) => /^:?-{2,}:?$/.test(c));
-      if (isSeparator) {
-        continue;
-      }
-      const normalizedRow = headers.map((_, idx) => cells[idx] ?? '');
-      rows.push(normalizedRow);
-    }
-    if (rows.length === 0) {
-      return null;
-    }
-    return { Headers: headers, Rows: rows };
-  }
-
   public IsChartDisplayBlock(block: DocumentBlockSpec): boolean {
     return Boolean(block.DisplayMode === 'chart' || block.ChartType || block.SheetChartID);
   }
 
-  public BuildStageChartModel(
-    block: DocumentBlockSpec,
-    displayData: { Columns: DocumentBlockColumn[]; Rows: DocumentBlockExecutionResult['Rows'] },
-  ): SlideStageChartModel | null {
-    if (!displayData || displayData.Columns.length === 0 || displayData.Rows.length === 0) {
-      return null;
-    }
-    const numericCols: DocumentBlockColumn[] = [];
-    let categoryCol: DocumentBlockColumn | null = null;
-    for (const col of displayData.Columns) {
-      const numericCount = displayData.Rows.filter((r) => {
-        const v = r[col.Name];
-        return typeof v === 'number' && Number.isFinite(v);
-      }).length;
-      if (numericCount > 0 && numericCount >= Math.ceil(displayData.Rows.length * 0.5)) {
-        numericCols.push(col);
-      } else if (!categoryCol) {
-        categoryCol = col;
-      }
-    }
-    if (numericCols.length === 0) {
-      return null;
-    }
-    const resolvedCatCol = categoryCol ?? displayData.Columns[0];
-    const seriesCols = numericCols.filter((c) => c.Name !== resolvedCatCol.Name || numericCols.length === 1);
-    if (seriesCols.length === 0) {
-      return null;
-    }
-
-    const palette = [
-      this.Deck.Theme.PrimaryColor || '#0F766E',
-      this.Deck.Theme.AccentColor || '#F59E0B',
-      '#2563EB',
-      '#10B981',
-      '#8B5CF6',
-      '#EC4899',
-    ];
-    const cappedRows = displayData.Rows.slice(0, 24);
-    const categories = cappedRows.map((r, idx) => {
-      const raw = r[resolvedCatCol.Name];
-      return raw !== null && raw !== undefined && String(raw).trim() !== ''
-        ? String(raw).slice(0, 18)
-        : `Item ${idx + 1}`;
-    });
-
-    const series = seriesCols.map((sc, sIdx) => ({
-      Name: sc.DisplayName || sc.Name,
-      Color: palette[sIdx % palette.length],
-      Values: cappedRows.map((r) => {
-        const v = r[sc.Name];
-        return typeof v === 'number' && Number.isFinite(v) ? v : 0;
-      }),
-    }));
-
-    const allValues = series.flatMap((s) => s.Values);
-    const maxValue = Math.max(1, ...allValues);
-    const chartType = block.ChartType ?? 'bar';
-
-    let pieSlices: SlideStageChartModel['PieSlices'];
-    if (chartType === 'pie' && series.length > 0) {
-      const vals = series[0].Values.map((v) => Math.max(0, v));
-      const total = vals.reduce((acc, v) => acc + v, 0);
-      if (total > 0) {
-        const cx = 180;
-        const cy = 86;
-        const r = 68;
-        let currentAngle = -Math.PI / 2;
-        pieSlices = [];
-        for (let i = 0; i < vals.length; i++) {
-          const val = vals[i];
-          if (val <= 0) continue;
-          const pct = (val / total) * 100;
-          const angle = (val / total) * Math.PI * 2;
-          let pathData: string;
-          if (angle >= Math.PI * 2 - 0.0001) {
-            pathData = `M ${cx} ${cy - r} A ${r} ${r} 0 1 1 ${cx} ${cy + r} A ${r} ${r} 0 1 1 ${cx} ${cy - r} Z`;
-          } else {
-            const x1 = (cx + r * Math.cos(currentAngle)).toFixed(2);
-            const y1 = (cy + r * Math.sin(currentAngle)).toFixed(2);
-            const endAngle = currentAngle + angle;
-            const x2 = (cx + r * Math.cos(endAngle)).toFixed(2);
-            const y2 = (cy + r * Math.sin(endAngle)).toFixed(2);
-            const largeArc = angle > Math.PI ? 1 : 0;
-            pathData = `M ${cx} ${cy} L ${x1} ${y1} A ${r} ${r} 0 ${largeArc} 1 ${x2} ${y2} Z`;
-            currentAngle = endAngle;
-          }
-          pieSlices.push({
-            Label: categories[i] ?? `Slice ${i + 1}`,
-            Value: val,
-            Percentage: pct,
-            PathData: pathData,
-            Color: palette[i % palette.length],
-          });
-        }
-      }
-    }
-
-    return {
-      ChartType: chartType,
-      Categories: categories,
-      Series: series,
-      MaxValue: maxValue,
-      PieSlices: pieSlices,
-    };
-  }
-
-  public FormatChartPolylinePoints(values: number[], maxValue: number): string {
-    const count = Math.max(1, values.length);
-    const safeMax = Math.max(1, maxValue);
-    return values
-      .map((val, idx) => {
-        const x = this.GetChartCategoryX(idx, count);
-        const y = (152 - (Math.max(0, val) / safeMax) * 134).toFixed(1);
-        return `${x},${y}`;
-      })
-      .join(' ');
-  }
-
-  public GetChartCategoryX(catIndex: number, catCount: number): number {
-    const safeCount = Math.max(1, catCount);
-    return Number((24 + ((catIndex + 0.5) / safeCount) * 316).toFixed(1));
-  }
-
-  public GetChartBarWidth(catCount: number, seriesCount: number): number {
-    const safeCats = Math.max(1, catCount);
-    const safeSer = Math.max(1, seriesCount);
-    const slotWidth = 316 / safeCats;
-    return Math.max(4, Math.floor((slotWidth - 8) / safeSer));
-  }
-
-  public GetChartBarX(catIndex: number, seriesIndex: number, catCount: number, seriesCount: number): number {
-    const barW = this.GetChartBarWidth(catCount, seriesCount);
-    const gap = 2;
-    const groupW = barW * Math.max(1, seriesCount) + Math.max(0, seriesCount - 1) * gap;
-    const center = this.GetChartCategoryX(catIndex, catCount);
-    return Number((center - groupW / 2 + seriesIndex * (barW + gap)).toFixed(1));
-  }
-
-  public GetChartBarHeight(value: number, maxValue: number): number {
-    if (value <= 0) {
-      return 0;
-    }
-    const safeMax = Math.max(1, maxValue);
-    return Number(Math.max(3, (value / safeMax) * 134).toFixed(1));
-  }
-
-  public GetChartBarY(value: number, maxValue: number): number {
-    const h = this.GetChartBarHeight(value, maxValue);
-    return Number((152 - h).toFixed(1));
-  }
-
   public RenderRegionHtml(markdown: string): string {
-    const lines = (markdown ?? '').split('\n');
-    const htmlParts: string[] = [];
-    for (const line of lines) {
-      const trimmed = line.trim();
-      if (!trimmed) {
-        continue;
-      }
-      if (trimmed.startsWith('### ')) {
-        htmlParts.push(`<h3>${EscapeHtml(trimmed.slice(4))}</h3>`);
-      } else if (trimmed.startsWith('## ')) {
-        htmlParts.push(`<h2>${EscapeHtml(trimmed.slice(3))}</h2>`);
-      } else if (trimmed.startsWith('# ')) {
-        htmlParts.push(`<h1>${EscapeHtml(trimmed.slice(2))}</h1>`);
-      } else if (/^[-*+]\s+/.test(trimmed)) {
-        htmlParts.push(`<div>• ${this.formatInlineBoldAndCode(trimmed.replace(/^[-*+]\s+/, ''))}</div>`);
-      } else {
-        htmlParts.push(`<p>${this.formatInlineBoldAndCode(trimmed)}</p>`);
-      }
-    }
-    return htmlParts.join('');
+    return RenderSlideMarkdownHtml(markdown);
   }
 
   public GetInitials(name: string): string {
@@ -8980,6 +11315,7 @@ export class SlideDeckArtifactViewerComponent
   }
 
   public RetryLiveCollaboration(): void {
+    if (this.IsHistoricalVersion) return;
     const artifactId = this.session?.ArtifactID || this.artifactVersion?.ArtifactID;
     if (!artifactId) {
       return;
@@ -8993,14 +11329,11 @@ export class SlideDeckArtifactViewerComponent
     this.cdr.markForCheck();
   }
 
-  private formatInlineBoldAndCode(text: string): string {
-    const escaped = EscapeHtml(text);
-    return escaped
-      .replace(/\*\*([^*]+)\*\*/g, (_m, inner: string) => `<strong>${inner}</strong>`)
-      .replace(/`([^`]+)`/g, (_m, inner: string) => `<code>${inner}</code>`);
-  }
-
-  private convertEditableRegionDomToMarkdown(el: HTMLElement): string {
+  private convertEditableRegionDomToMarkdown(el: HTMLElement, region: SlideRegionSpec): string {
+    const original = region.MarkdownContent ?? '';
+    const options = { NumericColumns: region.Visual?.NumericColumns, TrackTableCells: true };
+    const renderedOriginal = RenderSlideMarkdownHtml(original, options);
+    if (el.innerHTML === renderedOriginal) return original;
     if (!el.childNodes || el.childNodes.length === 0) {
       const rawText = (el.innerText ?? el.textContent ?? '').replace(/\r\n/g, '\n').trim();
       return rawText
@@ -9008,85 +11341,145 @@ export class SlideDeckArtifactViewerComponent
         .map((line) => line.replace(/^•\s+/, '- ').trimEnd())
         .join('\n');
     }
+    // A change to one paragraph must not normalize adjacent source tables, fences or quotations.
+    const tables: EditableTableSource[] = [];
+    if (el.querySelector('table')) {
+      const baseline = el.ownerDocument.createElement('template');
+      baseline.innerHTML = renderedOriginal;
+      const rendered = Array.from(baseline.content.children).filter((item): item is HTMLTableElement => item.tagName === 'TABLE');
+      const sources = GetSlideMarkdownTableSources(original);
+      sources.forEach((source, index) => {
+        if (rendered[index]) tables.push({ ...source, Rendered: rendered[index] });
+      });
+      const patched = this.patchEditedTables(el, original, baseline.content, tables);
+      if (patched !== undefined) return patched;
+    }
+    const offsets = [0, ...GetSlideMarkdownBreaks(original), original.length];
+    const unchanged = new Map<string, string>();
+    for (let i = 1; i < offsets.length; i++) {
+      const source = original.slice(offsets[i - 1], offsets[i]).trimEnd();
+      const rendered = RenderSlideMarkdownHtml(source, options);
+      unchanged.set(rendered, source);
+    }
     const lines: string[] = [];
-    this.collectEditableBlockLines(el, lines);
-    return lines
+    this.collectEditableBlockLines(el, lines, unchanged, tables);
+    const edited = lines
       .map((line) => line.replace(/^•\s+/, '- ').trimEnd())
       .filter((line, idx, arr) => line.length > 0 || (idx > 0 && idx < arr.length - 1))
       .join('\n')
       .trim();
+    return RestoreSlideMarkdownDefinitions(original, edited);
   }
 
-  private collectEditableBlockLines(container: Node, outLines: string[]): void {
-    const blockTags = new Set(['H1', 'H2', 'H3', 'P', 'DIV', 'BLOCKQUOTE', 'UL', 'OL', 'LI']);
-    let inlineBuf = '';
-    const flushInline = (): void => {
-      const normalized = inlineBuf.replace(/\r\n/g, '\n');
-      if (normalized.trim().length > 0) {
-        for (const l of normalized.split('\n')) {
-          if (l.trim().length > 0) {
-            outLines.push(l.trimEnd());
-          }
-        }
+  /** Splice table-only edits into their original source, retaining adjacent reference definitions and whitespace. */
+  private patchEditedTables(
+    editor: HTMLElement, original: string, baseline: DocumentFragment, tables: EditableTableSource[],
+  ): string | undefined {
+    if (editor.childNodes.length !== baseline.childNodes.length || !tables.length) return;
+    let cursor = 0;
+    let result = '';
+    let index = 0;
+    for (const [position, child] of Array.from(editor.childNodes).entries()) {
+      const previous = baseline.childNodes[position];
+      if (!(child instanceof HTMLTableElement)) {
+        if (!child.isEqualNode(previous)) return;
+        continue;
       }
-      inlineBuf = '';
+      const table = tables[index++];
+      if (!table || table.Rendered !== previous) return;
+      result += original.slice(cursor, table.Start);
+      const newline = table.Source.includes('\r\n') ? '\r\n' : '\n';
+      result += child.isEqualNode(previous) ? table.Source : this.serializeEditableTable(child, table).join(newline);
+      cursor = table.Start + table.Source.length;
+    }
+    return result + original.slice(cursor);
+  }
+
+  private serializeEditableCell(cell: HTMLTableCellElement, source?: EditableTableSource): string {
+    const row = Number(cell.dataset.mdRow);
+    const col = Number(cell.dataset.mdCol);
+    const original = source?.Cells[row]?.[col];
+    const previous = source?.Rendered.rows[row]?.cells[col];
+    // Compare the full inline DOM so a label-preserving URL or formatting edit counts too.
+    if (original !== undefined && previous?.innerHTML === cell.innerHTML) return original;
+    return this.serializeEditableInlineChildren(cell).trim().replace(/\r?\n/g, ' ').replaceAll('|', '\\|');
+  }
+
+  private serializeEditableTable(table: HTMLTableElement, source?: EditableTableSource): string[] {
+    const separator = source?.Separator;
+    const rows = Array.from(table.rows, row => Array.from(row.cells, cell => this.serializeEditableCell(cell, source)));
+    if (!rows.length) return [];
+    const width = Math.max(...rows.map(row => row.length));
+    const format = (row: string[]) => '| ' + Array.from({ length: width }, (_, i) => row[i] ?? '').join(' | ') + ' |';
+    // The scene projects numeric alignment separately. Keep authored source alignment on cell edits.
+    const columns = separator?.trim().replace(/^\||\|$/g, '').split('|');
+    const divider = separator && columns?.length === width ? separator : format(Array<string>(width).fill('---'));
+    return [format(rows[0]), divider, ...rows.slice(1).map(format)];
+  }
+
+  private collectEditableBlockLines(
+    container: Node, outLines: string[], unchanged?: ReadonlyMap<string, string>, tables: EditableTableSource[] = [],
+  ): void {
+    const blockTags = new Set(['H1', 'H2', 'H3', 'H4', 'H5', 'H6', 'PRE', 'P', 'DIV', 'BLOCKQUOTE', 'UL', 'OL', 'LI', 'TABLE', 'HR']);
+    let inline = '';
+    const flush = (): void => {
+      if (inline.trim()) outLines.push(...inline.replace(/\r\n/g, '\n').split('\n'));
+      inline = '';
     };
-
+    let table = 0;
     for (const child of Array.from(container.childNodes)) {
-      if (child.nodeType === 3) {
-        inlineBuf += child.textContent ?? '';
+      if (!(child instanceof HTMLElement) || !blockTags.has(child.tagName)) {
+        inline += this.serializeEditableInlineNode(child);
         continue;
       }
-      if (child.nodeType !== 1) {
-        continue;
-      }
-      const el = child as HTMLElement;
-      const tag = el.tagName.toUpperCase();
-      if (!blockTags.has(tag)) {
-        inlineBuf += this.serializeEditableInlineNode(el);
-        continue;
-      }
-      flushInline();
-
-      if (tag === 'H1') {
-        const text = this.serializeEditableInlineChildren(el).trim();
-        if (text) outLines.push(`# ${text}`);
-      } else if (tag === 'H2') {
-        const text = this.serializeEditableInlineChildren(el).trim();
-        if (text) outLines.push(`## ${text}`);
-      } else if (tag === 'H3') {
-        const text = this.serializeEditableInlineChildren(el).trim();
-        if (text) outLines.push(`### ${text}`);
-      } else if (tag === 'UL' || tag === 'OL') {
-        const listItems = Array.from(el.childNodes).filter(
-          (n) => n.nodeType === 1 && (n as HTMLElement).tagName.toUpperCase() === 'LI',
-        );
-        listItems.forEach((li, index) => {
-          const prefix = tag === 'OL' ? `${index + 1}. ` : '- ';
-          const text = this.serializeEditableInlineChildren(li).trim();
-          if (text) outLines.push(`${prefix}${text}`);
-        });
-      } else if (tag === 'LI') {
-        const text = this.serializeEditableInlineChildren(el).trim();
-        if (text) outLines.push(`- ${text}`);
+      flush();
+      if (unchanged && outLines.length) outLines.push('');
+      const source = unchanged?.get(child.outerHTML);
+      if (child instanceof HTMLTableElement) {
+        const original = tables[table++];
+        outLines.push(...(source ? [source] : this.serializeEditableTable(child, original)));
+      } else if (source) {
+        outLines.push(source);
       } else {
-        const hasNestedBlock = Array.from(el.childNodes).some(
-          (n) => n.nodeType === 1 && blockTags.has((n as HTMLElement).tagName.toUpperCase()),
-        );
-        if (hasNestedBlock) {
-          this.collectEditableBlockLines(el, outLines);
-        } else {
-          const text = this.serializeEditableInlineChildren(el).replace(/\r\n/g, '\n');
-          for (const l of text.split('\n')) {
-            const trimmed = l.trimEnd();
-            if (trimmed.trim().length > 0) {
-              outLines.push(trimmed);
-            }
-          }
-        }
+        this.serializeEditableBlock(child, outLines);
       }
     }
-    flushInline();
+    flush();
+  }
+
+  private serializeEditableBlock(el: HTMLElement, lines: string[]): void {
+    const tag = el.tagName;
+    if (tag === 'HR') {
+      lines.push('---');
+    } else if (/^H[1-6]$/.test(tag)) {
+      const text = this.serializeEditableInlineChildren(el).trim();
+      if (text) lines.push('#'.repeat(Number(tag[1])) + ' ' + text);
+    } else if (tag === 'BLOCKQUOTE') {
+      const quoted: string[] = [];
+      this.collectEditableBlockLines(el, quoted);
+      lines.push(...quoted.map(line => '> ' + line));
+    } else if (tag === 'PRE') {
+      const code = this.serializeEditableInlineChildren(el.querySelector('code') ?? el);
+      const fence = this.codeDelimiter(code, 3);
+      lines.push(fence, code, fence);
+    } else if (tag === 'UL' || tag === 'OL') {
+      const start = Number(el.getAttribute('start') ?? 1);
+      Array.from(el.children).filter(item => item.tagName === 'LI').forEach((li, index) => {
+        const prefix = tag === 'OL' ? (start + index) + '. ' : '- ';
+        const nested: string[] = [];
+        this.collectEditableBlockLines(li, nested);
+        nested.forEach((line, i) => lines.push((i ? ' '.repeat(prefix.length) : prefix) + line));
+      });
+    } else if (tag === 'LI') {
+      lines.push('- ' + this.serializeEditableInlineChildren(el).trim());
+    } else {
+      this.collectEditableBlockLines(el, lines);
+    }
+  }
+
+  private codeDelimiter(code: string, minimum: number): string {
+    const runs = code.match(/`+/g) ?? [];
+    return '`'.repeat(Math.max(minimum, ...runs.map(run => run.length + 1)));
   }
 
   private serializeEditableInlineChildren(parent: Node): string {
@@ -9099,7 +11492,9 @@ export class SlideDeckArtifactViewerComponent
 
   private serializeEditableInlineNode(node: Node): string {
     if (node.nodeType === 3) {
-      return node.textContent ?? '';
+      const text = node.textContent ?? '';
+      if (!node.parentElement?.closest('td, th')) return text;
+      return text.replace(/([\\`*_~<>[\]])/g, '\\$1').replace(/\b(https?|ftp):/gi, '$1\\:');
     }
     if (node.nodeType !== 1) {
       return '';
@@ -9117,9 +11512,20 @@ export class SlideDeckArtifactViewerComponent
       const inner = this.serializeEditableInlineChildren(el);
       return inner ? `*${inner}*` : '';
     }
+    if (tag === 'A') {
+      const href = el.getAttribute('href') ?? '';
+      const inner = this.serializeEditableInlineChildren(el);
+      if (!/^(?:https?:|mailto:|tel:)/i.test(href) || /[\s<>]/.test(href)) return inner;
+      // CommonMark angle destinations support balanced and literal unmatched parentheses.
+      const destination = /[()]/.test(href) ? '<' + href + '>' : href;
+      return '[' + inner + '](' + destination + ')';
+    }
+    if (tag === 'DEL' || tag === 'S') return '~~' + this.serializeEditableInlineChildren(el) + '~~';
     if (tag === 'CODE') {
       const inner = el.textContent ?? '';
-      return inner ? `\`${inner}\`` : '';
+      const fence = this.codeDelimiter(inner, 1);
+      const padded = /^`|`$/.test(inner) ? ' ' + inner + ' ' : inner;
+      return inner ? fence + padded + fence : '';
     }
     return this.serializeEditableInlineChildren(el);
   }
@@ -9469,6 +11875,7 @@ export class SlideDeckArtifactViewerComponent
   private applySingleSlideRegionPatch(
     slideId: string,
     regionPatch: Partial<SlideRegionSpec> & { RegionID: string },
+    options?: { ReplaceContent?: boolean },
   ): void {
     const targetSlide = this.Deck.Slides.find((s) => s.SlideID === slideId);
     const targetRegion = targetSlide?.Regions.find((r) => r.RegionID === regionPatch.RegionID);
@@ -9493,6 +11900,7 @@ export class SlideDeckArtifactViewerComponent
       slideId,
       regionPatch,
       this.buildLockContext(),
+      options,
     );
     if (!UpdatedRegion) {
       return;
@@ -9530,8 +11938,23 @@ export class SlideDeckArtifactViewerComponent
 
   private initializePresentationFromArtifactVersion(): void {
     this.destroyCollaborationSession();
-    this.blockResultsByBlockId.clear();
-    this.driftLiveResultsByBlockId.clear();
+    this.dirtyRegionIds.clear();
+    this.deferredCollaborationContent = undefined;
+    this.Composing = false;
+    if (this.IsPresentationActive) this.ExitPresentationMode();
+    this.pendingEditors.clear();
+    this.compositionTarget = undefined;
+    this.editingSlideId = null;
+    this.authorizedPrincipal = undefined;
+    this.AccessRevoked = false;
+    this.PermissionVerifyError = false;
+    this.guestGrants.clear();
+    this.clearExecutions();
+    this.chartCache = new WeakMap();
+    this.slideRevisions.clear();
+    this.fitBySlide.clear();
+    this.presentationRequest++;
+    this.latestWorkbookVersions.clear();
     this.embeddedArtifactVersions.clear();
     this.inFlightEmbeddedVersionKeys.clear();
     this.failedEmbeddedVersionMessages.clear();
@@ -9550,7 +11973,10 @@ export class SlideDeckArtifactViewerComponent
     const artifactId = this.artifactVersion?.ArtifactID || 'slide-deck-default';
     this.CurrentVersionNumber = this.artifactVersion?.VersionNumber || 1;
 
+    this.brandKitApplySequence++;
     this.Deck = SlideDeckEngine.Instance.ParseDeckSpec(rawContent, fallbackTitle, artifactId);
+    this.SelectedBrandKitID = this.Deck.Theme?.BrandKitID ?? this.Deck.Master?.BrandKitID ?? '';
+    this.BrandKitApplyError = '';
     this.ActiveSlideID = this.Deck.Slides[0]?.SlideID ?? 'slide-1';
     this.FocusedRegionID = this.Deck.Slides[0]?.Regions[0]?.RegionID ?? 'main';
     this.PendingAnchorKey = `${this.ActiveSlideID}:${this.FocusedRegionID}`;
@@ -9574,9 +12000,38 @@ export class SlideDeckArtifactViewerComponent
     }
     if (!this.isGuestSnapshotMode) {
       void this.resolveViewerPermissionsAndThreads(gen);
-      void this.refreshLatestWorkbookVersionsForDeck(this.Deck, gen);
+      if (!this.artifactVersion?.ArtifactID) void this.refreshLatestWorkbookVersionsForDeck(this.Deck, gen);
     }
-    void this.executeAllLiveBlocksInDeck(this.Deck);
+    this.primeVisibleSlides();
+  }
+
+  private receiveSessionContent(nextContent: string): void {
+    if (this.Composing) {
+      this.deferredCollaborationContent = nextContent;
+      return;
+    }
+    if (!nextContent || !nextContent.trim()) {
+      return;
+    }
+    const parsed = SlideDeckEngine.Instance.ParseDeckSpec(
+      nextContent,
+      this.Deck.Title,
+      this.Deck.DeckID,
+    );
+    this.Deck = parsed;
+    if (!this.Deck.Slides.some((s) => s.SlideID === this.ActiveSlideID)) {
+      this.ActiveSlideID = this.Deck.Slides[0]?.SlideID ?? 'slide-1';
+    }
+    const serializedRemote = SlideDeckEngine.Instance.SerializeDeckSpec(this.Deck);
+    if (this.WorkspaceMode === 'source' && this.isRawJsonDirty) {
+      this.RawJsonRemoteConflictPending = true;
+      this.pendingRemoteDeckJson = serializedRemote;
+    } else {
+      this.RawDeckJsonText = serializedRemote;
+    }
+    this.primeVisibleSlides();
+    this.refreshDriftSummariesForActiveSlide();
+    this.cdr.markForCheck();
   }
 
   private setupCollaborationSession(artifactId: string, initialSerializedDeck: string): void {
@@ -9588,6 +12043,13 @@ export class SlideDeckArtifactViewerComponent
       this.subs.length = 0;
       this.session.Destroy();
       this.session = null;
+    }
+
+    // A room is keyed by artifact, so even a read-only session would replace a saved revision.
+    if (this.IsHistoricalVersion) {
+      this.Collaborators = [];
+      this.ConnectionStatus = this.AccessRevoked ? 'revoked' : 'readonly';
+      return;
     }
 
     const provider = this.getSafeProvider();
@@ -9618,31 +12080,27 @@ export class SlideDeckArtifactViewerComponent
           this.cdr.markForCheck();
         }
       }),
-      this.session.ContentChanged$.subscribe((nextContent) => {
-        if (!nextContent || !nextContent.trim()) {
-          return;
-        }
-        const parsed = SlideDeckEngine.Instance.ParseDeckSpec(
-          nextContent,
-          this.Deck.Title,
-          this.Deck.DeckID,
-        );
-        this.Deck = parsed;
-        if (!this.Deck.Slides.some((s) => s.SlideID === this.ActiveSlideID)) {
-          this.ActiveSlideID = this.Deck.Slides[0]?.SlideID ?? 'slide-1';
-        }
-        const serializedRemote = SlideDeckEngine.Instance.SerializeDeckSpec(this.Deck);
-        if (this.WorkspaceMode === 'source' && this.isRawJsonDirty) {
-          this.RawJsonRemoteConflictPending = true;
-          this.pendingRemoteDeckJson = serializedRemote;
-        } else {
-          this.RawDeckJsonText = serializedRemote;
-        }
-        this.refreshDriftSummariesForActiveSlide();
-        this.cdr.markForCheck();
-      }),
+      this.session.ContentChanged$.subscribe(nextContent => this.receiveSessionContent(nextContent)),
       this.session.StatusChanged$.subscribe((status) => {
         this.ConnectionStatus = status;
+        if (
+          status === 'revoked' ||
+          status === 'readonly' ||
+          status === 'error' ||
+          status === 'disconnected'
+        ) {
+          if (this.pendingVersionSaveTimer) {
+            clearTimeout(this.pendingVersionSaveTimer);
+            this.pendingVersionSaveTimer = null;
+          }
+          if (this.IsSavingVersion) {
+            this.IsSavingVersion = false;
+          }
+        }
+        if (status === 'revoked') {
+          this.AccessRevoked = true;
+          this.clearDisplayState();
+        }
         if (!this.isComponentDestroyed) {
           this.cdr.detectChanges();
         }
@@ -9709,6 +12167,7 @@ export class SlideDeckArtifactViewerComponent
   }
 
   public ApplyPendingResetConflictDraft(): void {
+    if (this.Composing) return;
     if (!this.session) {
       this.HasPendingResetConflict = false;
       return;
@@ -9741,6 +12200,135 @@ export class SlideDeckArtifactViewerComponent
     return true;
   }
 
+  public GetEmbeddedArtifactTypeName(block: DocumentBlockSpec | null | undefined): string {
+    if (!block) {
+      return 'Whiteboard';
+    }
+    const direct = block.ArtifactType?.trim();
+    if (direct) {
+      return direct;
+    }
+    const artifactId = block.ArtifactID?.trim();
+    if (artifactId) {
+      const cached = this.embeddedArtifactTypes.Get(artifactId);
+      if (cached) {
+        return cached;
+      }
+    }
+    return 'Whiteboard';
+  }
+
+  public IsMediaEmbeddedArtifact(block: DocumentBlockSpec | null | undefined): boolean {
+    if (!block || block.Kind !== 'Artifact') {
+      return false;
+    }
+    const typeName = this.GetEmbeddedArtifactTypeName(block);
+    const lower = typeName.trim().toLowerCase();
+    return IsMediaArtifactTypeName(typeName) || lower === 'image' || lower === 'video' || lower === 'audio';
+  }
+
+  public GetSlideArtifactBlockIcon(block: DocumentBlockSpec | null | undefined): string {
+    if (!block || block.Kind !== 'Artifact') {
+      return 'fa-database';
+    }
+    const lower = this.GetEmbeddedArtifactTypeName(block).trim().toLowerCase();
+    if (lower === 'image production') return 'fa-wand-magic-sparkles';
+    if (lower === 'video production') return 'fa-clapperboard';
+    if (lower === 'audio production') return 'fa-microphone-lines';
+    if (lower === 'media') return 'fa-photo-film';
+    if (lower === 'image') return 'fa-image';
+    if (lower === 'video') return 'fa-video';
+    if (lower === 'audio') return 'fa-volume-high';
+    if (lower === 'whiteboard') return 'fa-chalkboard';
+    return 'fa-cube';
+  }
+
+  private readonly blockTasks = new Map<string, Promise<void>>();
+  private readonly cancelPending = new Map<string, AbortController>();
+  private requestGeneration = 0;
+  private readonly loadedBlockSpecs = new Map<string, { revision: string; generation: number; slideId: string }>();
+
+  private sourceRevision(block: DocumentBlockSpec): string {
+    return this.SceneScope + ':' + Canonicalize(block);
+  }
+
+  private regionFor(block: DocumentBlockSpec): string {
+    const matches = this.DisplayedSlide?.Regions.filter(r => GetSlideRegionBlocks(r).some(item => item.BlockID === block.BlockID));
+    return matches?.length === 1 ? matches[0].RegionID : '';
+  }
+
+  private currentResult(block: DocumentBlockSpec, regionId: string, slideId = this.DisplayedSlide.SlideID) {
+    if (!this.CanDisplay || !regionId) return;
+    const id = slideId + ':' + regionId + ':' + block.BlockID;
+    const entry = this.loadedBlockSpecs.get(id);
+    if (entry && entry.revision !== this.sourceRevision(block)) return;
+    return this.blockResultsByBlockId.get(id);
+  }
+
+  private clearExecutions(): void {
+    this.cancelPending.forEach(controller => controller.abort());
+    this.cancelPending.clear();
+    this.blockTasks.clear();
+    this.loadedBlockSpecs.clear();
+    this.blockResultsByBlockId.clear();
+    this.driftLiveResultsByBlockId.clear();
+  }
+
+  /** Reconcile offscreen executions at the deck mutation boundary, never on resize or pointer movement. */
+  private reconcileSources(): void {
+    if (!this.loadedBlockSpecs.size) return;
+    const current = new Set<string>();
+    for (const slide of this.Deck.Slides) for (const region of slide.Regions) {
+      for (const block of GetSlideRegionBlocks(region)) {
+        const id = SlideBlockOccurrenceKey(slide, region, block);
+        if (this.loadedBlockSpecs.get(id)?.revision === this.sourceRevision(block)) current.add(id);
+      }
+    }
+    for (const [id, entry] of this.loadedBlockSpecs) {
+      if (current.has(id)) continue;
+      this.cancelPending.get(id)?.abort();
+      this.cancelPending.delete(id);
+      this.loadedBlockSpecs.delete(id);
+      this.blockTasks.delete(id);
+      this.blockResultsByBlockId.delete(id);
+      this.invalidateSlide(entry.slideId);
+    }
+  }
+
+  private presentationRequest = 0;
+
+  private primeVisibleSlides(): void {
+    if (this.IsPresentationActive || !this.ActiveSlide) return;
+    const next = this.NextSlidePreview;
+    this.loadSlideBlocks(next ? [this.ActiveSlide, next] : [this.ActiveSlide]);
+  }
+
+  /** Start the active page first and coalesce concurrent navigation, freeze and export requests. */
+  private loadSlideBlocks(slides: SlideSpec[]): Promise<void>[] {
+    const pending: Promise<void>[] = [];
+    if (!this.CanDisplay) return pending;
+    for (const slide of slides) for (const region of slide.Regions) {
+      for (const block of GetSlideRegionBlocks(region)) {
+        if ((this.IsInlineOleArtifactBlock(block) || this.isGuestSnapshotMode) && block.Mode !== 'Frozen') continue;
+        const id = SlideBlockOccurrenceKey(slide, region, block);
+        const previous = this.loadedBlockSpecs.get(id);
+        if (!previous || previous.revision === this.sourceRevision(block)) {
+          const running = this.blockTasks.get(id);
+          if (running) { pending.push(running); continue; }
+          if (this.blockResultsByBlockId.has(id)) continue;
+        }
+        const task = this.ExecuteSlideRegionBlock(region, block, slide.SlideID).finally(() => {
+          if (this.blockTasks.get(id) === task) this.blockTasks.delete(id);
+        });
+        if (!this.blockResultsByBlockId.has(id)) {
+          this.blockTasks.set(id, task);
+          pending.push(task);
+        }
+      }
+    }
+    return pending;
+  }
+
   private async executeAllLiveBlocksInDeck(
     deck: SlideDeckSpec,
     forceLiveRefresh = false,
@@ -9750,8 +12338,8 @@ export class SlideDeckArtifactViewerComponent
     }
     for (const slide of deck.Slides) {
       for (const region of slide.Regions) {
-        const block = SlideDeckEngine.Instance.ExtractRegionBlockSpec(region);
-        if (block && !this.IsInlineOleArtifactBlock(block)) {
+        for (const block of GetSlideRegionBlocks(region)) {
+          if (this.IsInlineOleArtifactBlock(block)) continue;
           if (this.isGuestSnapshotMode && block.Mode !== 'Frozen') {
             continue;
           }
@@ -9771,7 +12359,8 @@ export class SlideDeckArtifactViewerComponent
     deck: SlideDeckSpec,
     gen = this.sessionInitGeneration,
   ): Promise<void> {
-    if (this.isGuestSnapshotMode) {
+    const scope = this.SceneScope;
+    if (this.isGuestSnapshotMode || !this.CanDisplay) {
       return;
     }
     const provider = this.getSafeProvider();
@@ -9816,7 +12405,7 @@ export class SlideDeckArtifactViewerComponent
         },
         user,
       );
-      if (this.isComponentDestroyed || gen !== this.sessionInitGeneration) {
+      if (this.isComponentDestroyed || gen !== this.sessionInitGeneration || scope !== this.SceneScope) {
         return;
       }
       if (res.Success && Array.isArray(res.Results)) {
@@ -9848,7 +12437,7 @@ export class SlideDeckArtifactViewerComponent
             },
             user,
           );
-          if (this.isComponentDestroyed || gen !== this.sessionInitGeneration) {
+          if (this.isComponentDestroyed || gen !== this.sessionInitGeneration || scope !== this.SceneScope) {
             return;
           }
           const pinnedEntity = pinRes.Success ? pinRes.Results?.[0] : undefined;
@@ -9980,191 +12569,108 @@ export class SlideDeckArtifactViewerComponent
     void this.resolveViewerPermissionsAndThreads(this.sessionInitGeneration);
   }
 
+  private clearDisplayState(): void {
+    this.permissionRevision++;
+    this.clearExecutions();
+    this.slideRevisions.clear();
+    this.fitBySlide.clear();
+    this.guestGrants.clear();
+    this.chartCache = new WeakMap();
+    this.slideEmbedSpecCache.clear();
+    this.embeddedArtifactVersions.clear();
+    this.inFlightEmbeddedVersionKeys.clear();
+    this.failedEmbeddedVersionMessages.clear();
+    this.latestWorkbookVersions.clear();
+    this.advisory = undefined;
+    this.repairPlans = undefined;
+    this.plan = this.fittedPlan = undefined;
+    this.planDeck = undefined;
+    this.RegionHtml = [];
+    this.RegionParts = [];
+    this.regionMarkup = [];
+    this.RegionLabels = [];
+    this.ActiveSlideDriftSummaries = [];
+    this.ActiveFitResult = { State: 'pending' };
+    this.LastExportedPptxPackage = this.LastExportedPptxSummary = this.LastExportedOfflineHtmlSummary = null;
+    this.inFlightOfflineHtmlExport = this.inFlightPptxExport = null;
+    this.IsExportingPptx = this.IsExportingOfflineHtml = false;
+    this.dirtyRegionIds.clear();
+    this.deferredCollaborationContent = undefined;
+    this.pendingEditors.clear();
+    this.compositionTarget = undefined;
+    this.editingSlideId = null;
+    this.Composing = false;
+    this.disposeStage();
+    this.ExitPresentationMode();
+    this.session?.SetCanEdit(false);
+  }
+
   private async resolveViewerPermissionsAndThreads(gen = this.sessionInitGeneration): Promise<void> {
-    if (this.isGuestSnapshotMode) {
-      this.ResolvedPermissions = null;
-      this.AccessRevoked = false;
-      this.PermissionVerifyError = false;
-      this.ConnectionStatus = 'readonly';
-      this.session?.SetCanEdit(false);
-      this.cdr.markForCheck();
-      return;
-    }
-    const persistedArtifactId = this.artifactVersion?.ArtifactID;
-    if (!persistedArtifactId) {
-      this.cdr.markForCheck();
-      return;
-    }
-
+    const id = this.artifactVersion?.ArtifactID;
+    if (this.isGuestSnapshotMode || !id) return;
     const provider = this.getSafeProvider();
-    const currentUser = this.getSafeCurrentUser();
-    if (!provider || !currentUser) {
-      this.ResolvedPermissions = null;
-      this.AccessRevoked = false;
-      this.PermissionVerifyError = false;
-      this.ConnectionStatus = 'readonly';
-      this.session?.SetCanEdit(false);
-      this.cdr.markForCheck();
+    const user = this.getSafeCurrentUser();
+    if (!provider || !user) {
+      this.PermissionVerifyError = true;
+      this.clearDisplayState();
       return;
     }
-
-    try {
-      const perms = await this.collabService.ResolvePermissionsFromServer(
-        persistedArtifactId,
-        provider,
-      );
-      if (this.isComponentDestroyed || gen !== this.sessionInitGeneration) {
-        return;
-      }
-      this.ResolvedPermissions = perms;
-      if (perms?.Source === 'Owner') {
-        this.artifactOwnerUserId = currentUser.ID;
-      } else if (perms?.CanRead) {
-        await this.resolveArtifactOwnerFromProvider(persistedArtifactId, currentUser, provider, gen);
-        if (this.isComponentDestroyed || gen !== this.sessionInitGeneration) {
-          return;
-        }
-      } else {
-        this.artifactOwnerUserId = null;
-      }
-      if (!perms) {
-        this.AccessRevoked = false;
-        this.PermissionVerifyError = false;
-        this.ConnectionStatus = 'readonly';
-        this.session?.SetCanEdit(false);
-      } else if (perms.PermissionVerifyError) {
-        this.AccessRevoked = false;
-        this.PermissionVerifyError = true;
-        this.ConnectionStatus = 'readonly';
-        this.session?.SetCanEdit(false);
-        if (this.WorkspaceMode === 'edit' || this.WorkspaceMode === 'source') {
-          this.EnterPresentationMode('present');
-        }
-      } else if (!perms.CanRead) {
-        this.PermissionVerifyError = false;
-        this.AccessRevoked = true;
-        this.ConnectionStatus = 'revoked';
-        this.session?.SetCanEdit(false);
-        if (this.WorkspaceMode === 'edit' || this.WorkspaceMode === 'source') {
-          this.EnterPresentationMode('present');
-        }
-      } else if (!perms.CanEdit) {
-        this.PermissionVerifyError = false;
-        this.AccessRevoked = false;
-        this.ConnectionStatus = 'readonly';
-        this.session?.SetCanEdit(false);
-      } else {
-        this.PermissionVerifyError = false;
-        this.AccessRevoked = false;
-        const effectiveCanEdit = !this.readonly && !this.LiveSyncUnavailable;
-        if (this.session) {
-          this.session.SetCanEdit(effectiveCanEdit);
-          this.ConnectionStatus = this.session.Status;
-        } else {
-          this.ConnectionStatus = effectiveCanEdit ? 'local' : 'readonly';
-        }
-        if (this.SyncViewMode !== undefined) {
-          this.onViewerViewModeChanged(this.SyncViewMode);
-        }
-      }
-    } catch (err) {
-      LogError(err);
-      if (this.isComponentDestroyed || gen !== this.sessionInitGeneration) {
-        return;
-      }
-      this.ResolvedPermissions = null;
-      this.AccessRevoked = false;
-      this.PermissionVerifyError = true;
-      this.ConnectionStatus = 'readonly';
-      this.session?.SetCanEdit(false);
-    }
-
-    if (!this.isComponentDestroyed) {
-      this.cdr.detectChanges();
-    }
-
-    if (this.permissionUnsub) {
-      this.permissionUnsub();
-      this.permissionUnsub = null;
-    }
-    this.permissionUnsub = ArtifactPermissionEngine.Instance.OnPermissionsChanged(async (evt) => {
-      if (this.isComponentDestroyed || gen !== this.sessionInitGeneration) {
-        return;
-      }
-      if (UUIDsEqual(evt.ArtifactID, persistedArtifactId)) {
-        try {
-          const updated = await this.collabService.ResolvePermissionsFromServer(
-            persistedArtifactId,
-            provider,
-          );
-          if (this.isComponentDestroyed || gen !== this.sessionInitGeneration) {
-            return;
-          }
-          this.ResolvedPermissions = updated;
-          if (updated?.Source === 'Owner') {
-            this.artifactOwnerUserId = currentUser.ID;
-          } else if (updated?.CanRead) {
-            await this.resolveArtifactOwnerFromProvider(persistedArtifactId, currentUser, provider, gen);
-            if (this.isComponentDestroyed || gen !== this.sessionInitGeneration) {
-              return;
-            }
-          } else {
-            this.artifactOwnerUserId = null;
-          }
-          if (!updated) {
-            this.AccessRevoked = false;
-            this.PermissionVerifyError = false;
-            this.ConnectionStatus = 'readonly';
-            this.session?.SetCanEdit(false);
-          } else if (updated.PermissionVerifyError) {
-            this.AccessRevoked = false;
-            this.PermissionVerifyError = true;
-            this.ConnectionStatus = 'readonly';
-            this.session?.SetCanEdit(false);
-            if (this.WorkspaceMode === 'edit' || this.WorkspaceMode === 'source') {
-              this.EnterPresentationMode('present');
-            }
-          } else if (!updated.CanRead) {
-            this.PermissionVerifyError = false;
-            this.AccessRevoked = true;
-            this.ConnectionStatus = 'revoked';
-            this.session?.SetCanEdit(false);
-            if (this.WorkspaceMode === 'edit' || this.WorkspaceMode === 'source') {
-              this.EnterPresentationMode('present');
-            }
-          } else if (!updated.CanEdit) {
-            this.PermissionVerifyError = false;
-            this.AccessRevoked = false;
-            this.ConnectionStatus = 'readonly';
-            this.session?.SetCanEdit(false);
-          } else {
-            this.PermissionVerifyError = false;
-            this.AccessRevoked = false;
-            const effectiveCanEdit = !this.readonly && !this.LiveSyncUnavailable;
-            if (this.session) {
-              this.session.SetCanEdit(effectiveCanEdit);
-              this.ConnectionStatus = this.session.Status;
-            } else {
-              this.ConnectionStatus = effectiveCanEdit ? 'local' : 'readonly';
-            }
-          }
-          this.cdr.markForCheck();
-        } catch (err) {
-          LogError(err);
-          this.AccessRevoked = false;
-          this.PermissionVerifyError = true;
-          this.ConnectionStatus = 'readonly';
-          this.session?.SetCanEdit(false);
-          this.cdr.markForCheck();
-        }
+    this.permissionUnsub?.();
+    this.permissionUnsub = ArtifactPermissionEngine.Instance.OnPermissionsChanged(async evt => {
+      if (this.isComponentDestroyed || gen !== this.sessionInitGeneration) return;
+      if (UUIDsEqual(evt.ArtifactID, id)) {
+        await this.checkReadPermission(id, provider, user, gen);
+      } else if (this.IsPresentationActive && [...this.preparedMedia.values()].some(media => UUIDsEqual(media.ArtifactID, evt.ArtifactID))) {
+        // Do not continue playing a previously authorized source after a grant changes.
+        this.ExitPresentationMode();
+        this.StatusBannerMessage = 'Media permissions changed. Start the presentation again to recheck access.';
       }
     });
+    if (!await this.checkReadPermission(id, provider, user, gen)) return;
+    await this.hydrateAnchoredSlideThreadsFromServer(id, user, provider, gen);
+    if (!this.isComponentDestroyed && gen === this.sessionInitGeneration) this.cdr.markForCheck();
+  }
 
-    await this.hydrateAnchoredSlideThreadsFromServer(persistedArtifactId, currentUser, provider, gen);
-    if (this.isComponentDestroyed || gen !== this.sessionInitGeneration) {
-      return;
+  private async checkReadPermission(id: string, provider: IMetadataProvider, user: UserInfo, gen: number): Promise<boolean> {
+    const request = ++this.permissionRequest;
+    const principal = this.principal;
+    const stale = () => this.isComponentDestroyed || gen !== this.sessionInitGeneration ||
+      request !== this.permissionRequest || principal !== this.principal;
+    let permissions: VerifiedArtifactPermissions | null = null;
+    try {
+      permissions = await this.collabService.ResolvePermissionsFromServer(id, provider);
+    } catch (error) {
+      LogError(error);
     }
-    this.cdr.markForCheck();
+    if (stale()) return false;
+    this.ResolvedPermissions = permissions;
+    this.PermissionVerifyError = !permissions || !!permissions.PermissionVerifyError;
+    this.AccessRevoked = !this.PermissionVerifyError && permissions?.CanRead !== true;
+    if (!permissions || this.PermissionVerifyError || this.AccessRevoked) {
+      this.ConnectionStatus = this.AccessRevoked ? 'revoked' : 'readonly';
+      this.artifactOwnerUserId = null;
+      this.clearDisplayState();
+      this.cdr.detectChanges();
+      return false;
+    }
+    this.authorizedPrincipal = principal;
+    this.permissionRevision++;
+    this.clearExecutions();
+    this.embeddedArtifactVersions.clear();
+    this.latestWorkbookVersions.clear();
+    this.inFlightEmbeddedVersionKeys.clear();
+    this.fitBySlide.clear();
+    this.artifactOwnerUserId = permissions.Source === 'Owner' ? user.ID : null;
+    const editable = permissions.CanEdit && !this.readonly && !this.LiveSyncUnavailable;
+    this.session?.SetCanEdit(editable);
+    this.ConnectionStatus = editable ? this.session?.Status ?? 'local' : 'readonly';
+    if (this.IsPresentationActive) this.ExitPresentationMode();
+    if (this.SyncViewMode !== undefined) this.onViewerViewModeChanged(this.SyncViewMode);
+    this.primeVisibleSlides();
+    void this.refreshLatestWorkbookVersionsForDeck(this.Deck, gen);
+    this.cdr.detectChanges();
+    if (permissions.Source !== 'Owner') await this.resolveArtifactOwnerFromProvider(id, user, provider, gen);
+    return !stale() && this.CanDisplay;
   }
 
   private async resolveArtifactOwnerFromProvider(
@@ -10251,6 +12757,7 @@ export class SlideDeckArtifactViewerComponent
           ID: string;
           ConversationID: string;
           User?: string | null;
+          Agent?: string | null;
           Role: string;
           Message: string;
           __mj_CreatedAt?: string;
@@ -10262,6 +12769,7 @@ export class SlideDeckArtifactViewerComponent
           ID: string;
           ConversationID: string;
           User?: string | null;
+          Agent?: string | null;
           Role: string;
           Message: string;
           __mj_CreatedAt?: string;
@@ -10289,38 +12797,34 @@ export class SlideDeckArtifactViewerComponent
       }
 
       this.AnchoredThreads = readableRows.map((c) => {
-        const meta = c.AnchorMetadata
-          ? (SafeJSONParse<{
-              slideId?: string;
-              regionId?: string;
-              anchorDisplayName?: string;
-              quotedText?: string;
-              agentMode?: 'suggest' | 'edit' | 'comment';
-              status?: 'Open' | 'Resolved';
-            }>(c.AnchorMetadata) ?? {})
-          : {};
+        const meta = ParseAnchorMetadataRecord(c.AnchorMetadata);
         const msgs = (detailsByConv.get(c.ID) ?? []).map((d) => ({
           DetailID: d.ID,
-          UserName: d.Role === 'AI' ? 'AI Assistant' : d.User || 'Unknown User',
+          UserName: d.Role === 'AI' ? (d.Agent || d.User || 'AI Assistant') : d.User || 'Unknown User',
           Role: (d.Role === 'AI' ? 'Agent' : 'User') as 'User' | 'Agent',
           Message: d.Message,
           CreatedAt: d.__mj_CreatedAt ?? new Date().toISOString(),
           Mentions: ExtractAnchoredCommentMentions(d.Message ?? ''),
         }));
 
-        const isResolved =
-          Boolean(c.IsResolved) || Boolean(c.IsArchived) || meta.status === 'Resolved';
+        const isResolved = ReadThreadResolvedState(c, meta);
+        const anchorDisplayName =
+          typeof meta['anchorDisplayName'] === 'string' ? meta['anchorDisplayName'] : '';
+        const quotedText = typeof meta['quotedText'] === 'string' ? meta['quotedText'] : '';
+        const rawMode = meta['agentMode'];
+        const agentMode: CommentAgentMode =
+          rawMode === 'suggest' || rawMode === 'comment' ? rawMode : 'edit';
         return {
           ConversationID: c.ID,
           AnchorKey: c.AnchorKey || `${this.ActiveSlideID}:main`,
           AnchorLabel:
-            meta.anchorDisplayName ||
+            anchorDisplayName ||
             c.Name.replace(/^SlideComment:\s*/i, () => '') ||
             c.AnchorKey ||
             'Slide Region',
-          QuotedText: meta.quotedText || '',
+          QuotedText: quotedText,
           Status: isResolved ? 'Resolved' : 'Open',
-          AgentMode: meta.agentMode === 'suggest' ? 'suggest' : 'edit',
+          AgentMode: agentMode,
           CreatedAt: c.__mj_CreatedAt ?? new Date().toISOString(),
           Messages: msgs,
         };
@@ -10432,7 +12936,11 @@ export class SlideDeckArtifactViewerComponent
   private async saveArtifactVersionViaProvider(
     capturedThumbnailDataUrl?: string | null,
     policy?: ArtifactTypeThumbnailPolicy,
+    generation = this.sessionInitGeneration,
   ): Promise<void> {
+    if (this.isComponentDestroyed || generation !== this.sessionInitGeneration || !this.IsEditable) {
+      return;
+    }
     const serializedContent = SlideDeckEngine.Instance.SerializeDeckSpec(this.Deck);
     const artifactId = this.artifactVersion?.ArtifactID;
     if (!artifactId) {
@@ -10462,6 +12970,9 @@ export class SlideDeckArtifactViewerComponent
       provider,
       capturedThumbnailDataUrl,
     );
+    if (this.isComponentDestroyed || generation !== this.sessionInitGeneration) {
+      return;
+    }
     if (serverCommit.HandledByServer) {
       if (!serverCommit.Success) {
         this.notifyError(serverCommit.ErrorMessage || 'Failed to save presentation version on server.');
@@ -10493,10 +13004,16 @@ export class SlideDeckArtifactViewerComponent
         },
         user,
       );
+      if (this.isComponentDestroyed || generation !== this.sessionInitGeneration || !this.IsEditable) {
+        return;
+      }
       const dbMax = maxRes.Success && maxRes.Results?.[0]?.VersionNumber ? maxRes.Results[0].VersionNumber : 0;
       const nextVerNum = Math.max(dbMax, this.CurrentVersionNumber, this.LastSavedVersionNumber) + 1;
 
       const ver = await provider.GetEntityObject<MJArtifactVersionEntity>('MJ: Artifact Versions', user);
+      if (this.isComponentDestroyed || generation !== this.sessionInitGeneration || !this.IsEditable) {
+        return;
+      }
       ver.NewRecord();
       ver.UserID = user.ID;
       ver.ArtifactID = artifactId;
@@ -10517,6 +13034,9 @@ export class SlideDeckArtifactViewerComponent
         ver.Configuration = deckConfig;
       }
       const saved = await ver.Save();
+      if (this.isComponentDestroyed || generation !== this.sessionInitGeneration) {
+        return;
+      }
       if (!saved) {
         const msg = ver.LatestResult?.Message || 'Failed to save presentation version.';
         LogError(msg);
@@ -10531,7 +13051,9 @@ export class SlideDeckArtifactViewerComponent
       this.cdr.markForCheck();
     } catch (err) {
       LogError(err);
-      this.notifyError(err instanceof Error ? err.message : 'Failed to save presentation version.');
+      if (!this.isComponentDestroyed && generation === this.sessionInitGeneration) {
+        this.notifyError(err instanceof Error ? err.message : 'Failed to save presentation version.');
+      }
     }
   }
 
@@ -10563,8 +13085,6 @@ export class SlideDeckArtifactViewerComponent
       conv.LinkedRecordID = artifactId;
       conv.AnchorType = 'SlideRegion';
       conv.AnchorKey = thread.AnchorKey;
-      conv.IsResolved = thread.Status === 'Resolved';
-      conv.IsArchived = thread.Status === 'Resolved';
       conv.AnchorMetadata = JSON.stringify({
         slideId: slideId || this.ActiveSlideID,
         regionId: regionId || this.FocusedRegionID,
@@ -10573,6 +13093,7 @@ export class SlideDeckArtifactViewerComponent
         agentMode: thread.AgentMode,
         status: thread.Status,
       });
+      ApplyThreadResolvedState(conv, thread.Status === 'Resolved');
 
       const convSaved = await conv.Save();
       if (!convSaved || !conv.ID) {
@@ -10583,32 +13104,46 @@ export class SlideDeckArtifactViewerComponent
       }
 
       thread.ConversationID = conv.ID;
-      for (const msg of thread.Messages) {
-        const detail = await provider.GetEntityObject<MJConversationDetailEntity>(
-          'MJ: Conversation Details',
-          user,
-        );
-        detail.NewRecord();
-        detail.ConversationID = conv.ID;
-        detail.UserID = user.ID;
-        detail.Message = msg.Message;
-        detail.Role = 'User';
-        const detailSaved = await detail.Save();
-        if (!detailSaved) {
-          const errMsg = detail.LatestResult?.Message || 'Failed to save slide comment detail.';
-          LogError(errMsg);
-          this.notifyError(errMsg);
-          return false;
+      try {
+        for (const msg of thread.Messages) {
+          const detail = await provider.GetEntityObject<MJConversationDetailEntity>(
+            'MJ: Conversation Details',
+            user,
+          );
+          detail.NewRecord();
+          detail.ConversationID = conv.ID;
+          detail.UserID = user.ID;
+          detail.Message = msg.Message;
+          detail.Role = 'User';
+          const detailSaved = await detail.Save();
+          if (!detailSaved) {
+            const errMsg = detail.LatestResult?.Message || 'Failed to save slide comment detail.';
+            LogError(errMsg);
+            this.notifyError(errMsg);
+            await this.rollbackOrphanedConversation(conv);
+            return false;
+          }
+          if (detail.ID) {
+            msg.DetailID = detail.ID;
+          }
         }
-        if (detail.ID) {
-          msg.DetailID = detail.ID;
-        }
+      } catch (detailErr) {
+        await this.rollbackOrphanedConversation(conv);
+        throw detailErr;
       }
       return true;
     } catch (err) {
       LogError(err);
       this.notifyError(err instanceof Error ? err.message : 'Failed to save slide comment.');
       return false;
+    }
+  }
+
+  private async rollbackOrphanedConversation(conv: MJConversationEntity): Promise<void> {
+    try {
+      await conv.Delete();
+    } catch (rollbackErr) {
+      LogError(rollbackErr);
     }
   }
 
@@ -10623,24 +13158,12 @@ export class SlideDeckArtifactViewerComponent
       return false;
     }
     try {
-      const parsedAnchor = this.parseSlideRegionAnchorKey(thread.AnchorKey);
-      const slideId = parsedAnchor.SlideID;
-      const regionId = parsedAnchor.RegionID;
       const conv = await provider.GetEntityObject<MJConversationEntity>('MJ: Conversations', user);
       const loaded = await conv.Load(thread.ConversationID);
       if (!loaded) {
         return false;
       }
-      conv.IsResolved = thread.Status === 'Resolved';
-      conv.IsArchived = thread.Status === 'Resolved';
-      conv.AnchorMetadata = JSON.stringify({
-        slideId: slideId || this.ActiveSlideID,
-        regionId: regionId || this.FocusedRegionID,
-        anchorDisplayName: thread.AnchorLabel,
-        quotedText: thread.QuotedText,
-        agentMode: thread.AgentMode,
-        status: thread.Status,
-      });
+      ApplyThreadResolvedState(conv, thread.Status === 'Resolved');
       const ok = await conv.Save();
       if (!ok) {
         const msg = conv.LatestResult?.Message || 'Failed to update comment resolution status.';
@@ -10662,10 +13185,12 @@ export class SlideDeckArtifactViewerComponent
     );
     if (raw) {
       const parsed = SafeJSONParse<{
+        notesOpen?: boolean;
         showFilmstrip?: boolean;
         rightDrawerTab?: SlideRightDrawerTab;
       }>(raw);
       if (parsed) {
+        this.notesPreference = parsed.notesOpen;
         if (typeof parsed.showFilmstrip === 'boolean') {
           this.ShowFilmstrip = parsed.showFilmstrip;
         }
@@ -10681,6 +13206,7 @@ export class SlideDeckArtifactViewerComponent
     void UserInfoEngine.Instance.SetSettingDebounced(
       `${SlideDeckArtifactViewerComponent.USER_SETTING_PREFIX}${artifactId}`,
       JSON.stringify({
+        notesOpen: this.notesPreference,
         showFilmstrip: this.ShowFilmstrip,
         rightDrawerTab: this.RightDrawerTab,
       }),
@@ -10762,6 +13288,12 @@ export class SlideDeckArtifactViewerComponent
   }
 
   private broadcastPresentationState(): void {
+    if (!this.CanDisplay) {
+      this.audience?.Clear();
+      this.audienceSource = this.audiencePlan = undefined;
+      try { this.audienceChannel?.postMessage({ type: 'access-revoked', presenting: false }); } catch { /* Closed. */ }
+      return;
+    }
     const hasOpenPopout = Boolean(this.popoutAudienceWindow && !this.popoutAudienceWindow.closed);
     if (!this.audienceChannel && !hasOpenPopout) {
       return;
@@ -10771,7 +13303,7 @@ export class SlideDeckArtifactViewerComponent
       return;
     }
     const theme = this.SafeTheme;
-    const payload: AudienceStagePayload = {
+    const payload = {
       type: 'state',
       presenting: this.IsPresentationActive,
       slideNumber: this.ActiveSlideIndex + 1,
@@ -10787,17 +13319,7 @@ export class SlideDeckArtifactViewerComponent
       laserY: this.LaserPointerY,
       footerText: this.ActiveDeckForDisplay.Master.FooterText || '',
       theme,
-      regions: (slide.Regions ?? []).map((r) => ({
-        RegionID: r.RegionID,
-        Label: r.Label,
-        Kind: r.Kind,
-        MarkdownContent: r.MarkdownContent,
-        BigNumberValue: r.BigNumberValue || '',
-        BigNumberLabel: r.BigNumberLabel || '',
-        BigNumberDelta: r.BigNumberDelta || '',
-        QuoteAttribution: r.QuoteAttribution || '',
-        RevealStep: r.RevealStep ?? 0,
-      })),
+      // Never put raw Markdown block directives or unprojected data on the channel.
     };
     if (this.audienceChannel) {
       try {
@@ -10808,7 +13330,20 @@ export class SlideDeckArtifactViewerComponent
     }
     if (hasOpenPopout && this.popoutAudienceWindow) {
       try {
-        renderAudienceWindowState(this.popoutAudienceWindow.document, payload);
+        if (!payload.presenting) {
+          this.audience?.Clear();
+          this.audiencePlan = undefined;
+          this.audienceSource = undefined;
+          return;
+        }
+        const active = this.ActiveRenderPlan;
+        const revision = this.SceneScope + ':' + this.SlideRevision(slide);
+        if (this.audienceSource !== active || this.audienceRevision !== revision || !this.audiencePlan) {
+          this.audienceRevision = revision;
+          this.audienceSource = active;
+          this.audiencePlan = this.PreviewPlan(slide, this.ActiveDeckForDisplay);
+        }
+        this.audience?.Sync(this.audiencePlan, payload, (region, block) => this.PreparedMediaFor(region, block));
       } catch {
         // Cross-origin or closed popout guard
       }
@@ -10888,163 +13423,6 @@ export class SlideDeckArtifactViewerComponent
     this.popoutAudienceWindow = null;
     this.HasPopoutAudienceWindow = false;
   }
-}
-
-interface AudienceStagePayload {
-  type: 'state';
-  presenting: boolean;
-  slideNumber: number;
-  slideCount: number;
-  layout: string;
-  title: string;
-  subtitle: string;
-  overlayMode: string;
-  revealStep: number;
-  maxRevealStep: number;
-  laserActive: boolean;
-  laserX: number;
-  laserY: number;
-  footerText: string;
-  theme: Pick<
-    SlideDeckThemeSpec,
-    'BackgroundColor' | 'SurfaceColor' | 'PrimaryColor' | 'AccentColor' | 'TextColor' | 'MutedTextColor'
-  >;
-  regions: Array<{
-    RegionID: string;
-    Label?: string;
-    Kind: string;
-    MarkdownContent: string;
-    BigNumberValue: string;
-    BigNumberLabel: string;
-    BigNumberDelta: string;
-    QuoteAttribution: string;
-    RevealStep: number;
-  }>;
-}
-
-const AUDIENCE_STAGE_STYLES = [
-  '*{box-sizing:border-box}html,body{margin:0;width:100%;height:100%;background:#05070c;color:#f8fafc;font-family:Inter,system-ui,sans-serif;overflow:hidden}',
-  'body{display:flex;align-items:center;justify-content:center;padding:24px}',
-  '#stage{width:100%;max-width:1440px;aspect-ratio:16/9;background:var(--bg,#fff);color:var(--text,#0f172a);border-radius:16px;padding:36px 48px;display:flex;flex-direction:column;justify-content:space-between;box-shadow:0 28px 80px rgba(0,0,0,.6);position:relative;overflow:hidden}',
-  '#title{margin:0;font-size:38px;font-weight:800;color:var(--primary,#4f46e5)}',
-  '#subtitle{margin:8px 0 0;font-size:18px;color:var(--muted,#475569)}',
-  '#regions{flex:1;display:grid;grid-template-columns:repeat(auto-fit,minmax(240px,1fr));gap:18px;margin:20px 0;align-content:stretch}',
-  '.card{background:var(--surface,#f8fafc);border-radius:14px;padding:18px 22px;border:1px solid rgba(148,163,184,.28);display:flex;flex-direction:column;gap:8px;transition:opacity .25s ease}',
-  '.card.hidden-step{opacity:.06}',
-  '.kpi-val{font-size:48px;font-weight:800;color:var(--accent,#0ea5e9);line-height:1.1}',
-  '.kpi-lbl{font-size:16px;font-weight:600}',
-  '.kpi-delta{font-size:13px;color:var(--primary,#4f46e5);font-weight:600}',
-  '#footer{display:flex;justify-content:space-between;font-size:13px;color:var(--muted,#475569);border-top:1px solid rgba(148,163,184,.25);padding-top:10px}',
-  '#overlay{position:fixed;inset:0;display:none;z-index:20}',
-  '#laser{position:fixed;width:16px;height:16px;border-radius:50%;background:#ef4444;box-shadow:0 0 18px 4px rgba(239,68,68,.75);transform:translate(-50%,-50%);pointer-events:none;display:none;z-index:30}',
-].join('');
-
-/** Builds the audience stage popup DOM directly via DOM APIs without document.write or HTML strings. */
-function initializeAudienceWindowDom(doc: Document): void {
-  doc.title = 'MJ Slides — Audience Stage';
-  if (doc.head) {
-    const meta = doc.createElement('meta');
-    meta.setAttribute('charset', 'utf-8');
-    const style = doc.createElement('style');
-    style.textContent = AUDIENCE_STAGE_STYLES;
-    doc.head.replaceChildren(meta, style);
-  }
-  if (!doc.body) {
-    return;
-  }
-
-  const header = doc.createElement('div');
-  const titleEl = doc.createElement('h1');
-  titleEl.id = 'title';
-  titleEl.textContent = 'Waiting for presenter…';
-  const subtitleEl = doc.createElement('p');
-  subtitleEl.id = 'subtitle';
-  header.append(titleEl, subtitleEl);
-
-  const regionsEl = doc.createElement('div');
-  regionsEl.id = 'regions';
-
-  const footer = doc.createElement('div');
-  footer.id = 'footer';
-  const footerLeft = doc.createElement('span');
-  footerLeft.id = 'f-left';
-  const footerRight = doc.createElement('span');
-  footerRight.id = 'f-right';
-  footer.append(footerLeft, footerRight);
-
-  const stage = doc.createElement('div');
-  stage.id = 'stage';
-  stage.append(header, regionsEl, footer);
-
-  const overlay = doc.createElement('div');
-  overlay.id = 'overlay';
-  const laser = doc.createElement('div');
-  laser.id = 'laser';
-
-  doc.body.replaceChildren(stage, overlay, laser);
-}
-
-/** Renders presenter state into the audience window document using safe textContent and style updates. */
-function renderAudienceWindowState(doc: Document, payload: AudienceStagePayload): void {
-  const stage = doc.getElementById('stage');
-  const titleEl = doc.getElementById('title');
-  const subEl = doc.getElementById('subtitle');
-  const regEl = doc.getElementById('regions');
-  const fLeft = doc.getElementById('f-left');
-  const fRight = doc.getElementById('f-right');
-  const overlay = doc.getElementById('overlay');
-  const laser = doc.getElementById('laser');
-  if (!stage || !titleEl || !subEl || !regEl || !fLeft || !fRight || !overlay || !laser) {
-    return;
-  }
-
-  const theme = payload.theme;
-  stage.style.setProperty('--bg', theme.BackgroundColor || '#fff');
-  stage.style.setProperty('--surface', theme.SurfaceColor || '#f8fafc');
-  stage.style.setProperty('--primary', theme.PrimaryColor || '#4f46e5');
-  stage.style.setProperty('--accent', theme.AccentColor || '#0ea5e9');
-  stage.style.setProperty('--text', theme.TextColor || '#0f172a');
-  stage.style.setProperty('--muted', theme.MutedTextColor || '#475569');
-
-  titleEl.textContent = payload.title || '';
-  subEl.textContent = payload.subtitle || '';
-  fLeft.textContent = payload.footerText || '';
-  fRight.textContent = `${payload.slideNumber} / ${payload.slideCount}`;
-
-  overlay.style.display = payload.overlayMode && payload.overlayMode !== 'none' ? 'block' : 'none';
-  overlay.style.background = payload.overlayMode === 'whiteout' ? '#fff' : '#000';
-
-  laser.style.display = payload.laserActive ? 'block' : 'none';
-  laser.style.left = `${payload.laserX || 50}%`;
-  laser.style.top = `${payload.laserY || 50}%`;
-
-  const maxStep = payload.maxRevealStep || 0;
-  const curStep = payload.revealStep || 0;
-  const cards: HTMLElement[] = [];
-  for (const r of payload.regions) {
-    const card = doc.createElement('div');
-    const revealed = !maxStep || !r.RevealStep || curStep >= r.RevealStep;
-    card.className = revealed ? 'card' : 'card hidden-step';
-    if (r.Kind === 'big-number') {
-      const valEl = doc.createElement('div');
-      valEl.className = 'kpi-val';
-      valEl.textContent = r.BigNumberValue || '—';
-      const lblEl = doc.createElement('div');
-      lblEl.className = 'kpi-lbl';
-      lblEl.textContent = r.BigNumberLabel || r.Label || '';
-      const deltaEl = doc.createElement('div');
-      deltaEl.className = 'kpi-delta';
-      deltaEl.textContent = r.BigNumberDelta || '';
-      card.append(valEl, lblEl, deltaEl);
-    } else {
-      const bodyEl = doc.createElement('div');
-      bodyEl.style.whiteSpace = 'pre-wrap';
-      bodyEl.textContent = r.MarkdownContent || r.Label || '';
-      card.append(bodyEl);
-    }
-    cards.push(card);
-  }
-  regEl.replaceChildren(...cards);
 }
 
 function generateSlideBlockUuid(): string {

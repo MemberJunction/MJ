@@ -1,10 +1,13 @@
 import {
   Component,
+  ElementRef,
+  HostListener,
   Input,
   Output,
   EventEmitter,
   OnInit,
   ChangeDetectorRef,
+  ViewChild,
   inject
 } from '@angular/core';
 import { BaseAngularComponent } from '@memberjunction/ng-base-types';
@@ -77,6 +80,12 @@ export interface ViewTypeSelectedEvent {
 })
 export class ViewTypeSwitcherComponent extends BaseAngularComponent implements OnInit {
   private readonly cdr = inject(ChangeDetectorRef);
+  private readonly hostEl = inject(ElementRef<HTMLElement>);
+
+  @ViewChild('triggerBtn') private triggerBtnRef?: ElementRef<HTMLButtonElement>;
+
+  /** Computed fixed viewport coordinates so the menu escapes any lower stacking context or overflow clip. */
+  public MenuOverlayStyle: Record<string, string> = {};
 
   private _entity: EntityInfo | null = null;
   private _activeViewTypeId: string | null = null;
@@ -182,9 +191,69 @@ export class ViewTypeSwitcherComponent extends BaseAngularComponent implements O
     this.cdr.detectChanges();
   }
 
-  /** Toggles the dropdown menu open/closed. */
-  public ToggleDropdown(): void {
+  /** Toggles the dropdown menu open/closed and calculates its fixed viewport coordinates. */
+  public ToggleDropdown(event?: MouseEvent): void {
+    event?.stopPropagation();
     this.DropdownOpen = !this.DropdownOpen;
+    if (this.DropdownOpen) {
+      this.updateOverlayPosition();
+    }
+    this.cdr.markForCheck();
+  }
+
+  /** Closes the dropdown when clicking outside the switcher. */
+  @HostListener('document:click', ['$event'])
+  public OnDocumentClick(event: MouseEvent): void {
+    if (!this.DropdownOpen) {
+      return;
+    }
+    const target = event.target as Node | null;
+    if (target && !this.hostEl.nativeElement.contains(target)) {
+      this.DropdownOpen = false;
+      this.cdr.markForCheck();
+    }
+  }
+
+  /** Closes the dropdown on Escape. */
+  @HostListener('document:keydown.escape')
+  public OnEscapeKey(): void {
+    if (this.DropdownOpen) {
+      this.DropdownOpen = false;
+      this.cdr.markForCheck();
+    }
+  }
+
+  /** Keeps fixed overlay coordinates aligned on window resize or scroll. */
+  @HostListener('window:resize')
+  @HostListener('window:scroll')
+  public OnViewportChange(): void {
+    if (this.DropdownOpen) {
+      this.updateOverlayPosition();
+      this.cdr.markForCheck();
+    }
+  }
+
+  private updateOverlayPosition(): void {
+    const trigger = this.triggerBtnRef?.nativeElement;
+    if (!trigger || typeof window === 'undefined') {
+      this.MenuOverlayStyle = {};
+      return;
+    }
+    const rect = trigger.getBoundingClientRect();
+    const viewportW = window.innerWidth || 1280;
+    const viewportH = window.innerHeight || 800;
+    const estimatedMenuHeight = Math.min(360, this.AvailableViewTypes.length * 38 + 16);
+    const spaceBelow = viewportH - rect.bottom - 8;
+    const openUpward = spaceBelow < estimatedMenuHeight && rect.top > estimatedMenuHeight;
+    const topPx = openUpward
+      ? Math.max(8, rect.top - estimatedMenuHeight - 4)
+      : Math.max(8, Math.min(rect.bottom + 4, viewportH - 48));
+    const rightPx = Math.max(8, viewportW - rect.right);
+
+    this.MenuOverlayStyle = {
+      top: `${Math.round(topPx)}px`,
+      right: `${Math.round(rightPx)}px`,
+    };
   }
 
   /**

@@ -1,6 +1,7 @@
 import { describe, it, expect, vi } from 'vitest';
 import { EventEmitter } from '@angular/core';
 import { EntityInfo, IMetadataProvider } from '@memberjunction/core';
+import type { AppContextSnapshot } from '@memberjunction/ai-core-plus';
 import { MJConversationDetailEntity, MJConversationEntity } from '@memberjunction/core-entities';
 import {
     ChatAgentsOverlayComponent,
@@ -153,5 +154,33 @@ describe('ChatAgentsOverlayComponent.ActiveRecordContext', () => {
             } as Partial<MJConversationDetailEntity> as MJConversationDetailEntity,
         });
         expect(overlay.ArtifactAiLatestProposal).toBe('Clean refined intro.');
+    });
+
+    it('accepts canonical AppContextSnapshot in addition to OverlayAppContext (browser-extension sync)', () => {
+        const snapshot: AppContextSnapshot = {
+            App: { Name: 'Data Explorer', Description: 'Browse and query records' },
+            ActiveNavItem: { Name: 'Contracts', ResourceType: 'Entity' },
+            OtherNavItems: [],
+            User: { Name: 'Ada Lovelace', Roles: ['User'] },
+            AdditionalContext: {
+                Form: {
+                    Entity: 'Contracts',
+                    RecordPrimaryKey: 'ID|C-900',
+                    RecordState: {
+                        RecordDisplayName: 'Master Services Agreement',
+                        EditMode: false,
+                        Dirty: false,
+                    },
+                },
+            },
+        };
+
+        const overlay = Object.create(ChatAgentsOverlayComponent.prototype) as ChatAgentsOverlayComponent;
+        overlay.AppContext = snapshot;
+
+        expect(overlay.EffectiveAppContext).toBe(snapshot);
+        expect(overlay.ActiveRecordContext?.Entity).toBe('Contracts');
+        expect(overlay.ActiveRecordContext?.RecordPrimaryKey).toBe('ID|C-900');
+        expect(overlay.ActiveRecordContext?.RecordDisplayName).toBe('Master Services Agreement');
     });
 });

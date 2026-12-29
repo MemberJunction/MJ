@@ -1,5 +1,5 @@
 /**
- * New-package npm gate — runs at PR time, not release time.
+ * New-package npm check — informational at PR time, optionally strict at release time.
  *
  * WHY THIS EXISTS: a `@memberjunction/*` package cannot be published by `publish.yml`
  * until it exists on npm *and* carries a trusted-publisher (OIDC) configuration. npm
@@ -8,11 +8,17 @@
  * an interactive 2FA challenge that no CI token can satisfy — bypass-2FA granular access
  * tokens were explicitly barred from changing trusted-publishing config on 2026-07-31.
  *
- * So the setup is irreducibly manual. What is NOT irreducible is *when* it happens.
- * Before this gate, `DEPLOYMENT.md` Step 5 discovered missing packages during the release,
- * putting a human 2FA prompt on the release critical path. This gate moves that discovery
- * to the pull request that introduces the package, days earlier, where it blocks one PR
- * instead of a release.
+ * So the setup is irreducibly manual. Historically this check blocked PRs until an
+ * org member ran the seed script, which stalled engineers and automated PRs whenever
+ * a new package was introduced. Seeding new `@memberjunction/*` packages on npm is
+ * owned by the release/build engineer during the edge-cut build process, NOT by PR
+ * authors.
+ *
+ * By default this script runs in non-blocking informational mode: it detects newly
+ * added publishable `@memberjunction/*` packages that are not yet ready on npm, emits
+ * a GitHub Actions `::warning::` annotation plus a `$GITHUB_STEP_SUMMARY` table with
+ * the exact `.github/scripts/seed-new-npm-package.sh <pkg...>` command, and exits 0.
+ * Release-cut workflows that want a hard failure can pass `--strict` to exit 1.
  *
  * HOW IT VERIFIES — this is the part worth understanding. Checking that a package merely
  * *exists* is weak: a hand-published placeholder with no OIDC config passes that check and
@@ -51,14 +57,14 @@
  * here genuinely means "not created yet". If MJ ever publishes a restricted package, this
  * needs an auth token or it will report that package as missing forever.
  *
- * Usage:  node .github/scripts/check-new-npm-packages.mjs <base-ref>
- * Exit:   0 = no new packages, or every new package is fully set up
- *         1 = a new package is missing or unverified — merge blocked
+ * Usage:  node .github/scripts/check-new-npm-packages.mjs [--strict] <base-ref>
+ * Exit:   0 = no new packages, all ready, or (default mode) warning emitted non-blockingly
+ *         1 = with --strict: a new package is missing or unverified
  *         2 = usage error, or the check could not be completed
  */
 
 import { execFileSync } from 'node:child_process';
-import { readFileSync } from 'node:fs';
+import { appendFileSync, readFileSync } from 'node:fs';
 import { pathToFileURL } from 'node:url';
 
 /** Only packages in this scope are published to npm. */
@@ -251,15 +257,135 @@ export function verifyProvenance(provenance) {
     return { ok: true, reason: 'provenance names the MJ publish workflow' };
 }
 
-/** One line per package, aligned, so a multi-package failure stays readable. */
+/** Status label used in log lines and step summary tables. */
+const STATUS_LABELS = {
+    [STATUS.MISSING]: 'NOT ON NPM',
+    [STATUS.NO_PROVENANCE]: 'NOT SEEDED',
+    [STATUS.WRONG_PROVENANCE]: 'BAD PROVENANCE',
+    [STATUS.READY]: 'ready',
+};
+
+/**
+ * Parse CLI arguments. Supports `<base-ref>` with an optional `--strict` flag in
+ * either position.
+ */
+export function parseArgs(argv) {
+    let baseRef = null;
+    let strict = false;
+
+    for (const arg of argv) {
+        if (arg === '--strict') {
+            strict = true;
+            continue;
+        }
+        if (arg.startsWith('-')) {
+            return { baseRef: null, strict, error: `Unknown flag: ${arg}` };
+        }
+        if (baseRef !== null) {
+            return { baseRef: null, strict, error: `Unexpected extra argument: ${arg}` };
+        }
+        baseRef = arg;
+    }
+
+    if (!baseRef) {
+        return { baseRef: null, strict, error: 'Missing required <base-ref> argument.' };
+    }
+    return { baseRef, strict, error: null };
+}
+
+/** One line per package, aligned, so a multi-package report stays readable. */
 export function formatVerdictLine({ name, status, detail }) {
-    const label = {
-        [STATUS.MISSING]: 'NOT ON NPM',
-        [STATUS.NO_PROVENANCE]: 'NOT SEEDED',
-        [STATUS.WRONG_PROVENANCE]: 'BAD PROVENANCE',
-        [STATUS.READY]: 'ready',
-    }[status];
+    const label = STATUS_LABELS[status];
     return `  ${label.padEnd(15)} ${name}${detail ? ` — ${detail}` : ''}`;
+}
+
+/**
+ * Single-line GitHub Actions workflow warning annotation for non-blocking PR visibility.
+ * Escapes control characters per GitHub Actions workflow command rules.
+ */
+export function formatWarningAnnotation(verdicts) {
+    const pending = verdicts.filter((v) => v.status !== STATUS.READY);
+    const names = pending.map((v) => v.name);
+    const command = `${SEED_SCRIPT_PATH} ${names.join(' ')}`;
+    const message =
+        `${pending.length} new package(s) need npm seeding by the release/build engineer during edge cut: ` +
+        `${names.join(', ')}. Run: ${command}`;
+    const escaped = message.replaceAll('%', '%25').replaceAll('\r', '%0D').replaceAll('\n', '%0A');
+    return `::warning title=New npm package seeding needed (non-blocking)::${escaped}`;
+}
+
+/**
+ * Non-blocking PR notice explaining that new-package npm seeding is owned by the
+ * release/build engineer during edge cut.
+ */
+export function formatGateNotice(verdicts) {
+    const pending = verdicts.filter((v) => v.status !== STATUS.READY);
+    const names = pending.map((v) => v.name);
+    const command = `${SEED_SCRIPT_PATH} ${names.join(' ')}`;
+
+    return `
+================================================================================
+NOTICE (non-blocking): ${pending.length} new package(s) need npm seeding before release
+================================================================================
+
+${pending.map(formatVerdictLine).join('\n')}
+
+This PR is NOT blocked. Creating and seeding new @memberjunction/* packages on npm
+requires interactive 2FA and is handled by the release/build engineer during the
+edge-cut build process rather than at PR time.
+
+Release/build engineer command:
+
+     ${command}
+
+(Pass --strict to check-new-npm-packages.mjs in release-cut workflows to exit non-zero.)
+Reference: NEW_PACKAGE_SETUP.md, and DEPLOYMENT.md Step 5.
+================================================================================
+`.trimStart();
+}
+
+/**
+ * Markdown summary written to `$GITHUB_STEP_SUMMARY` so the release/build engineer and
+ * reviewers see a structured table without expanding raw logs.
+ */
+export function formatStepSummary(verdicts, { strict = false } = {}) {
+    const pending = verdicts.filter((v) => v.status !== STATUS.READY);
+    if (pending.length === 0) {
+        return `## New package npm check\n\nAll ${verdicts.length} new package(s) verified against \`${GITHUB_REPO_URL}/${PUBLISH_WORKFLOW_PATH}\`.\n`;
+    }
+
+    const names = pending.map((v) => v.name);
+    const command = `${SEED_SCRIPT_PATH} ${names.join(' ')}`;
+    const modeLabel = strict
+        ? 'BLOCKED (`--strict` mode)'
+        : 'Informational only (non-blocking on PRs)';
+
+    const rows = pending.map((v) => {
+        const label = STATUS_LABELS[v.status];
+        const detail = (v.detail ?? '').replaceAll('|', '\\|');
+        return `| \`${v.name}\` | \`${label}\` | ${detail} |`;
+    });
+
+    return [
+        '## New package npm check',
+        '',
+        `**Status:** ${modeLabel} — **${pending.length}** new package(s) need npm seeding by the release/build engineer during edge cut.`,
+        '',
+        '| Package | Status | Details |',
+        '| --- | --- | --- |',
+        ...rows,
+        '',
+        '### Release/build engineer command',
+        '',
+        '```bash',
+        command,
+        '```',
+        '',
+        strict
+            ? '> Failed because `--strict` was passed.'
+            : '> This check does **not** block PR merges. New-package npm seeding requires interactive 2FA and is owned by the release/build engineer during edge cut. Pass `--strict` in release-cut workflows to fail on unseeded packages.',
+        '',
+    ].join('\n');
 }
 
 /**
@@ -503,46 +629,73 @@ export async function classifyPackage(name, fetchImpl = fetch, delayMs = NPM_RET
         : { name, status: STATUS.WRONG_PROVENANCE, detail: `${version} ${verdict.reason}` };
 }
 
+/** Append markdown to `$GITHUB_STEP_SUMMARY` when running inside GitHub Actions. */
+function writeStepSummary(markdown, summaryPath = process.env.GITHUB_STEP_SUMMARY) {
+    if (!summaryPath) {
+        return;
+    }
+    appendFileSync(summaryPath, `${markdown}\n`, 'utf8');
+}
+
 // ---------------------------------------------------------------------------
 // Entry point
 // ---------------------------------------------------------------------------
 
-export async function main(argv) {
-    const baseRef = argv[0];
-    if (!baseRef) {
-        console.error('Usage: node .github/scripts/check-new-npm-packages.mjs <base-ref>');
+export async function main(argv, deps = {}) {
+    const {
+        collectNames = collectPublishableNames,
+        classify = classifyPackage,
+        summaryPath = process.env.GITHUB_STEP_SUMMARY,
+        stdout = console.log,
+        stderr = console.error,
+    } = deps;
+
+    const { baseRef, strict, error } = parseArgs(argv);
+    if (error || !baseRef) {
+        stderr(error ?? 'Missing required <base-ref> argument.');
+        stderr('Usage: node .github/scripts/check-new-npm-packages.mjs [--strict] <base-ref>');
         return 2;
     }
 
-    console.log(`Comparing publishable packages against ${baseRef}...`);
-    const baseNames = collectPublishableNames(baseRef);
-    const headNames = collectPublishableNames(null);
+    stdout(`Comparing publishable packages against ${baseRef}...`);
+    const baseNames = collectNames(baseRef);
+    const headNames = collectNames(null);
     const added = diffNewPackages(baseNames, headNames);
 
     if (added.length === 0) {
-        console.log(`No new publishable packages in this PR (${headNames.size} total, unchanged).`);
+        const message = `No new publishable packages in this PR (${headNames.size} total, unchanged).`;
+        stdout(message);
+        writeStepSummary(`## New package npm check\n\n${message}\n`, summaryPath);
         return 0;
     }
     if (added.length > MAX_NEW_PACKAGES) {
-        console.error(`This PR adds ${added.length} packages, above the ${MAX_NEW_PACKAGES} cap. Split it.`);
+        stderr(`This PR adds ${added.length} packages, above the ${MAX_NEW_PACKAGES} cap. Split it.`);
         return 2;
     }
 
-    console.log(`New publishable package(s) in this PR: ${added.length}`);
+    stdout(`New publishable package(s) in this PR: ${added.length}`);
     const verdicts = [];
     for (const name of added) {
-        const verdict = await classifyPackage(name);
-        console.log(formatVerdictLine(verdict));
+        const verdict = await classify(name);
+        stdout(formatVerdictLine(verdict));
         verdicts.push(verdict);
     }
 
+    writeStepSummary(formatStepSummary(verdicts, { strict }), summaryPath);
+
     if (verdicts.every((verdict) => verdict.status === STATUS.READY)) {
-        console.log(`All ${added.length} new package(s) verified against ${GITHUB_REPO_URL}/${PUBLISH_WORKFLOW_PATH}.`);
+        stdout(`All ${added.length} new package(s) verified against ${GITHUB_REPO_URL}/${PUBLISH_WORKFLOW_PATH}.`);
         return 0;
     }
 
-    console.error(formatGateFailure(verdicts));
-    return 1;
+    if (strict) {
+        stderr(formatGateFailure(verdicts));
+        return 1;
+    }
+
+    stdout(formatWarningAnnotation(verdicts));
+    stdout(formatGateNotice(verdicts));
+    return 0;
 }
 
 if (import.meta.url === pathToFileURL(process.argv[1] ?? '').href) {

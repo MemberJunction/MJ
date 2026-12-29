@@ -70,6 +70,7 @@ import { SkillCommandProvider } from '../../composer-plugins/skill-command.provi
       (PlanModeToggle)="planModeToggle.emit()"
       (BeforeSkillsOpened)="beforeSkillsOpened.emit($event)"
       (AfterSkillsOpened)="afterSkillsOpened.emit()">
+      <ng-content select="[mjComposerLeft]" ngProjectAs="[mjComposerLeft]"></ng-content>
     </mj-message-input-box>
   `
 })
@@ -106,6 +107,7 @@ export class AiComposerComponent {
   @Input()
   set TargetAgentId(value: string | null) {
     this.skillCommandProvider.TargetAgentId = value ?? null;
+    this.InputBox?.RefreshTriggerScope('/');
   }
   get TargetAgentId(): string | null {
     return this.skillCommandProvider.TargetAgentId;
@@ -189,6 +191,7 @@ export class AiComposerComponent {
             : {}),
         }
       : null;
+    this.InputBox?.RefreshTriggerScope('@');
   }
 
   /** Enables the '@' trigger (agent + user mentions). */

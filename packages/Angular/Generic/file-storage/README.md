@@ -4,7 +4,7 @@ Angular components for managing file storage in MemberJunction applications, pro
 
 ## Overview
 
-The `@memberjunction/ng-file-storage` package provides three core components that together form a file management interface: a hierarchical category tree for organizing files, an AG Grid for browsing and managing files within categories, and an upload component with provider integration and overwrite protection. All file operations flow through MemberJunction's entity system and storage provider abstraction, supporting Azure Blob Storage, AWS S3, and other backends.
+The `@memberjunction/ng-file-storage` package is a Layer 2 (`widgets`) UI library providing the core reusable components for file management: a hierarchical category tree for organizing files, a file grid for browsing and managing files within categories/accounts, and an upload component with provider integration and overwrite protection. Navigation actions delegate through `RecordNavigationAdapter`, while the Explorer application-shell wrapper (`FileBrowserResource`) lives in Layer 3 (`@memberjunction/ng-explorer-core`). All file operations flow through MemberJunction's entity system and storage provider abstraction, supporting Azure Blob Storage, AWS S3, and other backends.
 
 ```mermaid
 flowchart TD

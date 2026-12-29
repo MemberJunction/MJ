@@ -34,11 +34,28 @@
  * }
  * ```
  */
-export type ActionableCommand =
+/**
+ * Discriminated union of all built-in MemberJunction actionable commands.
+ */
+export type BuiltInActionableCommand =
     | OpenResourceCommand
     | OpenURLCommand
     | CaptureDataSnapshotCommand
-    | ComposeEmailCommand;
+    | ComposeEmailCommand
+    | StartTourCommand
+    | InvokeUICommand
+    | RequestBindingCommand;
+
+/**
+ * Union type of all actionable commands, including built-in commands and extensible
+ * plugin commands registered by OpenApps, BizApps, or custom packages.
+ *
+ * Security invariant: plugin commands are strictly {@link ActionableCommand} (triggered
+ * explicitly by the user or a headless caller), NEVER {@link AutomaticCommand}.
+ */
+export type ActionableCommand =
+    | BuiltInActionableCommand
+    | CustomActionableCommand;
 
 /**
  * Command to open a resource in the MemberJunction UI.
@@ -276,7 +293,8 @@ export interface CaptureDataSnapshotCommand {
  */
 export type AutomaticCommand =
     | RefreshDataCommand
-    | ShowNotificationCommand;
+    | ShowNotificationCommand
+    | StartTourCommand;
 
 /**
  * Command to refresh data in the UI.
@@ -467,6 +485,107 @@ export interface ComposeEmailCommand {
 }
 
 /**
+ * Command to launch a MemberJunction Guided Tour in the host UI.
+ *
+ * May be returned as an actionable command (rendered as a "Show me" button) or
+ * as an automatic command (launching the tour immediately when permitted).
+ *
+ * @example
+ * ```json
+ * {
+ *   "type": "start:tour",
+ *   "TourKey": "sales.close-won",
+ *   "Mode": "Visual",
+ *   "Label": "Show me how to close a deal"
+ * }
+ * ```
+ */
+export interface StartTourCommand {
+    /** Command type identifier */
+    type: 'start:tour';
+
+    /** Unique stable TourKey of the Guided Tour to start */
+    TourKey: string;
+
+    /** Guidance mode for the tour session */
+    Mode?: 'Visual' | 'Chat' | 'Voice';
+
+    /** Optional StepKey to start the tour at */
+    StartAtStepKey?: string;
+
+    /** Optional button label shown to the user when rendered as an actionable command */
+    Label?: string;
+
+    /** Optional lowercase label alias for uniform actionable-command rendering */
+    label?: string;
+
+    /** Optional Font Awesome icon class to display on the button */
+    icon?: string;
+}
+
+/**
+ * Generic, pluggable UI command that dispatches to a client-side handler registered via
+ * MemberJunction's `@RegisterClass(BaseActionableCommandHandler, '<handler>')` pattern.
+ *
+ * Keeps `ActionableCommand` and generic chat UI components 100% domain-agnostic: any app,
+ * feature, or OpenApp can register interactive workflows (OAuth consent popups, wizards,
+ * confirmation dialogs, integrations) under a namespaced `handler` key without modifying
+ * `@memberjunction/ai-core-plus` or `@memberjunction/ng-conversations`.
+ *
+ * @example
+ * ```json
+ * {
+ *   "type": "invoke:handler",
+ *   "handler": "connected-accounts:oauth-consent",
+ *   "label": "Grant Microsoft 365 Permissions",
+ *   "icon": "fa-key",
+ *   "variant": "primary",
+ *   "params": {
+ *     "accountTypeCode": "microsoft365",
+ *     "requestedScopes": ["Mail.ReadWrite"]
+ *   },
+ *   "onSuccessPrompt": "Permissions granted — please retry organizing my inbox."
+ * }
+ * ```
+ */
+export interface InvokeUICommand {
+    /** Command type identifier */
+    type: 'invoke:handler';
+
+    /**
+     * Namespaced handler registration key matched against
+     * `@RegisterClass(BaseActionableCommandHandler, handler)` (e.g. `'connected-accounts:oauth-consent'`).
+     */
+    handler: string;
+
+    /**
+     * Button label shown to the user.
+     */
+    label: string;
+
+    /**
+     * Optional Font Awesome icon class to display on the button (e.g., `'fa-key'`).
+     */
+    icon?: string;
+
+    /**
+     * Visual prominence hint for rendering the action button.
+     */
+    variant?: 'primary' | 'secondary' | 'outline';
+
+    /**
+     * Domain-specific parameters forwarded to the registered handler.
+     */
+    params?: Record<string, unknown>;
+
+    /**
+     * Optional follow-up message offered or sent to the conversation when the handler
+     * succeeds and signals `shouldTriggerFollowUp: true`.
+     */
+    onSuccessPrompt?: string;
+}
+
+/**
  * Practical ceiling on the length of a `mailto:` URL, in characters.
  *
  * This is an observed floor across mail clients, not a published figure; Outlook on Windows binds
@@ -539,4 +658,369 @@ export function BuildMailtoURL(command: Pick<ComposeEmailCommand, 'to' | 'cc' | 
  */
 export function IsMailtoURLWithinLimit(url: string): boolean {
     return url.length <= MAILTO_MAX_URL_LENGTH;
+}
+
+
+/**
+ * Detected remediation state hint for a {@link RequestBindingCommand}.
+ * UI surfaces always re-hydrate live account, org-enablement, and binding state on mount,
+ * treating this hint as an initial display cue only.
+ */
+export type BindingRequestStateHint =
+    | 'ready_to_bind'
+    | 'expand_scopes'
+    | 'reconnect_required'
+    | 'connect_and_bind'
+    | 'org_disabled';
+
+/**
+ * Actionable command requesting user approval to connect a provider account and/or bind
+ * specific OAuth scopes to an AI Agent or Application inline in chat, in a modal dialog,
+ * or in a slide-in drawer.
+ *
+ * Security invariants:
+ * - Strictly an {@link ActionableCommand} (never automatic); requires an explicit user click
+ *   or authenticated headless approval.
+ * - Server sanitization (`RequestBindingCommandHandler`) ignores raw LLM `principalName`,
+ *   stamps `principalId` and `principalName` from trusted MJ metadata, flags cross-principal
+ *   requests with `isCrossPrincipalRequest: true`, and filters `requiredScopes` fail-closed.
+ *
+ * @example
+ * ```json
+ * {
+ *   "type": "request:binding",
+ *   "label": "Allow Chief of Staff to access Microsoft 365",
+ *   "provider": "microsoft365",
+ *   "requiredScopes": ["Mail.Read", "Calendars.Read"],
+ *   "reason": "Read your inbox and today's calendar to build your morning briefing.",
+ *   "onSuccessPrompt": "Access approved — please check my Microsoft 365 inbox and calendar now."
+ * }
+ * ```
+ */
+export interface RequestBindingCommand {
+    /** Command type identifier for connected-account binding requests. */
+    type: 'request:binding';
+
+    /** Card headline and fallback button label for hosts that do not render inline binding cards. */
+    label: string;
+
+    /** Optional Font Awesome icon class for fallback button hosts (e.g., `'fa-plug'`). */
+    icon?: string;
+
+    /** Connected Account Type code or canonical provider name (e.g., 'microsoft365', 'google', 'slack'). */
+    provider: string;
+
+    /** Specific OAuth/provider scopes requested for this task (e.g., `['Mail.Read', 'Calendars.Read']`). */
+    requiredScopes: string[];
+
+    /** Concise plain-text explanation of why access is needed (capped server-side; never rendered as HTML). */
+    reason?: string;
+
+    /** Optional specific connected account ID when the user has multiple accounts of this type. */
+    connectedAccountId?: string;
+
+    /** Target principal category. Defaults server-side to 'agent'. */
+    principalType?: 'agent' | 'application';
+
+    /**
+     * Target principal ID. Defaults server-side to the executing agent's ID and is always
+     * verified against MJ metadata before persisting.
+     */
+    principalId?: string;
+
+    /** Server-stamped display name resolved from trusted MJ metadata (never trusted from raw LLM output). */
+    principalName?: string;
+
+    /** Server-stamped flag set to `true` when an agent requests binding for a DIFFERENT principal. */
+    isCrossPrincipalRequest?: boolean;
+
+    /** Server-stamped display name of the requesting agent when `isCrossPrincipalRequest === true`. */
+    requestingAgentName?: string;
+
+    /** Optional state hint stamped by deterministic tool-error upgrade; UI always re-hydrates live state. */
+    detectedStateHint?: BindingRequestStateHint;
+
+    /** Optional follow-up user prompt offered via 1-click "Continue with <Agent>" after approval. */
+    onSuccessPrompt?: string;
+
+    /** Provenance tag stamped by the agent runtime ('agent' | 'tool_error'). */
+    origin?: 'agent' | 'tool_error';
+}
+
+/**
+ * Extensible actionable command shape for OpenApps, BizApps, and custom packages.
+ *
+ * Custom plugins declare a namespaced `type` (for example `'fpna:approve-scenario'` or
+ * `'crm:confirm-merge'`), register a server handler via
+ * `@RegisterClass(BaseServerActionableCommandHandler, '<type>')`, and optionally register an
+ * inline UI card renderer via `@RegisterClass(BaseActionableCommandRenderer, '<type>')`.
+ *
+ * Hosts that do not have a specialized card renderer fall back cleanly to a standard button
+ * showing `label` (and `icon` if supplied).
+ */
+declare const CUSTOM_ACTIONABLE_COMMAND_BRAND: unique symbol;
+
+/**
+ * Branded namespaced command type string for OpenApp/BizApp/plugin actionable commands
+ * (for example `'fpna:approve-scenario'`).
+ *
+ * Branding preserves TypeScript discriminated-union narrowing (`if (cmd.type === 'open:resource')`)
+ * across all built-in callers and downstream applications without breaking compatibility.
+ * Construct custom plugin commands with {@link CreateCustomActionableCommand}.
+ */
+export type CustomActionableCommandType = `${string}:${string}` & {
+    readonly [CUSTOM_ACTIONABLE_COMMAND_BRAND]: true;
+};
+
+/**
+ * Input shape accepted by {@link CreateCustomActionableCommand}.
+ */
+export interface CustomActionableCommandInput {
+    /** Namespaced custom command type identifier (for example `'fpna:approve-scenario'`). */
+    type: `${string}:${string}`;
+
+    /** Human-readable headline / fallback button label shown to the user. */
+    label: string;
+
+    /** Optional Font Awesome icon class (e.g. `'fa-solid fa-check-circle'`). */
+    icon?: string;
+
+    /** Optional structured domain payload carried by the plugin command. */
+    payload?: Record<string, unknown>;
+
+    /** Optional plugin metadata (version, correlation IDs, display hints). */
+    metadata?: Record<string, unknown>;
+
+    /** Optional follow-up message offered after the user completes the plugin workflow. */
+    onSuccessPrompt?: string;
+}
+
+export interface CustomActionableCommand {
+    /**
+     * Namespaced custom command type identifier (for example `'fpna:approve-scenario'`).
+     * Must not collide with built-in MJ command types.
+     */
+    type: CustomActionableCommandType;
+
+    /** Human-readable headline / fallback button label shown to the user. */
+    label: string;
+
+    /** Optional Font Awesome icon class (e.g. `'fa-solid fa-check-circle'`). */
+    icon?: string;
+
+    /** Optional structured domain payload carried by the plugin command. */
+    payload?: Record<string, unknown>;
+
+    /** Optional plugin metadata (version, correlation IDs, display hints). */
+    metadata?: Record<string, unknown>;
+
+    /** Optional follow-up message offered after the user completes the plugin workflow. */
+    onSuccessPrompt?: string;
+}
+
+/**
+ * Constructs a strongly-typed {@link CustomActionableCommand} for an OpenApp, BizApp, or
+ * custom plugin command type (for example `'fpna:approve-scenario'`).
+ * Throws if `input.type` collides with one of MemberJunction's built-in command types.
+ */
+export function CreateCustomActionableCommand(
+    input: CustomActionableCommandInput
+): CustomActionableCommand {
+    if (BUILT_IN_ACTIONABLE_COMMAND_TYPES.has(input.type)) {
+        throw new Error(
+            `Cannot create CustomActionableCommand with built-in command type "${input.type}".`
+        );
+    }
+    return {
+        ...input,
+        type: input.type as CustomActionableCommandType,
+    };
+}
+
+/** Built-in actionable command type discriminants. */
+export const BUILT_IN_ACTIONABLE_COMMAND_TYPES: ReadonlySet<string> = new Set([
+    'open:resource',
+    'open:url',
+    'client:capture-data-snapshot',
+    'compose:email',
+    'start:tour',
+    'invoke:handler',
+    'request:binding',
+]);
+
+/** Type guard for {@link RequestBindingCommand}. */
+export function IsRequestBindingCommand(
+    command: ActionableCommand | null | undefined
+): command is RequestBindingCommand {
+    return Boolean(command && command.type === 'request:binding');
+}
+
+/** Type guard for {@link OpenResourceCommand}. */
+export function IsOpenResourceCommand(
+    command: ActionableCommand | null | undefined
+): command is OpenResourceCommand {
+    return Boolean(command && command.type === 'open:resource');
+}
+
+/** Type guard for {@link OpenURLCommand}. */
+export function IsOpenURLCommand(
+    command: ActionableCommand | null | undefined
+): command is OpenURLCommand {
+    return Boolean(command && command.type === 'open:url');
+}
+
+/** Type guard for {@link InvokeUICommand}. */
+export function IsInvokeUICommand(
+    command: ActionableCommand | null | undefined
+): command is InvokeUICommand {
+    return Boolean(command && command.type === 'invoke:handler');
+}
+
+/** Returns `true` when `command` is one of MemberJunction's built-in actionable command types. */
+export function IsBuiltInActionableCommand(
+    command: ActionableCommand | null | undefined
+): command is BuiltInActionableCommand {
+    return Boolean(command && BUILT_IN_ACTIONABLE_COMMAND_TYPES.has(command.type));
+}
+
+/** Returns `true` when `command` is an OpenApp/BizApp/custom plugin actionable command. */
+export function IsCustomActionableCommand(
+    command: ActionableCommand | null | undefined
+): command is CustomActionableCommand {
+    return Boolean(
+        command &&
+        typeof command.type === 'string' &&
+        command.type.includes(':') &&
+        !BUILT_IN_ACTIONABLE_COMMAND_TYPES.has(command.type)
+    );
+}
+
+/**
+ * Validates that an unknown JSON value has the minimum shape of an {@link ActionableCommand}
+ * (plain object with a non-empty string `type`).
+ */
+function isValidActionableCommandObject(value: unknown): value is ActionableCommand {
+    if (!value || typeof value !== 'object' || Array.isArray(value)) {
+        return false;
+    }
+    const candidate = value as Record<string, unknown>;
+    return typeof candidate['type'] === 'string' && candidate['type'].trim().length > 0;
+}
+
+/**
+ * Parses an actionable commands payload from either a JSON string (such as
+ * `MJConversationDetailEntity.ActionableCommands` or GraphQL `actionableCommandsJSON`)
+ * or an already-parsed array. Malformed JSON or non-command entries are dropped safely.
+ */
+export function ParseActionableCommands(
+    raw: string | readonly ActionableCommand[] | null | undefined
+): ActionableCommand[] {
+    if (!raw) {
+        return [];
+    }
+    if (Array.isArray(raw)) {
+        return raw.filter(isValidActionableCommandObject);
+    }
+    if (typeof raw !== 'string') {
+        return [];
+    }
+    const trimmed = raw.trim();
+    if (!trimmed) {
+        return [];
+    }
+    try {
+        const parsed: unknown = JSON.parse(trimmed);
+        if (!Array.isArray(parsed)) {
+            return [];
+        }
+        return parsed.filter(isValidActionableCommandObject);
+    } catch {
+        return [];
+    }
+}
+
+/**
+ * Serializes an array of {@link ActionableCommand} objects to JSON, returning `null` when
+ * the array is empty or contains no valid commands.
+ */
+export function SerializeActionableCommands(
+    commands: readonly ActionableCommand[] | null | undefined
+): string | null {
+    const valid = ParseActionableCommands(commands);
+    return valid.length > 0 ? JSON.stringify(valid) : null;
+}
+
+/**
+ * Filters a raw JSON string or command array to all actionable commands matching `commandType`.
+ *
+ * @example
+ * ```ts
+ * const bindingRequests = GetActionableCommandsByType<RequestBindingCommand>(
+ *     result.actionableCommands,
+ *     'request:binding'
+ * );
+ * ```
+ */
+export function GetActionableCommandsByType<T extends ActionableCommand = ActionableCommand>(
+    commands: string | readonly ActionableCommand[] | null | undefined,
+    commandType: string
+): T[] {
+    const normalized = commandType.trim();
+    if (!normalized) {
+        return [];
+    }
+    return ParseActionableCommands(commands).filter((cmd) => cmd.type === normalized) as T[];
+}
+
+/**
+ * Returns the first actionable command matching `commandType`, or `undefined` if none is present.
+ */
+export function FindActionableCommand<T extends ActionableCommand = ActionableCommand>(
+    commands: string | readonly ActionableCommand[] | null | undefined,
+    commandType: string
+): T | undefined {
+    return GetActionableCommandsByType<T>(commands, commandType)[0];
+}
+
+/**
+ * Extracts {@link ActionableCommand} entries from an `ExecuteAgentResult`, a GraphQL
+ * `AIAgentRunResult` (`{ result, actionableCommandsJSON }`), or a raw JSON string.
+ * Designed for headless server services, CLI tools, and GraphQL clients.
+ */
+export function ExtractActionableCommandsFromAgentResult(
+    agentResult:
+        | {
+              actionableCommands?: readonly ActionableCommand[] | null;
+              actionableCommandsJSON?: string | null;
+              result?: string | null;
+          }
+        | string
+        | null
+        | undefined
+): ActionableCommand[] {
+    if (!agentResult) {
+        return [];
+    }
+    if (typeof agentResult === 'string') {
+        const direct = ParseActionableCommands(agentResult);
+        if (direct.length > 0) {
+            return direct;
+        }
+        try {
+            const parsed = JSON.parse(agentResult) as { actionableCommands?: readonly ActionableCommand[] };
+            return ParseActionableCommands(parsed?.actionableCommands);
+        } catch {
+            return [];
+        }
+    }
+    if (Array.isArray(agentResult.actionableCommands) && agentResult.actionableCommands.length > 0) {
+        return ParseActionableCommands(agentResult.actionableCommands);
+    }
+    if (typeof agentResult.actionableCommandsJSON === 'string' && agentResult.actionableCommandsJSON.trim()) {
+        return ParseActionableCommands(agentResult.actionableCommandsJSON);
+    }
+    if (typeof agentResult.result === 'string' && agentResult.result.trim()) {
+        return ExtractActionableCommandsFromAgentResult(agentResult.result);
+    }
+    return [];
 }

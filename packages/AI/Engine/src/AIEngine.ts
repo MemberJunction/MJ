@@ -1,5 +1,5 @@
-import { BaseLLM, BaseModel, BaseResult, ChatParams, ChatMessage, ChatMessageRole,
-         ParallelChatCompletionsCallbacks, GetAIAPIKey,
+import { AIErrorInfo, BaseLLM, BaseModel, BaseResult, ChatParams, ChatMessage, ChatMessageRole,
+         ParallelChatCompletionsCallbacks, GetAIAPIKey, FormatCredentialValuesForAIDriver,
          EmbedTextResult,
          EmbedTextParams,
          EmbedContentParams,
@@ -9,11 +9,12 @@ import { BaseLLM, BaseModel, BaseResult, ChatParams, ChatMessage, ChatMessageRol
          EmbeddingInputType,
          ApplyEmbeddingInputPrefix} from "@memberjunction/ai";
 import { SummarizeResult } from "@memberjunction/ai";
-import { AIModelConfiguration, DecisionCalibrationEntry, PlattCalibration } from "@memberjunction/ai";
+import { AIModelConfiguration, DecisionCalibrationEntry, OpenAICompatibleProviderSettings, PlattCalibration } from "@memberjunction/ai";
 import { ClassifyResult } from "@memberjunction/ai";
 import { ChatResult } from "@memberjunction/ai";
 import { BaseEntity, BaseEntityEvent, BaseEngineRegistry, LogError, LogWarning, Metadata, UserInfo, IMetadataProvider, IStartupSink, RegisterForStartup, SharedLoad } from "@memberjunction/core";
-import { BaseSingleton, MJGlobal, MJEventType, MJLruCache, ToEpochMs, UUIDsEqual, UUIDSet } from "@memberjunction/global";
+import { BaseSingleton, MJGlobal, MJEventType, MJLruCache, NormalizeUUID, ToEpochMs, UUIDsEqual, UUIDSet } from "@memberjunction/global";
+import { CredentialEngine } from "@memberjunction/credentials";
 import { createHash } from "crypto";
 import { ImportFromHost } from "@memberjunction/dynamic-packages";
 import { MJAIActionEntity, MJActionEntity,
@@ -24,7 +25,7 @@ import { MJAIActionEntity, MJActionEntity,
          MJAIAgentTypeEntity, MJAIAgentRequestTypeEntity, MJAIVendorEntity, MJAIModelVendorEntity, MJAIModelTypeEntity,
          MJAIModelCostEntity, MJAIModelPriceTypeEntity, MJAIModelPriceUnitTypeEntity,
          MJAIConfigurationEntity, MJAIConfigurationParamEntity, MJAIAgentStepEntity,
-         MJAIAgentStepPathEntity, MJAIAgentRelationshipEntity, MJAIAgentPermissionEntity,
+         MJAIAgentStepPathEntity, MJAIAgentStepTypeEntity, MJAIAgentRelationshipEntity, MJAIAgentPermissionEntity,
          MJAIAgentDataSourceEntity, MJAIAgentConfigurationEntity, MJAIAgentExampleEntity,
          MJAICredentialBindingEntity, MJAIModalityEntity, MJAIAgentModalityEntity,
          MJAIModelModalityEntity, MJAIClientToolDefinitionEntity,
@@ -41,13 +42,15 @@ import {
     StackedAdditionalInstruction,
     AgentStorageAccountResolution,
     AgentStorageAccountSource,
-    UserRunnableAgentSummary
+    UserRunnableAgentSummary,
+    type ResolvedVendorPreferenceConfig
 } from "@memberjunction/ai-engine-base";
 export type { AgentStorageAccountResolution, AgentStorageAccountSource, UserRunnableAgentSummary } from "@memberjunction/ai-engine-base";
 import { ReadStoredVector, SimpleVectorService, VectorInputEntry } from "@memberjunction/ai-vectors-memory";
 import { NoteEmbeddingMetadata, NoteMatchResult } from "./types/NoteMatchResult";
 import { ExampleEmbeddingMetadata, ExampleMatchResult } from "./types/ExampleMatchResult";
 import { ActionEngineBase } from "@memberjunction/actions-base";
+import type { AgentUserPolicySettingsSchema } from "@memberjunction/ai-core-plus";
 import { MJAIAgentEntityExtended, MJAIModelEntityExtended, MJAIPromptEntityExtended, MJAIPromptCategoryEntityExtended, type DecisionAnsweringModel, type DecisionCalibrationKey } from "@memberjunction/ai-core-plus";
 
 
@@ -68,6 +71,69 @@ export class AIActionParams {
 export class EntityAIActionParams extends AIActionParams {
     entityAIActionId: string  // case-violation-ok-legacy-back-compat: object literals are assigned to this class, so an accessor stub changes what they must supply
     entityRecord: BaseEntity  // case-violation-ok-legacy-back-compat: object literals are assigned to this class, so an accessor stub changes what they must supply
+}
+
+/**
+ * Resolves a registered `BaseLLM` subclass for `driverClass` via `ClassFactory.CreateInstance`
+ * (preserving compatibility with test harnesses such as `TestLLM` that intercept `CreateInstance`)
+ * and fails fast with an actionable configuration error when the factory returns `null` or falls
+ * back to abstract `BaseLLM` (which otherwise crashes later with
+ * `this.nonStreamingChatCompletion is not a function`).
+ *
+ * - When **zero** `BaseLLM` drivers are registered process-wide (e.g. missing bootstrap), the error
+ *   carries `Fatal` / `canFailover: false` so failover stops immediately instead of walking
+ *   hundreds of candidates.
+ * - When **other** `BaseLLM` drivers are registered, the error carries `Retriable` /
+ *   `canFailover: true` with `immediateFailover` (without `skipVendorInFailover`, so other
+ *   registered driver classes on the same vendor remain eligible) so failover skips this
+ *   unregistered candidate immediately and proceeds to the next candidate.
+ */
+export function CreateRegisteredLLMInstance(
+    driverClass: string,
+    apiKey: string | undefined,
+    openAICompatibleConfig?: OpenAICompatibleProviderSettings | null
+): BaseLLM {
+    const instance = openAICompatibleConfig
+        ? MJGlobal.Instance.ClassFactory.CreateInstance<BaseLLM>(BaseLLM, driverClass, apiKey, openAICompatibleConfig)
+        : MJGlobal.Instance.ClassFactory.CreateInstance<BaseLLM>(BaseLLM, driverClass, apiKey);
+
+    const isAbstractFallback = !instance
+        || instance.constructor === BaseLLM
+        || (
+            instance.constructor?.name === 'BaseLLM'
+            && typeof Reflect.get(instance, 'nonStreamingChatCompletion') !== 'function'
+        );
+    if (!isAbstractFallback) {
+        return instance;
+    }
+
+    const totalRegistrations = MJGlobal.Instance.ClassFactory.GetAllRegistrations(BaseLLM).length;
+    const hint = totalRegistrations === 0
+        ? ' No BaseLLM providers are registered in this process — ensure @memberjunction/server-bootstrap (or @memberjunction/mj-class-registrations and the required provider packages) is imported before running prompts.'
+        : ` Ensure the provider package for '${driverClass}' is installed and imported.`;
+    const error: Error & { errorInfo?: AIErrorInfo } = new Error(
+        `Missing LLM provider registration for driver class '${driverClass}'.${hint}`
+    );
+    // Omit `error` self-reference on `errorInfo` to avoid circular JSON serialization in prompt-run logging.
+    error.errorInfo = totalRegistrations === 0
+        ? {
+              errorType: 'InvalidRequest',
+              severity: 'Fatal',
+              canFailover: false,
+              context: { provider: driverClass, errorName: error.name, errorConstructor: error.constructor.name },
+          }
+        : {
+              errorType: 'ModelError',
+              severity: 'Retriable',
+              canFailover: true,
+              context: {
+                  provider: driverClass,
+                  errorName: error.name,
+                  errorConstructor: error.constructor.name,
+                  immediateFailover: true,
+              },
+          };
+    throw error;
 }
 
 /**
@@ -271,6 +337,8 @@ export class AIEngine extends BaseSingleton<AIEngine> implements IStartupSink {
     public get Agents(): MJAIAgentEntityExtended[] { return this.Base.Agents; }
     public get AgentRelationships(): MJAIAgentRelationshipEntity[] { return this.Base.AgentRelationships; }
     public get AgentTypes(): MJAIAgentTypeEntity[] { return this.Base.AgentTypes; }
+    public get AgentStepTypes(): MJAIAgentStepTypeEntity[] { return this.Base.AgentStepTypes; }
+    public GetAgentStepTypeByName(name: string): MJAIAgentStepTypeEntity | undefined { return this.Base.GetAgentStepTypeByName(name); }
     public get AgentRequestTypes(): MJAIAgentRequestTypeEntity[] { return this.Base.AgentRequestTypes; }
     public get AgentCategories(): MJAIAgentCategoryEntity[] { return this.Base.AgentCategories; }
     public get AgentActions(): MJAIAgentActionEntity[] { return this.Base.AgentActions; }
@@ -456,6 +524,13 @@ export class AIEngine extends BaseSingleton<AIEngine> implements IStartupSink {
     public GetRootAgent(agentId: string): MJAIAgentEntityExtended | undefined {
         return this.Base.GetRootAgent(agentId);
     }
+    public GetEffectiveAgentUserPolicySettingsSchema(
+        agentId: string | null | undefined
+    ): AgentUserPolicySettingsSchema | null {
+        return typeof this.Base.GetEffectiveAgentUserPolicySettingsSchema === 'function'
+            ? this.Base.GetEffectiveAgentUserPolicySettingsSchema(agentId)
+            : null;
+    }
     public ResolveEffectiveAgentProperties(agentOrId: string | MJAIAgentEntityExtended): EffectiveAgentProperties {
         return this.Base.ResolveEffectiveAgentProperties(agentOrId);
     }
@@ -468,6 +543,16 @@ export class AIEngine extends BaseSingleton<AIEngine> implements IStartupSink {
     public GetEffectiveAgentActions(agentId: string): MJAIAgentActionEntity[] {
         return this.Base.GetEffectiveAgentActions(agentId);
     }
+
+    /**
+     * Resolves effective `MJAIAgentRelationshipEntity` rows across `BaseAgentID` inheritance.
+     */
+    public GetEffectiveAgentRelationships(
+        agentID: string,
+        relationshipStatus?: MJAIAgentRelationshipEntity['Status']
+    ): MJAIAgentRelationshipEntity[] {
+        return this.Base.GetEffectiveAgentRelationships(agentID, relationshipStatus);
+    }
     public GetStackedAdditionalInstructions(agentId: string): StackedAdditionalInstruction[] {
         return this.Base.GetStackedAdditionalInstructions(agentId);
     }
@@ -477,17 +562,27 @@ export class AIEngine extends BaseSingleton<AIEngine> implements IStartupSink {
     public CanUserRunAgentSync(agent: MJAIAgentEntityExtended, user: UserInfo | undefined): boolean {
         return this.Base.CanUserRunAgentSync(agent, user);
     }
+    public CanUserInstantiateAgentSync(agent: MJAIAgentEntityExtended, user: UserInfo | undefined): boolean {
+        return this.Base.CanUserInstantiateAgentSync(agent, user);
+    }
     public GetInstantiableAgents(user: UserInfo | undefined): MJAIAgentEntityExtended[] {
         return this.Base.GetInstantiableAgents(user);
     }
-    public GetUserDerivedAgents(user: UserInfo | undefined, rootOrBaseAgentId?: string): MJAIAgentEntityExtended[] {
-        return this.Base.GetUserDerivedAgents(user, rootOrBaseAgentId);
+    public GetUserDerivedAgents(
+        user: UserInfo | undefined,
+        rootOrBaseAgentId?: string,
+        options?: { includeTemplates?: boolean }
+    ): MJAIAgentEntityExtended[] {
+        return this.Base.GetUserDerivedAgents(user, rootOrBaseAgentId, options);
     }
     public ResolveAgentForUser(nameOrId: string, user: UserInfo | undefined): MJAIAgentEntityExtended | undefined {
         return this.Base.ResolveAgentForUser(nameOrId, user);
     }
     public ResolvePrimaryUserAgentInstance(rootAgentIdOrName: string, userId: string): MJAIAgentEntityExtended | undefined {
         return this.Base.ResolvePrimaryUserAgentInstance(rootAgentIdOrName, userId);
+    }
+    public ResolveNearestTemplateFallback(targetAgentIdOrName: string, user: UserInfo | undefined): MJAIAgentEntityExtended | undefined {
+        return this.Base.ResolveNearestTemplateFallback(targetAgentIdOrName, user);
     }
 
     // Delegate AIEngineBase public methods
@@ -581,6 +676,13 @@ export class AIEngine extends BaseSingleton<AIEngine> implements IStartupSink {
     public GetConfigurationParamsWithInheritance(configurationId: string): MJAIConfigurationParamEntity[] {
         return this.Base.GetConfigurationParamsWithInheritance(configurationId);
     }
+    /**
+     * Resolves the effective ranked vendor preference configuration for `configurationId`
+     * across its inheritance chain. Delegates to {@link AIEngineBase.GetVendorPreferenceConfig}.
+     */
+    public GetVendorPreferenceConfig(configurationId?: string): ResolvedVendorPreferenceConfig | null {
+        return this.Base.GetVendorPreferenceConfig(configurationId);
+    }
     public GetAgentSteps(agentId: string, status?: string): MJAIAgentStepEntity[] {
         return this.Base.GetAgentSteps(agentId, status);
     }
@@ -602,6 +704,9 @@ export class AIEngine extends BaseSingleton<AIEngine> implements IStartupSink {
     public async CanUserRunAgent(agentId: string, user: UserInfo): Promise<boolean> {
         return this.Base.CanUserRunAgent(agentId, user);
     }
+    public async CanUserInstantiateAgent(agentId: string, user: UserInfo): Promise<boolean> {
+        return this.Base.CanUserInstantiateAgent(agentId, user);
+    }
     public async CanUserEditAgent(agentId: string, user: UserInfo): Promise<boolean> {
         return this.Base.CanUserEditAgent(agentId, user);
     }
@@ -611,7 +716,7 @@ export class AIEngine extends BaseSingleton<AIEngine> implements IStartupSink {
     public async GetUserAgentPermissions(agentId: string, user: UserInfo): Promise<EffectiveAgentPermissions> {
         return this.Base.GetUserAgentPermissions(agentId, user);
     }
-    public async GetAccessibleAgents(user: UserInfo, permission: 'view' | 'run' | 'edit' | 'delete'): Promise<MJAIAgentEntityExtended[]> {
+    public async GetAccessibleAgents(user: UserInfo, permission: 'view' | 'run' | 'edit' | 'delete' | 'instantiate'): Promise<MJAIAgentEntityExtended[]> {
         return this.Base.GetAccessibleAgents(user, permission);
     }
     public ClearAgentPermissionsCache(): void {
@@ -651,8 +756,9 @@ export class AIEngine extends BaseSingleton<AIEngine> implements IStartupSink {
      * @param provider - Optional metadata provider override
      */
     public async Config(forceRefresh?: boolean, contextUser?: UserInfo, provider?: IMetadataProvider): Promise<void> {
-        // If already loaded and not forcing refresh, return immediately
-        if (this._loaded && !forceRefresh) {
+        // Require both server-side and base metadata to be loaded before short-circuiting so a
+        // partial AIEngineBase load failure (where Base.Loaded remains false) retries on next call.
+        if (this.Loaded && !forceRefresh) {
             return;
         }
         return this._load.Run(forceRefresh === true, () => this.innerLoad(forceRefresh, contextUser, provider));
@@ -673,7 +779,7 @@ export class AIEngine extends BaseSingleton<AIEngine> implements IStartupSink {
      * given AIEngineBase is registered as deferred at startup.
      */
     public async EnsureLoaded(contextUser?: UserInfo, provider?: IMetadataProvider): Promise<void> {
-        if (this._loaded) return;
+        if (this.Loaded) return;
         await this.Config(false, contextUser, provider);
     }
 
@@ -694,7 +800,7 @@ export class AIEngine extends BaseSingleton<AIEngine> implements IStartupSink {
             // Agent/action metadata may have changed on reload — drop the agent base-catalog cache.
             this.ClearAgentBaseCatalogCache();
 
-            this._loaded = true;
+            this._loaded = this.Base.Loaded;
         } catch (error) {
             LogError(error);
             throw error;
@@ -1062,10 +1168,132 @@ export class AIEngine extends BaseSingleton<AIEngine> implements IStartupSink {
         if (!modelToUse) {
             throw new Error('No active LLM model found. Ensure AI Models are configured and the user has read permissions on MJ: AI Models.');
         }
-        const apiKeyToUse = apiKey ? apiKey : GetAIAPIKey(modelToUse.DriverClass);
-        const modelInstance = MJGlobal.Instance.ClassFactory.CreateInstance<BaseLLM>(BaseLLM, modelToUse.DriverClass, apiKeyToUse);
+        const modelVendor = this.findPrimaryInferenceVendorRow(modelToUse);
+        const openAICompatibleConfig = this.GetEffectiveModelConfiguration(modelToUse.ID, modelVendor?.ID)?.LLM?.OpenAICompatible ?? undefined;
+
+        const apiKeyToUse = apiKey
+            ? apiKey
+            : await this.ResolveModelAPIKey(modelToUse, contextUser, modelVendor, openAICompatibleConfig?.APIKeyEnvSuffix);
+
+        const modelInstance = CreateRegisteredLLMInstance(modelToUse.DriverClass, apiKeyToUse, openAICompatibleConfig);
 
         return { modelInstance, modelToUse };
+    }
+
+    /**
+     * Resolves an API key for a model using the platform's `MJ: Credentials` hierarchy first
+     * (`ModelVendor` bindings → `Vendor` bindings → vendor default credential), then falling back
+     * to `GetAIAPIKey`. For `OpenAICompatibleLLM`, the environment fallback keys off
+     * `apiKeyEnvSuffix` and fails closed when absent (never falling back to `OpenAILLM`).
+     */
+    public async ResolveModelAPIKey(
+        model: MJAIModelEntityExtended,
+        contextUser?: UserInfo,
+        modelVendor?: MJAIModelVendorEntity,
+        apiKeyEnvSuffix?: string | null
+    ): Promise<string | undefined> {
+        const resolvedVendor = modelVendor ?? this.findPrimaryInferenceVendorRow(model);
+        const platformCredential = await this.resolvePlatformCredentialForModel(resolvedVendor, contextUser);
+        if (platformCredential) {
+            return platformCredential;
+        }
+
+        if (model.DriverClass === 'OpenAICompatibleLLM') {
+            const suffix = apiKeyEnvSuffix?.trim();
+            return suffix ? GetAIAPIKey(suffix) : undefined;
+        }
+
+        return GetAIAPIKey(model.DriverClass);
+    }
+
+    private findPrimaryInferenceVendorRow(model: MJAIModelEntityExtended): MJAIModelVendorEntity | undefined {
+        const rows = (model.ModelVendors ?? []).filter(
+            mv => mv.DriverClass === model.DriverClass && mv.APIName === model.APIName
+        );
+        return rows.find(mv => this.IsInferenceProvider(mv)) ?? rows[0];
+    }
+
+    private async resolvePlatformCredentialForModel(
+        modelVendor: MJAIModelVendorEntity | undefined,
+        contextUser?: UserInfo
+    ): Promise<string | undefined> {
+        if (!modelVendor) {
+            return undefined;
+        }
+        try {
+            await CredentialEngine.Instance.Config(false, contextUser);
+
+            const mvBindings = this.GetCredentialBindingsForTarget('ModelVendor', modelVendor.ID);
+            const mvResolved = await this.tryResolveCredentialBindings(mvBindings, contextUser);
+            if (mvResolved) {
+                return mvResolved;
+            }
+
+            if (modelVendor.VendorID) {
+                const vendorBindings = this.GetCredentialBindingsForTarget('Vendor', modelVendor.VendorID);
+                const vendorResolved = await this.tryResolveCredentialBindings(vendorBindings, contextUser);
+                if (vendorResolved) {
+                    return vendorResolved;
+                }
+
+                const vendor = this.VendorsByID?.get(NormalizeUUID(modelVendor.VendorID));
+                if (vendor?.CredentialTypeID) {
+                    const defaultCreds = CredentialEngine.Instance.Credentials.filter(c =>
+                        UUIDsEqual(c.CredentialTypeID, vendor.CredentialTypeID) &&
+                        c.IsDefault === true &&
+                        c.IsActive === true &&
+                        CredentialEngine.Instance.GetExpirationStatus(c).usable
+                    );
+                    for (const defaultCred of defaultCreds) {
+                        try {
+                            const resolved = await CredentialEngine.Instance.getCredential(defaultCred.Name, {
+                                credentialId: defaultCred.ID,
+                                contextUser,
+                                subsystem: 'AIEngine',
+                            });
+                            const formatted = FormatCredentialValuesForAIDriver(resolved.values);
+                            if (formatted) {
+                                return formatted;
+                            }
+                        } catch {
+                            continue;
+                        }
+                    }
+                }
+            }
+        } catch {
+            // Fall back cleanly to environment API key resolution when CredentialEngine is unavailable.
+        }
+        return undefined;
+    }
+
+    private async tryResolveCredentialBindings(
+        bindings: MJAICredentialBindingEntity[] | undefined,
+        contextUser?: UserInfo
+    ): Promise<string | undefined> {
+        if (!bindings || bindings.length === 0) {
+            return undefined;
+        }
+        for (const binding of bindings) {
+            const credential = CredentialEngine.Instance.getCredentialById(binding.CredentialID);
+            if (!credential || !credential.IsActive || !CredentialEngine.Instance.GetExpirationStatus(credential).usable) {
+                continue;
+            }
+            try {
+                const resolved = await CredentialEngine.Instance.getCredential(credential.Name, {
+                    credentialId: credential.ID,
+                    contextUser,
+                    subsystem: 'AIEngine',
+                });
+                const formatted = FormatCredentialValuesForAIDriver(resolved.values);
+                if (formatted) {
+                    return formatted;
+                }
+            } catch {
+                continue;
+            }
+        }
+        return undefined;
     }
 
     /**
@@ -1341,10 +1569,16 @@ export class AIEngine extends BaseSingleton<AIEngine> implements IStartupSink {
             };
 
             // BaseEmbeddings used directly: AIEngine sits below @memberjunction/ai-prompts in the dependency hierarchy.
+            const modelVendor = apiKey ? undefined : this.findPrimaryInferenceVendorRow(model);
+            const effectiveApiKey = apiKey
+                ? apiKey
+                : modelVendor
+                    ? await this.ResolveModelAPIKey(model, this._contextUser, modelVendor)
+                    : GetAIAPIKey(model.DriverClass);
             const embedding = MJGlobal.Instance.ClassFactory.CreateInstance<BaseEmbeddings>(
                 BaseEmbeddings,
                 model.DriverClass,
-                apiKey || GetAIAPIKey(model.DriverClass)
+                effectiveApiKey
             );
 
             if (!embedding) {
@@ -1406,10 +1640,11 @@ export class AIEngine extends BaseSingleton<AIEngine> implements IStartupSink {
         }
 
         // BaseEmbeddings used directly: AIEngine sits below @memberjunction/ai-prompts in the dependency hierarchy.
+        const effectiveApiKey = apiKey || await this.ResolveModelAPIKey(model, this._contextUser);
         const embedding = MJGlobal.Instance.ClassFactory.CreateInstance<BaseEmbeddings>(
             BaseEmbeddings,
             model.DriverClass,
-            apiKey || GetAIAPIKey(model.DriverClass)
+            effectiveApiKey
         );
 
         if (!embedding) {
@@ -1504,27 +1739,69 @@ export class AIEngine extends BaseSingleton<AIEngine> implements IStartupSink {
      * `Config(true)` — so any retrieval-time lookup against that cache returned `undefined` for
      * post-startup notes and rejected everything.
      */
+    private static getAncestorAgentIds(instance: AIEngine | undefined, agentId?: string): UUIDSet {
+        const ids =
+            agentId && typeof instance?.GetAgentInheritanceChain === 'function'
+                ? instance.GetAgentInheritanceChain(agentId).slice(0, -1).map(a => a.ID)
+                : [];
+        return new UUIDSet(ids);
+    }
+
+    /**
+     * Evaluates whether a note with the given scope dimensions is visible to a caller
+     * supplying `(agentId, userId, companyId)`. Omitted caller dimensions never act as
+     * wildcards: only notes with that dimension unset (`null`/`undefined`) remain visible.
+     */
+    private static matchesNoteScope(
+        noteAgentId: string | null | undefined,
+        noteUserId: string | null | undefined,
+        noteCompanyId: string | null | undefined,
+        agentId: string | undefined,
+        userId: string | undefined,
+        companyId: string | undefined,
+        ancestorIdSet: UUIDSet
+    ): boolean {
+        if (!agentId) {
+            if (noteAgentId != null && noteAgentId !== '') return false;
+        } else if (noteAgentId != null && noteAgentId !== '') {
+            const isDirect = UUIDsEqual(noteAgentId, agentId);
+            const isInheritedOrgNote =
+                (noteUserId == null || noteUserId === '') && ancestorIdSet.Has(noteAgentId);
+            if (!isDirect && !isInheritedOrgNote) return false;
+        }
+
+        if (!userId) {
+            if (noteUserId != null && noteUserId !== '') return false;
+        } else if (noteUserId != null && noteUserId !== '' && !UUIDsEqual(noteUserId, userId)) {
+            return false;
+        }
+
+        if (!companyId) {
+            if (noteCompanyId != null && noteCompanyId !== '') return false;
+        } else if (noteCompanyId != null && noteCompanyId !== '' && !UUIDsEqual(noteCompanyId, companyId)) {
+            return false;
+        }
+
+        return true;
+    }
+
     protected composeNoteFilters(
         agentId?: string,
         userId?: string,
         companyId?: string,
         additionalFilter?: (metadata: NoteEmbeddingMetadata) => boolean
     ): ((metadata: NoteEmbeddingMetadata) => boolean) {
-        const ancestorIds =
-            agentId && typeof this?.GetAgentInheritanceChain === 'function'
-                ? this.GetAgentInheritanceChain(agentId).slice(0, -1).map(a => a.ID)
-                : [];
-        const baseFilter = (metadata: NoteEmbeddingMetadata): boolean => {
-            if (agentId && metadata.agentId) {
-                const isDirect = UUIDsEqual(metadata.agentId, agentId);
-                const isInheritedOrgNote =
-                    !metadata.userId && ancestorIds.some(aid => UUIDsEqual(metadata.agentId, aid));
-                if (!isDirect && !isInheritedOrgNote) return false;
-            }
-            if (userId && metadata.userId && !UUIDsEqual(metadata.userId, userId)) return false;
-            if (companyId && metadata.companyId && !UUIDsEqual(metadata.companyId, companyId)) return false;
-            return true;
-        };
+        const ancestorIdSet = AIEngine.getAncestorAgentIds(this, agentId);
+        const baseFilter = (metadata: NoteEmbeddingMetadata): boolean =>
+            AIEngine.matchesNoteScope(
+                metadata.agentId,
+                metadata.userId,
+                metadata.companyId,
+                agentId,
+                userId,
+                companyId,
+                ancestorIdSet
+            );
 
         if (additionalFilter) {
             return (metadata: NoteEmbeddingMetadata): boolean =>
@@ -1537,28 +1814,19 @@ export class AIEngine extends BaseSingleton<AIEngine> implements IStartupSink {
      * Fallback method to get notes from cache when vector service is unavailable.
      * Returns notes filtered by scope, sorted by creation date.
      */
-    private fallbackGetNotesFromCache(
+    protected fallbackGetNotesFromCache(
         agentId?: string,
         userId?: string,
         companyId?: string,
         topK: number = 5,
         additionalFilter?: (metadata: NoteEmbeddingMetadata) => boolean
     ): NoteMatchResult[] {
-        const ancestorIdSet = new UUIDSet(
-            agentId && typeof this?.GetAgentInheritanceChain === 'function'
-                ? this.GetAgentInheritanceChain(agentId).slice(0, -1).map(a => a.ID)
-                : []
-        );
+        const ancestorIdSet = AIEngine.getAncestorAgentIds(this, agentId);
         const notes = this.AgentNotes.filter(n => {
             if (!IsInjectableNoteStatus(n.Status)) return false;
-            if (agentId && n.AgentID !== null) {
-                const isDirect = UUIDsEqual(n.AgentID, agentId);
-                const isInheritedOrgNote =
-                    n.UserID === null && ancestorIdSet.Has(n.AgentID);
-                if (!isDirect && !isInheritedOrgNote) return false;
+            if (!AIEngine.matchesNoteScope(n.AgentID, n.UserID, n.CompanyID, agentId, userId, companyId, ancestorIdSet)) {
+                return false;
             }
-            if (userId && !UUIDsEqual(n.UserID, userId) && n.UserID !== null) return false;
-            if (companyId && !UUIDsEqual(n.CompanyID, companyId) && n.CompanyID !== null) return false;
             if (additionalFilter && !additionalFilter(this.packageNoteMetadata(n))) return false;
             return true;
         });
@@ -1728,7 +1996,7 @@ export class AIEngine extends BaseSingleton<AIEngine> implements IStartupSink {
                 modelId: modelId,
                 systemPrompt: entityPrompt,
                 userMessage: userMessage,
-                apiKey: GetAIAPIKey(model!.DriverClass),
+                apiKey: await this.ResolveModelAPIKey(model!, this._contextUser),
                 result: null as BaseResult | null
             }
             if (!await params.entityRecord.BeforeEntityAIAction(entityParams))
@@ -1816,7 +2084,7 @@ export class AIEngine extends BaseSingleton<AIEngine> implements IStartupSink {
         if (model.IsActive === false)
             throw new Error(`Model ${params.modelId} is not active.`);
 
-        const driver: BaseModel = await this.getDriver(model, GetAIAPIKey(model.DriverClass));
+        const driver: BaseModel = await this.getDriver(model, await this.ResolveModelAPIKey(model, this._contextUser));
         if (driver) {
             const modelParams = <ChatParams>{
                 model: params.modelName,

@@ -69,6 +69,12 @@ describe('verifySlackSignature', () => {
             const req = createSignedRequest({ type: 'event_callback' }, timestamp);
             expect(VerifySlackSignature(req, SIGNING_SECRET)).toBe(false);
         });
+
+        it('rejects a request with a timestamp more than 5 minutes in the future', () => {
+            const timestamp = (1700000000 + 600).toString(); // 10 minutes ahead
+            const req = createSignedRequest({ type: 'event_callback' }, timestamp);
+            expect(VerifySlackSignature(req, SIGNING_SECRET)).toBe(false);
+        });
     });
 
     describe('invalid signatures', () => {

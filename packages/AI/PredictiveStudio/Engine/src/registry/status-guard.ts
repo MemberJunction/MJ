@@ -55,7 +55,7 @@ export class PredictiveStudioStatusGuard {
     if (registered) return;
     registered = true;
     const hook: PreSaveHook = (entity, contextUser) => PredictiveStudioStatusGuard.Check(entity, contextUser);
-    PreSaveHookRegistration.RegisterOnce(PredictiveStudioStatusGuard.HookMark, hook);
+    PreSaveHookRegistration.RegisterOnce(PredictiveStudioStatusGuard.HookMark, hook, [PredictiveStudioStatusGuard.EntityName]);
   }
 
   /**

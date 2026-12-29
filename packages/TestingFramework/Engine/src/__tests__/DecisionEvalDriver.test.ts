@@ -40,7 +40,7 @@ const PINNED_VENDOR = '0C000000-0000-4000-8000-000000000001';
 const OTHER_MODEL = '0B000000-0000-4000-8000-000000000002';
 const SAGE: RoutingAgent = { ID: 'A1000000-0000-4000-8000-0000000000FF', Name: 'Sage', Description: 'Routes each request.' };
 
-const PROMPT = { ID: 'prompt-1', Name: 'Default Decision' } satisfies Pick<MJAIPromptEntityExtended, 'ID' | 'Name'>;
+const PROMPT = { ID: 'prompt-1', Name: 'Calibrated Decision' } satisfies Pick<MJAIPromptEntityExtended, 'ID' | 'Name'>;
 const ENVIRONMENT: DecisionEvalEnvironment = {
     Prompt: PROMPT as MJAIPromptEntityExtended,
     Catalog: { FindAgent: () => undefined, ConversationManager: SAGE }
@@ -257,7 +257,7 @@ describe('DecisionEvalDriver', () => {
             expect(actual.RoutingVerdict).toBe('KeptContinuity');
             expect(actual.Model).toMatchObject({ AnsweredModelName: 'Jev', ResolvedModel: 'jev-2026-09-01', DriverClass: 'JevDecision' });
             expect(actual.LatencyMs).toBeGreaterThanOrEqual(0);
-            expect(actual).toMatchObject({ PromptRunId: 'prun-1', CostUSD: 0.002, Error: null, StateLayout: 'production', PromptName: 'Default Decision' });
+            expect(actual).toMatchObject({ PromptRunId: 'prun-1', CostUSD: 0.002, Error: null, StateLayout: 'production', PromptName: 'Calibrated Decision' });
         });
 
         it('records production\'s verdict: a confident move away, answered by a calibrated model, is Routed', async () => {

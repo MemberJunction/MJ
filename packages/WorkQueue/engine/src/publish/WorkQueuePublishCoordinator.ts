@@ -12,7 +12,7 @@ import { RetryTransient, RunInWorkQueueTransaction } from '../transaction/RunInW
 import type { DatabaseTransportPublishOptions } from '../transports/database/DatabaseTransportDriver';
 import { Duplicate, Rejected } from './publishResults';
 
-export type LedgerOperations = Pick<DeduplicationLedger, 'Reserve' | 'Confirm' | 'Release'>;
+export type LedgerOperations = Pick<DeduplicationLedger, 'Reserve' | 'FindConfirmedOwner' | 'Confirm' | 'Release'>;
 
 export interface PublishCoordinatorDeps {
     /** Returns undefined for an unknown topic; throws WorkQueueConfigurationError for a misconfigured one. */
@@ -53,9 +53,12 @@ interface PreparedPublish {
  * Owns publish validation and the deduplication ledger protocol for every transport (03 §2.1, §1.1): topic lookup →
  * topic rejections → per-request validation → envelope → transport. Results stay aligned with requests.
  *
- * Database transport: per message, in one transaction (the caller's when given, else an independent one with
- * transient retry): Reserve → driver.Publish → Confirm → commit only when accepted. Enlisted publishes take every
- * publish-order lock up front in sorted key order and let every database error propagate to the caller.
+ * Database transport, independent: one transaction per message with transient retry. A message with a deduplication key
+ * and a partition key returns Duplicate at once when the key is confirmed, else takes the publish-order lock; then
+ * Reserve → driver.Publish → Confirm → commit only when accepted.
+ * Database transport, enlisted: one transaction on the caller's executor for the whole batch. Every publish-order lock,
+ * then every deduplication key, in sorted order; then each message as above. A deadlock is retried when the batch opened
+ * the transaction itself; every other database error propagates to the caller.
  * Cloud transport: Reserve each keyed request → one driver.Publish for the batch → Confirm accepted, Release the rest,
  * with the ledger on an independent executor the coordinator owns (F8).
  */
@@ -139,9 +142,9 @@ export class WorkQueuePublishCoordinator {
             return;
         }
         if (resolved.Transport.DriverClass === DATABASE_DRIVER_CLASS) {
-            if (options.CallerExecutor && IsPublishOrderLocker(driver)) {
-                // One caller transaction for the whole batch: every lock first, in sorted key order (03 §7).
-                await driver.AcquirePublishOrderLocks(resolved.Binding, prepared.map(p => p.Message), resolved.Subscriptions, options.CallerExecutor);
+            if (options.CallerExecutor) {
+                await this.publishEnlistedBatch(resolved, driver, prepared, options, options.CallerExecutor, results);
+                return;
             }
             for (const item of prepared) {
                 results[item.Index] = await this.publishDatabaseOne(resolved, driver, item, options);
@@ -151,12 +154,76 @@ export class WorkQueuePublishCoordinator {
         }
     }
 
+    /**
+     * Publishes an enlisted batch in one transaction on the caller's executor: a savepoint when the caller has a
+     * transaction open, else a transaction of its own. Takes the publish-order locks, then the deduplication keys, each
+     * in sorted order, then publishes in request order.
+     *
+     * Retries the batch after a deadlock only when it opened the transaction itself. On SQL Server a reservation also
+     * locks the next existing key, so sorted order alone does not prevent every deadlock.
+     */
+    private async publishEnlistedBatch(resolved: ResolvedTopic, driver: ITransportDriver, prepared: PreparedPublish[],
+                                       options: CoordinatorPublishOptions, caller: WorkQueueTransactionalExecutor, results: PublishResult[]): Promise<void> {
+        let callerOwnsTransaction = true;
+        const work = () => RunInWorkQueueTransaction<void>(this.deps.Executor, async (tx, isNested) => {
+            callerOwnsTransaction = isNested;
+            if (IsPublishOrderLocker(driver)) {
+                await driver.AcquirePublishOrderLocks(resolved.Binding, prepared.map(p => p.Message), resolved.Subscriptions, tx);
+            }
+            const ledger = this.deps.CreateLedger(tx);
+            const reserved = await this.reserveInKeyOrder(resolved, ledger, prepared);
+            for (const item of prepared) {
+                const result = await this.publishDatabaseOne(resolved, driver, item, options);
+                results[item.Index] = result;
+                if (result.Status !== 'Accepted' && item.DedupKey && reserved.has(item)) {
+                    await ledger.Release(resolved.Topic.ID, item.DedupKey, item.Message.MessageID);
+                }
+            }
+            return { Commit: true, Value: undefined };
+        }, caller);
+        await RetryTransient(work, undefined, undefined, () => !callerOwnsTransaction);
+    }
+
+    /**
+     * Reserves each distinct key of a batch in sorted order, for the first message that uses it, so two batches with the
+     * same keys wait for each other instead of deadlocking. Returns the messages that now hold a reservation;
+     * `publishDatabaseOne` re-takes it. A batch with fewer than two keys needs no ordering.
+     */
+    private async reserveInKeyOrder(resolved: ResolvedTopic, ledger: LedgerOperations, prepared: PreparedPublish[]): Promise<Set<PreparedPublish>> {
+        const firstByKey = new Map<string, PreparedPublish>();
+        for (const item of prepared) {
+            if (item.DedupKey && !firstByKey.has(item.DedupKey)) {
+                firstByKey.set(item.DedupKey, item);
+            }
+        }
+        const reserved = new Set<PreparedPublish>();
+        if (firstByKey.size < 2) {
+            return reserved;
+        }
+        for (const key of [...firstByKey.keys()].sort()) {
+            const item = firstByKey.get(key);
+            if (item && (await ledger.Reserve(resolved.Topic.ID, key, item.Message.MessageID)).Kind === 'Reserved') {
+                reserved.add(item);
+            }
+        }
+        return reserved;
+    }
+
     private async publishDatabaseOne(resolved: ResolvedTopic, driver: ITransportDriver, item: PreparedPublish,
                                      options: CoordinatorPublishOptions): Promise<PublishResult> {
         const messageID = item.Message.MessageID;
         const work = () => RunInWorkQueueTransaction(this.deps.Executor, async tx => {
             const ledger = this.deps.CreateLedger(tx);
             if (item.DedupKey) {
+                if (!options.CallerExecutor && item.Message.PartitionKey !== undefined && IsPublishOrderLocker(driver)) {
+                    // A confirmed duplicate needs no lock, so it never waits behind another publisher's transaction.
+                    const confirmedOwner = await ledger.FindConfirmedOwner(resolved.Topic.ID, item.DedupKey);
+                    if (confirmedOwner !== null) {
+                        return { Commit: false, Value: Duplicate(confirmedOwner) };
+                    }
+                    // The publish-order lock comes before the deduplication row, so every Database publisher uses one lock order.
+                    await driver.AcquirePublishOrderLocks(resolved.Binding, [item.Message], resolved.Subscriptions, tx);
+                }
                 const refusal = ReservationRefusal(await ledger.Reserve(resolved.Topic.ID, item.DedupKey, messageID), messageID, item.DedupKey);
                 if (refusal) {
                     return { Commit: false, Value: refusal };
@@ -174,7 +241,7 @@ export class WorkQueuePublishCoordinator {
             return { Commit: true, Value: outcome };
         }, options.CallerExecutor);
         if (options.CallerExecutor) {
-            // Enlisted: the caller owns the transaction, so every database error is the caller's to see (03 §11).
+            // Enlisted: the batch owns the retry, so every database error propagates to it (03 §11).
             return work();
         }
         try {
@@ -218,9 +285,15 @@ export class WorkQueuePublishCoordinator {
     private async reserveCloudKeys(resolved: ResolvedTopic, ledger: LedgerOperations, prepared: PreparedPublish[],
                                    results: PublishResult[]): Promise<PreparedPublish[]> {
         const toSend: PreparedPublish[] = [];
+        const reservedInBatch = new Map<string, string>();
         for (const item of prepared) {
             if (!item.DedupKey) {
                 toSend.push(item);
+                continue;
+            }
+            const batchOwner = reservedInBatch.get(item.DedupKey);
+            if (batchOwner !== undefined) {
+                results[item.Index] = PendingRefusal(item.Message.MessageID, item.DedupKey, batchOwner);
                 continue;
             }
             try {
@@ -229,6 +302,7 @@ export class WorkQueuePublishCoordinator {
                 if (refusal) {
                     results[item.Index] = refusal;
                 } else {
+                    reservedInBatch.set(item.DedupKey, item.Message.MessageID);
                     toSend.push(item);
                 }
             } catch (error) {
@@ -240,18 +314,35 @@ export class WorkQueuePublishCoordinator {
 
     private async settleCloudReservation(ledger: LedgerOperations, topicID: string, item: PreparedPublish, outcome: PublishResult): Promise<void> {
         const key = item.DedupKey ?? '';
+        const messageID = item.Message.MessageID;
         try {
             if (outcome.Status === 'Accepted') {
-                if (!(await ledger.Confirm(topicID, key, item.Message.MessageID, item.TTLSeconds))) {
-                    this.deps.Log.Warn(`Deduplication key '${key}' reservation expired before it was confirmed`);
+                if (!(await ledger.Confirm(topicID, key, messageID, item.TTLSeconds))) {
+                    this.deps.Log.Warn(
+                        `Deduplication key '${key}' for message ${messageID} could not be confirmed; reservation expired or was overtaken`,
+                        { TopicID: topicID, DeduplicationKey: key, MessageID: messageID },
+                    );
                 }
             } else {
-                await ledger.Release(topicID, key, item.Message.MessageID);
+                await ledger.Release(topicID, key, messageID);
             }
         } catch (error) {
-            this.deps.Log.Error(`Deduplication ledger update for key '${key}' failed`, error instanceof Error ? error : undefined);
+            this.deps.Log.Error(
+                `Deduplication ledger update for key '${key}' failed`,
+                error instanceof Error ? error : undefined,
+                { TopicID: topicID, DeduplicationKey: key, MessageID: messageID },
+            );
         }
     }
+}
+
+function PendingRefusal(messageID: string, key: string, ownerMessageID: string): PublishResult {
+    return Rejected(
+        messageID,
+        'DeduplicationPending',
+        `Deduplication key '${key}' is reserved by message ${ownerMessageID}, which has not been confirmed yet; retry`,
+        true,
+    );
 }
 
 /** 03 §2.1 (F1): only a Confirmed row is a duplicate; someone else's unconfirmed reservation is a retryable rejection. */
@@ -262,8 +353,7 @@ function ReservationRefusal(reservation: LedgerReservation, messageID: string, k
         case 'Duplicate':
             return Duplicate(reservation.OwnerMessageID);
         case 'Pending':
-            return Rejected(messageID, 'DeduplicationPending',
-                `Deduplication key '${key}' is reserved by message ${reservation.OwnerMessageID}, which has not been confirmed yet; retry`, true);
+            return PendingRefusal(messageID, key, reservation.OwnerMessageID);
     }
 }
 

@@ -116,11 +116,11 @@ function ids(records: Array<MJAIAgentExampleEntity | MJAIAgentNoteEntity>): stri
 }
 
 /** The note fields the injector reads: all a test has to supply. */
-type NoteFields = Pick<MJAIAgentNoteEntity, 'ID' | 'Note'>;
+type NoteFields = Pick<MJAIAgentNoteEntity, 'ID' | 'Note' | 'Status'>;
 
 /** A vector search match for a note, through the seam onto the full entity the injector is declared to return. */
 function noteMatch(id: string, similarity: number): NoteMatchResult {
-    const fields: NoteFields = { ID: id, Note: `Note ${id}` };
+    const fields: NoteFields = { ID: id, Note: `Note ${id}`, Status: 'Active' };
     return { note: fields as MJAIAgentNoteEntity, similarity };
 }
 

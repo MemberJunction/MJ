@@ -18,7 +18,7 @@ const REFUSAL_CODES = [
   'INVALID_EVALUATION_SETTING',
   /** A pipeline asks for point-in-time assembly but points at no Prediction Unit, which is where that assembly lives. */
   'UNIT_REQUIRED',
-  /** A feature's source cannot be read as of a decision date: its change history does not cover the date, or it changed after it. */
+  /** A feature's source cannot be read as of a decision date: its change history does not cover the date, it changed after it, or a Feature Value has no value in effect then. */
   'AS_OF_SOURCE_UNDATED',
   /** A pipeline names an Evaluation Protocol that cannot be found; training is judged only under its protocol. */
   'PROTOCOL_REQUIRED',
@@ -64,6 +64,8 @@ const REFUSAL_CODES = [
   'LEAKAGE_UNKNOWN',
   /** A writing run's caller may not create and update `MJ: Feature Values` (`feature-values-not-writable`, D4-165). */
   'FEATURE_VALUES_NOT_WRITABLE',
+  /** A model reads a feature at a pinned version that is no longer the one in use; retrain it (`feature-version-mismatch`, PR 5 G7.6). */
+  'FEATURE_VERSION_MISMATCH',
   /** A scoring run stopped at a batch in which a record failed; the run row names the first errors. */
   'SCORING_RUN_FAILED',
 ] as const;

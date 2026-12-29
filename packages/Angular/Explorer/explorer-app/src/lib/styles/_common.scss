@@ -253,9 +253,10 @@ textarea.form-control {
 
 /* ===================================
    STANDARDIZED CARD SYSTEM
+   Scoped away from <mj-card> primitives (styled by @layer primitives).
    =================================== */
 
-.mj-card {
+.mj-card:not(mj-card) {
     background: var(--mj-bg-surface);
     border-radius: var(--border-radius);
     box-shadow: var(--shadow);
@@ -264,7 +265,7 @@ textarea.form-control {
     border: 2px solid transparent;
 }
 
-.mj-card:hover {
+.mj-card:not(mj-card):hover {
     border-color: var(--mj-brand-accent);
     box-shadow:
         0 8px 32px color-mix(in srgb, var(--mj-brand-secondary) 12%, transparent),
@@ -272,7 +273,7 @@ textarea.form-control {
     transform: translateY(-4px);
 }
 
-.mj-card-header {
+:not(mj-card) > .mj-card-header:not([mjCardHeader]):not([mj-card-header]) {
     padding: 16px 20px;
     border-bottom: 1px solid var(--mj-bg-surface-card);
     background: var(--mj-bg-surface-card);
@@ -288,12 +289,12 @@ textarea.form-control {
     }
 }
 
-.mj-card-body {
+:not(mj-card) > .mj-card-body:not([mjCardBody]):not([mj-card-body]) {
     padding: 20px;
     position: relative;
 }
 
-.mj-card-footer {
+:not(mj-card) > .mj-card-footer:not([mjCardFooter]):not([mj-card-footer]) {
     padding: 16px 20px;
     border-top: 1px solid var(--mj-bg-surface-card);
     background: var(--mj-bg-surface-card);

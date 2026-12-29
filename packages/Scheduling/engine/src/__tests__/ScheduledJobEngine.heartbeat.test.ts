@@ -33,24 +33,12 @@ const logStatusMock = vi.fn();
 vi.mock('@memberjunction/core', () => {
     return {
         UserInfo: class UserInfo { ID = 'user-1' },
-        Metadata: class MockMetadata {
-            async GetEntityObject(): Promise<Record<string, unknown>> {
-                return {
-                    ScheduledJobID: '',
-                    ExecutedByUserID: '',
-                    Status: 'Running',
-                    StartedAt: null,
-                    CompletedAt: null,
-                    QueuedAt: null,
-                    Success: false,
-                    ErrorMessage: null,
-                    Save: async () => true,
-                    Load: async () => true,
-                    LatestResult: { CompleteMessage: '' },
-                    ID: 'run-from-md-' + Math.random().toString(36).slice(2)
-                };
-            }
+        RLSSessionContext: {
+            Instance: {
+                RunWithUser: <T>(_user: object | null | undefined, fn: () => T): T => fn(),
+            },
         },
+        Metadata: class {},
         IMetadataProvider: class {},
         LogError: (...args: unknown[]) => logErrorMock(...args),
         LogStatusEx: (entry: { message: string }) => logStatusMock(entry?.message ?? ''),
@@ -125,7 +113,8 @@ const singletonStore: Record<string, unknown> = {};
 let createInstanceImpl: (base: unknown, driverClass: string) => unknown = () => undefined;
 
 vi.mock('@memberjunction/global', async (importOriginal) => {
-    const { ToEpochMs } = await importOriginal<typeof import('@memberjunction/global')>();
+    const { ToEpochMs, UUIDSet, UUIDMap, RequiresSubclass } = await importOriginal<typeof import('@memberjunction/global')>();
+    const { FakeClassFactory } = await import('./fakeClassFactory');
     class BaseSingleton<T> {
         protected static getInstance<T>(this: new () => T): T {
             const key = this.name;
@@ -141,12 +130,11 @@ vi.mock('@memberjunction/global', async (importOriginal) => {
         // nothing, and a hand-rolled copy would drift from the contract MJGlobal's own
         // util.toEpochMs.test.ts pins. importOriginal only evaluates the module; the
         // singletons this mock replaces are created lazily, so none are instantiated.
-        ToEpochMs,
+        ToEpochMs, UUIDSet, UUIDMap, RequiresSubclass,
         MJGlobal: {
             Instance: {
-                ClassFactory: {
-                    CreateInstance: (base: unknown, driverClass: string) => createInstanceImpl(base, driverClass)
-                }
+                // Delegates to createInstanceImpl, which beforeEach resets.
+                ClassFactory: FakeClassFactory((base, driverClass) => createInstanceImpl(base, driverClass))
             }
         },
         RegisterClass: () => (target: unknown) => target,
@@ -173,6 +161,23 @@ vi.mock('@memberjunction/scheduling-engine-base', () => {
         GetRunsForJob: vi.fn().mockReturnValue([]),
         ContextUser: { ID: 'user-1' },
         ProviderToUse: {
+            // A plain method, so it survives vi.clearAllMocks(): a fresh entity-like object each call.
+            async GetEntityObject(): Promise<Record<string, unknown>> {
+                return {
+                    ScheduledJobID: '',
+                    ExecutedByUserID: '',
+                    Status: 'Running',
+                    StartedAt: null,
+                    CompletedAt: null,
+                    QueuedAt: null,
+                    Success: false,
+                    ErrorMessage: null,
+                    Save: async () => true,
+                    Load: async () => true,
+                    LatestResult: { CompleteMessage: '' },
+                    ID: 'run-from-md-' + Math.random().toString(36).slice(2)
+                };
+            },
             MJCoreSchemaName: '__mj',
             // PlatformKey + Dialect feed ScheduledJobEngine.buildLockSprocCall, which
             // builds the dialect-appropriate sproc call (used by tryAcquireLock /

@@ -433,9 +433,11 @@ describe('Next Horizons Core Engines (H2 §4.2, H3 §5.2b, H4 §6.1–6.3)', () 
             expect(fullDataset?.Series[0].Values).toEqual([1245000, 1312000, 987000, 1053001]);
             expect(fullDataset?.Series[1].Values).toEqual([820, 875, 640, 698]);
 
-            // Text-only range yields empty series instead of misleading all-zero bars
-            const textOnly = sheetEngine.ExtractChartDataset(wb, ws.SheetID, 'A1:B5');
-            expect(textOnly?.Series).toEqual([]);
+            // Text-only ranges have no plottable series and must surface a diagnostic.
+            const onError = vi.fn();
+            const textOnly = sheetEngine.ExtractChartDataset(wb, ws.SheetID, 'A1:B5', undefined, { OnError: onError });
+            expect(textOnly).toBeNull();
+            expect(onError).toHaveBeenCalledWith(expect.stringMatching(/numeric data/i));
         });
     });
 });

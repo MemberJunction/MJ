@@ -2,16 +2,16 @@ import { NgModule } from '@angular/core';
 import { CommonModule } from '@angular/common';
 import { FormsModule } from '@angular/forms';
 
-// AG Grid
-import { AgGridModule } from 'ag-grid-angular';
-
-// MJ Components
+// MJ Components (L1A / L2A / Shared)
 import { SharedGenericModule } from '@memberjunction/ng-shared-generic';
 import { PaginationComponent } from '@memberjunction/ng-pagination';
 import { ExportServiceModule } from '@memberjunction/ng-export-service';
 import { MarkdownModule } from '@memberjunction/ng-markdown';
 import { CodeEditorModule } from '@memberjunction/ng-code-editor';
-import { MJEmptyStateComponent, MJAccordionModule } from '@memberjunction/ng-ui-components';
+import { MJEmptyStateComponent, MJAccordionModule, MJButtonDirective } from '@memberjunction/ng-ui-components';
+import { MJDataGridComponent } from '@memberjunction/ng-data-grid';
+import { MJPivotComponent } from '@memberjunction/ng-pivot';
+import { MJDataViewerComponent, DisplayConfigPropSheetComponent, MasterDetailPropSheetComponent } from '@memberjunction/ng-data-viewer';
 
 // Query Viewer Components
 import { QueryDataGridComponent } from './query-data-grid/query-data-grid.component';
@@ -23,6 +23,7 @@ import { QueryPivotComponent } from './query-pivot/query-pivot.component';
 import { QueryDiagnosticsComponent } from './query-diagnostics/query-diagnostics.component';
 import { QueryRefreshReportComponent } from './query-refresh/query-refresh-report.component';
 import { QueryRefreshDialogComponent } from './query-refresh/query-refresh-dialog.component';
+import { QuerySqlViewerComponent } from './query-sql-viewer/query-sql-viewer.component';
 
 @NgModule({
     declarations: [
@@ -31,12 +32,12 @@ import { QueryRefreshDialogComponent } from './query-refresh/query-refresh-dialo
         QueryViewerComponent,
         QueryRowDetailComponent,
         QueryInfoPanelComponent,
-        QueryPivotComponent
+        QueryPivotComponent,
+        QuerySqlViewerComponent
     ],
     imports: [
         CommonModule,
         FormsModule,
-        AgGridModule,
         SharedGenericModule,
         PaginationComponent,
         ExportServiceModule,
@@ -44,6 +45,12 @@ import { QueryRefreshDialogComponent } from './query-refresh/query-refresh-dialo
         CodeEditorModule,
         MJEmptyStateComponent,
         MJAccordionModule,
+        MJButtonDirective,
+        MJDataGridComponent,
+        MJPivotComponent,
+        MJDataViewerComponent,
+        DisplayConfigPropSheetComponent,
+        MasterDetailPropSheetComponent,
         QueryDiagnosticsComponent,
         QueryRefreshReportComponent,
         QueryRefreshDialogComponent
@@ -55,6 +62,7 @@ import { QueryRefreshDialogComponent } from './query-refresh/query-refresh-dialo
         QueryRowDetailComponent,
         QueryInfoPanelComponent,
         QueryPivotComponent,
+        QuerySqlViewerComponent,
         QueryDiagnosticsComponent,
         QueryRefreshReportComponent,
         QueryRefreshDialogComponent

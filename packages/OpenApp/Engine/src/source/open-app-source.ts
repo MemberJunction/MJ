@@ -4,7 +4,7 @@
  * The install orchestrator reads every app file through an {@link OpenAppSource}, so it does not
  * depend on where the files live.
  */
-import { ParseGitHubUrl, type GitHubClientOptions, type ManifestFetchResult, type MigrationDownloadResult } from '../github/github-client.js';
+import { ParseGitHubUrl, type GitHubClientOptions, type GitRefValidationResult, type ManifestFetchResult, type MigrationDownloadResult } from '../github/github-client.js';
 import type { MJAppManifest } from '../manifest/manifest-schema.js';
 import type { VersionStrategy } from '../install/package-manager.js';
 import { GitHubAppSource } from './github-app-source.js';
@@ -24,15 +24,19 @@ export interface OpenAppSource {
     readonly Locator: string;
     /** The app's folder inside the source; undefined when the app is at the root */
     readonly Subpath: string | undefined;
+    /** Optional raw git ref (branch name, tag name, or commit SHA) pinned on this source */
+    readonly Ref?: string;
     /** The version strategy the app's npm packages must use; undefined uses the configured strategy */
     readonly PackageVersionStrategy: VersionStrategy | undefined;
 
-    /** Reads the app's `mj-app.json` at `version`, or at the latest default-branch content when no version is given. */
+    /** Reads the app's `mj-app.json` at `version`, or at the pinned git ref / default branch when no version is given. */
     FetchManifest(version?: string): Promise<ManifestFetchResult>;
-    /** Copies the `.sql` files under `directory`, at `version` (or default-branch content when undefined), into `targetDir`. */
+    /** Copies the `.sql` files under `directory`, at `version` (or pinned git ref / default branch when undefined), into `targetDir`. */
     CopySqlDirectory(directory: string, version: string | undefined, targetDir: string): Promise<MigrationDownloadResult>;
     /** Checks that `version` is published. */
     ValidateVersion(version: string): Promise<VersionValidationResult>;
+    /** Checks that an arbitrary git ref (branch, tag, or commit SHA) exists in a git-backed source. */
+    ValidateRef?(ref: string): Promise<GitRefValidationResult>;
     /** Returns the newest stable published version, or null when none is found. */
     GetLatestVersion(): Promise<string | null>;
     /** Explains why no published version was found. */
@@ -53,6 +57,8 @@ export interface SourceContext {
     AppName?: string;
     /** Absolute path of the consumer repository root; required for a `file:` locator */
     RepoRoot?: string;
+    /** Optional raw git ref (branch name, tag name, or commit SHA) for GitHub sources */
+    Ref?: string;
 }
 
 /**

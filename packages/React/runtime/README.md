@@ -55,7 +55,8 @@ This package enables dynamic compilation and execution of React components at ru
 
 **Key capabilities:**
 
-- **Component Compilation**: Transpiles JSX/TSX source code using Babel standalone
+- **Component & Utility Compilation**: Transpiles `jsx`, `tsx`, and pure TypeScript utility parts (`language: 'ts'`, `type: 'utility'`) via Babel standalone; utility modules return their CommonJS exports verbatim without wrapping in a React `<div>` container
+- **Viewing Utilities (`utilities.views`)**: Exposes host-backed view inspection/execution (`GetView`, `ListViewsForEntity`, `ExecuteView`) alongside FLS-aware pure projections (`BuildFilterPills`, `RemoveFilterPill`, `GroupForKanban`, `AggregateForPivot`, `GenerateCardTemplate`, `FormatFieldValue`) backed by `@memberjunction/viewing-core`
 - **Component Registry**: LRU-cached registry with namespace support for up to 1000 components
 - **Component Resolution**: Resolves component specs against the registry with dependency tracking
 - **Component Manager**: Unified API for loading, compiling, and registering components in one call
@@ -114,21 +115,56 @@ if (result.success) {
 }
 ```
 
-### Library Management
+### TSX Compilation & JSX Parity (Gate G9)
+
+Components with `codeLanguage: 'tsx'` are compiled with Babel's TypeScript preset (`{ isTSX: true, allExtensions: true }`) enabled before React JSX transformation, stripping TypeScript syntax cleanly while keeping `'jsx'` and omitted `codeLanguage` compilation bit-for-bit identical:
 
 ```typescript
-import { LibraryRegistry, LibraryLoader } from '@memberjunction/react-runtime';
+import {
+  ComponentCompiler,
+  BuildStylesFromTheme,
+  ResolveSpecCodeLanguage,
+} from '@memberjunction/react-runtime';
 
-// Register a library for dependency resolution
-LibraryRegistry.register({
-    name: 'recharts',
-    module: rechartsModule,
-    version: '2.x'
+const compiled = compiler.compileComponent({
+  componentName: 'InvoiceCard',
+  componentCode: tsxSource,
+  codeLanguage: ResolveSpecCodeLanguage(spec),
 });
 
-// Load libraries dynamically
-const loader = new LibraryLoader();
-const result = await loader.load({ name: 'recharts', url: cdnUrl });
+const styles = BuildStylesFromTheme(themeSource);
+```
+
+### Library Management & Host Asset Resolution (P7 + Gate G10)
+
+```typescript
+import {
+  GetCoreRuntimeLibrariesForHost,
+  ResolveLibraryManifest,
+  BuildLibraryAssetManifest,
+  GetMultiAssetLibrarySpec,
+  VerifyLibraryAssetIntegrity,
+  LibraryRegistry,
+  LibraryLoader
+} from '@memberjunction/react-runtime';
+
+// Resolve React 19 (default) against a host-controlled asset base with zero public CDN calls
+const coreLibs = GetCoreRuntimeLibrariesForHost({
+  reactVersion: '19',
+  assetBaseUrl: 'app://mj-libs',
+});
+
+// Resolve multi-asset manifests (JS + paired CSS + workers + static assets) with Gate G10 SRI hashes
+const mapboxSpec = GetMultiAssetLibrarySpec('mapbox-gl')!;
+const manifest = BuildLibraryAssetManifest(mapboxSpec, {
+  'mapbox-gl/3.0.1/dist/mapbox-gl.js': 'sha384-...',
+  'mapbox-gl/3.0.1/dist/mapbox-gl.css': 'sha384-...',
+  'mapbox-gl/3.0.1/dist/mapbox-gl-csp-worker.js': 'sha384-...',
+});
+const resolvedAssets = ResolveLibraryManifest(manifest, { assetBaseUrl: '/assets/mj-libs' });
+
+// Verify downloaded asset payloads against SHA-384 SRI digests
+const check = await VerifyLibraryAssetIntegrity(payloadBytes, resolvedAssets.scripts[0].integrity);
 ```
 
 ### Error Boundaries
@@ -166,7 +202,7 @@ const props = buildComponentProps(rawData, {
 | **Registry** | `ComponentRegistry`, `ComponentResolver`, `ComponentRegistryService` |
 | **Manager** | `ComponentManager`, `LoadOptions`, `LoadResult` |
 | **Runtime** | `createErrorBoundary`, `buildComponentProps`, `ComponentHierarchyRegistrar`, `ReactRootManager` |
-| **Utilities** | `LibraryLoader`, `LibraryRegistry`, `CacheManager`, `ResourceManager`, `StandardLibraries` |
+| **Utilities** | `LibraryLoader`, `LibraryRegistry`, `GetCoreRuntimeLibrariesForHost`, `ResolveLibraryManifest`, `VerifyLibraryAssetIntegrity`, `CacheManager`, `ResourceManager`, `StandardLibraries`, `CreateViewingUtilities`, `BuildPureViewingUtilities`, `CreateInRealmViewingTransport` |
 
 ## Configuration
 
@@ -200,6 +236,7 @@ const DEFAULT_CONFIGS = {
 | `@memberjunction/core` | Core MJ functionality |
 | `@memberjunction/global` | MJGlobal utilities |
 | `@memberjunction/interactive-component-types` | Component type definitions |
+| `@memberjunction/viewing-core` | Pure view/filter/Kanban/pivot/card projections and view execution engine |
 | `@memberjunction/core-entities` | Entity types |
 | `@memberjunction/graphql-dataprovider` | GraphQL data access |
 | `@babel/standalone` | Runtime JSX compilation |

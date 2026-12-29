@@ -983,4 +983,11 @@ describe('AIRerankerRunner, prompt-backed branch', () => {
         expect(result.ErrorMessage).toBe('DecisionReranker: Decision call failed: Decision model is down');
         expect(result.Response?.results ?? []).toEqual([]);
     });
+
+    it('declares RequiresAPIKey = false and RollsUpCostFromChildRuns = true on both DecisionReranker and LLMReranker', () => {
+        expect(DecisionReranker.RequiresAPIKey).toBe(false);
+        expect(DecisionReranker.RollsUpCostFromChildRuns).toBe(true);
+        expect(LLMReranker.RequiresAPIKey).toBe(false);
+        expect(LLMReranker.RollsUpCostFromChildRuns).toBe(true);
+    });
 });

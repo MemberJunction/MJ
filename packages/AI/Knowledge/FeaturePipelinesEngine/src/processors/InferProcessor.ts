@@ -14,8 +14,8 @@
  * @module @memberjunction/feature-pipelines-engine
  */
 
-import { createHash } from 'node:crypto';
-import { type EntityInfo, GetIndexRestrictedFieldNames, type IMetadataProvider, LogError, LogStatus, Metadata, OmitDeniedFieldKeys, RunQuery, RunView } from '@memberjunction/core';
+import { createHash, randomUUID } from 'node:crypto';
+import { BaseEntity, EntityInfo, GetIndexRestrictedFieldNames, type IMetadataProvider, LogError, LogStatus, Metadata, OmitDeniedFieldKeys, RunQuery, RunView } from '@memberjunction/core';
 import { MJGlobal, UUIDsEqual, Canonicalize, ComputeContentHashAsync, EscapeSQLString, ResolveMappingRef, ResolveValueMapping, SafeJSONParse } from '@memberjunction/global';
 import {
     KnowledgeHubMetadataEngine,
@@ -72,12 +72,17 @@ import {
     OutputTargets,
     FeaturePipelinePin,
     type FeaturePipelinePinData,
+    FeaturePipelineVersionRefusedError,
     FeaturePipelineVersionService,
     FeaturePipelineRunResults,
+    RederivationRun,
+    RederivationSlice,
+    type RederivationConfig,
     type FeaturePipelineRecordResult,
     type FeaturePipelineRunPin,
     type RecordFeatureValuesOutcome,
     type TypedFeatureValue,
+    FeatureValueWriteAuthorisations,
     ConfidenceFloor,
     type BelowConfidenceOutput,
     PromptTemplateContent,
@@ -87,7 +92,9 @@ import {
 import { TemplateEngineServer } from '@memberjunction/templates';
 import { EntityDocumentCache, EntityDocumentTemplateParser } from '@memberjunction/entity-documents';
 import { FeaturePipelineHumanValueGuard } from './FeaturePipelineHumanValueGuard';
+import { FeaturePipelinePIIScrubber } from './FeaturePipelinePIIScrubber';
 import { EscalationTargetUnresolvableError, FeaturePipelineUnresolvableError } from './FeaturePipelineErrors';
+import type { RedactionModeResolver } from '@memberjunction/pii-protection-mj';
 import {
     BaseFeaturePipelineDriver,
     type FeaturePipelineComputeHooks,
@@ -138,6 +145,8 @@ interface ComputedSample {
     Sample: RecordRef;
     Computed: FeaturePipelineComputeResult;
     BelowFloor: BelowFloorOutput[];
+    /** The sample is a stale value the run's re-derivation budget could not pay for: no call was made. */
+    Deferred?: boolean;
 }
 
 /** What {@link InferProcessor.UpsertFeatureValues} writes for one record; the key parts (pin, input hash) are required. */
@@ -160,8 +169,27 @@ export interface FeatureValueWriteParams {
     Pin: FeaturePipelinePinData;
 }
 
+/** Target-scoped materialization state for escalated key-group siblings (F-3). */
+interface EscalatedSiblingMaterializer {
+    /** Pre-rehydration scrubbed payload in the target pipeline's output shape. */
+    TargetScrubbedPayload: unknown;
+    /** Target pipeline outputs used to project rehydrated payloads into the parent's Refs. */
+    TargetOutputs: DataFeatureOutput[];
+    /** Target pipeline display name for failure reporting if a sibling violates parent constraints. */
+    PipelineName: string;
+    /** Escalation trigger reason for failure reporting. */
+    EscalationReason: string;
+    /** Escalation note header line without target model reasoning. */
+    EscalationNotePrefix: string;
+    /** Rehydrates `TargetScrubbedPayload` using the target processor's own scrubber, spec, and field order. */
+    MaterializeOnTarget: (record: RecordRef, scrubbedPayload: unknown) => Promise<{ Payload: unknown; Rehydrated: boolean }>;
+}
+
 /** The Feature Value fields a key group's sample was written with, shared by the group's other records. */
-type GroupFeatureValues = Omit<FeatureValueWriteParams, 'Record'>;
+type GroupFeatureValues = Omit<FeatureValueWriteParams, 'Record'> & {
+    /** Present on escalated key groups so siblings materialize through the target processor (F-3). */
+    EscalatedSibling?: EscalatedSiblingMaterializer;
+};
 
 /** A sample's final result, and the Feature Values its group's other records get (absent when it failed). */
 interface FinalizedSample {
@@ -176,6 +204,13 @@ function isPlainRecord(value: unknown): value is Record<string, unknown> {
 
 /**
  * Runs an AI Prompt per record and returns its structured output (write-back is the wrapper's job).
+ * After a version change the run re-derives only a budgeted, single-flight slice of the stale values:
+ * {@link Preflight} estimates the re-derivation, stores the estimate on the run before its first prompt call, takes the
+ * Record Process's re-derivation lease and picks the slice (the oldest stale values, up to `maxValuesPerRun`); a stale
+ * record outside the slice is `Skipped` with no call, each call of a stale record reserves its estimated cost first
+ * (`maxUsdPerRun`), the lease is renewed before each batch, the run summary carries `Rederivation`, and
+ * {@link BuildRunSummary} releases the lease.
+ *
  * A pipeline whose spec sets `Escalation` computes a whole batch before recording any of it, so its batch
  * path does not call {@link ProcessRecord} once per record: an extension that overrides `ProcessRecord`
  * does not see those records.
@@ -249,8 +284,17 @@ export class InferProcessor implements IRecordProcessor, HumanValueGuardSource, 
 
     private _challengerConfig: MJRecordProcessEntity_IRecordProcessChallengerConfig | null = null;
 
+    /** The per-run re-derivation budget (`rederivation` in the Record Process configuration; the defaults when absent). */
+    public RederivationConfig: RederivationConfig = RederivationSlice.ConfigOf(null);
+
+    /** This run's re-derivation slice, when the pipeline had stale values at {@link Preflight}. */
+    private rederivation: RederivationRun | null = null;
+
+    /** Each record's prompt-call cost, as its prompt result reported it (the re-derivation budget settles on it). */
+    private readonly callCosts = new Map<string, number>();
+
     /**
-     * Optional WS-4.4 shadow challenger configuration read from `RecordProcess.ChallengerConfigurationObject`.
+     * Optional shadow challenger configuration read from `RecordProcess.ChallengerConfigurationObject`.
      * Only `'Infer'` challenger configurations are accepted on `InferProcessor`; a mismatched `WorkType` is logged
      * once at configuration time and ignored.
      */
@@ -271,6 +315,30 @@ export class InferProcessor implements IRecordProcessor, HumanValueGuardSource, 
 
     /** Injectable RNG (`[0, 1)`) for deterministic shadow sampling in tests. */
     public ChallengerRng: () => number = () => Math.random();
+
+    /** Optional injectable `RedactionModeResolver` override for unit tests without live DB access. */
+    public PIIModeResolver?: RedactionModeResolver;
+
+    /** Number of PII scrub calls in this run where Stage-2 verification degraded under a Stage-1-only fallback profile. */
+    public get PIIStage2DegradedCount(): number {
+        return this.piiScrubber?.Stage2DegradedCount ?? 0;
+    }
+
+    /** Lazily created per-processor PII scrubber when `redactionModeID` is configured. */
+    private piiScrubber?: FeaturePipelinePIIScrubber;
+
+    /** True when `redactionModeID` was inherited from an escalating Decision pipeline rather than set on this row. */
+    private piiRedactionInherited = false;
+
+    /** Effective PII protection policy from `spec.PIIProtection` or inherited from an escalating Decision pipeline. */
+    private effectivePIIProtection?: DataFeatureSpec['PIIProtection'];
+
+    /**
+     * Pre-rehydration scrubbed payload retained briefly during batch cache-miss fan-out so each
+     * non-sample record in the key group rehydrates against its own vault rather than inheriting
+     * the sample record's rehydrated PII.
+     */
+    private readonly scrubbedPayloadByRecord = new Map<string, unknown>();
 
     /** Maximum number of concurrent in-flight shadow challenger tasks per processor. */
     public MaxInFlightShadow = 64;
@@ -304,8 +372,9 @@ export class InferProcessor implements IRecordProcessor, HumanValueGuardSource, 
     constructor(
         protected readonly promptID: string,
         protected readonly inputMapping: Record<string, string> | undefined,
-        protected readonly spec: DataFeatureSpec | undefined,
+        protected spec: DataFeatureSpec | undefined,
         protected readonly outputMappingText: string | null,
+        protected redactionModeID: string | null = null,
     ) {}
 
     /**
@@ -316,27 +385,51 @@ export class InferProcessor implements IRecordProcessor, HumanValueGuardSource, 
      *
      * @param rp - The pipeline's row (WorkType `Infer`).
      * @param provider - The provider whose metadata the materialization targets are checked against (default: the global one).
+     * @param inheritedPII - Optional PII protection inherited from an escalating Decision pipeline when the target row sets no `RedactionModeID` (F-6).
      * @throws Error when the row has no PromptID, its Configuration is not valid JSON, its spec or
      * materialization targets are invalid, or its ProcessorExtensionKey is not registered.
      */
-    public static FromRecordProcess(rp: MJRecordProcessEntity, provider?: IMetadataProvider): InferProcessor {
+    public static FromRecordProcess(
+        rp: MJRecordProcessEntity,
+        provider?: IMetadataProvider,
+        inheritedPII?: {
+            RedactionModeID?: string | null;
+            PIIProtection?: DataFeatureSpec['PIIProtection'];
+            PIIModeResolver?: RedactionModeResolver;
+        }
+    ): InferProcessor {
         if (!rp.PromptID) {
             throw new Error(`Record Process '${rp.Name}': WorkType=Infer requires PromptID`);
         }
         // unparseable mapping JSON (SafeJSONParse answers null) falls back to the default mapping, as an absent one does
         const inputMapping = (rp.InputMapping ? SafeJSONParse<Record<string, string>>(rp.InputMapping) : null) || undefined;
-        const spec = InferProcessor.parseSpec(rp, provider);
+        let spec = InferProcessor.parseSpec(rp, provider);
+        const ownRedactionModeID = rp.RedactionModeID?.trim() || null;
+        const inheritedRedactionModeID = !ownRedactionModeID ? (inheritedPII?.RedactionModeID?.trim() || null) : null;
+        const redactionModeID = ownRedactionModeID ?? inheritedRedactionModeID ?? null;
+        const effectivePIIProtection =
+            spec?.PIIProtection ?? (inheritedRedactionModeID ? inheritedPII?.PIIProtection : undefined);
+        if (spec && !spec.PIIProtection && effectivePIIProtection) {
+            spec = { ...spec, PIIProtection: effectivePIIProtection };
+        }
         let processor: InferProcessor;
         if (spec?.ProcessorExtensionKey) {
-            const custom = MJGlobal.Instance.ClassFactory.CreateInstance<InferProcessor>(InferProcessor, spec.ProcessorExtensionKey, rp.PromptID, inputMapping, spec, rp.OutputMapping || null);
+            const custom = MJGlobal.Instance.ClassFactory.CreateInstance<InferProcessor>(InferProcessor, spec.ProcessorExtensionKey, rp.PromptID, inputMapping, spec, rp.OutputMapping || null, redactionModeID);
             if (custom && custom.constructor !== InferProcessor) {
                 processor = custom;
             } else {
                 throw new Error(`Record Process '${rp.Name}': ProcessorExtensionKey '${spec.ProcessorExtensionKey}' not found in ClassFactory`);
             }
         } else {
-            processor = new InferProcessor(rp.PromptID, inputMapping, spec, rp.OutputMapping || null);
+            processor = new InferProcessor(rp.PromptID, inputMapping, spec, rp.OutputMapping || null, redactionModeID);
         }
+        // Always assign PII policy post-construction so ProcessorExtensionKey subclasses written against
+        // the legacy 4-argument constructor cannot silently drop RedactionModeID or inherited PIIProtection (F-1).
+        processor.applyEffectivePIIPolicy(redactionModeID, effectivePIIProtection, inheritedRedactionModeID !== null);
+        if (inheritedPII?.PIIModeResolver) {
+            processor.PIIModeResolver = inheritedPII.PIIModeResolver;
+        }
+        processor.RederivationConfig = RederivationSlice.ConfigOf(rp.Configuration);
 
         try {
             if (rp.ChallengerConfigurationObject) {
@@ -444,7 +537,7 @@ export class InferProcessor implements IRecordProcessor, HumanValueGuardSource, 
 
     /** Builds the Feature Pipeline run summary (and `WouldRefuse` on a dry run) from the run's counts and per-record results. */
     public BuildRunSummary(context: ProcessorRunSummaryContext): { ResultSummary?: unknown; WouldRefuse?: string } {
-        return FeaturePipelineRunResults.Build(
+        const built = FeaturePipelineRunResults.Build(
             context.RecordProcessID || '',
             context.Counts,
             context.Results,
@@ -453,6 +546,16 @@ export class InferProcessor implements IRecordProcessor, HumanValueGuardSource, 
             this.CurrentRunRefusal(),
             context.DryRun,
         );
+        if (this.rederivation) {
+            built.ResultSummary.Rederivation = this.rederivation.Result();
+            // The run is over: stop renewing and release the lease. The record-set processor offers no awaited
+            // end-of-run hook, so the release is not awaited; a failed release is logged, and the lease lapses on
+            // its own once the run has ended.
+            this.rederivation.End().catch((e: unknown) =>
+                LogError(`InferProcessor: releasing the re-derivation lease failed: ${e instanceof Error ? e.message : String(e)}`),
+            );
+        }
+        return built;
     }
 
     /** Queues this processor's Feature Value writes for the write-back unit that wraps it ({@link WriteDeferredFeatureValues}). */
@@ -477,13 +580,15 @@ export class InferProcessor implements IRecordProcessor, HumanValueGuardSource, 
         }
         // The capture belongs to this unit's first write, not to an earlier pass over the same record.
         this.previousFeatureValues.delete(recordID);
-        const total: RecordFeatureValuesOutcome = { Upserted: 0, Unchanged: 0, Previous: {} };
+        const total: RecordFeatureValuesOutcome = { Upserted: 0, Unchanged: 0, Closed: 0, Previous: {} };
         for (const params of queued) {
             const outcome = await this.WriteFeatureValuesOn(params, provider);
             total.Upserted += outcome.Upserted;
             total.Unchanged += outcome.Unchanged;
+            total.Closed += outcome.Closed;
         }
         total.Previous = { ...this.previousFeatureValues.get(recordID) };
+        this.rederivation?.MarkRederived(recordID);
         return total;
     }
 
@@ -516,6 +621,37 @@ export class InferProcessor implements IRecordProcessor, HumanValueGuardSource, 
         return this.featureValueKeys.get(recordID);
     }
 
+    /** The pre-rehydration scrubbed payload computed for a record in this batch when PII redaction is active (F-2). */
+    public ScrubbedPayloadOf(recordID: string): unknown | undefined {
+        return this.scrubbedPayloadByRecord.get(recordID);
+    }
+
+    /**
+     * Materializes a pre-rehydration scrubbed payload for `record` using THIS processor's own PII
+     * scrubber, spec, and canonical field order, releasing the record's ephemeral vault on exit (F-3).
+     */
+    public async MaterializeScrubbedPayload(
+        record: RecordRef,
+        scrubbedPayload: unknown,
+        context: RecordProcessorContext
+    ): Promise<{ Payload: unknown; Rehydrated: boolean }> {
+        const scrubber = this.getPiiScrubber();
+        if (!scrubber || !(await scrubber.ShouldRehydrateOutputs(context.ContextUser, context.Provider))) {
+            return { Payload: scrubbedPayload, Rehydrated: false };
+        }
+        await this.ensureRecordsLoaded([record], context);
+        try {
+            const { Payload, Rehydrated } = await this.materializeScrubbedPayloadForRecord(
+                record,
+                scrubbedPayload,
+                context
+            );
+            return { Payload, Rehydrated };
+        } finally {
+            scrubber.ClearRecordVault(record.RecordID);
+        }
+    }
+
     /**
      * Run-level checks before the first record: the prompt template renders the constraint block, and the version
      * registry's run gate resolves the version the run writes under.
@@ -537,13 +673,95 @@ export class InferProcessor implements IRecordProcessor, HumanValueGuardSource, 
         }
         if (this.WritesHistory) {
             await this.ResolvePipelineVersion(context, context.RecordProcessID, run.Pin, run.PinHash);
+            await this.BeginRederivation(context, context.RecordProcessID, run);
         } else if (this.spec?.Activation) {
             // an escalation target registers no versions of its own; a gated one may still only compute a passed version
+            this.assertInheritedRedactionAllowedOnGatedTarget(context.RecordProcessID, this.spec.Activation.GoldenSetTestID);
             await FeaturePipelineVersionService.Instance.AssertRunnable({
                 RecordProcessID: context.RecordProcessID, Pin: run.Pin, Activation: this.spec.Activation,
                 ContextUser: context.ContextUser, Provider: context.Provider,
             });
         }
+    }
+
+    /**
+     * Enforces effective PII redaction settings post-construction so custom `ProcessorExtensionKey`
+     * subclasses using the legacy 4-argument constructor cannot silently drop `redactionModeID` or
+     * inherited `PIIProtection` settings (F-1).
+     */
+    private applyEffectivePIIPolicy(
+        redactionModeID: string | null,
+        effectivePIIProtection: DataFeatureSpec['PIIProtection'] | undefined,
+        inheritedFromEscalationParent: boolean
+    ): void {
+        this.redactionModeID = redactionModeID;
+        if (this.redactionModeID !== redactionModeID) {
+            throw new Error(
+                `InferProcessor subclass '${this.constructor.name}' failed to retain RedactionModeID '${redactionModeID}'; refusing to run without PII protection.`
+            );
+        }
+        this.piiRedactionInherited = inheritedFromEscalationParent;
+        this.effectivePIIProtection = effectivePIIProtection;
+        if (effectivePIIProtection && this.spec && !this.spec.PIIProtection) {
+            this.spec = { ...this.spec, PIIProtection: effectivePIIProtection };
+        }
+        this.piiScrubber = undefined;
+        this.resolvedPin = undefined;
+    }
+
+    /**
+     * Rejects an activation-gated escalation target whose `RedactionModeID` was inherited from its
+     * escalating Decision pipeline: the target's golden-set test and Version Steward evaluate only
+     * the target row's own configuration, so an inherited pin could never be activated (F-2).
+     */
+    private assertInheritedRedactionAllowedOnGatedTarget(recordProcessID: string, goldenSetTestID: string): void {
+        if (!this.piiRedactionInherited || !this.redactionModeID) {
+            return;
+        }
+        throw new FeaturePipelineVersionRefusedError(
+            `Feature Pipeline ${recordProcessID} is activation-gated (MJ: Tests ID ${goldenSetTestID}) and has no RedactionModeID of its own, ` +
+            `so inheriting RedactionModeID '${this.redactionModeID}' from its escalating Decision pipeline produces a pin that its golden-set test ` +
+            `and Version Steward cannot evaluate or activate. Set RedactionModeID (and matching PIIProtection settings, if needed) directly on ` +
+            `the target pipeline and re-run its golden-set test (MJ: Tests ID ${goldenSetTestID}).`,
+            null
+        );
+    }
+
+    /**
+     * The re-derivation slice of a real run after a version change: reads the stale values,
+     * estimates them, takes the lease and stores the estimate on the run's own Process Run before any prompt call. A
+     * dry run, a run with no Process Run or no version, and a pipeline with nothing stale take no slice.
+     * @throws Error when a read, the lease or the store fails (the run is refused before its first record)
+     */
+    protected async BeginRederivation(context: RecordProcessorContext, recordProcessID: string, run: PipelineRunState): Promise<void> {
+        this.rederivation = null;
+        // a provider that describes no Feature Value store holds no stale value
+        const hasValueStore = context.Provider.EntityByName('MJ: Feature Values') !== undefined;
+        if (context.DryRun === true || !context.ProcessRunID || this.PipelineVersion === null || !hasValueStore) {
+            return;
+        }
+        this.rederivation = await RederivationRun.Begin({
+            RecordProcessID: recordProcessID, ProcessRunID: context.ProcessRunID, Config: this.RederivationConfig,
+            Change: {
+                ToVersion: this.PipelineVersion, PromptID: run.Pin.PromptID, PromptVersionHash: run.Pin.PromptVersionHash, ConstraintHash: run.ConstraintHash,
+                AIModelID: run.Pin.AIModelID, ParametersHash: run.Pin.ParametersHash,
+            },
+            Provider: context.Provider, ContextUser: context.ContextUser,
+        });
+        if (this.rederivation) {
+            const interim = FeaturePipelineRunResults.Interim(recordProcessID, this.RunPinOf(run.Pin), this.rederivation.Result());
+            await FeaturePipelineRunResults.StoreInterim(context.ProcessRunID, interim, context.Provider, context.ContextUser);
+        }
+    }
+
+    /** The result of a stale record this run does not re-derive: Skipped, no call, no watermark (a later run continues). */
+    protected static DeferredResult(): FeaturePipelineRecordResult {
+        return { Status: 'Skipped', RederivationDeferred: true };
+    }
+
+    /** True when this run's re-derivation slice keeps `recordID` from being computed now. */
+    protected IsRederivationDeferred(recordID: string): boolean {
+        return this.rederivation !== null && !this.rederivation.Admits(recordID);
     }
 
     /**
@@ -556,7 +774,7 @@ export class InferProcessor implements IRecordProcessor, HumanValueGuardSource, 
             TriggeredBy: context.TriggeredBy, DryRun: context.DryRun, ContextUser: context.ContextUser, Provider: context.Provider,
         });
         this.PipelineVersion = resolved.Version;
-        this.versionPinHash = resolved.Version === null ? null : pinHash;
+        this.versionPinHash = pinHash;
         this.dryRunRefusal = resolved.WouldRefuse || null;
     }
 
@@ -586,13 +804,20 @@ export class InferProcessor implements IRecordProcessor, HumanValueGuardSource, 
     public async ProcessRecord(
         record: RecordRef,
         context: RecordProcessorContext,
-        options?: { skipLookup?: boolean; keyInfo?: CacheKeyResult }
+        options?: { skipLookup?: boolean; keyInfo?: CacheKeyResult; retainScrubbedForFanOut?: boolean }
     ): Promise<FeaturePipelineRecordResult> {
+        if (this.IsRederivationDeferred(record.RecordID)) {
+            return InferProcessor.DeferredResult();
+        }
         try {
             return await this.processOneRecord(record, context, options);
         } finally {
             this.championPromptDataByRecord.delete(record.RecordID);
             this.championUserMessageByRecord.delete(record.RecordID);
+            this.piiScrubber?.ClearRecordVault(record.RecordID);
+            if (!options?.retainScrubbedForFanOut && this.WritesHistory) {
+                this.scrubbedPayloadByRecord.delete(record.RecordID);
+            }
         }
     }
 
@@ -600,7 +825,7 @@ export class InferProcessor implements IRecordProcessor, HumanValueGuardSource, 
     private async processOneRecord(
         record: RecordRef,
         context: RecordProcessorContext,
-        options?: { skipLookup?: boolean; keyInfo?: CacheKeyResult }
+        options?: { skipLookup?: boolean; keyInfo?: CacheKeyResult; retainScrubbedForFanOut?: boolean }
     ): Promise<FeaturePipelineRecordResult> {
         const dry = context.DryRun === true;
         await this.ensureRecordsLoaded([record], context);
@@ -615,10 +840,7 @@ export class InferProcessor implements IRecordProcessor, HumanValueGuardSource, 
         if (run.IsCacheable) {
             keyInfo =
                 options?.keyInfo ??
-                (await FeatureValueCacheService.Instance.ComputeCacheKey({
-                    keyFields: this.spec?.Caching?.KeyFields,
-                    recordData: this.recordToPlain(record),
-                }));
+                (await this.computeCacheKeyForRecord(record, this.spec?.Caching?.KeyFields, context));
 
             // BypassCache treats every key as a miss (an evaluation measures the model, not the cache)
             if (!options?.skipLookup && context.BypassCache !== true) {
@@ -638,6 +860,9 @@ export class InferProcessor implements IRecordProcessor, HumanValueGuardSource, 
                 });
 
                 if (cached) {
+                    if (this.IsRederivationDeferred(record.RecordID)) {
+                        return InferProcessor.DeferredResult();
+                    }
                     let cachedPayload = JSON.parse(cached.OutputsJSON);
                     if (typeof cachedPayload === 'string') {
                         try {
@@ -646,10 +871,14 @@ export class InferProcessor implements IRecordProcessor, HumanValueGuardSource, 
                             // keep as string
                         }
                     }
-                    const annotations = this.RecordedAnnotations(cachedPayload);
+                    if (this.getPiiScrubber()) {
+                        this.scrubbedPayloadByRecord.set(record.RecordID, cachedPayload);
+                    }
+                    const { Payload: materializedPayload, Annotations: annotations } =
+                        await this.materializeScrubbedPayloadForRecord(record, cachedPayload, context);
                     return this.WithFeatureValues({
                         Status: 'Succeeded',
-                        ResultPayload: cachedPayload,
+                        ResultPayload: materializedPayload,
                         AIPromptRunID: cached.AIPromptRunID ?? undefined,
                         PromptVersionHash: promptVersionHash,
                         FeatureValueCacheID: cached.ID,
@@ -657,7 +886,7 @@ export class InferProcessor implements IRecordProcessor, HumanValueGuardSource, 
                     }, {
                         Record: record,
                         Context: context,
-                        Payload: cachedPayload,
+                        Payload: materializedPayload,
                         ...annotations,
                         PromptID: prompt.ID,
                         ConstraintHash: constraintHash,
@@ -677,26 +906,60 @@ export class InferProcessor implements IRecordProcessor, HumanValueGuardSource, 
         return finalized.Result;
     }
 
+    /** Prefers a non-stale record as the key-group sample so re-derivation budget or lease state does not defer fresh records. */
+    private selectGroupSample(group: CacheKeyGroup): RecordRef {
+        if (!this.rederivation) {
+            return group.records[0];
+        }
+        return group.records.find((r) => !this.rederivation!.IsStale(r.RecordID)) ?? group.records[0];
+    }
+
     /**
-     * Runs the driver on a key group's first record and notes the outputs below the escalation floor. An uncacheable
+     * Runs the driver on a key group's selected sample record and notes the outputs below the escalation floor. An uncacheable
      * group gets a key from the context fields, used only as its Feature Values' input hash.
      */
     private async computeSample(group: CacheKeyGroup, context: RecordProcessorContext, run: PipelineRunState): Promise<ComputedSample> {
-        const sample = group.records[0];
-        group.keyInfo ??= await FeatureValueCacheService.Instance.ComputeCacheKey({
-            keyFields: this.spec?.Context?.Fields,
-            recordData: this.recordToPlain(sample),
-        });
+        const sample = this.selectGroupSample(group);
+        group.keyInfo ??= await this.computeCacheKeyForRecord(sample, this.spec?.Context?.Fields, context);
         const fieldValues = this.buildFieldValuesLookup(context);
-        const computed = await run.Driver.ComputeOutputs({
-            Record: sample,
-            Context: context,
-            Prompt: run.Prompt,
-            Spec: this.spec,
-            Hooks: this.buildComputeHooks(),
-            FieldValues: fieldValues,
-        });
+        const reserved = this.reserveRederivationCall(sample.RecordID);
+        if (reserved === null) {
+            return { Group: group, Sample: sample, Computed: { Success: false, ErrorMessage: 'over the re-derivation budget' }, BelowFloor: [], Deferred: true };
+        }
+        let computed: FeaturePipelineComputeResult;
+        try {
+            computed = await run.Driver.ComputeOutputs({
+                Record: sample,
+                Context: context,
+                Prompt: run.Prompt,
+                Spec: this.spec,
+                Hooks: this.buildComputeHooks(),
+                FieldValues: fieldValues,
+            });
+        } finally {
+            this.settleRederivationCall(sample.RecordID, reserved);
+        }
         return { Group: group, Sample: sample, Computed: computed, BelowFloor: this.belowFloor(computed) };
+    }
+
+    /**
+     * Reserves a stale record's call in this run's re-derivation budget: the amount reserved, null when the call would
+     * pass the budget (or the lease is lost), undefined when the record is not budgeted (not stale, or no slice).
+     */
+    private reserveRederivationCall(recordID: string): number | null | undefined {
+        if (!this.rederivation || !this.rederivation.IsStale(recordID)) {
+            return undefined;
+        }
+        return this.rederivation.TryReserve();
+    }
+
+    /** Replaces a reserved call's reservation with what the call cost (the reservation when its cost is unknown). */
+    private settleRederivationCall(recordID: string, reserved: number | undefined): void {
+        const cost = this.callCosts.get(recordID);
+        this.callCosts.delete(recordID);
+        if (reserved !== undefined && this.rederivation) {
+            this.rederivation.Settle(reserved, cost ?? null);
+        }
     }
 
     /**
@@ -710,6 +973,9 @@ export class InferProcessor implements IRecordProcessor, HumanValueGuardSource, 
         run: PipelineRunState
     ): Promise<FinalizedSample> {
         const computed = sample.Computed;
+        if (sample.Deferred) {
+            return { Result: InferProcessor.DeferredResult() };
+        }
         if ('ErrorMessage' in computed) {
             return {
                 Result: {
@@ -723,7 +989,7 @@ export class InferProcessor implements IRecordProcessor, HumanValueGuardSource, 
             return this.finalizeEscalated(sample, computed, outcomes.get(sample.Sample.RecordID), context, run);
         }
         const result = await this.finalizeComputed(sample.Sample, context, run, sample.Group.keyInfo, computed);
-        return { Result: result, FeatureValues: this.missFanOutFeatureValues(result, context, run, sample.Group.keyInfo) };
+        return { Result: result, FeatureValues: this.missFanOutFeatureValues(result, context, run, sample.Group.keyInfo, sample.Sample.RecordID) };
     }
 
     /**
@@ -799,20 +1065,31 @@ export class InferProcessor implements IRecordProcessor, HumanValueGuardSource, 
             }
         }
 
+        // Optionally rehydrate string outputs for materialization when mode is reversible and RehydrateOutputs is true
+        // (while keeping FeatureValueCache keys/outputs and LLM prompt inputs scrubbed)
+        const scrubber = this.getPiiScrubber();
+        if (scrubber) {
+            this.scrubbedPayloadByRecord.set(record.RecordID, payload);
+        }
+        const materializedPayload = scrubber
+            ? await scrubber.RehydrateOutputPayload(record.RecordID, payload, context.ContextUser, context.Provider)
+            : payload;
+        const materializedAnnotations = materializedPayload === payload ? annotations : this.RecordedAnnotations(materializedPayload);
+
         // Feature Values (upserted on their key)
         return this.WithFeatureValues({
             Status: 'Succeeded',
-            ResultPayload: payload,
+            ResultPayload: materializedPayload,
             AIPromptRunID: aiPromptRunID,
             PromptVersionHash: promptVersionHash,
             FeatureValueCacheID: featureValueCacheID,
-            ...(annotations.OutputConfidence ? { Confidence: annotations.OutputConfidence } : {}),
+            ...(materializedAnnotations.OutputConfidence ? { Confidence: materializedAnnotations.OutputConfidence } : {}),
             ...(warnings.length > 0 ? { Warnings: warnings } : {}),
         }, {
             Record: record,
             Context: context,
-            Payload: payload,
-            ...annotations,
+            Payload: materializedPayload,
+            ...materializedAnnotations,
             PromptID: prompt.ID,
             ConstraintHash: constraintHash,
             AIPromptRunID: aiPromptRunID,
@@ -828,8 +1105,26 @@ export class InferProcessor implements IRecordProcessor, HumanValueGuardSource, 
      * and fans results back across all matching rows.
      */
     public async ProcessBatch(records: RecordRef[], context: RecordProcessorContext): Promise<Map<string, FeaturePipelineRecordResult>> {
-        const dry = context.DryRun === true;
         this.ResetBatchState();
+        // renew before each batch: a lost lease makes no further re-derivation call
+        await this.rederivation?.Renew();
+        const admitted = records.filter((r) => !this.IsRederivationDeferred(r.RecordID));
+        try {
+            const results = await this.processAdmittedBatch(admitted, context);
+            for (const r of records) {
+                if (!results.has(r.RecordID) && this.IsRederivationDeferred(r.RecordID)) {
+                    results.set(r.RecordID, InferProcessor.DeferredResult());
+                }
+            }
+            return results;
+        } finally {
+            this.piiScrubber?.ClearAllVaults();
+        }
+    }
+
+    /** {@link ProcessBatch}'s work over the records the re-derivation slice admits. */
+    private async processAdmittedBatch(records: RecordRef[], context: RecordProcessorContext): Promise<Map<string, FeaturePipelineRecordResult>> {
+        const dry = context.DryRun === true;
         await this.ensureRecordsLoaded(records, context);
         const results = new Map<string, FeaturePipelineRecordResult>();
         if (!this.spec?.Caching?.Cacheable || records.length === 0) {
@@ -852,11 +1147,7 @@ export class InferProcessor implements IRecordProcessor, HumanValueGuardSource, 
         // Phase 1: Compute distinct cache keys across the batch
         const keyGroupMap = new Map<string, CacheKeyGroup>();
         for (const record of records) {
-            const recordData = this.recordToPlain(record);
-            const keyInfo = await FeatureValueCacheService.Instance.ComputeCacheKey({
-                keyFields: this.spec.Caching.KeyFields,
-                recordData,
-            });
+            const keyInfo = await this.computeCacheKeyForRecord(record, this.spec.Caching.KeyFields, context);
             let group = keyGroupMap.get(keyInfo.keyHash);
             if (!group) {
                 group = { keyInfo, records: [] };
@@ -898,11 +1189,19 @@ export class InferProcessor implements IRecordProcessor, HumanValueGuardSource, 
                         // keep as string
                     }
                 }
-                const annotations = this.RecordedAnnotations(cachedPayload);
                 for (const rec of group.records) {
+                    if (this.IsRederivationDeferred(rec.RecordID)) {
+                        results.set(rec.RecordID, InferProcessor.DeferredResult());
+                        continue;
+                    }
+                    if (this.getPiiScrubber()) {
+                        this.scrubbedPayloadByRecord.set(rec.RecordID, cachedPayload);
+                    }
+                    const { Payload: materializedPayload, Annotations: annotations } =
+                        await this.materializeScrubbedPayloadForRecord(rec, cachedPayload, context);
                     results.set(rec.RecordID, await this.WithFeatureValues({
                         Status: 'Succeeded',
-                        ResultPayload: cachedPayload,
+                        ResultPayload: materializedPayload,
                         AIPromptRunID: cached.AIPromptRunID ?? undefined,
                         PromptVersionHash: promptVersionHash,
                         FeatureValueCacheID: cached.ID,
@@ -910,7 +1209,7 @@ export class InferProcessor implements IRecordProcessor, HumanValueGuardSource, 
                     }, {
                         Record: rec,
                         Context: context,
-                        Payload: cachedPayload,
+                        Payload: materializedPayload,
                         ...annotations,
                         PromptID: prompt.ID,
                         ConstraintHash: constraintHash,
@@ -924,15 +1223,16 @@ export class InferProcessor implements IRecordProcessor, HumanValueGuardSource, 
                 // CACHE MISS, escalating pipeline: computed together below, so the below-floor records escalate together
                 escalatingMisses.push(group);
             } else {
-                // CACHE MISS: Execute prompt ONCE for the distinct key (using the first record in the group)
-                const sampleRecord = group.records[0];
+                // CACHE MISS: Execute prompt ONCE for the distinct key (preferring a non-stale sample)
+                const sampleRecord = this.selectGroupSample(group);
                 const singleResult = await this.ProcessRecord(sampleRecord, context, {
                     skipLookup: true,
                     keyInfo: group.keyInfo,
+                    retainScrubbedForFanOut: group.records.length > 1,
                 });
 
-                // Fan out result to all records in this group
-                await this.fanOutGroupResult(group, sampleRecord, singleResult, this.missFanOutFeatureValues(singleResult, context, run, group.keyInfo), results);
+                // Fan out result to all records in this group (rehydrating per record when reversible)
+                await this.fanOutGroupResult(group, sampleRecord, singleResult, this.missFanOutFeatureValues(singleResult, context, run, group.keyInfo, sampleRecord.RecordID), results);
             }
         }
         await this.computeGroupsWithEscalation(escalatingMisses, context, run, results);
@@ -966,10 +1266,9 @@ export class InferProcessor implements IRecordProcessor, HumanValueGuardSource, 
         const pin = await this.ResolvePin(prompt as MJAIPromptEntityExtended, context);
         const pinHash = await FeaturePipelinePin.ComputeHash(pin);
         if (this.versionPinHash && pinHash !== this.versionPinHash) {
-            // The prompt, model, parameters, spec or escalation target changed after the run resolved its version: a
-            // value computed now would carry a version that did not compute it.
+            const versionLabel = this.PipelineVersion !== null ? `version v${this.PipelineVersion}` : 'its initial pin';
             return {
-                ErrorMessage: `The Feature Pipeline's prompt, model, parameters or spec changed during the run, after it resolved version v${this.PipelineVersion}. This record was not computed; run the pipeline again to compute it under the new version.`,
+                ErrorMessage: `The Feature Pipeline's prompt, model, parameters or spec changed during the run, after it resolved ${versionLabel}. This record was not computed; run the pipeline again to compute it under the new version.`,
             };
         }
         const resolved = await this.ResolveConstraints(context);
@@ -996,6 +1295,8 @@ export class InferProcessor implements IRecordProcessor, HumanValueGuardSource, 
         this.pendingFeatureValues.clear();
         this.championPromptDataByRecord.clear();
         this.championUserMessageByRecord.clear();
+        this.piiScrubber?.ClearAllVaults();
+        this.scrubbedPayloadByRecord.clear();
     }
 
     /**
@@ -1019,6 +1320,7 @@ export class InferProcessor implements IRecordProcessor, HumanValueGuardSource, 
         const fingerprint = Canonicalize({
             PromptID: prompt.ID, PromptText: this.promptVersionHashBasis(prompt, this.spec, resolved), Parameters: parameters, AIModelID: primary?.ModelID || null,
             EscalationTargetPinHash: escalationTargetPinHash,
+            ...(this.redactionModeID ? { RedactionModeID: this.redactionModeID } : {}),
         });
         if (this.resolvedPin?.Fingerprint === fingerprint) {
             return this.resolvedPin.Pin;
@@ -1028,7 +1330,7 @@ export class InferProcessor implements IRecordProcessor, HumanValueGuardSource, 
             PromptVersionHash: this.computePromptVersionHash(prompt, this.spec, resolved),
             AIModelID: primary?.ModelID || null,
             ParametersHash: await FeaturePipelinePin.ComputeParametersHash(parameters),
-            SpecHash: this.spec ? await FeaturePipelinePin.ComputeSpecHash(this.spec, this.outputMappingText, escalationTargetPinHash) : 'no-spec',
+            SpecHash: this.spec ? await FeaturePipelinePin.ComputeSpecHash(this.spec, this.outputMappingText, escalationTargetPinHash, this.redactionModeID) : 'no-spec',
         };
         this.resolvedPin = { Fingerprint: fingerprint, Pin: pin };
         return pin;
@@ -1132,7 +1434,7 @@ export class InferProcessor implements IRecordProcessor, HumanValueGuardSource, 
         return OutputConstraintResolver.Resolve(outputs, entity, (resolved) => LookupConstraintValues.Load(resolved, context.Provider, context.ContextUser));
     }
 
-    /** Gives every record in a key group its sample's result, each with its own Feature Values (absent when the sample failed). */
+    /** Gives every record in a key group its sample's result, each with its own Feature Values (rehydrated per record when reversible). */
     private async fanOutGroupResult(
         group: CacheKeyGroup,
         sample: RecordRef,
@@ -1143,11 +1445,102 @@ export class InferProcessor implements IRecordProcessor, HumanValueGuardSource, 
         for (const rec of group.records) {
             if (rec.RecordID === sample.RecordID) {
                 results.set(rec.RecordID, result);
+            } else if (this.IsRederivationDeferred(rec.RecordID)) {
+                results.set(rec.RecordID, InferProcessor.DeferredResult());
+            } else if (featureValues) {
+                const { EscalatedSibling: escalatedSibling, ...baseFeatureValues } = featureValues;
+                if (escalatedSibling) {
+                    results.set(rec.RecordID, await this.fanOutEscalatedSibling(rec, result, baseFeatureValues, escalatedSibling));
+                    continue;
+                }
+                const { Payload: materializedPayload, Rehydrated: rehydrated, Annotations: annotations } =
+                    await this.materializeScrubbedPayloadForRecord(rec, baseFeatureValues.Payload, baseFeatureValues.Context);
+                if (!rehydrated) {
+                    // When per-record rehydration is inactive (including RedactionModeID=null), pass featureValues
+                    // through verbatim so escalation notes and non-PII behavior stay 100% unchanged (F-1).
+                    const copy: FeaturePipelineRecordResult = {
+                        ...result,
+                        ...(result.Warnings ? { Warnings: [...result.Warnings] } : {}),
+                    };
+                    results.set(rec.RecordID, await this.WithFeatureValues(copy, { ...baseFeatureValues, Record: rec }));
+                    continue;
+                }
+                const copy: FeaturePipelineRecordResult = {
+                    ...result,
+                    ResultPayload: materializedPayload,
+                    ...(annotations.OutputConfidence ? { Confidence: annotations.OutputConfidence } : {}),
+                    ...(result.Warnings ? { Warnings: [...result.Warnings] } : {}),
+                };
+                results.set(rec.RecordID, await this.WithFeatureValues(copy, {
+                    ...baseFeatureValues,
+                    ...annotations,
+                    Payload: materializedPayload,
+                    Record: rec,
+                }));
             } else {
                 const copy: FeaturePipelineRecordResult = { ...result, ...(result.Warnings ? { Warnings: [...result.Warnings] } : {}) };
-                results.set(rec.RecordID, featureValues ? await this.WithFeatureValues(copy, { ...featureValues, Record: rec }) : copy);
+                results.set(rec.RecordID, copy);
             }
         }
+    }
+
+    /**
+     * Materializes an escalated key-group sibling through the escalation target processor so the target's
+     * own PII scrubber, `RehydrateOutputs` setting, and canonical field order resolve its placeholders (F-3).
+     */
+    private async fanOutEscalatedSibling(
+        rec: RecordRef,
+        sampleResult: FeaturePipelineRecordResult,
+        baseFeatureValues: Omit<FeatureValueWriteParams, 'Record'>,
+        escalated: EscalatedSiblingMaterializer
+    ): Promise<FeaturePipelineRecordResult> {
+        const { Payload: targetPayload, Rehydrated: rehydrated } = await escalated.MaterializeOnTarget(
+            rec,
+            escalated.TargetScrubbedPayload
+        );
+        if (!rehydrated) {
+            const copy: FeaturePipelineRecordResult = {
+                ...sampleResult,
+                ...(sampleResult.Warnings ? { Warnings: [...sampleResult.Warnings] } : {}),
+            };
+            return this.WithFeatureValues(copy, { ...baseFeatureValues, Record: rec });
+        }
+        const projected = this.projectEscalatedPayloadFrom(targetPayload, escalated.TargetOutputs);
+        const checked = await this.validateOutputs(
+            this.spec?.Outputs ?? [],
+            projected,
+            rec,
+            baseFeatureValues.Context
+        );
+        if (!checked.valid) {
+            const reason = `its answer is outside this Decision pipeline's own constraints: ${checked.errorMessage ?? 'Constraint violation'}`;
+            const message = DescribeEscalationFailure(escalated.EscalationReason, escalated.PipelineName, reason);
+            return {
+                Status: 'Failed',
+                FailureKind: 'RejectedInvalid',
+                ErrorMessage: message,
+                AIPromptRunID: sampleResult.AIPromptRunID,
+            };
+        }
+        const materializedPayload = this.ApplyConfidenceFloors(checked.payload);
+        const annotations = this.RecordedAnnotations(materializedPayload);
+        const targetReasoning = ModelAnswer.Reasoning(targetPayload);
+        const reasoning = targetReasoning
+            ? `${escalated.EscalationNotePrefix}\n\n${targetReasoning}`
+            : escalated.EscalationNotePrefix;
+        const copy: FeaturePipelineRecordResult = {
+            ...sampleResult,
+            ResultPayload: materializedPayload,
+            ...(annotations.OutputConfidence ? { Confidence: annotations.OutputConfidence } : {}),
+            ...(sampleResult.Warnings ? { Warnings: [...sampleResult.Warnings] } : {}),
+        };
+        return this.WithFeatureValues(copy, {
+            ...baseFeatureValues,
+            ...annotations,
+            Reasoning: reasoning,
+            Payload: materializedPayload,
+            Record: rec,
+        });
     }
 
     /** The Feature Values a key group's other records get from its sample's computed result: none when it failed. */
@@ -1155,14 +1548,17 @@ export class InferProcessor implements IRecordProcessor, HumanValueGuardSource, 
         result: FeaturePipelineRecordResult,
         context: RecordProcessorContext,
         run: PipelineRunState,
-        keyInfo: CacheKeyResult | undefined
+        keyInfo: CacheKeyResult | undefined,
+        sampleRecordID?: string
     ): GroupFeatureValues | undefined {
+        const scrubbedPayload = sampleRecordID !== undefined ? this.scrubbedPayloadByRecord.get(sampleRecordID) : undefined;
         if (result.Status !== 'Succeeded') {
             return undefined;
         }
+        const fanOutPayload = scrubbedPayload !== undefined ? scrubbedPayload : result.ResultPayload;
         return {
             Context: context,
-            Payload: result.ResultPayload,
+            Payload: fanOutPayload,
             PromptID: run.Prompt.ID,
             ConstraintHash: run.ConstraintHash,
             AIPromptRunID: result.AIPromptRunID,
@@ -1170,7 +1566,7 @@ export class InferProcessor implements IRecordProcessor, HumanValueGuardSource, 
             InputHash: keyInfo?.keyHash || null,
             Pin: run.Pin,
             // The same reasoning and confidences the sample recorded, from the same payload a later hit replays
-            ...this.RecordedAnnotations(result.ResultPayload),
+            ...this.RecordedAnnotations(fanOutPayload),
         };
     }
 
@@ -1190,7 +1586,18 @@ export class InferProcessor implements IRecordProcessor, HumanValueGuardSource, 
         this._escalator ??= new FeaturePipelineEscalator(
             this.spec.Escalation,
             this.spec.Outputs ?? [],
-            (pipeline, provider) => InferProcessor.FromRecordProcess(pipeline, provider)
+            (pipeline, provider) =>
+                InferProcessor.FromRecordProcess(
+                    pipeline,
+                    provider,
+                    this.redactionModeID || this.PIIModeResolver
+                        ? {
+                              RedactionModeID: this.redactionModeID,
+                              PIIProtection: this.spec?.PIIProtection ?? this.effectivePIIProtection,
+                              PIIModeResolver: this.PIIModeResolver,
+                          }
+                        : undefined
+                )
         );
         return this._escalator;
     }
@@ -1336,14 +1743,21 @@ export class InferProcessor implements IRecordProcessor, HumanValueGuardSource, 
         }
         // The escalated answer is recorded under this pipeline's outputs, so it is held to their confidence floors too
         const payload = this.ApplyConfidenceFloors(checked.payload);
+        if (this.IsRederivationDeferred(record.RecordID)) {
+            return { Result: InferProcessor.DeferredResult() };
+        }
         try {
             await this.recordSupersededDecision(sample, decision, outcome, context, run);
         } catch (e) {
             const message = this.FeatureValueWriteFailure(e, record);
             return { Result: { Status: 'Failed', ErrorMessage: message, AIPromptRunID: outcome.AIPromptRunID || decisionRunID } };
         }
-        // The answer is keyed under the target's pin and its input hash: the target computed it
-        const featureValues: GroupFeatureValues = {
+        // The answer is keyed under the target's pin and its input hash: the target computed it.
+        // When the target returned a pre-rehydration scrubbed payload, delegate key-group sibling
+        // materialization to the target processor so siblings use the target's own scrubber, spec,
+        // and canonical field order instead of the parent's (F-3).
+        const escalationPrefix = outcome.EscalationPrefix ?? this.deriveEscalationNotePrefix(outcome.Note, outcome.Payload);
+        const sampleFeatureValues: Omit<FeatureValueWriteParams, 'Record'> = {
             Context: context,
             Payload: payload,
             Reasoning: outcome.Note,
@@ -1354,6 +1768,21 @@ export class InferProcessor implements IRecordProcessor, HumanValueGuardSource, 
             InputHash: outcome.InputHash,
             Pin: outcome.Pin,
         };
+        const escalatedSibling: EscalatedSiblingMaterializer | undefined =
+            outcome.ScrubbedPayload !== undefined && outcome.MaterializeSibling
+                ? {
+                      TargetScrubbedPayload: outcome.ScrubbedPayload,
+                      TargetOutputs: outcome.TargetOutputs,
+                      PipelineName: outcome.PipelineName,
+                      EscalationReason: outcome.EscalationReason,
+                      EscalationNotePrefix: escalationPrefix,
+                      MaterializeOnTarget: outcome.MaterializeSibling,
+                  }
+                : undefined;
+        const fanOutFeatureValues: GroupFeatureValues = {
+            ...sampleFeatureValues,
+            ...(escalatedSibling ? { EscalatedSibling: escalatedSibling } : {}),
+        };
         const result = await this.WithFeatureValues({
             Status: 'Succeeded',
             ResultPayload: payload,
@@ -1361,8 +1790,9 @@ export class InferProcessor implements IRecordProcessor, HumanValueGuardSource, 
             AIPromptRunID: outcome.AIPromptRunID,
             PromptVersionHash: outcome.PromptVersionHash,
             FeatureValueCacheID: outcome.FeatureValueCacheID,
-        }, { ...featureValues, Record: record });
-        return { Result: result, FeatureValues: result.Status === 'Succeeded' ? featureValues : undefined };
+            Escalated: true,
+        }, { ...sampleFeatureValues, Record: record });
+        return { Result: result, FeatureValues: result.Status === 'Succeeded' ? fanOutFeatureValues : undefined };
     }
 
     /**
@@ -1403,13 +1833,17 @@ export class InferProcessor implements IRecordProcessor, HumanValueGuardSource, 
      * payload as is.
      */
     private projectEscalatedPayload(outcome: EscalatedAnswer): unknown {
-        let projected: unknown = isPlainRecord(outcome.Payload) ? structuredClone(outcome.Payload) : outcome.Payload;
+        return this.projectEscalatedPayloadFrom(outcome.Payload, outcome.TargetOutputs);
+    }
+
+    private projectEscalatedPayloadFrom(sourcePayload: unknown, targetOutputs: DataFeatureOutput[]): unknown {
+        let projected: unknown = isPlainRecord(sourcePayload) ? structuredClone(sourcePayload) : sourcePayload;
         for (const output of this.spec?.Outputs ?? []) {
-            const source = FindOutputByName(outcome.TargetOutputs, output.Name);
+            const source = FindOutputByName(targetOutputs, output.Name);
             if (!source || source.Ref === output.Ref) {
                 continue;
             }
-            const value = ResolveMappingRef(source.Ref, { $: outcome.Payload });
+            const value = ResolveMappingRef(source.Ref, { $: sourcePayload });
             if (output.Ref === '$') {
                 projected = value;
             } else if (output.Ref.startsWith('$.')) {
@@ -1419,6 +1853,18 @@ export class InferProcessor implements IRecordProcessor, HumanValueGuardSource, 
             }
         }
         return projected;
+    }
+
+    /** Extracts the escalation header line from a combined escalation note when `EscalationPrefix` was not supplied explicitly. */
+    private deriveEscalationNotePrefix(note: string, targetPayload: unknown): string {
+        const modelReasoning = ModelAnswer.Reasoning(targetPayload);
+        if (modelReasoning) {
+            const suffix = `\n\n${modelReasoning}`;
+            if (note.endsWith(suffix)) {
+                return note.slice(0, -suffix.length);
+            }
+        }
+        return note;
     }
 
     /**
@@ -1483,6 +1929,9 @@ export class InferProcessor implements IRecordProcessor, HumanValueGuardSource, 
      * `PipelineVersion` and `PipelinePin`. A dry run writes nothing: `DryRun: true` and no `Outcome`.
      */
     protected async WithFeatureValues(result: FeaturePipelineRecordResult, featureValues: FeatureValueWriteParams): Promise<FeaturePipelineRecordResult> {
+        if (this.IsRederivationDeferred(featureValues.Record.RecordID)) {
+            return InferProcessor.DeferredResult();
+        }
         let outcome: RecordFeatureValuesOutcome | null;
         try {
             outcome = await this.UpsertFeatureValues(featureValues);
@@ -1508,6 +1957,7 @@ export class InferProcessor implements IRecordProcessor, HumanValueGuardSource, 
         if (this.deferFeatureValues) {
             return pinned; // the write-back sets Outcome once it wrote them
         }
+        this.rederivation?.MarkRederived(featureValues.Record.RecordID);
         const unchanged = outcome !== null && outcome.Upserted === 0 && outcome.Unchanged > 0;
         return { ...pinned, Outcome: unchanged ? 'Unchanged' : 'Upserted' };
     }
@@ -1631,6 +2081,7 @@ export class InferProcessor implements IRecordProcessor, HumanValueGuardSource, 
             }, maxLatencyMs);
         });
 
+        const shadowVaultKey = `shadow:${record.RecordID}:${randomUUID()}`;
         let runPromise: Promise<unknown> | undefined;
         try {
             runPromise = (async () => {
@@ -1646,9 +2097,11 @@ export class InferProcessor implements IRecordProcessor, HumanValueGuardSource, 
 
                 const params = new AIPromptParams();
                 params.prompt = challengerPrompt as MJAIPromptEntityExtended;
-                params.data = capturedPromptData ?? (await this.buildPromptData(record, context));
+                params.data = capturedPromptData ?? (await this.buildScrubbedPromptData(record, context, shadowVaultKey));
                 const userMessage =
-                    capturedUserMessage !== undefined ? capturedUserMessage : await this.BuildUserMessage(record);
+                    capturedUserMessage !== undefined
+                        ? capturedUserMessage
+                        : await this.buildScrubbedUserMessage(record, context, shadowVaultKey);
                 if (userMessage !== null) {
                     params.templateMessageRole = 'system';
                     params.conversationMessages = [{ role: ChatMessageRole.user, content: userMessage }];
@@ -1685,6 +2138,7 @@ export class InferProcessor implements IRecordProcessor, HumanValueGuardSource, 
             if (timer !== undefined) {
                 clearTimeout(timer);
             }
+            this.piiScrubber?.ClearRecordVault(shadowVaultKey);
         }
 
         await this.persistChallengerFeatureValues({
@@ -1770,7 +2224,8 @@ export class InferProcessor implements IRecordProcessor, HumanValueGuardSource, 
                     fv.Reasoning = annotations.Reasoning ?? null;
                 }
 
-                const saved = await fv.Save();
+                // the shadow row is a Pipeline Feature Value: saved through the write path's authorisation
+                const saved = await FeatureValueWriteAuthorisations.Save(fv);
                 if (!saved) {
                     LogError(
                         `InferProcessor: failed to save Challenger FeatureValue '${output.Name}' for record '${record.RecordID}': ${fv.LatestResult?.CompleteMessage ?? 'unknown error'}`,
@@ -1963,11 +2418,45 @@ export class InferProcessor implements IRecordProcessor, HumanValueGuardSource, 
             source: 'Pipeline',
             // a superseded decision's row (no values) is history: it never takes the latest value back from the answer
             historyOnly: params.OmitValues === true,
+            // effective from the instant the input took its current value, not the computation time
+            inputAsOf: InferProcessor.InputAsOfOf(params.Record),
             contextUser: params.Context.ContextUser,
             provider: params.Context.Provider,
         });
         this.KeepPreviousValues(params.Record.RecordID, outcome.Previous);
         return outcome;
+    }
+
+    /**
+     * The input-as-of instant of a record as the run loop read it: its update timestamp (the field
+     * {@link EntityInfo.UpdatedAtFieldName} names, matched case-insensitively; a Date or the text a view returns). It is
+     * the source row's own timestamp, so an input that the mapping reads from a related row does not move it. Null when
+     * the record carries none or it does not parse, so the value is effective from its computation time.
+     */
+    public static InputAsOfOf(record: RecordRef): Date | null {
+        const stamp = InferProcessor.updatedAtOf(record.Record);
+        if (stamp === null) {
+            return null;
+        }
+        const instant = new Date(stamp);
+        return Number.isNaN(instant.getTime()) ? null : instant;
+    }
+
+    /**
+     * The update timestamp of the record the run loop holds (an entity object's field, or the plain row's), when it is a
+     * Date or text; null otherwise.
+     */
+    private static updatedAtOf(held: RecordRef['Record']): Date | string | null {
+        const fieldName = EntityInfo.UpdatedAtFieldName;
+        let stamp: RecordRef['Record'];
+        if (held instanceof BaseEntity) {
+            stamp = held.GetFieldByName(fieldName)?.Value;
+        } else if (isPlainRecord(held)) {
+            const wanted = fieldName.trim().toLowerCase();
+            const key = Object.keys(held).find((k) => k.trim().toLowerCase() === wanted);
+            stamp = key === undefined ? undefined : held[key];
+        }
+        return stamp instanceof Date || typeof stamp === 'string' ? stamp : null;
     }
 
     /** Keeps a record's pre-run values: the first write's capture per feature in this batch. */
@@ -2110,11 +2599,200 @@ export class InferProcessor implements IRecordProcessor, HumanValueGuardSource, 
         }
     }
 
+    /** Keeps what a record's prompt call cost (the model's usage, else its prompt run row), for the re-derivation budget. */
+    private noteCallCost(record: RecordRef, result: AIPromptRunResult<unknown>): void {
+        const cost = result.chatResult?.data?.usage?.cost ?? result.promptRun?.Cost ?? null;
+        if (record.RecordID && typeof cost === 'number' && Number.isFinite(cost)) {
+            this.callCosts.set(record.RecordID, cost);
+        }
+    }
+
+    /** Returns the lazily-initialized PII scrubber when `redactionModeID` is configured, else `null` (zero overhead). */
+    private getPiiScrubber(): FeaturePipelinePIIScrubber | null {
+        if (!this.redactionModeID) {
+            return null;
+        }
+        if (!this.piiScrubber) {
+            this.piiScrubber = new FeaturePipelinePIIScrubber(
+                this.redactionModeID,
+                this.spec?.PIIProtection ?? this.effectivePIIProtection,
+                this.PIIModeResolver
+            );
+        }
+        return this.piiScrubber;
+    }
+
+    /**
+     * Computes a record's cache key. When `redactionModeID` is active:
+     * - `keyJSON` and `keyDisplay` are derived strictly from the scrubbed values (zero raw PII).
+     * - `keyHash` is a server-keyed HMAC-SHA256 over the scrubbed key hash + normalized raw key basis
+     *   so distinct PII keys (e.g. Alice's vs Bob's email) never collapse onto the same cache row
+     *   while remaining resistant to offline brute-force against SSNs/phone numbers (F-2).
+     */
+    private async computeCacheKeyForRecord(
+        record: RecordRef,
+        keyFields: string[] | undefined,
+        context: RecordProcessorContext
+    ): Promise<CacheKeyResult> {
+        const plain = this.recordToPlain(record);
+        const scrubber = this.getPiiScrubber();
+        if (!scrubber) {
+            return FeatureValueCacheService.Instance.ComputeCacheKey({
+                keyFields,
+                recordData: plain,
+            });
+        }
+        const canonical = this.projectCanonicalRecordDataForScrub(plain);
+        const scrubbedData = await scrubber.ScrubRecordForCacheKey(
+            record.RecordID,
+            canonical,
+            context.ContextUser,
+            context.Provider
+        );
+        const scrubbedKey = await FeatureValueCacheService.Instance.ComputeCacheKey({
+            keyFields,
+            recordData: scrubbedData,
+        });
+        // Always derive rawBasis from the full `plain` record (never `canonical`, which drops fields
+        // outside `Context.Fields` like `ID`), so Query and EntityDocument contexts keep identical
+        // per-record cache key distinctness with and without RedactionModeID (F-1).
+        const rawBasis = scrubber.NormalizeRawCacheKeyBasis(plain, keyFields);
+        return {
+            keyHash: scrubber.ComputeKeyedCacheHash(scrubbedKey.keyHash, rawBasis),
+            keyJSON: scrubbedKey.keyJSON,
+            keyDisplay: scrubbedKey.keyDisplay,
+        };
+    }
+
+    /**
+     * Returns plain record data for cache-key computation, scrubbed first in a deterministic canonical
+     * field order (`Caching.KeyFields` first, then `Context.Fields`, else sorted keys) when
+     * `redactionModeID` is active so placeholder numbering aligns identically across cache misses,
+     * single-record cache hits, batch cache hits, and batch fan-out.
+     */
+    private async recordDataForCacheKey(record: RecordRef, context: RecordProcessorContext): Promise<Record<string, unknown>> {
+        const plain = this.recordToPlain(record);
+        const scrubber = this.getPiiScrubber();
+        if (!scrubber) {
+            return plain;
+        }
+        const canonical = this.projectCanonicalRecordDataForScrub(plain);
+        return scrubber.ScrubRecordForCacheKey(record.RecordID, canonical, context.ContextUser, context.Provider);
+    }
+
+    /** Orders record fields deterministically (`KeyFields` -> `Context.Fields` -> sorted) before PII vaulting. */
+    private projectCanonicalRecordDataForScrub(plain: Record<string, unknown>): Record<string, unknown> {
+        const keyFields = this.spec?.Caching?.KeyFields;
+        const contextFields = this.spec?.Context?.Fields;
+        const byLower = new Map<string, string>();
+        for (const key of Object.keys(plain)) {
+            byLower.set(key.toLowerCase(), key);
+        }
+
+        const ordered: Record<string, unknown> = {};
+        const addedLower = new Set<string>();
+        const addIfPresent = (fieldName: string): void => {
+            const lower = fieldName.toLowerCase();
+            if (addedLower.has(lower)) {
+                return;
+            }
+            const actualKey = byLower.get(lower);
+            if (actualKey !== undefined) {
+                ordered[actualKey] = plain[actualKey];
+                addedLower.add(lower);
+            }
+        };
+
+        if (keyFields && keyFields.length > 0) {
+            for (const f of keyFields) {
+                addIfPresent(f);
+            }
+        }
+        if (contextFields && contextFields.length > 0) {
+            for (const f of contextFields) {
+                addIfPresent(f);
+            }
+        }
+        if ((!keyFields || keyFields.length === 0) && (!contextFields || contextFields.length === 0)) {
+            for (const key of Object.keys(plain).sort()) {
+                addIfPresent(key);
+            }
+        }
+        return ordered;
+    }
+
+    /**
+     * Shared scrubbed prompt-data builder used by both champion compute hooks and shadow challenger
+     * fallbacks on cache hits (F-4).
+     */
+    private async buildScrubbedPromptData(
+        record: RecordRef,
+        context: RecordProcessorContext,
+        vaultRecordID: string = record.RecordID
+    ): Promise<Record<string, unknown>> {
+        const rawData = await this.buildPromptData(record, context);
+        const scrubber = this.getPiiScrubber();
+        return scrubber
+            ? scrubber.ScrubPromptData(vaultRecordID, rawData, context.ContextUser, context.Provider)
+            : rawData;
+    }
+
+    /**
+     * Shared scrubbed user-message builder used by both champion compute hooks and shadow challenger
+     * fallbacks on cache hits (F-4).
+     */
+    private async buildScrubbedUserMessage(
+        record: RecordRef,
+        context: RecordProcessorContext,
+        vaultRecordID: string = record.RecordID
+    ): Promise<string | null> {
+        const rawMsg = await this.BuildUserMessage(record);
+        const scrubber = this.getPiiScrubber();
+        return scrubber
+            ? scrubber.ScrubUserMessage(vaultRecordID, rawMsg, context.ContextUser, context.Provider)
+            : rawMsg;
+    }
+
+    /**
+     * Materializes a cached or fan-out scrubbed payload for `record`: when `RehydrateOutputs === true`
+     * and the active redaction mode is reversible, rehydrates string values against `record`'s own vault
+     * and recomputes `RecordedAnnotations` (F-5).
+     */
+    private async materializeScrubbedPayloadForRecord(
+        record: RecordRef,
+        scrubbedPayload: unknown,
+        context: RecordProcessorContext
+    ): Promise<{ Payload: unknown; Rehydrated: boolean; Annotations: ReturnType<InferProcessor['RecordedAnnotations']> }> {
+        const scrubber = this.getPiiScrubber();
+        if (!scrubber || !(await scrubber.ShouldRehydrateOutputs(context.ContextUser, context.Provider))) {
+            return { Payload: scrubbedPayload, Rehydrated: false, Annotations: this.RecordedAnnotations(scrubbedPayload) };
+        }
+        if (!scrubber.HasVault(record.RecordID)) {
+            await this.recordDataForCacheKey(record, context);
+        }
+        if (scrubber.HasUnresolvedPlaceholders(record.RecordID, scrubbedPayload)) {
+            await this.buildScrubbedPromptData(record, context);
+        }
+        if (
+            this.spec?.Context?.RecordAsUserMessage === true &&
+            scrubber.HasUnresolvedPlaceholders(record.RecordID, scrubbedPayload)
+        ) {
+            await this.buildScrubbedUserMessage(record, context);
+        }
+        const rehydrated = await scrubber.RehydrateOutputPayload(
+            record.RecordID,
+            scrubbedPayload,
+            context.ContextUser,
+            context.Provider
+        );
+        return { Payload: rehydrated, Rehydrated: true, Annotations: this.RecordedAnnotations(rehydrated) };
+    }
+
     /** The driver's callbacks into this processor's overridable steps, so extensions keep working. */
     private buildComputeHooks(): FeaturePipelineComputeHooks {
         return {
             BuildPromptData: async (record, ctx) => {
-                const data = await this.buildPromptData(record, ctx);
+                const data = await this.buildScrubbedPromptData(record, ctx);
                 if (record.RecordID && this.capturesChampionInputs) {
                     this.championPromptDataByRecord.set(record.RecordID, data);
                 }
@@ -2122,9 +2800,12 @@ export class InferProcessor implements IRecordProcessor, HumanValueGuardSource, 
             },
             BeforeBuildContext: (record, ctx) => this.beforeBuildContext(record, ctx),
             BeforePromptExecute: (params, record, ctx) => this.beforePromptExecute(params, record, ctx),
-            AfterPromptExecute: (result, record, ctx) => this.afterPromptExecute(result, record, ctx),
-            BuildUserMessage: async (record) => {
-                const msg = await this.BuildUserMessage(record);
+            AfterPromptExecute: (result, record, ctx) => {
+                this.noteCallCost(record, result);
+                return this.afterPromptExecute(result, record, ctx);
+            },
+            BuildUserMessage: async (record, ctx) => {
+                const msg = await this.buildScrubbedUserMessage(record, ctx);
                 if (record.RecordID && this.capturesChampionInputs) {
                     this.championUserMessageByRecord.set(record.RecordID, msg);
                 }
@@ -2620,11 +3301,7 @@ export class InferProcessor implements IRecordProcessor, HumanValueGuardSource, 
 
         if (needsLoading.length === 0) return;
 
-        const candidateProvider = context.Provider ?? Metadata.Provider; // global-provider-ok: fallback to global provider when not in context
-        const provider = (candidateProvider && typeof candidateProvider.EntityByID === 'function')
-            ? candidateProvider
-            : undefined;
-        if (!provider) return;
+        const provider = context.Provider;
 
         const byEntity = new Map<string, RecordRef[]>();
         for (const r of needsLoading) {

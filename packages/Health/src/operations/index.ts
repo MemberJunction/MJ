@@ -7,3 +7,5 @@ export * from './HealthTelemetryAggregatesOperation';
 export * from './HealthRecentRingBufferEventsOperation';
 export * from './HealthOtelStatusOperation';
 export * from './HealthPreviewSharePackageOperation';
+export * from './telemetry-auth';
+export * from './TelemetryConsentOperations';

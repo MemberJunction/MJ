@@ -9,6 +9,13 @@ import {
   TokenRefreshResult,
   SessionScope
 } from './auth-types';
+import {
+  DetectDesktopBridge,
+  type DesktopBridgeAuthSession,
+  type DesktopBridgeAuthSessionChangedEvent,
+  type DesktopBridgePkceStartRequest,
+  type DesktopPreloadBridgeContract,
+} from './desktop-bridge.types';
 
 /**
  * Base class for Angular authentication providers - v3.0.0
@@ -268,6 +275,10 @@ export abstract class MJAuthBase implements IAngularAuthProvider {
     }
     keysToRemove.forEach(key => localStorage.removeItem(key));
 
+    if (this.IsDesktopElectron) {
+      await this.ClearDesktopSession();
+    }
+
     await new Promise<void>((resolve) => {
       const req = indexedDB.deleteDatabase('MJ_Metadata');
       req.onsuccess = () => resolve();
@@ -448,6 +459,81 @@ export abstract class MJAuthBase implements IAngularAuthProvider {
    */
   public GetSessionScope(): SessionScope | null {
     return null;
+  }
+
+  // ============================================================================
+  // DESKTOP ELECTRON BRIDGE (safeStorage + PKCE external launch delegation)
+  // ============================================================================
+
+  /** Returns `true` when running inside MemberJunction Desktop Electron with a valid preload bridge. */
+  protected get IsDesktopElectron(): boolean {
+    return DetectDesktopBridge() !== null;
+  }
+
+  /** Returns the active Electron preload bridge contract when inside DesktopApp, else `null`. */
+  protected get DesktopBridge(): DesktopPreloadBridgeContract | null {
+    return DetectDesktopBridge();
+  }
+
+  /** Reads an encrypted auth session persisted in Electron OS keychain (`safeStorage`). */
+  protected async GetDesktopSession(): Promise<DesktopBridgeAuthSession | null> {
+    const bridge = this.DesktopBridge;
+    if (!bridge) {
+      return null;
+    }
+    return bridge.Auth.GetSession();
+  }
+
+  /** Persists an auth session in Electron OS keychain (`safeStorage`), avoiding plaintext WebStorage. */
+  protected async SaveDesktopSession(session: DesktopBridgeAuthSession): Promise<boolean> {
+    const bridge = this.DesktopBridge;
+    if (!bridge) {
+      return false;
+    }
+    await bridge.Auth.SaveSession(session);
+    return true;
+  }
+
+  /** Clears any encrypted auth session stored in Electron `safeStorage`. */
+  protected async ClearDesktopSession(): Promise<boolean> {
+    const bridge = this.DesktopBridge;
+    if (!bridge) {
+      return false;
+    }
+    await bridge.Auth.ClearSession();
+    return true;
+  }
+
+  /**
+   * Starts a main-process OAuth 2.0 + PKCE S256 login flow via Electron `safeStorage` / `shell.openExternal`.
+   * Keeps ephemeral `code_verifier` and CSRF `state` inside main-process memory.
+   */
+  protected async StartDesktopPkceLogin(request: DesktopBridgePkceStartRequest): Promise<boolean> {
+    const fn = this.DesktopBridge?.Auth.StartPkceLogin;
+    if (!fn) {
+      return false;
+    }
+    return fn(request);
+  }
+
+  /** Subscribes to main-process Electron PKCE session updates (`mj:auth:session-changed`). */
+  protected SubscribeDesktopAuthSessionChanged(
+    listener: (event: DesktopBridgeAuthSessionChangedEvent) => void
+  ): () => void {
+    const fn = this.DesktopBridge?.Auth.OnSessionChanged;
+    if (!fn) {
+      return () => undefined;
+    }
+    return fn(listener);
+  }
+
+  /** Launches an external URL in the system browser via Electron `shell.openExternal`. */
+  protected async OpenDesktopExternalAuthUrl(url: string): Promise<boolean> {
+    const bridge = this.DesktopBridge;
+    if (!bridge) {
+      return false;
+    }
+    return bridge.DeepLinks.OpenExternal(url);
   }
 
   // ============================================================================

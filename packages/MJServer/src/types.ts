@@ -22,6 +22,13 @@ export type UserPayload = {
   userRecord: any;
   sessionId: string;
   isSystemUser?: boolean;
+  /**
+   * True only for unauthenticated guest requests verified by the AST allowlist for public
+   * meeting guest operations (`ResolveGuestMeetingPreview`, `StartGuestMeetingSession`,
+   * `RequestWaitingRoomAdmission`, `PollGuestAdmissionStatus`, `PostWaitingRoomLobbyMessage`).
+   * Carries no `userRecord`, no email, and is rejected by `@RefuseScopeLimitedPrincipals()`.
+   */
+  isAnonymousGuestMeeting?: boolean;
   apiKey?: string;
   /** ID of the MJ API key used for authentication (when using mj_sk_* format keys) */
   apiKeyId?: string;

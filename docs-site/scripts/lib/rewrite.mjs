@@ -19,7 +19,7 @@
  * so this module stays pure and unit-testable.
  */
 import { visit } from 'unist-util-visit';
-import { relativeSiteLink, resolveRepoPath, splitAnchor } from './site-map.mjs';
+import { relativeContentAssetLink, relativeSiteLink, relativeStaticLink, resolveRepoPath, splitAnchor } from './site-map.mjs';
 
 const GITHUB_REPO = 'MemberJunction/MJ';
 
@@ -29,8 +29,22 @@ export function createLinkRewriter(ctx) {
     visit(tree, ['link', 'definition'], (node) => {
       node.url = rewriteLinkTarget(node.url, ctx);
     });
-    visit(tree, 'image', (node) => {
-      node.url = rewriteImageTarget(node.url, ctx);
+    visit(tree, 'image', (node, index, parent) => {
+      const nextUrl = rewriteImageTarget(node.url, ctx);
+      if (ctx.fallbackMissingImages && isMissingLocalImage(nextUrl, ctx)) {
+        // Avoid crashing Astro's Vite content-assets resolver when a guide
+        // references a future asset PNG not yet committed to the repo.
+        parent.children[index] = {
+          type: 'emphasis',
+          children: [
+            { type: 'text', value: `Screenshot pending: ${node.alt || node.url} (` },
+            { type: 'inlineCode', value: node.url },
+            { type: 'text', value: ')' },
+          ],
+        };
+        return;
+      }
+      node.url = nextUrl;
     });
     visit(tree, 'html', (node) => {
       node.value = rewriteHtmlValue(node.value, ctx);
@@ -53,6 +67,9 @@ export function rewriteLinkTarget(url, ctx) {
   const targetSlug = ctx.siteMap.get(repoPath);
   if (targetSlug !== undefined) return relativeSiteLink(ctx.currentSlug, targetSlug, anchor);
 
+  const staticPath = ctx.staticFiles?.get(repoPath);
+  if (staticPath !== undefined) return relativeStaticLink(ctx.currentSlug, staticPath, anchor);
+
   const kind = ctx.fileKind(repoPath);
   if (kind === 'file') return githubUrl('blob', ctx.sha, repoPath, anchor);
   if (kind === 'dir') return githubUrl('tree', ctx.sha, repoPath, '');
@@ -62,10 +79,27 @@ export function rewriteLinkTarget(url, ctx) {
 export function rewriteImageTarget(url, ctx) {
   if (isExternalOrAnchor(url)) return url;
   const repoPath = resolveRepoPath(ctx.srcRepoPath, splitAnchor(url).file);
-  if (repoPath === null || ctx.fileKind(repoPath) !== 'file') {
+  if (repoPath === null) return warned(ctx, url, 'escapes the repository');
+
+  const staticAssetPath = ctx.staticAssets?.get(repoPath);
+  if (staticAssetPath !== undefined) {
+    return ctx.currentOut
+      ? relativeContentAssetLink(ctx.currentOut, staticAssetPath)
+      : relativeStaticLink(ctx.currentSlug, staticAssetPath);
+  }
+
+  if (ctx.fileKind(repoPath) !== 'file') {
     return warned(ctx, url, 'image not found in repository');
   }
   return rawUrl(ctx.sha, repoPath);
+}
+
+function isMissingLocalImage(url, ctx) {
+  if (isExternalOrAnchor(url)) return false;
+  const repoPath = resolveRepoPath(ctx.srcRepoPath, splitAnchor(url).file);
+  if (repoPath === null) return false;
+  if (ctx.staticAssets?.has(repoPath)) return false;
+  return ctx.fileKind(repoPath) !== 'file';
 }
 
 /**

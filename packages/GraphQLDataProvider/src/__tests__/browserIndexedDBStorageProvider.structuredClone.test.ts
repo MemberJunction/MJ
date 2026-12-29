@@ -4,6 +4,9 @@
  */
 import 'fake-indexeddb/auto';
 import { describe, it, expect, beforeEach } from 'vitest';
+import { SharedTabKernelClient } from '../SharedTabKernelClient';
+import { SharedTabKernelHost } from '../SharedTabKernelHost';
+import { WrapNativeMessagePortForKernel } from '../SharedTabKernelProtocol';
 import { BrowserIndexedDBStorageProvider } from '../storage-providers';
 
 async function resetIDB(): Promise<void> {
@@ -56,6 +59,46 @@ describe('BrowserIndexedDBStorageProvider SetObject and GetObject (Wave 5.4)', (
         expect(retrieved!.nested.tags.has('core')).toBe(true);
         expect(retrieved!.nested.counts).toBeInstanceOf(Map);
         expect(retrieved!.nested.counts.get('beta')).toBe(20);
+    });
+
+    it('reports a failed worker write while the regular storage API remains best effort', async () => {
+        const value = { uncloneable: () => 1 };
+        await expect(provider.TrySetItem('worker', value)).resolves.toBe(false);
+        await expect(provider.SetItem('worker', value)).resolves.toBeUndefined();
+        await expect(provider.TrySetItem('worker', { version: 2 })).resolves.toBe(true);
+        expect(await provider.GetItem('worker')).toEqual({ version: 2 });
+    });
+
+    it('invalidates worker hits and deduplication after a physical default store clear', async () => {
+        const host = new SharedTabKernelHost({ CreateWsClient: () => { throw new Error('unexpected socket'); } });
+        const { port1, port2 } = new MessageChannel();
+        host.AttachPort(WrapNativeMessagePortForKernel(port1));
+        const client = new SharedTabKernelClient({
+            SessionId: 'test', ScopeKey: 'test', WsUrl: '', GraphQLUrl: '', Token: '',
+            Environment: { CreateKernelPort: () => WrapNativeMessagePortForKernel(port2) },
+            Callbacks: {
+                GetCurrentSequence: () => 0, GetServerProcessId: () => null, OnBecomeLeader: () => {},
+                OnRemoteInvalidation: () => {}, OnPerformCatchUp: async () => true,
+            },
+        });
+        try {
+            client.Start();
+            expect(await client.WaitUntilReady()).toBe(true);
+            const put = (Category: string) => client.SendStorageRequest('set_item', { Key: 'k', Category, Value: 'v' });
+            const get = async (Category: string) => (await client.SendStorageRequest('get_item', { Key: 'k', Category })).Value;
+            for (const name of ['a', 'b', 'Metadata']) await put(name);
+            await client.SendStorageRequest('clear_category', { Category: 'a' });
+            expect(await get('a')).toBeNull();
+            expect(await get('b')).toBe('v');
+            await client.SendStorageRequest('clear_category', { Category: 'default' });
+            expect(await get('b')).toBeNull();
+            expect(await get('Metadata')).toBe('v');
+            await put('b');
+            expect(await provider.GetItem('k', 'b')).toBe('v');
+        } finally {
+            client.Dispose();
+            await host.Dispose();
+        }
     });
 
     it('returns null for missing keys on GetObject', async () => {

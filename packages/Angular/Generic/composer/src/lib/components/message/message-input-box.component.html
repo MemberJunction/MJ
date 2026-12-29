@@ -25,6 +25,8 @@
 
     <!-- Action row: its own strip below the editor (not floating over it), so text never runs behind a button -->
     <div class="composer-actions">
+      <!-- Optional host-projected left-footer controls (e.g. agent / mode pickers) -->
+      <ng-content select="[mjComposerLeft]"></ng-content>
       <!-- Status line, left of the action row: what the host is waiting on ("Sage is working"). A polite
            live region; the elapsed time is a pill in an aria-hidden child so its ticking is never announced. -->
       @if (StatusText) {

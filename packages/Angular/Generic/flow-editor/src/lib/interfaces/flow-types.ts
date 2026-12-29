@@ -95,6 +95,7 @@ export interface FlowNode {
   Selected?: boolean;
   Locked?: boolean;
   IsStartNode?: boolean;
+  AgentPresent?: boolean;
   /** Breakpoint armed on this step (solid red for single-run, hollow ring for remembered). */
   Breakpoint?: FlowNodeBreakpointKind | null;
   /** Live runner progress message (from `NodeProgress` frames). */
@@ -123,6 +124,9 @@ export interface FlowNode {
 
 /** Visual style for a connection line */
 export type FlowConnectionStyle = 'solid' | 'dashed' | 'dotted';
+
+/** Edge routing style: Visio-style obstacle-avoiding right-angle arrows or smooth Bézier curves. */
+export type FlowRoutingStyle = 'orthogonal' | 'curved';
 
 /** A connection (edge) between two nodes */
 export interface FlowConnection {
@@ -165,7 +169,7 @@ export interface FlowNodeTypeConfig {
   Label: string;
   /** Font Awesome icon class (e.g., 'fa-bolt') */
   Icon: string;
-  /** Hex color for the node header */
+  /** Accent color for the node header — a semantic token such as `var(--mj-brand-primary)`, or hex. */
   Color: string;
   /** Default ports created when this node type is added */
   DefaultPorts?: FlowNodePort[];
@@ -175,6 +179,13 @@ export interface FlowNodeTypeConfig {
   Draggable?: boolean;
   /** Maximum number of instances allowed (0 = unlimited, default 0) */
   MaxInstances?: number;
+  /** Optional one-line description shown in the palette tooltip. */
+  Description?: string;
+  /**
+   * Set when this palette entry is a domain step preset (see `FlowStepDomainPreset`); the node's
+   * `Type` is then `preset:<PresetKey>` and the host resolves it to a base step type on creation.
+   */
+  PresetKey?: string;
 }
 
 // ---------------------------------------------------------------------------

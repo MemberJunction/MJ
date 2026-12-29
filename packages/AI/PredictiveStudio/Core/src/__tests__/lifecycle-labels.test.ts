@@ -37,6 +37,7 @@ function RefusalOf(kind: TransitionRefusal['kind']): TransitionRefusal {
     case 'model-not-found': return { kind, modelId: 'M-404' };
     case 'reason-required': return { kind };
     case 'incumbent-not-current': return { kind, comparedWith: 'M-OLD', current: 'M-NEW' };
+    case 'feature-version-not-activated': return { kind, featureName: 'JobTitleLevel', pipelineVersion: 3 };
   }
 }
 
@@ -76,6 +77,13 @@ describe('LifecycleLabels', () => {
 });
 
 describe('TransitionRefusalText', () => {
+  it('shows coverage and its accepted range as readable percentages', () => {
+    const message = TransitionRefusalText.CoverageHold(11 / 15);
+    expect(message).toContain('73.3%');
+    expect(message).toContain('80%–95%');
+    expect(message).not.toContain('0.733');
+  });
+
   it('every refusal kind has plain words', () => {
     for (const kind of ALL_TRANSITION_REFUSAL_KINDS) expect(TransitionRefusalText.For(RefusalOf(kind))).not.toMatch(/^[a-z-]+$/);
   });

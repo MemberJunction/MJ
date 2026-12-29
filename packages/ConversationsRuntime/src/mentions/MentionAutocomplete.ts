@@ -77,6 +77,12 @@ export class MentionAutocomplete extends BaseSingleton<MentionAutocomplete> {
   }
 
   private agentsCache: MJAIAgentEntityExtended[] = [];
+  /**
+   * Active, top-level, runnable agents with `IsRestricted === true`. Never offered in unscoped '@'
+   * lists, but surfaced when a host's `MentionSuggestionScope.AllowedAgentIDs` explicitly grants them
+   * (matching `MessageInputComponent.findRoutingRunnableAgent`).
+   */
+  private restrictedAgentsCache: MJAIAgentEntityExtended[] = [];
   private usersCache: UserInfo[] = [];
   private entitiesCache: EntityInfo[] = [];
   private queriesCache: MJQueryEntityExtended[] = [];
@@ -92,6 +98,11 @@ export class MentionAutocomplete extends BaseSingleton<MentionAutocomplete> {
   private queriesEntityIcon = 'fa-solid fa-database';
   private isInitialized = false;
   private initializationPromise: Promise<void> | null = null;
+  private initGeneration = 0;
+  private agentSyncGeneration = 0;
+  private committedAgentGeneration = 0;
+  private skillSyncGeneration = 0;
+  private committedSkillGeneration = 0;
 
   /** In-memory frecency map keyed by lowercased mention ID. */
   private frecencyMap: Map<string, MentionFrecencyEntry> = new Map();
@@ -111,65 +122,95 @@ export class MentionAutocomplete extends BaseSingleton<MentionAutocomplete> {
 
   /**
    * Initialize the service by loading agents and users
-   * Prevents concurrent initialization with promise lock
+   * Prevents concurrent initialization with promise lock.
+   * When a newer load replaces this one, resolves after the newer load ends.
    */
   async initialize(currentUser: UserInfo, provider?: IMetadataProvider): Promise<void> {
-    // If already initialized, return immediately
     if (this.isInitialized) {
       return;
     }
 
-    // If initialization is in progress, wait for it
     if (this.initializationPromise) {
-      return this.initializationPromise;
+      return this.waitForCurrentInitialization();
     }
 
-    // Create initialization promise and store it
-    this.initializationPromise = this._initializeInternal(currentUser, provider);
+    const initGen = ++this.initGeneration;
+    const agentGen = ++this.agentSyncGeneration;
+    const skillGen = ++this.skillSyncGeneration;
+    const promise = this._initializeInternal(currentUser, provider, initGen, agentGen, skillGen);
+    this.initializationPromise = promise;
 
     try {
-      await this.initializationPromise;
+      await promise;
     } finally {
-      this.initializationPromise = null;
+      if (this.initializationPromise === promise) {
+        this.initializationPromise = null;
+      }
+    }
+    await this.waitForCurrentInitialization();
+  }
+
+  /** Waits for the load in flight, and for any load that replaces it while waiting. */
+  private async waitForCurrentInitialization(): Promise<void> {
+    let awaited: Promise<void> | null = null;
+    while (this.initializationPromise && this.initializationPromise !== awaited) {
+      awaited = this.initializationPromise;
+      await awaited;
     }
   }
 
   /**
    * Internal initialization logic
    */
-  private async _initializeInternal(currentUser: UserInfo, provider?: IMetadataProvider): Promise<void> {
+  private async _initializeInternal(
+    currentUser: UserInfo,
+    provider: IMetadataProvider | undefined,
+    initGen: number,
+    agentGen: number,
+    skillGen: number
+  ): Promise<void> {
     try {
       this.currentUser = currentUser;
       this.provider = provider;
 
-      // Load agents from AIEngineBase
       const aiEngine = this.aiEngineFor(provider);
       await aiEngine.Config(false);
+      if (initGen !== this.initGeneration) {
+        return;
+      }
 
-      this.agentsCache = await this.loadRunnableAgents(currentUser, provider);
+      const { agents, restrictedAgents } = await this.loadRunnableAgents(currentUser, provider);
+      if (initGen !== this.initGeneration) {
+        return;
+      }
 
-      // Load users from the system (optional - can be expanded later)
-      // For now, we'll just use the current user
+      const entities = this.loadReadableEntities(currentUser, provider);
+      const queries = await this.loadRunnableQueries(currentUser, provider);
+      if (initGen !== this.initGeneration) {
+        return;
+      }
+      const queriesEntityIcon = this.resolveQueriesEntityIcon(provider);
+
+      const skills = await this.filterSkillsByRunPermission(currentUser);
+      if (initGen !== this.initGeneration) {
+        return;
+      }
+
+      if (agentGen > this.committedAgentGeneration) {
+        this.agentsCache = agents;
+        this.restrictedAgentsCache = restrictedAgents;
+        this.committedAgentGeneration = agentGen;
+      }
       this.usersCache = [currentUser];
+      this.entitiesCache = entities;
+      this.queriesCache = queries;
+      this.queriesEntityIcon = queriesEntityIcon;
+      if (skillGen > this.committedSkillGeneration) {
+        this.skillsCache = skills;
+        this.committedSkillGeneration = skillGen;
+      }
 
-      // Load entities the current user can read (candidates for #entity mentions)
-      this.entitiesCache = this.loadReadableEntities(currentUser, provider);
-
-      // Load queries the current user can run (also surfaced under the '#' trigger)
-      this.queriesCache = await this.loadRunnableQueries(currentUser, provider);
-      this.queriesEntityIcon = this.resolveQueriesEntityIcon(provider);
-
-      // Load Active skills the current user can Run (surfaced under the '/' trigger). Mirrors the
-      // agent filter: open-by-default unless a skill has explicit permission rows. This is the user's
-      // full run-permitted set; when the host names the target agent (getSuggestions' targetAgentId)
-      // the picker narrows it to what that agent accepts, and the server's RequestedSkills guard is
-      // the backstop either way.
-      this.skillsCache = await this.filterSkillsByRunPermission(currentUser);
-
-      // Hydrate frecency cache from UserInfoEngine if already loaded
       this.syncFrecencyFromUserSettings();
-
-      // Subscribe once to BaseEntity events so agent/permission/skill changes auto-sync
       this.ensureEntityEventSubscription();
 
       this.isInitialized = true;
@@ -191,11 +232,13 @@ export class MentionAutocomplete extends BaseSingleton<MentionAutocomplete> {
 
   /**
    * Reads `AIEngineBase.ReadableAgents`, applies eligibility filters, and filters by run permission.
+   * Splits unrestricted agents (offered everywhere) from restricted agents (offered only when a
+   * host's `AllowedAgentIDs` scope explicitly grants them).
    */
   private async loadRunnableAgents(
     currentUser: UserInfo,
     provider?: IMetadataProvider
-  ): Promise<MJAIAgentEntityExtended[]> {
+  ): Promise<{ agents: MJAIAgentEntityExtended[]; restrictedAgents: MJAIAgentEntityExtended[] }> {
     const aiEngine = this.aiEngineFor(provider);
     const allAgents = aiEngine.ReadableAgents; // none for a user with no read on MJ: AI Agents, not a throw (MJ#5240)
 
@@ -207,12 +250,15 @@ export class MentionAutocomplete extends BaseSingleton<MentionAutocomplete> {
         !a.ParentID &&
         a.Status === 'Active' &&
         a.InvocationMode !== 'Sub-Agent' &&
-        !a.IsRestricted &&
         a.InstantiationMode !== 'Required'
     );
 
     // Filter by user's 'run' permission — respects open-by-default + explicit permissions
-    return this.filterAgentsByRunPermission(candidateAgents, currentUser);
+    const runnable = await this.filterAgentsByRunPermission(candidateAgents, currentUser);
+    return {
+      agents: runnable.filter(a => !a.IsRestricted),
+      restrictedAgents: runnable.filter(a => Boolean(a.IsRestricted)),
+    };
   }
 
   /**
@@ -322,11 +368,25 @@ export class MentionAutocomplete extends BaseSingleton<MentionAutocomplete> {
       return;
     }
 
+    const initGen = this.initGeneration;
+    const provider = this.provider;
+
     if (syncAgents) {
-      this.agentsCache = await this.loadRunnableAgents(user, this.provider);
+      const agentGen = ++this.agentSyncGeneration;
+      const { agents, restrictedAgents } = await this.loadRunnableAgents(user, provider);
+      if (initGen === this.initGeneration && agentGen > this.committedAgentGeneration) {
+        this.agentsCache = agents;
+        this.restrictedAgentsCache = restrictedAgents;
+        this.committedAgentGeneration = agentGen;
+      }
     }
     if (syncSkills) {
-      this.skillsCache = await this.filterSkillsByRunPermission(user);
+      const skillGen = ++this.skillSyncGeneration;
+      const skills = await this.filterSkillsByRunPermission(user);
+      if (initGen === this.initGeneration && skillGen > this.committedSkillGeneration) {
+        this.skillsCache = skills;
+        this.committedSkillGeneration = skillGen;
+      }
     }
   }
 
@@ -789,8 +849,59 @@ export class MentionAutocomplete extends BaseSingleton<MentionAutocomplete> {
       // Ignore engine lookup errors (e.g. mocked engine without GetAgentByID/ReadableAgents)
     }
 
-    const fromCache = this.agentsCache.find(a => UUIDsEqual(a.ID, agent.BaseAgentID));
+    const fromCache =
+      this.agentsCache.find(a => UUIDsEqual(a.ID, agent.BaseAgentID)) ??
+      this.restrictedAgentsCache.find(a => UUIDsEqual(a.ID, agent.BaseAgentID));
     return fromCache?.Name ?? null;
+  }
+
+  /**
+   * Returns the un-truncated runnable agents eligible for a given `AllowedAgentIDs` scope.
+   * Unrestricted agents come from `agentsCache`; restricted agents come from `restrictedAgentsCache`
+   * ONLY when `allowedAgentIDs` explicitly grants them.
+   */
+  private scopedAgentPool(allowedAgentIDs?: readonly string[] | null): MJAIAgentEntityExtended[] {
+    const candidatePool =
+      allowedAgentIDs != null && this.restrictedAgentsCache.length > 0
+        ? [...this.agentsCache, ...this.restrictedAgentsCache]
+        : this.agentsCache;
+    if (allowedAgentIDs == null) {
+      return candidatePool;
+    }
+    if (allowedAgentIDs.length === 0) {
+      return [];
+    }
+    return candidatePool.filter(agent => allowedAgentIDs.some(id => UUIDsEqual(id, agent.ID)));
+  }
+
+  /**
+   * True when `agent` is a personal derived agent instance owned by `currentUserId`.
+   */
+  private isPersonalAgent(agent: MJAIAgentEntityExtended, currentUserId: string | null): boolean {
+    return Boolean(
+      agent.BaseAgentID != null &&
+        currentUserId != null &&
+        agent.OwnerUserID != null &&
+        UUIDsEqual(agent.OwnerUserID, currentUserId)
+    );
+  }
+
+  /**
+   * Evaluates the full, un-truncated scoped agent set (`agentsCache` + any explicitly allowed
+   * `restrictedAgentsCache` agents) and returns `true` if at least one agent is a personal
+   * derived agent owned by the current user (`isMyAgent`).
+   */
+  public HasMyAgentsInScope(allowedAgentIds?: readonly string[] | null): boolean {
+    const currentUserId = this.resolveCurrentUserId();
+    if (!currentUserId) {
+      return false;
+    }
+    for (const agent of this.scopedAgentPool(allowedAgentIds)) {
+      if (this.isPersonalAgent(agent, currentUserId)) {
+        return true;
+      }
+    }
+    return false;
   }
 
   /**
@@ -821,17 +932,8 @@ export class MentionAutocomplete extends BaseSingleton<MentionAutocomplete> {
 
     const results: RankedMentionItem[] = [];
 
-    for (const agent of this.agentsCache) {
-      if (allowedAgentIDs != null && !allowedAgentIDs.some(id => UUIDsEqual(id, agent.ID))) {
-        continue;
-      }
-
-      const isMyAgent = Boolean(
-        agent.BaseAgentID != null &&
-          currentUserId != null &&
-          agent.OwnerUserID != null &&
-          UUIDsEqual(agent.OwnerUserID, currentUserId)
-      );
+    for (const agent of this.scopedAgentPool(allowedAgentIDs)) {
+      const isMyAgent = this.isPersonalAgent(agent, currentUserId);
 
       if (populationFilter === 'my-agents' && !isMyAgent) {
         continue;
@@ -1128,7 +1230,9 @@ export class MentionAutocomplete extends BaseSingleton<MentionAutocomplete> {
     if (!targetAgentId) {
       return this.skillsCache;
     }
-    const agent = this.agentsCache.find(a => UUIDsEqual(a.ID, targetAgentId));
+    const agent =
+      this.agentsCache.find(a => UUIDsEqual(a.ID, targetAgentId)) ??
+      this.restrictedAgentsCache.find(a => UUIDsEqual(a.ID, targetAgentId));
     if (!agent) {
       return this.skillsCache;
     }
@@ -1305,6 +1409,9 @@ export class MentionAutocomplete extends BaseSingleton<MentionAutocomplete> {
    * Resets initialization state and reloads agents
    */
   async Refresh(currentUser: UserInfo): Promise<void> {
+    this.initGeneration++;
+    this.agentSyncGeneration++;
+    this.skillSyncGeneration++;
     this.isInitialized = false;
     this.initializationPromise = null;
     await this.initialize(currentUser, this.provider);

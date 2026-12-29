@@ -3,7 +3,8 @@
     <mj-page-header
       Title="Brand Kits"
       Icon="fa-solid fa-palette"
-      Subtitle="Configure palettes, typography, logos, soundtracks, and generation policies for video productions"
+      Subtitle="Configure palettes, typography, logos, soundtracks, and generation policies for media productions"
+      data-mj-tour-anchor="video.brand-kits-header"
     >
     <div meta>
       <mj-stat-badge
@@ -14,20 +15,21 @@
     </div>
 
     <div actions>
-      <mj-refresh-button
-        [Loading]="IsLoading"
-        (Clicked)="Refresh()"
-      />
       <button
         type="button"
         mjButton
         Variant="primary"
         data-testid="new-brand-kit-button"
+        data-mj-tour-anchor="video.new-brand-kit"
         (click)="CreateNewBrandKit()"
       >
         <i class="fa-solid fa-plus" aria-hidden="true"></i>
         <span>New brand kit</span>
       </button>
+      <mj-refresh-button
+        [Loading]="IsLoading"
+        (Clicked)="Refresh()"
+      />
     </div>
 
     <div toolbar>
@@ -101,7 +103,7 @@
           <span>{{ DeleteError }}</span>
         </div>
       }
-      <div class="vs-brand-kits-grid" data-testid="brand-kits-grid">
+      <div class="vs-brand-kits-grid" data-testid="brand-kits-grid" data-mj-tour-anchor="video.brand-kits-grid">
         @for (kit of FilteredBrandKits; track kit.ID) {
           <article
             class="vs-brand-kit-card"
@@ -220,6 +222,6 @@
     [PageContext]="PageContext"
     [PageTools]="PageTools"
     [FallbackBrandKitId]="SelectedBrandKit?.ID ?? null"
-    [HeaderTitle]="'Video Studio'"
+    [HeaderTitle]="'Media Studio'"
   ></vs-studio-slide-in>
 </div>

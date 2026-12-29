@@ -1,5 +1,47 @@
 # @memberjunction/integration-progress-artifacts
 
+## 6.3.0-edge.7
+
+### Patch Changes
+
+- Updated dependencies [1e799b1]
+- Updated dependencies [19cfc3a]
+- Updated dependencies [15b8d88]
+  - @memberjunction/global@6.3.0-edge.7
+
+## 6.3.0-edge.6
+
+### Patch Changes
+
+- Updated dependencies [910f3e1]
+- Updated dependencies [b7aacb7]
+- Updated dependencies [83a7e6a]
+  - @memberjunction/global@6.3.0-edge.6
+
+## 6.3.0-edge.5
+
+### Patch Changes
+
+- Updated dependencies [0d6674c]
+- Updated dependencies [30e7f45]
+- Updated dependencies [7ef1ce4]
+- Updated dependencies [7ba0ca6]
+  - @memberjunction/global@6.3.0-edge.5
+
+## 6.3.0-edge.4
+
+### Patch Changes
+
+- @memberjunction/global@6.3.0-edge.4
+
+## 6.3.0-edge.3
+
+### Patch Changes
+
+- Updated dependencies [00cb061]
+- Updated dependencies [09041a8]
+  - @memberjunction/global@6.3.0-edge.3
+
 ## 6.3.0-edge.2
 
 ### Patch Changes

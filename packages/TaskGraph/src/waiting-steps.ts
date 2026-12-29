@@ -194,9 +194,8 @@ export function ComposeWaitingStepOutput(
  *   outside the graph — a webhook body, another app's record — so it taints. A signal that only
  *   releases the step (no payload) adds nothing.
  *
- * A provider's completion never CLEARS taint, even when it names the person who decided: only the
- * server-verified review of the built-in inbox does (`HumanReviewClearsTaint`), and a provider's
- * account of who decided is code's word, not the server's.
+ * An unverified provider completion never clears taint. SignalOutputTaint uses this conservative
+ * default unless a server authority independently verifies the decision against its records.
  *
  * An input taint that was never recorded reads as tainted. Fail closed.
  */
@@ -243,10 +242,41 @@ function toDate(raw: unknown): Date | null {
     if (raw instanceof Date) return Number.isNaN(raw.getTime()) ? null : raw;
     if (typeof raw === 'number' && Number.isFinite(raw)) return new Date(raw);
     if (typeof raw === 'string' && raw.trim()) {
-        const ms = Date.parse(raw.trim());
+        const text = raw.trim();
+        // `Date.parse` silently ROLLS an impossible ISO date over (`2027-02-30` → March 2) — a Wait
+        // would then fire on a day nobody wrote. An ISO-shaped value must name a real calendar moment.
+        if (!isRealISOCalendarMoment(text)) return null;
+        const ms = Date.parse(text);
         return Number.isNaN(ms) ? null : new Date(ms);
     }
     return null;
+}
+
+/** An ISO-8601 date with an optional clock time (components captured); anything else is left to `Date.parse`. */
+const ISO_CALENDAR_PREFIX = /^(\d{4})-(\d{2})-(\d{2})(?:[T ](\d{2}):(\d{2})(?::(\d{2}))?)?/;
+/** Largest month number (December). */
+const MAX_MONTH = 12;
+/** Largest hour of a real clock time — ISO-8601's `24:00` end-of-day form is refused, so 23. */
+const MAX_HOUR = 23;
+/** Largest minute or second of a real clock time — leap seconds (`:60`) are refused, so 59. */
+const MAX_MINUTE_OR_SECOND = 59;
+
+/**
+ * `false` only for an ISO-shaped string whose calendar components cannot exist (month 13, February 30,
+ * hour 24, …). Strings in other formats are not judged here — `Date.parse` decides those.
+ */
+function isRealISOCalendarMoment(text: string): boolean {
+    const match = ISO_CALENDAR_PREFIX.exec(text);
+    if (!match) return true;
+    const [, yearText, monthText, dayText, hourText, minuteText, secondText] = match;
+    const year = Number(yearText);
+    const month = Number(monthText);
+    const day = Number(dayText);
+    // `Date.UTC(year, month, 0)` is the last day of `month` (1-based) — leap years included.
+    const daysInMonth = new Date(Date.UTC(year, month, 0)).getUTCDate();
+    if (month < 1 || month > MAX_MONTH || day < 1 || day > daysInMonth) return false;
+    const withinMax = (part: string | undefined, max: number) => part === undefined || Number(part) <= max;
+    return withinMax(hourText, MAX_HOUR) && withinMax(minuteText, MAX_MINUTE_OR_SECOND) && withinMax(secondText, MAX_MINUTE_OR_SECOND);
 }
 
 function isRecord(value: unknown): value is Record<string, unknown> {

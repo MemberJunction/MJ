@@ -56,7 +56,7 @@ vi.mock('@memberjunction/core', () => ({
 // Import after mocks
 // ---------------------------------------------------------------------------
 
-import { ExpoPushProvider } from '../ExpoPushProvider';
+import { ExpoPushProvider, EXPO_ERROR_DEVICE_NOT_REGISTERED, IsExpoDeviceNotRegisteredError } from '../ExpoPushProvider';
 import type { ProcessedMessage } from '@memberjunction/communication-types';
 
 // ---------------------------------------------------------------------------
@@ -227,6 +227,43 @@ describe('ExpoPushProvider', () => {
       const payload = JSON.parse(mockFetch.mock.calls[0][1].body);
       expect(payload.title).toBe('Fallback Title');
       expect(payload.body).toBe('Fallback Body');
+    });
+
+    it('should forward optional pushSound, pushBadge, pushChannelId, and pushPriority when present in ContextData', async () => {
+      mockFetch.mockResolvedValue(mockResponse({ data: { status: 'ok', id: 'receipt-7' } }));
+
+      await provider.SendSingleMessage(
+        createMessage({
+          ContextData: {
+            pushData: { notificationId: 'n-7' },
+            pushSound: 'default',
+            pushBadge: 3,
+            pushChannelId: 'alerts',
+            pushPriority: 'high',
+          },
+        } as unknown as Partial<ProcessedMessage>)
+      );
+
+      const payload = JSON.parse(mockFetch.mock.calls[0][1].body);
+      expect(payload).toEqual({
+        to: 'ExponentPushToken[abc123]',
+        title: 'New Message',
+        body: 'You have a new message',
+        data: { notificationId: 'n-7' },
+        sound: 'default',
+        badge: 3,
+        channelId: 'alerts',
+        priority: 'high',
+      });
+    });
+
+    it('should detect DeviceNotRegistered errors via IsExpoDeviceNotRegisteredError', () => {
+      expect(EXPO_ERROR_DEVICE_NOT_REGISTERED).toBe('DeviceNotRegistered');
+      expect(IsExpoDeviceNotRegisteredError('Device not registered (DeviceNotRegistered)')).toBe(true);
+      expect(IsExpoDeviceNotRegisteredError('devicenotregistered')).toBe(true);
+      expect(IsExpoDeviceNotRegisteredError('HTTP 429 Too Many Requests')).toBe(false);
+      expect(IsExpoDeviceNotRegisteredError(null)).toBe(false);
+      expect(IsExpoDeviceNotRegisteredError(undefined)).toBe(false);
     });
   });
 

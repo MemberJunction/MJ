@@ -6,10 +6,15 @@
   [Form]="FormComponent"
   [FormContext]="FormContext">
   <div class="mj-bkap-container">
-    <mj-brand-kit-assets-editor
-      [BrandKit]="Record"
-      [Provider]="HostProvider"
-      [Readonly]="!EditMode">
-    </mj-brand-kit-assets-editor>
+    @if (Record?.IsSaved) {
+      <!-- Provider is bound before BrandKit so the editor's first load already runs through the host provider. -->
+      <mj-brand-kit-assets-editor
+        [Provider]="HostProvider"
+        [BrandKit]="Record"
+        [Readonly]="!EditMode">
+      </mj-brand-kit-assets-editor>
+    } @else {
+      <p class="mj-bkap-unsaved" data-testid="bkap-unsaved">Save the brand kit to add logos, fonts and other assets.</p>
+    }
   </div>
 </mj-collapsible-panel>

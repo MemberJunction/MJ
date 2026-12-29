@@ -37,6 +37,10 @@ export interface MediaPreviewOptions {
     MicrophoneOn?: boolean;
     /** Whether the camera starts on. Defaults to `false`. */
     CameraOn?: boolean;
+    /** Preferred microphone device ID to initialize with, or `null` for default. */
+    MicrophoneDeviceID?: string | null;
+    /** Preferred camera device ID to initialize with, or `null` for default. */
+    CameraDeviceID?: string | null;
     /** Meters the microphone's stream. Defaults to `RealtimeAudioMeter.ForMicStream`; a test passes its own. */
     MeterFor?: (stream: MediaStream) => IRealtimeAudioMeter | null;
 }
@@ -73,7 +77,12 @@ export class MediaPreview {
         options: MediaPreviewOptions = {}
     ) {
         this.meterFor = options.MeterFor ?? ((stream) => RealtimeAudioMeter.ForMicStream(stream));
-        this.choices = { MicrophoneOn: options.MicrophoneOn ?? true, CameraOn: options.CameraOn ?? false, MicrophoneDeviceID: null, CameraDeviceID: null };
+        this.choices = {
+            MicrophoneOn: options.MicrophoneOn ?? true,
+            CameraOn: options.CameraOn ?? false,
+            MicrophoneDeviceID: options.MicrophoneDeviceID ?? null,
+            CameraDeviceID: options.CameraDeviceID ?? null,
+        };
         this.state = new BehaviorSubject(this.snapshot(controller.State));
         this.watch = controller.State$.subscribe((media) => this.publish(media));
     }

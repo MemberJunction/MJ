@@ -21,10 +21,9 @@
         <span class="component-label">{{ state.GetComponentName(state.SelectedComponent) }}</span>
 
         @if (state.IsRunning) {
-          <span class="running-badge">
-            <span class="running-dot-small"></span>
+          <mj-badge class="running-badge" Tone="success" Variant="subtle" Size="xs" Pill Dot>
             Running
-          </span>
+          </mj-badge>
         }
         @if (state.HasUnsavedChanges) {
           <span class="unsaved-dot" title="Unsaved changes"></span>

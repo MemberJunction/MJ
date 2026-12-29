@@ -1,7 +1,9 @@
 /**
  * @fileoverview Where each record's vector lives. Embed and Delete route through here, so a delete
  * reaches the index and namespace the write used. Resolution itself is the autotagger's
- * {@link ContentVectorInfrastructure}.
+ * {@link ContentVectorInfrastructure}, which also routes Graph-enabled Content Sources to Canon's
+ * configured shared vector index (`canon.embedding.vectorIndexId`) and fails clearly if a source
+ * overrides to an incompatible vector space (Slice 6.1 / D65).
  *
  * @module @memberjunction/content-pipeline
  */

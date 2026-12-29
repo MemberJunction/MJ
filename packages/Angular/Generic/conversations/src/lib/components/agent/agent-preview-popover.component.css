@@ -1,0 +1,278 @@
+.mj-agent-preview-card {
+  box-sizing: border-box;
+  background: var(--mj-bg-surface-elevated);
+  border: 1px solid var(--mj-border-default);
+  border-radius: var(--mj-radius-lg, 11px);
+  box-shadow: var(--mj-shadow-lg);
+  color: var(--mj-text-primary);
+  font-family: inherit;
+  overflow: hidden;
+  min-width: min(300px, calc(100vw - 24px));
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  .mj-agent-preview-card {
+    animation: mj-agent-preview-in 120ms ease-out;
+  }
+}
+
+@keyframes mj-agent-preview-in {
+  from {
+    opacity: 0;
+    transform: translateY(4px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+.mj-agent-preview-header {
+  padding: 12px 14px 10px;
+  background: color-mix(in srgb, var(--mj-brand-primary) 5%, var(--mj-bg-surface));
+  border-bottom: 1px solid var(--mj-border-subtle);
+}
+
+.mj-agent-preview-identity {
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+}
+
+.mj-agent-preview-avatar {
+  width: 36px;
+  height: 36px;
+  border-radius: var(--mj-radius-md, 8px);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  background: color-mix(in srgb, var(--mj-brand-primary) 14%, var(--mj-bg-surface));
+  color: var(--mj-brand-primary);
+  font-size: 15px;
+  flex-shrink: 0;
+  overflow: hidden;
+}
+
+.mj-agent-preview-avatar.has-image {
+  background: var(--mj-bg-surface);
+  border: 1px solid var(--mj-border-subtle);
+}
+
+.mj-agent-preview-avatar-img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+}
+
+.mj-agent-preview-title-group {
+  min-width: 0;
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.mj-agent-preview-title-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
+
+.mj-agent-preview-name {
+  font-size: 14px;
+  font-weight: 700;
+  color: var(--mj-text-primary);
+  line-height: 1.25;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.mj-agent-preview-status {
+  padding: 1.5px 7px;
+  border-radius: var(--mj-radius-full, 999px);
+  font-size: 10px;
+  font-weight: 600;
+  line-height: 1.3;
+  flex-shrink: 0;
+}
+
+.agent-preview-status--active {
+  background: var(--mj-status-success-bg);
+  color: var(--mj-status-success-text);
+  border: 1px solid var(--mj-status-success-border);
+}
+
+.agent-preview-status--pending {
+  background: var(--mj-status-warning-bg);
+  color: var(--mj-status-warning-text);
+  border: 1px solid var(--mj-status-warning-border);
+}
+
+.agent-preview-status--inactive {
+  background: var(--mj-bg-surface-sunken);
+  color: var(--mj-text-muted);
+  border: 1px solid var(--mj-border-default);
+}
+
+.mj-agent-preview-description {
+  margin: 0;
+  font-size: 12px;
+  line-height: 1.4;
+  color: var(--mj-text-secondary);
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+}
+
+.mj-agent-preview-section {
+  padding: 10px 14px;
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+}
+
+.mj-agent-preview-section-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.mj-agent-preview-section-title {
+  font-size: 10px;
+  font-weight: 700;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+  color: var(--mj-text-muted);
+}
+
+.mj-agent-preview-section-count {
+  font-size: 10.5px;
+  font-weight: 600;
+  color: var(--mj-text-secondary);
+}
+
+.mj-agent-preview-loading,
+.mj-agent-preview-empty {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  font-size: 12px;
+  color: var(--mj-text-muted);
+  padding: 4px 0;
+}
+
+.mj-agent-preview-error {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 6px 8px;
+  border-radius: var(--mj-radius-sm, 6px);
+  font-size: 11.5px;
+  color: var(--mj-status-error-text);
+  background: var(--mj-status-error-bg);
+  border: 1px solid var(--mj-status-error-border);
+}
+
+.mj-agent-preview-bindings-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.mj-agent-preview-binding-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 5px 8px;
+  border-radius: var(--mj-radius-sm, 6px);
+  background: var(--mj-bg-surface-card);
+  border: 1px solid var(--mj-border-subtle);
+  min-width: 0;
+}
+
+.mj-agent-preview-provider {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  flex: 1;
+}
+
+.mj-agent-preview-provider-icon {
+  font-size: 12px;
+  color: var(--mj-text-secondary);
+  width: 14px;
+  text-align: center;
+  flex-shrink: 0;
+}
+
+.mj-agent-preview-provider-logo {
+  width: 14px;
+  height: 14px;
+  border-radius: 3px;
+  object-fit: contain;
+  flex-shrink: 0;
+}
+
+.mj-agent-preview-provider-name {
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--mj-text-primary);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.mj-agent-preview-account-label {
+  font-size: 11px;
+  color: var(--mj-text-muted);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.mj-agent-preview-binding-pill {
+  font-size: 10.5px;
+  font-weight: 600;
+  padding: 2px 7px;
+  border-radius: var(--mj-radius-full, 999px);
+  white-space: nowrap;
+  flex-shrink: 0;
+}
+
+.mj-agent-preview-binding-pill--bound {
+  background: var(--mj-status-success-bg);
+  color: var(--mj-status-success-text);
+  border: 1px solid var(--mj-status-success-border);
+}
+
+.mj-agent-preview-binding-pill--paused {
+  background: var(--mj-status-warning-bg);
+  color: var(--mj-status-warning-text);
+  border: 1px solid var(--mj-status-warning-border);
+}
+
+.mj-agent-preview-binding-pill--unbound {
+  background: var(--mj-bg-surface-sunken);
+  color: var(--mj-text-muted);
+  border: 1px solid var(--mj-border-default);
+}
+
+.mj-agent-preview-footer {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: flex-start;
+  gap: 8px;
+  padding: 8px 14px 10px;
+  background: var(--mj-bg-surface-sunken);
+  border-top: 1px solid var(--mj-border-subtle);
+}

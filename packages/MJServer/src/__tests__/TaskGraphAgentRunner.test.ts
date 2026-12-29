@@ -673,4 +673,99 @@ describe('TaskGraphAgentRunner security envelope (S1, S2, S7)', () => {
         expect(failureOutcome.CostUsd).toBeCloseTo(0.19, 6);
         expect(failureOutcome.TokensUsed).toBe(1950);
     });
+
+    it('captures persisted artifact IDs and governed touchedArtifacts into task Output.createdArtifacts', async () => {
+        processAgentArtifacts.mockResolvedValueOnce({
+            artifactId: 'art-step-1',
+            versionId: 'ver-step-1',
+            versionNumber: 1,
+        });
+        runAgent.mockResolvedValueOnce({
+            success: true,
+            payload: { title: 'Monthly Revenue Infographic', svg: '<svg/>' },
+            artifactDirective: { name: 'Monthly Revenue Infographic' },
+            touchedArtifacts: [
+                {
+                    ArtifactID: 'gov-sheet-1',
+                    ArtifactVersionID: 'gver-1',
+                    VersionNumber: 3,
+                    Name: 'Revenue Model',
+                    ArtifactTypeName: 'Excel Spreadsheet',
+                    Operation: 'created',
+                },
+            ],
+            agentRun: { ID: 'step-run-art-1', Message: 'Created infographic and sheet.' },
+        });
+
+        const params = makeParams();
+        const originalGetEntity = params.Provider.GetEntityObject as ReturnType<typeof vi.fn>;
+        params.Provider.GetEntityObject = vi.fn().mockImplementation(async (entityName: string, user: UserInfo) => {
+            if (entityName === 'MJ: Tasks') {
+                return {
+                    ID: 'task-1',
+                    Name: 'Generate Infographic',
+                    Description: 'Create monthly revenue SVG',
+                    ConversationDetailID: 'detail-conv-1',
+                    ParentID: null,
+                    Load: vi.fn().mockResolvedValue(true),
+                };
+            }
+            return originalGetEntity(entityName, user);
+        });
+
+        const outcome = await new TaskGraphAgentRunner().RunAgentForTask(params);
+
+        expect(outcome.Success).toBe(true);
+        const output = outcome.Output as Record<string, unknown>;
+        expect(output['createdArtifacts']).toEqual([
+            expect.objectContaining({
+                artifactId: 'art-step-1',
+                versionId: 'ver-step-1',
+                versionNumber: 1,
+                name: 'Monthly Revenue Infographic',
+            }),
+            expect.objectContaining({
+                artifactId: 'gov-sheet-1',
+                versionId: 'gver-1',
+                versionNumber: 3,
+                name: 'Revenue Model',
+                typeName: 'Excel Spreadsheet',
+            }),
+        ]);
+    });
+
+    it('preserves array and primitive payloads as-is even when an artifact is persisted', async () => {
+        processAgentArtifacts.mockResolvedValueOnce({
+            artifactId: 'art-list-1',
+            versionId: 'ver-list-1',
+            versionNumber: 1,
+        });
+        runAgent.mockResolvedValueOnce({
+            success: true,
+            payload: [{ id: 1, name: 'Alpha' }, { id: 2, name: 'Beta' }],
+            agentRun: { ID: 'step-run-list-1', Message: 'Returned rows.' },
+        });
+
+        const params = makeParams();
+        const originalGetEntity = params.Provider.GetEntityObject as ReturnType<typeof vi.fn>;
+        params.Provider.GetEntityObject = vi.fn().mockImplementation(async (entityName: string, user: UserInfo) => {
+            if (entityName === 'MJ: Tasks') {
+                return {
+                    ID: 'task-list-1',
+                    Name: 'Fetch Rows',
+                    Description: 'Return array payload',
+                    ConversationDetailID: 'detail-conv-1',
+                    ParentID: null,
+                    Load: vi.fn().mockResolvedValue(true),
+                };
+            }
+            return originalGetEntity(entityName, user);
+        });
+
+        const outcome = await new TaskGraphAgentRunner().RunAgentForTask(params);
+
+        expect(outcome.Success).toBe(true);
+        expect(Array.isArray(outcome.Output)).toBe(true);
+        expect(outcome.Output).toEqual([{ id: 1, name: 'Alpha' }, { id: 2, name: 'Beta' }]);
+    });
 });

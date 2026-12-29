@@ -1,5 +1,5 @@
 import { Injectable } from '@angular/core';
-import { CompositeKey, IMetadataProvider, Metadata, RunView, RunViewResult } from '@memberjunction/core';
+import { CompositeKey, IMetadataProvider, Metadata, RunView, RunViewResult, UserViewRequiresRuntimeFilterCompilation } from '@memberjunction/core';
 import type {
   MJAuditLogEntity,
   MJListEntity,
@@ -34,7 +34,7 @@ const HISTORY_TYPES: Record<string, ListRefreshEventType> = {
 };
 
 /** The view fields its fingerprint covers, in the order the review screen shows them. */
-const VIEW_DEFINITION_FIELDS = ['WhereClause', 'CustomWhereClause', 'SmartFilterWhereClause', 'Properties'] as const;
+const VIEW_DEFINITION_FIELDS = ['WhereClause', 'CustomWhereClause', 'SmartFilterWhereClause', 'Properties', 'FilterState'] as const;
 
 type ListRow = Pick<MJListEntity,
   'ID' | 'Name' | 'Entity' | 'UserID' | 'User' | 'SourceViewID' | 'SourceView' | 'SourceQueryID' | 'SourceQuery' |
@@ -349,8 +349,14 @@ export function ToHistoryEntry(row: AuditRow): ListRefreshHistoryEntry {
 
 /** A view's fingerprinted filter fields as readable text, one field per block. */
 export function DescribeViewDefinition(view: Partial<Record<(typeof VIEW_DEFINITION_FIELDS)[number], unknown>>): string {
+  // Mirrors runtimeFilterStatePart in approvals.ts, which hashes runtime FilterState
+  // without gating on CustomWhereClause or SmartFilterEnabled.
+  const includeFilterState = UserViewRequiresRuntimeFilterCompilation({
+    FilterState: typeof view.FilterState === 'string' ? view.FilterState : null,
+  });
   return VIEW_DEFINITION_FIELDS
     .map((f) => {
+      if (f === 'FilterState' && !includeFilterState) return null;
       const value = view[f];
       if (value === null || value === undefined || value === '') return null;
       return `${f}:\n${typeof value === 'string' ? value : JSON.stringify(value)}`;

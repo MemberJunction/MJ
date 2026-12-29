@@ -67,6 +67,41 @@ describe('source definitions', () => {
       .toBe("WhereClause:\nStatus='Active'\n\nCustomWhereClause:\nfalse");
   });
 
+  it('includes runtime FilterState even when CustomWhereClause or SmartFilterEnabled is true (matching approvals.ts fingerprint)', () => {
+    const runtimeFilterState = JSON.stringify({
+      logic: 'and',
+      filters: [{ field: 'CreatedAt', operator: 'gte', value: { relative: 'last', amount: 30, unit: 'days' } }],
+    });
+    const legacyFilterState = JSON.stringify({
+      logic: 'and',
+      filters: [{ field: 'Status', operator: 'eq', value: 'Active' }],
+    });
+
+    const customWhereDesc = DescribeViewDefinition({
+      WhereClause: '1 = 1',
+      CustomWhereClause: true,
+      SmartFilterEnabled: false,
+      FilterState: runtimeFilterState,
+    });
+    expect(customWhereDesc).toContain(`FilterState:\n${runtimeFilterState}`);
+
+    const smartFilterDesc = DescribeViewDefinition({
+      WhereClause: '1 = 1',
+      CustomWhereClause: false,
+      SmartFilterEnabled: true,
+      FilterState: runtimeFilterState,
+    });
+    expect(smartFilterDesc).toContain(`FilterState:\n${runtimeFilterState}`);
+
+    const legacyDesc = DescribeViewDefinition({
+      WhereClause: "Status='Active'",
+      CustomWhereClause: false,
+      SmartFilterEnabled: false,
+      FilterState: legacyFilterState,
+    });
+    expect(legacyDesc).not.toContain('FilterState:');
+  });
+
   it('reads the definition from a Record Change snapshot', () => {
     expect(DefinitionFromSnapshot('query', JSON.stringify({ SQL: 'SELECT 1' }))).toBe('SELECT 1');
     expect(DefinitionFromSnapshot('view', JSON.stringify({ WhereClause: 'A=1' }))).toBe('WhereClause:\nA=1');

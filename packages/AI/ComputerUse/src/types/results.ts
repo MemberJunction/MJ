@@ -11,6 +11,7 @@
 
 import { JudgeVerdict, StepRecord } from './judge.js';
 import { ComputerUseError } from './errors.js';
+import type { CompletionEvidence, SafeComputerUseProjection } from '../contracts/index.js';
 import type { ReplayInfo } from './trace.js';
 
 // Re-export StepRecord for convenience — it's defined in judge.ts
@@ -85,6 +86,12 @@ export class ComputerUseResult {
     /** The last judge verdict (if the judge was consulted) */
     public FinalJudgeVerdict?: JudgeVerdict;
 
+    /** Strict verifiable completion evidence computed from fresh post-action state (Phase 1A/1B). */
+    public CompletionEvidence?: CompletionEvidence;
+
+    /** Versioned, redacted public projection safe for tool/Action/CDP/realtime boundaries. */
+    public SafeProjection?: SafeComputerUseProjection;
+
     /**
      * Machine-readable reason for a non-success terminal state, when the engine
      * can name one. Distinct from the coarse {@link Status}: e.g. a
@@ -129,4 +136,12 @@ export class ComputerUseResult {
      * clean pass.
      */
     public FailureMemo?: string;
+
+    /**
+     * Total accumulated LLM cost in USD across all prompt calls (controller,
+     * judge, and self-heal) executed during this run. Populated by Layer 2
+     * (`MJComputerUseEngine`); remains `0` on pure replay runs with zero LLM
+     * calls or when cost reporting is unavailable.
+     */
+    public TotalCost: number = 0;
 }

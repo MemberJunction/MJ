@@ -6,7 +6,7 @@
  * records every query and answers each one with a row, so these tests read the SQL itself.
  */
 
-import { describe, it, expect, beforeEach, afterEach } from 'vitest';
+import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import { DatabaseProviderBase, SaveSQLResult, DeleteSQLResult } from '../generic/databaseProviderBase';
 import { EntityInfo, EntityPermissionType } from '../generic/entityInfo';
 import { UserInfo, RowLevelSecurityFilterInfo } from '../generic/securityInfo';
@@ -259,6 +259,18 @@ describe('DatabaseProviderBase record-name query', () => {
 
             expect(onlyQuery().SQL).toBe('SELECT [Name] FROM [dbo].[vwProjects] WHERE [ID]=@p0');
             expect(onlyQuery().Parameters).toEqual([PROJECT_ID_VALUE]);
+        });
+
+        it('delegates row-filter rewriting to RewriteRowFilterForTargetRelation targeting BaseView', async () => {
+            const rewriteSpy = vi
+                .spyOn(provider, 'RewriteRowFilterForTargetRelation')
+                .mockImplementation((clause, entityInfo, targetView) => clause.replace(/\[Project\]\./g, `[${targetView}].`) + ` /* ${entityInfo.BaseView} */`);
+
+            await provider.GetEntityRecordName('Projects', key(['ID', PROJECT_ID_VALUE]), member);
+
+            expect(rewriteSpy).toHaveBeenCalledTimes(1);
+            expect(rewriteSpy).toHaveBeenCalledWith(expect.any(String), expect.objectContaining({ Name: 'Projects' }), 'vwProjects', 'dbo', member);
+            expect(onlyQuery().SQL).toContain('/* vwProjects */');
         });
     });
 });

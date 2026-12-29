@@ -809,10 +809,19 @@ export class SendGridProvider extends BaseCommunicationProvider {
             const apiKey = this.resolveApiKey(credentials);
             const payload: Record<string, unknown> = {
                 domain: params.Domain,
-                automatic_security: true
+                automatic_security: params.AutomaticSecurity ?? true
             };
-            if (params.Subdomain) {
-                payload['subdomain'] = params.Subdomain;
+            if (params.Subdomain?.trim()) {
+                payload['subdomain'] = params.Subdomain.trim();
+            }
+            if (params.CustomDkimSelector?.trim()) {
+                payload['custom_dkim_selector'] = params.CustomDkimSelector.trim();
+            }
+            if (typeof params.CustomSpf === 'boolean') {
+                payload['custom_spf'] = params.CustomSpf;
+            }
+            if (typeof params.Default === 'boolean') {
+                payload['default'] = params.Default;
             }
             const resp = await fetch(SendGridProvider.WHITELABEL_DOMAINS_URL, {
                 method: 'POST',
@@ -1238,8 +1247,11 @@ interface SendGridDomainCreateResponse {
     id?: number | string;
     dns?: {
         mail_cname?: SendGridDnsEntry;
+        mail_server?: SendGridDnsEntry;
+        subdomain_spf?: SendGridDnsEntry;
         dkim1?: SendGridDnsEntry;
         dkim2?: SendGridDnsEntry;
+        dkim?: SendGridDnsEntry;
         spf?: SendGridDnsEntry;
     };
 }
@@ -1253,8 +1265,11 @@ interface SendGridDomainValidateResponse {
     valid?: boolean;
     validation_results?: {
         mail_cname?: SendGridValidationEntry;
+        mail_server?: SendGridValidationEntry;
+        subdomain_spf?: SendGridValidationEntry;
         dkim1?: SendGridValidationEntry;
         dkim2?: SendGridValidationEntry;
+        dkim?: SendGridValidationEntry;
         spf?: SendGridValidationEntry;
     };
 }
@@ -1266,9 +1281,12 @@ function mapSendGridDnsRecords(
     if (!dnsMap) return [];
     const entries: Array<[keyof NonNullable<SendGridDomainCreateResponse['dns']>, DomainDNSRecord['Purpose']]> = [
         ['mail_cname', 'ReturnPath'],
+        ['mail_server', 'ReturnPath'],
         ['dkim1', 'DKIM'],
         ['dkim2', 'DKIM'],
-        ['spf', 'SPF']
+        ['dkim', 'DKIM'],
+        ['spf', 'SPF'],
+        ['subdomain_spf', 'SPF']
     ];
     const records: DomainDNSRecord[] = [];
     for (const [key, purpose] of entries) {

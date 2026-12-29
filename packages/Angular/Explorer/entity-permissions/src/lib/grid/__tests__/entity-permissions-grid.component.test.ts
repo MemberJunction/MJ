@@ -26,6 +26,7 @@ vi.mock('@angular/core', () => ({
   ChangeDetectorRef: class { detectChanges() {} markForCheck() {} },
   OnInit: class {},
   OnChanges: class {},
+  inject: () => ({ detectChanges() {}, markForCheck() {} }),
 }));
 
 vi.mock('@memberjunction/ng-base-types', () => {

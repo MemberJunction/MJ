@@ -2,13 +2,15 @@ import {
     ChangeDetectionStrategy,
     ChangeDetectorRef,
     Component,
+    ElementRef,
     EventEmitter,
-    HostListener,
     Input,
     OnInit,
     Output,
+    ViewChild,
     inject,
 } from '@angular/core';
+import { type ConnectedPosition } from '@angular/cdk/overlay';
 import { LogError } from '@memberjunction/core';
 import type { UserInfo } from '@memberjunction/core';
 import { AIEngineBase } from '@memberjunction/ai-engine-base';
@@ -41,30 +43,54 @@ import { ConversationAgentService } from '../../services/conversation-agent.serv
     selector: 'mj-conversation-agent-picker',
     changeDetection: ChangeDetectionStrategy.OnPush,
     template: `
-        <div class="mj-cv-agent-picker" [class.mj-cv-agent-picker--open]="IsOpen">
+        <div
+            class="mj-cv-agent-picker"
+            [class.mj-cv-agent-picker--open]="IsOpen"
+            [class.mj-cv-agent-picker--ghost]="Appearance === 'ghost'"
+            cdkOverlayOrigin
+            #triggerOrigin="cdkOverlayOrigin">
             <button
+                #triggerButton
                 type="button"
                 class="mj-cv-agent-picker__trigger"
                 [title]="ButtonTitle"
                 [disabled]="Disabled || !Conversation"
+                aria-haspopup="listbox"
+                [attr.aria-expanded]="IsOpen"
                 (click)="Toggle($event)">
                 @if (CurrentAgentLogoUrl) {
                     <img [src]="CurrentAgentLogoUrl" [alt]="CurrentAgentLabel" class="mj-cv-agent-picker__avatar" />
                 } @else {
-                    <i [class]="CurrentAgentIconClass"></i>
+                    <i [class]="CurrentAgentIconClass" aria-hidden="true"></i>
                 }
                 <span class="mj-cv-agent-picker__label">{{ CurrentAgentLabel }}</span>
-                <i class="fa-solid fa-caret-down mj-cv-agent-picker__caret"></i>
+                <i class="fa-solid fa-chevron-down mj-cv-agent-picker__caret" aria-hidden="true"></i>
             </button>
-            @if (IsOpen) {
-                <div class="mj-cv-agent-picker__menu" (click)="$event.stopPropagation()">
+            <ng-template
+                cdkConnectedOverlay
+                [cdkConnectedOverlayOrigin]="triggerOrigin"
+                [cdkConnectedOverlayOpen]="IsOpen"
+                [cdkConnectedOverlayPositions]="OverlayPositions"
+                [cdkConnectedOverlayPush]="true"
+                [cdkConnectedOverlayHasBackdrop]="true"
+                cdkConnectedOverlayBackdropClass="cdk-overlay-transparent-backdrop"
+                (backdropClick)="Close()"
+                (detach)="Close()"
+                (overlayKeydown)="OnOverlayKeydown($event)">
+                <div
+                    class="mj-cv-agent-picker__menu"
+                    role="listbox"
+                    aria-label="Default agent for this conversation"
+                    (click)="$event.stopPropagation()">
                     <div class="mj-cv-agent-picker__menu-header">Default agent for this conversation</div>
                     <button
                         type="button"
+                        role="option"
                         class="mj-cv-agent-picker__item"
                         [class.mj-cv-agent-picker__item--selected]="!Conversation?.DefaultAgentID"
+                        [attr.aria-selected]="!Conversation?.DefaultAgentID"
                         (click)="PickAgent(null)">
-                        <i class="fa-solid fa-wand-magic-sparkles"></i>
+                        <i class="fa-solid fa-wand-magic-sparkles" aria-hidden="true"></i>
                         <span>Auto (use default)</span>
                     </button>
                     @if (MyEligibleAgents.length > 0) {
@@ -72,14 +98,16 @@ import { ConversationAgentService } from '../../services/conversation-agent.serv
                         @for (agent of MyEligibleAgents; track agent.ID) {
                             <button
                                 type="button"
+                                role="option"
                                 class="mj-cv-agent-picker__item"
                                 [class.mj-cv-agent-picker__item--selected]="IsSelected(agent)"
+                                [attr.aria-selected]="IsSelected(agent)"
                                 [title]="agent.Description || agent.Name"
                                 (click)="PickAgent(agent)">
                                 @if (agent.LogoURL) {
                                     <img [src]="agent.LogoURL" [alt]="agent.Name" class="mj-cv-agent-picker__avatar" />
                                 } @else {
-                                    <i [class]="IconClassFor(agent)"></i>
+                                    <i [class]="IconClassFor(agent)" aria-hidden="true"></i>
                                 }
                                 <span class="mj-cv-agent-picker__item-name">{{ agent.Name }}</span>
                                 @if (IsUserDefaultAgent(agent)) {
@@ -98,14 +126,16 @@ import { ConversationAgentService } from '../../services/conversation-agent.serv
                         @for (agent of CatalogEligibleAgents; track agent.ID) {
                             <button
                                 type="button"
+                                role="option"
                                 class="mj-cv-agent-picker__item"
                                 [class.mj-cv-agent-picker__item--selected]="IsSelected(agent)"
+                                [attr.aria-selected]="IsSelected(agent)"
                                 [title]="agent.Description || agent.Name"
                                 (click)="PickAgent(agent)">
                                 @if (agent.LogoURL) {
                                     <img [src]="agent.LogoURL" [alt]="agent.Name" class="mj-cv-agent-picker__avatar" />
                                 } @else {
-                                    <i [class]="IconClassFor(agent)"></i>
+                                    <i [class]="IconClassFor(agent)" aria-hidden="true"></i>
                                 }
                                 <span class="mj-cv-agent-picker__item-name">{{ agent.Name }}</span>
                                 @if (IsUserDefaultAgent(agent)) {
@@ -125,7 +155,7 @@ import { ConversationAgentService } from '../../services/conversation-agent.serv
                                     class="mj-cv-agent-picker__footer-btn"
                                     [disabled]="IsSavingUserDefault"
                                     (click)="SetUserDefaultAgent(CurrentPinnedAgent?.ID ?? null)">
-                                    <i class="fa-solid fa-star"></i>
+                                    <i class="fa-solid fa-star" aria-hidden="true"></i>
                                     <span>Default {{ CurrentPinnedAgent?.Name }} for new chats</span>
                                 </button>
                             } @else if (UserDefaultAgentId) {
@@ -134,45 +164,72 @@ import { ConversationAgentService } from '../../services/conversation-agent.serv
                                     class="mj-cv-agent-picker__footer-btn"
                                     [disabled]="IsSavingUserDefault"
                                     (click)="SetUserDefaultAgent(null)">
-                                    <i class="fa-solid fa-rotate-left"></i>
+                                    <i class="fa-solid fa-rotate-left" aria-hidden="true"></i>
                                     <span>Reset new-chat default to org default</span>
                                 </button>
                             }
                         </div>
                     }
                 </div>
-            }
+            </ng-template>
         </div>
     `,
     styles: [`
-        /* Match mjButton size="sm" so the trigger lines up with neighboring
-           Export / Share buttons: min-height 32px, 6px/12px padding,
-           0.8125rem font. Same border-radius as the other chrome buttons. */
+        /* Match mjButton size="sm" in default appearance, and compact borderless
+           ghost pill when docked inside the composer bottom-left toolbar. */
         .mj-cv-agent-picker { position: relative; display: inline-flex; align-items: center; }
         .mj-cv-agent-picker__trigger {
             display: inline-flex; align-items: center; gap: 6px;
             padding: 6px 12px; min-height: 32px; box-sizing: border-box;
             background: var(--mj-bg-surface-card); border: 1px solid var(--mj-border-default);
             border-radius: 4px; cursor: pointer;
-            color: var(--mj-text-primary); font-size: 0.8125rem; line-height: 1.5;
-            transition: background 120ms, border-color 120ms;
+            color: var(--mj-text-primary); font-family: inherit; font-size: 0.8125rem; line-height: 1.5;
+            transition: background 120ms, border-color 120ms, color 120ms;
         }
         .mj-cv-agent-picker__trigger:hover:not(:disabled) {
             background: var(--mj-bg-surface-hover); border-color: var(--mj-border-strong);
         }
+        .mj-cv-agent-picker__trigger:focus-visible {
+            outline: 2px solid var(--mj-border-focus);
+            outline-offset: 1px;
+        }
         .mj-cv-agent-picker__trigger:disabled { opacity: 0.5; cursor: not-allowed; }
         .mj-cv-agent-picker--open .mj-cv-agent-picker__trigger { border-color: var(--mj-border-focus); }
+        .mj-cv-agent-picker--ghost .mj-cv-agent-picker__trigger {
+            padding: 4px 8px;
+            min-height: 28px;
+            gap: 5px;
+            background: transparent;
+            border-color: transparent;
+            border-radius: var(--mj-radius-md, 8px);
+            color: var(--mj-text-secondary);
+            font-size: 0.78rem;
+            font-weight: 500;
+            line-height: 1.3;
+        }
+        .mj-cv-agent-picker--ghost .mj-cv-agent-picker__trigger:hover:not(:disabled) {
+            background: color-mix(in srgb, var(--mj-text-primary) 6%, transparent);
+            border-color: transparent;
+            color: var(--mj-text-primary);
+        }
+        .mj-cv-agent-picker--ghost.mj-cv-agent-picker--open .mj-cv-agent-picker__trigger {
+            background: color-mix(in srgb, var(--mj-brand-primary) 10%, transparent);
+            border-color: transparent;
+            color: var(--mj-brand-primary);
+        }
         .mj-cv-agent-picker__label { max-width: 160px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-        .mj-cv-agent-picker__caret { font-size: 10px; opacity: 0.7; }
+        .mj-cv-agent-picker--ghost .mj-cv-agent-picker__label { max-width: 120px; }
+        .mj-cv-agent-picker__caret { font-size: 9px; opacity: 0.65; transition: transform 120ms ease; }
+        .mj-cv-agent-picker--open .mj-cv-agent-picker__caret { transform: rotate(180deg); }
         .mj-cv-agent-picker__avatar {
             width: 16px; height: 16px; border-radius: var(--mj-radius-full, 999px);
             object-fit: cover; flex-shrink: 0;
         }
         .mj-cv-agent-picker__menu {
-            position: absolute; top: calc(100% + 4px); right: 0; z-index: 50;
-            min-width: 240px; max-height: 340px; overflow-y: auto;
+            min-width: 240px; max-width: calc(100vw - 16px); max-height: 340px; overflow-y: auto;
             background: var(--mj-bg-surface-elevated); border: 1px solid var(--mj-border-default);
-            border-radius: 6px; box-shadow: 0 4px 16px color-mix(in srgb, var(--mj-text-primary) 14%, transparent);
+            border-radius: var(--mj-radius-md, 8px);
+            box-shadow: var(--mj-shadow-lg);
             padding: 4px 0;
         }
         .mj-cv-agent-picker__menu-header {
@@ -187,7 +244,7 @@ import { ConversationAgentService } from '../../services/conversation-agent.serv
         .mj-cv-agent-picker__item {
             display: flex; align-items: center; gap: 8px; width: 100%;
             padding: 6px 12px; background: transparent; border: none; cursor: pointer;
-            color: var(--mj-text-primary); font-size: 13px; text-align: left;
+            color: var(--mj-text-primary); font-family: inherit; font-size: 13px; text-align: left;
         }
         .mj-cv-agent-picker__item i { width: 14px; text-align: center; color: var(--mj-text-secondary); flex-shrink: 0; }
         .mj-cv-agent-picker__item-name { flex: 1 1 auto; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
@@ -206,7 +263,7 @@ import { ConversationAgentService } from '../../services/conversation-agent.serv
         .mj-cv-agent-picker__footer-btn {
             display: flex; align-items: center; gap: 8px; width: 100%;
             padding: 6px 12px; background: transparent; border: none; cursor: pointer;
-            color: var(--mj-brand-primary); font-size: 12px; font-weight: 500; text-align: left;
+            color: var(--mj-brand-primary); font-family: inherit; font-size: 12px; font-weight: 500; text-align: left;
         }
         .mj-cv-agent-picker__footer-btn:hover:not(:disabled) { background: var(--mj-bg-surface-hover); }
         .mj-cv-agent-picker__footer-btn:disabled { opacity: 0.5; cursor: not-allowed; }
@@ -217,6 +274,19 @@ import { ConversationAgentService } from '../../services/conversation-agent.serv
     `]
 })
 export class ConversationAgentPickerComponent implements OnInit {
+    private static readonly abovePositions: ConnectedPosition[] = [
+        { originX: 'start', originY: 'top', overlayX: 'start', overlayY: 'bottom', offsetY: -6 },
+        { originX: 'end', originY: 'top', overlayX: 'end', overlayY: 'bottom', offsetY: -6 },
+        { originX: 'start', originY: 'bottom', overlayX: 'start', overlayY: 'top', offsetY: 6 },
+        { originX: 'end', originY: 'bottom', overlayX: 'end', overlayY: 'top', offsetY: 6 },
+    ];
+
+    private static readonly belowPositions: ConnectedPosition[] = [
+        { originX: 'end', originY: 'bottom', overlayX: 'end', overlayY: 'top', offsetY: 4 },
+        { originX: 'start', originY: 'bottom', overlayX: 'start', overlayY: 'top', offsetY: 4 },
+        { originX: 'end', originY: 'top', overlayX: 'end', overlayY: 'bottom', offsetY: -4 },
+    ];
+
     /** The conversation whose `DefaultAgentID` this widget edits. */
     @Input() Conversation: MJConversationEntity | null = null;
 
@@ -225,6 +295,42 @@ export class ConversationAgentPickerComponent implements OnInit {
 
     /** Disable the picker (e.g. read-only conversation). */
     @Input() Disabled: boolean = false;
+
+    /** Visual presentation: `'default'` (bordered chrome button) or `'ghost'` (compact borderless composer pill). */
+    @Input() Appearance: 'default' | 'ghost' = 'default';
+
+    /** Preferred popover placement relative to the trigger (`'above'` for bottom-docked composer, `'below'` for top header). */
+    @Input() Placement: 'above' | 'below' = 'below';
+
+    /**
+     * Active replying/routed agent ID for the next composer turn (e.g. from `@Agent` tag or
+     * mid-thread continuity). When set, the pill syncs its displayed label, icon, and selection
+     * indicator to this active agent instead of staying stuck on `Conversation.DefaultAgentID`.
+     */
+    @Input()
+    set ActiveAgentID(value: string | null) {
+        if (this._activeAgentId === value) {
+            return;
+        }
+        this._activeAgentId = value ?? null;
+        this.cdr.markForCheck();
+    }
+    get ActiveAgentID(): string | null {
+        return this._activeAgentId;
+    }
+
+    /** Optional display name fallback for `ActiveAgentID` when the agent is not yet in the local catalog. */
+    @Input()
+    set ActiveAgentName(value: string | null) {
+        if (this._activeAgentName === value) {
+            return;
+        }
+        this._activeAgentName = value ?? null;
+        this.cdr.markForCheck();
+    }
+    get ActiveAgentName(): string | null {
+        return this._activeAgentName;
+    }
 
     /**
      * The agents the chat allows (the chat area's `AllowedAgentIDs`). Only these can be pinned.
@@ -245,15 +351,25 @@ export class ConversationAgentPickerComponent implements OnInit {
     /** Emitted after the user updates their per-user default agent for new chats (`Conversations.DefaultAgentID`). */
     @Output() UserDefaultAgentChanged = new EventEmitter<string | null>();
 
+    @ViewChild('triggerButton') private triggerButton?: ElementRef<HTMLButtonElement>;
+
     public IsOpen = false;
     public EligibleAgents: MJAIAgentEntityExtended[] = [];
     public UserDefaultAgentId: string | null = null;
     public IsSavingUserDefault = false;
 
+    public get OverlayPositions(): ConnectedPosition[] {
+        return this.Placement === 'above'
+            ? ConversationAgentPickerComponent.abovePositions
+            : ConversationAgentPickerComponent.belowPositions;
+    }
+
     private readonly cdr = inject(ChangeDetectorRef);
     private readonly notifications = inject(MJNotificationService);
     private readonly agentService = inject(ConversationAgentService, { optional: true });
     private _allowedAgentIDs: readonly string[] | null = null;
+    private _activeAgentId: string | null = null;
+    private _activeAgentName: string | null = null;
     /** Every top-level, active agent, before the allowed list narrows it. */
     private catalogAgents: MJAIAgentEntityExtended[] = [];
 
@@ -367,33 +483,57 @@ export class ConversationAgentPickerComponent implements OnInit {
         this.cdr.markForCheck();
     }
 
+    private isPersonalOwnedInstance(agent: MJAIAgentEntityExtended): boolean {
+        const currentUserId = this.CurrentUser?.ID;
+        return (
+            Boolean(agent.BaseAgentID) &&
+            (agent.InstantiationMode ?? 'None') === 'None' &&
+            Boolean(currentUserId && agent.OwnerUserID && UUIDsEqual(agent.OwnerUserID, currentUserId))
+        );
+    }
+
     public get MyEligibleAgents(): MJAIAgentEntityExtended[] {
-        return this.EligibleAgents.filter(a => Boolean(a.BaseAgentID));
+        return this.EligibleAgents.filter(a => this.isPersonalOwnedInstance(a));
     }
 
     public get CatalogEligibleAgents(): MJAIAgentEntityExtended[] {
-        return this.EligibleAgents.filter(a => !a.BaseAgentID);
+        return this.EligibleAgents.filter(a => !this.isPersonalOwnedInstance(a));
     }
 
     private get currentPinnedAgent(): MJAIAgentEntityExtended | undefined {
         const id = this.Conversation?.DefaultAgentID;
         if (!id) return undefined;
+        return this.findAgentById(id);
+    }
+
+    private get effectiveDisplayedAgent(): MJAIAgentEntityExtended | undefined {
+        if (this._activeAgentId) {
+            return this.findAgentById(this._activeAgentId);
+        }
+        return this.currentPinnedAgent;
+    }
+
+    private findAgentById(id: string): MJAIAgentEntityExtended | undefined {
         return this.EligibleAgents.find(a => UUIDsEqual(a.ID, id))
             ?? (AIEngineBase.Instance.ReadableAgents ?? []).find(a => UUIDsEqual(a.ID, id));
     }
 
     public get CurrentAgentLabel(): string {
+        if (this._activeAgentId) {
+            return this.effectiveDisplayedAgent?.Name ?? this._activeAgentName?.trim() ?? 'Agent';
+        }
         if (!this.Conversation?.DefaultAgentID) return 'Auto';
         return this.currentPinnedAgent?.Name ?? 'Pinned agent';
     }
 
     public get CurrentAgentLogoUrl(): string | null {
-        const url = this.currentPinnedAgent?.LogoURL?.trim();
+        const url = this.effectiveDisplayedAgent?.LogoURL?.trim();
         return url ? url : null;
     }
 
     public get CurrentAgentIconClass(): string {
-        return this.currentPinnedAgent ? this.IconClassFor(this.currentPinnedAgent) : 'fa-solid fa-robot';
+        const agent = this.effectiveDisplayedAgent;
+        return agent ? this.IconClassFor(agent) : 'fa-solid fa-robot';
     }
 
     public BaseAgentNameFor(agent: MJAIAgentEntityExtended): string | null {
@@ -402,6 +542,9 @@ export class ConversationAgentPickerComponent implements OnInit {
     }
 
     public get ButtonTitle(): string {
+        if (this._activeAgentId) {
+            return `Replying to ${this.CurrentAgentLabel}. Click to change.`;
+        }
         return this.Conversation?.DefaultAgentID
             ? `This conversation routes to ${this.CurrentAgentLabel}. Click to change.`
             : 'No agent pinned — messages route via the standard rules. Click to pin an agent.';
@@ -417,6 +560,9 @@ export class ConversationAgentPickerComponent implements OnInit {
     }
 
     public IsSelected(agent: MJAIAgentEntityExtended): boolean {
+        if (this._activeAgentId) {
+            return UUIDsEqual(agent.ID, this._activeAgentId);
+        }
         return !!this.Conversation?.DefaultAgentID
             && UUIDsEqual(agent.ID, this.Conversation.DefaultAgentID);
     }
@@ -437,7 +583,13 @@ export class ConversationAgentPickerComponent implements OnInit {
         const conv = this.Conversation;
         if (!conv) return;
         const newId = agent?.ID ?? null;
-        if (conv.DefaultAgentID === newId) {
+        const defaultUnchanged =
+            (conv.DefaultAgentID == null && newId == null) ||
+            (conv.DefaultAgentID != null && newId != null && UUIDsEqual(conv.DefaultAgentID, newId));
+        if (defaultUnchanged) {
+            if (this._activeAgentId && (!newId || !UUIDsEqual(this._activeAgentId, newId))) {
+                this.AgentChanged.emit(newId);
+            }
             this.cdr.markForCheck();
             return;
         }
@@ -461,12 +613,19 @@ export class ConversationAgentPickerComponent implements OnInit {
         }
     }
 
-    /** Close the menu when the user clicks outside the picker. */
-    @HostListener('document:click', ['$event'])
-    public OnDocumentClick(_event: MouseEvent): void {
-        if (this.IsOpen) {
-            this.IsOpen = false;
-            this.cdr.markForCheck();
+    public Close(restoreFocus = false): void {
+        if (!this.IsOpen) return;
+        this.IsOpen = false;
+        this.cdr.markForCheck();
+        if (restoreFocus) {
+            this.triggerButton?.nativeElement?.focus();
+        }
+    }
+
+    public OnOverlayKeydown(event: KeyboardEvent): void {
+        if (event.key === 'Escape') {
+            event.preventDefault();
+            this.Close(true);
         }
     }
 }

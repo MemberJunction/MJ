@@ -111,7 +111,9 @@ export type VectorRecord<T extends RecordMetadata = RecordMetadata> = {
 export type BaseRequestParams = {
     id: string;
     // eslint-disable-next-line @typescript-eslint/no-explicit-any -- Provider-specific data
-    data?: any
+    data?: any;
+    /** Optional provider-specific configuration blob (e.g., `{ namespace }` for Pinecone). */
+    providerConfig?: Record<string, unknown>;
 }
 
 export type CreateIndexParams = BaseRequestParams & {

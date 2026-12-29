@@ -1,23 +1,29 @@
 /**
- * @fileoverview Pure viewport math and bounded per-workflow viewport persistence helpers
- * for `<mj-flow-editor>`. Kept pure so fit-zoom clamping and UserInfoEngine serialization
- * can be unit-tested without Angular TestBed or DOM layout.
+ * @fileoverview Pure viewport math (delegating fit calculations to `@memberjunction/diagram-core`)
+ * and bounded per-workflow viewport persistence helpers for `<mj-flow-editor>`.
  *
  * @module @memberjunction/ng-flow-editor
  */
+import {
+    ComputeFitViewport,
+    DEFAULT_MAX_FIT_SCALE,
+    DEFAULT_MIN_FIT_SCALE,
+    type DiagramRect,
+} from '@memberjunction/diagram-core';
 import type { FlowNode } from '../interfaces/flow-types';
 
 /** User setting key holding the bounded per-workflow pan & zoom dictionary. */
 export const FLOW_VIEWPORTS_SETTING_KEY = 'mj.flowEditor.viewports.v1';
 
 /** Maximum automatic fit-to-screen scale so small 1–5 step workflows never blow up past 95%. */
-export const MAX_FIT_SCALE = 0.95;
+export const MAX_FIT_SCALE = DEFAULT_MAX_FIT_SCALE;
 
 /** Minimum fit scale matching Foblex's `[fZoomMinimum]`. */
-export const MIN_FIT_SCALE = 0.15;
+export const MIN_FIT_SCALE = DEFAULT_MIN_FIT_SCALE;
 
-/** Default node footprint used when a FlowNode omits explicit Width/Height. */
+/** Default node width (px) preserved for legacy flow-editor viewport fit compatibility. */
 const DEFAULT_NODE_WIDTH = 220;
+/** Default node height (px) preserved for legacy flow-editor viewport fit compatibility. */
 const DEFAULT_NODE_HEIGHT = 96;
 
 /** Cap stored viewport entries so the single User Setting JSON payload remains small. */
@@ -37,8 +43,7 @@ export interface FlowViewportStoreAdapter {
 
 /**
  * Computes a centered pan `{ x, y }` and zoom `scale` that fits all `nodes` inside
- * `(viewportWidth, viewportHeight)` with breathing room while capping zoom at `maxScale`
- * (default `0.95`). Small workflows sit naturally centered instead of zooming to 200%+.
+ * `(viewportWidth, viewportHeight)` by delegating to `@memberjunction/diagram-core`.
  */
 export function ComputeCappedFitViewport(
     nodes: readonly FlowNode[],
@@ -46,41 +51,21 @@ export function ComputeCappedFitViewport(
     viewportHeight: number,
     options?: { padding?: number; maxScale?: number; minScale?: number },
 ): { x: number; y: number; scale: number } | null {
-    if (nodes.length === 0 || viewportWidth <= 0 || viewportHeight <= 0) {
-        return null;
-    }
-
-    const padding = options?.padding ?? 72;
-    const maxScale = options?.maxScale ?? MAX_FIT_SCALE;
-    const minScale = options?.minScale ?? MIN_FIT_SCALE;
-
-    let minX = Number.POSITIVE_INFINITY;
-    let minY = Number.POSITIVE_INFINITY;
-    let maxX = Number.NEGATIVE_INFINITY;
-    let maxY = Number.NEGATIVE_INFINITY;
-
-    for (const node of nodes) {
-        const nx = Number.isFinite(node.Position?.X) ? node.Position.X : 0;
-        const ny = Number.isFinite(node.Position?.Y) ? node.Position.Y : 0;
-        const nw = node.Size?.Width && node.Size.Width > 0 ? node.Size.Width : DEFAULT_NODE_WIDTH;
-        const nh = node.Size?.Height && node.Size.Height > 0 ? node.Size.Height : DEFAULT_NODE_HEIGHT;
-        minX = Math.min(minX, nx);
-        minY = Math.min(minY, ny);
-        maxX = Math.max(maxX, nx + nw);
-        maxY = Math.max(maxY, ny + nh);
-    }
-
-    const contentW = Math.max(1, maxX - minX);
-    const contentH = Math.max(1, maxY - minY);
-    const availW = Math.max(80, viewportWidth - padding * 2);
-    const availH = Math.max(80, viewportHeight - padding * 2);
-
-    const rawScale = Math.min(availW / contentW, availH / contentH);
-    const scale = Math.round(Math.max(minScale, Math.min(maxScale, rawScale)) * 1000) / 1000;
-
-    const x = Math.round((viewportWidth - contentW * scale) / 2 - minX * scale);
-    const y = Math.round((viewportHeight - contentH * scale) / 2 - minY * scale);
-    return { x, y, scale };
+    const rects: Partial<DiagramRect>[] = nodes.map((node) => ({
+        X: node.Position?.X,
+        Y: node.Position?.Y,
+        Width: node.Size?.Width,
+        Height: node.Size?.Height,
+    }));
+    const fitted = ComputeFitViewport(rects, viewportWidth, viewportHeight, {
+        Padding: options?.padding,
+        MaxScale: options?.maxScale ?? MAX_FIT_SCALE,
+        MinScale: options?.minScale ?? MIN_FIT_SCALE,
+        DefaultWidth: DEFAULT_NODE_WIDTH,
+        DefaultHeight: DEFAULT_NODE_HEIGHT,
+    });
+    if (!fitted) return null;
+    return { x: fitted.X, y: fitted.Y, scale: fitted.Scale };
 }
 
 /**

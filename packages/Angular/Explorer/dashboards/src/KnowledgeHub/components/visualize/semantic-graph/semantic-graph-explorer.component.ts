@@ -19,7 +19,7 @@ import {
 } from '@angular/core';
 import { IMetadataProvider, RunView } from '@memberjunction/core';
 import { BaseAngularComponent } from '@memberjunction/ng-base-types';
-import { NormalizeUUID, UUIDsEqual } from '@memberjunction/global';
+import { EscapeSQLString, NormalizeUUID, UUIDsEqual } from '@memberjunction/global';
 import {
     CanUserApproveGraph,
     GRAPH_APPROVE_EDGES_AUTHORIZATION,
@@ -39,10 +39,15 @@ import {
     type GraphConflictItem,
     type GraphGroundingItem,
     type GraphProvenanceChunkItem,
+    type BeforeHopExpandEventArgs,
+    type BeforeLayoutChangeEventArgs,
+    type HopExpandedEventArgs,
+    type LayoutChangedEventArgs,
     type NodeNavigatedEventArgs,
     type NodeActionEventArgs,
     type NodeSelectedEventArgs,
 } from '@memberjunction/ng-graph-view';
+import { BuildProvenanceSnippet } from './canon-review-queue.helpers';
 
 /** Default ranked Canon & Semantic Graph categories used by the Knowledge Hub explorer. */
 export const DEFAULT_SEMANTIC_GRAPH_CATEGORIES: GraphCategoryConfig[] = [
@@ -88,6 +93,9 @@ export interface GraphRecordOpenRequest {
     EntityName: string;
     RecordID: string;
 }
+
+/** Active view-mode tab inside the Semantic Graph Explorer workspace (Slice 5.4). */
+export type SemanticGraphExplorerTab = 'canvas' | 'review-queue' | 'fleet-view';
 
 /** Emitted when a concept node is selected so the host can update agent context or drilldown. */
 export interface GraphConceptSelection {
@@ -145,12 +153,14 @@ export class SemanticGraphExplorerComponent extends BaseAngularComponent impleme
     public OnlyCanonGraphs = false;
     public ActiveConceptTypeFilter: string | null = null;
     public LayoutMode: GraphLayoutMode = 'force';
+    public ActiveTab: SemanticGraphExplorerTab = 'canvas';
     private authorityTiersById = new Map<string, MJGraphAuthorityTierEntity>();
 
     /** Edge / Node Overlay Toggles */
     public ShowGroundedPrimitives = true;
     public ShowSourceChunks = true;
     public HighlightConflicts = true;
+    public LastHopExpandedNodeID: string | null = null;
 
     /** Raw & Filtered Graph Data passed to <mj-graph-view> */
     private rawNodes: GraphNode[] = [];
@@ -159,6 +169,8 @@ export class SemanticGraphExplorerComponent extends BaseAngularComponent impleme
     public Edges: GraphEdge[] = [];
     public Categories: GraphCategoryConfig[] = [...DEFAULT_SEMANTIC_GRAPH_CATEGORIES];
     public SelectedNodeId?: string;
+    private provenanceEdgesByNodeKey = new Map<string, MJGraphEdgeEntity[]>();
+    private hydratedProvenanceNodeKeys = new Set<string>();
 
     // ================================================================
     // Lifecycle
@@ -186,6 +198,41 @@ export class SemanticGraphExplorerComponent extends BaseAngularComponent impleme
     /** True for local sample previews or when the current user holds `Graph: Approve Edges`. */
     public get CanApproveSelectedGraph(): boolean {
         return Boolean(this.SelectedGraph?.IsSample) || CanUserApproveGraph(this.ProviderToUse?.CurrentUser, this.ProviderToUse?.Authorizations);
+    }
+
+    private _cachedGraphOptionsRef: SemanticGraphOption[] | null = null;
+    private _cachedGraphNameByIDMap: ReadonlyMap<string, string> = new Map<string, string>();
+
+    public get GraphNameByIDMap(): ReadonlyMap<string, string> {
+        if (this._cachedGraphOptionsRef !== this.GraphOptions) {
+            const map = new Map<string, string>();
+            for (const g of this.GraphOptions) {
+                map.set(g.ID, g.Name);
+                map.set(NormalizeUUID(g.ID), g.Name);
+            }
+            this._cachedGraphNameByIDMap = map;
+            this._cachedGraphOptionsRef = this.GraphOptions;
+        }
+        return this._cachedGraphNameByIDMap;
+    }
+
+    public SetActiveTab(tab: SemanticGraphExplorerTab): void {
+        if (this.ActiveTab !== tab) {
+            this.ActiveTab = tab;
+            this.cdr.detectChanges();
+        }
+    }
+
+    public async OnFleetGraphSelected(graphId: string): Promise<void> {
+        this.ActiveTab = 'canvas';
+        await this.SelectGraph(graphId);
+        this.cdr.detectChanges();
+    }
+
+    public async OnReviewQueueSettled(): Promise<void> {
+        if (this.SelectedGraph && !this.SelectedGraph.IsSample) {
+            await this.LoadSelectedGraphData();
+        }
     }
 
     public async SelectGraph(graphId: string): Promise<void> {
@@ -222,6 +269,24 @@ export class SemanticGraphExplorerComponent extends BaseAngularComponent impleme
         this.cdr.detectChanges();
     }
 
+    public OnBeforeLayoutChange(_event: BeforeLayoutChangeEventArgs): void {
+        // Extension point: host may veto layout changes when editing or printing.
+    }
+
+    public OnLayoutChanged(event: LayoutChangedEventArgs): void {
+        this.LayoutMode = event.NewMode;
+        this.cdr.detectChanges();
+    }
+
+    public OnBeforeHopExpand(_event: BeforeHopExpandEventArgs): void {
+        // Extension point: host may veto hop expansion for sample or offline graphs.
+    }
+
+    public OnHopExpanded(event: HopExpandedEventArgs): void {
+        this.LastHopExpandedNodeID = event.Node.ID;
+        this.cdr.detectChanges();
+    }
+
     public OnOverlayToggleChanged(): void {
         this.applyOverlayFilters();
         this.cdr.detectChanges();
@@ -248,6 +313,7 @@ export class SemanticGraphExplorerComponent extends BaseAngularComponent impleme
             ConnectedChunkCount: node.ProvenanceChunks?.length ?? 0,
             ConflictCount: node.Conflicts?.length ?? 0,
         });
+        void this.hydrateNodeProvenanceOnDemand(node);
     }
 
     public OnNodeNavigated(event: NodeNavigatedEventArgs): void {
@@ -548,6 +614,8 @@ export class SemanticGraphExplorerComponent extends BaseAngularComponent impleme
 
             const graphEdges: GraphEdge[] = [];
             let conflictCount = 0;
+            this.provenanceEdgesByNodeKey.clear();
+            this.hydratedProvenanceNodeKeys.clear();
 
             for (const e of edges) {
                 const edgeLabel = e.EdgeType || 'RelatedTo';
@@ -583,11 +651,14 @@ export class SemanticGraphExplorerComponent extends BaseAngularComponent impleme
                         TargetDisplayName: `${e.TargetEntity || 'Entity'}: ${tgtNode.Label}`,
                     });
                 } else if (edgeLabel === 'SourcedFrom') {
+                    const edgeList = this.provenanceEdgesByNodeKey.get(srcKey) ?? [];
+                    edgeList.push(e);
+                    this.provenanceEdgesByNodeKey.set(srcKey, edgeList);
                     srcNode.ProvenanceChunks = srcNode.ProvenanceChunks ?? [];
                     srcNode.ProvenanceChunks.push({
                         ChunkID: e.TargetRecordID,
                         SourceName: e.TargetEntity || 'MJ: Content Item Chunks',
-                        Snippet: `Chunk ${e.TargetRecordID.slice(0, 8)} (Confidence: ${Math.round((e.Confidence ?? 1) * 100)}%)`,
+                        Snippet: BuildProvenanceSnippet(e.Attributes, e.TargetRecordID, e.Confidence, null),
                     });
                 } else if (isConflict) {
                     const conflictItem: GraphConflictItem = {
@@ -625,6 +696,89 @@ export class SemanticGraphExplorerComponent extends BaseAngularComponent impleme
             this.IsLoading = false;
             this.cdr.detectChanges();
         }
+    }
+
+    /**
+     * Lazy-loads readable `Text` for the selected concept's `SourcedFrom` chunks when its detail
+     * drawer opens — avoids pulling chunk text for the entire graph upfront while keeping strict
+     * viewer-permission enforcement via `MJ: Content Item Chunks`.
+     */
+    private async hydrateNodeProvenanceOnDemand(node: GraphNode): Promise<void> {
+        if (!this.SelectedGraph || this.SelectedGraph.IsSample) return;
+        const nodeKey = NormalizeUUID(node.ID);
+        if (this.hydratedProvenanceNodeKeys.has(nodeKey)) return;
+        const nodeEdges = this.provenanceEdgesByNodeKey.get(nodeKey);
+        if (!nodeEdges || nodeEdges.length === 0) return;
+
+        const graphIDAtStart = this.SelectedGraphID;
+        this.hydratedProvenanceNodeKeys.add(nodeKey);
+        const provider = this.ProviderToUse;
+        const rv = RunView.FromMetadataProvider(provider);
+        const textsByID = await this.loadReadableProvenanceChunkTexts(rv, nodeEdges, provider.CurrentUser);
+        if (!UUIDsEqual(this.SelectedGraphID, graphIDAtStart)) return;
+
+        node.ProvenanceChunks = nodeEdges.map((e) => ({
+            ChunkID: e.TargetRecordID,
+            SourceName: e.TargetEntity || 'MJ: Content Item Chunks',
+            Snippet: BuildProvenanceSnippet(
+                e.Attributes,
+                e.TargetRecordID,
+                e.Confidence,
+                textsByID.get(NormalizeUUID(e.TargetRecordID)) ?? null,
+            ),
+        }));
+        this.Nodes = [...this.Nodes];
+        this.cdr.detectChanges();
+    }
+
+    /**
+     * Batch-loads `Text` for `SourcedFrom` chunk targets as the current user so provenance quotes
+     * inherit the exact read permissions of `MJ: Content Item Chunks`. Fails closed (empty map) on
+     * read error so unreadable source text is never revealed.
+     */
+    private async loadReadableProvenanceChunkTexts(
+        rv: RunView,
+        edges: readonly MJGraphEdgeEntity[],
+        user: IMetadataProvider['CurrentUser'],
+    ): Promise<Map<string, string>> {
+        const textsByID = new Map<string, string>();
+        const chunkIDs = new Set<string>();
+        for (const e of edges) {
+            if ((e.EdgeType || '') !== 'SourcedFrom') continue;
+            const targetEntity = (e.TargetEntity || 'MJ: Content Item Chunks').trim().toLowerCase();
+            if (targetEntity !== 'mj: content item chunks') continue;
+            if (this.isValidUUID(e.TargetRecordID)) {
+                chunkIDs.add(NormalizeUUID(e.TargetRecordID));
+            }
+        }
+        if (chunkIDs.size === 0) {
+            return textsByID;
+        }
+        try {
+            const inList = Array.from(chunkIDs)
+                .map((id) => `'${EscapeSQLString(id)}'`)
+                .join(',');
+            const res = await rv.RunView<{ ID: string; Text: string | null }>(
+                {
+                    EntityName: 'MJ: Content Item Chunks',
+                    ExtraFilter: `[ID] IN (${inList})`,
+                    Fields: ['ID', 'Text'],
+                    ResultType: 'simple',
+                    IgnoreMaxRows: true,
+                },
+                user,
+            );
+            if (res.Success && Array.isArray(res.Results)) {
+                for (const row of res.Results) {
+                    if (typeof row.ID === 'string' && typeof row.Text === 'string' && row.Text.length > 0) {
+                        textsByID.set(NormalizeUUID(row.ID), row.Text);
+                    }
+                }
+            }
+        } catch {
+            // Fail closed: unreadable or errored chunks simply show neutral chunk ID + confidence.
+        }
+        return textsByID;
     }
 
     // ================================================================

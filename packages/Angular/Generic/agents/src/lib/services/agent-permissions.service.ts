@@ -3,6 +3,12 @@ import { IMetadataProvider, Metadata, RoleInfo, RunView } from '@memberjunction/
 import { MJAIAgentPermissionEntity, MJUserEntity } from '@memberjunction/core-entities';
 import { IndexByUUID, UUIDsEqual } from '@memberjunction/global';
 import { MJAIAgentEntityExtended } from '@memberjunction/ai-core-plus';
+import {
+    AgentAccessNode,
+    AncestorRunGate,
+    IsDerivedAgent,
+    SummarizeAncestorRunGate,
+} from '../components/agent-access-summary.model';
 
 /**
  * Enriched permission row for display in the permissions panel.
@@ -19,10 +25,12 @@ export interface PermissionRow {
     CanRun: boolean;
     CanEdit: boolean;
     CanDelete: boolean;
+    CanInstantiate: boolean;
     EffectiveCanView: boolean;
     EffectiveCanRun: boolean;
     EffectiveCanEdit: boolean;
     EffectiveCanDelete: boolean;
+    EffectiveCanInstantiate: boolean;
     Comments: string | null;
     /** The underlying entity object for save/delete operations */
     Entity: MJAIAgentPermissionEntity;
@@ -58,6 +66,8 @@ export class AgentPermissionsService {
     /**
      * Load all data needed for the permissions panel.
      * Fetches permissions, users, and roles in parallel.
+     * @throws When the agent's permission rows cannot be read — an empty list would otherwise be
+     *   indistinguishable from "no rows", which the panel presents as an access level.
      */
     public async LoadAll(agentId: string): Promise<PermissionRow[]> {
         const [perms] = await Promise.all([
@@ -71,6 +81,7 @@ export class AgentPermissionsService {
 
     /**
      * Reload just the permissions for the given agent.
+     * @throws When the agent's permission rows cannot be read.
      */
     public async RefreshPermissions(agentId: string): Promise<PermissionRow[]> {
         this.permissions = await this.loadPermissions(agentId);
@@ -89,7 +100,8 @@ export class AgentPermissionsService {
         canEdit: boolean,
         canDelete: boolean,
         comments: string | null,
-        existingEntity?: MJAIAgentPermissionEntity
+        existingEntity?: MJAIAgentPermissionEntity,
+        canInstantiate: boolean = false
     ): Promise<boolean> {
         const md = this.Provider;
         const entity = existingEntity ||
@@ -102,9 +114,18 @@ export class AgentPermissionsService {
         entity.CanRun = canRun;
         entity.CanEdit = canEdit;
         entity.CanDelete = canDelete;
+        entity.CanInstantiate = canInstantiate;
         entity.Comments = comments;
 
         return entity.Save();
+    }
+
+    /**
+     * Finds the built-in `'UI'` role in metadata (case-insensitive) for the public-root
+     * lockdown baseline safeguard.
+     */
+    public FindUIRole(): RoleInfo | null {
+        return this.roles.find(r => (r.Name ?? '').trim().toLowerCase() === 'ui') ?? null;
     }
 
     /**
@@ -127,6 +148,30 @@ export class AgentPermissionsService {
         return loaded ? userEntity.Name : 'Unknown';
     }
 
+    /**
+     * Summarizes how the agent's `BaseAgentID` ancestors limit who can run it. Never throws: a failed
+     * read reports `unknown` rather than implying the ancestors impose nothing.
+     */
+    public async LoadAncestorRunGate(agent: AgentAccessNode & { BaseAgentIDPath?: string | null }): Promise<AncestorRunGate> {
+        if (!IsDerivedAgent(agent)) {
+            return { Kind: 'none' };
+        }
+        try {
+            const idList = ancestorIdsOf(agent).map((id) => `'${id}'`).join(',');
+            const rv = RunView.FromMetadataProvider(this.Provider);
+            const [ancestors, permissions] = await Promise.all([
+                rv.RunView<AgentAccessNode>({ EntityName: 'MJ: AI Agents', ExtraFilter: `ID IN (${idList})`, Fields: ['ID', 'Name', 'BaseAgentID'], ResultType: 'simple' }),
+                rv.RunView<Pick<MJAIAgentPermissionEntity, 'AgentID'>>({ EntityName: 'MJ: AI Agent Permissions', ExtraFilter: `AgentID IN (${idList})`, Fields: ['AgentID'], ResultType: 'simple' }),
+            ]);
+            if (!ancestors.Success || !permissions.Success) {
+                return { Kind: 'unknown' };
+            }
+            return SummarizeAncestorRunGate(agent, ancestors.Results, permissions.Results.map((p) => p.AgentID));
+        } catch {
+            return { Kind: 'unknown' };
+        }
+    }
+
     private async loadPermissions(agentId: string): Promise<MJAIAgentPermissionEntity[]> {
         const rv = RunView.FromMetadataProvider(this.Provider);
         const result = await rv.RunView<MJAIAgentPermissionEntity>({
@@ -134,7 +179,10 @@ export class AgentPermissionsService {
             ExtraFilter: `AgentID='${agentId}'`,
             ResultType: 'entity_object'
         });
-        return result.Success ? (result.Results || []) : [];
+        if (!result.Success) {
+            throw new Error(`Could not load this agent's permissions: ${result.ErrorMessage || 'the request failed'}`);
+        }
+        return result.Results || [];
     }
 
     private async loadUsers(): Promise<void> {
@@ -168,7 +216,8 @@ export class AgentPermissionsService {
             const effectiveCanDelete = p.CanDelete || false;
             const effectiveCanEdit = effectiveCanDelete || (p.CanEdit || false);
             const effectiveCanRun = effectiveCanEdit || (p.CanRun || false);
-            const effectiveCanView = effectiveCanRun || (p.CanView || false);
+            const effectiveCanInstantiate = effectiveCanEdit || (p.CanInstantiate || false);
+            const effectiveCanView = effectiveCanRun || effectiveCanInstantiate || (p.CanView || false);
 
             return {
                 ID: p.ID,
@@ -181,13 +230,28 @@ export class AgentPermissionsService {
                 CanRun: p.CanRun || false,
                 CanEdit: p.CanEdit || false,
                 CanDelete: p.CanDelete || false,
+                CanInstantiate: p.CanInstantiate || false,
                 EffectiveCanView: effectiveCanView,
                 EffectiveCanRun: effectiveCanRun,
                 EffectiveCanEdit: effectiveCanEdit,
                 EffectiveCanDelete: effectiveCanDelete,
+                EffectiveCanInstantiate: effectiveCanInstantiate,
                 Comments: p.Comments || null,
                 Entity: p
             };
         });
     }
+}
+
+/**
+ * Every ancestor ID of a derived agent: the IDs on its `BaseAgentIDPath` (root first, self last)
+ * plus its direct `BaseAgentID`, so a missing path still yields the parent.
+ */
+function ancestorIdsOf(agent: AgentAccessNode & { BaseAgentIDPath?: string | null }): string[] {
+    const fromPath = (agent.BaseAgentIDPath ?? '')
+        .split('/')
+        .map((id) => id.trim())
+        .filter((id) => id.length > 0 && !UUIDsEqual(id, agent.ID));
+    const ids = agent.BaseAgentID ? [...fromPath, agent.BaseAgentID] : fromPath;
+    return [...new Set(ids.map((id) => id.toLowerCase()))];
 }

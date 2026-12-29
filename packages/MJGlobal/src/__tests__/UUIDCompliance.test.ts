@@ -71,7 +71,8 @@ const KNOWN_EXCEPTIONS: Record<string, string[]> = {
     'TestingFramework/integration-test-suite/src/checks/entity-writes.checks.ts': ['EW6 deliberately compares UUID CASE (flips it, then asserts the flip differs) to prove the case-insensitive FK round-trip — using UUIDsEqual there would defeat the check'],
     // Add file paths (relative to packages/) and the reason they're excepted
     // Example: 'SomePackage/src/file.ts': ['Uses numeric IDs, not UUIDs'],
-    'Angular/Explorer/dashboards/src/Integration/components/mapping-workspace/mapping-workspace.component.ts': ['LocalID is a local string identifier (e.g. "pending-1"), not a UUID'],
+    'Angular/Explorer/dashboards/src/Integration/components/shared/integration-toast-host.component.ts': ['Toast IDs are local sequential counter strings (int-toast-N), not UUIDs'],
+    'Angular/Explorer/dashboards/src/Integration/services/integration-feedback.service.ts': ['Toast IDs are local sequential counter strings (int-toast-N), not UUIDs'],
 };
 
 /** Normalize a path to forward slashes so EXCLUDE_PATTERNS and KNOWN_EXCEPTIONS lookups
@@ -288,12 +289,10 @@ export function FindNestedUUIDScans(fileName: string, text: string): number[] {
 const NESTED_SCAN_BASELINE: Record<string, number> = {
     'AI/AgentManager/core/src/agent-spec-sync.ts': 6,
     'AI/Agents/src/SkillImportExportService.ts': 1,
-    'AI/Agents/src/base-agent.ts': 24,
     'AI/Agents/src/decision-discovery.ts': 1,
     'AI/Agents/src/memory-note-gate.ts': 1,
     'AI/Agents/src/realtime/realtime-client-session-service.ts': 1,
     'AI/BaseAIEngine/src/AIAgentPermissionHelper.ts': 1,
-    'AI/BaseAIEngine/src/AISkillPermissionHelper.ts': 1,
     'AI/BaseAIEngine/src/BaseAIEngine.ts': 6,
     'AI/CorePlus/src/conversation-routing-decision.ts': 1,
     'AI/CorePlus/src/task-graph/flow-graph-compiler.ts': 1,
@@ -308,7 +307,6 @@ const NESTED_SCAN_BASELINE: Record<string, number> = {
     'Actions/Engine/src/entity-actions/EntityActionInvocationTypes.ts': 2,
     'Angular/Explorer/core-entity-forms/src/lib/custom/AIAgentSessions/ai-agent-session-form.component.ts': 1,
     'Angular/Explorer/core-entity-forms/src/lib/custom/AIAgents/add-action-dialog.component.ts': 1,
-    'Angular/Explorer/core-entity-forms/src/lib/custom/AIAgents/ai-agent-form.component.ts': 5,
     'Angular/Explorer/core-entity-forms/src/lib/custom/AIAgents/create-sub-agent-dialog.component.ts': 2,
     'Angular/Explorer/core-entity-forms/src/lib/custom/AIPrompts/ai-prompt-form.component.ts': 1,
     'Angular/Explorer/core-entity-forms/src/lib/custom/Rubrics/rubric-form.component.ts': 1,
@@ -323,7 +321,6 @@ const NESTED_SCAN_BASELINE: Record<string, number> = {
     'Angular/Explorer/dashboards/src/Credentials/components/credentials-overview-resource.component.ts': 2,
     'Angular/Explorer/dashboards/src/DashboardBrowser/dashboard-library-filter.ts': 1,
     'Angular/Explorer/dashboards/src/DataExplorer/services/explorer-state.service.ts': 5,
-    'Angular/Explorer/dashboards/src/Integration/components/pipelines/pipelines.component.ts': 1,
     'Angular/Explorer/dashboards/src/Lists/components/lists-operations-resource.component.ts': 1,
     'Angular/Explorer/dashboards/src/MCP/mcp-dashboard.component.ts': 6,
     'Angular/Explorer/dashboards/src/QueryBrowser/query-browser-resource.component.ts': 1,
@@ -337,7 +334,6 @@ const NESTED_SCAN_BASELINE: Record<string, number> = {
     'Angular/Explorer/explorer-core/src/lib/resource-wrappers/dashboard-tab-agent.ts': 1,
     'Angular/Explorer/explorer-core/src/lib/user-profile/user-profile.component.ts': 1,
     'Angular/Explorer/explorer-settings/src/lib/application-settings/application-settings.component.ts': 1,
-    'Angular/Explorer/explorer-settings/src/lib/entity-permissions/permission-dialog/permission-dialog.component.ts': 1,
     'Angular/Explorer/explorer-settings/src/lib/notification-preferences/notification-preferences.component.ts': 1,
     'Angular/Explorer/explorer-settings/src/lib/user-app-config/user-app-config-content.component.ts': 1,
     'Angular/Explorer/shared/src/lib/dashboard-favorites.ts': 1,
@@ -354,7 +350,6 @@ const NESTED_SCAN_BASELINE: Record<string, number> = {
     'Angular/Generic/dashboard-viewer/src/lib/dashboard-card/dashboard-card.helpers.ts': 1,
     'Angular/Generic/entity-communication/src/lib/preview.component.ts': 1,
     'Angular/Generic/entity-viewer/src/lib/entity-data-grid/entity-data-grid.component.ts': 2,
-    'Angular/Generic/file-storage/src/lib/admin/storage-admin-dialog.component.ts': 1,
     'Angular/Generic/file-storage/src/lib/record-attachments/record-attachments.component.ts': 3,
     'Angular/Generic/flow-editor/src/lib/agent-editor/flow-agent-editor.component.ts': 2,
     'Angular/Generic/flow-editor/src/lib/agent-editor/flow-run-check.ts': 1,
@@ -377,7 +372,6 @@ const NESTED_SCAN_BASELINE: Record<string, number> = {
     'GenericDatabaseProvider/src/GenericDatabaseProvider.ts': 2,
     'MJCore/src/generic/baseEngine.ts': 1,
     'MJCore/src/generic/entityInfo.ts': 2,
-    'MJCore/src/generic/providerBase.ts': 3,
     'MJCore/src/generic/securityInfo.ts': 1,
     'MJCoreEntities/src/custom/MJQueryEntityExtended.ts': 3,
     'MJCoreEntities/src/custom/PermissionProviders/AIAgentPermissionProvider.ts': 1,

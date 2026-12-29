@@ -134,11 +134,13 @@ export class ChiefOfStaffOverviewComponent extends BaseChiefOfStaffPage {
         } else {
             this.SelectedScopeAgentID = agentId;
         }
+        this.UpdateQueryParams({ agent: this.SelectedScopeAgentID ?? null });
         this.cdr.markForCheck();
     }
 
     public ClearScopeFilter(): void {
         this.SelectedScopeAgentID = null;
+        this.UpdateQueryParams({ agent: null });
         this.cdr.markForCheck();
     }
 
@@ -182,7 +184,24 @@ export class ChiefOfStaffOverviewComponent extends BaseChiefOfStaffPage {
         ) {
             this.SelectedScopeAgentID = null;
         }
+        const agentParam = this.GetQueryParams()['agent']?.trim();
+        if (agentParam) {
+            const match = this.AvailableAgents.find(a => UUIDsEqual(a.ID, agentParam) || a.Name.toLowerCase() === agentParam.toLowerCase());
+            if (match) this.SelectedScopeAgentID = match.ID;
+        }
         void this.loadChannelSummary();
+    }
+
+    protected override OnQueryParamsChanged(params: Record<string, string>, source: 'popstate' | 'deeplink'): void {
+        super.OnQueryParamsChanged(params, source);
+        const agentParam = params['agent']?.trim();
+        if (agentParam) {
+            const match = this.AvailableAgents.find(a => UUIDsEqual(a.ID, agentParam) || a.Name.toLowerCase() === agentParam.toLowerCase());
+            this.SelectedScopeAgentID = match?.ID ?? agentParam;
+        } else if ('agent' in params && !params['agent']) {
+            this.SelectedScopeAgentID = null;
+        }
+        this.cdr.markForCheck();
     }
 
     private async loadChannelSummary(): Promise<void> {

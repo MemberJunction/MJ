@@ -1,0 +1,215 @@
+@if (Open) {
+  <section class="tpd-shell" role="dialog" aria-label="Promote Run to MJ Test">
+    <header class="tpd-header">
+      <div class="tpd-heading">
+        <div class="tpd-title-row">
+          <i class="fa-solid fa-arrow-up-from-bracket tpd-title-icon" aria-hidden="true"></i>
+          <h3 class="tpd-title">Promote Run to MJ: Test</h3>
+          <span class="tpd-origin-chip">{{ Origin }}</span>
+          @if (Preview) {
+            <span
+              class="tpd-pii-badge"
+              [class.tpd-pii-clean]="IsPiiVerifiedClean"
+              [class.tpd-pii-dirty]="!IsPiiVerifiedClean"
+              data-testid="pii-scrub-badge"
+            >
+              @if (IsPiiVerifiedClean) {
+                <i class="fa-solid fa-shield-check" aria-hidden="true"></i>
+                PII Verified Clean ({{ TotalRedactedHits }} redacted)
+              } @else {
+                <i class="fa-solid fa-shield-xmark" aria-hidden="true"></i>
+                PII Check Failed
+              }
+            </span>
+          }
+        </div>
+        <p class="tpd-subtitle">
+          Write-free preview runs strict schema validation and deterministic PII scrubbing before saving.
+          @if (PrefsStatusLabel) {
+            <span class="tpd-prefs-note">{{ PrefsStatusLabel }}</span>
+          }
+        </p>
+      </div>
+      <div class="tpd-header-actions">
+        <button mjButton variant="outline" size="sm" [disabled]="IsLoadingPreview" (click)="LoadPreview()">
+          <i class="fa-solid fa-rotate" aria-hidden="true"></i>
+          Refresh Preview
+        </button>
+      </div>
+    </header>
+
+    @if (ErrorMessage) {
+      <mj-alert variant="error">{{ ErrorMessage }}</mj-alert>
+    }
+
+    @if (IsLoadingPreview) {
+      <div class="tpd-state" data-testid="preview-loading">
+        <i class="fa-solid fa-spinner fa-spin tpd-spinner" aria-hidden="true"></i>
+        <span>Building write-free preview &amp; verifying PII redaction…</span>
+      </div>
+    } @else if (!Preview) {
+      <mj-empty-state
+        icon="fa-solid fa-flask"
+        title="No promotion preview yet"
+        message="Provide a recorded run or Run Tape and refresh to inspect the scrubbed MJ: Tests draft."
+      ></mj-empty-state>
+    } @else {
+      @if (Preview.IsDuplicate) {
+        <mj-alert variant="warning" data-testid="duplicate-alert">
+          Duplicate detected: existing test <strong>{{ Preview.ExistingTestId }}</strong> already matches this
+          source digest / idempotency key.
+          @if (SelectedSuiteId && !Preview.ExistingSuiteTestId) {
+            Confirming attaches the existing test to the selected suite without creating a duplicate test.
+          } @else {
+            Confirming returns the existing record without creating a duplicate.
+          }
+        </mj-alert>
+      }
+
+      @if (Preview.Issues.length > 0) {
+        <div class="tpd-issues" data-testid="validation-issues">
+          @for (issue of Preview.Issues; track issue.Code + ':' + issue.Field) {
+            <div class="tpd-issue" [class.tpd-issue-error]="issue.Severity === 'error'">
+              <span class="tpd-issue-code">{{ issue.Code }}</span>
+              <span class="tpd-issue-field">{{ issue.Field }}</span>
+              <span class="tpd-issue-msg">{{ issue.Message }}</span>
+            </div>
+          }
+        </div>
+      }
+
+      @if (Preview.Draft) {
+        <div class="tpd-form-grid">
+          <label class="tpd-field tpd-field-wide">
+            <span class="tpd-label">Test Name</span>
+            <input
+              type="text"
+              class="tpd-input"
+              [(ngModel)]="DraftName"
+              data-testid="draft-name-input"
+              placeholder="Regression test name"
+            />
+          </label>
+
+          <label class="tpd-field tpd-field-wide">
+            <span class="tpd-label">Description</span>
+            <textarea
+              class="tpd-textarea"
+              rows="2"
+              [(ngModel)]="DraftDescription"
+              data-testid="draft-description-input"
+            ></textarea>
+          </label>
+
+          <label class="tpd-field">
+            <span class="tpd-label">Status</span>
+            <select
+              class="tpd-select"
+              [ngModel]="SelectedStatus"
+              (ngModelChange)="OnStatusChange($event)"
+              data-testid="status-select"
+            >
+              @for (status of StatusOptions; track status) {
+                <option [value]="status">{{ status }}</option>
+              }
+            </select>
+          </label>
+
+          <label class="tpd-field">
+            <span class="tpd-label">Target Test Suite</span>
+            <select class="tpd-select" [(ngModel)]="SelectedSuiteId" data-testid="suite-select">
+              <option value="">No suite (save standalone)</option>
+              @for (suite of Suites; track suite.ID) {
+                <option [value]="suite.ID">{{ suite.Name }}</option>
+              }
+            </select>
+          </label>
+
+          @if (SelectedSuiteId) {
+            <label class="tpd-field">
+              <span class="tpd-label">Cohort</span>
+              <select
+                class="tpd-select"
+                [ngModel]="SelectedCohort"
+                (ngModelChange)="OnCohortChange($event)"
+                data-testid="cohort-select"
+              >
+                @for (cohort of CohortOptions; track cohort) {
+                  <option [value]="cohort">{{ cohort }}</option>
+                }
+              </select>
+            </label>
+
+            <label class="tpd-field">
+              <span class="tpd-label">Weight</span>
+              <input
+                type="number"
+                class="tpd-input"
+                min="0.1"
+                step="0.1"
+                [(ngModel)]="SelectedWeight"
+                data-testid="weight-input"
+              />
+            </label>
+
+            <div class="tpd-checkbox-row tpd-field-wide">
+              <label class="tpd-checkbox">
+                <input
+                  type="checkbox"
+                  [ngModel]="SelectedIsGate"
+                  (ngModelChange)="OnIsGateChange($event)"
+                />
+                <span>Blocking Gate</span>
+              </label>
+              <label class="tpd-checkbox">
+                <input type="checkbox" [(ngModel)]="SelectedIsAdvisory" />
+                <span>Advisory Only</span>
+              </label>
+            </div>
+          }
+
+          <label class="tpd-field tpd-field-wide">
+            <span class="tpd-label">Tags (comma-separated)</span>
+            <input type="text" class="tpd-input" [(ngModel)]="DraftTagsText" data-testid="draft-tags-input" />
+          </label>
+        </div>
+
+        <div class="tpd-provenance">
+          <div class="tpd-meta-item">
+            <span class="tpd-meta-label">Source Digest</span>
+            <code class="tpd-code">{{ Preview.Draft.SourceDigestSha256 }}</code>
+          </div>
+          <div class="tpd-meta-item">
+            <span class="tpd-meta-label">Redaction Profile</span>
+            <code class="tpd-code">{{ Preview.Draft.Redaction.ProfileId }}</code>
+          </div>
+          @if (Preview.Draft.Redaction.FlsRedactedFields.length > 0) {
+            <div class="tpd-meta-item">
+              <span class="tpd-meta-label">FLS Omitted Fields</span>
+              <span>{{ Preview.Draft.Redaction.FlsRedactedFields.join(', ') }}</span>
+            </div>
+          }
+        </div>
+      }
+    }
+
+    <footer class="tpd-footer">
+      <button
+        mjButton
+        variant="primary"
+        [disabled]="!CanConfirm"
+        (click)="ConfirmPromotion()"
+        data-testid="confirm-promote-btn"
+      >
+        @if (IsApplying) {
+          <i class="fa-solid fa-spinner fa-spin" aria-hidden="true"></i>
+          Promoting…
+        } @else {
+          <i class="fa-solid fa-check" aria-hidden="true"></i>
+          Confirm Promote
+        }
+      </button>
+      <button mjButton variant="outline" (click)="Cancel()" data-testid="cancel-btn">Cancel</button>
+    </footer>
+  </section>
+}

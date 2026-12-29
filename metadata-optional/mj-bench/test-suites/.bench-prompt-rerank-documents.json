@@ -1,0 +1,91 @@
+{
+  "fields": {
+    "Name": "MJ Bench — Rerank Documents",
+    "Description": "Canonical MJ Bench v1.0 suite for Rerank Documents (Standalone General-Purpose MJ Prompts, targetId: prompt-rerank-documents).",
+    "Status": "Active",
+    "Configuration": {
+      "schemaVersion": 1,
+      "mjBenchTargetId": "prompt-rerank-documents",
+      "mjBenchVersion": "1.0.0",
+      "execution": {
+        "defaultTrials": 2,
+        "maxConcurrency": 2,
+        "failFast": false,
+        "budgetCapUSD": 0.4
+      },
+      "gate": {
+        "minPassRate": 0.75,
+        "minPassAtK": {
+          "1": 0.5,
+          "2": 0.75
+        },
+        "maxMeanLatencyMS": 75000,
+        "maxCostPerRunUSD": 0.08,
+        "requireZeroGateFailures": true
+      },
+      "evalArchitect": {
+        "enabled": true,
+        "cadence": "manual",
+        "sourceRetentionDays": 30,
+        "targetCoverage": {
+          "goldenRatio": 0.5,
+          "regressionRatio": 0.3,
+          "adversarialRatio": 0.2
+        }
+      }
+    }
+  },
+  "primaryKey": {
+    "ID": "3A6CD3A9-7F68-4EE9-B9A9-3810C1F69AB0"
+  },
+  "relatedEntities": {
+    "MJ: Test Suite Tests": [
+      {
+        "fields": {
+          "SuiteID": "@parent:ID",
+          "TestID": "@lookup:MJ: Tests.Name=MJ Bench — Rerank Documents — 01 Greeting Context",
+          "Sequence": 1,
+          "Status": "Active",
+          "Configuration": {
+            "schemaVersion": 1,
+            "weight": 1,
+            "isGate": true,
+            "isAdvisory": false,
+            "cohort": "Active",
+            "tags": [
+              "mj-bench",
+              "mj-bench:prompt-rerank-documents",
+              "pillar-4"
+            ]
+          }
+        },
+        "primaryKey": {
+          "ID": "80BC15E9-FED5-4C2D-B4E9-F2DB73949DD6"
+        }
+      },
+      {
+        "fields": {
+          "SuiteID": "@parent:ID",
+          "TestID": "@lookup:MJ: Tests.Name=MJ Bench — Rerank Documents — 02 Technical Relevance",
+          "Sequence": 2,
+          "Status": "Active",
+          "Configuration": {
+            "schemaVersion": 1,
+            "weight": 1,
+            "isGate": true,
+            "isAdvisory": false,
+            "cohort": "Active",
+            "tags": [
+              "mj-bench",
+              "mj-bench:prompt-rerank-documents",
+              "pillar-4"
+            ]
+          }
+        },
+        "primaryKey": {
+          "ID": "1C173636-9097-4106-BFD0-2F2B3A00EEA8"
+        }
+      }
+    ]
+  }
+}

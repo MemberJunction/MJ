@@ -45,8 +45,12 @@ describe('resolveSettleExit', () => {
         expect(ResolveSettleExit(signals({ hashStable: true, elapsedMs: 600, floorMs: 500 }))).toBe('stable');
     });
 
-    it('beacon present wins over everything (even while busy/unstable)', () => {
-        expect(ResolveSettleExit(signals({ beaconDeclared: true, beaconPresent: true, busy: true, hashStable: false }))).toBe('beacon-ready');
+    it('beacon present wins over an unstable frame', () => {
+        expect(ResolveSettleExit(signals({ beaconDeclared: true, beaconPresent: true, busy: false, hashStable: false }))).toBe('beacon-ready');
+    });
+
+    it('beacon present does not end the settle while a busy marker is visible', () => {
+        expect(ResolveSettleExit(signals({ beaconDeclared: true, beaconPresent: true, busy: true, hashStable: true }))).toBeNull();
     });
 
     it('a declared-but-absent beacon does not short-circuit; falls through to heuristics', () => {

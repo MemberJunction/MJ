@@ -48,6 +48,19 @@ const DEFAULT_LIVENESS_HEARTBEAT_THROTTLE_MS = 1000;
 const DEFAULT_RECENT_OUTPUT_BUFFER_SIZE = 20;
 const MAX_RECENT_LINE_LENGTH = 300;
 
+/**
+ * Largest prompt (UTF-8 bytes) an adapter may still pass inline on argv. Above this, adapters deliver
+ * the prompt on stdin instead. Comfortably below Linux `MAX_ARG_STRLEN` (128 KiB per argument) and
+ * macOS `ARG_MAX` (1 MiB for argv + environment), so a large slice diff can never fail the launch with
+ * `spawn E2BIG`.
+ */
+export const HARNESS_INLINE_PROMPT_ARG_MAX_BYTES = 64 * 1024;
+
+/** True when `text` is too large to pass safely as a single argv element. */
+export function ExceedsInlinePromptArgLimit(text: string): boolean {
+    return Buffer.byteLength(text, 'utf8') > HARNESS_INLINE_PROMPT_ARG_MAX_BYTES;
+}
+
 export abstract class BaseCliHarnessAdapter extends BaseHarnessAdapter {
     protected config: HarnessSessionConfig | null = null;
     protected sessionId: string | undefined = undefined;
@@ -68,6 +81,15 @@ export abstract class BaseCliHarnessAdapter extends BaseHarnessAdapter {
      * @param isFirstTurn Lets a subclass choose between "start" and "resume" argument forms.
      */
     protected abstract BuildTurnArgs(input: string, isFirstTurn: boolean): string[];
+
+    /**
+     * Payload written to the turn process's stdin (which is then closed), or `null` to leave stdin
+     * untouched. Adapters return the prompt here instead of putting it on argv so large inputs never
+     * exceed the OS argument-size limit. Called after {@link BuildTurnArgs} for the same turn.
+     */
+    protected BuildTurnStdin(_input: string, _isFirstTurn: boolean): string | null {
+        return null;
+    }
 
     /**
      * Interprets one line of the harness's JSON stream.
@@ -180,16 +202,24 @@ export abstract class BaseCliHarnessAdapter extends BaseHarnessAdapter {
         })().catch(() => undefined);
 
         let sawTerminal = false;
+        let pendingTurnComplete: HarnessTurnEvent | null = null;
         const pumpStdout = (async () => {
             try {
                 for await (const event of this.readEvents(proc)) {
                     if (consumerClosed) {
                         break;
                     }
-                    if (event.Type === 'turn-complete' || event.Type === 'session-error') {
+                    this.lastActivityEmitAt = Date.now();
+                    if (event.Type === 'turn-complete') {
+                        // Hold `turn-complete` until the subprocess exit status is reconciled so a
+                        // crashed process or truncated remote transport stream cannot report success.
+                        sawTerminal = true;
+                        pendingTurnComplete = event;
+                        continue;
+                    }
+                    if (event.Type === 'session-error') {
                         sawTerminal = true;
                     }
-                    this.lastActivityEmitAt = Date.now();
                     enqueue(event);
                 }
             } catch (err) {
@@ -219,10 +249,24 @@ export abstract class BaseCliHarnessAdapter extends BaseHarnessAdapter {
                 throw stdoutError;
             }
 
-            // Exactly one terminal event per turn is the contract the accumulation loop relies on.
-            // A clean stream that never produced one means the harness exited without answering --
-            // surface it rather than letting the caller wait on a turn that already ended.
-            if (!sawTerminal) {
+            if (pendingTurnComplete !== null) {
+                const exit = await proc.ExitCode;
+                await drainStderr;
+                if (exit === 0) {
+                    yield pendingTurnComplete;
+                } else {
+                    const detail = stderrChunks.join('\n').trim();
+                    yield {
+                        Type: 'session-error',
+                        Error:
+                            `${this.ExecutablePath} exited abnormally (code ${exit}) after emitting a turn result` +
+                            (detail ? `: ${detail.slice(0, 2000)}` : ''),
+                    };
+                }
+            } else if (!sawTerminal) {
+                // Exactly one terminal event per turn is the contract the accumulation loop relies on.
+                // A clean stream that never produced one means the harness exited without answering --
+                // surface it rather than letting the caller wait on a turn that already ended.
                 const exit = await proc.ExitCode;
                 await drainStderr;
                 const detail = stderrChunks.join('\n').trim();
@@ -270,13 +314,37 @@ export abstract class BaseCliHarnessAdapter extends BaseHarnessAdapter {
         if (config.AuthMode === 'cli-login') {
             StripHarnessApiKeyEnvironment(env);
         }
-        return config.Executor.Run({
+        const args = this.BuildTurnArgs(input, isFirstTurn);
+        const stdinPayload = this.BuildTurnStdin(input, isFirstTurn);
+        const proc = config.Executor.Run({
             Command: this.ExecutablePath,
-            Args: this.BuildTurnArgs(input, isFirstTurn),
+            Args: args,
             Environment: env,
             WorkingDirectory: config.WorkspacePath,
             CancellationToken: config.CancellationToken,
         });
+        this.deliverTurnStdin(proc, stdinPayload);
+        return proc;
+    }
+
+    /**
+     * Writes the turn's stdin payload and closes stdin. Throws when the executor offers no stdin
+     * stream, so the turn fails with a clear `Failed to launch` session-error instead of silently
+     * running the harness without its prompt.
+     */
+    protected deliverTurnStdin(proc: HarnessProcess, payload: string | null): void {
+        if (payload === null) {
+            return;
+        }
+        if (!proc.Stdin) {
+            proc.Kill();
+            throw new Error(
+                `${this.ExecutablePath} expects its prompt on stdin, but the sandbox executor provided no stdin stream`,
+            );
+        }
+        // EPIPE (the process exited before reading) surfaces through the exit code / stderr path.
+        proc.Stdin.on('error', () => undefined);
+        proc.Stdin.end(payload);
     }
 
     /** Frames stdout into lines, parses each as JSON, and maps it through the subclass. */

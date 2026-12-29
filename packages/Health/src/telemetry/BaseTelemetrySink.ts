@@ -37,6 +37,8 @@ export interface SinkExecutionContext {
   InstallId: string;
   /** `sha256=<hex>` — the computed `x-mj-signature` header value for the package. */
   SignatureHeader?: string;
+  /** The signing key, hex. Set only until the receiver has accepted the key of a self-hosted install. */
+  KeyRegistrationHex?: string;
 }
 
 /** Outbound HTTP request parameters for telemetry sinks. */
@@ -58,7 +60,10 @@ export interface TelemetryHttpResponse {
 /** Injectable, strongly-typed HTTP transport function. */
 export type TelemetryHttpTransport = (request: TelemetryHttpRequest) => Promise<TelemetryHttpResponse>;
 
-/** Default fetch-backed implementation of {@link TelemetryHttpTransport}. */
+/**
+ * Default fetch-backed implementation of {@link TelemetryHttpTransport}.
+ * It does not follow redirects: a 3xx response is returned as its status.
+ */
 export const DefaultTelemetryHttpTransport: TelemetryHttpTransport = async (request: TelemetryHttpRequest): Promise<TelemetryHttpResponse> => {
   const controller = typeof AbortController !== 'undefined' && request.TimeoutMs ? new AbortController() : undefined;
   const timer = controller && request.TimeoutMs ? setTimeout(() => controller.abort(), request.TimeoutMs) : undefined;
@@ -67,6 +72,7 @@ export const DefaultTelemetryHttpTransport: TelemetryHttpTransport = async (requ
       method: request.Method,
       headers: request.Headers,
       body: request.Body,
+      redirect: 'manual',
       signal: controller?.signal,
     });
     const bodyText = await res.text();

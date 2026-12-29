@@ -3,9 +3,7 @@ Don't say "You're absolutely right" each time I correct you. Mix it up, that's s
 
 # MemberJunction Development Guide
 
-<!-- Deliberately small (~200 lines): longer files eat context and reduce adherence. Detailed guidance
-     lives in path-scoped rules, nested CLAUDE.md files, and skills — see the routing table below.
-     `npm run check:claude-md` enforces the budget, parity with AGENTS.md, and link health. -->
+<!-- Kept <18 KB; details live in .claude/rules/, nested CLAUDE.md, and skills. Checked by npm run check:claude-md. -->
 
 Everything below is either **unrecoverable if violated** (so it must survive `/compact`) or **true
 on every task regardless of what you're touching**. Everything else loads on demand — see
@@ -17,45 +15,28 @@ on every task regardless of what you're touching**. Everything else loads on dem
 
 ### 1. SAFE COMMITS & PR WORKFLOW
 - **PR & branch tasks**: When asked to create, fix, or update a PR/branch, commit and push your changes to that branch
+- **Changeset required**: Every PR touching `packages/`, migrations, or `metadata/` needs a `.changeset/<slug>.md` ([rules](.claude/rules/changesets.md)); run `npm run check:changeset`
 - **Shared checkouts**: When not asked for a PR or commit, ask before running `git commit`
 - **Stage explicitly**: Use `git add <file>` for your task's files — **NEVER `git add -A`/`.`** or commit unrelated WIP
 - **NEVER commit or push directly to `next` or `main`**
 
 ### 2. NO DESTRUCTIVE GIT OPERATIONS WITHOUT EXPLICIT APPROVAL
-- **NEVER run `git checkout -- <file>` or `git restore <file>`** to discard changes without the user explicitly approving — even in bypass/auto-approve permission mode
-- **NEVER run `git reset --hard`** without explicit approval
-- These commands destroy uncommitted work (staged and unstaged) and cannot be undone
-- If you need to undo YOUR changes to a file, use `git diff` to identify only your changes and reverse them with targeted `Edit` calls — this preserves the user's other in-progress work
-- **NEVER update title/description of merged PRs** without explicit approval each time
-- Always ask before modifying any historical git data
+- **NEVER run `git checkout -- <file>`, `git restore <file>`, or `git reset --hard`** without explicit user approval — even in bypass/auto-approve mode (destroys uncommitted work).
+- To undo YOUR changes to a file, inspect `git diff` and reverse them with targeted `Edit` calls, preserving other WIP.
+- **NEVER update title/description of merged PRs** or modify historical git data without explicit approval.
 
 ### 3. FEATURE BRANCHES MUST TRACK SAME-NAMED REMOTE BRANCHES
 
-**Why this matters**: if a feature branch tracks `origin/next` instead of `origin/<its-own-name>`, `git push` sends commits **directly to `next`**, bypassing PR review and potentially breaking the main branch for everyone.
+If a feature branch tracks `origin/next` instead of `origin/<its-own-name>`, `git push` writes **directly to `next`**, bypassing PR review.
 
 ```bash
-# ✅ CORRECT — create branch and push with upstream tracking to the same-named remote
-git checkout -b my-feature-branch
-git push -u origin my-feature-branch
-
-# ❌ WRONG — a branch created from next tracks origin/next by default. DANGEROUS.
-git checkout next
-git checkout -b my-feature-branch
+# ✅ CORRECT — tracks same-named remote
+git checkout -b my-feature-branch && git push -u origin my-feature-branch
+# ❌ WRONG — created from next, tracks origin/next by default
+git checkout next && git checkout -b my-feature-branch
 ```
 
-**Before every push**, verify tracking:
-```bash
-git branch -vv
-# * my-feature [origin/my-feature]  ✅ tracks same name
-# * my-feature [origin/next]        ❌ tracks next — fix before pushing
-```
-
-Fix incorrect tracking with:
-```bash
-git branch --set-upstream-to=origin/my-feature-branch my-feature-branch
-```
-
-**This is a non-negotiable safety requirement.**
+**Before every push**, verify `git branch -vv` shows `[origin/<same-name>]` (not `[origin/next]`). Fix with `git branch --set-upstream-to=origin/<branch> <branch>`. **Non-negotiable.**
 
 ### 4. START WORK ON A FEATURE BRANCH
 Before starting a new line of work, check the current branch. It must be (a) separate from the remote default branch and (b) named for the work being requested. If not, **ask first**, then cut and switch to one.
@@ -72,14 +53,15 @@ cd packages/PackageName && pnpm test
 ```
 If tests fail because of your change, **update them**. If they fail for other reasons, **fix them**. Never leave broken tests behind. Never assume tests still pass after changing signatures, names, return values, or behavior.
 
-**Integration tests** — the deterministic tier must be run headless and pass:
+**Integration tests** — local integration testing **ALWAYS** requires running **BOTH** suites headless (PR CI runs only the `$0` deterministic gate; local dev/agent runs must also exercise live LLM calls with MJAPI up and `AI_VENDOR_API_KEY__*` extracted into `.env` + `packages/MJAPI/.env` via script without reading/printing secret values):
 ```bash
 pnpm run test:integration    # = MJ_INTEGRATION_TEST=1 pnpm mj test suite "Integration Tests — Deterministic"
+MJ_INTEGRATION_TEST=1 RUN_AGENT_TESTS=1 pnpm mj test suite "Integration Tests — Live Model"
 pnpm mj test run "IT30 - Conversation Compaction (assembly layer)"   # single bundle while iterating
 ```
-Unit tests passing is **not sufficient** — the integration tier catches the seams between packages that unit tests mock away. Run it after migrations + CodeGen. Details, authoring rules, and the client-first transport doctrine: [`guides/INTEGRATION_TESTING_QUICKSTART.md`](guides/INTEGRATION_TESTING_QUICKSTART.md).
+Unit tests passing is **not sufficient** — integration tests catch package seams that unit tests mock away. Run after migrations + CodeGen. Details: [`guides/INTEGRATION_TESTING_QUICKSTART.md`](guides/INTEGRATION_TESTING_QUICKSTART.md).
 
-**Repo-wide gates**: `check:guards` (required) and `check:standards` (not required, so a red one merges and breaks `next`) must pass. A hook runs both before `git push` / `gh pr create`.
+**Repo-wide gates**: `check:guards` (required) and `check:standards` (not required, so a red one merges and breaks `next`) must pass. A hook runs both before `git push` / `gh pr create`. Touched a `@RegisterClass` or merged `next`: build, `mj:manifest`, commit.
 
 ---
 
@@ -113,7 +95,7 @@ After making code changes, **always compile the affected package** and fix all T
 
 **Migration folder**: the `migrations/v*/` folder must match **the major version in the migration's own filename** — `V…__v6.1.x__Name.sql` belongs in `migrations/v6/`, a `v5.x` file in `migrations/v5/`. Read the folder off the name you chose, never off a number written here. A misfiled migration still runs but strands its PostgreSQL counterpart (paired per folder: `migrations/vN` ↔ `migrations-pg/vN`).
 
-**PostgreSQL: a feature PR ships the T-SQL migration only.** Never hand-write a `migrations-pg/**` file, and never build a script that checks, generates, or gates PG parity — the build engineer transpiles at release time (`mj migrate convert`, `/pg-migrate-v2`). If conversion looks wrong, fix the converter. Details: [`migrations/CLAUDE.md`](migrations/CLAUDE.md).
+**PostgreSQL: a pull request that adds a migration MUST ship its PostgreSQL migration (`migrations-pg/vN/*.pg.sql`), produced and proven by the `pg-migrate-v2` skill** (deterministic `mj migrate convert --split --bake-codegen` conversion + fresh PostgreSQL apply & parity verification — never freehand translation or legacy `mj sql-convert`). Details: [`migrations/CLAUDE.md`](migrations/CLAUDE.md).
 
 **MJAPI routes go through `ApiRoute()`** from `@memberjunction/server` — never `app.use('/x')` or a hand-built `${publicUrl}/x`. The API isn't always at `/`: `MJAPI_BASE_PATH`, `GRAPHQL_ROOT_PATH` and `MJAPI_PUBLIC_URL` are independent, so never derive one from another. CI-gated. Rules: [`packages/MJAPI/CLAUDE.md`](packages/MJAPI/CLAUDE.md).
 
@@ -121,7 +103,7 @@ After making code changes, **always compile the affected package** and fix all T
 
 **Never stage or commit local host artifacts** — `mj.config.cjs`, `mj.config.json`, or generated host folders (`packages/GeneratedEntities/**`, `packages/MJAPI/src/generated/**`, `packages/MJExplorer/src/app/generated/**`) — they are per-machine.
 
-**Migration layout**: hand-written DDL → at least 50 blank lines → CodeGen comment block → appended CodeGen output. No ad-hoc metadata inserts/updates in migrations — metadata lives in `metadata/*.json` (`mj sync push`). Details: [`migrations/CLAUDE.md`](migrations/CLAUDE.md).
+**Migration layout & declarative metadata**: hand-written DDL → 50+ blank lines → CodeGen block. **Prefer `metadata/*.json`** (`mj sync push`, incl. `@lookup` PKs for updates) so git holds persistent "current state" and the release process emits the metadata migration; only seed rows in SQL migrations when that migration itself needs them (e.g. FKs). See [`migrations/CLAUDE.md`](migrations/CLAUDE.md), [`metadata/CLAUDE.md`](metadata/CLAUDE.md).
 
 ---
 
@@ -145,27 +127,28 @@ Guidance is **loaded on demand**, so it costs nothing until it's relevant. This 
 | Path | Scope |
 |---|---|
 | [`migrations/CLAUDE.md`](migrations/CLAUDE.md) | Migration authoring — naming, hardcoded UUIDs, system columns CodeGen owns, CHECK constraints, CodeGen handoff |
-| [`metadata/CLAUDE.md`](metadata/CLAUDE.md) | Metadata authoring — `@lookup`/`@file`/`@parent` refs, a `primaryKey` on every record (`uuidgen` or `@lookup`), metadata ships only as release migrations (no install-time metadata phase), seeding lookup tables, application metadata, polymorphic-FK `EntityIDFieldName`, `MJ: Entity Alternate Base Views` |
-| [`metadata/components/CLAUDE.md`](metadata/components/CLAUDE.md) | Interactive component authoring — component architecture rules, the `ProductRevenueMatrix` reference implementation |
+| [`metadata/CLAUDE.md`](metadata/CLAUDE.md) | Metadata authoring — `@lookup`/`@file`/`@parent` refs, a `primaryKey` on every record (`uuidgen` or `@lookup`), metadata ships only as release migrations, seeding lookup tables, application metadata, polymorphic-FK `EntityIDFieldName`, `MJ: Entity Alternate Base Views` |
+| [`metadata/components/CLAUDE.md`](metadata/components/CLAUDE.md) | Interactive component authoring — interactive components, `ProductRevenueMatrix` ref |
 | [`docker/CLAUDE.md`](docker/CLAUDE.md) | Docker workbench + MJAPI container configurations |
-| [`stats/CLAUDE.md`](stats/CLAUDE.md) | Repo LOC stats — generated files, do not hand-edit |
+| [`stats/CLAUDE.md`](stats/CLAUDE.md) | Repo LOC stats — generated, do not edit |
 | [`packages/Actions/CLAUDE.md`](packages/Actions/CLAUDE.md) | Actions are boundaries, not internal APIs — when to create one, parameter validation, error handling |
 | [`packages/Angular/CLAUDE.md`](packages/Angular/CLAUDE.md) | Angular conventions — multi-provider `@Input() Provider`, routing, query-param round-trip, component/module strategy, template syntax, UI components, forms, `NotifyLoadComplete` |
 | [`packages/Angular/Generic/CLAUDE.md`](packages/Angular/Generic/CLAUDE.md) | Generic-Angular — no Router imports, reusability constraints |
 | [`packages/Angular/Explorer/CLAUDE.md`](packages/Angular/Explorer/CLAUDE.md) | Explorer patterns — `NavigationService`, `BaseResourceComponent`, deep links |
 | [`packages/Angular/Explorer/dashboards/CLAUDE.md`](packages/Angular/Explorer/dashboards/CLAUDE.md) | Dashboard page chrome, `NotifyLoadComplete`, agent context wiring |
-| [`packages/Angular/Bootstrap/CLAUDE.md`](packages/Angular/Bootstrap/CLAUDE.md) | 🚨 Browser manifest — **no server-only dependencies** |
-| [`packages/Angular/BootstrapLite/CLAUDE.md`](packages/Angular/BootstrapLite/CLAUDE.md) | 🚨 Lite browser manifest — **no server-only dependencies** |
+| [`packages/Angular/Bootstrap/CLAUDE.md`](packages/Angular/Bootstrap/CLAUDE.md) | 🚨 Browser manifest — no server deps |
+| [`packages/Angular/BootstrapLite/CLAUDE.md`](packages/Angular/BootstrapLite/CLAUDE.md) | 🚨 Lite browser manifest — no server deps |
 | [`packages/MJCoreEntities/CLAUDE.md`](packages/MJCoreEntities/CLAUDE.md) | 🚨 Generated ORM — never hand-edit; the schema's source of truth |
-| [`packages/CodeGenLib/CLAUDE.md`](packages/CodeGenLib/CLAUDE.md) | CodeGen — what it generates, when it runs, DB connection + env vars, class-registration manifests |
+| [`packages/CodeGenLib/CLAUDE.md`](packages/CodeGenLib/CLAUDE.md) | CodeGen — outputs, env vars, manifests |
 | [`packages/MJAPI/CLAUDE.md`](packages/MJAPI/CLAUDE.md) | Server runtime — connection pooling, startup mode, public URL, platform switching |
 | [`packages/DBAutoDoc/CLAUDE.md`](packages/DBAutoDoc/CLAUDE.md) | DB auto-doc package conventions |
+| [`mj-bench/CLAUDE.md`](mj-bench/CLAUDE.md) | MJ Bench history & schemas |
 
 ### Guides — the complete index is [`guides/README.md`](guides/README.md)
 
 Cross-cutting "read this before you build that" guides, categorized. **Consult the index before working in an unfamiliar area** — they capture patterns already litigated. Frequently needed: [Alternate Base Views](guides/ALTERNATE_BASE_VIEWS_GUIDE.md), [Caching & Pub/Sub](guides/CACHING_AND_PUBSUB_GUIDE.md), [UUID Comparison](guides/UUID_COMPARISON_GUIDE.md), [Unified Permissions](guides/UNIFIED_PERMISSIONS_GUIDE.md), [Search Overview](guides/SEARCH_OVERVIEW_GUIDE.md), [Dashboard Best Practices](guides/DASHBOARD_BEST_PRACTICES.md), [Forms Architecture](guides/FORMS_ARCHITECTURE_GUIDE.md), [Transport Layer](guides/TRANSPORT_LAYER_ARCHITECTURE_GUIDE.md), [Remote Operations](guides/REMOTE_OPERATIONS_GUIDE.md).
 
-**UI work is layered — L0 runtime → L1 widget → L2 composite → L3 Explorer surface.** Nothing below L3 imports `@angular/router` or an Explorer package; nothing at L3 holds domain logic. Read [`guides/UI_LAYERING_GUIDE.md`](guides/UI_LAYERING_GUIDE.md) before building any UI, in this repo or any MJ app repo.
+**Build `L0 → L1 → L5` first (MJ & all BizApps/OpenApps):** Always build headless logic at `L0` and framework-agnostic DOM widgets at `L1` first, then wrap cleanly up `L2 → L3 → L4 → L5` (`A`/`R`/`RN`, `mjUILayerExports`) — never build Angular-only or Explorer-only monoliths. Zero MJ below L2; no Router below L4. See [`guides/UI_LAYERING_GUIDE.md`](guides/UI_LAYERING_GUIDE.md).
 
 ### Skills — load only when invoked
 

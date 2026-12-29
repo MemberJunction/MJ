@@ -1,8 +1,16 @@
 import { RegisterClass, UUIDsEqual } from '@memberjunction/global';
-import { BaseEntity, EntityDeleteOptions, EntitySaveOptions, IMetadataProvider } from '@memberjunction/core';
+import { BaseEntity, EntityDeleteOptions, EntitySaveOptions, IMetadataProvider, LogError, TransactionGroupBase, ValidationResult } from '@memberjunction/core';
 import { MJEntityPermissionEntity } from '@memberjunction/core-entities';
 import { HttpPost } from '@memberjunction/network-utils';
-import { ReconcileFieldPermissionsQuietly } from '@memberjunction/core-entities-server';
+import {
+  ApplyOwnerOnlyValidation,
+  CallerIsOwner,
+  OwnerOnlyRecordLabel,
+  OwnerOnlyRefusal,
+  RecordOwnerOnlyRefusal,
+  ReconcileFieldPermissionsQuietly,
+  ReservePendingEntityPermission,
+} from '@memberjunction/core-entities-server';
 import { ___codeGenAPIPort, ___codeGenAPISubmissionDelay, ___codeGenAPIURL } from '../config.js';
 
 /**
@@ -101,7 +109,21 @@ export class MJEntityPermissionEntityServer extends MJEntityPermissionEntity {
     }
   }
 
+  private static readonly ownerOnlyLabel: OwnerOnlyRecordLabel = {
+    WithArticle: 'an entity permission',
+    Consequence: 'Entity permissions decide which records each role can read, create, update or delete.',
+  };
+
+  /** Only an Owner may create or change an entity permission — see core-entities-server's ownerOnlyWrites. */
+  override Validate(): ValidationResult {
+    return ApplyOwnerOnlyValidation(super.Validate(), this.ActiveUser, this.IsSaved, this.ID, MJEntityPermissionEntityServer.ownerOnlyLabel);
+  }
+
   override async Save(options?: EntitySaveOptions): Promise<boolean> {
+    // ReplayOnly skips Validate(), where the Owner-only rule lives — refuse it for non-Owners.
+    if (options?.ReplayOnly && !CallerIsOwner(this.ActiveUser)) {
+      return RecordOwnerOnlyRefusal(this, this.IsSaved ? 'update' : 'create', OwnerOnlyRefusal(MJEntityPermissionEntityServer.ownerOnlyLabel, 'replay'));
+    }
     this.clearFiltersOfUngrantedVerbs();
 
     // simply queue up the entity ID
@@ -110,13 +132,57 @@ export class MJEntityPermissionEntityServer extends MJEntityPermissionEntity {
     // Capture before the save — afterwards nothing is dirty and the dirty check reads false.
     const affectsFieldSecurity = this.affectsFieldPermissionRows();
 
-    if (!(await super.Save(options))) return false;
+    // In a transaction group, field rules for this role enrolled after this row may rely on it.
+    const group = this.TransactionGroup;
+    const releasePending = group ? ReservePendingEntityPermission(group, this.EntityID, this.RoleID) : null;
+    if (!(await super.Save(options))) {
+      releasePending?.();
+      return false;
+    }
 
-    if (affectsFieldSecurity) await this.reconcileFieldPermissions(this.EntityID);
+    if (affectsFieldSecurity) {
+      if (group) {
+        this.reconcileAfterGroupCommits(group, this.EntityID);
+      } else {
+        await this.reconcileFieldPermissions(this.EntityID);
+      }
+    }
     return true;
   }
 
+  /**
+   * In a transaction group the write above only enrolled the row, so a reconcile now would read the
+   * database before the row exists and do nothing — a role given its first entity permission would
+   * keep no field rules but the ones in the same group. Runs it once the group has committed.
+   */
+  private reconcileAfterGroupCommits(group: TransactionGroupBase, entityID: string): void {
+    const subscription = group.TransactionNotifications$.subscribe(({ success }) => {
+      subscription.unsubscribe();
+      if (success) {
+        void this.refreshThenReconcile(entityID);
+      }
+    });
+  }
+
+  /**
+   * The reconcile takes its desired state from the entity's loaded permissions, which do not yet
+   * include rows the group just wrote, so the metadata is refreshed first. Failures are logged,
+   * like the reconcile itself: the group has already committed.
+   */
+  private async refreshThenReconcile(entityID: string): Promise<void> {
+    try {
+      const provider = this.ProviderToUse as unknown as IMetadataProvider;
+      await provider?.Refresh();
+      await this.reconcileFieldPermissions(entityID);
+    } catch (e) {
+      LogError('[FieldSecurity] Reconcile after a transaction group failed', undefined, e);
+    }
+  }
+
   override async Delete(options: EntityDeleteOptions): Promise<boolean> {
+    if (!CallerIsOwner(this.ActiveUser)) {
+      return RecordOwnerOnlyRefusal(this, 'delete', OwnerOnlyRefusal(MJEntityPermissionEntityServer.ownerOnlyLabel, 'delete'));
+    }
     // Capture before the delete — afterwards this record's EntityID is gone.
     const targetEntityID = this.EntityID;
 
@@ -125,7 +191,12 @@ export class MJEntityPermissionEntityServer extends MJEntityPermissionEntity {
     // simply queue up the entity ID if the delete worked
     if (success) {
       MJEntityPermissionEntityServer.AddToQueue(targetEntityID);
-      await this.reconcileFieldPermissions(targetEntityID);
+      const group = this.TransactionGroup;
+      if (group) {
+        this.reconcileAfterGroupCommits(group, targetEntityID);
+      } else {
+        await this.reconcileFieldPermissions(targetEntityID);
+      }
     }
 
     return success;

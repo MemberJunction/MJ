@@ -95,8 +95,8 @@ afterEach(() => {
   vi.restoreAllMocks();
 });
 
-describe('EntityPermissionResolver — @RequireSystemUser gate', () => {
-  it('blocks non-system users at the GraphQL directive layer', async () => {
+describe('EntityPermissionResolver — caller authorization gate', () => {
+  it('blocks regular non-system users without a scoped API key', async () => {
     const rawSchema = await buildSchema({
       resolvers: [EntityPermissionResolver],
       validate: false,
@@ -105,14 +105,14 @@ describe('EntityPermissionResolver — @RequireSystemUser gate', () => {
     const field = schema.getQueryType()?.getFields()['CheckEntityPermissionsSystemUser'];
     expect(field?.resolve).toBeDefined();
 
-    expect(() =>
+    await expect(
       field!.resolve!(
         undefined,
         { EntityNames: ['MJ: Users'], UserEmail: 'bob@example.com' },
         makeContext(ALICE_ID, false),
         {} as GraphQLResolveInfo
       )
-    ).toThrow(/Operation not permitted for this user/);
+    ).rejects.toThrow(/Operation not permitted for this user/);
   });
 });
 

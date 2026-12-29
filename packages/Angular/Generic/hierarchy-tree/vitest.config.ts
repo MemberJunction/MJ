@@ -6,7 +6,7 @@ export default mergeConfig(
   defineProject({
     test: {
       globals: true,
-      environment: 'node',
+      environment: 'jsdom',
       include: ['src/**/*.spec.ts', 'src/**/__tests__/**/*.ts'],
     },
   })

@@ -6,6 +6,7 @@
  * instead of a partial write.
  */
 import { describe, it, expect, vi } from 'vitest';
+import { ScratchpadManager } from '../ScratchpadManager';
 import {
     ARTIFACT_TOOL, BuildFrameworkTools, CONVERSATION_TOOL, DECISION_TOOL, MEMORY_WRITE_TOOL, SCRATCHPAD_TOOL,
     type FrameworkToolAvailability, type FrameworkToolHost
@@ -47,13 +48,89 @@ describe('BuildFrameworkTools', () => {
         const host = fakeHost();
         const tool = toolNamed(BuildFrameworkTools(host, all), SCRATCHPAD_TOOL);
 
-        const ok = await tool.Execute({ notes: 'n', taskList: { upsert: [{ id: 't1', title: 'Do it', status: 'pending' }], remove: ['t0'] } }, context);
+        const ok = await tool.Execute({
+            notes: 'n',
+            taskList: { upsert: [{ id: 't1', title: 'Do it', status: 'pending' }], remove: ['t0'] },
+            data: { replace: { stale: 1 }, set: { channels: ['c1', 'c2'] }, remove: ['stale'] },
+        }, context);
         expect(ok.IsError).toBe(false);
-        expect(host.ApplyScratchpad).toHaveBeenCalledWith({ notes: 'n', taskList: { upsert: [{ id: 't1', title: 'Do it', status: 'pending' }], remove: ['t0'] } });
+        expect(host.ApplyScratchpad).toHaveBeenCalledWith({
+            notes: 'n',
+            taskList: { upsert: [{ id: 't1', title: 'Do it', status: 'pending' }], remove: ['t0'] },
+            data: { replace: { stale: 1 }, set: { channels: ['c1', 'c2'] }, remove: ['stale'] },
+        });
 
         const bad = await tool.Execute({ taskList: { upsert: [{ id: 't1', title: 'Do it' }] } }, context);
         expect(bad.IsError).toBe(true);
+
+        const pollutedPayload = JSON.parse('{"data":{"set":{"__proto__":{"polluted":true}}}}') as Record<string, unknown>;
+        const badProto = await tool.Execute(pollutedPayload, context);
+        expect(badProto.IsError).toBe(true);
+        expect(badProto.Content).toContain('__proto__');
+
+        const badRemove = await tool.Execute({ data: { remove: [123] } }, context);
+        expect(badRemove.IsError).toBe(true);
         expect(host.ApplyScratchpad).toHaveBeenCalledTimes(1);
+    });
+
+    it('scratchpad_write supports status-only taskList.upsert updates, notes fallback titles, and rejects brand-new tasks missing both title and notes', async () => {
+        const scratchpad = new ScratchpadManager();
+        const host: FrameworkToolHost = {
+            ...fakeHost(),
+            GetScratchpadTasks: () => scratchpad.GetTasks(),
+            ApplyScratchpad: (changes) => {
+                scratchpad.ApplyScratchpadChanges(changes);
+                return `Scratchpad updated. ${scratchpad.GetTaskSummary()}`;
+            },
+        };
+        const tool = toolNamed(BuildFrameworkTools(host, all), SCRATCHPAD_TOOL);
+
+        // Seed an existing task with a title
+        const seed = await tool.Execute({
+            taskList: { upsert: [{ id: 't1', title: 'Fetch calendar events', status: 'in_progress' }] },
+        }, context);
+        expect(seed.IsError).toBe(false);
+
+        // (a) Updating existing task id with { id, status, notes } preserves original title
+        const statusUpdate = await tool.Execute({
+            taskList: { upsert: [{ id: 't1', status: 'completed', notes: 'Found 4 meetings' }] },
+        }, context);
+        expect(statusUpdate.IsError).toBe(false);
+        expect(scratchpad.GetTasks()).toEqual([
+            { id: 't1', title: 'Fetch calendar events', status: 'completed', notes: 'Found 4 meetings' },
+        ]);
+
+        // (b) Brand-new task with { id, status, notes } derives a clean single-line fallback title
+        const notesFallback = await tool.Execute({
+            taskList: {
+                upsert: [
+                    {
+                        id: 't2',
+                        status: 'in_progress',
+                        notes: 'Draft the executive summary for the Q4 leadership review meeting with all regional metrics attached\nInclude footnotes',
+                    },
+                ],
+            },
+        }, context);
+        expect(notesFallback.IsError).toBe(false);
+        const t2 = scratchpad.GetTasks().find((t) => t.id === 't2');
+        expect(t2).toBeDefined();
+        expect(t2?.title.length).toBeLessThanOrEqual(80);
+        expect(t2?.title.endsWith('…')).toBe(true);
+        expect(t2?.title).not.toContain('\n');
+
+        // (c) Brand-new task missing BOTH title and notes fails validation cleanly
+        const missingBoth = await tool.Execute({
+            taskList: { upsert: [{ id: 't3', status: 'pending' }] },
+        }, context);
+        expect(missingBoth.IsError).toBe(true);
+        expect(missingBoth.Content).toContain('taskList.upsert');
+
+        // Removing and re-adding the same id without title or notes does not inherit the removed task's title
+        const removeAndMissing = await tool.Execute({
+            taskList: { remove: ['t1'], upsert: [{ id: 't1', status: 'pending' }] },
+        }, context);
+        expect(removeAndMissing.IsError).toBe(true);
     });
 
     it('memory_write requires a note and a known type', async () => {
@@ -114,10 +191,10 @@ describe('framework tools against the agent\'s Actions', () => {
     it('names the Action and the fix when an Action takes a declared framework tool\'s name', () => {
         const actions = BuildActionToolSet([action('Memory Write')], new Map([['Memory Write', []]]));
         expect(() => BuildNativeToolSet(actions, [], DEFAULT_NATIVE_CONTROL_CONFIG, [], BuildFrameworkTools(fakeHost(), all)))
-            .toThrow(/Action 'Memory Write' sanitizes to 'memory_write'.*NativeOnly off/);
+            .toThrow(/Action 'Memory Write' sanitizes to 'memory_write', the framework control tool of that name\. Rename the Action\./);
     });
 
-    it('leaves an agent without native-only alone, whatever its Actions are called', () => {
+    it('leaves Actions untouched when no framework tools are declared on the native tool set', () => {
         const actions = BuildActionToolSet([action('Memory Write')], new Map([['Memory Write', []]]));
         expect(BuildNativeToolSet(actions, [], DEFAULT_NATIVE_CONTROL_CONFIG).byToolName.get('memory_write')?.kind).toBe('action');
     });

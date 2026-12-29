@@ -7,6 +7,7 @@ models trained before Prediction Units, so they keep scoring.
 Endpoints:
   * ``GET  /health``  — liveness + registered algorithms + warm-cache depth
   * ``POST /trainer`` — one protocol-driven training: inner-CV selection, one holdout scoring, baselines, the gate
+  * ``POST /profile`` — the read-only profile of a draft unit's development rows (per-field association, GLM vs dummy)
   * ``POST /predict``— score rows by APPLYING (never re-fitting) frozen preprocessing (legacy or v2 artifacts)
   * ``POST /monitor/drift`` — one look of monitor procedure M (z per input, empirical p, BH at q(L))
   * ``POST /monitor/calibrate`` — q(L) for a design by bisection on seeded no-drift replays
@@ -24,10 +25,14 @@ import pandas as pd
 from fastapi import FastAPI, HTTPException
 from fastapi.responses import JSONResponse
 
-from . import algorithms, artifacts, monitor, preprocessing
+from . import algorithms, artifacts, monitor, preprocessing, scores
 from .array_types import FArr, IntArr
 from .artifacts_v2 import PredictorEnvelope
 from .failures import RequestRefused
+from .profile import ProfileRefused, ProfileRequest, run_profile
+from .quant_optimize import OptimizeRequest, OptimizeResponse, optimize_portfolio
+from .quant_qmc import SobolRequest, SobolResponse, sample_sobol_qmc
+from .quant_reverse_stress import ReverseStressRequest, ReverseStressResponse, reverse_stress
 from .run import run_trainer
 from .trainer import DriverBaseline, TrainedPredictor, single_coef_row, top_signed_drivers
 from .trainer_schemas import TrainerRequest
@@ -74,6 +79,21 @@ def trainer(req: TrainerRequest) -> JSONResponse:
 
 
 # ---------------------------------------------------------------------------
+# /profile (PR 5, A4; D5-32)
+# ---------------------------------------------------------------------------
+
+@app.post("/profile")
+def profile(req: ProfileRequest) -> JSONResponse:
+    """Profile a draft unit's development rows (in the body; nothing is read or written elsewhere): per field the
+    single-feature inner-CV log-loss improvement over the dummy with its interval and a near-unique flag, and the GLM
+    on every field against the dummy on the same folds. A request outside the contract is a 422."""
+    try:
+        return JSONResponse(run_profile(req))
+    except ProfileRefused as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+
+
+# ---------------------------------------------------------------------------
 # /monitor (procedure M, D4-11)
 # ---------------------------------------------------------------------------
 
@@ -90,6 +110,37 @@ def monitor_calibrate(req: monitor.CalibrateRequest) -> monitor.CalibrateRespons
     """q(L) for a design: the largest level whose any-alarm rate over L looks on seeded no-drift replays is at most
     the target, found by bisection. A request outside the contract is a 422."""
     return monitor.calibrate_q(req)
+
+
+# ---------------------------------------------------------------------------
+# /quant (SciPy LP/MILP optimization & Sobol QMC — 0 MB added deps)
+# ---------------------------------------------------------------------------
+
+@app.post("/quant/optimize", response_model=OptimizeResponse)
+def quant_optimize(req: OptimizeRequest) -> OptimizeResponse:
+    """Constrained linear or mixed-integer linear optimization via SciPy HiGHS."""
+    try:
+        return optimize_portfolio(req)
+    except RequestRefused as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+@app.post("/quant/reverse-stress", response_model=ReverseStressResponse)
+def quant_reverse_stress(req: ReverseStressRequest) -> ReverseStressResponse:
+    """Find the least Mahalanobis shock that breaches a weekly cash floor."""
+    try:
+        return reverse_stress(req)
+    except RequestRefused as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+@app.post("/quant/sobol", response_model=SobolResponse)
+def quant_sobol(req: SobolRequest) -> SobolResponse:
+    """High-dimensional Sobol quasi-Monte Carlo sampling via SciPy QMC."""
+    try:
+        return sample_sobol_qmc(req)
+    except RequestRefused as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
 
 
 def _positive_scores(estimator: Any, X: FArr) -> FArr:
@@ -202,6 +253,17 @@ def _predict_v2(predictor: TrainedPredictor, envelope: PredictorEnvelope, req: P
         raise HTTPException(status_code=400, detail=str(exc)) from exc
     contribs = [None if d is None else [PredictionContribution(feature=f, value=v) for f, v in d] for d in drivers]
     order = envelope.classOrder
+    if envelope.taskKind == "quantile":
+        grid = envelope.quantiles
+        if grid is None or out.shape != (len(frame), len(grid)) or not np.all(np.isfinite(out)):
+            raise HTTPException(status_code=400, detail="invalid quantile predictions for the artifact grid")
+        # Preserve exact probabilities even when two grid entries round to the same six significant digits.
+        keys = [f"{tau:g}" if float(f"{tau:g}") == tau else str(tau) for tau in grid]
+        median = scores.quantile_at(out, grid, 0.5)
+        return PredictResponse(predictions=[
+            Prediction(score=float(m), quantiles={key: float(v) for key, v in zip(keys, row)})
+            for row, m in zip(out, median)
+        ])
     if order is None:
         return PredictResponse(predictions=[Prediction(score=float(v), contributions=c) for v, c in zip(out, contribs)],
                                classOrder=None)

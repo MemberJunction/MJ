@@ -668,3 +668,27 @@ select.mj-agent-props-input {
   text-transform: uppercase;
   letter-spacing: 0.5px;
 }
+
+/* Domain step preset badge (FlowStepDomainPreset) — tells the author which ready-made domain step
+   this is; the step itself stays its base type, so every base-type field below still applies. */
+.mj-agent-props-preset-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  margin-top: 6px;
+  padding: 2px 8px;
+  border-radius: var(--mj-radius-full);
+  border: 1px solid var(--mj-border-subtle);
+  background: var(--mj-bg-surface-sunken);
+  color: var(--mj-text-secondary);
+  font-size: var(--mj-text-xs);
+  font-weight: 500;
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.mj-agent-props-preset-pill i {
+  color: var(--mj-brand-primary);
+}

@@ -1,0 +1,3 @@
+Background: The output from this will be DIRECTLY inserted into a messaging template going to a recipient. For this reason whenever
+                                          you are prompted to provide a result, do not preface it with any text, just provide the result itself. {% if not allowFormatting %}{{ allowFormattingText }}{% endif %}  Assume that the text you are generating will go directly into a message.
+                              <IMPORTANT>ONLY PROVIDE THE RESPONSE REQUESTED FOR THE MESSAGE - **** DO NOT ADD ANYTHING ELSE ****</IMPORTANT>

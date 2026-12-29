@@ -1,6 +1,6 @@
 # @memberjunction/react-test-harness
 
-Automated test harness for MemberJunction interactive React components. Provides static analysis (linting) with 57 extensible rules, type inference, constraint validation, browser-based rendering via Playwright, and a CLI for running test suites.
+Automated test harness for MemberJunction interactive React components. Provides static analysis (linting) with extensible rules across JSX and TSX modes, type checking, constraint validation, browser-based rendering via Playwright, axe-core WCAG accessibility auditing, and a CLI for running test suites.
 
 ## Quick Start
 
@@ -36,6 +36,22 @@ const result = await runner.executeComponent(componentSpec, {
 
 console.log('Rendered:', result.success);
 console.log('Errors:', result.errors);
+```
+
+### Accessibility Auditing (`axe-core`)
+
+Run WCAG 2.0/2.1 A/AA audits offline on a Playwright page (failing on `'serious'` and `'critical'` impacts by default) or enable `accessibilityAudit: true` on `ComponentExecutionOptions`:
+
+```typescript
+import { RunAccessibilityAudit } from '@memberjunction/react-test-harness';
+
+const audit = await RunAccessibilityAudit(page, {
+  failOnImpacts: ['serious', 'critical'],
+});
+
+if (!audit.passed) {
+  console.error(audit.summary);
+}
 ```
 
 ### Connecting to an existing browser
@@ -134,7 +150,9 @@ See [LINTER-ARCHITECTURE.md](LINTER-ARCHITECTURE.md) for comprehensive documenta
 - SQL dialect configuration
 - Test fixture organization
 
-## Lint Rules (57)
+## Lint Rules (58)
+
+When linting `codeLanguage: 'tsx'` specs, `ComponentLinter` skips the 20 legacy AST type-inference rules and validates types via `TypeCheckTsxComponentSpec` while keeping structural, data-access, hook, and security rules (`no-unsafe-eval-or-dom`) active.
 
 ### Data Access (5 rules)
 - `runview-call-validation` — RunView/RunViews call-site validation

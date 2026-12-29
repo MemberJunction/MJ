@@ -19,6 +19,8 @@ import {
     type LoopBodyInvoker,
 } from '../TaskLoopExecutor';
 import type { ForEachOperation, WhileOperation } from '@memberjunction/ai-core-plus';
+import { RegisterObjectiveProgressAgent, ResolveProgressAwareLimits } from '@memberjunction/ai-agents';
+import { NormalizeForEachCollectionPath } from '../TaskGraphService';
 
 /** Records what each iteration was handed, so binding and ordering can be asserted. */
 const recorder = (behaviour?: (index: number) => { Success: boolean; ErrorMessage?: string }) => {
@@ -57,6 +59,25 @@ describe('RunForEachLoop', () => {
         const { seen, invoke } = recorder();
         await RunForEachLoop({ collectionPath: 'payload.accounts' }, { payload: { accounts: ['x', 'y'] } }, invoke);
         expect(seen).toHaveLength(2);
+    });
+
+    it('iterates inline items when collectionPath is empty', async () => {
+        const { seen, invoke } = recorder();
+        const result = await RunForEachLoop({ collectionPath: '', items: ['dm-1', 'dm-2'] }, {}, invoke);
+        expect(result.Success).toBe(true);
+        expect(result.Output.iterations).toBe(2);
+        expect(seen.map((s) => s.Bindings)).toEqual([
+            { item: 'dm-1', index: 0 },
+            { item: 'dm-2', index: 1 },
+        ]);
+    });
+
+    it('NormalizeForEachCollectionPath preserves explicit collectionPath and encodes inline items as static JSON', () => {
+        expect(NormalizeForEachCollectionPath({ collectionPath: 'scratchpad.ids', items: ['x'] }).collectionPath).toBe('scratchpad.ids');
+        expect(NormalizeForEachCollectionPath({ collectionPath: '', items: ['dm-1', 'dm-2'] })).toEqual({
+            items: ['dm-1', 'dm-2'],
+            collectionPath: 'static:["dm-1","dm-2"]',
+        });
     });
 
     it('FAILS when the collection does not resolve, rather than reporting zero iterations', async () => {
@@ -150,6 +171,19 @@ describe('RunForEachLoop', () => {
 });
 
 describe('RunWhileLoop', () => {
+    it.each([
+        { keepGoing: true, onExhausted: 'fail', success: false },
+        { keepGoing: true, onExhausted: 'complete', success: true },
+        { keepGoing: false, onExhausted: 'fail', success: true },
+    ] as const)('checks convergence at the boundary: %o', async ({ keepGoing, onExhausted, success }) => {
+        const { invoke, seen } = recorder();
+        const result = await RunWhileLoop({ condition: 'x', maxIterations: 1, onExhausted },
+            (i) => ({ Success: true, Value: i === 0 || keepGoing }), invoke);
+        expect(seen).toHaveLength(1);
+        expect(result.Success).toBe(success);
+        expect(result.Output.exhausted).toBe(keepGoing);
+    });
+
     it('runs while the condition holds', async () => {
         const { seen, invoke } = recorder();
         const op: WhileOperation = { condition: 'n < 3' };
@@ -510,5 +544,64 @@ describe('a While loop must be able to reach its exit condition', () => {
             },
         );
         expect(clampedWhile).toHaveLength(3);
+    });
+});
+
+
+describe('host-approved finite work and durable recovery', () => {
+    const id = '751123e5-93f8-41ce-add9-dc5acfe0f566';
+    const Agent = { MaxTimePerRun: null, MaxCostPerRun: null, MaxTokensPerRun: null, TypeConfiguration: null };
+    RegisterObjectiveProgressAgent(id, { InactivityTimeoutMs: 60000 }, payload => Number(payload.approved));
+    const limits = () => ResolveProgressAwareLimits(id, { Agent }).Limits;
+
+    it('follows the full finite collection instead of truncating at a fallback', async () => {
+        const resolved = limits();
+        // Use a small fallback to make an accidental truncation observable without a million calls.
+        resolved.ForEachMaxIterations = 2;
+        const { seen, invoke } = recorder();
+        const run = await RunForEachLoop({ items: ['a','b','c'] }, {}, invoke, { ResolvedLimits: resolved });
+        expect(run.Success).toBe(true);
+        expect(seen).toHaveLength(3);
+        const ordinary = await RunForEachLoop({ items: ['a','b','c'] }, {}, invoke, { ResolvedLimits: structuredClone(resolved) });
+        expect(ordinary.Output.iterations).toBe(2);
+    });
+
+    it('rejects a lower step or policy ceiling before performing any work', async () => {
+        const { seen, invoke } = recorder();
+        const resolved = ResolveProgressAwareLimits(id, { Agent, MjConfigLimits: { ForEachMaxIterations: 1 } }).Limits;
+        expect((await RunForEachLoop({ items: [1,2] }, {}, invoke, { ResolvedLimits: resolved })).Success).toBe(false);
+        expect((await RunForEachLoop({ items: [1,2], maxIterations: 1 }, {}, invoke, { ResolvedLimits: limits() })).Success).toBe(false);
+        expect(seen).toHaveLength(0);
+    });
+
+    it('accepts a zero-work exit and preserves a pinned definition with its own cap', async () => {
+        const { seen, invoke } = recorder();
+        const opts = { ResolvedLimits: limits() };
+        const done = () => ({ Success: true, Value: false });
+        const pending = () => ({ Success: true, Value: true });
+        expect((await RunWhileLoop({ condition: 'pending' }, done, invoke, { ...opts, LivePayload: { approved: 0 } })).Success).toBe(true);
+        expect(seen).toHaveLength(0);
+        expect((await RunWhileLoop({ condition: 'pending' }, pending, invoke, opts)).ErrorMessage).toMatch(/republish/i);
+        const legacy = await RunWhileLoop({ condition: 'pending', maxIterations: 3 }, pending, invoke, opts);
+        expect(legacy.Success).toBe(false);
+        expect(seen).toHaveLength(3);
+    });
+
+    it('resumes against the absolute scope and fails if still unfinished at a verified bound', async () => {
+        const { invoke, seen } = recorder();
+        const options = { ResolvedLimits: limits(), StartIndex: 51, LivePayload: { approved: 53 } };
+        const loop = { condition: 'pending' };
+        const run = await RunWhileLoop(loop, index => ({ Success: true, Value: index < 53 }), invoke, options);
+        expect(run.Success).toBe(true);
+        expect(seen.map(row => row.Index)).toEqual([51,52]);
+        const exhausted = await RunWhileLoop(loop, () => ({ Success: true, Value: true }), invoke, options);
+        expect(exhausted.Success).toBe(false);
+        expect(exhausted.Output.exhausted).toBe(true);
+        const invalid = await RunWhileLoop(loop, () => ({ Success: true, Value: true }), invoke, { ResolvedLimits: limits() });
+        expect(invalid.Success).toBe(false);
+        const limited = await RunWhileLoop(loop, () => ({ Success: true, Value: true }), invoke,
+            { ...options, StartIndex: 0, ResolvedLimits: ResolveProgressAwareLimits(id, { Agent, UserPolicyLimitsOverride: { WhileLoopMaxIterations: 2 } }).Limits });
+        expect(limited.Success).toBe(false);
+        expect(limited.Output.iterations).toBe(2);
     });
 });

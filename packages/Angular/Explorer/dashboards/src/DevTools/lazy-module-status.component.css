@@ -226,8 +226,8 @@
     flex-shrink: 0;
 }
 .lz-load-btn:hover:not(:disabled) {
-    background: color-mix(in srgb, var(--mj-brand-primary) 88%, black);
-    border-color: color-mix(in srgb, var(--mj-brand-primary) 88%, black);
+    background: var(--mj-brand-primary-hover);
+    border-color: var(--mj-brand-primary-hover);
 }
 .lz-load-btn:active:not(:disabled) { transform: scale(0.97); }
 .lz-load-btn:disabled {
@@ -294,7 +294,7 @@
     gap: 10px;
 }
 
-@media (max-width: 700px) {
+@media (max-width: 768px) {
     .lz-summary { grid-template-columns: 1fr; }
     .lz-summary-stats { display: grid; grid-template-columns: repeat(3, 1fr); }
     .lz-grid { grid-template-columns: 1fr; padding: 12px 14px; }

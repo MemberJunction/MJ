@@ -5,6 +5,7 @@ import {
     DatabasePlatform,
     DatabaseProviderBase,
     EntityInfo,
+    FieldSecuritySQLGate,
     IMetadataProvider,
     IsPostRunViewProtectedEntity,
     LogError,
@@ -23,7 +24,7 @@ import {
     AgentUserPolicyEngine,
     EntityAccessEvaluationResult,
 } from '@memberjunction/ai-core-plus';
-import { ClientClauseScreen, RenderPipeline } from '@memberjunction/generic-database-provider';
+import { ClientClauseScreen, GenericDatabaseProvider, RenderPipeline } from '@memberjunction/generic-database-provider';
 import { EscapeSQLString, IndexByUUID } from '@memberjunction/global';
 
 type ScalarFieldValue = string | number | boolean | null | undefined;
@@ -391,6 +392,7 @@ export class AgentDataPolicyGuard {
             }
         }
 
+        const protectedBaseTables = ClientClauseScreen.ProtectedBaseTablesOf(input.params.Provider ?? Metadata.Provider);
         const subqueryEntities = new Map<string, EntityInfo>();
         for (const [label, clause] of [
             ['Filter', input.filter],
@@ -398,7 +400,14 @@ export class AgentDataPolicyGuard {
         ] as const) {
             if (!clause?.trim()) continue;
             try {
-                const refs = ClientClauseScreen.ScreenAgentClause(clause, label, entities, dialect, contextUser);
+                const refs = ClientClauseScreen.ScreenAgentClause(
+                    clause,
+                    label,
+                    entities,
+                    dialect,
+                    contextUser,
+                    protectedBaseTables
+                );
                 for (const ref of refs) {
                     subqueryEntities.set(ref.ID || ref.Name, ref);
                 }
@@ -708,6 +717,26 @@ export class AgentDataPolicyGuard {
                     },
                 };
             }
+            // Output masking matches denied fields by column name, and a declared view or table
+            // function can return one under another name (vwAIUsageFacts: Cost -> OwnCost), so a
+            // policy that denies any field refuses a query reading one (#7624).
+            const declaredRelations = FieldSecuritySQLGate.DeclaredRelationsRead(
+                renderedOutcome.renderedSql,
+                AgentDataPolicyGuard.platformOf(md)
+            );
+            if (declaredRelations === null || declaredRelations.length > 0) {
+                const names = (declaredRelations ?? []).map((r) => `${ r.SchemaName }.${ r.ObjectName }`).join(', ');
+                return {
+                    Blocked: {
+                        Success: false,
+                        ResultCode: 'PERMISSION_DENIED',
+                        Message: declaredRelations === null
+                            ? `Stored query "${ queryInfo.Name }" SQL could not be read to verify field-level masking rules.`
+                            : `Stored query "${ queryInfo.Name }" reads ${ names }, which can return a field the calling agent's policy denies under another name, so output column masking cannot strip it safely.`,
+                        Params: params.Params,
+                    },
+                };
+            }
             try {
                 ClientClauseScreen.AssertNoPositionalColumnRenames(
                     renderedOutcome.renderedSql,
@@ -800,12 +829,18 @@ export class AgentDataPolicyGuard {
             : (params.Provider ?? Metadata.Provider)?.Entities ?? [];
         const dialect = ClientClauseScreen.DialectFor(readOnlyProvider);
 
+        const protectedBaseTables =
+            ClientClauseScreen.ProtectedBaseTablesOf(readOnlyProvider) ??
+            ClientClauseScreen.ProtectedBaseTablesOf(params.Provider ?? Metadata.Provider);
+
         let renderedSql = normalizedSql;
         try {
             const rendered = RenderPipeline.Run(normalizedSql, {
                 Platform: readOnlyProvider.PlatformKey,
                 ContextUser: contextUser,
                 RequireReadStatement: true,
+                ProtectedBaseTables: protectedBaseTables,
+                Entities: entities,
             });
             renderedSql = rendered.Trace.AfterTemplates;
         } catch (err) {
@@ -826,7 +861,8 @@ export class AgentDataPolicyGuard {
                 renderedSql,
                 entities,
                 dialect,
-                'ad-hoc SQL'
+                'ad-hoc SQL',
+                protectedBaseTables
             );
         } catch (err) {
             const msg = err instanceof Error ? err.message : String(err);
@@ -1029,6 +1065,13 @@ export class AgentDataPolicyGuard {
         return { Query: queryName ? engine.FindQueryByName(queryName) : undefined };
     }
 
+    /** The provider's database platform; SQL Server when the provider does not say. */
+    private static platformOf(md: IMetadataProvider | undefined): DatabasePlatform {
+        return md && 'PlatformKey' in md && (md.PlatformKey === 'postgresql' || md.PlatformKey === 'sqlserver')
+            ? (md.PlatformKey as DatabasePlatform)
+            : 'sqlserver';
+    }
+
     private static renderStoredQuerySql(
         md: IMetadataProvider | undefined,
         queryInfo: MJQueryEntityExtended,
@@ -1039,10 +1082,8 @@ export class AgentDataPolicyGuard {
         if (!rawSql) {
             return { renderedSql: null };
         }
-        const platform: DatabasePlatform =
-            md && 'PlatformKey' in md && (md.PlatformKey === 'postgresql' || md.PlatformKey === 'sqlserver')
-                ? (md.PlatformKey as DatabasePlatform)
-                : 'sqlserver';
+        const platform = AgentDataPolicyGuard.platformOf(md);
+        const protectedBaseTables = ClientClauseScreen.ProtectedBaseTablesOf(md);
         try {
             const rendered = RenderPipeline.Run(rawSql, {
                 Platform: platform,
@@ -1052,6 +1093,12 @@ export class AgentDataPolicyGuard {
                 Parameters: queryParameters,
                 UsesTemplate: Boolean(queryInfo.UsesTemplate),
                 RequireReadStatement: true,
+                ProtectedBaseTables: queryInfo.ExternalDataSourceID ? undefined : protectedBaseTables,
+                Entities: md?.Entities,
+                // As RunQuery renders it: an Approved query's relations are checked by the saved-query
+                // relation gate (resolveStoredQueryEntities below), not by the ad-hoc allow-list, which
+                // knows nothing of declared views and table functions (#7624).
+                SkipRelationAllowList: queryInfo.IsApproved,
                 QueryInfo: {
                     SQL: rawSql,
                     UsesTemplate: Boolean(queryInfo.UsesTemplate),
@@ -1092,16 +1139,27 @@ export class AgentDataPolicyGuard {
             if (entities.length > 0) {
                 try {
                     const dialect = ClientClauseScreen.DialectFor(md);
+                    const protectedBaseTables = queryInfo.ExternalDataSourceID
+                        ? undefined
+                        : ClientClauseScreen.ProtectedBaseTablesOf(md);
                     const parsedEntities = ClientClauseScreen.ResolveStatementEntities(
                         renderedSql,
                         entities,
                         dialect,
-                        `stored query "${ queryInfo.Name }"`
+                        `stored query "${ queryInfo.Name }"`,
+                        protectedBaseTables,
+                        // A saved query may read declared views/table functions (#7624), resolved exactly
+                        // as RunQuery's gate resolves them. The ad-hoc path above does not, so a
+                        // declaration never widens agent-written SQL.
+                        GenericDatabaseProvider.SavedQueryRelationOptions
                     );
                     for (const pe of parsedEntities) {
                         resolved.set(pe.ID || pe.Name, pe);
                     }
-                } catch {
+                } catch (err) {
+                    // Fails closed (the caller blocks the run); log why, since the agent only sees
+                    // "could not be verified" and an undeclared view or table function is the usual cause.
+                    LogError(`AgentDataPolicyGuard: stored query "${ queryInfo.Name }" entity references could not be resolved: ${ err instanceof Error ? err.message : String(err) }`);
                     return null;
                 }
             }

@@ -52,6 +52,20 @@ describe('SchedulingEngineBase', () => {
     });
   });
 
+  describe('LastJobLoadSucceeded', () => {
+    type Internals = { _scheduledJobs: unknown[]; Load(): Promise<void> };
+
+    it('is false after a forced load that leaves the job list unread, and true after one that reads it', async () => {
+      const internals = engine as unknown as Internals;
+      await engine.Config(true);
+      expect(engine.LastJobLoadSucceeded).toBe(false);
+
+      vi.spyOn(internals, 'Load').mockImplementation(async () => { internals._scheduledJobs = []; });
+      await engine.Config(true);
+      expect(engine.LastJobLoadSucceeded).toBe(true);
+    });
+  });
+
   describe('GetJobTypeByName', () => {
     it('should return undefined when no job types loaded', () => {
       expect(engine.GetJobTypeByName('Agent')).toBeUndefined();

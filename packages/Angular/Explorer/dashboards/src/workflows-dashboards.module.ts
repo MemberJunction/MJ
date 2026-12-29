@@ -17,7 +17,8 @@ import {
 } from '@memberjunction/ng-ui-components';
 import { ContainerDirectivesModule } from '@memberjunction/ng-container-directives';
 import { SharedGenericModule } from '@memberjunction/ng-shared-generic';
-import { FlowEditorModule } from '@memberjunction/ng-flow-editor';
+import { WorkflowStudioModule } from '@memberjunction/ng-workflow-studio';
+import { ConversationsModule } from '@memberjunction/ng-conversations';
 import { AgentsModule } from '@memberjunction/ng-agents';
 import { AITestHarnessModule } from '@memberjunction/ng-ai-test-harness';
 import { TaskGraphEditorModule } from '@memberjunction/ng-task-graph-editor';
@@ -29,11 +30,7 @@ import { CreateWorkflowComponent } from './Workflows/components/create-workflow.
 import { WorkflowsResourceComponent } from './Workflows/components/workflows-resource.component';
 import { WorkflowRunsResourceComponent } from './Workflows/components/workflow-runs-resource.component';
 
-/**
- * WorkflowsDashboardsModule — the Workflows app: Blueprints & Ops Table catalog,
- * Split-Compiler Create Front Door, In-App Studio (reusing `<mj-flow-agent-editor>` +
- * `<mj-agent-invocations>` 100% DRY), and the Runs Flight Deck & Execution Waterfall.
- */
+/** Workflow catalog, shared draft studio, Agent Manager and live run history. */
 @NgModule({
     declarations: [
         WorkflowsDashboardComponent,
@@ -58,7 +55,8 @@ import { WorkflowRunsResourceComponent } from './Workflows/components/workflow-r
         MJViewToggleComponent,
         ContainerDirectivesModule,
         SharedGenericModule,
-        FlowEditorModule,
+        WorkflowStudioModule,
+        ConversationsModule,
         AgentsModule,
         AITestHarnessModule,
         TaskGraphEditorModule,

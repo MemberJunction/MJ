@@ -314,23 +314,10 @@ describe('Save delegation with overlapping parents', () => {
     });
 });
 
-// ─── Delete Safety for Overlapping Subtypes ─────────────────────────────
+// ─── Delete Safety for Role-Model & Required-Subtype Parents ────────────
 
 describe('Delete safety for overlapping subtypes', () => {
-    it('shouldDeleteParentAfterChildDelete returns true for disjoint parents', async () => {
-        // For Products (AllowMultipleSubtypes = false), the delete always cascades
-        // to parent. We can verify the condition: !parentInfo.AllowMultipleSubtypes === true
-        expect(productEntityInfo.AllowMultipleSubtypes).toBe(false);
-    });
-
-    it('shouldDeleteParentAfterChildDelete checks for remaining siblings (overlapping)', () => {
-        // For Person (AllowMultipleSubtypes = true), the delete code checks FindISAChildEntities
-        // to see if siblings exist before deleting the parent.
-        // We verify the condition path: parentInfo.AllowMultipleSubtypes === true
-        expect(personEntityInfo.AllowMultipleSubtypes).toBe(true);
-    });
-
-    it('Delete on member with volunteer sibling preserves person parent', async () => {
+    it('Delete on member preserves person parent under role-model default (with or without siblings)', async () => {
         const { person, member } = createOverlappingChain();
         member.NewRecord();
         person.NewRecord();
@@ -339,55 +326,9 @@ describe('Delete safety for overlapping subtypes', () => {
         member.SetTestParentEntity(person);
         member.SetTestParentFieldNames(memberEntityInfo.ParentEntityFieldNames);
 
-        // Set up a mock provider that:
-        // 1. Succeeds on Delete for the member
-        // 2. Reports remaining children (volunteer still exists) via FindISAChildEntities
         const mockProvider = {
             Delete: vi.fn().mockResolvedValue(true),
-            FindISAChildEntities: vi.fn().mockResolvedValue([
-                { ChildEntityName: 'Volunteers' }  // Volunteer still exists
-            ]),
-            ProviderType: 'Database',
-            Save: vi.fn().mockResolvedValue({}),
-        };
-
-        // Set the provider on both entities
-        (member as unknown as { _provider: unknown })._provider = mockProvider;
-        (person as unknown as { _provider: unknown })._provider = mockProvider;
-
-        // Mark as saved (IsSaved = true) so Delete path is reachable
-        (member as unknown as { _everSaved: boolean })._everSaved = true;
-        (person as unknown as { _everSaved: boolean })._everSaved = true;
-
-        // Simulate loaded record state
-        member.Fields.forEach(f => f.ResetOldValue());
-        person.Fields.forEach(f => f.ResetOldValue());
-
-        const result = await member.Delete();
-
-        // Delete was called on member
-        expect(mockProvider.Delete).toHaveBeenCalledTimes(1);
-        // FindISAChildEntities was called to check for remaining siblings
-        expect(mockProvider.FindISAChildEntities).toHaveBeenCalled();
-        // Parent Delete was NOT called because Volunteer sibling still exists
-        // (Delete was only called once — for member, not for person)
-        expect(mockProvider.Delete).toHaveBeenCalledTimes(1);
-        expect(result).toBe(true);
-    });
-
-    it('Delete on member with no siblings cascades to person parent', async () => {
-        const { person, member } = createOverlappingChain();
-        member.NewRecord();
-        person.NewRecord();
-
-        // Re-wire after NewRecord
-        member.SetTestParentEntity(person);
-        member.SetTestParentFieldNames(memberEntityInfo.ParentEntityFieldNames);
-
-        // Mock provider: no remaining children after member delete
-        const mockProvider = {
-            Delete: vi.fn().mockResolvedValue(true),
-            FindISAChildEntities: vi.fn().mockResolvedValue([]),  // No remaining children
+            FindISAChildEntities: vi.fn().mockResolvedValue([]),
             ProviderType: 'Database',
             Save: vi.fn().mockResolvedValue({}),
         };
@@ -402,24 +343,25 @@ describe('Delete safety for overlapping subtypes', () => {
 
         const result = await member.Delete();
 
-        // Delete was called twice: first for member, then for person (cascade)
-        expect(mockProvider.Delete).toHaveBeenCalledTimes(2);
+        // Role-model default: deleting Member deletes only Member; Person stays alive
+        expect(mockProvider.Delete).toHaveBeenCalledTimes(1);
         expect(result).toBe(true);
+        expect(person.IsSaved).toBe(true);
     });
 
-    it('Delete on disjoint child always cascades to parent (unchanged behavior)', async () => {
+    it('Delete on disjoint role child preserves parent unless RequireResolvedSubtype is true', async () => {
         const meeting = createEntity(meetingEntityInfo);
         const product = createEntity(productEntityInfo);
+        productEntityInfo.SubtypeSelector = null;
         meeting.NewRecord();
         product.NewRecord();
 
         meeting.SetTestParentEntity(product);
         meeting.SetTestParentFieldNames(meetingEntityInfo.ParentEntityFieldNames);
 
-        // Disjoint parent: should NOT call FindISAChildEntities
         const mockProvider = {
             Delete: vi.fn().mockResolvedValue(true),
-            FindISAChildEntities: vi.fn(),
+            FindISAChildEntities: vi.fn().mockResolvedValue([]),
             ProviderType: 'Database',
             Save: vi.fn().mockResolvedValue({}),
         };
@@ -434,10 +376,48 @@ describe('Delete safety for overlapping subtypes', () => {
 
         await meeting.Delete();
 
-        // Delete called twice: meeting + product (disjoint always cascades)
-        expect(mockProvider.Delete).toHaveBeenCalledTimes(2);
-        // FindISAChildEntities was NOT called (disjoint path skips it)
-        expect(mockProvider.FindISAChildEntities).not.toHaveBeenCalled();
+        // Without RequireResolvedSubtype, deleting Meeting leaves Product alive
+        expect(mockProvider.Delete).toHaveBeenCalledTimes(1);
+        expect(product.IsSaved).toBe(true);
+    });
+
+    it('Delete on required-subtype disjoint child cascades upward to parent', async () => {
+        const meeting = createEntity(meetingEntityInfo);
+        const product = createEntity(productEntityInfo);
+        productEntityInfo.SubtypeSelector = JSON.stringify({
+            Path: 'ProductTypeID.ExtensionEntity',
+            RequireResolvedSubtype: true,
+        });
+        try {
+            meeting.NewRecord();
+            product.NewRecord();
+
+            meeting.SetTestParentEntity(product);
+            meeting.SetTestParentFieldNames(meetingEntityInfo.ParentEntityFieldNames);
+
+            const mockProvider = {
+                Delete: vi.fn().mockResolvedValue(true),
+                FindISAChildEntities: vi.fn().mockResolvedValue([]),
+                ProviderType: 'Database',
+                Save: vi.fn().mockResolvedValue({}),
+            };
+
+            (meeting as unknown as { _provider: unknown })._provider = mockProvider;
+            (product as unknown as { _provider: unknown })._provider = mockProvider;
+            (meeting as unknown as { _everSaved: boolean })._everSaved = true;
+            (product as unknown as { _everSaved: boolean })._everSaved = true;
+
+            meeting.Fields.forEach(f => f.ResetOldValue());
+            product.Fields.forEach(f => f.ResetOldValue());
+
+            await meeting.Delete();
+
+            // With RequireResolvedSubtype: true, deleting Meeting also deletes Product
+            expect(mockProvider.Delete).toHaveBeenCalledTimes(2);
+            expect(product.IsSaved).toBe(false);
+        } finally {
+            productEntityInfo.SubtypeSelector = null;
+        }
     });
 });
 

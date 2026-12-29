@@ -25,6 +25,8 @@ export default mergeConfig(
         'src/__tests__/FieldSecurityEgressCompliance.test.ts',
         'src/__tests__/PlatformStringCompliance.test.ts',
         'src/__tests__/StaticNumericLiteralCompliance.test.ts',
+        'src/__tests__/PromptRunWriterCompliance.test.ts',
+        'src/__tests__/RawSqlPoolCompliance.test.ts',
       ],
     },
   })

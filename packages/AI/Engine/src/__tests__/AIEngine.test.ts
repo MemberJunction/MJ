@@ -1273,9 +1273,10 @@ describe('AIEngine', () => {
             testEngine = new TestableAIEngine();
         });
 
-        it('should return true when no scope filters are set (accept everything)', () => {
+        it('should return true only for unscoped global notes when no scope filters are set', () => {
             const filter = testEngine.invokeComposeNoteFilters();
-            expect(filter(buildNoteMetadata('note-1'))).toBe(true);
+            expect(filter(buildNoteMetadata('note-global', { agentId: null }))).toBe(true);
+            expect(filter(buildNoteMetadata('note-agent-scoped'))).toBe(false);
         });
 
         it('should return true when agentId matches', () => {
@@ -2244,6 +2245,63 @@ describe('AIEngine', () => {
             engine2.AddOrUpdateSingleNoteEmbedding({ ID: 'n1', EmbeddingModelID: 'id-gte', EmbeddingVector: '[1,0]', EmbeddingVectorBinary: null } as never);
             expect(service.AddOrUpdateVector).not.toHaveBeenCalled();
             expect(service.RemoveVector).toHaveBeenCalledWith('n1');
+        });
+    });
+
+    describe('Config partial-load retry when AIEngineBase fails to mark Loaded', () => {
+        it('retries AIEngineBase.Config on subsequent Config(false) and EnsureLoaded() calls when the base engine stayed unloaded', async () => {
+            const engine2 = TestableAIEngine.CreateForTest();
+            const originalLoaded = mockBaseInstance.Loaded;
+            let baseConfigCalls = 0;
+            mockBaseInstance.Config.mockImplementation(async () => {
+                baseConfigCalls++;
+                // First call simulates a transient SQL timeout where AIEngineBase catches the error
+                // and leaves Loaded=false; second call succeeds.
+                mockBaseInstance.Loaded = baseConfigCalls >= 2;
+            });
+
+            try {
+                mockBaseInstance.Loaded = false;
+                await engine2.Config(false);
+                expect(baseConfigCalls).toBe(1);
+                expect(engine2.Loaded).toBe(false);
+
+                // Subsequent Config(false) must NOT short-circuit when base stayed unloaded
+                await engine2.Config(false);
+                expect(baseConfigCalls).toBe(2);
+                expect(engine2.Loaded).toBe(true);
+
+                // Once loaded, EnsureLoaded() is idempotent
+                await engine2.EnsureLoaded();
+                expect(baseConfigCalls).toBe(2);
+            } finally {
+                mockBaseInstance.Loaded = originalLoaded;
+                mockBaseInstance.Config.mockResolvedValue(undefined);
+            }
+        });
+
+        it('retries via EnsureLoaded() after a partial base load failure', async () => {
+            const engine2 = TestableAIEngine.CreateForTest();
+            const originalLoaded = mockBaseInstance.Loaded;
+            let baseConfigCalls = 0;
+            mockBaseInstance.Config.mockImplementation(async () => {
+                baseConfigCalls++;
+                mockBaseInstance.Loaded = baseConfigCalls >= 2;
+            });
+
+            try {
+                mockBaseInstance.Loaded = false;
+                await engine2.EnsureLoaded();
+                expect(baseConfigCalls).toBe(1);
+                expect(engine2.Loaded).toBe(false);
+
+                await engine2.EnsureLoaded();
+                expect(baseConfigCalls).toBe(2);
+                expect(engine2.Loaded).toBe(true);
+            } finally {
+                mockBaseInstance.Loaded = originalLoaded;
+                mockBaseInstance.Config.mockResolvedValue(undefined);
+            }
         });
     });
 

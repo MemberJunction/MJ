@@ -386,6 +386,29 @@
   color: var(--mj-brand-primary);
 }
 
+.vs-category-header {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 6px 12px 4px;
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--mj-text-muted);
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+}
+
+.vs-category-badge {
+  display: inline-flex;
+  align-items: center;
+  padding: 1px 6px;
+  border-radius: 999px;
+  font-size: 10px;
+  font-weight: 500;
+  background: var(--mj-bg-surface-sunken);
+  color: var(--mj-text-secondary);
+}
+
 /* Right Action & Checkmark Column */
 .vs-card-right {
   display: flex;
@@ -548,5 +571,38 @@
   .vs-panel {
     width: calc(100vw - 32px);
     max-width: 400px;
+  }
+}
+
+.vs-config-btn {
+  position: relative;
+}
+
+.vs-discovery-dot {
+  position: absolute;
+  top: 4px;
+  right: 4px;
+  width: 7px;
+  height: 7px;
+  border-radius: 999px;
+  background: var(--mj-brand-primary);
+  box-shadow: 0 0 0 2px var(--mj-bg-surface-card);
+  animation: vs-discovery-pulse 2s ease-in-out infinite;
+}
+
+@keyframes vs-discovery-pulse {
+  0%, 100% {
+    transform: scale(1);
+    opacity: 1;
+  }
+  50% {
+    transform: scale(1.25);
+    opacity: 0.72;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .vs-discovery-dot {
+    animation: none;
   }
 }

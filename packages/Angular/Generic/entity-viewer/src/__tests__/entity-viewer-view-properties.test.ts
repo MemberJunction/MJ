@@ -55,12 +55,20 @@ function makeViewer(view: MJUserViewEntityExtended, provider: IMetadataProvider,
 }
 
 describe('EntityViewerComponent with view properties', () => {
-    it('a view without properties loads exactly as before: EntityName plus the WhereClause', async () => {
+    it('a view without properties loads via EntityName plus the WhereClause with narrowed Fields and SkipTotalRowCount', async () => {
         const { provider, calls } = recordingProvider();
         await makeViewer(fakeView(null), provider).LoadData();
         expect(calls).toStrictEqual([[
-            { EntityName: 'Members', ExtraFilter: 'Status = 1', ResultType: 'simple', MaxRows: 100, StartRow: 0, OrderBy: undefined, UserSearchString: undefined },
-            { EntityName: 'Members', ExtraFilter: 'Status = 1', ResultType: 'count_only', UserSearchString: undefined, IgnoreMaxRows: true },
+            {
+                EntityName: 'Members',
+                ExtraFilter: 'Status = 1',
+                Fields: ['Name', 'ID', 'ChapterID', '__mj_CreatedAt', '__mj_UpdatedAt'],
+                ResultType: 'simple',
+                MaxRows: 100,
+                StartRow: 0,
+                SkipTotalRowCount: true,
+            },
+            { EntityName: 'Members', ExtraFilter: 'Status = 1', ResultType: 'count_only', IgnoreMaxRows: true },
         ]]);
         const empty = recordingProvider();
         await makeViewer(fakeView([]), empty.provider).LoadData();
@@ -72,11 +80,10 @@ describe('EntityViewerComponent with view properties', () => {
         const view = fakeView([chapter, region]);
         await makeViewer(view, provider, { Region: 'East' }).LoadData();
         const [page, count] = calls[0];
-        for (const p of [page, count]) {
-            expect(p).toMatchObject({ EntityName: 'Members', ViewID: 'VIEW-1', ViewEntity: view, Properties: { Region: 'East' }, Fields: ['ID', 'ChapterID', 'Name'] });
-            expect(p.ExtraFilter).toBeUndefined();
-        }
-        expect(count.ResultType).toBe('count_only');
+        expect(page).toMatchObject({ EntityName: 'Members', ViewID: 'VIEW-1', ViewEntity: view, Properties: { Region: 'East' }, Fields: ['ID', 'ChapterID', 'Name'], SkipTotalRowCount: true });
+        expect(page.ExtraFilter).toBeUndefined();
+        expect(count).toMatchObject({ EntityName: 'Members', ViewID: 'VIEW-1', ViewEntity: view, Properties: { Region: 'East' }, ResultType: 'count_only' });
+        expect(count.ExtraFilter).toBeUndefined();
     });
 
     it('sends an empty Properties map when the host gives none, so the browser never caches or merges the run', async () => {
@@ -95,6 +102,23 @@ describe('EntityViewerComponent with view properties', () => {
         await makeViewer(fakeView(null), plain.provider).FetchAllRowsForExport();
         expect(plain.calls[0][0]).toMatchObject({ EntityName: 'Members', ExtraFilter: 'Status = 1' });
         expect(plain.calls[0][0].ViewID).toBeUndefined();
+    });
+
+    it('reports empty, failed and rejected loads separately to the embedding host', async () => {
+        const { provider } = recordingProvider();
+        const viewer = makeViewer(fakeView(null), provider);
+        const events: string[] = [];
+        viewer.DataLoadStarted.subscribe(() => events.push('start'));
+        viewer.DataLoadError.subscribe(error => events.push(error.message));
+        viewer.DataLoaded.subscribe(event => events.push(`${event.loadedRowCount} rows`));
+        await viewer.LoadData();
+        viewer.Provider = recordingProvider(() => ({
+            Success: false, Results: [], RowCount: 0, TotalRowCount: 0, ErrorMessage: 'Page failed', ExecutionTime: 0,
+        })).provider;
+        await viewer.LoadData();
+        viewer.Provider = recordingProvider(() => { throw new Error('Unavailable'); }).provider;
+        await viewer.LoadData();
+        expect(events).toEqual(['start', '0 rows', 'start', 'Page failed', 'start', 'Unavailable']);
     });
 
     it('shows the server refusal for a view with properties', async () => {

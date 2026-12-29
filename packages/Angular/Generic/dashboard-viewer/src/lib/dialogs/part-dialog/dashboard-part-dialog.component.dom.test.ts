@@ -378,4 +378,23 @@ describe('DashboardPartDialogComponent Inputs list (DOM)', () => {
     Click(f, '.mj-dialog-actions button');
     expect(saved[0].Config['inputMappings']).toEqual([{ Input: 'Chapter', Property: 'Chapter' }]);
   });
+
+  it('pre-selects InitialPartTypeName in add mode', async () => {
+    const fAdd = render({ Mode: 'add', PartTypes: [VIEW_TYPE, WEB_PAGE_TYPE], InitialPartTypeName: 'WebURL' });
+    await settle(fAdd);
+    expect(tileLabels(fAdd, '.part-dialog__type--selected')).toEqual(['Web page']);
+  });
+
+  it('falls back to config.type in edit mode when partTypeId is empty (Card Grid placements)', async () => {
+    const cardGridPanel: DashboardPanel = {
+      id: 'cg-url-1',
+      title: 'Docs Link',
+      partTypeId: '',
+      config: { type: 'WebURL', url: 'https://docs.memberjunction.org' },
+    };
+    const fEdit = render({ Mode: 'edit', PartTypes: [VIEW_TYPE, WEB_PAGE_TYPE], Panel: cardGridPanel });
+    await settle(fEdit);
+    expect(webUrlPanel(fEdit)?.partType).toBe(WEB_PAGE_TYPE);
+    expect((Query(fEdit, '#part-dialog-title') as HTMLInputElement).value).toBe('Docs Link');
+  });
 });

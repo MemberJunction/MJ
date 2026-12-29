@@ -52,7 +52,11 @@ runs:
       if: inputs.install == 'true'
       id: pnpm-store
       shell: bash
-      run: echo "path=$(pnpm store path --silent)" >> "$GITHUB_OUTPUT"
+      run: |
+        echo "path=$(pnpm store path --silent)" >> "$GITHUB_OUTPUT"
+        # Workspace links can change without adding any packages to the store.
+        digest=$(node "$GITHUB_ACTION_PATH/store-key.mjs")
+        echo "digest=$digest" >> "$GITHUB_OUTPUT"
 
     - name: Restore the pnpm store
       if: inputs.install == 'true'
@@ -60,7 +64,9 @@ runs:
       uses: actions/cache/restore@v6
       with:
         path: ${{ steps.pnpm-store.outputs.path }}
-        key: pnpm-store-v1-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('pnpm-lock.yaml') }}
+        key: pnpm-store-v1-${{ runner.os }}-${{ runner.arch }}-content-${{ steps.pnpm-store.outputs.digest }}
+        restore-keys: |
+          pnpm-store-v1-${{ runner.os }}-${{ runner.arch }}-
 
     - name: Install dependencies
       if: inputs.install == 'true'
@@ -75,7 +81,7 @@ runs:
         fi
 
     - name: Save the pnpm store
-      if: inputs.install == 'true' && steps.pnpm-cache.outputs.cache-hit != 'true'
+      if: inputs.install == 'true' && steps.pnpm-cache.outputs.cache-hit != 'true' && github.event_name != 'pull_request'
       uses: actions/cache/save@v6
       with:
         path: ${{ steps.pnpm-store.outputs.path }}

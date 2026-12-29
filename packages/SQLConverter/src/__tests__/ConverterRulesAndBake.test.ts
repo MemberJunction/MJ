@@ -89,6 +89,9 @@ describe('NULLS NOT DISTINCT on converted unique indexes and constraints (#5194)
     expect(AddNullsNotDistinct('CREATE UNIQUE INDEX "UQ_a" ON s."T" ("A", "B") WHERE "A" IS NOT NULL;')).toBe(
       'CREATE UNIQUE INDEX "UQ_a" ON s."T" ("A", "B") NULLS NOT DISTINCT WHERE "A" IS NOT NULL;',
     );
+    expect(AddNullsNotDistinct('CREATE UNIQUE INDEX "UQ_b" ON s."T" ("A") INCLUDE ("B") WHERE "A" IS NOT NULL;')).toBe(
+      'CREATE UNIQUE INDEX "UQ_b" ON s."T" ("A") INCLUDE ("B") NULLS NOT DISTINCT WHERE "A" IS NOT NULL;',
+    );
     expect(AddNullsNotDistinct('ALTER TABLE s."T" ADD CONSTRAINT "UQ_T" UNIQUE ("A");')).toBe(
       'ALTER TABLE s."T" ADD CONSTRAINT "UQ_T" UNIQUE NULLS NOT DISTINCT ("A");',
     );

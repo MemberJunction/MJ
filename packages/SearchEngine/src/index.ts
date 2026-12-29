@@ -37,3 +37,4 @@ export * from './providers/TypesenseSearchProvider';
 export * from './providers/AzureAISearchProvider';
 export * from './providers/OpenSearchSearchProvider';
 export * from './generic/ExternalHitMapper';
+export * from './generic/StorageResultAccess.js';

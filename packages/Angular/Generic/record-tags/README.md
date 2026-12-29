@@ -41,6 +41,7 @@ Then use the component in your template:
 | Input | Type | Description |
 |-------|------|-------------|
 | `Record` | `BaseEntity` | **Required.** The entity record whose tags should be displayed. The component reads `Record.EntityInfo.ID` and `Record.PrimaryKey.Values()` to query the `MJ: Tagged Items` entity. |
+| `Embedded` | `boolean` | When `true`, renders the tag panel body inline inside `.mj-record-tags-embedded` without wrapping it in `<mj-slide-panel>` (default `false`). |
 
 ### Outputs
 

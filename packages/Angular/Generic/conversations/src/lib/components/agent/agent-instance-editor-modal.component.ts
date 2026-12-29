@@ -13,19 +13,22 @@ import {
 } from '@angular/core';
 import { CompositeKey, LogError, RunView, UserInfo } from '@memberjunction/core';
 import {
+  ConversationEngine,
   MJAIAgentEntity,
   MJAIAgentPersonaEntity,
   MJAIAgentPersonaEntity_IAIAgentPersonaStyleOverride,
   MJAIAgentUserPolicyEntity,
   MJAIPersonaEntity,
+  MJConversationEntity,
 } from '@memberjunction/core-entities';
+import { HomeConversationService } from '../../services/home-conversation.service';
 import {
   AgentUserPolicyEngine,
   ApplyDefaultAgentUserPolicyValues,
   IAgentInstantiationConfig,
   IAgentPersonalityPreset,
   MJAIAgentEntityExtended,
-  ParseAgentInstantiationConfig,
+  ResolveAgentInstantiationConfig,
 } from '@memberjunction/ai-core-plus';
 import { AIEngineBase } from '@memberjunction/ai-engine-base';
 import { BaseAngularComponent } from '@memberjunction/ng-base-types';
@@ -118,6 +121,7 @@ const COORDINATION_MODES: readonly {
 })
 export class AgentInstanceEditorModalComponent extends BaseAngularComponent implements OnChanges {
   private readonly cdr = inject(ChangeDetectorRef);
+  private readonly homeConversationService = inject(HomeConversationService, { optional: true });
 
   @Input() Visible = false;
   @Output() VisibleChange = new EventEmitter<boolean>();
@@ -137,6 +141,9 @@ export class AgentInstanceEditorModalComponent extends BaseAngularComponent impl
   @Output() Closed = new EventEmitter<void>();
 
   public readonly CoordinationModeOptions = COORDINATION_MODES;
+  public SelectedHomeConversationId: string = '';
+  public InitialHomeConversationId: string = '';
+  public AvailableHomeConversations: MJConversationEntity[] = [];
   public readonly AvatarPromptBuilderFn: AvatarPromptBuilder = (style: string) =>
     this.BuildContextualAvatarPrompt(style);
 
@@ -266,7 +273,23 @@ export class AgentInstanceEditorModalComponent extends BaseAngularComponent impl
   }
 
   public get InstantiationConfig(): IAgentInstantiationConfig | null {
-    return ParseAgentInstantiationConfig(this.SelectedBaseAgent?.TypeConfiguration);
+    return this.resolveInstantiationConfigForTemplate(this.SelectedBaseAgent);
+  }
+
+  private resolveInstantiationConfigForTemplate(
+    template: MJAIAgentEntityExtended | null | undefined
+  ): IAgentInstantiationConfig | null {
+    if (!template) {
+      return null;
+    }
+    const effective =
+      typeof this.aiEngine.ResolveEffectiveAgentProperties === 'function'
+        ? this.aiEngine.ResolveEffectiveAgentProperties(template)
+        : null;
+    return ResolveAgentInstantiationConfig(
+      effective?.Configuration ?? template.Configuration,
+      effective?.TypeConfiguration ?? template.TypeConfiguration
+    );
   }
 
   public get SuggestedNames(): string[] {
@@ -450,7 +473,7 @@ export class AgentInstanceEditorModalComponent extends BaseAngularComponent impl
     this.SelectedTemplateCategory = 'All';
     this.updateSiblingCount();
     if (!this.IconClass || this.Mode === 'create') {
-      const cfg = ParseAgentInstantiationConfig(template.TypeConfiguration);
+      const cfg = this.resolveInstantiationConfigForTemplate(template);
       this.IconClass = cfg?.suggestedIcons?.[0] ?? template.IconClass ?? 'fa-solid fa-wand-magic-sparkles';
     }
     if (this.IsChiefOfStaffTemplate && !this.CoordinationMode) {
@@ -614,6 +637,13 @@ export class AgentInstanceEditorModalComponent extends BaseAngularComponent impl
         entity.InstantiationMode = 'None';
         entity.Status = 'Active';
         entity.TypeID = effectiveBase.TypeID ?? base.TypeID;
+        // Propagate strict-default narrow-only capabilities from the base template explicitly so
+        // GraphQL creates inherit the template's effective capabilities while direct API creates
+        // with explicit strict defaults (e.g. SearchScopeAccess='None') are preserved server-side (R5-1).
+        entity.SearchScopeAccess = effectiveBase.SearchScopeAccess;
+        entity.AcceptUnregisteredFiles = effectiveBase.AcceptUnregisteredFiles;
+        entity.AcceptsSkills = effectiveBase.AcceptsSkills;
+        entity.SkillActivationMode = effectiveBase.SkillActivationMode;
       }
 
       entity.Name = this.InstanceName.trim();
@@ -637,6 +667,21 @@ export class AgentInstanceEditorModalComponent extends BaseAngularComponent impl
       // Save optional CoordinationMode / onboarding policy for Chief of Staff or when chosen
       if (this.CoordinationMode || this.IsChiefOfStaffTemplate) {
         await this.saveUserPolicy(entity.ID, entity.Name, user);
+      }
+
+      // Persist changed primary conversation pointer (Master Plan §6.5 — redirects future activity only)
+      if (
+        this.Mode === 'edit' &&
+        this.homeConversationService &&
+        this.SelectedHomeConversationId !== this.InitialHomeConversationId
+      ) {
+        const homeRes = await this.homeConversationService.SetHomeConversation(
+          entity.ID,
+          this.SelectedHomeConversationId.trim() || null
+        );
+        if (!homeRes.Success) {
+          throw new Error(homeRes.Message || 'Failed to update primary conversation.');
+        }
       }
 
       const refreshed = engine.GetAgentByID(entity.ID) ?? entity;
@@ -750,6 +795,9 @@ export class AgentInstanceEditorModalComponent extends BaseAngularComponent impl
         this.Tone = resolvedPersona?.Tone ?? '';
         this.SpeakingStyle = resolvedPersona?.SpeakingStyle ?? '';
         this.CoordinationMode = null;
+        this.SelectedHomeConversationId = '';
+        this.InitialHomeConversationId = '';
+        this.AvailableHomeConversations = [];
 
         if (user) {
           const pol = await AgentUserPolicyEngine.Instance.ResolvePolicyForAgentAndUser(
@@ -760,7 +808,12 @@ export class AgentInstanceEditorModalComponent extends BaseAngularComponent impl
           );
           if (pol.status === 'found' && pol.policy) {
             this.CoordinationMode = pol.policy.CoordinationMode;
+            this.SelectedHomeConversationId = pol.policy.HomeConversationID ?? '';
+            this.InitialHomeConversationId = this.SelectedHomeConversationId;
           }
+          this.AvailableHomeConversations = ConversationEngine.Instance.Conversations.filter(
+            (c) => !c.IsArchived && (!c.UserID || UUIDsEqual(c.UserID, user.ID))
+          );
         }
         this.updateSiblingCount();
         this.AdvancedExpanded =
@@ -780,7 +833,7 @@ export class AgentInstanceEditorModalComponent extends BaseAngularComponent impl
         this.SelectedBaseAgentId = defaultTemplate?.ID ?? '';
         this.InstanceName = '';
         this.Description = '';
-        const cfg = ParseAgentInstantiationConfig(defaultTemplate?.TypeConfiguration);
+        const cfg = this.resolveInstantiationConfigForTemplate(defaultTemplate);
         this.IconClass = cfg?.suggestedIcons?.[0] ?? defaultTemplate?.IconClass ?? 'fa-solid fa-pepper-hot';
         this.LogoURL = '';
         this.AdditionalInstructions = '';

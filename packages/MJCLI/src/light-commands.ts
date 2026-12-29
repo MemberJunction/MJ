@@ -84,6 +84,8 @@ export const LIGHT_COMMANDS: ReadonlySet<string> = new Set([
   'sql-convert:usage',
   'standards usage',
   'standards:usage',
+  'teams usage',
+  'teams:usage',
   'test usage',
   'test:usage',
   'translate-sql usage',
@@ -187,6 +189,19 @@ export const LIGHT_COMMANDS: ReadonlySet<string> = new Set([
   'diag:slow',
   'diag export',
   'diag:export',
+
+  // Harbor task bundle interop - inert local validation, import, export, and reward parsing (no bootstrap)
+  'harbor',
+  'harbor usage',
+  'harbor:usage',
+  'harbor validate',
+  'harbor:validate',
+  'harbor import',
+  'harbor:import',
+  'harbor export',
+  'harbor:export',
+  'harbor reward',
+  'harbor:reward',
 
   // Harness CLI account pool management - local filesystem + @memberjunction/ai-agent-harness only
   'harness',

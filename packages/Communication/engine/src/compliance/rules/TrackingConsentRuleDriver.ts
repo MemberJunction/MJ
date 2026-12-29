@@ -93,7 +93,8 @@ export class TrackingConsentRuleDriver extends BaseComplianceRule<TrackingConsen
   }
 
   public Evaluate(merged: TrackingConsentMerged, ctx: ComplianceEvalContext): ComplianceRuleOutcome {
-    const hasOptInConsent = ctx.PrincipalPreference?.State === 'Opted In';
+    const hasOptInConsent =
+      ctx.PrincipalPreference?.State === 'Opted In' || ctx.ExternalOptIn?.Satisfied === true;
 
     const allowOpenPixel =
       merged.OpenPixel === 'allowed' ||

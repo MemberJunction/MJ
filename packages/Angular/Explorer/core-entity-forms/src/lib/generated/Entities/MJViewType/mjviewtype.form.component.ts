@@ -17,7 +17,8 @@ export class MJViewTypeFormComponent extends BaseFormComponent {
         await super.ngOnInit();
         this.initSections([
             { sectionKey: 'details', sectionName: 'Details', isExpanded: true },
-            { sectionKey: 'mJUserViews', sectionName: 'User Views', isExpanded: false }
+            { sectionKey: 'mJUserViews', sectionName: 'User Views', isExpanded: false },
+            { sectionKey: 'mJQueries', sectionName: 'Queries', isExpanded: false }
         ]);
     }
 }

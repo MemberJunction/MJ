@@ -517,3 +517,15 @@ Before writing custom card/button/badge/panel CSS, check `_shared-patterns.scss`
 | `packages/Angular/Explorer/explorer-app/src/lib/styles/_variables.scss` | Legacy variable bridge (deprecated) |
 | ~~`_kendo-theme-override.scss`~~ | **Deleted** — vendor theme overrides removed in Phase 2.1 |
 | `guides/THEMING.md` | Full theming system documentation |
+
+---
+
+## Related Guides & Package References
+
+- [Theming Redirect Guide](THEMING.md) — Pointer to the canonical theming doc
+- [Brand Kits and Brands Guide](BRAND_KITS_AND_BRANDS_GUIDE.md) — Pinned brand tokens and CSS variable compilation
+- [MJ Pages Guide](MJ_PAGES_GUIDE.md) — Public page token compilation and CSP compliance
+- [Building UI on MJ](BUILDING_UI_ON_MJ.md) — UI architecture and `npm run check:ui` enforcement
+- [Dashboard Best Practices](DASHBOARD_BEST_PRACTICES.md) — Using semantic tokens inside Explorer dashboards
+- [`packages/ThemeEngine/README.md`](../packages/ThemeEngine/README.md) — Core theme engine package
+- [`packages/Angular/Generic/shared/THEMING.md`](../packages/Angular/Generic/shared/THEMING.md) — `ThemeService` and design token catalog

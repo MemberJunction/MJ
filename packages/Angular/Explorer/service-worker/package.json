@@ -1,16 +1,18 @@
 {
   "name": "@memberjunction/ng-explorer-service-worker",
-  "version": "6.3.0-edge.2",
+  "version": "6.3.0-edge.7",
   "description": "MemberJunction: Service worker app-shell pre-cache + update notification UI for MJ Explorer",
   "main": "./dist/public-api.js",
   "typings": "./dist/public-api.d.ts",
   "files": [
     "/dist",
     "/ngsw-config.json",
+    "/mj-push-sw.js",
     "/scripts"
   ],
   "scripts": {
     "test": "vitest run",
+    "test:types": "tsc --noEmit -p tsconfig.spec.json",
     "build": "ngc"
   },
   "keywords": [
@@ -34,6 +36,8 @@
     "rxjs": "^7.8.0"
   },
   "dependencies": {
+    "@memberjunction/interactive-component-types": "6.3.0-edge.7",
+    "@memberjunction/ui-primitives-core": "6.3.0-edge.7",
     "tslib": "^2.8.1"
   },
   "sideEffects": false,
@@ -41,5 +45,5 @@
     "type": "git",
     "url": "https://github.com/MemberJunction/MJ"
   },
-  "mjUILayer": "surface"
+  "mjUILayer": "L4A"
 }

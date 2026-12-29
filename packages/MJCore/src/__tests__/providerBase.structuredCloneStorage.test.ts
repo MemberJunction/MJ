@@ -7,22 +7,22 @@ import { describe, it, expect, vi } from 'vitest';
 import { ILocalStorageProvider, AllMetadata } from '../generic/interfaces';
 import { EntityInfo } from '../generic/entityInfo';
 import { TestMetadataProvider } from './mocks/TestMetadataProvider';
-import { MockCacheStorageProvider } from './mocks/MockCacheStorageProvider';
+import { InMemoryLocalStorageProvider } from '../generic/InMemoryLocalStorageProvider';
 
 /**
  * Storage mock that implements SetObject and GetObject (simulating BrowserIndexedDBStorageProvider).
  */
-class StructuredCloneStorageMock extends MockCacheStorageProvider {
+class StructuredCloneStorageMock extends InMemoryLocalStorageProvider {
     public readonly SetObjectCalls: Array<{ key: string; value: unknown; category?: string }> = [];
     public readonly GetObjectCalls: Array<{ key: string; category?: string }> = [];
     private readonly objectStore = new Map<string, unknown>();
 
-    override async SetObject<T>(key: string, value: T, category?: string): Promise<void> {
+    async SetObject<T>(key: string, value: T, category?: string): Promise<void> {
         this.SetObjectCalls.push({ key, value, category });
         this.objectStore.set(`${category ?? 'default'}:${key}`, value);
     }
 
-    override async GetObject<T>(key: string, category?: string): Promise<T | null> {
+    async GetObject<T>(key: string, category?: string): Promise<T | null> {
         this.GetObjectCalls.push({ key, category });
         const val = this.objectStore.get(`${category ?? 'default'}:${key}`);
         if (val !== undefined) return val as T;
@@ -35,6 +35,8 @@ class TestProviderWithStorage extends TestMetadataProvider {
     constructor(private readonly storage: ILocalStorageProvider) {
         super();
     }
+    // Exercise the persistent browser path against a process-local test store.
+    public override get MetadataSnapshotPersistenceEnabled(): boolean { return true; }
     public Seed(md: AllMetadata): void {
         this.UpdateLocalMetadata(md);
     }
@@ -85,6 +87,35 @@ describe('ProviderBase Structured-Clone Storage (Wave 5.4)', () => {
         expect(formatVal).toBe('structured-clone');
     });
 
+    it('detaches nested field values and removes references without hydrating the source fields', async () => {
+        const storage = new StructuredCloneStorageMock();
+        const provider = new TestProviderWithStorage(storage);
+        const nested = { flags: ['one'], at: new Date(10) };
+        const original = Object.freeze({
+            ID: 'f1', Name: 'ID', Sequence: 1, Type: 'uniqueidentifier', Extra: nested,
+            Callback: () => 1, Owner: new WeakRef(provider),
+        });
+        const md = createTestMetadata();
+        const custom = vi.fn(() => original);
+        md.AllEntities = [new EntityInfo({
+            ID: 'e1', Name: 'Customer', EntityFields: [{ ...original, toJSON: custom }],
+        })];
+        provider.Seed(md);
+        await provider.SaveLocalMetadataToStorage();
+        expect(custom).toHaveBeenCalledTimes(1);
+        expect(md.AllEntities[0].IsFieldsLoaded).toBe(false);
+        const snapshot = await storage.GetObject<{ AllEntities: { Fields: Omit<typeof original, 'Callback' | 'Owner'>[] }[] }>(
+            provider['LocalStoragePrefix'] + '___MJCore_Metadata_AllMetadata',
+        );
+        const field = snapshot?.AllEntities[0].Fields[0];
+        expect(field).toEqual({ ID: 'f1', Name: 'ID', Sequence: 1, Type: 'uniqueidentifier', Extra: nested });
+        expect(Object.keys(field!)).toEqual(['ID', 'Name', 'Sequence', 'Type', 'Extra']);
+        expect(original.Owner.deref()).toBe(provider);
+        nested.flags.push('two');
+        expect(field?.Extra.flags).toEqual(['one']);
+        expect(() => structuredClone(snapshot)).not.toThrow();
+    });
+
     it('uses GetObject when available and restores AllMetadata', async () => {
         const storage = new StructuredCloneStorageMock();
         const saveProvider = new TestProviderWithStorage(storage);
@@ -110,7 +141,7 @@ describe('ProviderBase Structured-Clone Storage (Wave 5.4)', () => {
     });
 
     it('falls back to string serialization when SetObject is not implemented', async () => {
-        const plainStorage = new MockCacheStorageProvider(); // only SetItem/GetItem
+        const plainStorage = new InMemoryLocalStorageProvider(); // only SetItem/GetItem
         const provider = new TestProviderWithStorage(plainStorage);
         const md = createTestMetadata();
         provider.Seed(md);

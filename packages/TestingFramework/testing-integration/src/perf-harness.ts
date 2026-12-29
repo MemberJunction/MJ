@@ -1,5 +1,14 @@
 import fs from 'node:fs';
 import path from 'node:path';
+import type { MachineProfile } from './machine-profile';
+import {
+    PerfBaselineStore,
+    type CompareBaselineOptions,
+    type PerfBaselineComparisonResult,
+    type PerfBenchmarkMetricInput,
+    type PerfHistoryMetadata,
+    type PerfMultiProfileBaselineDocument,
+} from './perf-baseline-store';
 import { Assert } from './test-runner';
 
 /**
@@ -363,6 +372,50 @@ export class PerfBenchmarkHarness {
         };
 
         return updatedDoc;
+    }
+
+    /**
+     * Evaluates measured {@link PerfBenchmarkMetricInput} samples against a v2 multi-profile
+     * {@link PerfMultiProfileBaselineDocument} keyed by `machineProfile.MachineProfileKey`.
+     * Backwards-compatible multi-machine companion to {@link EvaluateMetrics}.
+     */
+    public static EvaluateMultiProfile(
+        metrics: ReadonlyArray<PerfBenchmarkMetricInput>,
+        doc: PerfMultiProfileBaselineDocument,
+        machineProfile: MachineProfile,
+        options?: CompareBaselineOptions
+    ): PerfBaselineComparisonResult {
+        return PerfBaselineStore.Compare(metrics, doc, machineProfile, options);
+    }
+
+    /**
+     * Writes `latest.json`, `latest.md`, and appends a machine-profiled entry to `history.jsonl`
+     * inside `outputDir` for a {@link PerfBaselineComparisonResult}.
+     */
+    public static WriteMultiProfileArtifacts(
+        outputDir: string,
+        comparison: PerfBaselineComparisonResult,
+        historyMetadata?: PerfHistoryMetadata
+    ): PerfArtifactPaths {
+        fs.mkdirSync(outputDir, { recursive: true });
+
+        const latestJsonPath = path.join(outputDir, 'latest.json');
+        const latestMarkdownPath = path.join(outputDir, 'latest.md');
+        const historyJsonlPath = path.join(outputDir, 'history.jsonl');
+
+        const payload = historyMetadata?.Extra
+            ? { ...comparison, Metadata: historyMetadata.Extra }
+            : comparison;
+
+        fs.writeFileSync(latestJsonPath, JSON.stringify(payload, null, 2) + '\n', 'utf8');
+        fs.writeFileSync(latestMarkdownPath, comparison.SummaryMarkdown, 'utf8');
+        PerfBaselineStore.AppendHistory(historyJsonlPath, comparison, historyMetadata);
+
+        return {
+            LatestJsonPath: latestJsonPath,
+            LatestMarkdownPath: latestMarkdownPath,
+            HistoryJsonlPath: historyJsonlPath,
+        };
     }
 
     private static formatMarkdown(input: {

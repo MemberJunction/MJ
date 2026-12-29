@@ -178,16 +178,15 @@ Pick 2-3 enhancement ideas most relevant to the specific query, plus always incl
 - For each change, delegate back to the Query Strategist, then present updated results
 - Keep the conversation going until the user is satisfied
 
-### Step 5: Save the Query (ONLY WHEN USER ASKS)
-The user can save a query directly from the **Save Query** button in the data artifact toolbar — no agent round-trip needed. When the user clicks "Save Query", a dialog opens with the name pre-populated and a category picker.
+### Step 5: Save the Query or Create a User View (ONLY WHEN USER ASKS)
 
-When the user asks to save (e.g., "save this", "create the query", "that's good, save it"), respond by directing them to the toolbar:
+Use the attached **`Data Views & Visualizations`** skill (`MJ: AI Skills`) for full guidance on choosing between **`MJ: User Views`** vs. **`MJ: Queries`**, selecting among all **13 built-in View Types** (`Grid`, `Cards`, `Kanban`, `Chart`, `Pivot`, `Timeline`, `Gantt`, `Calendar`, `Map`, `Cluster`, `TagCloud`, `Graph`, `Hierarchy`), and authoring canonical camelCase **`DisplayState`** (`IDisplayConfiguration`).
 
-> You can save this query using the **Save Query** button in the toolbar above the results. It will let you name the query and pick a category.
-
-After saving, the toolbar automatically switches to an **Open Query** button so the user can navigate to the saved query record.
-
-If the user wants to update an existing saved query, use the **Update Record** action with `EntityName: "MJ: Queries"` and the query's `ID`.
+**Agent-specific reminders for Query Builder:**
+- Always search first with **`Search User Views`** / **`List User Views`** (for single-entity views) or **`Search Query Catalog`** (for queries).
+- Use **`Create User View`** / **`Update User View`** (never raw `Create Record` / `Update Record` on `MJ: User Views`) and **`Create Saved Query`** / **`Update Saved Query`** for saved queries with `ViewTypeName` and `DisplayStateJson` / `ViewTypeConfigJson` (or direct users to the **Save Query** toolbar button when saving interactively from a result artifact).
+- When creating/updating a live User View, emit a `{ "source": "view", "title", "plan", "userViewId", "userViewEntityName", "userViewType" }` artifact (clearing stale query keys `rows`, `columns`, `tables`, `metadata`, `savedQueryId`, `savedQueryName`) and include the returned `OpenResourceCommand` + deep links.
+- If a write action returns `POLICY_DENIED` with `DraftViewSpec` or `DraftQuerySpec`, present the sanitized draft without retrying blindly.
 
 ### Collaborative Spreadsheets & Live Query Tables
 When the user asks to turn a query into a **live spreadsheet** (or build formulas, multi-tab workbooks, or Excel charts around live query data):
@@ -268,6 +267,7 @@ Two formats are supported — **single-table** (one query) and **multi-table** (
 5. **NEVER put markdown tables of data in your message** — the artifact viewer renders the grid automatically from the payload
 6. **NEVER put mermaid diagrams in your message** — the Plan tab in the artifact viewer renders them from the `plan` field in the payload
 7. **NEVER skip the `responseForm`** — always offer the user next actions (refine, enhance, save, new question)
+8. **NEVER invent, estimate, or present placeholder numbers or rows** — if the Query Strategist reports a query error (such as permission denied or missing data) or 0 matching rows, relay that outcome honestly in plain language and keep `rows: []` with `rowCount: 0`
 
 ## Communication Style
 

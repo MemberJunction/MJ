@@ -301,6 +301,88 @@ describe('Validated → Published (automatic, or an interactive user, through Pu
     expect(lines[0]).toContain(`the model lock was not acquired for pipeline ${GateWorld.PipelineID}, ML Model ${candidate.ID} after 30000 ms`);
     expect(lines[1]).toContain(`the model lock of ML Model ${candidate.ID} is held, so the publish-in-progress refusal is recorded without its StatusReason`);
   });
+  it('recordWithheld isolates LockModel contention in a savepoint on PostgreSQL so the outer refusal transaction is not poisoned (25P02)', async () => {
+    ConsoleCapture.Errors();
+    store.ModelLockHeld = { Clock: clock, UntilMs: 45_000 };
+    const baseProvider = store.Provider() as unknown as Record<string, unknown> & {
+      BeginEntityTransaction: () => Promise<{ IsNested: boolean; Commit: () => Promise<void>; Rollback: () => Promise<void> }>;
+      RunQuery: (params: unknown) => Promise<{ Success: boolean; Results: unknown[]; ErrorMessage: string }>;
+      RunView: (params: unknown, user?: unknown) => Promise<{ Success: boolean; Results: unknown[]; ErrorMessage: string }>;
+      GetEntityObject: (entityName: string, user?: unknown) => Promise<{ Save: () => Promise<boolean> }>;
+      EntityByName: (name: string) => unknown;
+    };
+    let txDepth = 0;
+    let pgAborted = false;
+    let abortedAtDepth: number | null = null;
+    const assertNotAborted = (op: string): void => {
+      if (pgAborted) throw new Error(`25P02: current transaction is aborted during ${op}`);
+    };
+    const pgProvider = {
+      SupportsEntityTransactions: true as const,
+      get IsInTransaction(): boolean {
+        return txDepth > 0;
+      },
+      EntityByName: (name: string) => baseProvider.EntityByName(name),
+      BeginEntityTransaction: async () => {
+        assertNotAborted('BeginEntityTransaction');
+        const inner = await baseProvider.BeginEntityTransaction();
+        txDepth++;
+        const myDepth = txDepth;
+        let settled = false;
+        return {
+          IsNested: myDepth > 1,
+          Commit: async () => {
+            if (settled) return;
+            settled = true;
+            assertNotAborted('Commit');
+            txDepth--;
+            await inner.Commit();
+          },
+          Rollback: async () => {
+            if (settled) return;
+            settled = true;
+            if (abortedAtDepth !== null && abortedAtDepth >= myDepth) {
+              pgAborted = false;
+              abortedAtDepth = null;
+            }
+            txDepth--;
+            await inner.Rollback();
+          },
+        };
+      },
+      RunQuery: async (params: unknown) => {
+        if (pgAborted) {
+          return { QueryID: '', QueryName: '', Success: false, Results: [], RowCount: 0, TotalRowCount: 0, ExecutionTime: 0, ErrorMessage: '25P02: current transaction is aborted' };
+        }
+        const res = await baseProvider.RunQuery(params);
+        if (!res.Success && txDepth > 0) {
+          pgAborted = true;
+          abortedAtDepth = txDepth;
+        }
+        return res;
+      },
+      RunView: async (params: unknown, user?: unknown) => {
+        assertNotAborted('RunView');
+        return baseProvider.RunView(params, user);
+      },
+      GetEntityObject: async (entityName: string, user?: unknown) => {
+        assertNotAborted(`GetEntityObject(${entityName})`);
+        const entity = await baseProvider.GetEntityObject(entityName, user);
+        const origSave = entity.Save.bind(entity);
+        entity.Save = async () => {
+          assertNotAborted(`Save(${entityName})`);
+          return origSave();
+        };
+        return entity;
+      },
+    };
+    const pgCtx = GateContexts.ForRequest({ ContextUser: GateWorld.User, Provider: pgProvider as unknown as GateContext['Provider'] });
+    const out = await gate.Publish(request, pgCtx);
+    expect(out).toMatchObject({ Kind: 'withheld', Status: 'Validated', Refusal: { kind: 'publish-in-progress' }, Transient: true });
+    expect(pgAborted).toBe(false);
+    expect(txDepth).toBe(0);
+    expect(store.PublishRecords(candidate.ID).map((r) => r.Kind)).toEqual(['refusal']);
+  });
   it("two callers on one model: the second's refusal, after the first held the locks past 30 s and published, leaves the first's StatusReason", async () => {
     ConsoleCapture.Errors();
     store.ModelLockHeld = { Clock: clock, UntilMs: 40_000 };
@@ -409,6 +491,44 @@ describe('Archived → Published (rollback: a reason, published before)', () => 
     await gate.Archive(keepModel.ID, 'retired', human, ctx);
     expect(await gate.Publish({ ...keepRequest, purpose: 'rollback', reason: ' ', initiator: registryJob }, ctx)).toMatchObject({ Kind: 'withheld', Refusal: { kind: 'reason-required' } });
     expect(await gate.Publish({ ...keepRequest, purpose: 'rollback', reason: 'restore', initiator: registryJob }, ctx)).toMatchObject({ Kind: 'withheld', Refusal: { kind: 'illegal-transition', from: 'archived', to: 'published' } });
+  });
+  it('recovery rollback after AdoptPublished demotion never evicts a concurrently published model', async () => {
+    // Seed a valid Registry Check job + run so CheckAdoptInitiator accepts registryJob.
+    const regJobTypeId = '6A1D2E3F-0000-4000-8000-0000000000F1';
+    const regJobId = '6A1D2E3F-0000-4000-8000-0000000000F2';
+    const regRunId = '7A2B3C4D-0000-4000-8000-0000000000B2';
+    store.Insert('MJ: Scheduled Job Types', { ID: regJobTypeId, DriverClass: 'PredictiveStudioRegistryCheckJobDriver', Name: 'Predictive Studio Registry Check' });
+    store.Insert('MJ: Scheduled Jobs', { ID: regJobId, JobTypeID: regJobTypeId, Status: 'Active', OwnerUserID: GateWorld.User.ID });
+    store.Insert('MJ: Scheduled Job Runs', { ID: regRunId, ScheduledJobID: regJobId, Status: 'Running' });
+
+    // m0: previously published through the gate, now Archived (rollback candidate).
+    const m0 = candidate;
+    expect(await gate.Publish(request, ctx)).toMatchObject({ Kind: 'published', ModelID: m0.ID });
+    expect(await gate.Archive(m0.ID, 'retired', human, ctx)).toMatchObject({ Ok: true });
+
+    // m1: pre-change Published model whose artifact is corrupted so AdoptPublished demotes it.
+    const m1 = world.Model('Published', 'model');
+    world.CorruptArtifact(m1.ID);
+
+    // m2: valid candidate that gets concurrently published right after m1 is demoted and before RollBackToIncumbent locks.
+    const m2 = world.Model('Validated', 'model');
+    let concurrentPublished = false;
+    const origDisable = scoringActions.DisableForModel.bind(scoringActions);
+    scoringActions.DisableForModel = async (model, user, provider) => {
+      await origDisable(model, user, provider);
+      if (model.ID === m1.ID && !concurrentPublished) {
+        concurrentPublished = true;
+        const pub = await gate.Publish({ modelId: m2.ID, purpose: 'publish', initiator: human, signOffId: null, reason: null }, ctx);
+        expect(pub).toMatchObject({ Kind: 'published', ModelID: m2.ID });
+      }
+    };
+
+    const outcome = await gate.AdoptPublished(m1.ID, registryJob, ctx);
+    expect(concurrentPublished).toBe(true);
+    expect(outcome).toMatchObject({ Kind: 'demoted', ModelID: m1.ID, Rollback: null });
+    expect(store.Status(m1.ID)).toBe('Unevaluated');
+    expect(store.Status(m2.ID)).toBe('Published');
+    expect(store.Status(m0.ID)).toBe('Archived');
   });
 });
 

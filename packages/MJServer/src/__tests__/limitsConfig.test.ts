@@ -73,6 +73,9 @@ describe('MJServer mj.config.cjs limits schema & LimitsConfigResolver wiring', (
           fastJudgeTimeoutMs: 160,
           fastJudgeFailureFallback: 'PauseForHuman',
         },
+        tuning: {
+          queryApprovalRecordingWaitMs: 2500,
+        },
       },
     };
 
@@ -88,6 +91,8 @@ describe('MJServer mj.config.cjs limits schema & LimitsConfigResolver wiring', (
     expect(resolved.Limits.Budgets.PerUserPerDay.DayBoundaryTimezone).toBe('America/New_York');
     expect(resolved.Limits.ProgressDetector.FastJudgeTimeoutMs).toBe(160);
     expect(resolved.Limits.ProgressDetector.FastJudgeFailureFallback).toBe('PauseForHuman');
+    expect(resolved.Limits.Tuning.QueryApprovalRecordingWaitMs).toBe(2500);
+    expect(resolved.Provenance['Tuning.QueryApprovalRecordingWaitMs'].SourceTier).toBe('MjConfig');
     // Unspecified keys inherit DEFAULT_MJ_LIMITS_CONFIG
     expect(resolved.Limits.ForEachMaxIterations).toBe(DEFAULT_MJ_LIMITS_CONFIG.ForEachMaxIterations);
     expect(resolved.Provenance.ForEachMaxIterations.SourceTier).toBe('CodeFallback');
@@ -97,7 +102,9 @@ describe('MJServer mj.config.cjs limits schema & LimitsConfigResolver wiring', (
     const parsed = LimitsConfigSchema.safeParse({
       AgentAbsoluteIterations: 50_000,
       Budgets: { PerRun: { MaxTokens: 120_000 } },
+      Tuning: { QueryApprovalRecordingWaitMs: 2500 },
     });
     expect(parsed.success).toBe(true);
+    expect(LimitsConfigSchema.safeParse({ tuning: { queryApprovalRecordingWaitMs: 0 } }).success).toBe(false);
   });
 });

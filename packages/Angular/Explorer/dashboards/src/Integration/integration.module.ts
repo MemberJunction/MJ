@@ -10,6 +10,7 @@ import {
   MJPageHeaderComponent,
   MJPageBodyComponent,
   MJPageSearchComponent,
+  MJSplitPaneComponent,
   MJFilterChipComponent,
   MJFilterPopoverComponent,
   MJFilterPanelComponent,
@@ -23,28 +24,41 @@ import { SharedGenericModule } from '@memberjunction/ng-shared-generic';
 import { CredentialsModule } from '@memberjunction/ng-credentials';
 import { NgTreesModule } from '@memberjunction/ng-trees';
 import { SchedulingModule } from '@memberjunction/ng-scheduling';
+import { ConnectorRunDetailComponent, ConnectorRunTableComponent, ConnectorSharePreviewComponent } from '@memberjunction/ng-integration-analytics';
+import { DashboardEditorModule } from '../dashboard-editor.module';
 
-import { OverviewComponent } from './components/overview/overview.component';
-import { PipelinesComponent } from './components/pipelines/pipelines.component';
+import { OverviewComponent, LoadIntegrationOverview } from './components/overview/overview.component';
 import { ConnectionsComponent } from './components/connections/connections.component';
-import { MappingWorkspaceComponent } from './components/mapping-workspace/mapping-workspace.component';
-import { ActivityComponent } from './components/activity/activity.component';
-import { SchedulesComponent } from './components/schedules/schedules.component';
-import { IntegrationCardComponent } from './components/widgets/integration-card.component';
-import { RunHistoryPanelComponent } from './components/widgets/run-history-panel.component';
-import { VisualFieldEditorComponent } from './components/visual-editor/visual-editor.component';
+import { SchemaDriftTabComponent } from './components/connections/schema-drift-tab.component';
+import { ConnectionSettingsTabComponent } from './components/connections/connection-settings-tab.component';
+import { ActivityComponent, LoadActivityComponent } from './components/activity/activity.component';
+import { SchedulesComponent, LoadIntegrationSchedules } from './components/schedules/schedules.component';
+import { ConnectorAnalyticsComponent } from './components/connector-analytics/connector-analytics.component';
+import { VisualFieldEditorComponent, LoadVisualFieldEditorComponent } from './components/visual-editor/visual-editor.component';
+import { IntegrationToastHostComponent } from './components/shared/integration-toast-host.component';
+import { IntegrationErrorBannerComponent } from './components/shared/integration-error-banner.component';
+import { IntegrationScheduleDrawerComponent } from './components/shared/integration-schedule-drawer.component';
+
+import { IntegrationKpiSummaryWidgetComponent, LoadIntegrationKpiSummaryWidget } from './widgets/integration-kpi-summary-widget.component';
+import { IntegrationHealthGridWidgetComponent, LoadIntegrationHealthGridWidget } from './widgets/integration-health-grid-widget.component';
+import { IntegrationRecentActivityWidgetComponent, LoadIntegrationRecentActivityWidget } from './widgets/integration-recent-activity-widget.component';
+import { IntegrationSyncVolumeWidgetComponent, LoadIntegrationSyncVolumeWidget } from './widgets/integration-sync-volume-widget.component';
+import { IntegrationScheduleTimelineWidgetComponent, LoadIntegrationScheduleTimelineWidget } from './widgets/integration-schedule-timeline-widget.component';
+import { IntegrationDriftAlertsWidgetComponent, LoadIntegrationDriftAlertsWidget } from './widgets/integration-drift-alerts-widget.component';
+import { IntegrationConnectorHealthWidgetComponent, LoadIntegrationConnectorHealthWidget } from './widgets/integration-connector-health-widget.component';
+import { IntegrationActiveOpsWidgetComponent, LoadIntegrationActiveOpsWidget } from './widgets/integration-active-ops-widget.component';
+
 import { IntegrationDataService } from './services/integration-data.service';
+import { IntegrationFeedbackService } from './services/integration-feedback.service';
+import { IntegrationOverviewDataService } from './services/integration-overview-data.service';
 
 @NgModule({
   declarations: [
     OverviewComponent,
-    PipelinesComponent,
     ConnectionsComponent,
-    MappingWorkspaceComponent,
     ActivityComponent,
     SchedulesComponent,
-    IntegrationCardComponent,
-    RunHistoryPanelComponent,
+    ConnectorAnalyticsComponent,
     VisualFieldEditorComponent
   ],
   imports: [
@@ -58,6 +72,7 @@ import { IntegrationDataService } from './services/integration-data.service';
     MJPageHeaderComponent,
     MJPageBodyComponent,
     MJPageSearchComponent,
+    MJSplitPaneComponent,
     MJFilterChipComponent,
     MJFilterPopoverComponent,
     MJFilterPanelComponent,
@@ -69,21 +84,65 @@ import { IntegrationDataService } from './services/integration-data.service';
     SharedGenericModule,
     CredentialsModule,
     NgTreesModule,
-    SchedulingModule
+    SchedulingModule,
+    DashboardEditorModule,
+    ConnectorRunTableComponent,
+    ConnectorRunDetailComponent,
+    ConnectorSharePreviewComponent,
+    IntegrationToastHostComponent,
+    IntegrationErrorBannerComponent,
+    IntegrationScheduleDrawerComponent,
+    SchemaDriftTabComponent,
+    ConnectionSettingsTabComponent,
+    IntegrationKpiSummaryWidgetComponent,
+    IntegrationHealthGridWidgetComponent,
+    IntegrationRecentActivityWidgetComponent,
+    IntegrationSyncVolumeWidgetComponent,
+    IntegrationScheduleTimelineWidgetComponent,
+    IntegrationDriftAlertsWidgetComponent,
+    IntegrationConnectorHealthWidgetComponent,
+    IntegrationActiveOpsWidgetComponent
   ],
   providers: [
-    IntegrationDataService
+    IntegrationDataService,
+    IntegrationFeedbackService,
+    IntegrationOverviewDataService
   ],
   exports: [
     OverviewComponent,
-    PipelinesComponent,
     ConnectionsComponent,
-    MappingWorkspaceComponent,
     ActivityComponent,
     SchedulesComponent,
-    IntegrationCardComponent,
-    RunHistoryPanelComponent,
-    VisualFieldEditorComponent
+    ConnectorAnalyticsComponent,
+    VisualFieldEditorComponent,
+    IntegrationToastHostComponent,
+    IntegrationErrorBannerComponent,
+    IntegrationScheduleDrawerComponent,
+    SchemaDriftTabComponent,
+    ConnectionSettingsTabComponent,
+    IntegrationKpiSummaryWidgetComponent,
+    IntegrationHealthGridWidgetComponent,
+    IntegrationRecentActivityWidgetComponent,
+    IntegrationSyncVolumeWidgetComponent,
+    IntegrationScheduleTimelineWidgetComponent,
+    IntegrationDriftAlertsWidgetComponent,
+    IntegrationConnectorHealthWidgetComponent,
+    IntegrationActiveOpsWidgetComponent
   ]
 })
-export class IntegrationModule { }
+export class IntegrationModule {
+  constructor() {
+    LoadIntegrationOverview();
+    LoadActivityComponent();
+    LoadIntegrationSchedules();
+    LoadVisualFieldEditorComponent();
+    LoadIntegrationKpiSummaryWidget();
+    LoadIntegrationHealthGridWidget();
+    LoadIntegrationRecentActivityWidget();
+    LoadIntegrationSyncVolumeWidget();
+    LoadIntegrationScheduleTimelineWidget();
+    LoadIntegrationDriftAlertsWidget();
+    LoadIntegrationConnectorHealthWidget();
+    LoadIntegrationActiveOpsWidget();
+  }
+}

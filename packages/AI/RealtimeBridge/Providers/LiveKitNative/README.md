@@ -31,7 +31,7 @@ realtime model ──IRealtimeSession──► AIBridgeEngine transport seam ─
   ([Encode worker](#encode-worker)).
 - **Avatar out** — the agent's live avatar (fragmented MP4 from the model) is decoded with ffmpeg and published as the
   bot's camera track, in step with its voice ([The agent's avatar](#the-agents-avatar-video-out)).
-- **Roster + chat** — participant connect/disconnect events and the reliable data channel.
+- **Roster, chat, attributes & RPC** — participant connect/disconnect events, inbound `RoomEvent.DataReceived` & `registerTextStreamHandler` listeners, outbound `publishData` (topic-aware), `sendText`, `setAttributes`, and `registerRpcMethod` / `unregisterRpcMethod` / `performRpc` (both in-process and timeout-enforced across the worker thread boundary).
 
 The avatar outlet is the only video out: the client publishes no raw video frames and no screen share.
 
@@ -280,11 +280,15 @@ export default CreateLiveKitRtcNodeModule({ InboundSampleRate: 16000, OutboundSa
   `InboundSampleRate`, `Channels`, `Loader` (inject a fake `@livekit/rtc-node` for tests), `VideoEncodeWorker`
   ([Encode worker](#encode-worker)). The module also answers `describeAvatarVideo()`.
 - **`LiveKitRtcNodeRoomClient`** — the `NativeRoomClient` implementation (connect / publishAudio /
-  onAudioFrame / roster / publishData / disconnect, and onVideoFrame / onVideoSourceEnded / publishAvatarMedia /
+  onAudioFrame / roster / publishData / sendText / setAttributes / onDataReceived / onTextStream / registerRpcMethod /
+  unregisterRpcMethod / performRpc / disconnect, and onVideoFrame / onVideoSourceEnded / publishAvatarMedia /
   onAvatarStatus). `GetTelemetry()` returns its telemetry. Constructor options: `Video` (what to read), `VideoEncoder`
   (where frames are encoded; in-process by default), `Now` and `Timer` (the clock for pacing and the hold, and the timer
   that runs a delayed ranking; tests inject them), `AvatarStatus` (join with the avatar already taken down) and
   `Avatar` (the ffmpeg probe and decoders; tests pass fakes).
+- **Worker thread bridge** — `MediaWorkerSession`, `LiveKitWorkerRoomClient`, `MediaWorkerCommand`, and
+  `MediaWorkerEvent` forward `publishData` (with topic), `sendText`, `setAttributes`, `dataReceived`, `textStream`, and
+  bidirectional RPC calls (`rpcRequest` / `rpcResponse` / `rpcResult`) with deadline-enforced timeouts (`WORKER_RPC_TIMEOUT`).
 - Pure helpers: `pcmToInt16`, `int16ToArrayBuffer`, `participantsToArray` — unit-tested directly.
 - `defaultRtcNodeLoader` — the lazy `@livekit/rtc-node` loader (with the actionable absent-addon error).
 - Participant video: `RoomVideoWatcher`, `DropVideoSubscription`, `PASSED_OVER_MS`; `VideoEncodeWorkerHost`,

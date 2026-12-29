@@ -1,4 +1,4 @@
-import { Component, EventEmitter, HostListener, Input, OnInit, Output } from '@angular/core';
+import { ChangeDetectorRef, Component, EventEmitter, HostListener, Input, OnChanges, OnInit, Output, SimpleChanges, inject } from '@angular/core';
 import { MJAPIScopeEntity } from '@memberjunction/core-entities';
 import { GraphQLDataProvider, GraphQLEncryptionClient } from '@memberjunction/graphql-dataprovider';
 import { BaseAngularComponent } from '@memberjunction/ng-base-types';
@@ -37,10 +37,11 @@ export interface APIKeyCreateResult {
     templateUrl: './api-key-create-dialog.component.html',
     styleUrls: ['./api-key-create-dialog.component.css']
 })
-export class APIKeyCreateDialogComponent extends BaseAngularComponent implements OnInit {
+export class APIKeyCreateDialogComponent extends BaseAngularComponent implements OnInit, OnChanges {
     @Input() Visible = false;
     @Output() VisibleChange = new EventEmitter<boolean>();
     @Output() Created = new EventEmitter<APIKeyCreateResult>();
+    @Output() NavigateToScopes = new EventEmitter<void>();
     @Output() Closed = new EventEmitter<void>();
 
     // Form fields
@@ -75,8 +76,18 @@ export class APIKeyCreateDialogComponent extends BaseAngularComponent implements
         color: 'var(--mj-text-muted)'
     };
 
+    /** Explorer has no zone-driven change detection: every state change after an await asks for a render. */
+    private readonly cdr = inject(ChangeDetectorRef);
+
     ngOnInit(): void {
-        this.loadScopes();
+        void this.loadScopes();
+    }
+
+    /** Re-reads the scopes each time the dialog opens, so scopes added since page load are offered. */
+    ngOnChanges(changes: SimpleChanges): void {
+        if (changes['Visible'] && this.Visible && !changes['Visible'].isFirstChange()) {
+            void this.loadScopes();
+        }
     }
 
     /**
@@ -93,9 +104,11 @@ export class APIKeyCreateDialogComponent extends BaseAngularComponent implements
      * Load available scopes from cached data.
      * Uses UIConfig from root scopes for category icons/colors.
      */
-    private loadScopes(): void {
+    private async loadScopes(): Promise<void> {
         this.IsLoadingScopes = true;
         try {
+            // The engine loads in the background after sign-in in the browser; wait for it before reading its cache.
+            await APIKeysEngineBase.Instance.EnsureLoaded(undefined, this.ProviderToUse);
             const base = APIKeysEngineBase.Instance;
             const scopes = base.Scopes;
 
@@ -144,6 +157,7 @@ export class APIKeyCreateDialogComponent extends BaseAngularComponent implements
             console.error('Error loading scopes:', error);
         } finally {
             this.IsLoadingScopes = false;
+            this.cdr.markForCheck();
         }
     }
 
@@ -306,6 +320,7 @@ export class APIKeyCreateDialogComponent extends BaseAngularComponent implements
             this.Error = 'An error occurred while creating the API key.';
         } finally {
             this.IsCreating = false;
+            this.cdr.markForCheck();
         }
     }
 
@@ -321,7 +336,11 @@ export class APIKeyCreateDialogComponent extends BaseAngularComponent implements
         try {
             await navigator.clipboard.writeText(this.RawApiKey);
             this.KeyCopied = true;
-            setTimeout(() => this.KeyCopied = false, 3000);
+            this.cdr.markForCheck();
+            setTimeout(() => {
+                this.KeyCopied = false;
+                this.cdr.markForCheck();
+            }, 3000);
         } catch (error) {
             console.error('Failed to copy key:', error);
         }
@@ -330,6 +349,15 @@ export class APIKeyCreateDialogComponent extends BaseAngularComponent implements
     /** @deprecated Use {@link CopyKey}. */
     public async copyKey(): Promise<void> {
       return this.CopyKey();
+    }
+
+    /**
+     * Close the dialog and ask the host to navigate to the Scopes tab
+     * so scopes can be created before generating a key.
+     */
+    public OpenScopesTab(): void {
+        this.close();
+        this.NavigateToScopes.emit();
     }
 
     /**

@@ -27,7 +27,7 @@ import {
 import { Subscription } from 'rxjs';
 import { autocompletion, CompletionContext, CompletionResult } from '@codemirror/autocomplete';
 import { Extension } from '@codemirror/state';
-import { RunView } from '@memberjunction/core';
+import { IsUniqueViolation, RunView } from '@memberjunction/core';
 import { RegisterClass, UUIDsEqual } from '@memberjunction/global';
 import { BaseDashboard, ThemeService } from '@memberjunction/ng-shared';
 import { MJThemeEntity, ResourceData, UserInfoEngine } from '@memberjunction/core-entities';
@@ -51,10 +51,12 @@ import {
   MJ_CHROME_SELECTORS,
   ParseOverridesJson,
   PickWorstOnPrimary,
+  PriorOverlayForPreview,
   THEME_RECIPES,
   ThemeRecipe,
   TOKEN_CATEGORIES,
   TOKEN_PREVIEW_TARGETS,
+  WORKSPACE_PREVIEW_ID,
 } from './theme-studio.constants';
 import { BuildThemeStudioAgentContext, ResolveThemeByIDOrName, ThemeSummaryRow } from './theme-agent-context';
 
@@ -101,8 +103,6 @@ const PREVIEW_MIN_WIDTH = 640;
 const PANEL_MAX_FRACTION = 0.55;
 /** User-settings key for a manually-dragged panel width. */
 const PANEL_WIDTH_KEY = 'mj.themeStudio.panelWidth.v1';
-/** Brand-overlay id used for the temporary "Preview on my workspace" application. */
-const WORKSPACE_PREVIEW_ID = 'theme-studio-draft-preview';
 
 @RegisterClass(BaseDashboard, 'ThemeStudioDashboard')
 @Component({
@@ -651,7 +651,7 @@ export class ThemeStudioDashboardComponent extends BaseDashboard implements Afte
 
   protected async loadData(): Promise<void> {
     try {
-      const rv = new RunView();
+      const rv = RunView.FromMetadataProvider(this.ProviderToUse);
       const result = await rv.RunView<MJThemeEntity>({
         EntityName: 'MJ: Themes',
         OrderBy: 'Name',
@@ -1660,7 +1660,7 @@ export class ThemeStudioDashboardComponent extends BaseDashboard implements Afte
       } else {
         const msg = entity.LatestResult?.CompleteMessage ?? 'unknown error';
         this.CurrentName = this.nameBackup;
-        this.notify(/UQ_Theme_Name|UNIQUE KEY/i.test(msg) ? `A theme named "${entity.Name}" already exists — choose a different name.` : `Rename failed: ${msg}`, 'error');
+        this.notify(IsUniqueViolation(entity.LatestResult) ? `A theme named "${entity.Name}" already exists — choose a different name.` : `Rename failed: ${msg}`, 'error');
       }
     } catch (e) {
       this.CurrentName = this.nameBackup;
@@ -1809,12 +1809,13 @@ export class ThemeStudioDashboardComponent extends BaseDashboard implements Afte
         await this.loadData();
         this.themeService.NotifyThemesChanged();
         this.notify(`Saved "${entity.Name}".`);
+      } else if (IsUniqueViolation(entity.LatestResult)) {
+        this.notify(`A theme named "${name}" already exists — choose a different name.`, 'error');
       } else {
         this.notify(`Save failed: ${entity.LatestResult?.CompleteMessage ?? 'unknown error'}`, 'error');
       }
     } catch (e) {
-      const msg = e instanceof Error ? e.message : String(e);
-      this.notify(/UQ_Theme_Name|UNIQUE KEY/i.test(msg) ? `A theme named "${name}" already exists — choose a different name.` : `Save failed: ${msg}`, 'error');
+      this.notify(`Save failed: ${e instanceof Error ? e.message : String(e)}`, 'error');
     } finally {
       this.saving = false;
       this.cdRef.detectChanges();
@@ -1838,7 +1839,7 @@ export class ThemeStudioDashboardComponent extends BaseDashboard implements Afte
   private async setDefaultById(id: string): Promise<void> {
     try {
       const md = this.ProviderToUse;
-      const rv = new RunView();
+      const rv = RunView.FromMetadataProvider(md);
       const others = await rv.RunView<MJThemeEntity>({
         EntityName: 'MJ: Themes',
         ExtraFilter: `IsDefault = 1 AND ID <> '${id}'`,
@@ -1928,7 +1929,7 @@ export class ThemeStudioDashboardComponent extends BaseDashboard implements Afte
       await this.endWorkspacePreview();
       return;
     }
-    this.priorOverlayId = this.themeService.BrandOverlayId;
+    this.priorOverlayId = PriorOverlayForPreview(this.themeService.BrandOverlayId, this.priorOverlayId);
     this.registerDraftPreview();
     await this.themeService.ApplyBrandOverlay(WORKSPACE_PREVIEW_ID, { persist: false });
     this.WorkspacePreviewOn = true;

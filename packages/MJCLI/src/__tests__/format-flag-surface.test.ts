@@ -16,6 +16,7 @@ import TestHistory from '../commands/test/history.js';
 import TestCompare from '../commands/test/compare.js';
 import TestValidate from '../commands/test/validate.js';
 import TestSuite from '../commands/test/suite.js';
+import TestBenchmark from '../commands/test/benchmark.js';
 import TestRegressionCompare from '../commands/test/regression/compare.js';
 
 import AiAgentsRun from '../commands/ai/agents/run.js';
@@ -42,6 +43,7 @@ const TEST_FAMILY: Array<[string, { flags: Record<string, FlagSurface> }]> = [
   ['mj test compare', TestCompare],
   ['mj test validate', TestValidate],
   ['mj test suite', TestSuite],
+  ['mj test benchmark', TestBenchmark],
   ['mj test regression compare', TestRegressionCompare],
 ];
 

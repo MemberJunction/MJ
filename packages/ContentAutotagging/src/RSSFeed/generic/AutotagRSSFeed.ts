@@ -7,7 +7,7 @@ import { RSSItem } from './RSS.types';
 import { HttpGet, HttpHead } from '@memberjunction/network-utils';
 import crypto from 'crypto';
 import Parser from 'rss-parser';
-import { AccessArtifact, ConfidenceScale, DiscoverRequest, DiscoveredItem } from '@memberjunction/content-pipeline-base';
+import { AccessAppliesTo, AccessArtifact, AccessHeadersFor, ConfidenceScale, DiscoverRequest, DiscoveredItem } from '@memberjunction/content-pipeline-base';
 
 /**
  * Autotag provider for RSS and Atom feeds. Parses feed items, follows article
@@ -291,7 +291,10 @@ export class AutotagRSSFeed extends AutotagBase {
         }
     }
 
-    /** Fetch and parse a feed, applying the session if there is one. Throws on failure. */
+    /**
+     * Fetch and parse a feed, applying the session if there is one and it belongs on the feed's origin (its
+     * `Origins`, else the feed's own, since the feed is the source). Throws on failure.
+     */
     private async readFeed(
         url: string,
         access?: AccessArtifact | null,
@@ -299,13 +302,14 @@ export class AutotagRSSFeed extends AutotagBase {
         validateUrl = true,
         parseInlineHtml = true,
     ): Promise<RSSItem[]> {
+        const session = AccessAppliesTo(access, url, url) ? access : null;
         const { Data } = await HttpGet<string>(url, {
             ResponseType: 'text',
             ValidateUrl: validateUrl,
             StripHeadersOnCrossOriginRedirect: true,
             Signal: signal,
-            Headers: access?.Headers ? { ...access.Headers } : undefined,
-            Query: access?.QueryParameters ? { ...access.QueryParameters } : undefined,
+            Headers: AccessHeadersFor(session, url),
+            Query: session?.QueryParameters ? { ...session.QueryParameters } : undefined,
         });
         const feed = await new Parser().parseString(Data);
         const items: RSSItem[] = [];

@@ -14,7 +14,20 @@ import {
 } from '../services/testing-instrumentation.service';
 import { KPICardData } from '../../AI/components/widgets/kpi-card.component';
 import { TestEngineBase } from '@memberjunction/testing-engine-base';
-import { TestingExecutionService, ActiveRun, TestingDialogService } from '@memberjunction/ng-testing';
+import {
+  TestingExecutionService,
+  ActiveRun,
+  TestingDialogService,
+  type CanaryControlRequestEvent,
+  type CanaryDenominatorPolicy,
+  type CanaryPromoteRunEvent,
+  type CanaryReportDTO,
+  type CalibrationQueueItem,
+  type EvalFlywheelMetrics,
+  type EvalFlywheelStageKey,
+  type ParetoWidgetCandidate,
+} from '@memberjunction/ng-testing';
+import type { EvalProposal } from '@memberjunction/testing-engine-base';
 
 /** Status type union matching TestRunSummary */
 type TestRunStatus = 'Passed' | 'Failed' | 'Skipped' | 'Error' | 'Running' | 'Timeout';
@@ -24,7 +37,7 @@ interface TestAlert {
   id: string;
   testName: string;
   reason: 'regression' | 'low-score';
-  score: number;
+  score: number | null;
   status: TestRunStatus;
   runDateTime: Date;
 }
@@ -61,15 +74,65 @@ interface TestAlert {
     } @else {
       <div class="dashboard-container">
 
+        @if (ShowWorkbenchIntelligence) {
+          <!-- Option B Closed-Loop Flywheel Pill Bar -->
+          <mj-eval-flywheel-widget
+            class="overview-flywheel"
+            [HideUnconfiguredStages]="true"
+            [Metrics]="FlywheelMetrics"
+            [TopologyExpanded]="TopologyExpanded"
+            (StageSelected)="StageSelected.emit($event)"
+            (TopologyExpandedChange)="TopologyExpandedChange.emit($event)">
+          </mj-eval-flywheel-widget>
+        }
+
         <!-- KPI Row -->
-        <div class="kpi-row">
-          @for (kpi of KpiCards; track kpi.title) {
-            <app-kpi-card [data]="kpi"></app-kpi-card>
-          }
-        </div>
+        <mj-surface class="testing-kpi-surface" Level="bare" [Frameless]="true" Padding="none" aria-label="Testing key metrics">
+          <div class="kpi-row" style="margin-bottom: 0;">
+            @for (kpi of KpiCards; track kpi.title) {
+              <mj-stat-tile
+                [Label]="kpi.title"
+                [Value]="kpi.loading ? '…' : kpi.value"
+                [IconName]="GetKpiIconName(kpi)"
+                [IconTone]="kpi.color === 'danger' ? 'error' : kpi.color === 'primary' ? 'info' : kpi.color"
+                [Tone]="kpi.color === 'danger' ? 'error' : kpi.color === 'primary' ? 'neutral' : kpi.color"
+                Size="sm"
+                Level="elevated"
+                Elevation="sm"
+                [BadgeText]="kpi.subtitle ?? null"
+                [BadgeTone]="kpi.color === 'danger' ? 'error' : kpi.color === 'primary' ? 'info' : kpi.color"
+                BadgeVariant="subtle" />
+            }
+          </div>
+        </mj-surface>
+        @if (ShowWorkbenchIntelligence && (HasActiveCanary || ArchitectDataAvailable)) {
+          <div class="intelligence-grid">
+            @if (HasActiveCanary) {
+              <mj-card class="card intelligence-card" Level="elevated" Elevation="sm" Padding="none" Gap="none">
+                <mj-canary-health-widget
+                  [Report]="ActiveCanaryReport"
+                  [DenominatorPolicy]="CanaryDenominatorPolicy"
+                  [ShowKillSwitch]="ShowCanaryKillSwitch"
+                  (DenominatorPolicyChange)="CanaryDenominatorChange.emit($event)"
+                  (KillSwitchRequested)="CanaryControlRequested.emit($event)"
+                  (PromoteRun)="PromoteCanaryRun.emit($event)"
+                  (OpenDiagnostics)="StageSelected.emit('deploy')">
+                </mj-canary-health-widget>
+              </mj-card>
+            }
+            @if (ArchitectDataAvailable) {
+              <mj-card class="card intelligence-card" Level="elevated" Elevation="sm" Padding="none" Gap="none">
+                <mj-eval-architect-queue-widget
+                  [Proposals]="ArchitectProposals"
+                  (OpenProposal)="ProposalOpened.emit($event)">
+                </mj-eval-architect-queue-widget>
+              </mj-card>
+            }
+          </div>
+        }
 
         <!-- Live Activity Section -->
-        <div class="live-activity-card">
+        <mj-card class="live-activity-card" Level="elevated" Elevation="sm" Padding="none" Gap="none">
           <div class="section-header">
             @if (RunningTests.length > 0) {
               <span class="live-dot"></span>
@@ -98,13 +161,13 @@ interface TestAlert {
               }
             </div>
           }
-        </div>
+        </mj-card>
 
         <!-- Lower Content: 2-column layout -->
         <div class="lower-grid">
 
           <!-- Left Column: Recent Runs -->
-          <div class="card recent-runs-card">
+          <mj-card class="card recent-runs-card" Level="elevated" Elevation="sm" Padding="none" Gap="none">
             <div class="section-header">
               <h3><i class="fa-solid fa-history"></i> Recent Runs</h3>
             </div>
@@ -117,7 +180,13 @@ interface TestAlert {
                   </div>
                   <div class="run-row-right">
                     <app-test-status-badge [status]="run.status"></app-test-status-badge>
-                    <app-score-indicator [score]="run.score" [showBar]="true"></app-score-indicator>
+                    @if (run.status === 'Running') {
+                      <span class="run-in-progress">In progress</span>
+                    } @else if (run.score == null) {
+                      <span class="run-score-empty">—</span>
+                    } @else {
+                      <app-score-indicator [score]="run.score" [showBar]="true"></app-score-indicator>
+                    }
                     <span class="run-row-duration">{{ FormatDuration(run.duration) }}</span>
                     <app-cost-display [cost]="run.cost"></app-cost-display>
                   </div>
@@ -127,13 +196,13 @@ interface TestAlert {
                   Title="No completed test runs found" />
               }
             </div>
-          </div>
+          </mj-card>
 
           <!-- Right Column: Suite Health + Alerts -->
           <div class="right-column">
 
             <!-- Suite Health -->
-            <div class="card suite-health-card">
+            <mj-card class="card suite-health-card" Level="elevated" Elevation="sm" Padding="none" Gap="none">
               <div class="section-header">
                 <h3><i class="fa-solid fa-heartbeat"></i> Suite Health</h3>
               </div>
@@ -142,19 +211,30 @@ interface TestAlert {
                   <div class="suite-health-row">
                     <div class="suite-health-info">
                       <span class="suite-health-name">{{ suite.name }}</span>
-                      <span class="suite-health-count">{{ suite.testCount }} tests</span>
+                      <span class="suite-health-count">
+                        {{ suite.testCount }} {{ suite.testCount === 1 ? 'test' : 'tests' }}
+                        @if ((suite.RunCount ?? 0) > 0) {
+                          · {{ suite.RunCount }} {{ suite.RunCount === 1 ? 'run' : 'runs' }}
+                        }
+                      </span>
                     </div>
                     <div class="suite-health-bar-wrapper">
-                      <div class="suite-health-bar">
-                        <div
-                          class="suite-health-bar-fill"
-                          [style.width.%]="suite.passRate"
-                          [style.background]="GetPassRateColor(suite.passRate)">
+                      @if ((suite.RunCount ?? 0) > 0) {
+                        <div class="suite-health-bar">
+                          <div
+                            class="suite-health-bar-fill"
+                            [style.width.%]="suite.passRate"
+                            [style.background]="GetPassRateColor(suite.passRate)">
+                          </div>
                         </div>
-                      </div>
-                      <span class="suite-health-pct" [style.color]="GetPassRateColor(suite.passRate)">
-                        {{ suite.passRate | number:'1.0-0' }}%
-                      </span>
+                        <mj-badge class="suite-health-pct" [Tone]="suite.passRate >= 80 ? 'success' : suite.passRate >= 50 ? 'warning' : 'error'" Variant="subtle" Size="xs" Pill>
+                          {{ suite.passRate | number:'1.0-0' }}%
+                        </mj-badge>
+                      } @else {
+                        <mj-badge class="suite-health-pct" Tone="neutral" Variant="subtle" Size="xs" Pill>
+                          No runs
+                        </mj-badge>
+                      }
                     </div>
                   </div>
                 } @empty {
@@ -162,10 +242,10 @@ interface TestAlert {
                     Title="No test suites found" />
                 }
               </div>
-            </div>
+            </mj-card>
 
             <!-- Alerts -->
-            <div class="card alerts-card">
+            <mj-card class="card alerts-card" Level="elevated" Elevation="sm" Padding="none" Gap="none">
               <div class="section-header">
                 <h3><i class="fa-solid fa-triangle-exclamation"></i> Alerts</h3>
               </div>
@@ -175,7 +255,7 @@ interface TestAlert {
                     <i class="fa-solid"
                        [class.fa-arrow-trend-down]="alert.reason === 'regression'"
                        [class.fa-circle-exclamation]="alert.reason === 'low-score'"
-                       [style.color]="alert.reason === 'regression' ? '#ef4444' : '#f59e0b'">
+                       [style.color]="alert.reason === 'regression' ? 'var(--mj-status-error)' : 'var(--mj-status-warning)'">
                     </i>
                     <div class="alert-info">
                       <span class="alert-name">{{ alert.testName }}</span>
@@ -187,14 +267,16 @@ interface TestAlert {
                         }
                       </span>
                     </div>
-                    <app-test-status-badge [status]="alert.status"></app-test-status-badge>
+                    <mj-badge [Tone]="alert.reason === 'regression' ? 'error' : 'warning'" Variant="subtle" Size="xs" Pill>
+                      {{ alert.status }}
+                    </mj-badge>
                   </div>
                 } @empty {
                   <mj-empty-state Variant="success" Size="compact"
                     Title="No alerts - all tests healthy" />
                 }
               </div>
-            </div>
+            </mj-card>
 
           </div>
         </div>
@@ -214,7 +296,7 @@ interface TestAlert {
     }
 
     .dashboard-container {
-      padding: 24px;
+      padding: 20px;
       height: 100%;
       overflow-y: auto;
       background: var(--mj-bg-surface-card);
@@ -265,11 +347,87 @@ interface TestAlert {
     }
 
     /* ===== KPI Row ===== */
+    .testing-kpi-surface {
+      display: block;
+      width: 100%;
+      min-width: 0;
+      container-type: inline-size;
+      container-name: testing-kpi;
+    }
+
     .kpi-row {
       display: grid;
-      grid-template-columns: repeat(auto-fit, minmax(280px, 1fr));
-      gap: 16px;
-      margin-bottom: 24px;
+      grid-template-columns: repeat(5, minmax(0, 1fr));
+      gap: 12px;
+      margin-bottom: 16px;
+    }
+
+    .kpi-row mj-stat-tile {
+      min-width: 0;
+      overflow: hidden;
+    }
+
+    :host ::ng-deep .kpi-row .mj-stat-tile-header {
+      min-width: 0;
+    }
+
+    :host ::ng-deep .kpi-row .mj-stat-tile-badge {
+      min-width: 0;
+      max-width: 100%;
+      overflow: hidden;
+    }
+
+    :host ::ng-deep .kpi-row .mj-stat-tile-badge .mj-badge {
+      min-width: 0;
+      max-width: 100%;
+    }
+
+    :host ::ng-deep .kpi-row .mj-stat-tile-badge .mj-badge-label {
+      min-width: 0;
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+    }
+
+    @container testing-kpi (max-width: 1080px) {
+      .kpi-row {
+        grid-template-columns: repeat(3, minmax(0, 1fr));
+      }
+    }
+
+    @container testing-kpi (max-width: 680px) {
+      .kpi-row {
+        grid-template-columns: repeat(2, minmax(0, 1fr));
+      }
+    }
+
+    @container testing-kpi (max-width: 440px) {
+      .kpi-row {
+        grid-template-columns: minmax(0, 1fr);
+      }
+    }
+
+    .overview-flywheel {
+      display: block;
+      margin-bottom: 14px;
+    }
+
+    .intelligence-grid {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(380px, 1fr));
+      gap: 14px;
+      margin-bottom: 20px;
+    }
+
+    .intelligence-card {
+      padding: 12px;
+      min-width: 0;
+    }
+
+    @media (max-width: 1100px) {
+      .intelligence-grid {
+        grid-template-columns: 1fr;
+      }
     }
 
     /* ===== Card Base ===== */
@@ -404,14 +562,19 @@ interface TestAlert {
     /* ===== Lower Grid ===== */
     .lower-grid {
       display: grid;
-      grid-template-columns: 1fr 1fr;
+      grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
       gap: 24px;
+    }
+
+    .lower-grid > * {
+      min-width: 0;
     }
 
     .right-column {
       display: flex;
       flex-direction: column;
       gap: 24px;
+      min-width: 0;
     }
 
     /* ===== Recent Runs ===== */
@@ -575,13 +738,30 @@ interface TestAlert {
     /* ===== Responsive ===== */
     @media (max-width: 900px) {
       .lower-grid {
-        grid-template-columns: 1fr;
+        grid-template-columns: minmax(0, 1fr);
       }
     }
 
     @media (max-width: 640px) {
-      .dashboard-container { padding: 16px; }
-      .kpi-row { grid-template-columns: 1fr; }
+      .dashboard-container {
+        padding: 16px;
+        padding-bottom: 96px;
+      }
+      .section-header { padding: 14px 16px; }
+      .run-row {
+        flex-wrap: wrap;
+        gap: 8px;
+        padding: 10px 14px;
+      }
+      .run-row-right {
+        flex-wrap: wrap;
+        gap: 8px;
+      }
+      .suite-health-row {
+        flex-wrap: wrap;
+        gap: 8px;
+        padding: 8px 14px;
+      }
     }
   `]
 })
@@ -599,6 +779,33 @@ export class TestingDashboardTabComponent implements OnInit, OnDestroy {
   }
   /** When true, the inner bespoke .page-header is hidden — the parent shell owns the chrome. */
   @Input() HideToolbar = false;
+  /**
+   * When true, renders the flywheel bar and 4-card closed-loop intelligence grid.
+   * Defaults to false so standalone `<app-testing-dashboard-tab>` hosts never show empty cards or dead controls.
+   */
+  @Input() ShowWorkbenchIntelligence = false;
+  @Input() ArchitectDataAvailable = false;
+
+  public get HasActiveCanary(): boolean {
+    return this.ActiveCanaryReport != null && this.ActiveCanaryReport.Status === 'Running';
+  }
+  @Input() FlywheelMetrics: EvalFlywheelMetrics = {};
+  @Input() TopologyExpanded = false;
+  @Input() ParetoCandidates: readonly ParetoWidgetCandidate[] = [];
+  @Input() ActiveCanaryReport: CanaryReportDTO | null = null;
+  @Input() CanaryDenominatorPolicy: CanaryDenominatorPolicy | null = null;
+  @Input() ShowCanaryKillSwitch = true;
+  @Input() CalibrationSamples: readonly CalibrationQueueItem[] = [];
+  @Input() CalibrationDecisionLabel = 'DecisionJudge';
+  @Input() CalibrationReferenceLabel = 'LLMJudge';
+  @Input() ArchitectProposals: readonly EvalProposal[] = [];
+  @Output() StageSelected = new EventEmitter<EvalFlywheelStageKey>();
+  @Output() TopologyExpandedChange = new EventEmitter<boolean>();
+  @Output() ParetoPointSelected = new EventEmitter<string>();
+  @Output() CanaryControlRequested = new EventEmitter<CanaryControlRequestEvent>();
+  @Output() PromoteCanaryRun = new EventEmitter<CanaryPromoteRunEvent>();
+  @Output() CanaryDenominatorChange = new EventEmitter<CanaryDenominatorPolicy>();
+  @Output() ProposalOpened = new EventEmitter<string>();
   @Output() StateChange = new EventEmitter<Record<string, unknown>>();
 
   /**
@@ -710,9 +917,9 @@ export class TestingDashboardTabComponent implements OnInit, OnDestroy {
   }
 
   GetPassRateColor(rate: number): string {
-    if (rate >= 90) return '#22c55e';
-    if (rate >= 70) return '#f59e0b';
-    return '#ef4444';
+    if (rate >= 90) return 'var(--mj-status-success)';
+    if (rate >= 70) return 'var(--mj-status-warning)';
+    return 'var(--mj-status-error)';
   }
 
   // ---------------------------------------------------------------------------
@@ -780,6 +987,23 @@ export class TestingDashboardTabComponent implements OnInit, OnDestroy {
     });
   }
 
+  public GetKpiIconName(kpi: KPICardData): string {
+    switch (kpi.icon) {
+      case 'fa-vial':
+        return 'layers';
+      case 'fa-check-circle':
+        return kpi.color === 'danger' ? 'alert-triangle' : 'check';
+      case 'fa-dollar-sign':
+        return 'dollar';
+      case 'fa-clock':
+        return 'clock';
+      case 'fa-clipboard-check':
+        return 'clipboard';
+      default:
+        return kpi.color === 'danger' ? 'alert-triangle' : 'activity';
+    }
+  }
+
   private buildKpiCards(kpis: TestingDashboardKPIs): KPICardData[] {
     const trendDir = kpis.PassRateTrend > 0
       ? 'up' as const
@@ -810,7 +1034,7 @@ export class TestingDashboardTabComponent implements OnInit, OnDestroy {
         title: 'Total Cost',
         value: `$${kpis.TotalCostThisMonth.toFixed(2)}`,
         icon: 'fa-dollar-sign',
-        color: 'warning',
+        color: 'info',
         subtitle: 'This period'
       },
       {
@@ -824,7 +1048,7 @@ export class TestingDashboardTabComponent implements OnInit, OnDestroy {
         title: 'Pending Review',
         value: kpis.TestsPendingReview,
         icon: 'fa-clipboard-check',
-        color: kpis.TestsPendingReview > 10 ? 'warning' : 'success',
+        color: kpis.TestsPendingReview > 10 ? 'warning' : kpis.TestsPendingReview > 0 ? 'info' : 'success',
         subtitle: 'Tests need feedback'
       }
     ];
@@ -878,7 +1102,7 @@ export class TestingDashboardTabComponent implements OnInit, OnDestroy {
           id: latest.id,
           testName,
           reason: 'regression',
-          score: latest.score,
+          score: latest.score ?? null,
           status: latest.status,
           runDateTime: latest.runDateTime
         });
@@ -891,7 +1115,7 @@ export class TestingDashboardTabComponent implements OnInit, OnDestroy {
     const alertIds = new Set(alerts.map(a => a.id));
 
     for (const run of runs) {
-      if (run.score < 0.5 && run.status !== 'Running' && !alertIds.has(run.id)) {
+      if (run.score != null && run.score < 0.5 && run.status !== 'Running' && !alertIds.has(run.id)) {
         alerts.push({
           id: run.id,
           testName: run.testName,
@@ -908,7 +1132,24 @@ export class TestingDashboardTabComponent implements OnInit, OnDestroy {
   private flattenAndSort(nodes: SuiteHierarchyNode[]): SuiteHierarchyNode[] {
     const flat: SuiteHierarchyNode[] = [];
     this.collectNodes(nodes, flat);
-    return flat.sort((a, b) => a.passRate - b.passRate);
+    return flat.sort((a, b) => {
+      const aHasRuns = (a.RunCount ?? 0) > 0 ? 1 : 0;
+      const bHasRuns = (b.RunCount ?? 0) > 0 ? 1 : 0;
+      if (aHasRuns !== bHasRuns) {
+        return bHasRuns - aHasRuns;
+      }
+      if (aHasRuns === 1) {
+        const runDiff = (b.RunCount ?? 0) - (a.RunCount ?? 0);
+        if (runDiff !== 0) {
+          return runDiff;
+        }
+        return a.passRate - b.passRate;
+      }
+      if (b.testCount !== a.testCount) {
+        return b.testCount - a.testCount;
+      }
+      return a.name.localeCompare(b.name);
+    });
   }
 
   private collectNodes(nodes: SuiteHierarchyNode[], out: SuiteHierarchyNode[]): void {

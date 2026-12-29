@@ -899,8 +899,9 @@ describe('Wave 4.6 SQL CodeGen Enhancements', () => {
             expect(doCalls).toHaveLength(0);
 
             // Verify execution sequence entered RunExclusiveDropCascade:
-            // 1. First unwrapped CREATE OR REPLACE VIEW (which threw 42P16)
-            expect(executedQueries[0].startsWith('CREATE OR REPLACE VIEW "__mj"."vwTestEntities"')).toBe(true);
+            // 1. First unwrapped CREATE OR REPLACE VIEW (which threw 42P16 inside atomic happy-path tx)
+            const firstCreateIdx = executedQueries.findIndex(q => q.startsWith('CREATE OR REPLACE VIEW "__mj"."vwTestEntities"'));
+            expect(firstCreateIdx).toBeGreaterThanOrEqual(0);
             // 2. BEGIN
             expect(executedQueries).toContain('BEGIN');
             // 3. DROP VIEW IF EXISTS "__mj"."vwTestEntities" CASCADE

@@ -225,7 +225,7 @@ export class ActionScheduledJobDriver extends BaseScheduledJob {
                     break;
 
                 case 'SQL Statement':
-                    value = await this.executeSQL(param.Value);
+                    value = await this.executeSQL(param.Value, undefined, contextUser);
                     break;
             }
 
@@ -239,11 +239,14 @@ export class ActionScheduledJobDriver extends BaseScheduledJob {
         return result;
     }
 
-    private async executeSQL(sql: string, provider?: IMetadataProvider): Promise<any> {
+    private async executeSQL(sql: string, provider?: IMetadataProvider, contextUser?: UserInfo): Promise<Array<Record<string, unknown>> | null> {
         try {
             const sqlProvider = (provider ?? Metadata.Provider) as SQLServerDataProvider;
-            const result = await sqlProvider.ExecuteSQL(sql);
-            return result;
+            if (typeof sqlProvider.ScreenCallerSQLForRLSEnforcement === 'function') {
+                sqlProvider.ScreenCallerSQLForRLSEnforcement(sql, 'scheduled action SQL parameter');
+            }
+            const result = await sqlProvider.ExecuteSQL(sql, undefined, undefined, contextUser);
+            return result ?? null;
         } catch (error) {
             this.logError(`Error executing SQL: ${sql}`, error);
             return null;

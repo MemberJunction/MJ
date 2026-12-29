@@ -37,6 +37,10 @@ export const ScopeLimitedPrincipalGuard: MiddlewareFn<AppContext> = async ({ con
     if (context?.userPayload?.isSystemUser) {
         return next();
     }
+    if (context?.userPayload?.isAnonymousGuestMeeting) {
+        LogStatus(`[Auth] Refused ${info.parentType.name}.${info.fieldName} for an anonymous guest meeting session.`);
+        throw new AuthorizationError(`${info.fieldName} is not available to anonymous guest sessions.`);
+    }
     const user = context?.userPayload?.userRecord as UserInfo | undefined;
     if (IsScopeLimitedPrincipal(user)) {
         LogStatus(`[Auth] Refused ${info.parentType.name}.${info.fieldName} for a scope-limited session (user ${user?.ID ?? 'unknown'}).`);

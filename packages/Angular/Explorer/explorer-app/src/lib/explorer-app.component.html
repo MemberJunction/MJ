@@ -19,7 +19,7 @@
       <mj-server-connectivity-banner></mj-server-connectivity-banner>
       <mj-system-validation-banner></mj-system-validation-banner>
       @if (!HasError) {
-        <mj-shell class="app-body"></mj-shell>
+        <mj-shell class="app-body" data-mj-tab-control-root></mj-shell>
       }
       @if (HasError && !showValidationOnly) {
         <div><h1>System Error</h1><hr/>{{this.ErrorMessage}}</div>
@@ -29,6 +29,7 @@
     @if (IsChatOverlayReady && ShowChatOverlay) {
       <mj-chat-agents-overlay
         [IsVisible]="!isChatRoute && !IsChatOverlaySuppressedBySurface"
+        [SuppressLiveCallPill]="TourVoiceGuideActive"
         [AppContext]="$any(AppContextSnapshot)"
         [EmptyStateGreeting]="'Ask me anything — I can navigate apps, search data, run queries, or help with tasks.'"
         [TopBoundaryPx]="ChatOverlayTopBoundaryPx"

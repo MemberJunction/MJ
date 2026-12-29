@@ -1,12 +1,26 @@
 import { AfterViewInit, ChangeDetectionStrategy, ChangeDetectorRef, Component, HostListener, OnDestroy, ViewChild } from '@angular/core';
 import { CompositeKey, RunView } from '@memberjunction/core';
-import { MJTaskDependencyEntity, MJTaskEntity, ResourceData, UserInfoEngine } from '@memberjunction/core-entities';
-import { ComputeTasksToBlock, type TaskGraphNode, type TaskGraphEdge } from '@memberjunction/ai-core-plus';
-import { ParseJSONOptions, ParseJSONRecursive, RegisterClass, UUIDsEqual } from '@memberjunction/global';
-import { BaseDashboard, BaseResourceComponent } from '@memberjunction/ng-shared';
+import { MJAIAgentEntity, MJAIAgentRunEntity, MJTaskDependencyEntity, MJTaskEntity, ResourceData, UserInfoEngine } from '@memberjunction/core-entities';
+import { ComputeTasksToBlock, type TaskGraphNode, type TaskGraphEdge } from '@memberjunction/graph';
+import { NormalizeUUID, ParseJSONOptions, ParseJSONRecursive, RegisterClass, UUIDsEqual } from '@memberjunction/global';
+import { BaseDashboard, BaseResourceComponent, FlushPendingUserJsonSetting, ReadUserJsonSetting, WriteUserJsonSettingDebounced } from '@memberjunction/ng-shared';
 import { TaskGraphDebuggerComponent, type TaskGraphRunFrame } from '@memberjunction/ng-task-graph-editor';
 import { SortWorkflowRuns, type WorkflowRunSortColumn } from './workflow-run-sorting';
 import { WorkflowRunLayout } from './workflow-run-layout';
+import {
+    ComputeDateRangeCutoffIso,
+    ExtractWorkflowFilterOptions,
+    FilterWorkflowRuns,
+    InferWorkflowRunTriggerType,
+    WORKFLOW_RUN_DATE_RANGE_OPTIONS,
+    WORKFLOW_RUN_TRIGGER_OPTIONS,
+    WorkflowRunTriggerLabel,
+    type AgentRunTriggerProvenance,
+    type WorkflowRunDateRangeFilter,
+    type WorkflowRunTriggerFilter,
+    type WorkflowRunTriggerType,
+    type WorkflowRunWorkflowOption,
+} from './workflow-run-filters.util';
 import { BuildWaterfallBars, type WaterfallStepBar } from '../workflow-blueprint.util';
 import {
     EmptyDebugState,
@@ -20,6 +34,7 @@ import {
 
 const RAIL_PREF_KEY = 'mj.workflowRuns.railCollapsed.v1';
 const WATERFALL_PREF_KEY = 'mj.workflowRuns.waterfallOpen.v1';
+const RUNS_PREFS_KEY = 'mj.workflowRuns.prefs.v1';
 
 /** Below this the detail pane cannot hold a canvas AND a JSON pane side by side. */
 const STACK_INNER_BELOW_PX = 1100;
@@ -40,8 +55,12 @@ export type WorkflowRunRow = {
     Status: MJTaskEntity['Status'];
     StartedAt: Date | null;
     CompletedAt: Date | null;
+    CreatedAt: Date | null;
     /** Human-readable elapsed/duration — coarse on purpose, this is a scan column. */
     Duration: string;
+    AgentID: string | null;
+    WorkflowName: string | null;
+    TriggerType: WorkflowRunTriggerType;
     AgentRunID: string | null;
     /** True when a child Person step is currently In Progress and waiting for review. */
     HasPendingPersonStep?: boolean;
@@ -122,13 +141,21 @@ export class WorkflowRunsResourceComponent extends BaseDashboard implements Afte
     public LoadError: string | null = null;
 
     public Runs: WorkflowRunRow[] = [];
+    public KnownWorkflows: Array<{ ID: string; Name: string }> = [];
+    public RunsTruncated = false;
     public StatusFilter: WorkflowRunStatusFilter = 'all';
+    public WorkflowFilter = 'all';
+    public TriggerFilter: WorkflowRunTriggerFilter = 'all';
+    public DateRangeFilter: WorkflowRunDateRangeFilter = 'all';
     public SearchText = '';
 
     /** The run whose graph is showing in the detail panel, or null. */
     public SelectedRunID: string | null = null;
 
     public readonly StatusFilters = STATUS_FILTERS;
+    public readonly TriggerFilterOptions = WORKFLOW_RUN_TRIGGER_OPTIONS;
+    public readonly DateRangeFilterOptions = WORKFLOW_RUN_DATE_RANGE_OPTIONS;
+    public readonly TriggerLabel = WorkflowRunTriggerLabel;
 
     /**
      * Ordering. Newest-first by default, because "what just happened" is the question a run list is
@@ -183,15 +210,172 @@ export class WorkflowRunsResourceComponent extends BaseDashboard implements Afte
         return 'Workflow Runs';
     }
 
+    private pendingRunParam: string | null = null;
+    private loadSeq = 0;
+
     initDashboard(): void {
         this.Layout.Restore();
         try {
             this.RunRailCollapsed = UserInfoEngine.Instance.GetSetting(RAIL_PREF_KEY) === 'true';
             this.WaterfallOpen = UserInfoEngine.Instance.GetSetting(WATERFALL_PREF_KEY) === 'true';
+            const prefs = ReadUserJsonSetting<{
+                StatusFilter?: WorkflowRunStatusFilter;
+                WorkflowFilter?: string;
+                TriggerFilter?: WorkflowRunTriggerFilter;
+                DateRangeFilter?: WorkflowRunDateRangeFilter;
+                SortColumn?: WorkflowRunSortColumn;
+                SortDescending?: boolean;
+            }>(
+                RUNS_PREFS_KEY,
+                {},
+            );
+            if (prefs.StatusFilter && STATUS_FILTERS.includes(prefs.StatusFilter)) {
+                this.StatusFilter = prefs.StatusFilter;
+            }
+            if (typeof prefs.WorkflowFilter === 'string' && prefs.WorkflowFilter.length > 0) {
+                this.WorkflowFilter = prefs.WorkflowFilter;
+            }
+            if (prefs.TriggerFilter && WORKFLOW_RUN_TRIGGER_OPTIONS.some((o) => o.Value === prefs.TriggerFilter)) {
+                this.TriggerFilter = prefs.TriggerFilter;
+            }
+            if (prefs.DateRangeFilter && WORKFLOW_RUN_DATE_RANGE_OPTIONS.some((o) => o.Value === prefs.DateRangeFilter)) {
+                this.DateRangeFilter = prefs.DateRangeFilter;
+            }
+            if (prefs.SortColumn) {
+                this.SortColumn = prefs.SortColumn;
+            }
+            if (typeof prefs.SortDescending === 'boolean') {
+                this.SortDescending = prefs.SortDescending;
+            }
         } catch {
             // Engine not bootstrapped in unit tests
         }
+        this.applyQueryParams(this.GetQueryParams());
         this.applyViewportRules();
+    }
+
+    protected override OnQueryParamsChanged(params: Record<string, string>, _source: 'popstate' | 'deeplink'): void {
+        this.applyQueryParams(params);
+        this.cdr.markForCheck();
+    }
+
+    private applyQueryParams(params: Record<string, string>): void {
+        const status = params['status'] as WorkflowRunStatusFilter | undefined;
+        if (status && STATUS_FILTERS.includes(status)) {
+            this.StatusFilter = status;
+        }
+        if (typeof params['q'] === 'string') {
+            this.SearchText = params['q'];
+        }
+        const tab = params['tab'] as WorkflowRunDetailTab | undefined;
+        if (tab === 'graph' || tab === 'json') {
+            this.DetailTab = tab;
+        }
+        const runId = params['run']?.trim();
+        if (runId) {
+            if (this.Runs.length > 0) {
+                const match = this.Runs.find((r) => UUIDsEqual(r.ID, runId));
+                if (match) {
+                    this.pendingRunParam = null;
+                    if (!UUIDsEqual(this.SelectedRunID ?? '', match.ID)) {
+                        this.OnSelectRun(match);
+                    }
+                } else {
+                    // Tab is already open and saved filters excluded this deep-linked run — fetch it directly
+                    this.pendingRunParam = runId;
+                    void this.loadData();
+                }
+            } else {
+                this.pendingRunParam = runId;
+                // If an earlier load already completed with 0 matching rows (e.g. "Today" filter),
+                // trigger a reload so the deep-linked run is fetched directly.
+                if (this.loadSeq > 0 && !this.IsLoading) {
+                    void this.loadData();
+                }
+            }
+        } else {
+            this.pendingRunParam = null;
+            if ('run' in params && !params['run'] && this.SelectedRunID) {
+                const current = this.SelectedRun;
+                if (current) this.OnSelectRun(current);
+            }
+        }
+    }
+
+    private syncQueryParams(): void {
+        this.UpdateQueryParams({
+            run: this.SelectedRunID ?? null,
+            status: this.StatusFilter !== 'all' ? this.StatusFilter : null,
+            q: this.SearchText.trim() ? this.SearchText : null,
+            tab: this.SelectedRunID && this.DetailTab !== 'graph' ? this.DetailTab : null,
+        });
+    }
+
+    private saveRunsPrefs(): void {
+        try {
+            WriteUserJsonSettingDebounced(RUNS_PREFS_KEY, {
+                StatusFilter: this.StatusFilter,
+                WorkflowFilter: this.WorkflowFilter,
+                TriggerFilter: this.TriggerFilter,
+                DateRangeFilter: this.DateRangeFilter,
+                SortColumn: this.SortColumn,
+                SortDescending: this.SortDescending,
+            });
+        } catch {
+            // Ignore in unit tests
+        }
+    }
+
+    public get WorkflowFilterOptions(): WorkflowRunWorkflowOption[] {
+        return ExtractWorkflowFilterOptions(this.Runs, this.KnownWorkflows);
+    }
+
+    public get HasActiveFilters(): boolean {
+        return this.StatusFilter !== 'all'
+            || this.WorkflowFilter !== 'all'
+            || this.TriggerFilter !== 'all'
+            || this.DateRangeFilter !== 'all'
+            || this.SearchText.trim().length > 0;
+    }
+
+    public OnFilterByWorkflow(workflowKey: string): void {
+        this.WorkflowFilter = workflowKey || 'all';
+        this.saveRunsPrefs();
+        this.publishAgentContext();
+        void this.loadData();
+    }
+
+    public OnFilterByTrigger(trigger: string): void {
+        if (!WORKFLOW_RUN_TRIGGER_OPTIONS.some((o) => o.Value === trigger)) return;
+        this.TriggerFilter = trigger as WorkflowRunTriggerFilter;
+        this.saveRunsPrefs();
+        this.publishAgentContext();
+        this.cdr.markForCheck();
+    }
+
+    public OnFilterByDateRange(range: string): void {
+        if (!WORKFLOW_RUN_DATE_RANGE_OPTIONS.some((o) => o.Value === range)) return;
+        this.DateRangeFilter = range as WorkflowRunDateRangeFilter;
+        this.saveRunsPrefs();
+        this.publishAgentContext();
+        void this.loadData();
+    }
+
+    public OnClearAllFilters(): void {
+        const needsReload = this.WorkflowFilter !== 'all' || this.DateRangeFilter !== 'all';
+        this.StatusFilter = 'all';
+        this.WorkflowFilter = 'all';
+        this.TriggerFilter = 'all';
+        this.DateRangeFilter = 'all';
+        this.SearchText = '';
+        this.saveRunsPrefs();
+        this.syncQueryParams();
+        this.publishAgentContext();
+        if (needsReload) {
+            void this.loadData();
+        } else {
+            this.cdr.markForCheck();
+        }
     }
 
     ngAfterViewInit(): void {
@@ -330,16 +514,14 @@ export class WorkflowRunsResourceComponent extends BaseDashboard implements Afte
         this.cdr.markForCheck();
     }
 
-    /** The rows after the active filter and search, in the chosen order — what the template renders. */
+    /** The rows after the active filters and search, in the chosen order — what the template renders. */
     public get VisibleRuns(): WorkflowRunRow[] {
-        const wanted = this.SearchText.trim().toLowerCase();
-        const filtered = this.Runs.filter((r) => {
-            if (this.StatusFilter === 'Waiting on Person') {
-                if (!r.HasPendingPersonStep) return false;
-            } else if (this.StatusFilter !== 'all' && r.Status !== this.StatusFilter) {
-                return false;
-            }
-            return !wanted || r.Name.toLowerCase().includes(wanted);
+        const filtered = FilterWorkflowRuns(this.Runs, {
+            StatusFilter: this.StatusFilter,
+            WorkflowFilter: this.WorkflowFilter,
+            TriggerFilter: this.TriggerFilter,
+            DateRangeFilter: this.DateRangeFilter,
+            SearchText: this.SearchText,
         });
         return this.sortRuns(filtered);
     }
@@ -363,6 +545,7 @@ export class WorkflowRunsResourceComponent extends BaseDashboard implements Afte
             this.SortColumn = column;
             this.SortDescending = column === 'StartedAt' || column === 'CompletedAt' || column === 'Duration';
         }
+        this.saveRunsPrefs();
         this.publishAgentContext();
         this.cdr.markForCheck();
     }
@@ -378,17 +561,32 @@ export class WorkflowRunsResourceComponent extends BaseDashboard implements Afte
     }
 
     async loadData(): Promise<void> {
+        const seq = ++this.loadSeq;
         this.IsLoading = true;
         this.LoadError = null;
         this.cdr.markForCheck();
         try {
             const rv = RunView.FromMetadataProvider(this.ProviderToUse);
-            const [result, waitingRes] = await Promise.all([
+            const runFilters: string[] = ['ParentID IS NULL'];
+            const cutoffIso = ComputeDateRangeCutoffIso(this.DateRangeFilter);
+            if (cutoffIso) {
+                runFilters.push(`(StartedAt >= '${cutoffIso}' OR (StartedAt IS NULL AND __mj_CreatedAt >= '${cutoffIso}'))`);
+            }
+            if (this.WorkflowFilter.startsWith('agent:')) {
+                const agentId = this.WorkflowFilter.slice('agent:'.length);
+                if (/^[0-9a-f-]{36}$/i.test(agentId)) {
+                    runFilters.push(`AgentID='${agentId}'`);
+                }
+            }
+
+            /** Bounded interactive page size; when reached, a truncation banner prompts narrowing filters. */
+            const maxRunsPerFetch = 200;
+            const [result, waitingRes, flowAgentsRes] = await Promise.all([
                 rv.RunView<MJTaskEntity>({
                     EntityName: 'MJ: Tasks',
-                    ExtraFilter: `ParentID IS NULL`,
+                    ExtraFilter: runFilters.join(' AND '),
                     OrderBy: '__mj_CreatedAt DESC',
-                    MaxRows: 200,
+                    MaxRows: maxRunsPerFetch,
                     ResultType: 'entity_object',
                     BypassCache: true,
                 }),
@@ -399,36 +597,129 @@ export class WorkflowRunsResourceComponent extends BaseDashboard implements Afte
                     ResultType: 'entity_object',
                     BypassCache: true,
                 }),
+                rv.RunView<Pick<MJAIAgentEntity, 'ID' | 'Name'>>({
+                    EntityName: 'MJ: AI Agents',
+                    ExtraFilter: `TypeID IN (SELECT ID FROM __mj.vwAIAgentTypes WHERE Name='Flow')`,
+                    Fields: ['ID', 'Name'],
+                    OrderBy: 'Name ASC',
+                    ResultType: 'simple',
+                }),
             ]);
+            if (seq !== this.loadSeq) return;
 
             if (!result.Success) {
                 this.LoadError = result.ErrorMessage ?? 'Runs could not be loaded.';
                 this.Runs = [];
+                this.RunsTruncated = false;
                 return;
             }
+
+            const tasks = [...(result.Results ?? [])];
+            this.RunsTruncated = tasks.length >= maxRunsPerFetch;
+            if (flowAgentsRes.Success) {
+                this.KnownWorkflows = (flowAgentsRes.Results ?? []).map((a) => ({ ID: a.ID, Name: a.Name ?? '(unnamed workflow)' }));
+            }
+
+            // Keep a deep-linked (?run=<id>) or currently selected run in the list across filter reloads
+            const pinnedRunId = this.pendingRunParam ?? this.SelectedRunID;
+            if (pinnedRunId && !tasks.some((t) => UUIDsEqual(t.ID, pinnedRunId)) && /^[0-9a-f-]{36}$/i.test(pinnedRunId)) {
+                const directRes = await rv.RunView<MJTaskEntity>({
+                    EntityName: 'MJ: Tasks',
+                    ExtraFilter: `ID='${pinnedRunId}'`,
+                    MaxRows: 1,
+                    ResultType: 'entity_object',
+                    BypassCache: true,
+                });
+                if (seq !== this.loadSeq) return;
+                const directTask = directRes.Success ? directRes.Results?.[0] : undefined;
+                if (directTask) {
+                    tasks.unshift(directTask);
+                }
+            }
+
             const waitingParents = new Set<string>(
                 (waitingRes.Success ? (waitingRes.Results ?? []) : [])
                     .map((t) => (t.ParentID ?? '').toLowerCase())
                     .filter((id) => id.length > 0),
             );
-            this.Runs = (result.Results ?? []).map((t) => this.toRow(t, waitingParents));
+
+            // Batch-load linked AI Agent Runs for exact server-recorded trigger provenance (ScheduledJobRunID / ParentRunID)
+            const agentRunIDs = [...new Set(tasks.map((t) => t.AgentRunID).filter((id): id is string => !!id))];
+            const provenanceByRunID = new Map<string, AgentRunTriggerProvenance>();
+            let provenanceLoaded = true;
+            if (agentRunIDs.length > 0) {
+                const inClause = agentRunIDs.map((id) => `'${id}'`).join(',');
+                const runProvRes = await rv.RunView<Pick<MJAIAgentRunEntity, 'ID' | 'ScheduledJobRunID' | 'ParentRunID'>>({
+                    EntityName: 'MJ: AI Agent Runs',
+                    ExtraFilter: `ID IN (${inClause})`,
+                    Fields: ['ID', 'ScheduledJobRunID', 'ParentRunID'],
+                    ResultType: 'simple',
+                });
+                if (seq !== this.loadSeq) return;
+                provenanceLoaded = runProvRes.Success;
+                if (runProvRes.Success) {
+                    for (const row of runProvRes.Results ?? []) {
+                        provenanceByRunID.set(NormalizeUUID(row.ID), {
+                            ID: row.ID,
+                            ScheduledJobRunID: row.ScheduledJobRunID ?? null,
+                            ParentRunID: row.ParentRunID ?? null,
+                        });
+                    }
+                }
+            }
+
+            this.Runs = tasks.map((t) => this.toRow(t, waitingParents, provenanceByRunID, provenanceLoaded));
+
+            // Reset stale persisted workflow filter if the workflow no longer exists
+            if (this.WorkflowFilter !== 'all' && !this.WorkflowFilterOptions.some((o) => o.Key === this.WorkflowFilter)) {
+                this.WorkflowFilter = 'all';
+                this.saveRunsPrefs();
+                void this.loadData();
+                return;
+            }
+            if (this.pendingRunParam) {
+                const pending = this.Runs.find((r) => UUIDsEqual(r.ID, this.pendingRunParam!));
+                this.pendingRunParam = null;
+                if (pending && !UUIDsEqual(this.SelectedRunID ?? '', pending.ID)) {
+                    this.OnSelectRun(pending);
+                }
+            }
         } catch (e) {
+            if (seq !== this.loadSeq) return;
             this.LoadError = e instanceof Error ? e.message : String(e);
             this.Runs = [];
         } finally {
-            this.IsLoading = false;
-            this.cdr.markForCheck();
+            if (seq === this.loadSeq) {
+                this.IsLoading = false;
+                this.cdr.markForCheck();
+            }
         }
     }
 
-    private toRow(task: MJTaskEntity, waitingParents: ReadonlySet<string>): WorkflowRunRow {
+    private toRow(
+        task: MJTaskEntity,
+        waitingParents: ReadonlySet<string>,
+        provenanceByRunID: ReadonlyMap<string, AgentRunTriggerProvenance>,
+        provenanceLoaded: boolean,
+    ): WorkflowRunRow {
+        const provenance = task.AgentRunID ? provenanceByRunID.get(NormalizeUUID(task.AgentRunID)) : null;
         return {
             ID: task.ID,
             Name: task.Name ?? '(unnamed run)',
             Status: task.Status,
             StartedAt: task.StartedAt,
             CompletedAt: task.CompletedAt,
+            CreatedAt: task.__mj_CreatedAt ?? null,
             Duration: this.describeDuration(task.StartedAt, task.CompletedAt),
+            AgentID: task.AgentID ?? null,
+            WorkflowName: task.Agent ?? task.Name ?? null,
+            TriggerType: InferWorkflowRunTriggerType(
+                task.InputPayload,
+                task.AgentRunID,
+                task.ConversationDetailID,
+                provenance,
+                provenanceLoaded,
+            ),
             AgentRunID: task.AgentRunID,
             HasPendingPersonStep: waitingParents.has(task.ID.toLowerCase()),
         };
@@ -466,6 +757,7 @@ export class WorkflowRunsResourceComponent extends BaseDashboard implements Afte
         this.Invocation = {};
         // Frames are owned by <mj-task-graph-debugger>; it re-emits them for stall/engine chrome.
         this.publishAgentContext();
+        this.syncQueryParams();
         this.cdr.markForCheck();
         if (!closing) {
             void this.loadSteps(run.ID);
@@ -525,6 +817,7 @@ export class WorkflowRunsResourceComponent extends BaseDashboard implements Afte
     private static readonly ENGINE_TICK_LIMIT = 10;
 
     public override ngOnDestroy(): void {
+        FlushPendingUserJsonSetting(RUNS_PREFS_KEY);
         this.detachFrames();
         super.ngOnDestroy();
     }
@@ -971,6 +1264,7 @@ export class WorkflowRunsResourceComponent extends BaseDashboard implements Afte
 
     public OnDetailTab(tab: WorkflowRunDetailTab): void {
         this.DetailTab = tab;
+        this.syncQueryParams();
         this.cdr.markForCheck();
     }
 
@@ -1023,12 +1317,15 @@ export class WorkflowRunsResourceComponent extends BaseDashboard implements Afte
 
     public OnFilterByStatus(status: WorkflowRunStatusFilter): void {
         this.StatusFilter = status;
+        this.saveRunsPrefs();
+        this.syncQueryParams();
         this.publishAgentContext();
         this.cdr.markForCheck();
     }
 
     public OnSearch(text: string): void {
         this.SearchText = text;
+        this.syncQueryParams();
         this.publishAgentContext();
         this.cdr.markForCheck();
     }

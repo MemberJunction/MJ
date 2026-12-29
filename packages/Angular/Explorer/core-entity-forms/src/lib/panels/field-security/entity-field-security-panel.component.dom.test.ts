@@ -94,4 +94,10 @@ describe('MJEntityFormComponentExtended field-level security wiring', () => {
         expect(saveRecord).toHaveBeenCalledWith(true);
         expect(form.FieldSecuritySaveError).toBe('');
     });
+
+    it('shows the switch disabled with the reason when the viewer may not change it', () => {
+        const f = render({ EditMode: true, CanChange: false });
+        expect(query(f, '.mj-fls-help')?.textContent).toContain('Only an Owner can turn field-level security on or off.');
+        expect(query(f, '.mj-switch--disabled')).not.toBeNull();
+    });
 });

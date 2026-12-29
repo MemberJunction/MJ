@@ -44,11 +44,16 @@ import {
 import { RetryPastDismissableOverlay } from './overlay-dismiss.js';
 import {
     ExtractInteractiveElements,
+    ExtractElementAtPoint,
     ClickInteractiveElement,
     TypeIntoInteractiveElement,
+    SelectOptionOfInteractiveElement,
+    HoverInteractiveElement,
+    HoverLocator,
 } from './element-extraction.js';
-// ambiguous-selector narrowing, shared with SharedContextBrowserAdapter.
-import { ResolveActionLocator } from './selector-resolution.js';
+import { NetworkActivity } from './network-activity.js';
+import { PlaywrightSelector, ResolveActionLocator } from './selector-resolution.js';
+import { ClickCenter, ReadHitSelector, ResolveClickPosition } from './click-point.js';
 import { NavigationGuard } from './NavigationGuard.js';
 // warm-seed in-page storage helpers, shared with SharedContextBrowserAdapter.
 import { StorageSnapshot, CaptureStorageInPage, RestoreStorageInPage } from './page-storage.js';
@@ -249,6 +254,8 @@ export class PlaywrightBrowserAdapter extends BaseBrowserAdapter {
     private browser: Browser | null = null;
     private context: BrowserContext | null = null;
     private page: Page | null = null;
+    private activity?: NetworkActivity;
+
 
     private config: BrowserConfig = new BrowserConfig();
 
@@ -353,6 +360,7 @@ export class PlaywrightBrowserAdapter extends BaseBrowserAdapter {
         // Set default navigation timeout
         this.page.setDefaultNavigationTimeout(config.NavigationTimeoutMs);
         this.page.setDefaultTimeout(config.ActionTimeoutMs);
+        this.activity = new NetworkActivity(this.page);
     }
 
     /**
@@ -396,6 +404,7 @@ export class PlaywrightBrowserAdapter extends BaseBrowserAdapter {
         if (this.page) {
             await this.page.close().catch(() => {});
             this.page = null;
+            this.activity = undefined;
         }
 
         if (this.context) {
@@ -424,7 +433,7 @@ export class PlaywrightBrowserAdapter extends BaseBrowserAdapter {
         this.requirePage();
         this.assertNavigable(url);
         await this.pendingBlankNavigation;
-        const response = await this.page!.goto(url, { waitUntil: 'load' });
+        const response = await this.page!.goto(url, { waitUntil: 'load', timeout: this.config.NavigationTimeoutMs });
         await this.refuseBlockedLanding(response?.url());
     }
 
@@ -571,6 +580,14 @@ export class PlaywrightBrowserAdapter extends BaseBrowserAdapter {
     public override async ExtractInteractiveElements(): Promise<InteractiveElement[]> {
         this.lastInteractiveElements = await ExtractInteractiveElements(this.page, this.config.ActionTimeoutMs);
         return this.lastInteractiveElements;
+    }
+
+    public override async ExtractAllInteractiveElements(): Promise<InteractiveElement[]> {
+        return ExtractInteractiveElements(this.page, this.config.ActionTimeoutMs, true);
+    }
+
+    public override async ExtractElementAtPoint(x: number, y: number): Promise<InteractiveElement | null> {
+        return ExtractElementAtPoint(this.page, x, y, this.config.ActionTimeoutMs);
     }
 
     /** Resolve an index against the last extracted list, or throw a clear error. */
@@ -837,6 +854,9 @@ export class PlaywrightBrowserAdapter extends BaseBrowserAdapter {
         const startTime = performance.now();
 
         try {
+            if (action.Type === 'Click' && !action.Selector) {
+                result.HitSelector = await ReadHitSelector(this.page!, ClickCenter(action));
+            }
             await this.executeActionInternal(action);
             result.Success = true;
         } catch (error) {
@@ -866,12 +886,16 @@ export class PlaywrightBrowserAdapter extends BaseBrowserAdapter {
                     const target = await ResolveActionLocator(page, action.Selector);
                     // An open popover's backdrop makes this unwinnable by waiting —
                     // the replay tier's every click comes through here.
-                    await RetryPastDismissableOverlay(page, timeout => target.click({
-                        button: action.Button,
-                        clickCount: action.ClickCount,
-                        timeout,
-                        ...(action.Modifiers?.length ? { modifiers: action.Modifiers } : {}),
-                    }), this.config.ActionTimeoutMs);
+                    await RetryPastDismissableOverlay(page, async timeout => {
+                        const position = await ResolveClickPosition(target);
+                        await target.click({
+                            button: action.Button,
+                            clickCount: action.ClickCount,
+                            timeout,
+                            ...(position ? { position } : {}),
+                            ...(action.Modifiers?.length ? { modifiers: action.Modifiers } : {}),
+                        });
+                    }, this.config.ActionTimeoutMs);
                 } else {
                     await this.executeClick(page, action);
                 }
@@ -883,8 +907,12 @@ export class PlaywrightBrowserAdapter extends BaseBrowserAdapter {
                     // Selector path: focus the matched element, then type so that
                     // keystroke events (and any input handlers) fire naturally.
                     const target = await ResolveActionLocator(page, action.Selector);
-                    await target.focus({ timeout: this.config.ActionTimeoutMs });
-                    await page.keyboard.type(action.Text);
+                    if (action.ReplaceContent) {
+                        await target.fill(action.Text, { timeout: this.config.ActionTimeoutMs });
+                    } else {
+                        await target.focus({ timeout: this.config.ActionTimeoutMs });
+                        await page.keyboard.type(action.Text);
+                    }
                 } else {
                     await page.keyboard.type(action.Text);
                 }
@@ -902,6 +930,15 @@ export class PlaywrightBrowserAdapter extends BaseBrowserAdapter {
                 );
                 break;
 
+            case 'SelectOption':
+                if (action.Selector) {
+                    const dropdown = await ResolveActionLocator(page, action.Selector);
+                    await dropdown.selectOption({ label: action.Option }, { timeout: this.config.ActionTimeoutMs });
+                } else {
+                    await SelectOptionOfInteractiveElement(page, this.resolveElementByIndex(action.Index), action.Option, this.config.ActionTimeoutMs);
+                }
+                break;
+
             case 'TypeIntoElement':
                 await TypeIntoInteractiveElement(
                     page,
@@ -910,6 +947,14 @@ export class PlaywrightBrowserAdapter extends BaseBrowserAdapter {
                     action.PressEnter,
                     this.config.ActionTimeoutMs
                 );
+                break;
+
+            case 'HoverElement':
+                if (action.Selector) {
+                    await HoverLocator(await ResolveActionLocator(page, action.Selector), this.config.ActionTimeoutMs);
+                } else {
+                    await HoverInteractiveElement(page, this.resolveElementByIndex(action.Index), this.config.ActionTimeoutMs);
+                }
                 break;
 
             case 'Keypress':
@@ -964,16 +1009,14 @@ export class PlaywrightBrowserAdapter extends BaseBrowserAdapter {
                 if (action.Selector) {
                     // Selector path: wait for the element to appear, bounded by
                     // the configured action timeout; DurationMs is ignored.
-                    await page.waitForSelector(action.Selector, { timeout: this.config.ActionTimeoutMs });
+                    await page.waitForSelector(PlaywrightSelector(action.Selector), { timeout: this.config.ActionTimeoutMs });
                 } else {
                     await page.waitForTimeout(action.DurationMs);
                 }
                 break;
 
             case 'Navigate':
-                this.assertNavigable(action.Url);
-                await this.pendingBlankNavigation;
-                await this.refuseBlockedLanding((await page.goto(action.Url, { waitUntil: 'load' }))?.url());
+                await this.Navigate(action.Url);
                 break;
 
             case 'GoBack':
@@ -1306,6 +1349,10 @@ export class PlaywrightBrowserAdapter extends BaseBrowserAdapter {
 
     public override get CurrentUrl(): string {
         return this.page?.url() ?? '';
+    }
+
+    public override get IsNetworkQuiet(): boolean | undefined {
+        return this.activity?.IsQuiet;
     }
 
     public override get IsOpen(): boolean {

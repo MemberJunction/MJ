@@ -37,4 +37,16 @@ describe('AITestHarnessComponent.RenderMarkdown — link scheme allowlist', () =
             '<a href="mailto:test@example.com" target="_blank" rel="noopener noreferrer" class="markdown-link">Mail</a>'
         );
     });
+
+    it('renders unordered and ordered lists in linear time without polynomial backtracking', () => {
+        const html = render('- first\n- second\n\n1. alpha\n2. beta');
+        expect(html).toContain('<ul class="markdown-list"><li>first</li><li>second</li></ul>');
+        expect(html).toContain('<ol class="markdown-list"><li>alpha</li><li>beta</li></ol>');
+
+        const start = performance.now();
+        const adversarial = `${'<li>item</li> '.repeat(5000)}unclosed`;
+        const out = render(adversarial);
+        expect(out.length).toBeGreaterThan(0);
+        expect(performance.now() - start).toBeLessThan(500);
+    });
 });

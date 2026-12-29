@@ -41,6 +41,8 @@ import {
     type MJArtifactVersionEntity,
     type MJGraphConceptEntity,
     type MJGraphEdgeEntity,
+    type MJUserEntity,
+    type MJUserRoleEntity,
 } from '@memberjunction/core-entities';
 import {
     EnsureArtifactPermissionReadHookRegistered,
@@ -67,6 +69,8 @@ interface DocsGraphFixture {
     SourceID: string;
     GraphID: string;
     Peer: UserInfo;
+    CreatedPeerUser: MJUserEntity | null;
+    CreatedPeerUserRole: MJUserRoleEntity | null;
     A: MJArtifactEntity;
     B: MJArtifactEntity;
     Versions: MJArtifactVersionEntity[];
@@ -106,25 +110,44 @@ async function readRows<T>(ctx: IntegrationCheckContext, entity: string, filter:
     return res.Results;
 }
 
-/** An active user other than the harness user, with their real roles. */
-async function loadPeer(ctx: IntegrationCheckContext): Promise<UserInfo> {
-    const users = await readRows<{ ID: string; Name: string; Email: string }>(
-        ctx,
-        'MJ: Users',
-        `ID <> '${EscapeSQLString(ctx.User.ID)}' AND IsActive = 1`,
-        ['ID', 'Name', 'Email'],
-    );
-    Assert(users.length > 0, 'an active user other than the harness user is required as the peer');
-    const peer = users[0];
-    const roles = await readRows<{ RoleID: string; Role: string }>(ctx, 'MJ: User Roles', `UserID = '${EscapeSQLString(peer.ID)}'`, ['RoleID', 'Role']);
-    return new UserInfo(ctx.Provider, {
-        ID: peer.ID,
-        Name: peer.Name,
-        Email: peer.Email,
+/**
+ * Creates a dedicated throwaway active non-owner user with the `UI` role so DSG4/DSG5
+ * deterministically test real UI-role RLS + artifact ACL + concept redaction without ever
+ * accidentally selecting `Anonymous` (`273910DF-...`) or an uncompiled integration test role.
+ */
+async function createUiPeer(
+    ctx: IntegrationCheckContext,
+    suffix: string,
+): Promise<{ Peer: UserInfo; UserEntity: MJUserEntity; UserRoleEntity: MJUserRoleEntity }> {
+    const uiRoles = await readRows<{ ID: string; Name: string }>(ctx, 'MJ: Roles', `Name = 'UI'`, ['ID', 'Name']);
+    Assert(uiRoles.length > 0, 'the seeded UI role is required for the docs-semantic-graph peer user');
+    const uiRole = uiRoles[0];
+
+    const userEntity = await ctx.Provider.GetEntityObject<MJUserEntity>('MJ: Users', ctx.User);
+    userEntity.NewRecord();
+    userEntity.Name = `__IT185 Peer ${suffix}`;
+    userEntity.FirstName = 'IT185';
+    userEntity.LastName = `Peer-${suffix}`;
+    userEntity.Email = `it185-peer-${suffix}@integration.test`;
+    userEntity.Type = 'User';
+    userEntity.IsActive = true;
+    Assert(await userEntity.Save(), `creating IT185 peer user failed: ${userEntity.LatestResult?.CompleteMessage ?? ''}`);
+
+    const userRoleEntity = await ctx.Provider.GetEntityObject<MJUserRoleEntity>('MJ: User Roles', ctx.User);
+    userRoleEntity.NewRecord();
+    userRoleEntity.UserID = userEntity.ID;
+    userRoleEntity.RoleID = uiRole.ID;
+    Assert(await userRoleEntity.Save(), `assigning UI role to IT185 peer failed: ${userRoleEntity.LatestResult?.CompleteMessage ?? ''}`);
+
+    const peer = new UserInfo(ctx.Provider, {
+        ID: userEntity.ID,
+        Name: userEntity.Name,
+        Email: userEntity.Email,
         Type: 'User',
         IsActive: true,
-        UserRoles: roles.map((r) => new UserRoleInfo({ UserID: peer.ID, RoleID: r.RoleID, Role: r.Role })),
+        UserRoles: [new UserRoleInfo({ UserID: userEntity.ID, RoleID: uiRole.ID, Role: uiRole.Name })],
     });
+    return { Peer: peer, UserEntity: userEntity, UserRoleEntity: userRoleEntity };
 }
 
 async function saveArtifact(ctx: IntegrationCheckContext, name: string, typeID: string, envID: string): Promise<MJArtifactEntity> {
@@ -373,7 +396,7 @@ IntegrationCheckRegistry.Instance.RegisterLifecycle(BUNDLE, {
             return; // DSG1 reports the missing seed; the mutating checks fail on requireFixture.
         }
         const suffix = randomUUID().slice(0, 8);
-        const peer = await loadPeer(ctx);
+        const { Peer: peer, UserEntity: peerUserEntity, UserRoleEntity: peerUserRoleEntity } = await createUiPeer(ctx, suffix);
         const B = await saveArtifact(ctx, `__IT185 Discount Rules ${suffix}`, types[0].ID, envs[0].ID);
         const A = await saveArtifact(ctx, `__IT185 Pricing Policy ${suffix}`, types[0].ID, envs[0].ID);
         const share = await ctx.Provider.GetEntityObject<MJArtifactPermissionEntity>('MJ: Artifact Permissions', ctx.User);
@@ -385,7 +408,18 @@ IntegrationCheckRegistry.Instance.RegisterLifecycle(BUNDLE, {
         share.CanDelete = false;
         share.CanShare = false;
         Assert(await share.Save(), `sharing B with the peer failed: ${share.LatestResult?.CompleteMessage ?? ''}`);
-        fixture = { SourceID: sources[0].ID, GraphID: sources[0].GraphID, Peer: peer, A, B, Versions: [], PeerShare: share, Concepts: [] };
+        fixture = {
+            SourceID: sources[0].ID,
+            GraphID: sources[0].GraphID,
+            Peer: peer,
+            CreatedPeerUser: peerUserEntity,
+            CreatedPeerUserRole: peerUserRoleEntity,
+            A,
+            B,
+            Versions: [],
+            PeerShare: share,
+            Concepts: [],
+        };
         fixture.Versions.push(await saveVersion(ctx, B, 1, `# Discount Rules\n\nVolume discounts apply above 100 seats. Partners get 20 percent.\n\nDiscounts never stack.`));
         const linkToB = ConversationUtility.CreateRecordLink(ARTIFACTS, B.Name, { ID: B.ID });
         const unknownEntityLink = ConversationUtility.CreateRecordLink(`__IT185 Missing Entity ${suffix}`, 'Missing', { ID: randomUUID() });
@@ -435,6 +469,12 @@ async function removeFixture(ctx: IntegrationCheckContext, f: DocsGraphFixture):
     }
     await f.A.Delete().catch(ignore);
     await f.B.Delete().catch(ignore);
+    if (f.CreatedPeerUserRole?.IsSaved) {
+        await f.CreatedPeerUserRole.Delete().catch(ignore);
+    }
+    if (f.CreatedPeerUser?.IsSaved) {
+        await f.CreatedPeerUser.Delete().catch(ignore);
+    }
 }
 
 async function deleteWhere(ctx: IntegrationCheckContext, entity: string, filter: string): Promise<void> {

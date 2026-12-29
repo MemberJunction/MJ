@@ -15,7 +15,8 @@ import {
     FatalStageError,
     Outcome,
     ResolveConfidence,
-    ResolveTuning,
+    SourceLayers,
+    TuningFor,
     StageContext,
     StageDeclaration,
     StageOutcome,
@@ -118,7 +119,7 @@ export class DiscoverStage extends BasePipelineStage {
             throw new FatalStageError('Discover was handed a Content Source that has not been persisted');
         }
         const isSync = IsSyncMode(context.Configuration);
-        const { resolved, driver, isPushOnly } = await this.resolveWalkSource(contentSourceID, isSync, context);
+        const { resolved, driver, isPushOnly } = await this.ResolveWalkSource(contentSourceID, isSync, context);
         if (isPushOnly) {
             const stampedAt = new Date();
             record.SetExtension(
@@ -141,7 +142,7 @@ export class DiscoverStage extends BasePipelineStage {
         const resuming = saved?.Mode === mode ? saved : null;
         const segmentStartedAt = new Date();
         const walkStartedAt = resuming ? new Date(resuming.WalkStartedAt) : segmentStartedAt;
-        const tuning = ResolveTuning(resolved.TypeConfiguration, resolved.Configuration, resolved.Settings, context.Configuration);
+        const tuning = TuningFor(SourceLayers(resolved, context.Configuration));
         record.SetExtension(DISCOVER_STAGE, 'tuning', tuning);
         const lastDiscoveredAt = record.GetExtension<Date>('Pipeline', 'lastDiscoveredAt') ?? null;
         const since = isSync || !lastDiscoveredAt ? null : new Date(lastDiscoveredAt.getTime() - tuning.ClockSkewOverlapMs);
@@ -213,7 +214,11 @@ export class DiscoverStage extends BasePipelineStage {
         return Outcome.Complete(`found ${walk.Found} item(s)${removed}; ${itemsFound} so far, the walk carries on next run`);
     }
 
-    private async resolveWalkSource(
+    /**
+     * Resolves the Content Source configuration and Discover driver. Protected so subclasses
+     * can customize source resolution or driver selection without reimplementing {@link Run}.
+     */
+    protected async ResolveWalkSource(
         contentSourceID: string,
         isSync: boolean,
         context: StageContext,
@@ -263,6 +268,8 @@ export class DiscoverStage extends BasePipelineStage {
             URL: resolved.URL,
             Parameters: resolved.Parameters,
             Configuration: resolved.Configuration,
+            RunConfiguration: context.Configuration,
+            TypeConfiguration: resolved.TypeConfiguration,
             Access: await context.ResolveAccess(resolved.ContentSourceID),
             Since: options.Since,
             ResumeToken: options.ResumeToken,

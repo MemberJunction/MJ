@@ -32,6 +32,7 @@ import {
     type AIPromptExecutionScope,
 } from '@memberjunction/ai-core-plus';
 import { AIPromptRunner } from '../AIPromptRunner';
+import { IsSecondaryProviderRelativeToEngine } from '../SecondaryProviderTemplateHelper';
 
 /** Longest slice of an unparseable reply quoted in an error message. */
 const MAX_REPLY_IN_ERROR = 500;
@@ -70,6 +71,19 @@ const DISTRIBUTION_PLACEHOLDER = '<probability>';
  */
 @RegisterClass(BaseDecision, 'LLMDecision')
 export class LLMDecision extends BaseDecision {
+    /**
+     * LLMDecision is an internal virtual driver that delegates to an MJ chat prompt via
+     * AIPromptRunner; it requires no vendor API key of its own (credentials are resolved
+     * per candidate by the inner chat prompt run).
+     */
+    public static readonly RequiresAPIKey: boolean = false;
+
+    /**
+     * Signals that `LLMDecision`'s billed cost is recorded and rolled up from its child chat prompt
+     * run rather than priced on a dedicated `MJ: AI Model Costs` row.
+     */
+    public static readonly RollsUpCostFromChildRuns: boolean = true;
+
     private _promptID: string;
     private _contextUser: UserInfo;
     private _promptRunner: AIPromptRunner;
@@ -118,6 +132,18 @@ export class LLMDecision extends BaseDecision {
      * @returns DecisionResult containing answers or error details.
      */
     protected async DoDecide(params: DecisionParams): Promise<DecisionResult> {
+        // Astra R12-H5 / Opus R12-H2: Fail closed if invoked directly with a secondary provider.
+        if (IsSecondaryProviderRelativeToEngine(AIEngine.Instance, this.ExecutionScope?.provider)) {
+            const failure = this.failure(
+                `LLMDecision cannot execute nested chat prompt '${this._promptID}' on a secondary database provider without provider-scoped model/vendor isolation`
+            );
+            failure.errorInfo = {
+                errorType: 'ModelError',
+                severity: 'Fatal',
+                canFailover: false,
+            };
+            return failure;
+        }
         const prompt = this.loadPrompt();
         if (!prompt) {
             LogError(`LLMDecision: Prompt not found with ID: ${this._promptID}`);
@@ -131,7 +157,17 @@ export class LLMDecision extends BaseDecision {
         // save's cost rollup to the parent run lands before the parent run is finalized.
         await this._promptRunner.WaitForPendingPromptRunSaves();
         if (!promptResult || !promptResult.success) {
-            return this.failure(promptResult?.errorMessage || 'Prompt execution failed', promptResult);
+            const failure = this.failure(promptResult?.errorMessage || 'Prompt execution failed', promptResult);
+            if (promptResult?.chatResult?.errorInfo) {
+                failure.errorInfo = promptResult.chatResult.errorInfo;
+            } else if (promptResult?.cancelled || params.CancellationToken?.aborted) {
+                failure.errorInfo = {
+                    errorType: 'Cancelled',
+                    severity: 'Fatal',
+                    canFailover: false,
+                };
+            }
+            return failure;
         }
 
         const parsedReply = this.parseReply(promptResult);
@@ -290,14 +326,14 @@ export class LLMDecision extends BaseDecision {
 
         if (typeof raw === 'string') {
             const text = raw;
-            try {
-                raw = JSON.parse(text);
-            } catch {
+            const parsed = this.tryParseJsonString(text);
+            if (parsed === undefined) {
                 return {
                     success: false,
                     error: `Failed to parse model reply as JSON: ${text.slice(0, MAX_REPLY_IN_ERROR)}`,
                 };
             }
+            raw = parsed;
         }
 
         if (typeof raw === 'object' && raw !== null && !Array.isArray(raw)) {
@@ -308,6 +344,80 @@ export class LLMDecision extends BaseDecision {
             success: false,
             error: `Model reply is not a JSON object: ${typeof raw === 'object' && raw !== null ? 'Array' : String(raw)}`,
         };
+    }
+
+    /**
+     * Parses a JSON reply string, tolerating leading reasoning blocks (`<think>...</think>`) and
+     * markdown code fences (` ```json ... ``` `) that fast reasoning models occasionally emit.
+     * Uses linear-time O(n) string scanning (no backtracking regular expressions).
+     */
+    private tryParseJsonString(text: string): unknown {
+        try {
+            return JSON.parse(text);
+        } catch {
+            // Fall through to strip reasoning tags and markdown code fences.
+        }
+
+        let cleaned = this.stripXmlTagBlocks(text, 'think');
+        cleaned = this.stripXmlTagBlocks(cleaned, 'reasoning').trim();
+        cleaned = this.stripMarkdownCodeFence(cleaned);
+        if (cleaned.length === 0 || cleaned === text) {
+            return undefined;
+        }
+
+        try {
+            return JSON.parse(cleaned);
+        } catch {
+            return undefined;
+        }
+    }
+
+    /**
+     * Removes paired `<tag>...</tag>` blocks case-insensitively in linear O(n) time.
+     */
+    private stripXmlTagBlocks(input: string, tagName: string): string {
+        const lowerTag = tagName.toLowerCase();
+        const openTag = `<${lowerTag}>`;
+        const closeTag = `</${lowerTag}>`;
+        const lowerInput = input.toLowerCase();
+
+        let cursor = 0;
+        let output = '';
+        while (cursor < input.length) {
+            const openIdx = lowerInput.indexOf(openTag, cursor);
+            if (openIdx === -1) {
+                output += input.slice(cursor);
+                break;
+            }
+            const closeIdx = lowerInput.indexOf(closeTag, openIdx + openTag.length);
+            if (closeIdx === -1) {
+                output += input.slice(cursor);
+                break;
+            }
+            output += input.slice(cursor, openIdx);
+            cursor = closeIdx + closeTag.length;
+        }
+        return output;
+    }
+
+    /**
+     * Unwraps a single outer triple-backtick code fence (` ``` ` or ` ```json `) without regex backtracking.
+     */
+    private stripMarkdownCodeFence(trimmed: string): string {
+        if (!trimmed.startsWith('```') || !trimmed.endsWith('```') || trimmed.length < 6) {
+            return trimmed;
+        }
+        let body = trimmed.slice(3, -3);
+        const firstNewline = body.indexOf('\n');
+        if (firstNewline !== -1) {
+            const langHint = body.slice(0, firstNewline).trim().toLowerCase();
+            if (langHint === '' || langHint === 'json') {
+                body = body.slice(firstNewline + 1);
+            }
+        } else if (body.trimStart().toLowerCase().startsWith('json')) {
+            body = body.trimStart().slice(4);
+        }
+        return body.trim();
     }
 
     /**
@@ -543,12 +653,19 @@ export class LLMDecision extends BaseDecision {
      */
     private recordTelemetry(decisionResult: DecisionResult, promptResult: AIPromptRunResult): void {
         const cost = this.resolveCost(promptResult);
-        decisionResult.Usage = new ModelUsage(
+        const usage = new ModelUsage(
             promptResult.promptTokens ?? 0,
             promptResult.completionTokens ?? 0,
             cost.cost,
             cost.currency
         );
+        const thinkingTokens =
+            promptResult.promptRun?.TokensThinkingRollup ??
+            promptResult.promptRun?.TokensThinking;
+        if (typeof thinkingTokens === 'number' && Number.isFinite(thinkingTokens)) {
+            usage.thinkingTokens = thinkingTokens;
+        }
+        decisionResult.Usage = usage;
         const answeringModel = this.answeringModelName(promptResult);
         if (answeringModel) {
             decisionResult.ResolvedModel = answeringModel;

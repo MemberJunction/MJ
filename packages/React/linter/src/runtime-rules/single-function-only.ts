@@ -1,5 +1,10 @@
 import { RegisterClass } from '@memberjunction/global';
 import * as t from '@babel/types';
+import {
+  IsComponentLanguage,
+  ResolveComponentLanguage,
+  type ComponentSpec,
+} from '@memberjunction/interactive-component-types';
 import { BaseLintRule } from '../lint-rule';
 import { Violation } from '../component-linter';
 import { Traverse, NodePath, CreateViolation } from '../lint-utils';
@@ -18,11 +23,75 @@ export class SingleFunctionOnlyRule extends BaseLintRule {
   get Name() { return 'single-function-only'; }
   get AppliesTo(): 'all' | 'child' | 'root' { return 'all'; }
 
-  Test(ast: t.File, componentName: string): Violation[] {
+  Test(ast: t.File, componentName: string, componentSpec?: ComponentSpec): Violation[] {
     const violations: Violation[] = [];
+    const codeLang = componentSpec && typeof componentSpec === 'object'
+      ? Reflect.get(componentSpec, 'codeLanguage')
+      : undefined;
+    const effectiveLang = IsComponentLanguage(codeLang) ? codeLang : ResolveComponentLanguage(componentSpec);
+    const isTsx = effectiveLang === 'tsx';
+    const isTs = effectiveLang === 'ts';
 
-    // Check that the AST body contains exactly one statement and it's a function declaration
-    const programBody = ast.program.body;
+    // Pure-TS utility modules allow multiple exported or helper functions, const helpers,
+    // interfaces, and type aliases while disallowing bare runtime expressions and directives.
+    if (isTs) {
+      if (ast.program.directives && ast.program.directives.length > 0) {
+        violations.push(
+          CreateViolation(
+            'single-function-only',
+            'high',
+            null,
+            'Utility module should not have directives like "use strict".',
+            ''
+          )
+        );
+      }
+
+      if (ast.program.body.length === 0) {
+        violations.push(
+          CreateViolation(
+            'single-function-only',
+            'critical',
+            null,
+            `Utility module "${componentName}" must contain at least one type, constant, or function declaration.`,
+            `export function buildHelper(...) { ... }`
+          )
+        );
+        return violations;
+      }
+
+      for (const stmt of ast.program.body) {
+        const unwrapped = t.isExportNamedDeclaration(stmt) && stmt.declaration ? stmt.declaration : stmt;
+        const isAllowedTsStmt =
+          t.isTSInterfaceDeclaration(unwrapped) ||
+          t.isTSTypeAliasDeclaration(unwrapped) ||
+          t.isFunctionDeclaration(unwrapped) ||
+          t.isVariableDeclaration(unwrapped) ||
+          (t.isExportNamedDeclaration(stmt) && !stmt.declaration && !stmt.source) ||
+          t.isExportDefaultDeclaration(stmt);
+
+        if (!isAllowedTsStmt) {
+          violations.push(
+            CreateViolation(
+              'single-function-only',
+              'critical',
+              stmt,
+              `Pure-TS utility module "${componentName}" only permits declarations and exports at top level.`,
+              ''
+            )
+          );
+        }
+      }
+
+      return violations;
+    }
+
+    // In TSX mode, top-level erasable type declarations (`interface`, `type`) emit zero runtime code
+    // and are allowed alongside the single component function declaration.
+    const rawBody = ast.program.body;
+    const programBody = isTsx
+      ? rawBody.filter((stmt) => !t.isTSInterfaceDeclaration(stmt) && !t.isTSTypeAliasDeclaration(stmt))
+      : rawBody;
 
     // First, check if there's anything other than a single function declaration
     if (programBody.length === 0) {

@@ -6,8 +6,8 @@ import {
   GetDefaultValue,
   EMPTY_FILTER
 } from '../lib/types/filter.types';
-import { IsCompositeFilter, IsSimpleFilter } from '@memberjunction/core';
-import type { FilterDescriptor, CompositeFilterDescriptor } from '@memberjunction/core';
+import { IsCompositeFilter, IsSimpleFilter } from '../lib/types/filter-protocol';
+import type { FilterDescriptor, CompositeFilterDescriptor } from '../lib/types/filter-protocol';
 import type {
   FilterFieldType,
   FilterFieldInfo
@@ -285,5 +285,39 @@ describe('FilterRuleComponent field filtering and drop-up positioning', () => {
     } as unknown as KeyboardEvent);
 
     expect(comp.SelectedField?.name).toBe('NextRunAt');
+  });
+
+  it('updates SelectedField and ActiveSourceKey when canonical PascalCase Filter or Sources change in ngOnChanges', () => {
+    const comp = new FilterRuleComponent({ nativeElement: { contains: () => false } } as unknown as ElementRef);
+    const sources = [
+      { key: 'Users', label: 'Users', fields: [{ name: 'Name', displayName: 'Name', type: 'string' as const }] },
+      { key: 'Roles', label: 'Roles', fields: [{ name: 'Name', displayName: 'Role Name', type: 'string' as const }] },
+    ];
+    comp.Sources = sources;
+    comp.fields = [
+      { name: 'Users.Name', displayName: 'Name', type: 'string' },
+      { name: 'Roles.Name', displayName: 'Role Name', type: 'string' },
+    ];
+    comp.Filter = { field: 'Users.Name', operator: 'eq', value: 'Alice' };
+    comp.ngOnInit();
+    expect(comp.ActiveSourceKey).toBe('Users');
+
+    // Selecting a second source preserves ActiveSourceKey when no fields change fires.
+    comp.ActiveSourceKey = 'Roles';
+    expect(comp.ActiveSourceKey).toBe('Roles');
+
+    // Canonical PascalCase Filter change updates SelectedField and ActiveSourceKey.
+    const nextRule: FilterDescriptor = { field: 'Roles.Name', operator: 'eq', value: 'UI' };
+    comp.Filter = nextRule;
+    comp.ngOnChanges({
+      Filter: {
+        previousValue: { field: 'Users.Name', operator: 'eq', value: 'Alice' },
+        currentValue: nextRule,
+        firstChange: false,
+        isFirstChange: () => false,
+      },
+    });
+    expect(comp.SelectedField?.name).toBe('Roles.Name');
+    expect(comp.ActiveSourceKey).toBe('Roles');
   });
 });

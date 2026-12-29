@@ -8,6 +8,7 @@ import {
 } from '@memberjunction/core';
 import {
     NamedQueryParameter,
+    RowFilterBoundParameter,
     TypedQueryParameter,
     ExecuteSQLBatchOptions,
 } from '@memberjunction/generic-database-provider';
@@ -47,7 +48,7 @@ class TestablePostgreSQLDataProvider extends PostgreSQLDataProvider {
             item: RunViewWithCacheCheckParams;
             entityInfo: EntityInfo;
             whereSQL: string;
-            queryParameters?: NamedQueryParameter[];
+            queryParameters?: RowFilterBoundParameter[];
         }>,
         contextUser?: UserInfo,
     ) {
@@ -379,7 +380,7 @@ describe('PostgreSQLDataProvider - ExecuteSQLBatch & getBatchedServerCacheStatus
                 item: RunViewWithCacheCheckParams;
                 entityInfo: EntityInfo;
                 whereSQL: string;
-                queryParameters?: NamedQueryParameter[];
+                queryParameters?: RowFilterBoundParameter[];
             }> = [
                 {
                     index: 0,

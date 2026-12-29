@@ -1,24 +1,16 @@
 import { GetGlobalObjectStore } from "./util";
-import { GetClassName, MJ_CLASS_NAME_SYMBOL } from "./ClassUtils";
+import { GetClassName, HasStampedClassName } from "./ClassUtils";
 
 const SINGLETON_KEY_PREFIX = '___SINGLETON__';
 const BY_CTOR_STORE_KEY = '___SINGLETON__BY_CTOR__';
 
 /**
- * True when a production minifier renamed classes (e.g. the Angular/esbuild build with identifier
- * mangling on). Class names then mean nothing: unrelated classes in different chunks are all called
- * `e` or `t`, and can even have byte-identical source. BaseSingleton's own name is the probe, since
- * the minifier renames it along with everything else in the same bundle.
- * ponytail: one probe per bundle; a host that mixes a mangled app with an unmangled MJGlobal copy would read "not mangled".
+ * True when a production minifier renamed classes (e.g. Angular/esbuild with identifier mangling).
+ * `BaseSingleton` has no self-reference inside its class body, so unminified esbuild bundles keep
+ * `BaseSingleton.name === 'BaseSingleton'` while minified builds mangle it.
  */
-function classNamesAreMangled(): boolean {
+export function ClassNamesAreMangled(): boolean {
     return BaseSingleton.name !== 'BaseSingleton';
-}
-
-/** True when the class carries its real name as an own stamp (`StampClassName` / `RegisterClassEx({ className })`). */
-function hasStampedName(ctor: object): boolean {
-    return Object.prototype.hasOwnProperty.call(ctor, MJ_CLASS_NAME_SYMBOL)
-        || Object.prototype.hasOwnProperty.call(ctor, '__mjClassName');
 }
 
 /**
@@ -27,7 +19,7 @@ function hasStampedName(ctor: object): boolean {
  * of a package, even at different versions) share one instance, which is why the store is global.
  */
 function nameIdentifiesClass(ctor: object): boolean {
-    return !classNamesAreMangled() || hasStampedName(ctor);
+    return !ClassNamesAreMangled() || HasStampedClassName(ctor);
 }
 
 /** Singletons of classes with mangled, unstamped names, keyed by the constructor itself. */

@@ -3,6 +3,12 @@
  * column of the parent and of every child (S9), and refuses an envelope it could not read back.
  */
 import { describe, it, expect, vi, afterEach } from 'vitest';
+
+// Action authorization has its own tests; here every action is runnable.
+vi.mock('@memberjunction/actions-base', async (importOriginal) => ({
+    ...(await importOriginal<typeof import('@memberjunction/actions-base')>()),
+    CheckActionRunAuthorization: async () => null,
+}));
 import { RunView, type IMetadataProvider, type RunViewParams, type UserInfo } from '@memberjunction/core';
 import {
     ParseTaskSecurityEnvelope,
@@ -13,6 +19,7 @@ import {
 import { TaskGraphService } from '../TaskGraphService';
 
 const TEST_USER = { ID: '00000000-0000-4000-8000-000000000001', Name: 'Tester', IsActive: true } as UserInfo;
+const TEST_ENV_ID = '22222222-2222-4222-8222-222222222222';
 const WORKFLOW_TYPE_ID = '11111111-1111-4111-8111-111111111111';
 
 type SavedRow = { ID: string; InputPayload?: string | null; Configuration?: string | null; SecurityEnvelope?: string | null };
@@ -39,8 +46,8 @@ const SPEC: TaskGraphSpec = {
     workflowName: 'Scoped Workflow',
     continuation: 'none',
     tasks: [
-        { tempId: 'n1', name: 'One', kind: 'Action', configuration: { actionName: 'Action One' } },
-        { tempId: 'n2', name: 'Two', kind: 'Action', configuration: { actionName: 'Action One' }, dependsOn: ['n1'] },
+        { tempId: 'n1', name: 'One', description: 'Step one', kind: 'Action', configuration: { actionName: 'Action One' }, dependsOn: [] },
+        { tempId: 'n2', name: 'Two', description: 'Step two', kind: 'Action', configuration: { actionName: 'Action One' }, dependsOn: ['n1'] },
     ],
 };
 
@@ -65,7 +72,7 @@ describe('TaskGraphService.Submit security envelope (S9)', () => {
             IsRunTainted: true,
             RunScope: { PrimaryScopeEntityName: 'Organizations', PrimaryScopeRecordID: 'org-A', SecondaryScopes: null },
         };
-        const result = await new TaskGraphService().Submit(SPEC, { Provider: fakeProvider(saved), ContextUser: TEST_USER, SecurityEnvelope: envelope });
+        const result = await new TaskGraphService().Submit(SPEC, { EnvironmentID: TEST_ENV_ID, Provider: fakeProvider(saved), ContextUser: TEST_USER, SecurityEnvelope: envelope });
 
         expect(result.Success).toBe(true);
         expect(saved).toHaveLength(3);
@@ -79,7 +86,7 @@ describe('TaskGraphService.Submit security envelope (S9)', () => {
         stubRunView();
         const saved: SavedRow[] = [];
         const unreadable = { Version: TASK_SECURITY_ENVELOPE_VERSION, IsRunTainted: false, Audience: { ReaderUserIDs: [] } } as TaskSecurityEnvelope;
-        const result = await new TaskGraphService().Submit(SPEC, { Provider: fakeProvider(saved), ContextUser: TEST_USER, SecurityEnvelope: unreadable });
+        const result = await new TaskGraphService().Submit(SPEC, { EnvironmentID: TEST_ENV_ID, Provider: fakeProvider(saved), ContextUser: TEST_USER, SecurityEnvelope: unreadable });
 
         expect(result.Success).toBe(false);
         expect(saved).toHaveLength(0);
@@ -88,7 +95,31 @@ describe('TaskGraphService.Submit security envelope (S9)', () => {
     it('leaves the column empty for a run with no constraints', async () => {
         stubRunView();
         const saved: SavedRow[] = [];
-        await new TaskGraphService().Submit(SPEC, { Provider: fakeProvider(saved), ContextUser: TEST_USER });
+        await new TaskGraphService().Submit(SPEC, { EnvironmentID: TEST_ENV_ID, Provider: fakeProvider(saved), ContextUser: TEST_USER });
         expect(saved.every((row) => row.SecurityEnvelope == null)).toBe(true);
+    });
+
+    it('rejects an unsupported incoming envelope version before tenant or API-key merging can coerce it to v1 (Astra Round 4 M6)', async () => {
+        stubRunView();
+        const saved: SavedRow[] = [];
+        const tenantUser = {
+            ...TEST_USER,
+            TenantContext: { TenantID: 'tenant-A', Source: 'header' as const },
+        } as UserInfo;
+        const futureEnvelope = {
+            Version: 2,
+            NewConstraint: 'A',
+        } as unknown as TaskSecurityEnvelope;
+
+        const result = await new TaskGraphService().Submit(SPEC, {
+            EnvironmentID: TEST_ENV_ID,
+            Provider: fakeProvider(saved),
+            ContextUser: tenantUser,
+            SecurityEnvelope: futureEnvelope,
+        });
+
+        expect(result.Success).toBe(false);
+        expect(result.ErrorMessage).toMatch(/Version|unknown key/i);
+        expect(saved).toHaveLength(0);
     });
 });

@@ -26,8 +26,8 @@
             "ID": "@lookup:MJ: Entity Fields.EntityID=@lookup:MJ: Entities.Name=MJ: ML Scoring Runs&Name=Scope"
           },
           "sync": {
-            "lastModified": "2026-11-24T20:26:32.292Z",
-            "checksum": "7df49c6b39cbb540d00d1a5037f7d8ee36b9e20a37b1916312ec941f3ad8383c"
+            "lastModified": "2026-12-10T03:02:59.220Z",
+            "checksum": "bffb2539aa9c3fabf527d23ac38c99c2f645ae70b3d205e96826df459f4469bb"
           }
         },
         {
@@ -43,8 +43,8 @@
             "ID": "@lookup:MJ: Entity Fields.EntityID=@lookup:MJ: Entities.Name=MJ: ML Scoring Runs&Name=ReadPolicy"
           },
           "sync": {
-            "lastModified": "2026-11-24T20:26:32.306Z",
-            "checksum": "cbe71d4ec4e14b37f96336185163ce3d14bc7f8e802d793bbe65976630e7da0c"
+            "lastModified": "2026-12-10T03:02:59.232Z",
+            "checksum": "3b7869faf157b8ba784b9cbc8a4229d5305c2b4448c429f45928c76d237badf8"
           }
         },
         {
@@ -60,8 +60,8 @@
             "ID": "@lookup:MJ: Entity Fields.EntityID=@lookup:MJ: Entities.Name=MJ: ML Scoring Runs&Name=RequestedBy"
           },
           "sync": {
-            "lastModified": "2026-11-24T20:26:32.322Z",
-            "checksum": "c04582318c32e353fe11a4ee7a6b00a67cbc35444c3fe4cc32f7fc83982d9048"
+            "lastModified": "2026-12-10T03:02:59.244Z",
+            "checksum": "df00acf31d3e1bbb8762a11bf08da794fb8516296c2daf0d2cba366caaea5da6"
           }
         },
         {
@@ -77,8 +77,8 @@
             "ID": "@lookup:MJ: Entity Fields.EntityID=@lookup:MJ: Entities.Name=MJ: ML Scoring Runs&Name=EntityMapping"
           },
           "sync": {
-            "lastModified": "2026-11-24T20:26:32.336Z",
-            "checksum": "aa500a5b72d7a0c61f7b0c4362f47c6310a0b322db0feb0a52d1f8dc6002dd6d"
+            "lastModified": "2026-12-10T03:02:59.256Z",
+            "checksum": "3ffdd70121cf85a8c5d8e653e446c34f07eeb5d106558c81fe06431044e4ad45"
           }
         },
         {
@@ -94,8 +94,8 @@
             "ID": "@lookup:MJ: Entity Fields.EntityID=@lookup:MJ: Entities.Name=MJ: ML Scoring Runs&Name=Refusal"
           },
           "sync": {
-            "lastModified": "2026-11-24T20:26:32.349Z",
-            "checksum": "161afbb73a07de230264a73031e7e25b4ab99826c097b848b6ea2276d52fe113"
+            "lastModified": "2026-12-10T03:02:59.267Z",
+            "checksum": "3bd16914fafd1cdb2bb8514f015de5c904149c21d14dda7cd1d43d5aa70e4adc"
           }
         },
         {
@@ -111,8 +111,8 @@
             "ID": "@lookup:MJ: Entity Fields.EntityID=@lookup:MJ: Entities.Name=MJ: ML Scoring Runs&Name=FirstErrors"
           },
           "sync": {
-            "lastModified": "2026-11-24T20:26:32.364Z",
-            "checksum": "005c5f4a6fb7e51737f87c6e826754ab40ab59361b5bcbdfd03f1abca556d3b0"
+            "lastModified": "2026-12-10T03:02:59.280Z",
+            "checksum": "90d6f194ead49114127a9cd232718ba2275bdd580a8484c6f47731e8047064b0"
           }
         }
       ]

@@ -3,15 +3,29 @@ import { DomSanitizer, SafeHtml } from '@angular/platform-browser';
 import {
   FilterFieldInfo,
   FilterBuilderConfig,
+  FilterListOption,
+  FilterRelatedOption,
   FilterSource,
   CreateEmptyFilter
 } from '../types/filter.types';
 import {
-  CompositeFilter,
-  CompositeFilterDescriptor,
-  FilterDescriptor,
-  IsCompositeFilter
-} from '@memberjunction/core';
+  BuildFilterSummaryHtml,
+  FormatFilterField,
+  IsCompositeFilter,
+  IsListFilter,
+  IsRelatedFilter,
+  type CompositeFilterDescriptor,
+  type FilterDescriptor,
+} from '../types/filter-protocol';
+import {
+  AfterFilterApplyEventArgs,
+  AfterFilterChangeEventArgs,
+  AfterFilterClearEventArgs,
+  BeforeFilterApplyEventArgs,
+  BeforeFilterChangeEventArgs,
+  BeforeFilterClearEventArgs,
+  type FilterBuilderViewState,
+} from '../types/filter-events';
 
 /**
  * Default configuration for the filter builder
@@ -51,7 +65,16 @@ export class FilterBuilderComponent implements OnInit, OnChanges {
   /**
    * Available fields to filter on
    */
-  @Input() fields: FilterFieldInfo[] = [];
+  @Input() Fields: FilterFieldInfo[] = [];
+
+  /** @deprecated Use {@link Fields}. */
+  @Input() set fields(value: FilterFieldInfo[]) {
+    this.Fields = value;
+  }
+  /** @deprecated Use {@link Fields}. */
+  get fields(): FilterFieldInfo[] {
+    return this.Fields;
+  }
 
   /**
    * When set (even one source), every written field is `source.key.fieldName`.
@@ -68,6 +91,18 @@ export class FilterBuilderComponent implements OnInit, OnChanges {
   get sources(): FilterSource[] | null {
     return this.Sources;
   }
+
+  /** Optional related-entity relationships available for `RelatedFilterDescriptor` authoring. */
+  @Input() RelatedOptions: FilterRelatedOption[] = [];
+
+  /** Optional entity-scoped `MJ: Lists` records available for `ListFilterDescriptor` authoring. */
+  @Input() ListOptions: FilterListOption[] = [];
+
+  /** When true, exposes the "Add List" control and emits {@link RequestListOptions} on first click when `ListOptions` is empty. */
+  @Input() AllowListFilters: boolean = false;
+
+  /** Emitted when the user opens list-membership authoring and `ListOptions` has not been loaded yet. */
+  @Output() RequestListOptions = new EventEmitter<void>();
 
   /**
    * Current filter state (`CompositeFilterDescriptor` from `@memberjunction/core`)
@@ -86,7 +121,22 @@ export class FilterBuilderComponent implements OnInit, OnChanges {
   /**
    * Configuration options
    */
-  @Input() config: Partial<FilterBuilderConfig> = {};
+  @Input() Config: Partial<FilterBuilderConfig> = {};
+
+  /** @deprecated Use {@link Config}. */
+  @Input() set config(value: Partial<FilterBuilderConfig>) {
+    this.Config = value;
+  }
+  /** @deprecated Use {@link Config}. */
+  get config(): Partial<FilterBuilderConfig> {
+    return this.Config;
+  }
+
+  /** Accessible label for the filter builder region */
+  @Input() AriaLabel: string = 'Filter builder';
+
+  /** Polite screen-reader live-region announcement text */
+  public LiveAnnouncement: string = '';
 
   /**
    * Whether the component is disabled
@@ -129,6 +179,36 @@ export class FilterBuilderComponent implements OnInit, OnChanges {
   public set isSummaryExpanded(value: boolean) {
     this.IsSummaryExpanded = value;
   }
+
+  /**
+   * Cancelable event fired BEFORE a filter change commits. Set `Cancel = true` to veto.
+   */
+  @Output() BeforeFilterChange = new EventEmitter<BeforeFilterChangeEventArgs<FilterBuilderComponent>>();
+
+  /**
+   * Event fired AFTER a non-canceled filter change commits.
+   */
+  @Output() AfterFilterChange = new EventEmitter<AfterFilterChangeEventArgs<FilterBuilderComponent>>();
+
+  /**
+   * Cancelable event fired BEFORE Apply executes. Set `Cancel = true` to veto.
+   */
+  @Output() BeforeApply = new EventEmitter<BeforeFilterApplyEventArgs<FilterBuilderComponent>>();
+
+  /**
+   * Event fired AFTER a non-canceled Apply executes.
+   */
+  @Output() AfterApply = new EventEmitter<AfterFilterApplyEventArgs<FilterBuilderComponent>>();
+
+  /**
+   * Cancelable event fired BEFORE Clear executes. Set `Cancel = true` to veto.
+   */
+  @Output() BeforeClear = new EventEmitter<BeforeFilterClearEventArgs<FilterBuilderComponent>>();
+
+  /**
+   * Event fired AFTER a non-canceled Clear executes.
+   */
+  @Output() AfterClear = new EventEmitter<AfterFilterClearEventArgs<FilterBuilderComponent>>();
 
   /**
    * Emitted when the filter changes
@@ -214,20 +294,48 @@ export class FilterBuilderComponent implements OnInit, OnChanges {
     this.HasActiveFilters = value;
   }
 
+  private _cachedEffectiveFields: FilterFieldInfo[] | null = null;
+  private _cachedSourcesRef: FilterSource[] | null = null;
+  private _cachedFieldsRef: FilterFieldInfo[] | null = null;
+  private readonly _emptySources: FilterSource[] = [];
+
+  /**
+   * Stable array passed to child `<mj-filter-group>` so `[sources]` does not allocate a fresh
+   * empty array on every change-detection cycle when `Sources` is unset.
+   */
+  public get ResolvedSources(): FilterSource[] {
+    return this.Sources ?? this._emptySources;
+  }
+
   /**
    * Fields the rule UI binds to. When `sources` is set, names are always `key.field`.
+   * Memoized by input array references (`Sources` and `fields`) so Angular change detection
+   * does not receive a fresh array reference every tick (which would reset child
+   * `FilterRuleComponent.ActiveSourceKey`). Callers must pass a new array reference when
+   * updating `Sources` or `fields` rather than mutating the bound array in place.
    */
   public get EffectiveFields(): FilterFieldInfo[] {
+    if (
+      this._cachedEffectiveFields !== null &&
+      this._cachedSourcesRef === this.Sources &&
+      this._cachedFieldsRef === this.Fields
+    ) {
+      return this._cachedEffectiveFields;
+    }
+    this._cachedSourcesRef = this.Sources;
+    this._cachedFieldsRef = this.Fields;
     if (this.Sources?.length) {
-      return this.Sources.flatMap((s) =>
+      this._cachedEffectiveFields = this.Sources.flatMap((s) =>
         (s.fields ?? []).map((f) => ({
           ...f,
-          name: CompositeFilter.FormatFilterField(s.key, f.name),
+          name: FormatFilterField(s.key, f.name),
           displayName: f.displayName,
         })),
       );
+    } else {
+      this._cachedEffectiveFields = this.Fields;
     }
-    return this.fields;
+    return this._cachedEffectiveFields;
   }
 
   /** @deprecated Use {@link EffectiveFields}. */
@@ -243,10 +351,13 @@ export class FilterBuilderComponent implements OnInit, OnChanges {
   }
 
   ngOnChanges(changes: SimpleChanges): void {
-    if (changes['filter']) {
+    if (changes['Sources'] || changes['sources'] || changes['Fields'] || changes['fields']) {
+      this._cachedEffectiveFields = null;
+    }
+    if (changes['Filter'] || changes['filter']) {
       this.initializeFilter();
     }
-    if (changes['config']) {
+    if (changes['Config'] || changes['config']) {
       this.mergeConfig();
     }
   }
@@ -267,27 +378,47 @@ export class FilterBuilderComponent implements OnInit, OnChanges {
    * Merge provided config with defaults
    */
   private mergeConfig(): void {
-    this.MergedConfig = { ...DEFAULT_CONFIG, ...this.config };
+    this.MergedConfig = { ...DEFAULT_CONFIG, ...this.Config };
   }
 
   /**
    * Handle filter change from the filter group
    */
-  onFilterChange(filter: CompositeFilterDescriptor): void {
+  public OnFilterChange(filter: CompositeFilterDescriptor): void {
+    const before = new BeforeFilterChangeEventArgs(filter, this.InternalFilter, this);
+    this.BeforeFilterChange.emit(before);
+    if (before.Cancel) {
+      return;
+    }
     this.InternalFilter = filter;
     this.updateHasActiveFilters();
+    const count = this.GetFilterCount();
+    this.LiveAnnouncement = count === 0 ? 'No filters applied.' : `${count} filter condition${count === 1 ? '' : 's'} active.`;
+    this.AfterFilterChange.emit(new AfterFilterChangeEventArgs(filter, count, this));
 
     if (this.MergedConfig.applyOnChange) {
       this.FilterChange.emit(filter);
     }
   }
 
+  /** @deprecated Use {@link OnFilterChange}. */
+  public onFilterChange(filter: CompositeFilterDescriptor): void {
+    this.OnFilterChange(filter);
+  }
+
   /**
    * Handle Apply button click
    */
   OnApply(): void {
+    const before = new BeforeFilterApplyEventArgs(this.InternalFilter, this);
+    this.BeforeApply.emit(before);
+    if (before.Cancel) {
+      return;
+    }
     this.FilterChange.emit(this.InternalFilter);
     this.Apply.emit(this.InternalFilter);
+    this.AfterApply.emit(new AfterFilterApplyEventArgs(this.InternalFilter, this));
+    this.LiveAnnouncement = `Applied ${this.GetFilterCount()} filter condition${this.GetFilterCount() === 1 ? '' : 's'}.`;
   }
 
   /** @deprecated Use {@link OnApply}. */
@@ -299,15 +430,85 @@ export class FilterBuilderComponent implements OnInit, OnChanges {
    * Handle Clear button click
    */
   OnClear(): void {
+    const before = new BeforeFilterClearEventArgs(this.InternalFilter, this);
+    this.BeforeClear.emit(before);
+    if (before.Cancel) {
+      return;
+    }
     this.InternalFilter = CreateEmptyFilter();
     this.updateHasActiveFilters();
     this.FilterChange.emit(this.InternalFilter);
     this.Clear.emit();
+    this.AfterClear.emit(new AfterFilterClearEventArgs(this));
+    this.LiveAnnouncement = 'All filters cleared.';
   }
 
   /** @deprecated Use {@link OnClear}. */
   onClear(): void {
     return this.OnClear();
+  }
+
+  /** Imperative alias for {@link OnApply}. */
+  public ApplyFilter(): void {
+    this.OnApply();
+  }
+
+  /** Imperative alias for {@link OnClear}. */
+  public ClearFilter(): void {
+    this.OnClear();
+  }
+
+  /** Resets the internal draft filter back to the current bound `Filter` input. */
+  public ResetToInputFilter(): void {
+    this.initializeFilter();
+  }
+
+  /** Expands the filter summary expression panel. */
+  public ExpandSummary(): void {
+    this.IsSummaryExpanded = true;
+  }
+
+  /** Collapses the filter summary expression panel. */
+  public CollapseSummary(): void {
+    this.IsSummaryExpanded = false;
+  }
+
+  /** Returns true when every active rule has a non-empty field name. */
+  public Validate(): boolean {
+    const check = (group: CompositeFilterDescriptor): boolean => {
+      for (const item of group.filters || []) {
+        if (IsCompositeFilter(item)) {
+          if (!check(item)) return false;
+        } else if (IsRelatedFilter(item)) {
+          if (!check(item.where)) return false;
+        } else if (IsListFilter(item)) {
+          if (!item.list?.listId) return false;
+        } else if (!(item as FilterDescriptor).field) {
+          return false;
+        }
+      }
+      return true;
+    };
+    return check(this.InternalFilter);
+  }
+
+  /** Captures serializable filter builder state. */
+  public GetState(): FilterBuilderViewState {
+    return {
+      Filter: this.deepCloneFilter(this.InternalFilter),
+      IsSummaryExpanded: this.IsSummaryExpanded,
+    };
+  }
+
+  /** Restores serializable filter builder state. */
+  public ApplyState(state: Partial<FilterBuilderViewState>): void {
+    if (state.Filter && IsCompositeFilter(state.Filter)) {
+      this.InternalFilter = this.deepCloneFilter(state.Filter);
+      this.updateHasActiveFilters();
+    }
+    if (state.IsSummaryExpanded !== undefined) {
+      this.IsSummaryExpanded = state.IsSummaryExpanded;
+    }
   }
 
   /**
@@ -325,8 +526,14 @@ export class FilterBuilderComponent implements OnInit, OnChanges {
     for (const item of filter.filters || []) {
       if (IsCompositeFilter(item)) {
         count += this.countFilters(item);
+      } else if (IsRelatedFilter(item)) {
+        count += Math.max(1, this.countFilters(item.where));
+      } else if (IsListFilter(item)) {
+        if (item.list?.listId) {
+          count++;
+        }
       } else {
-        // Only count if the filter has a valid field and value (or null-check operators)
+        // Only count if the filter has a valid field
         const rule = item as FilterDescriptor;
         if (rule.field) {
           count++;
@@ -366,7 +573,7 @@ export class FilterBuilderComponent implements OnInit, OnChanges {
    * Generate HTML-formatted summary of the filter expression with syntax highlighting
    */
   GetFilterSummaryHtml(): SafeHtml {
-    const html = CompositeFilter.FromDescriptor(this.InternalFilter).SummaryHTML({
+    const html = BuildFilterSummaryHtml(this.InternalFilter, {
       Fields: this.EffectiveFields.map((f) => ({ Name: f.name, DisplayName: f.displayName })),
       SourceLabels: Object.fromEntries((this.Sources ?? []).map((s) => [s.key, s.label])),
     });

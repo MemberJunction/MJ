@@ -6,6 +6,7 @@ import {
     ChangeDetectorRef,
     ChangeDetectionStrategy,
 } from '@angular/core';
+import type { TabConfig } from '@memberjunction/ng-ui-components';
 import { RegisterClass } from '@memberjunction/global';
 import { BaseResourceComponent, BaseDashboard, NavigationService } from '@memberjunction/ng-shared';
 import { ResourceData, UserInfoEngine } from '@memberjunction/core-entities';
@@ -74,7 +75,19 @@ export class HealthObservatoryComponent
     public LastRefreshedAt: Date | null = null;
 
     // Navigation & Filters
+    public IsEmbeddedInAdmin = false;
     public ActiveTab: ObservatoryTab = 'probes';
+    public readonly EmbeddedTelemetryTabs: TabConfig[] = [
+        { key: 'telemetry', icon: 'fa-solid fa-chart-line', label: 'Telemetry & AI Velocity' },
+        { key: 'otel', icon: 'fa-solid fa-satellite-dish', label: 'OpenTelemetry Spine' },
+    ];
+    public readonly TimeWindows: readonly TimeWindow[] = ['15m', '1h', '6h', '24h'];
+
+    public OnEmbeddedTelemetryTabSelect(key: string): void {
+        if (key === 'telemetry' || key === 'otel') {
+            this.OnTabChange(key);
+        }
+    }
     public CheckMode: CheckMode = 'passive';
     public TimeWindow: TimeWindow = '1h';
     public SelectedCategory = 'All';
@@ -135,6 +148,14 @@ export class HealthObservatoryComponent
 
     protected initDashboard(): void {
         this.loadUserPreferences();
+        const cfg = this.Data?.Configuration as Record<string, unknown> | undefined;
+        if (cfg?.['embeddedInAdmin'] === true) {
+            this.IsEmbeddedInAdmin = true;
+        }
+        const initialTab = (cfg?.['initialTab'] ?? cfg?.['initialSubSection']) as string | undefined;
+        if (initialTab && IsValidObservatoryTab(initialTab)) {
+            this.ActiveTab = initialTab;
+        }
         this.applyQueryParams(this.GetQueryParams());
     }
 
@@ -209,14 +230,35 @@ export class HealthObservatoryComponent
 
     private persistUserPreferences(): void {
         try {
-            const prefs: UserObservatoryPreferences = {
-                activeTab: this.ActiveTab,
-                checkMode: this.CheckMode,
-                timeWindow: this.TimeWindow,
-                selectedCategory: this.SelectedCategory,
-                autoRefreshIntervalSeconds: this.AutoRefreshIntervalSeconds,
-                appFilter: this.AppFilter,
-            };
+            let existing: Partial<UserObservatoryPreferences> = {};
+            const raw = UserInfoEngine.Instance.GetSetting(SETTING_KEY_PREFERENCES);
+            if (raw) {
+                try {
+                    existing = JSON.parse(raw) as Partial<UserObservatoryPreferences>;
+                } catch {
+                    existing = {};
+                }
+            }
+            // When embedded in Admin, Probes and Telemetry run as separate keep-alive instances
+            // sharing this preference key; merge only the fields owned by the active tab so one
+            // instance never overwrites the other's saved filter or window.
+            const prefs: UserObservatoryPreferences = this.IsEmbeddedInAdmin
+                ? {
+                    activeTab: existing.activeTab ?? this.ActiveTab,
+                    checkMode: this.ActiveTab === 'probes' ? this.CheckMode : (existing.checkMode ?? this.CheckMode),
+                    timeWindow: this.ActiveTab === 'probes' ? (existing.timeWindow ?? this.TimeWindow) : this.TimeWindow,
+                    selectedCategory: this.ActiveTab === 'probes' ? (existing.selectedCategory ?? this.SelectedCategory) : this.SelectedCategory,
+                    autoRefreshIntervalSeconds: this.AutoRefreshIntervalSeconds,
+                    appFilter: this.ActiveTab === 'probes' ? this.AppFilter : (existing.appFilter ?? ''),
+                }
+                : {
+                    activeTab: this.ActiveTab,
+                    checkMode: this.CheckMode,
+                    timeWindow: this.TimeWindow,
+                    selectedCategory: this.SelectedCategory,
+                    autoRefreshIntervalSeconds: this.AutoRefreshIntervalSeconds,
+                    appFilter: this.AppFilter,
+                };
             UserInfoEngine.Instance.SetSettingDebounced(
                 SETTING_KEY_PREFERENCES,
                 JSON.stringify(prefs),
@@ -273,6 +315,51 @@ export class HealthObservatoryComponent
         }
     }
 
+    public get HasTimeSeriesCharts(): boolean {
+        return (this.MinuteSeries?.countBuckets?.length ?? 0) >= 2;
+    }
+
+    /**
+     * Category KPI aggregates for the Telemetry tab. Uses server-computed
+     * CategoryAggregates when available, and falls back to computing live
+     * p50/p95/avg aggregates from RecentEvents when the server returns empty.
+     */
+    public get DisplayCategoryAggregates(): TelemetryCategoryAggregateModel[] {
+        if (this.CategoryAggregates.length > 0) {
+            return this.CategoryAggregates;
+        }
+        if (this.RecentEvents.length === 0) {
+            return [];
+        }
+        const byCat = new Map<string, RingBufferEventSummaryModel[]>();
+        for (const ev of this.RecentEvents) {
+            const cat = ev.category || 'Other';
+            const list = byCat.get(cat) ?? [];
+            list.push(ev);
+            byCat.set(cat, list);
+        }
+        const out: TelemetryCategoryAggregateModel[] = [];
+        for (const [category, events] of byCat.entries()) {
+            const durations = events.map((e) => e.elapsedMs ?? 0).sort((a, b) => a - b);
+            const sum = durations.reduce((acc, v) => acc + v, 0);
+            const pct = (p: number) => durations[Math.min(durations.length - 1, Math.floor(durations.length * p))] ?? 0;
+            out.push({
+                category,
+                eventCount: events.length,
+                totalElapsedMs: sum,
+                minElapsedMs: durations[0] ?? 0,
+                maxElapsedMs: durations[durations.length - 1] ?? 0,
+                avgElapsedMs: durations.length > 0 ? sum / durations.length : 0,
+                p50ElapsedMs: pct(0.5),
+                p95ElapsedMs: pct(0.95),
+                errorCount: events.filter((e) => !e.success).length,
+                totalInputTokens: 0,
+                totalOutputTokens: 0,
+            });
+        }
+        return out.sort((a, b) => b.eventCount - a.eventCount);
+    }
+
     // =========================================================================
     // Data Fetching
     // =========================================================================
@@ -306,7 +393,7 @@ export class HealthObservatoryComponent
         }
         try {
             if (this.ActiveTab === 'probes') {
-                await Promise.all([this.FetchHealthReport(), this.FetchMinuteSeries()]);
+                await Promise.all([this.FetchHealthReport(showSpinner), this.FetchMinuteSeries()]);
             } else if (this.ActiveTab === 'telemetry') {
                 await Promise.all([
                     this.FetchMinuteSeries(),
@@ -330,10 +417,12 @@ export class HealthObservatoryComponent
         }
     }
 
-    public async FetchHealthReport(): Promise<void> {
+    public async FetchHealthReport(forceRefresh = false): Promise<void> {
+        const effectiveAppFilter = this.ActiveTab === 'probes' ? this.AppFilter : '';
         this.HealthReport = await this.observatoryService.RunHealthCheck(
             this.CheckMode,
-            this.AppFilter,
+            effectiveAppFilter,
+            forceRefresh,
         );
     }
 

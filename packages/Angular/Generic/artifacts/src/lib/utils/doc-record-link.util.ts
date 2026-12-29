@@ -1,233 +1,38 @@
 /**
- * @fileoverview Pure helpers for durable document record-mention links (`@{"_mode":"mention","type":"record",...}`).
+ * @fileoverview MJ host adapter for durable document record-mention links.
  *
- * Links are stored by record ID with a display label (never resolved by name on the server) using
- * {@link ConversationUtility.CreateRecordLink} and parsed with {@link ConversationUtility.ParseSpecialContent}.
- * Chips always render the stored label and never fetch the target's current title for a viewer who
- * cannot open it.
+ * Pure rendering, Markdown preview rewriting, and `[[` trigger utilities are lifted to
+ * `@memberjunction/artifacts-core` (L0). This module preserves 100% of the public API while
+ * keeping `@memberjunction/core` / `@memberjunction/ai-core-plus` / `ArtifactPermissionEngine`
+ * metadata & batched access resolution in the Angular/MJ host layer.
  */
 
-import { ConversationUtility, type MentionContent, type SpecialContentToken } from '@memberjunction/ai-core-plus';
+import { ConversationUtility, ExtractDocRecordLinks, type ParsedDocRecordLink } from '@memberjunction/ai-core-plus';
+import {
+  DOC_LINK_PREVIEW_HREF_READABLE as CoreDocLinkPreviewHrefReadable,
+  DOC_LINK_PREVIEW_HREF_UNREADABLE as CoreDocLinkPreviewHrefUnreadable,
+  FindActiveDocLinkTrigger as CoreFindActiveDocLinkTrigger,
+  RenderDocRecordLinkChipHtml as CoreRenderDocRecordLinkChipHtml,
+  ReplaceDocLinkTriggerWithToken as CoreReplaceDocLinkTriggerWithToken,
+  ReplaceDocRecordLinksWithChipHtml as CoreReplaceDocRecordLinksWithChipHtml,
+  ReplaceDocRecordLinksWithPreviewMarkdown as CoreReplaceDocRecordLinksWithPreviewMarkdown,
+  type ActiveDocLinkTrigger as CoreActiveDocLinkTrigger,
+  type DocRecordLinkAccessState as CoreDocRecordLinkAccessState,
+} from '@memberjunction/artifacts-core';
 import { CompositeKey, EntityInfo, IMetadataProvider, LogError, RunView, type RunViewParams, UserInfo } from '@memberjunction/core';
 import { ArtifactPermissionEngine } from '@memberjunction/core-entities';
 import { EscapeSQLString } from '@memberjunction/global';
-import { EscapeHtml } from '../components/previews/office-preview.logic';
 
 const ARTIFACTS_ENTITY = 'MJ: Artifacts';
 /** Max keys per single entity batch query to stay well below SQL IN / OR expression limits. */
-const MAX_KEYS_PER_BATCH_QUERY = 200;
-/** Safe fragment URL prefix emitted in Markdown Preview mode for readable doc-link chips (`[EnableHtml]="false"`). */
-export const DOC_LINK_PREVIEW_HREF_READABLE = '#mj-doc-link-readable/';
-/** Safe fragment URL prefix emitted in Markdown Preview mode for unreadable/checking doc-link chips (`[EnableHtml]="false"`). */
-export const DOC_LINK_PREVIEW_HREF_UNREADABLE = '#mj-doc-link-unreadable/';
+const MAX_KEYS_PER_BATCH_QUERY = 200; // Batch chunk ceiling to stay well below SQL Server / Postgres IN-clause limits
 
-/** Resolved viewer access state for a durable record link chip. */
-export type DocRecordLinkAccessState = 'readable' | 'unreadable' | 'checking';
-
-/** A parsed record-mention token extracted from document markdown. */
-export interface ParsedDocRecordLink {
-  Token: SpecialContentToken;
-  EntityName: string;
-  Label: string;
-  Content: MentionContent;
-  Keys: Record<string, string | number>;
-  KeySignature: string;
-  RawToken: string;
-}
-
-/** Active `[[...` trigger detected before the caret in edit/suggest mode. */
-export interface ActiveDocLinkTrigger {
-  TriggerStart: number;
-  Query: string;
-}
-
-/** Stable deduplication / cache key for a parsed record link's target entity and PK values. */
-export function BuildDocRecordLinkKeySignature(entityName: string, keys: Record<string, string | number>): string {
-  const normalizedEntity = entityName.trim().toLowerCase();
-  const sortedKeys = Object.keys(keys)
-    .sort()
-    .map((k) => `${k}=${String(keys[k]).trim().toLowerCase()}`)
-    .join('&');
-  return `${normalizedEntity}|${sortedKeys}`;
-}
-
-/**
- * Finds byte/character ranges of Markdown fenced code blocks (`` ``` `` / `~~~`) and CommonMark
- * inline backtick code spans in linear O(N) time without backtracking regexes.
- */
-function findMarkdownCodeRanges(text: string): Array<{ Start: number; End: number }> {
-  const ranges: Array<{ Start: number; End: number }> = [];
-  const len = text.length;
-  let i = 0;
-  let atLineStart = true;
-
-  while (i < len) {
-    if (atLineStart) {
-      let indent = i;
-      while (indent < len && indent - i < 3 && text[indent] === ' ') {
-        indent++;
-      }
-      const fenceChar = text[indent];
-      if (fenceChar === '`' || fenceChar === '~') {
-        let fenceLen = 0;
-        while (indent + fenceLen < len && text[indent + fenceLen] === fenceChar) {
-          fenceLen++;
-        }
-        if (fenceLen >= 3) {
-          const fenceStart = i;
-          // Move past the opening fence line
-          let lineEnd = text.indexOf('\n', indent + fenceLen);
-          if (lineEnd === -1) {
-            ranges.push({ Start: fenceStart, End: len });
-            break;
-          }
-          let scan = lineEnd + 1;
-          let closed = false;
-          while (scan < len) {
-            let closeIndent = scan;
-            while (closeIndent < len && closeIndent - scan < 3 && text[closeIndent] === ' ') {
-              closeIndent++;
-            }
-            let closeLen = 0;
-            while (closeIndent + closeLen < len && text[closeIndent + closeLen] === fenceChar) {
-              closeLen++;
-            }
-            const nextNl = text.indexOf('\n', scan);
-            const currLineEnd = nextNl === -1 ? len : nextNl;
-            if (closeLen >= fenceLen) {
-              const tail = text.slice(closeIndent + closeLen, currLineEnd).trim();
-              if (tail.length === 0) {
-                const blockEnd = nextNl === -1 ? len : nextNl + 1;
-                ranges.push({ Start: fenceStart, End: blockEnd });
-                i = blockEnd;
-                atLineStart = true;
-                closed = true;
-                break;
-              }
-            }
-            if (nextNl === -1) {
-              break;
-            }
-            scan = nextNl + 1;
-          }
-          if (!closed) {
-            ranges.push({ Start: fenceStart, End: len });
-            break;
-          }
-          continue;
-        }
-      }
-    }
-
-    const ch = text[i];
-    if (ch === '\\' && i + 1 < len) {
-      atLineStart = false;
-      i += 2;
-      continue;
-    }
-    if (ch === '`') {
-      let tickLen = 0;
-      while (i + tickLen < len && text[i + tickLen] === '`') {
-        tickLen++;
-      }
-      const spanStart = i;
-      let scan = i + tickLen;
-      let foundEnd = -1;
-      while (scan < len) {
-        if (text[scan] === '`') {
-          let closeLen = 0;
-          while (scan + closeLen < len && text[scan + closeLen] === '`') {
-            closeLen++;
-          }
-          if (closeLen === tickLen) {
-            foundEnd = scan + closeLen;
-            break;
-          }
-          scan += closeLen;
-          continue;
-        }
-        scan++;
-      }
-      if (foundEnd !== -1) {
-        ranges.push({ Start: spanStart, End: foundEnd });
-        i = foundEnd;
-        atLineStart = false;
-        continue;
-      }
-      i += tickLen;
-      atLineStart = false;
-      continue;
-    }
-
-    atLineStart = ch === '\n';
-    i++;
-  }
-
-  return ranges;
-}
-
-function isInsideRanges(index: number, ranges: ReadonlyArray<{ Start: number; End: number }>): boolean {
-  for (const r of ranges) {
-    if (index >= r.Start && index < r.End) {
-      return true;
-    }
-    if (r.Start > index) {
-      break;
-    }
-  }
-  return false;
-}
-
-/**
- * Extracts all durable record-mention tokens (`@{"_mode":"mention","type":"record",...}`) from text
- * in order of appearance, reusing {@link ConversationUtility.ParseSpecialContent}.
- * Skips tokens inside Markdown code spans and fenced code blocks by default (`SkipCode: true`).
- */
-export function ExtractDocRecordLinks(
-  text: string,
-  options?: { SkipCode?: boolean },
-): ParsedDocRecordLink[] {
-  if (!text || !text.includes('@{')) {
-    return [];
-  }
-  const skipCode = options?.SkipCode ?? true;
-  const codeRanges = skipCode && (text.includes('`') || text.includes('~')) ? findMarkdownCodeRanges(text) : [];
-  const tokens = ConversationUtility.ParseSpecialContent(text);
-  const out: ParsedDocRecordLink[] = [];
-  for (const token of tokens) {
-    if (codeRanges.length > 0 && isInsideRanges(token.startIndex, codeRanges)) {
-      continue;
-    }
-    if (token.mode !== 'mention') {
-      continue;
-    }
-    const content = token.content as MentionContent;
-    if (content.type !== 'record' || !content.entityName) {
-      continue;
-    }
-    const entityName = content.entityName.trim();
-    if (!entityName) {
-      continue;
-    }
-    const keys = ConversationUtility.RecordLinkKeyMap(content);
-    const label = (content.name ?? '').trim() || entityName;
-    out.push({
-      Token: token,
-      EntityName: entityName,
-      Label: label,
-      Content: content,
-      Keys: keys,
-      KeySignature: BuildDocRecordLinkKeySignature(entityName, keys),
-      RawToken: token.originalText,
-    });
-  }
-  return out;
-}
-
-/** Returns true when `text` contains at least one valid durable record-mention token. */
-export function HasDocRecordLinks(text: string): boolean {
-  return ExtractDocRecordLinks(text).length > 0;
-}
+export const DOC_LINK_PREVIEW_HREF_READABLE = CoreDocLinkPreviewHrefReadable;
+export const DOC_LINK_PREVIEW_HREF_UNREADABLE = CoreDocLinkPreviewHrefUnreadable;
+export type DocRecordLinkAccessState = CoreDocRecordLinkAccessState;
+export type ActiveDocLinkTrigger = CoreActiveDocLinkTrigger;
+export const FindActiveDocLinkTrigger = CoreFindActiveDocLinkTrigger;
+export const ReplaceDocLinkTriggerWithToken = CoreReplaceDocLinkTriggerWithToken;
 
 /**
  * Resolves a parsed record link to its `EntityInfo`, `CompositeKey`, and compact URL segment
@@ -306,14 +111,7 @@ function buildBatchEntityWhereClause(entity: EntityInfo, entries: ReadonlyArray<
 }
 
 /**
- * Checks whether `user` can open each target in `links` in a batched, DB-optimal pass:
- * - For `MJ: Artifacts`: resolves via {@link ArtifactPermissionEngine.ResolvePermissions} with a
- *   shared memo across the batch (never querying artifact names).
- * - For all other entities: checks entity `CanRead`, groups readable entities' links by entity,
- *   and executes **one `RunView` per entity** (all sent together in a single `RunViews` batch when
- *   multiple entities are present), projecting **only** primary-key columns (`Fields: pkNames`) so
- *   current record titles/fields can never leak.
- *
+ * Checks whether `user` can open each target in `links` in a batched, DB-optimal pass.
  * Fails closed (`'unreadable'`) on missing provider/user, unknown entity, incomplete PK, or error.
  */
 export async function CheckDocRecordLinksAccessBatch(
@@ -491,110 +289,27 @@ export async function CheckDocRecordLinkAccess(
 }
 
 /**
- * Replaces every durable record-mention token in `markdown` with its stored display label as plain
- * text (used for Markdown, PDF, and DOCX export; Source mode keeps the raw tokens).
- */
-export function StripDocRecordLinksToPlainText(markdown: string): string {
-  if (!markdown || !markdown.includes('@{')) {
-    return markdown ?? '';
-  }
-  const links = ExtractDocRecordLinks(markdown);
-  if (links.length === 0) {
-    return markdown;
-  }
-  let result = markdown;
-  for (let i = links.length - 1; i >= 0; i--) {
-    const link = links[i];
-    result = result.slice(0, link.Token.startIndex) + link.Label + result.slice(link.Token.endIndex);
-  }
-  return result;
-}
-
-/**
  * Renders one durable record-mention token as an inline HTML chip using ONLY its stored label.
- *
- * - Readable: clickable (`role="link"`, `tabindex="0"`, `title="Open <label>"`).
- * - Unreadable / checking: greyed, non-clickable (`aria-disabled="true"`, `title="You don't have access"`).
  */
 export function RenderDocRecordLinkChipHtml(
   link: ParsedDocRecordLink,
   state: DocRecordLinkAccessState,
   options?: { Editable?: boolean },
 ): string {
-  const isReadable = state === 'readable';
-  const escapedLabel = EscapeHtml(link.Label);
-  const escapedEntity = EscapeHtml(link.EntityName);
-  const escapedKeys = EscapeHtml(JSON.stringify(link.Keys));
-  const escapedRaw = EscapeHtml(link.RawToken);
-  const isArtifact = link.EntityName.trim().toLowerCase() === ARTIFACTS_ENTITY.toLowerCase();
-  const iconClass = isArtifact ? 'fa-solid fa-file-lines' : 'fa-solid fa-up-right-from-square';
-  const editableAttr = options?.Editable ? ' contenteditable="false"' : '';
-
-  const stateClass = isReadable ? 'mj-doc-link-chip--readable' : 'mj-doc-link-chip--unreadable';
-  const interactionAttrs = isReadable
-    ? ` role="link" tabindex="0" title="${EscapeHtml(`Open ${link.Label}`)}" aria-label="${EscapeHtml(`Open ${link.Label}`)}"`
-    : ` aria-disabled="true" title="You don&#39;t have access" aria-label="${EscapeHtml(`${link.Label} — You don't have access`)}"`;
-
-  return (
-    `<span class="mj-doc-link-chip ${stateClass}" data-doc-record-link="true" data-doc-link-access="${state}"` +
-    ` data-doc-link-raw="${escapedRaw}" data-record-entity="${escapedEntity}" data-record-keys="${escapedKeys}"` +
-    `${editableAttr}${interactionAttrs}>` +
-    `<i class="${iconClass}" aria-hidden="true"></i>` +
-    `<span class="mj-doc-link-chip__label">${escapedLabel}</span>` +
-    `</span>`
-  );
-}
-
-/** Escapes Markdown inline formatting characters inside a link label so stored titles render literally. */
-function escapeMarkdownLinkLabel(label: string): string {
-  return label
-    .replace(/\\/g, '\\\\')
-    .replace(/([[\]*_`~<>])/g, '\\$1')
-    .replace(/\r?\n/g, ' ');
-}
-
-/** Escapes double quotes and backslashes inside a Markdown link title attribute (`"..."`). */
-function escapeMarkdownLinkTitle(title: string): string {
-  return title
-    .replace(/\\/g, '\\\\')
-    .replace(/"/g, '\\"')
-    .replace(/\r?\n/g, ' ');
+  return CoreRenderDocRecordLinkChipHtml(link, state, options);
 }
 
 /**
  * Replaces every durable record-mention token outside Markdown code spans/fences with a safe
- * Markdown fragment link (`#mj-doc-link-readable/...` or `#mj-doc-link-unreadable/...`) using
- * ONLY the stored label. Keeps `<mj-markdown [EnableHtml]="false">` strictly sanitized so raw HTML
- * injection (`<style>`, `<form>`, `<script>`, tracking `<img>`) can never bypass Angular's sanitizer.
+ * Markdown fragment link using ONLY the stored label.
  */
 export function ReplaceDocRecordLinksWithPreviewMarkdown(
   markdown: string,
   getState: (link: ParsedDocRecordLink) => DocRecordLinkAccessState,
 ): string {
-  if (!markdown || !markdown.includes('@{')) {
-    return markdown ?? '';
-  }
-  const links = ExtractDocRecordLinks(markdown, { SkipCode: true });
-  if (links.length === 0) {
-    return markdown;
-  }
-  const parts: string[] = [];
-  let cursor = 0;
-  for (const link of links) {
-    if (link.Token.startIndex > cursor) {
-      parts.push(markdown.slice(cursor, link.Token.startIndex));
-    }
-    const isReadable = getState(link) === 'readable';
-    const prefix = isReadable ? DOC_LINK_PREVIEW_HREF_READABLE : DOC_LINK_PREVIEW_HREF_UNREADABLE;
-    const href = `${prefix}${encodeURIComponent(link.KeySignature)}`;
-    const title = isReadable ? `Open ${link.Label}` : "You don't have access";
-    parts.push(`[${escapeMarkdownLinkLabel(link.Label)}](${href} "${escapeMarkdownLinkTitle(title)}")`);
-    cursor = link.Token.endIndex;
-  }
-  if (cursor < markdown.length) {
-    parts.push(markdown.slice(cursor));
-  }
-  return parts.join('');
+  return CoreReplaceDocRecordLinksWithPreviewMarkdown(markdown, getState, (text) =>
+    ExtractDocRecordLinks(text, { SkipCode: true }),
+  );
 }
 
 /**
@@ -605,60 +320,7 @@ export function ReplaceDocRecordLinksWithChipHtml(
   getState: (link: ParsedDocRecordLink) => DocRecordLinkAccessState,
   options?: { Editable?: boolean },
 ): string {
-  if (!markdown || !markdown.includes('@{')) {
-    return markdown ?? '';
-  }
-  const links = ExtractDocRecordLinks(markdown, { SkipCode: true });
-  if (links.length === 0) {
-    return markdown;
-  }
-  const parts: string[] = [];
-  let cursor = 0;
-  for (const link of links) {
-    if (link.Token.startIndex > cursor) {
-      parts.push(markdown.slice(cursor, link.Token.startIndex));
-    }
-    parts.push(RenderDocRecordLinkChipHtml(link, getState(link), options));
-    cursor = link.Token.endIndex;
-  }
-  if (cursor < markdown.length) {
-    parts.push(markdown.slice(cursor));
-  }
-  return parts.join('');
-}
-
-/**
- * Detects an unclosed `[[query` trigger on the current line before the caret.
- * Returns `null` if no open `[[` exists, if it was closed with `]]`, or if a newline separates it.
- */
-export function FindActiveDocLinkTrigger(textBeforeCaret: string): ActiveDocLinkTrigger | null {
-  if (!textBeforeCaret) {
-    return null;
-  }
-  const lastOpen = textBeforeCaret.lastIndexOf('[[');
-  if (lastOpen === -1) {
-    return null;
-  }
-  const afterOpen = textBeforeCaret.slice(lastOpen + 2);
-  if (afterOpen.includes(']]') || afterOpen.includes('\n') || afterOpen.includes('[')) {
-    return null;
-  }
-  return {
-    TriggerStart: lastOpen,
-    Query: afterOpen,
-  };
-}
-
-/**
- * Replaces the last unclosed `[[<query>` sequence in `markdown` with `token`.
- */
-export function ReplaceDocLinkTriggerWithToken(markdown: string, query: string, token: string): string {
-  const needle = `[[${query}`;
-  const idx = markdown.lastIndexOf(needle);
-  if (idx === -1) {
-    return markdown ? `${markdown} ${token}` : token;
-  }
-  const before = markdown.slice(0, idx);
-  const after = markdown.slice(idx + needle.length);
-  return `${before}${token}${after}`;
+  return CoreReplaceDocRecordLinksWithChipHtml(markdown, getState, options, (text) =>
+    ExtractDocRecordLinks(text, { SkipCode: true }),
+  );
 }

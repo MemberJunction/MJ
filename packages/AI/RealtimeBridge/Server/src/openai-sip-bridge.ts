@@ -3,6 +3,7 @@ import { RegisterClass } from '@memberjunction/global';
 import {
     BaseRealtimeBridge,
     BaseDetachedMediaBridge,
+    BridgeConfigurationRecord,
     RealtimeBridgeContext,
     BridgeConnectResult,
     BridgeDisconnectReason,
@@ -62,11 +63,8 @@ export function VerifyOpenAISipWebhook(options: VerifyStandardWebhookOptions): b
         return false;
     }
 
-    if (replayCache) {
-        if (replayCache.has(id)) {
-            return false;
-        }
-        replayCache.add(id);
+    if (replayCache?.has(id)) {
+        return false;
     }
 
     let secretBuffer: Buffer;
@@ -78,16 +76,16 @@ export function VerifyOpenAISipWebhook(options: VerifyStandardWebhookOptions): b
 
     const signedPayload = `${id}.${timestampStr}.${rawPayload}`;
     const expectedHash = createHmac('sha256', secretBuffer).update(signedPayload).digest('base64');
+    const expectedBuf = Buffer.from(expectedHash);
 
     const signatures = signatureStr.split(' ');
     for (const sig of signatures) {
         const parts = sig.split(',');
         if (parts.length === 2 && parts[0] === 'v1') {
-            const candidate = parts[1];
-            if (candidate.length === expectedHash.length) {
-                if (timingSafeEqual(Buffer.from(candidate), Buffer.from(expectedHash))) {
-                    return true;
-                }
+            const candidateBuf = Buffer.from(parts[1]);
+            if (candidateBuf.length === expectedBuf.length && timingSafeEqual(candidateBuf, expectedBuf)) {
+                replayCache?.add(id);
+                return true;
             }
         }
     }
@@ -183,36 +181,65 @@ export class OpenAISipBridge extends BaseDetachedMediaBridge {
     }
 
     public async Connect(ctx: RealtimeBridgeContext): Promise<BridgeConnectResult> {
-        this.applyDetachedContext(ctx);
+        const generation = this.beginConnectAttempt();
+        try {
+            this.applyDetachedContext(ctx);
 
-        const config = ctx.Configuration ?? {};
-        const sessionId = (config['InboundCallId'] ?? config['session_id']) as string | undefined;
-        if (!sessionId) {
-            throw new Error('OpenAISipBridge.Connect: missing required session id (InboundCallId / session_id).');
+            const config = ctx.Configuration ?? {};
+            const sessionId = (config['InboundCallId'] ?? config['session_id']) as string | undefined;
+            if (!sessionId) {
+                throw new Error('OpenAISipBridge.Connect: missing required session id (InboundCallId / session_id).');
+            }
+
+            this._sessionId = sessionId;
+            this.externalCallId = sessionId;
+            this.callerNumber = (config['fromNumber'] ?? config['from'] ?? ctx.Address) as string;
+            this.agentNumber = (config['toNumber'] ?? config['to']) as string;
+
+            const acceptSession = config['session'] as BridgeConfigurationRecord | undefined;
+            let didAccept = false;
+            if (acceptSession && !this._accepted) {
+                await this._restClient.accept(sessionId, acceptSession);
+                didAccept = true;
+            }
+
+            if (!this.isCurrentConnectAttempt(generation)) {
+                if (didAccept) {
+                    try {
+                        await this._restClient.hangup(sessionId);
+                    } catch {
+                        // Ignore compensating hangup failure if session is already closed
+                    }
+                }
+                throw new Error('OpenAISipBridge connection attempt was superseded by disconnect');
+            }
+            if (didAccept) {
+                this._accepted = true;
+            }
+            if (!this.completeConnectAttempt(generation)) {
+                throw new Error('OpenAISipBridge connection attempt was superseded by disconnect');
+            }
+            return {
+                BotParticipantId: this.botParticipantId,
+                ExternalConnectionId: this.externalCallId,
+            };
+        } catch (err) {
+            const error = err instanceof Error ? err : new Error(String(err));
+            this.endConnectAttempt(error, generation);
+            throw err;
         }
-
-        this._sessionId = sessionId;
-        this.externalCallId = sessionId;
-        this.callerNumber = (config['fromNumber'] ?? config['from'] ?? ctx.Address) as string;
-        this.agentNumber = (config['toNumber'] ?? config['to']) as string;
-
-        // Accept the inbound SIP call if an accept session config is provided and not yet accepted
-        const acceptSession = config['session'] as Record<string, unknown> | undefined;
-        if (acceptSession && !this._accepted) {
-            await this._restClient.accept(sessionId, acceptSession);
-            this._accepted = true;
-        }
-
-        return {
-            BotParticipantId: this.botParticipantId,
-            ExternalConnectionId: this.externalCallId,
-        };
     }
 
     public async Disconnect(_reason: BridgeDisconnectReason): Promise<void> {
-        if (this._sessionId) {
+        this.endConnectAttempt(
+            this.IsReady ? 'OpenAISipBridge disconnected' : 'OpenAISipBridge disconnected before becoming ready',
+        );
+        const sessionId = this._sessionId;
+        this._sessionId = '';
+        this._accepted = false;
+        if (sessionId) {
             try {
-                await this._restClient.hangup(this._sessionId);
+                await this._restClient.hangup(sessionId);
             } catch {
                 // Ignore failure on hangup if session is already closed
             }

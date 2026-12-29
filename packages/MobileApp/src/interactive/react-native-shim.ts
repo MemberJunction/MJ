@@ -18,7 +18,8 @@
 
 import * as React from 'react';
 import { Image, Pressable, Text, View } from 'react-native';
-import { Colors, Radius, Spacing } from '@/theme/tokens';
+import { GetActiveMobileTheme } from '@/theme/ThemeContext';
+import { Radius, Spacing } from '@/theme/tokens';
 import { NormalizeWebStyle } from './rn-style-normalizer';
 
 /** A React element type: a host component reference or a component function/class. */
@@ -148,10 +149,15 @@ function createLineBreak(): React.ReactElement {
     return baseCreateElement(View, { style: { height: Spacing.sm } });
 }
 
-/** Render `<hr>` as a thin full-width divider using the hairline design token. */
+/** Render `<hr>` as a thin full-width divider using the active hairline design token. */
 function createHorizontalRule(): React.ReactElement {
     return baseCreateElement(View, {
-        style: { height: 1, backgroundColor: Colors.line2, borderRadius: Radius.sm, marginVertical: Spacing.sm },
+        style: {
+            height: 1,
+            backgroundColor: GetActiveMobileTheme().Colors.line2,
+            borderRadius: Radius.sm,
+            marginVertical: Spacing.sm,
+        },
     });
 }
 

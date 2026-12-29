@@ -19,7 +19,7 @@ import { LoadCheckModules } from '../utils/check-module-loader';
 import { installInstrumentedCacheFirst, FormatSkipGateReport } from '@memberjunction/testing-integration';
 import { EvaluateSuiteSkipGate } from './suite-skip-gate';
 import { FlushAndExit } from '../utils/flush-and-exit';
-import { SelectSuiteTestsByName } from '../utils/select-suite-tests';
+import { SelectSuiteTestsByName, FilterSuiteTestsByNames } from '../utils/select-suite-tests';
 
 /**
  * Suite command - Execute a test suite
@@ -150,7 +150,7 @@ export class SuiteCommand {
             // Parse variables from --var flags
             // Note: Suite variables apply to all tests - type conversion happens per-test
             const variables = ParseVariableFlags(flags.var);
-            const selectedTestIds = this.selectTests(engine, suite.ID, flags.test);
+            const selectedTestIds = this.selectTests(engine, suite.ID, flags.test, flags.excludeTest);
 
             // Execute suite
             const flakyMsg = flags.flakyCheck && flags.flakyCheck > 1
@@ -230,24 +230,22 @@ export class SuiteCommand {
     }
 
     /**
-     * The IDs of the suite tests named by `--test`, or `undefined` to run the whole suite.
-     * Throws when a name is not a test in this suite.
+     * The IDs of the suite tests selected after optional `--test` and `--exclude-test` filters,
+     * or `undefined` to run the whole suite. Throws when any named test is absent or nothing remains.
      */
-    private selectTests(engine: TestEngine, suiteId: string, names?: string[]): string[] | undefined {
-        if (!names || names.length === 0) {
-            return undefined;
-        }
+    private selectTests(
+        engine: TestEngine,
+        suiteId: string,
+        includeNames?: string[],
+        excludeNames?: string[],
+    ): string[] | undefined {
         const memberIds = new UUIDSet(engine.TestSuiteTests.filter(st => UUIDsEqual(st.SuiteID, suiteId)).map(st => st.TestID));
         const members = (engine.Tests ?? []).filter(t => memberIds.Has(t.ID));
-        const selection = SelectSuiteTestsByName(members, names);
-        if (selection.Missing.length > 0) {
-            throw new Error(`Not a test in this suite: ${selection.Missing.join(', ')}`);
+        const filtered = FilterSuiteTestsByNames(members, includeNames, excludeNames);
+        if (filtered) {
+            console.log(`Running ${filtered.length} selected test(s)`);
         }
-        if (selection.Ids.length === 0) {
-            throw new Error('--test was given, but every name was empty');
-        }
-        console.log(`Running ${selection.Ids.length} selected test(s)`);
-        return selection.Ids;
+        return filtered;
     }
 
     /** @deprecated Use {@link Execute}. */

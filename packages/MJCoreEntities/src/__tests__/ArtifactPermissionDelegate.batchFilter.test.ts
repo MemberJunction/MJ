@@ -93,11 +93,38 @@ function createMockEntityInfo(config: {
     } as Pick<EntityInfo, 'ID' | 'Name' | 'PrimaryKeys' | 'FirstPrimaryKey' | 'GetUserPermisions'> as EntityInfo;
 }
 
-function extractInClauseIds(filter: RunViewParams['ExtraFilter']): string[] {
-    if (typeof filter !== 'string' || !filter) {
+function expandMockExtraFilter(
+    filter: RunViewParams['ExtraFilter'],
+    parameters?: RunViewParams['Parameters']
+): string {
+    const raw = typeof filter === 'string' ? filter : '';
+    if (!raw || !parameters) {
+        return raw;
+    }
+    const formatScalar = (val: unknown): string => {
+        if (val === null || val === undefined) return 'NULL';
+        if (typeof val === 'number') return String(val);
+        if (typeof val === 'boolean') return val ? '1' : '0';
+        return `'${String(val).replace(/'/g, "''")}'`;
+    };
+    return raw.replace(/@([A-Za-z_][A-Za-z0-9_]*)\b/g, (full, name: string) => {
+        if (!Object.prototype.hasOwnProperty.call(parameters, name)) {
+            return full;
+        }
+        const val = parameters[name];
+        if (Array.isArray(val)) {
+            return val.map(formatScalar).join(',');
+        }
+        return formatScalar(val);
+    });
+}
+
+function extractInClauseIds(filter: RunViewParams['ExtraFilter'], parameters?: RunViewParams['Parameters']): string[] {
+    const expanded = expandMockExtraFilter(filter, parameters);
+    if (!expanded) {
         return [];
     }
-    const matches = filter.match(/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/gi);
+    const matches = expanded.match(/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/gi);
     return matches ?? [];
 }
 
@@ -122,11 +149,11 @@ function createProviderHarness(options: {
             Params: params,
         });
 
-        const filter = typeof params.ExtraFilter === 'string' ? params.ExtraFilter : '';
+        const filter = expandMockExtraFilter(params.ExtraFilter, params.Parameters);
         const filterLower = filter.toLowerCase();
 
         if (params.EntityName === 'MJ: Artifacts') {
-            const ids = extractInClauseIds(filter).map((id) => id.toLowerCase());
+            const ids = extractInClauseIds(params.ExtraFilter, params.Parameters).map((id) => id.toLowerCase());
             const idSet = new Set(ids);
             const rows = options.Artifacts.filter((a) => idSet.has(a.ID.toLowerCase()));
             return {
@@ -170,7 +197,7 @@ function createProviderHarness(options: {
         }
 
         const hostRows = options.HostRecordsByEntity[params.EntityName ?? ''] ?? [];
-        const ids = extractInClauseIds(filter).map((id) => id.toLowerCase());
+        const ids = extractInClauseIds(params.ExtraFilter, params.Parameters).map((id) => id.toLowerCase());
         const idSet = new Set(ids);
         const matched = hostRows.filter((row) => idSet.has(row.ID.toLowerCase()));
         return {
@@ -435,18 +462,22 @@ describe('ArtifactPermissionEngine — Batched DelegateEntityID Permission Filte
 
         const artifactQueries = harness.ObservedQueries.filter((q) => q.EntityName === 'MJ: Artifacts');
         expect(artifactQueries).toHaveLength(3);
-        const artifactChunkSizes = artifactQueries.map((q) => extractInClauseIds(q.Params.ExtraFilter).length);
+        const artifactChunkSizes = artifactQueries.map((q) => extractInClauseIds(q.Params.ExtraFilter, q.Params.Parameters).length);
         expect(artifactChunkSizes).toEqual([200, 200, 50]);
         for (const q of artifactQueries) {
+            expect(q.Params.ExtraFilter).toBe('ID IN (@ids)');
+            expect(Array.isArray(q.Params.Parameters?.ids)).toBe(true);
             expect(q.Params.ResultType).toBe('simple');
             expect(q.ActorID).toBe(readerUser.ID);
         }
 
         const hostQueries = harness.ObservedQueries.filter((q) => q.EntityName === 'Test: Bulk Companies');
         expect(hostQueries).toHaveLength(3);
-        const hostChunkSizes = hostQueries.map((q) => extractInClauseIds(q.Params.ExtraFilter).length);
+        const hostChunkSizes = hostQueries.map((q) => extractInClauseIds(q.Params.ExtraFilter, q.Params.Parameters).length);
         expect(hostChunkSizes).toEqual([200, 200, 50]);
         for (const q of hostQueries) {
+            expect(q.Params.ExtraFilter).toBe('ID IN (@ids)');
+            expect(Array.isArray(q.Params.Parameters?.ids)).toBe(true);
             expect(q.Params.ResultType).toBe('simple');
             expect(q.Params.Fields).toEqual(['ID']);
             expect(q.ActorID).toBe(readerUser.ID);
@@ -535,6 +566,7 @@ describe('ArtifactPermissionEngine — Batched DelegateEntityID Permission Filte
         // Only 1 artifact query with 1 deduplicated UUID issued despite both upper & lower variants
         const artifactQueries = harness.ObservedQueries.filter((q) => q.EntityName === 'MJ: Artifacts');
         expect(artifactQueries).toHaveLength(1);
-        expect(extractInClauseIds(artifactQueries[0].Params.ExtraFilter)).toHaveLength(1);
+        expect(artifactQueries[0].Params.ExtraFilter).toBe('ID=@ids');
+        expect(extractInClauseIds(artifactQueries[0].Params.ExtraFilter, artifactQueries[0].Params.Parameters)).toHaveLength(1);
     });
 });

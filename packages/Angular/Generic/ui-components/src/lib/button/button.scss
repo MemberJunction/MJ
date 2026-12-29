@@ -179,60 +179,65 @@
   }
 }
 
+/* Filled status variants (MJ#3372): the label is the fill's own on-color (--mj-status-on-*),
+   never --mj-text-inverse, which flips by theme while the status fills do not. Hover and
+   press use the paired --mj-status-*-hover fill. The press is shown by the lift dropping,
+   not by opacity: opacity composites the label toward the page and drops it below 4.5:1,
+   so the stock --mj-button-*-opacity-active is 1 (the hook stays for hosts). */
 .mj-btn--danger {
   --_mj-button-bg: var(--mj-button-danger-bg, var(--mj-status-error));
-  --_mj-button-text: var(--mj-button-danger-text, var(--mj-text-inverse));
+  --_mj-button-text: var(--mj-button-danger-text, var(--mj-status-on-error));
   --_mj-button-border: var(--mj-button-danger-border, var(--mj-status-error));
 
   &:hover:not(:disabled, [disabled], [aria-disabled="true"]) {
-    background: var(--mj-button-danger-bg-hover, var(--mj-status-error-text));
+    background: var(--mj-button-danger-bg-hover, var(--mj-status-error-hover));
     color: var(--mj-button-danger-text-hover, var(--_mj-button-text));
-    border-color: var(--mj-button-danger-border-hover, var(--mj-status-error-text));
+    border-color: var(--mj-button-danger-border-hover, var(--mj-status-error-hover));
   }
 
   &:active:not(:disabled, [disabled], [aria-disabled="true"]) {
-    background: var(--mj-button-danger-bg-active, var(--mj-button-danger-bg-hover, var(--mj-status-error-text)));
+    background: var(--mj-button-danger-bg-active, var(--mj-button-danger-bg-hover, var(--mj-status-error-hover)));
     color: var(--mj-button-danger-text-active, var(--mj-button-danger-text-hover, var(--_mj-button-text)));
-    border-color: var(--mj-button-danger-border-active, var(--mj-button-danger-border-hover, var(--mj-status-error-text)));
-    opacity: var(--mj-button-danger-opacity-active, 0.9);
+    border-color: var(--mj-button-danger-border-active, var(--mj-button-danger-border-hover, var(--mj-status-error-hover)));
+    opacity: var(--mj-button-danger-opacity-active, 1);
   }
 }
 
 .mj-btn--success {
   --_mj-button-bg: var(--mj-button-success-bg, var(--mj-status-success));
-  --_mj-button-text: var(--mj-button-success-text, var(--mj-text-inverse));
+  --_mj-button-text: var(--mj-button-success-text, var(--mj-status-on-success));
   --_mj-button-border: var(--mj-button-success-border, var(--mj-status-success));
 
   &:hover:not(:disabled, [disabled], [aria-disabled="true"]) {
-    background: var(--mj-button-success-bg-hover, var(--mj-status-success-text));
+    background: var(--mj-button-success-bg-hover, var(--mj-status-success-hover));
     color: var(--mj-button-success-text-hover, var(--_mj-button-text));
-    border-color: var(--mj-button-success-border-hover, var(--mj-status-success-text));
+    border-color: var(--mj-button-success-border-hover, var(--mj-status-success-hover));
   }
 
   &:active:not(:disabled, [disabled], [aria-disabled="true"]) {
-    background: var(--mj-button-success-bg-active, var(--mj-button-success-bg-hover, var(--mj-status-success-text)));
+    background: var(--mj-button-success-bg-active, var(--mj-button-success-bg-hover, var(--mj-status-success-hover)));
     color: var(--mj-button-success-text-active, var(--mj-button-success-text-hover, var(--_mj-button-text)));
-    border-color: var(--mj-button-success-border-active, var(--mj-button-success-border-hover, var(--mj-status-success-text)));
-    opacity: var(--mj-button-success-opacity-active, 0.9);
+    border-color: var(--mj-button-success-border-active, var(--mj-button-success-border-hover, var(--mj-status-success-hover)));
+    opacity: var(--mj-button-success-opacity-active, 1);
   }
 }
 
 .mj-btn--warning {
   --_mj-button-bg: var(--mj-button-warning-bg, var(--mj-status-warning));
-  --_mj-button-text: var(--mj-button-warning-text, var(--mj-text-inverse));
+  --_mj-button-text: var(--mj-button-warning-text, var(--mj-status-on-warning));
   --_mj-button-border: var(--mj-button-warning-border, var(--mj-status-warning));
 
   &:hover:not(:disabled, [disabled], [aria-disabled="true"]) {
-    background: var(--mj-button-warning-bg-hover, var(--mj-status-warning-text));
+    background: var(--mj-button-warning-bg-hover, var(--mj-status-warning-hover));
     color: var(--mj-button-warning-text-hover, var(--_mj-button-text));
-    border-color: var(--mj-button-warning-border-hover, var(--mj-status-warning-text));
+    border-color: var(--mj-button-warning-border-hover, var(--mj-status-warning-hover));
   }
 
   &:active:not(:disabled, [disabled], [aria-disabled="true"]) {
-    background: var(--mj-button-warning-bg-active, var(--mj-button-warning-bg-hover, var(--mj-status-warning-text)));
+    background: var(--mj-button-warning-bg-active, var(--mj-button-warning-bg-hover, var(--mj-status-warning-hover)));
     color: var(--mj-button-warning-text-active, var(--mj-button-warning-text-hover, var(--_mj-button-text)));
-    border-color: var(--mj-button-warning-border-active, var(--mj-button-warning-border-hover, var(--mj-status-warning-text)));
-    opacity: var(--mj-button-warning-opacity-active, 0.9);
+    border-color: var(--mj-button-warning-border-active, var(--mj-button-warning-border-hover, var(--mj-status-warning-hover)));
+    opacity: var(--mj-button-warning-opacity-active, 1);
   }
 }
 

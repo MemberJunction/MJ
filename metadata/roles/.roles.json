@@ -24,5 +24,53 @@
       "lastModified": "2026-07-07T15:18:40.532Z",
       "checksum": "c28b2fe1c2cc32adff84d324a9c65f6b7ea42f742d50b91ff2ecb8e1da073855"
     }
+  },
+  {
+    "fields": {
+      "Name": "Feedback Reviewer",
+      "Description": "Grants cross-user read access to rated AI conversation feedback via the ListConversationDetailFeedback and ListConversationDetailFeedbackStats queries. Standard UI users only see feedback on their own conversations."
+    },
+    "primaryKey": {
+      "ID": "7F1C4E92-5A8B-4D31-9C24-E6A8F1D203B1"
+    },
+    "sync": {
+      "lastModified": "2026-12-02T18:14:35.607Z",
+      "checksum": "d8e41c6b905eddd048d0353bd3e597e9c8b68a26b603883499d739efb5cb1d58"
+    }
+  },
+  {
+    "fields": {
+      "Name": "Support & Compliance",
+      "Description": "Grants audited read-only access to conversation-family records for support and compliance investigations. Every cross-user conversation read is recorded in MJ: Audit Logs."
+    },
+    "primaryKey": {
+      "ID": "9B3E6D14-2F7C-4A85-B1D9-4C7E2A915F02"
+    },
+    "sync": {
+      "lastModified": "2026-12-02T18:14:35.621Z",
+      "checksum": "75b1bde974437080133034c5be088ed07868a0fded0af416583e8c6a647a0b91"
+    }
+  },
+  {
+    "fields": {
+      "Name": "System",
+      "Description": "Built-in internal server service role assigned only to the System user so scheduled jobs, migrations, and internal engine routines remain exempt from user-scoped Row-Level Security without granting human roles ambient access."
+    },
+    "primaryKey": {
+      "ID": "d372ee5d-e56d-472c-b2e7-3d26b81548c1"
+    },
+    "relatedEntities": {
+      "MJ: User Roles": [
+        {
+          "fields": {
+            "UserID": "ECAFCCEC-6A37-EF11-86D4-000D3A4E707E",
+            "RoleID": "@parent:ID"
+          },
+          "primaryKey": {
+            "ID": "74959f13-fc0c-498b-8420-34124ad29b37"
+          }
+        }
+      ]
+    }
   }
 ]

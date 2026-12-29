@@ -1,0 +1,1 @@
+../../base-types/src/BaseCommunicationConsentBridge.ts

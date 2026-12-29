@@ -20,7 +20,7 @@ import {
     GraphQLAIClient,
     RunAIAgentFromConversationDetailParams as GQLRunAgentFromDetailParams,
 } from '@memberjunction/graphql-dataprovider';
-import { ClientToolRegistry, ClientToolHandler } from './ClientToolRegistry';
+import { ClientToolRegistry, ClientToolHandler, ClientToolDefinition, ClientToolInvocationContext, DEFAULT_TOOL_TIMEOUT_MS } from './ClientToolRegistry';
 import {
     ClientToolRequest,
     ClientToolResult,
@@ -151,12 +151,7 @@ export class AgentClientSession {
      * to make tools available for server-side agents to invoke.
      * Re-registration is allowed (existing tool is replaced).
      */
-    public RegisterTool(tool: {
-        Name: string;
-        Description: string;
-        ParameterSchema: Record<string, unknown>;
-        Handler: ClientToolHandler;
-    }): void {
+    public RegisterTool(tool: ClientToolDefinition): void {
         if (this.toolRegistry.GetTool(tool.Name)) {
             this.toolRegistry.Unregister(tool.Name);
         }
@@ -175,6 +170,20 @@ export class AgentClientSession {
      */
     public GetRegisteredTools(): ReturnType<ClientToolRegistry['GetAllTools']> {
         return this.toolRegistry.GetAllTools();
+    }
+
+    /** Invoke the exact registration selected by the host, without sending a GraphQL response. */
+    public InvokeClientTool(
+        tool: ClientToolDefinition,
+        params: Record<string, unknown>,
+        context: ClientToolInvocationContext
+    ): Promise<ClientToolResult> {
+        return this.dispatchTool({
+            RequestID: crypto.randomUUID(),
+            ToolName: tool.Name,
+            Params: params,
+            TimeoutMs: context.TimeoutMs ?? DEFAULT_TOOL_TIMEOUT_MS,
+        }, context.AgentRunID ?? '', { tool, context: { ...context } });
     }
 
     // ================================================================
@@ -270,7 +279,7 @@ export class AgentClientSession {
                     Params: typeof raw['Params'] === 'string'
                         ? JSON.parse(raw['Params'])
                         : (raw['Params'] as Record<string, unknown>) ?? {},
-                    TimeoutMs: Number(raw['TimeoutMs']) || 30000,
+                    TimeoutMs: Number(raw['TimeoutMs']) || DEFAULT_TOOL_TIMEOUT_MS,
                 };
                 const agentRunID = String(raw['AgentRunID'] ?? '');
 
@@ -487,47 +496,37 @@ export class AgentClientSession {
         return gqlProvider;
     }
 
-    /**
-     * Handle an incoming tool request: emit BEFORE event, honor host-side veto if set,
-     * otherwise execute tool, emit AFTER event, and send response to server.
-     *
-     * **Cancel-enforcement:** `ToolRequested$.next(event)` fires subscribers
-     * synchronously (RxJS `Subject` behavior). After the synchronous notify
-     * completes, we inspect `event.Cancel` — if any subscriber set it to `true`,
-     * we skip `toolRegistry.Execute`, skip the `ToolExecuted$` emit, and send a
-     * failure response to the server with the optional `CancelReason` included in
-     * the message. The agent receives the cancellation and can adapt its next turn.
-     */
+    /** Only subscription requests have a waiting server caller. */
     private async handleToolRequest(request: ClientToolRequest, agentRunID: string): Promise<void> {
-        const event: ClientToolRequestEvent = {
-            Request: request,
-            AgentRunID: agentRunID,
-            Cancel: false,
-        };
+        const requestID = request.RequestID;
+        const result = await this.dispatchTool(request, agentRunID);
+        await this.sendToolResponse(requestID, result);
+    }
+
+    /** Both transports share the synchronous host veto, execution timeout and completion event. */
+    private async dispatchTool(
+        request: ClientToolRequest,
+        agentRunID: string,
+        local?: { tool: ClientToolDefinition; context: ClientToolInvocationContext }
+    ): Promise<ClientToolResult> {
+        const name = request.ToolName;
+        const selected = local?.tool ?? this.toolRegistry.GetTool(name);
+        const isStale = () => request.ToolName !== name || this.toolRegistry.GetTool(name) !== selected;
+        const staleResult = { Success: false, ErrorMessage: `Client tool "${name}" is no longer registered` };
+        if (isStale()) return staleResult;
+
+        const event: ClientToolRequestEvent = { Request: request, AgentRunID: agentRunID, Cancel: false };
         this.ToolRequested$.next(event);
-
         if (event.Cancel) {
-            const reasonSuffix = event.CancelReason ? `: ${event.CancelReason}` : '';
-            const result: ClientToolResult = {
-                Success: false,
-                ErrorMessage: `Tool dispatch canceled by host${reasonSuffix}`,
-            };
-            // Intentionally NOT emitting ToolExecuted$ — the tool did not execute.
-            // The JSDoc on AfterToolInvokedEventArgs (in @memberjunction/ng-conversations)
-            // documents this contract on the widget side.
-            await this.sendToolResponse(request.RequestID, result);
-            return;
+            const suffix = event.CancelReason ? `: ${event.CancelReason}` : '';
+            return { Success: false, ErrorMessage: `Tool dispatch canceled by host${suffix}` };
         }
+        // Subscribers may navigate away or replace a same-named tool during the synchronous veto.
+        if (isStale()) return staleResult;
 
-        const result = await this.toolRegistry.Execute(
-            request.ToolName,
-            request.Params,
-            request.TimeoutMs
-        );
-
+        const result = await this.toolRegistry.Execute(name, request.Params, request.TimeoutMs, local?.context);
         this.ToolExecuted$.next({ Request: request, Result: result });
-
-        await this.sendToolResponse(request.RequestID, result);
+        return result;
     }
 
     /**

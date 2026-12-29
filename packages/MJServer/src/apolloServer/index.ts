@@ -7,6 +7,9 @@ import { CreateImpersonationApolloPlugin } from '../auth/impersonationGuard.js';
 import { AppContext } from '../types.js';
 import { Metadata } from '@memberjunction/core';
 import { SQLServerDataProvider } from '@memberjunction/sqlserver-dataprovider';
+import { StringifyGraphQLResult } from '../generic/columnarWireFormat.js';
+import { StripSQLFromGraphQLError } from './formatError.js';
+import { CreateGraphQLDosTelemetryPlugin, IsGraphQLDosTelemetryEnabled } from './graphqlDosTelemetryPlugin.js';
 
 /**
  * Creates and configures an Apollo Server instance with built-in plugins
@@ -82,6 +85,7 @@ const buildApolloServer = (
     ApolloServerPluginDrainHttpServer({ httpServer }),
     CreateImpersonationApolloPlugin(),
     integrationOperationTracer,
+    ...(IsGraphQLDosTelemetryEnabled() ? [CreateGraphQLDosTelemetryPlugin({ Enabled: true })] : []),
     {
       async serverWillStart() {
         return {
@@ -99,9 +103,20 @@ const buildApolloServer = (
 
   return new ApolloServer<AppContext>({
     csrfPrevention: true,
+    stringifyResult: StringifyGraphQLResult,
     cache: 'bounded',
     plugins: allPlugins,
     introspection: enableIntrospection,
+    // Never send stack traces. Apollo's default turns them on unless NODE_ENV is 'production' or 'test', so a
+    // host that boots with NODE_ENV unset would hand its filesystem layout and dependency versions to any
+    // caller (MJ#4172). A plugin cannot strip them from every response: Apollo answers a request with no
+    // usable body before the plugin pipeline exists. A caller of buildApolloServer can still opt in
+    // explicitly through configOverride, which is spread after this line.
+    includeStacktraceInErrorResponses: false,
+    // Never send executed SQL either: a resolver can throw a data-provider error whose message carries the
+    // statement, its parameters and literal values. A caller that passes its own formatError in configOverride
+    // replaces this one and takes on that job.
+    formatError: StripSQLFromGraphQLError,
     ...configOverride,
   });
 };

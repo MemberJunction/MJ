@@ -64,6 +64,7 @@ const TEST_USER = new UserInfo(null, {
     ID: '10000000-0000-4000-8000-000000000099',
     Name: 'Slice2 Tester',
     Email: 'slice2@example.com',
+    Type: 'Owner',
     IsActive: true,
     UserRoles: [],
 });

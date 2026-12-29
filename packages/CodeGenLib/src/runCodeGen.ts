@@ -13,6 +13,7 @@ import { SQLCodeGenBase, EntitiesNotInExcludedSchemas } from './Database/sql_cod
 import { SQLPassFailureSummary, UnhealedSQLPassFailures } from './Database/sqlPassFailures';
 import { EntitySubClassGeneratorBase } from './Misc/entity_subclasses_codegen';
 import { ManageMetadataBase } from './Database/manage-metadata';
+import { IsSchemaExcludedByConfig } from './Database/exclude-tables';
 import { ApplyIncludeSchemaScope } from './Database/schema-scope';
 import { PartitionEntitiesByOutputDirectory } from './Config/schema-output';
 import { OutputDir, Commands, configInfo, GetSettingValue, DbPlatform, GetExternalEntitySchemas, InitializeConfig, CommandInfo, ApplyInProcessAdvancedGenerationPolicy, IN_PROCESS_ADVANCED_GENERATION_ENV, FindUnknownAdvancedGenerationFeatures, KNOWN_ADVANCED_GENERATION_FEATURES } from './Config/config';
@@ -34,6 +35,7 @@ import { SQLLogging } from './Misc/sql_logging';
 import { CodeGenConnection, CodeGenDatabaseProvider, DataSourceResult as ProviderDataSourceResult, ResolveCodeGenDatabaseProvider } from './Database/codeGenDatabaseProvider';
 import { SystemIntegrityBase } from './Misc/system_integrity';
 import { ReconcileFieldLevelSecurity } from './Database/reconcileFieldLevelSecurity';
+import { CheckDBLoginRLSExemption, ReconcileRLSEnforcement } from './Database/reconcileRLSEnforcement';
 import { RunQueryRebindPass } from './Database/queryRebindPass';
 import { ActionEngineBase } from '@memberjunction/actions-base';
 import { AIEngine } from '@memberjunction/aiengine';
@@ -328,6 +330,28 @@ export class RunCodeGenBase {
 
       const skipDB = skipDatabaseGeneration || GetSettingValue('skip_database_generation', false);
       if (!skipDB) {
+        // W2: Refuse running CodeGen against a database with active MJ RLS policies (or when
+        // rlsEnforcement is configured to enable policies) unless the connected database login is
+        // exempt (member of mj_rls_bypass or PG BYPASSRLS).
+        const rlsPlatform: 'sqlserver' | 'postgresql' = DbPlatform() === 'postgresql' ? 'postgresql' : 'sqlserver';
+        const rlsEnabling =
+          (configInfo.rlsEnforcement?.mode ?? 'sensitive') !== 'off' ||
+          Object.values(configInfo.rlsEnforcement?.entityOverrides ?? {}).some((v) => v === 'on');
+        const rlsBypassCheck = await CheckDBLoginRLSExemption(
+          conn,
+          rlsPlatform,
+          configInfo.rlsEnforcement?.bypassRoleName ?? 'mj_rls_bypass',
+          {
+            RequireExemptionEvenWithoutPolicies: rlsEnabling,
+            CoreSchemaName: configInfo.mjCoreSchema ?? '__mj',
+          }
+        );
+        if ((rlsBypassCheck.HasActivePolicies || rlsEnabling) && !rlsBypassCheck.IsLoginExempt) {
+          const msg = rlsBypassCheck.ErrorMessage ?? 'CodeGen DB login is not exempt from Row-Level Security policies.';
+          logError(`ERROR: ${msg}`);
+          this.RecordStepFailure('RLS_BYPASS_LOGIN_REQUIRED', msg);
+          return false;
+        }
         StartSpinner('Handling SQL Script Execution, Metadata Maintenance, and SQL Object Generation...');
         SQLLogging.initSQLLogging();
 
@@ -410,9 +434,39 @@ export class RunCodeGenBase {
             pipelineSuccess = false;
           } else {
             SucceedSpinner('SQL scripts and execution completed');
+            // Row-level security deterministic filter classification + rollout-gated DDL emission/execution.
+            // Runs AFTER manageSQLScriptsAndExecution (so generated base views exist and are not overwritten)
+            // and BEFORE SyncEntityIndexes (so newly created RLS indexes are recorded in the same pass).
+            // Defaults to mode='sensitive' (67 core sensitive entities); explicit opt-out uses `mode: 'off'` + `mj rls reconcile --mode off`.
+            const rlsResult = await reporter.phase('reconcileRLSEnforcement', () =>
+              ReconcileRLSEnforcement(provider, currentUser, configInfo.rlsEnforcement, sqlOutputDir, conn, {
+                AllowDropPolicies: false,
+              }),
+            );
+            if (!rlsResult.Success) {
+              this.RecordStepFailure('ROW_LEVEL_SECURITY', 'Row-level security classification/enforcement reconciliation failed');
+              pipelineSuccess = false;
+            }
+            // Re-sync EntityIndex rows after SQL execution so any newly created
+            // IDX_AUTO_MJ_FKEY_* and IDX_RLS_* indexes are recorded in the same CodeGen pass
+            // (preserving warm-twice idempotency).
+            const postSqlIndexSyncOk = await reporter.phase('syncEntityIndexesPostSql', () =>
+              manageMD.SyncEntityIndexes(conn),
+            );
+            if (!postSqlIndexSyncOk) {
+              this.RecordStepFailure('SYNC_ENTITY_INDEXES_POST_SQL', 'Post-SQL entity index sync failed');
+              pipelineSuccess = false;
+            }
           }
         } else {
           WarnSpinner('SQL output directory NOT found in config file, skipping...');
+          const rlsClassifyOnly = await reporter.phase('reconcileRLSEnforcement', () =>
+            ReconcileRLSEnforcement(provider, currentUser, { ...configInfo.rlsEnforcement, mode: 'off' }, null, null),
+          );
+          if (!rlsClassifyOnly.Success) {
+            this.RecordStepFailure('ROW_LEVEL_SECURITY', 'Row-level security classification failed');
+            pipelineSuccess = false;
+          }
         }
 
         // Saved queries that read an entity whose columns changed shape in this run are re-bound
@@ -816,15 +870,15 @@ export class RunCodeGenBase {
       let allSucceeded = true;
       EmitStats.Reset();
       const apiEntities = md.Entities.filter((e) => e.IncludeInAPI);
-      const excludedSchemaNames = configInfo.excludeSchemas.map(s => SchemaKey(s));
+      const excludeSchemas = configInfo.excludeSchemas ?? [];
       const includedEntities = apiEntities.filter(
-        (e) => !excludedSchemaNames.includes(SchemaKey(e.SchemaName))
+        (e) => !IsSchemaExcludedByConfig(e.SchemaName, excludeSchemas)
       );
 
       const excludedCount = apiEntities.length - includedEntities.length;
       if (excludedCount > 0) {
         const excludedBySchema = apiEntities
-          .filter((e) => excludedSchemaNames.includes(SchemaKey(e.SchemaName)))
+          .filter((e) => IsSchemaExcludedByConfig(e.SchemaName, excludeSchemas))
           .reduce((acc, e) => {
             const schema = (e.SchemaName ?? '').trim() || '(none)';
             acc[schema] = (acc[schema] || 0) + 1;
@@ -1059,7 +1113,7 @@ export class RunCodeGenBase {
         const allCandidateSchemas = Array.from(new Set([
           ...md.Entities.map((e) => e.SchemaName),
           ...(configInfo.includeSchemas ?? []),
-          ...(configInfo.excludeSchemas ?? []),
+          ...excludeSchemas.filter((s) => !s.includes('%')),
         ])).filter(Boolean);
 
         const opsWithSchema = allRemoteOps.map((op) => ({
@@ -1067,33 +1121,27 @@ export class RunCodeGenBase {
           schema: ResolveRemoteOperationSchema(op, md.Entities, allCandidateSchemas, mjCoreSchema),
         }));
 
-        // Filter operations by excludedSchemaNames (compiled includeSchemas/excludeSchemas scope)
+        // Filter operations by excludeSchemas (honoring % wildcards via IsSchemaExcludedByConfig)
         // and by includeSchemas (if explicitly configured).
-        const inScopeOpsWithSchema = opsWithSchema.filter(({ schema }) => {
-          const key = SchemaKey(schema);
-          if (excludedSchemaNames.includes(key)) {
-            return false;
+        const includeSchemaKeys = configInfo.includeSchemas && configInfo.includeSchemas.length > 0
+          ? configInfo.includeSchemas.map((s) => SchemaKey(s))
+          : null;
+        const isRemoteOpSchemaExcluded = (schema: string): boolean => {
+          if (IsSchemaExcludedByConfig(schema, excludeSchemas)) {
+            return true;
           }
-          if (configInfo.includeSchemas && configInfo.includeSchemas.length > 0) {
-            const includeKeys = configInfo.includeSchemas.map((s) => SchemaKey(s));
-            if (!includeKeys.includes(key)) {
-              return false;
-            }
+          if (includeSchemaKeys && !includeSchemaKeys.includes(SchemaKey(schema))) {
+            return true;
           }
-          return true;
-        });
+          return false;
+        };
+
+        const inScopeOpsWithSchema = opsWithSchema.filter(({ schema }) => !isRemoteOpSchemaExcluded(schema));
 
         const excludedOpsCount = allRemoteOps.length - inScopeOpsWithSchema.length;
         if (excludedOpsCount > 0) {
           const excludedBySchema = opsWithSchema
-            .filter(({ schema }) => {
-              const key = SchemaKey(schema);
-              if (excludedSchemaNames.includes(key)) return true;
-              if (configInfo.includeSchemas && configInfo.includeSchemas.length > 0) {
-                return !configInfo.includeSchemas.map((s) => SchemaKey(s)).includes(key);
-              }
-              return false;
-            })
+            .filter(({ schema }) => isRemoteOpSchemaExcluded(schema))
             .reduce((acc, { schema }) => {
               const s = schema.trim() || '(none)';
               acc[s] = (acc[s] || 0) + 1;

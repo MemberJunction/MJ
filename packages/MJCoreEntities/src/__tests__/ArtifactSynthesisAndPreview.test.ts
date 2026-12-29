@@ -1,3 +1,5 @@
+import { readFileSync } from 'node:fs';
+import { resolve } from 'node:path';
 import { describe, expect, it, vi } from 'vitest';
 import {
     BuildArtifactPreviewSnapshot,
@@ -174,7 +176,7 @@ describe('ArtifactSynthesisEngine Security, Prompt Hygiene & Spreadsheet Fidelit
     const allowedArtifactId = '11111111-1111-4111-8111-111111111111';
     const forbiddenArtifactId = '99999999-9999-4999-8999-999999999999';
 
-    it('BuildSynthesisPrompts emits :::mj-block syntax (never backtick ```mj-block)', () => {
+    it('Multi-Artifact Synthesis template emits :::mj-block syntax (never backtick ```mj-block) and BuildSynthesisPrompts stays prompt-free', () => {
         const prompts = engine.BuildSynthesisPrompts({
             Digests: [
                 {
@@ -201,8 +203,15 @@ describe('ArtifactSynthesisEngine Security, Prompt Hygiene & Spreadsheet Fidelit
             LinkChartsAndRanges: true
         });
 
-        expect(prompts.SystemPrompt).toContain(':::mj-block');
-        expect(prompts.SystemPrompt).not.toContain('```mj-block');
+        expect(prompts.SystemPrompt).toBe('');
+        expect(prompts.UserPrompt).toContain('Create executive board update');
+
+        const templatePath = resolve(__dirname, '../../../../metadata/prompts/templates/artifacts/multi-artifact-synthesis.template.md');
+        const templateText = readFileSync(templatePath, 'utf8');
+        expect(templateText).toContain('Multi-Artifact Synthesis AI');
+        expect(templateText).toContain('ChartAndText');
+        expect(templateText).toContain(':::mj-block');
+        expect(templateText).not.toContain('```mj-block');
     });
 
     it('NormalizeSynthesizedOutput rejects injected EntityView/SavedQuery and unauthorized ArtifactID blocks in Markdown and Slides, strips FrozenSnapshot, and mints unique BlockIDs', () => {
@@ -215,7 +224,7 @@ describe('ArtifactSynthesisEngine Security, Prompt Hygiene & Spreadsheet Fidelit
                 Kind: 'Artifact',
                 Mode: 'Frozen',
                 ArtifactID: allowedArtifactId,
-                SheetChartID: 'chart-1',
+                SheetID: 'Summary', SheetChartID: 'chart-1', SheetRange: 'A1:C5',
                 FrozenSnapshot: { CapturedAt: '2026-01-01T00:00:00Z', Columns: [], Rows: [{ Secret: 'forged' }], TotalRowCount: 1 }
             }),
             '```',
@@ -225,8 +234,7 @@ describe('ArtifactSynthesisEngine Security, Prompt Hygiene & Spreadsheet Fidelit
                 BlockID: 'dup-id',
                 Kind: 'Artifact',
                 Mode: 'Live',
-                ArtifactID: allowedArtifactId,
-                SheetRange: 'A1:B10'
+                ArtifactID: allowedArtifactId
             }),
             ':::',
             '',
@@ -244,6 +252,10 @@ describe('ArtifactSynthesisEngine Security, Prompt Hygiene & Spreadsheet Fidelit
         ].join('\n');
 
         const docNormalized = engine.NormalizeSynthesizedOutput({
+            AvailableChartRefs: [{
+                ArtifactID: allowedArtifactId, ArtifactName: 'Workbook', WorksheetName: 'Summary',
+                ChartID: 'chart-1', ChartTitle: 'Chart', RangeAddress: 'A1:C5'
+            }],
             TargetKind: 'document',
             RawOutput: JSON.stringify({ Title: 'Exec Brief', Description: 'Summary', Content: rawDoc }),
             AllowedSourceArtifactIds: [allowedArtifactId]
@@ -255,7 +267,7 @@ describe('ArtifactSynthesisEngine Security, Prompt Hygiene & Spreadsheet Fidelit
         expect(docNormalized.Content).not.toContain(forbiddenArtifactId);
         expect(docNormalized.Content).not.toContain('FrozenSnapshot');
         expect(docNormalized.Content).not.toContain('forged');
-        expect(docNormalized.LinkedChartCount).toBe(2);
+        expect(docNormalized.LinkedChartCount).toBe(1);
 
         const parsedSegments = DocumentLiveBlockEngine.Instance
             .ParseMarkdownDirectives(docNormalized.Content)
@@ -291,7 +303,7 @@ describe('ArtifactSynthesisEngine Security, Prompt Hygiene & Spreadsheet Fidelit
                                 FrozenSnapshot: { Rows: [{ forged: true }] }
                             }
                         },
-                        { RegionID: 'r4', Kind: 'mj-block', BlockSpec: { BlockID: 'dup', Kind: 'Artifact', Mode: 'Live', ArtifactID: allowedArtifactId, SheetRange: 'A1:C5' } }
+                        { RegionID: 'r4', Kind: 'mj-block', BlockSpec: { BlockID: 'dup', Kind: 'Artifact', Mode: 'Live', ArtifactID: allowedArtifactId, SheetID: 'Summary', SheetChartID: 'chart-1', SheetRange: 'A1:C5' } }
                     ]
                 }
             ]
@@ -299,9 +311,13 @@ describe('ArtifactSynthesisEngine Security, Prompt Hygiene & Spreadsheet Fidelit
         const slidesNormalized = engine.NormalizeSynthesizedOutput({
             TargetKind: 'presentation',
             RawOutput: JSON.stringify(rawSlides),
+            AvailableChartRefs: [{
+                ArtifactID: allowedArtifactId, ArtifactName: 'Workbook', WorksheetName: 'Summary',
+                ChartID: 'chart-1', ChartTitle: 'Chart', RangeAddress: 'A1:C5'
+            }],
             AllowedSourceArtifactIds: [allowedArtifactId]
         });
-        expect(slidesNormalized.LinkedChartCount).toBe(2);
+        expect(slidesNormalized.LinkedChartCount).toBe(1);
         const parsedDeck = JSON.parse(slidesNormalized.Content) as {
             Slides: Array<{ Regions: Array<{ RegionID: string; Kind: string; BlockSpec?: { BlockID: string; Mode: string; FrozenSnapshot?: object } }> }>;
         };

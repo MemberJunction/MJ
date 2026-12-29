@@ -80,6 +80,7 @@ describe('AgentTreeBudgetTracker', () => {
                 CompletionTokens: 0,
                 CacheReadTokens: 0,
                 CacheWriteTokens: 0,
+                ThinkingTokens: null,
                 TotalCost: 0,
             });
             expect(tracker.CalculateRunTokenStats(createRunStub({ Steps: [] }))).toEqual({
@@ -88,6 +89,7 @@ describe('AgentTreeBudgetTracker', () => {
                 CompletionTokens: 0,
                 CacheReadTokens: 0,
                 CacheWriteTokens: 0,
+                ThinkingTokens: null,
                 TotalCost: 0,
             });
         });
@@ -162,7 +164,127 @@ describe('AgentTreeBudgetTracker', () => {
             expect(run.TotalCompletionTokensUsed).toBe(30);
             expect(run.TotalCacheReadTokensUsed).toBe(10);
             expect(run.TotalCacheWriteTokensUsed).toBe(5);
+            expect(run.TotalThinkingTokensUsed).toBeNull();
             expect(run.TotalCost).toBeCloseTo(0.03, 5);
+        });
+
+        it('should preserve null when no child reports thinking tokens, and sum non-null counts across steps, sub-agents, and extra child runs', () => {
+            const unreportedRun = createRunStub({
+                Steps: [
+                    createStepStub({
+                        StepType: 'Prompt',
+                        PromptRun: {
+                            TokensUsedRollup: 100,
+                            TokensPromptRollup: 70,
+                            TokensCompletionRollup: 30,
+                            TokensCacheReadRollup: 0,
+                            TokensCacheWriteRollup: 0,
+                            TokensThinkingRollup: null,
+                            TotalCost: 0.01,
+                        } as Partial<MJAIPromptRunEntity> as MJAIPromptRunEntity,
+                    }),
+                    createStepStub({
+                        StepType: 'Sub-Agent',
+                        SubAgentRun: createRunStub({
+                            TotalTokensUsed: 50,
+                            TotalPromptTokensUsed: 40,
+                            TotalCompletionTokensUsed: 10,
+                            TotalCacheReadTokensUsed: 0,
+                            TotalCacheWriteTokensUsed: 0,
+                            TotalThinkingTokensUsed: null,
+                            TotalCost: 0.005,
+                        }),
+                    }),
+                ],
+            });
+            const unreportedStats = tracker.CalculateRunTokenStats(unreportedRun);
+            expect(unreportedStats.ThinkingTokens).toBeNull();
+            tracker.ApplyTokenStatsToRun(unreportedRun, unreportedStats);
+            expect(unreportedRun.TotalThinkingTokensUsed).toBeNull();
+
+            // Mixed: null + explicit 0 + positive prompt + sub-agent + extra child run
+            const mixedRun = createRunStub({
+                Steps: [
+                    createStepStub({
+                        StepType: 'Prompt',
+                        PromptRun: {
+                            TokensUsedRollup: 200,
+                            TokensPromptRollup: 100,
+                            TokensCompletionRollup: 100,
+                            TokensCacheReadRollup: 0,
+                            TokensCacheWriteRollup: 0,
+                            TokensThinkingRollup: null,
+                            TotalCost: 0.02,
+                        } as Partial<MJAIPromptRunEntity> as MJAIPromptRunEntity,
+                    }),
+                    createStepStub({
+                        StepType: 'Prompt',
+                        PromptRun: {
+                            TokensUsedRollup: 200,
+                            TokensPromptRollup: 100,
+                            TokensCompletionRollup: 100,
+                            TokensCacheReadRollup: 0,
+                            TokensCacheWriteRollup: 0,
+                            TokensThinkingRollup: 65,
+                            TotalCost: 0.02,
+                        } as Partial<MJAIPromptRunEntity> as MJAIPromptRunEntity,
+                    }),
+                    createStepStub({
+                        StepType: 'Sub-Agent',
+                        SubAgentRun: createRunStub({
+                            TotalTokensUsed: 300,
+                            TotalPromptTokensUsed: 150,
+                            TotalCompletionTokensUsed: 150,
+                            TotalCacheReadTokensUsed: 0,
+                            TotalCacheWriteTokensUsed: 0,
+                            TotalThinkingTokensUsed: 110,
+                            TotalCost: 0.03,
+                        }),
+                    }),
+                ],
+            });
+            const mixedStats = tracker.CalculateRunTokenStats(mixedRun, [
+                {
+                    ChildRunID: 'extra-child-1',
+                    Stats: {
+                        TotalTokens: 100,
+                        PromptTokens: 60,
+                        CompletionTokens: 40,
+                        CacheReadTokens: 0,
+                        CacheWriteTokens: 0,
+                        ThinkingTokens: 25,
+                        TotalCost: 0.01,
+                    },
+                },
+            ]);
+            expect(mixedStats.ThinkingTokens).toBe(200);
+            expect(mixedStats.CompletionTokens).toBe(390);
+            expect(mixedStats.TotalTokens).toBe(800);
+            expect(mixedStats.TotalCost).toBeCloseTo(0.08, 5);
+            tracker.ApplyTokenStatsToRun(mixedRun, mixedStats);
+            expect(mixedRun.TotalThinkingTokensUsed).toBe(200);
+
+            // Explicit 0 stays 0 (not coerced to null)
+            const zeroRun = createRunStub({
+                Steps: [
+                    createStepStub({
+                        StepType: 'Prompt',
+                        PromptRun: {
+                            TokensUsedRollup: 50,
+                            TokensPromptRollup: 30,
+                            TokensCompletionRollup: 20,
+                            TokensCacheReadRollup: 0,
+                            TokensCacheWriteRollup: 0,
+                            TokensThinkingRollup: 0,
+                            TotalCost: 0.005,
+                        } as Partial<MJAIPromptRunEntity> as MJAIPromptRunEntity,
+                    }),
+                ],
+            });
+            const zeroStats = tracker.CalculateRunTokenStats(zeroRun);
+            expect(zeroStats.ThinkingTokens).toBe(0);
+            tracker.ApplyTokenStatsToRun(zeroRun, zeroStats);
+            expect(zeroRun.TotalThinkingTokensUsed).toBe(0);
         });
     });
 
@@ -266,6 +388,7 @@ describe('AgentTreeBudgetTracker', () => {
                 limit: 3,
                 current: 3,
                 reason: verdict.Reason,
+                diagnostic: verdict.Diagnostic,
             });
         });
     });
@@ -346,6 +469,75 @@ describe('AgentTreeBudgetTracker', () => {
                 current: 999,
                 reason: 'Custom subclass tree budget limit triggered',
             });
+        });
+    });
+
+    describe('UpdateTreeBudgetFromExtendedBudgets', () => {
+        it('never erases defined tree/workflow caps or widens tighter duration caps to fallback defaults on resume without a grant', () => {
+            const budget: AgentTreeBudget = {
+                maxTreeCost: 2.0,
+                workflowMaxCostUsd: 2.0,
+                maxTreeDurationMs: 60_000,
+                workflowMaxDurationMs: 60_000,
+                maxTreeTokens: 25_000,
+                totalCost: 1.0,
+                totalTokens: 10_000,
+                startTime: Date.now() - 10_000,
+                breachedReason: 'Manually paused',
+                abortController: new AbortController(),
+            };
+            budget.abortController!.abort('pause');
+
+            // CODE_FALLBACK_LIMITS shape: MaxCostUsd=null, MaxTokens=null, MaxWallClockMs=7_200_000 (2 hours)
+            const fallbackExtendedBudgets = {
+                PerRun: { MaxCostUsd: null, MaxWallClockMs: 7_200_000, MaxTokens: null },
+                PerRoutine: { MaxCostUsd: null, MaxWallClockMs: null },
+                PerUserPerDay: { MaxCostUsd: null, MaxWallClockMs: null, DayBoundaryTimezone: 'UTC' },
+                CountPausedTimeTowardsWallClock: false,
+                AllowedInFlightOvershootUsd: 0.25,
+                AllowedInFlightOvershootMs: 30_000,
+            };
+
+            tracker.UpdateTreeBudgetFromExtendedBudgets(budget, fallbackExtendedBudgets);
+
+            expect(budget.breachedReason).toBeUndefined();
+            expect(budget.abortController?.signal.aborted).toBe(false);
+            expect(budget.maxTreeCost).toBe(2.0);
+            expect(budget.workflowMaxCostUsd).toBe(2.0);
+            expect(budget.maxTreeTokens).toBe(25_000);
+            expect(budget.maxTreeDurationMs).toBe(60_000);
+            expect(budget.workflowMaxDurationMs).toBe(60_000);
+        });
+
+        it('raises only the dimension explicitly extended by a budget extension grant without altering unrelated caps', () => {
+            const budget: AgentTreeBudget = {
+                maxTreeCost: 2.0,
+                workflowMaxCostUsd: 2.0,
+                maxTreeDurationMs: 60_000,
+                workflowMaxDurationMs: 60_000,
+                maxTreeTokens: 25_000,
+                totalCost: 2.0,
+                totalTokens: 10_000,
+                startTime: Date.now() - 10_000,
+                breachedReason: 'Cost cap reached',
+            };
+
+            const extendedBudgets = {
+                PerRun: { MaxCostUsd: 5.0, MaxWallClockMs: 7_200_000, MaxTokens: null },
+                PerRoutine: { MaxCostUsd: null, MaxWallClockMs: null },
+                PerUserPerDay: { MaxCostUsd: null, MaxWallClockMs: null, DayBoundaryTimezone: 'UTC' },
+                CountPausedTimeTowardsWallClock: false,
+                AllowedInFlightOvershootUsd: 0.25,
+                AllowedInFlightOvershootMs: 30_000,
+            };
+
+            tracker.UpdateTreeBudgetFromExtendedBudgets(budget, extendedBudgets, { NewPerRunMaxCostUsd: 5.0 });
+
+            expect(budget.maxTreeCost).toBe(5.0);
+            expect(budget.workflowMaxCostUsd).toBe(5.0);
+            expect(budget.maxTreeTokens).toBe(25_000);
+            expect(budget.maxTreeDurationMs).toBe(60_000);
+            expect(budget.workflowMaxDurationMs).toBe(60_000);
         });
     });
 });

@@ -317,6 +317,13 @@ describe('Artifact & Collaboration Adversarial Security + Next-Wave Fixes', () =
         vi.spyOn(ArtifactPermissionEngine.Instance, 'CheckPermission').mockImplementation(
             async (_p, _aid, user) => UUIDsEqual(user.ID, ownerUser.ID)
         );
+        // The read hooks the single-record mapper also runs resolve artifact permissions directly.
+        vi.spyOn(ArtifactPermissionEngine.Instance, 'ResolvePermissions').mockImplementation(
+            async (_p, aid, user) => {
+                const owner = Boolean(user && UUIDsEqual(user.ID, ownerUser.ID));
+                return { ArtifactID: aid ?? '', CanRead: owner, CanEdit: owner, CanDelete: owner, CanShare: owner, Source: owner ? 'Owner' : 'None', Reason: 'test' };
+            }
+        );
         vi.spyOn(ArtifactPermissionEngine.Instance, 'ResolveCollectionAncestryPermissions').mockImplementation(
             async (_p, _cid, user) => ({
                 CanRead: UUIDsEqual(user.ID, ownerUser.ID),
@@ -464,6 +471,7 @@ describe('Artifact & Collaboration Adversarial Security + Next-Wave Fixes', () =
 
         const provider: IMetadataProvider & IRunViewProvider = {
             Entities: [],
+            EntityByName: () => undefined,
             RunView: vi.fn(async (req: RunViewParams) => {
                 if (req.EntityName === 'MJ: Artifacts') {
                     return {
@@ -617,7 +625,7 @@ describe('Artifact & Collaboration Adversarial Security + Next-Wave Fixes', () =
             provider,
             '198.51.100.11',
         );
-        expect(okResult.Valid).toBe(true);
+        expect(okResult.Valid, okResult.ErrorMessage).toBe(true);
         expect(okResult.Success).toBe(true);
         expect(okResult.FrozenProvenance).toEqual([
             expect.objectContaining({
@@ -1363,16 +1371,23 @@ describe('Artifact & Collaboration Adversarial Security + Next-Wave Fixes', () =
         vi.spyOn(WellKnownUserSource.Instance, 'IsSystemUser').mockImplementation(
             (u?: UserInfo | null) => Boolean(u && UUIDsEqual(u.ID, sysUser.ID)),
         );
-        vi.spyOn(ArtifactPermissionEngine.Instance, 'ResolvePermissions').mockImplementation(
-            async (_p, aid, user) => ({
-                ArtifactID: aid,
-                CanRead: true,
-                CanEdit: false,
-                CanDelete: false,
-                CanShare: UUIDsEqual(user.ID, sharerUser.ID) && UUIDsEqual(aid, artifactId),
-                Source: UUIDsEqual(user.ID, sharerUser.ID) && UUIDsEqual(aid, artifactId) ? 'ArtifactPermission' : 'Denied',
-                Reason: 'mocked',
-            }),
+        const resolveBatchSpy = vi.spyOn(ArtifactPermissionEngine.Instance, 'ResolvePermissionsBatch').mockImplementation(
+            async (_p, aids, user) => {
+                const map = new Map();
+                for (const aid of aids) {
+                    const allowed = UUIDsEqual(user.ID, sharerUser.ID) && UUIDsEqual(aid, artifactId);
+                    map.set(aid, {
+                        ArtifactID: aid,
+                        CanRead: true,
+                        CanEdit: false,
+                        CanDelete: false,
+                        CanShare: allowed,
+                        Source: allowed ? 'ArtifactPermission' : 'Denied',
+                        Reason: 'mocked',
+                    });
+                }
+                return map;
+            },
         );
 
         const guestLinkEntityInfo = {
@@ -1390,7 +1405,8 @@ describe('Artifact & Collaboration Adversarial Security + Next-Wave Fixes', () =
         } as EntityInfo;
         const mappingProvider: IMetadataProvider & IRunViewProvider = {
             Entities: [guestLinkEntityInfo],
-            EntityByName: () => guestLinkEntityInfo,
+            EntityByName: (name: string) =>
+                name.trim().toLowerCase() === 'mj: artifact guest share links' ? guestLinkEntityInfo : undefined,
             RunView: vi.fn(async () => ({ Success: true, Results: [], TotalRowCount: 0 })),
             RunViews: vi.fn(async () => []),
             GetEntityObject: vi.fn(async () => ({})),
@@ -2070,6 +2086,11 @@ describe('Artifact & Collaboration Adversarial Security + Next-Wave Fixes', () =
             } as UserInfo;
             const consumedProvider = {
                 Entities: [],
+                EntityByName: () => undefined,
+                RunView: vi.fn(async (params: RunViewParams) => ({
+                    Success: true,
+                    Results: params.EntityName === 'MJ: Artifact Versions' ? [{ ID: guestVerId, ArtifactID: guestArtId }] : []
+                })),
                 RunViews: vi.fn(async (batch: RunViewParams[]) => {
                     if (batch[0]?.EntityName === 'MJ: Artifact Versions') {
                         return [

@@ -85,10 +85,11 @@ export class PipelineProcessRunTracker extends GenericProcessRunTracker implemen
         detail.DurationMs = result.DurationMs ?? Date.now() - entry.StartedAt.getTime();
         detail.AttemptCount = result.AttemptCount ?? 1;
         detail.ErrorMessage = result.ErrorMessage ?? null;
-        const payload = typeof result.ResultPayload === 'object' && result.ResultPayload !== null
-            ? (result.ResultPayload as Record<string, unknown>)
-            : { Result: result.ResultPayload };
-        detail.ResultPayload = JSON.stringify({ ...payload, Progress: entry.Progress });
+        const basePayload =
+            typeof result.ResultPayload === 'object' && result.ResultPayload !== null && !Array.isArray(result.ResultPayload)
+                ? { ...(result.ResultPayload as Record<string, unknown>), Progress: entry.Progress }
+                : { Result: result.ResultPayload, Progress: entry.Progress };
+        detail.ResultPayload = this.SerializeResultPayload(basePayload, result.DeliveryID ?? record.DeliveryID);
         if (!(await detail.Save())) {
             LogError(`PipelineProcessRunTracker: failed to finalize detail row for '${record.RecordID}': ${detail.LatestResult?.CompleteMessage ?? 'unknown error'}`);
         }

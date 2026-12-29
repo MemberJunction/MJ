@@ -292,4 +292,112 @@ describe('LocalJsonCommunicationProvider', () => {
         expect(verify.Success).toBe(false);
         expect(verify.ErrorMessage).toContain(MJ_MOCK_COMM_DIR_ENV);
     });
+
+    it('supports IncludeFolders, ExcludeFolders, FolderID/FolderName, and ListFolders', async () => {
+        const provider = new LocalJsonCommunicationProvider();
+        const mailbox = 'folders@bluecypress.io';
+
+        expect(provider.MessageRetrieval.FilterByFolder).toBe(true);
+        expect(provider.SupportsOperation('ListFolders')).toBe(true);
+
+        // Seed mailbox and add a message in a custom folder
+        const state = provider.LoadOrSeedMailbox(mailbox);
+        state.Messages.push({
+            ID: 'mock-msg-gh',
+            ThreadID: 'thread-gh',
+            Folder: 'GitHub',
+            Direction: 'Inbound',
+            From: 'notifications@github.com',
+            To: mailbox,
+            ToRecipients: [mailbox],
+            CCRecipients: [],
+            BCCRecipients: [],
+            Subject: 'PR #123 merged',
+            Body: 'Merged cleanly.',
+            IsRead: false,
+            CreatedAt: new Date().toISOString(),
+            ReceivedAt: new Date().toISOString(),
+        });
+        provider.SaveMailbox(state);
+
+        // IncludeFolders: ['GitHub'] returns only the GitHub message with FolderID/FolderName populated
+        const ghOnly = await provider.GetMessages({
+            Identifier: mailbox,
+            NumMessages: 20,
+            IncludeFolders: ['GitHub'],
+        });
+        expect(ghOnly.Success).toBe(true);
+        expect(ghOnly.Messages).toHaveLength(1);
+        expect(ghOnly.Messages[0].ExternalSystemRecordID).toBe('mock-msg-gh');
+        expect(ghOnly.Messages[0].FolderID).toBe('GitHub');
+        expect(ghOnly.Messages[0].FolderName).toBe('GitHub');
+        expect(ghOnly.AppliedFilters?.IncludeFolders).toBe(true);
+        expect(ghOnly.AppliedFilters?.ExcludeFolders).toBe(false);
+
+        // ExcludeFolders: ['GitHub'] returns only Inbox messages
+        const noGh = await provider.GetMessages({
+            Identifier: mailbox,
+            NumMessages: 20,
+            ExcludeFolders: ['GitHub'],
+        });
+        expect(noGh.Success).toBe(true);
+        expect(noGh.Messages).toHaveLength(4);
+        expect(noGh.Messages.every((m) => m.FolderName === 'Inbox')).toBe(true);
+        expect(noGh.AppliedFilters?.ExcludeFolders).toBe(true);
+
+        // ListFolders returns standard + custom folders
+        const foldersRes = await provider.ListFolders({
+            IncludeCounts: true,
+            ContextData: { Email: mailbox },
+        });
+        expect(foldersRes.Success).toBe(true);
+        expect(foldersRes.Folders?.some((f) => f.Name === 'Inbox' && f.MessageCount === 4)).toBe(true);
+        expect(foldersRes.Folders?.some((f) => f.Name === 'GitHub' && f.MessageCount === 1)).toBe(true);
+    });
+
+    it('preserves explicit empty ToRecipients on CC/BCC-only ReplyToMessage without substituting original.From (R4-M5)', async () => {
+        const mailbox = 'claire@acme.test';
+        const provider = new LocalJsonCommunicationProvider(tempDir);
+        const state = provider.LoadOrSeedMailbox(mailbox);
+        const originalId = 'msg-cc-bcc-anchor-1';
+        state.Messages.push({
+            ID: originalId,
+            ThreadID: 'thr-cc-bcc-1',
+            Folder: 'Inbox',
+            Direction: 'Inbound',
+            From: 'sender@outside.test',
+            To: mailbox,
+            ToRecipients: [mailbox],
+            CCRecipients: [],
+            BCCRecipients: [],
+            Subject: 'Quarterly Review',
+            Body: 'Initial note',
+            IsRead: false,
+            CreatedAt: '2026-12-28T10:00:00.000Z',
+        });
+        provider.SaveMailbox(state);
+
+        const bccOnlyMsg = makeProcessedMessage({
+            From: mailbox,
+            To: '',
+            Subject: 'Re: Quarterly Review',
+            Body: 'BCC only reply',
+        });
+        bccOnlyMsg.ToRecipients = [];
+        bccOnlyMsg.BCCRecipients = ['audit@internal.test'];
+
+        const res = await provider.ReplyToMessage({
+            MessageID: originalId,
+            Message: bccOnlyMsg,
+            ContextData: { Email: mailbox },
+        });
+        expect(res.Success).toBe(true);
+
+        const updated = provider.LoadOrSeedMailbox(mailbox);
+        const sentReply = updated.Messages.find((m) => m.ID === res.Result?.MessageID);
+        expect(sentReply).toBeDefined();
+        expect(sentReply?.To).toBe('');
+        expect(sentReply?.ToRecipients).toEqual([]);
+        expect(sentReply?.BCCRecipients).toEqual(['audit@internal.test']);
+    });
 });

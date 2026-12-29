@@ -432,15 +432,19 @@ export class AntigravityCloudAdapter extends BaseCloudHarnessAdapter {
             ReadCloudNumber(usageObj, 'promptTokenCount') ??
             ReadCloudNumber(usageObj, 'input_tokens') ??
             0;
-        const completionTokens =
-            ReadCloudNumber(usageObj, 'candidates_token_count') ??
-            ReadCloudNumber(usageObj, 'candidatesTokenCount') ??
-            ReadCloudNumber(usageObj, 'output_tokens') ??
-            0;
         const thinkingTokens =
             ReadCloudNumber(usageObj, 'thoughts_token_count') ??
             ReadCloudNumber(usageObj, 'thoughtsTokenCount') ??
             ReadCloudNumber(usageObj, 'thinking_tokens');
+        const candidatesTokens =
+            ReadCloudNumber(usageObj, 'candidates_token_count') ??
+            ReadCloudNumber(usageObj, 'candidatesTokenCount');
+        // Gemini reports candidates_token_count excluding thoughts_token_count; fold thinking into
+        // CompletionTokens so ThinkingTokens is a true subset matching MJ's invariant.
+        const completionTokens =
+            candidatesTokens !== undefined
+                ? candidatesTokens + (thinkingTokens ?? 0)
+                : ReadCloudNumber(usageObj, 'output_tokens') ?? 0;
         const costUsd =
             ReadCloudNumber(usageObj, 'cost_usd') ??
             ReadCloudNumber(json, 'cost_usd') ??

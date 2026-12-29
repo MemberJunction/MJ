@@ -4,7 +4,7 @@ import { ComponentFixture } from '@angular/core/testing';
 import { By } from '@angular/platform-browser';
 import { BehaviorSubject, Subject } from 'rxjs';
 import type { EngineDataChangeEvent, EntityInfo, IMetadataProvider, IRunViewProvider, RunViewParams, RunViewResult, UserInfo } from '@memberjunction/core';
-import { UUIDsEqual } from '@memberjunction/global';
+import { NormalizeUUID, UUIDsEqual } from '@memberjunction/global';
 import { DashboardFavoritesService, NavigationService } from '@memberjunction/ng-shared';
 import type { DashboardNavigationOptions } from '@memberjunction/ng-shared';
 import { RecentAccessService } from '@memberjunction/ng-shared-generic';
@@ -12,7 +12,8 @@ import { ApplicationManager } from '@memberjunction/ng-base-application';
 import { MJNotificationService } from '@memberjunction/ng-notifications';
 import type { RecentAccessItem } from '@memberjunction/ng-shared-generic';
 import { DashboardEngine, ResourceData, UserInfoEngine } from '@memberjunction/core-entities';
-import type { DashboardUserPermissions, MJDashboardCategoryEntity, MJDashboardCategoryLinkEntity, MJDashboardEntity } from '@memberjunction/core-entities';
+import type { DashboardUserPermissions, MJDashboardCategoryEntity, MJDashboardCategoryLinkEntity, MJDashboardEntity, MJDashboardUserStateEntity } from '@memberjunction/core-entities';
+import { DASHBOARD_USER_STATES_ENTITY_NAME, MergeLastRenderThumbnailJson } from '../DashboardEditor/dashboard-user-state-storage';
 import {
   MJLeftNavComponent,
   MJLeftNavContentComponent,
@@ -134,6 +135,7 @@ interface EngineState {
   dashboards: MJDashboardEntity[];
   categories: MJDashboardCategoryEntity[];
   links: MJDashboardCategoryLinkEntity[];
+  userStates: MJDashboardUserStateEntity[];
 }
 
 /**
@@ -141,7 +143,7 @@ interface EngineState {
  * what it holds and emits the change, as the engine does after a save or delete made anywhere.
  */
 function stubDashboardEngine(dashboards: MJDashboardEntity[], categories: MJDashboardCategoryEntity[], links: MJDashboardCategoryLinkEntity[]) {
-  const state: EngineState = { dashboards, categories, links };
+  const state: EngineState = { dashboards, categories, links, userStates: [] };
   const changes = new Subject<EngineDataChangeEvent>();
   const engine = {
     Config: vi.fn(async (_forceRefresh?: boolean) => undefined),
@@ -149,6 +151,9 @@ function stubDashboardEngine(dashboards: MJDashboardEntity[], categories: MJDash
     GetAccessibleCategories: vi.fn(() => state.categories),
     get DashboardCategoryLinks(): MJDashboardCategoryLinkEntity[] {
       return state.links;
+    },
+    get DashboardUserStates(): MJDashboardUserStateEntity[] {
+      return state.userStates;
     },
     GetDashboardPermissions: vi.fn((id: string) => permissionsFor(state.dashboards.find(d => d.ID === id), id)),
     GetDashboardShares: vi.fn(() => []),
@@ -262,6 +267,7 @@ function fakeNavigation(initialParams: Record<string, string>) {
   const params$ = new BehaviorSubject<Record<string, string>>(initialParams);
   const service = {
     QueryParamChanged$: new Subject<never>(),
+    ResourceReattached$: new Subject<never>(),
     ObserveTabQueryParams: () => params$.asObservable(),
     UpdateTabQueryParams: vi.fn((_tabId: string, update: Record<string, string | null>) => {
       const next: Record<string, string> = { ...params$.value };
@@ -884,6 +890,7 @@ describe('DashboardBrowserResourceComponent (DOM)', () => {
         'Shared with me:2',
         'Favorites:2',
         'Recently opened:2',
+        'Record dashboards:0',
         'Sales:2',
         'Pipeline:1',
         'Uncategorized:2',
@@ -1240,7 +1247,7 @@ describe('DashboardBrowserResourceComponent (DOM)', () => {
       expect(navigation.params$.value).toEqual({ lib: 'shared' });
 
       const rejected = await tool(navigation, 'SelectLibraryFilter').Handler({ filter: 'starred' });
-      expect(rejected).toEqual({ Success: false, ErrorMessage: 'filter must be one of: all, mine, shared, favorites, recent.' });
+      expect(rejected).toEqual({ Success: false, ErrorMessage: 'filter must be one of: all, mine, shared, favorites, recent, record.' });
     });
 
     it('the ClearDashboardFilters agent tool also clears the Library filter', async () => {
@@ -1264,8 +1271,33 @@ describe('DashboardBrowserResourceComponent (DOM)', () => {
     it('reports the Library counts and the dashboards opened last to the agent', async () => {
       const { navigation } = await renderLibrary();
       const context = lastAgentContext(navigation);
-      expect(context?.['LibraryCounts']).toEqual({ all: 5, mine: 3, shared: 2, favorites: 2, recent: 2 });
+      expect(context?.['LibraryCounts']).toEqual({ all: 5, mine: 3, shared: 2, favorites: 2, recent: 2, record: 0 });
       expect(context?.['RecentlyOpenedNames']).toEqual(['Board Pack', 'Quota']);
+    });
+
+    it('reads per-user lastRenderThumbnail overrides from MJ: Dashboard User States and refreshes on DataChange$', async () => {
+      const { fixture, engine } = await renderLibrary();
+      expect(fixture.componentInstance.UserThumbnailOverrides.size).toBe(0);
+
+      engine.Change(
+        {
+          userStates: [
+            {
+              DashboardID: REVENUE.ID,
+              UserID: USER_ID,
+              UserState: MergeLastRenderThumbnailJson(null, {
+                dataUrl: 'data:image/jpeg;base64,REVENUETHUMB',
+                capturedAt: '2026-11-30T12:00:00.000Z',
+              }),
+            } as unknown as MJDashboardUserStateEntity,
+          ],
+        },
+        DASHBOARD_USER_STATES_ENTITY_NAME,
+      );
+      await settle();
+      fixture.detectChanges();
+
+      expect(fixture.componentInstance.UserThumbnailOverrides.get(NormalizeUUID(REVENUE.ID))).toBe('data:image/jpeg;base64,REVENUETHUMB');
     });
   });
 });

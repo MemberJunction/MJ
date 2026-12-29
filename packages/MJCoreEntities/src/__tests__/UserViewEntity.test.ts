@@ -15,7 +15,7 @@ vi.mock('@memberjunction/global', async (importOriginal) => ({
 
 vi.mock('@memberjunction/core', async () => {
     // The real validator, so the view's save-time Properties checks are exercised for real.
-    const { ValidateUserViewProperties, CompositeFilterSQLCompiler } = await vi.importActual<typeof import('@memberjunction/core')>('@memberjunction/core');
+    const { ValidateUserViewProperties, CompositeFilterSQLCompiler, RequiresRuntimeFilterCompilation } = await vi.importActual<typeof import('@memberjunction/core')>('@memberjunction/core');
     class MockBaseInfo {
         copyInitData(data: Record<string, unknown>) {
             if (data) Object.assign(this, data);
@@ -70,6 +70,7 @@ vi.mock('@memberjunction/core', async () => {
         ValidationErrorType: { Failure: 'Failure', Warning: 'Warning' },
         ValidateUserViewProperties,
         CompositeFilterSQLCompiler,
+        RequiresRuntimeFilterCompilation,
         ParseFilterField: (field: string) => {
             const raw = (field ?? '').trim();
             const dot = raw.indexOf('.');
@@ -78,6 +79,8 @@ vi.mock('@memberjunction/core', async () => {
         },
     };
 });
+
+const deleteUserView = vi.hoisted(() => vi.fn<MJUserViewEntity['Delete']>());
 
 vi.mock('../generated/entity_subclasses', () => ({
     MJUserViewEntity: class MockUserViewEntity {
@@ -103,6 +106,10 @@ vi.mock('../generated/entity_subclasses', () => ({
         ContextCurrentUser: { ID: string; Type: string } | null = null;
         ResultHistory: unknown[] = [];
         Fields: unknown[] = [];
+        LoadFromData() { return Promise.resolve(true); }
+        Load() { return Promise.resolve(true); }
+        Delete(options?: EntityDeleteOptions) { return deleteUserView(options); }
+        RegisterResultHistoryEntry(result: BaseEntityResult) { this.ResultHistory.push(result); }
         Set(_name: string, _value: unknown) { /* no-op */ }
         CheckPermissions() { return true; }
         Save(_options?: unknown) { return Promise.resolve(true); }
@@ -144,7 +151,9 @@ import {
     ViewGridState,
     DEFAULT_AGGREGATE_DISPLAY,
 } from '../custom/MJUserViewEntityExtended';
+import type { BaseEntityResult, EntityDeleteOptions } from '@memberjunction/core';
 import type {
+    MJUserViewEntity,
     MJUserViewEntity_IDisplayState as ViewDisplayState,
     MJUserViewEntity_ITimelineState as ViewTimelineState,
 } from '../generated/entity_subclasses';
@@ -451,6 +460,45 @@ describe('MJUserViewEntityExtended', () => {
 
     beforeEach(() => {
         view = createView();
+    });
+
+    describe('Delete', () => {
+        beforeEach(() => {
+            deleteUserView.mockReset();
+            view = createView({ IsSaved: true, UserID: 'user-1', ContextCurrentUser: { ID: 'user-1', Type: 'User' } });
+        });
+
+        it('waits for the delete before reporting success and clearing cached permissions', async () => {
+            let finish!: (deleted: boolean) => void;
+            deleteUserView.mockReturnValueOnce(new Promise<boolean>(resolve => { finish = resolve; }));
+            const options = { SkipEntityAIActions: true };
+            const onComplete = vi.fn();
+            const pending = view.Delete(options).then(onComplete);
+            await Promise.resolve();
+            expect(onComplete).not.toHaveBeenCalled();
+            expect(deleteUserView).toHaveBeenCalledWith(options);
+
+            // BaseEntity resets the record before a successful Delete resolves.
+            Object.assign(view, { IsSaved: false });
+            finish(true);
+            await pending;
+            expect(onComplete).toHaveBeenCalledWith(true);
+            expect(view.UserCanDelete).toBe(false);
+        });
+
+        it('reports a failed delete to the caller', async () => {
+            deleteUserView.mockResolvedValueOnce(false);
+            await expect(view.Delete()).resolves.toBe(false);
+        });
+
+        it('records a denial without calling the provider', async () => {
+            vi.spyOn(view, 'CheckPermissions').mockReturnValue(false);
+            await expect(view.Delete()).resolves.toBe(false);
+            expect(deleteUserView).not.toHaveBeenCalled();
+            expect(view.ResultHistory).toContainEqual(expect.objectContaining({
+                Success: false, Message: 'User does not have permission to delete this view',
+            }));
+        });
     });
 
     // ----------------------------------------------------------------
@@ -1486,6 +1534,35 @@ describe('MJUserViewEntityExtended', () => {
     // ViewEntityInfo getter
     // ----------------------------------------------------------------
     describe('ViewEntityInfo', () => {
+        it('uses the provider bound to each saved view without enumerating metadata', async () => {
+            const id = '8086A525-1F19-4CD3-8444-498AB760E601';
+            for (const name of ['First provider', 'Second provider']) {
+                const info = { ID: id, Name: name };
+                const EntityByID = vi.fn((key: string) => key.toUpperCase() === id ? info : undefined);
+                const provider = {
+                    EntityByID,
+                    get Entities(): never { throw new Error('Unexpected metadata scan'); }
+                };
+                const item = createView({ ProviderToUse: provider, EntityID: id.toLowerCase() });
+                expect(item.ViewEntityInfo).toBe(info);
+                expect(item.ViewEntityInfo).toBe(info);
+                expect(EntityByID).toHaveBeenCalledTimes(1);
+                expect(await item.LoadFromData({ EntityID: id })).toBe(true);
+                expect(await item.Load('saved-view')).toBe(true);
+                expect(EntityByID).toHaveBeenCalledTimes(3);
+                expect(item.ViewEntityInfo).toBe(info);
+                await expect(item.LoadFromData({ EntityID: 'missing' })).rejects.toThrow('Unable to find entity info for entity ID: missing');
+            }
+        });
+
+        it('falls back to case-insensitive search when there is no provider index', async () => {
+            const info = { ID: 'AbC', Name: 'Local entity' };
+            const item = createView({ ProviderToUse: { Entities: [info] } });
+            expect(await item.LoadFromData({ EntityID: 'aBc' })).toBe(true);
+            expect(item.ViewEntityInfo).toBe(info);
+            await expect(item.LoadFromData({ EntityID: 'no-match' })).rejects.toThrow('Unable to find entity info');
+        });
+
         it('should return null by default', () => {
             expect(view.ViewEntityInfo).toBeNull();
         });
@@ -1744,6 +1821,78 @@ describe('MJUserViewEntityExtended WhereClause regeneration', () => {
         await view.UpdateWhereClause(true);
         expect(view.GenerateCalls).toHaveLength(1);
     });
+
+    it('Save() regenerates unverified caller-supplied SmartFilterWhereClause and only trusts server-verified previews (F4)', async () => {
+        // 1. Unverified caller-supplied SQL on NEW record MUST trigger AI regeneration (fail-closed)
+        const unverifiedNew = makeSmartView({
+            isSaved: false,
+            smartEnabled: true,
+            prompt: 'also filter to Active',
+            existingSmartWhere: '1 = 1 /* forged */',
+        });
+        unverifiedNew.GeneratedWhereClause = "Status = 'Active'";
+        expect(await unverifiedNew.Save()).toBe(true);
+        expect(unverifiedNew.GenerateCalls).toEqual([{ prompt: 'also filter to Active' }]);
+        expect(unverifiedNew.WhereClause).toBe("Status = 'Active'");
+
+        // 2. Unverified caller-supplied SQL on EXISTING record MUST trigger AI regeneration
+        const unverifiedExisting = makeSmartView({
+            isSaved: true,
+            smartEnabled: true,
+            prompt: 'also filter to Active',
+            promptDirty: true,
+            existingSmartWhere: '1 = 1 /* forged */',
+        });
+        const unverifiedFields = (unverifiedExisting as unknown as { Fields: MockDirtyField[] }).Fields;
+        unverifiedFields.push({ Name: 'SmartFilterWhereClause', Dirty: true });
+        unverifiedExisting.GeneratedWhereClause = "Status = 'Active'";
+        expect(await unverifiedExisting.Save()).toBe(true);
+        expect(unverifiedExisting.GenerateCalls).toEqual([{ prompt: 'also filter to Active' }]);
+        expect(unverifiedExisting.WhereClause).toBe("Status = 'Active'");
+
+        // 3. Server-verified precomputed SmartFilterWhereClause preserves SQL without redundant AI call
+        const verifiedNew = makeSmartView({
+            isSaved: false,
+            smartEnabled: true,
+            prompt: 'also filter to Active',
+            existingSmartWhere: "(ExposeAsAction = 1) AND (Status = 'Active')",
+        });
+        Object.defineProperty(verifiedNew, 'CanTrustPrecomputedSmartFilterWhereClause', {
+            value: () => true,
+        });
+        expect(await verifiedNew.Save()).toBe(true);
+        expect(verifiedNew.GenerateCalls).toEqual([]);
+        expect(verifiedNew.WhereClause).toBe("(ExposeAsAction = 1) AND (Status = 'Active')");
+
+        const verifiedExisting = makeSmartView({
+            isSaved: true,
+            smartEnabled: true,
+            prompt: 'also filter to Active',
+            promptDirty: true,
+            existingSmartWhere: "(ExposeAsAction = 1) AND (Status = 'Active')",
+        });
+        const verifiedFields = (verifiedExisting as unknown as { Fields: MockDirtyField[] }).Fields;
+        verifiedFields.push({ Name: 'SmartFilterWhereClause', Dirty: true });
+        Object.defineProperty(verifiedExisting, 'CanTrustPrecomputedSmartFilterWhereClause', {
+            value: () => true,
+        });
+        expect(await verifiedExisting.Save()).toBe(true);
+        expect(verifiedExisting.GenerateCalls).toEqual([]);
+        expect(verifiedExisting.WhereClause).toBe("(ExposeAsAction = 1) AND (Status = 'Active')");
+    });
+
+    it('UpdateWhereClause() unconditionally clears SmartFilterWhereClause when SmartFilterEnabled is false (F4 2-step smuggling defense)', async () => {
+        // Step 1: unsaved record with SmartFilterEnabled=false, non-empty SmartFilterPrompt, and smuggled SmartFilterWhereClause
+        const disabledUnsaved = makeSmartView({
+            isSaved: false,
+            smartEnabled: false,
+            prompt: 'x',
+            existingSmartWhere: 'Salary > 100000',
+        });
+        await disabledUnsaved.UpdateWhereClause();
+        expect(disabledUnsaved.SmartFilterWhereClause).toBe('');
+        expect(disabledUnsaved.SmartFilterExplanation).toBe('');
+    });
 });
 
 describe('MJUserViewEntityExtended.Validate: Properties', () => {
@@ -1808,5 +1957,39 @@ describe('MJUserViewEntityExtended.GenerateWhereClauseFromFilterState FLS enforc
                 restrictedUser as never,
             ),
         ).toThrow(/Field 'Salary' does not exist on entity 'MJTestEntity' or you do not have access to it/);
+    });
+
+    it('returns the fail-closed 1 = 0 placeholder for runtime-compiled FilterState (related, list, and relative-date filters)', () => {
+        const entityInfo = makeMockEntityInfo([
+            { Name: 'ID', NeedsQuotes: true, TSType: 'String' },
+            { Name: 'CreatedAt', NeedsQuotes: true, TSType: 'Date' },
+        ]);
+
+        const runtimeStates = [
+            {
+                logic: 'and',
+                filters: [
+                    {
+                        related: { kind: 'reverse', relatedEntity: 'MJ: User Roles', joinField: 'UserID' },
+                        quantifier: 'any',
+                        where: { logic: 'and', filters: [] },
+                    },
+                ],
+            },
+            {
+                logic: 'and',
+                filters: [{ list: { listId: 'aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee' }, quantifier: 'any' }],
+            },
+            {
+                logic: 'and',
+                filters: [{ field: 'CreatedAt', operator: 'gte', value: { relative: 'last', amount: 30, unit: 'days' } }],
+            },
+        ];
+
+        for (const state of runtimeStates) {
+            expect(
+                MJUserViewEntityExtended.GenerateWhereClauseFromFilterState(JSON.stringify(state), entityInfo as never),
+            ).toBe('1 = 0');
+        }
     });
 });

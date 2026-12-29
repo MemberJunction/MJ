@@ -172,6 +172,8 @@ describe('ArtifactTypePluginViewerComponent DOM', () => {
       declarations: [ArtifactTypePluginViewerComponent, DummyPluginComponent],
       setup: (inst) => {
         inst.ArtifactTypeName = 'Markdown Document';
+        inst.readonly = false;
+        inst.IsHistoricalVersion = true;
         inst.artifactVersion = {
           ID: 'ver-1',
           ArtifactID: 'art-root',
@@ -188,7 +190,11 @@ describe('ArtifactTypePluginViewerComponent DOM', () => {
     expect(plugin.InjectedAncestors?.has('art-root')).toBe(true);
     expect(DummyPluginComponent.InstanceCount).toBe(1);
 
+    expect(plugin.IsHistoricalVersion).toBe(true);
+    expect(plugin.readonly).toBe(true);
+
     // Update version of the same artifact — must keep live instance instead of destroying it
+    f.componentInstance.IsHistoricalVersion = false;
     f.componentInstance.artifactVersion = {
       ID: 'ver-2',
       ArtifactID: 'art-root',
@@ -199,6 +205,8 @@ describe('ArtifactTypePluginViewerComponent DOM', () => {
     expect(DummyPluginComponent.InstanceCount).toBe(1);
     expect(DummyPluginComponent.DestroyCount).toBe(0);
     expect(text(f, '.dummy-plugin-version')).toContain('ver-2');
+    expect(plugin.IsHistoricalVersion).toBe(false);
+    expect(plugin.readonly).toBe(false);
   });
 
   it('resolves plugin via explicit [DriverClass] without Provider/ArtifactTypeName and forwards NW-1 & NW-6 bindings', async () => {

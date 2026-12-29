@@ -3,6 +3,20 @@
   width: 100%;
 }
 
+/* Composer-docked left-footer controls (agent + mode ghost pills, opposite right-side action icons) */
+.composer-footer-left {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  margin-right: auto;
+  min-width: 0;
+  flex-shrink: 1;
+}
+
+.composer-footer-left--with-status {
+  margin-right: 4px;
+}
+
 /* Plan Mode moved into the in-composer toolbar (message-input-box) as a toggle icon button
    next to the attachment/voice buttons — see .plan-mode-button-icon there. */
 

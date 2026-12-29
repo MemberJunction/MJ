@@ -1,11 +1,27 @@
-import { createHash } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import { Resolver, Query, Mutation, Arg, Ctx, ObjectType, Field, Int } from 'type-graphql';
 import { ActionEngineServer } from '@memberjunction/actions';
 import type { ChatMessage } from '@memberjunction/ai';
-import { AgentRunner, GovernedArtifactService } from '@memberjunction/ai-agents';
-import type { ExecuteAgentResult, MJAIAgentEntityExtended } from '@memberjunction/ai-core-plus';
+import {
+    AgentRunner,
+    GetArtifactLiveContentReaderHook,
+    GetArtifactLiveMutationHook,
+    GovernedArtifactService,
+    ResolvePresenceDomain
+} from '@memberjunction/ai-agents';
+import {
+    IsMediaArtifactTypeName,
+    NormalizeMediaSuggestion,
+    ParseMediaProjectContent,
+    type ArtifactSuggestionDomain,
+    type MediaKind,
+    type MediaProjectSpec,
+    type MediaSuggestionTargetKind,
+    type NormalizedMediaSuggestion
+} from '@memberjunction/artifacts-core';
+import type { ArtifactJsonValue, ExecuteAgentResult, MJAIAgentEntityExtended } from '@memberjunction/ai-core-plus';
 import { AIEngineBase } from '@memberjunction/ai-engine-base';
-import { IMetadataProvider, LogError, Metadata, RunView, UserInfo } from '@memberjunction/core';
+import { IMetadataProvider, IsUniqueViolation, LogError, Metadata, RunView, UserInfo } from '@memberjunction/core';
 import { UserCache } from '@memberjunction/generic-database-provider';
 import { EscapeSQLString, IsValidUUID, UUIDsEqual } from '@memberjunction/global';
 import {
@@ -20,6 +36,7 @@ import {
     MJArtifactTypeEntity,
     MJArtifactVersionEntity,
     MJConversationDetailEntity,
+    MJConversationDetailEntityExtended,
     MJScheduledJobEntity,
     ParseArtifactVersionConfiguration,
     ResolvedArtifactPermissions,
@@ -33,6 +50,8 @@ import { SchedulingEngineBase } from '@memberjunction/scheduling-engine-base';
 const MAX_FROZEN_SPEC_JSON_CHARS = 512 * 1024;
 const MAX_RESTORE_VERSION_CONFLICT_RETRIES = 3;
 import { ApiRoute } from '../apiRoot.js';
+import type { LiveDiagramBinding } from '@memberjunction/diagram-core';
+import { DiagramLiveDataService } from '../services/DiagramLiveDataService.js';
 import { configInfo } from '../config.js';
 import {
     ARTIFACT_COLLABORATION_WS_PATH,
@@ -855,13 +874,18 @@ export class DocumentCollaborationResolver extends ResolverBase {
             : '';
 
         let matchedAnchorMetadataRaw: string | null | undefined;
+        let matchedAnchorType: string | null | undefined;
         if (normalizedConversationId.length > 0) {
             const rv = RunView.FromMetadataProvider(provider);
-            const threadCheck = await rv.RunView<{ ID: string; AnchorMetadata?: string | null }>(
+            const threadCheck = await rv.RunView<{
+                ID: string;
+                AnchorType?: string | null;
+                AnchorMetadata?: string | null;
+            }>(
                 {
                     EntityName: 'MJ: Conversations',
                     ExtraFilter: `ID='${EscapeSQLString(normalizedConversationId)}' AND LinkedRecordID='${EscapeSQLString(normalizedArtifactId)}'${linkedEntityFilter} AND AnchorType IS NOT NULL`,
-                    Fields: ['ID', 'AnchorMetadata'],
+                    Fields: ['ID', 'AnchorType', 'AnchorMetadata'],
                     MaxRows: 1,
                     SkipTotalRowCount: true,
                     ResultType: 'simple'
@@ -880,6 +904,7 @@ export class DocumentCollaborationResolver extends ResolverBase {
                 };
             }
             matchedAnchorMetadataRaw = matchedThread.AnchorMetadata;
+            matchedAnchorType = matchedThread.AnchorType;
         }
 
         const resolvedAgent = await this.resolveAgentByHandle(normalizedHandle, user, provider);
@@ -1138,6 +1163,36 @@ export class DocumentCollaborationResolver extends ResolverBase {
                 };
             }
             const finalReply = replyBody || `Suggested revision for "${trimmedQuote || 'anchored block'}".`;
+            if (proposedReplacement && trimmedQuote && perms.CanEdit) {
+                const persistResult = await this.persistStructuredSuggestion(provider, user, {
+                    artifactId: normalizedArtifactId,
+                    currentContent,
+                    anchorQuote: trimmedQuote,
+                    proposedReplacement,
+                    rationale: finalReply,
+                    agentName: agent.Name ?? normalizedHandle,
+                    rawAnchorMetadata: matchedAnchorMetadataRaw,
+                    anchorType: matchedAnchorType
+                });
+                if (!persistResult.Persisted && persistResult.RejectedReason) {
+                    await this.persistAnchoredAgentReplyIfThreadExists(
+                        provider,
+                        user,
+                        normalizedArtifactId,
+                        trimmedQuote,
+                        agent.ID,
+                        finalReply,
+                        normalizedConversationId || undefined
+                    );
+                    return {
+                        Success: false,
+                        AgentHandle: normalizedHandle,
+                        AgentMode: normalizedMode,
+                        ReplyBody: finalReply,
+                        ErrorMessage: `Media suggestion rejected: ${persistResult.RejectedReason}`
+                    };
+                }
+            }
             await this.persistAnchoredAgentReplyIfThreadExists(
                 provider,
                 user,
@@ -1544,7 +1599,7 @@ export class DocumentCollaborationResolver extends ResolverBase {
                 return;
             }
 
-            const detail = await provider.GetEntityObject<MJConversationDetailEntity>(
+            const detail = await provider.GetEntityObject<MJConversationDetailEntityExtended>(
                 'MJ: Conversation Details',
                 user
             );
@@ -1555,6 +1610,8 @@ export class DocumentCollaborationResolver extends ResolverBase {
             detail.UserID = user.ID;
             detail.Message = replyMessage;
             detail.Status = 'Complete';
+            // Mark server-authored so the A19 conversation detail write gate accepts this AI reply row.
+            detail.MarkServerAuthoredReply?.();
             const saved = await detail.Save();
             if (!saved) {
                 LogError(
@@ -1570,6 +1627,877 @@ export class DocumentCollaborationResolver extends ResolverBase {
                 }`
             );
         }
+    }
+
+    private validateMediaSuggestionsBeforePersist(
+        provider: IMetadataProvider,
+        user: UserInfo,
+        artifactId: string,
+        currentContent: string,
+        recordId: string,
+        candidates: Array<Record<string, ArtifactJsonValue>>
+    ): { Allowed: boolean; AcceptedSuggestions: Array<Record<string, ArtifactJsonValue>>; RejectedReason?: string } {
+        const validation = ArtifactCollaborationServer.Instance.ValidateMediaSuggestionsForArtifact(
+            artifactId,
+            candidates,
+            {
+                fallbackContent: currentContent,
+                replace: true,
+                provider,
+                contextUser: user
+            }
+        );
+        const rejectedCurrent = validation.RejectedSuggestions.find((entry) => entry.SuggestionID === recordId);
+        if (rejectedCurrent) {
+            LogError(
+                `DocumentCollaborationResolver.persistStructuredSuggestion rejected invalid Media suggestion '${recordId}' for artifact '${artifactId}': ${rejectedCurrent.Reason}`
+            );
+            return { Allowed: false, AcceptedSuggestions: [], RejectedReason: rejectedCurrent.Reason };
+        }
+        if (validation.RejectedSuggestions.length > 0) {
+            LogError(
+                `DocumentCollaborationResolver.persistStructuredSuggestion dropped ${validation.RejectedSuggestions.length} invalid existing Media suggestion(s) on artifact '${artifactId}' before saving Configuration.`
+            );
+        }
+        const accepted = validation.AcceptedSuggestions.filter(
+            (item): item is Record<string, ArtifactJsonValue> =>
+                Boolean(item) && typeof item === 'object' && !Array.isArray(item)
+        );
+        return { Allowed: true, AcceptedSuggestions: accepted };
+    }
+
+    private async persistStructuredSuggestion(
+        provider: IMetadataProvider,
+        user: UserInfo,
+        params: {
+            artifactId: string;
+            currentContent: string;
+            anchorQuote: string;
+            proposedReplacement: string;
+            rationale: string;
+            agentName: string;
+            rawAnchorMetadata?: string | null;
+            anchorType?: string | null;
+        }
+    ): Promise<{ Persisted: boolean; RejectedReason?: string }> {
+        try {
+            const artifactTypeName = await this.lookupArtifactTypeName(provider, user, params.artifactId);
+            const parsedMediaSpec = ParseMediaProjectContent(params.currentContent);
+            const isMediaArtifact =
+                IsMediaArtifactTypeName(artifactTypeName) || parsedMediaSpec !== null;
+            const domain = this.resolveSuggestionDomainFromMetadata(
+                artifactTypeName,
+                params.rawAnchorMetadata,
+                isMediaArtifact,
+                params.anchorType
+            );
+            const parsedAnchor = this.parseSuggestionAnchorFields(params.rawAnchorMetadata, params.anchorType);
+            const record = this.buildStructuredSuggestionRecord(domain, user, {
+                ...params,
+                artifactTypeName,
+                parsedMediaSpec
+            });
+            if (domain === 'media') {
+                const targetCheck = this.validateMediaSuggestionTarget(record, parsedAnchor, parsedMediaSpec);
+                if (!targetCheck.Valid) {
+                    LogError(
+                        `DocumentCollaborationResolver.persistStructuredSuggestion rejected unresolvable Media suggestion for artifact '${params.artifactId}': ${targetCheck.Reason}`
+                    );
+                    return { Persisted: false, RejectedReason: targetCheck.Reason };
+                }
+            }
+            const existing = await this.loadExistingSuggestions(provider, user, params.artifactId);
+            let nextSuggestions: Array<Record<string, ArtifactJsonValue>> = [
+                ...existing.filter((item) => item.SuggestionID !== record.SuggestionID),
+                record
+            ];
+
+            if (isMediaArtifact) {
+                const recordId = typeof record.SuggestionID === 'string' ? record.SuggestionID : '';
+                const check = this.validateMediaSuggestionsBeforePersist(
+                    provider,
+                    user,
+                    params.artifactId,
+                    params.currentContent,
+                    recordId,
+                    nextSuggestions
+                );
+                if (!check.Allowed) {
+                    return { Persisted: false, RejectedReason: check.RejectedReason };
+                }
+                nextSuggestions = check.AcceptedSuggestions;
+            }
+
+            const savedVersion = await this.saveSuggestionsToLatestVersion(provider, user, params.artifactId, nextSuggestions);
+
+            const liveMutationHook = GetArtifactLiveMutationHook();
+            if (liveMutationHook) {
+                await liveMutationHook({
+                    artifactId: params.artifactId,
+                    alphaId: params.artifactId,
+                    versionId: savedVersion?.ID,
+                    versionNumber: savedVersion?.VersionNumber,
+                    previousContent: params.currentContent,
+                    updatedContent: params.currentContent,
+                    configurationPatch: { suggestions: nextSuggestions },
+                    tool: 'propose_suggestion',
+                    contextUser: user,
+                    agentName: params.agentName
+                });
+            }
+            return { Persisted: savedVersion !== null };
+        } catch (err) {
+            LogError(
+                `DocumentCollaborationResolver.persistStructuredSuggestion error for artifact '${params.artifactId}': ${
+                    err instanceof Error ? err.message : String(err)
+                }`
+            );
+            return { Persisted: false };
+        }
+    }
+
+    private pickAnchorString(...candidates: Array<unknown>): string | undefined {
+        for (const candidate of candidates) {
+            if (typeof candidate === 'string' && candidate.trim().length > 0) {
+                return candidate.trim();
+            }
+        }
+        return undefined;
+    }
+
+    private pickAnchorNonNegInt(...candidates: Array<unknown>): number | undefined {
+        for (const candidate of candidates) {
+            if (typeof candidate === 'number' && Number.isInteger(candidate) && candidate >= 0) {
+                return candidate;
+            }
+        }
+        return undefined;
+    }
+
+    private pickAnchorUnitNumber(...candidates: Array<unknown>): number | undefined {
+        for (const candidate of candidates) {
+            if (typeof candidate === 'number' && Number.isFinite(candidate) && candidate >= 0 && candidate <= 1) {
+                return candidate;
+            }
+        }
+        return undefined;
+    }
+
+    private parseRawAnchorJson(rawAnchorMetadata?: string | null): Record<string, unknown> {
+        if (!rawAnchorMetadata || !rawAnchorMetadata.trim()) {
+            return {};
+        }
+        try {
+            const parsed = JSON.parse(rawAnchorMetadata) as unknown;
+            if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+                return parsed as Record<string, unknown>;
+            }
+        } catch {
+            // Non-JSON metadata; rely on structured parser output only.
+        }
+        return {};
+    }
+
+    private parseSuggestionAnchorFields(
+        rawAnchorMetadata?: string | null,
+        anchorType?: string | null
+    ): {
+        Domain?: string;
+        AnchorType?: string;
+        BlockID?: string;
+        SheetID?: string;
+        Range?: string;
+        SlideID?: string;
+        RegionID?: string;
+        MediaKind?: MediaKind;
+        MediaTargetKind?: MediaSuggestionTargetKind;
+        BeatID?: string;
+        SlotKey?: string;
+        LineID?: string;
+        IterationID?: string;
+        VariantID?: string;
+        StartOffsetTicks?: number;
+        EndOffsetTicks?: number;
+        RegionX?: number;
+        RegionY?: number;
+        RegionWidth?: number;
+        RegionHeight?: number;
+    } {
+        const structured =
+            rawAnchorMetadata && rawAnchorMetadata.trim()
+                ? DocumentLiveBlockEngine.Instance.ParseArtifactCommentAnchor(rawAnchorMetadata)
+                : null;
+        const rawJson = this.parseRawAnchorJson(rawAnchorMetadata);
+        const rawMediaKind = this.pickAnchorString(rawJson['MediaKind'], rawJson['mediaKind']);
+        const mediaKind: MediaKind | undefined =
+            rawMediaKind === 'image' || rawMediaKind === 'video' || rawMediaKind === 'audio'
+                ? rawMediaKind
+                : undefined;
+        const rawTargetKind = this.pickAnchorString(rawJson['MediaTargetKind'], rawJson['mediaTargetKind']);
+        const mediaTargetKind: MediaSuggestionTargetKind | undefined =
+            rawTargetKind === 'beat-slot' || rawTargetKind === 'narration-line' || rawTargetKind === 'image-prompt'
+                ? rawTargetKind
+                : undefined;
+
+        return {
+            Domain: this.pickAnchorString(rawJson['Domain'], rawJson['domain']),
+            AnchorType: this.pickAnchorString(rawJson['AnchorType'], rawJson['anchorType'], anchorType ?? undefined),
+            BlockID: this.pickAnchorString(structured?.BlockID, rawJson['BlockID'], rawJson['blockId']),
+            SheetID: this.pickAnchorString(structured?.SheetID, rawJson['SheetID'], rawJson['sheetId']),
+            Range: this.pickAnchorString(structured?.Range, rawJson['Range'], rawJson['range']),
+            SlideID: this.pickAnchorString(structured?.SlideID, rawJson['SlideID'], rawJson['slideId']),
+            RegionID: this.pickAnchorString(structured?.RegionID, rawJson['RegionID'], rawJson['regionId']),
+            MediaKind: mediaKind,
+            MediaTargetKind: mediaTargetKind,
+            BeatID: this.pickAnchorString(rawJson['BeatID'], rawJson['beatId']),
+            SlotKey: this.pickAnchorString(rawJson['SlotKey'], rawJson['slotKey']),
+            LineID: this.pickAnchorString(rawJson['LineID'], rawJson['lineId']),
+            IterationID: this.pickAnchorString(rawJson['IterationID'], rawJson['iterationId']),
+            VariantID: this.pickAnchorString(rawJson['VariantID'], rawJson['variantId']),
+            StartOffsetTicks: this.pickAnchorNonNegInt(rawJson['StartOffsetTicks'], rawJson['startOffsetTicks']),
+            EndOffsetTicks: this.pickAnchorNonNegInt(rawJson['EndOffsetTicks'], rawJson['endOffsetTicks']),
+            RegionX: this.pickAnchorUnitNumber(rawJson['RegionX'], rawJson['regionX'], rawJson['X'], rawJson['x']),
+            RegionY: this.pickAnchorUnitNumber(rawJson['RegionY'], rawJson['regionY'], rawJson['Y'], rawJson['y']),
+            RegionWidth: this.pickAnchorUnitNumber(
+                rawJson['RegionWidth'],
+                rawJson['regionWidth'],
+                rawJson['Width'],
+                rawJson['width']
+            ),
+            RegionHeight: this.pickAnchorUnitNumber(
+                rawJson['RegionHeight'],
+                rawJson['regionHeight'],
+                rawJson['Height'],
+                rawJson['height']
+            )
+        };
+    }
+
+    private hasMediaAnchorFields(
+        parsed: ReturnType<DocumentCollaborationResolver['parseSuggestionAnchorFields']>
+    ): boolean {
+        return Boolean(
+            parsed.Domain?.toLowerCase() === 'media' ||
+            parsed.AnchorType === 'TimelineRange' ||
+            parsed.AnchorType === 'ImageRegion' ||
+            parsed.MediaKind ||
+            parsed.MediaTargetKind ||
+            parsed.BeatID ||
+            parsed.SlotKey ||
+            parsed.LineID ||
+            parsed.IterationID ||
+            parsed.VariantID
+        );
+    }
+
+    private async lookupArtifactTypeName(
+        provider: IMetadataProvider,
+        user: UserInfo,
+        artifactId: string
+    ): Promise<string | undefined> {
+        try {
+            const rv = RunView.FromMetadataProvider(provider);
+            const artRes = await rv.RunView<{ Type?: string | null }>(
+                {
+                    EntityName: 'MJ: Artifacts',
+                    ExtraFilter: `ID='${EscapeSQLString(artifactId)}'`,
+                    Fields: ['ID', 'Type'],
+                    MaxRows: 1,
+                    SkipTotalRowCount: true,
+                    ResultType: 'simple'
+                },
+                user
+            );
+            const rawType = artRes.Results?.[0]?.Type;
+            return typeof rawType === 'string' && rawType.trim().length > 0 ? rawType.trim() : undefined;
+        } catch {
+            return undefined;
+        }
+    }
+
+    private resolveSuggestionDomainFromMetadata(
+        artifactTypeName?: string,
+        rawAnchorMetadata?: string | null,
+        isMediaArtifact?: boolean,
+        anchorType?: string | null
+    ): ArtifactSuggestionDomain {
+        const parsedAnchor = this.parseSuggestionAnchorFields(rawAnchorMetadata, anchorType);
+        if (this.hasMediaAnchorFields(parsedAnchor)) {
+            return 'media';
+        }
+        if (parsedAnchor.SheetID || parsedAnchor.Range) {
+            return 'spreadsheet';
+        }
+        if (parsedAnchor.SlideID || parsedAnchor.RegionID) {
+            return 'slides';
+        }
+        if (isMediaArtifact || IsMediaArtifactTypeName(artifactTypeName)) {
+            return 'media';
+        }
+        if (parsedAnchor.BlockID) {
+            return 'document';
+        }
+        const resolved = ResolvePresenceDomain(artifactTypeName);
+        if (resolved === 'spreadsheet' || resolved === 'slides' || resolved === 'document') {
+            return resolved;
+        }
+        return 'document';
+    }
+
+    private resolveMediaKindForSuggestion(
+        parsedAnchor: ReturnType<DocumentCollaborationResolver['parseSuggestionAnchorFields']>,
+        artifactTypeName?: string,
+        parsedMediaSpec?: MediaProjectSpec | null
+    ): MediaKind | undefined {
+        if (parsedAnchor.MediaKind) {
+            return parsedAnchor.MediaKind;
+        }
+        if (parsedMediaSpec) {
+            return parsedMediaSpec.MediaKind;
+        }
+        const normalizedType = (artifactTypeName ?? '').trim().toLowerCase();
+        if (normalizedType === 'image production') return 'image';
+        if (normalizedType === 'video production') return 'video';
+        if (normalizedType === 'audio production') return 'audio';
+        if (parsedAnchor.IterationID || parsedAnchor.VariantID || parsedAnchor.AnchorType === 'ImageRegion') {
+            return 'image';
+        }
+        if (parsedAnchor.SlotKey) {
+            return 'video';
+        }
+        return undefined;
+    }
+
+    private isMediaRecordActive(deletedAt: string | null | undefined): boolean {
+        return deletedAt === undefined || deletedAt === null || deletedAt.trim().length === 0;
+    }
+
+    private resolveFallbackLineIdForBeat(
+        parsedMediaSpec: MediaProjectSpec | null | undefined,
+        beatId: string,
+        anchorQuote: string
+    ): string | undefined {
+        if (!parsedMediaSpec || parsedMediaSpec.MediaKind === 'image') {
+            return undefined;
+        }
+        const timeline = parsedMediaSpec.MediaKind === 'audio' ? parsedMediaSpec.Audio : parsedMediaSpec.Video;
+        const beat = timeline.BeatsById[beatId];
+        if (!beat || !this.isMediaRecordActive(beat.DeletedAt)) {
+            return undefined;
+        }
+        const activeLineIds = Object.values(timeline.LineMetaById)
+            .filter((meta) => this.isMediaRecordActive(meta.DeletedAt) && meta.BeatID === beatId)
+            .map((meta) => meta.LineID);
+        if (activeLineIds.length === 0) {
+            return undefined;
+        }
+        const quote = anchorQuote.trim();
+        if (quote.length > 0) {
+            const exactMatches = activeLineIds.filter((id) => (timeline.NarrationLinesById[id] ?? '').trim() === quote);
+            if (exactMatches.length === 1) {
+                return exactMatches[0];
+            }
+            const substringMatches = activeLineIds.filter((id) => (timeline.NarrationLinesById[id] ?? '').includes(quote));
+            if (substringMatches.length === 1) {
+                return substringMatches[0];
+            }
+        }
+        return activeLineIds.length === 1 ? activeLineIds[0] : undefined;
+    }
+
+    private validateNarrationLineTarget(
+        normalized: NormalizedMediaSuggestion,
+        spec: MediaProjectSpec
+    ): { Valid: boolean; Reason?: string } {
+        if (spec.MediaKind === 'image') {
+            return {
+                Valid: false,
+                Reason: 'Cannot save Media suggestion: narration-line targets are not valid on an Image Production artifact.'
+            };
+        }
+        const lineId = normalized.LineID;
+        if (!lineId) {
+            return {
+                Valid: false,
+                Reason: 'Cannot save Media suggestion: narration-line target requires a LineID.'
+            };
+        }
+        const timeline = spec.MediaKind === 'audio' ? spec.Audio : spec.Video;
+        const lineMeta = timeline.LineMetaById[lineId];
+        if (!lineMeta) {
+            return {
+                Valid: false,
+                Reason: `Cannot save Media suggestion: narration line "${lineId}" does not exist.`
+            };
+        }
+        if (!this.isMediaRecordActive(lineMeta.DeletedAt)) {
+            return {
+                Valid: false,
+                Reason: `Cannot save Media suggestion: narration line "${lineId}" has been deleted.`
+            };
+        }
+        const owningBeat = timeline.BeatsById[lineMeta.BeatID];
+        if (!owningBeat) {
+            return {
+                Valid: false,
+                Reason: `Cannot save Media suggestion: owning beat "${lineMeta.BeatID}" for narration line "${lineId}" does not exist.`
+            };
+        }
+        if (!this.isMediaRecordActive(owningBeat.DeletedAt)) {
+            return {
+                Valid: false,
+                Reason: `Cannot save Media suggestion: owning beat "${lineMeta.BeatID}" for narration line "${lineId}" has been deleted.`
+            };
+        }
+        return { Valid: true };
+    }
+
+    private validateBeatSlotTarget(
+        normalized: NormalizedMediaSuggestion,
+        spec: MediaProjectSpec
+    ): { Valid: boolean; Reason?: string } {
+        if (spec.MediaKind === 'image') {
+            return {
+                Valid: false,
+                Reason: 'Cannot save Media suggestion: beat-slot targets are not valid on an Image Production artifact.'
+            };
+        }
+        const beatId = normalized.BeatID;
+        if (!beatId) {
+            return {
+                Valid: false,
+                Reason: 'Cannot save Media suggestion: beat-slot target requires a BeatID.'
+            };
+        }
+        const timeline = spec.MediaKind === 'audio' ? spec.Audio : spec.Video;
+        const beat = timeline.BeatsById[beatId];
+        if (!beat) {
+            return {
+                Valid: false,
+                Reason: `Cannot save Media suggestion: beat "${beatId}" does not exist.`
+            };
+        }
+        if (!this.isMediaRecordActive(beat.DeletedAt)) {
+            return {
+                Valid: false,
+                Reason: `Cannot save Media suggestion: beat "${beatId}" has been deleted.`
+            };
+        }
+        return { Valid: true };
+    }
+
+    private validateImagePromptTarget(
+        normalized: NormalizedMediaSuggestion,
+        spec: MediaProjectSpec
+    ): { Valid: boolean; Reason?: string } {
+        if (spec.MediaKind !== 'image') {
+            return {
+                Valid: false,
+                Reason: `Cannot save Media suggestion: image-prompt targets are not valid on a "${spec.MediaKind}" Media artifact.`
+            };
+        }
+        if (normalized.VariantID) {
+            const variant = spec.Image.VariantsById[normalized.VariantID];
+            if (!variant) {
+                return {
+                    Valid: false,
+                    Reason: `Cannot save Media suggestion: image variant "${normalized.VariantID}" does not exist.`
+                };
+            }
+            if (!this.isMediaRecordActive(variant.DeletedAt)) {
+                return {
+                    Valid: false,
+                    Reason: `Cannot save Media suggestion: image variant "${normalized.VariantID}" has been deleted.`
+                };
+            }
+            const owningIteration = spec.Image.IterationsById[variant.IterationID];
+            if (!owningIteration) {
+                return {
+                    Valid: false,
+                    Reason: `Cannot save Media suggestion: owning iteration "${variant.IterationID}" for image variant "${normalized.VariantID}" does not exist.`
+                };
+            }
+            if (!this.isMediaRecordActive(owningIteration.DeletedAt)) {
+                return {
+                    Valid: false,
+                    Reason: `Cannot save Media suggestion: owning iteration "${variant.IterationID}" for image variant "${normalized.VariantID}" has been deleted.`
+                };
+            }
+        }
+        if (normalized.IterationID) {
+            const iteration = spec.Image.IterationsById[normalized.IterationID];
+            if (!iteration) {
+                return {
+                    Valid: false,
+                    Reason: `Cannot save Media suggestion: image iteration "${normalized.IterationID}" does not exist.`
+                };
+            }
+            if (!this.isMediaRecordActive(iteration.DeletedAt)) {
+                return {
+                    Valid: false,
+                    Reason: `Cannot save Media suggestion: image iteration "${normalized.IterationID}" has been deleted.`
+                };
+            }
+        }
+        return { Valid: true };
+    }
+
+    private validateResolvedMediaSuggestionAgainstSpec(
+        normalized: NormalizedMediaSuggestion,
+        spec: MediaProjectSpec
+    ): { Valid: boolean; Reason?: string } {
+        if (normalized.TargetKind === 'narration-line') {
+            return this.validateNarrationLineTarget(normalized, spec);
+        }
+        if (normalized.TargetKind === 'beat-slot') {
+            return this.validateBeatSlotTarget(normalized, spec);
+        }
+        return this.validateImagePromptTarget(normalized, spec);
+    }
+
+    private describeUnresolvableMediaBeatTarget(
+        beatId: string,
+        parsedMediaSpec: MediaProjectSpec | null
+    ): string {
+        if (parsedMediaSpec && parsedMediaSpec.MediaKind !== 'image') {
+            const timeline = parsedMediaSpec.MediaKind === 'audio' ? parsedMediaSpec.Audio : parsedMediaSpec.Video;
+            const beat = timeline.BeatsById[beatId];
+            if (!beat) {
+                return `Cannot save Media suggestion: beat "${beatId}" does not exist.`;
+            }
+            if (!this.isMediaRecordActive(beat.DeletedAt)) {
+                return `Cannot save Media suggestion: beat "${beatId}" has been deleted.`;
+            }
+            const activeLineCount = Object.values(timeline.LineMetaById).filter(
+                (meta) => this.isMediaRecordActive(meta.DeletedAt) && meta.BeatID === beatId
+            ).length;
+            if (activeLineCount === 0) {
+                return `Cannot save Media suggestion for beat "${beatId}": beat has no active narration lines and no SlotKey was specified. Specify an explicit LineID or SlotKey.`;
+            }
+            if (activeLineCount > 1) {
+                return `Cannot save Media suggestion for beat "${beatId}": beat has ${activeLineCount} active narration lines and none uniquely matched the anchored quote. Specify an explicit LineID or SlotKey.`;
+            }
+        }
+        return `Cannot save Media suggestion for beat "${beatId}": unable to resolve a target narration line or beat slot. Specify an explicit LineID or SlotKey.`;
+    }
+
+    private validateMediaSuggestionTarget(
+        suggestionPayload: Record<string, ArtifactJsonValue>,
+        parsedAnchor: ReturnType<DocumentCollaborationResolver['parseSuggestionAnchorFields']>,
+        parsedMediaSpec: MediaProjectSpec | null
+    ): { Valid: boolean; Reason?: string } {
+        const normalized = NormalizeMediaSuggestion(JSON.stringify(suggestionPayload));
+        if (normalized !== null) {
+            return parsedMediaSpec
+                ? this.validateResolvedMediaSuggestionAgainstSpec(normalized, parsedMediaSpec)
+                : { Valid: true };
+        }
+        const beatId = parsedAnchor.BeatID;
+        if (beatId && !parsedAnchor.SlotKey && !parsedAnchor.LineID) {
+            return {
+                Valid: false,
+                Reason: this.describeUnresolvableMediaBeatTarget(beatId, parsedMediaSpec)
+            };
+        }
+        return {
+            Valid: false,
+            Reason: 'Cannot save Media suggestion: unable to resolve a valid Suggesting View target (beat-slot, narration-line, or image-prompt). Specify a BeatID with SlotKey, a LineID, an IterationID, or a VariantID.'
+        };
+    }
+
+    private applyMediaFieldsToSuggestionRecord(
+        record: Record<string, ArtifactJsonValue>,
+        anchor: Record<string, ArtifactJsonValue>,
+        parsedAnchor: ReturnType<DocumentCollaborationResolver['parseSuggestionAnchorFields']>,
+        user: UserInfo,
+        params: {
+            anchorQuote: string;
+            proposedReplacement: string;
+            artifactTypeName?: string;
+            parsedMediaSpec?: MediaProjectSpec | null;
+        }
+    ): void {
+        const mediaKind = this.resolveMediaKindForSuggestion(
+            parsedAnchor,
+            params.artifactTypeName,
+            params.parsedMediaSpec
+        );
+        const beatId = parsedAnchor.BeatID;
+        const slotKey = parsedAnchor.SlotKey;
+        const lineId =
+            parsedAnchor.LineID ??
+            (beatId && !slotKey
+                ? this.resolveFallbackLineIdForBeat(params.parsedMediaSpec, beatId, params.anchorQuote)
+                : undefined);
+        const variantId = parsedAnchor.VariantID;
+        const variantIterationId =
+            variantId && params.parsedMediaSpec?.MediaKind === 'image'
+                ? params.parsedMediaSpec.Image.VariantsById[variantId]?.IterationID
+                : undefined;
+        const iterationId = parsedAnchor.IterationID ?? variantIterationId;
+        const targetKind: MediaSuggestionTargetKind | undefined =
+            parsedAnchor.MediaTargetKind ??
+            (beatId && slotKey
+                ? 'beat-slot'
+                : lineId
+                  ? 'narration-line'
+                  : iterationId || variantId
+                    ? 'image-prompt'
+                    : undefined);
+
+        if (mediaKind) {
+            anchor['mediaKind'] = mediaKind;
+            record['MediaKind'] = mediaKind;
+        }
+        if (targetKind) {
+            anchor['mediaTargetKind'] = targetKind;
+            record['MediaTargetKind'] = targetKind;
+        }
+        if (beatId) {
+            anchor['beatId'] = beatId;
+            record['BeatID'] = beatId;
+        }
+        if (slotKey) {
+            anchor['slotKey'] = slotKey;
+            record['SlotKey'] = slotKey;
+        }
+        if (lineId) {
+            anchor['lineId'] = lineId;
+            record['LineID'] = lineId;
+        }
+        if (iterationId) {
+            anchor['iterationId'] = iterationId;
+            record['IterationID'] = iterationId;
+        }
+        if (variantId) {
+            anchor['variantId'] = variantId;
+            record['VariantID'] = variantId;
+        }
+        this.applyMediaBoundsToAnchor(anchor, parsedAnchor);
+        record['AuthorID'] = user.ID;
+        record['IsAgent'] = true;
+        record['OriginalValue'] = params.anchorQuote;
+        record['ProposedValue'] = params.proposedReplacement;
+    }
+
+    private applyMediaBoundsToAnchor(
+        anchor: Record<string, ArtifactJsonValue>,
+        parsedAnchor: ReturnType<DocumentCollaborationResolver['parseSuggestionAnchorFields']>
+    ): void {
+        const { StartOffsetTicks, EndOffsetTicks, RegionX, RegionY, RegionWidth, RegionHeight } = parsedAnchor;
+        const validTickOrder =
+            StartOffsetTicks === undefined ||
+            EndOffsetTicks === undefined ||
+            EndOffsetTicks >= StartOffsetTicks;
+        if (validTickOrder) {
+            if (StartOffsetTicks !== undefined) {
+                anchor['startOffsetTicks'] = StartOffsetTicks;
+            }
+            if (EndOffsetTicks !== undefined) {
+                anchor['endOffsetTicks'] = EndOffsetTicks;
+            }
+        }
+        if (RegionX !== undefined) {
+            anchor['regionX'] = RegionX;
+        }
+        if (RegionY !== undefined) {
+            anchor['regionY'] = RegionY;
+        }
+        if (RegionWidth !== undefined && (RegionX === undefined || RegionX + RegionWidth <= 1)) {
+            anchor['regionWidth'] = RegionWidth;
+        }
+        if (RegionHeight !== undefined && (RegionY === undefined || RegionY + RegionHeight <= 1)) {
+            anchor['regionHeight'] = RegionHeight;
+        }
+    }
+
+    private buildStructuredSuggestionRecord(
+        domain: ArtifactSuggestionDomain,
+        user: UserInfo,
+        params: {
+            artifactId: string;
+            anchorQuote: string;
+            proposedReplacement: string;
+            rationale: string;
+            agentName: string;
+            rawAnchorMetadata?: string | null;
+            anchorType?: string | null;
+            artifactTypeName?: string;
+            parsedMediaSpec?: MediaProjectSpec | null;
+        }
+    ): Record<string, ArtifactJsonValue> {
+        const parsedAnchor = this.parseSuggestionAnchorFields(params.rawAnchorMetadata, params.anchorType);
+        const blockId = parsedAnchor.BlockID;
+        const sheetId = parsedAnchor.SheetID;
+        const range = parsedAnchor.Range;
+        const slideId = parsedAnchor.SlideID;
+        const regionId = parsedAnchor.RegionID;
+
+        const anchor: Record<string, ArtifactJsonValue> = {
+            domain,
+            quote: params.anchorQuote
+        };
+        if (blockId) {
+            anchor['blockId'] = blockId;
+        }
+        if (sheetId) {
+            anchor['sheetId'] = sheetId;
+        }
+        if (range) {
+            anchor['range'] = range;
+        }
+        if (slideId) {
+            anchor['slideId'] = slideId;
+        }
+        if (regionId) {
+            anchor['regionId'] = regionId;
+        }
+
+        const record: Record<string, ArtifactJsonValue> = {
+            SuggestionID: randomUUID(),
+            Domain: domain,
+            ArtifactID: params.artifactId,
+            Anchor: anchor,
+            OriginalSlice: params.anchorQuote,
+            ProposedReplacement: params.proposedReplacement,
+            Rationale: params.rationale,
+            AuthorName: params.agentName,
+            AuthorUserID: user.ID,
+            CreatedAt: new Date().toISOString(),
+            Status: 'Pending'
+        };
+        if (domain === 'media') {
+            this.applyMediaFieldsToSuggestionRecord(record, anchor, parsedAnchor, user, params);
+        } else if (domain === 'document') {
+            if (blockId) {
+                record['BlockID'] = blockId;
+            }
+            record['OriginalMarkdown'] = params.anchorQuote;
+            record['ProposedMarkdown'] = params.proposedReplacement;
+        } else if (domain === 'spreadsheet') {
+            if (sheetId) {
+                record['SheetID'] = sheetId;
+            }
+            if (range) {
+                record['Range'] = range;
+            }
+            record['ProposedValue'] = params.proposedReplacement;
+            record['CurrentDisplayValue'] = params.anchorQuote;
+            record['IsAgent'] = true;
+        } else if (domain === 'slides') {
+            if (slideId) {
+                record['SlideID'] = slideId;
+            }
+            if (regionId) {
+                record['RegionID'] = regionId;
+            }
+            record['OriginalText'] = params.anchorQuote;
+            record['SuggestedText'] = params.proposedReplacement;
+        }
+        return record;
+    }
+
+    private async loadExistingSuggestions(
+        provider: IMetadataProvider,
+        user: UserInfo,
+        artifactId: string
+    ): Promise<Array<Record<string, ArtifactJsonValue> & { SuggestionID?: string }>> {
+        const liveReader = GetArtifactLiveContentReaderHook();
+        if (liveReader) {
+            const snapshot = await liveReader(artifactId, user);
+            if (snapshot && Array.isArray(snapshot.Suggestions) && snapshot.Suggestions.length > 0) {
+                return snapshot.Suggestions.filter(
+                    (entry): entry is Record<string, ArtifactJsonValue> & { SuggestionID?: string } =>
+                        Boolean(entry) && typeof entry === 'object' && !Array.isArray(entry)
+                );
+            }
+            if (snapshot?.Configuration) {
+                return this.parseSuggestionArrayFromConfig(snapshot.Configuration);
+            }
+        }
+        const rv = RunView.FromMetadataProvider(provider);
+        const verRes = await rv.RunView<{ Configuration?: string | null }>(
+            {
+                EntityName: 'MJ: Artifact Versions',
+                ExtraFilter: `ArtifactID='${EscapeSQLString(artifactId)}'`,
+                OrderBy: 'VersionNumber DESC',
+                Fields: ['ID', 'Configuration'],
+                MaxRows: 1,
+                SkipTotalRowCount: true,
+                ResultType: 'simple'
+            },
+            user
+        );
+        return this.parseSuggestionArrayFromConfig(verRes.Results?.[0]?.Configuration);
+    }
+
+    private parseSuggestionArrayFromConfig(
+        configRaw: string | null | undefined
+    ): Array<Record<string, ArtifactJsonValue> & { SuggestionID?: string }> {
+        if (!configRaw || typeof configRaw !== 'string' || !configRaw.trim()) {
+            return [];
+        }
+        try {
+            const parsed = JSON.parse(configRaw) as { suggestions?: ArtifactJsonValue };
+            if (!Array.isArray(parsed?.suggestions)) {
+                return [];
+            }
+            return parsed.suggestions.filter(
+                (entry): entry is Record<string, ArtifactJsonValue> & { SuggestionID?: string } =>
+                    Boolean(entry) && typeof entry === 'object' && !Array.isArray(entry)
+            );
+        } catch {
+            return [];
+        }
+    }
+
+    private async saveSuggestionsToLatestVersion(
+        provider: IMetadataProvider,
+        user: UserInfo,
+        artifactId: string,
+        suggestions: Array<Record<string, ArtifactJsonValue>>
+    ): Promise<{ ID: string; VersionNumber: number } | null> {
+        const rv = RunView.FromMetadataProvider(provider);
+        const verRes = await rv.RunView<MJArtifactVersionEntity>(
+            {
+                EntityName: 'MJ: Artifact Versions',
+                ExtraFilter: `ArtifactID='${EscapeSQLString(artifactId)}'`,
+                OrderBy: 'VersionNumber DESC',
+                MaxRows: 1,
+                ResultType: 'entity_object'
+            },
+            user
+        );
+        const latestVersion = verRes.Success ? verRes.Results?.[0] : undefined;
+        if (!latestVersion) {
+            return null;
+        }
+        let baseConfig: Record<string, ArtifactJsonValue> = {};
+        if (latestVersion.Configuration && latestVersion.Configuration.trim().length > 0) {
+            try {
+                const parsed = JSON.parse(latestVersion.Configuration) as Record<string, ArtifactJsonValue>;
+                if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+                    baseConfig = { ...parsed };
+                }
+            } catch {
+                baseConfig = {};
+            }
+        }
+        baseConfig['suggestions'] = suggestions;
+        latestVersion.Configuration = JSON.stringify(baseConfig);
+        const saved = await latestVersion.Save();
+        if (!saved) {
+            LogError(
+                `DocumentCollaborationResolver.saveSuggestionsToLatestVersion failed for artifact '${artifactId}': ${
+                    latestVersion.LatestResult?.CompleteMessage ?? 'Save() returned false'
+                }`
+            );
+            return null;
+        }
+        return {
+            ID: latestVersion.ID,
+            VersionNumber: latestVersion.VersionNumber
+        };
     }
 
     /**
@@ -1853,8 +2781,12 @@ export class DocumentCollaborationResolver extends ResolverBase {
             }
             const errMsg = candidateVer.LatestResult?.CompleteMessage || 'Failed to save restored artifact version.';
             lastErrorMessage = errMsg;
+            // A concurrent save that took this version number is a unique violation, reported in
+            // the result's typed ConstraintViolation (its message is a caller-facing sentence, not
+            // the driver's text). The text match covers refusals from validation code, whose wording
+            // it was written for.
             const looksLikeVersionConflict =
-                /duplicate|unique|conflict|2601|2627|23505|versionnumber/i.test(errMsg);
+                IsUniqueViolation(candidateVer.LatestResult) || /duplicate|unique|conflict|versionnumber/i.test(errMsg);
             if (!looksLikeVersionConflict) {
                 break;
             }
@@ -2434,6 +3366,118 @@ export class DocumentCollaborationResolver extends ResolverBase {
         }
         return { Success: true, Deleted: true };
     }
+
+    /**
+     * Viewer-scoped live data projection for Feature B (`LiveDiagramBinding`).
+     * Enforces caller RLS + FLS via `DiagramLiveDataService`; sharing a diagram artifact
+     * NEVER elevates read access on bound source entities.
+     */
+    @Query(() => ResolveDiagramLiveBindingOutput)
+    async ResolveDiagramLiveBinding(
+        @Arg('BindingJson', () => String) bindingJson: string,
+        @Arg('ArtifactID', () => String, { nullable: true }) artifactId: string | undefined,
+        @Ctx() context: AppContext
+    ): Promise<ResolveDiagramLiveBindingOutput> {
+        const user = context.userPayload?.userRecord;
+        if (!user) {
+            return {
+                Success: false,
+                Status: 'error',
+                ErrorMessage: 'Authentication required to resolve live diagram bindings.'
+            };
+        }
+        const provider = this.resolveProvider(context);
+        if (artifactId && artifactId.trim().length > 0) {
+            const perms = await ArtifactPermissionEngine.Instance.ResolvePermissions(
+                provider,
+                artifactId.trim(),
+                user
+            );
+            if (!perms.CanRead) {
+                return {
+                    Success: false,
+                    Status: 'restricted',
+                    ErrorMessage: 'Permission denied on diagram artifact.'
+                };
+            }
+        }
+        let parsedBinding: LiveDiagramBinding;
+        try {
+            parsedBinding = JSON.parse(bindingJson) as LiveDiagramBinding;
+        } catch {
+            return {
+                Success: false,
+                Status: 'error',
+                ErrorMessage: 'Invalid BindingJson payload.'
+            };
+        }
+        const result = await DiagramLiveDataService.Instance.ResolveLiveBinding(
+            provider,
+            user,
+            parsedBinding
+        );
+        return {
+            Success: result.Status !== 'error',
+            Status: result.Status,
+            FrameJson: JSON.stringify(result),
+            ErrorMessage: result.ErrorMessage
+        };
+    }
+
+    /**
+     * Viewer-scoped authorized ERD schema metadata snapshot for Feature A (`+ Add from Schema / Entities`
+     * and non-blocking Schema Drift checks). Excludes entities without `CanRead` and fields in `GetDeniedReadFields`.
+     */
+    @Query(() => ResolveDiagramErdMetadataOutput)
+    async ResolveDiagramErdMetadata(
+        @Arg('EntityIDs', () => [String], { nullable: true }) entityIds: string[] | undefined,
+        @Ctx() context: AppContext
+    ): Promise<ResolveDiagramErdMetadataOutput> {
+        const user = context.userPayload?.userRecord;
+        if (!user) {
+            return {
+                Success: false,
+                ErrorMessage: 'Authentication required to resolve ERD schema metadata.'
+            };
+        }
+        const provider = this.resolveProvider(context);
+        const snapshot = DiagramLiveDataService.Instance.ResolveErdMetadataSnapshot(
+            provider,
+            user,
+            entityIds
+        );
+        return {
+            Success: true,
+            SnapshotJson: JSON.stringify(snapshot)
+        };
+    }
+}
+
+@ObjectType()
+export class ResolveDiagramLiveBindingOutput {
+    @Field(() => Boolean)
+    public Success!: boolean;
+
+    @Field(() => String)
+    public Status!: string;
+
+    @Field(() => String, { nullable: true })
+    public FrameJson?: string;
+
+    @Field(() => String, { nullable: true })
+    public ErrorMessage?: string;
+}
+
+@ObjectType()
+export class ResolveDiagramErdMetadataOutput {
+    @Field(() => Boolean)
+    public Success!: boolean;
+
+    @Field(() => String, { nullable: true })
+    public SnapshotJson?: string;
+
+    @Field(() => String, { nullable: true })
+    public ErrorMessage?: string;
 }
 
 @ObjectType()

@@ -10,7 +10,13 @@ import { provideRouter, Router } from '@angular/router';
 import { RouterTestingHarness } from '@angular/router/testing';
 import { ApplicationManager, BaseApplication } from '@memberjunction/ng-base-application';
 import type { NavItem } from '@memberjunction/ng-base-application';
-import { CHAT_COLLECTIONS_ROUTE, CHAT_TASKS_ROUTE, DATA_EXPLORER_DASHBOARDS_ROUTE } from './moved-nav-item-redirect';
+import {
+  CHAT_COLLECTIONS_ROUTE,
+  CHAT_TASKS_ROUTE,
+  DATA_EXPLORER_DASHBOARDS_ROUTE,
+  MOVED_NAV_ITEM_REDIRECT_ROUTE,
+  RETIRED_APP_REDIRECT_ROUTE,
+} from './moved-nav-item-redirect';
 
 /** The page of the app navigation route. */
 @Component({ standalone: true, selector: 'mj-app-page-stub', template: '' })
@@ -30,6 +36,36 @@ const DATA_EXPLORER = application('A0000000-0000-4000-8000-0000000000DE', 'Data 
 const DASHBOARDS = application('A0000000-0000-4000-8000-00000000000D', 'Dashboards', ['Library', 'Categories']);
 const CHAT = application('A0000000-0000-4000-8000-00000000000C', 'Chat', ['Conversations', 'Collections', 'Agent Activity']);
 const CHAT_LIBRARY_ONLY = application('A0000000-0000-4000-8000-00000000000C', 'Chat', ['Conversations', 'Library', 'Agent Activity']);
+const AI_APP = new BaseApplication({
+  ID: '7ACD423E-F36B-1410-8DAC-00021F8B792E',
+  Name: 'AI',
+  Path: 'ai',
+  DefaultNavItems: JSON.stringify(['Overview', 'Feedback'].map((Label): NavItem => ({ Label, ResourceType: 'Custom' }))),
+});
+const LIBRARY_APP = new BaseApplication({
+  ID: 'DB6B9D62-CB8E-417D-8A04-4CBC5F65CD9A',
+  Name: 'Library',
+  Path: 'library',
+  DefaultNavItems: JSON.stringify(['Library', 'File Browser'].map((Label): NavItem => ({ Label, ResourceType: 'Custom' }))),
+});
+const NOTETAKER_APP = new BaseApplication({
+  ID: '45869FB3-9BB8-475A-803B-E9F4510CF150',
+  Name: 'Notetaker',
+  Path: 'notetaker',
+  DefaultNavItems: JSON.stringify(['Studio', 'Recordings'].map((Label): NavItem => ({ Label, ResourceType: 'Custom' }))),
+});
+const APPEARANCE_APP = new BaseApplication({
+  ID: 'BCB7A189-8456-43DC-B5A0-F207D1FCD2C5',
+  Name: 'Appearance Studio',
+  Path: 'appearance-studio',
+  DefaultNavItems: JSON.stringify(['Theme Studio', 'Manage Themes', 'Sign-in Page'].map((Label): NavItem => ({ Label, ResourceType: 'Custom' }))),
+});
+const ADMIN_APP = new BaseApplication({
+  ID: 'A0000000-0000-4000-8000-0000000000AD',
+  Name: 'Admin',
+  Path: 'admin',
+  DefaultNavItems: JSON.stringify(['Identity & Access'].map((Label): NavItem => ({ Label, ResourceType: 'Custom' }))),
+});
 const OLD_LINK = '/app/data-explorer/Dashboards?lib=favorites';
 const OLD_CHAT_TASKS_LINK = '/app/chat/Tasks?taskId=task-123';
 const OLD_CHAT_COLLECTIONS_LINK = '/app/chat/Collections?collectionId=col-9&artifactId=art-4';
@@ -48,7 +84,10 @@ async function navigate(url: string, appManager: AppManagerDouble): Promise<stri
         DATA_EXPLORER_DASHBOARDS_ROUTE,
         CHAT_TASKS_ROUTE,
         CHAT_COLLECTIONS_ROUTE,
+        MOVED_NAV_ITEM_REDIRECT_ROUTE,
         { path: 'app/:appName/:navItemName', component: AppPageStub },
+        RETIRED_APP_REDIRECT_ROUTE,
+        { path: 'app/:appName', component: AppPageStub },
       ]),
       { provide: ApplicationManager, useValue: appManager },
     ],
@@ -106,5 +145,18 @@ describe('DATA_EXPLORER_DASHBOARDS_ROUTE', () => {
 
   it("keeps /app/chat/Collections when Chat still has a Collections nav item", async () => {
     expect(await navigate(OLD_CHAT_COLLECTIONS_LINK, readyApps([CHAT]))).toBe(OLD_CHAT_COLLECTIONS_LINK);
+  });
+
+  it.each([
+    ['/app/agent-feedback?band=low', '/app/ai/Feedback?band=low'],
+    ['/app/file-browser/Browse%20Files?path=%2FDocs', '/app/library/File%20Browser?path=%2FDocs'],
+    ['/app/realtime-recordings#player', '/app/notetaker/Recordings#player'],
+    ['/app/theme-studio?mode=dark', '/app/appearance-studio/Theme%20Studio?mode=dark'],
+    ['/app/login-studio', '/app/appearance-studio/Sign-in%20Page'],
+    ['/app/permissions/Audit%20Log?range=30d', '/app/admin/Identity%20&%20Access?section=permission-audit&range=30d'],
+    ['/app/credentials/Types?q=oauth', '/app/admin/Identity%20&%20Access?section=credentials-types&q=oauth'],
+  ])('redirects retired link %s to %s while preserving query params and fragment', async (source, expected) => {
+    const consolidated = readyApps([AI_APP, LIBRARY_APP, NOTETAKER_APP, APPEARANCE_APP, ADMIN_APP]);
+    expect(await navigate(source, consolidated)).toBe(expected);
   });
 });

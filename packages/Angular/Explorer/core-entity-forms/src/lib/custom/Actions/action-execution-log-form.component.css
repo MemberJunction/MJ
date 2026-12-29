@@ -42,7 +42,7 @@
   display: flex;
   align-items: center;
   justify-content: center;
-  color: var(--mj-text-inverse);
+  color: var(--mj-status-on-info);
   font-size: var(--mj-text-xl);
   box-shadow: var(--mj-shadow-sm);
 }
@@ -205,7 +205,7 @@
 
 .json-label {
   background: var(--mj-status-info);
-  color: var(--mj-text-inverse);
+  color: var(--mj-status-on-info);
   padding: 4px 12px;
   border-radius: var(--mj-radius-full);
   font-size: 11px;
@@ -240,26 +240,26 @@
 .status-badge[data-status="completed"],
 .status-badge[data-status="200"] {
   background-color: var(--mj-status-success);
-  color: var(--mj-text-inverse);
+  color: var(--mj-status-on-success);
 }
 
 .status-badge[data-status="error"],
 .status-badge[data-status="failed"],
 .status-badge[data-status="failure"] {
   background-color: var(--mj-status-error);
-  color: var(--mj-text-inverse);
+  color: var(--mj-status-on-error);
 }
 
 .status-badge[data-status="warning"],
 .status-badge[data-status="pending"] {
   background-color: var(--mj-status-warning);
-  color: var(--mj-color-warning-800);
+  color: var(--mj-status-on-warning);
 }
 
 .status-badge[data-status="info"],
 .status-badge[data-status="running"] {
   background-color: var(--mj-status-info);
-  color: var(--mj-text-inverse);
+  color: var(--mj-status-on-info);
 }
 
 .status-badge {

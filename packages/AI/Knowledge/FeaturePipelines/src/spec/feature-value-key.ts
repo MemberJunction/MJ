@@ -69,11 +69,17 @@ export class FeaturePipelinePin {
     }
 
     /**
-     * SHA-256 of the spec parts that change what is computed or written, the OutputMapping text, and an escalating
-     * Decision pipeline's target pin hash (the target computes the escalated answers).
+     * SHA-256 of the spec parts that change what is computed or written, the OutputMapping text, an escalating
+     * Decision pipeline's target pin hash (the target computes the escalated answers), and optional PII redaction config.
      * @param escalationTargetPinHash - the target's {@link ComputeHash}; null when the pipeline does not escalate
+     * @param redactionModeId - optional `MJ: Record Processes.RedactionModeID` UUID; omitted/null preserves historical hashes
      */
-    public static async ComputeSpecHash(spec: DataFeatureSpec, outputMapping: string | null, escalationTargetPinHash: string | null): Promise<string> {
+    public static async ComputeSpecHash(
+        spec: DataFeatureSpec,
+        outputMapping: string | null,
+        escalationTargetPinHash: string | null,
+        redactionModeId?: string | null
+    ): Promise<string> {
         // `??` keeps a spec part that is present but falsy (an empty Outputs list, a 0) distinct from an absent one
         return ComputeContentHashAsync({
             Context: spec.Context ?? null,
@@ -85,6 +91,9 @@ export class FeaturePipelinePin {
             OutputMapping: outputMapping || null,
             // only when present, so the spec hash of every pipeline that does not escalate stays what it was
             ...(escalationTargetPinHash ? { EscalationTargetPinHash: escalationTargetPinHash } : {}),
+            // only when present, so pipelines without PII protection keep 100% identical historical SpecHash values
+            ...(spec.PIIProtection ? { PIIProtection: spec.PIIProtection } : {}),
+            ...(redactionModeId ? { RedactionModeID: NormalizeUUID(redactionModeId) } : {}),
         });
     }
 

@@ -1,11 +1,14 @@
 import { Component, ViewChild, AfterViewInit, OnDestroy } from '@angular/core';
 import { BaseDashboard } from '@memberjunction/ng-shared';
+import { UserHasNavItemAuthorization } from '@memberjunction/ng-base-application';
 import { RegisterClass , UUIDsEqual } from '@memberjunction/global';
 import { EntityInfo, CompositeKey, Metadata } from '@memberjunction/core';
 import { Subject } from 'rxjs';
 import { debounceTime } from 'rxjs/operators';
 
-import { ERDCompositeComponent, ERDCompositeState } from '@memberjunction/ng-entity-relationship-diagram';
+import { ERDCompositeComponent, ERDCompositeState, type SaveAsEditableDiagramRequestEvent } from '@memberjunction/ng-entity-relationship-diagram';
+import { CreateEditableDiagramArtifactInLibrary } from '@memberjunction/ng-artifacts';
+import { MJNotificationService } from '@memberjunction/ng-notifications';
 import { ResourceData, MJUserSettingEntity, UserInfoEngine } from '@memberjunction/core-entities';
 
 import {
@@ -41,7 +44,14 @@ export class EntityAdminDashboardComponent extends BaseDashboard implements Afte
     this.ErdComposite = value;
   }
 
+  public readonly RequiredAuthorizationName = 'Data Explorer: ERD';
+
+  public get IsAuthorized(): boolean {
+    return UserHasNavItemAuthorization(this.RequiredAuthorizationName, this.ProviderToUse);
+  }
+
   public isLoading = false;
+  public IsSavingEditableDiagram = false;
   public IsRefreshingERD = false;
 
   /** @deprecated Use {@link IsRefreshingERD}. */
@@ -96,10 +106,12 @@ export class EntityAdminDashboardComponent extends BaseDashboard implements Afte
     this.FilteredEntities = value;
   }
 
-  /** Total unfiltered entity count — feeds the chrome's X-of-Y badge. */
-  public get TotalEntityCount(): number {
-    return this.ErdComposite?.entities?.length ?? 0;
-  }
+  /**
+   * Total unfiltered entity count — feeds the chrome's X-of-Y badge. A field updated from
+   * {@link OnStateChange}, not a getter over the view child: the header is checked before the
+   * composite exists, so a getter changed value within one change-detection pass.
+   */
+  public TotalEntityCount = 0;
 
   // State management
   private userStateChangeSubject = new Subject<ERDCompositeState>();
@@ -108,6 +120,12 @@ export class EntityAdminDashboardComponent extends BaseDashboard implements Afte
   private userSettingEntity: MJUserSettingEntity | null = null;
 
   ngAfterViewInit(): void {
+    if (!this.IsAuthorized) {
+      this.error = 'You do not have permission to view the Entity Relationship Diagram.';
+      this.NotifyLoadComplete();
+      return;
+    }
+
     // Setup debounced state persistence to MJ: User Settings
     this.userStateChangeSubject.pipe(
       debounceTime(1000)
@@ -132,7 +150,10 @@ export class EntityAdminDashboardComponent extends BaseDashboard implements Afte
   }
 
   protected initDashboard(): void {
-    // Initialize dashboard - called by BaseDashboard
+    if (!this.IsAuthorized) {
+      this.error = 'You do not have permission to view the Entity Relationship Diagram.';
+      this.NotifyLoadComplete();
+    }
   }
 
   protected loadData(): void {
@@ -155,6 +176,7 @@ export class EntityAdminDashboardComponent extends BaseDashboard implements Afte
     // Update local state to keep header controls in sync
     this.FilterPanelVisible = state.filterPanelVisible;
     this.FilteredEntities = this.ErdComposite?.filteredEntities || [];
+    this.TotalEntityCount = this.ErdComposite?.entities?.length ?? 0;
 
     if (state.selectedEntityId && this.ErdComposite) {
       this.SelectedEntity = this.ErdComposite.entities.find(e => UUIDsEqual(e.ID, state.selectedEntityId)) || null;
@@ -528,5 +550,30 @@ export class EntityAdminDashboardComponent extends BaseDashboard implements Afte
     // Open the entity's dynamic record view (read-only navigation — no edit, no create).
     this.navigationService.OpenDynamicView(match.Name);
     return { Success: true };
+  }
+
+  /** Opens the Save-as-Editable-Diagram modal inside the ERD composite. */
+  public OpenSaveAsEditableDiagram(): void {
+    this.ErdComposite?.OpenSaveAsEditableDiagramModal();
+  }
+
+  /** Creates an independent Library Diagram artifact and opens it in a new tab without altering this admin view. */
+  public async OnSaveAsEditableDiagram(event: SaveAsEditableDiagramRequestEvent): Promise<void> {
+    if (this.IsSavingEditableDiagram) return;
+    this.IsSavingEditableDiagram = true;
+    try {
+      const created = await CreateEditableDiagramArtifactInLibrary({
+        Title: event.Title,
+        Document: event.Document,
+        Provider: this.ProviderToUse,
+        CurrentUser: this.ProviderToUse.CurrentUser,
+      });
+      this.navigationService.OpenArtifact(created.ArtifactID, created.ArtifactName);
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : 'Unable to save Editable Diagram.';
+      MJNotificationService.Instance.CreateSimpleNotification(msg, 'error', 5000);
+    } finally {
+      this.IsSavingEditableDiagram = false;
+    }
   }
 }

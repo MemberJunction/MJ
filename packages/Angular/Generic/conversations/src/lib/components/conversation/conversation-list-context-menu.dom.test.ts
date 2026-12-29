@@ -10,7 +10,6 @@ import { ComponentFixture } from '@angular/core/testing';
 import { renderComponentFixture, query, queryAll } from '@memberjunction/ng-test-utils';
 import { ConversationListComponent } from './conversation-list.component';
 import { DialogService } from '../../services/dialog.service';
-import { NotificationService } from '../../services/notification.service';
 import { ActiveTasksService } from '../../services/active-tasks.service';
 
 /**
@@ -106,7 +105,6 @@ const render = (
         provide: DialogService,
         useValue: { alert: vi.fn().mockResolvedValue(undefined), confirm: vi.fn().mockResolvedValue(true) }
       },
-      { provide: NotificationService, useValue: { markConversationAsRead: () => {} } },
       { provide: ActiveTasksService, useValue: { conversationIdsWithTasks$: { subscribe: () => {} } } },
       { provide: MJDialogService, useValue: {} },
     ],

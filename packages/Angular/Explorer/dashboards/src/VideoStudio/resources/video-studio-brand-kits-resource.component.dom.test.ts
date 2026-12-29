@@ -16,11 +16,12 @@ import { ExpectConsoleLines } from '@memberjunction/ng-test-utils';
 /** The lines these tests log on purpose: engine loads against doubles with no RunViews and no GraphQL server. Any other line fails its test. */
 ExpectConsoleLines({
   log: [/^AIEngineBase: entity '[^']+' not found in metadata — dataset skipped/],
-  error: [/^TypeError: (p\.GetAndCacheDatasetByName is not a function|Cannot read properties of undefined \(reading '(GetAndCacheDatasetByName|RunViews)'\))/, /^\[GraphQL\] ExecuteGQL error caught:/, /^\{"name":"TypeError","message":"GraphQL Error \(Code: unknown\)"/, /^VSCopilotPanelComponent(\.ResolveVideoStudioAgent)?: ('Video Studio' agent not found|Video Studio isn't installed or you can't run it)/],
+  error: [/^TypeError: (p\.GetAndCacheDatasetByName is not a function|Cannot read properties of undefined \(reading '(GetAndCacheDatasetByName|RunViews)'\))/, /^\[GraphQL\] ExecuteGQL error caught:/, /^\{"name":"TypeError","message":"GraphQL Error \(Code: unknown\)"/, /^VSCopilotPanelComponent(\.ResolveVideoStudioAgent)?: ('Video Studio' agent not found|(Media|Video) Studio isn't installed or you can't run it)/],
 });
 
 function createNavigationServiceStub(): {
   QueryParamChanged$: typeof EMPTY;
+  ResourceReattached$: typeof EMPTY;
   SetAgentContext: ReturnType<typeof vi.fn>;
   SetAgentClientTools: ReturnType<typeof vi.fn>;
   OpenEntityRecord: ReturnType<typeof vi.fn>;
@@ -28,6 +29,7 @@ function createNavigationServiceStub(): {
 } {
   return {
     QueryParamChanged$: EMPTY,
+    ResourceReattached$: EMPTY,
     SetAgentContext: vi.fn(),
     SetAgentClientTools: vi.fn(),
     OpenEntityRecord: vi.fn(),

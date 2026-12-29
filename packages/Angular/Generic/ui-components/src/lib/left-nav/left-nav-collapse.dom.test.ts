@@ -55,7 +55,7 @@ const renderTree = (inputs: Record<string, unknown> = {}) =>
  * honest and leaves addEventListener genuinely working.
  */
 function stubMobileViewport(): void {
-  const mql = window.matchMedia('(max-width: 700px)');
+  const mql = window.matchMedia('(max-width: 768px)');
   Object.defineProperty(mql, 'matches', { get: () => true, configurable: true });
   vi.spyOn(window, 'matchMedia').mockReturnValue(mql);
 }
