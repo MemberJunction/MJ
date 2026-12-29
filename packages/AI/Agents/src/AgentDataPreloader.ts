@@ -397,12 +397,17 @@ export class AgentDataPreloader extends BaseSingleton<AgentDataPreloader> {
             throw new Error(`RunView data source '${source.Name}' missing EntityName`);
         }
 
+        const md = provider ?? new Metadata();
+        const entityInfo = md.EntityByName(source.EntityName);
+        // Entity objects hold decrypted values, so an entity with a field the API may not decrypt is read as plain rows
+        const returnsObjects = source.ResultType === 'entity_object' && !this.hidesEncryptedField(entityInfo);
+
         const params: RunViewParams = {
             EntityName: source.EntityName,
             ExtraFilter: source.ExtraFilter || undefined,
             OrderBy: source.OrderBy || undefined,
             MaxRows: source.MaxRows || undefined,
-            ResultType: (source.ResultType as 'simple' | 'entity_object') || 'simple'
+            ResultType: returnsObjects ? 'entity_object' : 'simple'
         };
 
         // Parse FieldsToRetrieve if provided
@@ -430,7 +435,21 @@ export class AgentDataPreloader extends BaseSingleton<AgentDataPreloader> {
             throw new Error(`RunView failed: ${result.ErrorMessage}`);
         }
 
-        return result.Results || [];
+        if (returnsObjects) {
+            return result.Results || [];
+        }
+
+        // Rows as the agent's user may receive them: encrypted fields follow the same API rule as the GraphQL resolvers
+        const rows: Record<string, unknown>[] = result.Results || [];
+        return ProjectEntityValueRowsForUser(md, entityInfo, rows, contextUser) ?? rows;
+    }
+
+    /** True when the entity, or one it extends, has an encrypted field the API may not decrypt. */
+    private hidesEncryptedField(entityInfo: EntityInfo | undefined): boolean {
+        if (!entityInfo) {
+            return false;
+        }
+        return [entityInfo, ...(entityInfo.ParentChain ?? [])].some((e) => (e.EncryptedFields ?? []).some((f) => !f.AllowDecryptInAPI));
     }
 
     /**

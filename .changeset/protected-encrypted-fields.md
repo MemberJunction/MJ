@@ -2,6 +2,7 @@
 "@memberjunction/core": minor
 "@memberjunction/core-entities-server": minor
 "@memberjunction/core-actions": minor
+"@memberjunction/ai-agents": minor
 "@memberjunction/ng-credentials": minor
 "@memberjunction/server-bootstrap": minor
 "@memberjunction/server-bootstrap-lite": minor
