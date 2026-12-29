@@ -168,6 +168,7 @@ export * from './memory-note-sources';
 export * from './memory-note-gate';
 export * from './memory-decision-uses';
 export * from './query-builder-agent';
+export * from './query-builder-grounding';
 export * from './MJAIAgentRequestEntityServer';
 export * from './agent-request-human-task';
 export * from './AgentWakeTriggerService';
