@@ -20,6 +20,7 @@ import {
   EnforceAgentInboxDirectLoad,
   EnforceAgentInboxDirectWrite,
 } from './inbox-agent-binding-entity-guard.js';
+import { EnforceInboxZeroBypassDirectLoad } from '@memberjunction/core-entities-server';
 import {
   ExtractIndexedContentItemIdsFromMetadata,
   ExtractIndexedVectorGenerationsFromMetadata,
@@ -120,7 +121,9 @@ export class MJInboxThreadEntityServer extends MJInboxThreadEntity {
     EntityRelationshipsToLoad?: string[],
   ): Promise<boolean> {
     return EnforceAgentInboxDirectLoad(this, 'MJ: Inbox Threads', () =>
-      super.InnerLoad(compositeKey, EntityRelationshipsToLoad),
+      EnforceInboxZeroBypassDirectLoad(this, 'MJ: Inbox Threads', () =>
+        super.InnerLoad(compositeKey, EntityRelationshipsToLoad),
+      ),
     );
   }
 

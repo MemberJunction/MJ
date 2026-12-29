@@ -1,4 +1,5 @@
 import { GraphEngine } from '@memberjunction/core-entities';
+import { RetractUserGraphProvenance } from '@memberjunction/core-entities-server';
 import { createHash, createHmac, randomBytes, randomUUID, timingSafeEqual } from 'node:crypto';
 import {
   EscapeSQLString,
@@ -17228,124 +17229,18 @@ export class InboxService implements InboxTriageWorkflowServiceRuntime {
     revokedGraphId?: string | null,
     reconcileLiveAccess: boolean = false,
   ): Promise<{ RetractedCount: number; Success: boolean; ErrorMessage?: string }> {
-    try {
-      const usersEntity = provider.EntityByName('MJ: Users');
-      const graphsEntity = provider.EntityByName('MJ: Graphs');
-      const conceptsEntity = provider.EntityByName('MJ: Graph Concepts');
-      const edgesEntity = provider.EntityByName('MJ: Graph Edges');
-      if (!usersEntity || !graphsEntity || !edgesEntity) {
-        return { RetractedCount: 0, Success: true };
-      }
-      const rv = RunView.FromMetadataProvider(provider);
-      const graphRes = await rv.RunView<MJGraphEntity>(
-        {
-          EntityName: 'MJ: Graphs',
-          ExtraFilter:
-            `ScopeEntityID = '${EscapeSQLString(usersEntity.ID)}' AND ` +
-            `LOWER(ScopeRecordID) = LOWER('${EscapeSQLString(user.ID)}')`,
-          ResultType: 'entity_object',
-        },
-        user,
-      );
-      if (!graphRes.Success) {
-        return {
-          RetractedCount: 0,
-          Success: false,
-          ErrorMessage: graphRes.ErrorMessage || 'Failed loading user Personal Graphs for revocation.',
-        };
-      }
-      if (graphRes.Results.length === 0) {
-        return { RetractedCount: 0, Success: true };
-      }
-
-      // Resolve concept IDs belonging to a revoked Graph via system user (caller already lost read on revokedGraphId).
-      const revokedConceptIds = new UUIDSet();
-      if (revokedGraphId && conceptsEntity) {
-        const sysUser = await this.resolveSystemUser(provider, user);
-        const conceptRes = await rv.RunView<Pick<MJGraphConceptEntity, 'ID'>>(
-          {
-            EntityName: 'MJ: Graph Concepts',
-            ExtraFilter: `GraphID = '${EscapeSQLString(revokedGraphId)}'`,
-            Fields: ['ID'],
-            ResultType: 'simple',
-          },
-          sysUser,
-        );
-        if (!conceptRes.Success) {
-          return {
-            RetractedCount: 0,
-            Success: false,
-            ErrorMessage:
-              conceptRes.ErrorMessage ||
-              `Failed loading Graph Concepts for revoked graph '${revokedGraphId}'; preserving retry (R7-H1).`,
-          };
-        }
-        for (const c of conceptRes.Results ?? []) {
-          if (c.ID) revokedConceptIds.Add(c.ID);
-        }
-      }
-
-      const graphIds = graphRes.Results.map((g) => `'${EscapeSQLString(g.ID)}'`).join(', ');
-      const edgeRes = await rv.RunView<MJGraphEdgeEntity>(
-        {
-          EntityName: 'MJ: Graph Edges',
-          ExtraFilter: `GraphID IN (${graphIds}) AND Origin = 'Inferred'`,
-          ResultType: 'entity_object',
-        },
-        user,
-      );
-      if (!edgeRes.Success) {
-        return {
-          RetractedCount: 0,
-          Success: false,
-          ErrorMessage: edgeRes.ErrorMessage || 'Failed querying Personal Graph Inferred edges for revocation.',
-        };
-      }
-      let retracted = 0;
-      const deleteErrors: string[] = [];
-      const targetRecLower = sourceRecordId?.trim().toLowerCase() ?? '';
-      for (const edge of edgeRes.Results) {
-        const directEndpointMatch =
-          Boolean(sourceEntityId && sourceRecordId) &&
-          ((UUIDsEqual(edge.SourceEntityID, sourceEntityId!) &&
-            edge.SourceRecordID.trim().toLowerCase() === targetRecLower) ||
-            (UUIDsEqual(edge.TargetEntityID, sourceEntityId!) &&
-              edge.TargetRecordID.trim().toLowerCase() === targetRecLower));
-
-        const revokedGraphEndpointMatch =
-          Boolean(revokedGraphId) &&
-          ((UUIDsEqual(edge.SourceEntityID, graphsEntity.ID) && UUIDsEqual(edge.SourceRecordID, revokedGraphId!)) ||
-            (UUIDsEqual(edge.TargetEntityID, graphsEntity.ID) && UUIDsEqual(edge.TargetRecordID, revokedGraphId!)) ||
-            (Boolean(conceptsEntity) &&
-              ((UUIDsEqual(edge.SourceEntityID, conceptsEntity!.ID) && revokedConceptIds.Has(edge.SourceRecordID)) ||
-                (UUIDsEqual(edge.TargetEntityID, conceptsEntity!.ID) && revokedConceptIds.Has(edge.TargetRecordID)))));
-
-        // Structured JSON provenance evaluation with same-namespace tuple matching and partial multi-source pruning (R2-H9).
-        const provenanceOutcome = evaluateStructuredEdgeProvenanceRemoval(edge.Attributes, {
-          SourceEntityID: sourceEntityId,
-          SourceRecordID: sourceRecordId,
-          RevokedAccountID: revokedAccountId ?? null,
-          RevokedGraphID: revokedGraphId ?? null,
-          RevokedConceptIDs: revokedConceptIds,
-          ConceptsEntityID: conceptsEntity?.ID ?? null,
-          GraphsEntityID: graphsEntity.ID,
-        });
-
-        let effectiveProvenanceOutcome = provenanceOutcome;
-        // R2-H8: During role-only / live reconciliation, re-verify any AccountID provenance tuples on the edge
-        // against live canUserAccessInboxAccount(user, acct) so withdrawing the last role grant retracts/prunes the edge!
-        if (
-          reconcileLiveAccess &&
-          !directEndpointMatch &&
-          !revokedGraphEndpointMatch &&
-          effectiveProvenanceOutcome.Action === 'none' &&
-          edge.Attributes &&
-          provider.EntityByName('MJ: Inbox Accounts')
-        ) {
-          const referencedAccountIds = extractAllProvenanceAccountIds(edge.Attributes);
-          if (referencedAccountIds.length > 0) {
+    const rv = RunView.FromMetadataProvider(provider);
+    const hasAccountsEntity = Boolean(provider.EntityByName('MJ: Inbox Accounts'));
+    return RetractUserGraphProvenance(provider, user, {
+      SourceEntityID: sourceEntityId,
+      SourceRecordID: sourceRecordId,
+      RevokedAccountID: revokedAccountId ?? null,
+      RevokedGraphID: revokedGraphId ?? null,
+      ReconcileLiveAccess: reconcileLiveAccess,
+      VerifyAccountAccessBatch: hasAccountsEntity
+        ? async (accountIds) => {
             const sysUserAcct = await this.resolveSystemUser(provider, user);
-            const inAccts = referencedAccountIds.map((id) => `'${EscapeSQLString(id)}'`).join(', ');
+            const inAccts = accountIds.map((id) => `'${EscapeSQLString(id)}'`).join(', ');
             const acctRes = await rv.RunView<MJInboxAccountEntity>(
               {
                 EntityName: 'MJ: Inbox Accounts',
@@ -17356,116 +17251,37 @@ export class InboxService implements InboxTriageWorkflowServiceRuntime {
               sysUserAcct,
             );
             if (!acctRes.Success || !Array.isArray(acctRes.Results)) {
-              // R7-H1: Authoritative account lookup failed — defer destructive reconciliation and report failure!
-              deleteErrors.push(
-                acctRes.ErrorMessage ||
-                  `Failed querying MJ: Inbox Accounts during live graph reconciliation for edge '${edge.ID}'; deferring (R7-H1).`,
-              );
-              continue;
+              return {
+                Success: false,
+                AllowedAccountIDs: new UUIDSet(),
+                ErrorMessage:
+                  acctRes.ErrorMessage ||
+                  'Failed querying MJ: Inbox Accounts during live graph reconciliation; deferring.',
+              };
             }
-            const acctMap = new Map<string, MJInboxAccountEntity>();
-            for (const a of acctRes.Results) {
-              if (a.ID) acctMap.set(a.ID.trim().toLowerCase(), a);
-            }
-            let workingAttrs: string | null | undefined = edge.Attributes;
-            let anyAcctPruned = false;
-            let deletedByAcct = false;
-            for (const acctId of referencedAccountIds) {
-              const acctObj = acctMap.get(acctId.toLowerCase());
-              const stillAllowed = Boolean(acctObj && acctObj.IsActive !== false && canUserAccessInboxAccount(user, acctObj));
-              if (!stillAllowed) {
-                const subOutcome = evaluateStructuredEdgeProvenanceRemoval(workingAttrs, {
-                  SourceEntityID: null,
-                  SourceRecordID: null,
-                  RevokedAccountID: acctId,
-                  RevokedGraphID: null,
-                  RevokedConceptIDs: new UUIDSet(),
-                  ConceptsEntityID: conceptsEntity?.ID ?? null,
-                  GraphsEntityID: graphsEntity.ID,
-                });
-                if (subOutcome.Action === 'delete') {
-                  anyAcctPruned = true;
-                  deletedByAcct = true;
-                  break;
-                }
-                if (subOutcome.Action === 'update' && subOutcome.UpdatedAttributesJSON) {
-                  anyAcctPruned = true;
-                  workingAttrs = subOutcome.UpdatedAttributesJSON;
-                }
+            const allowed = new UUIDSet();
+            for (const acctObj of acctRes.Results) {
+              if (acctObj.ID && acctObj.IsActive !== false && canUserAccessInboxAccount(user, acctObj)) {
+                allowed.Add(acctObj.ID);
               }
             }
-            if (deletedByAcct) {
-              effectiveProvenanceOutcome = { Action: 'delete' };
-            } else if (anyAcctPruned && workingAttrs) {
-              effectiveProvenanceOutcome = { Action: 'update', UpdatedAttributesJSON: workingAttrs };
-            }
+            return { Success: true, AllowedAccountIDs: allowed };
           }
-        }
-
-        let liveAccessRevoked = false;
-        if (reconcileLiveAccess && !directEndpointMatch && !revokedGraphEndpointMatch && effectiveProvenanceOutcome.Action === 'none') {
-          const isSelfUser =
-            Boolean(usersEntity) &&
-            UUIDsEqual(edge.TargetEntityID, usersEntity!.ID) &&
-            UUIDsEqual(edge.TargetRecordID, user.ID);
-          if (!isSelfUser && edge.TargetEntityID && edge.TargetRecordID) {
-            try {
-              const liveAccess = await new DeterministicT0Resolver().VerifyLiveRecordAccess(
-                provider,
-                CreatePrincipalContext(user),
-                edge.TargetEntityID,
-                edge.TargetRecordID,
-              );
-              if (liveAccess.Indeterminate) {
-                // R8-H2: Indeterminate target-record lookup failure MUST preserve valid graph evidence and report failure for retry!
-                deleteErrors.push(
-                  liveAccess.Reason ||
-                    `Indeterminate live access verification for target '${edge.TargetEntityID}/${edge.TargetRecordID}'; preserving edge (R8-H2).`,
-                );
-                continue;
-              }
-              if (!liveAccess.Allowed) {
-                liveAccessRevoked = true;
-              }
-            } catch (verifyErr) {
-              // R8-H2: Thrown verification errors are indeterminate — preserve evidence and retry!
-              deleteErrors.push(verifyErr instanceof Error ? verifyErr.message : String(verifyErr));
-              continue;
-            }
-          }
-        }
-        if (!directEndpointMatch && !revokedGraphEndpointMatch && !liveAccessRevoked && effectiveProvenanceOutcome.Action === 'none') {
-          continue;
-        }
-        if (!directEndpointMatch && !revokedGraphEndpointMatch && effectiveProvenanceOutcome.Action === 'update' && effectiveProvenanceOutcome.UpdatedAttributesJSON) {
-          edge.Attributes = effectiveProvenanceOutcome.UpdatedAttributesJSON;
-          const updated = await edge.Save();
-          if (updated) {
-            retracted++;
-          } else {
-            deleteErrors.push(edge.LatestResult?.CompleteMessage ?? `Failed pruning withdrawn provenance on Personal Graph edge '${edge.ID}'.`);
-          }
-          continue;
-        }
-        const deleted = await edge.Delete();
-        if (deleted) {
-          retracted++;
-        } else {
-          deleteErrors.push(edge.LatestResult?.CompleteMessage ?? `Failed deleting Personal Graph edge '${edge.ID}'.`);
-        }
-      }
-      return {
-        RetractedCount: retracted,
-        Success: deleteErrors.length === 0,
-        ...(deleteErrors.length > 0 ? { ErrorMessage: deleteErrors.join('; ') } : {}),
-      };
-    } catch (err: unknown) {
-      return {
-        RetractedCount: 0,
-        Success: false,
-        ErrorMessage: err instanceof Error ? err.message : String(err),
-      };
-    }
+        : undefined,
+      VerifyLiveTargetAccess: async (targetEntityId, targetRecordId) => {
+        const liveAccess = await new DeterministicT0Resolver().VerifyLiveRecordAccess(
+          provider,
+          CreatePrincipalContext(user),
+          targetEntityId,
+          targetRecordId,
+        );
+        return {
+          Allowed: liveAccess.Allowed,
+          Indeterminate: liveAccess.Indeterminate,
+          Reason: liveAccess.Reason,
+        };
+      },
+    });
   }
 
   private async loadAccessibleAccountIdsForChannelType(
@@ -21325,237 +21141,6 @@ function readJsonStringField(obj: Record<string, unknown>, keys: ReadonlyArray<s
   }
   return null;
 }
-
-/** Explicit same-namespace (EntityID, RecordID) field tuples — NEVER pair fields across namespaces (R2-H9). */
-const PROVENANCE_ID_KEY_PAIRS: ReadonlyArray<readonly [string, string]> = [
-  ['sourceEntityId', 'sourceRecordId'],
-  ['SourceEntityID', 'SourceRecordID'],
-  ['provenanceEntityId', 'provenanceRecordId'],
-  ['ProvenanceEntityID', 'ProvenanceRecordID'],
-  ['entityId', 'recordId'],
-  ['EntityID', 'RecordID'],
-];
-
-function extractSameNamespaceEntityRecordPairs(
-  obj: Record<string, unknown>,
-): Array<{ EntityID: string; RecordID: string }> {
-  const pairs: Array<{ EntityID: string; RecordID: string }> = [];
-  for (const [entKey, recKey] of PROVENANCE_ID_KEY_PAIRS) {
-    const rawEnt = obj[entKey];
-    const rawRec = obj[recKey];
-    if (typeof rawEnt === 'string' && rawEnt.trim() && typeof rawRec === 'string' && rawRec.trim()) {
-      pairs.push({ EntityID: rawEnt.trim(), RecordID: rawRec.trim() });
-    }
-  }
-  return pairs;
-}
-
-interface StructuredProvenanceCriteria {
-  SourceEntityID: string | null;
-  SourceRecordID: string | null;
-  RevokedAccountID: string | null;
-  RevokedGraphID: string | null;
-  RevokedConceptIDs: UUIDSet;
-  ConceptsEntityID: string | null;
-  GraphsEntityID: string;
-}
-
-function extractAllProvenanceAccountIds(attributesJson: string | null | undefined): string[] {
-  if (!attributesJson || !attributesJson.trim()) return [];
-  let parsed: unknown;
-  try {
-    parsed = JSON.parse(attributesJson);
-  } catch {
-    return [];
-  }
-  const found = new Set<string>();
-  const scanObj = (val: unknown): void => {
-    if (!val || typeof val !== 'object') return;
-    if (Array.isArray(val)) {
-      for (const item of val) scanObj(item);
-      return;
-    }
-    const obj = val as Record<string, unknown>;
-    for (const k of ACCOUNT_PROVENANCE_KEYS) {
-      const v = obj[k];
-      if (typeof v === 'string' && v.trim()) found.add(v.trim());
-    }
-    for (const nested of ['provenance', 'source', 'sources', 'provenanceRecords', 'evidence', 'records']) {
-      if (obj[nested] !== undefined) scanObj(obj[nested]);
-    }
-  };
-  scanObj(parsed);
-  return Array.from(found);
-}
-
-const ACCOUNT_PROVENANCE_KEYS = [
-  'accountId', 'AccountID', 'sourceAccountId', 'SourceAccountID', 'inboxAccountId', 'InboxAccountID',
-] as const;
-const GRAPH_PROVENANCE_KEYS = [
-  'graphId', 'GraphID', 'sourceGraphId', 'SourceGraphID', 'provenanceGraphId', 'ProvenanceGraphID',
-] as const;
-const CONCEPT_PROVENANCE_KEYS = [
-  'conceptId', 'ConceptID', 'sourceConceptId', 'SourceConceptID',
-] as const;
-
-/**
- * Evaluates EVERY independent provenance tuple inside a single object individually (R2-H9):
- * - each `[entityKey, recordKey]` pair in `PROVENANCE_ID_KEY_PAIRS` is checked and removed independently;
- * - each single-ID provenance key (`accountId`, `graphId`, `conceptId`) is checked and removed independently.
- * Sibling independent tuples in the same object survive when another tuple is withdrawn!
- */
-function pruneObjectProvenanceTuples(
-  entry: unknown,
-  criteria: StructuredProvenanceCriteria,
-): { Valid: boolean; Matched: boolean; RemainingTupleCount: number; Updated: Record<string, unknown> } {
-  if (!entry || typeof entry !== 'object' || Array.isArray(entry)) {
-    return { Valid: false, Matched: false, RemainingTupleCount: 0, Updated: {} };
-  }
-  const obj = entry as Record<string, unknown>;
-  const updated: Record<string, unknown> = { ...obj };
-  let totalValidBefore = 0;
-  let remainingTuples = 0;
-  let matched = false;
-  const targetRecLower = criteria.SourceRecordID?.trim().toLowerCase() ?? null;
-
-  for (const [entKey, recKey] of PROVENANCE_ID_KEY_PAIRS) {
-    const rawEnt = obj[entKey];
-    const rawRec = obj[recKey];
-    if (typeof rawEnt !== 'string' || !rawEnt.trim() || typeof rawRec !== 'string' || !rawRec.trim()) {
-      continue;
-    }
-    totalValidBefore++;
-    const entId = rawEnt.trim();
-    const recId = rawRec.trim();
-    const matchesSource = Boolean(
-      criteria.SourceEntityID &&
-        targetRecLower &&
-        UUIDsEqual(entId, criteria.SourceEntityID) &&
-        recId.toLowerCase() === targetRecLower,
-    );
-    const matchesGraph = Boolean(
-      criteria.RevokedGraphID &&
-        ((UUIDsEqual(entId, criteria.GraphsEntityID) && UUIDsEqual(recId, criteria.RevokedGraphID)) ||
-          (criteria.ConceptsEntityID && UUIDsEqual(entId, criteria.ConceptsEntityID) && criteria.RevokedConceptIDs.Has(recId))),
-    );
-    if (matchesSource || matchesGraph) {
-      matched = true;
-      delete updated[entKey];
-      delete updated[recKey];
-    } else {
-      remainingTuples++;
-    }
-  }
-
-  for (const key of ACCOUNT_PROVENANCE_KEYS) {
-    const raw = obj[key];
-    if (typeof raw !== 'string' || !raw.trim()) continue;
-    totalValidBefore++;
-    if (criteria.RevokedAccountID && UUIDsEqual(raw.trim(), criteria.RevokedAccountID)) {
-      matched = true;
-      delete updated[key];
-    } else {
-      remainingTuples++;
-    }
-  }
-
-  for (const key of GRAPH_PROVENANCE_KEYS) {
-    const raw = obj[key];
-    if (typeof raw !== 'string' || !raw.trim()) continue;
-    totalValidBefore++;
-    if (criteria.RevokedGraphID && UUIDsEqual(raw.trim(), criteria.RevokedGraphID)) {
-      matched = true;
-      delete updated[key];
-    } else {
-      remainingTuples++;
-    }
-  }
-
-  for (const key of CONCEPT_PROVENANCE_KEYS) {
-    const raw = obj[key];
-    if (typeof raw !== 'string' || !raw.trim()) continue;
-    totalValidBefore++;
-    if (criteria.RevokedGraphID && criteria.RevokedConceptIDs.Has(raw.trim())) {
-      matched = true;
-      delete updated[key];
-    } else {
-      remainingTuples++;
-    }
-  }
-
-  return {
-    Valid: totalValidBefore > 0,
-    Matched: matched,
-    RemainingTupleCount: remainingTuples,
-    Updated: updated,
-  };
-}
-
-function evaluateStructuredEdgeProvenanceRemoval(
-  attributesJson: string | null | undefined,
-  criteria: StructuredProvenanceCriteria,
-): { Action: 'none' | 'delete' | 'update'; UpdatedAttributesJSON?: string } {
-  if (!attributesJson || !attributesJson.trim()) return { Action: 'none' };
-  let parsed: unknown;
-  try {
-    parsed = JSON.parse(attributesJson);
-  } catch {
-    return { Action: 'none' };
-  }
-  if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return { Action: 'none' };
-  const root = parsed as Record<string, unknown>;
-  const rootEval = pruneObjectProvenanceTuples(root, criteria);
-  const updatedRoot: Record<string, unknown> = { ...rootEval.Updated };
-  let matchedAny = rootEval.Matched;
-  let totalValidRemaining = rootEval.RemainingTupleCount;
-
-  for (const nestedKey of ['provenance', 'source']) {
-    const nested = root[nestedKey];
-    if (nested === undefined) continue;
-    const evalRes = pruneObjectProvenanceTuples(nested, criteria);
-    if (!evalRes.Valid) {
-      delete updatedRoot[nestedKey];
-      continue;
-    }
-    if (evalRes.Matched) {
-      matchedAny = true;
-    }
-    if (evalRes.RemainingTupleCount > 0) {
-      updatedRoot[nestedKey] = evalRes.Updated;
-      totalValidRemaining += evalRes.RemainingTupleCount;
-    } else {
-      delete updatedRoot[nestedKey];
-    }
-  }
-
-  const arrayKeys = ['sources', 'provenanceRecords', 'evidence', 'records'] as const;
-  for (const arrKey of arrayKeys) {
-    const arr = root[arrKey];
-    if (!Array.isArray(arr)) continue;
-    const kept: Record<string, unknown>[] = [];
-    for (const item of arr) {
-      const evalRes = pruneObjectProvenanceTuples(item, criteria);
-      if (!evalRes.Valid) {
-        continue;
-      }
-      if (evalRes.Matched) {
-        matchedAny = true;
-      }
-      if (evalRes.RemainingTupleCount > 0) {
-        kept.push(evalRes.Updated);
-        totalValidRemaining += evalRes.RemainingTupleCount;
-      }
-    }
-    updatedRoot[arrKey] = kept;
-  }
-
-  if (!matchedAny) return { Action: 'none' };
-  if (totalValidRemaining > 0) {
-    return { Action: 'update', UpdatedAttributesJSON: JSON.stringify(updatedRoot) };
-  }
-  return { Action: 'delete' };
-}
-
 
 export const INBOX_SPACE_GRANT_REVOKED_EVENT_CODE = 'MJ:Inbox:SpaceGrantRevoked';
 
