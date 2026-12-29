@@ -7,11 +7,11 @@ import {
   type MediaSpeakerSpec,
   type MediaTTSModelOption,
   type MediaTTSSettings,
-} from '../../index.js';
+} from '../index.js';
 import {
   MJMediaTTSSettingsController,
   type MediaTTSVoicePreviewRequest,
-} from '../media-tts-settings.controller.js';
+} from './media-tts-settings.controller.js';
 
 function createModels(): MediaTTSModelOption[] {
   return [
