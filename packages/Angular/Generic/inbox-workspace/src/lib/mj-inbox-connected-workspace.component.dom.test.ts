@@ -2504,7 +2504,11 @@ describe('MJInboxConnectedWorkspaceComponent', () => {
     HTMLElement.prototype.scrollIntoView = scrollSpy;
     const provider = createWorkspaceProvider();
     const deepLinkThreadId = '99999999-9999-4999-8999-999999999999';
-    const baseRoute = (provider as unknown as { RouteOperation: ReturnType<typeof vi.fn> }).RouteOperation;
+    const baseRoute = (
+      provider as unknown as {
+        RouteOperation: (key: string, input: Record<string, unknown>) => Promise<RemoteOpResult<unknown>>;
+      }
+    ).RouteOperation;
     const wrappedRoute = vi.fn(async (key: string, input: Record<string, unknown>) => {
       if (key === 'Inbox.GetThread' && String(input?.['ThreadID'] ?? '').toLowerCase() === deepLinkThreadId) {
         return {
