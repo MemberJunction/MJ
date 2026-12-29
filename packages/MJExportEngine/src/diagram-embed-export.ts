@@ -12,17 +12,25 @@
  */
 
 import {
+  BuildFrozenSnapshotCacheKey,
+  BuildOoxmlSvgPictureXml,
   BuildSafeZipArchive,
+  BuildSlideDiagramPngRelId,
+  BuildSlideDiagramSvgRelId,
   ComputeSlideGeometry,
   ExtractSafeZipArchive,
+  FitDiagramSceneBoundsInEmu,
+  GetSlideRegionBlocks,
   IsProtectedDiagramArtifactBlock,
   LogicalPxToEmu,
   NormalizeProtectedDiagramLeafType,
   ProjectDiagramForFreeze,
   RenderProjectedFrozenSceneToFallbackPng,
   RenderProjectedFrozenSceneToSvg,
+  ReplacePptxSlideShapeByName,
   ResolveSlideTokens,
   SlideBlockOccurrenceKey,
+  UuidsEqual,
   ValidateProjectedFrozenDiagramScene,
   VerifyProtectedDiagramFrozenBlock,
   type DocumentBlockExecutionResult,
@@ -55,6 +63,8 @@ export interface DiagramEmbedFidelityLoss {
 export interface DiagramEmbedExportOptions {
   /** Trusted host artifact ID required to verify host-bound frozen Diagram/Workflow snapshots. */
   HostArtifactID?: string | null;
+  /** Optional server-verified host-bound snapshot keys (for browser-side callers without HMAC secret). */
+  VerifiedSnapshotKeys?: ReadonlySet<string>;
   /** Optional additional verification predicate supplied by caller. */
   VerifyFrozenSnapshot?: (spec: DocumentBlockSpec) => boolean;
   /** Refuse export when verification fails or vector fidelity is lost without fallback opt-in. */
@@ -88,9 +98,6 @@ export interface DiagramStructuralFallback {
   Loss: DiagramEmbedFidelityLoss;
 }
 
-/** Minimum width/height (EMU) for an embedded slide diagram picture shape. */
-const MIN_SLIDE_DIAGRAM_EXT_EMU = 457200; // 0.5 in floor prevents degenerate zero-size OOXML transforms
-
 /** Maximum number of node labels listed in an explicit structural text summary. */
 const MAX_SUMMARY_LABEL_COUNT = 12; // Keeps structural fallback captions scannable without bloating exports
 
@@ -119,7 +126,28 @@ export function ResolveProtectedDiagramEmbedForExport(
     'Diagram';
 
   if (block.Mode === 'Frozen') {
-    const verification = VerifyProtectedDiagramFrozenBlock(block, options?.HostArtifactID);
+    const hostId = (options?.HostArtifactID ?? '').trim();
+    const snap = block.FrozenSnapshot;
+    const expectedCacheKey = hostId ? BuildFrozenSnapshotCacheKey(block, hostId) : '';
+    const hasServerVerifiedKey = Boolean(
+      hostId &&
+      snap &&
+      expectedCacheKey &&
+      options?.VerifiedSnapshotKeys?.has(expectedCacheKey) &&
+      snap.SecurityWarningAcknowledged === true &&
+      typeof snap.SnapshotContentHash === 'string' &&
+      snap.SnapshotContentHash.startsWith('hmac-sha256:') &&
+      Boolean(snap.Binding?.ArtifactID && UuidsEqual(snap.Binding.ArtifactID, hostId)) &&
+      snap.Columns.length === 0 &&
+      snap.Rows.length === 0 &&
+      snap.TotalRowCount === 0 &&
+      Boolean(block.ArtifactID?.trim()) &&
+      Boolean(typeof block.VersionID === 'string' && block.VersionID.trim()) &&
+      Boolean(typeof block.PageID === 'string' && block.PageID.trim()),
+    );
+    const verification = hasServerVerifiedKey
+      ? { Valid: true, ErrorMessage: undefined }
+      : VerifyProtectedDiagramFrozenBlock(block, options?.HostArtifactID);
     const callerVerified = options?.VerifyFrozenSnapshot ? options.VerifyFrozenSnapshot(block) : true;
     if (!verification.Valid || !callerVerified) {
       const reason =
@@ -365,29 +393,11 @@ export function ResolveOriginalLiveSlideDiagramBlock(
   return originalLiveBlocks.get(`region::${region.RegionID}::${block.BlockID}`);
 }
 
-function fitSceneBoundsInsideRegionEmu(
-  regionX: number,
-  regionY: number,
-  regionCx: number,
-  regionCy: number,
-  scene: ProjectedFrozenDiagramScene,
-): { x: number; y: number; cx: number; cy: number } {
-  const safeRegionCx = Math.max(MIN_SLIDE_DIAGRAM_EXT_EMU, Math.round(regionCx));
-  const safeRegionCy = Math.max(MIN_SLIDE_DIAGRAM_EXT_EMU, Math.round(regionCy));
-  const sceneW = Math.max(1, scene.Bounds.Width);
-  const sceneH = Math.max(1, scene.Bounds.Height);
-  const scale = Math.min(safeRegionCx / sceneW, safeRegionCy / sceneH);
-  const fittedCx = Math.max(MIN_SLIDE_DIAGRAM_EXT_EMU, Math.min(safeRegionCx, Math.round(sceneW * scale)));
-  const fittedCy = Math.max(MIN_SLIDE_DIAGRAM_EXT_EMU, Math.min(safeRegionCy, Math.round(sceneH * scale)));
-  const centeredX = Math.round(regionX + (safeRegionCx - fittedCx) / 2);
-  const centeredY = Math.round(regionY + (safeRegionCy - fittedCy) / 2);
-  return { x: centeredX, y: centeredY, cx: fittedCx, cy: fittedCy };
-}
-
 /**
  * Augments an exported `.pptx` archive with verified OOXML vector SVG media (`ppt/media/diagram-vector-N.svg`
  * + `<asvg:svgBlip>` relationship + legible structural PNG fallback) positioned strictly within each
- * slide region's computed bounds (replacing placeholder shapes in-place so multiple diagrams never overlap).
+ * slide region's computed bounds (replacing ONLY the matched `MJBlock-N` / `InlineBlock-N-M` shape
+ * in-place so titles, subtitles, sibling text regions, cards, and footers are preserved intact).
  * Unverified frozen Diagram/Workflow blocks are never embedded and produce explicit warnings
  * (or throw when `Strict: true`).
  */
@@ -401,7 +411,7 @@ export function AugmentPptxWithVerifiedDiagramVectors(
   const warnings: string[] = [];
   const losses: DiagramEmbedFidelityLoss[] = [];
   const hasProtectedDiagram = slides.some((slide) =>
-    slide.Regions.some((region) => region.Kind === 'mj-block' && region.BlockSpec && IsProtectedDiagramArtifactBlock(region.BlockSpec)),
+    slide.Regions.some((region) => GetSlideRegionBlocks(region).some((b) => IsProtectedDiagramArtifactBlock(b))),
   );
   if (!hasProtectedDiagram) {
     return { Bytes: pptxBytes, Warnings: warnings, Losses: losses };
@@ -429,105 +439,114 @@ export function AugmentPptxWithVerifiedDiagramVectors(
     const appendedShapes: string[] = [];
 
     slide.Regions.forEach((region, regionIdx) => {
-      if (region.Kind !== 'mj-block' || !region.BlockSpec || !IsProtectedDiagramArtifactBlock(region.BlockSpec)) {
-        return;
-      }
-      const frozenBlock = region.BlockSpec;
-      const originalLive = ResolveOriginalLiveSlideDiagramBlock(
-        slide,
-        region,
-        frozenBlock,
-        options?.OriginalLiveDiagramBlocks,
-      );
-      const effectiveBlock = originalLive ?? frozenBlock;
-      const occKey = SlideBlockOccurrenceKey(slide, region, effectiveBlock);
-      const result = blockResultsByBlockId.get(occKey) ?? blockResultsByBlockId.get(effectiveBlock.BlockID);
-      const resolution = ResolveProtectedDiagramEmbedForExport(effectiveBlock, result, options);
-      warnings.push(...resolution.Warnings);
-      losses.push(...resolution.Losses);
-
-      if (resolution.Status === 'unverified-blocked') {
-        if (options?.Strict) {
-          throw new Error(resolution.BlockedReason || `Unverified frozen Diagram/Workflow snapshot on slide ${slideIdx + 1}.`);
+      const regionBlocks = GetSlideRegionBlocks(region);
+      regionBlocks.forEach((frozenBlock, blockIdx) => {
+        if (!IsProtectedDiagramArtifactBlock(frozenBlock)) {
+          return;
         }
-        return;
-      }
-      if (!resolution.SvgMarkup || !resolution.Scene) {
-        return;
-      }
+        const originalLive = ResolveOriginalLiveSlideDiagramBlock(
+          slide,
+          region,
+          frozenBlock,
+          options?.OriginalLiveDiagramBlocks,
+        );
+        const effectiveBlock = originalLive ?? frozenBlock;
+        const occKey = SlideBlockOccurrenceKey(slide, region, effectiveBlock);
+        const result = blockResultsByBlockId.get(occKey) ?? blockResultsByBlockId.get(effectiveBlock.BlockID);
+        const resolution = ResolveProtectedDiagramEmbedForExport(effectiveBlock, result, options);
+        warnings.push(...resolution.Warnings);
+        losses.push(...resolution.Losses);
 
-      svgCounter++;
-      const svgFileName = `diagram-vector-${svgCounter}.svg`;
-      const pngFileName = `diagram-vector-${svgCounter}.png`;
-      const svgRelId = `rIdDiagSvg${slideIdx + 1}_${svgCounter}`;
-      const pngRelId = `rIdDiagPng${slideIdx + 1}_${svgCounter}`;
-
-      entries.set(`ppt/media/${svgFileName}`, encoder.encode(resolution.SvgMarkup));
-      entries.set(`ppt/media/${pngFileName}`, BuildOoxmlSvgFallbackPng(resolution.Scene));
-      newRels.push(
-        `<Relationship Id="${svgRelId}" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/image" Target="../media/${svgFileName}"/>`,
-        `<Relationship Id="${pngRelId}" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/image" Target="../media/${pngFileName}"/>`,
-      );
-
-      const descr = escapeXmlAttr(
-        `${resolution.Scene.SourceType} (${resolution.Scene.Primitives.PageName || resolution.Scene.PageID}): ${resolution.SummaryLines.join(' | ')}`,
-      );
-      const fallbackRect = geometry.Regions[regionIdx]?.ContentBounds ?? { X: 48, Y: 144, Width: 864, Height: 480 };
-      let regionX = LogicalPxToEmu(fallbackRect.X);
-      let regionY = LogicalPxToEmu(fallbackRect.Y);
-      let regionCx = LogicalPxToEmu(fallbackRect.Width);
-      let regionCy = LogicalPxToEmu(fallbackRect.Height);
-      let shapeId = 7000 + slideIdx * 100 + regionIdx;
-
-      // Replace the native placeholder shape for this exact region slot in-place when present so
-      // bounds match the slide layout exactly and no stale placeholder text remains behind the SVG.
-      let replacedInPlace = false;
-      const slotPattern = new RegExp(
-        `<p:(sp|graphicFrame)>([\\s\\S]*?<p:cNvPr id="(\\d+)" name="MJBlock-${regionIdx}(?:-0)?"\\s*\\/>[\\s\\S]*?)<\\/p:\\1>`,
-      );
-      const slotMatch = slotPattern.exec(slideXml);
-      if (slotMatch) {
-        shapeId = Number(slotMatch[3]) || shapeId;
-        const xfrmMatch = /<a:off x="(\d+)" y="(\d+)"\s*\/>\s*<a:ext cx="(\d+)" cy="(\d+)"\s*\/>/.exec(slotMatch[2]);
-        if (xfrmMatch) {
-          regionX = Number(xfrmMatch[1]);
-          regionY = Number(xfrmMatch[2]);
-          regionCx = Number(xfrmMatch[3]);
-          regionCy = Number(xfrmMatch[4]);
+        if (resolution.Status === 'unverified-blocked') {
+          if (options?.Strict) {
+            throw new Error(
+              resolution.BlockedReason || `Unverified frozen Diagram/Workflow snapshot on slide ${slideIdx + 1}.`,
+            );
+          }
+          return;
         }
-        const fitted = fitSceneBoundsInsideRegionEmu(regionX, regionY, regionCx, regionCy, resolution.Scene);
-        const picXml = buildOoxmlSvgPictureXml(
-          shapeId,
-          escapeXmlAttr(effectiveBlock.Title || region.Label || resolution.Scene.SourceType),
-          descr,
-          pngRelId,
-          svgRelId,
-          fitted.x,
-          fitted.y,
-          fitted.cx,
-          fitted.cy,
-        );
-        slideXml = slideXml.replace(slotMatch[0], () => picXml);
-        replacedInPlace = true;
-      }
+        if (!resolution.SvgMarkup || !resolution.Scene) {
+          return;
+        }
 
-      if (!replacedInPlace) {
-        const fitted = fitSceneBoundsInsideRegionEmu(regionX, regionY, regionCx, regionCy, resolution.Scene);
-        appendedShapes.push(
-          buildOoxmlSvgPictureXml(
-            shapeId,
-            escapeXmlAttr(effectiveBlock.Title || region.Label || resolution.Scene.SourceType),
-            descr,
-            pngRelId,
-            svgRelId,
-            fitted.x,
-            fitted.y,
-            fitted.cx,
-            fitted.cy,
-          ),
+        const svgRelId = BuildSlideDiagramSvgRelId(slideIdx, regionIdx, blockIdx);
+        // Skip if SlideDeckEngine.ExportDeckToPptxBytes already replaced this exact slot in-place.
+        if (slideXml.includes(`r:embed="${svgRelId}"`)) {
+          return;
+        }
+
+        svgCounter++;
+        while (
+          entries.has(`ppt/media/diagram-vector-${svgCounter}.svg`) ||
+          entries.has(`ppt/media/diagram-vector-${svgCounter}.png`)
+        ) {
+          svgCounter++;
+        }
+        const svgFileName = `diagram-vector-${svgCounter}.svg`;
+        const pngFileName = `diagram-vector-${svgCounter}.png`;
+        const pngRelId = BuildSlideDiagramPngRelId(slideIdx, regionIdx, blockIdx);
+
+        entries.set(`ppt/media/${svgFileName}`, encoder.encode(resolution.SvgMarkup));
+        entries.set(`ppt/media/${pngFileName}`, BuildOoxmlSvgFallbackPng(resolution.Scene));
+        newRels.push(
+          `<Relationship Id="${svgRelId}" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/image" Target="../media/${svgFileName}"/>`,
+          `<Relationship Id="${pngRelId}" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/image" Target="../media/${pngFileName}"/>`,
         );
-      }
-      mutated = true;
+
+        const descr = `${resolution.Scene.SourceType} (${resolution.Scene.Primitives.PageName || resolution.Scene.PageID}): ${resolution.SummaryLines.join(' | ')}`;
+        const picName = effectiveBlock.Title || region.Label || resolution.Scene.SourceType;
+        const fallbackRect = geometry.Regions[regionIdx]?.ContentBounds ?? { X: 48, Y: 144, Width: 864, Height: 480 };
+        const defaultX = LogicalPxToEmu(fallbackRect.X);
+        const defaultY = LogicalPxToEmu(fallbackRect.Y);
+        const defaultCx = LogicalPxToEmu(fallbackRect.Width);
+        const defaultCy = LogicalPxToEmu(fallbackRect.Height);
+        const defaultShapeId = 7000 + slideIdx * 100 + regionIdx * 10 + blockIdx;
+
+        // Replace ONLY the exact placeholder shape for this region/block slot in-place so preceding
+        // slide titles, subtitles, narrative text, cards, and footers are preserved intact.
+        const slotRegex =
+          blockIdx === 0
+            ? new RegExp(`^(?:MJBlock-${regionIdx}(?:-0)?|InlineBlock-${regionIdx}-0)$`)
+            : new RegExp(`^InlineBlock-${regionIdx}-${blockIdx}$`);
+        const replaced = ReplacePptxSlideShapeByName(slideXml, slotRegex, (matched) => {
+          const rx = matched.Bounds?.X ?? defaultX;
+          const ry = matched.Bounds?.Y ?? defaultY;
+          const rcx = matched.Bounds?.Cx ?? defaultCx;
+          const rcy = matched.Bounds?.Cy ?? defaultCy;
+          const fitted = FitDiagramSceneBoundsInEmu(rx, ry, rcx, rcy, resolution.Scene!);
+          return BuildOoxmlSvgPictureXml({
+            ShapeId: matched.ShapeId || defaultShapeId,
+            Name: picName,
+            Descr: descr,
+            PngRelId: pngRelId,
+            SvgRelId: svgRelId,
+            X: fitted.X,
+            Y: fitted.Y,
+            Cx: fitted.Cx,
+            Cy: fitted.Cy,
+          });
+        });
+
+        if (replaced.Replaced) {
+          slideXml = replaced.Xml;
+        } else {
+          const fitted = FitDiagramSceneBoundsInEmu(defaultX, defaultY, defaultCx, defaultCy, resolution.Scene);
+          appendedShapes.push(
+            BuildOoxmlSvgPictureXml({
+              ShapeId: defaultShapeId,
+              Name: picName,
+              Descr: descr,
+              PngRelId: pngRelId,
+              SvgRelId: svgRelId,
+              X: fitted.X,
+              Y: fitted.Y,
+              Cx: fitted.Cx,
+              Cy: fitted.Cy,
+            }),
+          );
+        }
+        mutated = true;
+      });
     });
 
     if (newRels.length > 0) {
@@ -596,49 +615,4 @@ function buildSceneSummaryLines(scene: ProjectedFrozenDiagramScene, title?: stri
     lines.push(`Cards: ${maskedCount} Restricted card placeholder(s)`);
   }
   return lines;
-}
-
-function buildOoxmlSvgPictureXml(
-  id: number,
-  name: string,
-  descr: string,
-  fallbackPngRelId: string,
-  svgRelId: string,
-  x: number,
-  y: number,
-  cx: number,
-  cy: number,
-): string {
-  return (
-    `<p:pic>` +
-    `<p:nvPicPr>` +
-    `<p:cNvPr id="${id}" name="${name}" descr="${descr}"/>` +
-    `<p:cNvPicPr><a:picLocks noChangeAspect="1"/></p:cNvPicPr>` +
-    `<p:nvPr/>` +
-    `</p:nvPicPr>` +
-    `<p:blipFill>` +
-    `<a:blip r:embed="${fallbackPngRelId}">` +
-    `<a:extLst>` +
-    `<a:ext uri="{96DAC541-7B7A-43D3-8B79-37D633B846F1}">` +
-    `<asvg:svgBlip xmlns:asvg="http://schemas.microsoft.com/office/drawing/2016/SVG/main" r:embed="${svgRelId}"/>` +
-    `</a:ext>` +
-    `</a:extLst>` +
-    `</a:blip>` +
-    `<a:stretch><a:fillRect/></a:stretch>` +
-    `</p:blipFill>` +
-    `<p:spPr>` +
-    `<a:xfrm><a:off x="${x}" y="${y}"/><a:ext cx="${cx}" cy="${cy}"/></a:xfrm>` +
-    `<a:prstGeom prst="rect"><a:avLst/></a:prstGeom>` +
-    `</p:spPr>` +
-    `</p:pic>`
-  );
-}
-
-function escapeXmlAttr(value: string): string {
-  return value
-    .replace(/&/g, '&amp;')
-    .replace(/</g, '&lt;')
-    .replace(/>/g, '&gt;')
-    .replace(/"/g, '&quot;')
-    .replace(/'/g, '&apos;');
 }

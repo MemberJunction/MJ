@@ -39,6 +39,12 @@ import {
     VerifyProtectedDiagramFrozenBlock
 } from '../docs/document-blocks.js';
 import {
+    NormalizeProtectedDiagramLeafType,
+    ProjectDiagramForFreeze,
+    ValidateProjectedFrozenDiagramScene,
+} from '../diagram/project-for-freeze.js';
+import { AugmentPptxBytesWithVerifiedDiagramVectorsL0 } from '../diagram/pptx-vector-embed.js';
+import {
     ExportDeckToPptxBytesInternal,
     HasValidPngDataUriInternal,
     ImportDeckFromPptxBytesInternal,
@@ -2612,11 +2618,18 @@ export class SlideDeckEngine {
      * stripped XML control chars, hidden-slide filtering, and `4:3` / `16:9` aspect ratio support.
      */
     public ExportDeckToPptxBytes(deck: SlideDeckSpec, options?: SlideDeckPptxExportOptions): Uint8Array {
-        return ExportDeckToPptxBytesInternal(deck, {
+        const effectiveOptions: SlideDeckPptxExportOptions = {
             ...options,
             HostAdapter: options?.HostAdapter ?? this.GetHostAdapter(),
             SanitizeImageUrl: (raw) => this.SanitizeImageUrl(raw, MAX_STANDALONE_HTML_DATA_URI_CHARS)
-        });
+        };
+        const baseBytes = ExportDeckToPptxBytesInternal(deck, effectiveOptions);
+        return AugmentPptxBytesWithVerifiedDiagramVectorsL0(
+            baseBytes,
+            deck,
+            effectiveOptions,
+            (slide, region, block, opts) => VerifyAndProjectFrozenBlockForExport(slide, region, block, opts),
+        );
     }
 
     /**
@@ -3000,16 +3013,31 @@ export function VerifyAndProjectFrozenBlockForExport(
     const canonical = BuildFrozenSnapshotCacheKey(block, host);
     if (options?.RestrictedBlockIds?.has(occurrence)) return { ...refused, Verified: true };
     const isProtectedDiagram = IsProtectedDiagramArtifactBlock(block);
-    const isInMemoryFrozenLiveBlock = Boolean(
+    const isPreProjectedLiveProtectedDiagram = Boolean(
+        isProtectedDiagram &&
         options?.PreProjectedBlockIds?.has(occurrence) &&
-        options?.VerifiedBlockIds?.has(occurrence) &&
-        !options.ContextUser && !options.Provider && !options.ProjectFrozenSnapshotForViewer
+        !options?.DeniedBlockIds?.has(occurrence)
     );
-    if (isProtectedDiagram && !host && !isInMemoryFrozenLiveBlock) {
+    const hasServerVerifiedProtectedKey = Boolean(
+        isProtectedDiagram &&
+        host &&
+        options?.VerifiedSnapshotKeys?.has(canonical) &&
+        rawSnap.SecurityWarningAcknowledged === true &&
+        typeof rawSnap.SnapshotContentHash === 'string' &&
+        rawSnap.SnapshotContentHash.startsWith('hmac-sha256:') &&
+        Boolean(rawSnap.Binding?.ArtifactID && UuidsEqual(host, rawSnap.Binding.ArtifactID)) &&
+        rawSnap.Columns.length === 0 &&
+        rawSnap.Rows.length === 0 &&
+        rawSnap.TotalRowCount === 0 &&
+        Boolean(block.ArtifactID?.trim()) &&
+        Boolean(typeof block.VersionID === 'string' && block.VersionID.trim()) &&
+        Boolean(typeof block.PageID === 'string' && block.PageID.trim())
+    );
+    if (isProtectedDiagram && !host && !isPreProjectedLiveProtectedDiagram) {
         return refused;
     }
     const approved = isProtectedDiagram
-        ? isInMemoryFrozenLiveBlock || Boolean(options?.VerifiedSnapshotKeys?.has(canonical)) || VerifyProtectedDiagramFrozenBlock(block, host).Valid
+        ? isPreProjectedLiveProtectedDiagram || hasServerVerifiedProtectedKey || VerifyProtectedDiagramFrozenBlock(block, host).Valid
         : host
             ? options?.VerifiedSnapshotKeys?.has(canonical)
             : options?.VerifiedBlockIds || options?.VerifiedSnapshotKeys
@@ -3020,8 +3048,70 @@ export function VerifyAndProjectFrozenBlockForExport(
         return { HasSnapshot: true, Verified: true, FlsAllowed: true,
             FlsScrubbedColumns: !!options.ScrubbedBlockIds?.has(occurrence), Snapshot: rawSnap };
     }
+
+    if (isProtectedDiagram && (hasServerVerifiedProtectedKey || isPreProjectedLiveProtectedDiagram)) {
+        const leafType =
+            NormalizeProtectedDiagramLeafType(rawSnap.ArtifactTypeSnapshot ?? block.ArtifactType) ?? 'Diagram';
+        const rawContent = (rawSnap.ArtifactContentSnapshot ?? '').trim();
+        if (!rawContent) {
+            return refused;
+        }
+        const preValidated = ValidateProjectedFrozenDiagramScene(rawContent, {
+            SourceType: leafType,
+            SourceArtifactID: block.ArtifactID || undefined,
+            SourceVersionID: hasServerVerifiedProtectedKey ? (block.VersionID ?? undefined) : undefined,
+            PageID: block.PageID ?? undefined,
+        });
+        let safeScene = preValidated.Valid && preValidated.Scene ? preValidated.Scene : null;
+        if (!safeScene && isPreProjectedLiveProtectedDiagram) {
+            try {
+                safeScene = ProjectDiagramForFreeze(rawContent, {
+                    SourceType: leafType,
+                    SourceArtifactID: block.ArtifactID || block.BlockID,
+                    SourceVersionID: block.VersionID || 'live-viewer-version',
+                    PageID: block.PageID ?? null,
+                    Appearance: 'light',
+                    Title: block.Title || region.Label,
+                });
+            } catch {
+                safeScene = null;
+            }
+        }
+        if (!safeScene) {
+            // Preserve offline legacy rasterized-image live blocks (no host/user/provider, e.g.
+            // explicit RasterizedImagesByBlockId in standalone HTML) without ever treating them
+            // as verified vector scenes (AugmentPptxBytesWithVerifiedDiagramVectorsL0 still requires
+            // a valid ProjectedFrozenDiagramScene).
+            if (
+                isPreProjectedLiveProtectedDiagram &&
+                !host &&
+                !options?.ContextUser &&
+                !options?.Provider &&
+                !options?.ProjectFrozenSnapshotForViewer &&
+                options?.VerifiedBlockIds?.has(occurrence)
+            ) {
+                return { HasSnapshot: true, Verified: true, FlsAllowed: true, FlsScrubbedColumns: false, Snapshot: rawSnap };
+            }
+            return refused;
+        }
+        return {
+            HasSnapshot: true,
+            Verified: true,
+            FlsAllowed: true,
+            FlsScrubbedColumns: false,
+            Snapshot: {
+                ...rawSnap,
+                Columns: [],
+                Rows: [],
+                TotalRowCount: 0,
+                ArtifactContentSnapshot: JSON.stringify(safeScene),
+                ArtifactTypeSnapshot: safeScene.SourceType,
+            },
+        };
+    }
+
     const skipOfflineLiveProjection = Boolean(
-        (!isProtectedDiagram || isInMemoryFrozenLiveBlock) &&
+        !isProtectedDiagram &&
         options?.PreProjectedBlockIds?.has(occurrence) && !options.ContextUser && !options.Provider && !options.ProjectFrozenSnapshotForViewer
     );
     if (skipOfflineLiveProjection) {

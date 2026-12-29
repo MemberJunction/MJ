@@ -40,6 +40,7 @@ import {
   QueryEngine,
 } from '@memberjunction/core-entities';
 import {
+  CompareDiagramFrozenScenes,
   CompareSnapshotRows,
   ComposeDocumentSegments,
   EditDocumentFence,
@@ -14587,8 +14588,98 @@ export class MarkdownArtifactViewerComponent
     this.cdr.markForCheck();
   }
 
-  public OnUniversalEmbedSelected(event: UniversalEmbedSelectionEvent): void {
+  public OnUniversalEmbedSelected(event: UniversalEmbedSelectionEvent): void | Promise<void> {
     this.ShowUniversalEmbedPicker = false;
+    const spec = event.Spec;
+    const isDiagram = (event.ArtifactTypeName ?? '').trim().toLowerCase() === 'diagram';
+    if (spec.SourceKind === 'artifact' && isDiagram && event.EmbedMode === 'Inline') {
+      return this.insertInlineDelegatedDiagramBlock(event);
+    }
+    this.commitDocumentUniversalEmbedSelection(event, spec.TargetId, spec.VersionId ?? null, event.EmbedMode);
+  }
+
+  private async insertInlineDelegatedDiagramBlock(event: UniversalEmbedSelectionEvent): Promise<void> {
+    const hostArtifactId = (this.artifactVersion?.ArtifactID ?? '').trim();
+    const provider = this.getSafeProvider();
+    const user = this.getSafeCurrentUser();
+    const gqlProvider = provider as (IMetadataProvider & {
+      ExecuteGQL?: (q: string, vars?: Record<string, unknown>) => Promise<{
+        CreateInlineDelegatedArtifact?: {
+          Success: boolean;
+          ErrorMessage?: string;
+          ArtifactID?: string;
+          VersionID?: string;
+        } | null;
+      }>;
+    }) | null;
+    if (!hostArtifactId || !provider || !user || typeof gqlProvider?.ExecuteGQL !== 'function') {
+      this.notifyError('Inline delegated diagram copies require a saved host document with server GraphQL access.');
+      return;
+    }
+    try {
+      const rv = RunView.FromMetadataProvider(provider);
+      const sourceId = event.Spec.TargetId;
+      const versionFilter = event.Spec.VersionId
+        ? `ArtifactID='${EscapeSQLString(sourceId)}' AND ID='${EscapeSQLString(event.Spec.VersionId)}'`
+        : `ArtifactID='${EscapeSQLString(sourceId)}'`;
+      const verRes = await rv.RunView<{ ID: string; Content?: string | null }>(
+        {
+          EntityName: 'MJ: Artifact Versions',
+          ExtraFilter: versionFilter,
+          OrderBy: 'VersionNumber DESC',
+          Fields: ['ID', 'Content'],
+          MaxRows: 1,
+          ResultType: 'simple',
+        },
+        user,
+      );
+      const initialContent = verRes.Success ? (verRes.Results?.[0]?.Content ?? '') : '';
+      if (!initialContent.trim()) {
+        this.notifyError('Could not load source diagram content to create an inline delegated copy.');
+        return;
+      }
+      const gqlRes = await gqlProvider.ExecuteGQL(
+        `mutation CreateInlineDelegatedArtifact(
+          $hostArtifactId: String!
+          $name: String!
+          $artifactTypeName: String!
+          $initialContent: String!
+        ) {
+          CreateInlineDelegatedArtifact(
+            hostArtifactId: $hostArtifactId
+            name: $name
+            artifactTypeName: $artifactTypeName
+            initialContent: $initialContent
+          ) {
+            Success ErrorMessage ArtifactID VersionID
+          }
+        }`,
+        {
+          hostArtifactId,
+          name: event.Label || 'Embedded Diagram',
+          artifactTypeName: 'Diagram',
+          initialContent,
+        },
+      );
+      if (this.isComponentDestroyed) return;
+      const created = gqlRes?.CreateInlineDelegatedArtifact;
+      if (!created?.Success || !created.ArtifactID) {
+        this.notifyError(created?.ErrorMessage || 'Failed to create inline delegated diagram copy.');
+        return;
+      }
+      this.commitDocumentUniversalEmbedSelection(event, created.ArtifactID, null, 'Inline');
+    } catch (err) {
+      LogError(err);
+      this.notifyError(err instanceof Error ? err.message : 'Failed to create inline delegated diagram copy.');
+    }
+  }
+
+  private commitDocumentUniversalEmbedSelection(
+    event: UniversalEmbedSelectionEvent,
+    resolvedArtifactId: string,
+    resolvedVersionId: string | null,
+    resolvedEmbedMode?: 'Link' | 'Inline',
+  ): void {
     const spec = event.Spec;
     const uniqueSuffix = globalThis.crypto?.randomUUID?.().slice(0, 8) ?? String(Date.now());
     const blockId = `blk-${Date.now()}-${uniqueSuffix}`;
@@ -14646,11 +14737,11 @@ export class MarkdownArtifactViewerComponent
         Kind: 'Artifact',
         Title: event.Label,
         Mode: 'Live',
-        ArtifactID: spec.TargetId,
+        ArtifactID: resolvedArtifactId,
         ArtifactType: event.ArtifactTypeName || 'Artifact',
-        VersionID: spec.VersionId ?? null,
+        VersionID: resolvedVersionId,
         ...(event.PageID ? { PageID: event.PageID } : isWorkflow ? { PageID: 'flow' } : {}),
-        EmbedMode: isWorkflow ? 'Link' : (event.EmbedMode ?? 'Link'),
+        EmbedMode: isWorkflow ? 'Link' : (resolvedEmbedMode ?? 'Link'),
         EmbedDisplayMode: targetDisplayMode,
       };
     } else {
@@ -16109,33 +16200,43 @@ export class MarkdownArtifactViewerComponent
     await this.FreezeLiveBlock(target);
   }
 
-  public async FreezeLiveBlock(block: DocumentBlockSpec): Promise<void> {
+  public async FreezeLiveBlock(block: DocumentBlockSpec): Promise<boolean> {
     const isNewInsert = this.pendingFreezeInsertNewBlock;
     this.pendingFreezeInsertNewBlock = false;
     const seg = this.findSegmentForBlockId(block.BlockID);
     if (!this.enforceSegmentLock(seg, 'freeze this block')) {
-      return;
+      return false;
     }
     const currentUser = this.getSafeCurrentUser();
     const provider = this.getSafeProvider();
     if (!currentUser || !provider) {
       this.notifyError('Cannot freeze block: metadata provider or user context unavailable.');
-      return;
+      return false;
     }
+
+    // Strip any stale FrozenSnapshot (and freeze-pinned VersionID for protected Diagram/Workflow
+    // re-freezes) so re-freezing captures fresh source changes without tripping mixed-snapshot checks.
+    const isRefreeze = block.Mode === 'Frozen' || Boolean(block.FrozenSnapshot);
+    const { FrozenSnapshot: _droppedSnap, ...withoutSnap } = block;
+    const freezeRequestSpec: DocumentBlockSpec = {
+      ...withoutSnap,
+      Mode: 'Live',
+      ...(isRefreeze && IsProtectedDiagramArtifactBlock(block) ? { VersionID: null } : {}),
+    };
 
     try {
       const freezeRes = await this.collabService.FreezeLiveBlockOnServer(
-        block,
+        freezeRequestSpec,
         true,
         this.artifactVersion?.ArtifactID,
         provider,
       );
       if (this.isComponentDestroyed) {
-        return;
+        return false;
       }
       if (!freezeRes.Success || !freezeRes.UpdatedSpec || !freezeRes.UpdatedSpec.FrozenSnapshot) {
         this.notifyError(freezeRes.ErrorMessage || 'Failed to freeze live block.');
-        return;
+        return false;
       }
 
       const frozenBlock = freezeRes.UpdatedSpec;
@@ -16144,7 +16245,7 @@ export class MarkdownArtifactViewerComponent
         this.insertMarkdownAtTargetSegment(`${directiveText}\n`);
         this.StatusBannerMessage = `Embedded signed snapshot "${frozenBlock.Title || frozenBlock.BlockID}" into document.`;
         this.cdr.markForCheck();
-        return;
+        return true;
       }
       const updatedRes = DocumentLiveBlockEngine.Instance.UpdateBlockInMarkdown(
         this.MarkdownContent,
@@ -16155,9 +16256,11 @@ export class MarkdownArtifactViewerComponent
       this.frozenBlockDriftMap.delete(frozenBlock.BlockID);
       this.OnMarkdownChanged(updatedRes.Markdown);
       this.StatusBannerMessage = `Block "${frozenBlock.Title || frozenBlock.BlockID}" frozen into document snapshot.`;
+      return true;
     } catch (err) {
       LogError(err);
       this.notifyError(err instanceof Error ? err.message : 'Failed to freeze live block.');
+      return false;
     }
   }
 
@@ -16233,6 +16336,7 @@ export class MarkdownArtifactViewerComponent
    */
   public async RefreezeAllFrozenBlocks(): Promise<void> {
     let updatedCount = 0;
+    let failedCount = 0;
     let skippedLocked = 0;
     for (const block of this.FrozenBlocksInDocument) {
       const seg = this.findSegmentForBlockId(block.BlockID);
@@ -16240,14 +16344,22 @@ export class MarkdownArtifactViewerComponent
         skippedLocked++;
         continue;
       }
-      await this.FreezeLiveBlock(block);
-      if (this.OpenDriftPanelBlockID === block.BlockID) {
-        this.OpenDriftPanelBlockID = null;
+      const succeeded = await this.FreezeLiveBlock(block);
+      if (succeeded) {
+        if (this.OpenDriftPanelBlockID === block.BlockID) {
+          this.OpenDriftPanelBlockID = null;
+        }
+        updatedCount++;
+      } else {
+        failedCount++;
       }
-      updatedCount++;
     }
-    if (skippedLocked > 0 && updatedCount === 0) {
+    if (skippedLocked > 0 && updatedCount === 0 && failedCount === 0) {
       this.StatusBannerMessage = 'Cannot re-freeze: all frozen blocks are in locked sections.';
+    } else if (failedCount > 0 && updatedCount === 0) {
+      this.StatusBannerMessage = `Failed to re-freeze ${failedCount} frozen block(s).`;
+    } else if (failedCount > 0) {
+      this.StatusBannerMessage = `Re-froze ${updatedCount} block(s); ${failedCount} failed${skippedLocked > 0 ? `, ${skippedLocked} locked skipped` : ''}.`;
     } else if (skippedLocked > 0) {
       this.StatusBannerMessage = `Re-froze ${updatedCount} block(s); ${skippedLocked} locked block(s) skipped.`;
     } else if (updatedCount > 0) {
@@ -16364,20 +16476,125 @@ export class MarkdownArtifactViewerComponent
       const currentUser = this.getSafeCurrentUser();
       const provider = this.getSafeProvider();
       if (!currentUser || !provider) throw new Error('User context unavailable for comparison.');
-      const projected = this.projectFrozenBlockForViewer(block);
-      if (!projected.Allowed || !projected.Snapshot) {
-        throw new Error(projected.ErrorMessage || 'Frozen snapshot unavailable for comparison.');
+      if (IsProtectedDiagramArtifactBlock(block)) {
+        if (!this.IsSnapshotVerified(block)) {
+          throw new Error('Frozen diagram or workflow snapshot must be verified before comparing with live.');
+        }
+        const leaf =
+          NormalizeProtectedDiagramLeafType(block.FrozenSnapshot?.ArtifactTypeSnapshot ?? block.ArtifactType) ??
+          'Diagram';
+        const frozenSceneCheck = ValidateProjectedFrozenDiagramScene(
+          block.FrozenSnapshot?.ArtifactContentSnapshot,
+          {
+            SourceType: leaf,
+            SourceArtifactID: block.ArtifactID || undefined,
+            SourceVersionID: block.VersionID ?? undefined,
+            PageID: block.PageID ?? undefined,
+          },
+        );
+        if (!frozenSceneCheck.Valid || !frozenSceneCheck.Scene) {
+          throw new Error(frozenSceneCheck.ErrorMessage || 'Frozen projected scene is invalid for comparison.');
+        }
+        const liveSpec = PatchDocumentBlockSpec(block, { Mode: 'Live', FrozenSnapshot: undefined, VersionID: null });
+        const hostArtifactId = this.artifactVersion?.ArtifactID ?? '';
+        const gqlProvider = provider as IMetadataProvider & {
+          ExecuteGQL?: (q: string, vars?: Record<string, unknown>) => Promise<{
+            ExecuteDocumentLiveBlock?: { Success: boolean; AccessDenied?: boolean; ErrorMessage?: string; ResultJSON?: string } | null;
+          }>;
+        };
+        let live: DocumentBlockExecutionResult;
+        if (typeof gqlProvider.ExecuteGQL === 'function') {
+          const gqlRes = await gqlProvider.ExecuteGQL(
+            `query ExecuteDocumentLiveBlock($specJson: String!, $hostArtifactId: String) {
+              ExecuteDocumentLiveBlock(specJson: $specJson, hostArtifactId: $hostArtifactId) {
+                Success AccessDenied ErrorMessage ResultJSON
+              }
+            }`,
+            { specJson: JSON.stringify(liveSpec), hostArtifactId },
+          );
+          const payload = gqlRes?.ExecuteDocumentLiveBlock;
+          const parsed = payload?.ResultJSON ? SafeJSONParse<DocumentBlockExecutionResult>(payload.ResultJSON) : null;
+          live = parsed ?? {
+            BlockID: liveSpec.BlockID,
+            Kind: liveSpec.Kind,
+            Mode: 'Live',
+            Success: Boolean(payload?.Success),
+            AccessDenied: Boolean(payload?.AccessDenied),
+            ErrorMessage: payload?.ErrorMessage,
+            Columns: [],
+            Rows: [],
+            TotalRowCount: 0,
+          };
+        } else {
+          live = await DocumentLiveBlockEngine.Instance.ExecuteBlock(
+            liveSpec,
+            currentUser,
+            provider,
+            undefined,
+            hostArtifactId,
+          );
+        }
+        if (!isCurrent()) return;
+        if (!live.Success || live.AccessDenied || !live.ArtifactContent) {
+          throw new Error(live.ErrorMessage || 'Live projected scene unavailable for comparison.');
+        }
+        const liveSceneCheck = ValidateProjectedFrozenDiagramScene(live.ArtifactContent, {
+          SourceType: leaf,
+          SourceArtifactID: block.ArtifactID || undefined,
+          PageID: block.PageID ?? undefined,
+        });
+        if (!liveSceneCheck.Valid || !liveSceneCheck.Scene) {
+          throw new Error(liveSceneCheck.ErrorMessage || 'Live projected scene failed validation.');
+        }
+        const cmp = CompareDiagramFrozenScenes(frozenSceneCheck.Scene, liveSceneCheck.Scene);
+        if (!cmp.Valid) {
+          throw new Error(cmp.ErrorMessage || 'Failed to compare frozen and live projected scenes.');
+        }
+        const sampleDiffs: SnapshotComparison['SampleDiffs'] = [];
+        if (cmp.AddedNodes > 0) sampleDiffs.push({ Kind: 'added', RowLabel: 'Nodes', Summary: `+${cmp.AddedNodes} node(s)` });
+        if (cmp.RemovedNodes > 0) sampleDiffs.push({ Kind: 'removed', RowLabel: 'Nodes', Summary: `-${cmp.RemovedNodes} node(s)` });
+        if (cmp.ModifiedNodes > 0) sampleDiffs.push({ Kind: 'modified', RowLabel: 'Nodes', Summary: `${cmp.ModifiedNodes} node(s) changed` });
+        if (cmp.AddedEdges > 0) sampleDiffs.push({ Kind: 'added', RowLabel: 'Connectors', Summary: `+${cmp.AddedEdges} connector(s)` });
+        if (cmp.RemovedEdges > 0) sampleDiffs.push({ Kind: 'removed', RowLabel: 'Connectors', Summary: `-${cmp.RemovedEdges} connector(s)` });
+        if (cmp.VersionChanged && sampleDiffs.length === 0) {
+          sampleDiffs.push({ Kind: 'modified', RowLabel: 'Version', Summary: 'Source version updated' });
+        }
+        const addedCount = cmp.AddedNodes + cmp.AddedEdges + cmp.AddedGroups;
+        const removedCount = cmp.RemovedNodes + cmp.RemovedEdges + cmp.RemovedGroups;
+        const modifiedCount =
+          cmp.ModifiedNodes +
+          Math.abs(cmp.CardMaskDelta) +
+          (cmp.VersionChanged && addedCount === 0 && removedCount === 0 && cmp.ModifiedNodes === 0 && cmp.CardMaskDelta === 0 ? 1 : 0);
+        this.frozenBlockDriftMap.set(block.BlockID, {
+          ...pending,
+          Loading: false,
+          Complete: true,
+          SchemaChanged: cmp.SourceTypeChanged || cmp.PageChanged,
+          AddedRows: addedCount,
+          RemovedRows: removedCount,
+          ModifiedCells: modifiedCount,
+          UnchangedRows: Math.max(0, frozenSceneCheck.Scene.Nodes.length - cmp.RemovedNodes - cmp.ModifiedNodes),
+          FrozenRowCount: frozenSceneCheck.Scene.Nodes.length,
+          LiveRowCount: liveSceneCheck.Scene.Nodes.length,
+          SampleDiffs: sampleDiffs,
+          CheckedAt: new Date().toLocaleTimeString(),
+        });
+      } else {
+        const projected = this.projectFrozenBlockForViewer(block);
+        if (!projected.Allowed || !projected.Snapshot) {
+          throw new Error(projected.ErrorMessage || 'Frozen snapshot unavailable for comparison.');
+        }
+        const liveSpec = PatchDocumentBlockSpec(block, { Mode: 'Live', FrozenSnapshot: undefined });
+        const live = await DocumentLiveBlockEngine.Instance.ExecuteBlock(liveSpec, currentUser, provider);
+        if (!isCurrent()) return;
+        if (!live.Success || live.AccessDenied) throw new Error(live.ErrorMessage || 'Live execution failed.');
+        this.frozenBlockDriftMap.set(block.BlockID, {
+          ...pending, ...CompareSnapshotRows(
+            projected.Snapshot, live, DocumentLiveBlockEngine.Instance.GetSnapshotPrimaryKeyFields(projected.Snapshot, provider),
+          ),
+          Loading: false, CheckedAt: new Date().toLocaleTimeString(),
+        });
       }
-      const liveSpec = PatchDocumentBlockSpec(block, { Mode: 'Live', FrozenSnapshot: undefined });
-      const live = await DocumentLiveBlockEngine.Instance.ExecuteBlock(liveSpec, currentUser, provider);
-      if (!isCurrent()) return;
-      if (!live.Success || live.AccessDenied) throw new Error(live.ErrorMessage || 'Live execution failed.');
-      this.frozenBlockDriftMap.set(block.BlockID, {
-        ...pending, ...CompareSnapshotRows(
-          projected.Snapshot, live, DocumentLiveBlockEngine.Instance.GetSnapshotPrimaryKeyFields(projected.Snapshot, provider),
-        ),
-        Loading: false, CheckedAt: new Date().toLocaleTimeString(),
-      });
     } catch (err) {
       if (!isCurrent()) return;
       this.frozenBlockDriftMap.set(block.BlockID, {

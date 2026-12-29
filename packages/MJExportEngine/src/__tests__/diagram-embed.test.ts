@@ -3,8 +3,11 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
   BuildBlockIdentityBinding,
   ComputeFrozenSnapshotHash,
+  ComputeSlideGeometry,
   ExtractSafeZipArchive,
+  LogicalPxToEmu,
   ProjectDiagramForFreeze,
+  ResolveSlideTokens,
   type DocumentBlockExecutionResult,
   type DocumentBlockSpec,
   type FrozenBlockSnapshot,
@@ -742,5 +745,97 @@ describe('PR1-S44 Verified Vector Diagram & Workflow Suite Exports (§3.3)', () 
     expect(svg).toContain('Restricted card');
     expect(svg).not.toContain(CARD_LABEL_SENTINEL);
     expect(svg).not.toContain(KPI_SECRET_SENTINEL);
+  });
+
+  it('preserves slide title, subtitle, narrative text region, cards, and footer when embedding a Diagram/Workflow in PPTX and positions picture strictly inside region ContentBounds (F-1)', () => {
+    vi.stubEnv('MJ_FROZEN_BLOCK_HMAC_SECRET', TEST_HMAC_SECRET);
+    const frozenDiagram = buildSignedFrozenBlock(
+      'Diagram',
+      'blk-narrative-diag',
+      HOST_DECK_ID,
+      'art-diag-narr',
+      'ver-diag-narr',
+      'page-main',
+    );
+    const deckBase = SlideDeckEngine.Instance.CreateDefaultDeck('ICF Gala Deck', HOST_DECK_ID);
+    const deck: SlideDeckSpec = {
+      ...deckBase,
+      Master: {
+        ...deckBase.Master,
+        FooterText: 'ICF Confidential Review',
+        ShowDate: true,
+        ShowSlideNumbers: true,
+      },
+      Slides: deckBase.Slides.map((slide, idx) =>
+        idx === 1
+          ? {
+              ...slide,
+              Title: 'ICF Blind Vault Architecture Overview',
+              Subtitle: 'Claire Dubois Review Board · Q4 Briefing',
+              Layout: 'Comparison',
+              Regions: [
+                {
+                  RegionID: 'r0',
+                  Label: 'Executive Narrative',
+                  Kind: 'rich-text',
+                  MarkdownContent: 'Every lot passes through blind seal verification before jury review.',
+                },
+                {
+                  RegionID: 'r1',
+                  Label: 'ICF Diagram',
+                  Kind: 'mj-block',
+                  MarkdownContent: '',
+                  BlockSpec: { ...frozenDiagram, Title: 'ICF Diagram' },
+                },
+              ],
+            }
+          : slide,
+      ),
+    };
+
+    const pkg = BuildSlideDeckPptx(deck, new Map(), { HostArtifactID: HOST_DECK_ID, Strict: true });
+    expect(pkg.Warnings).toEqual([]);
+    const entries = ExtractSafeZipArchive(pkg.Bytes);
+    const slide2Xml = new TextDecoder().decode(entries.get('ppt/slides/slide2.xml')!);
+
+    // Title, Subtitle, sibling narrative text region (mj:region:r0), cards, and footer MUST ALL survive!
+    expect(slide2Xml).toContain('ICF Blind Vault Architecture Overview');
+    expect(slide2Xml).toContain('Claire Dubois Review Board');
+    expect(slide2Xml).toContain('mj:region:r0');
+    expect(slide2Xml).toContain('Every lot passes through blind seal verification before jury review.');
+    expect(slide2Xml).toContain('Card-r0');
+    expect(slide2Xml).toContain('Card-r1');
+    expect(slide2Xml).toContain('mj:footer:line');
+    expect(slide2Xml).toContain('ICF Confidential Review');
+
+    // Exactly ONE <p:pic> for the diagram (no duplicate augmentation) and valid SVG/PNG media parts
+    const pics = Array.from(slide2Xml.matchAll(/<p:pic>[\s\S]*?<\/p:pic>/g)).map((m) => m[0]);
+    expect(pics).toHaveLength(1);
+    expect(pics[0]).toContain('asvg:svgBlip');
+    expect(entries.has('ppt/media/diagram-vector-1.svg')).toBe(true);
+    expect(entries.has('ppt/media/diagram-vector-1.png')).toBe(true);
+
+    // Picture bounds MUST lie strictly inside region r1's computed ContentBounds (NOT y=0 thumbnail!)
+    const boundsMatch = /<a:off x="(\d+)" y="(\d+)"\/>\s*<a:ext cx="(\d+)" cy="(\d+)"\/>/.exec(pics[0]);
+    expect(boundsMatch).not.toBeNull();
+    const picX = Number(boundsMatch![1]);
+    const picY = Number(boundsMatch![2]);
+    const picCx = Number(boundsMatch![3]);
+    const picCy = Number(boundsMatch![4]);
+
+    const slide2 = pkg.FrozenDeck.Slides[1];
+    const tokens = ResolveSlideTokens(slide2, pkg.FrozenDeck.Theme, pkg.FrozenDeck.Master, { StrictOffline: true });
+    const geom = ComputeSlideGeometry(slide2, pkg.FrozenDeck.AspectRatio, { Motif: tokens.Motif });
+    const r1Bounds = geom.Regions[1].ContentBounds;
+    const minX = LogicalPxToEmu(r1Bounds.X);
+    const minY = LogicalPxToEmu(r1Bounds.Y);
+    const maxX = LogicalPxToEmu(r1Bounds.X + r1Bounds.Width);
+    const maxY = LogicalPxToEmu(r1Bounds.Y + r1Bounds.Height);
+
+    expect(picY).toBeGreaterThan(0);
+    expect(picX).toBeGreaterThanOrEqual(minX - 10);
+    expect(picY).toBeGreaterThanOrEqual(minY - 10);
+    expect(picX + picCx).toBeLessThanOrEqual(maxX + 10);
+    expect(picY + picCy).toBeLessThanOrEqual(maxY + 10);
   });
 });

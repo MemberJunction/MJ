@@ -12,10 +12,12 @@ import {
 } from '@memberjunction/core';
 import {
   BuildBlockIdentityBinding,
+  BuildFrozenSnapshotCacheKey,
   ComputeFrozenSnapshotHash,
   ExtractSafeZipArchive,
   ProjectDiagramForFreeze,
   SetFrozenSnapshotSigningSecret,
+  type DocumentBlockExecutionResult,
   type DocumentBlockSpec,
   type FrozenBlockSnapshot,
 } from '@memberjunction/artifacts-core';
@@ -41,6 +43,7 @@ import { ArtifactEmbedFrameComponent } from '../artifact-embed-frame/artifact-em
 import { StubUniversalEmbedPickerComponent } from '../artifact-embed-frame/embed-test-stubs';
 import { DocumentCollaborationService } from '../../services/document-collaboration.service';
 import { DocumentImportExportService } from '../../services/document-import-export.service';
+import { SlideDeckExportService } from '../../services/slide-deck-export.service';
 import { MarkdownArtifactViewerComponent } from './markdown-artifact-viewer.component';
 import { SlideDeckArtifactViewerComponent } from './slide-deck-artifact-viewer.component';
 import { SpreadsheetArtifactViewerComponent } from './spreadsheet-artifact-viewer.component';
@@ -774,5 +777,744 @@ describe('Real Docs, Slides & Sheets viewers mounted with real ArtifactEmbedFram
     expect(exportedSvg).toContain('Checkpoint');
     expect(exportedSvg).toContain('Restricted card');
     expect(exportedSvg).not.toContain('SENTINEL_AUDIT_CARD_LABEL');
+  });
+
+  it('Docs viewer re-freezes frozen Diagram after source change, counts only successes in RefreezeAllFrozenBlocks, compares via server ExecuteDocumentLiveBlock + CompareDiagramFrozenScenes, and creates delegated copy for Inline mode (F-3, F-6, F-7)', async () => {
+    SetFrozenSnapshotSigningSecret(null);
+    vi.stubEnv('MJ_FROZEN_BLOCK_HMAC_SECRET', '');
+    vi.spyOn(UserInfoEngine.Instance, 'GetSetting').mockReturnValue(undefined);
+    vi.spyOn(ArtifactPermissionEngine.Instance, 'ResolvePermissions').mockResolvedValue({
+      ArtifactID: HOST_DOC_ID,
+      CanRead: true,
+      CanEdit: true,
+      CanDelete: false,
+      CanShare: false,
+      Source: 'Owner',
+    });
+
+    const user = Object.assign(new UserInfo(), { ID: 'user-owner', Name: 'Claire Owner', Email: 'owner@icf.example' });
+    const frozenV1 = signFrozenBlockOnServer('Diagram', 'blk-doc-diag-c3', HOST_DOC_ID, DIAG_ID, DIAG_VER_ID, 'page-summary');
+    const frozenFailBlock = signFrozenBlockOnServer('Workflow', 'blk-doc-wf-fail', HOST_DOC_ID, WF_ID, WF_VER_ID, 'flow');
+
+    const updatedDiagramDoc = makeMultiPageIcfDiagram();
+    updatedDiagramDoc.Nodes.push({
+      ID: 'n-summary-v2',
+      Kind: 'process',
+      Label: 'Claire Dubois Revised Audit Gate v2',
+      Position: { X: 600, Y: 40 },
+      Size: { Width: 240, Height: 80 },
+      Ports: [],
+      PageID: 'page-summary',
+      LayerID: 'layer-1',
+    });
+    const DIAG_VER_2_ID = '55555555-5555-4555-8555-999999999999';
+    const liveSceneV2 = ProjectDiagramForFreeze(updatedDiagramDoc, {
+      SourceType: 'Diagram',
+      SourceArtifactID: DIAG_ID,
+      SourceVersionID: DIAG_VER_2_ID,
+      PageID: 'page-summary',
+      Appearance: 'light',
+    });
+
+    const freezeCalls: DocumentBlockSpec[] = [];
+    const executeLiveCalls: Array<{ spec: DocumentBlockSpec; hostId: string }> = [];
+    const delegatedCopyCalls: Array<Record<string, unknown>> = [];
+    const runViewSpy = vi.fn(async (params: { EntityName: string }) => {
+      if (params.EntityName === 'MJ: Artifact Versions') {
+        return { Success: true, Results: [{ ID: DIAG_VER_2_ID, Content: JSON.stringify(updatedDiagramDoc) }] };
+      }
+      return { Success: true, Results: [] };
+    });
+
+    const provider = {
+      CurrentUser: user,
+      Entities: [],
+      EntityByName: () => undefined,
+      RunView: runViewSpy,
+      RunViews: vi.fn(async (batch: unknown[]) => batch.map(() => ({ Success: true, Results: [] }))),
+      ExecuteGQL: vi.fn(async (query: string, vars: Record<string, unknown>) => {
+        if (query.includes('ResolveArtifactPermissions')) {
+          return {
+            ResolveArtifactPermissions: {
+              ArtifactID: String(vars['artifactId'] ?? ''),
+              CanRead: true,
+              CanEdit: true,
+              CanDelete: false,
+              CanShare: false,
+              Source: 'Owner',
+              Reason: '',
+            },
+          };
+        }
+        if (query.includes('VerifyFrozenBlockSnapshot')) {
+          return { VerifyFrozenBlockSnapshot: { Valid: true, SnapshotVerified: true } };
+        }
+        if (query.includes('ExecuteDocumentLiveBlock')) {
+          const parsed = JSON.parse(String(vars['specJson'] ?? '{}')) as DocumentBlockSpec;
+          executeLiveCalls.push({ spec: parsed, hostId: String(vars['hostArtifactId'] ?? '') });
+          return {
+            ExecuteDocumentLiveBlock: {
+              Success: true,
+              AccessDenied: false,
+              ResultJSON: JSON.stringify({
+                BlockID: parsed.BlockID,
+                Kind: 'Artifact',
+                Mode: 'Live',
+                Success: true,
+                Columns: [],
+                Rows: [],
+                TotalRowCount: 0,
+                ArtifactContent: JSON.stringify(liveSceneV2),
+                ArtifactType: 'Diagram',
+              }),
+            },
+          };
+        }
+        if (query.includes('FreezeDocumentLiveBlock')) {
+          const parsed = JSON.parse(String(vars['specJson'] ?? '{}')) as DocumentBlockSpec;
+          freezeCalls.push(parsed);
+          if (parsed.BlockID === 'blk-doc-wf-fail') {
+            return { FreezeDocumentLiveBlock: { Success: false, ErrorMessage: 'Simulated workflow freeze error' } };
+          }
+          const updatedSpec: DocumentBlockSpec = {
+            ...parsed,
+            Mode: 'Frozen',
+            VersionID: DIAG_VER_2_ID,
+            PageID: 'page-summary',
+            FrozenSnapshot: {
+              FrozenAt: '2026-12-29T13:00:00.000Z',
+              FrozenByUserID: user.ID,
+              FrozenByUserName: user.Name,
+              Columns: [],
+              Rows: [],
+              TotalRowCount: 0,
+              ArtifactContentSnapshot: JSON.stringify(liveSceneV2),
+              ArtifactTypeSnapshot: 'Diagram',
+              SecurityWarningAcknowledged: true,
+              Binding: BuildBlockIdentityBinding({ ...parsed, Mode: 'Frozen', VersionID: DIAG_VER_2_ID }, HOST_DOC_ID),
+              SnapshotContentHash: 'hmac-sha256:refrozen',
+            },
+          };
+          return { FreezeDocumentLiveBlock: { Success: true, UpdatedSpecJSON: JSON.stringify(updatedSpec) } };
+        }
+        if (query.includes('CreateInlineDelegatedArtifact')) {
+          delegatedCopyCalls.push(vars);
+          return {
+            CreateInlineDelegatedArtifact: {
+              Success: true,
+              ArtifactID: '88888888-8888-4888-8888-888888888888',
+              VersionID: '88888888-8888-4888-8888-999999999999',
+            },
+          };
+        }
+        return {};
+      }),
+    } as unknown as IMetadataProvider & IRunViewProvider;
+
+    const md = [
+      '# ICF Cycle 3 Verification',
+      DocumentLiveBlockEngine.Instance.SerializeBlockToMarkdownDirective(frozenV1),
+      DocumentLiveBlockEngine.Instance.SerializeBlockToMarkdownDirective(frozenFailBlock),
+    ].join('\n\n');
+
+    const fixture = renderComponentFixture(MarkdownArtifactViewerComponent, {
+      imports: [
+        CommonModule,
+        FormsModule,
+        MJChartsModule,
+        ComposerModule,
+        MJButtonDirective,
+        CommentComposerComponent,
+        CommentMentionTextComponent,
+        StubMarkdownComponent,
+        StubEntityViewerComponent,
+        StubQueryViewerComponent,
+        StubReactComponent,
+        StubPluginViewerComponent,
+        StubUniversalEmbedPickerComponent,
+        ArtifactAgentPresenceBarComponent,
+        ArtifactCommandPaletteComponent,
+      ],
+      declarations: [MarkdownArtifactViewerComponent, ArtifactEmbedFrameComponent, MjContextMenuComponent],
+      providers: [
+        DocumentCollaborationService,
+        { provide: DocumentImportExportService, useValue: {} },
+        { provide: MJNotificationService, useValue: { CreateSimpleNotification: vi.fn() } },
+      ],
+      inputs: {
+        artifactVersion: makeArtifactVersion('doc-ver-c3', HOST_DOC_ID, 'ICF Cycle 3 Doc', md),
+        readonly: false,
+        Provider: provider,
+      },
+    });
+    const comp = fixture.componentInstance;
+    await flushMicrotasks();
+    fixture.detectChanges();
+
+    // F-6: CompareFrozenBlockWithLive executes server ExecuteDocumentLiveBlock (ZERO local RunView) and detects added node!
+    runViewSpy.mockClear();
+    await comp.CompareFrozenBlockWithLive(frozenV1);
+    expect(executeLiveCalls.length).toBe(1);
+    expect(executeLiveCalls[0].hostId).toBe(HOST_DOC_ID);
+    expect(executeLiveCalls[0].spec.FrozenSnapshot).toBeUndefined();
+    expect(runViewSpy).not.toHaveBeenCalled();
+
+    const drift = comp.GetFrozenDriftComparison('blk-doc-diag-c3');
+    expect(drift).toBeDefined();
+    expect(drift?.Complete).toBe(true);
+    expect(drift?.ErrorMessage).toBeUndefined();
+    expect(drift?.AddedRows).toBeGreaterThan(0);
+    expect(drift?.LiveRowCount).toBe(liveSceneV2.Nodes.length);
+    expect(comp.HasZeroDrift('blk-doc-diag-c3')).toBe(false);
+
+    // F-3: RefreezeAllFrozenBlocks strips stale FrozenSnapshot before FreezeDocumentLiveBlock AND counts ONLY successes!
+    await comp.RefreezeAllFrozenBlocks();
+    expect(freezeCalls.length).toBe(2);
+    expect(freezeCalls[0].FrozenSnapshot).toBeUndefined();
+    expect(freezeCalls[0].VersionID).toBeNull();
+    expect(comp.StatusBannerMessage).toContain('Re-froze 1 block(s); 1 failed');
+    expect(comp.MarkdownContent).toContain('Claire Dubois Revised Audit Gate v2');
+
+    // F-7: Selecting Inline delegated copy calls CreateInlineDelegatedArtifact and stores the NEW child ArtifactID!
+    await comp.OnUniversalEmbedSelected({
+      Spec: {
+        SourceKind: 'artifact',
+        TargetId: DIAG_ID,
+        VersionId: null,
+        DisplayMode: 'live',
+        ViewTypeOverride: null,
+        TitleOverride: null,
+        RefreshPolicy: 'on_open',
+      },
+      Label: 'Delegated ICF Architecture Copy',
+      ArtifactTypeName: 'Diagram',
+      EmbedMode: 'Inline',
+      PageID: 'page-summary',
+    });
+    expect(delegatedCopyCalls).toHaveLength(1);
+    expect(delegatedCopyCalls[0]['hostArtifactId']).toBe(HOST_DOC_ID);
+    expect(delegatedCopyCalls[0]['artifactTypeName']).toBe('Diagram');
+    expect(comp.MarkdownContent).toContain('88888888-8888-4888-8888-888888888888');
+    expect(comp.MarkdownContent).toContain('"EmbedMode": "Inline"');
+  });
+
+  it('Sheets viewer exports live Diagram via ExportWorkbookAsXlsx (vector drawing when authorized, labeled placeholder + warning when denied) and wires Inline delegated copy (F-4, F-7)', async () => {
+    SetFrozenSnapshotSigningSecret(null);
+    vi.stubEnv('MJ_FROZEN_BLOCK_HMAC_SECRET', '');
+    vi.spyOn(UserInfoEngine.Instance, 'GetSetting').mockReturnValue(undefined);
+    vi.spyOn(ArtifactPermissionEngine.Instance, 'ResolvePermissions').mockResolvedValue({
+      ArtifactID: HOST_SHEET_ID,
+      CanRead: true,
+      CanEdit: true,
+      CanDelete: false,
+      CanShare: false,
+      Source: 'Owner',
+    });
+
+    const user = Object.assign(new UserInfo(), { ID: 'user-owner', Name: 'Claire Owner', Email: 'owner@icf.example' });
+    const projectedLiveScene = ProjectDiagramForFreeze(makeMultiPageIcfDiagram(), {
+      SourceType: 'Diagram',
+      SourceArtifactID: DIAG_ID,
+      SourceVersionID: DIAG_VER_ID,
+      PageID: 'page-summary',
+      Appearance: 'light',
+    });
+    let denyLive = false;
+    const delegatedCopyCalls: Array<Record<string, unknown>> = [];
+
+    const provider = {
+      CurrentUser: user,
+      Entities: [],
+      EntityByName: () => undefined,
+      RunView: vi.fn(async (params: { EntityName: string }) => {
+        if (params.EntityName === 'MJ: Artifacts') {
+          return { Success: true, Results: [{ ID: DIAG_ID, Name: 'ICF Standards Architecture', Type: 'Diagram' }] };
+        }
+        if (params.EntityName === 'MJ: Artifact Versions') {
+          return { Success: true, Results: [{ ID: DIAG_VER_ID, Content: JSON.stringify(makeMultiPageIcfDiagram()) }] };
+        }
+        return { Success: true, Results: [] };
+      }),
+      RunViews: vi.fn(async (batch: unknown[]) => batch.map(() => ({ Success: true, Results: [] }))),
+      ExecuteGQL: vi.fn(async (query: string, vars: Record<string, unknown>) => {
+        if (query.includes('ResolveArtifactPermissions')) {
+          return {
+            ResolveArtifactPermissions: {
+              ArtifactID: String(vars['artifactId'] ?? ''),
+              CanRead: true,
+              CanEdit: true,
+              CanDelete: false,
+              CanShare: false,
+              Source: 'Owner',
+              Reason: '',
+            },
+          };
+        }
+        if (query.includes('ExecuteDocumentLiveBlock')) {
+          if (denyLive) {
+            return { ExecuteDocumentLiveBlock: { Success: false, AccessDenied: true, ErrorMessage: 'Access denied' } };
+          }
+          return {
+            ExecuteDocumentLiveBlock: {
+              Success: true,
+              AccessDenied: false,
+              ResultJSON: JSON.stringify({
+                BlockID: 'emb-live-sheet-c3',
+                Kind: 'Artifact',
+                Mode: 'Live',
+                Success: true,
+                Columns: [],
+                Rows: [],
+                TotalRowCount: 0,
+                ArtifactContent: JSON.stringify(projectedLiveScene),
+                ArtifactType: 'Diagram',
+              }),
+            },
+          };
+        }
+        if (query.includes('CreateInlineDelegatedArtifact')) {
+          delegatedCopyCalls.push(vars);
+          return {
+            CreateInlineDelegatedArtifact: {
+              Success: true,
+              ArtifactID: '77777777-7777-4777-8777-777777777777',
+              VersionID: '77777777-7777-4777-8777-888888888888',
+            },
+          };
+        }
+        return {};
+      }),
+    } as unknown as IMetadataProvider & IRunViewProvider;
+
+    const wb = SpreadsheetEngine.Instance.CreateEmptyWorkbook('ICF Live Export Sheet');
+    wb.Worksheets[0].EmbeddedArtifacts.push({
+      EmbedID: 'emb-live-sheet-c3',
+      Title: 'ICF Live Sheet Diagram',
+      ArtifactID: DIAG_ID,
+      ArtifactTypeName: 'Diagram',
+      DriverClass: 'DiagramArtifactViewerPlugin',
+      AnchorCell: 'E3',
+      WidthPx: 480,
+      HeightPx: 300,
+      AllowInlineEdit: false,
+      SourceKind: 'artifact',
+      TargetID: DIAG_ID,
+      PageID: 'page-summary',
+      EmbedMode: 'Link',
+      DisplayMode: 'live',
+    });
+
+    const fixture = renderComponentFixture(SpreadsheetArtifactViewerComponent, {
+      imports: [
+        CommonModule,
+        FormsModule,
+        MJChartsModule,
+        MJButtonDirective,
+        CommentComposerComponent,
+        CommentMentionTextComponent,
+        StubEntityViewerComponent,
+        StubQueryViewerComponent,
+        StubReactComponent,
+        StubPluginViewerComponent,
+        StubUniversalEmbedPickerComponent,
+        StubXlsxPreviewComponent,
+        ArtifactAgentPresenceBarComponent,
+        ArtifactCommandPaletteComponent,
+      ],
+      declarations: [SpreadsheetArtifactViewerComponent, ArtifactEmbedFrameComponent, MjContextMenuComponent],
+      providers: [
+        DocumentCollaborationService,
+        { provide: MJNotificationService, useValue: { CreateSimpleNotification: vi.fn() } },
+      ],
+      inputs: {
+        artifactVersion: makeArtifactVersion(
+          'sheet-ver-live-c3',
+          HOST_SHEET_ID,
+          'ICF Live Export Sheet',
+          SpreadsheetEngine.Instance.SerializeWorkbook(wb),
+        ),
+        readonly: false,
+        Provider: provider,
+      },
+    });
+    const comp = fixture.componentInstance;
+    comp.ShowObjectsPane = true;
+    fixture.detectChanges();
+    await flushMicrotasks();
+    fixture.detectChanges();
+
+    // F-4: Production caller ExportWorkbookAsXlsx exports the live Diagram as vector drawing + SVG + PNG!
+    const liveBytes = comp.ExportWorkbookAsXlsx();
+    expect(comp.LastXlsxExportWarnings).toEqual([]);
+    const liveEntries = ExtractSafeZipArchive(liveBytes);
+    expect(liveEntries.has('xl/drawings/drawing1.xml')).toBe(true);
+    expect(liveEntries.has('xl/media/diagram-vector-1.svg')).toBe(true);
+    expect(liveEntries.has('xl/media/diagram-vector-1.png')).toBe(true);
+    const liveSvg = new TextDecoder().decode(liveEntries.get('xl/media/diagram-vector-1.svg')!);
+    expect(liveSvg).toContain('Claire Dubois Summary Gate');
+    expect(liveSvg).toContain('Restricted card');
+    expect(liveSvg).not.toContain('SENTINEL_HOST_CARD_LABEL');
+
+    // F-4 denied branch: revoking live access emits labeled placeholder + warning and zero drawing parts
+    denyLive = true;
+    comp.OnSheetEmbedLiveSceneResolved(comp.Workbook.Worksheets[0].EmbeddedArtifacts[0], {
+      Scene: null,
+      ArtifactType: 'Diagram',
+      AccessDenied: true,
+      ErrorMessage: 'Access denied',
+    });
+    const deniedBytes = comp.ExportWorkbookAsXlsx();
+    expect(comp.LastXlsxExportWarnings.length).toBe(1);
+    expect(comp.LastXlsxExportWarnings[0]).toContain('ICF Live Sheet Diagram');
+    const deniedEntries = ExtractSafeZipArchive(deniedBytes);
+    expect(deniedEntries.has('xl/media/diagram-vector-1.svg')).toBe(false);
+
+    // F-7: Sheets Inline delegated copy calls CreateInlineDelegatedArtifact and stores the NEW child ArtifactID!
+    await comp.OnSheetUniversalEmbedSelected({
+      Spec: {
+        SourceKind: 'artifact',
+        TargetId: DIAG_ID,
+        VersionId: null,
+        DisplayMode: 'live',
+        ViewTypeOverride: null,
+        TitleOverride: null,
+        RefreshPolicy: 'on_open',
+      },
+      Label: 'Sheet Inline Delegated Diagram',
+      ArtifactTypeName: 'Diagram',
+      EmbedMode: 'Inline',
+      PageID: 'page-summary',
+    });
+    expect(delegatedCopyCalls).toHaveLength(1);
+    const inlineAdded = comp.ActiveSheet.EmbeddedArtifacts?.find((e) => e.Title === 'Sheet Inline Delegated Diagram');
+    expect(inlineAdded?.ArtifactID).toBe('77777777-7777-4777-8777-777777777777');
+    expect(inlineAdded?.EmbedMode).toBe('Inline');
+  });
+
+  it('SlideDeckExportService.ExportToPptxPackage emits verified vector SVGs without browser HMAC secret, preserves slide chrome, and Slides viewer compares drift via ExecuteDocumentLiveBlock + wires Inline copy (F-5, F-6, F-7)', async () => {
+    SetFrozenSnapshotSigningSecret(null);
+    vi.stubEnv('MJ_FROZEN_BLOCK_HMAC_SECRET', '');
+    vi.spyOn(UserInfoEngine.Instance, 'GetSetting').mockReturnValue(undefined);
+    vi.spyOn(ArtifactPermissionEngine.Instance, 'ResolvePermissions').mockResolvedValue({
+      ArtifactID: HOST_DECK_ID,
+      CanRead: true,
+      CanEdit: true,
+      CanDelete: false,
+      CanShare: false,
+      Source: 'Owner',
+    });
+
+    const user = Object.assign(new UserInfo(), { ID: 'user-owner', Name: 'Claire Owner', Email: 'owner@icf.example' });
+    const frozenDiagram = signFrozenBlockOnServer('Diagram', 'blk-slide-f5-diag', HOST_DECK_ID, DIAG_ID, DIAG_VER_ID, 'page-summary');
+    const tamperedDiagram: DocumentBlockSpec = {
+      ...frozenDiagram,
+      BlockID: 'blk-slide-f5-tampered',
+      PageID: 'page-audit', // Outer selector tampered!
+    };
+    const liveWorkflow: DocumentBlockSpec = {
+      BlockID: 'blk-slide-f5-live-wf',
+      Kind: 'Artifact',
+      Mode: 'Live',
+      Title: 'Live ICF Blind Jury Flow',
+      ArtifactID: WF_ID,
+      ArtifactType: 'Workflow',
+      PageID: 'flow',
+      EmbedMode: 'Link',
+    };
+
+    const liveWorkflowScene = ProjectDiagramForFreeze(makeIcfWorkflowDraft(), {
+      SourceType: 'Workflow',
+      SourceArtifactID: WF_ID,
+      SourceVersionID: WF_VER_ID,
+      PageID: 'flow',
+      Appearance: 'light',
+    });
+
+    const baseDeck = SlideDeckEngine.Instance.CreateDefaultDeck('ICF Explorer PPTX Deck', HOST_DECK_ID);
+    const deck: SlideDeckSpec = {
+      ...baseDeck,
+      Slides: baseDeck.Slides.map((slide, idx) =>
+        idx === 1
+          ? {
+              ...slide,
+              Title: 'ICF Explorer Vector Slide',
+              Subtitle: 'Verified without browser HMAC secret',
+              Layout: 'Comparison',
+              Regions: [
+                {
+                  RegionID: 'r-narr',
+                  Label: 'Briefing Narrative',
+                  Kind: 'rich-text',
+                  MarkdownContent: 'Board narrative survives intact alongside the vector diagram.',
+                },
+                {
+                  RegionID: 'r-diag',
+                  Label: 'Frozen ICF Diagram',
+                  Kind: 'mj-block',
+                  MarkdownContent: '',
+                  BlockSpec: frozenDiagram,
+                },
+              ],
+            }
+          : idx === 2
+            ? {
+                ...slide,
+                Title: 'Live Workflow & Tampered Guard',
+                Layout: 'Comparison',
+                Regions: [
+                  {
+                    RegionID: 'r-wf',
+                    Label: 'Live Workflow',
+                    Kind: 'mj-block',
+                    MarkdownContent: '',
+                    BlockSpec: liveWorkflow,
+                  },
+                  {
+                    RegionID: 'r-tampered',
+                    Label: 'Tampered Diagram',
+                    Kind: 'mj-block',
+                    MarkdownContent: '',
+                    BlockSpec: tamperedDiagram,
+                  },
+                ],
+              }
+            : slide,
+      ),
+    };
+
+    const liveResults = new Map<string, DocumentBlockExecutionResult>([
+      [
+        'blk-slide-f5-live-wf',
+        {
+          BlockID: 'blk-slide-f5-live-wf',
+          Kind: 'Artifact',
+          Mode: 'Live',
+          Success: true,
+          Columns: [],
+          Rows: [],
+          TotalRowCount: 0,
+          ArtifactContent: JSON.stringify(liveWorkflowScene),
+          ArtifactType: 'Workflow',
+        },
+      ],
+    ]);
+
+    const verifiedKey = BuildFrozenSnapshotCacheKey(frozenDiagram, HOST_DECK_ID);
+    const exportService = new SlideDeckExportService();
+    const pkg = exportService.ExportToPptxPackage(deck, liveResults, user, {
+      HostArtifactID: HOST_DECK_ID,
+      VerifiedSnapshotKeys: new Set([verifiedKey]),
+      ContextUser: user,
+    });
+
+    const entries = ExtractSafeZipArchive(pkg.Bytes);
+    const decoder = new TextDecoder();
+    const slide2Xml = decoder.decode(entries.get('ppt/slides/slide2.xml')!);
+    expect(slide2Xml).toContain('ICF Explorer Vector Slide');
+    expect(slide2Xml).toContain('Board narrative survives intact alongside the vector diagram.');
+    expect(slide2Xml).toContain('asvg:svgBlip');
+
+    // Only the 2 authorized diagrams (verified frozen Diagram + live projected Workflow) emit SVG media; tampered diagram does NOT!
+    expect(entries.has('ppt/media/diagram-vector-1.svg')).toBe(true);
+    expect(entries.has('ppt/media/diagram-vector-2.svg')).toBe(true);
+    expect(entries.has('ppt/media/diagram-vector-3.svg')).toBe(false);
+    const svg1 = decoder.decode(entries.get('ppt/media/diagram-vector-1.svg')!);
+    const svg2 = decoder.decode(entries.get('ppt/media/diagram-vector-2.svg')!);
+    expect(svg1).toContain('Claire Dubois Summary Gate');
+    expect(svg1).toContain('Restricted card');
+    expect(svg1).not.toContain('SENTINEL_HOST_CARD_LABEL');
+    expect(svg2).toContain('Blind Intake Seal');
+    expect(svg2).not.toContain('SENTINEL_WF_PROMPT_HOST');
+
+    // F-6 & F-7 on Slides viewer: CompareActiveSlideDriftWithLive uses server ExecuteDocumentLiveBlock + CompareDiagramFrozenScenes
+    const updatedDiag = makeMultiPageIcfDiagram();
+    updatedDiag.Nodes.push({
+      ID: 'n-slide-drift-v2',
+      Kind: 'process',
+      Label: 'Slide Drift New Node',
+      Position: { X: 580, Y: 40 },
+      Size: { Width: 220, Height: 80 },
+      Ports: [],
+      PageID: 'page-summary',
+      LayerID: 'layer-1',
+    });
+    const slideLiveSceneV2 = ProjectDiagramForFreeze(updatedDiag, {
+      SourceType: 'Diagram',
+      SourceArtifactID: DIAG_ID,
+      SourceVersionID: '55555555-5555-4555-8555-1234567890ab',
+      PageID: 'page-summary',
+      Appearance: 'light',
+    });
+    const slideExecCalls: string[] = [];
+    const slideFreezeCalls: DocumentBlockSpec[] = [];
+    const slideDelegatedCalls: Array<Record<string, unknown>> = [];
+    const origCreateSession = DocumentCollaborationService.prototype.CreateSession;
+    vi.spyOn(DocumentCollaborationService.prototype, 'CreateSession').mockImplementation(function (
+      this: DocumentCollaborationService,
+      artifactId: string,
+      initialContent: string,
+      collabUser: { id: string; name: string; email?: string; color?: string },
+      canEdit: boolean,
+    ) {
+      // No live WS server in JSDOM: open a local-synced session so editing & re-freeze are enabled
+      // while GraphQL verification, ExecuteDocumentLiveBlock, FreezeDocumentLiveBlock, and CreateInlineDelegatedArtifact still run.
+      return origCreateSession.call(this, artifactId, initialContent, collabUser, canEdit, false);
+    });
+    const slideProvider = {
+      CurrentUser: user,
+      Entities: [],
+      EntityByName: () => undefined,
+      RunView: vi.fn(async (params: { EntityName: string }) => {
+        if (params.EntityName === 'MJ: Artifact Versions') {
+          return { Success: true, Results: [{ ID: DIAG_VER_ID, Content: JSON.stringify(updatedDiag) }] };
+        }
+        return { Success: true, Results: [] };
+      }),
+      RunViews: vi.fn(async (batch: unknown[]) => batch.map(() => ({ Success: true, Results: [] }))),
+      ExecuteGQL: vi.fn(async (query: string, vars: Record<string, unknown>) => {
+        if (query.includes('ResolveArtifactPermissions')) {
+          return {
+            ResolveArtifactPermissions: {
+              ArtifactID: String(vars['artifactId'] ?? ''),
+              CanRead: true,
+              CanEdit: true,
+              CanDelete: false,
+              CanShare: false,
+              Source: 'Owner',
+              Reason: '',
+            },
+          };
+        }
+        if (query.includes('VerifyFrozenBlockSnapshot')) {
+          return { VerifyFrozenBlockSnapshot: { Valid: true, SnapshotVerified: true } };
+        }
+        if (query.includes('ExecuteDocumentLiveBlock')) {
+          slideExecCalls.push(String(vars['hostArtifactId'] ?? ''));
+          return {
+            ExecuteDocumentLiveBlock: {
+              Success: true,
+              AccessDenied: false,
+              ResultJSON: JSON.stringify({
+                BlockID: 'blk-slide-f5-diag',
+                Kind: 'Artifact',
+                Mode: 'Live',
+                Success: true,
+                Columns: [],
+                Rows: [],
+                TotalRowCount: 0,
+                ArtifactContent: JSON.stringify(slideLiveSceneV2),
+                ArtifactType: 'Diagram',
+              }),
+            },
+          };
+        }
+        if (query.includes('FreezeDocumentLiveBlock')) {
+          const parsed = JSON.parse(String(vars['specJson'] ?? '{}')) as DocumentBlockSpec;
+          slideFreezeCalls.push(parsed);
+          const refrozenSpec: DocumentBlockSpec = {
+            ...parsed,
+            Mode: 'Frozen',
+            VersionID: '55555555-5555-4555-8555-1234567890ab',
+            PageID: 'page-summary',
+            FrozenSnapshot: {
+              FrozenAt: '2026-12-29T13:15:00.000Z',
+              FrozenByUserID: user.ID,
+              FrozenByUserName: user.Name,
+              Columns: [],
+              Rows: [],
+              TotalRowCount: 0,
+              ArtifactContentSnapshot: JSON.stringify(slideLiveSceneV2),
+              ArtifactTypeSnapshot: 'Diagram',
+              SecurityWarningAcknowledged: true,
+              Binding: BuildBlockIdentityBinding(
+                { ...parsed, Mode: 'Frozen', VersionID: '55555555-5555-4555-8555-1234567890ab' },
+                HOST_DECK_ID,
+              ),
+              SnapshotContentHash: 'hmac-sha256:slide-refrozen',
+            },
+          };
+          return { FreezeDocumentLiveBlock: { Success: true, UpdatedSpecJSON: JSON.stringify(refrozenSpec) } };
+        }
+        if (query.includes('CreateInlineDelegatedArtifact')) {
+          slideDelegatedCalls.push(vars);
+          return {
+            CreateInlineDelegatedArtifact: {
+              Success: true,
+              ArtifactID: '66666666-7777-4888-8999-aaaaaaaaaaaa',
+              VersionID: '66666666-7777-4888-8999-bbbbbbbbbbbb',
+            },
+          };
+        }
+        return {};
+      }),
+    } as unknown as IMetadataProvider & IRunViewProvider;
+
+    const slideFixture = renderComponentFixture(SlideDeckArtifactViewerComponent, {
+      imports: [
+        CommonModule,
+        FormsModule,
+        MJChartsModule,
+        MJButtonDirective,
+        CommentComposerComponent,
+        CommentMentionTextComponent,
+        StubEntityViewerComponent,
+        StubQueryViewerComponent,
+        StubReactComponent,
+        StubPluginViewerComponent,
+        StubUniversalEmbedPickerComponent,
+        ArtifactAgentPresenceBarComponent,
+        ArtifactCommandPaletteComponent,
+        ArtifactAgentRegionIndicatorComponent,
+      ],
+      declarations: [SlideDeckArtifactViewerComponent, SlideMiniatureComponent, ArtifactEmbedFrameComponent, MjContextMenuComponent],
+      providers: [
+        DocumentCollaborationService,
+        { provide: MJNotificationService, useValue: { CreateSimpleNotification: vi.fn() } },
+      ],
+      inputs: {
+        artifactVersion: makeArtifactVersion('deck-ver-c3', HOST_DECK_ID, 'ICF Drift Deck', JSON.stringify(deck)),
+        readonly: false,
+        Provider: slideProvider,
+      },
+    });
+    const slideComp = slideFixture.componentInstance;
+    await flushMicrotasks();
+    slideComp.SelectSlide(deck.Slides[1].SlideID);
+    slideFixture.detectChanges();
+    await flushMicrotasks();
+
+    await slideComp.CompareActiveSlideDriftWithLive();
+    expect(slideExecCalls).toContain(HOST_DECK_ID);
+    expect(slideComp.ActiveSlideDriftSummaries).toHaveLength(1);
+    expect(slideComp.ActiveSlideDriftSummaries[0].HasDrift).toBe(true);
+    expect(slideComp.ActiveSlideDriftSummaries[0].AddedRowCount).toBeGreaterThan(0);
+
+    // F-3 Slides re-freeze strips stale FrozenSnapshot and updates VersionID to v2
+    await slideComp.RefreezeAllDriftBlocksOnActiveSlide();
+    expect(slideFreezeCalls).toHaveLength(1);
+    expect(slideFreezeCalls[0].FrozenSnapshot).toBeUndefined();
+    expect(slideFreezeCalls[0].VersionID).toBeNull();
+    expect(slideComp.ActiveSlide.Regions[1].BlockSpec?.VersionID).toBe('55555555-5555-4555-8555-1234567890ab');
+
+    // F-7 Slides inline delegated copy creates a new child ArtifactID
+    slideComp.OpenUniversalEmbedPicker(slideComp.ActiveSlide.Regions[0]);
+    await slideComp.OnSlideUniversalEmbedSelected({
+      Spec: {
+        SourceKind: 'artifact',
+        TargetId: DIAG_ID,
+        VersionId: null,
+        DisplayMode: 'live',
+        ViewTypeOverride: null,
+        TitleOverride: null,
+        RefreshPolicy: 'on_open',
+      },
+      Label: 'Slide Delegated Diagram',
+      ArtifactTypeName: 'Diagram',
+      EmbedMode: 'Inline',
+      PageID: 'page-summary',
+    });
+    expect(slideDelegatedCalls).toHaveLength(1);
+    expect(slideComp.ActiveSlide.Regions[0].BlockSpec?.ArtifactID).toBe('66666666-7777-4888-8999-aaaaaaaaaaaa');
+    expect(slideComp.ActiveSlide.Regions[0].BlockSpec?.EmbedMode).toBe('Inline');
   });
 });

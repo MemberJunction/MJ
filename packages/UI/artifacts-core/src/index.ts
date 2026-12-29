@@ -30,6 +30,7 @@ export * from './diagram/archive-adapter.js';
 export * from './diagram/capabilities.js';
 export * from './diagram/project-for-freeze.js';
 export * from './diagram/scene-fallback-png.js';
+export * from './diagram/pptx-vector-embed.js';
 export * from './diagram/card-spec.js';
 export * from './diagram/review.js';
 export * from './diagram/brand-adapter.js';

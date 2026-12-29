@@ -1159,8 +1159,12 @@ export async function ExportWorkbookWithDiagramEmbeds(
       }
 
       if (resolution.Status === 'restricted' || !resolution.SvgMarkup || !resolution.Scene) {
-        worksheet.getCell(anchor.Row, anchor.Col).value =
-          resolution.BlockedReason || `[Restricted ${embed.ArtifactTypeName} Embed]`;
+        const msg =
+          resolution.BlockedReason || `[Restricted ${embed.ArtifactTypeName} Embed: ${embed.Title || embed.EmbedID}]`;
+        if (options?.Strict) {
+          throw new Error(msg);
+        }
+        worksheet.getCell(anchor.Row, anchor.Col).value = msg;
         continue;
       }
 

@@ -1363,7 +1363,7 @@ export class DocumentLiveBlockEngine extends BaseSingleton<DocumentLiveBlockEngi
             }
         }
 
-        const liveSpec: DocumentBlockSpec = { ...spec, Mode: 'Live' };
+        const liveSpec: DocumentBlockSpec = { ...spec, Mode: 'Live', FrozenSnapshot: undefined };
         const result = await this.ExecuteBlock(liveSpec, user, activeProvider, undefined, hostArtifactId);
         if (!result.Success) {
             return {
@@ -1454,8 +1454,12 @@ export class DocumentLiveBlockEngine extends BaseSingleton<DocumentLiveBlockEngi
 
         const rv = RunView.FromMetadataProvider(provider);
         const safeArtifactId = EscapeSQLString(sourceId);
-        const versionFilter = spec.VersionID
-            ? `ArtifactID='${safeArtifactId}' AND ID='${EscapeSQLString(spec.VersionID)}'`
+        // When re-freezing an already-frozen block, drop the untrusted old FrozenSnapshot and
+        // clear the previously freeze-pinned VersionID so fresh source changes are captured.
+        const isRefreeze = spec.Mode === 'Frozen' || Boolean(spec.FrozenSnapshot);
+        const requestedVersionId = isRefreeze ? undefined : spec.VersionID;
+        const versionFilter = requestedVersionId
+            ? `ArtifactID='${safeArtifactId}' AND ID='${EscapeSQLString(requestedVersionId)}'`
             : `ArtifactID='${safeArtifactId}'`;
         const [artifactRes, versionRes] = await rv.RunViews(
             [
@@ -1500,8 +1504,13 @@ export class DocumentLiveBlockEngine extends BaseSingleton<DocumentLiveBlockEngi
         if (!versionRow || (versionRow.ArtifactID && !UUIDsEqual(versionRow.ArtifactID, artifactRow.ID))) {
             return { Success: false, ErrorMessage: `Persisted version for ${authoritativeLeaf} '${sourceId}' was not found.` };
         }
+        const { FrozenSnapshot: _droppedOldSnapshot, ...sanitizedSpec } = spec;
         return BuildSignedFrozenDiagramBlockSpec({
-            Spec: spec,
+            Spec: {
+                ...sanitizedSpec,
+                Mode: 'Live',
+                ...(isRefreeze ? { VersionID: null } : {}),
+            },
             AuthoritativeLeaf: authoritativeLeaf,
             RawSourceContent: versionRow.Content ?? '',
             ResolvedArtifactID: artifactRow.ID,

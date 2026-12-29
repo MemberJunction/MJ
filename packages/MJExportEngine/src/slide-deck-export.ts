@@ -194,6 +194,7 @@ function packageSlides(
     blockResultsByBlockId,
     {
       HostArtifactID: options?.HostArtifactID,
+      VerifiedSnapshotKeys: options?.VerifiedSnapshotKeys,
       Strict: options?.Strict,
       OriginalLiveDiagramBlocks: originalLiveDiagramBlocks,
     },

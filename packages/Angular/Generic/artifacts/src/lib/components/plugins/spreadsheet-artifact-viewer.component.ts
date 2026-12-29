@@ -83,7 +83,7 @@ import {
   type EmbedContractSpec,
   type EmbedDisplayMode,
 } from '@memberjunction/viewing-core';
-import type { EmbedOpenInTabEvent } from '../artifact-embed-frame/artifact-embed-frame.component';
+import type { EmbedLiveDiagramSceneEvent, EmbedOpenInTabEvent } from '../artifact-embed-frame/artifact-embed-frame.component';
 import type { UniversalEmbedSelectionEvent } from '../universal-embed-picker/universal-embed-picker.component';
 import type { ContextMenuItem, TouchContextMenuTrigger } from '../context-menu/context-menu.types';
 import {
@@ -1739,6 +1739,7 @@ export interface ResolvedSheetsToolbarItem {
                               (OpenEntityRecord)="OpenEntityRecord.emit($event)"
                               (NavigationRequested)="navigationRequest?.emit($event)"
                               (ContentCommitted)="OnEmbeddedArtifactCommitted(emb, $event)"
+                              (LiveDiagramSceneResolved)="OnSheetEmbedLiveSceneResolved(emb, $event)"
                             ></mj-artifact-embed-frame>
                           } @else if (childVer) {
                             <mj-artifact-type-plugin-viewer
@@ -5965,6 +5966,11 @@ export class SpreadsheetArtifactViewerComponent
   public EmbeddedArtifactVersions: Record<string, MJArtifactVersionEntity> = {};
   public EmbeddedArtifactErrors: Record<string, string> = {};
   public EditingEmbeddedArtifactIDs = new Set<string>();
+  public LastXlsxExportWarnings: string[] = [];
+  private readonly liveEmbedExportResults = new Map<
+    string,
+    { UserID: string; Provider: IMetadataProvider | null; Result: DocumentBlockExecutionResult }
+  >();
   private lastTableResults: Record<string, DocumentBlockExecutionResult> = {};
 
   private readonly subs: Subscription[] = [];
@@ -6577,6 +6583,8 @@ export class SpreadsheetArtifactViewerComponent
     this.EmbeddedArtifactVersions = {};
     this.EmbeddedArtifactErrors = {};
     this.EditingEmbeddedArtifactIDs.clear();
+    this.liveEmbedExportResults?.clear();
+    this.LastXlsxExportWarnings = [];
 
     const rawContent = this.artifactVersion?.Content ?? '';
     const configJson = ReadArtifactVersionConfigurationSafe(this.artifactVersion);
@@ -11646,7 +11654,7 @@ export class SpreadsheetArtifactViewerComponent
     this.cdr.markForCheck();
   }
 
-  public OnSheetUniversalEmbedSelected(event: UniversalEmbedSelectionEvent): void {
+  public OnSheetUniversalEmbedSelected(event: UniversalEmbedSelectionEvent): void | Promise<void> {
     this.ShowUniversalEmbedPicker = false;
     if (!this.CanEdit) return;
     const spec = event.Spec;
@@ -11654,13 +11662,107 @@ export class SpreadsheetArtifactViewerComponent
       this.notifyError('Sheets cannot embed dashboard parts.');
       return;
     }
+    const isDiagram = (event.ArtifactTypeName ?? '').trim().toLowerCase() === 'diagram';
+    if (spec.SourceKind === 'artifact' && isDiagram && event.EmbedMode === 'Inline') {
+      return this.insertInlineDelegatedDiagramEmbed(event);
+    }
+    this.commitSheetUniversalEmbedSelection(event, spec.TargetId, spec.VersionId ?? null, event.EmbedMode);
+  }
+
+  private async insertInlineDelegatedDiagramEmbed(event: UniversalEmbedSelectionEvent): Promise<void> {
+    const hostArtifactId = (this.artifactVersion?.ArtifactID ?? '').trim();
+    const provider = this.getSafeProvider();
+    const user = this.resolveCurrentUser();
+    const gqlProvider = provider as (IMetadataProvider & {
+      ExecuteGQL?: (q: string, vars?: Record<string, unknown>) => Promise<{
+        CreateInlineDelegatedArtifact?: {
+          Success: boolean;
+          ErrorMessage?: string;
+          ArtifactID?: string;
+          VersionID?: string;
+        } | null;
+      }>;
+    }) | null;
+    if (!hostArtifactId || !provider || !user || typeof gqlProvider?.ExecuteGQL !== 'function') {
+      this.notifyError('Inline delegated diagram copies require a saved host workbook with server GraphQL access.');
+      return;
+    }
+    try {
+      const rv = RunView.FromMetadataProvider(provider);
+      const sourceId = event.Spec.TargetId;
+      const versionFilter = event.Spec.VersionId
+        ? `ArtifactID='${EscapeSQLString(sourceId)}' AND ID='${EscapeSQLString(event.Spec.VersionId)}'`
+        : `ArtifactID='${EscapeSQLString(sourceId)}'`;
+      const verRes = await rv.RunView<{ ID: string; Content?: string | null }>(
+        {
+          EntityName: 'MJ: Artifact Versions',
+          ExtraFilter: versionFilter,
+          OrderBy: 'VersionNumber DESC',
+          Fields: ['ID', 'Content'],
+          MaxRows: 1,
+          ResultType: 'simple',
+        },
+        user,
+      );
+      const initialContent = verRes.Success ? (verRes.Results?.[0]?.Content ?? '') : '';
+      if (!initialContent.trim()) {
+        this.notifyError('Could not load source diagram content to create an inline delegated copy.');
+        return;
+      }
+      const gqlRes = await gqlProvider.ExecuteGQL(
+        `mutation CreateInlineDelegatedArtifact(
+          $hostArtifactId: String!
+          $name: String!
+          $artifactTypeName: String!
+          $initialContent: String!
+        ) {
+          CreateInlineDelegatedArtifact(
+            hostArtifactId: $hostArtifactId
+            name: $name
+            artifactTypeName: $artifactTypeName
+            initialContent: $initialContent
+          ) {
+            Success ErrorMessage ArtifactID VersionID
+          }
+        }`,
+        {
+          hostArtifactId,
+          name: event.Label || 'Embedded Diagram',
+          artifactTypeName: 'Diagram',
+          initialContent,
+        },
+      );
+      if (this.isComponentDestroyed) return;
+      const created = gqlRes?.CreateInlineDelegatedArtifact;
+      if (!created?.Success || !created.ArtifactID) {
+        this.notifyError(created?.ErrorMessage || 'Failed to create inline delegated diagram copy.');
+        return;
+      }
+      this.commitSheetUniversalEmbedSelection(event, created.ArtifactID, created.VersionID ?? null, 'Inline');
+    } catch (err) {
+      LogError(err);
+      this.notifyError(err instanceof Error ? err.message : 'Failed to create inline delegated diagram copy.');
+    }
+  }
+
+  private commitSheetUniversalEmbedSelection(
+    event: UniversalEmbedSelectionEvent,
+    resolvedArtifactId: string,
+    resolvedVersionId: string | null,
+    resolvedEmbedMode?: 'Link' | 'Inline',
+  ): void {
+    const spec = event.Spec;
+    if (spec.SourceKind === 'dashboard_part') {
+      return;
+    }
     const embedId = `emb-${Date.now()}-${(this.ActiveSheet.EmbeddedArtifacts?.length ?? 0) + 1}`;
     const targetDisplayMode: EmbedDisplayMode = spec.DisplayMode ?? 'live';
+    const isWorkflow = (event.ArtifactTypeName ?? '').trim().toLowerCase() === 'workflow';
     const embedSpec: SpreadsheetEmbeddedArtifactSpec = {
       EmbedID: embedId,
       Title: event.Label,
-      ArtifactID: spec.SourceKind === 'artifact' ? spec.TargetId : '',
-      ArtifactVersionID: spec.VersionId ?? null,
+      ArtifactID: spec.SourceKind === 'artifact' ? resolvedArtifactId : '',
+      ArtifactVersionID: resolvedVersionId,
       ArtifactTypeName: event.ArtifactTypeName || {
         user_view: event.ViewTypeName || 'User View',
         saved_query: 'Saved Query',
@@ -11671,13 +11773,13 @@ export class SpreadsheetArtifactViewerComponent
       AnchorCell: this.ActiveCellAddress,
       WidthPx: 560,
       HeightPx: 380,
-      AllowInlineEdit: (event.ArtifactTypeName ?? '').trim().toLowerCase() !== 'workflow',
+      AllowInlineEdit: !isWorkflow,
       SourceKind: spec.SourceKind,
-      TargetID: spec.TargetId,
+      TargetID: spec.SourceKind === 'artifact' ? resolvedArtifactId : spec.TargetId,
       EntityName: event.EntityName,
       ViewTypeOverride: spec.ViewTypeOverride ?? null,
-      ...(event.PageID ? { PageID: event.PageID } : (event.ArtifactTypeName ?? '').trim().toLowerCase() === 'workflow' ? { PageID: 'flow' } : {}),
-      ...(event.EmbedMode ? { EmbedMode: (event.ArtifactTypeName ?? '').trim().toLowerCase() === 'workflow' ? 'Link' : event.EmbedMode } : {}),
+      ...(event.PageID ? { PageID: event.PageID } : isWorkflow ? { PageID: 'flow' } : {}),
+      ...(resolvedEmbedMode ? { EmbedMode: isWorkflow ? 'Link' : resolvedEmbedMode } : {}),
       DisplayMode: targetDisplayMode === 'snapshot' ? 'live' : targetDisplayMode,
     };
 
@@ -11737,7 +11839,12 @@ export class SpreadsheetArtifactViewerComponent
     }
 
     try {
-      const blockSpec = this.sheetEmbedToBlockSpec(target);
+      const isRefreeze = this.isFrozenSheetEmbed(target);
+      const baseSpec = this.sheetEmbedToBlockSpec(target, 'Live');
+      const blockSpec: DocumentBlockSpec =
+        isRefreeze && IsProtectedDiagramArtifactBlock(baseSpec)
+          ? { ...baseSpec, VersionID: null, FrozenSnapshot: undefined }
+          : { ...baseSpec, FrozenSnapshot: undefined };
       const res = await this.collaborationService.FreezeLiveBlock(
         blockSpec,
         true,
@@ -11773,6 +11880,7 @@ export class SpreadsheetArtifactViewerComponent
         target.ArtifactTypeName = res.UpdatedSpec.ArtifactType;
       }
       this.sheetEmbedSpecCache?.delete(target.EmbedID);
+      this.liveEmbedExportResults?.delete(target.EmbedID);
       if (this.EmbeddedArtifactVersions) {
         delete this.EmbeddedArtifactVersions[target.EmbedID];
       }
@@ -11958,6 +12066,7 @@ export class SpreadsheetArtifactViewerComponent
     );
     delete this.EmbeddedArtifactVersions[emb.EmbedID];
     this.sheetEmbedSpecCache?.delete(emb.EmbedID);
+    this.liveEmbedExportResults?.delete(emb.EmbedID);
     this.CollaborationSession?.UpdateWorksheetStructure(this.ActiveSheet, this.Workbook);
     this.SourceJsonText = SpreadsheetEngine.Instance.SerializeWorkbook(this.Workbook);
     this.cdr.markForCheck();
@@ -13238,21 +13347,94 @@ export class SpreadsheetArtifactViewerComponent
     }
   }
 
+  public OnSheetEmbedLiveSceneResolved(
+    emb: SpreadsheetEmbeddedArtifactSpec,
+    event: EmbedLiveDiagramSceneEvent,
+  ): void {
+    const userId = this.resolveCurrentUser()?.ID ?? '';
+    const provider = this.getSafeProvider();
+    if (!event.Scene) {
+      if (event.AccessDenied) {
+        this.liveEmbedExportResults.set(emb.EmbedID, {
+          UserID: userId,
+          Provider: provider,
+          Result: {
+            BlockID: emb.EmbedID,
+            Kind: 'Artifact',
+            Mode: 'Live',
+            Success: false,
+            AccessDenied: true,
+            ErrorMessage: event.ErrorMessage || 'Access denied reading embedded diagram.',
+            Columns: [],
+            Rows: [],
+            TotalRowCount: 0,
+          },
+        });
+      } else {
+        this.liveEmbedExportResults.delete(emb.EmbedID);
+      }
+      return;
+    }
+    this.liveEmbedExportResults.set(emb.EmbedID, {
+      UserID: userId,
+      Provider: provider,
+      Result: {
+        BlockID: emb.EmbedID,
+        Kind: 'Artifact',
+        Mode: 'Live',
+        Success: true,
+        Columns: [],
+        Rows: [],
+        TotalRowCount: 0,
+        ArtifactContent: JSON.stringify(event.Scene),
+        ArtifactType: event.ArtifactType ?? event.Scene.SourceType,
+      },
+    });
+  }
+
+  private collectLiveEmbedExportResults(workbook: WorkbookSpec): Map<string, DocumentBlockExecutionResult> {
+    const map = new Map<string, DocumentBlockExecutionResult>();
+    const userId = this.resolveCurrentUser()?.ID ?? '';
+    const provider = this.getSafeProvider();
+    if (!this.liveEmbedExportResults) {
+      return map;
+    }
+    for (const ws of workbook.Worksheets ?? []) {
+      for (const emb of ws.EmbeddedArtifacts ?? []) {
+        if (this.isFrozenSheetEmbed(emb)) continue;
+        const entry = this.liveEmbedExportResults.get(emb.EmbedID);
+        if (!entry) continue;
+        if (entry.Provider !== provider) continue;
+        if (userId && entry.UserID && !UUIDsEqual(userId, entry.UserID)) continue;
+        map.set(emb.EmbedID, entry.Result);
+      }
+    }
+    return map;
+  }
+
   public ExportWorkbookAsXlsx(): Uint8Array {
     const hostArtifactId = this.artifactVersion?.ArtifactID ?? null;
     const verifiedFrozenSnapshotKeys = this.collectVerifiedFrozenSnapshotKeys(this.Workbook);
+    const liveEmbedResults = this.collectLiveEmbedExportResults(this.Workbook);
+    const exportWarnings: string[] = [];
     const bytes = SpreadsheetEngine.Instance.ExportToXlsxBytes(this.Workbook, true, {
       ContextUser: this.resolveCurrentUser(),
       Provider: this.getSafeProvider(),
       HostArtifactID: hostArtifactId,
       VerifiedFrozenSnapshotKeys: verifiedFrozenSnapshotKeys,
+      LiveEmbedResultsByEmbedId: liveEmbedResults,
+      WarningsOut: exportWarnings,
     });
+    this.LastXlsxExportWarnings = exportWarnings;
     this.downloadBinaryBytes(
       bytes,
       `${(this.Workbook.Title || 'workbook').replace(/[^A-Za-z0-9_-]/g, () => '_')}.xlsx`,
       'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
     );
-    this.StatusBannerMessage = `Exported OpenXML .xlsx (${bytes.byteLength} bytes) with formulas & number formats.`;
+    this.StatusBannerMessage =
+      exportWarnings.length > 0
+        ? `Exported OpenXML .xlsx (${bytes.byteLength} bytes) with ${exportWarnings.length} warning(s): ${exportWarnings[0]}`
+        : `Exported OpenXML .xlsx (${bytes.byteLength} bytes) with formulas & number formats.`;
     this.cdr.markForCheck();
     return bytes;
   }
@@ -13656,6 +13838,7 @@ export class SpreadsheetArtifactViewerComponent
       this.CollaborationSession?.UpdateWorksheetStructure(ws, this.Workbook);
     }
     this.EmbeddedArtifactVersions = {};
+    this.liveEmbedExportResults?.clear();
     void this.hydrateEmbeddedArtifactVersions();
     void this.verifyFrozenLiveTablesOnServer(this.Workbook);
 
@@ -16444,6 +16627,7 @@ export class SpreadsheetArtifactViewerComponent
     this.ActiveSheet.EmbeddedArtifacts = this.ActiveSheet.EmbeddedArtifacts.filter(
       (e) => e.EmbedID !== embedId,
     );
+    this.liveEmbedExportResults?.delete(embedId);
     this.CollaborationSession?.UpdateWorksheetStructure(this.ActiveSheet, this.Workbook);
     this.SourceJsonText = SpreadsheetEngine.Instance.SerializeWorkbook(this.Workbook);
     this.cdr.markForCheck();

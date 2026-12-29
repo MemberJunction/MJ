@@ -93,6 +93,14 @@ export interface EmbedOpenInTabEvent {
   ArtifactTypeName?: string;
 }
 
+/** Payload emitted when a live embedded Diagram or Workflow resolves (or clears) a viewer-authorized projected scene. */
+export interface EmbedLiveDiagramSceneEvent {
+  Scene: ProjectedFrozenDiagramScene | null;
+  ArtifactType: ProtectedDiagramLeafType | null;
+  AccessDenied?: boolean;
+  ErrorMessage?: string;
+}
+
 /** Static chart bar item computed from a frozen snapshot without live network calls. */
 export interface FrozenChartBarItem {
   Label: string;
@@ -573,6 +581,7 @@ export class ArtifactEmbedFrameComponent extends BaseAngularComponent implements
   @Output() OpenEntityRecord = new EventEmitter<{ entityName: string; compositeKey: CompositeKey }>();
   @Output() NavigationRequested = new EventEmitter<NavigationRequest>();
   @Output() ContentCommitted = new EventEmitter<string>();
+  @Output() LiveDiagramSceneResolved = new EventEmitter<EmbedLiveDiagramSceneEvent>();
 
   ngOnInit(): void {
     this.initialized = true;
@@ -1238,6 +1247,7 @@ export class ArtifactEmbedFrameComponent extends BaseAngularComponent implements
       this.AccessDenied = false;
       this.LiveProjectedDiagramScene = null;
       this.LiveProjectedDiagramSvgHtml = null;
+      this.LiveDiagramSceneResolved?.emit({ Scene: null, ArtifactType: null });
       this.cdr.markForCheck();
       return;
     }
@@ -1494,6 +1504,7 @@ export class ArtifactEmbedFrameComponent extends BaseAngularComponent implements
     }
     this.LiveProjectedDiagramScene = null;
     this.LiveProjectedDiagramSvgHtml = null;
+    this.LiveDiagramSceneResolved?.emit({ Scene: null, ArtifactType: null });
 
     // Never hand raw Workflow or Diagram MJArtifactVersionEntity content into a live plugin viewer;
     // always render protected leaf embeds through a viewer-authorized projected scene (§2.7.1).
@@ -1520,6 +1531,12 @@ export class ArtifactEmbedFrameComponent extends BaseAngularComponent implements
       this.ResolvedArtifactVersion = null;
       this.AccessDenied = true;
       this.ErrorMessage = perms.Reason || 'You do not have permission to view this embedded artifact.';
+      this.LiveDiagramSceneResolved?.emit({
+        Scene: null,
+        ArtifactType: hintProtectedLeaf,
+        AccessDenied: true,
+        ErrorMessage: this.ErrorMessage,
+      });
       return;
     }
 
@@ -1646,10 +1663,21 @@ export class ArtifactEmbedFrameComponent extends BaseAngularComponent implements
       if (payload.AccessDenied) {
         this.AccessDenied = true;
         this.ErrorMessage = payload.ErrorMessage || `Access denied reading embedded ${leaf}.`;
+        this.LiveDiagramSceneResolved?.emit({
+          Scene: null,
+          ArtifactType: leaf,
+          AccessDenied: true,
+          ErrorMessage: this.ErrorMessage,
+        });
         return;
       }
       if (!payload.Success) {
         this.ErrorMessage = payload.ErrorMessage || `Failed to load projected ${leaf} preview.`;
+        this.LiveDiagramSceneResolved?.emit({
+          Scene: null,
+          ArtifactType: leaf,
+          ErrorMessage: this.ErrorMessage,
+        });
         return;
       }
       execResult = payload.ResultJSON ? SafeJSONParse<DocumentBlockExecutionResult>(payload.ResultJSON) : null;
@@ -1676,10 +1704,21 @@ export class ArtifactEmbedFrameComponent extends BaseAngularComponent implements
     if (execResult.AccessDenied) {
       this.AccessDenied = true;
       this.ErrorMessage = execResult.ErrorMessage || `You do not have permission to view this embedded ${leaf}.`;
+      this.LiveDiagramSceneResolved?.emit({
+        Scene: null,
+        ArtifactType: leaf,
+        AccessDenied: true,
+        ErrorMessage: this.ErrorMessage,
+      });
       return;
     }
     if (!execResult.Success || !execResult.ArtifactContent) {
       this.ErrorMessage = execResult.ErrorMessage || `Unable to project embedded ${leaf} preview.`;
+      this.LiveDiagramSceneResolved?.emit({
+        Scene: null,
+        ArtifactType: leaf,
+        ErrorMessage: this.ErrorMessage,
+      });
       return;
     }
 
@@ -1700,6 +1739,10 @@ export class ArtifactEmbedFrameComponent extends BaseAngularComponent implements
     this.ResolvedArtifactTypeName = sceneCheck.Scene.SourceType;
     this.ResolvedVersionNumber = execResult.ArtifactVersionNumber ?? null;
     this.LiveProjectedDiagramScene = sceneCheck.Scene;
+    this.LiveDiagramSceneResolved?.emit({
+      Scene: sceneCheck.Scene,
+      ArtifactType: sceneCheck.Scene.SourceType,
+    });
     const safeSvg = SanitizeSvgForSandboxedFrame(
       RenderProjectedFrozenSceneToSvg(sceneCheck.Scene, { IncludeDimensions: false }),
     );

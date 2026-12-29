@@ -2337,8 +2337,12 @@ export interface SpreadsheetXlsxExportOptions {
     PendingSuggestions?: readonly OfficeTrackedChangeItem[];
     /** Authorized viewer live execution results keyed by `SpreadsheetEmbeddedArtifactSpec.EmbedID`. */
     LiveEmbedResultsByEmbedId?: ReadonlyMap<string, DocumentBlockExecutionResult>;
-    /** Refuse export when a frozen protected Diagram/Workflow embed fails host-bound verification. */
+    /** Refuse export when a protected Diagram/Workflow embed is unverified, missing a live result, or denied. */
     Strict?: boolean;
+    /** Optional warning callback invoked whenever an embedded Diagram/Workflow falls back to a labeled placeholder. */
+    OnWarning?: (warning: string) => void;
+    /** Optional caller-supplied array that receives any export warnings emitted during XLSX packaging. */
+    WarningsOut?: string[];
 }
 
 /**
@@ -15285,6 +15289,35 @@ export class SpreadsheetEngine {
         >();
         const hostId = (options?.HostArtifactID ?? '').trim();
 
+        const emitExportWarning = (warning: string): void => {
+            options?.WarningsOut?.push(warning);
+            options?.OnWarning?.(warning);
+        };
+
+        const writeLabeledEmbedPlaceholder = (
+            ws: WorksheetSpec,
+            emb: SpreadsheetEmbeddedArtifactSpec,
+            label: string,
+        ): void => {
+            const parsed = ParseCellAddress(emb.AnchorCell || 'A1') ?? { row: 1, col: 1 };
+            const canonical = FormatCellAddress(parsed.row, parsed.col);
+            this.ensureSheetCapacity(ws, parsed.row, parsed.col);
+            const existing = Object.hasOwn(ws.Cells, canonical) ? ws.Cells[canonical] : undefined;
+            if (existing && (existing.RawValue !== null && existing.RawValue !== undefined && String(existing.RawValue).trim().length > 0)) {
+                existing.Note = existing.Note ? `${existing.Note}\n${label}` : label;
+                return;
+            }
+            ws.Cells[canonical] = {
+                RowID: this.getStableRowIdForIndex(ws, parsed.row),
+                ColumnID: this.getStableColIdForIndex(ws, parsed.col),
+                Address: canonical,
+                RawValue: label,
+                ComputedValue: label,
+                DisplayValue: label,
+                Style: { Bold: true }
+            };
+        };
+
         for (const ws of workbook.Worksheets) {
             const sheetDrawings: Array<{
                 Embed: SpreadsheetEmbeddedArtifactSpec;
@@ -15300,6 +15333,7 @@ export class SpreadsheetEngine {
                 const leafType =
                     NormalizeProtectedDiagramLeafType(emb.FrozenSnapshot?.ArtifactTypeSnapshot ?? emb.ArtifactTypeName) ??
                     'Diagram';
+                const embedTitle = (emb.Title || emb.EmbedID || leafType).trim();
                 const isFrozen =
                     emb.Mode === 'Frozen' || emb.DisplayMode === 'snapshot' || Boolean(emb.FrozenSnapshot);
 
@@ -15321,11 +15355,12 @@ export class SpreadsheetEngine {
 
                     if (!origSnap || !hostId) {
                         redactEmbedSnapshot();
+                        const reason = `Protected frozen ${leafType} embed '${embedTitle}' requires a trusted HostArtifactID and verified snapshot for XLSX export.`;
+                        emitExportWarning(reason);
                         if (options?.Strict) {
-                            throw new Error(
-                                `Protected frozen ${leafType} embed '${emb.EmbedID}' requires a trusted HostArtifactID and verified snapshot for XLSX export.`
-                            );
+                            throw new Error(reason);
                         }
+                        writeLabeledEmbedPlaceholder(ws, emb, `[Unverified ${leafType} Embed: ${embedTitle} — blocked]`);
                         continue;
                     }
 
@@ -15364,11 +15399,12 @@ export class SpreadsheetEngine {
 
                     if (!verifiedScene) {
                         redactEmbedSnapshot();
+                        const reason = `Unverified or tampered frozen ${leafType} embed '${embedTitle}' blocked in XLSX export.`;
+                        emitExportWarning(reason);
                         if (options?.Strict) {
-                            throw new Error(
-                                `Unverified or tampered frozen ${leafType} embed '${emb.EmbedID}' blocked in strict XLSX export.`
-                            );
+                            throw new Error(reason);
                         }
+                        writeLabeledEmbedPlaceholder(ws, emb, `[Unverified ${leafType} Embed: ${embedTitle} — blocked]`);
                         continue;
                     }
 
@@ -15391,6 +15427,15 @@ export class SpreadsheetEngine {
                 // Live protected Diagram/Workflow embed: project authorized viewer result through ProjectDiagramForFreeze().
                 const liveRes = options?.LiveEmbedResultsByEmbedId?.get(emb.EmbedID);
                 if (!liveRes || liveRes.AccessDenied || !liveRes.Success || !liveRes.ArtifactContent?.trim()) {
+                    const reason = liveRes?.AccessDenied
+                        ? `Access denied exporting live ${leafType} embed '${embedTitle}'.`
+                        : `Live ${leafType} embed '${embedTitle}' result unavailable for XLSX export; exported as labeled placeholder.`;
+                    emitExportWarning(reason);
+                    if (options?.Strict) {
+                        throw new Error(reason);
+                    }
+                    const statusLabel = liveRes?.AccessDenied ? 'access denied' : 'live preview unavailable';
+                    writeLabeledEmbedPlaceholder(ws, emb, `[${leafType} Embed: ${embedTitle} — ${statusLabel}]`);
                     continue;
                 }
                 let liveScene: ProjectedFrozenDiagramScene | null = null;
@@ -15421,6 +15466,13 @@ export class SpreadsheetEngine {
                         Scene: liveScene,
                         SvgMarkup: RenderProjectedFrozenSceneToSvg(liveScene)
                     });
+                } else {
+                    const reason = `Live ${leafType} embed '${embedTitle}' failed safe visual projection for XLSX export.`;
+                    emitExportWarning(reason);
+                    if (options?.Strict) {
+                        throw new Error(reason);
+                    }
+                    writeLabeledEmbedPlaceholder(ws, emb, `[${leafType} Embed: ${embedTitle} — projection unavailable]`);
                 }
             }
 

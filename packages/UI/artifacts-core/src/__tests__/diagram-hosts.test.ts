@@ -308,4 +308,117 @@ describe('PR1-S43 Sheets & Slides host integration for Diagram/Workflow embeds (
         const unverifiedReopened = engine.ImportFromXlsxBytes(unverifiedBytes);
         expect(unverifiedReopened.Worksheets[0].EmbeddedArtifacts[0]?.FrozenSnapshot?.ArtifactContentSnapshot).toBe('');
     });
+
+    it('exports live Diagram embeds with authorized viewer results, emits labeled placeholders + warnings when missing/denied, and throws in Strict mode (F-4)', () => {
+        const engine = new SpreadsheetEngine();
+        const wb = engine.CreateEmptyWorkbook('ICF Live Embed Sheet');
+        wb.Worksheets[0].EmbeddedArtifacts.push({
+            EmbedID: 'emb-live-diag',
+            Title: 'ICF Live Governance Flow',
+            ArtifactID: DIAG_ID,
+            ArtifactTypeName: 'Diagram',
+            AnchorCell: 'E4',
+            WidthPx: 480,
+            HeightPx: 300,
+            AllowInlineEdit: false,
+            SourceKind: 'artifact',
+            TargetID: DIAG_ID,
+            PageID: 'page-main',
+            EmbedMode: 'Link',
+            DisplayMode: 'live',
+        });
+
+        // 1. Missing live result in non-strict mode -> emits warning + labeled placeholder cell mentioning title
+        const missingWarnings: string[] = [];
+        const missingBytes = engine.ExportToXlsxBytes(wb, true, {
+            HostArtifactID: '11111111-1111-4111-8111-999999999999',
+            WarningsOut: missingWarnings,
+        });
+        expect(missingWarnings.length).toBe(1);
+        expect(missingWarnings[0]).toContain('ICF Live Governance Flow');
+        const missingEntries = ExtractSafeZipArchive(missingBytes);
+        const decoder = new TextDecoder();
+        const sheetXml = decoder.decode(missingEntries.get('xl/worksheets/sheet1.xml')!);
+        const sharedStrings = missingEntries.has('xl/sharedStrings.xml')
+            ? decoder.decode(missingEntries.get('xl/sharedStrings.xml')!)
+            : '';
+        expect(`${sheetXml}\n${sharedStrings}`).toContain('ICF Live Governance Flow');
+        expect(missingEntries.has('xl/media/diagram-vector-1.svg')).toBe(false);
+
+        // 2. Missing live result in Strict mode -> MUST throw!
+        expect(() =>
+            engine.ExportToXlsxBytes(wb, true, {
+                HostArtifactID: '11111111-1111-4111-8111-999999999999',
+                Strict: true,
+            }),
+        ).toThrow(/ICF Live Governance Flow/i);
+
+        // 3. Denied live result in non-strict mode -> labeled placeholder + warning, strict throws
+        const deniedWarnings: string[] = [];
+        const deniedMap = new Map([
+            [
+                'emb-live-diag',
+                {
+                    BlockID: 'emb-live-diag',
+                    Kind: 'Artifact' as const,
+                    Mode: 'Live' as const,
+                    Success: false,
+                    AccessDenied: true,
+                    ErrorMessage: 'Access denied',
+                    Columns: [],
+                    Rows: [],
+                    TotalRowCount: 0,
+                },
+            ],
+        ]);
+        const deniedBytes = engine.ExportToXlsxBytes(wb, true, {
+            LiveEmbedResultsByEmbedId: deniedMap,
+            WarningsOut: deniedWarnings,
+        });
+        expect(deniedWarnings.length).toBe(1);
+        expect(deniedWarnings[0]).toContain('Access denied');
+        expect(ExtractSafeZipArchive(deniedBytes).has('xl/media/diagram-vector-1.svg')).toBe(false);
+        expect(() =>
+            engine.ExportToXlsxBytes(wb, true, {
+                LiveEmbedResultsByEmbedId: deniedMap,
+                Strict: true,
+            }),
+        ).toThrow(/Access denied/i);
+
+        // 4. Authorized live projected scene -> emits vector drawing + SVG + legible PNG with zero warnings
+        const projectedScene = ProjectDiagramForFreeze(makeIcfDiagram(), {
+            SourceType: 'Diagram',
+            SourceArtifactID: DIAG_ID,
+            SourceVersionID: DIAG_VER_ID,
+            PageID: 'page-main',
+        });
+        const liveWarnings: string[] = [];
+        const liveBytes = engine.ExportToXlsxBytes(wb, true, {
+            HostArtifactID: '11111111-1111-4111-8111-999999999999',
+            LiveEmbedResultsByEmbedId: new Map([
+                [
+                    'emb-live-diag',
+                    {
+                        BlockID: 'emb-live-diag',
+                        Kind: 'Artifact',
+                        Mode: 'Live',
+                        Success: true,
+                        Columns: [],
+                        Rows: [],
+                        TotalRowCount: 0,
+                        ArtifactContent: JSON.stringify(projectedScene),
+                        ArtifactType: 'Diagram',
+                    },
+                ],
+            ]),
+            WarningsOut: liveWarnings,
+            Strict: true,
+        });
+        expect(liveWarnings).toEqual([]);
+        const liveEntries = ExtractSafeZipArchive(liveBytes);
+        expect(liveEntries.has('xl/drawings/drawing1.xml')).toBe(true);
+        expect(liveEntries.has('xl/media/diagram-vector-1.svg')).toBe(true);
+        expect(liveEntries.has('xl/media/diagram-vector-1.png')).toBe(true);
+        expect(decoder.decode(liveEntries.get('xl/media/diagram-vector-1.svg')!)).toContain('Evidence Register');
+    });
 });

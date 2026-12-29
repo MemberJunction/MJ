@@ -698,4 +698,130 @@ describe('PR1-S22 Frozen Diagram & Workflow FLS Server Boundaries (§2.7.4)', ()
         expect(sheetSvg).toContain('Audit Sign-Off Step');
         expect(sheetSvg).not.toContain('SENTINEL_CARD_LABEL_88420');
     });
+
+    it('re-freezes already-frozen Diagram and Workflow blocks after source changes with both frozen-mode and live-with-stale-snapshot inputs (F-3)', async () => {
+        const diagramV1 = createIcfDiagramFixture();
+        const diagramV2 = createIcfDiagramFixture();
+        diagramV2.Nodes[0].Label = 'Claire Dubois Updated Intake v2';
+        const ver2Id = '33333333-3333-4333-8333-444444444444';
+
+        const wfV1 = createIcfWorkflowFixture();
+        const wfV2 = createIcfWorkflowFixture();
+        wfV2.StepsByID['step-1'].Name = 'Collect Updated Sponsorship Terms v2';
+        const wfVer2Id = '55555555-5555-4555-8555-666666666666';
+
+        const store = {
+            [DIAGRAM_ART_ID]: {
+                ID: DIAGRAM_ART_ID,
+                Name: 'ICF Sponsorship Review Board',
+                Type: 'Diagram',
+                VersionID: DIAGRAM_VER_ID,
+                VersionNumber: 1,
+                Content: JSON.stringify(diagramV1),
+            },
+            [WORKFLOW_ART_ID]: {
+                ID: WORKFLOW_ART_ID,
+                Name: 'ICF Sponsorship Approval Flow',
+                Type: 'Workflow',
+                VersionID: WORKFLOW_VER_ID,
+                VersionNumber: 1,
+                Content: JSON.stringify(wfV1),
+            },
+        };
+        const provider = createMockProvider(store);
+
+        // 1. Initial freeze at v1
+        const diagFreeze1 = await DocumentLiveBlockEngine.Instance.FreezeBlock(
+            {
+                BlockID: 'blk-refreeze-diag',
+                Kind: 'Artifact',
+                Mode: 'Live',
+                ArtifactID: DIAGRAM_ART_ID,
+                ArtifactType: 'Diagram',
+                PageID: 'page-summary',
+                EmbedMode: 'Link',
+            },
+            ICF_OWNER,
+            true,
+            provider,
+            SIGNING_SECRET,
+            HOST_DOC_ID,
+        );
+        expect(diagFreeze1.Success).toBe(true);
+        const frozenDiagV1 = diagFreeze1.UpdatedSpec!;
+        expect(frozenDiagV1.VersionID).toBe(DIAGRAM_VER_ID);
+        expect(frozenDiagV1.FrozenSnapshot?.ArtifactContentSnapshot).toContain('Claire Dubois Proposal Intake');
+
+        const wfFreeze1 = await DocumentLiveBlockEngine.Instance.FreezeBlock(
+            {
+                BlockID: 'blk-refreeze-wf',
+                Kind: 'Artifact',
+                Mode: 'Live',
+                ArtifactID: WORKFLOW_ART_ID,
+                ArtifactType: 'Workflow',
+                EmbedMode: 'Link',
+            },
+            ICF_OWNER,
+            true,
+            provider,
+            SIGNING_SECRET,
+            HOST_DOC_ID,
+        );
+        expect(wfFreeze1.Success).toBe(true);
+        const frozenWfV1 = wfFreeze1.UpdatedSpec!;
+
+        // 2. Source changes to v2
+        store[DIAGRAM_ART_ID] = {
+            ...store[DIAGRAM_ART_ID],
+            VersionID: ver2Id,
+            VersionNumber: 2,
+            Content: JSON.stringify(diagramV2),
+        };
+        store[WORKFLOW_ART_ID] = {
+            ...store[WORKFLOW_ART_ID],
+            VersionID: wfVer2Id,
+            VersionNumber: 2,
+            Content: JSON.stringify(wfV2),
+        };
+
+        // 3a. Re-freeze sending the frozen block unchanged (Docs path)
+        const refreezeUnchanged = await DocumentLiveBlockEngine.Instance.FreezeBlock(
+            frozenDiagV1,
+            ICF_OWNER,
+            true,
+            provider,
+            SIGNING_SECRET,
+            HOST_DOC_ID,
+        );
+        expect(refreezeUnchanged.Success).toBe(true);
+        const frozenDiagV2 = refreezeUnchanged.UpdatedSpec!;
+        expect(frozenDiagV2.VersionID).toBe(ver2Id);
+        expect(frozenDiagV2.FrozenSnapshot?.ArtifactContentSnapshot).toContain('Claire Dubois Updated Intake v2');
+        expect(JSON.stringify(frozenDiagV2)).toContain('Restricted card');
+        expect(JSON.stringify(frozenDiagV2)).not.toContain('SENTINEL_');
+        expect(
+            DocumentLiveBlockEngine.Instance.ProjectFrozenSnapshotForViewer(
+                frozenDiagV2,
+                RESTRICTED_READER,
+                provider,
+                HOST_DOC_ID,
+            ).Allowed,
+        ).toBe(true);
+
+        // 3b. Re-freeze sending { ...frozen, Mode: 'Live' } still carrying stale FrozenSnapshot (Slides path)
+        const refreezeWithStaleSnap = await DocumentLiveBlockEngine.Instance.FreezeBlock(
+            { ...frozenWfV1, Mode: 'Live' },
+            ICF_OWNER,
+            true,
+            provider,
+            SIGNING_SECRET,
+            HOST_DOC_ID,
+        );
+        expect(refreezeWithStaleSnap.Success).toBe(true);
+        const frozenWfV2 = refreezeWithStaleSnap.UpdatedSpec!;
+        expect(frozenWfV2.VersionID).toBe(wfVer2Id);
+        expect(frozenWfV2.PageID).toBe('flow');
+        expect(frozenWfV2.FrozenSnapshot?.ArtifactContentSnapshot).toContain('Collect Updated Sponsorship Terms v2');
+        expect(JSON.stringify(frozenWfV2)).not.toContain('SENTINEL_WF_');
+    });
 });
