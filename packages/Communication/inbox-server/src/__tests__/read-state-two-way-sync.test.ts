@@ -1810,6 +1810,158 @@ describe('Two-way read/unread sync across Teams, Outlook, and Gmail', () => {
       expect(spoofMsg.Direction).toBe('Inbound');
       expect(spoofMsg.IsRead).toBe(false);
     });
+
+    it.each([true, false])(
+      'R2-H2 + R2-H3 seal repro (race=%s): ingestion preserves concurrent manual unread override and never clears unread when a newer inbound preview exists',
+      async (race) => {
+        const threadId = '72000000-0000-4000-8000-000000003099';
+        const chatId = '19:icf-seal-race@thread.v2';
+        const tables: Record<string, MockRow[]> = {
+          'MJ: Inbox Channel Types': [
+            { ID: CH_TEAMS_ID, Name: 'Teams', DriverClass: 'TeamsDelegatedChat', IsActive: true },
+          ],
+          'MJ: Inbox Accounts': [
+            {
+              ID: ACC_TEAMS_ID,
+              ChannelTypeID: CH_TEAMS_ID,
+              OwnerUserID: USER_CLAIRE_ID,
+              AccountScope: 'Personal',
+              DisplayLabel: 'Claire Teams',
+              AddressOrHandle: 'claire@cheese-federation.org',
+              UserConnectedAccountID: UCA_M365_ID,
+              IsActive: true,
+            },
+          ],
+          'MJ: Inbox Threads': [
+            {
+              ID: threadId,
+              AccountID: ACC_TEAMS_ID,
+              OwnerUserID: USER_CLAIRE_ID,
+              ProviderThreadID: `teams-${chatId}`,
+              Subject: 'ICF Seal Race Check',
+              Status: 'Open',
+              IsArchived: false,
+              IsRead: race,
+              UnreadCount: race ? 0 : 1,
+              MessageCount: race ? 2 : 1,
+              LastMessageAt: new Date(race ? '2026-12-28T11:15:00Z' : '2026-12-28T11:10:00Z'),
+            },
+          ],
+          'MJ: Inbox Messages': race
+            ? [
+                {
+                  ID: '82000000-0000-4000-8000-000000003091',
+                  ThreadID: threadId,
+                  AccountID: ACC_TEAMS_ID,
+                  OwnerUserID: USER_CLAIRE_ID,
+                  ProviderMessageID: `teams-${chatId}-m1`,
+                  Direction: 'Inbound',
+                  IsDraft: false,
+                  OutboxState: 'None',
+                  IsRead: true,
+                  ReceivedAt: new Date('2026-12-28T11:10:00Z'),
+                  MetadataJSON: JSON.stringify({ teamsChatId: chatId }),
+                },
+                {
+                  ID: '82000000-0000-4000-8000-000000003092',
+                  ThreadID: threadId,
+                  AccountID: ACC_TEAMS_ID,
+                  OwnerUserID: USER_CLAIRE_ID,
+                  ProviderMessageID: `teams-${chatId}-m2`,
+                  Direction: 'Outbound',
+                  IsDraft: false,
+                  OutboxState: 'Sent',
+                  IsRead: true,
+                  SentAt: new Date('2026-12-28T11:15:00Z'),
+                  ReceivedAt: new Date('2026-12-28T11:15:00Z'),
+                  MetadataJSON: JSON.stringify({ teamsChatId: chatId }),
+                },
+              ]
+            : [
+                {
+                  ID: '82000000-0000-4000-8000-000000003091',
+                  ThreadID: threadId,
+                  AccountID: ACC_TEAMS_ID,
+                  OwnerUserID: USER_CLAIRE_ID,
+                  ProviderMessageID: `teams-${chatId}-m1`,
+                  Direction: 'Inbound',
+                  IsDraft: false,
+                  OutboxState: 'None',
+                  IsRead: false,
+                  ReceivedAt: new Date('2026-12-28T11:10:00Z'),
+                  MetadataJSON: JSON.stringify({ teamsChatId: chatId }),
+                },
+              ],
+        };
+
+        vi.spyOn(
+          DefaultUserDelegatedOAuthTokenResolver.prototype,
+          'ResolveTokenForCommunicationProvider',
+        ).mockResolvedValue({
+          AccessToken: 'fake-teams-token',
+          ConnectedAccountID: UCA_M365_ID,
+          ExternalEmail: 'claire@cheese-federation.org',
+        } as Awaited<ReturnType<DefaultUserDelegatedOAuthTokenResolver['ResolveTokenForCommunicationProvider']>>);
+
+        const makeGraphMsg = (id: string, minute: number, sender: string) => ({
+          id,
+          messageType: 'message',
+          createdDateTime: `2026-12-28T11:${minute}:00Z`,
+          from: { user: { id: sender, displayName: sender } },
+          body: { contentType: 'text', content: id },
+        });
+        const m1 = makeGraphMsg('m1', 10, 'u-other-entra');
+        const m2 = makeGraphMsg('m2', 15, 'u-claire-entra');
+        const lastMessagePreview = race ? m2 : makeGraphMsg('m3', 20, 'u-other-entra');
+
+        globalThis.fetch = vi.fn(async (input: RequestInfo | URL) => {
+          const url = String(input);
+          if (url.includes('/me?$select=')) {
+            return new Response(
+              JSON.stringify({ id: 'u-claire-entra', displayName: 'Claire Dubois', mail: 'claire@cheese-federation.org' }),
+              { status: 200 },
+            );
+          }
+          if (url.includes('markChatUnreadForUser')) {
+            return new Response(JSON.stringify({ error: { code: 'Forbidden' } }), { status: 403 });
+          }
+          if (url.includes('/me/chats?$top=')) {
+            return new Response(JSON.stringify({ value: [{ id: chatId, chatType: 'oneOnOne', lastMessagePreview }] }), { status: 200 });
+          }
+          if (url.includes('/messages?')) {
+            return new Response(JSON.stringify({ value: [m1, m2] }), { status: 200 });
+          }
+          return new Response(JSON.stringify({ value: [] }), { status: 200 });
+        }) as typeof fetch;
+
+        const provider = createInMemoryProvider(tables);
+        const svc = new InboxService({ HmacSecret: TEST_SECRET });
+        const user = makeUser();
+
+        if (race) {
+          const origRunView = provider.RunView.bind(provider);
+          let injected = false;
+          vi.spyOn(provider, 'RunView').mockImplementation(async (params, ctxUser) => {
+            if (
+              !injected &&
+              typeof params.ExtraFilter === 'string' &&
+              params.ExtraFilter.includes('ProviderMessageID =')
+            ) {
+              injected = true;
+              await svc.UpdateAccessibleThread(provider, user, threadId, { IsRead: false });
+            }
+            return origRunView(params, ctxUser);
+          });
+        }
+
+        await new TeamsDelegatedChatInboxProvider().SyncAccount(makeCtx(provider, 'TeamsDelegatedChat'), true);
+
+        expect(tables['MJ: Inbox Threads']![0]).toMatchObject({
+          IsRead: false,
+          UnreadCount: 1,
+        });
+      },
+    );
   });
 
   describe('Teams outbound markChatReadForUser / markChatUnreadForUser push & graceful scope fallback', () => {

@@ -911,4 +911,60 @@ describe('Inbox Wave 4: Multi-Select, Bulk Right-Click Context Menu & Modern Col
     plainComposer.Destroy();
     ws.Destroy();
   });
+
+  it('R2-High3: stops queued bulk tag dispatch immediately when active user or workspace scope switches', async () => {
+    const host = document.createElement('div');
+    document.body.appendChild(host);
+    mountedHosts.push(host);
+
+    let scope = 'A';
+    const calls: string[] = [];
+    let releaseFirst!: () => void;
+    const gate = new Promise<void>((resolveGate) => {
+      releaseFirst = resolveGate;
+    });
+    const threads = ['thr-scope-a', 'thr-scope-b'].map((ID, idx) =>
+      makeThread({
+        ID,
+        IsRead: true,
+        Tags: [],
+        LastActivityAt: new Date(Date.parse('2026-12-28T12:00:00.000Z') - idx * 60_000).toISOString(),
+      }),
+    );
+
+    const ws = new MJInboxWorkspaceController({
+      Data: makeWorkspaceData(threads),
+      CurrentUserAddress: 'a@cheese-federation.org',
+      Callbacks: {
+        OnSetThreadTags: async (req) => {
+          calls.push(`${scope}:${req.ThreadID}`);
+          await gate;
+          return { Success: true, ThreadID: req.ThreadID };
+        },
+      },
+    });
+    ws.Mount(host);
+
+    // Multi-select both threads and trigger adding a brand-new tag (seeds first, then fans out second)
+    host.querySelector<HTMLElement>('[data-testid="inbox-thread-select-checkbox-thr-scope-a"]')!.click();
+    host.querySelector<HTMLElement>('[data-testid="inbox-thread-select-checkbox-thr-scope-b"]')!.click();
+    host.querySelector<HTMLButtonElement>('[data-testid="inbox-bulk-tags-btn"]')!.click();
+    const tagInput = host.querySelector<HTMLInputElement>('[data-testid="inbox-bulk-tag-input"]')!;
+    tagInput.value = 'TenantAPrivate';
+    tagInput.dispatchEvent(new Event('input'));
+    host.querySelector<HTMLButtonElement>('[data-testid="inbox-bulk-tag-apply-btn"]')!.click();
+    await flushMicrotasks();
+    expect(calls).toEqual(['A:thr-scope-a']);
+
+    // Switch user / workspace scope before releasing the first request!
+    scope = 'B';
+    ws.UpdateCurrentUserAddress('b@alpine-dairy.org');
+    ws.UpdateData(makeWorkspaceData([]));
+    releaseFirst();
+    await flushMicrotasks();
+
+    // Second thread MUST NOT be dispatched under scope B!
+    expect(calls).toEqual(['A:thr-scope-a']);
+    ws.Destroy();
+  });
 });

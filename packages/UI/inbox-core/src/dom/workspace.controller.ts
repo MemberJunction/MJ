@@ -544,6 +544,12 @@ export class MJInboxWorkspaceController {
   public UpdateData(nextData: InboxWorkspaceData): void {
     const wasLoading = Boolean(this.data.IsLoading);
     const prevKey = `${this.streamState.ActiveView}|${this.streamState.ChannelTypeID ?? ''}|${this.streamState.SelectedThreadID ?? ''}|${Boolean(this.streamState.HasAttachmentsOnly)}`;
+    const prevAccountSig = this.data.Accounts.map((a) => a.ID.trim().toLowerCase()).sort().join(',');
+    const nextAccountSig = nextData.Accounts.map((a) => a.ID.trim().toLowerCase()).sort().join(',');
+    if (this.isBulkActionPending && (prevAccountSig !== nextAccountSig || nextData.Threads.length === 0)) {
+      this.bulkOpGeneration++;
+      this.isBulkActionPending = false;
+    }
     this.data = this.cloneData(nextData);
     this.reconcileOptimisticQueuedThreadsIntoData();
 
@@ -620,6 +626,7 @@ export class MJInboxWorkspaceController {
   }
 
   public UpdateCallbacks(nextCallbacks: InboxWorkspaceControllerCallbacks): void {
+    const prevCanTag = Boolean(this.callbacks.OnSetThreadTags);
     const bulkHandlersChanged =
       nextCallbacks.OnThreadAction !== this.callbacks.OnThreadAction ||
       nextCallbacks.OnSetThreadTags !== this.callbacks.OnSetThreadTags;
@@ -627,6 +634,10 @@ export class MJInboxWorkspaceController {
     if (bulkHandlersChanged) {
       this.bulkOpGeneration++;
       this.isBulkActionPending = false;
+    }
+    if (this.isBulkContextMenuOpen && Boolean(nextCallbacks.OnSetThreadTags) !== prevCanTag) {
+      this.multiSelectRevision++;
+      this.contextMenuCtrl?.Close(false);
     }
     this.relatedContextBridge?.UpdateCallbacks({
       OnLoadRelatedContext: this.callbacks.OnLoadRelatedContext,
@@ -642,6 +653,16 @@ export class MJInboxWorkspaceController {
   }
 
   public UpdateCurrentUserAddress(address: string | null): void {
+    const prevAddr = (this.currentUserAddress ?? '').trim().toLowerCase();
+    const nextAddr = (address ?? '').trim().toLowerCase();
+    if (prevAddr !== nextAddr) {
+      this.bulkOpGeneration++;
+      this.isBulkActionPending = false;
+      if (this.isBulkContextMenuOpen) {
+        this.multiSelectRevision++;
+        this.contextMenuCtrl?.Close(false);
+      }
+    }
     this.currentUserAddress = address;
     this.composerCtrl?.Update({ CurrentUserAddress: address });
     this.threadDetailCtrl?.Update({ CurrentUserAddress: address });
@@ -4508,7 +4529,7 @@ export class MJInboxWorkspaceController {
         eligibility.ActionableThreads,
         BULK_ACTION_CONCURRENCY,
         async (thread) => {
-          if (isStale()) return;
+          if (isStale() || !this.data.Threads.some((t) => InboxIdsEqual(t.ID, thread.ID))) return;
           try {
             const outcome = await this.executeThreadActionDetailed(thread.ID, action, options, {
               SuppressToast: true,
@@ -4607,7 +4628,7 @@ export class MJInboxWorkspaceController {
     const errors: string[] = [];
 
     const applyToThread = async (thread: InboxThreadModel): Promise<void> => {
-      if (isStale()) return;
+      if (isStale() || !this.data.Threads.some((t) => InboxIdsEqual(t.ID, thread.ID))) return;
       try {
         const res = await this.handleSetThreadTags(
           { ThreadID: thread.ID, Tags: [cleanTag], Mode: mode },
@@ -5982,9 +6003,10 @@ export class MJInboxWorkspaceController {
       case 'Archive': {
         const bulkTargets = this.getSelectedVisibleThreads(visible);
         if (bulkTargets.length >= 1) {
-          void this.executeBulkThreadAction(bulkTargets, 'Archive');
+          const archiveAction = ResolveBulkToggleAction(bulkTargets, 'archive', this.data.ChannelTypes);
+          void this.executeBulkThreadAction(bulkTargets, archiveAction);
         } else if (current) {
-          void this.executeThreadAction(current.ID, 'Archive');
+          void this.executeThreadAction(current.ID, current.Status === 'Archived' ? 'Reopen' : 'Archive');
         }
         break;
       }

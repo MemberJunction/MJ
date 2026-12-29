@@ -2865,6 +2865,10 @@ async function upsertSyncedMessage(
     HasExplicitReadState?: boolean;
     /** For Teams, allows true->false transition only when viewpoint.lastMessageReadDateTime moved strictly backward. */
     TeamsReadWatermarkMs?: number | null;
+    /** Raw Graph viewpoint watermark (distinct from synthetic outbound promotion) for locked override checks. */
+    TeamsRawWatermarkMs?: number | null;
+    /** Latest confirmed outbound message observed for this Teams chat for locked override checks. */
+    TeamsLatestConfirmedOutbound?: { ID: string | null; TimestampMs: number } | null;
     IsArchived?: boolean;
     /**
      * When true, `Direction === 'Outbound'` comes from a source-verified sent signal (e.g. Teams
@@ -3105,24 +3109,49 @@ async function upsertSyncedMessage(
             if (needsRecipientsBackfill) {
               existingEntity.RecipientsJSON = nextRecipientsJson;
             }
+            let freshMetaForLock: string | null | undefined;
+            const loadFreshMetaOnce = async (): Promise<string | null> => {
+              if (freshMetaForLock === undefined) {
+                freshMetaForLock = await LockFreshInboxMessageMetadataJson(
+                  ctx.Provider,
+                  lookupUser,
+                  existingEntity,
+                  false,
+                );
+              }
+              return freshMetaForLock;
+            };
             if (needsMetaBackfill && nextExtraMeta) {
-              const freshMeta = await LockFreshInboxMessageMetadataJson(
-                ctx.Provider,
-                lookupUser,
-                existingEntity,
-                false,
-              );
+              const freshMeta = await loadFreshMetaOnce();
               existingEntity.MetadataJSON = MergeInboxMetadataJson(freshMeta, nextExtraMeta);
             }
+            let appliedReadStateUpdate = false;
             if (needsReadStateUpdate && providerReadTarget !== undefined && !needsDirectionBackfill) {
-              existingEntity.IsRead = providerReadTarget;
+              let blockedByFreshOverride = false;
+              if (isTeamsChannel && providerReadTarget === true) {
+                const freshMeta = await loadFreshMetaOnce();
+                const freshOverride = ExtractTeamsUnreadOverrideFromMetadata(freshMeta);
+                if (
+                  IsTeamsUnreadOverrideActive(
+                    freshOverride,
+                    data.TeamsRawWatermarkMs ?? null,
+                    data.TeamsLatestConfirmedOutbound ?? null,
+                  )
+                ) {
+                  blockedByFreshOverride = true;
+                }
+              }
+              if (!blockedByFreshOverride) {
+                existingEntity.IsRead = providerReadTarget;
+                appliedReadStateUpdate = true;
+              }
             }
             const saved = await RunInInboxServerWriteScope(
               ctx.Principal.UserID,
               ['MJ: Inbox Messages'],
               () => existingEntity.Save(),
             );
-            if (saved && needsReadStateUpdate) {
+            if (saved && appliedReadStateUpdate) {
               readStateUpdated = true;
             }
           }),
@@ -3449,9 +3478,40 @@ async function upsertSyncedMessage(
       if (!effectiveIsRead) {
         thread.UnreadCount = (thread.UnreadCount ?? 0) + 1;
         thread.IsRead = false;
-      } else if (isVerifiedOutbound && isNewestMessage) {
-        thread.IsRead = true;
-        thread.UnreadCount = 0;
+      } else if (isVerifiedOutbound && isNewestMessage && !HasPendingLocalReadStatePush(thread.ID)) {
+        let blockedByThreadOverride = false;
+        if (isTeamsChannel) {
+          const thrMsgs = await rv.RunView<Pick<MJInboxMessageEntity, 'MetadataJSON'>>(
+            {
+              EntityName: 'MJ: Inbox Messages',
+              ExtraFilter: `ThreadID = '${EscapeSQLString(thread.ID)}'`,
+              Fields: ['ID', 'MetadataJSON'],
+              IgnoreMaxRows: true,
+              BypassCache: true,
+              ResultType: 'simple',
+            },
+            lookupUser,
+          );
+          if (thrMsgs.Success) {
+            for (const row of thrMsgs.Results) {
+              const ov = ExtractTeamsUnreadOverrideFromMetadata(row.MetadataJSON);
+              if (
+                IsTeamsUnreadOverrideActive(
+                  ov,
+                  data.TeamsRawWatermarkMs ?? null,
+                  data.TeamsLatestConfirmedOutbound ?? null,
+                )
+              ) {
+                blockedByThreadOverride = true;
+                break;
+              }
+            }
+          }
+        }
+        if (!blockedByThreadOverride) {
+          thread.IsRead = true;
+          thread.UnreadCount = 0;
+        }
       }
       if (
         data.Direction === 'Inbound' &&
@@ -8904,7 +8964,9 @@ export class TeamsDelegatedChatInboxProvider extends AudienceAwareChannelProvide
             IsRead: messageIsRead,
             HasExplicitReadState: isSelf || effectiveChatWatermark.WatermarkMs !== null,
             TeamsReadWatermarkMs: effectiveChatWatermark.WatermarkMs,
-            OutboundVerified: isSelf,
+            TeamsRawWatermarkMs: hasValidWatermark ? chatReadWatermarkMs : null,
+            TeamsLatestConfirmedOutbound: latestConfirmedOutboundFromGraph,
+            OutboundVerified: isSelf && newestGraphCandidate?.Direction === 'Outbound' && !suppressOutbound,
             AuthoritativeIsExternal: chatHasExternalMember || senderExternal,
             ThreadExternalParticipants: externalParticipants,
             ExtraMetadata: {
