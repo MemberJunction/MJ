@@ -1051,6 +1051,8 @@ export interface HostMjOverridesResult {
   HostVersion: string | null;
   /** Override file path written or inspected, when a pinned host version was detected */
   TargetFile?: string;
+  /** Package manager whose override map was targeted */
+  PackageManager?: PackageManagerType;
   /** Package names pinned in the override map */
   PinnedPackages: string[];
   /** Non-fatal warnings (preserved non-exact overrides, skipped npm EOVERRIDE conflicts, or unparseable YAML) */
@@ -1344,6 +1346,7 @@ function DetectPnpmMajorVersion(repoRoot: string, rootPkg: Record<string, unknow
       cwd: repoRoot,
       encoding: 'utf-8',
       timeout: 5000,
+      shell: process.platform === 'win32',
       stdio: ['ignore', 'pipe', 'ignore'],
       env: {
         ...process.env,
@@ -1465,7 +1468,7 @@ function EnsureHostMjOverridesInternal(
     pm,
   );
   if (packagesToPin.length === 0) {
-    return { Changed: false, HostVersion: hostVersion, PinnedPackages: [], Warnings: collectWarnings };
+    return { Changed: false, HostVersion: hostVersion, PackageManager: pm, PinnedPackages: [], Warnings: collectWarnings };
   }
 
   if (pm === 'pnpm') {
@@ -1501,6 +1504,7 @@ function EnsureHostMjOverridesInternal(
         Changed: merged.Changed,
         HostVersion: hostVersion,
         TargetFile: wsYamlPath,
+        PackageManager: pm,
         PinnedPackages: merged.Pinned,
         Warnings: [...collectWarnings, ...merged.Warnings],
       };
@@ -1519,6 +1523,7 @@ function EnsureHostMjOverridesInternal(
       Changed,
       HostVersion: hostVersion,
       TargetFile: rootPkgPath,
+      PackageManager: pm,
       PinnedPackages: Pinned,
       Warnings: [...collectWarnings, ...Warnings],
     };
@@ -1536,6 +1541,7 @@ function EnsureHostMjOverridesInternal(
     Changed,
     HostVersion: hostVersion,
     TargetFile: rootPkgPath,
+    PackageManager: pm,
     PinnedPackages: Pinned,
     Warnings: [...collectWarnings, ...Warnings],
   };

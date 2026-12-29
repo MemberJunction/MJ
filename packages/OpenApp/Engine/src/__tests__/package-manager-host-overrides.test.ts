@@ -925,6 +925,7 @@ describe('Host @memberjunction/* override pinning (#4602)', () => {
 
       const res = EnsureHostMjOverrides({ RepoRoot: repo, PackageManager: 'npm' });
       expect(res.Changed).toBe(true);
+      expect(res.PackageManager).toBe('npm');
       expect(res.Warnings.some((w) => w.includes('@memberjunction/core') && w.includes('EOVERRIDE'))).toBe(true);
       expect(res.Warnings.some((w) => w.includes('@memberjunction/cli') && w.includes('EOVERRIDE'))).toBe(true);
 

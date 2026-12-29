@@ -1008,6 +1008,8 @@ When a host repository pins an exact MemberJunction version (for example, `6.3.0
 Whenever pins are written or updated, the CLI logs the target file and pinned version. Independently-versioned packages (such as `@memberjunction/skyway-*`) and host-authored non-exact overrides (`link:`, `npm:`, semver ranges) are left untouched (non-exact overrides emit a warning).
 
 > **Upgrading MemberJunction after installing an Open App:** Because override pins take precedence over workspace `package.json` versions, use **`mj bump -r`** when upgrading the host's MemberJunction version — `mj bump` updates both `package.json` files and `pnpm-workspace.yaml` overrides. If you edit MemberJunction versions in `package.json` by hand instead, you must also update the matching `@memberjunction/*` pins in `package.json` (`pnpm.overrides` / `overrides` / `resolutions`) or `pnpm-workspace.yaml` (`overrides:`), or your package manager will keep resolving the previous version (or fail with `EOVERRIDE` on npm).
+>
+> **On npm:** `npm install` does not re-resolve packages already in `package-lock.json` when only `overrides` change (leaving the old version or installing duplicate copies on npm 10.x and 11.x). After running `mj bump -r` (or editing versions and overrides by hand), run `npm update <pinned-packages>` with the pinned `@memberjunction/*` package names instead of `npm install` (`mj bump` prints the exact `npm update` command when it updates root `package.json` overrides).
 
 ### Azure SQL Auto-Detection
 

@@ -170,6 +170,147 @@ describe('mj bump with pnpm-workspace.yaml overrides', () => {
     expect(readFileSync(join(repo, 'pnpm-workspace.yaml'), 'utf-8')).toBe(originalYaml);
     expect(warns.some((w) => w.includes('pnpm-workspace.yaml'))).toBe(true);
   }, 30_000);
+
+  it('prints follow-up npm update command when updating @memberjunction/* entries in root package.json overrides', async () => {
+    writeJson('package.json', {
+      name: 'npm-host',
+      version: '1.0.0',
+      workspaces: ['apps/*'],
+      overrides: {
+        minimist: '1.2.8',
+        '@memberjunction/core': '6.3.0-edge.6',
+        '@memberjunction/global': '6.3.0-edge.6',
+      },
+    });
+    writeJson('apps/MJAPI/package.json', {
+      name: 'mj_api',
+      dependencies: {
+        '@memberjunction/core': '6.3.0-edge.6',
+        '@memberjunction/global': '6.3.0-edge.6',
+      },
+    });
+
+    const logs: string[] = [];
+    vi.spyOn(Bump.prototype, 'log').mockImplementation((msg?: string) => {
+      if (msg !== undefined) logs.push(msg);
+    });
+    await Bump.run(['-r', '-t', '6.3.0-edge.7'], packageRoot);
+
+    const rootPkg = JSON.parse(readFileSync(join(repo, 'package.json'), 'utf-8')) as {
+      overrides: Record<string, string>;
+    };
+    expect(rootPkg.overrides['@memberjunction/core']).toBe('6.3.0-edge.7');
+    expect(rootPkg.overrides['@memberjunction/global']).toBe('6.3.0-edge.7');
+    expect(rootPkg.overrides['minimist']).toBe('1.2.8');
+
+    const combined = logs.join('\n');
+    expect(combined).toContain('npm update @memberjunction/core @memberjunction/global');
+  }, 30_000);
+
+  it('preserves non-exact, selector, object, and 0.x overrides in package.json overrides/resolutions/pnpm.overrides', async () => {
+    writeJson('package.json', {
+      name: 'host-repo',
+      version: '1.0.0',
+      overrides: {
+        '@memberjunction/core': '6.3.0-edge.6',
+        '@memberjunction/server': 'link:../MJ/packages/MJServer',
+        '@memberjunction/core-entities': 'npm:@fork/mj-core-entities@6.3.0',
+        '@memberjunction/actions-base': '^6.3.0',
+        '@memberjunction/core@<6': '6.3.0-edge.6',
+        'foo>@memberjunction/core': '6.3.0-edge.6',
+        '@memberjunction/skyway-core': '0.9.1',
+        '@memberjunction/ng-shared': { '.': '6.3.0-edge.6' },
+      },
+      pnpm: {
+        overrides: {
+          '@memberjunction/global': '6.3.0-edge.6',
+          '@memberjunction/server': 'npm:@fork/server@6.3.0',
+          '@memberjunction/skyway-postgres': '0.9.1',
+        },
+      },
+      resolutions: {
+        '@memberjunction/sql-dialect': '6.3.0-edge.6',
+        '@memberjunction/actions-base': '^6.3.0',
+      },
+    });
+
+    vi.spyOn(Bump.prototype, 'log').mockImplementation(() => undefined);
+    await Bump.run(['-t', '6.3.0-edge.7'], packageRoot);
+
+    const rootPkg = JSON.parse(readFileSync(join(repo, 'package.json'), 'utf-8')) as {
+      overrides: Record<string, unknown>;
+      pnpm: { overrides: Record<string, unknown> };
+      resolutions: Record<string, unknown>;
+    };
+    // Exact MJ release-line pins ARE bumped
+    expect(rootPkg.overrides['@memberjunction/core']).toBe('6.3.0-edge.7');
+    expect(rootPkg.pnpm.overrides['@memberjunction/global']).toBe('6.3.0-edge.7');
+    expect(rootPkg.resolutions['@memberjunction/sql-dialect']).toBe('6.3.0-edge.7');
+
+    // Non-exact, selector, nested object, and 0.x overrides ARE preserved
+    expect(rootPkg.overrides['@memberjunction/server']).toBe('link:../MJ/packages/MJServer');
+    expect(rootPkg.overrides['@memberjunction/core-entities']).toBe('npm:@fork/mj-core-entities@6.3.0');
+    expect(rootPkg.overrides['@memberjunction/actions-base']).toBe('^6.3.0');
+    expect(rootPkg.overrides['@memberjunction/core@<6']).toBe('6.3.0-edge.6');
+    expect(rootPkg.overrides['foo>@memberjunction/core']).toBe('6.3.0-edge.6');
+    expect(rootPkg.overrides['@memberjunction/skyway-core']).toBe('0.9.1');
+    expect(rootPkg.overrides['@memberjunction/ng-shared']).toEqual({ '.': '6.3.0-edge.6' });
+    expect(rootPkg.pnpm.overrides['@memberjunction/server']).toBe('npm:@fork/server@6.3.0');
+    expect(rootPkg.pnpm.overrides['@memberjunction/skyway-postgres']).toBe('0.9.1');
+    expect(rootPkg.resolutions['@memberjunction/actions-base']).toBe('^6.3.0');
+  }, 30_000);
+
+  it('ignores nested node_modules directories when running mj bump -r', async () => {
+    writeJson('package.json', { name: 'host-repo', version: '1.0.0' });
+    writeJson('apps/MJAPI/package.json', {
+      name: 'mj_api',
+      dependencies: { '@memberjunction/core': '6.3.0-edge.6' },
+    });
+    const nestedPkgPath = 'apps/MJAPI/node_modules/@memberjunction/core/package.json';
+    writeJson(nestedPkgPath, {
+      name: '@memberjunction/core',
+      version: '6.3.0-edge.6',
+      dependencies: { '@memberjunction/global': '6.3.0-edge.6' },
+    });
+
+    vi.spyOn(Bump.prototype, 'log').mockImplementation(() => undefined);
+    await Bump.run(['-r', '-t', '6.3.0-edge.7'], packageRoot);
+
+    const apiPkg = JSON.parse(readFileSync(join(repo, 'apps/MJAPI/package.json'), 'utf-8')) as {
+      dependencies: Record<string, string>;
+    };
+    expect(apiPkg.dependencies['@memberjunction/core']).toBe('6.3.0-edge.7');
+
+    const nestedPkg = JSON.parse(readFileSync(join(repo, nestedPkgPath), 'utf-8')) as {
+      dependencies: Record<string, string>;
+    };
+    expect(nestedPkg.dependencies['@memberjunction/global']).toBe('6.3.0-edge.6');
+  }, 30_000);
+
+  it('still emits stderr warnings for unparseable pnpm-workspace.yaml when --quiet is set', async () => {
+    writeJson('package.json', {
+      name: 'host-repo',
+      dependencies: { '@memberjunction/core': '6.3.0-edge.6' },
+    });
+    const originalYaml = "shared: &ov\n  '@memberjunction/core': '6.3.0-edge.6'\noverrides: *ov\n";
+    writeText('pnpm-workspace.yaml', originalYaml);
+
+    const stdoutLogs: string[] = [];
+    const warns: string[] = [];
+    vi.spyOn(Bump.prototype, 'log').mockImplementation((msg?: string) => {
+      if (msg !== undefined) stdoutLogs.push(msg);
+    });
+    vi.spyOn(Bump.prototype, 'warn').mockImplementation((msg: string | Error) => {
+      warns.push(String(msg));
+      return msg;
+    });
+
+    await Bump.run(['-q', '-t', '6.3.0-edge.7'], packageRoot);
+
+    expect(stdoutLogs).toEqual(['.']);
+    expect(warns.some((w) => w.includes('pnpm-workspace.yaml'))).toBe(true);
+    expect(readFileSync(join(repo, 'pnpm-workspace.yaml'), 'utf-8')).toBe(originalYaml);
+  }, 30_000);
 });
 
 describe('BumpPnpmWorkspaceOverrides edge cases', () => {

@@ -4,6 +4,7 @@ import { z } from 'zod';
 import fg from 'fast-glob';
 import ora from 'ora-classic';
 import { dirname } from 'node:path';
+import { BumpPackageJsonContent } from '../../lib/bump-package-json.js';
 import { BumpPnpmWorkspaceOverrides } from '../../lib/bump-pnpm-workspace-overrides.js';
 
 // https://semver.org/#is-there-a-suggested-regular-expression-regex-to-check-a-semver-string
@@ -69,8 +70,8 @@ export default class Bump extends Command {
     flags.recursive && normalLogger('Recursively updating all package.json and pnpm-workspace.yaml files');
 
     // get list of package.json and pnpm-workspace.yaml files to edit
-    const packageJsonFiles = fg.sync(`${flags.recursive ? '**/' : ''}package.json`, { ignore: ['node_modules/**'] });
-    const pnpmWorkspaceFiles = fg.sync(`${flags.recursive ? '**/' : ''}pnpm-workspace.yaml`, { ignore: ['node_modules/**'] });
+    const packageJsonFiles = fg.sync(`${flags.recursive ? '**/' : ''}package.json`, { ignore: ['**/node_modules/**'] });
+    const pnpmWorkspaceFiles = fg.sync(`${flags.recursive ? '**/' : ''}pnpm-workspace.yaml`, { ignore: ['**/node_modules/**'] });
     if (packageJsonFiles.length === 0) {
       this.error('No package.json files found');
     }
@@ -81,7 +82,7 @@ export default class Bump extends Command {
 
     const skipped = [];
     const emittedQuietDirs = new Set<string>();
-    const mjRegx = /"@memberjunction\/([^"]+)":(\s*)"([~^]?)([^"]+)"/g;
+    const updatedRootNpmOverrides = new Set<string>();
     const banner = 'Bumping packages... ';
     const spinner = ora(banner);
     spinner.start();
@@ -89,9 +90,11 @@ export default class Bump extends Command {
 
     try {
       for (let i = 0; i < packageJsonFiles.length; i++) {
-        const packageJson = `./${packageJsonFiles[i]}`;
-        const packageJsonContents = readFileSync(packageJson).toString();
-        if (!mjRegx.test(packageJsonContents)) {
+        const relPackageJson = packageJsonFiles[i];
+        const packageJson = `./${relPackageJson}`;
+        const packageJsonContents = readFileSync(packageJson, 'utf-8');
+        const bumpResult = BumpPackageJsonContent(packageJsonContents, targetVersion);
+        if (!bumpResult.Changed) {
           skipped.push(packageJson);
           continue;
         }
@@ -100,9 +103,14 @@ export default class Bump extends Command {
         verboseLogger(`\tBumping ${dir}`);
         spinner.text = `${banner} ${i + 1 - skipped.length}/${packageJsonFiles.length - skipped.length}`;
 
-        const bumpedPackageJson = packageJsonContents.replaceAll(mjRegx, `"@memberjunction/$1":$2"$3${targetVersion}"`);
         if (!flags.dry) {
-          writeFileSync(packageJson, bumpedPackageJson);
+          writeFileSync(packageJson, bumpResult.Content, 'utf-8');
+        }
+
+        if (relPackageJson === 'package.json') {
+          for (const pkgName of bumpResult.UpdatedTopLevelOverrides) {
+            updatedRootNpmOverrides.add(pkgName);
+          }
         }
 
         // In quiet mode, we only output the paths of the updated package.json files so they can be piped to another command
@@ -118,9 +126,7 @@ export default class Bump extends Command {
         const yamlContents = readFileSync(yamlPath, 'utf-8');
         const bumpResult = BumpPnpmWorkspaceOverrides(yamlContents, targetVersion, yamlPath);
         for (const warning of bumpResult.Warnings) {
-          if (!flags.quiet) {
-            this.warn(warning);
-          }
+          this.warn(warning);
         }
         if (!bumpResult.Changed) {
           continue;
@@ -141,6 +147,15 @@ export default class Bump extends Command {
 
       const yamlSuffix = updatedWorkspaceYamls > 0 ? ` and ${updatedWorkspaceYamls} pnpm-workspace.yaml file(s)` : '';
       spinner.succeed(`Bumped ${packageJsonFiles.length - skipped.length}/${packageJsonFiles.length} packages${yamlSuffix}`);
+
+      if (updatedRootNpmOverrides.size > 0) {
+        const pinnedPackages = [...updatedRootNpmOverrides].sort().join(' ');
+        normalLogger('');
+        normalLogger(
+          `Updated @memberjunction/* pins in root package.json overrides. On npm, 'npm install' does not re-resolve lockfile entries when only overrides change. Run:`,
+        );
+        normalLogger(`  npm update ${pinnedPackages}`);
+      }
     } catch (error) {
       spinner.fail();
       this.error(error instanceof Error ? error : 'Command failed');

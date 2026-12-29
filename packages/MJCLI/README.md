@@ -535,6 +535,8 @@ Related docs: [`packages/MJCLI/src/commands/baseline/PLAN.md`](src/commands/base
 Bump `@memberjunction/*` dependency versions in `package.json` files and exact `@memberjunction/*` override pins in `pnpm-workspace.yaml`.
 
 > If you edit MemberJunction versions in `package.json` manually instead of using `mj bump -r`, remember to also update any `@memberjunction/*` pins in `package.json` (`pnpm.overrides` / `overrides` / `resolutions`) or `pnpm-workspace.yaml` (`overrides:`) that were written by `mj app install` / `mj app upgrade`.
+>
+> **On npm:** When `mj bump` updates `@memberjunction/*` entries in root `package.json` `overrides`, it prints a follow-up `npm update <pinned-packages>` command. Run that command instead of `npm install` — on npm 10.x and 11.x, `npm install` alone does not re-resolve lockfile entries when only `overrides` change.
 
 ```bash
 # Bump current directory's package.json and pnpm-workspace.yaml overrides to the current CLI version

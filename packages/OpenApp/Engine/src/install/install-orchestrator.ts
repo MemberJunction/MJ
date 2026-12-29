@@ -3531,9 +3531,12 @@ async function HandlePackageInstallation(
   }
   if (addResult.HostOverrides?.Changed && addResult.HostOverrides.TargetFile && addResult.HostOverrides.HostVersion) {
     const relTarget = relative(context.RepoRoot, addResult.HostOverrides.TargetFile) || addResult.HostOverrides.TargetFile;
+    const isNpm = addResult.HostOverrides.PackageManager === 'npm';
+    const upgradeHint = isNpm
+      ? `When upgrading MemberJunction later on npm, run 'mj bump -r' (or update these overrides alongside package.json) followed by 'npm update ${addResult.HostOverrides.PinnedPackages.join(' ')}' instead of 'npm install' (npm does not re-resolve lockfile entries when only overrides change).`
+      : `When upgrading MemberJunction later, run 'mj bump -r' or update these overrides alongside package.json.`;
     context.Callbacks?.OnLog?.(
-      `Pinned ${addResult.HostOverrides.PinnedPackages.length} host @memberjunction/* package(s) to ${addResult.HostOverrides.HostVersion} in ${relTarget}. ` +
-      `When upgrading MemberJunction later, run 'mj bump -r' or update these overrides alongside package.json.`,
+      `Pinned ${addResult.HostOverrides.PinnedPackages.length} host @memberjunction/* package(s) to ${addResult.HostOverrides.HostVersion} in ${relTarget}. ${upgradeHint}`,
     );
   }
   for (const warning of addResult.HostOverrides?.Warnings ?? []) {
