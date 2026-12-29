@@ -3,6 +3,10 @@
  * Renders the middle stream pane: header, Unread/Density toggles, active filter bar, and thread rows.
  */
 
+import {
+  IsChatConversationModel,
+  ResolveThreadCapabilities,
+} from '../engines/channel-capabilities.engine.js';
 import { CoalesceInboxConnectedRecords, CollectInboxRecordLinks } from '../engines/connected-records.engine.js';
 import { ComputeInboxThreadRowFingerprint } from '../engines/fingerprint.engine.js';
 import {
@@ -20,19 +24,18 @@ import {
   BeforeThreadSelectEventArgs,
 } from '../events/inbox-events.js';
 import type {
+  InboxChannelTypeModel,
   InboxDensity,
   InboxMeetingInviteModel,
   InboxThreadModel,
   InboxViewKey,
 } from '../types/inbox-models.js';
 import {
-  AttachLazyAvatarPhoto,
+  BuildThreadAvatarElement,
   ClearEl,
   CreateBtn,
   CreateEl,
   CreateVendorChannelIcon,
-  ExtractInitials,
-  ResolveAvatarToneIndex,
   FormatFriendlyThreadSourceLabel,
   FormatShortTime,
   InboxDomListenerBag,
@@ -41,6 +44,7 @@ import {
 } from './dom-helpers.js';
 
 const MAX_UNREAD_PILL_DISPLAY_COUNT = 99; // standard compact badge ceiling ("99+") for thread list unread pills
+const INFINITE_SCROLL_ROOT_MARGIN = '240px 0px'; // trigger seamless append ~3 rows before reaching the scroll bottom
 const LEGACY_TEAMS_PREFIX_RE = /^Teams:\s*/i;
 
 function normalizeConversationGroupTitle(subject: string | null | undefined): string {
@@ -49,14 +53,15 @@ function normalizeConversationGroupTitle(subject: string | null | undefined): st
   return trimmed.replace(LEGACY_TEAMS_PREFIX_RE, '').trim();
 }
 
-function isMultiPartyConversationThread(thread: InboxThreadModel): boolean {
-  if (thread.ChannelShape !== 'Conversation') return false;
-  const vendor = ResolveVendorIconKind(thread);
-  const isChatVendor = vendor === 'teams' || vendor === 'slack';
-  if (!isChatVendor) return false;
+function isMultiPartyConversationThread(
+  thread: InboxThreadModel,
+  channelTypes?: ReadonlyArray<InboxChannelTypeModel>,
+): boolean {
+  const caps = ResolveThreadCapabilities(thread, channelTypes);
+  if (!IsChatConversationModel(caps)) return false;
   const title = normalizeConversationGroupTitle(thread.Subject);
   if (!title) return false;
-  const nonSelfCount = thread.Participants.filter((pt) => !pt.IsSelf && (pt.Name || pt.Address)).length;
+  const nonSelfCount = thread.Participants.filter((pt) => !pt.IsSelf && (pt.Name || pt.Address || pt.ExternalUserID)).length;
   const senderLower = (thread.SenderName ?? '').trim().toLowerCase();
   const titleDiffersFromSender = senderLower.length === 0 || title.toLowerCase() !== senderLower;
   return nonSelfCount > 1 || thread.Participants.length > 2 || titleDiffersFromSender;
@@ -86,6 +91,10 @@ export interface InboxThreadListControllerOptions {
   BusyChatCollapseThreshold?: number;
   /** Connected account / current user addresses used to attribute self-sent replies as `"You: "`. */
   CurrentUserAddresses?: ReadonlyArray<string>;
+  /** Channel type metadata used to resolve provider capabilities without hardcoded vendor checks. */
+  ChannelTypes?: ReadonlyArray<InboxChannelTypeModel>;
+  /** True while an incremental infinite-scroll load is awaiting server results (when user outruns prefetch). */
+  IsLoadingMoreThreads?: boolean;
   OnBeforeThreadSelect?: (args: BeforeThreadSelectEventArgs) => void;
   OnAfterThreadSelect?: (args: AfterThreadSelectEventArgs) => void;
   OnToggleUnreadOnly?: (nextUnreadOnly: boolean) => void;
@@ -122,6 +131,9 @@ export class MJInboxThreadListController {
   private loadMoreWrapEl: HTMLElement | null = null;
   private loadMoreBtnEl: HTMLButtonElement | null = null;
   private loadOlderBtnEl: HTMLButtonElement | null = null;
+  private scrollSentinelEl: HTMLElement | null = null;
+  private scrollObserver: IntersectionObserver | null = null;
+  private lastAutoLoadTriggerLength = -1;
 
   constructor(options: InboxThreadListControllerOptions) {
     this.options = { ...options, Threads: [...options.Threads] };
@@ -183,6 +195,7 @@ export class MJInboxThreadListController {
 
     this.container.appendChild(pane);
     listEl.scrollTop = scopeChanged ? 0 : prevScrollTop;
+    this.attachInfiniteScrollObserver();
     this.lastShellFingerprint = this.computeShellFingerprint();
     this.lastRenderFingerprint = this.computeRenderFingerprint();
   }
@@ -199,6 +212,7 @@ export class MJInboxThreadListController {
   private resetDomCaches(): void {
     this.listeners.Clear();
     this.loadMoreListeners.Clear();
+    this.disconnectScrollObserver();
     this.rowFingerprintById.clear();
     this.rowElById.clear();
     this.headerCountEl = null;
@@ -208,8 +222,44 @@ export class MJInboxThreadListController {
     this.loadMoreWrapEl = null;
     this.loadMoreBtnEl = null;
     this.loadOlderBtnEl = null;
+    this.scrollSentinelEl = null;
+    this.lastAutoLoadTriggerLength = -1;
     this.lastShellFingerprint = null;
     this.lastRenderFingerprint = null;
+  }
+
+  private disconnectScrollObserver(): void {
+    if (this.scrollObserver) {
+      this.scrollObserver.disconnect();
+      this.scrollObserver = null;
+    }
+  }
+
+  private attachInfiniteScrollObserver(): void {
+    this.disconnectScrollObserver();
+    if (!this.listEl || !this.scrollSentinelEl || !this.shouldShowLoadMore()) {
+      return;
+    }
+    const win = this.listEl.ownerDocument.defaultView;
+    const ObserverCtor = win?.IntersectionObserver ?? (typeof IntersectionObserver !== 'undefined' ? IntersectionObserver : null);
+    if (!ObserverCtor) {
+      return;
+    }
+    this.scrollObserver = new ObserverCtor(
+      (entries) => {
+        if (!entries.some((e) => e.isIntersecting)) return;
+        if (!this.shouldShowLoadMore() || this.options.IsLoadingMoreThreads) return;
+        if (this.lastAutoLoadTriggerLength === this.options.Threads.length) return;
+        this.lastAutoLoadTriggerLength = this.options.Threads.length;
+        this.options.OnLoadMoreThreads?.();
+      },
+      {
+        root: this.listEl,
+        rootMargin: INFINITE_SCROLL_ROOT_MARGIN,
+        threshold: 0,
+      },
+    );
+    this.scrollObserver.observe(this.scrollSentinelEl);
   }
 
   private normalizeRowKey(threadId: string): string {
@@ -245,6 +295,7 @@ export class MJInboxThreadListController {
       this.options.SelectedThreadID ? this.normalizeRowKey(this.options.SelectedThreadID) : '',
       showLoadMore,
       showLoadMore ? this.options.TotalCount : null,
+      Boolean(this.options.IsLoadingMoreThreads),
       showLoadOlder,
       Boolean(this.options.IsLoadingOlderHistory),
       this.options.OlderHistoryHint ?? '',
@@ -360,25 +411,30 @@ export class MJInboxThreadListController {
     const showMore = this.shouldShowLoadMore();
     const showOlder = this.shouldShowLoadOlderHistory();
     if (!showMore && !showOlder) {
+      this.disconnectScrollObserver();
       if (this.loadMoreWrapEl) {
         this.loadMoreListeners.Clear();
         this.loadMoreWrapEl.remove();
         this.loadMoreWrapEl = null;
         this.loadMoreBtnEl = null;
         this.loadOlderBtnEl = null;
+        this.scrollSentinelEl = null;
       }
       return;
     }
     if (this.loadMoreWrapEl) {
       this.loadMoreListeners.Clear();
+      this.disconnectScrollObserver();
       this.loadMoreWrapEl.remove();
       this.loadMoreWrapEl = null;
       this.loadMoreBtnEl = null;
       this.loadOlderBtnEl = null;
+      this.scrollSentinelEl = null;
     }
     const label = showMore ? `Load more (${this.options.Threads.length} of ${this.options.TotalCount})` : null;
     const wrap = this.buildLoadMoreFooter(doc, label);
     this.listEl.appendChild(wrap);
+    this.attachInfiniteScrollObserver();
   }
 
   private buildLoadMoreFooter(doc: Document, label: string | null): HTMLElement {
@@ -386,14 +442,35 @@ export class MJInboxThreadListController {
     this.loadMoreListeners.Clear();
     this.loadMoreBtnEl = null;
     this.loadOlderBtnEl = null;
+    this.scrollSentinelEl = null;
 
     if (label && this.options.OnLoadMoreThreads) {
-      const moreBtn = CreateBtn(doc, 'mj-inbox-btn-subtle', label, 'inbox-load-more-threads-btn');
-      this.loadMoreListeners.Add(moreBtn, 'click', () => {
-        this.options.OnLoadMoreThreads?.();
-      });
-      wrap.appendChild(moreBtn);
-      this.loadMoreBtnEl = moreBtn;
+      const sentinel = CreateEl(doc, 'div', 'mj-inbox-scroll-sentinel');
+      sentinel.dataset['testid'] = 'inbox-scroll-sentinel';
+      sentinel.setAttribute('aria-hidden', 'true');
+      wrap.appendChild(sentinel);
+      this.scrollSentinelEl = sentinel;
+
+      if (this.options.IsLoadingMoreThreads) {
+        const spinnerRow = CreateEl(doc, 'div', 'mj-inbox-loading-more-row');
+        spinnerRow.dataset['testid'] = 'inbox-loading-more-spinner';
+        spinnerRow.setAttribute('role', 'status');
+        const spinIcon = CreateEl(doc, 'i', 'fa-solid fa-circle-notch fa-spin');
+        spinIcon.setAttribute('aria-hidden', 'true');
+        spinnerRow.append(spinIcon, doc.createTextNode('Loading more conversations…'));
+        wrap.appendChild(spinnerRow);
+      } else {
+        const hasObserver =
+          Boolean(doc.defaultView?.IntersectionObserver) || typeof IntersectionObserver !== 'undefined';
+        if (!hasObserver) {
+          const moreBtn = CreateBtn(doc, 'mj-inbox-btn-subtle', label, 'inbox-load-more-threads-btn');
+          this.loadMoreListeners.Add(moreBtn, 'click', () => {
+            this.options.OnLoadMoreThreads?.();
+          });
+          wrap.appendChild(moreBtn);
+          this.loadMoreBtnEl = moreBtn;
+        }
+      }
     }
 
     if (this.shouldShowLoadOlderHistory()) {
@@ -585,7 +662,7 @@ export class MJInboxThreadListController {
     row.dataset['threadId'] = thread.ID;
     row.dataset['testid'] = `inbox-thread-row-${thread.ID}`;
 
-    const isGroupConversation = isMultiPartyConversationThread(thread);
+    const isGroupConversation = isMultiPartyConversationThread(thread, this.options.ChannelTypes);
     if (isGroupConversation) {
       row.dataset['conversationGroup'] = 'true';
     }
@@ -656,15 +733,11 @@ export class MJInboxThreadListController {
   private buildStandardThreadTop(doc: Document, thread: InboxThreadModel): HTMLElement {
     const top = CreateEl(doc, 'div', 'mj-inbox-thread-top');
     const senderWrap = CreateEl(doc, 'span', 'mj-inbox-thread-sender-wrap');
-    const avatar = CreateEl(doc, 'span', 'mj-inbox-avatar', ExtractInitials(thread.SenderName));
-    avatar.dataset['tone'] = String(ResolveAvatarToneIndex(thread.SenderAddress || thread.SenderName));
-    avatar.setAttribute('aria-hidden', 'true');
-    const senderLookupId =
-      (thread.SenderAddress && thread.SenderAddress.includes('@') ? thread.SenderAddress : null) ??
-      thread.Participants.find((pt) => pt.Name === thread.SenderName && (pt.Address || pt.ExternalUserID))?.Address ??
-      thread.Participants.find((pt) => pt.Name === thread.SenderName && pt.ExternalUserID)?.ExternalUserID ??
-      null;
-    AttachLazyAvatarPhoto(avatar, thread.AccountID, senderLookupId, this.options.OnResolveParticipantAvatar, thread.SenderName);
+    const avatar = BuildThreadAvatarElement(doc, thread, this.options.OnResolveParticipantAvatar, {
+      CurrentUserAddresses: this.options.CurrentUserAddresses,
+      ChannelTypes: this.options.ChannelTypes,
+      Size: 'list',
+    });
     senderWrap.appendChild(avatar);
     if (!thread.IsRead) {
       senderWrap.appendChild(CreateEl(doc, 'span', 'mj-inbox-unread-dot'));
@@ -678,13 +751,20 @@ export class MJInboxThreadListController {
   private buildGroupConversationTop(doc: Document, thread: InboxThreadModel): HTMLElement {
     const top = CreateEl(doc, 'div', 'mj-inbox-thread-top');
     const titleWrap = CreateEl(doc, 'span', 'mj-inbox-thread-sender-wrap');
+    const avatarWrap = CreateEl(doc, 'span', 'mj-inbox-avatar-badge-wrap');
+    const groupAvatar = BuildThreadAvatarElement(doc, thread, this.options.OnResolveParticipantAvatar, {
+      CurrentUserAddresses: this.options.CurrentUserAddresses,
+      ChannelTypes: this.options.ChannelTypes,
+      Size: 'list',
+    });
     const vendorKind = ResolveVendorIconKind(thread);
-    const badge = CreateEl(doc, 'span', 'mj-inbox-group-avatar');
-    badge.dataset['vendor'] = vendorKind;
-    badge.dataset['testid'] = 'inbox-thread-channel-badge';
-    badge.setAttribute('aria-hidden', 'true');
-    badge.appendChild(CreateVendorChannelIcon(doc, vendorKind, 15));
-    titleWrap.appendChild(badge);
+    const channelCorner = CreateEl(doc, 'span', 'mj-inbox-thread-channel-corner');
+    channelCorner.dataset['vendor'] = vendorKind;
+    channelCorner.dataset['testid'] = 'inbox-thread-channel-badge';
+    channelCorner.setAttribute('aria-hidden', 'true');
+    channelCorner.appendChild(CreateVendorChannelIcon(doc, vendorKind, 11));
+    avatarWrap.append(groupAvatar, channelCorner);
+    titleWrap.appendChild(avatarWrap);
 
     const groupTitle = normalizeConversationGroupTitle(thread.Subject) || thread.SenderName;
     const titleEl = CreateEl(doc, 'span', 'mj-inbox-thread-sender mj-inbox-thread-group-title', groupTitle);

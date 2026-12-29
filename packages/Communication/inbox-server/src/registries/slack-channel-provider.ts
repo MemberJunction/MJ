@@ -140,6 +140,12 @@ export class SlackInboxProvider extends AudienceAwareChannelProviderBase {
   public readonly DriverClass = 'Slack';
   public readonly Capabilities: InboxChannelCapabilities = {
     Shape: 'Conversation',
+    ConversationModel: 'channel-threaded',
+    SupportedReplyModes: ['reply'],
+    SupportsRecipientEditing: false,
+    SupportsSubjectEditing: false,
+    ReactionPalette: ['👍', '❤️', '😂', '🎉', '👀', '🙏'],
+    SupportsQuoteReply: true,
     SupportsRichHtml: false,
     SupportsThreads: true,
     ReadState: { Granularity: 'Cursor', Bidirectional: true, CanRewind: true },

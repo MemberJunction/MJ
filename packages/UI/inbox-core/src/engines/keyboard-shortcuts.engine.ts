@@ -13,6 +13,7 @@ export type InboxKeyboardCommand =
   | 'Reply'
   | 'ReplyAll'
   | 'Forward'
+  | 'OpenTagPicker'
   | 'AttachToRecord'
   | 'Snooze'
   | 'UndoOutbox'
@@ -46,7 +47,8 @@ export const INBOX_KEYBOARD_SHORTCUTS: ReadonlyArray<InboxShortcutDescriptor> = 
   { Keys: 'r', Label: 'Reply to thread', Command: 'Reply' },
   { Keys: 'a', Label: 'Reply all', Command: 'ReplyAll' },
   { Keys: 'f', Label: 'Forward thread', Command: 'Forward' },
-  { Keys: 'l', Label: 'Attach to MJ record', Command: 'AttachToRecord' },
+  { Keys: 'l', Label: 'Tag / label thread', Command: 'OpenTagPicker' },
+  { Keys: 'Shift+L', Label: 'Attach to MJ record', Command: 'AttachToRecord' },
   { Keys: 's', Label: 'Snooze thread', Command: 'Snooze' },
   { Keys: 'z', Label: 'Undo queued send', Command: 'UndoOutbox' },
   { Keys: '⌘K', Label: 'Unified search', Command: 'OpenSearch' },
@@ -94,7 +96,7 @@ export function ResolveInboxKeyboardCommand(
     case 'f':
       return 'Forward';
     case 'l':
-      return 'AttachToRecord';
+      return input.ShiftKey ? 'AttachToRecord' : 'OpenTagPicker';
     case 's':
       return 'Snooze';
     case 'z':
