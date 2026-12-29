@@ -1,4 +1,5 @@
 import { GraphEngine } from '@memberjunction/core-entities';
+import { RetractUserGraphProvenance } from '@memberjunction/core-entities-server';
 import { createHash, createHmac, randomBytes, randomUUID, timingSafeEqual } from 'node:crypto';
 import {
   EscapeSQLString,
@@ -9,6 +10,7 @@ import {
   UUIDMap,
   UUIDSet,
   UUIDsEqual,
+  UserScopedCacheKey,
 } from '@memberjunction/global';
 import { DefaultUserDelegatedOAuthTokenResolver } from '@memberjunction/core-actions';
 import {
@@ -33,7 +35,10 @@ import {
 } from '@memberjunction/core';
 import { CompareSlackTs } from '@memberjunction/communication-engine';
 import {
+  ApplyOptimisticMeetingRsvp,
   DeriveCanonicalReactionType,
+  NormalizeMeetingInvite,
+  NormalizeOutboundInboxHtml,
   NormalizeReactionEmoji,
   ReactionEmojisEqual,
   RenderInboxMarkdownToSafeHtml,
@@ -41,6 +46,7 @@ import {
   ValidateReactionAgainstCapabilities,
   ValidateSafeHttpsUrl,
   type InboxChannelType,
+  type InboxMeetingInviteModel,
   type InboxReactionCapabilities,
 } from '@memberjunction/inbox-core';
 import {
@@ -121,13 +127,17 @@ import {
   InboxAudienceMismatchError,
   InboxChannelError,
   InboxChannelRegistry,
+  IsSafeAttachmentThumbnailMime,
   IsUuidIdentifier,
+  MAX_ATTACHMENT_THUMBNAIL_BYTES,
   MapTeamsReactionTypeToEmoji,
   MergeInboxMetadataJson,
   NormalizeReactionTypeForTeams,
   ParseAccountIncludedFolders,
   ParseAccountSourceSyncOptions,
+  ParseAccountSyncLookbackDays,
   ReclassifyRecipientsFromAddresses,
+  ResolveOrgMaxSyncLookbackDays,
   ResolveSourceChannelKind,
   TruncateToEntityFieldMaxLength,
   type InboxAccountFolderInfo,
@@ -931,6 +941,8 @@ export interface InboxThreadSummary {
   ChannelShape?: 'Mail' | 'Conversation' | 'Ticket';
   SourceChannelKind?: MJInboxMessageEntity['SourceChannelKind'];
   ReactionCapabilities?: InboxReactionCapabilities;
+  /** Latest normalized meeting invite metadata on the thread for compact list previews. */
+  MeetingInvite?: InboxMeetingInviteModel | null;
 }
 
 /**
@@ -1389,6 +1401,100 @@ export class InboxParticipantAvatarCache {
   }
 }
 
+const MAX_ATTACHMENT_THUMBNAIL_CACHE_ENTRIES = 250; // bounds server RAM (~250 * <=512 KiB worst case, typically ~20 KiB each)
+const ATTACHMENT_THUMBNAIL_CACHE_TTL_MS = 10 * 60_000; // 10-minute positive thumbnail TTL avoids hammering Graph on thread re-renders
+const ATTACHMENT_THUMBNAIL_NEGATIVE_CACHE_TTL_MS = 60_000; // 1-minute negative TTL avoids repeated 404s while allowing quick recovery
+
+interface ThumbnailCacheEntry {
+  Result: InboxAttachmentContentResult;
+  ExpiresAtMs: number;
+}
+
+/**
+ * Bounded per-user in-memory LRU cache for lightweight document/image attachment thumbnails.
+ * Strictly keyed via `UserScopedCacheKey(userID, ...)` so one user's SharePoint/OneDrive or
+ * mailbox thumbnail can NEVER be served to another user (FLS user-keyed cache invariant).
+ */
+export class InboxAttachmentThumbnailCache {
+  private readonly entries = new Map<string, ThumbnailCacheEntry>();
+  private readonly maxEntries: number;
+  private readonly positiveTtlMs: number;
+  private readonly negativeTtlMs: number;
+
+  constructor(
+    maxEntries = MAX_ATTACHMENT_THUMBNAIL_CACHE_ENTRIES,
+    positiveTtlMs = ATTACHMENT_THUMBNAIL_CACHE_TTL_MS,
+    negativeTtlMs = ATTACHMENT_THUMBNAIL_NEGATIVE_CACHE_TTL_MS,
+  ) {
+    this.maxEntries = Math.max(1, maxEntries);
+    this.positiveTtlMs = Math.max(1000, positiveTtlMs);
+    this.negativeTtlMs = Math.max(1000, negativeTtlMs);
+  }
+
+  private buildKey(userID: string | null | undefined, messageID: string, attachmentID: string): string | null {
+    return UserScopedCacheKey(
+      userID,
+      'inbox-att-thumb',
+      messageID.trim().toLowerCase(),
+      attachmentID.trim().toLowerCase(),
+    );
+  }
+
+  public Get(
+    userID: string | null | undefined,
+    messageID: string,
+    attachmentID: string,
+    nowMs = Date.now(),
+  ): { Hit: true; Result: InboxAttachmentContentResult } | { Hit: false } {
+    const key = this.buildKey(userID, messageID, attachmentID);
+    if (!key) {
+      return { Hit: false };
+    }
+    const found = this.entries.get(key);
+    if (!found) {
+      return { Hit: false };
+    }
+    if (found.ExpiresAtMs <= nowMs) {
+      this.entries.delete(key);
+      return { Hit: false };
+    }
+    this.entries.delete(key);
+    this.entries.set(key, found);
+    return { Hit: true, Result: { ...found.Result } };
+  }
+
+  public Set(
+    userID: string | null | undefined,
+    messageID: string,
+    attachmentID: string,
+    result: InboxAttachmentContentResult,
+    nowMs = Date.now(),
+  ): void {
+    const key = this.buildKey(userID, messageID, attachmentID);
+    if (!key) {
+      // Never cache without a valid per-user scope key.
+      return;
+    }
+    if (this.entries.has(key)) {
+      this.entries.delete(key);
+    } else if (this.entries.size >= this.maxEntries) {
+      const oldestKey = this.entries.keys().next().value;
+      if (oldestKey !== undefined) {
+        this.entries.delete(oldestKey);
+      }
+    }
+    const ttl = result.Success ? this.positiveTtlMs : this.negativeTtlMs;
+    this.entries.set(key, { Result: { ...result }, ExpiresAtMs: nowMs + ttl });
+  }
+
+  public get Size(): number {
+    return this.entries.size;
+  }
+
+  public Clear(): void {
+    this.entries.clear();
+  }
+}
 /**
  * Combine organization-configured `InternalDomains` with the connected account's own non-consumer
  * email domain (e.g. `cheese-federation.org` for `claire@cheese-federation.org`) so replying to yourself or a
@@ -1562,6 +1668,7 @@ export function ApplyMessageReactionToggle(
 
 export class InboxService implements InboxTriageWorkflowServiceRuntime {
   private readonly avatarCache = new InboxParticipantAvatarCache();
+  private readonly thumbnailCache = new InboxAttachmentThumbnailCache();
   public readonly ChannelRegistry = new InboxChannelRegistry();
   public readonly ResolverRegistry = new InboxEntityResolverRegistry();
   public readonly PromotionSinkRegistry = new InboxPromotionSinkRegistry();
@@ -1578,6 +1685,8 @@ export class InboxService implements InboxTriageWorkflowServiceRuntime {
   private static readonly senderConfirmLocks = new Map<string, Promise<unknown>>();
   /** Per-message serialization queue preventing overlapping reaction toggles from clobbering MetadataJSON (M2). */
   private static readonly reactionLocks = new Map<string, Promise<unknown>>();
+  /** Per-message serialization queue preventing overlapping RSVP writes from clobbering MetadataJSON. */
+  private static readonly rsvpLocks = new Map<string, Promise<unknown>>();
 
   constructor(options?: {
     HmacSecret?: string;
@@ -1744,14 +1853,15 @@ export class InboxService implements InboxTriageWorkflowServiceRuntime {
   }
 
   /**
-   * Download attachment bytes for a message after verifying live principal-scoped RLS ownership
-   * of the message, its thread, and its connected account.
+   * Download attachment bytes (or lightweight raster `'thumbnail'` preview) for a message after
+   * verifying live principal-scoped RLS ownership of the message, its thread, and its account.
    */
   public async GetAttachmentContent(
     provider: IMetadataProvider,
     user: UserInfo,
     messageId: string,
     attachmentId: string,
+    variant: 'full' | 'thumbnail' = 'full',
   ): Promise<InboxAttachmentContentResult> {
     if (!messageId?.trim() || !attachmentId?.trim()) {
       return { Success: false, ErrorMessage: 'MessageID and AttachmentID are required.' };
@@ -1818,6 +1928,44 @@ export class InboxService implements InboxTriageWorkflowServiceRuntime {
 
     if (isCidLookup && matched.ContentType && !isSafeInlineCidImageMime(matched.ContentType)) {
       return { Success: false, ErrorMessage: 'Inline cid: attachment content type is not a safe raster image.' };
+    }
+
+    if (variant === 'thumbnail') {
+      const cached = this.thumbnailCache.Get(user.ID, msg.ID, matched.AttachmentKey);
+      if (cached.Hit) {
+        return cached.Result;
+      }
+      try {
+        const driver = this.ChannelRegistry.ResolveDriver(channelType);
+        const resolvedPolicy = await LoadAndResolveEffectiveInboxPolicy(provider, user);
+        const thumbRes = await driver.GetAttachmentThumbnail(
+          this.buildChannelContext(provider, user, channelType, account, resolvedPolicy.EffectivePolicy.InternalDomains),
+          {
+            ProviderMessageID: msg.ProviderMessageID,
+            AttachmentID: matched.AttachmentKey,
+            Attachment: matched.Metadata,
+            MetadataJSON: msg.MetadataJSON ?? null,
+          },
+        );
+        let safeResult: InboxAttachmentContentResult = thumbRes;
+        if (thumbRes.Success) {
+          const byteLen = thumbRes.Base64Content
+            ? Buffer.from(thumbRes.Base64Content, 'base64').byteLength
+            : 0;
+          if (!thumbRes.Base64Content || !IsSafeAttachmentThumbnailMime(thumbRes.ContentType) || byteLen > MAX_ATTACHMENT_THUMBNAIL_BYTES) {
+            safeResult = { Success: false, ErrorMessage: 'Thumbnail did not meet safe raster image or size limits.' };
+          }
+        }
+        this.thumbnailCache.Set(user.ID, msg.ID, matched.AttachmentKey, safeResult);
+        return safeResult;
+      } catch (err) {
+        const errResult: InboxAttachmentContentResult = {
+          Success: false,
+          ErrorMessage: err instanceof Error ? err.message : String(err),
+        };
+        this.thumbnailCache.Set(user.ID, msg.ID, matched.AttachmentKey, errResult);
+        return errResult;
+      }
     }
 
     try {
@@ -2311,6 +2459,231 @@ export class InboxService implements InboxTriageWorkflowServiceRuntime {
   }
 
   /**
+   * Submit an RSVP (`Accept`, `TentativelyAccept`, `Decline`) for a meeting invite stored in
+   * `MJ: Inbox Messages.MetadataJSON.meetingInvite` (principal-scoped).
+   * Enforces account/thread ownership, delegates to the channel provider's `RespondToCalendarEvent`,
+   * and atomically updates `MetadataJSON.meetingInvite` with the new response status.
+   */
+  public async RespondToMeetingInvite(
+    provider: IMetadataProvider,
+    user: UserInfo,
+    input: {
+      MessageID: string;
+      Response: InboxCalendarRsvpResponse;
+      Comment?: string;
+    },
+  ): Promise<{
+    Success: boolean;
+    MessageID: string;
+    MeetingInvite?: InboxMeetingInviteModel | null;
+    PropagatedToSource: boolean;
+    Warning?: string;
+    ErrorMessage?: string;
+  }> {
+    const messageId = input.MessageID?.trim() ?? '';
+    const response = input.Response;
+    if (
+      !messageId ||
+      (response !== 'Accept' && response !== 'TentativelyAccept' && response !== 'Decline')
+    ) {
+      return {
+        Success: false,
+        MessageID: messageId,
+        PropagatedToSource: false,
+        ErrorMessage: 'MessageID and a valid Response (Accept | TentativelyAccept | Decline) are required.',
+      };
+    }
+
+    const lockKey = messageId.toLowerCase();
+    const previous = InboxService.rsvpLocks.get(lockKey) ?? Promise.resolve();
+    const runTask = previous.then(() =>
+      this.executeSerializedRespondToMeetingInvite(
+        provider,
+        user,
+        messageId,
+        response,
+        input.Comment?.trim() || undefined,
+      ),
+    );
+    const tracked = runTask.catch(() => undefined);
+    InboxService.rsvpLocks.set(lockKey, tracked);
+    try {
+      return await runTask;
+    } finally {
+      if (InboxService.rsvpLocks.get(lockKey) === tracked) {
+        InboxService.rsvpLocks.delete(lockKey);
+      }
+    }
+  }
+
+  private async executeSerializedRespondToMeetingInvite(
+    provider: IMetadataProvider,
+    user: UserInfo,
+    messageId: string,
+    response: InboxCalendarRsvpResponse,
+    comment: string | undefined,
+  ): Promise<{
+    Success: boolean;
+    MessageID: string;
+    MeetingInvite?: InboxMeetingInviteModel | null;
+    PropagatedToSource: boolean;
+    Warning?: string;
+    ErrorMessage?: string;
+  }> {
+    const msg = await this.loadMessageForReactionMutation(provider, user, messageId);
+    if (!msg) {
+      return { Success: false, MessageID: messageId, PropagatedToSource: false, ErrorMessage: 'Message not found.' };
+    }
+    const access = await this.LoadAccessibleThread(provider, user, msg.ThreadID, true);
+    if (!access) {
+      return {
+        Success: false,
+        MessageID: messageId,
+        PropagatedToSource: false,
+        ErrorMessage: 'Message thread is not accessible to caller.',
+      };
+    }
+    if (!UUIDsEqual(msg.AccountID, access.Thread.AccountID)) {
+      return {
+        Success: false,
+        MessageID: messageId,
+        PropagatedToSource: false,
+        ErrorMessage: 'Message account mismatch with accessible thread.',
+      };
+    }
+    if (msg.IsDraft) {
+      return {
+        Success: false,
+        MessageID: msg.ID,
+        PropagatedToSource: false,
+        ErrorMessage: 'Cannot RSVP to an unsent draft message.',
+      };
+    }
+
+    const currentInvite = parseMeetingInviteFromMetadataJson(msg.MetadataJSON);
+    if (!currentInvite) {
+      return {
+        Success: false,
+        MessageID: msg.ID,
+        PropagatedToSource: false,
+        ErrorMessage: 'Message does not contain a meeting invitation.',
+      };
+    }
+    if (
+      !currentInvite.CanRespond ||
+      currentInvite.MeetingMessageType === 'Cancellation' ||
+      currentInvite.MyResponseStatus === 'Organizer'
+    ) {
+      return {
+        Success: false,
+        MessageID: msg.ID,
+        MeetingInvite: currentInvite,
+        PropagatedToSource: false,
+        ErrorMessage: 'This meeting invitation cannot be responded to directly from Inbox.',
+      };
+    }
+
+    const account = await this.loadAccount(provider, user, msg.AccountID);
+    if (!account || !account.IsActive) {
+      return {
+        Success: false,
+        MessageID: msg.ID,
+        MeetingInvite: currentInvite,
+        PropagatedToSource: false,
+        ErrorMessage: 'Inbox account not found or inactive.',
+      };
+    }
+    const isSharedNonOwner = isSharedNonOwnerThread(access.Thread, user.ID, access.IsSharedGrant);
+    if (isSharedNonOwner && account.AccountScope !== 'Org Shared') {
+      return {
+        Success: false,
+        MessageID: msg.ID,
+        MeetingInvite: { ...currentInvite, CanRespond: false },
+        PropagatedToSource: false,
+        ErrorMessage: 'Only the mailbox owner can respond to this meeting invitation.',
+      };
+    }
+    const channelType = await this.loadChannelType(provider, user, account.ChannelTypeID);
+    if (!channelType || !channelType.IsActive) {
+      return {
+        Success: false,
+        MessageID: msg.ID,
+        MeetingInvite: currentInvite,
+        PropagatedToSource: false,
+        ErrorMessage: 'Channel type not found or inactive.',
+      };
+    }
+
+    const resolvedPolicy = await LoadAndResolveEffectiveInboxPolicy(provider, user);
+    const driver = this.ChannelRegistry.ResolveDriver(channelType);
+    const channelCtx = this.buildChannelContext(
+      provider,
+      user,
+      channelType,
+      account,
+      resolvedPolicy.EffectivePolicy.InternalDomains,
+    );
+
+    const providerRes = await driver.RespondToCalendarEvent(channelCtx, {
+      ThreadProviderID: access.Thread.ProviderThreadID,
+      EventID: currentInvite.EventID,
+      ProviderMessageID: msg.ProviderMessageID,
+      Response: response,
+      Comment: comment,
+    });
+    if (!providerRes.Success) {
+      return {
+        Success: false,
+        MessageID: msg.ID,
+        MeetingInvite: currentInvite,
+        PropagatedToSource: false,
+        ErrorMessage: providerRes.ErrorMessage || 'Failed to send meeting response to calendar provider.',
+      };
+    }
+
+    const selfEmail = account.AddressOrHandle?.trim() || user.Email?.trim() || null;
+    const freshMsg = (await this.loadMessageForReactionMutation(provider, user, msg.ID)) ?? msg;
+    let updatedInvite = ApplyOptimisticMeetingRsvp(currentInvite, response, selfEmail);
+    const saved = await this.persistMessageMetadataJsonTransform(
+      provider,
+      user,
+      freshMsg,
+      (liveBase) => {
+        const liveInvite = parseMeetingInviteFromMetadataJson(liveBase) ?? currentInvite;
+        updatedInvite = ApplyOptimisticMeetingRsvp(
+          providerRes.EventID && !liveInvite.EventID
+            ? { ...liveInvite, EventID: providerRes.EventID }
+            : liveInvite,
+          response,
+          selfEmail,
+        );
+        return { meetingInvite: updatedInvite };
+      },
+      isSharedNonOwner,
+    );
+    if (!saved) {
+      LogError(
+        `InboxService.RespondToMeetingInvite: calendar provider accepted RSVP for message '${freshMsg.ID}', ` +
+          `but local MetadataJSON persistence failed: ${freshMsg.LatestResult?.CompleteMessage || 'unknown error'}`,
+      );
+      return {
+        Success: true,
+        MessageID: freshMsg.ID,
+        MeetingInvite: updatedInvite,
+        PropagatedToSource: true,
+        Warning: 'Response sent to organizer, but local cache sync failed and will refresh shortly.',
+      };
+    }
+
+    return {
+      Success: true,
+      MessageID: freshMsg.ID,
+      MeetingInvite: updatedInvite,
+      PropagatedToSource: true,
+    };
+  }
+
+  /**
    * Load unified personal `Inbox/UserSettings` from `MJ: User Settings`, transparently falling back
    * to legacy `Inbox/LayoutState` and `Inbox/TriageSteering` rows when `Inbox/UserSettings` has not yet been written.
    */
@@ -2431,10 +2804,23 @@ export class InboxService implements InboxTriageWorkflowServiceRuntime {
   }
 
   /**
-   * Update per-account sync preferences (`SyncPolicyJSON.includedFolders`, `syncTagsToSource`,
-   * `writeCorrelationIdToSource`, and/or `IsActive`).
-   * Clears `SyncCursorJSON` when `IncludedFolders` changes or `ResetCursor` is true so the
-   * next sync reflects the updated folder selection cleanly.
+   * Resolve the org-wide sync lookback governance ceiling (`Inbox.MaxSyncLookbackDays`)
+   * from `MJ: Application Settings`.
+   */
+  public async ResolveMaxSyncLookbackDays(
+    provider: IMetadataProvider,
+    user: UserInfo,
+  ): Promise<number> {
+    return ResolveOrgMaxSyncLookbackDays(provider, user);
+  }
+
+  /**
+   * Update per-account sync preferences (`SyncPolicyJSON.includedFolders`, `syncLookbackDays`,
+   * `syncTagsToSource`, `writeCorrelationIdToSource`, and/or `IsActive`).
+   * Strictly clamps `SyncLookbackDays` against the server-authoritative org governance ceiling
+   * (`Inbox.MaxSyncLookbackDays`), and clears `SyncCursorJSON` when `IncludedFolders` changes,
+   * the lookback window widens, or `ResetCursor` is true so the next sync fetches the newly
+   * exposed range cleanly.
    */
   public async UpdateAccountSyncPolicy(
     provider: IMetadataProvider,
@@ -2446,6 +2832,7 @@ export class InboxService implements InboxTriageWorkflowServiceRuntime {
       ResetCursor?: boolean;
       SyncTagsToSource?: boolean;
       WriteCorrelationIdToSource?: boolean;
+      SyncLookbackDays?: number;
     },
   ): Promise<{
     Success: boolean;
@@ -2454,6 +2841,8 @@ export class InboxService implements InboxTriageWorkflowServiceRuntime {
     IncludedFolders?: string[];
     SyncTagsToSource?: boolean;
     WriteCorrelationIdToSource?: boolean;
+    SyncLookbackDays?: number;
+    MaxSyncLookbackDays?: number;
     ErrorMessage?: string;
   }> {
     const account = await this.loadAccount(provider, user, input.AccountID);
@@ -2483,13 +2872,21 @@ export class InboxService implements InboxTriageWorkflowServiceRuntime {
       }
     }
 
+    const maxSyncLookbackDays = await ResolveOrgMaxSyncLookbackDays(provider, user);
+    const previousLookbackDays = ParseAccountSyncLookbackDays(account.SyncPolicyJSON, maxSyncLookbackDays);
+    let effectiveLookbackDays = previousLookbackDays;
+    let lookbackWidened = false;
+
     let nextPolicyJson = account.SyncPolicyJSON;
     let foldersChanged = false;
     let effectiveIncludedFolders = ParseAccountIncludedFolders(account.SyncPolicyJSON);
+    const hasLookbackUpdate =
+      typeof input.SyncLookbackDays === 'number' && Number.isFinite(input.SyncLookbackDays);
     const hasPolicyFieldUpdate =
       Array.isArray(input.IncludedFolders) ||
       typeof input.SyncTagsToSource === 'boolean' ||
-      typeof input.WriteCorrelationIdToSource === 'boolean';
+      typeof input.WriteCorrelationIdToSource === 'boolean' ||
+      hasLookbackUpdate;
 
     if (hasPolicyFieldUpdate) {
       let existingObj: Record<string, unknown> = {};
@@ -2527,12 +2924,20 @@ export class InboxService implements InboxTriageWorkflowServiceRuntime {
         existingObj['writeCorrelationIdToSource'] = input.WriteCorrelationIdToSource;
       }
 
+      if (hasLookbackUpdate) {
+        const clampedDays = Math.max(1, Math.min(maxSyncLookbackDays, Math.floor(input.SyncLookbackDays!)));
+        lookbackWidened = clampedDays > previousLookbackDays;
+        effectiveLookbackDays = clampedDays;
+        delete existingObj['SyncLookbackDays'];
+        existingObj['syncLookbackDays'] = clampedDays;
+      }
+
       nextPolicyJson = JSON.stringify(existingObj);
     }
 
     const effectiveSourceSync = ParseAccountSourceSyncOptions(nextPolicyJson, driverCaps);
     const nextIsActive = typeof input.IsActive === 'boolean' ? input.IsActive : account.IsActive;
-    const shouldResetCursor = Boolean(input.ResetCursor || foldersChanged);
+    const shouldResetCursor = Boolean(input.ResetCursor || foldersChanged || lookbackWidened);
 
     account.SyncPolicyJSON = nextPolicyJson;
     account.IsActive = nextIsActive;
@@ -2577,6 +2982,8 @@ export class InboxService implements InboxTriageWorkflowServiceRuntime {
       IncludedFolders: effectiveIncludedFolders,
       SyncTagsToSource: effectiveSourceSync.SyncTagsToSource,
       WriteCorrelationIdToSource: effectiveSourceSync.WriteCorrelationIdToSource,
+      SyncLookbackDays: effectiveLookbackDays,
+      MaxSyncLookbackDays: maxSyncLookbackDays,
     };
   }
 
@@ -7237,6 +7644,7 @@ export class InboxService implements InboxTriageWorkflowServiceRuntime {
 
     const driver = this.ChannelRegistry.ResolveDriver(channelType);
     const resolvedPolicy = await LoadAndResolveEffectiveInboxPolicy(provider, user);
+    const maxSyncLookbackDays = await ResolveOrgMaxSyncLookbackDays(provider, user);
     let syncResult;
     try {
       syncResult = await driver.SyncAccount(
@@ -7247,6 +7655,7 @@ export class InboxService implements InboxTriageWorkflowServiceRuntime {
           account,
           resolvedPolicy.EffectivePolicy.InternalDomains,
           resolvedPolicy.EffectivePolicy.InternalDomainsLockedByLowerTier,
+          maxSyncLookbackDays,
         ),
         forceFullSync,
       );
@@ -8407,6 +8816,17 @@ export class InboxService implements InboxTriageWorkflowServiceRuntime {
         );
         nextMeta['reactions'] = projected;
         msg.MetadataJSON = JSON.stringify(nextMeta);
+      }
+      // Shared non-owners viewing a personal mailbox thread cannot RSVP on the owner's calendar.
+      const isPersonalSharedNonOwner =
+        account?.AccountScope !== 'Org Shared' &&
+        isSharedNonOwnerThread(rawThread, user.ID, IsSharedGrant);
+      if (isPersonalSharedNonOwner && nextMeta['meetingInvite']) {
+        const parsedInvite = parseMeetingInviteFromMetadataJson(msg.MetadataJSON);
+        if (parsedInvite && parsedInvite.CanRespond) {
+          nextMeta['meetingInvite'] = { ...parsedInvite, CanRespond: false };
+          msg.MetadataJSON = JSON.stringify(nextMeta);
+        }
       }
     }
 
@@ -10509,7 +10929,7 @@ export class InboxService implements InboxTriageWorkflowServiceRuntime {
       msg.Subject = normalizedSubject;
       msg.BodyPlainText = normalizedBody;
       msg.BodyHTML = input.BodyHTML?.trim()
-        ? input.BodyHTML
+        ? NormalizeOutboundInboxHtml(input.BodyHTML)
         : RenderInboxMarkdownToSafeHtml(normalizedBody) || null;
       msg.CanonicalDigest = ComputeCanonicalDigest(normalizedBody, this.hmacSecret);
       if (normalizedAttachments.length > 0) {
@@ -10919,7 +11339,7 @@ export class InboxService implements InboxTriageWorkflowServiceRuntime {
           record.CanonicalDigest = ComputeCanonicalDigest(normalizedBody, this.hmacSecret);
         }
         if (patch.BodyHTML !== undefined) {
-          record.BodyHTML = patch.BodyHTML;
+          record.BodyHTML = patch.BodyHTML ? NormalizeOutboundInboxHtml(patch.BodyHTML) : patch.BodyHTML;
         } else if (shouldClearBodyHtml) {
           record.BodyHTML = null;
         }
@@ -11480,7 +11900,7 @@ export class InboxService implements InboxTriageWorkflowServiceRuntime {
             record.BodyPlainText = normalizedBody;
           }
           if (options?.BodyHTML !== undefined) {
-            record.BodyHTML = options.BodyHTML;
+            record.BodyHTML = options.BodyHTML ? NormalizeOutboundInboxHtml(options.BodyHTML) : options.BodyHTML;
           } else if (shouldClearBodyHtml || canBackfillBodyHtml) {
             record.BodyHTML = RenderInboxMarkdownToSafeHtml(normalizedBody) || null;
           }
@@ -15925,6 +16345,7 @@ export class InboxService implements InboxTriageWorkflowServiceRuntime {
     account: MJInboxAccountEntity,
     internalDomains?: ReadonlyArray<string>,
     internalDomainsLockedByLowerTier?: boolean,
+    maxSyncLookbackDays?: number,
   ): InboxChannelProviderContext {
     return {
       Provider: provider,
@@ -15935,6 +16356,7 @@ export class InboxService implements InboxTriageWorkflowServiceRuntime {
       InternalDomains: ResolveEffectiveInternalDomains(internalDomains ?? [], account.AddressOrHandle, {
         LockedByLowerTier: internalDomainsLockedByLowerTier,
       }),
+      ...(typeof maxSyncLookbackDays === 'number' ? { MaxSyncLookbackDays: maxSyncLookbackDays } : {}),
     };
   }
 
@@ -16985,124 +17407,18 @@ export class InboxService implements InboxTriageWorkflowServiceRuntime {
     revokedGraphId?: string | null,
     reconcileLiveAccess: boolean = false,
   ): Promise<{ RetractedCount: number; Success: boolean; ErrorMessage?: string }> {
-    try {
-      const usersEntity = provider.EntityByName('MJ: Users');
-      const graphsEntity = provider.EntityByName('MJ: Graphs');
-      const conceptsEntity = provider.EntityByName('MJ: Graph Concepts');
-      const edgesEntity = provider.EntityByName('MJ: Graph Edges');
-      if (!usersEntity || !graphsEntity || !edgesEntity) {
-        return { RetractedCount: 0, Success: true };
-      }
-      const rv = RunView.FromMetadataProvider(provider);
-      const graphRes = await rv.RunView<MJGraphEntity>(
-        {
-          EntityName: 'MJ: Graphs',
-          ExtraFilter:
-            `ScopeEntityID = '${EscapeSQLString(usersEntity.ID)}' AND ` +
-            `LOWER(ScopeRecordID) = LOWER('${EscapeSQLString(user.ID)}')`,
-          ResultType: 'entity_object',
-        },
-        user,
-      );
-      if (!graphRes.Success) {
-        return {
-          RetractedCount: 0,
-          Success: false,
-          ErrorMessage: graphRes.ErrorMessage || 'Failed loading user Personal Graphs for revocation.',
-        };
-      }
-      if (graphRes.Results.length === 0) {
-        return { RetractedCount: 0, Success: true };
-      }
-
-      // Resolve concept IDs belonging to a revoked Graph via system user (caller already lost read on revokedGraphId).
-      const revokedConceptIds = new UUIDSet();
-      if (revokedGraphId && conceptsEntity) {
-        const sysUser = await this.resolveSystemUser(provider, user);
-        const conceptRes = await rv.RunView<Pick<MJGraphConceptEntity, 'ID'>>(
-          {
-            EntityName: 'MJ: Graph Concepts',
-            ExtraFilter: `GraphID = '${EscapeSQLString(revokedGraphId)}'`,
-            Fields: ['ID'],
-            ResultType: 'simple',
-          },
-          sysUser,
-        );
-        if (!conceptRes.Success) {
-          return {
-            RetractedCount: 0,
-            Success: false,
-            ErrorMessage:
-              conceptRes.ErrorMessage ||
-              `Failed loading Graph Concepts for revoked graph '${revokedGraphId}'; preserving retry (R7-H1).`,
-          };
-        }
-        for (const c of conceptRes.Results ?? []) {
-          if (c.ID) revokedConceptIds.Add(c.ID);
-        }
-      }
-
-      const graphIds = graphRes.Results.map((g) => `'${EscapeSQLString(g.ID)}'`).join(', ');
-      const edgeRes = await rv.RunView<MJGraphEdgeEntity>(
-        {
-          EntityName: 'MJ: Graph Edges',
-          ExtraFilter: `GraphID IN (${graphIds}) AND Origin = 'Inferred'`,
-          ResultType: 'entity_object',
-        },
-        user,
-      );
-      if (!edgeRes.Success) {
-        return {
-          RetractedCount: 0,
-          Success: false,
-          ErrorMessage: edgeRes.ErrorMessage || 'Failed querying Personal Graph Inferred edges for revocation.',
-        };
-      }
-      let retracted = 0;
-      const deleteErrors: string[] = [];
-      const targetRecLower = sourceRecordId?.trim().toLowerCase() ?? '';
-      for (const edge of edgeRes.Results) {
-        const directEndpointMatch =
-          Boolean(sourceEntityId && sourceRecordId) &&
-          ((UUIDsEqual(edge.SourceEntityID, sourceEntityId!) &&
-            edge.SourceRecordID.trim().toLowerCase() === targetRecLower) ||
-            (UUIDsEqual(edge.TargetEntityID, sourceEntityId!) &&
-              edge.TargetRecordID.trim().toLowerCase() === targetRecLower));
-
-        const revokedGraphEndpointMatch =
-          Boolean(revokedGraphId) &&
-          ((UUIDsEqual(edge.SourceEntityID, graphsEntity.ID) && UUIDsEqual(edge.SourceRecordID, revokedGraphId!)) ||
-            (UUIDsEqual(edge.TargetEntityID, graphsEntity.ID) && UUIDsEqual(edge.TargetRecordID, revokedGraphId!)) ||
-            (Boolean(conceptsEntity) &&
-              ((UUIDsEqual(edge.SourceEntityID, conceptsEntity!.ID) && revokedConceptIds.Has(edge.SourceRecordID)) ||
-                (UUIDsEqual(edge.TargetEntityID, conceptsEntity!.ID) && revokedConceptIds.Has(edge.TargetRecordID)))));
-
-        // Structured JSON provenance evaluation with same-namespace tuple matching and partial multi-source pruning (R2-H9).
-        const provenanceOutcome = evaluateStructuredEdgeProvenanceRemoval(edge.Attributes, {
-          SourceEntityID: sourceEntityId,
-          SourceRecordID: sourceRecordId,
-          RevokedAccountID: revokedAccountId ?? null,
-          RevokedGraphID: revokedGraphId ?? null,
-          RevokedConceptIDs: revokedConceptIds,
-          ConceptsEntityID: conceptsEntity?.ID ?? null,
-          GraphsEntityID: graphsEntity.ID,
-        });
-
-        let effectiveProvenanceOutcome = provenanceOutcome;
-        // R2-H8: During role-only / live reconciliation, re-verify any AccountID provenance tuples on the edge
-        // against live canUserAccessInboxAccount(user, acct) so withdrawing the last role grant retracts/prunes the edge!
-        if (
-          reconcileLiveAccess &&
-          !directEndpointMatch &&
-          !revokedGraphEndpointMatch &&
-          effectiveProvenanceOutcome.Action === 'none' &&
-          edge.Attributes &&
-          provider.EntityByName('MJ: Inbox Accounts')
-        ) {
-          const referencedAccountIds = extractAllProvenanceAccountIds(edge.Attributes);
-          if (referencedAccountIds.length > 0) {
+    const rv = RunView.FromMetadataProvider(provider);
+    const hasAccountsEntity = Boolean(provider.EntityByName('MJ: Inbox Accounts'));
+    return RetractUserGraphProvenance(provider, user, {
+      SourceEntityID: sourceEntityId,
+      SourceRecordID: sourceRecordId,
+      RevokedAccountID: revokedAccountId ?? null,
+      RevokedGraphID: revokedGraphId ?? null,
+      ReconcileLiveAccess: reconcileLiveAccess,
+      VerifyAccountAccessBatch: hasAccountsEntity
+        ? async (accountIds) => {
             const sysUserAcct = await this.resolveSystemUser(provider, user);
-            const inAccts = referencedAccountIds.map((id) => `'${EscapeSQLString(id)}'`).join(', ');
+            const inAccts = accountIds.map((id) => `'${EscapeSQLString(id)}'`).join(', ');
             const acctRes = await rv.RunView<MJInboxAccountEntity>(
               {
                 EntityName: 'MJ: Inbox Accounts',
@@ -17113,116 +17429,37 @@ export class InboxService implements InboxTriageWorkflowServiceRuntime {
               sysUserAcct,
             );
             if (!acctRes.Success || !Array.isArray(acctRes.Results)) {
-              // R7-H1: Authoritative account lookup failed — defer destructive reconciliation and report failure!
-              deleteErrors.push(
-                acctRes.ErrorMessage ||
-                  `Failed querying MJ: Inbox Accounts during live graph reconciliation for edge '${edge.ID}'; deferring (R7-H1).`,
-              );
-              continue;
+              return {
+                Success: false,
+                AllowedAccountIDs: new UUIDSet(),
+                ErrorMessage:
+                  acctRes.ErrorMessage ||
+                  'Failed querying MJ: Inbox Accounts during live graph reconciliation; deferring.',
+              };
             }
-            const acctMap = new Map<string, MJInboxAccountEntity>();
-            for (const a of acctRes.Results) {
-              if (a.ID) acctMap.set(a.ID.trim().toLowerCase(), a);
-            }
-            let workingAttrs: string | null | undefined = edge.Attributes;
-            let anyAcctPruned = false;
-            let deletedByAcct = false;
-            for (const acctId of referencedAccountIds) {
-              const acctObj = acctMap.get(acctId.toLowerCase());
-              const stillAllowed = Boolean(acctObj && acctObj.IsActive !== false && canUserAccessInboxAccount(user, acctObj));
-              if (!stillAllowed) {
-                const subOutcome = evaluateStructuredEdgeProvenanceRemoval(workingAttrs, {
-                  SourceEntityID: null,
-                  SourceRecordID: null,
-                  RevokedAccountID: acctId,
-                  RevokedGraphID: null,
-                  RevokedConceptIDs: new UUIDSet(),
-                  ConceptsEntityID: conceptsEntity?.ID ?? null,
-                  GraphsEntityID: graphsEntity.ID,
-                });
-                if (subOutcome.Action === 'delete') {
-                  anyAcctPruned = true;
-                  deletedByAcct = true;
-                  break;
-                }
-                if (subOutcome.Action === 'update' && subOutcome.UpdatedAttributesJSON) {
-                  anyAcctPruned = true;
-                  workingAttrs = subOutcome.UpdatedAttributesJSON;
-                }
+            const allowed = new UUIDSet();
+            for (const acctObj of acctRes.Results) {
+              if (acctObj.ID && acctObj.IsActive !== false && canUserAccessInboxAccount(user, acctObj)) {
+                allowed.Add(acctObj.ID);
               }
             }
-            if (deletedByAcct) {
-              effectiveProvenanceOutcome = { Action: 'delete' };
-            } else if (anyAcctPruned && workingAttrs) {
-              effectiveProvenanceOutcome = { Action: 'update', UpdatedAttributesJSON: workingAttrs };
-            }
+            return { Success: true, AllowedAccountIDs: allowed };
           }
-        }
-
-        let liveAccessRevoked = false;
-        if (reconcileLiveAccess && !directEndpointMatch && !revokedGraphEndpointMatch && effectiveProvenanceOutcome.Action === 'none') {
-          const isSelfUser =
-            Boolean(usersEntity) &&
-            UUIDsEqual(edge.TargetEntityID, usersEntity!.ID) &&
-            UUIDsEqual(edge.TargetRecordID, user.ID);
-          if (!isSelfUser && edge.TargetEntityID && edge.TargetRecordID) {
-            try {
-              const liveAccess = await new DeterministicT0Resolver().VerifyLiveRecordAccess(
-                provider,
-                CreatePrincipalContext(user),
-                edge.TargetEntityID,
-                edge.TargetRecordID,
-              );
-              if (liveAccess.Indeterminate) {
-                // R8-H2: Indeterminate target-record lookup failure MUST preserve valid graph evidence and report failure for retry!
-                deleteErrors.push(
-                  liveAccess.Reason ||
-                    `Indeterminate live access verification for target '${edge.TargetEntityID}/${edge.TargetRecordID}'; preserving edge (R8-H2).`,
-                );
-                continue;
-              }
-              if (!liveAccess.Allowed) {
-                liveAccessRevoked = true;
-              }
-            } catch (verifyErr) {
-              // R8-H2: Thrown verification errors are indeterminate — preserve evidence and retry!
-              deleteErrors.push(verifyErr instanceof Error ? verifyErr.message : String(verifyErr));
-              continue;
-            }
-          }
-        }
-        if (!directEndpointMatch && !revokedGraphEndpointMatch && !liveAccessRevoked && effectiveProvenanceOutcome.Action === 'none') {
-          continue;
-        }
-        if (!directEndpointMatch && !revokedGraphEndpointMatch && effectiveProvenanceOutcome.Action === 'update' && effectiveProvenanceOutcome.UpdatedAttributesJSON) {
-          edge.Attributes = effectiveProvenanceOutcome.UpdatedAttributesJSON;
-          const updated = await edge.Save();
-          if (updated) {
-            retracted++;
-          } else {
-            deleteErrors.push(edge.LatestResult?.CompleteMessage ?? `Failed pruning withdrawn provenance on Personal Graph edge '${edge.ID}'.`);
-          }
-          continue;
-        }
-        const deleted = await edge.Delete();
-        if (deleted) {
-          retracted++;
-        } else {
-          deleteErrors.push(edge.LatestResult?.CompleteMessage ?? `Failed deleting Personal Graph edge '${edge.ID}'.`);
-        }
-      }
-      return {
-        RetractedCount: retracted,
-        Success: deleteErrors.length === 0,
-        ...(deleteErrors.length > 0 ? { ErrorMessage: deleteErrors.join('; ') } : {}),
-      };
-    } catch (err: unknown) {
-      return {
-        RetractedCount: 0,
-        Success: false,
-        ErrorMessage: err instanceof Error ? err.message : String(err),
-      };
-    }
+        : undefined,
+      VerifyLiveTargetAccess: async (targetEntityId, targetRecordId) => {
+        const liveAccess = await new DeterministicT0Resolver().VerifyLiveRecordAccess(
+          provider,
+          CreatePrincipalContext(user),
+          targetEntityId,
+          targetRecordId,
+        );
+        return {
+          Allowed: liveAccess.Allowed,
+          Indeterminate: liveAccess.Indeterminate,
+          Reason: liveAccess.Reason,
+        };
+      },
+    });
   }
 
   private async loadAccessibleAccountIdsForChannelType(
@@ -17545,6 +17782,20 @@ export class InboxService implements InboxTriageWorkflowServiceRuntime {
       const reactionCapabilities = provenance
         ? this.ResolveReactionCapabilitiesForDriver(provenance.ChannelDriverClass, sourceChannelKind)
         : { ...UNSUPPORTED_REACTION_CAPABILITIES };
+      let latestMeetingInvite: InboxMeetingInviteModel | null = null;
+      const isPersonalSharedSummaryViewer =
+        provenance?.AccountScope !== 'Org Shared' &&
+        isSharedNonOwnerThread(thread, user.ID, sharedSet.Has(thread.AccountID));
+      for (let i = nonDrafts.length - 1; i >= 0; i--) {
+        const parsedInvite = parseMeetingInviteFromMetadataJson(nonDrafts[i]?.MetadataJSON);
+        if (parsedInvite) {
+          latestMeetingInvite =
+            isPersonalSharedSummaryViewer && parsedInvite.CanRespond
+              ? { ...parsedInvite, CanRespond: false }
+              : parsedInvite;
+          break;
+        }
+      }
       return {
         ThreadID: thread.ID,
         SenderName: (primary?.SenderName ?? '').trim() || (primary?.SenderAddress ?? '').trim(),
@@ -17560,6 +17811,7 @@ export class InboxService implements InboxTriageWorkflowServiceRuntime {
         Tags: tagsByThread.Get(thread.ID) ?? [],
         SourceChannelKind: sourceChannelKind,
         ReactionCapabilities: reactionCapabilities,
+        ...(latestMeetingInvite ? { MeetingInvite: latestMeetingInvite } : {}),
         ...(provenance
           ? {
               ChannelTypeID: provenance.ChannelTypeID,
@@ -20851,6 +21103,19 @@ function sortMessagesByEffectiveTime<
   });
 }
 
+function parseMeetingInviteFromMetadataJson(
+  raw: string | null | undefined,
+): InboxMeetingInviteModel | null {
+  if (!raw || !raw.trim()) return null;
+  try {
+    const parsed: unknown = JSON.parse(raw);
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return null;
+    return NormalizeMeetingInvite((parsed as { meetingInvite?: unknown }).meetingInvite);
+  } catch {
+    return null;
+  }
+}
+
 function parseReactionsFromMetadataJson(raw: string | null | undefined): InboxMessageReaction[] {
   if (!raw || !raw.trim()) return [];
   try {
@@ -21054,237 +21319,6 @@ function readJsonStringField(obj: Record<string, unknown>, keys: ReadonlyArray<s
   }
   return null;
 }
-
-/** Explicit same-namespace (EntityID, RecordID) field tuples — NEVER pair fields across namespaces (R2-H9). */
-const PROVENANCE_ID_KEY_PAIRS: ReadonlyArray<readonly [string, string]> = [
-  ['sourceEntityId', 'sourceRecordId'],
-  ['SourceEntityID', 'SourceRecordID'],
-  ['provenanceEntityId', 'provenanceRecordId'],
-  ['ProvenanceEntityID', 'ProvenanceRecordID'],
-  ['entityId', 'recordId'],
-  ['EntityID', 'RecordID'],
-];
-
-function extractSameNamespaceEntityRecordPairs(
-  obj: Record<string, unknown>,
-): Array<{ EntityID: string; RecordID: string }> {
-  const pairs: Array<{ EntityID: string; RecordID: string }> = [];
-  for (const [entKey, recKey] of PROVENANCE_ID_KEY_PAIRS) {
-    const rawEnt = obj[entKey];
-    const rawRec = obj[recKey];
-    if (typeof rawEnt === 'string' && rawEnt.trim() && typeof rawRec === 'string' && rawRec.trim()) {
-      pairs.push({ EntityID: rawEnt.trim(), RecordID: rawRec.trim() });
-    }
-  }
-  return pairs;
-}
-
-interface StructuredProvenanceCriteria {
-  SourceEntityID: string | null;
-  SourceRecordID: string | null;
-  RevokedAccountID: string | null;
-  RevokedGraphID: string | null;
-  RevokedConceptIDs: UUIDSet;
-  ConceptsEntityID: string | null;
-  GraphsEntityID: string;
-}
-
-function extractAllProvenanceAccountIds(attributesJson: string | null | undefined): string[] {
-  if (!attributesJson || !attributesJson.trim()) return [];
-  let parsed: unknown;
-  try {
-    parsed = JSON.parse(attributesJson);
-  } catch {
-    return [];
-  }
-  const found = new Set<string>();
-  const scanObj = (val: unknown): void => {
-    if (!val || typeof val !== 'object') return;
-    if (Array.isArray(val)) {
-      for (const item of val) scanObj(item);
-      return;
-    }
-    const obj = val as Record<string, unknown>;
-    for (const k of ACCOUNT_PROVENANCE_KEYS) {
-      const v = obj[k];
-      if (typeof v === 'string' && v.trim()) found.add(v.trim());
-    }
-    for (const nested of ['provenance', 'source', 'sources', 'provenanceRecords', 'evidence', 'records']) {
-      if (obj[nested] !== undefined) scanObj(obj[nested]);
-    }
-  };
-  scanObj(parsed);
-  return Array.from(found);
-}
-
-const ACCOUNT_PROVENANCE_KEYS = [
-  'accountId', 'AccountID', 'sourceAccountId', 'SourceAccountID', 'inboxAccountId', 'InboxAccountID',
-] as const;
-const GRAPH_PROVENANCE_KEYS = [
-  'graphId', 'GraphID', 'sourceGraphId', 'SourceGraphID', 'provenanceGraphId', 'ProvenanceGraphID',
-] as const;
-const CONCEPT_PROVENANCE_KEYS = [
-  'conceptId', 'ConceptID', 'sourceConceptId', 'SourceConceptID',
-] as const;
-
-/**
- * Evaluates EVERY independent provenance tuple inside a single object individually (R2-H9):
- * - each `[entityKey, recordKey]` pair in `PROVENANCE_ID_KEY_PAIRS` is checked and removed independently;
- * - each single-ID provenance key (`accountId`, `graphId`, `conceptId`) is checked and removed independently.
- * Sibling independent tuples in the same object survive when another tuple is withdrawn!
- */
-function pruneObjectProvenanceTuples(
-  entry: unknown,
-  criteria: StructuredProvenanceCriteria,
-): { Valid: boolean; Matched: boolean; RemainingTupleCount: number; Updated: Record<string, unknown> } {
-  if (!entry || typeof entry !== 'object' || Array.isArray(entry)) {
-    return { Valid: false, Matched: false, RemainingTupleCount: 0, Updated: {} };
-  }
-  const obj = entry as Record<string, unknown>;
-  const updated: Record<string, unknown> = { ...obj };
-  let totalValidBefore = 0;
-  let remainingTuples = 0;
-  let matched = false;
-  const targetRecLower = criteria.SourceRecordID?.trim().toLowerCase() ?? null;
-
-  for (const [entKey, recKey] of PROVENANCE_ID_KEY_PAIRS) {
-    const rawEnt = obj[entKey];
-    const rawRec = obj[recKey];
-    if (typeof rawEnt !== 'string' || !rawEnt.trim() || typeof rawRec !== 'string' || !rawRec.trim()) {
-      continue;
-    }
-    totalValidBefore++;
-    const entId = rawEnt.trim();
-    const recId = rawRec.trim();
-    const matchesSource = Boolean(
-      criteria.SourceEntityID &&
-        targetRecLower &&
-        UUIDsEqual(entId, criteria.SourceEntityID) &&
-        recId.toLowerCase() === targetRecLower,
-    );
-    const matchesGraph = Boolean(
-      criteria.RevokedGraphID &&
-        ((UUIDsEqual(entId, criteria.GraphsEntityID) && UUIDsEqual(recId, criteria.RevokedGraphID)) ||
-          (criteria.ConceptsEntityID && UUIDsEqual(entId, criteria.ConceptsEntityID) && criteria.RevokedConceptIDs.Has(recId))),
-    );
-    if (matchesSource || matchesGraph) {
-      matched = true;
-      delete updated[entKey];
-      delete updated[recKey];
-    } else {
-      remainingTuples++;
-    }
-  }
-
-  for (const key of ACCOUNT_PROVENANCE_KEYS) {
-    const raw = obj[key];
-    if (typeof raw !== 'string' || !raw.trim()) continue;
-    totalValidBefore++;
-    if (criteria.RevokedAccountID && UUIDsEqual(raw.trim(), criteria.RevokedAccountID)) {
-      matched = true;
-      delete updated[key];
-    } else {
-      remainingTuples++;
-    }
-  }
-
-  for (const key of GRAPH_PROVENANCE_KEYS) {
-    const raw = obj[key];
-    if (typeof raw !== 'string' || !raw.trim()) continue;
-    totalValidBefore++;
-    if (criteria.RevokedGraphID && UUIDsEqual(raw.trim(), criteria.RevokedGraphID)) {
-      matched = true;
-      delete updated[key];
-    } else {
-      remainingTuples++;
-    }
-  }
-
-  for (const key of CONCEPT_PROVENANCE_KEYS) {
-    const raw = obj[key];
-    if (typeof raw !== 'string' || !raw.trim()) continue;
-    totalValidBefore++;
-    if (criteria.RevokedGraphID && criteria.RevokedConceptIDs.Has(raw.trim())) {
-      matched = true;
-      delete updated[key];
-    } else {
-      remainingTuples++;
-    }
-  }
-
-  return {
-    Valid: totalValidBefore > 0,
-    Matched: matched,
-    RemainingTupleCount: remainingTuples,
-    Updated: updated,
-  };
-}
-
-function evaluateStructuredEdgeProvenanceRemoval(
-  attributesJson: string | null | undefined,
-  criteria: StructuredProvenanceCriteria,
-): { Action: 'none' | 'delete' | 'update'; UpdatedAttributesJSON?: string } {
-  if (!attributesJson || !attributesJson.trim()) return { Action: 'none' };
-  let parsed: unknown;
-  try {
-    parsed = JSON.parse(attributesJson);
-  } catch {
-    return { Action: 'none' };
-  }
-  if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return { Action: 'none' };
-  const root = parsed as Record<string, unknown>;
-  const rootEval = pruneObjectProvenanceTuples(root, criteria);
-  const updatedRoot: Record<string, unknown> = { ...rootEval.Updated };
-  let matchedAny = rootEval.Matched;
-  let totalValidRemaining = rootEval.RemainingTupleCount;
-
-  for (const nestedKey of ['provenance', 'source']) {
-    const nested = root[nestedKey];
-    if (nested === undefined) continue;
-    const evalRes = pruneObjectProvenanceTuples(nested, criteria);
-    if (!evalRes.Valid) {
-      delete updatedRoot[nestedKey];
-      continue;
-    }
-    if (evalRes.Matched) {
-      matchedAny = true;
-    }
-    if (evalRes.RemainingTupleCount > 0) {
-      updatedRoot[nestedKey] = evalRes.Updated;
-      totalValidRemaining += evalRes.RemainingTupleCount;
-    } else {
-      delete updatedRoot[nestedKey];
-    }
-  }
-
-  const arrayKeys = ['sources', 'provenanceRecords', 'evidence', 'records'] as const;
-  for (const arrKey of arrayKeys) {
-    const arr = root[arrKey];
-    if (!Array.isArray(arr)) continue;
-    const kept: Record<string, unknown>[] = [];
-    for (const item of arr) {
-      const evalRes = pruneObjectProvenanceTuples(item, criteria);
-      if (!evalRes.Valid) {
-        continue;
-      }
-      if (evalRes.Matched) {
-        matchedAny = true;
-      }
-      if (evalRes.RemainingTupleCount > 0) {
-        kept.push(evalRes.Updated);
-        totalValidRemaining += evalRes.RemainingTupleCount;
-      }
-    }
-    updatedRoot[arrKey] = kept;
-  }
-
-  if (!matchedAny) return { Action: 'none' };
-  if (totalValidRemaining > 0) {
-    return { Action: 'update', UpdatedAttributesJSON: JSON.stringify(updatedRoot) };
-  }
-  return { Action: 'delete' };
-}
-
 
 export const INBOX_SPACE_GRANT_REVOKED_EVENT_CODE = 'MJ:Inbox:SpaceGrantRevoked';
 

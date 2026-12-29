@@ -22,7 +22,13 @@ import { RunWithPostgreSQLMigrationRlsBypassCreate } from '../../lib/pg-rls-bypa
 const HISTORY_TABLE = 'flyway_schema_history';
 
 export default class Migrate extends Command {
-  static description = 'Migrate MemberJunction database to latest version. Open App migrates also run the core metadata-heal procs (same work as R__RefreshMetadata) scoped to the app schema, on SQL Server and PostgreSQL. Each database request may run for up to 30 minutes by default; set MJ_MIGRATION_REQUEST_TIMEOUT (milliseconds) or dbRequestTimeout in mj.config.cjs to change it.';
+  /**
+   * Closes the metadata provider that the post-migration tasks opened. It stays open until the
+   * command ends, because it reloads its metadata when the derived security pass writes rows.
+   */
+  private closeMetadataProvider?: () => Promise<void>;
+
+  static description = 'Migrate MemberJunction database to latest version, then rebuild the field-level security rows and native RLS policies that depend on entity permissions. Open App migrates also run the core metadata-heal procs (same work as R__RefreshMetadata) scoped to the app schema, on SQL Server and PostgreSQL. Each database request may run for up to 30 minutes by default; set MJ_MIGRATION_REQUEST_TIMEOUT (milliseconds) or dbRequestTimeout in mj.config.cjs to change it.';
 
   static examples = [
     `<%= config.bin %> <%= command.id %>
@@ -94,6 +100,7 @@ export default class Migrate extends Command {
       await this.alignTourVersionIDs(config, schema, sourceDir);
       await this.executeMigration(config, flags, skywayConfig);
     } finally {
+      await this.closeMetadataProvider?.().catch(() => undefined);
       if (fetched) await fetched.Cleanup();
     }
   }
@@ -379,9 +386,29 @@ export default class Migrate extends Command {
       const mutatedEntityNames = dbChanged
         ? await this.runPostMigrationTasks(targetSchema, flags.verbose)
         : [];
+      await import('@memberjunction/server-bootstrap-lite/mj-class-registrations');
+      const { ReconcileDerivedSecurityAfterMigrate, DERIVED_SECURITY_ENTITY_NAMES } = await import('../../lib/derived-security.js');
+      // Also when nothing was pending: a database that was migrated but never reconciled is repaired
+      // by running `mj migrate` again.
+      const derivedSecurity = await ReconcileDerivedSecurityAfterMigrate({
+        Log: (msg) => this.log(msg),
+        Warn: (msg) => this.warn(msg),
+      });
+      // An empty list means "clear everything", so names are only added to a list that has some.
+      const clearEverything = dbChanged && mutatedEntityNames.length === 0;
       // Only when the database actually changed: a run that found nothing pending used to make the
       // whole fleet drop its cache and reload every engine for no reason.
-      await this.clearSharedCache(flags['skip-cache-clear'], dbChanged, mutatedEntityNames);
+      await this.clearSharedCache(
+        flags['skip-cache-clear'],
+        dbChanged || derivedSecurity.RowsChanged,
+        clearEverything ? [] : [...mutatedEntityNames, ...DERIVED_SECURITY_ENTITY_NAMES],
+      );
+      if (derivedSecurity.Outcome === 'failed') {
+        this.error(
+          'Migrations succeeded, but field-level security or native RLS policies were not rebuilt (see the warnings above), so MJAPI can refuse to start. ' +
+            'Correct the cause, then run `mj migrate` again or `mj rls reconcile`.',
+        );
+      }
     } else {
       spinner.fail();
       this.logToStderr(`\nMigration failed: ${result.ErrorMessage ?? 'unknown error'}\n`);
@@ -451,7 +478,6 @@ export default class Migrate extends Command {
    * with zero bootstrap overhead on `--check-connection` or 0-migration runs.
    */
   private async runPostMigrationTasks(targetSchema: string, verbose: boolean): Promise<string[]> {
-    let closePool: (() => Promise<void>) | undefined;
     try {
       await import('@memberjunction/server-bootstrap-lite/mj-class-registrations');
       const { LoadDynamicPackagesForCommand } = await import('../../lib/dynamic-packages.js');
@@ -460,7 +486,7 @@ export default class Migrate extends Command {
       const { RunPostMigrationTasks } = await import('@memberjunction/core');
       const { GetServerPrincipal } = await import('@memberjunction/generic-database-provider');
       const { EnsureProviderInitialized, CloseConnectionPool } = await import('../../utils/open-app-context.js');
-      closePool = CloseConnectionPool;
+      this.closeMetadataProvider = CloseConnectionPool;
 
       const provider = await EnsureProviderInitialized();
       const systemUser = GetServerPrincipal();
@@ -486,14 +512,6 @@ export default class Migrate extends Command {
         }`,
       );
       return [];
-    } finally {
-      if (closePool) {
-        try {
-          await closePool();
-        } catch {
-          // Best-effort pool cleanup.
-        }
-      }
     }
   }
 

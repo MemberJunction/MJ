@@ -6,6 +6,10 @@
 import { CoalesceInboxConnectedRecords, CollectInboxRecordLinks } from '../engines/connected-records.engine.js';
 import { ComputeInboxThreadRowFingerprint } from '../engines/fingerprint.engine.js';
 import {
+  FormatCompactMeetingPreview,
+  FormatMeetingStatusPill,
+} from '../engines/meeting-invite.engine.js';
+import {
   DecideSurface,
   DEFAULT_BUSY_CHAT_COLLAPSE_THRESHOLD,
   INBOX_VIEW_LABELS,
@@ -17,6 +21,7 @@ import {
 } from '../events/inbox-events.js';
 import type {
   InboxDensity,
+  InboxMeetingInviteModel,
   InboxThreadModel,
   InboxViewKey,
 } from '../types/inbox-models.js';
@@ -87,6 +92,12 @@ export interface InboxThreadListControllerOptions {
   OnToggleDensity?: (nextDensity: InboxDensity) => void;
   OnClearChannelFilter?: () => void;
   OnLoadMoreThreads?: () => void;
+  /** On-demand older history backfill across active accounts (bounded by org `Inbox.MaxSyncLookbackDays`). */
+  OnLoadOlderHistory?: () => void;
+  /** True while an on-demand older history backfill is in progress. */
+  IsLoadingOlderHistory?: boolean;
+  /** Optional caption describing the configured lookback ceiling (e.g. `"within 30d window"`). */
+  OlderHistoryHint?: string | null;
   OnCollapseList?: () => void;
   OnResolveParticipantAvatar?: (accountID: string, userIdentifier: string) => Promise<string | null>;
   /** Invoked when the user right-clicks a thread row in the middle rail. */
@@ -110,6 +121,7 @@ export class MJInboxThreadListController {
   private listEl: HTMLElement | null = null;
   private loadMoreWrapEl: HTMLElement | null = null;
   private loadMoreBtnEl: HTMLButtonElement | null = null;
+  private loadOlderBtnEl: HTMLButtonElement | null = null;
 
   constructor(options: InboxThreadListControllerOptions) {
     this.options = { ...options, Threads: [...options.Threads] };
@@ -195,6 +207,7 @@ export class MJInboxThreadListController {
     this.listEl = null;
     this.loadMoreWrapEl = null;
     this.loadMoreBtnEl = null;
+    this.loadOlderBtnEl = null;
     this.lastShellFingerprint = null;
     this.lastRenderFingerprint = null;
   }
@@ -216,6 +229,7 @@ export class MJInboxThreadListController {
   private computeRenderFingerprint(): string {
     const threshold = this.options.BusyChatCollapseThreshold ?? DEFAULT_BUSY_CHAT_COLLAPSE_THRESHOLD;
     const showLoadMore = this.shouldShowLoadMore();
+    const showLoadOlder = this.shouldShowLoadOlderHistory();
     const selfAddresses = (this.options.CurrentUserAddresses ?? [])
       .map((a) => a.trim().toLowerCase())
       .filter(Boolean)
@@ -231,6 +245,9 @@ export class MJInboxThreadListController {
       this.options.SelectedThreadID ? this.normalizeRowKey(this.options.SelectedThreadID) : '',
       showLoadMore,
       showLoadMore ? this.options.TotalCount : null,
+      showLoadOlder,
+      Boolean(this.options.IsLoadingOlderHistory),
+      this.options.OlderHistoryHint ?? '',
       this.options.Threads.map((t) => ComputeInboxThreadRowFingerprint(t, threshold)),
     ]);
   }
@@ -241,6 +258,10 @@ export class MJInboxThreadListController {
       this.options.TotalCount > this.options.Threads.length &&
       this.options.OnLoadMoreThreads,
     );
+  }
+
+  private shouldShowLoadOlderHistory(): boolean {
+    return Boolean(this.options.OnLoadOlderHistory);
   }
 
   private reconcileInPlace(nextRenderFp: string): void {
@@ -336,39 +357,75 @@ export class MJInboxThreadListController {
 
   private reconcileLoadMoreFooter(doc: Document): void {
     if (!this.listEl) return;
-    if (!this.shouldShowLoadMore()) {
+    const showMore = this.shouldShowLoadMore();
+    const showOlder = this.shouldShowLoadOlderHistory();
+    if (!showMore && !showOlder) {
       if (this.loadMoreWrapEl) {
         this.loadMoreListeners.Clear();
         this.loadMoreWrapEl.remove();
         this.loadMoreWrapEl = null;
         this.loadMoreBtnEl = null;
+        this.loadOlderBtnEl = null;
       }
       return;
     }
-    const label = `Load more (${this.options.Threads.length} of ${this.options.TotalCount})`;
-    if (this.loadMoreWrapEl && this.loadMoreBtnEl) {
-      if (this.loadMoreBtnEl.textContent !== label) {
-        this.loadMoreBtnEl.textContent = label;
-      }
-      if (this.listEl.lastChild !== this.loadMoreWrapEl) {
-        this.listEl.appendChild(this.loadMoreWrapEl);
-      }
-      return;
+    if (this.loadMoreWrapEl) {
+      this.loadMoreListeners.Clear();
+      this.loadMoreWrapEl.remove();
+      this.loadMoreWrapEl = null;
+      this.loadMoreBtnEl = null;
+      this.loadOlderBtnEl = null;
     }
+    const label = showMore ? `Load more (${this.options.Threads.length} of ${this.options.TotalCount})` : null;
     const wrap = this.buildLoadMoreFooter(doc, label);
     this.listEl.appendChild(wrap);
   }
 
-  private buildLoadMoreFooter(doc: Document, label: string): HTMLElement {
+  private buildLoadMoreFooter(doc: Document, label: string | null): HTMLElement {
     const wrap = CreateEl(doc, 'div', 'mj-inbox-load-more-wrap');
-    const moreBtn = CreateBtn(doc, 'mj-inbox-btn-subtle', label, 'inbox-load-more-threads-btn');
     this.loadMoreListeners.Clear();
-    this.loadMoreListeners.Add(moreBtn, 'click', () => {
-      this.options.OnLoadMoreThreads?.();
-    });
-    wrap.appendChild(moreBtn);
+    this.loadMoreBtnEl = null;
+    this.loadOlderBtnEl = null;
+
+    if (label && this.options.OnLoadMoreThreads) {
+      const moreBtn = CreateBtn(doc, 'mj-inbox-btn-subtle', label, 'inbox-load-more-threads-btn');
+      this.loadMoreListeners.Add(moreBtn, 'click', () => {
+        this.options.OnLoadMoreThreads?.();
+      });
+      wrap.appendChild(moreBtn);
+      this.loadMoreBtnEl = moreBtn;
+    }
+
+    if (this.shouldShowLoadOlderHistory()) {
+      const isLoadingOlder = Boolean(this.options.IsLoadingOlderHistory);
+      const hint = this.options.OlderHistoryHint?.trim();
+      const olderLabel = isLoadingOlder
+        ? 'Loading older history…'
+        : hint
+          ? `Load older history (${hint})`
+          : 'Load older history';
+      const olderBtn = CreateBtn(
+        doc,
+        'mj-inbox-btn-subtle mj-inbox-load-older-btn',
+        '',
+        'inbox-load-older-history-btn',
+      );
+      const icon = CreateEl(
+        doc,
+        'i',
+        isLoadingOlder ? 'fa-solid fa-circle-notch fa-spin' : 'fa-solid fa-clock-rotate-left',
+      );
+      icon.setAttribute('aria-hidden', 'true');
+      olderBtn.append(icon, doc.createTextNode(olderLabel));
+      olderBtn.disabled = isLoadingOlder;
+      this.loadMoreListeners.Add(olderBtn, 'click', () => {
+        this.options.OnLoadOlderHistory?.();
+      });
+      wrap.appendChild(olderBtn);
+      this.loadOlderBtnEl = olderBtn;
+    }
+
     this.loadMoreWrapEl = wrap;
-    this.loadMoreBtnEl = moreBtn;
     return wrap;
   }
 
@@ -508,8 +565,10 @@ export class MJInboxThreadListController {
       this.rowFingerprintById.set(key, ComputeInboxThreadRowFingerprint(thread, threshold));
       list.appendChild(row);
     }
-    if (this.shouldShowLoadMore()) {
-      const label = `Load more (${this.options.Threads.length} of ${this.options.TotalCount})`;
+    if (this.shouldShowLoadMore() || this.shouldShowLoadOlderHistory()) {
+      const label = this.shouldShowLoadMore()
+        ? `Load more (${this.options.Threads.length} of ${this.options.TotalCount})`
+        : null;
       list.appendChild(this.buildLoadMoreFooter(doc, label));
     }
     return list;
@@ -534,16 +593,64 @@ export class MJInboxThreadListController {
     const top = isGroupConversation
       ? this.buildGroupConversationTop(doc, thread)
       : this.buildStandardThreadTop(doc, thread);
+    const meetingPreview = this.buildThreadMeetingPreview(doc, thread);
     const snippet = this.buildThreadSnippet(doc, thread, isGroupConversation);
     const meta = this.buildThreadMetaChips(doc, thread, threshold);
 
     if (isGroupConversation) {
-      row.append(top, snippet, meta);
+      if (meetingPreview) {
+        row.append(top, meetingPreview, snippet, meta);
+      } else {
+        row.append(top, snippet, meta);
+      }
     } else {
       const subject = CreateEl(doc, 'div', 'mj-inbox-thread-subject', thread.Subject);
-      row.append(top, subject, snippet, meta);
+      if (meetingPreview) {
+        row.append(top, subject, meetingPreview, snippet, meta);
+      } else {
+        row.append(top, subject, snippet, meta);
+      }
     }
     return row;
+  }
+
+  private resolveThreadMeetingInvite(thread: InboxThreadModel): InboxMeetingInviteModel | null {
+    if (thread.MeetingInvite) return thread.MeetingInvite;
+    for (let i = thread.Messages.length - 1; i >= 0; i--) {
+      if (thread.Messages[i]?.MeetingInvite) {
+        return thread.Messages[i]!.MeetingInvite ?? null;
+      }
+    }
+    return null;
+  }
+
+  private buildThreadMeetingPreview(doc: Document, thread: InboxThreadModel): HTMLElement | null {
+    const invite = this.resolveThreadMeetingInvite(thread);
+    if (!invite) return null;
+    const pillInfo = FormatMeetingStatusPill(invite);
+    const preview = CreateEl(doc, 'div', 'mj-inbox-thread-meeting-preview');
+    preview.dataset['testid'] = `inbox-thread-meeting-preview-${thread.ID}`;
+    preview.dataset['tone'] = pillInfo.Tone;
+
+    const icon = CreateEl(
+      doc,
+      'i',
+      invite.MeetingMessageType === 'Cancellation'
+        ? 'fa-regular fa-calendar-xmark'
+        : 'fa-regular fa-calendar',
+    );
+    icon.setAttribute('aria-hidden', 'true');
+    const whenSpan = CreateEl(
+      doc,
+      'span',
+      'mj-inbox-thread-meeting-when',
+      FormatCompactMeetingPreview(invite),
+    );
+    const badge = CreateEl(doc, 'span', 'mj-inbox-thread-meeting-badge', pillInfo.CompactLabel);
+    badge.dataset['tone'] = pillInfo.Tone;
+
+    preview.append(icon, whenSpan, badge);
+    return preview;
   }
 
   private buildStandardThreadTop(doc: Document, thread: InboxThreadModel): HTMLElement {
