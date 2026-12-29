@@ -44,19 +44,29 @@ import {
 import { CompareSlackTs } from '@memberjunction/communication-engine';
 import {
   ApplyOptimisticMeetingRsvp,
+  DEFAULT_MAX_OUTBOUND_ATTACHMENT_COUNT,
   DeriveCanonicalReactionType,
   NormalizeMeetingInvite,
   NormalizeOutboundInboxHtml,
   NormalizeReactionEmoji,
   ReactionEmojisEqual,
   RenderInboxMarkdownToSafeHtml,
+  ResolveEffectiveAttachmentLimits,
+  SanitizeOutboundAttachmentFileName,
   UNSUPPORTED_REACTION_CAPABILITIES,
+  ValidateOutboundAttachmentMimeType,
   ValidateReactionAgainstCapabilities,
   ValidateSafeHttpsUrl,
   type InboxChannelType,
   type InboxMeetingInviteModel,
+  type InboxOutboundAttachmentLimits,
   type InboxReactionCapabilities,
+  type InboxRecipientCandidate,
 } from '@memberjunction/inbox-core';
+import {
+  ClearInboxRecipientSearchCache,
+  SearchInboxRecipients,
+} from './inbox-recipient-search.js';
 import {
   AgentUserPolicyEngine,
   BOUND_APPROVAL_REQUEST_CONSUME_OPERATION,
@@ -9938,6 +9948,57 @@ export class InboxService implements InboxTriageWorkflowServiceRuntime {
     return DeleteInboxUserView(provider, user, userViewId);
   }
 
+  public async SearchRecipients(
+    provider: IMetadataProvider,
+    user: UserInfo,
+    input: {
+      AccountID: string;
+      Query: string;
+      Limit?: number;
+    },
+  ): Promise<{ Success: boolean; Candidates: InboxRecipientCandidate[]; ErrorMessage?: string }> {
+    const accountId = typeof input.AccountID === 'string' ? input.AccountID.trim() : '';
+    if (!accountId) {
+      return {
+        Success: false,
+        Candidates: [],
+        ErrorMessage: 'AccountID is required for recipient autocomplete.',
+      };
+    }
+    const account = await this.loadAccount(provider, user, accountId);
+    if (!account || !account.IsActive) {
+      return {
+        Success: false,
+        Candidates: [],
+        ErrorMessage: `Account '${accountId}' not found or not accessible to caller.`,
+      };
+    }
+    const [channelType, resolvedPolicy] = await Promise.all([
+      this.loadChannelType(provider, user, account.ChannelTypeID),
+      LoadAndResolveEffectiveInboxPolicy(provider, user),
+    ]);
+    const driver = channelType ? this.ChannelRegistry.ResolveDriver(channelType) : null;
+    const effectiveInternalDomains = ResolveEffectiveInternalDomains(
+      resolvedPolicy.EffectivePolicy.InternalDomains,
+      account.AddressOrHandle,
+      { LockedByLowerTier: resolvedPolicy.EffectivePolicy.InternalDomainsLockedByLowerTier },
+    );
+    const channelCtx =
+      channelType && driver
+        ? this.buildChannelContext(provider, user, channelType, account, effectiveInternalDomains)
+        : null;
+    return SearchInboxRecipients({
+      Provider: provider,
+      User: user,
+      Account: account,
+      Driver: driver,
+      ChannelContext: channelCtx,
+      InternalDomains: effectiveInternalDomains,
+      Query: input.Query ?? '',
+      Limit: input.Limit,
+    });
+  }
+
   /**
    * Handles a `SpaceGrantRevoked` / permission-revocation lifecycle signal:
    * 1. Immediately evicts user caches in `SearchEngine` and `GraphEngine`.
@@ -9968,6 +10029,7 @@ export class InboxService implements InboxTriageWorkflowServiceRuntime {
     ExtensionsNotified: number;
     Errors?: string[];
   }> {
+    ClearInboxRecipientSearchCache();
     const errors: string[] = [];
     const semanticService = GetInboxSemanticVectorService();
     semanticService.InvalidateUserRevocationCaches(user.ID);
@@ -21589,9 +21651,21 @@ function mergePreflightWarnings(
 /** Validate and normalize outbound file attachments at the service boundary. */
 export function ValidateAndNormalizeAttachments(
   raw: unknown,
+  limits?: InboxOutboundAttachmentLimits,
 ): { Ok: true; Attachments: InboxOutboundAttachment[] } | { Ok: false; ErrorMessage: string } {
   if (!Array.isArray(raw)) {
     return { Ok: false, ErrorMessage: 'Attachments must be a JSON array of attachment objects.' };
+  }
+  const effectiveLimits = ResolveEffectiveAttachmentLimits({
+    MaxAttachmentSizeBytes: limits?.MaxAttachmentSizeBytes ?? MAX_OUTBOUND_ATTACHMENT_BYTES,
+    MaxAttachmentCount: limits?.MaxAttachmentCount ?? DEFAULT_MAX_OUTBOUND_ATTACHMENT_COUNT,
+    MaxTotalAttachmentBytes: limits?.MaxTotalAttachmentBytes ?? MAX_OUTBOUND_TOTAL_ATTACHMENT_BYTES,
+  });
+  if (raw.length > effectiveLimits.MaxAttachmentCount) {
+    return {
+      Ok: false,
+      ErrorMessage: `Too many attachments (${raw.length}): maximum of ${effectiveLimits.MaxAttachmentCount} attachments per message.`,
+    };
   }
   const normalized: InboxOutboundAttachment[] = [];
   let totalBytes = 0;
@@ -21601,12 +21675,18 @@ export function ValidateAndNormalizeAttachments(
       return { Ok: false, ErrorMessage: `Attachment[${i}] must be an object.` };
     }
     const rec = item as Record<string, unknown>;
-    const fileName = typeof rec.FileName === 'string' ? rec.FileName.trim() : '';
-    const contentType = typeof rec.ContentType === 'string' ? rec.ContentType.trim() : 'application/octet-stream';
-    const contentBase64 = typeof rec.ContentBase64 === 'string' ? rec.ContentBase64.trim() : '';
-    if (!fileName) {
-      return { Ok: false, ErrorMessage: `Attachment[${i}] is missing a valid FileName.` };
+    const rawFileName = typeof rec.FileName === 'string' ? rec.FileName : '';
+    const nameRes = SanitizeOutboundAttachmentFileName(rawFileName);
+    if (nameRes.Ok === false) {
+      return { Ok: false, ErrorMessage: nameRes.ErrorMessage };
     }
+    const fileName = nameRes.FileName;
+    const rawContentType = typeof rec.ContentType === 'string' ? rec.ContentType : undefined;
+    const mimeRes = ValidateOutboundAttachmentMimeType(rawContentType);
+    if (mimeRes.Ok === false) {
+      return { Ok: false, ErrorMessage: mimeRes.ErrorMessage };
+    }
+    const contentBase64 = typeof rec.ContentBase64 === 'string' ? rec.ContentBase64.trim() : '';
     if (!contentBase64) {
       return { Ok: false, ErrorMessage: `Attachment '${fileName}' is missing ContentBase64 data.` };
     }
@@ -21614,23 +21694,26 @@ export function ValidateAndNormalizeAttachments(
       return { Ok: false, ErrorMessage: `Attachment '${fileName}' contains invalid base64 content.` };
     }
     const decodedBytes = Buffer.from(contentBase64, 'base64').byteLength;
-    if (decodedBytes > MAX_OUTBOUND_ATTACHMENT_BYTES) {
+    if (decodedBytes <= 0) {
+      return { Ok: false, ErrorMessage: `Attachment '${fileName}' cannot be empty.` };
+    }
+    if (decodedBytes > effectiveLimits.MaxAttachmentSizeBytes) {
       return {
         Ok: false,
-        ErrorMessage: `Attachment '${fileName}' (${decodedBytes} bytes) exceeds the ${MAX_OUTBOUND_ATTACHMENT_BYTES} byte limit.`,
+        ErrorMessage: `Attachment '${fileName}' (${decodedBytes} bytes) exceeds the ${effectiveLimits.MaxAttachmentSizeBytes} byte limit.`,
       };
     }
     totalBytes += decodedBytes;
-    if (totalBytes > MAX_OUTBOUND_TOTAL_ATTACHMENT_BYTES) {
+    if (totalBytes > effectiveLimits.MaxTotalAttachmentBytes) {
       return {
         Ok: false,
-        ErrorMessage: `Total attachment size (${totalBytes} bytes) exceeds the ${MAX_OUTBOUND_TOTAL_ATTACHMENT_BYTES} byte limit.`,
+        ErrorMessage: `Total attachment size (${totalBytes} bytes) exceeds the ${effectiveLimits.MaxTotalAttachmentBytes} byte limit.`,
       };
     }
     normalized.push({
       ID: typeof rec.ID === 'string' && rec.ID.trim() ? rec.ID.trim() : `att-${randomUUID()}`,
       FileName: fileName,
-      ContentType: contentType || 'application/octet-stream',
+      ContentType: mimeRes.ContentType,
       SizeBytes: decodedBytes,
       ContentBase64: contentBase64,
     });
@@ -21687,6 +21770,12 @@ function resolveDraftOutboundAttachments(
   }
   if (!Array.isArray(rawAttachmentsOption)) {
     return { Ok: false, ErrorMessage: 'Attachments must be a JSON array when provided.' };
+  }
+  if (rawAttachmentsOption.length > DEFAULT_MAX_OUTBOUND_ATTACHMENT_COUNT) {
+    return {
+      Ok: false,
+      ErrorMessage: `Too many attachments (${rawAttachmentsOption.length}): maximum of ${DEFAULT_MAX_OUTBOUND_ATTACHMENT_COUNT} attachments per message.`,
+    };
   }
 
   const storedById = new Map<string, InboxOutboundAttachment>();

@@ -774,7 +774,7 @@ describe('L1 Vanilla DOM Inbox Controllers (All 8)', () => {
     expect(host.querySelector('[data-testid="inbox-outbox-toast"]')).toBeNull();
     expect(host.querySelector('[data-testid="inbox-toast-region"]')?.textContent).toContain('approval');
 
-    // Queued send -> Undo failure shows explicit error toast! (F-4)
+    // Queued send -> NO redundant floating Queued toast; inline Queued Undo failure shows explicit error toast! (F-4)
     const area2 = host.querySelector<HTMLTextAreaElement>('[data-testid="inbox-composer-textarea"]')!;
     area2.value = 'Second reply for undo failure test';
     area2.dispatchEvent(new Event('input'));
@@ -783,7 +783,9 @@ describe('L1 Vanilla DOM Inbox Controllers (All 8)', () => {
     ackBox2.dispatchEvent(new Event('change'));
     host.querySelector<HTMLButtonElement>('[data-testid="inbox-composer-send-btn"]')!.click();
     await flushMicrotasks();
-    const undoBtn = host.querySelector<HTMLButtonElement>('[data-testid="inbox-outbox-undo-btn"]')!;
+    expect(host.querySelector('[data-testid="inbox-outbox-toast"]')).toBeNull();
+    const undoBtn = host.querySelector<HTMLButtonElement>('[data-testid="inbox-queued-undo-queued-1"]')!;
+    expect(undoBtn).not.toBeNull();
     undoBtn.click();
     await flushMicrotasks();
     expect(cancelOutboxSpy).toHaveBeenCalledWith('queued-1');
@@ -1432,7 +1434,10 @@ describe('L1 Vanilla DOM Inbox Controllers (All 8)', () => {
     const ctrl = new MJInboxWorkspaceController({
       Data: data,
       LayoutPrefs: { AlwaysShowEmailComposer: true },
-      Callbacks: { OnSendReply: sendReplySpy },
+      Callbacks: {
+        OnSendReply: sendReplySpy,
+        OnCancelUndoOutbox: vi.fn(async () => true),
+      },
     });
     ctrl.Mount(host);
 
@@ -1448,16 +1453,18 @@ describe('L1 Vanilla DOM Inbox Controllers (All 8)', () => {
       await Promise.resolve();
       await Promise.resolve();
 
-      expect(host.querySelector('[data-testid="inbox-outbox-toast"]')).not.toBeNull();
-      expect(host.querySelector('[data-testid="inbox-outbox-undo-btn"]')).not.toBeNull();
+      // No redundant floating Queued toast — inline Queued card in thread stream owns the Undo button!
+      expect(host.querySelector('[data-testid="inbox-outbox-toast"]')).toBeNull();
+      expect(host.querySelector('[data-testid="inbox-outbox-undo-btn"]')).toBeNull();
+      expect(host.querySelector('[data-testid="inbox-queued-undo-out-short-1"]')).not.toBeNull();
 
       // Still visible right before OutboxSendsAt
       vi.advanceTimersByTime(2400);
-      expect(host.querySelector('[data-testid="inbox-outbox-toast"]')).not.toBeNull();
+      expect(host.querySelector('[data-testid="inbox-queued-undo-out-short-1"]')).not.toBeNull();
 
       // Expires right at OutboxSendsAt (2500ms) — well before 10,000ms UndoWindowSeconds!
       vi.advanceTimersByTime(150);
-      expect(host.querySelector('[data-testid="inbox-outbox-toast"]')).toBeNull();
+      expect(host.querySelector('[data-testid="inbox-queued-undo-out-short-1"]')).toBeNull();
 
       // Send #2: OutboxSendsAt already in the past -> MUST NOT render a dead Undo button
       const area2 = host.querySelector<HTMLTextAreaElement>('[data-testid="inbox-composer-textarea"]')!;
@@ -1472,6 +1479,7 @@ describe('L1 Vanilla DOM Inbox Controllers (All 8)', () => {
 
       expect(host.querySelector('[data-testid="inbox-outbox-toast"]')).toBeNull();
       expect(host.querySelector('[data-testid="inbox-outbox-undo-btn"]')).toBeNull();
+      expect(host.querySelector('[data-testid="inbox-queued-undo-out-expired-2"]')).toBeNull();
     } finally {
       ctrl.Destroy();
       host.remove();
@@ -3080,8 +3088,10 @@ describe('L1 Vanilla DOM Inbox Controllers (All 8)', () => {
         ),
       });
 
-      // Click Undo on the live Server Undo Outbox toast
-      const undoBtn = host.querySelector<HTMLButtonElement>('[data-testid="inbox-outbox-undo-btn"]')!;
+      // Click Undo on the inline Queued message card inside the thread stream (no duplicate floating toast)
+      expect(host.querySelector('[data-testid="inbox-outbox-toast"]')).toBeNull();
+      const undoBtn = host.querySelector<HTMLButtonElement>('[data-testid="inbox-queued-undo-msg-queued-fwd-1"]')!;
+      expect(undoBtn).not.toBeNull();
       undoBtn.click();
       await flushMicrotasks();
 
@@ -3212,11 +3222,12 @@ describe('L1 Vanilla DOM Inbox Controllers (All 8)', () => {
       host.querySelector<HTMLButtonElement>('[data-testid="inbox-compose-send-btn"]')!.click();
       await flushMicrotasks();
 
-      // Modal closed after queuing
+      // Modal closed after queuing (no duplicate floating Queued toast)
       expect(host.querySelector<HTMLElement>('[data-testid="inbox-compose-modal"]')?.dataset['open']).toBe('false');
+      expect(host.querySelector('[data-testid="inbox-outbox-toast"]')).toBeNull();
 
-      // Click Undo -> Compose modal reopens with EVERY field restored!
-      host.querySelector<HTMLButtonElement>('[data-testid="inbox-outbox-undo-btn"]')!.click();
+      // Trigger Undo via keyboard shortcut 'z' -> Compose modal reopens with EVERY field restored!
+      document.dispatchEvent(new KeyboardEvent('keydown', { key: 'z', bubbles: true }));
       await flushMicrotasks();
 
       expect(cancelSpy).toHaveBeenCalledWith('msg-compose-1');
@@ -3279,12 +3290,12 @@ describe('L1 Vanilla DOM Inbox Controllers (All 8)', () => {
       host.querySelector<HTMLButtonElement>('[data-testid="inbox-composer-send-btn"]')!.click();
       await flushMicrotasks();
 
-      // User immediately starts typing newer text before clicking Undo
+      // User immediately starts typing newer text before clicking inline Undo
       const newerArea = host.querySelector<HTMLTextAreaElement>('[data-testid="inbox-composer-textarea"]')!;
       newerArea.value = 'Newer reply text that MUST NOT be clobbered!';
       newerArea.dispatchEvent(new Event('input'));
 
-      host.querySelector<HTMLButtonElement>('[data-testid="inbox-outbox-undo-btn"]')!.click();
+      host.querySelector<HTMLButtonElement>('[data-testid="inbox-queued-undo-msg-undo-dirty-1"]')!.click();
       await flushMicrotasks();
 
       // Newer composer text stays intact!
@@ -3323,7 +3334,7 @@ describe('L1 Vanilla DOM Inbox Controllers (All 8)', () => {
       newerBody.value = 'Brand New Draft Body';
       newerBody.dispatchEvent(new Event('input'));
 
-      host.querySelector<HTMLButtonElement>('[data-testid="inbox-outbox-undo-btn"]')!.click();
+      await ctrl.CancelQueuedMessage('msg-compose-dirty-1');
       await flushMicrotasks();
 
       expect(host.querySelector<HTMLInputElement>('[data-testid="inbox-compose-subject"]')!.value).toBe(
@@ -3931,7 +3942,7 @@ describe('L1 Vanilla DOM Inbox Controllers (All 8)', () => {
 
       host.querySelector<HTMLButtonElement>('[data-testid="inbox-composer-mode-forward"]')!.click();
       host.querySelector<HTMLButtonElement>('[data-testid="inbox-composer-mode-reply"]')!.click();
-      host.querySelector<HTMLButtonElement>('[data-testid="inbox-outbox-undo-btn"]')!.click();
+      host.querySelector<HTMLButtonElement>('[data-testid="inbox-queued-undo-msg-f4-undo-1"]')!.click();
       await flushMicrotasks();
       expect(host.querySelector<HTMLTextAreaElement>('[data-testid="inbox-composer-textarea"]')!.value).toBe(
         'Reply to undo after touching Forward',
@@ -4257,7 +4268,8 @@ describe('L1 Vanilla DOM Inbox Controllers (All 8)', () => {
       expect(sendMessageSpy).toHaveBeenCalledTimes(1);
       expect(discardSpy).toHaveBeenCalledWith('msg-superseded-compose-1');
       expect(host.querySelector('[data-testid="inbox-thread-row-thread-superseded-compose"]')).toBeNull();
-      expect(ws.GetStreamState().SelectedThreadID).toBe(baseData.Threads[0]!.ID);
+      // Selection moves to the newly queued Compose thread so its inline [Undo] card is immediately accessible
+      expect(ws.GetStreamState().SelectedThreadID).toBe('thread-new-acct-send');
     } finally {
       ws.Destroy();
       host.remove();
@@ -4382,7 +4394,7 @@ describe('L1 Vanilla DOM Inbox Controllers (All 8)', () => {
       host.querySelector<HTMLButtonElement>('[data-testid="inbox-composer-send-btn"]')!.click();
       await flushMicrotasks();
 
-      const undoBtn = host.querySelector<HTMLButtonElement>('[data-testid="inbox-outbox-undo-btn"]')!;
+      const undoBtn = host.querySelector<HTMLButtonElement>('[data-testid="inbox-queued-undo-msg-undone"]')!;
       expect(undoBtn).not.toBeNull();
       undoBtn.click();
       await flushMicrotasks();
