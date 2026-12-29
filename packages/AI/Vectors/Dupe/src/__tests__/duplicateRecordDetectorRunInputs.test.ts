@@ -215,9 +215,11 @@ describe('DuplicateRecordDetector — a run checks every record, not the first U
         expect(ids[TOTAL - 1]).toBe(`rec-${TOTAL - 1}`);
     });
 
-    it('a view run loads every row the view returns', async () => {
+    it('a view run loads every row the view returns and looks up the view in MJ: User Views', async () => {
         serveRows(Array.from({ length: TOTAL }, (_, i) => ({ ID: `rec-${i}` })));
-        const ids = await new LoaderHarness().recordIDsToCheck(request({ ViewID: 'view-1' }), CUSTOMERS);
+        const harness = new LoaderHarness();
+        const ids = await harness.recordIDsToCheck(request({ ViewID: 'view-1' }), CUSTOMERS);
+        expect(harness.RunViewForSingleValue).toHaveBeenCalledWith('MJ: User Views', "ID = 'view-1'");
         expect(ids).toHaveLength(TOTAL);
         expect(ids[TOTAL - 1]).toBe(`rec-${TOTAL - 1}`);
     });

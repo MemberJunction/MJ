@@ -1203,7 +1203,7 @@ export class DuplicateRecordDetector extends VectorBase {
 
         // Load the view definition to get its filter
         const viewEntity = await this.RunViewForSingleValue<BaseEntity>(
-            'Views', `ID = '${sanitizedViewID}'`
+            'MJ: User Views', `ID = '${sanitizedViewID}'`
         );
         if (!viewEntity) {
             throw new Error(`View not found: ${viewID}`);

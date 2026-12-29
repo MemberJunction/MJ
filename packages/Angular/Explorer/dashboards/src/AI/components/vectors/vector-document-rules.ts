@@ -273,12 +273,12 @@ export interface EntityDocumentSummary {
 }
 
 /**
- * The oldest other active `Search` document for an entity, or null when there is none.
+ * Another active `Search` document for an entity (oldest first), or null when there is none.
  *
- * Semantic search reads one Search document per entity — the oldest active one
- * (`resolveSearchEntityDocument` orders by `__mj_CreatedAt`) — so a second one is never searched.
- * Nothing stopped a second one being created, so the save paths warn with this (a warning, not a
- * block: there are migration cases for keeping two for a while).
+ * Semantic search reads one Search document per entity (`PickPreferredEntityDocument`: prefers
+ * a document with a vector index first, then oldest, then lowest ID), so a second active Search
+ * document is not searched. Nothing stopped a second one being created, so the save paths warn
+ * with this (a warning, not a block: there are migration cases for keeping two for a while).
  *
  * @param documents every Entity Document (e.g. `KnowledgeHubMetadataEngine.Instance.EntityDocuments`)
  * @param entityID the entity the document being saved belongs to
@@ -303,7 +303,8 @@ export function FindOtherActiveSearchDocument<T extends EntityDocumentSummary>(
 
 /**
  * The warning shown when a document is saved as an active Search document while another exists.
- * Says which one search will use: the older of the two.
+ * Aligns with `PickPreferredEntityDocument`, which prefers a document with a vector index first,
+ * then the oldest active Search document.
  *
  * @param existing the other active Search document ({@link FindOtherActiveSearchDocument})
  * @param selfCreatedAt the saved document's creation time; null/undefined for a new document
@@ -314,11 +315,13 @@ export function SecondSearchDocumentWarning(
 ): string {
     const selfIsOlder = selfCreatedAt != null && createdTime({ __mj_CreatedAt: selfCreatedAt }) < createdTime(existing);
     if (selfIsOlder) {
-        return `"${existing.Name}" is also an active Search document for this entity. Search uses only the oldest ` +
-            `active Search document, so it will use this one and stop using "${existing.Name}".`;
+        return `"${existing.Name}" is also an active Search document for this entity. Search uses only one ` +
+            `active Search document per entity (preferring one with a vector index, then the oldest), ` +
+            `so it may use this one and stop using "${existing.Name}".`;
     }
-    return `"${existing.Name}" is already the active Search document for this entity. Search uses only the oldest ` +
-        `active Search document, so it keeps using "${existing.Name}" and this document's vectors are not searched.`;
+    return `"${existing.Name}" is already an active Search document for this entity. Search uses only one ` +
+        `active Search document per entity (preferring one with a vector index, then the oldest), ` +
+        `so it keeps using "${existing.Name}" when both have a vector index and this document's vectors are not searched.`;
 }
 
 function createdTime(d: Pick<EntityDocumentSummary, '__mj_CreatedAt'>): number {

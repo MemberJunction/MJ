@@ -36,12 +36,6 @@ type PagingState = {
   SeenRecordIDs: Set<string>;
   /** True only when paging ended because the last page was short; false after an error or a halted cursor. */
   Completed: boolean;
-  /**
-   * Every user a page was read as. Pages are read as the syncer's `CurrentUser`, which another run on
-   * the same syncer can replace mid-run; the prune trusts the seen set only when every page was read
-   * as the run's own user.
-   */
-  PagedAs: Set<UserInfo>;
 };
 
 /**
@@ -354,12 +348,12 @@ export class EntityVectorSyncer extends VectorBase {
     let prunedRecords = 0;
     let pruneSkippedReason: string | undefined;
     if (ShouldPruneAfterRun(params, pagingState, pipelineConfig?.pruneOrphans)) {
-      const denial = PagingUserDenial(pagingState, contextUser) ?? OrphanPruneDenial(entity, contextUser, md);
+      const denial = OrphanPruneDenial(entity, runContext.contextUser, md);
       if (denial) {
         pruneSkippedReason = denial;
         LogStatus(`[${entityDocument.Name}] orphan prune skipped: ${denial}`);
       } else {
-        prunedRecords = await this.PruneOrphanedRecordDocuments(entityDocument, pagingState.SeenRecordIDs, vectorTarget, contextUser);
+        prunedRecords = await this.PruneOrphanedRecordDocuments(entityDocument, pagingState.SeenRecordIDs, vectorTarget, runContext.contextUser);
         if (prunedRecords > 0) {
           LogStatus(`[${entityDocument.Name}] removed ${prunedRecords} orphaned or duplicate Entity Record Document(s) and their vectors`);
         }
@@ -1353,7 +1347,6 @@ export class EntityVectorSyncer extends VectorBase {
 
       let hasMore = true;
       while (hasMore) {
-        pagingState?.PagedAs.add(this.CurrentUser);
         const pageRecordRequest: PageRecordsParams = {
           EntityID: params.entityID,
           PageNumber: useKeysetForThisRun ? 0 : pageNumber,
@@ -2083,29 +2076,16 @@ export class EntityVectorSyncer extends VectorBase {
 }
 
 /**
- * Why the seen set cannot be trusted for the prune, or null when it can: some page was read as a
- * user other than the run's own (another run on the same syncer replaced `CurrentUser`), so the
- * permission checks for the run's user say nothing about what those pages left out.
- */
-export function PagingUserDenial(pagingState: Pick<PagingState, 'PagedAs'>, contextUser: UserInfo): string | null {
-  for (const user of pagingState.PagedAs) {
-    if (user !== contextUser) {
-      return `some pages were read as user ${user?.Email ?? user?.ID ?? 'unknown'}, not the run's user ${contextUser.Email ?? contextUser.ID}`;
-    }
-  }
-  return null;
-}
-
-/**
  * Whether a finished run may prune orphaned Entity Record Documents. Only a run that paged every
  * record the document covers can tell an orphan from a record it did not look at: not a list run,
- * not one that started at an offset, not one whose paging stopped early, and not when the document
- * opts out with `Configuration.pipeline.pruneOrphans: false`.
+ * not a filtered subset run (such as `VectorizeRecords` passing `extraFilter`), not one that
+ * started at an offset, not one whose paging stopped early, and not when the document opts out
+ * with `Configuration.pipeline.pruneOrphans: false`.
  */
 export function ShouldPruneAfterRun(
-  params: Pick<VectorizeEntityParams, 'listID' | 'StartingOffset'>,
+  params: Pick<VectorizeEntityParams, 'listID' | 'StartingOffset' | 'extraFilter'>,
   pagingState: Pick<PagingState, 'Completed'>,
   pruneOrphans: boolean | undefined
 ): boolean {
-  return !params.listID && !params.StartingOffset && pagingState.Completed && pruneOrphans !== false;
+  return !params.listID && !params.StartingOffset && !params.extraFilter?.trim() && pagingState.Completed && pruneOrphans !== false;
 }

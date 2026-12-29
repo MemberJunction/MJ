@@ -12,8 +12,7 @@
 -- column is a nullable FK into UserView, a table that proc deletes from, so the proc clears
 -- DuplicateRun.SourceViewID for the entity's views first, as it does List.SourceViewID (policy:
 -- packages/CodeGenLib/src/__tests__/fixtures/entity-delete-fk-policy.json). The proc body is the
--- one from V202612061500__v6.3.x__User_Connected_Account_Types_And_Bindings plus that one
--- UPDATE. The FK index, base view, stored procedures and EntityField metadata are produced by
+-- one from V202612250800__v6.3.x__Inbox_Entity_Delete_FK_Policy plus that one UPDATE. The FK index, base view, stored procedures and EntityField metadata are produced by
 -- CodeGen and appended below the CodeGen banner.
 -- =============================================================================
 
@@ -80,6 +79,7 @@ BEGIN TRY
       (N'EntityAlternateBaseView.EntityID'), (N'EntityCommunicationMessageType.EntityID'),
       (N'EntityDocument.EntityID'), (N'EntityField.EntityID'), (N'EntityField.RelatedEntityID'),
       (N'EntityFormContribution.EntityID'), (N'EntityFormContribution.RelatedEntityID'),
+      (N'EntityAccessPolicy.EntityID'), (N'EntityAccessPolicy.SourceEntityID'),
       (N'EntityFormOverride.EntityID'), (N'EntityIndex.EntityID'), (N'EntityOrganicKey.EntityID'),
       (N'EntityOrganicKeyRelatedEntity.RelatedEntityID'), (N'EntityPermission.EntityID'),
       (N'EntityRecordDocument.EntityID'), (N'EntityRelationship.EntityID'),
@@ -89,20 +89,27 @@ BEGIN TRY
       (N'FormChromeRule.RelatedEntityID'), (N'GeneratedCode.LinkedEntityID'),
       (N'GraphEdge.SourceEntityID'), (N'GraphEdge.TargetEntityID'), (N'GraphEdgeTypeEndpoint.EntityID'),
       (N'GraphLink.EntityID'),
-      (N'IdentityClaim.EntityID'), (N'IntegrationURLFormat.EntityID'), (N'InteractionLink.EntityID'),
+      (N'IdentityClaim.EntityID'), (N'IntegrationURLFormat.EntityID'), (N'InboxEntityLink.TargetEntityID'), (N'InteractionLink.EntityID'),
       (N'List.EntityID'), (N'MaterializedResult.GeneratedEntityID'),
-      (N'MaterializedResult.SourceEntityID'), (N'MLModelScoringBinding.TargetEntityID'),
+      (N'MaterializedResult.SourceEntityID'), (N'Meeting.SourceEntityID'), (N'MetadataOverride.EntityID'), (N'MLModelScoringBinding.TargetEntityID'),
       (N'MLScoringRun.ScopeEntityID'), (N'MLTrainingPipeline.TargetEntityID'),
-      (N'NotetakerSession.HostEntityID'), (N'NotetakerSessionParticipant.ParticipantEntityID'), (N'NotetakerType.TargetEntityID'), (N'ProcessRunDetail.EntityID'), (N'ProcessRun.EntityID'),
+      (N'NotetakerSession.HostEntityID'), (N'NotetakerSessionParticipant.ParticipantEntityID'), (N'NotetakerType.TargetEntityID'), (N'PrincipalGroupMember.PrincipalHierarchyEntityID'), (N'PrincipalGroupMember.SourceEntityID'), (N'ProcessRunDetail.EntityID'), (N'ProcessRun.EntityID'),
       (N'QueryEntity.EntityID'), (N'QueryField.SourceEntityID'),
       (N'RecommendationItem.DestinationEntityID'), (N'Recommendation.SourceEntityID'),
+      (N'RecordAccessGrant.EntityID'), (N'RecordAccessGrant.SourceEntityID'),
       (N'RecordArtifact.EntityID'),
+      (N'RecordHierarchyClosure.EntityID'),
+      (N'Brand.EntityID'), (N'CommunicationEndpoint.OwnerPrincipalEntityID'),
+      (N'EngagementEvent.PrincipalEntityID'), (N'EngagementEvent.SourceEntityID'),
+      (N'Graph.ScopeEntityID'), (N'PublicEndpoint.ResourceEntityID'),
+      (N'SplitTest.OwnerEntityID'), (N'SplitTestAssignment.EntityID'),
+      (N'Visitor.PrincipalEntityID'), (N'WorkflowEnrollment.SubjectEntityID'),
       (N'RecordChange.EntityID'), (N'RecordCloneLogItem.EntityID'), (N'RecordCloneLog.RootEntityID'),
       (N'RecordGeoCode.EntityID'), (N'RecordLink.SourceEntityID'), (N'RecordLink.TargetEntityID'),
       (N'RecordMergeLog.EntityID'), (N'RecordProcess.EntityID'), (N'RecordProcessWatermark.EntityID'),
       (N'ResourceType.CategoryEntityID'), (N'ResourceType.EntityID'),
       (N'RubricEvaluation.ContextEntityID'), (N'RubricEvaluation.SubjectEntityID'),
-      (N'ScopedNotificationConfig.PrimaryScopeEntityID'), (N'ScopedPromptConfig.PrimaryScopeEntityID'),
+      (N'ScopedNotificationConfig.PrimaryScopeEntityID'), (N'ScopedNotificationTarget.PrimaryScopeEntityID'), (N'ScopedPromptConfig.PrimaryScopeEntityID'),
       (N'ScopedPromptPart.PrimaryScopeEntityID'), (N'SearchScopeEntity.EntityID'),
       (N'SignatureRequest.EntityID'), (N'SystemEvent.EntityID'), (N'TaggedItem.EntityID'),
       (N'TagScope.ScopeEntityID'), (N'TemplateParam.EntityID'), (N'TestRun.TargetLogEntityID'),
@@ -171,6 +178,9 @@ BEGIN TRY
 
     DECLARE @ListIDs TABLE (ID uniqueidentifier PRIMARY KEY);
     INSERT INTO @ListIDs (ID) SELECT ID FROM [${flyway:defaultSchema}].[List] WHERE [EntityID] = @EntityID;
+
+    DECLARE @CommunicationSuppressionListIDs TABLE (ID uniqueidentifier PRIMARY KEY);
+    INSERT INTO @CommunicationSuppressionListIDs (ID) SELECT ID FROM [${flyway:defaultSchema}].[CommunicationSuppressionList] WHERE [ListID] IN (SELECT ID FROM @ListIDs);
 
     DECLARE @EntityDocumentIDs TABLE (ID uniqueidentifier PRIMARY KEY);
     INSERT INTO @EntityDocumentIDs (ID) SELECT ID FROM [${flyway:defaultSchema}].[EntityDocument] WHERE [EntityID] = @EntityID;
@@ -265,7 +275,14 @@ BEGIN TRY
 
     -- RecordChange can be large, so its doomed set stays a subquery instead of a table variable.
 
+    -- ── Record Access Framework: provenance grants, memberships, closures, and policies (DELETE SourceEntityID before NULL PrincipalHierarchyEntityID) ──
+    DELETE FROM [${flyway:defaultSchema}].[RecordAccessGrant] WHERE [EntityID] = @EntityID OR [SourceEntityID] = @EntityID;
+    DELETE FROM [${flyway:defaultSchema}].[RecordHierarchyClosure] WHERE [EntityID] = @EntityID;
+    DELETE FROM [${flyway:defaultSchema}].[PrincipalGroupMember] WHERE [SourceEntityID] = @EntityID;
+    DELETE FROM [${flyway:defaultSchema}].[EntityAccessPolicy] WHERE [EntityID] = @EntityID OR [SourceEntityID] = @EntityID;
+
     -- ── Nullable references to this entity: cleared, the rows survive ──
+    UPDATE [${flyway:defaultSchema}].[PrincipalGroupMember] SET [PrincipalHierarchyEntityID] = NULL WHERE [PrincipalHierarchyEntityID] = @EntityID;
     UPDATE [${flyway:defaultSchema}].[ActionExecutionLog] SET [TargetEntityID] = NULL WHERE [TargetEntityID] = @EntityID;
     UPDATE [${flyway:defaultSchema}].[AIAgentLearningCycleProposal] SET [AppliedEntityID] = NULL, [AppliedRecordID] = NULL WHERE [AppliedEntityID] = @EntityID;
     UPDATE [${flyway:defaultSchema}].[AIAgentRun] SET [PrimaryScopeEntityID] = NULL WHERE [PrimaryScopeEntityID] = @EntityID;
@@ -296,6 +313,8 @@ BEGIN TRY
     UPDATE [${flyway:defaultSchema}].[IdentityClaim] SET [EntityID] = NULL WHERE [EntityID] = @EntityID;
     UPDATE [${flyway:defaultSchema}].[MaterializedResult] SET [GeneratedEntityID] = NULL WHERE [GeneratedEntityID] = @EntityID;
     UPDATE [${flyway:defaultSchema}].[MaterializedResult] SET [SourceEntityID] = NULL WHERE [SourceEntityID] = @EntityID;
+    UPDATE [${flyway:defaultSchema}].[Meeting] SET [SourceEntityID] = NULL, [SourceRecordID] = NULL WHERE [SourceEntityID] = @EntityID;
+    UPDATE [${flyway:defaultSchema}].[MetadataOverride] SET [EntityID] = NULL, [Status] = N'Orphaned', [ValidationErrorMessage] = N'Target entity was retired.', [LastCoreChangeDetectedAt] = GETUTCDATE() WHERE [EntityID] = @EntityID;
     UPDATE [${flyway:defaultSchema}].[MLModelScoringBinding] SET [TargetEntityID] = NULL WHERE [TargetEntityID] = @EntityID;
     UPDATE [${flyway:defaultSchema}].[ProcessRun] SET [EntityID] = NULL WHERE [EntityID] = @EntityID;
     UPDATE [${flyway:defaultSchema}].[QueryField] SET [SourceEntityID] = NULL WHERE [SourceEntityID] = @EntityID;
@@ -329,6 +348,10 @@ BEGIN TRY
     UPDATE [${flyway:defaultSchema}].[ContentItem] SET [EntityRecordDocumentID] = NULL WHERE [EntityRecordDocumentID] IN (SELECT ID FROM @EntityRecordDocumentIDs);
     UPDATE [${flyway:defaultSchema}].[DuplicateRun] SET [SourceListID] = NULL WHERE [SourceListID] IN (SELECT ID FROM @ListIDs);
     UPDATE [${flyway:defaultSchema}].[RecordProcess] SET [ScopeListID] = NULL WHERE [ScopeListID] IN (SELECT ID FROM @ListIDs);
+    UPDATE [${flyway:defaultSchema}].[CommunicationSuppression] SET [CommunicationSuppressionListID] = NULL WHERE [CommunicationSuppressionListID] IN (SELECT ID FROM @CommunicationSuppressionListIDs);
+    UPDATE [${flyway:defaultSchema}].[SplitTest] SET [HoldoutListID] = NULL WHERE [HoldoutListID] IN (SELECT ID FROM @ListIDs);
+    UPDATE [${flyway:defaultSchema}].[SplitTestVariant] SET [TargetListID] = NULL WHERE [TargetListID] IN (SELECT ID FROM @ListIDs);
+    UPDATE [${flyway:defaultSchema}].[WorkflowEnrollment] SET [SourceListID] = NULL WHERE [SourceListID] IN (SELECT ID FROM @ListIDs);
     UPDATE [${flyway:defaultSchema}].[MLTrainingRun] SET [ResultingModelID] = NULL WHERE [ResultingModelID] IN (SELECT ID FROM @MLModelIDs);
     UPDATE [${flyway:defaultSchema}].[FeatureValue] SET [ProcessRunDetailID] = NULL WHERE [ProcessRunDetailID] IN (SELECT ID FROM @ProcessRunDetailIDs);
     UPDATE [${flyway:defaultSchema}].[RecordChange] SET [RestoredFromID] = NULL
@@ -367,6 +390,7 @@ BEGIN TRY
     DELETE FROM [${flyway:defaultSchema}].[ListDetail] WHERE [ListID] IN (SELECT ID FROM @ListIDs);
     DELETE FROM [${flyway:defaultSchema}].[ListInvitation] WHERE [ListID] IN (SELECT ID FROM @ListIDs);
     DELETE FROM [${flyway:defaultSchema}].[ListShare] WHERE [ListID] IN (SELECT ID FROM @ListIDs);
+    DELETE FROM [${flyway:defaultSchema}].[CommunicationSuppressionList] WHERE [ListID] IN (SELECT ID FROM @ListIDs);
     DELETE FROM [${flyway:defaultSchema}].[List] WHERE [EntityID] = @EntityID;
 
     -- Duplicate detection (a run is tied to the entity directly or through its entity document)
@@ -465,6 +489,7 @@ BEGIN TRY
     DELETE FROM [${flyway:defaultSchema}].[RecordMergeLog] WHERE [EntityID] = @EntityID;
 
     -- Rubric evaluations of this entity's records
+    UPDATE [${flyway:defaultSchema}].[SplitTestRunScore] SET [RubricEvaluationID] = NULL WHERE [RubricEvaluationID] IN (SELECT ID FROM @RubricEvaluationIDs);
     DELETE FROM [${flyway:defaultSchema}].[RubricEvaluationScore] WHERE [EvaluationID] IN (SELECT ID FROM @RubricEvaluationIDs);
     DELETE FROM [${flyway:defaultSchema}].[RubricEvaluation] WHERE [SubjectEntityID] = @EntityID;
 
@@ -496,6 +521,7 @@ BEGIN TRY
     DELETE FROM [${flyway:defaultSchema}].[AIAgentNote] WHERE [PrimaryScopeEntityID] = @EntityID;
     DELETE FROM [${flyway:defaultSchema}].[AIAgentExample] WHERE [PrimaryScopeEntityID] = @EntityID;
     DELETE FROM [${flyway:defaultSchema}].[ScopedNotificationConfig] WHERE [PrimaryScopeEntityID] = @EntityID;
+    DELETE FROM [${flyway:defaultSchema}].[ScopedNotificationTarget] WHERE [PrimaryScopeEntityID] = @EntityID;
     DELETE FROM [${flyway:defaultSchema}].[ScopedPromptConfig] WHERE [PrimaryScopeEntityID] = @EntityID;
     DELETE FROM [${flyway:defaultSchema}].[ScopedPromptPart] WHERE [PrimaryScopeEntityID] = @EntityID;
 
@@ -542,8 +568,23 @@ BEGIN TRY
     DELETE FROM [${flyway:defaultSchema}].[UserFavorite] WHERE [EntityID] = @EntityID;
     DELETE FROM [${flyway:defaultSchema}].[UserRecordLog] WHERE [EntityID] = @EntityID;
 
+    -- Marketing Core Primitives & MJ Pages
+    UPDATE [${flyway:defaultSchema}].[Brand] SET [EntityID] = NULL, [RecordID] = NULL WHERE [EntityID] = @EntityID;
+    UPDATE [${flyway:defaultSchema}].[CommunicationEndpoint] SET [OwnerPrincipalEntityID] = NULL, [OwnerPrincipalRecordID] = NULL WHERE [OwnerPrincipalEntityID] = @EntityID;
+    UPDATE [${flyway:defaultSchema}].[EngagementEvent] SET [PrincipalEntityID] = NULL, [PrincipalRecordID] = NULL WHERE [PrincipalEntityID] = @EntityID;
+    UPDATE [${flyway:defaultSchema}].[EngagementEvent] SET [SourceEntityID] = NULL, [SourceRecordID] = NULL WHERE [SourceEntityID] = @EntityID;
+    UPDATE [${flyway:defaultSchema}].[Graph] SET [ScopeEntityID] = NULL, [ScopeRecordID] = NULL WHERE [ScopeEntityID] = @EntityID;
+    UPDATE [${flyway:defaultSchema}].[SplitTest] SET [OwnerEntityID] = NULL, [OwnerRecordID] = NULL WHERE [OwnerEntityID] = @EntityID;
+    UPDATE [${flyway:defaultSchema}].[Visitor] SET [PrincipalEntityID] = NULL, [PrincipalRecordID] = NULL WHERE [PrincipalEntityID] = @EntityID;
+    DELETE FROM [${flyway:defaultSchema}].[PublicEndpoint] WHERE [ResourceEntityID] = @EntityID;
+    DELETE FROM [${flyway:defaultSchema}].[SplitTestRunScore] WHERE [ObservationID] IN (SELECT ID FROM [${flyway:defaultSchema}].[SplitTestRunObservation] WHERE [SplitTestAssignmentID] IN (SELECT ID FROM [${flyway:defaultSchema}].[SplitTestAssignment] WHERE [EntityID] = @EntityID));
+    DELETE FROM [${flyway:defaultSchema}].[SplitTestRunObservation] WHERE [SplitTestAssignmentID] IN (SELECT ID FROM [${flyway:defaultSchema}].[SplitTestAssignment] WHERE [EntityID] = @EntityID);
+    DELETE FROM [${flyway:defaultSchema}].[SplitTestAssignment] WHERE [EntityID] = @EntityID;
+    DELETE FROM [${flyway:defaultSchema}].[WorkflowEnrollment] WHERE [SubjectEntityID] = @EntityID;
+
     -- The entity's own fields, then the entity
     DELETE FROM [${flyway:defaultSchema}].[EntityField] WHERE [EntityID] = @EntityID;
+    DELETE FROM [${flyway:defaultSchema}].[InboxEntityLink] WHERE [TargetEntityID] = @EntityID;
     DELETE FROM [${flyway:defaultSchema}].[Entity] WHERE [ID] = @EntityID;
 
     IF @OwnsTransaction = 1 COMMIT TRANSACTION;

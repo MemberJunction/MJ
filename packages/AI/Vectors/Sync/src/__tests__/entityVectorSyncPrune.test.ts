@@ -90,7 +90,7 @@ vi.mock('@memberjunction/templates', () => ({
 vi.mock('@memberjunction/templates-base-types', () => ({}));
 
 import type { MJEntityDocumentEntity, MJTemplateEntityExtended, MJVectorIndexEntity } from '@memberjunction/core-entities';
-import { EntityVectorSyncer, PagingUserDenial, ShouldPruneAfterRun } from '../models/entityVectorSync';
+import { EntityVectorSyncer, ShouldPruneAfterRun } from '../models/entityVectorSync';
 import { PagedRecords } from '../models/PagedRecords';
 import type { EmbeddingData, TemplateParamData, VectorizeEntityParams, VectorizeEntityResponse } from '../generic/vectorSync.types';
 import type { RecordDocumentVectorTarget } from '../models/entityRecordDocumentPruner';
@@ -104,13 +104,13 @@ const ENTITY = {
 const MD = { ConfigData: { MJCoreSchemaName: '__mj' } } as unknown as IMetadataProvider;
 const DOC = { ID: 'D1', EntityID: 'E1', Name: 'Members search', Configuration: null } as unknown as MJEntityDocumentEntity;
 
-type PagingState = { SeenRecordIDs: Set<string>; Completed: boolean; PagedAs: Set<UserInfo> };
+type PagingState = { SeenRecordIDs: Set<string>; Completed: boolean };
 
 interface DataPagingSeam {
   startDataPaging(
     dataStream: PagedRecords, params: VectorizeEntityParams, md: IMetadataProvider, entity: EntityInfo,
     template: MJTemplateEntityExtended, vectorIndexEntity: MJVectorIndexEntity, entityDocument: MJEntityDocumentEntity,
-    pageSize: number, pagingState?: PagingState
+    pageSize: number, runContext?: unknown, pagingState?: PagingState
   ): void;
 }
 
@@ -121,14 +121,14 @@ class TestableSyncer extends EntityVectorSyncer {
     return this.Keyset;
   }
   public async page(pageSize: number): Promise<PagingState> {
-    const state: PagingState = { SeenRecordIDs: new Set(), Completed: false, PagedAs: new Set() };
+    const state: PagingState = { SeenRecordIDs: new Set(), Completed: false };
     const stream = new PagedRecords();
     const ended = new Promise<void>((resolve) => stream.on('end', () => resolve()));
     stream.resume();
     (this as unknown as DataPagingSeam).startDataPaging(
       stream, { entityID: 'E1' } as VectorizeEntityParams, MD, ENTITY,
       { Content: [{ TemplateText: 't' }] } as unknown as MJTemplateEntityExtended,
-      { ID: 'VI1' } as MJVectorIndexEntity, DOC, pageSize, state
+      { ID: 'VI1' } as MJVectorIndexEntity, DOC, pageSize, undefined, state
     );
     await ended;
     return state;
@@ -153,8 +153,9 @@ describe('ShouldPruneAfterRun', () => {
     expect(ShouldPruneAfterRun({}, { Completed: true }, true)).toBe(true);
   });
 
-  it('does not prune a list run, an offset run, a run whose paging stopped early, or when opted out', () => {
+  it('does not prune a list run, a filtered subset run (extraFilter), an offset run, a run whose paging stopped early, or when opted out', () => {
     expect(ShouldPruneAfterRun({ listID: 'L1' }, { Completed: true }, undefined)).toBe(false);
+    expect(ShouldPruneAfterRun({ extraFilter: "ID IN ('r1')" }, { Completed: true }, undefined)).toBe(false);
     expect(ShouldPruneAfterRun({ StartingOffset: 2 }, { Completed: true }, undefined)).toBe(false);
     expect(ShouldPruneAfterRun({}, { Completed: false }, undefined)).toBe(false);
     expect(ShouldPruneAfterRun({}, { Completed: true }, false)).toBe(false);
@@ -337,13 +338,20 @@ describe('one run per entity document per process', () => {
   });
 });
 
-describe('PagingUserDenial', () => {
-  it('trusts a seen set read entirely as the run user', () => {
-    expect(PagingUserDenial({ PagedAs: new Set([USER]) }, USER)).toBeNull();
-  });
-  it('refuses a seen set with a page read as another user', () => {
-    const other = { ID: 'u2' } as UserInfo;
-    expect(PagingUserDenial({ PagedAs: new Set([USER, other]) }, USER)).toMatch(/u2/);
+describe('VectorizeRecords partial-subset runs never prune', () => {
+  it('passes extraFilter to VectorizeEntity so ShouldPruneAfterRun returns false', async () => {
+    const syncer = new EntityVectorSyncer();
+    const capturedParams: VectorizeEntityParams[] = [];
+    vi.spyOn(syncer, 'VectorizeEntity').mockImplementation(async (params) => {
+      capturedParams.push(params);
+      return { success: true, status: 'Complete', errorMessage: '' };
+    });
+
+    await syncer.VectorizeRecords({ entityID: 'E1', entityDocumentID: 'D1', recordIDs: ['r1', 'r2'] }, USER);
+
+    expect(capturedParams).toHaveLength(1);
+    expect(capturedParams[0].extraFilter).toBeTruthy();
+    expect(ShouldPruneAfterRun(capturedParams[0], { Completed: true }, true)).toBe(false);
   });
 });
 

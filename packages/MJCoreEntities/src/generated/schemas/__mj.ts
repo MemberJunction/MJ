@@ -24914,6 +24914,7 @@ export const MJDuplicateRunSchema = /* @__PURE__ */ deferredEntitySchema(() => {
         * * Field Name: SourceView
         * * Display Name: Source View
         * * SQL Data Type: nvarchar(100)`),
+  });
 });
 
 export type MJDuplicateRunEntityType = z.infer<typeof MJDuplicateRunSchema>;
