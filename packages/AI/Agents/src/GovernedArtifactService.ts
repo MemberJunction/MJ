@@ -62,11 +62,13 @@ import {
   MUTATING_ARTIFACT_TOOL_NAMES,
   ResolvePresenceDomain,
 } from './artifact-presence-locator';
+import { IsMediaArtifactTypeName } from '@memberjunction/artifacts-core';
 import { CSVToolLibrary } from './artifact-tools/CSVToolLibrary';
 import { DataSnapshotToolLibrary } from './artifact-tools/DataSnapshotToolLibrary';
 import { DocumentToolLibrary } from './artifact-tools/DocumentToolLibrary';
 import { DocxToolLibrary } from './artifact-tools/DocxToolLibrary';
 import { JSONToolLibrary } from './artifact-tools/JSONToolLibrary';
+import { MediaToolLibrary } from './artifact-tools/MediaToolLibrary';
 import { PDFToolLibrary } from './artifact-tools/PDFToolLibrary';
 import { SearchResultSetToolLibrary } from './artifact-tools/SearchResultSetToolLibrary';
 import { SlideDeckToolLibrary } from './artifact-tools/SlideDeckToolLibrary';
@@ -489,6 +491,18 @@ export class GovernedArtifactService extends BaseSingleton<GovernedArtifactServi
       lower === 'markdown document'
     ) {
       return 'Markdown Document';
+    }
+    if (lower === 'image production' || lower === 'image') {
+      return 'Image Production';
+    }
+    if (lower === 'video production' || lower === 'video') {
+      return 'Video Production';
+    }
+    if (lower === 'audio production' || lower === 'audio' || lower === 'audio briefing') {
+      return 'Audio Production';
+    }
+    if (lower === 'media') {
+      return 'Media';
     }
     if (
       lower === 'presentation' ||
@@ -3312,14 +3326,23 @@ export class GovernedArtifactService extends BaseSingleton<GovernedArtifactServi
     const typesById = IndexByUUID(engine.ArtifactTypes);
     const chain: BaseArtifactToolLibrary[] = [];
     const visited = new Set<string>();
+    const seenClasses = new Set<string>();
 
     let current = engine.FindArtifactType(typeName);
     while (current && !visited.has(current.ID)) {
       visited.add(current.ID);
       const className = current.ToolLibraryClass;
-      if (className) {
+      if (className && !seenClasses.has(className)) {
+        seenClasses.add(className);
         const lib = MJGlobal.Instance.ClassFactory.CreateInstance<BaseArtifactToolLibrary>(BaseArtifactToolLibrary, className);
-        if (lib) chain.push(lib);
+        if (lib) {
+          chain.push(lib);
+          // Stop inheritance traversal when a specialized library explicitly overrides ancestor libraries
+          // (e.g. MediaToolLibrary cleanly overrides JSONToolLibrary inherited from the JSON parent type).
+          if (lib.OverridesInheritedToolLibraries) {
+            break;
+          }
+        }
       }
       current = current.ParentID ? typesById.Get(current.ParentID) : undefined;
     }
@@ -3333,6 +3356,14 @@ export class GovernedArtifactService extends BaseSingleton<GovernedArtifactServi
         toolLibraryClass,
       );
       if (instance) return instance;
+    }
+
+    if (IsMediaArtifactTypeName(typeName)) {
+      const mediaLib = MJGlobal.Instance.ClassFactory.CreateInstance<BaseArtifactToolLibrary>(
+        BaseArtifactToolLibrary,
+        'MediaToolLibrary',
+      );
+      return mediaLib ?? new MediaToolLibrary();
     }
 
     const lower = (typeName ?? '').toLowerCase();

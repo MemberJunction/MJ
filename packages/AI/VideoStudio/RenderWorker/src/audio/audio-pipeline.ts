@@ -29,6 +29,7 @@ import {
     BuildLoudnormFilter,
     DecodeAudioToPcm,
     DetectSilences,
+    EncodeStandaloneAudio,
     EncodeWavFloat32,
     MeasureDeliveredAudio,
     MeasureLoudnorm,
@@ -37,7 +38,7 @@ import {
     type FfmpegRunner,
 } from './ffmpeg-audio.js';
 import { BuildMixStems, MeasureLineMasking, MixStemsToStereo, type DecodedMixSources, type MixStems } from './mixer.js';
-import { MIX_SAMPLE_RATE } from './synth.js';
+import { MIX_SAMPLE_RATE, type StereoBuffer } from './synth.js';
 
 /** Seconds of silence appended to the mix so it never ends before the picture. */
 export const MIX_TAIL_PAD_SECONDS = 0.25;
@@ -73,22 +74,76 @@ const PEAK_LIMIT_EXTRA_DRIVE_DB = 1.5;
 /** Decimal scaling factor for two-decimal dB telemetry values on `RenderAudioLoudnessRecovery`. */
 const TELEMETRY_TWO_DECIMAL_SCALE = 100;
 
-/** Input to {@link FinalizeRenderAudio}. */
+/** Input to {@link MixAudioPlanToWav} (decoupled from any video path or Chromium runtime). */
+export interface MixAudioPlanParams {
+    /** ffmpeg runner. */
+    Ffmpeg: FfmpegRunner;
+    /** Staged bundle directory (plan `Src` paths resolve inside it). */
+    RootDir: string;
+    /** Soundtrack plan to decode and mix. */
+    Plan: RenderAudioMixPlan;
+    /** Directory for intermediate WAV files (defaults to `RootDir`). */
+    WorkDir?: string;
+    /** Optional trailing silence padding in seconds (defaults to {@link MIX_TAIL_PAD_SECONDS}). */
+    TailPadSeconds?: number;
+}
+
+/** Result returned by {@link MixAudioPlanToWav}. */
+export interface MixAudioPlanResult {
+    MixWavPath: string;
+    Stems: MixStems;
+    MixStereo: StereoBuffer;
+    MissingSources: string[];
+    Pauses: UnexpectedLinePause[];
+    Masking: LineMaskingMeasurement[];
+}
+
+/** Output target mode for {@link NormalizeAndEncodeAudio}: video muxing or standalone audio encoding. */
+export type NormalizeAudioTargetMode =
+    | { Kind: 'mux-video'; VideoPath: string }
+    | { Kind: 'standalone'; Format: 'mp3' | 'wav'; OutputPath: string; BitrateKbps?: number };
+
+/** Parameters for {@link NormalizeAndEncodeAudio}. */
+export interface NormalizeAndEncodeAudioParams {
+    Ffmpeg: FfmpegRunner;
+    AudioPath: string;
+    WorkDir: string;
+    Target: RenderAudioMixPlan['Loudness'];
+    Thresholds: RenderAudioCheckThresholds;
+    AllowRecovery: boolean;
+    Mode: NormalizeAudioTargetMode;
+}
+
+/** Outcome of {@link NormalizeAndEncodeAudio}. */
+export interface NormalizeAndEncodeAudioResult {
+    OutputPath: string;
+    Normalized: boolean;
+    Delivered: DeliveredAudioMeasurement;
+    LoudnessRecovery?: RenderAudioLoudnessRecovery;
+}
+
+/** Input to {@link FinalizeRenderAudio}. `VideoPath` is optional when producing standalone audio. */
 export interface FinalizeRenderAudioParams {
     /** ffmpeg runner. */
     Ffmpeg: FfmpegRunner;
     /** Staged bundle directory (plan `Src` paths resolve inside it). */
     RootDir: string;
-    /** MP4 written by the renderer. */
-    VideoPath: string;
+    /** MP4 written by the renderer (omitted when rendering standalone audio without video). */
+    VideoPath?: string;
     /** Whether `VideoPath` has an audio stream. */
-    VideoHasAudio: boolean;
-    /** Film duration in seconds. */
+    VideoHasAudio?: boolean;
+    /** Film or briefing duration in seconds. */
     DurationSeconds: number;
     /** Optional soundtrack plan. */
     Plan?: RenderAudioMixPlan;
     /** Directory for intermediate files (defaults to `RootDir`). */
     WorkDir?: string;
+    /** Optional standalone audio container (`'mp3'` or `'wav'`) used when `VideoPath` is absent. */
+    StandaloneOutputFormat?: 'mp3' | 'wav';
+    /** Optional explicit output path for standalone audio encoding. */
+    StandaloneOutputPath?: string;
+    /** Optional MP3 bitrate in kbps when `StandaloneOutputFormat === 'mp3'`. */
+    StandaloneBitrateKbps?: number;
 }
 
 /** Result of {@link FinalizeRenderAudio}. */
@@ -152,7 +207,7 @@ async function tryDecode(
 }
 
 async function decodePlanSources(
-    params: FinalizeRenderAudioParams,
+    params: Pick<MixAudioPlanParams, 'Ffmpeg' | 'RootDir'>,
     plan: RenderAudioMixPlan,
     missing: string[],
     signal?: AbortSignal,
@@ -182,7 +237,7 @@ async function decodePlanSources(
 }
 
 async function findLinePauses(
-    params: FinalizeRenderAudioParams,
+    ffmpeg: FfmpegRunner,
     plan: RenderAudioMixPlan,
     stems: MixStems,
     workDir: string,
@@ -194,7 +249,7 @@ async function findLinePauses(
     const narrationPath = path.join(workDir, 'mj-narration-stem.wav');
     await fs.writeFile(narrationPath, EncodeWavFloat32([stems.Narration], stems.Narration.length));
     const silences = await DetectSilences(
-        params.Ffmpeg,
+        ffmpeg,
         narrationPath,
         plan.Checks.SilenceThresholdDb,
         plan.Checks.MinLinePauseSeconds,
@@ -202,6 +257,38 @@ async function findLinePauses(
         signal,
     );
     return FindUnexpectedLinePauses(plan.Narration, silences, plan.Checks.MinLinePauseSeconds);
+}
+
+/**
+ * Decodes all plan sources, builds narration/music/SFX stems with ducking, mixes to stereo WAV,
+ * detects unexpected speech pauses, and measures line-to-music masking — completely decoupled from
+ * any video file or Chromium browser process.
+ */
+export async function MixAudioPlanToWav(
+    params: MixAudioPlanParams,
+    signal?: AbortSignal,
+): Promise<MixAudioPlanResult> {
+    const workDir = params.WorkDir ?? params.RootDir;
+    const missing: string[] = [];
+    const sources = await decodePlanSources(params, params.Plan, missing, signal);
+    const stems = BuildMixStems(params.Plan, sources);
+    const mix = MixStemsToStereo(stems);
+    const mixPath = path.join(workDir, 'mj-mix.wav');
+    const tailPad = params.TailPadSeconds ?? MIX_TAIL_PAD_SECONDS;
+    const paddedFrames = mix.Left.length + Math.max(0, Math.round(tailPad * MIX_SAMPLE_RATE));
+    await fs.writeFile(mixPath, EncodeWavFloat32([mix.Left, mix.Right], paddedFrames));
+
+    const pauses = await findLinePauses(params.Ffmpeg, params.Plan, stems, workDir, signal);
+    const masking: LineMaskingMeasurement[] = MeasureLineMasking(params.Plan.Narration, stems);
+
+    return {
+        MixWavPath: mixPath,
+        Stems: stems,
+        MixStereo: mix,
+        MissingSources: missing,
+        Pauses: pauses,
+        Masking: masking,
+    };
 }
 
 /**
@@ -259,109 +346,143 @@ export function ShouldSelectRecoveredAudio(
     return Math.abs(recLufs - targetLufs) < Math.abs(initLufs - targetLufs);
 }
 
-interface NormalizeMuxResult {
-    OutputPath: string;
-    Normalized: boolean;
-    Delivered: DeliveredAudioMeasurement;
-    LoudnessRecovery?: RenderAudioLoudnessRecovery;
-}
-
-async function normalizeMuxAndMeasure(
-    params: FinalizeRenderAudioParams,
+async function encodeAudioToTarget(
+    ffmpeg: FfmpegRunner,
     audioPath: string,
-    target: RenderAudioMixPlan['Loudness'],
-    thresholds: RenderAudioCheckThresholds,
-    allowRecovery: boolean,
+    outputPath: string,
+    audioFilter: string | undefined,
+    mode: NormalizeAudioTargetMode,
     signal?: AbortSignal,
-): Promise<NormalizeMuxResult> {
-    const workDir = params.WorkDir ?? params.RootDir;
-    const outputPath = path.join(workDir, 'mj-final-audio.mp4');
-    const loudnormTarget: RenderAudioMixPlan['Loudness'] = target.Enabled
-        ? {
-              ...target,
-              TruePeakDb: Math.max(
-                  LOUDNORM_MIN_TRUE_PEAK_DB,
-                  target.TruePeakDb - AAC_TRUE_PEAK_HEADROOM_DB,
-              ),
-          }
-        : target;
-    const measured = target.Enabled ? await MeasureLoudnorm(params.Ffmpeg, audioPath, loudnormTarget, signal) : null;
-    await MuxFinalAudio(
-        params.Ffmpeg,
+): Promise<void> {
+    if (mode.Kind === 'mux-video') {
+        await MuxFinalAudio(
+            ffmpeg,
+            {
+                VideoPath: mode.VideoPath,
+                AudioPath: audioPath,
+                OutputPath: outputPath,
+                ...(audioFilter ? { AudioFilter: audioFilter } : {}),
+            },
+            signal,
+        );
+        return;
+    }
+
+    await EncodeStandaloneAudio(
+        ffmpeg,
         {
-            VideoPath: params.VideoPath,
             AudioPath: audioPath,
             OutputPath: outputPath,
-            ...(target.Enabled ? { AudioFilter: BuildLoudnormFilter(loudnormTarget, measured) } : {}),
+            Format: mode.Format,
+            ...(audioFilter ? { AudioFilter: audioFilter } : {}),
+            ...(mode.BitrateKbps !== undefined ? { BitrateKbps: mode.BitrateKbps } : {}),
         },
         signal,
     );
-    const initialDelivered = await MeasureDeliveredAudio(params.Ffmpeg, outputPath, signal);
+}
+
+/**
+ * Runs two-pass EBU R128 `loudnorm`, encodes either into a video MP4 (`mux-video`) or a
+ * standalone MP3/WAV (`standalone`), measures delivered loudness/peaks, and applies sparse-transient
+ * peak-limited recovery when needed.
+ */
+export async function NormalizeAndEncodeAudio(
+    params: NormalizeAndEncodeAudioParams,
+    signal?: AbortSignal,
+): Promise<NormalizeAndEncodeAudioResult> {
+    const { Ffmpeg, AudioPath, WorkDir, Target, Thresholds, AllowRecovery, Mode } = params;
+    const outputPath =
+        Mode.Kind === 'mux-video' ? path.join(WorkDir, 'mj-final-audio.mp4') : Mode.OutputPath;
+    const recoveredPath =
+        Mode.Kind === 'mux-video'
+            ? path.join(WorkDir, 'mj-final-audio-recovered.mp4')
+            : path.join(WorkDir, `mj-standalone-recovered.${Mode.Format}`);
+
+    // Apply 1.0 dB encoder true-peak headroom for lossy codecs (AAC/MP3); lossless WAV needs 0 dB headroom.
+    const needsLossyHeadroom = Mode.Kind === 'mux-video' || Mode.Format === 'mp3';
+    const loudnormTarget: RenderAudioMixPlan['Loudness'] =
+        Target.Enabled && needsLossyHeadroom
+            ? {
+                  ...Target,
+                  TruePeakDb: Math.max(
+                      LOUDNORM_MIN_TRUE_PEAK_DB,
+                      Target.TruePeakDb - AAC_TRUE_PEAK_HEADROOM_DB,
+                  ),
+              }
+            : Target;
+
+    const measured = Target.Enabled ? await MeasureLoudnorm(Ffmpeg, AudioPath, loudnormTarget, signal) : null;
+    await encodeAudioToTarget(
+        Ffmpeg,
+        AudioPath,
+        outputPath,
+        Target.Enabled ? BuildLoudnormFilter(loudnormTarget, measured) : undefined,
+        Mode,
+        signal,
+    );
+    const initialDelivered = await MeasureDeliveredAudio(Ffmpeg, outputPath, signal);
 
     if (
-        !allowRecovery ||
-        !target.Enabled ||
+        !AllowRecovery ||
+        !Target.Enabled ||
         measured === null ||
         !NeedsLoudnessShortfallRecovery(
             initialDelivered.Loudness.IntegratedLufs,
-            target.IntegratedLufs,
-            thresholds.LoudnessToleranceLu,
+            Target.IntegratedLufs,
+            Thresholds.LoudnessToleranceLu,
         )
     ) {
-        return { OutputPath: outputPath, Normalized: target.Enabled, Delivered: initialDelivered };
+        return { OutputPath: outputPath, Normalized: Target.Enabled, Delivered: initialDelivered };
     }
 
-    // When a quiet bed + loud sparse SFX produces InputLra/crest too wide for loudnorm linear mode,
-    // loudnorm falls back to dynamic mode and lands below target; write a peak-limited candidate to a
-    // separate MP4 and keep whichever output lands closer to target loudness.
     const preGainDb = ComputeShortfallPreGainDb(
         measured.InputI,
         initialDelivered.Loudness.IntegratedLufs,
-        target.IntegratedLufs,
+        Target.IntegratedLufs,
     );
-    const tamedPath = path.join(workDir, 'mj-loudnorm-tamed.wav');
-    const recoveredPath = path.join(workDir, 'mj-final-audio-recovered.mp4');
+    const tamedPath = path.join(WorkDir, 'mj-loudnorm-tamed.wav');
     let recoveredDelivered: DeliveredAudioMeasurement;
     try {
         await ApplyPeakLimitingGain(
-            params.Ffmpeg,
-            audioPath,
+            Ffmpeg,
+            AudioPath,
             tamedPath,
             preGainDb,
             loudnormTarget.TruePeakDb,
             signal,
         );
-        const tamedMeasured = await MeasureLoudnorm(params.Ffmpeg, tamedPath, loudnormTarget, signal);
-        await MuxFinalAudio(
-            params.Ffmpeg,
-            {
-                VideoPath: params.VideoPath,
-                AudioPath: tamedPath,
-                OutputPath: recoveredPath,
-                AudioFilter: BuildLoudnormFilter(loudnormTarget, tamedMeasured),
-            },
+        const tamedMeasured = await MeasureLoudnorm(Ffmpeg, tamedPath, loudnormTarget, signal);
+        await encodeAudioToTarget(
+            Ffmpeg,
+            tamedPath,
+            recoveredPath,
+            BuildLoudnormFilter(loudnormTarget, tamedMeasured),
+            Mode,
             signal,
         );
-        recoveredDelivered = await MeasureDeliveredAudio(params.Ffmpeg, recoveredPath, signal);
+        recoveredDelivered = await MeasureDeliveredAudio(Ffmpeg, recoveredPath, signal);
     } finally {
         await fs.rm(tamedPath, { force: true });
     }
 
     const applyRecovered = ShouldSelectRecoveredAudio(
-        target.IntegratedLufs,
-        target.TruePeakDb + thresholds.TruePeakToleranceDb,
+        Target.IntegratedLufs,
+        Target.TruePeakDb + Thresholds.TruePeakToleranceDb,
         initialDelivered,
         recoveredDelivered,
     );
-    const winningPath = applyRecovered ? recoveredPath : outputPath;
-    const losingPath = applyRecovered ? outputPath : recoveredPath;
-    await fs.rm(losingPath, { force: true });
+    if (applyRecovered && Mode.Kind === 'standalone') {
+        await fs.rename(recoveredPath, outputPath);
+    } else {
+        const losingPath = applyRecovered ? outputPath : recoveredPath;
+        await fs.rm(losingPath, { force: true });
+    }
 
     const roundTwoDecimals = (value: number): number =>
         Math.round(value * TELEMETRY_TWO_DECIMAL_SCALE) / TELEMETRY_TWO_DECIMAL_SCALE;
 
     return {
-        OutputPath: winningPath,
+        OutputPath: Mode.Kind === 'standalone' ? outputPath : applyRecovered ? recoveredPath : outputPath,
         Normalized: true,
         Delivered: applyRecovered ? recoveredDelivered : initialDelivered,
         LoudnessRecovery: {
@@ -375,62 +496,93 @@ async function normalizeMuxAndMeasure(
     };
 }
 
+function resolveFinalizeTargetMode(
+    params: FinalizeRenderAudioParams,
+    workDir: string,
+): NormalizeAudioTargetMode {
+    if (params.VideoPath && params.VideoPath.trim().length > 0) {
+        return { Kind: 'mux-video', VideoPath: params.VideoPath };
+    }
+    const format = params.StandaloneOutputFormat ?? 'mp3';
+    const outputPath = params.StandaloneOutputPath ?? path.join(workDir, `mj-final-audio.${format}`);
+    return {
+        Kind: 'standalone',
+        Format: format,
+        OutputPath: outputPath,
+        ...(params.StandaloneBitrateKbps !== undefined ? { BitrateKbps: params.StandaloneBitrateKbps } : {}),
+    };
+}
+
 async function finalizeWithPlan(params: FinalizeRenderAudioParams, plan: RenderAudioMixPlan, signal?: AbortSignal): Promise<FinalizeRenderAudioResult> {
     const workDir = params.WorkDir ?? params.RootDir;
-    const missing: string[] = [];
-    const sources = await decodePlanSources(params, plan, missing, signal);
-    const stems = BuildMixStems(plan, sources);
-    const mix = MixStemsToStereo(stems);
-    const mixPath = path.join(workDir, 'mj-mix.wav');
-    const paddedFrames = mix.Left.length + Math.round(MIX_TAIL_PAD_SECONDS * MIX_SAMPLE_RATE);
-    await fs.writeFile(mixPath, EncodeWavFloat32([mix.Left, mix.Right], paddedFrames));
-
-    const pauses = await findLinePauses(params, plan, stems, workDir, signal);
-    const masking: LineMaskingMeasurement[] = MeasureLineMasking(plan.Narration, stems);
-    const muxed = await normalizeMuxAndMeasure(params, mixPath, plan.Loudness, plan.Checks, true, signal);
-    const delivered = muxed.Delivered;
+    const mixed = await MixAudioPlanToWav(
+        { Ffmpeg: params.Ffmpeg, RootDir: params.RootDir, Plan: plan, WorkDir: workDir },
+        signal,
+    );
+    const mode = resolveFinalizeTargetMode(params, workDir);
+    const encoded = await NormalizeAndEncodeAudio(
+        {
+            Ffmpeg: params.Ffmpeg,
+            AudioPath: mixed.MixWavPath,
+            WorkDir: workDir,
+            Target: plan.Loudness,
+            Thresholds: plan.Checks,
+            AllowRecovery: true,
+            Mode: mode,
+        },
+        signal,
+    );
+    const delivered = encoded.Delivered;
 
     const issues = EvaluateAudioChecks({
         AudioExpected: planExpectsAudio(plan),
         HasAudioStream: true,
-        MissingSources: missing,
+        MissingSources: mixed.MissingSources,
         Loudness: delivered.Loudness,
         Peaks: delivered.Peaks,
         Target: plan.Loudness,
-        Masking: masking,
-        LinePauses: pauses,
+        Masking: mixed.Masking,
+        LinePauses: mixed.Pauses,
         Thresholds: plan.Checks,
     });
-    const finiteRatios = masking.map((m) => m.RatioDb).filter((r) => Number.isFinite(r));
+    const finiteRatios = mixed.Masking.map((m) => m.RatioDb).filter((r) => Number.isFinite(r));
     return {
-        OutputPath: muxed.OutputPath,
+        OutputPath: encoded.OutputPath,
         Report: {
             Mixed: true,
-            Normalized: muxed.Normalized,
+            Normalized: encoded.Normalized,
             Measurements: BuildAudioMeasurements(
                 delivered,
                 finiteRatios.length > 0 ? Math.round(Math.min(...finiteRatios) * 10) / 10 : undefined,
             ),
             Issues: issues,
-            Synthesized: stems.Synthesized,
-            ...(muxed.LoudnessRecovery ? { LoudnessRecovery: muxed.LoudnessRecovery } : {}),
+            Synthesized: mixed.Stems.Synthesized,
+            ...(encoded.LoudnessRecovery ? { LoudnessRecovery: encoded.LoudnessRecovery } : {}),
         },
     };
 }
 
 async function finalizeWithoutPlan(params: FinalizeRenderAudioParams, signal?: AbortSignal): Promise<FinalizeRenderAudioResult> {
-    if (!params.VideoHasAudio) {
-        return { OutputPath: params.VideoPath, Report: { Mixed: false, Normalized: false, Measurements: {}, Issues: [], Synthesized: [] } };
+    if (!params.VideoPath || !params.VideoHasAudio) {
+        return {
+            OutputPath: params.VideoPath ?? '',
+            Report: { Mixed: false, Normalized: false, Measurements: {}, Issues: [], Synthesized: [] },
+        };
     }
-    const muxed = await normalizeMuxAndMeasure(
-        params,
-        params.VideoPath,
-        DEFAULT_LOUDNESS_TARGET,
-        DEFAULT_AUDIO_CHECK_THRESHOLDS,
-        false,
+    const workDir = params.WorkDir ?? params.RootDir;
+    const encoded = await NormalizeAndEncodeAudio(
+        {
+            Ffmpeg: params.Ffmpeg,
+            AudioPath: params.VideoPath,
+            WorkDir: workDir,
+            Target: DEFAULT_LOUDNESS_TARGET,
+            Thresholds: DEFAULT_AUDIO_CHECK_THRESHOLDS,
+            AllowRecovery: false,
+            Mode: { Kind: 'mux-video', VideoPath: params.VideoPath },
+        },
         signal,
     );
-    const delivered = muxed.Delivered;
+    const delivered = encoded.Delivered;
     const issues = EvaluateAudioChecks({
         AudioExpected: false,
         HasAudioStream: true,
@@ -443,10 +595,10 @@ async function finalizeWithoutPlan(params: FinalizeRenderAudioParams, signal?: A
         Thresholds: DEFAULT_AUDIO_CHECK_THRESHOLDS,
     });
     return {
-        OutputPath: muxed.OutputPath,
+        OutputPath: encoded.OutputPath,
         Report: {
             Mixed: false,
-            Normalized: muxed.Normalized,
+            Normalized: encoded.Normalized,
             Measurements: BuildAudioMeasurements(delivered),
             Issues: issues,
             Synthesized: [],

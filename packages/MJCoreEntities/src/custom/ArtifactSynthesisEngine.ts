@@ -2,16 +2,37 @@ import { LogError } from '@memberjunction/core';
 import {
     AnalyzeDeckComposition,
     BuildSynthesizedWorkbook,
+    CreateAudioMediaProjectSpec,
+    CreateImageMediaProjectSpec,
+    CreateVideoMediaProjectSpec,
     FinalizeSynthesizedWorkbook,
-    ParseDocumentFrontmatter,
-    ParseDocumentBlocks,
+    GenerateOrderKeyBetween,
     GetSlideDensityBudget,
+    IsMediaArtifactTypeName,
     IsSlideLayoutKind,
+    MEDIA_DEFAULT_AUDIO_MAX_DURATION_SECONDS,
+    MEDIA_TICKS_PER_SECOND,
     NormalizeSlideRegionVisual,
     NormalizeSlideVisual,
+    ParseDocumentBlocks,
+    ParseDocumentFrontmatter,
     SLIDE_LAYOUT_CATALOG,
+    ValidateMediaProjectSpec,
+    type AudioMediaProjectSpec,
+    type AudioProductionBrief,
+    type ImageAspectRatio,
+    type ImageCreativeBrief,
+    type ImageMediaProjectSpec,
+    type ImageOutputFormat,
+    type ImageStylePreset,
+    type MediaBeatSpec,
+    type MediaNarrationLineMeta,
+    type MediaProjectSpec,
+    type MediaSourceRef,
+    type VideoMediaProjectSpec,
+    type VideoProductionBrief,
 } from '@memberjunction/artifacts-core';
-import { BaseSingleton, UUIDsEqual } from '@memberjunction/global';
+import { BaseSingleton, UUIDSet, UUIDsEqual } from '@memberjunction/global';
 import { MJArtifactVersionEntity } from '../generated/entity_subclasses.js';
 import {
     DocumentBlockKind,
@@ -31,7 +52,13 @@ import { SpreadsheetEngine } from './SpreadsheetEngine.js';
 /**
  * Supported target artifact formats produced by {@link ArtifactSynthesisEngine}.
  */
-export type ArtifactSynthesisTargetKind = 'presentation' | 'document' | 'spreadsheet';
+export type ArtifactSynthesisTargetKind =
+    | 'presentation'
+    | 'document'
+    | 'spreadsheet'
+    | 'image'
+    | 'video'
+    | 'audio';
 
 /**
  * Canonical `MJ: Artifact Types.Name` values corresponding to {@link ArtifactSynthesisTargetKind}.
@@ -40,6 +67,9 @@ export const SYNTHESIS_TARGET_TYPE_NAME_MAP: Readonly<Record<ArtifactSynthesisTa
     presentation: 'Presentation',
     document: 'Markdown Document',
     spreadsheet: 'Excel Spreadsheet',
+    image: 'Image Production',
+    video: 'Video Production',
+    audio: 'Audio Production',
 };
 
 /**
@@ -172,6 +202,31 @@ interface SynthesisBlockScope {
     ChartRefs: readonly ArtifactSynthesisChartRef[];
 }
 
+const VALID_IMAGE_STYLE_PRESETS: ReadonlySet<ImageStylePreset> = new Set<ImageStylePreset>([
+    'photorealistic',
+    'editorial',
+    'illustration',
+    'isometric',
+    'product-hero',
+    'diagram-visual',
+    'custom',
+]);
+const VALID_IMAGE_ASPECT_RATIOS: ReadonlySet<ImageAspectRatio> = new Set<ImageAspectRatio>([
+    '16:9',
+    '1:1',
+    '4:5',
+    '9:16',
+    '3:2',
+    '21:9',
+]);
+const VALID_IMAGE_OUTPUT_FORMATS: ReadonlySet<ImageOutputFormat> = new Set<ImageOutputFormat>([
+    'png',
+    'webp',
+    'svg',
+]);
+const DEFAULT_SYNTHESIZED_BEAT_DURATION_SECONDS = 8; // Standard 8s fallback beat duration when synthesis output omits explicit timing
+const MIN_SYNTHESIZED_BEAT_DURATION_SECONDS = 1; // Floor preventing zero-length beats in synthesized Video/Audio specs
+
 const VALID_REGION_KINDS = new Set<SlideRegionKind>([
     'rich-text',
     'mj-block',
@@ -201,18 +256,35 @@ export class ArtifactSynthesisEngine extends BaseSingleton<ArtifactSynthesisEngi
 
     /**
      * Resolves any common target alias (`'presentation' | 'slides' | 'deck'`, `'document' | 'doc' | 'markdown'`,
-     * `'spreadsheet' | 'sheet' | 'excel'`) into a canonical {@link ArtifactSynthesisTargetKind}.
+     * `'spreadsheet' | 'sheet' | 'excel'`, `'image' | 'image production'`, `'video' | 'video production'`,
+     * `'audio' | 'audio production' | 'audio briefing'`) into a canonical {@link ArtifactSynthesisTargetKind}.
+     *
+     * Throws an explicit validation error when `rawKind` is missing or unrecognized instead of
+     * silently falling back to `'presentation'`.
      */
     public NormalizeTargetKind(rawKind: string | null | undefined): ArtifactSynthesisTargetKind {
         const norm = (rawKind ?? '').trim().toLowerCase();
+        if (['presentation', 'presentations', 'slide', 'slides', 'mj slides', 'deck', 'slide deck', 'pptx', 'powerpoint'].includes(norm)) {
+            return 'presentation';
+        }
         if (['document', 'doc', 'docs', 'mj docs', 'docx', 'word', 'md', 'markdown', 'markdown document'].includes(norm)) {
             return 'document';
         }
         if (['spreadsheet', 'sheet', 'sheets', 'excel', 'excel spreadsheet', 'xlsx', 'csv', 'workbook', 'mj sheets'].includes(norm)) {
             return 'spreadsheet';
         }
-        // Presentation aliases (slides, mj slides, deck, pptx) and legacy unknown targets default to presentation.
-        return 'presentation';
+        if (['image', 'images', 'image production', 'mj image', 'mj images', 'visual', 'graphic', 'hero image', 'illustration'].includes(norm)) {
+            return 'image';
+        }
+        if (['video', 'videos', 'video production', 'mj video', 'film', 'video studio', 'motion'].includes(norm)) {
+            return 'video';
+        }
+        if (['audio', 'audio production', 'mj audio', 'audio briefing', 'briefing', 'podcast', 'narration'].includes(norm)) {
+            return 'audio';
+        }
+        throw new Error(
+            `Unsupported artifact synthesis target kind "${rawKind ?? ''}". Expected one of: presentation, document, spreadsheet, image, video, audio.`,
+        );
     }
 
     /**
@@ -271,6 +343,8 @@ export class ArtifactSynthesisEngine extends BaseSingleton<ArtifactSynthesisEngi
                     source.Description ? `: ${source.Description}` : ''
                 }`,
             );
+        } else if (IsMediaArtifactTypeName(source.ArtifactType)) {
+            this.digestMedia(source, raw, summaryParts, sections);
         } else if (normType.includes('spreadsheet') || normType === 'excel') {
             this.digestSpreadsheet(source, raw, summaryParts, sections, embeddedCharts, preparsedWorkbook);
         } else if (normType.includes('presentation') || normType.includes('slide')) {
@@ -340,6 +414,9 @@ export class ArtifactSynthesisEngine extends BaseSingleton<ArtifactSynthesisEngi
         const userPrompt = [
             `Target Format: ${SYNTHESIS_TARGET_TYPE_NAME_MAP[options.TargetKind]}`,
             options.TargetKind === 'presentation' ? this.presentationCatalog(linkCharts && chartCatalog.length > 0) : '',
+            options.TargetKind === 'image' || options.TargetKind === 'video' || options.TargetKind === 'audio'
+                ? this.mediaSynthesisGuidance(options.TargetKind)
+                : '',
             options.Title ? `Requested Title: ${options.Title}` : '',
             `Synthesis Goal / Instructions:\n${options.Goal.trim() || 'Synthesize key insights, metrics, and recommendations across the source artifacts.'}`,
             linkCharts && chartCatalog.length > 0
@@ -363,6 +440,25 @@ export class ArtifactSynthesisEngine extends BaseSingleton<ArtifactSynthesisEngi
             live ? 'Copy ArtifactID, SheetID (Sheet), SheetChartID (ChartID) and SheetRange (Range) from the same live chart.'
                 : 'Do not include live chart or range links.',
             ...layouts,
+        ].join('\n');
+    }
+
+    private mediaSynthesisGuidance(targetKind: 'image' | 'video' | 'audio'): string {
+        if (targetKind === 'image') {
+            return [
+                'Produce a structured Image Production brief JSON (never inline base64 data URIs or raw HTML).',
+                'Include objective, audience, subject, stylePreset (photorealistic|editorial|illustration|isometric|product-hero|diagram-visual|custom), aspectRatio (16:9|1:1|4:5|9:16|3:2|21:9), outputFormat (png|webp|svg), optional negativePrompt, and an initialPrompt grounded in verified source facts.',
+            ].join('\n');
+        }
+        if (targetKind === 'video') {
+            return [
+                'Produce a structured Video Production storyboard JSON (never inline base64 data URIs or raw HTML).',
+                'Include brief (oneSentence, audience, purpose, targetDurationSeconds), ordered beats (label, durationSeconds, purpose, onScreenText), and spoken narrationLines tied to each beat.',
+            ].join('\n');
+        }
+        return [
+            `Produce a structured Audio Production briefing JSON (never inline base64 data URIs or raw HTML; total duration MUST NOT exceed ${MEDIA_DEFAULT_AUDIO_MAX_DURATION_SECONDS} seconds / 15 minutes).`,
+            'Include brief (objective, audience, formatStyle: briefing|executive-summary|podcast|narration|custom), ordered chapters/beats (label, durationSeconds, purpose), and spoken narrationLines tied to each chapter.',
         ].join('\n');
     }
 
@@ -409,6 +505,18 @@ export class ArtifactSynthesisEngine extends BaseSingleton<ArtifactSynthesisEngi
                 targetTypeName,
                 warnings,
             ).artifact;
+        }
+
+        if (options.TargetKind === 'image' || options.TargetKind === 'video' || options.TargetKind === 'audio') {
+            return this.normalizeMediaResult(
+                options.TargetKind,
+                parsedObj,
+                stripped,
+                fallbackTitle,
+                targetTypeName,
+                allowedSet,
+                warnings,
+            );
         }
 
         return this.normalizeDocumentResult(
@@ -471,6 +579,18 @@ export class ArtifactSynthesisEngine extends BaseSingleton<ArtifactSynthesisEngi
                 artifact.Content = SpreadsheetEngine.Instance.SerializeWorkbook(workbook);
             }
             return artifact;
+        }
+
+        if (options.TargetKind === 'image' || options.TargetKind === 'video' || options.TargetKind === 'audio') {
+            return this.normalizeMediaResult(
+                options.TargetKind,
+                parsedObj,
+                stripped,
+                fallbackTitle,
+                targetTypeName,
+                allowedSet,
+                warnings,
+            );
         }
 
         return this.normalizeDocumentResult(
@@ -629,6 +749,10 @@ export class ArtifactSynthesisEngine extends BaseSingleton<ArtifactSynthesisEngi
             };
         }
 
+        if (targetKind === 'image' || targetKind === 'video' || targetKind === 'audio') {
+            return this.buildDeterministicMediaFallback(digests, targetKind, cleanTitle, goal);
+        }
+
         const lines: string[] = [
             `# ${cleanTitle}`,
             '',
@@ -675,6 +799,98 @@ export class ArtifactSynthesisEngine extends BaseSingleton<ArtifactSynthesisEngi
     // -------------------------------------------------------------------------
     // Source Digesters
     // -------------------------------------------------------------------------
+
+    private digestMedia(
+        source: ArtifactSynthesisSourceInput,
+        raw: string,
+        summaryParts: string[],
+        sections: string[],
+    ): void {
+        try {
+            const parsed = JSON.parse(raw) as Partial<MediaProjectSpec>;
+            if (!parsed || typeof parsed !== 'object' || !parsed.MediaKind) {
+                this.digestGenericStructured(source, raw, summaryParts, sections);
+                return;
+            }
+            const title = typeof parsed.Title === 'string' && parsed.Title.trim() ? parsed.Title.trim() : source.Name;
+            if (parsed.MediaKind === 'image' && parsed.Image) {
+                const brief = parsed.Image.CreativeBrief;
+                summaryParts.push(
+                    `Image Production "${title}" (${brief?.AspectRatio ?? '16:9'} ${brief?.StylePreset ?? 'editorial'}):`,
+                );
+                if (brief?.Objective) summaryParts.push(`- Objective: ${brief.Objective}`);
+                if (brief?.Audience) summaryParts.push(`- Audience: ${brief.Audience}`);
+                if (brief?.Subject) summaryParts.push(`- Subject: ${brief.Subject}`);
+                const activeIterations = Object.values(parsed.Image.IterationsById ?? {}).filter((i) => !i.DeletedAt);
+                const activeVariants = Object.values(parsed.Image.VariantsById ?? {}).filter((v) => !v.DeletedAt);
+                if (activeIterations.length > 0) {
+                    sections.push('Creative Brief', 'Image Iterations');
+                    for (const iter of activeIterations.slice(0, 6)) {
+                        summaryParts.push(`- Iteration ${iter.IterationID} (${iter.EditMode}): ${iter.Prompt.slice(0, 200)}`);
+                    }
+                }
+                if (activeVariants.length > 0) {
+                    const selected = activeVariants.filter((v) => v.IsSelected).map((v) => v.Label || v.VariantID);
+                    summaryParts.push(
+                        `- Variants: ${activeVariants.length} total${selected.length > 0 ? ` (selected: ${selected.join(', ')})` : ''}`,
+                    );
+                }
+                return;
+            }
+            if (parsed.MediaKind === 'video' && parsed.Video) {
+                const brief = parsed.Video.Brief;
+                summaryParts.push(`Video Production "${title}": ${brief?.OneSentence ?? ''}`.trim());
+                const beats = Object.values(parsed.Video.BeatsById ?? {})
+                    .filter((b) => !b.DeletedAt)
+                    .sort((a, b) => a.OrderKey.localeCompare(b.OrderKey));
+                for (const beat of beats.slice(0, 20)) {
+                    sections.push(beat.Label);
+                    const durSec = Math.round((beat.DurationTicks / MEDIA_TICKS_PER_SECOND) * 10) / 10;
+                    const textSnippet = (beat.OnScreenText ?? []).join(' / ').slice(0, 160);
+                    summaryParts.push(
+                        `- Beat "${beat.Label}" (${durSec}s)${beat.Purpose ? `: ${beat.Purpose}` : ''}${textSnippet ? ` [${textSnippet}]` : ''}`,
+                    );
+                }
+                const lines = Object.entries(parsed.Video.NarrationLinesById ?? {})
+                    .filter(([id]) => !parsed.Video!.LineMetaById?.[id]?.DeletedAt)
+                    .slice(0, 15);
+                if (lines.length > 0) {
+                    summaryParts.push('Narration:');
+                    for (const [, text] of lines) {
+                        summaryParts.push(`  "${String(text).trim().slice(0, 220)}"`);
+                    }
+                }
+                return;
+            }
+            if (parsed.MediaKind === 'audio' && parsed.Audio) {
+                const brief = parsed.Audio.Brief;
+                summaryParts.push(
+                    `Audio Production "${title}" (${brief?.FormatStyle ?? 'briefing'}): ${brief?.Objective ?? ''}`.trim(),
+                );
+                const beats = Object.values(parsed.Audio.BeatsById ?? {})
+                    .filter((b) => !b.DeletedAt)
+                    .sort((a, b) => a.OrderKey.localeCompare(b.OrderKey));
+                for (const beat of beats.slice(0, 20)) {
+                    sections.push(beat.Label);
+                    const durSec = Math.round((beat.DurationTicks / MEDIA_TICKS_PER_SECOND) * 10) / 10;
+                    summaryParts.push(`- Chapter "${beat.Label}" (${durSec}s)${beat.Purpose ? `: ${beat.Purpose}` : ''}`);
+                }
+                const lines = Object.entries(parsed.Audio.NarrationLinesById ?? {})
+                    .filter(([id]) => !parsed.Audio!.LineMetaById?.[id]?.DeletedAt)
+                    .slice(0, 20);
+                if (lines.length > 0) {
+                    summaryParts.push('Transcript:');
+                    for (const [, text] of lines) {
+                        summaryParts.push(`  "${String(text).trim().slice(0, 240)}"`);
+                    }
+                }
+                return;
+            }
+            this.digestGenericStructured(source, raw, summaryParts, sections);
+        } catch {
+            this.digestGenericStructured(source, raw, summaryParts, sections);
+        }
+    }
 
     private digestSpreadsheet(
         source: ArtifactSynthesisSourceInput,
@@ -1234,6 +1450,488 @@ export class ArtifactSynthesisEngine extends BaseSingleton<ArtifactSynthesisEngi
             rebuilt.push(DocumentLiveBlockEngine.Instance.SerializeBlockToMarkdownDirective(verified));
         }
         return { Markdown: rebuilt.join('\n'), VerifiedChartCount: verifiedCount };
+    }
+
+    private normalizeMediaResult(
+        targetKind: 'image' | 'video' | 'audio',
+        parsedObj: JsonRecord | null,
+        strippedRaw: string,
+        fallbackTitle: string,
+        targetTypeName: string,
+        allowedSourceIds: ReadonlyArray<string>,
+        warnings: string[],
+    ): NormalizedSynthesizedArtifact {
+        const title = this.readStringField(parsedObj, 'title', 'Title') || fallbackTitle;
+        const description =
+            this.readStringField(parsedObj, 'description', 'Description') ||
+            `AI-synthesized ${targetTypeName.toLowerCase()}`;
+        const projectId = `media-${targetKind}-${Date.now()}`;
+
+        // If the model already returned a canonical MediaProjectSpec with matching MediaKind, sanitize and validate it.
+        if (
+            parsedObj &&
+            parsedObj['SpecVersion'] === '1.0' &&
+            parsedObj['MediaKind'] === targetKind
+        ) {
+            const candidateSpec = structuredClone(parsedObj) as unknown as MediaProjectSpec;
+            this.sanitizeMediaSourcesById(candidateSpec, allowedSourceIds, warnings);
+            const validation = ValidateMediaProjectSpec(candidateSpec);
+            if (validation.Valid) {
+                return {
+                    TargetKind: targetKind,
+                    ArtifactTypeName: targetTypeName,
+                    Title: candidateSpec.Title || title,
+                    Description: description,
+                    Content: JSON.stringify(candidateSpec, null, 2),
+                    LinkedChartCount: 0,
+                    Warnings: warnings,
+                };
+            }
+            for (const err of validation.Errors) {
+                warnings.push(`Rebuilt synthesized ${targetTypeName} spec after validation issue (${err.Code} at ${err.Path}): ${err.Message}`);
+            }
+        }
+
+        const spec = this.buildMediaSpecFromSynthesisObject(
+            targetKind,
+            projectId,
+            title,
+            parsedObj,
+            strippedRaw,
+            allowedSourceIds,
+            warnings,
+        );
+
+        const validation = ValidateMediaProjectSpec(spec);
+        if (!validation.Valid) {
+            for (const err of validation.Errors) {
+                warnings.push(`Media validation warning (${err.Code} at ${err.Path}): ${err.Message}`);
+            }
+        }
+
+        return {
+            TargetKind: targetKind,
+            ArtifactTypeName: targetTypeName,
+            Title: title,
+            Description: description,
+            Content: JSON.stringify(spec, null, 2),
+            LinkedChartCount: 0,
+            Warnings: warnings,
+        };
+    }
+
+    private buildMediaSpecFromSynthesisObject(
+        targetKind: 'image' | 'video' | 'audio',
+        projectId: string,
+        title: string,
+        parsedObj: JsonRecord | null,
+        strippedRaw: string,
+        allowedSourceIds: ReadonlyArray<string>,
+        warnings: string[],
+    ): MediaProjectSpec {
+        const briefObj = this.readObjectField(parsedObj, 'brief', 'Brief', 'creativeBrief', 'CreativeBrief');
+        const verifiedSources = this.extractVerifiedMediaSources(parsedObj, allowedSourceIds, warnings);
+        const fallbackSummary = !parsedObj && strippedRaw ? strippedRaw.slice(0, 600) : '';
+
+        if (targetKind === 'image') {
+            const rawPreset = this.readStringField(briefObj, 'stylePreset', 'StylePreset') ||
+                this.readStringField(parsedObj, 'stylePreset', 'StylePreset');
+            const stylePreset: ImageStylePreset = VALID_IMAGE_STYLE_PRESETS.has(rawPreset as ImageStylePreset)
+                ? (rawPreset as ImageStylePreset)
+                : 'editorial';
+            const rawAspect = this.readStringField(briefObj, 'aspectRatio', 'AspectRatio') ||
+                this.readStringField(parsedObj, 'aspectRatio', 'AspectRatio');
+            const aspectRatio: ImageAspectRatio = VALID_IMAGE_ASPECT_RATIOS.has(rawAspect as ImageAspectRatio)
+                ? (rawAspect as ImageAspectRatio)
+                : '16:9';
+            const rawFormat = this.readStringField(briefObj, 'outputFormat', 'OutputFormat') ||
+                this.readStringField(parsedObj, 'outputFormat', 'OutputFormat');
+            const outputFormat: ImageOutputFormat = VALID_IMAGE_OUTPUT_FORMATS.has(rawFormat as ImageOutputFormat)
+                ? (rawFormat as ImageOutputFormat)
+                : 'png';
+
+            const brief: ImageCreativeBrief = {
+                Objective:
+                    this.readStringField(briefObj, 'objective', 'Objective') ||
+                    this.readStringField(parsedObj, 'objective', 'Objective') ||
+                    `Create an executive visual for ${title}`,
+                Audience:
+                    this.readStringField(briefObj, 'audience', 'Audience') ||
+                    this.readStringField(parsedObj, 'audience', 'Audience') ||
+                    'Executive stakeholders',
+                Subject:
+                    this.readStringField(briefObj, 'subject', 'Subject') ||
+                    this.readStringField(parsedObj, 'subject', 'Subject') ||
+                    fallbackSummary ||
+                    title,
+                StylePreset: stylePreset,
+                AspectRatio: aspectRatio,
+                OutputFormat: outputFormat,
+                ...(this.readStringField(briefObj, 'negativePrompt', 'NegativePrompt') ||
+                this.readStringField(parsedObj, 'negativePrompt', 'NegativePrompt')
+                    ? {
+                          NegativePrompt:
+                              this.readStringField(briefObj, 'negativePrompt', 'NegativePrompt') ||
+                              this.readStringField(parsedObj, 'negativePrompt', 'NegativePrompt'),
+                      }
+                    : {}),
+            };
+            const imageSpec: ImageMediaProjectSpec = CreateImageMediaProjectSpec(projectId, title, brief);
+            imageSpec.SourcesById = verifiedSources;
+
+            const initialPrompt =
+                this.readStringField(parsedObj, 'initialPrompt', 'InitialPrompt', 'prompt', 'Prompt') ||
+                `${brief.Subject} — ${brief.Objective}`;
+            imageSpec.Image.IterationsById['iter-1'] = {
+                IterationID: 'iter-1',
+                OrderKey: GenerateOrderKeyBetween(null, null),
+                Prompt: initialPrompt,
+                EditMode: 'generate',
+                CreatedAt: imageSpec.CreatedAt ?? new Date().toISOString(),
+            };
+            return imageSpec;
+        }
+
+        const rawBeats = this.readArrayField(parsedObj, 'beats', 'Beats', 'chapters', 'Chapters');
+        const rawLines = this.readArrayField(parsedObj, 'narrationLines', 'NarrationLines', 'script', 'Script');
+        const beatsById: Record<string, MediaBeatSpec> = {};
+        const narrationLinesById: Record<string, string> = {};
+        const lineMetaById: Record<string, MediaNarrationLineMeta> = {};
+
+        let prevBeatKey: string | null = null;
+        let prevLineKey: string | null = null;
+        let totalDurationTicks = 0;
+        const maxTotalTicks =
+            targetKind === 'audio' ? MEDIA_DEFAULT_AUDIO_MAX_DURATION_SECONDS * MEDIA_TICKS_PER_SECOND : Number.MAX_SAFE_INTEGER;
+
+        const beatIdList: string[] = [];
+        for (let i = 0; i < rawBeats.length; i++) {
+            const rawBeat = rawBeats[i];
+            if (!rawBeat || typeof rawBeat !== 'object' || Array.isArray(rawBeat)) continue;
+            const rec = rawBeat as JsonRecord;
+            const beatId = this.readStringField(rec, 'beatId', 'BeatID', 'key', 'Key') || `beat-${beatIdList.length + 1}`;
+            const label = this.readStringField(rec, 'label', 'Label', 'title', 'Title') || `Section ${beatIdList.length + 1}`;
+            const rawSec =
+                typeof rec['durationSeconds'] === 'number'
+                    ? rec['durationSeconds']
+                    : typeof rec['DurationSeconds'] === 'number'
+                      ? rec['DurationSeconds']
+                      : DEFAULT_SYNTHESIZED_BEAT_DURATION_SECONDS;
+            const safeSec = Math.max(MIN_SYNTHESIZED_BEAT_DURATION_SECONDS, Math.round(rawSec));
+            let durationTicks = safeSec * MEDIA_TICKS_PER_SECOND;
+            if (targetKind === 'audio' && totalDurationTicks + durationTicks > maxTotalTicks) {
+                const remaining = maxTotalTicks - totalDurationTicks;
+                if (remaining < MEDIA_TICKS_PER_SECOND) {
+                    warnings.push(
+                        `Omitted chapter "${label}" to stay within the ${MEDIA_DEFAULT_AUDIO_MAX_DURATION_SECONDS}s Audio Production ceiling.`,
+                    );
+                    continue;
+                }
+                durationTicks = remaining;
+                warnings.push(
+                    `Clamped chapter "${label}" duration to stay within the ${MEDIA_DEFAULT_AUDIO_MAX_DURATION_SECONDS}s Audio Production ceiling.`,
+                );
+            }
+            const orderKey = GenerateOrderKeyBetween(prevBeatKey, null);
+            prevBeatKey = orderKey;
+            const onScreenRaw = this.readArrayField(rec, 'onScreenText', 'OnScreenText')
+                .filter((x): x is string => typeof x === 'string' && x.trim().length > 0)
+                .map((x) => x.trim());
+            const beat: MediaBeatSpec = {
+                BeatID: beatId,
+                OrderKey: orderKey,
+                Label: label,
+                DurationTicks: durationTicks,
+                ...(this.readStringField(rec, 'purpose', 'Purpose')
+                    ? { Purpose: this.readStringField(rec, 'purpose', 'Purpose') }
+                    : {}),
+                ...(onScreenRaw.length > 0 ? { OnScreenText: onScreenRaw } : {}),
+            };
+            beatsById[beatId] = beat;
+            beatIdList.push(beatId);
+            totalDurationTicks += durationTicks;
+
+            const inlineNarration = this.readStringField(rec, 'narration', 'Narration', 'script', 'Script');
+            if (inlineNarration) {
+                const lineId = `line-${Object.keys(lineMetaById).length + 1}`;
+                const lineKey = GenerateOrderKeyBetween(prevLineKey, null);
+                prevLineKey = lineKey;
+                narrationLinesById[lineId] = inlineNarration;
+                lineMetaById[lineId] = { LineID: lineId, OrderKey: lineKey, BeatID: beatId };
+            }
+        }
+
+        if (beatIdList.length === 0) {
+            const defaultBeatId = 'beat-1';
+            const orderKey = GenerateOrderKeyBetween(null, null);
+            beatsById[defaultBeatId] = {
+                BeatID: defaultBeatId,
+                OrderKey: orderKey,
+                Label: 'Opening Overview',
+                DurationTicks: DEFAULT_SYNTHESIZED_BEAT_DURATION_SECONDS * MEDIA_TICKS_PER_SECOND,
+                Purpose: title,
+            };
+            beatIdList.push(defaultBeatId);
+            totalDurationTicks = DEFAULT_SYNTHESIZED_BEAT_DURATION_SECONDS * MEDIA_TICKS_PER_SECOND;
+        }
+
+        for (let i = 0; i < rawLines.length; i++) {
+            const rawLine = rawLines[i];
+            if (!rawLine || typeof rawLine !== 'object' || Array.isArray(rawLine)) continue;
+            const rec = rawLine as JsonRecord;
+            const text = this.readStringField(rec, 'text', 'Text');
+            if (!text) continue;
+            const requestedBeatId = this.readStringField(rec, 'beatId', 'BeatID', 'beatKey', 'BeatKey');
+            const beatId = requestedBeatId && beatsById[requestedBeatId] ? requestedBeatId : beatIdList[0];
+            const lineId = this.readStringField(rec, 'lineId', 'LineID') || `line-${Object.keys(lineMetaById).length + 1}`;
+            const lineKey = GenerateOrderKeyBetween(prevLineKey, null);
+            prevLineKey = lineKey;
+            narrationLinesById[lineId] = text;
+            lineMetaById[lineId] = { LineID: lineId, OrderKey: lineKey, BeatID: beatId };
+        }
+
+        if (targetKind === 'video') {
+            const brief: VideoProductionBrief = {
+                OneSentence:
+                    this.readStringField(briefObj, 'oneSentence', 'OneSentence', 'objective', 'Objective') ||
+                    fallbackSummary ||
+                    `Synthesized video production for ${title}`,
+                Audience:
+                    this.readStringField(briefObj, 'audience', 'Audience') || 'Executive stakeholders',
+                Purpose:
+                    this.readStringField(briefObj, 'purpose', 'Purpose') || 'Communicate key insights clearly',
+                TargetDurationTicks: totalDurationTicks,
+                Formats: ['16:9'],
+            };
+            const videoSpec: VideoMediaProjectSpec = CreateVideoMediaProjectSpec(projectId, title, brief);
+            videoSpec.SourcesById = verifiedSources;
+            videoSpec.Video.BeatsById = beatsById;
+            videoSpec.Video.NarrationLinesById = narrationLinesById;
+            videoSpec.Video.LineMetaById = lineMetaById;
+            return videoSpec;
+        }
+
+        const rawStyle = this.readStringField(briefObj, 'formatStyle', 'FormatStyle');
+        const formatStyle: AudioProductionBrief['FormatStyle'] =
+            rawStyle === 'briefing' ||
+            rawStyle === 'executive-summary' ||
+            rawStyle === 'podcast' ||
+            rawStyle === 'narration' ||
+            rawStyle === 'custom'
+                ? rawStyle
+                : 'briefing';
+        const audioBrief: AudioProductionBrief = {
+            Title: title,
+            Objective:
+                this.readStringField(briefObj, 'objective', 'Objective') ||
+                fallbackSummary ||
+                `Synthesized audio briefing for ${title}`,
+            Audience: this.readStringField(briefObj, 'audience', 'Audience') || 'Executive stakeholders',
+            FormatStyle: formatStyle,
+        };
+        const audioSpec: AudioMediaProjectSpec = CreateAudioMediaProjectSpec(projectId, title, audioBrief);
+        audioSpec.SourcesById = verifiedSources;
+        audioSpec.Audio.BeatsById = beatsById;
+        audioSpec.Audio.NarrationLinesById = narrationLinesById;
+        audioSpec.Audio.LineMetaById = lineMetaById;
+        return audioSpec;
+    }
+
+    private extractVerifiedMediaSources(
+        parsedObj: JsonRecord | null,
+        allowedSourceIds: ReadonlyArray<string>,
+        warnings: string[],
+    ): Record<string, MediaSourceRef> {
+        const out: Record<string, MediaSourceRef> = {};
+        const allowedSet = new UUIDSet(allowedSourceIds);
+        const requestedIds = this.readArrayField(parsedObj, 'sourceArtifactIds', 'SourceArtifactIds')
+            .filter((x): x is string => typeof x === 'string' && x.trim().length > 0)
+            .map((x) => x.trim());
+        const idsToAttach = requestedIds.length > 0 ? requestedIds : [...allowedSourceIds];
+        let prevKey: string | null = null;
+        for (const id of idsToAttach) {
+            if (!allowedSet.Has(id)) {
+                warnings.push(`Removed unverified media source artifact reference "${id}".`);
+                continue;
+            }
+            const orderKey = GenerateOrderKeyBetween(prevKey, null);
+            prevKey = orderKey;
+            out[id] = {
+                SourceID: id,
+                OrderKey: orderKey,
+                Kind: 'artifact',
+                Label: `Source Artifact ${id.slice(0, 8)}`,
+            };
+        }
+        return out;
+    }
+
+    private sanitizeMediaSourcesById(
+        spec: MediaProjectSpec,
+        allowedSourceIds: ReadonlyArray<string>,
+        warnings: string[],
+    ): void {
+        if (!spec.SourcesById || typeof spec.SourcesById !== 'object') {
+            spec.SourcesById = {};
+            return;
+        }
+        const allowedSet = new UUIDSet(allowedSourceIds);
+        for (const [key, ref] of Object.entries(spec.SourcesById)) {
+            if (!ref || ref.Kind !== 'artifact') continue;
+            const refId = ref.SourceID || key;
+            if (!allowedSet.Has(refId)) {
+                delete spec.SourcesById[key];
+                warnings.push(`Removed unverified media source artifact reference "${refId}".`);
+            }
+        }
+    }
+
+    private buildDeterministicMediaFallback(
+        digests: ReadonlyArray<ArtifactSynthesisSourceDigest>,
+        targetKind: 'image' | 'video' | 'audio',
+        cleanTitle: string,
+        goal: string,
+    ): NormalizedSynthesizedArtifact {
+        const projectId = `media-${targetKind}-${Date.now()}`;
+        const sourcesById: Record<string, MediaSourceRef> = {};
+        let prevSourceKey: string | null = null;
+        for (const d of digests) {
+            const orderKey = GenerateOrderKeyBetween(prevSourceKey, null);
+            prevSourceKey = orderKey;
+            sourcesById[d.ArtifactID] = {
+                SourceID: d.ArtifactID,
+                OrderKey: orderKey,
+                Kind: 'artifact',
+                Label: d.Name,
+            };
+        }
+
+        if (targetKind === 'image') {
+            const highlights = digests
+                .map((d) => `${d.Name}: ${d.SummaryText.replace(/\s+/g, ' ').slice(0, 120)}`)
+                .join(' | ');
+            const spec = CreateImageMediaProjectSpec(projectId, cleanTitle, {
+                Objective: goal.trim() || `Visual synthesis across ${digests.length} source artifact(s)`,
+                Audience: 'Executive stakeholders',
+                Subject: highlights || cleanTitle,
+                StylePreset: 'editorial',
+                AspectRatio: '16:9',
+                OutputFormat: 'png',
+            });
+            spec.SourcesById = sourcesById;
+            spec.Image.IterationsById['iter-1'] = {
+                IterationID: 'iter-1',
+                OrderKey: GenerateOrderKeyBetween(null, null),
+                Prompt: `${cleanTitle}: ${goal.trim() || highlights || 'Editorial executive visual'}`,
+                EditMode: 'generate',
+                CreatedAt: spec.CreatedAt ?? new Date().toISOString(),
+            };
+            return {
+                TargetKind: 'image',
+                ArtifactTypeName: SYNTHESIS_TARGET_TYPE_NAME_MAP.image,
+                Title: cleanTitle,
+                Description: `Synthesized Image Production from ${digests.length} artifact(s)`,
+                Content: JSON.stringify(spec, null, 2),
+                LinkedChartCount: 0,
+                Warnings: [],
+            };
+        }
+
+        const beatsById: Record<string, MediaBeatSpec> = {};
+        const narrationLinesById: Record<string, string> = {};
+        const lineMetaById: Record<string, MediaNarrationLineMeta> = {};
+        let prevBeatKey: string | null = null;
+        let prevLineKey: string | null = null;
+        let totalTicks = 0;
+        const maxTicks =
+            targetKind === 'audio'
+                ? MEDIA_DEFAULT_AUDIO_MAX_DURATION_SECONDS * MEDIA_TICKS_PER_SECOND
+                : Number.MAX_SAFE_INTEGER;
+
+        const items = digests.length > 0 ? digests : [{ ArtifactID: 'overview', Name: cleanTitle, ArtifactType: 'Summary', SummaryText: goal.trim() || cleanTitle, Sections: [], EmbeddedCharts: [], CharCount: 0 }];
+        for (let i = 0; i < items.length; i++) {
+            const d = items[i];
+            const durationTicks = DEFAULT_SYNTHESIZED_BEAT_DURATION_SECONDS * MEDIA_TICKS_PER_SECOND;
+            if (targetKind === 'audio' && totalTicks + durationTicks > maxTicks) {
+                break;
+            }
+            const beatId = `beat-${i + 1}`;
+            const beatKey = GenerateOrderKeyBetween(prevBeatKey, null);
+            prevBeatKey = beatKey;
+            const summaryLine = d.SummaryText.replace(/\s+/g, ' ').trim().slice(0, 260) || d.Name;
+            beatsById[beatId] = {
+                BeatID: beatId,
+                OrderKey: beatKey,
+                Label: d.Name,
+                DurationTicks: durationTicks,
+                Purpose: `Synthesize highlights from ${d.Name}`,
+                OnScreenText: [d.Name],
+            };
+            const lineId = `line-${i + 1}`;
+            const lineKey = GenerateOrderKeyBetween(prevLineKey, null);
+            prevLineKey = lineKey;
+            narrationLinesById[lineId] = `${d.Name}. ${summaryLine}`;
+            lineMetaById[lineId] = {
+                LineID: lineId,
+                OrderKey: lineKey,
+                BeatID: beatId,
+            };
+            totalTicks += durationTicks;
+        }
+
+        if (targetKind === 'video') {
+            const spec = CreateVideoMediaProjectSpec(projectId, cleanTitle, {
+                OneSentence: goal.trim() || `Executive video summary across ${digests.length} source artifact(s)`,
+                Audience: 'Executive stakeholders',
+                Purpose: goal.trim() || 'Present synthesized highlights clearly',
+                TargetDurationTicks: totalTicks,
+                Formats: ['16:9'],
+            });
+            spec.SourcesById = sourcesById;
+            spec.Video.BeatsById = beatsById;
+            spec.Video.NarrationLinesById = narrationLinesById;
+            spec.Video.LineMetaById = lineMetaById;
+            return {
+                TargetKind: 'video',
+                ArtifactTypeName: SYNTHESIS_TARGET_TYPE_NAME_MAP.video,
+                Title: cleanTitle,
+                Description: `Synthesized Video Production from ${digests.length} artifact(s)`,
+                Content: JSON.stringify(spec, null, 2),
+                LinkedChartCount: 0,
+                Warnings: [],
+            };
+        }
+
+        const spec = CreateAudioMediaProjectSpec(projectId, cleanTitle, {
+            Title: cleanTitle,
+            Objective: goal.trim() || `Audio briefing synthesizing ${digests.length} source artifact(s)`,
+            Audience: 'Executive stakeholders',
+            FormatStyle: 'briefing',
+        });
+        spec.SourcesById = sourcesById;
+        spec.Audio.BeatsById = beatsById;
+        spec.Audio.NarrationLinesById = narrationLinesById;
+        spec.Audio.LineMetaById = lineMetaById;
+        return {
+            TargetKind: 'audio',
+            ArtifactTypeName: SYNTHESIS_TARGET_TYPE_NAME_MAP.audio,
+            Title: cleanTitle,
+            Description: `Synthesized Audio Production from ${digests.length} artifact(s)`,
+            Content: JSON.stringify(spec, null, 2),
+            LinkedChartCount: 0,
+            Warnings: [],
+        };
+    }
+
+    private readObjectField(obj: JsonRecord | null, ...keys: string[]): JsonRecord | null {
+        if (!obj) return null;
+        for (const key of keys) {
+            const val = obj[key];
+            if (val && typeof val === 'object' && !Array.isArray(val)) {
+                return val as JsonRecord;
+            }
+        }
+        return null;
     }
 
     private readStringField(

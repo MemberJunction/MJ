@@ -26,6 +26,18 @@ Do not emit live chart or range links.{% endif %}{% elif targetKind == 'spreadsh
 Use unique worksheet names up to 31 characters. A cell may be a scalar, null, or an object such as {"Value":42,"Style":{"Bold":true,"FormatType":"number"}} or {"Formula":"=SUM(B2:B10)"}. A worksheet may instead provide a Cells object keyed by A1 address. Reference only existing worksheets, ranges and supported formulas. Never generate MJ.* formulas, LiveTables, EmbeddedArtifacts, cached values or unsupported chart types. Use local A1 chart ranges containing real numeric data. Use pie only for nonnegative parts of a whole.
 
 Optional worksheet fields include FrozenRows, FrozenColumns, MergeRanges (A1 ranges), ColumnWidths (by column letter), RowHeights (by row number), ConditionalFormats (RuleID, Range, Operator, Value1, HighlightTone), ValidationRules (RuleID, Range, RuleType) and NamedRanges (Name, Range). Use only gt, lt, eq, between or contains for conditions, success, warning, danger or info for highlights, and list, numberRange or notEmpty for validation. Supply AllowedValues for lists or MinValue and MaxValue for bounds.
+{% elif targetKind == 'image' %}Return an Image Production brief with this JSON shape.
+{"title": string, "description": string, "brief": {"objective": string, "audience": string, "subject": string, "stylePreset": "photorealistic"|"editorial"|"illustration"|"isometric"|"product-hero"|"diagram-visual"|"custom", "aspectRatio": "16:9"|"1:1"|"4:5"|"9:16"|"3:2"|"21:9", "outputFormat": "png"|"webp"|"svg", "negativePrompt"?: string}, "initialPrompt": string, "sourceArtifactIds": string[]}
+
+Keep the prompt specific, visual, and faithful to verified metrics and subjects from the source digests. Never emit inline base64 data URIs or raw HTML. Include only verified source ArtifactIDs.
+{% elif targetKind == 'video' %}Return a Video Production storyboard with this JSON shape.
+{"title": string, "description": string, "brief": {"oneSentence": string, "audience": string, "purpose": string}, "beats": [{"beatId": string, "label": string, "durationSeconds": number, "purpose": string, "onScreenText": string[]}], "narrationLines": [{"lineId": string, "beatId": string, "text": string}], "sourceArtifactIds": string[]}
+
+Design a tight narrative arc with short, punchy beats and clear spoken narration grounded in verified source evidence. Never emit inline base64 data URIs or raw HTML. Include only verified source ArtifactIDs.
+{% elif targetKind == 'audio' %}Return an Audio Production briefing with this JSON shape.
+{"title": string, "description": string, "brief": {"objective": string, "audience": string, "formatStyle": "briefing"|"executive-summary"|"podcast"|"narration"|"custom"}, "beats": [{"beatId": string, "label": string, "durationSeconds": number, "purpose": string}], "narrationLines": [{"lineId": string, "beatId": string, "text": string}], "sourceArtifactIds": string[]}
+
+Keep total duration at or below 900 seconds (15 minutes). Write natural, spoken-word prose suitable for neural text-to-speech with clear chapter pacing and exact verified metrics. Never emit inline base64 data URIs or raw HTML. Include only verified source ArtifactIDs.
 {% else %}Return a document with this JSON shape.
 {"title": string, "description": string, "markdown": string}
 Begin the markdown with optional YAML frontmatter such as "---\ndesignPreset: executive-memo\n---\n" before the title. Choose modern-clean, executive-memo, technical-spec, client-proposal or editorial. Use one # Title, ## section headings, concise insights and summary tables. Only embed authorized Artifact references in Live mode. Never supply frozen snapshots.{% if hasLiveCharts %}

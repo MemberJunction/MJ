@@ -8,10 +8,12 @@ import {
   ArtifactSynthesisEngine,
   ArtifactSynthesisSourceDigest,
   ArtifactSynthesisSourceInput,
+  ArtifactSynthesisTargetKind,
   BuildArtifactVersionConfigurationWithPreview,
   MJArtifactVersionEntity,
   MJFileEntity,
   SpreadsheetEngine,
+  SYNTHESIS_TARGET_TYPE_NAME_MAP,
   XlsxOpenXmlAdapter,
 } from '@memberjunction/core-entities';
 import { FileStorageEngine } from '@memberjunction/storage';
@@ -3283,13 +3285,22 @@ export class ArtifactToolManager {
     startedAt: number,
   ): Promise<StoredToolResult> {
     const input = call.input ?? {};
-    const targetKind = ArtifactSynthesisEngine.Instance.NormalizeTargetKind(
-      typeof input['targetKind'] === 'string' ? input['targetKind'] : 'presentation',
-    );
+    let targetKind: ArtifactSynthesisTargetKind;
+    try {
+      targetKind = ArtifactSynthesisEngine.Instance.NormalizeTargetKind(
+        typeof input['targetKind'] === 'string' ? input['targetKind'] : 'presentation',
+      );
+    } catch (err) {
+      return this.recordToolResult(call, startedAt, {
+        success: false,
+        data: null,
+        errorMessage: err instanceof Error ? err.message : 'Unsupported targetKind for synthesis.',
+      });
+    }
     const title =
       typeof input['title'] === 'string' && input['title'].trim()
         ? input['title'].trim()
-        : `Synthesized ${targetKind === 'presentation' ? 'Presentation' : targetKind === 'spreadsheet' ? 'Spreadsheet' : 'Document'}`;
+        : `Synthesized ${SYNTHESIS_TARGET_TYPE_NAME_MAP[targetKind]}`;
     const goal = typeof input['goal'] === 'string' ? input['goal'].trim() : '';
     const customDescription =
       typeof input['description'] === 'string' && input['description'].trim()

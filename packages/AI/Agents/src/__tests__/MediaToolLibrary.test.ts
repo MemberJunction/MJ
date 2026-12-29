@@ -1,0 +1,359 @@
+import { readFileSync } from 'node:fs';
+import { resolve } from 'node:path';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import type { IMetadataProvider, UserInfo } from '@memberjunction/core';
+import { ArtifactMetadataEngine, MJArtifactTypeEntity } from '@memberjunction/core-entities';
+import type { ArtifactToolExecutionContext } from '@memberjunction/ai-core-plus';
+import {
+    CreateAudioMediaProjectSpec,
+    CreateImageMediaProjectSpec,
+    CreateVideoMediaProjectSpec,
+    ValidateMediaProjectSpec,
+    type MediaBrandKitCandidate,
+    type MediaProjectSpec,
+} from '@memberjunction/artifacts-core';
+import {
+    LoadMediaToolLibrary,
+    MediaToolLibrary,
+    RegisterMediaToolRuntimeHost,
+    type IMediaToolRuntimeHost,
+} from '../artifact-tools/MediaToolLibrary';
+import { GovernedArtifactService } from '../GovernedArtifactService';
+import {
+    ExtractAgentTargetLocation,
+    FormatAgentActionSummary,
+    MUTATING_ARTIFACT_TOOL_NAMES,
+    ResolvePresenceDomain,
+} from '../artifact-presence-locator';
+import {
+    ARTIFACT_WORKSPACE_MEDIA_TYPE_NAMES,
+    IsArtifactWorkspaceSupportedType,
+    ResolveArtifactWorkspaceDefaultDriverClass,
+    ResolveArtifactWorkspaceDomain,
+} from '../realtime/artifact-workspace-channel-server';
+
+LoadMediaToolLibrary();
+
+const ARTIFACT_ID = '11111111-1111-4111-8111-111111111111';
+const KIT_A_ID = '22222222-2222-4222-8222-222222222222';
+const KIT_B_ID = '33333333-3333-4333-8333-333333333333';
+
+function makeContext(overrides: Partial<ArtifactToolExecutionContext> = {}): ArtifactToolExecutionContext {
+    return {
+        artifactId: ARTIFACT_ID,
+        contextUser: { ID: '44444444-4444-4444-8444-444444444444', Name: 'Producer' } as UserInfo,
+        provider: {} as IMetadataProvider,
+        isEditor: true,
+        ...overrides,
+    };
+}
+
+function makeBrandKit(id: string, name: string): MediaBrandKitCandidate {
+    return {
+        BrandKit: { ID: id, Name: name, IsDefault: false },
+    };
+}
+
+describe('MediaToolLibrary, inheritance override, realtime workspace & AI Skill', () => {
+    afterEach(() => {
+        RegisterMediaToolRuntimeHost(null);
+        vi.restoreAllMocks();
+    });
+
+    it('cleanly overrides inherited JSONToolLibrary in GovernedArtifactService for all Media artifact types', () => {
+        const jsonType = {
+            ID: '10000000-0000-4000-8000-000000000001',
+            Name: 'JSON',
+            ParentID: null,
+            ToolLibraryClass: 'JSONToolLibrary',
+        } as unknown as MJArtifactTypeEntity;
+        const mediaType = {
+            ID: '10000000-0000-4000-8000-000000000002',
+            Name: 'Media',
+            ParentID: jsonType.ID,
+            ToolLibraryClass: 'MediaToolLibrary',
+        } as unknown as MJArtifactTypeEntity;
+        const imageType = {
+            ID: '10000000-0000-4000-8000-000000000003',
+            Name: 'Image Production',
+            ParentID: mediaType.ID,
+            ToolLibraryClass: 'MediaToolLibrary',
+        } as unknown as MJArtifactTypeEntity;
+        const videoType = {
+            ID: '10000000-0000-4000-8000-000000000004',
+            Name: 'Video Production',
+            ParentID: mediaType.ID,
+            ToolLibraryClass: 'MediaToolLibrary',
+        } as unknown as MJArtifactTypeEntity;
+        const audioType = {
+            ID: '10000000-0000-4000-8000-000000000005',
+            Name: 'Audio Production',
+            ParentID: mediaType.ID,
+            ToolLibraryClass: 'MediaToolLibrary',
+        } as unknown as MJArtifactTypeEntity;
+
+        const allTypes = [jsonType, mediaType, imageType, videoType, audioType];
+        vi.spyOn(ArtifactMetadataEngine.Instance, 'ArtifactTypes', 'get').mockReturnValue(allTypes);
+        vi.spyOn(ArtifactMetadataEngine.Instance, 'FindArtifactType').mockImplementation((name: string) =>
+            allTypes.find((t) => t.Name.toLowerCase() === name.trim().toLowerCase()),
+        );
+
+        for (const typeName of ARTIFACT_WORKSPACE_MEDIA_TYPE_NAMES) {
+            const resolved = GovernedArtifactService.Instance.ResolveLibrary(typeName);
+            const toolNames = resolved.GetToolList().map((t) => t.name);
+            expect(toolNames).toContain('get_media_project');
+            expect(toolNames).toContain('set_brief');
+            expect(toolNames).toContain('upsert_beat');
+            expect(toolNames).toContain('update_beat_slots');
+            expect(toolNames).toContain('set_narration_line');
+            expect(toolNames).toContain('propose_image_iteration');
+            expect(toolNames).toContain('select_image_variant');
+            expect(toolNames).toContain('set_brand_kit');
+            expect(toolNames).toContain('add_region_annotation');
+            expect(toolNames).toContain('request_rendition');
+            expect(toolNames).toContain('validate_media_project');
+            // Inherited JSONToolLibrary tools MUST NOT leak onto Media artifacts
+            expect(toolNames).not.toContain('json_path');
+            expect(toolNames).not.toContain('json_keys');
+        }
+    });
+
+    it('supports Video & Audio timeline, slotted beat edits, and narration tools with 0 paid runtime host invocations', async () => {
+        const lib = new MediaToolLibrary();
+        const requestRenditionSpy = vi.fn();
+        RegisterMediaToolRuntimeHost({ RequestRendition: requestRenditionSpy });
+
+        const videoSpec = CreateVideoMediaProjectSpec('vid-1', 'Q4 Launch Film', {
+            OneSentence: 'Launch film for Q4',
+            Audience: 'Customers',
+            Purpose: 'Announce features',
+            TargetDurationTicks: 10000,
+            Formats: ['16:9'],
+        });
+        videoSpec.Video.SlottedModulesById = {
+            'mod-kpi': {
+                ModuleID: 'mod-kpi',
+                BeatKey: 'beat-1',
+                Name: 'KPI Highlight',
+                RuntimeHook: 'MJVideo.OnFrame',
+                TemplateKind: 'kpi-chart',
+                SlotSchema: [
+                    { Key: 'headline', Label: 'Headline', Type: 'text', Required: true },
+                    { Key: 'kpiValue', Label: 'KPI Value', Type: 'text', Required: true },
+                ],
+                SlotValues: { headline: 'ARR', kpiValue: '$10M' },
+            },
+        };
+
+        let content = JSON.stringify(videoSpec);
+        const ctx = makeContext();
+
+        const readRes = await lib.InvokeTool('get_media_project', {}, content, ctx);
+        expect(readRes.success).toBe(true);
+
+        const briefRes = await lib.InvokeTool(
+            'set_brief',
+            { title: 'Q4 Launch Film Final', brief: { Audience: 'Enterprise CTOs' } },
+            content,
+            ctx,
+        );
+        expect(briefRes.success).toBe(true);
+        content = String((briefRes.data as { updatedContent: string }).updatedContent);
+
+        const beatRes = await lib.InvokeTool(
+            'upsert_beat',
+            { beatId: 'beat-1', label: 'ARR Milestone', durationTicks: 5000, slotModuleId: 'mod-kpi' },
+            content,
+            ctx,
+        );
+        expect(beatRes.success).toBe(true);
+        content = String((beatRes.data as { updatedContent: string }).updatedContent);
+
+        const slotRes = await lib.InvokeTool(
+            'update_beat_slots',
+            { beatId: 'beat-1', slotValues: { kpiValue: '$12.4M' } },
+            content,
+            ctx,
+        );
+        expect(slotRes.success).toBe(true);
+        expect((slotRes.data as { requiresLlmRecompose: boolean }).requiresLlmRecompose).toBe(false);
+        content = String((slotRes.data as { updatedContent: string }).updatedContent);
+
+        const lineRes = await lib.InvokeTool(
+            'set_narration_line',
+            { lineId: 'line-1', beatId: 'beat-1', text: 'Annual recurring revenue reached twelve point four million.' },
+            content,
+            ctx,
+        );
+        expect(lineRes.success).toBe(true);
+        expect((lineRes.data as { ttsInvoked: boolean }).ttsInvoked).toBe(false);
+        content = String((lineRes.data as { updatedContent: string }).updatedContent);
+
+        const valRes = await lib.InvokeTool('validate_media_project', {}, content, ctx);
+        expect(valRes.success).toBe(true);
+        expect((valRes.data as { valid: boolean }).valid).toBe(true);
+
+        const parsed = JSON.parse(content) as Extract<MediaProjectSpec, { MediaKind: 'video' }>;
+        expect(parsed.Title).toBe('Q4 Launch Film Final');
+        expect(parsed.Video.SlottedModulesById?.['mod-kpi'].SlotValues.kpiValue).toBe('$12.4M');
+        expect(parsed.Video.NarrationLinesById['line-1']).toContain('twelve point four million');
+
+        // Passive reads and all spec edits MUST NEVER trigger paid rendering/TTS/image-gen
+        expect(requestRenditionSpy).not.toHaveBeenCalled();
+    });
+
+    it('supports Image iteration proposals, variant selection, region annotations, Brand Kit policy gate, and explicit request_rendition', async () => {
+        const lib = new MediaToolLibrary();
+        const requestRenditionSpy = vi.fn().mockResolvedValue({
+            Queued: true,
+            RenditionID: 'rend-1',
+            Status: 'Queued',
+            RecipeKey: 'image-16x9-png-generate',
+            Message: 'Queued image rendition.',
+        });
+        const resolveBrandKitsSpy = vi.fn().mockResolvedValue([
+            makeBrandKit(KIT_A_ID, 'Brand A'),
+            makeBrandKit(KIT_B_ID, 'Brand B'),
+        ]);
+        const host: IMediaToolRuntimeHost = {
+            RequestRendition: requestRenditionSpy,
+            ResolveBrandKits: resolveBrandKitsSpy,
+        };
+        RegisterMediaToolRuntimeHost(host);
+
+        const imgSpec = CreateImageMediaProjectSpec('img-1', 'Hero Shot', {
+            Objective: 'Launch graphic',
+            Audience: 'Buyers',
+            Subject: 'Analytics canvas',
+            StylePreset: 'product-hero',
+            AspectRatio: '16:9',
+            OutputFormat: 'png',
+        });
+        imgSpec.Image.VariantsById['var-1'] = {
+            VariantID: 'var-1',
+            IterationID: 'iter-0',
+            FileID: '55555555-5555-4555-8555-555555555555',
+            Width: 1536,
+            Height: 864,
+            Format: 'png',
+            IsSelected: false,
+            IsPublished: false,
+        };
+
+        let content = JSON.stringify(imgSpec);
+        const ctx = makeContext();
+
+        // Propose iteration (0 spend)
+        const propRes = await lib.InvokeTool(
+            'propose_image_iteration',
+            { iterationId: 'iter-1', prompt: 'Clean isometric studio graphic', editMode: 'generate' },
+            content,
+            ctx,
+        );
+        expect(propRes.success).toBe(true);
+        expect((propRes.data as { imageGenerationInvoked: boolean }).imageGenerationInvoked).toBe(false);
+        content = String((propRes.data as { updatedContent: string }).updatedContent);
+
+        // Select variant + add normalized [0..1] annotation (0 spend)
+        const selRes = await lib.InvokeTool(
+            'select_image_variant',
+            { variantId: 'var-1', label: 'Top Pick', reviewNotes: 'Crisp typography' },
+            content,
+            ctx,
+        );
+        expect(selRes.success).toBe(true);
+        content = String((selRes.data as { updatedContent: string }).updatedContent);
+
+        const annRes = await lib.InvokeTool(
+            'add_region_annotation',
+            { variantId: 'var-1', x: 0.2, y: 0.3, width: 0.25, height: 0.15, label: 'Logo Zone', note: 'Add spacing' },
+            content,
+            ctx,
+        );
+        expect(annRes.success).toBe(true);
+        content = String((annRes.data as { updatedContent: string }).updatedContent);
+        expect(requestRenditionSpy).not.toHaveBeenCalled();
+
+        // Request rendition with >1 active Brand Kits and none pinned => structured BrandKitSelectionRequired, 0 spend!
+        const blockedRes = await lib.InvokeTool(
+            'request_rendition',
+            { recipeKey: 'image-16x9-png-generate', iterationId: 'iter-1' },
+            content,
+            ctx,
+        );
+        expect(blockedRes.success).toBe(true);
+        expect((blockedRes.data as { BrandKitSelectionRequired: boolean }).BrandKitSelectionRequired).toBe(true);
+        expect(requestRenditionSpy).not.toHaveBeenCalled();
+
+        // Pin Brand Kit A, then request_rendition proceeds to runtime host
+        const kitRes = await lib.InvokeTool('set_brand_kit', { brandKitId: KIT_A_ID }, content, ctx);
+        expect(kitRes.success).toBe(true);
+        content = String((kitRes.data as { updatedContent: string }).updatedContent);
+
+        const okRes = await lib.InvokeTool(
+            'request_rendition',
+            { recipeKey: 'image-16x9-png-generate', iterationId: 'iter-1' },
+            content,
+            ctx,
+        );
+        expect(okRes.success).toBe(true);
+        expect(requestRenditionSpy).toHaveBeenCalledOnce();
+        expect(ValidateMediaProjectSpec(JSON.parse(content) as MediaProjectSpec).Valid).toBe(true);
+    });
+
+    it('rejects mutating tools and request_rendition when caller lacks edit access', async () => {
+        const lib = new MediaToolLibrary();
+        const audioSpec = CreateAudioMediaProjectSpec('aud-1', 'Exec Briefing', {
+            Objective: 'Daily update',
+            Audience: 'Execs',
+        });
+        const content = JSON.stringify(audioSpec);
+        const viewerCtx = makeContext({ isEditor: false });
+
+        expect((await lib.InvokeTool('get_media_project', {}, content, viewerCtx)).success).toBe(true);
+        expect((await lib.InvokeTool('validate_media_project', {}, content, viewerCtx)).success).toBe(true);
+        expect((await lib.InvokeTool('set_brief', { title: 'Blocked' }, content, viewerCtx)).success).toBe(false);
+        expect((await lib.InvokeTool('request_rendition', {}, content, viewerCtx)).success).toBe(false);
+    });
+
+    it('recognizes all Media artifact types in realtime ArtifactWorkspace and presence locator', () => {
+        for (const typeName of ['Media', 'Image Production', 'Video Production', 'Audio Production']) {
+            expect(IsArtifactWorkspaceSupportedType(typeName)).toBe(true);
+            expect(ResolveArtifactWorkspaceDomain(typeName)).toBe('media');
+            expect(ResolvePresenceDomain(typeName)).toBe('media');
+        }
+        expect(ResolveArtifactWorkspaceDefaultDriverClass('Video Production')).toBe('VideoProductionViewerPlugin');
+        expect(ResolveArtifactWorkspaceDefaultDriverClass('Image Production')).toBe('MediaStudioViewerPlugin');
+        expect(ResolveArtifactWorkspaceDefaultDriverClass('Audio Production')).toBe('MediaStudioViewerPlugin');
+
+        expect(MUTATING_ARTIFACT_TOOL_NAMES.has('update_beat_slots')).toBe(true);
+        expect(MUTATING_ARTIFACT_TOOL_NAMES.has('set_narration_line')).toBe(true);
+        expect(MUTATING_ARTIFACT_TOOL_NAMES.has('get_media_project')).toBe(false);
+        const loc = ExtractAgentTargetLocation('update_beat_slots', { beatId: 'beat-2' }, undefined, 'Video Production');
+        expect(loc).toMatchObject({ Domain: 'media', BeatID: 'beat-2' });
+        expect(FormatAgentActionSummary('update_beat_slots', { beatId: 'beat-2' }, loc)).toContain('beat-2');
+    });
+
+    it('ships declarative Media Producer AI Skill metadata with UUID primaryKey, no sync block, and valid template', () => {
+        const skillPath = resolve(__dirname, '../../../../../metadata/ai-skills/.media-producer-skill.json');
+        const records = JSON.parse(readFileSync(skillPath, 'utf8')) as Array<{
+            fields: Record<string, unknown>;
+            primaryKey: { ID: string };
+            sync?: unknown;
+        }>;
+        expect(records).toHaveLength(1);
+        expect(records[0].fields['Name']).toBe('Media Producer');
+        expect(records[0].fields['Status']).toBe('Active');
+        expect(records[0].fields['Instructions']).toBe('@file:templates/media-producer.skill.md');
+        expect(records[0].primaryKey.ID).toMatch(/^[0-9A-F]{8}-[0-9A-F]{4}-[0-9A-F]{4}-[0-9A-F]{4}-[0-9A-F]{12}$/);
+        expect(records[0].sync).toBeUndefined();
+
+        const templatePath = resolve(__dirname, '../../../../../metadata/ai-skills/templates/media-producer.skill.md');
+        const templateText = readFileSync(templatePath, 'utf8');
+        expect(templateText).toContain('MediaToolLibrary');
+        expect(templateText).toContain('ImageProductionEngine');
+        expect(templateText).toContain('AudioBriefingRenderer');
+        expect(templateText).toContain('CompileScene');
+        expect(templateText).toContain('Brand Kit');
+    });
+});

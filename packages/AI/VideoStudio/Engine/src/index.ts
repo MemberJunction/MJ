@@ -146,12 +146,14 @@ export {
 } from './agents/video-studio-agent-base.js';
 
 export {
+    ApplySlottedBeatEditsWithoutLlm,
     FormatLintIssue,
     LoadVideoStudioMotionEngineerAgent,
     MAX_LINT_ATTEMPTS,
     MOTION_ENGINEER_LINT_FIX_PROMPT_NAME,
     VideoStudioMotionEngineerAgent,
     type MotionEngineerLintFixOutput,
+    type SlottedBeatEditWithoutLlmResult,
 } from './agents/motion-engineer-agent.js';
 
 export {
@@ -201,6 +203,7 @@ export {
 export * from './generation/generation-policy.js';
 export * from './generation/generation-screen.js';
 export * from './generation/generate-assets.js';
+export * from './image/image-production-engine.js';
 
 export {
     DEFAULT_SETUP_HEALTH_RENDER_TIMEOUT_MS,
