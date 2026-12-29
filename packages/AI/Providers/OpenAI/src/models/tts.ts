@@ -135,10 +135,14 @@ export class OpenAIAudioGenerator extends BaseAudioGenerator {
     public async CreateSpeech(params: TextToSpeechParams): Promise<SpeechResult> {
         const speechResult = new SpeechResult();
         try {
+            const requestedSpeed = params.voice_settings?.speed;
             const audio = await this._openAI.audio.speech.create({
                 model: params.model_id || (await this.GetModels())[0].id,
                 voice: params.voice || (await this.GetVoices())[0].id,
                 input: params.text,
+                ...(typeof requestedSpeed === 'number' && Number.isFinite(requestedSpeed) && requestedSpeed > 0
+                    ? { speed: requestedSpeed }
+                    : {}),
                 instructions: params.instructions || "Speak in a cheerful and positive tone"
             }, { signal: params.CancellationToken });
 

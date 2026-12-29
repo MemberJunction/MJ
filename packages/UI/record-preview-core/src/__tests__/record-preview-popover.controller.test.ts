@@ -46,6 +46,31 @@ describe('MJRecordPreviewPopoverController', () => {
         vi.unstubAllGlobals();
     });
 
+    it('renders verified context as text and preserves primary-first keyboard order on updates', () => {
+        update({
+            Summary: { ...summary, BadgeLabel: 'Dropbox File', BadgeTone: 'document', SubtitlePath: '/Exports/2026' },
+            VerificationLabel: 'AI Matched · 94%', VerificationState: 'suggested',
+            RationaleSourceLabel: 'Gemini Decision 2', RationaleText: '<img src=x> cited in the message',
+            PrimaryActionFirst: true, FooterActions: [
+                { ID: 'dismiss', Variant: 'ghost', Label: 'Dismiss', OnClick: vi.fn() },
+                { ID: 'open', Label: 'Open', OnClick: vi.fn() },
+                { ID: 'confirm', Variant: 'primary', Label: 'Confirm', OnClick: vi.fn() },
+            ],
+        });
+        expect(get('popover').style.width).toBe('454px');
+        expect(get('badge').textContent).toBe('Dropbox File');
+        expect(get('verification').textContent).toBe('AI Matched · 94%');
+        expect(get('source').textContent).toBe('Gemini Decision 2');
+        expect(get('explanation').textContent).toContain('<img src=x>');
+        expect(get('reason').querySelector('img')).toBeNull();
+        expect(get('path').textContent).toBe('/Exports/2026');
+        expect(Array.from(get('footer').children, button => button.textContent)).toEqual(['Confirm', 'Open', 'Dismiss']);
+        update({ VerificationLabel: 'Confirmed', VerificationState: 'confirmed', SubtitlePath: null });
+        expect(get('popover').dataset.verification).toBe('confirmed');
+        expect(get('path')).toBeNull();
+        expect(get('verification').textContent).toBe('Confirmed');
+    });
+
     it('renders the shared dialog, treats values as text and can reposition without replacing the card', () => {
         const card = get('popover');
         expect(card.role).toBe('dialog');

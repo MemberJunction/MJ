@@ -208,7 +208,7 @@ export async function CreateAccountFixture(
 }
 
 /** Adds a permission row to the fixture account (tracked for cleanup). */
-async function addPermission(
+export async function AddStorageFixturePermission(
     ctx: IntegrationCheckContext,
     fixture: AccountFixture,
     row: Pick<MJFileStorageAccountPermissionEntity, 'Type' | 'CanRead' | 'CanWrite'> & { RoleID?: string; UserID?: string }
@@ -286,14 +286,14 @@ async function assertAccountGate(ctx: IntegrationCheckContext, fixture: AccountF
 
     // Restrict to a role the no-grant user lacks: refused for them, while the context user (who holds the role) passes the
     // same gate every account-keyed FileResolver route runs before it loads the account or touches a driver.
-    await addPermission(ctx, fixture, { Type: 'Role', RoleID: roleID, CanRead: true, CanWrite: false });
+    await AddStorageFixturePermission(ctx, fixture, { Type: 'Role', RoleID: roleID, CanRead: true, CanWrite: false });
     await assertRefused(ctx, accountID, noGrant, 'Read', 'no-grant user on a role-restricted account');
     const gate = await refusalOf(() => evaluator.AssertAccountAccess(accountID, ctx.User, 'Read', ctx.Provider));
     AssertEqual(gate, null, 'the context user holds the role, so the gate must let it through');
     await assertRefused(ctx, accountID, ctx.User, 'Write', 'CanWrite=0 must refuse Write even with CanRead');
 
     // Per call, no snapshot: a grant added now is seen by the very next call, and a revocation likewise.
-    const grant = await addPermission(ctx, fixture, { Type: 'User', UserID: noGrant.ID, CanRead: true, CanWrite: false });
+    const grant = await AddStorageFixturePermission(ctx, fixture, { Type: 'User', UserID: noGrant.ID, CanRead: true, CanWrite: false });
     Assert(await evaluator.UserCanAccessAccount(accountID, noGrant, 'Read', ctx.Provider), 'a User grant added mid-check must be seen on the next call');
     Assert((await deleteFixtureRow(grant, 'permission')) === null, 'revoking the mid-check User grant failed');
     fixture.Permissions = fixture.Permissions.filter(p => p !== grant);
@@ -591,7 +591,7 @@ export const StorageChecks: NamedCheck[] = [
                 SkipCheck(`no fixture storage account could be created: ${fixture}`);
             }
             try {
-                await addPermission(ctx, fixture, { Type: 'Role', RoleID: roleID, CanRead: true, CanWrite: true });
+                await AddStorageFixturePermission(ctx, fixture, { Type: 'Role', RoleID: roleID, CanRead: true, CanWrite: true });
                 await engine.Config(true, ctx.User, ctx.Provider);
                 await assertActionGate(fixture, ctx.User, noGrant, { Download: download, List: list });
             } finally {

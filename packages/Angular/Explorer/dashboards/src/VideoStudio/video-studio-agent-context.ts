@@ -125,13 +125,20 @@ export function ResolveVideoStudioItem<T extends NamedVideoStudioItem>(
  * {@link VideoProductionStatus} values from `@memberjunction/video-studio-core`,
  * or `'Unknown'` when the artifact version has no recognized `status` attribute.
  */
-export type ProductionCardStatus = VideoProductionStatus | 'Unknown';
+export type ProductionCardStatus =
+    | VideoProductionStatus
+    | 'Draft'
+    | 'Rendered'
+    | 'Published'
+    | 'Ready'
+    | 'Unknown';
 
 /**
  * Allowed status filter values on the Productions surface (`'all'` means unfiltered).
  */
 export const PRODUCTION_STATUS_FILTERS = [
     'all',
+    'Draft',
     'Briefing',
     'Styled',
     'Storyboarded',
@@ -140,6 +147,9 @@ export const PRODUCTION_STATUS_FILTERS = [
     'Composed',
     'RoughCut',
     'Reviewed',
+    'Rendered',
+    'Ready',
+    'Published',
     'Delivered',
     'Blocked',
     'Unknown',
@@ -148,13 +158,27 @@ export const PRODUCTION_STATUS_FILTERS = [
 export type ProductionStatusFilter = (typeof PRODUCTION_STATUS_FILTERS)[number];
 
 /**
- * Lightweight card model representing one `Video Production` artifact and its
- * latest version's extracted attributes.
+ * Media modality of a production card inside the unified Media / Video Studio surface.
+ */
+export type ProductionMediaKind = 'video' | 'audio' | 'image';
+
+/**
+ * Allowed media kind filter values on the Productions surface (`'all'` means unfiltered).
+ */
+export const PRODUCTION_MEDIA_KIND_FILTERS = ['all', 'video', 'audio', 'image'] as const;
+export type ProductionMediaKindFilter = (typeof PRODUCTION_MEDIA_KIND_FILTERS)[number];
+
+/**
+ * Lightweight card model representing one Media production artifact (`Video Production`,
+ * `Audio Production`, `Image Production`, or parent `Media`) and its latest version's
+ * extracted attributes.
  */
 export interface ProductionCardSnapshot extends NamedVideoStudioItem {
     ID: string;
     Name: string;
     Description: string;
+    MediaKind?: ProductionMediaKind;
+    ArtifactTypeName?: string;
     VersionID: string | null;
     VersionNumber: number;
     PosterFileID: string | null;
@@ -176,6 +200,7 @@ export interface ProductionCardSnapshot extends NamedVideoStudioItem {
  */
 export interface ProductionFilterState {
     SearchQuery: string;
+    MediaKind?: string;
     Archetype: string;
     BrandKitID: string;
     CompanyID: string;
@@ -193,6 +218,7 @@ export function FilterProductionCards<T extends ProductionCardSnapshot>(
     filters: ProductionFilterState,
 ): T[] {
     const query = (filters.SearchQuery ?? '').trim().toLowerCase();
+    const mediaKind = (filters.MediaKind ?? '').trim().toLowerCase();
     const archetype = (filters.Archetype ?? '').trim().toLowerCase();
     const brandKitId = (filters.BrandKitID ?? '').trim().toLowerCase();
     const companyId = (filters.CompanyID ?? '').trim().toLowerCase();
@@ -201,6 +227,7 @@ export function FilterProductionCards<T extends ProductionCardSnapshot>(
     const toTime = ParseFilterDateEnd(filters.ToDate);
 
     return cards.filter((card) => {
+        const cardKind = (card.MediaKind ?? 'video').trim().toLowerCase();
         if (query) {
             const haystack = [
                 card.Name,
@@ -209,10 +236,17 @@ export function FilterProductionCards<T extends ProductionCardSnapshot>(
                 card.BrandKitName ?? '',
                 card.CompanyName ?? '',
                 card.Status,
+                cardKind,
+                card.ArtifactTypeName ?? '',
             ]
                 .join(' ')
                 .toLowerCase();
             if (!haystack.includes(query)) {
+                return false;
+            }
+        }
+        if (mediaKind && mediaKind !== 'all') {
+            if (cardKind !== mediaKind) {
                 return false;
             }
         }
@@ -294,6 +328,7 @@ function ParseFilterDateEnd(dateStr: string): number | null {
  */
 export function CountActiveProductionPopoverFilters(filters: ProductionFilterState): number {
     let count = 0;
+    if (filters.MediaKind && filters.MediaKind !== 'all') count++;
     if (filters.Archetype && filters.Archetype !== 'all') count++;
     if (filters.BrandKitID && filters.BrandKitID !== 'all') count++;
     if (filters.CompanyID && filters.CompanyID !== 'all') count++;
@@ -341,6 +376,7 @@ export function BuildProductionsAgentContext(
         FilteredProductionCount: input.FilteredCards.length,
         SearchQuery: input.Filters.SearchQuery,
         HasSearch: hasSearch,
+        MediaKindFilter: input.Filters.MediaKind || 'all',
         ArchetypeFilter: input.Filters.Archetype || 'all',
         BrandKitFilterId: input.Filters.BrandKitID || 'all',
         BrandKitFilterName: input.BrandKitFilterName,

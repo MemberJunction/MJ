@@ -349,7 +349,7 @@ export interface CooperativePauseState {
 /** Legacy guardrail verdict shape returned by `HasExceededAgentRunGuardrails` and `CheckTreeBudgetLimit`. */
 export interface GuardrailVerdict {
     exceeded: boolean;
-    type?: 'cost' | 'tokens' | 'iterations' | 'time';
+    type?: 'cost' | 'tokens' | 'iterations' | 'time' | 'payload';
     limit?: number;
     current?: number;
     reason?: string;

@@ -10,6 +10,7 @@ import {
     DEFAULT_MUSIC_SWELL_DB,
     DEFAULT_SFX_GAIN_DB,
     FindUnresolvedNarrationCues,
+    WithBeatSlots,
     WithChartKit,
     WithNarrationCues,
     type AudioCue,
@@ -554,11 +555,15 @@ export async function BuildRenderBundle(
 }
 
 /**
- * Stages the composition runtime helpers: `mj/chart-kit.js` and `mj/narration-cues.js` (word timings
- * for `window.mjCue`, with the `<script>` tag added to the entry file).
+ * Stages the composition runtime helpers: `mj/chart-kit.js`, `mj/narration-cues.js` (word timings
+ * for `window.mjCue`), and `mj/beat-slots.js` (frozen per-beat slotted module values for
+ * `MJVideo.OnFrame(t)` with deterministic source hydration).
  */
 function withRuntimeHelpers(spec: VideoGenerationSpec, bundle: RenderProjectBundle): RenderProjectBundle {
-    return WithNarrationCues(WithChartKit(bundle), spec);
+    return WithBeatSlots(
+        WithNarrationCues(WithChartKit(bundle), spec),
+        spec.MediaExtensions?.SlottedModulesById,
+    );
 }
 
 /**

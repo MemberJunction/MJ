@@ -177,6 +177,7 @@ module.exports = {
 - **Custom check bundles:** configure `testing.checkModules` in `mj.config.cjs` or pass `--checks-module <specifier>` on `mj test run` / `mj test suite`.
 - **Custom oracles:** pass `--oracles-module <path>` on `mj test run` / `mj test suite` (`LoadOraclesModule` loads every exported `IOracle` class or instance).
 - **Instrumented cache mode:** set `MJ_INTEGRATION_TEST=1` when running integration suites so `InstallInstrumentedCacheFirst` claims `LocalCacheManager` before provider initialization.
+- **SQL Server request timeout:** set `MJ_TEST_REQUEST_TIMEOUT` to how long one SQL Server statement may run, in milliseconds. The default is `120000`, and `0` means no limit.
 
 ---
 

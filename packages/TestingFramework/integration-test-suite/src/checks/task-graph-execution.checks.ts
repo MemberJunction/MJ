@@ -1496,6 +1496,17 @@ export const TaskGraphExecutionChecks: NamedCheck[] = [
                 .filter((t) => t.ClaimedBy === INSTANCE_TX11 && t.Status === 'In Progress');
             AssertEqual(unfinished.length, 0, 'Stop() returned while still holding a claim on unfinished work');
 
+            // A stop that lands while a claim is being written gives that claim back. Whether the stop
+            // above hit that moment is chance, so the give-back itself is checked here on its own.
+            const last = [...(await loadChildren(ctx, parentID)).values()].find((t) => t.Name === 'DN Three');
+            if (last?.Status !== 'Pending') throw new Error(`DN Three should still be Pending, but is ${last?.Status}`);
+            const claims = new TaskClaimStore(INSTANCE_TX11, 300);
+            Assert(await claims.TryClaim(ctx.Provider, last.ID, ctx.User), 'could not claim DN Three');
+            Assert(await claims.ReleaseUnstartedClaim(ctx.Provider, last.ID, ctx.User), 'the unstarted claim was not released');
+            AssertEqual(await claimsHeldBy(ctx, parentID, INSTANCE_TX11), claimedAtStop, 'the released claim is still held');
+            Assert(await claims.TryClaim(ctx.Provider, last.ID, ctx.User), 'a released task should be claimable again at once');
+            Assert(await claims.ReleaseUnstartedClaim(ctx.Provider, last.ID, ctx.User), 'the second claim was not released');
+
             console.log(`      → stopped cleanly mid-flight: ${framesAtStop} frames, then silence`);
         }
     },

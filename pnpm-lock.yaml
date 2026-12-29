@@ -3863,6 +3863,10 @@ importers:
         version: 5.9.3
 
   packages/AI/VideoStudio/Core:
+    dependencies:
+      '@memberjunction/artifacts-core':
+        specifier: 6.3.0-edge.7
+        version: link:../../../UI/artifacts-core
     devDependencies:
       '@types/node':
         specifier: 24.10.11
@@ -3906,6 +3910,9 @@ importers:
       '@memberjunction/aiengine':
         specifier: 6.3.0-edge.7
         version: link:../../Engine
+      '@memberjunction/artifacts-core':
+        specifier: 6.3.0-edge.7
+        version: link:../../../UI/artifacts-core
       '@memberjunction/core':
         specifier: 6.3.0-edge.7
         version: link:../../../MJCore
@@ -7177,6 +7184,9 @@ importers:
       '@memberjunction/ng-ui-components':
         specifier: 6.3.0-edge.7
         version: link:../ui-components
+      '@memberjunction/public-pages-core':
+        specifier: 6.3.0-edge.7
+        version: link:../../../PublicPagesCore
       '@memberjunction/video-studio-core':
         specifier: 6.3.0-edge.7
         version: link:../../../AI/VideoStudio/Core
@@ -12838,6 +12848,9 @@ importers:
       '@memberjunction/core-entities':
         specifier: 6.3.0-edge.7
         version: link:../../MJCoreEntities
+      '@memberjunction/core-entities-server':
+        specifier: 6.3.0-edge.7
+        version: link:../../MJCoreEntitiesServer
       '@memberjunction/credentials':
         specifier: 6.3.0-edge.7
         version: link:../../Credentials/Engine
@@ -16197,6 +16210,9 @@ importers:
       '@memberjunction/api-keys':
         specifier: 6.3.0-edge.7
         version: link:../APIKeys/Engine
+      '@memberjunction/artifacts-core':
+        specifier: 6.3.0-edge.7
+        version: link:../UI/artifacts-core
       '@memberjunction/auth-providers':
         specifier: 6.3.0-edge.7
         version: link:../AuthProviders
@@ -16323,6 +16339,9 @@ importers:
       '@memberjunction/notifications':
         specifier: 6.3.0-edge.7
         version: link:../Communication/notifications
+      '@memberjunction/pii-protection':
+        specifier: 6.3.0-edge.7
+        version: link:../PIIProtection/Core
       '@memberjunction/postgresql-dataprovider':
         specifier: 6.3.0-edge.7
         version: link:../PostgreSQLDataProvider
@@ -16428,6 +16447,9 @@ importers:
       '@memberjunction/viewing-core':
         specifier: 6.3.0-edge.7
         version: link:../UI/viewing-core
+      '@memberjunction/whiteboard-core':
+        specifier: 6.3.0-edge.7
+        version: link:../UI/whiteboard-core
       '@memberjunction/work-queue-core':
         specifier: 6.3.0-edge.7
         version: link:../WorkQueue/core
@@ -16729,6 +16751,9 @@ importers:
       '@memberjunction/global':
         specifier: 6.3.0-edge.7
         version: link:../MJGlobal
+      '@memberjunction/pii-protection':
+        specifier: 6.3.0-edge.7
+        version: link:../PIIProtection/Core
       '@memberjunction/record-set-processor-base':
         specifier: 6.3.0-edge.7
         version: link:../RecordSetProcessor/base
@@ -19179,6 +19204,9 @@ importers:
       '@memberjunction/ai-reranker':
         specifier: 6.3.0-edge.7
         version: link:../AI/Reranker
+      '@memberjunction/ai-segmentation':
+        specifier: 6.3.0-edge.7
+        version: link:../AI/Segmentation
       '@memberjunction/ai-siliconflow':
         specifier: 6.3.0-edge.7
         version: link:../AI/Providers/SiliconFlow
@@ -19221,6 +19249,9 @@ importers:
       '@memberjunction/content-autotagging':
         specifier: 6.3.0-edge.7
         version: link:../ContentAutotagging
+      '@memberjunction/content-pipeline':
+        specifier: 6.3.0-edge.7
+        version: link:../ContentPipeline/engine
       '@memberjunction/core':
         specifier: 6.3.0-edge.7
         version: link:../MJCore
@@ -19257,6 +19288,9 @@ importers:
       '@memberjunction/health':
         specifier: 6.3.0-edge.7
         version: link:../Health
+      '@memberjunction/inbox-server':
+        specifier: 6.3.0-edge.7
+        version: link:../Communication/inbox-server
       '@memberjunction/integration-engine':
         specifier: 6.3.0-edge.7
         version: link:../Integration/engine
@@ -19948,6 +19982,9 @@ importers:
       '@memberjunction/archiving-engine':
         specifier: 6.3.0-edge.7
         version: link:../../Archiving/Engine
+      '@memberjunction/artifacts-core':
+        specifier: 6.3.0-edge.7
+        version: link:../../UI/artifacts-core
       '@memberjunction/auth-providers':
         specifier: 6.3.0-edge.7
         version: link:../../AuthProviders
@@ -20312,6 +20349,9 @@ importers:
       '@memberjunction/tours-runtime':
         specifier: 6.3.0-edge.7
         version: link:../Runtime
+      uuid:
+        specifier: ^13.0.1
+        version: 13.0.1
     devDependencies:
       typescript:
         specifier: ^5.9.3
@@ -20753,6 +20793,12 @@ importers:
       '@memberjunction/record-preview-core':
         specifier: 6.3.0-edge.7
         version: link:../record-preview-core
+      pdfjs-dist:
+        specifier: ^4.10.38
+        version: 4.10.38
+      xlsx:
+        specifier: file:../../../vendor/xlsx-0.20.3.tgz
+        version: file:vendor/xlsx-0.20.3.tgz
     devDependencies:
       '@types/node':
         specifier: 24.10.11

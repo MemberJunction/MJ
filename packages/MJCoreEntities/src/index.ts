@@ -24,6 +24,10 @@ export * from './custom/ConversationWriteAccess';
 export * from './custom/ConversationForkAccess';
 export * from './custom/AnchoredConversationSecurity';
 export * from './custom/ArtifactPermissionDelegate';
+export * from './custom/ArtifactPublicationPolicy.js';
+export * from './custom/RestrictedRenditionPolicyEvaluator';
+export * from './custom/RestrictedRenditionAudienceLoader';
+export * from './custom/RestrictedRenditionEntitlementGuard';
 // MJ Docs Unification Phase 0 — Slice 3 exports (PromoteNoteToArtifact)
 export * from './custom/PromoteNoteToArtifact';
 // MJ Docs Unification Phase 0 — Slice 4 exports (batch delegate helpers exported from ArtifactPermissionDelegate)
@@ -102,6 +106,7 @@ export * from './custom/operations/EvaluateAuthorizationChecks';
 export * from './custom/operations/SynthesizeArtifactFromSourcesOperation';
 export * from './custom/operations/ArtifactEvaluateAiFormulaOperation';
 export * from './custom/operations/ArtifactGuestShareOperations';
+export * from './custom/operations/PageArtifactHostingOperations';
 export * from './custom/operations/ArtifactComplianceAuditOperation';
 export * from './custom/operations/WorkSurfaceRemoteOperations';
 export * from './custom/operations/OfficeTransferOperations';

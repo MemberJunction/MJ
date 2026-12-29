@@ -947,15 +947,23 @@ describe('Inbox layout preferences', () => {
     const old = NormalizeInboxLayoutPrefs({ navCollapsed: true, navWidth: 222, listWidth: 326, density: 'compact' });
     expect(old).toEqual({
       NavCollapsed: true, NavMode: 'hidden', NavWidth: 222, ListWidth: 326, Density: 'compact',
-      ListCollapsed: false, InspectorCollapsed: false, InspectorWidth: 304, ThreadViewMode: 'classic',
+      ListCollapsed: false, InspectorCollapsed: false, InspectorWidth: 304, PreviewPaneWidth: 480, ThreadViewMode: 'classic',
       HtmlEmailCanvasMode: 'match-theme', RequireExternalConfirmation: false, UndoSendDelaySeconds: 0,
       AutoSyncIntervalSeconds: 90, SyncTagsToSourceDefault: true, WriteCorrelationIdToSourceDefault: true,
-      AutoMarkReadMode: 'on-open', TrustedImageSenders: [],
+      AutoMarkReadMode: 'on-open', AutoMarkReadDelaySeconds: 2, TrustedImageSenders: [],
+      DefaultEmailReplyMode: 'reply', AlwaysShowEmailComposer: false,
+      ReadingPaneWidth: 'full', BumpOnOwnReply: 'chat-only',
     });
-    const next = NormalizeInboxLayoutPrefs({ NavMode: 'slim', NavCollapsed: true, InspectorWidth: 500, ThreadViewMode: 'timeline', RequireExternalConfirmation: true, UndoSendDelaySeconds: 15, AutoSyncIntervalSeconds: 0, SyncTagsToSourceDefault: false, WriteCorrelationIdToSourceDefault: false }, old);
-    expect(next).toMatchObject({ NavMode: 'slim', NavCollapsed: false, InspectorWidth: 420, ThreadViewMode: 'timeline', Density: 'compact', RequireExternalConfirmation: true, UndoSendDelaySeconds: 15, AutoSyncIntervalSeconds: 0, SyncTagsToSourceDefault: false, WriteCorrelationIdToSourceDefault: false });
+    const next = NormalizeInboxLayoutPrefs({ NavMode: 'slim', NavCollapsed: true, InspectorWidth: 500, PreviewPaneWidth: 640, ThreadViewMode: 'timeline', RequireExternalConfirmation: true, UndoSendDelaySeconds: 15, AutoSyncIntervalSeconds: 0, SyncTagsToSourceDefault: false, WriteCorrelationIdToSourceDefault: false, AutoMarkReadDelaySeconds: 5 }, old);
+    expect(next).toMatchObject({ NavMode: 'slim', NavCollapsed: false, InspectorWidth: 420, PreviewPaneWidth: 640, ThreadViewMode: 'timeline', Density: 'compact', RequireExternalConfirmation: true, UndoSendDelaySeconds: 15, AutoSyncIntervalSeconds: 0, SyncTagsToSourceDefault: false, WriteCorrelationIdToSourceDefault: false, AutoMarkReadDelaySeconds: 5 });
     expect(NormalizeInboxLayoutPrefs({ UndoSendDelaySeconds: 999 }).UndoSendDelaySeconds).toBe(120);
     expect(NormalizeInboxLayoutPrefs({ UndoSendDelaySeconds: -5 }).UndoSendDelaySeconds).toBe(0);
+    expect(NormalizeInboxLayoutPrefs({ AutoMarkReadDelaySeconds: 999 }).AutoMarkReadDelaySeconds).toBe(60);
+    expect(NormalizeInboxLayoutPrefs({ AutoMarkReadDelaySeconds: -5 }).AutoMarkReadDelaySeconds).toBe(0);
+    expect(NormalizeInboxLayoutPrefs({ AutoMarkReadDelaySeconds: Number.NaN }).AutoMarkReadDelaySeconds).toBe(2);
+    expect(NormalizeInboxLayoutPrefs({ PreviewPaneWidth: 100 }).PreviewPaneWidth).toBe(320);
+    expect(NormalizeInboxLayoutPrefs({ PreviewPaneWidth: 2000 }).PreviewPaneWidth).toBe(820);
+    expect(NormalizeInboxLayoutPrefs({ PreviewPaneWidth: Number.NaN }).PreviewPaneWidth).toBe(480);
     expect(NormalizeInboxLayoutPrefs({ AutoSyncIntervalSeconds: 0 }).AutoSyncIntervalSeconds).toBe(0);
     expect(NormalizeInboxLayoutPrefs({ InspectorWidth: -1 }).InspectorWidth).toBe(240);
     expect(NormalizeInboxLayoutPrefs({ InspectorWidth: Number.NaN }).InspectorWidth).toBe(304);

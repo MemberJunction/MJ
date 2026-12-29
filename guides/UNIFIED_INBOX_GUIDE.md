@@ -92,6 +92,8 @@ Inbox Core deliberately includes **zero LLM brief generation**. Every time a use
 
 ### What Renders in the Front Door
 
+Deterministic links take precedence in the message body. With AI enabled, a separate resolver can also link exact references to policies, documents and prior issues. See [Inbox semantic mentions](INBOX_SEMANTIC_MENTIONS_GUIDE.md) for the visual grammar and placement rules.
+
 - **1-Line Verified Sender Fact Strip** — Concise verified facts (capped at 3 items, 80 chars each, using an explicit external-safe label allowlist) directly under the sender header; suppressed automatically when the sender is ambiguous or unverified.
 - **Docked Universal Record Cards** — Universal `MJRecordPreviewCardController` cards docked in the Right Rail for every confirmed or matched `MJ: Inbox Entity Links` record on the thread (People, Organizations, Orders, Deals, Contracts, Cases).
 - **Inline Sender Disambiguation** — When `>1` distinct records match a sender (or a shared-role address such as `billing@`), the Front Door displays an inline disambiguation picker backed by `MetadataJSON.senderCandidates`. Confirming a choice persists `State = 'Confirmed'` and saves the resolution to `MJ: User Settings` (`Inbox/ConfirmedSenderResolutions`) so the user answers once.
@@ -167,6 +169,8 @@ Key architectural guarantees in `packages/Communication/inbox-server/src/registr
 
 ### Strict User-Scoped Personal Context Graph
 
+Confirming an inline suggestion approves an outbound relation in the reader’s graph. Dismissing it suppresses the target for that reader’s Inbox. The workspace refreshes Related Context after either write. See [feedback and preview](INBOX_SEMANTIC_MENTIONS_GUIDE.md#human-feedback-and-document-preview).
+
 Unified Inbox projects personal communication relationships into a **user-scoped Personal Context Graph** governed by two hard database and runtime invariants:
 
 1. **Strict User Row-Level Security** (`V202612280600__v6.3.x__Personal_Graph_Strict_User_RLS.sql`) — Personal graph nodes and edges are strictly isolated to their owning `UserID`. No other user (and no unbound agent) can traverse or infer edges from another user's private mailbox.
@@ -198,39 +202,69 @@ See [Extensible Inbox Triage Guide §9](INBOX_EXTENSIBLE_TRIAGE_GUIDE.md#9-agent
 
 ---
 
-## 8. WYSIWYG Rich Composer & Inline Attachment Preview Modal
+## 8. WYSIWYG Rich Composer, Side-by-Side Document Preview & Reading Controls
 
 ### Channel-Native Rich Composer (`@memberjunction/html-editor-core/dom`)
 
 Both the inline Reply composer (`MJInboxComposerController`) and the New Message Compose modal (`MJInboxComposeModalController`) embed MemberJunction's framework-agnostic `MJHtmlEditorController` via `packages/UI/inbox-core/src/dom/inbox-rich-editor.ts`:
 
-- **Toolbar & Shortcuts** — Bold (`Cmd/Ctrl+B`), Italic (`Cmd/Ctrl+I`), Underline (`Cmd/Ctrl+U`), Strikethrough, Inline Code, Bulleted List, Numbered List, Blockquote, Inline Link Popover (`Cmd/Ctrl+K`), Clear Formatting, and `Cmd/Ctrl+Enter` send.
-- **Dual Output & Channel Dispatch** — Emits sanitized `BodyHTML` alongside clean `BodyPlainText`, allowing Outlook, Gmail, Teams, and Slack adapters to transmit rich lists, formatting, and links natively.
+- **Toolbar & Live Inline Markdown Shortcuts** — Bold (`Cmd/Ctrl+B` or `**bold**`), Italic (`Cmd/Ctrl+I` or `*italic*`), Underline (`Cmd/Ctrl+U`), Strikethrough, Inline Code (`` `code` `` → `<code>`), Fenced Code Blocks (```` ```code``` ```` → `<pre><code>`), Bulleted List, Numbered List, Blockquote, Inline Link Popover (`Cmd/Ctrl+K`), Clear Formatting, and `Cmd/Ctrl+Enter` send.
+- **Dual Output & Outbound HTML Normalization** — Emits sanitized `BodyHTML` alongside clean `BodyPlainText`. Both client submission (`NormalizeOutboundInboxHtml`) and server dispatch convert any remaining literal backtick spans or fenced blocks into semantic `<code>` / `<pre><code>` markup so our rendered bubbles and Microsoft Teams/Outlook/Gmail recipients display formatted code cleanly.
+- **Tight Email Framing & Compact Queued Cards** — Outlook HTML emails strip trailing empty spacers (`TrimTrailingEmptyHtmlSpacers`), ignore blocked/pending/1x1 tracking images and single-column layout wrapper tables when sizing sandboxed iframes, and render queued undo-window cards compactly without excess blank padding.
 - **AI Draft Preservation** — Supports AI draft insertion (`SetDraftBody` / `InsertDraftText`) and retains in-progress drafts across reply/reply-all/forward mode switches.
 
 ![WYSIWYG rich composer with formatting toolbar and inline reply controls](images/unified-inbox/03-wysiwyg-rich-composer-and-views.png)
 
-### Inline Attachment Preview Modal (`MJInboxAttachmentPreviewModalController`)
+### Teams-Style Document Thumbnail Cards & Slide-In Side-by-Side Preview Pane
 
-Clicking any attachment opens a provider-abstracted native `<dialog>` preview modal backed by `Inbox.GetAttachmentContent` (`{ Name, ContentType, Base64Content, SizeBytes }`) with strict XSS-safe rendering:
+Attachment cards in both chat bubbles and email threads render as rich document cards (`.mj-inbox-att-doc-card`) with file-type badges, cloud source pills, and lazy raster thumbnails fetched via `Inbox.GetAttachmentContent` (`Variant: 'thumbnail'`) backed by Microsoft Graph DriveItem `/thumbnails` (for SharePoint/OneDrive files) and bounded raster image thumbnails in a per-user `UserScopedCacheKey` LRU server cache (`InboxAttachmentThumbnailCache`).
+
+Clicking any attachment opens a **resizable slide-in side-by-side Document Preview Pane** alongside the conversation (auto-hiding and restoring the Inspector rail), complete with open-in-source link, download, print, zoom, and `Esc` close:
 
 - **Images (incl. SVG)** — Rendered strictly via safe `<img>` data URLs (never inline SVG DOM injection).
 - **PDF** — Rendered inside a tracked `Blob` URL within a sandboxed `<iframe sandbox="" referrerpolicy="no-referrer">` plus 1-click download.
 - **Text / CSV / JSON / Markdown / Code** — Decoded via `TextDecoder` into `<pre><code>.textContent` (zero `innerHTML`).
 - **DOCX** — Zero-dependency bounded ZIP XML text preview with clean download fallback for binary Office archives.
 
+### Outlook Attachment Reliability, Reactions, Linger-to-Read & Sync Lookback Governance
+
+- **Microsoft Graph OData v4 Subtype `$select` & Auto-Backfill** — `FetchOutlookAttachmentMetadataForMessage` requests `?$select=id,name,contentType,size,isInline,microsoft.graph.fileAttachment/contentId` (falling back to base `$select` on HTTP 400 and never omitting `$select`), uses `Prefer: IdType="ImmutableId"` consistently, supports `#microsoft.graph.referenceAttachment`, and automatically backfills `AttachmentsJSON` on previously synced Outlook messages where `AttachmentsJSON IS NULL`.
+- **Fail-Closed Outlook Email Reactions** — `OutlookGraphInboxProvider` and `SharedMailboxInboxProvider` report `{ Supported: false }` for email reactions (since Microsoft Graph v1.0/beta expose no public Mail `/setReaction` API), while **Teams**, **Slack**, and **MJ Collaboration** reactions remain fully active.
+- **Outlook-Style Linger Before Marking Read (`AutoMarkReadDelaySeconds`)** — Configurable in Settings (`Instant`, `1s`, `2s`, `3s`, `5s`, `10s`; default `2s`) when `AutoMarkReadMode === 'on-open'` and persisted in `InboxUserSettings` via `UserInfoEngine`. Switching away before the timer expires (or clicking `Mark Unread`) cancels the timer so the thread remains unread.
+- **Per-Account Sync Lookback Window + Org Governance Cap** — Accounts select their sync history window (`7d`, `30d`, `90d`, `1 year`; default `30d`) in `SyncPolicyJSON.syncLookbackDays` and can trigger on-demand **"Load older history"** backfills. Every sync and policy update is strictly clamped server-side by the admin-configurable `MJ: Application Settings` key **`Inbox.MaxSyncLookbackDays`** (seeded default `365`) across Outlook, Shared Mailbox, Teams, and Gmail.
+
 ---
 
-## 9. Key Remotable Operations Reference
+## 9. Generic Meeting Invite Scheduling Cards & RSVP (Zero New DB Tables)
+
+Unified Inbox renders an Outlook-caliber **Meeting Invite Scheduling Card** generically across every email and calendar provider (Microsoft 365 Outlook, Shared Mailboxes, Gmail, Google Calendar, Zoom, Webex, and external `.ics` invites) using a single normalized DTO (`InboxMeetingInviteModel`) stored inside `MJ: Inbox Messages.MetadataJSON.meetingInvite` — requiring **zero new database tables or schema migrations**.
+
+### Two Generic Server Parsers → One Normalized DTO
+
+- **Microsoft Graph `eventMessage` Parser (`outlook-meeting-parser.ts`)** — Detects Outlook event messages (`@odata.type` `#microsoft.graph.eventMessageRequest` / `eventMessageResponse` / `eventMessage` or `meetingMessageType`) without polluting base `/messages` `$select` queries. Fetches scheduling fields safely via the OData v4 subtype cast (`/microsoft.graph.eventMessageRequest` when available to capture `meetingRequestType`, falling back cleanly on 400/404 to `/microsoft.graph.eventMessage` with `$expand=event($select=id,iCalUId,isCancelled,...)`, simple `eventMessage` fields, or attached `.ics` files).
+- **Linear RFC 5545 `.ics` / `text/calendar` Parser (`ics-parser.ts`)** — Zero-backtracking linear `O(n)` parser extracting `VEVENT` (`UID`, `SUMMARY`, `DTSTART`/`DTEND`/`DURATION`, `TZID` with CLDR Windows-to-IANA mapping and `VTIMEZONE` `TZOFFSETTO` fallback, `LOCATION`, `ORGANIZER`, `ATTENDEE;ROLE;PARTSTAT`, `RRULE`, `METHOD`, and conferencing links from `X-MICROSOFT-SKYPETEAMSMEETINGURL`, `X-GOOGLE-CONFERENCE`, `CONFERENCE`, `LOCATION`, and `DESCRIPTION`) from inline `text/calendar` MIME parts (Gmail) and `.ics` attachments across providers.
+- **Strict Join URL Safety** — Every conferencing `JoinUrl` is strictly validated as `https:` with hostname-based provider detection (`Teams`, `Zoom`, `GoogleMeet`, `Webex`, `Other`); `javascript:`, `data:`, `http:`, and credential-bearing URLs are rejected both at parse time and at render time.
+
+### L1 Scheduling Card & Interactive RSVP (`Inbox.RespondToMeetingInvite`)
+
+- **Above-Body Scheduling Card (`BuildMeetingInviteCard`)** — Displays a semantic status pill (`Meeting Invite`, `Updated Invite`, `Cancelled`, `Accepted`, `Tentative`, `Declined`), local timezone schedule with duration and recurrence badge, location & organizer line, 1-click **`Join Teams Meeting` / `Join Zoom` / `Join Google Meet`** CTA, **`Accept` | `Tentative` | `Decline`** segmented RSVP controls (when `CanRespond` is true on calendar-backed providers, with immediate optimistic updates, server round-trip, and rollback alert on error), and a collapsible `<details>` attendee RSVP summary list.
+- **Compact Thread-List Preview** — Displays a single-line calendar badge (`Tue, Dec 29 · 2:00 PM` + status pill) directly in the middle thread list.
+- **Provider Write-Back** — `Inbox.RespondToMeetingInvite` enforces principal thread/account ownership (rejecting visibility-only shared non-owners on personal mailboxes while allowing authorized Org Shared mailbox operators), delegates to `BaseInboxChannelProvider.RespondToCalendarEvent` (supported on Outlook Graph, Shared Mailboxes via `POST /me/events/{eventId}/accept|tentativelyAccept|decline` with `sendResponse: true`, and `LocalJsonMultiSource`; Gmail/external `.ics` invites render read-only with full details and 1-click Join links), and atomically updates `MetadataJSON.meetingInvite` under a per-message lock.
+
+---
+
+## 10. Key Remotable Operations Reference
 
 | Operation Key | Purpose |
 |---|---|
-| `Inbox.ListChannels` | Lists channel types, connected Inbox accounts, and onboarding status. |
-| `Inbox.SyncAccount` | Triggers incremental sync via the account's `BaseInboxChannelProvider`. |
+| `Inbox.ListChannels` | Lists channel types, connected Inbox accounts (enriched with org `MaxSyncLookbackDays`), and onboarding status. |
+| `Inbox.SyncAccount` | Triggers incremental or lookback-bounded full backfill sync (`ForceFullSync`) via the account's `BaseInboxChannelProvider`. |
+| `Inbox.UpdateAccountSyncPolicy` | Persists per-account folder allowlist, source tag/correlation flags, and clamped `SyncLookbackDays`. |
 | `Inbox.ListThreads` / `Inbox.GetThread` | Principal-scoped thread listing (via `MJ: User Views`) and hydrated thread detail with Front Door context. |
 | `Inbox.Search` | Pre-filtered, zero-prose semantic + keyword search across authorized accounts. |
-| `Inbox.SendMessage` / `Inbox.ReplyToThread` / `Inbox.CancelUndoOutbox` | Channel-native rich HTML/text send with undoable outbox window. |
-| `Inbox.GetAttachmentContent` | Principal-scoped binary attachment fetch for inline preview or download. |
+| `Inbox.SendMessage` / `Inbox.ReplyToThread` / `Inbox.CancelUndoOutbox` | Channel-native rich HTML/text send with outbound backtick normalization and undoable outbox window. |
+| `Inbox.GetAttachmentContent` | Principal-scoped binary attachment fetch (`Variant: 'full'`) or per-user cached raster thumbnail (`Variant: 'thumbnail'`). |
+| `Inbox.RespondToMeetingInvite` | Principal-scoped meeting invite RSVP (`Accept`, `TentativelyAccept`, `Decline`) with provider calendar write-back and atomic `MetadataJSON.meetingInvite` update. |
 | `Inbox.ResolveEntityHovercard` / `Inbox.AttachToRecord` / `Inbox.SubmitLinkFeedback` | Live RLS/FLS hovercard resolution, manual record linking, and sender disambiguation confirmation. |
 | `Inbox.ListMessageActions` / `Inbox.ExecuteMessageAction` | Generic Remotable Operation pair powering all `BaseInboxMessageAction` downstream plugins. |
 | `Inbox.NotifySpaceGrantRevoked` | Immediate vector deletion, Personal Context Graph edge retraction, and extension notification on revocation. |

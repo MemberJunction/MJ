@@ -1,3 +1,4 @@
+import { IsValidEmbedChrome, IsValidSnapshotPolicy } from '../common/embed-policy.js';
 import { NormalizeUuid } from '../common/uuid.js';
 import { ParseDocumentBlocks, type DocumentBlockSpec } from '../docs/document-blocks.js';
 import { IsSlideLayoutKind } from './slide-deck-engine.js';
@@ -90,6 +91,22 @@ function validateSnapshot(raw: JsonValue, path: string, errors: Errors) {
     });
 }
 
+function validateEmbed(record: JsonObject, path: string, errors: Errors) {
+    if ('EmbedChrome' in record && !IsValidEmbedChrome(record.EmbedChrome)) errors.push(path + '.EmbedChrome is invalid');
+    if ('RenditionID' in record && (typeof record.RenditionID !== 'string' || !record.RenditionID.trim())) {
+        errors.push(path + '.RenditionID must be a nonempty string');
+    }
+    if ('SnapshotPolicy' in record && !IsValidSnapshotPolicy(record.SnapshotPolicy)) errors.push(path + '.SnapshotPolicy is invalid');
+    if ('MediaPlayback' in record) {
+        const playback = objectField(record.MediaPlayback, path + '.MediaPlayback', errors);
+        for (const [key, value] of Object.entries(playback)) {
+            if (!['AutoplayMuted', 'Loop', 'ShowControls'].includes(key) || typeof value !== 'boolean') {
+                errors.push(path + '.MediaPlayback.' + key + ' is invalid');
+            }
+        }
+    }
+}
+
 function validateBlock(raw: JsonValue, path: string, errors: Errors) {
     const block = objectField(raw, path, errors);
     for (const key of ['BlockID', 'Kind', 'Mode']) {
@@ -97,6 +114,7 @@ function validateBlock(raw: JsonValue, path: string, errors: Errors) {
         if (typeof value !== 'string' || !value.trim()) errors.push(`${path}.${key} is required`);
     }
     validateView(block, path, errors);
+    validateEmbed(block, path, errors);
     checkTypes(block, path, errors, ['Title', 'ExtraFilter', 'OrderBy', 'QueryID', 'QueryName', 'CategoryPath', 'XColumn',
         'DashboardID', 'DashboardPartID', 'PartID', 'DashboardName', 'ComponentID', 'ComponentName', 'ArtifactID',
         'ArtifactType', 'SheetID', 'SheetChartID', 'SheetRange', 'LockedByUserID']);
@@ -146,6 +164,7 @@ export function SlideIdentityErrors(slides: readonly { SlideID?: string; Regions
 
 function validateRegion(raw: JsonValue, path: string, errors: Errors) {
     const region = objectField(raw, path, errors);
+    validateEmbed(region, path, errors);
     checkTypes(region, path, errors, ['RegionID','Label','MarkdownContent','BigNumberValue','BigNumberLabel',
         'BigNumberDelta','ImageUrl','ImageAlt','QuoteAttribution','LockedByUserID']);
     checkTypes(region, path, errors, ['Locked','AllowEditors'], 'boolean');

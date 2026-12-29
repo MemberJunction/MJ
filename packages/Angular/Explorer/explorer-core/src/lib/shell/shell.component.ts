@@ -63,6 +63,7 @@ import { BaseUserMenu, UserMenuElement, UserMenuItem, UserMenuContext, isUserMen
 import { MJUserImpersonationService } from '../user-impersonation';
 import { MJUserEntity, InstanceConfigEngine, InteractiveFormsEngine, UserInfoEngine, type MJUserNotificationEntity } from '@memberjunction/core-entities';
 import { CommandPaletteService } from '../command-palette/command-palette.service';
+import { IsInboxSearchEntity, TryOpenInboxSearchResult } from '../utils/inbox-search-navigation';
 import { FileOpenService } from '@memberjunction/ng-file-storage';
 import { FeedbackDialogService, FeedbackService } from '@memberjunction/ng-feedback';
 import { MJDiagnosticsService } from '@memberjunction/ng-diagnostics';
@@ -5709,6 +5710,27 @@ export class ShellComponent extends BaseAngularComponent implements OnInit, OnDe
       // lanes read it off entity metadata). Resolve it against that metadata; hardcoding
       // `{ FieldName: 'ID' }` made Load() fail with "Primary key ID not found" for every entity
       // whose key isn't called ID, and could never open a composite-key record at all.
+      if (IsInboxSearchEntity(result.EntityName)) {
+          void this.openSearchEntityRecord(result);
+          return;
+      }
+      const entityInfo = this.ProviderToUse.EntityByName(result.EntityName);
+      const pkey = CompositeKey.FromURLSegment(entityInfo, result.RecordID);
+      this.navigationService.OpenEntityRecord(result.EntityName, pkey);
+  }
+
+  private async openSearchEntityRecord(result: { EntityName: string; RecordID: string; RawMetadata?: string }): Promise<void> {
+      const handled = await TryOpenInboxSearchResult({
+          EntityName: result.EntityName,
+          RecordID: result.RecordID,
+          RawMetadata: result.RawMetadata,
+          Navigation: this.navigationService,
+          AppManager: this.appManager,
+          Provider: this.ProviderToUse,
+      });
+      if (handled) {
+          return;
+      }
       const entityInfo = this.ProviderToUse.EntityByName(result.EntityName);
       const pkey = CompositeKey.FromURLSegment(entityInfo, result.RecordID);
       this.navigationService.OpenEntityRecord(result.EntityName, pkey);

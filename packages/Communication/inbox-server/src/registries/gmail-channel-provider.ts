@@ -4,10 +4,13 @@ import { LogError, RunView } from '@memberjunction/core';
 import { DefaultUserDelegatedOAuthTokenResolver } from '@memberjunction/core-actions';
 import {
   HasInboxRichFormattingOrLineBreaks,
+  NormalizeOutboundInboxHtml,
   NormalizePlainTextBody,
   RenderInboxMarkdownToSafeHtml,
   UNSUPPORTED_REACTION_CAPABILITIES,
+  type InboxMeetingInviteModel,
 } from '@memberjunction/inbox-core';
+import { MAX_ICS_INPUT_BYTES, ParseIcsCalendarInvite } from '../parsers/ics-parser.js';
 import type { MJInboxAccountEntity } from '@memberjunction/core-entities';
 import { type InboxRecipient } from '../crypto/inbox-crypto.js';
 import { IsPlaceholderProviderMessageId } from '../entities/inbox-server-scope.js';
@@ -21,6 +24,7 @@ import {
   ParseAccountSourceSyncOptions,
   PersistNormalizedSyncItems,
   ReconcileExistingMessagesReadState,
+  ResolveEffectiveSyncReceivedAfter,
   StripHtmlToPlainText,
   type InboxAccountFolderInfo,
   type InboxAttachmentContentResult,
@@ -508,17 +512,28 @@ function normalizeGmailContentId(raw: string | null | undefined): string {
   return cleaned.toLowerCase();
 }
 
+export interface GmailCalendarAttachmentRef {
+  AttachmentID: string;
+  FileName: string;
+  SizeBytes: number;
+}
+
 /**
- * Recursively extract `text/plain`, `text/html`, downloadable attachments, and inline `cid:`
+ * Recursively extract `text/plain`, `text/html`, inline `text/calendar` MIME parts,
+ * `.ics` calendar attachment references, downloadable attachments, and inline `cid:`
  * image metadata from a Gmail MIME tree.
  */
 export function ExtractGmailMimeContent(payload: GmailMessagePart | undefined): {
   PlainText: string;
   HtmlBody: string | null;
   Attachments: PersistedInboxAttachmentMetadata[];
+  InlineCalendarParts: string[];
+  CalendarAttachments: GmailCalendarAttachmentRef[];
 } {
   const plainParts: string[] = [];
   const htmlParts: string[] = [];
+  const inlineCalendarParts: string[] = [];
+  const calendarAttachments: GmailCalendarAttachmentRef[] = [];
   const attachments: PersistedInboxAttachmentMetadata[] = [];
 
   const visit = (part: GmailMessagePart | undefined): void => {
@@ -533,16 +548,35 @@ export function ExtractGmailMimeContent(payload: GmailMessagePart | undefined): 
       !isAttachmentDisposition &&
       Boolean(normalizedCid) &&
       (disposition.startsWith('inline') || mimeType.startsWith('image/'));
+    const isCalendarMime =
+      mimeType === 'text/calendar' ||
+      mimeType === 'application/ics' ||
+      filename.toLowerCase().endsWith('.ics');
 
-    if (part.body?.attachmentId && (filename || isPureInline)) {
-      attachments.push({
-        ID: part.body.attachmentId,
-        FileName: filename ? DecodeRfc2047EncodedWords(filename) : normalizedCid || 'inline-image',
-        ContentType: mimeType || 'application/octet-stream',
-        SizeBytes: typeof part.body.size === 'number' && part.body.size >= 0 ? part.body.size : 0,
-        IsInline: isPureInline,
-        ...(normalizedCid ? { ContentID: normalizedCid } : {}),
-      });
+    if (part.body?.attachmentId && (filename || isPureInline || isCalendarMime)) {
+      const resolvedName = filename ? DecodeRfc2047EncodedWords(filename) : normalizedCid || (isCalendarMime ? 'invite.ics' : 'inline-image');
+      const sizeBytes = typeof part.body.size === 'number' && part.body.size >= 0 ? part.body.size : 0;
+      if (isCalendarMime && sizeBytes <= MAX_ICS_INPUT_BYTES) {
+        calendarAttachments.push({
+          AttachmentID: part.body.attachmentId,
+          FileName: resolvedName,
+          SizeBytes: sizeBytes,
+        });
+      }
+      // Unnamed `text/calendar` alternative parts are parsed for invite metadata only — avoid
+      // duplicating Gmail's separate named `invite.ics` (`application/ics`) in visible attachments.
+      if (filename || isPureInline || !isCalendarMime) {
+        attachments.push({
+          ID: part.body.attachmentId,
+          FileName: resolvedName,
+          ContentType: mimeType || 'application/octet-stream',
+          SizeBytes: sizeBytes,
+          IsInline: isPureInline,
+          ...(normalizedCid ? { ContentID: normalizedCid } : {}),
+        });
+      }
+    } else if (isCalendarMime && part.body?.data) {
+      inlineCalendarParts.push(DecodeGmailBase64UrlToUtf8(part.body.data));
     } else if (!filename && !isAttachmentDisposition && part.body?.data) {
       if (mimeType === 'text/plain') {
         plainParts.push(DecodeGmailBase64UrlToUtf8(part.body.data));
@@ -568,6 +602,8 @@ export function ExtractGmailMimeContent(payload: GmailMessagePart | undefined): 
     PlainText: plainText,
     HtmlBody: htmlBody,
     Attachments: attachments,
+    InlineCalendarParts: inlineCalendarParts,
+    CalendarAttachments: calendarAttachments,
   };
 }
 
@@ -950,6 +986,12 @@ export class GmailOAuthInboxProvider extends AudienceAwareChannelProviderBase {
   public readonly DriverClass = 'GmailOAuth';
   public readonly Capabilities: InboxChannelCapabilities = {
     Shape: 'Mail',
+    ConversationModel: 'email-threaded',
+    SupportedReplyModes: ['reply', 'reply-all', 'forward'],
+    SupportsRecipientEditing: true,
+    SupportsSubjectEditing: true,
+    ReactionPalette: [],
+    SupportsQuoteReply: true,
     SupportsRichHtml: true,
     SupportsThreads: true,
     ReadState: { Granularity: 'Message', Bidirectional: true },
@@ -1124,9 +1166,14 @@ export class GmailOAuthInboxProvider extends AudienceAwareChannelProviderBase {
   private async listMessageIdsFull(
     accessToken: string,
     includedLabelIds: ReadonlyArray<string>,
+    receivedAfter?: Date,
   ): Promise<string[]> {
     const collected: string[] = [];
     const seen = new Set<string>();
+    const afterUnixSec =
+      receivedAfter && Number.isFinite(receivedAfter.getTime()) && receivedAfter.getTime() > 0
+        ? Math.floor(receivedAfter.getTime() / 1000)
+        : null;
     for (const labelId of includedLabelIds) {
       let pageToken: string | undefined;
       for (let page = 0; page < GMAIL_MAX_SYNC_PAGES; page++) {
@@ -1134,6 +1181,9 @@ export class GmailOAuthInboxProvider extends AudienceAwareChannelProviderBase {
           labelIds: labelId,
           maxResults: String(GMAIL_SYNC_PAGE_SIZE),
         });
+        if (afterUnixSec !== null) {
+          query.set('q', `after:${afterUnixSec}`);
+        }
         if (pageToken) {
           query.set('pageToken', pageToken);
         }
@@ -1229,11 +1279,45 @@ export class GmailOAuthInboxProvider extends AudienceAwareChannelProviderBase {
     };
   }
 
+  private async resolveGmailMeetingInvite(
+    accessToken: string,
+    msgId: string,
+    mailbox: string,
+    extracted: ReturnType<typeof ExtractGmailMimeContent>,
+  ): Promise<InboxMeetingInviteModel | null> {
+    for (const rawIcs of extracted.InlineCalendarParts) {
+      const parsed = ParseIcsCalendarInvite(rawIcs, { SelfEmail: mailbox });
+      if (parsed) return parsed;
+    }
+    for (const calAtt of extracted.CalendarAttachments) {
+      try {
+        const resp = await gmailFetchJson<GmailAttachmentResponse>(
+          accessToken,
+          `/messages/${encodeURIComponent(msgId)}/attachments/${encodeURIComponent(calAtt.AttachmentID)}`,
+          'messages.attachments.get(ics)',
+        );
+        if (resp?.data) {
+          const parsed = ParseIcsCalendarInvite(DecodeGmailBase64UrlToUtf8(resp.data), {
+            SelfEmail: mailbox,
+          });
+          if (parsed) return parsed;
+        }
+      } catch (err) {
+        LogError(
+          `GmailOAuthInboxProvider ICS parse warning for '${msgId}' attachment '${calAtt.AttachmentID}' (non-fatal): ${err instanceof Error ? err.message : String(err)}`,
+        );
+      }
+    }
+    return null;
+  }
+
   private mapGmailMessageToSyncItem(
     msg: GmailMessageResource,
     mailbox: string,
     catalog: GmailLabelCatalog,
     internalDomains: ReadonlyArray<string>,
+    extracted: ReturnType<typeof ExtractGmailMimeContent>,
+    meetingInvite: InboxMeetingInviteModel | null,
   ): NormalizedSyncItem {
     const headers = msg.payload?.headers ?? [];
     const labelIds = msg.labelIds ?? [];
@@ -1269,7 +1353,6 @@ export class GmailOAuthInboxProvider extends AudienceAwareChannelProviderBase {
           ? new Date(internalMs)
           : new Date();
 
-    const extracted = ExtractGmailMimeContent(msg.payload);
     const plainBody = extracted.PlainText || (msg.snippet ?? '');
     const hasSentLabel = labelIds.includes('SENT');
     const isUnreadWithoutSent = !hasSentLabel && labelIds.includes('UNREAD');
@@ -1315,6 +1398,7 @@ export class GmailOAuthInboxProvider extends AudienceAwareChannelProviderBase {
       IsArchived: isArchived,
       OutboundVerified: hasSentLabel,
       ...(sourceTags.length > 0 ? { SourceTags: sourceTags } : {}),
+      ...(meetingInvite ? { ExtraMetadata: { meetingInvite } } : {}),
       CursorTimestampMs: receivedAt.getTime(),
     };
   }
@@ -1335,6 +1419,12 @@ export class GmailOAuthInboxProvider extends AudienceAwareChannelProviderBase {
     const includedLabelIds = this.resolveIncludedLabelIds(includedFolders, catalog);
     const includedLabelSet = new Set<string>(includedLabelIds);
     const parsedCursor = parseGmailCursor(ctx.Account.SyncCursorJSON, forceFullSync);
+    const lookbackCutoff = ResolveEffectiveSyncReceivedAfter(
+      null,
+      ctx.Account.SyncPolicyJSON,
+      true,
+      ctx.MaxSyncLookbackDays,
+    );
 
     let messageIds: string[] = [];
     let readStateChangedIds: string[] = [];
@@ -1352,7 +1442,7 @@ export class GmailOAuthInboxProvider extends AudienceAwareChannelProviderBase {
         }
       }
       if (!usedIncremental) {
-        messageIds = await this.listMessageIdsFull(AccessToken, includedLabelIds);
+        messageIds = await this.listMessageIdsFull(AccessToken, includedLabelIds, lookbackCutoff);
       }
     } catch (err) {
       throw toInboxChannelError(err, 'Failed to list Gmail messages.');
@@ -1384,8 +1474,16 @@ export class GmailOAuthInboxProvider extends AudienceAwareChannelProviderBase {
       if (msgLabels.length > 0 && !msgLabels.some((id) => includedLabelSet.has(id))) {
         continue;
       }
+      if (!usedIncremental && fullMsg.internalDate) {
+        const internalMs = Number.parseInt(fullMsg.internalDate, 10);
+        if (Number.isFinite(internalMs) && internalMs < lookbackCutoff.getTime()) {
+          continue;
+        }
+      }
 
-      items.push(this.mapGmailMessageToSyncItem(fullMsg, Mailbox, catalog, internalDomains));
+      const extracted = ExtractGmailMimeContent(fullMsg.payload);
+      const meetingInvite = await this.resolveGmailMeetingInvite(AccessToken, fullMsg.id, Mailbox, extracted);
+      items.push(this.mapGmailMessageToSyncItem(fullMsg, Mailbox, catalog, internalDomains, extracted, meetingInvite));
     }
 
     items.sort((a, b) => (a.CursorTimestampMs ?? 0) - (b.CursorTimestampMs ?? 0));
@@ -1534,7 +1632,7 @@ export class GmailOAuthInboxProvider extends AudienceAwareChannelProviderBase {
 
     const normalizedPlain = NormalizePlainTextBody(input.BodyPlainText ?? '');
     const resolvedBodyHtml = input.BodyHTML?.trim()
-      ? input.BodyHTML
+      ? NormalizeOutboundInboxHtml(input.BodyHTML)
       : HasInboxRichFormattingOrLineBreaks(normalizedPlain)
         ? RenderInboxMarkdownToSafeHtml(normalizedPlain) || null
         : null;

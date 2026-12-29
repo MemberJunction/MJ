@@ -4945,6 +4945,31 @@
         }
     </mj-collapsible-panel>
 
+    <!-- Artifact Renditions Section -->
+    <mj-collapsible-panel
+        SectionKey="mJArtifactRenditions"
+        SectionName="Artifact Renditions"
+        Icon="fa-solid fa-table"
+        Variant="related-entity"
+        [Form]="this"
+        [FormContext]="formContext"
+        [BadgeCount]="GetSectionRowCount('mJArtifactRenditions')"
+        [DefaultExpanded]="false">
+        @if (record.IsSaved) {
+        <div>
+            <mj-explorer-entity-data-grid
+                [Params]="BuildRelationshipViewParamsByEntityName('MJ: Artifact Renditions','RequestedByUserID')"
+                [NewRecordValues]="NewRecordValues('MJ: Artifact Renditions','RequestedByUserID')"
+                [AllowLoad]="IsSectionExpanded('mJArtifactRenditions')"
+                [ShowToolbar]="true"
+                (Navigate)="OnFormNavigate($event)"
+                (AfterDataLoad)="SetSectionRowCount('mJArtifactRenditions', $event.totalRowCount)"
+                >
+            </mj-explorer-entity-data-grid>
+        </div>
+        }
+    </mj-collapsible-panel>
+
     <mj-form-panel-slot Entity="{{record.EntityInfo.Name}}" Slot="after-related" [Record]="record" [FormComponent]="this" [FormContext]="formContext"></mj-form-panel-slot>
 </mj-record-form-container>
         

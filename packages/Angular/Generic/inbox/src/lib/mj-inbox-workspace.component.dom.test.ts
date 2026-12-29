@@ -50,6 +50,24 @@ describe('MJInboxWorkspaceComponent (L1A Angular wrapper)', () => {
     fixture.destroy();
   });
 
+  it('opens a semantic document through the mounted Wave 2 pane', () => {
+    const fixture = RenderComponentFixture(MJInboxWorkspaceComponent, { imports: [MJInboxWorkspaceComponent] });
+    try {
+      const comp = fixture.componentInstance;
+      comp.Data = { ...buildTestData(), IsLoading: true };
+      fixture.detectChanges();
+      expect(comp.OpenDocumentInPreviewPane({
+        ContentBase64: 'UG9saWN5', ContentType: 'text/plain', FileName: 'Readme.txt', SizeBytes: 6,
+      })).toBe(true);
+      const root = fixture.nativeElement as HTMLElement;
+      const pane = root.querySelector<HTMLElement>('[data-testid="inbox-attachment-preview-pane"]');
+      expect(pane?.hidden).toBe(false);
+      expect(pane?.textContent).toContain('Policy');
+    } finally {
+      fixture.destroy();
+    }
+  });
+
   it('upgrades legacy layout inputs and forwards each interaction once through both output paths', () => {
     const fixture = RenderComponentFixture(MJInboxWorkspaceComponent, { imports: [MJInboxWorkspaceComponent] });
     try {

@@ -364,6 +364,18 @@ export class RealtimeArtifactWorkspaceSurfaceComponent
 
   public IconForType(record: ArtifactWorkspaceRecord): string {
     const t = record.ArtifactTypeName?.trim().toLowerCase() ?? '';
+    if (t === 'image production') {
+      return 'fa-solid fa-wand-magic-sparkles';
+    }
+    if (t === 'video production') {
+      return 'fa-solid fa-clapperboard';
+    }
+    if (t === 'audio production') {
+      return 'fa-solid fa-microphone-lines';
+    }
+    if (t === 'media') {
+      return 'fa-solid fa-photo-film';
+    }
     if (t.includes('spreadsheet') || t.includes('excel')) {
       return 'fa-solid fa-table';
     }
@@ -397,6 +409,7 @@ export class RealtimeArtifactWorkspaceSurfaceComponent
     this.navSubscription = this._engine.NavigateAnchor$.subscribe((payload) => {
       this.ActiveNavigationAnchor = payload;
       this.activeViewerAnchor = {
+        ...(payload.AnchorType !== undefined ? { AnchorType: payload.AnchorType } : {}),
         ...(payload.Sheet !== undefined ? { Sheet: payload.Sheet } : {}),
         ...(payload.Range !== undefined ? { Range: payload.Range } : {}),
         ...(payload.SlideNumber !== undefined ? { SlideNumber: payload.SlideNumber } : {}),
@@ -404,6 +417,16 @@ export class RealtimeArtifactWorkspaceSurfaceComponent
         ...(payload.ElementID !== undefined ? { ElementID: payload.ElementID } : {}),
         ...(payload.Heading !== undefined ? { Heading: payload.Heading } : {}),
         ...(payload.BlockID !== undefined ? { BlockID: payload.BlockID } : {}),
+        ...(payload.BeatID !== undefined ? { BeatID: payload.BeatID } : {}),
+        ...(payload.LineID !== undefined ? { LineID: payload.LineID } : {}),
+        ...(payload.StartOffsetTicks !== undefined ? { StartOffsetTicks: payload.StartOffsetTicks } : {}),
+        ...(payload.EndOffsetTicks !== undefined ? { EndOffsetTicks: payload.EndOffsetTicks } : {}),
+        ...(payload.VariantID !== undefined ? { VariantID: payload.VariantID } : {}),
+        ...(payload.RenditionID !== undefined ? { RenditionID: payload.RenditionID } : {}),
+        ...(payload.RegionX !== undefined ? { RegionX: payload.RegionX } : {}),
+        ...(payload.RegionY !== undefined ? { RegionY: payload.RegionY } : {}),
+        ...(payload.RegionWidth !== undefined ? { RegionWidth: payload.RegionWidth } : {}),
+        ...(payload.RegionHeight !== undefined ? { RegionHeight: payload.RegionHeight } : {}),
         ...(payload.HighlightMs !== undefined ? { HighlightMs: payload.HighlightMs } : {}),
       };
       if (this.anchorHighlightTimer) {
