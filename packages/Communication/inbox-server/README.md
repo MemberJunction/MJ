@@ -19,6 +19,7 @@ Core server engine for MemberJunction's **Unified Inbox v3** primitive — zero 
 - **Compiled Workflows (`MJ: Inbox Rules`):** Extended conditions (`RecipientAddressContains`, `HasAttachments`, `AccountID`, `TargetRoleNames`) and actions (`SkipAITriage`, `Collapse`, `ProviderActions`, `TriggerActionID`, `TriggerAgentID`, `SmartOverridePromptID`/`SmartOverrideInstructions`) with strict `Agent Auto Send` loop prevention and `MetadataJSON.executedAutomationKeys` idempotency.
 - **Unified `InboxUserSettings` (`Inbox/UserSettings`):** Single typed JSON settings contract persisted in `MJ: User Settings` with transparent migration from legacy `Inbox/LayoutState` and `Inbox/TriageSteering`.
 - **Server Undo Outbox & Approval Dispatcher (`InboxOutboxDispatcher`):** Keyed HMAC-SHA-256 `TextQuoteAnchor` / `AudienceHash` and click-to-redact `Shared Snapshot` promotion.
+- **Generic Meeting Invite Parsing & RSVP (`ics-parser.ts`, `outlook-meeting-parser.ts`, `Inbox.RespondToMeetingInvite`):** Normalizes Microsoft Graph `eventMessageRequest`/`eventMessage` invites (via safe OData v4 subtype casts with graceful 400/404 fallback), Gmail `text/calendar` MIME parts, `.ics` attachments (strictly linear `O(n)` RFC 5545 parser with CLDR Windows timezone + `VTIMEZONE` offset fallback), and `LocalJsonMultiSource` calendar events into `MetadataJSON.meetingInvite` (zero new DB tables), with live RSVP write-back on calendar-backed providers (Outlook Graph & Shared Mailboxes via `/events/{eventId}/accept|tentativelyAccept|decline`, plus `LocalJsonMultiSource`).
 
 ## Coach & Provider Action API Surface
 
@@ -29,6 +30,7 @@ Core server engine for MemberJunction's **Unified Inbox v3** primitive — zero 
 | `Inbox.RollbackTriagePlan` | `Rollback Inbox Triage Plan` | 1-click restores prior rules + steering and deactivates newly created rules for a revision. |
 | `Inbox.ExplainThreadTriage` | `Explain Inbox Thread Triage` | `$0` instant provenance, governance lock, and available provider action lookup for a thread. |
 | `Inbox.ExecuteProviderAction` | `Execute Inbox Provider Action` | Principal-scoped execution of declared provider actions enforcing monotonic safety ceilings. |
+| `Inbox.RespondToMeetingInvite` | — | Principal-scoped meeting invite RSVP (`Accept`, `TentativelyAccept`, `Decline`) with provider write-back and atomic `MetadataJSON.meetingInvite` update. |
 
 ## Required Configuration
 

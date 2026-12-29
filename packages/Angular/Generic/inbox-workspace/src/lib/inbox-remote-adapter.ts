@@ -110,6 +110,8 @@ import {
   type InboxRecordPreviewSaveRequest,
   type InboxRecordPreviewSaveResult,
   type InboxLinkFeedbackKind,
+  type InboxMeetingInviteModel,
+  type InboxMeetingRsvpAction,
   type InboxMessageModel,
   type InboxMessageReactionModel,
   type InboxOutboxState,
@@ -119,11 +121,13 @@ import {
   type InboxPromptOptionModel,
   type InboxProviderActionDescriptorModel,
   type InboxReactionCapabilities,
+  NormalizeMeetingInvite,
   NormalizeReactionCapabilities,
   UNSUPPORTED_REACTION_CAPABILITIES,
   type InboxRecipientCandidate,
   type InboxRecordTimelineItem,
   type InboxReplySubmission,
+  type InboxRespondToMeetingInviteResult,
   type InboxRollbackTriagePlanResult,
   type InboxRuleActionType,
   type InboxRuleConditionField,
@@ -274,6 +278,7 @@ export interface InboxThreadSummaryRow {
   ChannelShape?: 'Mail' | 'Conversation' | 'Ticket';
   SourceChannelKind?: MJInboxMessageEntity['SourceChannelKind'];
   ReactionCapabilities?: InboxReactionCapabilities;
+  MeetingInvite?: InboxMeetingInviteModel | null;
 }
 
 /** JSON-serialized shape of `MJ: Inbox Messages` returned by `Inbox.GetThread`. */
@@ -1239,6 +1244,20 @@ class InboxToggleMessageReactionClientOperation extends BaseRemotableOperation<
   public readonly OperationKey = 'Inbox.ToggleMessageReaction';
 }
 
+class InboxRespondToMeetingInviteClientOperation extends BaseRemotableOperation<
+  { MessageID: string; Response: InboxMeetingRsvpAction; Comment?: string },
+  {
+    Success: boolean;
+    MessageID: string;
+    MeetingInviteJSON?: string;
+    PropagatedToSource?: boolean;
+    Warning?: string;
+    ErrorMessage?: string;
+  }
+> {
+  public readonly OperationKey = 'Inbox.RespondToMeetingInvite';
+}
+
 class InboxGetParticipantAvatarClientOperation extends BaseRemotableOperation<
   { AccountID: string; UserIdentifier: string },
   {
@@ -1315,6 +1334,7 @@ export function ScrubRevokedThreadState(
     TriagePriority: null,
     TriagePromptRunID: null,
     AudienceHash: null,
+    MeetingInvite: null,
     AudienceRecipients: null,
     FrontDoorContext: null,
     Messages: [],
@@ -1978,6 +1998,52 @@ export class InboxRemoteDataAdapter {
       return {
         Success: false,
         MessageID: messageID,
+        ErrorMessage: err instanceof Error ? err.message : String(err),
+      };
+    }
+  }
+
+  /** Submit a meeting invite RSVP via `Inbox.RespondToMeetingInvite`. */
+  public async RespondToMeetingInvite(
+    messageID: string,
+    response: InboxMeetingRsvpAction,
+    comment?: string,
+  ): Promise<InboxRespondToMeetingInviteResult> {
+    try {
+      const res = await new InboxRespondToMeetingInviteClientOperation().Execute(
+        {
+          MessageID: messageID,
+          Response: response,
+          ...(comment?.trim() ? { Comment: comment.trim() } : {}),
+        },
+        { provider: this.provider },
+      );
+      if (!res.Success || !res.Output) {
+        return {
+          Success: false,
+          MessageID: messageID,
+          PropagatedToSource: false,
+          ErrorMessage: res.ErrorMessage ?? 'Failed to send meeting response.',
+        };
+      }
+      const parsedInvite = res.Output.MeetingInviteJSON
+        ? NormalizeMeetingInvite(
+            safeParseRecord<Record<string, unknown> | null>(res.Output.MeetingInviteJSON, null),
+          )
+        : null;
+      return {
+        Success: Boolean(res.Output.Success),
+        MessageID: res.Output.MessageID || messageID,
+        MeetingInvite: parsedInvite,
+        PropagatedToSource: Boolean(res.Output.PropagatedToSource),
+        Warning: res.Output.Warning ?? null,
+        ErrorMessage: res.Output.ErrorMessage ?? null,
+      };
+    } catch (err) {
+      return {
+        Success: false,
+        MessageID: messageID,
+        PropagatedToSource: false,
         ErrorMessage: err instanceof Error ? err.message : String(err),
       };
     }
@@ -3548,8 +3614,11 @@ export class InboxRemoteDataAdapter {
       thread.ReactionCapabilities ??
       account?.ReactionCapabilities;
 
+    const latestMessageInvite = [...messages].reverse().find((m) => m.MeetingInvite)?.MeetingInvite ?? null;
+
     return {
       ...thread,
+      ...(latestMessageInvite ? { MeetingInvite: latestMessageInvite } : {}),
       ChannelDisplayName: resolvedChannelDisplayName,
       SourceChannelKind: resolvedSourceKind,
       ...(effectiveReactionCaps
@@ -4248,6 +4317,9 @@ export class InboxRemoteDataAdapter {
         };
       })(),
       PromotionState: row.PromotionState ?? 'None',
+      ...(summary?.MeetingInvite
+        ? { MeetingInvite: NormalizeMeetingInvite(summary.MeetingInvite) }
+        : {}),
       EntityLinks: [],
       Messages: [],
       IsHydrated: false,
@@ -4308,7 +4380,9 @@ export class InboxRemoteDataAdapter {
     const parsedMeta = safeParseRecord<{
       reactions?: InboxMessageReactionModel[];
       teamsSenderUserId?: string;
+      meetingInvite?: unknown;
     }>(row.MetadataJSON, {});
+    const meetingInvite = NormalizeMeetingInvite(parsedMeta.meetingInvite);
     const reactions = Array.isArray(parsedMeta.reactions)
       ? parsedMeta.reactions.filter((r) => Boolean(r && r.Emoji && typeof r.Count === 'number' && r.Count > 0))
       : [];
@@ -4379,6 +4453,7 @@ export class InboxRemoteDataAdapter {
           };
         }),
       ...(reactions.length > 0 ? { Reactions: reactions } : {}),
+      ...(meetingInvite ? { MeetingInvite: meetingInvite } : {}),
     };
   }
 

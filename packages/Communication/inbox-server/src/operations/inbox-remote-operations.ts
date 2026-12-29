@@ -1293,6 +1293,61 @@ export class InboxToggleMessageReactionServerOperation extends BaseRemotableOper
   }
 }
 
+export interface InboxRespondToMeetingInviteInput {
+  MessageID: string;
+  Response: InboxCalendarRsvpResponse;
+  Comment?: string;
+}
+
+export interface InboxRespondToMeetingInviteOutput {
+  Success: boolean;
+  MessageID: string;
+  MeetingInviteJSON?: string;
+  PropagatedToSource?: boolean;
+  Warning?: string;
+  ErrorMessage?: string;
+}
+
+@RegisterClass(BaseRemotableOperation, 'Inbox.RespondToMeetingInvite')
+export class InboxRespondToMeetingInviteServerOperation extends BaseRemotableOperation<
+  InboxRespondToMeetingInviteInput,
+  InboxRespondToMeetingInviteOutput
+> {
+  public readonly OperationKey = 'Inbox.RespondToMeetingInvite';
+
+  protected override async InternalExecute(
+    input: InboxRespondToMeetingInviteInput,
+    provider: IMetadataProvider,
+    user: UserInfo,
+  ): Promise<InboxRespondToMeetingInviteOutput> {
+    const calendarRes = normalizeCalendarResponseInput(input.Response);
+    if (calendarRes.Ok === false || !calendarRes.Response) {
+      return {
+        Success: false,
+        MessageID: input.MessageID ?? '',
+        PropagatedToSource: false,
+        ErrorMessage:
+          calendarRes.Ok === false
+            ? calendarRes.Error
+            : "Response is required ('Accept', 'TentativelyAccept', or 'Decline').",
+      };
+    }
+    const res = await getSharedInboxService().RespondToMeetingInvite(provider, user, {
+      MessageID: input.MessageID,
+      Response: calendarRes.Response,
+      Comment: input.Comment,
+    });
+    return {
+      Success: res.Success,
+      MessageID: res.MessageID,
+      MeetingInviteJSON: res.MeetingInvite ? JSON.stringify(res.MeetingInvite) : undefined,
+      PropagatedToSource: res.PropagatedToSource,
+      ...(res.Warning ? { Warning: res.Warning } : {}),
+      ErrorMessage: res.ErrorMessage,
+    };
+  }
+}
+
 export interface InboxGetParticipantAvatarInput {
   AccountID: string;
   UserIdentifier: string;

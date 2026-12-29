@@ -972,6 +972,96 @@ export interface InboxMessageReactionUserModel {
   Name: string;
 }
 
+/** Video conferencing provider inferred from a meeting join URL. */
+export type InboxMeetingJoinProvider = 'Teams' | 'Zoom' | 'GoogleMeet' | 'Webex' | 'Other';
+
+/** RSVP status for the current user or an attendee on a meeting invite. */
+export type InboxMeetingResponseStatus =
+  | 'Accepted'
+  | 'Tentative'
+  | 'Declined'
+  | 'NotResponded'
+  | 'Organizer';
+
+/** Attendee participation role on a meeting invite. */
+export type InboxMeetingAttendeeType = 'Required' | 'Optional' | 'Resource';
+
+/** Semantic kind of calendar/meeting message (invite, update, response, or cancellation). */
+export type InboxMeetingMessageType = 'Request' | 'Response' | 'Cancellation' | 'Update';
+
+/** Action verb sent when responding to a meeting invite. */
+export type InboxMeetingRsvpAction = 'Accept' | 'TentativelyAccept' | 'Decline';
+
+/** Organizer descriptor on a normalized meeting invite. */
+export interface InboxMeetingOrganizerModel {
+  Name?: string;
+  Email: string;
+}
+
+/** Individual attendee entry on a normalized meeting invite. */
+export interface InboxMeetingAttendeeModel {
+  Name?: string;
+  Email: string;
+  Type?: InboxMeetingAttendeeType;
+  ResponseStatus?: InboxMeetingResponseStatus;
+}
+
+/**
+ * Provider-agnostic normalized meeting invite metadata persisted in
+ * `MJ: Inbox Messages.MetadataJSON.meetingInvite` (zero new DB tables).
+ */
+export interface InboxMeetingInviteModel {
+  /** Provider calendar event ID (used for Outlook Graph / Google Calendar / LocalJson RSVP). */
+  EventID?: string;
+  /** RFC 5545 iCalendar UID (`VEVENT.UID`). */
+  UID?: string;
+  /** Event title / summary. */
+  Title: string;
+  /** ISO-8601 start timestamp (or YYYY-MM-DD for all-day events). */
+  StartISO: string;
+  /** ISO-8601 end timestamp (or YYYY-MM-DD for all-day events). */
+  EndISO: string;
+  /** Optional IANA or Windows timezone identifier from the invite. */
+  TimeZone?: string;
+  /** True when the meeting spans full calendar day(s) without specific clock times. */
+  IsAllDay?: boolean;
+  /** Human-readable recurrence summary (e.g., `"Every Monday"`). */
+  RecurrenceSummary?: string;
+  /** Physical room, address, or meeting location label. */
+  Location?: string;
+  /** Strictly validated `https:` video join URL (never `javascript:` or non-HTTPS). */
+  JoinUrl?: string;
+  /** Recognized conferencing provider for {@link JoinUrl}. */
+  JoinProvider?: InboxMeetingJoinProvider;
+  /** Meeting organizer (name + email). */
+  Organizer?: InboxMeetingOrganizerModel;
+  /** Attendee list with role and current RSVP status. */
+  Attendees: InboxMeetingAttendeeModel[];
+  /** Current user's RSVP status. */
+  MyResponseStatus: InboxMeetingResponseStatus;
+  /** Message classification (`Request`, `Response`, `Cancellation`, `Update`). */
+  MeetingMessageType: InboxMeetingMessageType;
+  /** True when the user can submit an RSVP from Inbox. */
+  CanRespond: boolean;
+}
+
+/** Request payload for `Inbox.RespondToMeetingInvite`. */
+export interface InboxRespondToMeetingInviteRequest {
+  MessageID: string;
+  Response: InboxMeetingRsvpAction;
+  Comment?: string;
+}
+
+/** Result returned by `Inbox.RespondToMeetingInvite` and host `OnRespondToMeetingInvite` callback. */
+export interface InboxRespondToMeetingInviteResult {
+  Success: boolean;
+  MessageID: string;
+  MeetingInvite?: InboxMeetingInviteModel | null;
+  PropagatedToSource?: boolean;
+  Warning?: string | null;
+  ErrorMessage?: string | null;
+}
+
 /** Aggregated emoji reaction pill rendered below a message. */
 export interface InboxMessageReactionModel {
   Emoji: string;
@@ -1156,6 +1246,8 @@ export interface InboxMessageModel extends InboxRecordSources {
   Attachments?: InboxAttachmentModel[];
   /** Aggregated emoji reactions on this message (e.g. Teams / MJ Collaboration). */
   Reactions?: InboxMessageReactionModel[];
+  /** Normalized provider-agnostic meeting invite metadata (`MetadataJSON.meetingInvite`). */
+  MeetingInvite?: InboxMeetingInviteModel | null;
 }
 
 /** Thread item rendered in the stream and hydrated in the detail pane (`MJ: Inbox Threads`). */
@@ -1213,6 +1305,8 @@ export interface InboxThreadModel extends InboxRecordSources {
   Messages: InboxMessageModel[];
   /** Deterministic `$0` Front Door context (verified sender fact strip, disambiguation, cross-system discrepancies). */
   FrontDoorContext?: InboxFrontDoorContextModel | null;
+  /** Latest meeting invite metadata on the thread for compact thread-list scheduling preview. */
+  MeetingInvite?: InboxMeetingInviteModel | null;
   IsHydrated?: boolean;
   HydrationError?: string | null;
 }
