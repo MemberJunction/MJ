@@ -2298,9 +2298,18 @@ export class GraphRelatedContextService extends BaseSingleton<GraphRelatedContex
             const res = await this.piiEngine.Redact(text, { Mode: 'redact' });
             return res.RedactedText;
         } catch {
+            // Linear-time O(n) fallback PII redactor (zero regex backtracking / ReDoS).
             return text
-                .replace(/[A-Z0-9._%+-]+@[A-Z0-9.-]+\.[A-Z]{2,}/gi, '[REDACTED_EMAIL]')
-                .replace(/\b\d{3}[-.\s]?\d{2,3}[-.\s]?\d{4}\b/g, '[REDACTED_NUMBER]');
+                .split(/(\s+)/)
+                .map((token) => {
+                    const at = token.indexOf('@');
+                    if (at > 0 && at < token.length - 3 && token.indexOf('.', at + 1) > at + 1) {
+                        return '[REDACTED_EMAIL]';
+                    }
+                    return token;
+                })
+                .join('')
+                .replace(/\b\d{3}[-.\s]\d{2,3}[-.\s]\d{4}\b/g, '[REDACTED_NUMBER]');
         }
     }
 
