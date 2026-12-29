@@ -58,11 +58,19 @@ export interface DiagramTextLayoutResult {
     Truncated: boolean;
 }
 
+/** Minimum safe width (px) for mounting a card slot inside a shape. */
+export const MIN_CARD_SLOT_WIDTH_PX = 24;
+/** Minimum safe height (px) for mounting a card slot inside a shape. */
+export const MIN_CARD_SLOT_HEIGHT_PX = 18;
+const MIN_CARD_HEADER_HEIGHT_PX = 16; // Minimum label header height (px) retained above a mounted card slot.
+const CARD_SLOT_GAP_PX = 4; // Vertical separation (px) between shape label header and card slot.
 const BEZIER_CIRCLE_KAPPA = 0.5522847498; // Standard 4-segment cubic Bézier circle constant (4*(sqrt(2)-1)/3).
 const DEFAULT_LINE_HEIGHT_RATIO = 1.3; // Multi-line vertical rhythm for wrapped diagram labels.
 const BASELINE_ASCENT_RATIO = 0.78; // Ascent fraction from line top to SVG/PDF/Canvas baseline.
 const MIN_TANGENT_DISTANCE_PX = 0.01; // Minimum segment span preventing degenerate marker angles.
 const r2 = (n: number): number => Math.round(n * 100) / 100;
+const ceil2 = (n: number): number => Math.ceil(n * 100 - 1e-9) / 100;
+const floor2 = (n: number): number => Math.floor(n * 100 + 1e-9) / 100;
 const sp = (
     PathD: string,
     Fill: string,
@@ -135,7 +143,7 @@ function buildSpecialShapePaths(
         case 'start-end':
             return [sp(BuildRoundedRectPath(x, y, w, h, Math.min(w, h) / 2), fill, accent, 2)];
         case 'database': {
-            const ry = Math.min(14, Math.max(6, Math.round(h * 0.14)));
+            const ry = Math.min(14, h * 0.22, Math.max(6, Math.round(h * 0.14)));
             const rx = w / 2, kx = rx * BEZIER_CIRCLE_KAPPA, ky = ry * BEZIER_CIRCLE_KAPPA, by = y2 - ry;
             const body = [
                 `M ${r2(x)} ${r2(y + ry)} L ${r2(x)} ${r2(by)}`,
@@ -226,7 +234,7 @@ export function BuildDiagramShapePaths(
     if (special) return special;
     const { X: x, Y: y, Width: w, Height: h } = rect;
     if (kind === 'card') {
-        const hh = Math.min(30, Math.max(20, h * 0.22));
+        const hh = Math.min(h, Math.min(30, Math.max(20, h * 0.22)));
         return [
             sp(BuildRoundedRectPath(x, y, w, h, 10), fill, border, 1.6),
             sp(BuildTopRoundedRectPath(x, y, w, hh, 10), headerFill, 'none', 0),
@@ -249,6 +257,75 @@ export function BuildDiagramShapePaths(
     ];
 }
 
+function clampBoxToRect(candidate: DiagramRect, container: DiagramRect): DiagramRect {
+    const cMaxX = container.X + container.Width;
+    const cMaxY = container.Y + container.Height;
+    const x1 = ceil2(Math.max(container.X, Math.min(cMaxX, candidate.X)));
+    const y1 = ceil2(Math.max(container.Y, Math.min(cMaxY, candidate.Y)));
+    const x2 = floor2(Math.max(x1, Math.min(cMaxX, candidate.X + Math.max(0, candidate.Width))));
+    const y2 = floor2(Math.max(y1, Math.min(cMaxY, candidate.Y + Math.max(0, candidate.Height))));
+    return { X: x1, Y: y1, Width: r2(Math.max(0, x2 - x1)), Height: r2(Math.max(0, y2 - y1)) };
+}
+
+function shapeUsableRect(kind: DiagramShapeKind, rect: DiagramRect): DiagramRect {
+    const { X: x, Y: y, Width: w, Height: h } = rect;
+    const inset = (dx: number, dy: number, dw: number, dh: number): DiagramRect =>
+        clampBoxToRect({ X: x + dx, Y: y + dy, Width: dw, Height: dh }, rect);
+    switch (kind) {
+        case 'decision': return inset(w * 0.2, h * 0.2, w * 0.6, h * 0.6);
+        case 'database': {
+            const ry = Math.min(14, h * 0.22, Math.max(6, Math.round(h * 0.14)));
+            const cap = ry * 2 + Math.min(4, h * 0.08);
+            const bottomPad = Math.min(10, ry);
+            return inset(Math.min(10, w * 0.1), cap, w - Math.min(20, w * 0.2), h - cap - bottomPad);
+        }
+        case 'actor': return inset(Math.min(4, w * 0.08), h * 0.72, w - Math.min(8, w * 0.16), h * 0.28);
+        case 'lifeline': {
+            const hh = Math.min(44, h * 0.3);
+            const px = Math.min(8, w * 0.1), py = Math.min(4, hh * 0.15);
+            return inset(px, py, w - px * 2, hh - py * 2);
+        }
+        case 'table': {
+            const hh = Math.min(34, h * 0.3);
+            const px = Math.min(8, w * 0.1), py = Math.min(3, hh * 0.15);
+            return inset(px, py, w - px * 2, hh - py * 2);
+        }
+        case 'callout': {
+            const bodyH = h * 0.8;
+            const px = Math.min(10, w * 0.1), py = Math.min(8, bodyH * 0.15);
+            return inset(px, py, w - px * 2, bodyH - py * 2);
+        }
+        case 'page-reference': {
+            const bodyH = h * 0.7;
+            const px = Math.min(10, w * 0.1), py = Math.min(8, bodyH * 0.15);
+            return inset(px, py, w - px * 2, bodyH - py * 2);
+        }
+        case 'data':
+        case 'manual-operation': {
+            const py = Math.min(8, h * 0.15);
+            return inset(w * 0.16, py, w * 0.68, h - py * 2);
+        }
+        case 'subprocess': {
+            const ins = Math.min(14, w * 0.1) + Math.min(6, w * 0.06);
+            const py = Math.min(8, h * 0.15);
+            return inset(ins, py, w - ins * 2, h - py * 2);
+        }
+        case 'note':
+        case 'sticky': {
+            const pxL = Math.min(10, w * 0.1), pxR = Math.min(16, w * 0.18), py = Math.min(8, h * 0.15);
+            return inset(pxL, py, w - pxL - pxR, h - py * 2);
+        }
+        case 'start-end': {
+            const px = Math.min(24, w * 0.16), py = Math.min(8, h * 0.15);
+            return inset(px, py, w - px * 2, h - py * 2);
+        }
+        default: {
+            const pxL = Math.min(14, w * 0.12), pxR = Math.min(10, w * 0.1), py = Math.min(8, h * 0.15);
+            return inset(pxL, py, w - pxL - pxR, h - py * 2);
+        }
+    }
+}
+
 /** Computes safe inner text and optional card-slot boxes strictly enclosed inside `rect`. */
 export function ComputeShapeContentBoxes(
     kind: DiagramShapeKind,
@@ -256,52 +333,36 @@ export function ComputeShapeContentBoxes(
     hasCardSlot: boolean,
 ): { TextBox: DiagramRect; CardSlotBox?: DiagramRect } {
     const { X: x, Y: y, Width: w, Height: h } = rect;
-    const box = (dx: number, dy: number, dw: number, dh: number): DiagramRect => ({
-        X: r2(x + dx), Y: r2(y + dy), Width: r2(Math.max(12, dw)), Height: r2(Math.max(12, dh)),
-    });
-    if (kind === 'card' && hasCardSlot) {
-        const hh = Math.min(30, Math.max(20, h * 0.22));
-        return {
-            TextBox: box(10, 2, w - 20, Math.max(14, hh - 4)),
-            CardSlotBox: box(8, hh + 6, w - 16, h - hh - 14),
-        };
+    if ((kind === 'card' || kind === 'table') && hasCardSlot) {
+        const hh = kind === 'card' ? Math.min(h, Math.min(30, Math.max(20, h * 0.22))) : Math.min(34, h * 0.3);
+        const pxH = Math.min(10, w * 0.1), pyH = Math.min(2, hh * 0.12);
+        const textBox = clampBoxToRect({ X: x + pxH, Y: y + pyH, Width: w - pxH * 2, Height: hh - pyH * 2 }, { X: x, Y: y, Width: w, Height: hh });
+        const pxS = Math.min(8, w * 0.08);
+        const bodyContainer: DiagramRect = { X: x, Y: y + hh, Width: w, Height: Math.max(0, h - hh) };
+        const slot = clampBoxToRect(
+            { X: x + pxS, Y: y + hh + 6, Width: w - pxS * 2, Height: h - hh - 12 },
+            bodyContainer,
+        );
+        return slot.Width >= MIN_CARD_SLOT_WIDTH_PX && slot.Height >= MIN_CARD_SLOT_HEIGHT_PX
+            ? { TextBox: textBox, CardSlotBox: slot }
+            : { TextBox: textBox };
     }
-    let inner: DiagramRect;
-    switch (kind) {
-        case 'decision': inner = box(w * 0.2, h * 0.2, w * 0.6, h * 0.6); break;
-        case 'database': {
-            const cap = Math.min(14, Math.max(6, Math.round(h * 0.14))) * 2 + 4;
-            inner = box(10, cap, w - 20, h - cap - 10);
-            break;
-        }
-        case 'actor': inner = box(4, h * 0.72, w - 8, h * 0.28); break;
-        case 'lifeline':
-        case 'table': inner = box(8, 4, w - 16, Math.min(34, h * 0.3) - 6); break;
-        case 'callout': inner = box(10, 8, w - 20, h * 0.8 - 14); break;
-        case 'page-reference': inner = box(10, 8, w - 20, h * 0.7 - 12); break;
-        case 'data':
-        case 'manual-operation': inner = box(w * 0.16, 8, w * 0.68, h - 16); break;
-        case 'subprocess': {
-            const ins = Math.min(14, w * 0.1) + 6;
-            inner = box(ins, 8, w - ins * 2, h - 16);
-            break;
-        }
-        case 'note':
-        case 'sticky': inner = box(10, 8, w - 26, h - 16); break;
-        case 'start-end': {
-            const px = Math.min(24, w * 0.16);
-            inner = box(px, 8, w - px * 2, h - 16);
-            break;
-        }
-        default: inner = box(14, 8, w - 24, h - 16);
-    }
+    const inner = shapeUsableRect(kind, rect);
     if (!hasCardSlot) return { TextBox: inner };
-    const headerH = Math.min(Math.max(20, inner.Height * 0.34), Math.max(20, inner.Height - 24));
-    const slotTop = inner.Y + headerH + 4;
-    return {
-        TextBox: { X: inner.X, Y: inner.Y, Width: inner.Width, Height: r2(headerH) },
-        CardSlotBox: { X: inner.X, Y: r2(slotTop), Width: inner.Width, Height: r2(Math.max(18, inner.Y + inner.Height - slotTop)) },
-    };
+    const maxHeaderH = inner.Height - CARD_SLOT_GAP_PX - MIN_CARD_SLOT_HEIGHT_PX;
+    if (inner.Width < MIN_CARD_SLOT_WIDTH_PX || maxHeaderH < MIN_CARD_HEADER_HEIGHT_PX) {
+        return { TextBox: inner };
+    }
+    const headerH = Math.min(Math.max(20, inner.Height * 0.34), maxHeaderH);
+    const textBox = clampBoxToRect({ X: inner.X, Y: inner.Y, Width: inner.Width, Height: headerH }, inner);
+    const slotTop = textBox.Y + textBox.Height + CARD_SLOT_GAP_PX;
+    const slot = clampBoxToRect(
+        { X: inner.X, Y: slotTop, Width: inner.Width, Height: inner.Y + inner.Height - slotTop },
+        inner,
+    );
+    return slot.Width >= MIN_CARD_SLOT_WIDTH_PX && slot.Height >= MIN_CARD_SLOT_HEIGHT_PX
+        ? { TextBox: textBox, CardSlotBox: slot }
+        : { TextBox: inner };
 }
 
 function charAdvance(ch: string, isMono: boolean): number {
@@ -363,7 +424,9 @@ function wrapParagraphWords(
 /** Wraps and clips `text` deterministically inside `options.Box`, returning baseline-positioned runs. */
 export function LayoutDiagramText(text: string, options: DiagramTextLayoutOptions): DiagramTextLayoutResult {
     const { Box: box, FontFamily, FontSize, FontWeight, Align, Color } = options;
-    if (!text.trim()) return { Runs: [], Bounds: { X: box.X, Y: box.Y, Width: 0, Height: 0 }, Truncated: false };
+    if (!text.trim() || box.Width <= 0 || box.Height <= 0) {
+        return { Runs: [], Bounds: { X: box.X, Y: box.Y, Width: 0, Height: 0 }, Truncated: false };
+    }
     const isMono = options.IsMono ?? false;
     const lineH = r2(FontSize * (options.LineHeightRatio ?? DEFAULT_LINE_HEIGHT_RATIO));
     const maxW = Math.max(FontSize, box.Width);
@@ -396,10 +459,12 @@ export function LayoutDiagramText(text: string, options: DiagramTextLayoutOption
     const runs: DiagramSceneTextRun[] = lines.map((lineText, idx) => {
         const w = MeasureDiagramTextWidth(lineText, FontSize, FontWeight, isMono);
         maxLineW = Math.max(maxLineW, w);
+        const rawY = startY + idx * lineH + FontSize * BASELINE_ASCENT_RATIO;
+        const clampedY = Math.min(box.Y + box.Height, Math.max(box.Y, rawY));
         return {
             Text: lineText,
             X: r2(anchorX),
-            Y: r2(startY + idx * lineH + FontSize * BASELINE_ASCENT_RATIO),
+            Y: r2(clampedY),
             Width: w,
             Height: lineH,
             FontFamily, FontSize, FontWeight, Align, Color,

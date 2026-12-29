@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest';
 import {
     ComputeDiagramPortPlacements,
     DiagramRouteCache,
+    ValidateDiagramDocument,
     type DiagramDocument,
     type DiagramMarkerKind,
     type DiagramNode,
@@ -18,6 +19,8 @@ import {
     BuildDiagramShapePaths,
     ClipPolylineToRect,
     ClipRectToBounds,
+    ComputeShapeContentBoxes,
+    IsRectInsideBounds,
     LayoutDiagramText,
     MeasureDiagramTextWidth,
     ResolveEffectiveMarkerKind,
@@ -224,7 +227,10 @@ describe('ResolveDiagramExportTheme and concrete palette resolution (§3.3, §5.
             'inherit',
             'url(https://cdn.example/bg.png)',
             'expression(alert(1))',
-            'color-mix(in oklch, red, blue)',
+            'color-mix(in unknown-space, red, blue)',
+            'color-mix(in srgb longer hue, red, blue)',
+            'color(unknown-space 1 0 0)',
+            'notacolor',
             'rgba(var(--unknown-rgb), 0.5)',
             '#12345',
             'red; fill: url(x)',
@@ -671,5 +677,407 @@ describe('BuildDiagramScene end-to-end invariants (§3.3, §2.7.2)', () => {
         expect(() =>
             BuildDiagramScene({ ...roleBgDoc, Pages: [{ ID: 'p1', Name: 'Bad', Order: 0, BackgroundToken: 'InvalidRole' }] }),
         ).toThrow(/unknown semantic role/i);
+    });
+
+    it('samples curved Bézier routes accurately for on-page curves and analytic page-boundary crossings (F-1)', () => {
+        const page = { ID: 'p1', Name: 'Curved', Order: 0, Size: { Width: 500, Height: 400 } };
+        const layer = { ID: 'l1', PageID: 'p1', Name: 'Main', Order: 0, Visible: true, Locked: false };
+        const doc: DiagramDocument = {
+            SchemaVersion: 2,
+            ID: 'curved-clip',
+            Pages: [page],
+            Layers: [layer],
+            Groups: [],
+            Nodes: [
+                { ID: 'n1', Kind: 'process', Label: 'Top', PageID: 'p1', LayerID: 'l1', Position: { X: 370, Y: 40 }, Size: { Width: 120, Height: 60 }, Ports: [] },
+                { ID: 'n2', Kind: 'process', Label: 'Bottom', PageID: 'p1', LayerID: 'l1', Position: { X: 370, Y: 280 }, Size: { Width: 120, Height: 60 }, Ports: [] },
+                { ID: 'n3', Kind: 'process', Label: 'Left', PageID: 'p1', LayerID: 'l1', Position: { X: 40, Y: 60 }, Size: { Width: 120, Height: 60 }, Ports: [] },
+                { ID: 'n4', Kind: 'process', Label: 'Mid', PageID: 'p1', LayerID: 'l1', Position: { X: 200, Y: 220 }, Size: { Width: 120, Height: 60 }, Ports: [] },
+            ],
+            Edges: [
+                { ID: 'e-clip', PageID: 'p1', LayerID: 'l1', SourceNodeID: 'n1', SourceSide: 'right', TargetNodeID: 'n2', TargetSide: 'right', Routing: 'curved' },
+                { ID: 'e-inside', PageID: 'p1', LayerID: 'l1', SourceNodeID: 'n3', SourceSide: 'right', TargetNodeID: 'n4', TargetSide: 'left', Routing: 'curved' },
+            ],
+        };
+        const scene = BuildDiagramScene(doc, 'p1');
+        const evalCubic = (pathD: string, t: number) => {
+            const nums = pathD.match(/-?\d+(?:\.\d+)?/g)!.map(Number);
+            const [x0, y0, cx1, cy1, cx2, cy2, x3, y3] = nums as [number, number, number, number, number, number, number, number];
+            const mt = 1 - t;
+            return {
+                X: mt ** 3 * x0 + 3 * mt ** 2 * t * cx1 + 3 * mt * t ** 2 * cx2 + t ** 3 * x3,
+                Y: mt ** 3 * y0 + 3 * mt ** 2 * t * cy1 + 3 * mt * t ** 2 * cy2 + t ** 3 * y3,
+            };
+        };
+        const distToCubic = (pathD: string, pt: { X: number; Y: number }): number => {
+            let best = Infinity;
+            for (let i = 0; i <= 2000; i++) {
+                const c = evalCubic(pathD, i / 2000);
+                best = Math.min(best, Math.hypot(c.X - pt.X, c.Y - pt.Y));
+            }
+            return best;
+        };
+
+        const clippedEdge = scene.Edges.find((e) => e.ID === 'e-clip')!;
+        expect(clippedEdge.PathD).toBe('M 490 70 C 590.8 70, 590.8 310, 490 310');
+        expect(clippedEdge.ClippedSegments).toHaveLength(2);
+
+        // Analytic crossing of x(t) = 490 + 3*t*(1-t)*100.8 = 500
+        const tCross = (1 - Math.sqrt(1 - (4 * 10) / 302.4)) / 2;
+        const yCrossTop = 70 + (3 * tCross ** 2 - 2 * tCross ** 3) * 240;
+        const yCrossBottom = 310 - (3 * tCross ** 2 - 2 * tCross ** 3) * 240;
+        const exitPt = clippedEdge.ClippedSegments[0]![clippedEdge.ClippedSegments[0]!.length - 1]!;
+        const enterPt = clippedEdge.ClippedSegments[1]![0]!;
+        expect(exitPt.X).toBe(500);
+        expect(exitPt.Y).toBeCloseTo(yCrossTop, 1);
+        expect(enterPt.X).toBe(500);
+        expect(enterPt.Y).toBeCloseTo(yCrossBottom, 1);
+
+        for (const seg of clippedEdge.ClippedSegments) {
+            for (const pt of seg) {
+                expect(pt.X).toBeGreaterThanOrEqual(0);
+                expect(pt.X).toBeLessThanOrEqual(500);
+                expect(pt.Y).toBeGreaterThanOrEqual(0);
+                expect(pt.Y).toBeLessThanOrEqual(400);
+                expect(distToCubic(clippedEdge.PathD, pt)).toBeLessThan(0.1);
+            }
+        }
+
+        // Fully on-page curved edge is also sampled along the cubic (not a 3-point chord)
+        const insideEdge = scene.Edges.find((e) => e.ID === 'e-inside')!;
+        expect(insideEdge.ClippedSegments).toHaveLength(1);
+        expect(insideEdge.ClippedSegments[0]!.length).toBeGreaterThan(10);
+        for (const pt of insideEdge.ClippedSegments[0]!) {
+            expect(distToCubic(insideEdge.PathD, pt)).toBeLessThan(0.1);
+        }
+    });
+
+    it('resolves full CSS Color 4 named colors, none components, color spaces, and color-mix modes through BuildDiagramScene (F-2)', () => {
+        const concreteColors = [
+            'tomato',
+            'rebeccapurple',
+            'cornflowerblue',
+            'papayawhip',
+            'darkslategray',
+            'darkslategrey',
+            'transparent',
+            'oklch(0.7 0.1 200)',
+            'oklch(70% 0.1 200deg / 50%)',
+            'oklab(0.6 -0.1 0.1)',
+            'hwb(200 10% 20%)',
+            'lab(50% 20 30)',
+            'lch(50% 40 120)',
+            'color(display-p3 1 0 0)',
+            'color(srgb 0.2 0.4 0.8)',
+            'color(srgb-linear 0.5 0.5 0.5)',
+            'color(a98-rgb 0.4 0.6 0.8)',
+            'color(prophoto-rgb 0.5 0.4 0.3)',
+            'color(rec2020 0.5 0.3 0.2)',
+            'color(xyz 0.2 0.2 0.2)',
+            'color(xyz-d65 0.2 0.2 0.2)',
+            'color(xyz-d50 0.2 0.2 0.2)',
+            'rgb(none 0 0)',
+            'hsl(none 50% 50%)',
+            'oklch(0.7 none 200)',
+            'rgb(255 0 0 / none)',
+            'hsl(210deg 50% 50%)',
+            'light-dark(#fff,#000)',
+            'color-mix(in srgb, red 50%, blue)',
+            'color-mix(in srgb, 40% red, blue)',
+            'color-mix(in oklab, red, blue)',
+            'color-mix(in oklch, red, blue)',
+            'color-mix(in oklch longer hue, 40% #fff, #0076b6 60%)',
+            'color-mix(in oklch shorter hue, red, blue)',
+            'color-mix(in oklch longer hue, red, blue)',
+            'color-mix(in lab, #ff0000 30%, #0000ff)',
+            'color-mix(in lch increasing hue, red, blue)',
+            'color-mix(in hsl decreasing hue, red, blue)',
+            'color-mix(in hwb, red, blue)',
+            'color-mix(in display-p3, red 50%, blue)',
+        ];
+        const s03VarColors = [
+            'var(--a, var(--b))',
+            'var(--a, rgb(1,2,3))',
+            'var(--a, white)',
+            'rgba(var(--x), 0.5)',
+            'rgb(var(--r) var(--g) var(--b) / var(--a, 0.5))',
+            'rgba(var(--rgb, 0, 118, 182), 0.5)',
+            'hsl(var(--h, 210deg), 50%, 50%)',
+            'color(display-p3 var(--p3rgb) / 0.5)',
+            'light-dark(rgba(var(--x), 0.5), color-mix(in srgb, 40% red, blue))',
+            'color-mix(in oklch longer hue, 40% var(--a, #fff), var(--b) 60%)',
+        ];
+        const boundTheme = ResolveDiagramExportTheme({
+            Appearance: 'light',
+            ComputedTokens: {
+                '--b': '#0076b6',
+                '--x': '10, 20, 30',
+                '--r': '0',
+                '--g': '118',
+                '--b-ch': '182',
+                '--p3rgb': '1 0 0',
+            },
+        });
+        // Spot-check exact conversions
+        expect(ResolveConcreteColor('tomato', 'light', boundTheme.CssTokens)).toBe('#ff6347');
+        expect(ResolveConcreteColor('rebeccapurple', 'light', boundTheme.CssTokens)).toBe('#663399');
+        expect(ResolveConcreteColor('rgb(none 0 0)', 'light', boundTheme.CssTokens)).toBe('#000000');
+        expect(ResolveConcreteColor('color(display-p3 1 0 0)', 'light', boundTheme.CssTokens)).toBe('#ff0000');
+        expect(ResolveConcreteColor('hwb(240 20% 20%)', 'light', boundTheme.CssTokens)).toBe('#3333cc');
+        expect(ResolveConcreteColor('hwb(200 10% 20%)', 'light', boundTheme.CssTokens)).toBe('#1a90cc');
+        expect(ResolveConcreteColor('oklch(0.7 0.1 200)', 'light', boundTheme.CssTokens)).toBe('#40b1b7');
+        expect(ResolveConcreteColor('lab(50% 20 30)', 'light', boundTheme.CssTokens)).toBe('#a16945');
+        expect(ResolveConcreteColor('color-mix(in oklch shorter hue, red, blue)', 'light', boundTheme.CssTokens)).not.toBe(
+            ResolveConcreteColor('color-mix(in oklch longer hue, red, blue)', 'light', boundTheme.CssTokens),
+        );
+
+        const allColors = [...concreteColors, ...s03VarColors.map((c) => c.replace('var(--b) /', 'var(--b-ch) /'))];
+        for (const AccentColor of allColors) {
+            const doc: DiagramDocument = {
+                SchemaVersion: 2,
+                ID: 'css4-color-rt',
+                Nodes: [{ ID: 'n1', Kind: 'process', Label: 'Color', AccentColor, Position: { X: 0, Y: 0 }, Size: { Width: 120, Height: 60 }, Ports: [] }],
+                Edges: [],
+                Groups: [],
+            };
+            expect(ValidateDiagramDocument(doc)).toEqual([]);
+            const scene = BuildDiagramScene(doc, undefined, boundTheme);
+            expect(scene.Nodes[0]!.AccentColor).toMatch(HEX_COLOR_RE);
+            assertNoCssExpressionsInScene(scene);
+        }
+    });
+
+    it('enforces text and graphical contrast against resolved Page.BackgroundToken, group fills, and mixed dark/light themes (F-3)', () => {
+        for (const bgToken of ['--mj-brand-secondary', '--mj-text-primary', '--mj-brand-primary']) {
+            const doc: DiagramDocument = {
+                SchemaVersion: 2,
+                ID: 'contrast-bg',
+                Pages: [{ ID: 'p1', Name: 'Bg', Order: 0, BackgroundToken: bgToken }],
+                Layers: [{ ID: 'l1', PageID: 'p1', Name: 'Main', Order: 0, Visible: true, Locked: false }],
+                Groups: [
+                    { ID: 'g1', Kind: 'group', Label: 'Zone', PageID: 'p1', LayerID: 'l1', Position: { X: 220, Y: 20 }, Size: { Width: 200, Height: 180 } },
+                ],
+                Nodes: [
+                    { ID: 'a-page', Kind: 'actor', Label: 'Reviewer', Subtitle: 'External', PageID: 'p1', LayerID: 'l1', Position: { X: 40, Y: 40 }, Size: { Width: 100, Height: 120 }, Ports: [] },
+                    { ID: 'a-group', Kind: 'actor', Label: 'Member', Subtitle: 'Grouped', PageID: 'p1', LayerID: 'l1', GroupID: 'g1', Position: { X: 260, Y: 60 }, Size: { Width: 100, Height: 120 }, Ports: [] },
+                    { ID: 'p-node', Kind: 'process', Label: 'Step', PageID: 'p1', LayerID: 'l1', Position: { X: 40, Y: 220 }, Size: { Width: 140, Height: 60 }, Ports: [] },
+                ],
+                Edges: [
+                    { ID: 'e1', PageID: 'p1', LayerID: 'l1', SourceNodeID: 'a-page', TargetNodeID: 'p-node', StartMarker: 'zero-or-one', EndMarker: 'open-diamond' },
+                ],
+            };
+            const scene = BuildDiagramScene(doc, 'p1', LIGHT_DIAGRAM_THEME);
+            const pageActor = scene.Nodes.find((n) => n.ID === 'a-page')!;
+            const groupActor = scene.Nodes.find((n) => n.ID === 'a-group')!;
+            const grp = scene.Groups[0]!;
+            const edge = scene.Edges[0]!;
+
+            // Top-level actor label, subtitle, and strokes contrast against page background
+            expect(ComputeDiagramContrastRatio(pageActor.TextRuns[0]!.Color, scene.Background)).toBeGreaterThanOrEqual(MIN_TEXT_CONTRAST_RATIO);
+            expect(ComputeDiagramContrastRatio(pageActor.SubtitleRuns[0]!.Color, scene.Background)).toBeGreaterThanOrEqual(MIN_TEXT_CONTRAST_RATIO);
+            for (const p of pageActor.Paths) {
+                expect(ComputeDiagramContrastRatio(p.Stroke, scene.Background)).toBeGreaterThanOrEqual(MIN_GRAPHICAL_CONTRAST_RATIO);
+            }
+
+            // Default edge stroke and marker strokes contrast against page background
+            expect(ComputeDiagramContrastRatio(edge.Color, scene.Background)).toBeGreaterThanOrEqual(MIN_GRAPHICAL_CONTRAST_RATIO);
+            for (const m of [edge.StartMarker, edge.EndMarker]) {
+                for (const p of m!.Paths) {
+                    if (p.Stroke !== 'none') {
+                        expect(ComputeDiagramContrastRatio(p.Stroke, scene.Background)).toBeGreaterThanOrEqual(MIN_GRAPHICAL_CONTRAST_RATIO);
+                    }
+                    if (p.Fill !== 'none' && p.Stroke !== 'none') {
+                        expect(ComputeDiagramContrastRatio(p.Stroke, p.Fill)).toBeGreaterThanOrEqual(MIN_GRAPHICAL_CONTRAST_RATIO);
+                    }
+                }
+            }
+
+            // Grouped actor contrasts against both raw group body fill and composited fill
+            const grpRawFill = grp.Paths[0]!.Fill;
+            const grpComposited = MixDiagramColors(grpRawFill, scene.Background, grp.Paths[0]!.FillOpacity ?? 1);
+            for (const bg of [grpRawFill, grpComposited]) {
+                expect(ComputeDiagramContrastRatio(groupActor.TextRuns[0]!.Color, bg)).toBeGreaterThanOrEqual(MIN_TEXT_CONTRAST_RATIO);
+                expect(ComputeDiagramContrastRatio(groupActor.SubtitleRuns[0]!.Color, bg)).toBeGreaterThanOrEqual(MIN_TEXT_CONTRAST_RATIO);
+                for (const p of groupActor.Paths) {
+                    expect(ComputeDiagramContrastRatio(p.Stroke, bg)).toBeGreaterThanOrEqual(MIN_GRAPHICAL_CONTRAST_RATIO);
+                }
+            }
+        }
+
+        // Mixed dark-background / light-surface BrandTheme
+        const mixedTheme = ResolveDiagramExportTheme({
+            Appearance: 'light',
+            BrandTheme: { BackgroundColor: '#0f172a', SurfaceColor: '#ffffff' },
+        });
+        const mixedDoc: DiagramDocument = {
+            SchemaVersion: 2,
+            ID: 'mixed-theme',
+            Nodes: [
+                { ID: 'act', Kind: 'actor', Label: 'Operator', Subtitle: 'On Dark Canvas', Position: { X: 20, Y: 20 }, Size: { Width: 110, Height: 120 }, Ports: [] },
+                { ID: 'proc', Kind: 'process', Label: 'Light Card', Subtitle: 'On White Surface', Position: { X: 220, Y: 40 }, Size: { Width: 150, Height: 70 }, Ports: [] },
+            ],
+            Edges: [{ ID: 'e1', SourceNodeID: 'act', TargetNodeID: 'proc' }],
+            Groups: [],
+        };
+        const mixedScene = BuildDiagramScene(mixedDoc, undefined, mixedTheme);
+        const mixedActor = mixedScene.Nodes.find((n) => n.ID === 'act')!;
+        const mixedProc = mixedScene.Nodes.find((n) => n.ID === 'proc')!;
+        expect(ComputeDiagramContrastRatio(mixedActor.TextRuns[0]!.Color, '#0f172a')).toBeGreaterThanOrEqual(MIN_TEXT_CONTRAST_RATIO);
+        expect(ComputeDiagramContrastRatio(mixedActor.SubtitleRuns[0]!.Color, '#0f172a')).toBeGreaterThanOrEqual(MIN_TEXT_CONTRAST_RATIO);
+        for (const p of mixedActor.Paths) {
+            expect(ComputeDiagramContrastRatio(p.Stroke, '#0f172a')).toBeGreaterThanOrEqual(MIN_GRAPHICAL_CONTRAST_RATIO);
+        }
+        expect(ComputeDiagramContrastRatio(mixedScene.Edges[0]!.Color, '#0f172a')).toBeGreaterThanOrEqual(MIN_GRAPHICAL_CONTRAST_RATIO);
+        expect(ComputeDiagramContrastRatio(mixedProc.TextRuns[0]!.Color, '#ffffff')).toBeGreaterThanOrEqual(MIN_TEXT_CONTRAST_RATIO);
+    });
+
+    it('strictly encloses TextBox, CardSlotBox, and text baselines inside all 19 shape kinds at small sizes (F-4)', () => {
+        const smallSizes = [
+            { Width: 40, Height: 24 },
+            { Width: 80, Height: 30 },
+            { Width: 100, Height: 40 },
+            { Width: 120, Height: 30 },
+            { Width: 120, Height: 40 },
+            { Width: 120, Height: 60 },
+            { Width: 80, Height: 100 },
+        ];
+        for (const kind of ALL_SHAPES) {
+            for (const sz of smallSizes) {
+                const rect = { X: 15, Y: 25, Width: sz.Width, Height: sz.Height };
+                for (const hasCard of [false, true]) {
+                    const { TextBox, CardSlotBox } = ComputeShapeContentBoxes(kind, rect, hasCard);
+                    expect(IsRectInsideBounds(TextBox, rect)).toBe(true);
+                    if (CardSlotBox) {
+                        expect(IsRectInsideBounds(CardSlotBox, rect)).toBe(true);
+                        expect(CardSlotBox.Width).toBeGreaterThanOrEqual(24);
+                        expect(CardSlotBox.Height).toBeGreaterThanOrEqual(18);
+                        expect(CardSlotBox.Y).toBeGreaterThanOrEqual(TextBox.Y + TextBox.Height);
+                    }
+                }
+            }
+        }
+
+        // Exact F-4 repro shapes with a card: slot must be omitted rather than overflowing
+        const reproCases: Array<{ Kind: DiagramShapeKind; Width: number; Height: number }> = [
+            { Kind: 'process', Width: 120, Height: 40 },
+            { Kind: 'card', Width: 120, Height: 30 },
+            { Kind: 'sticky', Width: 100, Height: 40 },
+            { Kind: 'actor', Width: 80, Height: 100 },
+            { Kind: 'database', Width: 120, Height: 60 },
+        ];
+        for (const c of reproCases) {
+            const doc: DiagramDocument = {
+                SchemaVersion: 2,
+                ID: `short-${c.Kind}`,
+                Nodes: [{
+                    ID: 'n1', Kind: c.Kind, Label: 'Short Node', Subtitle: 'Sub',
+                    Position: { X: 0, Y: 0 }, Size: { Width: c.Width, Height: c.Height }, Ports: [],
+                    Card: { Kind: 'EntityView', ViewID: 'v1', EntityName: 'Orders', Display: 'kpi' },
+                }],
+                Edges: [], Groups: [],
+            };
+            const scene = BuildDiagramScene(doc);
+            const node = scene.Nodes[0]!;
+            expect(node.CardSlot).toBeUndefined();
+            for (const run of [...node.TextRuns, ...node.SubtitleRuns]) {
+                expect(run.Y).toBeGreaterThanOrEqual(node.Bounds.Y);
+                expect(run.Y).toBeLessThanOrEqual(node.Bounds.Y + node.Bounds.Height);
+            }
+        }
+
+        // End-to-end enclosure check across all 19 shapes at compact 110x44 with card and subtitle, plus compact callout annotation
+        const allSmallDoc: DiagramDocument = {
+            SchemaVersion: 2,
+            ID: 'all-19-small',
+            Pages: [
+                { ID: 'p1', Name: 'Main', Order: 0 },
+                { ID: 'p2', Name: 'Target', Order: 1 },
+            ],
+            Layers: [
+                { ID: 'l1', PageID: 'p1', Name: 'Base', Order: 0, Visible: true, Locked: false },
+                { ID: 'l2', PageID: 'p2', Name: 'Base', Order: 0, Visible: true, Locked: false },
+            ],
+            Nodes: ALL_SHAPES.map((kind, idx) => ({
+                ID: `n-${idx}`, Kind: kind, Label: `Label ${kind}`, Subtitle: 'Sub',
+                PageID: 'p1', LayerID: 'l1',
+                ...(kind === 'page-reference' ? { TargetPageID: 'p2' } : {}),
+                Position: { X: (idx % 5) * 140, Y: Math.floor(idx / 5) * 70 },
+                Size: { Width: 110, Height: 44 }, Ports: [],
+                Card: { Kind: 'EntityView', ViewID: 'v1', EntityName: 'Orders', Display: 'summary' },
+            })),
+            Edges: [],
+            Groups: [],
+            Annotations: [{
+                ID: 'ann-short', Kind: 'callout', Text: 'Short callout', PageID: 'p1', LayerID: 'l1',
+                Position: { X: 0, Y: 350 }, Size: { Width: 100, Height: 40 },
+                Card: { Kind: 'Artifact', ArtifactID: 'a1', Display: 'link' },
+            }],
+        };
+        const allSmallScene = BuildDiagramScene(allSmallDoc);
+        expect(allSmallScene.Annotations[0]!.CardSlot).toBeUndefined();
+        for (const run of allSmallScene.Annotations[0]!.TextRuns) {
+            expect(run.Y).toBeGreaterThanOrEqual(350);
+            expect(run.Y).toBeLessThanOrEqual(390);
+        }
+        for (const node of allSmallScene.Nodes) {
+            if (node.CardSlot) {
+                expect(IsRectInsideBounds(node.CardSlot.Bounds, node.Bounds)).toBe(true);
+                for (const run of node.CardSlot.PlaceholderRuns) {
+                    expect(run.Y).toBeGreaterThanOrEqual(node.CardSlot.Bounds.Y);
+                    expect(run.Y).toBeLessThanOrEqual(node.CardSlot.Bounds.Y + node.CardSlot.Bounds.Height);
+                }
+            }
+            for (const run of [...node.TextRuns, ...node.SubtitleRuns]) {
+                expect(run.Y).toBeGreaterThanOrEqual(node.Bounds.Y);
+                expect(run.Y).toBeLessThanOrEqual(node.Bounds.Y + node.Bounds.Height);
+            }
+        }
+    });
+
+    it('deep-freezes exported themes and clones caller themes without freezing or aliasing them (F-5)', () => {
+        for (const exportedTheme of [LIGHT_DIAGRAM_THEME, DARK_DIAGRAM_THEME]) {
+            expect(Object.isFrozen(exportedTheme)).toBe(true);
+            expect(Object.isFrozen(exportedTheme.Tones)).toBe(true);
+            expect(Object.isFrozen(exportedTheme.Tones.brand)).toBe(true);
+            expect(Object.isFrozen(exportedTheme.Statuses)).toBe(true);
+            expect(Object.isFrozen(exportedTheme.Statuses.default)).toBe(true);
+            expect(Object.isFrozen(exportedTheme.FontSubstitutions)).toBe(true);
+            expect(Object.isFrozen(exportedTheme.CssTokens)).toBe(true);
+        }
+
+        const doc: DiagramDocument = {
+            SchemaVersion: 2,
+            ID: 'theme-freeze',
+            Nodes: [{ ID: 'n1', Kind: 'process', Label: 'Alpha', Position: { X: 0, Y: 0 }, Size: { Width: 120, Height: 60 }, Ports: [] }],
+            Edges: [], Groups: [],
+        };
+
+        const darkScene = BuildDiagramScene(doc, undefined, DARK_DIAGRAM_THEME);
+        expect(darkScene.Theme).not.toBe(DARK_DIAGRAM_THEME);
+        expect(Object.isFrozen(darkScene.Theme)).toBe(true);
+        expect(Object.isFrozen(darkScene.Theme.Tones)).toBe(true);
+        expect(Object.isFrozen(darkScene.Theme.Tones.brand)).toBe(true);
+        expect(Object.isFrozen(darkScene.Theme.Statuses)).toBe(true);
+        expect(Object.isFrozen(darkScene.Theme.CssTokens)).toBe(true);
+
+        const callerTheme = ResolveDiagramExportTheme({ Appearance: 'light' });
+        const origAccent = callerTheme.Accent;
+        const origBrandFill = callerTheme.Tones.brand.Fill;
+        const callerScene = BuildDiagramScene(doc, undefined, callerTheme);
+
+        expect(callerScene.Theme).not.toBe(callerTheme);
+        expect(Object.isFrozen(callerTheme)).toBe(false);
+        expect(Object.isFrozen(callerTheme.Tones)).toBe(false);
+        expect(Object.isFrozen(callerTheme.Tones.brand)).toBe(false);
+        expect(Object.isFrozen(callerTheme.CssTokens)).toBe(false);
+
+        callerTheme.Accent = '#123456';
+        callerTheme.Tones.brand.Fill = '#654321';
+        expect(callerScene.Theme.Accent).toBe(origAccent);
+        expect(callerScene.Theme.Tones.brand.Fill).toBe(origBrandFill);
+        expect(Object.isFrozen(callerScene.Theme)).toBe(true);
+        expect(Object.isFrozen(callerScene.Theme.Tones)).toBe(true);
+        expect(Object.isFrozen(callerScene.Theme.Tones.brand)).toBe(true);
+        expect(Object.isFrozen(callerScene.Theme.CssTokens)).toBe(true);
     });
 });

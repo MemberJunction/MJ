@@ -87,23 +87,121 @@ export const DEFAULT_DIAGRAM_MONO_FONT = 'Courier New, Courier, monospace';
 const MAX_COLOR_NESTING_DEPTH = 12; // Prevents unbounded recursion in nested var()/color-mix() inputs.
 const MAX_FONT_STACK_LENGTH = 256; // Guards detached outputs against oversized or injected font stacks.
 const CONTRAST_SEARCH_STEPS = 14; // Binary-search steps yielding <0.01% luminance adjustment error.
-const WCAG_MIDPOINT_LUMINANCE = 0.1791; // Relative luminance where black and white have equal contrast.
+const ACHROMATIC_EPSILON = 1e-5; // Chroma/saturation floor below which polar hue is powerless per CSS Color 4.
+
+type Mat3 = readonly [readonly [number, number, number], readonly [number, number, number], readonly [number, number, number]];
+type Vec3 = readonly [number, number, number];
+type HueMode = 'shorter' | 'longer' | 'increasing' | 'decreasing';
 
 const REQUIRED_TONES: readonly DiagramBadgeTone[] = ['neutral', 'brand', 'success', 'warning', 'error', 'info'];
 const REQUIRED_STATUSES: readonly DiagramNodeStatus[] = [
     'default', 'success', 'error', 'warning', 'running', 'disabled', 'pending', 'skipped',
 ];
-const NAMED_COLORS: Readonly<Record<string, string>> = {
-    black: '#000000', white: '#ffffff', red: '#ff0000', green: '#008000', blue: '#0000ff',
-    yellow: '#ffff00', orange: '#ffa500', purple: '#800080', pink: '#ffc0cb', gray: '#808080',
-    grey: '#808080', silver: '#c0c0c0', navy: '#000080', teal: '#008080', cyan: '#00ffff',
-    aqua: '#00ffff', maroon: '#800000', olive: '#808000', lime: '#00ff00', fuchsia: '#ff00ff',
-    magenta: '#ff00ff', indigo: '#4b0082', violet: '#ee82ee', coral: '#ff7f50', crimson: '#dc143c',
-    gold: '#ffd700', ivory: '#fffff0', snow: '#fffafa', slategray: '#708090', steelblue: '#4682b4',
-    midnightblue: '#191970', darkblue: '#00008b', darkgreen: '#006400', darkred: '#8b0000',
-    lightgray: '#d3d3d3', lightgrey: '#d3d3d3', darkgray: '#a9a9a9', darkgrey: '#a9a9a9',
-    transparent: 'rgba(0,0,0,0)',
-};
+// All 148 W3C CSS Color 4 named colors plus `transparent`.
+const NAMED_COLOR_PAIRS =
+    'aliceblue:f0f8ff,antiquewhite:faebd7,aqua:00ffff,aquamarine:7fffd4,azure:f0ffff,beige:f5f5dc,bisque:ffe4c4,' +
+    'black:000000,blanchedalmond:ffebcd,blue:0000ff,blueviolet:8a2be2,brown:a52a2a,burlywood:deb887,cadetblue:5f9ea0,' +
+    'chartreuse:7fff00,chocolate:d2691e,coral:ff7f50,cornflowerblue:6495ed,cornsilk:fff8dc,crimson:dc143c,cyan:00ffff,' +
+    'darkblue:00008b,darkcyan:008b8b,darkgoldenrod:b8860b,darkgray:a9a9a9,darkgreen:006400,darkgrey:a9a9a9,' +
+    'darkkhaki:bdb76b,darkmagenta:8b008b,darkolivegreen:556b2f,darkorange:ff8c00,darkorchid:9932cc,darkred:8b0000,' +
+    'darksalmon:e9967a,darkseagreen:8fbc8f,darkslateblue:483d8b,darkslategray:2f4f4f,darkslategrey:2f4f4f,' +
+    'darkturquoise:00ced1,darkviolet:9400d3,deeppink:ff1493,deepskyblue:00bfff,dimgray:696969,dimgrey:696969,' +
+    'dodgerblue:1e90ff,firebrick:b22222,floralwhite:fffaf0,forestgreen:228b22,fuchsia:ff00ff,gainsboro:dcdcdc,' +
+    'ghostwhite:f8f8ff,gold:ffd700,goldenrod:daa520,gray:808080,green:008000,greenyellow:adff2f,grey:808080,' +
+    'honeydew:f0fff0,hotpink:ff69b4,indianred:cd5c5c,indigo:4b0082,ivory:fffff0,khaki:f0e68c,lavender:e6e6fa,' +
+    'lavenderblush:fff0f5,lawngreen:7cfc00,lemonchiffon:fffacd,lightblue:add8e6,lightcoral:f08080,lightcyan:e0ffff,' +
+    'lightgoldenrodyellow:fafad2,lightgray:d3d3d3,lightgreen:90ee90,lightgrey:d3d3d3,lightpink:ffb6c1,lightsalmon:ffa07a,' +
+    'lightseagreen:20b2aa,lightskyblue:87cefa,lightslategray:778899,lightslategrey:778899,lightsteelblue:b0c4de,' +
+    'lightyellow:ffffe0,lime:00ff00,limegreen:32cd32,linen:faf0e6,magenta:ff00ff,maroon:800000,mediumaquamarine:66cdaa,' +
+    'mediumblue:0000cd,mediumorchid:ba55d3,mediumpurple:9370db,mediumseagreen:3cb371,mediumslateblue:7b68ee,' +
+    'mediumspringgreen:00fa9a,mediumturquoise:48d1cc,mediumvioletred:c71585,midnightblue:191970,mintcream:f5fffa,' +
+    'mistyrose:ffe4e1,moccasin:ffe4b5,navajowhite:ffdead,navy:000080,oldlace:fdf5e6,olive:808000,olivedrab:6b8e23,' +
+    'orange:ffa500,orangered:ff4500,orchid:da70d6,palegoldenrod:eee8aa,palegreen:98fb98,paleturquoise:afeeee,' +
+    'palevioletred:db7093,papayawhip:ffefd5,peachpuff:ffdab9,peru:cd853f,pink:ffc0cb,plum:dda0dd,powderblue:b0e0e6,' +
+    'purple:800080,rebeccapurple:663399,red:ff0000,rosybrown:bc8f8f,royalblue:4169e1,saddlebrown:8b4513,salmon:fa8072,' +
+    'sandybrown:f4a460,seagreen:2e8b57,seashell:fff5ee,sienna:a0522d,silver:c0c0c0,skyblue:87ceeb,slateblue:6a5acd,' +
+    'slategray:708090,slategrey:708090,snow:fffafa,springgreen:00ff7f,steelblue:4682b4,tan:d2b48c,teal:008080,' +
+    'thistle:d8bfd8,tomato:ff6347,turquoise:40e0d0,violet:ee82ee,wheat:f5deb3,white:ffffff,whitesmoke:f5f5f5,' +
+    'yellow:ffff00,yellowgreen:9acd32';
+const NAMED_COLORS: Readonly<Record<string, string>> = Object.freeze(
+    Object.fromEntries([
+        ...NAMED_COLOR_PAIRS.split(',').map((entry) => {
+            const [name, hex] = entry.split(':') as [string, string];
+            return [name, `#${hex}`] as const;
+        }),
+        ['transparent', 'rgba(0,0,0,0)'] as const,
+    ]),
+);
+// W3C CSS Color 4 matrices for CIE/RGB conversions.
+const D50_WHITE: Vec3 = [0.3457 / 0.3585, 1.0, (1.0 - 0.3457 - 0.3585) / 0.3585];
+const LAB_KAPPA = 24389 / 27; // CIE Lab piecewise linear slope constant (W3C CSS Color 4).
+const LAB_EPSILON = 216 / 24389; // CIE Lab piecewise threshold constant (W3C CSS Color 4).
+const D50_TO_D65: Mat3 = [
+    [0.9554734527042182, -0.023098536874261423, 0.0632593086610217],
+    [-0.028369706963208136, 1.0099954580058226, 0.021041398966943008],
+    [0.012314001688319899, -0.020507696433477912, 1.3303659366080753],
+];
+const D65_TO_D50: Mat3 = [
+    [1.0479298208405488, 0.022946793341019088, -0.05019222954313557],
+    [0.029627815688159344, 0.990434484573249, -0.01707382502938514],
+    [-0.009243058152591178, 0.015055144896577895, 0.7518742899580008],
+];
+const LIN_SRGB_TO_XYZ65: Mat3 = [
+    [0.4123907992659595, 0.357584339383878, 0.1804807884018343],
+    [0.21263900587151036, 0.715168678767756, 0.07219231536073371],
+    [0.01933081871559185, 0.11919477979462599, 0.9505321522496607],
+];
+const XYZ65_TO_LIN_SRGB: Mat3 = [
+    [3.2409699419045226, -1.537383177570094, -0.4986107602930034],
+    [-0.9692436362808796, 1.8759675015077202, 0.04155505740717559],
+    [0.05563007969699366, -0.20397695888897652, 1.0569715142428786],
+];
+const LIN_P3_TO_XYZ65: Mat3 = [
+    [0.4865709486482162, 0.26566769316909306, 0.1982172852343625],
+    [0.2289745640697488, 0.6917385218365064, 0.079286914093745],
+    [0.0, 0.04511338185890264, 1.043944368900976],
+];
+const XYZ65_TO_LIN_P3: Mat3 = [
+    [2.493496911941425, -0.9313836179191239, -0.40271078445071684],
+    [-0.8294889695615747, 1.7626640603183463, 0.023624685841943577],
+    [0.03584583024378447, -0.07617238926804182, 0.9568845240076872],
+];
+const LIN_A98_TO_XYZ65: Mat3 = [
+    [0.5766690429101305, 0.1855582379065463, 0.1882286462349947],
+    [0.29734497525053605, 0.6273635662554661, 0.07529145849399788],
+    [0.02703136138641234, 0.07068885253582723, 0.9913375368376388],
+];
+const XYZ65_TO_LIN_A98: Mat3 = [
+    [2.0415879038107465, -0.5650069742788596, -0.34473135077832956],
+    [-0.9692436362808795, 1.8759675015077202, 0.04155505740717557],
+    [0.013444280632031142, -0.11836239223101838, 1.0151749943912054],
+];
+const LIN_PROPHOTO_TO_XYZ50: Mat3 = [
+    [0.7977604896723027, 0.13518583717574031, 0.0313493495815248],
+    [0.2880711282292934, 0.7118432178101014, 0.00008565396060525902],
+    [0.0, 0.0, 0.8251046025104601],
+];
+const XYZ50_TO_LIN_PROPHOTO: Mat3 = [
+    [1.3457989731028281, -0.25558010007997534, -0.05110628506753401],
+    [-0.5446224939028347, 1.5082327413132781, 0.02053603239147973],
+    [0.0, 0.0, 1.2119675456389454],
+];
+const LIN_REC2020_TO_XYZ65: Mat3 = [
+    [0.6369580483012914, 0.14461690358620832, 0.1688809751641721],
+    [0.2627002120112671, 0.6779980715188708, 0.05930171646986196],
+    [0.0, 0.028072693049087428, 1.060985057710791],
+];
+const XYZ65_TO_LIN_REC2020: Mat3 = [
+    [1.7166511879712674, -0.35567078377639233, -0.25336628137365974],
+    [-0.6666843518324892, 1.6164812366349395, 0.01576854581391113],
+    [0.017639857445310783, -0.042770613257808524, 0.9421031212354738],
+];
+const RECTANGULAR_MIX_SPACES = new Set([
+    'srgb', 'srgb-linear', 'display-p3', 'a98-rgb', 'prophoto-rgb', 'rec2020',
+    'xyz', 'xyz-d50', 'xyz-d65', 'lab', 'oklab',
+]);
+const POLAR_MIX_SPACES = new Set(['hsl', 'hwb', 'lch', 'oklch']);
+const HUE_MODES = new Set<HueMode>(['shorter', 'longer', 'increasing', 'decreasing']);
 const REJECTED_COLOR_KEYWORDS = new Set([
     'currentcolor', 'inherit', 'initial', 'unset', 'revert', 'revert-layer',
 ]);
@@ -165,10 +263,38 @@ const DARK_TOKENS: Readonly<Record<string, string>> = {
 
 const clampByte = (n: number): number => Math.max(0, Math.min(255, Math.round(n)));
 const clampUnit = (n: number): number => Math.max(0, Math.min(1, n));
+const mulMat3 = (m: Mat3, v: Vec3): Vec3 => [
+    m[0][0] * v[0] + m[0][1] * v[1] + m[0][2] * v[2],
+    m[1][0] * v[0] + m[1][1] * v[1] + m[1][2] * v[2],
+    m[2][0] * v[0] + m[2][1] * v[1] + m[2][2] * v[2],
+];
 
 function linearize(channel: number): number {
     const s = Math.max(0, Math.min(255, channel)) / 255;
     return s <= 0.03928 ? s / 12.92 : Math.pow((s + 0.055) / 1.055, 2.4);
+}
+
+function srgbToLinear(c: number): number {
+    const abs = Math.abs(c);
+    return abs <= 0.04045 ? c / 12.92 : Math.sign(c) * Math.pow((abs + 0.055) / 1.055, 2.4);
+}
+
+function linearToSrgb(c: number): number {
+    const abs = Math.abs(c);
+    return abs <= 0.0031308 ? c * 12.92 : Math.sign(c) * (1.055 * Math.pow(abs, 1 / 2.4) - 0.055);
+}
+
+function srgbUnitToRgba(rgb: Vec3, alpha: number): DiagramRgbaColor {
+    return {
+        R: clampByte(clampUnit(rgb[0]) * 255),
+        G: clampByte(clampUnit(rgb[1]) * 255),
+        B: clampByte(clampUnit(rgb[2]) * 255),
+        A: clampUnit(alpha),
+    };
+}
+
+function linearSrgbToRgba(lin: Vec3, alpha: number): DiagramRgbaColor {
+    return srgbUnitToRgba([linearToSrgb(lin[0]), linearToSrgb(lin[1]), linearToSrgb(lin[2])], alpha);
 }
 
 /** Formats RGB channels to a lowercase 6-digit hex literal (`#rrggbb`). */
@@ -198,44 +324,210 @@ function parseHexRgba(hex: string): DiagramRgbaColor | null {
     return null;
 }
 
-function parseUnit(token: string, pctOnly = false): number | null {
+function parseNumericComponent(token: string, pctScale: number, numScale = 1): number | null {
+    if (token === 'none') return 0;
     if (token.endsWith('%')) {
         const n = Number(token.slice(0, -1));
-        return Number.isFinite(n) ? clampUnit(n / 100) : null;
-    }
-    if (pctOnly) return null;
-    const n = Number(token);
-    return Number.isFinite(n) ? clampUnit(n) : null;
-}
-
-function parseRgbChannel(token: string): number | null {
-    if (token.endsWith('%')) {
-        const n = Number(token.slice(0, -1));
-        return Number.isFinite(n) ? clampByte((n / 100) * 255) : null;
+        return Number.isFinite(n) ? (n / 100) * pctScale : null;
     }
     const n = Number(token);
-    return Number.isFinite(n) ? clampByte(n) : null;
+    return Number.isFinite(n) ? n * numScale : null;
 }
 
-function parseHslChannels(chans: readonly string[], alpha: number): DiagramRgbaColor | null {
-    const hm = /^([+-]?(?:\d+\.?\d*|\.\d+))(deg|rad|grad|turn)?$/.exec(chans[0]!);
-    const s = parseUnit(chans[1]!, true);
-    const l = parseUnit(chans[2]!, true);
-    if (!hm || s === null || l === null) return null;
-    const v = Number(hm[1]);
-    const u = hm[2] ?? 'deg';
-    const rawDeg = u === 'rad' ? (v * 180) / Math.PI : u === 'grad' ? v * 0.9 : u === 'turn' ? v * 360 : v;
-    const h = ((rawDeg % 360) + 360) % 360;
-    const c = (1 - Math.abs(2 * l - 1)) * s;
-    const x = c * (1 - Math.abs(((h / 60) % 2) - 1));
-    const m = l - c / 2;
+function parseAngleDeg(token: string): number | null {
+    if (token === 'none') return 0;
+    const m = /^([+-]?(?:\d+\.?\d*|\.\d+)(?:e[+-]?\d+)?)(deg|rad|grad|turn)?$/i.exec(token);
+    if (!m) return null;
+    const v = Number(m[1]);
+    if (!Number.isFinite(v)) return null;
+    const u = (m[2] ?? 'deg').toLowerCase();
+    const deg = u === 'rad' ? (v * 180) / Math.PI : u === 'grad' ? v * 0.9 : u === 'turn' ? v * 360 : v;
+    return ((deg % 360) + 360) % 360;
+}
+
+function hslToSrgbUnit(h: number, s: number, l: number): Vec3 {
+    const hue = ((h % 360) + 360) % 360;
+    const sat = clampUnit(s);
+    const lit = clampUnit(l);
+    const c = (1 - Math.abs(2 * lit - 1)) * sat;
+    const x = c * (1 - Math.abs(((hue / 60) % 2) - 1));
+    const m = lit - c / 2;
     const [r, g, b] =
-        h < 60 ? [c, x, 0] : h < 120 ? [x, c, 0] : h < 180 ? [0, c, x]
-        : h < 240 ? [0, x, c] : h < 300 ? [x, 0, c] : [c, 0, x];
-    return { R: clampByte((r + m) * 255), G: clampByte((g + m) * 255), B: clampByte((b + m) * 255), A: alpha };
+        hue < 60 ? [c, x, 0] : hue < 120 ? [x, c, 0] : hue < 180 ? [0, c, x]
+        : hue < 240 ? [0, x, c] : hue < 300 ? [x, 0, c] : [c, 0, x];
+    return [r + m, g + m, b + m];
 }
 
-/** Parses concrete `#hex`, `rgb/rgba()`, `hsl/hsla()`, or standard named colors. */
+function srgbUnitToHsl(rgb: Vec3): readonly [number | null, number, number] {
+    const [r, g, b] = rgb;
+    const max = Math.max(r, g, b), min = Math.min(r, g, b), d = max - min;
+    const l = (max + min) / 2;
+    if (d < ACHROMATIC_EPSILON) return [null, 0, l];
+    const s = d / (1 - Math.abs(2 * l - 1));
+    const hRaw = max === r ? ((g - b) / d + (g < b ? 6 : 0)) * 60 : max === g ? ((b - r) / d + 2) * 60 : ((r - g) / d + 4) * 60;
+    return [((hRaw % 360) + 360) % 360, s, l];
+}
+
+function hwbToSrgbUnit(h: number, w: number, b: number): Vec3 {
+    const wc = Math.max(0, w), bc = Math.max(0, b);
+    if (wc + bc >= 1) {
+        const gray = wc / (wc + bc);
+        return [gray, gray, gray];
+    }
+    const pure = hslToSrgbUnit(h, 1, 0.5);
+    const scale = 1 - wc - bc;
+    return [pure[0] * scale + wc, pure[1] * scale + wc, pure[2] * scale + wc];
+}
+
+function srgbUnitToHwb(rgb: Vec3): readonly [number | null, number, number] {
+    const [h] = srgbUnitToHsl(rgb);
+    const w = Math.min(rgb[0], rgb[1], rgb[2]);
+    const b = 1 - Math.max(rgb[0], rgb[1], rgb[2]);
+    return [w + b >= 1 - ACHROMATIC_EPSILON ? null : h, w, b];
+}
+
+function labToLinSrgb(L: number, a: number, b: number): Vec3 {
+    const f1 = (L + 16) / 116;
+    const f0 = a / 500 + f1;
+    const f2 = f1 - b / 200;
+    const x = f0 ** 3 > LAB_EPSILON ? f0 ** 3 : (116 * f0 - 16) / LAB_KAPPA;
+    const y = L > LAB_KAPPA * LAB_EPSILON ? ((L + 16) / 116) ** 3 : L / LAB_KAPPA;
+    const z = f2 ** 3 > LAB_EPSILON ? f2 ** 3 : (116 * f2 - 16) / LAB_KAPPA;
+    const xyz50: Vec3 = [x * D50_WHITE[0], y * D50_WHITE[1], z * D50_WHITE[2]];
+    return mulMat3(XYZ65_TO_LIN_SRGB, mulMat3(D50_TO_D65, xyz50));
+}
+
+function linSrgbToLab(lin: Vec3): Vec3 {
+    const xyz50 = mulMat3(D65_TO_D50, mulMat3(LIN_SRGB_TO_XYZ65, lin));
+    const f = (v: number) => (v > LAB_EPSILON ? Math.cbrt(v) : (LAB_KAPPA * v + 16) / 116);
+    const fx = f(xyz50[0] / D50_WHITE[0]), fy = f(xyz50[1] / D50_WHITE[1]), fz = f(xyz50[2] / D50_WHITE[2]);
+    return [116 * fy - 16, 500 * (fx - fy), 200 * (fy - fz)];
+}
+
+function oklabToLinSrgb(L: number, a: number, b: number): Vec3 {
+    const l_ = L + 0.3963377774 * a + 0.2158037573 * b;
+    const m_ = L - 0.1055613458 * a - 0.0638541728 * b;
+    const s_ = L - 0.0894841775 * a - 1.2914855480 * b;
+    const l = l_ ** 3, m = m_ ** 3, s = s_ ** 3;
+    return [
+        4.0767416621 * l - 3.3077115913 * m + 0.2309699292 * s,
+        -1.2684380046 * l + 2.6097574011 * m - 0.3413193965 * s,
+        -0.0041960863 * l - 0.7034186147 * m + 1.7076147010 * s,
+    ];
+}
+
+function linSrgbToOklab(lin: Vec3): Vec3 {
+    const l = Math.cbrt(0.4122214708 * lin[0] + 0.5363325363 * lin[1] + 0.0514459929 * lin[2]);
+    const m = Math.cbrt(0.2119034982 * lin[0] + 0.6806995451 * lin[1] + 0.1073969566 * lin[2]);
+    const s = Math.cbrt(0.0883024619 * lin[0] + 0.2817188376 * lin[1] + 0.6299787005 * lin[2]);
+    return [
+        0.2104542553 * l + 0.7936177850 * m - 0.0040720468 * s,
+        1.9779984951 * l - 2.4285922050 * m + 0.4505937099 * s,
+        0.0259040371 * l + 0.7827717662 * m - 0.8086757660 * s,
+    ];
+}
+
+function predefinedSpaceToLinSrgb(space: string, c: Vec3): Vec3 | null {
+    const gamma = (v: number, exp: number) => Math.sign(v) * Math.pow(Math.abs(v), exp);
+    switch (space) {
+        case 'srgb': return [srgbToLinear(c[0]), srgbToLinear(c[1]), srgbToLinear(c[2])];
+        case 'srgb-linear': return c;
+        case 'display-p3': return mulMat3(XYZ65_TO_LIN_SRGB, mulMat3(LIN_P3_TO_XYZ65, [srgbToLinear(c[0]), srgbToLinear(c[1]), srgbToLinear(c[2])]));
+        case 'a98-rgb': return mulMat3(XYZ65_TO_LIN_SRGB, mulMat3(LIN_A98_TO_XYZ65, [gamma(c[0], 563 / 256), gamma(c[1], 563 / 256), gamma(c[2], 563 / 256)]));
+        case 'prophoto-rgb': {
+            const pp = (v: number) => (Math.abs(v) <= 16 / 512 ? v / 16 : gamma(v, 1.8));
+            return mulMat3(XYZ65_TO_LIN_SRGB, mulMat3(D50_TO_D65, mulMat3(LIN_PROPHOTO_TO_XYZ50, [pp(c[0]), pp(c[1]), pp(c[2])])));
+        }
+        case 'rec2020': {
+            const r20 = (v: number) => (Math.abs(v) < 0.08145 ? v / 4.5 : Math.sign(v) * Math.pow((Math.abs(v) + 0.09929682680944) / 1.09929682680944, 1 / 0.45));
+            return mulMat3(XYZ65_TO_LIN_SRGB, mulMat3(LIN_REC2020_TO_XYZ65, [r20(c[0]), r20(c[1]), r20(c[2])]));
+        }
+        case 'xyz':
+        case 'xyz-d65': return mulMat3(XYZ65_TO_LIN_SRGB, c);
+        case 'xyz-d50': return mulMat3(XYZ65_TO_LIN_SRGB, mulMat3(D50_TO_D65, c));
+        default: return null;
+    }
+}
+
+function linSrgbToPredefinedSpace(space: string, lin: Vec3): Vec3 {
+    const gamma = (v: number, exp: number) => Math.sign(v) * Math.pow(Math.abs(v), exp);
+    switch (space) {
+        case 'srgb': return [linearToSrgb(lin[0]), linearToSrgb(lin[1]), linearToSrgb(lin[2])];
+        case 'srgb-linear': return lin;
+        case 'display-p3': {
+            const p = mulMat3(XYZ65_TO_LIN_P3, mulMat3(LIN_SRGB_TO_XYZ65, lin));
+            return [linearToSrgb(p[0]), linearToSrgb(p[1]), linearToSrgb(p[2])];
+        }
+        case 'a98-rgb': {
+            const a = mulMat3(XYZ65_TO_LIN_A98, mulMat3(LIN_SRGB_TO_XYZ65, lin));
+            return [gamma(a[0], 256 / 563), gamma(a[1], 256 / 563), gamma(a[2], 256 / 563)];
+        }
+        case 'prophoto-rgb': {
+            const p = mulMat3(XYZ50_TO_LIN_PROPHOTO, mulMat3(D65_TO_D50, mulMat3(LIN_SRGB_TO_XYZ65, lin)));
+            const inv = (v: number) => (Math.abs(v) < 1 / 512 ? 16 * v : gamma(v, 1 / 1.8));
+            return [inv(p[0]), inv(p[1]), inv(p[2])];
+        }
+        case 'rec2020': {
+            const r = mulMat3(XYZ65_TO_LIN_REC2020, mulMat3(LIN_SRGB_TO_XYZ65, lin));
+            const inv = (v: number) => (Math.abs(v) < 0.0181 ? 4.5 * v : Math.sign(v) * (1.09929682680944 * Math.pow(Math.abs(v), 0.45) - 0.09929682680944));
+            return [inv(r[0]), inv(r[1]), inv(r[2])];
+        }
+        case 'xyz-d50': return mulMat3(D65_TO_D50, mulMat3(LIN_SRGB_TO_XYZ65, lin));
+        default: return mulMat3(LIN_SRGB_TO_XYZ65, lin);
+    }
+}
+
+function parseColorFunctionArgs(body: string, allowComma: boolean): { Chans: string[]; Alpha: number } | null {
+    const slashParts = body.split('/');
+    if (slashParts.length > 2) return null;
+    const hasComma = body.includes(',');
+    if (hasComma && (!allowComma || slashParts.length === 2)) return null;
+    const chans = hasComma
+        ? slashParts[0]!.split(',').map((s) => s.trim())
+        : slashParts[0]!.trim().split(/\s+/);
+    if (chans.some((c) => !c)) return null;
+    const alphaRaw = slashParts[1]?.trim() ?? (hasComma && chans.length === 4 ? chans.pop() : undefined);
+    if (slashParts.length === 2 && !alphaRaw) return null;
+    const alpha = alphaRaw === undefined ? 1 : parseNumericComponent(alphaRaw, 1, 1);
+    return alpha === null ? null : { Chans: chans, Alpha: clampUnit(alpha) };
+}
+
+function parseModernColorFn(fn: string, chans: readonly string[], alpha: number): DiagramRgbaColor | null {
+    if (fn === 'color') {
+        if (chans.length !== 4) return null;
+        const c0 = parseNumericComponent(chans[1]!, 1, 1);
+        const c1 = parseNumericComponent(chans[2]!, 1, 1);
+        const c2 = parseNumericComponent(chans[3]!, 1, 1);
+        if (c0 === null || c1 === null || c2 === null) return null;
+        const lin = predefinedSpaceToLinSrgb(chans[0]!, [c0, c1, c2]);
+        return lin ? linearSrgbToRgba(lin, alpha) : null;
+    }
+    if (chans.length !== 3) return null;
+    if (fn === 'hwb') {
+        const h = parseAngleDeg(chans[0]!), w = parseNumericComponent(chans[1]!, 1, 0.01), b = parseNumericComponent(chans[2]!, 1, 0.01);
+        return h === null || w === null || b === null ? null : srgbUnitToRgba(hwbToSrgbUnit(h, w, b), alpha);
+    }
+    if (fn === 'lab' || fn === 'oklab') {
+        const isOk = fn === 'oklab';
+        const L = parseNumericComponent(chans[0]!, isOk ? 1 : 100, 1);
+        const a = parseNumericComponent(chans[1]!, isOk ? 0.4 : 125, 1);
+        const b = parseNumericComponent(chans[2]!, isOk ? 0.4 : 125, 1);
+        if (L === null || a === null || b === null) return null;
+        const clampedL = isOk ? clampUnit(L) : Math.max(0, L);
+        return linearSrgbToRgba(isOk ? oklabToLinSrgb(clampedL, a, b) : labToLinSrgb(clampedL, a, b), alpha);
+    }
+    const isOk = fn === 'oklch';
+    const L = parseNumericComponent(chans[0]!, isOk ? 1 : 100, 1);
+    const C = parseNumericComponent(chans[1]!, isOk ? 0.4 : 150, 1);
+    const H = parseAngleDeg(chans[2]!);
+    if (L === null || C === null || H === null) return null;
+    const rad = (H * Math.PI) / 180, chroma = Math.max(0, C);
+    const clampedL = isOk ? clampUnit(L) : Math.max(0, L);
+    const a = chroma * Math.cos(rad), b = chroma * Math.sin(rad);
+    return linearSrgbToRgba(isOk ? oklabToLinSrgb(clampedL, a, b) : labToLinSrgb(clampedL, a, b), alpha);
+}
+
+/** Parses concrete `#hex`, all 148 CSS named colors, `rgb/rgba()`, `hsl/hsla()`, `hwb()`, `lab()`, `lch()`, `oklab()`, `oklch()`, and `color()`. */
 export function ParseDiagramColorRgba(color: string): DiagramRgbaColor | null {
     const raw = color.trim().toLowerCase();
     if (!raw || REJECTED_COLOR_KEYWORDS.has(raw)) return null;
@@ -243,24 +535,23 @@ export function ParseDiagramColorRgba(color: string): DiagramRgbaColor | null {
         return raw === 'transparent' ? { R: 0, G: 0, B: 0, A: 0 } : ParseDiagramColorRgba(NAMED_COLORS[raw]!);
     }
     if (raw.startsWith('#')) return parseHexRgba(raw.slice(1));
-    const fn = /^(rgba?|hsla?)\(([^()]+)\)$/.exec(raw);
-    if (!fn) return null;
-    const body = fn[2]!.trim();
-    const slashParts = body.split('/');
-    if (slashParts.length > 2) return null;
-    const hasComma = body.includes(',');
-    if (hasComma && slashParts.length === 2) return null;
-    const chans = hasComma
-        ? slashParts[0]!.split(',').map((s) => s.trim())
-        : slashParts[0]!.trim().split(/\s+/);
-    if (chans.some((c) => !c) || chans.length < 3 || chans.length > 4) return null;
-    if (slashParts.length === 2 && chans.length !== 3) return null;
-    const alphaRaw = slashParts[1]?.trim() ?? chans[3];
-    const alpha = alphaRaw === undefined ? 1 : parseUnit(alphaRaw);
-    if (alpha === null) return null;
-    if (fn[1]!.startsWith('hsl')) return parseHslChannels(chans, alpha);
-    const rgb = chans.slice(0, 3).map(parseRgbChannel);
-    return rgb.some((c) => c === null) ? null : { R: rgb[0]!, G: rgb[1]!, B: rgb[2]!, A: alpha };
+    const fnMatch = /^(rgba?|hsla?|hwb|lab|lch|oklab|oklch|color)\(([^()]+)\)$/.exec(raw);
+    if (!fnMatch) return null;
+    const fn = fnMatch[1]!;
+    const parsed = parseColorFunctionArgs(fnMatch[2]!.trim(), fn.startsWith('rgb') || fn.startsWith('hsl'));
+    if (!parsed) return null;
+    const { Chans: chans, Alpha: alpha } = parsed;
+    if (fn.startsWith('rgb')) {
+        if (chans.length !== 3) return null;
+        const rgb = chans.map((c) => parseNumericComponent(c, 255, 1));
+        return rgb.some((c) => c === null) ? null : { R: clampByte(rgb[0]!), G: clampByte(rgb[1]!), B: clampByte(rgb[2]!), A: alpha };
+    }
+    if (fn.startsWith('hsl')) {
+        if (chans.length !== 3) return null;
+        const h = parseAngleDeg(chans[0]!), s = parseNumericComponent(chans[1]!, 1, 0.01), l = parseNumericComponent(chans[2]!, 1, 0.01);
+        return h === null || s === null || l === null ? null : srgbUnitToRgba(hslToSrgbUnit(h, s, l), alpha);
+    }
+    return parseModernColorFn(fn, chans, alpha);
 }
 
 /** Computes WCAG 2.1 relative luminance (`0..1`) for a concrete color, or `null` if unparseable. */
@@ -349,10 +640,78 @@ function parseMixStop(raw: string): { Color: string; Pct?: number } {
     return trailing ? { Color: trailing[1]!.trim(), Pct: Number(trailing[2]) / 100 } : { Color: raw };
 }
 
+function interpolateHue(h1: number | null, h2: number | null, t: number, mode: HueMode): number {
+    if (h1 === null && h2 === null) return 0;
+    if (h1 === null) return h2!;
+    if (h2 === null) return h1;
+    let a = ((h1 % 360) + 360) % 360;
+    let b = ((h2 % 360) + 360) % 360;
+    const d = b - a;
+    if (mode === 'shorter') {
+        if (d > 180) a += 360;
+        else if (d < -180) b += 360;
+    } else if (mode === 'longer') {
+        if (d > 0 && d < 180) a += 360;
+        else if (d > -180 && d <= 0) b += 360;
+    } else if (mode === 'increasing') {
+        if (b < a) b += 360;
+    } else if (a < b) {
+        a += 360;
+    }
+    return (((a * (1 - t) + b * t) % 360) + 360) % 360;
+}
+
+type MixCoords = readonly [number | null, number, number | null];
+
+function rgbaToMixCoords(c: DiagramRgbaColor, space: string): MixCoords {
+    const unit: Vec3 = [c.R / 255, c.G / 255, c.B / 255];
+    if (space === 'srgb') return unit;
+    if (space === 'hsl') return srgbUnitToHsl(unit);
+    if (space === 'hwb') return srgbUnitToHwb(unit);
+    const lin: Vec3 = [srgbToLinear(unit[0]), srgbToLinear(unit[1]), srgbToLinear(unit[2])];
+    if (space === 'lab') return linSrgbToLab(lin);
+    if (space === 'oklab') return linSrgbToOklab(lin);
+    if (space === 'lch' || space === 'oklch') {
+        const [L, a, b] = space === 'oklch' ? linSrgbToOklab(lin) : linSrgbToLab(lin);
+        const C = Math.hypot(a, b);
+        const H = C < ACHROMATIC_EPSILON ? null : (((Math.atan2(b, a) * 180) / Math.PI) % 360 + 360) % 360;
+        return [L, C, H];
+    }
+    return linSrgbToPredefinedSpace(space, lin);
+}
+
+function mixCoordsToRgba(space: string, v: Vec3, alpha: number): DiagramRgbaColor {
+    if (space === 'srgb') return srgbUnitToRgba(v, alpha);
+    if (space === 'hsl') return srgbUnitToRgba(hslToSrgbUnit(v[0], v[1], v[2]), alpha);
+    if (space === 'hwb') return srgbUnitToRgba(hwbToSrgbUnit(v[0], v[1], v[2]), alpha);
+    if (space === 'lab') return linearSrgbToRgba(labToLinSrgb(v[0], v[1], v[2]), alpha);
+    if (space === 'oklab') return linearSrgbToRgba(oklabToLinSrgb(v[0], v[1], v[2]), alpha);
+    if (space === 'lch' || space === 'oklch') {
+        const rad = (v[2] * Math.PI) / 180;
+        const a = v[1] * Math.cos(rad), b = v[1] * Math.sin(rad);
+        return linearSrgbToRgba(space === 'oklch' ? oklabToLinSrgb(v[0], a, b) : labToLinSrgb(v[0], a, b), alpha);
+    }
+    return linearSrgbToRgba(predefinedSpaceToLinSrgb(space, v)!, alpha);
+}
+
+function parseColorMixSpace(spec: string): { Space: string; HueMode: HueMode; Polar: boolean } | null {
+    const m = /^in\s+([\w-]+)(?:\s+(\w+)\s+hue)?$/i.exec(spec.trim());
+    if (!m) return null;
+    const space = m[1]!.toLowerCase();
+    const rawHue = m[2]?.toLowerCase() as HueMode | undefined;
+    if (RECTANGULAR_MIX_SPACES.has(space)) {
+        return rawHue ? null : { Space: space, HueMode: 'shorter', Polar: false };
+    }
+    if (POLAR_MIX_SPACES.has(space) && (!rawHue || HUE_MODES.has(rawHue))) {
+        return { Space: space, HueMode: rawHue ?? 'shorter', Polar: true };
+    }
+    return null;
+}
+
 function evalColorMix(
+    spaceSpec: { Space: string; HueMode: HueMode; Polar: boolean },
     rawA: string,
     rawB: string,
-    linear: boolean,
     appearance: DiagramAppearance,
     tokens: Readonly<Record<string, string>>,
     path: string,
@@ -361,6 +720,9 @@ function evalColorMix(
 ): DiagramRgbaColor {
     const a = parseMixStop(rawA);
     const b = parseMixStop(rawB);
+    if ((a.Pct !== undefined && (a.Pct < 0 || a.Pct > 1)) || (b.Pct !== undefined && (b.Pct < 0 || b.Pct > 1))) {
+        throw new Error(`${path}: color-mix percentage out of range`);
+    }
     const p1 = a.Pct ?? (b.Pct === undefined ? 0.5 : clampUnit(1 - b.Pct));
     const p2 = b.Pct ?? (a.Pct === undefined ? 0.5 : clampUnit(1 - p1));
     const sum = p1 + p2;
@@ -372,12 +734,17 @@ function evalColorMix(
     const denom = c1.A * w1 + c2.A * w2;
     const outA = clampUnit(denom * (sum < 1 ? sum : 1));
     if (outA <= 0 || denom <= 0) return { R: 0, G: 0, B: 0, A: 0 };
-    const mix = (v1: number, v2: number): number => {
-        if (!linear) return (v1 * c1.A * w1 + v2 * c2.A * w2) / denom;
-        const lin = (linearize(v1) * c1.A * w1 + linearize(v2) * c2.A * w2) / denom;
-        return (lin <= 0.0031308 ? lin * 12.92 : 1.055 * Math.pow(lin, 1 / 2.4) - 0.055) * 255;
-    };
-    return { R: clampByte(mix(c1.R, c2.R)), G: clampByte(mix(c1.G, c2.G)), B: clampByte(mix(c1.B, c2.B)), A: outA };
+    const v1 = rgbaToMixCoords(c1, spaceSpec.Space);
+    const v2 = rgbaToMixCoords(c2, spaceSpec.Space);
+    const premul = (x1: number, x2: number): number => (x1 * c1.A * w1 + x2 * c2.A * w2) / denom;
+    const hueIdx: 0 | 2 | null = spaceSpec.Space === 'hsl' || spaceSpec.Space === 'hwb' ? 0 : spaceSpec.Polar ? 2 : null;
+    const mixed: [number, number, number] = [0, 0, 0];
+    for (const i of [0, 1, 2] as const) {
+        mixed[i] = i === hueIdx
+            ? interpolateHue(v1[i] ?? null, v2[i] ?? null, w2, spaceSpec.HueMode)
+            : premul(v1[i] ?? 0, v2[i] ?? 0);
+    }
+    return mixCoordsToRgba(spaceSpec.Space, mixed, outA);
 }
 
 function resolveColorRgba(
@@ -418,11 +785,11 @@ function resolveColorRgba(
         const chosen = appearance === 'dark' ? parts[1]! : parts[0]!;
         return resolveColorRgba(chosen, appearance, tokens, path, depth + 1, seen);
     }
-    if (fn === 'color-mix' && parts.length === 3 && /^in +(?:srgb|srgb-linear)$/i.test(parts[0]!)) {
-        const isLinear = parts[0]!.toLowerCase().includes('srgb-linear');
-        return evalColorMix(parts[1]!, parts[2]!, isLinear, appearance, tokens, path, depth + 1, seen);
+    if (fn === 'color-mix' && parts.length === 3) {
+        const spaceSpec = parseColorMixSpace(parts[0]!);
+        if (spaceSpec) return evalColorMix(spaceSpec, parts[1]!, parts[2]!, appearance, tokens, path, depth + 1, seen);
     }
-    if (/^(?:rgba?|hsla?)$/.test(fn) && /var\s*\(/i.test(call[2]!)) {
+    if (/^(?:rgba?|hsla?|hwb|lab|lch|oklab|oklch|color)$/.test(fn) && /var\s*\(/i.test(call[2]!)) {
         const expanded = `${fn}(${expandInlineVars(call[2]!, tokens, path, depth + 1, seen)})`;
         const parsed = ParseDiagramColorRgba(expanded);
         if (parsed) return parsed;
@@ -515,8 +882,16 @@ export function ValidateDiagramFontStack(
 export function EnsureDiagramContrast(fgHex: string, backgrounds: readonly string[], minRatio: number): string {
     const worst = (fg: string) => Math.min(...backgrounds.map((bg) => ComputeDiagramContrastRatio(fg, bg)));
     if (worst(fgHex) >= minRatio) return fgHex;
-    const avgLum = backgrounds.reduce((s, bg) => s + (ComputeDiagramRelativeLuminance(bg) ?? 1), 0) / backgrounds.length;
-    const ink = avgLum < WCAG_MIDPOINT_LUMINANCE ? '#ffffff' : '#0f172a';
+    const whiteScore = worst('#ffffff');
+    const darkSlateScore = worst('#0f172a');
+    const ink =
+        whiteScore >= darkSlateScore && whiteScore >= minRatio
+            ? '#ffffff'
+            : darkSlateScore >= minRatio
+              ? '#0f172a'
+              : whiteScore >= worst('#000000')
+                ? '#ffffff'
+                : '#000000';
     let lo = 0;
     let hi = 1;
     let best = ink;
@@ -530,7 +905,7 @@ export function EnsureDiagramContrast(fgHex: string, backgrounds: readonly strin
             lo = mid;
         }
     }
-    return worst(best) >= minRatio ? best : worst('#ffffff') >= worst('#000000') ? '#ffffff' : '#000000';
+    return worst(best) >= minRatio ? best : whiteScore >= worst('#000000') ? '#ffffff' : '#000000';
 }
 
 /** Merges literal Node role defaults with browser-computed CSS token values. */
@@ -678,11 +1053,34 @@ export function ValidateResolvedDiagramTheme(theme: DiagramResolvedTheme): void 
     ValidateDiagramFontStack(theme.MonoFont, theme.CssTokens, 'Theme.MonoFont');
 }
 
+/** Deeply clones a `DiagramResolvedTheme` so scenes never freeze or alias caller-owned theme objects. */
+export function CloneResolvedDiagramTheme(theme: DiagramResolvedTheme): DiagramResolvedTheme {
+    const tones = {} as Record<DiagramBadgeTone, DiagramTonePalette>;
+    for (const tone of REQUIRED_TONES) tones[tone] = { ...theme.Tones[tone] };
+    const statuses = {} as Record<DiagramNodeStatus, DiagramStatusPalette>;
+    for (const status of REQUIRED_STATUSES) statuses[status] = { ...theme.Statuses[status] };
+    return {
+        ...theme,
+        Tones: tones,
+        Statuses: statuses,
+        FontSubstitutions: [...theme.FontSubstitutions],
+        CssTokens: { ...theme.CssTokens },
+    };
+}
+
+function deepFreezeTheme<T>(value: T): T {
+    if (value && typeof value === 'object') {
+        for (const prop of Object.values(value as Record<string, unknown>)) deepFreezeTheme(prop);
+        if (!Object.isFrozen(value)) Object.freeze(value);
+    }
+    return value;
+}
+
 /** Default stylesheet-free light export theme. */
-export const LIGHT_DIAGRAM_THEME: Readonly<DiagramResolvedTheme> = Object.freeze(
+export const LIGHT_DIAGRAM_THEME: Readonly<DiagramResolvedTheme> = deepFreezeTheme(
     ResolveDiagramExportTheme({ Appearance: 'light' }),
 );
 /** Default stylesheet-free dark export theme. */
-export const DARK_DIAGRAM_THEME: Readonly<DiagramResolvedTheme> = Object.freeze(
+export const DARK_DIAGRAM_THEME: Readonly<DiagramResolvedTheme> = deepFreezeTheme(
     ResolveDiagramExportTheme({ Appearance: 'dark' }),
 );
