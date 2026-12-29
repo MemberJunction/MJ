@@ -473,6 +473,7 @@ export function CreateThreadReplyDraft(
   if ((mode === 'reply' || mode === 'replyAll') && !hasOnlyUnsentMessages) {
     const unique = new Map<string, InboxParticipantModel>();
     const add = (p: InboxParticipantModel, role: 'To' | 'CC') => {
+      if (p.IsSelf) return;
       const addr = (p.Address ?? '').trim();
       const key = addr.toLowerCase();
       if (!addr || selfAddresses.has(key) || unique.has(key)) return;

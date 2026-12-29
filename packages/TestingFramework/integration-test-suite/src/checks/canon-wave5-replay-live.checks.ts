@@ -10,10 +10,11 @@
  * Skips cleanly via `SkipCheck` when fewer than two distinct LLM vendor API keys are configured.
  */
 
-import { CompositeKey } from '@memberjunction/core';
+import { CompositeKey, ServerOperationScopeManager } from '@memberjunction/core';
 import { AIEngine } from '@memberjunction/aiengine';
 import {
     CANON_REVIEWER_AGENT_ID,
+    GRAPH_PROPOSAL_SCORE_STAMP_OPERATION,
     GraphEngine,
     PROPOSAL_LEDGER_ENTITY,
     type MJAIAgentContextItemEntity,
@@ -172,7 +173,16 @@ async function runW5ReplayLiveCheck(ctx: IntegrationCheckContext): Promise<void>
         proposal.PrimaryScopeRecordID = graph.ID;
         proposal.AppliedGraphConceptID = candidate.ID;
         proposal.ProposingModelID = lookups.ModelAID;
-        Assert(await proposal.Save(), `W5RL1: failed saving proposal: ${proposal.LatestResult?.CompleteMessage ?? ''}`);
+        const savedProposal = await ServerOperationScopeManager.Instance.RunWithAuthority(
+            {
+                operationKey: GRAPH_PROPOSAL_SCORE_STAMP_OPERATION,
+                source: 'ServerEngine',
+                allowedEntities: [PROPOSAL_LEDGER_ENTITY],
+                userId: proposer.ID,
+            },
+            () => proposal.Save(),
+        );
+        Assert(savedProposal, `W5RL1: failed saving proposal: ${proposal.LatestResult?.CompleteMessage ?? ''}`);
         const adminProposalForCleanup = await ctx.Provider.GetEntityObject<MJAIAgentLearningCycleProposalEntity>(PROPOSAL_LEDGER_ENTITY, ctx.User);
         Assert(await adminProposalForCleanup.InnerLoad(CompositeKey.FromID(proposal.ID)), 'W5RL1: cleanup proposal must load'); // first-pk-ok: MJ: AI Agent Learning Cycle Proposals single PK ID
         cleanupRecords.push({ deleteFn: () => adminProposalForCleanup.Delete(), label: 'proposal' });

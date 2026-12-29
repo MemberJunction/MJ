@@ -1,0 +1,13 @@
+[
+  {
+    "fields": {
+      "ApplicationID": null,
+      "Name": "DataGovernance.DuplicateReviewWorkflow",
+      "Value": "@lookup:MJ: AI Agents.Name=Data Governance: Duplicate Review and Governed Merge Workflow",
+      "Comments": "Global default MJ Flow workflow orchestrating post-detection duplicate review and governed record merging for MJ: Duplicate Runs. Accepts an MJ: AI Agents UUID or Agent Name (case-insensitive) resolving to an Active Flow agent. Set to 'disabled', 'none', or 'off' to opt out cleanly. Deployments wanting custom auto-merge thresholds, Human steward approval tasks, or audit notifications can clone or customize this Flow in Workflow Studio and update this setting."
+    },
+    "primaryKey": {
+      "ID": "C0FB76F0-9C5F-4A21-9E72-827EED7EF165"
+    }
+  }
+]

@@ -1,0 +1,125 @@
+[
+  {
+    "fields": {
+      "Name": "Users: Run Post-Creation Onboarding Workflow",
+      "Description": "Resolves the org-configured post-creation user onboarding Flow workflow (via MJ: Application Settings 'Users.OnboardingWorkflow', falling back to 'Users: Post-Creation Onboarding Workflow') and executes it for the specified UserID.",
+      "DriverClass": "Users: Run Post-Creation Onboarding Workflow",
+      "Type": "Custom",
+      "Status": "Active",
+      "IconClass": "fa-solid fa-user-check",
+      "CategoryID": "@lookup:MJ: Action Categories.Name=User Management"
+    },
+    "relatedEntities": {
+      "MJ: Action Params": [
+        { "fields": { "ActionID": "@parent:ID", "Name": "UserID", "Type": "Input", "ValueType": "Scalar", "IsArray": false, "IsRequired": true, "Description": "ID of the newly created MJ: Users record." }, "primaryKey": { "ID": "2E7802BC-9741-44BE-81AD-72E93EAAB1AF" } },
+        { "fields": { "ActionID": "@parent:ID", "Name": "TriggerSource", "Type": "Input", "ValueType": "Scalar", "IsArray": false, "IsRequired": false, "DefaultValue": "OnDemand", "Description": "Trigger origin (UserCreated, TemplateClone, or OnDemand)." }, "primaryKey": { "ID": "1DBBFDBD-44A6-4C59-A580-634188606B62" } },
+        { "fields": { "ActionID": "@parent:ID", "Name": "SendWelcomeEmail", "Type": "Input", "ValueType": "Scalar", "IsArray": false, "IsRequired": false, "DefaultValue": "true", "Description": "Whether welcome onboarding notices should be dispatched." }, "primaryKey": { "ID": "C394FAC3-EE4D-4180-9827-A51AC9CB381C" } },
+        { "fields": { "ActionID": "@parent:ID", "Name": "DryRun", "Type": "Input", "ValueType": "Scalar", "IsArray": false, "IsRequired": false, "DefaultValue": "false", "Description": "When true, suppresses profile-linking and welcome-message side effects." }, "primaryKey": { "ID": "E2CF3430-A6DB-4987-A833-B6B61084129D" } },
+        { "fields": { "ActionID": "@parent:ID", "Name": "ProfileLinked", "Type": "Output", "ValueType": "Scalar", "IsArray": false, "IsRequired": false, "Description": "Whether a domain profile record was linked." }, "primaryKey": { "ID": "A7D6D90D-298C-4A2C-9473-D0D593DEFA63" } },
+        { "fields": { "ActionID": "@parent:ID", "Name": "WelcomeSent", "Type": "Output", "ValueType": "Scalar", "IsArray": false, "IsRequired": false, "Description": "Whether a welcome onboarding notice was sent." }, "primaryKey": { "ID": "CCB761CD-F382-4886-8A3E-8DA451B9574E" } }
+      ],
+      "MJ: Action Result Codes": [
+        { "fields": { "ActionID": "@parent:ID", "ResultCode": "SUCCESS", "IsSuccess": true, "Description": "Post-creation onboarding workflow completed." }, "primaryKey": { "ID": "558A507F-7C98-444B-9C0C-C33952003D07" } },
+        { "fields": { "ActionID": "@parent:ID", "ResultCode": "DISABLED_BY_SETTING", "IsSuccess": true, "Description": "Workflow explicitly disabled via Users.OnboardingWorkflow." }, "primaryKey": { "ID": "1D2D8DA1-9735-4C33-9FDD-34EBDCE375DC" } },
+        { "fields": { "ActionID": "@parent:ID", "ResultCode": "MISCONFIGURED_WORKFLOW", "IsSuccess": false, "Description": "Configured workflow is missing, inactive, or not a Flow agent." }, "primaryKey": { "ID": "A2F13C89-EF48-411F-AF14-93A30961B1DD" } },
+        { "fields": { "ActionID": "@parent:ID", "ResultCode": "WORKFLOW_BLOCKED", "IsSuccess": false, "Description": "Onboarding workflow halted on a blocked stage." }, "primaryKey": { "ID": "224A66AA-393A-4E2B-99CD-D0C73156ED4C" } },
+        { "fields": { "ActionID": "@parent:ID", "ResultCode": "WORKFLOW_INCOMPLETE", "IsSuccess": false, "Description": "Canonical onboarding workflow ended without finalizing." }, "primaryKey": { "ID": "5415F721-F08C-4B32-9419-8B48A15A98D9" } }
+      ]
+    },
+    "primaryKey": { "ID": "FC2B3EB9-D9F0-4213-B036-36997F66B5DA" }
+  },
+  {
+    "fields": {
+      "Name": "Users: Evaluate Onboarding Policy",
+      "Description": "Step 1 of Users: Post-Creation Onboarding Workflow. Validates user active status and evaluates profile-linking and welcome-notice eligibility without logging user PII.",
+      "DriverClass": "Users: Evaluate Onboarding Policy",
+      "Type": "Custom",
+      "Status": "Active",
+      "IconClass": "fa-solid fa-shield-halved",
+      "CategoryID": "@lookup:MJ: Action Categories.Name=User Management"
+    },
+    "relatedEntities": {
+      "MJ: Action Params": [
+        { "fields": { "ActionID": "@parent:ID", "Name": "UserID", "Type": "Input", "ValueType": "Scalar", "IsArray": false, "IsRequired": true, "Description": "ID of the newly created user." }, "primaryKey": { "ID": "D3480E3C-238F-4A8C-8E0C-667A981F923E" } },
+        { "fields": { "ActionID": "@parent:ID", "Name": "SendWelcomeEmail", "Type": "Input", "ValueType": "Scalar", "IsArray": false, "IsRequired": false, "DefaultValue": "true", "Description": "Whether welcome notices are requested." }, "primaryKey": { "ID": "5D1FFEBF-B422-46EB-8020-F89A52FB9C34" } },
+        { "fields": { "ActionID": "@parent:ID", "Name": "PolicyEvaluated", "Type": "Output", "ValueType": "Scalar", "IsArray": false, "IsRequired": false, "Description": "Whether policy evaluation succeeded." }, "primaryKey": { "ID": "6378A4FC-F928-4B0A-9BFF-7D5BF04D9495" } },
+        { "fields": { "ActionID": "@parent:ID", "Name": "PolicyBlocked", "Type": "Output", "ValueType": "Scalar", "IsArray": false, "IsRequired": false, "Description": "Whether onboarding is blocked." }, "primaryKey": { "ID": "884DFFA2-48F3-4DCD-BD9E-CBF90F00E194" } },
+        { "fields": { "ActionID": "@parent:ID", "Name": "NeedsProfileLink", "Type": "Output", "ValueType": "Scalar", "IsArray": false, "IsRequired": false, "Description": "True when LinkedRecordType is None." }, "primaryKey": { "ID": "1B7908E7-2D70-4D8B-9DF3-6A98735FC484" } },
+        { "fields": { "ActionID": "@parent:ID", "Name": "ShouldSendWelcome", "Type": "Output", "ValueType": "Scalar", "IsArray": false, "IsRequired": false, "Description": "Whether welcome delivery should proceed." }, "primaryKey": { "ID": "F34AA7D5-F9AA-46AA-ADA6-CADF850FA2BE" } },
+        { "fields": { "ActionID": "@parent:ID", "Name": "IsExternalDomain", "Type": "Output", "ValueType": "Scalar", "IsArray": false, "IsRequired": false, "Description": "Whether the user has a populated email domain." }, "primaryKey": { "ID": "E4795F70-5C7D-4ECB-BC9F-BA42054C24F1" } }
+      ]
+    },
+    "primaryKey": { "ID": "DB6D3EB8-6DE3-4170-B464-D97E31A00028" }
+  },
+  {
+    "fields": {
+      "Name": "Users: Link Onboarding Profile",
+      "Description": "Step 2 of Users: Post-Creation Onboarding Workflow. Extensible profile-linking hook replacing ExampleNewUserSubClass.",
+      "DriverClass": "Users: Link Onboarding Profile",
+      "Type": "Custom",
+      "Status": "Active",
+      "IconClass": "fa-solid fa-link",
+      "CategoryID": "@lookup:MJ: Action Categories.Name=User Management"
+    },
+    "relatedEntities": {
+      "MJ: Action Params": [
+        { "fields": { "ActionID": "@parent:ID", "Name": "UserID", "Type": "Input", "ValueType": "Scalar", "IsArray": false, "IsRequired": true, "Description": "ID of the newly created user." }, "primaryKey": { "ID": "13A19128-0505-4927-9E5C-6B5E65FE777F" } },
+        { "fields": { "ActionID": "@parent:ID", "Name": "LinkedRecordType", "Type": "Input", "ValueType": "Scalar", "IsArray": false, "IsRequired": false, "Description": "Current LinkedRecordType on MJ: Users." }, "primaryKey": { "ID": "8D1B25ED-1633-4CDE-81EC-2C6B648F488D" } },
+        { "fields": { "ActionID": "@parent:ID", "Name": "LinkedEntityID", "Type": "Input", "ValueType": "Scalar", "IsArray": false, "IsRequired": false, "Description": "Optional LinkedEntityID." }, "primaryKey": { "ID": "78589F7F-5CCF-4741-8336-78C8628EFCAC" } },
+        { "fields": { "ActionID": "@parent:ID", "Name": "LinkedEntityRecordID", "Type": "Input", "ValueType": "Scalar", "IsArray": false, "IsRequired": false, "Description": "Optional LinkedEntityRecordID." }, "primaryKey": { "ID": "6C2AE104-C378-43E2-BDAD-8B58F9B5B527" } },
+        { "fields": { "ActionID": "@parent:ID", "Name": "DryRun", "Type": "Input", "ValueType": "Scalar", "IsArray": false, "IsRequired": false, "DefaultValue": "false", "Description": "Suppresses writes when true." }, "primaryKey": { "ID": "C660927E-73DA-4E8B-B747-EBCB870EDFE1" } },
+        { "fields": { "ActionID": "@parent:ID", "Name": "LinkCompleted", "Type": "Output", "ValueType": "Scalar", "IsArray": false, "IsRequired": false, "Description": "Whether profile linking completed." }, "primaryKey": { "ID": "BBDCF2FE-1C47-4211-B3F6-37B22A207268" } },
+        { "fields": { "ActionID": "@parent:ID", "Name": "LinkBlocked", "Type": "Output", "ValueType": "Scalar", "IsArray": false, "IsRequired": false, "Description": "Whether profile linking halted on a hard block." }, "primaryKey": { "ID": "DBC10DA7-664A-4F7E-8B79-7BDEEE481212" } },
+        { "fields": { "ActionID": "@parent:ID", "Name": "LinkPartialFailure", "Type": "Output", "ValueType": "Scalar", "IsArray": false, "IsRequired": false, "Description": "Whether profile linking encountered a non-blocking failure." }, "primaryKey": { "ID": "C4E3D34C-E278-4EE9-9D85-2F152B2D3455" } },
+        { "fields": { "ActionID": "@parent:ID", "Name": "ProfileLinked", "Type": "Output", "ValueType": "Scalar", "IsArray": false, "IsRequired": false, "Description": "Whether a profile record was linked." }, "primaryKey": { "ID": "0B156D8C-A601-478D-A06A-3AFC62ED2308" } }
+      ]
+    },
+    "primaryKey": { "ID": "E723402C-6FB9-4142-B99D-F89FD0CD10E7" }
+  },
+  {
+    "fields": {
+      "Name": "Users: Send Welcome Notice",
+      "Description": "Step 3 of Users: Post-Creation Onboarding Workflow. Extensible welcome communication hook honoring ShouldSendWelcome and DryRun.",
+      "DriverClass": "Users: Send Welcome Notice",
+      "Type": "Custom",
+      "Status": "Active",
+      "IconClass": "fa-solid fa-envelope-open-text",
+      "CategoryID": "@lookup:MJ: Action Categories.Name=User Management"
+    },
+    "relatedEntities": {
+      "MJ: Action Params": [
+        { "fields": { "ActionID": "@parent:ID", "Name": "UserID", "Type": "Input", "ValueType": "Scalar", "IsArray": false, "IsRequired": true, "Description": "ID of the newly created user." }, "primaryKey": { "ID": "D0A4F300-BEE7-4221-B48F-1F7C34C7066D" } },
+        { "fields": { "ActionID": "@parent:ID", "Name": "ShouldSendWelcome", "Type": "Input", "ValueType": "Scalar", "IsArray": false, "IsRequired": false, "DefaultValue": "true", "Description": "Toggle welcome delivery." }, "primaryKey": { "ID": "3B5D490A-9091-4BCF-BEFE-18F6D922B411" } },
+        { "fields": { "ActionID": "@parent:ID", "Name": "DryRun", "Type": "Input", "ValueType": "Scalar", "IsArray": false, "IsRequired": false, "DefaultValue": "false", "Description": "Suppresses sends when true." }, "primaryKey": { "ID": "31AB023F-FA8F-4C37-8F68-5E851B79B43D" } },
+        { "fields": { "ActionID": "@parent:ID", "Name": "WelcomeCompleted", "Type": "Output", "ValueType": "Scalar", "IsArray": false, "IsRequired": false, "Description": "Whether welcome step completed." }, "primaryKey": { "ID": "E6908E04-FD1D-4D8B-9923-8CA6399C22AB" } },
+        { "fields": { "ActionID": "@parent:ID", "Name": "WelcomeBlocked", "Type": "Output", "ValueType": "Scalar", "IsArray": false, "IsRequired": false, "Description": "Whether welcome step halted on a hard block." }, "primaryKey": { "ID": "FE396D9F-66B8-455E-959A-4650D9C7E07D" } },
+        { "fields": { "ActionID": "@parent:ID", "Name": "WelcomePartialFailure", "Type": "Output", "ValueType": "Scalar", "IsArray": false, "IsRequired": false, "Description": "Whether welcome step reported partial failure." }, "primaryKey": { "ID": "83A8C1DE-03ED-4A4C-959A-991BFEB0DFDE" } },
+        { "fields": { "ActionID": "@parent:ID", "Name": "WelcomeSent", "Type": "Output", "ValueType": "Scalar", "IsArray": false, "IsRequired": false, "Description": "Whether welcome notice was sent." }, "primaryKey": { "ID": "DA0B8ECE-0C8C-4A26-9F08-5BD0BF4CFE53" } }
+      ]
+    },
+    "primaryKey": { "ID": "C19BD52C-6AB3-448E-84F5-443CF0ECBD53" }
+  },
+  {
+    "fields": {
+      "Name": "Users: Finalize Onboarding",
+      "Description": "Step 4 of Users: Post-Creation Onboarding Workflow. Aggregates post-creation onboarding outcomes.",
+      "DriverClass": "Users: Finalize Onboarding",
+      "Type": "Custom",
+      "Status": "Active",
+      "IconClass": "fa-solid fa-flag-checkered",
+      "CategoryID": "@lookup:MJ: Action Categories.Name=User Management"
+    },
+    "relatedEntities": {
+      "MJ: Action Params": [
+        { "fields": { "ActionID": "@parent:ID", "Name": "UserID", "Type": "Input", "ValueType": "Scalar", "IsArray": false, "IsRequired": true, "Description": "ID of the newly created user." }, "primaryKey": { "ID": "7DFEB893-F3FD-46E2-9F77-CFBC5F6C252A" } },
+        { "fields": { "ActionID": "@parent:ID", "Name": "LinkPartialFailure", "Type": "Input", "ValueType": "Scalar", "IsArray": false, "IsRequired": false, "Description": "Partial failure flag from Step 2." }, "primaryKey": { "ID": "7E9E8244-A0A6-47ED-AAD0-F13AEB739DEC" } },
+        { "fields": { "ActionID": "@parent:ID", "Name": "WelcomePartialFailure", "Type": "Input", "ValueType": "Scalar", "IsArray": false, "IsRequired": false, "Description": "Partial failure flag from Step 3." }, "primaryKey": { "ID": "AF9C96B9-23D4-4256-B753-3ABF3CC990BC" } },
+        { "fields": { "ActionID": "@parent:ID", "Name": "ProfileLinked", "Type": "Input", "ValueType": "Scalar", "IsArray": false, "IsRequired": false, "Description": "Profile linked flag from Step 2." }, "primaryKey": { "ID": "FBC04636-890B-4C42-93EF-538C38D4156D" } },
+        { "fields": { "ActionID": "@parent:ID", "Name": "WelcomeSent", "Type": "Input", "ValueType": "Scalar", "IsArray": false, "IsRequired": false, "Description": "Welcome sent flag from Step 3." }, "primaryKey": { "ID": "8672E1D6-5C77-4754-8A75-529FD5B78601" } },
+        { "fields": { "ActionID": "@parent:ID", "Name": "OnboardingFinalized", "Type": "Output", "ValueType": "Scalar", "IsArray": false, "IsRequired": false, "Description": "True when onboarding finalized." }, "primaryKey": { "ID": "7FE3C770-F2A6-48A6-94F8-2816A15BA8D1" } },
+        { "fields": { "ActionID": "@parent:ID", "Name": "OverallSuccess", "Type": "Output", "ValueType": "Scalar", "IsArray": false, "IsRequired": false, "Description": "True when no stage reported a partial failure." }, "primaryKey": { "ID": "A6BD0950-27BA-469E-AC7F-2E914F755C4E" } }
+      ]
+    },
+    "primaryKey": { "ID": "15A53EBC-E19E-483F-8A02-BA7218BE422E" }
+  }
+]

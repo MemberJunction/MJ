@@ -1269,6 +1269,11 @@ export class MJGraphEdgeEntityServer extends MJGraphEdgeEntity {
         if (!edgeTypeId) {
             return undefined;
         }
-        return GraphEngine.Instance.EdgeTypes.find((et) => UUIDsEqual(et.ID, edgeTypeId));
+        const provider = IsGraphDataProvider(this.ProviderToUse) ? this.ProviderToUse : undefined;
+        const edgeTypes =
+            typeof GraphEngine.Instance.GetGraphMetadataForProvider === 'function'
+                ? GraphEngine.Instance.GetGraphMetadataForProvider(provider).EdgeTypes
+                : (GraphEngine.Instance.EdgeTypes ?? []);
+        return edgeTypes.find((et) => UUIDsEqual(et.ID, edgeTypeId));
     }
 }
