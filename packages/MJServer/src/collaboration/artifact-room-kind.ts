@@ -16,6 +16,7 @@ import {
     type WorkflowMapValue,
 } from '@memberjunction/ai-core-plus';
 import {
+    CanonicalDiagramJsonStringify,
     DIAGRAM_CONTENT_ROOT_NAMES,
     ValidateDiagramCrdt,
     ValidateDiagramMutationAgainstLocks,
@@ -59,10 +60,35 @@ const ARTIFACT_TYPE_NAME_TO_ROOM_KIND: ReadonlyMap<string, ArtifactRoomKind> = n
     ['excel spreadsheet', 'workbook'], ['spreadsheet', 'workbook'], ['workbook', 'workbook'], ['sheet', 'workbook'], ['sheets', 'workbook'],
     ['markdown', 'text'], ['markdown document', 'text'], ['word document', 'text'], ['text', 'text'],
     ['document', 'text'], ['doc', 'text'], ['docs', 'text'], ['code', 'text'], ['json', 'text'],
-    ['csv', 'text'], ['html', 'text'], ['svg', 'text'], ['whiteboard', 'text'], ['data', 'text'],
+    ['csv', 'text'], ['html', 'text'], ['svg', 'text'], ['svg image', 'text'], ['whiteboard', 'text'], ['data', 'text'],
     ['data snapshot', 'text'], ['search result set', 'text'], ['marketing content', 'text'],
-    ['research content', 'text'], ['plain text', 'text'], ['plaintext', 'text'], ['report', 'text'], ['component', 'text'],
+    ['research content', 'text'], ['plain text', 'text'], ['plaintext', 'text'], ['generic text', 'text'],
+    ['report', 'text'], ['component', 'text'],
+    ['python', 'text'], ['css', 'text'], ['xml', 'text'], ['c#', 'text'], ['java', 'text'],
+    ['sql', 'text'], ['typescript', 'text'], ['javascript', 'text'],
+    ['ml experiment results', 'text'], ['video production', 'text'],
 ]);
+
+const TEXT_BACKED_APPLICATION_MIMES: ReadonlySet<string> = new Set<string>([
+    'application/json', 'application/xml', 'application/sql', 'application/javascript',
+    'application/typescript', 'application/ecmascript', 'application/yaml', 'application/x-yaml',
+    'application/toml', 'application/graphql', 'application/x-python', 'application/x-sh',
+]);
+
+const BINARY_APPLICATION_MIMES: ReadonlySet<string> = new Set<string>([
+    'application/octet-stream', 'application/pdf', 'application/zip', 'application/gzip',
+    'application/x-tar', 'application/x-bzip2', 'application/x-7z-compressed',
+    'application/x-rar-compressed', 'application/wasm',
+]);
+
+export type ArtifactTypeMetadataLike = Pick<MJArtifactTypeEntity, 'ID' | 'Name' | 'ParentID'> &
+    Partial<Pick<MJArtifactTypeEntity, 'ContentType' | 'ContentCategory' | 'IsEnabled'>>;
+
+export interface BuildRoomCapabilitiesOptions {
+    WorkflowVisualsWritable?: boolean;
+    ClientProtocolVersion?: number | null;
+    HasWorkflowVisuals?: boolean;
+}
 
 export interface CollaborationRoomCapabilities {
     RoomKind: ArtifactRoomKind;
@@ -77,7 +103,7 @@ export interface ResolveArtifactRoomKindParams {
     TypeName?: string | null;
     Provider?: IMetadataProvider | null;
     ContextUser?: UserInfo | null;
-    ArtifactTypes?: readonly Pick<MJArtifactTypeEntity, 'ID' | 'Name' | 'ParentID'>[];
+    ArtifactTypes?: readonly ArtifactTypeMetadataLike[];
     ReloadOnMiss?: boolean;
 }
 
@@ -107,16 +133,80 @@ export interface ValidateIncomingRoomUpdateParams {
     AllowLegacyContentMirror?: boolean;
 }
 
+function isNonEmptyVisualContainer(value: unknown): boolean {
+    if (!value) return false;
+    if (value instanceof Y.Map) return value.size > 0;
+    if (typeof value === 'object' && !Array.isArray(value)) {
+        return Object.keys(value as Record<string, unknown>).length > 0;
+    }
+    return false;
+}
+
+/**
+ * Returns `true` when a Workflow draft JSON payload or live `Y.Doc` carries non-empty lifted
+ * visual roots (`VisualNodesByID`, `VisualEdgesByID`, `VisualGroupsByID`, `VisualAnnotationsByID`,
+ * `VisualSettings`) or an embedded `Agent.TypeConfiguration.diagram` overlay (§2.4.3).
+ */
+export function HasWorkflowVisualRoots(contentOrDoc: string | Y.Doc | null | undefined): boolean {
+    if (!contentOrDoc) return false;
+    if (contentOrDoc instanceof Y.Doc) {
+        const wfRoot = contentOrDoc.share.get(WORKFLOW_DRAFT_MAP);
+        if (!wfRoot || !IsSharedRootPopulated(wfRoot)) return false;
+        const wfMap = contentOrDoc.getMap<WorkflowMapValue>(WORKFLOW_DRAFT_MAP);
+        for (const key of WORKFLOW_VISUAL_ROOT_KEYS) {
+            if (isNonEmptyVisualContainer(wfMap.get(key))) return true;
+        }
+        const readContent = ReadWorkflowDraftMap(wfMap);
+        return readContent ? HasWorkflowVisualRoots(readContent) : false;
+    }
+    const trimmed = contentOrDoc.trim();
+    if (!trimmed.startsWith('{')) return false;
+    try {
+        const parsed = JSON.parse(trimmed) as Record<string, unknown>;
+        if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return false;
+        for (const key of WORKFLOW_VISUAL_ROOT_KEYS) {
+            if (isNonEmptyVisualContainer(parsed[key])) return true;
+        }
+        const agent = parsed['Agent'];
+        if (agent && typeof agent === 'object' && !Array.isArray(agent)) {
+            const typeCfg = (agent as Record<string, unknown>)['TypeConfiguration'];
+            if (typeof typeCfg === 'string' && typeCfg.trim().startsWith('{')) {
+                const parsedCfg = JSON.parse(typeCfg) as Record<string, unknown>;
+                if (parsedCfg && typeof parsedCfg === 'object' && isNonEmptyVisualContainer(parsedCfg['diagram'])) {
+                    return true;
+                }
+            }
+        }
+    } catch {
+        return false;
+    }
+    return false;
+}
+
 export function BuildRoomCapabilities(
     roomKind: ArtifactRoomKind,
-    options?: { WorkflowVisualsWritable?: boolean }
+    options?: BuildRoomCapabilitiesOptions
 ): CollaborationRoomCapabilities {
+    let workflowVisualsWritable = false;
+    if (roomKind === 'workflow') {
+        if (typeof options?.WorkflowVisualsWritable === 'boolean') {
+            workflowVisualsWritable = options.WorkflowVisualsWritable;
+        } else if (options?.HasWorkflowVisuals === true) {
+            const clientVer = options.ClientProtocolVersion;
+            workflowVisualsWritable =
+                typeof clientVer === 'number' &&
+                Number.isFinite(clientVer) &&
+                clientVer >= COLLAB_PROTOCOL_VERSION;
+        } else {
+            workflowVisualsWritable = true;
+        }
+    }
     return {
         RoomKind: roomKind,
         ProtocolVersion: COLLAB_PROTOCOL_VERSION,
         StructuredRoots: roomKind !== 'text',
         ServerOwnedReview: roomKind === 'diagram' || roomKind === 'workflow',
-        WorkflowVisualsWritable: roomKind === 'workflow' && options?.WorkflowVisualsWritable !== false,
+        WorkflowVisualsWritable: workflowVisualsWritable,
     };
 }
 
@@ -127,20 +217,21 @@ export function MapArtifactTypeNameToRoomKind(typeName: string | null | undefine
     return normalized ? (ARTIFACT_TYPE_NAME_TO_ROOM_KIND.get(normalized) ?? null) : null;
 }
 
-type TypeStub = Pick<MJArtifactTypeEntity, 'ID' | 'Name' | 'ParentID'>;
-
-function safeReadTypeField(item: TypeStub, field: 'ID' | 'Name' | 'ParentID'): string | null | undefined {
+function safeReadTypeField(
+    item: ArtifactTypeMetadataLike,
+    field: 'ID' | 'Name' | 'ParentID' | 'ContentType' | 'ContentCategory'
+): string | null | undefined {
     const desc = Object.getOwnPropertyDescriptor(item, field);
     if (desc && 'value' in desc) return desc.value as string | null | undefined;
     try {
-        return item[field];
+        return item[field] as string | null | undefined;
     } catch {
         return null;
     }
 }
 
-function indexTypesById(types: readonly TypeStub[]): Map<string, TypeStub> {
-    const byId = new Map<string, TypeStub>();
+function indexTypesById(types: readonly ArtifactTypeMetadataLike[]): Map<string, ArtifactTypeMetadataLike> {
+    const byId = new Map<string, ArtifactTypeMetadataLike>();
     for (const item of types) {
         const idVal = item ? safeReadTypeField(item, 'ID') : null;
         if (idVal) byId.set(NormalizeUUID(idVal), item);
@@ -148,7 +239,20 @@ function indexTypesById(types: readonly TypeStub[]): Map<string, TypeStub> {
     return byId;
 }
 
-function validateTypeHierarchyNoCycle(leaf: TypeStub, byId: ReadonlyMap<string, TypeStub>): string | null {
+function findTypeByName(types: readonly ArtifactTypeMetadataLike[], targetName: string): ArtifactTypeMetadataLike | undefined {
+    const normalized = targetName.trim().toLowerCase();
+    if (!normalized) return undefined;
+    for (const item of types) {
+        const name = item ? safeReadTypeField(item, 'Name') : null;
+        if (typeof name === 'string' && name.trim().toLowerCase() === normalized) return item;
+    }
+    return undefined;
+}
+
+function validateTypeHierarchyNoCycle(
+    leaf: ArtifactTypeMetadataLike,
+    byId: ReadonlyMap<string, ArtifactTypeMetadataLike>
+): string | null {
     const leafName = safeReadTypeField(leaf, 'Name') ?? safeReadTypeField(leaf, 'ID') ?? 'unknown';
     const visited = new Set<string>([NormalizeUUID(safeReadTypeField(leaf, 'ID') ?? '')]);
     let parentId = safeReadTypeField(leaf, 'ParentID');
@@ -165,12 +269,79 @@ function validateTypeHierarchyNoCycle(leaf: TypeStub, byId: ReadonlyMap<string, 
     return null;
 }
 
+function findProtectedStructuredAncestorName(
+    leaf: ArtifactTypeMetadataLike,
+    byId: ReadonlyMap<string, ArtifactTypeMetadataLike>
+): string | null {
+    let parentId = safeReadTypeField(leaf, 'ParentID');
+    let depth = 0;
+    while (parentId && ++depth <= MAX_TYPE_HIERARCHY_DEPTH) {
+        const parent = byId.get(NormalizeUUID(parentId));
+        if (!parent) return null;
+        const parentName = safeReadTypeField(parent, 'Name') ?? '';
+        const parentKind = MapArtifactTypeNameToRoomKind(parentName);
+        if (parentKind && parentKind !== 'text') return parentName;
+        parentId = safeReadTypeField(parent, 'ParentID');
+    }
+    return null;
+}
+
+function isTextBackedMimeType(rawContentType: string | null | undefined): boolean {
+    if (typeof rawContentType !== 'string') return false;
+    const mime = rawContentType.split(';')[0]!.trim().toLowerCase();
+    if (!mime) return false;
+    if (BINARY_APPLICATION_MIMES.has(mime)) return false;
+    if (mime.startsWith('audio/') || mime.startsWith('video/') || mime.startsWith('font/')) return false;
+    if (mime.startsWith('image/')) return mime === 'image/svg+xml';
+    if (mime.startsWith('text/')) return true;
+    if (TEXT_BACKED_APPLICATION_MIMES.has(mime)) return true;
+    if (mime.startsWith('application/') && (mime.endsWith('+json') || mime.endsWith('+xml'))) return true;
+    if (mime.startsWith('application/vnd.mj.') && !/\+(zip|pdf|bin|octet-stream)$/i.test(mime)) return true;
+    return false;
+}
+
+function resolveRoomKindFromTrustedType(
+    found: ArtifactTypeMetadataLike,
+    byId: ReadonlyMap<string, ArtifactTypeMetadataLike>
+): ResolveArtifactRoomKindResult {
+    const cycleErr = validateTypeHierarchyNoCycle(found, byId);
+    if (cycleErr) return { Ok: false, Reason: cycleErr };
+    const leafName = safeReadTypeField(found, 'Name') ?? '';
+    const explicitKind = MapArtifactTypeNameToRoomKind(leafName);
+    if (explicitKind) return { Ok: true, RoomKind: explicitKind, LeafTypeName: leafName };
+
+    const protectedAncestor = findProtectedStructuredAncestorName(found, byId);
+    if (protectedAncestor) {
+        return {
+            Ok: false,
+            Reason: `Artifact type '${leafName}' is an unregistered descendant of protected structured type '${protectedAncestor}'.`,
+        };
+    }
+    const category = safeReadTypeField(found, 'ContentCategory')?.trim().toLowerCase();
+    if (category === 'file') {
+        return { Ok: false, Reason: `File-backed artifact type '${leafName}' is not supported for text collaboration rooms.` };
+    }
+    const contentType = safeReadTypeField(found, 'ContentType');
+    const trimmedContentType = typeof contentType === 'string' ? contentType.trim() : '';
+    if (trimmedContentType) {
+        if (isTextBackedMimeType(trimmedContentType)) {
+            return { Ok: true, RoomKind: 'text', LeafTypeName: leafName };
+        }
+        return { Ok: false, Reason: `Artifact type '${leafName}' has non-text content type '${trimmedContentType}'.` };
+    }
+    if (category === 'text') {
+        return { Ok: true, RoomKind: 'text', LeafTypeName: leafName };
+    }
+    return { Ok: false, Reason: `Artifact type '${leafName}' is not mapped to an authorized collaboration room kind.` };
+}
+
 /** Resolves {@link ArtifactRoomKind} strictly from trusted leaf metadata with single scoped reload on miss (§2.4.1). */
 export async function ResolveArtifactRoomKind(params: ResolveArtifactRoomKindParams): Promise<ResolveArtifactRoomKindResult> {
     const trimmedTypeId = (params.TypeID ?? '').trim();
     const trimmedTypeName = (params.TypeName ?? '').trim();
     if (trimmedTypeId) {
-        let byId = indexTypesById(params.ArtifactTypes ?? ArtifactMetadataEngine.Instance.ArtifactTypes ?? []);
+        let types: readonly ArtifactTypeMetadataLike[] = params.ArtifactTypes ?? ArtifactMetadataEngine.Instance.ArtifactTypes ?? [];
+        let byId = indexTypesById(types);
         let found = byId.get(NormalizeUUID(trimmedTypeId));
         if (!found && !params.ArtifactTypes && params.ReloadOnMiss !== false && params.Provider && params.ContextUser) {
             try {
@@ -178,23 +349,29 @@ export async function ResolveArtifactRoomKind(params: ResolveArtifactRoomKindPar
             } catch {
                 // Reload failure falls through to fail-closed refusal below.
             }
-            byId = indexTypesById(ArtifactMetadataEngine.Instance.ArtifactTypes ?? []);
+            types = ArtifactMetadataEngine.Instance.ArtifactTypes ?? [];
+            byId = indexTypesById(types);
             found = byId.get(NormalizeUUID(trimmedTypeId));
         }
         if (!found) return { Ok: false, Reason: `Missing trusted artifact type metadata for TypeID '${trimmedTypeId}'.` };
-        const cycleErr = validateTypeHierarchyNoCycle(found, byId);
-        if (cycleErr) return { Ok: false, Reason: cycleErr };
-        const leafName = safeReadTypeField(found, 'Name') ?? '';
-        const roomKind = MapArtifactTypeNameToRoomKind(leafName);
-        return roomKind
-            ? { Ok: true, RoomKind: roomKind, LeafTypeName: leafName }
-            : { Ok: false, Reason: `Artifact type '${leafName}' is not mapped to an authorized collaboration room kind.` };
+        return resolveRoomKindFromTrustedType(found, byId);
     }
     if (trimmedTypeName) {
         const roomKind = MapArtifactTypeNameToRoomKind(trimmedTypeName);
-        return roomKind
-            ? { Ok: true, RoomKind: roomKind, LeafTypeName: trimmedTypeName }
-            : { Ok: false, Reason: `Artifact type '${trimmedTypeName}' is not mapped to an authorized collaboration room kind.` };
+        if (roomKind) return { Ok: true, RoomKind: roomKind, LeafTypeName: trimmedTypeName };
+        let types: readonly ArtifactTypeMetadataLike[] = params.ArtifactTypes ?? ArtifactMetadataEngine.Instance.ArtifactTypes ?? [];
+        let found = findTypeByName(types, trimmedTypeName);
+        if (!found && !params.ArtifactTypes && params.ReloadOnMiss !== false && params.Provider && params.ContextUser) {
+            try {
+                await ArtifactMetadataEngine.Instance.Config(true, params.ContextUser, params.Provider);
+            } catch {
+                // Reload failure falls through to fail-closed refusal below.
+            }
+            types = ArtifactMetadataEngine.Instance.ArtifactTypes ?? [];
+            found = findTypeByName(types, trimmedTypeName);
+        }
+        if (found) return resolveRoomKindFromTrustedType(found, indexTypesById(types));
+        return { Ok: false, Reason: `Artifact type '${trimmedTypeName}' is not mapped to an authorized collaboration room kind.` };
     }
     return { Ok: false, Reason: 'Artifact type metadata is missing; refusing to infer collaboration room kind.' };
 }
@@ -244,9 +421,9 @@ function resolveRootNameForType(doc: Y.Doc, target: object | string | null): str
 
 type DecodedDeleteSet = ReturnType<typeof Y.decodeUpdate>['ds'];
 
-function isIdInDeleteSet(ds: DecodedDeleteSet, client: number, clock: number): boolean {
+function rangeOverlapsDeleteSet(ds: DecodedDeleteSet, client: number, startClock: number, endClock: number): boolean {
     const entries = ds.clients.get(client);
-    return Boolean(entries?.some((item) => clock >= item.clock && clock < item.clock + item.len));
+    return Boolean(entries?.some((item) => item.clock < endClock && item.clock + item.len > startClock));
 }
 
 function findItemInDocStore(doc: Y.Doc, clientId: number, clock: number): Y.Item | null {
@@ -264,24 +441,83 @@ function findItemInDocStore(doc: Y.Doc, clientId: number, clock: number): Y.Item
     return null;
 }
 
-function findDeletedRangeRoots(beforeDoc: Y.Doc, probeDoc: Y.Doc, clientId: number, startClock: number, len: number): Set<string> {
-    const roots = new Set<string>();
-    const endClock = startClock + len;
-    const scanDoc = (targetDoc: Y.Doc): void => {
-        for (const s of targetDoc.store.clients.get(clientId) ?? []) {
-            if (!(s instanceof Y.Item)) continue;
-            if (s.id.clock + s.length <= startClock) continue;
-            if (s.id.clock >= endClock) break;
-            const rootName = resolveRootNameForType(targetDoc, s.parent);
-            if (rootName) roots.add(rootName);
-        }
-    };
-    scanDoc(beforeDoc);
-    if (roots.size === 0) scanDoc(probeDoc);
-    return roots;
+function findFirstStructIndexAtOrAfter(structs: readonly Y.AbstractStruct[], startClock: number): number {
+    let lo = 0;
+    let hi = structs.length;
+    while (lo < hi) {
+        const mid = (lo + hi) >>> 1;
+        const s = structs[mid]!;
+        if (s.id.clock + s.length <= startClock) lo = mid + 1;
+        else hi = mid;
+    }
+    return lo;
 }
 
-/** Audits every struct and delete-set entry in an incoming Yjs update against `beforeDoc` and `probeDoc` (§2.4.1). */
+/**
+ * Resolves roots affected ONLY by deletions that are NEW relative to `beforeDoc` (F-1).
+ * Echoed tombstones in a reconnecting client's `SyncStep2` whose items are already `deleted`
+ * or `Y.GC` in `beforeDoc` are skipped; partially deleted ranges are split so live protected
+ * items and same-packet insert+delete items are still rejected.
+ */
+function findNewDeletedRangeRoots(
+    beforeDoc: Y.Doc,
+    probeDoc: Y.Doc,
+    clientId: number,
+    startClock: number,
+    len: number
+): { Roots: Set<string>; HasUnknownParent: boolean } {
+    const roots = new Set<string>();
+    let hasUnknownParent = false;
+    const endClock = startClock + len;
+    if (len <= 0) return { Roots: roots, HasUnknownParent: false };
+
+    const uncovered: Array<{ start: number; end: number }> = [];
+    const beforeStructs = beforeDoc.store.clients.get(clientId) ?? [];
+    let cursor = startClock;
+    for (let i = findFirstStructIndexAtOrAfter(beforeStructs, startClock); i < beforeStructs.length; i++) {
+        const s = beforeStructs[i]!;
+        if (s.id.clock >= endClock) break;
+        const segStart = Math.max(cursor, s.id.clock);
+        const segEnd = Math.min(endClock, s.id.clock + s.length);
+        if (segStart > cursor) uncovered.push({ start: cursor, end: segStart });
+
+        if (s instanceof Y.GC) {
+            // Already deleted and garbage-collected in beforeDoc -> echoed tombstone
+        } else if (s instanceof Y.Item) {
+            if (!s.deleted) {
+                let rootName = resolveRootNameForType(beforeDoc, s.parent);
+                if (!rootName) {
+                    const probeItem = findItemInDocStore(probeDoc, clientId, segStart);
+                    if (probeItem) rootName = resolveRootNameForType(probeDoc, probeItem.parent);
+                }
+                if (rootName) roots.add(rootName);
+                else hasUnknownParent = true;
+            }
+        } else {
+            // Y.Skip (absent in beforeDoc) -> inspect probeDoc for newly inserted items
+            uncovered.push({ start: segStart, end: segEnd });
+        }
+        cursor = Math.max(cursor, segEnd);
+    }
+    if (cursor < endClock) uncovered.push({ start: cursor, end: endClock });
+
+    if (uncovered.length > 0) {
+        const probeStructs = probeDoc.store.clients.get(clientId) ?? [];
+        for (const range of uncovered) {
+            for (let i = findFirstStructIndexAtOrAfter(probeStructs, range.start); i < probeStructs.length; i++) {
+                const s = probeStructs[i]!;
+                if (s.id.clock >= range.end) break;
+                if (!(s instanceof Y.Item)) continue;
+                const rootName = resolveRootNameForType(probeDoc, s.parent);
+                if (rootName) roots.add(rootName);
+                else hasUnknownParent = true;
+            }
+        }
+    }
+    return { Roots: roots, HasUnknownParent: hasUnknownParent };
+}
+
+/** Audits every struct and new delete-set entry in an incoming Yjs update against `beforeDoc` and `probeDoc` (§2.4.1). */
 export function AuditDecodedUpdateRoots(
     decodedUpdate: ReturnType<typeof Y.decodeUpdate>,
     beforeDoc: Y.Doc,
@@ -295,23 +531,30 @@ export function AuditDecodedUpdateRoots(
 
     for (const struct of decodedUpdate.structs) {
         if (!(struct instanceof Y.Item)) continue;
-        if (struct.id.clock + struct.length <= (serverStateVector.get(struct.id.client) ?? 0)) continue;
+        const svClock = serverStateVector.get(struct.id.client) ?? 0;
+        const structEnd = struct.id.clock + struct.length;
+        if (structEnd <= svClock) continue;
+        const newStartClock = Math.max(struct.id.clock, svClock);
         const rawParent = struct.parent as object | string | null;
         let rootName = typeof rawParent === 'string' ? rawParent : null;
         if (!rootName) {
-            const probeItem = findItemInDocStore(probeDoc, struct.id.client, struct.id.clock);
+            const probeItem = findItemInDocStore(probeDoc, struct.id.client, newStartClock);
             if (probeItem) rootName = resolveRootNameForType(probeDoc, probeItem.parent);
         }
         if (rootName) {
             insertedRoots.add(rootName);
-            if (isIdInDeleteSet(decodedUpdate.ds, struct.id.client, struct.id.clock)) deletedItemsInPacketRoots.add(rootName);
+            if (rangeOverlapsDeleteSet(decodedUpdate.ds, struct.id.client, newStartClock, structEnd)) {
+                deletedItemsInPacketRoots.add(rootName);
+            }
         } else {
             hasUnknownParent = true;
         }
     }
     for (const [clientId, ranges] of decodedUpdate.ds.clients.entries()) {
         for (const range of ranges) {
-            for (const rootName of findDeletedRangeRoots(beforeDoc, probeDoc, clientId, range.clock, range.len)) {
+            const rangeAudit = findNewDeletedRangeRoots(beforeDoc, probeDoc, clientId, range.clock, range.len);
+            if (rangeAudit.HasUnknownParent) hasUnknownParent = true;
+            for (const rootName of rangeAudit.Roots) {
                 deletedRoots.add(rootName);
             }
         }
@@ -384,10 +627,10 @@ export function ValidateRoomDocStateForKind(
 function snapshotProtectedRootJson(doc: Y.Doc, rootName: string): string {
     const shared = doc.share.get(rootName);
     if (!shared || !IsSharedRootPopulated(shared)) return '{}';
-    if (shared instanceof Y.Map) return JSON.stringify(shared.toJSON());
-    if (shared instanceof Y.Text) return JSON.stringify(shared.toString());
-    if (shared instanceof Y.Array) return JSON.stringify(shared.toArray());
-    return JSON.stringify(doc.getMap(rootName).toJSON());
+    if (shared instanceof Y.Map) return CanonicalDiagramJsonStringify(shared.toJSON());
+    if (shared instanceof Y.Text) return CanonicalDiagramJsonStringify(shared.toString());
+    if (shared instanceof Y.Array) return CanonicalDiagramJsonStringify(shared.toArray());
+    return CanonicalDiagramJsonStringify(doc.getMap(rootName).toJSON());
 }
 
 function checkTextAdditiveFastPath(
@@ -418,7 +661,7 @@ export function ValidateIncomingRoomUpdate(params: ValidateIncomingRoomUpdatePar
     const beforeSuggestions =
         roomKind === 'diagram' || roomKind === 'workflow' ? snapshotProtectedRootJson(params.RoomDoc, COLLAB_SUGGESTIONS_ROOT) : null;
 
-    const probeDoc = new Y.Doc();
+    const probeDoc = new Y.Doc({ gc: false });
     try {
         const decodedUpdate = Y.decodeUpdate(params.IncomingUpdateBytes);
         const serverSv = Y.decodeStateVector(Y.encodeStateVector(params.RoomDoc));

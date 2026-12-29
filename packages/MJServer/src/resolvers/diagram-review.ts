@@ -11,6 +11,7 @@ import { CanonicalDiagramKey, DiagramIdsEqual, ImportDiagramFromJson, type Diagr
 import { ParseWorkflowDraftContent, type ArtifactJsonValue } from '@memberjunction/ai-core-plus';
 import { IsValidUUID, NormalizeUUID, UUIDsEqual } from '@memberjunction/global';
 import type { ArtifactRoomKind } from '../collaboration/artifact-room-kind.js';
+import { ValidateWorkflowVisualOnlyDraftMutation } from '../collaboration/diagram-room-compaction.js';
 
 export const MAX_DOC_BLOCK_ANCHOR_KEY_CHARS = 255; // Matches MJ: Conversations.AnchorKey NVARCHAR(255) column width
 export const MAX_FROZEN_SPEC_UTF8_BYTES = 512 * 1024; // 512 KiB UTF-8 network/storage ceiling for frozen block specs
@@ -205,16 +206,7 @@ export function ValidateWorkflowVisualOnlySuggestion(
     currentDraftJson: string,
     proposedDraftJson: string
 ): { Valid: boolean; Reason?: string } {
-    const current = ParseWorkflowDraftContent(currentDraftJson);
-    const proposed = ParseWorkflowDraftContent(proposedDraftJson);
-    if (!current || !proposed) return { Valid: false, Reason: 'Invalid Workflow draft content in suggestion.' };
-    const visualKeys = new Set(['Revision', 'VisualNodesByID', 'VisualEdgesByID', 'VisualGroupsByID', 'VisualAnnotationsByID', 'VisualSettings']);
-    const strip = (d: Record<string, unknown>): string =>
-        JSON.stringify(Object.fromEntries(Object.entries(d).filter(([k]) => !visualKeys.has(k))));
-    if (strip(current as unknown as Record<string, unknown>) !== strip(proposed as unknown as Record<string, unknown>)) {
-        return { Valid: false, Reason: 'Workflow visual suggestions cannot mutate executable steps, paths, prompts, actions, or triggers.' };
-    }
-    return { Valid: true };
+    return ValidateWorkflowVisualOnlyDraftMutation(currentDraftJson, proposedDraftJson);
 }
 
 /** Builds bounded, sanitized element and adjacent neighborhood context for anchored `@mention` invocations (§2.6). */

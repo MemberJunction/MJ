@@ -3,7 +3,7 @@ import * as Y from 'yjs';
 import type { IMetadataProvider } from '@memberjunction/core';
 import { ExportDiagramToJson, ImportDiagramFromJson, type DiagramDocument } from '@memberjunction/diagram-core';
 import { WORKFLOW_DRAFT_MAP, type WorkflowMapValue } from '@memberjunction/ai-core-plus';
-import { DocumentCollaborationService } from './document-collaboration.service';
+import { COLLAB_BROWSER_PROTOCOL_VERSION, DocumentCollaborationService, REVIEW_ARTIFACT_SUGGESTION_MUTATION } from './document-collaboration.service';
 import {
     DIAGRAM_AWARENESS_MAX_BYTES,
     DIAGRAM_BROWSER_ROOT_NAMES,
@@ -30,37 +30,41 @@ function createIcfDiagram(title = 'ICF Cup Judging Flow'): DiagramDocument {
     };
 }
 
-function mockGqlProvider(ticketPayload: Record<string, unknown>): IMetadataProvider {
-    return Object.assign(Object.create(null) as IMetadataProvider, {
-        ConfigData: { URL: 'https://icf.example.org/graphql' },
-        ExecuteGQL: async () => ({ MintArtifactCollaborationTicket: ticketPayload }),
-    });
-}
-
 describe('PR1-S27: Diagram browser session, ticket negotiation, selective undo, and room switching', () => {
     const service = new DocumentCollaborationService();
 
-    it('negotiates RoomKind and capabilities from ticket and downgrades upgraded workflow when visual writes are unavailable', async () => {
-        const provider = mockGqlProvider({
-            Success: true,
-            Ticket: 'tkt_diagram_icf_1',
-            WsPath: '/collaboration/yjs',
-            CanRead: true,
-            CanEdit: true,
-            RoomKind: 'diagram',
-            CapabilitiesJson: JSON.stringify({
-                RoomKind: 'diagram',
-                ProtocolVersion: 2,
-                StructuredRoots: true,
-                ServerOwnedReview: true,
-                WorkflowVisualsWritable: false,
-            }),
+    it('negotiates RoomKind and capabilities from ticket (sending clientProtocolVersion=2) and downgrades upgraded workflow when visual writes are unavailable', async () => {
+        const capturedCalls: Array<{ query: string; variables?: Record<string, unknown> }> = [];
+        const provider = Object.assign(Object.create(null) as IMetadataProvider, {
+            ConfigData: { URL: 'https://icf.example.org/graphql' },
+            ExecuteGQL: async (query: string, variables?: Record<string, unknown>) => {
+                capturedCalls.push({ query, variables });
+                return {
+                    MintArtifactCollaborationTicket: {
+                        Success: true,
+                        Ticket: 'tkt_diagram_icf_1',
+                        WsPath: '/collaboration/yjs',
+                        CanRead: true,
+                        CanEdit: true,
+                        RoomKind: 'diagram',
+                        CapabilitiesJson: JSON.stringify({
+                            RoomKind: 'diagram',
+                            ProtocolVersion: 2,
+                            StructuredRoots: true,
+                            ServerOwnedReview: true,
+                            WorkflowVisualsWritable: false,
+                        }),
+                    },
+                };
+            },
         });
         const resolved = await service.ResolveCollaborationEndpoint('art-icf-diag-1', null, provider);
         expect(resolved.Mode).toBe('connect');
         expect(resolved.RoomKind).toBe('diagram');
         expect(resolved.Capabilities?.StructuredRoots).toBe(true);
         expect(resolved.Capabilities?.ServerOwnedReview).toBe(true);
+        expect(capturedCalls).toHaveLength(1);
+        expect(capturedCalls[0]!.variables?.['clientProtocolVersion']).toBe(COLLAB_BROWSER_PROTOCOL_VERSION);
 
         const wfDraft = JSON.stringify({
             SchemaVersion: 1, Kind: 'Flow', Revision: 1, Agent: { Name: 'ICF Renewal Flow' }, Base: {},
@@ -74,6 +78,48 @@ describe('PR1-S27: Diagram browser session, ticket negotiation, selective undo, 
         expect(wfSession.CanEdit).toBe(false);
         expect(wfSession.Status).toBe('readonly');
         wfSession.Destroy();
+    });
+
+    it('invokes server ReviewArtifactSuggestion GraphQL mutation cleanly for Diagram and Workflow suggestions (F-3)', async () => {
+        const calls: Array<{ query: string; variables?: Record<string, unknown> }> = [];
+        const provider = Object.assign(Object.create(null) as IMetadataProvider, {
+            ExecuteGQL: async (query: string, variables?: Record<string, unknown>) => {
+                calls.push({ query, variables });
+                return {
+                    ReviewArtifactSuggestion: {
+                        Success: true,
+                        Status: 'Accepted',
+                        VersionID: 'ver-icf-2',
+                        VersionNumber: 2,
+                        ReviewedAt: '2026-12-28T12:00:00.000Z',
+                    },
+                };
+            },
+        });
+        const res = await service.ReviewArtifactSuggestion('art-icf-diag-1', 'sugg-icf-1', 'accept', {
+            ExpectedRevisionHash: 'hash-123',
+            ReviewComment: 'Approved by Claire Dubois.',
+            ProviderOverride: provider,
+        });
+        expect(res).toEqual({
+            HandledByServer: true,
+            Success: true,
+            Status: 'Accepted',
+            ErrorCode: undefined,
+            ErrorMessage: undefined,
+            VersionID: 'ver-icf-2',
+            VersionNumber: 2,
+            ReviewedAt: '2026-12-28T12:00:00.000Z',
+        });
+        expect(calls).toHaveLength(1);
+        expect(calls[0]!.query).toBe(REVIEW_ARTIFACT_SUGGESTION_MUTATION);
+        expect(calls[0]!.variables).toMatchObject({
+            artifactId: 'art-icf-diag-1',
+            suggestionId: 'sugg-icf-1',
+            decision: 'accept',
+            expectedRevisionHash: 'hash-123',
+            reviewComment: 'Approved by Claire Dubois.',
+        });
     });
 
     it('commits exactly ONE Yjs update per gesture, excludes signals/repair from selective undo, and restores hidden edges before compaction', () => {

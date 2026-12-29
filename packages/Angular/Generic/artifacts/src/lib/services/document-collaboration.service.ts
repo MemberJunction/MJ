@@ -124,9 +124,11 @@ function isLoopbackHostname(hostname: string): boolean {
   return normalized === 'localhost' || normalized === '127.0.0.1' || normalized === '::1';
 }
 
+export const COLLAB_BROWSER_PROTOCOL_VERSION = 2; // Protocol revision 2 negotiates leaf RoomKind and Workflow visual write capabilities
+
 const MINT_COLLABORATION_TICKET_MUTATION = `
-  mutation MintArtifactCollaborationTicket($artifactId: String!) {
-    MintArtifactCollaborationTicket(artifactId: $artifactId) {
+  mutation MintArtifactCollaborationTicket($artifactId: String!, $clientProtocolVersion: Int) {
+    MintArtifactCollaborationTicket(artifactId: $artifactId, clientProtocolVersion: $clientProtocolVersion) {
       Success
       Ticket
       WsPath
@@ -138,6 +140,34 @@ const MINT_COLLABORATION_TICKET_MUTATION = `
       CapabilitiesJson
       ErrorCode
       ErrorMessage
+    }
+  }
+`;
+
+export const REVIEW_ARTIFACT_SUGGESTION_MUTATION = `
+  mutation ReviewArtifactSuggestion(
+    $artifactId: String!
+    $suggestionId: String!
+    $decision: String!
+    $expectedRevisionHash: String
+    $proposedContent: String
+    $reviewComment: String
+  ) {
+    ReviewArtifactSuggestion(
+      artifactId: $artifactId
+      suggestionId: $suggestionId
+      decision: $decision
+      expectedRevisionHash: $expectedRevisionHash
+      proposedContent: $proposedContent
+      reviewComment: $reviewComment
+    ) {
+      Success
+      Status
+      ErrorCode
+      ErrorMessage
+      VersionID
+      VersionNumber
+      ReviewedAt
     }
   }
 `;
@@ -730,6 +760,34 @@ export interface ServerRestoreArtifactVersionPayload {
   VersionNumber?: number | null;
 }
 
+export interface ServerReviewArtifactSuggestionPayload {
+  Success: boolean;
+  Status?: string | null;
+  ErrorCode?: string | null;
+  ErrorMessage?: string | null;
+  VersionID?: string | null;
+  VersionNumber?: number | null;
+  ReviewedAt?: string | null;
+}
+
+export interface ReviewArtifactSuggestionOptions {
+  ExpectedRevisionHash?: string;
+  ProposedContent?: string;
+  ReviewComment?: string;
+  ProviderOverride?: IMetadataProvider | null;
+}
+
+export interface ReviewArtifactSuggestionResult {
+  HandledByServer: boolean;
+  Success: boolean;
+  Status?: 'Accepted' | 'Rejected';
+  ErrorCode?: string;
+  ErrorMessage?: string;
+  VersionID?: string;
+  VersionNumber?: number;
+  ReviewedAt?: string;
+}
+
 export interface ServerRefreshLivingArtifactPayload {
   Success: boolean;
   Changed: boolean;
@@ -823,6 +881,7 @@ export interface CollaborationGraphQLResponseMap {
   ExecuteAnchoredCommentAgentMention?: ServerAnchoredCommentAgentMentionPayload | null;
   InvokeAgentInCommentThread?: ServerInvokeAgentInCommentThreadPayload | null;
   RestoreArtifactVersion?: ServerRestoreArtifactVersionPayload | null;
+  ReviewArtifactSuggestion?: ServerReviewArtifactSuggestionPayload | null;
   RefreshLivingArtifact?: ServerRefreshLivingArtifactPayload | null;
   GetArtifactLivingReportSchedule?: ServerLivingReportScheduleResultPayload | null;
   UpsertArtifactLivingReportSchedule?: ServerLivingReportScheduleResultPayload | null;
@@ -2797,6 +2856,7 @@ export class DocumentCollaborationService implements OnDestroy {
       try {
         const gqlRes = await provider.ExecuteGQL(MINT_COLLABORATION_TICKET_MUTATION, {
           artifactId,
+          clientProtocolVersion: COLLAB_BROWSER_PROTOCOL_VERSION,
         });
         const ticketData = gqlRes?.MintArtifactCollaborationTicket;
         if (!ticketData) {
@@ -3449,6 +3509,66 @@ export class DocumentCollaborationService implements OnDestroy {
         HandledByServer: true,
         Success: false,
         ErrorMessage: err instanceof Error ? err.message : 'Failed to commit artifact edit on server.',
+      };
+    }
+  }
+
+  /**
+   * Accepts or rejects a pending Diagram, Workflow, or document suggestion via the server
+   * `ReviewArtifactSuggestion` GraphQL mutation (`§2.6`, F-3).
+   */
+  public async ReviewArtifactSuggestion(
+    artifactId: string,
+    suggestionId: string,
+    decision: 'accept' | 'reject',
+    options?: ReviewArtifactSuggestionOptions,
+  ): Promise<ReviewArtifactSuggestionResult> {
+    const provider = resolveDefaultMetadataProvider(options?.ProviderOverride);
+    if (!isGraphQLCollaborationProvider(provider)) {
+      return {
+        HandledByServer: false,
+        Success: false,
+        ErrorMessage: 'GraphQL provider is required to review artifact suggestions.',
+      };
+    }
+    try {
+      const gqlRes = await provider.ExecuteGQL(REVIEW_ARTIFACT_SUGGESTION_MUTATION, {
+        artifactId,
+        suggestionId,
+        decision,
+        expectedRevisionHash: options?.ExpectedRevisionHash ?? null,
+        proposedContent: options?.ProposedContent ?? null,
+        reviewComment: options?.ReviewComment ?? null,
+      });
+      const payload = gqlRes?.ReviewArtifactSuggestion;
+      if (!payload) {
+        const gqlErrorMsg =
+          gqlRes?.error ||
+          (gqlRes?.errors && gqlRes.errors.length > 0 ? gqlRes.errors[0]?.message : undefined);
+        return {
+          HandledByServer: true,
+          Success: false,
+          ErrorMessage: gqlErrorMsg || 'Server did not return ReviewArtifactSuggestion response.',
+        };
+      }
+      const status =
+        payload.Status === 'Accepted' || payload.Status === 'Rejected' ? payload.Status : undefined;
+      return {
+        HandledByServer: true,
+        Success: Boolean(payload.Success),
+        Status: status,
+        ErrorCode: payload.ErrorCode ?? undefined,
+        ErrorMessage: payload.ErrorMessage ?? undefined,
+        VersionID: payload.VersionID ?? undefined,
+        VersionNumber: typeof payload.VersionNumber === 'number' ? payload.VersionNumber : undefined,
+        ReviewedAt: payload.ReviewedAt ?? undefined,
+      };
+    } catch (err) {
+      LogError(err);
+      return {
+        HandledByServer: true,
+        Success: false,
+        ErrorMessage: err instanceof Error ? err.message : 'Failed to review artifact suggestion on server.',
       };
     }
   }

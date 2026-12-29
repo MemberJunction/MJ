@@ -23,7 +23,7 @@ import {
     UUIDsEqual,
     type IShutdownable
 } from '@memberjunction/global';
-import { IMetadataProvider, LogError, LogStatus, Metadata, RunView, UserInfo } from '@memberjunction/core';
+import { IMetadataProvider, LogError, LogStatus, Metadata, RunView, UserInfo, WellKnownUserSource } from '@memberjunction/core';
 import {
     ArtifactMetadataEngine,
     ArtifactPermissionEngine,
@@ -59,6 +59,7 @@ import { InMemoryYjsRoomRelay, type IYjsRoomRelay, type YjsRelayMessage } from '
 import {
     ARTIFACT_AGENT_PRESENCE_HOOK_KEY,
     ARTIFACT_LIVE_CONTENT_READER_HOOK_KEY,
+    GetArtifactLiveMutationHook,
     type ArtifactAgentPresenceEvent,
     type ArtifactLiveRoomSnapshot,
 } from '@memberjunction/ai-agents';
@@ -69,9 +70,13 @@ import {
 } from '@memberjunction/ai-core-plus';
 import {
     BuildRoomCapabilities,
+    COLLAB_PROTOCOL_VERSION,
+    COLLAB_SUGGESTIONS_ROOT,
+    HasWorkflowVisualRoots,
     ResolveArtifactRoomKind,
     ValidateIncomingRoomUpdate,
     ValidateRoomDocStateForKind,
+    WORKFLOW_VISUAL_ROOT_KEYS,
     type ArtifactRoomKind,
     type CollaborationRoomCapabilities,
 } from './artifact-room-kind.js';
@@ -86,9 +91,13 @@ import {
 } from './diagram-room-state.js';
 import {
     ApplyDiagramCompactionCleanup,
+    ComputeSuggestionTargetHash,
     ExecuteServerReviewTransactionOnDoc,
+    ExtractSuggestionTargetAnchor,
     HydrateDiagramWorkingState,
     SeedDiagramDoc,
+    SERVER_REVIEW_ORIGIN,
+    ValidateWorkflowVisualOnlyDraftMutation,
     WriteServerCommentInvalidation,
     type ServerReviewTransactionResult,
 } from './diagram-room-compaction.js';
@@ -354,6 +363,8 @@ export interface IssueCollaborationTicketParams {
     RoomKind?: ArtifactRoomKind;
     /** Negotiated room capabilities bound into the ticket payload. */
     Capabilities?: CollaborationRoomCapabilities;
+    /** Optional client protocol version declared when minting the ticket (§2.4.3, F-6). */
+    ClientProtocolVersion?: number;
 }
 
 /**
@@ -378,6 +389,7 @@ interface StoredCollaborationTicket {
     TokenExpiresAtMs?: number;
     RoomKind?: ArtifactRoomKind;
     Capabilities?: CollaborationRoomCapabilities;
+    ClientProtocolVersion?: number;
 }
 
 /**
@@ -550,6 +562,7 @@ interface AuthenticatedUpgradeResult {
     Provider?: IMetadataProvider | null;
     RoomKind?: ArtifactRoomKind;
     Capabilities?: CollaborationRoomCapabilities;
+    ClientProtocolVersion?: number;
 }
 
 interface ServerPersistedWatermark {
@@ -1286,6 +1299,10 @@ export class ArtifactCollaborationServer extends BaseSingleton<ArtifactCollabora
         const ticketRoomKind = params.RoomKind;
         const ticketCapabilities =
             params.Capabilities ?? (ticketRoomKind ? BuildRoomCapabilities(ticketRoomKind) : undefined);
+        const ticketClientProtocolVersion =
+            typeof params.ClientProtocolVersion === 'number' && Number.isFinite(params.ClientProtocolVersion)
+                ? params.ClientProtocolVersion
+                : undefined;
         const payloadJson = JSON.stringify({
             n: nonce,
             a: artifactId,
@@ -1298,7 +1315,8 @@ export class ArtifactCollaborationServer extends BaseSingleton<ArtifactCollabora
                 ? { te: params.TokenExpiresAtMs }
                 : {}),
             ...(ticketRoomKind ? { rk: ticketRoomKind } : {}),
-            ...(ticketCapabilities ? { cap: ticketCapabilities } : {})
+            ...(ticketCapabilities ? { cap: ticketCapabilities } : {}),
+            ...(ticketClientProtocolVersion !== undefined ? { cpv: ticketClientProtocolVersion } : {})
         });
         const payloadB64 = Buffer.from(payloadJson, 'utf8').toString('base64url');
         const sigB64 = createHmac('sha256', secret)
@@ -1342,7 +1360,8 @@ export class ArtifactCollaborationServer extends BaseSingleton<ArtifactCollabora
             ExpiresAtMs: expiresAtMs,
             TokenExpiresAtMs: params.TokenExpiresAtMs,
             RoomKind: ticketRoomKind,
-            Capabilities: ticketCapabilities
+            Capabilities: ticketCapabilities,
+            ClientProtocolVersion: ticketClientProtocolVersion
         });
 
         return {
@@ -1406,6 +1425,7 @@ export class ArtifactCollaborationServer extends BaseSingleton<ArtifactCollabora
                 ak?: boolean;
                 rk?: ArtifactRoomKind;
                 cap?: CollaborationRoomCapabilities;
+                cpv?: number;
             };
             if (
                 !parsed ||
@@ -1509,7 +1529,8 @@ export class ArtifactCollaborationServer extends BaseSingleton<ArtifactCollabora
                 ProviderKey: ticketProviderKey ?? currentProviderKey,
                 Provider: resolvedTicketProvider,
                 RoomKind: entry?.RoomKind ?? parsed.rk,
-                Capabilities: entry?.Capabilities ?? parsed.cap
+                Capabilities: entry?.Capabilities ?? parsed.cap,
+                ClientProtocolVersion: entry?.ClientProtocolVersion ?? parsed.cpv
             };
         } catch {
             return null;
@@ -3004,7 +3025,16 @@ export class ArtifactCollaborationServer extends BaseSingleton<ArtifactCollabora
             };
         }
         const isOwner = perms.Source === 'Owner';
-        const room = await this.GetOrCreateRoom(params.ArtifactID, params.User, provider);
+        let room: CollaborationRoom | null = null;
+        try {
+            room = await this.GetOrCreateRoom(params.ArtifactID, params.User, provider);
+        } catch (err) {
+            return {
+                Success: false,
+                ErrorCode: 'INVALID_CONTENT',
+                ErrorMessage: err instanceof Error ? err.message : 'Unable to open collaboration room for artifact.'
+            };
+        }
         if (!room) {
             return {
                 Success: false,
@@ -3046,6 +3076,9 @@ export class ArtifactCollaborationServer extends BaseSingleton<ArtifactCollabora
         });
 
         if (!reviewResult.Success) {
+            if (room.Connections.size === 0 && !this._shuttingDown) {
+                this.scheduleIdleRoomDisposal(room);
+            }
             return reviewResult;
         }
 
@@ -3061,6 +3094,323 @@ export class ArtifactCollaborationServer extends BaseSingleton<ArtifactCollabora
             };
         }
         return reviewResult;
+    }
+
+    /**
+     * Server-owned suggestion proposal path authorizing the `'propose'` action (`CanRead`, active non-guest)
+     * so read-only commenters can propose suggestions without needing `CanEdit`, appending ONLY the new
+     * `SuggestionID` under the room lock so concurrently reviewed suggestions can never revert to `Pending` (F-5).
+     */
+    public async ApplyServerSuggestionProposal(params: {
+        ArtifactID: string;
+        SuggestionRecord: Record<string, ArtifactJsonValue>;
+        User: UserInfo;
+        Provider?: IMetadataProvider | null;
+        AgentName?: string;
+    }): Promise<{
+        Success: boolean;
+        SuggestionID?: string;
+        VersionID?: string;
+        VersionNumber?: number;
+        Suggestions?: Array<Record<string, ArtifactJsonValue>>;
+        ErrorMessage?: string;
+    }> {
+        this.ensureShutdownRegistered();
+        const provider = params.Provider ?? this._providerOverride ?? this.activeProvider();
+        if (!provider || !params.User || params.User.IsActive === false) {
+            return { Success: false, ErrorMessage: 'Authenticated active user and metadata provider are required.' };
+        }
+        if (params.User.IsMagicLinkAnonymous || params.User.MagicLinkScope) {
+            return { Success: false, ErrorMessage: 'Guest / Magic Link sessions cannot propose suggestions.' };
+        }
+        const rawId = params.SuggestionRecord?.['SuggestionID'];
+        const suggestionId = typeof rawId === 'string' && rawId.trim().length > 0 ? rawId.trim() : '';
+        if (!suggestionId) {
+            return { Success: false, ErrorMessage: 'SuggestionRecord must carry a non-empty SuggestionID.' };
+        }
+        const perms = await ArtifactPermissionEngine.Instance.ResolvePermissions(
+            provider,
+            params.ArtifactID,
+            params.User
+        );
+        if (!perms.CanRead) {
+            return {
+                Success: false,
+                ErrorMessage: perms.Reason || 'Permission denied: CanRead permission is required to propose suggestions.'
+            };
+        }
+
+        let room: CollaborationRoom | null = null;
+        try {
+            room = await this.GetOrCreateRoom(params.ArtifactID, params.User, provider);
+        } catch (err) {
+            return {
+                Success: false,
+                ErrorMessage: err instanceof Error ? err.message : 'Unable to open collaboration room for artifact.'
+            };
+        }
+        if (!room) {
+            return { Success: false, ErrorMessage: 'Unable to open collaboration room for artifact.' };
+        }
+
+        let failureReason: string | undefined;
+        let savedVersionId: string | undefined;
+        let savedVersionNumber: number | undefined;
+        let mergedSuggestions: Array<Record<string, ArtifactJsonValue>> = [];
+        let liveContentSnapshot = '';
+
+        await this.enqueueRoomReconcile(room, async () => {
+            liveContentSnapshot = this.extractRoomSerializedContent(room!.Doc);
+            const recordToStore: Record<string, ArtifactJsonValue> = { ...params.SuggestionRecord, SuggestionID: suggestionId };
+
+            if (room!.RoomKind === 'workflow') {
+                const rawRep = typeof recordToStore['ProposedReplacement'] === 'string' ? recordToStore['ProposedReplacement'].trim() : '';
+                if (rawRep.startsWith('{')) {
+                    if (ParseWorkflowDraftContent(rawRep)) {
+                        const wfCheck = ValidateWorkflowVisualOnlyDraftMutation(liveContentSnapshot, rawRep);
+                        if (!wfCheck.Valid) {
+                            failureReason = wfCheck.Reason || 'Workflow visual suggestions cannot modify executable fields.';
+                            return;
+                        }
+                    } else {
+                        try {
+                            const parsedPatch = JSON.parse(rawRep) as Record<string, unknown>;
+                            if (parsedPatch && typeof parsedPatch === 'object' && !Array.isArray(parsedPatch)) {
+                                for (const key of Object.keys(parsedPatch)) {
+                                    if (!WORKFLOW_VISUAL_ROOT_KEYS.has(key)) {
+                                        failureReason = `Workflow visual suggestions cannot mutate non-visual root '${key}'.`;
+                                        return;
+                                    }
+                                }
+                            }
+                        } catch {
+                            failureReason = 'Malformed Workflow visual suggestion JSON.';
+                            return;
+                        }
+                    }
+                }
+            }
+
+            if ((room!.RoomKind === 'diagram' || room!.RoomKind === 'workflow') && !recordToStore['ExpectedRevisionHash']) {
+                recordToStore['ExpectedRevisionHash'] = ComputeSuggestionTargetHash(room!.RoomKind, liveContentSnapshot, {
+                    Anchor: ExtractSuggestionTargetAnchor(recordToStore['Anchor']),
+                    ProposedReplacement:
+                        typeof recordToStore['ProposedReplacement'] === 'string' ? recordToStore['ProposedReplacement'] : null,
+                    OriginalSlice: typeof recordToStore['OriginalSlice'] === 'string' ? recordToStore['OriginalSlice'] : null
+                });
+            }
+
+            const suggestionsMap = room!.Doc.getMap<string>(COLLAB_SUGGESTIONS_ROOT);
+            if (suggestionsMap.has(suggestionId)) {
+                failureReason = `Suggestion '${suggestionId}' already exists in this collaboration room.`;
+                return;
+            }
+
+            const liveById = new Map<string, Record<string, ArtifactJsonValue>>();
+            suggestionsMap.forEach((raw) => {
+                if (typeof raw !== 'string') return;
+                try {
+                    const parsed = JSON.parse(raw) as Record<string, ArtifactJsonValue>;
+                    const sid = typeof parsed?.['SuggestionID'] === 'string' ? parsed['SuggestionID'] : '';
+                    if (sid) liveById.set(sid, parsed);
+                } catch {
+                    // Ignore malformed suggestion JSON
+                }
+            });
+
+            const persistenceUser =
+                (await WellKnownUserSource.Instance.GetSystemUser(provider)) ??
+                UserCache.Instance.GetSystemUser() ??
+                params.User;
+            const rv = RunView.FromMetadataProvider(provider);
+            const verRes = await rv.RunView<MJArtifactVersionEntity>(
+                {
+                    EntityName: 'MJ: Artifact Versions',
+                    ExtraFilter: `ArtifactID='${EscapeSQLString(params.ArtifactID)}'`,
+                    OrderBy: 'VersionNumber DESC',
+                    MaxRows: 1,
+                    ResultType: 'entity_object'
+                },
+                persistenceUser
+            );
+            if (!verRes?.Success) {
+                failureReason = verRes?.ErrorMessage || 'Failed to load latest artifact version to persist suggestion.';
+                return;
+            }
+
+            const latestVersion = verRes.Results?.[0];
+            const mergedById = new Map<string, Record<string, ArtifactJsonValue>>();
+            if (latestVersion) {
+                let baseConfig: Record<string, ArtifactJsonValue> = {};
+                if (latestVersion.Configuration && latestVersion.Configuration.trim().length > 0) {
+                    try {
+                        const parsedCfg = JSON.parse(latestVersion.Configuration) as Record<string, ArtifactJsonValue>;
+                        if (parsedCfg && typeof parsedCfg === 'object' && !Array.isArray(parsedCfg)) {
+                            baseConfig = { ...parsedCfg };
+                        }
+                    } catch {
+                        baseConfig = {};
+                    }
+                }
+                const persistedList = Array.isArray(baseConfig['suggestions']) ? baseConfig['suggestions'] : [];
+                for (const item of persistedList) {
+                    if (item && typeof item === 'object' && !Array.isArray(item)) {
+                        const rec = item as Record<string, ArtifactJsonValue>;
+                        const sid = typeof rec['SuggestionID'] === 'string' ? rec['SuggestionID'] : '';
+                        if (sid) mergedById.set(sid, rec);
+                    }
+                }
+                if (mergedById.has(suggestionId)) {
+                    failureReason = `Suggestion '${suggestionId}' already exists on the latest artifact version.`;
+                    return;
+                }
+                // Overlay live room entries (preserves in-room Accepted/Rejected transitions), then append new ID only.
+                for (const [sid, rec] of liveById.entries()) {
+                    mergedById.set(sid, rec);
+                }
+                mergedById.set(suggestionId, recordToStore);
+                mergedSuggestions = Array.from(mergedById.values());
+                baseConfig['suggestions'] = mergedSuggestions;
+                latestVersion.Configuration = JSON.stringify(baseConfig);
+                const saved = await latestVersion.Save();
+                if (!saved) {
+                    failureReason =
+                        latestVersion.LatestResult?.CompleteMessage ??
+                        'Failed to persist proposed suggestion to artifact version.';
+                    return;
+                }
+                savedVersionId = latestVersion.ID;
+                savedVersionNumber = latestVersion.VersionNumber;
+                room!.BaseConfiguration = latestVersion.Configuration;
+            } else {
+                for (const [sid, rec] of liveById.entries()) {
+                    mergedById.set(sid, rec);
+                }
+                mergedById.set(suggestionId, recordToStore);
+                mergedSuggestions = Array.from(mergedById.values());
+            }
+
+            // Mutate the live Y.Doc ONLY AFTER durable persistence succeeds so clients/relay never see phantom updates.
+            room!.Doc.transact(() => {
+                for (const [sid, rec] of mergedById.entries()) {
+                    if (sid !== suggestionId && !suggestionsMap.has(sid)) {
+                        suggestionsMap.set(sid, JSON.stringify(rec));
+                    }
+                }
+                suggestionsMap.set(suggestionId, JSON.stringify(recordToStore));
+            }, SERVER_REVIEW_ORIGIN);
+
+            room!.DirtyWorkingState = true;
+        });
+
+        if (failureReason) {
+            if (room.Connections.size === 0 && !this._shuttingDown) {
+                this.scheduleIdleRoomDisposal(room);
+            }
+            return { Success: false, ErrorMessage: failureReason };
+        }
+
+        await this.FlushWorkingState(params.ArtifactID, params.User, { provider: room.Provider });
+
+        const externalHook = GetArtifactLiveMutationHook();
+        if (externalHook && externalHook !== this._ownedLiveMutationHook) {
+            await externalHook({
+                artifactId: params.ArtifactID,
+                alphaId: params.ArtifactID,
+                versionId: savedVersionId,
+                versionNumber: savedVersionNumber,
+                previousContent: liveContentSnapshot,
+                updatedContent: liveContentSnapshot,
+                configurationPatch: { suggestions: mergedSuggestions },
+                tool: 'propose_suggestion',
+                contextUser: params.User,
+                agentName: params.AgentName
+            });
+        }
+
+        if (room.Connections.size === 0 && !this._shuttingDown) {
+            this.scheduleIdleRoomDisposal(room);
+        }
+        return {
+            Success: true,
+            SuggestionID: suggestionId,
+            VersionID: savedVersionId,
+            VersionNumber: savedVersionNumber,
+            Suggestions: mergedSuggestions
+        };
+    }
+
+    /**
+     * Checks whether a Workflow artifact currently carries any lifted visual roots (`VisualNodesByID`,
+     * `VisualEdgesByID`, `VisualGroupsByID`, `VisualAnnotationsByID`, `VisualSettings`) or an embedded
+     * `Agent.TypeConfiguration.diagram` overlay, consulting the live room first then persisted state (§2.4.3, F-6).
+     */
+    public async HasWorkflowVisualRootsForArtifact(
+        artifactId: string,
+        user: UserInfo,
+        provider?: IMetadataProvider | null
+    ): Promise<boolean> {
+        const resolvedProvider = provider ?? this._providerOverride ?? this.activeProvider();
+        const liveRoom = this.findRoomForArtifact(artifactId, resolvedProvider ?? null, user);
+        if (liveRoom) {
+            return HasWorkflowVisualRoots(liveRoom.Doc);
+        }
+        if (!resolvedProvider) {
+            return false;
+        }
+        try {
+            const rv = RunView.FromMetadataProvider(resolvedProvider);
+            const lookupUser =
+                (await WellKnownUserSource.Instance.GetSystemUser(resolvedProvider)) ??
+                UserCache.Instance.GetSystemUser() ??
+                user;
+            const safeId = EscapeSQLString(artifactId);
+            const [workingRes, versionRes] = await rv.RunViews(
+                [
+                    {
+                        EntityName: 'MJ: Artifact Working States',
+                        ExtraFilter: `ArtifactID='${safeId}'`,
+                        Fields: ['ID', 'YjsState'],
+                        IncludeBinaryFields: true,
+                        MaxRows: 1,
+                        SkipTotalRowCount: true,
+                        ResultType: 'simple'
+                    },
+                    {
+                        EntityName: 'MJ: Artifact Versions',
+                        ExtraFilter: `ArtifactID='${safeId}'`,
+                        OrderBy: 'VersionNumber DESC',
+                        Fields: ['ID', 'Content'],
+                        MaxRows: 1,
+                        SkipTotalRowCount: true,
+                        ResultType: 'simple'
+                    }
+                ],
+                lookupUser
+            );
+            const workingRow = workingRes?.Success ? (workingRes.Results?.[0] as WorkingStateProjection | undefined) : undefined;
+            if (workingRow?.YjsState) {
+                const stateBytes = DecodeWorkingStateBytes(workingRow.YjsState);
+                if (stateBytes.byteLength > 0) {
+                    const probe = new Y.Doc();
+                    try {
+                        Y.applyUpdate(probe, stateBytes, 'hydrate');
+                        if (HasWorkflowVisualRoots(probe)) {
+                            return true;
+                        }
+                    } finally {
+                        probe.destroy();
+                    }
+                }
+            }
+            const versionRow = versionRes?.Success ? (versionRes.Results?.[0] as { Content?: string | null } | undefined) : undefined;
+            if (versionRow?.Content && HasWorkflowVisualRoots(versionRow.Content)) {
+                return true;
+            }
+        } catch {
+            // Fall through when mock providers do not implement working/version queries
+        }
+        return false;
     }
 
     /**
@@ -4295,6 +4645,40 @@ export class ArtifactCollaborationServer extends BaseSingleton<ArtifactCollabora
                                 provider: currentRoom.Provider
                             });
                         }
+                    };
+                }
+                if (evt.tool === 'propose_suggestion' && incomingSuggestions && incomingSuggestions.length > 0) {
+                    const liveRoom = this.findRoomForArtifact(evt.artifactId, evtProvider, actor);
+                    if (liveRoom) {
+                        let appended = false;
+                        await this.enqueueRoomReconcile(liveRoom, async () => {
+                            const map = liveRoom.Doc.getMap<string>(COLLAB_SUGGESTIONS_ROOT);
+                            liveRoom.Doc.transact(() => {
+                                for (const rawItem of incomingSuggestions) {
+                                    if (!rawItem || typeof rawItem !== 'object' || Array.isArray(rawItem)) continue;
+                                    const rec = rawItem as Record<string, ArtifactJsonValue>;
+                                    const sid = typeof rec['SuggestionID'] === 'string' ? rec['SuggestionID'].trim() : '';
+                                    if (sid && !map.has(sid)) {
+                                        map.set(sid, JSON.stringify(rec));
+                                        appended = true;
+                                    }
+                                }
+                            }, SERVER_REVIEW_ORIGIN);
+                            if (appended) {
+                                liveRoom.DirtyWorkingState = true;
+                            }
+                        });
+                        if (appended) {
+                            await this.FlushWorkingState(liveRoom.ArtifactID, actor, {
+                                provider: liveRoom.Provider
+                            });
+                        }
+                    }
+                    return {
+                        mergedContent: evt.updatedContent,
+                        hadConflict: false,
+                        rejectedHunksCount: 0,
+                        rejectedAgentHunks: []
                     };
                 }
                 const res = await this.ApplyServerContentMutation(
@@ -6158,10 +6542,15 @@ export class ArtifactCollaborationServer extends BaseSingleton<ArtifactCollabora
                     this.rejectRawUpgrade(socket, 409, 'Conflict: collaboration ticket room kind does not match artifact');
                     return;
                 }
+                const negotiatedClientProtocolVersion =
+                    typeof auth.ClientProtocolVersion === 'number' && Number.isFinite(auth.ClientProtocolVersion)
+                        ? auth.ClientProtocolVersion
+                        : 1;
                 if (
                     room.RoomKind === 'workflow' &&
-                    auth.Capabilities &&
-                    auth.Capabilities.WorkflowVisualsWritable === false
+                    (auth.Capabilities?.WorkflowVisualsWritable === false ||
+                        (negotiatedClientProtocolVersion < COLLAB_PROTOCOL_VERSION &&
+                            HasWorkflowVisualRoots(room.Doc)))
                 ) {
                     effectiveCanEdit = false;
                 }

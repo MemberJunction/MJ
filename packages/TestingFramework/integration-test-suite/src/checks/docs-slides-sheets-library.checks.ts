@@ -3596,6 +3596,18 @@ async function checkDslc7CollaborationResolverAndFileDownloadUrl(ctx: Integratio
         v1.UserID = ctx.User.ID;
         v1.ContentMode = 'Text';
         v1.Content = '# Baseline v1';
+        v1.Configuration = JSON.stringify({
+            suggestions: [
+                {
+                    SuggestionID: 'it171-dslc7-sugg-1',
+                    Domain: 'document',
+                    ArtifactID: tempArt.ID,
+                    OriginalSlice: 'Baseline v1',
+                    ProposedReplacement: 'Reviewed v1',
+                    Status: 'Pending',
+                },
+            ],
+        });
         Assert(await v1.Save(), 'Failed saving v1 for CommitArtifactInlineEdit');
 
         // Read-only grantee cannot CommitArtifactInlineEdit or RestoreArtifactVersion
@@ -3641,6 +3653,41 @@ async function checkDslc7CollaborationResolverAndFileDownloadUrl(ctx: Integratio
         )) as { RestoreArtifactVersion?: { Success: boolean; VersionNumber?: number; ErrorMessage?: string | null } } | null;
         Assert(restoreRes?.RestoreArtifactVersion?.Success === true, `Owner RestoreArtifactVersion failed: ${restoreRes?.RestoreArtifactVersion?.ErrorMessage ?? ''}`);
         AssertEqual(restoreRes?.RestoreArtifactVersion?.VersionNumber, 3, 'RestoreArtifactVersion must append VersionNumber 3 with v1 content');
+
+        // ReviewArtifactSuggestion: read-only grantee is refused; authorized owner succeeds
+        const deniedReview = (await granteeProvider.ExecuteGQL(
+            `mutation ReviewSugg($artifactId: String!, $suggestionId: String!, $decision: String!) {
+                ReviewArtifactSuggestion(artifactId: $artifactId, suggestionId: $suggestionId, decision: $decision) {
+                    Success ErrorCode ErrorMessage
+                }
+            }`,
+            { artifactId: tempArt.ID, suggestionId: 'it171-dslc7-sugg-1', decision: 'accept' },
+        )) as { ReviewArtifactSuggestion?: { Success: boolean } } | null;
+        AssertEqual(deniedReview?.ReviewArtifactSuggestion?.Success, false, 'Unshared/non-editor must be refused ReviewArtifactSuggestion');
+
+        const ownerReview = (await ownerProvider.ExecuteGQL(
+            `mutation ReviewSugg($artifactId: String!, $suggestionId: String!, $decision: String!, $reviewComment: String) {
+                ReviewArtifactSuggestion(
+                    artifactId: $artifactId
+                    suggestionId: $suggestionId
+                    decision: $decision
+                    reviewComment: $reviewComment
+                ) {
+                    Success Status ErrorCode ErrorMessage
+                }
+            }`,
+            {
+                artifactId: tempArt.ID,
+                suggestionId: 'it171-dslc7-sugg-1',
+                decision: 'reject',
+                reviewComment: 'IT171 wire check',
+            },
+        )) as { ReviewArtifactSuggestion?: { Success: boolean; Status?: string | null; ErrorMessage?: string | null } } | null;
+        Assert(
+            ownerReview?.ReviewArtifactSuggestion?.Success === true,
+            `Owner ReviewArtifactSuggestion failed: ${ownerReview?.ReviewArtifactSuggestion?.ErrorMessage ?? ''}`,
+        );
+        AssertEqual(ownerReview?.ReviewArtifactSuggestion?.Status, 'Rejected', 'ReviewArtifactSuggestion reject must return Status=Rejected');
     } finally {
         if (tempArt?.IsSaved) {
             const verList = await rv.RunView<{ ID: string }>(

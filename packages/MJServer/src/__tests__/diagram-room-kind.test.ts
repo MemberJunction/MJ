@@ -1,3 +1,5 @@
+import { readdirSync, readFileSync } from 'node:fs';
+import { resolve } from 'node:path';
 import { describe, expect, it, vi } from 'vitest';
 import * as Y from 'yjs';
 import type { IMetadataProvider, UserInfo } from '@memberjunction/core';
@@ -5,15 +7,20 @@ import { ArtifactMetadataEngine } from '@memberjunction/core-entities';
 import { WORKFLOW_DRAFT_MAP, WriteWorkflowDraftMap, type WorkflowMapValue } from '@memberjunction/ai-core-plus';
 import { ExportDiagramToJson, type DiagramDocument } from '@memberjunction/diagram-core';
 import {
+    BuildRoomCapabilities,
     COLLAB_COMMENTS_ROOT,
     COLLAB_META_ROOT,
     COLLAB_SUGGESTIONS_ROOT,
     GetPopulatedDocRoots,
+    HasWorkflowVisualRoots,
     MapArtifactTypeNameToRoomKind,
     ResolveArtifactRoomKind,
     ValidateIncomingRoomUpdate,
     ValidateRoomDocStateForKind,
+    type ArtifactRoomKind,
+    type ArtifactTypeMetadataLike,
 } from '../collaboration/artifact-room-kind.js';
+import { WriteServerCommentInvalidation } from '../collaboration/diagram-room-compaction.js';
 import {
     ApplyDiagramOperationsToCrdt,
     DIAGRAM_NODES_MAP,
@@ -212,5 +219,214 @@ describe('PR1-S25: Leaf RoomKind resolution and protected Yjs root validation', 
         expect(ApplyDiagramOperationsToCrdt(secondDoc, [{ Kind: 'delete-page', PageID: 'page-main' }]).Applied).toBe(false);
         secondDoc.destroy();
         doc.destroy();
+    });
+
+    it('resolves every shipped text-backed artifact type in metadata/artifact-types, admits custom text-backed types, and refuses binary types & unregistered Diagram/Workflow descendants (F-2)', async () => {
+        const artifactTypesDir = resolve(process.cwd(), '../../metadata/artifact-types');
+        const files = readdirSync(artifactTypesDir).filter(
+            (name) => name.startsWith('.') && name.endsWith('.json') && name !== '.mj-sync.json'
+        );
+        expect(files.length).toBeGreaterThan(0);
+
+        interface RawMetadataRecord {
+            primaryKey?: { ID?: string };
+            fields?: {
+                Name?: string;
+                ParentID?: string | null;
+                ContentType?: string;
+                ContentCategory?: 'File' | 'Text';
+                IsEnabled?: boolean;
+            };
+        }
+        const rawRecords: RawMetadataRecord[] = [];
+        for (const file of files) {
+            const parsed = JSON.parse(readFileSync(resolve(artifactTypesDir, file), 'utf8')) as unknown;
+            if (Array.isArray(parsed)) rawRecords.push(...(parsed as RawMetadataRecord[]));
+        }
+        const idByName = new Map<string, string>();
+        for (const rec of rawRecords) {
+            if (rec.fields?.Name && rec.primaryKey?.ID) {
+                idByName.set(rec.fields.Name.toLowerCase(), rec.primaryKey.ID);
+            }
+        }
+        const catalog: ArtifactTypeMetadataLike[] = rawRecords
+            .filter((r) => r.fields?.Name && r.primaryKey?.ID)
+            .map((r) => {
+                let parentId: string | null = r.fields?.ParentID ?? null;
+                if (typeof parentId === 'string' && parentId.startsWith('@lookup:MJ: Artifact Types.Name=')) {
+                    const parentName = parentId.slice('@lookup:MJ: Artifact Types.Name='.length).trim().toLowerCase();
+                    parentId = idByName.get(parentName) ?? null;
+                }
+                return {
+                    ID: r.primaryKey!.ID!,
+                    Name: r.fields!.Name!,
+                    ParentID: parentId,
+                    ContentType: r.fields!.ContentType,
+                    ContentCategory: r.fields!.ContentCategory ?? 'Text',
+                    IsEnabled: r.fields!.IsEnabled ?? true,
+                };
+            });
+
+        const expectedRefusedBinary = new Set(['PDF', 'Image', 'Audio', 'Video', 'Generic Binary']);
+        const expectedStructured = new Map<string, ArtifactRoomKind>([
+            ['Presentation', 'deck'],
+            ['Excel Spreadsheet', 'workbook'],
+            ['Workflow', 'workflow'],
+            ['Diagram', 'diagram'],
+        ]);
+
+        for (const entry of catalog) {
+            const res = await ResolveArtifactRoomKind({ TypeID: entry.ID, ArtifactTypes: catalog });
+            if (expectedRefusedBinary.has(entry.Name)) {
+                expect(res.Ok, `Binary type '${entry.Name}' must be refused`).toBe(false);
+            } else if (expectedStructured.has(entry.Name)) {
+                expect(res.Ok, `Structured type '${entry.Name}' must resolve`).toBe(true);
+                expect(res.RoomKind).toBe(expectedStructured.get(entry.Name));
+            } else {
+                expect(res.Ok, `Shipped text-backed type '${entry.Name}' must resolve to 'text'`).toBe(true);
+                expect(res.RoomKind).toBe('text');
+            }
+        }
+
+        // Verify custom text-backed vs custom binary vs unregistered Diagram/Workflow descendants
+        const jsonId = idByName.get('json')!;
+        const workflowId = idByName.get('workflow')!;
+        const diagramId = '22222222-2222-4222-8222-222222222222';
+        const extendedCatalog: ArtifactTypeMetadataLike[] = [
+            ...catalog,
+            { ID: diagramId, Name: 'Diagram', ParentID: jsonId, ContentType: 'application/vnd.mj.diagram+json', ContentCategory: 'Text' },
+            { ID: 'aaaa1111-1111-4111-8111-111111111111', Name: 'ICF Tasting Dossier', ParentID: jsonId, ContentType: 'application/vnd.icf.dossier+json', ContentCategory: 'Text' },
+            { ID: 'aaaa2222-2222-4222-8222-222222222222', Name: 'ICF Rust Script', ParentID: null, ContentType: 'text/x-rust', ContentCategory: 'Text' },
+            { ID: 'aaaa3333-3333-4333-8333-333333333333', Name: 'ICF Zip Bundle', ParentID: null, ContentType: 'application/zip', ContentCategory: 'File' },
+            { ID: 'aaaa4444-4444-4444-8444-444444444444', Name: 'ICF Raw Photo', ParentID: null, ContentType: 'image/png', ContentCategory: 'Text' },
+            { ID: 'aaaa5555-5555-4555-8555-555555555555', Name: 'ICF Custom Diagram Child', ParentID: diagramId, ContentType: 'application/json', ContentCategory: 'Text' },
+            { ID: 'aaaa6666-6666-4666-8666-666666666666', Name: 'ICF Custom Workflow Child', ParentID: workflowId, ContentType: 'application/json', ContentCategory: 'Text' },
+            { ID: 'aaaa7777-7777-4777-8777-777777777777', Name: 'ICF Custom Plain Notes', ParentID: null, ContentType: null, ContentCategory: 'Text' },
+            { ID: 'aaaa8888-8888-4888-8888-888888888888', Name: 'ICF Untyped Binary Blob', ParentID: null, ContentType: null, ContentCategory: 'File' },
+            { ID: 'aaaa9999-9999-4999-8999-999999999999', Name: 'ICF Missing Metadata Fields', ParentID: null, ContentType: null, ContentCategory: undefined },
+        ];
+
+        expect(await ResolveArtifactRoomKind({ TypeID: 'aaaa1111-1111-4111-8111-111111111111', ArtifactTypes: extendedCatalog })).toEqual({ Ok: true, RoomKind: 'text', LeafTypeName: 'ICF Tasting Dossier' });
+        expect(await ResolveArtifactRoomKind({ TypeName: 'ICF Rust Script', ArtifactTypes: extendedCatalog })).toEqual({ Ok: true, RoomKind: 'text', LeafTypeName: 'ICF Rust Script' });
+        expect(await ResolveArtifactRoomKind({ TypeID: 'aaaa7777-7777-4777-8777-777777777777', ArtifactTypes: extendedCatalog })).toEqual({ Ok: true, RoomKind: 'text', LeafTypeName: 'ICF Custom Plain Notes' });
+        expect((await ResolveArtifactRoomKind({ TypeID: 'aaaa3333-3333-4333-8333-333333333333', ArtifactTypes: extendedCatalog })).Ok).toBe(false);
+        expect((await ResolveArtifactRoomKind({ TypeID: 'aaaa4444-4444-4444-8444-444444444444', ArtifactTypes: extendedCatalog })).Ok).toBe(false);
+        expect((await ResolveArtifactRoomKind({ TypeID: 'aaaa5555-5555-4555-8555-555555555555', ArtifactTypes: extendedCatalog })).Ok).toBe(false);
+        expect((await ResolveArtifactRoomKind({ TypeID: 'aaaa6666-6666-4666-8666-666666666666', ArtifactTypes: extendedCatalog })).Ok).toBe(false);
+        expect((await ResolveArtifactRoomKind({ TypeID: 'aaaa8888-8888-4888-8888-888888888888', ArtifactTypes: extendedCatalog })).Ok).toBe(false);
+        expect((await ResolveArtifactRoomKind({ TypeID: 'aaaa9999-9999-4999-8999-999999999999', ArtifactTypes: extendedCatalog })).Ok).toBe(false);
+    });
+
+    it('allows echoed tombstones from server meta/comments overwrites during SyncStep2 reconnect while still rejecting live or split-range protected deletions (F-1)', () => {
+        const roomDoc = new Y.Doc();
+        roomDoc.transact(() => {
+            roomDoc.getText('content').insert(0, '# ICF Judging Handbook');
+            roomDoc.getMap(COLLAB_META_ROOT).set('versionNumber', 1);
+            roomDoc.getMap(COLLAB_META_ROOT).set('roomEpoch', 'epoch-1');
+            roomDoc.getMap(COLLAB_META_ROOT).set('versionNumber', 2); // Overwrites earlier key so GC reorders key in probeDoc!
+        }, 'version-meta');
+        WriteServerCommentInvalidation(roomDoc, 'thread-icf-1', '1');
+        WriteServerCommentInvalidation(roomDoc, 'thread-icf-2', '1');
+        WriteServerCommentInvalidation(roomDoc, 'thread-icf-1', '2'); // Overwrites earlier comment key so GC reorders key in probeDoc!
+
+        // Client synced the room, disconnected, and sends SyncStep2 (full delete set echoed!)
+        const clientDoc = new Y.Doc();
+        Y.applyUpdate(clientDoc, Y.encodeStateAsUpdate(roomDoc));
+        const noopSyncStep2 = Y.encodeStateAsUpdate(clientDoc, Y.encodeStateVector(roomDoc));
+        expect(
+            ValidateIncomingRoomUpdate({
+                RoomKind: 'text',
+                RoomDoc: roomDoc,
+                HasActiveLocks: false,
+                CurrentContent: roomDoc.getText('content').toString(),
+                IncomingUpdateBytes: noopSyncStep2,
+                ActorUserID: 'claire',
+                IsOwner: true,
+                ExtractContent: (d) => d.getText('content').toString(),
+            }).Allowed
+        ).toBe(true);
+
+        // Client also makes an offline text edit and sends SyncStep2 carrying BOTH echoed tombstones and the offline edit
+        clientDoc.transact(() => {
+            clientDoc.getText('content').insert(clientDoc.getText('content').length, '\nSection 2: Raw Milk Criteria');
+        }, 'local');
+        const offlineEditSyncStep2 = Y.encodeStateAsUpdate(clientDoc, Y.encodeStateVector(roomDoc));
+        expect(
+            ValidateIncomingRoomUpdate({
+                RoomKind: 'text',
+                RoomDoc: roomDoc,
+                HasActiveLocks: false,
+                CurrentContent: roomDoc.getText('content').toString(),
+                IncomingUpdateBytes: offlineEditSyncStep2,
+                ActorUserID: 'claire',
+                IsOwner: true,
+                ExtractContent: (d) => d.getText('content').toString(),
+            }).Allowed
+        ).toBe(true);
+
+        // Malicious client tries to delete the LIVE meta.versionNumber alongside echoed tombstones (split range!) -> REJECTED
+        const evilClient = new Y.Doc();
+        Y.applyUpdate(evilClient, Y.encodeStateAsUpdate(roomDoc));
+        evilClient.transact(() => {
+            evilClient.getMap(COLLAB_META_ROOT).delete('versionNumber');
+        }, 'local');
+        const evilSyncStep2 = Y.encodeStateAsUpdate(evilClient, Y.encodeStateVector(roomDoc));
+        expect(
+            ValidateIncomingRoomUpdate({
+                RoomKind: 'text',
+                RoomDoc: roomDoc,
+                HasActiveLocks: false,
+                CurrentContent: roomDoc.getText('content').toString(),
+                IncomingUpdateBytes: evilSyncStep2,
+                ActorUserID: 'claire',
+                IsOwner: true,
+                ExtractContent: (d) => d.getText('content').toString(),
+            }).Allowed
+        ).toBe(false);
+
+        // Malicious client inserts AND deletes a protected meta key in the same gc:false packet -> REJECTED
+        const samePacketAttacker = new Y.Doc({ gc: false });
+        Y.applyUpdate(samePacketAttacker, Y.encodeStateAsUpdate(roomDoc));
+        samePacketAttacker.transact(() => {
+            samePacketAttacker.getMap(COLLAB_META_ROOT).set('transientInject', 'bad');
+            samePacketAttacker.getMap(COLLAB_META_ROOT).delete('transientInject');
+        }, 'local');
+        const samePacketBytes = Y.encodeStateAsUpdate(samePacketAttacker, Y.encodeStateVector(roomDoc));
+        expect(
+            ValidateIncomingRoomUpdate({
+                RoomKind: 'text',
+                RoomDoc: roomDoc,
+                HasActiveLocks: false,
+                CurrentContent: roomDoc.getText('content').toString(),
+                IncomingUpdateBytes: samePacketBytes,
+                ActorUserID: 'claire',
+                IsOwner: true,
+                ExtractContent: (d) => d.getText('content').toString(),
+            }).Allowed
+        ).toBe(false);
+
+        samePacketAttacker.destroy();
+        evilClient.destroy();
+        clientDoc.destroy();
+        roomDoc.destroy();
+    });
+
+    it('detects Workflow lifted visual roots and gates WorkflowVisualsWritable by negotiated clientProtocolVersion (F-6)', () => {
+        const legacyDraft = JSON.stringify({
+            SchemaVersion: 1, Kind: 'Flow', Revision: 1, Agent: { Name: 'ICF Legacy Flow', TypeConfiguration: null },
+            StepsByID: {}, PathsByID: {}, VisualNodesByID: {}, VisualEdgesByID: {},
+        });
+        const upgradedDraft = JSON.stringify({
+            SchemaVersion: 1, Kind: 'Flow', Revision: 2, Agent: { Name: 'ICF Upgraded Flow', TypeConfiguration: null },
+            StepsByID: { s1: { Name: 'Intake' } }, PathsByID: {},
+            VisualNodesByID: { s1: { Position: { X: 120, Y: 80 } } },
+        });
+        expect(HasWorkflowVisualRoots(legacyDraft)).toBe(false);
+        expect(HasWorkflowVisualRoots(upgradedDraft)).toBe(true);
+
+        expect(BuildRoomCapabilities('workflow', { HasWorkflowVisuals: true }).WorkflowVisualsWritable).toBe(false);
+        expect(BuildRoomCapabilities('workflow', { HasWorkflowVisuals: true, ClientProtocolVersion: 1 }).WorkflowVisualsWritable).toBe(false);
+        expect(BuildRoomCapabilities('workflow', { HasWorkflowVisuals: true, ClientProtocolVersion: 2 }).WorkflowVisualsWritable).toBe(true);
+        expect(BuildRoomCapabilities('workflow', { HasWorkflowVisuals: false, ClientProtocolVersion: null }).WorkflowVisualsWritable).toBe(true);
     });
 });

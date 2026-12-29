@@ -1,6 +1,14 @@
 import { createHash } from 'node:crypto';
 import * as Y from 'yjs';
-import { ExportDiagramToJson, ImportDiagramFromJson, type DiagramDocument } from '@memberjunction/diagram-core';
+import { ValidateArtifactContentMutationAgainstLocks } from '@memberjunction/core-entities';
+import {
+    CanonicalDiagramKey,
+    CloneDiagramValue,
+    DiagramIdsEqual,
+    ExportDiagramToJson,
+    ImportDiagramFromJson,
+    type DiagramDocument,
+} from '@memberjunction/diagram-core';
 import {
     ParseWorkflowDraftContent,
     ReadWorkflowDraftMap,
@@ -9,10 +17,16 @@ import {
     type ArtifactJsonValue,
     type WorkflowMapValue,
 } from '@memberjunction/ai-core-plus';
-import { COLLAB_COMMENTS_ROOT, COLLAB_SUGGESTIONS_ROOT, type ArtifactRoomKind } from './artifact-room-kind.js';
+import {
+    COLLAB_COMMENTS_ROOT,
+    COLLAB_SUGGESTIONS_ROOT,
+    WORKFLOW_VISUAL_ROOT_KEYS,
+    type ArtifactRoomKind,
+} from './artifact-room-kind.js';
 import {
     ApplyDiagramOperationsToCrdt,
     AreDiagramDocumentsCanonicallyEqual,
+    CanonicalDiagramJsonStringify,
     HasDiagramCrdtContent,
     MaterializeDiagram,
     PopulateDiagramCrdt,
@@ -28,12 +42,37 @@ export const SERVER_REPAIR_ORIGIN = 'server-repair';
 export const SERVER_REVIEW_ORIGIN = 'server-review';
 export const SERVER_COMMENT_SIGNAL_ORIGIN = 'server-comment-signal';
 
+const DIAGRAM_OP_KINDS = new Set<string>([
+    'set-meta', 'upsert-page', 'delete-page', 'upsert-layer', 'delete-layer',
+    'upsert-node', 'delete-node', 'upsert-edge', 'delete-edge',
+    'upsert-group', 'delete-group', 'upsert-annotation', 'delete-annotation',
+]);
+
+const WORKFLOW_VISUAL_ONLY_ALLOWED_KEYS = new Set<string>(['Revision', ...WORKFLOW_VISUAL_ROOT_KEYS]);
+const UNSAFE_PATCH_KEYS = new Set<string>(['__proto__', 'constructor', 'prototype']);
+
 export interface DiagramCompactionCleanupResult {
     Cleaned: boolean;
     StateVectorChanged?: boolean;
     DeltaBytes?: Uint8Array;
     MaterializedJson?: string;
     Diagnostics: DiagramRepairDiagnostic[];
+}
+
+export interface SuggestionTargetAnchor {
+    Domain?: string;
+    PageID?: string;
+    Kind?: 'node' | 'edge' | 'group' | 'annotation' | 'canvas';
+    ElementID?: string;
+    Point?: { X: number; Y: number };
+    Quote?: string;
+}
+
+export interface ComputeSuggestionTargetHashOptions {
+    Anchor?: SuggestionTargetAnchor | null;
+    Operations?: readonly DiagramCrdtOperation[] | null;
+    ProposedReplacement?: string | null;
+    OriginalSlice?: string | null;
 }
 
 export interface ServerReviewTransactionRequest {
@@ -62,6 +101,125 @@ export interface ServerReviewTransactionResult {
 
 const uint8ArraysEqual = (a: Uint8Array, b: Uint8Array): boolean =>
     a.byteLength === b.byteLength && a.every((v, i) => v === b[i]);
+
+const sha256Hex = (value: string): string => createHash('sha256').update(value, 'utf8').digest('hex');
+
+function parseCanonicalDiagram(content: string): DiagramDocument | null {
+    try {
+        const parsed = ImportDiagramFromJson(content);
+        const meta: Record<string, unknown> = { SchemaVersion: parsed.SchemaVersion, ID: parsed.ID };
+        for (const k of ['Title', 'Description', 'Direction', 'DefaultRouting', 'GridSize', 'Theme', 'Preset', 'SemanticModel', 'Metadata'] as const) {
+            if (parsed[k] !== undefined) meta[k] = parsed[k];
+        }
+        return MaterializeDiagram({
+            Meta: meta,
+            Pages: parsed.Pages ?? [],
+            Layers: parsed.Layers ?? [],
+            Nodes: parsed.Nodes,
+            Edges: parsed.Edges,
+            Groups: parsed.Groups,
+            Annotations: parsed.Annotations ?? [],
+        }).Document;
+    } catch {
+        return null;
+    }
+}
+
+function isFullDiagramJson(raw: string | null | undefined): boolean {
+    const trimmed = typeof raw === 'string' ? raw.trim() : '';
+    if (!trimmed.startsWith('{')) return false;
+    try {
+        const parsed = JSON.parse(trimmed) as Record<string, unknown>;
+        return Boolean(
+            parsed &&
+                typeof parsed === 'object' &&
+                !Array.isArray(parsed) &&
+                Array.isArray(parsed['Nodes']) &&
+                Array.isArray(parsed['Edges']) &&
+                Array.isArray(parsed['Groups']) &&
+                parseCanonicalDiagram(trimmed) !== null
+        );
+    } catch {
+        return false;
+    }
+}
+
+function isDiagramCrdtOp(value: unknown): value is DiagramCrdtOperation {
+    if (!value || typeof value !== 'object' || Array.isArray(value)) return false;
+    const kind = (value as Record<string, unknown>)['Kind'];
+    return typeof kind === 'string' && DIAGRAM_OP_KINDS.has(kind);
+}
+
+/** Extracts normalized anchor coordinates/IDs from a stored suggestion's `Anchor` field (camelCase or PascalCase). */
+export function ExtractSuggestionTargetAnchor(rawAnchor: unknown): SuggestionTargetAnchor | null {
+    if (!rawAnchor || typeof rawAnchor !== 'object' || Array.isArray(rawAnchor)) return null;
+    const rec = rawAnchor as Record<string, unknown>;
+    const pickStr = (a: string, b: string): string | undefined => {
+        const val = rec[a] ?? rec[b];
+        return typeof val === 'string' && val.trim().length > 0 ? val.trim() : undefined;
+    };
+    const rawKind = pickStr('Kind', 'kind');
+    const kind =
+        rawKind === 'node' || rawKind === 'edge' || rawKind === 'group' || rawKind === 'annotation' || rawKind === 'canvas'
+            ? rawKind
+            : undefined;
+    const ptRaw = (rec['Point'] ?? rec['point']) as { X?: unknown; Y?: unknown } | undefined;
+    const point =
+        ptRaw && typeof ptRaw === 'object' && typeof ptRaw.X === 'number' && typeof ptRaw.Y === 'number'
+            ? { X: ptRaw.X, Y: ptRaw.Y }
+            : undefined;
+    const anchor: SuggestionTargetAnchor = {
+        ...(pickStr('Domain', 'domain') ? { Domain: pickStr('Domain', 'domain') } : {}),
+        ...(pickStr('PageID', 'pageId') ? { PageID: pickStr('PageID', 'pageId') } : {}),
+        ...(kind ? { Kind: kind } : {}),
+        ...(pickStr('ElementID', 'elementId') ? { ElementID: pickStr('ElementID', 'elementId') } : {}),
+        ...(point ? { Point: point } : {}),
+        ...(pickStr('Quote', 'quote') ? { Quote: pickStr('Quote', 'quote') } : {}),
+    };
+    return Object.keys(anchor).length > 0 ? anchor : null;
+}
+
+function extractStoredDiagramOperations(target: Record<string, ArtifactJsonValue>): DiagramCrdtOperation[] | null {
+    for (const key of ['DiagramOperations', 'ProposedOperations', 'Operations'] as const) {
+        const candidate = target[key];
+        if (Array.isArray(candidate) && candidate.length > 0 && candidate.every(isDiagramCrdtOp)) {
+            return candidate as unknown as DiagramCrdtOperation[];
+        }
+    }
+    const rawReplacement = typeof target['ProposedReplacement'] === 'string' ? target['ProposedReplacement'].trim() : '';
+    if (rawReplacement.startsWith('[') || rawReplacement.startsWith('{')) {
+        try {
+            const parsed = JSON.parse(rawReplacement) as unknown;
+            if (Array.isArray(parsed) && parsed.length > 0 && parsed.every(isDiagramCrdtOp)) {
+                return parsed;
+            }
+            if (isDiagramCrdtOp(parsed)) {
+                return [parsed];
+            }
+        } catch {
+            // Not an operation JSON payload
+        }
+    }
+    return null;
+}
+
+/** Validates that a Workflow suggestion only modifies visual overlay properties, never executable fields (§2.6, §4.3). */
+export function ValidateWorkflowVisualOnlyDraftMutation(
+    currentDraftJson: string,
+    proposedDraftJson: string
+): { Valid: boolean; Reason?: string } {
+    const current = ParseWorkflowDraftContent(currentDraftJson);
+    const proposed = ParseWorkflowDraftContent(proposedDraftJson);
+    if (!current || !proposed) return { Valid: false, Reason: 'Invalid Workflow draft content in suggestion.' };
+    const stripExecutable = (d: Record<string, unknown>): string =>
+        CanonicalDiagramJsonStringify(
+            Object.fromEntries(Object.entries(d).filter(([k]) => !WORKFLOW_VISUAL_ONLY_ALLOWED_KEYS.has(k)))
+        );
+    if (stripExecutable(current as unknown as Record<string, unknown>) !== stripExecutable(proposed as unknown as Record<string, unknown>)) {
+        return { Valid: false, Reason: 'Workflow visual suggestions cannot mutate executable steps, paths, prompts, actions, or triggers.' };
+    }
+    return { Valid: true };
+}
 
 /** Applies canonical cleanup of dangling raw Diagram CRDT rows ONLY on the compaction lease holder (§2.4.2). */
 export function ApplyDiagramCompactionCleanup(doc: Y.Doc, expectedStateVector?: Uint8Array): DiagramCompactionCleanupResult {
@@ -108,7 +266,7 @@ export function HydrateDiagramWorkingState(
         if (!hasMaps && text.length > 0) {
             const rawText = text.toString();
             const parsed = ImportDiagramFromJson(rawText);
-            const hash = createHash('sha256').update(rawText, 'utf8').digest('hex');
+            const hash = sha256Hex(rawText);
             probe.clientID = deterministicClientId(`diagram:${seed}:${hash}`);
             probe.transact(() => {
                 text.delete(0, text.length);
@@ -145,33 +303,214 @@ export function WriteServerCommentInvalidation(doc: Y.Doc, threadKey: string, re
     }, SERVER_COMMENT_SIGNAL_ORIGIN);
 }
 
-/** Deterministic SHA-256 revision hash over canonicalized content for optimistic concurrency checks. */
+/** Deterministic SHA-256 revision hash over canonicalized whole-document content. */
 export function ComputeCanonicalRevisionHash(roomKind: ArtifactRoomKind, content: string): string {
     if (roomKind === 'diagram') {
-        try {
-            const parsed = ImportDiagramFromJson(content);
-            const meta: Record<string, unknown> = { SchemaVersion: parsed.SchemaVersion, ID: parsed.ID };
-            for (const k of ['Title', 'Description', 'Direction', 'DefaultRouting', 'GridSize', 'Theme', 'Preset', 'SemanticModel', 'Metadata'] as const) {
-                if (parsed[k] !== undefined) meta[k] = parsed[k];
-            }
-            const materialized = MaterializeDiagram({
-                Meta: meta,
-                Pages: parsed.Pages ?? [],
-                Layers: parsed.Layers ?? [],
-                Nodes: parsed.Nodes,
-                Edges: parsed.Edges,
-                Groups: parsed.Groups,
-                Annotations: parsed.Annotations ?? [],
-            });
-            return createHash('sha256').update(ExportDiagramToJson(materialized.Document, false), 'utf8').digest('hex');
-        } catch {
-            // Fall through to raw hash
-        }
+        const materialized = parseCanonicalDiagram(content);
+        if (materialized) return sha256Hex(ExportDiagramToJson(materialized, false));
     } else if (roomKind === 'workflow') {
         const parsed = ParseWorkflowDraftContent(content);
-        if (parsed) return createHash('sha256').update(JSON.stringify(parsed), 'utf8').digest('hex');
+        if (parsed) return sha256Hex(CanonicalDiagramJsonStringify(parsed));
     }
-    return createHash('sha256').update(content, 'utf8').digest('hex');
+    return sha256Hex(content);
+}
+
+function findEntryCaseInsensitive(
+    record: Record<string, unknown> | null | undefined,
+    targetId: string
+): unknown {
+    if (!record || typeof record !== 'object') return null;
+    if (targetId in record) return record[targetId] ?? null;
+    for (const [k, v] of Object.entries(record)) {
+        if (DiagramIdsEqual(k, targetId)) return v ?? null;
+    }
+    return null;
+}
+
+function collectDiagramOpsTargetSnapshot(
+    doc: DiagramDocument,
+    operations: readonly DiagramCrdtOperation[],
+    anchor?: SuggestionTargetAnchor | null
+): Record<string, unknown> {
+    const targets: Record<string, unknown> = {};
+    const addElement = (kind: string, id: string): void => {
+        const key = `${kind}:${CanonicalDiagramKey(id)}`;
+        if (key in targets) return;
+        if (kind === 'page') targets[key] = (doc.Pages ?? []).find((p) => DiagramIdsEqual(p.ID, id)) ?? null;
+        else if (kind === 'layer') targets[key] = (doc.Layers ?? []).find((l) => DiagramIdsEqual(l.ID, id)) ?? null;
+        else if (kind === 'node') targets[key] = doc.Nodes.find((n) => DiagramIdsEqual(n.ID, id)) ?? null;
+        else if (kind === 'edge') targets[key] = doc.Edges.find((e) => DiagramIdsEqual(e.ID, id)) ?? null;
+        else if (kind === 'group') targets[key] = doc.Groups.find((g) => DiagramIdsEqual(g.ID, id)) ?? null;
+        else if (kind === 'annotation') targets[key] = (doc.Annotations ?? []).find((a) => DiagramIdsEqual(a.ID, id)) ?? null;
+    };
+    for (const op of operations) {
+        switch (op.Kind) {
+            case 'set-meta':
+                targets['meta'] = {
+                    ID: doc.ID, Title: doc.Title ?? null, Description: doc.Description ?? null,
+                    Direction: doc.Direction ?? null, DefaultRouting: doc.DefaultRouting ?? null,
+                    GridSize: doc.GridSize ?? null, Theme: doc.Theme ?? null, Preset: doc.Preset ?? null,
+                };
+                break;
+            case 'upsert-page': addElement('page', op.Page.ID); break;
+            case 'delete-page': addElement('page', op.PageID); break;
+            case 'upsert-layer': addElement('layer', op.Layer.ID); break;
+            case 'delete-layer': addElement('layer', op.LayerID); break;
+            case 'upsert-node': addElement('node', op.Node.ID); break;
+            case 'delete-node':
+                addElement('node', op.NodeID);
+                if (op.CascadeEdges !== false) {
+                    for (const e of doc.Edges) {
+                        if (DiagramIdsEqual(e.SourceNodeID, op.NodeID) || DiagramIdsEqual(e.TargetNodeID, op.NodeID)) {
+                            addElement('edge', e.ID);
+                        }
+                    }
+                }
+                break;
+            case 'upsert-edge':
+                addElement('edge', op.Edge.ID);
+                addElement('node', op.Edge.SourceNodeID);
+                addElement('node', op.Edge.TargetNodeID);
+                break;
+            case 'delete-edge': addElement('edge', op.EdgeID); break;
+            case 'upsert-group': addElement('group', op.Group.ID); break;
+            case 'delete-group': addElement('group', op.GroupID); break;
+            case 'upsert-annotation': addElement('annotation', op.Annotation.ID); break;
+            case 'delete-annotation': addElement('annotation', op.AnnotationID); break;
+        }
+    }
+    if (anchor?.ElementID && anchor.Kind && anchor.Kind !== 'canvas' && anchor.ElementID !== 'root') {
+        addElement(anchor.Kind, anchor.ElementID);
+    }
+    return targets;
+}
+
+/**
+ * Computes a deterministic SHA-256 hash scoped to the affected target element/operations rather
+ * than the whole document so unrelated concurrent edits do not falsely invalidate a suggestion (F-4, §2.6).
+ */
+export function ComputeSuggestionTargetHash(
+    roomKind: ArtifactRoomKind,
+    content: string,
+    options?: ComputeSuggestionTargetHashOptions
+): string {
+    const anchor = options?.Anchor ?? null;
+    const ops = options?.Operations ?? null;
+
+    if (roomKind === 'diagram') {
+        const doc = parseCanonicalDiagram(content);
+        if (!doc) return sha256Hex(content);
+
+        if (ops && ops.length > 0) {
+            return sha256Hex(CanonicalDiagramJsonStringify({
+                Scope: 'diagram-ops',
+                Targets: collectDiagramOpsTargetSnapshot(doc, ops, anchor),
+            }));
+        }
+        // Full-document replacement suggestions target the whole document so unrelated edits are never silently clobbered.
+        if (isFullDiagramJson(options?.ProposedReplacement)) {
+            return ComputeCanonicalRevisionHash('diagram', content);
+        }
+        if (anchor?.Kind && anchor.Kind !== 'canvas' && anchor.ElementID && anchor.ElementID !== 'root') {
+            let targetElem: unknown = null;
+            if (anchor.Kind === 'node') targetElem = doc.Nodes.find((n) => DiagramIdsEqual(n.ID, anchor.ElementID)) ?? null;
+            else if (anchor.Kind === 'edge') targetElem = doc.Edges.find((e) => DiagramIdsEqual(e.ID, anchor.ElementID)) ?? null;
+            else if (anchor.Kind === 'group') targetElem = doc.Groups.find((g) => DiagramIdsEqual(g.ID, anchor.ElementID)) ?? null;
+            else if (anchor.Kind === 'annotation') targetElem = (doc.Annotations ?? []).find((a) => DiagramIdsEqual(a.ID, anchor.ElementID)) ?? null;
+            return sha256Hex(CanonicalDiagramJsonStringify({
+                Scope: 'diagram-element',
+                Kind: anchor.Kind,
+                PageID: CanonicalDiagramKey(anchor.PageID ?? ''),
+                ElementID: CanonicalDiagramKey(anchor.ElementID),
+                Target: targetElem,
+            }));
+        }
+        if (anchor?.Kind === 'canvas' && anchor.PageID) {
+            const pageId = anchor.PageID;
+            return sha256Hex(CanonicalDiagramJsonStringify({
+                Scope: 'diagram-page',
+                PageID: CanonicalDiagramKey(pageId),
+                Page: (doc.Pages ?? []).find((p) => DiagramIdsEqual(p.ID, pageId)) ?? null,
+                Layers: (doc.Layers ?? []).filter((l) => DiagramIdsEqual(l.PageID, pageId)),
+                Nodes: doc.Nodes.filter((n) => DiagramIdsEqual(n.PageID, pageId)),
+                Edges: doc.Edges.filter((e) => DiagramIdsEqual(e.PageID, pageId)),
+                Groups: doc.Groups.filter((g) => DiagramIdsEqual(g.PageID, pageId)),
+                Annotations: (doc.Annotations ?? []).filter((a) => DiagramIdsEqual(a.PageID, pageId)),
+            }));
+        }
+        return ComputeCanonicalRevisionHash('diagram', content);
+    }
+
+    if (roomKind === 'workflow') {
+        const draft = ParseWorkflowDraftContent(content) as unknown as Record<string, unknown> | null;
+        if (!draft) return sha256Hex(content);
+        if (anchor?.Kind && anchor.Kind !== 'canvas' && anchor.ElementID && anchor.ElementID !== 'root') {
+            const id = anchor.ElementID;
+            let targetSlice: unknown = null;
+            if (anchor.Kind === 'node') {
+                targetSlice = {
+                    Step: findEntryCaseInsensitive(draft['StepsByID'] as Record<string, unknown>, id),
+                    Visual: findEntryCaseInsensitive(draft['VisualNodesByID'] as Record<string, unknown>, id),
+                };
+            } else if (anchor.Kind === 'edge') {
+                targetSlice = {
+                    Path: findEntryCaseInsensitive(draft['PathsByID'] as Record<string, unknown>, id),
+                    Visual: findEntryCaseInsensitive(draft['VisualEdgesByID'] as Record<string, unknown>, id),
+                };
+            } else if (anchor.Kind === 'group') {
+                targetSlice = findEntryCaseInsensitive(draft['VisualGroupsByID'] as Record<string, unknown>, id);
+            } else if (anchor.Kind === 'annotation') {
+                targetSlice = findEntryCaseInsensitive(draft['VisualAnnotationsByID'] as Record<string, unknown>, id);
+            }
+            return sha256Hex(CanonicalDiagramJsonStringify({
+                Scope: `workflow-${anchor.Kind}`,
+                ElementID: CanonicalDiagramKey(id),
+                Target: targetSlice,
+            }));
+        }
+        if (anchor?.Kind === 'canvas') {
+            return sha256Hex(CanonicalDiagramJsonStringify({
+                Scope: 'workflow-visuals',
+                VisualNodesByID: draft['VisualNodesByID'] ?? null,
+                VisualEdgesByID: draft['VisualEdgesByID'] ?? null,
+                VisualGroupsByID: draft['VisualGroupsByID'] ?? null,
+                VisualAnnotationsByID: draft['VisualAnnotationsByID'] ?? null,
+                VisualSettings: draft['VisualSettings'] ?? null,
+            }));
+        }
+        const rawWfReplacement = typeof options?.ProposedReplacement === 'string' ? options.ProposedReplacement.trim() : '';
+        if (rawWfReplacement.startsWith('{') && rawWfReplacement.endsWith('}') && !ParseWorkflowDraftContent(rawWfReplacement)) {
+            try {
+                const patch = JSON.parse(rawWfReplacement) as Record<string, unknown>;
+                const patchKeys = patch && typeof patch === 'object' && !Array.isArray(patch) ? Object.keys(patch) : [];
+                if (patchKeys.length > 0 && patchKeys.every((k) => WORKFLOW_VISUAL_ROOT_KEYS.has(k))) {
+                    const scopedTargets: Record<string, unknown> = {};
+                    for (const sectionKey of patchKeys) {
+                        const incoming = patch[sectionKey];
+                        const currentSection = draft[sectionKey] as Record<string, unknown> | undefined;
+                        if (sectionKey === 'VisualSettings') {
+                            scopedTargets[sectionKey] = currentSection ?? null;
+                        } else if (incoming && typeof incoming === 'object' && !Array.isArray(incoming)) {
+                            const entryTargets: Record<string, unknown> = {};
+                            for (const entryKey of Object.keys(incoming as Record<string, unknown>)) {
+                                entryTargets[CanonicalDiagramKey(entryKey)] = findEntryCaseInsensitive(currentSection, entryKey);
+                            }
+                            scopedTargets[sectionKey] = entryTargets;
+                        }
+                    }
+                    return sha256Hex(CanonicalDiagramJsonStringify({
+                        Scope: 'workflow-visual-patch',
+                        Targets: scopedTargets,
+                    }));
+                }
+            } catch {
+                // Fall through to canonical workflow hash
+            }
+        }
+        return ComputeCanonicalRevisionHash('workflow', content);
+    }
+
+    return ComputeCanonicalRevisionHash(roomKind, content);
 }
 
 function readSuggestionsMap(doc: Y.Doc, fallback?: Array<Record<string, ArtifactJsonValue>>): Array<Record<string, ArtifactJsonValue>> {
@@ -193,35 +532,295 @@ const normalizeStatus = (raw: unknown): 'Pending' | 'Accepted' | 'Rejected' => {
     return lowered === 'accepted' ? 'Accepted' : lowered === 'rejected' ? 'Rejected' : 'Pending';
 };
 
-function resolveDiagramAcceptCandidate(
+function applyElementPatch(
+    element: Record<string, unknown>,
+    patch: Record<string, unknown>
+): { Ok: boolean; Error?: string } {
+    for (const [k, v] of Object.entries(patch)) {
+        if (UNSAFE_PATCH_KEYS.has(k)) return { Ok: false, Error: `Unsafe field '${k}' in stored suggestion patch.` };
+        if (k === 'ID' && typeof v === 'string' && !DiagramIdsEqual(v, String(element['ID'] ?? ''))) {
+            return { Ok: false, Error: 'Stored suggestion patch cannot change element ID.' };
+        }
+        element[k] = typeof v === 'object' && v !== null ? CloneDiagramValue(v) : v;
+    }
+    return { Ok: true };
+}
+
+function applyStringSliceToDiagramElement(
+    kind: 'node' | 'edge' | 'group' | 'annotation',
+    element: Record<string, unknown>,
+    originalSlice: string,
+    replacement: string
+): { Ok: boolean; Stale?: boolean; Error?: string } {
+    if (kind === 'annotation') {
+        if (originalSlice && element['Text'] !== originalSlice) {
+            return { Ok: false, Stale: true, Error: 'Target annotation text changed since the suggestion was created.' };
+        }
+        element['Text'] = replacement;
+        return { Ok: true };
+    }
+    if (!originalSlice || element['Label'] === originalSlice) {
+        element['Label'] = replacement;
+        return { Ok: true };
+    }
+    if (element['Subtitle'] === originalSlice) {
+        element['Subtitle'] = replacement;
+        return { Ok: true };
+    }
+    if (element['Description'] === originalSlice) {
+        element['Description'] = replacement;
+        return { Ok: true };
+    }
+    return { Ok: false, Stale: true, Error: 'Target element text changed since the suggestion was created.' };
+}
+
+function deriveStoredDiagramCandidate(
     doc: Y.Doc,
-    request: ServerReviewTransactionRequest
-): { Doc?: DiagramDocument; Error?: string } {
-    if (request.DiagramOperations?.length) {
+    liveContent: string,
+    target: Record<string, ArtifactJsonValue>,
+    anchor: SuggestionTargetAnchor | null,
+    storedOps: readonly DiagramCrdtOperation[] | null
+): { Doc?: DiagramDocument; ErrorCode?: 'STALE_REVISION' | 'INVALID_CONTENT'; Error?: string } {
+    if (storedOps && storedOps.length > 0) {
         const candidateDoc = new Y.Doc();
         try {
             Y.applyUpdate(candidateDoc, Y.encodeStateAsUpdate(doc));
-            const opRes = ApplyDiagramOperationsToCrdt(candidateDoc, request.DiagramOperations, SERVER_REVIEW_ORIGIN);
-            if (!opRes.Applied) return { Error: opRes.ErrorMessage ?? 'Failed to apply suggested diagram operations.' };
+            const opRes = ApplyDiagramOperationsToCrdt(candidateDoc, storedOps, SERVER_REVIEW_ORIGIN);
+            if (!opRes.Applied) return { ErrorCode: 'INVALID_CONTENT', Error: opRes.ErrorMessage ?? 'Failed to apply stored diagram operations.' };
             const materialized = ReadDiagramFromCrdt(candidateDoc);
-            return materialized ? { Doc: materialized.Document } : { Error: 'Suggested diagram operations produced invalid state.' };
+            return materialized ? { Doc: materialized.Document } : { ErrorCode: 'INVALID_CONTENT', Error: 'Stored diagram operations produced invalid state.' };
         } finally {
             candidateDoc.destroy();
         }
     }
-    if (typeof request.ProposedContent === 'string' && request.ProposedContent.trim()) {
+
+    const storedReplacement = typeof target['ProposedReplacement'] === 'string' ? target['ProposedReplacement'] : '';
+    const trimmedReplacement = storedReplacement.trim();
+    if (!trimmedReplacement) {
+        return { ErrorCode: 'INVALID_CONTENT', Error: 'Stored suggestion has no validated operations or ProposedReplacement to apply.' };
+    }
+
+    if (isFullDiagramJson(trimmedReplacement)) {
         try {
-            return { Doc: ImportDiagramFromJson(request.ProposedContent) };
+            return { Doc: ImportDiagramFromJson(trimmedReplacement) };
         } catch (err) {
-            return { Error: err instanceof Error ? err.message : 'Invalid proposed Diagram JSON.' };
+            return { ErrorCode: 'INVALID_CONTENT', Error: err instanceof Error ? err.message : 'Invalid stored Diagram JSON.' };
         }
     }
-    return { Error: 'Accepting a Diagram suggestion requires valid operations or replacement content.' };
+
+    const liveDoc = ReadDiagramFromCrdt(doc)?.Document ?? parseCanonicalDiagram(liveContent);
+    if (!liveDoc) return { ErrorCode: 'INVALID_CONTENT', Error: 'Live Diagram state could not be read.' };
+    const candidate = CloneDiagramValue(liveDoc);
+    const originalSlice = typeof target['OriginalSlice'] === 'string' ? target['OriginalSlice'] : '';
+
+    let parsedPatch: Record<string, unknown> | null = null;
+    if (trimmedReplacement.startsWith('{') && trimmedReplacement.endsWith('}')) {
+        try {
+            const parsed = JSON.parse(trimmedReplacement) as unknown;
+            if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+                parsedPatch = parsed as Record<string, unknown>;
+            }
+        } catch {
+            parsedPatch = null;
+        }
+    }
+
+    if (anchor?.Kind && anchor.Kind !== 'canvas' && anchor.ElementID && anchor.ElementID !== 'root') {
+        const list: Array<Record<string, unknown>> =
+            anchor.Kind === 'node'
+                ? (candidate.Nodes as unknown as Array<Record<string, unknown>>)
+                : anchor.Kind === 'edge'
+                  ? (candidate.Edges as unknown as Array<Record<string, unknown>>)
+                  : anchor.Kind === 'group'
+                    ? (candidate.Groups as unknown as Array<Record<string, unknown>>)
+                    : ((candidate.Annotations ?? []) as unknown as Array<Record<string, unknown>>);
+        const found = list.find((item) => DiagramIdsEqual(String(item['ID'] ?? ''), anchor.ElementID));
+        if (!found) {
+            return { ErrorCode: 'STALE_REVISION', Error: `Target ${anchor.Kind} '${anchor.ElementID}' no longer exists in the diagram.` };
+        }
+        if (parsedPatch) {
+            const patchRes = applyElementPatch(found, parsedPatch);
+            if (!patchRes.Ok) return { ErrorCode: 'INVALID_CONTENT', Error: patchRes.Error };
+        } else {
+            const sliceRes = applyStringSliceToDiagramElement(anchor.Kind, found, originalSlice, storedReplacement);
+            if (!sliceRes.Ok) return { ErrorCode: sliceRes.Stale ? 'STALE_REVISION' : 'INVALID_CONTENT', Error: sliceRes.Error };
+        }
+    } else if (originalSlice && !parsedPatch) {
+        const matches: Array<{ kind: 'node' | 'edge' | 'group' | 'annotation'; item: Record<string, unknown> }> = [];
+        for (const n of candidate.Nodes) if (n.Label === originalSlice || n.Subtitle === originalSlice || n.Description === originalSlice) matches.push({ kind: 'node', item: n as unknown as Record<string, unknown> });
+        for (const e of candidate.Edges) if (e.Label === originalSlice) matches.push({ kind: 'edge', item: e as unknown as Record<string, unknown> });
+        for (const g of candidate.Groups) if (g.Label === originalSlice) matches.push({ kind: 'group', item: g as unknown as Record<string, unknown> });
+        for (const a of candidate.Annotations ?? []) if (a.Text === originalSlice) matches.push({ kind: 'annotation', item: a as unknown as Record<string, unknown> });
+        if (matches.length === 0) {
+            return { ErrorCode: 'STALE_REVISION', Error: 'Stored suggestion OriginalSlice was not found in the current diagram.' };
+        }
+        if (matches.length > 1) {
+            return { ErrorCode: 'INVALID_CONTENT', Error: 'Stored suggestion target is ambiguous without an element anchor.' };
+        }
+        const sliceRes = applyStringSliceToDiagramElement(matches[0]!.kind, matches[0]!.item, originalSlice, storedReplacement);
+        if (!sliceRes.Ok) return { ErrorCode: sliceRes.Stale ? 'STALE_REVISION' : 'INVALID_CONTENT', Error: sliceRes.Error };
+    } else {
+        return { ErrorCode: 'INVALID_CONTENT', Error: 'Stored suggestion requires a valid target anchor, operations, or canonical diagram replacement.' };
+    }
+
+    try {
+        return { Doc: ImportDiagramFromJson(ExportDiagramToJson(candidate, false)) };
+    } catch (err) {
+        return { ErrorCode: 'INVALID_CONTENT', Error: err instanceof Error ? err.message : 'Derived diagram edit failed schema validation.' };
+    }
+}
+
+function verifyCallerMatchesDiagramCandidate(
+    doc: Y.Doc,
+    derivedDoc: DiagramDocument,
+    request: ServerReviewTransactionRequest
+): { Ok: boolean; Error?: string } {
+    if (typeof request.ProposedContent === 'string' && request.ProposedContent.trim().length > 0) {
+        let callerDoc: DiagramDocument;
+        try {
+            callerDoc = ImportDiagramFromJson(request.ProposedContent);
+        } catch (err) {
+            return { Ok: false, Error: err instanceof Error ? err.message : 'Invalid caller ProposedContent.' };
+        }
+        if (!AreDiagramDocumentsCanonicallyEqual(derivedDoc, callerDoc)) {
+            return { Ok: false, Error: 'Caller ProposedContent does not match the stored suggestion.' };
+        }
+    }
+    if (request.DiagramOperations?.length) {
+        const probe = new Y.Doc();
+        try {
+            Y.applyUpdate(probe, Y.encodeStateAsUpdate(doc));
+            const opRes = ApplyDiagramOperationsToCrdt(probe, request.DiagramOperations, SERVER_REVIEW_ORIGIN);
+            if (!opRes.Applied) return { Ok: false, Error: opRes.ErrorMessage ?? 'Caller DiagramOperations failed.' };
+            const callerMat = ReadDiagramFromCrdt(probe);
+            if (!callerMat || !AreDiagramDocumentsCanonicallyEqual(derivedDoc, callerMat.Document)) {
+                return { Ok: false, Error: 'Caller DiagramOperations do not match the stored suggestion.' };
+            }
+        } finally {
+            probe.destroy();
+        }
+    }
+    return { Ok: true };
+}
+
+function deriveStoredWorkflowCandidate(
+    liveContent: string,
+    target: Record<string, ArtifactJsonValue>
+): { DraftJson?: string; Error?: string } {
+    const storedReplacement = typeof target['ProposedReplacement'] === 'string' ? target['ProposedReplacement'].trim() : '';
+    if (!storedReplacement) {
+        return { Error: 'Stored Workflow suggestion has no ProposedReplacement to apply.' };
+    }
+    const liveDraft = ParseWorkflowDraftContent(liveContent);
+    if (!liveDraft) return { Error: 'Live Workflow draft is invalid.' };
+
+    if (ParseWorkflowDraftContent(storedReplacement)) {
+        const wfCheck = ValidateWorkflowVisualOnlyDraftMutation(liveContent, storedReplacement);
+        return wfCheck.Valid ? { DraftJson: storedReplacement } : { Error: wfCheck.Reason };
+    }
+
+    if (storedReplacement.startsWith('{') && storedReplacement.endsWith('}')) {
+        try {
+            const patch = JSON.parse(storedReplacement) as Record<string, unknown>;
+            if (!patch || typeof patch !== 'object' || Array.isArray(patch)) {
+                return { Error: 'Stored Workflow suggestion patch must be a JSON object.' };
+            }
+            const patchKeys = Object.keys(patch);
+            if (patchKeys.length === 0) return { Error: 'Stored Workflow visual patch is empty.' };
+            for (const k of patchKeys) {
+                if (!WORKFLOW_VISUAL_ROOT_KEYS.has(k)) {
+                    return { Error: `Workflow visual suggestions cannot mutate non-visual root '${k}'.` };
+                }
+            }
+            const merged = structuredClone(liveDraft) as unknown as Record<string, unknown>;
+            for (const k of patchKeys) {
+                const incoming = patch[k];
+                if (!incoming || typeof incoming !== 'object' || Array.isArray(incoming)) {
+                    return { Error: `Workflow visual patch field '${k}' must be a JSON object.` };
+                }
+                const existingSection =
+                    merged[k] && typeof merged[k] === 'object' && !Array.isArray(merged[k])
+                        ? { ...(merged[k] as Record<string, unknown>) }
+                        : {};
+                for (const [entryKey, entryVal] of Object.entries(incoming as Record<string, unknown>)) {
+                    if (UNSAFE_PATCH_KEYS.has(entryKey)) return { Error: `Unsafe key '${entryKey}' in Workflow visual patch.` };
+                    if (entryVal === null) delete existingSection[entryKey];
+                    else existingSection[entryKey] = entryVal;
+                }
+                merged[k] = existingSection;
+            }
+            const candidateJson = JSON.stringify(merged);
+            if (!ParseWorkflowDraftContent(candidateJson)) {
+                return { Error: 'Derived Workflow visual patch failed draft validation.' };
+            }
+            const wfCheck = ValidateWorkflowVisualOnlyDraftMutation(liveContent, candidateJson);
+            return wfCheck.Valid ? { DraftJson: candidateJson } : { Error: wfCheck.Reason };
+        } catch (err) {
+            return { Error: err instanceof Error ? err.message : 'Malformed Workflow visual patch JSON.' };
+        }
+    }
+    return { Error: 'Workflow visual suggestions must contain a validated visual overlay or visual-only draft.' };
+}
+
+function canonicalWorkflowWithoutRevision(draftJson: string): string | null {
+    const parsed = ParseWorkflowDraftContent(draftJson) as unknown as Record<string, unknown> | null;
+    if (!parsed) return null;
+    return CanonicalDiagramJsonStringify(
+        Object.fromEntries(Object.entries(parsed).filter(([k]) => k !== 'Revision'))
+    );
+}
+
+function writeReviewedSuggestionToMap(
+    doc: Y.Doc,
+    suggestions: ReadonlyArray<Record<string, ArtifactJsonValue>>,
+    targetId: string,
+    updatedTarget: Record<string, ArtifactJsonValue>
+): void {
+    const map = doc.getMap<string>(COLLAB_SUGGESTIONS_ROOT);
+    for (const entry of suggestions) {
+        const sid = typeof entry['SuggestionID'] === 'string' ? entry['SuggestionID'] : '';
+        if (sid && sid !== targetId && !map.has(sid)) {
+            map.set(sid, JSON.stringify(entry));
+        }
+    }
+    map.set(targetId, JSON.stringify(updatedTarget));
+}
+
+function deriveStoredTextCandidate(
+    liveContent: string,
+    target: Record<string, ArtifactJsonValue>
+): { Content?: string; ErrorCode?: 'STALE_REVISION' | 'INVALID_CONTENT'; Error?: string } {
+    const replacement =
+        typeof target['ProposedReplacement'] === 'string'
+            ? target['ProposedReplacement']
+            : typeof target['ProposedMarkdown'] === 'string'
+              ? target['ProposedMarkdown']
+              : null;
+    if (replacement === null) {
+        return { ErrorCode: 'INVALID_CONTENT', Error: 'Stored text suggestion has no ProposedReplacement to apply.' };
+    }
+    const originalSlice =
+        typeof target['OriginalSlice'] === 'string'
+            ? target['OriginalSlice']
+            : typeof target['OriginalMarkdown'] === 'string'
+              ? target['OriginalMarkdown']
+              : '';
+    if (originalSlice) {
+        const idx = liveContent.indexOf(originalSlice);
+        if (idx < 0) return { ErrorCode: 'STALE_REVISION', Error: 'Stored suggestion OriginalSlice is no longer present in the document.' };
+        return { Content: liveContent.slice(0, idx) + replacement + liveContent.slice(idx + originalSlice.length) };
+    }
+    return { Content: replacement };
 }
 
 /**
  * Executes an atomic suggestion review (`accept` or `reject`) on a live room `Y.Doc` inside the
  * caller's serialized room mutation lock (§2.6).
+ *
+ * - `reject` skips staleness checks and updates suggestion status only.
+ * - `accept` ALWAYS enforces the suggestion's stored target hash (caller's hash is an additional check only),
+ *   derives the applied edit from the stored suggestion's operations/replacement, refuses caller content
+ *   that disagrees with the stored suggestion, and enforces locks & Workflow visual-only guards inside the lock.
  */
 export function ExecuteServerReviewTransactionOnDoc(
     doc: Y.Doc,
@@ -244,17 +843,6 @@ export function ExecuteServerReviewTransactionOnDoc(
               ? (ReadWorkflowDraftMap(doc.getMap<WorkflowMapValue>(WORKFLOW_DRAFT_MAP)) ?? request.CurrentContent)
               : request.CurrentContent;
 
-    const expectedHash =
-        request.ExpectedRevisionHash?.trim() ||
-        (typeof target['ExpectedRevisionHash'] === 'string' ? target['ExpectedRevisionHash'].trim() : '');
-    if (expectedHash) {
-        const liveHash = ComputeCanonicalRevisionHash(request.RoomKind, liveContent);
-        const rawLiveHash = createHash('sha256').update(liveContent, 'utf8').digest('hex');
-        if (expectedHash !== liveHash && expectedHash !== rawLiveHash) {
-            return { Success: false, ErrorCode: 'STALE_REVISION', ErrorMessage: 'Suggestion target is stale; reload the latest revision before reviewing.' };
-        }
-    }
-
     const reviewedAt = new Date().toISOString();
     const nextStatus: 'Accepted' | 'Rejected' = request.Decision === 'accept' ? 'Accepted' : 'Rejected';
     const updatedTarget: Record<string, ArtifactJsonValue> = {
@@ -266,45 +854,128 @@ export function ExecuteServerReviewTransactionOnDoc(
     };
     const updatedSuggestions = suggestions.map((item, idx) => (idx === targetIdx ? updatedTarget : item));
 
+    // Spec §2.6 & F-4: Reject changes status ONLY and skips staleness checks.
     if (request.Decision === 'reject') {
-        doc.transact(() => doc.getMap<string>(COLLAB_SUGGESTIONS_ROOT).set(request.SuggestionID, JSON.stringify(updatedTarget)), SERVER_REVIEW_ORIGIN);
+        doc.transact(() => writeReviewedSuggestionToMap(doc, suggestions, request.SuggestionID, updatedTarget), SERVER_REVIEW_ORIGIN);
         return { Success: true, Status: 'Rejected', UpdatedContent: liveContent, UpdatedSuggestions: updatedSuggestions, ReviewedAt: reviewedAt };
     }
 
+    const parsedAnchor = ExtractSuggestionTargetAnchor(target['Anchor']);
+    const storedOps = request.RoomKind === 'diagram' ? extractStoredDiagramOperations(target) : null;
+    const storedReplacement = typeof target['ProposedReplacement'] === 'string' ? target['ProposedReplacement'] : null;
+    const storedOriginalSlice = typeof target['OriginalSlice'] === 'string' ? target['OriginalSlice'] : null;
+    const liveTargetHash = ComputeSuggestionTargetHash(request.RoomKind, liveContent, {
+        Anchor: parsedAnchor,
+        Operations: storedOps,
+        ProposedReplacement: storedReplacement,
+        OriginalSlice: storedOriginalSlice,
+    });
+    const liveFullHash = ComputeCanonicalRevisionHash(request.RoomKind, liveContent);
+    const rawLiveHash = sha256Hex(liveContent);
+    const isUntargeted = !parsedAnchor && (!storedOps || storedOps.length === 0);
+
+    // F-4(1): ALWAYS enforce the stored target hash on accept; caller's hash can NEVER bypass it.
+    const storedExpectedHash =
+        typeof target['ExpectedRevisionHash'] === 'string' && target['ExpectedRevisionHash'].trim()
+            ? target['ExpectedRevisionHash'].trim()
+            : typeof target['ExpectedTargetHash'] === 'string' && target['ExpectedTargetHash'].trim()
+              ? target['ExpectedTargetHash'].trim()
+              : '';
+    if (storedExpectedHash) {
+        const storedMatches = storedExpectedHash === liveTargetHash || (isUntargeted && storedExpectedHash === rawLiveHash);
+        if (!storedMatches) {
+            return { Success: false, ErrorCode: 'STALE_REVISION', ErrorMessage: 'Suggestion target is stale; reload the latest revision before accepting.' };
+        }
+    }
+
+    // Caller's ExpectedRevisionHash is strictly an ADDITIONAL optimistic concurrency check.
+    const callerExpectedHash = request.ExpectedRevisionHash?.trim() ?? '';
+    if (callerExpectedHash) {
+        const callerMatches =
+            callerExpectedHash === liveTargetHash ||
+            callerExpectedHash === liveFullHash ||
+            callerExpectedHash === rawLiveHash;
+        if (!callerMatches) {
+            return { Success: false, ErrorCode: 'STALE_REVISION', ErrorMessage: 'Caller ExpectedRevisionHash does not match the current room revision.' };
+        }
+    }
+
     if (request.RoomKind === 'diagram') {
-        const candidate = resolveDiagramAcceptCandidate(doc, request);
-        if (!candidate.Doc) return { Success: false, ErrorCode: 'INVALID_CONTENT', ErrorMessage: candidate.Error };
+        const candidate = deriveStoredDiagramCandidate(doc, liveContent, target, parsedAnchor, storedOps);
+        if (!candidate.Doc) {
+            return { Success: false, ErrorCode: candidate.ErrorCode ?? 'INVALID_CONTENT', ErrorMessage: candidate.Error };
+        }
+        const callerMatch = verifyCallerMatchesDiagramCandidate(doc, candidate.Doc, request);
+        if (!callerMatch.Ok) return { Success: false, ErrorCode: 'INVALID_CONTENT', ErrorMessage: callerMatch.Error };
+
         const nextSerialized = ExportDiagramToJson(candidate.Doc, false);
         const lockCheck = ValidateDiagramMutationAgainstLocks(liveContent, nextSerialized, request.ReviewerUserID, request.IsOwner);
         if (!lockCheck.Allowed) return { Success: false, ErrorCode: 'LOCK_VIOLATION', ErrorMessage: lockCheck.Reason ?? 'Suggested edit touches a locked diagram element or layer.' };
         doc.transact(() => {
             if (!AreDiagramDocumentsCanonicallyEqual(liveContent, candidate.Doc)) PopulateDiagramCrdt(doc, candidate.Doc!);
-            doc.getMap<string>(COLLAB_SUGGESTIONS_ROOT).set(request.SuggestionID, JSON.stringify(updatedTarget));
+            writeReviewedSuggestionToMap(doc, suggestions, request.SuggestionID, updatedTarget);
         }, SERVER_REVIEW_ORIGIN);
         return { Success: true, Status: 'Accepted', UpdatedContent: ReconstructDiagramJsonFromCrdt(doc) ?? nextSerialized, UpdatedSuggestions: updatedSuggestions, ReviewedAt: reviewedAt };
     }
 
     if (request.RoomKind === 'workflow') {
-        if (typeof request.ProposedContent !== 'string' || !ParseWorkflowDraftContent(request.ProposedContent)) {
-            return { Success: false, ErrorCode: 'INVALID_CONTENT', ErrorMessage: 'Accepting a Workflow suggestion requires valid Workflow draft content.' };
+        const wfCandidate = deriveStoredWorkflowCandidate(liveContent, target);
+        if (!wfCandidate.DraftJson) {
+            return { Success: false, ErrorCode: 'INVALID_CONTENT', ErrorMessage: wfCandidate.Error };
+        }
+        if (typeof request.ProposedContent === 'string' && request.ProposedContent.trim().length > 0) {
+            const wfCallerVisual = ValidateWorkflowVisualOnlyDraftMutation(liveContent, request.ProposedContent);
+            if (!wfCallerVisual.Valid) {
+                return { Success: false, ErrorCode: 'INVALID_CONTENT', ErrorMessage: wfCallerVisual.Reason };
+            }
+            const derivedCanon = canonicalWorkflowWithoutRevision(wfCandidate.DraftJson);
+            const callerCanon = canonicalWorkflowWithoutRevision(request.ProposedContent);
+            if (!derivedCanon || !callerCanon || derivedCanon !== callerCanon) {
+                return { Success: false, ErrorCode: 'INVALID_CONTENT', ErrorMessage: 'Caller ProposedContent does not match the stored Workflow suggestion.' };
+            }
         }
         let written = false;
         doc.transact(() => {
-            written = WriteWorkflowDraftMap(doc.getMap<WorkflowMapValue>(WORKFLOW_DRAFT_MAP), request.ProposedContent!, () => new Y.Map<WorkflowMapValue>());
-            if (written) doc.getMap<string>(COLLAB_SUGGESTIONS_ROOT).set(request.SuggestionID, JSON.stringify(updatedTarget));
+            written = WriteWorkflowDraftMap(doc.getMap<WorkflowMapValue>(WORKFLOW_DRAFT_MAP), wfCandidate.DraftJson!, () => new Y.Map<WorkflowMapValue>());
+            if (written) writeReviewedSuggestionToMap(doc, suggestions, request.SuggestionID, updatedTarget);
         }, SERVER_REVIEW_ORIGIN);
         if (!written) return { Success: false, ErrorCode: 'INVALID_CONTENT', ErrorMessage: 'Failed to apply Workflow suggestion into room CRDT.' };
-        return { Success: true, Status: 'Accepted', UpdatedContent: ReadWorkflowDraftMap(doc.getMap<WorkflowMapValue>(WORKFLOW_DRAFT_MAP)) ?? request.ProposedContent, UpdatedSuggestions: updatedSuggestions, ReviewedAt: reviewedAt };
+        return { Success: true, Status: 'Accepted', UpdatedContent: ReadWorkflowDraftMap(doc.getMap<WorkflowMapValue>(WORKFLOW_DRAFT_MAP)) ?? wfCandidate.DraftJson, UpdatedSuggestions: updatedSuggestions, ReviewedAt: reviewedAt };
     }
 
-    if (typeof request.ProposedContent !== 'string') {
-        return { Success: false, ErrorCode: 'INVALID_CONTENT', ErrorMessage: 'Accepting a suggestion requires replacement content.' };
+    if (request.RoomKind === 'deck' || request.RoomKind === 'workbook') {
+        return {
+            Success: false,
+            ErrorCode: 'UNSUPPORTED_KIND',
+            ErrorMessage: `Server review acceptance is not supported for '${request.RoomKind}' rooms via this path.`,
+        };
+    }
+
+    const textCandidate = deriveStoredTextCandidate(liveContent, target);
+    if (textCandidate.Content === undefined) {
+        return { Success: false, ErrorCode: textCandidate.ErrorCode ?? 'INVALID_CONTENT', ErrorMessage: textCandidate.Error };
+    }
+    if (typeof request.ProposedContent === 'string' && request.ProposedContent !== textCandidate.Content) {
+        return { Success: false, ErrorCode: 'INVALID_CONTENT', ErrorMessage: 'Caller ProposedContent does not match the stored suggestion.' };
+    }
+    const textLockCheck = ValidateArtifactContentMutationAgainstLocks(
+        liveContent,
+        textCandidate.Content,
+        request.ReviewerUserID,
+        request.IsOwner
+    );
+    if (!textLockCheck.Allowed) {
+        return {
+            Success: false,
+            ErrorCode: 'LOCK_VIOLATION',
+            ErrorMessage: textLockCheck.Reason ?? 'Suggested edit touches a locked document section.',
+        };
     }
     doc.transact(() => {
         const yText = doc.getText('content');
         if (yText.length > 0) yText.delete(0, yText.length);
-        if (request.ProposedContent!.length > 0) yText.insert(0, request.ProposedContent!);
-        doc.getMap<string>(COLLAB_SUGGESTIONS_ROOT).set(request.SuggestionID, JSON.stringify(updatedTarget));
+        if (textCandidate.Content!.length > 0) yText.insert(0, textCandidate.Content!);
+        writeReviewedSuggestionToMap(doc, suggestions, request.SuggestionID, updatedTarget);
     }, SERVER_REVIEW_ORIGIN);
-    return { Success: true, Status: 'Accepted', UpdatedContent: request.ProposedContent, UpdatedSuggestions: updatedSuggestions, ReviewedAt: reviewedAt };
+    return { Success: true, Status: 'Accepted', UpdatedContent: textCandidate.Content, UpdatedSuggestions: updatedSuggestions, ReviewedAt: reviewedAt };
 }

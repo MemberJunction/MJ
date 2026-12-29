@@ -1,0 +1,579 @@
+import 'reflect-metadata';
+import { createRequire } from 'node:module';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { buildSchema } from 'type-graphql';
+import type * as GraphQLModule from 'graphql';
+const { graphql } = createRequire(import.meta.url)('graphql') as typeof GraphQLModule;
+import { UserInfo, type IMetadataProvider, type IRunViewProvider, type RunViewParams } from '@memberjunction/core';
+import { ArtifactMetadataEngine, ArtifactPermissionEngine } from '@memberjunction/core-entities';
+import { AgentRunner } from '@memberjunction/ai-agents';
+import { AIEngineBase } from '@memberjunction/ai-engine-base';
+import { ExportDiagramToJson, ImportDiagramFromJson, type DiagramDocument } from '@memberjunction/diagram-core';
+import { ArtifactCollaborationServer } from '../collaboration/ArtifactCollaborationServer.js';
+import { ComputeSuggestionTargetHash } from '../collaboration/diagram-room-compaction.js';
+import { DocumentCollaborationResolver } from '../resolvers/DocumentCollaborationResolver.js';
+import type { AppContext } from '../types.js';
+
+vi.mock('../config.js', () => ({ configInfo: { apiBasePath: '/', cors: { allowedOrigins: ['*'] } } }));
+vi.mock('../context.js', () => ({ getUserPayload: vi.fn(async () => null) }));
+
+const DIAGRAM_ID = 'dd110000-1111-4111-8111-111111111111';
+const WORKFLOW_VISUAL_ID = 'dd220000-2222-4222-8222-222222222222';
+const WORKFLOW_LEGACY_ID = 'dd330000-3333-4333-8333-333333333333';
+const SQL_ARTIFACT_ID = 'dd440000-4444-4444-8444-444444444444';
+const PYTHON_ARTIFACT_ID = 'dd550000-5555-4555-8555-555555555555';
+
+const claireOwner = Object.assign(new UserInfo(), { ID: '41000000-0000-4000-8000-000000000001', Name: 'Claire Dubois', Email: 'claire@icf.example', IsActive: true });
+const icfCommenter = Object.assign(new UserInfo(), { ID: '41000000-0000-4000-8000-000000000002', Name: 'ICF Commenter', Email: 'commenter@icf.example', IsActive: true });
+const revokedUser = Object.assign(new UserInfo(), { ID: '41000000-0000-4000-8000-000000000003', Name: 'Revoked Member', Email: 'revoked@icf.example', IsActive: true });
+const guestUser = Object.assign(new UserInfo(), { ID: '41000000-0000-4000-8000-000000000004', Name: 'Guest Viewer', Email: 'guest@icf.example', IsActive: true, IsMagicLinkAnonymous: true });
+
+function makeDiagram(): DiagramDocument {
+    return {
+        SchemaVersion: 2,
+        ID: 'icf-schema-diagram',
+        Title: 'ICF Certification Review',
+        Direction: 'vertical',
+        Pages: [{ ID: 'page-1', Name: 'Certification', Order: 0 }],
+        Layers: [{ ID: 'layer-1', PageID: 'page-1', Name: 'Main', Order: 0, Visible: true, Locked: false }],
+        Nodes: [
+            { ID: 'n-intake', Kind: 'start-end', Label: 'Application Intake', Position: { X: 80, Y: 40 }, Size: { Width: 200, Height: 60 }, Ports: [], PageID: 'page-1', LayerID: 'layer-1' },
+            { ID: 'n-panel', Kind: 'process', Label: 'Panel Review', Position: { X: 80, Y: 180 }, Size: { Width: 200, Height: 60 }, Ports: [], PageID: 'page-1', LayerID: 'layer-1' },
+        ],
+        Edges: [{ ID: 'e-1', SourceNodeID: 'n-intake', TargetNodeID: 'n-panel', Label: 'Forward', PageID: 'page-1', LayerID: 'layer-1' }],
+        Groups: [],
+    };
+}
+
+function makeWorkflowDraft(withVisuals: boolean): string {
+    return JSON.stringify({
+        SchemaVersion: 1,
+        Kind: 'Flow',
+        Revision: 2,
+        Agent: { Name: 'ICF Renewal Flow', TypeConfiguration: null },
+        Base: {},
+        StepsByID: { 'step-1': { Name: 'Renewal Check', StepType: 'Human', StartingStep: true } },
+        PathsByID: {},
+        TriggersByID: {},
+        ActionsByID: {},
+        PromptsByID: {},
+        SubAgentsByID: {},
+        Notifications: null,
+        FixtureRefsByStepID: {},
+        ...(withVisuals
+            ? {
+                  VisualNodesByID: { 'step-1': { Position: { X: 140, Y: 90 }, Size: { Width: 220, Height: 72 } } },
+                  VisualSettings: { Direction: 'TB' },
+              }
+            : {}),
+    });
+}
+
+function buildInMemoryProvider(options: {
+    artifacts: Record<string, { Type: string; Content: string; Configuration?: string | null }>;
+    failVersionSave?: boolean;
+}) {
+    const workingStates = new Map<string, string>();
+    const versionsByArtifact = new Map<
+        string,
+        Array<{ ID: string; ArtifactID: string; VersionNumber: number; Content: string; Configuration: string | null }>
+    >();
+    for (const [artId, entry] of Object.entries(options.artifacts)) {
+        versionsByArtifact.set(artId, [
+            { ID: `ver-${artId}-1`, ArtifactID: artId, VersionNumber: 1, Content: entry.Content, Configuration: entry.Configuration ?? null },
+        ]);
+    }
+    const extractArtifactId = (filter: unknown): string | null => {
+        const str = typeof filter === 'string' ? filter : '';
+        for (const id of Object.keys(options.artifacts)) {
+            if (str.toLowerCase().includes(id.toLowerCase())) return id;
+        }
+        return null;
+    };
+
+    const query = (req: RunViewParams) => {
+        const artId = extractArtifactId(req.ExtraFilter);
+        if (req.EntityName === 'MJ: Artifacts') {
+            const art = artId ? options.artifacts[artId] : undefined;
+            return { Success: true, Results: art ? [{ ID: artId, Type: art.Type, UserID: claireOwner.ID }] : [] };
+        }
+        if (req.EntityName === 'MJ: Artifact Versions') {
+            const list = artId ? (versionsByArtifact.get(artId) ?? []) : [];
+            const latest = list[list.length - 1];
+            if (!latest) return { Success: true, Results: [] };
+            if (req.ResultType === 'entity_object') {
+                const entityObj = {
+                    ...latest,
+                    LatestResult: { CompleteMessage: options.failVersionSave ? 'Simulated version save failure' : '' },
+                    async Save() {
+                        if (options.failVersionSave) return false;
+                        latest.Configuration = this.Configuration;
+                        latest.Content = this.Content;
+                        return true;
+                    },
+                };
+                return { Success: true, Results: [entityObj] };
+            }
+            return { Success: true, Results: [latest] };
+        }
+        if (req.EntityName === 'MJ: Artifact Working States') {
+            const ws = artId ? workingStates.get(artId) : undefined;
+            return { Success: true, Results: ws ? [{ ID: `ws-${artId}`, ArtifactID: artId, YjsState: ws }] : [] };
+        }
+        return { Success: true, Results: [] };
+    };
+
+    const provider = {
+        ProviderKey: 'icf-schema-provider',
+        RunView: (async (req: RunViewParams) => query(req)) as IRunViewProvider['RunView'],
+        RunViews: (async (reqs: RunViewParams[]) => reqs.map(query)) as IRunViewProvider['RunViews'],
+        GetEntityObject: (async (entityName: string) => {
+            if (entityName === 'MJ: Artifact Versions') {
+                return {
+                    ID: '',
+                    ArtifactID: '',
+                    VersionNumber: 0,
+                    Content: '',
+                    Configuration: null as string | null,
+                    LatestResult: { CompleteMessage: options.failVersionSave ? 'Simulated version save failure' : '' },
+                    NewRecord() {},
+                    async LoadFromData() { return true; },
+                    async Save() {
+                        if (options.failVersionSave) return false;
+                        const list = versionsByArtifact.get(this.ArtifactID) ?? [];
+                        const nextNum = list.length + 1;
+                        this.VersionNumber = this.VersionNumber || nextNum;
+                        this.ID = this.ID || `ver-${this.ArtifactID}-${nextNum}`;
+                        list.push({
+                            ID: this.ID,
+                            ArtifactID: this.ArtifactID,
+                            VersionNumber: this.VersionNumber,
+                            Content: this.Content,
+                            Configuration: this.Configuration,
+                        });
+                        versionsByArtifact.set(this.ArtifactID, list);
+                        return true;
+                    },
+                };
+            }
+            if (entityName === 'MJ: Artifact Working States') {
+                return {
+                    ID: '',
+                    ArtifactID: '',
+                    YjsState: '',
+                    LastModifiedByUserID: '',
+                    NewRecord() {},
+                    async LoadFromData() { return true; },
+                    async Save() {
+                        workingStates.set(this.ArtifactID, this.YjsState);
+                        return true;
+                    },
+                };
+            }
+            return {
+                NewRecord() {},
+                MarkServerAuthoredReply() {},
+                async Save() { return true; },
+            };
+        }) as IMetadataProvider['GetEntityObject'],
+    } as unknown as IMetadataProvider;
+
+    return { provider, versionsByArtifact, workingStates };
+}
+
+describe('GraphQL schema-level tests for ReviewArtifactSuggestion (F-3), Workflow capability negotiation (F-6), read-only proposals (F-5), and text-backed types (F-2)', () => {
+    let schema: Awaited<ReturnType<typeof buildSchema>>;
+
+    beforeEach(async () => {
+        schema = await buildSchema({
+            resolvers: [DocumentCollaborationResolver],
+            validate: false,
+        });
+        ArtifactCollaborationServer.Instance.SetTicketHmacSecret('icf-schema-test-ticket-secret-at-least-32-bytes!!');
+        vi.spyOn(ArtifactMetadataEngine.Instance, 'Config').mockResolvedValue(undefined);
+        vi.spyOn(ArtifactPermissionEngine.Instance, 'ResolvePermissions').mockImplementation(async (_p, artId, user) => {
+            if (user.ID === claireOwner.ID) {
+                return { ArtifactID: artId, CanRead: true, CanEdit: true, CanDelete: true, CanShare: true, Source: 'Owner', Reason: 'Owner' };
+            }
+            if (user.ID === icfCommenter.ID) {
+                return { ArtifactID: artId, CanRead: true, CanEdit: false, CanDelete: false, CanShare: false, Source: 'DirectShare', Reason: 'Commenter' };
+            }
+            return { ArtifactID: artId, CanRead: false, CanEdit: false, CanDelete: false, CanShare: false, Source: 'Denied', Reason: 'Revoked' };
+        });
+    });
+
+    afterEach(async () => {
+        await ArtifactCollaborationServer.Instance.Shutdown();
+        vi.restoreAllMocks();
+    });
+
+    function makeContext(user: UserInfo, provider: IMetadataProvider): AppContext {
+        return {
+            userPayload: { userRecord: user, email: user.Email, sessionId: 'schema-test-sess', isSystemUser: false },
+            providers: [{ type: 'Read-Write', provider }],
+        } as unknown as AppContext;
+    }
+
+    it('exposes ReviewArtifactSuggestion as a real GraphQL mutation and executes accept-by-ID, stale-reject, and auth denials through the schema (F-3, F-4)', async () => {
+        const mutationFields = schema.getMutationType()?.getFields();
+        expect(mutationFields?.['ReviewArtifactSuggestion']).toBeDefined();
+        expect(mutationFields?.['MintArtifactCollaborationTicket']?.args.some((a) => a.name === 'clientProtocolVersion')).toBe(true);
+
+        const baseJson = ExportDiagramToJson(makeDiagram(), false);
+        const targetAnchor = { domain: 'diagram', pageId: 'page-1', kind: 'node', elementId: 'n-panel' };
+        const targetHash = ComputeSuggestionTargetHash('diagram', baseJson, {
+            Anchor: { Domain: 'diagram', PageID: 'page-1', Kind: 'node', ElementID: 'n-panel' },
+            OriginalSlice: 'Panel Review',
+            ProposedReplacement: 'ICF Certification Panel Sign-Off',
+        });
+        const pendingSuggestions = [
+            {
+                SuggestionID: 'sugg-schema-1',
+                Domain: 'diagram',
+                ArtifactID: DIAGRAM_ID,
+                Anchor: targetAnchor,
+                OriginalSlice: 'Panel Review',
+                ProposedReplacement: 'ICF Certification Panel Sign-Off',
+                ExpectedRevisionHash: targetHash,
+                Status: 'Pending',
+            },
+            {
+                SuggestionID: 'sugg-schema-2',
+                Domain: 'diagram',
+                ArtifactID: DIAGRAM_ID,
+                Anchor: targetAnchor,
+                OriginalSlice: 'Panel Review',
+                ProposedReplacement: 'Outdated Proposal',
+                ExpectedRevisionHash: 'stale-hash-from-older-revision',
+                Status: 'Pending',
+            },
+        ];
+
+        const db = buildInMemoryProvider({
+            artifacts: {
+                [DIAGRAM_ID]: { Type: 'Diagram', Content: baseJson, Configuration: JSON.stringify({ suggestions: pendingSuggestions }) },
+            },
+        });
+        ArtifactCollaborationServer.Instance.SetMetadataProviderOverride(db.provider);
+
+        const REVIEW_MUTATION = `
+            mutation ReviewArtifactSuggestion(
+                $artifactId: String!
+                $suggestionId: String!
+                $decision: String!
+                $reviewComment: String
+            ) {
+                ReviewArtifactSuggestion(
+                    artifactId: $artifactId
+                    suggestionId: $suggestionId
+                    decision: $decision
+                    reviewComment: $reviewComment
+                ) {
+                    Success
+                    Status
+                    ErrorCode
+                    ErrorMessage
+                    VersionID
+                    VersionNumber
+                    ReviewedAt
+                }
+            }
+        `;
+
+        // 1. Read-only commenter and revoked/guest users are denied through GraphQL schema
+        for (const deniedActor of [icfCommenter, revokedUser, guestUser]) {
+            const deniedRes = await graphql({
+                schema,
+                source: REVIEW_MUTATION,
+                variableValues: { artifactId: DIAGRAM_ID, suggestionId: 'sugg-schema-1', decision: 'accept' },
+                contextValue: makeContext(deniedActor, db.provider),
+            });
+            expect(deniedRes.errors).toBeUndefined();
+            const payload = deniedRes.data?.['ReviewArtifactSuggestion'] as { Success: boolean };
+            expect(payload.Success).toBe(false);
+        }
+
+        // 2. Owner accepts by SuggestionID alone (no ProposedContent supplied!) -> derives and applies stored replacement
+        const acceptRes = await graphql({
+            schema,
+            source: REVIEW_MUTATION,
+            variableValues: { artifactId: DIAGRAM_ID, suggestionId: 'sugg-schema-1', decision: 'accept' },
+            contextValue: makeContext(claireOwner, db.provider),
+        });
+        expect(acceptRes.errors).toBeUndefined();
+        const acceptPayload = acceptRes.data?.['ReviewArtifactSuggestion'] as {
+            Success: boolean;
+            Status?: string;
+            VersionNumber?: number;
+            ReviewedAt?: string;
+        };
+        expect(acceptPayload.Success).toBe(true);
+        expect(acceptPayload.Status).toBe('Accepted');
+        expect(acceptPayload.VersionNumber).toBe(2);
+        expect(typeof acceptPayload.ReviewedAt).toBe('string');
+        const latestContent = db.versionsByArtifact.get(DIAGRAM_ID)!.slice(-1)[0]!.Content;
+        expect(ImportDiagramFromJson(latestContent).Nodes.find((n) => n.ID === 'n-panel')?.Label).toBe('ICF Certification Panel Sign-Off');
+
+        // 3. Rejecting a stale suggestion (with stale stored hash and NO caller hash) succeeds and leaves content untouched
+        const rejectStaleRes = await graphql({
+            schema,
+            source: REVIEW_MUTATION,
+            variableValues: {
+                artifactId: DIAGRAM_ID,
+                suggestionId: 'sugg-schema-2',
+                decision: 'reject',
+                reviewComment: 'Superseded by sugg-schema-1',
+            },
+            contextValue: makeContext(claireOwner, db.provider),
+        });
+        expect(rejectStaleRes.errors).toBeUndefined();
+        const rejectPayload = rejectStaleRes.data?.['ReviewArtifactSuggestion'] as { Success: boolean; Status?: string };
+        expect(rejectPayload.Success).toBe(true);
+        expect(rejectPayload.Status).toBe('Rejected');
+        expect(
+            ImportDiagramFromJson(db.versionsByArtifact.get(DIAGRAM_ID)!.slice(-1)[0]!.Content).Nodes.find((n) => n.ID === 'n-panel')?.Label
+        ).toBe('ICF Certification Panel Sign-Off');
+
+        // 4. Workflow visual-only suggestion acceptance & non-visual rejection through real GraphQL schema (F-3, F-4)
+        const wfDraft = makeWorkflowDraft(true);
+        const execMutatedWf = JSON.parse(wfDraft) as Record<string, unknown>;
+        (execMutatedWf['StepsByID'] as Record<string, { Name: string }>)['step-1'].Name = 'Unauthorized Step Edit';
+        const visualPatch = JSON.stringify({
+            VisualNodesByID: { 'step-1': { Position: { X: 260, Y: 120 }, Size: { Width: 220, Height: 72 } } },
+        });
+        const wfTargetHash = ComputeSuggestionTargetHash('workflow', wfDraft, { ProposedReplacement: visualPatch });
+        const wfDb = buildInMemoryProvider({
+            artifacts: {
+                [WORKFLOW_VISUAL_ID]: {
+                    Type: 'Workflow',
+                    Content: wfDraft,
+                    Configuration: JSON.stringify({
+                        suggestions: [
+                            { SuggestionID: 'wf-exec-sugg', Domain: 'workflow', ArtifactID: WORKFLOW_VISUAL_ID, Status: 'Pending', ProposedReplacement: JSON.stringify(execMutatedWf) },
+                            { SuggestionID: 'wf-vis-sugg', Domain: 'workflow', ArtifactID: WORKFLOW_VISUAL_ID, Status: 'Pending', ExpectedRevisionHash: wfTargetHash, ProposedReplacement: visualPatch },
+                        ],
+                    }),
+                },
+            },
+        });
+        ArtifactCollaborationServer.Instance.SetMetadataProviderOverride(wfDb.provider);
+
+        const wfBadRes = await graphql({
+            schema,
+            source: REVIEW_MUTATION,
+            variableValues: { artifactId: WORKFLOW_VISUAL_ID, suggestionId: 'wf-exec-sugg', decision: 'accept' },
+            contextValue: makeContext(claireOwner, wfDb.provider),
+        });
+        expect(wfBadRes.errors).toBeUndefined();
+        expect((wfBadRes.data?.['ReviewArtifactSuggestion'] as { Success: boolean; ErrorCode?: string }).Success).toBe(false);
+        expect((wfBadRes.data?.['ReviewArtifactSuggestion'] as { ErrorCode?: string }).ErrorCode).toBe('INVALID_CONTENT');
+
+        const wfGoodRes = await graphql({
+            schema,
+            source: REVIEW_MUTATION,
+            variableValues: { artifactId: WORKFLOW_VISUAL_ID, suggestionId: 'wf-vis-sugg', decision: 'accept' },
+            contextValue: makeContext(claireOwner, wfDb.provider),
+        });
+        expect(wfGoodRes.errors).toBeUndefined();
+        expect((wfGoodRes.data?.['ReviewArtifactSuggestion'] as { Success: boolean; Status?: string }).Success).toBe(true);
+        expect((wfGoodRes.data?.['ReviewArtifactSuggestion'] as { Status?: string }).Status).toBe('Accepted');
+        const savedWf = JSON.parse(wfDb.versionsByArtifact.get(WORKFLOW_VISUAL_ID)!.slice(-1)[0]!.Content) as {
+            VisualNodesByID: Record<string, { Position: { X: number; Y: number } }>;
+        };
+        expect(savedWf.VisualNodesByID['step-1'].Position).toEqual({ X: 260, Y: 120 });
+    });
+
+    it('negotiates WorkflowVisualsWritable via clientProtocolVersion and opens SQL/Python rooms via GraphQL MintArtifactCollaborationTicket (F-2, F-6)', async () => {
+        const db = buildInMemoryProvider({
+            artifacts: {
+                [WORKFLOW_VISUAL_ID]: { Type: 'Workflow', Content: makeWorkflowDraft(true) },
+                [WORKFLOW_LEGACY_ID]: { Type: 'Workflow', Content: makeWorkflowDraft(false) },
+                [SQL_ARTIFACT_ID]: { Type: 'SQL', Content: 'SELECT * FROM icf.CheeseJudges;' },
+                [PYTHON_ARTIFACT_ID]: { Type: 'Python', Content: 'def score_flight(points):\n    return sum(points)\n' },
+            },
+        });
+        ArtifactCollaborationServer.Instance.SetMetadataProviderOverride(db.provider);
+
+        const MINT_OLD_CLIENT = `
+            mutation MintOld($artifactId: String!) {
+                MintArtifactCollaborationTicket(artifactId: $artifactId) {
+                    Success
+                    CanRead
+                    CanEdit
+                    RoomKind
+                    CapabilitiesJson
+                    ErrorMessage
+                }
+            }
+        `;
+        const MINT_NEW_CLIENT = `
+            mutation MintNew($artifactId: String!, $clientProtocolVersion: Int) {
+                MintArtifactCollaborationTicket(artifactId: $artifactId, clientProtocolVersion: $clientProtocolVersion) {
+                    Success
+                    CanRead
+                    CanEdit
+                    RoomKind
+                    CapabilitiesJson
+                    ErrorMessage
+                }
+            }
+        `;
+
+        // 1. Old client (omits clientProtocolVersion) on Workflow with visual roots -> WorkflowVisualsWritable=false, CanEdit=false
+        const oldOnVisual = await graphql({
+            schema,
+            source: MINT_OLD_CLIENT,
+            variableValues: { artifactId: WORKFLOW_VISUAL_ID },
+            contextValue: makeContext(claireOwner, db.provider),
+        });
+        expect(oldOnVisual.errors).toBeUndefined();
+        const oldVisualData = oldOnVisual.data?.['MintArtifactCollaborationTicket'] as {
+            Success: boolean;
+            CanEdit: boolean;
+            RoomKind: string;
+            CapabilitiesJson: string;
+        };
+        expect(oldVisualData.Success).toBe(true);
+        expect(oldVisualData.RoomKind).toBe('workflow');
+        expect(oldVisualData.CanEdit).toBe(false);
+        expect(JSON.parse(oldVisualData.CapabilitiesJson).WorkflowVisualsWritable).toBe(false);
+
+        // 2. Old client with explicit clientProtocolVersion=1 on Workflow with visual roots -> WorkflowVisualsWritable=false, CanEdit=false
+        const v1OnVisual = await graphql({
+            schema,
+            source: MINT_NEW_CLIENT,
+            variableValues: { artifactId: WORKFLOW_VISUAL_ID, clientProtocolVersion: 1 },
+            contextValue: makeContext(claireOwner, db.provider),
+        });
+        const v1Data = v1OnVisual.data?.['MintArtifactCollaborationTicket'] as { CanEdit: boolean; CapabilitiesJson: string };
+        expect(v1Data.CanEdit).toBe(false);
+        expect(JSON.parse(v1Data.CapabilitiesJson).WorkflowVisualsWritable).toBe(false);
+
+        // 3. New client (clientProtocolVersion=2) on Workflow with visual roots -> WorkflowVisualsWritable=true, CanEdit=true
+        const newOnVisual = await graphql({
+            schema,
+            source: MINT_NEW_CLIENT,
+            variableValues: { artifactId: WORKFLOW_VISUAL_ID, clientProtocolVersion: 2 },
+            contextValue: makeContext(claireOwner, db.provider),
+        });
+        const newVisualData = newOnVisual.data?.['MintArtifactCollaborationTicket'] as { CanEdit: boolean; CapabilitiesJson: string };
+        expect(newVisualData.CanEdit).toBe(true);
+        expect(JSON.parse(newVisualData.CapabilitiesJson).WorkflowVisualsWritable).toBe(true);
+
+        // 4. Old client on legacy Workflow WITHOUT visual roots -> WorkflowVisualsWritable=true, CanEdit=true
+        const oldOnLegacy = await graphql({
+            schema,
+            source: MINT_OLD_CLIENT,
+            variableValues: { artifactId: WORKFLOW_LEGACY_ID },
+            contextValue: makeContext(claireOwner, db.provider),
+        });
+        const oldLegacyData = oldOnLegacy.data?.['MintArtifactCollaborationTicket'] as { CanEdit: boolean; CapabilitiesJson: string };
+        expect(oldLegacyData.CanEdit).toBe(true);
+        expect(JSON.parse(oldLegacyData.CapabilitiesJson).WorkflowVisualsWritable).toBe(true);
+
+        // 5. Shipped SQL & Python text-backed artifacts mint valid 'text' tickets (F-2)
+        for (const artId of [SQL_ARTIFACT_ID, PYTHON_ARTIFACT_ID]) {
+            const res = await graphql({
+                schema,
+                source: MINT_NEW_CLIENT,
+                variableValues: { artifactId: artId, clientProtocolVersion: 2 },
+                contextValue: makeContext(claireOwner, db.provider),
+            });
+            expect(res.errors).toBeUndefined();
+            const data = res.data?.['MintArtifactCollaborationTicket'] as { Success: boolean; RoomKind: string; CanEdit: boolean };
+            expect(data.Success).toBe(true);
+            expect(data.RoomKind).toBe('text');
+            expect(data.CanEdit).toBe(true);
+        }
+    });
+
+    it('persists suggestions proposed by a read-only user via ExecuteAnchoredCommentAgentMention and surfaces persistence failures to caller (F-5)', async () => {
+        vi.spyOn(AIEngineBase, 'GetProviderInstance').mockReturnValue({
+            Config: vi.fn().mockResolvedValue(undefined),
+            Agents: [{ ID: 'agent-icf-1', Name: 'ICFReviewer', Status: 'Active' }],
+            CanUserRunAgent: vi.fn().mockResolvedValue(true),
+        } as unknown as AIEngineBase);
+        vi.spyOn(AgentRunner.prototype, 'RunAgent').mockResolvedValue({
+            success: true,
+            payload: { reply: 'Clarify panel title.', replacement: 'ICF Grand Jury Panel' },
+            agentRun: { ID: 'run-icf-1', Status: 'Completed' },
+        } as never);
+
+        const baseJson = ExportDiagramToJson(makeDiagram(), false);
+        const MENTION_MUTATION = `
+            mutation MentionSuggest(
+                $artifactId: String!
+                $agentHandle: String!
+                $agentMode: String!
+                $commentBody: String!
+                $anchorQuote: String
+            ) {
+                ExecuteAnchoredCommentAgentMention(
+                    artifactId: $artifactId
+                    agentHandle: $agentHandle
+                    agentMode: $agentMode
+                    commentBody: $commentBody
+                    anchorQuote: $anchorQuote
+                ) {
+                    Success
+                    ReplyBody
+                    UpdatedContent
+                    ErrorMessage
+                }
+            }
+        `;
+
+        // 1. Read-only user (`icfCommenter`: CanRead=true, CanEdit=false) proposes a suggestion -> persisted in room + version config!
+        const okDb = buildInMemoryProvider({ artifacts: { [DIAGRAM_ID]: { Type: 'Diagram', Content: baseJson } } });
+        ArtifactCollaborationServer.Instance.SetMetadataProviderOverride(okDb.provider);
+        const okRes = await graphql({
+            schema,
+            source: MENTION_MUTATION,
+            variableValues: {
+                artifactId: DIAGRAM_ID,
+                agentHandle: 'ICFReviewer',
+                agentMode: 'suggest',
+                commentBody: '@ICFReviewer clarify panel label',
+                anchorQuote: 'Panel Review',
+            },
+            contextValue: makeContext(icfCommenter, okDb.provider),
+        });
+        expect(okRes.errors).toBeUndefined();
+        const okData = okRes.data?.['ExecuteAnchoredCommentAgentMention'] as { Success: boolean; UpdatedContent?: string };
+        expect(okData.Success).toBe(true);
+        const persistedCfg = JSON.parse(okDb.versionsByArtifact.get(DIAGRAM_ID)![0]!.Configuration ?? '{}') as {
+            suggestions?: Array<{ ProposedReplacement?: string; AuthorUserID?: string; Status?: string }>;
+        };
+        expect(persistedCfg.suggestions).toHaveLength(1);
+        expect(persistedCfg.suggestions![0]).toMatchObject({
+            ProposedReplacement: 'ICF Grand Jury Panel',
+            AuthorUserID: icfCommenter.ID,
+            Status: 'Pending',
+        });
+
+        await ArtifactCollaborationServer.Instance.Shutdown();
+
+        // 2. When version persistence fails, ExecuteAnchoredCommentAgentMention returns Success=false instead of silently dropping the suggestion!
+        const failDb = buildInMemoryProvider({
+            artifacts: { [DIAGRAM_ID]: { Type: 'Diagram', Content: baseJson } },
+            failVersionSave: true,
+        });
+        ArtifactCollaborationServer.Instance.SetMetadataProviderOverride(failDb.provider);
+        const failRes = await graphql({
+            schema,
+            source: MENTION_MUTATION,
+            variableValues: {
+                artifactId: DIAGRAM_ID,
+                agentHandle: 'ICFReviewer',
+                agentMode: 'suggest',
+                commentBody: '@ICFReviewer clarify panel label',
+                anchorQuote: 'Panel Review',
+            },
+            contextValue: makeContext(icfCommenter, failDb.provider),
+        });
+        expect(failRes.errors).toBeUndefined();
+        const failData = failRes.data?.['ExecuteAnchoredCommentAgentMention'] as { Success: boolean; ErrorMessage?: string };
+        expect(failData.Success).toBe(false);
+        expect(failData.ErrorMessage).toMatch(/Simulated version save failure/i);
+    });
+});

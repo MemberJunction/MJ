@@ -305,7 +305,7 @@ describe('DocumentCollaborationService — ticket-authenticated URL resolution, 
     expect(executeGqlCalls).toHaveLength(1);
     expect(executeGqlCalls[0].query).toContain('MintArtifactCollaborationTicket');
     expect(executeGqlCalls[0].query).toContain('ErrorCode');
-    expect(executeGqlCalls[0].variables).toEqual({ artifactId: 'art-uuid-42' });
+    expect(executeGqlCalls[0].variables).toEqual({ artifactId: 'art-uuid-42', clientProtocolVersion: 2 });
     expect(resolved.Mode).toBe('connect');
     expect(resolved.WsUrl).toBe(
       'wss://mjapi.corp.example:4443/collaboration/yjs?artifactId=art-uuid-42&ticket=tok_single_use_987',

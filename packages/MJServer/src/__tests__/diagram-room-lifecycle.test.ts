@@ -1,11 +1,29 @@
+import { createServer, type Server as HttpServer } from 'node:http';
+import type { AddressInfo } from 'node:net';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { WebSocket as WsClient } from 'ws';
 import * as Y from 'yjs';
+import * as syncProtocol from 'y-protocols/sync';
+import * as encoding from 'lib0/encoding';
+import * as decoding from 'lib0/decoding';
 import { UserInfo, type IMetadataProvider, type IRunViewProvider, type RunViewParams } from '@memberjunction/core';
 import { ArtifactMetadataEngine, ArtifactPermissionEngine } from '@memberjunction/core-entities';
+import { WORKFLOW_DRAFT_MAP, type WorkflowMapValue } from '@memberjunction/ai-core-plus';
 import { ExportDiagramToJson, ImportDiagramFromJson, type DiagramDocument } from '@memberjunction/diagram-core';
 import { BytesToBase64 } from '@memberjunction/global';
-import { ArtifactCollaborationServer } from '../collaboration/ArtifactCollaborationServer.js';
-import { ComputeCanonicalRevisionHash, SERVER_REPAIR_ORIGIN } from '../collaboration/diagram-room-compaction.js';
+import {
+    ARTIFACT_COLLABORATION_WS_PATH,
+    ArtifactCollaborationServer,
+    YJS_MESSAGE_CONTROL,
+    YJS_MESSAGE_SYNC,
+    type CollaborationControlFrame,
+} from '../collaboration/ArtifactCollaborationServer.js';
+import { BuildRoomCapabilities, COLLAB_SUGGESTIONS_ROOT, type ArtifactRoomKind } from '../collaboration/artifact-room-kind.js';
+import {
+    ComputeCanonicalRevisionHash,
+    ComputeSuggestionTargetHash,
+    SERVER_REPAIR_ORIGIN,
+} from '../collaboration/diagram-room-compaction.js';
 import { DIAGRAM_NODES_MAP, ReconstructDiagramJsonFromCrdt } from '../collaboration/diagram-room-state.js';
 
 vi.mock('../config.js', () => ({ configInfo: { apiBasePath: '/', cors: { allowedOrigins: ['*'] } } }));
@@ -20,6 +38,7 @@ class TestDiagramCollaborationServer extends ArtifactCollaborationServer {
 const DIAGRAM_ARTIFACT_ID = 'aa110000-1111-4111-8111-111111111111';
 const ownerUser = Object.assign(new UserInfo(), { ID: '11110000-0000-4000-8000-000000000001', Name: 'Claire Dubois', IsActive: true });
 const editorUser = Object.assign(new UserInfo(), { ID: '11110000-0000-4000-8000-000000000002', Name: 'ICF Editor', IsActive: true });
+const readOnlyUser = Object.assign(new UserInfo(), { ID: '11110000-0000-4000-8000-000000000003', Name: 'ICF Commenter', IsActive: true });
 
 function makeBaseDiagram(): DiagramDocument {
     return {
@@ -35,26 +54,121 @@ function makeBaseDiagram(): DiagramDocument {
     };
 }
 
-function createInMemoryStorage(initialContent: string, initialWorkingState?: string, initialConfig?: string | null) {
+function makeBaseDeckJson(): string {
+    return JSON.stringify({
+        SchemaVersion: 1,
+        Title: 'ICF World Cheese Cup Deck',
+        Slides: [
+            {
+                SlideID: 'slide-1',
+                Order: 0,
+                Title: 'Opening Remarks',
+                Layout: 'title',
+                Regions: [{ RegionID: 'reg-1', Kind: 'text', Content: 'Welcome to the ICF Cup.' }],
+            },
+        ],
+    });
+}
+
+function makeBaseWorkbookJson(): string {
+    return JSON.stringify({
+        SchemaVersion: 1,
+        Title: 'ICF Scoring Ledger',
+        Worksheets: [
+            {
+                SheetID: 'sheet-1',
+                Name: 'Flights',
+                Order: 0,
+                Cells: { A1: { Value: 'Flight 101' }, B1: { Value: 94 } },
+            },
+        ],
+    });
+}
+
+function makeBaseWorkflowJson(withVisuals = false): string {
+    return JSON.stringify({
+        SchemaVersion: 1,
+        Kind: 'Flow',
+        Revision: 1,
+        Agent: { Name: 'ICF Standards Flow', TypeConfiguration: null },
+        Base: {},
+        StepsByID: {
+            'step-1': { Name: 'Evidence Intake', StepType: 'Human', StartingStep: true },
+            'step-2': { Name: 'Panel Sign-Off', StepType: 'Decision', StartingStep: false },
+        },
+        PathsByID: { 'path-1': { OriginStepID: 'step-1', DestinationStepID: 'step-2', Priority: 0, Sequence: 0 } },
+        TriggersByID: {},
+        ActionsByID: {},
+        PromptsByID: {},
+        SubAgentsByID: {},
+        Notifications: null,
+        FixtureRefsByStepID: {},
+        ...(withVisuals
+            ? {
+                  VisualNodesByID: { 'step-1': { Position: { X: 100, Y: 60 }, Size: { Width: 200, Height: 64 } } },
+                  VisualSettings: { Direction: 'TB' },
+              }
+            : {}),
+    });
+}
+
+function createInMemoryStorage(
+    initialContent: string,
+    initialWorkingState?: string,
+    initialConfig?: string | null,
+    options?: { artifactId?: string; artifactType?: string; failVersionSave?: boolean }
+) {
+    const artId = options?.artifactId ?? DIAGRAM_ARTIFACT_ID;
+    const artType = options?.artifactType ?? 'Diagram';
     let workingState = initialWorkingState;
-    const versions: Array<{ ID: string; VersionNumber: number; Content: string; Configuration?: string | null }> = [
-        { ID: 'ver-1', VersionNumber: 1, Content: initialContent, Configuration: initialConfig ?? null },
+    const versions: Array<{ ID: string; ArtifactID: string; VersionNumber: number; Content: string; Configuration?: string | null }> = [
+        { ID: 'ver-1', ArtifactID: artId, VersionNumber: 1, Content: initialContent, Configuration: initialConfig ?? null },
     ];
     const query = (req: RunViewParams) => {
-        if (req.EntityName === 'MJ: Artifacts') return { Success: true, Results: [{ ID: DIAGRAM_ARTIFACT_ID, Type: 'Diagram', UserID: ownerUser.ID }] };
-        if (req.EntityName === 'MJ: Artifact Versions') return { Success: true, Results: versions.slice(-1) };
-        return { Success: true, Results: workingState ? [{ ID: 'ws-1', ArtifactID: DIAGRAM_ARTIFACT_ID, YjsState: workingState }] : [] };
+        if (req.EntityName === 'MJ: Artifacts') return { Success: true, Results: [{ ID: artId, Type: artType, UserID: ownerUser.ID }] };
+        if (req.EntityName === 'MJ: Artifact Versions') {
+            const latest = versions[versions.length - 1]!;
+            if (req.ResultType === 'entity_object') {
+                return {
+                    Success: true,
+                    Results: [
+                        {
+                            ...latest,
+                            LatestResult: { CompleteMessage: options?.failVersionSave ? 'Version save blocked' : '' },
+                            async Save() {
+                                if (options?.failVersionSave) return false;
+                                latest.Configuration = this.Configuration;
+                                latest.Content = this.Content;
+                                return true;
+                            },
+                        },
+                    ],
+                };
+            }
+            return { Success: true, Results: [latest] };
+        }
+        return { Success: true, Results: workingState ? [{ ID: 'ws-1', ArtifactID: artId, YjsState: workingState }] : [] };
     };
     const provider: Partial<IMetadataProvider & IRunViewProvider> = {
         RunView: (async (req: RunViewParams) => query(req)) as IRunViewProvider['RunView'],
         RunViews: (async (reqs: RunViewParams[]) => reqs.map(query)) as IRunViewProvider['RunViews'],
         GetEntityObject: (async (name: string) => ({
-            ID: `ver-${versions.length + 1}`, VersionNumber: versions.length + 1, Content: '', Configuration: null as string | null, YjsState: '',
+            ID: `ver-${versions.length + 1}`,
+            ArtifactID: artId,
+            VersionNumber: versions.length + 1,
+            Content: '',
+            Configuration: null as string | null,
+            YjsState: '',
+            LatestResult: { CompleteMessage: options?.failVersionSave ? 'Version save blocked' : '' },
             NewRecord() {},
             async LoadFromData() { return true; },
             async Save() {
-                if (name === 'MJ: Artifact Versions') versions.push({ ID: this.ID, VersionNumber: this.VersionNumber, Content: this.Content, Configuration: this.Configuration });
-                else workingState = this.YjsState;
+                if (name === 'MJ: Artifact Versions') {
+                    if (options?.failVersionSave) return false;
+                    versions.push({ ID: this.ID, ArtifactID: this.ArtifactID || artId, VersionNumber: this.VersionNumber, Content: this.Content, Configuration: this.Configuration });
+                } else {
+                    workingState = this.YjsState;
+                }
                 return true;
             },
         })) as IMetadataProvider['GetEntityObject'],
@@ -62,20 +176,105 @@ function createInMemoryStorage(initialContent: string, initialWorkingState?: str
     return { versions, provider: provider as IMetadataProvider };
 }
 
-describe('PR1-S26: Diagram room lifecycle, ticket capabilities, cold mutation, compaction repair, and server review transactions', () => {
+async function connectTicketedYjsClient(
+    port: number,
+    artifactId: string,
+    ticket: string,
+    existingDoc?: Y.Doc
+): Promise<{
+    ws: WsClient;
+    doc: Y.Doc;
+    controlFrames: CollaborationControlFrame[];
+    close: () => Promise<void>;
+}> {
+    const doc = existingDoc ?? new Y.Doc();
+    const controlFrames: CollaborationControlFrame[] = [];
+    const ws = new WsClient(
+        `ws://127.0.0.1:${port}${ARTIFACT_COLLABORATION_WS_PATH}?artifactId=${encodeURIComponent(artifactId)}&ticket=${encodeURIComponent(ticket)}`
+    );
+
+    let syncedOnce = false;
+    await new Promise<void>((resolve, reject) => {
+        const timer = setTimeout(() => reject(new Error('Timed out waiting for WebSocket initial sync')), 5000);
+        ws.on('error', (err) => {
+            clearTimeout(timer);
+            reject(err);
+        });
+        ws.on('message', (raw: Buffer) => {
+            const bytes = new Uint8Array(raw);
+            const dec = decoding.createDecoder(bytes);
+            const msgType = decoding.readVarUint(dec);
+            if (msgType === YJS_MESSAGE_SYNC) {
+                const enc = encoding.createEncoder();
+                encoding.writeVarUint(enc, YJS_MESSAGE_SYNC);
+                const syncType = syncProtocol.readSyncMessage(dec, enc, doc, 'server');
+                if (encoding.length(enc) > 1 && ws.readyState === WsClient.OPEN) {
+                    ws.send(encoding.toUint8Array(enc));
+                }
+                if (syncType === syncProtocol.messageYjsSyncStep2 && !syncedOnce) {
+                    syncedOnce = true;
+                    clearTimeout(timer);
+                    resolve();
+                }
+            } else if (msgType === YJS_MESSAGE_CONTROL) {
+                controlFrames.push(JSON.parse(decoding.readVarString(dec)) as CollaborationControlFrame);
+            }
+        });
+        ws.on('open', () => {
+            const enc = encoding.createEncoder();
+            encoding.writeVarUint(enc, YJS_MESSAGE_SYNC);
+            syncProtocol.writeSyncStep1(enc, doc);
+            ws.send(encoding.toUint8Array(enc));
+        });
+    });
+
+    const onLocalUpdate = (update: Uint8Array, origin: unknown) => {
+        if (origin === 'server' || ws.readyState !== WsClient.OPEN) return;
+        const enc = encoding.createEncoder();
+        encoding.writeVarUint(enc, YJS_MESSAGE_SYNC);
+        syncProtocol.writeUpdate(enc, update);
+        ws.send(encoding.toUint8Array(enc));
+    };
+    doc.on('update', onLocalUpdate);
+
+    return {
+        ws,
+        doc,
+        controlFrames,
+        close: async () => {
+            doc.off('update', onLocalUpdate);
+            if (ws.readyState === WsClient.OPEN || ws.readyState === WsClient.CONNECTING) {
+                await new Promise<void>((resolve) => {
+                    ws.once('close', () => resolve());
+                    ws.close();
+                });
+            }
+        },
+    };
+}
+
+describe('PR1-S26: Diagram room lifecycle, ticket capabilities, cold mutation, compaction repair, reconnects, and server review transactions', () => {
     let server: TestDiagramCollaborationServer;
+    let httpServer: HttpServer | null = null;
 
     beforeEach(() => {
         server = new TestDiagramCollaborationServer();
         server.SetTicketHmacSecret('test-icf-diagram-ticket-secret-at-least-32-bytes!!');
         vi.spyOn(ArtifactMetadataEngine.Instance, 'Config').mockResolvedValue(undefined);
-        vi.spyOn(ArtifactPermissionEngine.Instance, 'ResolvePermissions').mockResolvedValue({
-            ArtifactID: DIAGRAM_ARTIFACT_ID, CanRead: true, CanEdit: true, CanDelete: true, CanShare: true, Source: 'Owner', Reason: 'Authorized ICF owner',
+        vi.spyOn(ArtifactPermissionEngine.Instance, 'ResolvePermissions').mockImplementation(async (_p, artId, u) => {
+            if (u.ID === readOnlyUser.ID) {
+                return { ArtifactID: artId, CanRead: true, CanEdit: false, CanDelete: false, CanShare: false, Source: 'DirectShare', Reason: 'Comment-only ICF reviewer' };
+            }
+            return { ArtifactID: artId, CanRead: true, CanEdit: true, CanDelete: true, CanShare: true, Source: u.ID === ownerUser.ID ? 'Owner' : 'DirectShare', Reason: 'Authorized ICF member' };
         });
     });
 
     afterEach(async () => {
         await server.Shutdown();
+        if (httpServer) {
+            await new Promise<void>((resolve) => httpServer!.close(() => resolve()));
+            httpServer = null;
+        }
         vi.restoreAllMocks();
     });
 
@@ -88,7 +287,6 @@ describe('PR1-S26: Diagram room lifecycle, ticket capabilities, cold mutation, c
         expect(consumed?.RoomKind).toBe('diagram');
         expect(await server.ConsumeTicket(issued.Ticket, DIAGRAM_ARTIFACT_ID)).toBeNull();
 
-        // Cold dry-run mutation (no live room, no working state) must resolve trusted Diagram metadata and reject invalid JSON!
         const db = createInMemoryStorage(ExportDiagramToJson(makeBaseDiagram(), false));
         server.SetMetadataProviderOverride(db.provider);
         const invalidCold = await server.ApplyServerContentMutation(DIAGRAM_ARTIFACT_ID, 'not-a-diagram', ownerUser, false, undefined, { dryRun: true, provider: db.provider });
@@ -110,7 +308,6 @@ describe('PR1-S26: Diagram room lifecycle, ticket capabilities, cold mutation, c
         expect(room!.Doc.getText('content').length).toBe(0);
         expect(room!.Doc.getMap(DIAGRAM_NODES_MAP).size).toBe(2);
 
-        // Concurrent delete leaves raw orphan edge e-1; compaction lease holder cleans with server-repair origin
         room!.Doc.transact(() => { room!.Doc.getMap(DIAGRAM_NODES_MAP).delete('n-evidence'); }, 'remote');
         const origins: unknown[] = [];
         room!.Doc.on('update', (_u, origin) => origins.push(origin));
@@ -121,47 +318,459 @@ describe('PR1-S26: Diagram room lifecycle, ticket capabilities, cold mutation, c
         expect(ImportDiagramFromJson(db.versions[db.versions.length - 1].Content).Edges).toHaveLength(0);
     });
 
-    it('executes atomic server review transactions, rejecting replay, stale revision, and simultaneous reviewer races', async () => {
+    it('executes atomic server review transactions: enforces stored target hash, derives edits from stored suggestion, rejects tampered content, skips staleness on reject, and checks Workflow visual-only under lock (F-4)', async () => {
         const baseJson = ExportDiagramToJson(makeBaseDiagram(), false);
-        const expectedHash = ComputeCanonicalRevisionHash('diagram', baseJson);
-        const pending = {
-            SuggestionID: 'sugg-icf-1', Domain: 'diagram', ArtifactID: DIAGRAM_ARTIFACT_ID, Status: 'Pending',
-            ExpectedRevisionHash: expectedHash, OriginalSlice: 'Committee Review', ProposedReplacement: 'ICF Standards Committee Sign-Off',
-        };
-        const db = createInMemoryStorage(baseJson, undefined, JSON.stringify({ suggestions: [pending] }));
+        const committeeAnchor = { domain: 'diagram', pageId: 'page-1', kind: 'node', elementId: 'n-committee' };
+        const committeeTargetHash = ComputeSuggestionTargetHash('diagram', baseJson, {
+            Anchor: { Domain: 'diagram', PageID: 'page-1', Kind: 'node', ElementID: 'n-committee' },
+            OriginalSlice: 'Committee Review',
+            ProposedReplacement: 'ICF Standards Committee Sign-Off',
+        });
+        const pendingSuggestions = [
+            {
+                SuggestionID: 'sugg-icf-1',
+                Domain: 'diagram',
+                ArtifactID: DIAGRAM_ARTIFACT_ID,
+                Anchor: committeeAnchor,
+                Status: 'Pending',
+                ExpectedRevisionHash: committeeTargetHash,
+                OriginalSlice: 'Committee Review',
+                ProposedReplacement: 'ICF Standards Committee Sign-Off',
+            },
+            {
+                SuggestionID: 'sugg-icf-stale',
+                Domain: 'diagram',
+                ArtifactID: DIAGRAM_ARTIFACT_ID,
+                Anchor: committeeAnchor,
+                Status: 'Pending',
+                ExpectedRevisionHash: 'older-stale-target-hash-0000',
+                OriginalSlice: 'Committee Review',
+                ProposedReplacement: 'Old Rename',
+            },
+        ];
+        const db = createInMemoryStorage(baseJson, undefined, JSON.stringify({ suggestions: pendingSuggestions }));
         server.SetMetadataProviderOverride(db.provider);
         const room = await server.GetOrCreateRoom(DIAGRAM_ARTIFACT_ID, ownerUser);
 
-        const updatedDoc = makeBaseDiagram();
-        updatedDoc.Nodes[1].Label = 'ICF Standards Committee Sign-Off';
-        const updatedJson = ExportDiagramToJson(updatedDoc, false);
-
-        const staleRes = await server.ApplyServerReviewTransaction({
-            ArtifactID: DIAGRAM_ARTIFACT_ID, SuggestionID: 'sugg-icf-1', Decision: 'accept',
-            User: ownerUser, ExpectedRevisionHash: 'stale-hash-0000', ProposedContent: updatedJson,
+        // 1. F-4(1): Passing current doc hash + destructive ProposedContent CANNOT accept a stale suggestion!
+        const emptyNodesDiagram = makeBaseDiagram();
+        emptyNodesDiagram.Nodes = [];
+        emptyNodesDiagram.Edges = [];
+        const destructiveJson = ExportDiagramToJson(emptyNodesDiagram, false);
+        const staleBypassAttempt = await server.ApplyServerReviewTransaction({
+            ArtifactID: DIAGRAM_ARTIFACT_ID,
+            SuggestionID: 'sugg-icf-stale',
+            Decision: 'accept',
+            User: ownerUser,
+            ExpectedRevisionHash: ComputeCanonicalRevisionHash('diagram', baseJson),
+            ProposedContent: destructiveJson,
         });
-        expect(staleRes.Success).toBe(false);
-        expect(staleRes.ErrorCode).toBe('STALE_REVISION');
+        expect(staleBypassAttempt.Success).toBe(false);
+        expect(staleBypassAttempt.ErrorCode).toBe('STALE_REVISION');
 
+        // 2. F-4(1)+F-4(3): Passing destructive ProposedContent on a NON-stale suggestion is rejected as INVALID_CONTENT!
+        const tamperedContentAttempt = await server.ApplyServerReviewTransaction({
+            ArtifactID: DIAGRAM_ARTIFACT_ID,
+            SuggestionID: 'sugg-icf-1',
+            Decision: 'accept',
+            User: ownerUser,
+            ProposedContent: destructiveJson,
+        });
+        expect(tamperedContentAttempt.Success).toBe(false);
+        expect(tamperedContentAttempt.ErrorCode).toBe('INVALID_CONTENT');
+
+        // 3. F-4(target hash): Editing an UNRELATED node (`n-evidence`) does NOT stale `sugg-icf-1` (anchored to `n-committee`)!
+        room!.Doc.transact(() => {
+            room!.Doc.getMap<Y.Map<unknown>>(DIAGRAM_NODES_MAP).get('n-evidence')!.set('Label', 'Evidence Register v2');
+        }, 'remote');
+
+        // 4. Simultaneous reviewer race: accept by SuggestionID ALONE (no ProposedContent, no ExpectedRevisionHash!) vs concurrent reject
         const [first, second] = await Promise.all([
-            server.ApplyServerReviewTransaction({ ArtifactID: DIAGRAM_ARTIFACT_ID, SuggestionID: 'sugg-icf-1', Decision: 'accept', User: ownerUser, ExpectedRevisionHash: expectedHash, ProposedContent: updatedJson }),
-            server.ApplyServerReviewTransaction({ ArtifactID: DIAGRAM_ARTIFACT_ID, SuggestionID: 'sugg-icf-1', Decision: 'reject', User: editorUser, ExpectedRevisionHash: expectedHash }),
+            server.ApplyServerReviewTransaction({ ArtifactID: DIAGRAM_ARTIFACT_ID, SuggestionID: 'sugg-icf-1', Decision: 'accept', User: ownerUser }),
+            server.ApplyServerReviewTransaction({ ArtifactID: DIAGRAM_ARTIFACT_ID, SuggestionID: 'sugg-icf-1', Decision: 'reject', User: editorUser }),
         ]);
         expect([first, second].filter((r) => r.Success)).toHaveLength(1);
         expect([first, second].filter((r) => !r.Success)[0].ErrorCode).toBe('ALREADY_REVIEWED');
+        const postAcceptDoc = ImportDiagramFromJson(ReconstructDiagramJsonFromCrdt(room!.Doc)!);
+        expect(postAcceptDoc.Nodes.find((n) => n.ID === 'n-committee')?.Label).toBe('ICF Standards Committee Sign-Off');
+        expect(postAcceptDoc.Nodes.find((n) => n.ID === 'n-evidence')?.Label).toBe('Evidence Register v2');
 
-        expect(server.PublishCommentInvalidationSignal(DIAGRAM_ARTIFACT_ID, 'thread-icf-1', 2, db.provider, ownerUser)).toBe(true);
-        expect(room!.Doc.getMap<string>('comments').get('thread-icf-1')).toBe('2');
-
+        // 5. F-4(2): Rejecting `sugg-icf-stale` (stale stored hash + NO caller hash) SUCCEEDS and leaves content untouched!
         const beforeReject = ReconstructDiagramJsonFromCrdt(room!.Doc)!;
-        room!.Doc.transact(() => {
-            room!.Doc.getMap<string>('suggestions').set('sugg-icf-2', JSON.stringify({ SuggestionID: 'sugg-icf-2', Domain: 'diagram', Status: 'Pending' }));
-        }, 'server-agent');
-        const rejectRes = await server.ApplyServerReviewTransaction({
-            ArtifactID: DIAGRAM_ARTIFACT_ID, SuggestionID: 'sugg-icf-2', Decision: 'reject', User: ownerUser, ReviewComment: 'Keep stage wording.',
+        const rejectStaleRes = await server.ApplyServerReviewTransaction({
+            ArtifactID: DIAGRAM_ARTIFACT_ID,
+            SuggestionID: 'sugg-icf-stale',
+            Decision: 'reject',
+            User: ownerUser,
+            ReviewComment: 'Already superseded.',
         });
-        expect(rejectRes.Success).toBe(true);
-        expect(rejectRes.Status).toBe('Rejected');
+        expect(rejectStaleRes.Success).toBe(true);
+        expect(rejectStaleRes.Status).toBe('Rejected');
         expect(ReconstructDiagramJsonFromCrdt(room!.Doc)).toBe(beforeReject);
+
+        // 6. F-4(lock-bound Workflow visual-only check): Non-visual Workflow suggestion rejected inside room lock; visual-only accepted by ID alone!
+        const wfArtifactId = 'aa110000-1111-4111-8111-222222222222';
+        const baseWf = makeBaseWorkflowJson(true);
+        const execMutatedWf = JSON.parse(baseWf) as Record<string, unknown>;
+        (execMutatedWf['StepsByID'] as Record<string, { Name: string }>)['step-1'].Name = 'Hacked Executable Step';
+        const visualPatch = JSON.stringify({ VisualNodesByID: { 'step-1': { Position: { X: 320, Y: 140 }, Size: { Width: 200, Height: 64 } } } });
+        const wfSuggestions = [
+            { SuggestionID: 'wf-bad-exec', Domain: 'workflow', ArtifactID: wfArtifactId, Status: 'Pending', ProposedReplacement: JSON.stringify(execMutatedWf) },
+            { SuggestionID: 'wf-good-vis', Domain: 'workflow', ArtifactID: wfArtifactId, Status: 'Pending', ProposedReplacement: visualPatch },
+        ];
+        const wfDb = createInMemoryStorage(baseWf, undefined, JSON.stringify({ suggestions: wfSuggestions }), { artifactId: wfArtifactId, artifactType: 'Workflow' });
+        server.SetMetadataProviderOverride(wfDb.provider);
+        const badWfRes = await server.ApplyServerReviewTransaction({
+            ArtifactID: wfArtifactId, SuggestionID: 'wf-bad-exec', Decision: 'accept', User: ownerUser, Provider: wfDb.provider,
+        });
+        expect(badWfRes.Success).toBe(false);
+        expect(badWfRes.ErrorCode).toBe('INVALID_CONTENT');
+
+        const goodWfRes = await server.ApplyServerReviewTransaction({
+            ArtifactID: wfArtifactId, SuggestionID: 'wf-good-vis', Decision: 'accept', User: ownerUser, Provider: wfDb.provider,
+        });
+        expect(goodWfRes.Success).toBe(true);
+        expect(goodWfRes.Status).toBe('Accepted');
+        expect(JSON.parse(goodWfRes.UpdatedContent!).VisualNodesByID['step-1'].Position).toEqual({ X: 320, Y: 140 });
+    });
+
+    it('supports read-only suggestion proposals via ApplyServerSuggestionProposal without reverting concurrent reviews and rolls back on save failure (F-5)', async () => {
+        const baseJson = ExportDiagramToJson(makeBaseDiagram(), false);
+        const existingPending = {
+            SuggestionID: 'sugg-existing-1',
+            Domain: 'diagram',
+            ArtifactID: DIAGRAM_ARTIFACT_ID,
+            Status: 'Pending',
+            OriginalSlice: 'Committee Review',
+            ProposedReplacement: 'Grand Jury Review',
+        };
+        const db = createInMemoryStorage(baseJson, undefined, JSON.stringify({ suggestions: [existingPending] }));
+        server.SetMetadataProviderOverride(db.provider);
+        const room = await server.GetOrCreateRoom(DIAGRAM_ARTIFACT_ID, ownerUser, db.provider);
+
+        // First accept `sugg-existing-1` so live room has it as Accepted
+        const accepted = await server.ApplyServerReviewTransaction({
+            ArtifactID: DIAGRAM_ARTIFACT_ID,
+            SuggestionID: 'sugg-existing-1',
+            Decision: 'accept',
+            User: ownerUser,
+            Provider: db.provider,
+            SaveVersion: false,
+        });
+        expect(accepted.Success).toBe(true);
+
+        // Now read-only user (`CanRead: true, CanEdit: false`) proposes a brand-new suggestion!
+        const proposalRes = await server.ApplyServerSuggestionProposal({
+            ArtifactID: DIAGRAM_ARTIFACT_ID,
+            User: readOnlyUser,
+            Provider: db.provider,
+            SuggestionRecord: {
+                SuggestionID: 'sugg-readonly-2',
+                Domain: 'diagram',
+                ArtifactID: DIAGRAM_ARTIFACT_ID,
+                Status: 'Pending',
+                AuthorUserID: readOnlyUser.ID,
+                OriginalSlice: 'Evidence Register',
+                ProposedReplacement: 'ICF Tasting Ledger',
+            },
+        });
+        expect(proposalRes.Success).toBe(true);
+        expect(proposalRes.SuggestionID).toBe('sugg-readonly-2');
+
+        // Verify live room has BOTH suggestions AND `sugg-existing-1` STAYED `Accepted` (never reverted to Pending!)
+        const liveExisting = JSON.parse(room!.Doc.getMap<string>(COLLAB_SUGGESTIONS_ROOT).get('sugg-existing-1')!) as { Status: string };
+        const liveProposed = JSON.parse(room!.Doc.getMap<string>(COLLAB_SUGGESTIONS_ROOT).get('sugg-readonly-2')!) as { Status: string; AuthorUserID: string };
+        expect(liveExisting.Status).toBe('Accepted');
+        expect(liveProposed.Status).toBe('Pending');
+        expect(liveProposed.AuthorUserID).toBe(readOnlyUser.ID);
+
+        // Verify persistence failure does NOT mutate room Y.Doc or emit any phantom update broadcast!
+        const failArtId = 'aa110000-1111-4111-8111-333333333333';
+        const failDb = createInMemoryStorage(baseJson, undefined, null, { artifactId: failArtId, failVersionSave: true });
+        server.SetMetadataProviderOverride(failDb.provider);
+        const failRoom = await server.GetOrCreateRoom(failArtId, ownerUser, failDb.provider);
+        let phantomBroadcasts = 0;
+        failRoom!.Doc.on('update', () => { phantomBroadcasts++; });
+        const failProposal = await server.ApplyServerSuggestionProposal({
+            ArtifactID: failArtId,
+            User: readOnlyUser,
+            Provider: failDb.provider,
+            SuggestionRecord: {
+                SuggestionID: 'sugg-will-rollback',
+                Domain: 'diagram',
+                ArtifactID: failArtId,
+                Status: 'Pending',
+                OriginalSlice: 'Evidence Register',
+                ProposedReplacement: 'Should Rollback',
+            },
+        });
+        expect(failProposal.Success).toBe(false);
+        expect(failRoom!.Doc.getMap<string>(COLLAB_SUGGESTIONS_ROOT).has('sugg-will-rollback')).toBe(false);
+        expect(phantomBroadcasts).toBe(0);
+
+        // Verify a stale room.BaseConfiguration (Pending) NEVER reverts a persisted Accepted suggestion on DB!
+        const staleBaseArtId = 'aa110000-1111-4111-8111-444444444444';
+        const persistedAccepted = {
+            SuggestionID: 'sugg-already-accepted',
+            Domain: 'diagram',
+            ArtifactID: staleBaseArtId,
+            Status: 'Accepted',
+            OriginalSlice: 'Committee Review',
+            ProposedReplacement: 'Grand Jury Review',
+        };
+        const staleDb = createInMemoryStorage(baseJson, undefined, JSON.stringify({ suggestions: [persistedAccepted] }), { artifactId: staleBaseArtId });
+        server.SetMetadataProviderOverride(staleDb.provider);
+        const staleRoom = await server.GetOrCreateRoom(staleBaseArtId, ownerUser, staleDb.provider);
+        staleRoom!.BaseConfiguration = JSON.stringify({
+            suggestions: [{ ...persistedAccepted, Status: 'Pending' }],
+        });
+        const appendRes = await server.ApplyServerSuggestionProposal({
+            ArtifactID: staleBaseArtId,
+            User: readOnlyUser,
+            Provider: staleDb.provider,
+            SuggestionRecord: {
+                SuggestionID: 'sugg-readonly-3',
+                Domain: 'diagram',
+                ArtifactID: staleBaseArtId,
+                Status: 'Pending',
+                OriginalSlice: 'Evidence Register',
+                ProposedReplacement: 'ICF Master Ledger',
+            },
+        });
+        expect(appendRes.Success).toBe(true);
+        const savedAfterAppend = JSON.parse(staleDb.versions[0]!.Configuration ?? '{}') as {
+            suggestions: Array<{ SuggestionID: string; Status: string }>;
+        };
+        expect(savedAfterAppend.suggestions.find((s) => s.SuggestionID === 'sugg-already-accepted')?.Status).toBe('Accepted');
+        expect(savedAfterAppend.suggestions.find((s) => s.SuggestionID === 'sugg-readonly-3')?.Status).toBe('Pending');
+    });
+
+    it('reconnects WebSocket editors across ALL FIVE room kinds after version saves and repeated comment signals, with and without offline edits (F-1)', async () => {
+        httpServer = createServer();
+        httpServer.on('upgrade', (req, socket, head) => {
+            server.TryHandleUpgrade(req, socket, head);
+        });
+        await new Promise<void>((resolve) => httpServer!.listen(0, '127.0.0.1', () => resolve()));
+        const port = (httpServer.address() as AddressInfo).port;
+
+        const cases: Array<{
+            kind: ArtifactRoomKind;
+            artifactId: string;
+            artifactType: string;
+            initialContent: string;
+            applyOfflineEdit: (doc: Y.Doc) => void;
+            verifyOfflineEditOnServer: (roomDoc: Y.Doc) => void;
+        }> = [
+            {
+                kind: 'text',
+                artifactId: 'bb010000-0000-4000-8000-000000000001',
+                artifactType: 'Markdown Document',
+                initialContent: '# ICF Handbook\n\nInitial tasting guidelines.',
+                applyOfflineEdit: (d) => d.transact(() => d.getText('content').insert(d.getText('content').length, '\nOffline note.'), 'local'),
+                verifyOfflineEditOnServer: (d) => expect(d.getText('content').toString()).toContain('Offline note.'),
+            },
+            {
+                kind: 'deck',
+                artifactId: 'bb020000-0000-4000-8000-000000000002',
+                artifactType: 'Presentation',
+                initialContent: makeBaseDeckJson(),
+                applyOfflineEdit: (d) => d.transact(() => {
+                    const slideMap = d.getMap<Y.Map<unknown>>('slidesById').get('slide-1');
+                    if (slideMap instanceof Y.Map) slideMap.set('Title', 'Opening Remarks — Offline Update');
+                    else d.getMap<unknown>('deckMeta').set('Title', 'ICF World Cheese Cup Deck — Offline Update');
+                }, 'local'),
+                verifyOfflineEditOnServer: (d) => {
+                    const serialized = JSON.stringify(d.getMap('slidesById').toJSON()) + JSON.stringify(d.getMap('deckMeta').toJSON());
+                    expect(serialized).toContain('Offline Update');
+                },
+            },
+            {
+                kind: 'workbook',
+                artifactId: 'bb030000-0000-4000-8000-000000000003',
+                artifactType: 'Excel Spreadsheet',
+                initialContent: makeBaseWorkbookJson(),
+                applyOfflineEdit: (d) => d.transact(() => {
+                    d.getMap<unknown>('workbookMeta').set('Title', 'ICF Scoring Ledger — Offline Edit');
+                }, 'local'),
+                verifyOfflineEditOnServer: (d) => expect(d.getMap<unknown>('workbookMeta').get('Title')).toBe('ICF Scoring Ledger — Offline Edit'),
+            },
+            {
+                kind: 'workflow',
+                artifactId: 'bb040000-0000-4000-8000-000000000004',
+                artifactType: 'Workflow',
+                initialContent: makeBaseWorkflowJson(true),
+                applyOfflineEdit: (d) => d.transact(() => {
+                    const wf = d.getMap<WorkflowMapValue>(WORKFLOW_DRAFT_MAP);
+                    const agent = wf.get('Agent');
+                    if (agent instanceof Y.Map) agent.set('Name', 'ICF Standards Flow — Offline');
+                }, 'local'),
+                verifyOfflineEditOnServer: (d) => {
+                    const agent = d.getMap<WorkflowMapValue>(WORKFLOW_DRAFT_MAP).get('Agent');
+                    expect(agent instanceof Y.Map ? agent.get('Name') : '').toBe('ICF Standards Flow — Offline');
+                },
+            },
+            {
+                kind: 'diagram',
+                artifactId: 'bb050000-0000-4000-8000-000000000005',
+                artifactType: 'Diagram',
+                initialContent: ExportDiagramToJson(makeBaseDiagram(), false),
+                applyOfflineEdit: (d) => d.transact(() => {
+                    d.getMap<Y.Map<unknown>>(DIAGRAM_NODES_MAP).get('n-evidence')!.set('Label', 'Evidence Register — Offline');
+                }, 'local'),
+                verifyOfflineEditOnServer: (d) => {
+                    expect(ImportDiagramFromJson(ReconstructDiagramJsonFromCrdt(d)!).Nodes.find((n) => n.ID === 'n-evidence')?.Label).toBe('Evidence Register — Offline');
+                },
+            },
+        ];
+
+        for (const testCase of cases) {
+            const db = createInMemoryStorage(testCase.initialContent, undefined, null, {
+                artifactId: testCase.artifactId,
+                artifactType: testCase.artifactType,
+            });
+            server.SetMetadataProviderOverride(db.provider);
+            const room = await server.GetOrCreateRoom(testCase.artifactId, ownerUser, db.provider);
+            expect(room!.RoomKind).toBe(testCase.kind);
+
+            // 1. Initial connection & sync
+            const t1 = server.IssueTicket({
+                ArtifactID: testCase.artifactId,
+                User: ownerUser,
+                Provider: db.provider,
+                RoomKind: testCase.kind,
+                Capabilities: BuildRoomCapabilities(testCase.kind, { ClientProtocolVersion: 2, HasWorkflowVisuals: testCase.kind === 'workflow' }),
+                ClientProtocolVersion: 2,
+            });
+            const client1 = await connectTicketedYjsClient(port, testCase.artifactId, t1.Ticket);
+
+            // 2. Server writes version save (overwrites meta.versionNumber twice!) AND two comment signals on the same thread!
+            room!.DirtyVersion = true;
+            await server.CompactRoomToArtifactVersion(testCase.artifactId, ownerUser, { Provider: db.provider });
+            room!.Doc.transact(() => { room!.Doc.getMap('meta').set('versionNumber', 99); }, 'version-meta');
+            server.PublishCommentInvalidationSignal(testCase.artifactId, 'thread-icf-reconnect', 'rev-1', db.provider, ownerUser);
+            server.PublishCommentInvalidationSignal(testCase.artifactId, 'thread-icf-reconnect', 'rev-2', db.provider, ownerUser);
+
+            // Wait until client receives the overwritten meta & comment tombstones
+            await vi.waitFor(() => {
+                expect(client1.doc.getMap('meta').get('versionNumber')).toBe(99);
+                expect(client1.doc.getMap<string>('comments').get('thread-icf-reconnect')).toBe('rev-2');
+            });
+            await client1.close();
+
+            // 3. Reconnect A (no-op SyncStep2 echoing all meta + comments tombstones) -> MUST NOT reject!
+            const t2 = server.IssueTicket({
+                ArtifactID: testCase.artifactId,
+                User: ownerUser,
+                Provider: db.provider,
+                RoomKind: testCase.kind,
+                Capabilities: BuildRoomCapabilities(testCase.kind, { ClientProtocolVersion: 2, HasWorkflowVisuals: testCase.kind === 'workflow' }),
+                ClientProtocolVersion: 2,
+            });
+            const reconnectNoop = await connectTicketedYjsClient(port, testCase.artifactId, t2.Ticket, client1.doc);
+            await new Promise((r) => setTimeout(r, 40));
+            const rejectedNoop = reconnectNoop.controlFrames.filter((f) => f.action === 'readonly-rejected');
+            expect(
+                rejectedNoop,
+                `Room kind '${testCase.kind}' no-op reconnect must not emit readonly-rejected: ${JSON.stringify(rejectedNoop)}`
+            ).toHaveLength(0);
+            await reconnectNoop.close();
+
+            // 4. Reconnect B (offline edit + echoed tombstones in SyncStep2) -> MUST accept & converge!
+            testCase.applyOfflineEdit(client1.doc);
+            const t3 = server.IssueTicket({
+                ArtifactID: testCase.artifactId,
+                User: ownerUser,
+                Provider: db.provider,
+                RoomKind: testCase.kind,
+                Capabilities: BuildRoomCapabilities(testCase.kind, { ClientProtocolVersion: 2, HasWorkflowVisuals: testCase.kind === 'workflow' }),
+                ClientProtocolVersion: 2,
+            });
+            const reconnectWithEdit = await connectTicketedYjsClient(port, testCase.artifactId, t3.Ticket, client1.doc);
+            await vi.waitFor(() => {
+                testCase.verifyOfflineEditOnServer(room!.Doc);
+            });
+            expect(
+                reconnectWithEdit.controlFrames.filter((f) => f.action === 'readonly-rejected'),
+                `Room kind '${testCase.kind}' offline-edit reconnect must not emit readonly-rejected`
+            ).toHaveLength(0);
+            await reconnectWithEdit.close();
+            client1.doc.destroy();
+        }
+    });
+
+    it('downgrades old-client WebSocket connections to read-only on Workflow drafts with visual roots while allowing v2 clients to edit (F-6)', async () => {
+        httpServer = createServer();
+        httpServer.on('upgrade', (req, socket, head) => {
+            server.TryHandleUpgrade(req, socket, head);
+        });
+        await new Promise<void>((resolve) => httpServer!.listen(0, '127.0.0.1', () => resolve()));
+        const port = (httpServer.address() as AddressInfo).port;
+
+        const wfId = 'bb060000-0000-4000-8000-000000000006';
+        const db = createInMemoryStorage(makeBaseWorkflowJson(true), undefined, null, { artifactId: wfId, artifactType: 'Workflow' });
+        server.SetMetadataProviderOverride(db.provider);
+        const room = await server.GetOrCreateRoom(wfId, ownerUser, db.provider);
+
+        // Old client ticket (ClientProtocolVersion=1, WorkflowVisualsWritable=false)
+        const oldTicket = server.IssueTicket({
+            ArtifactID: wfId,
+            User: ownerUser,
+            Provider: db.provider,
+            RoomKind: 'workflow',
+            Capabilities: BuildRoomCapabilities('workflow', { ClientProtocolVersion: 1, HasWorkflowVisuals: true }),
+            ClientProtocolVersion: 1,
+        });
+        expect(oldTicket.Capabilities?.WorkflowVisualsWritable).toBe(false);
+        const oldClient = await connectTicketedYjsClient(port, wfId, oldTicket.Ticket);
+        oldClient.doc.transact(() => {
+            const agent = oldClient.doc.getMap<WorkflowMapValue>(WORKFLOW_DRAFT_MAP).get('Agent');
+            if (agent instanceof Y.Map) agent.set('Name', 'Old Client Unauthorized Write');
+        }, 'local');
+        await vi.waitFor(() => {
+            expect(oldClient.controlFrames.some((f) => f.action === 'readonly-rejected')).toBe(true);
+        });
+        await oldClient.close();
+        oldClient.doc.destroy();
+
+        // Ticket omitting both ClientProtocolVersion and explicit Capabilities MUST STILL be downgraded at upgrade time!
+        const omittedVersionTicket = server.IssueTicket({
+            ArtifactID: wfId,
+            User: ownerUser,
+            Provider: db.provider,
+            RoomKind: 'workflow',
+        });
+        const omittedClient = await connectTicketedYjsClient(port, wfId, omittedVersionTicket.Ticket);
+        omittedClient.doc.transact(() => {
+            const agent = omittedClient.doc.getMap<WorkflowMapValue>(WORKFLOW_DRAFT_MAP).get('Agent');
+            if (agent instanceof Y.Map) agent.set('Name', 'Legacy Ticket Without Version Write');
+        }, 'local');
+        await vi.waitFor(() => {
+            expect(omittedClient.controlFrames.some((f) => f.action === 'readonly-rejected')).toBe(true);
+        });
+        await omittedClient.close();
+        omittedClient.doc.destroy();
+
+        // Upgraded client ticket (ClientProtocolVersion=2, WorkflowVisualsWritable=true)
+        const newTicket = server.IssueTicket({
+            ArtifactID: wfId,
+            User: ownerUser,
+            Provider: db.provider,
+            RoomKind: 'workflow',
+            Capabilities: BuildRoomCapabilities('workflow', { ClientProtocolVersion: 2, HasWorkflowVisuals: true }),
+            ClientProtocolVersion: 2,
+        });
+        expect(newTicket.Capabilities?.WorkflowVisualsWritable).toBe(true);
+        const newClient = await connectTicketedYjsClient(port, wfId, newTicket.Ticket);
+        newClient.doc.transact(() => {
+            const agent = newClient.doc.getMap<WorkflowMapValue>(WORKFLOW_DRAFT_MAP).get('Agent');
+            if (agent instanceof Y.Map) agent.set('Name', 'Upgraded Protocol 2 Client Write');
+        }, 'local');
+        await vi.waitFor(() => {
+            const agent = room!.Doc.getMap<WorkflowMapValue>(WORKFLOW_DRAFT_MAP).get('Agent');
+            expect(agent instanceof Y.Map ? agent.get('Name') : '').toBe('Upgraded Protocol 2 Client Write');
+        });
+        expect(newClient.controlFrames.filter((f) => f.action === 'readonly-rejected')).toHaveLength(0);
+        await newClient.close();
+        newClient.doc.destroy();
     });
 });
