@@ -15,6 +15,8 @@ import {
   ERDNode,
   ERDConfig,
   ERDState,
+  ERDExportFormat,
+  ERDExportOutput,
   ERDNodeClickEvent,
   ERDNodeDoubleClickEvent,
   ERDZoomEvent
@@ -380,6 +382,11 @@ export class MJEntityERDComponent extends BaseAngularComponent implements OnChan
     return this.ReadOnly;
   }
 
+  /**
+   * Optional per-entity map of denied field names omitted for FLS-restricted viewers.
+   */
+  @Input() DeniedFieldsByEntityId?: ReadonlyMap<string, ReadonlySet<string>>;
+
   // ============================================================================
   // OUTPUTS
   // ============================================================================
@@ -513,10 +520,16 @@ export class MJEntityERDComponent extends BaseAngularComponent implements OnChan
     // Rebuild ERD data when entities or relationship options change
     if (
       changes['entities'] ||
+      changes['Entities'] ||
       changes['allEntities'] ||
+      changes['AllEntities'] ||
       changes['depth'] ||
+      changes['Depth'] ||
       changes['includeIncoming'] ||
-      changes['includeOutgoing']
+      changes['IncludeIncoming'] ||
+      changes['includeOutgoing'] ||
+      changes['IncludeOutgoing'] ||
+      changes['DeniedFieldsByEntityId']
     ) {
       this.buildERDData();
     }
@@ -539,7 +552,8 @@ export class MJEntityERDComponent extends BaseAngularComponent implements OnChan
       allEntities,
       includeIncoming: this.IncludeIncoming,
       includeOutgoing: this.IncludeOutgoing,
-      depth: this.Depth
+      depth: this.Depth,
+      deniedFieldsByEntityId: this.DeniedFieldsByEntityId,
     });
 
     // Note: Links are derived automatically by the ERD diagram component
@@ -728,6 +742,15 @@ export class MJEntityERDComponent extends BaseAngularComponent implements OnChan
   /** @deprecated Use {@link ExportAsSVG}. */
   public exportAsSVG(): string {
     return this.ExportAsSVG();
+  }
+
+  /**
+   * Export the authorized visible ERD in any supported diagram-core format
+   * (`.vsdx`, `.drawio`, Mermaid `erDiagram`, standalone SVG, PNG, or JSON).
+   */
+  public async ExportDiagram(format: ERDExportFormat): Promise<ERDExportOutput | null> {
+    if (!this.ErdDiagram) return null;
+    return this.ErdDiagram.ExportDiagram(format);
   }
 
   /**

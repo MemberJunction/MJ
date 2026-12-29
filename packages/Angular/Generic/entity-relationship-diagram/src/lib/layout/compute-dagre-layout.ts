@@ -21,27 +21,8 @@
 
 import dagre from '@dagrejs/dagre';
 import type { ERDNode, ERDField } from '../interfaces/erd-types';
-import type { ErdLayout, ErdLayoutOptions, LaidOutNode, LaidOutEdge } from './compute-erd-layout';
-
-// Mirrors the private helper in compute-erd-layout.ts — kept in sync so
-// both layouts produce identical card dimensions for the same input.
-function fieldsForNode(
-    node: ERDNode,
-    expanded: boolean,
-    showAll: boolean,
-    headerH: number,
-    fieldH: number,
-    moreH: number,
-): { visibleFields: ERDField[]; height: number } {
-    const visibleFields = expanded || showAll
-        ? node.fields
-        : node.fields.filter(f => f.isPrimaryKey || !!f.relatedNodeId);
-
-    const hasMore = !expanded && !showAll && node.fields.length > visibleFields.length;
-    const rowCount = Math.max(visibleFields.length, 1);
-    const height = headerH + rowCount * fieldH + 8 + (hasMore ? moreH : 4);
-    return { visibleFields, height };
-}
+import type { ErdLayout, ErdLayoutOptions, LaidOutNode } from './compute-erd-layout';
+import { MeasureErdCardFields, RouteErdLayoutWithDiagramCore } from './diagram-erd';
 
 export interface DagreLayoutOptions extends ErdLayoutOptions {
     /** Direction of the hierarchy. Default 'LR' (left-to-right). */
@@ -68,12 +49,21 @@ export function ComputeDagreLayout(nodes: ERDNode[], options: DagreLayoutOptions
     const expandedIds = options.expandedNodeIds ?? new Set<string>();
     const showAll = options.showAllFields ?? false;
 
-    // Step 1: measure cards.
-    type Measured = { node: ERDNode; visibleFields: ERDField[]; height: number };
+    // Step 1: measure cards using shared authorized field sizing.
+    type Measured = { node: ERDNode; authorizedFields: ERDField[]; visibleFields: ERDField[]; hasMore: boolean; height: number };
     const measured: Measured[] = nodes.map(n => {
         const expanded = expandedIds.has(n.id) || showAll;
-        const { visibleFields, height } = fieldsForNode(n, expanded, showAll, headerH, fieldH, moreH);
-        return { node: n, visibleFields, height };
+        const denied = options.DeniedFieldsByEntityId?.get(n.id);
+        const { AuthorizedFields, VisibleFields, HasMore, Height } = MeasureErdCardFields(
+            n,
+            expanded,
+            showAll,
+            headerH,
+            fieldH,
+            moreH,
+            denied,
+        );
+        return { node: n, authorizedFields: AuthorizedFields, visibleFields: VisibleFields, hasMore: HasMore, height: Height };
     });
 
     // Step 2: build dagre graph.
@@ -87,7 +77,7 @@ export function ComputeDagreLayout(nodes: ERDNode[], options: DagreLayoutOptions
 
     const visibleIds = new Set(measured.map(m => m.node.id));
     for (const m of measured) {
-        for (const f of m.node.fields) {
+        for (const f of m.authorizedFields) {
             if (!f.relatedNodeId || !visibleIds.has(f.relatedNodeId)) continue;
             // Dagre doesn't love self-loops for ranking; skip — they're still
             // rendered via the edge router below.
@@ -103,121 +93,42 @@ export function ComputeDagreLayout(nodes: ERDNode[], options: DagreLayoutOptions
         const { x: cx, y: cy } = g.node(m.node.id);
         return {
             ...m.node,
+            fields: m.authorizedFields,
             x: cx - nodeW / 2,
             y: cy - m.height / 2,
             width: nodeW,
             height: m.height,
             visibleFields: m.visibleFields,
-            hasMore: !showAll && !expandedIds.has(m.node.id) && m.node.fields.length > m.visibleFields.length,
+            hasMore: m.hasMore,
         };
     });
 
-    // Step 4: build edges using the same orthogonal router schema-grid uses.
-    const edges = buildEdges(laidOutNodes, headerH, fieldH);
+    // Step 4: build obstacle-avoiding orthogonal FK edges via @memberjunction/diagram-core.
+    const routed = RouteErdLayoutWithDiagramCore(laidOutNodes, [], {
+        HeaderHeight: headerH,
+        FieldHeight: fieldH,
+        MoreToggleHeight: moreH,
+        RouteCache: options.RouteCache,
+        DeniedFieldsByEntityId: options.DeniedFieldsByEntityId,
+        CrowsFoot: options.CrowsFoot ?? true,
+        Direction: rankDir === 'TB' || rankDir === 'BT' ? 'vertical' : 'horizontal',
+    });
 
     // Canvas size = graph bounds (dagre already accounted for margin).
     const { width: totalWidth, height: totalHeight } = g.graph() as unknown as { width: number; height: number };
 
     return {
         nodes: laidOutNodes,
-        edges,
+        edges: routed.Edges,
         bands: [],
         totalWidth: totalWidth || 0,
         totalHeight: totalHeight || 0,
+        routeDiagnostics: routed.Diagnostics,
+        diagramDocument: routed.Document,
     };
 }
 
 /** @deprecated Use {@link ComputeDagreLayout}. */
 export function computeDagreLayout(nodes: ERDNode[], options: DagreLayoutOptions = {}): ErdLayout {
     return ComputeDagreLayout(nodes, options);
-}
-
-// ──────────────────────────────────────────────────────────────────────────
-// Edge routing — same 3/5-segment router as the schema-grid layout.  Kept
-// as a local copy to avoid coupling the two files; the output shape of
-// `LaidOutEdge` is the public contract.
-// ──────────────────────────────────────────────────────────────────────────
-
-function buildEdges(nodes: LaidOutNode[], headerH: number, fieldH: number): LaidOutEdge[] {
-    const byId = new Map<string, LaidOutNode>();
-    for (const n of nodes) byId.set(n.id, n);
-
-    const edges: LaidOutEdge[] = [];
-
-    for (const src of nodes) {
-        for (const f of src.fields) {
-            if (!f.relatedNodeId) continue;
-            const tgt = byId.get(f.relatedNodeId);
-            if (!tgt) continue;
-
-            const fieldIdx = src.visibleFields.findIndex(vf => vf.name === f.name);
-            const sourceY = fieldIdx >= 0
-                ? src.y + headerH + fieldIdx * fieldH + fieldH / 2
-                : src.y + src.height / 2;
-
-            edges.push(routeEdge({
-                id: `${src.id}--${f.name}--${tgt.id}`,
-                sourceId: src.id,
-                targetId: tgt.id,
-                sourceY,
-                sourceField: f,
-                src,
-                tgt,
-            }));
-        }
-    }
-
-    return edges;
-}
-
-interface RouteInput {
-    id: string;
-    sourceId: string;
-    targetId: string;
-    sourceY: number;
-    sourceField: ERDField;
-    src: LaidOutNode;
-    tgt: LaidOutNode;
-}
-
-function routeEdge(r: RouteInput): LaidOutEdge {
-    const { src, tgt, sourceY } = r;
-    const selfReference = src.id === tgt.id;
-
-    if (selfReference) {
-        const loopR = 18;
-        const sx = src.x + src.width;
-        const points: Array<[number, number]> = [
-            [sx, sourceY],
-            [sx + loopR, sourceY],
-            [sx + loopR, src.y - 10],
-            [src.x + src.width / 2, src.y - 10],
-            [src.x + src.width / 2, src.y],
-        ];
-        return {
-            id: r.id, sourceId: r.sourceId, targetId: r.targetId,
-            sourceY, sourceField: r.sourceField, points,
-            selfReference: true, goingRight: true,
-        };
-    }
-
-    const sCenterX = src.x + src.width / 2;
-    const tCenterX = tgt.x + tgt.width / 2;
-    const goingRight = tCenterX >= sCenterX;
-    const sx = goingRight ? src.x + src.width : src.x;
-    const tx = goingRight ? tgt.x : tgt.x + tgt.width;
-    const ty = tgt.y + 18;
-    const midX = goingRight
-        ? sx + Math.max(24, (tx - sx) / 2)
-        : sx - Math.max(24, (sx - tx) / 2);
-
-    const points: Array<[number, number]> = [
-        [sx, sourceY], [midX, sourceY], [midX, ty], [tx, ty],
-    ];
-
-    return {
-        id: r.id, sourceId: r.sourceId, targetId: r.targetId,
-        sourceY, sourceField: r.sourceField, points,
-        selfReference: false, goingRight,
-    };
 }

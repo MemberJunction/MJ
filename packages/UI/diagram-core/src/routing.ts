@@ -10,13 +10,26 @@
  *   and incremental `DiagramRouteCache` with AABB spatial invalidation.
  */
 import { CanonicalDiagramKey, DiagramIdMap, DiagramIdSet } from './ids.js';
+import {
+    DEFAULT_OBSTACLE_GRID_CELL_PX,
+    DiagramObstacleSpatialIndex,
+    OrthogonalSegmentHitsBox,
+    type DiagramIndexedObstacle,
+    type DiagramObstacleCorridorResult,
+    type DiagramObstacleKind,
+    type DiagramObstacleSpatialIndexOptions,
+    type DiagramSpatialObstacleInput,
+} from './route-obstacles.js';
 import { RoutingMinHeap } from './routing-heap.js';
 import type {
     DiagramBounds,
+    DiagramCardinality,
     DiagramDocument,
     DiagramEdge,
     DiagramEdgeRouting,
+    DiagramGroup,
     DiagramLayoutDirection,
+    DiagramMarkerKind,
     DiagramNode,
     DiagramPoint,
     DiagramPort,
@@ -24,6 +37,17 @@ import type {
     DiagramSide,
     DiagramSize,
 } from './types.js';
+
+export {
+    DEFAULT_OBSTACLE_GRID_CELL_PX,
+    DiagramObstacleSpatialIndex,
+    OrthogonalSegmentHitsBox,
+    type DiagramIndexedObstacle,
+    type DiagramObstacleCorridorResult,
+    type DiagramObstacleKind,
+    type DiagramObstacleSpatialIndexOptions,
+    type DiagramSpatialObstacleInput,
+};
 
 /** Non-automatic cardinal attachment side on a node rectangle. */
 export type DiagramConcreteSide = Exclude<DiagramSide, 'auto'>;
@@ -50,9 +74,11 @@ export interface DiagramConnectionValidationResult {
     TargetPort?: DiagramPort;
 }
 
-/** Bounding rectangle of an obstacle node passed to the edge router. */
+/** Bounding rectangle of an obstacle node or header passed to the edge router. */
 export interface DiagramObstacleRect extends DiagramRect {
     ID: string;
+    /** Optional obstacle kind: `'header'` rects (e.g. SQL schema headers) are never treated as endpoints. */
+    Kind?: DiagramObstacleKind;
 }
 
 /** Label positioning strategy relative to its connector path. */
@@ -65,6 +91,14 @@ export interface DiagramRouteRequest {
     Target: DiagramPoint;
     TargetSide: DiagramSide;
     Obstacles: readonly DiagramObstacleRect[];
+    /** Optional prebuilt per-page spatial grid index reused across batch edges for O(local) corridor queries. */
+    ObstacleIndex?: DiagramObstacleSpatialIndex;
+    /** Optional non-endpoint header exclusion rects (e.g. SQL schema headers) that routes must never cross. */
+    HeaderObstacles?: readonly DiagramObstacleRect[];
+    /** Optional explicit row Y coordinates pinned into the Hanan visibility grid (e.g. ERD field rows). */
+    PinnedRowYs?: readonly number[];
+    /** Optional explicit column/gutter X coordinates pinned into the Hanan visibility grid. */
+    PinnedXs?: readonly number[];
     Routing?: DiagramEdgeRouting;
     Radius?: number;
     Offset?: number;
@@ -87,6 +121,18 @@ export interface DiagramRouteRequest {
     SourceObstacleID?: string;
     /** Optional canonical obstacle ID of the target node card (avoids proximity mis-identification). */
     TargetObstacleID?: string;
+    /** Optional terminal start marker preserved for stub clearance and renderer consumption. */
+    StartMarker?: DiagramMarkerKind;
+    /** Optional terminal end marker preserved for stub clearance and renderer consumption. */
+    EndMarker?: DiagramMarkerKind;
+    /** Optional source endpoint ER cardinality preserved on the routed result. */
+    SourceCardinality?: DiagramCardinality;
+    /** Optional target endpoint ER cardinality preserved on the routed result. */
+    TargetCardinality?: DiagramCardinality;
+    /** Zero-based index among parallel edges sharing the same node pair (used for lane separation). */
+    ParallelIndex?: number;
+    /** Total count of parallel edges sharing the same node pair. */
+    ParallelCount?: number;
 }
 
 /** Authoritative routed geometry returned for a single diagram edge. */
@@ -103,6 +149,18 @@ export interface DiagramRouteResult {
     LabelOverlapsObstacle: boolean;
     /** True when geometric clearance around real obstacles was impossible (e.g. overlapping cards). */
     Degraded: boolean;
+    /** True when A* fell back to a perimeter or channel highway candidate (separate from Degraded). */
+    UsedFallback?: boolean;
+    /** True when the initial tight spatial corridor was widened once after obstruction. */
+    CorridorWidened?: boolean;
+    /** Resolved start marker preserved from request metadata. */
+    StartMarker?: DiagramMarkerKind;
+    /** Resolved end marker preserved from request metadata. */
+    EndMarker?: DiagramMarkerKind;
+    /** Resolved source ER cardinality preserved from request metadata. */
+    SourceCardinality?: DiagramCardinality;
+    /** Resolved target ER cardinality preserved from request metadata. */
+    TargetCardinality?: DiagramCardinality;
     /** Axis-aligned bounding box covering all routed points (used for spatial cache invalidation). */
     Bounds: DiagramBounds;
 }
@@ -156,6 +214,22 @@ const DEFAULT_LABEL_PILL_HEIGHT_PX = 28;
 const DEFAULT_MIN_HALF_LABEL_WIDTH_PX = 24;
 /** Spatial corridor margin (px) around endpoints used to prune irrelevant distant obstacles. */
 const CORRIDOR_PRUNE_MARGIN_PX = 220;
+/** Obstacle count above which adaptive corridor tightening activates on medium-density pages. */
+const DENSE_CORRIDOR_THRESHOLD_MEDIUM = 60; // Preserves exact 220px corridor on small/medium diagrams.
+/** Obstacle count above which aggressive corridor tightening activates on dense ERD pages (e.g. 1,000 tables). */
+const DENSE_CORRIDOR_THRESHOLD_HIGH = 250; // Keeps Hanan axes focused on local gutters at 1,000-table scale.
+/** Initial tightened corridor margin (px) for medium-density pages (61..250 obstacles). */
+const DENSE_CORRIDOR_MARGIN_MEDIUM_PX = 140; // Captures adjacent card gutters without distant column noise.
+/** Initial tightened corridor margin (px) for high-density pages (>250 obstacles). */
+const DENSE_CORRIDOR_MARGIN_TIGHT_PX = 84; // Tight local gutter band before single widening retry.
+/** Corridor widening multiplier applied once when the tight corridor is blocked. */
+const CORRIDOR_WIDEN_MULTIPLIER = 2.5; // Single widening pass before full-index highway fallback (§5.5).
+/** Minimum terminal stub length (px) reserved for crow's-foot / ER cardinality markers when space allows. */
+const MIN_CARDINALITY_STUB_PX = 18; // Clears 14-16px crow's-foot / one-or-many marker glyphs before first elbow.
+/** Lane separation increment (px) for parallel edges sharing the same node pair. */
+const PARALLEL_LANE_STEP_PX = 6; // Visually separates parallel FK lines within shared inter-column gutters.
+/** Default group/schema header band height (px) when building obstructing header rects. */
+const DEFAULT_GROUP_HEADER_OBSTACLE_HEIGHT_PX = 36; // Matches SQL schema band header height in ERD & scene.ts.
 /** Minimum Bézier control handle length (px) so short curved connectors remain smooth. */
 const MIN_CURVE_HANDLE_PX = 36;
 /** Maximum Bézier control handle length (px) capping curvature on very long edges. */
@@ -397,6 +471,7 @@ function isEndpointObstacle(
     sourceObstacleID?: string,
     targetObstacleID?: string,
 ): boolean {
+    if (rect.Kind === 'header') return false;
     if (sourceObstacleID !== undefined || targetObstacleID !== undefined) {
         const key = CanonicalDiagramKey(rect.ID);
         if (sourceObstacleID !== undefined && key === CanonicalDiagramKey(sourceObstacleID)) return true;
@@ -408,6 +483,46 @@ function isEndpointObstacle(
         pointOnOutgoingBorder(source, srcSide, rect, ENDPOINT_TOLERANCE_PX) ||
         pointOnOutgoingBorder(target, tgtSide, rect, ENDPOINT_TOLERANCE_PX)
     );
+}
+
+function isCardinalityMarker(marker: DiagramMarkerKind | undefined, cardinality: DiagramCardinality | undefined): boolean {
+    if (cardinality) return true;
+    return (
+        marker === 'crow-foot' ||
+        marker === 'zero-or-one' ||
+        marker === 'one' ||
+        marker === 'zero-or-many' ||
+        marker === 'one-or-many'
+    );
+}
+
+function buildEffectiveObstacleIndex(request: DiagramRouteRequest): DiagramObstacleSpatialIndex {
+    const hasHeaders = Boolean(request.HeaderObstacles && request.HeaderObstacles.length > 0);
+    if (request.ObstacleIndex && !hasHeaders) {
+        return request.ObstacleIndex;
+    }
+    const combined: DiagramSpatialObstacleInput[] = [];
+    if (request.ObstacleIndex) {
+        for (const item of request.ObstacleIndex.GetAll()) {
+            combined.push({ ID: item.ID, Kind: item.Kind, ...item.Rect });
+        }
+    } else {
+        for (const obs of request.Obstacles) {
+            combined.push(obs);
+        }
+    }
+    if (request.HeaderObstacles) {
+        for (const hdr of request.HeaderObstacles) {
+            combined.push({ ...hdr, Kind: 'header' });
+        }
+    }
+    return new DiagramObstacleSpatialIndex(combined);
+}
+
+function computeAdaptiveCorridorMargin(obstacleCount: number): number {
+    if (obstacleCount > DENSE_CORRIDOR_THRESHOLD_HIGH) return DENSE_CORRIDOR_MARGIN_TIGHT_PX;
+    if (obstacleCount > DENSE_CORRIDOR_THRESHOLD_MEDIUM) return DENSE_CORRIDOR_MARGIN_MEDIUM_PX;
+    return CORRIDOR_PRUNE_MARGIN_PX;
 }
 
 function computeFacingGap(
@@ -432,15 +547,25 @@ function shortenStubForRealObstacles(
     port: DiagramPoint,
     side: ConcreteSide,
     initialOffset: number,
-    obstacles: readonly DiagramObstacleRect[],
+    index: DiagramObstacleSpatialIndex,
     ownObstacleID?: string,
 ): number {
     let offset = initialOffset;
     const ownKey = ownObstacleID ? CanonicalDiagramKey(ownObstacleID) : null;
-    for (const rect of obstacles) {
-        if (rect.Width <= 0 || rect.Height <= 0) continue;
-        if (ownKey && rect.ID && CanonicalDiagramKey(rect.ID) === ownKey) continue;
-        if (!ownKey && pointOnOutgoingBorder(port, side, rect, ENDPOINT_TOLERANCE_PX)) continue;
+    const probeEnd = stepOut(port, side, initialOffset + REAL_OBSTACLE_STUB_GAP_PX + 2);
+    const probeBox: DiagramInflatedBox = {
+        Left: Math.min(port.X, probeEnd.X) - 2,
+        Right: Math.max(port.X, probeEnd.X) + 2,
+        Top: Math.min(port.Y, probeEnd.Y) - 2,
+        Bottom: Math.max(port.Y, probeEnd.Y) + 2,
+    };
+    const nearby = index.QueryRect(probeBox);
+    for (const item of nearby) {
+        const rect = item.Rect;
+        if (item.Kind !== 'header') {
+            if (ownKey && item.CanonicalKey === ownKey) continue;
+            if (!ownKey && pointOnOutgoingBorder(port, side, rect, ENDPOINT_TOLERANCE_PX)) continue;
+        }
         const gap = forwardGapToRect(port, side, rect);
         if (gap !== null && gap < offset + REAL_OBSTACLE_STUB_GAP_PX) {
             const safeGap = gap <= REAL_OBSTACLE_STUB_GAP_PX ? 0 : Math.min(gap - REAL_OBSTACLE_STUB_GAP_PX, gap * 0.5);
@@ -468,8 +593,8 @@ function forwardGapToRect(port: DiagramPoint, side: ConcreteSide, rect: DiagramR
     return null;
 }
 
-function prepareObstacles(
-    obstacles: readonly DiagramObstacleRect[],
+function prepareIndexedObstacles(
+    items: readonly DiagramIndexedObstacle[],
     source: DiagramPoint,
     target: DiagramPoint,
     srcSide: ConcreteSide,
@@ -480,48 +605,19 @@ function prepareObstacles(
     minEndpointOffset: number,
     sourceObstacleID?: string,
     targetObstacleID?: string,
-    waypoints?: readonly DiagramPoint[],
-    skipPruning: boolean = false,
-): { Prepared: PreparedObstacle[]; PrunedAny: boolean } {
+): PreparedObstacle[] {
     const endpointClearance = Math.min(clearance, Math.max(0, minEndpointOffset - 1));
-    let corridorMinX = Math.min(source.X, target.X, s1.X, t1.X);
-    let corridorMaxX = Math.max(source.X, target.X, s1.X, t1.X);
-    let corridorMinY = Math.min(source.Y, target.Y, s1.Y, t1.Y);
-    let corridorMaxY = Math.max(source.Y, target.Y, s1.Y, t1.Y);
-    for (const wp of waypoints ?? []) {
-        corridorMinX = Math.min(corridorMinX, wp.X);
-        corridorMaxX = Math.max(corridorMaxX, wp.X);
-        corridorMinY = Math.min(corridorMinY, wp.Y);
-        corridorMaxY = Math.max(corridorMaxY, wp.Y);
-    }
-    corridorMinX -= CORRIDOR_PRUNE_MARGIN_PX;
-    corridorMaxX += CORRIDOR_PRUNE_MARGIN_PX;
-    corridorMinY -= CORRIDOR_PRUNE_MARGIN_PX;
-    corridorMaxY += CORRIDOR_PRUNE_MARGIN_PX;
-
     const prepared: PreparedObstacle[] = [];
-    let prunedAny = false;
-    for (const rect of obstacles) {
-        if (rect.Width <= 0 || rect.Height <= 0) continue;
-        const isEndpoint = isEndpointObstacle(rect, source, target, srcSide, tgtSide, sourceObstacleID, targetObstacleID);
-        if (
-            !skipPruning &&
-            !isEndpoint &&
-            (rect.X + rect.Width < corridorMinX ||
-                rect.X > corridorMaxX ||
-                rect.Y + rect.Height < corridorMinY ||
-                rect.Y > corridorMaxY)
-        ) {
-            prunedAny = true;
-            continue;
-        }
-        const real = rectToBox(rect, 0);
-        let inflated = rectToBox(rect, isEndpoint ? endpointClearance : clearance);
+    for (const item of items) {
+        const obsRect: DiagramObstacleRect = { ID: item.ID, Kind: item.Kind, ...item.Rect };
+        const isEndpoint = isEndpointObstacle(obsRect, source, target, srcSide, tgtSide, sourceObstacleID, targetObstacleID);
+        const real = item.Box;
+        let inflated = rectToBox(item.Rect, isEndpoint ? endpointClearance : clearance);
         inflated = clampMarginAwayFromPoint(inflated, real, s1);
         inflated = clampMarginAwayFromPoint(inflated, real, t1);
         prepared.push({ Real: real, Inflated: inflated, IsEndpoint: isEndpoint });
     }
-    return { Prepared: prepared, PrunedAny: prunedAny };
+    return prepared;
 }
 
 function buildHananAxes(
@@ -530,6 +626,8 @@ function buildHananAxes(
     boxes: readonly DiagramInflatedBox[],
     fanOutBusOffset?: number,
     srcSide?: ConcreteSide,
+    extraPinnedXs?: readonly number[],
+    extraPinnedYs?: readonly number[],
 ): { Xs: number[]; Ys: number[] } {
     const rawXs: number[] = [s1.X, t1.X, (s1.X + t1.X) / 2];
     const rawYs: number[] = [s1.Y, t1.Y, (s1.Y + t1.Y) / 2];
@@ -543,6 +641,18 @@ function buildHananAxes(
         } else {
             rawYs.push(fanOutBusOffset);
             pinnedYs.push(fanOutBusOffset);
+        }
+    }
+    for (const px of extraPinnedXs ?? []) {
+        if (Number.isFinite(px)) {
+            rawXs.push(px);
+            pinnedXs.push(px);
+        }
+    }
+    for (const py of extraPinnedYs ?? []) {
+        if (Number.isFinite(py)) {
+            rawYs.push(py);
+            pinnedYs.push(py);
         }
     }
 
@@ -574,8 +684,10 @@ function searchOrthogonalGrid(
     tgtSide: ConcreteSide,
     boxes: readonly DiagramInflatedBox[],
     fanOutBusOffset?: number,
+    extraPinnedXs?: readonly number[],
+    extraPinnedYs?: readonly number[],
 ): DiagramPoint[] | null {
-    const { Xs: xs, Ys: ys } = buildHananAxes(s1, t1, boxes, fanOutBusOffset, srcSide);
+    const { Xs: xs, Ys: ys } = buildHananAxes(s1, t1, boxes, fanOutBusOffset, srcSide, extraPinnedXs, extraPinnedYs);
     const nx = xs.length;
     const ny = ys.length;
     const startXi = findNearestCoordIndex(xs, s1.X);
@@ -1143,9 +1255,101 @@ function buildCandidates(points: readonly DiagramPoint[]): DiagramPoint[] {
     return candidates;
 }
 
+function collectSelfLoopPins(
+    request: DiagramRouteRequest,
+    index: DiagramObstacleSpatialIndex,
+    clearance: number,
+): { Xs: number[]; Ys: number[] } {
+    if (
+        !request.SourceObstacleID ||
+        !request.TargetObstacleID ||
+        CanonicalDiagramKey(request.SourceObstacleID) !== CanonicalDiagramKey(request.TargetObstacleID)
+    ) {
+        return { Xs: [], Ys: [] };
+    }
+    const card = index.GetByID(request.SourceObstacleID);
+    if (!card) return { Xs: [], Ys: [] };
+    const pad = Math.max(MIN_CLEARANCE_PX, clearance);
+    return {
+        Xs: [card.Box.Left - pad, card.Box.Right + pad],
+        Ys: [card.Box.Top - pad, card.Box.Bottom + pad],
+    };
+}
+
+function findObstacleFreeHighway(
+    index: DiagramObstacleSpatialIndex,
+    src: DiagramPoint,
+    s1: DiagramPoint,
+    t1: DiagramPoint,
+    tgt: DiagramPoint,
+    srcSide: ConcreteSide,
+    tgtSide: ConcreteSide,
+    clearance: number,
+    parallelShift: number,
+): DiagramPoint[] | null {
+    const gb = index.GlobalBounds;
+    const minX = Math.min(s1.X, t1.X);
+    const maxX = Math.max(s1.X, t1.X);
+    const minY = Math.min(s1.Y, t1.Y);
+    const maxY = Math.max(s1.Y, t1.Y);
+
+    const hChannels = index.FindClearHorizontalChannels(minX, maxX, [s1.Y, t1.Y, (s1.Y + t1.Y) / 2], clearance);
+    const vChannels = index.FindClearVerticalChannels(minY, maxY, [s1.X, t1.X, (s1.X + t1.X) / 2], clearance);
+    if (gb) {
+        hChannels.push(gb.Top - OUTER_CORRIDOR_PADDING_PX - parallelShift, gb.Bottom + OUTER_CORRIDOR_PADDING_PX + parallelShift);
+        vChannels.push(gb.Left - OUTER_CORRIDOR_PADDING_PX - parallelShift, gb.Right + OUTER_CORRIDOR_PADDING_PX + parallelShift);
+    }
+
+    const candidates: DiagramPoint[][] = [];
+    // 1. Direct horizontal transit via s1.X -> transitY -> t1.X
+    for (const ty of hChannels) {
+        candidates.push([src, s1, { X: s1.X, Y: ty }, { X: t1.X, Y: ty }, t1, tgt]);
+    }
+    // 2. Direct vertical transit via s1.Y -> transitX -> t1.Y
+    for (const tx of vChannels) {
+        candidates.push([src, s1, { X: tx, Y: s1.Y }, { X: tx, Y: t1.Y }, t1, tgt]);
+    }
+    // 3. Outer wrap via clear vertical gutters around global horizontal perimeter (escapes blocked columns & headers)
+    if (gb) {
+        const srcExitXs = index.FindClearVerticalChannels(gb.Top - OUTER_CORRIDOR_PADDING_PX, gb.Bottom + OUTER_CORRIDOR_PADDING_PX, [s1.X], clearance);
+        const tgtExitXs = index.FindClearVerticalChannels(gb.Top - OUTER_CORRIDOR_PADDING_PX, gb.Bottom + OUTER_CORRIDOR_PADDING_PX, [t1.X], clearance);
+        const topY = gb.Top - OUTER_CORRIDOR_PADDING_PX - parallelShift;
+        const botY = gb.Bottom + OUTER_CORRIDOR_PADDING_PX + parallelShift;
+        const exitXs = srcExitXs.slice(0, 2);
+        const entryXs = tgtExitXs.slice(0, 2);
+        for (const ex of exitXs) {
+            for (const nx of entryXs) {
+                for (const py of [topY, botY]) {
+                    candidates.push([src, s1, { X: ex, Y: s1.Y }, { X: ex, Y: py }, { X: nx, Y: py }, { X: nx, Y: t1.Y }, t1, tgt]);
+                }
+            }
+        }
+    }
+
+    let best: DiagramPoint[] | null = null;
+    let bestLen = Number.POSITIVE_INFINITY;
+    const isSrcVert = srcSide === 'top' || srcSide === 'bottom';
+    const isTgtVert = tgtSide === 'top' || tgtSide === 'bottom';
+    void isSrcVert;
+    void isTgtVert;
+
+    for (const raw of candidates) {
+        const simplified = simplifyPolyline(raw);
+        if (index.CountRealCollisions(simplified) === 0) {
+            const len = polylineLength(simplified);
+            if (len < bestLen) {
+                bestLen = len;
+                best = simplified;
+            }
+        }
+    }
+    return best;
+}
+
 /**
- * Computes a Visio/Lucidchart-style obstacle-avoiding orthogonal route with
- * rounded corners, tight-port stub shortening, and collision-free label placement.
+ * Computes an obstacle-avoiding orthogonal route with corridor-indexed A*,
+ * card/header exclusions, row coordinate pinning, terminal marker stub clearance,
+ * rounded elbows, and exact full-index collision verification (§5.5, §6.8).
  */
 export function ComputeOrthogonalRoute(request: DiagramRouteRequest): DiagramRouteResult {
     const radius = request.Radius ?? DEFAULT_ORTHOGONAL_RADIUS;
@@ -1155,38 +1359,45 @@ export function ComputeOrthogonalRoute(request: DiagramRouteRequest): DiagramRou
     const srcSide = resolveSide(request.SourceSide, request.Source, request.Target, true);
     const tgtSide = resolveSide(request.TargetSide, request.Source, request.Target, false);
 
-    let baseOffset = requestedOffset;
+    const index = buildEffectiveObstacleIndex(request);
+    const hasSrcCard = isCardinalityMarker(request.StartMarker, request.SourceCardinality);
+    const hasTgtCard = isCardinalityMarker(request.EndMarker, request.TargetCardinality);
+    const parallelCount = Math.max(1, request.ParallelCount ?? 1);
+    const parallelIdx = Math.max(0, request.ParallelIndex ?? 0);
+    const parallelShift = parallelCount > 1 ? parallelIdx * PARALLEL_LANE_STEP_PX : 0;
+
+    let baseSrcOffset = Math.max(requestedOffset, hasSrcCard ? MIN_CARDINALITY_STUB_PX : 0) + parallelShift;
+    let baseTgtOffset = Math.max(requestedOffset, hasTgtCard ? MIN_CARDINALITY_STUB_PX : 0) + parallelShift;
     const facingGap = computeFacingGap(request.Source, srcSide, request.Target, tgtSide);
-    if (facingGap !== null && facingGap < requestedOffset * 2) {
-        baseOffset = Math.max(0, Math.min(facingGap * 0.45, Math.floor(facingGap / 2) - 1));
+    if (facingGap !== null && facingGap < (baseSrcOffset + baseTgtOffset)) {
+        const clamped = Math.max(0, Math.min(facingGap * 0.45, Math.floor(facingGap / 2) - 1));
+        baseSrcOffset = Math.min(baseSrcOffset, clamped);
+        baseTgtOffset = Math.min(baseTgtOffset, clamped);
     }
 
-    const srcOffset = shortenStubForRealObstacles(
-        request.Source,
-        srcSide,
-        baseOffset,
-        request.Obstacles,
-        request.SourceObstacleID,
-    );
-    const tgtOffset = shortenStubForRealObstacles(
-        request.Target,
-        tgtSide,
-        baseOffset,
-        request.Obstacles,
-        request.TargetObstacleID,
-    );
+    const srcOffset = shortenStubForRealObstacles(request.Source, srcSide, baseSrcOffset, index, request.SourceObstacleID);
+    const tgtOffset = shortenStubForRealObstacles(request.Target, tgtSide, baseTgtOffset, index, request.TargetObstacleID);
 
     const s1 = stepOut(request.Source, srcSide, srcOffset);
     const t1 = stepOut(request.Target, tgtSide, tgtOffset);
     const minEndpointOffset = Math.min(srcOffset, tgtOffset);
 
-    const allRealBoxes: DiagramInflatedBox[] = [];
-    for (const rect of request.Obstacles) {
-        if (rect.Width > 0 && rect.Height > 0) allRealBoxes.push(rectToBox(rect, 0));
-    }
+    const requiredIDs: string[] = [];
+    if (request.SourceObstacleID) requiredIDs.push(request.SourceObstacleID);
+    if (request.TargetObstacleID) requiredIDs.push(request.TargetObstacleID);
+    const stops: DiagramPoint[] = [request.Source, s1, ...(request.Waypoints ?? []), t1, request.Target];
 
-    let prepResult = prepareObstacles(
-        request.Obstacles,
+    const selfPins = collectSelfLoopPins(request, index, clearance);
+    const clearYs = index.FindClearHorizontalChannels(Math.min(s1.X, t1.X), Math.max(s1.X, t1.X), [s1.Y, t1.Y], clearance);
+    const clearXs = index.FindClearVerticalChannels(Math.min(s1.Y, t1.Y), Math.max(s1.Y, t1.Y), [s1.X, t1.X], clearance);
+    const pinnedXs = [...(request.PinnedXs ?? []), ...selfPins.Xs, ...clearXs];
+    const pinnedYs = [...(request.PinnedRowYs ?? []), ...selfPins.Ys, ...clearYs];
+
+    // Stage 1: Indexed adaptive corridor query + A*
+    const tightMargin = computeAdaptiveCorridorMargin(index.Count);
+    let corridor = index.QuerySegmentCorridor(stops, tightMargin, requiredIDs);
+    let prepared = prepareIndexedObstacles(
+        corridor.Obstacles,
         request.Source,
         request.Target,
         srcSide,
@@ -1197,17 +1408,28 @@ export function ComputeOrthogonalRoute(request: DiagramRouteRequest): DiagramRou
         minEndpointOffset,
         request.SourceObstacleID,
         request.TargetObstacleID,
-        request.Waypoints,
-        false,
     );
-    let inflatedBoxes = prepResult.Prepared.map((p) => p.Inflated);
-    let rawPoints = routeThroughWaypointsOrGrid(request, s1, t1, srcSide, tgtSide, prepResult.Prepared);
-    let points = simplifyPolyline(rawPoints, request.Waypoints);
+    let routedAttempt = routeThroughWaypointsOrGrid(request, s1, t1, srcSide, tgtSide, prepared, pinnedXs, pinnedYs);
+    let points = simplifyPolyline(routedAttempt.Points, request.Waypoints);
+    let usedFallback = routedAttempt.UsedFallback;
+    let corridorWidened = false;
 
-    // Validate against ALL unpruned real obstacles; retry with full obstacle set if a distant obstacle was hit.
-    if (prepResult.PrunedAny && countRealObstacleCollisions(points, allRealBoxes) > 0) {
-        prepResult = prepareObstacles(
-            request.Obstacles,
+    // Stage 2: Exact full-index real-obstacle verification; widen corridor ONCE if blocked or colliding
+    let collisions = index.CountRealCollisions(points);
+    if (collisions > 0 || usedFallback) {
+        const wideMargin = Math.max(CORRIDOR_PRUNE_MARGIN_PX, Math.round(tightMargin * CORRIDOR_WIDEN_MULTIPLIER));
+        const colliders = collisions > 0 ? index.FindCollidingObstacles(points) : [];
+        const widenStops = [...stops];
+        for (const c of colliders) {
+            widenStops.push({ X: c.Box.Left, Y: c.Box.Top }, { X: c.Box.Right, Y: c.Box.Bottom });
+        }
+        corridor = index.QuerySegmentCorridor(widenStops, wideMargin, requiredIDs);
+        corridorWidened = true;
+        const mergedMap = new Map<number, DiagramIndexedObstacle>();
+        for (const o of corridor.Obstacles) mergedMap.set(o.Index, o);
+        for (const c of colliders) mergedMap.set(c.Index, c);
+        const widePrepared = prepareIndexedObstacles(
+            [...mergedMap.values()],
             request.Source,
             request.Target,
             srcSide,
@@ -1218,27 +1440,85 @@ export function ComputeOrthogonalRoute(request: DiagramRouteRequest): DiagramRou
             minEndpointOffset,
             request.SourceObstacleID,
             request.TargetObstacleID,
-            request.Waypoints,
-            true,
         );
-        inflatedBoxes = prepResult.Prepared.map((p) => p.Inflated);
-        rawPoints = routeThroughWaypointsOrGrid(request, s1, t1, srcSide, tgtSide, prepResult.Prepared);
-        points = simplifyPolyline(rawPoints, request.Waypoints);
+        const wideAttempt = routeThroughWaypointsOrGrid(request, s1, t1, srcSide, tgtSide, widePrepared, pinnedXs, pinnedYs);
+        const widePoints = simplifyPolyline(wideAttempt.Points, request.Waypoints);
+        const wideCollisions = index.CountRealCollisions(widePoints);
+        if (wideCollisions < collisions || (wideCollisions === collisions && !wideAttempt.UsedFallback && usedFallback)) {
+            prepared = widePrepared;
+            points = widePoints;
+            collisions = wideCollisions;
+            usedFallback = wideAttempt.UsedFallback;
+        }
     }
 
-    const pathD = BuildRoundedOrthogonalPath(points, radius, allRealBoxes);
+    // Stage 3: Tight-clearance retry & obstacle-free highway fallback (zero unchecked lines!)
+    if (collisions > 0 && (!request.Waypoints || request.Waypoints.length === 0)) {
+        const highway = findObstacleFreeHighway(
+            index,
+            request.Source,
+            s1,
+            t1,
+            request.Target,
+            srcSide,
+            tgtSide,
+            clearance,
+            parallelShift,
+        );
+        if (highway) {
+            points = highway;
+            collisions = 0;
+            usedFallback = true;
+        } else {
+            const tightPrepared = prepareIndexedObstacles(
+                corridor.Obstacles,
+                request.Source,
+                request.Target,
+                srcSide,
+                tgtSide,
+                s1,
+                t1,
+                REAL_OBSTACLE_STUB_GAP_PX,
+                Math.min(minEndpointOffset, REAL_OBSTACLE_STUB_GAP_PX),
+                request.SourceObstacleID,
+                request.TargetObstacleID,
+            );
+            const tightAttempt = routeThroughWaypointsOrGrid(request, s1, t1, srcSide, tgtSide, tightPrepared, pinnedXs, pinnedYs);
+            const tightPoints = simplifyPolyline(tightAttempt.Points, request.Waypoints);
+            const tightCollisions = index.CountRealCollisions(tightPoints);
+            if (tightCollisions < collisions) {
+                prepared = tightPrepared;
+                points = tightPoints;
+                collisions = tightCollisions;
+                usedFallback = tightAttempt.UsedFallback;
+            }
+        }
+    }
+
+    // Query only obstacles touching the final route's bounding box for corner rounding & label avoidance
+    const wireBounds = computePointsBounds(points, undefined, clearance + radius + ROUTE_STROKE_MARKER_MARGIN_PX);
+    const localNearRoute = index.QueryRect({
+        Left: wireBounds.MinX,
+        Right: wireBounds.MaxX,
+        Top: wireBounds.MinY,
+        Bottom: wireBounds.MaxY,
+    });
+    const localRealBoxes = localNearRoute.map((o) => o.Box);
+    const localInflatedBoxes = localNearRoute.map((o) => rectToBox(o.Rect, clearance));
+
+    const pathD = BuildRoundedOrthogonalPath(points, radius, localRealBoxes);
     const label = SelectDiagramLabelAnchor(
         points,
-        inflatedBoxes,
+        localInflatedBoxes,
         request.LabelWidth ?? 0,
         request.LabelHeight ?? DEFAULT_LABEL_PILL_HEIGHT_PX,
         request.OccupiedLabelRects ?? [],
-        allRealBoxes,
+        localRealBoxes,
         request.LabelPlacement,
         request.AboveLineGap,
     );
 
-    const degraded = countRealObstacleCollisions(points, allRealBoxes) > 0;
+    const degraded = collisions > 0;
     return {
         PathD: pathD,
         Points: points,
@@ -1250,6 +1530,12 @@ export function ComputeOrthogonalRoute(request: DiagramRouteRequest): DiagramRou
         LabelRect: label.Rect,
         LabelOverlapsObstacle: label.Overlaps,
         Degraded: degraded,
+        UsedFallback: usedFallback,
+        CorridorWidened: corridorWidened,
+        ...(request.StartMarker !== undefined ? { StartMarker: request.StartMarker } : {}),
+        ...(request.EndMarker !== undefined ? { EndMarker: request.EndMarker } : {}),
+        ...(request.SourceCardinality !== undefined ? { SourceCardinality: request.SourceCardinality } : {}),
+        ...(request.TargetCardinality !== undefined ? { TargetCardinality: request.TargetCardinality } : {}),
         Bounds: computePointsBounds(points, label.Rect),
     };
 }
@@ -1261,11 +1547,14 @@ function routeThroughWaypointsOrGrid(
     srcSide: ConcreteSide,
     tgtSide: ConcreteSide,
     prepared: readonly PreparedObstacle[],
-): DiagramPoint[] {
+    extraPinnedXs?: readonly number[],
+    extraPinnedYs?: readonly number[],
+): { Points: DiagramPoint[]; UsedFallback: boolean } {
     const inflatedBoxes = prepared.map((p) => p.Inflated);
     if (request.Waypoints && request.Waypoints.length > 0) {
         const stops: DiagramPoint[] = [s1, ...request.Waypoints, t1];
         const pts: DiagramPoint[] = [request.Source, s1];
+        let anyFallback = false;
         for (let i = 0; i < stops.length - 1; i++) {
             const legFrom = stops[i]!;
             const legTo = stops[i + 1]!;
@@ -1278,7 +1567,7 @@ function routeThroughWaypointsOrGrid(
                 if (pointStrictlyInsideBox(legTo, adj)) adj = clampMarginAwayFromPoint(adj, obs.Real, legTo);
                 return adj;
             });
-            const legSearched = searchOrthogonalGrid(legFrom, legTo, legSrcSide, legTgtSide, legBoxes);
+            const legSearched = searchOrthogonalGrid(legFrom, legTo, legSrcSide, legTgtSide, legBoxes, undefined, extraPinnedXs, extraPinnedYs);
             if (legSearched && legSearched.length >= 2) {
                 pts.push(...legSearched.slice(1));
                 const last = legSearched[legSearched.length - 1]!;
@@ -1286,6 +1575,7 @@ function routeThroughWaypointsOrGrid(
                     pts.push(legTo);
                 }
             } else {
+                anyFallback = true;
                 const elbowA: DiagramPoint = { X: legTo.X, Y: legFrom.Y };
                 const elbowB: DiagramPoint = { X: legFrom.X, Y: legTo.Y };
                 const pick = countInteriorHits([legFrom, elbowA, legTo], legBoxes) <=
@@ -1296,13 +1586,26 @@ function routeThroughWaypointsOrGrid(
             }
         }
         pts.push(t1, request.Target);
-        return pts;
+        return { Points: pts, UsedFallback: anyFallback };
     }
 
-    const searched = searchOrthogonalGrid(s1, t1, srcSide, tgtSide, inflatedBoxes, request.FanOutBusOffset);
-    return searched
-        ? [request.Source, s1, ...searched, t1, request.Target]
-        : fallbackOrthogonalRoute(request.Source, s1, t1, request.Target, srcSide, tgtSide, inflatedBoxes);
+    const searched = searchOrthogonalGrid(
+        s1,
+        t1,
+        srcSide,
+        tgtSide,
+        inflatedBoxes,
+        request.FanOutBusOffset,
+        extraPinnedXs,
+        extraPinnedYs,
+    );
+    if (searched) {
+        return { Points: [request.Source, s1, ...searched, t1, request.Target], UsedFallback: false };
+    }
+    return {
+        Points: fallbackOrthogonalRoute(request.Source, s1, t1, request.Target, srcSide, tgtSide, inflatedBoxes),
+        UsedFallback: true,
+    };
 }
 
 function selectCurvedLabelAnchor(
@@ -1408,6 +1711,10 @@ export function ComputeCurvedRoute(request: DiagramRouteRequest): DiagramRouteRe
         LabelRect: label.Rect,
         LabelOverlapsObstacle: label.Overlaps,
         Degraded: false,
+        ...(request.StartMarker !== undefined ? { StartMarker: request.StartMarker } : {}),
+        ...(request.EndMarker !== undefined ? { EndMarker: request.EndMarker } : {}),
+        ...(request.SourceCardinality !== undefined ? { SourceCardinality: request.SourceCardinality } : {}),
+        ...(request.TargetCardinality !== undefined ? { TargetCardinality: request.TargetCardinality } : {}),
         Bounds: {
             MinX: minX,
             MinY: minY,
@@ -1449,6 +1756,10 @@ export function ComputeStraightRoute(request: DiagramRouteRequest): DiagramRoute
         LabelRect: label.Rect,
         LabelOverlapsObstacle: label.Overlaps,
         Degraded: false,
+        ...(request.StartMarker !== undefined ? { StartMarker: request.StartMarker } : {}),
+        ...(request.EndMarker !== undefined ? { EndMarker: request.EndMarker } : {}),
+        ...(request.SourceCardinality !== undefined ? { SourceCardinality: request.SourceCardinality } : {}),
+        ...(request.TargetCardinality !== undefined ? { TargetCardinality: request.TargetCardinality } : {}),
         Bounds: computePointsBounds(points, label.Rect),
     };
 }
@@ -1712,6 +2023,33 @@ export interface ComputeDiagramRoutesOptions {
     Cache?: DiagramRouteCache;
     /** Optional omitted-side defaults for hosts whose ports default differently (e.g. Foblex top/bottom). */
     OmittedSideDefaults?: DiagramOmittedSideDefaults;
+    /** Optional explicit header exclusion rectangles (e.g. SQL schema band headers) that routes must avoid. */
+    HeaderObstacles?: readonly DiagramObstacleRect[];
+    /** When true, automatically converts `doc.Groups` header strips into obstructing `'header'` rects. */
+    IncludeGroupHeaderObstacles?: boolean;
+}
+
+/**
+ * Builds obstructing header exclusion rects (`Kind: 'header'`) for each group/schema band.
+ */
+export function BuildGroupHeaderObstacleRects(
+    groups: readonly Pick<DiagramGroup, 'ID' | 'Position' | 'Size' | 'HeaderHeight'>[],
+): DiagramObstacleRect[] {
+    const rects: DiagramObstacleRect[] = [];
+    for (const group of groups) {
+        if (group.Size.Width <= 0 || group.Size.Height <= 0) continue;
+        const headerH = Math.min(group.Size.Height, group.HeaderHeight ?? DEFAULT_GROUP_HEADER_OBSTACLE_HEIGHT_PX);
+        if (headerH <= 0) continue;
+        rects.push({
+            ID: `header:${group.ID}`,
+            Kind: 'header',
+            X: group.Position.X,
+            Y: group.Position.Y,
+            Width: group.Size.Width,
+            Height: headerH,
+        });
+    }
+    return rects;
 }
 
 /**
@@ -1815,23 +2153,42 @@ export function ResolveEdgeEndpointGeometry(
  * so sibling labels do not stack on top of one another.
  */
 export function ComputeDiagramRoutes(
-    doc: Pick<DiagramDocument, 'Nodes' | 'Edges' | 'Direction' | 'DefaultRouting'>,
+    doc: Pick<DiagramDocument, 'Nodes' | 'Edges' | 'Direction' | 'DefaultRouting'> & { Groups?: readonly DiagramGroup[] },
     options?: ComputeDiagramRoutesOptions,
 ): DiagramIdMap<DiagramRouteResult> {
     const routes = new DiagramIdMap<DiagramRouteResult>();
     const cache = options?.Cache;
     const nodeRects = BuildDiagramObstacleRects(doc.Nodes, options?.MeasuredSizes, options?.FallbackNodeSize);
-    const obstacles = ResolveDiagramSolidObstacleRects(doc.Nodes, nodeRects);
+    const cardObstacles = ResolveDiagramSolidObstacleRects(doc.Nodes, nodeRects);
+    const headerObstacles: DiagramObstacleRect[] = [
+        ...(options?.IncludeGroupHeaderObstacles && doc.Groups ? BuildGroupHeaderObstacleRects(doc.Groups) : []),
+        ...(options?.HeaderObstacles ?? []).map((h) => ({ ...h, Kind: 'header' as const })),
+    ];
+    const allObstacles = headerObstacles.length > 0 ? [...cardObstacles, ...headerObstacles] : cardObstacles;
     if (cache) {
-        cache.SetObstacles(obstacles);
+        cache.SetObstacles(allObstacles);
         cache.PruneEdges(new DiagramIdSet(doc.Edges.map((e) => e.ID)));
     }
     if (doc.Edges.length === 0 || doc.Nodes.length === 0) return routes;
 
+    const spatialIndex = cache ? cache.GetObstacleIndex() : new DiagramObstacleSpatialIndex(allObstacles);
     const nodeByID = new DiagramIdMap<DiagramNode>();
     const rectByID = new DiagramIdMap<DiagramObstacleRect>();
     for (const node of doc.Nodes) nodeByID.Set(node.ID, node);
     for (const rect of nodeRects) rectByID.Set(rect.ID, rect);
+
+    // Pre-index parallel edge counts per unordered node pair for deterministic lane disambiguation
+    const pairCounts = new Map<string, number>();
+    const pairSeen = new Map<string, number>();
+    const edgePairKey = (e: DiagramEdge): string => {
+        const a = CanonicalDiagramKey(e.SourceNodeID);
+        const b = CanonicalDiagramKey(e.TargetNodeID);
+        return a <= b ? `${a}|${b}` : `${b}|${a}`;
+    };
+    for (const edge of doc.Edges) {
+        const k = edgePairKey(edge);
+        pairCounts.set(k, (pairCounts.get(k) ?? 0) + 1);
+    }
 
     const flowDir = options?.DefaultDirection ?? doc.Direction ?? 'horizontal';
     const defaultRouting = options?.DefaultRouting ?? doc.DefaultRouting ?? 'orthogonal';
@@ -1866,11 +2223,17 @@ export function ComputeDiagramRoutes(
             edge.StrokeWidth,
         );
 
+        const pairKey = edgePairKey(edge);
+        const pCount = pairCounts.get(pairKey) ?? 1;
+        const pIdx = pairSeen.get(pairKey) ?? 0;
+        pairSeen.set(pairKey, pIdx + 1);
+
         const req: Omit<DiagramRouteRequest, 'Obstacles'> = {
             Source: src.Point,
             SourceSide: src.Side,
             Target: tgt.Point,
             TargetSide: tgt.Side,
+            ObstacleIndex: spatialIndex,
             Routing: edge.Routing ?? defaultRouting,
             Radius: options?.Radius,
             Offset: options?.Offset,
@@ -1883,11 +2246,16 @@ export function ComputeDiagramRoutes(
             Waypoints: edge.Waypoints,
             SourceObstacleID: srcNode.ID,
             TargetObstacleID: tgtNode.ID,
+            StartMarker: edge.StartMarker,
+            EndMarker: edge.EndMarker,
+            SourceCardinality: edge.SourceCardinality,
+            TargetCardinality: edge.TargetCardinality,
+            ...(pCount > 1 ? { ParallelIndex: pIdx, ParallelCount: pCount } : {}),
         };
 
         const routed = cache
             ? cache.GetOrCompute(edge.ID, srcNode.ID, tgtNode.ID, req)
-            : ComputeDiagramEdgeRoute({ ...req, Obstacles: obstacles });
+            : ComputeDiagramEdgeRoute({ ...req, Obstacles: allObstacles });
         routes.Set(edge.ID, routed);
         if (edge.Label) {
             occupiedLabels.push(routed.LabelRect);
@@ -1911,15 +2279,15 @@ interface CachedRouteEntry {
 
 /**
  * Incremental spatial route cache keeping interactive dragging fast on dense graphs.
- * Caches wire geometry independently of sibling label occupancy, stores immutable
- * obstacle coordinate snapshots, uses per-entry clearance margins, and supports
- * pruning deleted edges on every pass.
+ * Maintains a shared `DiagramObstacleSpatialIndex`, caches wire geometry independently
+ * of sibling label occupancy, stores immutable card & header obstacle snapshots, uses
+ * per-entry clearance margins, and supports pruning deleted edges on every pass.
  */
 export class DiagramRouteCache {
     private readonly entries = new DiagramIdMap<CachedRouteEntry>();
     private obstacles: DiagramObstacleRect[] = [];
     private obstacleByID = new DiagramIdMap<DiagramObstacleRect>();
-    private realObstacleBoxes: DiagramInflatedBox[] = [];
+    private spatialIndex = new DiagramObstacleSpatialIndex([]);
 
     public SetObstacles(rects: readonly DiagramObstacleRect[]): void {
         const changedRects: DiagramRect[] = [];
@@ -1930,6 +2298,7 @@ export class DiagramRouteCache {
         for (const rect of rects) {
             const snap: DiagramObstacleRect = {
                 ID: rect.ID,
+                ...(rect.Kind !== undefined ? { Kind: rect.Kind } : {}),
                 X: rect.X,
                 Y: rect.Y,
                 Width: rect.Width,
@@ -1938,7 +2307,14 @@ export class DiagramRouteCache {
             nextCloned.push(snap);
             nextByID.Set(snap.ID, snap);
             const prev = this.obstacleByID.Get(snap.ID);
-            if (!prev || prev.X !== snap.X || prev.Y !== snap.Y || prev.Width !== snap.Width || prev.Height !== snap.Height) {
+            if (
+                !prev ||
+                prev.X !== snap.X ||
+                prev.Y !== snap.Y ||
+                prev.Width !== snap.Width ||
+                prev.Height !== snap.Height ||
+                (prev.Kind ?? 'card') !== (snap.Kind ?? 'card')
+            ) {
                 movedNodeKeys.add(CanonicalDiagramKey(snap.ID));
                 if (prev) changedRects.push(prev);
                 changedRects.push(snap);
@@ -1953,9 +2329,7 @@ export class DiagramRouteCache {
 
         this.obstacles = nextCloned;
         this.obstacleByID = nextByID;
-        this.realObstacleBoxes = nextCloned
-            .filter((r) => r.Width > 0 && r.Height > 0)
-            .map((r) => rectToBox(r, 0));
+        this.spatialIndex = new DiagramObstacleSpatialIndex(nextCloned);
         if (movedNodeKeys.size > 0) {
             this.invalidateAffected(movedNodeKeys, changedRects);
         }
@@ -1963,6 +2337,10 @@ export class DiagramRouteCache {
 
     public GetObstacles(): readonly DiagramObstacleRect[] {
         return this.obstacles;
+    }
+
+    public GetObstacleIndex(): DiagramObstacleSpatialIndex {
+        return this.spatialIndex;
     }
 
     /** Removes cached entries whose edge IDs are no longer in `activeEdgeIDs`. */
@@ -1993,6 +2371,7 @@ export class DiagramRouteCache {
             const fullRequest: DiagramRouteRequest = {
                 ...request,
                 Obstacles: this.obstacles,
+                ObstacleIndex: request.ObstacleIndex ?? this.spatialIndex,
                 SourceObstacleID: request.SourceObstacleID ?? sourceNodeID,
                 TargetObstacleID: request.TargetObstacleID ?? targetNodeID,
                 OccupiedLabelRects: undefined,
@@ -2029,10 +2408,16 @@ export class DiagramRouteCache {
             this.entries.Set(edgeID, entry);
         }
 
-        // Always compute fresh label placement against current label dimensions and occupied sibling labels
-        const inflatedForLabel = this.obstacles
-            .filter((r) => r.Width > 0 && r.Height > 0)
-            .map((r) => rectToBox(r, effectiveClearance));
+        // Query only obstacles touching the route's bounding box for fast local label placement
+        const labelPad = effectiveClearance + Math.max(DEFAULT_MIN_HALF_LABEL_WIDTH_PX, (request.LabelWidth ?? 0) / 2);
+        const localObstacles = this.spatialIndex.QueryRect({
+            Left: entry.WireBounds.MinX - labelPad,
+            Right: entry.WireBounds.MaxX + labelPad,
+            Top: entry.WireBounds.MinY - labelPad,
+            Bottom: entry.WireBounds.MaxY + labelPad,
+        });
+        const localRealBoxes = localObstacles.map((o) => o.Box);
+        const localInflatedBoxes = localObstacles.map((o) => rectToBox(o.Rect, effectiveClearance));
         const label = entry.Routing === 'curved'
             ? selectCurvedLabelAnchor(
                 (t: number): DiagramPoint => {
@@ -2046,7 +2431,7 @@ export class DiagramRouteCache {
                         Y: round2(mt * mt * mt * p0.Y + 3 * mt * mt * t * c1.Y + 3 * mt * t * t * c2.Y + t * t * t * p3.Y),
                     };
                 },
-                this.realObstacleBoxes,
+                localRealBoxes,
                 request.LabelWidth ?? 0,
                 request.LabelHeight ?? DEFAULT_LABEL_PILL_HEIGHT_PX,
                 request.OccupiedLabelRects ?? [],
@@ -2055,11 +2440,11 @@ export class DiagramRouteCache {
             )
             : SelectDiagramLabelAnchor(
                 entry.WireResult.Points,
-                entry.Routing === 'orthogonal' ? inflatedForLabel : this.realObstacleBoxes,
+                entry.Routing === 'orthogonal' ? localInflatedBoxes : localRealBoxes,
                 request.LabelWidth ?? 0,
                 request.LabelHeight ?? DEFAULT_LABEL_PILL_HEIGHT_PX,
                 request.OccupiedLabelRects ?? [],
-                this.realObstacleBoxes,
+                localRealBoxes,
                 request.LabelPlacement,
                 request.AboveLineGap,
             );
@@ -2120,6 +2505,8 @@ export class DiagramRouteCache {
 
 function buildWireFingerprint(request: Omit<DiagramRouteRequest, 'Obstacles'>): string {
     const wp = request.Waypoints?.map((p) => `${round2(p.X)},${round2(p.Y)}`).join(';') ?? '';
+    const pRows = request.PinnedRowYs?.map((y) => round2(y)).join(',') ?? '';
+    const pXs = request.PinnedXs?.map((x) => round2(x)).join(',') ?? '';
     return [
         round2(request.Source.X),
         round2(request.Source.Y),
@@ -2134,6 +2521,14 @@ function buildWireFingerprint(request: Omit<DiagramRouteRequest, 'Obstacles'>): 
         request.FanOutBusOffset ?? '',
         request.SourceObstacleID ? CanonicalDiagramKey(request.SourceObstacleID) : '',
         request.TargetObstacleID ? CanonicalDiagramKey(request.TargetObstacleID) : '',
+        request.StartMarker ?? '',
+        request.EndMarker ?? '',
+        request.SourceCardinality ?? '',
+        request.TargetCardinality ?? '',
+        request.ParallelIndex ?? '',
+        request.ParallelCount ?? '',
+        pRows,
+        pXs,
         wp,
     ].join('|');
 }

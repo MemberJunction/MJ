@@ -13,7 +13,8 @@
     "src/lib/components/mj-entity-erd.component.ts",
     "src/lib/components/mj-entity-erd.component.dom.test.ts",
     "src/lib/components/erd-diagram.component.ts",
-    "src/lib/components/erd-diagram.component.dom.test.ts"
+    "src/lib/components/erd-diagram.component.dom.test.ts",
+    "src/lib/components/erd-diagram.dom.test.ts"
   ],
   "exclude": [
     "node_modules",

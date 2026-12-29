@@ -1,6 +1,46 @@
 import { EntityInfo, EntityFieldInfo } from '@memberjunction/core';
-import { IndexByUUID, UUIDsEqual } from '@memberjunction/global';
+import { IndexByUUID, NormalizeUUID, UUIDsEqual } from '@memberjunction/global';
 import { ERDNode, ERDField, ERDFieldValue, ERDLink } from '../interfaces/erd-types';
+
+/**
+ * Filters a list of ERD fields to only those authorized for the active viewer.
+ * Strips fields with `isAuthorized === false` or names listed in `deniedFieldNames`.
+ */
+export function FilterAuthorizedERDFields(
+  fields: readonly ERDField[],
+  deniedFieldNames?: ReadonlySet<string>,
+): ERDField[] {
+  const deniedLower = deniedFieldNames && deniedFieldNames.size > 0
+    ? new Set(Array.from(deniedFieldNames, (name) => name.trim().toLowerCase()))
+    : null;
+  return fields.filter((field) => {
+    if (field.isAuthorized === false) return false;
+    if (deniedLower && deniedLower.has(field.name.trim().toLowerCase())) return false;
+    return true;
+  });
+}
+
+/**
+ * Projects an array of ERD nodes through an optional per-entity denied-field map,
+ * removing forbidden fields from cards and exports without mutating caller inputs.
+ */
+export function FilterAuthorizedERDNodes(
+  nodes: readonly ERDNode[],
+  deniedFieldsByEntityId?: ReadonlyMap<string, ReadonlySet<string>>,
+): ERDNode[] {
+  const normalizedMap = new Map<string, ReadonlySet<string>>();
+  if (deniedFieldsByEntityId) {
+    for (const [id, set] of deniedFieldsByEntityId.entries()) {
+      normalizedMap.set(NormalizeUUID(id), set);
+    }
+  }
+  return nodes.map((node) => {
+    const denied = normalizedMap.get(NormalizeUUID(node.id));
+    const filteredFields = FilterAuthorizedERDFields(node.fields, denied);
+    if (filteredFields.length === node.fields.length) return node;
+    return { ...node, fields: filteredFields };
+  });
+}
 
 /**
  * Converts MemberJunction EntityFieldInfo to generic ERDField format.
@@ -48,9 +88,15 @@ export function entityFieldToERDField(field: EntityFieldInfo): ERDField {
 }
 
 /**
- * Converts MemberJunction EntityInfo to generic ERDNode format.
+ * Converts MemberJunction EntityInfo to generic ERDNode format, optionally omitting
+ * field names denied to the current viewer by field-level security.
  */
-export function EntityInfoToERDNode(entity: EntityInfo): ERDNode {
+export function EntityInfoToERDNode(
+  entity: EntityInfo,
+  deniedFieldNames?: ReadonlySet<string>,
+): ERDNode {
+  const converted = entity.Fields.map(f => EntityFieldToERDField(f));
+  const authorizedFields = FilterAuthorizedERDFields(converted, deniedFieldNames);
   return {
     id: entity.ID,
     name: entity.Name,
@@ -58,7 +104,7 @@ export function EntityInfoToERDNode(entity: EntityInfo): ERDNode {
     description: entity.Description,
     status: entity.Status,
     baseTable: entity.BaseTable,
-    fields: entity.Fields.map(f => EntityFieldToERDField(f)),
+    fields: authorizedFields,
     customData: {
       // Store original entity for reverse lookup if needed
       originalEntity: entity
@@ -123,6 +169,8 @@ export interface BuildERDDataOptions {
   allEntities?: EntityInfo[];
   /** Relationship depth - how many hops to include. Default: 1 */
   depth?: number;
+  /** Optional map of Entity ID -> denied field names omitted for FLS-restricted viewers. */
+  deniedFieldsByEntityId?: ReadonlyMap<string, ReadonlySet<string>>;
 }
 
 /**
@@ -160,8 +208,25 @@ export function BuildERDDataFromEntities(
     includeIncoming = true,
     includeOutgoing = true,
     allEntities = [],
-    depth = 1
+    depth = 1,
+    deniedFieldsByEntityId,
   } = options;
+
+  const deniedByNormalizedId = new Map<string, ReadonlySet<string>>();
+  if (deniedFieldsByEntityId) {
+    for (const [id, names] of deniedFieldsByEntityId.entries()) {
+      deniedByNormalizedId.set(NormalizeUUID(id), names);
+    }
+  }
+  const isFieldDenied = (entityId: string, fieldName: string): boolean => {
+    const denied = deniedByNormalizedId.get(NormalizeUUID(entityId));
+    if (!denied || denied.size === 0) return false;
+    const target = fieldName.trim().toLowerCase();
+    for (const entry of denied) {
+      if (entry.trim().toLowerCase() === target) return true;
+    }
+    return false;
+  };
 
   // Built once: the outgoing-relationship loops look a related entity up per field, which was a
   // scan of every entity per field.
@@ -175,13 +240,15 @@ export function BuildERDDataFromEntities(
   // Helper to add a node if not already added
   const addNode = (entity: EntityInfo): void => {
     if (!addedNodeIds.has(entity.ID)) {
-      nodes.push(EntityInfoToERDNode(entity));
+      nodes.push(EntityInfoToERDNode(entity, deniedByNormalizedId.get(NormalizeUUID(entity.ID))));
       addedNodeIds.add(entity.ID);
     }
   };
 
   // Helper to add a link if not already added
   const addLink = (link: ERDLink): void => {
+    if (isFieldDenied(link.sourceNodeId, link.sourceField.name)) return;
+    if (link.targetField && isFieldDenied(link.targetNodeId, link.targetField.name)) return;
     const key = `${link.sourceNodeId}->${link.targetNodeId}:${link.sourceField.id}`;
     if (!addedLinkKeys.has(key)) {
       links.push(link);

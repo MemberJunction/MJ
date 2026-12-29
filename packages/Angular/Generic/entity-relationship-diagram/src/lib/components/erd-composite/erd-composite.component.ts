@@ -6,7 +6,7 @@ import { UUIDsEqual } from '@memberjunction/global';
 import { BaseAngularComponent } from '@memberjunction/ng-base-types';
 import { MJEntityERDComponent } from '../mj-entity-erd.component';
 import { EntitySelectedEvent, OpenEntityRecordEvent } from '../mj-entity-erd.component';
-import { ERDConfig, ERDState } from '../../interfaces/erd-types';
+import { ERDConfig, ERDExportFormat, ERDExportOutput, ERDState } from '../../interfaces/erd-types';
 import { EntityFilter } from '../entity-filter-panel/entity-filter-panel.component';
 
 /**
@@ -679,6 +679,15 @@ export class ERDCompositeComponent extends BaseAngularComponent implements OnIni
   /** @deprecated Use {@link RefreshERD}. */
   public refreshERD(): void {
     return this.RefreshERD();
+  }
+
+  /**
+   * Export the authorized visible ERD in any supported diagram-core format
+   * (`.vsdx`, `.drawio`, Mermaid `erDiagram`, standalone SVG, PNG, or JSON).
+   */
+  public async ExportDiagram(format: ERDExportFormat): Promise<ERDExportOutput | null> {
+    if (!this.MjEntityErd) return null;
+    return this.MjEntityErd.ExportDiagram(format);
   }
 
   /**
