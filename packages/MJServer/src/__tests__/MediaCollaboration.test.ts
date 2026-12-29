@@ -663,7 +663,7 @@ describe('ArtifactCollaborationServer native Media rooms', () => {
 
   it('handles Media checkpoint + newer legacy version, reverse Media->legacy restore/save, and Media-typed legacy artifacts cleanly (F-2)', async () => {
     const legacyV1 = buildLegacyVideoJson('ICF legacy v1 brief');
-    const legacyV2 = buildLegacyVideoJson('ICF restored legacy v2 brief');
+    const restoredLegacyContent = buildLegacyVideoJson('ICF restored legacy revision brief');
     const mediaSpec = buildVideoBase();
 
     // 1. Working state holds Media maps, while newer latest DB version holds legacy VideoGenerationSpec 1.0
@@ -672,7 +672,7 @@ describe('ArtifactCollaborationServer native Media rooms', () => {
     const staleMediaB64 = BytesToBase64(Y.encodeStateAsUpdate(staleMediaDoc));
     staleMediaDoc.destroy();
 
-    const env1 = await openRoom('Video Production', legacyV2, staleMediaB64, {
+    const env1 = await openRoom('Video Production', restoredLegacyContent, staleMediaB64, {
       VersionID: 'v2',
       VersionNumber: 2,
       WorkingUpdatedAt: '2026-10-10T09:00:00.000Z',
@@ -680,7 +680,7 @@ describe('ArtifactCollaborationServer native Media rooms', () => {
     });
     expect(env1.room.IsMedia).toBe(false);
     expect(HasStructuredMediaProject(env1.room.Doc)).toBe(false);
-    expect(await server.GetRoomContent(ARTIFACT_ID, CLAIRE)).toBe(legacyV2);
+    expect(await server.GetRoomContent(ARTIFACT_ID, CLAIRE)).toBe(restoredLegacyContent);
     // Plain-text edit in the legacy room is accepted (never blocked by leftover Media maps)
     const plainEdit = buildClientDelta(env1.room, (doc) => {
       const yText = doc.getText('content');
@@ -709,12 +709,12 @@ describe('ArtifactCollaborationServer native Media rooms', () => {
     expect(backToMedia.Success).toBe(true);
     expect(env2.room.IsMedia).toBe(true);
 
-    const agentSaveLegacy = await server.ApplyServerContentMutation(ARTIFACT_ID, legacyV2, CLAIRE, true);
+    const agentSaveLegacy = await server.ApplyServerContentMutation(ARTIFACT_ID, restoredLegacyContent, CLAIRE, true);
     expect(agentSaveLegacy.Success).toBe(true);
     expect(agentSaveLegacy.HadConflict).toBe(false);
     expect(env2.room.IsMedia).toBe(false);
     expect(HasStructuredMediaProject(env2.room.Doc)).toBe(false);
-    expect(await server.GetRoomContent(ARTIFACT_ID, CLAIRE)).toBe(legacyV2);
+    expect(await server.GetRoomContent(ARTIFACT_ID, CLAIRE)).toBe(restoredLegacyContent);
 
     // 3. Artifact typed 'Media' with saved legacy VideoGenerationSpec 1.0 hydrates without throwing
     await server.Shutdown();
