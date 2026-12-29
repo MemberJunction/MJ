@@ -71,23 +71,370 @@ export function HasInboxRichFormattingOrLineBreaks(markdown: string): boolean {
   return RICH_FORMATTING_SIGNAL_RE.test(markdown);
 }
 
+const MAX_EMPTY_WRAPPER_COLLAPSE_PASSES = 3; // bounds nested <div><p><span></span></p></div> cleanup to O(n)
+const EMPTY_WRAPPER_TAG_RE = /<(div|p|span)(?:\s[^<>]*)?>(?:&nbsp;|<br\s*\/?>|\s)*<\/\1>/gi;
+const SINGLE_BR_TAG_RE = /^<br\s*\/?>$/i;
+const SINGLE_IMG_TAG_RE = /<img\b[^<>]*>/gi;
+const TEAMS_HOSTED_IMG_SRC_RE =
+  /\bsrc\s*=\s*(?:"https:\/\/graph\.microsoft\.com\/(?:v1\.0|beta)\/chats\/[^/"\s]+\/messages\/[^/"\s]+\/hostedContents\/[^/"\s?]+\/\$value"|'https:\/\/graph\.microsoft\.com\/(?:v1\.0|beta)\/chats\/[^/'\s]+\/messages\/[^/'\s]+\/hostedContents\/[^/'\s?]+\/\$value')/i;
+const SAFE_INLINE_IMG_SRC_RE =
+  /\bsrc\s*=\s*(?:"(?:data:|blob:)|'(?:data:|blob:)|(?:data:|blob:))/i;
+const INLINE_EVENT_ATTR_RE = /\s+on[a-z]+\s*=\s*(?:"[^"]*"|'[^']*'|[^\s>]+)/gi;
+const META_REFRESH_ATTR_RE = /\bhttp-equiv\s*=\s*["']?refresh["']?/i;
+const TAG_NAME_START_RE = /^([a-z][a-z0-9-]*)/i;
+
+function parseHtmlTagName(rawTag: string): { TagName: string; IsClosing: boolean; IsSelfClosing: boolean } {
+  const trimmed = rawTag.trim();
+  const isClosing = trimmed.startsWith('/');
+  const isSelfClosing = !isClosing && trimmed.endsWith('/');
+  const body = isClosing ? trimmed.slice(1).trim() : trimmed;
+  const match = TAG_NAME_START_RE.exec(body);
+  return {
+    TagName: match ? match[1]!.toLowerCase() : '',
+    IsClosing: isClosing,
+    IsSelfClosing: isSelfClosing,
+  };
+}
+
+function stripInlineEventAttrsInTag(rawTag: string): string {
+  let cleaned = rawTag;
+  let prev: string;
+  do {
+    prev = cleaned;
+    cleaned = cleaned.replace(INLINE_EVENT_ATTR_RE, '');
+  } while (cleaned !== prev);
+  return cleaned;
+}
+
+/**
+ * Single-pass linear character scanner that strips disallowed HTML block elements, void/orphan
+ * disallowed tags, optional `<meta http-equiv="refresh">` tags, and inline `on*=` attributes
+ * without HTML-filtering regexes.
+ */
+export function StripDisallowedHtmlLinear(
+  html: string,
+  options: {
+    BlockTags: ReadonlySet<string>;
+    VoidOrSingleTags: ReadonlySet<string>;
+    StripMetaRefresh?: boolean;
+  },
+): string {
+  if (!html) return '';
+
+  const scanPass = (source: string, stripOrphanAndAttrs: boolean): string => {
+    const out: string[] = [];
+    let skipUntilTag: string | null = null;
+    let i = 0;
+
+    while (i < source.length) {
+      if (source[i] === '<') {
+        const closeIdx = source.indexOf('>', i + 1);
+        if (closeIdx === -1) {
+          if (!skipUntilTag && !stripOrphanAndAttrs) {
+            out.push(source.slice(i));
+          }
+          break;
+        }
+        const nextOpen = source.indexOf('<', i + 1);
+        if (nextOpen !== -1 && nextOpen < closeIdx) {
+          if (!skipUntilTag) {
+            out.push(source.slice(i, nextOpen));
+          }
+          i = nextOpen;
+          continue;
+        }
+
+        const rawTag = source.slice(i + 1, closeIdx);
+        const parsed = parseHtmlTagName(rawTag);
+
+        if (skipUntilTag) {
+          if (parsed.IsClosing && parsed.TagName === skipUntilTag) {
+            skipUntilTag = null;
+          }
+          i = closeIdx + 1;
+          continue;
+        }
+
+        if (!parsed.IsClosing && options.BlockTags.has(parsed.TagName)) {
+          if (!parsed.IsSelfClosing) {
+            skipUntilTag = parsed.TagName;
+          }
+          i = closeIdx + 1;
+          continue;
+        }
+
+        if (stripOrphanAndAttrs) {
+          if (options.BlockTags.has(parsed.TagName) || options.VoidOrSingleTags.has(parsed.TagName)) {
+            i = closeIdx + 1;
+            continue;
+          }
+          if (options.StripMetaRefresh && parsed.TagName === 'meta' && META_REFRESH_ATTR_RE.test(rawTag)) {
+            i = closeIdx + 1;
+            continue;
+          }
+          out.push(`<${stripInlineEventAttrsInTag(rawTag)}>`);
+          i = closeIdx + 1;
+          continue;
+        }
+
+        out.push(source.slice(i, closeIdx + 1));
+        i = closeIdx + 1;
+        continue;
+      }
+
+      const nextTag = source.indexOf('<', i);
+      const end = nextTag === -1 ? source.length : nextTag;
+      if (!skipUntilTag) {
+        out.push(source.slice(i, end));
+      }
+      i = end;
+    }
+
+    return out.join('');
+  };
+
+  let cleaned = html;
+  let outerPrev: string;
+  do {
+    outerPrev = cleaned;
+    let blockPrev: string;
+    do {
+      blockPrev = cleaned;
+      cleaned = scanPass(cleaned, false);
+    } while (cleaned !== blockPrev);
+    cleaned = scanPass(cleaned, true);
+  } while (cleaned !== outerPrev);
+
+  return cleaned;
+}
+
+function extractVisibleTextLinear(html: string): string {
+  const out: string[] = [];
+  let skipUntilTag: 'script' | 'style' | null = null;
+  let i = 0;
+
+  while (i < html.length) {
+    if (html[i] === '<') {
+      const closeIdx = html.indexOf('>', i + 1);
+      if (closeIdx === -1) break;
+      const parsed = parseHtmlTagName(html.slice(i + 1, closeIdx));
+      if (skipUntilTag) {
+        if (parsed.IsClosing && parsed.TagName === skipUntilTag) {
+          skipUntilTag = null;
+        }
+      } else if (!parsed.IsClosing && (parsed.TagName === 'script' || parsed.TagName === 'style')) {
+        if (!parsed.IsSelfClosing) {
+          skipUntilTag = parsed.TagName;
+        }
+      }
+      i = closeIdx + 1;
+      continue;
+    }
+    const nextTag = html.indexOf('<', i);
+    const end = nextTag === -1 ? html.length : nextTag;
+    if (!skipUntilTag) {
+      out.push(html.slice(i, end));
+    }
+    i = end;
+  }
+
+  return out.join('');
+}
+
+function trimLeadingBreaks(input: string): string {
+  let current = input;
+  for (;;) {
+    const trimmed = current.trimStart();
+    if (!trimmed.startsWith('<')) return trimmed;
+    const gt = trimmed.indexOf('>');
+    if (gt < 0 || !SINGLE_BR_TAG_RE.test(trimmed.slice(0, gt + 1))) {
+      return trimmed;
+    }
+    current = trimmed.slice(gt + 1);
+  }
+}
+
+function trimTrailingBreaks(input: string): string {
+  let current = input;
+  for (;;) {
+    const trimmed = current.trimEnd();
+    const lt = trimmed.lastIndexOf('<');
+    if (lt < 0 || !SINGLE_BR_TAG_RE.test(trimmed.slice(lt))) {
+      return trimmed;
+    }
+    current = trimmed.slice(0, lt);
+  }
+}
+
+function collapseEmptyWrappersAndBreaks(html: string): string {
+  let collapsed = html;
+  for (let pass = 0; pass < MAX_EMPTY_WRAPPER_COLLAPSE_PASSES; pass++) {
+    const next = collapsed.replace(EMPTY_WRAPPER_TAG_RE, '');
+    if (next === collapsed) break;
+    collapsed = next;
+  }
+  return trimTrailingBreaks(trimLeadingBreaks(collapsed));
+}
+
+/**
+ * Remove Microsoft Teams inline `<attachment id="..."></attachment>` (and self-closing
+ * `<attachment .../>`) placeholder tags in linear time directly against the original string
+ * (Unicode-safe for characters whose lowercase expansion changes length, e.g. `İ`), without
+ * regex backtracking, collapsing any empty block wrappers left solely by stripped placeholders.
+ */
+export function StripTeamsAttachmentPlaceholders(rawHtml: string): string {
+  if (!rawHtml) {
+    return '';
+  }
+  const openRe = /<attachment(?=[\s/>])/gi;
+  const closeRe = /<\/attachment\s*>/gi;
+
+  let out = '';
+  let cursor = 0;
+  let removedAny = false;
+  let cachedClose: { Index: number; End: number } | null | undefined = undefined;
+  let nextOpen: RegExpExecArray | null = openRe.exec(rawHtml);
+
+  const findNextCloseAtOrAfter = (pos: number): { Index: number; End: number } | null => {
+    if (cachedClose === null) return null;
+    if (cachedClose !== undefined && cachedClose.Index >= pos) {
+      return cachedClose;
+    }
+    closeRe.lastIndex = pos;
+    const match = closeRe.exec(rawHtml);
+    cachedClose = match ? { Index: match.index, End: match.index + match[0].length } : null;
+    return cachedClose;
+  };
+
+  while (nextOpen !== null) {
+    if (nextOpen.index < cursor) {
+      openRe.lastIndex = cursor;
+      nextOpen = openRe.exec(rawHtml);
+      continue;
+    }
+    const openIdx = nextOpen.index;
+    const openEnd = rawHtml.indexOf('>', openIdx);
+    if (openEnd === -1) {
+      out += rawHtml.slice(cursor);
+      cursor = rawHtml.length;
+      break;
+    }
+
+    out += rawHtml.slice(cursor, openIdx);
+    removedAny = true;
+
+    const isSelfClosing = rawHtml[openEnd - 1] === '/';
+    openRe.lastIndex = openEnd + 1;
+    const followingOpen = openRe.exec(rawHtml);
+
+    if (isSelfClosing) {
+      cursor = openEnd + 1;
+      nextOpen = followingOpen;
+      continue;
+    }
+
+    // Advance cachedClose monotonically (strictly O(n) even on repeated unclosed <attachment> tags).
+    // If another <attachment opens before </attachment>, treat this tag as unclosed and strip only its opening tag.
+    const closeMatch = findNextCloseAtOrAfter(openEnd + 1);
+    if (!closeMatch || (followingOpen !== null && followingOpen.index < closeMatch.Index)) {
+      cursor = openEnd + 1;
+      nextOpen = followingOpen;
+      continue;
+    }
+    cursor = closeMatch.End;
+    if (followingOpen !== null && followingOpen.index >= cursor) {
+      nextOpen = followingOpen;
+    } else {
+      openRe.lastIndex = cursor;
+      nextOpen = openRe.exec(rawHtml);
+    }
+  }
+  if (cursor < rawHtml.length) {
+    out += rawHtml.slice(cursor);
+  }
+
+  if (!removedAny) {
+    return rawHtml;
+  }
+
+  return collapseEmptyWrappersAndBreaks(out);
+}
+
+/**
+ * Strip Microsoft Graph Teams `hostedContents` `<img>` tags once those images have been
+ * extracted into structured `HostedImage` attachments, preventing broken image frames inside
+ * the strict `img-src data: blob:` sandboxed reader iframe.
+ */
+export function StripTeamsHostedContentImages(rawHtml: string): string {
+  if (!rawHtml || !rawHtml.toLowerCase().includes('/hostedcontents/')) {
+    return rawHtml || '';
+  }
+  let removed = false;
+  const stripped = rawHtml.replace(SINGLE_IMG_TAG_RE, (tag) => {
+    if (TEAMS_HOSTED_IMG_SRC_RE.test(tag)) {
+      removed = true;
+      return '';
+    }
+    return tag;
+  });
+  return removed ? collapseEmptyWrappersAndBreaks(stripped) : rawHtml;
+}
+
+/**
+ * Determine whether an HTML message body still contains visible user content after
+ * stripping Microsoft Teams `<attachment>` placeholders and Graph `hostedContents` images.
+ * Prevents rendering an empty blank iframe for attachment-only or hosted-image-only Teams messages.
+ */
+export function HasVisibleHtmlContent(rawHtml: string | null | undefined): boolean {
+  if (!rawHtml || !rawHtml.trim()) {
+    return false;
+  }
+  const withoutPlaceholders = StripTeamsHostedContentImages(StripTeamsAttachmentPlaceholders(rawHtml));
+  if (!withoutPlaceholders.trim()) {
+    return false;
+  }
+  if (/<(?:hr|svg|video|audio|canvas)\b/i.test(withoutPlaceholders)) {
+    return true;
+  }
+  // Sandboxed reader iframes enforce `img-src data: blob:`, so only inline data:/blob: images render visually.
+  const imgTags = withoutPlaceholders.match(SINGLE_IMG_TAG_RE);
+  if (imgTags && imgTags.some((tag) => SAFE_INLINE_IMG_SRC_RE.test(tag))) {
+    return true;
+  }
+  const textOnly = extractVisibleTextLinear(withoutPlaceholders);
+  return textOnly.replace(/&nbsp;/gi, ' ').replace(/\u00a0/g, ' ').trim().length > 0;
+}
+
+const CHANNEL_DISALLOWED_BLOCK_TAGS = new Set<string>([
+  'script',
+  'noscript',
+  'iframe',
+  'object',
+  'embed',
+  'applet',
+  'form',
+  'base',
+  'style',
+]);
+const CHANNEL_DISALLOWED_VOID_TAGS = new Set<string>(['meta', 'link']);
+
 /**
  * Sanitize caller-supplied HTML before dispatching to channel APIs such as Microsoft Teams.
  * Strips active elements (`script`, `iframe`, `object`, `embed`, `form`, `style`, `meta`),
- * inline event handlers (`on*`), and non-allowlisted URI schemes (`javascript:`, `vbscript:`, `data:`).
+ * Teams `<attachment>` placeholders, inline event handlers (`on*`), and non-allowlisted URI
+ * schemes (`javascript:`, `vbscript:`, `data:`).
  */
 export function SanitizeInboxChannelHtml(rawHtml: string): string {
   if (!rawHtml || !rawHtml.trim()) {
     return '';
   }
-  let cleaned = rawHtml
-    .replace(/\u0000/g, '')
-    .replace(
-      /<\s*(?:script|noscript|iframe|object|embed|applet|form|base|style)\b[^>]*>[\s\S]*?<\/\s*(?:script|noscript|iframe|object|embed|applet|form|base|style)\s*>/gi,
-      '',
-    )
-    .replace(/<\s*(?:script|iframe|object|embed|applet|base|meta|link)\b[^>]*\/?>/gi, '')
-    .replace(/\s+on[a-z]+\s*=\s*(?:"[^"]*"|'[^']*'|[^\s>]+)/gi, '');
+  let cleaned = StripDisallowedHtmlLinear(
+    StripTeamsAttachmentPlaceholders(rawHtml).replace(/\u0000/g, ''),
+    {
+      BlockTags: CHANNEL_DISALLOWED_BLOCK_TAGS,
+      VoidOrSingleTags: CHANNEL_DISALLOWED_VOID_TAGS,
+    },
+  );
 
   cleaned = cleaned.replace(
     /\b(href|src)\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s>]+))/gi,

@@ -358,6 +358,8 @@ export interface InboxAttachmentContentResult {
   ContentType?: string;
   Base64Content?: string;
   SizeBytes?: number;
+  /** Strictly validated `https://` URL when the attachment is a cloud reference (e.g. Teams SharePoint/OneDrive). */
+  ExternalUrl?: string;
   ErrorMessage?: string | null;
 }
 
@@ -928,6 +930,9 @@ export interface InboxRecordPreviewSaveResult {
   Preview?: RecordPreviewData | null;
 }
 
+/** Source classification for an Inbox attachment. */
+export type InboxAttachmentKind = 'File' | 'Reference' | 'HostedImage' | 'Card';
+
 /** Attachment descriptor shown on a message or composer. */
 export interface InboxAttachmentModel {
   ID: string;
@@ -943,6 +948,14 @@ export interface InboxAttachmentModel {
    */
   StoredOnDraftMessageID?: string | null;
   ScanStatus?: 'Clean' | 'Pending' | 'Blocked' | 'Not Scanned';
+  /** Strictly validated `https://` URL for cloud-hosted reference attachments (e.g. Teams SharePoint/OneDrive). */
+  ExternalUrl?: string | null;
+  /** Strictly validated `https://` thumbnail preview URL when provided by the channel. */
+  ThumbnailUrl?: string | null;
+  /** Distinguishes binary file attachments from cloud reference links, hosted inline images, or cards. */
+  AttachmentKind?: InboxAttachmentKind | null;
+  /** Human-friendly cloud source label (e.g. `'SharePoint'`, `'OneDrive'`, `'Teams'`). */
+  SourceLabel?: string | null;
 }
 
 /** Individual channel source kind for multi-source threads and messages. */
@@ -1020,6 +1033,17 @@ export interface InboxThreadModel extends InboxRecordSources {
   Snippet: string;
   SenderName: string;
   SenderAddress: string;
+  /** Direction of the latest non-draft message driving `Snippet` (`'Inbound' | 'Outbound'`). */
+  LastMessageDirection?: 'Inbound' | 'Outbound' | null;
+  /** Display name of the sender of the latest non-draft message driving `Snippet`. */
+  LastMessageSenderName?: string | null;
+  /** Address/UPN of the sender of the latest non-draft message driving `Snippet`. */
+  LastMessageSenderAddress?: string | null;
+  /**
+   * Authoritative flag indicating whether the latest committed message was authored by the
+   * signed-in user (prevents `OrgShared` teammate replies from being labeled `"You: "`).
+   */
+  LastMessageIsCurrentUser?: boolean | null;
   Participants: InboxParticipantModel[];
   LastActivityAt: string;
   Status: InboxThreadStatus;
