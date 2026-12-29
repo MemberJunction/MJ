@@ -19,6 +19,7 @@ import {
     BuildDiagramShapePaths,
     ClipPolylineToRect,
     ClipRectToBounds,
+    ComputeCubicExtrema1D,
     ComputeDiagramMarkerClipRadius,
     ComputeDiagramMarkerScale,
     ComputeDiagramPathsBounds,
@@ -28,6 +29,7 @@ import {
     MARKER_CLIP_RADIUS_PX,
     MeasureDiagramTextWidth,
     ResolveEffectiveMarkerKind,
+    SampleEdgePathPoints,
     TrimDiagramEdgePath,
 } from '../scene-geometry.js';
 import {
@@ -61,9 +63,7 @@ const ALL_MARKERS: readonly Exclude<DiagramMarkerKind, 'none'>[] = [
 const HEX_COLOR_RE = /^#[\da-f]{6}$/;
 
 function assertNoCssExpressionsInScene(scene: DiagramScene): void {
-    const { Theme, ...rest } = scene;
-    const { CssTokens: _tokens, ...themeWithoutTokenKeys } = Theme;
-    const serialized = JSON.stringify({ ...rest, Theme: themeWithoutTokenKeys });
+    const serialized = JSON.stringify(scene);
     expect(serialized).not.toMatch(/var\(|currentColor|url\(|color-mix\(|light-dark\(|NaN/i);
 
     const checkColor = (value: string, allowNone = false) => {
@@ -116,11 +116,13 @@ function assertThemeMeetsContrastTargets(theme: DiagramResolvedTheme): void {
     for (const tone of Object.values(theme.Tones)) {
         expect(ComputeDiagramContrastRatio(tone.Text, tone.Fill)).toBeGreaterThanOrEqual(MIN_TEXT_CONTRAST_RATIO);
         expect(ComputeDiagramContrastRatio(tone.Border, theme.Surface)).toBeGreaterThanOrEqual(MIN_GRAPHICAL_CONTRAST_RATIO);
+        expect(ComputeDiagramContrastRatio(tone.Border, tone.Fill)).toBeGreaterThanOrEqual(MIN_GRAPHICAL_CONTRAST_RATIO);
     }
     for (const status of Object.values(theme.Statuses)) {
         expect(ComputeDiagramContrastRatio(status.Text, status.Fill)).toBeGreaterThanOrEqual(MIN_TEXT_CONTRAST_RATIO);
         expect(ComputeDiagramContrastRatio(status.Accent, theme.Surface)).toBeGreaterThanOrEqual(MIN_GRAPHICAL_CONTRAST_RATIO);
     }
+    expect(ComputeDiagramContrastRatio(theme.Statuses.default.Border, theme.SurfaceCard)).toBeGreaterThanOrEqual(MIN_GRAPHICAL_CONTRAST_RATIO);
 }
 
 describe('ResolveDiagramExportTheme and concrete palette resolution (§3.3, §5.1)', () => {
@@ -2492,5 +2494,353 @@ describe('BuildDiagramScene end-to-end invariants (§3.3, §2.7.2)', () => {
         const orthoTrim = TrimDiagramEdgePath('M 100 45 L 240 45 Q 250 45 250 55 L 250 135 Q 250 145 260 145 L 400 145', [], 0, 60);
         expect(orthoTrim.PathD).toBe('M 100 45 L 240 45 Q 250 45 250 55 L 250 135 Q 250 145 260 145 L 340 145');
         expect(orthoTrim.Points[orthoTrim.Points.length - 1]).toEqual({ X: 340, Y: 145 });
+    });
+
+    it('measures, wraps, and truncates Unicode grapheme clusters (combining marks, ZWJ emoji, flags, keycaps) without tearing clusters', () => {
+        // Precomposed vs decomposed accented letters yield identical width and NFC-normalized runs
+        expect(MeasureDiagramTextWidth('e\u0301', 12)).toBe(MeasureDiagramTextWidth('\u00e9', 12));
+        expect(MeasureDiagramTextWidth('Resume\u0301', 12)).toBe(MeasureDiagramTextWidth('Resum\u00e9', 12));
+        // Non-precomposable combining marks add zero extra width
+        expect(MeasureDiagramTextWidth('q\u0308', 12)).toBe(MeasureDiagramTextWidth('q', 12));
+        expect(MeasureDiagramTextWidth('a\u0301\u0323', 12)).toBe(MeasureDiagramTextWidth('a', 12));
+
+        // Multi-codepoint emoji clusters (ZWJ family, regional flag, keycap, skin-tone modifier, VS16 heart) each occupy 1.0em
+        for (const cluster of ['👨‍👩‍👧‍👦', '🇫🇷', '1️⃣', '👍🏽', '❤️']) {
+            expect(MeasureDiagramTextWidth(cluster, 12)).toBe(12);
+        }
+
+        // Hard-breaking and ellipsis truncation preserve whole grapheme clusters (no orphan combining marks or torn ZWJ sequences)
+        const complexToken = 'q\u0308👨‍👩‍👧‍👦🇫🇷1️⃣👍🏽q\u0308';
+        const wrapped = LayoutDiagramText(complexToken, {
+            Box: { X: 0, Y: 0, Width: 30, Height: 48 },
+            FontFamily: LIGHT_DIAGRAM_THEME.BodyFont,
+            FontSize: 12,
+            FontWeight: 400,
+            Align: 'left',
+            Color: LIGHT_DIAGRAM_THEME.TextPrimary,
+            MaxLines: 2,
+        });
+        expect(wrapped.Truncated).toBe(true);
+        const recombined = wrapped.Runs.map((r) => r.Text.replace(/…$/, '')).join('');
+        // No standalone combining mark, zero-width joiner, variation selector, or lone UTF-16 surrogates
+        for (const run of wrapped.Runs) {
+            expect(run.Text).not.toMatch(/^[\u0300-\u036f\u200d\ufe0f\u20e3]/);
+            expect(run.Text).not.toMatch(/[\u200d](?:…)?$/);
+            expect(run.Text).not.toMatch(/[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/);
+        }
+        expect(wrapped.Runs[0]!.Text).toContain('q\u0308');
+        expect(wrapped.Runs[0]!.Text).toContain('👨‍👩‍👧‍👦');
+        expect(complexToken.normalize('NFC').startsWith(recombined)).toBe(true);
+    });
+
+    it('samples Q and C segments directly on the emitted curve in SampleEdgePathPoints, TrimDiagramEdgePath, and page-clipped orthogonal elbows', () => {
+        // Quadratic elbow crossing x=248 clip boundary produces exact on-curve crossing points
+        const qPath = 'M 100 40 L 240 40 Q 250 40 250 50 L 250 150';
+        const clipRect = { X: 0, Y: 0, Width: 248, Height: 200 };
+        const sampledQ = SampleEdgePathPoints(qPath, clipRect);
+        expect(sampledQ.length).toBeGreaterThan(10);
+        // Untrimmed TrimDiagramEdgePath also derives curved points from PathD rather than sharp fallback corners
+        const untrimmedQ = TrimDiagramEdgePath(qPath, [{ X: 100, Y: 40 }, { X: 250, Y: 40 }, { X: 250, Y: 150 }], 0, 0);
+        expect(untrimmedQ.PathD).toBe(qPath);
+        expect(untrimmedQ.Points.length).toBeGreaterThan(10);
+        expect(untrimmedQ.Points.some((pt) => pt.X > 240 && pt.X < 250 && pt.Y > 40 && pt.Y < 50)).toBe(true);
+
+        // Verify exact crossing of x(t) = 240 + 20t - 10t^2 = 248 => t = 1 - sqrt(0.2), y = 40 + 10t^2
+        const tCross = 1 - Math.sqrt(0.2);
+        const yExpected = 40 + 10 * tCross * tCross;
+        const clippedQ = ClipPolylineToRect(sampledQ, clipRect);
+        expect(clippedQ).toHaveLength(1);
+        const exitPt = clippedQ[0]![clippedQ[0]!.length - 1]!;
+        expect(exitPt.X).toBe(248);
+        expect(exitPt.Y).toBeCloseTo(yExpected, 1);
+
+        // ComputeCubicExtrema1D handles both quadratic-derivative and degenerate linear-derivative cubics
+        expect(ComputeCubicExtrema1D(0, 100, 100, 0)).toEqual([0.5]);
+        expect(ComputeCubicExtrema1D(0, 10, 20, 30)).toEqual([]);
+    });
+
+    it('collapses groups to header height, omits hidden descendants/internal edges, and re-anchors crossing edges and annotations', () => {
+        const doc: DiagramDocument = {
+            SchemaVersion: 2,
+            ID: 'collapsed-groups',
+            Pages: [{ ID: 'p1', Name: 'Main', Order: 0 }],
+            Layers: [{ ID: 'l1', PageID: 'p1', Name: 'Base', Order: 0, Visible: true, Locked: false }],
+            Groups: [
+                {
+                    ID: 'g-outer', Kind: 'swimlane', Label: 'Collapsed Phase', HeaderHeight: 40, Collapsed: true,
+                    PageID: 'p1', LayerID: 'l1', Position: { X: 220, Y: 40 }, Size: { Width: 300, Height: 260 },
+                },
+                {
+                    ID: 'g-inner', Kind: 'group', Label: 'Nested Child Group', ParentGroupID: 'g-outer',
+                    PageID: 'p1', LayerID: 'l1', Position: { X: 240, Y: 100 }, Size: { Width: 240, Height: 160 },
+                },
+                {
+                    ID: 'g-open', Kind: 'group', Label: 'Expanded Zone', Collapsed: false,
+                    PageID: 'p1', LayerID: 'l1', Position: { X: 580, Y: 40 }, Size: { Width: 220, Height: 180 },
+                },
+            ],
+            Nodes: [
+                {
+                    ID: 'n-ext-left', Kind: 'process', Label: 'Start', PageID: 'p1', LayerID: 'l1',
+                    Position: { X: 20, Y: 40 }, Size: { Width: 120, Height: 60 },
+                    Ports: [{ ID: 'out-1', Direction: 'output', Side: 'right' }],
+                },
+                {
+                    ID: 'n-hidden-1', Kind: 'card', Label: 'Hidden Step 1', PageID: 'p1', LayerID: 'l1', GroupID: 'g-outer',
+                    Position: { X: 250, Y: 110 }, Size: { Width: 120, Height: 60 },
+                    Ports: [{ ID: 'h1-in', Direction: 'input', Side: 'left' }, { ID: 'h1-out', Direction: 'output', Side: 'right' }],
+                    Card: { Kind: 'SavedQuery', QueryID: 'SECRET_HIDDEN_CARD', Display: 'kpi' },
+                },
+                {
+                    ID: 'n-hidden-2', Kind: 'process', Label: 'Hidden Nested Step', PageID: 'p1', LayerID: 'l1', GroupID: 'g-inner',
+                    Position: { X: 360, Y: 180 }, Size: { Width: 100, Height: 50 },
+                    Ports: [{ ID: 'h2-in', Direction: 'input', Side: 'left' }, { ID: 'h2-out', Direction: 'output', Side: 'right' }],
+                },
+                {
+                    ID: 'n-open', Kind: 'process', Label: 'Visible Member', PageID: 'p1', LayerID: 'l1', GroupID: 'g-open',
+                    Position: { X: 620, Y: 90 }, Size: { Width: 140, Height: 60 },
+                    Ports: [{ ID: 'open-in', Direction: 'input', Side: 'left' }],
+                },
+            ],
+            Edges: [
+                {
+                    ID: 'e-enter', PageID: 'p1', LayerID: 'l1',
+                    SourceNodeID: 'n-ext-left', SourcePortID: 'out-1',
+                    TargetNodeID: 'n-hidden-1', TargetPortID: 'h1-in',
+                    EndMarker: 'open-diamond',
+                },
+                {
+                    ID: 'e-internal', PageID: 'p1', LayerID: 'l1',
+                    SourceNodeID: 'n-hidden-1', SourcePortID: 'h1-out',
+                    TargetNodeID: 'n-hidden-2', TargetPortID: 'h2-in',
+                },
+                {
+                    ID: 'e-exit', PageID: 'p1', LayerID: 'l1',
+                    SourceNodeID: 'n-hidden-2', SourcePortID: 'h2-out',
+                    TargetNodeID: 'n-open', TargetPortID: 'open-in',
+                    StartMarker: 'zero-or-one',
+                },
+            ],
+            Annotations: [
+                {
+                    ID: 'ann-node', Kind: 'sticky', Text: 'Anchored to hidden node', PageID: 'p1', LayerID: 'l1',
+                    Position: { X: 220, Y: 340 }, Size: { Width: 140, Height: 60 },
+                    Anchor: { Kind: 'node', PageID: 'p1', ElementID: 'n-hidden-2' },
+                },
+                {
+                    ID: 'ann-group', Kind: 'sticky', Text: 'Anchored to hidden child group', PageID: 'p1', LayerID: 'l1',
+                    Position: { X: 380, Y: 340 }, Size: { Width: 140, Height: 60 },
+                    Anchor: { Kind: 'group', PageID: 'p1', ElementID: 'g-inner' },
+                },
+                {
+                    ID: 'ann-edge', Kind: 'sticky', Text: 'Anchored to hidden internal edge', PageID: 'p1', LayerID: 'l1',
+                    Position: { X: 540, Y: 340 }, Size: { Width: 140, Height: 60 },
+                    Anchor: { Kind: 'edge', PageID: 'p1', ElementID: 'e-internal' },
+                },
+            ],
+        };
+
+        const cache = new DiagramRouteCache();
+        const scene = BuildDiagramScene(doc, 'p1', LIGHT_DIAGRAM_THEME, { RouteCache: cache });
+        assertNoCssExpressionsInScene(scene);
+
+        // Nested child group and hidden nodes/internal edge/hidden card slot are omitted
+        expect(scene.Groups.map((g) => g.ID)).toEqual(['g-open', 'g-outer']);
+        expect(scene.Nodes.map((n) => n.ID)).toEqual(['n-ext-left', 'n-open']);
+        expect(scene.Edges.map((e) => e.ID)).toEqual(['e-enter', 'e-exit']);
+        expect(scene.CardSlots).toEqual([]);
+        expect(JSON.stringify(scene)).not.toContain('SECRET_HIDDEN_CARD');
+
+        // Collapsed outer group renders at header height with single rounded rect and contrasted border
+        const collapsed = scene.Groups.find((g) => g.ID === 'g-outer')!;
+        expect(collapsed.Collapsed).toBe(true);
+        expect(collapsed.Bounds).toEqual({ X: 220, Y: 40, Width: 300, Height: 40 });
+        expect(collapsed.HeaderBounds).toEqual({ X: 220, Y: 40, Width: 300, Height: 40 });
+        expect(collapsed.Paths).toHaveLength(1);
+        expect(ComputeDiagramContrastRatio(collapsed.Paths[0]!.Stroke, scene.Background)).toBeGreaterThanOrEqual(MIN_GRAPHICAL_CONTRAST_RATIO);
+        expect(ComputeDiagramContrastRatio(collapsed.Paths[0]!.Stroke, collapsed.Paths[0]!.Fill)).toBeGreaterThanOrEqual(MIN_GRAPHICAL_CONTRAST_RATIO);
+
+        // Visible member node carries GroupID
+        expect(scene.Nodes.find((n) => n.ID === 'n-open')?.GroupID).toBe('g-open');
+
+        // Crossing edges keep original endpoints, expose Reanchored*GroupID, clear re-anchored port IDs, and land on collapsed header
+        const enterEdge = scene.Edges.find((e) => e.ID === 'e-enter')!;
+        expect(enterEdge.SourceNodeID).toBe('n-ext-left');
+        expect(enterEdge.SourcePortID).toBe('out-1');
+        expect(enterEdge.TargetNodeID).toBe('n-hidden-1');
+        expect(enterEdge.TargetPortID).toBeUndefined();
+        expect(enterEdge.ReanchoredTargetGroupID).toBe('g-outer');
+        expect(enterEdge.ReanchoredSourceGroupID).toBeUndefined();
+        const enterEnd = enterEdge.Points[enterEdge.Points.length - 1]!;
+        expect(enterEnd.X).toBeGreaterThanOrEqual(220);
+        expect(enterEnd.X).toBeLessThanOrEqual(520);
+        expect(enterEnd.Y).toBeGreaterThanOrEqual(40);
+        expect(enterEnd.Y).toBeLessThanOrEqual(80);
+        // Hollow marker at collapsed group boundary uses exterior page background fill, not collapsed group header fill
+        expect(enterEdge.EndMarker?.Paths[0]?.Fill).toBe(scene.Background);
+
+        const exitEdge = scene.Edges.find((e) => e.ID === 'e-exit')!;
+        expect(exitEdge.SourceNodeID).toBe('n-hidden-2');
+        expect(exitEdge.SourcePortID).toBeUndefined();
+        expect(exitEdge.ReanchoredSourceGroupID).toBe('g-outer');
+        expect(exitEdge.TargetNodeID).toBe('n-open');
+        expect(exitEdge.TargetPortID).toBe('open-in');
+
+        // All three annotations anchored to hidden descendants re-anchor to the collapsed outer group header center
+        const expectedHeaderCenter = { X: 370, Y: 60 };
+        for (const annID of ['ann-node', 'ann-group', 'ann-edge']) {
+            expect(scene.Annotations.find((a) => a.ID === annID)?.AnchorPoint).toEqual(expectedHeaderCenter);
+        }
+
+        // Expanding the group on the same RouteCache restores all descendants, ParentGroupID, and internal edge cleanly
+        const expandedDoc: DiagramDocument = {
+            ...doc,
+            Groups: doc.Groups.map((g) => (g.ID === 'g-outer' ? { ...g, Collapsed: false } : g)),
+        };
+        const expandedScene = BuildDiagramScene(expandedDoc, 'p1', LIGHT_DIAGRAM_THEME, { RouteCache: cache });
+        expect(expandedScene.Groups.map((g) => g.ID)).toEqual(['g-inner', 'g-open', 'g-outer']);
+        expect(expandedScene.Groups.find((g) => g.ID === 'g-inner')?.ParentGroupID).toBe('g-outer');
+        expect(expandedScene.Nodes).toHaveLength(4);
+        expect(expandedScene.Edges).toHaveLength(3);
+        expect(expandedScene.Edges.every((e) => !e.ReanchoredSourceGroupID && !e.ReanchoredTargetGroupID)).toBe(true);
+    });
+
+    it('sanitizes ComputedTokens in ResolveDiagramExportTheme and fails closed on non-concrete CssTokens or Font var() in ValidateResolvedDiagramTheme', () => {
+        const sanitized = ResolveDiagramExportTheme({
+            Appearance: 'light',
+            ComputedTokens: {
+                '--custom-rgb': 'rgb(10, 20, 30)',
+                '--custom-mix': 'color-mix(in srgb, #ff0000 50%, #0000ff)',
+                '--custom-alias': 'var(--mj-brand-primary)',
+                '--custom-channels': '10, 20, 30',
+                '--custom-font': "'Montserrat', Arial, sans-serif",
+                '--drop-unresolved': 'var(--does-not-exist)',
+                '--drop-url': 'url(https://cdn.example/bg.png)',
+                '--drop-keyword': 'currentColor',
+                '--drop-bare-font': 'UnknownBareFont',
+            },
+        });
+        expect(sanitized.CssTokens['--custom-rgb']).toBe('#0a141e');
+        expect(sanitized.CssTokens['--custom-mix']).toBe('#800080');
+        expect(sanitized.CssTokens['--custom-alias']).toBe('#0076b6');
+        expect(sanitized.CssTokens['--custom-channels']).toBe('10, 20, 30');
+        expect(sanitized.CssTokens['--custom-font']).toBe('Montserrat, Arial, sans-serif');
+        expect(sanitized.CssTokens['--drop-unresolved']).toBeUndefined();
+        expect(sanitized.CssTokens['--drop-url']).toBeUndefined();
+        expect(sanitized.CssTokens['--drop-keyword']).toBeUndefined();
+        expect(sanitized.CssTokens['--drop-bare-font']).toBeUndefined();
+        expect(() => ValidateResolvedDiagramTheme(sanitized)).not.toThrow();
+
+        const badThemes: Array<{ Label: string; Theme: DiagramResolvedTheme }> = [
+            { Label: 'invalid token name', Theme: { ...LIGHT_DIAGRAM_THEME, CssTokens: { ...LIGHT_DIAGRAM_THEME.CssTokens, badKey: '#ffffff' } } },
+            { Label: 'var() inside CssTokens', Theme: { ...LIGHT_DIAGRAM_THEME, CssTokens: { ...LIGHT_DIAGRAM_THEME.CssTokens, '--x': 'var(--mj-brand-primary)' } } },
+            { Label: 'url() inside CssTokens', Theme: { ...LIGHT_DIAGRAM_THEME, CssTokens: { ...LIGHT_DIAGRAM_THEME.CssTokens, '--x': 'url(https://x)' } } },
+            { Label: 'currentColor inside CssTokens', Theme: { ...LIGHT_DIAGRAM_THEME, CssTokens: { ...LIGHT_DIAGRAM_THEME.CssTokens, '--x': 'currentColor' } } },
+            { Label: 'rgba() inside CssTokens', Theme: { ...LIGHT_DIAGRAM_THEME, CssTokens: { ...LIGHT_DIAGRAM_THEME.CssTokens, '--x': 'rgba(1,2,3,0.5)' } } },
+            { Label: 'empty CssTokens value', Theme: { ...LIGHT_DIAGRAM_THEME, CssTokens: { ...LIGHT_DIAGRAM_THEME.CssTokens, '--x': '   ' } } },
+            { Label: 'array CssTokens', Theme: { ...LIGHT_DIAGRAM_THEME, CssTokens: [] as unknown as Record<string, string> } },
+            { Label: 'var() in resolved HeadingFont', Theme: { ...LIGHT_DIAGRAM_THEME, HeadingFont: 'var(--mj-font-family)' } },
+            { Label: 'var() in resolved BodyFont', Theme: { ...LIGHT_DIAGRAM_THEME, BodyFont: 'var(--mj-font-family)' } },
+            { Label: 'var() in resolved MonoFont', Theme: { ...LIGHT_DIAGRAM_THEME, MonoFont: 'var(--mj-font-family-mono)' } },
+        ];
+        for (const tc of badThemes) {
+            expect(() => ValidateResolvedDiagramTheme(tc.Theme), `Expected ${tc.Label} to throw`).toThrow();
+        }
+    });
+
+    it('enforces >= 3:1 border contrast on groups, header-band nodes, badges, card slots, edge labels, annotations, and spatial-grid DDA backdrops', () => {
+        const doc: DiagramDocument = {
+            SchemaVersion: 2,
+            ID: 'border-contrast-and-spatial',
+            Pages: [{ ID: 'p1', Name: 'Dark', Order: 0, BackgroundToken: '--mj-brand-secondary' }],
+            Layers: [{ ID: 'l1', PageID: 'p1', Name: 'Base', Order: 0, Visible: true, Locked: false }],
+            Groups: [
+                // Huge oversized group (> 64 grid cells) spanning the top band
+                {
+                    ID: 'g-huge', Kind: 'swimlane', Label: 'Oversized Band', ZIndex: 0,
+                    PageID: 'p1', LayerID: 'l1', Position: { X: 0, Y: 0 }, Size: { Width: 3600, Height: 600 },
+                },
+                // Higher-z group overlapping a lower-z filled node
+                {
+                    ID: 'g-over-node', Kind: 'group', Label: 'Foreground Group', ZIndex: 5,
+                    PageID: 'p1', LayerID: 'l1', Position: { X: 80, Y: 720 }, Size: { Width: 260, Height: 160 },
+                },
+            ],
+            Nodes: [
+                {
+                    ID: 'n-under-group', Kind: 'process', Label: 'Underneath', ZIndex: 1,
+                    PageID: 'p1', LayerID: 'l1', Position: { X: 40, Y: 700 }, Size: { Width: 200, Height: 120 }, Ports: [],
+                },
+                {
+                    ID: 'n-card-band', Kind: 'card', Label: 'Header Band Card', ZIndex: 2,
+                    PageID: 'p1', LayerID: 'l1', Position: { X: 400, Y: 700 }, Size: { Width: 220, Height: 140 }, Ports: [],
+                    Badges: [{ Label: 'Custom', Value: 'Low', Color: '#f8fafc' }],
+                    Card: { Kind: 'EntityView', ViewID: 'v-border', EntityName: 'Accounts', Display: 'kpi' },
+                },
+                {
+                    ID: 'n-start-badge', Kind: 'start-end', Label: 'Tinted Pill', AccentColor: '#0076b6', ZIndex: 2,
+                    PageID: 'p1', LayerID: 'l1', Position: { X: 680, Y: 700 }, Size: { Width: 200, Height: 100 }, Ports: [],
+                    Badges: [{ Label: 'Tag', Value: '1', Color: '#e2e8f0' }],
+                },
+                // Distant node for long diagonal straight edge triggering SpatialRectGrid DDA traversal
+                {
+                    ID: 'n-far', Kind: 'process', Label: 'Far Corner', ZIndex: 2,
+                    PageID: 'p1', LayerID: 'l1', Position: { X: 3200, Y: 2600 }, Size: { Width: 140, Height: 70 }, Ports: [],
+                },
+            ],
+            Edges: [
+                {
+                    ID: 'e-long-diag', PageID: 'p1', LayerID: 'l1', ZIndex: 3,
+                    SourceNodeID: 'n-card-band', TargetNodeID: 'n-far',
+                    Routing: 'straight', Label: 'Cross-Canvas Link',
+                },
+            ],
+            Annotations: [
+                {
+                    ID: 'ann-callout-border', Kind: 'callout', Text: 'Callout', Tone: 'neutral', ZIndex: 4,
+                    PageID: 'p1', LayerID: 'l1', Position: { X: 400, Y: 900 }, Size: { Width: 200, Height: 120 },
+                    Card: { Kind: 'Artifact', ArtifactID: 'a-border', Display: 'preview' },
+                },
+            ],
+        };
+
+        const scene = BuildDiagramScene(doc, 'p1', LIGHT_DIAGRAM_THEME);
+        assertNoCssExpressionsInScene(scene);
+
+        // Foreground group border contrasts against exterior backdrops, body fill, and header fill
+        const fgGroup = scene.Groups.find((g) => g.ID === 'g-over-node')!;
+        expect(ComputeDiagramContrastRatio(fgGroup.Paths[0]!.Stroke, fgGroup.Paths[0]!.Fill)).toBeGreaterThanOrEqual(MIN_GRAPHICAL_CONTRAST_RATIO);
+        expect(ComputeDiagramContrastRatio(fgGroup.Paths[0]!.Stroke, fgGroup.Paths[1]!.Fill)).toBeGreaterThanOrEqual(MIN_GRAPHICAL_CONTRAST_RATIO);
+
+        // Card node border, badge border, and card-slot border all meet >= 3:1
+        const cardNode = scene.Nodes.find((n) => n.ID === 'n-card-band')!;
+        expect(ComputeDiagramContrastRatio(cardNode.Paths[0]!.Stroke, cardNode.Paths[0]!.Fill)).toBeGreaterThanOrEqual(MIN_GRAPHICAL_CONTRAST_RATIO);
+        expect(ComputeDiagramContrastRatio(cardNode.Paths[0]!.Stroke, cardNode.Paths[1]!.Fill)).toBeGreaterThanOrEqual(MIN_GRAPHICAL_CONTRAST_RATIO);
+        expect(ComputeDiagramContrastRatio(cardNode.Paths[0]!.Stroke, scene.Background)).toBeGreaterThanOrEqual(MIN_GRAPHICAL_CONTRAST_RATIO);
+        expect(ComputeDiagramContrastRatio(cardNode.CardSlot!.Border, cardNode.CardSlot!.Fill)).toBeGreaterThanOrEqual(MIN_GRAPHICAL_CONTRAST_RATIO);
+        expect(ComputeDiagramContrastRatio(cardNode.CardSlot!.Border, cardNode.Paths[0]!.Fill)).toBeGreaterThanOrEqual(MIN_GRAPHICAL_CONTRAST_RATIO);
+        for (const badge of cardNode.Badges) {
+            expect(ComputeDiagramContrastRatio(badge.Border, badge.Fill)).toBeGreaterThanOrEqual(MIN_GRAPHICAL_CONTRAST_RATIO);
+            expect(ComputeDiagramContrastRatio(badge.Border, cardNode.Paths[0]!.Fill)).toBeGreaterThanOrEqual(MIN_GRAPHICAL_CONTRAST_RATIO);
+        }
+
+        // Badge on tinted start-end fill meets >= 3:1 against both pill fill and node fill
+        const startPill = scene.Nodes.find((n) => n.ID === 'n-start-badge')!;
+        expect(startPill.Badges).toHaveLength(1);
+        expect(ComputeDiagramContrastRatio(startPill.Badges[0]!.Border, startPill.Badges[0]!.Fill)).toBeGreaterThanOrEqual(MIN_GRAPHICAL_CONTRAST_RATIO);
+        expect(ComputeDiagramContrastRatio(startPill.Badges[0]!.Border, startPill.Paths[0]!.Fill)).toBeGreaterThanOrEqual(MIN_GRAPHICAL_CONTRAST_RATIO);
+
+        // Long diagonal edge (DDA traversal) and its label pill border meet >= 3:1 contrast
+        const longEdge = scene.Edges.find((e) => e.ID === 'e-long-diag')!;
+        expect(ComputeDiagramContrastRatio(longEdge.Color, scene.Background)).toBeGreaterThanOrEqual(MIN_GRAPHICAL_CONTRAST_RATIO);
+        expect(ComputeDiagramContrastRatio(longEdge.LabelBorder!, longEdge.LabelFill!)).toBeGreaterThanOrEqual(MIN_GRAPHICAL_CONTRAST_RATIO);
+        expect(ComputeDiagramContrastRatio(longEdge.LabelBorder!, scene.Background)).toBeGreaterThanOrEqual(MIN_GRAPHICAL_CONTRAST_RATIO);
+
+        // Callout annotation border & card-slot border meet >= 3:1 against dark canvas and callout fill
+        const callout = scene.Annotations.find((a) => a.ID === 'ann-callout-border')!;
+        expect(ComputeDiagramContrastRatio(callout.Paths[0]!.Stroke, callout.Paths[0]!.Fill)).toBeGreaterThanOrEqual(MIN_GRAPHICAL_CONTRAST_RATIO);
+        expect(ComputeDiagramContrastRatio(callout.Paths[0]!.Stroke, scene.Background)).toBeGreaterThanOrEqual(MIN_GRAPHICAL_CONTRAST_RATIO);
+        expect(ComputeDiagramContrastRatio(callout.CardSlot!.Border, callout.CardSlot!.Fill)).toBeGreaterThanOrEqual(MIN_GRAPHICAL_CONTRAST_RATIO);
+        expect(ComputeDiagramContrastRatio(callout.CardSlot!.Border, callout.Paths[0]!.Fill)).toBeGreaterThanOrEqual(MIN_GRAPHICAL_CONTRAST_RATIO);
     });
 });

@@ -77,6 +77,11 @@ const DEFAULT_LINE_HEIGHT_RATIO = 1.3; // Multi-line vertical rhythm for wrapped
 const BASELINE_ASCENT_RATIO = 0.78; // Ascent fraction from line top to SVG/PDF/Canvas baseline.
 const MIN_TANGENT_DISTANCE_PX = 0.01; // Minimum segment span preventing degenerate marker angles.
 const CURVE_TRIM_SAMPLES = 32; // Uniform chord-length samples for accurate De Casteljau Bézier endpoint trimming.
+const CURVE_CLIP_SAMPLES = 32; // Uniform cubic Bézier sampling steps combined with exact extrema and boundary crossings.
+const QUAD_CURVE_SAMPLES = 16; // Uniform quadratic Bézier sampling steps combined with exact extrema and crossings.
+const CURVE_CROSSING_BISECT_STEPS = 20; // Bisection iterations yielding <1e-6 parameter precision at clip boundaries.
+const GRAPHEME_SEGMENTER = new Intl.Segmenter('en', { granularity: 'grapheme' });
+const COMBINING_MARK_RE = /^[\p{Mn}\p{Me}]$/u;
 const r2 = (n: number): number => Math.round(n * 100) / 100;
 const ceil2 = (n: number): number => Math.ceil(n * 100 - 1e-9) / 100;
 const floor2 = (n: number): number => Math.floor(n * 100 + 1e-9) / 100;
@@ -456,8 +461,45 @@ export function ComputeShapeContentBoxes(
     return alt.CardSlotBox ? alt : { TextBox: inner };
 }
 
-function charAdvance(ch: string, isMono: boolean): number {
-    const cp = ch.codePointAt(0) ?? 32;
+function isAscii(text: string): boolean {
+    for (let i = 0; i < text.length; i++) {
+        if (text.charCodeAt(i) >= 0x80) return false;
+    }
+    return true;
+}
+
+function isPrintableAscii(text: string): boolean {
+    for (let i = 0; i < text.length; i++) {
+        const code = text.charCodeAt(i);
+        if (code < 0x20 || code > 0x7e) return false;
+    }
+    return true;
+}
+
+function segmentGraphemes(text: string): string[] {
+    if (!text) return [];
+    if (isPrintableAscii(text)) return text.split('');
+    const clusters: string[] = [];
+    for (const seg of GRAPHEME_SEGMENTER.segment(text)) clusters.push(seg.segment);
+    return clusters;
+}
+
+function isZeroAdvanceCodePoint(cp: number, ch: string): boolean {
+    if (
+        cp === 0x00ad ||
+        (cp >= 0x200b && cp <= 0x200d) ||
+        cp === 0xfeff ||
+        (cp >= 0xfe00 && cp <= 0xfe0f) ||
+        (cp >= 0x1f3fb && cp <= 0x1f3ff) ||
+        (cp >= 0xe0020 && cp <= 0xe007f) ||
+        (cp >= 0xe0100 && cp <= 0xe01ef)
+    ) {
+        return true;
+    }
+    return cp >= 0x0300 && COMBINING_MARK_RE.test(ch);
+}
+
+function baseCharAdvance(ch: string, cp: number, isMono: boolean): number {
     if (cp > 0x2e7f) return 1.0;
     if (isMono) return 0.6;
     const base = cp > 127 ? ch.normalize('NFD')[0] ?? ch : ch;
@@ -468,10 +510,42 @@ function charAdvance(ch: string, isMono: boolean): number {
     return base >= 'A' && base <= 'Z' ? 0.68 : 0.54;
 }
 
+function graphemeAdvance(cluster: string, isMono: boolean): number {
+    const codePoints = Array.from(cluster);
+    if (codePoints.length === 0) return 0;
+    const firstCp = codePoints[0]!.codePointAt(0) ?? 32;
+    const hasHighPictograph =
+        codePoints.length > 1 &&
+        codePoints.some((c) => {
+            const cp = c.codePointAt(0) ?? 0;
+            return cp >= 0x2000 && !isZeroAdvanceCodePoint(cp, c);
+        });
+    if (
+        (firstCp >= 0x1f1e6 && firstCp <= 0x1f1ff) ||
+        (codePoints.length > 1 && cluster.includes('\u20e3')) ||
+        (hasHighPictograph && (cluster.includes('\u200d') || cluster.includes('\ufe0f')))
+    ) {
+        return 1.0;
+    }
+    let total = 0;
+    for (const ch of codePoints) {
+        const cp = ch.codePointAt(0) ?? 32;
+        if (isZeroAdvanceCodePoint(cp, ch)) continue;
+        total += baseCharAdvance(ch, cp, isMono);
+    }
+    return total;
+}
+
 /** Deterministic L0 advance width estimate (px) independent of browser font metrics. */
 export function MeasureDiagramTextWidth(text: string, fontSize: number, fontWeight = 400, isMono = false): number {
+    if (!text) return 0;
     let total = 0;
-    for (const ch of text) total += charAdvance(ch, isMono);
+    if (isPrintableAscii(text)) {
+        for (let i = 0; i < text.length; i++) total += baseCharAdvance(text[i]!, text.charCodeAt(i), isMono);
+    } else {
+        const normalized = text.normalize('NFC');
+        for (const cluster of segmentGraphemes(normalized)) total += graphemeAdvance(cluster, isMono);
+    }
     return r2(total * fontSize * (fontWeight >= 600 ? 1.04 : 1.0));
 }
 
@@ -486,12 +560,12 @@ function wrapParagraphWords(
     let line = '';
     const pushBroken = (word: string): void => {
         let cur = '';
-        for (const ch of Array.from(word)) {
-            if (cur && MeasureDiagramTextWidth(cur + ch, fontSize, weight, isMono) > maxW) {
+        for (const cluster of segmentGraphemes(word)) {
+            if (cur && MeasureDiagramTextWidth(cur + cluster, fontSize, weight, isMono) > maxW) {
                 out.push(cur);
-                cur = ch;
+                cur = cluster;
             } else {
-                cur += ch;
+                cur += cluster;
             }
         }
         line = cur;
@@ -515,14 +589,15 @@ function wrapParagraphWords(
 /** Wraps and clips `text` deterministically inside `options.Box`, returning baseline-positioned runs. */
 export function LayoutDiagramText(text: string, options: DiagramTextLayoutOptions): DiagramTextLayoutResult {
     const { Box: box, FontFamily, FontSize, FontWeight, Align, Color } = options;
-    if (!text.trim() || box.Width <= 0 || box.Height <= 0) {
+    const normalizedText = isAscii(text) ? text : text.normalize('NFC');
+    if (!normalizedText.trim() || box.Width <= 0 || box.Height <= 0) {
         return { Runs: [], Bounds: { X: box.X, Y: box.Y, Width: 0, Height: 0 }, Truncated: false };
     }
     const isMono = options.IsMono ?? false;
     const lineH = r2(FontSize * (options.LineHeightRatio ?? DEFAULT_LINE_HEIGHT_RATIO));
     const maxW = Math.max(FontSize, box.Width);
     const maxLines = Math.max(1, options.MaxLines ?? Math.floor(Math.max(lineH, box.Height) / lineH));
-    const paragraphs = text.trim().replace(/\r\n?/g, '\n').split('\n');
+    const paragraphs = normalizedText.trim().replace(/\r\n?/g, '\n').split('\n');
     const rawLines: string[] = [];
     for (const para of paragraphs) {
         const words = para.trim().split(/\s+/).filter(Boolean);
@@ -535,11 +610,11 @@ export function LayoutDiagramText(text: string, options: DiagramTextLayoutOption
     const truncated = rawLines.length > maxLines;
     const lines = truncated ? rawLines.slice(0, maxLines) : rawLines;
     if (truncated) {
-        const chars = Array.from(lines[lines.length - 1]!);
-        while (chars.length > 0 && MeasureDiagramTextWidth(chars.join('') + '…', FontSize, FontWeight, isMono) > maxW) {
-            chars.pop();
+        const clusters = segmentGraphemes(lines[lines.length - 1]!);
+        while (clusters.length > 0 && MeasureDiagramTextWidth(clusters.join('') + '…', FontSize, FontWeight, isMono) > maxW) {
+            clusters.pop();
         }
-        lines[lines.length - 1] = chars.join('').trimEnd() + '…';
+        lines[lines.length - 1] = clusters.join('').trimEnd() + '…';
     }
     const totalH = r2(lines.length * lineH);
     const vAlign = options.VerticalAlign ?? 'middle';
@@ -798,56 +873,204 @@ function trimEdgeSegmentsStart(segs: readonly EdgePathSegment[], trimDist: numbe
     return [];
 }
 
-function formatEdgeSegments(segs: readonly EdgePathSegment[]): { PathD: string; Points: DiagramPoint[] } {
-    if (segs.length === 0) return { PathD: '', Points: [] };
-    const first = segs[0]!;
-    const p0: DiagramPoint = { X: r2(first.P0.X), Y: r2(first.P0.Y) };
-    const cmds: string[] = [`M ${p0.X} ${p0.Y}`];
-    const pts: DiagramPoint[] = [p0];
-    for (const seg of segs) {
-        const endPt: DiagramPoint = { X: r2(seg.P1.X), Y: r2(seg.P1.Y) };
-        if (seg.Kind === 'L') {
-            cmds.push(`L ${endPt.X} ${endPt.Y}`);
-        } else if (seg.Kind === 'Q') {
-            cmds.push(`Q ${r2(seg.C.X)} ${r2(seg.C.Y)} ${endPt.X} ${endPt.Y}`);
-        } else {
-            cmds.push(`C ${r2(seg.C1.X)} ${r2(seg.C1.Y)}, ${r2(seg.C2.X)} ${r2(seg.C2.Y)}, ${endPt.X} ${endPt.Y}`);
-            const mid = evalEdgeSegment(seg, 0.5);
-            pts.push({ X: r2(mid.X), Y: r2(mid.Y) });
+/** Computes open-interval `(0, 1)` parameter extrema of a 1D cubic Bézier curve. */
+export function ComputeCubicExtrema1D(p0: number, c1: number, c2: number, p3: number): number[] {
+    const a = -p0 + 3 * c1 - 3 * c2 + p3;
+    const b = 2 * p0 - 4 * c1 + 2 * c2;
+    const c = c1 - p0;
+    const roots: number[] = [];
+    if (Math.abs(a) < 1e-9) {
+        if (Math.abs(b) > 1e-9) {
+            const t = -c / b;
+            if (t > 0 && t < 1) roots.push(t);
         }
-        const prev = pts[pts.length - 1]!;
-        if (prev.X !== endPt.X || prev.Y !== endPt.Y) pts.push(endPt);
+        return roots;
     }
-    return { PathD: cmds.join(' '), Points: pts };
+    const disc = b * b - 4 * a * c;
+    if (disc < 0) return roots;
+    const s = Math.sqrt(disc);
+    for (const t of [(-b - s) / (2 * a), (-b + s) / (2 * a)]) {
+        if (t > 0 && t < 1) roots.push(t);
+    }
+    return roots;
+}
+
+function quadraticExtrema1D(p0: number, c: number, p1: number): number[] {
+    const denom = p0 - 2 * c + p1;
+    if (Math.abs(denom) <= 1e-9) return [];
+    const t = (p0 - c) / denom;
+    return t > 0 && t < 1 ? [t] : [];
+}
+
+function quadraticCrossings1D(p0: number, c: number, p1: number, target: number): number[] {
+    const a = p0 - 2 * c + p1;
+    const b = 2 * (c - p0);
+    const cc = p0 - target;
+    if (Math.abs(a) < 1e-9) {
+        if (Math.abs(b) <= 1e-9) return [];
+        const t = -cc / b;
+        return t > 0 && t < 1 ? [t] : [];
+    }
+    const disc = b * b - 4 * a * cc;
+    if (disc < 0) return [];
+    const s = Math.sqrt(disc);
+    const roots: number[] = [];
+    for (const t of [(-b - s) / (2 * a), (-b + s) / (2 * a)]) {
+        if (t > 0 && t < 1) roots.push(t);
+    }
+    return roots;
+}
+
+function bisectCubicCrossing(evalCoord: (t: number) => number, target: number, tLo: number, tHi: number): number {
+    let lo = tLo;
+    let hi = tHi;
+    const fLo = evalCoord(lo) - target;
+    for (let i = 0; i < CURVE_CROSSING_BISECT_STEPS; i++) {
+        const mid = (lo + hi) / 2;
+        if ((evalCoord(mid) - target) * fLo <= 0) hi = mid;
+        else lo = mid;
+    }
+    return (lo + hi) / 2;
+}
+
+function sampleQuadraticSegment(
+    seg: Extract<EdgePathSegment, { Kind: 'Q' }>,
+    clipRect?: DiagramRect,
+): DiagramPoint[] {
+    const ts: number[] = [];
+    for (let i = 0; i <= QUAD_CURVE_SAMPLES; i++) ts.push(i / QUAD_CURVE_SAMPLES);
+    ts.push(...quadraticExtrema1D(seg.P0.X, seg.C.X, seg.P1.X), ...quadraticExtrema1D(seg.P0.Y, seg.C.Y, seg.P1.Y));
+    if (clipRect) {
+        ts.push(
+            ...quadraticCrossings1D(seg.P0.X, seg.C.X, seg.P1.X, clipRect.X),
+            ...quadraticCrossings1D(seg.P0.X, seg.C.X, seg.P1.X, clipRect.X + clipRect.Width),
+            ...quadraticCrossings1D(seg.P0.Y, seg.C.Y, seg.P1.Y, clipRect.Y),
+            ...quadraticCrossings1D(seg.P0.Y, seg.C.Y, seg.P1.Y, clipRect.Y + clipRect.Height),
+        );
+    }
+    ts.sort((a, b) => a - b);
+    const pts: DiagramPoint[] = [];
+    for (const t of ts) {
+        const raw = evalEdgeSegment(seg, t);
+        const pt = { X: r2(raw.X), Y: r2(raw.Y) };
+        const prev = pts[pts.length - 1];
+        if (!prev || prev.X !== pt.X || prev.Y !== pt.Y) pts.push(pt);
+    }
+    return pts;
+}
+
+function sampleCubicSegment(
+    seg: Extract<EdgePathSegment, { Kind: 'C' }>,
+    clipRect?: DiagramRect,
+): DiagramPoint[] {
+    const { P0: p0, C1: c1, C2: c2, P1: p3 } = seg;
+    const evalX = (t: number): number => {
+        const mt = 1 - t;
+        return mt ** 3 * p0.X + 3 * mt ** 2 * t * c1.X + 3 * mt * t ** 2 * c2.X + t ** 3 * p3.X;
+    };
+    const evalY = (t: number): number => {
+        const mt = 1 - t;
+        return mt ** 3 * p0.Y + 3 * mt ** 2 * t * c1.Y + 3 * mt * t ** 2 * c2.Y + t ** 3 * p3.Y;
+    };
+    const baseTs: number[] = [];
+    for (let i = 0; i <= CURVE_CLIP_SAMPLES; i++) baseTs.push(i / CURVE_CLIP_SAMPLES);
+    baseTs.push(...ComputeCubicExtrema1D(p0.X, c1.X, c2.X, p3.X), ...ComputeCubicExtrema1D(p0.Y, c1.Y, c2.Y, p3.Y));
+    baseTs.sort((a, b) => a - b);
+    const allTs = [...baseTs];
+    if (clipRect) {
+        const boundaries: ReadonlyArray<readonly [(t: number) => number, number]> = [
+            [evalX, clipRect.X], [evalX, clipRect.X + clipRect.Width],
+            [evalY, clipRect.Y], [evalY, clipRect.Y + clipRect.Height],
+        ];
+        for (let i = 0; i < baseTs.length - 1; i++) {
+            const t0 = baseTs[i]!, t1 = baseTs[i + 1]!;
+            if (t1 - t0 < 1e-7) continue;
+            for (const [fn, target] of boundaries) {
+                const d0 = fn(t0) - target, d1 = fn(t1) - target;
+                if ((d0 < 0 && d1 > 0) || (d0 > 0 && d1 < 0)) {
+                    allTs.push(bisectCubicCrossing(fn, target, t0, t1));
+                }
+            }
+        }
+    }
+    allTs.sort((a, b) => a - b);
+    const pts: DiagramPoint[] = [];
+    for (const t of allTs) {
+        const pt = { X: r2(evalX(t)), Y: r2(evalY(t)) };
+        const prev = pts[pts.length - 1];
+        if (!prev || prev.X !== pt.X || prev.Y !== pt.Y) pts.push(pt);
+    }
+    return pts;
+}
+
+function sampleEdgeSegments(segs: readonly EdgePathSegment[], clipRect?: DiagramRect): DiagramPoint[] {
+    if (segs.length === 0) return [];
+    const pts: DiagramPoint[] = [];
+    const pushPt = (raw: DiagramPoint): void => {
+        const pt = { X: r2(raw.X), Y: r2(raw.Y) };
+        const prev = pts[pts.length - 1];
+        if (!prev || prev.X !== pt.X || prev.Y !== pt.Y) pts.push(pt);
+    };
+    for (const seg of segs) {
+        if (seg.Kind === 'L') {
+            pushPt(seg.P0);
+            pushPt(seg.P1);
+        } else if (seg.Kind === 'Q') {
+            for (const pt of sampleQuadraticSegment(seg, clipRect)) pushPt(pt);
+        } else {
+            for (const pt of sampleCubicSegment(seg, clipRect)) pushPt(pt);
+        }
+    }
+    return pts;
+}
+
+/** Samples any world-space `M/L/Q/C` edge path into a polyline whose vertices lie directly on the emitted curve. */
+export function SampleEdgePathPoints(pathD: string, clipRect?: DiagramRect): DiagramPoint[] {
+    return sampleEdgeSegments(parseEdgePathSegments(pathD), clipRect);
+}
+
+function formatEdgeSegmentsPathD(segs: readonly EdgePathSegment[]): string {
+    if (segs.length === 0) return '';
+    const first = segs[0]!;
+    const cmds: string[] = [`M ${r2(first.P0.X)} ${r2(first.P0.Y)}`];
+    for (const seg of segs) {
+        const ex = r2(seg.P1.X);
+        const ey = r2(seg.P1.Y);
+        if (seg.Kind === 'L') {
+            cmds.push(`L ${ex} ${ey}`);
+        } else if (seg.Kind === 'Q') {
+            cmds.push(`Q ${r2(seg.C.X)} ${r2(seg.C.Y)} ${ex} ${ey}`);
+        } else {
+            cmds.push(`C ${r2(seg.C1.X)} ${r2(seg.C1.Y)}, ${r2(seg.C2.X)} ${r2(seg.C2.Y)}, ${ex} ${ey}`);
+        }
+    }
+    return cmds.join(' ');
 }
 
 /**
  * Trims world-space `M/L/Q/C` edge stroke geometry at start and/or end by arc length
  * so thick lines meet filled and hollow marker bases cleanly without blunting tips.
+ * Always derives `Points` from the emitted `PathD` (sampling `Q` and `C` curves) regardless of trim.
  */
 export function TrimDiagramEdgePath(
     pathD: string,
     fallbackPoints: readonly DiagramPoint[],
     trimStart: number,
     trimEnd: number,
-): { PathD: string; Points: DiagramPoint[]; Cubic?: readonly [DiagramPoint, DiagramPoint, DiagramPoint, DiagramPoint] } {
-    if (trimStart <= 0 && trimEnd <= 0) {
-        return { PathD: pathD, Points: fallbackPoints.map((p) => ({ X: p.X, Y: p.Y })) };
-    }
+): { PathD: string; Points: DiagramPoint[] } {
     let segs = parseEdgePathSegments(pathD);
+    if (segs.length === 0) {
+        return trimStart <= 0 && trimEnd <= 0
+            ? { PathD: pathD, Points: fallbackPoints.map((p) => ({ X: p.X, Y: p.Y })) }
+            : { PathD: '', Points: [] };
+    }
+    if (trimStart <= 0 && trimEnd <= 0) {
+        return { PathD: pathD, Points: sampleEdgeSegments(segs) };
+    }
     if (trimStart > 0) segs = trimEdgeSegmentsStart(segs, trimStart);
     if (trimEnd > 0 && segs.length > 0) segs = reverseEdgeSegments(trimEdgeSegmentsStart(reverseEdgeSegments(segs), trimEnd));
-    const formatted = formatEdgeSegments(segs);
-    const cubic =
-        segs.length === 1 && segs[0]!.Kind === 'C'
-            ? ([
-                  { X: r2(segs[0]!.P0.X), Y: r2(segs[0]!.P0.Y) },
-                  { X: r2(segs[0]!.C1.X), Y: r2(segs[0]!.C1.Y) },
-                  { X: r2(segs[0]!.C2.X), Y: r2(segs[0]!.C2.Y) },
-                  { X: r2(segs[0]!.P1.X), Y: r2(segs[0]!.P1.Y) },
-              ] as const)
-            : undefined;
-    return cubic ? { ...formatted, Cubic: cubic } : formatted;
+    const formattedPathD = formatEdgeSegmentsPathD(segs);
+    return { PathD: formattedPathD, Points: SampleEdgePathPoints(formattedPathD) };
 }
 
 /** Returns the intersection of `rect` with `clip`, or `null` when disjoint. */

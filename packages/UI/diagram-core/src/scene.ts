@@ -23,6 +23,7 @@ import {
     BuildTopRoundedRectPath,
     ClipPolylineToRect,
     ClipRectToBounds,
+    ComputeCubicExtrema1D,
     ComputeDiagramMarkerClipRadius,
     ComputeDiagramPathsBounds,
     ComputeShapeContentBoxes,
@@ -34,6 +35,7 @@ import {
     MIN_CARD_SLOT_WIDTH_PX,
     MeasureDiagramTextWidth,
     ResolveEffectiveMarkerKind,
+    SampleEdgePathPoints,
     TrimDiagramEdgePath,
     type DiagramSceneMarker,
     type DiagramScenePath,
@@ -92,8 +94,6 @@ const BADGE_SECTION_GAP_PX = 2; // Minimum vertical separation (px) between node
 const MIN_BADGE_AREA_WIDTH_PX = 24; // Minimum width (px) required to fit a badge or overflow pill.
 const CARD_BADGE_GAP_PX = 4; // Vertical separation (px) between a mounted card slot and badge rows.
 const PREFERRED_CARD_SLOT_FLOOR_PX = 36; // Target card-slot floor (px) preserved before badges claim extra space.
-const CURVE_CLIP_SAMPLES = 32; // Fixed cubic Bézier sampling steps combined with exact extrema and boundary crossings.
-const CURVE_CROSSING_BISECT_STEPS = 20; // Bisection iterations yielding <1e-6 parameter precision at clip boundaries.
 const BASE_ROUTE_MARKER_MARGIN_PX = 10; // Base route bounds padding (px) matching routing.ts ROUTE_STROKE_MARKER_MARGIN_PX.
 const EDGE_LABEL_FONT_SIZE_PX = 11.5; // Edge label font size (px), matching export.ts.
 const EDGE_LABEL_PAD_X_PX = 8; // Horizontal inner margin (px) on each side of an edge label pill.
@@ -102,11 +102,17 @@ const MIN_EDGE_LABEL_WIDTH_PX = 48; // Minimum edge label pill width (px), match
 const MAX_EDGE_LABEL_WIDTH_PX = 300; // Maximum edge label pill width (px) before wrapping onto additional lines.
 const MIN_EDGE_LABEL_HEIGHT_PX = 28; // Minimum single-line edge label pill height (px), matching routing.ts.
 const MAX_EDGE_LABEL_LINES = 4; // Upper bound on wrapped edge label lines before ellipsizing and flagging LabelTruncated.
+const DEFAULT_SPATIAL_CELL_SIZE_PX = 256; // Default grid bucket span (px) matching typical diagram node dimensions.
+const MIN_SPATIAL_CELL_SIZE_PX = 64; // Minimum spatial grid bucket span (px) preventing tiny-cell proliferation.
+const MAX_SPATIAL_CELL_SIZE_PX = 2048; // Maximum spatial grid bucket span (px) preserving fine query locality.
+const MAX_GRID_CELLS_PER_ITEM = 64; // Items spanning more cells go to the oversized bucket to bound insert cost.
+const MAX_GRID_QUERY_CELLS_BBOX = 64; // Polyline segments spanning more AABB cells switch to linear DDA traversal.
 
 const OUTLINE_ACCENT_SHAPES = new Set<DiagramShapeKind>([
     'decision', 'start-end', 'database', 'subprocess', 'data', 'document',
     'manual-operation', 'callout', 'page-reference', 'lifeline', 'sticky',
 ]);
+const HEADER_BAND_SHAPES = new Set<DiagramShapeKind>(['card', 'table', 'swimlane']);
 
 interface ThemeFontMetrics {
     HeadingIsMono: boolean;
@@ -165,6 +171,7 @@ export interface DiagramScenePort {
 
 export interface DiagramSceneGroup extends DiagramSceneElementBase {
     Kind: DiagramGroup['Kind'];
+    ParentGroupID?: string;
     HeaderBounds: DiagramRect;
     Collapsed: boolean;
     Label: string;
@@ -177,6 +184,7 @@ export interface DiagramSceneGroup extends DiagramSceneElementBase {
 
 export interface DiagramSceneNode extends DiagramSceneElementBase {
     Kind: DiagramShapeKind;
+    GroupID?: string;
     Collapsed: boolean;
     Status: DiagramNodeStatus;
     Label: string;
@@ -201,6 +209,10 @@ export interface DiagramSceneEdge {
     ZIndex: number;
     SourceNodeID: string;
     TargetNodeID: string;
+    /** Set when `SourceNodeID` is hidden inside a collapsed group and the edge re-anchors to that group's header. */
+    ReanchoredSourceGroupID?: string;
+    /** Set when `TargetNodeID` is hidden inside a collapsed group and the edge re-anchors to that group's header. */
+    ReanchoredTargetGroupID?: string;
     SourcePortID?: string;
     TargetPortID?: string;
     Routing: DiagramEdgeRouting;
@@ -343,6 +355,7 @@ function buildCardSlot(
     ownerKind: 'node' | 'annotation',
     card: DiagramCard,
     rawBounds: DiagramRect,
+    ownerFill: string,
     clipRect: DiagramRect,
     clipToPage: boolean,
     theme: DiagramResolvedTheme,
@@ -351,6 +364,7 @@ function buildCardSlot(
     const bounds = clipToPage ? ClipRectToBounds(rawBounds, clipRect) : rawBounds;
     if (!bounds || bounds.Width < MIN_CARD_SLOT_WIDTH_PX || bounds.Height < MIN_CARD_SLOT_HEIGHT_PX) return undefined;
     const fill = theme.SurfaceCard;
+    const border = EnsureDiagramContrast(theme.BorderStrong, [ownerFill, fill], MIN_GRAPHICAL_CONTRAST_RATIO);
     const textColor = EnsureDiagramContrast(theme.TextSecondary, [fill], MIN_TEXT_CONTRAST_RATIO);
     const padX = Math.min(8, bounds.Width * 0.12);
     const padY = Math.min(2, bounds.Height * 0.1);
@@ -363,7 +377,7 @@ function buildCardSlot(
     return {
         OwnerID: ownerID, OwnerKind: ownerKind, Bounds: bounds, CardKind: card.Kind, Display: card.Display,
         PlaceholderText: RESTRICTED_CARD_PLACEHOLDER_LABEL, PlaceholderRuns: layout.Runs,
-        Fill: fill, Border: theme.BorderStrong, TextColor: textColor, BorderRadius: 6,
+        Fill: fill, Border: border, TextColor: textColor, BorderRadius: 6,
     };
 }
 
@@ -413,16 +427,17 @@ function buildBadgePill(
     tone: DiagramBadgeTone,
     customColor: string | undefined,
     bounds: DiagramRect,
+    nodeFill: string,
     theme: DiagramResolvedTheme,
     bodyIsMono: boolean,
     isOverflow = false,
 ): { Badge: DiagramSceneBadge; Truncated: boolean } | null {
     const pal = theme.Tones[tone];
     const custom = customColor
-        ? ResolveConcreteColor(customColor, theme.Appearance, theme.CssTokens, theme.Surface, 'Badge.Color')
+        ? ResolveConcreteColor(customColor, theme.Appearance, theme.CssTokens, nodeFill, 'Badge.Color')
         : undefined;
-    const fill = custom ? MixDiagramColors(custom, theme.Surface, 0.16) : pal.Fill;
-    const border = custom ? EnsureDiagramContrast(custom, [theme.Surface, fill], MIN_GRAPHICAL_CONTRAST_RATIO) : pal.Border;
+    const fill = custom ? MixDiagramColors(custom, nodeFill, 0.16) : pal.Fill;
+    const border = EnsureDiagramContrast(custom ?? pal.Border, [nodeFill, fill], MIN_GRAPHICAL_CONTRAST_RATIO);
     const textColor = EnsureDiagramContrast(custom ?? pal.Text, [fill], MIN_TEXT_CONTRAST_RATIO);
     const layout = LayoutDiagramText(text, {
         Box: { X: bounds.X + BADGE_PAD_X_PX, Y: bounds.Y, Width: Math.max(8, bounds.Width - BADGE_PAD_X_PX * 2), Height: BADGE_HEIGHT_PX },
@@ -467,6 +482,7 @@ function tryPlaceOverflowPill(
 function layoutNodeBadges(
     badges: readonly DiagramBadge[] | undefined,
     area: DiagramRect,
+    nodeFill: string,
     theme: DiagramResolvedTheme,
     bodyIsMono: boolean,
 ): BadgeLayoutResult {
@@ -509,7 +525,7 @@ function layoutNodeBadges(
     for (const slot of placed) {
         const built = buildBadgePill(
             slot.Badge.Label, slot.Badge.Value, slot.Text, slot.Badge.Tone ?? 'neutral',
-            slot.Badge.Color, slot.Bounds, theme, bodyIsMono,
+            slot.Badge.Color, slot.Bounds, nodeFill, theme, bodyIsMono,
         );
         if (built) {
             results.push(built.Badge);
@@ -518,7 +534,7 @@ function layoutNodeBadges(
     }
     if (overflowBounds && hiddenCount > 0) {
         const label = `+${hiddenCount}`;
-        const built = buildBadgePill(label, '', label, 'neutral', undefined, overflowBounds, theme, bodyIsMono, true);
+        const built = buildBadgePill(label, '', label, 'neutral', undefined, overflowBounds, nodeFill, theme, bodyIsMono, true);
         if (built) results.push(built.Badge);
     }
     return { Badges: results, HiddenBadgeCount: hiddenCount, BadgesTruncated: anyTruncated };
@@ -572,43 +588,81 @@ function layoutGroupHeaderText(
     };
 }
 
+function computeGroupHeaderHeight(group: DiagramGroup): number {
+    return Math.min(group.Size.Height, Math.max(24, group.HeaderHeight ?? DEFAULT_GROUP_HEADER_PX));
+}
+
 function buildGroupScene(
     group: DiagramGroup,
     clipRect: DiagramRect,
     clipToPage: boolean,
     layerLocked: boolean,
+    backdropCtx: BackdropSceneContext,
     theme: DiagramResolvedTheme,
     fontMetrics: ThemeFontMetrics,
 ): DiagramSceneGroup | null {
-    const bounds: DiagramRect = { X: group.Position.X, Y: group.Position.Y, Width: group.Size.Width, Height: group.Size.Height };
+    const collapsed = Boolean(group.Collapsed);
+    const headerH = computeGroupHeaderHeight(group);
+    const bounds: DiagramRect = {
+        X: group.Position.X,
+        Y: group.Position.Y,
+        Width: group.Size.Width,
+        Height: collapsed ? headerH : group.Size.Height,
+    };
     const clipped = ClipRectToBounds(bounds, clipRect);
     if (clipToPage && !clipped) return null;
+    const activeRect = clipToPage && clipped ? clipped : bounds;
+    const groupBackdrops = collectRectBackdrops(
+        activeRect,
+        { ID: group.ID, LayerID: group.LayerID!, ZIndex: group.ZIndex },
+        0,
+        backdropCtx,
+    );
     const accent = group.AccentColor
         ? ResolveConcreteColor(group.AccentColor, theme.Appearance, theme.CssTokens, theme.SurfaceCard, 'Group.AccentColor')
         : theme.Accent;
-    const headerH = Math.min(bounds.Height, Math.max(24, group.HeaderHeight ?? DEFAULT_GROUP_HEADER_PX));
     const bodyFill = group.Kind === 'swimlane' ? MixDiagramColors(accent, theme.SurfaceCard, 0.05) : theme.SurfaceCard;
     const headerFill = MixDiagramColors(accent, theme.SurfaceCard, theme.Appearance === 'dark' ? 0.22 : 0.12);
-    const paths: DiagramScenePath[] = [
-        {
-            PathD: BuildRoundedRectPath(bounds.X, bounds.Y, bounds.Width, bounds.Height, 12),
-            Fill: bodyFill, FillOpacity: 0.88, Stroke: theme.BorderStrong, StrokeWidth: 1.5,
-            ...(group.Kind === 'group' ? { StrokeDasharray: '6 4' } : {}),
-        },
-        { PathD: BuildTopRoundedRectPath(bounds.X, bounds.Y, bounds.Width, headerH, 12), Fill: headerFill, Stroke: 'none', StrokeWidth: 0 },
-        {
-            PathD: `M ${r2(bounds.X)} ${r2(bounds.Y + headerH)} L ${r2(bounds.X + bounds.Width)} ${r2(bounds.Y + headerH)}`,
-            Fill: 'none', Stroke: theme.Border, StrokeWidth: 1,
-        },
-    ];
+    const dash = group.Kind === 'group' ? { StrokeDasharray: '6 4' } : {};
+    const paths: DiagramScenePath[] = collapsed
+        ? [
+              {
+                  PathD: BuildRoundedRectPath(bounds.X, bounds.Y, bounds.Width, headerH, 12),
+                  Fill: headerFill,
+                  Stroke: EnsureDiagramContrast(theme.BorderStrong, [...groupBackdrops, headerFill], MIN_GRAPHICAL_CONTRAST_RATIO),
+                  StrokeWidth: 1.5,
+                  ...dash,
+              },
+          ]
+        : [
+              {
+                  PathD: BuildRoundedRectPath(bounds.X, bounds.Y, bounds.Width, bounds.Height, 12),
+                  Fill: bodyFill,
+                  FillOpacity: 0.88,
+                  Stroke: EnsureDiagramContrast(
+                      theme.BorderStrong,
+                      [...groupBackdrops, bodyFill, headerFill, ...groupBackdrops.map((bg) => MixDiagramColors(bodyFill, bg, 0.88))],
+                      MIN_GRAPHICAL_CONTRAST_RATIO,
+                  ),
+                  StrokeWidth: 1.5,
+                  ...dash,
+              },
+              { PathD: BuildTopRoundedRectPath(bounds.X, bounds.Y, bounds.Width, headerH, 12), Fill: headerFill, Stroke: 'none', StrokeWidth: 0 },
+              {
+                  PathD: `M ${r2(bounds.X)} ${r2(bounds.Y + headerH)} L ${r2(bounds.X + bounds.Width)} ${r2(bounds.Y + headerH)}`,
+                  Fill: 'none', Stroke: theme.Border, StrokeWidth: 1,
+              },
+          ];
     const headerBox: DiagramRect = { X: bounds.X + 14, Y: bounds.Y + 2, Width: Math.max(16, bounds.Width - 28), Height: Math.max(16, headerH - 4) };
     const headerText = layoutGroupHeaderText(group.Label, group.Subtitle, headerBox, headerFill, theme, fontMetrics);
     return {
-        ID: group.ID, Kind: group.Kind, LayerID: group.LayerID!, ZIndex: group.ZIndex ?? 0,
+        ID: group.ID, Kind: group.Kind,
+        ...(group.ParentGroupID ? { ParentGroupID: group.ParentGroupID } : {}),
+        LayerID: group.LayerID!, ZIndex: group.ZIndex ?? 0,
         Bounds: bounds, ClippedBounds: clipped ?? bounds,
         HeaderBounds: { X: bounds.X, Y: bounds.Y, Width: bounds.Width, Height: headerH },
         Clipped: !IsRectInsideBounds(bounds, clipRect), Locked: Boolean(group.Locked) || layerLocked,
-        Collapsed: Boolean(group.Collapsed), Label: group.Label, Subtitle: group.Subtitle,
+        Collapsed: collapsed, Label: group.Label, Subtitle: group.Subtitle,
         AccentColor: accent, Paths: paths, TextRuns: headerText.Runs, TextTruncated: headerText.Truncated,
     };
 }
@@ -647,6 +701,7 @@ function allocateNodeBadgesAndSlot(
     rect: DiagramRect,
     textBox: DiagramRect,
     cardSlotBox: DiagramRect | undefined,
+    nodeFill: string,
     theme: DiagramResolvedTheme,
     fontMetrics: ThemeFontMetrics,
 ): { LabelArea: DiagramRect; SlotBox?: DiagramRect; BadgeLayout: BadgeLayoutResult } {
@@ -665,10 +720,10 @@ function allocateNodeBadgesAndSlot(
         const slotH = r2(cardSlotBox.Height - badgeH - CARD_BADGE_GAP_PX);
         const adjustedSlot: DiagramRect = { X: cardSlotBox.X, Y: cardSlotBox.Y, Width: cardSlotBox.Width, Height: slotH };
         const badgeArea: DiagramRect = { X: cardSlotBox.X, Y: r2(cardSlotBox.Y + slotH + CARD_BADGE_GAP_PX), Width: cardSlotBox.Width, Height: badgeH };
-        return { LabelArea: textBox, SlotBox: adjustedSlot, BadgeLayout: layoutNodeBadges(badges, badgeArea, theme, fontMetrics.BodyIsMono) };
+        return { LabelArea: textBox, SlotBox: adjustedSlot, BadgeLayout: layoutNodeBadges(badges, badgeArea, nodeFill, theme, fontMetrics.BodyIsMono) };
     }
     if (node.Kind === 'table') {
-        return { LabelArea: textBox, BadgeLayout: layoutNodeBadges(badges, ComputeTableBodyBox(rect), theme, fontMetrics.BodyIsMono) };
+        return { LabelArea: textBox, BadgeLayout: layoutNodeBadges(badges, ComputeTableBodyBox(rect), nodeFill, theme, fontMetrics.BodyIsMono) };
     }
     const titleLineH = r2(13 * 1.3);
     const subLineH = r2(11 * 1.3);
@@ -706,7 +761,7 @@ function allocateNodeBadgesAndSlot(
     const badgeArea: DiagramRect = { X: textBox.X, Y: r2(textBox.Y + textBox.Height - badgeH), Width: textBox.Width, Height: badgeH };
     return {
         LabelArea: { X: textBox.X, Y: textBox.Y, Width: textBox.Width, Height: labelH },
-        BadgeLayout: layoutNodeBadges(badges, badgeArea, theme, fontMetrics.BodyIsMono),
+        BadgeLayout: layoutNodeBadges(badges, badgeArea, nodeFill, theme, fontMetrics.BodyIsMono),
     };
 }
 
@@ -803,13 +858,17 @@ function buildNodeScene(
           ? EnsureDiagramContrast(rawAccent, [...nodeBackdrops, fill], MIN_GRAPHICAL_CONTRAST_RATIO)
           : rawAccent;
     const headerFill = MixDiagramColors(accent, theme.SurfaceCard, theme.Appearance === 'dark' ? 0.22 : 0.12);
-    const paths = BuildDiagramShapePaths(node.Kind, rect, fill, theme.BorderStrong, accent, headerFill);
+    const borderBackdrops = HEADER_BAND_SHAPES.has(node.Kind)
+        ? [...nodeBackdrops, fill, headerFill]
+        : [...nodeBackdrops, fill];
+    const borderColor = EnsureDiagramContrast(theme.BorderStrong, borderBackdrops, MIN_GRAPHICAL_CONTRAST_RATIO);
+    const paths = BuildDiagramShapePaths(node.Kind, rect, fill, borderColor, accent, headerFill);
     const { TextBox, CardSlotBox } = ComputeShapeContentBoxes(node.Kind, rect, Boolean(node.Card));
     for (const b of node.Badges ?? []) {
-        if (b.Color) ResolveConcreteColor(b.Color, theme.Appearance, theme.CssTokens, theme.Surface, 'Badge.Color');
+        if (b.Color) ResolveConcreteColor(b.Color, theme.Appearance, theme.CssTokens, fill, 'Badge.Color');
     }
     const { LabelArea: labelArea, SlotBox: effectiveSlotBox, BadgeLayout: badgeLayout } = allocateNodeBadgesAndSlot(
-        node, rect, TextBox, CardSlotBox, theme, fontMetrics,
+        node, rect, TextBox, CardSlotBox, fill, theme, fontMetrics,
     );
     const hasNonEmptySubtitle = Boolean(node.Subtitle?.trim());
     const hasSub = hasNonEmptySubtitle && labelArea.Height >= 22;
@@ -846,7 +905,7 @@ function buildNodeScene(
         paths.push(textInk.BackingPath);
     }
     const cardSlot = node.Card && effectiveSlotBox
-        ? buildCardSlot(node.ID, 'node', node.Card, effectiveSlotBox, clipRect, clipToPage, theme, fontMetrics.BodyIsMono)
+        ? buildCardSlot(node.ID, 'node', node.Card, effectiveSlotBox, fill, clipRect, clipToPage, theme, fontMetrics.BodyIsMono)
         : undefined;
     const titleDropped = Boolean(node.Label.trim()) && titleLayout.Runs.length === 0;
     const subtitleDropped = hasNonEmptySubtitle && subLayout.Runs.length === 0;
@@ -855,7 +914,9 @@ function buildNodeScene(
         Point: { X: pl.Point.X, Y: pl.Point.Y }, Disabled: Boolean(pl.Port.Disabled), Label: pl.Port.Label,
     }));
     return {
-        ID: node.ID, Kind: node.Kind, LayerID: node.LayerID!, ZIndex: node.ZIndex ?? 0,
+        ID: node.ID, Kind: node.Kind,
+        ...(node.GroupID ? { GroupID: node.GroupID } : {}),
+        LayerID: node.LayerID!, ZIndex: node.ZIndex ?? 0,
         Bounds: { ...rect }, ClippedBounds: clipped ?? { ...rect }, Clipped: !IsRectInsideBounds(rect, clipRect),
         Locked: Boolean(node.Locked) || layerLocked, Collapsed: Boolean(node.Collapsed), Status: status,
         Label: node.Label, Subtitle: node.Subtitle, TargetPageID: node.TargetPageID, AccentColor: accent,
@@ -864,98 +925,6 @@ function buildNodeScene(
         CardSlot: cardSlot, CardSlotOmitted: Boolean(node.Card) && !cardSlot,
         TextTruncated: titleLayout.Truncated || subLayout.Truncated || titleDropped || subtitleDropped,
     };
-}
-
-function cubicExtrema1D(p0: number, c1: number, c2: number, p3: number): number[] {
-    const a = -p0 + 3 * c1 - 3 * c2 + p3;
-    const b = 2 * p0 - 4 * c1 + 2 * c2;
-    const c = c1 - p0;
-    const roots: number[] = [];
-    if (Math.abs(a) < 1e-9) {
-        if (Math.abs(b) > 1e-9) {
-            const t = -c / b;
-            if (t > 0 && t < 1) roots.push(t);
-        }
-        return roots;
-    }
-    const disc = b * b - 4 * a * c;
-    if (disc < 0) return roots;
-    const s = Math.sqrt(disc);
-    for (const t of [(-b - s) / (2 * a), (-b + s) / (2 * a)]) {
-        if (t > 0 && t < 1) roots.push(t);
-    }
-    return roots;
-}
-
-function bisectCubicCrossing(evalCoord: (t: number) => number, target: number, tLo: number, tHi: number): number {
-    let lo = tLo, hi = tHi;
-    const fLo = evalCoord(lo) - target;
-    for (let i = 0; i < CURVE_CROSSING_BISECT_STEPS; i++) {
-        const mid = (lo + hi) / 2;
-        if ((evalCoord(mid) - target) * fLo <= 0) hi = mid;
-        else lo = mid;
-    }
-    return (lo + hi) / 2;
-}
-
-function sampleCubicCurvePoints(
-    p0: DiagramPoint,
-    c1: DiagramPoint,
-    c2: DiagramPoint,
-    p3: DiagramPoint,
-    clipRect: DiagramRect,
-): readonly DiagramPoint[] {
-    const evalX = (t: number): number => {
-        const mt = 1 - t;
-        return mt ** 3 * p0.X + 3 * mt ** 2 * t * c1.X + 3 * mt * t ** 2 * c2.X + t ** 3 * p3.X;
-    };
-    const evalY = (t: number): number => {
-        const mt = 1 - t;
-        return mt ** 3 * p0.Y + 3 * mt ** 2 * t * c1.Y + 3 * mt * t ** 2 * c2.Y + t ** 3 * p3.Y;
-    };
-    const baseTs: number[] = [];
-    for (let i = 0; i <= CURVE_CLIP_SAMPLES; i++) baseTs.push(i / CURVE_CLIP_SAMPLES);
-    baseTs.push(...cubicExtrema1D(p0.X, c1.X, c2.X, p3.X), ...cubicExtrema1D(p0.Y, c1.Y, c2.Y, p3.Y));
-    baseTs.sort((a, b) => a - b);
-
-    const boundaries: ReadonlyArray<readonly [(t: number) => number, number]> = [
-        [evalX, clipRect.X], [evalX, clipRect.X + clipRect.Width],
-        [evalY, clipRect.Y], [evalY, clipRect.Y + clipRect.Height],
-    ];
-    const allTs = [...baseTs];
-    for (let i = 0; i < baseTs.length - 1; i++) {
-        const t0 = baseTs[i]!, t1 = baseTs[i + 1]!;
-        if (t1 - t0 < 1e-7) continue;
-        for (const [fn, target] of boundaries) {
-            const d0 = fn(t0) - target, d1 = fn(t1) - target;
-            if ((d0 < 0 && d1 > 0) || (d0 > 0 && d1 < 0)) {
-                allTs.push(bisectCubicCrossing(fn, target, t0, t1));
-            }
-        }
-    }
-    allTs.sort((a, b) => a - b);
-    const pts: DiagramPoint[] = [];
-    for (const t of allTs) {
-        const pt = { X: r2(evalX(t)), Y: r2(evalY(t)) };
-        const prev = pts[pts.length - 1];
-        if (!prev || prev.X !== pt.X || prev.Y !== pt.Y) pts.push(pt);
-    }
-    return pts;
-}
-
-function sampleRoutePoints(
-    route: DiagramRouteResult,
-    routing: DiagramEdgeRouting,
-    clipRect: DiagramRect,
-): readonly DiagramPoint[] {
-    if (routing !== 'curved' || route.Points.length < 2) return route.Points;
-    return sampleCubicCurvePoints(
-        route.Points[0]!,
-        route.SecondPoint,
-        route.PenultimatePoint,
-        route.Points[route.Points.length - 1]!,
-        clipRect,
-    );
 }
 
 function endpointNeighbor(points: readonly DiagramPoint[], fromEnd: boolean, hint: DiagramPoint): DiagramPoint {
@@ -1012,12 +981,12 @@ function computeExpandedEdgeBounds(
                 const mt = 1 - t;
                 return mt ** 3 * a + 3 * mt ** 2 * t * b + 3 * mt * t ** 2 * c + t ** 3 * d;
             };
-            for (const tx of cubicExtrema1D(p0.X, c1.X, c2.X, p3.X)) {
+            for (const tx of ComputeCubicExtrema1D(p0.X, c1.X, c2.X, p3.X)) {
                 const x = evalCoord(p0.X, c1.X, c2.X, p3.X, tx);
                 minX = Math.min(minX, x - wirePad);
                 maxX = Math.max(maxX, x + wirePad);
             }
-            for (const ty of cubicExtrema1D(p0.Y, c1.Y, c2.Y, p3.Y)) {
+            for (const ty of ComputeCubicExtrema1D(p0.Y, c1.Y, c2.Y, p3.Y)) {
                 const y = evalCoord(p0.Y, c1.Y, c2.Y, p3.Y, ty);
                 minY = Math.min(minY, y - wirePad);
                 maxY = Math.max(maxY, y + wirePad);
@@ -1040,10 +1009,253 @@ function computeExpandedEdgeBounds(
     };
 }
 
+type PaintComparatorFn = ReturnType<typeof DiagramPaintComparator>;
+
+interface NodeGridEntry {
+    Node: DiagramSceneNode;
+    Filled: DiagramRect;
+}
+
+function rectsTouchOrOverlap(a: DiagramRect, b: DiagramRect): boolean {
+    return a.X <= b.X + b.Width && a.X + a.Width >= b.X && a.Y <= b.Y + b.Height && a.Y + a.Height >= b.Y;
+}
+
+function computeSpatialCellSize(rects: Iterable<DiagramRect>): number {
+    let sum = 0;
+    let count = 0;
+    for (const r of rects) {
+        sum += Math.max(r.Width, r.Height);
+        count++;
+        if (count >= 64) break;
+    }
+    if (count === 0) return DEFAULT_SPATIAL_CELL_SIZE_PX;
+    return Math.max(MIN_SPATIAL_CELL_SIZE_PX, Math.min(MAX_SPATIAL_CELL_SIZE_PX, Math.round((sum / count) * 1.5)));
+}
+
+class SpatialRectGrid<T> {
+    private readonly cellSize: number;
+    private readonly items: Array<{ Rect: DiagramRect; Value: T }> = [];
+    private readonly rows = new Map<number, Map<number, number[]>>();
+    private readonly oversized: number[] = [];
+    private readonly visitedStamp: number[] = [];
+    private queryStamp = 0;
+    private minCx = Number.POSITIVE_INFINITY;
+    private maxCx = Number.NEGATIVE_INFINITY;
+    private minCy = Number.POSITIVE_INFINITY;
+    private maxCy = Number.NEGATIVE_INFINITY;
+
+    public constructor(cellSize: number) {
+        this.cellSize = Math.max(MIN_SPATIAL_CELL_SIZE_PX, cellSize);
+    }
+
+    public Insert(rect: DiagramRect, value: T): void {
+        const idx = this.items.length;
+        this.items.push({ Rect: rect, Value: value });
+        this.visitedStamp.push(0);
+        const cs = this.cellSize;
+        const c0x = Math.floor(rect.X / cs);
+        const c1x = Math.floor((rect.X + Math.max(0, rect.Width)) / cs);
+        const c0y = Math.floor(rect.Y / cs);
+        const c1y = Math.floor((rect.Y + Math.max(0, rect.Height)) / cs);
+        const cellCount = (c1x - c0x + 1) * (c1y - c0y + 1);
+        if (!Number.isFinite(cellCount) || cellCount > MAX_GRID_CELLS_PER_ITEM) {
+            this.oversized.push(idx);
+            return;
+        }
+        this.minCx = Math.min(this.minCx, c0x);
+        this.maxCx = Math.max(this.maxCx, c1x);
+        this.minCy = Math.min(this.minCy, c0y);
+        this.maxCy = Math.max(this.maxCy, c1y);
+        for (let cy = c0y; cy <= c1y; cy++) {
+            let row = this.rows.get(cy);
+            if (!row) {
+                row = new Map<number, number[]>();
+                this.rows.set(cy, row);
+            }
+            for (let cx = c0x; cx <= c1x; cx++) {
+                let bucket = row.get(cx);
+                if (!bucket) {
+                    bucket = [];
+                    row.set(cx, bucket);
+                }
+                bucket.push(idx);
+            }
+        }
+    }
+
+    public QueryPoint(pt: DiagramPoint): T[] {
+        if (this.items.length === 0) return [];
+        const stamp = ++this.queryStamp;
+        const out: T[] = [];
+        const match = (r: DiagramRect) => pointInRect(pt, r);
+        this.visitBucket(this.oversized, stamp, out, match);
+        const cs = this.cellSize;
+        this.visitCell(Math.floor(pt.X / cs), Math.floor(pt.Y / cs), stamp, out, match);
+        return out;
+    }
+
+    public QueryRect(rect: DiagramRect): T[] {
+        if (this.items.length === 0) return [];
+        const stamp = ++this.queryStamp;
+        const out: T[] = [];
+        const match = (r: DiagramRect) => rectsTouchOrOverlap(rect, r);
+        this.visitBucket(this.oversized, stamp, out, match);
+        if (this.rows.size === 0) return out;
+        const cs = this.cellSize;
+        const c0x = Math.max(this.minCx, Math.floor(rect.X / cs));
+        const c1x = Math.min(this.maxCx, Math.floor((rect.X + Math.max(0, rect.Width)) / cs));
+        const c0y = Math.max(this.minCy, Math.floor(rect.Y / cs));
+        const c1y = Math.min(this.maxCy, Math.floor((rect.Y + Math.max(0, rect.Height)) / cs));
+        if (c0x > c1x || c0y > c1y) return out;
+        if ((c1x - c0x + 1) * (c1y - c0y + 1) > this.items.length) {
+            for (let i = 0; i < this.items.length; i++) {
+                if (this.visitedStamp[i] !== stamp) {
+                    this.visitedStamp[i] = stamp;
+                    if (match(this.items[i]!.Rect)) out.push(this.items[i]!.Value);
+                }
+            }
+            return out;
+        }
+        for (let cy = c0y; cy <= c1y; cy++) {
+            const row = this.rows.get(cy);
+            if (!row) continue;
+            for (let cx = c0x; cx <= c1x; cx++) {
+                const bucket = row.get(cx);
+                if (bucket) this.visitBucket(bucket, stamp, out, match);
+            }
+        }
+        return out;
+    }
+
+    public QueryPolyline(segments: readonly (readonly DiagramPoint[])[]): T[] {
+        if (this.items.length === 0 || segments.length === 0) return [];
+        const stamp = ++this.queryStamp;
+        const out: T[] = [];
+        this.visitBucket(this.oversized, stamp, out);
+        if (this.rows.size === 0) return out;
+        const cs = this.cellSize;
+        for (const seg of segments) {
+            if (seg.length === 0) continue;
+            if (seg.length === 1) {
+                this.visitCell(Math.floor(seg[0]!.X / cs), Math.floor(seg[0]!.Y / cs), stamp, out);
+                continue;
+            }
+            for (let i = 0; i < seg.length - 1; i++) {
+                this.visitSegmentCells(seg[i]!, seg[i + 1]!, stamp, out);
+            }
+        }
+        return out;
+    }
+
+    private visitBucket(
+        bucket: readonly number[],
+        stamp: number,
+        out: T[],
+        filter?: (rect: DiagramRect) => boolean,
+    ): void {
+        for (let i = 0; i < bucket.length; i++) {
+            const idx = bucket[i]!;
+            if (this.visitedStamp[idx] === stamp) continue;
+            this.visitedStamp[idx] = stamp;
+            const entry = this.items[idx]!;
+            if (!filter || filter(entry.Rect)) out.push(entry.Value);
+        }
+    }
+
+    private visitCell(
+        cx: number,
+        cy: number,
+        stamp: number,
+        out: T[],
+        filter?: (rect: DiagramRect) => boolean,
+    ): void {
+        const bucket = this.rows.get(cy)?.get(cx);
+        if (bucket) this.visitBucket(bucket, stamp, out, filter);
+    }
+
+    private visitSegmentCells(a: DiagramPoint, b: DiagramPoint, stamp: number, out: T[]): void {
+        const cs = this.cellSize;
+        const c0x = Math.max(this.minCx, Math.floor(Math.min(a.X, b.X) / cs));
+        const c1x = Math.min(this.maxCx, Math.floor(Math.max(a.X, b.X) / cs));
+        const c0y = Math.max(this.minCy, Math.floor(Math.min(a.Y, b.Y) / cs));
+        const c1y = Math.min(this.maxCy, Math.floor(Math.max(a.Y, b.Y) / cs));
+        if (c0x > c1x || c0y > c1y) return;
+        if ((c1x - c0x + 1) * (c1y - c0y + 1) <= MAX_GRID_QUERY_CELLS_BBOX) {
+            for (let cy = c0y; cy <= c1y; cy++) {
+                const row = this.rows.get(cy);
+                if (!row) continue;
+                for (let cx = c0x; cx <= c1x; cx++) {
+                    const bucket = row.get(cx);
+                    if (bucket) this.visitBucket(bucket, stamp, out);
+                }
+            }
+            return;
+        }
+        this.traverseDdaCells(a, b, stamp, out);
+    }
+
+    private traverseDdaCells(a: DiagramPoint, b: DiagramPoint, stamp: number, out: T[]): void {
+        const cs = this.cellSize;
+        const occupiedRect: DiagramRect = {
+            X: this.minCx * cs,
+            Y: this.minCy * cs,
+            Width: (this.maxCx - this.minCx + 1) * cs,
+            Height: (this.maxCy - this.minCy + 1) * cs,
+        };
+        const clipped = ClipPolylineToRect([a, b], occupiedRect);
+        if (clipped.length === 0) return;
+        const p0 = clipped[0]![0]!;
+        const p1 = clipped[0]![1]!;
+        let cx = Math.max(this.minCx, Math.min(this.maxCx, Math.floor(p0.X / cs)));
+        let cy = Math.max(this.minCy, Math.min(this.maxCy, Math.floor(p0.Y / cs)));
+        const endCx = Math.max(this.minCx, Math.min(this.maxCx, Math.floor(p1.X / cs)));
+        const endCy = Math.max(this.minCy, Math.min(this.maxCy, Math.floor(p1.Y / cs)));
+        if (cy === endCy) {
+            for (let x = Math.min(cx, endCx); x <= Math.max(cx, endCx); x++) this.visitCell(x, cy, stamp, out);
+            return;
+        }
+        if (cx === endCx) {
+            for (let y = Math.min(cy, endCy); y <= Math.max(cy, endCy); y++) this.visitCell(cx, y, stamp, out);
+            return;
+        }
+        const dx = p1.X - p0.X;
+        const dy = p1.Y - p0.Y;
+        const stepX = dx > 0 ? 1 : -1;
+        const stepY = dy > 0 ? 1 : -1;
+        let tMaxX = Math.abs(dx) > 1e-9 ? ((stepX > 0 ? cx + 1 : cx) * cs - p0.X) / dx : Number.POSITIVE_INFINITY;
+        let tMaxY = Math.abs(dy) > 1e-9 ? ((stepY > 0 ? cy + 1 : cy) * cs - p0.Y) / dy : Number.POSITIVE_INFINITY;
+        const tDeltaX = Math.abs(dx) > 1e-9 ? Math.abs(cs / dx) : Number.POSITIVE_INFINITY;
+        const tDeltaY = Math.abs(dy) > 1e-9 ? Math.abs(cs / dy) : Number.POSITIVE_INFINITY;
+        const maxSteps = Math.abs(endCx - cx) + Math.abs(endCy - cy) + 2;
+        this.visitCell(cx, cy, stamp, out);
+        for (let step = 0; step < maxSteps && (cx !== endCx || cy !== endCy); step++) {
+            if (Math.abs(tMaxX - tMaxY) <= 1e-9) {
+                if (cx !== endCx) this.visitCell(cx + stepX, cy, stamp, out);
+                if (cy !== endCy) this.visitCell(cx, cy + stepY, stamp, out);
+                if (cx !== endCx) {
+                    cx += stepX;
+                    tMaxX += tDeltaX;
+                }
+                if (cy !== endCy) {
+                    cy += stepY;
+                    tMaxY += tDeltaY;
+                }
+            } else if (tMaxX < tMaxY) {
+                cx += stepX;
+                tMaxX += tDeltaX;
+            } else {
+                cy += stepY;
+                tMaxY += tDeltaY;
+            }
+            this.visitCell(cx, cy, stamp, out);
+        }
+    }
+}
+
 interface BackdropSceneContext {
-    Layers: NonNullable<DiagramDocument['Layers']>;
-    Groups: readonly DiagramSceneGroup[];
-    Nodes: readonly DiagramSceneNode[];
+    PaintComparator: PaintComparatorFn;
+    GroupGrid: SpatialRectGrid<DiagramSceneGroup>;
+    NodeGrid: SpatialRectGrid<NodeGridEntry>;
     GroupMap: DiagramIdMap<DiagramGroup>;
     GroupSceneMap: DiagramIdMap<DiagramSceneGroup>;
     PageBackground: string;
@@ -1081,18 +1293,21 @@ function resolvePointBackdrop(
     targetItem: { ID: string; LayerID: string; ZIndex?: number },
     targetRank: number,
     ctx: BackdropSceneContext,
+    excludeGroupID?: string,
 ): string {
-    const cmp = DiagramPaintComparator(ctx.Layers);
+    const cmp = ctx.PaintComparator;
     const target = { item: targetItem, rank: targetRank };
     let winner: { Group: DiagramSceneGroup; Entry: { item: DiagramSceneGroup; rank: number } } | undefined;
-    for (const g of ctx.Groups) {
+    for (const g of ctx.GroupGrid.QueryPoint(tip)) {
+        if (excludeGroupID && DiagramIdsEqual(g.ID, excludeGroupID)) continue;
         const entry = { item: g, rank: 0 };
-        if (cmp(entry, target) >= 0 || !pointInRect(tip, g.Bounds)) continue;
+        if (cmp(entry, target) >= 0) continue;
         if (!winner || cmp(winner.Entry, entry) < 0) winner = { Group: g, Entry: entry };
     }
     if (!winner) return ctx.PageBackground;
     const g = winner.Group;
-    if (pointInRect(tip, g.HeaderBounds) && g.Paths[1] && g.Paths[1].Fill !== 'none') return g.Paths[1].Fill;
+    const headerPath = g.Paths[1] ?? g.Paths[0];
+    if (pointInRect(tip, g.HeaderBounds) && headerPath && headerPath.Fill !== 'none') return headerPath.Fill;
     return resolveGroupBackdropColors(g.ID, ctx.GroupMap, ctx.GroupSceneMap, ctx.PageBackground)[0] ?? ctx.PageBackground;
 }
 
@@ -1139,20 +1354,19 @@ function collectLowerPaintedItems(
     targetRank: number,
     ctx: BackdropSceneContext,
 ): PaintedBackdropItem[] {
-    const cmp = DiagramPaintComparator(ctx.Layers);
+    const cmp = ctx.PaintComparator;
     const target = { item: targetItem, rank: targetRank };
     const painted: PaintedBackdropItem[] = [];
-    for (const g of ctx.Groups) {
+    for (const g of ctx.GroupGrid.QueryRect(rect)) {
         const entry = { item: g, rank: 0 };
         if (cmp(entry, target) < 0 && ClipRectToBounds(rect, g.Bounds)) {
             painted.push({ Kind: 'group', Group: g, Entry: entry });
         }
     }
-    for (const n of ctx.Nodes) {
-        const filled = nodeFilledRect(n);
-        const entry = { item: n, rank: 2 };
-        if (filled && cmp(entry, target) < 0 && ClipRectToBounds(rect, filled)) {
-            painted.push({ Kind: 'node', Node: n, Filled: filled, Entry: entry });
+    for (const item of ctx.NodeGrid.QueryRect(rect)) {
+        const entry = { item: item.Node, rank: 2 };
+        if (cmp(entry, target) < 0 && ClipRectToBounds(rect, item.Filled)) {
+            painted.push({ Kind: 'node', Node: item.Node, Filled: item.Filled, Entry: entry });
         }
     }
     return painted.sort((a, b) => cmp(b.Entry, a.Entry));
@@ -1186,14 +1400,16 @@ function collectRectBackdrops(
             continue;
         }
         const g = item.Group;
-        if (ClipRectToBounds(rect, g.HeaderBounds) && g.Paths[1] && g.Paths[1].Fill !== 'none') {
-            addColor(g.Paths[1].Fill);
+        const headerPath = g.Paths[1] ?? g.Paths[0];
+        if (ClipRectToBounds(rect, g.HeaderBounds) && headerPath && headerPath.Fill !== 'none') {
+            addColor(headerPath.Fill);
             if (IsRectInsideBounds(rect, g.HeaderBounds)) {
                 fullyCovered = true;
                 break;
             }
         }
-        if (ClipRectToBounds(rect, groupBodyRect(g))) {
+        const bodyRect = groupBodyRect(g);
+        if (bodyRect.Width > 0 && bodyRect.Height > 0 && ClipRectToBounds(rect, bodyRect)) {
             const body = g.Paths[0];
             if (IsRectInsideBounds(rect, g.Bounds) && body && body.Fill !== 'none') {
                 addColor(body.Fill);
@@ -1215,32 +1431,41 @@ function collectRectBackdrops(
 }
 
 function collectEdgeBackdrops(
-    edge: DiagramEdge,
+    entry: EffectivePageEdge,
     segments: readonly (readonly DiagramPoint[])[],
     ctx: BackdropSceneContext,
 ): readonly string[] {
-    const cmp = DiagramPaintComparator(ctx.Layers);
+    const edge = entry.Edge;
+    const cmp = ctx.PaintComparator;
     const target = { item: { ID: edge.ID, LayerID: edge.LayerID!, ZIndex: edge.ZIndex }, rank: 1 };
     const colors = new Set<string>();
     const allPts = segments.flat();
     let fullyCovered = false;
-    for (const g of ctx.Groups) {
+    for (const g of ctx.GroupGrid.QueryPolyline(segments)) {
         if (cmp({ item: g, rank: 0 }, target) >= 0) continue;
         if (!segments.some((seg) => polylineIntersectsRect(seg, g.Bounds))) continue;
         if (allPts.length > 0 && allPts.every((p) => pointInRect(p, g.Bounds))) fullyCovered = true;
-        if (segments.some((seg) => polylineIntersectsRect(seg, g.HeaderBounds)) && g.Paths[1] && g.Paths[1].Fill !== 'none') {
-            colors.add(g.Paths[1].Fill);
+        const headerPath = g.Paths[1] ?? g.Paths[0];
+        if (segments.some((seg) => polylineIntersectsRect(seg, g.HeaderBounds)) && headerPath && headerPath.Fill !== 'none') {
+            colors.add(headerPath.Fill);
         }
         const body = groupBodyRect(g);
-        if (segments.some((seg) => polylineIntersectsRect(seg, body))) {
+        if (body.Width > 0 && body.Height > 0 && segments.some((seg) => polylineIntersectsRect(seg, body))) {
             for (const c of resolveGroupBackdropColors(g.ID, ctx.GroupMap, ctx.GroupSceneMap, ctx.PageBackground)) colors.add(c);
         }
     }
-    for (const n of ctx.Nodes) {
-        if (DiagramIdsEqual(n.ID, edge.SourceNodeID) || DiagramIdsEqual(n.ID, edge.TargetNodeID)) continue;
-        const filled = nodeFilledRect(n);
-        if (!filled || cmp({ item: n, rank: 2 }, target) >= 0) continue;
-        if (!segments.some((seg) => polylineIntersectsRect(seg, filled))) continue;
+    for (const item of ctx.NodeGrid.QueryPolyline(segments)) {
+        const n = item.Node;
+        if (
+            DiagramIdsEqual(n.ID, edge.SourceNodeID) ||
+            DiagramIdsEqual(n.ID, edge.TargetNodeID) ||
+            DiagramIdsEqual(n.ID, entry.RoutedEdge.SourceNodeID) ||
+            DiagramIdsEqual(n.ID, entry.RoutedEdge.TargetNodeID)
+        ) {
+            continue;
+        }
+        if (cmp({ item: n, rank: 2 }, target) >= 0) continue;
+        if (!segments.some((seg) => polylineIntersectsRect(seg, item.Filled))) continue;
         collectNodeOverlapColors(n, (r) => segments.some((seg) => polylineIntersectsRect(seg, r)), (c) => colors.add(c));
     }
     if (!fullyCovered || colors.size === 0) colors.add(ctx.PageBackground);
@@ -1248,7 +1473,7 @@ function collectEdgeBackdrops(
 }
 
 function buildEdgeScene(
-    edge: DiagramEdge,
+    entry: EffectivePageEdge,
     route: DiagramRouteResult,
     edgeBounds: DiagramBounds,
     defaultRouting: DiagramEdgeRouting,
@@ -1258,14 +1483,16 @@ function buildEdgeScene(
     theme: DiagramResolvedTheme,
     fontMetrics: ThemeFontMetrics,
 ): DiagramSceneEdge | null {
+    const edge = entry.Edge;
     const edgeRect: DiagramRect = { X: edgeBounds.MinX, Y: edgeBounds.MinY, Width: edgeBounds.Width, Height: edgeBounds.Height };
     const clipped = ClipRectToBounds(edgeRect, clipRect);
     if (clipToPage && !clipped) return null;
     const routing = edge.Routing ?? defaultRouting;
-    const sampledPoints = sampleRoutePoints(route, routing, clipRect);
+    const rawSampled = SampleEdgePathPoints(route.PathD, clipRect);
+    const sampledPoints = rawSampled.length >= 2 ? rawSampled : route.Points;
     const clippedSegments = ClipPolylineToRect(sampledPoints, clipRect);
     const activeSegments = clipToPage && clippedSegments.length > 0 ? clippedSegments : [sampledPoints];
-    const backdrops = collectEdgeBackdrops(edge, activeSegments, backdropCtx);
+    const backdrops = collectEdgeBackdrops(entry, activeSegments, backdropCtx);
     const rawColor = edge.Color
         ? ResolveConcreteColor(edge.Color, theme.Appearance, theme.CssTokens, backdrops[0] ?? backdropCtx.PageBackground, 'Edge.Color')
         : theme.EdgeStroke;
@@ -1274,8 +1501,8 @@ function buildEdgeScene(
     const startTip = route.Points[0]!;
     const endTip = route.Points[route.Points.length - 1]!;
     const edgeMeta = { ID: edge.ID, LayerID: edge.LayerID!, ZIndex: edge.ZIndex };
-    const startBg = resolvePointBackdrop(startTip, edgeMeta, 1, backdropCtx);
-    const endBg = resolvePointBackdrop(endTip, edgeMeta, 1, backdropCtx);
+    const startBg = resolvePointBackdrop(startTip, edgeMeta, 1, backdropCtx, entry.ReanchoredSourceGroupID);
+    const endBg = resolvePointBackdrop(endTip, edgeMeta, 1, backdropCtx, entry.ReanchoredTargetGroupID);
     const rawStartMarker = BuildDiagramMarkerGeometry(
         ResolveEffectiveMarkerKind(edge.StartMarker, 'none', edge.SourceCardinality),
         'start', startTip, endpointNeighbor(route.Points, false, route.SecondPoint), color, startBg, sw,
@@ -1289,15 +1516,17 @@ function buildEdgeScene(
     const trimStart = rawStartMarker?.TrimDistance ?? 0;
     const trimEnd = rawEndMarker?.TrimDistance ?? 0;
     const trimmed = TrimDiagramEdgePath(route.PathD, route.Points, trimStart, trimEnd);
+    const sampledLinePoints = trimmed.PathD ? SampleEdgePathPoints(trimmed.PathD, clipRect) : [];
     const clippedLineSegments: readonly (readonly DiagramPoint[])[] =
-        !trimmed.PathD
-            ? []
-            : trimmed.Cubic
-              ? ClipPolylineToRect(sampleCubicCurvePoints(...trimmed.Cubic, clipRect), clipRect)
-              : trimStart === 0 && trimEnd === 0
-                ? clippedSegments
-                : ClipPolylineToRect(trimmed.Points, clipRect);
+        sampledLinePoints.length >= 2 ? ClipPolylineToRect(sampledLinePoints, clipRect) : [];
     const labelVisible = Boolean(edge.Label?.trim()) && (!clipToPage || ClipRectToBounds(route.LabelRect, clipRect) !== null);
+    const labelBorder = labelVisible
+        ? EnsureDiagramContrast(
+              theme.BorderStrong,
+              [...collectRectBackdrops(route.LabelRect, edgeMeta, 1, backdropCtx), theme.Surface],
+              MIN_GRAPHICAL_CONTRAST_RATIO,
+          )
+        : undefined;
     const labelLayout = labelVisible
         ? LayoutDiagramText(edge.Label!.trim(), {
               Box: {
@@ -1315,7 +1544,10 @@ function buildEdgeScene(
     return {
         ID: edge.ID, LayerID: edge.LayerID!, ZIndex: edge.ZIndex ?? 0,
         SourceNodeID: edge.SourceNodeID, TargetNodeID: edge.TargetNodeID,
-        SourcePortID: edge.SourcePortID, TargetPortID: edge.TargetPortID,
+        ...(entry.ReanchoredSourceGroupID ? { ReanchoredSourceGroupID: entry.ReanchoredSourceGroupID } : {}),
+        ...(entry.ReanchoredTargetGroupID ? { ReanchoredTargetGroupID: entry.ReanchoredTargetGroupID } : {}),
+        SourcePortID: entry.ReanchoredSourceGroupID ? undefined : edge.SourcePortID,
+        TargetPortID: entry.ReanchoredTargetGroupID ? undefined : edge.TargetPortID,
         Routing: routing, LineStyle: edge.LineStyle ?? 'solid', Color: color, StrokeWidth: sw,
         PathD: route.PathD, LinePathD: trimmed.PathD,
         Points: route.Points.map((pt) => ({ X: pt.X, Y: pt.Y })),
@@ -1327,7 +1559,7 @@ function buildEdgeScene(
         StartMarker: startMarker, EndMarker: endMarker, Label: edge.Label,
         LabelBounds: labelVisible ? { ...route.LabelRect } : undefined,
         LabelFill: labelVisible ? theme.Surface : undefined,
-        LabelBorder: labelVisible ? theme.BorderStrong : undefined,
+        LabelBorder: labelBorder,
         LabelRuns: labelLayout ? labelLayout.Runs : [],
         LabelTruncated: labelLayout ? labelLayout.Truncated : false,
     };
@@ -1346,15 +1578,16 @@ function buildAnnotationScene(
     const rect: DiagramRect = { X: ann.Position.X, Y: ann.Position.Y, Width: ann.Size.Width, Height: ann.Size.Height };
     const clipped = ClipRectToBounds(rect, clipRect);
     if (clipToPage && !clipped) return null;
+    const activeRect = clipToPage && clipped ? clipped : rect;
+    const annMeta = { ID: ann.ID, LayerID: ann.LayerID, ZIndex: ann.ZIndex };
     const tone: DiagramBadgeTone = ann.Tone ?? (ann.Kind === 'sticky' ? 'warning' : 'neutral');
     const pal = theme.Tones[tone];
     const shapeKind: DiagramShapeKind = ann.Kind === 'label' ? 'custom' : ann.Kind;
-    let paths: DiagramScenePath[] =
-        ann.Kind === 'label' ? [] : BuildDiagramShapePaths(shapeKind, rect, pal.Fill, pal.Border, pal.Border, pal.Fill);
+    let paths: DiagramScenePath[] = [];
     const { TextBox, CardSlotBox } = ComputeShapeContentBoxes(shapeKind, rect, Boolean(ann.Card));
     let textColor: string;
     if (ann.Kind === 'label') {
-        const backdrops = collectRectBackdrops(rect, { ID: ann.ID, LayerID: ann.LayerID, ZIndex: ann.ZIndex }, 3, backdropCtx);
+        const backdrops = collectRectBackdrops(activeRect, annMeta, 3, backdropCtx);
         const candidate = EnsureDiagramContrast(theme.TextPrimary, backdrops, MIN_TEXT_CONTRAST_RATIO);
         const worst = Math.min(...backdrops.map((bg) => ComputeDiagramContrastRatio(candidate, bg)));
         if (worst >= MIN_TEXT_CONTRAST_RATIO) {
@@ -1369,6 +1602,9 @@ function buildAnnotationScene(
             textColor = EnsureDiagramContrast(theme.TextPrimary, [backingFill], MIN_TEXT_CONTRAST_RATIO);
         }
     } else {
+        const backdrops = collectRectBackdrops(activeRect, annMeta, 3, backdropCtx);
+        const stroke = EnsureDiagramContrast(pal.Border, [...backdrops, pal.Fill], MIN_GRAPHICAL_CONTRAST_RATIO);
+        paths = BuildDiagramShapePaths(shapeKind, rect, pal.Fill, stroke, stroke, pal.Fill);
         textColor = EnsureDiagramContrast(pal.Text, [pal.Fill], MIN_TEXT_CONTRAST_RATIO);
     }
     const textLayout = LayoutDiagramText(ann.Text, {
@@ -1379,7 +1615,7 @@ function buildAnnotationScene(
         IsMono: fontMetrics.BodyIsMono,
     });
     const cardSlot = ann.Card && CardSlotBox
-        ? buildCardSlot(ann.ID, 'annotation', ann.Card, CardSlotBox, clipRect, clipToPage, theme, fontMetrics.BodyIsMono)
+        ? buildCardSlot(ann.ID, 'annotation', ann.Card, CardSlotBox, pal.Fill, clipRect, clipToPage, theme, fontMetrics.BodyIsMono)
         : undefined;
     const textDropped = Boolean(ann.Text.trim()) && textLayout.Runs.length === 0;
     return {
@@ -1392,38 +1628,79 @@ function buildAnnotationScene(
     };
 }
 
+function groupHeaderCenter(g: DiagramGroup): DiagramPoint {
+    const headerH = computeGroupHeaderHeight(g);
+    return { X: r2(g.Position.X + g.Size.Width / 2), Y: r2(g.Position.Y + headerH / 2) };
+}
+
 function resolveAnchor(
     ann: DiagramAnnotation,
     nodeRects: DiagramIdMap<DiagramRect>,
     groups: DiagramIdMap<DiagramGroup>,
     routes: DiagramIdMap<DiagramRouteResult>,
     anns: DiagramIdMap<DiagramAnnotation>,
+    slice: VisiblePageSlice,
 ): DiagramPoint | undefined {
     const a = ann.Anchor;
     if (!a) return undefined;
     if (a.Kind === 'canvas') return { X: a.Point.X, Y: a.Point.Y };
     if (a.Kind === 'node') {
         const r = nodeRects.Get(a.ElementID);
-        return r ? { X: r2(r.X + r.Width / 2), Y: r2(r.Y + r.Height / 2) } : undefined;
+        if (r) return { X: r2(r.X + r.Width / 2), Y: r2(r.Y + r.Height / 2) };
+        const collapsed = slice.CollapsedOwnerByNodeID.Get(a.ElementID);
+        return collapsed ? groupHeaderCenter(collapsed) : undefined;
     }
     if (a.Kind === 'group') {
         const g = groups.Get(a.ElementID);
-        return g ? { X: r2(g.Position.X + g.Size.Width / 2), Y: r2(g.Position.Y + 18) } : undefined;
+        if (g) return { X: r2(g.Position.X + g.Size.Width / 2), Y: r2(g.Position.Y + Math.min(18, computeGroupHeaderHeight(g) / 2)) };
+        const collapsed = slice.CollapsedOwnerByGroupID.Get(a.ElementID);
+        return collapsed ? groupHeaderCenter(collapsed) : undefined;
     }
     if (a.Kind === 'edge') {
         const lp = routes.Get(a.ElementID)?.LabelPoint;
-        return lp ? { X: lp.X, Y: lp.Y } : undefined;
+        if (lp) return { X: lp.X, Y: lp.Y };
+        const collapsed = slice.HiddenInternalEdgeOwnerByID.Get(a.ElementID);
+        return collapsed ? groupHeaderCenter(collapsed) : undefined;
     }
     const t = anns.Get(a.ElementID);
     return t ? { X: r2(t.Position.X + t.Size.Width / 2), Y: r2(t.Position.Y + t.Size.Height / 2) } : undefined;
 }
 
+interface EffectivePageEdge {
+    Edge: DiagramEdge;
+    RoutedEdge: DiagramEdge;
+    ReanchoredSourceGroupID?: string;
+    ReanchoredTargetGroupID?: string;
+}
+
 interface VisiblePageSlice {
     Groups: DiagramGroup[];
+    CollapsedGroupProxies: DiagramNode[];
+    CollapsedGroupHeightMap: DiagramIdMap<number>;
+    CollapsedOwnerByNodeID: DiagramIdMap<DiagramGroup>;
+    CollapsedOwnerByGroupID: DiagramIdMap<DiagramGroup>;
+    HiddenInternalEdgeOwnerByID: DiagramIdMap<DiagramGroup>;
     Nodes: DiagramNode[];
-    Edges: DiagramEdge[];
+    Edges: EffectivePageEdge[];
     Annotations: DiagramAnnotation[];
     LockedLayers: DiagramIdSet;
+}
+
+function findOutermostCollapsedGroup(
+    startGroupID: string | null | undefined,
+    groupById: DiagramIdMap<DiagramGroup>,
+): DiagramGroup | undefined {
+    let outermost: DiagramGroup | undefined;
+    const visited = new DiagramIdSet();
+    let curID: string | null | undefined = startGroupID;
+    while (curID && !visited.Has(curID)) {
+        visited.Add(curID);
+        const grp = groupById.Get(curID);
+        if (!grp) break;
+        if (grp.Collapsed) outermost = grp;
+        curID = grp.ParentGroupID;
+    }
+    return outermost;
 }
 
 function collectVisiblePageSlice(doc: DiagramDocument, pageID: string): VisiblePageSlice {
@@ -1434,12 +1711,82 @@ function collectVisiblePageSlice(doc: DiagramDocument, pageID: string): VisibleP
         doc.Layers!.filter((l) => l.Locked && DiagramIdsEqual(l.PageID, pageID)).map((l) => l.ID),
     );
     const isVisible = (item: { LayerID?: string }) => visibleLayers.Has(item.LayerID);
-    const nodes = doc.Nodes.filter(isVisible);
-    const visNodeIDs = new DiagramIdSet(nodes.map((n) => n.ID));
+    const layerGroups = doc.Groups.filter(isVisible);
+    const layerGroupById = new DiagramIdMap<DiagramGroup>();
+    for (const g of layerGroups) layerGroupById.Set(g.ID, g);
+
+    const groups: DiagramGroup[] = [];
+    const collapsedGroupProxies: DiagramNode[] = [];
+    const collapsedGroupHeightMap = new DiagramIdMap<number>();
+    const collapsedOwnerByGroupID = new DiagramIdMap<DiagramGroup>();
+    for (const g of layerGroups) {
+        const collapsedAncestor = findOutermostCollapsedGroup(g.ParentGroupID, layerGroupById);
+        if (collapsedAncestor) {
+            collapsedOwnerByGroupID.Set(g.ID, collapsedAncestor);
+            continue;
+        }
+        groups.push(g);
+        if (g.Collapsed) {
+            const headerH = computeGroupHeaderHeight(g);
+            collapsedGroupHeightMap.Set(g.ID, headerH);
+            collapsedGroupProxies.push({
+                ID: g.ID, Kind: 'group', Label: g.Label, PageID: g.PageID, LayerID: g.LayerID,
+                Position: { X: g.Position.X, Y: g.Position.Y }, Size: { Width: g.Size.Width, Height: headerH }, Ports: [],
+            });
+        }
+    }
+
+    const layerNodes = doc.Nodes.filter(isVisible);
+    const layerNodeIDs = new DiagramIdSet(layerNodes.map((n) => n.ID));
+    const nodes: DiagramNode[] = [];
+    const collapsedOwnerByNodeID = new DiagramIdMap<DiagramGroup>();
+    for (const n of layerNodes) {
+        const collapsedOwner = findOutermostCollapsedGroup(n.GroupID, layerGroupById);
+        if (collapsedOwner) collapsedOwnerByNodeID.Set(n.ID, collapsedOwner);
+        else nodes.push(n);
+    }
+
+    const edges: EffectivePageEdge[] = [];
+    const hiddenInternalEdgeOwnerByID = new DiagramIdMap<DiagramGroup>();
+    for (const e of doc.Edges) {
+        if (!isVisible(e) || !layerNodeIDs.Has(e.SourceNodeID) || !layerNodeIDs.Has(e.TargetNodeID)) continue;
+        const srcOwner = collapsedOwnerByNodeID.Get(e.SourceNodeID);
+        const tgtOwner = collapsedOwnerByNodeID.Get(e.TargetNodeID);
+        if (srcOwner && tgtOwner && DiagramIdsEqual(srcOwner.ID, tgtOwner.ID)) {
+            hiddenInternalEdgeOwnerByID.Set(e.ID, srcOwner);
+            continue;
+        }
+        if (!srcOwner && !tgtOwner) {
+            edges.push({ Edge: e, RoutedEdge: e });
+            continue;
+        }
+        const routedEdge: DiagramEdge = {
+            ...e,
+            SourceNodeID: srcOwner ? srcOwner.ID : e.SourceNodeID,
+            SourcePortID: srcOwner ? undefined : e.SourcePortID,
+            SourceSide: srcOwner ? 'auto' : e.SourceSide,
+            TargetNodeID: tgtOwner ? tgtOwner.ID : e.TargetNodeID,
+            TargetPortID: tgtOwner ? undefined : e.TargetPortID,
+            TargetSide: tgtOwner ? 'auto' : e.TargetSide,
+            Waypoints: undefined,
+        };
+        edges.push({
+            Edge: e,
+            RoutedEdge: routedEdge,
+            ReanchoredSourceGroupID: srcOwner?.ID,
+            ReanchoredTargetGroupID: tgtOwner?.ID,
+        });
+    }
+
     return {
-        Groups: doc.Groups.filter(isVisible),
+        Groups: groups,
+        CollapsedGroupProxies: collapsedGroupProxies,
+        CollapsedGroupHeightMap: collapsedGroupHeightMap,
+        CollapsedOwnerByNodeID: collapsedOwnerByNodeID,
+        CollapsedOwnerByGroupID: collapsedOwnerByGroupID,
+        HiddenInternalEdgeOwnerByID: hiddenInternalEdgeOwnerByID,
         Nodes: nodes,
-        Edges: doc.Edges.filter((e) => isVisible(e) && visNodeIDs.Has(e.SourceNodeID) && visNodeIDs.Has(e.TargetNodeID)),
+        Edges: edges,
         Annotations: (doc.Annotations ?? []).filter(isVisible),
         LockedLayers: lockedLayers,
     };
@@ -1457,8 +1804,12 @@ function computePageBoundsAndViewBox(
         const r = nodeRects.Get(n.ID)!;
         return { ...n, Size: { Width: r.Width, Height: r.Height } };
     });
+    const sizedGroups = slice.Groups.map((g) => {
+        const collapsedH = slice.CollapsedGroupHeightMap.Get(g.ID);
+        return collapsedH !== undefined ? { ...g, Size: { Width: g.Size.Width, Height: collapsedH } } : g;
+    });
     const ContentBounds: DiagramBounds = ComputeDocumentBounds(
-        { Nodes: sizedNodes, Groups: slice.Groups },
+        { Nodes: sizedNodes, Groups: sizedGroups },
         {
             ExtraBounds: [...edgeBoundsMap.Values()],
             ExtraRects: slice.Annotations.map((a) => ({ X: a.Position.X, Y: a.Position.Y, Width: a.Size.Width, Height: a.Size.Height })),
@@ -1501,8 +1852,11 @@ export function BuildDiagramScene(
     const slice = collectVisiblePageSlice(normalized, activePage.ID);
     const flowDir = options?.DefaultDirection ?? normalized.Direction ?? 'horizontal';
     const defaultRouting = options?.DefaultRouting ?? normalized.DefaultRouting ?? 'orthogonal';
+    const routingNodes = slice.CollapsedGroupProxies.length > 0
+        ? [...slice.Nodes, ...slice.CollapsedGroupProxies]
+        : slice.Nodes;
     const routes = ComputeDiagramRoutes(
-        { Nodes: slice.Nodes, Edges: slice.Edges, Direction: flowDir, DefaultRouting: defaultRouting },
+        { Nodes: routingNodes, Edges: slice.Edges.map((e) => e.RoutedEdge), Direction: flowDir, DefaultRouting: defaultRouting },
         {
             MeasuredSizes: options?.MeasuredSizes, DefaultDirection: flowDir, DefaultRouting: defaultRouting,
             EstimateLabelSize: (label) => measureEdgeLabelSize(label, theme, fontMetrics.BodyIsMono),
@@ -1510,9 +1864,9 @@ export function BuildDiagramScene(
         },
     );
     const edgeBoundsMap = new DiagramIdMap<DiagramBounds>();
-    for (const e of slice.Edges) {
-        const r = routes.Get(e.ID);
-        if (r) edgeBoundsMap.Set(e.ID, computeExpandedEdgeBounds(e, r, defaultRouting));
+    for (const entry of slice.Edges) {
+        const r = routes.Get(entry.Edge.ID);
+        if (r) edgeBoundsMap.Set(entry.Edge.ID, computeExpandedEdgeBounds(entry.Edge, r, defaultRouting));
     }
     const nodeRects = new DiagramIdMap<DiagramRect>();
     for (const n of slice.Nodes) {
@@ -1528,56 +1882,76 @@ export function BuildDiagramScene(
     for (const g of slice.Groups) groupMap.Set(g.ID, g);
     for (const a of slice.Annotations) annMap.Set(a.ID, a);
 
-    const groups = slice.Groups
-        .map((g) => buildGroupScene(g, ViewBox, ClipToPage, slice.LockedLayers.Has(g.LayerID), theme, fontMetrics))
-        .filter((g): g is DiagramSceneGroup => g !== null);
-    const groupSceneMap = new DiagramIdMap<DiagramSceneGroup>();
-    for (const g of groups) groupSceneMap.Set(g.ID, g);
     const paintCmp = DiagramPaintComparator(normalized.Layers!);
-    const orderedNodes = slice.Nodes
-        .map((item) => ({ item, rank: 2 }))
-        .sort(paintCmp)
-        .map((entry) => entry.item);
-    const builtNodes: DiagramSceneNode[] = [];
+    const groupCellSize = computeSpatialCellSize(
+        slice.Groups.map((g) => ({
+            X: g.Position.X,
+            Y: g.Position.Y,
+            Width: g.Size.Width,
+            Height: slice.CollapsedGroupHeightMap.Get(g.ID) ?? g.Size.Height,
+        })),
+    );
+    const nodeCellSize = computeSpatialCellSize(nodeRects.Values());
+    const groupSceneMap = new DiagramIdMap<DiagramSceneGroup>();
     const builtNodeMap = new DiagramIdMap<DiagramSceneNode>();
     const backdropCtx: BackdropSceneContext = {
-        Layers: normalized.Layers!,
-        Groups: groups,
-        Nodes: builtNodes,
+        PaintComparator: paintCmp,
+        GroupGrid: new SpatialRectGrid<DiagramSceneGroup>(groupCellSize),
+        NodeGrid: new SpatialRectGrid<NodeGridEntry>(nodeCellSize),
         GroupMap: groupMap,
         GroupSceneMap: groupSceneMap,
         PageBackground: background,
     };
-    for (const n of orderedNodes) {
-        const built = buildNodeScene(
-            n,
-            nodeRects.Get(n.ID)!,
-            ViewBox,
-            ClipToPage,
-            slice.LockedLayers.Has(n.LayerID),
-            flowDir,
-            backdropCtx,
-            theme,
-            fontMetrics,
-            options?.OmittedSideDefaults,
-        );
-        if (built) {
-            builtNodes.push(built);
-            builtNodeMap.Set(built.ID, built);
+    const paintBuildQueue: Array<
+        | { Kind: 'group'; item: DiagramGroup; rank: 0 }
+        | { Kind: 'node'; item: DiagramNode; rank: 2 }
+    > = [
+        ...slice.Groups.map((item) => ({ Kind: 'group' as const, item, rank: 0 as const })),
+        ...slice.Nodes.map((item) => ({ Kind: 'node' as const, item, rank: 2 as const })),
+    ].sort(paintCmp);
+
+    for (const entry of paintBuildQueue) {
+        if (entry.Kind === 'group') {
+            const built = buildGroupScene(
+                entry.item, ViewBox, ClipToPage, slice.LockedLayers.Has(entry.item.LayerID), backdropCtx, theme, fontMetrics,
+            );
+            if (built) {
+                groupSceneMap.Set(built.ID, built);
+                backdropCtx.GroupGrid.Insert(built.Bounds, built);
+            }
+        } else {
+            const built = buildNodeScene(
+                entry.item, nodeRects.Get(entry.item.ID)!, ViewBox, ClipToPage,
+                slice.LockedLayers.Has(entry.item.LayerID), flowDir, backdropCtx, theme, fontMetrics, options?.OmittedSideDefaults,
+            );
+            if (built) {
+                builtNodeMap.Set(built.ID, built);
+                const filled = nodeFilledRect(built);
+                if (filled) backdropCtx.NodeGrid.Insert(filled, { Node: built, Filled: filled });
+            }
         }
     }
+
+    const groups = slice.Groups
+        .map((g) => groupSceneMap.Get(g.ID))
+        .filter((g): g is DiagramSceneGroup => g !== undefined);
     const nodes = slice.Nodes
         .map((n) => builtNodeMap.Get(n.ID))
         .filter((n): n is DiagramSceneNode => n !== undefined);
     const edges = slice.Edges
-        .map((e) => {
-            const r = routes.Get(e.ID);
-            const eb = edgeBoundsMap.Get(e.ID);
-            return r && eb ? buildEdgeScene(e, r, eb, defaultRouting, ViewBox, ClipToPage, backdropCtx, theme, fontMetrics) : null;
+        .map((entry) => {
+            const r = routes.Get(entry.Edge.ID);
+            const eb = edgeBoundsMap.Get(entry.Edge.ID);
+            return r && eb ? buildEdgeScene(entry, r, eb, defaultRouting, ViewBox, ClipToPage, backdropCtx, theme, fontMetrics) : null;
         })
         .filter((e): e is DiagramSceneEdge => e !== null);
     const annotations = slice.Annotations
-        .map((a) => buildAnnotationScene(a, ViewBox, ClipToPage, slice.LockedLayers.Has(a.LayerID), backdropCtx, theme, fontMetrics, resolveAnchor(a, nodeRects, groupMap, routes, annMap)))
+        .map((a) =>
+            buildAnnotationScene(
+                a, ViewBox, ClipToPage, slice.LockedLayers.Has(a.LayerID), backdropCtx, theme, fontMetrics,
+                resolveAnchor(a, nodeRects, groupMap, routes, annMap, slice),
+            ),
+        )
         .filter((a): a is DiagramSceneAnnotation => a !== null);
 
     const cardSlots = [...nodes.map((n) => n.CardSlot), ...annotations.map((a) => a.CardSlot)].filter(
@@ -1589,7 +1963,7 @@ export function BuildDiagramScene(
         ...nodes.map((item, Index) => ({ item, rank: 2, entry: { Kind: 'node' as const, ID: item.ID, Index } })),
         ...annotations.map((item, Index) => ({ item, rank: 3, entry: { Kind: 'annotation' as const, ID: item.ID, Index } })),
     ]
-        .sort(DiagramPaintComparator(normalized.Layers!))
+        .sort(paintCmp)
         .map((p) => p.entry);
 
     return deepFreeze({

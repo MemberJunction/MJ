@@ -91,6 +91,9 @@ const MAX_COLOR_NESTING_DEPTH = 12; // Prevents unbounded recursion in nested va
 const MAX_FONT_STACK_LENGTH = 256; // Guards detached outputs against oversized or injected font stacks.
 const CONTRAST_SEARCH_STEPS = 14; // Binary-search steps yielding <0.01% luminance adjustment error.
 const ACHROMATIC_EPSILON = 1e-5; // Chroma/saturation floor below which polar hue is powerless per CSS Color 4.
+// Strict concrete numeric/unit channel list allowed in CssTokens for inline color-channel var() expansion.
+const CONCRETE_CHANNEL_VALUE_RE =
+    /^[+-]?(?:\d+\.?\d*|\.\d+)(?:%|deg|rad|grad|turn)?(?:(?:\s*,\s*|\s+)[+-]?(?:\d+\.?\d*|\.\d+)(?:%|deg|rad|grad|turn)?){0,3}$/i;
 
 type Mat3 = readonly [readonly [number, number, number], readonly [number, number, number], readonly [number, number, number]];
 type Vec3 = readonly [number, number, number];
@@ -1070,7 +1073,7 @@ function buildPalettes(
     const tone = (Fill: string, Text: string, Border: string): DiagramTonePalette => ({
         Fill,
         Text: ft(Text, Fill),
-        Border: fg(Border, surface),
+        Border: enforce ? EnsureDiagramContrast(Border, [surface, Fill], MIN_GRAPHICAL_CONTRAST_RATIO) : Border,
     });
     const brandFill = MixDiagramColors(accent, surface, appearance === 'dark' ? 0.22 : 0.12);
     const Tones: Record<DiagramBadgeTone, DiagramTonePalette> = {
@@ -1083,7 +1086,11 @@ function buildPalettes(
     };
     const st = (acc: string, t: DiagramTonePalette): DiagramStatusPalette => ({ Accent: fg(acc, surface), ...t });
     const Statuses: Record<DiagramNodeStatus, DiagramStatusPalette> = {
-        default: st(accent, { Fill: surface, Text: ft(textSec, surface), Border: fg(border, card) }),
+        default: st(accent, {
+            Fill: surface,
+            Text: ft(textSec, surface),
+            Border: enforce ? EnsureDiagramContrast(border, [surface, card], MIN_GRAPHICAL_CONTRAST_RATIO) : border,
+        }),
         success: st(r('--mj-status-success'), Tones.success),
         warning: st(r('--mj-status-warning'), Tones.warning),
         error: st(r('--mj-status-error'), Tones.error),
@@ -1093,6 +1100,51 @@ function buildPalettes(
         skipped: st(r('--mj-border-strong'), Tones.neutral),
     };
     return { Tones, Statuses };
+}
+
+function resolveSingleConcreteCssToken(
+    key: string,
+    rawVal: string,
+    appearance: DiagramAppearance,
+    rawTokens: Readonly<Record<string, string>>,
+    compositeBg: string,
+): string | undefined {
+    try {
+        return ResolveConcreteColor(rawVal, appearance, rawTokens, compositeBg, key);
+    } catch {
+        // Fall through to check concrete channel lists or portable font stacks.
+    }
+    try {
+        const expanded = expandInlineVars(rawVal.trim(), rawTokens, key, 0, new Set([key])).trim();
+        if (CONCRETE_CHANNEL_VALUE_RE.test(expanded)) return expanded;
+        return ValidateDiagramFontStack(expanded, {}, key).Stack;
+    } catch {
+        return undefined;
+    }
+}
+
+function buildConcreteCssTokenTable(
+    rawTokens: Readonly<Record<string, string>>,
+    appearance: DiagramAppearance,
+    compositeBg: string,
+    overrides: Readonly<Record<string, string>>,
+): Record<string, string> {
+    const out: Record<string, string> = {};
+    for (const [key, rawVal] of Object.entries(rawTokens)) {
+        const resolved = resolveSingleConcreteCssToken(key, rawVal, appearance, rawTokens, compositeBg);
+        if (resolved !== undefined) out[key] = resolved;
+    }
+    for (const [key, val] of Object.entries(overrides)) out[key] = val;
+    return out;
+}
+
+function assertConcreteCssTokenValue(value: string, path: string): string {
+    if (typeof value !== 'string') throw new Error(`${path}: invalid concrete CSS token`);
+    const trimmed = value.trim();
+    if (!trimmed) throw new Error(`${path}: empty concrete CSS token`);
+    if (/^#[\da-f]{3}$|^#[\da-f]{6}$/i.test(trimmed)) return AssertConcreteCssColor(trimmed, path);
+    if (CONCRETE_CHANNEL_VALUE_RE.test(trimmed)) return trimmed;
+    return ValidateDiagramFontStack(trimmed, {}, path).Stack;
 }
 
 /** Resolves a stylesheet-free concrete theme from appearance, Brand Kit, computed tokens, and overrides. */
@@ -1144,19 +1196,19 @@ export function ResolveDiagramExportTheme(options: DiagramThemeResolutionOptions
     const { Tones, Statuses } = buildPalettes(
         appearance, Surface, SurfaceCard, SurfaceSunken, TextSecondary, Border, Accent, tokens, enforce,
     );
+    const CssTokens = buildConcreteCssTokenTable(tokens, appearance, Surface, {
+        '--mj-bg-canvas': Background, '--mj-bg-surface': Surface, '--mj-bg-surface-card': SurfaceCard,
+        '--mj-bg-surface-sunken': SurfaceSunken, '--mj-brand-primary': Primary, '--mj-brand-accent': Accent,
+        '--mj-text-primary': TextPrimary, '--mj-text-secondary': TextSecondary, '--mj-text-muted': TextMuted,
+        '--mj-border-default': Border, '--mj-border-strong': BorderStrong,
+        '--mj-font-family': body.Stack, '--mj-font-family-mono': mono.Stack,
+    });
     return {
         Appearance: appearance,
         Background, Surface, SurfaceCard, SurfaceSunken, Border, BorderStrong,
         TextPrimary, TextSecondary, TextMuted, Primary, Accent, EdgeStroke,
         HeadingFont: heading.Stack, BodyFont: body.Stack, MonoFont: mono.Stack,
-        Tones, Statuses, FontSubstitutions,
-        CssTokens: {
-            ...tokens,
-            '--mj-bg-canvas': Background, '--mj-bg-surface': Surface, '--mj-bg-surface-card': SurfaceCard,
-            '--mj-brand-primary': Primary, '--mj-brand-accent': Accent, '--mj-text-primary': TextPrimary,
-            '--mj-text-secondary': TextSecondary, '--mj-border-default': Border, '--mj-border-strong': BorderStrong,
-            '--mj-font-family': body.Stack, '--mj-font-family-mono': mono.Stack,
-        },
+        Tones, Statuses, FontSubstitutions, CssTokens,
     };
 }
 
@@ -1182,9 +1234,16 @@ export function ValidateResolvedDiagramTheme(theme: DiagramResolvedTheme): void 
         AssertConcreteCssColor(p.Text, `Theme.Statuses.${status}.Text`);
         AssertConcreteCssColor(p.Border, `Theme.Statuses.${status}.Border`);
     }
-    ValidateDiagramFontStack(theme.HeadingFont, theme.CssTokens, 'Theme.HeadingFont');
-    ValidateDiagramFontStack(theme.BodyFont, theme.CssTokens, 'Theme.BodyFont');
-    ValidateDiagramFontStack(theme.MonoFont, theme.CssTokens, 'Theme.MonoFont');
+    if (!theme.CssTokens || typeof theme.CssTokens !== 'object' || Array.isArray(theme.CssTokens)) {
+        throw new Error('Theme.CssTokens: missing token table');
+    }
+    for (const [key, val] of Object.entries(theme.CssTokens)) {
+        if (!/^--[\w-]+$/.test(key)) throw new Error(`Theme.CssTokens.${key}: invalid custom property name`);
+        assertConcreteCssTokenValue(val, `Theme.CssTokens.${key}`);
+    }
+    ValidateDiagramFontStack(theme.HeadingFont, {}, 'Theme.HeadingFont');
+    ValidateDiagramFontStack(theme.BodyFont, {}, 'Theme.BodyFont');
+    ValidateDiagramFontStack(theme.MonoFont, {}, 'Theme.MonoFont');
 }
 
 /** Deeply clones a validated `DiagramResolvedTheme`, normalizing hex colors and font stacks without aliasing caller objects. */
@@ -1208,7 +1267,11 @@ export function CloneResolvedDiagramTheme(theme: DiagramResolvedTheme): DiagramR
             Border: AssertConcreteCssColor(p.Border, `Theme.Statuses.${status}.Border`),
         };
     }
-    const cssTokens = { ...theme.CssTokens };
+    const cssTokens: Record<string, string> = {};
+    for (const [key, val] of Object.entries(theme.CssTokens)) {
+        if (!/^--[\w-]+$/.test(key)) throw new Error(`Theme.CssTokens.${key}: invalid custom property name`);
+        cssTokens[key] = assertConcreteCssTokenValue(val, `Theme.CssTokens.${key}`);
+    }
     return {
         Appearance: theme.Appearance,
         Background: AssertConcreteCssColor(theme.Background, 'Theme.Background'),
@@ -1223,9 +1286,9 @@ export function CloneResolvedDiagramTheme(theme: DiagramResolvedTheme): DiagramR
         Primary: AssertConcreteCssColor(theme.Primary, 'Theme.Primary'),
         Accent: AssertConcreteCssColor(theme.Accent, 'Theme.Accent'),
         EdgeStroke: AssertConcreteCssColor(theme.EdgeStroke, 'Theme.EdgeStroke'),
-        HeadingFont: ValidateDiagramFontStack(theme.HeadingFont, cssTokens, 'Theme.HeadingFont').Stack,
-        BodyFont: ValidateDiagramFontStack(theme.BodyFont, cssTokens, 'Theme.BodyFont').Stack,
-        MonoFont: ValidateDiagramFontStack(theme.MonoFont, cssTokens, 'Theme.MonoFont').Stack,
+        HeadingFont: ValidateDiagramFontStack(theme.HeadingFont, {}, 'Theme.HeadingFont').Stack,
+        BodyFont: ValidateDiagramFontStack(theme.BodyFont, {}, 'Theme.BodyFont').Stack,
+        MonoFont: ValidateDiagramFontStack(theme.MonoFont, {}, 'Theme.MonoFont').Stack,
         Tones: tones,
         Statuses: statuses,
         FontSubstitutions: [...theme.FontSubstitutions],
