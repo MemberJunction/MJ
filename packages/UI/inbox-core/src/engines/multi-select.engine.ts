@@ -434,6 +434,25 @@ export function EvaluateBulkActionEligibility(
 }
 
 /**
+ * Resolve the primary toggle verb (`Archive` vs `Reopen`, or `Star` vs `Unstar`) strictly from
+ * the capability-eligible subset of `threads` so unsupported providers never block `Reopen` or `Unstar`.
+ */
+export function ResolveBulkToggleAction(
+  threads: ReadonlyArray<InboxThreadModel>,
+  kind: 'archive' | 'star',
+  channelTypes?: ReadonlyArray<InboxChannelTypeModel>,
+): InboxThreadActionKind {
+  if (kind === 'archive') {
+    const capable = EvaluateBulkActionEligibility(threads, 'Archive', channelTypes).EligibleThreads;
+    return capable.length > 0 && capable.every((t) => t.Status === 'Archived')
+      ? 'Reopen'
+      : 'Archive';
+  }
+  const capable = EvaluateBulkActionEligibility(threads, 'Star', channelTypes).EligibleThreads;
+  return capable.length > 0 && capable.every((t) => t.IsStarred) ? 'Unstar' : 'Star';
+}
+
+/**
  * Compute tag coverage (`'all' | 'some' | 'none'`) across selected threads for all known tags.
  */
 export function CollectBulkTagStates(

@@ -3460,9 +3460,12 @@ export class MJInboxComposerController {
       Attachments: [...this.draft.Attachments],
     };
 
-    const isChat = IsChatConversationModel(
-      ResolveThreadCapabilities(this.options.Thread, this.options.ChannelTypes),
+    const capturedThreadCaps = ResolveThreadCapabilities(
+      this.options.Thread,
+      this.options.ChannelTypes,
     );
+    const isChat = IsChatConversationModel(capturedThreadCaps);
+    const capturedSupportsRichFormatting = capturedThreadCaps.SupportsRichFormatting;
     const shouldRestoreFocusAfterSend = Boolean(this.editorHandle?.HasFocus()) || isChat;
 
     let validation = this.validateDraft(capturedDraft);
@@ -3628,8 +3631,7 @@ export class MJInboxComposerController {
       }
     }
 
-    const sendCaps = ResolveThreadCapabilities(this.options.Thread, this.options.ChannelTypes);
-    const effectiveCapturedDraft: InboxComposerDraftState = sendCaps.SupportsRichFormatting
+    const effectiveCapturedDraft: InboxComposerDraftState = capturedSupportsRichFormatting
       ? capturedDraft
       : { ...capturedDraft, BodyHTML: null };
     const payload = BuildReplySubmission(effectiveCapturedDraft, validation);

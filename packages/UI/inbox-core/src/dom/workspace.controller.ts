@@ -36,6 +36,7 @@ import {
   EvaluateBulkActionEligibility,
   FormatBulkActionFeedback,
   PruneMultiSelectState,
+  ResolveBulkToggleAction,
   ResolveContextMenuTargetThreads,
   SelectAllVisibleThreads,
   SelectThreadRange,
@@ -460,6 +461,8 @@ export class MJInboxWorkspaceController {
   private multiSelectState: InboxMultiSelectState = CreateEmptyMultiSelectState();
   private multiSelectRevision = 0;
   private isBulkContextMenuOpen = false;
+  private bulkContextMenuFingerprint: string | null = null;
+  private bulkContextMenuTargetIds: string[] = [];
   private isBulkActionPending = false;
   private bulkOpGeneration = 0;
 
@@ -603,9 +606,14 @@ export class MJInboxWorkspaceController {
     }
 
     const nextKey = `${this.streamState.ActiveView}|${this.streamState.ChannelTypeID ?? ''}|${this.streamState.SelectedThreadID ?? ''}|${Boolean(this.streamState.HasAttachmentsOnly)}`;
-    if (prevKey !== nextKey && this.isBulkContextMenuOpen) {
-      this.multiSelectRevision++;
-      this.contextMenuCtrl?.Close(false);
+    if (this.isBulkContextMenuOpen) {
+      const liveMenuTargets = this.resolveLiveTargetsByIds(this.bulkContextMenuTargetIds);
+      const nextMenuFp =
+        liveMenuTargets.length > 0 ? this.computeBulkContextMenuFingerprint(liveMenuTargets) : null;
+      if (prevKey !== nextKey || nextMenuFp !== this.bulkContextMenuFingerprint) {
+        this.multiSelectRevision++;
+        this.contextMenuCtrl?.Close(false);
+      }
     }
     this.reconcilePendingOutboxSettlementsFromData();
     this.syncView(prevKey !== nextKey);
@@ -804,17 +812,49 @@ export class MJInboxWorkspaceController {
     }
   }
 
+  private resolveLiveTargetsByIds(ids: ReadonlyArray<string>): InboxThreadModel[] {
+    if (ids.length === 0) return [];
+    const visible = this.selectVisibleThreadsForStream(this.getActiveAccountThreads());
+    const wantedKeys = new Set(ids.map((id) => id.trim().toLowerCase()));
+    return visible.filter((t) => wantedKeys.has(t.ID.trim().toLowerCase()));
+  }
+
+  private computeBulkContextMenuFingerprint(targets: ReadonlyArray<InboxThreadModel>): string {
+    const channelTypes = this.data.ChannelTypes;
+    return JSON.stringify([
+      Boolean(this.callbacks.OnSetThreadTags),
+      this.collectAvailableWorkspaceTags().join('|'),
+      targets.map((t) => {
+        const caps = ResolveThreadCapabilities(t, channelTypes);
+        return [
+          t.ID.trim().toLowerCase(),
+          t.IsRead ? 1 : 0,
+          t.IsStarred ? 1 : 0,
+          t.Status,
+          (t.Tags ?? []).join(','),
+          caps.SupportsArchive ? 1 : 0,
+          caps.SupportsSnooze ? 1 : 0,
+          caps.SupportsStar ? 1 : 0,
+          caps.SupportsTags ? 1 : 0,
+        ];
+      }),
+    ]);
+  }
+
   private resolveLiveBulkContextTargets(
     capturedRevision: number,
     capturedIds: ReadonlyArray<string>,
+    capturedMenuFingerprint: string,
   ): InboxThreadModel[] | null {
     if (this.isDestroyed || this.multiSelectRevision !== capturedRevision) {
       return null;
     }
-    const visible = this.selectVisibleThreadsForStream(this.getActiveAccountThreads());
-    const wantedKeys = new Set(capturedIds.map((id) => id.trim().toLowerCase()));
-    const resolved = visible.filter((t) => wantedKeys.has(t.ID.trim().toLowerCase()));
-    return resolved.length > 0 ? resolved : null;
+    const resolved = this.resolveLiveTargetsByIds(capturedIds);
+    if (resolved.length === 0) return null;
+    if (this.computeBulkContextMenuFingerprint(resolved) !== capturedMenuFingerprint) {
+      return null;
+    }
+    return resolved;
   }
 
   private getSelectedVisibleThreads(visibleThreads?: ReadonlyArray<InboxThreadModel>): InboxThreadModel[] {
@@ -3184,8 +3224,14 @@ export class MJInboxWorkspaceController {
 
   private async handleSetThreadTags(
     request: InboxSetThreadTagsRequest,
-    internal?: { SuppressToast?: boolean; SkipSyncView?: boolean },
+    internal?: { SuppressToast?: boolean; SkipSyncView?: boolean; ShouldAbort?: () => boolean },
   ): Promise<InboxSetThreadTagsResult> {
+    if (internal?.ShouldAbort?.() || this.isDestroyed) {
+      return {
+        Success: false,
+        ThreadID: request.ThreadID,
+      };
+    }
     if (!this.callbacks.OnSetThreadTags) {
       return {
         Success: false,
@@ -3194,7 +3240,14 @@ export class MJInboxWorkspaceController {
       };
     }
     const res = await this.callbacks.OnSetThreadTags(request);
-    if (res.Success && !this.isDestroyed) {
+    if (internal?.ShouldAbort?.() || this.isDestroyed) {
+      return {
+        Success: false,
+        ThreadID: request.ThreadID,
+        ErrorMessage: res.ErrorMessage,
+      };
+    }
+    if (res.Success) {
       this.data.Threads = this.data.Threads.map((t) => {
         if (!InboxIdsEqual(t.ID, request.ThreadID)) return t;
         const nextTags = Array.isArray(res.Tags)
@@ -3911,8 +3964,13 @@ export class MJInboxWorkspaceController {
     if (!this.contextMenuCtrl) return;
     const capturedRevision = this.multiSelectRevision;
     const capturedIds = targets.map((t) => t.ID);
+    const capturedMenuFingerprint = this.computeBulkContextMenuFingerprint(targets);
     const runWithLiveTargets = (fn: (liveTargets: InboxThreadModel[]) => void): void => {
-      const liveTargets = this.resolveLiveBulkContextTargets(capturedRevision, capturedIds);
+      const liveTargets = this.resolveLiveBulkContextTargets(
+        capturedRevision,
+        capturedIds,
+        capturedMenuFingerprint,
+      );
       if (liveTargets) {
         fn(liveTargets);
       }
@@ -3920,16 +3978,10 @@ export class MJInboxWorkspaceController {
 
     const summary = SummarizeBulkThreadSelection(targets);
     const channelTypes = this.data.ChannelTypes;
-    const archiveCapable = EvaluateBulkActionEligibility(targets, 'Archive', channelTypes).EligibleThreads;
-    const archiveAction: InboxThreadActionKind =
-      archiveCapable.length > 0 && archiveCapable.every((t) => t.Status === 'Archived')
-        ? 'Reopen'
-        : 'Archive';
+    const archiveAction = ResolveBulkToggleAction(targets, 'archive', channelTypes);
     const archiveElig = EvaluateBulkActionEligibility(targets, archiveAction, channelTypes);
     const snoozeElig = EvaluateBulkActionEligibility(targets, 'Snooze', channelTypes);
-    const starCapable = EvaluateBulkActionEligibility(targets, 'Star', channelTypes).EligibleThreads;
-    const starAction: InboxThreadActionKind =
-      starCapable.length > 0 && starCapable.every((t) => t.IsStarred) ? 'Unstar' : 'Star';
+    const starAction = ResolveBulkToggleAction(targets, 'star', channelTypes);
     const starElig = EvaluateBulkActionEligibility(targets, starAction, channelTypes);
     const tagElig = EvaluateBulkActionEligibility(targets, 'AddTag', channelTypes, {
       HasTagHandler: Boolean(this.callbacks.OnSetThreadTags),
@@ -4157,6 +4209,8 @@ export class MJInboxWorkspaceController {
         : null;
     const returnEl = rowEl ?? (event.currentTarget instanceof HTMLElement ? event.currentTarget : null);
     this.isBulkContextMenuOpen = true;
+    this.bulkContextMenuFingerprint = capturedMenuFingerprint;
+    this.bulkContextMenuTargetIds = [...capturedIds];
     this.contextMenuCtrl.Open({
       X: event.clientX,
       Y: event.clientY,
@@ -4166,6 +4220,8 @@ export class MJInboxWorkspaceController {
       ReturnFocusEl: returnEl,
       OnClose: () => {
         this.isBulkContextMenuOpen = false;
+        this.bulkContextMenuFingerprint = null;
+        this.bulkContextMenuTargetIds = [];
       },
     });
   }
@@ -4555,7 +4611,7 @@ export class MJInboxWorkspaceController {
       try {
         const res = await this.handleSetThreadTags(
           { ThreadID: thread.ID, Tags: [cleanTag], Mode: mode },
-          { SuppressToast: true, SkipSyncView: true },
+          { SuppressToast: true, SkipSyncView: true, ShouldAbort: isStale },
         );
         if (isStale()) return;
         if (res.Success) {
@@ -5963,7 +6019,14 @@ export class MJInboxWorkspaceController {
         }
         break;
       }
-      case 'OpenTagPicker':
+      case 'OpenTagPicker': {
+        const bulkTargets = this.getSelectedVisibleThreads(visible);
+        if (bulkTargets.length >= 1) {
+          if (this.callbacks.OnSetThreadTags) {
+            this.threadListCtrl?.OpenBulkTagPopover();
+          }
+          break;
+        }
         if (current) {
           if (this.callbacks.OnSetThreadTags) {
             this.threadDetailCtrl?.OpenTagPicker();
@@ -5972,6 +6035,7 @@ export class MJInboxWorkspaceController {
           }
         }
         break;
+      }
       case 'AttachToRecord':
         if (current) {
           if (!GetLatestRealInboxMessage(current)) {

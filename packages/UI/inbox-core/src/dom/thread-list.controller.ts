@@ -20,6 +20,7 @@ import {
 import {
   CollectBulkTagStates,
   EvaluateBulkActionEligibility,
+  ResolveBulkToggleAction,
   SummarizeBulkThreadSelection,
 } from '../engines/multi-select.engine.js';
 import {
@@ -1080,11 +1081,7 @@ export class MJInboxThreadListController {
       }),
     );
 
-    const archiveCapable = EvaluateBulkActionEligibility(threads, 'Archive', channelTypes).EligibleThreads;
-    const archiveAction: InboxThreadActionKind =
-      archiveCapable.length > 0 && archiveCapable.every((t) => t.Status === 'Archived')
-        ? 'Reopen'
-        : 'Archive';
+    const archiveAction = ResolveBulkToggleAction(threads, 'archive', channelTypes);
     const archiveElig = EvaluateBulkActionEligibility(threads, archiveAction, channelTypes);
     actionsRow.appendChild(
       this.buildBulkActionBtn(doc, {
@@ -1127,9 +1124,7 @@ export class MJInboxThreadListController {
       }),
     );
 
-    const starCapable = EvaluateBulkActionEligibility(threads, 'Star', channelTypes).EligibleThreads;
-    const starAction: InboxThreadActionKind =
-      starCapable.length > 0 && starCapable.every((t) => t.IsStarred) ? 'Unstar' : 'Star';
+    const starAction = ResolveBulkToggleAction(threads, 'star', channelTypes);
     const starElig = EvaluateBulkActionEligibility(threads, starAction, channelTypes);
     actionsRow.appendChild(
       this.buildBulkActionBtn(doc, {

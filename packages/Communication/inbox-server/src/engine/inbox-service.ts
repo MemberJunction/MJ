@@ -13064,11 +13064,10 @@ export class InboxService implements InboxTriageWorkflowServiceRuntime {
     return applied;
   }
 
-  private readonly pendingTagCreationsByKey = new Map<string, Promise<MJTagEntity | null>>();
-
   /**
-   * M8: Serialize per-tag creation in-process and fall back to a fresh `BypassCache` lookup on
-   * uniqueness conflicts so concurrent bulk tag operations never create duplicates or fail.
+   * M8 / R2-H1: Serialize per-(database, tagName) creation via the provider-scoped lock and fall back
+   * to a fresh `BypassCache` lookup on uniqueness conflicts so concurrent bulk tag operations never
+   * create duplicates, never leak provider-bound entities across databases, and never share abort state.
    */
   private async resolveOrCreateNativeTagIdempotent(
     provider: IMetadataProvider,
@@ -13078,13 +13077,9 @@ export class InboxService implements InboxTriageWorkflowServiceRuntime {
     displayName: string,
     abortSignal?: AbortSignal,
   ): Promise<MJTagEntity | null> {
-    const lockKey = name.toLowerCase();
-    const inFlight = this.pendingTagCreationsByKey.get(lockKey);
-    if (inFlight) {
-      return inFlight;
-    }
-
-    const work = (async (): Promise<MJTagEntity | null> => {
+    if (abortSignal?.aborted) return null;
+    return withMessageMetadataLock(provider, `native-tag::${name.toLowerCase()}`, async () => {
+      if (abortSignal?.aborted) return null;
       const existingTag = await rv.RunView<MJTagEntity>(
         {
           EntityName: 'MJ: Tags',
@@ -13123,12 +13118,7 @@ export class InboxService implements InboxTriageWorkflowServiceRuntime {
       throw new Error(
         `Failed to create native tag '${name}': ${created.LatestResult?.CompleteMessage ?? 'unknown error'}`,
       );
-    })().finally(() => {
-      this.pendingTagCreationsByKey.delete(lockKey);
     });
-
-    this.pendingTagCreationsByKey.set(lockKey, work);
-    return work;
   }
 
   private async removeNativeTags(
@@ -14937,7 +14927,14 @@ export class InboxService implements InboxTriageWorkflowServiceRuntime {
 
       if (writeOutcome.Success) {
         if (patch.IsRead !== undefined) {
-          await this.syncThreadMessagesReadState(provider, user, thread.ID, IsSharedGrant, patch.IsRead);
+          await this.syncThreadMessagesReadState(
+            provider,
+            user,
+            thread.ID,
+            IsSharedGrant,
+            patch.IsRead,
+            thread.ProviderThreadID,
+          );
         }
         await this.propagateThreadActionToChannel(provider, user, thread, IsSharedGrant, {
           IsRead: patch.IsRead,
@@ -14965,6 +14962,7 @@ export class InboxService implements InboxTriageWorkflowServiceRuntime {
     threadId: string,
     isSharedGrant: boolean,
     isRead: boolean,
+    providerThreadId?: string | null,
   ): Promise<void> {
     try {
       const writeUser = isSharedGrant
@@ -14990,6 +14988,13 @@ export class InboxService implements InboxTriageWorkflowServiceRuntime {
       if (eligible.length === 0) {
         return;
       }
+      const isTeamsThread =
+        (providerThreadId ?? '').trim().startsWith('teams-') ||
+        eligible.some(
+          (m) =>
+            m.SourceChannelKind === 'Teams' ||
+            (m.ProviderMessageID ?? '').trim().startsWith('teams-'),
+        );
 
       if (isRead) {
         for (const msg of eligible) {
@@ -15042,19 +15047,57 @@ export class InboxService implements InboxTriageWorkflowServiceRuntime {
         return;
       }
 
-      // H3: Capture observed watermark & latest confirmed outbound message so Teams sync
-      // never silently undoes a durable manual Mark-as-Unread override (e.g. when Graph returns 403 or omits viewpoint).
+      // MarkUnread: ensure at least the latest inbound (or latest non-draft) message is marked unread.
+      const sortNewestFirst = (a: MJInboxMessageEntity, b: MJInboxMessageEntity): number => {
+        const ta = a.ReceivedAt ? new Date(a.ReceivedAt).getTime() : a.SentAt ? new Date(a.SentAt).getTime() : 0;
+        const tb = b.ReceivedAt ? new Date(b.ReceivedAt).getTime() : b.SentAt ? new Date(b.SentAt).getTime() : 0;
+        return tb - ta;
+      };
+      const inbound = eligible.filter((m) => m.Direction !== 'Outbound').sort(sortNewestFirst);
+      const target = inbound.find((m) => !m.IsRead) ?? inbound[0] ?? [...eligible].sort(sortNewestFirst)[0];
+      if (!target) {
+        return;
+      }
+
+      // R2-L2: Scope teamsUnreadOverride metadata strictly to Teams threads.
+      if (!isTeamsThread) {
+        if (!target.IsRead) return;
+        target.IsRead = false;
+        const saved = await RunInInboxServerWriteScope(
+          writeUser.ID,
+          ['MJ: Inbox Messages'],
+          () => target.Save(),
+        );
+        if (!saved) {
+          LogError(
+            `InboxService.syncThreadMessagesReadState failed to mark message '${target.ID}' unread: ${target.LatestResult?.CompleteMessage ?? 'unknown error'}`,
+          );
+        }
+        return;
+      }
+
+      // H3 / R2-M3: Capture observed raw watermark, synthetic outbound preview watermark, and latest confirmed outbound message
+      // so Teams sync never silently undoes a durable manual Mark-as-Unread override.
       let observedWatermarkMs: number | null = null;
       let observedOutboundId: string | null = null;
       let observedOutboundMs: number | null = null;
       for (const msg of eligible) {
         if (msg.MetadataJSON) {
           try {
-            const parsed = JSON.parse(msg.MetadataJSON) as { teamsReadWatermark?: unknown };
+            const parsed = JSON.parse(msg.MetadataJSON) as {
+              teamsReadWatermark?: unknown;
+              teamsOutboundReadWatermark?: unknown;
+            };
             if (typeof parsed.teamsReadWatermark === 'string') {
               const ms = Date.parse(parsed.teamsReadWatermark);
               if (Number.isFinite(ms) && (observedWatermarkMs === null || ms > observedWatermarkMs)) {
                 observedWatermarkMs = ms;
+              }
+            }
+            if (typeof parsed.teamsOutboundReadWatermark === 'string') {
+              const outMs = Date.parse(parsed.teamsOutboundReadWatermark);
+              if (Number.isFinite(outMs) && (observedOutboundMs === null || outMs > observedOutboundMs)) {
+                observedOutboundMs = outMs;
               }
             }
           } catch {
@@ -15077,18 +15120,6 @@ export class InboxService implements InboxTriageWorkflowServiceRuntime {
         MarkedAtIso: new Date().toISOString(),
       };
 
-      // MarkUnread: ensure at least the latest inbound (or latest non-draft) message is marked unread
-      // and carries the durable manual-unread override marker.
-      const sortNewestFirst = (a: MJInboxMessageEntity, b: MJInboxMessageEntity): number => {
-        const ta = a.ReceivedAt ? new Date(a.ReceivedAt).getTime() : a.SentAt ? new Date(a.SentAt).getTime() : 0;
-        const tb = b.ReceivedAt ? new Date(b.ReceivedAt).getTime() : b.SentAt ? new Date(b.SentAt).getTime() : 0;
-        return tb - ta;
-      };
-      const inbound = eligible.filter((m) => m.Direction !== 'Outbound').sort(sortNewestFirst);
-      const target = inbound.find((m) => !m.IsRead) ?? inbound[0] ?? [...eligible].sort(sortNewestFirst)[0];
-      if (!target) {
-        return;
-      }
       await withMessageMetadataLock(provider, target.ID, () =>
         runInOptionalMessageMetadataTx(provider, async () => {
           const freshRes = await rv.RunView<MJInboxMessageEntity>(

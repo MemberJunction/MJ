@@ -91,7 +91,18 @@ const IME_COMPOSITION_GUARD_WINDOW_MS = 50; // guards Safari WebKit bug 165004 w
 const IME_PROCESS_KEY_CODE = 229; // VK_PROCESSKEY reported during IME composition on keydown
 const SVG_NS = 'http://www.w3.org/2000/svg';
 const RICH_FORMAT_SHORTCUT_KEYS = new Set(['b', 'i', 'u', 'k', '[', ']', '`', '\\']);
+const RICH_FORMAT_SHORTCUT_CODES = new Set([
+  'KeyB',
+  'KeyI',
+  'KeyU',
+  'KeyK',
+  'BracketLeft',
+  'BracketRight',
+  'Backquote',
+  'Backslash',
+]);
 const RICH_FORMAT_SHIFT_SHORTCUT_KEYS = new Set(['x', '7', '8', '9', '&', '*', '(', '>', '.']);
+const RICH_FORMAT_SHIFT_SHORTCUT_CODES = new Set(['KeyX', 'Digit7', 'Digit8', 'Digit9', 'Period']);
 const RICH_FORMAT_BEFOREINPUT_TYPES = new Set([
   'insertOrderedList',
   'insertUnorderedList',
@@ -424,12 +435,16 @@ export function CreateInboxRichEditor(options: InboxRichEditorOptions): InboxRic
       const keyEvt = evt as KeyboardEvent;
       const mod = keyEvt.metaKey || keyEvt.ctrlKey;
       const lowerKey = keyEvt.key.toLowerCase();
+      const keyCode = keyEvt.code ?? '';
       if (
         !allowRichFormatting &&
         mod &&
         !keyEvt.altKey &&
-        ((!keyEvt.shiftKey && RICH_FORMAT_SHORTCUT_KEYS.has(lowerKey)) ||
-          (keyEvt.shiftKey && RICH_FORMAT_SHIFT_SHORTCUT_KEYS.has(lowerKey)))
+        ((!keyEvt.shiftKey &&
+          (RICH_FORMAT_SHORTCUT_KEYS.has(lowerKey) || RICH_FORMAT_SHORTCUT_CODES.has(keyCode))) ||
+          (keyEvt.shiftKey &&
+            (RICH_FORMAT_SHIFT_SHORTCUT_KEYS.has(lowerKey) ||
+              RICH_FORMAT_SHIFT_SHORTCUT_CODES.has(keyCode))))
       ) {
         keyEvt.preventDefault();
         keyEvt.stopImmediatePropagation();
@@ -505,27 +520,46 @@ export function CreateInboxRichEditor(options: InboxRichEditorOptions): InboxRic
         clipEvt.stopImmediatePropagation();
         if (!pastedPlain) return;
 
-        const sel = doc.defaultView?.getSelection?.() ?? doc.getSelection?.();
-        let insertedIntoSelection = false;
-        if (sel && sel.rangeCount > 0) {
-          const range = sel.getRangeAt(0);
-          if (surface.contains(range.commonAncestorContainer)) {
-            range.deleteContents();
-            const textNode = doc.createTextNode(pastedPlain);
-            range.insertNode(textNode);
+        // R2-M8: Insert plain text in place without rewriting the whole editor so caret position
+        // and native undo history remain intact.
+        let inserted = false;
+        if (typeof doc.execCommand === 'function') {
+          try {
+            inserted = doc.execCommand('insertText', false, pastedPlain);
+          } catch {
+            inserted = false;
+          }
+        }
+        if (!inserted) {
+          const sel = doc.defaultView?.getSelection?.() ?? doc.getSelection?.();
+          if (sel && sel.rangeCount > 0) {
+            const range = sel.getRangeAt(0);
+            if (surface.contains(range.commonAncestorContainer)) {
+              range.deleteContents();
+              const textNode = doc.createTextNode(pastedPlain);
+              range.insertNode(textNode);
+              range.setStartAfter(textNode);
+              range.collapse(true);
+              sel.removeAllRanges();
+              sel.addRange(range);
+              inserted = true;
+            }
+          }
+        }
+        if (!inserted) {
+          const textNode = doc.createTextNode(pastedPlain);
+          surface.appendChild(textNode);
+          const sel = doc.defaultView?.getSelection?.() ?? doc.getSelection?.();
+          if (sel && typeof doc.createRange === 'function') {
+            const range = doc.createRange();
             range.setStartAfter(textNode);
             range.collapse(true);
             sel.removeAllRanges();
             sel.addRange(range);
-            insertedIntoSelection = true;
           }
         }
-        const nextPlain = insertedIntoSelection
-          ? FragmentToPlainText(controller.SurfaceElement).replace(/\u200B/g, '')
-          : `${currentPlainText}${pastedPlain}`;
-        currentPlainText = nextPlain;
+        currentPlainText = FragmentToPlainText(controller.SurfaceElement).replace(/\u200B/g, '');
         currentHtml = null;
-        controller.WriteHTML(nextPlain ? PlainTextToHtml(nextPlain, DEFAULT_BLOCK_SPEC, false) : '');
         syncEmptyPlaceholder();
         options.OnBodyChange(currentPlainText, null);
       },

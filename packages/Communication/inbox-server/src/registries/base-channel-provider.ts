@@ -8623,6 +8623,23 @@ export class TeamsDelegatedChatInboxProvider extends AudienceAwareChannelProvide
     let hasFailedWithoutTimestamp = false;
     let firstErrorMessage: string | undefined;
 
+    const seenChatEvidenceById = new Map<
+      string,
+      {
+        PreviewInfo: {
+          TimestampMs: number;
+          IsVerifiedOutbound: boolean;
+          SenderUserId: string | null;
+          MessageId: string | null;
+        } | null;
+        RawCandidate: {
+          Direction: MJInboxMessageEntity['Direction'];
+          TimestampMs: number;
+          ID: string | null;
+        } | null;
+      }
+    >();
+
     for (const chat of chats) {
       const chatId = chat.id?.trim();
       if (!chatId) continue;
@@ -8632,6 +8649,7 @@ export class TeamsDelegatedChatInboxProvider extends AudienceAwareChannelProvide
       const chatReadWatermarkMs = chatReadWatermark ? Date.parse(chatReadWatermark) : Number.NaN;
       const hasValidWatermark = Number.isFinite(chatReadWatermarkMs);
       const previewInfo = this.extractTeamsChatPreviewInfo(chat, meProfile.UserId);
+      seenChatEvidenceById.set(chatId.toLowerCase(), { PreviewInfo: previewInfo, RawCandidate: null });
 
       const chatUpdatedRaw = chat.lastMessagePreview?.createdDateTime ?? chat.lastUpdatedDateTime;
       const chatUpdatedMs = chatUpdatedRaw ? Date.parse(chatUpdatedRaw) : Number.NaN;
@@ -8696,22 +8714,27 @@ export class TeamsDelegatedChatInboxProvider extends AudienceAwareChannelProvide
         }));
 
       const effectiveSelfUserId = memberRoster.SelfUserId ?? meProfile.UserId;
-      const latestRawMsg = rawMessages.length > 0 ? rawMessages[rawMessages.length - 1] : undefined;
-      // M3: Require stable Entra sender ID for outbound read-state promotion (never display name alone)
-      // and compare raw messages against chat.lastMessagePreview so a newer inbound preview always wins.
-      const latestRawDirection: MJInboxMessageEntity['Direction'] | null = latestRawMsg
-        ? this.isTeamsMessageFromSelf(latestRawMsg, memberRoster, effectiveSelfUserId, true)
-          ? 'Outbound'
-          : 'Inbound'
-        : null;
-      const latestRawCreatedMs = latestRawMsg?.createdDateTime
-        ? Date.parse(latestRawMsg.createdDateTime)
-        : Number.NaN;
-      const latestRawId = latestRawMsg?.id?.trim() ? `teams-${chatId}-${latestRawMsg.id.trim()}` : null;
-      const rawCandidate =
-        latestRawDirection && Number.isFinite(latestRawCreatedMs)
-          ? { Direction: latestRawDirection, TimestampMs: latestRawCreatedMs, ID: latestRawId }
-          : null;
+      // M3 / R2-M4: Evaluate ALL raw messages using strict stable-identity verification so
+      // equal-timestamp Inbound/Outbound ties always break conservatively in favor of Inbound.
+      const rawCandidate = this.pickNewestTeamsMessageCandidate(
+        rawMessages.map((rm) => {
+          const ts = rm.createdDateTime ? Date.parse(rm.createdDateTime) : Number.NaN;
+          if (!Number.isFinite(ts)) return null;
+          const dir: MJInboxMessageEntity['Direction'] = this.isTeamsMessageFromSelf(
+            rm,
+            memberRoster,
+            effectiveSelfUserId,
+            true,
+          )
+            ? 'Outbound'
+            : 'Inbound';
+          return {
+            Direction: dir,
+            TimestampMs: ts,
+            ID: rm.id?.trim() ? `teams-${chatId}-${rm.id.trim()}` : null,
+          };
+        }),
+      );
       const previewCandidate = previewInfo
         ? {
             Direction: (previewInfo.IsVerifiedOutbound ? 'Outbound' : 'Inbound') as MJInboxMessageEntity['Direction'],
@@ -8719,6 +8742,10 @@ export class TeamsDelegatedChatInboxProvider extends AudienceAwareChannelProvide
             ID: previewInfo.MessageId ? `teams-${chatId}-${previewInfo.MessageId}` : null,
           }
         : null;
+      seenChatEvidenceById.set(chatId.toLowerCase(), {
+        PreviewInfo: previewInfo,
+        RawCandidate: rawCandidate,
+      });
       const newestGraphCandidate = this.pickNewestTeamsMessageCandidate([rawCandidate, previewCandidate]);
 
       // H1 + H3: Load existing persisted raw watermark & durable unread override BEFORE ingesting
@@ -8786,15 +8813,15 @@ export class TeamsDelegatedChatInboxProvider extends AudienceAwareChannelProvide
         const effectiveSelfUserId = memberRoster.SelfUserId ?? meProfile.UserId;
         const isFederatedSender =
           (m.from?.user?.userIdentityType ?? '').trim().toLowerCase() === 'federateduser';
-        // R5-H3: Never infer self from displayName alone, and never let a matched member overwrite
-        // positive federatedUser evidence on the message sender.
+        // R5-H3 / R2-H4: Never infer self from displayName alone (including via display-name roster lookup
+        // when senderId is absent), and never let a matched member overwrite federatedUser evidence.
         const isSelf =
           !isFederatedSender &&
+          senderId.length > 0 &&
           (matchedMember
             ? Boolean(matchedMember.IsSelf)
             : Boolean(
                 effectiveSelfUserId !== null &&
-                  senderId.length > 0 &&
                   senderId.toLowerCase() === effectiveSelfUserId.toLowerCase(),
               ));
 
@@ -8939,6 +8966,7 @@ export class TeamsDelegatedChatInboxProvider extends AudienceAwareChannelProvide
       accessToken,
       seenChatIds,
       reconciledChatIds,
+      seenChatEvidenceById,
       meProfile.UserId,
     );
 
@@ -9472,6 +9500,22 @@ export class TeamsDelegatedChatInboxProvider extends AudienceAwareChannelProvide
     accessToken: string,
     seenChatIds: ReadonlySet<string>,
     reconciledChatIds: ReadonlySet<string>,
+    seenChatEvidenceById: ReadonlyMap<
+      string,
+      {
+        PreviewInfo: {
+          TimestampMs: number;
+          IsVerifiedOutbound: boolean;
+          SenderUserId: string | null;
+          MessageId: string | null;
+        } | null;
+        RawCandidate: {
+          Direction: MJInboxMessageEntity['Direction'];
+          TimestampMs: number;
+          ID: string | null;
+        } | null;
+      }
+    >,
     selfUserId: string | null,
   ): Promise<void> {
     try {
@@ -9518,8 +9562,15 @@ export class TeamsDelegatedChatInboxProvider extends AudienceAwareChannelProvide
       }
 
       for (const entry of localOnlyCandidates) {
+        // R2-H3: Preserve raw & preview evidence from the top-25 pass so a newer inbound preview
+        // is never discarded during local-only reconciliation.
+        const evidence = seenChatEvidenceById.get(entry.ChatId.toLowerCase());
         await this.reconcileTeamsChatReadWatermark(ctx, entry.ChatId, null, null, {
           PreloadedThread: entry.Thread,
+          LatestMessageDirection: evidence?.RawCandidate?.Direction ?? null,
+          LatestMessageTimestampMs: evidence?.RawCandidate?.TimestampMs ?? null,
+          LatestMessageId: evidence?.RawCandidate?.ID ?? null,
+          PreviewInfo: evidence?.PreviewInfo ?? null,
           SelfUserId: selfUserId,
         });
       }
@@ -9757,15 +9808,35 @@ export class TeamsDelegatedChatInboxProvider extends AudienceAwareChannelProvide
         : null;
 
       let anyMessageReadStateChanged = false;
+      let anyOverrideBlockedSave = false;
       let hasAnyInboundMessage = false;
       let allInboundRead = true;
+      const overrideGuard = {
+        RawWatermarkMs: hasRawViewpoint ? rawWatermarkMs : null,
+        LatestConfirmedOutbound: latest.LatestConfirmedOutbound,
+      };
 
       for (const msg of msgsRes.Results) {
         if (msg.IsDraft || msg.OutboxState === 'Cancelled' || msg.OutboxState === 'Failed') continue;
         if (msg.Direction === 'Outbound') {
+          // R2-M1 + R2-M2: Keep outbound messages aligned when a backward watermark moves lower or
+          // when clearing stale overrides/synthetic watermarks so old timestamps never re-trigger backward moves.
+          const outboundPatch: Record<string, unknown> = {};
+          if (watermarkMovedBackward && hasRawViewpoint && watermarkIso) {
+            const prevOutRaw = extractTeamsReadWatermarkMsFromMetadata(msg.MetadataJSON);
+            if (prevOutRaw !== rawWatermarkMs) {
+              outboundPatch['teamsReadWatermark'] = watermarkIso;
+            }
+            if (extractTeamsEffectiveWatermarkMsFromMetadata(msg.MetadataJSON) !== prevOutRaw) {
+              outboundPatch['teamsOutboundReadWatermark'] = null;
+            }
+          }
           if (clearOverride && ExtractTeamsUnreadOverrideFromMetadata(msg.MetadataJSON)) {
+            outboundPatch['teamsUnreadOverride'] = null;
+          }
+          if (Object.keys(outboundPatch).length > 0) {
             await this.saveTeamsMessageReadMetadataLocked(ctx, rv, lookupUser, thread.ID, msg.ID, {
-              MetadataPatch: { teamsUnreadOverride: null },
+              MetadataPatch: outboundPatch,
             });
           }
           continue;
@@ -9781,13 +9852,20 @@ export class TeamsDelegatedChatInboxProvider extends AudienceAwareChannelProvide
         const isReadByWatermark = msgMs <= effectiveWatermarkMs;
         const prevMsgRawWatermarkMs = extractTeamsReadWatermarkMsFromMetadata(msg.MetadataJSON);
         const prevMsgEffWatermarkMs = extractTeamsEffectiveWatermarkMsFromMetadata(msg.MetadataJSON);
+        // R2-M2: When Graph supplies an authoritative raw viewpoint (not synthetic outbound promotion),
+        // compare advancement against the raw watermark so a cleared/stale synthetic outbound watermark
+        // never blocks legitimate recovery when Graph advances back to that timestamp.
+        const comparisonPrevMs =
+          hasRawViewpoint && !promotedFromOutbound ? prevMsgRawWatermarkMs : prevMsgEffWatermarkMs;
         const watermarkMovedForward =
-          prevMsgEffWatermarkMs === null || effectiveWatermarkMs > prevMsgEffWatermarkMs;
+          comparisonPrevMs === null || effectiveWatermarkMs > comparisonPrevMs;
         const shouldMarkRead = !overrideActive && !msg.IsRead && isReadByWatermark && watermarkMovedForward;
         const shouldMarkUnread = msg.IsRead && !isReadByWatermark && watermarkMovedBackward;
         const rawChanged = hasRawViewpoint && prevMsgRawWatermarkMs !== rawWatermarkMs;
         const outboundWatermarkChanged =
           promotedFromOutbound && prevMsgEffWatermarkMs !== effectiveWatermarkMs;
+        const shouldClearSyntheticOutbound =
+          watermarkMovedBackward && prevMsgEffWatermarkMs !== prevMsgRawWatermarkMs;
         const needsBackwardOverrideStamp = Boolean(backwardOverrideRecord && !isReadByWatermark);
         const needsOverrideClear = Boolean(clearOverride && ExtractTeamsUnreadOverrideFromMetadata(msg.MetadataJSON));
 
@@ -9801,6 +9879,7 @@ export class TeamsDelegatedChatInboxProvider extends AudienceAwareChannelProvide
           !shouldMarkUnread &&
           !rawChanged &&
           !outboundWatermarkChanged &&
+          !shouldClearSyntheticOutbound &&
           !needsBackwardOverrideStamp &&
           !needsOverrideClear
         ) {
@@ -9811,7 +9890,9 @@ export class TeamsDelegatedChatInboxProvider extends AudienceAwareChannelProvide
         if (rawChanged && watermarkIso) {
           metaPatch['teamsReadWatermark'] = watermarkIso;
         }
-        if (outboundWatermarkChanged) {
+        if (shouldClearSyntheticOutbound) {
+          metaPatch['teamsOutboundReadWatermark'] = null;
+        } else if (outboundWatermarkChanged) {
           metaPatch['teamsOutboundReadWatermark'] = effectiveWatermarkIso;
         }
         if (needsBackwardOverrideStamp && backwardOverrideRecord) {
@@ -9822,12 +9903,16 @@ export class TeamsDelegatedChatInboxProvider extends AudienceAwareChannelProvide
           }
         }
 
-        // H4: Reload fresh entity + lock MetadataJSON so concurrent reactions/claims are never lost!
-        const updated = await this.saveTeamsMessageReadMetadataLocked(ctx, rv, lookupUser, thread.ID, msg.ID, {
+        // H4 / R2-H2: Reload fresh entity + lock MetadataJSON AND re-verify active override inside the lock!
+        const saveOutcome = await this.saveTeamsMessageReadMetadataLocked(ctx, rv, lookupUser, thread.ID, msg.ID, {
           NextIsRead: shouldMarkRead ? true : shouldMarkUnread ? false : undefined,
           MetadataPatch: Object.keys(metaPatch).length > 0 ? metaPatch : undefined,
+          GuardMarkReadAgainstOverride: shouldMarkRead ? overrideGuard : undefined,
         });
-        if (updated && (shouldMarkRead || shouldMarkUnread)) {
+        if (saveOutcome === 'blocked-by-override') {
+          anyOverrideBlockedSave = true;
+          allInboundRead = false;
+        } else if (saveOutcome === 'saved' && (shouldMarkRead || shouldMarkUnread)) {
           anyMessageReadStateChanged = true;
         }
       }
@@ -9838,12 +9923,13 @@ export class TeamsDelegatedChatInboxProvider extends AudienceAwareChannelProvide
         hasRawViewpoint && (maxPrevRawWatermarkMs === null || rawWatermarkMs > maxPrevRawWatermarkMs);
       const canHealDriftedAggregate =
         !overrideActive &&
+        !anyOverrideBlockedSave &&
         threadHasStaleUnread &&
         hasAnyInboundMessage &&
         allInboundRead &&
         (hasRawViewpoint || promotedFromOutbound);
 
-      if (anyMessageReadStateChanged || rawViewpointAdvanced || canHealDriftedAggregate) {
+      if (anyMessageReadStateChanged || (!anyOverrideBlockedSave && rawViewpointAdvanced) || canHealDriftedAggregate) {
         await recalculateThreadReadStateFromMessages(ctx, rv, lookupUser, thread.ID, thread);
       }
     } catch (err) {
@@ -9859,9 +9945,16 @@ export class TeamsDelegatedChatInboxProvider extends AudienceAwareChannelProvide
     lookupUser: UserInfo,
     threadId: string,
     messageId: string,
-    update: { NextIsRead?: boolean; MetadataPatch?: Record<string, unknown> },
-  ): Promise<boolean> {
-    let savedOk = false;
+    update: {
+      NextIsRead?: boolean;
+      MetadataPatch?: Record<string, unknown>;
+      GuardMarkReadAgainstOverride?: {
+        RawWatermarkMs: number | null;
+        LatestConfirmedOutbound: { ID: string | null; TimestampMs: number } | null;
+      };
+    },
+  ): Promise<'saved' | 'blocked-by-override' | 'skipped'> {
+    let outcome: 'saved' | 'blocked-by-override' | 'skipped' = 'skipped';
     await WithInboxMessageMetadataLock(ctx.Provider, messageId, () =>
       RunInOptionalInboxMessageMetadataTx(ctx.Provider, async () => {
         if (HasPendingLocalReadStatePush(threadId)) {
@@ -9881,11 +9974,25 @@ export class TeamsDelegatedChatInboxProvider extends AudienceAwareChannelProvide
         if (!freshMsg) {
           return;
         }
+        const freshMeta = await LockFreshInboxMessageMetadataJson(ctx.Provider, lookupUser, freshMsg, false);
+        // R2-H2: Re-evaluate active manual/backward unread override against locked fresh metadata!
+        if (update.NextIsRead === true && update.GuardMarkReadAgainstOverride) {
+          const freshOverride = ExtractTeamsUnreadOverrideFromMetadata(freshMeta);
+          if (
+            IsTeamsUnreadOverrideActive(
+              freshOverride,
+              update.GuardMarkReadAgainstOverride.RawWatermarkMs,
+              update.GuardMarkReadAgainstOverride.LatestConfirmedOutbound,
+            )
+          ) {
+            outcome = 'blocked-by-override';
+            return;
+          }
+        }
         if (update.NextIsRead !== undefined) {
           freshMsg.IsRead = update.NextIsRead;
         }
         if (update.MetadataPatch) {
-          const freshMeta = await LockFreshInboxMessageMetadataJson(ctx.Provider, lookupUser, freshMsg, false);
           freshMsg.MetadataJSON = MergeInboxMetadataJson(freshMeta, update.MetadataPatch);
         }
         const saved = await RunInInboxServerWriteScope(
@@ -9899,10 +10006,10 @@ export class TeamsDelegatedChatInboxProvider extends AudienceAwareChannelProvide
           );
           return;
         }
-        savedOk = true;
+        outcome = 'saved';
       }),
     );
-    return savedOk;
+    return outcome;
   }
 
   /**

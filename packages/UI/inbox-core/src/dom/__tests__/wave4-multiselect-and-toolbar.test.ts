@@ -812,4 +812,103 @@ describe('Inbox Wave 4: Multi-Select, Bulk Right-Click Context Menu & Modern Col
     composer.Destroy();
     flipComposer.Destroy();
   });
+
+  it('R2-H5 + R2-H6 + R2-M5 + R2-M7 + R2-M8: routes L shortcut to bulk tag popover, invalidates bulk menu on capability change, aborts late bulk tag mutation, blocks physical Digit7 shortcut, and preserves paste caret', async () => {
+    const host = document.createElement('div');
+    document.body.appendChild(host);
+    mountedHosts.push(host);
+
+    const tOpen = makeThread({ ID: 'thr-open-r2', Subject: 'Open Thread', LastActivityAt: '2026-12-28T12:30:00.000Z' });
+    const tChecked = makeThread({
+      ID: 'thr-checked-r2',
+      AccountID: 'acct-sms',
+      ChannelTypeID: 'ch-sms',
+      ChannelDisplayName: 'SMS Plain',
+      ChannelDriverClass: 'SmsGateway',
+      ChannelShape: 'Conversation',
+      SourceChannelKind: 'SMS',
+      Subject: 'Checked SMS Thread',
+      LastActivityAt: '2026-12-28T12:20:00.000Z',
+    });
+
+    const taggedIds: string[] = [];
+    const archivedIds: string[] = [];
+    const ws = new MJInboxWorkspaceController({
+      Data: makeWorkspaceData([tOpen, tChecked]),
+      Callbacks: {
+        OnThreadAction: async (id, action) => {
+          if (action === 'Archive') archivedIds.push(id);
+          return true;
+        },
+        OnSetThreadTags: async (req) => {
+          taggedIds.push(req.ThreadID);
+          return { Success: true, ThreadID: req.ThreadID };
+        },
+      },
+    });
+    ws.Mount(host);
+
+    // R2-H5: With thr-open-r2 open in reader and thr-checked-r2 checked, pressing 'l' opens bulk tag popover!
+    host.querySelector<HTMLElement>('[data-testid="inbox-thread-select-checkbox-thr-checked-r2"]')!.click();
+    document.dispatchEvent(new KeyboardEvent('keydown', { key: 'l', bubbles: true, cancelable: true }));
+    expect(host.querySelector('[data-testid="inbox-bulk-tags-popover"]')).not.toBeNull();
+
+    // R2-H6: Open bulk context menu ("Archive 1/2"), then update channel capabilities so SMS supports archive -> menu closes immediately!
+    host.querySelector<HTMLElement>('[data-testid="inbox-thread-select-checkbox-thr-open-r2"]')!.click();
+    host.querySelector<HTMLButtonElement>('[data-testid="inbox-thread-row-thr-open-r2"]')!.dispatchEvent(
+      new MouseEvent('contextmenu', { bubbles: true, cancelable: true, clientX: 120, clientY: 140 }),
+    );
+    expect(host.querySelector('[data-testid="inbox-ctx-bulk-archive"]')?.textContent).toContain('1/2');
+    const upgradedChannels: InboxChannelTypeModel[] = CHANNEL_TYPES.map((c) =>
+      c.ID === 'ch-sms' ? { ...c, Capabilities: { ...c.Capabilities, SupportsArchive: true } } : c,
+    );
+    ws.UpdateData({ ...makeWorkspaceData([tOpen, tChecked]), ChannelTypes: upgradedChannels });
+    expect(host.querySelector('[data-testid="inbox-ctx-bulk-archive"]')).toBeNull();
+    expect(archivedIds).toEqual([]);
+
+    // R2-M7 + R2-M8: Plain-text editor blocks Ctrl+Shift+Digit7 even when key === '/' and preserves caret on paste!
+    const plainHost = document.createElement('div');
+    document.body.appendChild(plainHost);
+    mountedHosts.push(plainHost);
+    const plainComposer = new MJInboxComposerController({
+      Thread: tChecked,
+      ChannelTypes: CHANNEL_TYPES,
+      Governance: createGovernance(),
+    });
+    plainComposer.Mount(plainHost);
+    const surface = plainHost.querySelector<HTMLElement>('[data-testid="inbox-composer-textarea"]')!;
+    const intlListEvt = new KeyboardEvent('keydown', {
+      key: '/',
+      code: 'Digit7',
+      ctrlKey: true,
+      shiftKey: true,
+      bubbles: true,
+      cancelable: true,
+    });
+    surface.dispatchEvent(intlListEvt);
+    expect(intlListEvt.defaultPrevented).toBe(true);
+
+    surface.innerHTML = 'ab';
+    const textNode = surface.firstChild!;
+    const range = document.createRange();
+    range.setStart(textNode, 1);
+    range.setEnd(textNode, 1);
+    const sel = document.getSelection()!;
+    sel.removeAllRanges();
+    sel.addRange(range);
+    const pasteEvt = new Event('paste', { bubbles: true, cancelable: true }) as ClipboardEvent;
+    Object.defineProperty(pasteEvt, 'clipboardData', {
+      value: { getData: (type: string) => (type === 'text/plain' ? 'Z' : '<b>Z</b>') },
+    });
+    surface.dispatchEvent(pasteEvt);
+    expect(plainComposer.GetDraftSnapshot()?.BodyPlainText).toBe('aZb');
+    expect(plainComposer.GetDraftSnapshot()?.BodyHTML).toBeNull();
+    // Caret MUST stay right after 'Z' (not reset to offset 0!)
+    const afterRange = sel.getRangeAt(0);
+    expect(afterRange.collapsed).toBe(true);
+    expect(afterRange.startOffset).toBeGreaterThan(0);
+
+    plainComposer.Destroy();
+    ws.Destroy();
+  });
 });

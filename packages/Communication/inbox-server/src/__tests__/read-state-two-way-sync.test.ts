@@ -1409,15 +1409,16 @@ describe('Two-way read/unread sync across Teams, Outlook, and Gmail', () => {
       expect(tables['MJ: Inbox Threads']![0]!.UnreadCount).toBe(1);
     });
 
-    it('M1 + M2 + M3: rotates stale-unread cursor past #26+ without starvation, heals drifted UnreadCount, and lets newer inbound lastMessagePreview prevent false outbound promotion', async () => {
+    it('M1 + M2 + M3: rotates stale-unread cursor past #51+ without starvation, heals drifted UnreadCount, and lets newer inbound lastMessagePreview prevent false outbound promotion', async () => {
       const threads: MockRow[] = [];
       const messages: MockRow[] = [];
-      // Seed 30 stale unread threads where chat #1..25 stay unread and chat #26..30 are read in Teams (plus drifted thread #30 with all messages already IsRead: true!).
-      for (let i = 1; i <= 30; i++) {
+      // R2-L1: Seed 60 stale unread threads (> TEAMS_STALE_UNREAD_RECONCILE_LIMIT = 50) so Sync #1 visits #1..50
+      // and Sync #2 rotates via the cursor to #51..60 without starving older chats!
+      for (let i = 1; i <= 60; i++) {
         const padded = String(i).padStart(2, '0');
         const tid = `72000000-0000-4000-8000-0000000010${padded}`;
         const mid = `82000000-0000-4000-8000-0000000010${padded}`;
-        const ts = new Date(Date.parse('2026-12-20T00:00:00Z') + (31 - i) * 60_000);
+        const ts = new Date(Date.parse('2026-12-20T00:00:00Z') + (61 - i) * 60_000);
         threads.push({
           ID: tid,
           AccountID: ACC_TEAMS_ID,
@@ -1427,7 +1428,7 @@ describe('Two-way read/unread sync across Teams, Outlook, and Gmail', () => {
           Status: 'Open',
           IsArchived: false,
           IsRead: false,
-          UnreadCount: i === 30 ? 2 : 1,
+          UnreadCount: i === 60 ? 2 : 1,
           MessageCount: 1,
           LastMessageAt: ts,
         });
@@ -1437,12 +1438,12 @@ describe('Two-way read/unread sync across Teams, Outlook, and Gmail', () => {
           AccountID: ACC_TEAMS_ID,
           OwnerUserID: USER_CLAIRE_ID,
           ProviderMessageID: `teams-19:icf-batch-${padded}@thread.v2-m1`,
-          Direction: i === 29 ? 'Outbound' : 'Inbound',
+          Direction: i === 59 ? 'Outbound' : 'Inbound',
           IsDraft: false,
-          OutboxState: i === 29 ? 'Sent' : 'None',
-          // Thread 30 has drifted UnreadCount=2 while its message is already IsRead=true!
-          IsRead: i === 30,
-          SentAt: i === 29 ? ts : null,
+          OutboxState: i === 59 ? 'Sent' : 'None',
+          // Thread 60 has drifted UnreadCount=2 while its message is already IsRead=true!
+          IsRead: i === 60,
+          SentAt: i === 59 ? ts : null,
           ReceivedAt: ts,
         });
       }
@@ -1476,23 +1477,23 @@ describe('Two-way read/unread sync across Teams, Outlook, and Gmail', () => {
         if (match) {
           const num = Number(match[1]!);
           const padded = match[1]!;
-          if (num === 29) {
+          if (num === 59) {
             // M3: Persisted latest is Outbound, but Graph lastMessagePreview shows a NEWER Inbound message!
             return new Response(
               JSON.stringify({
                 id: `19:icf-batch-${padded}@thread.v2`,
                 chatType: 'oneOnOne',
-                lastUpdatedDateTime: '2026-12-20T00:10:00Z',
+                lastUpdatedDateTime: '2026-12-20T01:30:00Z',
                 lastMessagePreview: {
                   id: 'm-newer-inbound',
-                  createdDateTime: '2026-12-20T00:10:00Z',
+                  createdDateTime: '2026-12-20T01:30:00Z',
                   from: { user: { id: 'u-henrik-entra', displayName: 'Henrik Lindqvist' } },
                 },
               }),
               { status: 200 },
             );
           }
-          if (num >= 26) {
+          if (num >= 51) {
             return new Response(
               JSON.stringify({
                 id: `19:icf-batch-${padded}@thread.v2`,
@@ -1503,7 +1504,7 @@ describe('Two-way read/unread sync across Teams, Outlook, and Gmail', () => {
               { status: 200 },
             );
           }
-          // Chats #1..25 are genuinely still unread
+          // Chats #1..50 are genuinely still unread
           return new Response(
             JSON.stringify({
               id: `19:icf-batch-${padded}@thread.v2`,
@@ -1527,29 +1528,34 @@ describe('Two-way read/unread sync across Teams, Outlook, and Gmail', () => {
       for (const row of threads) row.AccountID = ctx.Account.ID;
       for (const row of messages) row.AccountID = ctx.Account.ID;
 
-      // Sync #1 probes chats #1..25 and saves rotating cursor; Sync #2 reaches chats #26..30!
+      // Sync #1 probes chats #1..50 (chat #51 not yet reached); Sync #2 rotates to #51..60!
       await driver.SyncAccount(ctx, false);
+      const t51AfterFirst = tables['MJ: Inbox Threads']!.find((t) =>
+        UUIDsEqual(t.ID, '72000000-0000-4000-8000-000000001051'),
+      )!;
+      expect(t51AfterFirst.IsRead).toBe(false);
+
       await driver.SyncAccount(ctx, false);
 
-      // M1: Chat #26 & #27 reconciled to read on second cycle without starvation!
-      const t26 = tables['MJ: Inbox Threads']!.find((t) =>
-        UUIDsEqual(t.ID, '72000000-0000-4000-8000-000000001026'),
+      // M1: Chat #51 reconciled to read on second cycle past the 50-thread cursor boundary!
+      const t51 = tables['MJ: Inbox Threads']!.find((t) =>
+        UUIDsEqual(t.ID, '72000000-0000-4000-8000-000000001051'),
       )!;
-      expect(t26.IsRead).toBe(true);
-      expect(t26.UnreadCount).toBe(0);
+      expect(t51.IsRead).toBe(true);
+      expect(t51.UnreadCount).toBe(0);
 
-      // M2: Drifted thread #30 (all messages already IsRead=true, thread had UnreadCount=2) is healed!
-      const t30 = tables['MJ: Inbox Threads']!.find((t) =>
-        UUIDsEqual(t.ID, '72000000-0000-4000-8000-000000001030'),
+      // M2: Drifted thread #60 (all messages already IsRead=true, thread had UnreadCount=2) is healed!
+      const t60 = tables['MJ: Inbox Threads']!.find((t) =>
+        UUIDsEqual(t.ID, '72000000-0000-4000-8000-000000001060'),
       )!;
-      expect(t30.IsRead).toBe(true);
-      expect(t30.UnreadCount).toBe(0);
+      expect(t60.IsRead).toBe(true);
+      expect(t60.UnreadCount).toBe(0);
 
-      // M3: Chat #29 had a newer inbound lastMessagePreview so it MUST NOT be falsely marked read!
-      const t29 = tables['MJ: Inbox Threads']!.find((t) =>
-        UUIDsEqual(t.ID, '72000000-0000-4000-8000-000000001029'),
+      // M3: Chat #59 had a newer inbound lastMessagePreview so it MUST NOT be falsely marked read!
+      const t59 = tables['MJ: Inbox Threads']!.find((t) =>
+        UUIDsEqual(t.ID, '72000000-0000-4000-8000-000000001059'),
       )!;
-      expect(t29.IsRead).toBe(false);
+      expect(t59.IsRead).toBe(false);
     });
 
     it('M8: serializes concurrent new-tag creation in InboxService.SetThreadTags with zero duplicate MJ: Tags rows', async () => {
@@ -1621,6 +1627,188 @@ describe('Two-way read/unread sync across Teams, Outlook, and Gmail', () => {
       expect(results.every((r) => r.Success)).toBe(true);
       expect(tables['MJ: Tags']).toHaveLength(1);
       expect(tables['MJ: Tagged Items']).toHaveLength(3);
+    });
+
+    it('R2-H1: isolates concurrent new-tag creation cleanly across independent database providers', async () => {
+      const makeProviderEnv = (connStr: string, threadId: string) => {
+        const tables: Record<string, MockRow[]> = {
+          'MJ: Inbox Channel Types': [
+            { ID: CH_TEAMS_ID, Name: 'Teams', DriverClass: 'TeamsDelegatedChat', IsActive: true },
+          ],
+          'MJ: Inbox Accounts': [
+            {
+              ID: ACC_TEAMS_ID,
+              ChannelTypeID: CH_TEAMS_ID,
+              OwnerUserID: USER_CLAIRE_ID,
+              AccountScope: 'Personal',
+              DisplayLabel: 'Claire Teams',
+              AddressOrHandle: 'claire@cheese-federation.org',
+              IsActive: true,
+            },
+          ],
+          'MJ: Inbox Threads': [
+            { ID: threadId, AccountID: ACC_TEAMS_ID, OwnerUserID: USER_CLAIRE_ID, ProviderThreadID: `p-${threadId}`, Subject: 'T', Status: 'Open', IsRead: true, UnreadCount: 0 },
+          ],
+          'MJ: Tags': [],
+          'MJ: Tagged Items': [],
+        };
+        const base = createInMemoryProvider(tables);
+        const provider = {
+          ...base,
+          InstanceConnectionString: connStr,
+          EntityByName: (name: string) => ({
+            ...(base.EntityByName(name) as Record<string, unknown>),
+            ID: '11000000-0000-4000-8000-000000000001',
+          }),
+        } as unknown as IMetadataProvider;
+        return { tables, provider };
+      };
+
+      const envA = makeProviderEnv('db-tenant-alpha', '72000000-0000-4000-8000-000000003001');
+      const envB = makeProviderEnv('db-tenant-beta', '72000000-0000-4000-8000-000000003002');
+      const sharedSvc = new InboxService({ HmacSecret: TEST_SECRET });
+      const user = makeUser();
+
+      const [resA, resB] = await Promise.all([
+        sharedSvc.SetThreadTags(envA.provider, user, '72000000-0000-4000-8000-000000003001', ['SharedName'], 'add'),
+        sharedSvc.SetThreadTags(envB.provider, user, '72000000-0000-4000-8000-000000003002', ['SharedName'], 'add'),
+      ]);
+
+      expect(resA.Success).toBe(true);
+      expect(resB.Success).toBe(true);
+      expect(envA.tables['MJ: Tags']).toHaveLength(1);
+      expect(envB.tables['MJ: Tags']).toHaveLength(1);
+      expect(UUIDsEqual(envA.tables['MJ: Tagged Items']![0]!.TagID as string, envA.tables['MJ: Tags']![0]!.ID)).toBe(true);
+      expect(UUIDsEqual(envB.tables['MJ: Tagged Items']![0]!.TagID as string, envB.tables['MJ: Tags']![0]!.ID)).toBe(true);
+      expect(UUIDsEqual(envA.tables['MJ: Tags']![0]!.ID, envB.tables['MJ: Tags']![0]!.ID)).toBe(false);
+    });
+
+    it('R2-H3 + R2-H4: preserves top-25 inbound preview during local fallback and never treats display-name-only sender without ID as outbound', async () => {
+      const threadId = '72000000-0000-4000-8000-000000003010';
+      const tables: Record<string, MockRow[]> = {
+        'MJ: Inbox Threads': [
+          {
+            ID: threadId,
+            AccountID: ACC_TEAMS_ID,
+            OwnerUserID: USER_CLAIRE_ID,
+            ProviderThreadID: 'teams-19:icf-preview-guard@thread.v2',
+            Subject: 'ICF Preview Guard',
+            Status: 'Open',
+            IsArchived: false,
+            IsRead: false,
+            UnreadCount: 1,
+            MessageCount: 1,
+            LastMessageAt: new Date('2026-12-28T10:00:00Z'),
+          },
+        ],
+        'MJ: Inbox Messages': [
+          {
+            ID: '82000000-0000-4000-8000-000000003010',
+            ThreadID: threadId,
+            AccountID: ACC_TEAMS_ID,
+            OwnerUserID: USER_CLAIRE_ID,
+            ProviderMessageID: 'teams-19:icf-preview-guard@thread.v2-m1',
+            Direction: 'Outbound',
+            IsDraft: false,
+            OutboxState: 'Sent',
+            IsRead: true,
+            SentAt: new Date('2026-12-28T10:00:00Z'),
+            ReceivedAt: new Date('2026-12-28T10:00:00Z'),
+          },
+        ],
+      };
+
+      vi.spyOn(
+        DefaultUserDelegatedOAuthTokenResolver.prototype,
+        'ResolveTokenForCommunicationProvider',
+      ).mockResolvedValue({
+        AccessToken: 'fake-teams-token',
+        ConnectedAccountID: UCA_M365_ID,
+        ExternalEmail: 'claire@cheese-federation.org',
+      } as Awaited<ReturnType<DefaultUserDelegatedOAuthTokenResolver['ResolveTokenForCommunicationProvider']>>);
+
+      globalThis.fetch = vi.fn(async (input: RequestInfo | URL) => {
+        const url = String(input);
+        if (url.includes('/me?$select=')) {
+          return new Response(
+            JSON.stringify({ id: 'u-claire-entra', displayName: 'Claire Dubois', mail: 'claire@cheese-federation.org' }),
+            { status: 200 },
+          );
+        }
+        if (url.includes('/me/chats?$top=')) {
+          return new Response(
+            JSON.stringify({
+              value: [
+                {
+                  id: '19:icf-preview-guard@thread.v2',
+                  chatType: 'oneOnOne',
+                  lastUpdatedDateTime: '2026-12-28T10:30:00Z',
+                  // Viewpoint omitted AND newer inbound preview!
+                  lastMessagePreview: {
+                    id: 'm2-inbound',
+                    createdDateTime: '2026-12-28T10:30:00Z',
+                    from: { user: { id: 'u-henrik-entra', displayName: 'Henrik Lindqvist' } },
+                  },
+                },
+                {
+                  id: '19:icf-spoof-name@thread.v2',
+                  chatType: 'oneOnOne',
+                  lastUpdatedDateTime: '2026-12-28T10:45:00Z',
+                },
+              ],
+            }),
+            { status: 200 },
+          );
+        }
+        if (url.includes('icf-spoof-name') && url.includes('/members')) {
+          return new Response(
+            JSON.stringify({
+              value: [
+                { userId: 'u-claire-entra', displayName: 'Claire Dubois', email: 'claire@cheese-federation.org' },
+              ],
+            }),
+            { status: 200 },
+          );
+        }
+        if (url.includes('icf-spoof-name') && url.includes('/messages')) {
+          return new Response(
+            JSON.stringify({
+              value: [
+                {
+                  id: 'm-no-id',
+                  messageType: 'message',
+                  createdDateTime: '2026-12-28T10:45:00Z',
+                  // Missing sender user.id — displayName alone MUST NOT be treated as verified outbound!
+                  from: { user: { displayName: 'Claire Dubois' } },
+                  body: { contentType: 'text', content: 'Unverified sender name' },
+                },
+              ],
+            }),
+            { status: 200 },
+          );
+        }
+        return new Response(JSON.stringify({ value: [] }), { status: 200 });
+      }) as typeof fetch;
+
+      const provider = createInMemoryProvider(tables);
+      const driver = new TeamsDelegatedChatInboxProvider();
+      await driver.SyncAccount(
+        makeCtx(provider, 'TeamsDelegatedChat', {
+          SyncCursorJSON: JSON.stringify({ syncedAt: '2026-12-28T10:40:00Z' }),
+        }),
+        false,
+      );
+
+      // R2-H3: Thread with newer inbound preview stays unread!
+      const previewThread = tables['MJ: Inbox Threads']!.find((t) => UUIDsEqual(t.ID, threadId))!;
+      expect(previewThread.IsRead).toBe(false);
+
+      // R2-H4: Message lacking senderId with matching displayName is Inbound & unread!
+      const spoofMsg = tables['MJ: Inbox Messages']!.find((m) =>
+        String(m.ProviderMessageID ?? '').includes('icf-spoof-name'),
+      )!;
+      expect(spoofMsg.Direction).toBe('Inbound');
+      expect(spoofMsg.IsRead).toBe(false);
     });
   });
 
