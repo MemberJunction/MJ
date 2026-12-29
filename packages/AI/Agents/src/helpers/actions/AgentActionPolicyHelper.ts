@@ -41,6 +41,7 @@ import { AIEngine } from '@memberjunction/aiengine';
 import { RunView, type UserInfo } from '@memberjunction/core';
 import { EscapeSQLString, IsPlainObject, IsValidUUID, RegisterClass, UUIDSet } from '@memberjunction/global';
 import { ActionLifecycleResolver } from '../../ActionLifecycleResolver';
+import { GetFlowStepActionsForProvider } from '../../agent-types/flow-graph-adapters';
 import type { ActiveRunTaint } from '../../ArtifactToolManager';
 import type { LoopAgentTypePromptParams } from '../../agent-types/loop-agent-prompt-params';
 import {
@@ -492,7 +493,7 @@ export class AgentActionPolicyHelper extends BaseAgentActionPolicyHelper {
         if (ctx.Depth !== 0 || !bound || Object.keys(bound).length === 0) {
             return null;
         }
-        const known = new UUIDSet(ActionEngineServer.Instance.Actions.map((a) => a.ID));
+        const known = new UUIDSet(GetFlowStepActionsForProvider(ctx?.ProviderToUse, ctx?.ExecuteParams?.contextUser).map((a) => a.ID));
         const unknown = Object.keys(bound).filter((id) => !known.Has(id));
         if (unknown.length === 0) {
             return null;

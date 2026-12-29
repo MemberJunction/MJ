@@ -1,7 +1,10 @@
 import {
   DEFAULT_INBOX_INSPECTOR_WIDTH_PX, DEFAULT_INBOX_LIST_WIDTH_PX, DEFAULT_INBOX_NAV_WIDTH_PX,
+  DEFAULT_INBOX_PREVIEW_PANE_WIDTH_PX,
   MAX_INBOX_INSPECTOR_WIDTH_PX, MAX_INBOX_LIST_WIDTH_PX, MAX_INBOX_NAV_WIDTH_PX,
+  MAX_INBOX_PREVIEW_PANE_WIDTH_PX,
   MIN_INBOX_INSPECTOR_WIDTH_PX, MIN_INBOX_LIST_WIDTH_PX, MIN_INBOX_NAV_WIDTH_PX,
+  MIN_INBOX_PREVIEW_PANE_WIDTH_PX,
   type InboxWorkspaceLayoutPrefs,
 } from '../types/inbox-models.js';
 import { CreateEl, InboxDomListenerBag } from './dom-helpers.js';
@@ -10,6 +13,7 @@ const panes = {
   nav: { field: 'NavWidth', min: MIN_INBOX_NAV_WIDTH_PX, max: MAX_INBOX_NAV_WIDTH_PX, initial: DEFAULT_INBOX_NAV_WIDTH_PX, label: 'navigation rail' },
   list: { field: 'ListWidth', min: MIN_INBOX_LIST_WIDTH_PX, max: MAX_INBOX_LIST_WIDTH_PX, initial: DEFAULT_INBOX_LIST_WIDTH_PX, label: 'thread list' },
   inspector: { field: 'InspectorWidth', min: MIN_INBOX_INSPECTOR_WIDTH_PX, max: MAX_INBOX_INSPECTOR_WIDTH_PX, initial: DEFAULT_INBOX_INSPECTOR_WIDTH_PX, label: 'connected records' },
+  preview: { field: 'PreviewPaneWidth', min: MIN_INBOX_PREVIEW_PANE_WIDTH_PX, max: MAX_INBOX_PREVIEW_PANE_WIDTH_PX, initial: DEFAULT_INBOX_PREVIEW_PANE_WIDTH_PX, label: 'document preview' },
 } as const;
 
 /** Owns transient window listeners and restores document state even when unmounted during a drag. */
@@ -34,7 +38,7 @@ export class InboxPaneSplitters {
 
   public Create(doc: Document, which: keyof typeof panes): HTMLElement {
     const pane = panes[which];
-    const direction = which === 'inspector' ? -1 : 1;
+    const direction = which === 'inspector' || which === 'preview' ? -1 : 1;
     const splitter = CreateEl(doc, 'div', 'mj-inbox-splitter');
     splitter.setAttribute('role', 'separator');
     splitter.setAttribute('aria-orientation', 'vertical');
@@ -55,14 +59,15 @@ export class InboxPaneSplitters {
       if (key !== 'ArrowLeft' && key !== 'ArrowRight') return;
       event.preventDefault();
       // A single keyboard step is about one character of extra breathing room on either side.
-      setWidth(this.read()[pane.field] + direction * (key === 'ArrowRight' ? 16 : -16));
+      const currentWidth = this.read()[pane.field] ?? pane.initial;
+      setWidth(currentWidth + direction * (key === 'ArrowRight' ? 16 : -16));
       this.commit();
     });
     this.listeners.Add(splitter, 'pointerdown', event => {
       const pointer = event as PointerEvent;
       if (pointer.button !== 0) return;
       pointer.preventDefault();
-      const start = this.read()[pane.field];
+      const start = this.read()[pane.field] ?? pane.initial;
       this.startDrag(splitter, pointer, delta => setWidth(start + direction * delta));
     });
     return splitter;

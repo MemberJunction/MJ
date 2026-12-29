@@ -4,7 +4,7 @@ import { RegisterClass, UUIDsEqual } from '@memberjunction/global';
 import { LogError, Metadata, ProjectEntityValueRowsForUser, type BaseEntity, type RecordChangeMetadataSource, type UserInfo } from '@memberjunction/core';
 import { ChatMessage } from '@memberjunction/ai';
 import { ExecuteAgentResult, MJAIAgentEntityExtended, type AgentRunAudience, type ExecuteAgentParams } from '@memberjunction/ai-core-plus';
-import { AgentRunner } from '@memberjunction/ai-agents';
+import { AgentRunner, EnsureProviderScopedAICatalog } from '@memberjunction/ai-agents';
 import { AIEngine } from '@memberjunction/aiengine';
 
 /**
@@ -54,12 +54,34 @@ import { AIEngine } from '@memberjunction/aiengine';
  */
 @RegisterClass(BaseAction, 'Execute Agent')
 export class ExecuteAgentAction extends BaseAction {
+    /**
+     * Astra R15-M24: `resolveAgent()` performs read-only metadata lookup before launching any
+     * agent run; declare an explicit launch boundary so pre-launch aborts/timeouts accurately
+     * surface `PreDispatchAborted: true` while post-launch aborts conservatively report `false`.
+     */
+    public override get DeclaresExplicitLaunchBoundary(): boolean {
+        return true;
+    }
+
     protected async InternalRunAction(params: RunActionParams): Promise<ActionResultSimple> {
+        // Astra R14-H10 / R15-M24: Capture the per-execution AbortSignal synchronously before any
+        // await and recheck immediately before marking launch started and invoking AgentRunner.
+        const abortSignal = params.AbortSignal;
+        const abortMessage = (): string =>
+            typeof abortSignal?.reason === 'string'
+                ? abortSignal.reason
+                : "Action 'Execute Agent' was aborted before agent execution.";
+        if (abortSignal?.aborted) {
+            return { Success: false, ResultCode: 'ABORTED', PreDispatchAborted: true, Message: abortMessage(), Params: params.Params };
+        }
         try {
             // ---- Resolve agent ----
             const resolved = await this.resolveAgent(params);
             if ('result' in resolved) {
-                return resolved.result;
+                return { ...resolved.result, PreDispatchAborted: true };
+            }
+            if (abortSignal?.aborted) {
+                return { Success: false, ResultCode: 'ABORTED', PreDispatchAborted: true, Message: abortMessage(), Params: params.Params };
             }
             const { agent } = resolved;
 
@@ -72,12 +94,17 @@ export class ExecuteAgentAction extends BaseAction {
             const maxExecutionTimeMs = this.getNumericParam(params, 'maxexecutiontimems');
             const persistArtifacts = this.getBooleanParam(params, 'persistartifacts', false);
 
-            const runner = new AgentRunner();
+            const runner = new AgentRunner(params.Provider);
+            // Astra R15-M24: Cross the launch boundary strictly BEFORE invoking runner.RunAgent.
+            if (typeof this.MarkLaunchStarted === 'function') {
+                this.MarkLaunchStarted(params);
+            }
             // Never TrustReservedRunData: Data is caller- or model-authored (see the class doc).
             const runResult = await runner.RunAgent({
                 agent: agent as MJAIAgentEntityExtended,
                 conversationMessages,
                 contextUser: params.ContextUser,
+                provider: params.Provider,
                 // The calling run's credential scope; see execute-ai-prompt. Without keys, a 'RuntimeOnly'
                 // nested run fails rather than spending the platform's.
                 CredentialScope: params.CredentialScope,
@@ -87,7 +114,7 @@ export class ExecuteAgentAction extends BaseAction {
                 conversationDetailId: conversationDetailId ?? undefined,
                 lastRunId: lastRunId ?? undefined,
                 maxExecutionTimeMs: maxExecutionTimeMs ?? undefined,
-                cancellationToken: params.AbortSignal
+                cancellationToken: abortSignal
             });
 
             const { artifacts: createdArtifacts, persistenceErrors } = runResult.success
@@ -149,11 +176,19 @@ export class ExecuteAgentAction extends BaseAction {
             return { result: { Success: false, ResultCode: 'MISSING_AGENT_IDENTIFIER', Message: message } };
         }
 
-        // Make sure AIEngine has agent metadata loaded before we look anything up.
-        await AIEngine.Instance.Config(false, params.ContextUser);
+        // Astra R7-H1: Resolve agent metadata from the calling provider when supplied so
+        // cross-database executions never look up or run agents from another database's singleton.
+        let agents: readonly MJAIAgentEntityExtended[];
+        if (params.Provider) {
+            const catalog = await EnsureProviderScopedAICatalog(params.Provider, params.ContextUser);
+            agents = catalog.Agents as MJAIAgentEntityExtended[];
+        } else {
+            await AIEngine.Instance.Config(false, params.ContextUser);
+            agents = AIEngine.Instance.Agents;
+        }
         const agent = agentID
-            ? AIEngine.Instance.Agents.find((a) => UUIDsEqual(a.ID, agentID))
-            : AIEngine.Instance.Agents.find((a) => a.Name?.trim().toLowerCase() === agentName?.trim().toLowerCase());
+            ? agents.find((a) => UUIDsEqual(a.ID, agentID))
+            : agents.find((a) => a.Name?.trim().toLowerCase() === agentName?.trim().toLowerCase());
         if (!agent) {
             const message = agentID ? `No agent found with ID '${agentID}'` : `No agent found with name '${agentName}'`;
             return { result: { Success: false, ResultCode: 'AGENT_NOT_FOUND', Message: message } };
@@ -271,7 +306,7 @@ export class ExecuteAgentAction extends BaseAction {
     /** Field values of `entities` (all of one entity type), without the fields `user` may not read. */
     private rowsForCaller(entities: BaseEntity[], provider: RecordChangeMetadataSource, user: UserInfo | undefined): Record<string, unknown>[] {
         // fls-guard: projected by ProjectEntityValueRowsForUser below
-        const rows: Record<string, unknown>[] = entities.map((entity) => entity.GetAll());
+        const rows: Record<string, unknown>[] = entities.map((entity) => (typeof entity?.GetAll === 'function' ? entity.GetAll() : { ...(entity as unknown as Record<string, unknown>) }));
         return ProjectEntityValueRowsForUser(provider, entities[0]?.EntityInfo, rows, user) ?? rows;
     }
 

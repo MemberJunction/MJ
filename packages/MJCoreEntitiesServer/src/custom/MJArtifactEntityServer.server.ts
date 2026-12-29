@@ -21,6 +21,8 @@ import {
     ArtifactDelegateContext,
     ArtifactPermissionEngine,
     BaseArtifactPermissionDelegate,
+    CheckRestrictedRenditionsWideningForBroadAudience,
+    CheckRestrictedRenditionsWideningForSingleGrantee,
     DelegatePermissionDecision,
     IArtifactPermissionDelegate,
     MJArtifactEntity,
@@ -476,6 +478,43 @@ export class MJArtifactEntityServer extends MJArtifactEntity {
                         saveType,
                         `Actor does not hold Edit permission on the target delegating record (${delegateEntityInfo.Name}: ${newDelegateRecordId}).`
                     );
+                }
+            }
+
+            // 4. On updates that transfer ownership or attach/re-point delegation on an existing artifact,
+            // enforce the Restricted-Data Entitlement Guard so restricted renditions cannot be widened via
+            // ownership transfer or polymorphic delegation without satisfying DataPolicyJSON.
+            if (wasSaved && provider && this.ID && IsValidUUID(this.ID)) {
+                if (userIdChanged && newUserId && IsValidUUID(newUserId)) {
+                    const transferGuard = await CheckRestrictedRenditionsWideningForSingleGrantee(
+                        provider,
+                        [this.ID],
+                        actor,
+                        newUserId
+                    );
+                    if (!transferGuard.Allowed) {
+                        return this.failResult(
+                            'update',
+                            transferGuard.Reason ??
+                                'Permission denied: caller is not entitled to transfer ownership of an artifact with restricted rendered output.'
+                        );
+                    }
+                }
+                if (newDelegateEntityId && newDelegateRecordId && (delegateEntityChanged || delegateRecordChanged)) {
+                    const delegateLabel = delegateEntityInfo?.Name ?? newDelegateEntityId;
+                    const delegateGuard = await CheckRestrictedRenditionsWideningForBroadAudience(
+                        provider,
+                        [this.ID],
+                        actor,
+                        `delegating artifact '${this.ID}' to ${delegateLabel} (${newDelegateRecordId})`
+                    );
+                    if (!delegateGuard.Allowed) {
+                        return this.failResult(
+                            'update',
+                            delegateGuard.Reason ??
+                                'Permission denied: caller is not entitled to delegate access for an artifact with restricted rendered output.'
+                        );
+                    }
                 }
             }
         }

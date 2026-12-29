@@ -115,7 +115,13 @@ import { resolve } from 'node:path';
 import { DataSourceInfo, raiseEvent } from './types.js';
 
 import { ExternalChangeDetectorEngine } from '@memberjunction/external-change-detection';
-import { InboxOutboxDispatcher, InboxService, INBOX_HMAC_SECRET_ENV } from '@memberjunction/inbox-server';
+import {
+  InboxOutboxDispatcher,
+  InboxService,
+  INBOX_HMAC_SECRET_ENV,
+  LogInboxDeploymentPreflightReport,
+  RunInboxDeploymentPreflight,
+} from '@memberjunction/inbox-server';
 import { ScheduledJobsService } from './services/ScheduledJobsService.js';
 import { IntegrationSyncWorkerService } from './services/IntegrationSyncWorkerService.js';
 import { InMemoryLocalStorageProvider, LocalCacheManager, StartupManager, TelemetryManager, TelemetryLevel, LogStatus, LogError, SetVerboseLogging } from '@memberjunction/core';
@@ -2590,14 +2596,32 @@ function armRLSStampingCensusOnServerProvider(provider: GenericDatabaseProvider)
       StartOrphanedConversationDetailReconciler(sweepProvider, sweepUser, configInfo.conversationDetailReconciler);
 
       // Start the Unified Inbox Server Undo Outbox & approval dispatcher when INBOX_HMAC_SECRET is configured (F-1).
-      if (process.env[INBOX_HMAC_SECRET_ENV]?.trim()) {
+      const hasInboxHmacSecret = Boolean(process.env[INBOX_HMAC_SECRET_ENV]?.trim());
+      if (hasInboxHmacSecret) {
         const inboxService = new InboxService();
         InboxOutboxDispatcher.Instance.Start(sweepProvider, sweepUser, () => inboxService);
         ShutdownRegistry.Instance.Register({
           ShutdownName: 'InboxOutboxDispatcher',
           Shutdown: () => InboxOutboxDispatcher.Instance.Stop(),
         });
+      } else {
+        console.warn(
+          `[UnifiedInbox] ${INBOX_HMAC_SECRET_ENV} is not set — Unified Inbox fails closed and InboxOutboxDispatcher was NOT started. Configure a >=32-char ${INBOX_HMAC_SECRET_ENV} identically across all MJAPI replicas.`,
+        );
       }
+
+      // Run non-blocking, zero-secret-leaking Unified Inbox deployment preflight diagnostics at boot.
+      RunInboxDeploymentPreflight(sweepProvider, sweepUser, {
+        PublicUrl: oauthPublicUrl,
+        ApiBasePath: configInfo.apiBasePath,
+        ComputedRedirectUri: ApiRoute('/oauth/connected-accounts/microsoft365/callback', { absolute: true }),
+        AllowedExplorerOrigins: coreAuthenticatedRouters.OAuthAllowedOrigins,
+        OAuthRoutesMounted: Boolean(coreAuthenticatedRouters.OAuth),
+        OutboxDispatcherStarted: hasInboxHmacSecret,
+        RlsEnforcementMode: configInfo.rlsEnforcement?.mode ?? 'off',
+      })
+        .then((report) => LogInboxDeploymentPreflightReport(report))
+        .catch((err) => console.warn(`[UnifiedInbox Preflight] Startup check failed: ${err instanceof Error ? err.message : String(err)}`));
     }
 
     // Launch the AI Agent Session janitor: run own-host orphan recovery once at boot, then a periodic tick
@@ -3490,6 +3514,8 @@ export {
 };
 export * from './visitors/index.js';
 export * from './clientVersionPolicy/index.js';
+export * from './operations/GraphRelatedContextService.js';
+export * from './operations/GraphRelatedContextServerOperations.js';
 export {
   MEETING_RECORDING_STORAGE_PROVIDER_ENV,
   ResolveMeetingRecordingStorage,

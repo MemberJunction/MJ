@@ -16,7 +16,7 @@ import {
   inject,
 } from '@angular/core';
 import { Subscription } from 'rxjs';
-import { Canonicalize, EscapeSQLString, IsValidUUID, NormalizeUUID, RegisterClass, SafeJSONParse, UUIDsEqual } from '@memberjunction/global';
+import { Canonicalize, EscapeSQLString, IsValidUUID, NormalizeUUID, RegisterClass, SafeJSONParse, UUIDMap, UUIDsEqual } from '@memberjunction/global';
 import { CompositeKey, LogError, RunView, UserInfo, type DataSnapshot, type IMetadataProvider } from '@memberjunction/core';
 import { MJNotificationService } from '@memberjunction/ng-notifications';
 import { CreateJsonSnapshot } from '../../snapshot-helpers';
@@ -120,7 +120,7 @@ import {
 import type { SlideDeckPptxPackage } from '@memberjunction/export-engine';
 import { DomSanitizer, type SafeHtml } from '@angular/platform-browser';
 import {
-  BuildFrozenSnapshotCacheKey, ExpandSlidesForOverflowSafeOutput, GetSlideRegionBlocks, MapSlideRegionBlocks, PrepareSlideDeckForExport,
+  BuildFrozenSnapshotCacheKey, ExpandSlidesForOverflowSafeOutput, GetSlideRegionBlocks, IsMediaArtifactTypeName, MapSlideRegionBlocks, PrepareSlideDeckForExport,
   SlideBlockOccurrenceKey, ResolveSlideAxisLabels, ComputeImageFrames, type SlideSceneOptions,
   BuildSlideRenderPlan, BuildSlideChartModel, ComputeMetricFrames, PlanSlideRepairs,
   RenderSlideChartHtml, RenderSlideDecoration, RenderSlideMarkdownHtml, SlideCssTokens,
@@ -1336,7 +1336,7 @@ export interface ResolvedSlidesToolbarItem {
                                     >
                                       <div class="mj-slide-live-block-header">
                                         <div class="mj-slide-live-block-title">
-                                          <i class="fa-solid" [ngClass]="block.Kind === 'Artifact' ? 'fa-chalkboard' : 'fa-database'"></i>
+                                          <i class="fa-solid" [ngClass]="GetSlideArtifactBlockIcon(block)"></i>
                                           <strong>{{ block.Title || region.Label }}</strong>
                                           <span
                                             class="mj-slide-block-mode-pill"
@@ -1345,6 +1345,8 @@ export interface ResolvedSlidesToolbarItem {
                                           >
                                             @if (block.Mode === 'Frozen') {
                                               <i class="fa-solid fa-snowflake"></i> Frozen Snapshot
+                                            } @else if (IsMediaEmbeddedArtifact(block)) {
+                                              <i class="fa-solid fa-play"></i> Playable Media
                                             } @else {
                                               <i class="fa-solid fa-bolt"></i> Live
                                             }
@@ -1447,7 +1449,7 @@ export interface ResolvedSlidesToolbarItem {
                                             <mj-artifact-type-plugin-viewer
                                               [Provider]="Provider"
                                               [artifactVersion]="childVersion"
-                                              [artifactTypeName]="block.ArtifactType || 'Whiteboard'"
+                                              [artifactTypeName]="GetEmbeddedArtifactTypeName(block)"
                                               [AncestorArtifactIDs]="ChildEmbedAncestorIds"
                                               [readonly]="!(CanEditRegion(region) && IsOleRegionEditing(region.RegionID))"
                                               (ContentCommitted)="OnEmbeddedArtifactContentCommitted(region, block, $event)"
@@ -5222,6 +5224,7 @@ export class SlideDeckArtifactViewerComponent
   // Live MJ Block & Inline OLE Whiteboard State
   private readonly blockResultsByBlockId = new Map<string, DocumentBlockExecutionResult>();
   private readonly embeddedArtifactVersions = new Map<string, MJArtifactVersionEntity>();
+  private readonly embeddedArtifactTypes = new UUIDMap<string>();
   private readonly latestWorkbookVersions = new Map<string, MJArtifactVersionEntity>();
   private readonly inFlightEmbeddedVersionKeys = new Set<string>();
 
@@ -8973,6 +8976,23 @@ export class SlideDeckArtifactViewerComponent
             this.latestWorkbookVersions.set(normalizedArtifactId, latestEntity);
           }
         }
+        if (!this.embeddedArtifactTypes.Has(artifactId)) {
+          const artRes = await rv.RunView<{ ID?: string; Type?: string }>(
+            {
+              EntityName: 'MJ: Artifacts',
+              ExtraFilter: `ID='${EscapeSQLString(artifactId)}'`,
+              Fields: ['ID', 'Type'],
+              MaxRows: 1,
+              ResultType: 'simple',
+            },
+            user,
+          );
+          if (stale()) return;
+          const resolvedType = artRes.Success ? artRes.Results?.[0]?.Type : undefined;
+          if (resolvedType && resolvedType.trim()) {
+            this.embeddedArtifactTypes.Set(artifactId, resolvedType.trim());
+          }
+        }
         this.failedEmbeddedVersionMessages.delete(key);
       } else {
         this.failedEmbeddedVersionMessages.set(
@@ -11922,6 +11942,49 @@ export class SlideDeckArtifactViewerComponent
       return false;
     }
     return true;
+  }
+
+  public GetEmbeddedArtifactTypeName(block: DocumentBlockSpec | null | undefined): string {
+    if (!block) {
+      return 'Whiteboard';
+    }
+    const direct = block.ArtifactType?.trim();
+    if (direct) {
+      return direct;
+    }
+    const artifactId = block.ArtifactID?.trim();
+    if (artifactId) {
+      const cached = this.embeddedArtifactTypes.Get(artifactId);
+      if (cached) {
+        return cached;
+      }
+    }
+    return 'Whiteboard';
+  }
+
+  public IsMediaEmbeddedArtifact(block: DocumentBlockSpec | null | undefined): boolean {
+    if (!block || block.Kind !== 'Artifact') {
+      return false;
+    }
+    const typeName = this.GetEmbeddedArtifactTypeName(block);
+    const lower = typeName.trim().toLowerCase();
+    return IsMediaArtifactTypeName(typeName) || lower === 'image' || lower === 'video' || lower === 'audio';
+  }
+
+  public GetSlideArtifactBlockIcon(block: DocumentBlockSpec | null | undefined): string {
+    if (!block || block.Kind !== 'Artifact') {
+      return 'fa-database';
+    }
+    const lower = this.GetEmbeddedArtifactTypeName(block).trim().toLowerCase();
+    if (lower === 'image production') return 'fa-wand-magic-sparkles';
+    if (lower === 'video production') return 'fa-clapperboard';
+    if (lower === 'audio production') return 'fa-microphone-lines';
+    if (lower === 'media') return 'fa-photo-film';
+    if (lower === 'image') return 'fa-image';
+    if (lower === 'video') return 'fa-video';
+    if (lower === 'audio') return 'fa-volume-high';
+    if (lower === 'whiteboard') return 'fa-chalkboard';
+    return 'fa-cube';
   }
 
   private readonly blockTasks = new Map<string, Promise<void>>();

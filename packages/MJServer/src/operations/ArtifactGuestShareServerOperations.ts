@@ -16,6 +16,7 @@ import {
     ArtifactPermissionEngine,
     BuildBlockIdentityBinding,
     BuildLiveTableIdentityBinding,
+    CheckRestrictedRenditionsWideningForBroadAudience,
     type CreateGuestShareLinkInput,
     CreateGuestShareLinkOperation,
     type CreateGuestShareLinkOutput,
@@ -31,6 +32,7 @@ import {
     type MJArtifactVersionEntity,
     type MJMagicLinkInviteEntity,
     type ParsedDocumentSegment,
+    RegisterRestrictedRenditionUserResolver,
     type RevokeGuestShareLinkInput,
     RevokeGuestShareLinkOperation,
     type RevokeGuestShareLinkOutput,
@@ -47,6 +49,11 @@ import type { UserPayload } from '../types.js';
 import { WriteArtifactComplianceAudit } from './ArtifactComplianceAuditHelper.js';
 
 const MIN_GUEST_SHARE_HOURS = 1;
+
+RegisterRestrictedRenditionUserResolver({
+    GetSystemUser: () => UserCache.Instance.GetSystemUser() ?? null,
+    UserByID: (userId: string) => UserCache.Instance.UserByID(userId) ?? null,
+});
 const MAX_GUEST_SHARE_HOURS = 720;
 const MAX_LABEL_LENGTH = 200;
 const RATE_LIMIT_WINDOW_MS = 60_000;
@@ -1372,6 +1379,20 @@ export class CreateGuestShareLinkServerOperation extends CreateGuestShareLinkOpe
             throw new RemoteOperationError(
                 'FROZEN_REQUIRED',
                 `Guest sharing only supports Frozen snapshots: ${unfrozenReason} Convert live blocks/tables/formulas to Frozen snapshots before creating a guest share link.`,
+            );
+        }
+
+        const restrictedGuard = await CheckRestrictedRenditionsWideningForBroadAudience(
+            provider,
+            [artifactId],
+            user,
+            'anonymous external guest share link',
+        );
+        if (!restrictedGuard.Allowed) {
+            throw new RemoteOperationError(
+                'ACCESS_DENIED',
+                restrictedGuard.Reason ??
+                    'Caller is not entitled to create an external guest share link on an artifact with restricted rendered output.',
             );
         }
 

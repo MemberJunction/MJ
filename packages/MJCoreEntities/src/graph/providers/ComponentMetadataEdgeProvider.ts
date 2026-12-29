@@ -1,4 +1,4 @@
-import { LogError, RunView } from '@memberjunction/core';
+import { BaseEntity, LogError, RunView, type QueryInfo } from '@memberjunction/core';
 import { RegisterClass, UUIDMap, UUIDSet, UUIDsEqual } from '@memberjunction/global';
 import { QueryEngine } from '../../engines/QueryEngine';
 import type { MJComponentDependencyEntityType, MJComponentEntityType } from '../../generated/entities/__mj';
@@ -9,6 +9,7 @@ import {
     type BaseCanonMemberAdapter,
     type CanonMemberEvaluation,
     type CanonMemberFieldValue,
+    type CanonMemberRecord,
     type StaleMemberPolicy,
 } from '../canon-members/BaseCanonMemberAdapter';
 import { CanonFingerprintRecording } from '../canon-members/CanonFingerprintRecording';
@@ -85,23 +86,29 @@ interface AdmittedComponent {
     readonly StaleWarning?: string;
 }
 
+type QueryLookupEntry = MJQueryEntityExtended | QueryInfo;
+
 interface QueryLookupCache {
-    readonly Source: readonly MJQueryEntityExtended[];
-    readonly ByNameAndCategory: Map<string, MJQueryEntityExtended>;
-    readonly ByName: Map<string, MJQueryEntityExtended>;
-    readonly ById: UUIDMap<MJQueryEntityExtended>;
+    readonly Source: readonly QueryLookupEntry[];
+    readonly ByNameAndCategory: Map<string, QueryLookupEntry>;
+    readonly ByName: Map<string, QueryLookupEntry>;
+    readonly ById: UUIDMap<QueryLookupEntry>;
 }
 
 let cachedQueryLookup: QueryLookupCache | null = null;
 
-function getQueryLookup(): QueryLookupCache {
-    const queries = QueryEngine.Instance.Queries ?? [];
-    if (cachedQueryLookup && cachedQueryLookup.Source === queries) {
+function getQueryLookup(provider?: { readonly Queries?: readonly QueryLookupEntry[] } & Parameters<typeof GraphEngine.Instance.IsSecondaryQueryProvider>[0]): QueryLookupCache {
+    // Opus R15-H7: Secondary database providers read strictly from provider.Queries, never primary QueryEngine.Instance.
+    const isSecondary = GraphEngine.Instance.IsSecondaryQueryProvider(provider);
+    const queries: readonly QueryLookupEntry[] = isSecondary
+        ? (provider?.Queries ?? [])
+        : (QueryEngine.Instance.Queries ?? []);
+    if (!isSecondary && cachedQueryLookup && cachedQueryLookup.Source === queries) {
         return cachedQueryLookup;
     }
-    const byNameAndCategory = new Map<string, MJQueryEntityExtended>();
-    const byName = new Map<string, MJQueryEntityExtended>();
-    const byId = new UUIDMap<MJQueryEntityExtended>();
+    const byNameAndCategory = new Map<string, QueryLookupEntry>();
+    const byName = new Map<string, QueryLookupEntry>();
+    const byId = new UUIDMap<QueryLookupEntry>();
     for (const q of queries) {
         if (q.ID) {
             byId.Set(q.ID, q);
@@ -121,11 +128,14 @@ function getQueryLookup(): QueryLookupCache {
             }
         }
     }
-    cachedQueryLookup = { Source: queries, ByNameAndCategory: byNameAndCategory, ByName: byName, ById: byId };
-    return cachedQueryLookup;
+    const result: QueryLookupCache = { Source: queries, ByNameAndCategory: byNameAndCategory, ByName: byName, ById: byId };
+    if (!isSecondary) {
+        cachedQueryLookup = result;
+    }
+    return result;
 }
 
-function findQueryBySpecRef(lookup: QueryLookupCache, name: string, categoryPath?: string): MJQueryEntityExtended | undefined {
+function findQueryBySpecRef(lookup: QueryLookupCache, name: string, categoryPath?: string): QueryLookupEntry | undefined {
     const targetLower = name.trim().toLowerCase();
     if (!targetLower) {
         return undefined;
@@ -214,7 +224,7 @@ export class ComponentMetadataEdgeProvider extends BaseGraphEdgeProvider<Compone
         const admittedCache = new UUIDMap<AdmittedComponent | null>();
 
         if (needReadsOut || needReadsIn) {
-            const queryLookup = getQueryLookup();
+            const queryLookup = getQueryLookup(ctx.Provider);
             const candidateIds = new UUIDSet();
             if (needReadsOut) {
                 for (const id of componentIds) {
@@ -265,18 +275,37 @@ export class ComponentMetadataEdgeProvider extends BaseGraphEdgeProvider<Compone
                     admittedCache,
                     ctx,
                 );
-                // Finding 238: memoize QueryCanonMemberAdapter admission per query ID for this hop and pass { Provider: ctx.Provider }.
+                // Finding 238 + Opus R15-H7: memoize QueryCanonMemberAdapter admission per query ID for
+                // this hop and evaluate secondary provider QueryInfo rows without touching primary QueryEngine.
+                const isSecondaryProvider = GraphEngine.Instance.IsSecondaryQueryProvider(ctx.Provider);
                 const queryAdmittedCache = new UUIDMap<boolean>();
-                const isQueryAdmitted = async (query: MJQueryEntityExtended): Promise<boolean> => {
+                const isQueryAdmitted = async (query: QueryLookupEntry): Promise<boolean> => {
                     if (queryAdmittedCache.Has(query.ID)) {
                         return queryAdmittedCache.Get(query.ID) === true;
                     }
-                    if (!query.UserCanRun(ctx.User).canRun) {
+                    const runCheck = query.UserCanRun(ctx.User) as boolean | { canRun: boolean };
+                    const canRun = typeof runCheck === 'boolean' ? runCheck : runCheck?.canRun === true;
+                    if (!canRun) {
                         queryAdmittedCache.Set(query.ID, false);
                         return false;
                     }
                     if (queryAdapter) {
-                        const qEval = await queryAdapter.Evaluate(query, { Provider: ctx.Provider });
+                        let queryRecord: CanonMemberRecord;
+                        let evalCtx: Parameters<BaseCanonMemberAdapter['Evaluate']>[1];
+                        if (isSecondaryProvider) {
+                            const secondaryInput = await GraphEngine.Instance.LoadSecondaryQueryEvaluationInput(
+                                query,
+                                ctx.Provider,
+                                ctx.User,
+                                queryAdapter.RequiredFields,
+                            );
+                            queryRecord = secondaryInput.Record;
+                            evalCtx = { Provider: ctx.Provider, QueryRows: secondaryInput.QueryRows };
+                        } else {
+                            queryRecord = query as CanonMemberRecord;
+                            evalCtx = { Provider: ctx.Provider };
+                        }
+                        const qEval = await queryAdapter.Evaluate(queryRecord, evalCtx);
                         CanonFingerprintRecording.Instance.RequestIfNeeded(qEval, QUERIES_ENTITY, query.ID, ctx.Provider);
                         const ok = IsCanonStateAdmitted(qEval.State, {
                             IncludeProposed: includeProposed,

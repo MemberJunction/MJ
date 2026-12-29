@@ -5,7 +5,8 @@
 
 import type { InboxEntityLinkModel } from '../types/inbox-models.js';
 import { NormalizeSafeChatHref } from './chat-html-sanitizer.js';
-import { CreateBtn, CreateEl } from './dom-helpers.js';
+import { CreateSemanticMentionTrigger } from './semantic-mention-trigger.js';
+import { ResolveInboxMentionRanges } from '../engines/semantic-mention-ranges.engine.js';
 
 const SKIP_ENTITY_OVERLAY_ANCESTORS: ReadonlySet<string> = new Set([
   'A',
@@ -15,7 +16,6 @@ const SKIP_ENTITY_OVERLAY_ANCESTORS: ReadonlySet<string> = new Set([
 ]);
 
 const BARE_URL_RE = /https?:\/\/[^\s<>()]+/gi;
-const WORD_CHAR_RE = /[A-Za-z0-9_]/;
 
 function hasDisallowedEntityAncestor(node: Node, root: HTMLElement): boolean {
   let curr: Node | null = node.parentNode;
@@ -32,34 +32,6 @@ function hasDisallowedEntityAncestor(node: Node, root: HTMLElement): boolean {
     curr = curr.parentNode;
   }
   return false;
-}
-
-/** Find a word-boundary-safe occurrence of `needle` inside `text` so `"Ann"` never matches `"Annual"`. */
-function findWordBoundaryMatchIndex(text: string, needle: string): number {
-  if (!needle) return -1;
-  const startsWithWord = WORD_CHAR_RE.test(needle[0]!);
-  const endsWithWord = WORD_CHAR_RE.test(needle[needle.length - 1]!);
-
-  const searchIn = (haystack: string, target: string): number => {
-    let from = 0;
-    while (from <= haystack.length - target.length) {
-      const idx = haystack.indexOf(target, from);
-      if (idx < 0) return -1;
-      const beforeChar = idx > 0 ? haystack[idx - 1]! : '';
-      const afterChar = idx + target.length < haystack.length ? haystack[idx + target.length]! : '';
-      const leftOk = !startsWithWord || !beforeChar || !WORD_CHAR_RE.test(beforeChar);
-      const rightOk = !endsWithWord || !afterChar || !WORD_CHAR_RE.test(afterChar);
-      if (leftOk && rightOk) {
-        return idx;
-      }
-      from = idx + 1;
-    }
-    return -1;
-  };
-
-  const exact = searchIn(text, needle);
-  if (exact >= 0) return exact;
-  return searchIn(text.toLowerCase(), needle.toLowerCase());
 }
 
 function appendLinkifiedTextSegment(doc: Document, target: DocumentFragment, segment: string): void {
@@ -110,79 +82,65 @@ export function OverlayInlineEntityLinksOnDom(
   container: HTMLElement,
   links: ReadonlyArray<InboxEntityLinkModel>,
   bindTrigger: (btn: HTMLButtonElement, link: InboxEntityLinkModel) => void,
+  canonicalBody?: string,
 ): void {
-  const activeLinks = links.filter(
-    (l) => l.State !== 'Dismissed' && l.State !== 'Retracted' && l.MatchedText.trim().length > 0,
-  );
-
-  // Collect eligible text nodes first so mutations never corrupt tree iteration.
-  const textNodes: Text[] = [];
-  const walker = doc.createTreeWalker(container, 4 /* NodeFilter.SHOW_TEXT */);
-  let current = walker.nextNode();
-  while (current) {
-    if (!hasDisallowedEntityAncestor(current, container)) {
-      textNodes.push(current as Text);
-    }
-    current = walker.nextNode();
+  // Count excluded runs too. Dropping them shifts all following offsets.
+  const canonical = canonicalBody?.replace(/\r\n/g, '\n');
+  const { Runs: runs, Text: text } = collectRuns(doc, container, canonical);
+  // Never slide an occurrence onto another copy of a phrase after stripping reply history.
+  const candidates = canonical && canonical.trimEnd() !== text.trimEnd()
+    ? links.filter(link => link.SourceOrigin !== 'SemanticSpan' && !link.IsAIMatched) : links;
+  const urls = Array.from(text.matchAll(BARE_URL_RE));
+  const hits = ResolveInboxMentionRanges(text, candidates, 0, (start, end) =>
+    !runs.some(run => run.Excluded && run.Start < end && run.End > start) &&
+    !urls.some(url => url.index! < end && url.index! + url[0].length > start));
+  for (const hit of hits.reverse()) {
+    const first = runs.find(run => run.End > hit.Start);
+    const last = runs.find(run => run.End >= hit.End);
+    if (!first || !last || first.Start > hit.Start || last.Start >= hit.End ||
+        first.Node.parentElement?.closest('p,li,div') !== last.Node.parentElement?.closest('p,li,div')) continue;
+    const range = doc.createRange();
+    range.setStart(first.Node, hit.Start - first.Start);
+    range.setEnd(last.Node, hit.End - last.Start);
+    // Only span harmless inline formatting. Never extract interactive or block elements.
+    if (Array.from(range.cloneContents().querySelectorAll('*')).some(el =>
+      !/^(B|STRONG|EM|I|U|S|SPAN|SMALL|MARK|SUB|SUP)$/.test(el.tagName) ||
+      el.classList.contains('mj-inbox-chat-mention'))) continue;
+    const button = CreateSemanticMentionTrigger(doc, '', hit.Link);
+    button.appendChild(range.extractContents());
+    range.insertNode(button);
+    bindTrigger(button, hit.Link);
   }
 
-  const matchedLinkIds = new Set<string>();
-
-  for (const textNode of textNodes) {
-    const text = textNode.nodeValue ?? '';
-    if (!text) continue;
-
-    const hits: Array<{ Start: number; End: number; Link: InboxEntityLinkModel }> = [];
-    for (const link of activeLinks) {
-      const idKey = link.ID.toLowerCase();
-      if (matchedLinkIds.has(idKey)) continue;
-      const needle = link.MatchedText;
-      const idx = findWordBoundaryMatchIndex(text, needle);
-      if (idx >= 0) {
-        hits.push({ Start: idx, End: idx + needle.length, Link: link });
-      }
-    }
-
-    hits.sort((a, b) => a.Start - b.Start || b.End - a.End);
-    const nonOverlapping: Array<{ Start: number; End: number; Link: InboxEntityLinkModel }> = [];
-    let cursor = 0;
-    for (const hit of hits) {
-      if (hit.Start < cursor || hit.End <= hit.Start) continue;
-      nonOverlapping.push(hit);
-      matchedLinkIds.add(hit.Link.ID.toLowerCase());
-      cursor = hit.End;
-    }
-
+  for (const run of collectRuns(doc, container).Runs) {
     BARE_URL_RE.lastIndex = 0;
-    const hasBareUrl = BARE_URL_RE.test(text);
-    if (nonOverlapping.length === 0 && !hasBareUrl) {
+    if (run.Excluded || !BARE_URL_RE.test(run.Node.data)) continue;
+    const fragment = doc.createDocumentFragment();
+    appendLinkifiedTextSegment(doc, fragment, run.Node.data);
+    run.Node.replaceWith(fragment);
+  }
+}
+
+function collectRuns(doc: Document, container: HTMLElement, canonical?: string) {
+  const walker = doc.createTreeWalker(container, 5 /* SHOW_ELEMENT | SHOW_TEXT */);
+  const runs: { Node: Text; Start: number; End: number; Excluded: boolean }[] = [];
+  let text = '';
+  let separated = true;
+  for (let node = walker.nextNode(); node; node = walker.nextNode()) {
+    if (node.nodeType === 1) {
+      if ((node as Element).matches('br,p,li,div,pre')) separated = true;
       continue;
     }
-
-    const replacement = doc.createDocumentFragment();
-    let pos = 0;
-    for (const hit of nonOverlapping) {
-      if (hit.Start > pos) {
-        appendLinkifiedTextSegment(doc, replacement, text.slice(pos, hit.Start));
-      }
-      const snippet = text.slice(hit.Start, hit.End);
-      const btn = CreateBtn(
-        doc,
-        'mj-inbox-inline-entity-btn',
-        snippet,
-        `inbox-inline-link-${hit.Link.ID}`,
-      );
-      const icon = CreateEl(doc, 'i', 'fa-solid fa-link');
-      icon.setAttribute('aria-hidden', 'true');
-      btn.prepend(icon);
-      bindTrigger(btn, hit.Link);
-      replacement.appendChild(btn);
-      pos = hit.End;
+    // The renderer turns line breaks into elements and trims paragraph edges.
+    // Only recover whitespace at those boundaries, never search ahead for words.
+    if (separated) {
+      const whitespace = canonical?.slice(text.length).match(/^\s*/u)?.[0];
+      text += whitespace ?? (text ? '\n' : '');
+      separated = false;
     }
-    if (pos < text.length) {
-      appendLinkifiedTextSegment(doc, replacement, text.slice(pos));
-    }
-
-    textNode.parentNode?.replaceChild(replacement, textNode);
+    const start = text.length;
+    text += node.nodeValue ?? '';
+    runs.push({ Node: node as Text, Start: start, End: text.length, Excluded: hasDisallowedEntityAncestor(node, container) });
   }
+  return { Runs: runs, Text: text };
 }

@@ -80,6 +80,11 @@ export interface ChatStreamRenderContext {
   OnQuoteMessage?: (message: InboxMessageModel, quoteSnippet: string) => void;
   OnCopyMessage: (message: InboxMessageModel, plainText: string) => void;
   OnOpenAttachModal?: (thread: InboxThreadModel) => void;
+  OnMessageContextMenu?: (
+    thread: InboxThreadModel,
+    message: InboxMessageModel,
+    event: MouseEvent,
+  ) => void;
 }
 
 /** Result returned by {@link RenderChatStreamList}. */
@@ -170,6 +175,17 @@ function buildChatRow(ctx: ChatStreamRenderContext, item: InboxChatStreamItemMod
   }
   if (message.IsDraft) {
     row.dataset['draft'] = 'true';
+  }
+  if (ctx.OnMessageContextMenu) {
+    ctx.Listeners.Add(row, 'contextmenu', (evt) => {
+      if (evt.target instanceof Element && evt.target.closest('a[href], input, textarea, [contenteditable="true"]')) {
+        return;
+      }
+      const selectedText = doc.getSelection?.()?.toString().trim() ?? '';
+      if (selectedText.length > 0) return;
+      evt.preventDefault();
+      ctx.OnMessageContextMenu?.(thread, message, evt as MouseEvent);
+    });
   }
 
   if (!item.IsSelf) {
@@ -342,9 +358,9 @@ function buildChatBubble(
         (l) =>
           l.State !== 'Dismissed' &&
           l.State !== 'Retracted' &&
-          (!l.MessageID || InboxIdsEqual(l.MessageID, message.ID)),
+          ((!l.MessageID && l.SourceOrigin !== 'SemanticSpan') || InboxIdsEqual(l.MessageID, message.ID)),
       );
-      OverlayInlineEntityLinksOnDom(doc, bodyEl, activeLinks, ctx.BindEntityTrigger);
+      OverlayInlineEntityLinksOnDom(doc, bodyEl, activeLinks, ctx.BindEntityTrigger, message.BodyPlainText ?? undefined);
     }
     if (hasStrippedMedia) {
       const placeholder = CreateEl(doc, 'span', 'mj-inbox-chat-media-placeholder');

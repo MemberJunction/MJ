@@ -986,6 +986,35 @@ describe('AIDecisionRunner', () => {
     expect(lastPromptRun?.Cost).toBe(0.002);
   });
 
+  it.each([true, false])('omits sensitive decision state and results from the run log (success=%s)', async success => {
+    const params = new AIDecisionParams();
+    params.prompt = makeDecisionPrompt();
+    params.Questions = defaultQuestions;
+    params.State = 'Sensitive message';
+    params.provider = fakeProvider;
+    params.OmitResultAndMessagesInRunLog = true;
+    if (!success) {
+      mockDriver.decideOverride = async () => {
+        const fail = new DecisionResult(false, new Date(), new Date());
+        fail.errorMessage = 'Sensitive error';
+        fail.errorInfo = { errorType: 'InvalidRequest', severity: 'Fatal', canFailover: false };
+        return fail;
+      };
+    }
+
+    const result = await runner.ExecuteDecision(params);
+    expect(result.success).toBe(success);
+    expect(lastPromptRun?.Messages).toBe('{}');
+    expect(lastPromptRun?.Result).toBe('{}');
+    if (success) {
+      expect(result.Answers.q_choice).toMatchObject({ Value: 'billing' });
+      expect(lastPromptRun?.TokensPrompt).toBe(120);
+    } else {
+      expect(result.errorMessage).toBe('Sensitive error');
+      expect(lastPromptRun?.ErrorMessage).toBe('[redacted]');
+    }
+  });
+
   // 9. Failover on retriable error
   it('9. fails over to secondary candidate when primary fails with retriable error', async () => {
     const prompt = makeDecisionPrompt({

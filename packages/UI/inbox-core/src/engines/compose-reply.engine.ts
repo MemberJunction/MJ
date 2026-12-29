@@ -3,6 +3,7 @@
  * People/Org recipient autocomplete, and AI Draft gating engine.
  */
 
+import { NormalizeOutboundInboxHtml } from './message-format.engine.js';
 import type {
   InboxAttachmentModel,
   InboxComposeMode,
@@ -473,6 +474,7 @@ export function CreateThreadReplyDraft(
   if ((mode === 'reply' || mode === 'replyAll') && !hasOnlyUnsentMessages) {
     const unique = new Map<string, InboxParticipantModel>();
     const add = (p: InboxParticipantModel, role: 'To' | 'CC') => {
+      if (p.IsSelf) return;
       const addr = (p.Address ?? '').trim();
       const key = addr.toLowerCase();
       if (!addr || selfAddresses.has(key) || unique.has(key)) return;
@@ -767,11 +769,20 @@ function normalizeSubmittedRecipients(
   }));
 }
 
+function normalizeSubmittedBodyHtml(bodyHtml: string | null | undefined): string | undefined {
+  if (!bodyHtml || !bodyHtml.trim()) {
+    return undefined;
+  }
+  const normalized = NormalizeOutboundInboxHtml(bodyHtml);
+  return normalized.trim() ? normalized : undefined;
+}
+
 /** Convert a validated new-message draft into a submission payload. */
 export function BuildComposeSubmission(
   draft: InboxComposerDraftState,
   validation: InboxComposerValidation,
 ): InboxComposeSubmission {
+  const normalizedBodyHtml = normalizeSubmittedBodyHtml(draft.BodyHTML);
   return {
     AccountID: draft.AccountID,
     To: normalizeSubmittedRecipients(draft.To, validation),
@@ -779,7 +790,7 @@ export function BuildComposeSubmission(
     BCC: normalizeSubmittedRecipients(draft.BCC, validation),
     Subject: draft.Subject.trim(),
     BodyPlainText: draft.BodyPlainText.trim(),
-    ...(draft.BodyHTML && draft.BodyHTML.trim() ? { BodyHTML: draft.BodyHTML } : {}),
+    ...(normalizedBodyHtml ? { BodyHTML: normalizedBodyHtml } : {}),
     Attachments: [...draft.Attachments],
     ...(validation.EffectiveAudienceHash ? { ExpectedAudienceHash: validation.EffectiveAudienceHash } : {}),
     ExternalAcknowledged: Boolean(draft.ExternalAcknowledged),
@@ -800,13 +811,14 @@ export function BuildReplySubmission(
     draft.IsChatReply && draft.Mode !== 'forward'
       ? []
       : normalizeSubmittedRecipients([...draft.To, ...draft.CC, ...draft.BCC], validation);
+  const normalizedBodyHtml = normalizeSubmittedBodyHtml(draft.BodyHTML);
   return {
     ThreadID: draft.ThreadID ?? '',
     MessageKind: messageKind,
     Recipients: recipients,
     Subject: draft.Subject.trim(),
     BodyPlainText: draft.BodyPlainText.trim(),
-    ...(draft.BodyHTML && draft.BodyHTML.trim() ? { BodyHTML: draft.BodyHTML } : {}),
+    ...(normalizedBodyHtml ? { BodyHTML: normalizedBodyHtml } : {}),
     ...(draft.Attachments.length > 0 ? { Attachments: [...draft.Attachments] } : {}),
     ...(validation.EffectiveAudienceHash ? { ExpectedAudienceHash: validation.EffectiveAudienceHash } : {}),
     ExternalAcknowledged: Boolean(draft.ExternalAcknowledged),
@@ -832,6 +844,7 @@ export function BuildSendDraftSubmission(
   const recipients = isChatDraftReply
     ? []
     : normalizeSubmittedRecipients([...draft.To, ...draft.CC, ...draft.BCC], validation);
+  const normalizedBodyHtml = normalizeSubmittedBodyHtml(draft.BodyHTML);
   return {
     MessageID: draft.SourceDraftMessageID ?? '',
     AccountID: draft.AccountID,
@@ -840,7 +853,7 @@ export function BuildSendDraftSubmission(
     Recipients: recipients,
     Subject: draft.Subject.trim(),
     BodyPlainText: draft.BodyPlainText.trim(),
-    ...(draft.BodyHTML && draft.BodyHTML.trim() ? { BodyHTML: draft.BodyHTML } : {}),
+    ...(normalizedBodyHtml ? { BodyHTML: normalizedBodyHtml } : {}),
     Attachments: [...draft.Attachments],
     ...(validation.EffectiveAudienceHash ? { ExpectedAudienceHash: validation.EffectiveAudienceHash } : {}),
     ExternalAcknowledged: Boolean(draft.ExternalAcknowledged),

@@ -1,0 +1,24 @@
+[
+  {
+    "fields": {
+      "Name": "Image Production",
+      "Description": "Collaborative frontier image generation and brand-governed editing studio specification with multi-variant galleries, iteration lineage, region-pinned reviews, and MJ: Artifact Renditions.",
+      "ParentID": "@lookup:MJ: Artifact Types.Name=Media?allowDefer",
+      "ContentType": "application/vnd.mj.image-production+json",
+      "ContentCategory": "Text",
+      "DriverClass": "MediaStudioViewerPlugin",
+      "ToolLibraryClass": "MediaToolLibrary",
+      "IsEnabled": true,
+      "Icon": "fa-solid fa-wand-magic-sparkles",
+      "Configuration": {
+        "Thumbnail": {
+          "Enabled": false,
+          "Mode": "Icon"
+        }
+      }
+    },
+    "primaryKey": {
+      "ID": "9C9A7647-DD70-401C-B323-A761DCEA99AF"
+    }
+  }
+]

@@ -495,7 +495,7 @@ async function runW6_2LearningAndD46(ctx: IntegrationCheckContext): Promise<void
 
     try {
         AssertEqual(DEFAULT_CANON_CONTEXT_CONFIG.GoverningPoliciesBeforeActionEnabled, false, 'W6_2: D46 ships OFF');
-        AssertEqual(DEFAULT_CANON_CONTEXT_CONFIG.DreamingEnabled, false, 'W6_2: Dreaming ships OFF');
+        AssertEqual(DEFAULT_CANON_CONTEXT_CONFIG.DreamingEnabled, true, 'W6_2: Dreaming ships smart-ON with $0 no-op guards and $1.00 cap');
         AssertEqual(DEFAULT_CANON_CONTEXT_CONFIG.HarnessRefinerEnabled, false, 'W6_2: Harness Refiner ships OFF');
         Assert(DEFAULT_CANON_CONTEXT_CONFIG.MaxHarnessRefinerCostUSD > 0, 'W6_2: MaxHarnessRefinerCostUSD default > 0');
 
@@ -768,13 +768,60 @@ async function runW6_2LearningAndD46(ctx: IntegrationCheckContext): Promise<void
         }
         Assert(dreamD33Threw, 'W6_2: Dreaming must refuse when FalsifierModelID === ProposerModelID (D33)');
 
+        // Seed a real document chunk so explicit dreaming samples satisfy D61 pre-synthesis corroboration
+        const w62CsId = await CreateWave5ContentSource(
+            ctx,
+            lookups,
+            `w6_2_${suffix}`,
+            { Enabled: true, GraphID: visibleGraph.ID, SourceTrustTier: 'Verified Active' },
+            tracker,
+        );
+        const w62Ci = await ctx.Provider.GetEntityObject<MJContentItemEntity>('MJ: Content Items', ctx.User);
+        w62Ci.NewRecord();
+        w62Ci.ContentSourceID = w62CsId;
+        w62Ci.ContentTypeID = lookups.Wave3Seeds.ContentTypeID;
+        w62Ci.ContentFileTypeID = lookups.Wave3Seeds.ContentFileTypeID;
+        w62Ci.ContentSourceTypeID = lookups.Wave3Seeds.ContentSourceTypeID;
+        w62Ci.Name = `W6_2 Dreaming Source ${suffix}`;
+        w62Ci.Text = 'Verified document evidence backing W6_2 dreaming cost-cap test samples.';
+        w62Ci.Checksum = `w6-2-checksum-${suffix}`;
+        w62Ci.URL = `https://example.invalid/w6-2-item/${suffix}`;
+        Assert(await w62Ci.Save(), `W6_2: failed saving ContentItem: ${w62Ci.LatestResult?.CompleteMessage}`);
+        const w62CiId = w62Ci.ID;
+        tracker.Cleanups.push(async () => {
+            await ExecDialectSQL(
+                ctx,
+                `DELETE FROM ${QuoteTable(ctx, 'ContentItem')} WHERE ${QuoteIdent(ctx, 'ID')} = '${EscapeSQLString(w62CiId)}'`,
+            );
+        });
+        const w62Chunk = await ctx.Provider.GetEntityObject<MJContentItemChunkEntity>('MJ: Content Item Chunks', ctx.User);
+        w62Chunk.NewRecord();
+        w62Chunk.ContentItemID = w62Ci.ID;
+        w62Chunk.Sequence = 1;
+        w62Chunk.Text = 'Verified document evidence backing W6_2 dreaming cost-cap test samples.';
+        Assert(await w62Chunk.Save(), `W6_2: failed saving ContentItemChunk: ${w62Chunk.LatestResult?.CompleteMessage}`);
+        const w62ChunkId = w62Chunk.ID;
+        tracker.Cleanups.push(async () => {
+            await ExecDialectSQL(
+                ctx,
+                `DELETE FROM ${QuoteTable(ctx, 'ContentItemChunk')} WHERE ${QuoteIdent(ctx, 'ID')} = '${EscapeSQLString(w62ChunkId)}'`,
+            );
+        });
+        const w62DocSource = {
+            Kind: 'Record' as const,
+            EntityID: lookups.ChunksEntityID,
+            RecordID: w62ChunkId,
+            Role: 'Other' as const,
+            TrustTier: 'Verified Active' as const,
+        };
+
         const dreamRes = await dreaming.RunCycle(
             {
                 AgentID: agentId!,
                 Samples: [
-                    { SamplerStrategy: 'Distant Note Pair', Key: `w6-s1-${suffix}`, Summary: 'Sample 1', Sources: [] },
-                    { SamplerStrategy: 'Distant Note Pair', Key: `w6-s2-${suffix}`, Summary: 'Sample 2', Sources: [] },
-                    { SamplerStrategy: 'Distant Note Pair', Key: `w6-s3-${suffix}`, Summary: 'Sample 3', Sources: [] },
+                    { SamplerStrategy: 'Distant Note Pair', Key: `w6-s1-${suffix}`, Summary: 'Sample 1', Sources: [w62DocSource] },
+                    { SamplerStrategy: 'Distant Note Pair', Key: `w6-s2-${suffix}`, Summary: 'Sample 2', Sources: [w62DocSource] },
+                    { SamplerStrategy: 'Distant Note Pair', Key: `w6-s3-${suffix}`, Summary: 'Sample 3', Sources: [w62DocSource] },
                 ],
                 ProposerModelID,
                 FalsifierModelID: JudgeModelID,

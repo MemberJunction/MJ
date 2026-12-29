@@ -17,3 +17,6 @@ export * from './generated-asset-disclosure.js';
 
 export * from './audio-mix.js';
 export * from './narration-cues.js';
+export * from './slotted-beat-module.js';
+export * from './scene-templates.js';
+export * from './media-project-compat.js';

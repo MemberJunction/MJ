@@ -19,6 +19,12 @@ import {
   NormalizeRecipientClassification,
   type InboxComposerDraftState,
 } from '../engines/compose-reply.engine.js';
+import {
+  ComputeSnoozePresetIso,
+  NormalizeTrustedImageSenders,
+  type InboxSnoozePreset,
+} from '../engines/email-html.engine.js';
+import { ExtractVisibleTextFromHtml } from '../engines/email-quote.engine.js';
 import { ResolveInboxKeyboardCommand } from '../engines/keyboard-shortcuts.engine.js';
 import {
   ComputeViewCounts,
@@ -57,6 +63,10 @@ import {
   RecordOpenRequestedEventArgs,
 } from '../events/inbox-events.js';
 import {
+  DEFAULT_INBOX_AUTO_MARK_READ_DELAY_SECONDS,
+  DEFAULT_INBOX_PREVIEW_PANE_WIDTH_PX,
+  DEFAULT_INBOX_SYNC_LOOKBACK_DAYS,
+  MAX_INBOX_PREVIEW_PANE_WIDTH_PX,
   type InboxAccountModel,
   type InboxApplyTriagePlanRequest,
   type InboxApplyTriagePlanResult,
@@ -99,6 +109,8 @@ import {
   type InboxPromotionTargetModel,
   type InboxRecipientCandidate,
   type InboxReplySubmission,
+  type InboxRespondToMeetingInviteRequest,
+  type InboxRespondToMeetingInviteResult,
   type InboxRollbackTriagePlanResult,
   type InboxRuleModel,
   type InboxRuleSaveResult,
@@ -112,6 +124,7 @@ import {
   type InboxSlotContributionModel,
   type InboxSyncAccountResult,
   type InboxThreadActionKind,
+  type InboxThreadActionOptions,
   type InboxThreadModel,
   type InboxToastModel,
   type InboxToggleReactionRequest,
@@ -124,10 +137,17 @@ import {
   type InboxWorkspaceLayoutPrefs,
 } from '../types/inbox-models.js';
 import { MJInboxAttachModalController } from './attach-modal.controller.js';
-import { MJInboxAttachmentPreviewModalController } from './attachment-preview-modal.controller.js';
+import { CanPreviewInboxDocument } from '../engines/attachment-preview.engine.js';
+import { CollectInboxRecordLinks } from '../engines/connected-records.engine.js';
+import { ApplyInboxMentionFeedback } from '../engines/semantic-mention-feedback.engine.js';
+import { MJInboxAttachmentPreviewModalController, type InboxAttachmentPreviewItem } from './attachment-preview-modal.controller.js';
 import { MJInboxChannelRegistryController } from './channel-registry.controller.js';
 import { MJInboxComposeModalController } from './compose-modal.controller.js';
 import { MJInboxComposerController } from './composer.controller.js';
+import {
+  MJInboxContextMenuController,
+  type InboxContextMenuItem,
+} from './context-menu.controller.js';
 import {
   ClearEl,
   CreateBtn,
@@ -141,6 +161,16 @@ import {
   ResolveVendorIconKind,
 } from './dom-helpers.js';
 import { InboxPaneSplitters } from './pane-splitter.js';
+import type {
+  RelatedContextConfirmRequest,
+  RelatedContextConfirmResult,
+  RelatedContextDismissRequest,
+  RelatedContextDismissResult,
+} from '@memberjunction/record-preview-core';
+import {
+  InboxRelatedContextBridge,
+  type InboxRelatedContextLoadResult,
+} from './inbox-related-context.bridge.js';
 import { MJInboxRulesController } from './rules.controller.js';
 import { MJInboxUserViewsModalController } from './views-advanced-modal.controller.js';
 import { MJInboxThreadDetailController } from './thread-detail.controller.js';
@@ -158,13 +188,23 @@ const DEFAULT_OUTBOX_SETTLEMENT_RETRY_DELAY_MS = 2_000; // matches InboxOutboxDi
 /** Max unread threads triaged in a single 1-click "AI Triage Unread" batch. */
 const MAX_BATCH_TRIAGE_UNREAD = 10; // bounds interactive LLM latency and cost per explicit user click
 
+/** Fallback multiplier converting `AutoMarkReadDelaySeconds` to milliseconds. */
+const MS_PER_SECOND = 1000; // unit conversion from seconds to milliseconds
+
+/** Expanded width (px) used when the user clicks Expand in the side-by-side Document Preview Pane. */
+const EXPANDED_PREVIEW_PANE_WIDTH_PX = 680; // comfortable wide reading split for PDFs and Word documents
+
 /** Host callbacks accepted by {@link MJInboxWorkspaceController}. */
 export interface InboxWorkspaceControllerCallbacks {
   OnBeforeThreadSelect?: (args: BeforeThreadSelectEventArgs) => void;
   OnAfterThreadSelect?: (args: AfterThreadSelectEventArgs) => void;
   OnBeforeThreadAction?: (args: BeforeThreadActionEventArgs) => void;
   OnAfterThreadAction?: (args: AfterThreadActionEventArgs) => void;
-  OnThreadAction?: (threadID: string, action: InboxThreadActionKind) => Promise<boolean> | boolean;
+  OnThreadAction?: (
+    threadID: string,
+    action: InboxThreadActionKind,
+    options?: InboxThreadActionOptions,
+  ) => Promise<boolean> | boolean;
   OnBeforeSendMessage?: (args: BeforeSendMessageEventArgs) => void;
   OnAfterSendMessage?: (args: AfterSendMessageEventArgs) => void;
   OnSendMessage?: (payload: InboxComposeSubmission) => Promise<InboxSendResultModel>;
@@ -197,6 +237,7 @@ export interface InboxWorkspaceControllerCallbacks {
   OnAttachToRecord?: (submission: InboxAttachSubmission) => Promise<{ Success: boolean; ErrorMessage?: string }>;
   OnSearchPromotionTargets?: (query: string) => Promise<InboxPromotionTargetModel[]>;
   OnSearchRecipients?: (query: string) => Promise<InboxRecipientCandidate[]>;
+  OnOpenSemanticDocumentPreview?: (link: InboxEntityLinkModel, hovercard?: InboxHovercardModel | null) => Promise<boolean> | boolean;
   OnResolveHovercard?: (link: InboxEntityLinkModel) => Promise<InboxHovercardModel>;
   OnSaveRecordPreview?: (request: InboxRecordPreviewSaveRequest) => Promise<InboxRecordPreviewSaveResult>;
   OnBeforeLinkFeedback?: (args: BeforeLinkFeedbackEventArgs) => void;
@@ -215,7 +256,14 @@ export interface InboxWorkspaceControllerCallbacks {
   OnSyncAccount?: (accountID: string) => Promise<InboxSyncAccountResult | void> | void;
   /** Optional batched sync handler invoked when clicking "Sync all active accounts" (refreshes workspace once). */
   OnSyncAllAccounts?: () => Promise<void> | void;
+  /** On-demand older history backfill bounded by the account's clamped `SyncLookbackDays` & org `Inbox.MaxSyncLookbackDays`. */
+  OnLoadOlderHistory?: (accountID?: string) => Promise<InboxSyncAccountResult | void> | void;
   OnGetAttachmentContent?: (
+    messageID: string,
+    attachmentID: string,
+  ) => Promise<InboxAttachmentContentResult>;
+  /** Optional lightweight attachment thumbnail fetcher (`Inbox.GetAttachmentContent` with `Variant: 'thumbnail'`). */
+  OnGetAttachmentThumbnail?: (
     messageID: string,
     attachmentID: string,
   ) => Promise<InboxAttachmentContentResult>;
@@ -246,6 +294,9 @@ export interface InboxWorkspaceControllerCallbacks {
   OnRollbackTriagePlan?: (revisionID?: string | null) => Promise<InboxRollbackTriagePlanResult>;
   OnSetThreadTags?: (request: InboxSetThreadTagsRequest) => Promise<InboxSetThreadTagsResult>;
   OnToggleMessageReaction?: (request: InboxToggleReactionRequest) => Promise<InboxToggleReactionResult>;
+  OnRespondToMeetingInvite?: (
+    request: InboxRespondToMeetingInviteRequest,
+  ) => Promise<InboxRespondToMeetingInviteResult>;
   OnResolveParticipantAvatar?: (accountID: string, userIdentifier: string) => Promise<string | null>;
   OnSaveTriageSteering?: (steering: string) => Promise<boolean> | boolean;
   OnLayoutChange?: (prefs: InboxWorkspaceLayoutPrefs) => void;
@@ -257,6 +308,21 @@ export interface InboxWorkspaceControllerCallbacks {
     plugin: InboxChannelTypeModel,
   ) => Promise<{ Success: boolean; Plugin?: InboxChannelTypeModel; ErrorMessage?: string } | void> | void;
   OnRecordOpenRequested?: (args: RecordOpenRequestedEventArgs) => void;
+  /** Load Decision-Model Related Context items (`Graph.GetRelatedContext`) for the active thread. */
+  OnLoadRelatedContext?: (
+    threadID: string,
+    options?: { BypassCache?: boolean },
+  ) => Promise<InboxRelatedContextLoadResult>;
+  /** Confirm a Related Context item (`Graph.ConfirmRelatedContext`) and lock its edge type/weight. */
+  OnConfirmRelatedContext?: (
+    threadID: string,
+    request: RelatedContextConfirmRequest,
+  ) => Promise<RelatedContextConfirmResult>;
+  /** Dismiss a Related Context suggestion (`Graph.DismissRelatedContext`) so it stays suppressed. */
+  OnDismissRelatedContext?: (
+    threadID: string,
+    request: RelatedContextDismissRequest,
+  ) => Promise<RelatedContextDismissResult>;
   OnOpenConnectedAccountsRequested?: (args: OpenConnectedAccountsRequestedEventArgs) => void;
   /** Confirm a candidate in the inline sender disambiguation picker ("Which Maya Chen?"). */
   OnConfirmSenderCandidate?: (
@@ -281,6 +347,8 @@ export interface InboxWorkspaceControllerOptions {
   LayoutPrefs?: Partial<InboxWorkspaceLayoutPrefs> | null;
   /** Optional retry interval (ms) between post-undo outbox settlement checks (defaults to 2000ms). */
   OutboxSettlementRetryDelayMs?: number;
+  /** Optional settle delay (ms) before `'on-open'` auto-mark-read fires (defaults to 0ms for immediate MarkRead on explicit open). */
+  AutoMarkReadDelayMs?: number;
 }
 
 const SLIM_FLYOUT_CLOSE_DELAY_MS = 250; // 250ms hover-close grace so pointer traversal from slim-rail icon to flyout popover does not dismiss it
@@ -293,6 +361,7 @@ export class MJInboxWorkspaceController {
   private currentUserAddress: string | null;
   private enableGlobalShortcuts: boolean;
   private readonly outboxSettlementRetryDelayMs: number;
+  private explicitAutoMarkReadDelayMsOverride: number | null;
   private isDestroyed = false;
   private streamState: InboxStreamFilterState;
   private pendingSelectedThreadID: string | null = null;
@@ -303,8 +372,12 @@ export class MJInboxWorkspaceController {
   private isBatchTriagingUnread = false;
   private batchTriageProgressLabel: string | null = null;
   private isSyncingAccounts = false;
+  private isLoadingOlderHistory = false;
   private isComposerExpanded = false;
   private composerCustomHeightPx: number | null = null;
+  private isAttachmentPreviewExpandedWidth = false;
+  private previewPaneSavedWidthPx: number | null = null;
+  private inspectorWasOpenBeforePreview = false;
   private lastTopbarFingerprint: string | null = null;
   private lastLeftRailFingerprint: string | null = null;
   private lastCollapsedListStripFingerprint: string | null = null;
@@ -331,12 +404,19 @@ export class MJInboxWorkspaceController {
   private readonly globalListeners = new InboxDomListenerBag();
   private readonly toastTimers = new Map<string, ReturnType<typeof setTimeout>>();
   private slimFlyoutCloseTimer: ReturnType<typeof setTimeout> | null = null;
+  private autoMarkReadTimer: ReturnType<typeof setTimeout> | null = null;
+  private autoMarkReadPendingThreadId: string | null = null;
+  private readonly manuallyMarkedUnreadThreadIds = new Set<string>();
+  private readonly autoMarkReadInFlight = new Map<string, Promise<void>>();
   private readonly outboxSettlementTimers = new Map<string, ReturnType<typeof setTimeout>>();
   private readonly pendingOutboxSettlements = new Map<
     string,
     { Ticket: InboxOutboxTicketModel; Attempts: number }
   >();
   private readonly notifiedOutboxFailureIds = new Set<string>();
+  private readonly readActionSeqByThread = new Map<string, number>();
+  /** Keeps a thread that was just auto-marked read pinned in the UnreadOnly stream until the user navigates away. */
+  private pinnedReadThreadIDInUnreadView: string | null = null;
   private readonly cancellingOutboxIds = new Set<string>();
   private revocationEpoch = 0;
   private readonly pendingUndoDraftsByMessageId = new Map<string, InboxComposerDraftState>();
@@ -353,6 +433,7 @@ export class MJInboxWorkspaceController {
   private attachmentPreviewModalCtrl: MJInboxAttachmentPreviewModalController | null = null;
   private rulesCtrl: MJInboxRulesController | null = null;
   private viewsModalCtrl: MJInboxUserViewsModalController | null = null;
+  private contextMenuCtrl: MJInboxContextMenuController | null = null;
 
   // Persistent DOM region references
   private rootEl: HTMLElement | null = null;
@@ -368,10 +449,14 @@ export class MJInboxWorkspaceController {
   private listSplitterEl: HTMLElement | null = null;
   private readerPaneEl: HTMLElement | null = null;
   private composerDockEl: HTMLElement | null = null;
+  private previewSplitterEl: HTMLElement | null = null;
+  private previewPaneHostEl: HTMLElement | null = null;
   private inspectorSplitterEl: HTMLElement | null = null;
   private inspectorPaneEl: HTMLElement | null = null;
   private inlineThreadSlotEl: HTMLElement | null = null;
   private rightRailSlotEl: HTMLElement | null = null;
+  private relatedContextSlotEl: HTMLElement | null = null;
+  private relatedContextBridge: InboxRelatedContextBridge | null = null;
   private toastRegionEl: HTMLElement | null = null;
 
   constructor(options: InboxWorkspaceControllerOptions) {
@@ -385,6 +470,11 @@ export class MJInboxWorkspaceController {
       options.OutboxSettlementRetryDelayMs >= 0
         ? options.OutboxSettlementRetryDelayMs
         : DEFAULT_OUTBOX_SETTLEMENT_RETRY_DELAY_MS;
+    this.explicitAutoMarkReadDelayMsOverride =
+      typeof options.AutoMarkReadDelayMs === 'number' &&
+      options.AutoMarkReadDelayMs >= 0
+        ? options.AutoMarkReadDelayMs
+        : null;
     this.streamState = CreateInitialStreamState({
       Density: this.layoutPrefs.Density,
       ActiveView: options.Data.InitialView ?? 'inbox',
@@ -455,6 +545,9 @@ export class MJInboxWorkspaceController {
           ChannelTypeID: channelMatches ? this.streamState.ChannelTypeID : null,
           SelectedThreadID: pending.ID,
         };
+        if ((this.layoutPrefs.AutoMarkReadMode ?? 'on-open') === 'on-open' && !pending.IsRead) {
+          this.scheduleAutoMarkReadOnOpen(pending.ID);
+        }
       }
     } else {
       this.ensureValidSelection();
@@ -467,6 +560,16 @@ export class MJInboxWorkspaceController {
 
   public UpdateCallbacks(nextCallbacks: InboxWorkspaceControllerCallbacks): void {
     this.callbacks = nextCallbacks;
+    this.relatedContextBridge?.UpdateCallbacks({
+      OnLoadRelatedContext: this.callbacks.OnLoadRelatedContext,
+      OnSubmitMentionFeedback: this.callbacks.OnSubmitLinkFeedback
+        ? (linkID, feedback) => this.threadDetailCtrl?.SubmitLinkFeedback(linkID, feedback) ?? Promise.resolve(false)
+        : undefined,
+      OnConfirmRelatedContext: this.callbacks.OnConfirmRelatedContext,
+      OnDismissRelatedContext: this.callbacks.OnDismissRelatedContext,
+      OnResolveHovercard: this.callbacks.OnResolveHovercard,
+      OnRecordOpenRequested: this.callbacks.OnRecordOpenRequested,
+    });
     this.syncView(false);
   }
 
@@ -489,13 +592,30 @@ export class MJInboxWorkspaceController {
     if (
       next.ThreadViewMode !== previous.ThreadViewMode ||
       next.InspectorCollapsed !== previous.InspectorCollapsed ||
-      next.HtmlEmailCanvasMode !== previous.HtmlEmailCanvasMode
+      next.HtmlEmailCanvasMode !== previous.HtmlEmailCanvasMode ||
+      !areStringListsEqual(next.TrustedImageSenders, previous.TrustedImageSenders)
     ) {
       this.threadDetailCtrl?.Update({
         ThreadViewMode: next.ThreadViewMode,
         InspectorCollapsed: next.InspectorCollapsed,
         HtmlEmailCanvasMode: next.HtmlEmailCanvasMode ?? 'match-theme',
+        TrustedImageSenders: next.TrustedImageSenders ?? [],
       });
+    }
+    if (
+      next.AutoMarkReadMode !== previous.AutoMarkReadMode ||
+      next.AutoMarkReadDelaySeconds !== previous.AutoMarkReadDelaySeconds
+    ) {
+      if (next.AutoMarkReadDelaySeconds !== previous.AutoMarkReadDelaySeconds) {
+        this.explicitAutoMarkReadDelayMsOverride = null;
+      }
+      if (next.AutoMarkReadMode !== 'on-open') {
+        this.clearAutoMarkReadTimer();
+      } else if (this.streamState.SelectedThreadID && this.autoMarkReadPendingThreadId) {
+        this.scheduleAutoMarkReadOnOpen(this.streamState.SelectedThreadID);
+      } else if (next.AutoMarkReadMode !== previous.AutoMarkReadMode && this.streamState.SelectedThreadID) {
+        this.scheduleAutoMarkReadOnOpen(this.streamState.SelectedThreadID);
+      }
     }
     if (
       next.RequireExternalConfirmation !== previous.RequireExternalConfirmation ||
@@ -613,18 +733,36 @@ export class MJInboxWorkspaceController {
   /** Invalidate cached right-rail record previews (e.g. on refresh or `SpaceGrantRevoked`). */
   public InvalidatePreviewCache(recordKey?: string): void {
     this.revocationEpoch++;
+    if (this.semanticPreviewOpen) this.CloseAttachmentPreview();
     this.threadDetailCtrl?.InvalidatePreviewCache(recordKey);
+    this.relatedContextBridge?.Invalidate(recordKey);
+  }
+
+  private semanticPreviewOpen = false;
+
+  /** Hosts must reauthorize the target before supplying preview bytes. */
+  public OpenDocumentInPreviewPane(item: InboxAttachmentPreviewItem): boolean {
+    if (!this.attachmentPreviewModalCtrl || this.isDestroyed || !item.ContentBase64) return false;
+    if (!CanPreviewInboxDocument(item.FileName, item.ContentType, item.SizeBytes)) return false;
+    this.semanticPreviewOpen = true;
+    this.attachmentPreviewModalCtrl.OpenPreview(item);
+    return true;
   }
 
   public OpenAttachmentPreview(
     message: Pick<InboxMessageModel, 'ID'>,
     attachment: InboxAttachmentModel,
   ): void {
+    this.semanticPreviewOpen = false;
     this.attachmentPreviewModalCtrl?.OpenAttachment(
       message,
       attachment,
       this.callbacks.OnGetAttachmentContent,
     );
+    this.applyLayoutStyles();
+    this.threadDetailCtrl?.Update({
+      ActivePreviewAttachmentKey: this.attachmentPreviewModalCtrl?.GetActiveAttachmentKey() ?? null,
+    });
   }
 
   public CloseAttachmentPreview(): void {
@@ -655,12 +793,17 @@ export class MJInboxWorkspaceController {
     }
     this.toastTimers.clear();
     this.clearSlimFlyoutCloseTimer();
+    this.clearAutoMarkReadTimer();
+    this.manuallyMarkedUnreadThreadIds.clear();
+    this.autoMarkReadInFlight.clear();
     for (const timer of this.outboxSettlementTimers.values()) {
       clearTimeout(timer);
     }
     this.outboxSettlementTimers.clear();
     this.pendingOutboxSettlements.clear();
     this.notifiedOutboxFailureIds.clear();
+    this.readActionSeqByThread.clear();
+    this.pinnedReadThreadIDInUnreadView = null;
     this.cancellingOutboxIds.clear();
     this.pendingUndoDraftsByMessageId.clear();
     this.restoredUndoneMessageIds.clear();
@@ -707,6 +850,8 @@ export class MJInboxWorkspaceController {
     this.attachmentPreviewModalCtrl?.Destroy();
     this.rulesCtrl?.Destroy();
     this.viewsModalCtrl?.Destroy();
+    this.contextMenuCtrl?.Destroy();
+    this.relatedContextBridge?.Destroy();
     this.threadListCtrl = null;
     this.threadDetailCtrl = null;
     this.composerCtrl = null;
@@ -716,6 +861,9 @@ export class MJInboxWorkspaceController {
     this.attachmentPreviewModalCtrl = null;
     this.rulesCtrl = null;
     this.viewsModalCtrl = null;
+    this.contextMenuCtrl = null;
+    this.relatedContextBridge = null;
+    this.relatedContextSlotEl = null;
   }
 
   /**
@@ -752,8 +900,45 @@ export class MJInboxWorkspaceController {
     return this.data.Threads.filter((t) => !inactiveAccountIds.has(t.AccountID.toLowerCase()));
   }
 
+  /**
+   * Select visible threads for the active stream while keeping a thread that was just
+   * auto-marked read on click/keyboard-open pinned in the `UnreadOnly` list until the user
+   * navigates away, so clicking an unread item never yanks it out from under the reader.
+   */
+  private selectVisibleThreadsForStream(activeAccountThreads: ReadonlyArray<InboxThreadModel>): InboxThreadModel[] {
+    const visible = SelectVisibleThreads(activeAccountThreads, this.streamState);
+    if (!this.streamState.UnreadOnly || !this.pinnedReadThreadIDInUnreadView) {
+      return visible;
+    }
+    const pinnedId = this.pinnedReadThreadIDInUnreadView;
+    if (visible.some((t) => InboxIdsEqual(t.ID, pinnedId))) {
+      return visible;
+    }
+    const withoutUnread = SelectVisibleThreads(activeAccountThreads, {
+      ...this.streamState,
+      UnreadOnly: false,
+    });
+    const pinnedThread = withoutUnread.find((t) => InboxIdsEqual(t.ID, pinnedId));
+    if (!pinnedThread) {
+      this.pinnedReadThreadIDInUnreadView = null;
+      return visible;
+    }
+    const pinnedIdx = withoutUnread.findIndex((t) => InboxIdsEqual(t.ID, pinnedId));
+    const merged = [...visible];
+    // Re-insert in its natural stream position so the row never jumps.
+    const insertAt = merged.findIndex(
+      (t) => withoutUnread.findIndex((w) => InboxIdsEqual(w.ID, t.ID)) > pinnedIdx,
+    );
+    if (insertAt === -1) {
+      merged.push(pinnedThread);
+    } else {
+      merged.splice(insertAt, 0, pinnedThread);
+    }
+    return merged;
+  }
+
   private ensureValidSelection(): void {
-    const visible = SelectVisibleThreads(this.getActiveAccountThreads(), this.streamState);
+    const visible = this.selectVisibleThreadsForStream(this.getActiveAccountThreads());
     if (visible.length === 0) {
       this.streamState = { ...this.streamState, SelectedThreadID: null };
       return;
@@ -870,6 +1055,23 @@ export class MJInboxWorkspaceController {
     this.inspectorPaneEl = inspector;
     const records = CreateEl(doc, 'div');
     inspector.appendChild(records);
+    const relatedContextSlot = CreateEl(doc, 'div', 'mj-inbox-related-context-slot');
+    relatedContextSlot.dataset['testid'] = 'inbox-related-context-slot';
+    relatedContextSlot.hidden = true;
+    inspector.appendChild(relatedContextSlot);
+    this.relatedContextSlotEl = relatedContextSlot;
+    this.relatedContextBridge?.Destroy();
+    this.relatedContextBridge = new InboxRelatedContextBridge();
+    this.relatedContextBridge.Mount(relatedContextSlot, {
+      OnLoadRelatedContext: this.callbacks.OnLoadRelatedContext,
+      OnSubmitMentionFeedback: this.callbacks.OnSubmitLinkFeedback
+        ? (linkID, feedback) => this.threadDetailCtrl?.SubmitLinkFeedback(linkID, feedback) ?? Promise.resolve(false)
+        : undefined,
+      OnConfirmRelatedContext: this.callbacks.OnConfirmRelatedContext,
+      OnDismissRelatedContext: this.callbacks.OnDismissRelatedContext,
+      OnResolveHovercard: this.callbacks.OnResolveHovercard,
+      OnRecordOpenRequested: this.callbacks.OnRecordOpenRequested,
+    });
     const detailHost = CreateEl(doc, 'div');
     this.threadDetailCtrl = new MJInboxThreadDetailController({
       InspectorHost: records,
@@ -904,8 +1106,24 @@ export class MJInboxWorkspaceController {
 
     readerScroll.appendChild(readerInner);
     readerPane.append(readerScroll, composerHost);
+
+    // Slide-in side-by-side Document Preview Pane (sits right beside the active thread!)
+    this.previewSplitterEl = this.splitters.Create(doc, 'preview');
+    this.previewSplitterEl.style.display = 'none';
+    const previewHost = CreateEl(doc, 'div', 'mj-inbox-att-preview-host');
+    previewHost.hidden = true;
+    this.previewPaneHostEl = previewHost;
+    this.attachmentPreviewModalCtrl = new MJInboxAttachmentPreviewModalController({
+      IsOpen: false,
+      Presentation: 'pane',
+      IsExpandedWidth: this.isAttachmentPreviewExpandedWidth,
+      OnToggleExpandedWidth: () => this.toggleAttachmentPreviewWidth(),
+      OnOpenChange: (isOpen) => this.handleAttachmentPreviewOpenChange(isOpen),
+    });
+    this.attachmentPreviewModalCtrl.Mount(previewHost);
+
     this.inspectorSplitterEl = this.splitters.Create(doc, 'inspector');
-    workspace.append(readerPane, this.inspectorSplitterEl, inspector);
+    workspace.append(readerPane, this.previewSplitterEl, previewHost, this.inspectorSplitterEl, inspector);
 
     // Agent UI Slot #3: RightRailSlot (STRICTLY 0px / empty when 0 contributions!)
     this.rightRailSlotEl = CreateEl(doc, 'aside', 'mj-inbox-slot-right');
@@ -957,13 +1175,6 @@ export class MJInboxWorkspaceController {
     this.attachModalCtrl.Mount(attachHost);
     root.appendChild(attachHost);
 
-    const attachmentPreviewHost = CreateEl(doc, 'div');
-    this.attachmentPreviewModalCtrl = new MJInboxAttachmentPreviewModalController({
-      IsOpen: false,
-    });
-    this.attachmentPreviewModalCtrl.Mount(attachmentPreviewHost);
-    root.appendChild(attachmentPreviewHost);
-
     const rulesHost = CreateEl(doc, 'div');
     this.rulesCtrl = new MJInboxRulesController({
       IsOpen: false,
@@ -981,12 +1192,19 @@ export class MJInboxWorkspaceController {
     root.appendChild(viewsModalHost);
     this.viewsModalCtrl = new MJInboxUserViewsModalController({
       Views: this.data.UserViews ?? [],
+      ActiveViewID: this.streamState.ActiveUserViewID ?? null,
+      Categories: this.data.Categories ?? [],
       OnSaveUserView: (req) => this.handleSaveUserView(req),
       OnDeleteUserView: (id) => this.handleDeleteUserView(id),
       OnSelectUserView: (view) => this.selectUserView(view),
     });
     this.viewsModalCtrl.Mount(viewsModalHost);
     root.appendChild(rulesHost);
+
+    const contextMenuHost = CreateEl(doc, 'div');
+    this.contextMenuCtrl = new MJInboxContextMenuController();
+    this.contextMenuCtrl.Mount(contextMenuHost);
+    root.appendChild(contextMenuHost);
   }
 
   private syncView(notifyHostIfChanged: boolean): void {
@@ -1029,7 +1247,7 @@ export class MJInboxWorkspaceController {
     this.applyLayoutStyles();
 
     const activeAccountThreads = this.getActiveAccountThreads();
-    const visibleThreads = SelectVisibleThreads(activeAccountThreads, this.streamState);
+    const visibleThreads = this.selectVisibleThreadsForStream(activeAccountThreads);
     const activeChannel = this.streamState.ChannelTypeID
       ? this.data.ChannelTypes.find((c) => InboxIdsEqual(c.ID, this.streamState.ChannelTypeID))
       : null;
@@ -1055,15 +1273,22 @@ export class MJInboxWorkspaceController {
       CurrentUserAddresses: currentUserAddresses,
       OnBeforeThreadSelect: (args) => this.callbacks.OnBeforeThreadSelect?.(args),
       OnAfterThreadSelect: (args) => {
+        const previousThreadId = this.streamState.SelectedThreadID;
         this.pendingSelectedThreadID = null;
-        if (!InboxIdsEqual(this.streamState.SelectedThreadID, args.ThreadID)) {
+        if (!InboxIdsEqual(previousThreadId, args.ThreadID)) {
           this.isComposerExpanded = false;
+          this.pinnedReadThreadIDInUnreadView = null;
         }
         this.streamState = { ...this.streamState, SelectedThreadID: args.ThreadID };
         this.callbacks.OnAfterThreadSelect?.(args);
+        this.handleUserThreadSelectionChange(previousThreadId, args.ThreadID, 'pointer', false);
         this.syncView(true);
       },
+      OnThreadContextMenu: (thread, event) => {
+        this.openThreadContextMenu(thread, event);
+      },
       OnToggleUnreadOnly: (next) => {
+        this.pinnedReadThreadIDInUnreadView = null;
         this.streamState = { ...this.streamState, UnreadOnly: next };
         this.ensureValidSelection();
         this.syncView(true);
@@ -1082,6 +1307,13 @@ export class MJInboxWorkspaceController {
             void this.callbacks.OnLoadMoreThreads?.();
           }
         : undefined,
+      OnLoadOlderHistory: this.callbacks.OnLoadOlderHistory && this.data.Accounts.some((a) => a.IsActive && a.DriverClass !== 'MJCollaboration')
+        ? () => {
+            void this.handleLoadOlderHistory();
+          }
+        : undefined,
+      IsLoadingOlderHistory: this.isLoadingOlderHistory,
+      OlderHistoryHint: this.formatActiveOlderHistoryHint(),
       OnResolveParticipantAvatar: this.callbacks.OnResolveParticipantAvatar,
     });
 
@@ -1107,6 +1339,11 @@ export class MJInboxWorkspaceController {
       Thread: selectedThread,
       CurrentUserAddress: this.currentUserAddress,
       AccountAddress: selectedAccountAddress,
+      InternalDomains: this.data.Governance.EffectivePolicy.InternalDomains,
+      TrustedImageSenders: this.layoutPrefs.TrustedImageSenders ?? [],
+      OnTrustImageSender: (senderAddress) => this.handleTrustImageSender(senderAddress),
+      OnMessageContextMenu: (thread, message, event) =>
+        this.openMessageContextMenu(thread, message, event),
       BusyChatCollapseThreshold: this.streamState.BusyChatCollapseThreshold,
       HiddenUndoneMessageIDs: [...this.restoredUndoneMessageIds],
       MessageActionOffers: activeMessageActionOffers,
@@ -1117,7 +1354,9 @@ export class MJInboxWorkspaceController {
         ? (threadID, offer, messageID, inputs) =>
             this.handleExecuteMessageAction(threadID, offer, messageID ?? null, inputs)
         : undefined,
-      OnExecuteThreadAction: (threadID, action) => this.executeThreadAction(threadID, action),
+      OnExecuteThreadAction: (threadID, action) => {
+        void this.executeThreadAction(threadID, action);
+      },
       OnRetryHydrateThread: this.callbacks.OnRetryHydrateThread,
       OnOpenAttachModal: (thread) => this.attachModalCtrl?.Open(thread),
       OnReplyToMessage: () => this.composerCtrl?.FocusEditor(),
@@ -1126,10 +1365,15 @@ export class MJInboxWorkspaceController {
       OnNotifyInfo: (msg) => this.pushToast(msg, 'info'),
       HtmlEmailCanvasMode: this.layoutPrefs.HtmlEmailCanvasMode ?? 'match-theme',
       OnGetAttachmentContent: this.callbacks.OnGetAttachmentContent,
+      OnGetAttachmentThumbnail: this.callbacks.OnGetAttachmentThumbnail,
+      ActivePreviewAttachmentKey: this.attachmentPreviewModalCtrl?.GetActiveAttachmentKey() ?? null,
       OnPreviewAttachment: (message, attachment) => {
         this.OpenAttachmentPreview(message, attachment);
       },
       OnToggleMessageReaction: this.callbacks.OnToggleMessageReaction,
+      OnRespondToMeetingInvite: this.callbacks.OnRespondToMeetingInvite
+        ? (request) => this.handleRespondToMeetingInvite(request)
+        : undefined,
       OnResolveParticipantAvatar: this.callbacks.OnResolveParticipantAvatar,
       OnConfirmSenderCandidate: this.callbacks.OnConfirmSenderCandidate
         ? (req) => this.handleConfirmSenderCandidate(req)
@@ -1151,14 +1395,18 @@ export class MJInboxWorkspaceController {
         this.handleDiscardCancelledMessage(thread, message),
       OnResolveHovercard: this.callbacks.OnResolveHovercard,
       OnSaveRecordPreview: this.callbacks.OnSaveRecordPreview,
+      OnOpenSemanticDocumentPreview: this.callbacks.OnOpenSemanticDocumentPreview,
       OnBeforeLinkFeedback: this.callbacks.OnBeforeLinkFeedback,
       OnAfterLinkFeedback: (args) => {
         this.callbacks.OnAfterLinkFeedback?.(args);
         if (args.Success) {
-          if (args.Feedback === 'Dismiss') {
-            this.markLinkStateLocally(args.LinkID, 'Dismissed');
-          } else if (args.Feedback === 'Confirm') {
-            this.markLinkStateLocally(args.LinkID, 'Confirmed');
+          const feedback = args.Feedback;
+          if (feedback !== 'Correct') {
+            this.data.Threads = this.data.Threads.map(thread =>
+              InboxIdsEqual(thread.ID, selectedThread?.ID)
+                ? ApplyInboxMentionFeedback(thread, args.LinkID, feedback) : thread);
+            this.relatedContextBridge?.Invalidate();
+            this.syncView(false);
           }
           this.pushToast(`Link ${args.Feedback.toLowerCase()}ed.`, 'info');
         } else {
@@ -1176,6 +1424,12 @@ export class MJInboxWorkspaceController {
         ClearEl(this.inlineThreadSlotEl);
       }
     }
+
+    this.relatedContextBridge?.Sync(
+      selectedThread?.ID ?? null,
+      Boolean(this.layoutPrefs.InspectorCollapsed),
+      selectedThread ? CollectInboxRecordLinks(selectedThread) : [],
+    );
 
     const requireExternalConfirm = this.resolveRequireExternalConfirmation();
     const undoSendDelaySeconds = this.layoutPrefs.UndoSendDelaySeconds ?? 0;
@@ -1292,6 +1546,9 @@ export class MJInboxWorkspaceController {
       OnSyncAccount: this.callbacks.OnSyncAccount
         ? (accountID) => this.handleSyncSingleAccount(accountID)
         : undefined,
+      OnLoadOlderHistory: this.callbacks.OnLoadOlderHistory
+        ? (accountID) => this.handleLoadOlderHistory(accountID)
+        : undefined,
       OnListAccountFolders: this.callbacks.OnListAccountFolders,
       OnUpdateAccountSyncPolicy: this.callbacks.OnUpdateAccountSyncPolicy
         ? (req) => this.handleUpdateAccountSyncPolicy(req)
@@ -1347,6 +1604,8 @@ export class MJInboxWorkspaceController {
 
     this.viewsModalCtrl?.Update({
       Views: this.data.UserViews ?? [],
+      ActiveViewID: this.streamState.ActiveUserViewID ?? null,
+      Categories: this.data.Categories ?? [],
     });
 
     this.rulesCtrl?.Update({
@@ -1435,6 +1694,7 @@ export class MJInboxWorkspaceController {
       OnSaveGovernance: this.callbacks.OnSaveGovernance,
       OnRemoteSearch: this.callbacks.OnRemoteSearch,
       OnSelectSearchThread: (threadID) => {
+        const previousThreadId = this.streamState.SelectedThreadID;
         const loaded = this.data.Threads.find((t) => InboxIdsEqual(t.ID, threadID));
         this.pendingSelectedThreadID = loaded ? null : threadID;
         const nextView =
@@ -1447,6 +1707,11 @@ export class MJInboxWorkspaceController {
           ChannelTypeID: null,
           SelectedThreadID: threadID,
         };
+        if (loaded) {
+          this.handleUserThreadSelectionChange(previousThreadId, threadID, 'pointer', false);
+        } else {
+          this.clearAutoMarkReadTimer();
+        }
         this.syncView(true);
       },
       OnRecordOpenRequested: this.callbacks.OnRecordOpenRequested,
@@ -1707,7 +1972,7 @@ export class MJInboxWorkspaceController {
       const advBtn = CreateInboxIconButton(
         doc,
         'fa-solid fa-sliders',
-        'Advanced — Manage / Create Custom Views',
+        'Manage Custom Views',
         'inbox-views-advanced-btn',
       );
       this.railListeners.Add(advBtn, 'click', () => this.OpenAdvancedViewsModal());
@@ -1910,6 +2175,47 @@ export class MJInboxWorkspaceController {
       }
       this.pushToast('Custom view deleted.', 'info');
       this.syncView(true);
+    }
+    return res;
+  }
+
+  private async handleRespondToMeetingInvite(
+    request: InboxRespondToMeetingInviteRequest,
+  ): Promise<InboxRespondToMeetingInviteResult> {
+    if (!this.callbacks.OnRespondToMeetingInvite) {
+      return {
+        Success: false,
+        MessageID: request.MessageID,
+        ErrorMessage: 'Meeting RSVP is unavailable.',
+      };
+    }
+    const res = await this.callbacks.OnRespondToMeetingInvite(request);
+    if ((res.Success || res.PropagatedToSource) && res.MeetingInvite) {
+      const updatedInvite = res.MeetingInvite;
+      let changed = false;
+      const nextThreads = this.data.Threads.map((t) => {
+        const hasMsg = t.Messages.some((m) => InboxIdsEqual(m.ID, request.MessageID));
+        if (!hasMsg) return t;
+        changed = true;
+        const nextMessages = t.Messages.map((m) =>
+          InboxIdsEqual(m.ID, request.MessageID) ? { ...m, MeetingInvite: updatedInvite } : m,
+        );
+        const latestInvite = [...nextMessages].reverse().find((m) => m.MeetingInvite)?.MeetingInvite ?? null;
+        return {
+          ...t,
+          MeetingInvite: latestInvite,
+          Messages: nextMessages,
+        };
+      });
+      if (changed) {
+        this.data = { ...this.data, Threads: nextThreads };
+        this.syncView(false);
+      }
+      if (res.Warning) {
+        this.pushToast(res.Warning, 'warning');
+      } else {
+        this.pushToast(`Meeting ${updatedInvite.MyResponseStatus.toLowerCase()}.`, 'success');
+      }
     }
     return res;
   }
@@ -2204,15 +2510,119 @@ export class MJInboxWorkspaceController {
       this.listSplitterEl.style.display = this.layoutPrefs.ListCollapsed ? 'none' : '';
       this.listSplitterEl.setAttribute('aria-valuenow', String(this.layoutPrefs.ListWidth));
     }
+    const isPreviewOpen = Boolean(this.attachmentPreviewModalCtrl?.GetIsOpen());
+    if (this.previewPaneHostEl) {
+      this.previewPaneHostEl.hidden = !isPreviewOpen;
+      const previewWidth =
+        this.layoutPrefs.PreviewPaneWidth ?? DEFAULT_INBOX_PREVIEW_PANE_WIDTH_PX;
+      this.previewPaneHostEl.style.width = `${previewWidth}px`;
+    }
+    if (this.previewSplitterEl) {
+      this.previewSplitterEl.style.display = isPreviewOpen ? '' : 'none';
+      this.previewSplitterEl.setAttribute(
+        'aria-valuenow',
+        String(this.layoutPrefs.PreviewPaneWidth ?? DEFAULT_INBOX_PREVIEW_PANE_WIDTH_PX),
+      );
+    }
+    const hideInspectorForPreview = isPreviewOpen;
     if (this.inspectorPaneEl) {
-      this.inspectorPaneEl.hidden = this.layoutPrefs.InspectorCollapsed;
+      this.inspectorPaneEl.hidden = this.layoutPrefs.InspectorCollapsed || hideInspectorForPreview;
       this.inspectorPaneEl.style.width = this.layoutPrefs.InspectorWidth + 'px';
     }
     if (this.inspectorSplitterEl) {
-      this.inspectorSplitterEl.style.display = this.layoutPrefs.InspectorCollapsed ? 'none' : '';
+      this.inspectorSplitterEl.style.display =
+        this.layoutPrefs.InspectorCollapsed || hideInspectorForPreview ? 'none' : '';
       this.inspectorSplitterEl.setAttribute('aria-valuenow', String(this.layoutPrefs.InspectorWidth));
     }
     this.applyComposerLayoutStyles();
+  }
+
+  private handleAttachmentPreviewOpenChange(isOpen: boolean): void {
+    if (isOpen) {
+      this.inspectorWasOpenBeforePreview = !this.layoutPrefs.InspectorCollapsed;
+    } else {
+      this.semanticPreviewOpen = false;
+      this.isAttachmentPreviewExpandedWidth = false;
+      if (this.previewPaneSavedWidthPx !== null) {
+        this.layoutPrefs = NormalizeInboxLayoutPrefs(
+          { PreviewPaneWidth: this.previewPaneSavedWidthPx },
+          this.layoutPrefs,
+        );
+        this.previewPaneSavedWidthPx = null;
+      }
+      this.inspectorWasOpenBeforePreview = false;
+    }
+    this.applyLayoutStyles();
+    this.threadDetailCtrl?.Update({
+      ActivePreviewAttachmentKey: this.attachmentPreviewModalCtrl?.GetActiveAttachmentKey() ?? null,
+    });
+  }
+
+  private toggleAttachmentPreviewWidth(): void {
+    const currentWidth = this.layoutPrefs.PreviewPaneWidth ?? DEFAULT_INBOX_PREVIEW_PANE_WIDTH_PX;
+    if (!this.isAttachmentPreviewExpandedWidth) {
+      this.previewPaneSavedWidthPx = currentWidth;
+      this.isAttachmentPreviewExpandedWidth = true;
+      const expandedWidth = Math.min(MAX_INBOX_PREVIEW_PANE_WIDTH_PX, EXPANDED_PREVIEW_PANE_WIDTH_PX);
+      this.layoutPrefs = NormalizeInboxLayoutPrefs({ PreviewPaneWidth: expandedWidth }, this.layoutPrefs);
+    } else {
+      this.isAttachmentPreviewExpandedWidth = false;
+      const restoreWidth = this.previewPaneSavedWidthPx ?? DEFAULT_INBOX_PREVIEW_PANE_WIDTH_PX;
+      this.previewPaneSavedWidthPx = null;
+      this.layoutPrefs = NormalizeInboxLayoutPrefs({ PreviewPaneWidth: restoreWidth }, this.layoutPrefs);
+    }
+    this.attachmentPreviewModalCtrl?.Update({
+      IsExpandedWidth: this.isAttachmentPreviewExpandedWidth,
+    });
+    this.applyLayoutStyles();
+  }
+
+  private formatActiveOlderHistoryHint(): string | null {
+    const activeSyncable = this.data.Accounts.filter(
+      (a) => a.IsActive && a.DriverClass !== 'MJCollaboration',
+    );
+    if (activeSyncable.length === 0) return null;
+    const days = activeSyncable.reduce((max, acct) => {
+      const cap = acct.MaxSyncLookbackDays ?? 365;
+      const configured = acct.SyncLookbackDays ?? DEFAULT_INBOX_SYNC_LOOKBACK_DAYS;
+      return Math.max(max, Math.min(configured, cap));
+    }, 0);
+    if (days <= 0) return null;
+    return days === 365 ? '1 year' : `${days}d`;
+  }
+
+  private async handleLoadOlderHistory(accountID?: string): Promise<InboxSyncAccountResult | void> {
+    if (!this.callbacks.OnLoadOlderHistory || this.isLoadingOlderHistory) {
+      return;
+    }
+    this.isLoadingOlderHistory = true;
+    this.syncView(false);
+    try {
+      const res = await this.callbacks.OnLoadOlderHistory(accountID);
+      if (this.isDestroyed) return res;
+      if (res && typeof res === 'object' && 'Success' in res) {
+        if (res.Success) {
+          this.pushToast(
+            res.SyncedMessages > 0
+              ? `Loaded ${res.SyncedMessages} older message${res.SyncedMessages === 1 ? '' : 's'}.`
+              : 'History is already up to date for your configured lookback window.',
+            'info',
+          );
+        } else {
+          this.pushToast(res.ErrorMessage || 'Failed to load older history.', 'error');
+        }
+      }
+      return res;
+    } catch (err) {
+      if (!this.isDestroyed) {
+        this.pushToast(err instanceof Error ? err.message : 'Failed to load older history.', 'error');
+      }
+    } finally {
+      this.isLoadingOlderHistory = false;
+      if (!this.isDestroyed) {
+        this.syncView(false);
+      }
+    }
   }
 
   private applyComposerLayoutStyles(): void {
@@ -2371,6 +2781,9 @@ export class MJInboxWorkspaceController {
                 res.WriteCorrelationIdToSource ??
                 request.WriteCorrelationIdToSource ??
                 account.WriteCorrelationIdToSource,
+              SyncLookbackDays:
+                res.SyncLookbackDays ?? request.SyncLookbackDays ?? account.SyncLookbackDays,
+              MaxSyncLookbackDays: res.MaxSyncLookbackDays ?? account.MaxSyncLookbackDays,
             }
           : account,
       );
@@ -2382,6 +2795,13 @@ export class MJInboxWorkspaceController {
         this.pushToast(request.IsActive ? 'Account shown in Inbox.' : 'Account hidden from Inbox.', 'info');
       } else if (Array.isArray(request.IncludedFolders)) {
         this.pushToast(`Updated sync folders (${request.IncludedFolders.join(', ')}).`, 'success');
+      } else if (typeof request.SyncLookbackDays === 'number') {
+        const appliedDays = res.SyncLookbackDays ?? request.SyncLookbackDays;
+        const clampedNote =
+          typeof res.MaxSyncLookbackDays === 'number' && request.SyncLookbackDays > res.MaxSyncLookbackDays
+            ? ` (capped at org max ${res.MaxSyncLookbackDays}d)`
+            : '';
+        this.pushToast(`Sync history window set to ${appliedDays} days${clampedNote}.`, 'success');
       } else if (typeof request.SyncTagsToSource === 'boolean') {
         this.pushToast(
           request.SyncTagsToSource
@@ -2782,21 +3202,464 @@ export class MJInboxWorkspaceController {
     }
   }
 
-  /**
-   * Single shared async path for ALL thread actions (both button clicks AND keyboard shortcuts).
-   * Fires cancellable Before event -> awaits OnThreadAction -> fires After event -> updates local state ONLY on success.
-   */
-  private async executeThreadAction(threadID: string, action: InboxThreadActionKind): Promise<void> {
-    const before = new BeforeThreadActionEventArgs(threadID, action);
+  private handleTrustImageSender(senderAddress: string): void {
+    const cleaned = senderAddress.trim().toLowerCase();
+    if (!cleaned || !cleaned.includes('@')) return;
+    const current = NormalizeTrustedImageSenders(this.layoutPrefs.TrustedImageSenders);
+    if (!current.includes(cleaned)) {
+      this.changeLayout({ TrustedImageSenders: [...current, cleaned] });
+      this.pushToast(`Always loading images from ${cleaned}.`, 'info');
+    }
+  }
+
+  private resolveEffectiveAutoMarkReadDelayMs(): number {
+    if (this.explicitAutoMarkReadDelayMsOverride !== null) {
+      return this.explicitAutoMarkReadDelayMsOverride;
+    }
+    const seconds =
+      this.layoutPrefs.AutoMarkReadDelaySeconds ?? DEFAULT_INBOX_AUTO_MARK_READ_DELAY_SECONDS;
+    return Math.max(0, seconds) * MS_PER_SECOND;
+  }
+
+  private clearAutoMarkReadTimer(): void {
+    if (this.autoMarkReadTimer !== null) {
+      clearTimeout(this.autoMarkReadTimer);
+      this.autoMarkReadTimer = null;
+    }
+    this.autoMarkReadPendingThreadId = null;
+  }
+
+  private handleUserThreadSelectionChange(
+    previousThreadId: string | null,
+    nextThreadId: string | null,
+    _selectionSource: 'pointer' | 'keyboard' = 'pointer',
+    syncAfterOptimistic = true,
+  ): void {
+    // Switching away before the linger delay elapses ALWAYS cancels the pending mark-read timer
+    // so the departed thread stays unread (Outlook-style "Wait N seconds before marking read").
+    this.clearAutoMarkReadTimer();
+    const mode = this.layoutPrefs.AutoMarkReadMode ?? 'on-open';
+    const selectionChanged = Boolean(nextThreadId && !InboxIdsEqual(previousThreadId, nextThreadId));
+    const departedPrevious = Boolean(
+      previousThreadId && (!nextThreadId || !InboxIdsEqual(previousThreadId, nextThreadId)),
+    );
+
+    if (departedPrevious && previousThreadId && mode === 'on-selection-change') {
+      this.maybeAutoMarkThreadRead(previousThreadId, syncAfterOptimistic);
+    }
+
+    if (!nextThreadId) return;
+
+    if (selectionChanged) {
+      // User explicitly navigated to this thread (including from null selection): clear any prior sticky MarkUnread override.
+      this.manuallyMarkedUnreadThreadIds.delete(nextThreadId.toLowerCase());
+    }
+
+    if (mode === 'on-open') {
+      const delayMs = this.resolveEffectiveAutoMarkReadDelayMs();
+      if (delayMs <= 0) {
+        this.maybeAutoMarkThreadRead(nextThreadId, syncAfterOptimistic);
+      } else {
+        this.scheduleAutoMarkReadOnOpen(nextThreadId);
+      }
+    }
+  }
+
+  private scheduleAutoMarkReadOnOpen(threadID: string): void {
+    const key = threadID.toLowerCase();
+    if (this.manuallyMarkedUnreadThreadIds.has(key)) {
+      return;
+    }
+    const thread = this.data.Threads.find((t) => InboxIdsEqual(t.ID, threadID));
+    if (!thread || thread.IsRead) {
+      return;
+    }
+    const delayMs = this.resolveEffectiveAutoMarkReadDelayMs();
+    if (delayMs <= 0) {
+      this.maybeAutoMarkThreadRead(threadID, true);
+      return;
+    }
+    this.clearAutoMarkReadTimer();
+    this.autoMarkReadPendingThreadId = threadID;
+    this.autoMarkReadTimer = setTimeout(() => {
+      this.autoMarkReadTimer = null;
+      this.autoMarkReadPendingThreadId = null;
+      if (this.isDestroyed) return;
+      if ((this.layoutPrefs.AutoMarkReadMode ?? 'on-open') !== 'on-open') return;
+      if (!InboxIdsEqual(this.streamState.SelectedThreadID, threadID)) return;
+      this.maybeAutoMarkThreadRead(threadID, true);
+    }, delayMs);
+  }
+
+  private maybeAutoMarkThreadRead(threadID: string, syncAfterOptimistic = true): void {
+    const key = threadID.trim().toLowerCase();
+    if (this.manuallyMarkedUnreadThreadIds.has(key) || this.autoMarkReadInFlight.has(key)) {
+      return;
+    }
+    const target = this.data.Threads.find((t) => InboxIdsEqual(t.ID, threadID));
+    if (!target || target.IsRead) {
+      return;
+    }
+
+    const before = new BeforeThreadActionEventArgs(threadID, 'MarkRead');
     this.callbacks.OnBeforeThreadAction?.(before);
     if (before.Cancel) {
       return;
     }
 
+    const prevIsRead = target.IsRead;
+    const prevUnreadCount = target.UnreadCount;
+    const seq = (this.readActionSeqByThread.get(key) ?? 0) + 1;
+    this.readActionSeqByThread.set(key, seq);
+
+    // Pin thread in UnreadOnly view while still selected so UpdateData never jumps away from the reader.
+    if (this.streamState.UnreadOnly && InboxIdsEqual(this.streamState.SelectedThreadID, threadID)) {
+      this.pinnedReadThreadIDInUnreadView = threadID;
+    }
+
+    // Optimistically mark read in UI without yanking the reader pane off the active thread when UnreadOnly is on.
+    this.data.Threads = this.data.Threads.map((t) =>
+      InboxIdsEqual(t.ID, threadID) ? { ...t, IsRead: true, UnreadCount: 0 } : t,
+    );
+    if (syncAfterOptimistic) {
+      this.syncView(false);
+    }
+
+    const onThreadAction = this.callbacks.OnThreadAction;
+    if (!onThreadAction) {
+      this.callbacks.OnAfterThreadAction?.(new AfterThreadActionEventArgs(threadID, 'MarkRead', true, null));
+      return;
+    }
+
+    // Wrap inside `Promise.resolve().then(...)` so even a synchronous throw triggers rollback & releases the in-flight slot.
+    const inFlightPromise = Promise.resolve()
+      .then(() => onThreadAction(threadID, 'MarkRead'))
+      .then((ok) => {
+        if (this.isDestroyed) return;
+        this.callbacks.OnAfterThreadAction?.(
+          new AfterThreadActionEventArgs(threadID, 'MarkRead', Boolean(ok), null),
+        );
+        if (
+          !ok &&
+          !this.manuallyMarkedUnreadThreadIds.has(key) &&
+          this.readActionSeqByThread.get(key) === seq
+        ) {
+          this.data.Threads = this.data.Threads.map((t) =>
+            InboxIdsEqual(t.ID, threadID)
+              ? { ...t, IsRead: prevIsRead, UnreadCount: prevUnreadCount }
+              : t,
+          );
+          this.syncView(false);
+        }
+      })
+      .catch((err) => {
+        if (this.isDestroyed) return;
+        const msg = err instanceof Error ? err.message : String(err);
+        this.callbacks.OnAfterThreadAction?.(
+          new AfterThreadActionEventArgs(threadID, 'MarkRead', false, msg),
+        );
+        if (
+          !this.manuallyMarkedUnreadThreadIds.has(key) &&
+          this.readActionSeqByThread.get(key) === seq
+        ) {
+          this.data.Threads = this.data.Threads.map((t) =>
+            InboxIdsEqual(t.ID, threadID)
+              ? { ...t, IsRead: prevIsRead, UnreadCount: prevUnreadCount }
+              : t,
+          );
+          this.syncView(false);
+        }
+      })
+      .finally(() => {
+        if (this.autoMarkReadInFlight.get(key) === inFlightPromise) {
+          this.autoMarkReadInFlight.delete(key);
+        }
+      });
+
+    this.autoMarkReadInFlight.set(key, inFlightPromise);
+  }
+
+  private refocusThreadRow(threadID: string): void {
+    if (this.isDestroyed || !this.listHostEl) return;
+    const rows = this.listHostEl.querySelectorAll<HTMLButtonElement>('.mj-inbox-thread-row');
+    for (const row of rows) {
+      if (InboxIdsEqual(row.dataset['threadId'], threadID)) {
+        row.focus();
+        return;
+      }
+    }
+  }
+
+  private openThreadContextMenu(thread: InboxThreadModel, event: MouseEvent): void {
+    if (!this.contextMenuCtrl) return;
+    const snoozeWithPreset = (preset: InboxSnoozePreset, label: string): void => {
+      const snoozedUntil = ComputeSnoozePresetIso(preset);
+      void this.executeThreadAction(thread.ID, 'Snooze', { SnoozedUntil: snoozedUntil }).then((ok) => {
+        if (!this.isDestroyed && ok) {
+          this.pushToast(`Snoozed until ${label}.`, 'info');
+        }
+      });
+    };
+
+    const items: InboxContextMenuItem[] = [
+      {
+        Kind: 'action',
+        ID: 'toggle-read',
+        Label: thread.IsRead ? 'Mark as Unread' : 'Mark as Read',
+        IconClass: thread.IsRead ? 'fa-regular fa-envelope' : 'fa-regular fa-envelope-open',
+        ShortcutHint: 'u',
+        TestId: 'inbox-ctx-thread-toggle-read',
+        OnSelect: () => {
+          void this.executeThreadAction(thread.ID, thread.IsRead ? 'MarkUnread' : 'MarkRead').then(() => {
+            this.refocusThreadRow(thread.ID);
+          });
+        },
+      },
+      {
+        Kind: 'action',
+        ID: 'toggle-star',
+        Label: thread.IsStarred ? 'Unstar' : 'Star',
+        IconClass: thread.IsStarred ? 'fa-solid fa-star' : 'fa-regular fa-star',
+        TestId: 'inbox-ctx-thread-toggle-star',
+        OnSelect: () => {
+          void this.executeThreadAction(thread.ID, thread.IsStarred ? 'Unstar' : 'Star').then(() => {
+            this.refocusThreadRow(thread.ID);
+          });
+        },
+      },
+      {
+        Kind: 'action',
+        ID: 'toggle-archive',
+        Label: thread.Status === 'Archived' ? 'Reopen' : 'Archive',
+        IconClass: thread.Status === 'Archived' ? 'fa-solid fa-box-open' : 'fa-solid fa-box-archive',
+        ShortcutHint: 'e',
+        TestId: 'inbox-ctx-thread-toggle-archive',
+        OnSelect: () => {
+          void this.executeThreadAction(
+            thread.ID,
+            thread.Status === 'Archived' ? 'Reopen' : 'Archive',
+          );
+        },
+      },
+      {
+        Kind: 'submenu',
+        ID: 'snooze',
+        Label: 'Snooze',
+        IconClass: 'fa-regular fa-clock',
+        TestId: 'inbox-ctx-thread-snooze',
+        Items: [
+          {
+            Kind: 'action',
+            ID: 'snooze-later-today',
+            Label: 'Later Today',
+            IconClass: 'fa-regular fa-sun',
+            TestId: 'inbox-ctx-snooze-later-today',
+            OnSelect: () => snoozeWithPreset('laterToday', 'Later Today'),
+          },
+          {
+            Kind: 'action',
+            ID: 'snooze-tomorrow',
+            Label: 'Tomorrow 9 AM',
+            IconClass: 'fa-regular fa-calendar',
+            TestId: 'inbox-ctx-snooze-tomorrow',
+            OnSelect: () => snoozeWithPreset('tomorrowMorning', 'Tomorrow 9:00 AM'),
+          },
+          {
+            Kind: 'action',
+            ID: 'snooze-next-week',
+            Label: 'Next Week',
+            IconClass: 'fa-solid fa-calendar-week',
+            TestId: 'inbox-ctx-snooze-next-week',
+            OnSelect: () => snoozeWithPreset('nextWeek', 'Next Monday 9:00 AM'),
+          },
+        ],
+      },
+      { Kind: 'separator', ID: 'sep-ai' },
+      {
+        Kind: 'action',
+        ID: 'ai-triage',
+        Label: 'AI Triage',
+        IconClass: 'fa-solid fa-wand-magic-sparkles',
+        Disabled: !this.callbacks.OnTriageThread,
+        TestId: 'inbox-ctx-thread-ai-triage',
+        OnSelect: () => {
+          void this.runTriageForThread(thread.ID);
+        },
+      },
+    ];
+
+    const rowEl =
+      event.target instanceof Element
+        ? event.target.closest<HTMLElement>('.mj-inbox-thread-row')
+        : null;
+    const returnEl = rowEl ?? (event.currentTarget instanceof HTMLElement ? event.currentTarget : null);
+    this.contextMenuCtrl.Open({
+      X: event.clientX,
+      Y: event.clientY,
+      AriaLabel: `Actions for ${thread.Subject || 'conversation'}`,
+      TestId: 'inbox-thread-context-menu',
+      Items: items,
+      ReturnFocusEl: returnEl,
+    });
+  }
+
+  private openMessageContextMenu(
+    thread: InboxThreadModel,
+    message: InboxMessageModel,
+    event: MouseEvent,
+  ): void {
+    if (!this.contextMenuCtrl) return;
+    const plainBody = extractPlainCopyText(message);
+    const canAttach = Boolean(GetLatestRealInboxMessage(thread));
+
+    const items: InboxContextMenuItem[] = [
+      {
+        Kind: 'action',
+        ID: 'reply',
+        Label: 'Reply',
+        IconClass: 'fa-solid fa-reply',
+        ShortcutHint: 'r',
+        TestId: 'inbox-ctx-msg-reply',
+        OnSelect: () => {
+          this.composerCtrl?.SetMode('reply');
+          this.composerCtrl?.FocusEditor();
+        },
+      },
+      {
+        Kind: 'action',
+        ID: 'quote-reply',
+        Label: 'Quote Reply',
+        IconClass: 'fa-solid fa-quote-left',
+        TestId: 'inbox-ctx-msg-quote-reply',
+        OnSelect: () => {
+          this.composerCtrl?.SetMode('reply');
+          this.composerCtrl?.InsertQuotedMessage(
+            message.SenderName || message.SenderAddress || 'Sender',
+            plainBody.slice(0, 320),
+          );
+        },
+      },
+      {
+        Kind: 'action',
+        ID: 'toggle-thread-unread',
+        Label: thread.IsRead ? 'Mark Thread Unread' : 'Mark Thread Read',
+        IconClass: thread.IsRead ? 'fa-regular fa-envelope' : 'fa-regular fa-envelope-open',
+        TestId: 'inbox-ctx-msg-toggle-unread',
+        OnSelect: () => {
+          void this.executeThreadAction(thread.ID, thread.IsRead ? 'MarkUnread' : 'MarkRead');
+        },
+      },
+      { Kind: 'separator', ID: 'sep-msg-tools' },
+      {
+        Kind: 'action',
+        ID: 'copy-text',
+        Label: 'Copy Text',
+        IconClass: 'fa-regular fa-copy',
+        Disabled: !plainBody,
+        TestId: 'inbox-ctx-msg-copy-text',
+        OnSelect: () => {
+          void this.copyTextToClipboard(plainBody);
+        },
+      },
+      {
+        Kind: 'action',
+        ID: 'link-record',
+        Label: 'Link Record',
+        IconClass: 'fa-solid fa-link',
+        Disabled: !canAttach,
+        TestId: 'inbox-ctx-msg-link-record',
+        OnSelect: () => {
+          this.attachModalCtrl?.Open(thread);
+        },
+      },
+      {
+        Kind: 'action',
+        ID: 'view-raw',
+        Label: 'View Raw',
+        IconClass: 'fa-solid fa-code',
+        TestId: 'inbox-ctx-msg-view-raw',
+        OnSelect: () => {
+          this.threadDetailCtrl?.ToggleRawView(message.ID);
+        },
+      },
+    ];
+
+    const returnEl = event.currentTarget instanceof HTMLElement ? event.currentTarget : null;
+    this.contextMenuCtrl.Open({
+      X: event.clientX,
+      Y: event.clientY,
+      AriaLabel: `Message actions for ${message.SenderName || 'message'}`,
+      TestId: 'inbox-message-context-menu',
+      Items: items,
+      ReturnFocusEl: returnEl,
+    });
+  }
+
+  private async copyTextToClipboard(text: string): Promise<void> {
+    if (!text) return;
+    try {
+      const nav = this.container?.ownerDocument.defaultView?.navigator;
+      if (nav?.clipboard && typeof nav.clipboard.writeText === 'function') {
+        await nav.clipboard.writeText(text);
+        this.pushToast('Copied message text.', 'info');
+        return;
+      }
+    } catch {
+      // Fall through to toast notice.
+    }
+    this.pushToast('Clipboard access unavailable in this browser context.', 'warning');
+  }
+
+  /**
+   * Single shared async path for ALL thread actions (both button clicks, context menus, AND keyboard shortcuts).
+   * Fires cancellable Before event -> awaits OnThreadAction -> fires After event -> updates local state ONLY on success.
+   */
+  private async executeThreadAction(
+    threadID: string,
+    action: InboxThreadActionKind,
+    options?: InboxThreadActionOptions,
+  ): Promise<boolean> {
+    const before = new BeforeThreadActionEventArgs(threadID, action);
+    this.callbacks.OnBeforeThreadAction?.(before);
+    if (before.Cancel) {
+      return false;
+    }
+
+    const threadKey = threadID.trim().toLowerCase();
+    if (action === 'MarkUnread') {
+      if (InboxIdsEqual(this.autoMarkReadPendingThreadId, threadID)) {
+        this.clearAutoMarkReadTimer();
+      }
+      this.manuallyMarkedUnreadThreadIds.add(threadKey);
+      this.readActionSeqByThread.set(threadKey, (this.readActionSeqByThread.get(threadKey) ?? 0) + 1);
+    } else if (action === 'MarkRead') {
+      if (InboxIdsEqual(this.autoMarkReadPendingThreadId, threadID)) {
+        this.clearAutoMarkReadTimer();
+      }
+      this.manuallyMarkedUnreadThreadIds.delete(threadKey);
+      this.readActionSeqByThread.set(threadKey, (this.readActionSeqByThread.get(threadKey) ?? 0) + 1);
+    }
+
+    // Serialize manual Read/Unread mutations behind any in-flight auto-mark-read for the same thread
+    // so an out-of-order provider response cannot overwrite the user's explicit choice.
+    if (action === 'MarkUnread' || action === 'MarkRead') {
+      const pendingAuto = this.autoMarkReadInFlight.get(threadKey);
+      if (pendingAuto) {
+        await pendingAuto;
+      }
+    }
+
     let ok = false;
     let errorMessage: string | null = null;
     try {
-      ok = this.callbacks.OnThreadAction ? await this.callbacks.OnThreadAction(threadID, action) : true;
+      if (this.callbacks.OnThreadAction) {
+        ok =
+          options !== undefined
+            ? await this.callbacks.OnThreadAction(threadID, action, options)
+            : await this.callbacks.OnThreadAction(threadID, action);
+      } else {
+        ok = true;
+      }
     } catch (err) {
       ok = false;
       errorMessage = err instanceof Error ? err.message : String(err);
@@ -2804,8 +3667,11 @@ export class MJInboxWorkspaceController {
 
     this.callbacks.OnAfterThreadAction?.(new AfterThreadActionEventArgs(threadID, action, ok, errorMessage));
     if (ok) {
-      this.applyLocalThreadAction(threadID, action);
+      this.applyLocalThreadAction(threadID, action, options);
     } else {
+      if (action === 'MarkUnread') {
+        this.manuallyMarkedUnreadThreadIds.delete(threadKey);
+      }
       this.pushToast(
         errorMessage
           ? `Action "${action}" failed: ${errorMessage}`
@@ -2813,23 +3679,28 @@ export class MJInboxWorkspaceController {
         'error',
       );
     }
+    return ok;
   }
 
-  private applyLocalThreadAction(threadID: string, action: InboxThreadActionKind): void {
+  private applyLocalThreadAction(
+    threadID: string,
+    action: InboxThreadActionKind,
+    options?: InboxThreadActionOptions,
+  ): void {
     const prevSelected = this.streamState.SelectedThreadID;
     this.data.Threads = this.data.Threads.map((t) => {
       if (!InboxIdsEqual(t.ID, threadID)) return t;
       switch (action) {
         case 'MarkRead':
-          return { ...t, IsRead: true };
+          return { ...t, IsRead: true, UnreadCount: 0 };
         case 'MarkUnread':
-          return { ...t, IsRead: false };
+          return { ...t, IsRead: false, UnreadCount: Math.max(1, t.UnreadCount ?? 0) };
         case 'Archive':
           return { ...t, Status: 'Archived' };
         case 'Reopen':
           return { ...t, Status: 'Open', SnoozedUntil: null };
         case 'Snooze':
-          return { ...t, Status: 'Snoozed' };
+          return { ...t, Status: 'Snoozed', SnoozedUntil: options?.SnoozedUntil ?? t.SnoozedUntil ?? null };
         case 'Star':
           return { ...t, IsStarred: true };
         case 'Unstar':
@@ -2840,24 +3711,6 @@ export class MJInboxWorkspaceController {
     });
     this.ensureValidSelection();
     this.syncView(prevSelected !== this.streamState.SelectedThreadID);
-  }
-
-  private markLinkStateLocally(linkID: string, nextState: InboxEntityLinkModel['State']): void {
-    const update = (link: InboxEntityLinkModel): InboxEntityLinkModel =>
-      InboxIdsEqual(link.ID, linkID) ? { ...link, State: nextState } : link;
-    this.data.Threads = this.data.Threads.map(thread => ({
-      ...thread,
-      EntityLinks: thread.EntityLinks.map(update),
-      RecordLinks: thread.RecordLinks?.map(update),
-      EntityReferences: thread.EntityReferences?.map(update),
-      Messages: thread.Messages.map(message => ({
-        ...message,
-        EntityLinks: message.EntityLinks?.map(update),
-        RecordLinks: message.RecordLinks?.map(update),
-        EntityReferences: message.EntityReferences?.map(update),
-      })),
-    }));
-    this.syncView(false);
   }
 
   private handleSendSuccessToast(
@@ -3811,7 +4664,8 @@ export class MJInboxWorkspaceController {
 
   private hasOpenModal(): boolean {
     return Boolean(
-      this.composeModalCtrl?.GetIsOpen() ||
+      this.contextMenuCtrl?.GetIsOpen() ||
+        this.composeModalCtrl?.GetIsOpen() ||
         this.channelRegistryCtrl?.GetIsOpen() ||
         this.attachModalCtrl?.GetIsOpen() ||
         this.attachmentPreviewModalCtrl?.GetIsOpen() ||
@@ -3834,8 +4688,9 @@ export class MJInboxWorkspaceController {
         break;
       case 'NextThread':
       case 'PrevThread': {
+        const navVisible = this.selectVisibleThreadsForStream(this.getActiveAccountThreads());
         const nextId = ResolveAdjacentThreadID(
-          visible,
+          navVisible,
           this.streamState.SelectedThreadID,
           command === 'NextThread' ? 'next' : 'prev',
         );
@@ -3844,8 +4699,10 @@ export class MJInboxWorkspaceController {
           this.callbacks.OnBeforeThreadSelect?.(before);
           if (before.Cancel) break;
           const prev = this.streamState.SelectedThreadID;
+          this.pinnedReadThreadIDInUnreadView = null;
           this.streamState = { ...this.streamState, SelectedThreadID: nextId };
           this.callbacks.OnAfterThreadSelect?.(new AfterThreadSelectEventArgs(nextId, prev));
+          this.handleUserThreadSelectionChange(prev, nextId, 'keyboard', false);
           this.syncView(true);
         }
         break;
@@ -3910,6 +4767,7 @@ export class MJInboxWorkspaceController {
         this.rulesCtrl?.Open('shortcuts');
         break;
       case 'CloseModal':
+        this.contextMenuCtrl?.Close(true);
         this.composeModalCtrl?.Close();
         this.channelRegistryCtrl?.Close();
         this.attachModalCtrl?.Close();
@@ -3928,4 +4786,25 @@ function sameThreadSelection(a: string | null, b: string | null): boolean {
   if (a === null && b === null) return true;
   if (a === null || b === null) return false;
   return InboxIdsEqual(a, b);
+}
+
+function areStringListsEqual(
+  a: ReadonlyArray<string> | undefined,
+  b: ReadonlyArray<string> | undefined,
+): boolean {
+  const listA = a ?? [];
+  const listB = b ?? [];
+  if (listA.length !== listB.length) return false;
+  for (let i = 0; i < listA.length; i++) {
+    if (listA[i] !== listB[i]) return false;
+  }
+  return true;
+}
+
+function extractPlainCopyText(message: InboxMessageModel): string {
+  const plain = (message.BodyPlainText ?? '').trim();
+  if (plain) return plain;
+  const html = (message.BodyHTML ?? '').trim();
+  if (!html) return '';
+  return ExtractVisibleTextFromHtml(html);
 }

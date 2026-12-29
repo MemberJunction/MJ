@@ -143,10 +143,10 @@ export function ReadTaintProvenanceFromRunData(dataJson: string | null | undefin
 }
 
 /** `RefuseReason` sentinel for a merge target outside the candidate note's scope. */
-const MERGE_SCOPE_MISMATCH = 'scope mismatch with candidate note';
+export const MERGE_SCOPE_MISMATCH = 'scope mismatch with candidate note';
 
 /** Records on a protected merge target that the extraction model asked to merge it and protection prevented the revocation. */
-async function AnnotateProtectedMergeTarget(
+export async function AnnotateProtectedMergeTarget(
     note: MJAIAgentNoteEntity,
     protectionLabel: string,
     sourceConversationId: string | undefined
@@ -257,16 +257,24 @@ export function SameOptionalUUID(a: string | null | undefined, b: string | null 
     return UUIDsEqual(a, b);
 }
 
-/** Enforces strict `(UserID, CompanyID)` equality (and `AgentID` when `requireSameAgent` is true). */
+function canonicalSecondaryScopes(raw: string | null | undefined): string {
+    const trimmed = typeof raw === 'string' ? raw.trim() : '';
+    if (!trimmed || trimmed === '{}') return '';
+    try {
+        const sort = (v: unknown): unknown =>
+            Array.isArray(v) ? v.map(sort) : v && typeof v === 'object' ? Object.fromEntries(Object.keys(v as Record<string, unknown>).sort().map((k) => [k, sort((v as Record<string, unknown>)[k])])) : v;
+        const parsed: unknown = JSON.parse(trimmed);
+        return parsed && typeof parsed === 'object' && !Array.isArray(parsed) ? JSON.stringify(sort(parsed)) : `raw:${trimmed}`;
+    } catch { return `raw:${trimmed}`; }
+}
+
+/** Enforces strict full note scope equality (`AgentID`, `UserID`, `CompanyID`, `PrimaryScopeEntityID`, `PrimaryScopeRecordID`, `SecondaryScopes`, Astra R15-H7). */
 export function SameNoteScope(
-    a: Pick<MJAIAgentNoteEntity, 'AgentID' | 'UserID' | 'CompanyID'>,
-    b: Pick<MJAIAgentNoteEntity, 'AgentID' | 'UserID' | 'CompanyID'>,
+    a: Pick<MJAIAgentNoteEntity, 'AgentID' | 'UserID' | 'CompanyID'> & Partial<Pick<MJAIAgentNoteEntity, 'PrimaryScopeEntityID' | 'PrimaryScopeRecordID' | 'SecondaryScopes'>>,
+    b: Pick<MJAIAgentNoteEntity, 'AgentID' | 'UserID' | 'CompanyID'> & Partial<Pick<MJAIAgentNoteEntity, 'PrimaryScopeEntityID' | 'PrimaryScopeRecordID' | 'SecondaryScopes'>>,
     requireSameAgent: boolean
 ): boolean {
-    if (requireSameAgent && !SameOptionalUUID(a.AgentID, b.AgentID)) {
-        return false;
-    }
-    return SameOptionalUUID(a.UserID, b.UserID) && SameOptionalUUID(a.CompanyID, b.CompanyID);
+    return (!requireSameAgent || SameOptionalUUID(a.AgentID, b.AgentID)) && SameOptionalUUID(a.UserID, b.UserID) && SameOptionalUUID(a.CompanyID, b.CompanyID) && SameOptionalUUID(a.PrimaryScopeEntityID, b.PrimaryScopeEntityID) && (a.PrimaryScopeRecordID ?? '').trim() === (b.PrimaryScopeRecordID ?? '').trim() && canonicalSecondaryScopes(a.SecondaryScopes) === canonicalSecondaryScopes(b.SecondaryScopes);
 }
 
 /** Canonical bucket key for pre-grouping notes by exact scope dimensions before similarity queries. */
@@ -434,13 +442,17 @@ export function DetermineExtractedNotePersistence(args: {
  * completed `'Consolidate Related Notes'` step), preventing frequent extraction runs from
  * resetting the daily consolidation window.
  */
-export async function GetLastMaintenanceRunTime(agentId: string, contextUser: UserInfo): Promise<Date | null> {
+export async function GetLastMaintenanceRunTime(
+    agentId: string,
+    contextUser: UserInfo,
+    provider?: IMetadataProvider,
+): Promise<Date | null> {
     if (!IsValidUUID(agentId)) {
         LogError(`Memory Manager: Refused GetLastMaintenanceRunTime with invalid agentId "${agentId}"`);
         return null;
     }
     try {
-        const rv = new RunView();
+        const rv = provider ? RunView.FromMetadataProvider(provider) : new RunView();
         const safeAgentId = EscapeSQLString(agentId);
         const flaggedResult = await rv.RunView<{ StartedAt: Date | string }>({
             EntityName: 'MJ: AI Agent Runs',
@@ -513,10 +525,11 @@ export async function GetLastMaintenanceRunTime(agentId: string, contextUser: Us
  */
 export async function ReconcileConversationDetailRatings(
     conversations: ReconcilableConversation[],
-    contextUser: UserInfo
+    contextUser: UserInfo,
+    provider?: IMetadataProvider,
 ): Promise<void> {
     if (conversations.length === 0) return;
-    await ExcludeUntrustedMessagesForMemoryExtraction(conversations, contextUser);
+    await ExcludeUntrustedMessagesForMemoryExtraction(conversations, contextUser, provider);
     if (conversations.length === 0) return;
     const validConvIds = Array.from(
         new Set(conversations.map(c => c.conversationId).filter(id => IsValidUUID(id)))
@@ -524,7 +537,7 @@ export async function ReconcileConversationDetailRatings(
     if (validConvIds.length === 0) return;
 
     try {
-        const rv = new RunView();
+        const rv = provider ? RunView.FromMetadataProvider(provider) : new RunView();
         const ratingByDetailId = new Map<string, { UserRating: number; UserFeedback: string | null }>();
 
         for (let i = 0; i < validConvIds.length; i += RATING_RECONCILIATION_BATCH_SIZE) {
@@ -722,10 +735,11 @@ export async function BuildScopedContradictionCandidatePairs(
  */
 export async function LoadExpiredPendingNotes(
     nowISO: string,
-    contextUser: UserInfo
+    contextUser: UserInfo,
+    provider?: IMetadataProvider,
 ): Promise<Array<{ ID: string; ExpiresAt: Date; ProtectionTier: string }>> {
     try {
-        const rv = new RunView();
+        const rv = provider ? RunView.FromMetadataProvider(provider) : new RunView();
         const safeNow = EscapeSQLString(nowISO);
         const nowMs = Date.parse(nowISO);
         const fallbackCutoffISO = EscapeSQLString(
@@ -738,7 +752,9 @@ export async function LoadExpiredPendingNotes(
             ProtectionTier: string | null;
         }>({
             EntityName: 'MJ: AI Agent Notes',
-            ExtraFilter: `Status='Pending' AND ((ExpiresAt IS NOT NULL AND ExpiresAt < '${safeNow}') OR (ExpiresAt IS NULL AND __mj_CreatedAt < '${fallbackCutoffISO}'))`,
+            // Opus R5-M6: Exempt proposal-owned Pending notes (OriginProposalID IS NOT NULL) from the
+            // 7-day Memory Manager stale cleanup so human steward approvals after a week never fail.
+            ExtraFilter: `Status='Pending' AND OriginProposalID IS NULL AND ((ExpiresAt IS NOT NULL AND ExpiresAt < '${safeNow}') OR (ExpiresAt IS NULL AND __mj_CreatedAt < '${fallbackCutoffISO}'))`,
             OrderBy: 'ExpiresAt ASC',
             MaxRows: EXPIRED_PENDING_NOTES_BATCH_LIMIT,
             Fields: ['ID', 'ExpiresAt', '__mj_CreatedAt', 'ProtectionTier'],
@@ -928,7 +944,7 @@ export function HasCachedScopeContentDuplicate(
 ): boolean {
     if (!normalizedContent) return false;
     return AIEngine.Instance.AgentNotes.some(existing =>
-        IsInjectableNoteStatus(existing.Status) &&
+        (IsInjectableNoteStatus(existing.Status) || existing.Status === 'Pending') &&
         existing.Note != null &&
         existing.Note.trim().toLowerCase() === normalizedContent &&
         SameOptionalUUID(existing.AgentID, agentId) &&
@@ -937,24 +953,10 @@ export function HasCachedScopeContentDuplicate(
     );
 }
 
-/**
- * Overwrites `userId`, `sourceAgentRunId`, and `sourceConversationId` on extracted notes
- * strictly from the conversations loaded by this extraction pass, clearing model-emitted
- * `agentId`/`companyId` and any conversation/user/run ID outside the loaded set (Finding #13).
- */
+/** Overwrites provenance fields strictly from loaded conversations and clears model-emitted scope IDs (Finding #13). */
 export function EnrichNotesWithConversationContext<
-    TNote extends {
-        agentId?: string;
-        companyId?: string;
-        userId?: string;
-        sourceConversationId?: string;
-        sourceAgentRunId?: string;
-    },
-    TThread extends {
-        conversationId: string;
-        userId?: string | null;
-        agentRunId?: string | null;
-    }
+    TNote extends { agentId?: string; companyId?: string; userId?: string; sourceConversationId?: string; sourceAgentRunId?: string },
+    TThread extends { conversationId: string; userId?: string | null; agentRunId?: string | null }
 >(notes: TNote[], conversationThreads: ReadonlyArray<TThread>): void {
     const conversationContext = new Map<string, { conversationId: string; userId: string | null; agentRunId: string | null }>();
     for (const thread of conversationThreads) {
@@ -965,14 +967,11 @@ export function EnrichNotesWithConversationContext<
             agentRunId: thread.agentRunId || null,
         });
     }
-
     for (const note of notes) {
         note.agentId = undefined;
         note.companyId = undefined;
         const rawConvId = note.sourceConversationId;
-        const ctx = rawConvId && IsValidUUID(rawConvId)
-            ? conversationContext.get(NormalizeUUID(rawConvId))
-            : undefined;
+        const ctx = rawConvId && IsValidUUID(rawConvId) ? conversationContext.get(NormalizeUUID(rawConvId)) : undefined;
         if (!ctx) {
             note.sourceConversationId = undefined;
             note.userId = undefined;

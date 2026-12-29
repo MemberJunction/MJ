@@ -19,6 +19,14 @@ export interface WorkflowOpenDraftOutput {
     ArtifactVersionID: string;
     ContentHash: string;
     Draft: WorkflowDraftDocument;
+    /** True when the caller can view this workflow but cannot edit it (live read-only snapshot). */
+    ReadOnly?: boolean;
+    /** Whether the caller can edit and save changes to this workflow draft. */
+    CanEdit?: boolean;
+    /** Whether the caller can run Safe Preview against this workflow (`canView && canRun`, or admin). */
+    CanPreview?: boolean;
+    /** Whether the caller can instantiate/clone a new editable draft copy. */
+    CanClone?: boolean;
 }
 export interface WorkflowPreparePublishInput {
     ArtifactID: string;
@@ -87,8 +95,10 @@ export interface WorkflowPreviewOptions {
     MaxBudgetUSD?: number;
 }
 export interface WorkflowPreviewInput extends WorkflowPreviewOptions {
-    ArtifactID: string;
+    ArtifactID?: string;
     ArtifactVersionID?: string;
+    /** Published Flow agent ID for read-only Safe Preview when no draft artifact is open. */
+    AgentID?: string;
 }
 export interface WorkflowPreviewTrace {
     StepID: string;

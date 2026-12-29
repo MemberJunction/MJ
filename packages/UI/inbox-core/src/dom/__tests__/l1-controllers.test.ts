@@ -5343,25 +5343,30 @@ describe('L1 Vanilla DOM Inbox Controllers (All 8)', () => {
       expect(feedbackSpy).toHaveBeenCalledWith('link-1', 'Dismiss');
       expect(host.querySelector('[data-mj-ui-name="MJRecordPreviewPopoverController"]')).toBeNull();
 
+      // Dismiss unwraps the trigger. Reload the active fixture before testing navigation.
+      expect(pill.isConnected).toBe(false);
+      ctrl.Update({ Thread: threadWithActiveLink });
+      const activePill = host.querySelector<HTMLButtonElement>('[data-testid="inbox-inline-link-link-1"]')!;
+
       // F-7: Title click -> OpenInNewTab=false; New-tab button, Ctrl+click, middle-click -> OpenInNewTab=true
-      pill.click();
+      activePill.click();
       await flushMicrotasks();
       host.querySelector<HTMLButtonElement>('.mj-record-preview-title-link')!.click();
       expect(openSpy).toHaveBeenLastCalledWith(expect.objectContaining({ OpenInNewTab: false }));
 
-      pill.click();
+      activePill.click();
       await flushMicrotasks();
       host.querySelector<HTMLButtonElement>('.mj-record-preview-new-tab-btn')!.click();
       expect(openSpy).toHaveBeenLastCalledWith(expect.objectContaining({ OpenInNewTab: true }));
 
-      pill.click();
+      activePill.click();
       await flushMicrotasks();
       host
         .querySelector<HTMLButtonElement>('.mj-record-preview-title-link')!
         .dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true, ctrlKey: true }));
       expect(openSpy).toHaveBeenLastCalledWith(expect.objectContaining({ OpenInNewTab: true }));
 
-      pill.click();
+      activePill.click();
       await flushMicrotasks();
       host
         .querySelector<HTMLButtonElement>('.mj-record-preview-title-link')!
@@ -5370,7 +5375,7 @@ describe('L1 Vanilla DOM Inbox Controllers (All 8)', () => {
 
       // F-10: Nested Preview RecordID mismatch exits Loading cleanly with 'Preview unavailable.'
       resolveMode = 'mismatch';
-      pill.click();
+      activePill.click();
       await flushMicrotasks();
       const mismatchPop = host.querySelector<HTMLElement>('[data-mj-ui-name="MJRecordPreviewPopoverController"]')!;
       expect(mismatchPop.querySelector('.mj-record-preview-loading')).toBeNull();
@@ -5891,7 +5896,8 @@ describe('Canvas workspace layout and connected records', () => {
     ctrl.Mount(host);
     const before = document.body.style.userSelect;
     try {
-      expect(host.querySelectorAll('.mj-inbox-splitter[role="separator"][aria-orientation="vertical"]')).toHaveLength(3);
+      expect(host.querySelectorAll('.mj-inbox-splitter[role="separator"][aria-orientation="vertical"]')).toHaveLength(4);
+      expect(element(host, 'inbox-splitter-preview').style.display).toBe('none');
       expect(host.querySelector('[data-testid="inbox-composer-resizer"]')?.getAttribute('aria-orientation')).toBe('horizontal');
       expect(host.querySelector('.mj-inbox-sandbox-frame')).toBeTruthy();
       for (const [pane, field, direction] of [['nav', 'NavWidth', 1], ['list', 'ListWidth', 1], ['inspector', 'InspectorWidth', -1]] as const) {

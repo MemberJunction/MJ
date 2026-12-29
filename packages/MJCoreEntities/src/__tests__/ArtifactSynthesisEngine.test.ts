@@ -1,4 +1,15 @@
-import { DOCUMENT_DESIGN_PRESETS, ExtractDocumentDesignConfig, GetSlideDensityBudget, SLIDE_LAYOUT_CATALOG } from '@memberjunction/artifacts-core';
+import {
+    CreateAudioMediaProjectSpec,
+    CreateImageMediaProjectSpec,
+    CreateVideoMediaProjectSpec,
+    DOCUMENT_DESIGN_PRESETS,
+    ExtractDocumentDesignConfig,
+    GetSlideDensityBudget,
+    MEDIA_DEFAULT_AUDIO_MAX_DURATION_SECONDS,
+    SLIDE_LAYOUT_CATALOG,
+    ValidateMediaProjectSpec,
+    type MediaProjectSpec,
+} from '@memberjunction/artifacts-core';
 import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { describe, it, expect, vi } from 'vitest';
@@ -18,7 +29,7 @@ import {
 describe('ArtifactSynthesisEngine', () => {
     const engine = ArtifactSynthesisEngine.Instance;
 
-    it('normalizes target kind aliases cleanly', () => {
+    it('normalizes target kind aliases cleanly and throws explicitly on unknown targets', () => {
         expect(engine.NormalizeTargetKind('presentation')).toBe('presentation');
         expect(engine.NormalizeTargetKind('Slides')).toBe('presentation');
         expect(engine.NormalizeTargetKind('deck')).toBe('presentation');
@@ -26,10 +37,23 @@ describe('ArtifactSynthesisEngine', () => {
         expect(engine.NormalizeTargetKind('markdown document')).toBe('document');
         expect(engine.NormalizeTargetKind('spreadsheet')).toBe('spreadsheet');
         expect(engine.NormalizeTargetKind('excel spreadsheet')).toBe('spreadsheet');
-        expect(engine.NormalizeTargetKind('unknown-thing')).toBe('presentation');
+        expect(engine.NormalizeTargetKind('image')).toBe('image');
+        expect(engine.NormalizeTargetKind('Image Production')).toBe('image');
+        expect(engine.NormalizeTargetKind('hero image')).toBe('image');
+        expect(engine.NormalizeTargetKind('video')).toBe('video');
+        expect(engine.NormalizeTargetKind('Video Production')).toBe('video');
+        expect(engine.NormalizeTargetKind('audio')).toBe('audio');
+        expect(engine.NormalizeTargetKind('Audio Production')).toBe('audio');
+        expect(engine.NormalizeTargetKind('audio briefing')).toBe('audio');
+        expect(() => engine.NormalizeTargetKind('unknown-thing')).toThrow(/Unsupported artifact synthesis target kind/);
+        expect(() => engine.NormalizeTargetKind('')).toThrow(/Unsupported artifact synthesis target kind/);
+        expect(() => engine.NormalizeTargetKind(null)).toThrow(/Unsupported artifact synthesis target kind/);
         expect(SYNTHESIS_TARGET_TYPE_NAME_MAP.presentation).toBe('Presentation');
         expect(SYNTHESIS_TARGET_TYPE_NAME_MAP.document).toBe('Markdown Document');
         expect(SYNTHESIS_TARGET_TYPE_NAME_MAP.spreadsheet).toBe('Excel Spreadsheet');
+        expect(SYNTHESIS_TARGET_TYPE_NAME_MAP.image).toBe('Image Production');
+        expect(SYNTHESIS_TARGET_TYPE_NAME_MAP.video).toBe('Video Production');
+        expect(SYNTHESIS_TARGET_TYPE_NAME_MAP.audio).toBe('Audio Production');
     });
 
     it('extracts digests from Markdown Document, Spreadsheet with ChartSpec, Presentation, and Whiteboard', () => {
@@ -662,5 +686,147 @@ describe('governed document and spreadsheet synthesis', () => {
                 expect(result.Warnings.some(message => warning.test(message)), result.Warnings.join('\n')).toBe(true);
             }
         }
+    });
+});
+
+describe('media artifact synthesis (image, video, audio)', () => {
+    const engine = ArtifactSynthesisEngine.Instance;
+    const allowedSourceId = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa';
+    const spoofedSourceId = '99999999-9999-4999-8999-999999999999';
+
+    it('digests Image, Video, and Audio Production artifacts cleanly without leaking raw JSON noise', () => {
+        const imgSpec = CreateImageMediaProjectSpec('img-1', 'Hero Banner', {
+            Objective: 'Launch campaign',
+            Audience: 'Buyers',
+            Subject: 'Analytics platform overview',
+            StylePreset: 'product-hero',
+            AspectRatio: '16:9',
+            OutputFormat: 'png',
+        });
+        const imgDigest = engine.ExtractSourceDigest({
+            ArtifactID: allowedSourceId,
+            Name: 'Hero Banner',
+            ArtifactType: 'Image Production',
+            Content: JSON.stringify(imgSpec),
+        });
+        expect(imgDigest.SummaryText).toContain('Image Production "Hero Banner"');
+        expect(imgDigest.SummaryText).toContain('Analytics platform overview');
+
+        const vidSpec = CreateVideoMediaProjectSpec('vid-1', 'Q3 Recap', {
+            OneSentence: 'Highlights from Q3 growth',
+            Audience: 'Leadership',
+            Purpose: 'Inform',
+            TargetDurationTicks: 10000,
+            Formats: ['16:9'],
+        });
+        vidSpec.Video.BeatsById['b1'] = {
+            BeatID: 'b1',
+            OrderKey: 'a0',
+            Label: 'Opening KPI',
+            DurationTicks: 5000,
+            Purpose: 'Show ARR surge',
+            OnScreenText: ['ARR +42%'],
+        };
+        const vidDigest = engine.ExtractSourceDigest({
+            ArtifactID: allowedSourceId,
+            Name: 'Q3 Recap',
+            ArtifactType: 'Video Production',
+            Content: JSON.stringify(vidSpec),
+        });
+        expect(vidDigest.Sections).toContain('Opening KPI');
+        expect(vidDigest.SummaryText).toContain('ARR +42%');
+
+        const audSpec = CreateAudioMediaProjectSpec('aud-1', 'Daily Briefing', {
+            Title: 'Daily Briefing',
+            Objective: 'Morning revenue pulse',
+            Audience: 'Execs',
+            FormatStyle: 'briefing',
+        });
+        audSpec.Audio.BeatsById['c1'] = {
+            BeatID: 'c1',
+            OrderKey: 'a0',
+            Label: 'Top Deals',
+            DurationTicks: 15000,
+        };
+        audSpec.Audio.NarrationLinesById['l1'] = 'Enterprise pipeline grew 30 percent.';
+        audSpec.Audio.LineMetaById['l1'] = { LineID: 'l1', OrderKey: 'a0', BeatID: 'c1' };
+        const audDigest = engine.ExtractSourceDigest({
+            ArtifactID: allowedSourceId,
+            Name: 'Daily Briefing',
+            ArtifactType: 'Audio Production',
+            Content: JSON.stringify(audSpec),
+        });
+        expect(audDigest.Sections).toContain('Top Deals');
+        expect(audDigest.SummaryText).toContain('Enterprise pipeline grew 30 percent.');
+    });
+
+    it('normalizes image, video, and audio synthesis outputs into valid MediaProjectSpecs and strips unverified source IDs', () => {
+        const imgResult = engine.NormalizeSynthesizedOutput({
+            TargetKind: 'image',
+            AllowedSourceArtifactIds: [allowedSourceId],
+            RawOutput: JSON.stringify({
+                title: 'FY27 Hero Visual',
+                description: 'Executive visual',
+                brief: {
+                    objective: 'Show Q3 ARR momentum',
+                    audience: 'Board members',
+                    subject: 'Clean editorial chart motif',
+                    stylePreset: 'editorial',
+                    aspectRatio: '16:9',
+                    outputFormat: 'png',
+                },
+                initialPrompt: 'Editorial geometric growth graphic for Q3 ARR',
+                sourceArtifactIds: [allowedSourceId, spoofedSourceId],
+            }),
+        });
+        expect(imgResult.ArtifactTypeName).toBe('Image Production');
+        expect(imgResult.Warnings.some((w) => w.includes(spoofedSourceId))).toBe(true);
+        const imgSpec = JSON.parse(imgResult.Content) as MediaProjectSpec;
+        expect(ValidateMediaProjectSpec(imgSpec).Valid).toBe(true);
+        expect(imgSpec.MediaKind).toBe('image');
+        expect(Object.keys(imgSpec.SourcesById)).toEqual([allowedSourceId]);
+
+        const audResult = engine.NormalizeSynthesizedOutput({
+            TargetKind: 'audio',
+            AllowedSourceArtifactIds: [allowedSourceId],
+            RawOutput: JSON.stringify({
+                title: 'Long Audio Briefing',
+                brief: { objective: 'Summarize Q3', audience: 'Execs', formatStyle: 'briefing' },
+                beats: [
+                    { beatId: 'b1', label: 'Chapter 1', durationSeconds: 600 },
+                    { beatId: 'b2', label: 'Chapter 2', durationSeconds: 600 },
+                ],
+                narrationLines: [{ lineId: 'l1', beatId: 'b1', text: 'Welcome to the Q3 briefing.' }],
+                sourceArtifactIds: [allowedSourceId],
+            }),
+        });
+        expect(audResult.ArtifactTypeName).toBe('Audio Production');
+        const audSpec = JSON.parse(audResult.Content) as Extract<MediaProjectSpec, { MediaKind: 'audio' }>;
+        expect(ValidateMediaProjectSpec(audSpec).Valid).toBe(true);
+        const totalSeconds =
+            Object.values(audSpec.Audio.BeatsById).reduce((acc, b) => acc + b.DurationTicks, 0) / 1000;
+        expect(totalSeconds).toBeLessThanOrEqual(MEDIA_DEFAULT_AUDIO_MAX_DURATION_SECONDS);
+        expect(audResult.Warnings.some((w) => w.includes('900s'))).toBe(true);
+
+        const vidFallback = engine.BuildDeterministicFallbackSynthesis(
+            [
+                {
+                    ArtifactID: allowedSourceId,
+                    Name: 'Q3 Memo',
+                    ArtifactType: 'Markdown Document',
+                    SummaryText: 'ARR grew 42% YoY across enterprise.',
+                    Sections: ['Summary'],
+                    EmbeddedCharts: [],
+                    CharCount: 36,
+                },
+            ],
+            'video',
+            'Q3 Video Recap',
+            'Summarize Q3 results',
+        );
+        expect(vidFallback.ArtifactTypeName).toBe('Video Production');
+        const vidSpec = JSON.parse(vidFallback.Content) as MediaProjectSpec;
+        expect(ValidateMediaProjectSpec(vidSpec).Valid).toBe(true);
+        expect(vidSpec.MediaKind).toBe('video');
     });
 });

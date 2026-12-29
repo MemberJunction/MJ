@@ -24,25 +24,24 @@ import {
 } from '@memberjunction/core';
 import {
     EvaluatePersonalGraphAgentBinding,
-    BaseGraphEdgeProvider,
     GraphEngine,
-    InboxEntityLinkEdgeProvider,
-    IsPersonalGraphOwner,
     IsPersonalUserGraph,
-    PERSONAL_GRAPH_NAME_PREFIX,
+    IsPrivatePersonalEntityName,
     PERSONAL_GRAPH_SCOPE_ENTITY_NAME,
-    PERSONAL_GRAPH_TYPE_NAME,
-    ResolveUsersEntityID,
     type GraphNodeRef,
     type GraphSubgraph,
-    type MJGraphConceptEntity,
-    type MJGraphEdgeEntity,
-    type MJGraphEdgeProviderEntity,
     type MJGraphEntity,
 } from '@memberjunction/core-entities';
-import { AgentPersonalGraphBindingError } from '@memberjunction/core-entities-server';
-import { MJGlobal,
-    EscapeSQLString, RegisterClass, UUIDsEqual } from '@memberjunction/global';
+import {
+    AgentPersonalGraphBindingError,
+    EnsureUserGraphEdgeProvidersReady,
+    EnsureUserGraphForUser,
+    FindMatchingUserGraphConcepts,
+    ResolveUserGraphForUser,
+    UpsertUserGraphConcept,
+    UpsertUserGraphOutboundEdge,
+} from '@memberjunction/core-entities-server';
+import { EscapeSQLString, RegisterClass } from '@memberjunction/global';
 import { GetGraphContextAction, type GetGraphContextActionResult } from './get-graph-context.action';
 import {
     GetGraphActionBoolean,
@@ -57,241 +56,36 @@ import {
     SetGraphActionOutput,
 } from './graph-action-params';
 
-const GRAPHS_ENTITY = 'MJ: Graphs';
-const GRAPH_TYPES_ENTITY = 'MJ: Graph Types';
-const GRAPH_EDGES_ENTITY = 'MJ: Graph Edges';
-const GRAPH_EDGE_TYPES_ENTITY = 'MJ: Graph Edge Types';
 const GRAPH_CONCEPTS_ENTITY = 'MJ: Graph Concepts';
-const GRAPH_CONCEPT_TYPES_ENTITY = 'MJ: Graph Concept Types';
-const GRAPH_EDGE_PROVIDERS_ENTITY = 'MJ: Graph Edge Providers';
-const INBOX_EDGE_PROVIDER_DRIVER_CLASS = 'InboxEntityLinkEdgeProvider';
 
 const DEFAULT_TRAVERSAL_DEPTH = 2; // Bounded 2-hop neighborhood default matching GetGraphContextAction
 const MAX_TRAVERSAL_DEPTH = 4; // Caps hop expansion to prevent unbounded graph scans
 const DEFAULT_MAX_NODES = 40; // Concise context window node cap for prompt injection
 const MAX_NODES_CAP = 150; // Hard ceiling on returned subgraph nodes per action invocation
 const DEFAULT_PERSONAL_EDGE_WEIGHT = 0.85; // High confidence default for user-recorded personal context edges
+const MAX_CANON_SUBGRAPH_NODES = 25; // Per-Canon-graph node cap when joining Governed Canon context
+const MAX_OUTBOUND_BUSINESS_SEEDS = 10; // Caps outbound business seeds forwarded into Canon lookup
 
 /**
  * Resolves the calling user's Personal Graph (`ScopeEntityID = 'MJ: Users'`, `ScopeRecordID = user.ID`)
- * via live RLS-checked `RunView` as `user`. Returns `null` when not yet provisioned.
+ * via MJ's generalized {@link ResolveUserGraphForUser} engine method.
  */
-export async function ResolvePersonalGraphForUser(
+export function ResolvePersonalGraphForUser(
     provider: IMetadataProvider,
     user: UserInfo,
 ): Promise<MJGraphEntity | null> {
-    const usersEntityId = ResolveUsersEntityID(provider);
-    if (!usersEntityId) {
-        return null;
-    }
-    const rv = RunView.FromMetadataProvider(provider);
-    const res = await rv.RunView<MJGraphEntity>(
-        {
-            EntityName: GRAPHS_ENTITY,
-            ExtraFilter: `ScopeEntityID = '${EscapeSQLString(usersEntityId)}' AND LOWER(ScopeRecordID) = LOWER('${EscapeSQLString(user.ID)}') AND Status = 'Active'`,
-            OrderBy: '__mj_CreatedAt ASC',
-            MaxRows: 1,
-            ResultType: 'entity_object',
-        },
-        user,
-    );
-    if (!res.Success || !Array.isArray(res.Results) || res.Results.length === 0) {
-        return null;
-    }
-    const match = res.Results.find(
-        (g) => IsPersonalUserGraph(g, provider) && IsPersonalGraphOwner(g, user, provider),
-    );
-    return match ?? null;
+    return ResolveUserGraphForUser(provider, user);
 }
 
 /**
- * Resolves or provisions `PersonalGraph(user.ID)` (`LoadMode = 'OnDemand'`, scoped strictly to
- * `MJ: Users` / `user.ID`) and ensures `InboxEntityLinkEdgeProvider` is attached for derived
- * personal inbox links without copying inbox rows into shared `MJ: Graph Edges`.
+ * Resolves or provisions the calling user's user-scoped graph and attaches all registered
+ * contributor derived edge providers via MJ's generalized {@link EnsureUserGraphForUser}.
  */
-export async function EnsurePersonalGraphForUser(
+export function EnsurePersonalGraphForUser(
     provider: IMetadataProvider,
     user: UserInfo,
 ): Promise<{ Graph: MJGraphEntity | null; ErrorMessage?: string }> {
-    const existing = await ResolvePersonalGraphForUser(provider, user);
-    if (existing) {
-        const attached = await ensureInboxEdgeProviderReadyInEngine(provider, user, existing.ID);
-        if (!attached.Ok) {
-            return { Graph: null, ErrorMessage: attached.ErrorMessage ?? 'Failed to ensure active InboxEntityLinkEdgeProvider registration.' };
-        }
-        return { Graph: existing };
-    }
-
-    const usersEntityId = ResolveUsersEntityID(provider);
-    if (!usersEntityId) {
-        return { Graph: null, ErrorMessage: `Entity '${PERSONAL_GRAPH_SCOPE_ENTITY_NAME}' is not available in metadata.` };
-    }
-
-    const graphTypeId = await resolvePersonalGraphTypeId(provider, user);
-    if (!graphTypeId) {
-        return { Graph: null, ErrorMessage: 'No active Graph Type found for provisioning a Personal Graph.' };
-    }
-
-    const graph = await provider.GetEntityObject<MJGraphEntity>(GRAPHS_ENTITY, user);
-    graph.Name = `${PERSONAL_GRAPH_NAME_PREFIX} (${user.Name || user.Email || user.ID.slice(0, 8)})`;
-    graph.Description = 'User-scoped personal context graph (strictly private, outbound-only edges).';
-    graph.GraphTypeID = graphTypeId;
-    graph.LoadMode = 'OnDemand';
-    graph.Status = 'Active';
-    graph.ScopeEntityID = usersEntityId;
-    graph.ScopeRecordID = user.ID.trim().toLowerCase();
-
-    const saved = await graph.Save();
-    if (!saved) {
-        return {
-            Graph: null,
-            ErrorMessage: graph.LatestResult?.CompleteMessage ?? 'Failed to provision Personal Graph.',
-        };
-    }
-
-    const attached = await ensureInboxEdgeProviderReadyInEngine(provider, user, graph.ID);
-    if (!attached.Ok) {
-        return {
-            Graph: null,
-            ErrorMessage: attached.ErrorMessage ?? 'Personal Graph created, but failed to attach active InboxEntityLinkEdgeProvider.',
-        };
-    }
-    return { Graph: graph };
-}
-
-async function resolvePersonalGraphTypeId(
-    provider: IMetadataProvider,
-    user: UserInfo,
-): Promise<string | null> {
-    const rv = RunView.FromMetadataProvider(provider);
-    const res = await rv.RunView<{ ID: string; Name: string }>(
-        {
-            EntityName: GRAPH_TYPES_ENTITY,
-            ExtraFilter: `Status = 'Active' AND Name IN ('${EscapeSQLString(PERSONAL_GRAPH_TYPE_NAME)}', 'Custom', 'Network')`,
-            Fields: ['ID', 'Name'],
-            ResultType: 'simple',
-        },
-        user,
-    );
-    if (!res.Success || !Array.isArray(res.Results) || res.Results.length === 0) {
-        return null;
-    }
-    const personal = res.Results.find((r) => r.Name.toLowerCase() === PERSONAL_GRAPH_TYPE_NAME.toLowerCase());
-    if (personal) return personal.ID;
-    const custom = res.Results.find((r) => r.Name.toLowerCase() === 'custom');
-    return custom?.ID ?? res.Results[0]?.ID ?? null;
-}
-
-async function ensureInboxEdgeProviderAttached(
-    provider: IMetadataProvider,
-    user: UserInfo,
-    graphId: string,
-): Promise<{ Ok: boolean; Changed?: boolean; ErrorMessage?: string }> {
-    if (!provider.EntityByName(GRAPH_EDGE_PROVIDERS_ENTITY)) {
-        return { Ok: false, ErrorMessage: 'MJ: Graph Edge Providers metadata is unavailable.' };
-    }
-    const rv = RunView.FromMetadataProvider(provider);
-    const existing = await rv.RunView<{ ID: string; IsActive?: boolean }>(
-        {
-            EntityName: GRAPH_EDGE_PROVIDERS_ENTITY,
-            ExtraFilter: `GraphID = '${EscapeSQLString(graphId)}' AND DriverClass = '${EscapeSQLString(INBOX_EDGE_PROVIDER_DRIVER_CLASS)}'`,
-            Fields: ['ID', 'IsActive'],
-            MaxRows: 1,
-            ResultType: 'simple',
-        },
-        user,
-    );
-    if (!existing.Success) {
-        return { Ok: false, ErrorMessage: existing.ErrorMessage || 'Failed querying MJ: Graph Edge Providers.' };
-    }
-    if (Array.isArray(existing.Results) && existing.Results.length > 0) {
-        const found = existing.Results[0];
-        if (found.IsActive !== false) {
-            return { Ok: true, Changed: false };
-        }
-        const existingEntity = await provider.GetEntityObject<MJGraphEdgeProviderEntity>(GRAPH_EDGE_PROVIDERS_ENTITY, user);
-        const loaded = await existingEntity.Load(found.ID);
-        if (!loaded) {
-            return { Ok: false, ErrorMessage: `Could not load inactive ${INBOX_EDGE_PROVIDER_DRIVER_CLASS} registration (${found.ID}).` };
-        }
-        existingEntity.IsActive = true;
-        const reactivated = await existingEntity.Save();
-        if (!reactivated) {
-            return {
-                Ok: false,
-                ErrorMessage: existingEntity.LatestResult?.CompleteMessage ?? `Failed reactivating ${INBOX_EDGE_PROVIDER_DRIVER_CLASS}.`,
-            };
-        }
-        return { Ok: true, Changed: true };
-    }
-    const row = await provider.GetEntityObject<MJGraphEdgeProviderEntity>(GRAPH_EDGE_PROVIDERS_ENTITY, user);
-    row.GraphID = graphId;
-    row.Name = 'Personal Inbox Entity Links';
-    row.Description = 'Projects confirmed/active personal Inbox entity links as derived outbound edges.';
-    row.DriverClass = INBOX_EDGE_PROVIDER_DRIVER_CLASS;
-    row.Configuration = JSON.stringify({ EdgeType: 'Mentions', ConfirmedOnly: false });
-    row.Sequence = 10;
-    row.IsActive = true;
-    const saved = await row.Save();
-    if (!saved) {
-        return {
-            Ok: false,
-            ErrorMessage: row.LatestResult?.CompleteMessage ?? `Failed saving ${INBOX_EDGE_PROVIDER_DRIVER_CLASS} registration.`,
-        };
-    }
-    return { Ok: true, Changed: true };
-}
-
-/**
- * Ensures `InboxEntityLinkEdgeProvider` is BOTH persisted active in `MJ: Graph Edge Providers`,
- * resolvable via `ClassFactory`, AND loaded in `GraphEngine.Instance.EdgeProviders` (R2-M13).
- */
-async function ensureInboxEdgeProviderReadyInEngine(
-    provider: IMetadataProvider,
-    user: UserInfo,
-    graphId: string,
-): Promise<{ Ok: boolean; Changed: boolean; ErrorMessage?: string }> {
-    // Ensure InboxEntityLinkEdgeProvider class module is retained and registered in ClassFactory (R2-M13).
-    const reg = MJGlobal.Instance.ClassFactory.GetRegistration(BaseGraphEdgeProvider, INBOX_EDGE_PROVIDER_DRIVER_CLASS);
-    const driverInstance = reg
-        ? MJGlobal.Instance.ClassFactory.CreateInstance<BaseGraphEdgeProvider>(
-              BaseGraphEdgeProvider,
-              INBOX_EDGE_PROVIDER_DRIVER_CLASS,
-          )
-        : null;
-    if (!driverInstance || !(driverInstance instanceof InboxEntityLinkEdgeProvider)) {
-        return {
-            Ok: false,
-            Changed: false,
-            ErrorMessage: `Derived edge provider driver '${INBOX_EDGE_PROVIDER_DRIVER_CLASS}' is not registered in ClassFactory.`,
-        };
-    }
-    const attachRes = await ensureInboxEdgeProviderAttached(provider, user, graphId);
-    if (!attachRes.Ok) {
-        return {
-            Ok: false,
-            Changed: Boolean(attachRes.Changed),
-            ErrorMessage: attachRes.ErrorMessage,
-        };
-    }
-    const isLoadedInEngine = (): boolean =>
-        (GraphEngine.Instance.EdgeProviders ?? []).some(
-            (ep) =>
-                ep.IsActive !== false &&
-                UUIDsEqual(ep.GraphID, graphId) &&
-                ep.DriverClass?.trim() === INBOX_EDGE_PROVIDER_DRIVER_CLASS,
-        );
-    if (attachRes.Changed || !isLoadedInEngine()) {
-        await GraphEngine.Instance.Config(true, user, provider);
-    }
-    if (!isLoadedInEngine()) {
-        return {
-            Ok: false,
-            Changed: Boolean(attachRes.Changed),
-            ErrorMessage: `Active ${INBOX_EDGE_PROVIDER_DRIVER_CLASS} registration for graph '${graphId}' is not present in GraphEngine.Instance.EdgeProviders after refresh.`,
-        };
-    }
-    return { Ok: true, Changed: Boolean(attachRes.Changed) };
+    return EnsureUserGraphForUser(provider, user);
 }
 
 function resolveActionProvider(params: RunActionParams): IMetadataProvider {
@@ -392,8 +186,8 @@ export class QueryPersonalGraphAction extends BaseAction {
             const maxNodes = clampMaxNodes(GetGraphActionNumber(params, 'MaxNodes', DEFAULT_MAX_NODES));
             const edgeTypes = ParseGraphActionStringList(GetGraphActionParam(params, 'EdgeTypes')) ?? [];
 
-            // Ensure active InboxEntityLinkEdgeProvider registration AND engine/ClassFactory availability before traversal (R2-M13).
-            const attachRes = await ensureInboxEdgeProviderReadyInEngine(provider, user, personalGraph.ID);
+            // Ensure all contributor derived edge providers are registered and loaded in GraphEngine.
+            const attachRes = await EnsureUserGraphEdgeProvidersReady(provider, user, personalGraph.ID);
             if (!attachRes.Ok) {
                 return {
                     Success: false,
@@ -403,7 +197,7 @@ export class QueryPersonalGraphAction extends BaseAction {
             }
 
             if (question) {
-                const conceptSeeds = await findMatchingPersonalConcepts(provider, user, personalGraph.ID, question);
+                const conceptSeeds = await FindMatchingUserGraphConcepts(provider, user, personalGraph.ID, question);
                 seeds.push(...conceptSeeds);
                 if (seeds.length === 0) {
                     // Explicit no-match when a Question yields zero personal concept evidence (R1-M8).
@@ -513,13 +307,10 @@ export class RecordPersonalContextAction extends BaseAction {
 
             let conceptId: string | null = null;
             if (conceptName) {
-                const conceptResult = await createOrUpdatePersonalConcept(
-                    provider,
-                    user,
-                    graph.ID,
-                    conceptName,
-                    conceptDescription,
-                );
+                const conceptResult = await UpsertUserGraphConcept(provider, user, graph.ID, {
+                    Name: conceptName,
+                    Description: conceptDescription,
+                });
                 if (!conceptResult.ConceptID) {
                     return {
                         Success: false,
@@ -532,7 +323,7 @@ export class RecordPersonalContextAction extends BaseAction {
 
             let edgeId: string | null = null;
             if (targetEntityName && targetRecordId) {
-                const edgeResult = await createPersonalOutboundEdge(provider, user, graph.ID, {
+                const edgeResult = await UpsertUserGraphOutboundEdge(provider, user, graph.ID, {
                     SourceConceptID: conceptId,
                     TargetEntityName: targetEntityName,
                     TargetRecordID: targetRecordId,
@@ -700,7 +491,7 @@ export class TraverseUserContextAction extends BaseAction {
                 seeds.push({ EntityName: 'MJ: Inbox Threads', RecordID: inboxThreadId });
             }
             if (seeds.length === 0 && question && personalGraph) {
-                const conceptSeeds = await findMatchingPersonalConcepts(provider, user, personalGraph.ID, question);
+                const conceptSeeds = await FindMatchingUserGraphConcepts(provider, user, personalGraph.ID, question);
                 seeds.push(...conceptSeeds);
             }
             if (seeds.length === 0 && !question) {
@@ -709,7 +500,7 @@ export class TraverseUserContextAction extends BaseAction {
 
             let personalSubgraph: GraphSubgraph | null = null;
             if (personalGraph && seeds.length > 0) {
-                const travAttachRes = await ensureInboxEdgeProviderReadyInEngine(provider, user, personalGraph.ID);
+                const travAttachRes = await EnsureUserGraphEdgeProvidersReady(provider, user, personalGraph.ID);
                 if (!travAttachRes.Ok) {
                     return {
                         Success: false,
@@ -763,7 +554,7 @@ export class TraverseUserContextAction extends BaseAction {
                                     ? [{ Name: 'Seeds', Value: discoveredTargetSeeds, Type: 'Input' as const }]
                                     : []),
                                 { Name: 'Depth', Value: 1, Type: 'Input' },
-                                { Name: 'MaxNodes', Value: Math.min(maxNodes, 25), Type: 'Input' },
+                                { Name: 'MaxNodes', Value: Math.min(maxNodes, MAX_CANON_SUBGRAPH_NODES), Type: 'Input' },
                                 ...(asOfDate ? [{ Name: 'AsOfDate', Value: asOfDate.toISOString(), Type: 'Input' as const }] : []),
                                 ...(audienceReaders && audienceReaders.length > 0
                                     ? [{ Name: 'AudienceReaders', Value: audienceReaders, Type: 'Input' as const }]
@@ -920,193 +711,6 @@ export class TraverseUserContextAction extends BaseAction {
     }
 }
 
-async function findMatchingPersonalConcepts(
-    provider: IMetadataProvider,
-    user: UserInfo,
-    graphId: string,
-    question: string,
-): Promise<GraphNodeRef[]> {
-    const terms = question
-        .trim()
-        .toLowerCase()
-        .split(/[^a-z0-9_-]+/i)
-        .filter((t) => t.length >= 3)
-        .slice(0, 6);
-    if (terms.length === 0 || !provider.EntityByName(GRAPH_CONCEPTS_ENTITY)) {
-        return [];
-    }
-    const termPredicates = terms
-        .map((t) => {
-            const esc = EscapeSQLString(t);
-            return `(LOWER(Name) LIKE '%${esc}%' OR LOWER(COALESCE(Description, '')) LIKE '%${esc}%' OR LOWER(COALESCE(Synonyms, '')) LIKE '%${esc}%')`;
-        })
-        .join(' OR ');
-    const rv = RunView.FromMetadataProvider(provider);
-    const pageSize = 250; // Exhausts every matching personal concept page before relevance ranking (R2-M14)
-    const collected: Array<Pick<MJGraphConceptEntity, 'ID' | 'Name' | 'Description' | 'Synonyms'>> = [];
-    for (let page = 0; ; page++) {
-        const res = await rv.RunView<Pick<MJGraphConceptEntity, 'ID' | 'Name' | 'Description' | 'Synonyms'>>(
-            {
-                EntityName: GRAPH_CONCEPTS_ENTITY,
-                ExtraFilter: `GraphID = '${EscapeSQLString(graphId)}' AND Status <> 'Deprecated' AND (${termPredicates})`,
-                Fields: ['ID', 'Name', 'Description', 'Synonyms'],
-                OrderBy: 'ID ASC',
-                StartRow: page * pageSize,
-                MaxRows: pageSize,
-                ResultType: 'simple',
-            },
-            user,
-        );
-        if (!res.Success || !Array.isArray(res.Results) || res.Results.length === 0) {
-            break;
-        }
-        collected.push(...res.Results);
-        if (res.Results.length < pageSize) {
-            break;
-        }
-    }
-    if (collected.length === 0) {
-        return [];
-    }
-    const normalizedQuestion = question.trim().toLowerCase();
-    const scored = collected
-        .map((row) => {
-            const nameLower = (row.Name ?? '').toLowerCase();
-            const haystack = `${nameLower} ${row.Description ?? ''} ${row.Synonyms ?? ''}`.toLowerCase();
-            const hits = terms.filter((t) => haystack.includes(t)).length;
-            const exactBonus = nameLower === normalizedQuestion ? 2 : nameLower.includes(normalizedQuestion) ? 1 : 0;
-            return { row, hits, exactBonus };
-        })
-        .filter((entry) => entry.hits > 0)
-        .sort(
-            (a, b) =>
-                b.hits - a.hits ||
-                b.exactBonus - a.exactBonus ||
-                (a.row.Name ?? '').localeCompare(b.row.Name ?? ''),
-        );
-    return scored.slice(0, 5).map((entry) => ({ EntityName: GRAPH_CONCEPTS_ENTITY, RecordID: entry.row.ID }));
-}
-
-async function createOrUpdatePersonalConcept(
-    provider: IMetadataProvider,
-    user: UserInfo,
-    graphId: string,
-    name: string,
-    description: string | null | undefined,
-): Promise<{ ConceptID: string | null; ErrorMessage?: string }> {
-    const rv = RunView.FromMetadataProvider(provider);
-    const existing = await rv.RunView<MJGraphConceptEntity>(
-        {
-            EntityName: GRAPH_CONCEPTS_ENTITY,
-            ExtraFilter: `GraphID = '${EscapeSQLString(graphId)}' AND LOWER(Name) = LOWER('${EscapeSQLString(name)}')`,
-            MaxRows: 1,
-            ResultType: 'entity_object',
-        },
-        user,
-    );
-    if (existing.Success && existing.Results.length > 0) {
-        const row = existing.Results[0]!;
-        if (description && description.trim()) {
-            row.Description = description.trim();
-            const ok = await row.Save();
-            if (!ok) {
-                return { ConceptID: null, ErrorMessage: row.LatestResult?.CompleteMessage };
-            }
-        }
-        return { ConceptID: row.ID };
-    }
-
-    const conceptTypeRes = await rv.RunView<{ ID: string; Name: string }>(
-        {
-            EntityName: GRAPH_CONCEPT_TYPES_ENTITY,
-            Fields: ['ID', 'Name'],
-            MaxRows: 10,
-            ResultType: 'simple',
-        },
-        user,
-    );
-    const conceptTypeId = conceptTypeRes.Success ? conceptTypeRes.Results[0]?.ID ?? null : null;
-    if (!conceptTypeId) {
-        return { ConceptID: null, ErrorMessage: 'No active Graph Concept Type found in metadata.' };
-    }
-
-    const concept = await provider.GetEntityObject<MJGraphConceptEntity>(GRAPH_CONCEPTS_ENTITY, user);
-    concept.GraphID = graphId;
-    concept.ConceptTypeID = conceptTypeId;
-    concept.Name = name.trim();
-    concept.Description = description?.trim() || null;
-    concept.Status = 'Approved';
-    concept.Origin = 'Declared';
-
-    const saved = await concept.Save();
-    if (!saved) {
-        return { ConceptID: null, ErrorMessage: concept.LatestResult?.CompleteMessage };
-    }
-    return { ConceptID: concept.ID };
-}
-
-async function createPersonalOutboundEdge(
-    provider: IMetadataProvider,
-    user: UserInfo,
-    graphId: string,
-    input: {
-        SourceConceptID: string | null;
-        TargetEntityName: string;
-        TargetRecordID: string;
-        EdgeTypeName: string;
-        Description: string | null;
-        Weight: number;
-    },
-): Promise<{ EdgeID: string | null; ErrorMessage?: string }> {
-    const targetEntity = provider.EntityByName(input.TargetEntityName);
-    if (!targetEntity) {
-        return { EdgeID: null, ErrorMessage: `Target entity '${input.TargetEntityName}' not found in metadata.` };
-    }
-    const sourceEntity = input.SourceConceptID
-        ? provider.EntityByName(GRAPH_CONCEPTS_ENTITY)
-        : provider.EntityByName(PERSONAL_GRAPH_SCOPE_ENTITY_NAME);
-    if (!sourceEntity) {
-        return { EdgeID: null, ErrorMessage: 'Could not resolve source entity metadata for personal edge.' };
-    }
-
-    const rv = RunView.FromMetadataProvider(provider);
-    const edgeTypeRes = await rv.RunView<{ ID: string; Name: string; GraphID: string | null }>(
-        {
-            EntityName: GRAPH_EDGE_TYPES_ENTITY,
-            ExtraFilter: `LOWER(Name) = LOWER('${EscapeSQLString(input.EdgeTypeName)}') AND AllowStored = 1`,
-            Fields: ['ID', 'Name', 'GraphID'],
-            ResultType: 'simple',
-        },
-        user,
-    );
-    const edgeType =
-        edgeTypeRes.Success && edgeTypeRes.Results.length > 0
-            ? edgeTypeRes.Results.find((et) => et.GraphID === null || UUIDsEqual(et.GraphID, graphId)) ??
-              edgeTypeRes.Results[0]
-            : null;
-    if (!edgeType) {
-        return { EdgeID: null, ErrorMessage: `Stored edge type '${input.EdgeTypeName}' not found.` };
-    }
-
-    const edge = await provider.GetEntityObject<MJGraphEdgeEntity>(GRAPH_EDGES_ENTITY, user);
-    edge.GraphID = graphId;
-    edge.EdgeTypeID = edgeType.ID;
-    edge.SourceEntityID = sourceEntity.ID;
-    edge.SourceRecordID = input.SourceConceptID ?? user.ID;
-    edge.TargetEntityID = targetEntity.ID;
-    edge.TargetRecordID = input.TargetRecordID.trim();
-    edge.Weight = input.Weight;
-    edge.Description = input.Description;
-    edge.Origin = 'Declared';
-    edge.Status = 'Approved';
-
-    const saved = await edge.Save();
-    if (!saved) {
-        return { EdgeID: null, ErrorMessage: edge.LatestResult?.CompleteMessage };
-    }
-    return { EdgeID: edge.ID };
-}
-
 function collectOutboundBusinessSeeds(
     personalSubgraph: GraphSubgraph | null,
     initialSeeds: ReadonlyArray<GraphNodeRef>,
@@ -1118,6 +722,7 @@ function collectOutboundBusinessSeeds(
         if (
             lower === PERSONAL_GRAPH_SCOPE_ENTITY_NAME.toLowerCase() ||
             lower.startsWith('mj: inbox ') ||
+            IsPrivatePersonalEntityName(entityName) ||
             lower === GRAPH_CONCEPTS_ENTITY.toLowerCase()
         ) {
             return;
@@ -1134,5 +739,5 @@ function collectOutboundBusinessSeeds(
     for (const edge of personalSubgraph?.Edges ?? []) {
         pushIfShared(edge.Target.EntityName, edge.Target.RecordID);
     }
-    return out.slice(0, 10);
+    return out.slice(0, MAX_OUTBOUND_BUSINESS_SEEDS);
 }

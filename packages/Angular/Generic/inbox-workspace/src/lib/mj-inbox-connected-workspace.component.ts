@@ -10,11 +10,13 @@ import {
   ViewChild,
   inject,
 } from '@angular/core';
+import type { InboxDocumentUrlProvider } from './inbox-document-preview';
 import { BaseEntity, type BaseEntityEvent } from '@memberjunction/core';
 import { UserInfoEngine } from '@memberjunction/core-entities';
 import { MJEventType, MJGlobal, UUIDMap, UUIDSet, UUIDsEqual } from '@memberjunction/global';
 import { BaseAngularComponent } from '@memberjunction/ng-base-types';
 import {
+  ApplyInboxMentionFeedback,
   ApplyLayoutPrefsToInboxUserSettings,
   ComputeInboxThreadListFingerprint,
   CreateFailClosedGovernancePolicy,
@@ -36,6 +38,7 @@ import {
   type InboxLinkFeedbackKind,
   type InboxRuleModel,
   type InboxThreadActionKind,
+  type InboxThreadActionOptions,
   type InboxThreadModel,
   type InboxUserSettings,
   type InboxUserViewModel,
@@ -59,6 +62,7 @@ import { MJInboxWorkspaceComponent } from '@memberjunction/ng-inbox';
 import {
   DEFAULT_INBOX_PAGE_SIZE,
   InboxRemoteDataAdapter,
+  ResolveEffectiveSnoozeUntilIso,
   RuleModelToServerJson,
   ScrubRevokedThreadState,
 } from './inbox-remote-adapter';
@@ -127,6 +131,12 @@ export class MJInboxConnectedWorkspaceComponent
   private currentPageOffset = 0;
   private readonly outboxThreadByMessageId = new UUIDMap<string>();
   private readonly discardedThreadIds = new UUIDSet();
+  private readonly readStateGuardByThread = new UUIDMap<{
+    IsRead: boolean;
+    StartSeq: number;
+    SettledSeq: number | null;
+  }>();
+  private readStateMutationSeq = 0;
 
   public WorkspaceData: InboxWorkspaceData = {
     Threads: [],
@@ -204,6 +214,8 @@ export class MJInboxConnectedWorkspaceComponent
     return this.initialThreadID;
   }
 
+  @Input() public DocumentUrls?: InboxDocumentUrlProvider;
+  @Output() public readonly SemanticDocumentOpenRequested = new EventEmitter<InboxEntityLinkModel>();
   @Output() public readonly RecordOpenRequested = new EventEmitter<RecordOpenRequestedEventArgs>();
   @Output() public readonly OpenConnectedAccountsRequested =
     new EventEmitter<OpenConnectedAccountsRequestedEventArgs>();
@@ -491,7 +503,7 @@ export class MJInboxConnectedWorkspaceComponent
     if (!provider || this.isDestroyed) return;
     const seq = ++this.viewQuerySeq;
     const revEpoch = this.hydrationRevocationEpoch;
-
+    const readSeqAtStart = this.readStateMutationSeq;
     try {
       const adapter = new InboxRemoteDataAdapter(provider);
       const usingUserView = Boolean(this.activeUserViewID);
@@ -522,10 +534,13 @@ export class MJInboxConnectedWorkspaceComponent
       if (this.isDestroyed || seq !== this.viewQuerySeq || this.hydrationRevocationEpoch !== revEpoch) return;
 
       this.currentPageOffset = Math.max(0, page.Threads.length - DEFAULT_INBOX_PAGE_SIZE);
+      const guardedPageThreads = page.Threads.map((t) =>
+        this.applyPendingReadStateOverride(t, readSeqAtStart),
+      );
       const mergedThreads =
         usingUserView || replaceCurrentPage
-          ? this.mergeOrderedUserViewThreads(this.WorkspaceData.Threads, page.Threads, false)
-          : this.mergeThreadLists(this.WorkspaceData.Threads, page.Threads);
+          ? this.mergeOrderedUserViewThreads(this.WorkspaceData.Threads, guardedPageThreads, false)
+          : this.mergeThreadLists(this.WorkspaceData.Threads, guardedPageThreads, readSeqAtStart);
       const selectedId = this.getCurrentSelectedThreadID();
       // R7-M1: Only enforce list-absence short-circuit for custom MJ: User Views (R2-H3); on standard views
       // ALWAYS independently revalidate selectedId via FetchThreadByID before ever changing selection!
@@ -552,8 +567,8 @@ export class MJInboxConnectedWorkspaceComponent
 
       const freshMerged =
         usingUserView || replaceCurrentPage
-          ? this.mergeOrderedUserViewThreads(this.WorkspaceData.Threads, page.Threads, false)
-          : this.mergeThreadLists(this.WorkspaceData.Threads, page.Threads);
+          ? this.mergeOrderedUserViewThreads(this.WorkspaceData.Threads, guardedPageThreads, false)
+          : this.mergeThreadLists(this.WorkspaceData.Threads, guardedPageThreads, readSeqAtStart);
       const finalThreads = this.applyHydratedSelectionToList(
         freshMerged,
         hydratedSelection,
@@ -618,6 +633,7 @@ export class MJInboxConnectedWorkspaceComponent
 
     const seq = (this.hydrateSeqByThread.Get(selectedId) ?? 0) + 1;
     this.hydrateSeqByThread.Set(selectedId, seq);
+    const readSeqAtStart = this.readStateMutationSeq;
     const internalDomains = this.WorkspaceData.Governance.EffectivePolicy.InternalDomains;
     try {
       if (candidate) {
@@ -629,7 +645,10 @@ export class MJInboxConnectedWorkspaceComponent
         if (this.isDestroyed || this.hydrateSeqByThread.Get(selectedId) !== seq) {
           return { Kind: 'none' };
         }
-        return { Kind: 'updated', Thread: hydrated };
+        return {
+          Kind: 'updated',
+          Thread: this.applyPendingReadStateOverride(hydrated, readSeqAtStart),
+        };
       }
       const fetched = await adapter.FetchThreadByID(
         selectedId,
@@ -640,7 +659,9 @@ export class MJInboxConnectedWorkspaceComponent
       if (this.isDestroyed || this.hydrateSeqByThread.Get(selectedId) !== seq) {
         return { Kind: 'none' };
       }
-      return fetched ? { Kind: 'updated', Thread: fetched } : { Kind: 'missing' };
+      return fetched
+        ? { Kind: 'updated', Thread: this.applyPendingReadStateOverride(fetched, readSeqAtStart) }
+        : { Kind: 'missing' };
     } catch (error) {
       if (this.isDestroyed || this.hydrateSeqByThread.Get(selectedId) !== seq) {
         return { Kind: 'none' };
@@ -740,6 +761,7 @@ export class MJInboxConnectedWorkspaceComponent
     this.workspaceComp?.InvalidatePreviewCache();
     this.slotContributionsThreadID = undefined;
     this.discardedThreadIds.Clear();
+    this.readStateGuardByThread.Clear();
     this.WorkspaceData = {
       ...this.WorkspaceData,
       SlotContributions: [],
@@ -957,6 +979,7 @@ export class MJInboxConnectedWorkspaceComponent
     if (!provider) return;
     const seq = ++this.viewQuerySeq;
     const revEpoch = this.hydrationRevocationEpoch;
+    const readSeqAtStart = this.readStateMutationSeq;
     const startRow = append ? this.currentPageOffset + DEFAULT_INBOX_PAGE_SIZE : 0;
 
     try {
@@ -981,11 +1004,14 @@ export class MJInboxConnectedWorkspaceComponent
       if (this.isDestroyed || seq !== this.viewQuerySeq || this.hydrationRevocationEpoch !== revEpoch) return;
 
       this.currentPageOffset = startRow;
+      const guardedPageThreads = page.Threads.map((t) =>
+        this.applyPendingReadStateOverride(t, readSeqAtStart),
+      );
       // For custom MJ: User Views, replace the non-append view collection so unrelated prior-view
       // threads never leak into the active view; preserve existing hydration only for threads in `page` (R1-H10).
       const nextThreads = this.activeUserViewID
-        ? this.mergeOrderedUserViewThreads(this.WorkspaceData.Threads, page.Threads, append)
-        : this.mergeThreadLists(this.WorkspaceData.Threads, page.Threads);
+        ? this.mergeOrderedUserViewThreads(this.WorkspaceData.Threads, guardedPageThreads, append)
+        : this.mergeThreadLists(this.WorkspaceData.Threads, guardedPageThreads, readSeqAtStart);
       this.commitThreadsIfChanged(nextThreads, page.TotalCount);
 
       if (!skipAutoHydrate) {
@@ -1093,6 +1119,7 @@ export class MJInboxConnectedWorkspaceComponent
     capturedRevEpoch: number,
   ): Promise<void> {
     const adapter = new InboxRemoteDataAdapter(provider);
+    const readSeqAtStart = this.readStateMutationSeq;
     const internalDomains = this.WorkspaceData.Governance.EffectivePolicy.InternalDomains;
     try {
       if (existing) {
@@ -1114,9 +1141,10 @@ export class MJInboxConnectedWorkspaceComponent
           // Never reinsert a thread that was excluded by a view switch or refresh (R2-H3).
           return;
         }
+        const resolvedHydrated = this.applyPendingReadStateOverride(hydrated, readSeqAtStart);
         this.WorkspaceData = {
           ...this.WorkspaceData,
-          Threads: this.WorkspaceData.Threads.map((t) => (UUIDsEqual(t.ID, threadID) ? hydrated : t)),
+          Threads: this.WorkspaceData.Threads.map((t) => (UUIDsEqual(t.ID, threadID) ? resolvedHydrated : t)),
         };
         this.cdr.markForCheck();
       } else {
@@ -1145,7 +1173,7 @@ export class MJInboxConnectedWorkspaceComponent
         }
         this.WorkspaceData = {
           ...this.WorkspaceData,
-          Threads: this.mergeThreadLists(this.WorkspaceData.Threads, [fetched]),
+          Threads: this.mergeThreadLists(this.WorkspaceData.Threads, [fetched], readSeqAtStart),
         };
         this.cdr.markForCheck();
       }
@@ -1235,16 +1263,18 @@ export class MJInboxConnectedWorkspaceComponent
   private mergeThreadLists(
     current: ReadonlyArray<InboxThreadModel>,
     incoming: ReadonlyArray<InboxThreadModel>,
+    requestStartReadSeq?: number,
   ): InboxThreadModel[] {
     const merged: InboxThreadModel[] = [...current];
     const indexById = new UUIDMap<number>();
     for (let i = 0; i < merged.length; i++) {
       indexById.Set(merged[i]!.ID, i);
     }
-    for (const next of incoming) {
-      if (this.discardedThreadIds.Has(next.ID)) {
+    for (const rawNext of incoming) {
+      if (this.discardedThreadIds.Has(rawNext.ID)) {
         continue;
       }
+      const next = this.applyPendingReadStateOverride(rawNext, requestStartReadSeq);
       const idx = indexById.Get(next.ID);
       if (idx !== undefined) {
         const existing = merged[idx]!;
@@ -1337,9 +1367,37 @@ export class MJInboxConnectedWorkspaceComponent
     };
   }
 
+  private applyPendingReadStateOverride(
+    thread: InboxThreadModel,
+    requestStartReadSeq?: number,
+  ): InboxThreadModel {
+    const guard = this.readStateGuardByThread.Get(thread.ID);
+    if (!guard) {
+      return thread;
+    }
+    // Override while the mutation is still in flight (SettledSeq === null) OR when it settled
+    // after the read request started (protecting against concurrent GetThread/ListThreads returning stale pre-write state).
+    const mustOverride =
+      guard.SettledSeq === null ||
+      (requestStartReadSeq !== undefined && guard.SettledSeq > requestStartReadSeq);
+    if (!mustOverride) {
+      return thread;
+    }
+    const nextUnreadCount = guard.IsRead ? 0 : Math.max(1, thread.UnreadCount ?? 0);
+    if (thread.IsRead === guard.IsRead && thread.UnreadCount === nextUnreadCount) {
+      return thread;
+    }
+    return {
+      ...thread,
+      IsRead: guard.IsRead,
+      UnreadCount: nextUnreadCount,
+    };
+  }
+
   private applyLocalThreadActionToWorkspaceData(
     threadID: string,
     action: InboxThreadActionKind,
+    options?: InboxThreadActionOptions,
   ): void {
     this.WorkspaceData = {
       ...this.WorkspaceData,
@@ -1349,13 +1407,17 @@ export class MJInboxConnectedWorkspaceComponent
           case 'MarkRead':
             return { ...t, IsRead: true, UnreadCount: 0 };
           case 'MarkUnread':
-            return { ...t, IsRead: false };
+            return { ...t, IsRead: false, UnreadCount: Math.max(1, t.UnreadCount ?? 0) };
           case 'Archive':
             return { ...t, Status: 'Archived' };
           case 'Reopen':
             return { ...t, Status: 'Open', SnoozedUntil: null };
           case 'Snooze':
-            return { ...t, Status: 'Snoozed' };
+            return {
+              ...t,
+              Status: 'Snoozed',
+              SnoozedUntil: ResolveEffectiveSnoozeUntilIso(options?.SnoozedUntil),
+            };
           case 'Star':
             return { ...t, IsStarred: true };
           case 'Unstar':
@@ -1397,16 +1459,19 @@ export class MJInboxConnectedWorkspaceComponent
     linkID: string,
     feedback: InboxLinkFeedbackKind,
   ): void {
-    const nextState: InboxEntityLinkModel['State'] =
-      feedback === 'Dismiss' ? 'Dismissed' : feedback === 'Confirm' ? 'Confirmed' : 'Corrected';
+    const affected = new UUIDSet([linkID]);
     this.WorkspaceData = {
       ...this.WorkspaceData,
-      Threads: this.WorkspaceData.Threads.map((t) => ({
-        ...t,
-        EntityLinks: t.EntityLinks.map((l) =>
-          UUIDsEqual(l.ID, linkID) ? { ...l, State: nextState } : l,
-        ),
-      })),
+      Threads: this.WorkspaceData.Threads.map(thread => {
+        if (feedback !== 'Correct') return ApplyInboxMentionFeedback(thread, linkID, feedback);
+        if (!thread.EntityLinks.some(link => affected.Has(link.ID))) return thread;
+        return {
+          ...thread,
+          EntityLinks: thread.EntityLinks.map(link =>
+            affected.Has(link.ID) ? { ...link, State: 'Corrected' as const } : link,
+          ),
+        };
+      }),
     };
     this.cdr.markForCheck();
   }
@@ -1552,13 +1617,97 @@ export class MJInboxConnectedWorkspaceComponent
     }
   }
 
+  private documentOpenSequence = 0;
+
+  private async openSemanticDocument(link: InboxEntityLinkModel): Promise<boolean> {
+    const epoch = this.hydrationRevocationEpoch;
+    const sequence = ++this.documentOpenSequence;
+    const provider = this.ProviderToUse;
+    const selected = this.getCurrentSelectedThreadID();
+    const isCurrent = () => !this.isDestroyed && this.hydrationRevocationEpoch === epoch &&
+      this.documentOpenSequence === sequence && provider === this.ProviderToUse &&
+      this.sameSelectedThread(selected, this.getCurrentSelectedThreadID());
+    try {
+      const result = await new InboxRemoteDataAdapter(provider).ResolveSemanticDocument(link, this.DocumentUrls);
+      if (!isCurrent()) return true;
+      if (result.Allowed) {
+        this.SemanticDocumentOpenRequested.emit(link);
+        return result.Item ? this.workspaceComp?.OpenDocumentInPreviewPane(result.Item) ?? false : false;
+      }
+    } catch {
+      // Authorization could not be verified. Do not dispatch fallback navigation.
+    }
+    if (isCurrent()) this.Notification.emit({ Message: 'Unable to verify document access.', Style: 'warning' });
+    return true;
+  }
+
   private buildCallbacks(): InboxWorkspaceControllerCallbacks {
     const getAdapter = () => new InboxRemoteDataAdapter(this.ProviderToUse);
     return {
-      OnThreadAction: async (threadID, action) => {
-        const ok = await getAdapter().ApplyThreadAction(threadID, action);
+      OnThreadAction: async (threadID, action, options) => {
+        const effectiveOptions: InboxThreadActionOptions | undefined =
+          action === 'Snooze'
+            ? { ...options, SnoozedUntil: ResolveEffectiveSnoozeUntilIso(options?.SnoozedUntil) }
+            : options;
+        if (action === 'MarkRead' || action === 'MarkUnread') {
+          const targetIsRead = action === 'MarkRead';
+          const prevThread = this.WorkspaceData.Threads.find((t) => UUIDsEqual(t.ID, threadID));
+          const prevIsRead = prevThread?.IsRead;
+          const prevUnreadCount = prevThread?.UnreadCount;
+          const startSeq = ++this.readStateMutationSeq;
+          this.readStateGuardByThread.Set(threadID, {
+            IsRead: targetIsRead,
+            StartSeq: startSeq,
+            SettledSeq: null,
+          });
+          this.applyLocalThreadActionToWorkspaceData(threadID, action, effectiveOptions);
+          try {
+            const ok = await getAdapter().ApplyThreadAction(threadID, action, effectiveOptions);
+            const currentGuard = this.readStateGuardByThread.Get(threadID);
+            if (currentGuard?.StartSeq === startSeq) {
+              if (ok) {
+                this.readStateGuardByThread.Set(threadID, {
+                  IsRead: targetIsRead,
+                  StartSeq: startSeq,
+                  SettledSeq: ++this.readStateMutationSeq,
+                });
+              } else {
+                this.readStateGuardByThread.Delete(threadID);
+                if (prevIsRead !== undefined) {
+                  this.WorkspaceData = {
+                    ...this.WorkspaceData,
+                    Threads: this.WorkspaceData.Threads.map((t) =>
+                      UUIDsEqual(t.ID, threadID)
+                        ? { ...t, IsRead: prevIsRead, UnreadCount: prevUnreadCount }
+                        : t,
+                    ),
+                  };
+                  this.cdr.markForCheck();
+                }
+              }
+            }
+            return ok;
+          } catch (err) {
+            if (this.readStateGuardByThread.Get(threadID)?.StartSeq === startSeq) {
+              this.readStateGuardByThread.Delete(threadID);
+              if (prevIsRead !== undefined) {
+                this.WorkspaceData = {
+                  ...this.WorkspaceData,
+                  Threads: this.WorkspaceData.Threads.map((t) =>
+                    UUIDsEqual(t.ID, threadID)
+                      ? { ...t, IsRead: prevIsRead, UnreadCount: prevUnreadCount }
+                      : t,
+                  ),
+                };
+                this.cdr.markForCheck();
+              }
+            }
+            throw err;
+          }
+        }
+        const ok = await getAdapter().ApplyThreadAction(threadID, action, effectiveOptions);
         if (ok) {
-          this.applyLocalThreadActionToWorkspaceData(threadID, action);
+          this.applyLocalThreadActionToWorkspaceData(threadID, action, effectiveOptions);
         }
         return ok;
       },
@@ -1644,6 +1793,7 @@ export class MJInboxConnectedWorkspaceComponent
         return res;
       },
       OnDraftReply: (request) => getAdapter().DraftReply(request),
+      OnOpenSemanticDocumentPreview: link => this.openSemanticDocument(link),
       OnResolveHovercard: (link) => getAdapter().ResolveHovercard(link),
       OnSaveRecordPreview: async (request) => {
         const res = await getAdapter().SaveRecordPreview(request);
@@ -1663,6 +1813,12 @@ export class MJInboxConnectedWorkspaceComponent
         }
         return ok;
       },
+      OnLoadRelatedContext: (threadID, options) =>
+        getAdapter().GetRelatedContextForThread(threadID, options),
+      OnConfirmRelatedContext: (threadID, request) =>
+        getAdapter().ConfirmRelatedContextForThread(threadID, request),
+      OnDismissRelatedContext: (threadID, request) =>
+        getAdapter().DismissRelatedContextForThread(threadID, request),
       OnAttachToRecord: async (submission) => {
         const res = await getAdapter().AttachToRecord(submission);
         if (res.Success && submission.ThreadID) {
@@ -1710,6 +1866,42 @@ export class MJInboxConnectedWorkspaceComponent
         return res;
       },
       OnSyncAllAccounts: () => this.SyncAllActiveAccounts({ Silent: false }),
+      OnLoadOlderHistory: async (accountID) => {
+        const targets = accountID
+          ? this.WorkspaceData.Accounts.filter((a) => a.IsActive && UUIDsEqual(a.ID, accountID))
+          : this.WorkspaceData.Accounts.filter((a) => a.IsActive && a.DriverClass !== 'MJCollaboration');
+        if (targets.length === 0) {
+          return {
+            Success: true,
+            AccountID: accountID ?? '',
+            SyncedThreads: 0,
+            SyncedMessages: 0,
+          };
+        }
+        let totalThreads = 0;
+        let totalMessages = 0;
+        let firstError: string | null = null;
+        for (const acct of targets) {
+          if (this.isDestroyed) break;
+          const res = await getAdapter().SyncAccount(acct.ID, true);
+          if (res.Success) {
+            totalThreads += res.SyncedThreads;
+            totalMessages += res.SyncedMessages;
+          } else if (!firstError) {
+            firstError = res.ErrorMessage || `Failed to load older history for ${acct.DisplayLabel}.`;
+          }
+        }
+        if (!this.isDestroyed) {
+          await this.refreshWorkspaceInPlace();
+        }
+        return {
+          Success: !firstError,
+          AccountID: accountID ?? targets[0]!.ID,
+          SyncedThreads: totalThreads,
+          SyncedMessages: totalMessages,
+          ErrorMessage: firstError,
+        };
+      },
       OnGetAttachmentContent: async (messageID, attachmentID) => {
         const res = await getAdapter().GetAttachmentContent(messageID, attachmentID);
         if (!res.Success) {
@@ -1719,6 +1911,10 @@ export class MJInboxConnectedWorkspaceComponent
           });
         }
         return res;
+      },
+      OnGetAttachmentThumbnail: async (messageID, attachmentID) => {
+        // Silent best-effort fetch — card gracefully shows illustrated file sheet when thumbnail is unavailable.
+        return getAdapter().GetAttachmentThumbnail(messageID, attachmentID);
       },
       OnListAccountFolders: (accountID) => getAdapter().ListAccountFolders(accountID),
       OnUpdateAccountSyncPolicy: async (request) => {
@@ -1740,6 +1936,14 @@ export class MJInboxConnectedWorkspaceComponent
                     : typeof request.WriteCorrelationIdToSource === 'boolean'
                       ? { WriteCorrelationIdToSource: request.WriteCorrelationIdToSource }
                       : {}),
+                  ...(typeof res.SyncLookbackDays === 'number'
+                    ? { SyncLookbackDays: res.SyncLookbackDays }
+                    : typeof request.SyncLookbackDays === 'number'
+                      ? { SyncLookbackDays: request.SyncLookbackDays }
+                      : {}),
+                  ...(typeof res.MaxSyncLookbackDays === 'number'
+                    ? { MaxSyncLookbackDays: res.MaxSyncLookbackDays }
+                    : {}),
                 }
               : a,
           );
@@ -1925,6 +2129,35 @@ export class MJInboxConnectedWorkspaceComponent
             Message: res.ErrorMessage || 'Unable to update reaction.',
             Style: 'error',
           });
+        }
+        return res;
+      },
+      OnRespondToMeetingInvite: async (request) => {
+        const res = await getAdapter().RespondToMeetingInvite(
+          request.MessageID,
+          request.Response,
+          request.Comment,
+        );
+        if ((res.Success || res.PropagatedToSource) && res.MeetingInvite) {
+          const targetMsgIds = new UUIDSet([request.MessageID]);
+          const updatedInvite = res.MeetingInvite;
+          this.WorkspaceData = {
+            ...this.WorkspaceData,
+            Threads: this.WorkspaceData.Threads.map((t) => {
+              if (!t.Messages.some((m) => targetMsgIds.Has(m.ID))) return t;
+              const nextMessages = t.Messages.map((m) =>
+                targetMsgIds.Has(m.ID) ? { ...m, MeetingInvite: updatedInvite } : m,
+              );
+              const latestInvite =
+                [...nextMessages].reverse().find((m) => m.MeetingInvite)?.MeetingInvite ?? null;
+              return {
+                ...t,
+                MeetingInvite: latestInvite,
+                Messages: nextMessages,
+              };
+            }),
+          };
+          this.cdr.markForCheck();
         }
         return res;
       },
