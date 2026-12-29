@@ -144,8 +144,8 @@ const DEFAULT_HIERARCHY_NODE_WIDTH_PX = 220; // Default org-chart card width in 
 const DEFAULT_HIERARCHY_NODE_HEIGHT_PX = 84; // Default org-chart card height in canvas pixels
 const DEFAULT_GROUP_PADDING_PX = 20; // Inner padding framing cards inside Department/Division containers
 const DEFAULT_GROUP_HEADER_HEIGHT_PX = 32; // Top header bar height inside Department/Division containers
-const GROUP_SIBLING_MIN_SEPARATION_PX = 52; // Minimum sibling gap when Department/Division groups are active
-const GROUP_RANK_MIN_GUTTER_PX = 88; // Minimum rank gutter so group headers and orthogonal elbows stay clear
+const GROUP_SIBLING_BASE_GAP_PX = 24; // Extra whitespace between adjacent Department/Division group borders
+const GROUP_RANK_BASE_GAP_PX = 32; // Extra whitespace between parent/child ranks when groups are active
 const HIERARCHY_CORNER_RADIUS_PX = 8; // Rounded orthogonal elbow radius for hierarchy connectors
 const HIERARCHY_PORT_STUB_OFFSET_PX = 16; // Exit/entry stub length before first orthogonal bend
 const HIERARCHY_ROUTE_CLEARANCE_PX = 10; // Obstacle clearance margin around hierarchy cards
@@ -305,8 +305,11 @@ export function ComputeDiagramHierarchyPlacement(
 
   const direction: DiagramLayoutDirection = input.Orientation === 'left-to-right' ? 'horizontal' : 'vertical';
   const hasGroups = Boolean(input.Groups && input.Groups.length > 0);
-  const nodeSep = hasGroups ? Math.max(input.SiblingSpacing, GROUP_SIBLING_MIN_SEPARATION_PX) : input.SiblingSpacing;
-  const rankGutter = hasGroups ? Math.max(input.LevelSpacing, GROUP_RANK_MIN_GUTTER_PX) : input.LevelSpacing;
+  const nestingLevels = hasGroups ? computeMaxDescriptorNesting(input.Groups!) : 0;
+  const groupSiblingMin = computeGroupAwareSiblingSeparation(input.Orientation, nestingLevels);
+  const groupRankMin = computeGroupAwareRankGutter(input.Orientation, nestingLevels);
+  const nodeSep = hasGroups ? Math.max(input.SiblingSpacing, groupSiblingMin) : input.SiblingSpacing;
+  const rankGutter = hasGroups ? Math.max(input.LevelSpacing, groupRankMin) : input.LevelSpacing;
 
   const laid = ComputeHierarchicalLayout(
     input.Nodes.map((n) => ({
@@ -687,4 +690,53 @@ function buildNodeGroupLookup(groups: readonly PositionedHierarchyGroup[]): Map<
     }
   }
   return lookup;
+}
+
+function computeMaxDescriptorNesting(descriptors: readonly HierarchyGroupDescriptor[]): number {
+  const byKey = new Map<string, HierarchyGroupDescriptor>();
+  for (const d of descriptors) {
+    const k = NormalizeIdKey(d.ID);
+    if (k) byKey.set(k, d);
+  }
+  let maxDepth = 1;
+  for (const key of byKey.keys()) {
+    let depth = 1;
+    let cur = byKey.get(key)?.ParentGroupID ?? null;
+    const seen = new Set<string>([key]);
+    while (cur && depth < MAX_GROUP_NESTING_GUARD) {
+      const pKey = NormalizeIdKey(cur);
+      if (!byKey.has(pKey) || seen.has(pKey)) break;
+      seen.add(pKey);
+      depth++;
+      cur = byKey.get(pKey)?.ParentGroupID ?? null;
+    }
+    if (depth > maxDepth) maxDepth = depth;
+  }
+  return maxDepth;
+}
+
+function computeGroupAwareSiblingSeparation(
+  orientation: Exclude<HierarchyOrientation, 'radial'>,
+  nestingLevels: number,
+): number {
+  const levels = Math.max(1, nestingLevels);
+  if (orientation === 'left-to-right') {
+    // Siblings stack vertically in LR: clear nested top headers + top/bottom padding between adjacent groups
+    return levels * (DEFAULT_GROUP_HEADER_HEIGHT_PX + DEFAULT_GROUP_PADDING_PX * 2) + GROUP_SIBLING_BASE_GAP_PX;
+  }
+  // Siblings sit side-by-side in TB: clear nested left/right padding between adjacent groups
+  return (levels + 1) * DEFAULT_GROUP_PADDING_PX * 2 + GROUP_SIBLING_BASE_GAP_PX;
+}
+
+function computeGroupAwareRankGutter(
+  orientation: Exclude<HierarchyOrientation, 'radial'>,
+  nestingLevels: number,
+): number {
+  const levels = Math.max(1, nestingLevels);
+  if (orientation === 'left-to-right') {
+    // Ranks advance horizontally in LR: clear nested side padding + orthogonal elbow room
+    return levels * DEFAULT_GROUP_PADDING_PX * 2 + GROUP_RANK_BASE_GAP_PX;
+  }
+  // Ranks advance vertically in TB: clear nested group header + padding + orthogonal elbow room
+  return levels * (DEFAULT_GROUP_HEADER_HEIGHT_PX + DEFAULT_GROUP_PADDING_PX) + GROUP_RANK_BASE_GAP_PX;
 }

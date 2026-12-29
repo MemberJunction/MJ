@@ -125,6 +125,19 @@ describe('Hierarchy Diagram-Core Delegation (PR2-S05)', () => {
     expect(divGroup.X + divGroup.Width).toBeGreaterThanOrEqual(deptGroup.X + deptGroup.Width);
     expect(divGroup.Y + divGroup.Height).toBeGreaterThanOrEqual(deptGroup.Y + deptGroup.Height);
 
+    // Adjacent sibling Department and Division containers remain strictly disjoint in both TB and LR
+    for (const orient of ['top-to-bottom', 'left-to-right'] as const) {
+      const laid = HierarchyLayoutEngine.BuildLayout(ICF_ORG_NODES, {
+        Orientation: orient,
+        Groups: ICF_EXPLICIT_GROUPS,
+      });
+      const div = laid.Groups.find((g) => g.ID === 'div-competitions')!;
+      const std = laid.Groups.find((g) => g.ID === 'dept-standards')!;
+      const disjointX = div.X + div.Width <= std.X || std.X + std.Width <= div.X;
+      const disjointY = div.Y + div.Height <= std.Y || std.Y + std.Height <= div.Y;
+      expect(disjointX || disjointY).toBe(true);
+    }
+
     // Every member node lies inside its assigned group rectangle
     const jury = withDescriptors.Nodes.find((n) => n.ID === 'icf-jury')!;
     const stewards = withDescriptors.Nodes.find((n) => n.ID === 'icf-stewards')!;

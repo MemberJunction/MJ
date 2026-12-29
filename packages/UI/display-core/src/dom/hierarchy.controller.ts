@@ -1215,6 +1215,10 @@ export class MJHierarchyController extends BaseDisplayController<
         },
         'Move',
       );
+      moveBtn.style.width = 'auto';
+      moveBtn.style.padding = '0 5px';
+      moveBtn.style.whiteSpace = 'nowrap';
+      moveBtn.style.fontSize = '10px';
       this.Listen(moveBtn, 'click', (ev) => {
         ev.stopPropagation();
         this.OpenMoveNodeDialog(node.ID, moveBtn);
