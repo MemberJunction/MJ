@@ -241,6 +241,8 @@ Check if there are any pending metadata changes (new/updated records in `metadat
    export MJ_MIGRATION_REQUEST_TIMEOUT=1800000   # REQUIRED — see below
    mj migrate
    ```
+   `mj migrate` also compiles the native RLS policies. On a new SQL Server database it prints a warning that the login is not exempt: add the login to `mj_rls_bypass`, then run `mj migrate` again. `mj rls check`, run with the MJAPI login, shows whether MJAPI would start.
+
    Three field-tested gotchas here:
    - **Set `MJ_MIGRATION_REQUEST_TIMEOUT` (30 min shown) in the same shell.** The default request timeout is 300s and at least one baseline batch exceeds it on a busy machine — the failure mode is `Timeout: Request failed to complete in 300000ms`, or the uglier `Failed to cancel request in 5000ms` → `Requests can only be made in the LoggedIn state` cascade, which leaves the DB half-applied (drop + recreate before retrying).
    - **Don't run probe/status queries against the DB while migrate is executing.** They queue behind DDL locks, get chosen as deadlock victims, and add contention. Wait for the CLI to report.
