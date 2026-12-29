@@ -1,6 +1,6 @@
-import { describe, it, expect, vi, beforeEach } from 'vitest';
+import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { Transform } from 'node:stream';
-import { CompositeKey } from '@memberjunction/core';
+import { CompositeKey, WellKnownUserSource } from '@memberjunction/core';
 import type { EntityInfo, IMetadataProvider, RunViewParams, UserInfo } from '@memberjunction/core';
 import type { PageRecordsParams } from '@memberjunction/ai-vectors';
 
@@ -32,7 +32,7 @@ vi.mock('@memberjunction/global', async (importOriginal) => {
     RegisterClass: () => (_target: unknown) => {},
     RequiresSubclass: () => (_target: unknown) => {},
     OptionalKeyedSpecialization: () => (_target: unknown) => {},
-    MJGlobal: { Instance: { ClassFactory: { GetRegistration: vi.fn() } } },
+    MJGlobal: { Instance: { ClassFactory: { GetRegistration: vi.fn(), CreateInstance: vi.fn() } } },
     BaseSingleton: MockBaseSingleton,
   };
 });
@@ -97,7 +97,9 @@ import type { EmbeddingData, TemplateParamData, VectorizeEntityParams, Vectorize
 import type { RecordDocumentVectorTarget } from '../models/entityRecordDocumentPruner';
 
 const USER = { ID: 'u1' } as UserInfo;
+const SYSTEM_USER = { ID: 'sys-1', Email: 'system@mj.local' } as UserInfo;
 const ENTITY = {
+  ID: 'E1',
   Name: 'Members',
   FirstPrimaryKey: { Name: 'ID' },
   PrimaryKeys: [{ Name: 'ID' }],
@@ -200,21 +202,33 @@ describe('the paging loop records what a run saw', () => {
 });
 
 describe('PruneOrphanedRecordDocuments', () => {
-  beforeEach(() => { runView.mockReset(); });
+  beforeEach(() => {
+    runView.mockReset();
+    vi.spyOn(WellKnownUserSource.Instance, 'GetSystemUser').mockResolvedValue(SYSTEM_USER);
+    vi.spyOn(WellKnownUserSource.Instance, 'IsSystemUser').mockImplementation((u) => u === SYSTEM_USER);
+  });
+  afterEach(() => {
+    vi.restoreAllMocks();
+  });
 
-  it('reads the whole document past the cache and removes rows for records the run did not see', async () => {
-    runView.mockResolvedValue({
-      Success: true,
-      Results: [
-        { ID: 'a', RecordID: 'r1', VectorID: 'v1', __mj_UpdatedAt: new Date() },
-        { ID: 'b', RecordID: 'gone', VectorID: 'v2', __mj_UpdatedAt: new Date() },
-      ],
+  it('reads the whole document past the cache, confirms unseen records as the system user, and removes confirmed orphans', async () => {
+    runView.mockImplementation(async (params: RunViewParams) => {
+      if (params.EntityName === 'Members') {
+        return { Success: true, Results: [] };
+      }
+      return {
+        Success: true,
+        Results: [
+          { ID: 'a', RecordID: 'r1', VectorID: 'v1', __mj_UpdatedAt: new Date() },
+          { ID: 'b', RecordID: 'gone', VectorID: 'v2', __mj_UpdatedAt: new Date() },
+        ],
+      };
     });
     const deleted: string[] = [];
     const syncer = new TestableSyncer();
     const erd = { Name: 'MJ: Entity Record Documents', GetUserPermisions: () => ({ CanDelete: true }), GetEffectiveRowFilterWhereClause: () => '' };
     syncer.Provider = {
-      Entities: [erd],
+      Entities: [ENTITY, erd],
       EntityByName: (name: string) => name.trim().toLowerCase() === erd.Name.toLowerCase() ? erd : undefined,
       GetEntityObject: async () => {
         let id = '';
@@ -225,13 +239,159 @@ describe('PruneOrphanedRecordDocuments', () => {
 
     const pruned = await syncer.Prune(new Set(['r1']), { VectorDB: vectorDB as unknown as RecordDocumentVectorTarget['VectorDB'] });
 
-    const params = runView.mock.calls[0][0] as RunViewParams;
-    expect(params.IgnoreMaxRows).toBe(true);
-    expect(params.BypassCache).toBe(true);
-    expect(params.ExtraFilter).toBe("EntityDocumentID='D1'");
+    const erdCallParams = runView.mock.calls[0][0] as RunViewParams;
+    expect(erdCallParams.IgnoreMaxRows).toBe(true);
+    expect(erdCallParams.BypassCache).toBe(true);
+    expect(erdCallParams.ExtraFilter).toBe("EntityDocumentID='D1'");
+
+    const confirmCall = runView.mock.calls[1];
+    expect(confirmCall[0]).toMatchObject({
+      EntityName: 'Members',
+      ExtraFilter: "ID IN ('gone')",
+      Fields: ['ID'],
+      IgnoreMaxRows: true,
+      BypassCache: true,
+    });
+    expect(confirmCall[1]).toBe(SYSTEM_USER);
+
     expect(pruned).toBe(1);
     expect(deleted).toEqual(['b']);
     expect(vectorDB.DeleteRecords.mock.calls[0][0]).toEqual([{ id: 'v2', values: [] }]);
+  });
+
+  it('keeps unseen records that still exist when confirmed as the system user (PreRunView narrowing)', async () => {
+    runView.mockImplementation(async (params: RunViewParams) => {
+      if (params.EntityName === 'Members') {
+        return { Success: true, Results: [{ ID: 'other-tenant' }] };
+      }
+      return {
+        Success: true,
+        Results: [
+          { ID: 'a', RecordID: 'r1', VectorID: 'v1', __mj_UpdatedAt: new Date() },
+          { ID: 'b', RecordID: 'other-tenant', VectorID: 'v-other', __mj_UpdatedAt: new Date() },
+          { ID: 'c', RecordID: 'gone', VectorID: 'v-gone', __mj_UpdatedAt: new Date() },
+        ],
+      };
+    });
+    const deleted: string[] = [];
+    const syncer = new TestableSyncer();
+    const erd = { Name: 'MJ: Entity Record Documents', GetUserPermisions: () => ({ CanDelete: true }), GetEffectiveRowFilterWhereClause: () => '' };
+    syncer.Provider = {
+      Entities: [ENTITY, erd],
+      EntityByName: (name: string) => name.trim().toLowerCase() === erd.Name.toLowerCase() ? erd : undefined,
+      GetEntityObject: async () => {
+        let id = '';
+        return { Load: async (k: string) => { id = k; return true; }, Delete: async () => { deleted.push(id); return true; } };
+      },
+    } as unknown as IMetadataProvider;
+    const vectorDB = { IsReadOnly: false, DeleteRecords: vi.fn(async () => ({ success: true, message: '', data: null })) };
+
+    const pruned = await syncer.Prune(new Set(['r1']), { VectorDB: vectorDB as unknown as RecordDocumentVectorTarget['VectorDB'] });
+
+    expect(pruned).toBe(1);
+    expect(deleted).toEqual(['c']);
+    expect(vectorDB.DeleteRecords.mock.calls[0][0]).toEqual([{ id: 'v-gone', values: [] }]);
+  });
+
+  it('fails closed and keeps unseen records when the system user is unavailable or the confirm read fails', async () => {
+    const deleted: string[] = [];
+    const syncer = new TestableSyncer();
+    const erd = { Name: 'MJ: Entity Record Documents', GetUserPermisions: () => ({ CanDelete: true }), GetEffectiveRowFilterWhereClause: () => '' };
+    syncer.Provider = {
+      Entities: [ENTITY, erd],
+      EntityByName: (name: string) => name.trim().toLowerCase() === erd.Name.toLowerCase() ? erd : undefined,
+      GetEntityObject: async () => {
+        let id = '';
+        return { Load: async (k: string) => { id = k; return true; }, Delete: async () => { deleted.push(id); return true; } };
+      },
+    } as unknown as IMetadataProvider;
+    const vectorDB = { IsReadOnly: false, DeleteRecords: vi.fn(async () => ({ success: true, message: '', data: null })) };
+
+    // Case 1: system user unavailable
+    vi.spyOn(WellKnownUserSource.Instance, 'GetSystemUser').mockResolvedValue(null);
+    runView.mockResolvedValue({
+      Success: true,
+      Results: [
+        { ID: 'a', RecordID: 'r1', VectorID: 'v1', __mj_UpdatedAt: new Date() },
+        { ID: 'b', RecordID: 'gone', VectorID: 'v2', __mj_UpdatedAt: new Date() },
+      ],
+    });
+    const prunedNoSys = await syncer.Prune(new Set(['r1']), { VectorDB: vectorDB as unknown as RecordDocumentVectorTarget['VectorDB'] });
+    expect(prunedNoSys).toBe(0);
+    expect(deleted).toEqual([]);
+    expect(vectorDB.DeleteRecords).not.toHaveBeenCalled();
+
+    // Case 2: confirm read returns Success: false
+    vi.spyOn(WellKnownUserSource.Instance, 'GetSystemUser').mockResolvedValue(SYSTEM_USER);
+    runView.mockImplementation(async (params: RunViewParams) => {
+      if (params.EntityName === 'Members') {
+        return { Success: false, ErrorMessage: 'timeout', Results: [] };
+      }
+      return {
+        Success: true,
+        Results: [
+          { ID: 'a', RecordID: 'r1', VectorID: 'v1', __mj_UpdatedAt: new Date() },
+          { ID: 'b', RecordID: 'gone', VectorID: 'v2', __mj_UpdatedAt: new Date() },
+        ],
+      };
+    });
+    const prunedFailedConfirm = await syncer.Prune(new Set(['r1']), { VectorDB: vectorDB as unknown as RecordDocumentVectorTarget['VectorDB'] });
+    expect(prunedFailedConfirm).toBe(0);
+    expect(deleted).toEqual([]);
+    expect(vectorDB.DeleteRecords).not.toHaveBeenCalled();
+  });
+
+  it('confirms composite-key unseen records using their multi-column WHERE clause', async () => {
+    const compositeEntity = {
+      ID: 'E-COMP',
+      Name: 'OrderLines',
+      FirstPrimaryKey: { Name: 'OrderID' },
+      PrimaryKeys: [{ Name: 'OrderID' }, { Name: 'LineNo' }],
+    } as unknown as EntityInfo;
+    const compositeDoc = { ID: 'D-COMP', EntityID: 'E-COMP', Name: 'OrderLines search', Configuration: null } as unknown as MJEntityDocumentEntity;
+    runView.mockImplementation(async (params: RunViewParams) => {
+      if (params.EntityName === 'OrderLines') {
+        return { Success: true, Results: [{ OrderID: '10', LineNo: '2' }] };
+      }
+      return {
+        Success: true,
+        Results: [
+          { ID: 'a', RecordID: 'OrderID|10||LineNo|1', VectorID: 'v1', __mj_UpdatedAt: new Date() },
+          { ID: 'b', RecordID: 'OrderID|10||LineNo|2', VectorID: 'v2', __mj_UpdatedAt: new Date() },
+          { ID: 'c', RecordID: 'OrderID|10||LineNo|3', VectorID: 'v3', __mj_UpdatedAt: new Date() },
+        ],
+      };
+    });
+    const deleted: string[] = [];
+    const syncer = new TestableSyncer();
+    const erd = { Name: 'MJ: Entity Record Documents', GetUserPermisions: () => ({ CanDelete: true }), GetEffectiveRowFilterWhereClause: () => '' };
+    syncer.Provider = {
+      Entities: [compositeEntity, erd],
+      EntityByName: (name: string) => name.trim().toLowerCase() === erd.Name.toLowerCase() ? erd : undefined,
+      GetEntityObject: async () => {
+        let id = '';
+        return { Load: async (k: string) => { id = k; return true; }, Delete: async () => { deleted.push(id); return true; } };
+      },
+    } as unknown as IMetadataProvider;
+    const vectorDB = { IsReadOnly: false, DeleteRecords: vi.fn(async () => ({ success: true, message: '', data: null })) };
+
+    const pruned = await (syncer as unknown as {
+      PruneOrphanedRecordDocuments(d: MJEntityDocumentEntity, s: Set<string>, t: RecordDocumentVectorTarget, u: UserInfo): Promise<number>;
+    }).PruneOrphanedRecordDocuments(
+      compositeDoc,
+      new Set(['OrderID|10||LineNo|1']),
+      { VectorDB: vectorDB as unknown as RecordDocumentVectorTarget['VectorDB'] },
+      USER,
+    );
+
+    const confirmCall = runView.mock.calls.find(([p]) => (p as RunViewParams).EntityName === 'OrderLines');
+    expect(confirmCall).toBeDefined();
+    expect((confirmCall![0] as RunViewParams).ExtraFilter).toBe("(OrderID='10' AND LineNo='2') OR (OrderID='10' AND LineNo='3')");
+    expect((confirmCall![0] as RunViewParams).Fields).toEqual(['OrderID', 'LineNo']);
+    expect(confirmCall![1]).toBe(SYSTEM_USER);
+    expect(pruned).toBe(1);
+    expect(deleted).toEqual(['c']);
+    expect(vectorDB.DeleteRecords.mock.calls[0][0]).toEqual([{ id: 'v3', values: [] }]);
   });
 
   it('removes nothing and does not throw when the read fails', async () => {
@@ -359,6 +519,19 @@ describe('VectorizeRecords partial-subset runs never prune', () => {
 
 type Permissions = { canDelete: boolean; sourceReadFilter?: string; erdDeleteFilter?: string };
 
+type RunFixtureOptions = {
+  /** Override `params.entityID` passed to `VectorizeEntity` (defaults to `'E1'`, matching the document). */
+  requestEntityID?: string;
+  /** Optional `EntityDocument.Configuration` JSON string (e.g. `recordFilter.extraFilter`). */
+  docConfiguration?: string | null;
+  /** Rows returned when the system-user confirm read queries `'Members'`. Defaults to `[]`. */
+  confirmPresentRows?: Record<string, unknown>[];
+  /** Override stored ERD rows returned for `'MJ: Entity Record Documents'`. */
+  storedRows?: Array<{ ID: string; RecordID: string; VectorID: string | null; __mj_UpdatedAt: Date }>;
+  /** Override the caller passed to `VectorizeEntity` (defaults to `USER`). */
+  callerUser?: UserInfo;
+};
+
 /** A pass-through stage standing in for render/embed and the vector upsert. */
 function passThrough(): Transform {
   return new Transform({ objectMode: true, transform(chunk, _e, cb) { cb(null, chunk); } });
@@ -368,19 +541,30 @@ function passThrough(): Transform {
  * A syncer whose run pages `r1` and `r2`, with stored Entity Record Documents for `r1` and the
  * orphan `gone`. Everything outside the paging loop, the permission checks and the prune is stubbed.
  */
-function runFixture(perms: Permissions, onPage?: (syncer: EntityVectorSyncer, pageIndex: number) => void) {
+function runFixture(
+  perms: Permissions,
+  onPage?: (syncer: EntityVectorSyncer, pageIndex: number) => void,
+  options?: RunFixtureOptions,
+) {
   pages.length = 0;
   pages.push([{ ID: 'r1' }, { ID: 'r2' }], []);
   runView.mockReset();
-  runView.mockImplementation(async (params: RunViewParams) => {
+  runView.mockImplementation(async (params: RunViewParams, contextUser?: UserInfo) => {
     if (params.EntityName === 'Members') {
+      // Confirm read runs as SYSTEM_USER with IgnoreMaxRows: true; paging runs with MaxRows.
+      if (contextUser === SYSTEM_USER && params.IgnoreMaxRows) {
+        return { Success: true, Results: options?.confirmPresentRows ?? [] };
+      }
       const next = pages.shift() ?? [];
       if (next instanceof Error) throw next;
       return { Success: true, Results: next };
     }
+    if (params.EntityName === 'OtherEntity') {
+      return { Success: true, Results: [] };
+    }
     return {
       Success: true,
-      Results: [
+      Results: options?.storedRows ?? [
         { ID: 'erd-r1', RecordID: 'r1', VectorID: 'v-r1', __mj_UpdatedAt: new Date() },
         { ID: 'erd-gone', RecordID: 'gone', VectorID: 'v-gone', __mj_UpdatedAt: new Date() },
       ],
@@ -391,13 +575,17 @@ function runFixture(perms: Permissions, onPage?: (syncer: EntityVectorSyncer, pa
     ID: 'E1', Name: 'Members', FirstPrimaryKey: { Name: 'ID' }, PrimaryKeys: [{ Name: 'ID' }],
     GetEffectiveRowFilterWhereClause: vi.fn(() => perms.sourceReadFilter ?? ''),
   };
+  const otherEntity = {
+    ID: 'E2', Name: 'OtherEntity', FirstPrimaryKey: { Name: 'ID' }, PrimaryKeys: [{ Name: 'ID' }],
+    GetEffectiveRowFilterWhereClause: vi.fn(() => ''),
+  };
   const erd = {
     Name: 'MJ: Entity Record Documents',
     GetUserPermisions: () => ({ CanDelete: perms.canDelete }),
     GetEffectiveRowFilterWhereClause: vi.fn(() => perms.erdDeleteFilter ?? ''),
   };
   const deleted: string[] = [];
-  const entities = [source, erd];
+  const entities = [source, otherEntity, erd];
   const provider = {
     Entities: entities,
     EntityByName: (name: string) => entities.find(e => e.Name.toLowerCase() === name.trim().toLowerCase()),
@@ -423,7 +611,13 @@ function runFixture(perms: Permissions, onPage?: (syncer: EntityVectorSyncer, pa
   const syncer = new RunSyncer();
   syncer.Provider = provider as unknown as IMetadataProvider;
   Object.assign(syncer as unknown as Record<string, unknown>, {
-    GetEntityDocument: async () => ({ ID: 'D1', Name: 'Members search', EntityID: 'E1', TemplateID: 'T1', Configuration: null }),
+    GetEntityDocument: async () => ({
+      ID: 'D1',
+      Name: 'Members search',
+      EntityID: 'E1',
+      TemplateID: 'T1',
+      Configuration: options?.docConfiguration ?? null,
+    }),
     getVectorIndexForEntityDocument: () => ({ ID: 'VI1', Name: 'Members', ProviderConfig: null }),
     GetVectorDatabaseAndEmbeddingClassByEntityDocumentID: async () => ({ vectorDB, embeddingRunner: {}, aiModelID: 'm1', embeddingModelAPIName: 'embed' }),
     ResolveIndexDimensions: async () => null,
@@ -431,11 +625,21 @@ function runFixture(perms: Permissions, onPage?: (syncer: EntityVectorSyncer, pa
     createVectorCreator: passThrough,
     createVectorUpserter: passThrough,
   });
-  const run = (): Promise<VectorizeEntityResponse> => syncer.VectorizeEntity({ entityID: 'E1', entityDocumentID: 'D1', listBatchCount: 2 }, USER);
-  return { syncer, run, deleted, vectorDB, upsertTargets, source, erd };
+  const caller = options?.callerUser ?? USER;
+  const run = (): Promise<VectorizeEntityResponse> =>
+    syncer.VectorizeEntity({ entityID: options?.requestEntityID ?? 'E1', entityDocumentID: 'D1', listBatchCount: 2 }, caller);
+  return { syncer, run, deleted, vectorDB, upsertTargets, source, otherEntity, erd };
 }
 
 describe('VectorizeEntity runs the prune permission check', () => {
+  beforeEach(() => {
+    vi.spyOn(WellKnownUserSource.Instance, 'GetSystemUser').mockResolvedValue(SYSTEM_USER);
+    vi.spyOn(WellKnownUserSource.Instance, 'IsSystemUser').mockImplementation((u) => u === SYSTEM_USER);
+  });
+  afterEach(() => {
+    vi.restoreAllMocks();
+  });
+
   it('a user who may delete and reads the whole entity prunes the orphan and its vector', async () => {
     const { run, deleted, vectorDB } = runFixture({ canDelete: true });
     const response = await run();
@@ -443,6 +647,49 @@ describe('VectorizeEntity runs the prune permission check', () => {
     expect(response.pruneSkippedReason).toBeUndefined();
     expect(deleted).toEqual(['erd-gone']);
     expect(vectorDB.DeleteRecords).toHaveBeenCalledWith([{ id: 'v-gone', values: [] }], 'members-index', undefined);
+  });
+
+  it('rejects a mismatched entityID before paging or pruning', async () => {
+    const { run, deleted, vectorDB } = runFixture({ canDelete: true }, undefined, { requestEntityID: 'E2' });
+    await expect(run()).rejects.toThrow(/Entity ID mismatch/i);
+    expect(deleted).toEqual([]);
+    expect(vectorDB.DeleteRecords).not.toHaveBeenCalled();
+    expect(runView).not.toHaveBeenCalled();
+  });
+
+  it('confirms unseen records as the system user with the document filter so PreRunView-hidden records are kept', async () => {
+    const docConfiguration = JSON.stringify({ recordFilter: { extraFilter: "Status='Active'" } });
+    const { run, deleted, vectorDB } = runFixture({ canDelete: true }, undefined, {
+      docConfiguration,
+      confirmPresentRows: [{ ID: 'other-tenant' }],
+      storedRows: [
+        { ID: 'erd-r1', RecordID: 'r1', VectorID: 'v-r1', __mj_UpdatedAt: new Date() },
+        { ID: 'erd-other-tenant', RecordID: 'other-tenant', VectorID: 'v-other', __mj_UpdatedAt: new Date() },
+        { ID: 'erd-gone', RecordID: 'gone', VectorID: 'v-gone', __mj_UpdatedAt: new Date() },
+      ],
+    });
+
+    const response = await run();
+
+    const confirmCall = runView.mock.calls.find(
+      ([p, u]) => (p as RunViewParams).EntityName === 'Members' && u === SYSTEM_USER && (p as RunViewParams).IgnoreMaxRows === true
+    );
+    expect(confirmCall).toBeDefined();
+    expect((confirmCall![0] as RunViewParams).ExtraFilter).toBe("(ID IN ('other-tenant','gone')) AND (Status='Active')");
+    expect(response.prunedRecords).toBe(1);
+    expect(deleted).toEqual(['erd-gone']);
+    expect(vectorDB.DeleteRecords).toHaveBeenCalledWith([{ id: 'v-gone', values: [] }], 'members-index', undefined);
+  });
+
+  it('skips the confirm read when the run itself executed as the system user', async () => {
+    const { run, deleted } = runFixture({ canDelete: true }, undefined, { callerUser: SYSTEM_USER });
+    const response = await run();
+    expect(response.prunedRecords).toBe(1);
+    expect(deleted).toEqual(['erd-gone']);
+    const confirmCalls = runView.mock.calls.filter(
+      ([p]) => (p as RunViewParams).EntityName === 'Members' && (p as RunViewParams).IgnoreMaxRows === true
+    );
+    expect(confirmCalls).toHaveLength(0);
   });
 
   it('a user without Delete on Entity Record Documents removes nothing and the response says why', async () => {
@@ -479,7 +726,9 @@ describe('VectorizeEntity runs the prune permission check', () => {
       if (pageIndex === 0) syncer.CurrentUser = other;
     });
     const response = await run();
-    const pageCalls = runView.mock.calls.filter(([p]) => (p as RunViewParams).EntityName === 'Members');
+    const pageCalls = runView.mock.calls.filter(
+      ([p]) => (p as RunViewParams).EntityName === 'Members' && !(p as RunViewParams).IgnoreMaxRows
+    );
     expect(pageCalls.length).toBeGreaterThanOrEqual(2);
     for (const [, contextUser] of pageCalls) {
       expect(contextUser).toBe(USER);

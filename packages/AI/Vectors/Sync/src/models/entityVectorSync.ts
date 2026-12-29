@@ -4,7 +4,7 @@ import { AIEmbeddingRunner, EmbeddingCarrierPrompts, EmbeddingRunResult } from '
 import { CredentialEngine } from '@memberjunction/credentials';
 import { BaseResponse, IndexDescription, IndexList, VectorDBBase, VectorRecord } from '@memberjunction/ai-vectordb';
 import { PageRecordsParams, VectorBase } from '@memberjunction/ai-vectors';
-import { BaseEntity, CompositeKey, EntityField, EntityFieldInfo, EntityInfo, GetIndexRestrictedFieldNames, IMetadataProvider, LogError, LogStatus, LogStatusEx, Metadata, RunView, RunViewResult, TypeScriptTypeFromSQLType, UserInfo } from '@memberjunction/core';
+import { BaseEntity, CompositeKey, EntityField, EntityFieldInfo, EntityInfo, GetIndexRestrictedFieldNames, IMetadataProvider, LogError, LogStatus, LogStatusEx, Metadata, RunView, RunViewResult, TypeScriptTypeFromSQLType, UserInfo, WellKnownUserSource } from '@memberjunction/core';
 import { MJAIModelEntity, MJEntityDocumentEntity, MJEntityDocumentTypeEntity, MJEntityRecordDocumentEntity, MJTemplateContentEntity,
   MJTemplateContentTypeEntity, MJTemplateEntity, MJTemplateEntityExtended, MJTemplateParamEntity, MJVectorDatabaseEntity, MJVectorIndexEntity } from '@memberjunction/core-entities';
 import { Float32VectorToBase64, IsValidUUID, MJGlobal, NormalizeUUID, UUIDsEqual } from '@memberjunction/global';
@@ -164,6 +164,18 @@ export class EntityVectorSyncer extends VectorBase {
     await TemplateEngineServer.Instance.Config(false, contextUser);
 
     const entityDocument: MJEntityDocumentEntity = await this.GetEntityDocument(params.entityDocumentID, contextUser);
+
+    const md = this.ProviderToUse;
+    const entity: EntityInfo | undefined = md.Entities.find((e) => UUIDsEqual(e.ID, params.entityID));
+    if (!entity) {
+      throw new Error(`Entity with ID ${params.entityID} not found.`);
+    }
+    if (!UUIDsEqual(entity.ID, entityDocument.EntityID)) {
+      throw new Error(
+        `Entity ID mismatch: entity document "${entityDocument.Name}" (${entityDocument.ID}) belongs to entity ${entityDocument.EntityID}, not ${entity.ID} ("${entity.Name}").`
+      );
+    }
+
     const vectorIndexEntity: MJVectorIndexEntity = this.getVectorIndexForEntityDocument(entityDocument);
     const obj: VectorEmeddingData = await this.GetVectorDatabaseAndEmbeddingClassByEntityDocumentID(params.entityDocumentID, false, vectorIndexEntity, contextUser);
 
@@ -175,12 +187,6 @@ export class EntityVectorSyncer extends VectorBase {
     const docConfig = this.parseDocumentConfig(entityDocument);
     const pipelineConfig = docConfig.pipeline;
     const delayTimeMS: number = pipelineConfig?.delayBetweenCallsMs ?? 0;
-
-    const md = this.ProviderToUse;
-    const entity: EntityInfo | undefined = md.Entities.find((e) => UUIDsEqual(e.ID, params.entityID));
-    if (!entity) {
-      throw new Error(`Entity with ID ${params.entityID} not found.`);
-    }
 
     this.vlog(entityDocument.Name, `vectorizing entity "${entity.Name}" (model ${obj.embeddingModelAPIName || 'unknown'})`);
 
@@ -452,7 +458,9 @@ export class EntityVectorSyncer extends VectorBase {
   /**
    * Removes the document's Entity Record Documents (and their vectors) whose RecordID the run did not
    * page — deleted, re-keyed, or now outside the record filter — plus duplicate rows for one RecordID.
-   * Returns the number of rows removed. Never throws.
+   * Before deleting any would-be orphan, re-reads it as the system user on the document's entity with
+   * the document's record filter so records hidden from the caller by a `PreRunView` hook (such as
+   * multi-tenancy) are never pruned. Returns the number of rows removed. Never throws.
    */
   protected async PruneOrphanedRecordDocuments(
     entityDocument: MJEntityDocumentEntity,
@@ -473,7 +481,37 @@ export class EntityVectorSyncer extends VectorBase {
         LogError(`[${entityDocument.Name}] orphan prune skipped: could not read Entity Record Documents: ${stored.ErrorMessage}`);
         return 0;
       }
-      const plan = PlanRecordDocumentPrune(stored.Results, seenRecordIDs);
+
+      const effectiveSeenRecordIDs = new Set<string>(seenRecordIDs);
+      const unseenRecordIDs: string[] = [];
+      const seenUnseen = new Set<string>();
+      for (const row of stored.Results) {
+        const recordID = String(row.RecordID);
+        if (!seenRecordIDs.has(recordID) && !seenUnseen.has(recordID)) {
+          seenUnseen.add(recordID);
+          unseenRecordIDs.push(recordID);
+        }
+      }
+
+      if (unseenRecordIDs.length > 0 && !WellKnownUserSource.Instance.IsSystemUser(contextUser)) {
+        const md = this.ProviderToUse;
+        const sourceEntity = md.Entities.find((e) => UUIDsEqual(e.ID, entityDocument.EntityID));
+        if (!sourceEntity) {
+          LogError(`[${entityDocument.Name}] orphan confirm skipped: entity ${entityDocument.EntityID} not found; keeping ${unseenRecordIDs.length} unseen record(s)`);
+          for (const id of unseenRecordIDs) effectiveSeenRecordIDs.add(id);
+        } else {
+          const systemUser = await WellKnownUserSource.Instance.GetSystemUser(md);
+          if (!systemUser) {
+            LogStatus(`[${entityDocument.Name}] orphan confirm skipped: system user unavailable; keeping ${unseenRecordIDs.length} unseen record(s)`);
+            for (const id of unseenRecordIDs) effectiveSeenRecordIDs.add(id);
+          } else {
+            const confirmedPresent = await this.confirmStillPresentRecordIDs(sourceEntity, entityDocument, unseenRecordIDs, systemUser);
+            for (const id of confirmedPresent) effectiveSeenRecordIDs.add(id);
+          }
+        }
+      }
+
+      const plan = PlanRecordDocumentPrune(stored.Results, effectiveSeenRecordIDs);
       if (plan.Remove.length === 0) {
         return 0;
       }
@@ -486,6 +524,135 @@ export class EntityVectorSyncer extends VectorBase {
       LogError(`[${entityDocument.Name}] orphan prune failed: ${e instanceof Error ? e.message : String(e)}`);
       return 0;
     }
+  }
+
+  /**
+   * Re-reads candidate orphan RecordIDs on the document's own entity as the system user with the
+   * document's record filter (`Configuration.recordFilter.extraFilter`). Any record still present
+   * and matching the filter — for example one hidden from the caller's paging pass by a `PreRunView`
+   * hook — is returned so the prune leaves it untouched.
+   *
+   * Fails closed per batch: if a confirm read fails, every RecordID in that batch is treated as
+   * present so a transient read error never deletes live vectors.
+   */
+  private async confirmStillPresentRecordIDs(
+    entity: EntityInfo,
+    entityDocument: MJEntityDocumentEntity,
+    candidateRecordIDs: ReadonlyArray<string>,
+    systemUser: UserInfo
+  ): Promise<Set<string>> {
+    const present = new Set<string>();
+    const pkFields = entity.PrimaryKeys;
+    if (!pkFields || pkFields.length === 0 || candidateRecordIDs.length === 0) {
+      return present;
+    }
+
+    const docFilter = GetEntityDocumentRecordFilter(entityDocument);
+    const pkNames = pkFields.map(f => f.Name);
+    const queryable: Array<{ recordID: string; key: CompositeKey }> = [];
+
+    for (const recordID of candidateRecordIDs) {
+      const parsed = this.parseConfirmRecordKey(entity, recordID);
+      if (parsed) {
+        queryable.push({ recordID, key: parsed });
+      }
+    }
+
+    const CONFIRM_BATCH_SIZE = 100;
+    for (let i = 0; i < queryable.length; i += CONFIRM_BATCH_SIZE) {
+      const batch = queryable.slice(i, i + CONFIRM_BATCH_SIZE);
+      try {
+        const keyFilter = this.buildConfirmKeyFilter(entity, batch.map(b => b.key));
+        const extraFilter = CombineExtraFilters(keyFilter, docFilter);
+        const rv = await super.RunView.RunView<Record<string, unknown>>({
+          EntityName: entity.Name,
+          ExtraFilter: extraFilter,
+          Fields: pkNames,
+          ResultType: 'simple',
+          IgnoreMaxRows: true,
+          BypassCache: true,
+        }, systemUser);
+        if (!rv.Success) {
+          LogError(`[${entityDocument.Name}] orphan confirm read failed for ${batch.length} candidate(s): ${rv.ErrorMessage}; keeping them`);
+          for (const item of batch) present.add(item.recordID);
+          continue;
+        }
+        const returnedIDs = new Set<string>();
+        const returnedIDsLower = new Set<string>();
+        for (const row of rv.Results) {
+          const id = this.BuildRecordID(entity, row);
+          returnedIDs.add(id);
+          returnedIDsLower.add(id.toLowerCase());
+        }
+        for (const item of batch) {
+          const compact = item.key.ToCompactURLSegment();
+          if (
+            returnedIDs.has(item.recordID) ||
+            returnedIDs.has(compact) ||
+            returnedIDsLower.has(item.recordID.toLowerCase()) ||
+            returnedIDsLower.has(compact.toLowerCase())
+          ) {
+            present.add(item.recordID);
+          }
+        }
+      } catch (e) {
+        LogError(`[${entityDocument.Name}] orphan confirm read threw for ${batch.length} candidate(s): ${e instanceof Error ? e.message : String(e)}; keeping them`);
+        for (const item of batch) present.add(item.recordID);
+      }
+    }
+
+    return present;
+  }
+
+  /**
+   * Parses a stored `Entity Record Documents.RecordID` back into a `CompositeKey` matching
+   * `entity.PrimaryKeys`, or returns `null` when the stored value cannot match any current row
+   * of `entity` (for example after re-keying or a malformed UUID/integer literal).
+   */
+  private parseConfirmRecordKey(entity: EntityInfo, recordID: string): CompositeKey | null {
+    const pkFields = entity.PrimaryKeys;
+    if (!pkFields || pkFields.length === 0 || !recordID) {
+      return null;
+    }
+    let key: CompositeKey;
+    try {
+      key = CompositeKey.FromURLSegment(entity, recordID);
+    } catch {
+      return null;
+    }
+    if (key.KeyValuePairs.length !== pkFields.length) {
+      return null;
+    }
+    const pkByLowerName = new Map(pkFields.map(f => [f.Name.toLowerCase(), f]));
+    const seenFields = new Set<string>();
+    for (const kv of key.KeyValuePairs) {
+      const field = pkByLowerName.get(kv.FieldName.toLowerCase());
+      if (!field || seenFields.has(field.Name.toLowerCase())) {
+        return null;
+      }
+      seenFields.add(field.Name.toLowerCase());
+      kv.FieldName = field.Name;
+      if (kv.Value == null || String(kv.Value).length === 0) {
+        return null;
+      }
+      const sqlType = (field.Type ?? '').trim().toLowerCase();
+      if ((sqlType === 'uniqueidentifier' || sqlType === 'uuid') && !IsValidUUID(String(kv.Value))) {
+        return null;
+      }
+      if ((sqlType === 'int' || sqlType === 'integer' || sqlType === 'bigint' || sqlType === 'smallint' || sqlType === 'tinyint') && !/^-?\d+$/.test(String(kv.Value))) {
+        return null;
+      }
+    }
+    return key;
+  }
+
+  private buildConfirmKeyFilter(entity: EntityInfo, keys: ReadonlyArray<CompositeKey>): string {
+    if (entity.PrimaryKeys.length === 1) {
+      const pkName = entity.PrimaryKeys[0].Name;
+      const values = keys.map(k => `'${String(k.KeyValuePairs[0].Value).replace(/'/g, "''")}'`).join(',');
+      return `${pkName} IN (${values})`;
+    }
+    return keys.map(k => `(${k.ToWhereClause()})`).join(' OR ');
   }
 
   /**
