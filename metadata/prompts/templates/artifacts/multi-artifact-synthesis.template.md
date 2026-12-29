@@ -27,7 +27,7 @@ Use unique worksheet names up to 31 characters. A cell may be a scalar, null, or
 
 Optional worksheet fields include FrozenRows, FrozenColumns, MergeRanges (A1 ranges), ColumnWidths (by column letter), RowHeights (by row number), ConditionalFormats (RuleID, Range, Operator, Value1, HighlightTone), ValidationRules (RuleID, Range, RuleType) and NamedRanges (Name, Range). Use only gt, lt, eq, between or contains for conditions, success, warning, danger or info for highlights, and list, numberRange or notEmpty for validation. Supply AllowedValues for lists or MinValue and MaxValue for bounds.
 {% elif targetKind == 'image' %}Return an Image Production brief with this JSON shape.
-{"title": string, "description": string, "brief": {"objective": string, "audience": string, "subject": string, "stylePreset": "photorealistic"|"editorial"|"illustration"|"isometric"|"product-hero"|"diagram-visual"|"custom", "aspectRatio": "16:9"|"1:1"|"4:5"|"9:16"|"3:2"|"21:9", "outputFormat": "png"|"webp"|"svg", "negativePrompt"?: string}, "initialPrompt": string, "sourceArtifactIds": string[]}
+{"title": string, "description": string, "brief": {"objective": string, "audience": string, "subject": string, "stylePreset": "photorealistic"|"editorial"|"illustration"|"isometric"|"product-hero"|"diagram-visual"|"custom", "aspectRatio": "16:9"|"1:1"|"4:5"|"9:16"|"3:2"|"21:9", "outputFormat": "png"|"webp", "negativePrompt"?: string}, "initialPrompt": string, "sourceArtifactIds": string[]}
 
 Keep the prompt specific, visual, and faithful to verified metrics and subjects from the source digests. Never emit inline base64 data URIs or raw HTML. Include only verified source ArtifactIDs.
 {% elif targetKind == 'video' %}Return a Video Production storyboard with this JSON shape.

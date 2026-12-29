@@ -317,18 +317,44 @@ export function ResolveMediaOrderKeyBetweenIds<T extends { OrderKey: string; Del
     afterId?: string,
     beforeId?: string,
     existingOrderKey?: string,
+    movingItemId?: string,
 ): string {
     if (!afterId && !beforeId && existingOrderKey) {
         return existingOrderKey;
     }
     const active = SortByOrderKey(
-        Object.values(itemsById).filter((item) => item && !item.DeletedAt),
+        Object.values(itemsById).filter((item) => item && !item.DeletedAt && (!movingItemId || idSelector(item) !== movingItemId)),
         (a, b) => CompareOrderKeys(idSelector(a), idSelector(b)),
     );
     if (afterId || beforeId) {
-        const afterItem = afterId ? itemsById[afterId] : undefined;
-        const beforeItem = beforeId ? itemsById[beforeId] : undefined;
-        return GenerateOrderKeyBetween(afterItem?.OrderKey ?? null, beforeItem?.OrderKey ?? null);
+        let afterIdx = -1;
+        let beforeIdx = -1;
+        if (afterId) {
+            afterIdx = active.findIndex((item) => idSelector(item) === afterId);
+            if (afterIdx === -1) {
+                throw new Error(`Anchor ID "${afterId}" does not exist or is soft-deleted.`);
+            }
+        }
+        if (beforeId) {
+            beforeIdx = active.findIndex((item) => idSelector(item) === beforeId);
+            if (beforeIdx === -1) {
+                throw new Error(`Anchor ID "${beforeId}" does not exist or is soft-deleted.`);
+            }
+        }
+        if (afterIdx !== -1 && beforeIdx !== -1) {
+            if (afterIdx >= beforeIdx) {
+                throw new Error(`Anchor "${afterId}" must precede anchor "${beforeId}".`);
+            }
+            return GenerateOrderKeyBetween(active[afterIdx].OrderKey, active[beforeIdx].OrderKey);
+        }
+        if (afterIdx !== -1) {
+            const lower = active[afterIdx].OrderKey;
+            const upper = afterIdx + 1 < active.length ? active[afterIdx + 1].OrderKey : null;
+            return GenerateOrderKeyBetween(lower, upper);
+        }
+        const lower = beforeIdx > 0 ? active[beforeIdx - 1].OrderKey : null;
+        const upper = active[beforeIdx].OrderKey;
+        return GenerateOrderKeyBetween(lower, upper);
     }
     const last = active.length > 0 ? active[active.length - 1] : undefined;
     return GenerateOrderKeyBetween(last?.OrderKey ?? null, null);

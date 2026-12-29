@@ -1762,12 +1762,12 @@ const CLASS_REGISTRATIONS_3: any[] = [
     AngularGridDashboardDetailDriver,
     ArtifactConfigPanelComponent,
     ArtifactPartComponent,
-    ComponentConfigPanelComponent,
-    ComponentPartComponent,
 ];
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 const CLASS_REGISTRATIONS_4: any[] = [
+    ComponentConfigPanelComponent,
+    ComponentPartComponent,
     QueryConfigPanelComponent,
     QueryPartComponent,
     ViewConfigPanelComponent,

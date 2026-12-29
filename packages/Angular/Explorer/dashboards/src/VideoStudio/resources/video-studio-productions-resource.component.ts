@@ -439,14 +439,15 @@ export class VideoStudioProductionsResourceComponent
       return;
     }
     const activeVersion = this.SelectedVersionEntity;
-    if (
-      activeVersion &&
-      typeof activeVersion.VersionNumber === 'number' &&
-      activeVersion.VersionNumber > refreshedCard.VersionNumber
-    ) {
-      refreshedCard.VersionNumber = activeVersion.VersionNumber;
-      if (activeVersion.ID) {
-        refreshedCard.VersionID = activeVersion.ID;
+    if (activeVersion && typeof activeVersion.VersionNumber === 'number') {
+      if (activeVersion.VersionNumber > refreshedCard.VersionNumber) {
+        refreshedCard.VersionNumber = activeVersion.VersionNumber;
+        if (activeVersion.ID) {
+          refreshedCard.VersionID = activeVersion.ID;
+        }
+      } else if (refreshedCard.VersionNumber > activeVersion.VersionNumber) {
+        this.StudioSaveConflictVersionNumber = refreshedCard.VersionNumber;
+        this.StudioSaveError = `A newer version (v${refreshedCard.VersionNumber}) exists than the loaded studio version (v${activeVersion.VersionNumber}). Reload before saving to avoid overwriting collaborator changes.`;
       }
     }
     this.SelectedProduction = refreshedCard;
@@ -562,6 +563,7 @@ export class VideoStudioProductionsResourceComponent
       CurrentUser: UserInfo;
       Content: string;
       Configuration: string | null;
+      ExpectedBaseVersionNumber: number;
     }
   >();
 
@@ -1127,6 +1129,7 @@ export class VideoStudioProductionsResourceComponent
       CurrentUser: currentUser,
       Content: serializedContent,
       Configuration: capturedConfig,
+      ExpectedBaseVersionNumber: this.SelectedVersionEntity?.VersionNumber ?? production.VersionNumber ?? 0,
     });
 
     if (this.isSavingStudioContent && this.studioSavePromise) {
@@ -1175,6 +1178,7 @@ export class VideoStudioProductionsResourceComponent
     CurrentUser: UserInfo;
     Content: string;
     Configuration: string | null;
+    ExpectedBaseVersionNumber: number;
   }): Promise<void> {
     const isStillSelected = (): boolean =>
       this.SelectedProduction !== null &&
@@ -1205,7 +1209,7 @@ export class VideoStudioProductionsResourceComponent
         return;
       }
 
-      const expectedBaseVersion = item.Production.VersionNumber || 0;
+      const expectedBaseVersion = (isStillSelected() ? this.SelectedVersionEntity?.VersionNumber : undefined) ?? item.ExpectedBaseVersionNumber ?? 0;
       const latestDbRow = maxRes.Results?.[0] ?? null;
       const latestDbVersionNumber = latestDbRow?.VersionNumber ?? 0;
 
@@ -1305,14 +1309,31 @@ export class VideoStudioProductionsResourceComponent
     }
   }
 
-  public OnStudioGenerationRequested(event: MediaStudioGenerationRequestEvent): void {
+  public async OnStudioGenerationRequested(event: MediaStudioGenerationRequestEvent): Promise<void> {
     const production = this.SelectedProduction;
     if (!production || !this.CanEditSelected) {
       return;
     }
 
+    let awaitedSave = false;
+    while (this.studioSavePromise) {
+      awaitedSave = true;
+      await this.studioSavePromise;
+    }
+    if (
+      !this.SelectedProduction ||
+      !UUIDsEqual(this.SelectedProduction.ID, production.ID) ||
+      this.StudioSaveConflictVersionNumber !== null ||
+      (awaitedSave && this.StudioSaveError)
+    ) {
+      this.cdr.markForCheck();
+      return;
+    }
+
+    const savedVersionNumber =
+      this.SelectedVersionEntity?.VersionNumber ?? this.SelectedProduction.VersionNumber;
     const promptParts = [
-      `Run ${event.EditMode} image generation for "${production.Name}" (Iteration ${event.IterationID}):`,
+      `Run ${event.EditMode} image generation for "${production.Name}" (ArtifactID ${production.ID}, Version ${savedVersionNumber}, Iteration ${event.IterationID}):`,
       event.Prompt,
     ];
     if (event.NegativePrompt) {
@@ -1331,7 +1352,7 @@ export class VideoStudioProductionsResourceComponent
       this.SlideInState.OpenIterate(
         this.SelectedProductionConversationId,
         production.ID,
-        production.VersionNumber,
+        savedVersionNumber,
       );
       this.suppressDuplicateSlideInArtifactPanel();
     } else {

@@ -425,13 +425,19 @@ export class MediaToolLibrary extends BaseArtifactToolLibrary {
             return { success: false, data: null, errorMessage: 'durationTicks must be a non-negative integer.' };
         }
 
-        const orderKey = resolveOrderKeyBetweenIds(
-            beatsById,
-            (b) => b.BeatID,
-            readString(input.afterBeatId),
-            readString(input.beforeBeatId),
-            existing?.OrderKey,
-        );
+        let orderKey: string;
+        try {
+            orderKey = resolveOrderKeyBetweenIds(
+                beatsById,
+                (b) => b.BeatID,
+                readString(input.afterBeatId),
+                readString(input.beforeBeatId),
+                existing?.OrderKey,
+                beatId,
+            );
+        } catch (err: unknown) {
+            return { success: false, data: null, errorMessage: err instanceof Error ? err.message : String(err) };
+        }
 
         const nextBeat: MediaBeatSpec = {
             ...(existing ?? {}),
@@ -546,13 +552,25 @@ export class MediaToolLibrary extends BaseArtifactToolLibrary {
         const lineId = readString(input.lineId) ?? `line-${randomUUID().slice(0, 8)}`;
         const existingMeta = lineMetaById[lineId];
         const previousText = linesById[lineId];
-        const orderKey = resolveOrderKeyBetweenIds(
-            lineMetaById,
-            (m) => m.LineID,
-            readString(input.afterLineId),
-            readString(input.beforeLineId),
-            existingMeta?.OrderKey,
-        );
+        const beatLineMetaById: Record<string, MediaNarrationLineMeta> = {};
+        for (const [id, meta] of Object.entries(lineMetaById)) {
+            if (meta && meta.BeatID === beatId) {
+                beatLineMetaById[id] = meta;
+            }
+        }
+        let orderKey: string;
+        try {
+            orderKey = resolveOrderKeyBetweenIds(
+                beatLineMetaById,
+                (m) => m.LineID,
+                readString(input.afterLineId),
+                readString(input.beforeLineId),
+                existingMeta?.BeatID === beatId ? existingMeta.OrderKey : undefined,
+                lineId,
+            );
+        } catch (err: unknown) {
+            return { success: false, data: null, errorMessage: err instanceof Error ? err.message : String(err) };
+        }
 
         const incomingSpeakerId = readString(input.speakerId);
         const incomingDurationTicks = readInteger(input.durationTicks);

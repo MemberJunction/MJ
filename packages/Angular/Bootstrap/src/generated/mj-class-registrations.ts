@@ -2078,12 +2078,12 @@ const CLASS_REGISTRATIONS_3: any[] = [
     ClusterViewType,
     AgentMentionProvider,
     ArtifactWorkspaceChannel,
-    ClientContextChannel,
-    IdentityVerificationChannel,
 ];
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 const CLASS_REGISTRATIONS_4: any[] = [
+    ClientContextChannel,
+    IdentityVerificationChannel,
     InteractiveComponentChannel,
     RealtimeAvatarChannel,
     RealtimeCameraChannel,
@@ -2282,12 +2282,12 @@ const CLASS_REGISTRATIONS_4: any[] = [
     CommunicationsNewMessageResource,
     ComponentStudioDashboardComponent,
     ComponentStudioResourceComponent,
-    ConnectedAccountsResourceComponent,
-    ConnectionsComponent,
 ];
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 const CLASS_REGISTRATIONS_5: any[] = [
+    ConnectedAccountsResourceComponent,
+    ConnectionsComponent,
     ConnectorAnalyticsComponent,
     CredentialsAuditResourceComponent,
     CredentialsCategoriesResourceComponent,

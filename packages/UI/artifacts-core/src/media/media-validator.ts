@@ -14,6 +14,7 @@ import { IsValidOrderKey } from './media-order-key.js';
 import {
   MEDIA_PROJECT_MAX_SERIALIZED_BYTES,
   MEDIA_PROJECT_SPEC_VERSION,
+  MEDIA_DEFAULT_AUDIO_MAX_DURATION_SECONDS,
   MEDIA_TICKS_PER_SECOND,
   type AudioProductionSpec,
   type ImageOutputFormat,
@@ -1475,6 +1476,12 @@ function validateAudioSpec(spec: MediaProjectSpec, errors: MediaValidationIssue[
   }
   if (typeof typed.MaxDurationSeconds !== 'number' || !Number.isFinite(typed.MaxDurationSeconds) || typed.MaxDurationSeconds <= 0) {
     errors.push({ Code: 'INVALID_FIELD', Path: 'Audio.MaxDurationSeconds', Message: 'MaxDurationSeconds must be a positive number.' });
+  } else if (typed.MaxDurationSeconds > MEDIA_DEFAULT_AUDIO_MAX_DURATION_SECONDS) {
+    errors.push({
+      Code: 'DURATION_EXCEEDS_CAP',
+      Path: 'Audio.MaxDurationSeconds',
+      Message: `MaxDurationSeconds (${typed.MaxDurationSeconds}s) cannot exceed the ${MEDIA_DEFAULT_AUDIO_MAX_DURATION_SECONDS}s audio cap.`,
+    });
   }
   validateTimelineCollections(
     'Audio',

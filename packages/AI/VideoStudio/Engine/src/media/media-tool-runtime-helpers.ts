@@ -301,7 +301,10 @@ export async function FindExistingMediaRendition(
         },
         contextUser,
     );
-    return res.Success && res.Results?.length ? res.Results[0] : null;
+    if (!res.Success) {
+        throw new Error(`Failed querying MJ: Artifact Renditions: ${res.ErrorMessage || 'unknown error'}`);
+    }
+    return res.Results?.length ? res.Results[0] : null;
 }
 
 /**
@@ -387,20 +390,22 @@ export async function UpsertMediaRenditionRow(params: {
         };
     }
 
-    const raceRow = await FindExistingMediaRendition(
-        params.SourceArtifactVersionID,
-        params.RecipeKey,
-        params.InputDigest,
-        params.ContextUser,
-        params.Provider,
-    );
-    if (raceRow) {
-        return {
-            RenditionID: raceRow.ID,
-            FileID: raceRow.FileID?.trim() || params.FileID,
-            Status: raceRow.Status,
-            PreservedPublished: raceRow.Status === 'Published',
-        };
+    if (!existing) {
+        const raceRow = await FindExistingMediaRendition(
+            params.SourceArtifactVersionID,
+            params.RecipeKey,
+            params.InputDigest,
+            params.ContextUser,
+            params.Provider,
+        );
+        if (raceRow && (raceRow.Status === 'Ready' || raceRow.Status === 'Published') && raceRow.FileID?.trim()) {
+            return {
+                RenditionID: raceRow.ID,
+                FileID: raceRow.FileID.trim(),
+                Status: raceRow.Status,
+                PreservedPublished: raceRow.Status === 'Published',
+            };
+        }
     }
     throw new Error(
         `Failed saving MJ: Artifact Renditions row: ${entity.LatestResult?.CompleteMessage ?? 'unknown error'}`,

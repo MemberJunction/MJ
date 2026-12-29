@@ -1752,7 +1752,10 @@ export class ImageProductionEngine extends BaseSingleton<ImageProductionEngine> 
             },
             contextUser,
         );
-        if (!res.Success || !res.Results?.length) {
+        if (!res.Success) {
+            throw new Error(`Failed querying MJ: Artifact Renditions: ${res.ErrorMessage || 'unknown error'}`);
+        }
+        if (!res.Results?.length) {
             return null;
         }
         return res.Results[0];
@@ -1971,25 +1974,27 @@ export class ImageProductionEngine extends BaseSingleton<ImageProductionEngine> 
             };
         }
 
-        // Handle concurrent unique-constraint race idempotently
-        const raceWinner = await this.findExistingRendition(
-            params.SourceArtifactVersionID,
-            params.RecipeKey,
-            params.InputDigest,
-            params.ContextUser,
-            params.Provider,
-        );
-        if (raceWinner?.ID) {
-            return {
-                RenditionID: raceWinner.ID,
-                FileID: raceWinner.FileID?.trim() || params.FileID,
-                Status: raceWinner.Status,
-                Format: normalizePersistedFormat(params.Format, raceWinner.Format ?? undefined),
-                Width: raceWinner.Width ?? params.Width,
-                Height: raceWinner.Height ?? params.Height,
-                SizeBytes: raceWinner.SizeBytes ?? params.SizeBytes,
-                PreservedPublished: raceWinner.Status === 'Published',
-            };
+        // Handle concurrent unique-constraint race idempotently ONLY when inserting a new row
+        if (!existing) {
+            const raceWinner = await this.findExistingRendition(
+                params.SourceArtifactVersionID,
+                params.RecipeKey,
+                params.InputDigest,
+                params.ContextUser,
+                params.Provider,
+            );
+            if (raceWinner?.ID && (raceWinner.Status === 'Ready' || raceWinner.Status === 'Published') && raceWinner.FileID?.trim()) {
+                return {
+                    RenditionID: raceWinner.ID,
+                    FileID: raceWinner.FileID.trim(),
+                    Status: raceWinner.Status,
+                    Format: normalizePersistedFormat(params.Format, raceWinner.Format ?? undefined),
+                    Width: raceWinner.Width ?? params.Width,
+                    Height: raceWinner.Height ?? params.Height,
+                    SizeBytes: raceWinner.SizeBytes ?? params.SizeBytes,
+                    PreservedPublished: raceWinner.Status === 'Published',
+                };
+            }
         }
 
         throw new Error(

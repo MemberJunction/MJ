@@ -1462,7 +1462,7 @@ export class MediaStudioComponent extends BaseAngularComponent implements OnInit
       IterationID: iterationId,
     });
 
-    this.StatusNotice = `Sent ${this.PromptEditMode} request (${iterationId}) to studio agent.`;
+    this.StatusNotice = `Queued ${this.PromptEditMode} request (${iterationId}) for studio agent.`;
     this.DraftPrompt = '';
     this.cdr.markForCheck();
   }
@@ -1712,8 +1712,10 @@ export class MediaStudioComponent extends BaseAngularComponent implements OnInit
   // Anchored @Agent Comments (ImageRegion & TimelineRange)
   // ---------------------------------------------------------------------------
 
+  public IsSubmittingComment = false;
+
   public async SubmitAnchoredComment(): Promise<void> {
-    if (!this.Spec) {
+    if (!this.Spec || this.IsSubmittingComment) {
       return;
     }
     const body = this.DraftCommentBody.trim();
@@ -1741,13 +1743,20 @@ export class MediaStudioComponent extends BaseAngularComponent implements OnInit
       Anchor: anchor,
     };
 
-    // Persist anchored comment separately from the Media spec via MJ: Conversations + MJ: Conversation Details
-    if (this._artifactVersion?.ArtifactID?.trim()) {
-      const persisted = await this.persistAnchoredMediaThread(thread);
-      if (!persisted) {
-        this.cdr.markForCheck();
-        return;
+    this.IsSubmittingComment = true;
+    this.cdr.markForCheck();
+    try {
+      // Persist anchored comment separately from the Media spec via MJ: Conversations + MJ: Conversation Details
+      if (this._artifactVersion?.ArtifactID?.trim()) {
+        const persisted = await this.persistAnchoredMediaThread(thread);
+        if (!persisted) {
+          this.cdr.markForCheck();
+          return;
+        }
       }
+    } finally {
+      this.IsSubmittingComment = false;
+      this.cdr.markForCheck();
     }
 
     // Only mirror region pin into editable spec when NOT readonly; readonly viewers persist comments separately

@@ -962,6 +962,7 @@
             size="sm"
             variant="primary"
             data-testid="media-comment-submit-btn"
+            [disabled]="IsSubmittingComment"
             (click)="SubmitAnchoredComment()"
           >
             <i class="fa-solid fa-paper-plane" aria-hidden="true"></i>

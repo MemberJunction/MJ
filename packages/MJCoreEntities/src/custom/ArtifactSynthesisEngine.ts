@@ -11,7 +11,9 @@ import {
     IsMediaArtifactTypeName,
     IsSlideLayoutKind,
     MEDIA_DEFAULT_AUDIO_MAX_DURATION_SECONDS,
-    MEDIA_TICKS_PER_SECOND,
+    CompareOrderKeys,
+  MEDIA_TICKS_PER_SECOND,
+  SortByOrderKey,
     NormalizeSlideRegionVisual,
     NormalizeSlideVisual,
     ParseDocumentBlocks,
@@ -839,9 +841,11 @@ export class ArtifactSynthesisEngine extends BaseSingleton<ArtifactSynthesisEngi
             if (parsed.MediaKind === 'video' && parsed.Video) {
                 const brief = parsed.Video.Brief;
                 summaryParts.push(`Video Production "${title}": ${brief?.OneSentence ?? ''}`.trim());
-                const beats = Object.values(parsed.Video.BeatsById ?? {})
-                    .filter((b) => !b.DeletedAt)
-                    .sort((a, b) => a.OrderKey.localeCompare(b.OrderKey));
+                const beats = SortByOrderKey(
+                    Object.values(parsed.Video.BeatsById ?? {}).filter((b) => b && !b.DeletedAt),
+                    (a, b) => CompareOrderKeys(a.BeatID, b.BeatID),
+                );
+                const beatRank = new Map<string, number>(beats.map((b, idx) => [b.BeatID, idx]));
                 for (const beat of beats.slice(0, 20)) {
                     sections.push(beat.Label);
                     const durSec = Math.round((beat.DurationTicks / MEDIA_TICKS_PER_SECOND) * 10) / 10;
@@ -850,8 +854,18 @@ export class ArtifactSynthesisEngine extends BaseSingleton<ArtifactSynthesisEngi
                         `- Beat "${beat.Label}" (${durSec}s)${beat.Purpose ? `: ${beat.Purpose}` : ''}${textSnippet ? ` [${textSnippet}]` : ''}`,
                     );
                 }
-                const lines = Object.entries(parsed.Video.NarrationLinesById ?? {})
-                    .filter(([id]) => !parsed.Video!.LineMetaById?.[id]?.DeletedAt)
+                const activeLineMetas = Object.values(parsed.Video.LineMetaById ?? {})
+                    .filter((m) => m && !m.DeletedAt)
+                    .sort((a, b) => {
+                        const rA = beatRank.get(a.BeatID) ?? Number.MAX_SAFE_INTEGER;
+                        const rB = beatRank.get(b.BeatID) ?? Number.MAX_SAFE_INTEGER;
+                        if (rA !== rB) return rA - rB;
+                        const oCmp = CompareOrderKeys(a.OrderKey, b.OrderKey);
+                        return oCmp !== 0 ? oCmp : CompareOrderKeys(a.LineID, b.LineID);
+                    });
+                const lines = activeLineMetas
+                    .map((m) => [m.LineID, parsed.Video!.NarrationLinesById?.[m.LineID] ?? ''] as const)
+                    .filter(([, text]) => String(text).trim().length > 0)
                     .slice(0, 15);
                 if (lines.length > 0) {
                     summaryParts.push('Narration:');
@@ -866,16 +880,28 @@ export class ArtifactSynthesisEngine extends BaseSingleton<ArtifactSynthesisEngi
                 summaryParts.push(
                     `Audio Production "${title}" (${brief?.FormatStyle ?? 'briefing'}): ${brief?.Objective ?? ''}`.trim(),
                 );
-                const beats = Object.values(parsed.Audio.BeatsById ?? {})
-                    .filter((b) => !b.DeletedAt)
-                    .sort((a, b) => a.OrderKey.localeCompare(b.OrderKey));
+                const beats = SortByOrderKey(
+                    Object.values(parsed.Audio.BeatsById ?? {}).filter((b) => b && !b.DeletedAt),
+                    (a, b) => CompareOrderKeys(a.BeatID, b.BeatID),
+                );
+                const beatRank = new Map<string, number>(beats.map((b, idx) => [b.BeatID, idx]));
                 for (const beat of beats.slice(0, 20)) {
                     sections.push(beat.Label);
                     const durSec = Math.round((beat.DurationTicks / MEDIA_TICKS_PER_SECOND) * 10) / 10;
                     summaryParts.push(`- Chapter "${beat.Label}" (${durSec}s)${beat.Purpose ? `: ${beat.Purpose}` : ''}`);
                 }
-                const lines = Object.entries(parsed.Audio.NarrationLinesById ?? {})
-                    .filter(([id]) => !parsed.Audio!.LineMetaById?.[id]?.DeletedAt)
+                const activeLineMetas = Object.values(parsed.Audio.LineMetaById ?? {})
+                    .filter((m) => m && !m.DeletedAt)
+                    .sort((a, b) => {
+                        const rA = beatRank.get(a.BeatID) ?? Number.MAX_SAFE_INTEGER;
+                        const rB = beatRank.get(b.BeatID) ?? Number.MAX_SAFE_INTEGER;
+                        if (rA !== rB) return rA - rB;
+                        const oCmp = CompareOrderKeys(a.OrderKey, b.OrderKey);
+                        return oCmp !== 0 ? oCmp : CompareOrderKeys(a.LineID, b.LineID);
+                    });
+                const lines = activeLineMetas
+                    .map((m) => [m.LineID, parsed.Audio!.NarrationLinesById?.[m.LineID] ?? ''] as const)
+                    .filter(([, text]) => String(text).trim().length > 0)
                     .slice(0, 20);
                 if (lines.length > 0) {
                     summaryParts.push('Transcript:');
