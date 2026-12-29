@@ -7,7 +7,7 @@ import { DIAGRAM_SCHEMA_VERSION, type DiagramCardinality, type DiagramDocument, 
 import {
     AssertFormatNotAborted, AssertSafeFormatIdentifier, BumpImportedElements, EncodeDiagramUtf8,
     EnforceStrictExport, FailFormat, FormatIdAllocator, NormalizeImportedDocument, SanitizeExportFileStem,
-    type DiagramAbortSignalLike, type DiagramExportOptions, type DiagramExportResult,
+    TrimEdgeChar, type DiagramAbortSignalLike, type DiagramExportOptions, type DiagramExportResult,
     type DiagramFormatDiagnostic, type DiagramImportOptions, type DiagramImportResult,
 } from './contract.js';
 import type { DiagramFormatLimits } from './limits.js';
@@ -270,14 +270,17 @@ export function ExportMermaidErDiagram(doc: DiagramDocument, options: DiagramExp
 
 function normalizeErTypeToken(raw: string): { Value: string; Changed: boolean } {
     if (/^[a-zA-Z_][a-zA-Z0-9_~[\]().-]*$/.test(raw)) return { Value: raw, Changed: false };
-    const cleaned = raw.trim().replace(/[^a-zA-Z0-9_~[\]().-]+/g, '_').replace(/^_+|_+$/g, '');
+    const cleaned = TrimEdgeChar(raw.trim().replace(/[^a-zA-Z0-9_~[\]().-]+/g, '_'), 95);
     const withAlphaStart = cleaned ? (/^[a-zA-Z_]/.test(cleaned) ? cleaned : `t_${cleaned}`) : 'string';
     return { Value: withAlphaStart, Changed: withAlphaStart !== raw };
 }
 
 function normalizeErNameToken(raw: string): { Value: string; Changed: boolean } {
     if (/^[a-zA-Z_][a-zA-Z0-9_-]*$/.test(raw)) return { Value: raw, Changed: false };
-    const cleaned = raw.trim().replace(/[^a-zA-Z0-9_-]+/g, '_').replace(/_+$/g, '');
+    let cleaned = raw.trim().replace(/[^a-zA-Z0-9_-]+/g, '_');
+    let end = cleaned.length;
+    while (end > 0 && cleaned.charCodeAt(end - 1) === 95) end--;
+    cleaned = end === cleaned.length ? cleaned : cleaned.slice(0, end);
     const withAlphaStart = cleaned ? (/^[a-zA-Z_]/.test(cleaned) ? cleaned : `f_${cleaned}`) : 'field';
     return { Value: withAlphaStart, Changed: withAlphaStart !== raw };
 }

@@ -26,6 +26,7 @@ export * from './office/xlsx-comment-sync-adapter.js';
 export * from './office/pptx-patch-adapter.js';
 export * from './office/docx-open-xml-adapter.js';
 export * from './office/odf-open-document-adapter.js';
+export * from './diagram/archive-adapter.js';
 export * from './sheets/spreadsheet-host-adapter.js';
 export * from './sheets/spreadsheet-financial-stats.js';
 export * from './sheets/spreadsheet-engine.js';

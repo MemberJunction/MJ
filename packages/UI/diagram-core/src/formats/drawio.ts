@@ -5,11 +5,12 @@ import { DiagramIdMap, DiagramIdsEqual } from '../ids.js';
 import { DiagramPaintComparator, NormalizeDiagramDocument } from '../model-validation.js';
 import {
     DIAGRAM_SCHEMA_VERSION, type DiagramAnnotation, type DiagramDocument, type DiagramEdge,
-    type DiagramGroup, type DiagramLayer, type DiagramNode, type DiagramPage, type DiagramPoint,
+    type DiagramEdgeRouting, type DiagramGroup, type DiagramLayer, type DiagramNode, type DiagramPage, type DiagramPoint,
 } from '../types.js';
 import {
     AssertFormatNotAborted, BumpImportedElements, CollectUnemittedAnnotationFieldLosses,
-    CollectUnemittedEdgeFieldLosses, CollectUnemittedGroupFieldLosses, CollectUnemittedNodeFieldLosses,
+    CollectUnemittedDocumentAndPageFieldLosses, CollectUnemittedEdgeFieldLosses,
+    CollectUnemittedGroupFieldLosses, CollectUnemittedNodeFieldLosses,
     DecodeDiagramBase64Strict, DecodeDiagramUtf8, EncodeDiagramBase64, EncodeDiagramUtf8,
     EnforceStrictExport, EscapeFormatXmlAttribute, FailFormat, FormatIdAllocator, MeasureUtf8ByteLength,
     NormalizeImportedDocument, ResolveConcreteColorOrFallback, ResolveConcreteExportTheme, RoundFormatPx,
@@ -538,6 +539,7 @@ export function ExportDrawioDiagram(doc: DiagramDocument, options: DiagramExport
     if (compress && !options.Archive) FailFormat('ARCHIVE_PORT_REQUIRED', 'Compressed .drawio export requires a DiagramArchivePort instance.', 'drawio');
     const losses: DiagramFormatDiagnostic[] = [];
     if (normalized.SemanticModel) losses.push({ Code: 'DRAWIO_SEMANTIC_MODEL_FLATTENED', Message: `Semantic model '${normalized.SemanticModel.Kind}' was exported as mxGraph cells.` });
+    CollectUnemittedDocumentAndPageFieldLosses(normalized, normalized.Pages ?? [], 'DRAWIO', losses);
 
     const chunks = (normalized.Pages ?? []).map((page) => {
         const modelXml = renderMxGraphModelXml(
@@ -547,6 +549,7 @@ export function ExportDrawioDiagram(doc: DiagramDocument, options: DiagramExport
             normalized.Groups.filter((g) => DiagramIdsEqual(g.PageID, page.ID)),
             normalized.Edges.filter((e) => DiagramIdsEqual(e.PageID, page.ID)),
             (normalized.Annotations ?? []).filter((a) => DiagramIdsEqual(a.PageID, page.ID)),
+            normalized.DefaultRouting,
             theme, losses,
         );
         if (compress) {
@@ -568,7 +571,7 @@ export function ExportDrawioDiagram(doc: DiagramDocument, options: DiagramExport
 
 function renderMxGraphModelXml(
     page: DiagramPage, layers: readonly DiagramLayer[], nodes: readonly DiagramNode[], groups: readonly DiagramGroup[],
-    edges: readonly DiagramEdge[], notes: readonly DiagramAnnotation[],
+    edges: readonly DiagramEdge[], notes: readonly DiagramAnnotation[], defaultRouting: DiagramEdgeRouting | undefined,
     theme: ReturnType<typeof ResolveConcreteExportTheme>, losses: DiagramFormatDiagnostic[],
 ): string {
     const cells: string[] = ['      <mxCell id="0"/>'];
@@ -641,8 +644,9 @@ function renderMxGraphModelXml(
         const src = nodeCell.Get(e.SourceNodeID), tgt = nodeCell.Get(e.TargetNodeID);
         if (!src || !tgt) continue;
         CollectUnemittedEdgeFieldLosses(e, page.ID, 'DRAWIO', losses);
-        const sp: string[] = [e.Routing === 'straight' ? 'edgeStyle=none' : 'edgeStyle=orthogonalEdgeStyle'];
-        if (e.Routing === 'curved') sp.push('curved=1');
+        const effectiveRouting = e.Routing ?? defaultRouting;
+        const sp: string[] = [effectiveRouting === 'straight' ? 'edgeStyle=none' : 'edgeStyle=orthogonalEdgeStyle'];
+        if (effectiveRouting === 'curved') sp.push('curved=1');
         if (e.LineStyle === 'dashed') sp.push('dashed=1');
         if (e.LineStyle === 'dotted') sp.push('dashed=1', 'dashPattern=1 2');
         sp.push(`strokeColor=${ResolveConcreteColorOrFallback(e.Color, theme.EdgeStroke)}`);

@@ -344,7 +344,8 @@ describe('PR1-S11: OPC .vsdx writer and independent glue verification', () => {
             expect(FindXmlChildren(geomSec!, 'Row', DRAWING_XML_NAMESPACE).length).toBeGreaterThanOrEqual(2);
         }
         // Connection rows are 0-based (IX="0", IX="1") while Connects reference Connections.X2 (for right port at IX="1") and Connections.X1 (for left port at IX="0")
-        const firstConnSec = FindXmlChildren(pageShapes[0]!, 'Section', DRAWING_XML_NAMESPACE).find((s) => GetXmlAttribute(s, 'N') === 'Connection')!;
+        const firstProcessShape = pageShapes.find((s) => GetXmlAttribute(s, 'NameU') === 'Process')!;
+        const firstConnSec = FindXmlChildren(firstProcessShape, 'Section', DRAWING_XML_NAMESPACE).find((s) => GetXmlAttribute(s, 'N') === 'Connection')!;
         expect(FindXmlChildren(firstConnSec, 'Row', DRAWING_XML_NAMESPACE).map((r) => GetXmlAttribute(r, 'IX'))).toEqual(['0', '1']);
         const connects = FindXmlChildren(FindXmlChild(page1Xml, 'Connects', DRAWING_XML_NAMESPACE)!, 'Connect', DRAWING_XML_NAMESPACE);
         expect(GetXmlAttribute(connects[0]!, 'ToCell')).toBe('Connections.X2');
@@ -679,5 +680,91 @@ describe('PR1-S11: OPC .vsdx writer and independent glue verification', () => {
         const reUnder = ImportVsdxDiagram(under.Bytes, { Archive: archive, Limits: smallLimits });
         expect(reUnder.Document.Nodes).toHaveLength(8);
         expect(() => ExportVsdxDiagram(makeBatchDoc(14, 'process'), { Format: 'vsdx', Archive: archive, Limits: smallLimits, Strict: true })).toThrow(/XML_EVENT_LIMIT_EXCEEDED/);
+    });
+
+    it('Cycle 7 F-6, F-8, F-9: detects VSDX group-nesting paint-order interleaving, honors DefaultRouting, and preserves empty labels', () => {
+        const archive = createLocalZipPort();
+
+        // F-6 exact repro: group g (ZIndex 1), overlapping root node b (3), member a of g (5)
+        const interleavedDoc: DiagramDocument = {
+            SchemaVersion: DIAGRAM_SCHEMA_VERSION,
+            ID: 'icf-vsdx-interleaved',
+            Title: 'ICF Interleaved Paint Order',
+            Pages: [{ ID: 'p1', Name: 'P1', Order: 0, Size: { Width: 800, Height: 600 } }],
+            Layers: [{ ID: 'l1', PageID: 'p1', Name: 'L1', Order: 0, Visible: true, Locked: false }],
+            Groups: [{ ID: 'g', PageID: 'p1', LayerID: 'l1', ZIndex: 1, Kind: 'group', Label: 'Group G', Position: { X: 40, Y: 40 }, Size: { Width: 320, Height: 220 } }],
+            Nodes: [
+                { ID: 'b', PageID: 'p1', LayerID: 'l1', ZIndex: 3, Kind: 'process', Label: 'Root B', Position: { X: 80, Y: 80 }, Size: { Width: 140, Height: 70 }, Ports: [] },
+                { ID: 'a', PageID: 'p1', LayerID: 'l1', GroupID: 'g', ZIndex: 5, Kind: 'process', Label: 'Member A', Position: { X: 100, Y: 100 }, Size: { Width: 140, Height: 70 }, Ports: [] },
+            ],
+            Edges: [],
+        };
+        const interOut = ExportVsdxDiagram(interleavedDoc, { Format: 'vsdx', Archive: archive });
+        expect(interOut.Losses.some((l) => l.Code === 'VSDX_STACKING_ORDER_LOST')).toBe(true);
+        expect(() => ExportVsdxDiagram(interleavedDoc, { Format: 'vsdx', Archive: archive, Strict: true })).toThrow(/STRICT_EXPORT_LOSS/);
+
+        // Member placed below its own group also reports VSDX_STACKING_ORDER_LOST
+        const memberBelowGroup: DiagramDocument = {
+            ...interleavedDoc,
+            Groups: [{ ...interleavedDoc.Groups[0]!, ZIndex: 4 }],
+            Nodes: [{ ...interleavedDoc.Nodes[1]!, ZIndex: 1 }],
+        };
+        expect(() => ExportVsdxDiagram(memberBelowGroup, { Format: 'vsdx', Archive: archive, Strict: true })).toThrow(/STRICT_EXPORT_LOSS/);
+
+        // Non-interleaved order g (1) < a (2) < b (3) succeeds under Strict:true and preserves exact order
+        const orderedDoc: DiagramDocument = {
+            ...interleavedDoc,
+            Nodes: [
+                { ...interleavedDoc.Nodes[1]!, ZIndex: 2 },
+                { ...interleavedDoc.Nodes[0]!, ZIndex: 3 },
+            ],
+        };
+        const ordOut = ExportVsdxDiagram(orderedDoc, { Format: 'vsdx', Archive: archive, Strict: true });
+        expect(ordOut.Losses).toHaveLength(0);
+        const ordRe = ImportVsdxDiagram(ordOut.Bytes, { Archive: archive });
+        const reG = ordRe.Document.Groups[0]!;
+        const reA = ordRe.Document.Nodes.find((n) => n.Label === 'Member A')!;
+        const reB = ordRe.Document.Nodes.find((n) => n.Label === 'Root B')!;
+        expect(reG.ZIndex!).toBeLessThan(reA.ZIndex!);
+        expect(reA.ZIndex!).toBeLessThan(reB.ZIndex!);
+
+        // F-8: DefaultRouting 'straight' applies to edges with unset Routing under Strict:true
+        const straightDoc: DiagramDocument = {
+            SchemaVersion: DIAGRAM_SCHEMA_VERSION,
+            ID: 'icf-vsdx-default-straight',
+            Title: 'ICF Default Straight',
+            DefaultRouting: 'straight',
+            Pages: [{ ID: 'p1', Name: 'P1', Order: 0, Size: { Width: 800, Height: 600 } }],
+            Layers: [{ ID: 'l1', PageID: 'p1', Name: 'L1', Order: 0, Visible: true, Locked: false }],
+            Groups: [],
+            Nodes: [
+                { ID: 'n1', PageID: 'p1', LayerID: 'l1', Kind: 'process', Label: 'A', Position: { X: 40, Y: 100 }, Size: { Width: 120, Height: 60 }, Ports: [] },
+                { ID: 'n2', PageID: 'p1', LayerID: 'l1', Kind: 'process', Label: 'B', Position: { X: 300, Y: 100 }, Size: { Width: 120, Height: 60 }, Ports: [] },
+            ],
+            Edges: [{ ID: 'e1', PageID: 'p1', LayerID: 'l1', SourceNodeID: 'n1', TargetNodeID: 'n2' }],
+        };
+        const straightOut = ExportVsdxDiagram(straightDoc, { Format: 'vsdx', Archive: archive, Strict: true });
+        const straightRe = ImportVsdxDiagram(straightOut.Bytes, { Archive: archive });
+        expect(straightRe.Document.Edges[0]?.Routing).toBe('straight');
+
+        // DefaultRouting 'curved' reports VSDX_EDGE_ROUTING_LOST on edges without explicit Routing
+        const curvedDoc: DiagramDocument = { ...straightDoc, DefaultRouting: 'curved' };
+        expect(ExportVsdxDiagram(curvedDoc, { Format: 'vsdx', Archive: archive }).Losses.some((l) => l.Code === 'VSDX_EDGE_ROUTING_LOST')).toBe(true);
+        expect(() => ExportVsdxDiagram(curvedDoc, { Format: 'vsdx', Archive: archive, Strict: true })).toThrow(/STRICT_EXPORT_LOSS/);
+
+        // F-9: Empty node labels stay '' on VSDX round trip with zero warnings (never 'Process.1'/'Process.2')
+        const unlabeledDoc: DiagramDocument = {
+            ...straightDoc,
+            DefaultRouting: 'orthogonal',
+            Nodes: [
+                { ID: 'a', PageID: 'p1', LayerID: 'l1', Kind: 'process', Label: '', Position: { X: 40, Y: 100 }, Size: { Width: 120, Height: 60 }, Ports: [] },
+                { ID: 'b', PageID: 'p1', LayerID: 'l1', Kind: 'process', Label: '', Position: { X: 300, Y: 100 }, Size: { Width: 120, Height: 60 }, Ports: [] },
+            ],
+            Edges: [],
+        };
+        const unlOut = ExportVsdxDiagram(unlabeledDoc, { Format: 'vsdx', Archive: archive, Strict: true });
+        const unlRe = ImportVsdxDiagram(unlOut.Bytes, { Archive: archive });
+        expect(unlRe.Document.Nodes.map((n) => n.Label)).toEqual(['', '']);
+        expect(unlRe.Warnings.filter((w) => w.Code === 'VSDX_MISSING_SHAPE_LABEL')).toHaveLength(0);
     });
 });

@@ -42,6 +42,7 @@ export function ParseMermaidStateLines(
     const authoredNodes = new DiagramIdMap<DiagramNode>(), nodeOrder: DiagramNode[] = [];
     const semByNode = new Map<DiagramNode, { Kind: StateKind; ParentNode?: DiagramNode }>();
     const pseudoEntries: Array<{ Node: DiagramNode; Kind: 'start' | 'end' }> = [];
+    const pseudoByScopeAndKind = new Map<string, DiagramNode>();
     const pendingTransitions: Array<{ Src: DiagramNode; Tgt: DiagramNode; Label?: string }> = [];
     const compositeStack: DiagramNode[] = [], warnings: DiagramFormatDiagnostic[] = [], losses: DiagramFormatDiagnostic[] = [];
     let direction: DiagramLayoutDirection = 'vertical';
@@ -76,14 +77,18 @@ export function ParseMermaidStateLines(
     };
 
     const createPseudoState = (kind: 'start' | 'end', line: MermaidSourceLine): DiagramNode => {
-        BumpImportedElements(counter, limits, 'mermaid', { File: fileName, Line: line.Line, Column: line.Column });
         const parentNode = compositeStack[compositeStack.length - 1];
+        const scopeKey = `${parentNode ? CanonicalDiagramKey(parentNode.ID) : ''}\0${kind}`;
+        const existing = pseudoByScopeAndKind.get(scopeKey);
+        if (existing) return existing;
+        BumpImportedElements(counter, limits, 'mermaid', { File: fileName, Line: line.Line, Column: line.Column });
         const node: DiagramNode = {
             ID: '', PageID: '', LayerID: '', Kind: 'start-end', Label: kind === 'start' ? 'Start' : 'End',
             Position: { X: 0, Y: 0 }, Size: { Width: PSEUDO_STATE_SIZE, Height: PSEUDO_STATE_SIZE }, Ports: [],
         };
         nodeOrder.push(node);
         pseudoEntries.push({ Node: node, Kind: kind });
+        pseudoByScopeAndKind.set(scopeKey, node);
         semByNode.set(node, { Kind: kind, ...(parentNode ? { ParentNode: parentNode } : {}) });
         return node;
     };
@@ -261,9 +266,16 @@ export function ExportMermaidStateDiagram(doc: DiagramDocument, options: Diagram
     const stateSem = normalized.SemanticModel?.Kind === 'state' ? normalized.SemanticModel : undefined;
     const symbols = new MermaidSymbolTable(), kindById = new DiagramIdMap<StateKind>(), parentById = new DiagramIdMap<string>(), childrenByParent = new DiagramIdMap<DiagramNode[]>();
 
+    const incomingCount = new DiagramIdMap<number>(), outgoingCount = new DiagramIdMap<number>();
+    for (const e of pageEdges) {
+        outgoingCount.Set(e.SourceNodeID, (outgoingCount.Get(e.SourceNodeID) ?? 0) + 1);
+        incomingCount.Set(e.TargetNodeID, (incomingCount.Get(e.TargetNodeID) ?? 0) + 1);
+    }
+
     pageNodes.forEach((node, i) => {
         const sem = stateSem?.States[CanonicalDiagramKey(node.ID)];
-        const kind: StateKind = sem?.Kind ?? (node.Kind === 'decision' ? 'choice' : node.Kind === 'start-end' ? 'start' : 'state');
+        const inferredPseudo: StateKind = (incomingCount.Get(node.ID) ?? 0) > 0 && (outgoingCount.Get(node.ID) ?? 0) === 0 ? 'end' : 'start';
+        const kind: StateKind = sem?.Kind ?? (node.Kind === 'decision' ? 'choice' : node.Kind === 'start-end' ? inferredPseudo : 'state');
         kindById.Set(node.ID, kind);
         if (kind !== 'start' && kind !== 'end') symbols.Allocate(node.ID, 's', i);
         if (sem?.ParentID) {
@@ -288,6 +300,7 @@ export function ExportMermaidStateDiagram(doc: DiagramDocument, options: Diagram
         }
     }
 
+    const seenPseudoPerScope = new Map<string, string>();
     for (const node of pageNodes) {
         const k = kindById.Get(node.ID);
         const expectedNodeKind = k === 'choice' ? 'decision' : k === 'start' || k === 'end' ? 'start-end' : 'process';
@@ -308,6 +321,27 @@ export function ExportMermaidStateDiagram(doc: DiagramDocument, options: Diagram
                     ElementID: node.ID,
                 });
             } else {
+                const parentId = parentById.Get(node.ID);
+                const scopeKey = `${parentId ? CanonicalDiagramKey(parentId) : ''}\0${k}`;
+                const priorId = seenPseudoPerScope.get(scopeKey);
+                if (priorId) {
+                    losses.push({
+                        Code: 'MERMAID_PSEUDOSTATE_MERGED',
+                        Message: `Multiple ${k} pseudostates ('${priorId}', '${node.ID}') in the same scope merge into a single '[*]' in Mermaid stateDiagram.`,
+                        PageID: scope.PageID,
+                        ElementID: node.ID,
+                    });
+                } else {
+                    seenPseudoPerScope.set(scopeKey, node.ID);
+                }
+                if ((k === 'start' && (incomingCount.Get(node.ID) ?? 0) > 0) || (k === 'end' && (outgoingCount.Get(node.ID) ?? 0) > 0)) {
+                    losses.push({
+                        Code: 'MERMAID_PSEUDOSTATE_ROLE_LOST',
+                        Message: `Pseudostate '${node.ID}' (${k}) has reversed transition direction and changes role under Mermaid '[*]' syntax.`,
+                        PageID: scope.PageID,
+                        ElementID: node.ID,
+                    });
+                }
                 const lbl = node.Label.trim();
                 const defaultLbl = k === 'start' ? 'Start' : 'End';
                 if (lbl && lbl !== defaultLbl && lbl !== '[*]') {

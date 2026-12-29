@@ -994,4 +994,37 @@ describe('PR1-S10: OPC .vsdx drawing reader', () => {
         const flipEdge = res.Document.Edges.find((e) => e.Label === 'FlippedY')!;
         expect(flipEdge.Waypoints).toEqual([{ X: 384, Y: 720 }]);
     });
+
+    it('Cycle 7 F-9: preserves explicit empty <Text></Text> as empty string and warns when <Text> is absent', () => {
+        const archive = createTestArchivePort();
+        const NS = 'http://schemas.microsoft.com/office/visio/2012/main';
+        const R = 'http://schemas.openxmlformats.org/officeDocument/2006/relationships';
+        const CT = 'http://schemas.openxmlformats.org/package/2006/content-types';
+        const RELS = 'http://schemas.openxmlformats.org/package/2006/relationships';
+
+        const zip = archive.WriteZip([
+            { Name: '[Content_Types].xml', Data: EncodeDiagramUtf8(`<Types xmlns="${CT}"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Default Extension="xml" ContentType="application/xml"/></Types>`) },
+            { Name: '_rels/.rels', Data: EncodeDiagramUtf8(`<Relationships xmlns="${RELS}"><Relationship Id="rId1" Type="http://schemas.microsoft.com/visio/2010/relationships/document" Target="visio/document.xml"/></Relationships>`) },
+            { Name: 'visio/document.xml', Data: EncodeDiagramUtf8(`<VisioDocument xmlns="${NS}"/>`) },
+            { Name: 'visio/_rels/document.xml.rels', Data: EncodeDiagramUtf8(`<Relationships xmlns="${RELS}"><Relationship Id="rId1" Type="http://schemas.microsoft.com/visio/2010/relationships/pages" Target="pages/pages.xml"/></Relationships>`) },
+            { Name: 'visio/pages/pages.xml', Data: EncodeDiagramUtf8(`<Pages xmlns="${NS}" xmlns:r="${R}"><Page ID="0" Name="Labels"><PageSheet><Cell N="PageWidth" V="10"/><Cell N="PageHeight" V="8"/></PageSheet><Rel r:id="rId1"/></Page></Pages>`) },
+            { Name: 'visio/pages/_rels/pages.xml.rels', Data: EncodeDiagramUtf8(`<Relationships xmlns="${RELS}"><Relationship Id="rId1" Type="http://schemas.microsoft.com/visio/2010/relationships/page" Target="page1.xml"/></Relationships>`) },
+            {
+                Name: 'visio/pages/page1.xml',
+                Data: EncodeDiagramUtf8(`<PageContents xmlns="${NS}"><Shapes>
+                    <Shape ID="1" Name="Process.1" NameU="Process" Type="Shape"><Cell N="PinX" V="2"/><Cell N="PinY" V="6"/><Cell N="Width" V="2"/><Cell N="Height" V="1"/><Text></Text></Shape>
+                    <Shape ID="2" Name="Process.2" NameU="Process" Type="Shape"><Cell N="PinX" V="5"/><Cell N="PinY" V="6"/><Cell N="Width" V="2"/><Cell N="Height" V="1"/></Shape>
+                </Shapes></PageContents>`),
+            },
+        ]);
+
+        const res = ImportVsdxDiagram(zip, { Archive: archive });
+        expect(res.Document.Nodes).toHaveLength(2);
+        const explicitEmpty = res.Document.Nodes.find((n) => n.ID.endsWith('-s-1'))!;
+        const missingText = res.Document.Nodes.find((n) => n.ID.endsWith('-s-2'))!;
+        expect(explicitEmpty.Label).toBe('');
+        expect(missingText.Label).toBe('Process.2');
+        expect(res.Warnings.some((w) => w.Code === 'VSDX_MISSING_SHAPE_LABEL' && w.ElementID === missingText.ID)).toBe(true);
+        expect(res.Warnings.some((w) => w.Code === 'VSDX_MISSING_SHAPE_LABEL' && w.ElementID === explicitEmpty.ID)).toBe(false);
+    });
 });

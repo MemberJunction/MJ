@@ -517,11 +517,12 @@ describe('PR1-S13: Standard Import (.lucid) codec and budgets', () => {
             Edges: [],
         };
 
-        // Emits targetPageId with 0 losses and round-trips cleanly
+        // Emits documented gotoPage action with 0 losses and round-trips cleanly
         const strictOut = ExportLucidDiagram(refDoc, { Format: 'lucid', Strict: true });
         expect(strictOut.Losses).toHaveLength(0);
         const raw = JSON.parse(DecodeDiagramUtf8(strictOut.Bytes)) as { pages: Array<{ shapes: Array<Record<string, unknown>> }> };
-        expect(raw.pages[0]?.shapes[0]?.targetPageId).toBe('p2');
+        expect(raw.pages[0]?.shapes[0]?.targetPageId).toBeUndefined();
+        expect(raw.pages[0]?.shapes[0]?.actions).toEqual([{ type: 'gotoPage', pageId: 'p2' }]);
 
         const reopened = ImportLucidDiagram(strictOut.Bytes);
         expect(reopened.Losses).toHaveLength(0);
@@ -705,14 +706,25 @@ describe('PR1-S13: Standard Import (.lucid) codec and budgets', () => {
         expect(empty.Position).toEqual({ X: 500, Y: 850 });
         expect(empty.Size).toEqual({ Width: 900, Height: 300 });
 
-        // Orientation & AccentColor are reported as losses and rejected by Strict:true
+        // Orientation: 'vertical' & AccentColor round-trip cleanly via documented swimLanes shape
         const styledLaneDoc: DiagramDocument = {
             ...laneDoc,
             Groups: [{ ...laneDoc.Groups[0]!, Orientation: 'vertical', AccentColor: '#0076b6' }],
         };
-        const styledOut = ExportLucidDiagram(styledLaneDoc, { Format: 'lucid' });
-        expect(styledOut.Losses.some((l) => l.Code === 'LUCID_GROUP_METADATA_LOST' && l.Message.includes('Orientation') && l.Message.includes('AccentColor'))).toBe(true);
-        expect(() => ExportLucidDiagram(styledLaneDoc, { Format: 'lucid', Strict: true })).toThrow(/STRICT_EXPORT_LOSS/);
+        const styledOut = ExportLucidDiagram(styledLaneDoc, { Format: 'lucid', Strict: true });
+        expect(styledOut.Losses).toHaveLength(0);
+        const styledRe = ImportLucidDiagram(styledOut.Bytes);
+        expect(styledRe.Document.Groups[0]?.Orientation).toBe('vertical');
+        expect(styledRe.Document.Groups[0]?.AccentColor).toBe('#0076b6');
+
+        // Unemitted swimlane fields (Subtitle, Locked, Collapsed) report LUCID_GROUP_METADATA_LOST and fail Strict:true
+        const lossyLaneDoc: DiagramDocument = {
+            ...laneDoc,
+            Groups: [{ ...laneDoc.Groups[0]!, Subtitle: 'Jury Track', Locked: true, Collapsed: true }],
+        };
+        const lossyLaneOut = ExportLucidDiagram(lossyLaneDoc, { Format: 'lucid' });
+        expect(lossyLaneOut.Losses.some((l) => l.Code === 'LUCID_GROUP_METADATA_LOST' && l.Message.includes('Locked') && l.Message.includes('Subtitle'))).toBe(true);
+        expect(() => ExportLucidDiagram(lossyLaneDoc, { Format: 'lucid', Strict: true })).toThrow(/STRICT_EXPORT_LOSS/);
     });
 
     it('F-6 & F-9: rejects 150,000 empty Lucid layers with DiagramFormatError (no RangeError) and enforces 2 MB export document limit', () => {
@@ -833,5 +845,191 @@ describe('PR1-S13: Standard Import (.lucid) codec and budgets', () => {
                 expect(() => ExportLucidDiagram(kDoc, { Format: 'lucid', Strict: true })).toThrow(/STRICT_EXPORT_LOSS/);
             }
         }
+    });
+
+    it('Cycle 7 F-2, F-5, F-8, F-9: enforces linear ID sanitization, documented Standard Import schema (<=36-char IDs, sideWidth, swimLanes, no undocumented fields), DefaultRouting, and empty labels', () => {
+        // Documented Standard Import v1 schema validator
+        const DOCUMENTED_SHAPE_TYPES = new Set([
+            'process', 'decision', 'terminator', 'database', 'predefinedProcess', 'data', 'document',
+            'manualOperation', 'note', 'stickyNote', 'offPageLink', 'rectangleContainer', 'swimLanes', 'text',
+        ]);
+        const ID_RE = /^[a-zA-Z0-9_-]{1,36}$/;
+        const assertValidStandardImportSchema = (bytes: Uint8Array): void => {
+            const parsed = JSON.parse(DecodeDiagramUtf8(bytes)) as {
+                version: number;
+                title?: string;
+                pages: Array<{
+                    id: string;
+                    title?: string;
+                    shapes: Array<Record<string, unknown>>;
+                    lines: Array<Record<string, unknown>>;
+                    groups: Array<Record<string, unknown>>;
+                    layers: Array<Record<string, unknown>>;
+                }>;
+            };
+            expect(parsed.version).toBe(1);
+            const allIds = new Set<string>();
+            const pageIds = new Set<string>();
+            const claimId = (id: unknown): string => {
+                expect(typeof id).toBe('string');
+                const str = id as string;
+                expect(str).toMatch(ID_RE);
+                expect(allIds.has(str)).toBe(false);
+                allIds.add(str);
+                return str;
+            };
+            for (const page of parsed.pages) pageIds.add(claimId(page.id));
+            for (const page of parsed.pages) {
+                const shapeIds = new Set<string>();
+                const itemIds = new Set<string>();
+                for (const s of page.shapes) {
+                    const sid = claimId(s.id);
+                    shapeIds.add(sid);
+                    itemIds.add(sid);
+                    expect(DOCUMENTED_SHAPE_TYPES.has(String(s.type))).toBe(true);
+                    expect(s.targetPageId).toBeUndefined();
+                    if (s.type === 'predefinedProcess') {
+                        expect(typeof s.sideWidth).toBe('number');
+                        expect((s.sideWidth as number) > 0).toBe(true);
+                    }
+                    if (s.type === 'swimLanes') {
+                        expect(typeof s.vertical).toBe('boolean');
+                        expect(Array.isArray(s.lanes)).toBe(true);
+                        expect((s.lanes as unknown[]).length).toBeGreaterThan(0);
+                    }
+                    if (Array.isArray(s.actions)) {
+                        for (const act of s.actions as Array<Record<string, unknown>>) {
+                            if (act.type === 'gotoPage') expect(pageIds.has(String(act.pageId))).toBe(true);
+                        }
+                    }
+                }
+                for (const l of page.lines) {
+                    itemIds.add(claimId(l.id));
+                    const ep1 = l.endpoint1 as Record<string, unknown>;
+                    const ep2 = l.endpoint2 as Record<string, unknown>;
+                    expect(shapeIds.has(String(ep1.shapeId))).toBe(true);
+                    expect(shapeIds.has(String(ep2.shapeId))).toBe(true);
+                }
+                for (const g of page.groups) {
+                    itemIds.add(claimId(g.id));
+                    // No undocumented group boundingBox or type fields
+                    expect(g.boundingBox).toBeUndefined();
+                    expect(g.type).toBeUndefined();
+                    expect(Array.isArray(g.items)).toBe(true);
+                }
+                for (const g of page.groups) {
+                    for (const ref of g.items as string[]) expect(itemIds.has(ref)).toBe(true);
+                }
+                for (const layer of page.layers) {
+                    claimId(layer.id);
+                    // No undocumented layer visible or locked fields
+                    expect(layer.visible).toBeUndefined();
+                    expect(layer.locked).toBeUndefined();
+                    for (const ref of (layer.items as string[]) ?? []) expect(itemIds.has(ref)).toBe(true);
+                }
+            }
+        };
+
+        // F-5 exact repro: UUID page, shape, and layer IDs re-export under Strict:true with <=36-char IDs and valid references
+        const uuidInput = JSON.stringify({
+            version: 1,
+            title: 'ICF UUID Roundtrip',
+            pages: [{
+                id: '550e8400-e29b-41d4-a716-446655440000',
+                title: 'Main',
+                layers: [{ id: '6ba7b810-9dad-11d1-80b4-00c04fd430c8', title: 'Base', layerIndex: 0, items: ['f47ac10b-58cc-4372-a567-0e02b2c3d479', 'c9bf9e57-1685-4c89-bafb-ff5af830be8a'] }],
+                shapes: [
+                    { id: 'f47ac10b-58cc-4372-a567-0e02b2c3d479', type: 'predefinedProcess', sideWidth: 14, boundingBox: { x: 40, y: 40, w: 160, h: 60 }, text: 'Subflow' },
+                    { id: 'c9bf9e57-1685-4c89-bafb-ff5af830be8a', type: 'process', boundingBox: { x: 260, y: 40, w: 140, h: 60 }, text: 'Step' },
+                ],
+                lines: [{
+                    id: '9b1deb4d-3b7d-4bad-9bdd-2b0d7b3dcb6d',
+                    lineType: 'elbow',
+                    endpoint1: { type: 'shapeEndpoint', shapeId: 'f47ac10b-58cc-4372-a567-0e02b2c3d479', style: 'none' },
+                    endpoint2: { type: 'shapeEndpoint', shapeId: 'c9bf9e57-1685-4c89-bafb-ff5af830be8a', style: 'arrow' },
+                }],
+                groups: [{ id: '1b9d6bcd-bbfd-4b2d-9b5d-ab8dfbbd4bed', items: ['f47ac10b-58cc-4372-a567-0e02b2c3d479', 'c9bf9e57-1685-4c89-bafb-ff5af830be8a'], note: 'Pair' }],
+            }],
+        });
+        const uuidImported = ImportLucidDiagram(uuidInput);
+        const uuidExported = ExportLucidDiagram(uuidImported.Document, { Format: 'lucid', Strict: true });
+        assertValidStandardImportSchema(uuidExported.Bytes);
+        const uuidReimported = ImportLucidDiagram(uuidExported.Bytes);
+        expect(uuidReimported.Document.Nodes).toHaveLength(2);
+        expect(uuidReimported.Document.Nodes.find((n) => n.Label === 'Subflow')?.Kind).toBe('subprocess');
+        expect(uuidReimported.Document.Edges).toHaveLength(1);
+        expect(uuidReimported.Document.Groups).toHaveLength(1);
+
+        // F-5: actor, lifeline, callout, and table are mapped to documented 'process' with LUCID_NODE_KIND_LOST
+        for (const unsupportedKind of ['actor', 'lifeline', 'callout', 'table'] as const) {
+            const uDoc: DiagramDocument = {
+                SchemaVersion: DIAGRAM_SCHEMA_VERSION,
+                ID: `icf-lucid-unsup-${unsupportedKind}`,
+                Pages: [{ ID: 'p1', Name: 'P1', Order: 0 }],
+                Layers: [{ ID: 'l1', PageID: 'p1', Name: 'L1', Order: 0, Visible: true, Locked: false }],
+                Groups: [],
+                Nodes: [{ ID: 'n1', PageID: 'p1', LayerID: 'l1', Kind: unsupportedKind, Label: unsupportedKind, Position: { X: 10, Y: 10 }, Size: { Width: 120, Height: 60 }, Ports: [] }],
+                Edges: [],
+            };
+            const uOut = ExportLucidDiagram(uDoc, { Format: 'lucid' });
+            expect(uOut.Losses.some((l) => l.Code === 'LUCID_NODE_KIND_LOST')).toBe(true);
+            expect(() => ExportLucidDiagram(uDoc, { Format: 'lucid', Strict: true })).toThrow(/STRICT_EXPORT_LOSS/);
+            assertValidStandardImportSchema(uOut.Bytes);
+        }
+
+        // F-5: hidden/locked layers omit visible/locked fields and report LUCID_LAYER_METADATA_LOST
+        const hiddenLayerDoc: DiagramDocument = {
+            SchemaVersion: DIAGRAM_SCHEMA_VERSION,
+            ID: 'icf-lucid-hidden-layer',
+            Pages: [{ ID: 'p1', Name: 'P1', Order: 0 }],
+            Layers: [{ ID: 'l1', PageID: 'p1', Name: 'Audit', Order: 0, Visible: false, Locked: true }],
+            Groups: [],
+            Nodes: [],
+            Edges: [],
+        };
+        const hlOut = ExportLucidDiagram(hiddenLayerDoc, { Format: 'lucid' });
+        expect(hlOut.Losses.some((l) => l.Code === 'LUCID_LAYER_METADATA_LOST' && l.Message.includes('Visible') && l.Message.includes('Locked'))).toBe(true);
+        expect(() => ExportLucidDiagram(hiddenLayerDoc, { Format: 'lucid', Strict: true })).toThrow(/STRICT_EXPORT_LOSS/);
+        assertValidStandardImportSchema(hlOut.Bytes);
+
+        // F-8: DefaultRouting 'straight' applies to edges with unset Routing
+        const straightDoc: DiagramDocument = {
+            SchemaVersion: DIAGRAM_SCHEMA_VERSION,
+            ID: 'icf-lucid-default-straight',
+            DefaultRouting: 'straight',
+            Pages: [{ ID: 'p1', Name: 'P1', Order: 0 }],
+            Layers: [{ ID: 'l1', PageID: 'p1', Name: 'L1', Order: 0, Visible: true, Locked: false }],
+            Groups: [],
+            Nodes: [
+                { ID: 'a', PageID: 'p1', LayerID: 'l1', Kind: 'process', Label: '', Position: { X: 20, Y: 20 }, Size: { Width: 100, Height: 50 }, Ports: [] },
+                { ID: 'b', PageID: 'p1', LayerID: 'l1', Kind: 'process', Label: '', Position: { X: 200, Y: 20 }, Size: { Width: 100, Height: 50 }, Ports: [] },
+            ],
+            Edges: [{ ID: 'e1', PageID: 'p1', LayerID: 'l1', SourceNodeID: 'a', TargetNodeID: 'b' }],
+        };
+        const straightOut = ExportLucidDiagram(straightDoc, { Format: 'lucid', Strict: true });
+        assertValidStandardImportSchema(straightOut.Bytes);
+        const straightRe = ImportLucidDiagram(straightOut.Bytes);
+        expect(straightRe.Document.Edges[0]?.Routing).toBe('straight');
+        // F-9: Empty labels round-trip as '' with zero warnings
+        expect(straightRe.Document.Nodes.map((n) => n.Label)).toEqual(['', '']);
+        expect(straightRe.Warnings.filter((w) => w.Code === 'LUCID_MISSING_SHAPE_LABEL')).toHaveLength(0);
+
+        // F-9: Missing text property on third-party Lucid shape emits warning when falling back to raw ID
+        const missingTextIn = ImportLucidDiagram(JSON.stringify({
+            version: 1,
+            pages: [{ id: 'p1', shapes: [{ id: 'raw-box', type: 'process', boundingBox: { x: 0, y: 0, w: 100, h: 50 } }] }],
+        }));
+        expect(missingTextIn.Document.Nodes[0]?.Label).toBe('raw-box');
+        expect(missingTextIn.Warnings.some((w) => w.Code === 'LUCID_MISSING_SHAPE_LABEL')).toBe(true);
+
+        // F-2: 160,000 dots in shape ID imports in linear time (never quadratic regex backtracking)
+        const longDotId = `a${'.'.repeat(160_000)}b`;
+        const tDot = performance.now();
+        const dotRes = ImportLucidDiagram(JSON.stringify({
+            version: 1,
+            pages: [{ id: 'p1', shapes: [{ id: longDotId, type: 'process', boundingBox: { x: 0, y: 0, w: 100, h: 50 }, text: 'Fast' }] }],
+        }));
+        expect(performance.now() - tDot).toBeLessThan(500);
+        expect(dotRes.Document.Nodes).toHaveLength(1);
     });
 });

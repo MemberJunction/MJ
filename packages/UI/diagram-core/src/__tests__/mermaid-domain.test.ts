@@ -968,4 +968,89 @@ describe('PR1-S15: Mermaid sequence, class, and ER dialects', () => {
         expect(erRe.Document.Nodes.find((n) => n.ID === 'COURSE')?.Label).toBe(label);
         expect(erRe.Document.Edges[0]?.Label).toBe(label);
     });
+
+    it('Cycle 7 F-1 & F-7: parses adversarial sequence spacing/operators in linear time and preserves parenthesized/colon class types and flags unparenthesized methods', async () => {
+        const mermaid = await loadRealMermaidParser();
+
+        // F-1 exact repro 1: participant a + 160,000 spaces + b fails fast (no quadratic regex backtracking)
+        const spacedParticipant = `sequenceDiagram\n    participant a${' '.repeat(160_000)}b`;
+        const t1 = performance.now();
+        expect(() => ImportMermaidSequenceDiagram(spacedParticipant)).toThrow(/MERMAID_INVALID_PARTICIPANT_ID/);
+        expect(performance.now() - t1).toBeLessThan(300);
+
+        // Long spacing with 'as' alias also completes in linear time
+        const spacedAlias = `sequenceDiagram\n    participant a${' '.repeat(160_000)}as Claire Dubois`;
+        const tAlias = performance.now();
+        const aliasRes = ImportMermaidSequenceDiagram(spacedAlias);
+        expect(performance.now() - tAlias).toBeLessThan(300);
+        expect(aliasRes.Document.Nodes[0]?.Label).toBe('Claire Dubois');
+
+        // F-1 exact repro 2: 80,000 repeated '->' operators fails fast in linear time
+        const repeatedArrows = `sequenceDiagram\n    ${'->'.repeat(80_000)}`;
+        const t2 = performance.now();
+        expect(() => ImportMermaidSequenceDiagram(repeatedArrows)).toThrow(/MERMAID_INVALID_PARTICIPANT_ID/);
+        expect(performance.now() - t2).toBeLessThan(300);
+
+        // Also test 'a' + 80,000 '->' and 'a' + 80,000 '-x' + '!'
+        const t3 = performance.now();
+        expect(() => ImportMermaidSequenceDiagram(`sequenceDiagram\n    a${'->'.repeat(80_000)}`)).toThrow(/MERMAID_INVALID_PARTICIPANT_ID/);
+        expect(() => ImportMermaidSequenceDiagram(`sequenceDiagram\n    a${'-x'.repeat(80_000)}!`)).toThrow(/MERMAID_INVALID_PARTICIPANT_ID/);
+        expect(performance.now() - t3).toBeLessThan(400);
+
+        // Hyphenated IDs before arrows still parse accurately
+        const hyphenMsg = ImportMermaidSequenceDiagram('sequenceDiagram\n    order-x->billing: charge\n    svc-x   ->>audit: log');
+        expect(hyphenMsg.Document.Edges).toHaveLength(2);
+        expect(hyphenMsg.Document.Edges[0]?.SourceNodeID).toBe('order-x');
+        expect(hyphenMsg.Document.Edges[0]?.TargetNodeID).toBe('billing');
+        expect(hyphenMsg.Document.Edges[1]?.SourceNodeID).toBe('svc-x');
+        expect(hyphenMsg.Document.Edges[1]?.TargetNodeID).toBe('audit');
+
+        // F-7 exact repro: fields with parenthesized type decimal(10,2) and colon type Map:x round-trip losslessly under Strict:true
+        const typedClassDoc: DiagramDocument = {
+            SchemaVersion: DIAGRAM_SCHEMA_VERSION,
+            ID: 'icf-class-typed-fields',
+            Pages: [{ ID: 'p1', Name: 'P1', Order: 0 }],
+            Layers: [{ ID: 'l1', PageID: 'p1', Name: 'L1', Order: 0, Visible: true, Locked: false }],
+            Groups: [],
+            Nodes: [{ ID: 'Invoice', PageID: 'p1', LayerID: 'l1', Kind: 'table', Label: 'Invoice', Position: { X: 0, Y: 0 }, Size: { Width: 220, Height: 140 }, Ports: [] }],
+            Edges: [],
+            SemanticModel: {
+                Kind: 'class',
+                Classes: {
+                    Invoice: [
+                        { Name: 'amount', Type: 'decimal(10,2)', Method: false, Visibility: '+' },
+                        { Name: 'id', Type: 'Map:x', Method: false, Visibility: '+' },
+                        { Name: 'total(rate: decimal(5,2))', Type: 'decimal(10,2)', Method: true, Visibility: '+' },
+                    ],
+                },
+                Relationships: {},
+            },
+        };
+        const classStrict = ExportMermaidClassDiagram(typedClassDoc, { Format: 'mermaid', Strict: true });
+        expect(classStrict.Losses).toHaveLength(0);
+        const classText = DecodeDiagramUtf8(classStrict.Bytes);
+        await expect(mermaid.parse(classText)).resolves.toBeTruthy();
+        const classRe = ImportMermaidClassDiagram(classText);
+        expect(classRe.Document.SemanticModel?.Kind).toBe('class');
+        if (classRe.Document.SemanticModel?.Kind === 'class') {
+            expect(classRe.Document.SemanticModel.Classes['Invoice']).toEqual([
+                { Name: 'amount', Type: 'decimal(10,2)', Method: false, Visibility: '+' },
+                { Name: 'id', Type: 'Map:x', Method: false, Visibility: '+' },
+                { Name: 'total(rate: decimal(5,2))', Type: 'decimal(10,2)', Method: true, Visibility: '+' },
+            ]);
+        }
+
+        // F-7 exact repro: method without parentheses ({ Name: 'calc', Method: true }) reports loss and fails Strict:true
+        const noParenMethodDoc: DiagramDocument = {
+            ...typedClassDoc,
+            SemanticModel: {
+                Kind: 'class',
+                Classes: { Invoice: [{ Name: 'calc', Method: true }] },
+                Relationships: {},
+            },
+        };
+        const noParenOut = ExportMermaidClassDiagram(noParenMethodDoc, { Format: 'mermaid' });
+        expect(noParenOut.Losses.some((l) => l.Code === 'MERMAID_CLASS_MEMBER_ROUNDTRIP_LOST')).toBe(true);
+        expect(() => ExportMermaidClassDiagram(noParenMethodDoc, { Format: 'mermaid', Strict: true })).toThrow(/STRICT_EXPORT_LOSS/);
+    });
 });

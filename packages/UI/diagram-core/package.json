@@ -7,6 +7,7 @@
   "mjUILayerExports": {
     ".": "L0",
     "./dom": "L1",
+    "./formats": "L0",
     "./layout-job": "L0"
   },
   "sideEffects": [

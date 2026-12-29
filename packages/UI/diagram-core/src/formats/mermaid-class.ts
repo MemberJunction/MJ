@@ -345,21 +345,36 @@ function parseClassHeader(raw: string, loc: DiagramFormatLocation): ParsedClassH
     FailFormat('MERMAID_CLASS_SYNTAX_ERROR', `Unexpected trailing text '${raw.slice(pos)}' in class declaration.`, 'mermaid', loc);
 }
 
+function findMatchingCloseParen(text: string, openIdx: number): number {
+    let depth = 0;
+    for (let i = openIdx; i < text.length; i++) {
+        const ch = text[i]!;
+        if (ch === '(') depth++;
+        else if (ch === ')') {
+            depth--;
+            if (depth === 0) return i;
+        }
+    }
+    return -1;
+}
+
 function parseClassMemberLine(raw: string): DiagramClassMember | null {
     let text = raw.trim();
     if (!text) return null;
     let vis: '+' | '-' | '#' | '~' | undefined;
     if (text[0] === '+' || text[0] === '-' || text[0] === '#' || text[0] === '~') { vis = text[0]; text = text.slice(1).trim(); }
     if (!text) return null;
-    const open = text.indexOf('('), close = open >= 0 ? text.indexOf(')', open) : -1;
+    const colon = text.indexOf(':');
+    const open = text.indexOf('(');
+    // UML `name : type` syntax (e.g. `amount : decimal(10,2)` or `id : Map:x`) takes precedence when `:` precedes `(`.
+    if (colon > 0 && (open < 0 || colon < open)) {
+        const type = text.slice(colon + 1).trim();
+        return { Name: text.slice(0, colon).trim(), Method: false, ...(type ? { Type: type } : {}), ...(vis ? { Visibility: vis } : {}) };
+    }
+    const close = open >= 0 ? findMatchingCloseParen(text, open) : -1;
     if (open >= 0 && close > open) {
         const ret = text.slice(close + 1).replace(/^:\s*/, '').trim();
         return { Name: text.slice(0, close + 1).trim(), Method: true, ...(ret ? { Type: ret } : {}), ...(vis ? { Visibility: vis } : {}) };
-    }
-    const colon = text.indexOf(':');
-    if (colon > 0) {
-        const type = text.slice(colon + 1).trim();
-        return { Name: text.slice(0, colon).trim(), Method: false, ...(type ? { Type: type } : {}), ...(vis ? { Visibility: vis } : {}) };
     }
     const parts = text.split(/\s+/);
     return parts.length >= 2
@@ -506,18 +521,31 @@ export function ExportMermaidClassDiagram(doc: DiagramDocument, options: Diagram
             const vis = m.Visibility ?? '';
             const safeName = sanitizeClassMemberName(m.Name, m.Method === true);
             const safeType = m.Type !== undefined ? sanitizeClassMemberType(m.Type) : { Value: '', Changed: false };
+            const emittedName = m.Method ? (safeName.Value.includes('(') ? safeName.Value : `${safeName.Value}()`) : safeName.Value;
+            const useColonFieldForm = !m.Method && Boolean(safeType.Value) && /[():]/.test(safeType.Value);
+            const memberBody = m.Method
+                ? `${vis}${emittedName}${safeType.Value ? ` ${safeType.Value}` : ''}`
+                : useColonFieldForm
+                    ? `${vis}${emittedName} : ${safeType.Value}`
+                    : `${vis}${safeType.Value ? `${safeType.Value} ` : ''}${emittedName}`;
+            const reparsed = parseClassMemberLine(memberBody);
+            const roundTripLost = !isSameClassMember(m, reparsed);
             if (safeName.Changed || safeType.Changed) {
                 losses.push({
                     Code: 'MERMAID_CLASS_MEMBER_SANITIZED',
-                    Message: `Class member on '${n.ID}' contained control or structural characters that were sanitized on export.`,
+                    Message: `Class member '${m.Name}' on '${n.ID}' contained control or structural characters that were sanitized on export.`,
+                    PageID: scope.PageID,
+                    ElementID: n.ID,
+                });
+            } else if (roundTripLost) {
+                losses.push({
+                    Code: 'MERMAID_CLASS_MEMBER_ROUNDTRIP_LOST',
+                    Message: `Class member '${m.Name}' on '${n.ID}' cannot round-trip losslessly in Mermaid classDiagram syntax.`,
                     PageID: scope.PageID,
                     ElementID: n.ID,
                 });
             }
-            const emittedName = m.Method ? (safeName.Value.includes('(') ? safeName.Value : `${safeName.Value}()`) : safeName.Value;
-            lines.push(m.Method
-                ? `        ${vis}${emittedName}${safeType.Value ? ` ${safeType.Value}` : ''}`
-                : `        ${vis}${safeType.Value ? `${safeType.Value} ` : ''}${emittedName}`);
+            lines.push(`        ${memberBody}`);
         }
         lines.push('    }');
     }
@@ -585,6 +613,16 @@ export function ExportMermaidClassDiagram(doc: DiagramDocument, options: Diagram
             Bytes: EncodeDiagramUtf8(lines.join('\n')), Warnings: [], Losses: losses,
         },
         options,
+    );
+}
+
+function isSameClassMember(original: DiagramClassMember, reparsed: DiagramClassMember | null): boolean {
+    if (!reparsed) return false;
+    return (
+        reparsed.Name === original.Name &&
+        (reparsed.Type ?? '') === (original.Type ?? '') &&
+        Boolean(reparsed.Method) === Boolean(original.Method) &&
+        (reparsed.Visibility ?? '') === (original.Visibility ?? '')
     );
 }
 

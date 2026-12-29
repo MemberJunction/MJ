@@ -1,12 +1,14 @@
 /**
  * Standard Import (`.lucid`) shape, endpoint, style, and safety validation helpers (§3.2).
  */
-import { DiagramIdsEqual } from '../ids.js';
+import { DiagramIdMap, DiagramIdsEqual } from '../ids.js';
 import type {
     DiagramCardinality, DiagramEdgeLineStyle, DiagramEdgeRouting, DiagramMarkerKind,
     DiagramNode, DiagramShapeKind, DiagramSide,
 } from '../types.js';
-import { FailFormat, RoundFormatPx, SanitizeImportedColor } from './contract.js';
+import { FailFormat, RoundFormatPx, SanitizeFormatId, SanitizeImportedColor } from './contract.js';
+
+const MAX_LUCID_ID_LENGTH = 36; // Lucid Standard Import v1 limits all document IDs to 1-36 characters
 
 const EXTERNAL_ASSET_RE = /^(?:https?:|\/\/|file:|javascript:|vbscript:|data:)/i;
 
@@ -16,16 +18,26 @@ const STANDARD_TO_KIND: Record<string, DiagramShapeKind> = {
     database: 'database', cylinder: 'database', datastore: 'database', predefinedprocess: 'subprocess', subprocess: 'subprocess',
     data: 'data', parallelogram: 'data', document: 'document', actor: 'actor', person: 'actor',
     manualoperation: 'manual-operation', trapezoid: 'manual-operation', note: 'note', stickynote: 'sticky', sticky: 'sticky',
-    callout: 'callout', swimlane: 'swimlane', container: 'group', group: 'group', table: 'table', entity: 'table',
-    lifeline: 'lifeline', pagelink: 'page-reference', offpage: 'page-reference', offpagelink: 'page-reference',
-    offpagereference: 'page-reference', 'page-reference': 'page-reference', text: 'custom',
+    callout: 'callout', swimlane: 'swimlane', swimlanes: 'swimlane', container: 'group', rectanglecontainer: 'group',
+    group: 'group', table: 'table', entity: 'table', lifeline: 'lifeline', pagelink: 'page-reference',
+    offpage: 'page-reference', offpagelink: 'page-reference', offpagereference: 'page-reference',
+    'page-reference': 'page-reference', text: 'custom',
 };
 
+/** Documented Standard Import v1 shape types across Standard, Flowchart, and Container libraries. */
 const KIND_TO_STANDARD: Partial<Record<DiagramShapeKind, string>> = {
-    decision: 'decision', 'start-end': 'terminator', database: 'database', subprocess: 'predefinedProcess',
-    data: 'data', document: 'document', actor: 'actor', 'manual-operation': 'manualOperation', note: 'note',
-    sticky: 'stickyNote', callout: 'callout', swimlane: 'swimlane', group: 'container', table: 'table',
-    lifeline: 'lifeline', 'page-reference': 'offPageLink',
+    process: 'process',
+    decision: 'decision',
+    'start-end': 'terminator',
+    database: 'database',
+    subprocess: 'predefinedProcess',
+    data: 'data',
+    document: 'document',
+    'manual-operation': 'manualOperation',
+    note: 'note',
+    sticky: 'stickyNote',
+    group: 'rectangleContainer',
+    'page-reference': 'offPageLink',
 };
 
 const STANDARD_TO_ENDPOINT: Record<string, { Marker: DiagramMarkerKind; Cardinality?: DiagramCardinality }> = {
@@ -80,6 +92,11 @@ export function MapStandardShapeTypeToKind(rawType: string): { Kind: DiagramShap
 
 export function MapKindToStandardShapeType(kind: DiagramShapeKind): string {
     return KIND_TO_STANDARD[kind] ?? 'process';
+}
+
+/** Returns true when a DiagramShapeKind maps directly to a documented Standard Import v1 shape type. */
+export function IsDocumentedStandardShapeKind(kind: DiagramShapeKind): boolean {
+    return Object.hasOwn(KIND_TO_STANDARD, kind);
 }
 
 export function MapStandardEndpointStyle(
@@ -193,4 +210,46 @@ export function ExtractStandardStyleColor(styleObj: Record<string, unknown> | un
         if (typeof color === 'string') return SanitizeImportedColor(color);
     }
     return undefined;
+}
+
+/** Deterministic per-document mapper producing unique Standard Import IDs within the 1-36 character limit. */
+export class LucidIdMapper {
+    private readonly mappedByCanonical = new DiagramIdMap<string>();
+    private readonly usedLower = new Set<string>();
+    private seq = 1;
+
+    public Map(id: string, prefix: string): string {
+        const existing = this.mappedByCanonical.Get(id);
+        if (existing) return existing;
+        const base = SanitizeFormatId(id, `${prefix}_${this.seq}`);
+        if (base.length >= 1 && base.length <= MAX_LUCID_ID_LENGTH && !this.usedLower.has(base.toLowerCase())) {
+            this.usedLower.add(base.toLowerCase());
+            this.mappedByCanonical.Set(id, base);
+            return base;
+        }
+        const hash = fnv1aHex32(id);
+        const head = base.slice(0, Math.max(1, MAX_LUCID_ID_LENGTH - hash.length - 1));
+        let candidate = `${head}_${hash}`;
+        while (this.usedLower.has(candidate.toLowerCase()) || candidate.length > MAX_LUCID_ID_LENGTH) {
+            const tag = (this.seq++).toString(36);
+            const trimHead = head.slice(0, Math.max(1, MAX_LUCID_ID_LENGTH - hash.length - tag.length - 2));
+            candidate = `${trimHead}_${hash}_${tag}`;
+        }
+        this.usedLower.add(candidate.toLowerCase());
+        this.mappedByCanonical.Set(id, candidate);
+        return candidate;
+    }
+
+    public Lookup(id: string): string | undefined {
+        return this.mappedByCanonical.Get(id);
+    }
+}
+
+function fnv1aHex32(input: string): string {
+    let h = 0x811c9dc5;
+    for (let i = 0; i < input.length; i++) {
+        h ^= input.charCodeAt(i);
+        h = Math.imul(h, 0x01000193) >>> 0;
+    }
+    return h.toString(16).padStart(8, '0');
 }

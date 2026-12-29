@@ -1,3 +1,5 @@
+import { readFileSync } from 'node:fs';
+import path from 'node:path';
 import { deflateRawSync, inflateRawSync } from 'node:zlib';
 import { describe, expect, it } from 'vitest';
 import { DIAGRAM_SCHEMA_VERSION, type DiagramDocument, type DiagramShapeKind } from '../types.js';
@@ -13,6 +15,8 @@ import {
     ImportSvgDiagram,
     ListDiagramFormatCapabilities,
     NormalizeDiagramArchivePath,
+    SanitizeExportFileStem,
+    SanitizeFormatId,
     type DiagramArchiveEntry,
     type DiagramArchiveLimits,
     type DiagramArchivePort,
@@ -651,5 +655,110 @@ describe('PR1-S16: Formats registry, safe SVG reconstruction, and Node vs browse
         for (const id of ['c45', 'e45', 'e90', 'cSkewX', 'eSkewY']) {
             expect(res.Warnings.some((w) => w.Code === 'SVG_SHAPE_TRANSFORM_APPROXIMATED' && w.ElementID === id)).toBe(true);
         }
+    });
+
+    it('Cycle 7 F-2, F-9, F-10, F-12, F-13: verifies linear sanitization, empty SVG labels, nested <svg> & display:none, document/page metadata losses across all exporters, and L0 formats layer declaration', () => {
+        const archive = createSpyZipPort().Port;
+
+        // F-2: SanitizeFormatId and SanitizeExportFileStem stay linear on 160k repeated separator characters
+        const tSan = performance.now();
+        expect(SanitizeFormatId(`a${'.'.repeat(160_000)}b`, 'fb').length).toBe(160_002);
+        expect(SanitizeExportFileStem(`a${' '.repeat(160_000)}b`, 'diagram').length).toBe(120);
+        expect(performance.now() - tSan).toBeLessThan(200);
+
+        // F-9: Empty node labels stay '' on SVG round trip with zero missing-label warnings
+        const unlabeledSvgDoc: DiagramDocument = {
+            SchemaVersion: DIAGRAM_SCHEMA_VERSION,
+            ID: 'icf-svg-empty-labels',
+            Pages: [{ ID: 'p1', Name: 'P1', Order: 0 }],
+            Layers: [{ ID: 'l1', PageID: 'p1', Name: 'L1', Order: 0, Visible: true, Locked: false }],
+            Groups: [],
+            Nodes: [
+                { ID: 'a', PageID: 'p1', LayerID: 'l1', Kind: 'process', Label: '', Position: { X: 20, Y: 20 }, Size: { Width: 100, Height: 50 }, Ports: [] },
+                { ID: 'b', PageID: 'p1', LayerID: 'l1', Kind: 'process', Label: '', Position: { X: 200, Y: 20 }, Size: { Width: 100, Height: 50 }, Ports: [] },
+            ],
+            Edges: [],
+        };
+        const svgOut = ExportDiagram(unlabeledSvgDoc, { Format: 'svg', Strict: true });
+        const svgRe = ImportSvgDiagram(svgOut.Bytes);
+        expect(svgRe.Document.Nodes.map((n) => n.Label)).toEqual(['', '']);
+        expect(svgRe.Warnings.filter((w) => w.Code === 'SVG_MISSING_SHAPE_LABEL')).toHaveLength(0);
+
+        // Missing <text> inside a data-node-id group emits SVG_MISSING_SHAPE_LABEL when falling back to rawId
+        const missingLabelSvg = ImportSvgDiagram('<svg xmlns="http://www.w3.org/2000/svg"><g data-node-id="raw-n"><rect x="10" y="10" width="80" height="40"/></g></svg>');
+        expect(missingLabelSvg.Document.Nodes[0]?.Label).toBe('raw-n');
+        expect(missingLabelSvg.Warnings.some((w) => w.Code === 'SVG_MISSING_SHAPE_LABEL' && w.ElementID === 'raw-n')).toBe(true);
+
+        // F-10 exact repro: top-level rect + nested <svg> rect + <g display="none"> rect (+ style="display:none")
+        const nestedAndHiddenSvg = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 600 300">
+            <rect id="top-rect" aria-label="Top" x="10" y="10" width="80" height="40" fill="#ffffff" stroke="#0076b6"/>
+            <svg x="200" y="50" width="200" height="100" viewBox="0 0 100 50">
+                <rect id="nested-rect" aria-label="Nested" x="10" y="5" width="40" height="20" fill="#ffffff" stroke="#0076b6"/>
+            </svg>
+            <g display="none">
+                <rect id="hidden-group-rect" aria-label="Hidden Group" x="0" y="0" width="50" height="50"/>
+            </g>
+            <rect id="hidden-style-rect" style="display: none" x="0" y="0" width="50" height="50"/>
+        </svg>`;
+        const f10Res = ImportSvgDiagram(nestedAndHiddenSvg);
+        expect(f10Res.Document.Nodes.map((n) => n.ID)).toEqual(['top-rect', 'nested-rect']);
+        const nestedRect = f10Res.Document.Nodes.find((n) => n.ID === 'nested-rect')!;
+        expect(nestedRect.Position).toEqual({ X: 220, Y: 60 });
+        expect(nestedRect.Size).toEqual({ Width: 80, Height: 40 });
+        expect(f10Res.Warnings.filter((w) => w.Code === 'SVG_HIDDEN_ELEMENT_SKIPPED')).toHaveLength(2);
+
+        // F-12 exact repro: Description, page Size, and BackgroundToken report losses across drawio, lucid, mermaid, svg; vsdx keeps Size and reports the other two
+        const richMetaDoc: DiagramDocument = {
+            SchemaVersion: DIAGRAM_SCHEMA_VERSION,
+            ID: 'icf-doc-page-meta',
+            Title: 'ICF Metadata Check',
+            Description: 'Committee review briefing for Claire Dubois',
+            Pages: [{ ID: 'p1', Name: 'P1', Order: 0, Size: { Width: 1024, Height: 768 }, BackgroundToken: '--mj-bg-canvas' }],
+            Layers: [{ ID: 'l1', PageID: 'p1', Name: 'L1', Order: 0, Visible: true, Locked: false }],
+            Groups: [],
+            Nodes: [{ ID: 'n1', PageID: 'p1', LayerID: 'l1', Kind: 'process', Label: 'Step', Position: { X: 40, Y: 40 }, Size: { Width: 140, Height: 60 }, Ports: [] }],
+            Edges: [],
+        };
+        for (const fmt of ['drawio', 'lucid', 'svg'] as const) {
+            const out = ExportDiagram(richMetaDoc, { Format: fmt });
+            expect(out.Losses.some((l) => l.Code.endsWith('_DOCUMENT_METADATA_LOST') && l.Message.includes('Description'))).toBe(true);
+            expect(out.Losses.some((l) => l.Code.endsWith('_PAGE_METADATA_LOST') && l.Message.includes('Size') && l.Message.includes('BackgroundToken'))).toBe(true);
+            expect(() => ExportDiagram(richMetaDoc, { Format: fmt, Strict: true })).toThrow(/STRICT_EXPORT_LOSS/);
+        }
+        for (const dialect of ['flowchart', 'state', 'sequence', 'class', 'er'] as const) {
+            const out = ExportDiagram(richMetaDoc, { Format: 'mermaid', MermaidDialect: dialect });
+            expect(out.Losses.some((l) => l.Code === 'MERMAID_DOCUMENT_METADATA_LOST' && l.Message.includes('Description'))).toBe(true);
+            expect(out.Losses.some((l) => l.Code === 'MERMAID_PAGE_METADATA_LOST' && l.Message.includes('Size') && l.Message.includes('BackgroundToken'))).toBe(true);
+            expect(() => ExportDiagram(richMetaDoc, { Format: 'mermaid', MermaidDialect: dialect, Strict: true })).toThrow(/STRICT_EXPORT_LOSS/);
+        }
+
+        // F-8 cross-format repro: imported Mermaid sequence diagram (DefaultRouting: 'straight', unset edge Routing) preserves straight routing across drawio, lucid, and vsdx
+        const seqIn = ImportDiagram('sequenceDiagram\n    Alice->>Bob: review', { Format: 'mermaid' });
+        expect(seqIn.Document.DefaultRouting).toBe('straight');
+        expect(seqIn.Document.Edges[0]?.Routing).toBeUndefined();
+        for (const targetFmt of ['drawio', 'lucid', 'vsdx'] as const) {
+            const exp = ExportDiagram(seqIn.Document, { Format: targetFmt, Archive: archive });
+            const re = ImportDiagram(exp.Bytes, { Format: targetFmt, Archive: archive });
+            expect(re.Document.Edges[0]?.Routing).toBe('straight');
+        }
+        // VSDX preserves page Size when Description and BackgroundToken are absent, and reports losses when they are set
+        const vsdxOut = ExportDiagram(richMetaDoc, { Format: 'vsdx', Archive: archive });
+        expect(vsdxOut.Losses.some((l) => l.Code === 'VSDX_DOCUMENT_METADATA_LOST' && l.Message.includes('Description'))).toBe(true);
+        expect(vsdxOut.Losses.some((l) => l.Code === 'VSDX_PAGE_METADATA_LOST' && l.Message.includes('BackgroundToken') && !l.Message.includes('Size'))).toBe(true);
+        expect(() => ExportDiagram(richMetaDoc, { Format: 'vsdx', Archive: archive, Strict: true })).toThrow(/STRICT_EXPORT_LOSS/);
+
+        const vsdxSizeOnlyDoc: DiagramDocument = {
+            ...richMetaDoc,
+            Description: undefined,
+            Pages: [{ ID: 'p1', Name: 'P1', Order: 0, Size: { Width: 1024, Height: 768 } }],
+        };
+        const vsdxSizeOk = ExportDiagram(vsdxSizeOnlyDoc, { Format: 'vsdx', Archive: archive, Strict: true });
+        expect(vsdxSizeOk.Losses).toHaveLength(0);
+
+        // F-13: package.json declares mjUILayerExports["./formats"] = "L0"
+        const pkgJson = JSON.parse(readFileSync(path.resolve(process.cwd(), 'package.json'), 'utf8')) as {
+            mjUILayerExports?: Record<string, string>;
+        };
+        expect(pkgJson.mjUILayerExports?.['./formats']).toBe('L0');
     });
 });

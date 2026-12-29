@@ -5,7 +5,7 @@
 import type { DiagramSvgExportTheme } from '../export.js';
 import { CanonicalDiagramKey, DiagramIdSet, DiagramModelError } from '../ids.js';
 import { CheckDiagramColor, NormalizeDiagramDocument } from '../model-validation.js';
-import type { DiagramAnnotation, DiagramDocument, DiagramEdge, DiagramGroup, DiagramNode } from '../types.js';
+import type { DiagramAnnotation, DiagramDocument, DiagramEdge, DiagramGroup, DiagramNode, DiagramPage } from '../types.js';
 import type { DiagramArchivePort } from './archive-port.js';
 import type { DiagramFormatLimits } from './limits.js';
 
@@ -210,8 +210,17 @@ export function RoundFormatPx(value: number): number {
     return Math.round(value * 100) / 100;
 }
 
+/** Trims leading and trailing occurrences of a single ASCII character in O(n) time without regex backtracking. */
+export function TrimEdgeChar(text: string, charCode: number): string {
+    let start = 0;
+    let end = text.length;
+    while (start < end && text.charCodeAt(start) === charCode) start++;
+    while (end > start && text.charCodeAt(end - 1) === charCode) end--;
+    return start === 0 && end === text.length ? text : text.slice(start, end);
+}
+
 export function SanitizeFormatId(raw: string, fallback: string | number): string {
-    const cleaned = raw.replace(/[^a-zA-Z0-9_-]/g, '_').replace(/^_+|_+$/g, '');
+    const cleaned = TrimEdgeChar(raw.replace(/[^a-zA-Z0-9_-]/g, '_'), 95);
     return cleaned || String(fallback);
 }
 
@@ -573,6 +582,34 @@ function decodeBasicEntities(text: string, signal?: DiagramAbortSignalLike): str
     return outParts.join('');
 }
 
+/** Records honest loss diagnostics for document-level and page-level fields omitted by detached foreign writers. */
+export function CollectUnemittedDocumentAndPageFieldLosses(
+    doc: DiagramDocument,
+    pages: readonly DiagramPage[],
+    codePrefix: string,
+    losses: DiagramFormatDiagnostic[],
+    options: { SupportsDescription?: boolean; SupportsPageSize?: boolean; SupportsPageBackground?: boolean } = {},
+): void {
+    if (!options.SupportsDescription && doc.Description?.trim()) {
+        losses.push({
+            Code: `${codePrefix}_DOCUMENT_METADATA_LOST`,
+            Message: `Document field (Description) cannot be represented in ${codePrefix} export.`,
+        });
+    }
+    for (const page of pages) {
+        const dropped: string[] = [];
+        if (!options.SupportsPageSize && page.Size) dropped.push('Size');
+        if (!options.SupportsPageBackground && page.BackgroundToken?.trim()) dropped.push('BackgroundToken');
+        if (dropped.length > 0) {
+            losses.push({
+                Code: `${codePrefix}_PAGE_METADATA_LOST`,
+                Message: `Page '${page.ID}' field(s) (${dropped.join(', ')}) cannot be represented in ${codePrefix} export.`,
+                PageID: page.ID,
+            });
+        }
+    }
+}
+
 /** Records honest loss diagnostics for rich DiagramNode fields that detached foreign formats cannot serialize. */
 export function CollectUnemittedNodeFieldLosses(
     node: DiagramNode,
@@ -773,12 +810,22 @@ export function DetectUnsupportedBinaryFormat(bytes: Uint8Array): 'png' | 'pdf' 
     return null;
 }
 
+function isStemTrimCode(code: number): boolean {
+    return code === 46 || code === 45 || code === 32 || code === 9 || code === 10 || code === 13 || code === 12 || code === 11 || code === 0xa0;
+}
+
 export function SanitizeExportFileStem(rawName: string | undefined, fallback = 'diagram'): string {
-    const cleaned = String(rawName ?? '')
+    let cleaned = String(rawName ?? '')
         .replace(/[\u0000-\u001f\u007f]/g, '')
-        .replace(/[<>:"/\\|?*]+/g, '-')
-        .replace(/\.[^.]+$/, '')
-        .trim()
-        .replace(/^[.\s-]+|[.\s-]+$/g, '');
-    return cleaned ? cleaned.slice(0, 120) : fallback;
+        .replace(/[<>:"/\\|?*]+/g, '-');
+    const lastDot = cleaned.lastIndexOf('.');
+    if (lastDot >= 0 && lastDot < cleaned.length - 1) {
+        cleaned = cleaned.slice(0, lastDot);
+    }
+    cleaned = cleaned.trim();
+    let start = 0;
+    let end = cleaned.length;
+    while (start < end && isStemTrimCode(cleaned.charCodeAt(start))) start++;
+    while (end > start && isStemTrimCode(cleaned.charCodeAt(end - 1))) end--;
+    return end > start ? cleaned.slice(start, Math.min(end, start + 120)) : fallback;
 }

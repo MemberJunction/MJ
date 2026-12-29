@@ -10,17 +10,18 @@ import {
 import { ToDiagramArchiveLimits } from './archive-port.js';
 import {
     AssertFormatNotAborted, BumpImportedElements, CollectUnemittedAnnotationFieldLosses,
-    CollectUnemittedEdgeFieldLosses, CollectUnemittedGroupFieldLosses, CollectUnemittedNodeFieldLosses,
+    CollectUnemittedDocumentAndPageFieldLosses, CollectUnemittedEdgeFieldLosses,
+    CollectUnemittedGroupFieldLosses, CollectUnemittedNodeFieldLosses,
     DecodeDiagramUtf8, EncodeDiagramUtf8, EnforceStrictExport, FailFormat, FormatIdAllocator,
     IsZipSignature, NormalizeImportedDocument, ParseBoundedJson, ResolveConcreteColorOrFallback,
     ResolveConcreteExportTheme, RoundFormatPx, SanitizeExportFileStem, SanitizeFormatId, SanitizeImportedColor,
-    type DiagramAbortSignalLike, type DiagramExportOptions, type DiagramExportResult,
+    StripHtmlToPlainText, type DiagramAbortSignalLike, type DiagramExportOptions, type DiagramExportResult,
     type DiagramFormatDiagnostic, type DiagramImportOptions, type DiagramImportResult,
 } from './contract.js';
 import { DEFAULT_DIAGRAM_FORMAT_LIMITS, ResolveDiagramFormatLimits, type DiagramFormatLimits } from './limits.js';
 import {
-    AssertNoExternalAssetUrl, ExtractStandardStyleColor, IsStandardMarkerLossy,
-    MapKindToStandardShapeType, MapMarkerToStandardEndpoint, MapRoutingToStandardLineType,
+    AssertNoExternalAssetUrl, ExtractStandardStyleColor, IsDocumentedStandardShapeKind, IsStandardMarkerLossy,
+    LucidIdMapper, MapKindToStandardShapeType, MapMarkerToStandardEndpoint, MapRoutingToStandardLineType,
     MapStandardEndpointStyle, MapStandardLineRouting, MapStandardShapeTypeToKind,
     MapStandardStrokeStyle, PortOrSideToStandardPosition, ResolveStandardEndpointAttachment,
     type ResolvedStandardEndpoint,
@@ -29,6 +30,9 @@ import {
 const IMAGE_EXT_RE = /\.(?:png|jpe?g|gif|webp|svg)$/i;
 const MEMBERSHIP_BUDGET_MULTIPLIER = 2; // Cap total group/layer membership entries at 2x MaxImportedElements to prevent membership flooding
 const SI_CENTER_OFFSET_EPSILON = 0.001; // Tolerance treating near-0.5 perimeter offsets as centered side attachments
+const DEFAULT_SWIMLANE_HEADER_HEIGHT = 36; // Standard swimlane title-bar height (px) when HeaderHeight is omitted
+const MIN_PREDEFINED_SIDE_WIDTH = 8; // Minimum side-rail width (px) required on Standard Import predefinedProcess shapes
+const MAX_PREDEFINED_SIDE_WIDTH = 20; // Maximum side-rail width (px) emitted on Standard Import predefinedProcess shapes
 type PlainRecord = Record<string, unknown>;
 function asRecord(val: unknown): PlainRecord | undefined {
     return typeof val === 'object' && val !== null && !Array.isArray(val) ? (val as PlainRecord) : undefined;
@@ -166,6 +170,7 @@ function importStandardPage(
 
     const pageNodes: Array<{ Node: DiagramNode; RawId: string; Index: number }> = [];
     const nodeByRawId = new Map<string, DiagramNode>(), shapeLayerByRawId = new Map<string, string>();
+    const swimlaneShapeGroups: Array<{ RawId: string; Group: DiagramGroup }> = [];
     const expandedPorts = { Count: 0 };
     for (const [i, rawShape] of (Array.isArray(pageObj.shapes) ? pageObj.shapes : []).entries()) {
         AssertFormatNotAborted(signal, 'lucid');
@@ -179,14 +184,25 @@ function importStandardPage(
             AssertNoExternalAssetUrl(asRecord(styleObj.fill)?.url, `pages.${pageId}.shapes[${i}].style.fill.url`);
         }
         const rawId = typeof sObj.id === 'string' && sObj.id.trim() ? sObj.id.trim() : `shape-${i + 1}`;
-        const nodeId = idAlloc.Allocate(`${pageId}-s-${SanitizeFormatId(rawId, i + 1)}`, `${pageId}-s`);
         const rawType = typeof sObj.type === 'string' ? sObj.type : 'process';
+        const layerId = itemLayerMap.get(rawId) ?? defaultLayerId;
+        shapeLayerByRawId.set(rawId, layerId);
+
+        if (rawType.trim().toLowerCase() === 'swimlanes') {
+            const box = extractBoundingBox(sObj, pageId, rawId);
+            if (box.Rotation !== 0) warnings.push({ Code: 'LUCID_SHAPE_ROTATION_APPROXIMATED', Message: `Rotation (${box.Rotation} deg) on swimLanes '${rawId}' was flattened to axis-aligned bounds.`, PageID: pageId, ElementID: rawId });
+            const parsedLanes = importStandardSwimLanesShape(sObj, rawId, box, pageId, layerId, idAlloc, totalElements, limits, signal);
+            for (const g of parsedLanes) swimlaneShapeGroups.push({ RawId: rawId, Group: g });
+            continue;
+        }
+
+        const nodeId = idAlloc.Allocate(`${pageId}-s-${SanitizeFormatId(rawId, i + 1)}`, `${pageId}-s`);
         const mapped = MapStandardShapeTypeToKind(rawType);
         let kind = mapped.Kind;
         if (mapped.Unsupported) losses.push({ Code: 'LUCID_UNSUPPORTED_SHAPE', Message: `Standard Import shape type '${rawType}' on '${rawId}' mapped to fallback 'process'.`, PageID: pageId, ElementID: nodeId });
         let targetPageId: string | undefined;
         if (kind === 'page-reference') {
-            const rawTarget = extractFirstNonEmptyString(sObj.targetPageId, asRecord(sObj.action)?.pageId, asRecord(sObj.link)?.pageId);
+            const rawTarget = extractStandardPageReferenceTarget(sObj);
             const resolvedTarget = rawTarget ? pageIdByRawId.get(rawTarget) : undefined;
             if (resolvedTarget && !DiagramIdsEqual(resolvedTarget, pageId)) {
                 targetPageId = resolvedTarget;
@@ -198,10 +214,21 @@ function importStandardPage(
         const box = extractBoundingBox(sObj, pageId, rawId);
         if (box.Rotation !== 0) warnings.push({ Code: 'LUCID_SHAPE_ROTATION_APPROXIMATED', Message: `Rotation (${box.Rotation} deg) on shape '${rawId}' was flattened to axis-aligned bounds.`, PageID: pageId, ElementID: nodeId });
         const accent = ExtractStandardStyleColor(styleObj, 'stroke') ?? ExtractStandardStyleColor(styleObj, 'fill');
-        const layerId = itemLayerMap.get(rawId) ?? defaultLayerId;
-        shapeLayerByRawId.set(rawId, layerId);
+        const parsedLabel = extractStandardExplicitText(sObj.text);
+        let label: string;
+        if (parsedLabel.Present) {
+            label = parsedLabel.Text;
+        } else {
+            label = rawId;
+            warnings.push({
+                Code: 'LUCID_MISSING_SHAPE_LABEL',
+                Message: `Standard Import shape '${rawId}' had no text field; fell back to '${rawId}'.`,
+                PageID: pageId,
+                ElementID: nodeId,
+            });
+        }
         const node: DiagramNode = {
-            ID: nodeId, PageID: pageId, LayerID: layerId, ZIndex: pageNodes.length, Kind: kind, Label: extractStandardText(sObj.text) || rawId,
+            ID: nodeId, PageID: pageId, LayerID: layerId, ZIndex: pageNodes.length, Kind: kind, Label: label,
             Position: { X: box.X, Y: box.Y }, Size: { Width: box.Width, Height: box.Height }, Ports: [],
             ...(targetPageId ? { TargetPageID: targetPageId } : {}), ...(accent ? { AccentColor: accent } : {}),
         };
@@ -234,9 +261,10 @@ function importStandardPage(
         }
         const groupId = idAlloc.Allocate(`${pageId}-g-${SanitizeFormatId(rawId, i + 1)}`, `${pageId}-g`);
         const explicitLayerId = itemLayerMap.get(rawId);
+        const groupLabel = extractStandardGroupLabel(gObj, `Group ${i + 1}`, pageId, groupId, warnings);
         const group: DiagramGroup = {
             ID: groupId, PageID: pageId, LayerID: explicitLayerId ?? defaultLayerId, Kind: gObj.type === 'swimlane' ? 'swimlane' : 'group',
-            Label: extractStandardText(gObj.title) || extractStandardText(gObj.name) || extractStandardText(gObj.note) || extractStandardText(gObj.text) || `Group ${i + 1}`,
+            Label: groupLabel,
             Position: { X: 0, Y: 0 }, Size: { Width: 240, Height: 140 },
         };
         groupByRawId.set(rawId, group);
@@ -321,6 +349,12 @@ function importStandardPage(
     for (let gIdx = 0; gIdx < groupRecords.length; gIdx++) {
         groupsOut.push(groupRecords[gIdx]!.Group);
     }
+    for (const laneRec of swimlaneShapeGroups) {
+        groupsOut.push(laneRec.Group);
+    }
+    if (swimlaneShapeGroups.length > 0) {
+        assignNodesToSwimlaneShapes(pageNodes, swimlaneShapeGroups);
+    }
 
     const pageEdges: Array<{ Edge: DiagramEdge; RawId: string; Index: number }> = [];
     for (const [i, rawLine] of (Array.isArray(pageObj.lines) ? pageObj.lines : []).entries()) {
@@ -378,7 +412,11 @@ function importStandardPage(
         edgesOut.push(edge);
     }
 
-    assignStandardPageZOrder(groupRecords, pageNodes, pageEdges, layerRankById, layerItemOrder);
+    const allGroupEntries: Array<{ RawId: string; Group: DiagramGroup }> = [
+        ...swimlaneShapeGroups,
+        ...groupRecords.map((r) => ({ RawId: r.RawId, Group: r.Group })),
+    ];
+    assignStandardPageZOrder(allGroupEntries, pageNodes, pageEdges, layerRankById, layerItemOrder);
 }
 
 function assignStandardPageZOrder(
@@ -600,10 +638,137 @@ function computeGroupBox(gObj: PlainRecord, members: readonly { Position: Diagra
     return { X: RoundFormatPx(minX - 24), Y: RoundFormatPx(minY - 48), Width: Math.max(80, RoundFormatPx(maxX - minX + 48)), Height: Math.max(80, RoundFormatPx(maxY - minY + 72)) };
 }
 
-function extractStandardText(raw: unknown): string {
-    if (typeof raw === 'string') return raw.trim();
+function extractStandardExplicitText(raw: unknown): { Text: string; Present: boolean } {
+    if (typeof raw === 'string') return { Text: raw.trim(), Present: true };
     const rec = asRecord(raw);
-    return rec && typeof rec.text === 'string' ? rec.text.trim() : '';
+    if (rec && typeof rec.text === 'string') return { Text: rec.text.trim(), Present: true };
+    return { Text: '', Present: false };
+}
+
+function extractStandardGroupLabel(
+    gObj: PlainRecord,
+    fallback: string,
+    pageId: string,
+    groupId: string,
+    warnings: DiagramFormatDiagnostic[],
+): string {
+    for (const field of [gObj.title, gObj.name, gObj.note, gObj.text]) {
+        const parsed = extractStandardExplicitText(field);
+        if (parsed.Present) return parsed.Text;
+    }
+    warnings.push({
+        Code: 'LUCID_MISSING_GROUP_LABEL',
+        Message: `Standard Import group '${groupId}' had no title or note; fell back to '${fallback}'.`,
+        PageID: pageId,
+        ElementID: groupId,
+    });
+    return fallback;
+}
+
+function extractStandardPageReferenceTarget(sObj: PlainRecord): string {
+    if (Array.isArray(sObj.actions)) {
+        for (const entry of sObj.actions) {
+            const act = asRecord(entry);
+            if (act && typeof act.pageId === 'string' && act.pageId.trim()) return act.pageId.trim();
+        }
+    }
+    return extractFirstNonEmptyString(sObj.targetPageId, asRecord(sObj.action)?.pageId, asRecord(sObj.link)?.pageId);
+}
+
+function importStandardSwimLanesShape(
+    sObj: PlainRecord,
+    rawId: string,
+    box: { X: number; Y: number; Width: number; Height: number },
+    pageId: string,
+    layerId: string,
+    idAlloc: FormatIdAllocator,
+    totalElements: { Count: number },
+    limits: Readonly<DiagramFormatLimits>,
+    signal?: DiagramAbortSignalLike,
+): DiagramGroup[] {
+    const isVertical = sObj.vertical === true;
+    const rawLanes = Array.isArray(sObj.lanes) ? sObj.lanes.map(asRecord).filter((l): l is PlainRecord => Boolean(l)) : [];
+    const styleStroke = ExtractStandardStyleColor(asRecord(sObj.style), 'stroke');
+    const titleBar = asRecord(sObj.titleBar);
+    const baseTitle = extractStandardExplicitText(titleBar?.text).Text || extractStandardExplicitText(sObj.text).Text;
+
+    if (rawLanes.length <= 1) {
+        const lane = rawLanes[0];
+        const rawTitle = lane && typeof lane.title === 'string' ? StripHtmlToPlainText(lane.title, signal) : baseTitle;
+        const headerFill = lane && typeof lane.headerFill === 'string' ? SanitizeImportedColor(lane.headerFill) : undefined;
+        const accent = headerFill ?? styleStroke;
+        const gid = idAlloc.Allocate(`${pageId}-g-${SanitizeFormatId(rawId, 1)}`, `${pageId}-g`);
+        return [{
+            ID: gid, PageID: pageId, LayerID: layerId, Kind: 'swimlane', Label: rawTitle,
+            Position: { X: box.X, Y: box.Y }, Size: { Width: box.Width, Height: box.Height },
+            ...(isVertical ? { Orientation: 'vertical' as const } : {}),
+            ...(accent ? { AccentColor: accent } : {}),
+        }];
+    }
+
+    const totalExtent = isVertical ? box.Width : box.Height;
+    const rawWidths = rawLanes.map((l) => (typeof l.width === 'number' && Number.isFinite(l.width) && l.width > 0 ? l.width : 0));
+    const positiveSum = rawWidths.reduce((sum, w) => sum + w, 0);
+    const out: DiagramGroup[] = [];
+    let cursor = 0;
+    for (let idx = 0; idx < rawLanes.length; idx++) {
+        if (idx > 0) BumpImportedElements(totalElements, limits, 'lucid');
+        const lane = rawLanes[idx]!;
+        const span = positiveSum > 0
+            ? (rawWidths[idx]! > 0 ? (rawWidths[idx]! / positiveSum) * totalExtent : totalExtent / rawLanes.length)
+            : totalExtent / rawLanes.length;
+        const rawTitle = typeof lane.title === 'string' ? StripHtmlToPlainText(lane.title, signal) : `Lane ${idx + 1}`;
+        const headerFill = typeof lane.headerFill === 'string' ? SanitizeImportedColor(lane.headerFill) : undefined;
+        const accent = headerFill ?? styleStroke;
+        const gid = idAlloc.Allocate(`${pageId}-g-${SanitizeFormatId(rawId, idx + 1)}-${idx + 1}`, `${pageId}-g`);
+        out.push({
+            ID: gid, PageID: pageId, LayerID: layerId, Kind: 'swimlane', Label: rawTitle,
+            Position: isVertical ? { X: RoundFormatPx(box.X + cursor), Y: box.Y } : { X: box.X, Y: RoundFormatPx(box.Y + cursor) },
+            Size: isVertical ? { Width: Math.max(40, RoundFormatPx(span)), Height: box.Height } : { Width: box.Width, Height: Math.max(40, RoundFormatPx(span)) },
+            ...(isVertical ? { Orientation: 'vertical' as const } : {}),
+            ...(accent ? { AccentColor: accent } : {}),
+        });
+        cursor += span;
+    }
+    return out;
+}
+
+function isNodeCenterInsideGroup(node: DiagramNode, group: DiagramGroup): boolean {
+    const cx = node.Position.X + node.Size.Width / 2;
+    const cy = node.Position.Y + node.Size.Height / 2;
+    return (
+        cx >= group.Position.X &&
+        cx <= group.Position.X + group.Size.Width &&
+        cy >= group.Position.Y &&
+        cy <= group.Position.Y + group.Size.Height
+    );
+}
+
+function assignNodesToSwimlaneShapes(
+    pageNodes: ReadonlyArray<{ Node: DiagramNode }>,
+    swimlanes: ReadonlyArray<{ Group: DiagramGroup }>,
+): void {
+    for (const entry of pageNodes) {
+        const node = entry.Node;
+        if (node.GroupID) continue;
+        let best: DiagramGroup | undefined;
+        let bestArea = Infinity;
+        for (const laneRec of swimlanes) {
+            const g = laneRec.Group;
+            if (!DiagramIdsEqual(g.LayerID, node.LayerID)) continue;
+            if (!isNodeCenterInsideGroup(node, g)) continue;
+            const area = g.Size.Width * g.Size.Height;
+            if (area < bestArea) {
+                best = g;
+                bestArea = area;
+            }
+        }
+        if (best) node.GroupID = best.ID;
+    }
+}
+
+function extractStandardText(raw: unknown): string {
+    return extractStandardExplicitText(raw).Text;
 }
 
 function extractLineLabel(lObj: PlainRecord): string {
@@ -632,23 +797,40 @@ export function ExportLucidDiagram(doc: DiagramDocument, options: DiagramExportO
     const normalized = NormalizeDiagramDocument(doc, { wire: true });
     const theme = ResolveConcreteExportTheme(normalized.Theme?.Tokens, options.Theme);
     const losses: DiagramFormatDiagnostic[] = [];
+    const idMap = new LucidIdMapper();
     if (normalized.SemanticModel) losses.push({ Code: 'LUCID_SEMANTIC_MODEL_FLATTENED', Message: `Semantic model '${normalized.SemanticModel.Kind}' was exported as Standard Import shapes and lines.` });
+    CollectUnemittedDocumentAndPageFieldLosses(normalized, normalized.Pages ?? [], 'LUCID', losses);
+
+    // Pre-allocate <=36-char page IDs so cross-page offPageLink actions resolve cleanly.
+    for (const page of normalized.Pages ?? []) idMap.Map(page.ID, 'p');
 
     const pages = (normalized.Pages ?? []).map((page) => {
+        const mappedPageId = idMap.Map(page.ID, 'p');
         const pageLayers = (normalized.Layers ?? []).filter((l) => DiagramIdsEqual(l.PageID, page.ID));
         const paintCompare = DiagramPaintComparator(pageLayers);
         const pageNodes = normalized.Nodes.filter((n) => DiagramIdsEqual(n.PageID, page.ID));
         const pageGroups = normalized.Groups
             .filter((g) => DiagramIdsEqual(g.PageID, page.ID))
             .sort((a, b) => paintCompare({ item: a, rank: 0 }, { item: b, rank: 0 }));
+        const swimlaneGroups = pageGroups.filter((g) => g.Kind === 'swimlane');
+        const plainGroups = pageGroups.filter((g) => g.Kind !== 'swimlane');
         const pageEdges = normalized.Edges
             .filter((e) => DiagramIdsEqual(e.PageID, page.ID))
             .sort((a, b) => paintCompare({ item: a, rank: 1 }, { item: b, rank: 1 }));
         const pageNotes = (normalized.Annotations ?? []).filter((a) => DiagramIdsEqual(a.PageID, page.ID));
         const nodeById = new DiagramIdMap<DiagramNode>();
-        for (const n of pageNodes) nodeById.Set(n.ID, n);
+        for (const n of pageNodes) {
+            nodeById.Set(n.ID, n);
+            idMap.Map(n.ID, 's');
+        }
+        for (const g of pageGroups) idMap.Map(g.ID, 'g');
+        for (const a of pageNotes) idMap.Map(a.ID, 'a');
+        for (const e of pageEdges) idMap.Map(e.ID, 'e');
         const layerItems = new DiagramIdMap<string[]>();
-        for (const l of pageLayers) layerItems.Set(l.ID, []);
+        for (const l of pageLayers) {
+            idMap.Map(l.ID, 'l');
+            layerItems.Set(l.ID, []);
+        }
 
         const allPaintEntries: Array<{ item: { ID: string; LayerID?: string; ZIndex?: number }; rank: number }> = [
             ...pageGroups.map((g) => ({ item: g, rank: 0 })),
@@ -658,34 +840,26 @@ export function ExportLucidDiagram(doc: DiagramDocument, options: DiagramExportO
         ];
         allPaintEntries.sort(paintCompare);
         for (const entry of allPaintEntries) {
-            layerItems.Get(entry.item.LayerID)?.push(entry.item.ID);
+            layerItems.Get(entry.item.LayerID)?.push(idMap.Map(entry.item.ID, 'i'));
         }
 
         const orderedShapeEntries: Array<
+            | { Kind: 'swimlane'; item: DiagramGroup; rank: number }
             | { Kind: 'node'; item: DiagramNode; rank: number }
             | { Kind: 'note'; item: DiagramAnnotation; rank: number }
         > = [
+            ...swimlaneGroups.map((g) => ({ Kind: 'swimlane' as const, item: g, rank: 0 })),
             ...pageNodes.map((n) => ({ Kind: 'node' as const, item: n, rank: 2 })),
             ...pageNotes.map((a) => ({ Kind: 'note' as const, item: a, rank: 3 })),
         ];
         orderedShapeEntries.sort(paintCompare);
 
         const shapes = orderedShapeEntries.map((entry) => {
+            if (entry.Kind === 'swimlane') {
+                return serializeLucidSwimlaneShape(entry.item, idMap.Map(entry.item.ID, 'g'), page.ID, pageNodes, pageGroups, theme, losses);
+            }
             if (entry.Kind === 'node') {
-                const n = entry.item;
-                if (n.Card) {
-                    losses.push({ Code: 'LUCID_CARD_FLATTENED', Message: `Data card on node '${n.ID}' exported as standard shape.`, PageID: page.ID, ElementID: n.ID });
-                } else if (n.Kind === 'custom' || n.Kind === 'card' || (n.Kind === 'page-reference' && !n.TargetPageID)) {
-                    losses.push({ Code: 'LUCID_NODE_KIND_LOST', Message: `Node '${n.ID}' kind '${n.Kind}' cannot be preserved in Standard Import export and imports as 'process'.`, PageID: page.ID, ElementID: n.ID });
-                }
-                CollectUnemittedNodeFieldLosses(n, page.ID, 'LUCID', losses);
-                return {
-                    id: n.ID, type: MapKindToStandardShapeType(n.Kind),
-                    ...(n.TargetPageID ? { targetPageId: n.TargetPageID } : {}),
-                    boundingBox: { x: RoundFormatPx(n.Position.X), y: RoundFormatPx(n.Position.Y), w: RoundFormatPx(n.Size.Width), h: RoundFormatPx(n.Size.Height) },
-                    text: n.Label,
-                    style: { fill: { type: 'color', color: theme.Surface }, stroke: { color: ResolveConcreteColorOrFallback(n.AccentColor, theme.Accent), width: 2 } },
-                };
+                return serializeLucidNodeShape(entry.item, idMap, page.ID, theme, losses);
             }
             const a = entry.item;
             losses.push({
@@ -698,29 +872,36 @@ export function ExportLucidDiagram(doc: DiagramDocument, options: DiagramExportO
             if (a.Anchor) losses.push({ Code: 'LUCID_ANNOTATION_ANCHOR_FLATTENED', Message: `Annotation anchor on '${a.ID}' cannot be represented in Standard Import.`, PageID: page.ID, ElementID: a.ID });
             CollectUnemittedAnnotationFieldLosses(a, page.ID, 'LUCID', losses);
             return {
-                id: a.ID, type: a.Kind === 'callout' ? 'callout' : a.Kind === 'label' ? 'text' : 'stickyNote',
+                id: idMap.Map(a.ID, 'a'), type: a.Kind === 'label' ? 'text' : 'stickyNote',
                 boundingBox: { x: RoundFormatPx(a.Position.X), y: RoundFormatPx(a.Position.Y), w: RoundFormatPx(a.Size.Width), h: RoundFormatPx(a.Size.Height) },
                 text: a.Text,
                 style: { fill: { type: 'color', color: theme.Surface }, stroke: { color: theme.BorderStrong, width: 1 } },
             };
         });
-        const groups = pageGroups.map((g) => {
+        const groups = plainGroups.map((g) => {
             CollectUnemittedGroupFieldLosses(g, page.ID, 'LUCID', losses, { IncludeAccentColor: true });
             const items = [
-                ...pageNodes.filter((n) => n.GroupID && DiagramIdsEqual(n.GroupID, g.ID)).map((n) => n.ID),
-                ...pageGroups.filter((sg) => sg.ParentGroupID && DiagramIdsEqual(sg.ParentGroupID, g.ID)).map((sg) => sg.ID),
+                ...pageNodes.filter((n) => n.GroupID && DiagramIdsEqual(n.GroupID, g.ID)).map((n) => idMap.Map(n.ID, 's')),
+                ...pageGroups.filter((sg) => sg.ParentGroupID && DiagramIdsEqual(sg.ParentGroupID, g.ID)).map((sg) => idMap.Map(sg.ID, 'g')),
             ];
+            if (items.length === 0) {
+                losses.push({
+                    Code: 'LUCID_EMPTY_GROUP_BOUNDS_LOST',
+                    Message: `Empty group '${g.ID}' has no members; Standard Import groups do not carry explicit bounding boxes.`,
+                    PageID: page.ID,
+                    ElementID: g.ID,
+                });
+            }
             return {
-                id: g.ID,
-                ...(g.Kind === 'swimlane' ? { type: 'swimlane' } : {}),
+                id: idMap.Map(g.ID, 'g'),
                 items,
-                boundingBox: { x: RoundFormatPx(g.Position.X), y: RoundFormatPx(g.Position.Y), w: RoundFormatPx(g.Size.Width), h: RoundFormatPx(g.Size.Height) },
-                ...(g.Label ? { note: g.Label } : {}),
+                note: g.Label,
             };
         });
         const lines = pageEdges.map((e) => {
             CollectUnemittedEdgeFieldLosses(e, page.ID, 'LUCID', losses);
-            const lineType = MapRoutingToStandardLineType(e.Routing);
+            const effectiveRouting = e.Routing ?? normalized.DefaultRouting;
+            const lineType = MapRoutingToStandardLineType(effectiveRouting);
             const srcPos = PortOrSideToStandardPosition(nodeById.Get(e.SourceNodeID), e.SourcePortID, e.SourceSide);
             const tgtPos = PortOrSideToStandardPosition(nodeById.Get(e.TargetNodeID), e.TargetPortID, e.TargetSide);
             if (srcPos.PortLost) losses.push({ Code: 'LUCID_PORT_ATTACHMENT_LOST', Message: `Source port '${e.SourcePortID}' on edge '${e.ID}' could not be mapped to Standard Import endpoint coordinates.`, PageID: page.ID, ElementID: e.ID });
@@ -744,14 +925,14 @@ export function ExportLucidDiagram(doc: DiagramDocument, options: DiagramExportO
                 losses.push({ Code: 'LUCID_CURVED_WAYPOINTS_APPROXIMATED', Message: `Curved edge '${e.ID}' waypoints exported as straight joints.`, PageID: page.ID, ElementID: e.ID });
             }
             return {
-                id: e.ID, lineType,
+                id: idMap.Map(e.ID, 'e'), lineType,
                 endpoint1: {
-                    type: 'shapeEndpoint', shapeId: e.SourceNodeID,
+                    type: 'shapeEndpoint', shapeId: idMap.Map(e.SourceNodeID, 's'),
                     ...(srcPos.Position ? { position: srcPos.Position } : {}),
                     style: MapMarkerToStandardEndpoint(srcMarker),
                 },
                 endpoint2: {
-                    type: 'shapeEndpoint', shapeId: e.TargetNodeID,
+                    type: 'shapeEndpoint', shapeId: idMap.Map(e.TargetNodeID, 's'),
                     ...(tgtPos.Position ? { position: tgtPos.Position } : {}),
                     style: MapMarkerToStandardEndpoint(tgtMarker),
                 },
@@ -760,8 +941,21 @@ export function ExportLucidDiagram(doc: DiagramDocument, options: DiagramExportO
                 stroke: { color: ResolveConcreteColorOrFallback(e.Color, theme.EdgeStroke), width: e.StrokeWidth ?? 2, style: e.LineStyle ?? 'solid' },
             };
         });
-        const layers = pageLayers.map((l, idx) => ({ id: l.ID, title: l.Name, visible: l.Visible, locked: l.Locked, layerIndex: idx, items: layerItems.Get(l.ID) ?? [] }));
-        return { id: page.ID, title: page.Name, shapes, lines, groups, layers };
+        const layers = pageLayers.map((l, idx) => {
+            const droppedLayerFields: string[] = [];
+            if (!l.Visible) droppedLayerFields.push('Visible');
+            if (l.Locked) droppedLayerFields.push('Locked');
+            if (droppedLayerFields.length > 0) {
+                losses.push({
+                    Code: 'LUCID_LAYER_METADATA_LOST',
+                    Message: `Layer '${l.ID}' field(s) (${droppedLayerFields.join(', ')}) cannot be represented in Standard Import layers.`,
+                    PageID: page.ID,
+                    ElementID: l.ID,
+                });
+            }
+            return { id: idMap.Map(l.ID, 'l'), title: l.Name, layerIndex: idx, items: layerItems.Get(l.ID) ?? [] };
+        });
+        return { id: mappedPageId, title: page.Name, shapes, lines, groups, layers };
     });
 
     const jsonBytes = EncodeDiagramUtf8(JSON.stringify({ version: 1, title: normalized.Title ?? 'Diagram', pages }, null, options.PrettyJson ? 2 : undefined));
@@ -779,4 +973,95 @@ export function ExportLucidDiagram(doc: DiagramDocument, options: DiagramExportO
         ? { Format: 'lucid', MimeType: 'application/zip', FileName: `${stem}.lucid`, Bytes: options.Archive.WriteZip([{ Name: 'document.json', Data: jsonBytes }]), Warnings: [], Losses: losses }
         : { Format: 'lucid', MimeType: 'application/json', FileName: `${stem}.lucid.json`, Bytes: jsonBytes, Warnings: [], Losses: losses };
     return EnforceStrictExport(result, options);
+}
+
+function serializeLucidNodeShape(
+    n: DiagramNode,
+    idMap: LucidIdMapper,
+    pageId: string,
+    theme: ReturnType<typeof ResolveConcreteExportTheme>,
+    losses: DiagramFormatDiagnostic[],
+): Record<string, unknown> {
+    if (n.Card) {
+        losses.push({ Code: 'LUCID_CARD_FLATTENED', Message: `Data card on node '${n.ID}' exported as standard shape.`, PageID: pageId, ElementID: n.ID });
+    } else if (!IsDocumentedStandardShapeKind(n.Kind) || (n.Kind === 'page-reference' && !n.TargetPageID)) {
+        losses.push({ Code: 'LUCID_NODE_KIND_LOST', Message: `Node '${n.ID}' kind '${n.Kind}' is not in the documented Standard Import libraries and exported as 'process'.`, PageID: pageId, ElementID: n.ID });
+    }
+    CollectUnemittedNodeFieldLosses(n, pageId, 'LUCID', losses);
+    const shapeType = n.Kind === 'page-reference' && !n.TargetPageID ? 'process' : MapKindToStandardShapeType(n.Kind);
+    const mappedTargetPageId = n.TargetPageID ? idMap.Lookup(n.TargetPageID) ?? idMap.Map(n.TargetPageID, 'p') : undefined;
+    const out: Record<string, unknown> = {
+        id: idMap.Map(n.ID, 's'),
+        type: shapeType,
+        boundingBox: { x: RoundFormatPx(n.Position.X), y: RoundFormatPx(n.Position.Y), w: RoundFormatPx(n.Size.Width), h: RoundFormatPx(n.Size.Height) },
+        text: n.Label,
+        style: { fill: { type: 'color', color: theme.Surface }, stroke: { color: ResolveConcreteColorOrFallback(n.AccentColor, theme.Accent), width: 2 } },
+    };
+    if (shapeType === 'predefinedProcess') {
+        const maxSide = RoundFormatPx(Math.max(1, n.Size.Width * 0.4));
+        out.sideWidth = RoundFormatPx(Math.min(maxSide, Math.max(MIN_PREDEFINED_SIDE_WIDTH, Math.min(MAX_PREDEFINED_SIDE_WIDTH, n.Size.Width * 0.1))));
+    }
+    if (shapeType === 'offPageLink' && mappedTargetPageId) {
+        out.actions = [{ type: 'gotoPage', pageId: mappedTargetPageId }];
+    }
+    return out;
+}
+
+function serializeLucidSwimlaneShape(
+    g: DiagramGroup,
+    mappedId: string,
+    pageId: string,
+    pageNodes: readonly DiagramNode[],
+    pageGroups: readonly DiagramGroup[],
+    theme: ReturnType<typeof ResolveConcreteExportTheme>,
+    losses: DiagramFormatDiagnostic[],
+): Record<string, unknown> {
+    const dropped: string[] = [];
+    if (g.Subtitle?.trim()) dropped.push('Subtitle');
+    if (g.Locked === true) dropped.push('Locked');
+    if (g.Collapsed === true) dropped.push('Collapsed');
+    if (g.Orientation === 'horizontal') dropped.push('Orientation');
+    if (g.Padding !== undefined) dropped.push('Padding');
+    if (g.HeaderHeight !== undefined) dropped.push('HeaderHeight');
+    if (dropped.length > 0) {
+        losses.push({
+            Code: 'LUCID_GROUP_METADATA_LOST',
+            Message: `Group '${g.ID}' field(s) (${dropped.join(', ')}) cannot be represented in Standard Import swimLanes export.`,
+            PageID: pageId,
+            ElementID: g.ID,
+        });
+    }
+    const swimlanesOnLayer = pageGroups.filter((sg) => sg.Kind === 'swimlane' && DiagramIdsEqual(sg.LayerID, g.LayerID));
+    const hasChildGroups = pageGroups.some((sg) => sg.ParentGroupID && DiagramIdsEqual(sg.ParentGroupID, g.ID));
+    const hasMemberMismatch = pageNodes.some((n) => {
+        if (!n.GroupID || !DiagramIdsEqual(n.GroupID, g.ID)) return false;
+        if (!isNodeCenterInsideGroup(n, g)) return true;
+        const myArea = g.Size.Width * g.Size.Height;
+        return swimlanesOnLayer.some(
+            (other) => !DiagramIdsEqual(other.ID, g.ID) && isNodeCenterInsideGroup(n, other) && other.Size.Width * other.Size.Height < myArea,
+        );
+    });
+    const hasForeignOverlap = pageNodes.some(
+        (n) => !n.GroupID && DiagramIdsEqual(n.LayerID, g.LayerID) && isNodeCenterInsideGroup(n, g),
+    );
+    if (g.ParentGroupID || hasChildGroups || hasMemberMismatch || hasForeignOverlap) {
+        losses.push({
+            Code: 'LUCID_SWIMLANE_MEMBERSHIP_LOST',
+            Message: `Swimlane '${g.ID}' nesting or non-geometric membership cannot be represented losslessly by Standard Import swimLanes bounds.`,
+            PageID: pageId,
+            ElementID: g.ID,
+        });
+    }
+    const isVertical = g.Orientation === 'vertical';
+    const laneMeasure = RoundFormatPx(isVertical ? g.Size.Width : g.Size.Height);
+    const accent = g.AccentColor ? ResolveConcreteColorOrFallback(g.AccentColor, theme.Accent) : undefined;
+    return {
+        id: mappedId,
+        type: 'swimLanes',
+        boundingBox: { x: RoundFormatPx(g.Position.X), y: RoundFormatPx(g.Position.Y), w: RoundFormatPx(g.Size.Width), h: RoundFormatPx(g.Size.Height) },
+        vertical: isVertical,
+        magnetize: true,
+        titleBar: { height: RoundFormatPx(g.HeaderHeight ?? DEFAULT_SWIMLANE_HEADER_HEIGHT), verticalText: !isVertical },
+        lanes: [{ title: g.Label, width: laneMeasure, ...(accent ? { headerFill: accent } : {}) }],
+    };
 }

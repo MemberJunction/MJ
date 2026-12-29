@@ -8,11 +8,11 @@ import { NormalizeDiagramDocument } from '../model-validation.js';
 import type { DiagramDocument } from '../types.js';
 import { ToDiagramArchiveLimits, type DiagramArchivePort } from './archive-port.js';
 import {
-    AssertFormatNotAborted, CollectUnemittedAnnotationFieldLosses, CollectUnemittedEdgeFieldLosses,
-    CollectUnemittedGroupFieldLosses, CollectUnemittedNodeFieldLosses, DecodeDiagramUtf8,
-    DetectUnsupportedBinaryFormat, EncodeDiagramUtf8, EnforceStrictExport, EnsureDiagramFormatError,
-    FailFormat, IsZipSignature, ResolveConcreteExportTheme, SanitizeExportFileStem, SliceUtf8Prefix,
-    type DiagramExportOptions, type DiagramExportResult, type DiagramFormatCapability,
+    AssertFormatNotAborted, CollectUnemittedAnnotationFieldLosses, CollectUnemittedDocumentAndPageFieldLosses,
+    CollectUnemittedEdgeFieldLosses, CollectUnemittedGroupFieldLosses, CollectUnemittedNodeFieldLosses,
+    DecodeDiagramUtf8, DetectUnsupportedBinaryFormat, EncodeDiagramUtf8, EnforceStrictExport,
+    EnsureDiagramFormatError, FailFormat, IsZipSignature, ResolveConcreteExportTheme, SanitizeExportFileStem,
+    SliceUtf8Prefix, type DiagramExportOptions, type DiagramExportResult, type DiagramFormatCapability,
     type DiagramFormatDiagnostic, type DiagramFormatId, type DiagramImportOptions,
     type DiagramImportResult, type DiagramMermaidDialect,
 } from './contract.js';
@@ -248,6 +248,8 @@ const SVG_ROUNDTRIP_NODE_KINDS: ReadonlySet<string> = new Set([
 
 function collectSvgExportLosses(doc: DiagramDocument, pageId: string): DiagramFormatDiagnostic[] {
     const losses: DiagramFormatDiagnostic[] = [];
+    const selectedPage = (doc.Pages ?? []).find((p) => DiagramIdsEqual(p.ID, pageId));
+    CollectUnemittedDocumentAndPageFieldLosses(doc, selectedPage ? [selectedPage] : [], 'SVG', losses);
     for (const p of doc.Pages ?? []) {
         if (!DiagramIdsEqual(p.ID, pageId)) {
             losses.push({ Code: 'SVG_PAGE_OMITTED', Message: `Page '${p.Name}' was omitted because standalone SVG exports a single page.`, PageID: p.ID });

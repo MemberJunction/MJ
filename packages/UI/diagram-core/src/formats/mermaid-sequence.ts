@@ -85,10 +85,8 @@ export function ParseMermaidSequenceLines(
         const loc: DiagramFormatLocation = { File: fileName, Line: line.Line, Column: line.Column };
         if (lower.startsWith('participant ') || lower.startsWith('actor ')) {
             const isActor = lower.startsWith('actor '), rest = text.slice(isActor ? 6 : 12).trim();
-            const asMatch = /\s+as\s+/i.exec(rest);
-            const rawId = (asMatch ? rest.slice(0, asMatch.index) : rest).trim();
-            const label = asMatch ? UnescapeMermaidLabel(rest.slice(asMatch.index + asMatch[0].length).trim()) : undefined;
-            ensureParticipant(rawId, label, isActor, line);
+            const parsedDecl = splitSequenceParticipantAlias(rest);
+            ensureParticipant(parsedDecl.RawId, parsedDecl.Label, isActor, line);
             continue;
         }
         if (lower === 'end') {
@@ -289,29 +287,128 @@ interface ParsedSequenceMessage {
     HasActivationShorthand: boolean;
 }
 
+function isAsciiSpaceCode(code: number): boolean {
+    return code === 32 || code === 9 || code === 10 || code === 13 || code === 12 || code === 11;
+}
+
+function isParticipantStartCode(code: number): boolean {
+    return (code >= 65 && code <= 90) || (code >= 97 && code <= 122) || (code >= 48 && code <= 57) || code === 95;
+}
+
+function isParticipantBodyCode(code: number): boolean {
+    return isParticipantStartCode(code) || code === 46 || code === 45;
+}
+
+/** Splits `<id> as <label>` in a single O(n) pass without regex backtracking on long whitespace runs. */
+function splitSequenceParticipantAlias(rest: string): { RawId: string; Label?: string } {
+    let i = 0;
+    while (i < rest.length) {
+        while (i < rest.length && !isAsciiSpaceCode(rest.charCodeAt(i))) i++;
+        if (i >= rest.length) break;
+        const wsStart = i;
+        while (i < rest.length && isAsciiSpaceCode(rest.charCodeAt(i))) i++;
+        if (
+            i + 2 < rest.length &&
+            (rest.charCodeAt(i) === 97 || rest.charCodeAt(i) === 65) &&
+            (rest.charCodeAt(i + 1) === 115 || rest.charCodeAt(i + 1) === 83) &&
+            isAsciiSpaceCode(rest.charCodeAt(i + 2))
+        ) {
+            return {
+                RawId: rest.slice(0, wsStart).trim(),
+                Label: UnescapeMermaidLabel(rest.slice(i + 2).trim()),
+            };
+        }
+    }
+    return { RawId: rest };
+}
+
+function matchSequenceMessageOp(head: string, idx: number): (typeof MSG_OPS)[number] | undefined {
+    if (head.charCodeAt(idx) !== 45) return undefined;
+    for (const op of MSG_OPS) {
+        if (head.startsWith(op.Token, idx)) return op;
+    }
+    return undefined;
+}
+
 function parseSequenceMessage(text: string, loc: DiagramFormatLocation): ParsedSequenceMessage | null {
     const colon = text.indexOf(':');
     const head = (colon >= 0 ? text.slice(0, colon) : text).trim();
     const label = colon >= 0 ? UnescapeMermaidLabel(text.slice(colon + 1).trim()) : '';
-    let sawOperator = false;
-    for (let idx = 1; idx < head.length; idx++) {
-        let bestOp: (typeof MSG_OPS)[number] | undefined;
-        for (const op of MSG_OPS) {
-            if (head.startsWith(op.Token, idx) && (!bestOp || op.Token.length > bestOp.Token.length)) {
-                bestOp = op;
+    if (head.length < 3) return null;
+
+    // Single forward pass: maximal prefix of valid participant body chars without '--', plus trailing horizontal whitespace.
+    let fromPrefixEnd = 0;
+    if (isParticipantStartCode(head.charCodeAt(0))) {
+        fromPrefixEnd = 1;
+        while (fromPrefixEnd < head.length) {
+            const code = head.charCodeAt(fromPrefixEnd);
+            if (!isParticipantBodyCode(code)) break;
+            if (code === 45 && head.charCodeAt(fromPrefixEnd - 1) === 45) {
+                fromPrefixEnd--;
+                break;
             }
+            fromPrefixEnd++;
         }
-        if (!bestOp) continue;
+    }
+    let fromWsEnd = fromPrefixEnd;
+    while (fromWsEnd < head.length && isAsciiSpaceCode(head.charCodeAt(fromWsEnd))) fromWsEnd++;
+
+    // Single backward pass: earliest index from which head.slice(toStart) has only valid participant chars and no '--'.
+    let minValidToStart = head.length;
+    if (head.charCodeAt(head.length - 1) !== 45) {
+        while (minValidToStart > 0) {
+            const code = head.charCodeAt(minValidToStart - 1);
+            if (!isParticipantBodyCode(code)) break;
+            if (code === 45 && minValidToStart < head.length && head.charCodeAt(minValidToStart) === 45) break;
+            minValidToStart--;
+        }
+    }
+
+    // Single forward scan over candidate operators with O(1) endpoint validation; stop at the first valid operator.
+    let sawOperator = false;
+    const maxCandidateIdx = Math.min(fromWsEnd, head.length - 2);
+    for (let idx = 1; idx <= maxCandidateIdx; idx++) {
+        const op = matchSequenceMessageOp(head, idx);
+        if (!op) continue;
         sawOperator = true;
-        const from = head.slice(0, idx).trim();
-        const rawTo = head.slice(idx + bestOp.Token.length).trim();
-        const hasActivation = rawTo.startsWith('+') || rawTo.startsWith('-');
-        const to = hasActivation ? rawTo.slice(1).trim() : rawTo;
-        if (isValidSequenceParticipantId(from) && isValidSequenceParticipantId(to)) {
+        const fromEnd = idx <= fromPrefixEnd ? idx : fromPrefixEnd;
+        const fromValid = fromEnd > 0 && isParticipantStartCode(head.charCodeAt(0)) && head.charCodeAt(fromEnd - 1) !== 45;
+        if (!fromValid) continue;
+
+        let afterOp = idx + op.Token.length;
+        while (afterOp < head.length && isAsciiSpaceCode(head.charCodeAt(afterOp))) afterOp++;
+        const firstAfter = afterOp < head.length ? head.charCodeAt(afterOp) : 0;
+        const hasActivation = firstAfter === 43 || firstAfter === 45;
+        let toStart = hasActivation ? afterOp + 1 : afterOp;
+        if (hasActivation) {
+            while (toStart < head.length && isAsciiSpaceCode(head.charCodeAt(toStart))) toStart++;
+        }
+        const toValid =
+            toStart >= minValidToStart &&
+            toStart < head.length &&
+            isParticipantStartCode(head.charCodeAt(toStart)) &&
+            head.charCodeAt(head.length - 1) !== 45;
+        if (toValid) {
             return {
-                From: from, To: to, Label: label, Kind: bestOp.Kind, Dashed: bestOp.Dashed, Open: bestOp.Open,
-                Token: bestOp.Token, FlattenedArrow: bestOp.Flattened, HasActivationShorthand: hasActivation,
+                From: head.slice(0, fromEnd),
+                To: head.slice(toStart),
+                Label: label,
+                Kind: op.Kind,
+                Dashed: op.Dashed,
+                Open: op.Open,
+                Token: op.Token,
+                FlattenedArrow: op.Flattened,
+                HasActivationShorthand: hasActivation,
             };
+        }
+    }
+
+    if (!sawOperator) {
+        for (let idx = Math.max(1, maxCandidateIdx + 1); idx < head.length - 1; idx++) {
+            if (matchSequenceMessageOp(head, idx)) {
+                sawOperator = true;
+                break;
+            }
         }
     }
     if (sawOperator) {

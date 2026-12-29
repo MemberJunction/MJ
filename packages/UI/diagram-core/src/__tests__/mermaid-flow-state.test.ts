@@ -681,4 +681,103 @@ describe('PR1-S14: ReDoS-safe Mermaid lexer, flowchart, and state dialects', () 
         expect(() => ImportMermaidFlowchart('flowchart LR\n    A["[click](javascript: alert(1))"] --> B')).toThrow(/MERMAID_ACTIVE_CONTENT_FORBIDDEN/);
         expect(() => ImportMermaidFlowchart('flowchart LR\n    click A "javascript: alert(1)"')).toThrow(/MERMAID_CALLBACK_FORBIDDEN/);
     });
+
+    it('Cycle 7 F-3 & F-11: scans 640 KB repeated benign "javascript: " in linear time and merges state [*] pseudostates per scope and kind', async () => {
+        const mermaid = await loadRealMermaidParser();
+
+        // F-3 exact repro: ~640 KB flowchart label of repeated 'javascript: ' completes in linear time
+        const repeatedJs = 'javascript: '.repeat(53_000);
+        const t0 = performance.now();
+        const jsRes = ImportMermaidFlowchart(`flowchart LR\n    A["${repeatedJs}"] --> B`);
+        expect(performance.now() - t0).toBeLessThan(1000);
+        expect(jsRes.Document.Nodes).toHaveLength(2);
+
+        // Active HTML tag after many benign occurrences is still caught in linear time
+        expect(() =>
+            ImportMermaidFlowchart(`flowchart LR\n    A["${'javascript: '.repeat(10_000)}<a href=\\"javascript: alert(1)\\">x</a>"] --> B`),
+        ).toThrow(/MERMAID_ACTIVE_CONTENT_FORBIDDEN/);
+
+        // F-11 exact repro: one start node -> A & B, and A & B -> one end node (root + composite) round-trip under Strict:true without duplicating pseudostates
+        const multiPseudoDoc: DiagramDocument = {
+            SchemaVersion: DIAGRAM_SCHEMA_VERSION,
+            ID: 'icf-state-multi-pseudo',
+            Pages: [{ ID: 'p1', Name: 'P1', Order: 0 }],
+            Layers: [{ ID: 'l1', PageID: 'p1', Name: 'L1', Order: 0, Visible: true, Locked: false }],
+            Groups: [],
+            Nodes: [
+                { ID: 'start-root', PageID: 'p1', LayerID: 'l1', Kind: 'start-end', Label: 'Start', Position: { X: 0, Y: 0 }, Size: { Width: 44, Height: 44 }, Ports: [] },
+                { ID: 'end-root', PageID: 'p1', LayerID: 'l1', Kind: 'start-end', Label: 'End', Position: { X: 400, Y: 0 }, Size: { Width: 44, Height: 44 }, Ports: [] },
+                { ID: 'A', PageID: 'p1', LayerID: 'l1', Kind: 'process', Label: 'A', Position: { X: 140, Y: 0 }, Size: { Width: 140, Height: 60 }, Ports: [] },
+                { ID: 'B', PageID: 'p1', LayerID: 'l1', Kind: 'process', Label: 'B', Position: { X: 140, Y: 100 }, Size: { Width: 140, Height: 60 }, Ports: [] },
+            ],
+            Edges: [
+                { ID: 't1', PageID: 'p1', LayerID: 'l1', SourceNodeID: 'start-root', TargetNodeID: 'A', EndMarker: 'arrow' },
+                { ID: 't2', PageID: 'p1', LayerID: 'l1', SourceNodeID: 'start-root', TargetNodeID: 'B', EndMarker: 'arrow' },
+                { ID: 't3', PageID: 'p1', LayerID: 'l1', SourceNodeID: 'A', TargetNodeID: 'end-root', EndMarker: 'arrow' },
+                { ID: 't4', PageID: 'p1', LayerID: 'l1', SourceNodeID: 'B', TargetNodeID: 'end-root', EndMarker: 'arrow' },
+            ],
+            SemanticModel: {
+                Kind: 'state',
+                States: {
+                    'start-root': { Kind: 'start' },
+                    'end-root': { Kind: 'end' },
+                    A: { Kind: 'state' },
+                    B: { Kind: 'state' },
+                },
+                Transitions: ['t1', 't2', 't3', 't4'],
+            },
+        };
+        const strictOut = ExportMermaidStateDiagram(multiPseudoDoc, { Format: 'mermaid', Strict: true });
+        expect(strictOut.Losses).toHaveLength(0);
+        const emitted = DecodeDiagramUtf8(strictOut.Bytes);
+        await expect(mermaid.parse(emitted)).resolves.toBeTruthy();
+        const reimported = ImportMermaidStateDiagram(emitted);
+        expect(reimported.Document.Nodes).toHaveLength(4);
+        expect(reimported.Document.Edges).toHaveLength(4);
+        if (reimported.Document.SemanticModel?.Kind === 'state') {
+            const starts = Object.entries(reimported.Document.SemanticModel.States).filter(([, s]) => s.Kind === 'start');
+            const ends = Object.entries(reimported.Document.SemanticModel.States).filter(([, s]) => s.Kind === 'end');
+            expect(starts).toHaveLength(1);
+            expect(ends).toHaveLength(1);
+        }
+
+        // Composite scope gets its own distinct merged start/end pseudostates separate from root
+        const scopedRes = ImportMermaidStateDiagram(`stateDiagram
+    [*] --> A
+    [*] --> B
+    state Sub {
+        [*] --> X
+        [*] --> Y
+        X --> [*]
+        Y --> [*]
+    }
+    A --> [*]
+    B --> [*]`);
+        if (scopedRes.Document.SemanticModel?.Kind === 'state') {
+            const starts = Object.values(scopedRes.Document.SemanticModel.States).filter((s) => s.Kind === 'start');
+            const ends = Object.values(scopedRes.Document.SemanticModel.States).filter((s) => s.Kind === 'end');
+            expect(starts).toHaveLength(2);
+            expect(ends).toHaveLength(2);
+        }
+
+        // Two distinct start nodes in the same scope report MERMAID_PSEUDOSTATE_MERGED and fail Strict:true
+        const dupStartDoc: DiagramDocument = {
+            ...multiPseudoDoc,
+            Nodes: [
+                ...multiPseudoDoc.Nodes,
+                { ID: 'start-dup', PageID: 'p1', LayerID: 'l1', Kind: 'start-end', Label: 'Start', Position: { X: 0, Y: 100 }, Size: { Width: 44, Height: 44 }, Ports: [] },
+            ],
+            Edges: [
+                { ID: 't1', PageID: 'p1', LayerID: 'l1', SourceNodeID: 'start-root', TargetNodeID: 'A', EndMarker: 'arrow' },
+                { ID: 't2', PageID: 'p1', LayerID: 'l1', SourceNodeID: 'start-dup', TargetNodeID: 'B', EndMarker: 'arrow' },
+            ],
+            SemanticModel: {
+                Kind: 'state',
+                States: { 'start-root': { Kind: 'start' }, 'start-dup': { Kind: 'start' }, A: { Kind: 'state' }, B: { Kind: 'state' } },
+                Transitions: ['t1', 't2'],
+            },
+        };
+        expect(ExportMermaidStateDiagram(dupStartDoc, { Format: 'mermaid' }).Losses.some((l) => l.Code === 'MERMAID_PSEUDOSTATE_MERGED')).toBe(true);
+        expect(() => ExportMermaidStateDiagram(dupStartDoc, { Format: 'mermaid', Strict: true })).toThrow(/STRICT_EXPORT_LOSS/);
+    });
 });

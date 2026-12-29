@@ -9,10 +9,10 @@ import type {
     DiagramLayoutDirection, DiagramNode, DiagramShapeKind,
 } from '../types.js';
 import {
-    AssertFormatNotAborted, CollectUnemittedEdgeFieldLosses, CollectUnemittedGroupFieldLosses,
-    CollectUnemittedNodeFieldLosses, DecodeDiagramUtf8, FailFormat, MeasureUtf8ByteLength,
-    type DiagramAbortSignalLike, type DiagramExportOptions, type DiagramFormatDiagnostic,
-    type DiagramFormatLocation, type DiagramMermaidDialect,
+    AssertFormatNotAborted, CollectUnemittedDocumentAndPageFieldLosses, CollectUnemittedEdgeFieldLosses,
+    CollectUnemittedGroupFieldLosses, CollectUnemittedNodeFieldLosses, DecodeDiagramUtf8, FailFormat,
+    MeasureUtf8ByteLength, type DiagramAbortSignalLike, type DiagramExportOptions,
+    type DiagramFormatDiagnostic, type DiagramFormatLocation, type DiagramMermaidDialect,
 } from './contract.js';
 import { DEFAULT_DIAGRAM_FORMAT_LIMITS, ResolveDiagramFormatLimits, type DiagramFormatLimits } from './limits.js';
 
@@ -109,38 +109,35 @@ export function ValidateMermaidLineSafety(trimmedLine: string, location: Diagram
 function findForbiddenActiveScheme(lower: string): string | null {
     for (const scheme of ACTIVE_SCHEMES) {
         let pos = 0;
+        let tagCursor = 0;
+        let inTag = false;
         while (pos < lower.length) {
             const idx = lower.indexOf(scheme, pos);
             if (idx < 0) break;
             pos = idx + scheme.length;
             if (scheme === 'data:text/html') return scheme;
-            if (isSchemeInUrlContext(lower, idx, pos)) return scheme;
+            while (tagCursor < idx) {
+                const ch = lower[tagCursor]!;
+                if (ch === '<') {
+                    const next = lower[tagCursor + 1];
+                    if (next && ((next >= 'a' && next <= 'z') || next === '/' || next === '!')) inTag = true;
+                } else if (ch === '>') {
+                    inTag = false;
+                }
+                tagCursor++;
+            }
+            if (inTag || isSchemeInUrlContext(lower, idx, pos)) return scheme;
         }
     }
     return null;
 }
 
 function isSchemeInUrlContext(lower: string, startIdx: number, endIdx: number): boolean {
-    if (isInsideHtmlTag(lower, startIdx)) return true;
     let prev = startIdx - 1;
     while (prev >= 0 && (lower[prev] === ' ' || lower[prev] === '\t' || lower[prev] === '"' || lower[prev] === "'")) prev--;
     if (prev >= 0 && (lower[prev] === '=' || lower[prev] === '(' || lower[prev] === '@')) return true;
     if (endIdx < lower.length && !BENIGN_SCHEME_FOLLOWERS.includes(lower[endIdx]!)) return true;
     return false;
-}
-
-function isInsideHtmlTag(lower: string, targetIdx: number): boolean {
-    let inTag = false;
-    for (let i = 0; i < targetIdx; i++) {
-        const ch = lower[i]!;
-        if (ch === '<') {
-            const next = lower[i + 1];
-            if (next && ((next >= 'a' && next <= 'z') || next === '/' || next === '!')) inTag = true;
-        } else if (ch === '>') {
-            inTag = false;
-        }
-    }
-    return inTag;
 }
 
 function hasInlineEventHandler(lower: string): boolean {
@@ -414,10 +411,12 @@ export function CollectMermaidExportScope(
 ): MermaidExportScope {
     const pages = normalized.Pages ?? [];
     const pageId = options.PageID ?? pages[0]!.ID;
-    if (!pages.some((p) => DiagramIdsEqual(p.ID, pageId))) {
+    const selectedPage = pages.find((p) => DiagramIdsEqual(p.ID, pageId));
+    if (!selectedPage) {
         FailFormat('MERMAID_UNKNOWN_PAGE', `Requested page '${pageId}' does not exist in diagram.`, 'mermaid');
     }
     const losses: DiagramFormatDiagnostic[] = [];
+    CollectUnemittedDocumentAndPageFieldLosses(normalized, [selectedPage], 'MERMAID', losses);
     for (const p of pages) {
         if (!DiagramIdsEqual(p.ID, pageId)) {
             losses.push({ Code: 'MERMAID_PAGE_OMITTED', Message: `Page '${p.Name}' was omitted because Mermaid exports a single page.`, PageID: p.ID });

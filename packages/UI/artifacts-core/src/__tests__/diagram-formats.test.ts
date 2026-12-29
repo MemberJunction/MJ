@@ -5,7 +5,7 @@ import {
     ImportDiagram,
     type DiagramArchivePort,
 } from '@memberjunction/diagram-core/formats';
-import { CreateDiagramArchiveAdapter } from '../diagram/archive-adapter.js';
+import { CreateDiagramArchiveAdapter, ArtifactsDiagramArchiveAdapter } from '../index.js';
 
 describe('PR1-S16: Cross-package formats integration with ArtifactsDiagramArchiveAdapter', () => {
     it('satisfies DiagramArchivePort structurally and round-trips .vsdx, compressed .drawio, and .lucid ZIP', () => {
@@ -88,5 +88,12 @@ describe('PR1-S16: Cross-package formats integration with ArtifactsDiagramArchiv
         expect(lucidIn.Format).toBe('lucid');
         expect(lucidIn.Document.Nodes).toHaveLength(2);
         expect(lucidIn.Document.Edges).toHaveLength(1);
+    });
+
+    it('Cycle 7 F-4: exports CreateDiagramArchiveAdapter and ArtifactsDiagramArchiveAdapter from the public package entry point', () => {
+        expect(typeof CreateDiagramArchiveAdapter).toBe('function');
+        expect(typeof ArtifactsDiagramArchiveAdapter).toBe('function');
+        const adapter = CreateDiagramArchiveAdapter();
+        expect(adapter).toBeInstanceOf(ArtifactsDiagramArchiveAdapter);
     });
 });

@@ -1,7 +1,7 @@
 /**
  * Safe SVG importer built by geometry/text allowlist reconstruction (§3.1–3.2, PR1-S16).
  */
-import { DiagramIdsEqual } from '../ids.js';
+import { DiagramIdSet, DiagramIdsEqual } from '../ids.js';
 import {
     DIAGRAM_SCHEMA_VERSION, type DiagramAnnotation, type DiagramCardinality, type DiagramDocument,
     type DiagramEdge, type DiagramEdgeLineStyle, type DiagramEdgeRouting, type DiagramGroup,
@@ -87,6 +87,7 @@ interface SvgCtx {
     Nodes: DiagramNode[]; Groups: DiagramGroup[]; Edges: DiagramEdge[]; Annotations: DiagramAnnotation[];
     PendingEdges: PendingEdge[]; PendingTexts: Array<{ Text: string; Point: DiagramPoint; ZIndex: number }>;
     Warnings: DiagramFormatDiagnostic[]; Losses: DiagramFormatDiagnostic[]; IdAlloc: FormatIdAllocator; Counter: { Count: number };
+    FallbackLabelNodeIds: DiagramIdSet;
     NextZIndex: number;
 }
 
@@ -107,14 +108,19 @@ export function ImportSvgDiagram(input: string | Uint8Array, options: DiagramImp
     const ctx: SvgCtx = {
         PageID: pageId, LayerID: layerId, Limits: limits, Signal: options.Signal, ViewBox: parseSvgViewBox(GetXmlAttribute(root, 'viewBox')),
         Nodes: [], Groups: [], Edges: [], Annotations: [], PendingEdges: [], PendingTexts: [],
-        Warnings: [], Losses: [], IdAlloc: idAlloc, Counter: { Count: 0 }, NextZIndex: 0,
+        Warnings: [], Losses: [], IdAlloc: idAlloc, Counter: { Count: 0 }, FallbackLabelNodeIds: new DiagramIdSet(), NextZIndex: 0,
     };
     const titleEl = root.Children.find((c) => c.LocalName === 'title');
     const title = (titleEl ? CollectXmlText(titleEl).trim() : '') || GetXmlAttribute(root, 'aria-label')?.trim() || SanitizeExportFileStem(options.FileName, 'Imported SVG Diagram');
-    const rootMat = composeMat(IDENTITY_MAT, parseSvgTransform(GetXmlAttribute(root, 'transform')));
-    for (const child of root.Children) reconstructElement(child, rootMat, ctx);
-    attachPendingTexts(ctx);
-    resolvePendingEdges(ctx);
+    if (isSvgDisplayNone(root)) {
+        ctx.Warnings.push({ Code: 'SVG_HIDDEN_ELEMENT_SKIPPED', Message: 'Hidden root <svg> (display:none) was skipped during import.', PageID: pageId, Location: root.Location });
+    } else {
+        const rootMat = composeMat(IDENTITY_MAT, parseSvgTransform(GetXmlAttribute(root, 'transform')));
+        for (const child of root.Children) reconstructElement(child, rootMat, ctx, true);
+        attachPendingTexts(ctx);
+        emitUnresolvedSvgFallbackLabelWarnings(ctx);
+        resolvePendingEdges(ctx);
+    }
 
     const rawDoc: DiagramDocument = {
         SchemaVersion: DIAGRAM_SCHEMA_VERSION, ID: `svg-${SanitizeExportFileStem(title, 'diagram')}`, Title: title,
@@ -151,15 +157,62 @@ function auditSvgSubtreeSecurity(root: StrictXmlElement, signal?: DiagramAbortSi
     }
 }
 
-function reconstructElement(el: StrictXmlElement, parentMat: Readonly<SvgMatrix>, ctx: SvgCtx): void {
+function isSvgDisplayNone(el: StrictXmlElement): boolean {
+    const val = getSvgPresentationProp(el, 'display')?.trim().toLowerCase().replace(/\s*!important\s*$/, '');
+    return val === 'none';
+}
+
+function computeNestedSvgMatrix(el: StrictXmlElement, parentMat: Readonly<SvgMatrix>): SvgMatrix {
+    const x = parseNum(GetXmlAttribute(el, 'x'), 0);
+    const y = parseNum(GetXmlAttribute(el, 'y'), 0);
+    let mat = composeMat(parentMat, { A: 1, B: 0, C: 0, D: 1, E: x, F: y });
+    const vb = parseSvgViewBox(GetXmlAttribute(el, 'viewBox'));
+    if (!vb) return mat;
+    const rawW = parseNum(GetXmlAttribute(el, 'width'), vb.Width);
+    const rawH = parseNum(GetXmlAttribute(el, 'height'), vb.Height);
+    const w = rawW > 0 ? rawW : vb.Width;
+    const h = rawH > 0 ? rawH : vb.Height;
+    const par = (GetXmlAttribute(el, 'preserveAspectRatio') ?? '').trim().toLowerCase();
+    let sx: number, sy: number, tx: number, ty: number;
+    if (par === 'none') {
+        sx = w / vb.Width;
+        sy = h / vb.Height;
+        tx = 0;
+        ty = 0;
+    } else {
+        const s = Math.min(w / vb.Width, h / vb.Height);
+        sx = s;
+        sy = s;
+        tx = (w - vb.Width * s) / 2;
+        ty = (h - vb.Height * s) / 2;
+    }
+    mat = composeMat(mat, { A: sx, B: 0, C: 0, D: sy, E: tx - vb.X * sx, F: ty - vb.Y * sy });
+    return mat;
+}
+
+function reconstructElement(el: StrictXmlElement, parentMat: Readonly<SvgMatrix>, ctx: SvgCtx, isRootChild = false): void {
     AssertFormatNotAborted(ctx.Signal, 'svg');
     const tag = el.LocalName.toLowerCase();
     if (tag === 'defs' || tag === 'title' || tag === 'desc' || tag === 'marker') return;
+    if (isSvgDisplayNone(el)) {
+        ctx.Warnings.push({
+            Code: 'SVG_HIDDEN_ELEMENT_SKIPPED',
+            Message: `Hidden SVG element <${el.LocalName}> (display:none) was skipped during import.`,
+            PageID: ctx.PageID,
+            Location: el.Location,
+        });
+        return;
+    }
     if (!ALLOWED_GEOMETRY.has(tag)) {
         ctx.Warnings.push({ Code: 'SVG_UNSUPPORTED_ELEMENT_SKIPPED', Message: `Unsupported SVG element <${el.LocalName}> was skipped during reconstruction.`, Location: el.Location });
         return;
     }
     const mat = composeMat(parentMat, parseSvgTransform(GetXmlAttribute(el, 'transform')));
+    if (tag === 'svg') {
+        const nestedMat = computeNestedSvgMatrix(el, mat);
+        for (const child of el.Children) reconstructElement(child, nestedMat, ctx, false);
+        return;
+    }
     if (tag === 'g') {
         const nodeId = GetXmlAttribute(el, 'data-node-id')?.trim(), groupId = GetXmlAttribute(el, 'data-group-id')?.trim();
         const edgeId = GetXmlAttribute(el, 'data-edge-id')?.trim(), annId = GetXmlAttribute(el, 'data-annotation-id')?.trim();
@@ -167,7 +220,7 @@ function reconstructElement(el: StrictXmlElement, parentMat: Readonly<SvgMatrix>
         if (groupId) { reconstructGroup(el, AssertSafeFormatIdentifier(groupId, 'svg', el.Location, 'SVG_FORBIDDEN_IDENTIFIER'), mat, ctx); return; }
         if (edgeId) { reconstructEdgeGroup(el, AssertSafeFormatIdentifier(edgeId, 'svg', el.Location, 'SVG_FORBIDDEN_IDENTIFIER'), mat, ctx); return; }
         if (annId) { reconstructAnnotation(el, AssertSafeFormatIdentifier(annId, 'svg', el.Location, 'SVG_FORBIDDEN_IDENTIFIER'), mat, ctx); return; }
-        for (const child of el.Children) reconstructElement(child, mat, ctx);
+        for (const child of el.Children) reconstructElement(child, mat, ctx, false);
         return;
     }
     if (tag === 'text') {
@@ -212,7 +265,7 @@ function reconstructElement(el: StrictXmlElement, parentMat: Readonly<SvgMatrix>
             return;
         }
     }
-    if (tag === 'rect' && !GetXmlAttribute(el, 'stroke') && !GetXmlAttribute(el, 'id') && ctx.ViewBox) {
+    if (isRootChild && tag === 'rect' && !GetXmlAttribute(el, 'stroke') && !GetXmlAttribute(el, 'id') && ctx.ViewBox) {
         const x = parseNum(GetXmlAttribute(el, 'x'), 0), y = parseNum(GetXmlAttribute(el, 'y'), 0), w = parseNum(GetXmlAttribute(el, 'width'), 0), h = parseNum(GetXmlAttribute(el, 'height'), 0);
         if (Math.abs(x - ctx.ViewBox.X) <= 1 && Math.abs(y - ctx.ViewBox.Y) <= 1 && Math.abs(w - ctx.ViewBox.Width) <= 1 && Math.abs(h - ctx.ViewBox.Height) <= 1) return;
     }
@@ -233,19 +286,31 @@ function reconstructElement(el: StrictXmlElement, parentMat: Readonly<SvgMatrix>
         });
     }
     const accent = SanitizeImportedColor(getSvgPresentationProp(el, 'stroke')) ?? SanitizeImportedColor(getSvgPresentationProp(el, 'fill'));
+    const ariaLabel = GetXmlAttribute(el, 'aria-label');
+    const label = ariaLabel !== undefined ? ariaLabel.trim() : id;
+    if (ariaLabel === undefined) ctx.FallbackLabelNodeIds.Add(id);
     ctx.Nodes.push({
-        ID: id, PageID: ctx.PageID, LayerID: ctx.LayerID, ZIndex: ctx.NextZIndex++, Kind: finalKind, Label: GetXmlAttribute(el, 'aria-label')?.trim() || id,
+        ID: id, PageID: ctx.PageID, LayerID: ctx.LayerID, ZIndex: ctx.NextZIndex++, Kind: finalKind, Label: label,
         Position: { X: geom.Rect.X, Y: geom.Rect.Y }, Size: { Width: geom.Rect.Width, Height: geom.Rect.Height }, Ports: [], ...(accent ? { AccentColor: accent } : {}),
     });
 }
 
 function reconstructNodeGroup(el: StrictXmlElement, rawId: string, mat: Readonly<SvgMatrix>, ctx: SvgCtx): void {
     const labels: string[] = [];
+    let hasTextEl = false;
     const primitives: Array<{ Tag: string; El: StrictXmlElement; Geom: PrimitiveBoundsResult; Mat: SvgMatrix; ParsedPath?: ParsedSvgPath }> = [];
     for (const child of el.Children) {
+        if (isSvgDisplayNone(child)) {
+            ctx.Warnings.push({ Code: 'SVG_HIDDEN_ELEMENT_SKIPPED', Message: `Hidden SVG child <${child.LocalName}> (display:none) was skipped during import.`, PageID: ctx.PageID, Location: child.Location });
+            continue;
+        }
         const tag = child.LocalName.toLowerCase();
         const cm = composeMat(mat, parseSvgTransform(GetXmlAttribute(child, 'transform')));
-        if (tag === 'text') { const t = CollectXmlText(child).trim(); if (t) labels.push(t); continue; }
+        if (tag === 'text') {
+            hasTextEl = true;
+            labels.push(CollectXmlText(child).trim());
+            continue;
+        }
         const parsedPath = tag === 'path' ? parseSvgPathBounds(GetXmlAttribute(child, 'd') ?? '', cm, ctx.Limits.MaxPathCommands) ?? undefined : undefined;
         const geom = extractPrimitiveBounds(child, cm, ctx.Limits.MaxPathCommands, parsedPath);
         if (geom) primitives.push({ Tag: tag, El: child, Geom: geom, Mat: cm, ParsedPath: parsedPath });
@@ -306,19 +371,40 @@ function reconstructNodeGroup(el: StrictXmlElement, rawId: string, mat: Readonly
             Location: el.Location,
         });
     }
+    let nodeLabel: string;
+    if (hasTextEl) {
+        nodeLabel = labels[0] ?? '';
+    } else {
+        nodeLabel = rawId;
+        ctx.Warnings.push({
+            Code: 'SVG_MISSING_SHAPE_LABEL',
+            Message: `SVG node group '${id}' had no <text> element; fell back to '${rawId}'.`,
+            PageID: ctx.PageID,
+            ElementID: id,
+            Location: el.Location,
+        });
+    }
     ctx.Nodes.push({
-        ID: id, PageID: ctx.PageID, LayerID: ctx.LayerID, ZIndex: ctx.NextZIndex++, Kind: finalKind, Label: labels[0] || rawId,
+        ID: id, PageID: ctx.PageID, LayerID: ctx.LayerID, ZIndex: ctx.NextZIndex++, Kind: finalKind, Label: nodeLabel,
         ...(labels[1] ? { Subtitle: labels[1] } : {}), Position: { X: bounds.X, Y: bounds.Y }, Size: { Width: bounds.Width, Height: bounds.Height },
         Ports: [], ...(accent ? { AccentColor: accent } : {}),
     });
 }
 
 function reconstructGroup(el: StrictXmlElement, rawId: string, mat: Readonly<SvgMatrix>, ctx: SvgCtx): void {
-    let bounds: DiagramRect | null = null, label = rawId;
+    let bounds: DiagramRect | null = null, label = rawId, hasTextEl = false;
     let groupKind: 'group' | 'swimlane' = 'group';
     for (const child of el.Children) {
+        if (isSvgDisplayNone(child)) {
+            ctx.Warnings.push({ Code: 'SVG_HIDDEN_ELEMENT_SKIPPED', Message: `Hidden SVG child <${child.LocalName}> (display:none) was skipped during import.`, PageID: ctx.PageID, Location: child.Location });
+            continue;
+        }
         const cm = composeMat(mat, parseSvgTransform(GetXmlAttribute(child, 'transform')));
-        if (child.LocalName.toLowerCase() === 'text') { const t = CollectXmlText(child).trim(); if (t) label = t; continue; }
+        if (child.LocalName.toLowerCase() === 'text') {
+            hasTextEl = true;
+            label = CollectXmlText(child).trim();
+            continue;
+        }
         const geom = extractPrimitiveBounds(child, cm, ctx.Limits.MaxPathCommands);
         if (geom && (!bounds || geom.Rect.Width * geom.Rect.Height > bounds.Width * bounds.Height)) {
             bounds = geom.Rect;
@@ -329,7 +415,17 @@ function reconstructGroup(el: StrictXmlElement, rawId: string, mat: Readonly<Svg
     }
     if (!bounds) return;
     BumpImportedElements(ctx.Counter, ctx.Limits, 'svg', el.Location);
-    ctx.Groups.push({ ID: ctx.IdAlloc.Allocate(rawId, 'svg-group'), PageID: ctx.PageID, LayerID: ctx.LayerID, ZIndex: ctx.NextZIndex++, Kind: groupKind, Label: label, Position: { X: bounds.X, Y: bounds.Y }, Size: { Width: bounds.Width, Height: bounds.Height } });
+    const gid = ctx.IdAlloc.Allocate(rawId, 'svg-group');
+    if (!hasTextEl) {
+        ctx.Warnings.push({
+            Code: 'SVG_MISSING_SHAPE_LABEL',
+            Message: `SVG group '${gid}' had no <text> element; fell back to '${rawId}'.`,
+            PageID: ctx.PageID,
+            ElementID: gid,
+            Location: el.Location,
+        });
+    }
+    ctx.Groups.push({ ID: gid, PageID: ctx.PageID, LayerID: ctx.LayerID, ZIndex: ctx.NextZIndex++, Kind: groupKind, Label: label, Position: { X: bounds.X, Y: bounds.Y }, Size: { Width: bounds.Width, Height: bounds.Height } });
 }
 
 function reconstructEdgeGroup(el: StrictXmlElement, rawId: string, mat: Readonly<SvgMatrix>, ctx: SvgCtx): void {
@@ -417,12 +513,26 @@ function attachPendingTexts(ctx: SvgCtx): void {
                     });
                 }
             }
-            if (DiagramIdsEqual(best.Label, best.ID)) {
+            if (ctx.FallbackLabelNodeIds.Has(best.ID) || DiagramIdsEqual(best.Label, best.ID)) {
                 best.Label = item.Text;
+                ctx.FallbackLabelNodeIds.Delete(best.ID);
                 continue;
             }
         }
         ctx.Annotations.push({ ID: ctx.IdAlloc.Allocate(`svg-label-${ctx.Annotations.length + 1}`, 'svg-label'), PageID: ctx.PageID, LayerID: ctx.LayerID, ZIndex: item.ZIndex, Kind: 'label', Text: item.Text, Position: { X: RoundFormatPx(item.Point.X), Y: RoundFormatPx(item.Point.Y) }, Size: { Width: Math.max(60, item.Text.length * 8), Height: 24 } });
+    }
+}
+
+function emitUnresolvedSvgFallbackLabelWarnings(ctx: SvgCtx): void {
+    for (const node of ctx.Nodes) {
+        if (ctx.FallbackLabelNodeIds.Has(node.ID)) {
+            ctx.Warnings.push({
+                Code: 'SVG_MISSING_SHAPE_LABEL',
+                Message: `SVG shape '${node.ID}' had no label text; fell back to '${node.ID}'.`,
+                PageID: ctx.PageID,
+                ElementID: node.ID,
+            });
+        }
     }
 }
 

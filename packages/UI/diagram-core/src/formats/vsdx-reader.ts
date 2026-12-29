@@ -23,6 +23,7 @@ import {
     FormatIdAllocator,
     NormalizeImportedDocument,
     RoundFormatPx,
+    SanitizeExportFileStem,
     SanitizeFormatId,
     type DiagramAbortSignalLike,
     type DiagramFormatDiagnostic,
@@ -143,8 +144,8 @@ function extractDocumentTitle(docXml: StrictXmlElement, fileName?: string): stri
     const titleEl = props ? FindXmlChild(props, 'Title', DRAWING_XML_NAMESPACE) : undefined;
     const fromXml = titleEl ? CollectXmlText(titleEl).trim() : undefined;
     if (fromXml) return fromXml;
-    const stem = fileName?.replace(/^.*[/\\]/, '').replace(/\.[^.]+$/, '').trim();
-    return stem || 'Imported Drawing';
+    const baseName = fileName ? fileName.slice(Math.max(fileName.lastIndexOf('/'), fileName.lastIndexOf('\\')) + 1) : '';
+    return baseName ? SanitizeExportFileStem(baseName, 'Imported Drawing') : 'Imported Drawing';
 }
 
 function loadMasters(pkg: OpcPackageReader, docPart: string, limits: Readonly<DiagramFormatLimits>): Map<string, DrawingMasterDefinition> {
@@ -294,8 +295,9 @@ function processShape(
 
     if (isGroupShape) {
         const kind = classifiedKind === 'swimlane' ? 'swimlane' : 'group';
+        const groupLabel = resolveDrawingShapeLabel(shape, 'Group', elementId, state);
         state.Groups.push({
-            ID: elementId, PageID: state.PageID, LayerID: layerId, ZIndex: state.NextZIndex++, Kind: kind, Label: shape.Text || shape.Name || 'Group',
+            ID: elementId, PageID: state.PageID, LayerID: layerId, ZIndex: state.NextZIndex++, Kind: kind, Label: groupLabel,
             Position: { X: rect.X, Y: rect.Y }, Size: { Width: rect.Width, Height: rect.Height },
             ...(parentGroupId ? { ParentGroupID: parentGroupId } : {}), ...(accent ? { AccentColor: accent } : {}),
         });
@@ -308,14 +310,27 @@ function processShape(
         kind = 'process';
         state.Losses.push({ Code: 'VSDX_UNLINKED_PAGE_REFERENCE', Message: `Off-page shape '${elementId}' had no valid cross-page target and was imported as 'process'.`, PageID: state.PageID, ElementID: elementId });
     }
+    const nodeLabel = resolveDrawingShapeLabel(shape, 'Shape', elementId, state);
     const node: DiagramNode = {
         ID: elementId, PageID: state.PageID, LayerID: layerId, ZIndex: state.NextZIndex++, Kind: kind,
-        Label: shape.Text || shape.Name || 'Shape', Position: { X: rect.X, Y: rect.Y }, Size: { Width: rect.Width, Height: rect.Height },
+        Label: nodeLabel, Position: { X: rect.X, Y: rect.Y }, Size: { Width: rect.Width, Height: rect.Height },
         Ports: BuildPortsFromConnectionPoints(elementId, shape.ConnectionPoints, widthIn, heightIn, localTransform, state.PageHeightInches, rect),
         ...(parentGroupId ? { GroupID: parentGroupId } : {}), ...(accent ? { AccentColor: accent } : {}),
     };
     state.Nodes.push(node);
     if (shape.ID) state.NodeByShapeId.set(shape.ID, node);
+}
+
+function resolveDrawingShapeLabel(shape: ParsedDrawingShape, fallbackDefault: string, elementId: string, state: PageState): string {
+    if (shape.HasText) return shape.Text;
+    const fallback = shape.Name || fallbackDefault;
+    state.Warnings.push({
+        Code: 'VSDX_MISSING_SHAPE_LABEL',
+        Message: `Drawing shape '${elementId}' had no <Text> element; fell back to '${fallback}'.`,
+        PageID: state.PageID,
+        ElementID: elementId,
+    });
+    return fallback;
 }
 
 function buildConnectors(connects: readonly ConnectRecord[], state: PageState): void {

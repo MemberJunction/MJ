@@ -756,4 +756,32 @@ describe('PR1-S12: Compressed and plain mxGraph (.drawio) codec', () => {
         expect((dupErr as { Code?: string }).Code).toBe('DRAWIO_DUPLICATE_CELL_ID');
         expect((dupErr as { Format?: string }).Format).toBe('drawio');
     });
+
+    it('Cycle 7 F-2 & F-8: handles 160k-dot cell IDs in linear time and honors DefaultRouting on export', () => {
+        // F-2 exact repro: mxCell id of 'a' + 160,000 '.' + 'b' imports in linear time
+        const longDotId = `a${'.'.repeat(160_000)}b`;
+        const t0 = performance.now();
+        const dotRes = ImportDrawioDiagram(`<mxGraphModel><root><mxCell id="0"/><mxCell id="1" parent="0"/><mxCell id="${longDotId}" value="Fast" vertex="1" parent="1"><mxGeometry x="10" y="10" width="100" height="50" as="geometry"/></mxCell></root></mxGraphModel>`);
+        expect(performance.now() - t0).toBeLessThan(500);
+        expect(dotRes.Document.Nodes).toHaveLength(1);
+        expect(dotRes.Document.Nodes[0]?.Label).toBe('Fast');
+
+        // F-8 exact repro: DefaultRouting 'straight' applies to edges with unset Routing under Strict:true
+        const straightDoc: DiagramDocument = {
+            SchemaVersion: DIAGRAM_SCHEMA_VERSION,
+            ID: 'icf-drawio-default-straight',
+            DefaultRouting: 'straight',
+            Pages: [{ ID: 'p1', Name: 'P1', Order: 0 }],
+            Layers: [{ ID: 'l1', PageID: 'p1', Name: 'L1', Order: 0, Visible: true, Locked: false }],
+            Groups: [],
+            Nodes: [
+                { ID: 'n1', PageID: 'p1', LayerID: 'l1', Kind: 'process', Label: 'A', Position: { X: 20, Y: 20 }, Size: { Width: 120, Height: 60 }, Ports: [] },
+                { ID: 'n2', PageID: 'p1', LayerID: 'l1', Kind: 'process', Label: 'B', Position: { X: 260, Y: 20 }, Size: { Width: 120, Height: 60 }, Ports: [] },
+            ],
+            Edges: [{ ID: 'e1', PageID: 'p1', LayerID: 'l1', SourceNodeID: 'n1', TargetNodeID: 'n2' }],
+        };
+        const out = ExportDrawioDiagram(straightDoc, { Format: 'drawio', Strict: true });
+        const re = ImportDrawioDiagram(out.Bytes);
+        expect(re.Document.Edges[0]?.Routing).toBe('straight');
+    });
 });

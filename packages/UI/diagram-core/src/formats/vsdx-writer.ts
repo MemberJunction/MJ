@@ -2,15 +2,16 @@
  * OPC `.vsdx` drawing package writer (§3.2, PR1-S11).
  */
 import { DiagramIdMap, DiagramIdsEqual } from '../ids.js';
-import { CompareDiagramOrder, NormalizeDiagramDocument } from '../model-validation.js';
+import { DiagramPaintComparator, NormalizeDiagramDocument } from '../model-validation.js';
 import type {
-    DiagramAnnotation, DiagramCardinality, DiagramDocument, DiagramEdge, DiagramEdgeLineStyle, DiagramGroup,
-    DiagramLayer, DiagramMarkerKind, DiagramNode, DiagramPage, DiagramPort, DiagramShapeKind,
+    DiagramAnnotation, DiagramCardinality, DiagramDocument, DiagramEdge, DiagramEdgeLineStyle, DiagramEdgeRouting,
+    DiagramGroup, DiagramLayer, DiagramMarkerKind, DiagramNode, DiagramPage, DiagramPort, DiagramShapeKind,
 } from '../types.js';
 import {
-    CollectUnemittedAnnotationFieldLosses, CollectUnemittedEdgeFieldLosses, CollectUnemittedGroupFieldLosses,
-    CollectUnemittedNodeFieldLosses, EnforceStrictExport, EscapeFormatXml, EscapeFormatXmlAttribute,
-    FailFormat, ResolveConcreteColorOrFallback, ResolveConcreteExportTheme, SanitizeExportFileStem,
+    CollectUnemittedAnnotationFieldLosses, CollectUnemittedDocumentAndPageFieldLosses,
+    CollectUnemittedEdgeFieldLosses, CollectUnemittedGroupFieldLosses, CollectUnemittedNodeFieldLosses,
+    EnforceStrictExport, EscapeFormatXml, EscapeFormatXmlAttribute, FailFormat, ResolveConcreteColorOrFallback,
+    ResolveConcreteExportTheme, SanitizeExportFileStem,
     type DiagramExportOptions, type DiagramExportResult, type DiagramFormatDiagnostic,
 } from './contract.js';
 import { DEFAULT_DIAGRAM_FORMAT_LIMITS, ResolveDiagramFormatLimits } from './limits.js';
@@ -63,6 +64,7 @@ export function ExportVsdxDiagram(doc: DiagramDocument, options: DiagramExportOp
     const theme = ResolveConcreteExportTheme(normalized.Theme?.Tokens, options.Theme);
     const losses: DiagramFormatDiagnostic[] = [];
     if (normalized.SemanticModel) losses.push({ Code: 'VSDX_SEMANTIC_MODEL_FLATTENED', Message: `Semantic model '${normalized.SemanticModel.Kind}' was exported as standard drawing geometry.` });
+    CollectUnemittedDocumentAndPageFieldLosses(normalized, normalized.Pages ?? [], 'VSDX', losses, { SupportsPageSize: true });
 
     const pkg = new OpcPackageBuilder();
     const docPart = 'visio/document.xml';
@@ -90,7 +92,7 @@ export function ExportVsdxDiagram(doc: DiagramDocument, options: DiagramExportOp
         const pageRelId = pkg.AddRelationship(pagesPart, DRAWING_REL_TYPES.Page, pagePart);
         for (const m of masters.values()) pkg.AddRelationship(pagePart, DRAWING_REL_TYPES.Master, m.PartPath);
 
-        pkg.AddXmlPart(pagePart, renderPageXml(page, pageLayers, pageNodes, pageGroups, pageEdges, pageNotes, HeightIn, masters, theme, losses), DRAWING_CONTENT_TYPES.Page);
+        pkg.AddXmlPart(pagePart, renderPageXml(page, pageLayers, pageNodes, pageGroups, pageEdges, pageNotes, normalized.DefaultRouting, HeightIn, masters, theme, losses), DRAWING_CONTENT_TYPES.Page);
         const layerRows = pageLayers.map((l, i) => `<Row IX="${i}"><Cell N="Name" V="${EscapeFormatXmlAttribute(l.Name)}"/><Cell N="Visible" V="${l.Visible ? '1' : '0'}"/><Cell N="Lock" V="${l.Locked ? '1' : '0'}"/></Row>`).join('');
         pageEntriesXml.push(`<Page ID="${idx + 1}" Name="${EscapeFormatXmlAttribute(page.Name)}" NameU="${EscapeFormatXmlAttribute(page.Name)}"><PageSheet><Cell N="PageWidth" V="${WidthIn}"/><Cell N="PageHeight" V="${HeightIn}"/>${layerRows ? `<Section N="Layer">${layerRows}</Section>` : ''}</PageSheet><Rel r:id="${pageRelId}"/></Page>`);
     }
@@ -148,24 +150,13 @@ function computePageDimensionsInches(page: DiagramPage, nodes: readonly DiagramN
 
 function renderPageXml(
     page: DiagramPage, layers: readonly DiagramLayer[], nodes: readonly DiagramNode[], groups: readonly DiagramGroup[],
-    edges: readonly DiagramEdge[], notes: readonly DiagramAnnotation[], pageHIn: number,
-    masters: ReadonlyMap<DiagramShapeKind | 'connector', MasterEntry>,
+    edges: readonly DiagramEdge[], notes: readonly DiagramAnnotation[], defaultRouting: DiagramEdgeRouting | undefined,
+    pageHIn: number, masters: ReadonlyMap<DiagramShapeKind | 'connector', MasterEntry>,
     theme: ReturnType<typeof ResolveConcreteExportTheme>, losses: DiagramFormatDiagnostic[],
 ): string {
     const layerIx = new DiagramIdMap<string>();
-    const layerOrder = new DiagramIdMap<number>();
-    layers.forEach((l, i) => {
-        layerIx.Set(l.ID, String(i));
-        layerOrder.Set(l.ID, i);
-    });
-    const compareVsdxOrder = (
-        a: { Item: { ID: string; LayerID?: string; ZIndex?: number }; TieRank: number },
-        b: { Item: { ID: string; LayerID?: string; ZIndex?: number }; TieRank: number },
-    ): number =>
-        (layerOrder.Get(a.Item.LayerID) ?? 0) - (layerOrder.Get(b.Item.LayerID) ?? 0) ||
-        (a.Item.ZIndex ?? 0) - (b.Item.ZIndex ?? 0) ||
-        a.TieRank - b.TieRank ||
-        CompareDiagramOrder(a.Item, b.Item);
+    layers.forEach((l, i) => { layerIx.Set(l.ID, String(i)); });
+    const paintCompare = DiagramPaintComparator([...layers]);
     let nextSheetId = 1;
     const alloc = (): string => String(nextSheetId++);
     const refs = new DiagramIdMap<WrittenRef>();
@@ -207,7 +198,7 @@ function renderPageXml(
         return `<Shape ID="${sheetId}" Name="${EscapeFormatXmlAttribute(`${master.Name}.${sheetId}`)}" NameU="${EscapeFormatXmlAttribute(master.Name)}" Type="Shape" Master="${master.MasterId}"><Cell N="PinX" V="${pinX}"/><Cell N="PinY" V="${pinY}"/><Cell N="Width" V="${wIn}"/><Cell N="Height" V="${hIn}"/><Cell N="LocPinX" V="${locX}"/><Cell N="LocPinY" V="${locY}"/><Cell N="LayerMember" V="${layerIx.Get(n.LayerID) ?? '0'}"/><Cell N="FillForegnd" V="${EscapeFormatXmlAttribute(theme.Surface)}"/><Cell N="LineColor" V="${EscapeFormatXmlAttribute(ResolveConcreteColorOrFallback(n.AccentColor, theme.Accent))}"/>${geomSec}${connSec}<Text>${EscapeFormatXml(n.Label)}</Text></Shape>`;
     };
 
-    const writeGroup = (g: DiagramGroup, originXIn: number, originBottomYIn: number, inGroup: boolean): string => {
+    const writeGroup = (g: DiagramGroup, originXIn: number, originBottomYIn: number, inGroup: boolean): { Xml: string; EmittedIds: string[] } => {
         const sheetId = alloc(), master = masters.get(g.Kind) ?? masters.values().next().value!;
         CollectUnemittedGroupFieldLosses(g, page.ID, 'VSDX', losses);
         const wIn = roundIn(g.Size.Width / DRAWING_PX_PER_INCH), hIn = roundIn(g.Size.Height / DRAWING_PX_PER_INCH);
@@ -216,18 +207,34 @@ function renderPageXml(
         const pinX = inGroup ? roundIn(leftIn - originXIn + locX) : roundIn(leftIn + locX);
         const pinY = inGroup ? roundIn(bottomIn - originBottomYIn + locY) : roundIn(bottomIn + locY);
         const geomSec = renderAbsoluteShapeGeometryXml(g.Kind, wIn, hIn);
-        const kidEntries: Array<{ Item: { ID: string; LayerID?: string; ZIndex?: number }; TieRank: number; Xml: string }> = [
-            ...(groupKids.Get(g.ID) ?? []).map((sg) => ({ Item: sg, TieRank: 0, Xml: writeGroup(sg, leftIn, bottomIn, true) })),
-            ...(groupNodes.Get(g.ID) ?? []).map((m) => ({ Item: m, TieRank: 1, Xml: writeNode(m, leftIn, bottomIn, hIn, true) })),
+        const kidEntries: Array<{ item: { ID: string; LayerID?: string; ZIndex?: number }; rank: number; Xml: string; EmittedIds: string[] }> = [
+            ...(groupKids.Get(g.ID) ?? []).map((sg) => {
+                const res = writeGroup(sg, leftIn, bottomIn, true);
+                return { item: sg, rank: 0, Xml: res.Xml, EmittedIds: res.EmittedIds };
+            }),
+            ...(groupNodes.Get(g.ID) ?? []).map((m) => ({
+                item: m, rank: 2, Xml: writeNode(m, leftIn, bottomIn, hIn, true), EmittedIds: [m.ID],
+            })),
         ];
-        kidEntries.sort(compareVsdxOrder);
-        const kids = kidEntries.map((k) => k.Xml);
-        return `<Shape ID="${sheetId}" Name="${EscapeFormatXmlAttribute(`${master.Name}.${sheetId}`)}" NameU="${EscapeFormatXmlAttribute(master.Name)}" Type="Group" Master="${master.MasterId}"><Cell N="PinX" V="${pinX}"/><Cell N="PinY" V="${pinY}"/><Cell N="Width" V="${wIn}"/><Cell N="Height" V="${hIn}"/><Cell N="LocPinX" V="${locX}"/><Cell N="LocPinY" V="${locY}"/><Cell N="LayerMember" V="${layerIx.Get(g.LayerID) ?? '0'}"/><Cell N="LineColor" V="${EscapeFormatXmlAttribute(ResolveConcreteColorOrFallback(g.AccentColor, theme.Accent))}"/>${geomSec}<Text>${EscapeFormatXml(g.Label)}</Text>${kids.length ? `<Shapes>${kids.join('')}</Shapes>` : ''}</Shape>`;
+        kidEntries.sort(paintCompare);
+        const emittedIds = [g.ID];
+        const kids: string[] = [];
+        for (const k of kidEntries) {
+            kids.push(k.Xml);
+            for (const cid of k.EmittedIds) emittedIds.push(cid);
+        }
+        return {
+            Xml: `<Shape ID="${sheetId}" Name="${EscapeFormatXmlAttribute(`${master.Name}.${sheetId}`)}" NameU="${EscapeFormatXmlAttribute(master.Name)}" Type="Group" Master="${master.MasterId}"><Cell N="PinX" V="${pinX}"/><Cell N="PinY" V="${pinY}"/><Cell N="Width" V="${wIn}"/><Cell N="Height" V="${hIn}"/><Cell N="LocPinX" V="${locX}"/><Cell N="LocPinY" V="${locY}"/><Cell N="LayerMember" V="${layerIx.Get(g.LayerID) ?? '0'}"/><Cell N="LineColor" V="${EscapeFormatXmlAttribute(ResolveConcreteColorOrFallback(g.AccentColor, theme.Accent))}"/>${geomSec}<Text>${EscapeFormatXml(g.Label)}</Text>${kids.length ? `<Shapes>${kids.join('')}</Shapes>` : ''}</Shape>`,
+            EmittedIds: emittedIds,
+        };
     };
 
-    const topShapeEntries: Array<{ Item: { ID: string; LayerID?: string; ZIndex?: number }; TieRank: number; Xml: string }> = [
-        ...rootGroups.map((g) => ({ Item: g, TieRank: 0, Xml: writeGroup(g, 0, 0, false) })),
-        ...rootNodes.map((n) => ({ Item: n, TieRank: 1, Xml: writeNode(n, 0, 0, pageHIn, false) })),
+    const topShapeEntries: Array<{ item: { ID: string; LayerID?: string; ZIndex?: number }; rank: number; Xml: string; EmittedIds: string[] }> = [
+        ...rootGroups.map((g) => {
+            const res = writeGroup(g, 0, 0, false);
+            return { item: g, rank: 0, Xml: res.Xml, EmittedIds: res.EmittedIds };
+        }),
+        ...rootNodes.map((n) => ({ item: n, rank: 2, Xml: writeNode(n, 0, 0, pageHIn, false), EmittedIds: [n.ID] })),
         ...notes.map((a) => {
             losses.push({
                 Code: 'VSDX_ANNOTATION_CONVERTED_TO_SHAPE',
@@ -239,9 +246,10 @@ function renderPageXml(
             if (a.Anchor) losses.push({ Code: 'VSDX_ANNOTATION_ANCHOR_FLATTENED', Message: `Annotation anchor on '${a.ID}' cannot be represented in .vsdx export.`, PageID: page.ID, ElementID: a.ID });
             CollectUnemittedAnnotationFieldLosses(a, page.ID, 'VSDX', losses);
             return {
-                Item: a,
-                TieRank: 2,
+                item: a,
+                rank: 3,
                 Xml: writeNode({ ID: a.ID, PageID: a.PageID, LayerID: a.LayerID, Kind: a.Kind === 'label' ? 'note' : a.Kind, Label: a.Text, Position: a.Position, Size: a.Size, Ports: [] }, 0, 0, pageHIn, false, false),
+                EmittedIds: [a.ID],
             };
         }),
     ];
@@ -255,9 +263,10 @@ function renderPageXml(
         const sRef = refs.Get(e.SourceNodeID), tRef = refs.Get(e.TargetNodeID), sNode = nodeById.Get(e.SourceNodeID), tNode = nodeById.Get(e.TargetNodeID);
         if (!sRef || !tRef || !sNode || !tNode) continue;
         CollectUnemittedEdgeFieldLosses(e, page.ID, 'VSDX', losses);
+        const effectiveRouting = e.Routing ?? defaultRouting;
         const sCell = e.SourcePortID ? sRef.PortCellByPortId.get(e.SourcePortID) : undefined;
         const tCell = e.TargetPortID ? tRef.PortCellByPortId.get(e.TargetPortID) : undefined;
-        recordVsdxEdgeAttachmentLosses(e, sCell, tCell, page.ID, losses);
+        recordVsdxEdgeAttachmentLosses(e, effectiveRouting, sCell, tCell, page.ID, losses);
         const beginArrow = resolveVsdxEndpointArrow(e.StartMarker, e.SourceCardinality, 'none', 'Source', e.ID, page.ID, losses);
         const endArrow = resolveVsdxEndpointArrow(e.EndMarker, e.TargetCardinality, 'arrow', 'Target', e.ID, page.ID, losses);
         const sheetId = alloc();
@@ -268,17 +277,57 @@ function renderPageXml(
         const cPinX = roundIn(bx + cLocX), cPinY = roundIn(by + cLocY);
         const geomXml = renderConnectorGeometryXml(e, bx, by, ex, ey, pageHIn);
         const lineWeightXml = e.StrokeWidth !== undefined ? `<Cell N="LineWeight" V="${roundIn(e.StrokeWidth / DRAWING_PX_PER_INCH)}"/>` : '';
-        const routeStyleXml = e.Routing === 'straight' ? '<Cell N="ShapeRouteStyle" V="16"/>' : '';
+        const routeStyleXml = effectiveRouting === 'straight' ? '<Cell N="ShapeRouteStyle" V="16"/>' : '';
         topShapeEntries.push({
-            Item: e,
-            TieRank: 3,
+            item: e,
+            rank: 1,
             Xml: `<Shape ID="${sheetId}" Name="Dynamic Connector.${sheetId}" NameU="Dynamic Connector" Type="Shape"${connMaster ? ` Master="${connMaster.MasterId}"` : ''}><Cell N="ObjType" V="2"/><Cell N="PinX" V="${cPinX}"/><Cell N="PinY" V="${cPinY}"/><Cell N="Width" V="${cWidth}"/><Cell N="Height" V="${cHeight}"/><Cell N="LocPinX" V="${cLocX}"/><Cell N="LocPinY" V="${cLocY}"/><Cell N="BeginX" V="${bx}"/><Cell N="BeginY" V="${by}"/><Cell N="EndX" V="${ex}"/><Cell N="EndY" V="${ey}"/><Cell N="LayerMember" V="${layerIx.Get(e.LayerID) ?? '0'}"/><Cell N="LinePattern" V="${toDrawingLinePattern(e.LineStyle)}"/>${lineWeightXml}${routeStyleXml}<Cell N="LineColor" V="${EscapeFormatXmlAttribute(ResolveConcreteColorOrFallback(e.Color, theme.EdgeStroke))}"/><Cell N="BeginArrow" V="${beginArrow}"/><Cell N="EndArrow" V="${endArrow}"/>${geomXml}${e.Label ? `<Text>${EscapeFormatXml(e.Label)}</Text>` : ''}</Shape>`,
+            EmittedIds: [e.ID],
         });
         connectsXml.push(`<Connect FromSheet="${sheetId}" FromCell="BeginX" ToSheet="${sRef.SheetId}" ToCell="${sCell ? `Connections.X${sCell}` : 'PinX'}"/><Connect FromSheet="${sheetId}" FromCell="EndX" ToSheet="${tRef.SheetId}" ToCell="${tCell ? `Connections.X${tCell}` : 'PinX'}"/>`);
     }
-    topShapeEntries.sort(compareVsdxOrder);
-    const shapesXml = topShapeEntries.map((entry) => entry.Xml);
+    topShapeEntries.sort(paintCompare);
+    const emittedOrder: string[] = [];
+    const shapesXml: string[] = [];
+    for (const entry of topShapeEntries) {
+        shapesXml.push(entry.Xml);
+        for (const eid of entry.EmittedIds) emittedOrder.push(eid);
+    }
+    detectVsdxStackingOrderLoss(page.ID, layers, groups, edges, nodes, notes, emittedOrder, losses);
     return `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>\n<PageContents xmlns="${DRAWING_XML_NAMESPACE}"><Shapes>${shapesXml.join('')}</Shapes>${connectsXml.length ? `<Connects>${connectsXml.join('')}</Connects>` : ''}</PageContents>`;
+}
+
+/** Reports stacking loss whenever .vsdx XML group nesting reorders elements relative to canonical paint order. */
+function detectVsdxStackingOrderLoss(
+    pageId: string,
+    layers: readonly DiagramLayer[],
+    groups: readonly DiagramGroup[],
+    edges: readonly DiagramEdge[],
+    nodes: readonly DiagramNode[],
+    notes: readonly DiagramAnnotation[],
+    emittedOrder: readonly string[],
+    losses: DiagramFormatDiagnostic[],
+): void {
+    const emittedSet = new DiagramIdMap<number>();
+    emittedOrder.forEach((id, idx) => emittedSet.Set(id, idx));
+    const expected: Array<{ item: { ID: string; LayerID?: string; ZIndex?: number }; rank: number }> = [
+        ...groups.filter((g) => emittedSet.Has(g.ID)).map((g) => ({ item: g, rank: 0 })),
+        ...edges.filter((e) => emittedSet.Has(e.ID)).map((e) => ({ item: e, rank: 1 })),
+        ...nodes.filter((n) => emittedSet.Has(n.ID)).map((n) => ({ item: n, rank: 2 })),
+        ...notes.filter((a) => emittedSet.Has(a.ID)).map((a) => ({ item: a, rank: 3 })),
+    ];
+    expected.sort(DiagramPaintComparator([...layers]));
+    for (let i = 0; i < expected.length && i < emittedOrder.length; i++) {
+        if (!DiagramIdsEqual(expected[i]!.item.ID, emittedOrder[i]!)) {
+            losses.push({
+                Code: 'VSDX_STACKING_ORDER_LOST',
+                Message: `Paint order of element '${expected[i]!.item.ID}' (displaced by '${emittedOrder[i]!}') cannot be preserved under .vsdx XML group nesting.`,
+                PageID: pageId,
+                ElementID: expected[i]!.item.ID,
+            });
+            return;
+        }
+    }
 }
 
 function renderRelativeGeometryXml(kind: DiagramShapeKind): string {
@@ -337,12 +386,13 @@ const VSDX_MARKER_TO_ARROW: Record<DiagramMarkerKind, string> = {
 
 function recordVsdxEdgeAttachmentLosses(
     edge: DiagramEdge,
+    effectiveRouting: DiagramEdgeRouting | undefined,
     sourcePortCell: string | undefined,
     targetPortCell: string | undefined,
     pageId: string,
     losses: DiagramFormatDiagnostic[],
 ): void {
-    if (edge.Routing === 'curved') {
+    if (effectiveRouting === 'curved') {
         losses.push({
             Code: 'VSDX_EDGE_ROUTING_LOST',
             Message: `Curved routing on edge '${edge.ID}' was flattened to polyline geometry in .vsdx export.`,

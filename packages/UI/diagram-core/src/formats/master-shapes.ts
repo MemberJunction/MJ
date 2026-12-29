@@ -52,6 +52,7 @@ export interface ParsedDrawingShape {
     UnresolvedGeometryCount?: number;
     HasApproximatedGeometry: boolean;
     HasUnsupportedEffect: boolean;
+    HasText?: boolean;
     Text: string;
     Children: ParsedDrawingShape[];
 }
@@ -179,6 +180,7 @@ export function ParseDrawingShapeElement(
         ...(deletedConnectionSection ? { DeletedConnectionSection: true } : {}),
         ...(deletedGeometrySections.length > 0 ? { DeletedGeometrySections: deletedGeometrySections } : {}),
         HasApproximatedGeometry: hasApproximatedGeometry, HasUnsupportedEffect: hasUnsupportedEffect,
+        ...(textEl ? { HasText: true } : {}),
         Text: textEl ? CollectXmlText(textEl).replace(/\r\n?/g, '\n').trim() : '', Children: children,
     };
 }
@@ -236,7 +238,7 @@ function mergeShapeLayers(
     const connByIx = new Map<string, DrawingConnectionPoint>();
     const geomBySection = new Map<string, Map<string, DrawingGeometryRow>>();
     let totalGeomCount = 0;
-    let mergedText = '', hasEffect = false;
+    let mergedText = '', hasText = false, hasEffect = false;
 
     for (const layer of layers) {
         for (const [k, v] of layer.Cells.entries()) {
@@ -308,7 +310,13 @@ function mergeShapeLayers(
                 ...(row.Y !== undefined ? { Y: row.Y } : prev?.Y !== undefined ? { Y: prev.Y } : {}),
             });
         }
-        if (layer.Text) mergedText = layer.Text;
+        if (layer.HasText) {
+            mergedText = layer.Text;
+            hasText = true;
+        } else if (layer.Text) {
+            mergedText = layer.Text;
+            hasText = true;
+        }
         hasEffect ||= layer.HasUnsupportedEffect;
     }
 
@@ -351,6 +359,7 @@ function mergeShapeLayers(
         ...(unresolvedGeomCount > 0 ? { UnresolvedGeometryCount: unresolvedGeomCount } : {}),
         HasApproximatedGeometry: hasApprox,
         HasUnsupportedEffect: hasEffect,
+        ...(hasText ? { HasText: true } : {}),
         Text: mergedText,
     };
 }
