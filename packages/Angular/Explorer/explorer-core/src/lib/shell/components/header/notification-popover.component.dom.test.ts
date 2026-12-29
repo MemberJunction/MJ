@@ -4,7 +4,8 @@ import { describe, it, expect, afterEach, vi } from 'vitest';
 import { EntityInfo } from '@memberjunction/core';
 import { MJUserNotificationEntity, UserInfoEngine } from '@memberjunction/core-entities';
 import { ApplicationManager } from '@memberjunction/ng-base-application';
-import { MJNotificationService } from '@memberjunction/ng-notifications';
+import { MJNotificationService, OSNotificationService } from '@memberjunction/ng-notifications';
+import type { OSNotificationPermission } from '@memberjunction/interactive-component-types';
 import { NavigationService, SharedService } from '@memberjunction/ng-shared';
 import { ExpectNoAxeViolations } from '@memberjunction/ng-test-utils';
 import { NotificationPopoverComponent } from './notification-popover.component';
@@ -446,5 +447,60 @@ describe('NotificationPopoverComponent (DOM)', () => {
       expect(mainButtons(fixture)).toHaveLength(1);
       expect(document.activeElement).toBe(footerLink);
     });
+  });
+
+  it('renders the OS notification permission banner inside the Bell popover when permission is default and passes axe', async () => {
+    const notifications$ = new BehaviorSubject<MJUserNotificationEntity[]>([]);
+    vi.spyOn(MJNotificationService, 'Notifications$', 'get').mockReturnValue(notifications$);
+    vi.spyOn(UserInfoEngine.Instance, 'NotificationTypes', 'get').mockReturnValue([]);
+
+    const permission$ = new BehaviorSubject<OSNotificationPermission>('default');
+    const dismissed$ = new BehaviorSubject<boolean>(false);
+    const enabled$ = new BehaviorSubject<boolean>(true);
+    const requestPermission = vi.fn(async () => {
+      permission$.next('granted');
+      return 'granted' as OSNotificationPermission;
+    });
+
+    TestBed.configureTestingModule({
+      imports: [NotificationPopoverComponent],
+      providers: [
+        { provide: SharedService, useValue: { ResourceTypeByID: vi.fn(), CreateSimpleNotification: vi.fn() } },
+        { provide: NavigationService, useValue: { OpenNavItemByName: vi.fn() } },
+        { provide: ApplicationManager, useValue: { GetAppByName: () => null } },
+        {
+          provide: OSNotificationService,
+          useValue: {
+            HostKind: 'browser',
+            PermissionState$: permission$,
+            BannerDismissed$: dismissed$,
+            EnabledPreference$: enabled$,
+            RefreshPermissionState: vi.fn(async () => permission$.value),
+            RequestPermission: requestPermission,
+            DismissBanner: vi.fn(() => dismissed$.next(true)),
+            SetEnabledPreference: vi.fn((val: boolean) => enabled$.next(val)),
+            Dispatch: vi.fn().mockResolvedValue({ Delivered: true }),
+          },
+        },
+      ],
+    });
+
+    const fixture = TestBed.createComponent(NotificationPopoverComponent);
+    fixture.componentRef.setInput('IsOpen', true);
+    fixture.detectChanges();
+
+    expect(requestPermission).not.toHaveBeenCalled();
+    const banner = fixture.nativeElement.querySelector('.os-notif-banner') as HTMLElement | null;
+    expect(banner).not.toBeNull();
+    expect(banner?.textContent).toContain('Enable desktop notifications');
+    await ExpectNoAxeViolations(fixture);
+
+    // Clicking Enable triggers RequestPermission and hides the banner once granted
+    const enableBtn = banner!.querySelector('.os-notif-btn--primary') as HTMLButtonElement;
+    enableBtn.click();
+    await fixture.whenStable();
+    fixture.detectChanges();
+    expect(requestPermission).toHaveBeenCalledTimes(1);
+    expect(fixture.nativeElement.querySelector('.os-notif-banner')).toBeNull();
   });
 });

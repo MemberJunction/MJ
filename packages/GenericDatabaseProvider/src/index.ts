@@ -4,6 +4,7 @@ export {
     ExecuteSQLBatchOptions,
     SummarizeSqlParameters,
     FormatSqlParameterTypesForError,
+    FormatInvalidSQLClauseError,
     FormatRLSLoginExemptionError,
     AssertRLSEnforcementStartupHealth,
 } from './GenericDatabaseProvider.js';
@@ -19,6 +20,7 @@ export type {
 } from './GenericDatabaseProvider.js';
 export { NodeAsyncServerOperationScopeTracker } from './NodeAsyncServerOperationScopeTracker.js';
 export { NodeAsyncRLSIdentityTracker } from './NodeAsyncRLSIdentityTracker.js';
+export { NodeAsyncAgentExecutionContextTracker } from './NodeAsyncAgentExecutionContextTracker.js';
 export { RunWithServerRequestCache, GetServerRequestCache } from './requestCacheScope.js';
 export {
     PrepareSameBatchRLSStampForProvider,
@@ -111,6 +113,7 @@ export {
     ProjectedParamCount, projectedParamCount,
     UseJsonArgShape, useJsonArgShape,
 } from './crudSprocFieldRules.js';
+export { ResolveRLSEnforcementRolloutConfig } from './rlsRolloutConfig.js';
 export { ResolveDbPlatformFromEnv, resolveDbPlatformFromEnv } from './dbPlatformEnv.js';
 export { UserCache } from './UserCache.js';
 export type { FindUserOptions } from './UserCache.js';

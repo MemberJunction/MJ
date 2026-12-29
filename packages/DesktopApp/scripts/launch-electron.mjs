@@ -2,7 +2,7 @@
 /**
  * Cross-platform launcher for `@memberjunction/desktop-app`.
  *
- * Ensures `dist/main/electron-main.js` and `dist/preload/electron-preload.js` are built,
+ * Ensures `dist/main/electron-main.js` and `dist/preload/electron-preload.cjs` are built,
  * locates a local Electron binary or falls back to `npx --yes electron@35`, and forwards
  * `--url`, `--preview`, and `--capture-screenshot` arguments across macOS, Linux, and Windows.
  */
@@ -92,7 +92,7 @@ export function ResolveElectronCommand(options = {}) {
  */
 export function EnsureDesktopDistBuilt(pkgRoot = DEFAULT_PKG_ROOT) {
     const mainDist = join(pkgRoot, 'dist', 'main', 'electron-main.js');
-    const preloadDist = join(pkgRoot, 'dist', 'preload', 'electron-preload.js');
+    const preloadDist = join(pkgRoot, 'dist', 'preload', 'electron-preload.cjs');
     if (existsSync(mainDist) && existsSync(preloadDist)) {
         return;
     }

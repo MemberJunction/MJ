@@ -7,12 +7,13 @@ import {
     ViewEncapsulation,
     inject
 } from '@angular/core';
+import { CompositeKey } from '@memberjunction/core';
 import {
     MJCommentEntity,
     MJFieldSuggestionEntity,
     ResolvedEvidenceSummary
 } from '@memberjunction/core-entities';
-import { NormalizeUUID, RegisterClass } from '@memberjunction/global';
+import { NormalizeUUID, RegisterClass, UUIDsEqual } from '@memberjunction/global';
 import { EntitySubtypeUIDriverBase } from '../subtype-ui-driver/entity-subtype-ui-driver';
 import type { CommentCardDriverContext } from './comment-card-driver-host.component';
 import type {
@@ -254,10 +255,41 @@ export class FieldSuggestionCardComponent
         if (!this.IsAppliedOutcome || !this.Suggestion?.ID) {
             return false;
         }
-        if (this.CardContext) {
-            return this.CardContext.CanUserUpdateTargetField;
+        if (this.CardContext && !this.CardContext.CanUserUpdateTargetField) {
+            return false;
+        }
+        if (this.IsUndoBlockedByNonNullablePreviousValue) {
+            return false;
         }
         return true;
+    }
+
+    public get IsUndoBlockedByNonNullablePreviousValue(): boolean {
+        const suggestion = this.Suggestion;
+        if (!suggestion || suggestion.PreviousValue !== null) {
+            return false;
+        }
+        const fieldName = (suggestion.AnchorKey ?? '').trim();
+        if (!fieldName || !this.TargetRecord?.EntityInfo) {
+            return false;
+        }
+        const fieldInfo = this.TargetRecord.EntityInfo.Fields.find(
+            (f) => f.Name.toLowerCase() === fieldName.toLowerCase()
+        );
+        return Boolean(fieldInfo && fieldInfo.AllowsNull === false);
+    }
+
+    public get UndoDisabledReason(): string | null {
+        if (!this.IsAppliedOutcome) {
+            return null;
+        }
+        if (this.CardContext && !this.CardContext.CanUserUpdateTargetField) {
+            return 'You need update permission on this field to undo this change';
+        }
+        if (this.IsUndoBlockedByNonNullablePreviousValue) {
+            return 'Cannot undo because the previous value was empty and this field does not allow null values';
+        }
+        return null;
     }
 
     public get CanUserDiscuss(): boolean {
@@ -279,6 +311,42 @@ export class FieldSuggestionCardComponent
 
     public get ShowEvidenceChip(): boolean {
         return this.ResolvedEvidence?.Readable === true;
+    }
+
+    public get CanNavigateToEvidence(): boolean {
+        const suggestion = this.Suggestion;
+        return Boolean(
+            this.ShowEvidenceChip &&
+            suggestion?.EvidenceEntityID?.trim() &&
+            suggestion?.EvidenceRecordID?.trim()
+        );
+    }
+
+    public OnEvidenceClick(event: MouseEvent): void {
+        event.stopPropagation();
+        const suggestion = this.Suggestion;
+        const entityId = suggestion?.EvidenceEntityID?.trim();
+        const recordId = suggestion?.EvidenceRecordID?.trim();
+        if (!this.CanNavigateToEvidence || !entityId || !recordId) {
+            return;
+        }
+
+        const provider = this.CardContext?.Coordinator?.Provider ?? this.ProviderToUse;
+        const entityInfo =
+            (typeof provider?.EntityByID === 'function' ? provider.EntityByID(entityId) : undefined) ??
+            provider?.Entities?.find((e) => UUIDsEqual(e.ID, entityId)) ??
+            null;
+
+        if (!entityInfo) {
+            return;
+        }
+
+        const primaryKey = CompositeKey.FromURLSegment(entityInfo, recordId);
+        this.Navigate.emit({
+            Kind: 'record',
+            EntityName: entityInfo.Name,
+            PrimaryKey: primaryKey
+        });
     }
 
     public SelectCoalescedOption(index: number): void {

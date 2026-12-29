@@ -1,6 +1,12 @@
 import { BaseEngine, IMetadataProvider, Metadata, RunView, UserInfo, LogError, LogStatus, RegisterForStartup } from '@memberjunction/core';
-import { UUIDsEqual } from '@memberjunction/global';
-import { MJUserNotificationEntity, MJUserNotificationTypeEntity, MJUserNotificationPreferenceEntity, UserInfoEngine } from '@memberjunction/core-entities';
+import { EscapeSQLString, UUIDsEqual } from '@memberjunction/global';
+import {
+  MJUserNotificationEntity,
+  MJUserNotificationTypeEntity,
+  MJUserNotificationPreferenceEntity,
+  MJUserPushDeviceEntity,
+  UserInfoEngine,
+} from '@memberjunction/core-entities';
 import { TemplateEngineServer } from '@memberjunction/templates';
 import { CommunicationEngine } from '@memberjunction/communication-engine';
 import { Message } from '@memberjunction/communication-types';
@@ -11,6 +17,9 @@ import {
   DeliveryChannels,
   MessagingNotification,
   NotificationMessagingSender,
+  DesktopOSNotification,
+  NotificationDesktopOSDispatcher,
+  PushDispatchResult,
   type ChannelNotificationTarget,
 } from './types';
 import {
@@ -42,6 +51,9 @@ export class NotificationEngine extends BaseEngine<NotificationEngine> {
   /** Communication provider that sends notification SMS. Order: this property, `NOTIFICATION_SMS_PROVIDER`, `Twilio`. */
   public static SMSProviderName: string | undefined;
 
+  /** Communication provider that sends mobile push notifications. Order: this property, `NOTIFICATION_PUSH_PROVIDER`, `Expo Push`. */
+  public static PushProviderName: string | undefined;
+
   /** The email provider name in effect, and the setting it came from (for error messages). */
   public static ResolveEmailProvider(): { name: string; setting: string } {
     return ResolveProviderSetting(NotificationEngine.EmailProviderName, 'notifications.emailProvider', 'NOTIFICATION_EMAIL_PROVIDER', 'SendGrid');
@@ -50,6 +62,11 @@ export class NotificationEngine extends BaseEngine<NotificationEngine> {
   /** The SMS provider name in effect, and the setting it came from (for error messages). */
   public static ResolveSMSProvider(): { name: string; setting: string } {
     return ResolveProviderSetting(NotificationEngine.SMSProviderName, 'notifications.smsProvider', 'NOTIFICATION_SMS_PROVIDER', 'Twilio');
+  }
+
+  /** The push provider name in effect, and the setting it came from (for error messages). */
+  public static ResolvePushProvider(): { name: string; setting: string } {
+    return ResolveProviderSetting(NotificationEngine.PushProviderName, 'notifications.pushProvider', 'NOTIFICATION_PUSH_PROVIDER', 'Expo Push');
   }
 
   /**
@@ -105,6 +122,9 @@ export class NotificationEngine extends BaseEngine<NotificationEngine> {
   /** The chat apps that send the Messaging channel, keyed by lowercase platform name. */
   private readonly messagingSenders = new Map<string, NotificationMessagingSender>();
 
+  /** Registered server-side dispatchers for the `desktopOS` channel, keyed by lowercase dispatcher name. */
+  private readonly desktopOSDispatchers = new Map<string, NotificationDesktopOSDispatcher>();
+
   /**
    * Adds a chat app that sends notifications on the Messaging channel as direct messages. A chat app
    * registered again with the same platform name replaces the earlier sender.
@@ -121,6 +141,24 @@ export class NotificationEngine extends BaseEngine<NotificationEngine> {
   /** The registered chat apps of the Messaging channel. */
   public get MessagingSenders(): NotificationMessagingSender[] {
     return [...this.messagingSenders.values()];
+  }
+
+  /**
+   * Registers a server-side dispatcher for the `desktopOS` channel (consumed by Slice 1B).
+   * Registering again with the same name replaces the previous dispatcher.
+   */
+  public RegisterDesktopOSDispatcher(dispatcher: NotificationDesktopOSDispatcher): void {
+    this.desktopOSDispatchers.set(dispatcher.Name.toLowerCase(), dispatcher);
+  }
+
+  /** Removes a registered `desktopOS` dispatcher by name. No-op when not registered. */
+  public UnregisterDesktopOSDispatcher(name: string): void {
+    this.desktopOSDispatchers.delete(name.toLowerCase());
+  }
+
+  /** All registered `desktopOS` dispatchers. */
+  public get DesktopOSDispatchers(): NotificationDesktopOSDispatcher[] {
+    return [...this.desktopOSDispatchers.values()];
   }
 
   /** Every `MJ: Scoped Notification Configs` row, any status; the resolver filters. */
@@ -179,7 +217,7 @@ export class NotificationEngine extends BaseEngine<NotificationEngine> {
       const result = await rv.RunView<{ RoleID: string }>(
         {
           EntityName: 'MJ: User Roles',
-          ExtraFilter: `UserID='${userId.replace(/'/g, "''")}'`,
+          ExtraFilter: `UserID='${EscapeSQLString(userId)}'`,
           Fields: ['RoleID'],
           ResultType: 'simple',
         },
@@ -204,7 +242,7 @@ export class NotificationEngine extends BaseEngine<NotificationEngine> {
     return this.ScopedNotificationConfigs
       .filter((c) => UUIDsEqual(c.NotificationTypeID, typeId) && c.IsLocked && !!c.PrimaryScopeRecordID)
       .filter((c) => !!c.PrimaryScopeEntityID && UUIDsEqual(c.PrimaryScopeEntityID, rolesEntityId))
-      .filter((c) => c.InApp === 'Deny' || c.Email === 'Deny' || c.SMS === 'Deny' || c.Messaging === 'Deny')
+      .filter((c) => c.InApp === 'Deny' || c.Email === 'Deny' || c.SMS === 'Deny' || c.Messaging === 'Deny' || c.Push === 'Deny')
       .map((c) => c.PrimaryScopeRecordID as string);
   }
 
@@ -245,7 +283,7 @@ export class NotificationEngine extends BaseEngine<NotificationEngine> {
 
     const result: NotificationResult = {
       success: true,
-      deliveryChannels: { inApp: false, email: false, sms: false, messaging: false },
+      deliveryChannels: { inApp: false, email: false, sms: false, messaging: false, push: false, desktopOS: false },
       errors: [],
     };
 
@@ -288,7 +326,7 @@ export class NotificationEngine extends BaseEngine<NotificationEngine> {
       result.deliveryChannels = channels;
 
       // Early return if user has opted out (all personal channels disabled)
-      if (!channels.inApp && !channels.email && !channels.sms && !channels.messaging) {
+      if (!channels.inApp && !channels.email && !channels.sms && !channels.messaging && !channels.push && !channels.desktopOS) {
         LogStatus(`User has opted out or all channels disabled for notification type: ${type.Name}`);
         return result;
       }
@@ -320,6 +358,20 @@ export class NotificationEngine extends BaseEngine<NotificationEngine> {
       if (channels.messaging) {
         const dmStarted = this.startMessaging(params, type);
         result.messagingSent = result.messagingSent || dmStarted;
+      }
+
+      // 9. Send mobile/web push notifications to active MJ: User Push Devices - fire and forget (don't block)
+      if (channels.push) {
+        result.pushSent = true; // Optimistically set - actual push dispatch is async
+        this.DispatchPushNotifications(params, type, deliveryUser, result.inAppNotificationId).catch((error) => {
+          const errorMessage = error instanceof Error ? error.message : String(error);
+          LogError(`Push delivery failed for notification type ${type.Name}: ${errorMessage}`);
+        });
+      }
+
+      // 10. Forward to registered desktop/browser OS notification dispatchers - fire and forget (Slice 1B hook)
+      if (channels.desktopOS) {
+        result.desktopOSSent = this.startDesktopOS(params, type, deliveryUser, result.inAppNotificationId);
       }
 
       return result;
@@ -359,6 +411,8 @@ export class NotificationEngine extends BaseEngine<NotificationEngine> {
       email: channels.email && ceiling?.email !== false,
       sms: channels.sms && ceiling?.sms !== false,
       messaging: channels.messaging === true && ceiling?.messaging !== false,
+      push: channels.push === true && ceiling?.push !== false,
+      desktopOS: channels.desktopOS === true && ceiling?.desktopOS !== false,
     };
   }
 
@@ -376,7 +430,7 @@ export class NotificationEngine extends BaseEngine<NotificationEngine> {
 
     // Check if user has opted out entirely (master switch)
     if (prefs && !prefs.Enabled) {
-      return { inApp: false, email: false, sms: false, messaging: false };
+      return { inApp: false, email: false, sms: false, messaging: false, push: false, desktopOS: false };
     }
     // Each channel, most specific wins: the recipient's preference (if the type allows one and it is set), then the
     // scoped configs (global, application, role, recipient; Deny beats Allow at equal specificity), then the type's
@@ -389,10 +443,11 @@ export class NotificationEngine extends BaseEngine<NotificationEngine> {
     const email = ResolveChannel({ typeDefault: type.DefaultEmail ?? false, scoped: scoped.email, userPreference: pref(prefs?.EmailEnabled) });
     const sms = ResolveChannel({ typeDefault: type.DefaultSMS ?? false, scoped: scoped.sms, userPreference: pref(prefs?.SMSEnabled) });
     const messaging = ResolveChannel({ typeDefault: type.DefaultMessaging ?? false, scoped: scoped.messaging, userPreference: pref(prefs?.MessagingEnabled) });
+    const push = ResolveChannel({ typeDefault: type.DefaultPush ?? false, scoped: scoped.push, userPreference: pref(prefs?.PushEnabled) });
     if (scoped.rows.length > 0) {
-      LogStatus(`Notification '${type.Name}' resolved through ${scoped.rows.length} scoped config(s): inApp=${inApp} email=${email} sms=${sms} messaging=${messaging}`);
+      LogStatus(`Notification '${type.Name}' resolved through ${scoped.rows.length} scoped config(s): inApp=${inApp} email=${email} sms=${sms} messaging=${messaging} push=${push}`);
     }
-    return { inApp, email, sms, messaging };
+    return { inApp, email, sms, messaging, push, desktopOS: false };
   }
 
   /**
@@ -732,6 +787,278 @@ export class NotificationEngine extends BaseEngine<NotificationEngine> {
   }
 
   /**
+   * Dispatches mobile/web push notifications for the recipient user's active `MJ: User Push Devices`
+   * via the configured push provider (defaults to `'Expo Push'`).
+   *
+   * - Respects `deliveryUser` for RLS-safe recipient device lookup and updates (no cross-user token leakage).
+   * - Marks devices inactive (`IsActive = false`) and records `LastError` / `LastErrorAt` on `DeviceNotRegistered`.
+   * - Falls back gracefully to legacy `MJ: User Settings` (`mobile.pushDeviceToken`) when a user has no
+   *   `MJ: User Push Devices` rows yet during transition.
+   */
+  public async DispatchPushNotifications(
+    params: SendNotificationParams,
+    type: MJUserNotificationTypeEntity,
+    deliveryUser: UserInfo,
+    inAppNotificationId?: string,
+  ): Promise<PushDispatchResult> {
+    const summary: PushDispatchResult = {
+      Attempted: 0,
+      Succeeded: 0,
+      Deactivated: 0,
+      LegacyFallbackAttempted: 0,
+      Errors: [],
+    };
+    if (!params.userId) {
+      return summary;
+    }
+
+    const devices = await this.loadUserPushDevices(params.userId, deliveryUser);
+    const allExpoDevices = devices.filter((d) => d.Provider === 'Expo' && Boolean(d.DeviceToken?.trim()));
+    const activeExpoDevices = allExpoDevices.filter((d) => d.IsActive);
+    const legacyTokens = allExpoDevices.length === 0
+      ? await this.loadLegacyPushTokens(params.userId, deliveryUser)
+      : [];
+
+    if (activeExpoDevices.length === 0 && legacyTokens.length === 0) {
+      LogStatus(`[NotificationEngine] No active push devices registered for user ${params.userId} (type '${type.Name}').`);
+      return summary;
+    }
+
+    const commContextUser = this.resolveCommunicationContextUser(deliveryUser);
+    const commEngine = CommunicationEngine.Instance;
+    if (!commEngine.Loaded) {
+      await commEngine.Config(false, commContextUser);
+    }
+    const providerName = this.requireConfiguredProvider(commEngine, NotificationEngine.ResolvePushProvider());
+
+    for (const device of activeExpoDevices) {
+      await this.dispatchToPushDevice(device, providerName, commEngine, params, type, commContextUser, summary, inAppNotificationId);
+    }
+    for (const token of legacyTokens) {
+      await this.dispatchToLegacyPushToken(token, providerName, commEngine, params, type, commContextUser, summary, inAppNotificationId);
+    }
+
+    return summary;
+  }
+
+  /**
+   * Loads all `MJ: User Push Devices` rows (active and inactive) strictly scoped to the recipient
+   * user under `deliveryUser` so deactivated devices are not silently resurrected by the legacy
+   * `MJ: User Settings` fallback.
+   */
+  private async loadUserPushDevices(userId: string, deliveryUser: UserInfo): Promise<MJUserPushDeviceEntity[]> {
+    const rv = this.ProviderToUse ? RunView.FromMetadataProvider(this.ProviderToUse) : new RunView();
+    const result = await rv.RunView<MJUserPushDeviceEntity>(
+      {
+        EntityName: 'MJ: User Push Devices',
+        ExtraFilter: `UserID='${EscapeSQLString(userId)}'`,
+        ResultType: 'entity_object',
+      },
+      deliveryUser,
+    );
+    if (!result.Success) {
+      throw new Error(`Failed to load push devices for user ${userId}: ${result.ErrorMessage}`);
+    }
+    return (result.Results ?? []).filter((d) => UUIDsEqual(d.UserID, userId));
+  }
+
+  /**
+   * Transitional fallback: reads legacy `mobile.pushDeviceToken` tokens from `MJ: User Settings`
+   * when a user has not yet registered rows in `MJ: User Push Devices`.
+   */
+  private async loadLegacyPushTokens(userId: string, deliveryUser: UserInfo): Promise<string[]> {
+    const rv = this.ProviderToUse ? RunView.FromMetadataProvider(this.ProviderToUse) : new RunView();
+    const result = await rv.RunView<{ Value: string | null }>(
+      {
+        EntityName: 'MJ: User Settings',
+        ExtraFilter: `UserID='${EscapeSQLString(userId)}' AND Setting='mobile.pushDeviceToken'`,
+        Fields: ['Value'],
+        ResultType: 'simple',
+      },
+      deliveryUser,
+    );
+    if (!result.Success || !result.Results || result.Results.length === 0) {
+      return [];
+    }
+    return parseLegacyPushTokens(result.Results[0].Value);
+  }
+
+  /** Dispatches a single push to a registered `MJ: User Push Devices` entity and updates its delivery state. */
+  private async dispatchToPushDevice(
+    device: MJUserPushDeviceEntity,
+    providerName: string,
+    commEngine: CommunicationEngine,
+    params: SendNotificationParams,
+    type: MJUserNotificationTypeEntity,
+    commContextUser: UserInfo,
+    summary: PushDispatchResult,
+    inAppNotificationId?: string,
+  ): Promise<void> {
+    summary.Attempted += 1;
+    const message = this.buildPushMessage(device.DeviceToken, params, type, inAppNotificationId);
+    const sendResult = await commEngine.SendSingleMessage(providerName, 'Push', message, undefined, false, undefined, commContextUser);
+
+    if (sendResult?.Success === true) {
+      summary.Succeeded += 1;
+      await this.clearPushDeviceErrorIfPresent(device);
+      return;
+    }
+
+    const errorMessage = sendResult?.Error || 'Push delivery failed with no provider error message';
+    summary.Errors.push(`Device ${device.ID} (${device.Platform}): ${errorMessage}`);
+    await this.recordPushDeviceFailure(device, errorMessage, summary);
+  }
+
+  /** Dispatches a push to a legacy `MJ: User Settings` token during migration transition. */
+  private async dispatchToLegacyPushToken(
+    token: string,
+    providerName: string,
+    commEngine: CommunicationEngine,
+    params: SendNotificationParams,
+    type: MJUserNotificationTypeEntity,
+    commContextUser: UserInfo,
+    summary: PushDispatchResult,
+    inAppNotificationId?: string,
+  ): Promise<void> {
+    summary.Attempted += 1;
+    summary.LegacyFallbackAttempted += 1;
+    const message = this.buildPushMessage(token, params, type, inAppNotificationId);
+    const sendResult = await commEngine.SendSingleMessage(providerName, 'Push', message, undefined, false, undefined, commContextUser);
+
+    if (sendResult?.Success === true) {
+      summary.Succeeded += 1;
+      return;
+    }
+    const errorMessage = sendResult?.Error || 'Legacy push token delivery failed';
+    summary.Errors.push(`Legacy token delivery failed: ${errorMessage}`);
+    LogError(`[NotificationEngine] Legacy push token delivery failed for user ${params.userId}: ${errorMessage}`);
+  }
+
+  /** Clears stale `LastError` on a device after a successful push without writing unnecessarily on clean devices. */
+  private async clearPushDeviceErrorIfPresent(device: MJUserPushDeviceEntity): Promise<void> {
+    if (device.LastError == null && device.LastErrorAt == null) {
+      return;
+    }
+    device.LastError = null;
+    device.LastErrorAt = null;
+    const saved = await device.Save();
+    if (!saved) {
+      LogError(`[NotificationEngine] Failed to clear LastError on push device ${device.ID}: ${device.LatestResult?.CompleteMessage ?? 'unknown error'}`);
+    }
+  }
+
+  /** Records a push delivery failure on the device and deactivates it when the receipt reports `DeviceNotRegistered`. */
+  private async recordPushDeviceFailure(
+    device: MJUserPushDeviceEntity,
+    errorMessage: string,
+    summary: PushDispatchResult,
+  ): Promise<void> {
+    const isUnregistered = isDeviceNotRegisteredError(errorMessage);
+    device.LastError = errorMessage;
+    device.LastErrorAt = new Date();
+    if (isUnregistered) {
+      device.IsActive = false;
+      summary.Deactivated += 1;
+      LogStatus(`[NotificationEngine] Deactivating push device ${device.ID} (${device.Platform}) after DeviceNotRegistered receipt.`);
+    }
+    const saved = await device.Save();
+    if (!saved) {
+      LogError(`[NotificationEngine] Failed to persist failure state on push device ${device.ID}: ${device.LatestResult?.CompleteMessage ?? 'unknown error'}`);
+    }
+  }
+
+  /** Builds a `Message` with safe deep-link `pushData` (never embedding tokens or secrets). */
+  private buildPushMessage(
+    deviceToken: string,
+    params: SendNotificationParams,
+    type: MJUserNotificationTypeEntity,
+    inAppNotificationId?: string,
+  ): Message {
+    const message = new Message();
+    message.To = deviceToken;
+    message.Subject = params.title;
+    message.Body = params.message;
+    const pushData: Record<string, unknown> = {
+      notificationType: type.Name,
+      notificationTypeId: type.ID,
+    };
+    if (inAppNotificationId) {
+      pushData.notificationId = inAppNotificationId;
+    }
+    if (params.resourceEntityName) {
+      pushData.resourceEntityName = params.resourceEntityName;
+    }
+    if (params.resourceTypeId) {
+      pushData.resourceTypeId = params.resourceTypeId;
+    }
+    if (params.resourceRecordId) {
+      pushData.resourceRecordId = params.resourceRecordId;
+    }
+    if (params.resourceConfiguration) {
+      pushData.resourceConfiguration = params.resourceConfiguration;
+    }
+    message.ContextData = { pushData };
+    return message;
+  }
+
+  /** Starts `desktopOS` notification dispatch across registered dispatchers without blocking. */
+  private startDesktopOS(
+    params: SendNotificationParams,
+    type: MJUserNotificationTypeEntity,
+    deliveryUser: UserInfo,
+    inAppNotificationId?: string,
+  ): boolean {
+    if (this.desktopOSDispatchers.size === 0 || !params.userId) {
+      LogStatus(`[NotificationEngine] No desktopOS dispatcher is registered for notification type '${type.Name}'`);
+      return false;
+    }
+    const payload = this.buildDesktopOSNotification(params, type, inAppNotificationId);
+    const userId = params.userId;
+    Promise.all(
+      this.DesktopOSDispatchers.map((dispatcher) => this.dispatchWithDesktopOS(dispatcher, userId, payload, deliveryUser)),
+    ).catch((error) => {
+      const errorMessage = error instanceof Error ? error.message : String(error);
+      LogError(`[NotificationEngine] desktopOS dispatch failed for type '${type.Name}': ${errorMessage}`);
+    });
+    return true;
+  }
+
+  private buildDesktopOSNotification(
+    params: SendNotificationParams,
+    type: MJUserNotificationTypeEntity,
+    inAppNotificationId?: string,
+  ): DesktopOSNotification {
+    return {
+      Title: params.title,
+      Message: params.message,
+      TypeName: type.Name,
+      InAppNotificationID: inAppNotificationId,
+      Tag: inAppNotificationId ?? `${type.Name}:${params.resourceRecordId ?? params.userId ?? 'global'}`,
+      ResourceEntityName: params.resourceEntityName,
+      ResourceTypeID: params.resourceTypeId,
+      ResourceRecordID: params.resourceRecordId,
+      ResourceConfiguration: params.resourceConfiguration,
+    };
+  }
+
+  private async dispatchWithDesktopOS(
+    dispatcher: NotificationDesktopOSDispatcher,
+    userId: string,
+    notification: DesktopOSNotification,
+    deliveryUser: UserInfo,
+  ): Promise<void> {
+    try {
+      const accepted = await dispatcher.Dispatch(userId, notification, deliveryUser);
+      if (!accepted) {
+        LogStatus(`[NotificationEngine] desktopOS dispatcher '${dispatcher.Name}' did not dispatch '${notification.TypeName}' for user ${userId}`);
+      }
+    } catch (error) {
+      const errorMessage = error instanceof Error ? error.message : String(error);
+      LogError(`[NotificationEngine] desktopOS dispatcher '${dispatcher.Name}' failed for '${notification.TypeName}': ${errorMessage}`);
+    }
+  }
+
+  /**
    * The provider name when Communication Engine knows it; otherwise an error naming the setting to fix, so a typo in
    * the configuration reads as one instead of a generic "provider not found".
    */
@@ -758,4 +1085,42 @@ export function ResolveProviderSetting(
   const env = process.env[envVar];
   if (env && env.trim()) return { name: env.trim(), setting: envVar };
   return { name: fallback, setting: `the default (set ${envVar} or ${hostSetting} to change it)` };
+}
+
+/** True when a push provider error indicates the recipient device token is no longer registered. */
+function isDeviceNotRegisteredError(errorMessage: string | null | undefined): boolean {
+  return Boolean(errorMessage && errorMessage.toLowerCase().includes('devicenotregistered'));
+}
+
+/**
+ * Tolerantly parses legacy `mobile.pushDeviceToken` JSON stored in `MJ: User Settings`.
+ * Supports both the original single-object `{ token, platform, updatedAt }` shape and
+ * the multi-device `{ [installationId]: { token, platform, updatedAt } }` map shape.
+ */
+function parseLegacyPushTokens(raw: string | null | undefined): string[] {
+  if (!raw || !raw.trim()) {
+    return [];
+  }
+  try {
+    const parsed: unknown = JSON.parse(raw);
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+      return [];
+    }
+    const obj = parsed as Record<string, unknown>;
+    if (typeof obj.token === 'string' && obj.token.trim()) {
+      return [obj.token.trim()];
+    }
+    const tokens = new Set<string>();
+    for (const entry of Object.values(obj)) {
+      if (entry && typeof entry === 'object' && !Array.isArray(entry)) {
+        const token = (entry as Record<string, unknown>).token;
+        if (typeof token === 'string' && token.trim()) {
+          tokens.add(token.trim());
+        }
+      }
+    }
+    return [...tokens];
+  } catch {
+    return [];
+  }
 }

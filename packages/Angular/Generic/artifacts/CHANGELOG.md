@@ -1,5 +1,193 @@
 # @memberjunction/ng-artifacts
 
+## 6.3.0-edge.7
+
+### Minor Changes
+
+- a8a7f80: Add lossless bidirectional Office OpenXML (`.docx`, `.xlsx`, `.pptx`) and OpenDocument (`.odt`, `.ods`, `.odp`) round-trip adapters, source archive preservation (`Configuration.sourceArchive`), 4 typed `MJ: Remote Operations` (`Artifact.ImportDocument`, `Artifact.ExportDocument`, `Library.ExportCollection`, `Library.ImportFolder`) with `LongRunning` progress streaming, and drop-in L2 Angular transfer dialogs (`<mj-library-transfer-panel>`, `<mj-artifact-transfer-dialog>`) wired into Library Workspace and Artifact Viewer Panel.
+- 65c2745: Integrate `MJ: Brand Kits` into MJ Slides (`SlideDeckEngine.DeriveThemeFromBrandKit`, `ApplyBrandKitToDeck`, `ExtractBrandKitEditorialGuidance`, and `SlideDeckPptxEngine` theme/logo/footer polish), add `list_brand_kits` and `apply_brand_kit` agent tools to `SlideDeckToolLibrary`, add a self-contained zero-dependency offline HTML presentation exporter (`BuildStandaloneHtmlDeck`, `SlideDeckExportService.ExportToStandaloneHtmlPackage` / `ExportToStandaloneHtmlPackageAsync` / `ResolveOfflineAssetsAsDataUris` / `DownloadStandaloneHtmlAsync`) that automatically fetches and inlines external brand logos and slide images as base64 data URIs, wire the Brand Kit picker and Offline HTML export into `SlideDeckArtifactViewerComponent`, and add a declarative `Presentation Builder` AI skill under `metadata/ai-skills/`.
+- 8dfd21b: Unified commenting, in-place WYSIWYG suggestions, dedicated `Comment Mention` notifications with end-to-end anchor deep-links, and calm fire-and-forget `@Agent` comment execution across MJ Docs, MJ Sheets, MJ Slides, and Data Entity Records.
+  - Added the dedicated `Comment Mention` notification type and `Comment Mention - Email` template in `metadata/notifications/` and `metadata/templates/`, decoupled from `Resource Shared`.
+  - Fixed mention notification routing (`Entity` name on record comments, `Artifacts` resource type for `MJ: Artifacts` / `MJ: Conversation Artifacts`, `{ type: 'conversation', conversationId, messageId }` for unanchored chat mentions), `NavigationService.OpenEntityRecord` / `OpenArtifact` query-param forwarding, and `RecordResource` / `ArtifactResource` anchor deep-link round-tripping.
+  - Added the unified fire-and-forget `InvokeAgentInCommentThread` GraphQL mutation with `AgentRunStatusPublisher` + `StartLivenessPulse` calm working state, `AgentRunner.persistProgressToDetail` option (preventing noisy step-by-step progress overwrites in comment threads), A19 `MarkServerAuthoredReply()` fixes across `DocumentCollaborationResolver` and `artifact-comment-suggestion-helper`, and resolve/reopen authorization for collaborators on plain anchored comments.
+  - Added reusable L2 `<mj-comment-composer>` and `<mj-comment-mention-text>` components (shared across Docs, Sheets, Slides, and Record Comments), upgraded inline `MJ: Field Suggestions` previews on form fields, and upgraded MJ Docs, MJ Sheets, and MJ Slides with in-place WYSIWYG track-changes/redlines, Suggesting/Clean Preview toggles, and anchored margin comment cards.
+
+### Patch Changes
+
+- 186da38: Fix three live-testing UX issues in unified Docs/Sheets/Slides commenting and Library document import:
+  - Prevent raw `@{"type":"agent",...}` wire mention JSON from flashing in the Docs comment composer while posting (and add defense-in-depth normalization in `CommentComposerComponent.DraftText`).
+  - Rename Docs right-click context menu items from "Add Anchored Comment" to "Add Comment" and auto-focus the comment composer textarea across Docs, Sheets, and Slides when adding a comment.
+  - Transition immediately to the full-canvas Artifact Viewer after creating, importing, or synthesizing a Library document (reloading workspace data in the background) and show explicit "Importing…" progress inside the upload/import dialog.
+
+- Updated dependencies [ca889af]
+- Updated dependencies [26782a4]
+- Updated dependencies [567e89a]
+- Updated dependencies [a9792ef]
+- Updated dependencies [08ca097]
+- Updated dependencies [1670552]
+- Updated dependencies [602d647]
+- Updated dependencies [64cfd03]
+- Updated dependencies [4d21f51]
+- Updated dependencies [e6e8007]
+- Updated dependencies [fa8f4e4]
+- Updated dependencies [22fe5de]
+- Updated dependencies [ab2d896]
+- Updated dependencies [1e799b1]
+- Updated dependencies [80eec02]
+- Updated dependencies [735d927]
+- Updated dependencies [931edf2]
+- Updated dependencies [b9e6492]
+- Updated dependencies [8edf32e]
+- Updated dependencies [f7ef7ab]
+- Updated dependencies [f598ef7]
+- Updated dependencies [99824b9]
+- Updated dependencies [186da38]
+- Updated dependencies [1056b62]
+- Updated dependencies [e75317f]
+- Updated dependencies [44f9588]
+- Updated dependencies [6365e92]
+- Updated dependencies [c4d4cf1]
+- Updated dependencies [fd477ef]
+- Updated dependencies [93c5def]
+- Updated dependencies [cefd3c7]
+- Updated dependencies [7a6fce5]
+- Updated dependencies [7416ce8]
+- Updated dependencies [66f3be5]
+- Updated dependencies [cb4a668]
+- Updated dependencies [19cfc3a]
+- Updated dependencies [9289779]
+- Updated dependencies [7b1a4d9]
+- Updated dependencies [5fdec2c]
+- Updated dependencies [2bbabad]
+- Updated dependencies [15b8d88]
+- Updated dependencies [f690c3d]
+- Updated dependencies [6483f0b]
+- Updated dependencies [bdedecb]
+- Updated dependencies [f1a0831]
+- Updated dependencies [e87e567]
+- Updated dependencies
+- Updated dependencies [3c97651]
+- Updated dependencies [a8a7f80]
+- Updated dependencies [a6f9b2d]
+- Updated dependencies [26d8f46]
+- Updated dependencies [d25b154]
+- Updated dependencies [f64e92d]
+- Updated dependencies [e2c3f43]
+- Updated dependencies [22ac2f9]
+- Updated dependencies [dc2c3ae]
+- Updated dependencies [40b434c]
+- Updated dependencies [f122ec3]
+- Updated dependencies [65c2745]
+- Updated dependencies [4c12d95]
+- Updated dependencies [8dfd21b]
+- Updated dependencies [d760c66]
+  - @memberjunction/core@6.3.0-edge.7
+  - @memberjunction/core-entities@6.3.0-edge.7
+  - @memberjunction/ng-ui-components@6.3.0-edge.7
+  - @memberjunction/ai-core-plus@6.3.0-edge.7
+  - @memberjunction/interactive-component-types@6.3.0-edge.7
+  - @memberjunction/global@6.3.0-edge.7
+  - @memberjunction/ng-notifications@6.3.0-edge.7
+  - @memberjunction/ng-entity-viewer@6.3.0-edge.7
+  - @memberjunction/ng-base-forms@6.3.0-edge.7
+  - @memberjunction/ng-pagination@6.3.0-edge.7
+  - @memberjunction/graphql-dataprovider@6.3.0-edge.7
+  - @memberjunction/ng-shared-generic@6.3.0-edge.7
+  - @memberjunction/actions-base@6.3.0-edge.7
+  - @memberjunction/ng-base-types@6.3.0-edge.7
+  - @memberjunction/ng-code-editor@6.3.0-edge.7
+  - @memberjunction/ng-composer@6.3.0-edge.7
+  - @memberjunction/ng-export-service@6.3.0-edge.7
+  - @memberjunction/ng-media-player@6.3.0-edge.7
+  - @memberjunction/ng-query-viewer@6.3.0-edge.7
+  - @memberjunction/ng-react@6.3.0-edge.7
+  - @memberjunction/ng-trees@6.3.0-edge.7
+  - @memberjunction/excel-addin@6.3.0-edge.7
+  - @memberjunction/viewing-core@6.3.0-edge.7
+  - @memberjunction/export-engine@6.3.0-edge.7
+  - @memberjunction/ng-markdown@6.3.0-edge.7
+  - @memberjunction/ai-diagrams@6.3.0-edge.7
+  - @memberjunction/video-studio-core@6.3.0-edge.7
+
+## 6.3.0-edge.6
+
+### Patch Changes
+
+- 1131671: Keep older document, slide and spreadsheet versions read-only and separate from live collaboration. Switching back to the latest version resumes live updates. Rapid version switches now keep the preview and version label in sync.
+- e055a4f: Move markdown document record-link parsing helpers into `@memberjunction/ai-core-plus` and share diagram PNG encoding from `@memberjunction/export-engine` so both `@memberjunction/ng-artifacts` and server-side messaging artifact exporters reuse the same implementations.
+- Updated dependencies [b4d5e33]
+- Updated dependencies [e8f3172]
+- Updated dependencies [d7f90b5]
+- Updated dependencies [4924d0b]
+- Updated dependencies [60404be]
+- Updated dependencies [b7c2a8a]
+- Updated dependencies [849fbd7]
+- Updated dependencies [9455f9c]
+- Updated dependencies [8c2b191]
+- Updated dependencies [2e1e780]
+- Updated dependencies [5cdce8f]
+- Updated dependencies [1f4ce82]
+- Updated dependencies [1f4ce82]
+- Updated dependencies [b214135]
+- Updated dependencies [b338259]
+- Updated dependencies [f074499]
+- Updated dependencies [b183e15]
+- Updated dependencies [23a7a6c]
+- Updated dependencies [57a3e8c]
+- Updated dependencies [5f53d0e]
+- Updated dependencies [434a681]
+- Updated dependencies [976e255]
+- Updated dependencies [4763f00]
+- Updated dependencies [f0507b7]
+- Updated dependencies [303c70b]
+- Updated dependencies [94409e7]
+- Updated dependencies [7335284]
+- Updated dependencies [eaa1a53]
+- Updated dependencies [950a469]
+- Updated dependencies [3f9dda5]
+- Updated dependencies [bcdf4ca]
+- Updated dependencies [efc5416]
+- Updated dependencies [7764e64]
+- Updated dependencies [910f3e1]
+- Updated dependencies [608ba57]
+- Updated dependencies [b7aacb7]
+- Updated dependencies [e055a4f]
+- Updated dependencies [77c7987]
+- Updated dependencies [83a7e6a]
+- Updated dependencies [0c72686]
+- Updated dependencies [5305047]
+- Updated dependencies [daf4f82]
+- Updated dependencies [1d34911]
+- Updated dependencies [b1f263f]
+- Updated dependencies [2799136]
+  - @memberjunction/core@6.3.0-edge.6
+  - @memberjunction/core-entities@6.3.0-edge.6
+  - @memberjunction/graphql-dataprovider@6.3.0-edge.6
+  - @memberjunction/ai-core-plus@6.3.0-edge.6
+  - @memberjunction/ng-composer@6.3.0-edge.6
+  - @memberjunction/ng-entity-viewer@6.3.0-edge.6
+  - @memberjunction/ng-base-forms@6.3.0-edge.6
+  - @memberjunction/export-engine@6.3.0-edge.6
+  - @memberjunction/ng-ui-components@6.3.0-edge.6
+  - @memberjunction/ng-notifications@6.3.0-edge.6
+  - @memberjunction/global@6.3.0-edge.6
+  - @memberjunction/excel-addin@6.3.0-edge.6
+  - @memberjunction/ng-markdown@6.3.0-edge.6
+  - @memberjunction/ng-trees@6.3.0-edge.6
+  - @memberjunction/actions-base@6.3.0-edge.6
+  - @memberjunction/ng-base-types@6.3.0-edge.6
+  - @memberjunction/ng-code-editor@6.3.0-edge.6
+  - @memberjunction/ng-export-service@6.3.0-edge.6
+  - @memberjunction/ng-media-player@6.3.0-edge.6
+  - @memberjunction/ng-query-viewer@6.3.0-edge.6
+  - @memberjunction/ng-react@6.3.0-edge.6
+  - @memberjunction/ng-shared-generic@6.3.0-edge.6
+  - @memberjunction/interactive-component-types@6.3.0-edge.6
+  - @memberjunction/viewing-core@6.3.0-edge.6
+  - @memberjunction/ai-diagrams@6.3.0-edge.6
+  - @memberjunction/video-studio-core@6.3.0-edge.6
+  - @memberjunction/ng-pagination@6.3.0-edge.6
+
 ## 6.3.0-edge.5
 
 ### Minor Changes

@@ -18,7 +18,8 @@ import { EscapeSQLString, RegisterClass, UUIDSet } from '@memberjunction/global'
 import {
     GraphAccessPolicyRegistry,
     GraphEngine,
-    GraphPermissionProvider,
+    GetGraphPermissionProvider,
+    type GraphPermissionProvider,
     MJGraphLinkEntity,
     NeutralGraphNodeLabel,
 } from '@memberjunction/core-entities';
@@ -148,7 +149,7 @@ async function defaultCheckGraphPermission(
     provider?: IMetadataProvider,
 ): Promise<boolean> {
     try {
-        const permProvider = new GraphPermissionProvider();
+        const permProvider = GetGraphPermissionProvider();
         const res = await permProvider.CheckPermission(user, 'Graphs', graphId, action, provider);
         return res.Allowed;
     } catch (err: unknown) {

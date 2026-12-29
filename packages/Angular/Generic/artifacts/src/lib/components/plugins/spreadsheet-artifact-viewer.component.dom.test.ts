@@ -1,18 +1,33 @@
+import { readFileSync } from 'node:fs';
+import { resolve } from 'node:path';
+import { ComputeWcagContrastRatio, ParseColorRgb } from '@memberjunction/artifacts-core';
 import { describe, it, expect, vi, afterEach } from 'vitest';
 import { Component, EventEmitter, Input, Output } from '@angular/core';
+import { By } from '@angular/platform-browser';
+import { MJBarChartComponent, MJChartsModule } from '@memberjunction/ng-charts';
 import { FormsModule } from '@angular/forms';
 import { TestBed } from '@angular/core/testing';
 import { UserInfo, type IMetadataProvider, type IRunViewProvider } from '@memberjunction/core';
+import { Subject } from 'rxjs';
 import {
   MJArtifactVersionEntity,
+  DocumentLiveBlockEngine,
+  type DocumentBlockExecutionResult,
+  MJConversationDetailEntity,
+  MJConversationEntity,
   SpreadsheetEngine,
   UserInfoEngine,
   type SpreadsheetProtectedRangeSpec,
 } from '@memberjunction/core-entities';
+import {
+  CommentComposerComponent,
+  CommentMentionTextComponent,
+  type CommentComposerSubmitEvent,
+} from '@memberjunction/ng-base-forms';
 import { MJNotificationService } from '@memberjunction/ng-notifications';
 import { renderComponentFixture, query, capture } from '@memberjunction/ng-test-utils';
 import {
-  SHEETS_OBJECTS_PANE_HEIGHT_SETTING_KEY,
+  SHEETS_OBJECTS_PANE_WIDTH_SETTING_KEY,
   SpreadsheetArtifactViewerComponent,
 } from './spreadsheet-artifact-viewer.component';
 import {
@@ -54,6 +69,7 @@ class XlsxPreviewStubComponent {
 afterEach(() => {
   TestBed.resetTestingModule();
   vi.restoreAllMocks();
+  vi.unstubAllGlobals();
 });
 
 function makeMockCollaborationSession(): DocumentCollaborationSession {
@@ -89,12 +105,15 @@ describe('SpreadsheetArtifactViewerComponent DOM', () => {
     return renderComponentFixture(SpreadsheetArtifactViewerComponent, {
       imports: [
         FormsModule,
+        MJChartsModule,
         SheetPluginViewerStubComponent,
         StubArtifactEmbedFrameComponent,
         StubUniversalEmbedPickerComponent,
         XlsxPreviewStubComponent,
         ArtifactAgentPresenceBarComponent,
         ArtifactCommandPaletteComponent,
+        CommentComposerComponent,
+        CommentMentionTextComponent,
       ],
       declarations: [SpreadsheetArtifactViewerComponent, MjContextMenuComponent],
       providers: [{ provide: MJNotificationService, useValue: { CreateSimpleNotification: vi.fn() } }],
@@ -156,12 +175,15 @@ describe('SpreadsheetArtifactViewerComponent DOM', () => {
     const f = renderComponentFixture(SpreadsheetArtifactViewerComponent, {
       imports: [
         FormsModule,
+        MJChartsModule,
         SheetPluginViewerStubComponent,
         StubArtifactEmbedFrameComponent,
         StubUniversalEmbedPickerComponent,
         XlsxPreviewStubComponent,
         ArtifactAgentPresenceBarComponent,
         ArtifactCommandPaletteComponent,
+        CommentComposerComponent,
+        CommentMentionTextComponent,
       ],
       declarations: [SpreadsheetArtifactViewerComponent, MjContextMenuComponent],
       providers: [{ provide: MJNotificationService, useValue: { CreateSimpleNotification: vi.fn() } }],
@@ -182,12 +204,15 @@ describe('SpreadsheetArtifactViewerComponent DOM', () => {
     const f = renderComponentFixture(SpreadsheetArtifactViewerComponent, {
       imports: [
         FormsModule,
+        MJChartsModule,
         SheetPluginViewerStubComponent,
         StubArtifactEmbedFrameComponent,
         StubUniversalEmbedPickerComponent,
         XlsxPreviewStubComponent,
         ArtifactAgentPresenceBarComponent,
         ArtifactCommandPaletteComponent,
+        CommentComposerComponent,
+        CommentMentionTextComponent,
       ],
       declarations: [SpreadsheetArtifactViewerComponent, MjContextMenuComponent],
       providers: [{ provide: MJNotificationService, useValue: { CreateSimpleNotification: vi.fn() } }],
@@ -202,7 +227,7 @@ describe('SpreadsheetArtifactViewerComponent DOM', () => {
     expect(committed).toEqual(['{}']);
   });
 
-  it('toggles chart placement between docked strip and floating sheet canvas, and persists splitter height in workbook', () => {
+  it('toggles chart placement between the right dock and sheet canvas, persisting width separately from workbook', () => {
     const wb = SpreadsheetEngine.Instance.CreateEmptyWorkbook('ChartPlacementTest');
     const ws = wb.Worksheets[0];
     SpreadsheetEngine.Instance.SetCell(wb, ws.SheetID, 'A1', { Value: 'Month' }, false);
@@ -237,12 +262,15 @@ describe('SpreadsheetArtifactViewerComponent DOM', () => {
     const f = renderComponentFixture(SpreadsheetArtifactViewerComponent, {
       imports: [
         FormsModule,
+        MJChartsModule,
         SheetPluginViewerStubComponent,
         StubArtifactEmbedFrameComponent,
         StubUniversalEmbedPickerComponent,
         XlsxPreviewStubComponent,
         ArtifactAgentPresenceBarComponent,
         ArtifactCommandPaletteComponent,
+        CommentComposerComponent,
+        CommentMentionTextComponent,
       ],
       declarations: [SpreadsheetArtifactViewerComponent, MjContextMenuComponent],
       providers: [{ provide: MJNotificationService, useValue: { CreateSimpleNotification: vi.fn() } }],
@@ -253,26 +281,26 @@ describe('SpreadsheetArtifactViewerComponent DOM', () => {
     });
     f.detectChanges();
 
-    // 1. Starts docked in bottom strip with splitter
+    // 1. Starts docked on the right with splitter
     expect(query(f, '[data-testid="sheet-chart-card-chart-1"]')).not.toBeNull();
     expect(query(f, '[data-testid="sheet-floating-chart-chart-1"]')).toBeNull();
     const splitter = query(f, '[data-testid="sheets-objects-splitter"]') as HTMLElement | null;
     expect(splitter).not.toBeNull();
 
-    // 2. Drag splitter upward by 90px -> persists per-user via UserInfoEngine without mutating shared WorkbookSpec
+    // 2. Drag splitter left by 90px -> persists per-user via UserInfoEngine without mutating shared WorkbookSpec
     const setSettingSpy = vi.spyOn(UserInfoEngine.Instance, 'SetSettingDebounced').mockImplementation(() => undefined);
-    splitter!.dispatchEvent(new MouseEvent('mousedown', { clientY: 500, bubbles: true }));
-    document.dispatchEvent(new MouseEvent('mousemove', { clientY: 410 }));
-    document.dispatchEvent(new MouseEvent('mouseup', { clientY: 410 }));
+    splitter!.dispatchEvent(new MouseEvent('mousedown', { clientX: 500, bubbles: true }));
+    document.dispatchEvent(new MouseEvent('mousemove', { clientX: 410 }));
+    document.dispatchEvent(new MouseEvent('mouseup', { clientX: 410 }));
     f.detectChanges();
-    expect(setSettingSpy).toHaveBeenCalledWith(SHEETS_OBJECTS_PANE_HEIGHT_SETTING_KEY, '360');
+    expect(setSettingSpy).toHaveBeenCalledWith(SHEETS_OBJECTS_PANE_WIDTH_SETTING_KEY, '466');
     expect(f.componentInstance.Workbook.PreferredObjectsPaneHeightPx).toBeUndefined();
-    expect(f.componentInstance.ResolvedObjectsPaneHeightPx).toBe(360);
+    expect(f.componentInstance.ResolvedObjectsPaneWidthPx).toBe(466);
     const stripEl = query(f, '[data-testid="sheets-objects-strip"]') as HTMLElement | null;
-    expect(stripEl?.style.height).toBe('360px');
+    expect(stripEl?.style.width).toBe('466px');
     expect(SpreadsheetEngine.Instance.ParseWorkbook(f.componentInstance.SourceJsonText).PreferredObjectsPaneHeightPx).toBeUndefined();
 
-    // 3. Toggle chart onto sheet canvas -> floating chart appears inside grid canvas, bottom strip hides (no other docked objects)
+    // 3. Toggle chart onto sheet canvas -> floating chart appears inside grid canvas, right panel hides (no other docked objects)
     const moveBtn = query(f, '[data-testid="sheet-chart-placement-chart-1"]') as HTMLButtonElement | null;
     expect(moveBtn).not.toBeNull();
     moveBtn!.click();
@@ -288,6 +316,19 @@ describe('SpreadsheetArtifactViewerComponent DOM', () => {
     editBtn!.click();
     f.detectChanges();
     expect(query(f, '[data-testid="sheets-chart-editor-modal"]')).not.toBeNull();
+
+    // A typed range must not silently change the selected metric or commit a broken selector.
+    f.componentInstance.EditingChartDraft!.IncludedSeriesIndices = [2];
+    const source = query(f, '[data-testid="chart-editor-range"]') as HTMLInputElement;
+    source.value = 'A1:B3';
+    source.dispatchEvent(new Event('input', { bubbles: true }));
+    (query(f, '[data-testid="chart-editor-save"]') as HTMLButtonElement).click();
+    f.detectChanges();
+    expect(query(f, '[data-testid="chart-editor-range-status"]')?.textContent).toMatch(/selected series|IncludedSeriesIndices/i);
+    expect(f.componentInstance.ActiveSheet.Charts[0].SourceRange).toBe('A1:C3');
+    (query(f, '[data-testid="chart-editor-reset-series"]') as HTMLButtonElement).click();
+    f.detectChanges();
+    expect(f.componentInstance.GetChartEditorPreviewDataset()?.Series[0].Name).toBe('Revenue');
 
     f.componentInstance.EditingChartDraft!.Title = 'Costs Trend Only';
     f.componentInstance.EditingChartDraft!.SourceRange = 'A1:A3,C1:C3';
@@ -338,12 +379,15 @@ describe('SpreadsheetArtifactViewerComponent DOM', () => {
     const f = renderComponentFixture(SpreadsheetArtifactViewerComponent, {
       imports: [
         FormsModule,
+        MJChartsModule,
         SheetPluginViewerStubComponent,
         StubArtifactEmbedFrameComponent,
         StubUniversalEmbedPickerComponent,
         XlsxPreviewStubComponent,
         ArtifactAgentPresenceBarComponent,
         ArtifactCommandPaletteComponent,
+        CommentComposerComponent,
+        CommentMentionTextComponent,
       ],
       declarations: [SpreadsheetArtifactViewerComponent, MjContextMenuComponent],
       providers: [{ provide: MJNotificationService, useValue: { CreateSimpleNotification: vi.fn() } }],
@@ -384,12 +428,15 @@ describe('SpreadsheetArtifactViewerComponent DOM', () => {
     const f = renderComponentFixture(SpreadsheetArtifactViewerComponent, {
       imports: [
         FormsModule,
+        MJChartsModule,
         SheetPluginViewerStubComponent,
         StubArtifactEmbedFrameComponent,
         StubUniversalEmbedPickerComponent,
         XlsxPreviewStubComponent,
         ArtifactAgentPresenceBarComponent,
         ArtifactCommandPaletteComponent,
+        CommentComposerComponent,
+        CommentMentionTextComponent,
       ],
       declarations: [SpreadsheetArtifactViewerComponent, MjContextMenuComponent],
       providers: [{ provide: MJNotificationService, useValue: { CreateSimpleNotification: vi.fn() } }],
@@ -401,6 +448,590 @@ describe('SpreadsheetArtifactViewerComponent DOM', () => {
     f.detectChanges();
     return f;
   }
+
+  describe('container-responsive financial workbook', () => {
+    function budgetFixture() {
+      return createEditableWorkbookFixture('Operating budget', workbook => {
+        const sheet = workbook.Worksheets[0];
+        const set = (address: string, value: string | number, bold = false) =>
+          SpreadsheetEngine.Instance.SetCell(workbook, sheet.SheetID, address, {
+            Value: value,
+            Style: typeof value === 'number'
+              ? { FormatType: 'currency', NumberFormatPattern: '$#,##0' }
+              : { Bold: bold },
+          }, false);
+        set('A1', 'Region');
+        set('B1', 'Forecast');
+        set('C1', 'Plan');
+        set('A2', 'North');
+        set('B2', 2880000);
+        set('C2', 960000);
+        set('A3', 'West');
+        set('B3', 1000000);
+        set('C3', 800000);
+        set('A4', 'Total expenses', true);
+        set('B4', -6375000);
+        set('A5', 'Grand Total', true);
+        set('A6', 'Net income', true);
+        set('C6', 1040000);
+        SpreadsheetEngine.Instance.SetCell(workbook, sheet.SheetID, 'B6', { Formula: '=SUM(B2:B3)' });
+        sheet.Charts.push({
+          ChartID: 'plan', Title: 'Budget comparison', ChartType: 'bar', SheetID: sheet.SheetID,
+          SourceRange: 'A1:C3', PositionCell: 'F3', Placement: 'dock',
+        });
+      });
+    }
+
+    it('preserves accounting proposals as numeric values', () => {
+      const v = budgetFixture().componentInstance;
+      v.OpenProposeSuggestionModal('B4');
+      v.PendingSuggestionValue = '($6,375,000)';
+      v.SubmitCellSuggestion();
+      v.AcceptCellSuggestion(v.CellSuggestions[0]);
+      expect(v.ActiveSheet.Cells['B4'].RawValue).toBe(-6375000);
+    });
+
+    it('retains raw values and formulas and recalculates totals for currency proposals and pasted TSV', () => {
+      const v = budgetFixture().componentInstance;
+      v.OpenProposeSuggestionModal('B4');
+      expect(v.PendingSuggestionValue).toBe('-6375000');
+      v.OpenProposeSuggestionModal('B6');
+      expect(v.PendingSuggestionValue).toBe('=SUM(B2:B3)');
+      v.OpenProposeSuggestionModal('B2');
+      v.PendingSuggestionValue = '$1,120,000';
+      v.SubmitCellSuggestion();
+      const suggestion = v.CellSuggestions[0];
+      expect(v.GetSuggestedDisplayValue(suggestion, v.ActiveSheet.Cells['B2'])).toBe('$1,120,000');
+      v.AcceptCellSuggestion(suggestion);
+      expect(v.ActiveSheet.Cells['B2'].RawValue).toBe(1120000);
+      expect(v.ActiveSheet.Cells['B6'].ComputedValue).toBe(2120000);
+      v.SelectCell(2, 2);
+      v.ApplyTsvPasteAtActiveCell('($6,375,000)\t12.5%\n$1,120,000\t=SUM(B2:B3)');
+      expect(v.ActiveSheet.Cells['B2'].RawValue).toBe(-6375000);
+      expect(v.ActiveSheet.Cells['C2'].RawValue).toBe(0.125);
+      expect(v.ActiveSheet.Cells['C3'].ComputedValue).toBe(-5255000);
+      expect(v.ActiveSheet.Cells['B6'].ComputedValue).toBe(-5255000);
+      SpreadsheetEngine.Instance.SetCell(v.Workbook, v.ActiveSheetID, 'B4', { Value: -6375000.125 });
+      v.SelectCell(4, 2);
+      const copy = new Event('copy', { cancelable: true });
+      const setData = vi.fn();
+      Object.defineProperty(copy, 'clipboardData', { value: { setData } });
+      v.OnGridCopy(copy as ClipboardEvent);
+      expect(setData).toHaveBeenCalledWith('text/plain', '-6375000.125');
+      expect(setData).toHaveBeenCalledWith('text/html', expect.stringContaining('($6,375,000)'));
+    });
+
+    it('never certifies constants, quoted tokens or unresolved references', () => {
+      const f = budgetFixture();
+      const v = f.componentInstance;
+      const badge = () => query(f, '[data-testid="sheet-stable-formula-badge"]');
+      for (const formula of ['=1+1', '="@CELL(fake,ids)"', '=A2*10']) {
+        SpreadsheetEngine.Instance.SetCell(v.Workbook, v.ActiveSheetID, 'D1', { Formula: formula });
+        v.SelectCell(1, 4);
+        f.detectChanges();
+        expect(Boolean(badge())).toBe(formula === '=A2*10');
+      }
+      SpreadsheetEngine.Instance.DeleteRows(v.Workbook, v.ActiveSheetID, 2, 1);
+      v.SelectCell(1, 4);
+      f.detectChanges();
+      expect(v.ActiveCellSpec?.Formula).toContain('#REF!');
+      expect(badge()).toBeNull();
+    });
+
+    it('keeps duplicate worksheet points, signed values, readable pitch and mixed units in the 376px dock', () => {
+      const categories = ['Mar', 'Feb', 'Jan', 'Feb', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
+      const f = createEditableWorkbookFixture('Actuals', workbook => {
+        const sheet = workbook.Worksheets[0];
+        const set = (address: string, value: string | number, currency = false) =>
+          SpreadsheetEngine.Instance.SetCell(workbook, sheet.SheetID, address, {
+            Value: value, Style: currency ? { FormatType: 'currency' } : undefined,
+          });
+        set('A1', 'Month');
+        set('B1', 'Sales');
+        set('C1', 'Tickets');
+        categories.forEach((category, index) => {
+          set('A' + (index + 2), category);
+          set('B' + (index + 2), index === 0 ? -50 : 42, true);
+          set('C' + (index + 2), 42);
+        });
+        sheet.Charts.push({
+          ChartID: 'actuals', Title: 'Actuals', ChartType: 'bar', SheetID: sheet.SheetID,
+          SourceRange: 'A1:C13', PositionCell: 'F3', Placement: 'dock', ShowDataLabels: true,
+        });
+      });
+      const dock = query(f, '[data-testid="sheets-objects-strip"]') as HTMLElement;
+      expect(dock.style.width).toBe('376px');
+      const bars = Array.from(dock.querySelectorAll('.mj-chart-bar'));
+      expect(bars.filter((_, i) => i % 2 === 0).map(b => b.getAttribute('data-category'))).toEqual(categories);
+      expect(Number(bars[0].getAttribute('width'))).toBeGreaterThan(0);
+      const labels = Array.from(dock.querySelectorAll('svg text.mj-chart-data-label'));
+      expect(labels).toHaveLength(24);
+      expect(labels.slice(2, 4).map(label => label.textContent)).toEqual(['$42', '42']);
+      const positions = labels.map(label => Number(label.getAttribute('y')));
+      expect(positions.slice(1).every((y, i) => y - positions[i] >= 11)).toBe(true);
+    });
+
+    it.each(['bar', 'line', 'area', 'pie'] as const)('toggles actual SVG labels on %s', type => {
+      const f = budgetFixture();
+      const v = f.componentInstance;
+      const chart = v.ActiveSheet.Charts[0];
+      chart.ChartType = type;
+      chart.ShowDataLabels = true;
+      v.SelectCell(2, 2);
+      f.detectChanges();
+      const selector = type === 'pie' ? 'svg text.mj-chart-percent-label' : 'svg text.mj-chart-data-label';
+      expect(query(f, selector)?.textContent).toBeTruthy();
+      chart.ShowDataLabels = false;
+      v.SelectCell(3, 2);
+      f.detectChanges();
+      expect(query(f, selector)).toBeNull();
+    });
+
+    it('consumes Escape inside each inline dialog and restores its opener before another Escape bubbles', () => {
+      const f = budgetFixture();
+      const v = f.componentInstance;
+      const root = f.nativeElement as HTMLElement;
+      const opener = query(f, '[data-testid="sheets-toggle-charts-panel-btn"]') as HTMLElement;
+      const outer = vi.fn();
+      root.addEventListener('keydown', outer);
+      for (const open of [
+        () => v.OpenChartEditorModal(v.ActiveSheet.Charts[0]),
+        () => v.OpenProposeSuggestionModal('B4'),
+        () => v.OpenNamedRangeModal('B4'),
+        () => v.OpenValidationDrawer('B4'),
+        () => v.OpenConditionalFormatDrawer('B4'),
+        () => v.PromptFreezeLiveTable({ TableID: 'test', Title: 'test', AnchorCell: 'B4', Mode: 'Live', SourceType: 'SavedQuery' }),
+      ]) {
+        opener.focus();
+        open();
+        f.detectChanges();
+        const dialog = root.querySelector<HTMLElement>('.mj-sheets-modal-dialog')!;
+        expect(dialog).not.toBeNull();
+        const event = new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true });
+        (dialog.querySelector('input') ?? dialog).dispatchEvent(event);
+        f.detectChanges();
+        expect(event.defaultPrevented).toBe(true);
+        expect(outer).not.toHaveBeenCalled();
+        expect(root.querySelector('.mj-sheets-modal-dialog')).toBeNull();
+        expect(document.activeElement).toBe(opener);
+      }
+      opener.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }));
+      expect(outer).toHaveBeenCalledOnce();
+    });
+
+    function frozenBudget() {
+      const f = createEditableWorkbookFixture('Bound tables', workbook => {
+        const sheet = workbook.Worksheets[0];
+        for (const [index, id] of ['sales', 'cost', 'fees'].entries()) {
+          sheet.LiveTables.push({
+            TableID: id, Title: id, SourceType: 'SavedQuery', QueryName: id, AnchorCell: 'A' + (1 + index * 4),
+            Mode: 'Frozen', LastColumnCount: 1, LastRowCount: 1,
+            FrozenSnapshot: {
+              FrozenAt: '2026-12-10T12:00:00Z', FrozenByUserName: 'Finance', FrozenByUserID: 'user-1',
+              Columns: [{ Name: 'Amount', DisplayName: 'Amount', Type: 'number' }], Rows: [{ Amount: 10 }],
+              TotalRowCount: 1, SecurityWarningAcknowledged: true,
+            },
+          });
+        }
+      });
+      const provider: Partial<IMetadataProvider> = {
+        Entities: [],
+        CurrentUser: { ID: 'user-1', Name: 'Finance' } as UserInfo,
+      };
+      f.componentInstance.Provider = provider as IMetadataProvider;
+      f.componentRef.setInput('PreVerifiedFrozenSnapshots', {
+        sales: { Verified: true }, cost: { Verified: true }, fees: { Verified: false },
+      });
+      return f;
+    }
+
+    function liveBudgetResult(id: string): DocumentBlockExecutionResult {
+      return {
+        BlockID: id, Kind: 'SavedQuery', Mode: 'Live', Success: true,
+        Columns: [{ Name: 'Amount', DisplayName: 'Amount', Type: 'number' }],
+        Rows: [{ Amount: 11 }], TotalRowCount: 1,
+      };
+    }
+
+    it('preserves frozen state on recalculation failure', async () => {
+      const v = frozenBudget().componentInstance;
+      const sheet = v.ActiveSheet;
+      const t = sheet.LiveTables[0];
+      const original = t.FrozenSnapshot;
+      const engine = SpreadsheetEngine.Instance;
+      engine.SetCell(v.Workbook, sheet.SheetID, 'A2', { Value: 10 });
+      const before = structuredClone(sheet);
+      vi.spyOn(DocumentLiveBlockEngine.Instance, 'ExecuteBlock').mockResolvedValue(liveBudgetResult(t.TableID));
+      const evaluate = vi.spyOn(engine, 'EvaluateWorkbookIsolated')
+        .mockRejectedValueOnce(new Error('Recalculation failed'));
+
+      await Promise.allSettled([v.UnfreezeLiveTable(t)]);
+      expect(evaluate).toHaveBeenCalledOnce();
+      expect.soft(t.Mode).toBe('Frozen');
+      expect.soft(t.FrozenSnapshot).toBe(original);
+      expect(sheet).toEqual(before);
+    });
+
+    it('preserves independently authored adjacent formulas', async () => {
+      const v = frozenBudget().componentInstance;
+      const sheet = v.ActiveSheet;
+      const t = sheet.LiveTables[0];
+      SpreadsheetEngine.Instance.SetCell(v.Workbook, sheet.SheetID, 'A3', { Formula: '=A2*1.15' });
+      vi.spyOn(DocumentLiveBlockEngine.Instance, 'ExecuteBlock').mockResolvedValue({
+        ...liveBudgetResult(t.TableID),
+        Rows: [{ Amount: 20 }, { Amount: 30 }],
+        TotalRowCount: 2,
+      });
+
+      await v.UnfreezeLiveTable(t);
+      expect(sheet.Cells.A3.Formula).toBe('=A2*1.15');
+      expect(t.Mode).toBe('Frozen');
+    });
+
+    it('preserves frozen state when replacement exceeds capacity', async () => {
+      const v = frozenBudget().componentInstance;
+      const table = v.ActiveSheet.LiveTables[0];
+      table.AnchorCell = 'A9999';
+      const original = table.FrozenSnapshot;
+
+      vi.spyOn(DocumentLiveBlockEngine.Instance, 'ExecuteBlock')
+        .mockImplementation(async spec => ({
+          ...liveBudgetResult(spec.BlockID),
+          Rows: [{ Amount: 1 }, { Amount: 2 }],
+          TotalRowCount: 2,
+        }));
+
+      await v.SwitchAllFrozenTablesToLive();
+
+      expect.soft(table.Mode).toBe('Frozen');
+      expect(table.FrozenSnapshot).toEqual(original);
+    });
+
+    it('invalidates comparisons after replacing a snapshot', async () => {
+      const v = frozenBudget().componentInstance;
+      vi.spyOn(DocumentLiveBlockEngine.Instance, 'ExecuteBlock')
+        .mockImplementation(async spec => ({
+          ...liveBudgetResult(spec.BlockID),
+          Rows: [{ Amount: 10 }],
+        }));
+
+      await v.CompareFrozenTablesWithLive();
+      expect(v.FrozenDriftComparisonResults[0].SummaryText)
+        .toContain('All visible values match');
+
+      const engine = SpreadsheetEngine.Instance;
+      const next = engine.ParseWorkbook(engine.SerializeWorkbook(v.Workbook));
+      next.Worksheets[0].LiveTables[0].FrozenSnapshot!.Rows = [{ Amount: 60 }];
+      v.SourceJsonText = engine.SerializeWorkbook(next);
+      v.ApplySourceJsonChanges();
+
+      expect(v.FrozenDriftComparisonResults).toHaveLength(0);
+    });
+
+    it('hides stale summaries when snapshot rows or the source change in place', async () => {
+      const f = frozenBudget();
+      const v = f.componentInstance;
+      vi.spyOn(DocumentLiveBlockEngine.Instance, 'ExecuteBlock')
+        .mockImplementation(async spec => liveBudgetResult(spec.BlockID));
+      await v.CompareFrozenTablesWithLive();
+      f.detectChanges();
+      const [sales, cost] = v.ActiveSheet.LiveTables;
+      expect(v.FrozenDriftComparisonResults[0]).toMatchObject({
+        WorksheetID: v.ActiveSheet.SheetID, TableID: sales.TableID, SnapshotRevision: expect.stringMatching(/.+/),
+      });
+      expect(query(f, '[data-testid="sheets-drift-row-sales"]')).not.toBeNull();
+      sales.FrozenSnapshot!.Rows[0].Amount = 60;
+      cost.QueryName = 'Different source';
+      expect(v.FrozenDriftComparisonResults.map(result => result.TableID)).toEqual(['fees']);
+      f.componentRef.setInput('PreVerifiedFrozenSnapshots', { ...v.PreVerifiedFrozenSnapshots });
+      f.detectChanges();
+      expect(query(f, '[data-testid="sheets-drift-row-sales"]')).toBeNull();
+      expect(query(f, '[data-testid="sheets-drift-row-cost"]')).toBeNull();
+      expect(query(f, '[data-testid="sheets-drift-row-fees"]')).not.toBeNull();
+    });
+
+    it('rejects a comparison when a snapshot is revised during the live request', async () => {
+      const v = frozenBudget().componentInstance;
+      vi.spyOn(DocumentLiveBlockEngine.Instance, 'ExecuteBlock')
+        .mockImplementation(async spec => liveBudgetResult(spec.BlockID));
+      const pending = v.CompareFrozenTablesWithLive();
+      v.ActiveSheet.LiveTables[0].FrozenSnapshot!.Rows[0].Amount = 60;
+      await pending;
+      expect(v.FrozenDriftComparisonResults.map(result => result.TableID)).toEqual(['cost', 'fees']);
+    });
+
+    it('reports a changed amount at unchanged count and distinguishes incomplete or unverified comparisons', async () => {
+      const f = frozenBudget();
+      const v = f.componentInstance;
+      vi.spyOn(DocumentLiveBlockEngine.Instance, 'ExecuteBlock').mockImplementation(async spec =>
+        ({ ...liveBudgetResult(spec.BlockID), TotalRowCount: spec.BlockID === 'cost' ? 5 : 1 }));
+      await v.CompareFrozenTablesWithLive();
+      f.detectChanges();
+      const texts = v.FrozenDriftComparisonResults.map(result => result.SummaryText);
+      expect(texts[0]).toContain('1 changed cell');
+      expect(texts[1]).toContain('Incomplete coverage');
+      expect(texts[2]).toContain('Count only');
+      expect(texts.join(' ')).not.toMatch(/No row drift|0 Drift|values match/);
+    });
+
+    it('retains visible active and aggregate warnings outside narrow-host metadata', () => {
+      const f = frozenBudget();
+      const v = f.componentInstance;
+      const [sales, cost] = v.ActiveSheet.LiveTables;
+      sales.Mode = cost.Mode = 'Live';
+      sales.AccessDenied = true;
+      cost.LastError = 'Timed out';
+      f.detectChanges();
+      const strip = query(f, '[data-testid="sheets-freshness-strip"]') as HTMLElement;
+      for (const label of ['Access denied', 'Refresh failed', 'Unverified snapshot']) {
+        const warnings = strip.querySelectorAll('.mj-sheets-warning');
+        expect(warnings[0].textContent).toContain(label);
+        expect(warnings[0].closest('.mj-sheets-region-meta')).toBeNull();
+        expect(warnings[1].textContent).toContain('2 other tables need attention');
+        strip.querySelector<HTMLButtonElement>('button[title="Next bound table"]')!.click();
+        f.detectChanges();
+      }
+    });
+
+    it('keeps the original worksheet and reports actual live, protected and failed transitions separately', async () => {
+      const f = frozenBudget();
+      const v = f.componentInstance;
+      const sheet = v.ActiveSheet;
+      sheet.LiveTables[1].LastRowCount = 0;
+      sheet.ProtectedRanges = [{ RangeID: 'lock', Range: 'A6', LockedByUserID: 'other', AllowEditors: false }];
+      const second = SpreadsheetEngine.Instance.AddWorksheet(v.Workbook, 'Review');
+      v.ActiveSheetID = sheet.SheetID;
+      const execute = vi.spyOn(DocumentLiveBlockEngine.Instance, 'ExecuteBlock').mockImplementation(async spec => ({
+        ...liveBudgetResult(spec.BlockID), Success: spec.BlockID !== 'fees',
+      }));
+      const switching = v.SwitchAllFrozenTablesToLive();
+      v.ActiveSheetID = second.SheetID;
+      await switching;
+      expect(v.ActiveSheet).toBe(second);
+      expect(execute).toHaveBeenCalledTimes(2);
+      expect(sheet.LiveTables.map(table => table.Mode)).toEqual(['Live', 'Frozen', 'Frozen']);
+      expect(sheet.Cells['A2'].RawValue).toBe(11);
+      expect(sheet.LiveTables[2].FrozenSnapshot?.Rows).toEqual([{ Amount: 10 }]);
+      expect(v.StatusBannerMessage).toContain('1 switched to Live · 1 skipped (protected) · 1 failed');
+    });
+
+    it.each([680, 702, 760, 960])('overlays the charts at %ipx and restores the Studio dock on resize', width => {
+      let resize: (size: number) => void = () => { throw new Error('Shell was never observed'); };
+      const disconnected = vi.fn();
+      class Observer implements ResizeObserver {
+        constructor(private readonly callback: ResizeObserverCallback) {}
+        observe(target: Element): void {
+          if (!target.classList.contains('mj-sheets-shell')) return;
+          this.disconnect = disconnected;
+          resize = size => this.callback([{
+            target, contentRect: new DOMRect(0, 0, size, 720), borderBoxSize: [], contentBoxSize: [], devicePixelContentBoxSize: [],
+          }], this);
+        }
+        disconnect(): void {}
+        unobserve(): void {}
+      }
+      vi.stubGlobal('ResizeObserver', Observer);
+      const f = budgetFixture();
+      const panel = () => query(f, '[data-testid="sheets-objects-strip"]');
+      const toggle = query(f, '[data-testid="sheets-toggle-charts-panel-btn"]') as HTMLButtonElement;
+      expect(toggle.textContent).toContain('Charts (1)');
+      expect(panel()?.parentElement).toBe(query(f, '.mj-sheets-workspace-body'));
+      expect((panel() as HTMLElement).style.width).toBe('376px');
+      expect(panel()?.textContent).toContain('Charts & Model Insights');
+      resize(width);
+      f.detectChanges();
+      expect(f.componentInstance.IsNarrowHost).toBe(true);
+      expect(panel()).toBeNull();
+      toggle.click();
+      f.detectChanges();
+      expect(panel()?.classList.contains('overlay')).toBe(true);
+      expect(query(f, '[data-testid="sheets-objects-splitter"]')).toBeNull();
+      (query(f, '[data-testid="sheets-charts-backdrop"]') as HTMLButtonElement).click();
+      f.detectChanges();
+      expect(panel()).toBeNull();
+      resize(961);
+      f.detectChanges();
+      expect(panel()?.classList.contains('overlay')).toBe(false);
+      f.destroy();
+      expect(disconnected).toHaveBeenCalledOnce();
+    });
+
+    it('uses core charts with stable inputs, compact currency labels and optional vertical bars', () => {
+      const f = budgetFixture();
+      const viewer = f.componentInstance;
+      const selectType = (type: string) => {
+        const select = query(f, '[data-testid="sheet-chart-type-plan"]') as HTMLSelectElement;
+        select.value = type;
+        select.dispatchEvent(new Event('change', { bubbles: true }));
+        f.detectChanges();
+        expect(viewer.ActiveSheet.Charts[0].ChartType).toBe(type);
+      };
+      const getPlot = () => {
+        const current = viewer.ActiveSheet.Charts[0];
+        return viewer.GetRangePlot(current, viewer.GetChartDataset(current)!);
+      };
+      const evaluate = vi.spyOn(SpreadsheetEngine.Instance, 'EvaluateWorkbook');
+      const plot = getPlot();
+      expect(plot.Series).toHaveLength(2);
+      expect(plot.Format(2880000)).toBe('$2.88M');
+      expect(plot.Format(960000)).toBe('$960K');
+      expect(getPlot()).toBe(plot);
+      expect(evaluate).not.toHaveBeenCalled();
+      const bars = f.debugElement.query(By.directive(MJBarChartComponent)).injector.get(MJBarChartComponent);
+      expect(bars.Orientation).toBe('horizontal');
+      expect(bars.ShowDataLabels).toBe(true);
+      expect(bars.HideSummaryVisually).toBe(true);
+      expect(bars.HideTableToggle).toBe(true);
+      expect(bars.LegendPosition).toBe('top');
+      expect(query(f, '[data-testid="sheet-chart-svg-plan"] mj-bar-chart')).not.toBeNull();
+      (query(f, '[data-testid="sheet-chart-orientation-plan"]') as HTMLButtonElement).click();
+      f.detectChanges();
+      expect(bars.Orientation).toBe('vertical');
+      SpreadsheetEngine.Instance.SetCell(viewer.Workbook, viewer.ActiveSheetID, 'C2', { Value: 780000 });
+      expect(getPlot().Series[1].Values[0]).toBe(780000);
+      f.detectChanges();
+      selectType('line');
+      expect(query(f, 'mj-area-chart')).not.toBeNull();
+      selectType('pie');
+      expect(query(f, 'mj-donut-chart')).not.toBeNull();
+      expect(getPlot().Slices[0]).toMatchObject({ Label: 'North', Value: 2880000 });
+    });
+
+    it('shows one editable range, quiet local sync, icon-only currencies and an opaque stable-ref chip', () => {
+      const f = budgetFixture();
+      const viewer = f.componentInstance;
+      const stable = viewer.ActiveSheet.Cells['B6'].FormulaStable!;
+      expect(stable).toContain('@RANGE(');
+      viewer.ConnectionStatus = 'local';
+      viewer.SelectCell(6, 2);
+      f.detectChanges();
+      const badge = query(f, '[data-testid="sheet-stable-formula-badge"]') as HTMLElement;
+      expect(badge.textContent?.trim()).toBe('Stable Ref ✓');
+      expect(badge.dataset.stableFormula).toBe(stable);
+      expect(badge.title).toBe(stable);
+      const range = query(f, '[data-testid="sheet-active-cell-address"] [data-testid="sheet-selected-range-input"]');
+      expect(range).toBeInstanceOf(HTMLInputElement);
+      expect(query(f, '.mj-sheets-formula-bar')?.textContent).not.toContain('SHEET_CELL');
+      expect(viewer.AllToolbarItems.filter(item => ['currency', 'percent'].includes(item.Key)).map(item => item.ShortLabel))
+        .toEqual([undefined, undefined]);
+      const status = query(f, '[data-testid="sheets-collab-status"]') as HTMLElement;
+      expect(status.title).toBe('Saved Locally');
+      expect(status.textContent?.trim()).toBe('');
+    });
+
+    it.each(['light', 'dark'])('keeps %s grid and C6 deletion contrast on normal, selected and pending fills', theme => {
+      const f = budgetFixture();
+      const styles = Array.from(document.querySelectorAll('style'), style => style.textContent).join('');
+      const tokens = readFileSync(resolve(__dirname, '../../../../../shared/src/lib/_tokens.scss'), 'utf8');
+      const active = theme === 'light' ? tokens.split('[data-theme="dark"] {')[0] : tokens;
+      const vars = new Map(Array.from(active.matchAll(/--mj-([\w-]+):\s*([^;]+);/g), match => [match[1], match[2]]));
+      const color = (token: string): string => {
+        const value = vars.get(token)!;
+        const reference = /^var\(--mj-([\w-]+)\)$/.exec(value);
+        return reference ? vars.get(reference[1])! : value;
+      };
+      const blend = (a: string, b: string, ratio: number) => {
+        const fg = ParseColorRgb(a)!;
+        const bg = ParseColorRgb(b)!;
+        const channel = (x: number, y: number) => Math.round(x * ratio + y * (1 - ratio)).toString(16).padStart(2, '0');
+        return '#' + channel(fg.R, bg.R) + channel(fg.G, bg.G) + channel(fg.B, bg.B);
+      };
+      expect(styles).toMatch(/\.mj-sheets-cell-suggestion-del[^{}]*\{[^}]*color:\s*var\(--mj-text-primary\)/);
+      expect(styles).toContain('color-mix(in srgb, var(--mj-border-strong) 68%, var(--mj-text-primary))');
+      expect(styles).toContain('color-mix(in srgb, var(--mj-status-success) 10%, var(--mj-bg-surface))');
+      expect(styles).toContain('var(--mj-surface-base-bg-selected)');
+      const surface = color('bg-surface');
+      const text = color('text-primary');
+      const grid = blend(color('border-strong'), text, 0.68);
+      const pending = blend(color('status-success'), surface, 0.1);
+      const selected = blend(color('brand-primary'), surface, 0.08);
+      for (const background of [surface, selected, pending]) {
+        expect(ComputeWcagContrastRatio(grid, background)).toBeGreaterThanOrEqual(2);
+      }
+      expect(ComputeWcagContrastRatio(text, pending)).toBeGreaterThanOrEqual(5);
+      const v = f.componentInstance;
+      v.ActiveSheet.Cells['C6'].Style!.BackgroundColor = grid;
+      v.OpenProposeSuggestionModal('C6');
+      v.PendingSuggestionValue = '1120000';
+      v.SubmitCellSuggestion();
+      f.detectChanges();
+      const pendingCell = query(f, '[data-address="C6"]') as HTMLElement;
+      expect(pendingCell.querySelector('del')?.textContent).toContain('$1,040,000');
+      expect(pendingCell.style.backgroundColor).toBe('');
+    });
+
+    it('distinguishes accounting rows, formats C6 and jumps to the pending edit without applying it', () => {
+      const f = budgetFixture();
+      const viewer = f.componentInstance;
+      viewer.CellSuggestions = [{
+        SuggestionID: 'proposal', SheetID: viewer.ActiveSheetID, Range: 'C6', ProposedValue: '1120000',
+        CurrentDisplayValue: '$1,040,000', Rationale: 'Updated plan', AuthorName: 'Finance',
+        AuthorUserID: 'agent', IsAgent: true, CreatedAt: '2026-12-12', Status: 'pending',
+      }];
+      viewer.SelectCell(1, 1);
+      f.detectChanges();
+      expect(query(f, '.financial-header [data-address="A1"]')).not.toBeNull();
+      expect(query(f, '.financial-subtotal [data-address="B4"]')?.textContent).toContain('($6,375,000)');
+      expect(query(f, '.financial-grand-total [data-address="A5"]')).not.toBeNull();
+      const cell = query(f, '.financial-grand-total [data-address="C6"]') as HTMLElement;
+      expect(cell.querySelector('ins')?.textContent?.trim()).toBe('$1,120,000');
+      expect(cell.querySelector('.mj-sheets-cell-suggestion-delta')?.textContent?.trim()).toBe('+$80k');
+      const insights = query(f, '[data-testid="sheets-model-insights"]') as HTMLElement;
+      expect(insights.textContent).toContain('1 formula · 0 live tables · 1 pending');
+      const jump = query(f, '[data-testid="sheets-jump-to-suggestion"]') as HTMLButtonElement;
+      expect(jump.textContent).toContain('C6 · Pending');
+      jump.click();
+      f.detectChanges();
+      expect(viewer.ActiveCellAddress).toBe('C6');
+      expect(viewer.ActiveSheet.Cells['C6'].RawValue).toBe(1040000);
+      expect(viewer.FocusedSuggestionID).toBe('proposal');
+    });
+
+    it('keeps the 28px bound strip below the formula bar and only attributes verified snapshots', () => {
+      const f = createEditableWorkbookFixture('Dues', workbook => {
+        workbook.Worksheets[0].LiveTables.push({
+          TableID: 'dues', Title: 'Chapter dues', SourceType: 'SavedQuery', QueryName: 'Dues', AnchorCell: 'C14',
+          Mode: 'Live',
+        });
+      });
+      const viewer = f.componentInstance;
+      const table = viewer.ActiveSheet.LiveTables[0];
+      // Viewer-scoped refresh telemetry is populated in-session (never persisted across SerializeWorkbook).
+      table.LastRowCount = 4;
+      table.LastColumnCount = 4;
+      table.LastRefreshedAt = '2026-10-10T10:00:00Z';
+      f.componentRef.setInput('PreVerifiedFrozenSnapshots', {});
+      f.detectChanges();
+      const strip = query(f, '[data-testid="sheets-freshness-strip"]') as HTMLElement;
+      expect(strip.previousElementSibling).toBe(query(f, '[data-testid="sheets-formula-bar"]'));
+      expect(strip.textContent).toMatch(/Live.*Chapter dues.*C14:F18.*Refreshed.*4 rows/s);
+      expect(query(f, '[data-testid="sheets-freshness-refresh"]')).not.toBeNull();
+      expect(query(f, '[data-testid="sheets-freshness-freeze"]')).not.toBeNull();
+      expect(query(f, '[data-address="F18"]')?.getAttribute('data-bound-mode')).toBe('Live');
+      expect(query(f, '[data-address="G18"]')?.getAttribute('data-bound-mode')).toBeNull();
+      table.Mode = 'Frozen';
+      table.FrozenSnapshot = {
+        FrozenAt: '2026-12-10T12:00:00Z', FrozenByUserName: 'Original', FrozenByUserID: 'user-1',
+        Columns: [], Rows: [], TotalRowCount: 0, SecurityWarningAcknowledged: true,
+      };
+      f.componentRef.setInput('PreVerifiedFrozenSnapshots', { dues: { Verified: false } });
+      f.detectChanges();
+      expect(strip.textContent).toContain('Unverified snapshot');
+      expect(strip.textContent).not.toContain('Original');
+      expect(strip.textContent).not.toContain('Signed');
+      f.componentRef.setInput('PreVerifiedFrozenSnapshots', { dues: { Verified: true, FrozenByUserName: 'Signer' } });
+      f.detectChanges();
+      expect(strip.textContent).toMatch(/Frozen Snapshot.*HMAC-SHA256 Signed.*Signer.*Compare Live.*Go live/s);
+      expect(query(f, '[data-address="C14"]')?.getAttribute('data-bound-mode')).toBe('Frozen');
+      const styles = Array.from(document.querySelectorAll('style'), style => style.textContent).join('');
+      expect(styles).toMatch(/\.mj-sheets-freshness[^{}]*\{[^}]*height:\s*28px/);
+      expect(styles).toContain('container-name: mj-sheets');
+      expect(styles).toContain('@container mj-sheets (max-width: 960px)');
+      expect(styles).toContain('color-mix(in srgb, var(--mj-border-strong) 68%, var(--mj-text-primary))');
+      expect(styles).toContain('3px double var(--mj-brand-primary)');
+      expect(styles).toContain('tabular-nums lining-nums');
+    });
+  });
 
   it('preserves multi-cell range on inside right-click and refocuses on outside right-click', () => {
     const f = createEditableWorkbookFixture('RangePreservationTest');
@@ -737,6 +1368,8 @@ describe('SpreadsheetArtifactViewerComponent DOM', () => {
     f.componentInstance.CollaborationSession = session;
 
     const source = f.componentInstance.Workbook.Worksheets[0];
+    SpreadsheetEngine.Instance.SetCell(f.componentInstance.Workbook, source.SheetID, 'A2',
+      { Value: 'private', LiveTableID: 'tbl-orig' });
     f.componentInstance.OnContextMenuCommand({ Type: 'duplicate-sheet', SheetID: source.SheetID });
 
     expect(f.componentInstance.Workbook.Worksheets.length).toBe(2);
@@ -754,6 +1387,7 @@ describe('SpreadsheetArtifactViewerComponent DOM', () => {
     expect(copy.Charts[0].ChartID).not.toBe('chart-orig');
     expect(copy.Charts[0].SheetID).toBe(copy.SheetID);
     expect(copy.LiveTables[0].TableID).not.toBe('tbl-orig');
+    expect(copy.Cells.A2.LiveTableID).toBe(copy.LiveTables[0].TableID);
     expect(copy.EmbeddedArtifacts[0].EmbedID).not.toBe('emb-orig');
     expect(copy.ProtectedRanges?.[0].RangeID).not.toBe('prot-orig');
     expect(metaSpy).toHaveBeenCalledWith(f.componentInstance.Workbook);
@@ -839,6 +1473,47 @@ describe('SpreadsheetArtifactViewerComponent DOM', () => {
     expect(f.componentInstance.ActiveSheet.LiveTables.length).toBe(1);
     expect(f.componentInstance.ActiveSheet.LiveTables[0].TableID).toBe('tbl-edit-1');
     expect(f.componentInstance.ActiveSheet.LiveTables[0].Title).toBe('Updated Agents');
+  });
+
+  it('keeps the modal open when a destination row below the anchor is protected', async () => {
+    const engine = SpreadsheetEngine.Instance;
+    const original = engine.GetHostAdapter();
+    const f = createEditableWorkbookFixture('Protected destination', wb => {
+      wb.Worksheets[0].LiveTables.push({ TableID: 'table', Title: 'Sales', SourceType: 'SavedQuery',
+        QueryName: 'Sales', AnchorCell: 'A1', Mode: 'Live' });
+      wb.Worksheets[0].ProtectedRanges = [{ RangeID: 'lock', Range: 'D2', LockedByUserID: 'owner' }];
+    });
+    const viewer = f.componentInstance;
+    const provider: Partial<IMetadataProvider> = {
+      Entities: [], CurrentUser: { ID: 'editor', Name: 'Editor' } as IMetadataProvider['CurrentUser'],
+    };
+    viewer.Provider = Object.assign(Object.create(null) as IMetadataProvider, provider, {
+      RunView: async () => ({ Success: true, Results: [], TotalRowCount: 0, RowCount: 0, ExecutionTime: 0, ErrorMessage: '' }),
+    });
+    viewer.Permissions = { ArtifactID: 'document', CanEdit: true, CanRead: true, CanShare: false,
+      CanDelete: false, Source: 'ArtifactPermission', Reason: 'Shared editor' };
+    try {
+      engine.SetHostAdapter({ ExecuteDocumentBlock: async spec => ({
+        BlockID: spec.BlockID, Kind: spec.Kind, Mode: 'Live', Success: true,
+        Columns: [{ Name: 'Total', DisplayName: 'Total' }], Rows: [{ Total: 99 }], TotalRowCount: 1,
+      }) });
+      await viewer.RefreshAllLiveData();
+      viewer.OnContextMenuCommand({ Type: 'open-live-table-editor', TableID: 'table' });
+      f.detectChanges();
+      const anchor = query(f, '[data-testid="sheet-new-table-anchor"]') as HTMLInputElement;
+      anchor.value = 'D1';
+      anchor.dispatchEvent(new Event('input'));
+      const save = vi.spyOn(viewer, 'ConfirmAddLiveTable');
+      (query(f, '[data-testid="sheet-confirm-add-table-btn"]') as HTMLButtonElement).click();
+      await save.mock.results[0].value;
+      f.detectChanges();
+      expect(viewer.StatusBannerMessage).toContain('protected');
+      expect(viewer.ActiveSheet.Cells.A2.RawValue).toBe(99);
+      expect(viewer.ActiveSheet.Cells.D1).toBeUndefined();
+      expect(query(f, '[data-testid="sheet-new-table-anchor"]')).toBeTruthy();
+    } finally {
+      engine.SetHostAdapter(original);
+    }
   });
 
   it('surfaces inline error card for invalid-UUID embedded artifact and opens inline dimension dialog instead of window.prompt', async () => {
@@ -977,7 +1652,7 @@ describe('SpreadsheetArtifactViewerComponent DOM', () => {
       { MinValue: -25, MaxValue: 25, ZeroY: 79 },
     );
     expect(line[0].Points[0].Y).toBeGreaterThan(79);
-    expect(Number.isFinite(line[0].Points[1].Y)).toBe(true);
+    expect(line[0].Points).toHaveLength(1); // NaN is a gap, not a fabricated point.
   });
 
   it('closes lock bypasses on AddLiveTable, ToggleProtection, Freeze/Unfreeze, Source JSON, and Paste', async () => {
@@ -1024,6 +1699,15 @@ describe('SpreadsheetArtifactViewerComponent DOM', () => {
     f.componentInstance.NewLiveTableTitle = 'Injected Live';
     await f.componentInstance.ConfirmAddLiveTable();
     expect(f.componentInstance.ActiveSheet.LiveTables.length).toBe(1);
+
+    f.detectChanges();
+    expect(query(f, '[data-testid="sheet-table-unfreeze-tbl-lock-1"]')).toBeNull();
+    f.componentInstance.ActiveSheet.LiveTables[0].Mode = 'Live';
+    f.componentInstance.SelectCell(1, 1);
+    f.detectChanges();
+    expect(query(f, '[data-testid="sheet-table-refresh-tbl-lock-1"]')).not.toBeNull();
+    expect(query(f, '[data-testid="sheet-table-freeze-tbl-lock-1"]')).toBeNull();
+    f.componentInstance.ActiveSheet.LiveTables[0].Mode = 'Frozen';
 
     // 2. ToggleSelectedRangeProtection & UnfreezeLiveTable blocked without CanManageDocumentLocks
     f.componentInstance.SelectCell(1, 2);
@@ -1222,12 +1906,15 @@ describe('SpreadsheetArtifactViewerComponent DOM', () => {
     const f = renderComponentFixture(SpreadsheetArtifactViewerComponent, {
       imports: [
         FormsModule,
+        MJChartsModule,
         SheetPluginViewerStubComponent,
         StubArtifactEmbedFrameComponent,
         StubUniversalEmbedPickerComponent,
         XlsxPreviewStubComponent,
         ArtifactAgentPresenceBarComponent,
         ArtifactCommandPaletteComponent,
+        CommentComposerComponent,
+        CommentMentionTextComponent,
       ],
       declarations: [SpreadsheetArtifactViewerComponent, MjContextMenuComponent],
       providers: [{ provide: MJNotificationService, useValue: { CreateSimpleNotification: vi.fn() } }],
@@ -1270,12 +1957,15 @@ describe('SpreadsheetArtifactViewerComponent DOM', () => {
     const f = renderComponentFixture(SpreadsheetArtifactViewerComponent, {
       imports: [
         FormsModule,
+        MJChartsModule,
         SheetPluginViewerStubComponent,
         StubArtifactEmbedFrameComponent,
         StubUniversalEmbedPickerComponent,
         XlsxPreviewStubComponent,
         ArtifactAgentPresenceBarComponent,
         ArtifactCommandPaletteComponent,
+        CommentComposerComponent,
+        CommentMentionTextComponent,
       ],
       declarations: [SpreadsheetArtifactViewerComponent, MjContextMenuComponent],
       providers: [{ provide: MJNotificationService, useValue: { CreateSimpleNotification: vi.fn() } }],
@@ -1741,6 +2431,730 @@ describe('SpreadsheetArtifactViewerComponent DOM', () => {
       expect(f.componentInstance.ActiveSheet.Cells['C2']?.RawValue).toBe(333);
       expect(f.componentInstance.FormulaBarInput).toBe('333');
       expect(document.activeElement).toBe(gridContainer);
+    });
+  });
+
+  describe('Wave 2C-Sheets: In-Cell WYSIWYG Suggestions, Anchored Margin Cards & Unified @Agent/@User', () => {
+    function makeMockConversation(overrides: Record<string, object | string | boolean | null | Function>): MJConversationEntity {
+      const conv = Object.create(MJConversationEntity.prototype) as MJConversationEntity;
+      const descriptors: PropertyDescriptorMap = {};
+      for (const [k, v] of Object.entries(overrides)) {
+        descriptors[k] = { value: v, writable: true, configurable: true, enumerable: true };
+      }
+      Object.defineProperties(conv, descriptors);
+      return conv;
+    }
+
+    function makeMockDetail(overrides: Record<string, object | string | boolean | null | Function>): MJConversationDetailEntity {
+      const detail = Object.create(MJConversationDetailEntity.prototype) as MJConversationDetailEntity;
+      const descriptors: PropertyDescriptorMap = {};
+      for (const [k, v] of Object.entries(overrides)) {
+        descriptors[k] = { value: v, writable: true, configurable: true, enumerable: true };
+      }
+      Object.defineProperties(detail, descriptors);
+      return detail;
+    }
+
+    it('renders in-cell <del>/<ins> suggestions with numeric delta badge, formula bar hint, and Suggesting/Clean Preview toggle', () => {
+      const f = createEditableWorkbookFixture('InCellWysiwygTest', (wb) => {
+        const ws = wb.Worksheets[0];
+        ws.Name = 'Forecast';
+        SpreadsheetEngine.Instance.SetCell(wb, ws.SheetID, 'C4', {
+          Value: 441000,
+          Style: { FormatType: 'currency', NumberFormatPattern: '$#,##0' },
+        }, false);
+        SpreadsheetEngine.Instance.SetCell(wb, ws.SheetID, 'C5', {
+          Value: 270400,
+          Style: { FormatType: 'currency', NumberFormatPattern: '$#,##0' },
+        }, true);
+      });
+      const sheet = f.componentInstance.ActiveSheet;
+      f.componentInstance.CellSuggestions = [
+        {
+          SuggestionID: 'sug-c4-c5',
+          SheetID: sheet.SheetID,
+          Range: 'C4:C5',
+          ProposedValue: '$470,400',
+          CurrentDisplayValue: '$441,000',
+          Rationale: 'Reflect 12% Q3 renewal lift',
+          AuthorName: 'Analyst',
+          AuthorUserID: 'agent-analyst',
+          IsAgent: true,
+          CreatedAt: new Date().toISOString(),
+          Status: 'pending',
+        },
+        {
+          SuggestionID: 'sug-accepted',
+          SheetID: sheet.SheetID,
+          Range: 'B1',
+          ProposedValue: 'Ignored',
+          CurrentDisplayValue: 'Old',
+          Rationale: 'Already resolved',
+          AuthorName: 'Analyst',
+          AuthorUserID: 'agent-analyst',
+          IsAgent: true,
+          CreatedAt: new Date().toISOString(),
+          Status: 'accepted',
+        },
+      ];
+      f.componentInstance.SelectCell(4, 3); // C4
+      f.detectChanges();
+
+      // Helper matches single cell & range case-insensitively and skips accepted suggestions
+      expect(f.componentInstance.GetCellPendingSuggestions(4, 3)).toHaveLength(1);
+      expect(f.componentInstance.GetCellPendingSuggestions(5, 3)).toHaveLength(1);
+      expect(f.componentInstance.GetCellPendingSuggestions(1, 2)).toHaveLength(0);
+
+      // Grid cell C4 renders <del>, <ins>, numeric delta badge (+$29.4k), and pending highlight class
+      const cellC4 = query(f, '[data-testid="sheet-cell-C4"]') as HTMLElement;
+      expect(cellC4.classList.contains('has-pending-suggestion')).toBe(true);
+      expect(cellC4.querySelector('del')?.textContent?.trim()).toBe('$441,000');
+      expect(cellC4.querySelector('ins')?.textContent?.trim()).toBe('$470,400');
+      expect(cellC4.querySelector('.mj-sheets-cell-suggestion-delta')?.textContent?.trim()).toBe('+$29.4k');
+
+      // Formula bar displays proposed value + "(suggested by Analyst; was $441,000)"
+      const formulaHint = query(f, '[data-testid="sheet-formula-suggestion-hint"]') as HTMLElement;
+      expect(formulaHint).not.toBeNull();
+      expect(formulaHint.textContent).toContain('(suggested by Analyst; was $441,000)');
+
+      // Clean Preview toggle hides inline cell redlines while preserving cell value
+      const toggleBtn = query(f, '[data-testid="sheets-redlines-toggle"]') as HTMLButtonElement;
+      expect(toggleBtn).not.toBeNull();
+      expect(toggleBtn.textContent).toContain('Suggesting');
+      toggleBtn.click();
+      f.detectChanges();
+
+      expect(f.componentInstance.ShowInlineSuggestions).toBe(false);
+      expect(toggleBtn.textContent).toContain('Clean Preview');
+      expect(cellC4.classList.contains('has-pending-suggestion')).toBe(false);
+      expect(cellC4.querySelector('del')).toBeNull();
+      expect(cellC4.textContent).toContain('$441,000');
+    });
+
+    it('renders <mj-comment-composer>, <mj-comment-mention-text>, and All/Open/Resolved filter pills inside comments drawer', () => {
+      const f = createEditableWorkbookFixture('DrawerUpgradeTest');
+      const sheet = f.componentInstance.ActiveSheet;
+      f.componentInstance.AnchoredThreads = [
+        {
+          ConversationID: 'conv-open-1',
+          AnchorKey: `${sheet.SheetID}:C4`,
+          AnchorLabel: `${sheet.Name}!C4`,
+          QuotedText: 'C4',
+          Status: 'Open',
+          AgentMode: 'suggest',
+          CreatedAt: new Date().toISOString(),
+          Messages: [
+            {
+              DetailID: 'msg-1',
+              UserName: 'Amith',
+              Role: 'User',
+              Message: 'Check @{"type":"agent","id":"ag-1","name":"Analyst"} and @{"type":"user","id":"u-2","name":"Alice"}',
+              CreatedAt: new Date().toISOString(),
+              Mentions: ['Analyst', 'Alice'],
+            },
+          ],
+        },
+        {
+          ConversationID: 'conv-res-1',
+          AnchorKey: `${sheet.SheetID}:D5`,
+          AnchorLabel: `${sheet.Name}!D5`,
+          QuotedText: 'D5',
+          Status: 'Resolved',
+          AgentMode: 'suggest',
+          CreatedAt: new Date().toISOString(),
+          Messages: [
+            {
+              DetailID: 'msg-2',
+              UserName: 'Alice',
+              Role: 'User',
+              Message: 'Approved Q4 adjustment',
+              CreatedAt: new Date().toISOString(),
+              Mentions: [],
+            },
+          ],
+        },
+      ];
+      f.componentInstance.ToggleCommentsDrawer();
+      f.detectChanges();
+
+      expect(query(f, '[data-testid="sheets-comments-drawer"]')).not.toBeNull();
+      expect(query(f, 'mj-comment-composer[data-testid="sheet-new-comment-composer"]')).not.toBeNull();
+      expect(query(f, 'mj-comment-composer[data-testid="sheet-reply-composer-conv-open-1"]')).not.toBeNull();
+
+      // Mention pills rendered via <mj-comment-mention-text>
+      const threadCard = query(f, '[data-conversation-id="conv-open-1"]') as HTMLElement;
+      expect(threadCard.querySelector('mj-comment-mention-text')).not.toBeNull();
+      expect(threadCard.querySelector('.mj-comment-mention-pill--agent')?.textContent).toContain('@Analyst');
+      expect(threadCard.querySelector('.mj-comment-mention-pill--user')?.textContent).toContain('@Alice');
+
+      // Filter pills filter Open vs Resolved vs All
+      expect(f.componentInstance.FilteredAnchoredThreads).toHaveLength(2);
+      (query(f, '[data-testid="sheet-comments-filter-open"]') as HTMLButtonElement).click();
+      f.detectChanges();
+      expect(f.componentInstance.FilteredAnchoredThreads.map((t) => t.ConversationID)).toEqual(['conv-open-1']);
+      expect(query(f, '[data-conversation-id="conv-res-1"]')).toBeNull();
+
+      (query(f, '[data-testid="sheet-comments-filter-resolved"]') as HTMLButtonElement).click();
+      f.detectChanges();
+      expect(f.componentInstance.FilteredAnchoredThreads.map((t) => t.ConversationID)).toEqual(['conv-res-1']);
+
+      (query(f, '[data-testid="sheet-comments-filter-all"]') as HTMLButtonElement).click();
+      f.detectChanges();
+      expect(f.componentInstance.FilteredAnchoredThreads).toHaveLength(2);
+    });
+
+    it('dispatches ONLY @Agent (never @User) on initial comment create AND reply via InvokeAgentInCommentThread, shows calm shimmer, and refreshes on completion', async () => {
+      const statusStream$ = new Subject<string>();
+      const savedConvs: MJConversationEntity[] = [];
+      const savedDetails: MJConversationDetailEntity[] = [];
+      let nextId = 1;
+
+      const fakeProvider = {
+        CurrentUser: new UserInfo(undefined, { ID: 'user-amith', Name: 'Amith Nagarajan', Email: 'amith@example.com' }),
+        EntityByName: vi.fn((name: string) => (name === 'MJ: Artifacts' ? { ID: 'ent-artifacts-1' } : undefined)),
+        PushStatusUpdates: vi.fn(() => statusStream$.asObservable()),
+        RunView: vi.fn(async (params: { EntityName?: string }) => {
+          if (params?.EntityName === 'MJ: Conversations') {
+            return { Success: true, Results: [...savedConvs], RowCount: savedConvs.length, TotalRowCount: savedConvs.length, ExecutionTime: 0, ErrorMessage: '' };
+          }
+          if (params?.EntityName === 'MJ: Conversation Details') {
+            return { Success: true, Results: [...savedDetails], RowCount: savedDetails.length, TotalRowCount: savedDetails.length, ExecutionTime: 0, ErrorMessage: '' };
+          }
+          return { Success: true, Results: [], RowCount: 0, TotalRowCount: 0, ExecutionTime: 0, ErrorMessage: '' };
+        }),
+        GetEntityObject: vi.fn(async (entityName: string) => {
+          if (entityName === 'MJ: Conversations') {
+            const conv = makeMockConversation({
+              ID: '',
+              Name: '',
+              UserID: '',
+              Status: 'Available',
+              LinkedEntityID: '',
+              LinkedRecordID: '',
+              AnchorType: 'SheetRange',
+              AnchorKey: '',
+              AnchorMetadata: null,
+              IsResolved: false,
+              IsArchived: false,
+              NewRecord: vi.fn(),
+              Save: vi.fn(async () => {
+                Object.defineProperty(conv, 'ID', { value: `conv-persisted-${nextId++}`, writable: true, configurable: true, enumerable: true });
+                savedConvs.push(conv);
+                return true;
+              }),
+              Delete: vi.fn(async () => true),
+            });
+            return conv;
+          }
+          const detail = makeMockDetail({
+            ID: '',
+            ConversationID: '',
+            UserID: '',
+            Role: 'User',
+            Message: '',
+            NewRecord: vi.fn(),
+            Save: vi.fn(async () => {
+              Object.defineProperty(detail, 'ID', { value: `det-persisted-${nextId++}`, writable: true, configurable: true, enumerable: true });
+              savedDetails.push(detail);
+              return true;
+            }),
+          });
+          return detail;
+        }),
+      } as Partial<IMetadataProvider> as IMetadataProvider;
+
+      const invokeSpy = vi
+        .spyOn(DocumentCollaborationService.prototype, 'InvokeAgentInCommentThread')
+        .mockResolvedValue({
+          HandledByServer: true,
+          Success: true,
+          SessionID: 'sess-sheet-agent-1',
+          ConversationID: 'conv-persisted-1',
+          AgentID: 'agent-analyst-id',
+          AgentName: 'Analyst',
+          Status: 'Started',
+        });
+      vi.spyOn(DocumentCollaborationService.prototype, 'ResolvePermissionsFromServer')
+        .mockImplementation(async (artifactId) => ({
+          ArtifactID: artifactId,
+          CanRead: true,
+          CanEdit: true,
+          CanShare: true,
+          CanDelete: true,
+          Source: 'Owner',
+          Reason: 'Owner',
+        }));
+
+      const wb = SpreadsheetEngine.Instance.CreateEmptyWorkbook('AgentDispatchTest');
+      const ver = Object.create(MJArtifactVersionEntity.prototype) as MJArtifactVersionEntity;
+      Object.defineProperties(ver, {
+        ID: { value: '11111111-1111-4111-8111-111111111188', enumerable: true },
+        ArtifactID: { value: '22222222-2222-4222-8222-222222222288', enumerable: true },
+        Name: { value: 'AgentDispatchTest', enumerable: true },
+        VersionNumber: { value: 1, enumerable: true },
+        ContentMode: { value: 'Text', enumerable: true },
+        Configuration: { value: null, enumerable: true },
+        Content: { value: SpreadsheetEngine.Instance.SerializeWorkbook(wb), enumerable: true },
+      });
+
+      const f = renderComponentFixture(SpreadsheetArtifactViewerComponent, {
+        imports: [
+          FormsModule,
+          MJChartsModule,
+          SheetPluginViewerStubComponent,
+          StubArtifactEmbedFrameComponent,
+          StubUniversalEmbedPickerComponent,
+          XlsxPreviewStubComponent,
+          ArtifactAgentPresenceBarComponent,
+          ArtifactCommandPaletteComponent,
+          CommentComposerComponent,
+          CommentMentionTextComponent,
+        ],
+        declarations: [SpreadsheetArtifactViewerComponent, MjContextMenuComponent],
+        providers: [{ provide: MJNotificationService, useValue: { CreateSimpleNotification: vi.fn() } }],
+        inputs: {
+          Provider: fakeProvider,
+          artifactVersion: ver,
+          readonly: false,
+        },
+      });
+      await f.whenStable();
+      f.componentInstance.Permissions = {
+        ArtifactID: ver.ArtifactID,
+        CanRead: true,
+        CanEdit: true,
+        CanShare: true,
+        CanDelete: true,
+        Source: 'Owner',
+        Reason: 'Owner',
+      };
+      f.componentInstance.ShowCommentsDrawer = true;
+      f.detectChanges();
+
+      // 1. User-only mention (@Alice) on initial comment create MUST NOT invoke agent
+      const userOnlyEvent: CommentComposerSubmitEvent = {
+        WireText: 'cc @{"type":"user","id":"u-alice","name":"Alice"} please review',
+        PlainText: 'cc @Alice please review',
+        UserMentions: [{ Type: 'user', ID: 'u-alice', Name: 'Alice' }],
+        AgentMentions: [],
+        AgentMode: 'suggest',
+      };
+      await f.componentInstance.CreateAnchoredSheetRangeComment(userOnlyEvent);
+      expect(invokeSpy).not.toHaveBeenCalled();
+
+      // 2. Mixed @User + @Agent on initial comment create dispatches ONLY @Agent
+      const mixedCreateEvent: CommentComposerSubmitEvent = {
+        WireText: '@{"type":"agent","id":"agent-analyst-id","name":"Analyst"} update C4 cc @{"type":"user","id":"u-alice","name":"Alice"}',
+        PlainText: '@Analyst update C4 cc @Alice',
+        UserMentions: [{ Type: 'user', ID: 'u-alice', Name: 'Alice' }],
+        AgentMentions: [{ Type: 'agent', ID: 'agent-analyst-id', Name: 'Analyst' }],
+        AgentMode: 'suggest',
+      };
+      await f.componentInstance.CreateAnchoredSheetRangeComment(mixedCreateEvent);
+      f.detectChanges();
+
+      expect(invokeSpy).toHaveBeenCalledTimes(1);
+      expect(invokeSpy).toHaveBeenCalledWith(
+        expect.objectContaining({
+          AgentID: 'agent-analyst-id',
+          AgentHandle: 'Analyst',
+          AgentMode: 'suggest',
+          AnchorType: 'SheetRange',
+          LinkedEntityName: 'MJ: Artifacts',
+          LinkedRecordID: ver.ArtifactID,
+        }),
+        fakeProvider,
+      );
+
+      // Calm shimmer pill visible while agent executes
+      const targetThread = f.componentInstance.AnchoredThreads[0];
+      const activeConvId = targetThread.ConversationID;
+      expect(f.componentInstance.WorkingAgentByConversation[activeConvId]).toBe('Analyst');
+      const workingPill = query(f, `[data-testid="sheet-agent-working-${activeConvId}"]`);
+      expect(workingPill?.textContent).toContain('Analyst is working…');
+
+      // Completion event clears shimmer pill and reloads comments + suggestions
+      const runViewSpy = (fakeProvider as unknown as { RunView: ReturnType<typeof vi.fn> }).RunView;
+      runViewSpy.mockClear();
+      statusStream$.next(JSON.stringify({
+        data: {
+          sessionId: 'sess-sheet-agent-1',
+          type: 'complete',
+          success: true,
+        },
+      }));
+      await Promise.resolve();
+      f.detectChanges();
+
+      expect(f.componentInstance.WorkingAgentByConversation[activeConvId]).toBeUndefined();
+      expect(query(f, `[data-testid="sheet-agent-working-${activeConvId}"]`)).toBeNull();
+      expect(runViewSpy).toHaveBeenCalled();
+
+      // 3. Reply with @User only does NOT invoke agent; reply with @Agent invokes InvokeAgentInCommentThread
+      invokeSpy.mockClear();
+      await f.componentInstance.ReplyToAnchoredThread(targetThread, userOnlyEvent);
+      expect(invokeSpy).not.toHaveBeenCalled();
+
+      await f.componentInstance.ReplyToAnchoredThread(targetThread, {
+        WireText: '@{"type":"agent","id":"agent-analyst-id","name":"Analyst"} stress-test D5',
+        PlainText: '@Analyst stress-test D5',
+        UserMentions: [],
+        AgentMentions: [{ Type: 'agent', ID: 'agent-analyst-id', Name: 'Analyst' }],
+        AgentMode: 'edit',
+      });
+      expect(invokeSpy).toHaveBeenCalledTimes(1);
+      expect(invokeSpy).toHaveBeenCalledWith(
+        expect.objectContaining({
+          ConversationID: targetThread.ConversationID,
+          AgentID: 'agent-analyst-id',
+          AgentMode: 'edit',
+        }),
+        fakeProvider,
+      );
+      expect(savedConvs.length).toBeGreaterThanOrEqual(2);
+      expect(savedDetails.length).toBeGreaterThanOrEqual(3);
+    });
+
+    it('rolls back saved MJ: Conversations record if initial detail save fails', async () => {
+      const deleteSpy = vi.fn(async () => true);
+      const notifyErr = vi.fn();
+      const fakeProvider = {
+        CurrentUser: new UserInfo(undefined, { ID: 'user-1', Name: 'Amith' }),
+        EntityByName: vi.fn((name: string) => (name === 'MJ: Artifacts' ? { ID: 'ent-art' } : undefined)),
+        RunView: vi.fn(async () => ({ Success: true, Results: [], RowCount: 0, TotalRowCount: 0, ExecutionTime: 0, ErrorMessage: '' })),
+        GetEntityObject: vi.fn(async (entityName: string) => {
+          if (entityName === 'MJ: Conversations') {
+            const conv = makeMockConversation({
+              ID: '',
+              Name: '',
+              UserID: '',
+              Status: 'Available',
+              LinkedEntityID: '',
+              LinkedRecordID: '',
+              AnchorType: 'SheetRange',
+              AnchorKey: '',
+              AnchorMetadata: null,
+              IsResolved: false,
+              IsArchived: false,
+              NewRecord: vi.fn(),
+              Save: vi.fn(async () => {
+                Object.defineProperty(conv, 'ID', { value: 'conv-rollback-1', writable: true, configurable: true, enumerable: true });
+                return true;
+              }),
+              Delete: deleteSpy,
+            });
+            return conv;
+          }
+          const detail = makeMockDetail({
+            ID: '',
+            ConversationID: '',
+            UserID: '',
+            Role: 'User',
+            Message: '',
+            LatestResult: { Message: 'Detail save boom' },
+            NewRecord: vi.fn(),
+            Save: vi.fn(async () => false),
+          });
+          return detail;
+        }),
+      } as Partial<IMetadataProvider> as IMetadataProvider;
+
+      const wb = SpreadsheetEngine.Instance.CreateEmptyWorkbook('RollbackTest');
+      const ver = Object.create(MJArtifactVersionEntity.prototype) as MJArtifactVersionEntity;
+      Object.defineProperties(ver, {
+        ID: { value: '11111111-1111-4111-8111-111111111177', enumerable: true },
+        ArtifactID: { value: '22222222-2222-4222-8222-222222222277', enumerable: true },
+        Name: { value: 'RollbackTest', enumerable: true },
+        VersionNumber: { value: 1, enumerable: true },
+        ContentMode: { value: 'Text', enumerable: true },
+        Configuration: { value: null, enumerable: true },
+        Content: { value: SpreadsheetEngine.Instance.SerializeWorkbook(wb), enumerable: true },
+      });
+
+      const f = renderComponentFixture(SpreadsheetArtifactViewerComponent, {
+        imports: [
+          FormsModule,
+          MJChartsModule,
+          SheetPluginViewerStubComponent,
+          StubArtifactEmbedFrameComponent,
+          StubUniversalEmbedPickerComponent,
+          XlsxPreviewStubComponent,
+          ArtifactAgentPresenceBarComponent,
+          ArtifactCommandPaletteComponent,
+          CommentComposerComponent,
+          CommentMentionTextComponent,
+        ],
+        declarations: [SpreadsheetArtifactViewerComponent, MjContextMenuComponent],
+        providers: [{ provide: MJNotificationService, useValue: { CreateSimpleNotification: notifyErr } }],
+        inputs: {
+          Provider: fakeProvider,
+          artifactVersion: ver,
+          readonly: false,
+        },
+      });
+      await f.whenStable();
+      f.componentInstance.Permissions = {
+        ArtifactID: ver.ArtifactID,
+        CanRead: true,
+        CanEdit: true,
+        CanShare: true,
+        CanDelete: true,
+        Source: 'Owner',
+        Reason: 'Owner',
+      };
+      f.componentInstance.NewCommentText = 'Should rollback';
+      await f.componentInstance.CreateAnchoredSheetRangeComment();
+
+      expect(deleteSpy).toHaveBeenCalledTimes(1);
+      expect(f.componentInstance.AnchoredThreads).toHaveLength(0);
+      expect(notifyErr).toHaveBeenCalledWith('Detail save boom', 'error', 4000);
+    });
+
+    it('syncs IsResolved and AnchorMetadata.status on resolve/reopen while preserving restrictedFields, and focuses resolved threads on NavigationAnchor deep link', async () => {
+      const f = createEditableWorkbookFixture('ResolutionAndDeepLinkTest', (wb) => {
+        const s1 = wb.Worksheets[0];
+        s1.Name = 'Main';
+        const s2 = SpreadsheetEngine.Instance.AddWorksheet(wb, 'Risk');
+        SpreadsheetEngine.Instance.SetCell(wb, s2.SheetID, 'D5', { Value: 260000 }, true);
+      });
+      const riskSheet = f.componentInstance.Workbook.Worksheets[1];
+      const saveSpy = vi.fn(async () => true);
+      const mockConv = makeMockConversation({
+        ID: 'conv-sync-1',
+        IsResolved: false,
+        IsArchived: false,
+        AnchorMetadata: JSON.stringify({
+          sheetId: riskSheet.SheetID,
+          range: 'D5',
+          restrictedFields: ['Salary'],
+          status: 'Open',
+        }),
+        Save: saveSpy,
+      });
+
+      const compRecord = f.componentInstance as unknown as {
+        persistedThreadConversations?: Map<string, MJConversationEntity>;
+      };
+      compRecord.persistedThreadConversations?.set('conv-sync-1', mockConv);
+
+      const thread = {
+        ConversationID: 'conv-sync-1',
+        AnchorKey: `${riskSheet.SheetID}:D5`,
+        AnchorLabel: 'Risk!D5',
+        QuotedText: 'D5',
+        Status: 'Open' as const,
+        AgentMode: 'suggest' as const,
+        CreatedAt: new Date().toISOString(),
+        Messages: [],
+      };
+      f.componentInstance.AnchoredThreads = [thread];
+
+      await f.componentInstance.ResolveAnchoredThread(thread);
+      expect(thread.Status).toBe('Resolved');
+      expect(mockConv.IsResolved).toBe(true);
+      const resolvedMeta = JSON.parse(mockConv.AnchorMetadata!) as Record<string, unknown>;
+      expect(resolvedMeta['status']).toBe('Resolved');
+      expect(resolvedMeta['restrictedFields']).toEqual(['Salary']);
+      expect(saveSpy).toHaveBeenCalledTimes(1);
+
+      // Deep-link to resolved thread while filter is 'open' -> opens drawer, switches filter to 'all', jumps to Risk!D5, focuses card
+      f.componentInstance.ShowCommentsDrawer = false;
+      f.componentInstance.CommentStatusFilter = 'open';
+      f.componentRef.setInput('NavigationAnchor', {
+        Sheet: 'Risk',
+        Range: 'D5',
+        ConversationID: 'conv-sync-1',
+        OpenComments: true,
+      });
+      f.detectChanges();
+
+      expect(f.componentInstance.ShowCommentsDrawer).toBe(true);
+      expect(f.componentInstance.CommentStatusFilter).toBe('all');
+      expect(f.componentInstance.ActiveSheet.Name).toBe('Risk');
+      expect(f.componentInstance.SelectedRange).toBe('D5');
+      expect(f.componentInstance.FocusedConversationID).toBe('conv-sync-1');
+      f.componentInstance.SetCommentStatusFilter('all');
+      f.detectChanges();
+      const focusedCard = query(f, '[data-conversation-id="conv-sync-1"]') as HTMLElement;
+      expect(focusedCard).not.toBeNull();
+      expect(focusedCard.classList.contains('is-focused')).toBe(true);
+
+      // Reopen updates both IsResolved and AnchorMetadata.status while preserving restrictedFields
+      await f.componentInstance.ReopenAnchoredThread(thread);
+      expect(thread.Status).toBe('Open');
+      expect(mockConv.IsResolved).toBe(false);
+      const reopenedMeta = JSON.parse(mockConv.AnchorMetadata!) as Record<string, unknown>;
+      expect(reopenedMeta['status']).toBe('Open');
+      expect(reopenedMeta['restrictedFields']).toEqual(['Salary']);
+    });
+
+    it('keeps composer compact until focused, renders anchored threads above cell suggestions, resolves friendly sheet names, and resolves d.Agent for AI messages', async () => {
+      const wb = SpreadsheetEngine.Instance.CreateEmptyWorkbook('ForecastWorkbook');
+      const ws = wb.Worksheets[0];
+      ws.SheetID = 'sheet-forecast';
+      ws.Name = 'Forecast';
+      SpreadsheetEngine.Instance.SetCell(wb, ws.SheetID, 'C2', { Value: 441000 }, false);
+      SpreadsheetEngine.Instance.SetCell(wb, ws.SheetID, 'C3', { Value: 270400 }, true);
+
+      const now = new Date();
+      const mockConv = makeMockConversation({
+        ID: 'conv-forecast-1',
+        Name: 'sheet-forecast:C2:C3',
+        UserID: 'user-1',
+        LinkedEntityID: '',
+        LinkedRecordID: '',
+        AnchorType: 'SheetRange',
+        AnchorKey: 'sheet-forecast:C2:C3',
+        AnchorMetadata: null,
+        AnchorMetadataObject: null,
+        IsResolved: false,
+        IsArchived: false,
+        __mj_CreatedAt: now,
+      });
+      const aiDetail = makeMockDetail({
+        ID: 'det-ai-1',
+        ConversationID: 'conv-forecast-1',
+        Role: 'AI',
+        User: 'Amith',
+        Message: 'Proposed +12% uplift on C2 and +9% on C3.',
+        __mj_CreatedAt: now,
+      });
+      Object.defineProperty(aiDetail, 'Agent', { value: 'Sage', enumerable: true });
+
+      const userDetail = makeMockDetail({
+        ID: 'det-user-1',
+        ConversationID: 'conv-forecast-1',
+        Role: 'User',
+        User: 'Amith',
+        Message: '@{"type":"agent","id":"ag-sage","name":"Sage"} check C2:C3',
+        __mj_CreatedAt: now,
+      });
+
+      const fakeProvider = {
+        CurrentUser: new UserInfo(undefined, { ID: 'user-1', Name: 'Amith' }),
+        EntityByName: vi.fn((name: string) => (name === 'MJ: Artifacts' ? { ID: 'ent-art' } : undefined)),
+        RunView: vi.fn(async (params: { EntityName: string }) => {
+          if (params.EntityName === 'MJ: Conversations') {
+            return { Success: true, Results: [mockConv], RowCount: 1, TotalRowCount: 1, ExecutionTime: 0, ErrorMessage: '' };
+          }
+          if (params.EntityName === 'MJ: Conversation Details') {
+            return { Success: true, Results: [userDetail, aiDetail], RowCount: 2, TotalRowCount: 2, ExecutionTime: 0, ErrorMessage: '' };
+          }
+          return { Success: true, Results: [], RowCount: 0, TotalRowCount: 0, ExecutionTime: 0, ErrorMessage: '' };
+        }),
+      } as Partial<IMetadataProvider> as IMetadataProvider;
+
+      vi.spyOn(DocumentCollaborationService.prototype, 'ResolvePermissionsFromServer')
+        .mockImplementation(async (artifactId) => ({
+          ArtifactID: artifactId,
+          CanRead: true,
+          CanEdit: true,
+          CanShare: true,
+          CanDelete: true,
+          Source: 'Owner',
+          Reason: 'Owner',
+        }));
+
+      const ver = Object.create(MJArtifactVersionEntity.prototype) as MJArtifactVersionEntity;
+      Object.defineProperties(ver, {
+        ID: { value: '11111111-1111-4111-8111-111111111188', enumerable: true },
+        ArtifactID: { value: '22222222-2222-4222-8222-222222222288', enumerable: true },
+        Name: { value: 'ForecastWorkbook', enumerable: true },
+        VersionNumber: { value: 1, enumerable: true },
+        ContentMode: { value: 'Text', enumerable: true },
+        Configuration: { value: null, enumerable: true },
+        Content: { value: SpreadsheetEngine.Instance.SerializeWorkbook(wb), enumerable: true },
+      });
+
+      const f = renderComponentFixture(SpreadsheetArtifactViewerComponent, {
+        imports: [
+          FormsModule,
+          MJChartsModule,
+          SheetPluginViewerStubComponent,
+          StubArtifactEmbedFrameComponent,
+          StubUniversalEmbedPickerComponent,
+          XlsxPreviewStubComponent,
+          ArtifactAgentPresenceBarComponent,
+          ArtifactCommandPaletteComponent,
+          CommentComposerComponent,
+          CommentMentionTextComponent,
+        ],
+        declarations: [SpreadsheetArtifactViewerComponent, MjContextMenuComponent],
+        providers: [{ provide: MJNotificationService, useValue: { CreateSimpleNotification: vi.fn() } }],
+        inputs: {
+          Provider: fakeProvider,
+          artifactVersion: ver,
+          readonly: false,
+        },
+      });
+      await f.whenStable();
+      await (f.componentInstance as unknown as { loadPersistedSheetRangeComments: () => Promise<void> }).loadPersistedSheetRangeComments();
+      f.componentInstance.Permissions = {
+        ArtifactID: ver.ArtifactID,
+        CanRead: true,
+        CanEdit: true,
+        CanShare: true,
+        CanDelete: true,
+        Source: 'Owner',
+        Reason: 'Owner',
+      };
+      f.componentInstance.SelectedRange = 'C2:C3';
+      f.componentInstance.CellSuggestions = [
+        {
+          SuggestionID: 'sug-c2',
+          SheetID: 'Forecast',
+          Range: 'C2',
+          ProposedValue: '=B2*1.12',
+          CurrentDisplayValue: '$441,000',
+          Rationale: 'Renewal lift',
+          AuthorName: 'Sage',
+          AuthorUserID: 'ag-sage',
+          IsAgent: true,
+          CreatedAt: new Date().toISOString(),
+          Status: 'pending',
+        },
+      ];
+      f.componentInstance.ShowCommentsDrawer = true;
+      f.detectChanges();
+
+      // 1. Real agent name resolved from d.Agent when Role === 'AI' (does not fall back to d.User or 'AI Assistant')
+      expect(f.componentInstance.AnchoredThreads).toHaveLength(1);
+      expect(f.componentInstance.AnchoredThreads[0].Messages[1].UserName).toBe('Sage');
+      expect(f.componentInstance.AnchoredThreads[0].AnchorLabel).toBe('Forecast!C2:C3');
+
+      // 2. Friendly anchor chip shown in composer preview, thread card, and hover bubble
+      const anchorPreview = query(f, '[data-testid="sheet-anchor-preview"]') as HTMLElement;
+      expect(anchorPreview.textContent).toContain('Forecast!C2:C3');
+      expect(anchorPreview.textContent).not.toContain('sheet-forecast:');
+      const threadCard = query(f, '[data-testid="sheet-thread-conv-forecast-1"]') as HTMLElement;
+      expect(threadCard.querySelector('.mj-sheets-thread-anchor-chip')?.textContent?.trim()).toBe('Forecast!C2:C3');
+
+      // 3. Anchored comment thread sits ABOVE paired Cell Suggestions section
+      const threadsList = query(f, '[data-testid="sheet-threads-list"]') as HTMLElement;
+      const sugSection = query(f, '[data-testid="sheet-suggestions-section"]') as HTMLElement;
+      expect(threadsList.contains(threadCard)).toBe(true);
+      expect(threadsList.contains(sugSection)).toBe(true);
+      expect(
+        Boolean(threadCard.compareDocumentPosition(sugSection) & Node.DOCUMENT_POSITION_FOLLOWING),
+      ).toBe(true);
+
+      // 4. Compact unfocused/empty composer expands on focusin and collapses on focusout
+      const composerBox = query(f, '.mj-sheets-new-comment-box') as HTMLElement;
+      expect(composerBox.classList.contains('is-compact')).toBe(true);
+      composerBox.dispatchEvent(new FocusEvent('focusin', { bubbles: true }));
+      f.detectChanges();
+      expect(composerBox.classList.contains('is-compact')).toBe(false);
+      composerBox.dispatchEvent(new FocusEvent('focusout', { bubbles: true, relatedTarget: document.body }));
+      f.detectChanges();
+      expect(composerBox.classList.contains('is-compact')).toBe(true);
+
+      // 5. Cell C2 matches suggestion by sheet name and displays <del>, <ins>, and warning comment corner triangle
+      const cellC2 = query(f, '[data-testid="sheet-cell-C2"]') as HTMLElement;
+      expect(cellC2.classList.contains('has-pending-suggestion')).toBe(true);
+      expect(cellC2.querySelector('del')?.textContent?.trim()).toBe('$441,000');
+      expect(cellC2.querySelector('ins')?.textContent?.trim()).toBe('=B2*1.12');
+      expect(cellC2.querySelector('[data-testid="sheet-comment-corner-C2"]')).not.toBeNull();
+      expect(cellC2.querySelector('.mj-sheets-comment-bubble-anchor')?.textContent?.trim()).toBe('Forecast!C2:C3');
     });
   });
 });

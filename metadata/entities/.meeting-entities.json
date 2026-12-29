@@ -82,8 +82,8 @@
       "ID": "@lookup:MJ: Entities.Name=MJ: Meetings"
     },
     "sync": {
-      "lastModified": "2026-12-13T10:14:56.071Z",
-      "checksum": "edada45570d772ce143ecce0be41585e166fdc51c4674e710a6b2835e2cc0225"
+      "lastModified": "2026-12-17T18:25:35.525Z",
+      "checksum": "da3ee6f22f691abf4d3cc76631aac4712d2f1ae5c2ac9345dd2019e5cfacd737"
     }
   },
   {
@@ -200,8 +200,8 @@
       "ID": "@lookup:MJ: Entities.Name=MJ: Meeting Waiting Room Entries"
     },
     "sync": {
-      "lastModified": "2026-12-13T10:14:56.100Z",
-      "checksum": "430676a89d1a3f2ae153b3adb843a07e4c44d15778c8881fcda1e1d37f2a1320"
+      "lastModified": "2026-12-17T18:25:35.533Z",
+      "checksum": "2bda7d9d7e8cc71e2752bba42cf3d13ea5bdf7ae8a6460fec0c75fdc9b346dff"
     }
   },
   {

@@ -1,9 +1,19 @@
 /* Search Input Component */
 
+:host {
+    display: block;
+    min-width: 0;
+    max-width: 100%;
+    box-sizing: border-box;
+}
+
 .search-input-container {
     display: flex;
     align-items: center;
     gap: 0.5rem;
+    min-width: 0;
+    max-width: 100%;
+    box-sizing: border-box;
     padding: 0.1rem 0.75rem;
     border: 1px solid var(--mj-border-default);
     border-radius: 8px;

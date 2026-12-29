@@ -49,7 +49,6 @@ export * from './MJAIAgentRunStepEntityExtended';
 export * from './MJAIPromptRunEntityExtended';
 export * from './prompt-run-log-writer';
 export * from './MJEntityDocumentEntityExtended';
-export * from './task-graph/graph-algorithms';
 export * from './task-graph/condition-roots';
 export * from './task-graph/decision-conditions';
 export * from './task-graph/decision-answers';
@@ -60,7 +59,6 @@ export * from './task-graph/flow-decision-step';
 export * from './task-graph/flow-graph-compiler';
 export * from './task-graph/task-security-envelope';
 export * from './task-graph/task-graph-submitter';
-export * from './task-graph/graph-traversal-engine';
 export * from './task-graph/payload-mapping';
 export * from './sub-agent-output-mapping';
 export * from './agent-run-tree';
@@ -82,6 +80,7 @@ export * from './attachment-blob-store';
 // MJOPUS1 realtime-recording shard wire format, shared by the browser recorder and MJAPI.
 export * from './realtime-recording-shard-format';
 export * from './AgentUserPolicyEngine';
+export * from './ai-confidence';
 export * from './AgentUserPolicySettingsSchema';
 export * from './FieldSuggestionAutoApplyPolicy';
 export * from './AgentUserPolicyChannelResolver';
@@ -91,5 +90,12 @@ export * from './runaway-governance';
 export * from './limits-operations';
 export * from './workflow-budget';
 export * from './bound-approval-operations';
+export * from './ai-experiment-interceptor';
 
 
+
+export * from './egress-governance';
+export * from './workflow-draft/workflow-draft-adapter';
+export * from './workflow-draft/workflow-collaboration';
+export * from './workflow-draft/workflow-operation-contracts';
+export * from './workflow-draft/compile-workflow';

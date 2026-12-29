@@ -1,10 +1,13 @@
+import { BuildFrozenSnapshotCacheKey, GetSlideRegionBlocks, SlideBlockOccurrenceKey, SlideComparisonSource } from '@memberjunction/artifacts-core';
+import { DocumentCollaborationService } from '../../services/document-collaboration.service';
+import { SlidesVersionDiffComponent, type VersionVerification } from './slides-version-diff.component';
 import {
   ChangeDetectionStrategy,
   ChangeDetectorRef,
   Component,
   EventEmitter,
   Input,
-  OnInit,
+  OnInit, DoCheck, OnDestroy,
   Output,
   Type,
   inject,
@@ -12,7 +15,7 @@ import {
 import { CommonModule } from '@angular/common';
 import { FormsModule } from '@angular/forms';
 import { Metadata, type IMetadataProvider } from '@memberjunction/core';
-import { MJArtifactVersionEntity } from '@memberjunction/core-entities';
+import { ArtifactPermissionEngine, MJArtifactVersionEntity, SlideDeckEngine } from '@memberjunction/core-entities';
 import { UUIDsEqual } from '@memberjunction/global';
 import { IArtifactVersionDiffViewer } from '../base-artifact-viewer.component';
 import {
@@ -275,7 +278,7 @@ export type UniversalCompareMode = 'visual' | 'json-tree' | 'unified' | 'split';
                   <ng-container
                     *ngComponentOutlet="
                       VisualDiffComponentType;
-                      inputs: { BaseVersion: BaseVersion, TargetVersion: TargetVersion, Provider: ProviderToUse }
+                      inputs: VisualInputs
                     "
                   ></ng-container>
                 }
@@ -873,7 +876,97 @@ export type UniversalCompareMode = 'visual' | 'json-tree' | 'unified' | 'split';
     `,
   ],
 })
-export class ArtifactVersionCompareComponent implements OnInit {
+export class ArtifactVersionCompareComponent implements OnInit, DoCheck, OnDestroy {
+  private readonly collaboration = inject(DocumentCollaborationService);
+  private revision = 0;
+  private verificationScope?: { Provider: IMetadataProvider; Key: string };
+  private baseVerification?: VersionVerification;
+  private targetVerification?: VersionVerification;
+  private unsubscribePermissions?: () => void;
+
+  public get VisualInputs() {
+    const versions = { BaseVersion: this.BaseVersion, TargetVersion: this.TargetVersion, Provider: this.ProviderToUse };
+    return this.VisualDiffComponentType === SlidesVersionDiffComponent
+      ? { ...versions, VerificationRevision: this.revision, BaseVerification: this.baseVerification, TargetVerification: this.targetVerification }
+      : versions;
+  }
+
+  public ngDoCheck(): void {
+    const provider = this.ProviderToUse;
+    const key = this.verificationKey(provider);
+    if (this.verificationScope?.Provider === provider && this.verificationScope?.Key === key) return;
+    this.refreshVerification(provider, key);
+  }
+
+  public ngOnDestroy(): void {
+    this.revision++;
+    this.unsubscribePermissions?.();
+  }
+
+  private verificationKey(provider: IMetadataProvider): string {
+    if (this.VisualDiffComponentType !== SlidesVersionDiffComponent || !this.BaseVersion || !this.TargetVersion ||
+        !provider?.CurrentUser?.ID || UUIDsEqual(this.BaseVersion.ID, this.TargetVersion.ID)) return '';
+    return JSON.stringify([provider.CurrentUser.ID, ...[this.BaseVersion, this.TargetVersion].map(
+      version => [version.ArtifactID, version.ID, version.ContentHash])]);
+  }
+
+  private refreshVerification(provider: IMetadataProvider, key: string): void {
+    const revision = ++this.revision;
+    this.verificationScope = { Provider: provider, Key: key };
+    this.baseVerification = this.targetVerification = undefined;
+    if (this.VisualDiffComponentType === SlidesVersionDiffComponent) {
+      this.diffCache.clear();
+      this.ensureDiffForActiveMode();
+    }
+    this.cdr.markForCheck();
+    if (!key || !this.BaseVersion || !this.TargetVersion) return;
+    const current = () => this.revision === revision && this.ProviderToUse === provider && this.verificationKey(provider) === key;
+    const versions = [this.BaseVersion, this.TargetVersion];
+    this.unsubscribePermissions ??= ArtifactPermissionEngine.Instance.OnPermissionsChanged(event => {
+      if ([this.BaseVersion, this.TargetVersion].some(version => version && UUIDsEqual(event.ArtifactID, version.ArtifactID))) {
+        this.refreshVerification(this.ProviderToUse, this.verificationKey(this.ProviderToUse));
+      }
+    });
+    versions.forEach((version, index) => {
+      void this.verifyVersion(version, provider, current).then(context => {
+        if (!current()) return;
+        if (index === 0) this.baseVerification = context;
+        else this.targetVerification = context;
+        this.cdr.markForCheck();
+      });
+    });
+  }
+
+  private async verifyVersion(
+    version: MJArtifactVersionEntity, provider: IMetadataProvider, current: () => boolean,
+  ): Promise<VersionVerification | undefined> {
+    const host = version.ArtifactID;
+    if (!host) return;
+    const keys = new Set<string>();
+    const denied = new Set<string>();
+    const context = { VersionID: version.ID, Revision: this.revision, IsCurrent: current,
+      VerifiedSnapshotKeys: keys, DeniedBlockIds: denied };
+    try {
+      const permissions = await this.collaboration.ResolvePermissionsFromServer(host, provider);
+      if (!current() || !permissions?.CanRead || permissions.PermissionVerifyError || permissions.AccessRevoked) return;
+      const deck = SlideDeckEngine.Instance.ParseDeckSpec(version.Content);
+      for (const slide of deck.Slides) for (const region of slide.Regions) {
+        for (const block of GetSlideRegionBlocks(region)) {
+          if (block.Mode !== 'Frozen') continue;
+          if (!current()) return;
+          const key = BuildFrozenSnapshotCacheKey(block, host);
+          const verified = key && await this.collaboration.VerifyFrozenSnapshotOnServer(block, host, provider, true);
+          if (verified) keys.add(key);
+          else denied.add(SlideBlockOccurrenceKey(slide, region, block));
+        }
+      }
+      return context;
+    } catch {
+      // A partial verification must never release rows from a failed request.
+      return undefined;
+    }
+  }
+
   private readonly diffService = inject(ArtifactVersionDiffService);
   private readonly cdr = inject(ChangeDetectorRef);
 
@@ -1136,8 +1229,8 @@ export class ArtifactVersionCompareComponent implements OnInit {
     if (this.ActiveMode === 'json-tree') {
       if (!entry.jsonDiff) {
         entry.jsonDiff = this.diffService.ComputeStructuralJsonDiff(
-          this.BaseVersion.Content,
-          this.TargetVersion.Content,
+          this.diffSource(this.BaseVersion),
+          this.diffSource(this.TargetVersion),
         );
       }
       this.JsonDiff = entry.jsonDiff;
@@ -1146,8 +1239,8 @@ export class ArtifactVersionCompareComponent implements OnInit {
         this.ActiveMode = 'unified';
         if (!entry.textDiff) {
           entry.textDiff = this.diffService.ComputeGitTextDiff(
-            this.BaseVersion.Content,
-            this.TargetVersion.Content,
+            this.diffSource(this.BaseVersion),
+            this.diffSource(this.TargetVersion),
             true,
           );
         }
@@ -1159,8 +1252,8 @@ export class ArtifactVersionCompareComponent implements OnInit {
     // ActiveMode === 'unified' || ActiveMode === 'split'
     if (!entry.textDiff) {
       entry.textDiff = this.diffService.ComputeGitTextDiff(
-        this.BaseVersion.Content,
-        this.TargetVersion.Content,
+        this.diffSource(this.BaseVersion),
+        this.diffSource(this.TargetVersion),
         true,
       );
     }
@@ -1168,11 +1261,15 @@ export class ArtifactVersionCompareComponent implements OnInit {
     this.JsonDiff = entry.jsonDiff ?? null;
   }
 
+  private diffSource(version: MJArtifactVersionEntity): string {
+    return SlideComparisonSource(version.Content, this.VisualDiffComponentType === SlidesVersionDiffComponent);
+  }
+
   private buildPairCacheKey(baseVer: MJArtifactVersionEntity, targetVer: MJArtifactVersionEntity): string {
     const baseKey = baseVer.ID || `v${baseVer.VersionNumber}:${baseVer.ContentHash || baseVer.Content?.length || 0}`;
     const targetKey =
       targetVer.ID || `v${targetVer.VersionNumber}:${targetVer.ContentHash || targetVer.Content?.length || 0}`;
-    return `${baseKey}::${targetKey}`;
+    return `${this.VisualDiffComponentType === SlidesVersionDiffComponent ? 'slides' : 'raw'}::${baseKey}::${targetKey}`;
   }
 
   private isContentPairJsonShaped(): boolean {

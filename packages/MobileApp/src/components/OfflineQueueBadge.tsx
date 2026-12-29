@@ -14,7 +14,8 @@
 import { ActivityIndicator, Pressable, StyleSheet, Text, View } from 'react-native';
 import { Icons } from '@/components/Icon';
 import { useOfflineQueue } from '@/hooks/useOfflineQueue';
-import { Colors, Radius, Spacing, Type } from '@/theme/tokens';
+import { UseTheme, UseThemedStyles } from '@/theme/ThemeContext';
+import { Radius, Spacing, Type, type MobileColorPalette } from '@/theme/tokens';
 
 /**
  * Pending-offline-mutations pill. Shows the count with a tap-to-sync affordance;
@@ -22,6 +23,8 @@ import { Colors, Radius, Spacing, Type } from '@/theme/tokens';
  * is pending.
  */
 export function OfflineQueueBadge() {
+    const { Colors } = UseTheme();
+    const styles = UseThemedStyles(createStyles);
     const { Count: count, Syncing: syncing, SyncNow } = useOfflineQueue();
 
     if (count === 0) return null;
@@ -46,7 +49,7 @@ export function OfflineQueueBadge() {
     );
 }
 
-const styles = StyleSheet.create({
+const createStyles = (Colors: MobileColorPalette) => StyleSheet.create({
     pill: {
         flexDirection: 'row',
         alignItems: 'center',

@@ -261,3 +261,14 @@ Admin UI that writes these records should offer the edit only to Owners and show
 - **[Magic Link Guide](MAGIC_LINK_GUIDE.md)** — passwordless external-user access; how a restricted role + entity permissions scope what a magic-link guest can reach.
 - **[Search Scopes & RAG Guide](SEARCH_SCOPES_AND_RAG_GUIDE.md)** — how search results are scoped per user (permissions applied to retrieval).
 - **`@memberjunction/ng-resource-permissions`** ([README](../packages/Angular/Generic/resource-permissions/README.md)) — the reusable share dialog + adapter pattern over the polymorphic `Resource Permissions` domain.
+
+---
+
+## Related Guides & Package References
+
+- [Field-Level Security Guide](FIELD_LEVEL_SECURITY_GUIDE.md) — Column-level masking and update/create restrictions
+- [User and Role Administration Guide](USER_AND_ROLE_ADMINISTRATION_GUIDE.md) — Managing users, roles, and assignments
+- [Native Database Row-Level Security (RLS) Guide](NATIVE_RLS_GUIDE.md) — Pushing row-level policies into the database engine
+- [Agent Permissions and Inheritance Guide](AGENT_PERMISSIONS_AND_INHERITANCE_GUIDE.md) — Permission propagation for AI agents
+- [User Impersonation Guide](USER_IMPERSONATION_GUIDE.md) — Testing and auditing permissions via impersonation
+- [`packages/MJCore/readme.md`](../packages/MJCore/readme.md) — `PermissionEngine` and `UserInfo` APIs

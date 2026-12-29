@@ -1,6 +1,7 @@
+import { createHash } from 'node:crypto';
 import { IsValidUUID, MJGlobal, MJLruCache, RegisterClass, SafeJSONParse, UUIDsEqual } from "@memberjunction/global";
 import { MJActionFilterEntity, MJActionParamEntity, MJEntityActionParamEntity } from "@memberjunction/core-entities";
-import { BaseEntity, DatabaseProviderBase, LogError, Metadata, RunView } from "@memberjunction/core";
+import { BaseEntity, DatabaseProviderBase, LogError, LogErrorEx, Metadata, RunView } from "@memberjunction/core";
 import {
     ActionInvocationProvenance,
     ActionParam,
@@ -25,6 +26,11 @@ import { ActionEngineServer } from "../generic/ActionEngine";
  * `actions-base`, so the edge would run the wrong way through the graph for three string literals.
  */
 const AFTER_INVOCATION_TYPES: readonly string[] = ['AfterCreate', 'AfterUpdate', 'AfterDelete'];
+
+interface CompiledEntityActionScript {
+    sourceHash: string;
+    fn: (...args: unknown[]) => Promise<unknown>;
+}
 
 /**
  * Base class for invocation of any entity action invocation type
@@ -137,7 +143,7 @@ export abstract class EntityActionInvocationBase {
     }
 
     // Bounded LRU cache prevents unbounded growth from one compiled function per unique EntityActionID.
-    private _scriptCache = new MJLruCache<string, (...args: unknown[]) => Promise<unknown>>({ maxSize: 1000 });
+    private _scriptCache = new MJLruCache<string, CompiledEntityActionScript>({ maxSize: 1000 });
 
     /**
      * Attempt to execute a script and wraps in try/catch to handle any errors so that no exceptions are thrown
@@ -153,18 +159,20 @@ export abstract class EntityActionInvocationBase {
         };
     
         try {
-            let scriptFunction = this._scriptCache.Get(EntityActionID);
+            const sourceHash = createHash('sha256').update(scriptText ?? '').digest('hex');
+            const cached = this._scriptCache.Get(EntityActionID);
+            let scriptFunction = cached && cached.sourceHash === sourceHash ? cached.fn : undefined;
             if (!scriptFunction) {
                 scriptFunction = new Function('EntityActionContext', `
                     return (async () => {
                         ${scriptText}
                     })();
                 `) as (...args: unknown[]) => Promise<unknown>;
-                this._scriptCache.Set(EntityActionID, scriptFunction);
+                this._scriptCache.Set(EntityActionID, { sourceHash, fn: scriptFunction });
             }
 
             const ret = await scriptFunction(entityActionContext);
-            return ret || entityActionContext.result;
+            return ret ?? entityActionContext.result;
         }
         catch (e) {
             console.error(`Error executing script: ${e.message}`);
@@ -383,6 +391,17 @@ export class EntityActionInvocationSingleRecord extends EntityActionInvocationBa
 
             // prepare the variables for the action
             const action = ActionEngineServer.Instance.Actions.find(a => UUIDsEqual(a.ID, params.EntityAction.ActionID));
+            // Opus R12-M7 / Astra R13-M14: Require strict Status === 'Active' (refusing missing,
+            // null, empty, Pending, or Disabled status values); skip with a warning so Pending
+            // Validate hooks do not block entity saves.
+            if (!action || action.Status !== 'Active') {
+                LogErrorEx({
+                    message: `Entity Action ${params.EntityAction.ID}: skipping bound action '${action?.Name ?? params.EntityAction.ActionID}' (${action?.ID ?? params.EntityAction.ActionID}) because its Status is '${action?.Status ?? 'missing'}' (must be 'Active').`,
+                    severity: 'warning',
+                    category: 'EntityAction',
+                });
+                return null;
+            }
             // Named from the live definitions, the same list the durable payload and the log are redacted
             // against: redaction matches definitions BY NAME, so a name from the stale cached collection
             // (after an in-place rename) matched nothing and applied no rule at all.
@@ -454,6 +473,17 @@ export class EntityActionInvocationMultipleRecords extends EntityActionInvocatio
 
             // prepare the variables for the action
             const action = ActionEngineServer.Instance.Actions.find(a => UUIDsEqual(a.ID, params.EntityAction.ActionID));
+            // Opus R12-M7 / Astra R13-M14: Require strict Status === 'Active' (refusing missing,
+            // null, empty, Pending, or Disabled status values); skip with a warning so Pending
+            // Validate hooks do not block entity saves.
+            if (!action || action.Status !== 'Active') {
+                LogErrorEx({
+                    message: `Entity Action ${params.EntityAction.ID}: skipping bound action '${action?.Name ?? params.EntityAction.ActionID}' (${action?.ID ?? params.EntityAction.ActionID}) because its Status is '${action?.Status ?? 'missing'}' (must be 'Active').`,
+                    severity: 'warning',
+                    category: 'EntityAction',
+                });
+                return null;
+            }
 
             // get the priority sub-class for the SingleRecord invocation type that we need now
             const invocationInstance = MJGlobal.Instance.ClassFactory.CreateInstance<EntityActionInvocationBase>(EntityActionInvocationBase, 'SingleRecord'); // get the single record class

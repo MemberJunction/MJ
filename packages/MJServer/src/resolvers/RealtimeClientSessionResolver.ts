@@ -38,7 +38,6 @@ import { AppContext, UserPayload } from '../types.js';
 import { AuthorizationEvaluator, UserInfo, IMetadataProvider, DatabaseProviderBase, LogError, LogErrorEx, LogStatus, RunView, BaseEntity } from '@memberjunction/core';
 import { EscapeSQLString, UUIDsEqual, IsValidUUID, NormalizeUUID, MJLruCache, GetGlobalObjectStore } from '@memberjunction/global';
 import {
-    ArtifactPermissionEngine,
     MJAIAgentEntity,
     MJAIAgentSessionEntity,
     MJAIAgentSessionChannelEntity,
@@ -58,6 +57,7 @@ import {
     type PersistedRealtimeMintSnapshot,
     DelegatedRunArtifact,
     RealtimeChannelServerHost,
+    type CollectedChannelContextNote,
     ValidateRealtimeCardEntityLinks,
     IsNotetakerEnabledByOrg,
     IsNotetakerLiveCallAgentEnabledByOrg,
@@ -91,6 +91,8 @@ import {
     ParseRealtimeChannelCandidates,
     ParseRealtimeHostNarrowing,
     type RealtimeChannelCandidate,
+    type RealtimeChannelsConfig,
+    type RealtimeHostChannelNarrowing,
     type RealtimeHostNarrowing,
     type RealtimeSessionClientPolicy,
     type RealtimeToolPolicy,
@@ -105,6 +107,13 @@ import {
     type RealtimeOutputMode,
 } from '@memberjunction/ai';
 import { ResolverBase } from '../generic/ResolverBase.js';
+import {
+    CapRealtimeConversationHistory,
+    LoadRealtimeConversationArtifacts,
+    LoadRealtimeConversationHistoryAndArtifacts,
+    MAX_REALTIME_CONVERSATION_HISTORY_CHARS,
+    MAX_REALTIME_CONVERSATION_HISTORY_TURNS,
+} from './realtimeConversationContext.js';
 import { PUSH_STATUS_UPDATES_TOPIC } from '../generic/PushStatusResolver.js';
 import { GetReadWriteProvider } from '../util.js';
 import { SessionManager } from '../agentSessions/index.js';
@@ -231,9 +240,9 @@ const MAX_PRIOR_TRANSCRIPT_CHARS = 8_000;
 const MAX_PRIOR_TRANSCRIPT_LEGS = 5;
 
 /** Maximum TEXT-conversation turns hydrated into a voice session's companion prompt (newest kept). */
-const MAX_CONVERSATION_HISTORY_TURNS = 30;
+const MAX_CONVERSATION_HISTORY_TURNS = MAX_REALTIME_CONVERSATION_HISTORY_TURNS;
 /** Maximum TEXT-conversation CHARS hydrated into a voice session's companion prompt (oldest dropped). */
-const MAX_CONVERSATION_HISTORY_CHARS = 8_000;
+const MAX_CONVERSATION_HISTORY_CHARS = MAX_REALTIME_CONVERSATION_HISTORY_CHARS;
 
 /**
  * Shape persisted in `AIAgentSession.Config_` for a client-direct voice session. The server writes
@@ -333,6 +342,42 @@ interface RealtimeSessionConfig {
 }
 
 /**
+ * One initial background context note emitted by a server-side channel plugin during session start
+ * (e.g. `MediaChannelServer`'s `[media-library]` kit manifest), preserving its emitting channel and
+ * reconnect-memory retention options (`StateKey`, `Ephemeral`, `MemoryText`) across the wire.
+ */
+@ObjectType()
+export class RealtimeInitialContextNote {
+    /** The `MJ: AI Agent Channels` registry row name of the server channel that emitted this note. */
+    @Field(() => String)
+    ChannelName: string;
+
+    /** The formatted context note text to deliver via `SendContextNote`. */
+    @Field(() => String)
+    Text: string;
+
+    /**
+     * `true` when the emitting channel is server-only (no `ClientPluginClass` on its registry row);
+     * `false` when it pairs with a browser plugin (e.g. `Media` → `RealtimeMediaChannel`) and
+     * requires that channel to be in the session before delivery.
+     */
+    @Field(() => Boolean, { nullable: true })
+    IsServerOnly?: boolean;
+
+    /** Optional replaceable reconnect-memory bucket key (`RealtimeContextNoteOptions.StateKey`). */
+    @Field(() => String, { nullable: true })
+    StateKey?: string;
+
+    /** Optional transient live-wire flag (`RealtimeContextNoteOptions.Ephemeral`). */
+    @Field(() => Boolean, { nullable: true })
+    Ephemeral?: boolean;
+
+    /** Optional full-state reconnect-memory text (`RealtimeContextNoteOptions.MemoryText`). */
+    @Field(() => String, { nullable: true })
+    MemoryText?: string;
+}
+
+/**
  * Result of {@link RealtimeClientSessionResolver.StartRealtimeClientSession} — everything the
  * browser needs to open its own provider socket plus the durable session linkage.
  */
@@ -407,6 +452,14 @@ export class StartRealtimeClientSessionResult {
      */
     @Field(() => String, { nullable: true })
     NarrationInstructionsTemplate?: string;
+
+    /**
+     * DB-driven desktop-control context note (`Realtime Co-Agent - Desktop Control Note`).
+     * Null when that prompt is not present in this deployment's metadata — Electron desktop clients
+     * fall back to their concise built-in note.
+     */
+    @Field(() => String, { nullable: true })
+    DesktopControlNoteTemplate?: string;
 
     /**
      * JSON object string keyed by channel NAME mapping to that channel's persisted state JSON from
@@ -487,6 +540,16 @@ export class StartRealtimeClientSessionResult {
      */
     @Field(() => Boolean, { nullable: true })
     TrustNativeResumption?: boolean;
+
+    /**
+     * Initial background context notes emitted by server-side channel plugins during session start
+     * (e.g. `MediaChannelServer`'s `[media-library]` kit manifest), preserving each note's emitting
+     * channel and retention options (`StateKey`, `Ephemeral`, `MemoryText`). Delivered by the browser
+     * runtime via `SendContextNote` once the live model control channel connects. Null when no
+     * in-scope server channel emitted a startup note.
+     */
+    @Field(() => [RealtimeInitialContextNote], { nullable: true })
+    InitialContextNotes?: RealtimeInitialContextNote[];
 }
 
 /**
@@ -790,17 +853,17 @@ export class RealtimeClientSessionResolver extends ResolverBase {
         // universal, today's behavior untouched. Resolves the AUTHORITATIVE target id.
         const effectiveTargetId = await this.resolveConstrainedTargetAgentID(coAgentID, targetAgentId, contextUser, provider);
         await this.CheckAPIKeyScopeAuthorization('agent:execute', effectiveTargetId, userPayload);
-        await this.assertCanRunTarget(effectiveTargetId, contextUser, provider);
-        // RUNTIME-OVERRIDE GATE: configOverridesJson and a DEVIATING explicit model both require
-        // the 'Realtime: Advanced Session Controls' authorization (structured rejection, never a
-        // silent ignore). Plain starts and within-pairing target selection are never gated here.
-        await this.assertRuntimeOverridesAuthorized(coAgentID, configOverridesJson, preferredModelId, contextUser, provider);
-
-        // PUBLIC WEB-WIDGET VOICE CAP (public-web-widget.md W4): when the caller is a widget guest,
-        // resolve the deployment's hard duration ceiling and stamp an absolute deadline on the session.
-        // The SessionJanitor force-closes (finalizing runs) past the deadline — a server-authoritative
-        // bound that does not depend on the client honoring its own abuse guard or the ephemeral token TTL.
-        const maxSessionSeconds = await this.resolveWidgetVoiceCapSeconds(userPayload, providers);
+        // Run independent authorization, voice-cap, and conversation-ownership checks in parallel.
+        const [, , maxSessionSeconds, verifiedConversationId] = await Promise.all([
+            this.assertCanRunTarget(effectiveTargetId, contextUser, provider),
+            // RUNTIME-OVERRIDE GATE: configOverridesJson and a DEVIATING explicit model both require
+            // the 'Realtime: Advanced Session Controls' authorization (structured rejection, never a
+            // silent ignore). Plain starts and within-pairing target selection are never gated here.
+            this.assertRuntimeOverridesAuthorized(coAgentID, configOverridesJson, preferredModelId, contextUser, provider),
+            // PUBLIC WEB-WIDGET VOICE CAP (public-web-widget.md W4): resolve hard duration ceiling.
+            this.resolveWidgetVoiceCapSeconds(userPayload, providers),
+            this.assertConversationOwnershipForStart(conversationId, contextUser, provider),
+        ]);
         const config: RealtimeSessionConfig = { targetAgentID: effectiveTargetId };
         if (maxSessionSeconds) {
             config.maxSessionDeadlineIso = new Date(Date.now() + maxSessionSeconds * 1000).toISOString();
@@ -819,59 +882,51 @@ export class RealtimeClientSessionResolver extends ResolverBase {
                 );
             }
         }
-        const verifiedConversationId = await this.assertConversationOwnershipForStart(
-            conversationId,
-            contextUser,
-            provider,
-        );
-        const sessionBranchId = await this.resolveSessionBranch(verifiedConversationId, conversationBranchId, contextUser, provider);
+        // Resolve the session fork and hydrate prior-leg transcripts in parallel — neither mutates state.
+        const [sessionBranchId, prior] = await Promise.all([
+            this.resolveSessionBranch(verifiedConversationId, conversationBranchId, contextUser, provider),
+            this.loadPriorTranscript(lastSessionId, contextUser, provider),
+        ]);
         if (sessionBranchId) {
             config.conversationBranchID = sessionBranchId;
         }
-        // The initial Config carries `maxSessionDeadlineIso` for capped sessions — a server-authoritative key
-        // that `MJAIAgentSessionEntityServer` refuses to let the session OWNER write, so this write (and only
-        // this one, built entirely from server-decided values) runs in the trusted scope.
-        const session = await RunWithTrustedSessionConfigWrites(() =>
-            this.sessionManager.CreateSession(
-                {
-                    agentID: coAgentID,
-                    userID: contextUser.ID,
-                    conversationID: verifiedConversationId,
-                    lastSessionID: lastSessionId,
-                    config: JSON.stringify(config),
-                },
-                contextUser,
-                provider,
-            ),
-        );
-
-        // Best-effort: stamp recording-start metadata when the browser captured (with consent) at start.
-        await this.stampRecordingStart(session, recordingConsent, recordingStartedAt, contextUser, provider);
-
         const clientTools = this.parseClientTools(clientToolsJson);
         const channelCandidates = this.parseChannelCandidates(channelCandidatesJson);
-        // Best-effort model-context hydration: the PRIOR session chain's transcript (ownership-
-        // checked, capped) is framed into the system prompt so the model REMEMBERS the last leg.
-        // Strictly tolerant — any problem yields no hydration, never a failed start.
-        const prior = await this.loadPriorTranscript(lastSessionId, contextUser, provider);
-        // ...and the TEXT conversation the call is being started from, so a voice session opened
-        // mid-thread knows what was already typed. The legs above are excluded: they are already
-        // framed as the resumed transcript, and injecting the same turns twice puts two accounts of
-        // the same exchange in one prompt.
-        const { Messages: conversationMessages, Artifacts: conversationArtifacts } =
-            await this.loadConversationHistoryAndArtifacts(
-                verifiedConversationId, prior?.LegIDs ?? [], contextUser, provider, sessionBranchId,
-            );
         const hostNarrowing = ParseRealtimeHostNarrowing(hostNarrowingJson);
+        // Run session creation + recording metadata stamp IN PARALLEL with independent read-only
+        // hydration of conversation history/artifacts and prior channel states.
+        const [session, { Messages: conversationMessages, Artifacts: conversationArtifacts }, priorChannelStatesJson] =
+            await Promise.all([
+                RunWithTrustedSessionConfigWrites(() =>
+                    this.sessionManager.CreateSession(
+                        {
+                            agentID: coAgentID,
+                            userID: contextUser.ID,
+                            conversationID: verifiedConversationId,
+                            conversationOwnershipVerified: Boolean(verifiedConversationId),
+                            lastSessionID: lastSessionId,
+                            config: JSON.stringify(config),
+                            CollectInitialContextNotes: true,
+                        },
+                        contextUser,
+                        provider,
+                    ),
+                ).then(async (created) => {
+                    await this.stampRecordingStart(created, recordingConsent, recordingStartedAt, contextUser, provider);
+                    return created;
+                }),
+                this.loadConversationHistoryAndArtifacts(
+                    verifiedConversationId, prior?.LegIDs ?? [], contextUser, provider, sessionBranchId,
+                ),
+                this.loadPriorChannelStatesJson(lastSessionId, contextUser, provider),
+            ]);
         const result = await this.prepareClientSessionOrClose(
             session, coAgentID, effectiveTargetId, contextUser, provider, preferredModelId, clientTools, prior?.Text,
             configOverridesJson, maxSessionSeconds, applicationId, this.parseAppContext(appContextJson), conversationMessages,
             channelCandidates, showsAgentVideo, conversationArtifacts, hostNarrowing,
         );
         await this.stampVerificationPolicy(session, result.EffectiveConfigJson, lastSessionId, contextUser, provider);
-        // Best-effort restore of the PRIOR session's persisted channel states (e.g. the whiteboard
-        // board). Strictly tolerant — any problem yields a null field, never a failed start.
-        result.PriorChannelStatesJson = (await this.loadPriorChannelStatesJson(lastSessionId, contextUser, provider)) ?? undefined;
+        result.PriorChannelStatesJson = priorChannelStatesJson ?? undefined;
         return result;
     }
 
@@ -1222,6 +1277,8 @@ export class RealtimeClientSessionResolver extends ResolverBase {
                 // Attribution follows the VISITOR even when `runUser` is elevated: the delegated run
                 // row and its context-memory scope must stay the person's, not the system user's.
                 AttributionUserID: contextUser.ID,
+                // Client-tool session/request ownership follows the pre-elevation principal, NEVER `runUser`.
+                ClientToolOwnerUser: userPayload.ElevatedFrom ?? contextUser,
                 // Nest the delegated target-agent run under the co-agent observability run (when present).
                 ParentRunID: runIDs.CoAgentRunID,
                 // The client-tool channel is keyed on the browser session id, so the delegated run can call
@@ -2389,6 +2446,9 @@ export class RealtimeClientSessionResolver extends ResolverBase {
                 ShowsAgentVideo: showsAgentVideo ?? undefined,
                 // Monotonic host narrowing (channels, outputMode, toolPolicy) enforced server-side & persisted.
                 ...(hostNarrowing ? { HostNarrowing: hostNarrowing } : {}),
+                // Desktop app hosts expose `ControlDesktop` in the mint-time app context so static desktop
+                // control instructions fold directly into `systemInstruction` without a startup context note.
+                SupportsDesktopControl: Boolean(appContext?.Capabilities?.Tools?.some((t) => t.Name === 'ControlDesktop')),
             },
             // SCOPED-ANONYMOUS ELEVATION (issue #3371): the prepare creates the co-agent
             // observability AIAgentRun/AIPromptRun/run-step, which a scoped anonymous caller's role
@@ -2417,6 +2477,12 @@ export class RealtimeClientSessionResolver extends ResolverBase {
             prep.HostNarrowing,
         );
         this.pruneExcludedServerChannels(session.ID, prep.ClientPolicy);
+        const initialContextNotes = this.collectInitialContextNotesForSession(
+            session.ID,
+            prep.ClientPolicy,
+            prep.EffectiveConfig?.realtime?.channels,
+            prep.HostNarrowing?.Channels,
+        );
 
         const cfg = prep.ClientConfig;
         return {
@@ -2432,6 +2498,7 @@ export class RealtimeClientSessionResolver extends ResolverBase {
             ModelName: prep.ModelName,
             DriverClass: prep.DriverClass,
             NarrationInstructionsTemplate: prep.NarrationInstructionsTemplate,
+            DesktopControlNoteTemplate: prep.DesktopControlNoteTemplate,
             NarrationPaceMs: prep.NarrationPaceMs,
             EffectiveConfigJson: prep.EffectiveConfig ? JSON.stringify(prep.EffectiveConfig) : undefined,
             ClientPolicyJson: prep.ClientPolicy ? JSON.stringify(prep.ClientPolicy) : undefined,
@@ -2442,7 +2509,92 @@ export class RealtimeClientSessionResolver extends ResolverBase {
             TrustNativeResumption: cfg.TrustNativeResumption,
             OutputMode: prep.OutputMode,
             ToolPolicy: prep.ToolPolicy,
+            ...(initialContextNotes ? { InitialContextNotes: initialContextNotes } : {}),
         };
+    }
+
+    /**
+     * Consumes startup context notes recorded by {@link RealtimeChannelServerHost} during session
+     * creation (after {@link pruneExcludedServerChannels} has disposed any excluded server plugins
+     * and dropped their notes) and filters them against the session's resolved channel scope:
+     *
+     * - **Client-surface channels** (`!note.IsServerOnly`, e.g. `Media` / `Whiteboard` / custom
+     *   channels with a `ClientPluginClass`): kept **only when positively present in
+     *   `policy.Channels`**. When the client omitted a channel (e.g. narrow/mobile viewports filtering
+     *   out tab surfaces via `IsMobileCallChannelAllowed`) or reported no candidates at all
+     *   (`policy === undefined`), the browser has no surface or tools for that channel, so its startup
+     *   note is dropped rather than contradicting the session's declared tools and `[channels]` catalog.
+     * - **Server-only channels** (`note.IsServerOnly === true`, no `ClientPluginClass`): browsers
+     *   never report server-only channels in `channelCandidatesJson`, so they survive unless excluded
+     *   by `policy.ExcludedChannels`, `channelsConfig.exclude`, or `hostChannelNarrowing`.
+     *
+     * Returns `undefined` when no notes remain so the additive GraphQL field stays null.
+     */
+    private collectInitialContextNotesForSession(
+        agentSessionID: string,
+        policy: RealtimeSessionClientPolicy | undefined,
+        channelsConfig?: RealtimeChannelsConfig | null,
+        hostChannelNarrowing?: RealtimeHostChannelNarrowing | null,
+    ): RealtimeInitialContextNote[] | undefined {
+        const collected = RealtimeChannelServerHost.Instance.ConsumeInitialContextNotes(agentSessionID);
+        if (!collected || collected.length === 0) {
+            return undefined;
+        }
+        const inSessionKeys = new Set(
+            (policy?.Channels ?? []).map((channel) => NormalizeChannelKey(channel.Key)),
+        );
+        const excludedKeys = new Set<string>([
+            ...(policy?.ExcludedChannels ?? []).map((excluded) => NormalizeChannelKey(excluded.Key)),
+            ...(channelsConfig?.exclude ?? []).map((key) => NormalizeChannelKey(key)),
+            ...(hostChannelNarrowing?.Exclude ?? []).map((key) => NormalizeChannelKey(key)),
+        ]);
+        const hostOnlyKeys =
+            hostChannelNarrowing?.Only && hostChannelNarrowing.Only.length > 0
+                ? new Set(hostChannelNarrowing.Only.map((key) => NormalizeChannelKey(key)))
+                : null;
+
+        const surviving: RealtimeInitialContextNote[] = [];
+        for (const note of collected) {
+            const text = note.Text.trim();
+            if (text.length === 0) {
+                continue;
+            }
+            const key = NormalizeChannelKey(note.ChannelName);
+            if (excludedKeys.has(key)) {
+                continue;
+            }
+            if (note.IsServerOnly) {
+                if (hostOnlyKeys && !hostOnlyKeys.has(key)) {
+                    continue;
+                }
+            } else if (!inSessionKeys.has(key)) {
+                continue;
+            }
+            surviving.push(this.toGraphQLInitialContextNote(note, text));
+        }
+        return surviving.length > 0 ? surviving : undefined;
+    }
+
+    /** Maps a host-collected startup note to the wire GraphQL shape, preserving all retention options. */
+    private toGraphQLInitialContextNote(
+        note: CollectedChannelContextNote,
+        trimmedText: string,
+    ): RealtimeInitialContextNote {
+        const out: RealtimeInitialContextNote = {
+            ChannelName: note.ChannelName,
+            Text: trimmedText,
+            IsServerOnly: note.IsServerOnly === true,
+        };
+        if (note.Options?.StateKey) {
+            out.StateKey = note.Options.StateKey;
+        }
+        if (note.Options?.Ephemeral !== undefined) {
+            out.Ephemeral = note.Options.Ephemeral;
+        }
+        if (note.Options?.MemoryText) {
+            out.MemoryText = note.Options.MemoryText;
+        }
+        return out;
     }
 
     /**
@@ -2879,63 +3031,19 @@ export class RealtimeClientSessionResolver extends ResolverBase {
         provider: IMetadataProvider,
         branchId: string | null,
     ): Promise<{ Messages: ChatMessage[]; Artifacts: ConversationArtifactSummary[] }> {
-        if (!conversationId) {
-            return { Messages: [], Artifacts: [] };
-        }
-        const rv = RunView.FromMetadataProvider(provider);
-        let pathFilter: string;
-        try {
-            pathFilter = await ConversationEngine.BranchPathFilterFresh(conversationId, branchId, contextUser, provider);
-        } catch (error) {
-            LogError(
-                `StartRealtimeClientSession: could not build the path of the session's view for conversation ${conversationId}: ${(error as Error).message}`,
-            );
-            return { Messages: [], Artifacts: [] };
-        }
-        try {
-            const result = await rv.RunView<{
-                ID: string;
-                Role: string;
-                Message: string | null;
-                HiddenToUser: boolean;
-                AgentSessionID: string | null;
-            }>(
-                {
-                    EntityName: CONVERSATION_DETAIL_ENTITY,
-                    ExtraFilter: ConversationEngine.LiveRowsFilter(pathFilter),
-                    Fields: ['ID', 'Role', 'Message', 'HiddenToUser', 'AgentSessionID', '__mj_CreatedAt'],
-                    OrderBy: 'Sequence ASC',
-                    ResultType: 'simple',
-                },
-                contextUser,
-            );
-            if (!result.Success) {
-                LogError(`StartRealtimeClientSession: conversation-history query failed: ${result.ErrorMessage}`);
-                return { Messages: [], Artifacts: [] };
-            }
-            const visibleRows = (result.Results ?? []).filter((row) => !row.HiddenToUser);
-            const covered = new Set(coveredSessionIDs.map((id) => id.trim().toLowerCase()));
-            const turns = visibleRows.filter(
-                (row) =>
-                    (row.Role === 'User' || row.Role === 'AI') &&
-                    typeof row.Message === 'string' &&
-                    row.Message.trim().length > 0 &&
-                    !covered.has((row.AgentSessionID ?? '').trim().toLowerCase()),
-            );
-            const visibleDetailIDs = visibleRows.map((row) => row.ID).filter((id) => typeof id === 'string' && id.length > 0);
-            const artifacts = await this.loadConversationArtifacts(rv, visibleDetailIDs, contextUser, provider);
-            return { Messages: this.capConversationHistory(turns), Artifacts: artifacts };
-        } catch (error) {
-            LogError(
-                `StartRealtimeClientSession: conversation-history hydration failed for conversation ${conversationId}: ${(error as Error).message}`,
-            );
-            return { Messages: [], Artifacts: [] };
-        }
+        return LoadRealtimeConversationHistoryAndArtifacts(
+            conversationId,
+            coveredSessionIDs,
+            contextUser,
+            provider,
+            branchId,
+            'StartRealtimeClientSession',
+        );
     }
 
     /**
      * Loads deduplicated, permission-respecting artifact summaries attached to the conversation's
-     * visible detail rows, ordered most recently referenced first and capped at 15 entries.
+     * visible detail rows, ordered most recently referenced last and capped at 15 entries.
      */
     private async loadConversationArtifacts(
         rv: RunView,
@@ -2943,125 +3051,7 @@ export class RealtimeClientSessionResolver extends ResolverBase {
         contextUser: UserInfo,
         provider: IMetadataProvider,
     ): Promise<ConversationArtifactSummary[]> {
-        if (detailIDs.length === 0) {
-            return [];
-        }
-        try {
-            const recentDetailIDs = detailIDs.slice(-200);
-            const detailIdList = recentDetailIDs.map((id) => `'${EscapeSQLString(id)}'`).join(',');
-            const junctionRes = await rv.RunView<{
-                ConversationDetailID: string;
-                ArtifactVersionID: string;
-            }>(
-                {
-                    EntityName: CONVERSATION_DETAIL_ARTIFACT_ENTITY,
-                    ExtraFilter: `ConversationDetailID IN (${detailIdList})`,
-                    Fields: ['ConversationDetailID', 'ArtifactVersionID', '__mj_CreatedAt'],
-                    OrderBy: '__mj_CreatedAt ASC',
-                    ResultType: 'simple',
-                },
-                contextUser,
-            );
-            const junctionRows = junctionRes.Success ? (junctionRes.Results ?? []) : [];
-            const versionIDs = Array.from(
-                new Set(junctionRows.map((r) => r.ArtifactVersionID).filter((id) => typeof id === 'string' && id.length > 0)),
-            );
-            if (versionIDs.length === 0) {
-                return [];
-            }
-
-            const versionIdList = versionIDs.map((id) => `'${EscapeSQLString(id)}'`).join(',');
-            const verRes = await rv.RunView<{
-                ID: string;
-                ArtifactID: string;
-                VersionNumber: number;
-                Name: string | null;
-            }>(
-                {
-                    EntityName: 'MJ: Artifact Versions',
-                    ExtraFilter: `ID IN (${versionIdList})`,
-                    Fields: ['ID', 'ArtifactID', 'VersionNumber', 'Name'],
-                    ResultType: 'simple',
-                },
-                contextUser,
-            );
-            const versionMap = new Map<string, { ID: string; ArtifactID: string; VersionNumber: number; Name: string | null }>();
-            for (const ver of verRes.Success ? (verRes.Results ?? []) : []) {
-                versionMap.set(ver.ID.toLowerCase(), ver);
-            }
-
-            const artifactIDs = Array.from(
-                new Set(Array.from(versionMap.values()).map((v) => v.ArtifactID).filter((id) => typeof id === 'string' && id.length > 0)),
-            );
-            if (artifactIDs.length === 0) {
-                return [];
-            }
-
-            const permChecks = await Promise.all(
-                artifactIDs.map(async (id) => {
-                    try {
-                        const perms = await ArtifactPermissionEngine.Instance.ResolvePermissions(provider, id, contextUser);
-                        return { id, canRead: perms.CanRead };
-                    } catch {
-                        return { id, canRead: false };
-                    }
-                }),
-            );
-            const readableArtifactIDs = permChecks.filter((p) => p.canRead).map((p) => p.id);
-            if (readableArtifactIDs.length === 0) {
-                return [];
-            }
-
-            const artifactIdList = readableArtifactIDs.map((id) => `'${EscapeSQLString(id)}'`).join(',');
-            const artRes = await rv.RunView<{
-                ID: string;
-                Name: string;
-                Type: string | null;
-            }>(
-                {
-                    EntityName: 'MJ: Artifacts',
-                    ExtraFilter: `ID IN (${artifactIdList})`,
-                    Fields: ['ID', 'Name', 'Type'],
-                    ResultType: 'simple',
-                },
-                contextUser,
-            );
-            const artifactMap = new Map<string, { ID: string; Name: string; Type: string | null }>();
-            for (const art of artRes.Success ? (artRes.Results ?? []) : []) {
-                artifactMap.set(art.ID.toLowerCase(), art);
-            }
-
-            const byArtifact = new Map<string, ConversationArtifactSummary>();
-            for (const row of junctionRows) {
-                const ver = versionMap.get(row.ArtifactVersionID.toLowerCase());
-                if (!ver) {
-                    continue;
-                }
-                const art = artifactMap.get(ver.ArtifactID.toLowerCase());
-                if (!art) {
-                    continue;
-                }
-                const key = art.ID.toLowerCase();
-                const existing = byArtifact.get(key);
-                if (!existing || (existing.LatestVersionNumber ?? 0) <= ver.VersionNumber) {
-                    // Delete and re-insert so iteration order reflects the most recently touched artifacts.
-                    byArtifact.delete(key);
-                    byArtifact.set(key, {
-                        ArtifactID: art.ID,
-                        Name: art.Name || ver.Name || 'Artifact',
-                        Type: art.Type || undefined,
-                        LatestVersionID: ver.ID,
-                        LatestVersionNumber: ver.VersionNumber,
-                    });
-                }
-            }
-            return Array.from(byArtifact.values()).slice(-15);
-        } catch (error) {
-            LogError(
-                `StartRealtimeClientSession: conversation-artifact hydration failed: ${(error as Error).message}`,
-            );
-            return [];
-        }
+        return LoadRealtimeConversationArtifacts(rv, detailIDs, contextUser, provider, 'StartRealtimeClientSession');
     }
 
     /**
@@ -3070,17 +3060,7 @@ export class RealtimeClientSessionResolver extends ResolverBase {
      * {@link MAX_CONVERSATION_HISTORY_CHARS} characters with the oldest dropped first.
      */
     private capConversationHistory(turns: Array<{ Role: string; Message: string | null }>): ChatMessage[] {
-        const newest = turns.slice(-MAX_CONVERSATION_HISTORY_TURNS);
-        const messages: ChatMessage[] = newest.map((t) => ({
-            role: t.Role === 'AI' ? 'assistant' : 'user',
-            content: (t.Message ?? '').trim(),
-        }));
-        let total = messages.reduce((sum, m) => sum + String(m.content).length + 1, 0);
-        while (messages.length > 0 && total > MAX_CONVERSATION_HISTORY_CHARS) {
-            const dropped = messages.shift() as ChatMessage;
-            total -= String(dropped.content).length + 1;
-        }
-        return messages;
+        return CapRealtimeConversationHistory(turns);
     }
 
     /**

@@ -29,14 +29,14 @@ class MockDockerProcess extends EventEmitter {
 
 describe('DockerSandboxProvider and LocalDirectorySandboxProvider', () => {
     let tempRoot: string;
-    let spawnedCalls: Array<{ command: string; args: string[] }>;
+    let spawnedCalls: Array<{ command: string; args: string[]; options?: { env?: Record<string, string> } }>;
 
     beforeEach(async () => {
         tempRoot = await mkdtemp(join(tmpdir(), 'mj-harness-docker-test-'));
         spawnedCalls = [];
         spawnMock.mockReset();
-        spawnMock.mockImplementation((command: string, args: string[]) => {
-            spawnedCalls.push({ command, args: [...args] });
+        spawnMock.mockImplementation((command: string, args: string[], options?: { env?: Record<string, string> }) => {
+            spawnedCalls.push({ command, args: [...args], options });
             const proc = new MockDockerProcess();
             queueMicrotask(() => {
                 proc.stdout.write('container-id-123\n');
@@ -53,10 +53,11 @@ describe('DockerSandboxProvider and LocalDirectorySandboxProvider', () => {
         await rm(tempRoot, { recursive: true, force: true });
     });
 
-    it('produces the exact baseline docker run argv when no new limit or hardening options are set', async () => {
+    it('applies hardened defaults (init, cpus, memory/swap, pids, cap-drop, non-root user) when options are omitted', async () => {
         const provider = new DockerSandboxProvider({
             hostRootPath: tempRoot,
             defaultImage: 'mj-video-render-worker:local',
+            hostIdentity: () => ({ Uid: 1001, Gid: 1001 }),
         });
 
         const handle = await provider.Provision(
@@ -77,6 +78,7 @@ describe('DockerSandboxProvider and LocalDirectorySandboxProvider', () => {
             'run',
             '--detach',
             '--rm',
+            '--init',
             '--name',
             'mj-harness-run-baseline',
             '--volume',
@@ -85,12 +87,74 @@ describe('DockerSandboxProvider and LocalDirectorySandboxProvider', () => {
             '/workspace',
             '--network',
             'none',
+            '--cpus',
+            '2',
+            '--memory',
+            '4096m',
+            '--memory-swap',
+            '4096m',
+            '--pids-limit',
+            '512',
+            '--user',
+            '1001:1001',
+            '--cap-drop',
+            'ALL',
+            '--security-opt',
+            'no-new-privileges',
             'mj-video-render-worker:local',
             'sleep',
             'infinity',
         ]);
 
         await provider.Finalize(handle, 'success');
+    });
+
+    it('passes secrets by name only (--env KEY) to docker exec and filters host env from docker CLI', async () => {
+        process.env.MJ_PLANTED_DOCKER_SECRET = 'never-inherit-me';
+        const logStatusSpy = vi.spyOn(mjCore, 'LogStatus').mockImplementation(() => undefined);
+        try {
+            const provider = new DockerSandboxProvider({
+                hostRootPath: tempRoot,
+                hostIdentity: () => ({ Uid: 1000, Gid: 1000 }),
+            });
+
+            const handle = await provider.Provision(
+                { Scope: 'run', AgentId: 'agent-1', RunId: 'run-exec-secret' },
+                { NetworkPolicy: 'mcp-only' },
+            );
+
+            // Provision logs honest warning for unenforced mcp-only under Docker
+            expect(
+                logStatusSpy.mock.calls.some(([msg]) =>
+                    String(msg).includes("NetworkPolicy='mcp-only' is NOT enforced"),
+                ),
+            ).toBe(true);
+
+            // docker run did not inherit the planted secret
+            expect(spawnedCalls[0]?.options?.env?.MJ_PLANTED_DOCKER_SECRET).toBeUndefined();
+
+            handle.Executor.Run({
+                Command: 'echo',
+                Args: ['hello'],
+                Environment: {
+                    ANTHROPIC_API_KEY: 'sk-ant-super-secret',
+                },
+            });
+
+            const execCall = spawnedCalls[1];
+            expect(execCall?.command).toBe('docker');
+            // Secret value must NEVER appear in argv
+            expect(execCall?.args.join(' ')).not.toContain('sk-ant-super-secret');
+            expect(execCall?.args).toContain('--env');
+            expect(execCall?.args[execCall.args.indexOf('--env') + 1]).toBe('ANTHROPIC_API_KEY');
+            // Secret value travels via docker CLI env, while host planted secret is stripped
+            expect(execCall?.options?.env?.ANTHROPIC_API_KEY).toBe('sk-ant-super-secret');
+            expect(execCall?.options?.env?.MJ_PLANTED_DOCKER_SECRET).toBeUndefined();
+
+            await provider.Finalize(handle, 'success');
+        } finally {
+            delete process.env.MJ_PLANTED_DOCKER_SECRET;
+        }
     });
 
     it('maps all limit and hardening options once before the image while preserving --network none', async () => {

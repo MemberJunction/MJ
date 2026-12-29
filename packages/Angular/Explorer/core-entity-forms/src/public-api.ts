@@ -14,11 +14,16 @@ export { MJEntityActionFormComponentExtended } from './lib/custom/EntityActions/
 export { MJTemplateFormComponentExtended } from './lib/custom/Templates/templates-form.component';
 export { MJAIPromptFormComponentExtended } from './lib/custom/AIPrompts/ai-prompt-form.component';
 export { MJAIAgentFormComponentExtended, AIAgentFormPolicy, LoadMJAIAgentFormComponentExtended } from './lib/custom/AIAgents/ai-agent-form.component';
+export { MJAISkillFormComponentExtended, AISkillFormPolicy, LoadMJAISkillFormComponentExtended } from './lib/custom/AISkills/ai-skill-form.component';
 export { MJAIPromptRunFormComponentExtended } from './lib/custom/AIPromptRuns/ai-prompt-run-form.component';
 export { MJActionFormComponentExtended } from './lib/custom/Actions/action-form.component';
 export { MJActionExecutionLogFormComponentExtended } from './lib/custom/Actions/action-execution-log-form.component';
 export { MJAIAgentRunFormComponentExtended } from './lib/custom/ai-agent-run/ai-agent-run.component';
-export { MJQueryFormComponentExtended } from './lib/custom/Queries/query-form.component';
+export { MJQueryFormComponentExtended, MJQueryFormPolicy, LoadMJQueryFormComponentExtended } from './lib/custom/Queries/query-form.component';
+export { QUERY_SECTION_KEYS, ExtractQueryCompositionReferences, type ParsedQueryCompositionReference } from './lib/panels/queries/query-form-section-keys';
+export { QueryHeroHeaderPanel, LoadQueryHeroHeaderPanel } from './lib/panels/queries/query-hero-header.panel';
+export { QueryPreviewStudioPanel, LoadQueryPreviewStudioPanel } from './lib/panels/queries/query-preview-studio.panel';
+export { QuerySqlStudioPanel, LoadQuerySqlStudioPanel } from './lib/panels/queries/query-sql-studio.panel';
 export { MJTestRunFormComponentExtended } from './lib/custom/Tests/test-run-form.component';
 export { MJTestFormComponentExtended } from './lib/custom/Tests/test-form.component';
 export { MJTestSuiteRunFormComponentExtended } from './lib/custom/Tests/test-suite-run-form.component';
@@ -83,6 +88,14 @@ export { AgentGovernancePanel } from './lib/panels/ai-agents/agent-governance.pa
 export { AgentRealtimePanel, LoadAgentRealtimePanel } from './lib/panels/ai-agents/agent-realtime.panel';
 export { AIAgentRunToolbarAction, AIAgentPermissionsToolbarAction, LoadAIAgentToolbarActions } from './lib/panels/ai-agents/agent-toolbar-actions';
 export * from './lib/panels/ai-agents/agent-form-helpers';
+
+// AI Skill Form Panels, Hovercard, and Helpers
+export { AISkillOverviewPanel } from './lib/panels/ai-skills/ai-skill-overview.panel';
+export { AISkillInstructionsPanel } from './lib/panels/ai-skills/ai-skill-instructions.panel';
+export { AISkillActionsPanel } from './lib/panels/ai-skills/ai-skill-actions.panel';
+export { AISkillAgentsPanel } from './lib/panels/ai-skills/ai-skill-agents.panel';
+export { AISkillRecordPreviewPopoverComponent, LoadAISkillRecordPreviewPopoverComponent } from './lib/panels/ai-skills/ai-skill-record-preview-popover.component';
+export * from './lib/panels/ai-skills/ai-skill-form-helpers';
 
 // Visual Hierarchy & Taxonomy Form Panels
 export * from './lib/custom/HierarchyPanels/hierarchy-form-panels';

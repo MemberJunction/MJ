@@ -31,6 +31,16 @@ export interface RealtimeUsageRecord {
      * larger value. Only a server-side session writes it; a relayed record never carries it.
      */
     DurationSeconds?: number;
+    /**
+     * Cumulative seconds spent actively sharing inbound video/screen during a live session (running total,
+     * merged with `Math.max`). Used to apply the per-minute video surcharge (`Realtime.Pricing.VideoInput`).
+     */
+    ActiveVideoSeconds?: number;
+    /**
+     * Cumulative seconds spent in WebRTC standby mode (`session.paused` → `session.resumed`; running total,
+     * merged with `Math.max`). Used to apply the per-minute standby rate (`Realtime.Pricing.Standby`).
+     */
+    StandbySeconds?: number;
 }
 
 /** Limits {@link MergeRealtimeUsageRecord} applies to the stored record. */
@@ -92,6 +102,14 @@ export function AddRealtimeUsageRecord(record: RealtimeUsageRecord | null | unde
     if (duration !== undefined) {
         result.DurationSeconds = duration;
     }
+    const activeVideo = largerRunningTotal(record?.ActiveVideoSeconds, update.ActiveVideoSeconds);
+    if (activeVideo !== undefined) {
+        result.ActiveVideoSeconds = activeVideo;
+    }
+    const standby = largerRunningTotal(record?.StandbySeconds, update.StandbySeconds);
+    if (standby !== undefined) {
+        result.StandbySeconds = standby;
+    }
     return result;
 }
 
@@ -128,7 +146,9 @@ export function ReadRealtimeUsageRecord(details: string | null | undefined): Rea
 export function HasRealtimeUsage(record: RealtimeUsageRecord | null | undefined): boolean {
     return (
         DIRECTIONS.some((direction) => MODALITY_FIELDS.some((field) => (usableNumber(record?.[direction]?.[field]) ?? 0) > 0)) ||
-        (usableNumber(record?.DurationSeconds) ?? 0) > 0
+        (usableNumber(record?.DurationSeconds) ?? 0) > 0 ||
+        (usableNumber(record?.ActiveVideoSeconds) ?? 0) > 0 ||
+        (usableNumber(record?.StandbySeconds) ?? 0) > 0
     );
 }
 
@@ -159,6 +179,8 @@ export function MergeRealtimeUsageRecord(
         ...stored,
         ...blocksAsJson(stored, sum),
         ...(sum.DurationSeconds !== undefined ? { DurationSeconds: sum.DurationSeconds } : {}),
+        ...(sum.ActiveVideoSeconds !== undefined ? { ActiveVideoSeconds: sum.ActiveVideoSeconds } : {}),
+        ...(sum.StandbySeconds !== undefined ? { StandbySeconds: sum.StandbySeconds } : {}),
     };
     return { Details: JSON.stringify(root), ClampedVideoSeconds: clampedSeconds, ClampedVideoTokens: clampedTokens };
 }
@@ -201,7 +223,21 @@ function readRecord(value: JSONObject, withDuration: boolean): RealtimeUsageReco
     if (duration !== undefined) {
         record.DurationSeconds = roundSeconds(duration);
     }
-    return record.Input || record.Output || record.DurationSeconds !== undefined ? record : null;
+    const activeVideo = withDuration ? usableNumber(value.ActiveVideoSeconds) : undefined;
+    if (activeVideo !== undefined) {
+        record.ActiveVideoSeconds = roundSeconds(activeVideo);
+    }
+    const standby = withDuration ? usableNumber(value.StandbySeconds) : undefined;
+    if (standby !== undefined) {
+        record.StandbySeconds = roundSeconds(standby);
+    }
+    return record.Input ||
+        record.Output ||
+        record.DurationSeconds !== undefined ||
+        record.ActiveVideoSeconds !== undefined ||
+        record.StandbySeconds !== undefined
+        ? record
+        : null;
 }
 
 /** One modality block from a JSON value: the defined fields whose values are finite numbers of at least 0. */

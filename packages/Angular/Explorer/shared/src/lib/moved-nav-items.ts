@@ -43,6 +43,8 @@ export const MOVED_NAV_ITEMS: readonly MovedNavItem[] = [
   { FromApplication: 'Admin', FromNavItem: 'Developer Tools', ToApplication: 'Admin', ToNavItem: 'System & Dev', ToQueryParams: { section: 'graphql' } },
   { FromApplication: 'Admin', FromNavItem: 'Execution Limits', ToApplication: 'Admin', ToNavItem: 'System & Dev', ToQueryParams: { section: 'execution-limits' } },
   { FromApplication: 'Admin', FromNavItem: 'Metadata Overrides', ToApplication: 'Admin', ToNavItem: 'System & Dev', ToQueryParams: { section: 'metadata-overrides' } },
+  // Integrations redesign consolidation (5 tabs -> 4 tabs, Connector analytics consolidated into Activity)
+  { FromApplication: 'Integrations', FromNavItem: 'Connector analytics', ToApplication: 'Integrations', ToNavItem: 'Activity', ToQueryParams: { view: 'telemetry' } },
 ];
 
 /** True when two names are the same without regard to case or outer spaces. */

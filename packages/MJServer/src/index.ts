@@ -38,6 +38,7 @@ import { CreateGraphQLWebSocketServer } from './graphqlWebSocketServer.js';
 import { RealtimeProxyServer } from './realtimeProxy/RealtimeProxyServer.js';
 import { ArtifactCollaborationServer, RedisTicketReplayStore, RedisYjsRoomRelay } from './collaboration/index.js';
 import buildApolloServer from './apolloServer/index.js';
+import { CreateGraphQLDosBatchMiddleware } from './apolloServer/graphqlDosTelemetryPlugin.js';
 import { CreateGraphQLRoute, CreateTerminalJsonErrorHandler } from './httpErrorResponses.js';
 import { configInfo, configFilePath, dbDatabase, dbHost, dbPort, dbUsername, graphqlPort, graphqlRootPath, mj_core_schema, websiteRunFromPackage, RESTApiOptions, userEmailMap, type UserHandlingInfo } from './config.js';
 import {
@@ -114,6 +115,13 @@ import { resolve } from 'node:path';
 import { DataSourceInfo, raiseEvent } from './types.js';
 
 import { ExternalChangeDetectorEngine } from '@memberjunction/external-change-detection';
+import {
+  InboxOutboxDispatcher,
+  InboxService,
+  INBOX_HMAC_SECRET_ENV,
+  LogInboxDeploymentPreflightReport,
+  RunInboxDeploymentPreflight,
+} from '@memberjunction/inbox-server';
 import { ScheduledJobsService } from './services/ScheduledJobsService.js';
 import { IntegrationSyncWorkerService } from './services/IntegrationSyncWorkerService.js';
 import { InMemoryLocalStorageProvider, LocalCacheManager, StartupManager, TelemetryManager, TelemetryLevel, LogStatus, LogError, SetVerboseLogging } from '@memberjunction/core';
@@ -145,6 +153,11 @@ import { AITransportManager } from '@memberjunction/ai';
 import { BindBridgeEngineHostInstance, SessionJanitor, SetHostInstancePort, StartBridgeOrphanReconciliation } from './agentSessions/index.js';
 import { ApplyHandoffOfferExpirySettings } from './agentSessions/HandoffOfferExpiry.js';
 import { StartTaskGraphDispatcher } from './services/StartTaskGraphDispatcher.js';
+import {
+  IsIndependentInstanceProvider,
+  IsSQLServerConnectionPool,
+  IsTaskGraphDispatcherSupported,
+} from './services/TaskGraphProviderFactory.js';
 import { SetDelegatedOAuthRefreshLeaseProvider } from '@memberjunction/core-actions';
 import { SetConnectedAccountOAuthReplayStore, ValidateConnectedAccountClusterConfiguration } from './oauth/UserConnectedAccountOAuthStore.js';
 import { RegisterAudienceActionHostBindings } from './services/HostGrantedWorkflowSubmitter.js';
@@ -186,11 +199,12 @@ import {
 } from '@memberjunction/server-extensions-core';
 import { CreateIsolatedProvider } from './isolatedProvider.js';
 import { ResolveConfiguredPrincipal, ResolveServerPrincipal, ValidateProvisioningPrincipals } from './auth/principals.js';
+import { IsLocalDevAuthEnabled } from './auth/initializeProviders.js';
 import type { ProvisioningPrincipalSetting } from './auth/principals.js';
 import { CreateExtensionOwnedPreflightFallback, CreateGlobalCorsMiddleware } from './globalCors.js';
 import { CoreReservedServerExtensionRoots } from './serverExtensionReservedRoots.js';
 import { ApiRoute, ApiRootPath, ConfiguredPublicUrl } from './apiRoot.js';
-import { MountHealthcheckRoute, MountPublicCoreRoutes, MountEngagementBeaconPublicRoute, MountExtensionHealthRoute, MountAuthCatalogRoute, MountAuthenticatedCoreRoutes } from './coreRoutes.js';
+import { MountHealthcheckRoute, MountPublicCoreRoutes, MountEngagementBeaconPublicRoute, MountExtensionHealthRoute, MountAuthCatalogRoute, MountClientVersionPolicyRoute, MountAuthenticatedCoreRoutes } from './coreRoutes.js';
 import { MetadataCacheRefreshIntervalSeconds } from './providerConfigUnits.js';
 import { CreateMetadataRefreshSignalHandler, METADATA_REFRESH_SIGNAL } from './metadataRefreshSignal.js';
 import { CacheInvalidationBroadcastManager, RedisStreamBroadcastProvider } from './broadcast/index.js';
@@ -203,6 +217,26 @@ export { MetadataCacheRefreshIntervalSeconds } from './providerConfigUnits.js';
 export * from './serverRoleConfigUnits.js';
 export * from './broadcast/index.js';
 export { ApplyRootVariablesLoggingMiddleware } from './logging/variablesLoggingMiddleware.js';
+export {
+  CreateGraphQLDosTelemetryPlugin,
+  GraphQLDosTelemetryTracker,
+  IsGraphQLDosTelemetryEnabled,
+  MeasureDocumentDepth,
+  CountDocumentAliases,
+  EstimateDocumentComplexity,
+  MeasureRequestBatchSize,
+  MeasurePayloadByteSize,
+  DEFAULT_DOS_SOFT_DEPTH_LIMIT,
+  DEFAULT_DOS_SOFT_ALIAS_LIMIT,
+  DEFAULT_DOS_SOFT_COMPLEXITY_LIMIT,
+  DEFAULT_DOS_SOFT_BATCH_SIZE_LIMIT,
+  DEFAULT_DOS_SOFT_PAYLOAD_BYTES_LIMIT,
+  DEFAULT_DOS_LATENCY_WINDOW_SIZE,
+  DEFAULT_DOS_FIELD_WEIGHT,
+  type GraphQLDosMetrics,
+  type GraphQLDosTelemetryOptions,
+  type GraphQLDosTelemetrySummary,
+} from './apolloServer/graphqlDosTelemetryPlugin.js';
 
 /**
  * Returns the configured database platform from the `DB_PLATFORM` environment
@@ -272,6 +306,7 @@ export {
     type ServerExternalEmailVerificationInput,
 } from './auth/serverEmailVerification.js';
 export * from './auth/impersonationGuard.js';
+export * from './auth/impersonationTargetPolicy.js';
 export * from './userImpersonationConfigUnits.js';
 // The context-user ladder (#4209). Public because `auth/exampleNewUserSubClass.ts` — the template
 // integrators are told to copy into their OWN package — resolves through it, and `package.json`
@@ -359,15 +394,110 @@ export * from './resolvers/MetadataOverrideResolver.js';
 export * from './resolvers/EntityCommunicationsResolver.js';
 export * from './operations/CommsAdminOperations.js';
 export * from './operations/MessagingAppOperations.js';
+export {
+    TESTING_CREATE_CANARY_DRAFT_KEY,
+    TESTING_CONTROL_CANARY_KEY,
+    TESTING_CANARY_WRITE_SCOPE,
+    TestingCreateCanaryDraftOperation,
+    TestingControlCanaryOperation,
+    LoadCanaryOperations,
+    type CanaryControlAction,
+    type CreateCanaryDraftInput,
+    type CreateCanaryDraftOutput,
+    type ControlCanaryInput,
+    type ControlCanaryOutput,
+} from './operations/CanaryOperations.js';
+export {
+    TESTING_GET_CANARY_REPORT_KEY,
+    TESTING_CANARY_READ_SCOPE,
+    TestingGetCanaryReportOperation,
+    LoadGetCanaryReportOperation,
+    type GetCanaryReportInput,
+    type CanaryReportOutput,
+    type CanaryReportVariantSummary,
+    type CanaryReportGoalComparison,
+    type CanaryWorkQueueLag,
+    type CanaryLosingRunItem,
+} from './operations/GetCanaryReportOperation.js';
+export {
+    TestingGetBenchmarkLeaderboardOperation,
+    LoadGetBenchmarkLeaderboardOperation,
+} from './operations/GetBenchmarkLeaderboardOperation.js';
+export {
+    EntityBulkUpdateFieldServerOperation,
+    LoadEntityBulkUpdateFieldOperation,
+} from './operations/EntityBulkUpdateFieldOperation.js';
+export {
+    EntityBulkExecuteFieldRulesServerOperation,
+    LoadEntityBulkExecuteFieldRulesOperation,
+} from './operations/EntityBulkExecuteFieldRulesOperation.js';
+export {
+    BulkEditSuggestRulesServerOperation,
+    LoadBulkEditSuggestRulesOperation,
+    SetBulkEditSuggestRulesRunnerForTest,
+} from './operations/BulkEditSuggestRulesOperation.js';
+export {
+    AI_EXPERIMENT_ENQUEUE_SCORE_OP,
+    AI_EXPERIMENT_CLAIM_SCORE_OP,
+    AI_EXPERIMENT_RECORD_SCORE_OP,
+    AI_EXPERIMENT_RECONCILE_SCORE_OP,
+    AI_EXPERIMENT_SCORE_TOPIC,
+    AI_EXPERIMENT_SCORE_RECONCILE_INTERVAL_MS,
+    AIExperimentScoringService,
+    AIExperimentScoringWorkHandler,
+    AIExperimentScoreReconciler,
+    StartAIExperimentScoreReconciler,
+    StopAIExperimentScoreReconciler,
+    ComputeScorerHash,
+    ComputeFrozenScoreCohortHash,
+    EvaluateDeterministicGoal,
+    LoadAIExperimentScoring,
+    type AIExperimentScoreMessagePayload,
+    type AIExperimentSnapshotRefreshMessagePayload,
+    type AIExperimentQueueMessagePayload,
+    type AIExperimentPublishStatus,
+    type AIExperimentScorePublisher,
+    type PublishObservationScoresResult,
+    type EnqueueScoreResult,
+    type ClaimScoreResult,
+    type AIExperimentEvaluationOutput,
+    type RecordScoreResult,
+    type ReconcileScoreResult,
+    type ReconcileSweepResult,
+    type AIExperimentScoreEvaluator,
+    type RefreshCanarySnapshotsResult,
+} from './services/AIExperimentScoringService.js';
+export {
+    NodeAsyncAIExperimentContextTracker,
+    InstallNodeAsyncAIExperimentContextTracker,
+} from './experiments/NodeAsyncAIExperimentContextTracker.js';
+export {
+    ServerAIExperimentInterceptor,
+    InstallAIExperimentRuntime,
+    ComputeExperimentHashBucket,
+    ComputeExperimentConfigHash,
+    KILL_SWITCH_ERROR_CODE,
+} from './experiments/AIExperimentInterceptor.js';
 export * from './resolvers/FeedbackResolver.js';
 export * from './resolvers/EntityResolver.js';
 export * from './resolvers/ISAEntityResolver.js';
 export * from './resolvers/ArtifactFileResolver.js';
+export * from './resolvers/AttachmentUploadResolver.js';
 export * from './resolvers/DocumentCollaborationResolver.js';
+export * from './resolvers/CommentAgentResolver.js';
 export * from './resolvers/PublicGuestShareResolver.js';
 export { SynthesizeArtifactFromSourcesServerOperation, LoadSynthesizeArtifactFromSourcesOperation } from './operations/SynthesizeArtifactFromSourcesServerOperation.js';
 export { ArtifactComplianceAuditServerOperation, LoadArtifactComplianceAuditOperation, WriteArtifactComplianceAudit } from './operations/ArtifactComplianceAuditHelper.js';
 export { ArtifactEvaluateAiFormulaServerOperation, LoadArtifactEvaluateAiFormulaOperation } from './operations/ArtifactEvaluateAiFormulaServerOperation.js';
+export {
+    ArtifactImportDocumentServerOperation,
+    ArtifactExportDocumentServerOperation,
+    LibraryExportCollectionServerOperation,
+    LibraryImportFolderServerOperation,
+    LoadOfficeTransferOperations,
+} from './operations/OfficeTransferServerOperations.js';
+export { OfficeArchiveRoundTripEngine } from './operations/OfficeArchiveRoundTripEngine.js';
+export { LibraryTransferEngine } from './operations/LibraryTransferEngine.js';
 export {
     CreateGuestShareLinkServerOperation,
     RevokeGuestShareLinkServerOperation,
@@ -443,8 +573,18 @@ import { LoadSynthesizeArtifactFromSourcesOperation } from './operations/Synthes
 import { LoadArtifactComplianceAuditOperation } from './operations/ArtifactComplianceAuditHelper.js';
 import { LoadArtifactEvaluateAiFormulaOperation } from './operations/ArtifactEvaluateAiFormulaServerOperation.js';
 import { LoadArtifactGuestShareOperations } from './operations/ArtifactGuestShareServerOperations.js';
+import { LoadOfficeTransferOperations } from './operations/OfficeTransferServerOperations.js';
 import { LoadCommsAdminOperations } from './operations/CommsAdminOperations.js';
+import { LoadToursServer } from '@memberjunction/tours-server';
 import { LoadMessagingAppOperations } from './operations/MessagingAppOperations.js';
+import { LoadCanaryOperations } from './operations/CanaryOperations.js';
+import { LoadGetCanaryReportOperation } from './operations/GetCanaryReportOperation.js';
+import { LoadGetBenchmarkLeaderboardOperation } from './operations/GetBenchmarkLeaderboardOperation.js';
+import { LoadEntityBulkUpdateFieldOperation } from './operations/EntityBulkUpdateFieldOperation.js';
+import { LoadEntityBulkExecuteFieldRulesOperation } from './operations/EntityBulkExecuteFieldRulesOperation.js';
+import { LoadBulkEditSuggestRulesOperation } from './operations/BulkEditSuggestRulesOperation.js';
+import { LoadAIExperimentScoring, StartAIExperimentScoreReconciler } from './services/AIExperimentScoringService.js';
+import { InstallAIExperimentRuntime } from './experiments/AIExperimentInterceptor.js';
 import { MessagingAppServerContext } from './operations/messaging-app-server-context.js';
 import {
   FindSlackExtension,
@@ -457,8 +597,18 @@ LoadSynthesizeArtifactFromSourcesOperation();
 LoadArtifactComplianceAuditOperation();
 LoadArtifactEvaluateAiFormulaOperation();
 LoadArtifactGuestShareOperations();
+LoadOfficeTransferOperations();
 LoadCommsAdminOperations();
+LoadToursServer();
 LoadMessagingAppOperations();
+LoadCanaryOperations();
+LoadGetCanaryReportOperation();
+LoadGetBenchmarkLeaderboardOperation();
+LoadEntityBulkUpdateFieldOperation();
+LoadEntityBulkExecuteFieldRulesOperation();
+LoadBulkEditSuggestRulesOperation();
+LoadAIExperimentScoring();
+InstallAIExperimentRuntime();
 MessagingAppServerContext.Instance.Configure({
   GetTeamsExtension: () => FindTeamsExtension(configInfo.serverExtensions ?? [], { MJ_EXPLORER_BASE_URL: process.env.MJ_EXPLORER_BASE_URL }),
   EndpointURL: (subpath) => ApiRoute(subpath, { absolute: true }),
@@ -2061,7 +2211,12 @@ function armRLSStampingCensusOnServerProvider(provider: GenericDatabaseProvider)
   if (corsOwnedExtensionRoots.length > 0) {
     LogStatus(`Global CORS skips extension-owned roots: ${corsOwnedExtensionRoots.join(', ')}`);
   }
-  app.use(CreateGlobalCorsMiddleware(configInfo.cors, corsOwnedExtensionRoots, [ApiRoute('/oauth/connected-accounts'), ApiRoute(ENGAGEMENT_BEACON_MOUNT_PATH)]));
+  app.use(CreateGlobalCorsMiddleware(
+    configInfo.cors,
+    corsOwnedExtensionRoots,
+    [ApiRoute('/oauth/connected-accounts'), ApiRoute(ENGAGEMENT_BEACON_MOUNT_PATH)],
+    IsLocalDevAuthEnabled,
+  ));
 
   // ─── Pre-auth server extensions (before auth — extensions handle their own auth) ─────
   // Slack uses HMAC signature verification, Teams uses Bot Framework JWT validation.
@@ -2078,6 +2233,7 @@ function armRLSStampingCensusOnServerProvider(provider: GenericDatabaseProvider)
 
   MountExtensionHealthRoute(app, extensionLoader);
   MountAuthCatalogRoute(app, startupLog);
+  MountClientVersionPolicyRoute(app, startupLog);
 
   // ─── Unified auth middleware (replaces both REST authMiddleware and contextFunction auth) ─────
   // Always shown, whatever the log level: a configured map makes logins run as other people's records
@@ -2210,6 +2366,7 @@ function armRLSStampingCensusOnServerProvider(provider: GenericDatabaseProvider)
         EnableGraphQLCompressionHits(res, GraphQLReplyIdentity);
         next();
       },
+      CreateGraphQLDosBatchMiddleware(),
       expressMiddleware(apolloServer, {
         context: contextFunction({
                                    setupComplete$,
@@ -2292,6 +2449,7 @@ function armRLSStampingCensusOnServerProvider(provider: GenericDatabaseProvider)
   // Notification delivery providers from mj.config.cjs (env vars and defaults apply when unset)
   NotificationEngine.EmailProviderName = configInfo.notifications?.emailProvider;
   NotificationEngine.SMSProviderName = configInfo.notifications?.smsProvider;
+  NotificationEngine.PushProviderName = configInfo.notifications?.pushProvider;
 
   // Wire multi-channel notification delivery for Metadata Override alerts and run the universal
   // pre-listen override reconciliation behind CreateStartupGate (HTTP 503) & BeginServerWakeStartupGuard,
@@ -2436,6 +2594,34 @@ function armRLSStampingCensusOnServerProvider(provider: GenericDatabaseProvider)
       // opens it. Runs at boot (closes restart orphans) and, unless `conversationDetailReconciler.enabled`
       // is false, on a timer (closes mid-life orphans), mirroring the watchdog's own two-phase shape.
       StartOrphanedConversationDetailReconciler(sweepProvider, sweepUser, configInfo.conversationDetailReconciler);
+
+      // Start the Unified Inbox Server Undo Outbox & approval dispatcher when INBOX_HMAC_SECRET is configured (F-1).
+      const hasInboxHmacSecret = Boolean(process.env[INBOX_HMAC_SECRET_ENV]?.trim());
+      if (hasInboxHmacSecret) {
+        const inboxService = new InboxService();
+        InboxOutboxDispatcher.Instance.Start(sweepProvider, sweepUser, () => inboxService);
+        ShutdownRegistry.Instance.Register({
+          ShutdownName: 'InboxOutboxDispatcher',
+          Shutdown: () => InboxOutboxDispatcher.Instance.Stop(),
+        });
+      } else {
+        console.warn(
+          `[UnifiedInbox] ${INBOX_HMAC_SECRET_ENV} is not set — Unified Inbox fails closed and InboxOutboxDispatcher was NOT started. Configure a >=32-char ${INBOX_HMAC_SECRET_ENV} identically across all MJAPI replicas.`,
+        );
+      }
+
+      // Run non-blocking, zero-secret-leaking Unified Inbox deployment preflight diagnostics at boot.
+      RunInboxDeploymentPreflight(sweepProvider, sweepUser, {
+        PublicUrl: oauthPublicUrl,
+        ApiBasePath: configInfo.apiBasePath,
+        ComputedRedirectUri: ApiRoute('/oauth/connected-accounts/microsoft365/callback', { absolute: true }),
+        AllowedExplorerOrigins: coreAuthenticatedRouters.OAuthAllowedOrigins,
+        OAuthRoutesMounted: Boolean(coreAuthenticatedRouters.OAuth),
+        OutboxDispatcherStarted: hasInboxHmacSecret,
+        RlsEnforcementMode: configInfo.rlsEnforcement?.mode ?? 'off',
+      })
+        .then((report) => LogInboxDeploymentPreflightReport(report))
+        .catch((err) => console.warn(`[UnifiedInbox Preflight] Startup check failed: ${err instanceof Error ? err.message : String(err)}`));
     }
 
     // Launch the AI Agent Session janitor: run own-host orphan recovery once at boot, then a periodic tick
@@ -2467,6 +2653,8 @@ function armRLSStampingCensusOnServerProvider(provider: GenericDatabaseProvider)
   // a release cycle to trace back to here. The suite still needs MJAPI up for its client-transport
   // members, so "stop the server" is not the remedy; this is.
   const taskGraphPool = dataSources[0]?.dataSource;
+  const workQueueProvider = Metadata.Provider; // global-provider-ok: server startup — background hosts run on the server's own provider
+  const taskGraphDispatcherSupported = IsTaskGraphDispatcherSupported(taskGraphPool, workQueueProvider);
   const taskGraphDispatcherDisabled = process.env.MJ_DISABLE_TASK_GRAPH_DISPATCHER === '1';
   if (taskGraphDispatcherDisabled) {
     // AND REFUSE SUBMISSIONS, not just execution (R3-11). The durable submitter registers through
@@ -2478,9 +2666,16 @@ function armRLSStampingCensusOnServerProvider(provider: GenericDatabaseProvider)
     // StartTaskGraphDispatcher); this gives the agent seam the same.
     SuppressTaskGraphSubmission('MJ_DISABLE_TASK_GRAPH_DISPATCHER=1 is set on this host');
     LogStatus('[TaskGraphDispatcher] Disabled by MJ_DISABLE_TASK_GRAPH_DISPATCHER=1 — this process will neither accept nor execute task graphs.');
-  } else if (runBackgroundWorkers && resumeUser && taskGraphPool instanceof sql.ConnectionPool) {
-    StartTaskGraphDispatcher(taskGraphPool, resumeUser, undefined, configInfo.taskGraphDispatcher)
-      .catch(err => console.warn(`[TaskGraphDispatcher] Startup failed: ${err}`));
+  } else if (runBackgroundWorkers && resumeUser && taskGraphDispatcherSupported) {
+    const dispatcherSource = IsSQLServerConnectionPool(taskGraphPool)
+      ? taskGraphPool
+      : IsIndependentInstanceProvider(workQueueProvider)
+        ? workQueueProvider
+        : null;
+    if (dispatcherSource) {
+      StartTaskGraphDispatcher(dispatcherSource, resumeUser, undefined, configInfo.taskGraphDispatcher)
+        .catch(err => console.warn(`[TaskGraphDispatcher] Startup failed: ${err}`));
+    }
   }
 
   // Start the durable work-queue host where enabled. It plans which subscriptions this instance runs,
@@ -2491,30 +2686,30 @@ function armRLSStampingCensusOnServerProvider(provider: GenericDatabaseProvider)
   ConfigureCommsWorkQueue(ApiRoute('/comms', { absolute: true }), undefined, Boolean(configInfo.workQueue?.enabled));
   ConfigureEngagementWorkQueue(Boolean(configInfo.workQueue?.enabled));
 
-  const workQueueProvider = Metadata.Provider; // global-provider-ok: server startup — the work-queue host runs on the server's own provider
-
-  // Workflow enrollment on EVERY node — API-only replicas and PostgreSQL hosts included, not only
-  // where the SQL-Server-only task-graph dispatcher boots: the WorkQueue publisher bridge (so
-  // EnrollAudience can publish here), the `workflow.enroll` handler, and the EngagementEvent
-  // goal-exit listener (events are saved on whichever node took the request). Background-worker
-  // nodes also run the periodic progress reconciler. Everything registers with ShutdownRegistry.
+  // Workflow enrollment on EVERY node — API-only replicas, SQL Server, and PostgreSQL hosts included:
+  // the WorkQueue publisher bridge (so EnrollAudience can publish here), the `workflow.enroll` handler,
+  // and the EngagementEvent goal-exit listener (events are saved on whichever node took the request).
+  // Background-worker nodes also run the periodic progress reconciler. Everything registers with ShutdownRegistry.
   if (resumeUser && workQueueProvider instanceof DatabaseProviderBase) {
     const enrollmentPool = dataSources[0]?.dataSource;
     StartWorkflowEnrollmentLifecycle(
-      new MJServerWorkQueueProviderSource(enrollmentPool instanceof sql.ConnectionPool ? enrollmentPool : null, workQueueProvider),
+      new MJServerWorkQueueProviderSource(IsSQLServerConnectionPool(enrollmentPool) ? enrollmentPool : null, workQueueProvider),
       resumeUser,
       {
         RunReconciler: runBackgroundWorkers && !taskGraphDispatcherDisabled,
-        DispatcherSupported: taskGraphPool instanceof sql.ConnectionPool,
+        DispatcherSupported: taskGraphDispatcherSupported,
       },
     );
   }
 
   if (runBackgroundWorkers && configInfo.workQueue?.enabled && workQueueProvider instanceof DatabaseProviderBase) {
     const workQueuePool = dataSources[0]?.dataSource;
-    const providerSource = new MJServerWorkQueueProviderSource(workQueuePool instanceof sql.ConnectionPool ? workQueuePool : null, workQueueProvider);
+    const providerSource = new MJServerWorkQueueProviderSource(IsSQLServerConnectionPool(workQueuePool) ? workQueuePool : null, workQueueProvider);
     StartWorkQueueHost(configInfo.workQueue, workQueueProvider, providerSource)
       .catch(error => console.error('❌ Failed to start the work queue host:', error));
+    if (resumeUser) {
+      StartAIExperimentScoreReconciler(providerSource, resumeUser);
+    }
   }
 
 
@@ -3318,6 +3513,9 @@ export {
   COLUMNAR_OMITTED_SENTINEL,
 };
 export * from './visitors/index.js';
+export * from './clientVersionPolicy/index.js';
+export * from './operations/GraphRelatedContextService.js';
+export * from './operations/GraphRelatedContextServerOperations.js';
 export {
   MEETING_RECORDING_STORAGE_PROVIDER_ENV,
   ResolveMeetingRecordingStorage,

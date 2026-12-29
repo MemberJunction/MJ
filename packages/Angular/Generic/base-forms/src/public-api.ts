@@ -65,6 +65,9 @@ export * from './lib/comments/comment-card-driver-host.component';
 export * from './lib/comments/field-suggestion-coalescing';
 export * from './lib/comments/field-suggestion-card.component';
 export * from './lib/comments/record-comments.component';
+export * from './lib/comments/unified-comment-composer/comment-mention-tokens';
+export * from './lib/comments/unified-comment-composer/comment-mention-text.component';
+export * from './lib/comments/unified-comment-composer/comment-composer.component';
 export * from './lib/metadata-overrides/form-record-metadata-overrides-coordinator.service';
 export * from './lib/metadata-overrides/field-override-badge.component';
 export * from './lib/field/form-field.component';
@@ -73,6 +76,7 @@ export * from './lib/field/fk-lookup-strategy';
 export * from './lib/field/default-fk-lookup-strategy';
 export * from './lib/field/linked-field-options';
 export * from './lib/panel/collapsible-panel.component';
+export * from './lib/container/form-anchor-navigator';
 export * from './lib/container/record-form-container.component';
 export * from './lib/section-manager/section-manager.component';
 export * from './lib/section-loader-component';
@@ -93,6 +97,7 @@ export * from './lib/preview-popover/record-preview-popover.service';
 // Dynamic slot-injection extension point for form panels.
 // See packages/Angular/Generic/base-forms/PANELS.md for the architecture +
 // authoring guide.
+export * from './lib/panel-slot/form-panel-host.interface';
 export * from './lib/panel-slot/base-form-panel';
 export * from './lib/panel-slot/form-panel-slot.component';
 export * from './lib/panel-slot/form-field-panel-slot.component';
@@ -157,3 +162,5 @@ export type {
 export * from './lib/panel-manager/form-panel-admin.service';
 export * from './lib/panel-manager/panel-manager.component';
 export * from './lib/record-inspector-drawer/rich-record-inspector-drawer.component';
+export * from './lib/detail-contribution/embedded-form-panel-host-adapter';
+export * from './lib/detail-contribution/angular-form-detail-contribution.driver';

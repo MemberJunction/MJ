@@ -12,6 +12,8 @@ These rules are enforced on the server, in the entity classes for `MJ: Users`, `
 `CanUpdate` / `CanDelete` on the entity through one of their roles. The rules below only ever narrow
 what those permissions allow — they never grant anything.
 
+> **Related Unified Admin App Guides:** Looking for Agent Computer outbound network policies, Org Ceiling SSRF locks, upload quotas, or swarm dead-drop collusion guards? See the **[Agent Computer Egress Governance Operator Guide](AGENT_COMPUTER_EGRESS_GOVERNANCE_GUIDE.md)** (`Admin → System & Dev → Governance & Schema → Agent Egress & Safety`).
+
 ---
 
 ## 1. The rules at a glance
@@ -370,3 +372,14 @@ makes an all-refused batch submit an empty group and report success.
 | Tests (clearest statement of intent) | `packages/MJCoreEntitiesServer/src/__tests__/MJUserEntityServer.test.ts`, `MJUserRoleEntityServer.test.ts`, `MJUserRoleEntityServer.systemUserRepoint.test.ts`, `MJRoleEntityServer.test.ts`, `fieldSecurity.systemUserGuard*.test.ts` |
 | Transaction-group refusal reporting | `packages/MJServer/src/resolvers/TransactionGroupResolver.ts` |
 | Provisioning principal settings | `packages/MJServer/src/config.ts`, `packages/MJServer/src/auth/principals.ts` |
+
+---
+
+## Related Guides & Package References
+
+- [Unified Permissions Guide](UNIFIED_PERMISSIONS_GUIDE.md) — How roles feed into authorizations and entity permissions
+- [Field-Level Security Guide](FIELD_LEVEL_SECURITY_GUIDE.md) — Configuring role-based field visibility and editability
+- [Magic Link Access Guide](MAGIC_LINK_GUIDE.md) — Provisioning external app-scoped users
+- [User Impersonation Guide](USER_IMPERSONATION_GUIDE.md) — Previewing the app as another user
+- [User Connected Accounts & OAuth Architecture](USER_CONNECTED_ACCOUNTS_GUIDE.md) — Managing per-user OAuth credentials and external accounts
+- [`packages/MJServer/README.md`](../packages/MJServer/README.md) — Auth middleware and user provisioning config

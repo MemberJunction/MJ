@@ -1,0 +1,24 @@
+{
+  "fields": {
+    "TypeID": "@lookup:MJ: Test Types.Name=Integration Test",
+    "Name": "IT242 - IS-A Soft-Delete Groundwork",
+    "Description": "Proves #6805 PR 1 (#3607 Gap 3) IS-A soft-delete groundwork and role-model delete semantics against a live SQL Server or PostgreSQL database: CodeGen ancestor base-table joins with explicit __mj_DeletedAt IS NULL predicates + Hard-parent Soft-descendant spDelete purge + view-only login SELECT (ISD1), live Conversations/Comments/FieldSuggestions/AgentChannels uniform Soft delete + AllowRecordMerge + RequireResolvedSubtype + real Comment direct-delete upward cascade & re-create (ISD2), real DB-backed role-model child-delete-keeps-parent, CascadeDeletes flag-off refusal vs flag-on downward cascade, mid-cascade rollback, and unconditional RequireResolvedSubtype upward delete (ISD3), and view-only FindISAChildEntity/FindISAChildEntities discovery + ValidateISAHierarchyRules (ISD4). Deterministic, self-cleaning, LLM-free. 4 checks ISD1-ISD4.",
+    "InputDefinition": {},
+    "ExpectedOutcomes": {
+      "summary": "All 4 checks pass: CodeGen IS-A child views join ancestor base tables with explicit __mj_DeletedAt IS NULL predicates and zero _IncludeDeleted views, core Conversations family is uniformly Soft with AllowRecordMerge and real Comment direct delete cascades upward to Conversation, live BaseEntity delete honors CascadeDeletes on downward cascade and RequireResolvedSubtype on upward cascade atomically, and child discovery probes BaseViews only while ValidateISAHierarchyRules flags hierarchy misconfigurations."
+    },
+    "Configuration": {
+      "tier": "deterministic",
+      "transport": "server",
+      "checks": [
+        {
+          "type": "isa-soft-delete"
+        }
+      ]
+    },
+    "Status": "Active"
+  },
+  "primaryKey": {
+    "ID": "E8A4C912-3D7B-4F51-9A2E-6C1D8B7E0212"
+  }
+}

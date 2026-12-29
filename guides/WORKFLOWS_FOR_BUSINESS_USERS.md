@@ -1,201 +1,175 @@
 # Workflows for Business Users
 
-**Who this is for:** people who run a business process on MemberJunction (operations, finance, sales,
-membership, customer success) and the administrators who set automations up for them. It needs no
-code. Developers want the [Workflows and Task Graphs Guide](WORKFLOW_AND_TASK_GRAPH_GUIDE.md), which
-covers the same ideas with the internals.
+Claire Dubois at the fictional International Coffee Federation (ICF) wants a shortlist of grant
+proposals every weekday morning. The workflow should score each proposal, ask Claire to review
+priority candidates and post the approved summary to `#icf-grants`.
 
-**What you will learn:** what a workflow is, the ways one can start, what its steps can do, how to
-create one and see what it did, and how to ask an administrator to make one run automatically.
+Follow Claire through **Workflow Artifact Studio** to build and test that process. The draft is a
+**Workflow artifact** you can reopen in Workflows or Chat. Saving it leaves the published workflow
+running as before.
 
----
+> **Choose Preview to test a draft.** A Test Run simulates messages and changes in memory.
+> **Run live** uses the published version and can send a real message or update records.
 
-## What a workflow is
+## 1. Browse workflows by folder or create a new one
 
-A workflow is a set of steps that runs the same way every time. Every workflow has three parts:
+Open **Workflows** in the app switcher. Use the resizable **Folders** sidebar on the left to filter
+by status (**All Workflows**, **Active**, **Drafts**, **Disabled**) or **Categories**
+(from `MJ: AI Agent Categories`), or switch between **Blueprints** and **Ops Table**. Open **ICF
+Morning Grant Triage** to edit it, or choose **Preview** to test it. A published version and an
+open draft can exist at the same time.
 
-```mermaid
-flowchart LR
-  W["<b>When</b><br/>someone asks, a schedule,<br/>or a record changes"] --> S["<b>Steps</b><br/>send, create, ask an agent,<br/>decide, wait for a person"]
-  S --> R["<b>Result</b><br/>every run and every step<br/>is recorded"]
-```
+![ICF Workflows catalog with folder and category sidebar, clean blueprint cards, and sort controls](images/workflow-studio/01-workflows-catalog-and-recipes.png)
 
-Examples of what organizations automate with workflows:
+To start your own draft, choose **Create Workflow**. Inside **Create Workflow**, pick a starter
+workflow template, describe your goal for Agent Manager, start from a blank canvas, or promote a
+finished run. Claire can add the weekday schedule in Studio.
 
-- When an invoice is approved, email the customer and notify the account manager.
-- Every Monday at 8:00, summarize last week's support tickets and send the themes to the team lead.
-- When a new member joins, send a welcome message, create an onboarding task for staff, and check in
-  after two weeks.
-- When an application is submitted, have an AI agent screen it, then route it to a reviewer.
+Use a workflow when a decision, a handoff or a wait connects several steps. For one bulk update,
+such as marking a list of ICF proposals for review, consider a
+[Record Process](RECORD_SET_PROCESSING_GUIDE.md).
 
----
+## 2. Follow the steps in Basic Mode
 
-## When a workflow can start
+**Basic Mode** (also called **Simple Mode**) shows the steps and obstacle-avoiding orthogonal
+connectors between them. Switch connector routing between **Orthogonal** (default) and **Curved**
+in the canvas toolbar — your preference persists across sessions. Start at **Load New Proposals**
+and follow the arrows. Switch to **Playbook** for a written sequence or **Split** to keep the
+canvas in view while reading.
 
-| Start | Example | Who sets it up |
-|---|---|---|
-| **On demand** | Someone clicks **Run**, or asks an agent in a conversation | Anyone who can see the workflow |
-| **On a schedule** | Every weekday at 7:00 in your time zone | An administrator |
-| **When a record changes** | When an order becomes *Confirmed*; when a deal is won | An administrator |
+![Basic Mode showing the priority branch, Claire’s review and the input settings for the ICF grants post](images/workflow-studio/02-existing-workflow-basic-mode.png)
 
-### "Becomes" versus "is"
+Select a step to inspect its **Input**, **Configure** and **Output** settings. Claire checks three
+things before testing the final post.
 
-The most important idea about record-change automations: describe **the change**, not **the state**.
+- **Destination** should be the ICF workspace and `#icf-grants`. If the account needs a connection,
+  check the requested permissions before connecting it.
+- **Summary** should use the scoring step’s output. The field `payload.scoreSummary` means the
+  summary travels with the proposal as it moves through the workflow.
+- **Approval** should come before the post. Follow the incoming arrow back to Claire’s review.
+  Verify that there is no second path that could skip approval and still send the post.
 
-| You write | What happens |
+## 3. Switch between Basic Mode and Pro Mode
+
+Select **Pro Mode** to see more detail. Switching back to **Basic Mode** keeps the same draft,
+including settings you can see only in Pro Mode.
+
+![Pro Mode with the same selected ICF post, its retry and rollback settings, and the review tabs](images/workflow-studio/03-existing-workflow-pro-mode.png)
+
+Claire uses **Diagnostics** to look for an unconnected step, then **Version Diff** to see what
+changed since she opened the draft. **Governance** shows execution settings and limits. The
+inspector also lets her review retries and what to do if a later step fails. Before retrying a
+post, check whether a repeated attempt could send it twice.
+
+## 4. Co-edit with the pinned Agent Manager slide-in
+
+Choose **Ask Agent Manager** to open the slide-in beside the canvas. It stays pinned to Agent
+Manager and the current workflow. For a new workflow, you can also start with **Describe with
+Agent Manager**. Give the agent the timing, decision rule and intended result in one request.
+
+> Every weekday at 8 AM Eastern, score new ICF grant proposals. Send only Priority proposals
+> scoring 80 or higher to Claire Dubois for review. After approval, prepare a summary for
+> #icf-grants. Use sample data for the preview and leave the workflow paused.
+
+![Pinned Agent Manager beside the new ICF draft, showing edits and a request to connect the ICF account](images/workflow-studio/04-new-workflow-agent-manager-slidein.png)
+
+Watch the steps appear and check the condition on the arrow. Ask for a specific correction if
+needed. Agent Manager can edit, validate and preview the draft. You decide whether to connect an
+account, approve AI spending or publish. **Save draft** keeps this version for later.
+
+## 5. Preview a Test Run safely
+
+Select **Preview** to open the right-docked **Test Run** panel while keeping the canvas full-height
+and auto-fitted, or select a step and choose **Test this step**. The calm status pill
+(`Simulated · 0 external sends · $0.00`) confirms zero real sends, with a `?` button for full
+simulation details. On the draft toolbar, **Step through** and **Next step** advance the
+simulation. A preview creates no production tasks and sends no workflow messages, notifications or
+external updates.
+
+1. **Start with sample data.** A fixture is a saved example of what a step would return. Use
+   synthetic or redacted values. Pin the sample output on the step so you can test the same
+   proposal repeatedly. Keep real applicant details out of the sample.
+2. **Choose how to handle AI.** By default, no paid AI call runs. If a step needs an AI result,
+   choose **Use Sample Fixtures**, enter the sample and select **Pin and continue**. For a real
+   model response, review the unpinned steps and estimate, set a total **Budget (USD)** and choose
+   **Run with AI Budget** once up front for that preview. The server enforces its limit. If the
+   price is unknown, use fixtures. Approved AI calls and data reads can contact external services
+   and incur costs.
+3. **Answer the review in the preview.** Choose **Submit simulated answer** to try Claire’s
+   decision. No live approval request goes out. Wait steps advance a simulated clock.
+4. **Inspect the result.** Open the final step’s resolved inputs. Check the channel, summary and
+   approval. **Pinned** means the step reused a sample. **Simulated** shows what would happen.
+   **Skipped** means the run took a different path. **Pin Output** lets you reuse a result
+   during this session without repeating a paid call.
+
+![Visual Test Run with a pinned proposal fixture, one budgeted AI result, simulated review and zero posts sent](images/workflow-studio/05-visual-preview-test-run.png)
+
+In Claire’s example the score is 94, the tier is Priority and the review is approved. The trace
+shows a proposed post, **0 sent** and an AI cost of **$0.004** against the **$0.25** limit she chose.
+Those amounts apply to this preview. Try the boundary cases before publishing.
+
+| Sample proposal | What Claire should see |
 |---|---|
-| "when the status **becomes** Approved" | Runs **once**, on the save that approved it |
-| "when the status **is** Approved" | Runs on **every** later save of that record too: an edited note, a new attachment, a payment applied |
+| Priority, score 80, approved | Review required, then a simulated post |
+| Priority, score 79 | The priority path is skipped |
+| Standard, score 94 | A high score alone does not qualify |
+| Priority, score 94, declined | No post. If the post still appears, fix the approval condition and test again |
 
-The second is the most common cause of an automation that emails a customer five times. Always ask
-for the first.
+## 6. Choose when it starts, then publish
 
-Two more rules of thumb:
+Open **Triggers**. Studio currently publishes two ways to start a workflow.
 
-- **A newly created record has no "before".** A condition about a new record talks about its values
-  ("a new order whose type is Sale"), not about a change.
-- **Point at what does not get renamed.** If a list of stages or statuses can be renamed by your
-  team, a condition should name the specific stage or status record, or a yes/no flag on it (such as
-  *is a won status*), rather than its label. Then renaming "Closed Won" to "Signed" breaks nothing.
-
----
-
-## What a step can do
-
-| Step | In plain words |
+| Choice | What to do |
 |---|---|
-| **Action** | Do one thing: send an email or message, create or update a record, call another system. MemberJunction ships many actions, and each app adds its own |
-| **Agent** | Ask an AI agent to do a task: research, summarize, draft, classify |
-| **Prompt** | Run one AI instruction, such as "summarize this in three bullets" |
-| **Decision** | Have AI answer a question, such as "how likely is this to churn?" or "which team should handle this?", and branch on the answer |
-| **Person** | Wait for someone to review, approve or complete something; the workflow continues when they do |
-| **For each** | Repeat steps for every item in a list (every overdue invoice, every attendee) |
-| **While** | Repeat steps until a condition is met |
+| **On Demand** | Leave the trigger list empty. Start the active, published workflow with **Run live** when needed. |
+| **Schedule** | Enter a schedule and choose **Add schedule**. For weekdays at 8 AM, the schedule is `0 8 * * 1-5`. Verify the job’s time zone before activating it. |
 
-**Branches.** Where a workflow splits into paths, exactly one path runs: the highest-priority path
-whose condition is true. Steps on the paths not taken show as *Skipped*. That is normal, and is shown
-in grey, not red.
+**Record-change events are preview only.** You can describe what should happen when an ICF
+proposal becomes Approved, but Studio cannot publish that trigger yet. Remove the event and
+choose a schedule or leave the workflow on demand.
 
----
+1. Select **Save draft**. In **Triggers**, check **Activate this workflow** only if it should
+   run after publication. Leave it unchecked to publish a paused version.
+2. Choose **Publish**. Review the changes, the active or paused status, and any missing actions,
+   accounts or permissions. Correct the draft and repeat the preview if needed.
+3. If the published workflow changed while you were editing, choose **Rebase onto Live**. Review
+   the differences. For conflicts, choose whether to keep the draft values or take the live
+   values. Otherwise select **Confirm Rebase**. Rebase saves a new draft. Preview it and open
+   **Publish** again.
+4. Choose **Confirm Publish** when the review matches what you intend. The next live run uses
+   the published definition. Open **Runs** to inspect what actually happened.
 
-## Is a workflow the right tool?
+## 7. Continue the same workflow in Chat
 
-| You want | Use | Who sets it up |
-|---|---|---|
-| One thing to happen when a record changes ("email the customer when their order is confirmed") | A **one-step automation**: a single action attached to that kind of record | An administrator |
-| The same change made to many records (update, enrich, re-score), now, on a schedule or on change | A **Record Process**, in the Bulk Operations studio | An administrator or power user |
-| Several steps, a decision, a person in the loop, or work that takes minutes | A **workflow** | You draft it; an administrator adds automatic triggers |
+In **Chat**, ask Agent Manager to create or open a workflow. Choose **Open in Panel** on the
+Workflow artifact card. The panel opens in **Clean Flow View** by default — hiding the step
+palette, minimap, and multi-row toolbar so the diagram fills the pane at readable zoom — with
+1-click **Preview**, **Show Controls** (to expand the full studio controls), and **Open in
+Workflows** buttons. Your viewing preferences persist in your user settings.
 
-All three use the same kind of condition, so what you learn in one carries to the others.
+![ICF Workflow artifact open beside Chat in Clean Flow View with compact header and orthogonal diagram](images/workflow-studio/06-chat-workflow-artifact-panel.png)
 
----
+Claire asks to raise the threshold from 75 to 80. She checks the updated arrow in the panel,
+previews scores of 79 and 80, and reviews the change before publishing. If the panel is read-only,
+open the current draft with edit access. A chat reply alone never publishes the change.
 
-## Creating a workflow
+## 8. Filter and inspect live runs
 
-1. Open the **Workflows** app and choose **Create**.
-2. Pick how to start:
-   - **Blank canvas**: add steps and connect them yourself.
-   - **Describe it**: say what you want done in a sentence or two. MemberJunction drafts the steps and
-     you refine them on the canvas.
-   - **From a past run**: turn something an AI agent already worked out into a reusable workflow.
-3. Choose **Create**. MemberJunction saves the workflow as a **draft** and opens it in the agent
-   editor, where you review and refine every step.
-4. A draft cannot run yet: it is saved as a disabled agent, so its **Run** button stays off. When the
-   steps are right, set its status to **Active**. An active workflow runs **on demand**: it does nothing
-   until someone runs it or an administrator gives it a schedule or a record-change trigger.
+Open the **Runs** tab in the Workflows app to track every scheduled, event-driven, agent-launched,
+or on-demand execution. Filter runs by **Status**, **Workflow**, **Trigger type**, **Date range**,
+and search text — all filter and layout preferences persist in your user settings.
 
-You can also start from a conversation. When an agent breaks your request into steps, its plan card
-offers **Save as workflow**. It saves the plan as a draft workflow; once it is set to **Active**, a plan
-that worked once becomes something anyone can rerun.
-
----
-
-## Making a workflow run automatically
-
-### On a schedule
-
-Ask your administrator for the schedule ("weekdays at 7:00, Eastern time"). Once set, the **Scheduling**
-app shows the job and its runs. A workflow that is paused or still a draft keeps its schedule but does
-not run on it.
-
-### When a record changes
-
-Send your administrator a request in this shape:
-
-> **Record:** Invoices
-> **Event:** updated
-> **Condition:** the status *becomes* Approved
-> **Do:** run the "Invoice approved" workflow
-> **Only for:** all invoices (or: invoices of one company, or one specific record)
-
-What you can count on once it is set up:
-
-- **It runs after the change is saved, never in the middle of it.** An automation cannot slow down or
-  block the person saving the record.
-- **A condition that cannot be checked stops the run.** If a condition is broken, the automation does
-  not run, rather than running for everything.
-- **Important automations can be made durable.** Your administrator can mark an automation that sends
-  messages or talks to another system so that it survives a server restart and never runs for a change
-  that was undone.
-- **Every run is recorded**, including a run a condition stopped, so you can always find out what
-  happened.
-
----
-
-## Seeing what happened
-
-- **Workflows** app → **Runs** lists every run. Open one to see each step, what it received, what it
-  produced, and where it stopped.
-- A step waiting on a person shows as waiting. That is the workflow working as drawn.
-- Your administrator can also see every automation's attempts, including the ones a condition stopped.
-
----
+![Workflows Runs tab with Workflow, Trigger, Date Range, and Status filters](images/workflow-studio/07-workflow-runs-filtered.png)
 
 ## Troubleshooting
 
-| What you see | Likely cause | What to do |
-|---|---|---|
-| It never runs on its own | It has no trigger yet. Workflows are on demand until an administrator adds one | Ask for a schedule or a record-change trigger |
-| It never runs when a record changes | The condition is never true, or a newly created record is being tested for a "change" | Check the condition's wording with your administrator |
-| It runs too often | The condition describes a state ("is Approved"), not a change ("becomes Approved") | Ask for the condition to be rewritten as a change |
-| It finished but did nothing | Every branch was skipped, usually because an earlier step produced nothing for the decision to read | Open the run and look at the step before the branch |
-| It is stuck | A step is waiting for a person, or a step failed and the steps after it are blocked | Open the run; complete the waiting step or fix the failed one |
-| It won't run, and its **Run** button is off | It is still a draft (or paused). A draft or paused workflow is saved as a disabled agent, and its schedule and record-change triggers are saved switched off | Set the agent's **Status** to **Active** on its form so it can be run on demand. Its schedule and record-change triggers stay off until the workflow is saved again as **Active**; ask your administrator to do that |
-
----
-
-## Glossary
-
-| Term | Meaning |
+| What you see | What to check |
 |---|---|
-| **Workflow** | A saved set of steps that runs the same way every time |
-| **Trigger** | What starts a workflow: on demand, a schedule, or a record change |
-| **Condition** | The rule a record change must meet for its trigger to fire |
-| **Step** | One unit of work in a workflow |
-| **Run** | One execution of a workflow, with a record of every step |
-| **Action** | A single operation (send, create, update, call) that steps and automations use |
-| **Agent** | An AI assistant that can carry out a task |
-| **One-step automation** | A single action attached to a kind of record, firing on its changes (technically an *Entity Action*) |
-| **Record Process** | The same operation applied to a set of records |
-| **Durable** | Survives a server restart, and never runs for a change that was undone |
+| The preview worked but no message arrived | This is expected. Inspect the simulated post. Only a live run can deliver it. |
+| The scheduled run never started | Check the published status, schedule and time zone. Changes saved only in a draft have no effect on the schedule. |
+| The post is empty | Inspect the scoring step’s output, then the summary field on the post. Pin a sample containing that output and test again. |
+| Studio asks for another review | Refresh the draft and check the latest changes. Rebase if the published version also changed. |
 
----
-
-## Learn more
-
-**Developers and administrators:**
-
-- [Workflows and Task Graphs Guide](WORKFLOW_AND_TASK_GRAPH_GUIDE.md), especially its "Triggers: when
-  a workflow runs" section
-- [Workflow Debugger Guide](WORKFLOW_DEBUGGER_GUIDE.md): stepping through a live run
-- [Record Set Processing Guide](RECORD_SET_PROCESSING_GUIDE.md): Record Processes and their triggers
-- [Actions Engine README](../packages/Actions/Engine/README.md): one-step automations, conditions,
-  and durable runs
-
-**Workflow guides for MemberJunction business apps**, with the moments in each app worth automating:
-
-- [Orders](https://github.com/MemberJunction/bizapps-orders/blob/next/docs/workflows.md): orders,
-  payments, subscriptions and access
-- [Sales](https://github.com/MemberJunction/bizapps-sales/blob/next/docs/WORKFLOWS.md): deals, stages,
-  wins and losses
-- [MemberJunction BizApps](BIZAPPS_GUIDE.md): the catalog of business apps
+For more help, see [working with agents](AGENT_END_USER_GUIDE.md),
+[recurring agent routines](USER_ROUTINES_GUIDE.md) and the
+[technical guide to workflows and task graphs](WORKFLOW_AND_TASK_GRAPH_GUIDE.md).

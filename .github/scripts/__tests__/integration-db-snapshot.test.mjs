@@ -239,6 +239,7 @@ describe('changes job — migrations and vectors path filters', () => {
             ...VECTOR_WRITE_PATHS,
             'metadata/scheduled-jobs/.entity-vector-sync-job.json',
             'metadata/entity-documents/.entity-documents.json',
+            'metadata/entity-document-types/.search-type.json',
             'packages/TestingFramework/integration-test-suite/src/checks/binary-fields.checks.ts',
         ]) {
             expect(runChangesFilter([fileUnder(p)]).vectors, p).toBe('true');
@@ -616,6 +617,43 @@ describe('integration-sqlserver — pre-bake of first-run scheduled jobs', () =>
         const lines = failedLines(r.summary);
         expect(lines, r.summary).toHaveLength(1);
         expect(lines[0]).toContain(`error while ${phase}`);
+    });
+});
+
+// ── the vector-sync result ───────────────────────────────────────────────────────────────────
+
+describe('Verify Entity Vector Sync - Daily succeeded', () => {
+    const step = () => stepBlock(jobBlock('integration-sqlserver'), 'Verify Entity Vector Sync - Daily succeeded');
+
+    /** Run the shipped step against a `docker` that answers the run-history query with `rows`. */
+    function verify(rows, exitCode = 0) {
+        runCounter += 1;
+        const bin = join(work, `verify-bin-${runCounter}`);
+        mkdirSync(bin);
+        writeFileSync(join(bin, 'rows'), rows);
+        writeExecutable(join(bin, 'docker'), `#!/usr/bin/env bash\ncat "${join(bin, 'rows')}"\nexit ${exitCode}\n`);
+        return runBash(runScript(step()), { pathPrefix: bin });
+    }
+
+    it('passes when the latest run completed, whatever an earlier one did', () => {
+        expect(verify('Completed NULL\nFailed some old error\n').status).toBe(0);
+    });
+
+    it('fails on a failed run and prints why, which waiting for CompletedAt does not (MJ#7923)', () => {
+        const r = verify('Failed Canon Grounding: does not have a VectorIndexID configured\nCompleted NULL\n');
+        expect(r.status).not.toBe(0);
+        expect(r.stdout + (r.stderr ?? '')).toContain('does not have a VectorIndexID configured');
+    });
+
+    it('fails when the job never ran, and when the query itself fails', () => {
+        expect(verify('').status).not.toBe(0);
+        expect(verify('Completed NULL\n', 1).status).not.toBe(0);
+    });
+
+    it('checks only a run made by the PR itself', () => {
+        expect(stepIfLine(step())).toBe(
+            "matrix.worker == 'client' && github.event_name == 'pull_request' && needs.changes.outputs.vectors == 'true'",
+        );
     });
 });
 

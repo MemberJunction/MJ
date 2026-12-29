@@ -24,6 +24,8 @@ import { MjFormFieldComponent } from '../field/form-field.component';
 import { MjFieldOverrideBadgeComponent } from '../metadata-overrides/field-override-badge.component';
 import { MjRecordLinkDirective } from '../links/record-link.directive';
 import { MjRecordCommentsComponent } from '../comments/record-comments.component';
+import { CommentComposerComponent } from '../comments/unified-comment-composer/comment-composer.component';
+import { CommentMentionTextComponent } from '../comments/unified-comment-composer/comment-mention-text.component';
 import { MjCommentCardDriverHostComponent } from '../comments/comment-card-driver-host.component';
 import { FieldSuggestionCardComponent } from '../comments/field-suggestion-card.component';
 import {
@@ -193,6 +195,8 @@ describe('RichRecordInspectorDrawerComponent (DOM)', () => {
         RecordChangesModule,
         RecordTagsModule,
         SharedGenericModule,
+        CommentComposerComponent,
+        CommentMentionTextComponent,
       ],
       declarations: [
         RichRecordInspectorDrawerComponent,
@@ -274,6 +278,8 @@ describe('RichRecordInspectorDrawerComponent (DOM)', () => {
         RecordChangesModule,
         RecordTagsModule,
         SharedGenericModule,
+        CommentComposerComponent,
+        CommentMentionTextComponent,
       ],
       declarations: [
         RichRecordInspectorDrawerComponent,
@@ -346,6 +352,8 @@ describe('RichRecordInspectorDrawerComponent (DOM)', () => {
         RecordChangesModule,
         RecordTagsModule,
         SharedGenericModule,
+        CommentComposerComponent,
+        CommentMentionTextComponent,
       ],
       declarations: [
         RichRecordInspectorDrawerComponent,

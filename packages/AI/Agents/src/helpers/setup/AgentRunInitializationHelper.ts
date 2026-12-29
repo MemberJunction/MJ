@@ -29,7 +29,7 @@ import {
     type UserInfo,
 } from '@memberjunction/core';
 import type { MJConversationDetailEntity } from '@memberjunction/core-entities';
-import { CopyScalarsAndArrays, IsValidUUID, UUIDsEqual } from '@memberjunction/global';
+import { CopyScalarsAndArrays, EscapeSQLString, IsValidUUID, UUIDsEqual } from '@memberjunction/global';
 import { AgentDataPreloader } from '../../AgentDataPreloader';
 import { AgentRunPersistenceCoordinator } from '../../AgentRunPersistenceCoordinator';
 import { AgentRunWatchdog } from '../../agent-run-watchdog';
@@ -37,6 +37,8 @@ import { BaseAgentType } from '../../agent-types/base-agent-type';
 import type { AgentRunContext } from '../AgentRunContext';
 import { SafeResolveEffectiveAgentProperties } from '../AgentHelperResolver';
 import { IsUntrustedExternalSenderRun } from '../actions/AgentActionPolicyHelper';
+import { HydratePromptRunSummaries } from './promptRunSummaryHydration';
+import { GetProviderScopedAgentTypes, GetProviderScopedAIEngine, IsEngineBoundToProvider, ResolveProviderScopedEffectiveAgentProperties } from '../../learning/CanonLearningPromptUtils';
 
 /**
  * Collaborator handling data preloading, run creation, checkpoint resume, config load & validation.
@@ -51,6 +53,7 @@ export class AgentRunInitializationHelper {
             getAgentRun: () => ctx.AgentRun,
             agentName: params.agent?.Name ?? undefined,
             workspaceEnabled,
+            cancellationToken: params.cancellationToken,
         });
         if (!workspaceEnabled) {
             ctx.Hooks.LogStatus(`[ArtifactTools] Workspace disabled for unverified external sender turn`, true, params);
@@ -78,6 +81,7 @@ export class AgentRunInitializationHelper {
                 getAgentRun: () => ctx.AgentRun,
                 agentName: params.agent?.Name ?? undefined,
                 workspaceEnabled: false,
+                cancellationToken: params.cancellationToken,
             });
         }
     }
@@ -275,12 +279,10 @@ export class AgentRunInitializationHelper {
         ctx: AgentRunContext,
         agent: MJAIAgentEntityExtended
     ): Promise<AgentConfiguration> {
-        const engine = AIEngine.Instance;
+        const catalog = GetProviderScopedAIEngine(ctx.ProviderToUse, ctx.ExecuteParams?.contextUser);
+        const isSecondary = Boolean(ctx.ProviderToUse && !IsEngineBoundToProvider(AIEngine.Instance, ctx.ProviderToUse));
 
-        const effectiveProps =
-            typeof engine.ResolveEffectiveAgentProperties === 'function'
-                ? engine.ResolveEffectiveAgentProperties(agent)
-                : null;
+        const effectiveProps = ResolveProviderScopedEffectiveAgentProperties(agent, ctx.ProviderToUse, ctx.ExecuteParams?.contextUser);
         const effectiveDriverClass = effectiveProps?.DriverClass ?? agent.DriverClass;
         const effectiveTypeId = effectiveProps?.TypeID ?? agent.TypeID;
 
@@ -290,7 +292,7 @@ export class AgentRunInitializationHelper {
             metadataOptional = true;
         }
 
-        const agentType = engine.AgentTypes.find((at) => UUIDsEqual(at.ID, effectiveTypeId));
+        const agentType = GetProviderScopedAgentTypes(ctx.ProviderToUse, ctx.ExecuteParams?.contextUser).find((at) => UUIDsEqual(at.ID, effectiveTypeId));
         if (!agentType && !metadataOptional) {
             return {
                 success: false,
@@ -301,7 +303,7 @@ export class AgentRunInitializationHelper {
         const agentTypeInstance = await BaseAgentType.GetAgentTypeInstance(agentType);
         const requiresAgentLevelPrompts = agentTypeInstance.RequiresAgentLevelPrompts;
 
-        const systemPrompt = engine.Prompts.find((p) => UUIDsEqual(p.ID, agentType?.SystemPromptID));
+        const systemPrompt = (catalog.Prompts ?? []).find((p) => UUIDsEqual(p.ID, agentType?.SystemPromptID));
 
         if (!systemPrompt) {
             metadataOptional = true;
@@ -316,12 +318,19 @@ export class AgentRunInitializationHelper {
             };
         }
 
-        const childPrompt = agentPrompt ? engine.Prompts.find((p) => UUIDsEqual(p.ID, agentPrompt.PromptID)) : undefined;
+        const childPrompt = agentPrompt ? (catalog.Prompts ?? []).find((p) => UUIDsEqual(p.ID, agentPrompt.PromptID)) : undefined;
 
         if (!childPrompt && !metadataOptional && requiresAgentLevelPrompts) {
             return {
                 success: false,
                 errorMessage: `Child prompt not found for ID: ${agentPrompt?.PromptID}`,
+            };
+        }
+
+        if (childPrompt && isSecondary && childPrompt.Status !== undefined && childPrompt.Status !== 'Active') {
+            return {
+                success: false,
+                errorMessage: `Child prompt '${childPrompt.Name}' is not active on secondary provider (Status: '${childPrompt.Status}')`,
             };
         }
 
@@ -364,14 +373,22 @@ export class AgentRunInitializationHelper {
 
         let modifiedParams = params;
         let preloadedLastRun: { LastRunID?: string | null } | null | undefined;
-        if (params.lastRunId && params.autoPopulateLastRunPayload) {
+        let inheritedSubstrateCheckpoint: Record<string, unknown> | undefined;
+        if (params.lastRunId) {
             const rv = new RunView();
-            const lastRunResult = await rv.RunView<{ LastRunID?: string | null; FinalPayload?: string | null }>(
+            const loadPayload = Boolean(params.autoPopulateLastRunPayload && !params.payload);
+            const lastRunResult = await rv.RunView<{
+                LastRunID?: string | null;
+                Status?: string | null;
+                FinalPayload?: string | null;
+                Data?: string | null;
+            }>(
                 {
                     EntityName: 'MJ: AI Agent Runs',
                     ExtraFilter: `ID='${params.lastRunId}'`,
-                    // Keep the fresh link for chain validation even if the caller already supplied the payload.
-                    Fields: params.payload ? ['LastRunID'] : ['LastRunID', 'FinalPayload'],
+                    // Load LastRunID (chain validation), Status (restrict checkpoint inheritance to
+                    // AwaitingFeedback runs), and Data; include FinalPayload when needed.
+                    Fields: loadPayload ? ['LastRunID', 'Status', 'FinalPayload', 'Data'] : ['LastRunID', 'Status', 'Data'],
                     ResultType: 'simple',
                     BypassCache: true,
                 },
@@ -383,7 +400,7 @@ export class AgentRunInitializationHelper {
             }
             if (lastRunResult.Success && lastRunResult.Results.length > 0) {
                 const lastRun = lastRunResult.Results[0];
-                if (!params.payload && lastRun.FinalPayload) {
+                if (loadPayload && lastRun.FinalPayload) {
                     try {
                         modifiedParams = {
                             ...params,
@@ -392,6 +409,28 @@ export class AgentRunInitializationHelper {
                     } catch (e) {
                         ctx.Hooks.LogError(`Failed to parse FinalPayload from last run: ${e}`, {
                             category: 'LastRunPayload',
+                            metadata: { lastRunId: params.lastRunId },
+                        });
+                    }
+                }
+                // Inherit durable sandbox checkpoint ONLY from predecessor runs actually paused in AwaitingFeedback.
+                if (lastRun.Status === 'AwaitingFeedback' && lastRun.Data) {
+                    try {
+                        const parsedLastData = JSON.parse(lastRun.Data) as Record<string, unknown>;
+                        const candidate = parsedLastData['__substrateCheckpoint'];
+                        if (
+                            candidate &&
+                            typeof candidate === 'object' &&
+                            !Array.isArray(candidate) &&
+                            typeof (candidate as Record<string, unknown>)['Atespace'] === 'string' &&
+                            typeof (candidate as Record<string, unknown>)['ActorName'] === 'string' &&
+                            typeof (candidate as Record<string, unknown>)['TagName'] === 'string'
+                        ) {
+                            inheritedSubstrateCheckpoint = candidate as Record<string, unknown>;
+                        }
+                    } catch (e) {
+                        ctx.Hooks.LogError(`Failed to parse Data from last run for checkpoint carry-forward: ${e}`, {
+                            category: 'LastRunData',
                             metadata: { lastRunId: params.lastRunId },
                         });
                     }
@@ -451,7 +490,12 @@ export class AgentRunInitializationHelper {
         agentRun.UserID = params.userId || params.contextUser?.ID || null;
         agentRun.CompanyID = params.companyId || null;
 
-        const effectiveInitProps = SafeResolveEffectiveAgentProperties(params.agent);
+        const effectiveInitProps = SafeResolveEffectiveAgentProperties(
+            params.agent,
+            false,
+            params.provider || ctx.ActiveProvider,
+            params.contextUser,
+        );
         const defaultEffort = effectiveInitProps?.DefaultPromptEffortLevel ?? params.agent.DefaultPromptEffortLevel;
         if (params.effortLevel !== undefined && params.effortLevel !== null) {
             agentRun.EffortLevel = params.effortLevel;
@@ -493,8 +537,15 @@ export class AgentRunInitializationHelper {
         if (params.override?.vendorId) {
             agentRun.OverrideVendorID = params.override.vendorId;
         }
-        if (params.data) {
-            const sanitized = StringifyForPersistence(params.data, 'data');
+        if (params.data || inheritedSubstrateCheckpoint) {
+            // Strip any caller-supplied __substrateCheckpoint so unverified callers cannot inject
+            // or spoof sandbox resume metadata; only a verified AwaitingFeedback predecessor may populate it.
+            const mergedData: Record<string, unknown> = { ...(params.data ?? {}) };
+            delete mergedData['__substrateCheckpoint'];
+            if (inheritedSubstrateCheckpoint) {
+                mergedData['__substrateCheckpoint'] = inheritedSubstrateCheckpoint;
+            }
+            const sanitized = StringifyForPersistence(mergedData, 'data');
             agentRun.Data = sanitized.JSON;
             ctx.Hooks.WarnAboutDroppedValues('Data', sanitized.DroppedPaths, params);
         }
@@ -636,11 +687,18 @@ export class AgentRunInitializationHelper {
             Provider: runProvider,
             ContextUser: params.contextUser,
         });
+        // A run that is not marked started is not owned by this worker, so it must not reach the failure path as ctx.AgentRun.
+        await ctx.CheckpointManager.MarkResumeStarted(restored.AgentRun);
 
         ctx.AgentRun = restored.AgentRun;
         ctx.ResumedCheckpointContext = restored;
         ctx.ActiveBudgets = restored.ExtendedBudgets;
-        ctx.BudgetTracker.UpdateTreeBudgetFromExtendedBudgets(ctx.TreeBudget, restored.ExtendedBudgets);
+        ctx.BudgetTracker.UpdateTreeBudgetFromExtendedBudgets(
+            ctx.TreeBudget,
+            restored.ExtendedBudgets,
+            restored.Checkpoint.HumanApproval.BudgetExtension ?? null,
+            baseBudgets
+        );
         if (!params.routineId && restored.Checkpoint.RoutineID) {
             params.routineId = restored.Checkpoint.RoutineID;
         }
@@ -653,6 +711,7 @@ export class AgentRunInitializationHelper {
                 },
             };
         }
+        await HydratePromptRunSummaries(ctx.AgentRun, runProvider, params.contextUser);
         const initialStepStats = ctx.Hooks.CalculateTokenStats();
         ctx.CheckpointStepCostBaseline = initialStepStats.TotalCost;
         ctx.PriorNonStepCostUsd = Math.max(0, restored.PriorCumulativeCostUsd - ctx.CheckpointStepCostBaseline);
@@ -687,7 +746,6 @@ export class AgentRunInitializationHelper {
             ctx.CurrentLateJudgeScope.TreeBudget = ctx.TreeBudget;
             ctx.CurrentLateJudgeScope.LoopExited = false;
         }
-        await ctx.CheckpointManager.MarkResumeStarted(ctx.AgentRun);
         ctx.PromptTurnCount = restored.StartingPromptTurns;
 
         ctx.ScratchpadManager.Clear();
@@ -776,9 +834,10 @@ export class AgentRunInitializationHelper {
         ctx: AgentRunContext,
         params: ExecuteAgentParams
     ): Promise<{ active: boolean; approved: boolean }> {
+        const effectiveProvider = params.provider || ctx.ProviderToUse || ctx.ActiveProvider;
         let effectivePlanProps: ReturnType<typeof SafeResolveEffectiveAgentProperties> = null;
         try {
-            effectivePlanProps = SafeResolveEffectiveAgentProperties(params.agent, true);
+            effectivePlanProps = SafeResolveEffectiveAgentProperties(params.agent, true, effectiveProvider, params.contextUser);
         } catch {
             // Fail closed on unexpected cascade resolution errors: require Plan Mode approval.
             return { active: ctx.Depth === 0, approved: false };
@@ -795,11 +854,11 @@ export class AgentRunInitializationHelper {
             return { active: true, approved: false };
         }
 
-        const rv = new RunView();
+        const rv = effectiveProvider ? RunView.FromMetadataProvider(effectiveProvider) : new RunView();
         const requestResult = await rv.RunView<{ Status: string; OriginatingAgentRunStepID: string | null }>(
             {
                 EntityName: 'MJ: AI Agent Requests',
-                ExtraFilter: `OriginatingAgentRunID='${params.lastRunId}'`,
+                ExtraFilter: `OriginatingAgentRunID='${EscapeSQLString(params.lastRunId)}'`,
                 Fields: ['Status', 'OriginatingAgentRunStepID'],
                 OrderBy: '__mj_CreatedAt DESC',
                 MaxRows: 1,
@@ -822,7 +881,7 @@ export class AgentRunInitializationHelper {
         const stepResult = await rv.RunView<{ StepType: string }>(
             {
                 EntityName: 'MJ: AI Agent Run Steps',
-                ExtraFilter: `ID='${request.OriginatingAgentRunStepID}'`,
+                ExtraFilter: `ID='${EscapeSQLString(request.OriginatingAgentRunStepID)}'`,
                 Fields: ['StepType'],
                 MaxRows: 1,
                 SkipTotalRowCount: true,

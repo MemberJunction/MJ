@@ -22,6 +22,9 @@ import { fileURLToPath, pathToFileURL } from 'node:url';
 
 export const DEFAULT_METRO_PORT = 8081; // Standard React Native / Expo Metro bundler TCP port
 export const DEFAULT_METRO_PROBE_TIMEOUT_MS = 500; // Fast localhost HTTP /status probe timeout so CI never stalls
+export const BUNDLE_SIZE_TARGET_BYTES = 12_000_000; // 12.0 MB ADR-3 target ceiling per platform (.hbc)
+export const BUNDLE_SIZE_FAIL_BYTES = 15_000_000; // 15.0 MB ADR-3 hard failure ceiling per platform (.hbc)
+export const BUNDLE_PLATFORMS = Object.freeze(['ios', 'android']);
 export const METRO_CONFIG_CANDIDATES = Object.freeze([
   'metro.config.js',
   'metro.config.cjs',
@@ -523,6 +526,133 @@ export async function ProbeMetroReadiness(options = {}) {
 }
 
 /**
+ * Inspects exported Hermes `.hbc` bundles under `<bundleDir>/_expo/static/js/{ios,android}`
+ * and enforces the ADR-3 size budget:
+ *   - `< 12.0 MB` -> pass
+ *   - `12.0 MB .. < 15.0 MB` -> warn (still passes, surfaces warning)
+ *   - `>= 15.0 MB` -> fail
+ *
+ * When no `.hbc` export directory exists, reports `status: 'not-exported'` non-blocking unless
+ * `requireBundle` is `true`.
+ */
+export function ValidateHermesBundleSizes(packageRoot, options = {}) {
+  const bundleDir = path.resolve(options.bundleDir ?? path.join(packageRoot, 'dist'));
+  const targetBytes = options.targetBytes ?? BUNDLE_SIZE_TARGET_BYTES;
+  const failBytes = options.failBytes ?? BUNDLE_SIZE_FAIL_BYTES;
+  const requireBundle = Boolean(options.requireBundle);
+
+  const platforms = [];
+  const warnings = [];
+  const errors = [];
+  let foundCount = 0;
+
+  for (const plat of BUNDLE_PLATFORMS) {
+    const platDir = path.join(bundleDir, '_expo', 'static', 'js', plat);
+    if (!fs.existsSync(platDir)) {
+      platforms.push({
+        platform: plat,
+        status: 'missing',
+        file: null,
+        bytes: null,
+        megabytes: null,
+      });
+      continue;
+    }
+
+    const hbcFiles = fs
+      .readdirSync(platDir)
+      .filter((name) => name.endsWith('.hbc'))
+      .sort(compareDeterministic);
+
+    if (hbcFiles.length === 0) {
+      platforms.push({
+        platform: plat,
+        status: 'missing',
+        file: null,
+        bytes: null,
+        megabytes: null,
+      });
+      continue;
+    }
+
+    foundCount += 1;
+    // Pick the primary entry bundle (largest .hbc if multiple chunks exist).
+    let primaryName = hbcFiles[0];
+    let primaryBytes = fs.statSync(path.join(platDir, primaryName)).size;
+    for (const candidate of hbcFiles.slice(1)) {
+      const sz = fs.statSync(path.join(platDir, candidate)).size;
+      if (sz > primaryBytes) {
+        primaryName = candidate;
+        primaryBytes = sz;
+      }
+    }
+
+    const megabytes = Number((primaryBytes / 1_000_000).toFixed(2));
+    const relFile = toPosixPath(path.relative(bundleDir, path.join(platDir, primaryName)));
+
+    let status = 'pass';
+    if (primaryBytes >= failBytes) {
+      status = 'fail';
+      errors.push(
+        `${plat} Hermes bundle (${relFile}) is ${megabytes} MB (${primaryBytes} bytes), exceeding the ${(failBytes / 1_000_000).toFixed(1)} MB ceiling`,
+      );
+    } else if (primaryBytes >= targetBytes) {
+      status = 'warn';
+      warnings.push(
+        `${plat} Hermes bundle (${relFile}) is ${megabytes} MB (${primaryBytes} bytes), above the ${(targetBytes / 1_000_000).toFixed(1)} MB target`,
+      );
+    }
+
+    platforms.push({
+      platform: plat,
+      status,
+      file: relFile,
+      bytes: primaryBytes,
+      megabytes,
+    });
+  }
+
+  if (foundCount === 0) {
+    if (requireBundle) {
+      errors.push(
+        `No exported Hermes .hbc bundles found under ${bundleDir}. Run "npx expo export --platform ios --platform android" first.`,
+      );
+    }
+    return {
+      passed: !requireBundle,
+      status: requireBundle ? 'missing' : 'not-exported',
+      bundleDir,
+      targetBytes,
+      failBytes,
+      requiredForCi: requireBundle,
+      platforms,
+      warnings,
+      errors,
+    };
+  }
+
+  if (requireBundle && foundCount < BUNDLE_PLATFORMS.length) {
+    const missingPlats = platforms.filter((p) => p.status === 'missing').map((p) => p.platform);
+    errors.push(`Missing exported Hermes .hbc bundle(s) for platform(s): ${missingPlats.join(', ')}`);
+  }
+
+  const overallStatus =
+    errors.length > 0 ? 'fail' : warnings.length > 0 ? 'warn' : 'pass';
+
+  return {
+    passed: errors.length === 0,
+    status: overallStatus,
+    bundleDir,
+    targetBytes,
+    failBytes,
+    requiredForCi: requireBundle,
+    platforms,
+    warnings,
+    errors,
+  };
+}
+
+/**
  * Runs all MobileApp preview & React Native primitives verification checks.
  */
 export async function VerifyMobilePreview(options = {}) {
@@ -535,6 +665,12 @@ export async function VerifyMobilePreview(options = {}) {
   const expoConfig = ValidateExpoConfig(packageRoot);
   const metroConfig = ValidateMetroConfig(packageRoot);
   const primitivesImports = ValidateReactNativePrimitivesImports(packageRoot);
+  const bundleSize = ValidateHermesBundleSizes(packageRoot, {
+    bundleDir: options.bundleDir,
+    requireBundle: options.requireBundle,
+    targetBytes: options.targetBytes,
+    failBytes: options.failBytes,
+  });
   const iosSimulator = ProbeIosSimulatorReadiness({
     platform,
     execFn: options.execFn,
@@ -544,10 +680,10 @@ export async function VerifyMobilePreview(options = {}) {
     probeMetroFn: options.probeMetroFn,
   });
 
-  const ok = expoConfig.passed && metroConfig.passed && primitivesImports.passed;
+  const ok = expoConfig.passed && metroConfig.passed && primitivesImports.passed && bundleSize.passed;
 
   return {
-    schemaVersion: '1.0.0',
+    schemaVersion: '1.1.0',
     ok,
     packageRoot,
     platform,
@@ -557,6 +693,7 @@ export async function VerifyMobilePreview(options = {}) {
       expoConfig,
       metroConfig,
       primitivesImports,
+      bundleSize,
     },
     readiness: {
       iosSimulator,
@@ -586,6 +723,22 @@ export function FormatPreviewVerificationText(report) {
         ? `${report.checks.primitivesImports.reactNativeImportCount} import(s) across ${report.checks.primitivesImports.files.length} file(s)`
         : report.checks.primitivesImports.errors.join('; ')
     }`,
+    `${
+      report.checks.bundleSize.status === 'warn'
+        ? '[WARN]'
+        : report.checks.bundleSize.status === 'not-exported'
+          ? '[SKIP]'
+          : mark(report.checks.bundleSize.passed)
+    } Hermes Bundle Size (target < ${(report.checks.bundleSize.targetBytes / 1_000_000).toFixed(1)} MB, fail >= ${(report.checks.bundleSize.failBytes / 1_000_000).toFixed(1)} MB): ${
+      report.checks.bundleSize.status === 'not-exported'
+        ? 'no dist/ export present (run "npx expo export --platform ios --platform android" to measure)'
+        : report.checks.bundleSize.errors.length > 0
+          ? report.checks.bundleSize.errors.join('; ')
+          : report.checks.bundleSize.platforms
+              .filter((p) => p.bytes !== null)
+              .map((p) => `${p.platform}=${p.megabytes} MB (${p.bytes} B)`)
+              .join(', ')
+    }`,
     '',
     `Readiness (non-blocking in headless CI):`,
     `  - iOS Simulator: ${report.readiness.iosSimulator.status} (${report.readiness.iosSimulator.reason})`,
@@ -598,6 +751,8 @@ export function ParseCliArgs(argv, env = process.env) {
   const scriptDir = dirname(fileURLToPath(import.meta.url));
   let json = false;
   let help = false;
+  let requireBundle = false;
+  let bundleDir = undefined;
   let packageRoot = path.resolve(scriptDir, '..');
   const envPort = env?.RCT_METRO_PORT ? Number.parseInt(env.RCT_METRO_PORT, 10) : NaN;
   let metroPort = Number.isInteger(envPort) && envPort > 0 ? envPort : DEFAULT_METRO_PORT;
@@ -608,6 +763,17 @@ export function ParseCliArgs(argv, env = process.env) {
       json = true;
     } else if (arg === '--help' || arg === '-h') {
       help = true;
+    } else if (arg === '--require-bundle') {
+      requireBundle = true;
+    } else if (arg.startsWith('--bundle-dir=')) {
+      const value = arg.slice('--bundle-dir='.length).trim();
+      if (!value) throw new Error('Missing directory path after --bundle-dir=');
+      bundleDir = path.resolve(value);
+    } else if (arg === '--bundle-dir') {
+      const next = argv[i + 1];
+      if (!next || next.startsWith('-')) throw new Error('Missing directory path after --bundle-dir');
+      bundleDir = path.resolve(next);
+      i += 1;
     } else if (arg.startsWith('--root=')) {
       const value = arg.slice('--root='.length).trim();
       if (!value) throw new Error('Missing directory path after --root=');
@@ -629,7 +795,7 @@ export function ParseCliArgs(argv, env = process.env) {
     }
   }
 
-  return { json, help, packageRoot, metroPort };
+  return { json, help, packageRoot, metroPort, bundleDir, requireBundle };
 }
 
 export async function RunCli(
@@ -641,7 +807,7 @@ export async function RunCli(
     const args = ParseCliArgs(argv, deps.env ?? process.env);
     if (args.help) {
       io.stdout(
-        'Usage: node packages/MobileApp/scripts/verify-mobile-preview.mjs [--json] [--root=<dir>] [--metro-port=<port>]',
+        'Usage: node packages/MobileApp/scripts/verify-mobile-preview.mjs [--json] [--root=<dir>] [--metro-port=<port>] [--bundle-dir=<dir>] [--require-bundle]',
       );
       return 0;
     }
@@ -649,6 +815,8 @@ export async function RunCli(
     const report = await VerifyMobilePreview({
       packageRoot: args.packageRoot,
       metroPort: args.metroPort,
+      bundleDir: args.bundleDir,
+      requireBundle: args.requireBundle,
       platform: deps.platform,
       env: deps.env,
       execFn: deps.execFn,

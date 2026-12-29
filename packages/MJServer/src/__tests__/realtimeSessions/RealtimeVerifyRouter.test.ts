@@ -3,8 +3,18 @@ import express from 'express';
 import type { Server } from 'node:http';
 import type { AddressInfo } from 'node:net';
 
+const mockConfigState: {
+    apiBasePath?: string;
+    realtime?: { identityVerification?: { rateLimits?: { redeemWindowMs?: number; redeemPerIp?: number } } };
+} = {
+    apiBasePath: '',
+    realtime: { identityVerification: { rateLimits: { redeemWindowMs: 60_000, redeemPerIp: 5 } } },
+};
+
 vi.mock('../../config.js', () => ({
-    configInfo: { realtime: { identityVerification: { rateLimits: { redeemWindowMs: 60_000, redeemPerIp: 5 } } } },
+    get configInfo() {
+        return mockConfigState;
+    },
 }));
 // The router only needs the service's RedeemLink; keep the heavy service module out of this test.
 vi.mock('../../realtimeSessions/RealtimeSessionVerificationService.js', () => ({ RealtimeSessionVerificationService: { Instance: {} } }));
@@ -20,6 +30,8 @@ describe('RealtimeVerifyRouter', () => {
     const redeemLink = vi.fn<(token: string, clientIp?: string) => Promise<VerificationOperationResult>>();
 
     beforeEach(async () => {
+        mockConfigState.apiBasePath = '';
+        mockConfigState.realtime = { identityVerification: { rateLimits: { redeemWindowMs: 60_000, redeemPerIp: 5 } } };
         redeemLink.mockReset();
         const app = express();
         app.use(REALTIME_VERIFY_MOUNT_PATH, CreateRealtimeVerifyRouter({ RedeemLink: redeemLink }));
@@ -127,5 +139,55 @@ describe('RealtimeVerifyRouter', () => {
         expect(statuses.slice(0, 5)).toEqual([200, 200, 200, 200, 200]);
         expect(statuses.slice(5)).toEqual([429, 429]);
         expect(redeemLink).toHaveBeenCalledTimes(5);
+    });
+
+    it('binds form action path through ApiRoute when a base path is configured', async () => {
+        mockConfigState.apiBasePath = '/api';
+        const app = express();
+        app.use('/api' + REALTIME_VERIFY_MOUNT_PATH, CreateRealtimeVerifyRouter({ RedeemLink: redeemLink }));
+        const basePathServer = await new Promise<Server>((resolve) => {
+            const s = app.listen(0, '127.0.0.1', () => resolve(s));
+        });
+        try {
+            const port = (basePathServer.address() as AddressInfo).port;
+            const res = await fetch(`http://127.0.0.1:${port}/api${REALTIME_VERIFY_MOUNT_PATH}/${TOKEN}`);
+            expect(res.status).toBe(200);
+            expect(await res.text()).toContain(`action="/api${REALTIME_VERIFY_MOUNT_PATH}"`);
+        } finally {
+            await new Promise<void>((resolve) => basePathServer.close(() => resolve()));
+        }
+    });
+
+    it('passes configured redeemWindowMs through to the limiter and rejects invalid config values', async () => {
+        mockConfigState.realtime = { identityVerification: { rateLimits: { redeemWindowMs: 100, redeemPerIp: 1 } } };
+        const app = express();
+        app.use(REALTIME_VERIFY_MOUNT_PATH, CreateRealtimeVerifyRouter({ RedeemLink: redeemLink }));
+        const shortWindowServer = await new Promise<Server>((resolve) => {
+            const s = app.listen(0, '127.0.0.1', () => resolve(s));
+        });
+        try {
+            const port = (shortWindowServer.address() as AddressInfo).port;
+            const url = `http://127.0.0.1:${port}${REALTIME_VERIFY_MOUNT_PATH}/${TOKEN}`;
+            expect((await fetch(url)).status).toBe(200);
+            expect((await fetch(url)).status).toBe(429);
+            await new Promise((resolve) => setTimeout(resolve, 150));
+            expect((await fetch(url)).status).toBe(200);
+        } finally {
+            await new Promise<void>((resolve) => shortWindowServer.close(() => resolve()));
+        }
+
+        for (const badLimits of [
+            { redeemWindowMs: 60_000, redeemPerIp: 0 },
+            { redeemWindowMs: 60_000, redeemPerIp: -1 },
+            { redeemWindowMs: 60_000, redeemPerIp: 0.5 },
+            { redeemWindowMs: 60_000, redeemPerIp: 1.5 },
+            { redeemWindowMs: 0, redeemPerIp: 30 },
+            { redeemWindowMs: -1, redeemPerIp: 30 },
+            { redeemWindowMs: 0.5, redeemPerIp: 30 },
+            { redeemWindowMs: 2_147_483_648, redeemPerIp: 30 },
+        ]) {
+            mockConfigState.realtime = { identityVerification: { rateLimits: badLimits } };
+            expect(() => CreateRealtimeVerifyRouter({ RedeemLink: redeemLink })).toThrow(RangeError);
+        }
     });
 });

@@ -24,6 +24,7 @@ import { ComponentSpec, JsonArray, JsonObject, OpenUserViewOptions } from '@memb
 import { BaseAngularComponent } from '@memberjunction/ng-base-types';
 import { MJNotificationService } from '@memberjunction/ng-notifications';
 import { resolveEntityRecordKey } from '@memberjunction/react-runtime';
+import { GetInjectedDisplayNames, GetInjectedPrimitiveNames } from '../displays/host-registries';
 import {
   BridgeHostDispatcher,
   SandboxHostMetadataProvider,
@@ -338,6 +339,20 @@ export class ComponentFrameHost extends BaseAngularComponent implements AfterVie
   }
 
   /**
+   * Returns the canonical primitive names declared in the sandbox init contract.
+   */
+  public GetInjectedPrimitives(): readonly string[] {
+    return GetInjectedPrimitiveNames();
+  }
+
+  /**
+   * Returns the canonical display names declared in the sandbox init contract.
+   */
+  public GetInjectedDisplays(): readonly string[] {
+    return GetInjectedDisplayNames();
+  }
+
+  /**
    * Unmounts any active sandbox frame and mounts a fresh one for the current {@link Component}.
    */
   public Remount(): void {
@@ -492,6 +507,8 @@ export class ComponentFrameHost extends BaseAngularComponent implements AfterVie
       Styles: this._styles,
       EntityMetadata: serializedEntities,
       AllowedOperations: allowedOps,
+      InjectedPrimitives: [...GetInjectedPrimitiveNames()],
+      InjectedDisplays: [...GetInjectedDisplayNames()],
       HostOrigin: this.doc.defaultView?.location?.origin,
     });
     this.activeTransport.Send(initMsg);

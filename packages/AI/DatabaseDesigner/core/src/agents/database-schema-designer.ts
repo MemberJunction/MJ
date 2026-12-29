@@ -13,7 +13,10 @@
  * waits for user approval before emitting the updated TableDefinition.
  */
 
-import { BaseAgent } from '@memberjunction/ai-agents';
+import { BaseAgent, RenderMetadataPromptTemplate } from '@memberjunction/ai-agents';
+
+/** Seeded `MJ: AI Prompts` name for Schema Designer incomplete-output retry instructions. */
+export const SCHEMA_DESIGNER_RETRY_PROMPT_NAME = 'Database Schema Designer - Output Incomplete Retry';
 import type {
     ExecuteAgentParams,
     BaseAgentNextStep,
@@ -128,6 +131,10 @@ export class DatabaseDesignerSchemaDesigner extends BaseAgent {
 
     /** Format a retry message that guides the LLM to fix the specific gaps. */
     private buildRetryMessage(errors: string[]): string {
+        const rendered = RenderMetadataPromptTemplate(SCHEMA_DESIGNER_RETRY_PROMPT_NAME, { errors });
+        if (rendered) {
+            return rendered;
+        }
         return [
             '## Schema Designer: Output Incomplete',
             '',

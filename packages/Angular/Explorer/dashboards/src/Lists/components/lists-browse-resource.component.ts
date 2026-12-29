@@ -54,7 +54,7 @@ type ViewMode = 'table' | 'card' | 'hierarchy';
   template: `
     @if (EmbeddedInHub) {
       <div class="lists-browse-embedded" data-testid="lists-browse-embedded">
-        <mj-page-header-interior Title="All Lists" [Subtitle]="BrowseSubtitle">
+        <mj-page-header-interior data-mj-tour-anchor="lists.browse.header" Title="All Lists" [Subtitle]="BrowseSubtitle">
           <div meta>
             <mj-stat-badge
               [Count]="filteredLists.length"
@@ -64,12 +64,12 @@ type ViewMode = 'table' | 'card' | 'hierarchy';
           </div>
           <div actions>
             <mj-refresh-button [Loading]="isLoading" (Clicked)="loadData()"></mj-refresh-button>
-            <button mjButton type="button" variant="primary" size="sm" (click)="CreateNewList()">
+            <button mjButton type="button" variant="primary" size="sm" data-mj-tour-anchor="lists.browse.new-list" (click)="CreateNewList()">
               <i class="fa-solid fa-plus" aria-hidden="true"></i>
               <span class="action-btn-label">New List</span>
             </button>
           </div>
-          <div toolbar>
+          <div toolbar data-mj-tour-anchor="lists.browse.toolbar">
             <mj-page-search
               Placeholder="Search lists..."
               [Value]="searchTerm"
@@ -102,7 +102,7 @@ type ViewMode = 'table' | 'card' | 'hierarchy';
       </div>
     } @else {
       <mj-page-layout>
-        <mj-page-header Title="Lists" Icon="fa-solid fa-list-check" [Subtitle]="BrowseSubtitle">
+        <mj-page-header data-mj-tour-anchor="lists.browse.header" Title="Lists" Icon="fa-solid fa-list-check" [Subtitle]="BrowseSubtitle">
           <!-- X-of-Y filtered count earns its meta spot per chrome conventions §2. -->
           <div meta>
             <mj-stat-badge
@@ -115,12 +115,12 @@ type ViewMode = 'table' | 'card' | 'hierarchy';
             <mj-refresh-button [Loading]="isLoading" (Clicked)="loadData()"></mj-refresh-button>
             <!-- Single primary CTA; all filters live behind the Filter button in
                  the control bar below (concise chrome). -->
-            <button mjButton type="button" variant="primary" size="sm" (click)="CreateNewList()">
+            <button mjButton type="button" variant="primary" size="sm" data-mj-tour-anchor="lists.browse.new-list" (click)="CreateNewList()">
               <i class="fa-solid fa-plus" aria-hidden="true"></i>
               <span class="action-btn-label">New List</span>
             </button>
           </div>
-          <div toolbar>
+          <div toolbar data-mj-tour-anchor="lists.browse.toolbar">
             <!-- Control bar: search · Filter · view. Owner, Entity and Favorites
                  all live behind the one Filter button; applied filters (including
                  tags) show as removable chips below. On mobile the popover docks

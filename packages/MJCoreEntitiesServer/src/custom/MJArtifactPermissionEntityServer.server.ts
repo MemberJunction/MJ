@@ -1,6 +1,7 @@
 import {
     BaseEntity,
     CompositeKey,
+    EntitySaveOptions,
     IMetadataProvider,
     LogError,
     PostRunViewHook,
@@ -12,7 +13,10 @@ import {
 } from '@memberjunction/core';
 import {
     ArtifactPermissionEngine,
-    MJArtifactPermissionEntityExtended
+    CheckRestrictedRenditionsWideningForSingleGrantee,
+    IsSharePermissionWidening,
+    MJArtifactPermissionEntityExtended,
+    RecordRestrictedEntitlementDenial
 } from '@memberjunction/core-entities';
 import { UserCache } from '@memberjunction/generic-database-provider';
 import {
@@ -43,10 +47,21 @@ const ENTITY_NAME = 'MJ: Artifact Permissions';
 const GLOBAL_KEY_INTERNAL_PARAMS = '__MJ_INTERNAL_ARTIFACT_PERMISSION_PARAMS__';
 const GLOBAL_KEY_ORIGINAL_FIELDS = '__MJ_ORIGINAL_ARTIFACT_PERMISSION_FIELDS_BY_PARAMS__';
 const GLOBAL_KEY_SQL_SCOPED_PARAMS = '__MJ_SQL_SCOPED_ARTIFACT_PERMISSION_PARAMS__';
-const IN_CLAUSE_CHUNK = 100;
+const IN_CLAUSE_CHUNK = 100; // Batch size for SQL IN(...) clauses to stay safely below SQL Server parameter limits
 const ARTIFACT_PERMISSION_NATIVE_RLS_BYPASS_GATE = BuildArtifactChildNativeRlsBypassGate(
     ARTIFACT_COLLECTION_READ_RLS_FILTER_IDS.ARTIFACT_PERMISSIONS
 );
+
+/**
+ * Returns `true` when saving this `MJ: Artifact Permissions` entity either creates a new grant
+ * with at least one permission flag enabled OR widens an existing grant by flipping any
+ * `CanRead` / `CanEdit` / `CanDelete` / `CanShare` flag from falsy to `true`.
+ *
+ * Narrowing or no-op updates return `false` so owners can always restrict access further.
+ */
+export function IsArtifactPermissionWidening(entity: MJArtifactPermissionEntityExtended): boolean {
+    return IsSharePermissionWidening(entity);
+}
 
 interface ArtifactPermissionRowProjection {
     ID?: string;
@@ -254,16 +269,58 @@ EnsureArtifactPermissionReadHookRegistered();
  * Server-side entity subclass for `MJ: Artifact Permissions`.
  *
  * Extends {@link MJArtifactPermissionEntityExtended} (preserving its `Save` and `Delete`
- * `CanShare` / grant-ceiling / immutability checks) with server-side `CanRead` enforcement on
- * `Load` / `InnerLoad` and `PreRunView` / `PostRunView`.
+ * `CanShare` / grant-ceiling / immutability checks) with:
+ * - server-side `CanRead` enforcement on `Load` / `InnerLoad` and `PreRunView` / `PostRunView`, and
+ * - Restricted-Data Entitlement Guard on `Save` blocking non-entitled callers from creating or
+ *   widening sharing grants on artifacts backed by restricted `MJ: Artifact Renditions`
+ *   (`ContainsRestrictedData = true`) unless satisfied by `DataPolicyJSON` entitlement or explicit
+ *   publisher policy.
  */
 @RegisterClass(BaseEntity, 'MJ: Artifact Permissions')
 export class MJArtifactPermissionEntityServer extends MJArtifactPermissionEntityExtended {
+    public override async Save(options?: EntitySaveOptions): Promise<boolean> {
+        const isNewShare = !this.IsSaved;
+        const actor = this.ContextCurrentUser;
+        const provider = ResolveMetadataProvider(this.ProviderToUse, actor);
+
+        if (provider?.ProviderType === 'Database' && !IsServerSystemUser(actor)) {
+            if (!actor) {
+                return RecordRestrictedEntitlementDenial(
+                    this,
+                    'MJArtifactPermissionEntityServer',
+                    actor,
+                    'Cannot save artifact permission without an authenticated calling user.',
+                    isNewShare ? 'create' : 'update'
+                );
+            }
+            if (IsValidUUID(this.ArtifactID) && IsArtifactPermissionWidening(this)) {
+                const guardResult = await CheckRestrictedRenditionsWideningForSingleGrantee(
+                    provider,
+                    [this.ArtifactID],
+                    actor,
+                    this.UserID
+                );
+                if (!guardResult.Allowed) {
+                    return RecordRestrictedEntitlementDenial(
+                        this,
+                        'MJArtifactPermissionEntityServer',
+                        actor,
+                        guardResult.Reason ??
+                            'Caller is not entitled to widen sharing on an artifact with restricted rendered output.',
+                        isNewShare ? 'create' : 'update'
+                    );
+                }
+            }
+        }
+
+        return super.Save(options);
+    }
+
     public override async Load(
         ID: string,
         EntityRelationshipsToLoad?: string[]
     ): Promise<boolean> {
-        const key = CompositeKey.FromID(ID);
+        const key = CompositeKey.FromID(ID); // first-pk-ok: MJ: Artifact Permissions is a core entity with single UUID primary key ID
         return this.InnerLoad(key, EntityRelationshipsToLoad);
     }
 

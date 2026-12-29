@@ -27,6 +27,7 @@ import { ComputeEndpointHash, PrincipalRecordKey } from '../../DefaultCommunicat
 import { FakeCommsDb, FakeRow } from './FakeCommsDb';
 
 export const ENTITY = {
+  Principals: 'MJ: Communication Principals',
   Senders: 'MJ: Communication Senders',
   SenderPermissions: 'MJ: Communication Sender Permissions',
   SendingDomains: 'MJ: Communication Sending Domains',
@@ -308,6 +309,7 @@ export function InstallCommsEngine(db: FakeCommsDb, options: InstallOptions = {}
     Status: 'Active',
     DriverClass: PRINCIPAL_DRIVER_KEY,
   } as MJCommunicationPrincipalEntity;
+  db.Seed(ENTITY.Principals, { ID: principal.ID, EntityID: principal.EntityID, Status: principal.Status, DriverClass: principal.DriverClass });
 
   const dbProvider = db.Provider;
   Object.defineProperty(dbProvider, 'AuthorizationRoles', {

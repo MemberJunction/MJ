@@ -7,7 +7,7 @@
         <i class="fa-solid fa-circle-check idv__done-icon" aria-hidden="true"></i>
         <div>
           <p class="idv__done-heading">You're verified</p>
-          <p class="idv__done-detail">{{ view.Name.Value }} &middot; {{ view.Email.Value }}</p>
+          <p class="idv__done-detail">{{ view.Name.Value }}@if (view.VerifiedChannel === 'sms') {@if (view.Destination) { &middot; {{ view.Destination }}}} @else {@if (view.Email.Confirmed && view.Email.Value) { &middot; {{ view.Email.Value }}}}</p>
         </div>
       </div>
     } @else {

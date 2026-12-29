@@ -245,3 +245,12 @@ import { UUIDsEqual, NormalizeUUID, UUIDSet, UUIDMap, FilterByUUIDs, ExcludeByUU
 ```
 
 Sources: [packages/MJGlobal/src/util/UUIDUtils.ts](../packages/MJGlobal/src/util/UUIDUtils.ts), [packages/MJGlobal/src/util/UUIDCollections.ts](../packages/MJGlobal/src/util/UUIDCollections.ts)
+
+---
+
+## Related Guides & Package References
+
+- [PostgreSQL Schema Casing & Canonical Class Names](POSTGRES_SCHEMA_CASING_GUIDE.md) — Cross-dialect identifier and UUID casing differences
+- [Naming Conventions Guide](NAMING_CONVENTIONS_GUIDE.md) — Standard helpers and repository conventions
+- [`packages/MJGlobal/README.md`](../packages/MJGlobal/README.md) — Location of `UUIDsEqual` and `NormalizeUUID` utilities
+- [`packages/MJCore/readme.md`](../packages/MJCore/readme.md) — Entity ID handling across providers

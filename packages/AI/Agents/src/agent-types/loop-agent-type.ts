@@ -10,7 +10,7 @@
  * @since 2.49.0
  */
 
-import { CHAT_FINISH_REASON_MALFORMED_TOOL_CALL, CHAT_FINISH_REASON_UNEXPECTED_TOOL_CALL } from '@memberjunction/ai';
+import { CHAT_FINISH_REASON_MALFORMED_TOOL_CALL, CHAT_FINISH_REASON_UNEXPECTED_TOOL_CALL, MayContainJSONPayload } from '@memberjunction/ai';
 import { RegisterClass, SafeExpressionEvaluator } from '@memberjunction/global';
 import { BaseAgentType } from './base-agent-type';
 import { IsEmptyLoopPromptResult } from './loop-response-helpers';
@@ -43,6 +43,17 @@ import { HasExecutableLoopNextStep, IsRegisteredCustomLoopStep } from './loop-ne
 import { IsValidFinishIf } from '../finish-if-state';
 import { AgentStepTypeRegistry } from '../helpers/steps/AgentStepTypeRegistry';
 import { ConversationMessageResolver } from '../utils/ConversationMessageResolver';
+import { ResolveActivePromptTemplate } from '../prompt-template-lookup';
+
+/** Seeded `MJ: AI Prompts` name for the invalid-JSON self-correction retry directive. */
+export const LOOP_AGENT_INVALID_JSON_RETRY_PROMPT_NAME = 'Loop Agent - Invalid JSON Retry Directive';
+
+const FALLBACK_LOOP_INVALID_JSON_RETRY_DIRECTIVE =
+    'Your previous message was not valid JSON and could not be parsed. Respond with ONLY a ' +
+    'single raw JSON object conforming to the LoopAgentResponse interface — no prose, no ' +
+    'markdown code fences, and no natural-language narration such as "I\'m executing the ... ' +
+    'action". Do not describe your action in text; express it inside the JSON (e.g. via ' +
+    'nextStep). Output the JSON object and nothing else.';
 
 /**
  * Implementation of the Loop Agent Type pattern.
@@ -403,24 +414,36 @@ export class LoopAgentType extends BaseAgentType {
                 });
             }
 
+            // Implicit control flow: pure Markdown/text with no JSON payload (including links `[text](url)`,
+            // checkboxes `- [ ]`, and citations `[1]`) IS the valid terminal form. Check it before
+            // parseJSONResponse so normal prose completions never emit noisy "Failed to parse JSON response
+            // in LoopAgentType" errors, while code fences or inline JSON objects still flow through
+            // parseJSONResponse so payloads are never dropped.
+            const isImplicitMode = TurnToolCallingMode(promptResult) === 'NativeImplicit';
+            const hasPreParsedObjectResult = typeof promptResult.result === 'object' && promptResult.result !== null;
+            const implicitText = isImplicitMode
+                ? (typeof promptResult.result === 'string' ? promptResult.result.trim()
+                    : typeof promptResult.rawResult === 'string' ? promptResult.rawResult.trim() : '')
+                : '';
+            const hasPotentialJSON = MayContainJSONPayload(implicitText);
+            if (isImplicitMode && !hasPreParsedObjectResult && implicitText.length > 0 && !hasPotentialJSON) {
+                LogStatusEx({ message: '✅ Loop Agent (implicit): plain-text completion. ' + implicitText.slice(0, 120), verboseOnly: true });
+                return this.createSuccessStep({ message: implicitText });
+            }
+
             // Parse the response using the base class utility
             const response = this.parseJSONResponse<LoopAgentResponse>(promptResult);
             if (!response) {
-                // Implicit control flow: plain text with no tool call IS the terminal
-                // form. Only a turn the runner recorded as NativeImplicit reads this way — under the
-                // hybrid and the envelope, prose is still the JSON-only Retry below.
-                if (TurnToolCallingMode(promptResult) === 'NativeImplicit') {
-                    const text = typeof promptResult.result === 'string' ? promptResult.result.trim()
-                        : typeof promptResult.rawResult === 'string' ? promptResult.rawResult.trim() : '';
-                    if (LooksLikeEnvelopeAttempt(text)) {
-                        // JSON the envelope parser could not read is an attempted structured answer, not
-                        // prose. Accepting it as the final answer would end the run with any payload it
-                        // carried silently dropped.
+                // Under implicit control flow, text reaching here contained `{`, `[`, or a code fence:
+                // malformed envelope attempts retry, while prose/SQL fences that merely included delimiters
+                // still complete cleanly as plain-text responses.
+                if (isImplicitMode) {
+                    if (LooksLikeEnvelopeAttempt(implicitText)) {
                         return this.createRetryStep(EnvelopeAttemptInstructions(nativeToolBindings?.has(COMPLETE_TASK_TOOL) === true, true));
                     }
-                    if (text.length > 0) {
-                        LogStatusEx({ message: '✅ Loop Agent (implicit): plain-text completion. ' + text.slice(0, 120), verboseOnly: true });
-                        return this.createSuccessStep({ message: text });
+                    if (implicitText.length > 0) {
+                        LogStatusEx({ message: '✅ Loop Agent (implicit): plain-text completion. ' + implicitText.slice(0, 120), verboseOnly: true });
+                        return this.createSuccessStep({ message: implicitText });
                     }
                 }
                 // Strong, specific corrective directive. The common failure mode here is the model
@@ -431,11 +454,8 @@ export class LoopAgentType extends BaseAgentType {
                 // the other half re-roles framework action records so they stop reading as prose
                 // assistant exemplars.
                 return this.createRetryStep(
-                    'Your previous message was not valid JSON and could not be parsed. Respond with ONLY a ' +
-                    'single raw JSON object conforming to the LoopAgentResponse interface — no prose, no ' +
-                    'markdown code fences, and no natural-language narration such as "I\'m executing the ... ' +
-                    'action". Do not describe your action in text; express it inside the JSON (e.g. via ' +
-                    'nextStep). Output the JSON object and nothing else.'
+                    ResolveActivePromptTemplate(LOOP_AGENT_INVALID_JSON_RETRY_PROMPT_NAME) ??
+                        FALLBACK_LOOP_INVALID_JSON_RETRY_DIRECTIVE
                 );
             }
             

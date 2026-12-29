@@ -109,3 +109,17 @@ mj-page-layout {
     transform: rotate(360deg);
   }
 }
+
+@media (max-width: 768px) {
+  .dashboard-content {
+    min-width: 0;
+    max-width: 100%;
+    overflow-x: hidden;
+  }
+
+  .loading-container,
+  .error-container {
+    padding: var(--mj-space-4);
+    text-align: center;
+  }
+}

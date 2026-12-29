@@ -1,0 +1,23 @@
+{
+  "fields": {
+    "Name": "Comment Mention",
+    "Description": "Sent when another user @mentions you in a comment or conversation message",
+    "DefaultInApp": true,
+    "DefaultEmail": true,
+    "DefaultSMS": false,
+    "AllowUserPreference": true,
+    "EmailTemplateID": "@lookup:MJ: Templates.Name=Comment Mention - Email",
+    "SMSTemplateID": null,
+    "Icon": "fa-solid fa-at",
+    "Color": "#264FAF",
+    "AutoExpireDays": 30,
+    "Priority": 10
+  },
+  "primaryKey": {
+    "ID": "B1E7DFDC-5D2E-4F61-9120-3D0C4633AA00"
+  },
+  "sync": {
+    "lastModified": "2026-12-19T21:29:08.382Z",
+    "checksum": "23b36d3bf1a4e3c810012f6c9e955dc429159106d6375c11c1ff42b41ec476d0"
+  }
+}

@@ -19,6 +19,7 @@ import {
   BridgeEntityMetadata,
   BridgeHostDispatcher,
   BridgeRunViewRow,
+  CreateDefaultOperationExecutor,
   NormalizeBridgeRunQueryResult,
   NormalizeBridgeRunViewResult,
   SandboxHostMetadataProvider,
@@ -660,6 +661,38 @@ describe('BridgeDataProvider & BridgeHostDispatcher', () => {
       dispatcher.Dispose();
       hostTransport.Close();
       frameTransport.Close();
+    });
+
+    it('CreateDefaultOperationExecutor falls back to IRemoteOperationProvider.RouteOperation for server-registered operations', async () => {
+      const routeOperation = vi.fn().mockResolvedValue({
+        Success: true,
+        ResultCode: 'SUCCESS',
+        Output: { WeeklyFan: [{ weekEnding: '2026-12-04', p50: 705775.19 }] },
+      });
+      const remoteHost = {
+        CurrentUser: { ID: 'u-1', Name: 'Claire', Email: 'claire@morecheese.org' } as unknown as UserInfo,
+        Entities: [],
+        RouteOperation: routeOperation,
+      } as unknown as SandboxHostMetadataProvider;
+
+      const executor = CreateDefaultOperationExecutor(remoteHost);
+      const res = await executor('FPNA.RunCashMonteCarlo', { CompanyID: 'co-1' });
+      expect(res.Success).toBe(true);
+      expect(routeOperation).toHaveBeenCalledWith(
+        'FPNA.RunCashMonteCarlo',
+        { CompanyID: 'co-1' },
+        expect.objectContaining({ user: remoteHost.CurrentUser }),
+      );
+      expect((res.Output as { WeeklyFan?: unknown[] })?.WeeklyFan).toHaveLength(1);
+
+      // Without RouteOperation, unregistered operations still fail closed as UNKNOWN_OPERATION
+      const localOnly = {
+        CurrentUser: remoteHost.CurrentUser,
+        Entities: [],
+      } as unknown as SandboxHostMetadataProvider;
+      const failRes = await CreateDefaultOperationExecutor(localOnly)('FPNA.UnregisteredOp', {});
+      expect(failRes.Success).toBe(false);
+      expect(failRes.ResultCode).toBe('UNKNOWN_OPERATION');
     });
   });
 });

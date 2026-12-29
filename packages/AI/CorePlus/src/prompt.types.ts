@@ -9,13 +9,36 @@
  * @since 2.50.0
  */
 
-import { MJAIPromptRunEntity, MJAIConfigurationEntity, MJAIVendorEntity } from '@memberjunction/core-entities';
+import type { PIIEntityType, PIIPolicyProfile, PIIStage2FailureMode, PIIStage2Mode, PIIVendorTrustTier } from '@memberjunction/pii-protection';
+import { type MJAIAgentEntity, MJAIPromptRunEntity, MJAIConfigurationEntity, MJAIVendorEntity } from '@memberjunction/core-entities';
 import { ChatResult, ChatMessage, AIAPIKey, ChatTool, ChatToolChoice } from '@memberjunction/ai';
 import { UserInfo, IMetadataProvider } from '@memberjunction/core';
-import { MJAIPromptEntityExtended } from './MJAIPromptEntityExtended';
-import { MJAIModelEntityExtended } from './MJAIModelEntityExtended';
-import { AIModelRunParams, type AIModelRunResult } from './model-run.types';
-import type { TemplateDataCaptureMode } from './prompt-run-messages.types';
+import { MJAIPromptEntityExtended } from './MJAIPromptEntityExtended.js';
+import { MJAIModelEntityExtended } from './MJAIModelEntityExtended.js';
+import { AIModelRunParams, type AIModelRunResult } from './model-run.types.js';
+import type { TemplateDataCaptureMode } from './prompt-run-messages.types.js';
+
+/** Outbound protection for prompt messages. Omission inherits the configured redaction mode. */
+export type AIPromptPIIPolicyMode = 'Off' | 'Redact' | 'Pseudonymize' | 'BlockOnDetect';
+
+export interface AIPromptPIIPolicyConfig {
+  Mode?: AIPromptPIIPolicyMode;
+  RedactionModeID?: string | null;
+  Profile?: PIIPolicyProfile;
+  EntityTypes?: readonly PIIEntityType[];
+  ScoreThreshold?: number;
+  EnableStage2?: PIIStage2Mode;
+  Stage2FailureMode?: PIIStage2FailureMode;
+  AllowList?: readonly string[];
+  BypassForTrustTiers?: readonly PIIVendorTrustTier[];
+  /** Explicit deployment attestation. BAA coverage is never inferred from a model name. */
+  VendorTrustTier?: PIIVendorTrustTier;
+  ConversationID?: string;
+  VaultID?: string;
+  /** Opt the vault owner into restoring external Action arguments. Framework control tools already restore for the owner. */
+  RehydrateToolArguments?: boolean;
+  UnknownTokenBehavior?: 'KeepLiteral' | 'Redact';
+}
 
 /**
  * Modality types for multi-modal outputs
@@ -384,6 +407,12 @@ export class AIModelSelectionInfo {
  * Parameters for executing an AI prompt
  */
 export class AIPromptParams extends AIModelRunParams {
+  /** Overrides the prompt, agent and configuration policy, in that order. */
+  piiPolicy?: AIPromptPIIPolicyMode | AIPromptPIIPolicyConfig;  // case-violation-ok-legacy-back-compat: existing AIPromptParams call sites use camelCase
+  /** Carry the invoking agent's effective policy even for non-catalog agents. */
+  agent?: Pick<MJAIAgentEntity, 'RedactionModeID'>;  // case-violation-ok-legacy-back-compat: matches ExecuteAgentParams.agent
+  conversationId?: string;  // case-violation-ok-legacy-back-compat: matches ExecuteAgentParams.conversationId
+
   /**
    * The AI prompt to execute.
    * Note: Get prompts from AIEngine.Instance.Prompts after calling AIEngine.Config()
@@ -843,6 +872,13 @@ export class AIPromptParams extends AIModelRunParams {
   UserID?: string;
 
   /**
+   * Optional ID of the `MJ: Test Runs` record executing this prompt evaluation.
+   * When set, live AI canary experiment interceptors exclude this invocation (and any
+   * nested child prompts/agents under its context) from production canary enrollment.
+   */
+  TestRunID?: string;
+
+  /**
    * Optional file artifacts that may be attached as native content blocks
    * when the resolved LLM driver supports the file's MIME type natively.
    *
@@ -874,7 +910,7 @@ export class AIPromptParams extends AIModelRunParams {
 /**
  * The {@link AIPromptParams} fields that decide who a prompt runs as and which credentials it may
  * spend: the user, the metadata provider, the AI configuration, the runtime keys and key resolver,
- * the per-request credential and the credential scope.
+ * the per-request credential, the credential scope and the caller's PII and vault scope.
  *
  * A prompt the runner starts on a caller's behalf — AI JSON repair, the parallel result selector —
  * must run under the caller's scope. Each one copying these fields by hand is how JSON repair came to
@@ -891,6 +927,10 @@ export type AIPromptExecutionScope = Pick<
   | 'credentialId'
   | 'CredentialScope'
   | 'OmitResultAndMessagesInRunLog'
+  | 'piiPolicy'
+  | 'agentId'
+  | 'agent'
+  | 'conversationId'
 >;
 
 /**
@@ -910,6 +950,10 @@ export function PickPromptExecutionScope(params: AIPromptExecutionScope): AIProm
     credentialId: params.credentialId,
     CredentialScope: params.CredentialScope,
     OmitResultAndMessagesInRunLog: params.OmitResultAndMessagesInRunLog,
+    piiPolicy: params.piiPolicy,
+    agentId: params.agentId,
+    agent: params.agent,
+    conversationId: params.conversationId,
   } satisfies Record<keyof AIPromptExecutionScope, AIPromptExecutionScope[keyof AIPromptExecutionScope]>;
 }
 

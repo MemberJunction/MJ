@@ -3,19 +3,42 @@
   "AppBuildHash": "",
   "AppVersion": "",
   "GoalHash": "3f450218",
-  "RecordedAt": "2026-11-22T18:58:38.369Z",
+  "RecordedAt": "2026-12-26T23:49:03.114Z",
   "Viewport": {
     "Width": 1280,
     "Height": 720
   },
-  "Variables": [
-    "authUsername",
-    "authPassword"
-  ],
+  "Variables": [],
   "Steps": [
     {
-      "Instruction": "Pressing Ctrl+/ to open the command palette for checkpoint (1) palette-jump-to-app.",
-      "UrlBefore": "http://localhost:4200/",
+      "Instruction": "There is a 'Welcome to MemberJunction' tour modal blocking the page. I will click 'Not now' (index 44) to dismiss it before opening the command palette.",
+      "UrlBefore": "http://localhost:4200/app/home/Home",
+      "Action": {
+        "Method": "click",
+        "Button": "left",
+        "ClickCount": 1,
+        "Target": {
+          "Role": "button",
+          "Name": "Not now",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/mj-tour-host[1]/mj-tour-overlay-presenter[1]/div[2]/div[1]/mj-tour-modal-step[1]/div[1]/div[2]/div[2]/button[2]",
+          "Scope": "dialog:Welcome to MemberJunction",
+          "BoundingBox": {
+            "XMin": 604,
+            "YMin": 461,
+            "XMax": 692,
+            "YMax": 505
+          }
+        }
+      },
+      "Precondition": {
+        "WaitForTarget": true,
+        "ReadyBeacon": false,
+        "UrlPattern": "http://localhost:4200/app/home/Home"
+      }
+    },
+    {
+      "Instruction": "The welcome modal is dismissed and we are on the Home dashboard. I will now press Ctrl+/ (ControlOrMeta+/) to open the command palette.",
+      "UrlBefore": "http://localhost:4200/app/home/Home",
       "Action": {
         "Method": "keypress",
         "Key": "ControlOrMeta+/"
@@ -23,14 +46,11 @@
       "Precondition": {
         "WaitForTarget": false,
         "ReadyBeacon": false,
-        "UrlPattern": "http://localhost:4200/"
-      },
-      "Postcondition": {
         "UrlPattern": "http://localhost:4200/app/home/Home"
       }
     },
     {
-      "Instruction": "The command palette dialog is now visible with 'Search applications...' field. I will type 'Admin' into the search input element (index 60) to narrow the list, then click the Admin matching result or ",
+      "Instruction": "The command palette modal is open with the 'Search applications' textbox (index 36). I will type 'Admin' into it to verify the results list narrows to matching applications.",
       "UrlBefore": "http://localhost:4200/app/home/Home",
       "Action": {
         "Method": "type",
@@ -43,9 +63,9 @@
           "Scope": "dialog:Search applications",
           "BoundingBox": {
             "XMin": 366,
-            "YMin": 159,
+            "YMin": 160,
             "XMax": 944,
-            "YMax": 193
+            "YMax": 194
           }
         }
       },
@@ -56,7 +76,7 @@
       }
     },
     {
-      "Instruction": "The palette has narrowed results for 'Admin'. Clicking option [61] ('Admin') will navigate to the Admin application, completing step (1).",
+      "Instruction": "The command palette has narrowed the list to matching applications for 'Admin', with 'Admin - MemberJunction Administration' highlighted at index 37. I will click it to open and load the Admin applica",
       "UrlBefore": "http://localhost:4200/app/home/Home",
       "Action": {
         "Method": "click",
@@ -71,7 +91,7 @@
             "XMin": 320,
             "YMin": 211,
             "XMax": 960,
-            "YMax": 269
+            "YMax": 270
           }
         }
       },
@@ -81,28 +101,53 @@
         "UrlPattern": "http://localhost:4200/app/home/Home"
       },
       "Postcondition": {
-        "UrlPattern": "http://localhost:4200/app/admin/Identity%20&%20Access"
+        "UrlPattern": "http://localhost:4200/app/admin/Overview"
       }
     },
     {
-      "Instruction": "We clicked 'Admin' in the command palette in the previous step, and now the page has loaded the Admin application (Identity & Access view). This completes checkpoint (1) 'palette-jump-to-app'. Now we ",
-      "UrlBefore": "http://localhost:4200/app/admin/Identity%20&%20Access?section=users",
+      "Instruction": "The Admin application has opened and loaded (Admin Overview, KPI cards, and charts are visible), confirming the palette-jump-to-app checkpoint. I will dismiss the 'Working with a Record' guided tour p",
+      "UrlBefore": "http://localhost:4200/app/admin/Overview",
       "Action": {
-        "Method": "keypress",
-        "Key": "ControlOrMeta+/"
+        "Method": "click",
+        "Button": "left",
+        "ClickCount": 1,
+        "Target": {
+          "Role": "button",
+          "Name": "Not now",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/mj-tour-host[1]/aside[1]/div[2]/button[2]",
+          "Scope": "region:Suggested guided tour",
+          "BoundingBox": {
+            "XMin": 572,
+            "YMin": 648,
+            "XMax": 656,
+            "YMax": 681
+          }
+        }
       },
       "Precondition": {
-        "WaitForTarget": false,
+        "WaitForTarget": true,
         "ReadyBeacon": false,
-        "UrlPattern": "http://localhost:4200/app/admin/Identity%20&%20Access?section=users"
+        "UrlPattern": "http://localhost:4200/app/admin/Overview"
       },
       "CheckpointsSeen": [
         "palette-jump-to-app"
       ]
     },
     {
-      "Instruction": "We need to test the command palette no-match state. The command palette is currently open with the search box 'Search applications...'. I will type 'zzzqqqxyz' into the input box (index 83) to check f",
-      "UrlBefore": "http://localhost:4200/app/admin/Identity%20&%20Access?section=users",
+      "Instruction": "The Admin application has opened and loaded (Admin Overview, KPI cards, and charts are visible), confirming the palette-jump-to-app checkpoint. I will dismiss the 'Working with a Record' guided tour p",
+      "UrlBefore": "http://localhost:4200/app/admin/Overview",
+      "Action": {
+        "Method": "keypress",
+        "Key": "ControlOrMeta+/"
+      },
+      "Precondition": {
+        "WaitForTarget": false,
+        "ReadyBeacon": false
+      }
+    },
+    {
+      "Instruction": "The command palette is open with the 'Search applications' textbox at index 33. I will type 'zzzqqqxyz' to verify the no-match empty state for the palette-no-match checkpoint.",
+      "UrlBefore": "http://localhost:4200/app/admin/Overview",
       "Action": {
         "Method": "type",
         "Text": "zzzqqqxyz",
@@ -123,18 +168,18 @@
       "Precondition": {
         "WaitForTarget": true,
         "ReadyBeacon": false,
-        "UrlPattern": "http://localhost:4200/app/admin/Identity%20&%20Access?section=users"
-      }
+        "UrlPattern": "http://localhost:4200/app/admin/Overview"
+      },
+      "CheckpointsSeen": [
+        "palette-no-match"
+      ]
     }
   ],
   "GoalPostconditions": [
     {
       "Kind": "url",
-      "UrlPattern": "http://localhost:4200/app/admin/Identity%20&%20Access?section=users",
+      "UrlPattern": "http://localhost:4200/app/admin/Overview",
       "Description": "final URL of the passing run"
     }
-  ],
-  "EndCheckpoints": [
-    "palette-no-match"
   ]
 }

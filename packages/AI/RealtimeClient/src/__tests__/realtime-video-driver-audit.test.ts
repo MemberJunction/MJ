@@ -36,6 +36,8 @@ interface ClientDriverAuditRow {
 /** E2's client-driver table. */
 const CLIENT_DRIVER_AUDIT: ClientDriverAuditRow[] = [
     { Key: 'openai', Class: 'OpenAIRealtimeClient', AgentVideo: 'none', InboundVideo: 'none', KitRuns: ['openai'] },
+    // OpenAILiveClient uses WebRTC H.264 MediaStreamTrack (SetVideoTrack / ReplaceVideoStream) for gpt-live-1.2
+    // rather than base64 frame-by-frame SendVideoFrame, so InboundVideo remains 'none' under the SendVideoFrame scan.
     { Key: 'openai-live', Class: 'OpenAILiveClient', AgentVideo: 'none', InboundVideo: 'none', KitRuns: [] },
     { Key: 'OpenAILiveRealtime', Class: 'OpenAILiveClient', AgentVideo: 'none', InboundVideo: 'none', KitRuns: [] },
     { Key: 'gemini', Class: 'GeminiRealtimeClient', AgentVideo: 'when-granted', InboundVideo: 'profile', KitRuns: ['gemini-developer', 'gemini-enterprise'] },

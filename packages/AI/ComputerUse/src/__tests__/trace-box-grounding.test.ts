@@ -1,4 +1,9 @@
-import { describe, it, expect } from 'vitest';
+import { describe, it, expect, vi } from 'vitest';
+import { PlaywrightBrowserAdapter } from '../browser/PlaywrightBrowserAdapter.js';
+import { ComputerUseEngine } from '../engine/ComputerUseEngine.js';
+import { RunContext } from '../engine/RunContext.js';
+import { DistillGoalPostconditions } from '../engine/verdict.js';
+import { RunComputerUseParams } from '../types/params.js';
 import { ResolveElementByBox, ResolveClickedElement, ResolveElementAtPoint, ResolveElementForClick, IsRecordableRun, RecordTrace } from '../engine/trace.js';
 import { ComputerUseResult } from '../types/results.js';
 import { StepRecord, JudgeVerdict } from '../types/judge.js';
@@ -72,6 +77,107 @@ function completedResult(steps: StepRecord[]): ComputerUseResult {
     r.FinalJudgeVerdict = v;
     return r;
 }
+
+describe('action targets and end-state observations', () => {
+    // Use the first index to catch falsy-index checks, and reuse the same
+    // screen rectangle on navigation to expose stale coordinate lookups.
+    const bounds = box(141, 490, 390, 544);
+    const before = element(0, 'button', 'Close', '#close', bounds);
+    before.Scope = 'dialog:Settings';
+    const title = element(1, 'heading', 'Settings', '#settings');
+    const after = element(0, 'heading', 'Dashboard', '#dashboard', bounds);
+
+    function recordedTarget(step: StepRecord) {
+        const result = completedResult([step]);
+        expect(IsRecordableRun(result)).toEqual({ recordable: true });
+        const trace = RecordTrace({ result, testId: 'modal', goal: 'Close settings', recordedAt: RECORDED_AT });
+        expect(trace.Steps).toHaveLength(1);
+        return trace.Steps[0].Action.Target;
+    }
+
+    it('captures dismissal without mutating the controller snapshot and latches the resulting state', async () => {
+        const adapter = new PlaywrightBrowserAdapter();
+        const remaining = [element(2, 'heading', 'Dashboard', '#dashboard')];
+        vi.spyOn(adapter, 'ExtractInteractiveElements').mockResolvedValue(remaining);
+        const engine = new ComputerUseEngine();
+        engine.SetBrowserAdapter(adapter);
+        const params = new RunComputerUseParams();
+        params.ObservationMode = 'structured_only';
+        params.ElementGrounding = true;
+        params.Checkpoints = [{ Name: 'closed', Assertions: [
+            { Kind: 'absent', Target: { Role: 'button', Name: 'Close' } },
+            { Kind: 'visible', Target: { Role: 'heading', Name: 'Dashboard' } },
+        ] }];
+        const context = new RunContext(params);
+        const original = [before, title];
+        const step = completedStep(new ClickElementAction(), original);
+
+        await engine['capturePostActionObservation'](context, step, step.StepNumber);
+        expect(step.InteractiveElements).toBe(original);
+        expect(step.InteractiveElements).toEqual([before, title]);
+        expect(step.PostActionInteractiveElements).toEqual(remaining);
+        expect(recordedTarget(step)).toEqual({
+            Role: 'button', Name: 'Close', Selector: '#close', Scope: 'dialog:Settings', BoundingBox: bounds,
+        });
+        engine['updateCheckpointLatches'](context, step);
+        expect(context.CheckpointState.get('closed')?.met).toBe(true);
+        expect(DistillGoalPostconditions({ finalStep: step }).filter(p => p.Kind === 'visible'))
+            .toMatchObject([{ Target: { Name: 'Dashboard', Selector: '#dashboard' } }]);
+    });
+
+    it.each([new ClickElementAction(), coordinateClick(bounds)])('preserves the original $Type target across navigation', action => {
+        const link = element(0, 'link', 'Home', '#home', bounds);
+        const step = completedStep(action, [link, title]);
+        step.UrlAfter = 'http://localhost:4200/dashboard';
+        step.PostActionInteractiveElements = [after];
+        expect(recordedTarget(step)).toEqual({
+            Role: 'link', Name: 'Home', Selector: '#home', BoundingBox: bounds,
+        });
+        expect(DistillGoalPostconditions({ finalStep: step })).toMatchObject([
+            { Kind: 'url', UrlPattern: step.UrlAfter },
+            { Kind: 'visible', Target: { Name: 'Dashboard', Selector: '#dashboard' } },
+        ]);
+    });
+
+    it('distinguishes an empty post-action DOM from an unavailable refresh', async () => {
+        const adapter = new PlaywrightBrowserAdapter();
+        vi.spyOn(adapter, 'ExtractInteractiveElements').mockRejectedValue(new Error('page closed'));
+        const engine = new ComputerUseEngine();
+        engine.SetBrowserAdapter(adapter);
+        const params = new RunComputerUseParams();
+        params.ObservationMode = 'structured_only';
+        params.ElementGrounding = true;
+        const step = completedStep(new ClickElementAction(), [before, title]);
+        await engine['capturePostActionObservation'](new RunContext(params), step, step.StepNumber);
+        expect(step.PostActionInteractiveElements).toBeUndefined();
+        expect(DistillGoalPostconditions({ finalStep: step }).some(p => p.Target?.Name === 'Settings')).toBe(true);
+        step.PostActionInteractiveElements = [];
+        expect(DistillGoalPostconditions({ finalStep: step }).some(p => p.Kind === 'visible')).toBe(false);
+    });
+
+    it('records a wide control confirmed by the DOM hit even when the point is small relative to the control', () => {
+        const step = completedStep(coordinateClick(), [before]);
+        step.ActionResults[0].HitSelector = before.Selector;
+        step.PostActionInteractiveElements = [];
+        expect(recordedTarget(step)?.Selector).toBe(before.Selector);
+    });
+
+    it('requires the live fallback to agree with the topmost hit', () => {
+        const step = completedStep(coordinateClick(), []);
+        step.ActionResults[0].GroundedElement = before;
+        step.ActionResults[0].HitSelector = '#overlay';
+        expect(IsRecordableRun(completedResult([step])).recordable).toBe(false);
+        step.ActionResults[0].HitSelector = before.Selector;
+        expect(recordedTarget(step)?.Selector).toBe(before.Selector);
+    });
+
+    it('honors an explicit selector even when the supplied coordinates overlap another control', () => {
+        const action = coordinateClick(bounds);
+        action.Selector = '#other';
+        const step = completedStep(action, [before, element(2, 'button', 'Other', '#other')]);
+        expect(recordedTarget(step)?.Selector).toBe('#other');
+    });
+});
 
 describe('resolveElementByBox', () => {
     const target = element(3, 'button', 'Events', '#events-card', box(141, 490, 390, 544));

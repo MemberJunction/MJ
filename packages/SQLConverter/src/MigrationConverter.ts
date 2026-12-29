@@ -27,15 +27,18 @@
  * the `TSQLToPGTranspiler` interface so classification stays unit-testable without
  * a Python runtime.
  */
-import { SplitMigration, type MigrationSplitResult, type MigrationRegionKind } from './MigrationSplitter.js';
+import { ContainsDataDml, SplitMigration, type MigrationSplitResult, type MigrationRegionKind } from './MigrationSplitter.js';
 import { SplitByStatement, type StatementBatch, type StatementKind } from './MigrationStatementSplitter.js';
 import { CastBooleanInsertValues, ConvertBooleanLiteralComparisons, MakeDropDefaultConstraintIdempotent, StripComments } from './rules/ExpressionHelpers.js';
-import { SeedCoreMetadataBooleanColumns } from './rules/CoreMetadataBooleanColumns.js';
+import { GetCoreMetadataBooleanColumnRefs, SeedCoreMetadataBooleanColumns } from './rules/CoreMetadataBooleanColumns.js';
 import { BuildPgExtensionStatements } from './rules/DialectHeaderBuilder.js';
 import { SP_REFRESHVIEW_CALL, DescribeRefreshView } from './rules/StatementClassifier.js';
 import { GetPGCatalogViewDefinition } from './rules/CatalogViewRule.js';
 import { ConvertFile } from './rules/BatchConverter.js';
 import { GetTSQLToPostgresRules } from './rules/TSQLToPostgresRules.js';
+import { FoldSchemaRegistrationLiterals, NormalizePgPhysicalSchemaName, QuotePgSchemaIdent } from './rules/InsertRule.js';
+
+export { NormalizePgPhysicalSchemaName, QuotePgSchemaIdent };
 
 export type ConversionStatus =
   /** Category-B content was transpiled into `pgSQL`. */
@@ -67,13 +70,25 @@ export interface MJTranspileResult {
   dropped?: UnhandledStatement[];
 }
 
+/** Optional per-call schema context forwarded to the AST transpiler (C1, H11). */
+export interface TSQLToPGTranspileOptions {
+  DefaultSchema?: string;
+  CoreSchema?: string;
+}
+
 /**
  * The transpiler seam between classification (TS) and AST transpilation (Python
  * sqlglot dialect). Production implementation: `MJPostgresTranspiler` in
  * `@memberjunction/sqlglot-ts`. Tests inject a stub.
  */
 export interface TSQLToPGTranspiler {
-  transpile(tsql: string): Promise<MJTranspileResult>;
+  transpile(tsql: string, options?: TSQLToPGTranspileOptions): Promise<MJTranspileResult>;
+  /**
+   * Optional hook to seed schema-qualified core boolean columns at lowest precedence before
+   * AST transpilation (M30), enabling multi-branch `UNION` / `DISTINCT` core INSERT coercion
+   * even without an external core registry.
+   */
+  SetCoreBitColumns?: (columns: ReadonlyArray<readonly [string, string, string]>) => void;
 }
 
 /**
@@ -174,6 +189,13 @@ export interface ConvertMigrationOptions {
   coreSchema?: string;
   /** Emit the standard `.pg.sql` provenance header (default true). */
   includeHeader?: boolean;
+  /**
+   * Preserve `${flyway:defaultSchema}` in the emitted header and DDL/DML instead of substituting
+   * the literal `schema` name, so Skyway resolves the target schema dynamically at install time
+   * (useful for Open Apps deployed into configurable schemas). Defaults to `false` (or `true`
+   * when `schema` itself is `'${flyway:defaultSchema}'`).
+   */
+  preserveSchemaPlaceholder?: boolean;
   /**
    * The AST transpiler. Required whenever the migration has kept T-SQL to translate;
    * pure regen/reseed files convert without it.
@@ -413,21 +435,45 @@ export async function ConvertMigration(
       stmts.filter((s) => s.kind === 'hand-procedural').length - kept.handProcedural.length,
     );
     const droppedSchemaDdl = stmts.filter((s) => s.kind === 'schema-ddl').length;
-    const suspiciousEmptyOutput = unreportedHand + droppedSchemaDdl > 0;
+    // H8: Reconcile discarded hand-authored DML (e.g. standalone `DELETE alias FROM ...`) on
+    // non-sync files before accepting an empty `reseed-or-regen-only` marker.
+    const handStmts = SplitByStatement(kept.split.handAuthored, {
+      HandWrittenViews: ViewsAreHandWritten(kept.split, sql),
+    });
+    const isSyncFile =
+      /Metadata_Sync/i.test(kept.fileName) ||
+      kept.split.handAuthoredRegions.some((r) => r.kind === 'metadata-sync');
+    const unreportedHandDml = isSyncFile
+      ? 0
+      : Math.max(
+          0,
+          handStmts.filter((s) => s.kind === 'metadata-dml' || (s.kind === 'unknown' && ContainsDataDml(s.sql))).length -
+            kept.classificationGaps.filter((g) => g.kind === 'METADATA-DML-DROPPED').length,
+        );
+    const suspiciousEmptyOutput = unreportedHand + droppedSchemaDdl + unreportedHandDml > 0;
 
     const unhandled: UnhandledStatement[] = [...kept.classificationGaps];
     const notes = [...kept.notes];
+    for (const w of warnings) notes.push(`WARNING: ${w}`);
     if (suspiciousEmptyOutput) {
       unhandled.push({
         kind: 'RECONCILIATION-EMPTY-OUTPUT',
         snippet:
-          `${unreportedHand + droppedSchemaDdl} hand-authored statement(s) were routed to an empty marker ` +
+          `${unreportedHand + droppedSchemaDdl + unreportedHandDml} hand-authored statement(s) were routed to an empty marker ` +
           'with no PG output and no reported gap — CodeGen/sync push will not reproduce them; hand-author the PG form.',
       });
       notes.push(
-        'Reconciliation: hand-authored DDL was dropped to an empty marker with no output or gap — surfaced as a conversion gap.',
+        'Reconciliation: hand-authored DDL/DML was dropped to an empty marker with no output or gap — surfaced as a conversion gap.',
       );
     }
+
+    const baseMarker = suspiciousEmptyOutput
+      ? emptyDropGapMarker(kept, stmts)
+      : unhandled.length > 0
+        ? `${regenOnlyMarker(kept)}\n${gapCommentBlock(unhandled)}`
+        : regenOnlyMarker(kept);
+    const warnBlock = warningComments(warnings);
+    const markerPgSQL = warnBlock ? `${baseMarker}${warnBlock}\n` : baseMarker;
 
     return {
       fileName: kept.fileName,
@@ -435,11 +481,7 @@ export async function ConvertMigration(
       // needs-hand-authoring so the CLI writes `.needs-hand` (never a discoverable `.pg.sql` that
       // Skyway could apply) and the bake batch halts on it.
       status: suspiciousEmptyOutput || unhandled.length > 0 ? 'needs-hand-authoring' : kept.status,
-      pgSQL: suspiciousEmptyOutput
-        ? emptyDropGapMarker(kept, stmts)
-        : unhandled.length > 0
-          ? `${regenOnlyMarker(kept)}\n${gapCommentBlock(unhandled)}`
-          : regenOnlyMarker(kept),
+      pgSQL: markerPgSQL,
       split: kept.split,
       droppedCodeGenLines: kept.droppedCodeGenLines,
       unhandled,
@@ -469,8 +511,14 @@ export async function ConvertMigration(
   // MJ's catalog wrapper views read `sys.*`; the AST dialect cannot translate them, so they take the
   // legacy CatalogViewRule's hand-written PG text, and any other view over `sys.*` is a gap (#6538).
   const catalog = ExtractCatalogViews(kept.tsql, coreSchema);
+  // M30: Seed schema-qualified core boolean columns at lowest precedence before AST transpilation
+  // so `INSERT INTO __mj.Entity(...) SELECT 1 UNION SELECT 0` and `SELECT DISTINCT 1` coerce
+  // cleanly at the AST level without overriding explicit registries or leaking into non-core schemas.
+  if (typeof options.transpiler.SetCoreBitColumns === 'function') {
+    options.transpiler.SetCoreBitColumns(GetCoreMetadataBooleanColumnRefs(coreSchema));
+  }
   const astResult = catalog.tsql.trim()
-    ? await options.transpiler.transpile(catalog.tsql)
+    ? await options.transpiler.transpile(catalog.tsql, { DefaultSchema: schema, CoreSchema: coreSchema })
     : { sql: [], unhandled: [], dropped: [] };
   const transpiled: MJTranspileResult = {
     ...astResult,
@@ -490,12 +538,30 @@ export async function ConvertMigration(
 
   const unhandled: UnhandledStatement[] = [...kept.classificationGaps, ...transpiled.unhandled];
   const notes = [...kept.notes];
+  for (const w of warnings) notes.push(`WARNING: ${w}`);
   if (suspiciousEmptyOutput) {
     unhandled.push({
       kind: 'RECONCILIATION-EMPTY-OUTPUT',
       snippet: `${sourceStatements} source statement(s) classified as translatable produced NO PG output and NO reported gap — content vanished; hand-author the PG form.`,
     });
     notes.push('Reconciliation: kept T-SQL produced empty output with no reported gap — surfaced as a conversion gap.');
+  }
+
+  // Detect ALTER TABLE <T> ... SET NOT NULL depending on an unhandled UPDATE backfill on the
+  // same table (issue #6538 item 2). Also honors DEPENDENT-NOT-NULL-AFTER-UNHANDLED-UPDATE
+  // emitted directly by the AST dialect.
+  const dependentNotNullGaps = detectDependentNotNullAfterUnhandledUpdate(unhandled, transpiled.sql);
+  if (dependentNotNullGaps.length > 0) {
+    unhandled.push(...dependentNotNullGaps);
+  }
+  const hasDependentNotNull = unhandled.some(
+    (u) => u.kind === 'DEPENDENT-NOT-NULL-AFTER-UNHANDLED-UPDATE',
+  );
+  if (hasDependentNotNull) {
+    notes.push(
+      'Reconciliation: ALTER TABLE ... SET NOT NULL depends on an unhandled UPDATE backfill on the same table — ' +
+        'written as .needs-hand rather than a .pg.sql that would fail on NOT NULL violation.',
+    );
   }
 
   /**
@@ -534,15 +600,24 @@ export async function ConvertMigration(
     );
   }
 
-  const pgSQL = assemblePgSQL(kept, { ...transpiled, unhandled }, schema, options.includeHeader ?? true, coreSchema);
+  const preserveSchemaPlaceholder =
+    options.preserveSchemaPlaceholder === true || schema === '${flyway:defaultSchema}';
+  const pgSQL = assemblePgSQL(
+    kept,
+    { ...transpiled, unhandled },
+    schema,
+    options.includeHeader ?? true,
+    coreSchema,
+    warnings,
+    preserveSchemaPlaceholder,
+  );
 
   return {
     fileName: kept.fileName,
     // A hollow body must not masquerade as a clean conversion — see `fullyGapped` above. Vanished
-    // content is promoted for the same reason and stated separately rather than folded in, so both
-    // routes to `.needs-hand` are visible here and neither borrows the other's explanation. This
-    // matches the empty-marker path, which already promotes on `suspiciousEmptyOutput` alone.
-    status: fullyGapped || suspiciousEmptyOutput ? 'needs-hand-authoring' : kept.status,
+    // content and dependent SET NOT NULL after an unhandled UPDATE backfill are promoted for the
+    // same reason so they are written as `.needs-hand` rather than a broken/incomplete `.pg.sql`.
+    status: fullyGapped || suspiciousEmptyOutput || hasDependentNotNull ? 'needs-hand-authoring' : kept.status,
     pgSQL,
     split: kept.split,
     droppedCodeGenLines: kept.droppedCodeGenLines,
@@ -597,6 +672,276 @@ function hasCodeInOtherSection(output: string): boolean {
   return section.split('\n').some((line) => line.trim() !== '' && !line.trim().startsWith('--'));
 }
 
+/**
+ * Selects a word-character sentinel guaranteed absent from every supplied text so temporary
+ * placeholder protection cannot collide with real literal data.
+ */
+function chooseCollisionFreeSentinel(base: string, ...texts: string[]): string {
+  let sentinel = base;
+  while (texts.some((t) => t.includes(sentinel))) {
+    sentinel += 'x_';
+  }
+  return sentinel;
+}
+
+function isWordIdentChar(code: number): boolean {
+  return (
+    (code >= 48 && code <= 57) || // 0-9
+    (code >= 65 && code <= 90) || // A-Z
+    (code >= 97 && code <= 122) || // a-z
+    code === 95 // _
+  );
+}
+
+/**
+ * Linear-time O(N) scan replacing `tok` (and any surrounding unquoted word-character identifier
+ * prefix/suffix like `${mjSchema}_BizAppsCommon`) via `indexOf` jumps rather than backtracking regexes.
+ */
+function replaceTokenInCodeSegment(segment: string, tok: string, schema: string): string {
+  if (!tok) return segment;
+  let hit = segment.indexOf(tok);
+  if (hit < 0) return segment;
+
+  let out = '';
+  let cursor = 0;
+  while (hit >= 0) {
+    let identStart = hit;
+    while (identStart > cursor && isWordIdentChar(segment.charCodeAt(identStart - 1))) {
+      identStart--;
+    }
+    let identEnd = hit + tok.length;
+    while (identEnd < segment.length) {
+      if (isWordIdentChar(segment.charCodeAt(identEnd))) {
+        identEnd++;
+      } else if (segment.startsWith(tok, identEnd)) {
+        identEnd += tok.length;
+      } else {
+        break;
+      }
+    }
+    out += segment.slice(cursor, identStart);
+    const expanded = segment.slice(identStart, identEnd).replaceAll(tok, () => schema);
+    out += QuotePgSchemaIdent(expanded);
+    cursor = identEnd;
+    hit = segment.indexOf(tok, cursor);
+  }
+  out += segment.slice(cursor);
+  return out;
+}
+
+/**
+ * Linear-time O(N) scan replacing `tok` inside a single-quoted string literal via `indexOf` jumps.
+ * Preserves M26 composed-identifier quoting inside `to_regnamespace('...')` and `to_regclass('schema."Table"')`.
+ */
+function replaceTokenInQuotedString(
+  literal: string,
+  tok: string,
+  schema: string,
+  literalPlain: string,
+  precededByRegNamespace: boolean,
+): string {
+  if (!tok) return literal;
+  let hit = literal.indexOf(tok);
+  if (hit < 0) return literal;
+
+  let out = '';
+  let cursor = 0;
+  while (hit >= 0) {
+    let identStart = hit;
+    while (identStart > cursor && isWordIdentChar(literal.charCodeAt(identStart - 1))) {
+      identStart--;
+    }
+    let identEnd = hit + tok.length;
+    while (identEnd < literal.length) {
+      if (isWordIdentChar(literal.charCodeAt(identEnd))) {
+        identEnd++;
+      } else if (literal.startsWith(tok, identEnd)) {
+        identEnd += tok.length;
+      } else {
+        break;
+      }
+    }
+    const isDoubleQuoted =
+      identStart > cursor &&
+      literal[identStart - 1] === '"' &&
+      identEnd < literal.length &&
+      literal[identEnd] === '"';
+    const spanStart = isDoubleQuoted ? identStart - 1 : identStart;
+    const spanEnd = isDoubleQuoted ? identEnd + 1 : identEnd;
+
+    if (precededByRegNamespace) {
+      out += literal.slice(cursor, spanStart);
+      const expanded = literal.slice(identStart, identEnd).replaceAll(tok, () => schema);
+      out += QuotePgSchemaIdent(expanded).replace(/'/g, "''");
+      cursor = spanEnd;
+    } else if (literal.startsWith('."', spanEnd)) {
+      out += literal.slice(cursor, spanStart);
+      const expanded = literal.slice(identStart, identEnd).replaceAll(tok, () => schema);
+      out += `${QuotePgSchemaIdent(expanded).replace(/'/g, "''")}."`;
+      cursor = spanEnd + 2;
+    } else {
+      out += literal.slice(cursor, hit);
+      out += literalPlain;
+      cursor = hit + tok.length;
+    }
+    hit = literal.indexOf(tok, cursor);
+  }
+  out += literal.slice(cursor);
+  return out;
+}
+
+/**
+ * Replaces a schema placeholder token (e.g. `${flyway:defaultSchema}` or `__mj_flyway_default_schema__`)
+ * in PostgreSQL output in a context-aware way (M25):
+ * - Inside double-quoted identifiers `"..."`: expands the placeholder inside the complete identifier
+ *   first, then keeps a single pair of double quotes for composed identifiers (`"Sales-West_CreatedAt"`)
+ *   and applies `QuotePgSchemaIdent` when the identifier is the exact standalone token.
+ * - In unquoted code position: expands composed identifiers like `${mjSchema}_BizAppsCommon` as a
+ *   complete identifier and quotes the full composed name once (`"Core-Schema_BizAppsCommon"`).
+ * - Inside single-quoted string literals: emits `QuotePgSchemaIdent(schema)` inside
+ *   `to_regnamespace('...')` or before `."`, and unquoted literal text everywhere else.
+ */
+export function ReplaceSchemaPlaceholderContextAware(
+  sql: string,
+  tokens: readonly string[],
+  schema: string,
+): string {
+  const quotedIdent = QuotePgSchemaIdent(schema);
+  const innerDoubleQuoted = schema.replace(/"/g, '""');
+  const literalPlain = schema.replace(/'/g, "''");
+
+  const replaceInCode = (segment: string): string => {
+    let res = segment;
+    for (const tok of tokens) {
+      res = replaceTokenInCodeSegment(res, tok, schema);
+    }
+    return res;
+  };
+
+  const replaceInDoubleQuotedIdent = (ident: string): string => {
+    const inner = ident.slice(1, -1);
+    for (const tok of tokens) {
+      if (inner === tok) {
+        return quotedIdent;
+      }
+    }
+    let expanded = inner;
+    let changed = false;
+    for (const tok of tokens) {
+      if (!tok || !expanded.includes(tok)) continue;
+      expanded = expanded.replaceAll(tok, () => innerDoubleQuoted);
+      changed = true;
+    }
+    return changed ? `"${expanded}"` : ident;
+  };
+
+  const replaceInQuotedString = (literal: string, precededByRegNamespace: boolean): string => {
+    let res = literal;
+    for (const tok of tokens) {
+      res = replaceTokenInQuotedString(res, tok, schema, literalPlain, precededByRegNamespace);
+    }
+    return res;
+  };
+
+  let out = '';
+  let i = 0;
+  let codeStart = 0;
+  const flushCode = (end: number): void => {
+    if (end > codeStart) {
+      out += replaceInCode(sql.slice(codeStart, end));
+    }
+  };
+
+  while (i < sql.length) {
+    const ch = sql[i];
+    const next = i + 1 < sql.length ? sql[i + 1] : '';
+
+    // Line comment
+    if (ch === '-' && next === '-') {
+      flushCode(i);
+      const start = i;
+      i += 2;
+      while (i < sql.length && sql[i] !== '\n') i++;
+      out += sql.slice(start, i);
+      codeStart = i;
+      continue;
+    }
+
+    // Block comment (nested)
+    if (ch === '/' && next === '*') {
+      flushCode(i);
+      const start = i;
+      i += 2;
+      let depth = 1;
+      while (i < sql.length && depth > 0) {
+        if (sql[i] === '/' && i + 1 < sql.length && sql[i + 1] === '*') {
+          depth++;
+          i += 2;
+        } else if (sql[i] === '*' && i + 1 < sql.length && sql[i + 1] === '/') {
+          depth--;
+          i += 2;
+        } else {
+          i++;
+        }
+      }
+      out += sql.slice(start, i);
+      codeStart = i;
+      continue;
+    }
+
+    // Double-quoted identifier (M25: expand composed identifiers inside `"..."` before quoting once)
+    if (ch === '"') {
+      flushCode(i);
+      const start = i;
+      i++;
+      while (i < sql.length) {
+        if (sql[i] === '"') {
+          if (i + 1 < sql.length && sql[i + 1] === '"') {
+            i += 2;
+          } else {
+            i++;
+            break;
+          }
+        } else {
+          i++;
+        }
+      }
+      out += replaceInDoubleQuotedIdent(sql.slice(start, i));
+      codeStart = i;
+      continue;
+    }
+
+    // Single-quoted string literal
+    if (ch === "'") {
+      flushCode(i);
+      const start = i;
+      const before = sql.slice(Math.max(0, start - 40), start);
+      const precededByRegNamespace = /\bto_regnamespace\s*\(\s*$/i.test(before);
+      i++;
+      while (i < sql.length) {
+        if (sql[i] === "'") {
+          if (i + 1 < sql.length && sql[i + 1] === "'") {
+            i += 2;
+          } else {
+            i++;
+            break;
+          }
+        } else {
+          i++;
+        }
+      }
+      out += replaceInQuotedString(sql.slice(start, i), precededByRegNamespace);
+      codeStart = i;
+      continue;
+    }
+
+    i++;
+  }
+
+  flushCode(sql.length);
+  return out;
+}
+
 function convertSyncLogInline(
   sql: string,
   kept: KeptTSQL,
@@ -605,17 +950,31 @@ function convertSyncLogInline(
 ): MigrationConversionResult {
   const schema = options.schema ?? '__mj';
   const coreSchema = options.coreSchema ?? '__mj';
+  const preserveSchemaPlaceholder =
+    options.preserveSchemaPlaceholder === true || schema === '${flyway:defaultSchema}';
+  const headerSchema = preserveSchemaPlaceholder ? '${flyway:defaultSchema}' : schema;
+
+  // ALWAYS protect `${flyway:defaultSchema}` with a collision-free word-character sentinel before
+  // invoking the legacy `ConvertFile` pipeline — even when substituting a concrete `--schema` like
+  // `order`, `sales-west`, or `AppData` — so legacy regexes never split identifiers (`Reorder` ->
+  // `Re"order"`), double-quote already-quoted schemas (`""sales-west""`), or mismatch header casing.
+  const schemaSentinel = chooseCollisionFreeSentinel('__mj_sync_default_schema__', sql, schema, coreSchema);
+  const sourceForLegacy = sql.replaceAll('${flyway:defaultSchema}', () => schemaSentinel);
+
   const result = ConvertFile({
-    Source: sql,
+    Source: sourceForLegacy,
     SourceIsFile: false,
     Rules: GetTSQLToPostgresRules(),
-    Schema: schema,
+    Schema: schemaSentinel,
     IncludeHeader: false,
     EnablePostProcess: true,
+    SkipSeedCoreMetadataBooleans: true,
   });
+  const restoreSentinelInText = (text: string): string =>
+    text.replaceAll(schemaSentinel, () => '${flyway:defaultSchema}');
   const unhandled: UnhandledStatement[] = [
-    ...result.Stats.GapBatches.map((g) => ({ kind: 'SYNC-LOG-GAP', snippet: g })),
-    ...result.Stats.ErrorBatches.map((e) => ({ kind: 'SYNC-LOG-ERROR', snippet: e })),
+    ...result.Stats.GapBatches.map((g) => ({ kind: 'SYNC-LOG-GAP', snippet: restoreSentinelInText(g) })),
+    ...result.Stats.ErrorBatches.map((e) => ({ kind: 'SYNC-LOG-ERROR', snippet: restoreSentinelInText(e) })),
   ];
   // A sync log holds save blocks and nothing else. A batch the legacy pipeline skipped as
   // SQL Server-only, or routed to its catch-all section, is a save it did not convert.
@@ -625,16 +984,45 @@ function convertSyncLogInline(
   if (hasCodeInOtherSection(result.OutputSQL)) {
     unhandled.push({ kind: 'SYNC-LOG-UNCLASSIFIED', snippet: 'part of the mj-sync log is not a save block and was passed through unconverted' });
   }
-  const body = result.OutputSQL.trim()
-    // Same substitution as the transpiled path (assemblePgSQL): `${mjSchema}` is MJ core, and
-    // `--bake-codegen` executes this body against the working database (#3838).
-    .replaceAll('${mjSchema}', () => coreSchema);
+
+  const coreSchemas = buildCoreMetadataSchemaSet(coreSchema, schema, schemaSentinel);
+  let body = castCoreMetadataBooleans(result.OutputSQL.trim(), coreSchemas);
+  body = ReplaceSchemaPlaceholderContextAware(body, ['${mjSchema}'], coreSchema);
+  body = ReplaceSchemaPlaceholderContextAware(
+    body,
+    [schemaSentinel],
+    preserveSchemaPlaceholder ? '${flyway:defaultSchema}' : schema,
+  );
+  // Restore any sentinel surviving inside `--` / `/* */` comments (e.g. legacy `-- Could not parse:`
+  // gap markers or original `-- Save for ${flyway:defaultSchema}...` headers) so the internal
+  // sentinel never leaks into emitted `.pg.sql` files.
+  body = restoreSentinelInText(body);
+  // M24: Normalize metadata schema registration literals consistently with the AST path
+  // AFTER placeholder expansion (folding unquoted `AppData` -> `appdata` while preserving
+  // quoted reserved/hyphenated schemas like `ORDER` or `Sales-West`).
+  body = FoldSchemaRegistrationLiterals(body);
+
+  const emittedSaveBlocks = (body.match(/^DO \$mj\$/gm) ?? []).length;
+  const codeOnlyBody = StripComments(body).trim();
+  const hasSourceExecutable = /\b(?:EXEC|EXECUTE|INSERT|UPDATE|DELETE|DECLARE)\b/i.test(StripComments(sql));
+  const hasEmittedExecutable = emittedSaveBlocks > 0 || /\b(?:INSERT|UPDATE|DELETE|DO\s+\$)/i.test(codeOnlyBody);
+  const suspiciousEmptyOutput = hasSourceExecutable && !hasEmittedExecutable;
+  if (suspiciousEmptyOutput) {
+    unhandled.push({
+      kind: 'SYNC-LOG-EMPTY-OUTPUT',
+      snippet: 'mj-sync log contained executable SQL but produced 0 converted PostgreSQL statements',
+    });
+  }
+
   const parts: string[] = [];
-  if (options.includeHeader ?? true) parts.push(pgHeader(kept.fileName, body));
+  if (options.includeHeader ?? true) parts.push(pgHeader(kept.fileName, body, headerSchema));
+  const warnBlock = warningComments(warnings);
+  if (warnBlock) parts.push(warnBlock);
   const gaps = gapComments([], unhandled);
   if (gaps) parts.push(gaps);
   parts.push(`-- mj-sync log converted inline (one DO block per save).\n${body}`);
-  const emittedStatements = (body.match(/^DO \$mj\$/gm) ?? []).length;
+  const emittedStatements = emittedSaveBlocks > 0 ? emittedSaveBlocks : (hasEmittedExecutable ? 1 : 0);
+  const saveMarkerCount = (sql.match(/^[ \t]*-- Save\b/gm) ?? []).length;
   return {
     fileName: kept.fileName,
     status: unhandled.length > 0 ? 'needs-hand-authoring' : 'converted',
@@ -644,13 +1032,16 @@ function convertSyncLogInline(
     unhandled,
     handProcedural: [],
     droppedObjects: [],
-    notes: [`mj-sync log converted inline: ${emittedStatements} save block(s).`],
+    notes: [
+      `mj-sync log converted inline: ${emittedStatements} save block(s).`,
+      ...warnings.map((w) => `WARNING: ${w}`),
+    ],
     reconciliation: {
-      sourceStatements: (sql.match(/^[ \t]*-- Save\b/gm) ?? []).length,
+      sourceStatements: saveMarkerCount > 0 ? saveMarkerCount : (hasSourceExecutable ? 1 : 0),
       emittedStatements,
       gaps: unhandled.length,
       accountingLeak: false,
-      suspiciousEmptyOutput: false,
+      suspiciousEmptyOutput,
     },
     warnings,
   };
@@ -707,49 +1098,160 @@ export async function convertMigration(
   return ConvertMigration(sql, fileName, options);
 }
 
-/** Assemble the final `.pg.sql` text: header, gap comments, transpiled body. */
+/** Assemble the final `.pg.sql` text: header, warnings, gap comments, transpiled body. */
 function assemblePgSQL(
   kept: KeptTSQL,
   transpiled: MJTranspileResult,
   schema: string,
   includeHeader: boolean,
   coreSchema: string,
+  warnings: string[] = [],
+  preserveSchemaPlaceholder: boolean = false,
 ): string {
   const body = transpiled.sql
     .map((s) => (s.trim().endsWith(';') ? s : `${s};`))
     .join('\n\n');
 
+  const headerSchema = preserveSchemaPlaceholder ? '${flyway:defaultSchema}' : schema;
   const parts: string[] = [];
   // Built from the body so it emits only the extensions the body calls into.
-  if (includeHeader) parts.push(pgHeader(kept.fileName, body));
+  if (includeHeader) parts.push(pgHeader(kept.fileName, body, headerSchema));
+
+  const warnBlock = warningComments(warnings);
+  if (warnBlock) parts.push(warnBlock);
 
   const gaps = gapComments(kept.handProcedural, transpiled.unhandled);
   if (gaps) parts.push(gaps);
 
   parts.push(body);
 
-  // Committed .pg.sql files use the literal schema (Flyway placeholder substitution
-  // is not relied on for PG). Replace both the macro and the dialect's internal
-  // sentinel, should it ever leak.
-  const rendered = parts
-    .join('\n\n')
-    // Replacement FUNCTIONS, not strings: a string replacement expands $$, $&, $` , $' and
-    // $1-$99, so any '$' in a schema name would be executed rather than inserted (issue #3171).
-    // A schema name is unlikely to carry one, but the function form costs nothing and removes
-    // the question.
-    .replaceAll('${flyway:defaultSchema}', () => schema)
-    .replaceAll('__mj_flyway_default_schema__', () => schema)
-    // `${mjSchema}` names MJ CORE, not the app's own schema, so it resolves to a different value
-    // and was previously left in the output — surviving into the file AND into the SQL that
-    // `--bake-codegen` executes against the working database (issue #3838, #7618).
-    .replaceAll('${mjSchema}', () => coreSchema)
-    .replaceAll('__mj_flyway_mjschema__', () => coreSchema);
+  // Use a collision-free word-character sentinel while running regex-based post-processing when
+  // preserving `${flyway:defaultSchema}`, then restore `${flyway:defaultSchema}` afterwards
+  // so boolean coercion still matches `<schema>."Entity"` patterns without colliding with data.
+  const joinedParts = parts.join('\n\n');
+  const preserveSentinel = preserveSchemaPlaceholder
+    ? chooseCollisionFreeSentinel('__mj_preserve_default_schema__', joinedParts, schema, coreSchema)
+    : '';
+
+  let rendered: string;
+  if (preserveSchemaPlaceholder) {
+    rendered = joinedParts
+      .replaceAll('${flyway:defaultSchema}', () => preserveSentinel)
+      .replaceAll('__mj_flyway_default_schema__', () => preserveSentinel);
+  } else {
+    rendered = ReplaceSchemaPlaceholderContextAware(
+      joinedParts,
+      ['${flyway:defaultSchema}', '__mj_flyway_default_schema__'],
+      schema,
+    );
+  }
+  rendered = ReplaceSchemaPlaceholderContextAware(
+    rendered,
+    ['${mjSchema}', '__mj_flyway_mjschema__'],
+    coreSchema,
+  );
 
   // Boolean coercion runs AFTER schema substitution, not before. The INSERT matcher keys on a
   // `schema.Table` reference whose schema is word characters; until the replacements above run,
   // the table is still `${flyway:defaultSchema}."Entity"`, which is not a word-character token, so
   // an earlier call matches nothing and silently returns the body unchanged.
-  return castCoreMetadataBooleans(MakeDropDefaultConstraintIdempotent(rendered)).concat('\n');
+  const coreSchemas = buildCoreMetadataSchemaSet(
+    coreSchema,
+    schema,
+    preserveSentinel || undefined,
+  );
+  const postProcessed = FoldSchemaRegistrationLiterals(
+    castCoreMetadataBooleans(MakeDropDefaultConstraintIdempotent(rendered), coreSchemas),
+  );
+  const finalSql = preserveSchemaPlaceholder
+    ? postProcessed.replaceAll(preserveSentinel, () => '${flyway:defaultSchema}')
+    : postProcessed;
+  return finalSql.concat('\n');
+}
+
+/** Render non-blocking conversion warnings (e.g. `sp_refreshview`) as `-- WARNING: ...` lines (#6538 item 1). */
+function warningComments(warnings: string[]): string {
+  if (warnings.length === 0) return '';
+  return warnings.map((w) => `-- WARNING: ${w}`).join('\n');
+}
+
+/**
+ * Extract the target table name (lowercased) from an unhandled UPDATE snippet, handling both
+ * direct `UPDATE [s].[Table] SET ...` and aliased `UPDATE t SET ... FROM [s].[Table] [AS] t ...`.
+ */
+function extractUpdateTargetTable(snippet: string): string | null {
+  const code = StripComments(snippet).trim();
+  const updateHead = code.match(
+    /\bUPDATE\s+(?:TOP\s*\([^)]*\)\s+)?((?:(?:\[[^\]]+\]|"[^"]+"|[\w${}:.-]+)\.)?(?:\[[^\]]+\]|"[^"]+"|\w+))\s+SET\b/i,
+  );
+  if (!updateHead) return null;
+  const rawTarget = updateHead[1];
+  const dotIdx = rawTarget.lastIndexOf('.');
+  if (dotIdx >= 0) {
+    return rawTarget.slice(dotIdx + 1).replace(/^[\["]|[\]"]$/g, '').toLowerCase();
+  }
+  const bareTarget = rawTarget.replace(/^[\["]|[\]"]$/g, '');
+  const escapedAlias = bareTarget.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  // Bare name may be a FROM-clause alias (e.g. `UPDATE t SET ... FROM [s].[MyTable] t LEFT JOIN ...`)
+  const aliasFrom = code.match(
+    new RegExp(
+      `\\bFROM\\s+(?:(?:\\[[^\\]]+\\]|"[^"]+"|[\\w{}$:.-]+)\\.)?(?:\\[([^\\]]+)\\]|"([^"]+)"|(\\w+))\\s+(?:AS\\s+)?${escapedAlias}\\b`,
+      'i',
+    ),
+  );
+  if (aliasFrom) {
+    return (aliasFrom[1] ?? aliasFrom[2] ?? aliasFrom[3]).toLowerCase();
+  }
+  return bareTarget.toLowerCase();
+}
+
+/**
+ * Detect when an unhandled UPDATE backfill targeting table `T` is followed by
+ * `ALTER TABLE T ... SET NOT NULL` in the transpiled PG SQL (issue #6538 item 2).
+ * Applying the SET NOT NULL without the backfill fails with a NOT NULL violation, so we record
+ * a `DEPENDENT-NOT-NULL-AFTER-UNHANDLED-UPDATE` gap (if not already emitted by the dialect) so
+ * the migration promotes to `needs-hand-authoring` (`.needs-hand`).
+ */
+function detectDependentNotNullAfterUnhandledUpdate(
+  unhandled: UnhandledStatement[],
+  emittedSql: string[],
+): UnhandledStatement[] {
+  if (unhandled.some((u) => u.kind === 'DEPENDENT-NOT-NULL-AFTER-UNHANDLED-UPDATE')) {
+    return [];
+  }
+  const unhandledUpdateTables = new Set<string>();
+  for (const u of unhandled) {
+    const isUpdateKind = /\bUPDATE\b/i.test(u.kind);
+    const stripped = StripComments(u.snippet).trim();
+    const startsWithUpdate = /^(?:;?\s*WITH\b[\s\S]*?\b)?UPDATE\b/i.test(stripped);
+    if (!isUpdateKind && !startsWithUpdate) continue;
+    const table = extractUpdateTargetTable(u.snippet);
+    if (table) unhandledUpdateTables.add(table);
+  }
+  if (unhandledUpdateTables.size === 0) return [];
+
+  const setNotNullRe =
+    /\bALTER\s+TABLE\s+(?:ONLY\s+)?(?:(?:"[^"]+"|\[[^\]]+\]|[\w${}:.-]+)\.)?(?:"([^"]+)"|\[([^\]]+)\]|(\w+))\s+[\s\S]*?\bSET\s+NOT\s+NULL\b/gi;
+  const reported = new Set<string>();
+  const gaps: UnhandledStatement[] = [];
+  for (const stmt of emittedSql) {
+    let m: RegExpExecArray | null;
+    setNotNullRe.lastIndex = 0;
+    while ((m = setNotNullRe.exec(stmt)) !== null) {
+      const displayName = m[1] ?? m[2] ?? m[3];
+      const lower = displayName.toLowerCase();
+      if (unhandledUpdateTables.has(lower) && !reported.has(lower)) {
+        reported.add(lower);
+        gaps.push({
+          kind: 'DEPENDENT-NOT-NULL-AFTER-UNHANDLED-UPDATE',
+          snippet:
+            `ALTER TABLE "${displayName}" ... SET NOT NULL depends on an unhandled UPDATE backfill on the same table — ` +
+            'applying without the backfill fails with a NOT NULL violation; hand-author the UPDATE and apply together.',
+        });
+      }
+    }
+  }
+  return gaps;
 }
 
 /**
@@ -772,19 +1274,483 @@ function assemblePgSQL(
  * (`UserViewMaxRows`, `Sequence`) all pass through untouched — making this safe to run over the
  * whole assembled body rather than a single statement.
  */
-function castCoreMetadataBooleans(body: string): string {
+/**
+ * Splits PostgreSQL SQL into top-level statements separated by `;`, respecting single-quoted
+ * strings, double-quoted identifiers, `--` / `/* *\/` comments, and `$tag$...$tag$` dollar-quoted
+ * blocks (such as `DO $$ ... $$;`).
+ */
+function splitPgStatements(sql: string): string[] {
+  const out: string[] = [];
+  let start = 0;
+  let i = 0;
+  while (i < sql.length) {
+    const ch = sql[i];
+    const next = i + 1 < sql.length ? sql[i + 1] : '';
+    if (ch === '-' && next === '-') {
+      i += 2;
+      while (i < sql.length && sql[i] !== '\n') i++;
+      continue;
+    }
+    if (ch === '/' && next === '*') {
+      i += 2;
+      let depth = 1;
+      while (i < sql.length && depth > 0) {
+        if (sql[i] === '/' && i + 1 < sql.length && sql[i + 1] === '*') {
+          depth++;
+          i += 2;
+        } else if (sql[i] === '*' && i + 1 < sql.length && sql[i + 1] === '/') {
+          depth--;
+          i += 2;
+        } else {
+          i++;
+        }
+      }
+      continue;
+    }
+    if (ch === "'") {
+      i++;
+      while (i < sql.length) {
+        if (sql[i] === "'") {
+          if (i + 1 < sql.length && sql[i + 1] === "'") i += 2;
+          else { i++; break; }
+        } else i++;
+      }
+      continue;
+    }
+    if (ch === '"') {
+      i++;
+      while (i < sql.length) {
+        if (sql[i] === '"') {
+          if (i + 1 < sql.length && sql[i + 1] === '"') i += 2;
+          else { i++; break; }
+        } else i++;
+      }
+      continue;
+    }
+    if (ch === '$') {
+      const m = /^\$(?:[A-Za-z_][A-Za-z0-9_]*)?\$/.exec(sql.slice(i));
+      if (m) {
+        const closeIdx = sql.indexOf(m[0], i + m[0].length);
+        if (closeIdx !== -1) {
+          i = closeIdx + m[0].length;
+          continue;
+        }
+      }
+    }
+    if (ch === ';') {
+      out.push(sql.slice(start, i + 1));
+      start = i + 1;
+    }
+    i++;
+  }
+  if (start < sql.length) {
+    out.push(sql.slice(start));
+  }
+  return out;
+}
+
+/**
+ * Builds the set of lowercased schema tokens that represent MJ core metadata in a conversion run.
+ * M22: Core identity depends strictly on `targetSchema` vs `coreSchema` — NEVER on
+ * `preserveSchemaPlaceholder`, so an Open App converting `--schema app --core-schema __mj
+ * --preserve-schema-placeholder` never misclassifies `app.Entity` as MJ core `__mj.Entity`.
+ */
+function buildCoreMetadataSchemaSet(
+  coreSchema: string,
+  targetSchema: string,
+  extraDefaultSentinel?: string,
+): Set<string> {
+  const allowed = new Set<string>([
+    coreSchema.toLowerCase(),
+    '${mjschema}',
+    '__mj_flyway_mjschema__',
+  ]);
+  const defaultTargetsCore =
+    targetSchema === '${flyway:defaultSchema}' ||
+    targetSchema.toLowerCase() === coreSchema.toLowerCase();
+  if (defaultTargetsCore) {
+    allowed.add('${flyway:defaultschema}');
+    allowed.add('__mj_flyway_default_schema__');
+    allowed.add(''); // unqualified references default to core schema when converting core
+    if (extraDefaultSentinel) {
+      allowed.add(extraDefaultSentinel.toLowerCase());
+    }
+  }
+  return allowed;
+}
+
+interface TableReferenceInfo {
+  Schema: string;
+  Table: string;
+  Alias: string | null;
+  IsUpdateTarget: boolean;
+}
+
+const SQL_NON_ALIAS_KEYWORDS = new Set([
+  'set', 'where', 'join', 'inner', 'left', 'right', 'full', 'cross', 'outer', 'on',
+  'using', 'from', 'values', 'select', 'returning', 'group', 'order', 'having', 'limit',
+  'union', 'except', 'intersect', 'as', 'into', 'do', 'conflict', 'and', 'or', 'only',
+]);
+
+/**
+ * Extracts schema-qualified table references (and optional aliases) from a PostgreSQL statement
+ * while ignoring string literals and comments. Used to bind core-metadata boolean coercion strictly
+ * to core-schema relations and their aliases, even when a core metadata UPDATE joins a user table.
+ */
+function extractReferencedTableRefs(stmt: string): TableReferenceInfo[] {
+  const cleaned = StripComments(stmt).replace(/'(?:''|[^'])*'/g, "''");
+  const refs: TableReferenceInfo[] = [];
+  const re =
+    /\b(FROM|JOIN|UPDATE|INTO)\s+(?:ONLY\s+)?(?:(?:"([^"]+)"|([\w${}:-]+))\s*\.\s*)?(?:"([^"]+)"|([A-Za-z_]\w*))(?:\s+(?:AS\s+)?(?:"([^"]+)"|([A-Za-z_]\w*)))?/gi;
+  let m: RegExpExecArray | null;
+  while ((m = re.exec(cleaned)) !== null) {
+    const kw = m[1].toUpperCase();
+    const schema = (m[2] ?? m[3] ?? '').toLowerCase();
+    const table = (m[4] ?? m[5] ?? '').toLowerCase();
+    if (!table || table === 'set' || table === 'select' || table === 'lateral' || table === 'only') continue;
+    const rawAlias = (m[6] ?? m[7] ?? '').toLowerCase();
+    const alias = rawAlias && !SQL_NON_ALIAS_KEYWORDS.has(rawAlias) ? rawAlias : null;
+    refs.push({ Schema: schema, Table: table, Alias: alias, IsUpdateTarget: kw === 'UPDATE' });
+  }
+  return refs;
+}
+
+/** Advance past leading whitespace and SQL comments starting at `start` to peek the first code token. */
+function skipWhitespaceAndComments(sql: string, start: number): number {
+  let i = start;
+  while (i < sql.length) {
+    const ch = sql[i];
+    const next = i + 1 < sql.length ? sql[i + 1] : '';
+    if (/\s/.test(ch)) {
+      i++;
+      continue;
+    }
+    if (ch === '-' && next === '-') {
+      i += 2;
+      while (i < sql.length && sql[i] !== '\n') i++;
+      continue;
+    }
+    if (ch === '/' && next === '*') {
+      i += 2;
+      let cd = 1;
+      while (i < sql.length && cd > 0) {
+        if (sql[i] === '/' && sql[i + 1] === '*') { cd++; i += 2; }
+        else if (sql[i] === '*' && sql[i + 1] === '/') { cd--; i += 2; }
+        else i++;
+      }
+      continue;
+    }
+    break;
+  }
+  return i;
+}
+
+/**
+ * M23 + M28 + M29: Mask parenthesized subqueries `(SELECT ...)` / `(WITH ...)` out of a SQL scope
+ * so each query level resolves its own table references and aliases independently — e.g.
+ * `WHERE ("AllowCreateAPI" = 0 AND EXISTS (SELECT 1 FROM app."Foo" ...))` inside an outer core
+ * `UPDATE __mj."Entity"` recurses through ordinary grouping parentheses to find and mask nested
+ * subqueries (M28), and uses a collision-free placeholder prefix guaranteed absent from `sql` (M29).
+ */
+function extractTopLevelSubqueries(sql: string): {
+  masked: string;
+  subqueries: Array<{ placeholder: string; inner: string }>;
+} {
+  // M29: Choose a word-character prefix guaranteed absent from `sql` (literals, comments, code).
+  const placeholderPrefix = chooseCollisionFreeSentinel('__mj_scope_subq_', sql);
+  let masked = '';
+  const subqueries: Array<{ placeholder: string; inner: string }> = [];
+  let i = 0;
+  let segStart = 0;
+  let counter = 0;
+
+  while (i < sql.length) {
+    const ch = sql[i];
+    const next = i + 1 < sql.length ? sql[i + 1] : '';
+    if (ch === '-' && next === '-') {
+      while (i < sql.length && sql[i] !== '\n') i++;
+      continue;
+    }
+    if (ch === '/' && next === '*') {
+      i += 2;
+      let commentDepth = 1;
+      while (i < sql.length && commentDepth > 0) {
+        if (sql[i] === '/' && sql[i + 1] === '*') { commentDepth++; i += 2; }
+        else if (sql[i] === '*' && sql[i + 1] === '/') { commentDepth--; i += 2; }
+        else i++;
+      }
+      continue;
+    }
+    if (ch === "'") {
+      i++;
+      while (i < sql.length) {
+        if (sql[i] === "'") {
+          if (sql[i + 1] === "'") i += 2;
+          else { i++; break; }
+        } else i++;
+      }
+      continue;
+    }
+    if (ch === '"') {
+      i++;
+      while (i < sql.length) {
+        if (sql[i] === '"') {
+          if (sql[i + 1] === '"') i += 2;
+          else { i++; break; }
+        } else i++;
+      }
+      continue;
+    }
+    if (ch === '$') {
+      const m = /^\$([A-Za-z_][A-Za-z0-9_]*)?\$/.exec(sql.slice(i));
+      if (m) {
+        const closeIdx = sql.indexOf(m[0], i + m[0].length);
+        if (closeIdx !== -1) {
+          i = closeIdx + m[0].length;
+          continue;
+        }
+      }
+    }
+    if (ch === '(') {
+      const openIdx = i;
+      // M28: Peek the first code token inside `(`. Only subquery parens (`SELECT`/`WITH`) are
+      // masked as nested scopes; ordinary grouping parens advance by 1 so nested subqueries inside
+      // `WHERE (AllowCreateAPI = 0 AND EXISTS (SELECT ...))` are still discovered and masked.
+      const firstTokenIdx = skipWhitespaceAndComments(sql, openIdx + 1);
+      if (!/^(?:SELECT|WITH)\b/i.test(sql.slice(firstTokenIdx))) {
+        i = openIdx + 1;
+        continue;
+      }
+
+      // Find the matching closing paren, respecting strings/comments/dollar-quotes.
+      let depth = 1;
+      i = openIdx + 1;
+      while (i < sql.length && depth > 0) {
+        const c = sql[i];
+        const n = i + 1 < sql.length ? sql[i + 1] : '';
+        if (c === '-' && n === '-') {
+          while (i < sql.length && sql[i] !== '\n') i++;
+          continue;
+        }
+        if (c === '/' && n === '*') {
+          i += 2;
+          let cd = 1;
+          while (i < sql.length && cd > 0) {
+            if (sql[i] === '/' && sql[i + 1] === '*') { cd++; i += 2; }
+            else if (sql[i] === '*' && sql[i + 1] === '/') { cd--; i += 2; }
+            else i++;
+          }
+          continue;
+        }
+        if (c === "'") {
+          i++;
+          while (i < sql.length) {
+            if (sql[i] === "'") {
+              if (sql[i + 1] === "'") i += 2;
+              else { i++; break; }
+            } else i++;
+          }
+          continue;
+        }
+        if (c === '"') {
+          i++;
+          while (i < sql.length) {
+            if (sql[i] === '"') {
+              if (sql[i + 1] === '"') i += 2;
+              else { i++; break; }
+            } else i++;
+          }
+          continue;
+        }
+        if (c === '$') {
+          const dm = /^\$([A-Za-z_][A-Za-z0-9_]*)?\$/.exec(sql.slice(i));
+          if (dm) {
+            const closeIdx = sql.indexOf(dm[0], i + dm[0].length);
+            if (closeIdx !== -1) {
+              i = closeIdx + dm[0].length;
+              continue;
+            }
+          }
+        }
+        if (c === '(') depth++;
+        else if (c === ')') depth--;
+        i++;
+      }
+      if (depth === 0) {
+        const inner = sql.slice(openIdx + 1, i - 1);
+        const placeholder = `${placeholderPrefix}${counter++}__`;
+        masked += sql.slice(segStart, openIdx + 1) + placeholder + ')';
+        subqueries.push({ placeholder, inner });
+        segStart = i;
+      }
+      continue;
+    }
+    i++;
+  }
+  masked += sql.slice(segStart);
+  return { masked, subqueries };
+}
+
+function rewriteCoreBooleansInScope(
+  scopeSql: string,
+  coreMetadataColumns: Map<string, Map<string, string>>,
+  allowedSchemas: ReadonlySet<string>,
+  inheritedAliases: ReadonlyMap<string, Map<string, string>> = new Map(),
+): string {
+  const { masked, subqueries } = extractTopLevelSubqueries(scopeSql);
+  const refs = extractReferencedTableRefs(masked);
+  const coreRefs = refs.filter((r) => allowedSchemas.has(r.Schema) && coreMetadataColumns.has(r.Table));
+  const localDeclaredAliases = new Set<string>();
+  for (const r of refs) {
+    localDeclaredAliases.add(r.Alias ?? r.Table);
+  }
+
+  // Merge non-shadowed inherited core aliases (for correlated qualified refs inside subqueries)
+  // with this scope's own core tables and aliases.
+  const effectiveAliases = new Map<string, Map<string, string>>();
+  for (const [alias, cols] of inheritedAliases) {
+    if (!localDeclaredAliases.has(alias)) {
+      effectiveAliases.set(alias, cols);
+    }
+  }
+  const scoped = new Map<string, Map<string, string>>();
+  for (const cols of effectiveAliases.values()) {
+    for (const [col, t] of cols) {
+      if (!scoped.has('__inherited__')) scoped.set('__inherited__', new Map());
+      scoped.get('__inherited__')!.set(col, t);
+    }
+  }
+  for (const r of coreRefs) {
+    const cols = coreMetadataColumns.get(r.Table);
+    if (cols) {
+      scoped.set(r.Table, cols);
+      effectiveAliases.set(r.Alias ?? r.Table, cols);
+    }
+  }
+
+  let rewrittenScope = masked;
+  if (coreRefs.length > 0 || effectiveAliases.size > 0) {
+    const allCore = refs.length > 0 && coreRefs.length === refs.length;
+    const allowedAliasNames = new Set<string>(effectiveAliases.keys());
+    if (allCore) {
+      allowedAliasNames.add('');
+      rewrittenScope = ConvertBooleanLiteralComparisons(masked, scoped, allowedAliasNames);
+    } else {
+      if (allowedAliasNames.size > 0) {
+        rewrittenScope = ConvertBooleanLiteralComparisons(masked, scoped, allowedAliasNames);
+      }
+      const updateTarget = coreRefs.find((r) => r.IsUpdateTarget);
+      if (updateTarget) {
+        const targetCols = coreMetadataColumns.get(updateTarget.Table);
+        if (targetCols) {
+          const targetMap = new Map<string, Map<string, string>>([[updateTarget.Table, targetCols]]);
+          const setSpan = findTopLevelUpdateSetSpan(rewrittenScope);
+          if (setSpan) {
+            const setAliases = new Set(['', ...(updateTarget.Alias ? [updateTarget.Alias] : [updateTarget.Table])]);
+            rewrittenScope =
+              rewrittenScope.slice(0, setSpan[0]) +
+              ConvertBooleanLiteralComparisons(rewrittenScope.slice(setSpan[0], setSpan[1]), targetMap, setAliases) +
+              rewrittenScope.slice(setSpan[1]);
+          }
+        }
+      }
+    }
+  }
+
+  for (const { placeholder, inner } of subqueries) {
+    const rewrittenInner = rewriteCoreBooleansInScope(
+      inner,
+      coreMetadataColumns,
+      allowedSchemas,
+      effectiveAliases,
+    );
+    rewrittenScope = rewrittenScope.replace(placeholder, () => rewrittenInner);
+  }
+  return rewrittenScope;
+}
+
+function castCoreMetadataBooleans(body: string, coreSchemas?: ReadonlySet<string>): string {
   const coreMetadataColumns = new Map<string, Map<string, string>>();
   SeedCoreMetadataBooleanColumns(coreMetadataColumns);
-  // Two distinct shapes, both of which reach PostgreSQL as `boolean` vs `integer`:
-  //   INSERT … VALUES (…, 1, 0, …)        → castBooleanInsertValues  (by ordinal position)
-  //   UPDATE … SET "Col" = 1 / WHERE = 0  → convertBooleanLiteralComparisons  (by column name)
-  // The rule-based path applies both; this path applied only the first, so a CodeGen UPDATE against
-  // a core-metadata table still failed at apply time with `operator does not exist: boolean =
-  // integer` — the same class of defect as the INSERT case, at a different syntactic site.
-  return ConvertBooleanLiteralComparisons(
-    CastBooleanInsertValues(body, coreMetadataColumns),
-    coreMetadataColumns,
-  );
+  const allowedSchemas = coreSchemas ?? buildCoreMetadataSchemaSet('__mj', '__mj');
+
+  // 1. Positional INSERT coercion is keyed by both schema (core only) and table name.
+  const afterInserts = CastBooleanInsertValues(body, coreMetadataColumns, allowedSchemas);
+
+  // 2. Comparison/assignment coercion is resolved per query scope (M23) so nested application
+  //    subqueries never suppress outer core WHERE rewrites and never leak into non-core scopes.
+  return splitPgStatements(afterInserts)
+    .map((stmt) => rewriteCoreBooleansInScope(stmt, coreMetadataColumns, allowedSchemas))
+    .join('');
+}
+
+/**
+ * Locate the top-level `[setStart, setEnd)` slice of an `UPDATE ... SET ...` clause, skipping
+ * string literals, comments, and parenthesized subqueries so keywords inside strings or nested
+ * queries cannot truncate the SET clause early.
+ */
+function findTopLevelUpdateSetSpan(stmt: string): [number, number] | null {
+  let depth = 0;
+  let i = 0;
+  let setStart = -1;
+  while (i < stmt.length) {
+    const ch = stmt[i];
+    const next = i + 1 < stmt.length ? stmt[i + 1] : '';
+    if (ch === '-' && next === '-') {
+      while (i < stmt.length && stmt[i] !== '\n') i++;
+      continue;
+    }
+    if (ch === '/' && next === '*') {
+      i += 2;
+      let commentDepth = 1;
+      while (i < stmt.length && commentDepth > 0) {
+        if (stmt[i] === '/' && stmt[i + 1] === '*') { commentDepth++; i += 2; }
+        else if (stmt[i] === '*' && stmt[i + 1] === '/') { commentDepth--; i += 2; }
+        else i++;
+      }
+      continue;
+    }
+    if (ch === "'") {
+      i++;
+      while (i < stmt.length) {
+        if (stmt[i] === "'") {
+          if (stmt[i + 1] === "'") i += 2;
+          else { i++; break; }
+        } else i++;
+      }
+      continue;
+    }
+    if (ch === '"') {
+      i++;
+      while (i < stmt.length) {
+        if (stmt[i] === '"') {
+          if (stmt[i + 1] === '"') i += 2;
+          else { i++; break; }
+        } else i++;
+      }
+      continue;
+    }
+    if (ch === '(') { depth++; i++; continue; }
+    if (ch === ')') { if (depth > 0) depth--; i++; continue; }
+    if (depth === 0) {
+      if (ch === ';' && setStart >= 0) {
+        return [setStart, i];
+      }
+      if (/[A-Za-z_]/.test(ch)) {
+        const start = i;
+        while (i < stmt.length && /[A-Za-z0-9_]/.test(stmt[i])) i++;
+        const word = stmt.slice(start, i).toUpperCase();
+        if (setStart < 0 && word === 'SET') {
+          setStart = start;
+        } else if (setStart >= 0 && (word === 'FROM' || word === 'WHERE' || word === 'RETURNING')) {
+          return [setStart, start];
+        }
+        continue;
+      }
+    }
+    i++;
+  }
+  return setStart >= 0 ? [setStart, stmt.length] : null;
 }
 
 /**
@@ -792,8 +1758,10 @@ function castCoreMetadataBooleans(body: string): string {
  *
  * @param fileName - The source migration's file name.
  * @param body - The converted body the header precedes; it decides which extensions are emitted.
+ * @param targetSchema - Target schema to create and place first on `search_path` (default `'__mj'`).
  */
-function pgHeader(fileName: string, body: string): string {
+function pgHeader(fileName: string, body: string, targetSchema: string = '__mj'): string {
+  const pgSchema = QuotePgSchemaIdent(targetSchema);
   return [
     '-- ============================================================================',
     `-- MemberJunction PostgreSQL Migration — ${fileName}`,
@@ -802,8 +1770,8 @@ function pgHeader(fileName: string, body: string): string {
     '-- ============================================================================',
     '',
     BuildPgExtensionStatements(body),
-    'CREATE SCHEMA IF NOT EXISTS __mj;',
-    'SET search_path TO __mj, public;',
+    `CREATE SCHEMA IF NOT EXISTS ${pgSchema};`,
+    `SET search_path TO ${pgSchema}, public;`,
     'SET standard_conforming_strings = on;',
   ].join('\n');
 }
@@ -990,9 +1958,15 @@ function regenOnlyMarker(kept: KeptTSQL): string {
  * translate" marker over content that silently vanished.
  */
 function emptyDropGapMarker(kept: KeptTSQL, stmts: StatementBatch[]): string {
-  const dropped = stmts.filter((s) => s.kind === 'schema-ddl' || s.kind === 'hand-procedural');
+  const dropped = stmts.filter(
+    (s) =>
+      s.kind === 'schema-ddl' ||
+      s.kind === 'hand-procedural' ||
+      s.kind === 'metadata-dml' ||
+      (s.kind === 'unknown' && ContainsDataDml(s.sql)),
+  );
   return [
-    `-- ${kept.fileName} — CONVERSION GAP: hand-authored DDL dropped with no PG translation.`,
+    `-- ${kept.fileName} — CONVERSION GAP: hand-authored DDL/DML dropped with no PG translation.`,
     '-- `mj codegen` / `mj sync push` do NOT reproduce the following; author the PG form by hand:',
     ...dropped.map((s) => `--   • ${s.evidence}`),
     '',

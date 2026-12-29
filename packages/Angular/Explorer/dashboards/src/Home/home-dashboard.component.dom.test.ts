@@ -38,6 +38,7 @@ import {
   DashboardPropertiesDialogComponent,
   PropertyDefaultEditorComponent,
   ResolveLayeredCardGridLayout,
+  WidgetNamespaceBrowserComponent,
 } from '@memberjunction/ng-dashboard-viewer';
 import type { CardGridLayoutConfig, CardGridUserOverrides, DashboardConfig, DashboardConfigChangedEvent, DashboardNavRequestEvent, DashboardPanel, PanelInteractionEvent, ResolvedCardGridLayout } from '@memberjunction/ng-dashboard-viewer';
 import type { WidgetSurface } from '@memberjunction/interactive-component-types';
@@ -591,6 +592,7 @@ function fakeNavigation(initialParams: Record<string, string> = {}) {
   const tabParams = new BehaviorSubject<Record<string, string>>(initialParams);
   return {
     QueryParamChanged$: new Subject<never>(),
+    ResourceReattached$: new Subject<never>(),
     ObserveTabQueryParams: (_tabId: string) => tabParams.asObservable(),
     UpdateTabQueryParams: vi.fn((_tabId: string, params: Record<string, string | null>, _guard?: object) => {
       const next = { ...tabParams.value };
@@ -924,6 +926,7 @@ describe('HomeDashboardComponent (DOM)', () => {
         DashboardLayerBarComponent,
         ...editorParts.imports,
         DashboardNameDialogComponent,
+        WidgetNamespaceBrowserComponent,
       ],
       declarations: [
         HomeDashboardComponent,
@@ -3195,7 +3198,6 @@ describe('HomeDashboardComponent (DOM)', () => {
       expect(items.map(el => el.getAttribute('data-placement-id'))).toEqual([
         'home-pinned-shortcuts',
         'home-quick-access',
-        'home-notifications-summary',
       ]);
     });
 
@@ -3233,7 +3235,6 @@ describe('HomeDashboardComponent (DOM)', () => {
       expect(items.map(el => el.getAttribute('data-placement-id'))).toEqual([
         'home-pinned-shortcuts',
         'home-quick-access',
-        'home-notifications-summary',
       ]);
       expect(Query(fixture, '.home-card-grid-reset-btn')).toBeNull();
       expect(Query(fixture, 'mj-dashboard-layer-bar')).toBeNull();
@@ -3370,7 +3371,6 @@ describe('HomeDashboardComponent (DOM)', () => {
       expect(QueryAll(fixture, '.card-grid-item').map(el => el.getAttribute('data-placement-id'))).toEqual([
         'home-pinned-shortcuts',
         'home-quick-access',
-        'home-notifications-summary',
       ]);
     });
 

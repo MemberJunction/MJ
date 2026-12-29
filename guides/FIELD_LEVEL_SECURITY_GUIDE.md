@@ -129,6 +129,12 @@ parallel too (a `Promise.all` in one group): a write takes its place in the grou
 passes, so every later one is refused, and it gives the place back when it is refused, its save
 returns false, or it throws, so a retry is not counted as a second write.
 
+**Guarded writes of different requests are judged one after the other.** A check runs under a database
+lock that is held until the write's transaction ends, so a second request waits for the first and sees
+the roles and rules the first one stored. A write in a transaction group is checked when it is queued
+and again when the group is submitted, under that lock and inside the group's transaction. If the
+second check refuses it, the whole group is rolled back.
+
 > **Why the guard looks at the whole field, not the rule you are editing.** Whether a change
 > restricts someone is a property of the **aggregate across every role they hold**, never of one
 > rule on its own. `No Access` cannot take away what another role granted — but set *every* one of
@@ -1185,3 +1191,14 @@ appears in what your feature produces:
   checks the entity's field-security flag and again after its teardown turns the flag off, so one
   bundle's teardown is never read as a configured entity by the next. IT134's REST checks call the
   origin-absolute `/api/v1`, where MJAPI mounts REST whatever `MJAPI_BASE_PATH` is.
+
+---
+
+## Related Guides & Package References
+
+- [Unified Permissions Guide](UNIFIED_PERMISSIONS_GUIDE.md) — Entity-level permissions, authorizations, and RLS
+- [Native Database Row-Level Security (RLS) Guide](NATIVE_RLS_GUIDE.md) — Database-enforced row filtering complementing FLS
+- [User Impersonation Guide](USER_IMPERSONATION_GUIDE.md) — FLS enforcement under 'View As User...' sessions
+- [Transport-Layer Architecture Guide](TRANSPORT_LAYER_ARCHITECTURE_GUIDE.md) — Output projection across GraphQL, REST, MCP, and A2A
+- [`../.claude/rules/field-security.md`](../.claude/rules/field-security.md) — Engineering checklist for FLS-safe code
+- [`packages/MJCore/readme.md`](../packages/MJCore/readme.md) — Field permission metadata on `EntityFieldInfo`

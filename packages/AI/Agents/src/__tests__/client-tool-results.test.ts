@@ -39,8 +39,13 @@ describe('FormatClientToolResults', () => {
         }
     });
 
-    it('reports a failure with its error and no result', () => {
+    it('reports a failure with its error and preserves structured failure Result payload (G15)', () => {
         const text = FormatClientToolResults([{ ToolName: 'AddPanel', Success: false, Result: { panelId: 'p1' }, ErrorMessage: 'Not in edit mode' }], -1);
+        expect(text).toBe('1 of 1 client tool(s) failed:\n✗ **AddPanel**: failed — Not in edit mode\n  Result: {"panelId":"p1"}');
+    });
+
+    it('omits the Result line on failure when Result is undefined', () => {
+        const text = FormatClientToolResults([{ ToolName: 'AddPanel', Success: false, ErrorMessage: 'Not in edit mode' }], -1);
         expect(text).toBe('1 of 1 client tool(s) failed:\n✗ **AddPanel**: failed — Not in edit mode');
     });
 

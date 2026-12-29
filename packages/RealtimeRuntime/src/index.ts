@@ -44,6 +44,7 @@ export {
     type RealtimeChannelFocusEvent,
     type RealtimeDelegationNarration,
     type RealtimeThoughtNarration,
+    type RealtimeInitialContextNote,
     type StartRealtimeClientSessionResult,
     type RealtimeSessionRunOptions,
     type RecordingTerminalOptions,

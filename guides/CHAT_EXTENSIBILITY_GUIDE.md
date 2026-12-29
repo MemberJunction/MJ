@@ -294,3 +294,15 @@ the same rather than copying: a second copy of a permission rule is the copy tha
 | Voice-session context hydration | `packages/MJServer/src/resolvers/RealtimeClientSessionResolver.ts` |
 | Native deep-dive | [`packages/MobileApp/src/chat/README.md`](../packages/MobileApp/src/chat/README.md) |
 | Hosting an app on mobile | [MOBILE_APP_HOSTING_GUIDE.md](MOBILE_APP_HOSTING_GUIDE.md) |
+
+---
+
+## Related Guides & Package References
+
+- [Conversations UX Stack Guide](CONVERSATIONS_UX_STACK_GUIDE.md) — The L0–L3 web conversation stack extended by these slot contracts
+- [Agent-Aware UI Guide](AGENT_AWARE_UI_GUIDE.md) — Bridging chat turns to live Explorer navigation and client tools
+- [Browser Extension Guide](BROWSER_EXTENSION_GUIDE.md) — Side-panel chat and supervisor context handoffs
+- [Realtime Co-Agents Guide](REALTIME_CO_AGENTS_GUIDE.md) — Voice and multi-agent session timelines
+- [`packages/Angular/Generic/conversations/README.md`](../packages/Angular/Generic/conversations/README.md) — Web conversations widget package
+- [`packages/Angular/Generic/chat/README.md`](../packages/Angular/Generic/chat/README.md) — Base chat UI components
+- [`packages/MobileApp/README.md`](../packages/MobileApp/README.md) — React Native host package

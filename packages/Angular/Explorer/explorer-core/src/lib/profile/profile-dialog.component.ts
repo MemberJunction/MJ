@@ -896,6 +896,7 @@ export class ProfileDialogComponent extends BaseAngularComponent implements OnIn
         { key: 'InApp', label: 'In-app',  icon: 'fa-solid fa-bell',     enabled: false, saving: false },
         { key: 'Email', label: 'Email',   icon: 'fa-solid fa-envelope', enabled: false, saving: false },
         { key: 'SMS',   label: 'SMS',     icon: 'fa-solid fa-mobile',   enabled: false, saving: false },
+        { key: 'Push',  label: 'Push',    icon: 'fa-solid fa-paper-plane', enabled: false, saving: false },
         { key: 'Messaging', label: 'Chat Apps', icon: 'fa-solid fa-comments', enabled: false, saving: false }
     ];
     /** True when the server sends notifications with a chat app, so the Chat Apps switch shows. */

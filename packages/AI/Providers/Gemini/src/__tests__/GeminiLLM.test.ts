@@ -889,6 +889,15 @@ describe('GeminiLLM — generation config by model version', () => {
     warn.mockRestore();
   });
 
+  it('passes a preview output budget through to both generation paths even with higher format defaults', async () => {
+    const params = { model: 'gemini-4-pro', responseFormat: 'JSON', maxOutputTokens: 37,
+      modelSpecificResponseFormat: { maxOutputTokens: 4096 } };
+    await run(params);
+    await runStreaming(params);
+    expect(requestConfig().maxOutputTokens).toBe(37);
+    expect(sendMessageStream.mock.calls[0][0].config.maxOutputTokens).toBe(37);
+  });
+
   describe('models before Gemini 3.6 — sampling unchanged', () => {
     it.each(['gemini-2.5-flash', 'gemini-3-pro-preview', 'gemini-3.1-pro-preview', 'gemini-3.5-flash'])(
       '%s keeps the 0.5 default temperature', async (model) => {
@@ -1136,7 +1145,25 @@ describe('GeminiLLM — generation config by model version', () => {
         usageMetadata: { promptTokenCount: 100, cachedContentTokenCount: 40, candidatesTokenCount: 20, thoughtsTokenCount: 300 },
       });
       const result = await run({ model: 'gemini-3.8-flash', effortLevel: '90' });
-      expect(result.data.usage).toMatchObject({ promptTokens: 60, completionTokens: 320, cacheReadTokens: 40 });
+      expect(result.data.usage).toMatchObject({ promptTokens: 60, completionTokens: 320, cacheReadTokens: 40, thinkingTokens: 300 });
+    });
+
+    it('leaves thinkingTokens undefined when thoughtsTokenCount is absent and preserves explicit 0', async () => {
+      sendMessage.mockResolvedValueOnce({
+        candidates: [{ content: { parts: [{ text: 'answer' }] }, finishReason: 'STOP' }],
+        usageMetadata: { promptTokenCount: 100, candidatesTokenCount: 20 },
+      });
+      const absent = await run({ model: 'gemini-3.8-flash' });
+      expect(absent.data.usage.completionTokens).toBe(20);
+      expect(absent.data.usage.thinkingTokens).toBeUndefined();
+
+      sendMessage.mockResolvedValueOnce({
+        candidates: [{ content: { parts: [{ text: 'answer' }] }, finishReason: 'STOP' }],
+        usageMetadata: { promptTokenCount: 100, candidatesTokenCount: 20, thoughtsTokenCount: 0 },
+      });
+      const zero = await run({ model: 'gemini-3.8-flash' });
+      expect(zero.data.usage.completionTokens).toBe(20);
+      expect(zero.data.usage.thinkingTokens).toBe(0);
     });
 
     it('keeps every thought part, not only the first', async () => {
@@ -1149,9 +1176,13 @@ describe('GeminiLLM — generation config by model version', () => {
     });
 
     it('counts streamed thinking tokens in completion tokens', () => {
-      const process = (llm as unknown as Record<string, (c: unknown) => { usage: Record<string, number> | null }>)['processStreamingChunk'].bind(llm);
+      const process = (llm as unknown as Record<string, (c: unknown) => { usage: Record<string, number | undefined> | null }>)['processStreamingChunk'].bind(llm);
       const { usage } = process({ usageMetadata: { promptTokenCount: 10, candidatesTokenCount: 5, thoughtsTokenCount: 7 } });
-      expect(usage).toMatchObject({ promptTokens: 10, completionTokens: 12 });
+      expect(usage).toMatchObject({ promptTokens: 10, completionTokens: 12, thinkingTokens: 7 });
+
+      const { usage: absentUsage } = process({ usageMetadata: { promptTokenCount: 10, candidatesTokenCount: 5 } });
+      expect(absentUsage).toMatchObject({ promptTokens: 10, completionTokens: 5 });
+      expect(absentUsage?.thinkingTokens).toBeUndefined();
     });
 
     it('fails with retriable diagnostics when non-streaming response contains only thought parts (zero visible text, zero tool calls)', async () => {

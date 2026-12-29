@@ -34,7 +34,8 @@ import type { SearchResultItem } from '@memberjunction/search-engine';
 import { IndexByUUID, MJGlobal, NormalizeUUID, UUIDMap, UUIDSet, UUIDsEqual, uuidv4 } from '@memberjunction/global';
 import { AgentContextInjector } from '../agent-context-injector';
 import { AgentPreExecutionRAG, type AgentPreExecutionRAGResult } from '../agent-pre-execution-rag';
-import { SafeResolveEffectiveAgentProperties } from '../helpers/AgentHelperResolver';
+import { GetProviderScopedAIEngine, IsEngineBoundToProvider, ResolveProviderScopedEffectiveAgentProperties } from '../learning/CanonProviderCatalogCache';
+import { ResolveProviderScopedEffectiveAgentPrompts } from '../learning/CanonProviderAgentCascade';
 import { PromptComponentResolver } from '../prompt-component-resolver';
 import {
     AssembleCanonContextPrompt, CollectAncestorAgentIds, DetectRuntimeInstanceConstraintConflicts,
@@ -223,8 +224,8 @@ export class CanonContextResolver {
         ]);
         for (const cap of conceptPhase.CapsHit) capsHit.add(cap);
 
-        const scopedPromptParts = this.resolveScopedPromptParts(params);
-        const instanceCtx = ResolveOwnerIsolatedInstanceContext(params);
+        const scopedPromptParts = this.resolveScopedPromptParts(params, provider);
+        const instanceCtx = ResolveOwnerIsolatedInstanceContext({ ...params, Provider: provider });
         const merged = await this.mergeRagAndCanonConcepts({
             conceptPhase, ragResult, usableGraphsById, includeProposed, effectiveAsOf,
             contextUser: params.ContextUser, audienceReaders, provider,
@@ -248,7 +249,7 @@ export class CanonContextResolver {
                           AdditionalInstructions: instanceCtx.AdditionalInstructions, PersonaText: instanceCtx.PersonaText,
                       },
                       Concepts: merged.AllVisibleConcepts, Notes: memoryPhase.notes,
-                      AncestorAgentIds: CollectAncestorAgentIds(instanceCtx.AgentID, instanceCtx.BaseAgentID),
+                      AncestorAgentIds: CollectAncestorAgentIds(instanceCtx.AgentID, instanceCtx.BaseAgentID, provider, params.ContextUser),
                   })
                 : { Conflicts: [] as AgentConstraintConflict[], Notices: [] as string[] };
         const conflictNotices = Array.from(
@@ -594,7 +595,7 @@ export class CanonContextResolver {
         }
 
         const { Entries: dedupedEntries, DuplicatesCollapsed: duplicateConceptsCollapsed } =
-            this.deduplicateConceptEntries(rawConceptEntries, usableGraphIds);
+            this.deduplicateConceptEntries(rawConceptEntries, usableGraphIds, provider);
         const hydratedConcepts = await this.hydrateVisibleConceptItems({
             entries: dedupedEntries, usableGraphsById, includeProposed, effectiveAsOf,
             contextUser: params.ContextUser, audienceReaders, provider, withheldSink: withheld,
@@ -618,8 +619,9 @@ export class CanonContextResolver {
         const { params, config, provider, usableGraphs, usableGraphIds, usableGraphsById, effectiveAsOf, audienceReaders, includeProposed } = input;
         const localCapsHit = new Set<string>();
         const terms = this.resolveTargetTerms(params, config.MaxTerms, localCapsHit);
+        const usableGraphIdList = usableGraphs.map((g) => g.ID);
         await GraphEngine.Instance.EnsureGraphsConceptsLoaded(
-            usableGraphs.map((g) => g.ID),
+            usableGraphIdList,
             params.ContextUser,
             provider,
         );
@@ -629,7 +631,6 @@ export class CanonContextResolver {
             Terms: terms,
             Question: params.Question,
             HasExplicitTerms: Boolean(params.Terms && params.Terms.length > 0),
-            UsableGraphNames: usableGraphs.map((g) => g.Name),
             UsableGraphIds: usableGraphIds,
             UsableGraphsById: usableGraphsById,
             IncludeProposed: includeProposed,
@@ -641,7 +642,7 @@ export class CanonContextResolver {
 
         // Finding 546: for metadata-projected graphs (EntityMetadataEdgeProvider), match visible MJ: Entities
         // named in Question (caller + audience) with ZERO oracle seeds. Concepts remain 100% pure semantic (D63/D64).
-        if (params.Question?.trim() && this.hasActiveEntityMetadataProvider(usableGraphIds)) {
+        if (params.Question?.trim() && this.hasActiveEntityMetadataProvider(usableGraphIds, provider)) {
             const principals = [params.ContextUser, ...(audienceReaders ?? [])];
             const entityMatch = MatchVisibleEntitySeedsFromQuestion(
                 params.Question, provider, principals, config.MaxEntityMatchQuestionLength,
@@ -659,11 +660,16 @@ export class CanonContextResolver {
     private deduplicateConceptEntries(
         rawEntries: readonly ConceptEntryCandidate[],
         usableGraphIds: UUIDSet,
+        provider?: IMetadataProvider,
     ): { readonly Entries: ConceptEntryCandidate[]; readonly DuplicatesCollapsed: number } {
         let duplicatesCollapsed = 0;
+        const conceptById =
+            typeof GraphEngine.Instance.GetConceptsByIDForProvider === 'function'
+                ? GraphEngine.Instance.GetConceptsByIDForProvider(provider)
+                : GraphEngine.Instance.ConceptsByID;
         const bestByConceptId = new UUIDMap<ConceptEntryCandidate>();
         for (const entry of rawEntries) {
-            const conceptRow = GraphEngine.Instance.ConceptsByID.Get(entry.ConceptID);
+            const conceptRow = conceptById.Get(entry.ConceptID);
             if (conceptRow && !usableGraphIds.Has(conceptRow.GraphID)) continue;
             const prev = bestByConceptId.Get(entry.ConceptID);
             if (prev) {
@@ -721,8 +727,11 @@ export class CanonContextResolver {
         const canReadSynonyms = IsFieldReadableByAll(conceptEntity, 'Synonyms', principals);
         const canReadAuthority = IsFieldReadableByAll(conceptEntity, 'AuthorityTier', principals);
 
-        const conceptById = GraphEngine.Instance.ConceptsByID;
-        const authorityRankById = BuildAuthorityRankMap();
+        const conceptById =
+            typeof GraphEngine.Instance.GetConceptsByIDForProvider === 'function'
+                ? GraphEngine.Instance.GetConceptsByIDForProvider(input.provider)
+                : GraphEngine.Instance.ConceptsByID;
+        const authorityRankById = BuildAuthorityRankMap(input.provider);
         const withheldIds = new UUIDSet(input.withheldSink.map((w) => w.ConceptID));
         const items: CanonResolvedConceptItem[] = [];
 
@@ -812,7 +821,7 @@ export class CanonContextResolver {
         if (!params.Agent || params.IncludeNotesAndExamples === false) {
             return { notes: [], examples: [] };
         }
-        const effectiveMem = SafeResolveEffectiveAgentProperties(params.Agent);
+        const effectiveMem = ResolveProviderScopedEffectiveAgentProperties(params.Agent, params.Provider, params.ContextUser);
         const injectNotes = effectiveMem?.InjectNotes ?? params.Agent.InjectNotes;
         const injectExamples = effectiveMem?.InjectExamples ?? params.Agent.InjectExamples;
         if (!injectNotes && !injectExamples) {
@@ -842,6 +851,7 @@ export class CanonContextResolver {
                       primaryScopeEntityId: params.PrimaryScopeEntityID, primaryScopeRecordId: params.PrimaryScopeRecordID,
                       secondaryScopes: params.SecondaryScopes, secondaryScopeConfig: params.SecondaryScopeConfig,
                       SharedOnly: sharedOnly, conversationId: params.ConversationID, observability: params.MemoryObservability,
+                      provider: params.Provider,
                   })
                 : Promise.resolve<MJAIAgentNoteEntity[]>([]),
             injectExamples
@@ -853,6 +863,7 @@ export class CanonContextResolver {
                       primaryScopeEntityId: params.PrimaryScopeEntityID, primaryScopeRecordId: params.PrimaryScopeRecordID,
                       secondaryScopes: params.SecondaryScopes, secondaryScopeConfig: params.SecondaryScopeConfig,
                       SharedOnly: sharedOnly, observability: params.MemoryObservability,
+                      provider: params.Provider,
                   })
                 : Promise.resolve<MJAIAgentExampleEntity[]>([]),
         ]);
@@ -880,7 +891,7 @@ export class CanonContextResolver {
                 agent: params.Agent, lastUserMessage: params.Question, recentMessages, payload: params.Payload,
                 primaryScopeEntityId: params.PrimaryScopeEntityID, primaryScopeRecordId: params.PrimaryScopeRecordID,
                 secondaryScopes: params.SecondaryScopes, contextUser: params.ContextUser,
-                activeSkillIDs: params.ActiveSkillIDs, audienceReaders: audienceReaders ? [...audienceReaders] : undefined,
+                activeSkillIDs: params.ActiveSkillIDs, audienceReaders: audienceReaders ? [...audienceReaders] : undefined, provider: params.Provider,
             });
         } catch (err: unknown) {
             LogWarning(`CanonContextResolver: pre-execution RAG failed non-fatally: ${err instanceof Error ? err.message : String(err)}`);
@@ -888,28 +899,29 @@ export class CanonContextResolver {
         }
     }
 
-    private resolveScopedPromptParts(params: CanonContextResolverParams): MJScopedPromptPartEntity[] {
+    private resolveScopedPromptParts(params: CanonContextResolverParams, provider?: IMetadataProvider): MJScopedPromptPartEntity[] {
         if (!params.Agent || params.IncludeScopedPromptParts === false) return [];
         try {
-            const engine = AIEngine.Instance;
-            const prompts = typeof engine.GetEffectiveAgentPrompts === 'function'
-                ? engine.GetEffectiveAgentPrompts(params.Agent.ID, 'Active')
-                : (engine.AgentPrompts ?? []).filter((ap) => UUIDsEqual(ap.AgentID, params.Agent!.ID) && ap.Status === 'Active');
+            const effectiveProvider = provider ?? params.Provider;
+            const isSecondary = Boolean(effectiveProvider && !IsEngineBoundToProvider(AIEngine.Instance, effectiveProvider));
+            const engine = GetProviderScopedAIEngine(effectiveProvider, params.ContextUser);
+            const prompts = isSecondary
+                ? ResolveProviderScopedEffectiveAgentPrompts(params.Agent.ID, engine, 'Active')
+                : typeof AIEngine.Instance.GetEffectiveAgentPrompts === 'function'
+                  ? AIEngine.Instance.GetEffectiveAgentPrompts(params.Agent.ID, 'Active')
+                  : (AIEngine.Instance.AgentPrompts ?? []).filter((ap) => UUIDsEqual(ap.AgentID, params.Agent!.ID) && ap.Status === 'Active');
             if (prompts.length === 0) return [];
             const resolver = MJGlobal.Instance.ClassFactory.CreateInstance<PromptComponentResolver>(PromptComponentResolver) ?? new PromptComponentResolver();
-            return resolver.Resolve(prompts[0].PromptID, {
-                primaryScopeEntityId: params.PrimaryScopeEntityID,
-                primaryScopeRecordId: params.PrimaryScopeRecordID,
-                secondaryScopes: params.SecondaryScopes,
-            });
+            const scope = { primaryScopeEntityId: params.PrimaryScopeEntityID, primaryScopeRecordId: params.PrimaryScopeRecordID, secondaryScopes: params.SecondaryScopes };
+            return resolver.Resolve(prompts[0].PromptID, scope, isSecondary ? (engine.ScopedPromptParts ?? []) : undefined);
         } catch (err: unknown) {
             LogWarning(`CanonContextResolver: scoped prompt parts resolution failed: ${err instanceof Error ? err.message : String(err)}`);
             return [];
         }
     }
 
-    private hasActiveEntityMetadataProvider(usableGraphIds: UUIDSet): boolean {
-        return (GraphEngine.Instance.EdgeProviders ?? []).some(
+    private hasActiveEntityMetadataProvider(usableGraphIds: UUIDSet, provider?: IMetadataProvider): boolean {
+        return (GraphEngine.Instance.GetGraphMetadataForProvider(provider).EdgeProviders ?? []).some(
             (ep) => ep.IsActive && usableGraphIds.Has(ep.GraphID) && (ep.DriverClass ?? '').trim().toLowerCase() === ENTITY_METADATA_PROVIDER_CLASS_LOWER,
         );
     }

@@ -20,7 +20,8 @@ import {
   MjSlidePanelComponent,
   MJEmptyStateComponent,
   MJAlertComponent,
-  MJAccordionModule
+  MJAccordionModule,
+  MJSplitPaneComponent
 } from '@memberjunction/ng-ui-components';
 import {
   MJBadgeComponent,
@@ -35,6 +36,7 @@ import {
 } from '@memberjunction/ui-primitives-core/angular';
 import { ContainerDirectivesModule } from '@memberjunction/ng-container-directives';
 import { TestingModule } from '@memberjunction/ng-testing';
+import { RubricsModule } from '@memberjunction/ng-rubrics';
 import { SharedGenericModule } from '@memberjunction/ng-shared-generic';
 import { SharedDashboardWidgetsModule } from './shared/shared-dashboard-widgets.module';
 import { SharedPipesModule } from './shared/shared-pipes.module';
@@ -45,6 +47,9 @@ import { TestingDashboardTabComponent } from './Testing/components/testing-dashb
 import { TestingRunsComponent } from './Testing/components/testing-runs.component';
 import { TestingAnalyticsComponent } from './Testing/components/testing-analytics.component';
 import { TestingReviewComponent } from './Testing/components/testing-review.component';
+import { TestingBenchmarksComponent } from './Testing/components/testing-benchmarks.component';
+import { TestingBenchmarksResourceComponent } from './Testing/components/testing-benchmarks-resource.component';
+import { TestingCanariesResourceComponent } from './Testing/components/testing-canaries-resource.component';
 import { TestingDashboardTabResourceComponent } from './Testing/components/testing-dashboard-tab-resource.component';
 import { TestingRunsResourceComponent } from './Testing/components/testing-runs-resource.component';
 import { TestingAnalyticsResourceComponent } from './Testing/components/testing-analytics-resource.component';
@@ -67,6 +72,9 @@ import { TestingInstrumentationService } from './Testing/services/testing-instru
     TestingRunsComponent,
     TestingAnalyticsComponent,
     TestingReviewComponent,
+    TestingBenchmarksComponent,
+    TestingBenchmarksResourceComponent,
+    TestingCanariesResourceComponent,
     TestingDashboardTabResourceComponent,
     TestingRunsResourceComponent,
     TestingAnalyticsResourceComponent,
@@ -99,10 +107,12 @@ import { TestingInstrumentationService } from './Testing/services/testing-instru
     MJLeftNavContentComponent,
     ContainerDirectivesModule,
     TestingModule,
+    RubricsModule,
     MjSlidePanelComponent,
     MJEmptyStateComponent,
     MJAlertComponent,
     MJAccordionModule,
+    MJSplitPaneComponent,
     MJSurfaceComponent,
     MJCardComponent,
     MJStatTileComponent,

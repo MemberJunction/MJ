@@ -2,15 +2,23 @@ import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { Component, ErrorHandler, OnDestroy, OnInit, type Type } from '@angular/core';
 import { TestBed } from '@angular/core/testing';
 import { BehaviorSubject, EMPTY, Subject } from 'rxjs';
-import type { DisplayCaptureOptions, VideoSourceState } from '@memberjunction/ai-realtime-client';
+import type { DisplayCaptureOptions, RealtimeClientToolCall, VideoSourceState } from '@memberjunction/ai-realtime-client';
+import { BaseRealtimeClient } from '@memberjunction/ai-realtime-client';
 import type { RealtimeToolDefinition } from '@memberjunction/ai';
+import type { RealtimeChannelDescriptor, RealtimeSessionClientPolicy } from '@memberjunction/ai-core-plus';
+import { AIEngineBase } from '@memberjunction/ai-engine-base';
+import type { IMetadataProvider } from '@memberjunction/core';
+import { RegisterClass } from '@memberjunction/global';
 import {
   BaseRealtimeChannelClient,
+  BuildToolBackedVerbs,
   REALTIME_CAPTURES_OFF,
   REALTIME_CAPTURE_OFFERS_NONE,
   REALTIME_MICROPHONE_NONE,
   ReadChannelSurfacePlacement,
+  RealtimeSessionRuntime,
   type ChannelSurfacePlacement,
+  type IRealtimeMediaHost,
   type SharedSurfaceControlState,
   type RealtimeAvatarNotice,
   type RealtimeCaption,
@@ -24,13 +32,24 @@ import {
   type RealtimeDelegationProgress,
   type RealtimeMicrophoneState,
   type ParsedDelegationArtifact,
+  type StartRealtimeClientSessionResult,
 } from '@memberjunction/realtime-runtime';
 import { renderComponentFixture, query, queryAll, click, overlayQueryAll, clearOverlayContainers, ExpectNoAxeViolations, capture } from '@memberjunction/ng-test-utils';
 import { By } from '@angular/platform-browser';
 import { UserInfoEngine } from '@memberjunction/core-entities';
 import type { MediaDevice, MediaPlacement, MediaVideoSource } from '@memberjunction/ai-realtime-client/media';
 import { SharePanelRegistry } from '@memberjunction/ng-realtime-media';
-import { WhiteboardState } from '@memberjunction/ng-whiteboard';
+import {
+  WHITEBOARD_TOOL_NAMES,
+  WHITEBOARD_TOOL_PREFIX,
+  WhiteboardState,
+} from '@memberjunction/ng-whiteboard';
+import { WHITEBOARD_CHANNEL_TOOL_DEFINITIONS } from './whiteboard/whiteboard-channel';
+import {
+  REMOTE_BROWSER_TOOL_DEFINITIONS,
+  REMOTE_BROWSER_TOOL_NAMES,
+  REMOTE_BROWSER_TOOL_PREFIX,
+} from './remote-browser/remote-browser-tools';
 import { RealtimeSessionOverlayComponent } from './realtime-session-overlay.component';
 import { RealtimeComposerComponent } from './realtime-composer.component';
 import { RealtimeAgentBannerComponent } from './realtime-agent-banner.component';
@@ -452,9 +471,9 @@ describe('RealtimeSessionOverlayComponent: the stage (DOM)', () => {
     const activeTab = (f: Awaited<ReturnType<typeof renderWithBoard>>['f']): string | null | undefined =>
       query(f, '.s-tab--active')?.getAttribute('title');
 
-    /** The composer's Details control, which peeks at the panel and hides it. */
-    const details = (f: Awaited<ReturnType<typeof renderWithBoard>>['f'], title: 'Peek at the session panels' | 'Hide the session panels') =>
-      click(f, `mj-realtime-composer button[title="${title}"]`);
+    /** The header's Details control, which shows the panel and hides it. */
+    const details = (f: Awaited<ReturnType<typeof renderWithBoard>>['f'], title: 'Show the session panels' | 'Hide the session panels') =>
+      click(f, `mj-realtime-agent-banner button[title="${title}"]`);
 
     it('comes back expanded at its width, with its tabs and the board, after the Details control hides and shows it', async () => {
       const { f } = await renderWithBoard();
@@ -466,7 +485,7 @@ describe('RealtimeSessionOverlayComponent: the stage (DOM)', () => {
       details(f, 'Hide the session panels');
       await settle();
       expect(panel(f)).toBeNull();
-      details(f, 'Peek at the session panels');
+      details(f, 'Show the session panels');
       await settle();
       expect(panel(f)).toEqual(expanded);
       expect(isShown(f)).toBe(true);
@@ -527,7 +546,7 @@ describe('RealtimeSessionOverlayComponent: the stage (DOM)', () => {
       await settle();
       await resizeCall(f, 1000);
       expect(panel(f)).toBeNull();
-      details(f, 'Peek at the session panels');
+      details(f, 'Show the session panels');
       await settle();
       expect(panel(f)).toEqual(expanded);
       expect(isShown(f)).toBe(true);
@@ -565,7 +584,7 @@ describe('RealtimeSessionOverlayComponent: the stage (DOM)', () => {
       f.componentRef.setInput('ReviewData', null);
       await settle();
       expect(panel(f)).toBeNull();
-      details(f, 'Peek at the session panels');
+      details(f, 'Show the session panels');
       await settle();
       expect(panel(f)).toEqual(normal);
     });
@@ -584,7 +603,7 @@ describe('RealtimeSessionOverlayComponent: the stage (DOM)', () => {
       await settle();
       channels$.next([]);
       await settle();
-      details(f, 'Peek at the session panels');
+      details(f, 'Show the session panels');
       await settle();
       expect(activeTab(f)).toBe('Activity');
       expect(panel(f)).toEqual({ width: '308px', shows: 'tabs', resizable: true });
@@ -620,7 +639,7 @@ describe('RealtimeSessionOverlayComponent: the stage (DOM)', () => {
       f.componentRef.setInput('ReviewData', null);
       await settle();
       expect(panel(f)).toBeNull();
-      details(f, 'Peek at the session panels');
+      details(f, 'Show the session panels');
       await settle();
       expect(activeTab(f)).toBeUndefined();
       expect(panel(f)).toEqual({ width: '308px', shows: 'tabs', resizable: true });
@@ -810,6 +829,48 @@ describe('RealtimeSessionOverlayComponent: the stage (DOM)', () => {
       expect(queryAll(f, '.floating-dock button')).toHaveLength(4);
       click(f, '.floating-dock button:nth-child(2)');
       expect(calls).toEqual(['StartScreenShare:any']);
+    });
+
+    it('expands a compact floating call while a ScreenShare prompt is asked and restores compact when declined', async () => {
+      const { f, channel, offers$ } = await renderWithCapture(new RealtimeScreenShareChannel(), REALTIME_CAPTURES_OFF);
+      f.componentRef.setInput('FloatingCall', true);
+      offers$.next({ Camera: true, Screen: true });
+      await settle();
+      await pick(f, '.floating-call-header', 'Compact view');
+      expect(query(f, '.compact-call')).not.toBeNull();
+      expect(f.componentInstance.HasPendingCapturePrompt).toBe(false);
+
+      channel.Model.Ask('Need to inspect the error message.');
+      await settle();
+      expect(f.componentInstance.HasPendingCapturePrompt).toBe(true);
+      expect(query(f, '.compact-call')).toBeNull();
+      expect(query(f, '[data-surface="ScreenShare"]')?.textContent).toContain('Share your screen');
+      expect(query(f, '[data-surface="ScreenShare"]')?.textContent).toContain('Need to inspect the error message.');
+
+      channel.Model.Decline();
+      await settle();
+      expect(f.componentInstance.HasPendingCapturePrompt).toBe(false);
+      expect(query(f, '.compact-call')).not.toBeNull();
+    });
+
+    it('expands a compact floating call while a Camera prompt is asked and restores compact when dismissed', async () => {
+      const { f, channel, offers$ } = await renderWithCapture(new RealtimeCameraChannel(), REALTIME_CAPTURES_OFF);
+      f.componentRef.setInput('FloatingCall', true);
+      offers$.next({ Camera: true, Screen: true });
+      await settle();
+      await pick(f, '.floating-call-header', 'Compact view');
+      expect(query(f, '.compact-call')).not.toBeNull();
+
+      channel.Model.Ask('Show me the device label.');
+      await settle();
+      expect(f.componentInstance.HasPendingCapturePrompt).toBe(true);
+      expect(query(f, '.compact-call')).toBeNull();
+      expect(query(f, '[data-surface="Camera"]')?.textContent).toContain('Turn on camera');
+
+      channel.Model.Decline();
+      await settle();
+      expect(f.componentInstance.HasPendingCapturePrompt).toBe(false);
+      expect(query(f, '.compact-call')).not.toBeNull();
     });
 
     it('consolidates floating call identity, permission, preview and stop without minimizing the shared session', async () => {
@@ -1011,7 +1072,7 @@ describe('RealtimeSessionOverlayComponent: the stage (DOM)', () => {
       expect(place(cameraBox(f))).toEqual([624, 424, 320, 200]);
       expect(covers(cameraBox(f), WIDE_BESIDE_PANEL.Controls)).toBe(false);
 
-      click(f, 'mj-realtime-composer button[title="Hide the session panels"]');
+      click(f, 'mj-realtime-agent-banner button[title="Hide the session panels"]');
       await settle();
       await controlsResized(f);
       expect(query(f, '.call-panel')).toBeNull();
@@ -1067,18 +1128,18 @@ describe('RealtimeSessionOverlayComponent: the stage (DOM)', () => {
       expect(calls).toEqual(['StartCamera', 'StopCamera']);
     });
 
-    it('asks the session to share, with the kind picked in the menu first, and to stop', async () => {
+    it('asks the session to share from the More menu, and to stop from the bar while sharing', async () => {
       const { f, offers$, captures$, calls } = await renderWithBoard();
       offers$.next({ Camera: false, Screen: true });
       await settle();
-      composerButton(f, 'Share screen')?.click();
-      (query(f, 'mj-realtime-composer mj-media-controls button[title="Choose what to share"]') as HTMLButtonElement).click();
+      expect(composerButton(f, 'Share screen')).toBeNull();
+      (query(f, 'mj-realtime-composer button[title="More controls"]') as HTMLButtonElement).click();
       await settle();
-      (overlayQueryAll('mj-menu-item') as HTMLElement[]).find((item) => item.textContent?.trim() === 'Browser tab')?.click();
+      (overlayQueryAll('mj-menu-item') as HTMLElement[]).find((item) => item.textContent?.trim() === 'Share your screen')?.click();
       captures$.next({ ...REALTIME_CAPTURES_OFF, Screen: { Status: 'on' } });
       await settle();
       composerButton(f, 'Stop sharing')?.click();
-      expect(calls).toEqual(['StartScreenShare:any', 'StartScreenShare:tab', 'StopScreenShare']);
+      expect(calls).toEqual(['StartScreenShare:any', 'StopScreenShare']);
     });
   });
 
@@ -1357,17 +1418,17 @@ describe('RealtimeSessionOverlayComponent: the stage (DOM)', () => {
     const menuItem = (menu: string, label: string): HTMLElement | undefined =>
       (overlayQueryAll(`${menu} mj-menu-item`) as HTMLElement[]).find((item) => item.textContent?.trim() === label);
 
-    /** Opens the composer's Share menu, offering a share as the call does. */
+    /** Opens the composer's More menu, which holds the share choices, offering a share as the call does. */
     const openShareMenu = async (f: Awaited<ReturnType<typeof renderWithBoard>>['f'], offers$: Awaited<ReturnType<typeof renderWithBoard>>['offers$']) => {
       offers$.next({ Camera: false, Screen: true });
       await settle();
-      (query(f, 'mj-realtime-composer mj-media-controls button[title="Choose what to share"]') as HTMLButtonElement).click();
+      (query(f, 'mj-realtime-composer button[title="More controls"]') as HTMLButtonElement).click();
       await settle();
     };
 
-    /** Opens "This panel" in the open Share menu and picks a panel. */
+    /** Opens "Share a panel" in the open More menu and picks a panel. */
     const pickPanel = async (label: string): Promise<void> => {
-      menuItem('mj-menu', 'This panel')?.click();
+      menuItem('mj-menu', 'Share a panel')?.click();
       await settle();
       menuItem('mj-menu[aria-label="This panel"]', label)?.click();
       await settle();
@@ -1382,7 +1443,7 @@ describe('RealtimeSessionOverlayComponent: the stage (DOM)', () => {
       registry.Register(document.body, 'Main content');
       await openShareMenu(f, offers$);
 
-      menuItem('mj-menu', 'This panel')?.click();
+      menuItem('mj-menu', 'Share a panel')?.click();
       await settle();
       expect(menuLabels('mj-menu[aria-label="This panel"]')).toEqual(['Sample dashboard', 'Whiteboard']);
       menuItem('mj-menu[aria-label="This panel"]', 'Whiteboard')?.click();
@@ -1436,13 +1497,13 @@ describe('RealtimeSessionOverlayComponent: the stage (DOM)', () => {
       stubPanelShareSupport();
       const { f, offers$ } = await renderWithBoard();
       await openShareMenu(f, offers$);
-      expect(menuLabels('mj-menu')).toEqual(['Entire screen', 'Window', 'Browser tab']);
+      expect(menuLabels('mj-menu')).toEqual(['Share your screen', 'Type a message']);
     });
 
     it('offers no This panel where the browser cannot share a single panel', async () => {
       const { f, offers$ } = await renderWithBoard(undefined, new ShareableWhiteboardChannel());
       await openShareMenu(f, offers$);
-      expect(menuLabels('mj-menu')).toEqual(['Entire screen', 'Window', 'Browser tab']);
+      expect(menuLabels('mj-menu')).toEqual(['Share your screen', 'Type a message']);
     });
   });
 
@@ -2046,7 +2107,8 @@ describe('RealtimeSessionOverlayComponent: the stage (DOM)', () => {
       return { f, ...session };
     };
     type Fixture = Awaited<ReturnType<typeof renderCall>>['f'];
-    const TYPE_BUTTON = '[aria-label="Open the typed-input composer"]';
+    // Type a message lives in the composer's More menu; with no share offered (as here) More exists only while typing is allowed.
+    const TYPE_BUTTON = 'mj-realtime-composer button[title="More controls"]';
     const keydown = (f: Fixture, key: string): void => {
       f.componentInstance.OnDocumentKeydown(new KeyboardEvent('keydown', { key, bubbles: true }));
       f.detectChanges();
@@ -2084,16 +2146,23 @@ describe('RealtimeSessionOverlayComponent: the stage (DOM)', () => {
       expect(f.componentInstance.ComposerOpen).toBe(false);
     });
 
-    it('ShowSurfacePanel=false removes the Details control from the call strip (#6120)', async () => {
+    it('ShowSurfacePanel=false removes the Details control from the header (#6120)', async () => {
       const { f } = await renderCall('console', { ShowSurfacePanel: false });
-      expect(query(f, 'mj-realtime-composer')).not.toBeNull();
-      expect(queryAll(f, '[title="Peek at the session panels"]')).toHaveLength(0);
+      expect(query(f, 'mj-realtime-agent-banner')).not.toBeNull();
+      expect(queryAll(f, '[title="Show the session panels"]')).toHaveLength(0);
+      expect(queryAll(f, 'mj-realtime-composer [title="Show the session panels"], mj-realtime-composer [title="Peek at the session panels"]')).toHaveLength(0);
     });
 
-    it('the lean dock drops its "more" menu when typing, the surface panel, camera and share are all off (#6120)', async () => {
+    it('Details sits in the header, beside the gear, and not in the call bar', async () => {
+      const { f } = await renderCall('console');
+      expect(queryAll(f, 'mj-realtime-agent-banner [title="Show the session panels"]')).toHaveLength(1);
+      expect(queryAll(f, 'mj-realtime-composer [title="Show the session panels"], mj-realtime-composer [title="Peek at the session panels"]')).toHaveLength(0);
+    });
+
+    it('the bar drops its More menu when typing is off and there is nothing to share (#6120)', async () => {
       const { f } = await renderCall('orb', { AllowTyping: false, ShowSurfacePanel: false });
       expect(query(f, 'mj-realtime-composer')).not.toBeNull();
-      expect(query(f, '.lean-more')).toBeNull();
+      expect(query(f, 'mj-realtime-composer button[title="More controls"]')).toBeNull();
     });
 
     it('an open dock closes when the host turns typing off, and the draft survives', async () => {
@@ -2599,6 +2668,225 @@ describe('RealtimeSessionOverlayComponent: the stage (DOM)', () => {
       expect(f.componentInstance.DetailsPeek).toBe(false);
       expect(query(f, '.call-panel')).toBeNull();
     });
+
+    it('keeps the surface panel closed on read-only and exposure-refused channel tools, then reveals it on the first mutating tool (#6391)', async () => {
+      const appliedTools: string[] = [];
+
+      @RegisterClass(BaseRealtimeChannelClient, 'DomTestReadOnlyBrowser')
+      class DomTestBrowserChannel extends BaseRealtimeChannelClient<TestBoardComponent> {
+        public get ChannelName(): string { return 'Remote Browser'; }
+        public override get ToolNamePrefix(): string { return REMOTE_BROWSER_TOOL_PREFIX; }
+        public override get TabTitle(): string { return 'Browser'; }
+        public override get TabIcon(): string { return 'fa-solid fa-globe'; }
+        public override GetToolDefinitions(): RealtimeToolDefinition[] { return REMOTE_BROWSER_TOOL_DEFINITIONS; }
+        public override GetSurfaceComponent(): Type<TestBoardComponent> { return TestBoardComponent; }
+        public override GetDescriptor(): RealtimeChannelDescriptor {
+          return {
+            Key: this.ChannelName,
+            Version: '2.0.0',
+            DisplayName: this.TabTitle,
+            Instructions: 'Browser.',
+            Nouns: [],
+            Verbs: BuildToolBackedVerbs(this.GetToolDefinitions(), this.ToolNamePrefix, 'agent', {
+              [REMOTE_BROWSER_TOOL_NAMES.Inspect]: 'state',
+              [REMOTE_BROWSER_TOOL_NAMES.GetPageText]: 'state',
+              [REMOTE_BROWSER_TOOL_NAMES.DescribePage]: 'pixels',
+              [REMOTE_BROWSER_TOOL_NAMES.LocateElement]: 'pixels',
+              [REMOTE_BROWSER_TOOL_NAMES.AchieveGoal]: 'state',
+            }),
+            DisplayPolicy: 'open-on-start',
+            DefaultAvailability: 'all-sessions',
+            MaxExposure: 'pixels',
+          };
+        }
+        public override ApplyAgentTool(toolName: string): string {
+          appliedTools.push(toolName);
+          return JSON.stringify({ success: true, tool: toolName });
+        }
+      }
+
+      @RegisterClass(BaseRealtimeChannelClient, 'DomTestReadOnlyWhiteboard')
+      class DomTestWhiteboardChannel extends BaseRealtimeChannelClient<TestBoardComponent> {
+        public get ChannelName(): string { return 'Whiteboard'; }
+        public override get ToolNamePrefix(): string { return WHITEBOARD_TOOL_PREFIX; }
+        public override get TabTitle(): string { return 'Whiteboard'; }
+        public override get TabIcon(): string { return 'fa-solid fa-chalkboard'; }
+        public override GetToolDefinitions(): RealtimeToolDefinition[] { return WHITEBOARD_CHANNEL_TOOL_DEFINITIONS; }
+        public override GetSurfaceComponent(): Type<TestBoardComponent> { return TestBoardComponent; }
+        public override GetDescriptor(): RealtimeChannelDescriptor {
+          return {
+            Key: this.ChannelName,
+            Version: '2.0.0',
+            DisplayName: this.TabTitle,
+            Instructions: 'Whiteboard.',
+            Nouns: [],
+            Verbs: BuildToolBackedVerbs(this.GetToolDefinitions(), this.ToolNamePrefix, 'agent', {
+              [WHITEBOARD_TOOL_NAMES.InspectWidget]: 'state',
+              [WHITEBOARD_TOOL_NAMES.OperateWidget]: 'state',
+              [WHITEBOARD_TOOL_NAMES.CallWidget]: 'state',
+            }),
+            DisplayPolicy: 'open-on-start',
+            DefaultAvailability: 'all-sessions',
+            MaxExposure: 'pixels',
+          };
+        }
+        public override ApplyAgentTool(toolName: string): string {
+          appliedTools.push(toolName);
+          return JSON.stringify({ success: true, tool: toolName });
+        }
+      }
+
+      let liveClient: DomTestRealtimeClient | null = null;
+      const toolResults: Array<{ CallID: string; Output: string }> = [];
+
+      @RegisterClass(BaseRealtimeClient, 'dom-test-reads-only-client')
+      class DomTestRealtimeClient extends BaseRealtimeClient {
+        public async Connect(): Promise<void> {
+          liveClient = this;
+          this.emitStateChange('listening');
+        }
+        public Fire(call: RealtimeClientToolCall): void {
+          this.emitToolCall(call);
+        }
+        public SendText(): void {}
+        public CancelActiveResponse(): void {}
+        public SendContextNote(): void {}
+        public RequestSpokenUpdate(): void {}
+        public SendToolResult(callID: string, outputJson: string): void {
+          toolResults.push({ CallID: callID, Output: outputJson });
+        }
+        public SetMuted(): void {}
+        public async Disconnect(): Promise<void> {}
+        public get IsBusy(): boolean { return false; }
+        public get IsAudioPlaying(): boolean { return false; }
+      }
+
+      // Reference local registered classes so TypeScript treats them as used.
+      expect(DomTestBrowserChannel).toBeDefined();
+      expect(DomTestWhiteboardChannel).toBeDefined();
+      expect(DomTestRealtimeClient).toBeDefined();
+
+      const policy: RealtimeSessionClientPolicy = {
+        Version: 1,
+        Channels: [
+          { Key: 'Remote Browser', DisplayPolicy: 'open-on-start', MaxExposure: 'pixels', Exposure: 'pixels', Source: 'default' },
+          { Key: 'Whiteboard', DisplayPolicy: 'open-on-start', MaxExposure: 'pixels', Exposure: 'pixels', Source: 'default' },
+        ],
+      };
+      vi.spyOn(AIEngineBase, 'GetProviderInstance').mockReturnValue({
+        Config: async () => undefined,
+        AgentChannels: [
+          { ID: 'ch-browser', Name: 'Remote Browser', ClientPluginClass: 'DomTestReadOnlyBrowser', IsActive: true },
+          { ID: 'ch-board', Name: 'Whiteboard', ClientPluginClass: 'DomTestReadOnlyWhiteboard', IsActive: true },
+        ],
+      } as unknown as AIEngineBase);
+
+      const host: IRealtimeMediaHost = {
+        AcquireMicrophone: async () => ({ getTracks: () => [], getAudioTracks: () => [] }) as unknown as MediaStream,
+      };
+      const runtime = new RealtimeSessionRuntime(host);
+      runtime.Provider = {
+        Entities: [{ Name: 'MJ: AI Agent Channels' }],
+        ExecuteGQL: async (queryText: string) => {
+          if (queryText.includes('mutation StartRealtimeClientSession')) {
+            const result: StartRealtimeClientSessionResult = {
+              AgentSessionId: 'dom-sess-6391',
+              ConversationId: 'dom-conv-6391',
+              Provider: 'dom-test-reads-only-client',
+              Model: 'm',
+              EphemeralToken: 't',
+              ExpiresAt: '2030-01-01T00:00:00Z',
+              SessionConfigJson: '{}',
+              ModelName: 'Fake',
+              NarrationInstructionsTemplate: null,
+              PriorChannelStatesJson: null,
+              ClientPolicyJson: JSON.stringify(policy),
+            };
+            return { StartRealtimeClientSession: result };
+          }
+          return {};
+        },
+        PushStatusUpdates: () => ({ subscribe: () => ({ unsubscribe: () => undefined }) }),
+      } as unknown as IMetadataProvider;
+
+      const session = fakeSession();
+      const bridgedService: Partial<RealtimeSessionService> = {
+        ...session.service,
+        Active$: runtime.Active$,
+        ActiveChannels$: runtime.ActiveChannels$,
+        get ActiveChannels(): readonly BaseRealtimeChannelClient[] { return runtime.ActiveChannels; },
+        ChannelActivity$: runtime.ChannelActivity$,
+        get IsActive(): boolean { return runtime.IsActive; },
+        HasChannelBeenUsed: (channelName: string): boolean => runtime.HasChannelBeenUsed(channelName),
+      };
+
+      const f = renderComponentFixture(RealtimeSessionOverlayComponent, {
+        providers: [
+          { provide: RealtimeSessionService, useValue: bridgedService },
+          { provide: ErrorHandler, useValue: { handleError: (error: Error) => reported.push(error) } },
+        ],
+        inputs: { Chrome: 'console' },
+        autoDetect: true,
+      });
+
+      await runtime.StartRealtimeSession('agent-1', null, null, 'Sage', null, null, null, null, false, null, null, null);
+      await settle();
+      expect(query(f, '.call-panel')).toBeNull();
+
+      const invokeTool = async (toolName: string): Promise<{ success: boolean; errorCode?: string }> => {
+        const before = toolResults.length;
+        liveClient!.Fire({ CallID: `call-${before}-${toolName}`, ToolName: toolName, ArgumentsJson: '{}' });
+        await vi.waitFor(() => expect(toolResults.length).toBeGreaterThan(before));
+        await settle();
+        return JSON.parse(toolResults[toolResults.length - 1].Output) as { success: boolean; errorCode?: string };
+      };
+
+      // 1. Read-only inspection tools execute cleanly without opening the panel or marking channels used.
+      for (const readOnlyTool of [
+        REMOTE_BROWSER_TOOL_NAMES.GetPageText,
+        REMOTE_BROWSER_TOOL_NAMES.Inspect,
+        REMOTE_BROWSER_TOOL_NAMES.DescribePage,
+        REMOTE_BROWSER_TOOL_NAMES.LocateElement,
+        WHITEBOARD_TOOL_NAMES.InspectWidget,
+      ]) {
+        expect((await invokeTool(readOnlyTool)).success).toBe(true);
+      }
+      expect(appliedTools).toEqual([
+        REMOTE_BROWSER_TOOL_NAMES.GetPageText,
+        REMOTE_BROWSER_TOOL_NAMES.Inspect,
+        REMOTE_BROWSER_TOOL_NAMES.DescribePage,
+        REMOTE_BROWSER_TOOL_NAMES.LocateElement,
+        WHITEBOARD_TOOL_NAMES.InspectWidget,
+      ]);
+      expect(f.componentInstance.DetailsPeek).toBe(false);
+      expect(query(f, '.call-panel')).toBeNull();
+      expect(runtime.HasChannelBeenUsed('Remote Browser')).toBe(false);
+      expect(runtime.HasChannelBeenUsed('Whiteboard')).toBe(false);
+
+      // 2. An exposure-refused tool does NOT open the panel or spend the reveal.
+      runtime.SetUserChannelExposure('Remote Browser', 'none');
+      expect((await invokeTool(REMOTE_BROWSER_TOOL_NAMES.AchieveGoal)).errorCode).toBe('exposure_restricted');
+      expect(f.componentInstance.DetailsPeek).toBe(false);
+      expect(query(f, '.call-panel')).toBeNull();
+      expect(runtime.HasChannelBeenUsed('Remote Browser')).toBe(false);
+
+      // 3. A subsequent mutating tool DOES emit ChannelActivity$, open the panel, and reveal the Browser tab.
+      expect((await invokeTool(REMOTE_BROWSER_TOOL_NAMES.OpenUrl)).success).toBe(true);
+      await new Promise((resolve) => setTimeout(resolve, 100));
+      await settle();
+      expect(f.componentInstance.DetailsPeek).toBe(true);
+      expect(query(f, '.call-panel')).not.toBeNull();
+      expect(activeTabTitle(f)).toContain('Browser');
+      expect(runtime.HasChannelBeenUsed('Remote Browser')).toBe(true);
+
+      // 4. And a mutating Whiteboard tool reveals and focuses the Whiteboard tab.
+      expect((await invokeTool(WHITEBOARD_TOOL_NAMES.AddNote)).success).toBe(true);
+      await settle();
+      expect(activeTabTitle(f)).toContain('Whiteboard');
+      expect(runtime.HasChannelBeenUsed('Whiteboard')).toBe(true);
+
+      await runtime.EndRealtimeSession();
+    });
   });
 
   describe('session review workspace tabs', () => {
@@ -2891,6 +3179,75 @@ describe('RealtimeSessionOverlayComponent: the stage (DOM)', () => {
           value: originalMatchMedia,
         });
       }
+    });
+  });
+
+  describe('Chrome="bar" (compact horizontal bar)', () => {
+    it('renders .call-overlay--bar with mini orb, agent name, audio meter, caption/status, mute, expand, and end controls', async () => {
+      const session = fakeSession();
+      session.active$.next(true);
+      session.state$.next('listening');
+
+      const f = renderComponentFixture(RealtimeSessionOverlayComponent, {
+        providers: [
+          { provide: RealtimeSessionService, useValue: session.service },
+          { provide: ErrorHandler, useValue: { handleError: (error: Error) => reported.push(error) } },
+        ],
+        inputs: { Chrome: 'bar', AgentName: 'Sage', ShowExpandButton: true },
+        autoDetect: true,
+      });
+      await settle();
+
+      expect(query(f, '.call-overlay--bar')).not.toBeNull();
+      expect(query(f, '.call-main')).toBeNull();
+      expect(query(f, '.call-bar__orb')).not.toBeNull();
+      expect(query(f, '.call-bar__agent')?.textContent?.trim()).toBe('Sage');
+      expect(query(f, 'mj-audio-meter.call-bar__meter')).not.toBeNull();
+      expect(query(f, '.call-bar__caption')?.textContent?.trim()).toBe('Listening');
+
+      session.captions$.next([{ Role: 'Assistant', Text: 'Click the applications switcher in the top left.' }]);
+      await settle();
+      expect(query(f, '.call-bar__caption')?.textContent?.trim()).toBe('Click the applications switcher in the top left.');
+
+      const expanded = vi.fn();
+      const ended = vi.fn();
+      f.componentInstance.ExpandRequested.subscribe(expanded);
+      f.componentInstance.Ended.subscribe(ended);
+
+      click(f, 'button[title="Open full Sage view"]');
+      expect(expanded).toHaveBeenCalledTimes(1);
+
+      click(f, 'button[title="Stop voice guide"]');
+      await settle();
+      expect(ended).toHaveBeenCalledTimes(1);
+    });
+
+    it('hides the expand button unless ShowExpandButton is true and projects [mjRealtimeBarActions]', async () => {
+      const session = fakeSession();
+      session.active$.next(true);
+
+      @Component({
+        standalone: true,
+        imports: [RealtimeSessionOverlayComponent],
+        template: `
+          <mj-realtime-session-overlay Chrome="bar" AgentName="Sage">
+            <button mjRealtimeBarActions type="button" class="projected-show-me">Show me</button>
+          </mj-realtime-session-overlay>
+        `,
+      })
+      class BarHostComponent {}
+
+      const f = renderComponentFixture(BarHostComponent, {
+        providers: [
+          { provide: RealtimeSessionService, useValue: session.service },
+          { provide: ErrorHandler, useValue: { handleError: (error: Error) => reported.push(error) } },
+        ],
+        autoDetect: true,
+      });
+      await settle();
+
+      expect(query(f, 'button[title="Open full Sage view"]')).toBeNull();
+      expect(query(f, '.projected-show-me')?.textContent?.trim()).toBe('Show me');
     });
   });
 });

@@ -18,6 +18,18 @@ type ModelRunPromptRun = NonNullable<AIModelRunResult['promptRun']>;
  */
 export abstract class BasePromptBackedReranker extends BaseReranker {
     /**
+     * Prompt-backed rerankers (`DecisionReranker`, `LLMReranker`) delegate to internal MJ prompts
+     * whose own candidates resolve vendor credentials; they require no vendor API key of their own.
+     */
+    public static readonly RequiresAPIKey: boolean = false;
+
+    /**
+     * Signals that prompt-backed rerankers roll up billed cost from their child prompt runs rather
+     * than pricing on a dedicated `MJ: AI Model Costs` row.
+     */
+    public static readonly RollsUpCostFromChildRuns: boolean = true;
+
+    /**
      * The `MJ: AI Prompt Runs` row this rerank is recorded under. When set, every prompt run the
      * reranker makes is created as its child (`ParentID`), so its cost rolls up to the rerank's run.
      * `AIRerankerRunner` sets it to its own run before it calls the driver.
@@ -61,7 +73,12 @@ export abstract class BasePromptBackedReranker extends BaseReranker {
      */
     protected UsageOf(result: AIModelRunResult): ModelUsage {
         const cost = this.resolveCost(result);
-        return new ModelUsage(result.promptTokens ?? 0, result.completionTokens ?? 0, cost.cost, cost.currency);
+        const usage = new ModelUsage(result.promptTokens ?? 0, result.completionTokens ?? 0, cost.cost, cost.currency);
+        const thinkingTokens = result.promptRun?.TokensThinkingRollup ?? result.promptRun?.TokensThinking;
+        if (typeof thinkingTokens === 'number' && Number.isFinite(thinkingTokens)) {
+            usage.thinkingTokens = thinkingTokens;
+        }
+        return usage;
     }
 
     /**
@@ -72,12 +89,22 @@ export abstract class BasePromptBackedReranker extends BaseReranker {
     protected CombinedUsage(usages: ModelUsage[]): ModelUsage {
         const priced = usages.filter(usage => usage.cost !== undefined);
         const cost = priced.length > 0 ? priced.reduce((sum, usage) => sum + (usage.cost ?? 0), 0) : undefined;
-        return new ModelUsage(
+        const combined = new ModelUsage(
             usages.reduce((sum, usage) => sum + usage.promptTokens, 0),
             usages.reduce((sum, usage) => sum + usage.completionTokens, 0),
             cost,
             priced.find(usage => usage.costCurrency !== undefined)?.costCurrency
         );
+        let thinkingSum: number | undefined;
+        for (const usage of usages) {
+            if (typeof usage.thinkingTokens === 'number' && Number.isFinite(usage.thinkingTokens)) {
+                thinkingSum = (thinkingSum ?? 0) + usage.thinkingTokens;
+            }
+        }
+        if (thinkingSum !== undefined) {
+            combined.thinkingTokens = thinkingSum;
+        }
+        return combined;
     }
 
     /** A prompt run's cost: the runner's reported cost, else the run's saved cost, else unset. */

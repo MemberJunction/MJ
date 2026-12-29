@@ -222,6 +222,19 @@ interface DeliveryChannels {
 }
 ```
 
+## `Comment Mention` Notification Handler
+
+`src/mentionNotificationHandler.ts` exports `CreateCommentMentionHandler` and `RegisterCommentMentionNotificationHandler`, wiring `@memberjunction/core-entities`'s mention notification hook into `NotificationEngine`:
+
+- Dispatches the dedicated **`Comment Mention`** notification type (`metadata/notifications/.comment-mention-type.json`), honoring per-user In-App / Email / SMS preferences and rendering the **`Comment Mention - Email`** template (`metadata/templates/templates/comment-mention-email.html`).
+- Populates deep-link `resourceConfiguration` fields (`DomainName`, `ResourceTypeName`, `ResourceRecordID`, plus anchor metadata) and email `templateData` (`authorName`, `resourceName`, `anchorLabel`, `commentPreview`, `resourceUrl`, `isAnchored`).
+
+## Related Guides
+
+- [Communications Guide](../../../guides/COMMUNICATIONS_GUIDE.md)
+- [Anchored Conversations & Record Comments Guide](../../../guides/ANCHORED_CONVERSATIONS_AND_RECORD_COMMENTS_GUIDE.md)
+- [MJ Docs, Comments & Notes Guide](../../../guides/MJ_DOCS_COMMENTS_AND_NOTES_GUIDE.md)
+
 ## Dependencies
 
 | Package | Purpose |

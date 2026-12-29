@@ -55,26 +55,7 @@ vi.mock('@memberjunction/core', () => {
                 RunWithUser: <T>(_user: object | null | undefined, fn: () => T): T => fn(),
             },
         },
-        // Class mock so it survives vi.clearAllMocks(). GetEntityObject returns
-        // a fresh entity-like object each call.
-        Metadata: class MockMetadata {
-            async GetEntityObject(): Promise<Record<string, unknown>> {
-                return {
-                    ScheduledJobID: '',
-                    ExecutedByUserID: '',
-                    Status: 'Running',
-                    StartedAt: null,
-                    CompletedAt: null,
-                    QueuedAt: null,
-                    Success: false,
-                    ErrorMessage: null,
-                    Save: async () => true,
-                    Load: async () => true,
-                    LatestResult: { CompleteMessage: '' },
-                    ID: 'run-from-md-' + Math.random().toString(36).slice(2)
-                };
-            }
-        },
+        Metadata: class {},
         IMetadataProvider: class {},
         LogError: (...args: unknown[]) => logErrorMock(...args),
         LogStatusEx: (entry: { message: string }) => logStatusMock(entry?.message ?? ''),
@@ -167,7 +148,8 @@ const singletonStore: Record<string, unknown> = {};
 let createInstanceImpl: (base: unknown, driverClass: string) => unknown = () => undefined;
 
 vi.mock('@memberjunction/global', async (importOriginal) => {
-    const { ToEpochMs, UUIDSet } = await importOriginal<typeof import('@memberjunction/global')>();
+    const { ToEpochMs, UUIDSet, UUIDMap, RequiresSubclass } = await importOriginal<typeof import('@memberjunction/global')>();
+    const { FakeClassFactory } = await import('./fakeClassFactory');
     class BaseSingleton<T> {
         protected static getInstance<T>(this: new () => T): T {
             const key = this.name;
@@ -183,14 +165,11 @@ vi.mock('@memberjunction/global', async (importOriginal) => {
         // nothing, and a hand-rolled copy would drift from the contract MJGlobal's own
         // util.toEpochMs.test.ts pins. importOriginal only evaluates the module; the
         // singletons this mock replaces are created lazily, so none are instantiated.
-        ToEpochMs, UUIDSet,
+        ToEpochMs, UUIDSet, UUIDMap, RequiresSubclass,
         MJGlobal: {
             Instance: {
-                ClassFactory: {
-                    // Plain function (NOT a vi.fn) so it survives vi.clearAllMocks().
-                    // Delegates to createInstanceImpl, which beforeEach resets.
-                    CreateInstance: (base: unknown, driverClass: string) => createInstanceImpl(base, driverClass)
-                }
+                // Delegates to createInstanceImpl, which beforeEach resets.
+                ClassFactory: FakeClassFactory((base, driverClass) => createInstanceImpl(base, driverClass))
             }
         },
         RegisterClass: () => (target: unknown) => target,
@@ -221,6 +200,23 @@ vi.mock('@memberjunction/scheduling-engine-base', () => {
         // Provider acts as both an IMetadataProvider and (after cast) a DatabaseProviderBase.
         // The engine accesses .MJCoreSchemaName and .ExecuteSQL on it.
         ProviderToUse: {
+            // A plain method, so it survives vi.clearAllMocks(): a fresh entity-like object each call.
+            async GetEntityObject(): Promise<Record<string, unknown>> {
+                return {
+                    ScheduledJobID: '',
+                    ExecutedByUserID: '',
+                    Status: 'Running',
+                    StartedAt: null,
+                    CompletedAt: null,
+                    QueuedAt: null,
+                    Success: false,
+                    ErrorMessage: null,
+                    Save: async () => true,
+                    Load: async () => true,
+                    LatestResult: { CompleteMessage: '' },
+                    ID: 'run-from-md-' + Math.random().toString(36).slice(2)
+                };
+            },
             MJCoreSchemaName: '__mj',
             // PlatformKey + Dialect feed ScheduledJobEngine.buildLockSprocCall, which
             // builds the dialect-appropriate sproc call. Mimic the SQL Server dialect
@@ -1046,7 +1042,7 @@ describe('T15b: buildLockSprocCall emits dialect-appropriate SQL', () => {
             await engine.tryAcquireLock('job-1');
 
             const sql = String(provider.ExecuteSQL.mock.calls.at(-1)?.[0] ?? '');
-            expect(sql).toContain('SELECT * FROM __mj."spAcquireScheduledJobLock"($1, $2, $3, $4)');
+            expect(sql).toContain('SELECT * FROM __mj."spAcquireScheduledJobLock"($1, $2, $3, $4, $5)');
             expect(sql).not.toContain('EXEC');
             expect(sql).not.toContain('@p0');
         } finally {

@@ -7,18 +7,18 @@
       Select View
       <span class="optional-tag">(or enter entity below)</span>
     </label>
-    <mj-tree-dropdown
-      #viewDropdown
-      [BranchConfig]="ViewCategoryConfig"
-      [LeafConfig]="ViewLeafConfig"
-      [Value]="ViewIdAsKey"
-      [SelectableTypes]="'leaf'"
-      [SelectionMode]="'single'"
-      [Placeholder]="'Search or browse saved views...'"
-      [EnableSearch]="true"
-      (SelectionChange)="onViewSelection($event)"
+    <mj-view-query-picker
+      Mode="views"
+      [Provider]="Provider"
+      [SelectedItemId]="ViewId || null"
+      [SelectedItemKind]="'view'"
+      [EntityFilter]="entityName"
+      [Placeholder]="'Search accessible views by name or meaning...'"
+      [AriaLabel]="'Search and select a saved view'"
+      (ItemSelected)="OnPickerViewSelected($event)"
+      (SelectionCleared)="OnPickerViewCleared()"
       [class.error]="viewError">
-    </mj-tree-dropdown>
+    </mj-view-query-picker>
     @if (viewError) {
       <span class="form-error">{{ viewError }}</span>
     }

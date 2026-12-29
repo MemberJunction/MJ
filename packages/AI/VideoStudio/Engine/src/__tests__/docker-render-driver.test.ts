@@ -14,6 +14,7 @@ import {
     type ISandboxProvider,
     type SandboxConfig,
     type SandboxExecutor,
+    type SandboxFinalizeOutcome,
     type SandboxHandle,
     type WorkspaceKey,
 } from '@memberjunction/ai-agent-harness';
@@ -47,7 +48,7 @@ import {
 import { DescribeRenderDriverContract } from './render-driver-contract.js';
 import { CheckCanRunRealDockerTests } from './render-test-gate.js';
 
-type SandboxOutcome = 'success' | 'failure' | 'cancelled';
+type SandboxOutcome = SandboxFinalizeOutcome;
 
 interface RecordedProvision {
     Key: WorkspaceKey;

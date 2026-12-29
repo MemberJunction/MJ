@@ -38,6 +38,7 @@ import {
   type IdentityVerifiedEventPayload,
   type RealtimeChannelExposure,
   type RealtimeChannelScopeResult,
+  type RealtimeChannelVerb,
   type RealtimeHostChannelNarrowing,
   type RealtimeHostNarrowing,
   type RealtimeSessionClientTools,
@@ -94,7 +95,7 @@ import { ParseDelegationResultJson, ParsedDelegationArtifact, FormatToolName } f
 import { BaseRealtimeChannelClient, ChannelVideoSourceID, RealtimeChannelContext } from '../channels/base-realtime-channel-client';
 import { DEFAULT_CHANNEL_SURFACE_PLACEMENT, ReadChannelSurfacePlacement, type ChannelSurfacePlacement } from '../channels/channel-surface-placement';
 import { IRealtimeMediaHost, IRealtimeSessionRecorder } from '../hosts/IRealtimeMediaHost';
-import { ChannelActionDispatcher, type DispatchableChannel } from '../channels/channel-action-dispatcher';
+import { CHANNEL_OPEN_ACTION, ChannelActionDispatcher, type DispatchableChannel } from '../channels/channel-action-dispatcher';
 import { BuildChannelCatalogNote, type ChannelCatalogEntry, type UnavailableChannelEntry } from '../channels/channel-catalog-note';
 import type { RealtimeContextActionRequest, RealtimeContextActionResult } from '../channels/channel-contract-types';
 import { AppClientToolRegistry, DEFAULT_APP_TOOL_OWNER, type AppClientToolRegistration } from './app-client-tool-registry';
@@ -128,6 +129,18 @@ import {
 
 /** 400 ms debounce prevents flooding `[speaker-turn]` context notes during rapid call crosstalk. */
 const SPEAKER_TURN_NOTE_DEBOUNCE_MS = 400;
+
+/** Owner key for L0 session-lifecycle tools built into {@link RealtimeSessionRuntime}. */
+const RUNTIME_SESSION_TOOLS_OWNER = 'realtime.session-runtime';
+const END_VOICE_CALL_TOOL = 'EndVoiceCall';
+const STOP_SCREEN_SHARE_TOOL = 'StopScreenShare';
+const STOP_CAMERA_TOOL = 'StopCamera';
+/** Brief audio tail after speaking transitions back to listening before hanging up. */
+const END_CALL_DRAIN_GRACE_MS = 350;
+/** Bounded fallback timeout so EndVoiceCall never hangs if no speech event arrives. */
+const END_CALL_MAX_WAIT_MS = 4_500;
+/** Poll interval while waiting for local audio playout buffer to finish draining before hang-up. */
+const END_CALL_AUDIO_POLL_MS = 100;
 
 /**
  * How long teardown waits for the server to acknowledge the recording's terminal request, measured
@@ -163,13 +176,9 @@ interface RecordingShardPipeline {
   Queue: RecordingShardQueue;
   /** Null when the provider has no REST configuration: shards are then only kept in the store. */
   Transport: IRecordingTransport | null;
-  /**
-   * The most recent `final: true` terminal request dispatched for this pipeline, along with the
-   * `LastSealedIndex` it covered. When `SendRecordingTerminal` (`pagehide`) fires while `finishRecording`
-   * is awaiting `stopRecorder` and `Stop()` flushes zero additional packets, `finishRecording` reuses
-   * this terminal instead of sending a duplicate final terminal and re-running
-   * `resendUnacknowledgedWithKeepalive`.
-   */
+  /** Shards sealed by a periodic flush while their IndexedDB store write is still in flight. */
+  PendingStore: Map<number, { Shard: RecordingShard; Stored: Promise<void> }>;
+  /** Most recent in-flight or acknowledged `final: true` terminal request and the `LastSealedIndex` it covered. */
   FinalTerminal?: { LastSealedIndex: number; Acked: Promise<boolean> };
 }
 
@@ -422,6 +431,7 @@ function trackKeyFromJSON(raw: JSONValue): string | null {
 interface FailedClientToolHandlerResult {
   Success: false;
   ErrorMessage?: unknown;
+  Error?: unknown;
 }
 
 /** Whether a surface client tool handler's result is an object whose `Success` is `false`. */
@@ -429,10 +439,14 @@ function reportsFailure(result: unknown): result is FailedClientToolHandlerResul
   return typeof result === 'object' && result !== null && 'Success' in result && result.Success === false;
 }
 
-/** The failed result's `ErrorMessage` when it is text that is not blank, else `'Tool failed'`. */
+/** The failed result's `ErrorMessage` (or `Error`) when it is non-blank text, else `'Tool failed'`. */
 function failureMessage(result: FailedClientToolHandlerResult): string {
-  const message = result.ErrorMessage;
-  return typeof message === 'string' && message.trim() ? message : 'Tool failed';
+  const primary = result.ErrorMessage;
+  if (typeof primary === 'string' && primary.trim()) {
+    return primary;
+  }
+  const fallback = result.Error;
+  return typeof fallback === 'string' && fallback.trim() ? fallback : 'Tool failed';
 }
 
 /**
@@ -460,8 +474,32 @@ function microphoneStartError(reason: LocalMediaFailure, message: string): Error
   return error;
 }
 
+/** Per-start local media controller binding. */
+interface LocalMediaBinding {
+  Controller: ILocalMediaController;
+  Subscription: Subscription | null;
+  CurrentStream: MediaStream | null;
+  Disposed: boolean;
+}
+
+/** Per-start external audio tap binding. */
+interface ExternalAudioTapBinding {
+  Tap: INotetakerAudioTap;
+  Unsubscribers: Array<() => void>;
+  Disposed: boolean;
+}
+
+/** Resources owned by a single session start attempt. */
+interface StartOwnedResources {
+  LocalMedia: LocalMediaBinding | null;
+  LocalStream: MediaStream | null;
+  ExternalAudioTap: ExternalAudioTapBinding | null;
+}
+
 /** The microphone a session start opened, or why it could not. */
-type OpenedMicrophone = { Stream: MediaStream; Error: null } | { Stream: null; Error: Error };
+type OpenedMicrophone =
+  | { Stream: MediaStream; Error: null; LocalMedia: LocalMediaBinding | null }
+  | { Stream: null; Error: Error; LocalMedia: LocalMediaBinding | null };
 
 /**
  * One start's opening of the host's microphone, from asking for it until {@link IRealtimeMediaHost.ReleaseMicrophone}
@@ -469,6 +507,14 @@ type OpenedMicrophone = { Stream: MediaStream; Error: null } | { Stream: null; E
  */
 interface MicrophoneLease {
   Opening: boolean;
+  Released: boolean;
+  UsesExternalTap: boolean;
+}
+
+/** A microphone opening started ahead of the session's mint, with the lease its start holds. */
+interface PreopenedMicrophone {
+  Lease: MicrophoneLease;
+  Promise: Promise<OpenedMicrophone>;
 }
 
 /**
@@ -536,6 +582,30 @@ interface RemoteBrowserAudioChunkPayload {
 }
 
 /**
+ * One initial background context note emitted by a server-side channel plugin during session start
+ * (e.g. `MediaChannelServer`'s `[media-library]` kit manifest), carrying its emitting channel and
+ * reconnect-memory retention options across the wire.
+ */
+export interface RealtimeInitialContextNote {
+  /** The server channel that emitted this startup note (e.g. `'Media'`). */
+  ChannelName: string;
+  /** The formatted context note text to deliver via {@link RealtimeSessionRuntime.SendContextNote}. */
+  Text: string;
+  /**
+   * `true` when the emitting channel is server-only (no `ClientPluginClass` on its registry row);
+   * `false`/absent when it pairs with a browser plugin and requires that channel to be active or
+   * advertised in this session before delivery.
+   */
+  IsServerOnly?: boolean | null;
+  /** Optional replaceable reconnect-memory bucket key (`RealtimeContextNoteOptions.StateKey`). */
+  StateKey?: string | null;
+  /** Optional transient live-wire flag (`RealtimeContextNoteOptions.Ephemeral`). */
+  Ephemeral?: boolean | null;
+  /** Optional full-state reconnect-memory text (`RealtimeContextNoteOptions.MemoryText`). */
+  MemoryText?: string | null;
+}
+
+/**
  * Result shape returned by the `StartRealtimeClientSession` server mutation.
  * The browser uses these values to open a client-direct realtime session.
  *
@@ -562,6 +632,12 @@ export interface StartRealtimeClientSessionResult {
    * falls back to its built-in wording.
    */
   NarrationInstructionsTemplate: string | null;
+  /**
+   * OPTIONAL — DB-driven desktop-control session note (`Realtime Co-Agent - Desktop Control Note`).
+   * Absent or null when talking to an older server or an unsynced deployment — Electron desktop
+   * clients fall back to their concise built-in note.
+   */
+  DesktopControlNoteTemplate?: string | null;
   /**
    * JSON map of the PRIOR session's saved channel states keyed by channel name (present only
    * when the start carried `lastSessionId` and the prior session — owned by the same user —
@@ -610,6 +686,13 @@ export interface StartRealtimeClientSessionResult {
   OutputMode?: string | null;
   /** OPTIONAL — server-resolved tool policy ceiling (`'full'` or `'read-only'`). */
   ToolPolicy?: string | null;
+  /**
+   * OPTIONAL — initial background context notes emitted by server-side channel plugins during
+   * session start (e.g. `MediaChannelServer`'s `[media-library]` kit manifest), preserving each
+   * note's emitting channel and retention options (`StateKey`, `Ephemeral`, `MemoryText`). Delivered
+   * via {@link RealtimeSessionRuntime.SendContextNote} once the live control channel opens.
+   */
+  InitialContextNotes?: RealtimeInitialContextNote[] | null;
 }
 
 /** The fields of a mint or refresh result that carry the session's catalog timing (see {@link StartRealtimeClientSessionResult}). */
@@ -1079,6 +1162,8 @@ export class RealtimeSessionRuntime {
 
   /** The host's camera-and-microphone controller for this session, when the host offers one. */
   private localMedia: ILocalMediaController | null = null;
+  /** Ownership binding for {@link localMedia}. */
+  private localMediaBinding: LocalMediaBinding | null = null;
   /** Follows the controller's microphone, so a swapped-in track or a reopened microphone reaches the driver and the recorder. */
   private localMediaSubscription: Subscription | null = null;
   /**
@@ -1095,7 +1180,7 @@ export class RealtimeSessionRuntime {
   private activeHostNarrowing: RealtimeHostNarrowing | null = null;
   private usingExternalAudioTap = false;
   private externalAudioTap: INotetakerAudioTap | null = null;
-  private externalAudioTapUnsubscribers: Array<() => void> = [];
+  private externalAudioTapBinding: ExternalAudioTapBinding | null = null;
   private activeSpeaker: NotetakerActiveSpeaker | null = null;
   private speakerTurnNoteTimer: ReturnType<typeof setTimeout> | null = null;
   private listenOnlyCoordinator: ListenOnlyTurnCoordinator | null = null;
@@ -1157,6 +1242,30 @@ export class RealtimeSessionRuntime {
    * prompt — {@link buildNarrationInstructions} then falls back to the built-in wording.
    */
   private narrationTemplate: string | null = null;
+  /**
+   * The DB-driven desktop-control session note (`Realtime Co-Agent - Desktop Control Note`),
+   * server-resolved at session start. `null` when absent or unsupported by the server.
+   */
+  private desktopControlNoteTemplate: string | null = null;
+  private desktopControlNoteFoldedAtMint = false;
+  private endCallPending = false;
+  private endCallDrainTimer: ReturnType<typeof setTimeout> | null = null;
+  private endCallMaxTimer: ReturnType<typeof setTimeout> | null = null;
+  private endCallStateSub: Subscription | null = null;
+
+  /** Server-resolved desktop-control session note for the active call, or `null` when absent. */
+  public get DesktopControlNoteTemplate(): string | null {
+    return this.desktopControlNoteTemplate;
+  }
+
+  /**
+   * True when the server-minted system prompt already folded the desktop-control session note
+   * (because `ControlDesktop` was registered at mint and the server returned `DesktopControlNoteTemplate`),
+   * so the host does not need to emit a redundant post-connect `SendContextNote`.
+   */
+  public get DesktopControlNoteFoldedAtMint(): boolean {
+    return this.desktopControlNoteFoldedAtMint;
+  }
 
   // ── Browser-side call recording ────────────────────────────────────────────
   /**
@@ -1275,8 +1384,10 @@ export class RealtimeSessionRuntime {
   private turnAudioStartCaptured = false;
 
   // ── Delegated-run progress streaming ───────────────────────────────────────
-  /** First spoken update fires no earlier than this long after delegated work starts. */
+  /** First spoken update fires no earlier than this long after delegated work starts when the model already spoke pre-tool audio. */
   private static readonly firstNarrationDelayMs = 5000;
+  /** Short delay for the first spoken update when a slow server tool fires with zero preceding assistant speech (eliminates 5s dead air). */
+  private static readonly silentToolFirstNarrationDelayMs = 400;
   /** Minimum gap between SUBSEQUENT spoken updates (the 7–10s band; floods aggregate). */
   private static readonly narrationIntervalMs = 8000;
   /** Retry delay when the fire moment finds the model busy / audio still playing. */
@@ -1327,8 +1438,17 @@ export class RealtimeSessionRuntime {
   private delegationProgressSub: Subscription | null = null;
   /** Timestamp (ms) of the last narration we triggered; 0 = never. */
   private lastDelegationNarrationAt = 0;
-  /** When the current delegation burst began (first in-flight call); anchors the 5s first update. */
+  /** When the current delegation burst began (first in-flight call); anchors the first update delay. */
   private delegationBurstStartedAt = 0;
+  /**
+   * True after a user utterance starts/finalizes until the assistant emits speech (audio or
+   * transcript) in response. When a slow server tool (`invoke-target-agent`) fires while this is
+   * still `true` and no audio is playing, the first narration delay drops from 5,000ms to 400ms so
+   * the user never sits in 5 seconds of dead air waiting for an unacknowledged tool call.
+   */
+  private userTurnPendingAssistantSpeech = false;
+  /** Snapshot of whether the active delegation burst was preceded by assistant speech (or not tied to an unacknowledged user turn). */
+  private delegationBurstHadPreSpeech = true;
   /** Spoken updates so far in this burst (1-based numbering for the instructions). */
   private narrationCount = 0;
   /** What the model actually SAID for prior updates this burst — chained in so it never repeats itself. */
@@ -1389,6 +1509,13 @@ export class RealtimeSessionRuntime {
    * opening is released twice.
    */
   private microphoneLease: MicrophoneLease | null = null;
+  /** All hardware microphone leases currently opening or active; `ReleaseMicrophone` runs when the last one releases. */
+  private readonly activeMicLeases = new Set<MicrophoneLease>();
+  /**
+   * The microphone the current start opened ahead of its mint and has not taken yet ({@link startPreopenedMicrophone}).
+   * Teardown releases it, so a call that ends or fails before then leaves no live microphone behind.
+   */
+  private preopenedMicrophone: PreopenedMicrophone | null = null;
 
   /**
    * Why the latest session start failed, or `null` when it has not. Each start clears it ({@link beginSessionStart}).
@@ -1685,10 +1812,17 @@ export class RealtimeSessionRuntime {
     if (this.clientDeadline.Extend(payload.MaxSessionDeadlineIso)) {
       this.pendingDeadlineReached = null;
     }
-    this.SendContextNote(
-      `[identity] verified ${JSON.stringify({ email: payload.VerifiedEmail, name: payload.VerifiedName, method: payload.Method })} ` +
-        '(background context — the user has proven they control this email address; treat them as verified. Do not read this note aloud.)'
-    );
+    if (payload.Channel === 'sms' && payload.VerifiedPhoneLast4) {
+      this.SendContextNote(
+        `[identity] verified ${JSON.stringify({ channel: 'sms', phoneLast4: payload.VerifiedPhoneLast4, name: payload.VerifiedName, method: payload.Method })} ` +
+          `(background context — the user has verified by SMS to a number ending in ${payload.VerifiedPhoneLast4}; treat them as verified. Do not read this note aloud.)`
+      );
+    } else {
+      this.SendContextNote(
+        `[identity] verified ${JSON.stringify({ email: payload.VerifiedEmail, name: payload.VerifiedName, method: payload.Method })} ` +
+          '(background context — the user has proven they control this email address; treat them as verified. Do not read this note aloud.)'
+      );
+    }
     const spoken = typeof this.IdentityVerifiedSpokenResponse === 'function' ? this.IdentityVerifiedSpokenResponse(payload) : this.IdentityVerifiedSpokenResponse;
     if (spoken && spoken.trim().length > 0 && this.client && this.isSessionLive()) {
       this.requestChannelSpokenResponse(spoken.trim());
@@ -1828,11 +1962,17 @@ export class RealtimeSessionRuntime {
     const consent = this.beginSessionStart({ agentName, recordingConsent, applicationId, appContext });
     this.sessionConversationId = conversationId ?? null;
     // Captured BEFORE the channels are prepared so the mint carries exactly the snapshot the prologue
-    // resolved, whatever a channel plugin may push in the meantime.
-    const effectiveAppContext = this._appContext$.value;
+    // resolved, whatever a channel plugin may push in the meantime. If a desktop host registered
+    // `ControlDesktop` on Active$→true, include it so the server folds the desktop-control note into
+    // the minted system prompt instead of requiring a post-connect SendContextNote.
+    const effectiveAppContext = this.buildMintAppContext(this._appContext$.value);
 
     const mergedHostNarrowing = this.resolveStartHostNarrowing(options);
     const hostNarrowingJson = mergedHostNarrowing ? JSON.stringify(mergedHostNarrowing) : null;
+
+    // Start opening the microphone in parallel with channel scoping + server mint so getUserMedia
+    // latency overlaps the mint network RTT instead of sitting serially behind it.
+    const preopenedMic = options?.ExternalAudioTap ? null : this.startPreopenedMicrophone();
 
     let session: StartRealtimeClientSessionResult;
     try {
@@ -1892,6 +2032,7 @@ export class RealtimeSessionRuntime {
       OutputMode: options?.OutputMode,
       ListenOnly: options?.ListenOnly,
       HostNarrowing: mergedHostNarrowing ?? undefined,
+      PreopenedMic: preopenedMic,
     });
   }
 
@@ -2015,6 +2156,7 @@ export class RealtimeSessionRuntime {
       this._agentName$.next(options.agentName);
     }
     this.resetState();
+    this.registerBuiltinSessionTools();
     this._active$.next(true);
     this.setConnectionState('connecting');
     // A drain the constructor deferred (no provider/transport yet) gets its second chance here, and
@@ -2047,6 +2189,7 @@ export class RealtimeSessionRuntime {
       OutputMode?: RealtimeOutputMode;
       ListenOnly?: RealtimeListenOnlyOptions;
       HostNarrowing?: RealtimeHostNarrowing;
+      PreopenedMic?: PreopenedMicrophone | null;
     }
   ): Promise<void> {
     try {
@@ -2075,6 +2218,10 @@ export class RealtimeSessionRuntime {
       this.sessionConversationId = session.ConversationId ?? inputConversationId ?? null;
       this.firstUserTranscript = null;
       this.narrationTemplate = session.NarrationInstructionsTemplate ?? null;
+      this.desktopControlNoteTemplate = session.DesktopControlNoteTemplate ?? null;
+      this.desktopControlNoteFoldedAtMint =
+        this.appToolRegistry.Find('ControlDesktop') !== undefined &&
+        Boolean(session.DesktopControlNoteTemplate?.trim());
       this._modelName$.next(session.ModelName ?? null);
       // Resume continuity: rehydrate channel plugins from the PRIOR session's saved states
       // (e.g. the whiteboard) BEFORE any surface binds — tolerant, never blocks the start.
@@ -2089,9 +2236,19 @@ export class RealtimeSessionRuntime {
       // session. Each await is followed by a staleness check, before any failure is reported, so an
       // abandoned start releases what it just acquired instead of leaving a live microphone and a live
       // call behind it, and reports nothing to a host that has ended the call.
-      const lease: MicrophoneLease = { Opening: false };
-      let connectStream: MediaStream;
       const externalTap = runtimeModeOptions?.ExternalAudioTap ?? null;
+      const preopened = runtimeModeOptions?.PreopenedMic ?? null;
+      const lease: MicrophoneLease = preopened?.Lease ?? {
+        Opening: false,
+        Released: false,
+        UsesExternalTap: Boolean(externalTap),
+      };
+      const owned: StartOwnedResources = {
+        LocalMedia: null,
+        LocalStream: null,
+        ExternalAudioTap: null,
+      };
+      let connectStream: MediaStream;
       if (externalTap) {
         this.usingExternalAudioTap = true;
         this.externalAudioTap = externalTap;
@@ -2102,22 +2259,26 @@ export class RealtimeSessionRuntime {
           client.SetExternalAudioFeedActive(true);
           connectStream = CreateSilentFallbackMediaStream();
         }
-        this.subscribeExternalAudioTap(externalTap, client, tapStream === null);
+        owned.ExternalAudioTap = this.subscribeExternalAudioTap(externalTap, client, tapStream === null);
       } else {
         this.usingExternalAudioTap = false;
         this.externalAudioTap = null;
-        lease.Opening = true;
-        this.microphoneLease = lease;
-        const microphone = await this.openMicrophone().finally(() => {
-          lease.Opening = false;
-        });
-        this.localStream = microphone.Stream;
+        const microphone = await (preopened?.Promise ?? this.openLeasedMicrophone(lease));
+        if (this.preopenedMicrophone === preopened) {
+          this.preopenedMicrophone = null;
+        }
+        owned.LocalMedia = microphone.LocalMedia;
+        owned.LocalStream = microphone.Stream;
         if (this.startGeneration !== generation) {
-          await this.unwindAbandonedStart(session, client, lease);
+          await this.unwindAbandonedStart(session, client, lease, owned);
           return;
         }
+        this.localStream = microphone.Stream;
         if (microphone.Error) {
           throw microphone.Error;
+        }
+        if (microphone.LocalMedia) {
+          this.followMicrophone(microphone.LocalMedia, microphone.Stream);
         }
         connectStream = microphone.Stream;
       }
@@ -2129,7 +2290,7 @@ export class RealtimeSessionRuntime {
       client.SetTokenRefreshCallback((options) => this.refreshClientSessionCredential(session, options));
       const connectError = await this.connectClient(client, clientConfig, connectStream);
       if (this.startGeneration !== generation) {
-        await this.unwindAbandonedStart(session, client, lease);
+        await this.unwindAbandonedStart(session, client, lease, owned);
         return;
       }
       if (connectError) {
@@ -2159,8 +2320,11 @@ export class RealtimeSessionRuntime {
       // Tell the model which channels exist and how to use them, from the channels' own descriptors —
       // as soon as the control channel is usable (which may be right now, or a moment after Connect).
       this.catalogNotePending = true;
+      this.pendingInitialContextNotes = this.normalizeInitialContextNotes(session.InitialContextNotes);
       this.flushChannelCatalogNote();
+      this.flushInitialContextNotes();
       this.flushFocusedChannelNote();
+      this.flushPendingChannelSpokenResponse();
 
       // Start browser-side recording (mic + agent mix) when consented. Best-effort: an
       // unsupported browser / missing remote stream degrades gracefully (mic-only or off)
@@ -2202,6 +2366,10 @@ export class RealtimeSessionRuntime {
       this.callWentLive = true;
       this.replayPendingDeadlineReached();
     } catch (error) {
+      if (this.startGeneration !== generation) {
+        console.error('[RealtimeSession] A start that was already ended failed:', error);
+        return;
+      }
       await this.failSessionStart(error);
     }
   }
@@ -2222,62 +2390,125 @@ export class RealtimeSessionRuntime {
   }
 
   /**
-   * Releases everything a start acquired after the host had already ended the session.
-   *
-   * Reached only when {@link teardown} ran while this start was awaiting the microphone or the
-   * provider connection, whether that wait then succeeded or failed: the host has ended the call,
-   * so a failure there is not reported. Teardown could not release what did not exist yet, so this
-   * start owns the cleanup: stop the microphone, hand it back to the host when teardown left that
-   * to it ({@link microphoneLease}), close the provider connection, and close the server-side
-   * session row that the mint created when no teardown has closed it or is closing it.
-   *
-   * @param lease This start's opening of the microphone.
+   * Releases only the resources owned by an abandoned start attempt without disturbing any newer session.
    */
   private async unwindAbandonedStart(
     session: StartRealtimeClientSessionResult,
     client: BaseRealtimeClient,
-    lease: MicrophoneLease
+    lease: MicrophoneLease,
+    owned: StartOwnedResources
   ): Promise<void> {
     console.warn('[RealtimeSession] Session was ended while starting — releasing the partial session.');
-    this.closeCaptures();
-    this.teardownExternalAudioTap();
-    this.disposeListenOnlyCoordinator();
-    this.closeLocalMedia();
-    if (!this.usingExternalAudioTap) {
-      this.localStream?.getTracks().forEach(t => t.stop());
+    if (owned.ExternalAudioTap) {
+      this.teardownExternalAudioTapBinding(owned.ExternalAudioTap);
     }
-    this.localStream = null;
-    this.setMicrophoneMuted(false);
-    // Teardown left the release to this start when the microphone was still opening. A cleared or
-    // replaced lease means teardown already released it, or a newer start has opened the microphone
-    // since and its own end releases it.
+    if (owned.LocalMedia) {
+      this.closeLocalMediaBinding(owned.LocalMedia);
+    }
+    const ownedStream = owned.LocalMedia?.CurrentStream ?? owned.LocalStream;
+    if (!lease.UsesExternalTap) {
+      ownedStream?.getTracks().forEach(t => t.stop());
+    }
+    if (ownedStream && this.localStream === ownedStream) {
+      this.localStream = null;
+    }
+    if (this.client === client) {
+      this.setMicrophoneMuted(false);
+    }
     if (this.microphoneLease === lease) {
       this.microphoneLease = null;
-      if (!this.usingExternalAudioTap) {
-        await this.releaseMicrophone();
-      }
     }
+    await this.releaseMicrophoneLease(lease);
     try {
       await client.Disconnect();
     } catch (error) {
       console.error('[RealtimeSession] Disconnect of an abandoned start failed:', error);
     }
-    // Only clear the shared slots when they still point at THIS attempt — a newer start may
-    // already have replaced them.
     if (this.client === client) {
       this.unwatchVideoSources();
       this.clearAgentVideo();
       this.client = null;
     }
-    // Close the server session only if no teardown has closed it or is closing it. Teardown nulls
-    // `agentSessionId` after closing, so a cleared id means the teardown that invalidated this start
-    // already closed it. A teardown still running closes it itself and then reports the end on
-    // `SessionEnded$`: closing it here as well would send a second `CloseAgentSession` for one
-    // session, and clearing the id would leave that teardown no session to report.
     if (session.AgentSessionId && this.agentSessionId === session.AgentSessionId && !this.teardownInFlight) {
       this.agentSessionId = null;
       await this.closeServerSession(session.AgentSessionId, 'Explicit');
     }
+  }
+
+  /**
+   * Starts opening the microphone in parallel with session minting. The start takes it once the session is minted;
+   * until then teardown releases it.
+   */
+  private startPreopenedMicrophone(): PreopenedMicrophone {
+    const lease: MicrophoneLease = { Opening: false, Released: false, UsesExternalTap: false };
+    const preopened: PreopenedMicrophone = { Lease: lease, Promise: this.openLeasedMicrophone(lease) };
+    this.preopenedMicrophone = preopened;
+    return preopened;
+  }
+
+  /** Opens the microphone under `lease`, whose release waits until the opening returns. */
+  private openLeasedMicrophone(lease: MicrophoneLease): Promise<OpenedMicrophone> {
+    lease.Opening = true;
+    this.microphoneLease = lease;
+    this.activeMicLeases.add(lease);
+    return this.openMicrophone().finally(() => {
+      lease.Opening = false;
+    });
+  }
+
+  /**
+   * Stops a pre-opened microphone once its opening returns and hands it back to the host. Touches only what that
+   * opening owns, and releases it at most once.
+   */
+  private async releasePreopenedMicrophone(preopened: PreopenedMicrophone): Promise<void> {
+    if (this.preopenedMicrophone === preopened) {
+      this.preopenedMicrophone = null;
+    }
+    const microphone = await preopened.Promise.catch(() => null);
+    if (microphone?.LocalMedia) {
+      this.closeLocalMediaBinding(microphone.LocalMedia);
+    }
+    microphone?.Stream?.getTracks().forEach((t) => t.stop());
+    if (this.microphoneLease === preopened.Lease) {
+      this.microphoneLease = null;
+    }
+    await this.releaseMicrophoneLease(preopened.Lease);
+  }
+
+  /**
+   * Enriches the mint-time app-context snapshot with `ControlDesktop` when a desktop host has
+   * already registered it in {@link appToolRegistry}, so the server detects desktop-control
+   * capability at mint and folds the static desktop-control note into `systemInstruction`.
+   * Leaves non-desktop sessions untouched.
+   */
+  private buildMintAppContext(baseContext: AppContextSnapshot | null): AppContextSnapshot | null {
+    const desktopTool = this.appToolRegistry.Find('ControlDesktop');
+    if (!desktopTool) {
+      return baseContext;
+    }
+    const existingTools = baseContext?.Capabilities?.Tools ?? [];
+    if (existingTools.some((t) => t.Name === 'ControlDesktop')) {
+      return baseContext;
+    }
+    const desktopMeta: ClientToolMetadata = {
+      Name: desktopTool.Name,
+      Description: desktopTool.Description ?? '',
+      InputSchema: desktopTool.InputSchema ?? {},
+      Category: desktopTool.Category,
+    };
+    const fallbackSnapshot: AppContextSnapshot = baseContext ?? {
+      App: { Name: 'MemberJunction Desktop', Description: 'MemberJunction Desktop application' },
+      ActiveNavItem: { Name: 'Desktop', Description: '' },
+      OtherNavItems: [],
+      User: { Name: '', Roles: [] },
+    };
+    return {
+      ...fallbackSnapshot,
+      Capabilities: {
+        ...(fallbackSnapshot.Capabilities ?? {}),
+        Tools: [...existingTools, desktopMeta],
+      },
+    };
   }
 
   /**
@@ -2290,18 +2521,20 @@ export class RealtimeSessionRuntime {
     const controller = this.mediaHost.CreateLocalMediaController?.() ?? null;
     if (!controller) {
       try {
-        return { Stream: await this.mediaHost.AcquireMicrophone(), Error: null };
+        return { Stream: await this.mediaHost.AcquireMicrophone(), Error: null, LocalMedia: null };
       } catch (error) {
-        return { Stream: null, Error: error instanceof Error ? error : new Error(String(error)) };
+        return { Stream: null, Error: error instanceof Error ? error : new Error(String(error)), LocalMedia: null };
       }
     }
+    const binding: LocalMediaBinding = { Controller: controller, Subscription: null, CurrentStream: null, Disposed: false };
+    this.localMediaBinding = binding;
     this.localMedia = controller;
     const started = await controller.Start('microphone');
     if (started.Status === 'failed') {
-      return { Stream: null, Error: microphoneStartError(started.Reason, started.Message) };
+      return { Stream: null, Error: microphoneStartError(started.Reason, started.Message), LocalMedia: binding };
     }
-    this.followMicrophone(controller, started.Stream);
-    return { Stream: started.Stream, Error: null };
+    binding.CurrentStream = started.Stream;
+    return { Stream: started.Stream, Error: null, LocalMedia: binding };
   }
 
   /**
@@ -2322,24 +2555,22 @@ export class RealtimeSessionRuntime {
     }
   }
 
-  /**
-   * Moves the driver and the recorder onto the call's microphone whenever the controller gives it a new track. A device
-   * switch, or a lost device replaced by the default, swaps a track into the same stream, and the controller carries the
-   * old track's mute over. A microphone opened again after the call lost one comes in a new stream: its track takes the
-   * call's mute, and the stream becomes the one {@link ToggleMute} and the teardown act on. Mid-swap the stream holds no
-   * track, so only a finished swap is followed. Every report also keeps {@link Microphone$} current once the call offers
-   * it.
-   */
-  private followMicrophone(controller: ILocalMediaController, stream: MediaStream): void {
+  /** Moves the driver and recorder onto the call's microphone whenever the controller gives it a new track. */
+  private followMicrophone(binding: LocalMediaBinding, stream: MediaStream): void {
+    const controller = binding.Controller;
     let followedStream = stream;
     let followedTrack = stream.getAudioTracks()[0] ?? null;
-    this.localMediaSubscription = controller.State$.subscribe((media) => {
+    const subscription = controller.State$.subscribe((media) => {
+      if (this.localMediaBinding !== binding) {
+        return;
+      }
       const current = controller.GetStream('microphone') ?? followedStream;
       const track = current.getAudioTracks()[0] ?? null;
       if (track && track !== followedTrack) {
         if (current !== followedStream) {
           track.enabled = !this._microphoneMuted$.value;
           this.localStream = current;
+          binding.CurrentStream = current;
           followedStream = current;
         }
         followedTrack = track;
@@ -2350,6 +2581,8 @@ export class RealtimeSessionRuntime {
       }
       this.publishMicrophone(media);
     });
+    binding.Subscription = subscription;
+    this.localMediaSubscription = subscription;
   }
 
   /** The client is connected: the call offers its microphone on {@link Microphone$}, and {@link SwitchMicrophone} moves it. */
@@ -2373,8 +2606,12 @@ export class RealtimeSessionRuntime {
     }
   }
 
-  /** Stops following the controller and disposes it, which releases its devices; the call no longer offers a microphone. */
+  /** Stops following the active controller and disposes it, releasing its devices. */
   private closeLocalMedia(): void {
+    if (this.localMediaBinding) {
+      this.closeLocalMediaBinding(this.localMediaBinding);
+      return;
+    }
     this.localMediaSubscription?.unsubscribe();
     this.localMediaSubscription = null;
     this.localMedia?.Dispose();
@@ -2382,6 +2619,25 @@ export class RealtimeSessionRuntime {
     this.microphoneOffered = false;
     if (this._microphone$.value !== REALTIME_MICROPHONE_NONE) {
       this._microphone$.next(REALTIME_MICROPHONE_NONE);
+    }
+  }
+
+  /** Disposes a single start's local media binding once and clears shared runtime fields only if still owned by it. */
+  private closeLocalMediaBinding(binding: LocalMediaBinding): void {
+    binding.Subscription?.unsubscribe();
+    binding.Subscription = null;
+    if (!binding.Disposed) {
+      binding.Disposed = true;
+      binding.Controller.Dispose();
+    }
+    if (this.localMediaBinding === binding) {
+      this.localMediaBinding = null;
+      this.localMediaSubscription = null;
+      this.localMedia = null;
+      this.microphoneOffered = false;
+      if (this._microphone$.value !== REALTIME_MICROPHONE_NONE) {
+        this._microphone$.next(REALTIME_MICROPHONE_NONE);
+      }
     }
   }
 
@@ -2397,6 +2653,7 @@ export class RealtimeSessionRuntime {
       Host: this.mediaHost,
       CreateSampler: this.hostFrameSampler(),
       OnFrameAccepted: kind => this.refreshCaptureOffers(kind),
+      OnFrameSkipped: kind => this.refreshCaptureOffers(undefined, kind),
       Admit: (kind) => this.admitCapture(kind),
       CameraCheck: cameraCheck,
     });
@@ -2430,10 +2687,10 @@ export class RealtimeSessionRuntime {
   }
 
   /** Works out which captures the call offers ({@link CaptureOffers$}) and publishes a change. */
-  private refreshCaptureOffers(accepted?: RealtimeCaptureKind): void {
+  private refreshCaptureOffers(accepted?: RealtimeCaptureKind, skipped?: RealtimeCaptureKind): void {
     // A call may end before video observation was installed. Never create an arbiter during teardown.
     const sources = this.client && this.stopWatchingVideoSources ? VideoSourceArbiter.ForSink(this.client).GetSources() : [];
-    const videos = this.captureCapabilities.Update(this.captures ? this.client : null, this._captures$.value, sources, accepted);
+    const videos = this.captureCapabilities.Update(this.captures ? this.client : null, this._captures$.value, sources, accepted, skipped);
     const { Camera, Screen } = this.captureCapabilities.State.value;
     const current = this._captureOffers$.value;
     if (Camera.Offered !== current.Camera || Screen.Offered !== current.Screen) {
@@ -2587,6 +2844,28 @@ export class RealtimeSessionRuntime {
   }
 
   /**
+   * Pauses periodic ambient screen-share frame sends without stopping the active display share
+   * (e.g. while an autonomous desktop-control goal executes its own high-res vision loop).
+   * {@link ForceSendScreenFrame} still sends a fresh frame immediately while paused.
+   */
+  public PauseAmbientScreenCapture(): void {
+    this.captures?.SetScreenAmbientPaused(true);
+  }
+
+  /** Resumes periodic ambient screen-share frame sends after {@link PauseAmbientScreenCapture}. */
+  public ResumeAmbientScreenCapture(): void {
+    this.captures?.SetScreenAmbientPaused(false);
+  }
+
+  /**
+   * Immediately captures and sends one fresh screen-share frame without waiting for the next 3s
+   * interval tick (still subject to provider rate pacing). Returns `true` if the frame was accepted.
+   */
+  public ForceSendScreenFrame(): boolean {
+    return this.captures?.ForceSendScreenFrame() ?? false;
+  }
+
+  /**
    * Why the latest session start failed, or `null` when it has not failed or none has run.
    *
    * Read it when {@link ConnectionState$} reports `'error'`, to tell a denied microphone apart from
@@ -2676,6 +2955,7 @@ export class RealtimeSessionRuntime {
     if (!this.SupportsTextInput || client.SendText(trimmed) === false) {
       return;
     }
+    this.userTurnPendingAssistantSpeech = true;
     if (this._connectionState$.value === 'listening') {
       this.setConnectionState('thinking');
     }
@@ -2998,6 +3278,7 @@ export class RealtimeSessionRuntime {
       UserID: this.signedInUserID(),
       Window: new RecordingShardWindow(),
       Transport: transport,
+      PendingStore: new Map(),
       // Closes over this recording's session id and transport — never the runtime's current ones.
       Queue: new RecordingShardQueue(async (shard) => {
         if (!transport) {
@@ -3128,8 +3409,25 @@ export class RealtimeSessionRuntime {
       console.warn(`[RealtimeSession] Failed to take encoded recording packets for session ${pipeline.SessionID}; this tick's audio is lost:`, error);
       return;
     }
-    await this.storeShards(pipeline, sealed);
-    await pipeline.Queue.Flush(sealed);
+    let storeDone: Promise<void> | null = null;
+    if (sealed.length > 0) {
+      storeDone = this.storeShards(pipeline, sealed);
+      for (const shard of sealed) {
+        pipeline.PendingStore.set(shard.Index, { Shard: shard, Stored: storeDone });
+      }
+    }
+    let flushPromise: Promise<void>;
+    try {
+      if (storeDone) {
+        await storeDone;
+      }
+      flushPromise = pipeline.Queue.Flush(sealed);
+    } finally {
+      for (const shard of sealed) {
+        pipeline.PendingStore.delete(shard.Index);
+      }
+    }
+    await flushPromise;
   }
 
   /** Writes shards to the local store, in order, before their upload starts. Never rejects. */
@@ -3294,7 +3592,13 @@ export class RealtimeSessionRuntime {
       return acked;
     });
     if (final) {
-      pipeline.FinalTerminal = { LastSealedIndex: pipeline.Window.LastSealedIndex, Acked: terminalAcked };
+      const record = { LastSealedIndex: pipeline.Window.LastSealedIndex, Acked: terminalAcked };
+      pipeline.FinalTerminal = record;
+      void terminalAcked.then((acked) => {
+        if (!acked && pipeline.FinalTerminal === record) {
+          pipeline.FinalTerminal = undefined;
+        }
+      });
     }
     return ackedPromise;
   }
@@ -3321,8 +3625,16 @@ export class RealtimeSessionRuntime {
     const sessionId = pipeline.SessionID;
     const fresh = new Set(sealedNow.map((shard) => shard.Index));
     const toQueue = (shard: RecordingShard): Promise<void> => stored.then(() => pipeline.Queue.Flush([shard]));
+    const pendingStoreStored = new Map<number, Promise<void>>();
     const byIndex = new Map<number, RecordingShard>();
-    for (const shard of [...pipeline.Queue.Unacknowledged(), ...sealedNow]) {
+    for (const shard of pipeline.Queue.Unacknowledged()) {
+      byIndex.set(shard.Index, shard);
+    }
+    for (const entry of pipeline.PendingStore.values()) {
+      byIndex.set(entry.Shard.Index, entry.Shard);
+      pendingStoreStored.set(entry.Shard.Index, entry.Stored);
+    }
+    for (const shard of sealedNow) {
       byIndex.set(shard.Index, shard);
     }
     for (const shard of [...byIndex.values()].sort((a, b) => a.Index - b.Index)) {
@@ -3338,6 +3650,7 @@ export class RealtimeSessionRuntime {
         continue;
       }
       this.keepaliveShardsInFlight.add(key);
+      const shardStored = pendingStoreStored.get(shard.Index) ?? stored;
       void this.trackKeepalive(shard.Bytes.length, transport.UploadShard(sessionId, shard, { Keepalive: true }).then((outcome) => outcome === 'Acked'))
         .finally(() => this.keepaliveShardsInFlight.delete(key))
         .catch((error: unknown) => {
@@ -3345,7 +3658,7 @@ export class RealtimeSessionRuntime {
           return false;
         })
         .then(async (acked) => {
-          await stored;
+          await shardStored;
           if (acked) {
             await this.deleteStoredShard(sessionId, shard.Index);
           } else if (fresh.has(shard.Index)) {
@@ -3526,6 +3839,12 @@ export class RealtimeSessionRuntime {
 
   /** Whether the channel catalog note still has to be sent (see {@link flushChannelCatalogNote}). */
   private catalogNotePending = false;
+
+  /** Server-emitted initial channel context notes queued until the live control channel opens. */
+  private pendingInitialContextNotes: RealtimeInitialContextNote[] = [];
+
+  /** Latest channel-requested spoken prompt queued while the realtime control channel is still connecting. */
+  private pendingChannelSpokenResponse: string | null = null;
 
   /** Plugins resolved for the current start but not yet initialized. Consumed by {@link activateChannels}. */
   private preparedChannels: PreparedChannel[] = [];
@@ -4240,20 +4559,46 @@ export class RealtimeSessionRuntime {
       return;
     }
     this.RegisterClientToolHandler(plugin.ToolNamePrefix, (toolName, argsJson) => {
-      // The agent is ACTING on this channel — surface-discovery signal for the overlay
-      // (first activity registers + auto-reveals + focuses the channel tab) before the
-      // tool applies. Record the channel as USED so the overlay tabs it (channels other
-      // than the whiteboard are tab-less until they're first used).
-      this.noteChannelActivity(plugin);
       // A native tool whose result would show the agent what exposure policy withholds is refused here, as it is on the
-      // ContextTool route; the legacy tool-result shape carries the reason.
-      const withheld = plugin.FindVerbForNativeTool(toolName);
-      const refusal = withheld ? plugin.RefuseVerbForExposure(withheld) : null;
+      // ContextTool route; the legacy tool-result shape carries the reason. Run this BEFORE noting channel activity so a
+      // refused call never pops open the surface panel or marks the channel used.
+      const verb = plugin.FindVerbForNativeTool(toolName);
+      const refusal = verb ? plugin.RefuseVerbForExposure(verb) : null;
       if (refusal) {
         return JSON.stringify({ success: false, errorCode: 'exposure_restricted', error: refusal });
       }
+      // Only mutating / visual-output tools trigger surface-discovery activity (auto-revealing + focusing the channel tab).
+      // Read-only inspection tools (ReadsOnly: true) peek at state without popping open the panel or marking the channel used.
+      if (!this.isReadOnlyChannelTool(plugin, toolName, verb)) {
+        this.noteChannelActivity(plugin);
+      }
       return plugin.ApplyAgentTool(toolName, argsJson);
     });
+  }
+
+  /** Whether a native channel tool is read-only (declared via `ReadsOnly: true` on the tool or `IsReadOnlyTool`/`IsReadOnlyVerb`). */
+  private isReadOnlyChannelTool(
+    plugin: BaseRealtimeChannelClient,
+    toolName: string,
+    verb: RealtimeChannelVerb | undefined,
+  ): boolean {
+    if (plugin.IsReadOnlyTool(toolName)) {
+      return true;
+    }
+    return verb ? plugin.IsReadOnlyVerb(verb.Name) : false;
+  }
+
+  /** Whether a channel-addressed ContextTool action is read-only (explicit `open` is never read-only). */
+  private isReadOnlyChannelAction(
+    plugin: BaseRealtimeChannelClient,
+    action: string,
+    instanceId?: string,
+  ): boolean {
+    const wanted = action.trim().toLowerCase();
+    if (wanted === CHANNEL_OPEN_ACTION) {
+      return false;
+    }
+    return plugin.IsReadOnlyVerb(action, instanceId);
   }
 
   /** Records that the agent acted on a channel (the overlay's first-use reveal signal). */
@@ -4328,7 +4673,7 @@ export class RealtimeSessionRuntime {
     const result = await this.channelDispatcher.Dispatch(request);
     if (result.Success) {
       const channel = this.findDispatchableChannel(request.Target.Channel);
-      if (channel) {
+      if (channel && !this.isReadOnlyChannelAction(channel.Plugin, request.Action, request.Target.Instance)) {
         this.noteChannelActivity(channel.Plugin);
       }
     }
@@ -4367,6 +4712,95 @@ export class RealtimeSessionRuntime {
     if (note) {
       this.SendContextNote(note, { StateKey: 'channel-catalog' });
     }
+    for (const channel of this._activeChannels$.value) {
+      try {
+        channel.OnControlChannelLive?.();
+      } catch (err) {
+        console.error(`[RealtimeSession] Error in channel '${channel.ChannelName}' OnControlChannelLive:`, err);
+      }
+    }
+  }
+
+  /**
+   * Delivers initial background context notes collected by server-side channel plugins at session
+   * mint (e.g. `MediaChannelServer`'s `[media-library]` manifest) once the live control channel is
+   * usable. Preserves each note's retention options (`StateKey`, `Ephemeral`, `MemoryText`) verbatim.
+   *
+   * Defense in depth for client-surface channels (`!note.IsServerOnly`): notes whose emitting channel
+   * is neither active nor advertised on this runtime are dropped so the model is never told to use a
+   * surface or tool the client did not mount. Server-only channels (`note.IsServerOnly === true`)
+   * have no browser plugin and are always delivered.
+   *
+   * Sent once per session; cleared on flush and teardown.
+   */
+  private flushInitialContextNotes(): void {
+    if (this.pendingInitialContextNotes.length === 0 || !this.isSessionLive()) {
+      return;
+    }
+    const notes = this.pendingInitialContextNotes;
+    this.pendingInitialContextNotes = [];
+    for (const note of notes) {
+      if (!this.shouldDeliverInitialContextNote(note)) {
+        continue;
+      }
+      this.SendContextNote(note.Text, this.initialContextNoteOptions(note));
+    }
+  }
+
+  /** Normalizes wire initial context notes, discarding blank or malformed entries. */
+  private normalizeInitialContextNotes(
+    notes: ReadonlyArray<RealtimeInitialContextNote> | null | undefined,
+  ): RealtimeInitialContextNote[] {
+    if (!notes || notes.length === 0) {
+      return [];
+    }
+    const normalized: RealtimeInitialContextNote[] = [];
+    for (const note of notes) {
+      const text = note?.Text?.trim() ?? '';
+      const channelName = note?.ChannelName?.trim() ?? '';
+      if (text.length === 0) {
+        continue;
+      }
+      normalized.push({
+        ChannelName: channelName,
+        Text: text,
+        IsServerOnly: note.IsServerOnly === true,
+        ...(note.StateKey != null ? { StateKey: note.StateKey } : {}),
+        ...(typeof note.Ephemeral === 'boolean' ? { Ephemeral: note.Ephemeral } : {}),
+        ...(note.MemoryText != null ? { MemoryText: note.MemoryText } : {}),
+      });
+    }
+    return normalized;
+  }
+
+  /**
+   * Server-only channel notes are always eligible for delivery; client-surface channel notes require
+   * the emitting channel to be active or advertised on this runtime.
+   */
+  private shouldDeliverInitialContextNote(note: RealtimeInitialContextNote): boolean {
+    if (note.IsServerOnly === true) {
+      return true;
+    }
+    const channelKey = note.ChannelName.trim();
+    if (channelKey.length === 0) {
+      return false;
+    }
+    return this.findDispatchableChannel(channelKey) !== null;
+  }
+
+  /** Rebuilds {@link RealtimeContextNoteOptions} verbatim from a wire {@link RealtimeInitialContextNote}. */
+  private initialContextNoteOptions(note: RealtimeInitialContextNote): RealtimeContextNoteOptions | undefined {
+    const stateKey = note.StateKey?.trim() || undefined;
+    const ephemeral = typeof note.Ephemeral === 'boolean' ? note.Ephemeral : undefined;
+    const memoryText = note.MemoryText?.trim() || undefined;
+    if (stateKey === undefined && ephemeral === undefined && memoryText === undefined) {
+      return undefined;
+    }
+    return {
+      ...(stateKey !== undefined ? { StateKey: stateKey } : {}),
+      ...(ephemeral !== undefined ? { Ephemeral: ephemeral } : {}),
+      ...(memoryText !== undefined ? { MemoryText: memoryText } : {}),
+    };
   }
 
   /** One catalog entry: a channel's descriptor, whether it is open, and whether its tools were declared natively. */
@@ -4399,6 +4833,7 @@ export class RealtimeSessionRuntime {
       SendContextNote: (text: string, options?: RealtimeContextNoteOptions) => this.SendContextNote(text, options),
       GetSurfaceSnapshot: () => this.GetSurfaceSnapshot(),
       RequestSpokenResponse: (instructions: string) => this.requestChannelSpokenResponse(instructions),
+      CancelActiveResponse: () => this.cancelChannelActiveResponse(),
       RequestSave: (stateJson: string) => this.scheduleChannelSave(plugin.ChannelName, stateJson),
       SaveAsArtifact: (name: string, contentJson: string) => this.saveChannelArtifact(plugin.ChannelName, name, contentJson),
       SetFocusMode: (on: boolean) => this._channelFocus$.next({ Channel: plugin, Focused: on }),
@@ -4477,6 +4912,135 @@ export class RealtimeSessionRuntime {
   }
 
   /**
+   * Registers built-in L0 session-lifecycle actions (`EndVoiceCall`, `StopScreenShare`, `StopCamera`)
+   * so every realtime host (Web, Desktop, Mobile, Extension, RealtimeWidget) gets voice hang-up and
+   * capture-stop automatically without duplicating L2 host shims.
+   */
+  private registerBuiltinSessionTools(): void {
+    this.RegisterAppClientTools(
+      [
+        {
+          Name: END_VOICE_CALL_TOOL,
+          Description:
+            'End and hang up the active voice call cleanly after saying a brief goodbye. ' +
+            'Only invoke ContextTool with { action: "EndVoiceCall" } (no target field) when the user explicitly asks to end or hang up the audio call.',
+          InputSchema: { type: 'object', properties: {}, additionalProperties: false },
+          IncludeInSurfaceSnapshot: true,
+          Handler: (_params?: Record<string, unknown>) => this.requestEndVoiceCall(),
+        },
+        {
+          Name: STOP_SCREEN_SHARE_TOOL,
+          Description:
+            'Stop sharing the user’s screen when the user asks or the screen-sharing task is finished. ' +
+            'Invoke ContextTool with { action: "StopScreenShare" } (no target field).',
+          InputSchema: { type: 'object', properties: {}, additionalProperties: false },
+          IncludeInSurfaceSnapshot: true,
+          Handler: (_params?: Record<string, unknown>) => this.handleStopCaptureTool('screen'),
+        },
+        {
+          Name: STOP_CAMERA_TOOL,
+          Description:
+            'Turn off the user’s camera when the user asks or the camera task is finished. ' +
+            'Invoke ContextTool with { action: "StopCamera" } (no target field).',
+          InputSchema: { type: 'object', properties: {}, additionalProperties: false },
+          IncludeInSurfaceSnapshot: true,
+          Handler: (_params?: Record<string, unknown>) => this.handleStopCaptureTool('camera'),
+        },
+      ],
+      RUNTIME_SESSION_TOOLS_OWNER
+    );
+  }
+
+  /** Unregisters the built-in L0 session-lifecycle actions when the session ends. */
+  private unregisterBuiltinSessionTools(): void {
+    this.UnregisterAppClientTools(RUNTIME_SESSION_TOOLS_OWNER);
+  }
+
+  /** Stops the requested capture kind from an L0 voice session tool call. */
+  private handleStopCaptureTool(kind: RealtimeCaptureKind): Record<string, unknown> {
+    if (kind === 'screen') {
+      const wasActive = this._captures$.value.Screen.Status !== 'off';
+      this.StopScreenShare();
+      return {
+        Success: true,
+        ScreenShareActive: false,
+        Message: wasActive ? 'Stopped screen sharing.' : 'Screen sharing was already off.',
+      };
+    }
+    const wasActive = this._captures$.value.Camera.Status !== 'off';
+    this.StopCamera();
+    return {
+      Success: true,
+      CameraActive: false,
+      Message: wasActive ? 'Stopped camera.' : 'Camera was already off.',
+    };
+  }
+
+  /**
+   * Schedules a graceful voice hang-up after the agent finishes speaking its goodbye.
+   * Waits for `speaking → listening` plus {@link END_CALL_DRAIN_GRACE_MS} and confirms
+   * `!this.client?.IsAudioPlaying`, bounded by {@link END_CALL_MAX_WAIT_MS}.
+   */
+  private requestEndVoiceCall(): Record<string, unknown> {
+    if (!this.endCallPending) {
+      this.endCallPending = true;
+      let sawSpeaking = this._connectionState$.value === 'speaking';
+      const finish = (): void => {
+        if (!this.endCallPending) {
+          return;
+        }
+        this.clearPendingEndCall();
+        void this.EndRealtimeSession('explicit');
+      };
+      const waitForAudioDrain = (): void => {
+        if (!this.endCallPending) {
+          return;
+        }
+        if (this.client?.IsAudioPlaying) {
+          this.endCallDrainTimer = setTimeout(waitForAudioDrain, END_CALL_AUDIO_POLL_MS);
+          return;
+        }
+        finish();
+      };
+      this.endCallStateSub = this._connectionState$.subscribe((state) => {
+        if (state === 'speaking') {
+          sawSpeaking = true;
+          if (this.endCallDrainTimer) {
+            clearTimeout(this.endCallDrainTimer);
+            this.endCallDrainTimer = null;
+          }
+        } else if (sawSpeaking && state === 'listening') {
+          if (this.endCallDrainTimer) {
+            clearTimeout(this.endCallDrainTimer);
+          }
+          this.endCallDrainTimer = setTimeout(waitForAudioDrain, END_CALL_DRAIN_GRACE_MS);
+        }
+      });
+      this.endCallMaxTimer = setTimeout(finish, END_CALL_MAX_WAIT_MS);
+    }
+    return {
+      Success: true,
+      EndingCall: true,
+      Message: 'Say a brief goodbye; the call will end as soon as you finish speaking.',
+    };
+  }
+
+  /** Clears any pending graceful hang-up timers and state subscriptions. */
+  private clearPendingEndCall(): void {
+    this.endCallPending = false;
+    if (this.endCallDrainTimer) {
+      clearTimeout(this.endCallDrainTimer);
+      this.endCallDrainTimer = null;
+    }
+    if (this.endCallMaxTimer) {
+      clearTimeout(this.endCallMaxTimer);
+      this.endCallMaxTimer = null;
+    }
+    this.endCallStateSub?.unsubscribe();
+    this.endCallStateSub = null;
+  }
+
+  /**
    * The client tools in effect right now, resolved through the same unified resolver the server uses
    * (`override → session → app → static`, first match wins): the host's registered tools (described
    * by the manifest the host streams when it did not describe them itself) first, then the app and
@@ -4551,15 +5115,38 @@ export class RealtimeSessionRuntime {
 
   /**
    * A channel asked the live model to SPEAK in reaction to channel input (e.g. a widget
-   * submission) — routed through the client's spoken-update channel. No-op when the
-   * session isn't live; empty instructions are dropped.
+   * submission or initial tour step) — routed through the client's spoken-update channel.
+   * When called before the session reaches `listening`/`isSessionLive()` (for example during
+   * channel `OnInitialize()` or `OnSessionStarted()`), queues the latest prompt and flushes it
+   * once live right after the channel catalog note; empty instructions are dropped.
    */
   private requestChannelSpokenResponse(instructions: string): void {
     const trimmed = instructions?.trim() ?? '';
-    if (trimmed.length === 0 || !this.client || !this.isSessionLive()) {
+    if (trimmed.length === 0) {
       return;
     }
+    if (!this.client || !this.isSessionLive()) {
+      this.pendingChannelSpokenResponse = trimmed;
+      return;
+    }
+    this.pendingChannelSpokenResponse = null;
     this.client.RequestSpokenUpdate(trimmed);
+  }
+
+  /** Flushes a channel spoken response queued while the session was still connecting. */
+  private flushPendingChannelSpokenResponse(): void {
+    if (!this.pendingChannelSpokenResponse || !this.client || !this.isSessionLive()) {
+      return;
+    }
+    const instructions = this.pendingChannelSpokenResponse;
+    this.pendingChannelSpokenResponse = null;
+    this.client.RequestSpokenUpdate(instructions);
+  }
+
+  /** Cancels any active provider speech and clears a pre-live queued channel spoken prompt. */
+  private cancelChannelActiveResponse(): void {
+    this.pendingChannelSpokenResponse = null;
+    this.client?.CancelActiveResponse();
   }
 
   /**
@@ -4727,6 +5314,8 @@ export class RealtimeSessionRuntime {
     // nothing to dispose — only the bookkeeping to forget.
     this.discardUnmountedChannels();
     this.catalogNotePending = false;
+    this.pendingInitialContextNotes = [];
+    this.pendingChannelSpokenResponse = null;
     this.focusedChannelKey = null;
     this.lastNotedFocusedChannel = undefined;
     this.focusedChannelNotePending = false;
@@ -4963,12 +5552,20 @@ export class RealtimeSessionRuntime {
 
   /** Subscribes this service's policy handlers to the realtime client's events. */
   private wireClientHandlers(client: BaseRealtimeClient): void {
-    client.OnStateChange((state: RealtimeClientState) => this.onClientStateChange(state));
-    client.OnResponseActivity?.((active: boolean) => this.onClientResponseActivity(active));
+    client.OnStateChange((state: RealtimeClientState) => {
+      if (this.client !== client) return;
+      this.onClientStateChange(state);
+    });
+    client.OnResponseActivity?.((active: boolean) => {
+      if (this.client !== client) return;
+      this.onClientResponseActivity(active);
+    });
     client.OnTranscript((transcript: RealtimeClientTranscript) => {
+      if (this.client !== client) return;
       void this.onClientTranscript(transcript);
     });
     client.OnToolCall((call: RealtimeClientToolCall) => {
+      if (this.client !== client) return;
       void this.handleToolCall(call);
     });
     client.OnError((error: RealtimeClientError) => {
@@ -4998,27 +5595,18 @@ export class RealtimeSessionRuntime {
         });
       }
     });
-    // Usage telemetry: accumulate the driver's per-response token DELTAS and relay them to
-    // the server (onto the co-agent AIPromptRun) debounced + once at teardown. Providers
-    // without usage events simply never emit — registering is always safe.
-    client.OnUsage((usage: RealtimeClientUsage) => this.onUsageDelta(usage));
-    // TRUE BARGE-IN (user input cut off active model output — the driver already stopped
-    // the speech): the user took the floor, so any pending/queued progress narration is
-    // stale — cancel it; the next progress event re-schedules at the session-global pace.
-    // HOST POLICY (deliberate): barge-in does NOT abort in-flight delegated runs — the
-    // narration design EXPECTS the user to keep talking while delegated work runs, so
-    // killing the work on speech would cancel exactly the jobs the user asked for.
-    // Explicit cancellation is a separate, intentional act: the overlay's per-card ✕
-    // calls {@link CancelDelegation} (server cancel channel) instead.
+    client.OnUsage((usage: RealtimeClientUsage) => {
+      if (this.client !== client) return;
+      this.onUsageDelta(usage);
+    });
     client.OnInterruption(() => {
+      if (this.client !== client) return;
       this.cancelPendingNarration();
     });
-    // The provider VAD saw the user start speaking. Final-only user-transcript drivers (OpenAI,
-    // HuggingFace, xAI) emit no user interim, so this is their only real user-turn start. It goes
-    // to its own slot (or item-keyed map entry when `itemId` is present), not the shared turn slot:
-    // the user transcript arrives asynchronously, so the assistant's reply may already be streaming
-    // and must keep its own start.
-    client.OnUserSpeechStart((itemId?: string) => this.markUserSpeechStart(itemId));
+    client.OnUserSpeechStart((itemId?: string) => {
+      if (this.client !== client) return;
+      this.markUserSpeechStart(itemId);
+    });
     client.OnRemoteVideo((video: MediaVideoSource) => this.onAgentVideo(client, video));
   }
 
@@ -5068,9 +5656,14 @@ export class RealtimeSessionRuntime {
   private onClientStateChange(state: RealtimeClientState): void {
     const mapped = this.mapClientState(state);
     if (mapped) {
+      if (mapped === 'speaking') {
+        this.userTurnPendingAssistantSpeech = false;
+      }
       this.setConnectionState(mapped);
       this.flushChannelCatalogNote();
+      this.flushInitialContextNotes();
       this.flushFocusedChannelNote();
+      this.flushPendingChannelSpokenResponse();
     }
   }
 
@@ -5132,11 +5725,15 @@ export class RealtimeSessionRuntime {
       // silence gap is timed where its audio really is — not inherited from the prior
       // turn's end. Narration interims are ephemeral and excluded (Kind guard inside).
       this.markTurnAudioStart(transcript.Kind);
+      if (transcript.Role === 'Assistant') {
+        this.userTurnPendingAssistantSpeech = false;
+      }
       if (transcript.Role === 'User') {
         if (!this.hasActiveInterimUserCaption) {
           if (transcript.Text.trim().length === 0) {
             return;
           }
+          this.userTurnPendingAssistantSpeech = true;
           this.hasActiveInterimUserCaption = true;
           this.pendingUserCaption = transcript.Text;
           this.appendCaption({ Role: 'User', Text: this.pendingUserCaption });
@@ -5153,6 +5750,7 @@ export class RealtimeSessionRuntime {
       this.releaseUserSpeechStart(transcript.ItemId);
     }
     if (transcript.Role === 'Assistant') {
+      this.userTurnPendingAssistantSpeech = false;
       this.hasActiveInterimUserCaption = false;
       this.pendingUserCaption = '';
       if (transcript.Kind === 'narration') {
@@ -5248,6 +5846,7 @@ export class RealtimeSessionRuntime {
    * fallback (keeping the first onset unless {@link userSpeechStartSuperseded} is set).
    */
   private markUserSpeechStart(itemId?: string): void {
+    this.userTurnPendingAssistantSpeech = true;
     if (itemId !== undefined && itemId.length > 0) {
       if (this.userSpeechStartByItemId.has(itemId)) {
         return;
@@ -5349,6 +5948,7 @@ export class RealtimeSessionRuntime {
     if (transcript.trim().length === 0) {
       return;
     }
+    this.userTurnPendingAssistantSpeech = true;
     if (this.firstUserTranscript === null) {
       // First spoken user utterance — the naming seed for a session-created conversation.
       this.firstUserTranscript = transcript;
@@ -5406,6 +6006,8 @@ export class RealtimeSessionRuntime {
       // faster first-update path, which read as "no debounce") and spokenNarrations
       // (so the story never repeats across closely-spaced calls).
       this.delegationBurstStartedAt = Date.now();
+      this.delegationBurstHadPreSpeech = !this.userTurnPendingAssistantSpeech || (this.client?.IsAudioPlaying ?? false);
+      this.userTurnPendingAssistantSpeech = false;
       this.narrationCount = 0;
       this.pendingNarrationMessages = [];
       this.lastNarratedTail = '';
@@ -6141,14 +6743,18 @@ export class RealtimeSessionRuntime {
 
   /**
    * ms until the next spoken update is allowed. Two constraints, BOTH enforced:
-   * - first update of a burst: no earlier than ~5s after the burst started;
+   * - first update of a burst: ~5s when the model already spoke pre-tool audio, or ~400ms when a
+   *   slow server tool fired silently with zero preceding assistant speech (prevents 5s dead air);
    * - ~8s since the last spoken update, SESSION-global — so sequential tool calls
    *   that reset the burst can never narrate faster than the interval.
    */
   private nextNarrationDelayMs(): number {
     const now = Date.now();
+    const firstDelay = this.delegationBurstHadPreSpeech
+      ? RealtimeSessionRuntime.firstNarrationDelayMs
+      : RealtimeSessionRuntime.silentToolFirstNarrationDelayMs;
     const firstAnchor = this.narrationCount === 0
-      ? this.delegationBurstStartedAt + RealtimeSessionRuntime.firstNarrationDelayMs
+      ? this.delegationBurstStartedAt + firstDelay
       : 0;
     const spacingFloor = this.lastDelegationNarrationAt > 0
       ? this.lastDelegationNarrationAt + RealtimeSessionRuntime.narrationIntervalMs
@@ -6275,6 +6881,7 @@ export class RealtimeSessionRuntime {
   private async releaseCallResources(end: SessionEndReason): Promise<void> {
     // First: stop asserting liveness. A pulse racing the close would re-stamp LastActiveAt on a
     // session we are deliberately ending, leaving an Idle row the janitor then has to age out.
+    this.clearPendingEndCall();
     this.stopLivenessPulse();
     this.teardownDelegationProgress();
     this.stopSessionEvents();
@@ -6311,13 +6918,20 @@ export class RealtimeSessionRuntime {
     // Hand the platform back whatever opening the microphone changed. Stopping the tracks is not
     // the same thing: iOS, for instance, is put into a record-and-play audio category for the call,
     // and leaving it there changes the route and volume behaviour of every sound the app makes
-    // afterwards. A microphone still opening is left to its start, which releases it once the
-    // opening returns ({@link microphoneLease}).
+    // afterwards. A microphone still opening is released once the opening returns: by this teardown
+    // when the start has not taken it yet, otherwise by its start ({@link microphoneLease}).
+    const preopened = this.preopenedMicrophone;
+    if (preopened) {
+      const released = this.releasePreopenedMicrophone(preopened);
+      if (!preopened.Lease.Opening) {
+        await released;
+      }
+    }
     const lease = this.microphoneLease;
-    if (lease && !lease.Opening) {
+    if (lease) {
       this.microphoneLease = null;
-      if (!this.usingExternalAudioTap) {
-        await this.releaseMicrophone();
+      if (!lease.Opening) {
+        await this.releaseMicrophoneLease(lease);
       }
     }
 
@@ -6367,6 +6981,9 @@ export class RealtimeSessionRuntime {
     this.sessionConversationId = null;
     this.sessionClockStartMs = null;
     this.narrationTemplate = null;
+    this.desktopControlNoteTemplate = null;
+    this.desktopControlNoteFoldedAtMint = false;
+    this.unregisterBuiltinSessionTools();
     this.clientResponseActive = false;
     this.inFlightClientTools.clear();
     this._inFlightClientTools$.next([]);
@@ -6384,6 +7001,18 @@ export class RealtimeSessionRuntime {
     // Surface generic session-ended for the conversations runtime bridge, with why it ended.
     if (closedSessionId) {
       this._sessionEnded$.next({ sessionId: closedSessionId, reason: end });
+    }
+  }
+
+  /** Marks one microphone lease released and calls {@link releaseMicrophone} once no hardware microphone leases remain. */
+  private async releaseMicrophoneLease(lease: MicrophoneLease): Promise<void> {
+    if (lease.UsesExternalTap || lease.Released) {
+      return;
+    }
+    lease.Released = true;
+    this.activeMicLeases.delete(lease);
+    if (this.activeMicLeases.size === 0) {
+      await this.releaseMicrophone();
     }
   }
 
@@ -6432,6 +7061,10 @@ export class RealtimeSessionRuntime {
 
   /** Resets reactive + internal state at the start of a session. */
   private resetState(): void {
+    this.clearPendingEndCall();
+    this.desktopControlNoteFoldedAtMint = false;
+    this.userTurnPendingAssistantSpeech = false;
+    this.delegationBurstHadPreSpeech = true;
     this._captions$.next([]);
     this.pendingUserCaption = '';
     this.hasActiveInterimUserCaption = false;
@@ -6455,6 +7088,7 @@ export class RealtimeSessionRuntime {
     this.activeHostNarrowing = null;
     this.usingExternalAudioTap = false;
     this.externalAudioTap = null;
+    this.externalAudioTapBinding = null;
     this.activeSpeaker = null;
   }
 
@@ -6477,20 +7111,29 @@ export class RealtimeSessionRuntime {
     tap: INotetakerAudioTap,
     client: BaseRealtimeClient,
     forwardPcmFrames: boolean,
-  ): void {
+  ): ExternalAudioTapBinding {
     this.teardownExternalAudioTap();
+    const binding: ExternalAudioTapBinding = {
+      Tap: tap,
+      Unsubscribers: [],
+      Disposed: false,
+    };
+    this.externalAudioTapBinding = binding;
     this.externalAudioTap = tap;
     this.activeSpeaker = tap.GetActiveSpeaker();
     if (forwardPcmFrames) {
       const unsubPcm = tap.SubscribePcmFrames((frame) => {
+        if (this.client !== client) return;
         client.SendExternalAudioPcm?.(frame.Pcm16, frame.SampleRate);
       });
-      this.externalAudioTapUnsubscribers.push(unsubPcm);
+      binding.Unsubscribers.push(unsubPcm);
     }
     const unsubSpeaker = tap.SubscribeSpeakerActivity((event) => {
+      if (this.client !== client) return;
       this.handleExternalSpeakerActivity(event);
     });
-    this.externalAudioTapUnsubscribers.push(unsubSpeaker);
+    binding.Unsubscribers.push(unsubSpeaker);
+    return binding;
   }
 
   /** Handles external speaker-activity transitions with debounced `[speaker-turn]` context notes. */
@@ -6523,22 +7166,42 @@ export class RealtimeSessionRuntime {
     }, SPEAKER_TURN_NOTE_DEBOUNCE_MS);
   }
 
-  /** Unsubscribes all listeners from the attached external audio tap without stopping tap-owned tracks. */
+  /** Unsubscribes all listeners from the active external audio tap without stopping tap-owned tracks. */
   private teardownExternalAudioTap(): void {
+    if (this.externalAudioTapBinding) {
+      this.teardownExternalAudioTapBinding(this.externalAudioTapBinding);
+      return;
+    }
     if (this.speakerTurnNoteTimer) {
       clearTimeout(this.speakerTurnNoteTimer);
       this.speakerTurnNoteTimer = null;
     }
-    for (const unsubscribe of this.externalAudioTapUnsubscribers) {
-      try {
-        unsubscribe();
-      } catch (error) {
-        console.error('[RealtimeSession] External audio tap unsubscribe threw:', error);
-      }
-    }
-    this.externalAudioTapUnsubscribers = [];
     this.externalAudioTap = null;
     this.activeSpeaker = null;
+  }
+
+  /** Unsubscribes a single start's tap binding once and clears shared runtime fields only if still owned by it. */
+  private teardownExternalAudioTapBinding(binding: ExternalAudioTapBinding): void {
+    if (!binding.Disposed) {
+      binding.Disposed = true;
+      for (const unsubscribe of binding.Unsubscribers) {
+        try {
+          unsubscribe();
+        } catch (error) {
+          console.error('[RealtimeSession] External audio tap unsubscribe threw:', error);
+        }
+      }
+      binding.Unsubscribers = [];
+    }
+    if (this.externalAudioTapBinding === binding) {
+      if (this.speakerTurnNoteTimer) {
+        clearTimeout(this.speakerTurnNoteTimer);
+        this.speakerTurnNoteTimer = null;
+      }
+      this.externalAudioTapBinding = null;
+      this.externalAudioTap = null;
+      this.activeSpeaker = null;
+    }
   }
 
   /** Starts the listen-only turn coordinator when the active session runs in `'listen-only'` mode. */

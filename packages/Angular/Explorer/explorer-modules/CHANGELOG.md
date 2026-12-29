@@ -1,5 +1,72 @@
 # @memberjunction/ng-explorer-modules
 
+## 6.3.0-edge.7
+
+### Patch Changes
+
+- Updated dependencies [a9792ef]
+- Updated dependencies [ab2d896]
+- Updated dependencies [80eec02]
+- Updated dependencies [735d927]
+- Updated dependencies [38d7d9e]
+- Updated dependencies [68bdbe5]
+- Updated dependencies [44f9588]
+- Updated dependencies [2512dbb]
+- Updated dependencies [5dc7470]
+- Updated dependencies [add8582]
+- Updated dependencies [c022714]
+- Updated dependencies [bdedecb]
+- Updated dependencies [0d93e87]
+- Updated dependencies [f1a0831]
+- Updated dependencies
+- Updated dependencies [8b60706]
+- Updated dependencies [26d8f46]
+- Updated dependencies [f122ec3]
+- Updated dependencies [4c12d95]
+- Updated dependencies [8dfd21b]
+  - @memberjunction/ng-explorer-settings@6.3.0-edge.7
+  - @memberjunction/ng-explorer-core@6.3.0-edge.7
+  - @memberjunction/ng-shared@6.3.0-edge.7
+  - @memberjunction/ng-core-entity-forms@6.3.0-edge.7
+  - @memberjunction/ng-workspace-initializer@6.3.0-edge.7
+  - @memberjunction/ng-link-directives@6.3.0-edge.7
+  - @memberjunction/ng-container-directives@6.3.0-edge.7
+
+## 6.3.0-edge.6
+
+### Patch Changes
+
+- Updated dependencies [9bbe710]
+- Updated dependencies [8c2b191]
+- Updated dependencies [1f4ce82]
+- Updated dependencies [5f53d0e]
+- Updated dependencies [434a681]
+- Updated dependencies [976e255]
+- Updated dependencies [4763f00]
+- Updated dependencies [59fd3ff]
+- Updated dependencies [f0507b7]
+- Updated dependencies [e3eb91a]
+- Updated dependencies [303c70b]
+- Updated dependencies [a049ffd]
+- Updated dependencies [94409e7]
+- Updated dependencies [7335284]
+- Updated dependencies [eaa1a53]
+- Updated dependencies [950a469]
+- Updated dependencies [3f9dda5]
+- Updated dependencies [bcdf4ca]
+- Updated dependencies [77e695f]
+- Updated dependencies [77c7987]
+- Updated dependencies [1d34911]
+- Updated dependencies [b1f263f]
+- Updated dependencies [2799136]
+  - @memberjunction/ng-explorer-core@6.3.0-edge.6
+  - @memberjunction/ng-core-entity-forms@6.3.0-edge.6
+  - @memberjunction/ng-explorer-settings@6.3.0-edge.6
+  - @memberjunction/ng-shared@6.3.0-edge.6
+  - @memberjunction/ng-link-directives@6.3.0-edge.6
+  - @memberjunction/ng-workspace-initializer@6.3.0-edge.6
+  - @memberjunction/ng-container-directives@6.3.0-edge.6
+
 ## 6.3.0-edge.5
 
 ### Patch Changes

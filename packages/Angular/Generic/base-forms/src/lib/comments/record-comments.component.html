@@ -80,84 +80,22 @@
             </div>
         }
 
-        <!-- New Thread Composer -->
+        <!-- New Thread Composer (Unified L2 Composer) -->
         @if (CanUserPostComments) {
-            <form
-                class="mj-record-comments__composer mj-record-comments__composer--top"
-                (submit)="$event.preventDefault(); OnSubmitNewThread()">
-                <label class="mj-sr-only" for="mj-record-comments-new-thread-drawer">
-                    {{ TargetFilter ? 'Comment on ' + TargetFilter.Label : 'Add a comment on this record' }}
-                </label>
-                <div class="mj-record-comments__composer-input-wrap">
-                    <textarea
-                        #newThreadTextarea
-                        id="mj-record-comments-new-thread-drawer"
-                        class="mj-record-comments__textarea"
-                        rows="2"
-                        [value]="NewThreadMessage"
-                        [placeholder]="TargetFilter ? 'Comment on ' + TargetFilter.Label + '... (use @ to mention)' : 'Comment on this record... (use @ to mention)'"
-                        (input)="OnNewThreadInput($event)"
-                        (compositionend)="OnComposerCompositionEnd($event)"
-                        (keydown)="OnComposerKeydown($event, 'new')"></textarea>
-
-                    @if (ActiveMentionContext?.Target === 'new' && FilteredMentionCandidates.length > 0) {
-                        <ul class="mj-record-comments__mention-menu" role="listbox" aria-label="Mention suggestions">
-                            @for (cand of FilteredMentionCandidates; track cand.ID; let idx = $index) {
-                                <li
-                                    role="option"
-                                    class="mj-record-comments__mention-option"
-                                    [class.mj-record-comments__mention-option--active]="idx === ActiveMentionContext?.SelectedIndex"
-                                    [attr.aria-selected]="idx === ActiveMentionContext?.SelectedIndex"
-                                    (mousedown)="$event.preventDefault(); InsertMentionCandidate(cand, 'new')">
-                                    <span class="mj-record-comments__mention-type-badge" [attr.data-type]="cand.Type">
-                                        <i [class]="cand.Type === 'agent' ? 'fa-solid fa-robot' : 'fa-solid fa-user'" aria-hidden="true"></i>
-                                    </span>
-                                    <span class="mj-record-comments__mention-name">{{ cand.Name }}</span>
-                                    @if (cand.Subtitle) {
-                                        <span class="mj-record-comments__mention-sub">{{ cand.Subtitle }}</span>
-                                    }
-                                </li>
-                            }
-                        </ul>
-                    }
-                </div>
-                @let drawerNewDraftMentions = GetDraftMentions('new');
-                @if (drawerNewDraftMentions.length > 0) {
-                    <div class="mj-record-comments__draft-mentions" aria-label="Tagged in this comment">
-                        @for (m of drawerNewDraftMentions; track m.ID) {
-                            <span
-                                class="mj-record-comments__draft-mention-chip"
-                                [class.mj-record-comments__draft-mention-chip--agent]="m.Type === 'agent'">
-                                <i [class]="m.Type === 'agent' ? 'fa-solid fa-robot' : 'fa-solid fa-user'" aria-hidden="true"></i>
-                                <span>&#64;{{ m.Name }}</span>
-                                <button
-                                    type="button"
-                                    class="mj-record-comments__draft-mention-remove"
-                                    [title]="'Remove @' + m.Name"
-                                    [attr.aria-label]="'Remove @' + m.Name"
-                                    (click)="RemoveDraftMention(m, 'new')">
-                                    <i class="fa-solid fa-xmark" aria-hidden="true"></i>
-                                </button>
-                            </span>
-                        }
-                    </div>
-                }
-                <div class="mj-record-comments__composer-footer">
-                    <button
-                        type="submit"
-                        class="mj-record-comments__submit-btn"
-                        [disabled]="!NewThreadMessage.trim() || IsSubmittingNewThread">
-                        @if (IsSubmittingNewThread) {
-                            <i class="fa-solid fa-spinner fa-spin" aria-hidden="true"></i>
-                            Posting...
-                        } @else {
-                            <i class="fa-solid fa-paper-plane" aria-hidden="true"></i>
-                            Comment
-                        }
-                    </button>
-                    <span class="mj-record-comments__composer-hint">Enter to send · Shift+Enter for newline · &#64; to mention</span>
-                </div>
-            </form>
+            <div class="mj-record-comments__composer mj-record-comments__composer--top">
+                <mj-comment-composer
+                    [Provider]="ProviderToUse"
+                    [InputId]="'mj-record-comments-new-thread-drawer'"
+                    [Placeholder]="TargetFilter ? 'Comment on ' + TargetFilter.Label + '... (@ to mention people or agents)' : 'Comment on this record... (@ to mention people or agents)'"
+                    [SubmitLabel]="IsSubmittingNewThread ? 'Posting...' : 'Comment'"
+                    [Disabled]="IsSubmittingNewThread"
+                    [AutoFocus]="IsOpen"
+                    [DraftText]="NewThreadMessage"
+                    [HintText]="'Enter to send · Shift+Enter for newline · @ to mention'"
+                    (DraftChange)="OnNewThreadDraftChange($event)"
+                    (Submitted)="OnNewThreadComposerSubmit($event)">
+                </mj-comment-composer>
+            </div>
         }
 
         <!-- Thread List -->
@@ -188,8 +126,10 @@
                         @for (thread of group.Threads; track thread.Conversation.ID) {
                             <article
                                 class="mj-record-comments__thread"
+                                [attr.data-conversation-id]="thread.Conversation.ID"
                                 [class.mj-record-comments__thread--resolved]="thread.Conversation.IsResolved"
-                                [class.mj-record-comments__thread--suggestion]="thread.IsFieldSuggestion">
+                                [class.mj-record-comments__thread--suggestion]="thread.IsFieldSuggestion"
+                                [class.mj-record-comments__thread--deeplink]="thread.IsDeepLinkActive">
                                 <div class="mj-record-comments__thread-header">
                                     <button
                                         type="button"
@@ -256,48 +196,29 @@
                                 @if (thread.Messages.length > 0) {
                                     <div class="mj-record-comments__messages">
                                         @for (msg of thread.Messages; track msg.ID) {
-                                            <div class="mj-record-comments__message" [class.mj-record-comments__message--ai]="msg.Role === 'AI'">
+                                            <div
+                                                class="mj-record-comments__message"
+                                                [attr.data-message-id]="msg.ID"
+                                                [class.mj-record-comments__message--ai]="msg.Role === 'AI'"
+                                                [class.mj-record-comments__message--deeplink]="IsMessageDeepLinkActive(msg.ID)">
                                                 <div class="mj-record-comments__avatar" [class.mj-record-comments__avatar--ai]="msg.Role === 'AI'">
                                                     {{ FormatAuthorInitials(msg) }}
                                                 </div>
                                                 <div class="mj-record-comments__message-content">
                                                     <div class="mj-record-comments__message-meta">
                                                         <span class="mj-record-comments__author">
-                                                            {{ msg.Role === 'AI' ? 'AI Assistant' : (msg.User || 'User') }}
+                                                            {{ FormatAuthorName(msg) }}
                                                         </span>
                                                         <span class="mj-record-comments__timestamp">
                                                             {{ FormatRelativeTime(msg.__mj_CreatedAt) }}
                                                         </span>
                                                     </div>
                                                     <div class="mj-record-comments__message-body">
-                                                        @for (seg of ParseMessageSegments(msg.Message); track $index) {
-                                                            @if (seg.Kind === 'mention' && seg.ID) {
-                                                                <button
-                                                                    type="button"
-                                                                    class="mj-record-comments__mention-pill mj-record-comments__mention-pill--clickable"
-                                                                    [class.mj-record-comments__mention-pill--agent]="seg.MentionType === 'agent'"
-                                                                    [class.mj-record-comments__mention-pill--user]="seg.MentionType === 'user'"
-                                                                    mjRecordLink
-                                                                    [EntityName]="seg.EntityName"
-                                                                    [RecordID]="seg.ID"
-                                                                    [DisplayName]="seg.Name"
-                                                                    [title]="'Open ' + seg.Name + ' (' + (seg.MentionType === 'agent' ? 'AI Agent' : 'User') + ')'"
-                                                                    (Navigate)="OnMentionRecordNavigate($event)">
-                                                                    <i [class]="seg.MentionType === 'agent' ? 'fa-solid fa-robot' : 'fa-solid fa-user'" aria-hidden="true"></i>
-                                                                    <span>&#64;{{ seg.Name }}</span>
-                                                                </button>
-                                                            } @else if (seg.Kind === 'mention') {
-                                                                <span
-                                                                    class="mj-record-comments__mention-pill"
-                                                                    [class.mj-record-comments__mention-pill--agent]="seg.MentionType === 'agent'"
-                                                                    [class.mj-record-comments__mention-pill--user]="seg.MentionType === 'user'">
-                                                                    <i [class]="seg.MentionType === 'agent' ? 'fa-solid fa-robot' : 'fa-solid fa-user'" aria-hidden="true"></i>
-                                                                    <span>&#64;{{ seg.Name }}</span>
-                                                                </span>
-                                                            } @else {
-                                                                <span class="mj-record-comments__message-text">{{ seg.Text }}</span>
-                                                            }
-                                                        }
+                                                        <mj-comment-mention-text
+                                                            [Provider]="ProviderToUse"
+                                                            [Text]="msg.Message || ''"
+                                                            (MentionClicked)="OnMentionPillClick($event)">
+                                                        </mj-comment-mention-text>
                                                     </div>
                                                 </div>
                                             </div>
@@ -305,76 +226,26 @@
                                     </div>
                                 }
 
+                                @if (thread.WorkingAgentName) {
+                                    <div class="mj-record-comments__working-pill" role="status" aria-live="polite">
+                                        <span class="mj-record-comments__working-sparkle" aria-hidden="true">&#10022;</span>
+                                        <span>{{ thread.WorkingAgentName }} is working&hellip;</span>
+                                    </div>
+                                }
+
                                 <!-- Reply Composer -->
                                 @if (CanUserPostComments && thread.ShowReplyComposer) {
-                                    @let drawerReplyDraftMentions = GetDraftMentions(thread.Conversation.ID);
-                                    @if (drawerReplyDraftMentions.length > 0) {
-                                        <div class="mj-record-comments__draft-mentions" aria-label="Tagged in this reply">
-                                            @for (m of drawerReplyDraftMentions; track m.ID) {
-                                                <span
-                                                    class="mj-record-comments__draft-mention-chip"
-                                                    [class.mj-record-comments__draft-mention-chip--agent]="m.Type === 'agent'">
-                                                    <i [class]="m.Type === 'agent' ? 'fa-solid fa-robot' : 'fa-solid fa-user'" aria-hidden="true"></i>
-                                                    <span>&#64;{{ m.Name }}</span>
-                                                    <button
-                                                        type="button"
-                                                        class="mj-record-comments__draft-mention-remove"
-                                                        [title]="'Remove @' + m.Name"
-                                                        [attr.aria-label]="'Remove @' + m.Name"
-                                                        (click)="RemoveDraftMention(m, thread.Conversation.ID)">
-                                                        <i class="fa-solid fa-xmark" aria-hidden="true"></i>
-                                                    </button>
-                                                </span>
-                                            }
-                                        </div>
-                                    }
-                                    <form
-                                        class="mj-record-comments__reply-form"
-                                        (submit)="$event.preventDefault(); OnSubmitReply(thread.Conversation.ID)">
-                                        <label class="mj-sr-only" [attr.for]="'mj-reply-' + thread.Conversation.ID">
-                                            Reply to {{ thread.AnchorBadgeLabel }} thread
-                                        </label>
-                                        <div class="mj-record-comments__composer-input-wrap">
-                                            <textarea
-                                                [id]="'mj-reply-' + thread.Conversation.ID"
-                                                class="mj-record-comments__reply-textarea"
-                                                rows="1"
-                                                placeholder="Reply... (@ to mention)"
-                                                [value]="GetReplyDraft(thread.Conversation.ID)"
-                                                (input)="OnReplyInput(thread.Conversation.ID, $event)"
-                                                (compositionend)="OnComposerCompositionEnd($event)"
-                                                (keydown)="OnComposerKeydown($event, thread.Conversation.ID)"></textarea>
-
-                                            @if (ActiveMentionContext?.Target === thread.Conversation.ID && FilteredMentionCandidates.length > 0) {
-                                                <ul class="mj-record-comments__mention-menu" role="listbox" aria-label="Mention suggestions">
-                                                    @for (cand of FilteredMentionCandidates; track cand.ID; let idx = $index) {
-                                                        <li
-                                                            role="option"
-                                                            class="mj-record-comments__mention-option"
-                                                            [class.mj-record-comments__mention-option--active]="idx === ActiveMentionContext?.SelectedIndex"
-                                                            [attr.aria-selected]="idx === ActiveMentionContext?.SelectedIndex"
-                                                            (mousedown)="$event.preventDefault(); InsertMentionCandidate(cand, thread.Conversation.ID)">
-                                                            <span class="mj-record-comments__mention-type-badge" [attr.data-type]="cand.Type">
-                                                                <i [class]="cand.Type === 'agent' ? 'fa-solid fa-robot' : 'fa-solid fa-user'" aria-hidden="true"></i>
-                                                            </span>
-                                                            <span class="mj-record-comments__mention-name">{{ cand.Name }}</span>
-                                                            @if (cand.Subtitle) {
-                                                                <span class="mj-record-comments__mention-sub">{{ cand.Subtitle }}</span>
-                                                            }
-                                                        </li>
-                                                    }
-                                                </ul>
-                                            }
-                                        </div>
-                                        <button
-                                            type="submit"
-                                            class="mj-record-comments__reply-btn"
-                                            title="Send reply"
-                                            aria-label="Send reply"
-                                            [disabled]="!GetReplyDraft(thread.Conversation.ID).trim() || SubmittingReplyConversationId === thread.Conversation.ID">
-                                            <i class="fa-solid fa-paper-plane" aria-hidden="true"></i>
-                                        </button>
-                                    </form>
+                                    <mj-comment-composer
+                                        [Provider]="ProviderToUse"
+                                        [InputId]="'mj-reply-' + thread.Conversation.ID"
+                                        [Placeholder]="'Reply... (@ to mention)'"
+                                        [SubmitLabel]="'Reply'"
+                                        [Compact]="true"
+                                        [Disabled]="SubmittingReplyConversationId === thread.Conversation.ID"
+                                        [DraftText]="GetReplyDraft(thread.Conversation.ID)"
+                                        (DraftChange)="OnReplyDraftChange(thread.Conversation.ID, $event)"
+                                        (Submitted)="OnReplyComposerSubmit(thread.Conversation.ID, $event)">
+                                    </mj-comment-composer>
                                 }
                             </article>
                         }
@@ -509,13 +380,24 @@
             @for (thread of VisibleThreads; track thread.Conversation.ID) {
                 <article
                     class="mj-record-comments__thread mj-record-comments__thread--compact"
+                    [attr.data-conversation-id]="thread.Conversation.ID"
                     [class.mj-record-comments__thread--suggestion]="thread.IsFieldSuggestion">
-                    @if (!thread.IsFieldSuggestion) {
+                    @if (!thread.IsFieldSuggestion || thread.RestrictedFields.length > 0) {
                         <div class="mj-record-comments__thread-header">
-                            <span class="mj-record-comments__thread-title">
-                                {{ thread.Messages.length }} {{ thread.Messages.length === 1 ? 'comment' : 'comments' }}
-                            </span>
-                            @if (CanUserPostComments) {
+                            @if (!thread.IsFieldSuggestion) {
+                                <span class="mj-record-comments__thread-title">
+                                    {{ thread.Messages.length }} {{ thread.Messages.length === 1 ? 'comment' : 'comments' }}
+                                </span>
+                            }
+                            @if (thread.RestrictedFields.length > 0) {
+                                <span
+                                    class="mj-record-comments__fls-chip"
+                                    [title]="'FLS-protected fields referenced: ' + thread.RestrictedFields.join(', ')">
+                                    <i class="fa-solid fa-shield-halved" aria-hidden="true"></i>
+                                    FLS
+                                </span>
+                            }
+                            @if (CanUserPostComments && !thread.IsFieldSuggestion) {
                                 <button
                                     type="button"
                                     class="mj-record-comments__resolve-btn"
@@ -539,6 +421,19 @@
                             (Navigate)="OnMentionRecordNavigate($event)"
                             (RecordMutated)="OnDriverRecordMutated()">
                         </mj-comment-card-driver-host>
+                    } @else if (thread.QuotedValue !== null) {
+                        <div
+                            class="mj-record-comments__quoted-value"
+                            [class.mj-record-comments__quoted-value--changed]="thread.HasValueChangedSinceComment">
+                            <span class="mj-record-comments__quoted-label">Value when commented:</span>
+                            <code class="mj-record-comments__quoted-code">{{ thread.QuotedValue }}</code>
+                            @if (thread.HasValueChangedSinceComment && thread.CurrentLiveValue !== null) {
+                                <span class="mj-record-comments__quoted-diff" title="Field value has changed since this thread started">
+                                    <i class="fa-solid fa-arrow-right" aria-hidden="true"></i>
+                                    Now: <code>{{ thread.CurrentLiveValue }}</code>
+                                </span>
+                            }
+                        </div>
                     }
 
                     @if (thread.Messages.length > 0) {
@@ -551,41 +446,18 @@
                                     <div class="mj-record-comments__message-content">
                                         <div class="mj-record-comments__message-meta">
                                             <span class="mj-record-comments__author">
-                                                {{ msg.Role === 'AI' ? 'AI Assistant' : (msg.User || 'User') }}
+                                                {{ FormatAuthorName(msg) }}
                                             </span>
                                             <span class="mj-record-comments__timestamp">
                                                 {{ FormatRelativeTime(msg.__mj_CreatedAt) }}
                                             </span>
                                         </div>
                                         <div class="mj-record-comments__message-body">
-                                            @for (seg of ParseMessageSegments(msg.Message); track $index) {
-                                                @if (seg.Kind === 'mention' && seg.ID) {
-                                                    <button
-                                                        type="button"
-                                                        class="mj-record-comments__mention-pill mj-record-comments__mention-pill--clickable"
-                                                        [class.mj-record-comments__mention-pill--agent]="seg.MentionType === 'agent'"
-                                                        [class.mj-record-comments__mention-pill--user]="seg.MentionType === 'user'"
-                                                        mjRecordLink
-                                                        [EntityName]="seg.EntityName"
-                                                        [RecordID]="seg.ID"
-                                                        [DisplayName]="seg.Name"
-                                                        [title]="'Open ' + seg.Name + ' (' + (seg.MentionType === 'agent' ? 'AI Agent' : 'User') + ')'"
-                                                        (Navigate)="OnMentionRecordNavigate($event)">
-                                                        <i [class]="seg.MentionType === 'agent' ? 'fa-solid fa-robot' : 'fa-solid fa-user'" aria-hidden="true"></i>
-                                                        <span>&#64;{{ seg.Name }}</span>
-                                                    </button>
-                                                } @else if (seg.Kind === 'mention') {
-                                                    <span
-                                                        class="mj-record-comments__mention-pill"
-                                                        [class.mj-record-comments__mention-pill--agent]="seg.MentionType === 'agent'"
-                                                        [class.mj-record-comments__mention-pill--user]="seg.MentionType === 'user'">
-                                                        <i [class]="seg.MentionType === 'agent' ? 'fa-solid fa-robot' : 'fa-solid fa-user'" aria-hidden="true"></i>
-                                                        <span>&#64;{{ seg.Name }}</span>
-                                                    </span>
-                                                } @else {
-                                                    <span class="mj-record-comments__message-text">{{ seg.Text }}</span>
-                                                }
-                                            }
+                                            <mj-comment-mention-text
+                                                [Provider]="ProviderToUse"
+                                                [Text]="msg.Message || ''"
+                                                (MentionClicked)="OnMentionPillClick($event)">
+                                            </mj-comment-mention-text>
                                         </div>
                                     </div>
                                 </div>
@@ -593,72 +465,25 @@
                         </div>
                     }
 
-                    @if (CanUserPostComments && thread.ShowReplyComposer) {
-                        @let popoverReplyDraftMentions = GetDraftMentions(thread.Conversation.ID);
-                        @if (popoverReplyDraftMentions.length > 0) {
-                            <div class="mj-record-comments__draft-mentions" aria-label="Tagged in this reply">
-                                @for (m of popoverReplyDraftMentions; track m.ID) {
-                                    <span
-                                        class="mj-record-comments__draft-mention-chip"
-                                        [class.mj-record-comments__draft-mention-chip--agent]="m.Type === 'agent'">
-                                        <i [class]="m.Type === 'agent' ? 'fa-solid fa-robot' : 'fa-solid fa-user'" aria-hidden="true"></i>
-                                        <span>&#64;{{ m.Name }}</span>
-                                        <button
-                                            type="button"
-                                            class="mj-record-comments__draft-mention-remove"
-                                            [title]="'Remove @' + m.Name"
-                                            [attr.aria-label]="'Remove @' + m.Name"
-                                            (click)="RemoveDraftMention(m, thread.Conversation.ID)">
-                                            <i class="fa-solid fa-xmark" aria-hidden="true"></i>
-                                        </button>
-                                    </span>
-                                }
-                            </div>
-                        }
-                        <form
-                            class="mj-record-comments__reply-form"
-                            (submit)="$event.preventDefault(); OnSubmitReply(thread.Conversation.ID)">
-                            <label class="mj-sr-only" [attr.for]="'mj-popover-reply-' + thread.Conversation.ID">
-                                Reply to {{ PopoverTarget.Label }}
-                            </label>
-                            <div class="mj-record-comments__composer-input-wrap">
-                                <textarea
-                                    [id]="'mj-popover-reply-' + thread.Conversation.ID"
-                                    class="mj-record-comments__reply-textarea"
-                                    rows="1"
-                                    placeholder="Reply... (@ to mention)"
-                                    [value]="GetReplyDraft(thread.Conversation.ID)"
-                                    (input)="OnReplyInput(thread.Conversation.ID, $event)"
-                                    (compositionend)="OnComposerCompositionEnd($event)"
-                                    (keydown)="OnComposerKeydown($event, thread.Conversation.ID)"></textarea>
+                    @if (thread.WorkingAgentName) {
+                        <div class="mj-record-comments__working-pill" role="status" aria-live="polite">
+                            <span class="mj-record-comments__working-sparkle" aria-hidden="true">&#10022;</span>
+                            <span>{{ thread.WorkingAgentName }} is working&hellip;</span>
+                        </div>
+                    }
 
-                                @if (ActiveMentionContext?.Target === thread.Conversation.ID && FilteredMentionCandidates.length > 0) {
-                                    <ul class="mj-record-comments__mention-menu" role="listbox" aria-label="Mention suggestions">
-                                        @for (cand of FilteredMentionCandidates; track cand.ID; let idx = $index) {
-                                            <li
-                                                role="option"
-                                                class="mj-record-comments__mention-option"
-                                                [class.mj-record-comments__mention-option--active]="idx === ActiveMentionContext?.SelectedIndex"
-                                                [attr.aria-selected]="idx === ActiveMentionContext?.SelectedIndex"
-                                                (mousedown)="$event.preventDefault(); InsertMentionCandidate(cand, thread.Conversation.ID)">
-                                                <span class="mj-record-comments__mention-type-badge" [attr.data-type]="cand.Type">
-                                                    <i [class]="cand.Type === 'agent' ? 'fa-solid fa-robot' : 'fa-solid fa-user'" aria-hidden="true"></i>
-                                                </span>
-                                                <span class="mj-record-comments__mention-name">{{ cand.Name }}</span>
-                                            </li>
-                                        }
-                                    </ul>
-                                }
-                            </div>
-                            <button
-                                type="submit"
-                                class="mj-record-comments__reply-btn"
-                                title="Send reply"
-                                aria-label="Send reply"
-                                [disabled]="!GetReplyDraft(thread.Conversation.ID).trim() || SubmittingReplyConversationId === thread.Conversation.ID">
-                                <i class="fa-solid fa-paper-plane" aria-hidden="true"></i>
-                            </button>
-                        </form>
+                    @if (CanUserPostComments && thread.ShowReplyComposer) {
+                        <mj-comment-composer
+                            [Provider]="ProviderToUse"
+                            [InputId]="'mj-popover-reply-' + thread.Conversation.ID"
+                            [Placeholder]="'Reply... (@ to mention)'"
+                            [SubmitLabel]="'Reply'"
+                            [Compact]="true"
+                            [Disabled]="SubmittingReplyConversationId === thread.Conversation.ID"
+                            [DraftText]="GetReplyDraft(thread.Conversation.ID)"
+                            (DraftChange)="OnReplyDraftChange(thread.Conversation.ID, $event)"
+                            (Submitted)="OnReplyComposerSubmit(thread.Conversation.ID, $event)">
+                        </mj-comment-composer>
                     }
                 </article>
             }
@@ -666,79 +491,20 @@
 
         <!-- Start new thread on this field/section -->
         @if (CanUserPostComments) {
-            <form
-                class="mj-record-comments__composer mj-record-comments__composer--popover"
-                (submit)="$event.preventDefault(); OnSubmitNewThread()">
-                <label class="mj-sr-only" for="mj-record-comments-new-thread-popover">
-                    Start a new comment thread on {{ PopoverTarget.Label }}
-                </label>
-                <div class="mj-record-comments__composer-input-wrap">
-                    <textarea
-                        #newThreadTextarea
-                        id="mj-record-comments-new-thread-popover"
-                        class="mj-record-comments__textarea"
-                        rows="2"
-                        [value]="NewThreadMessage"
-                        [placeholder]="VisibleThreads.length > 0 ? 'Start another thread on ' + PopoverTarget.Label + '...' : 'Comment on ' + PopoverTarget.Label + '... (@ to mention)'"
-                        (input)="OnNewThreadInput($event)"
-                        (compositionend)="OnComposerCompositionEnd($event)"
-                        (keydown)="OnComposerKeydown($event, 'new')"></textarea>
-
-                    @if (ActiveMentionContext?.Target === 'new' && FilteredMentionCandidates.length > 0) {
-                        <ul class="mj-record-comments__mention-menu" role="listbox" aria-label="Mention suggestions">
-                            @for (cand of FilteredMentionCandidates; track cand.ID; let idx = $index) {
-                                <li
-                                    role="option"
-                                    class="mj-record-comments__mention-option"
-                                    [class.mj-record-comments__mention-option--active]="idx === ActiveMentionContext?.SelectedIndex"
-                                    [attr.aria-selected]="idx === ActiveMentionContext?.SelectedIndex"
-                                    (mousedown)="$event.preventDefault(); InsertMentionCandidate(cand, 'new')">
-                                    <span class="mj-record-comments__mention-type-badge" [attr.data-type]="cand.Type">
-                                        <i [class]="cand.Type === 'agent' ? 'fa-solid fa-robot' : 'fa-solid fa-user'" aria-hidden="true"></i>
-                                    </span>
-                                    <span class="mj-record-comments__mention-name">{{ cand.Name }}</span>
-                                </li>
-                            }
-                        </ul>
-                    }
-                </div>
-                @let popoverNewDraftMentions = GetDraftMentions('new');
-                @if (popoverNewDraftMentions.length > 0) {
-                    <div class="mj-record-comments__draft-mentions" aria-label="Tagged in this comment">
-                        @for (m of popoverNewDraftMentions; track m.ID) {
-                            <span
-                                class="mj-record-comments__draft-mention-chip"
-                                [class.mj-record-comments__draft-mention-chip--agent]="m.Type === 'agent'">
-                                <i [class]="m.Type === 'agent' ? 'fa-solid fa-robot' : 'fa-solid fa-user'" aria-hidden="true"></i>
-                                <span>&#64;{{ m.Name }}</span>
-                                <button
-                                    type="button"
-                                    class="mj-record-comments__draft-mention-remove"
-                                    [title]="'Remove @' + m.Name"
-                                    [attr.aria-label]="'Remove @' + m.Name"
-                                    (click)="RemoveDraftMention(m, 'new')">
-                                    <i class="fa-solid fa-xmark" aria-hidden="true"></i>
-                                </button>
-                            </span>
-                        }
-                    </div>
-                }
-                <div class="mj-record-comments__composer-footer">
-                    <button
-                        type="submit"
-                        class="mj-record-comments__submit-btn"
-                        [disabled]="!NewThreadMessage.trim() || IsSubmittingNewThread">
-                        <i class="fa-solid fa-paper-plane" aria-hidden="true"></i>
-                        Comment
-                    </button>
-                    <button
-                        type="button"
-                        class="mj-record-comments__cancel-btn"
-                        (click)="OnClose()">
-                        Cancel
-                    </button>
-                </div>
-            </form>
+            <div class="mj-record-comments__composer mj-record-comments__composer--popover">
+                <mj-comment-composer
+                    [Provider]="ProviderToUse"
+                    [InputId]="'mj-record-comments-new-thread-popover'"
+                    [Placeholder]="VisibleThreads.length > 0 ? 'Start another thread on ' + PopoverTarget.Label + '...' : 'Comment on ' + PopoverTarget.Label + '... (@ to mention)'"
+                    [SubmitLabel]="'Comment'"
+                    [ShowCancel]="true"
+                    [Disabled]="IsSubmittingNewThread"
+                    [DraftText]="NewThreadMessage"
+                    (DraftChange)="OnNewThreadDraftChange($event)"
+                    (Submitted)="OnNewThreadComposerSubmit($event)"
+                    (Cancelled)="OnClose()">
+                </mj-comment-composer>
+            </div>
         }
     </section>
 }

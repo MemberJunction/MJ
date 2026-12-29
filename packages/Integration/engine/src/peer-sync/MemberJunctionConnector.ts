@@ -16,6 +16,7 @@ import type {
 import { EscapeSQLString, NormalizeUUID, RegisterClass, UUIDsEqual } from '@memberjunction/global';
 import { RecordMapBatch, type ExistingRecordMap } from '../RecordMapBatch.js';
 import { QuoteTextLiteral } from '../prefetchFilter.js';
+import { HasPullEligibleFieldMaps } from '../FieldMapEligibility.js';
 import {
     BaseIntegrationConnector,
     type ConnectionTestResult,
@@ -382,8 +383,22 @@ export class MemberJunctionConnector extends BaseIntegrationConnector {
         const pushedMapResults: EntityMapSyncResult[] = [];
         const entityErrorMessages: string[] = [];
 
-        for (const entityMap of orderedMaps) {
+        const totalOrderedMaps = orderedMaps.length;
+        for (let mapIdx = 0; mapIdx < totalOrderedMaps; mapIdx++) {
+            const entityMap = orderedMaps[mapIdx];
             if (context.AbortSignal?.aborted) break;
+
+            const entityLabel = entityMap.ExternalObjectName || entityMap.Entity || entityMap.ID;
+            context.OnProgress?.({
+                EntityMapIndex: mapIdx,
+                TotalEntityMaps: totalOrderedMaps,
+                RecordsProcessedInCurrentMap: 0,
+                TotalRecordsInCurrentMap: 0,
+                PercentComplete: totalOrderedMaps > 0 ? Math.round((mapIdx / totalOrderedMaps) * 100) : 0,
+                EntityMapID: entityMap.ID,
+                EntityName: entityLabel,
+                MapStarted: true,
+            });
 
             const effectiveDirection = context.SyncDirection ?? entityMap.SyncDirection;
             const shouldPull =
@@ -406,7 +421,15 @@ export class MemberJunctionConnector extends BaseIntegrationConnector {
 
             const fieldMaps = context.FieldMapsByEntityMapID.get(entityMap.ID) ?? [];
 
-            if (shouldPull) {
+            // No field maps at all means the default same-name mapping, which does pull.
+            const pullWritesNothing = fieldMaps.length > 0 && !HasPullEligibleFieldMaps(fieldMaps);
+            if (shouldPull && pullWritesNothing) {
+                // Fetching anyway would create rows holding only a key, and apply the peer's deletes.
+                console.warn(
+                    `[MemberJunctionConnector] ENTITY_MAP_HAS_NO_PULL_FIELD_MAPS: every active field map of '${entityLabel}' ` +
+                    `is push-only (DestToSource), so its pull was skipped without fetching. Set a field map to SourceToDest or Both to pull it.`
+                );
+            } else if (shouldPull) {
                 const pullOutcome = await this.pullEntityChanges(
                     entityMap,
                     fieldMaps,
@@ -439,6 +462,21 @@ export class MemberJunctionConnector extends BaseIntegrationConnector {
                         updates: pullOutcome.deferredFKs,
                     });
                 }
+                context.OnProgress?.({
+                    EntityMapIndex: mapIdx,
+                    TotalEntityMaps: totalOrderedMaps,
+                    RecordsProcessedInCurrentMap: pullOutcome.processed,
+                    TotalRecordsInCurrentMap: pullOutcome.processed,
+                    PercentComplete: totalOrderedMaps > 0 ? Math.round(((mapIdx + (shouldPush ? 0.5 : 1)) / totalOrderedMaps) * 100) : 100,
+                    EntityMapID: entityMap.ID,
+                    EntityName: entityLabel,
+                    Phase: 'Pull',
+                    RecordsCreatedInCurrentMap: pullOutcome.created,
+                    RecordsUpdatedInCurrentMap: pullOutcome.updated,
+                    RecordsDeletedInCurrentMap: pullOutcome.deleted,
+                    RecordsSkippedInCurrentMap: pullOutcome.skipped,
+                    RecordsErroredInCurrentMap: pullOutcome.errored,
+                });
             }
 
             const pushRefusal = shouldPush ? this.pushRefusal(entityMap, context.ContextUser, md) : null;
@@ -469,6 +507,21 @@ export class MemberJunctionConnector extends BaseIntegrationConnector {
                 if (pushOutcome.errored > 0) {
                     mapResult.Success = false;
                 }
+                context.OnProgress?.({
+                    EntityMapIndex: mapIdx,
+                    TotalEntityMaps: totalOrderedMaps,
+                    RecordsProcessedInCurrentMap: pushOutcome.processed,
+                    TotalRecordsInCurrentMap: pushOutcome.processed,
+                    PercentComplete: totalOrderedMaps > 0 ? Math.min(Math.round(((mapIdx + 1) / totalOrderedMaps) * 100), 100) : 100,
+                    EntityMapID: entityMap.ID,
+                    EntityName: entityLabel,
+                    Phase: 'Push',
+                    RecordsCreatedInCurrentMap: pushOutcome.created,
+                    RecordsUpdatedInCurrentMap: pushOutcome.updated,
+                    RecordsDeletedInCurrentMap: pushOutcome.deleted,
+                    RecordsSkippedInCurrentMap: pushOutcome.skipped,
+                    RecordsErroredInCurrentMap: pushOutcome.errored,
+                });
             }
 
             totalProcessed += mapResult.RecordsProcessed;
@@ -478,6 +531,22 @@ export class MemberJunctionConnector extends BaseIntegrationConnector {
             totalErrored += mapResult.RecordsErrored;
             totalSkipped += mapResult.RecordsSkipped;
             entityMapResults.push(mapResult);
+
+            context.OnProgress?.({
+                EntityMapIndex: mapIdx,
+                TotalEntityMaps: totalOrderedMaps,
+                RecordsProcessedInCurrentMap: mapResult.RecordsProcessed,
+                TotalRecordsInCurrentMap: mapResult.RecordsProcessed,
+                PercentComplete: totalOrderedMaps > 0 ? Math.min(Math.round(((mapIdx + 1) / totalOrderedMaps) * 100), 100) : 100,
+                EntityMapID: entityMap.ID,
+                EntityName: entityLabel,
+                RecordsCreatedInCurrentMap: mapResult.RecordsCreated,
+                RecordsUpdatedInCurrentMap: mapResult.RecordsUpdated,
+                RecordsDeletedInCurrentMap: mapResult.RecordsDeleted,
+                RecordsSkippedInCurrentMap: mapResult.RecordsSkipped,
+                RecordsErroredInCurrentMap: mapResult.RecordsErrored,
+                MapCompleted: true,
+            });
         }
 
         // Pass 2 of Two-Pass Nullable FK Cycle Breaking on Inbound Pull

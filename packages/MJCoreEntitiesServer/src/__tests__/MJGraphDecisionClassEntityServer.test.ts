@@ -146,6 +146,7 @@ vi.mock('@memberjunction/core-entities', async (importOriginal) => {
         MJGraphConceptEntity: MockMJGraphConceptEntity,
         MJGraphEdgeEntity: MockMJGraphEdgeEntity,
         GraphPermissionProvider: MockGraphPermissionProvider,
+        GetGraphPermissionProvider: () => new MockGraphPermissionProvider(),
     };
 });
 
@@ -223,6 +224,14 @@ function makeProvider(options?: { readonly EdgeClassMode?: 'Auto' | 'Review'; re
         },
     };
     const runView = vi.fn().mockImplementation(async (params: RunViewParams) => {
+        if (params.EntityName === 'MJ: Graphs') {
+            return {
+                Success: true,
+                Results: [{ ID: GRAPH_ID, ScopeEntityID: null, ScopeRecordID: null, LoadMode: 'OnDemand' }],
+                RowCount: 1,
+                TotalRowCount: 1,
+            };
+        }
         if (params.EntityName === 'MJ: Graph Decision Classes') {
             const filter = String(params.ExtraFilter ?? '');
             if (filter.includes('Graph:ExternalAudience')) {
@@ -679,18 +688,24 @@ describe('Slice 5.3 D42 non-human approval scopes on MJGraphConceptEntityServer 
 
     it('Findings 617 & 982: enforces case-insensitive uniqueness under system authority and fails closed when provider/system user is unavailable', async () => {
         const existingId = '55555555-5555-4555-8555-555555555501';
-        const runViewSpy = vi.fn().mockResolvedValue({
-            Success: true,
-            Results: [{ ID: existingId, DecisionClass: 'Create Canon Concept:Term' }],
+        const runViewSpy = vi.fn().mockImplementation(async (params: { EntityName?: string }) => {
+            if (params?.EntityName === 'MJ: Graphs') {
+                return { Success: true, Results: [{ ID: GRAPH_ID, Name: 'Shared Graph', ScopeEntityID: null, ScopeRecordID: null }] };
+            }
+            return {
+                Success: true,
+                Results: [{ ID: existingId, DecisionClass: 'Create Canon Concept:Term' }],
+            };
         });
         const providerWithClasses = {
             Entities: [
+                { ID: 'aaaa1111-1111-4111-8111-111111111110', Name: 'MJ: Graphs' },
                 { ID: 'aaaa1111-1111-4111-8111-111111111111', Name: 'MJ: Graph Permissions' },
                 { ID: 'aaaa1111-1111-4111-8111-111111111112', Name: 'MJ: Graph Decision Classes' },
             ],
             EntityByID: () => undefined,
             EntityByName: (name: string) =>
-                name === 'MJ: Graph Permissions' || name === 'MJ: Graph Decision Classes'
+                name === 'MJ: Graphs' || name === 'MJ: Graph Permissions' || name === 'MJ: Graph Decision Classes'
                     ? { ID: 'aaaa1111-1111-4111-8111-111111111111', Name: name }
                     : undefined,
             RunView: runViewSpy,
@@ -715,7 +730,7 @@ describe('Slice 5.3 D42 non-human approval scopes on MJGraphConceptEntityServer 
         const missingMetaProvider = {
             ...providerWithClasses,
             EntityByName: (name: string) =>
-                name === 'MJ: Graph Permissions' ? { ID: 'aaaa1111-1111-4111-8111-111111111111', Name: name } : undefined,
+                name === 'MJ: Graphs' || name === 'MJ: Graph Permissions' ? { ID: 'aaaa1111-1111-4111-8111-111111111111', Name: name } : undefined,
         } as unknown as IMetadataProvider;
         dup.ProviderToUse = missingMetaProvider;
         const missingMetaRes = await ServerOperationScopeManager.Instance.RunInClientCrudBoundary(() => dup.ValidateAsync());

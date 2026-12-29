@@ -37,9 +37,10 @@ from .baselines import DUMMY_MEMBER, HEURISTIC_PREFIX
 from .encoding import CategoricalEncoding, ColumnSpec, NumericEncoding
 from .temporal import SeriesBaseline, SeriesModel
 from .trainer import TrainedPredictor
+from .trainer_schemas import QuantileGrid
 
 FORMAT_V2: Final = "ps-predictor/v2"
-TaskKind = Literal["binary", "multiclass", "continuous", "count", "non-negative", "forecast"]
+TaskKind = Literal["binary", "multiclass", "continuous", "count", "non-negative", "forecast", "quantile"]
 # What an artifact may carry: a trainer predictor, or a forecast's series model or series baseline.
 ShippablePredictor = Union[TrainedPredictor, SeriesModel, SeriesBaseline]
 SHIPPABLE_TYPES: Final = (TrainedPredictor, SeriesModel, SeriesBaseline)
@@ -90,6 +91,7 @@ class PredictorEnvelope(_Wire):
     featureSchemaHash: str
     driverBaseline: Optional[List[float]]
     transformedColumns: Optional[List[str]]
+    quantiles: Optional[QuantileGrid] = None
 
 
 def envelope_column(c: ColumnSpec) -> EnvelopeColumn:
@@ -138,7 +140,8 @@ def _refuse_yardstick(candidate: str, predictor: ShippablePredictor) -> None:
 
 def build(candidate: str, predictor: ShippablePredictor, columns: Sequence[ColumnSpec], task_kind: TaskKind,
           class_order: Optional[List[str]], feature_schema_hash: str,
-          driver_baseline: Optional[FArr], transformed_columns: Optional[List[str]]) -> BuiltArtifact:
+          driver_baseline: Optional[FArr], transformed_columns: Optional[List[str]],
+          quantiles: Optional[List[float]] = None) -> BuiltArtifact:
     """The v2 artifact of one fitted predictor. The envelope is canonical JSON (sorted keys, no spaces), so the same
     predictor and arguments always produce the same bytes and hash.
 
@@ -147,6 +150,11 @@ def build(candidate: str, predictor: ShippablePredictor, columns: Sequence[Colum
             training-window-mean series baseline, or `predictor` is not one of `SHIPPABLE_TYPES`.
     """
     _refuse_yardstick(candidate, predictor)
+    if task_kind == "quantile" and isinstance(predictor, TrainedPredictor):
+        fitted_grid = list(predictor.pipeline.steps[-1][1].quantiles)
+        if quantiles is not None and quantiles != fitted_grid:
+            raise NotShippableError("the declared quantiles differ from the fitted model")
+        quantiles = fitted_grid
     buf = io.BytesIO()
     joblib.dump(predictor, buf)
     envelope = PredictorEnvelope(
@@ -154,8 +162,11 @@ def build(candidate: str, predictor: ShippablePredictor, columns: Sequence[Colum
         featureColumns=[envelope_column(c) for c in columns], taskKind=task_kind, classOrder=class_order,
         featureSchemaHash=feature_schema_hash,
         driverBaseline=None if driver_baseline is None else [float(v) for v in np.asarray(driver_baseline).reshape(-1)],
-        transformedColumns=transformed_columns,
+        transformedColumns=transformed_columns, quantiles=quantiles,
     )
-    raw = json.dumps(envelope.model_dump(mode="json"), separators=(",", ":"), sort_keys=True).encode("utf-8")
+    fields = envelope.model_dump(mode="json")
+    if quantiles is None:
+        del fields["quantiles"]  # preserve the exact envelope of earlier task families
+    raw = json.dumps(fields, separators=(",", ":"), sort_keys=True).encode("utf-8")
     return BuiltArtifact(candidate, base64.b64encode(raw).decode("ascii"), hashlib.sha256(raw).hexdigest(),
                          feature_schema_hash, class_order)

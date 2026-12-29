@@ -64,6 +64,7 @@ export * from './catalog-narrowing';
 export * from './prior-turn-tool-result-cache';
 export * from './tool-result-format';
 export * from './prompt-component-resolver';
+export * from './prompt-template-lookup';
 export * from './scoped-prompt-config-resolver';
 export * from './agent-run-watchdog';
 export * from './agent-types';
@@ -71,6 +72,7 @@ export * from './AgentRunner';
 export * from './artifact-target-plan';
 export * from './artifact-save-retry';
 export * from './PayloadManager';
+export * from './payload-size-guard';
 export * from './ScratchpadManager';
 export * from './constants';
 export * from './runtime-state-fragment';
@@ -85,12 +87,17 @@ export * from './HomeConversationService';
 export * from './turn-source-provenance';
 export * from './ConversationToolManager';
 export * from './MemoryToolManager';
-export * from './hooks/BaseAgentMiddlewareHook';
+export * from './hooks/BaseAgentMiddlewareHook.js';
+export * from './hooks/PIIAfterActionHook.js';
 export * from './hooks/CanonD46GoverningPolicyHook';
+export * from './canon/CanonGraphClassification';
 export * from './learning/CanonVerificationRouter';
 export * from './learning/CanonLearningPromptUtils';
 export * from './learning/CanonDreamingCycleService';
 export * from './learning/CanonHarnessRefinerService';
+export * from './learning/CanonLearningCycleWorkflowTypes';
+export * from './learning/CanonLearningCycleWorkflowScope';
+export * from './learning/CanonLearningCycleWorkflowRunner';
 export * from './AgentDecisionService';
 export * from './AgentTreeBudgetTracker';
 export * from './AgentRunPersistenceCoordinator';
@@ -137,6 +144,7 @@ export * from './agent-memory-context-builder';
 export * from './agent-pre-execution-rag';
 export * from './canon/canon-context-resolver.types';
 export * from './canon/CanonContextConfig';
+export * from './canon/CanonGovernanceError';
 export * from './canon/CanonQuestionTerms';
 export * from './canon/CanonContextFormatting';
 export * from './canon/CanonContextTelemetry';
@@ -178,7 +186,18 @@ export * from './realtime/realtime-moderator-decision';
 // DelegateToTargetRequest, DelegatedResult, ToolExecutionResult, loggers) is surfaced via the
 // runner's `export *` above, so only the broker-specific symbols are named here to avoid a
 // duplicate-export collision.
-export { RealtimeToolBroker, RealtimeToolBrokerDeps, ExecutedToolCall, DelegatedRunArtifact } from './realtime/realtime-tool-broker';
+export {
+    RealtimeToolBroker,
+    RealtimeToolBrokerDeps,
+    ExecutedToolCall,
+    DelegatedRunArtifact,
+    BuildRealtimeAgentFraming,
+    BuildInteractiveSurfaceFraming,
+    BuildRealtimeAppControlGuidance,
+    BuildColleaguesClause,
+    BuildTourGuidanceClause,
+} from './realtime/realtime-tool-broker';
+export * from './realtime/realtime-prompts';
 export * from './realtime/realtime-client-session-service';
 export * from './realtime/realtime-coagent-config';
 export * from './realtime/realtime-vendor-resolution';
@@ -225,3 +244,15 @@ export * from './InboundCommsWakeRouter';
 export * from './canon/CanonSkipBridge';
 export * from './notetaker';
 export * from './work-surfaces';
+export { CompileAndValidateFlowAgent } from './agent-types/flow-graph-executor';
+export * from './agent-types/flow-definition-digest';
+export * from './learning/CanonProviderModelBinding';
+export * from './ConfiguredWorkflowResolver';
+export * from './ConfiguredWorkflowExecutor';
+
+export { RegisterObjectiveProgressAgent, ResolveProgressAwareLimits, GetObjectiveLoopScope } from './helpers/limits/ObjectiveProgress';
+
+export type { AgentRunLifecycleOutcome } from './helpers/base-agent-types';
+export * from './actionable-commands';
+export * from './artifact-tools/WorkflowToolLibrary';
+export * from './artifact-tools/MediaToolLibrary';

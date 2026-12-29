@@ -15,7 +15,7 @@ import {
     type RealtimeClientReconnectContext,
     type RealtimeClientTokenRefreshCallback,
 } from '../generic/baseRealtimeClient';
-import { NominalVideoFrameIntervalMs } from '../media/videoPacing';
+import { MinVideoFrameSpacingMs } from '../media/videoPacing';
 import { ReadGeminiRequestedTracks, StartGeminiCamera } from './geminiVideoInput';
 import type { IRealtimeAudioSink, IRealtimeDataChannel, IRealtimePeerConnection, IRealtimeRtpSender } from '../generic/realtimeWebRTC';
 
@@ -50,6 +50,12 @@ interface Connection {
 
 // Google's WebRTC guide specifies a 64 KiB fallback until the negotiated SCTP limit is available.
 const SCTP_FALLBACK_BYTES = 64 * 1024;
+// Reserve headroom inside the SCTP limit beyond the JSON envelope produced by AppendVideo.
+const VIDEO_ENVELOPE_SAFETY_MARGIN_BYTES = 256;
+// ASCII byte length of the AppendVideo JSON envelope with an empty base64 payload.
+const VIDEO_ENVELOPE_OVERHEAD_BYTES = GeminiDuplexEventProcessor.AppendVideo('').length;
+// Throttle oversize-frame warnings so a 1 fps feed does not spam the console every second.
+const OVERSIZE_VIDEO_WARN_INTERVAL_MS = 10_000;
 // Allow terminal usage to arrive on hangup, but never leave a stuck peer holding the call open.
 const COMPLETION_WAIT_MS = 1500;
 
@@ -65,9 +71,19 @@ export class GeminiDuplexClient extends BaseRealtimeClient {
     private stopCamera?: () => void;
     private readonly pendingResults: string[] = [];
     private lastVideoAt?: number;
+    private lastOversizeWarnAt?: number;
     private speaking = false;
     private cancelled = false;
     private closing = false;
+
+    /**
+     * Maximum base64 payload bytes that fit inside the current WebRTC SCTP message limit
+     * (falling back to 64 KiB until negotiated), minus the `AppendVideo` JSON envelope and safety margin.
+     */
+    public override get MaxInboundVideoFrameBytes(): number {
+        const sctpLimit = this.connection?.peer.sctp?.maxMessageSize || SCTP_FALLBACK_BYTES;
+        return Math.max(0, sctpLimit - VIDEO_ENVELOPE_OVERHEAD_BYTES - VIDEO_ENVELOPE_SAFETY_MARGIN_BYTES);
+    }
 
     public get IsBusy(): boolean {
         return this.speaking;
@@ -355,10 +371,14 @@ export class GeminiDuplexClient extends BaseRealtimeClient {
         if (!link?.setup.IsConfirmed || link.draining || this.closing || link.channel.readyState !== 'open' ||
             !this.IsTrackEstablished('video', 'inbound') || mimeType !== 'image/jpeg' || !data) return false;
         const now = Date.now();
-        if (this.lastVideoAt != null && now - this.lastVideoAt < NominalVideoFrameIntervalMs(this.InboundVideoRate)) return false;
+        if (this.lastVideoAt != null && now - this.lastVideoAt < MinVideoFrameSpacingMs(this.InboundVideoRate)) return false;
         const frame = GeminiDuplexEventProcessor.AppendVideo(data);
         // Base64 and the JSON envelope are ASCII. Reserve the channel for tool replies on oversized frames.
-        if (frame.length > (link.peer.sctp?.maxMessageSize || SCTP_FALLBACK_BYTES)) return false;
+        const maxMessageBytes = link.peer.sctp?.maxMessageSize || SCTP_FALLBACK_BYTES;
+        if (frame.length > maxMessageBytes) {
+            this.warnOversizeVideoFrame(now, frame.length, maxMessageBytes);
+            return false;
+        }
         try {
             link.channel.send(frame);
         } catch {
@@ -366,6 +386,16 @@ export class GeminiDuplexClient extends BaseRealtimeClient {
         }
         this.lastVideoAt = now;
         return true;
+    }
+
+    private warnOversizeVideoFrame(now: number, frameBytes: number, maxMessageBytes: number): void {
+        if (this.lastOversizeWarnAt != null && now - this.lastOversizeWarnAt < OVERSIZE_VIDEO_WARN_INTERVAL_MS) {
+            return;
+        }
+        this.lastOversizeWarnAt = now;
+        console.warn(
+            `[GeminiDuplexClient] Dropped video frame (${frameBytes} bytes) exceeding SCTP maxMessageSize (${maxMessageBytes} bytes).`
+        );
     }
 
     /** Typed turns are part of the standard driver contract. Voice-only drivers must opt out. */
@@ -436,6 +466,7 @@ export class GeminiDuplexClient extends BaseRealtimeClient {
     private closePeer(link: Connection): void {
         if (this.connection !== link) return;
         this.connection = undefined;
+        this.lastOversizeWarnAt = undefined;
         this.cancelled = this.speaking = false;
         link.setup.Fail(new Error('Gemini Duplex connection closed'));
         link.abort.abort();
@@ -472,6 +503,7 @@ export class GeminiDuplexClient extends BaseRealtimeClient {
         this.clearRemoteMediaStream();
         this.pendingResults.length = 0;
         this.lastVideoAt = undefined;
+        this.lastOversizeWarnAt = undefined;
         this.closing = false;
         this.emitStateChange(state);
     }

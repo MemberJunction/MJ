@@ -1,7 +1,7 @@
 import { Component, OnInit, ChangeDetectorRef, Output, EventEmitter, Type, ViewChild } from '@angular/core';
 import { BaseAngularComponent } from '@memberjunction/ng-base-types';
 import { EscapeSQLString, RegisterClass } from '@memberjunction/global';
-import { DataSnapshot, DataTable, DataComputation, MJColumnDescriptor, NormalizeToTables, Metadata, RunQuery, RunView, CompositeKey, EntityInfo } from '@memberjunction/core';
+import { DataSnapshot, DataTable, DataComputation, MJColumnDescriptor, NormalizeToTables, Metadata, RunQuery, RunView, CompositeKey, EntityInfo, type RunQueryResult } from '@memberjunction/core';
 import { QueryEngine, ArtifactMetadataEngine, ParseQuerySaveMessage, MJUserViewEntityExtended } from '@memberjunction/core-entities';
 import { DataLoadedEvent, EntityViewerComponent, EntityViewerConfig, RecordOpenedEvent } from '@memberjunction/ng-entity-viewer';
 import type { MJArtifactVersionEntity, MJQueryEntity, MJQueryParameterEntity, QueryDiagnosticLine } from '@memberjunction/core-entities';
@@ -11,7 +11,9 @@ import {
   QueryDataGridComponent,
   QueryGridColumnConfig,
   QueryEntityLinkClickEvent,
-  resolveTargetEntity,
+  InferNameFieldLinks,
+  QueryViewerComponent,
+  ResolveTargetEntity,
   ToExcelParameterValues,
 } from '@memberjunction/ng-query-viewer';
 import { PageChangeEvent } from '@memberjunction/ng-pagination';
@@ -142,6 +144,9 @@ export class DataArtifactViewerComponent extends BaseArtifactViewerPluginCompone
   /** The grid showing the active table. The Export menu exports through it. */
   @ViewChild(QueryDataGridComponent) public ResultsGrid?: QueryDataGridComponent;
 
+  /** Embedded `<mj-query-viewer>` hosting a single-table synced saved-query artifact. */
+  @ViewChild(QueryViewerComponent) public SyncedQueryViewer?: QueryViewerComponent;
+
   /** Embedded EntityViewer hosting an inline live MJ: User View artifact. */
   @ViewChild(EntityViewerComponent) public InlineEntityViewer?: EntityViewerComponent;
 
@@ -202,6 +207,30 @@ export class DataArtifactViewerComponent extends BaseArtifactViewerPluginCompone
   public get InlineViewExtraFilter(): string | undefined {
     const filter = (this.spec?.userViewExtraFilter || this.spec?.extraFilter)?.trim();
     return filter ? filter : undefined;
+  }
+
+  /** Optional requested ViewType ID/Name/DriverClass for inline User View artifacts. */
+  public get InlineViewTypeID(): string | null {
+    const raw = this.spec?.userViewType?.trim();
+    return raw ? raw : null;
+  }
+
+  /**
+   * True when this single-table data artifact mirrors a synced saved query and can mount
+   * `<mj-query-viewer>` (all 13 ViewTypes). Multi-table artifacts keep per-tab `<mj-query-data-grid>`.
+   */
+  public get IsSyncedSavedQueryArtifact(): boolean {
+    return (
+      !this.IsUserViewArtifact &&
+      !this.IsMultiTable &&
+      Boolean(this.spec?.savedQueryId?.trim()) &&
+      this.QuerySyncState === 'synced'
+    );
+  }
+
+  /** Mapped parameters forwarded to `<mj-query-viewer>` when rendering a synced saved query artifact. */
+  public get SavedQueryMappedParameters(): Record<string, string | number | boolean> | null {
+    return this.spec?.parameters ? { ...this.spec.parameters } : null;
   }
 
   /** @deprecated Use {@link InlineViewExtraFilter}. */
@@ -466,13 +495,23 @@ export class DataArtifactViewerComponent extends BaseArtifactViewerPluginCompone
         this.IsLoading = true;
       }
 
-      // Overlap query sync state resolution with live SQL execution for the active table
-      const syncPromise = this.initQuerySyncState();
+      // For single-table saved-query artifacts, check sync state first so a synced artifact mounts
+      // `<mj-query-viewer [AutoRun]="true">` without executing the SQL twice.
       void this.resolveExcelAddinAvailability();
-      const dataPromise = this.ResolvedTables.length > 0
-        ? this.loadTableData(0)
-        : Promise.resolve();
-      await Promise.all([syncPromise, dataPromise]);
+      if (!this.IsMultiTable && Boolean(this.spec?.savedQueryId?.trim())) {
+        await this.initQuerySyncState();
+        if (!this.IsSyncedSavedQueryArtifact && this.ResolvedTables.length > 0) {
+          await this.loadTableData(0);
+        } else {
+          this.IsLoading = false;
+        }
+      } else {
+        const syncPromise = this.initQuerySyncState();
+        const dataPromise = this.ResolvedTables.length > 0
+          ? this.loadTableData(0)
+          : Promise.resolve();
+        await Promise.all([syncPromise, dataPromise]);
+      }
 
       // Signal parent that tabs/display content may have changed after async load
       this.tabsChanged.emit();
@@ -480,6 +519,30 @@ export class DataArtifactViewerComponent extends BaseArtifactViewerPluginCompone
       this.HasError = true;
       this.ErrorMessage = error instanceof Error ? error.message : 'Failed to load data';
     }
+  }
+
+  /**
+   * Mirrors rows and run stats produced by the embedded `<mj-query-viewer>` into `GridData` / `IsLive`
+   * so `GetCurrentStateSnapshot` (Analyze / agent context) stays live without executing the query twice.
+   */
+  public OnSyncedQueryComplete(result: RunQueryResult): void {
+    if (!result?.Success) {
+      return;
+    }
+    const rows = Array.isArray(result.Results) ? result.Results : [];
+    this.GridData = rows;
+    this.IsLive = true;
+    this.liveRowCount = typeof result.RowCount === 'number' ? result.RowCount : rows.length;
+    if (typeof result.ExecutionTime === 'number') {
+      this.liveExecutionTime = result.ExecutionTime;
+    }
+    if (typeof result.TotalRowCount === 'number') {
+      this.PagerTotalRowCount = result.TotalRowCount;
+    }
+    if (typeof result.PageNumber === 'number' && result.PageNumber > 0) {
+      this.PagerPageNumber = result.PageNumber;
+    }
+    this.cdr.markForCheck();
   }
 
   /**
@@ -492,6 +555,10 @@ export class DataArtifactViewerComponent extends BaseArtifactViewerPluginCompone
       } else {
         await this.loadInlineUserView();
       }
+      return;
+    }
+    if (this.IsSyncedSavedQueryArtifact && this.SyncedQueryViewer) {
+      this.SyncedQueryViewer.Refresh();
       return;
     }
     this.tableDataCache.delete(this.ActiveTableIndex);
@@ -620,6 +687,10 @@ export class DataArtifactViewerComponent extends BaseArtifactViewerPluginCompone
     pageState.pageSize = event.PageSize;
 
     // Clear cache so it reloads
+    if (this.IsSyncedSavedQueryArtifact && this.SyncedQueryViewer) {
+      this.SyncedQueryViewer.Refresh();
+      return;
+    }
     this.tableDataCache.delete(this.ActiveTableIndex);
     await this.loadTableData(this.ActiveTableIndex);
   }
@@ -724,9 +795,23 @@ export class DataArtifactViewerComponent extends BaseArtifactViewerPluginCompone
     if (!hasMetadata) return null;
 
     const md = this.ProviderToUse;
-    return columns.map((col, index) => {
-      const target = resolveTargetEntity(col.sourceEntity, col.sourceFieldName, md);
-      const isEntityLink = !!(target.targetEntityName && (target.isPrimaryKey || target.isForeignKey));
+    const columnsByField = new Map(columns.map((c) => [c.field.toLowerCase(), c]));
+    const configs = columns.map((col, index) => {
+      const target = ResolveTargetEntity(col.sourceEntity, col.sourceFieldName, md);
+      // An explicit key field makes the column a link to its source entity only when the named
+      // key column exists in the table and (if it declares source metadata) identifies a primary
+      // key of that entity.
+      const candidateTarget = col.linkKeyField ? md.EntityByName(col.sourceEntity ?? '') : undefined;
+      const keyCol = col.linkKeyField ? columnsByField.get(col.linkKeyField.toLowerCase()) : undefined;
+      const keyColValid =
+        !!candidateTarget &&
+        !!keyCol &&
+        (!keyCol.sourceFieldName ||
+          candidateTarget.PrimaryKeys.some(
+            (pk) => pk.Name.toLowerCase() === keyCol.sourceFieldName!.trim().toLowerCase(),
+          ));
+      const explicitTarget = keyColValid ? candidateTarget : undefined;
+      const isEntityLink = !!explicitTarget || !!(target.targetEntityName && (target.isPrimaryKey || target.isForeignKey));
       const baseType = (col.sqlBaseType || 'nvarchar').toLowerCase();
 
       let align: 'left' | 'center' | 'right' = 'left';
@@ -752,14 +837,17 @@ export class DataArtifactViewerComponent extends BaseArtifactViewerPluginCompone
         sourceEntityName: col.sourceEntity,
         sourceFieldName: col.sourceFieldName,
         isEntityLink,
-        targetEntityName: target.targetEntityName,
-        targetEntityId: target.targetEntityId,
-        targetEntityIcon: target.targetEntityIcon,
-        isPrimaryKey: target.isPrimaryKey,
-        isForeignKey: target.isForeignKey,
+        targetEntityName: explicitTarget ? explicitTarget.Name : target.targetEntityName,
+        targetEntityId: explicitTarget ? explicitTarget.ID : target.targetEntityId,
+        targetEntityIcon: explicitTarget ? explicitTarget.Icon || undefined : target.targetEntityIcon,
+        linkKeyField: explicitTarget ? col.linkKeyField : undefined,
+        isPrimaryKey: explicitTarget ? false : target.isPrimaryKey,
+        isForeignKey: explicitTarget ? false : target.isForeignKey,
         pinned: null,
       } as QueryGridColumnConfig;
     });
+    // A column holding its entity's name links by that entity's key column when the table has one.
+    return InferNameFieldLinks(configs, md);
   }
 
   /**
@@ -1225,7 +1313,8 @@ export class DataArtifactViewerComponent extends BaseArtifactViewerPluginCompone
   /** Excel, CSV, JSON and Excel (live) of the active table, while its results are on screen. */
   private resultExportOptions(): ArtifactExportOption[] {
     const table = this.ActiveTable;
-    if (!table || !this.HasData || this.IsLoading) {
+    const hasExportableResults = this.HasData || this.IsSyncedSavedQueryArtifact;
+    if (!table || !hasExportableResults || this.IsLoading) {
       return [];
     }
     const options: ArtifactExportOption[] = [...RESULT_EXPORT_OPTIONS];
@@ -1387,17 +1476,25 @@ export class DataArtifactViewerComponent extends BaseArtifactViewerPluginCompone
     return result.Results;
   };
 
-  /** Exports the active table through the results grid, which fetches every row through {@link ExportAllRows}. */
+  /** Exports the active table through the results grid or, for synced saved queries, `<mj-query-viewer>`. */
   private async exportResults(format: ResultExportFormat): Promise<void> {
-    if (!this.ResultsGrid) {
-      throw new Error('The results are not on screen yet.');
+    if (this.ResultsGrid) {
+      this.lastExportFetch = 'complete';
+      const result = await this.ResultsGrid.Export({ format, fileName: this.exportFileName }, true);
+      if (!result.success) {
+        throw new Error(result.error || `The ${format} export failed.`);
+      }
+      this.notifyIfExportIncomplete();
+      return;
     }
-    this.lastExportFetch = 'complete';
-    const result = await this.ResultsGrid.Export({ format, fileName: this.exportFileName }, true);
-    if (!result.success) {
-      throw new Error(result.error || `The ${format} export failed.`);
+    if (this.IsSyncedSavedQueryArtifact && this.SyncedQueryViewer) {
+      const ok = await this.SyncedQueryViewer.Export(format, this.exportFileName);
+      if (!ok) {
+        throw new Error(`The ${format} export failed.`);
+      }
+      return;
     }
-    this.notifyIfExportIncomplete();
+    throw new Error('The results are not on screen yet.');
   }
 
   /** The grid falls back to the rows on screen when the full fetch fails, so say when that happened. */

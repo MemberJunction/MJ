@@ -1224,6 +1224,50 @@ export abstract class BaseRealtimeModel extends BaseModel {
         _offerSdp: string,
         _sessionConfig?: Record<string, unknown>
     ): Promise<{ answerSdp: string; sessionId: string; prebillSeconds: number }>;
+
+    /**
+     * Optional WebRTC Instant Connect ticket creation seam (e.g. OpenAI Live `POST /v1/live/connections`).
+     * Prepares a pre-negotiated connection ticket without starting inference or incurring pre-bill charges.
+     */
+    public async CreateInstantConnectTicket?(
+        _offerSdp: string,
+        _sessionConfig?: Record<string, unknown>,
+        _appMetadata?: Record<string, unknown>
+    ): Promise<RealtimeInstantConnectTicket>;
+
+    /**
+     * Optional WebRTC Instant Connect ticket refresh seam (e.g. OpenAI Live `POST /v1/live/connections/{id}`).
+     * Returns `'kept'` when the server extends the existing ticket (`200 OK`) or `'replaced'` when a new
+     * ticket and SDP answer are returned (`201 Created`).
+     */
+    public async RefreshInstantConnectTicket?(
+        _ticketId: string,
+        _offerSdp: string,
+        _sessionConfig?: Record<string, unknown>,
+        _appMetadata?: Record<string, unknown>
+    ): Promise<RealtimeInstantConnectRefreshResult>;
+}
+
+/** A pre-negotiated WebRTC Instant Connect ticket returned by `POST /v1/live/connections`. */
+export interface RealtimeInstantConnectTicket {
+    /** Provider connection ticket ID used for subsequent refresh calls. */
+    TicketId: string;
+    /** Ticket expiry timestamp in Unix seconds. */
+    ExpiresAt: number;
+    /** Remote WebRTC SDP answer to apply when activating the connection. */
+    AnswerSdp: string;
+}
+
+/** Outcome of refreshing a pre-negotiated WebRTC Instant Connect ticket via `POST /v1/live/connections/{id}`. */
+export interface RealtimeInstantConnectRefreshResult {
+    /** `'kept'` on HTTP 200 (keep original PC/answer); `'replaced'` on HTTP 201 (use new ticket and answer). */
+    Status: 'kept' | 'replaced';
+    /** Current or replacement ticket ID. */
+    TicketId: string;
+    /** Updated expiry timestamp in Unix seconds. */
+    ExpiresAt: number;
+    /** Replacement SDP answer when `Status === 'replaced'`. */
+    AnswerSdp?: string;
 }
 
 /**
@@ -1260,7 +1304,10 @@ export const REALTIME_SHARED_CONFIG_KEYS: readonly string[] = [
     'mcpTools',
     'inputTranscriptionModel',
     'transcriptionLanguages',
+    'transcriptionKeyterms',
     'voice',
+    'voiceSpeed',
+    'providerTools',
     'firstMessage',
     'disableAutoResponse',
     'turnDetection',
@@ -2315,6 +2362,18 @@ export interface RealtimeUsage {
     DurationSeconds?: number;
 
     /**
+     * Cumulative seconds spent actively sharing inbound video/screen during the session.
+     * Used for video surcharge pricing (e.g. GPT-Live 1.2: `+$0.02/min` while video is shared).
+     */
+    ActiveVideoSeconds?: number;
+
+    /**
+     * Cumulative seconds spent in WebRTC standby mode (`session.paused` → `session.resumed`).
+     * Used for standby pricing (e.g. GPT-Live 1.2: `$0.02/min` instead of `$0.05/min`).
+     */
+    StandbySeconds?: number;
+
+    /**
      * Per-modality breakdown of the input tokens, when the provider reports one. Realtime models
      * bill audio and text tokens at very different rates (e.g. GPT Realtime 2.1: $32/M audio in
      * vs $4/M text in), so cost attribution REQUIRES this split — the totals alone force a wrong
@@ -2409,6 +2468,15 @@ export interface RealtimeToolDefinition {
      * provider's native function-parameter schema.
      */
     ParametersSchema: JSONObject;
+
+    /**
+     * When `true`, this tool only reads or inspects state without mutating the channel's surface
+     * or presenting new visual content to the user. The realtime runtime uses this to skip
+     * auto-revealing a channel's surface panel (and marking the channel visually used) on passive
+     * inspection calls such as `browser_GetPageText` or `Whiteboard_InspectWidget`.
+     * Omit or set `false` for mutating or visual-output tools (the default).
+     */
+    ReadsOnly?: boolean;
 }
 
 /**

@@ -17,6 +17,7 @@ import {
     PassesSemanticFloor,
 } from '@memberjunction/ng-search';
 import { WordCloudItem, WordCloudItemEvent } from '@memberjunction/ng-word-cloud';
+import { IsInboxSearchEntity, TryOpenInboxSearchResult } from '../utils/inbox-search-navigation';
 
 @RegisterClass(BaseResourceComponent, 'SearchResultsResource')
 @Component({
@@ -656,6 +657,26 @@ export class SearchResultsResource extends BaseResourceComponent {
         // `RecordID` is a compact CompositeKey segment (bare value for a single-column key, "F1|v1||F2|v2"
         // for a composite one) and the key column can have any name — resolve it against the entity's
         // metadata instead of assuming `ID`. See ShellComponent.OnSearchResultSelected for the full note.
+        if (IsInboxSearchEntity(result.EntityName)) {
+            void this.openEntityOrInboxResult(result);
+            return;
+        }
+        const entityInfo = this.ProviderToUse.EntityByName(result.EntityName);
+        const pkey = CompositeKey.FromURLSegment(entityInfo, result.RecordID);
+        this.navigationService.OpenEntityRecord(result.EntityName, pkey);
+    }
+
+    private async openEntityOrInboxResult(result: SearchResultItem): Promise<void> {
+        const handled = await TryOpenInboxSearchResult({
+            EntityName: result.EntityName,
+            RecordID: result.RecordID,
+            RawMetadata: result.RawMetadata,
+            Navigation: this.navigationService,
+            Provider: this.ProviderToUse,
+        });
+        if (handled) {
+            return;
+        }
         const entityInfo = this.ProviderToUse.EntityByName(result.EntityName);
         const pkey = CompositeKey.FromURLSegment(entityInfo, result.RecordID);
         this.navigationService.OpenEntityRecord(result.EntityName, pkey);

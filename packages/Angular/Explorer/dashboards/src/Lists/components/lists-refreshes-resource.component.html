@@ -1,6 +1,7 @@
 @if (EmbeddedInHub) {
   <div class="rf-embedded" data-testid="lists-refreshes-embedded">
     <mj-page-header-interior
+      data-mj-tour-anchor="lists.refreshes.header"
       Title="View Refreshes"
       Subtitle="Every list that refreshes from a view or query, in one place. Schedules run as User Routines owned by each list's owner.">
       @if (Attention.length > 0) {
@@ -18,7 +19,7 @@
   </div>
 } @else {
   <mj-page-layout>
-    <mj-page-header Title="View Refreshes" Icon="fa-solid fa-rotate"
+    <mj-page-header data-mj-tour-anchor="lists.refreshes.header" Title="View Refreshes" Icon="fa-solid fa-rotate"
       Subtitle="Every list that refreshes from a view or query, in one place. Schedules run as User Routines owned by each list's owner.">
       @if (Attention.length > 0) {
         <div meta>

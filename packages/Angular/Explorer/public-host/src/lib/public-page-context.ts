@@ -12,6 +12,11 @@ export interface PublicPageContextConfig {
   MJAPIURL: string;
   /** Opens a URL in the current tab. */
   Navigate: (url: string) => void;
+  /**
+   * True when this hostname's root is routed to a public page, so sign-in must ask for Explorer
+   * explicitly (`/?signin=1`) or the visitor would come straight back to the page.
+   */
+  ForceSignIn?: boolean;
 }
 
 /** Why the host shows an error page: no page answers the address, or the page's code did not load. */
@@ -42,6 +47,7 @@ export class PublicPageContext {
 
   private readonly navigate: (url: string) => void;
   private readonly pathname: string;
+  private readonly forceSignIn: boolean;
   private readonly brand = signal<PublicLoginScreen | null>(null);
   private readonly error = signal<PublicPageError | null>(null);
 
@@ -52,6 +58,7 @@ export class PublicPageContext {
     this.MJAPIURL = config.MJAPIURL;
     this.pathname = config.Pathname;
     this.navigate = config.Navigate;
+    this.forceSignIn = config.ForceSignIn === true;
   }
 
   /** The sign-in page design published in Login Studio, or null until it loads or when there is none. */
@@ -91,7 +98,7 @@ export class PublicPageContext {
 
   /** Opens Explorer's sign-in screen. A new visitor signs up there when the identity provider allows it. */
   public StartSignIn(): void {
-    this.navigate(BuildSignInURL());
+    this.navigate(BuildSignInURL({ ForceSignIn: this.forceSignIn }));
   }
 }
 

@@ -76,6 +76,19 @@ describe('MintGeminiDuplexSession', () => {
         expect(JSON.stringify(result)).not.toMatch(/server-secret|Memory|Be brief|lookup/);
     });
 
+    it('defaults thinking_level to low when reasoning effort is omitted', async () => {
+        const post = vi.fn<typeof fetch>()
+            .mockResolvedValueOnce(Response.json({ id: 'session/low' }))
+            .mockResolvedValueOnce(Response.json({ auth_token: 'auth_tokens/scoped' }));
+        vi.stubGlobal('fetch', post);
+        await MintGeminiDuplexSession('server-secret', {
+            Model: model,
+            SystemPrompt: 'Be concise.',
+        });
+        const body = JSON.parse(String(post.mock.calls[0][1]?.body)) as { generation_config?: { thinking_level?: string } };
+        expect(body.generation_config?.thinking_level).toBe('low');
+    });
+
     it('preserves independent instructions and never forwards rejected credential responses', async () => {
         const post = vi.fn<typeof fetch>().mockResolvedValueOnce(Response.json({ id: 'id' }))
             .mockResolvedValueOnce(new Response('secret detail', { status: 403 }));

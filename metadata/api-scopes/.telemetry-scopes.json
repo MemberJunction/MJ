@@ -1,17 +1,42 @@
 [
   {
     "fields": {
-      "Name": "telemetry", "FullPath": "telemetry", "ParentID": null, "Category": "Telemetry",
-      "Description": "Parent scope for telemetry consent and the share layer.", "ResourceType": null, "IsActive": true,
-      "UIConfig": { "icon": "fa-solid fa-share-nodes", "color": "#0284c7" }
+      "Name": "telemetry",
+      "FullPath": "telemetry",
+      "ParentID": null,
+      "Category": "Telemetry",
+      "Description": "Parent scope for telemetry consent and the share layer.",
+      "ResourceType": null,
+      "IsActive": true,
+      "UIConfig": {
+        "icon": "fa-solid fa-share-nodes",
+        "color": "#0284c7"
+      }
     },
-    "primaryKey": { "ID": "EE326E38-42A3-47BE-A1A0-E1BCB7E1E4D4" }
+    "primaryKey": {
+      "ID": "EE326E38-42A3-47BE-A1A0-E1BCB7E1E4D4"
+    },
+    "sync": {
+      "lastModified": "2026-12-17T18:26:49.615Z",
+      "checksum": "e7fb989e8a01baf0a300b5a5278d58f9a3a847edf1ce41df2df3c1bcd69a0cf3"
+    }
   },
   {
     "fields": {
-      "Name": "manage", "FullPath": "telemetry:manage", "ParentID": "@lookup:MJ: API Scopes.FullPath=telemetry", "Category": "Telemetry",
-      "Description": "Read and change the telemetry consent tier.", "ResourceType": "TelemetryConsent", "IsActive": true
+      "Name": "manage",
+      "FullPath": "telemetry:manage",
+      "ParentID": "@lookup:MJ: API Scopes.FullPath=telemetry",
+      "Category": "Telemetry",
+      "Description": "Read and change the telemetry consent tier.",
+      "ResourceType": "TelemetryConsent",
+      "IsActive": true
     },
-    "primaryKey": { "ID": "68D5AF50-C390-477C-8467-BB33F4580987" }
+    "primaryKey": {
+      "ID": "68D5AF50-C390-477C-8467-BB33F4580987"
+    },
+    "sync": {
+      "lastModified": "2026-12-17T18:26:49.660Z",
+      "checksum": "74d0a9ae6563065f3a74885d06abc867a58ac121da955c63f9146de8c5e40116"
+    }
   }
 ]

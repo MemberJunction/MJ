@@ -12,13 +12,16 @@ import { ApplicationManager } from '@memberjunction/ng-base-application';
 import { SearchService, SearchScopeInfo } from '@memberjunction/ng-search';
 import { FileOpenService } from '@memberjunction/ng-file-storage';
 import { Subscription, firstValueFrom, skip } from 'rxjs';
+import { TourSessionGuideMode } from '@memberjunction/tours-runtime';
 import { CommandPaletteService } from '../command-palette/command-palette.service';
+import { ExplorerTourHost } from '../tours/explorer-tour-host.service';
 import {
     DiscoverOmnibarProviders, GetOmnibarNavPayload, OmnibarNavPayload, OmnibarProvider,
 } from './omnibar-provider';
 import { OmnibarSearchProvider } from './providers/omnibar-search.provider';
 import { OmnibarSemanticIndexService } from './omnibar-semantic-index.service';
 import { LoadOmnibarProviders } from './index';
+import { IsInboxSearchEntity, TryOpenInboxSearchResult } from '../utils/inbox-search-navigation';
 
 /** One rendered result row: the suggestion + presentation extras. */
 interface OmnibarRow {
@@ -70,6 +73,7 @@ export class OmnibarPaletteComponent implements OnDestroy {
     private search = inject(SearchService);
     private paletteService = inject(CommandPaletteService);
     private fileOpen = inject(FileOpenService);
+    private tourHost = inject(ExplorerTourHost, { optional: true });
     private recentAccess = inject(RecentAccessService, { optional: true });
 
     @ViewChild('paletteInput') private inputRef?: ElementRef<HTMLInputElement>;
@@ -433,12 +437,12 @@ export class OmnibarPaletteComponent implements OnDestroy {
         }
         switch (nav.kind) {
             case 'record': {
-                // `recordId` is a compact CompositeKey segment (bare value for a single-column key,
-                // "F1|v1||F2|v2" for a composite one) on an ARBITRARY entity, so the key column can
-                // have any name. `FromID` hardcoded `ID` and broke record-open for every entity whose
-                // key is called something else; resolve against the entity's metadata instead.
-                const entityInfo = this.search.Provider.EntityByName(nav.entityName);
-                this.navigation.OpenEntityRecord(nav.entityName, CompositeKey.FromURLSegment(entityInfo, nav.recordId));
+                if (IsInboxSearchEntity(nav.entityName)) {
+                    void this.openRecordOrInboxThread(nav.entityName, nav.recordId, nav.rawMetadata);
+                } else {
+                    const entityInfo = this.search.Provider.EntityByName(nav.entityName);
+                    this.navigation.OpenEntityRecord(nav.entityName, CompositeKey.FromURLSegment(entityInfo, nav.recordId));
+                }
                 break;
             }
             case 'entity-list':
@@ -468,6 +472,13 @@ export class OmnibarPaletteComponent implements OnDestroy {
             case 'view':
                 this.navigation.OpenView(nav.viewId, nav.viewName);
                 break;
+            case 'tour':
+                void this.tourHost?.StartTour(nav.tourKey, {
+                    Mode: nav.guideMode as TourSessionGuideMode | undefined,
+                    LaunchSource: nav.learningPathKey ? 'Learning Path' : 'Omnibar',
+                    StartAtStepKey: nav.startAtStepKey,
+                });
+                break;
             case 'artifact':
                 this.navigation.OpenArtifact(nav.artifactId, nav.artifactName);
                 break;
@@ -479,6 +490,23 @@ export class OmnibarPaletteComponent implements OnDestroy {
         const opts = this.SelectedScopeIDs.length > 0 ? { scopeIDs: [...this.SelectedScopeIDs] } : undefined;
         this.navigation.OpenSearch(query, opts);
         this.Close();
+    }
+
+    /** Route Inbox thread/message hits into Unified Inbox; all other entities open as records. */
+    private async openRecordOrInboxThread(entityName: string, recordId: string, rawMetadata?: string): Promise<void> {
+        const handled = await TryOpenInboxSearchResult({
+            EntityName: entityName,
+            RecordID: recordId,
+            RawMetadata: rawMetadata,
+            Navigation: this.navigation,
+            AppManager: this.appManager,
+            Provider: this.search.Provider,
+        });
+        if (handled) {
+            return;
+        }
+        const entityInfo = this.search.Provider.EntityByName(entityName);
+        this.navigation.OpenEntityRecord(entityName, CompositeKey.FromURLSegment(entityInfo, recordId));
     }
 
     /** '@' selection: switch to the Chat app pre-addressed to the agent. */
@@ -526,6 +554,7 @@ export class OmnibarPaletteComponent implements OnDestroy {
             Apps: this.appManager,
             PaletteService: this.paletteService,
             Navigation: this.navigation,
+            TourHost: this.tourHost ?? undefined,
         };
         for (const provider of this.providers) {
             provider.Attach(context);

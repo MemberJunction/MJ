@@ -1,0 +1,35 @@
+{
+  "primaryKey": {
+    "ID": "FD420307-FD3A-4370-A3AF-7769845E0BB0"
+  },
+  "fields": {
+    "Name": "Realtime Channel - Identity Verification Instructions",
+    "Description": "Contract instructions describing the IdentityVerification realtime channel descriptor. Paired with the parity-tested fallback in @memberjunction/ng-conversations.",
+    "UserID": "@lookup:MJ: Users.Name=System",
+    "IsActive": true
+  },
+  "relatedEntities": {
+    "MJ: Template Contents": [
+      {
+        "primaryKey": {
+          "ID": "05B8B851-A1F6-4BC2-853E-D2B68092BE3F"
+        },
+        "fields": {
+          "TemplateID": "@parent:ID",
+          "TypeID": "@lookup:MJ: Template Content Types.Name=Text",
+          "TemplateText": "@file:templates/realtime-channel-identity-verification-instructions.template.md",
+          "Priority": 100,
+          "IsActive": true
+        },
+        "sync": {
+          "lastModified": "2026-12-22T19:06:07.103Z",
+          "checksum": "54a76a2324f84d3003dede65d4c36ac6ad60fd4abcda9a2f6169309d98ba5c7c"
+        }
+      }
+    ]
+  },
+  "sync": {
+    "lastModified": "2026-12-22T19:06:07.094Z",
+    "checksum": "081debebef886fc4869254897e08870ce2aa69e0cd7f0c88fcf0dcd1063cbf39"
+  }
+}

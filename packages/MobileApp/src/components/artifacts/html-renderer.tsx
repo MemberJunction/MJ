@@ -1,6 +1,7 @@
 import { Fragment, type ReactNode } from 'react';
 import { Linking, ScrollView, StyleSheet, Text, View } from 'react-native';
-import { Colors, Radius, Spacing, Type } from '@/theme/tokens';
+import { UseThemedStyles } from '@/theme/ThemeContext';
+import { Radius, Spacing, Type, type MobileColorPalette } from '@/theme/tokens';
 
 /**
  * A small, dependency-free HTML renderer for server-generated artifact HTML.
@@ -130,13 +131,16 @@ function collapseWhitespace(text: string): string {
  * @param html The raw HTML string (typically a whole artifact document).
  */
 export function HtmlRenderer({ html }: { html: string }) {
+    const styles = UseThemedStyles(createStyles);
     const nodes = parseHtml(html);
-    return <View>{renderBlockNodes(nodes, 'h')}</View>;
+    return <View>{renderBlockNodes(nodes, 'h', styles)}</View>;
 }
 
 // ---------------------------------------------------------------------------
 // Block rendering
 // ---------------------------------------------------------------------------
+
+type HtmlStyles = ReturnType<typeof createStyles>;
 
 /** Whether a node participates in inline flow (text or an inline element). */
 function isInline(node: HtmlNode): boolean {
@@ -147,14 +151,14 @@ function isInline(node: HtmlNode): boolean {
  * Render children as a sequence of blocks, grouping runs of adjacent inline
  * nodes into paragraph `<Text>` elements.
  */
-function renderBlockNodes(nodes: HtmlNode[], keyPrefix: string): ReactNode[] {
+function renderBlockNodes(nodes: HtmlNode[], keyPrefix: string, styles: HtmlStyles): ReactNode[] {
     const out: ReactNode[] = [];
     let inlineRun: HtmlNode[] = [];
 
     const flush = (): void => {
         if (inlineRun.length === 0) return;
         const key = `${keyPrefix}-p${out.length}`;
-        const rendered = renderInlineNodes(inlineRun, key);
+        const rendered = renderInlineNodes(inlineRun, key, styles);
         if (hasVisibleContent(inlineRun)) {
             out.push(<Text key={key} style={styles.paragraph}>{rendered}</Text>);
         }
@@ -166,7 +170,7 @@ function renderBlockNodes(nodes: HtmlNode[], keyPrefix: string): ReactNode[] {
             inlineRun.push(node);
         } else {
             flush();
-            out.push(renderBlock(node, `${keyPrefix}-b${out.length}`));
+            out.push(renderBlock(node, `${keyPrefix}-b${out.length}`, styles));
         }
     });
     flush();
@@ -179,13 +183,13 @@ function hasVisibleContent(nodes: HtmlNode[]): boolean {
 }
 
 /** Render a single block-level element node. */
-function renderBlock(node: HtmlNode, key: string): ReactNode {
+function renderBlock(node: HtmlNode, key: string, styles: HtmlStyles): ReactNode {
     if (node.type === 'text') return null;
     switch (node.tag) {
         case 'h1': case 'h2': case 'h3': case 'h4': case 'h5': case 'h6':
-            return <Text key={key} style={[styles.heading, headingStyle(node.tag)]}>{renderInlineNodes(node.children, key)}</Text>;
+            return <Text key={key} style={[styles.heading, headingStyle(node.tag, styles)]}>{renderInlineNodes(node.children, key, styles)}</Text>;
         case 'p':
-            return <Text key={key} style={styles.paragraph}>{renderInlineNodes(node.children, key)}</Text>;
+            return <Text key={key} style={styles.paragraph}>{renderInlineNodes(node.children, key, styles)}</Text>;
         case 'ul': case 'ol':
             return <ListBlock key={key} node={node} keyPrefix={key} />;
         case 'pre':
@@ -193,19 +197,20 @@ function renderBlock(node: HtmlNode, key: string): ReactNode {
         case 'hr':
             return <View key={key} style={styles.hr} />;
         case 'blockquote':
-            return <View key={key} style={styles.blockquote}>{renderBlockNodes(node.children, key)}</View>;
+            return <View key={key} style={styles.blockquote}>{renderBlockNodes(node.children, key, styles)}</View>;
         case 'table':
             return <TableBlock key={key} node={node} keyPrefix={key} />;
         case 'br':
             return null;
         default:
             // div/section/unknown container → render its children as blocks.
-            return <Fragment key={key}>{renderBlockNodes(node.children, key)}</Fragment>;
+            return <Fragment key={key}>{renderBlockNodes(node.children, key, styles)}</Fragment>;
     }
 }
 
 /** Ordered/unordered list. */
 function ListBlock({ node, keyPrefix }: { node: HtmlElementNode; keyPrefix: string }) {
+    const styles = UseThemedStyles(createStyles);
     const ordered = node.tag === 'ol';
     const items = node.children.filter((c): c is HtmlElementNode => c.type === 'element' && c.tag === 'li');
     return (
@@ -213,7 +218,7 @@ function ListBlock({ node, keyPrefix }: { node: HtmlElementNode; keyPrefix: stri
             {items.map((item, idx) => (
                 <View key={`${keyPrefix}-li${idx}`} style={styles.listItem}>
                     <Text style={styles.listMarker}>{ordered ? `${idx + 1}.` : '•'}</Text>
-                    <View style={styles.listBody}>{renderBlockNodes(item.children, `${keyPrefix}-li${idx}`)}</View>
+                    <View style={styles.listBody}>{renderBlockNodes(item.children, `${keyPrefix}-li${idx}`, styles)}</View>
                 </View>
             ))}
         </View>
@@ -222,6 +227,7 @@ function ListBlock({ node, keyPrefix }: { node: HtmlElementNode; keyPrefix: stri
 
 /** Preformatted / code block. */
 function PreBlock({ node }: { node: HtmlElementNode }) {
+    const styles = UseThemedStyles(createStyles);
     return (
         <View style={styles.codeBlock}>
             <ScrollView horizontal directionalLockEnabled nestedScrollEnabled showsHorizontalScrollIndicator={false}>
@@ -233,6 +239,7 @@ function PreBlock({ node }: { node: HtmlElementNode }) {
 
 /** Table, rendered as a horizontally-scrollable grid. */
 function TableBlock({ node, keyPrefix }: { node: HtmlElementNode; keyPrefix: string }) {
+    const styles = UseThemedStyles(createStyles);
     const rows = collectRows(node);
     if (rows.length === 0) return null;
     return (
@@ -243,7 +250,7 @@ function TableBlock({ node, keyPrefix }: { node: HtmlElementNode; keyPrefix: str
                         {row.cells.map((cell, c) => (
                             <View key={`${keyPrefix}-r${r}c${c}`} style={styles.tableCell}>
                                 <Text style={[styles.tableCellText, row.header && styles.bold]}>
-                                    {renderInlineNodes(cell.children, `${keyPrefix}-r${r}c${c}`)}
+                                    {renderInlineNodes(cell.children, `${keyPrefix}-r${r}c${c}`, styles)}
                                 </Text>
                             </View>
                         ))}
@@ -279,31 +286,31 @@ function collectRows(table: HtmlElementNode): TableRow[] {
 // ---------------------------------------------------------------------------
 
 /** Render inline nodes into `<Text>`-embeddable content. */
-function renderInlineNodes(nodes: HtmlNode[], keyPrefix: string): ReactNode {
-    return nodes.map((node, idx) => renderInline(node, `${keyPrefix}-i${idx}`));
+function renderInlineNodes(nodes: HtmlNode[], keyPrefix: string, styles: HtmlStyles): ReactNode {
+    return nodes.map((node, idx) => renderInline(node, `${keyPrefix}-i${idx}`, styles));
 }
 
 /** Render a single inline node. */
-function renderInline(node: HtmlNode, key: string): ReactNode {
+function renderInline(node: HtmlNode, key: string, styles: HtmlStyles): ReactNode {
     if (node.type === 'text') return collapseWhitespace(node.text);
     switch (node.tag) {
         case 'b': case 'strong':
-            return <Text key={key} style={styles.bold}>{renderInlineNodes(node.children, key)}</Text>;
+            return <Text key={key} style={styles.bold}>{renderInlineNodes(node.children, key, styles)}</Text>;
         case 'i': case 'em': case 'cite':
-            return <Text key={key} style={styles.italic}>{renderInlineNodes(node.children, key)}</Text>;
+            return <Text key={key} style={styles.italic}>{renderInlineNodes(node.children, key, styles)}</Text>;
         case 'u':
-            return <Text key={key} style={styles.underline}>{renderInlineNodes(node.children, key)}</Text>;
+            return <Text key={key} style={styles.underline}>{renderInlineNodes(node.children, key, styles)}</Text>;
         case 's': case 'strike': case 'del':
-            return <Text key={key} style={styles.strike}>{renderInlineNodes(node.children, key)}</Text>;
+            return <Text key={key} style={styles.strike}>{renderInlineNodes(node.children, key, styles)}</Text>;
         case 'code':
             return <Text key={key} style={styles.codespan}>{decodeEntities(textContent(node))}</Text>;
         case 'a':
-            return <Text key={key} style={styles.link} onPress={() => openUrl(node.attrs.href)}>{renderInlineNodes(node.children, key)}</Text>;
+            return <Text key={key} style={styles.link} onPress={() => openUrl(node.attrs.href)}>{renderInlineNodes(node.children, key, styles)}</Text>;
         case 'br':
             return <Text key={key}>{'\n'}</Text>;
         default:
             // span/mark/unknown inline → render children inline.
-            return <Text key={key}>{renderInlineNodes(node.children, key)}</Text>;
+            return <Text key={key}>{renderInlineNodes(node.children, key, styles)}</Text>;
     }
 }
 
@@ -322,7 +329,7 @@ function openUrl(href: string | undefined): void {
 }
 
 /** Map a heading tag to its size style. */
-function headingStyle(tag: string) {
+function headingStyle(tag: string, styles: HtmlStyles) {
     switch (tag) {
         case 'h1': return styles.h1;
         case 'h2': return styles.h2;
@@ -331,7 +338,7 @@ function headingStyle(tag: string) {
     }
 }
 
-const styles = StyleSheet.create({
+const createStyles = (Colors: MobileColorPalette) => StyleSheet.create({
     heading: { color: Colors.ink, fontWeight: Type.bold, marginTop: Spacing.lg, marginBottom: Spacing.xs },
     h1: { fontSize: Type.heading },
     h2: { fontSize: Type.title },

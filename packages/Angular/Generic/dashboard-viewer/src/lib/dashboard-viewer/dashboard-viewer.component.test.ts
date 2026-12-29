@@ -28,18 +28,28 @@ class MockEventEmitter<T = unknown> {
   }
 }
 
-/** Angular's createComponent: the viewer creates each part component with it. */
-const createComponentMock = vi.fn();
-/** ClassFactory.GetRegistrationAsync: the viewer resolves each part's class with it (never instantiating outside Angular DI). */
-const getPartRegistrationMock = vi.fn();
-/** ClassFactory.CreateInstanceAsync: must NOT be called for Angular components (would trigger NG0203 on inject()). */
-const createPartInstanceMock = vi.fn(() => {
-  throw new Error('NG0203: inject() must be called from an injection context');
-});
+const {
+  createComponentMock,
+  getPartRegistrationMock,
+  createPartInstanceMock,
+  partTypesDouble,
+  loadPartInterfaceMock,
+} = vi.hoisted(() => ({
+  /** Angular's createComponent: the viewer creates each part component with it. */
+  createComponentMock: vi.fn(),
+  /** ClassFactory.GetRegistrationAsync: the viewer resolves each part's class with it (never instantiating outside Angular DI). */
+  getPartRegistrationMock: vi.fn(),
+  /** ClassFactory.CreateInstanceAsync: must NOT be called for Angular components (would trigger NG0203 on inject()). */
+  createPartInstanceMock: vi.fn(() => {
+    throw new Error('NG0203: inject() must be called from an injection context');
+  }),
+  /** The part types DashboardEngine holds. */
+  partTypesDouble: [] as Array<{ ID: string; Name: string; DriverClass: string; Icon: string }>,
+  /** LoadPartInterface: what each part declares, for the save check. */
+  loadPartInterfaceMock: vi.fn(),
+}));
 /** Placeholder registered part class returned by getPartRegistrationMock by default. */
 class DefaultMockPartComponent {}
-/** The part types DashboardEngine holds. */
-const partTypesDouble: Array<{ ID: string; Name: string; DriverClass: string; Icon: string }> = [];
 
 // This is a pure-logic unit test: it constructs DashboardViewerComponent directly and drives its
 // lifecycle by hand, with no TestBed and no rendering. But the component's import graph transitively
@@ -122,8 +132,6 @@ vi.mock('@memberjunction/core', async (importOriginal) => {
   };
 });
 
-/** LoadPartInterface: what each part declares, for the save check. */
-const loadPartInterfaceMock = vi.fn();
 vi.mock('../models/dashboard-part-interfaces', () => ({
   LoadPartInterface: (...args: unknown[]) => loadPartInterfaceMock(...args),
 }));
@@ -147,31 +155,34 @@ vi.mock('@memberjunction/global', async (importOriginal) => {
   };
 });
 
-const coreEntitiesMock: Record<string | symbol, unknown> = {
-  DashboardEngine: {
-    Instance: {
-      Config: vi.fn().mockResolvedValue(undefined),
-      DashboardPartTypes: partTypesDouble,
+vi.mock('@memberjunction/core-entities', () => {
+  const interop = new Set(['then', 'catch', 'finally', '__esModule']);
+  const coreEntitiesMock: Record<string | symbol, unknown> = {
+    DashboardEngine: {
+      Instance: {
+        Config: vi.fn().mockResolvedValue(undefined),
+        DashboardPartTypes: partTypesDouble,
+      },
     },
-  },
-};
-vi.mock('@memberjunction/core-entities', () => new Proxy(coreEntitiesMock, {
-  has(target, prop) {
-    if (typeof prop !== 'string' || interopKeys.has(prop)) {
-      return prop in target;
-    }
-    return true;
-  },
-  get(target, prop) {
-    if (prop in target) {
-      return target[prop];
-    }
-    if (typeof prop !== 'string' || interopKeys.has(prop)) {
-      return undefined;
-    }
-    return class {};
-  },
-}));
+  };
+  return new Proxy(coreEntitiesMock, {
+    has(target, prop) {
+      if (typeof prop !== 'string' || interop.has(prop)) {
+        return prop in target;
+      }
+      return true;
+    },
+    get(target, prop) {
+      if (prop in target) {
+        return target[prop];
+      }
+      if (typeof prop !== 'string' || interop.has(prop)) {
+        return undefined;
+      }
+      return class {};
+    },
+  });
+});
 
 const initializeMock = vi.fn();
 const updateSizeMock = vi.fn();
@@ -1573,5 +1584,63 @@ describe('DashboardViewerComponent properties, mappings and wires', () => {
     expect(config && 'Properties' in config).toBe(false);
     expect(config && 'Wires' in config).toBe(false);
     expect(viewer.HasUnsavedChanges).toBe(true);
+  });
+
+  it('attaches window/document interaction listeners only while dragging or resizing and removes them on end', async () => {
+    const addedWin = new Set<string>();
+    const addedDoc = new Set<string>();
+    const fakeWindow = {
+      addEventListener: vi.fn((type: string) => addedWin.add(type)),
+      removeEventListener: vi.fn((type: string) => addedWin.delete(type)),
+    };
+    const fakeDocument = {
+      addEventListener: vi.fn((type: string) => addedDoc.add(type)),
+      removeEventListener: vi.fn((type: string) => addedDoc.delete(type)),
+    };
+    vi.stubGlobal('window', fakeWindow);
+    vi.stubGlobal('document', fakeDocument);
+
+    try {
+      const { DashboardViewerComponent } = await import('./dashboard-viewer.component');
+      const viewer = new DashboardViewerComponent(
+        { detectChanges: vi.fn(), markForCheck: vi.fn() } as any,
+        {} as any,
+        {} as any,
+        {} as any,
+      );
+      const priv = viewer as unknown as {
+        DraggingPlacementId: string | null;
+        ResizingPlacementId: string | null;
+        syncActiveInteractionListeners: () => void;
+      };
+
+      // Idle: no global window/document listeners attached
+      expect(addedWin.size).toBe(0);
+      expect(addedDoc.size).toBe(0);
+
+      // Drag starts: global listeners attach
+      priv.DraggingPlacementId = 'card-1';
+      priv.syncActiveInteractionListeners();
+      expect(addedWin.has('pointermove')).toBe(true);
+      expect(addedWin.has('pointerup')).toBe(true);
+      expect(addedWin.has('pointercancel')).toBe(true);
+      expect(addedWin.has('blur')).toBe(true);
+      expect(addedDoc.has('keydown')).toBe(true);
+
+      // Drag ends via window blur: all global listeners detach
+      viewer.OnWindowBlur();
+      expect(addedWin.size).toBe(0);
+      expect(addedDoc.size).toBe(0);
+
+      // Resize starts and component destroys: all global listeners detach
+      priv.ResizingPlacementId = 'card-1';
+      priv.syncActiveInteractionListeners();
+      expect(addedWin.has('pointermove')).toBe(true);
+      viewer.ngOnDestroy();
+      expect(addedWin.size).toBe(0);
+      expect(addedDoc.size).toBe(0);
+    } finally {
+      vi.unstubAllGlobals();
+    }
   });
 });

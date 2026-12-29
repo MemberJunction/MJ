@@ -3,48 +3,54 @@
  * document, tables, fenced code, list items, headings, inline marks and the frozen snapshot check.
  */
 
+import {
+  BuildBlockIdentityBinding,
+  PrepareDocumentExport,
+  ValidateFrozenBlockSnapshot,
+  type DocumentExportDataOptions,
+} from '@memberjunction/artifacts-core';
 import { StripDocRecordLinksToPlainText } from '@memberjunction/ai-core-plus';
 import {
   DocumentLiveBlockEngine,
-  ValidateFrozenBlockSnapshot,
   type DocumentBlockSpec,
   type ParsedDocumentSegment,
   type SlideDeckPptxExportOptions,
 } from '@memberjunction/core-entities';
 
 /** Viewer identity and metadata provider used to project frozen snapshots for export. */
-export interface FrozenSnapshotViewerOptions {
+export interface FrozenSnapshotViewerOptions extends DocumentExportDataOptions {
   /** Viewer user context for frozen entity snapshot field-level projection. */
   ContextUser?: SlideDeckPptxExportOptions['ContextUser'];
   /** Optional metadata provider for resolving entity field permissions. */
   Provider?: SlideDeckPptxExportOptions['Provider'];
+  /** Optional host artifact ID used to verify bound frozen snapshot signatures. */
+  HostArtifactID?: string;
 }
 
-/**
- * Projects a block's frozen snapshot for the requesting viewer when viewer context is supplied.
- * Fails closed (`Restricted: true, Snapshot: null`) when the viewer is denied access.
- */
-export function ResolveExportFrozenSnapshot(
-  block: DocumentBlockSpec,
-  options?: FrozenSnapshotViewerOptions,
-): { Restricted: boolean; Snapshot: DocumentBlockSpec['FrozenSnapshot'] | null } {
-  const snapshot = block.FrozenSnapshot;
-  if (!snapshot) {
-    return { Restricted: false, Snapshot: null };
-  }
-  if (!options?.ContextUser && !options?.Provider) {
-    return { Restricted: false, Snapshot: snapshot };
-  }
-  const projection = DocumentLiveBlockEngine.Instance.ProjectFrozenSnapshotForViewer(
-    block,
-    options.ContextUser ?? null,
-    options.Provider,
+/** Bind the same viewer projection to preflight and all three export formats. */
+export function ViewerExportData(options?: FrozenSnapshotViewerOptions): DocumentExportDataOptions {
+  const verifyFrozenSnapshot = options?.VerifyFrozenSnapshot ?? (
+    options?.HostArtifactID
+      ? (spec: DocumentBlockSpec) => ValidateFrozenBlockSnapshot(
+          spec.FrozenSnapshot,
+          undefined,
+          BuildBlockIdentityBinding(spec, options.HostArtifactID),
+        ).Valid
+      : undefined
   );
-  if (!projection.Allowed || !projection.Snapshot) {
-    return { Restricted: true, Snapshot: null };
-  }
-  return { Restricted: false, Snapshot: projection.Snapshot };
+  return {
+    ...options,
+    ...(verifyFrozenSnapshot ? { VerifyFrozenSnapshot: verifyFrozenSnapshot } : {}),
+    ProjectFrozenSnapshot: options?.ProjectFrozenSnapshot ?? ((spec) =>
+      DocumentLiveBlockEngine.Instance.ProjectFrozenSnapshotForViewer(spec, options?.ContextUser, options?.Provider)),
+  };
 }
+
+export function PrepareViewerExport(markdown: string, options?: FrozenSnapshotViewerOptions) {
+  return PrepareDocumentExport(markdown, ViewerExportData(options));
+}
+
+export type ViewerBlockResolver = ReturnType<typeof PrepareViewerExport>['Resolve'];
 
 /** The rows of a frozen snapshot or a live block result. */
 export type BlockRows = NonNullable<DocumentBlockSpec['FrozenSnapshot']>['Rows'];
@@ -91,10 +97,10 @@ const INLINE_TOKEN_PATTERN = /(\*\*([^*]+)\*\*|\*([^*]+)\*|~~([^~]+)~~|`([^`]+)`
  * and its parsed `:::mj-block` segments.
  */
 export function ParseMarkdownDocumentLines(markdown: string): MarkdownDocumentLines {
-  const normalizedMarkdown = StripDocRecordLinksToPlainText((markdown ?? '').replace(/\r\n?/g, '\n'));
+  const normalizedMarkdown = (markdown ?? '').replace(/\r\n?/g, '\n');
   const segments = DocumentLiveBlockEngine.Instance.ParseMarkdownDirectives(normalizedMarkdown);
   return {
-    Lines: normalizedMarkdown.split('\n'),
+    Lines: normalizedMarkdown.split('\n').map(line => StripDocRecordLinksToPlainText(line)),
     BlockByStartLine: new Map(segments.filter((s) => s.Type === 'mj-block' && s.BlockSpec).map((s) => [s.StartLine, s])),
   };
 }
@@ -190,20 +196,6 @@ function inlineToken(match: RegExpExecArray): InlineMarkdownToken {
     return { Kind: 'code', Text: match[5] };
   }
   return { Kind: 'link', Text: match[6], Url: match[7] };
-}
-
-/**
- * True when a frozen block's snapshot is valid and signed. `verify` replaces the built-in check
- * when the caller supplies it.
- */
-export function IsFrozenSnapshotVerified(block: DocumentBlockSpec, verify?: (block: DocumentBlockSpec) => boolean): boolean {
-  if (verify) {
-    return verify(block);
-  }
-  return (
-    ValidateFrozenBlockSnapshot(block.FrozenSnapshot).Valid &&
-    Boolean(block.FrozenSnapshot?.SnapshotContentHash?.startsWith('hmac-sha256:'))
-  );
 }
 
 function isMarkdownTableSeparatorLine(line: string): boolean {

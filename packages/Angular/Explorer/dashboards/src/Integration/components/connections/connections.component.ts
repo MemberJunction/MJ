@@ -1,18 +1,31 @@
 import { ChangeDetectorRef, Component, ElementRef, OnInit, OnDestroy, AfterViewInit, inject, ViewChild } from '@angular/core';
-import { RegisterClass, UUIDsEqual } from '@memberjunction/global';
+import { RegisterClass, IsValidUUID, UUIDsEqual } from '@memberjunction/global';
 import { CompositeKey, Metadata, RunView } from '@memberjunction/core';
 import { IntegrationEngineBase } from '@memberjunction/integration-engine-base';
 import { BaseResourceComponent, FlushPendingUserJsonSetting, ReadUserJsonSetting, WriteUserJsonSettingDebounced } from '@memberjunction/ng-shared';
 import { DeriveInstanceCodeSlug, DeriveIntegrationSchemaName, IsValidInstanceCode, ResourceData, MJCompanyIntegrationEntity, MJCredentialEntity, MJIntegrationEntity } from '@memberjunction/core-entities';
 import { CredentialDialogResult } from '@memberjunction/ng-credentials';
 import { TreeBranchConfig, TreeLeafConfig, TreeNode, TreeDropdownComponent } from '@memberjunction/ng-trees';
-import { SchemaPreviewObjectInput, SchemaPreviewResult } from '@memberjunction/graphql-dataprovider';
+import {
+  IntegrationScheduleSummaryResult,
+  SchemaPreviewObjectInput,
+  SchemaPreviewResult
+} from '@memberjunction/graphql-dataprovider';
 import {
   IntegrationDataService,
   ResolveIntegrationIcon,
   IntegrationSummary,
   EntityMapRow
 } from '../../services/integration-data.service';
+import {
+  DetectIntegrationErrorCode,
+  ExtractErrorMessage,
+  IntegrationFeedbackService
+} from '../../services/integration-feedback.service';
+import {
+  ScheduleDrawerConnectionOption,
+  ScheduleDrawerExistingJob
+} from '../shared/integration-schedule-drawer.component';
 import {
   BuildConnectionsAgentContext,
   ResolveIntegrationSurface,
@@ -47,7 +60,9 @@ const BRAND_COLOR_MAP: Array<{ Pattern: RegExp; Color: string }> = [
   { Pattern: /ftp|sftp/i, Color: '#555' }
 ];
 
-type StatusBadgeType = 'Connected' | 'Error' | 'Inactive' | 'Syncing';
+type StatusBadgeType = 'Connected' | 'Error' | 'Inactive' | 'Syncing' | 'Queued' | 'Pending' | 'Stale' | 'Paused';
+type DetailTabType = 'maps' | 'schema' | 'schedules' | 'settings';
+type DirectoryViewMode = 'cards' | 'table';
 type WizardStepType = 1 | 2 | 3;
 type CardMenuAction = 'edit' | 'disable' | 'delete';
 
@@ -84,6 +99,29 @@ export class ConnectionsComponent extends BaseResourceComponent implements OnIni
   Connections: IntegrationSummary[] = [];
   EntityMapCounts = new Map<string, number>();
   IsLoading = true;
+  LoadError: string | null = null;
+  DirectorySearch = '';
+  DirectoryStatusFilter = 'All';
+  DirectoryViewMode: DirectoryViewMode = 'cards';
+
+  // --- Detail sub-tabs & framework surfaces ---
+  DetailTab: DetailTabType = 'maps';
+  DetailDirectionFilter: 'All' | 'Pull' | 'Push' | 'Bidirectional' = 'All';
+  DetailSchedules: IntegrationScheduleSummaryResult[] = [];
+  IsLoadingDetailSchedules = false;
+  ShowSharedScheduleDrawer = false;
+  EditingScheduleJob: ScheduleDrawerExistingJob | null = null;
+  IsTogglingPause = false;
+  EditError: string | null = null;
+
+  // --- Entity map rules slide-in drawer ---
+  EditingRulesMap: EntityMapRow | null = null;
+  RulesSyncDirection: 'Pull' | 'Push' | 'Bidirectional' = 'Pull';
+  RulesConflictResolution: 'SourceWins' | 'DestWins' | 'MostRecent' | 'Manual' = 'SourceWins';
+  RulesDeleteBehavior: 'SoftDelete' | 'DoNothing' | 'HardDelete' = 'SoftDelete';
+  RulesPriority = 0;
+  IsSavingRules = false;
+  RulesError: string | null = null;
 
   // --- Card test state ---
   TestingCardID: string | null = null;
@@ -243,6 +281,7 @@ export class ConnectionsComponent extends BaseResourceComponent implements OnIni
   IsDeleting = false;
 
   private dataService = inject(IntegrationDataService);
+  private feedback = inject(IntegrationFeedbackService, { optional: true });
   private cdr = inject(ChangeDetectorRef);
   private elementRef = inject<ElementRef<HTMLElement>>(ElementRef);
   private documentClickHandler: ((e: Event) => void) | null = null;
@@ -324,6 +363,7 @@ export class ConnectionsComponent extends BaseResourceComponent implements OnIni
 
   async LoadData(): Promise<void> {
     this.IsLoading = true;
+    this.LoadError = null;
     this.cdr.detectChanges();
     try {
       const provider = this.RunViewToUse;
@@ -333,8 +373,16 @@ export class ConnectionsComponent extends BaseResourceComponent implements OnIni
       ]);
       this.Connections = summaries;
       this.EntityMapCounts = this.countMapsByIntegration(entityMaps);
+      if (this.SelectedSummary) {
+        const refreshed = summaries.find(s => UUIDsEqual(s.Integration.ID, this.SelectedSummary!.Integration.ID));
+        if (refreshed) this.SelectedSummary = refreshed;
+      }
     } catch (err) {
-      console.error('[IntegrationConnections] Failed to load data:', err);
+      const msg = ExtractErrorMessage(err, 'Failed to load integrations.');
+      this.LoadError = msg;
+      this.feedback?.ShowError('Failed to Load Integrations', msg, {
+        ErrorCode: DetectIntegrationErrorCode(msg)
+      });
     } finally {
       this.IsLoading = false;
       this.cdr.detectChanges();
@@ -442,7 +490,10 @@ export class ConnectionsComponent extends BaseResourceComponent implements OnIni
     if (!surface) {
       return { Success: false, ErrorMessage: 'Invalid surface. Expected one of: Overview, Connections, Activity, Schedules, ConnectorAnalytics.' };
     }
-    const tabId = await this.navigationService.OpenNavItemByName(NavLabelForSurface(surface));
+    const tabId = await this.navigationService.OpenNavItemByName(
+      NavLabelForSurface(surface),
+      surface === 'ConnectorAnalytics' ? { queryParams: { view: 'telemetry' } } : undefined
+    );
     if (!tabId) {
       return { Success: false, ErrorMessage: `Could not open the "${surface}" surface.` };
     }
@@ -511,9 +562,14 @@ export class ConnectionsComponent extends BaseResourceComponent implements OnIni
   // ---------------------------------------------------------------------------
 
   GetStatusBadge(summary: IntegrationSummary): StatusBadgeType {
-    if (summary.LatestRun?.Status === 'In Progress') return 'Syncing';
+    if (summary.Integration.IsActive === false) return 'Paused';
+    const latestStatus = summary.LatestRun?.Status;
+    if (latestStatus === 'In Progress') return 'Syncing';
+    if (latestStatus === 'Queued') return 'Queued';
+    if (latestStatus === 'Pending') return 'Pending';
     if (summary.StatusColor === 'green') return 'Connected';
     if (summary.StatusColor === 'red') return 'Error';
+    if (summary.StatusColor === 'amber') return 'Stale';
     return 'Inactive';
   }
 
@@ -538,9 +594,67 @@ export class ConnectionsComponent extends BaseResourceComponent implements OnIni
   }
 
   GetCredentialHint(summary: IntegrationSummary): string {
+    if (!summary.Integration.CredentialID) {
+      return 'No credential';
+    }
     const driverClass = summary.Integration.DriverClassName;
-    if (driverClass?.toLowerCase().includes('oauth')) return 'OAuth2 Connected';
-    return 'API Key configured';
+    if (driverClass?.toLowerCase().includes('oauth')) return 'OAuth2 credential';
+    return 'Credential linked';
+  }
+
+  get FilteredConnections(): IntegrationSummary[] {
+    const q = this.DirectorySearch.trim().toLowerCase();
+    return this.Connections.filter(summary => {
+      if (this.DirectoryStatusFilter !== 'All') {
+        const badge = this.GetStatusBadge(summary);
+        if (this.DirectoryStatusFilter === 'Active' && summary.Integration.IsActive !== true) return false;
+        if (this.DirectoryStatusFilter === 'Paused' && summary.Integration.IsActive !== false) return false;
+        if (this.DirectoryStatusFilter === 'Error' && badge !== 'Error') return false;
+        if (this.DirectoryStatusFilter === 'Syncing' && badge !== 'Syncing' && badge !== 'Queued') return false;
+      }
+      if (!q) return true;
+      const code = (summary.Integration.InstanceCode ?? '').toLowerCase();
+      return (
+        summary.Integration.Name.toLowerCase().includes(q) ||
+        (summary.Integration.Company ?? '').toLowerCase().includes(q) ||
+        code.includes(q)
+      );
+    });
+  }
+
+  get ScheduleDrawerConnections(): ScheduleDrawerConnectionOption[] {
+    return this.Connections.map(c => ({
+      ID: c.Integration.ID,
+      Name: c.Integration.Name,
+      InstanceCode: c.Integration.InstanceCode ?? null
+    }));
+  }
+
+  SetDirectoryViewMode(mode: DirectoryViewMode): void {
+    this.DirectoryViewMode = mode;
+    WriteUserJsonSettingDebounced(ConnectionsComponent.PREFS_SETTING, {
+      ViewMode: mode,
+      LastIntegrationId: this.SelectedSummary?.Integration.ID ?? '',
+      DetailSearchTerm: this.DetailSearchTerm
+    });
+    this.cdr.detectChanges();
+  }
+
+  SetDetailTab(tab: DetailTabType): void {
+    this.DetailTab = tab;
+    if (this.SelectedSummary) {
+      this.UpdateQueryParams({ integration: this.SelectedSummary.Integration.ID, tab });
+      if (tab === 'schedules') {
+        void this.LoadDetailSchedules(this.SelectedSummary.Integration.ID);
+      }
+    }
+    this.cdr.detectChanges();
+  }
+
+  SetDetailDirectionFilter(dir: 'All' | 'Pull' | 'Push' | 'Bidirectional'): void {
+    this.DetailDirectionFilter = dir;
+    this.DetailFilteredMaps = this.applyDetailFilter();
+    this.cdr.detectChanges();
   }
 
   GetSourceTypeLabel(summary: IntegrationSummary): string {
@@ -641,6 +755,7 @@ export class ConnectionsComponent extends BaseResourceComponent implements OnIni
   async SaveEditChanges(): Promise<void> {
     if (!this.EditEntity) return;
     this.IsEditSaving = true;
+    this.EditError = null;
     this.cdr.detectChanges();
 
     try {
@@ -651,19 +766,21 @@ export class ConnectionsComponent extends BaseResourceComponent implements OnIni
         this.EditEntity.InstanceCode = trimmedCode.length > 0 ? trimmedCode : null;
         this.EditEntity.StorageMode = this.EditStorageMode;
       }
-      if (this.EditCredentialID) {
-        this.EditEntity.CredentialID = this.EditCredentialID;
-      }
+      this.EditEntity.CredentialID = this.EditCredentialID ?? null;
       const saved = await this.EditEntity.Save();
       if (saved) {
+        this.feedback?.ShowSuccess('Integration Updated', `Saved changes to "${this.EditName}".`);
         this.CloseEditPanel();
         await this.LoadData();
       } else {
-        console.error('[IntegrationConnections] Save failed:',
-          this.EditEntity.LatestResult?.CompleteMessage ?? this.EditEntity.LatestResult?.Message);
+        const msg = this.EditEntity.LatestResult?.CompleteMessage ?? this.EditEntity.LatestResult?.Message ?? 'Failed to save changes.';
+        this.EditError = msg;
+        this.feedback?.ShowError('Save Integration Failed', msg, { ErrorCode: DetectIntegrationErrorCode(msg) });
       }
     } catch (err) {
-      console.error('[IntegrationConnections] Save error:', err);
+      const msg = ExtractErrorMessage(err, 'Failed to save integration changes.');
+      this.EditError = msg;
+      this.feedback?.ShowError('Save Integration Failed', msg, { ErrorCode: DetectIntegrationErrorCode(msg) });
     } finally {
       this.IsEditSaving = false;
       this.cdr.detectChanges();
@@ -716,17 +833,24 @@ export class ConnectionsComponent extends BaseResourceComponent implements OnIni
     try {
       const md = this.ProviderToUse;
       const ci = await md.GetEntityObject<MJCompanyIntegrationEntity>('MJ: Company Integrations');
-      await ci.Load(integrationID);
+      const loaded = await ci.Load(integrationID);
+      if (!loaded) {
+        const msg = ci.LatestResult?.CompleteMessage || 'Integration record could not be loaded.';
+        this.feedback?.ShowError('Delete Failed', msg);
+        return;
+      }
+      const name = ci.Name;
       const deleted = await ci.Delete();
       if (deleted) {
         this.DeleteConfirmID = null;
+        this.feedback?.ShowSuccess('Integration Deleted', `Deleted "${name}".`);
         await this.LoadData();
       } else {
-        console.error('[IntegrationConnections] Delete failed:',
-          ci.LatestResult?.CompleteMessage ?? ci.LatestResult?.Message);
+        const msg = ci.LatestResult?.CompleteMessage ?? ci.LatestResult?.Message ?? 'Failed to delete integration.';
+        this.feedback?.ShowError('Delete Integration Failed', msg, { ErrorCode: DetectIntegrationErrorCode(msg) });
       }
     } catch (err) {
-      console.error('[IntegrationConnections] Delete error:', err);
+      this.feedback?.ShowError('Delete Integration Failed', ExtractErrorMessage(err));
     } finally {
       this.IsDeleting = false;
       this.cdr.detectChanges();
@@ -747,17 +871,28 @@ export class ConnectionsComponent extends BaseResourceComponent implements OnIni
     this.TestCardResults.delete(integrationID);
     this.cdr.detectChanges();
 
+    const connName = this.Connections.find(c => UUIDsEqual(c.Integration.ID, integrationID))?.Integration.Name ?? 'Integration';
     try {
       const result = await this.dataService.TestConnection(integrationID);
       this.TestCardResults.set(integrationID, {
         Success: result.Success,
         Message: result.Message
       });
+      if (result.Success) {
+        this.feedback?.ShowSuccess(`Connection Healthy (${connName})`, result.Message || 'Test connection succeeded.');
+      } else {
+        this.feedback?.ShowError(`Connection Test Failed (${connName})`, result.Message || 'Connection test failed.', {
+          ErrorCode: DetectIntegrationErrorCode(result.Message || '')
+        });
+      }
     } catch (err: unknown) {
-      const message = err instanceof Error ? err.message : String(err);
+      const message = ExtractErrorMessage(err, 'Connection test failed.');
       this.TestCardResults.set(integrationID, {
         Success: false,
         Message: `Test failed: ${message}`
+      });
+      this.feedback?.ShowError(`Connection Test Failed (${connName})`, message, {
+        ErrorCode: DetectIntegrationErrorCode(message)
       });
     } finally {
       this.TestingCardID = null;
@@ -831,24 +966,203 @@ export class ConnectionsComponent extends BaseResourceComponent implements OnIni
     this.SyncResult = null;
     this.cdr.detectChanges();
 
+    const connName = this.Connections.find(c => UUIDsEqual(c.Integration.ID, integrationID))?.Integration.Name ?? 'Integration';
     try {
       const result = await this.dataService.StartSyncWithDirection(integrationID, fullSync, syncDirection);
       this.SyncResult = result;
-      if (!result.Success) {
-        console.error('[IntegrationConnections] Sync failed:', result.Message);
+      if (result.Success) {
+        this.feedback?.ShowSuccess(`Sync Started (${connName})`, result.Message || `${fullSync ? 'Full' : 'Incremental'} ${syncDirection} sync started.`);
+      } else {
+        this.feedback?.ShowError(`Sync Failed (${connName})`, result.Message || 'Server rejected sync request.', {
+          ErrorCode: DetectIntegrationErrorCode(result.Message || '')
+        });
       }
       await this.LoadData();
     } catch (err) {
-      const message = err instanceof Error ? err.message : String(err);
-      this.SyncResult = { Success: false, Message: `Sync error: ${message}` };
-      console.error('[IntegrationConnections] RunSyncWithDirection error:', err);
+      const message = ExtractErrorMessage(err, 'Sync request failed.');
+      this.SyncResult = { Success: false, Message: message };
+      this.feedback?.ShowError(`Sync Failed (${connName})`, message, {
+        ErrorCode: DetectIntegrationErrorCode(message)
+      });
     } finally {
       this.SyncingIntegrationID = null;
       this.cdr.detectChanges();
-      setTimeout(() => {
-        this.SyncResult = null;
-        this.cdr.detectChanges();
-      }, 8000);
+    }
+  }
+
+  async EnqueueSyncFromMenu(
+    integrationID: string,
+    fullSync: boolean,
+    syncDirection: 'Pull' | 'Push' | 'Bidirectional',
+    event: Event
+  ): Promise<void> {
+    event.stopPropagation();
+    this.SyncMenuIntegrationID = null;
+    const connName = this.Connections.find(c => UUIDsEqual(c.Integration.ID, integrationID))?.Integration.Name ?? 'Integration';
+    try {
+      const res = await this.dataService.EnqueueSync(integrationID, fullSync, syncDirection);
+      if (res.Success) {
+        this.feedback?.ShowSuccess(`Sync Queued (${connName})`, res.Message || 'Enqueued sync job for worker execution.');
+        await this.LoadData();
+      } else {
+        this.feedback?.ShowError(`Enqueue Failed (${connName})`, res.Message || 'Could not enqueue sync.', {
+          ErrorCode: DetectIntegrationErrorCode(res.Message || '')
+        });
+      }
+    } catch (err) {
+      this.feedback?.ShowError(`Enqueue Failed (${connName})`, ExtractErrorMessage(err));
+    }
+  }
+
+  async RunSingleEntitySync(em: EntityMapRow, event: Event): Promise<void> {
+    event.stopPropagation();
+    if (!this.SelectedSummary) return;
+    const id = this.SelectedSummary.Integration.ID;
+    try {
+      const res = await this.dataService.StartSyncWithDirection(id, false, em.SyncDirection, [em.ID]);
+      if (res.Success) {
+        this.feedback?.ShowSuccess(`Entity Sync Started`, `Started ${em.SyncDirection} sync for ${em.ExternalObjectLabel || em.ExternalObjectName}.`);
+      } else {
+        this.feedback?.ShowError(`Entity Sync Failed`, res.Message || 'Server rejected single-entity sync.', {
+          ErrorCode: DetectIntegrationErrorCode(res.Message || '')
+        });
+      }
+    } catch (err) {
+      this.feedback?.ShowError('Entity Sync Failed', ExtractErrorMessage(err));
+    }
+  }
+
+  async TogglePauseConnection(summary: IntegrationSummary): Promise<void> {
+    if (this.IsTogglingPause) return;
+    this.IsTogglingPause = true;
+    this.cdr.detectChanges();
+    try {
+      if (summary.Integration.IsActive) {
+        const res = await this.dataService.DeactivateConnection(summary.Integration.ID);
+        if (res.Success) {
+          const pausedNote = res.SchedulesPaused ? ` Paused ${res.SchedulesPaused} schedule(s).` : '';
+          const cancelNote = res.CancelRequested ? ' Requested cancel on in-flight sync.' : '';
+          this.feedback?.ShowWarning(`Paused ${summary.Integration.Name}`, `${res.Message || 'Connection deactivated.'}${pausedNote}${cancelNote}`);
+          await this.LoadData();
+        } else {
+          this.feedback?.ShowError(`Could Not Pause ${summary.Integration.Name}`, res.Message || 'Deactivation failed.');
+        }
+      } else {
+        const res = await this.dataService.ReactivateConnection(summary.Integration.ID);
+        if (this.feedback?.NotifyResult(res, `Resumed ${summary.Integration.Name}`, `Could Not Resume ${summary.Integration.Name}`, 'Connection reactivated and paused schedules restored.')) {
+          await this.LoadData();
+        }
+      }
+    } catch (err) {
+      this.feedback?.ShowError('Pause/Resume Failed', ExtractErrorMessage(err));
+    } finally {
+      this.IsTogglingPause = false;
+      this.cdr.detectChanges();
+    }
+  }
+
+  async LoadDetailSchedules(companyIntegrationID: string): Promise<void> {
+    this.IsLoadingDetailSchedules = true;
+    this.cdr.detectChanges();
+    try {
+      const res = await this.dataService.ListIntegrationSchedules(companyIntegrationID);
+      if (res.Success) {
+        this.DetailSchedules = res.Schedules;
+      } else {
+        this.feedback?.ShowError('Failed to Load Schedules', res.Message || 'Could not list schedules.');
+      }
+    } catch (err) {
+      this.feedback?.ShowError('Failed to Load Schedules', ExtractErrorMessage(err));
+    } finally {
+      this.IsLoadingDetailSchedules = false;
+      this.cdr.detectChanges();
+    }
+  }
+
+  OpenSharedScheduleDrawer(job?: IntegrationScheduleSummaryResult): void {
+    if (!this.SelectedSummary) return;
+    if (job) {
+      this.EditingScheduleJob = {
+        ID: job.ID,
+        CompanyIntegrationID: this.SelectedSummary.Integration.ID,
+        Name: job.Name,
+        CronExpression: job.CronExpression ?? '0 19 * * *',
+        Timezone: job.Timezone ?? 'UTC',
+        Status: job.Status ?? 'Active',
+        JobKind: /discovery/i.test(job.Name) ? 'discovery' : 'sync'
+      };
+    } else {
+      this.EditingScheduleJob = null;
+    }
+    this.ShowSharedScheduleDrawer = true;
+    this.cdr.detectChanges();
+  }
+
+  async OnSharedScheduleChanged(): Promise<void> {
+    this.ShowSharedScheduleDrawer = false;
+    this.EditingScheduleJob = null;
+    if (this.SelectedSummary) {
+      await Promise.all([
+        this.LoadDetailSchedules(this.SelectedSummary.Integration.ID),
+        this.loadScheduledJobForIntegration(this.SelectedSummary.Integration.ID)
+      ]);
+    }
+    this.cdr.detectChanges();
+  }
+
+  async ToggleDetailSchedule(job: IntegrationScheduleSummaryResult): Promise<void> {
+    const nextEnabled = job.Status !== 'Active';
+    const res = await this.dataService.ToggleIntegrationSchedule(job.ID, nextEnabled);
+    if (this.feedback?.NotifyResult(res, nextEnabled ? 'Schedule Enabled' : 'Schedule Paused', 'Toggle Schedule Failed', `${job.Name} is now ${nextEnabled ? 'Active' : 'Paused'}.`)) {
+      if (this.SelectedSummary) {
+        await this.LoadDetailSchedules(this.SelectedSummary.Integration.ID);
+      }
+    }
+  }
+
+  OpenMapRulesDrawer(em: EntityMapRow, event: Event): void {
+    event.stopPropagation();
+    this.EditingRulesMap = em;
+    this.RulesSyncDirection = em.SyncDirection;
+    this.RulesConflictResolution = em.ConflictResolution;
+    this.RulesDeleteBehavior = em.DeleteBehavior;
+    this.RulesPriority = em.Priority;
+    this.RulesError = null;
+    this.cdr.detectChanges();
+  }
+
+  CloseMapRulesDrawer(): void {
+    this.EditingRulesMap = null;
+    this.RulesError = null;
+    this.cdr.detectChanges();
+  }
+
+  async SaveMapRules(): Promise<void> {
+    if (!this.EditingRulesMap || this.IsSavingRules) return;
+    this.IsSavingRules = true;
+    this.RulesError = null;
+    this.cdr.detectChanges();
+    try {
+      const res = await this.dataService.UpdateEntityMapRules(this.EditingRulesMap.ID, {
+        SyncDirection: this.RulesSyncDirection,
+        ConflictResolution: this.RulesConflictResolution,
+        DeleteBehavior: this.RulesDeleteBehavior,
+        Priority: this.RulesPriority
+      });
+      if (!res.Success) {
+        this.RulesError = res.ErrorMessage || 'Failed to save entity map rules.';
+        this.feedback?.ShowError('Save Rules Failed', this.RulesError, { ErrorCode: res.ErrorCode });
+      } else {
+        this.EditingRulesMap.SyncDirection = this.RulesSyncDirection;
+        this.EditingRulesMap.ConflictResolution = this.RulesConflictResolution;
+        this.EditingRulesMap.DeleteBehavior = this.RulesDeleteBehavior;
+        this.EditingRulesMap.Priority = this.RulesPriority;
+        this.feedback?.ShowSuccess('Entity Map Updated', `Saved rules for ${this.EditingRulesMap.ExternalObjectLabel || this.EditingRulesMap.ExternalObjectName}.`);
+        this.EditingRulesMap = null;
+      }
+    } finally {
+      this.IsSavingRules = false;
+      this.cdr.detectChanges();
     }
   }
 
@@ -1006,10 +1320,18 @@ export class ConnectionsComponent extends BaseResourceComponent implements OnIni
     em.SyncDirection = newDirection;
     this.cdr.detectChanges();
     try {
-      await this.dataService.UpdateSyncDirection(em.ID, newDirection);
+      const ok = await this.dataService.UpdateSyncDirection(em.ID, newDirection);
+      if (!ok) {
+        em.SyncDirection = oldDirection;
+        const msg = this.dataService.LastErrorMessage || `Could not update direction for ${em.ExternalObjectName}.`;
+        this.feedback?.ShowError('Update Direction Failed', msg);
+      } else {
+        this.feedback?.ShowSuccess('Direction Updated', `${em.ExternalObjectLabel || em.ExternalObjectName} set to ${newDirection}.`);
+      }
     } catch (err) {
       em.SyncDirection = oldDirection;
-      console.error('[IntegrationConnections] Failed to update SyncDirection:', err);
+      this.feedback?.ShowError('Update Direction Failed', ExtractErrorMessage(err));
+    } finally {
       this.cdr.detectChanges();
     }
   }
@@ -1020,11 +1342,23 @@ export class ConnectionsComponent extends BaseResourceComponent implements OnIni
     em.SyncEnabled = newValue;
     this.cdr.detectChanges();
     try {
-      await this.dataService.ToggleEntityMapEnabled(em.ID, newValue);
+      const ok = await this.dataService.ToggleEntityMapEnabled(em.ID, newValue);
+      if (!ok) {
+        em.SyncEnabled = !newValue;
+        checkbox.checked = !newValue;
+        const msg = this.dataService.LastErrorMessage || `Could not update SyncEnabled for ${em.ExternalObjectName}.`;
+        this.feedback?.ShowError('Toggle Sync Failed', msg);
+      } else {
+        this.feedback?.ShowSuccess(
+          newValue ? 'Entity Map Enabled' : 'Entity Map Disabled',
+          `${em.ExternalObjectLabel || em.ExternalObjectName} sync ${newValue ? 'enabled' : 'disabled'}.`
+        );
+      }
     } catch (err) {
       em.SyncEnabled = !newValue;
       checkbox.checked = !newValue;
-      console.error('[IntegrationConnections] Failed to toggle SyncEnabled:', err);
+      this.feedback?.ShowError('Toggle Sync Failed', ExtractErrorMessage(err));
+    } finally {
       this.cdr.detectChanges();
     }
   }
@@ -1034,12 +1368,17 @@ export class ConnectionsComponent extends BaseResourceComponent implements OnIni
   }
 
   private applyDetailFilter(): EntityMapRow[] {
-    if (!this.DetailSearchTerm.trim()) return this.DetailEntityMaps;
-    const term = this.DetailSearchTerm.toLowerCase();
-    return this.DetailEntityMaps.filter(m =>
-      (m.ExternalObjectLabel ?? m.ExternalObjectName).toLowerCase().includes(term) ||
-      (m.Entity ?? '').toLowerCase().includes(term)
-    );
+    const term = this.DetailSearchTerm.trim().toLowerCase();
+    return this.DetailEntityMaps.filter(m => {
+      if (this.DetailDirectionFilter !== 'All' && m.SyncDirection !== this.DetailDirectionFilter) {
+        return false;
+      }
+      if (!term) return true;
+      return (
+        (m.ExternalObjectLabel ?? m.ExternalObjectName).toLowerCase().includes(term) ||
+        (m.Entity ?? '').toLowerCase().includes(term)
+      );
+    });
   }
 
   // ---------------------------------------------------------------------------
@@ -1206,14 +1545,16 @@ export class ConnectionsComponent extends BaseResourceComponent implements OnIni
 
       if (result) {
         this.ShowAddMapPanel = false;
+        this.feedback?.ShowSuccess('Entity Map Added', `Mapped ${this.AddMapSourceObjectName}.`);
         const maps = await this.loadEntityMapsForIntegration(this.SelectedSummary.Integration.ID);
         this.DetailEntityMaps = maps;
         this.DetailFilteredMaps = this.applyDetailFilter();
-        // Update entity map count
         this.EntityMapCounts = this.countMapsByIntegration(await this.loadAllEntityMaps());
+      } else {
+        this.feedback?.ShowError('Add Entity Map Failed', this.dataService.LastErrorMessage || 'Could not create entity map.');
       }
     } catch (err) {
-      console.error('[IntegrationConnections] Failed to create entity map:', err);
+      this.feedback?.ShowError('Add Entity Map Failed', ExtractErrorMessage(err));
     } finally {
       this.IsSavingAddMap = false;
       this.cdr.detectChanges();
@@ -1262,10 +1603,11 @@ export class ConnectionsComponent extends BaseResourceComponent implements OnIni
   }
 
   private async loadEntityMapsForIntegration(companyIntegrationID: string): Promise<EntityMapRow[]> {
+    if (!IsValidUUID(companyIntegrationID)) return [];
     const rv = new RunView(this.RunViewToUse ?? null);
     const result = await rv.RunView<EntityMapRow>({
       EntityName: 'MJ: Company Integration Entity Maps',
-      ExtraFilter: `CompanyIntegrationID='${companyIntegrationID}'`,
+      ExtraFilter: `CompanyIntegrationID='${companyIntegrationID.trim()}'`,
       OrderBy: 'Priority, ExternalObjectName',
       Fields: ['ID', 'CompanyIntegrationID', 'ExternalObjectName', 'ExternalObjectLabel',
                'EntityID', 'SyncDirection', 'SyncEnabled', 'MatchStrategy',
@@ -1337,7 +1679,7 @@ export class ConnectionsComponent extends BaseResourceComponent implements OnIni
   /** True when InstanceCode and StorageMode are locked because tables/maps already exist for a set InstanceCode. */
   get IsEditMultiInstanceLocked(): boolean {
     const id = this.EditingSummary?.Integration?.ID;
-    const mapCount = id ? (this.EntityMapCounts.get(id) ?? 0) : 0;
+    const mapCount = id ? this.GetEntityMapCount(id) : 0;
     const hadCode = (this.EditOriginalInstanceCode ?? '').trim().length > 0;
     return hadCode && mapCount > 0;
   }
@@ -1441,8 +1783,8 @@ export class ConnectionsComponent extends BaseResourceComponent implements OnIni
     this.cdr.detectChanges();
 
     const rv = RunView.FromMetadataProvider(this.ProviderToUse);
-    const filter = this.IntegrationCredentialTypeID
-      ? `CredentialTypeID='${this.IntegrationCredentialTypeID}' AND IsActive=1`
+    const filter = this.IntegrationCredentialTypeID && IsValidUUID(this.IntegrationCredentialTypeID)
+      ? `CredentialTypeID='${this.IntegrationCredentialTypeID.trim()}' AND IsActive=1`
       : 'IsActive=1';
     const result = await rv.RunView<MJCredentialEntity>({
       EntityName: 'MJ: Credentials',
@@ -1537,18 +1879,23 @@ export class ConnectionsComponent extends BaseResourceComponent implements OnIni
     try {
       const md = this.ProviderToUse;
       const ci = await md.GetEntityObject<MJCompanyIntegrationEntity>('MJ: Company Integrations');
-      await ci.Load(this.SavedIntegrationID);
+      const loaded = await ci.Load(this.SavedIntegrationID);
+      if (!loaded) {
+        this.feedback?.ShowError('Activation Failed', ci.LatestResult?.CompleteMessage || 'Saved integration could not be loaded.');
+        return;
+      }
       ci.IsActive = true;
       ci.Name = this.ConnectionName;
-      await ci.Save();
-    } catch (err) {
-      console.error('[IntegrationConnections] Failed to activate integration:', err);
-    } finally {
-      this.IsSaving = false;
+      const saved = await ci.Save();
+      if (!saved) {
+        this.feedback?.ShowError('Activation Failed', ci.LatestResult?.CompleteMessage || 'Failed to activate integration.');
+        return;
+      }
+
       this.WizardOpen = false;
+      this.feedback?.ShowSuccess('Integration Connected', `"${this.ConnectionName}" is now active.`);
       await this.LoadData();
 
-      // Auto-select the newly created integration to show its detail view
       if (this.SavedIntegrationID) {
         const newSummary = this.Connections.find(c =>
           UUIDsEqual(c.Integration.ID, this.SavedIntegrationID!)
@@ -1557,6 +1904,10 @@ export class ConnectionsComponent extends BaseResourceComponent implements OnIni
           await this.SelectIntegrationCard(newSummary);
         }
       }
+    } catch (err) {
+      this.feedback?.ShowError('Activation Failed', ExtractErrorMessage(err));
+    } finally {
+      this.IsSaving = false;
       this.cdr.detectChanges();
     }
   }
@@ -1751,12 +2102,19 @@ export class ConnectionsComponent extends BaseResourceComponent implements OnIni
       };
 
       if (result.Success) {
+        this.feedback?.ShowSuccess('Tables Added', this.CreateTablesResult.Message);
         this.DetailEntityMaps = await this.loadEntityMapsForIntegration(integrationID);
         this.DetailFilteredMaps = this.applyDetailFilter();
         this.EntityMapCounts = this.countMapsByIntegration(await this.loadAllEntityMaps());
+      } else {
+        this.feedback?.ShowError('Find New Tables Failed', this.CreateTablesResult.Message, {
+          ErrorCode: DetectIntegrationErrorCode(this.CreateTablesResult.Message)
+        });
       }
     } catch (err) {
-      this.CreateTablesResult = { Success: false, Message: err instanceof Error ? err.message : String(err) };
+      const msg = ExtractErrorMessage(err);
+      this.CreateTablesResult = { Success: false, Message: msg };
+      this.feedback?.ShowError('Find New Tables Failed', msg, { ErrorCode: DetectIntegrationErrorCode(msg) });
     } finally {
       this.IsCreatingTables = false;
       this.cdr.detectChanges();

@@ -7,7 +7,8 @@ import { AgentAvatarStack } from '@/components/AgentAvatarStack';
 import { useConversationArtifacts } from '@/hooks/useConversations';
 import { AdaptAgentRef } from '@/data/adapt';
 import type { ArtifactSummary, ArtifactTypeCategory } from '@/data/services/artifacts';
-import { Colors, Radius, Shadow, Type, ColorForAgent } from '@/theme/tokens';
+import { UseTheme, UseThemedStyles } from '@/theme/ThemeContext';
+import { ColorForAgent, Radius, Shadow, Type, type MobileColorPalette } from '@/theme/tokens';
 
 /**
  * Conversation artifacts dock screen — the expanded "dock" sheet listing all
@@ -35,12 +36,14 @@ type ActiveFilter =
     | { type: 'category'; category: ArtifactTypeCategory };
 
 export default function ArtifactsDockScreen() {
+    const { Colors } = UseTheme();
+    const styles = UseThemedStyles(createStyles);
     const { id } = useLocalSearchParams<{ id: string }>();
     const { artifacts, loading } = useConversationArtifacts(id);
     const [filter, setFilter] = useState<ActiveFilter>({ type: 'all' });
 
     const list = artifacts ?? [];
-    const agents = useMemo(() => distinctAgents(list), [list]);
+    const agents = useMemo(() => distinctAgents(list, Colors), [list, Colors]);
     const filtered = useMemo(() => applyFilter(list, filter), [list, filter]);
 
     return (
@@ -112,8 +115,10 @@ export default function ArtifactsDockScreen() {
 
 /** A single artifact row with agent avatar, category icon, title, and preview. */
 function ArtifactCard({ artifact }: { artifact: ArtifactSummary }) {
-    const agent = AdaptAgentRef(artifact.AgentId, artifact.AgentName);
-    const accent = categoryColor(artifact.Category);
+    const { Colors } = UseTheme();
+    const styles = UseThemedStyles(createStyles);
+    const agent = AdaptAgentRef(artifact.AgentId, artifact.AgentName, Colors);
+    const accent = categoryColor(artifact.Category, Colors);
     const CategoryIcon = categoryIcon(artifact.Category);
     return (
         <Pressable
@@ -140,6 +145,7 @@ function ArtifactCard({ artifact }: { artifact: ArtifactSummary }) {
 
 /** A selectable filter pill. */
 function FilterChip({ label, active, accent, onPress }: { label: string; active: boolean; accent?: string; onPress: () => void }) {
+    const styles = UseThemedStyles(createStyles);
     return (
         <Pressable onPress={onPress} style={[styles.chip, active && styles.chipActive]}>
             {accent ? <View style={[styles.chipDot, { backgroundColor: accent }]} /> : null}
@@ -157,7 +163,7 @@ const CATEGORY_ORDER: readonly ArtifactTypeCategory[] = ['table', 'chart', 'docu
 type AgentChip = { id: string; name: string; color: string; count: number };
 
 /** Distinct agents that produced at least one artifact, with counts. */
-function distinctAgents(artifacts: ArtifactSummary[]): AgentChip[] {
+function distinctAgents(artifacts: ArtifactSummary[], Colors: MobileColorPalette): AgentChip[] {
     const byId = new Map<string, AgentChip>();
     for (const a of artifacts) {
         if (!a.AgentId) continue;
@@ -165,7 +171,7 @@ function distinctAgents(artifacts: ArtifactSummary[]): AgentChip[] {
         if (existing) {
             existing.count += 1;
         } else {
-            byId.set(a.AgentId, { id: a.AgentId, name: a.AgentName ?? 'Agent', color: ColorForAgent(a.AgentName), count: 1 });
+            byId.set(a.AgentId, { id: a.AgentId, name: a.AgentName ?? 'Agent', color: ColorForAgent(a.AgentName, Colors), count: 1 });
         }
     }
     return Array.from(byId.values());
@@ -194,7 +200,7 @@ function categoryLabel(category: ArtifactTypeCategory): string {
 }
 
 /** Accent color for a category badge. */
-function categoryColor(category: ArtifactTypeCategory): string {
+function categoryColor(category: ArtifactTypeCategory, Colors: MobileColorPalette): string {
     switch (category) {
         case 'table': return Colors.brand;
         case 'chart': return Colors.agentResearch;
@@ -220,7 +226,7 @@ function hexA(color: string, alpha: number): string {
     return `rgba(${r}, ${g}, ${b}, ${alpha})`;
 }
 
-const styles = StyleSheet.create({
+const createStyles = (Colors: MobileColorPalette) => StyleSheet.create({
     safe: { flex: 1, backgroundColor: Colors.surface },
     handle: { width: 40, height: 4, borderRadius: 2, backgroundColor: Colors.line2, alignSelf: 'center', marginTop: 10, marginBottom: 4 },
     header: { paddingHorizontal: 20, paddingTop: 12, paddingBottom: 12, flexDirection: 'row', alignItems: 'center', borderBottomWidth: StyleSheet.hairlineWidth, borderBottomColor: Colors.line2 },

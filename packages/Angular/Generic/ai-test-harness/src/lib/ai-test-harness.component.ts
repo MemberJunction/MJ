@@ -2,7 +2,7 @@ import { Component, Input, Output, EventEmitter, OnInit, OnDestroy, OnChanges, S
 import { RecordNavigationAdapter } from '@memberjunction/ng-base-types';
 import { BaseAngularComponent } from '@memberjunction/ng-base-types';
 import { DomSanitizer, SafeHtml } from '@angular/platform-browser';
-import { MJAIAgentEntityExtended, MJAIPromptEntityExtended, MJAIAgentRunEntityExtended, MJAIAgentRunStepEntityExtended, MJAIPromptRunEntityExtended } from "@memberjunction/ai-core-plus";
+import { MJAIAgentEntityExtended, MJAIPromptEntityExtended, MJAIAgentRunEntityExtended, MJAIAgentRunStepEntityExtended, MJAIPromptRunEntityExtended, type PromptRunSummary } from "@memberjunction/ai-core-plus";
 import { MJTemplateParamEntity, MJAIConfigurationEntity, MJTaskEntity, UserInfoEngine } from '@memberjunction/core-entities';
 import { Metadata, RunView, CompositeKey } from '@memberjunction/core';
 import { GraphQLDataProvider } from '@memberjunction/graphql-dataprovider';
@@ -11,7 +11,7 @@ import { MJConfirmService, IsPhoneViewport, WatchPhoneViewport } from '@memberju
 import { ChatMessage } from '@memberjunction/ai';
 import { Subject, Subscription } from 'rxjs';
 import { AIEngineBase } from '@memberjunction/ai-engine-base';
-import { ParseJSONRecursive, ParseJSONOptions, UUIDsEqual, EscapeHTML } from '@memberjunction/global';
+import { ParseJSONRecursive, ParseJSONOptions, UUIDsEqual, EscapeHTML, EscapeSQLString, IndexByUUID, UUIDSet } from '@memberjunction/global';
 import {
     ParentTaskIDFromStepOutput,
     ReadPaneSizePair,
@@ -1870,6 +1870,7 @@ export class AITestHarnessComponent extends BaseAngularComponent implements OnIn
         const md = this.ProviderToUse;
         const agentRunEntity = await md.GetEntityObject<MJAIAgentRunEntityExtended>('MJ: AI Agent Runs');
         await agentRunEntity.Load(runId);
+        await this.loadPromptRunSummaries(agentRunEntity);
         await this.internalLoadAgenRun(agentRunEntity);
     }
 
@@ -1877,7 +1878,59 @@ export class AITestHarnessComponent extends BaseAngularComponent implements OnIn
         const md = this.ProviderToUse;
         const agentRunEntity = await md.GetEntityObject<MJAIAgentRunEntityExtended>('MJ: AI Agent Runs');
         await agentRunEntity.LoadFromData(agentRunData);
+        await this.loadPromptRunSummaries(agentRunEntity);
         await this.internalLoadAgenRun(agentRunEntity);
+    }
+
+    /**
+     * Batch-loads lightweight `PromptRunSummary` metrics (`TokensUsed`, `TotalCost`) for Prompt steps
+     * in a historical run tree without fetching heavyweight `Messages` or `Result` blobs.
+     */
+    private async loadPromptRunSummaries(agentRunEntity: MJAIAgentRunEntityExtended): Promise<void> {
+        const promptSteps: MJAIAgentRunStepEntityExtended[] = [];
+        const visitedRuns = new UUIDSet();
+        const collectSteps = (run: MJAIAgentRunEntityExtended | undefined): void => {
+            if (!run || (run.ID && visitedRuns.Has(run.ID))) {
+                return;
+            }
+            if (run.ID) {
+                visitedRuns.Add(run.ID);
+            }
+            for (const step of run.Steps ?? []) {
+                if (step.StepType === 'Prompt' && step.TargetLogID && !step.PromptRun && !step.PromptRunSummary) {
+                    promptSteps.push(step);
+                } else if (step.StepType === 'Sub-Agent' && step.SubAgentRun) {
+                    collectSteps(step.SubAgentRun);
+                }
+            }
+        };
+        collectSteps(agentRunEntity);
+        if (promptSteps.length === 0) {
+            return;
+        }
+        const uniqueIds = new UUIDSet(promptSteps.map(s => s.TargetLogID!));
+        const idList = [...uniqueIds].map(id => `'${EscapeSQLString(id)}'`).join(',');
+        const rv = RunView.FromMetadataProvider(this.ProviderToUse);
+        const result = await rv.RunView<PromptRunSummary>({
+            EntityName: 'MJ: AI Prompt Runs',
+            ExtraFilter: `ID IN (${idList})`,
+            Fields: ['ID', 'TokensUsed', 'TotalCost'],
+            ResultType: 'simple'
+        });
+        if (!result.Success || !result.Results?.length) {
+            return;
+        }
+        const byId = IndexByUUID(result.Results);
+        for (const step of promptSteps) {
+            const summary = step.TargetLogID ? byId.Get(step.TargetLogID) : undefined;
+            if (summary) {
+                step.PromptRunSummary = {
+                    ID: summary.ID,
+                    TokensUsed: summary.TokensUsed ?? null,
+                    TotalCost: summary.TotalCost ?? null
+                };
+            }
+        }
     }
 
     private async internalLoadAgenRun(agentRunEntity: MJAIAgentRunEntityExtended): Promise<void> {

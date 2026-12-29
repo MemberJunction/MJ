@@ -23,6 +23,7 @@
   "shipped/SQL/demos/recent-entity-changes.sql": false,
   "shipped/SQL/demos/user-activity-summary.pg.sql": true,
   "shipped/SQL/demos/user-activity-summary.sql": true,
+  "shipped/SQL/entity-records-by-tag.pg.sql": false,
   "shipped/SQL/entity-records-by-tag.sql": false,
   "shipped/SQL/external-change-detection/detect-creations.pg.sql": true,
   "shipped/SQL/external-change-detection/detect-creations.sql": true,
@@ -82,6 +83,8 @@
   "shipped/SQL/server-installed-version-history.sql": true,
   "shipped/SQL/tag-aggregates.pg.sql": false,
   "shipped/SQL/tag-aggregates.sql": false,
+  "shipped/SQL/tag-distribution-for-entity.pg.sql": false,
   "shipped/SQL/tag-distribution-for-entity.sql": false,
+  "shipped/SQL/tags-for-entity-record.pg.sql": false,
   "shipped/SQL/tags-for-entity-record.sql": false
 }

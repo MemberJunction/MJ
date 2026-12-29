@@ -1,6 +1,7 @@
 import { useCallback, useMemo, useState } from 'react';
 import {
     Linking,
+    Platform,
     Pressable,
     ScrollView,
     StyleSheet,
@@ -9,6 +10,7 @@ import {
     type StyleProp,
     type ViewStyle,
 } from 'react-native';
+import { Icons } from '@/components/Icon';
 import { SvgXml } from 'react-native-svg';
 import * as Clipboard from 'expo-clipboard';
 import type { Token, Tokens } from 'marked';
@@ -19,7 +21,8 @@ import {
     type MathToken,
     type SvgCodeBlockToken,
 } from '@memberjunction/markdown-core';
-import { Colors, Radius, Spacing, Type } from '@/theme/tokens';
+import { UseTheme, UseThemedStyles } from '@/theme/ThemeContext';
+import { Radius, Spacing, Type, type MobileColorPalette } from '@/theme/tokens';
 import { HighlightCode } from './highlight';
 import { DecodeEntities } from './decode-entities';
 
@@ -48,6 +51,7 @@ import { DecodeEntities } from './decode-entities';
 const engine = new MarkdownEngine();
 
 export function MarkdownView({ value, style }: { value: string; style?: StyleProp<ViewStyle> }) {
+    const styles = UseThemedStyles(createStyles);
     const tokens = useMemo<Token[] | null>(() => {
         if (!value) return [];
         try {
@@ -62,18 +66,20 @@ export function MarkdownView({ value, style }: { value: string; style?: StylePro
         return <Text style={styles.paragraph}>{value}</Text>;
     }
 
-    return <View style={style}>{renderBlocks(tokens, 'b')}</View>;
+    return <View style={style}>{renderBlocks(tokens, 'b', styles)}</View>;
 }
 
 // ---------------------------------------------------------------------------
 // Block-level rendering
 // ---------------------------------------------------------------------------
 
-function renderBlocks(tokens: Token[], keyPrefix: string): React.ReactNode[] {
-    return tokens.map((token, i) => renderBlock(token, `${keyPrefix}-${i}`));
+type MarkdownStyles = ReturnType<typeof createStyles>;
+
+function renderBlocks(tokens: Token[], keyPrefix: string, styles: MarkdownStyles): React.ReactNode[] {
+    return tokens.map((token, i) => renderBlock(token, `${keyPrefix}-${i}`, styles));
 }
 
-function renderBlock(token: Token, key: string): React.ReactNode {
+function renderBlock(token: Token, key: string, styles: MarkdownStyles): React.ReactNode {
     switch (token.type) {
         case 'space':
             return null;
@@ -82,7 +88,7 @@ function renderBlock(token: Token, key: string): React.ReactNode {
             const h = token as Tokens.Heading;
             return (
                 <View key={key} style={styles.headingWrap}>
-                    <Text style={[styles.heading, headingSize(h.depth)]}>{renderInline(h.tokens, key)}</Text>
+                    <Text style={[styles.heading, headingSize(h.depth, styles)]}>{renderInline(h.tokens, key, styles)}</Text>
                 </View>
             );
         }
@@ -91,7 +97,7 @@ function renderBlock(token: Token, key: string): React.ReactNode {
             const p = token as Tokens.Paragraph;
             return (
                 <Text key={key} style={styles.paragraph}>
-                    {renderInline(p.tokens, key)}
+                    {renderInline(p.tokens, key, styles)}
                 </Text>
             );
         }
@@ -100,7 +106,7 @@ function renderBlock(token: Token, key: string): React.ReactNode {
             const t = token as Tokens.Text;
             return (
                 <Text key={key} style={styles.paragraph}>
-                    {t.tokens ? renderInline(t.tokens, key) : DecodeEntities(t.text)}
+                    {t.tokens ? renderInline(t.tokens, key, styles) : DecodeEntities(t.text)}
                 </Text>
             );
         }
@@ -114,7 +120,7 @@ function renderBlock(token: Token, key: string): React.ReactNode {
             const bq = token as Tokens.Blockquote;
             return (
                 <View key={key} style={styles.blockquote}>
-                    {renderBlocks(bq.tokens, key)}
+                    {renderBlocks(bq.tokens, key, styles)}
                 </View>
             );
         }
@@ -157,7 +163,7 @@ function renderBlock(token: Token, key: string): React.ReactNode {
 // Inline rendering
 // ---------------------------------------------------------------------------
 
-function renderInline(tokens: Token[] | undefined, keyPrefix: string): React.ReactNode {
+function renderInline(tokens: Token[] | undefined, keyPrefix: string, styles: MarkdownStyles): React.ReactNode {
     if (!tokens) return null;
     return tokens.map((token, i) => {
         const key = `${keyPrefix}-i${i}`;
@@ -165,15 +171,15 @@ function renderInline(tokens: Token[] | undefined, keyPrefix: string): React.Rea
             case 'text': {
                 const t = token as Tokens.Text;
                 return t.tokens
-                    ? <Text key={key}>{renderInline(t.tokens, key)}</Text>
+                    ? <Text key={key}>{renderInline(t.tokens, key, styles)}</Text>
                     : DecodeEntities(t.text);
             }
             case 'strong':
-                return <Text key={key} style={styles.bold}>{renderInline((token as Tokens.Strong).tokens, key)}</Text>;
+                return <Text key={key} style={styles.bold}>{renderInline((token as Tokens.Strong).tokens, key, styles)}</Text>;
             case 'em':
-                return <Text key={key} style={styles.italic}>{renderInline((token as Tokens.Em).tokens, key)}</Text>;
+                return <Text key={key} style={styles.italic}>{renderInline((token as Tokens.Em).tokens, key, styles)}</Text>;
             case 'del':
-                return <Text key={key} style={styles.del}>{renderInline((token as Tokens.Del).tokens, key)}</Text>;
+                return <Text key={key} style={styles.del}>{renderInline((token as Tokens.Del).tokens, key, styles)}</Text>;
             case 'codespan':
                 return <Text key={key} style={styles.codespan}>{DecodeEntities((token as Tokens.Codespan).text)}</Text>;
             case 'math':
@@ -183,7 +189,7 @@ function renderInline(tokens: Token[] | undefined, keyPrefix: string): React.Rea
                 const l = token as Tokens.Link;
                 return (
                     <Text key={key} style={styles.link} onPress={() => openUrl(l.href)}>
-                        {renderInline(l.tokens, key)}
+                        {renderInline(l.tokens, key, styles)}
                     </Text>
                 );
             }
@@ -208,6 +214,8 @@ function renderInline(tokens: Token[] | undefined, keyPrefix: string): React.Rea
 // ---------------------------------------------------------------------------
 
 function CodeBlock({ code, lang }: { code: string; lang?: string }) {
+    const { Colors } = UseTheme();
+    const styles = UseThemedStyles(createStyles);
     const [copied, setCopied] = useState(false);
 
     const onCopy = useCallback(async () => {
@@ -224,13 +232,20 @@ function CodeBlock({ code, lang }: { code: string; lang?: string }) {
         <View style={styles.codeBlock}>
             <View style={styles.codeHeader}>
                 <Text style={styles.codeLang}>{lang ? formatLanguageName(lang) : 'Code'}</Text>
-                <Pressable onPress={onCopy} hitSlop={8}>
-                    <Text style={styles.codeCopy}>{copied ? 'Copied' : 'Copy'}</Text>
+                <Pressable onPress={onCopy} hitSlop={8} style={styles.codeCopyBtn}>
+                    {copied ? (
+                        <Icons.Check size={12} color={Colors.positive} strokeWidth={2.5} />
+                    ) : (
+                        <Icons.Copy size={12} color={Colors.ink3} strokeWidth={2} />
+                    )}
+                    <Text style={[styles.codeCopy, copied && { color: Colors.positive }]}>
+                        {copied ? 'Copied' : 'Copy'}
+                    </Text>
                 </Pressable>
             </View>
             <ScrollView horizontal directionalLockEnabled nestedScrollEnabled showsHorizontalScrollIndicator={false}>
                 <Text style={styles.codeText}>
-                    {HighlightCode(code, lang).map((run, i) => (
+                    {HighlightCode(code, lang, Colors).map((run, i) => (
                         <Text key={i} style={{ color: run.Color }}>{run.Text}</Text>
                     ))}
                 </Text>
@@ -240,6 +255,7 @@ function CodeBlock({ code, lang }: { code: string; lang?: string }) {
 }
 
 function ListView({ list, keyPrefix }: { list: Tokens.List; keyPrefix: string }) {
+    const styles = UseThemedStyles(createStyles);
     const start = typeof list.start === 'number' ? list.start : 1;
     return (
         <View style={styles.list}>
@@ -251,7 +267,7 @@ function ListView({ list, keyPrefix }: { list: Tokens.List; keyPrefix: string })
                     <View key={`${keyPrefix}-li${i}`} style={styles.listItem}>
                         <Text style={styles.listMarker}>{marker}</Text>
                         <View style={styles.listItemBody}>
-                            {renderBlocks(item.tokens, `${keyPrefix}-li${i}`)}
+                            {renderBlocks(item.tokens, `${keyPrefix}-li${i}`, styles)}
                         </View>
                     </View>
                 );
@@ -261,21 +277,22 @@ function ListView({ list, keyPrefix }: { list: Tokens.List; keyPrefix: string })
 }
 
 function TableView({ table, keyPrefix }: { table: Tokens.Table; keyPrefix: string }) {
+    const styles = UseThemedStyles(createStyles);
     return (
         <ScrollView horizontal directionalLockEnabled nestedScrollEnabled showsHorizontalScrollIndicator={false} style={styles.tableScroll}>
             <View style={styles.table}>
                 <View style={[styles.tableRow, styles.tableHeaderRow]}>
                     {table.header.map((cell, c) => (
                         <View key={`${keyPrefix}-h${c}`} style={styles.tableCell}>
-                            <Text style={[styles.tableCellText, styles.bold]}>{renderInline(cell.tokens, `${keyPrefix}-h${c}`)}</Text>
+                            <Text style={[styles.tableCellText, styles.bold]}>{renderInline(cell.tokens, `${keyPrefix}-h${c}`, styles)}</Text>
                         </View>
                     ))}
                 </View>
                 {table.rows.map((row, r) => (
-                    <View key={`${keyPrefix}-r${r}`} style={styles.tableRow}>
+                    <View key={`${keyPrefix}-r${r}`} style={[styles.tableRow, r % 2 === 1 && styles.tableAltRow]}>
                         {row.map((cell, c) => (
                             <View key={`${keyPrefix}-r${r}c${c}`} style={styles.tableCell}>
-                                <Text style={styles.tableCellText}>{renderInline(cell.tokens, `${keyPrefix}-r${r}c${c}`)}</Text>
+                                <Text style={styles.tableCellText}>{renderInline(cell.tokens, `${keyPrefix}-r${r}c${c}`, styles)}</Text>
                             </View>
                         ))}
                     </View>
@@ -286,6 +303,7 @@ function TableView({ table, keyPrefix }: { table: Tokens.Table; keyPrefix: strin
 }
 
 function SvgBlock({ xml }: { xml: string }) {
+    const styles = UseThemedStyles(createStyles);
     return (
         <View style={styles.svgBlock}>
             <SvgXml xml={xml} width="100%" />
@@ -304,7 +322,7 @@ function openUrl(href: string | null | undefined): void {
     });
 }
 
-function headingSize(depth: number) {
+function headingSize(depth: number, styles: MarkdownStyles) {
     switch (depth) {
         case 1: return styles.h1;
         case 2: return styles.h2;
@@ -313,7 +331,9 @@ function headingSize(depth: number) {
     }
 }
 
-const styles = StyleSheet.create({
+const MONO_FONT = Platform.OS === 'ios' ? 'Menlo' : 'monospace';
+
+const createStyles = (Colors: MobileColorPalette) => StyleSheet.create({
     headingWrap: {
         marginTop: Spacing.lg,
         marginBottom: Spacing.xs,
@@ -321,54 +341,61 @@ const styles = StyleSheet.create({
     heading: {
         color: Colors.ink,
         fontWeight: Type.bold,
+        letterSpacing: -0.3,
     },
-    h1: { fontSize: Type.heading },
-    h2: { fontSize: Type.title },
-    h3: { fontSize: Type.bodyLarge, fontWeight: Type.semibold },
-    h4: { fontSize: Type.body, fontWeight: Type.semibold },
+    h1: { fontSize: 21, lineHeight: 28 },
+    h2: { fontSize: 18.5, lineHeight: 25 },
+    h3: { fontSize: 16.5, lineHeight: 23, fontWeight: Type.semibold },
+    h4: { fontSize: 15.5, lineHeight: 22, fontWeight: Type.semibold },
     paragraph: {
-        color: Colors.ink2,
-        fontSize: Type.body,
-        lineHeight: 22,
-        marginBottom: Spacing.sm,
+        color: Colors.ink,
+        fontSize: 15.5,
+        lineHeight: 23.5,
+        marginBottom: 10,
     },
     bold: { fontWeight: Type.bold, color: Colors.ink },
     italic: { fontStyle: 'italic' },
     del: { textDecorationLine: 'line-through', color: Colors.ink3 },
-    link: { color: Colors.brand, textDecorationLine: 'underline' },
+    link: { color: Colors.brand, textDecorationLine: 'underline', fontWeight: Type.medium },
     muted: { color: Colors.ink3 },
     codespan: {
-        fontFamily: 'Menlo',
-        fontSize: Type.small,
-        color: Colors.ink,
+        fontFamily: MONO_FONT,
+        fontSize: 13.5,
+        color: Colors.brand,
         backgroundColor: Colors.surface2,
     },
     blockquote: {
         borderLeftWidth: 3,
-        borderLeftColor: Colors.line2,
+        borderLeftColor: Colors.brand,
+        backgroundColor: Colors.surface2,
+        borderTopRightRadius: Radius.sm,
+        borderBottomRightRadius: Radius.sm,
         paddingLeft: Spacing.md,
-        marginBottom: Spacing.sm,
+        paddingRight: Spacing.md,
+        paddingVertical: Spacing.sm,
+        marginBottom: 10,
     },
-    list: { marginBottom: Spacing.sm },
-    listItem: { flexDirection: 'row', marginBottom: Spacing.xs },
+    list: { marginBottom: 10, gap: 4 },
+    listItem: { flexDirection: 'row', marginBottom: 4 },
     listMarker: {
         color: Colors.ink3,
-        fontSize: Type.body,
-        lineHeight: 22,
-        width: 22,
+        fontSize: 15,
+        fontWeight: Type.semibold,
+        lineHeight: 23.5,
+        width: 24,
     },
     listItemBody: { flex: 1 },
     hr: {
-        height: 1,
+        height: StyleSheet.hairlineWidth,
         backgroundColor: Colors.line2,
-        marginVertical: Spacing.md,
+        marginVertical: Spacing.lg,
     },
     codeBlock: {
-        backgroundColor: Colors.surface2,
-        borderRadius: Radius.md,
+        backgroundColor: Colors.surface,
+        borderRadius: Radius.lg,
         borderWidth: 1,
-        borderColor: Colors.line,
-        marginBottom: Spacing.sm,
+        borderColor: Colors.line2,
+        marginBottom: 12,
         overflow: 'hidden',
     },
     codeHeader: {
@@ -376,35 +403,40 @@ const styles = StyleSheet.create({
         justifyContent: 'space-between',
         alignItems: 'center',
         paddingHorizontal: Spacing.md,
-        paddingVertical: Spacing.xs,
-        borderBottomWidth: 1,
-        borderBottomColor: Colors.line,
+        paddingVertical: 8,
+        backgroundColor: Colors.surface2,
+        borderBottomWidth: StyleSheet.hairlineWidth,
+        borderBottomColor: Colors.line2,
     },
-    codeLang: { color: Colors.ink3, fontSize: Type.caption, fontWeight: Type.medium },
-    codeCopy: { color: Colors.brand, fontSize: Type.caption, fontWeight: Type.semibold },
+    codeLang: { color: Colors.ink2, fontSize: Type.caption, fontWeight: Type.semibold, letterSpacing: 0.2 },
+    codeCopyBtn: { flexDirection: 'row', alignItems: 'center', gap: 4 },
+    codeCopy: { color: Colors.ink2, fontSize: Type.caption, fontWeight: Type.semibold },
     codeText: {
-        fontFamily: 'Menlo',
-        fontSize: Type.small,
+        fontFamily: MONO_FONT,
+        fontSize: 13,
+        lineHeight: 19.5,
         color: Colors.ink,
         padding: Spacing.md,
     },
-    tableScroll: { marginBottom: Spacing.sm },
+    tableScroll: { marginBottom: 12 },
     table: {
+        backgroundColor: Colors.surface,
         borderWidth: 1,
         borderColor: Colors.line2,
-        borderRadius: Radius.sm,
+        borderRadius: Radius.md,
         overflow: 'hidden',
     },
     tableRow: { flexDirection: 'row' },
     tableHeaderRow: { backgroundColor: Colors.surface2 },
+    tableAltRow: { backgroundColor: Colors.bg },
     tableCell: {
         paddingHorizontal: Spacing.md,
-        paddingVertical: Spacing.sm,
-        borderWidth: 0.5,
+        paddingVertical: 9,
+        borderWidth: StyleSheet.hairlineWidth,
         borderColor: Colors.line2,
-        minWidth: 96,
+        minWidth: 104,
     },
-    tableCellText: { color: Colors.ink2, fontSize: Type.small },
+    tableCellText: { color: Colors.ink, fontSize: 13.5, lineHeight: 19 },
     svgBlock: {
         marginBottom: Spacing.sm,
         alignItems: 'center',

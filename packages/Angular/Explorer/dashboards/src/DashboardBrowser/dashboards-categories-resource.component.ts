@@ -109,6 +109,18 @@ import {
         font-size: 12px;
         color: var(--mj-text-muted);
       }
+      @media (max-width: 768px) {
+        .cat-new-name {
+          width: 100%;
+          min-width: 0;
+          box-sizing: border-box;
+        }
+        .cat-row {
+          flex-wrap: wrap;
+          gap: var(--mj-space-2);
+          padding-right: var(--mj-space-3);
+        }
+      }
     `,
   ],
   changeDetection: ChangeDetectionStrategy.OnPush,

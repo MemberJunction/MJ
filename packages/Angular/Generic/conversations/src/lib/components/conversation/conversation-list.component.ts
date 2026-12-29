@@ -13,7 +13,7 @@ import {
 import { MJDialogService } from '@memberjunction/ng-ui-components';
 import { DialogService } from '../../services/dialog.service';
 import { ConfirmInheritFolderAccess, ConfirmMoveIntoFolder } from '../../utils/folder-move';
-import { NotificationService } from '../../services/notification.service';
+import { FormatConversationNotificationTag, OSNotificationService } from '@memberjunction/ng-notifications';
 import { ActiveTasksService } from '../../services/active-tasks.service';
 import { HomeConversationService, type HomeConversationAgentInfo } from '../../services/home-conversation.service';
 import { AIEngineBase } from '@memberjunction/ai-engine-base';
@@ -1633,11 +1633,11 @@ export class ConversationListComponent implements OnInit, OnDestroy {
 
   constructor(
     private dialogService: DialogService,
-    private notificationService: NotificationService,
     private activeTasksService: ActiveTasksService,
     private mjDialogService: MJDialogService,
     private cdr: ChangeDetectorRef,
-    @Optional() private homeConversationService?: HomeConversationService
+    @Optional() private homeConversationService?: HomeConversationService,
+    @Optional() private osNotificationService?: OSNotificationService
   ) {}
 
   get SearchQuery(): string {
@@ -2799,8 +2799,8 @@ export class ConversationListComponent implements OnInit, OnDestroy {
 
   SelectConversation(conversation: MJConversationEntity): void {
     this.ConversationSelected.emit(conversation.ID);
-    // Clear unread notifications when conversation is opened
-    this.notificationService.markConversationAsRead(conversation.ID);
+    // Dismiss any OS notification associated with this conversation when opened
+    void this.osNotificationService?.Dismiss(FormatConversationNotificationTag(conversation.ID));
   }
 
   async CreateNewConversation(): Promise<void> {

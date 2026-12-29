@@ -155,9 +155,9 @@ describe('RemoteBrowserActionResolver — dead-handle recovery on the action pat
     expect(opts.ProviderName).toBe('Self-Hosted Chrome');
   });
 
-  // A replacement is a FRESH browser on a blank page, so a selector-bound action legitimately fails on it.
-  // The agent has to be told why, or it re-tries the same click forever against a page it thinks it loaded.
-  it('says the browser was replaced when the retried action fails on the blank replacement', async () => {
+  // G14 (Phase 0B): mutating actions (click, type, fill, etc.) must NOT be auto-retried on a replacement
+  // browser after transport drop because the original submission may already have committed.
+  it('refuses to resubmit an uncertain mutating click on the replacement browser after dead-handle recovery', async () => {
     deadSession.ExecuteAction.mockRejectedValueOnce(DEAD);
     recoverDeadSessionMock.mockResolvedValue(replacementSession);
     replacementSession.ExecuteAction.mockResolvedValue({ Success: false, Detail: 'No element matching "#submit".' });
@@ -166,7 +166,8 @@ describe('RemoteBrowserActionResolver — dead-handle recovery on the action pat
 
     expect(result.Success).toBe(false);
     expect(result.Detail).toContain('replaced');
-    expect(result.Detail).toContain('No element matching');
+    expect(result.Detail).toContain('Refusing to resubmit');
+    expect(replacementSession.ExecuteAction).not.toHaveBeenCalled();
   });
 
   it('does not recurse when the replacement itself throws', async () => {

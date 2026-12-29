@@ -43,6 +43,35 @@ export interface ITestConfiguration {
      */
     AllowLLMFallback?: boolean;
 
+    /** Optional schema version for forward-compatible evolution of evaluation configuration. */
+    schemaVersion?: number;
+
+    /** Optional replay / source-run linkage for deterministic playback, decision forks, or isolated trials. */
+    replay?: {
+        mode: 'InspectOnly' | 'RecordedReplay' | 'DecisionFork' | 'SubstrateSandbox';
+        sourceEntity?: 'MJ: AI Agent Runs' | 'MJ: AI Prompt Runs' | 'Import';
+        sourceRunId?: string;
+        sourceDigestSha256?: string;
+        redactionProfileId?: string;
+        forkAtStep?: number;
+    };
+
+    /** Optional repeated-trial matrix and budget configuration. */
+    trials?: {
+        count: number;
+        maxConcurrency: number;
+        passAtKValues?: number[];
+        budgetCapUSD?: number;
+    };
+
+    /** Optional Harbor benchmark task bundle reference for Contract C isolated execution. */
+    harbor?: {
+        taskId: string;
+        taskDigestSha256: string;
+        imageDigest?: string;
+        timeoutSec?: number;
+    };
+
     /** Driver-specific configuration, passed through untouched. */
     [key: string]: unknown;
 }

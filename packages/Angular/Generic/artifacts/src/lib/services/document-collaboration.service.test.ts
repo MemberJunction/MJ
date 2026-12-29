@@ -1,4 +1,5 @@
 import { describe, it, expect, vi } from 'vitest';
+import { Subject } from 'rxjs';
 import * as Y from 'yjs';
 import * as encoding from 'lib0/encoding';
 import * as decoding from 'lib0/decoding';
@@ -8,12 +9,16 @@ import {
   COLLAB_SECRET_UNCONFIGURED_CODE,
   DocumentCollaborationService,
   ExtractAnchoredCommentMentions,
+  INVOKE_AGENT_IN_COMMENT_THREAD_MUTATION,
   MAX_RECONNECT_ATTEMPTS,
   MERGE_CONFLICT_WARNING_MESSAGE,
   SanitizeAwarenessColor,
+  SubscribeCommentAgentCompletion,
   type CollaborationMergeConflictEvent,
   type CollaborationNotificationSink,
   type CollaborationResetConflictDraft,
+  type CommentAgentCompletionEvent,
+  type CommentAgentProgressEvent,
 } from './document-collaboration.service';
 
 describe('DocumentCollaborationService — Round 2 Review (Blocker 1, Blocker 3, Blocker 7)', () => {
@@ -1501,11 +1506,12 @@ describe('DocumentCollaborationService — Round 2 Review (Blocker 1, Blocker 3,
       expect(MockWs4401.instances[1].url).toContain('ticket=fresh-tkt-2');
       expect(session.LiveSyncUnavailable).toBe(false);
 
-      // Second consecutive 4401 stops retrying and exposes clean local fallback instead of looping
+      // Second consecutive 4401 stops retrying and moves to non-recoverable readonly mode
       MockWs4401.instances[1].onclose?.({ code: 4401 } as CloseEvent);
       expect(ticketCalls).toBe(2);
       expect(session.LiveSyncUnavailable).toBe(true);
-      expect(session.Status).toBe('local');
+      expect(session.Recoverable).toBe(false);
+      expect(session.Status).toBe('readonly');
     } finally {
       session.Destroy();
       vi.unstubAllGlobals();
@@ -1992,5 +1998,635 @@ describe('DocumentCollaborationService — Round 2 Review (Blocker 1, Blocker 3,
     expect(freshService.IsFrozenSnapshotVerified(originalSnapshotClone, undefined, hostA)).toBe(true);
     // And still rejected if reused on hostB
     expect(freshService.IsFrozenSnapshotVerified(originalSnapshotClone, undefined, hostB)).toBe(false);
+  });
+});
+
+describe('DocumentCollaborationService — Wave 2C-Core Comment Agent Thread API', () => {
+  const service = new DocumentCollaborationService();
+
+  function mockGqlProvider(shape: {
+    ExecuteGQL: (
+      query: string,
+      variables?: Record<string, string | number | boolean | null>,
+    ) => Promise<Record<string, object> | null>;
+  }): IMetadataProvider {
+    const base = Object.create(null) as IMetadataProvider;
+    return Object.assign(base, shape);
+  }
+
+  it('InvokeAgentInCommentThread forwards exact CommentAgentResolver mutation args and normalizes Started payload', async () => {
+    const executeGql = vi.fn(async (_query: string, _vars?: Record<string, string | number | boolean | null>) => ({
+      InvokeAgentInCommentThread: {
+        Success: true,
+        SessionID: '11111111-1111-4111-8111-111111111111',
+        ConversationID: '22222222-2222-4222-8222-222222222222',
+        AgentID: '33333333-3333-4333-8333-333333333333',
+        AgentName: 'Research Agent',
+        Status: 'Started',
+        ErrorMessage: null,
+      },
+    }));
+
+    const result = await service.InvokeAgentInCommentThread(
+      {
+        ConversationID: '22222222-2222-4222-8222-222222222222',
+        CommentBody: 'Please tighten the summary paragraph.',
+        AgentHandle: '@ResearchAgent',
+        AgentMode: 'suggest',
+        LinkedEntityName: 'MJ: Artifacts',
+        LinkedRecordID: '44444444-4444-4444-8444-444444444444',
+        AnchorType: 'DocBlock',
+        AnchorKey: 'block-42',
+        QuotedText: 'Original summary text',
+        SessionID: '11111111-1111-4111-8111-111111111111',
+      },
+      mockGqlProvider({ ExecuteGQL: executeGql }),
+    );
+
+    expect(executeGql).toHaveBeenCalledTimes(1);
+    const [sentQuery, sentVars] = executeGql.mock.calls[0];
+    expect(sentQuery).toBe(INVOKE_AGENT_IN_COMMENT_THREAD_MUTATION);
+    expect(sentQuery).toContain('$conversationId: String!');
+    expect(sentQuery).toContain('$commentBody: String!');
+    expect(sentQuery).toContain('InvokeAgentInCommentThread(');
+    expect(sentVars).toEqual({
+      conversationId: '22222222-2222-4222-8222-222222222222',
+      commentBody: 'Please tighten the summary paragraph.',
+      agentId: null,
+      agentHandle: '@ResearchAgent',
+      agentMode: 'suggest',
+      linkedEntityName: 'MJ: Artifacts',
+      linkedRecordId: '44444444-4444-4444-8444-444444444444',
+      anchorType: 'DocBlock',
+      anchorKey: 'block-42',
+      quotedText: 'Original summary text',
+      sessionId: '11111111-1111-4111-8111-111111111111',
+    });
+
+    expect(result).toEqual({
+      HandledByServer: true,
+      Success: true,
+      SessionID: '11111111-1111-4111-8111-111111111111',
+      ConversationID: '22222222-2222-4222-8222-222222222222',
+      AgentID: '33333333-3333-4333-8333-333333333333',
+      AgentName: 'Research Agent',
+      Status: 'Started',
+      ErrorMessage: undefined,
+    });
+  });
+
+  it('InvokeAgentInCommentThread defaults agentMode to suggest and handles missing/error payloads gracefully', async () => {
+    const noProviderRes = await service.InvokeAgentInCommentThread(
+      { ConversationID: 'conv-1', CommentBody: 'Hello' },
+      Object.create(null) as IMetadataProvider,
+    );
+    expect(noProviderRes.HandledByServer).toBe(false);
+    expect(noProviderRes.Success).toBe(false);
+    expect(noProviderRes.Status).toBe('Error');
+
+    const errorPayloadProvider = mockGqlProvider({
+      ExecuteGQL: async (_q, vars) => {
+        expect(vars?.agentMode).toBe('suggest');
+        return {
+          errors: [{ message: 'Permission denied' }],
+        };
+      },
+    });
+    const gqlErrRes = await service.InvokeAgentInCommentThread(
+      { ConversationID: 'conv-2', CommentBody: 'Try edit' },
+      errorPayloadProvider,
+    );
+    expect(gqlErrRes.HandledByServer).toBe(true);
+    expect(gqlErrRes.Success).toBe(false);
+    expect(gqlErrRes.Status).toBe('Error');
+    expect(gqlErrRes.ErrorMessage).toBe('Permission denied');
+
+    const throwingProvider = mockGqlProvider({
+      ExecuteGQL: async () => {
+        throw new Error('Network offline');
+      },
+    });
+    const thrownRes = await service.InvokeAgentInCommentThread(
+      { ConversationID: 'conv-3', CommentBody: 'Try again' },
+      throwingProvider,
+    );
+    expect(thrownRes.HandledByServer).toBe(true);
+    expect(thrownRes.Success).toBe(false);
+    expect(thrownRes.ErrorMessage).toBe('Network offline');
+  });
+
+  it('SubscribeCommentAgentCompletion streams progress, matches session IDs case-insensitively, completes once, and cleans up', () => {
+    const statusSubject = new Subject<string>();
+    const progressEvents: CommentAgentProgressEvent[] = [];
+    const completeEvents: CommentAgentCompletionEvent[] = [];
+    const sessionId = 'AAAA1111-1111-4111-8111-111111111111';
+
+    const unsubscribe = SubscribeCommentAgentCompletion({
+      SessionID: sessionId,
+      Provider: {
+        PushStatusUpdates: () => statusSubject.asObservable(),
+      },
+      OnProgress: (evt) => progressEvents.push(evt),
+      OnComplete: (evt) => completeEvents.push(evt),
+    });
+
+    // Unrelated session message must be ignored
+    statusSubject.next(
+      JSON.stringify({
+        resolver: 'RunAIAgentResolver',
+        type: 'ExecutionProgress',
+        status: 'ok',
+        data: {
+          sessionId: '99999999-9999-4999-8999-999999999999',
+          type: 'progress',
+          progress: { currentStep: 'action_execution', message: 'Wrong session' },
+        },
+      }),
+    );
+
+    // Matching session progress (lowercase UUID)
+    statusSubject.next(
+      JSON.stringify({
+        resolver: 'RunAIAgentResolver',
+        type: 'ExecutionProgress',
+        status: 'ok',
+        data: {
+          sessionId: sessionId.toLowerCase(),
+          agentRunId: 'run-1',
+          type: 'progress',
+          progress: {
+            currentStep: 'prompt_execution',
+            message: 'Drafting suggestion…',
+            agentName: 'Research Agent',
+          },
+        },
+      }),
+    );
+
+    // Completion frame
+    statusSubject.next(
+      JSON.stringify({
+        resolver: 'RunAIAgentResolver',
+        type: 'StreamingContent',
+        status: 'ok',
+        data: {
+          sessionId: sessionId.toLowerCase(),
+          type: 'complete',
+          conversationDetailId: 'detail-42',
+          success: true,
+        },
+      }),
+    );
+
+    // Duplicate completion must not fire OnComplete twice
+    statusSubject.next(
+      JSON.stringify({
+        resolver: 'RunAIAgentResolver',
+        type: 'StreamingContent',
+        status: 'ok',
+        data: {
+          sessionId: sessionId.toLowerCase(),
+          type: 'complete',
+          conversationDetailId: 'detail-99',
+          success: false,
+        },
+      }),
+    );
+
+    expect(progressEvents).toEqual([
+      {
+        SessionID: sessionId,
+        AgentRunID: 'run-1',
+        Step: 'prompt_execution',
+        Message: 'Drafting suggestion…',
+        AgentName: 'Research Agent',
+        IsStreaming: false,
+      },
+    ]);
+    expect(completeEvents).toEqual([
+      {
+        SessionID: sessionId,
+        ConversationDetailID: 'detail-42',
+        Success: true,
+        ErrorMessage: undefined,
+      },
+    ]);
+
+    // Idempotent teardown
+    expect(() => unsubscribe()).not.toThrow();
+    expect(() => unsubscribe()).not.toThrow();
+    statusSubject.complete();
+  });
+
+  it('SubscribeCommentAgentCompletion falls back to polling when PushStatusUpdates errors or is unavailable', async () => {
+    vi.useFakeTimers();
+    try {
+      const completeEvents: CommentAgentCompletionEvent[] = [];
+      let pollAttempts = 0;
+      const statusSubject = new Subject<string>();
+
+      const unsubscribe = SubscribeCommentAgentCompletion({
+        SessionID: 'sess-fallback-1',
+        Provider: {
+          PushStatusUpdates: () => statusSubject.asObservable(),
+        },
+        PollIntervalMs: 500,
+        PollFallback: async () => {
+          pollAttempts += 1;
+          return pollAttempts >= 2;
+        },
+        OnComplete: (evt) => completeEvents.push(evt),
+      });
+
+      statusSubject.error(new Error('Subscription closed'));
+
+      await vi.advanceTimersByTimeAsync(500);
+      expect(completeEvents).toHaveLength(0);
+
+      await vi.advanceTimersByTimeAsync(500);
+      expect(completeEvents).toEqual([
+        { SessionID: 'sess-fallback-1', Success: true },
+      ]);
+      expect(pollAttempts).toBe(2);
+
+      // No further polls after completion
+      await vi.advanceTimersByTimeAsync(2000);
+      expect(pollAttempts).toBe(2);
+      unsubscribe();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('keeps revoked status and non-recoverable state without reconnecting when WebSocket closes after permission-revoked control frame', async () => {
+    class MockWsRevoke {
+      public static readonly OPEN = 1;
+      public static readonly CLOSED = 3;
+      public static instances: MockWsRevoke[] = [];
+      public readyState = 0;
+      public binaryType = 'arraybuffer';
+      public closeCalls = 0;
+      public onopen: (() => void) | null = null;
+      public onmessage: ((ev: MessageEvent) => void) | null = null;
+      public onclose: ((ev: CloseEvent) => void) | null = null;
+      public onerror: (() => void) | null = null;
+      constructor(public url: string) {
+        MockWsRevoke.instances.push(this);
+      }
+      send(): void {}
+      close(): void {
+        this.closeCalls++;
+        this.readyState = MockWsRevoke.CLOSED;
+      }
+    }
+    const origWs = globalThis.WebSocket;
+    vi.stubGlobal('WebSocket', MockWsRevoke);
+    const customService = new DocumentCollaborationService();
+    const session = customService.CreateSession(
+      'art-revoke-close',
+      'seed',
+      { id: 'u1', name: 'Alice' },
+      true,
+      true,
+    );
+    try {
+      await session.Connect('wss://example.com/collaboration/yjs?artifactId=art-revoke-close');
+      const ws = MockWsRevoke.instances[0];
+      ws.readyState = MockWsRevoke.OPEN;
+      ws.onopen?.();
+      expect(session.Status).toBe('connected');
+
+      const savedOnClose = ws.onclose;
+      ws.onmessage?.({ data: JSON.stringify({ action: 'permission-revoked', canRead: false }) } as MessageEvent);
+
+      expect(session.Status).toBe('revoked');
+      expect(session.Recoverable).toBe(false);
+      expect(ws.closeCalls).toBe(1);
+      expect(ws.onclose).toBeNull();
+
+      // Even if a queued normal close callback fires after revocation, status must remain revoked
+      savedOnClose?.({ code: 1000 } as CloseEvent);
+      expect(session.Status).toBe('revoked');
+      expect(session.Recoverable).toBe(false);
+      expect(session.HasPendingReconnect).toBe(false);
+      expect(session.ReconnectAttempts).toBe(0);
+    } finally {
+      session.Destroy();
+      vi.unstubAllGlobals();
+      if (origWs !== undefined) {
+        globalThis.WebSocket = origWs;
+      }
+    }
+  });
+
+  it('closes active socket when Connect resolves mode revoked', async () => {
+    class MockWsConnectRevoke {
+      public static readonly OPEN = 1;
+      public static readonly CLOSED = 3;
+      public static instances: MockWsConnectRevoke[] = [];
+      public readyState = 0;
+      public binaryType = 'arraybuffer';
+      public closeCalls = 0;
+      public onopen: (() => void) | null = null;
+      public onmessage: ((ev: MessageEvent) => void) | null = null;
+      public onclose: ((ev: CloseEvent) => void) | null = null;
+      public onerror: (() => void) | null = null;
+      constructor(public url: string) {
+        MockWsConnectRevoke.instances.push(this);
+      }
+      send(): void {}
+      close(): void {
+        this.closeCalls++;
+        this.readyState = MockWsConnectRevoke.CLOSED;
+      }
+    }
+    const origWs = globalThis.WebSocket;
+    vi.stubGlobal('WebSocket', MockWsConnectRevoke);
+    let callCount = 0;
+    const provider = Object.assign(Object.create(null) as IMetadataProvider, {
+      ConfigData: { URL: 'https://example.com/graphql' },
+      ExecuteGQL: async () => {
+        callCount++;
+        if (callCount === 1) {
+          return {
+            MintArtifactCollaborationTicket: {
+              Success: true,
+              Ticket: 'tkt-initial',
+              WsPath: '/collaboration/yjs',
+              CanRead: true,
+              CanEdit: true,
+            },
+          };
+        }
+        return {
+          MintArtifactCollaborationTicket: {
+            Success: false,
+            CanRead: false,
+            CanEdit: false,
+            ErrorMessage: 'Access revoked',
+          },
+        };
+      },
+    });
+    const customService = new DocumentCollaborationService();
+    const session = customService.CreateSession(
+      'art-connect-revoke',
+      'seed',
+      { id: 'u1', name: 'Alice' },
+      true,
+      true,
+    );
+    try {
+      await session.Connect(null, provider);
+      const ws = MockWsConnectRevoke.instances[0];
+      ws.readyState = MockWsConnectRevoke.OPEN;
+      ws.onopen?.();
+      expect(session.Status).toBe('connected');
+
+      await session.Connect(null, provider);
+      expect(session.Status).toBe('revoked');
+      expect(session.Recoverable).toBe(false);
+      expect(ws.closeCalls).toBe(1);
+    } finally {
+      session.Destroy();
+      vi.unstubAllGlobals();
+      if (origWs !== undefined) {
+        globalThis.WebSocket = origWs;
+      }
+    }
+  });
+
+  it('preserves offline edits in PendingResetConflictDraft when room-reset follows syncStep2', async () => {
+    class MockWsReconnect {
+      public static readonly OPEN = 1;
+      public static readonly CLOSED = 3;
+      public static instances: MockWsReconnect[] = [];
+      public readyState = 0;
+      public binaryType = 'arraybuffer';
+      public onopen: (() => void) | null = null;
+      public onmessage: ((ev: MessageEvent) => void) | null = null;
+      public onclose: ((ev: CloseEvent) => void) | null = null;
+      public onerror: (() => void) | null = null;
+      constructor(public url: string) {
+        MockWsReconnect.instances.push(this);
+      }
+      send(): void {}
+      close(): void {
+        this.readyState = MockWsReconnect.CLOSED;
+      }
+    }
+    const origWs = globalThis.WebSocket;
+    vi.stubGlobal('WebSocket', MockWsReconnect);
+    const customService = new DocumentCollaborationService();
+    const session = customService.CreateSession(
+      'art-reconnect-reset',
+      'v0',
+      { id: 'u1', name: 'Alice' },
+      true,
+      true,
+    );
+    try {
+      await session.Connect('wss://example.com/collaboration/yjs?artifactId=art-reconnect-reset');
+      const ws1 = MockWsReconnect.instances[0];
+      ws1.readyState = MockWsReconnect.OPEN;
+      ws1.onopen?.();
+
+      // Complete initial sync with server baseline 'v0'
+      const serverDoc = new Y.Doc();
+      serverDoc.getText('content').insert(0, 'v0');
+      const sync2Encoder = encoding.createEncoder();
+      encoding.writeVarUint(sync2Encoder, 0); // MSG_SYNC
+      encoding.writeVarUint(sync2Encoder, 1); // messageYjsSyncStep2
+      encoding.writeVarUint8Array(sync2Encoder, Y.encodeStateAsUpdate(serverDoc));
+      session.ApplyBinaryFrame(encoding.toUint8Array(sync2Encoder));
+      expect(session.HasCompletedInitialSync).toBe(true);
+      expect(session.GetContent()).toBe('v0');
+
+      // Disconnect and edit offline
+      ws1.readyState = MockWsReconnect.CLOSED;
+      ws1.onclose?.({ code: 1006 } as CloseEvent);
+      session.SetContent('v1-offline');
+      expect(session.GetContent()).toBe('v1-offline');
+
+      // Reconnect opens socket (sends syncStep1), but server has NOT sent syncStep2 yet
+      await session.Connect('wss://example.com/collaboration/yjs?artifactId=art-reconnect-reset');
+      const ws2 = MockWsReconnect.instances[1];
+      ws2.readyState = MockWsReconnect.OPEN;
+      ws2.onopen?.();
+
+      // The server sends syncStep2 when the connection opens and again as the reply to the client's
+      // syncStep1. A room-reset is a reply to a client write, so it comes after them.
+      session.ApplyBinaryFrame(encoding.toUint8Array(sync2Encoder));
+      session.ApplyBinaryFrame(encoding.toUint8Array(sync2Encoder));
+
+      // Server sends room-reset before offline edits are reconciled
+      const resetDoc = new Y.Doc();
+      resetDoc.getText('content').insert(0, 'v3-server-reset');
+      const resetBytes = Y.encodeStateAsUpdate(resetDoc);
+      let bin = '';
+      for (let i = 0; i < resetBytes.length; i++) {
+        bin += String.fromCharCode(resetBytes[i]);
+      }
+      session.ApplyRoomReset(btoa(bin));
+
+      expect(session.GetContent()).toBe('v3-server-reset');
+      expect(session.PendingResetConflictDraft).not.toBeNull();
+      expect(session.PendingResetConflictDraft?.LocalDraft).toBe('v1-offline');
+      expect(session.PendingResetConflictDraft?.ResetBaseline).toBe('v3-server-reset');
+    } finally {
+      session.Destroy();
+      vi.unstubAllGlobals();
+      if (origWs !== undefined) {
+        globalThis.WebSocket = origWs;
+      }
+    }
+  });
+
+  it('preserves offline edits in PendingResetConflictDraft when local edit happens after ws.onopen before reconnect syncStep2 and room-reset arrives', async () => {
+    class MockWsReconnect {
+      public static readonly OPEN = 1;
+      public static readonly CLOSED = 3;
+      public static instances: MockWsReconnect[] = [];
+      public readyState = 0;
+      public binaryType = 'arraybuffer';
+      public onopen: (() => void) | null = null;
+      public onmessage: ((ev: MessageEvent) => void) | null = null;
+      public onclose: ((ev: CloseEvent) => void) | null = null;
+      public onerror: (() => void) | null = null;
+      constructor(public url: string) {
+        MockWsReconnect.instances.push(this);
+      }
+      send(): void {}
+      close(): void {
+        this.readyState = MockWsReconnect.CLOSED;
+      }
+    }
+    const origWs = globalThis.WebSocket;
+    vi.stubGlobal('WebSocket', MockWsReconnect);
+    const customService = new DocumentCollaborationService();
+    const session = customService.CreateSession(
+      'art-reconnect-reset',
+      'v0',
+      { id: 'u1', name: 'Alice' },
+      true,
+      true,
+    );
+    try {
+      await session.Connect('wss://example.com/collaboration/yjs?artifactId=art-reconnect-reset');
+      const ws1 = MockWsReconnect.instances[0];
+      ws1.readyState = MockWsReconnect.OPEN;
+      ws1.onopen?.();
+
+      // Complete initial sync with server baseline 'v0'
+      const serverDoc = new Y.Doc();
+      serverDoc.getText('content').insert(0, 'v0');
+      const sync2Encoder = encoding.createEncoder();
+      encoding.writeVarUint(sync2Encoder, 0); // MSG_SYNC
+      encoding.writeVarUint(sync2Encoder, 1); // messageYjsSyncStep2
+      encoding.writeVarUint8Array(sync2Encoder, Y.encodeStateAsUpdate(serverDoc));
+      session.ApplyBinaryFrame(encoding.toUint8Array(sync2Encoder));
+      expect(session.HasCompletedInitialSync).toBe(true);
+      expect(session.GetContent()).toBe('v0');
+
+      // Disconnect and edit offline
+      ws1.readyState = MockWsReconnect.CLOSED;
+      ws1.onclose?.({ code: 1006 } as CloseEvent);
+      session.SetContent('v1-offline');
+      expect(session.GetContent()).toBe('v1-offline');
+
+      // Reconnect opens socket (sends syncStep1), but server has NOT sent syncStep2 yet
+      await session.Connect('wss://example.com/collaboration/yjs?artifactId=art-reconnect-reset');
+      const ws2 = MockWsReconnect.instances[1];
+      ws2.readyState = MockWsReconnect.OPEN;
+      ws2.onopen?.();
+
+      // Local edit occurs while socket is open before sync handshake completes
+      session.SetContent('v2-after-open');
+      expect(session.GetContent()).toBe('v2-after-open');
+
+      // Server sends room-reset before offline edits are reconciled
+      const resetDoc = new Y.Doc();
+      resetDoc.getText('content').insert(0, 'v3-server-reset');
+      const resetBytes = Y.encodeStateAsUpdate(resetDoc);
+      let bin = '';
+      for (let i = 0; i < resetBytes.length; i++) {
+        bin += String.fromCharCode(resetBytes[i]);
+      }
+      session.ApplyRoomReset(btoa(bin));
+
+      expect(session.GetContent()).toBe('v3-server-reset');
+      expect(session.PendingResetConflictDraft).not.toBeNull();
+      expect(session.PendingResetConflictDraft?.LocalDraft).toBe('v2-after-open');
+      expect(session.PendingResetConflictDraft?.ResetBaseline).toBe('v3-server-reset');
+    } finally {
+      session.Destroy();
+      vi.unstubAllGlobals();
+      if (origWs !== undefined) {
+        globalThis.WebSocket = origWs;
+      }
+    }
+  });
+});
+
+describe('Workflow collaboration', () => {
+  it('merges simultaneous human edits on separate steps and fields without splicing serialized JSON', () => {
+    const service = new DocumentCollaborationService();
+    const baseline = {
+      SchemaVersion: 1, Kind: 'Flow', Revision: 5, Agent: { Name: 'Review' }, Base: {},
+      StepsByID: {
+        first: { Name: 'Start', StepType: 'Action', StartingStep: true, PositionX: 0 },
+        second: { Name: 'Publish', StepType: 'Action', StartingStep: false },
+      },
+      PathsByID: { follow: { OriginStepID: 'first', DestinationStepID: 'second', Priority: 0, Sequence: 0 } },
+      TriggersByID: {}, ActionsByID: {}, PromptsByID: {}, SubAgentsByID: {}, Notifications: null, FixtureRefsByStepID: {},
+    };
+    const first = service.CreateSession('workflow-room', JSON.stringify(baseline), { id: 'one', name: 'Editor A' });
+    const second = service.CreateSession('workflow-room', '', { id: 'two', name: 'Editor B' });
+    try {
+      second.ApplyRoomReset(btoa(String.fromCharCode(...Y.encodeStateAsUpdate(first.YDoc))));
+      const shared = Y.encodeStateVector(first.YDoc);
+      const left = structuredClone(baseline);
+      left.StepsByID.first.Name = 'Review request';
+      left.Revision++;
+      const right = structuredClone(baseline);
+      right.StepsByID.first.PositionX = 200;
+      right.StepsByID.second.Name = 'Approve';
+      right.Revision += 2;
+      first.SetContent(JSON.stringify(left));
+      second.SetContent(JSON.stringify(right));
+      // Both edits are complete before either participant receives the other's update.
+      const leftUpdate = Y.encodeStateAsUpdate(first.YDoc, shared);
+      const rightUpdate = Y.encodeStateAsUpdate(second.YDoc, shared);
+      Y.applyUpdate(first.YDoc, rightUpdate, 'remote');
+      Y.applyUpdate(second.YDoc, leftUpdate, 'remote');
+      const expected = structuredClone(right);
+      expected.StepsByID.first.Name = left.StepsByID.first.Name;
+      for (const session of [first, second]) {
+        expect(session.ContentText.length).toBe(0);
+        expect(JSON.parse(session.GetContent())).toEqual(expected);
+      }
+      expect(() => first.SetContent('{"Revision":6,"Agent":6,"Agent":')).toThrow('Invalid Workflow');
+      expect(JSON.parse(first.GetContent())).toEqual(expected);
+      expect(first.Undo()).toBe(true);
+      expect(JSON.parse(first.GetContent())).toEqual(right);
+      expect(first.Redo()).toBe(true);
+      expect(JSON.parse(first.GetContent())).toEqual(expected);
+      const beforeReset = second.YDoc;
+      second.ApplyRoomReset('{"Kind":"Flow","Revision":');
+      expect(second.YDoc).toBe(beforeReset);
+      expect(second.LiveSyncErrorReason).toContain('Invalid Workflow');
+      expect(second.ContentText.length).toBe(0);
+      expect(JSON.parse(second.GetContent())).toEqual(expected);
+      second.ApplyRoomReset(JSON.stringify(expected));
+      expect(second.YDoc).not.toBe(beforeReset);
+      expect(second.CanMutateDocument).toBe(true);
+      expect(second.ContentText.length).toBe(0);
+      expect(JSON.parse(second.GetContent())).toEqual(expected);
+      expect(() => second.SetContent('{"Kind":"Flow"}')).toThrow('Invalid Workflow');
+      expect(second.ContentText.length).toBe(0);
+    } finally {
+      first.Destroy();
+      second.Destroy();
+    }
   });
 });

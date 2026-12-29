@@ -16,6 +16,7 @@ import {
     ArtifactPermissionEngine,
     BuildBlockIdentityBinding,
     BuildLiveTableIdentityBinding,
+    CheckRestrictedRenditionsWideningForBroadAudience,
     type CreateGuestShareLinkInput,
     CreateGuestShareLinkOperation,
     type CreateGuestShareLinkOutput,
@@ -31,6 +32,7 @@ import {
     type MJArtifactVersionEntity,
     type MJMagicLinkInviteEntity,
     type ParsedDocumentSegment,
+    RegisterRestrictedRenditionUserResolver,
     type RevokeGuestShareLinkInput,
     RevokeGuestShareLinkOperation,
     type RevokeGuestShareLinkOutput,
@@ -47,6 +49,11 @@ import type { UserPayload } from '../types.js';
 import { WriteArtifactComplianceAudit } from './ArtifactComplianceAuditHelper.js';
 
 const MIN_GUEST_SHARE_HOURS = 1;
+
+RegisterRestrictedRenditionUserResolver({
+    GetSystemUser: () => UserCache.Instance.GetSystemUser() ?? null,
+    UserByID: (userId: string) => UserCache.Instance.UserByID(userId) ?? null,
+});
 const MAX_GUEST_SHARE_HOURS = 720;
 const MAX_LABEL_LENGTH = 200;
 const RATE_LIMIT_WINDOW_MS = 60_000;
@@ -369,7 +376,9 @@ function validateFrozenBlockSpec(
     }
     if (provenanceOut) {
         const blockId = spec.BlockID ?? '';
-        const targetId = overrideExtra?.RegionID || blockId || spec.Title || 'block';
+        const targetId = overrideExtra?.SlideID && overrideExtra.RegionID && blockId
+            ? [overrideExtra.SlideID, overrideExtra.RegionID, blockId].join(':')
+            : overrideExtra?.RegionID || blockId || spec.Title || 'block';
         provenanceOut.push(
             buildVerifiedProvenanceEntry(
                 overrideTargetType ?? 'DocumentBlock',
@@ -402,7 +411,7 @@ function checkMarkdownSegmentsFrozen(
                 seg.BlockSpec,
                 `${contextPrefix} embedded block`,
                 provenanceOut,
-                'DocumentBlock',
+                slideContext ? 'SlideRegion' : 'DocumentBlock',
                 slideContext,
                 hostArtifactId
             );
@@ -710,9 +719,15 @@ export function InspectFrozenGuestShareContent(
         provenance,
         hostArtifactId
     );
+    // Validate both structured and Markdown copies, then coalesce the mirror without hiding a denial.
+    const decisions = new Map<string, GuestFrozenProvenanceItem>();
+    for (const item of provenance) {
+        const key = JSON.stringify([item.TargetType, item.SlideID, item.RegionID, item.BlockID, item.TargetID]);
+        if (decisions.get(key)?.SnapshotVerified !== false) decisions.set(key, item);
+    }
     return {
         UnfrozenReason: reason,
-        FrozenProvenance: reason ? [] : provenance,
+        FrozenProvenance: reason ? [] : [...decisions.values()],
     };
 }
 
@@ -1364,6 +1379,20 @@ export class CreateGuestShareLinkServerOperation extends CreateGuestShareLinkOpe
             throw new RemoteOperationError(
                 'FROZEN_REQUIRED',
                 `Guest sharing only supports Frozen snapshots: ${unfrozenReason} Convert live blocks/tables/formulas to Frozen snapshots before creating a guest share link.`,
+            );
+        }
+
+        const restrictedGuard = await CheckRestrictedRenditionsWideningForBroadAudience(
+            provider,
+            [artifactId],
+            user,
+            'anonymous external guest share link',
+        );
+        if (!restrictedGuard.Allowed) {
+            throw new RemoteOperationError(
+                'ACCESS_DENIED',
+                restrictedGuard.Reason ??
+                    'Caller is not entitled to create an external guest share link on an artifact with restricted rendered output.',
             );
         }
 

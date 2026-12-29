@@ -11,6 +11,7 @@ import {
 import type { MJCompanyIntegrationRecordMapEntity } from '@memberjunction/core-entities';
 import { EscapeSQLString, NormalizeUUID, UUIDSet, UUIDsEqual } from '@memberjunction/global';
 import type { ICompanyIntegrationEntityMap, ICompanyIntegrationFieldMap } from '../entity-types.js';
+import { IsPullEligibleFieldMap } from '../FieldMapEligibility.js';
 import { ComputeThreeWayFieldMerge } from '../ThreeWayMerge.js';
 import type { ThreeWayFieldMapping } from '../ThreeWayMerge.js';
 import { PeerIdentityGate } from './IdentityGate.js';
@@ -524,7 +525,7 @@ export class PeerSyncApplier {
                 // 3-way field-level merge using shared ComputeThreeWayFieldMerge
                 const currentDestSnapshot = this.extractEntityFieldSnapshot(entity);
                 const mergeFieldMappings: ThreeWayFieldMapping[] = fieldMaps
-                    .filter(fm => fm.Status === 'Active' && fm.Direction !== 'DestToSource')
+                    .filter(IsPullEligibleFieldMap)
                     .map(fm => ({
                         SourceFieldName: fm.SourceFieldName,
                         DestinationFieldName: fm.DestinationFieldName,
@@ -682,7 +683,7 @@ export class PeerSyncApplier {
         );
 
         for (const fm of fieldMaps) {
-            if (fm.Status !== 'Active' || fm.Direction === 'DestToSource') continue;
+            if (!IsPullEligibleFieldMap(fm)) continue;
             if (!(fm.SourceFieldName in change.RecordData)) continue;
 
             const rawValue = change.RecordData[fm.SourceFieldName];

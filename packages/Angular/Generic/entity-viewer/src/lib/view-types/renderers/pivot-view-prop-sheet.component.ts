@@ -10,6 +10,23 @@ import {
   PivotValueConfig,
   ResolveSmartViewDefaults,
 } from '@memberjunction/viewing-core';
+import {
+  CreateDefaultPivotValueRangeRule,
+  IsPivotColorScalePreset,
+  IsPivotIconSetPreset,
+  IsPivotSemanticTone,
+  PIVOT_COLOR_SCALE_OPTIONS,
+  PIVOT_ICON_SET_OPTIONS,
+  PIVOT_PRESET_ICONS,
+  PIVOT_SEMANTIC_TONE_OPTIONS,
+  ResolveEffectivePivotColorScale,
+  type PivotColorScalePreset,
+  type PivotColumnFormatRule,
+  type PivotIconPosition,
+  type PivotIconSetPreset,
+  type PivotSemanticTone,
+  type PivotValueRangeRule,
+} from '@memberjunction/display-core';
 import { IViewPropSheet } from '../view-type.contracts';
 import { PersistedDrilldownTab } from './drilldown-tabs.helper';
 
@@ -60,6 +77,18 @@ export interface PivotViewConfig {
   cellVisualization?: PivotCellVisualization;
   /** @deprecated Legacy alias normalized into `cellVisualization` by {@link NormalizePivotCellVisualization}. */
   heatmapMode?: 'none' | 'heatmap' | 'data_bars' | 'databars';
+  /** Built-in semantic color scale preset for heatmap cells and data bars. */
+  colorScale?: PivotColorScalePreset;
+  /** Assign distinct harmonious semantic tones per pivot column group. */
+  colorByColumn?: boolean;
+  /** Built-in semantic icon set rendered alongside cell values. */
+  iconSet?: PivotIconSetPreset;
+  /** Horizontal placement of conditional formatting icons within cells. */
+  iconPosition?: PivotIconPosition;
+  /** Declarative value-range rules for colors and icons. */
+  valueRanges?: readonly PivotValueRangeRule[];
+  /** Per-column or per-measure conditional formatting overrides. */
+  columnRules?: readonly PivotColumnFormatRule[];
   /** Row sort direction (`'asc' | 'desc'`, default `'asc'`). */
   sortDirection?: 'asc' | 'desc';
   /** Compact Home Dashboard / Docs / Slides card mode (hides toolbar and Field Wells chrome). */
@@ -119,6 +148,8 @@ const PIVOT_DATE_BUCKET_OPTIONS: readonly PivotDropdownOption[] = [
  * `ShowAs` + `Format`, subtotal/grand-total toggles, and works both inside the collapsible
  * right-hand Field Wells drawer (`DrawerMode = true`) and standalone in config panels.
  */
+let nextPivotSheetInstanceId = 0;
+
 @Component({
   standalone: false,
   selector: 'mj-pivot-view-prop-sheet',
@@ -390,6 +421,268 @@ const PIVOT_DATE_BUCKET_OPTIONS: readonly PivotDropdownOption[] = [
           </div>
         </div>
       </section>
+
+      <!-- CONDITIONAL FORMATTING SECTION -->
+      <section class="pivot-well-section pivot-cf-section" data-testid="pivot-conditional-formatting">
+        <div class="pivot-well-header">
+          <span class="pivot-well-title">CONDITIONAL FORMATTING</span>
+        </div>
+
+        <div class="pivot-cf-field">
+          <span class="pivot-cf-label">Color Scale</span>
+          <mj-dropdown
+            AriaLabel="Color scale preset"
+            data-testid="pivot-color-scale-select"
+            [Data]="ColorScaleOptions"
+            TextField="Label"
+            ValueField="Value"
+            [ValuePrimitive]="true"
+            [ngModel]="EffectiveColorScale"
+            (ValueChange)="UpdateColorScale(AsColorScale($event))">
+          </mj-dropdown>
+        </div>
+
+        <label class="pivot-toggle-row">
+          <span class="pivot-toggle-label">Color by Column</span>
+          <input
+            type="checkbox"
+            class="pivot-toggle-input"
+            data-testid="pivot-color-by-column-toggle"
+            [checked]="EffectiveColorByColumn"
+            (change)="ToggleColorByColumn($event)" />
+        </label>
+
+        <div class="pivot-cf-field">
+          <span class="pivot-cf-label">Icon Set</span>
+          <mj-dropdown
+            AriaLabel="Cell icon set"
+            data-testid="pivot-icon-set-select"
+            [Data]="IconSetOptions"
+            TextField="Label"
+            ValueField="Value"
+            [ValuePrimitive]="true"
+            [ngModel]="EffectiveIconSet"
+            (ValueChange)="UpdateIconSet(AsIconSet($event))">
+          </mj-dropdown>
+        </div>
+
+        @if (ShowIconPositionControl) {
+          <div class="pivot-toggle-row">
+            <span class="pivot-toggle-label">Icon Position</span>
+            <div class="pivot-seg-group" role="group" aria-label="Icon position">
+              <button
+                type="button"
+                class="pivot-seg-btn"
+                data-testid="pivot-icon-pos-start"
+                [class.active]="EffectiveIconPosition === 'start'"
+                (click)="UpdateIconPosition('start')">Before</button>
+              <button
+                type="button"
+                class="pivot-seg-btn"
+                data-testid="pivot-icon-pos-end"
+                [class.active]="EffectiveIconPosition === 'end'"
+                (click)="UpdateIconPosition('end')">After</button>
+            </div>
+          </div>
+        }
+
+        <!-- PER-COLUMN COLOR & SCALE OVERRIDES -->
+        <div class="pivot-cf-subblock" data-testid="pivot-column-rules-section">
+          <div class="pivot-well-header">
+            <span class="pivot-cf-subtitle">Per-Column Overrides</span>
+            <button
+              type="button"
+              mjButton
+              variant="flat"
+              size="sm"
+              data-testid="pivot-add-column-rule-btn"
+              (click)="AddColumnRule()">
+              + Column Rule
+            </button>
+          </div>
+
+          <datalist [id]="ColumnSuggestionsDatalistId">
+            @for (suggestion of DiscoveredColumnSuggestions; track suggestion) {
+              <option [value]="suggestion"></option>
+            }
+          </datalist>
+
+          @for (rule of ColumnRules; track $index; let idx = $index) {
+            <div class="pivot-cf-rule-card" data-testid="pivot-column-rule-card">
+              <div class="pivot-cf-rule-row">
+                <span
+                  class="pivot-cf-tone-swatch"
+                  [attr.data-mj-pivot-tone]="rule.tone ?? 'brand'"
+                  aria-hidden="true"></span>
+                <input
+                  type="text"
+                  class="pivot-cf-input"
+                  [attr.list]="ColumnSuggestionsDatalistId"
+                  placeholder="Column (e.g. Gold)"
+                  aria-label="Column name"
+                  [value]="rule.columnKey ?? ''"
+                  (input)="UpdateColumnRuleAt(idx, { columnKey: ReadInputString($event) || undefined })" />
+                <button
+                  type="button"
+                  class="pivot-icon-btn"
+                  title="Remove column rule"
+                  data-testid="pivot-remove-column-rule-btn"
+                  (click)="RemoveColumnRuleAt(idx)">
+                  <i class="fa-solid fa-xmark" aria-hidden="true"></i>
+                </button>
+              </div>
+              <div class="pivot-metric-row">
+                <mj-dropdown
+                  AriaLabel="Column tone"
+                  [Data]="ToneOptions"
+                  TextField="Label"
+                  ValueField="Value"
+                  [ValuePrimitive]="true"
+                  [ngModel]="rule.tone ?? 'brand'"
+                  (ValueChange)="UpdateColumnRuleAt(idx, { tone: AsTone($event) })">
+                </mj-dropdown>
+                <mj-dropdown
+                  AriaLabel="Measure override"
+                  [Data]="RuleMetricOptions"
+                  TextField="Label"
+                  ValueField="Value"
+                  [ValuePrimitive]="true"
+                  [ngModel]="rule.metricField ?? ''"
+                  (ValueChange)="UpdateColumnRuleAt(idx, { metricField: AsString($event) || undefined })">
+                </mj-dropdown>
+              </div>
+              <div class="pivot-metric-row">
+                <mj-dropdown
+                  AriaLabel="Column scale override"
+                  [Data]="OptionalColorScaleOptions"
+                  TextField="Label"
+                  ValueField="Value"
+                  [ValuePrimitive]="true"
+                  [ngModel]="rule.colorScale ?? ''"
+                  (ValueChange)="UpdateColumnRuleAt(idx, { colorScale: AsOptionalColorScale($event) })">
+                </mj-dropdown>
+                <mj-dropdown
+                  AriaLabel="Column icon set override"
+                  [Data]="OptionalIconSetOptions"
+                  TextField="Label"
+                  ValueField="Value"
+                  [ValuePrimitive]="true"
+                  [ngModel]="rule.iconSet ?? ''"
+                  (ValueChange)="UpdateColumnRuleAt(idx, { iconSet: AsOptionalIconSet($event) })">
+                </mj-dropdown>
+              </div>
+            </div>
+          }
+        </div>
+
+        <!-- VALUE RANGE RULES -->
+        <div class="pivot-cf-subblock" data-testid="pivot-value-ranges-section">
+          <div class="pivot-well-header">
+            <span class="pivot-cf-subtitle">Value Range Rules</span>
+            <button
+              type="button"
+              mjButton
+              variant="flat"
+              size="sm"
+              data-testid="pivot-add-range-rule-btn"
+              (click)="AddValueRangeRule()">
+              + Range Rule
+            </button>
+          </div>
+
+          @for (rule of ValueRanges; track $index; let idx = $index) {
+            <div class="pivot-cf-rule-card" data-testid="pivot-value-range-card">
+              <div class="pivot-cf-rule-row">
+                <span
+                  class="pivot-cf-tone-swatch"
+                  [attr.data-mj-pivot-tone]="rule.tone"
+                  aria-hidden="true"></span>
+                <input
+                  type="number"
+                  class="pivot-cf-num-input"
+                  placeholder="Min"
+                  aria-label="Minimum value"
+                  [value]="rule.min ?? ''"
+                  (change)="UpdateValueRangeAt(idx, { min: ReadNullableNumber($event) })" />
+                <span class="pivot-cf-sep">to</span>
+                <input
+                  type="number"
+                  class="pivot-cf-num-input"
+                  placeholder="Max"
+                  aria-label="Maximum value"
+                  [value]="rule.max ?? ''"
+                  (change)="UpdateValueRangeAt(idx, { max: ReadNullableNumber($event) })" />
+                <div class="pivot-seg-group" role="group" aria-label="Range basis">
+                  <button
+                    type="button"
+                    class="pivot-seg-btn"
+                    [class.active]="(rule.basis ?? 'value') === 'value'"
+                    (click)="UpdateValueRangeAt(idx, { basis: 'value' })">#</button>
+                  <button
+                    type="button"
+                    class="pivot-seg-btn"
+                    [class.active]="rule.basis === 'percent'"
+                    (click)="UpdateValueRangeAt(idx, { basis: 'percent' })">%</button>
+                </div>
+                <button
+                  type="button"
+                  class="pivot-icon-btn"
+                  title="Remove range rule"
+                  data-testid="pivot-remove-range-rule-btn"
+                  (click)="RemoveValueRangeAt(idx)">
+                  <i class="fa-solid fa-xmark" aria-hidden="true"></i>
+                </button>
+              </div>
+              <div class="pivot-metric-row">
+                <mj-dropdown
+                  AriaLabel="Range tone"
+                  [Data]="ToneOptions"
+                  TextField="Label"
+                  ValueField="Value"
+                  [ValuePrimitive]="true"
+                  [ngModel]="rule.tone"
+                  (ValueChange)="UpdateValueRangeAt(idx, { tone: AsTone($event) })">
+                </mj-dropdown>
+                <mj-dropdown
+                  AriaLabel="Range icon"
+                  [Data]="PresetIconOptions"
+                  TextField="Label"
+                  ValueField="Value"
+                  [ValuePrimitive]="true"
+                  [ngModel]="rule.icon ?? ''"
+                  (ValueChange)="UpdateValueRangeAt(idx, { icon: AsString($event) || undefined })">
+                </mj-dropdown>
+              </div>
+              <div class="pivot-cf-rule-row">
+                <input
+                  type="text"
+                  class="pivot-cf-input"
+                  placeholder="Tooltip / status label"
+                  aria-label="Rule label"
+                  [value]="rule.label ?? ''"
+                  (input)="UpdateValueRangeAt(idx, { label: ReadInputString($event) || undefined })" />
+                <div class="pivot-seg-group" role="group" aria-label="Apply target">
+                  <button
+                    type="button"
+                    class="pivot-seg-btn"
+                    [class.active]="(rule.applyTo ?? 'both') === 'both'"
+                    (click)="UpdateValueRangeAt(idx, { applyTo: 'both' })">Both</button>
+                  <button
+                    type="button"
+                    class="pivot-seg-btn"
+                    [class.active]="rule.applyTo === 'cell'"
+                    (click)="UpdateValueRangeAt(idx, { applyTo: 'cell' })">Cell</button>
+                  <button
+                    type="button"
+                    class="pivot-seg-btn"
+                    [class.active]="rule.applyTo === 'bar'"
+                    (click)="UpdateValueRangeAt(idx, { applyTo: 'bar' })">Bar</button>
+                </div>
+              </div>
+            </div>
+          }
+        </div>
+      </section>
     </div>
   `,
   styles: [`
@@ -558,9 +851,77 @@ const PIVOT_DATE_BUCKET_OPTIONS: readonly PivotDropdownOption[] = [
       background: color-mix(in srgb, var(--mj-brand-primary) 14%, var(--mj-bg-surface));
       color: var(--mj-brand-primary);
     }
+    .pivot-cf-field {
+      display: flex;
+      flex-direction: column;
+      gap: 4px;
+    }
+    .pivot-cf-label {
+      font-size: 11px;
+      font-weight: 600;
+      color: var(--mj-text-secondary);
+    }
+    .pivot-cf-subblock {
+      display: flex;
+      flex-direction: column;
+      gap: 6px;
+      padding-top: 6px;
+      border-top: 1px dashed var(--mj-border-subtle);
+    }
+    .pivot-cf-subtitle {
+      font-size: 11px;
+      font-weight: 600;
+      color: var(--mj-text-secondary);
+    }
+    .pivot-cf-rule-card {
+      display: flex;
+      flex-direction: column;
+      gap: 6px;
+      padding: 8px;
+      border-radius: 8px;
+      background: var(--mj-bg-surface);
+      border: 1px solid var(--mj-border-default);
+    }
+    .pivot-cf-rule-row {
+      display: flex;
+      align-items: center;
+      gap: 6px;
+    }
+    .pivot-cf-input,
+    .pivot-cf-num-input {
+      flex: 1 1 0;
+      min-width: 0;
+      padding: 4px 7px;
+      border: 1px solid var(--mj-border-default);
+      border-radius: 5px;
+      background: var(--mj-bg-surface);
+      color: var(--mj-text-primary);
+      font-size: 12px;
+    }
+    .pivot-cf-num-input {
+      max-width: 68px;
+      font-variant-numeric: tabular-nums;
+    }
+    .pivot-cf-input:focus-visible,
+    .pivot-cf-num-input:focus-visible {
+      outline: 2px solid var(--mj-border-focus, var(--mj-brand-primary));
+      outline-offset: 1px;
+    }
+    .pivot-cf-sep {
+      font-size: 11px;
+      color: var(--mj-text-muted);
+    }
+    .pivot-cf-tone-swatch {
+      width: 10px;
+      height: 10px;
+      border-radius: 50%;
+      flex-shrink: 0;
+      background: var(--mj-pivot-tone-color, var(--mj-brand-primary));
+    }
   `],
 })
 export class PivotViewPropSheetComponent extends BaseAngularComponent implements IViewPropSheet<PivotViewConfig> {
+  public readonly ColumnSuggestionsDatalistId = `pivot-col-suggestions-${++nextPivotSheetInstanceId}`;
   private _entity: EntityInfo | null = null;
   private _smartRowField: string | null = null;
   private _smartColField: string | null = null;
@@ -583,6 +944,18 @@ export class PivotViewPropSheetComponent extends BaseAngularComponent implements
   public readonly ShowAsOptions = PIVOT_SHOW_AS_OPTIONS;
   public readonly FormatOptions = PIVOT_FORMAT_OPTIONS;
   public readonly DateBucketOptions = PIVOT_DATE_BUCKET_OPTIONS;
+  public readonly ColorScaleOptions: readonly PivotDropdownOption[] = PIVOT_COLOR_SCALE_OPTIONS.map((o) => ({ Value: o.Value, Label: o.Label }));
+  public readonly OptionalColorScaleOptions: readonly PivotDropdownOption[] = [
+    { Value: '', Label: 'Scale: Inherit' },
+    ...PIVOT_COLOR_SCALE_OPTIONS.map((o) => ({ Value: o.Value, Label: o.Label })),
+  ];
+  public readonly IconSetOptions: readonly PivotDropdownOption[] = PIVOT_ICON_SET_OPTIONS.map((o) => ({ Value: o.Value, Label: o.Label }));
+  public readonly OptionalIconSetOptions: readonly PivotDropdownOption[] = [
+    { Value: '', Label: 'Icons: Inherit' },
+    ...PIVOT_ICON_SET_OPTIONS.map((o) => ({ Value: o.Value, Label: o.Label })),
+  ];
+  public readonly ToneOptions: readonly PivotDropdownOption[] = PIVOT_SEMANTIC_TONE_OPTIONS.map((o) => ({ Value: o.Value, Label: o.Label }));
+  public readonly PresetIconOptions: readonly PivotDropdownOption[] = PIVOT_PRESET_ICONS.map((o) => ({ Value: o.Value, Label: o.Label }));
 
   /** Available grouping/dimension fields on the entity, ranked by smart suitability. */
   public DimensionFields: EntityFieldInfo[] = [];
@@ -843,6 +1216,143 @@ export class PivotViewPropSheetComponent extends BaseAngularComponent implements
 
   public UpdateSortDirection(dir: 'asc' | 'desc'): void {
     this.patch({ sortDirection: dir });
+  }
+
+  public get EffectiveColorScale(): PivotColorScalePreset {
+    return ResolveEffectivePivotColorScale({ colorScale: this.config?.colorScale, colorByColumn: this.config?.colorByColumn });
+  }
+
+  public get EffectiveColorByColumn(): boolean {
+    return this.EffectiveColorScale === 'distinct-columns';
+  }
+
+  public get EffectiveIconSet(): PivotIconSetPreset {
+    return this.config?.iconSet ?? 'none';
+  }
+
+  public get EffectiveIconPosition(): PivotIconPosition {
+    return this.config?.iconPosition === 'end' ? 'end' : 'start';
+  }
+
+  public get ShowIconPositionControl(): boolean {
+    return this.EffectiveIconSet !== 'none' || this.ValueRanges.some((r) => Boolean(r.icon)) || this.ColumnRules.some((r) => Boolean(r.iconSet && r.iconSet !== 'none'));
+  }
+
+  public get ColumnRules(): readonly PivotColumnFormatRule[] {
+    return this.config?.columnRules ?? [];
+  }
+
+  public get ValueRanges(): readonly PivotValueRangeRule[] {
+    return this.config?.valueRanges ?? [];
+  }
+
+  public get RuleMetricOptions(): PivotDropdownOption[] {
+    return [
+      { Value: '', Label: 'All Measures' },
+      ...this.EffectiveMetrics.map((m) => ({
+        Value: m.label || m.field,
+        Label: m.label || m.field,
+      })),
+    ];
+  }
+
+  public get DiscoveredColumnSuggestions(): string[] {
+    const colFieldName = this.PrimaryColumnField;
+    if (!colFieldName || !this._entity) return [];
+    const field = this._entity.Fields.find((f) => f.Name.toLowerCase() === colFieldName.toLowerCase());
+    if (!field?.EntityFieldValues || field.EntityFieldValues.length === 0) return [];
+    return field.EntityFieldValues.map((v) => v.Value).filter((v): v is string => Boolean(v && v.trim()));
+  }
+
+  public UpdateColorScale(scale: PivotColorScalePreset): void {
+    this.patch({
+      colorScale: scale,
+      colorByColumn: scale === 'distinct-columns',
+    });
+  }
+
+  public ToggleColorByColumn(event: Event): void {
+    const checked = (event.target as HTMLInputElement).checked;
+    this.patch({
+      colorByColumn: checked,
+      colorScale: checked ? 'distinct-columns' : (this.config?.colorScale === 'distinct-columns' ? 'brand' : this.config?.colorScale),
+    });
+  }
+
+  public UpdateIconSet(iconSet: PivotIconSetPreset): void {
+    this.patch({ iconSet });
+  }
+
+  public UpdateIconPosition(iconPosition: PivotIconPosition): void {
+    this.patch({ iconPosition });
+  }
+
+  public AddColumnRule(): void {
+    const existing = this.ColumnRules.map((r) => ({ ...r }));
+    const usedKeys = new Set(existing.map((r) => (r.columnKey ?? '').toLowerCase()));
+    const nextSuggestion = this.DiscoveredColumnSuggestions.find((s) => !usedKeys.has(s.toLowerCase())) ?? '';
+    const nextRule: PivotColumnFormatRule = {
+      columnKey: nextSuggestion || undefined,
+      tone: 'warning',
+    };
+    this.patch({ columnRules: [...existing, nextRule] });
+  }
+
+  public UpdateColumnRuleAt(index: number, patchRule: Partial<PivotColumnFormatRule>): void {
+    const next = this.ColumnRules.map((r, i) => (i === index ? { ...r, ...patchRule } : { ...r }));
+    this.patch({ columnRules: next });
+  }
+
+  public RemoveColumnRuleAt(index: number): void {
+    const next = this.ColumnRules.filter((_, i) => i !== index);
+    this.patch({ columnRules: next.length > 0 ? next : undefined });
+  }
+
+  public AddValueRangeRule(): void {
+    const existing = this.ValueRanges.map((r) => ({ ...r }));
+    const nextRule = CreateDefaultPivotValueRangeRule(existing.length);
+    this.patch({ valueRanges: [...existing, nextRule] });
+  }
+
+  public UpdateValueRangeAt(index: number, patchRule: Partial<PivotValueRangeRule>): void {
+    const next = this.ValueRanges.map((r, i) => (i === index ? { ...r, ...patchRule } : { ...r }));
+    this.patch({ valueRanges: next });
+  }
+
+  public RemoveValueRangeAt(index: number): void {
+    const next = this.ValueRanges.filter((_, i) => i !== index);
+    this.patch({ valueRanges: next.length > 0 ? next : undefined });
+  }
+
+  public ReadInputString(event: Event): string {
+    return (event.target as HTMLInputElement).value.trim();
+  }
+
+  public ReadNullableNumber(event: Event): number | null {
+    const raw = (event.target as HTMLInputElement).value.trim();
+    if (raw === '') return null;
+    const parsed = Number(raw);
+    return Number.isFinite(parsed) ? parsed : null;
+  }
+
+  public AsColorScale(val: unknown): PivotColorScalePreset {
+    return IsPivotColorScalePreset(val) ? val : 'brand';
+  }
+
+  public AsOptionalColorScale(val: unknown): PivotColorScalePreset | undefined {
+    return IsPivotColorScalePreset(val) ? val : undefined;
+  }
+
+  public AsIconSet(val: unknown): PivotIconSetPreset {
+    return IsPivotIconSetPreset(val) ? val : 'none';
+  }
+
+  public AsOptionalIconSet(val: unknown): PivotIconSetPreset | undefined {
+    return IsPivotIconSetPreset(val) ? val : undefined;
+  }
+
+  public AsTone(val: unknown): PivotSemanticTone {
+    return IsPivotSemanticTone(val) ? val : 'brand';
   }
 
   public AsString(val: unknown): string {

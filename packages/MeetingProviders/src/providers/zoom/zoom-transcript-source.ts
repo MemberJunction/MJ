@@ -146,6 +146,19 @@ const ZOOM_AUDIO_RECORDING_TYPES = new Set<string>([
     'audio_interpretation',
 ]);
 
+function findCompletedTranscriptFile(files: readonly ZoomRecordingFile[]): ZoomRecordingFile | undefined {
+    return files.find((file) => {
+        const fileType = (file.file_type ?? '').toUpperCase();
+        const recordingType = (file.recording_type ?? '').toLowerCase();
+        const isTranscript = fileType === 'TRANSCRIPT' || recordingType === 'audio_transcript';
+        if (!isTranscript) {
+            return false;
+        }
+        const status = (file.status ?? 'completed').toLowerCase();
+        return status === 'completed' && Boolean(file.download_url);
+    });
+}
+
 function classifyZoomRecordingFile(
     file: ZoomRecordingFile
 ): { MediaKind: MeetingRecordingMediaKind; FileExtension: string; MimeType: string } | null {
@@ -293,16 +306,7 @@ export class ZoomTranscriptSource extends BaseTranscriptSource {
 
         const data = (await response.json()) as ZoomRecordingsResponse;
         const files = data.recording_files ?? [];
-        const transcriptFile = files.find((file) => {
-            const fileType = (file.file_type ?? '').toUpperCase();
-            const recordingType = (file.recording_type ?? '').toLowerCase();
-            const isTranscript = fileType === 'TRANSCRIPT' || recordingType === 'audio_transcript';
-            if (!isTranscript) {
-                return false;
-            }
-            const status = (file.status ?? 'completed').toLowerCase();
-            return status === 'completed' && Boolean(file.download_url);
-        });
+        const transcriptFile = findCompletedTranscriptFile(files);
 
         const hasCompletedMedia = files.some((file) => {
             const status = (file.status ?? 'completed').toLowerCase();
@@ -573,8 +577,34 @@ export class ZoomTranscriptSource extends BaseTranscriptSource {
             return null;
         }
 
-        const cached = this.pinnedRecordingsByUuid.get(pinnedInstance.InstanceID);
+        let cached = this.pinnedRecordingsByUuid.get(pinnedInstance.InstanceID);
         if (!cached || !cached.transcriptFile || !cached.trustedDownloadUrl) {
+            const refreshed = await this.fetchRecordingsPayload(request, credential, pinnedInstance);
+            if (!refreshed) {
+                return null;
+            }
+            const files = refreshed.recording_files ?? [];
+            const transcriptFile = findCompletedTranscriptFile(files);
+            const trustedDownloadUrl = transcriptFile?.download_url
+                ? assertTrustedZoomDownloadUrl(transcriptFile.download_url).toString()
+                : null;
+            cached = {
+                meetingId: String(refreshed.id ?? cached?.meetingId ?? this.resolveZoomMeetingId(request) ?? ''),
+                instanceUuid: pinnedInstance.InstanceID,
+                topic: refreshed.topic ?? cached?.topic ?? request.Title ?? null,
+                hostEmail: refreshed.host_email?.trim() || cached?.hostEmail || null,
+                durationMinutes:
+                    typeof refreshed.duration === 'number' && refreshed.duration > 0
+                        ? refreshed.duration
+                        : (cached?.durationMinutes ?? null),
+                recordingFiles: files,
+                transcriptFile: transcriptFile ?? null,
+                trustedDownloadUrl,
+            };
+            this.pinnedRecordingsByUuid.set(pinnedInstance.InstanceID, cached);
+        }
+
+        if (!cached.transcriptFile || !cached.trustedDownloadUrl) {
             return null;
         }
 

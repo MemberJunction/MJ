@@ -8,6 +8,10 @@
     },
     "fields": {
       "CanRead": false
+    },
+    "sync": {
+      "lastModified": "2026-12-17T18:27:25.086Z",
+      "checksum": "2a52bf92e9e8c2afbeedbc17eb84e021460d3fc56128e15db5cc7cab6e5dd9ed"
     }
   },
   {
@@ -19,6 +23,10 @@
     },
     "fields": {
       "CanRead": false
+    },
+    "sync": {
+      "lastModified": "2026-12-17T18:27:25.093Z",
+      "checksum": "2a52bf92e9e8c2afbeedbc17eb84e021460d3fc56128e15db5cc7cab6e5dd9ed"
     }
   },
   {
@@ -30,6 +38,10 @@
     },
     "fields": {
       "CanRead": false
+    },
+    "sync": {
+      "lastModified": "2026-12-17T18:27:25.101Z",
+      "checksum": "2a52bf92e9e8c2afbeedbc17eb84e021460d3fc56128e15db5cc7cab6e5dd9ed"
     }
   }
 ]

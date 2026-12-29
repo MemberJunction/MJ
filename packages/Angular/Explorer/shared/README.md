@@ -44,7 +44,7 @@ graph TD
 ## Features
 
 - **SharedService**: Application startup, metadata refresh, resource type registry, event broadcast, notification helpers, engine pre-warming (AIEngineBase, DashboardEngine, ArtifactMetadataEngine)
-- **NavigationService**: Centralized navigation with auto shift-key detection for "open in new tab" behavior, Home app integration, entity/record/dashboard/query/view/search tab creation, and `MOVED_NAV_ITEMS` / `ResolveRetiredApplication` redirect resolution across consolidated applications (supporting `FromApplicationRetired` and `ToQueryParams`)
+- **NavigationService**: Centralized navigation with auto shift-key detection for "open in new tab" behavior, Home app integration, entity/record/dashboard/query/view/search tab creation, `MOVED_NAV_ITEMS` / `ResolveRetiredApplication` redirect resolution across consolidated applications (supporting `FromApplicationRetired` and `ToQueryParams`), and owner-scoped `ObserveTabQueryParams(tabId, owner)` (deduplicates consecutive identical params for the same visible owner while re-emitting on resource switches back to the owner even when params are unchanged, except skipping a transient empty `{}` on return when the owner previously had non-empty params so the tab container's `savedQueryParams` restore supplies the value without resetting cached state; clearing params while visible still emits `{}` and `SwitchToAppHome` still force-resets via `NotifyQueryParamsChanged(tabId, {}, true)`)
 - **User Preference Helpers**: `ReadUserJsonSetting`, `WriteUserJsonSetting`, `WriteUserJsonSettingDebounced`, and `FlushPendingUserJsonSetting` persist dashboard and split-pane layout state through `UserInfoEngine.Instance` without browser storage
 - **BaseNavigationComponent**: Base class for all routable Explorer components
 - **BaseResourceComponent**: Base class for resource-bound components (dashboards, views, custom resources) with lifecycle events (LoadStarted, LoadComplete, ResourceRecordSaved)
@@ -116,6 +116,12 @@ export class MyComponent {
   }
 }
 ```
+
+#### Embedded-App Shell Hooks (Related to #7805)
+
+- **`ObserveTabQueryParams(tabId, owner)`**: Tracks owner visibility inside `distinctUntilChanged` before filtering so returning to a shared tab re-emits its params (skipping transient empty `{}` placeholders when returning to an owner that previously had non-empty params).
+- **`ShiftClickOpensNewTab` / `protected shouldForceNewTab(options)`**: Defaults to `true`. When set to `false` (synced from `ShellChromeFlags.shiftClickOpensNewTab`), Shift-clicking navigates in place while explicit `options.forceNewTab` overrides still win.
+- **`BeforeNavigate$` / `CheckBeforeNavigate(target)` / `protected allowNavigation(event)`**: Synchronous cancelable navigation guard (`BeforeNavigateEvent` with typed `BeforeNavigateTarget` union `BeforeNavigateTargetKind`). Wired into all 10 `Open*` methods (`OpenNavItem`, `OpenEntityRecord`, `OpenView`, `OpenDashboard`, `OpenArtifact`, `OpenDynamicView`, `OpenQuery`, `OpenNewEntityRecord`, `OpenSearch`, `OpenNavItemByName`) and emitted once per navigation (`OpenNavItemByName` delegates through a private helper). Set `event.Cancel = true` (and optional `event.Reason`) to abort navigation without mutating workspace tabs.
 
 ### BaseResourceComponent
 
@@ -200,3 +206,9 @@ cd packages/Angular/Explorer/shared && npm run build
 ## License
 
 Business Source License 1.1 — see [LICENSE](../../../../LICENSE) for details.
+
+## Related Guides
+
+- [Navigation & Routing Guide](../../../../guides/NAVIGATION_AND_ROUTING_GUIDE.md)
+- [Building UI on MJ](../../../../guides/BUILDING_UI_ON_MJ.md)
+- [UI Layering Guide](../../../../guides/UI_LAYERING_GUIDE.md)

@@ -11,18 +11,36 @@ export interface StructuralStyleElement {
 }
 
 /** Minimal structural representation of a DOM element for event dispatch and focus management. */
+/** Minimal structural style object for visually-hidden live regions. */
+export interface StructuralElementStyle {
+  position?: string;
+  width?: string;
+  height?: string;
+  padding?: string;
+  margin?: string;
+  overflow?: string;
+  clip?: string;
+  clipPath?: string;
+  whiteSpace?: string;
+  border?: string;
+}
+
 export interface StructuralElement {
   tagName: string;
   id?: string;
   isConnected?: boolean;
+  textContent?: string | null;
+  style?: StructuralElementStyle;
   getAttribute?(name: string): string | null;
   setAttribute?(name: string, value: string): void;
+  removeAttribute?(name: string): void;
   dispatchEvent?(event: object): boolean;
   querySelector?(selector: string): StructuralElement | null;
   querySelectorAll?(selector: string): ArrayLike<StructuralElement>;
   closest?(selector: string): StructuralElement | null;
   focus?(): void;
   click?(): void;
+  remove?(): void;
 }
 
 /** Minimal structural representation of a DOM Document passed via explicit DI or host seam. */
@@ -30,7 +48,7 @@ export interface StructuralDocument {
   head?: { appendChild(node: StructuralStyleElement): void } | null;
   body?: { appendChild(node: StructuralElement): void } | null;
   getElementById(id: string): StructuralStyleElement | StructuralElement | null;
-  createElement(tagName: string): StructuralStyleElement;
+  createElement(tagName: string): StructuralStyleElement & StructuralElement;
 }
 
 interface GlobalWithOptionalDocument {

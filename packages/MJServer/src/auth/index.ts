@@ -239,6 +239,21 @@ export const GetSystemUser = async (dataSource?: sql.ConnectionPool, attemptCach
 export const getSystemUser = GetSystemUser;
 
 /**
+ * Resolves a cached or database-backed `UserInfo` by ID for server routes (such as `/media/:fileId`
+ * permission re-checks) without requiring callers to import `UserCache` directly.
+ */
+export const GetUserByID = async (userId: string): Promise<UserInfo | undefined> => {
+  const cached = UserCache.Instance.UserByID(userId);
+  if (cached) {
+    return cached;
+  }
+  if (typeof UserCache.Instance.FindUser === 'function') {
+    return await UserCache.Instance.FindUser({ ID: userId });
+  }
+  return undefined;
+};
+
+/**
  * Extracts the lowercased domain portion of an email address.
  *
  * @returns the domain, or an empty string when the value is not an email address (e.g. an IdP that

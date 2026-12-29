@@ -30,7 +30,8 @@ import {
     ROUTING_CONTINUES_CALIBRATION_KEY,
     RoutingAnsweredBy,
     type RoutingDecisionInput,
-    type RoutingDecisionOutcome
+    type RoutingDecisionOutcome,
+    CALIBRATED_DECISION_PROMPT_NAME
 } from '@memberjunction/ai-core-plus';
 import { AIEngineBase } from '@memberjunction/ai-engine-base';
 import type { RunDecisionParams, RunDecisionResult } from '@memberjunction/graphql-dataprovider';
@@ -98,6 +99,7 @@ export async function RunRoutingDecision(
     const params: RunDecisionParams = {
         State: BuildRoutingState(input),
         Questions: BuildRoutingQuestions(input),
+        PromptName: CALIBRATED_DECISION_PROMPT_NAME,
         TimeoutMS: timeoutMs
     };
     const result = await runWithDeadline(() => runDecision(params), timeoutMs);

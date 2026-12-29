@@ -1,6 +1,7 @@
 import { Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
 import { Icons } from '@/components/Icon';
-import { ChatColors, Colors, Radius, Type } from '@/theme/tokens';
+import { UseTheme, UseThemedStyles } from '@/theme/ThemeContext';
+import { Radius, Type, type MobileChatColorPalette, type MobileColorPalette } from '@/theme/tokens';
 import { MentionsToPlainText } from '@/data/mention-display';
 import type {
     MJChatAgentPresenceProps,
@@ -32,6 +33,8 @@ export function MJChatEmptyStateDefault({
     SuggestedPrompts,
     OnPromptSelected,
 }: MJChatEmptyStateProps) {
+    const { Colors } = UseTheme();
+    const styles = UseThemedStyles(createStyles);
     return (
         <View style={styles.emptyWrap}>
             <View style={styles.emptyIcon}>
@@ -74,7 +77,15 @@ export function MJChatEmptyStateDefault({
  * not compete with the conversation for attention.
  */
 export function MJChatAgentPresenceDefault({ State, AgentName, Mode }: MJChatAgentPresenceProps) {
-    const tone = PRESENCE_TONE[State];
+    const { Colors } = UseTheme();
+    const styles = UseThemedStyles(createStyles);
+    const presenceTones: Record<MJChatAgentPresenceProps['State'], { color: string; label: string }> = {
+        idle: { color: Colors.ink3, label: 'Ready' },
+        listening: { color: Colors.positive, label: 'Listening' },
+        thinking: { color: Colors.warn, label: 'Working' },
+        speaking: { color: Colors.brand, label: 'Speaking' },
+    };
+    const tone = presenceTones[State];
     return (
         <View style={[styles.presence, Mode === 'prominent' ? styles.presenceProminent : null]}>
             <View style={[styles.presenceDot, { backgroundColor: tone.color }]} />
@@ -85,14 +96,6 @@ export function MJChatAgentPresenceDefault({ State, AgentName, Mode }: MJChatAge
     );
 }
 
-/** Colour and wording per presence state, so the dot and the label never disagree. */
-const PRESENCE_TONE: Record<MJChatAgentPresenceProps['State'], { color: string; label: string }> = {
-    idle: { color: Colors.ink3, label: 'Ready' },
-    listening: { color: Colors.positive, label: 'Listening' },
-    thinking: { color: Colors.warn, label: 'Working' },
-    speaking: { color: Colors.brand, label: 'Speaking' },
-};
-
 /** Default `header` — back affordance, title, and an optional artifact count. */
 export function MJChatHeaderDefault({
     ConversationTitle,
@@ -101,6 +104,8 @@ export function MJChatHeaderDefault({
     ShowArtifactIndicator,
     OnBack,
 }: MJChatHeaderProps) {
+    const { Colors } = UseTheme();
+    const styles = UseThemedStyles(createStyles);
     return (
         <View style={styles.header}>
             {OnBack ? (
@@ -139,6 +144,7 @@ export function MJChatHeaderDefault({
  * ```
  */
 export function MJChatMessageBubbleDefault({ Message }: MJChatMessageRendererProps) {
+    const styles = UseThemedStyles(createStyles);
     if (!Message) return null;
     const isUser = (Message.Role ?? '').toLowerCase() === 'user';
     return (
@@ -152,7 +158,7 @@ export function MJChatMessageBubbleDefault({ Message }: MJChatMessageRendererPro
     );
 }
 
-const styles = StyleSheet.create({
+const createStyles = (Colors: MobileColorPalette, ChatColors: MobileChatColorPalette) => StyleSheet.create({
     // 12px side margins, matching Explorer's `.empty-state-container`.
     emptyWrap: { alignItems: 'center', paddingHorizontal: 12, paddingTop: 16 },
     emptyIcon: { width: 46, height: 46, borderRadius: 23, backgroundColor: Colors.brandSoft, alignItems: 'center', justifyContent: 'center', marginBottom: 10 },

@@ -35,6 +35,7 @@ import {
     type UserInfo,
 } from '@memberjunction/core';
 import {
+    BuildCanonProposalClaimHashScope,
     ComputeCanonProposalClaimHash,
     GRAPH_PROPOSAL_VERIFICATION_STAMP_OPERATION,
     HasRejectedProposalWithClaimHash,
@@ -56,7 +57,7 @@ import {
     EscapeLearningPromptUntrustedText,
     ExecuteLearningManagedPrompt,
     ResolveLearningManagedPrompt,
-    SelectDistinctLearningJudgeModelID,
+    SelectDistinctLearningJudgeModelSelection,
     type LearningPromptRunSnapshot,
 } from './CanonLearningPromptUtils';
 import {
@@ -148,6 +149,25 @@ export class CanonHarnessRefinerService {
                 StoppedAtCostCap: false,
                 StoppedForUnknownCost: false,
                 CapsHit: [],
+                PromptRunIDs: [],
+                Outcomes: [],
+            };
+        }
+
+        // Astra R12-M6: Return $0 skipped result before creating a cycle row or dispatching the
+        // proposer whenever the effective budget cap resolves to 0 or nonpositive.
+        if (!Number.isFinite(effectiveCap) || effectiveCap <= 0) {
+            return {
+                Executed: false,
+                SkippedReason: `Harness refiner skipped at $0 because effective MaxCostUSD budget is nonpositive (${effectiveCap}).`,
+                LearningCycleID: null,
+                PriorMemoryCount: 0,
+                ProposalsRecorded: 0,
+                TotalCostUSD: 0,
+                MaxCostUSD: 0,
+                StoppedAtCostCap: true,
+                StoppedForUnknownCost: false,
+                CapsHit: ['MaxCostUSD'],
                 PromptRunIDs: [],
                 Outcomes: [],
             };
@@ -288,16 +308,35 @@ export class CanonHarnessRefinerService {
                         candidate.ProposalType,
                         null,
                         `${input.ProblemKey}|${effectiveClaim}`,
+                        BuildCanonProposalClaimHashScope({
+                            GraphID: null,
+                            TargetAgentID: input.TargetAgentID,
+                            CompanyID: input.CompanyID ?? null,
+                        }),
+                    );
+                    const legacyUnscopedHash = await ComputeCanonProposalClaimHash(
+                        candidate.ProposalType,
+                        null,
+                        `${input.ProblemKey}|${effectiveClaim}`,
+                    );
+                    const candidateClaimHashes = Array.from(
+                        new Set([claimHash, legacyUnscopedHash]),
                     );
 
                     const candidatePromptRunIds: string[] = proposerExec.PromptRunID
                         ? [proposerExec.PromptRunID]
                         : [];
 
-                    const alreadyRejectedInMemory = rejectedHashes.has(claimHash);
-                    const alreadyRejectedInLedger =
-                        !input.DryRun &&
-                        (await HasRejectedProposalWithClaimHash(claimHash, contextUser, provider));
+                    const alreadyRejectedInMemory = candidateClaimHashes.some((h) => rejectedHashes.has(h));
+                    let alreadyRejectedInLedger = false;
+                    if (!input.DryRun) {
+                        for (const h of candidateClaimHashes) {
+                            if (await HasRejectedProposalWithClaimHash(h, contextUser, provider)) {
+                                alreadyRejectedInLedger = true;
+                                break;
+                            }
+                        }
+                    }
                     if (alreadyRejectedInMemory || alreadyRejectedInLedger) {
                         outcomes.push({
                             Title: candidate.Title,
@@ -314,15 +353,19 @@ export class CanonHarnessRefinerService {
                         continue;
                     }
 
-                    // D33: Select a blind judge model strictly distinct from proposingModelId.
-                    const judgeModelId = SelectDistinctLearningJudgeModelID(
+                    // D33 + Astra R9-H4: Select blind judge (ModelID, VendorID) strictly distinct from proposingModelId.
+                    const judgeSel = SelectDistinctLearningJudgeModelSelection(
                         blindJudgePrompt,
                         proposingModelId,
                         input.JudgeModelID,
                         selectionRunner,
                         'CanonHarnessRefinerService.BlindJudge',
                         input.AIConfigurationID ?? null,
+                        true,
+                        provider,
+                        contextUser,
                     );
+                    const judgeModelId = judgeSel.ModelID;
 
                     // Stage 2: Position-debiased blind AB/BA probes with per-call cost cap checks (Q6).
                     const probe = await this.runManagedBlindProbes({
@@ -330,7 +373,8 @@ export class CanonHarnessRefinerService {
                         ProbeCases: probeCases,
                         BlindJudgePrompt: blindJudgePrompt,
                         ProposingModelID: proposingModelId,
-                        JudgeModelID: judgeModelId,
+                        JudgeModelID: judgeSel.ModelID,
+                        JudgeVendorID: judgeSel.VendorID,
                         EffectiveCap: effectiveCap,
                         ExecutedRuns: executedRuns,
                         Input: input,
@@ -547,6 +591,7 @@ export class CanonHarnessRefinerService {
         readonly BlindJudgePrompt: Awaited<ReturnType<typeof ResolveLearningManagedPrompt>>;
         readonly ProposingModelID: string | null;
         readonly JudgeModelID: string;
+        readonly JudgeVendorID?: string | null;
         readonly EffectiveCap: number;
         readonly ExecutedRuns: Array<{
             readonly Role: 'Proposer' | 'BlindJudge';
@@ -594,6 +639,7 @@ export class CanonHarnessRefinerService {
                 ContextUser: params.ContextUser,
                 Provider: params.Provider,
                 ModelID: params.JudgeModelID,
+                VendorID: params.JudgeVendorID ?? null,
                 ConfigurationID: params.Input.AIConfigurationID ?? null,
                 RunnerFactory: params.Input.PromptRunnerFactory,
                 ContextLabel: 'CanonHarnessRefinerService.BlindJudge',

@@ -7,6 +7,7 @@
  * `@memberjunction/ai-core-plus`, which both this dispatcher and the in-run executor consume.
  */
 export * from './types';
+export { GetCurrentTaskGraphActionContext, type TaskGraphActionContext } from './action-context';
 export * from './resolve-by-tool-name';
 export * from './debug-state';
 export * from './TaskGraphService';
@@ -47,3 +48,7 @@ export * from './WorkflowEnrollmentGraphStarter';
 export * from './WorkflowEnrollmentService';
 export * from './WorkflowEnrollmentTaskGraphObserver';
 export * from './ListDeltaEnrollmentWatcher';
+export * from './preview/WorkflowPreviewInterpreter';
+export * from './preview/preview-dispatcher-helpers';
+export * from './operations/WorkflowDraftOperations';
+export * from './preview/WorkflowPreviewServerOperation';

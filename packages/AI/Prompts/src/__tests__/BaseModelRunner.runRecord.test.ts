@@ -39,6 +39,7 @@ class FakePromptRun {
   public TokensUsed?: number;
   public TokensCacheRead?: number;
   public TokensCacheWrite?: number;
+  public TokensThinking?: number | null;
   public Cost?: number;
   public TotalCost?: number;
   public TokensPromptRollup?: number;
@@ -46,6 +47,7 @@ class FakePromptRun {
   public TokensUsedRollup?: number;
   public TokensCacheReadRollup?: number;
   public TokensCacheWriteRollup?: number;
+  public TokensThinkingRollup?: number | null;
   public Success?: boolean;
   public Result?: string;
   public LatestResult: { CompleteMessage: string } | null = null;
@@ -263,6 +265,7 @@ describe('BaseModelRunner run record lifecycle', () => {
       promptRun.TokensUsed = 325;
       promptRun.TokensCacheRead = 40;
       promptRun.TokensCacheWrite = 10;
+      promptRun.TokensThinking = 55;
       promptRun.Cost = 0.0015;
     });
 
@@ -288,7 +291,39 @@ describe('BaseModelRunner run record lifecycle', () => {
     expect(fakeRun.TokensUsedRollup).toBe(325);
     expect(fakeRun.TokensCacheReadRollup).toBe(40);
     expect(fakeRun.TokensCacheWriteRollup).toBe(10);
+    expect(fakeRun.TokensThinkingRollup).toBe(55);
     expect(fakeRun.TotalCost).toBe(0.0015);
+  });
+
+  it('FinalizeRunRecord preserves null vs explicit 0 on TokensThinkingRollup without altering TokensUsed or TotalCost', async () => {
+    const runner = new TestModelRunner();
+    const nullRun = new FakePromptRun() as unknown as MJAIPromptRunEntityExtended;
+    await runner.invokeFinalizeRunRecord(nullRun, true, new Date(), 100, (promptRun) => {
+      promptRun.TokensPrompt = 100;
+      promptRun.TokensCompletion = 50;
+      promptRun.TokensUsed = 150;
+      promptRun.TokensThinking = null;
+      promptRun.Cost = 0.01;
+    });
+    await runner.WaitForPendingPromptRunSaves();
+    expect(nullRun.TokensThinkingRollup).toBeNull();
+    expect(nullRun.TokensCompletion).toBe(50);
+    expect(nullRun.TokensUsed).toBe(150);
+    expect(nullRun.TotalCost).toBe(0.01);
+
+    const zeroRun = new FakePromptRun() as unknown as MJAIPromptRunEntityExtended;
+    await runner.invokeFinalizeRunRecord(zeroRun, true, new Date(), 100, (promptRun) => {
+      promptRun.TokensPrompt = 100;
+      promptRun.TokensCompletion = 50;
+      promptRun.TokensUsed = 150;
+      promptRun.TokensThinking = 0;
+      promptRun.Cost = 0.01;
+    });
+    await runner.WaitForPendingPromptRunSaves();
+    expect(zeroRun.TokensThinkingRollup).toBe(0);
+    expect(zeroRun.TokensCompletion).toBe(50);
+    expect(zeroRun.TokensUsed).toBe(150);
+    expect(zeroRun.TotalCost).toBe(0.01);
   });
 
   it('FinalizeRunRecord with success=false ends the row Failed, without the callback setting it', async () => {
@@ -554,6 +589,82 @@ describe('BaseModelRunner run record lifecycle', () => {
     expect(runner.TrackedPromptRunCount).toBe(0);
   });
 
+  it('FlushPendingSaves does not evict concurrent in-flight parent runs from _trackedPromptRunsById, preserving InsertAfter FK ordering', async () => {
+    const runner = new TestModelRunner();
+    const prompt = createMockPrompt();
+    const model = createMockModel();
+
+    let resolveRunA!: (ok: boolean) => void;
+    let resolveRunB!: (ok: boolean) => void;
+    const saveOrder: string[] = [];
+
+    const makeDeferredProvider = (label: string, onSaveStart: (resolve: (ok: boolean) => void) => void): IMetadataProvider => ({
+      GetEntityObject: vi.fn(async () => {
+        const run = new FakePromptRun();
+        run.Save = () =>
+          new Promise<boolean>((resolve) => {
+            saveOrder.push(`${label}:start`);
+            onSaveStart((ok) => {
+              (run as Record<string, unknown>)['IsSaved'] = ok;
+              saveOrder.push(`${label}:end`);
+              resolve(ok);
+            });
+          });
+        return run as unknown;
+      }),
+    } as unknown as IMetadataProvider);
+
+    const immediateProvider = (label: string): IMetadataProvider => ({
+      GetEntityObject: vi.fn(async () => {
+        const run = new FakePromptRun();
+        run.Save = async () => {
+          saveOrder.push(`${label}:start`);
+          (run as Record<string, unknown>)['IsSaved'] = true;
+          saveOrder.push(`${label}:end`);
+          return true;
+        };
+        return run as unknown;
+      }),
+    } as unknown as IMetadataProvider);
+
+    // 1. Start runA (queued & paused in flight).
+    await runner.invokeCreateRunRecord(prompt, model, { prompt, provider: makeDeferredProvider('runA', (r) => { resolveRunA = r; }) }, new Date());
+    await new Promise((r) => setTimeout(r, 0));
+
+    // 2. Start FlushPendingSaves() — snapshots only runA.
+    const flushPromise = runner.FlushPendingSaves();
+
+    // 3. Concurrently start runB (queued & paused in flight while flush awaits runA).
+    const runB = await runner.invokeCreateRunRecord(prompt, model, { prompt, provider: makeDeferredProvider('runB', (r) => { resolveRunB = r; }) }, new Date());
+    await new Promise((r) => setTimeout(r, 0));
+
+    // 4. Complete runA so flushPromise finishes while runB is STILL in flight.
+    resolveRunA(true);
+    await flushPromise;
+
+    // runB must STILL be tracked in _trackedPromptRunsById until its own INSERT settles!
+    expect(runner.TrackedPromptRunCount).toBe(1);
+
+    // 5. Create childOfB referencing runB.ID — must chain via InsertAfter and wait for runB to finish.
+    await runner.invokeCreateRunRecord(
+      prompt,
+      model,
+      { prompt, parentPromptRunId: runB.ID, provider: immediateProvider('childOfB') },
+      new Date(),
+    );
+    await new Promise((r) => setTimeout(r, 10));
+
+    // childOfB must NOT have started saving while runB is still in flight.
+    expect(saveOrder).not.toContain('childOfB:start');
+
+    // 6. Now complete runB — childOfB must save strictly after runB completes.
+    resolveRunB(true);
+    await runner.FlushPendingSaves();
+
+    expect(saveOrder.indexOf('runB:end')).toBeLessThan(saveOrder.indexOf('childOfB:start'));
+    expect(runner.TrackedPromptRunCount).toBe(0);
+  });
+
   describe('FinalizeRunRecord dirty baseline restoration with real MJAIPromptRunEntityExtended (P2)', () => {
     const createPromptRunEntityInfo = (): EntityInfo =>
       new EntityInfo({
@@ -604,11 +715,13 @@ describe('BaseModelRunner run record lifecycle', () => {
           { ID: 'f-24', Name: 'TokensUsed', Type: 'int', AllowsNull: true, AllowUpdateAPI: true, Sequence: 24 },
           { ID: 'f-25', Name: 'TokensCacheRead', Type: 'int', AllowsNull: true, AllowUpdateAPI: true, Sequence: 25 },
           { ID: 'f-26', Name: 'TokensCacheWrite', Type: 'int', AllowsNull: true, AllowUpdateAPI: true, Sequence: 26 },
+          { ID: 'f-26b', Name: 'TokensThinking', Type: 'int', AllowsNull: true, AllowUpdateAPI: true, Sequence: 26 },
           { ID: 'f-27', Name: 'TokensPromptRollup', Type: 'int', AllowsNull: true, AllowUpdateAPI: true, Sequence: 27 },
           { ID: 'f-28', Name: 'TokensCompletionRollup', Type: 'int', AllowsNull: true, AllowUpdateAPI: true, Sequence: 28 },
           { ID: 'f-29', Name: 'TokensUsedRollup', Type: 'int', AllowsNull: true, AllowUpdateAPI: true, Sequence: 29 },
           { ID: 'f-30', Name: 'TokensCacheReadRollup', Type: 'int', AllowsNull: true, AllowUpdateAPI: true, Sequence: 30 },
           { ID: 'f-31', Name: 'TokensCacheWriteRollup', Type: 'int', AllowsNull: true, AllowUpdateAPI: true, Sequence: 31 },
+          { ID: 'f-31b', Name: 'TokensThinkingRollup', Type: 'int', AllowsNull: true, AllowUpdateAPI: true, Sequence: 31 },
           { ID: 'f-32', Name: 'Cost', Type: 'decimal', AllowsNull: true, AllowUpdateAPI: true, Sequence: 32 },
           { ID: 'f-33', Name: 'DescendantCost', Type: 'decimal', AllowsNull: true, AllowUpdateAPI: true, Sequence: 33 },
           { ID: 'f-34', Name: 'TotalCost', Type: 'decimal', AllowsNull: true, AllowUpdateAPI: true, Sequence: 34 },

@@ -61,10 +61,10 @@ import type { RunArtifactAuthorizationResult } from "../integration/RunArtifactA
 import type { IntegrationRunSnapshot, IntegrationRunKind } from "@memberjunction/integration-progress-artifacts";
 import { ResolverBase } from "../generic/ResolverBase.js";
 import { IntegrationCustomColumnPromoter } from "../integration/CustomColumnPromoter.js";
-import { CatalogIdentityKey, ClearRekeyedObjectData, ComputeCascadeRemovalSet, ComputeRemovedDependencyWarnings, DecideFieldMapReconcile, DecideRekeyed, DisableUnselectedEntityMaps, IdentityKeyFields, ReenableFieldMapsForEntityMap, ResetPullWatermarks, SetEntityMapEnabled } from "../integration/EntityMapLifecycle.js";
+import { CatalogIdentityKey, ClearRekeyedObjectData, ComputeCascadeRemovalSet, ComputeRemovedDependencyWarnings, DecideFieldMapReconcile, DecideRekeyed, DisableUnselectedEntityMaps, IdentityKeyFields, ReenableFieldMapsForEntityMap, ResetPullWatermarks, SetEntityMapEnabled, type FieldMapRekeySync } from "../integration/EntityMapLifecycle.js";
 import { ApplyMultiInstancePrimaryKeys, BuildSchemaInfoPrefixForConnection, CheckLegacySharedTableOverwriteConflict, CheckNullInstanceCodeCompositePKConflict, ClassifyLegacySiblingMaps, DeriveConnectionSchemaName, IsTypeFamilyConflict, ShouldSkipReconciledFieldMap } from "../integration/MultiInstanceResolverHelpers.js";
 import { CollectInactiveRowWarnings } from "../integration/InactiveRowWarnings.js";
-import { DecidePauseWrite, DecideSchedulesToPause, DecideSchedulesToResume, DescribeCancelOutcome, DescribeCancelScope, DescribePauseOutcome, ReadPausedSchedules, WritePausedSchedules } from "../integration/ConnectionPause.js";
+import { DecidePauseWrite, DecideSchedulesToPause, DecideSchedulesToResume, DescribeCancelOutcome, DescribeCancelScope, DescribePauseOutcome, DescribeUnresumedSchedules, ReadPausedSchedules, WritePausedSchedules } from "../integration/ConnectionPause.js";
 import type { CancelScope, ScheduleJobState } from "../integration/ConnectionPause.js";
 import { ReadResourcePressure, EvaluatePressure } from "@memberjunction/integration-engine";
 import { FieldsForBuild, LoadScopedFieldsForBuild, type ScopedBuildFields } from "../integration/ScopedFieldsForBuild.js";
@@ -83,6 +83,36 @@ import { AssertNotImpersonationSession } from "../auth/impersonationGuard.js";
 // ─── SQL filter guard ───────────────────────────────────────────────────────
 
 const UUID_SHAPE = /^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$/;
+
+const connectionLifecycleLocks = new Map<string, Promise<void>>();
+
+/**
+ * Serializes pause and resume mutations for the same CompanyIntegration ID so concurrent
+ * calls cannot interleave their CompanyIntegration and ScheduledJob reads and writes.
+ */
+async function withConnectionLifecycleLock<T>(
+    companyIntegrationID: string,
+    fn: () => Promise<T>
+): Promise<T> {
+    const key = companyIntegrationID.trim().toLowerCase();
+    const prev = connectionLifecycleLocks.get(key) ?? Promise.resolve();
+    let release!: () => void;
+    const next = new Promise<void>((resolve) => {
+        release = resolve;
+    });
+    const tail = prev.then(() => next, () => next);
+    connectionLifecycleLocks.set(key, tail);
+
+    await prev.catch(() => undefined);
+    try {
+        return await fn();
+    } finally {
+        release();
+        if (connectionLifecycleLocks.get(key) === tail) {
+            connectionLifecycleLocks.delete(key);
+        }
+    }
+}
 
 /**
  * Validates that a caller-supplied record id is a UUID before it is interpolated into a SQL
@@ -995,20 +1025,37 @@ class SyncHistoryOutput {
 }
 
 @ObjectType()
+class MapProgressOutput {
+    @Field() EntityMapID: string;
+    @Field() EntityName: string;
+    @Field(() => Int) Processed: number;
+    @Field(() => Int) Created: number;
+    @Field(() => Int) Updated: number;
+    @Field(() => Int) Deleted: number;
+    @Field(() => Int) Skipped: number;
+    @Field(() => Int) Errored: number;
+    @Field() Completed: boolean;
+}
+
+@ObjectType()
 class OperationProgressOutput {
     @Field() Success: boolean;
     @Field() Message: string;
     @Field({ nullable: true }) OperationType?: string; // 'sync' | 'rsu' | 'none'
     @Field({ nullable: true }) IsRunning?: boolean;
+    @Field({ nullable: true }) RunID?: string;
+    @Field({ nullable: true }) Status?: string;
     @Field({ nullable: true }) CurrentEntity?: string;
     @Field({ nullable: true }) EntityMapsTotal?: number;
     @Field({ nullable: true }) EntityMapsCompleted?: number;
     @Field({ nullable: true }) RecordsProcessed?: number;
     @Field({ nullable: true }) RecordsCreated?: number;
     @Field({ nullable: true }) RecordsUpdated?: number;
+    @Field({ nullable: true }) RecordsDeleted?: number;
     @Field({ nullable: true }) RecordsErrored?: number;
     /** Records the sync chose not to write because the content hash matched. */
     @Field({ nullable: true }) RecordsSkipped?: number;
+    @Field(() => [MapProgressOutput], { nullable: true }) Maps?: MapProgressOutput[];
     @Field({ nullable: true }) RSUStep?: string;
     @Field({ nullable: true }) RSURunning?: boolean;
     /** U11 — 1-based index of the current RSU step (determinate stepper). */
@@ -1038,6 +1085,7 @@ class ActiveOperationOutput {
     @Field(() => Int, { nullable: true }) StepTotal?: number;
     @Field(() => Int, { nullable: true }) RecordsCreated?: number;
     @Field(() => Int, { nullable: true }) RecordsUpdated?: number;
+    @Field(() => Int, { nullable: true }) RecordsDeleted?: number;
     @Field(() => Int, { nullable: true }) RecordsSkipped?: number;
     @Field(() => Int, { nullable: true }) RecordsErrored?: number;
     /** Only a sync can be cancelled, and only from the process running it. */
@@ -2859,7 +2907,7 @@ export class IntegrationDiscoveryResolver extends ResolverBase {
                 ExternalLabel: io.DisplayName ?? io.Name,
                 Description: io.Description ?? undefined,
                 Fields: fields,
-                PrimaryKeyFields: fields.filter(f => f.IsPrimaryKey).map(f => f.Name),
+                PrimaryKeyFields: IdentityKeyFields(iofs),
                 Relationships: fields
                     .filter(f => f.IsForeignKey && f.ForeignKeyTarget)
                     .map(f => ({
@@ -3684,6 +3732,7 @@ export class IntegrationDiscoveryResolver extends ResolverBase {
         @Arg("companyIntegrationID") companyIntegrationID: string,
         @Ctx() ctx: AppContext
     ): Promise<DeactivateConnectionOutput> {
+        return withConnectionLifecycleLock(companyIntegrationID, async () => {
         const empty = { SchedulesPaused: 0, CancelRequested: false, CancelScope: 'none' as CancelScope };
         try {
             const user = this.getAuthenticatedUser(ctx);
@@ -3767,6 +3816,7 @@ export class IntegrationDiscoveryResolver extends ResolverBase {
             LogError(`IntegrationDeactivateConnection error: ${e}`);
             return { Success: false, Message: this.formatError(e), ...empty };
         }
+        });
     }
 
     /**
@@ -3819,39 +3869,52 @@ export class IntegrationDiscoveryResolver extends ResolverBase {
         try {
             const user = this.getAuthenticatedUser(ctx);
             const md = GetReadWriteProvider(ctx.providers, { allowFallbackToReadOnly: true }) as unknown as IMetadataProvider;
-            const ci = await md.GetEntityObject<MJCompanyIntegrationEntity>('MJ: Company Integrations', user);
-            const loaded = await ci.InnerLoad(CompositeKey.FromID(companyIntegrationID));
-            if (!loaded) return { Success: false, Message: 'CompanyIntegration not found' };
-            ci.IsActive = true;
-            if (!await ci.Save()) return { Success: false, Message: `Failed to reactivate: ${ci.LatestResult?.Message ?? 'Unknown error'}` };
+            const stateOutcome = await withConnectionLifecycleLock(companyIntegrationID, async (): Promise<{
+                earlyReturn?: MutationResultOutput;
+                scheduleNote: string;
+            }> => {
+                const ci = await md.GetEntityObject<MJCompanyIntegrationEntity>('MJ: Company Integrations', user);
+                const loaded = await ci.InnerLoad(CompositeKey.FromID(companyIntegrationID));
+                if (!loaded) return { earlyReturn: { Success: false, Message: 'CompanyIntegration not found' }, scheduleNote: '' };
+                ci.IsActive = true;
+                if (!await ci.Save()) return { earlyReturn: { Success: false, Message: `Failed to reactivate: ${ci.LatestResult?.Message ?? 'Unknown error'}` }, scheduleNote: '' };
 
-            // Put back EXACTLY what the pause took. Not "set every schedule Active": a connection
-            // can be paused while one of its schedules was already off because the operator turned
-            // it off, and inferring would silently restart work nobody asked for. The record
-            // written at pause is the only thing that can tell those apart.
-            let schedulesResumed = 0;
-            let scheduleNote = '';
-            try {
-                const stored = ReadPausedSchedules(ci.Configuration);
-                if (stored.length > 0) {
-                    const jobs = await this.findScheduledJobsForConnection(companyIntegrationID, user);
-                    for (const id of DecideSchedulesToResume(stored, jobs)) {
-                        if (await this.setScheduledJobStatus(id, 'Active', user, md)) schedulesResumed++;
+                // Put back EXACTLY what the pause took. Not "set every schedule Active": a connection
+                // can be paused while one of its schedules was already off because the operator turned
+                // it off, and inferring would silently restart work nobody asked for. The record
+                // written at pause is the only thing that can tell those apart.
+                let schedulesResumed = 0;
+                let scheduleNote = '';
+                try {
+                    const stored = ReadPausedSchedules(ci.Configuration);
+                    if (stored.length > 0) {
+                        const jobs = await this.findScheduledJobsForConnection(companyIntegrationID, user);
+                        const unresumedIDs = new Set<string>();
+                        for (const id of DecideSchedulesToResume(stored, jobs)) {
+                            if (await this.setScheduledJobStatus(id, 'Active', user, md)) schedulesResumed++;
+                            else unresumedIDs.add(id);
+                        }
+                        // The record keeps only the jobs that would not save, so the next resume tries
+                        // them again. A job that was deleted or moved while paused is dropped from it.
+                        const unresumed = stored.filter(r => unresumedIDs.has(r.ID));
+                        if (unresumed.length > 0) scheduleNote = ` ${DescribeUnresumedSchedules(unresumed)}`;
+                        ci.Configuration = WritePausedSchedules(ci.Configuration, unresumed);
+                        if (schedulesResumed > 0) ci.ScheduleEnabled = true;
+                        if (!await ci.Save()) {
+                            LogError(`IntegrationReactivateConnection: clearing the paused-schedule record failed — ${ci.LatestResult?.Message ?? 'unknown error'}`);
+                            scheduleNote += ' The record of paused schedules could not be cleared, so the next pause will not record the schedules it stops.';
+                        }
                     }
-                    // Consume the record whether or not every job came back: a job that was
-                    // deleted while paused is never coming back, and keeping the record would make
-                    // the next pause a no-op via DecidePauseWrite's already-paused guard. That is
-                    // also why a record that will not clear is said out loud rather than logged.
-                    ci.Configuration = WritePausedSchedules(ci.Configuration, []);
-                    if (schedulesResumed > 0) ci.ScheduleEnabled = true;
-                    if (!await ci.Save()) {
-                        LogError(`IntegrationReactivateConnection: clearing the paused-schedule record failed — ${ci.LatestResult?.Message ?? 'unknown error'}`);
-                        scheduleNote = ' The record of paused schedules could not be cleared, so the next pause will not record the schedules it stops.';
-                    }
+                } catch (resumeErr) {
+                    LogError(`IntegrationReactivateConnection: restoring schedules failed — ${resumeErr}`);
                 }
-            } catch (resumeErr) {
-                LogError(`IntegrationReactivateConnection: restoring schedules failed — ${resumeErr}`);
+                return { scheduleNote };
+            });
+
+            if (stateOutcome.earlyReturn) {
+                return stateOutcome.earlyReturn;
             }
+            const { scheduleNote } = stateOutcome;
 
             if (runSchemaRefresh && !awaitSchemaRefresh) {
                 const detached = this.startSchemaRefreshPipelineDetached(companyIntegrationID, user, md);
@@ -6019,19 +6082,24 @@ export class IntegrationDiscoveryResolver extends ResolverBase {
             // progress is visible from ANY process — not just the one executing the sync.
             const syncProgress = await IntegrationEngine.GetSyncProgressAsync(companyIntegrationID, user, provider);
             if (syncProgress) {
+                const statusLabel = syncProgress.Status === 'Queued' ? 'Sync queued' : 'Sync in progress';
                 return {
                     Success: true,
-                    Message: `Sync in progress (${syncProgress.TriggerType})`,
+                    Message: `${statusLabel} (${syncProgress.TriggerType})`,
                     OperationType: 'sync',
                     IsRunning: true,
+                    RunID: syncProgress.RunID,
+                    Status: syncProgress.Status,
                     CurrentEntity: syncProgress.CurrentEntity,
                     EntityMapsTotal: syncProgress.EntityMapsTotal,
                     EntityMapsCompleted: syncProgress.EntityMapsCompleted,
                     RecordsProcessed: syncProgress.RecordsProcessed,
                     RecordsCreated: syncProgress.RecordsCreated,
                     RecordsUpdated: syncProgress.RecordsUpdated,
+                    RecordsDeleted: syncProgress.RecordsDeleted,
                     RecordsErrored: syncProgress.RecordsErrored,
                     RecordsSkipped: syncProgress.RecordsSkipped,
+                    Maps: syncProgress.Maps,
                     StartedAt: syncProgress.StartedAt.toISOString(),
                     ElapsedMs: Date.now() - syncProgress.StartedAt.getTime(),
                 };
@@ -6155,21 +6223,22 @@ export class IntegrationDiscoveryResolver extends ResolverBase {
             const ops: ActiveOperationOutput[] = [];
 
             // ── the sync, from the DURABLE snapshot so any process can answer ──
-            // GetSyncProgressAsync prefers the durable run-row snapshot and falls back to this
-            // process's own — necessary because the ProgressJSON column arrives in MJ 6.1.x and
-            // every tenant here is 5.51, where the durable read silently finds nothing.
-            const syncProgress = await IntegrationEngine.GetSyncProgressAsync(companyIntegrationID, user);
+            const provider = GetReadOnlyProvider(ctx.providers, { allowFallbackToReadWrite: true }) as unknown as IMetadataProvider;
+            const syncProgress = await IntegrationEngine.GetSyncProgressAsync(companyIntegrationID, user, provider);
             if (syncProgress) {
+                const syncLabel = syncProgress.Status === 'Queued' ? 'Sync queued' : `Syncing ${syncProgress.CurrentEntity || 'data'}`;
                 ops.push({
                     Kind: 'sync',
                     Scope: 'connection',
-                    Label: `Syncing ${syncProgress.CurrentEntity || 'data'}`,
+                    Label: syncLabel,
+                    RunID: syncProgress.RunID,
                     StartedAt: syncProgress.StartedAt,
                     StepLabel: syncProgress.CurrentEntity || undefined,
                     StepIndex: syncProgress.EntityMapsCompleted,
                     StepTotal: syncProgress.EntityMapsTotal,
                     RecordsCreated: syncProgress.RecordsCreated,
                     RecordsUpdated: syncProgress.RecordsUpdated,
+                    RecordsDeleted: syncProgress.RecordsDeleted,
                     RecordsSkipped: syncProgress.RecordsSkipped,
                     RecordsErrored: syncProgress.RecordsErrored,
                     Cancellable: true,
@@ -7259,10 +7328,13 @@ export class IntegrationDiscoveryResolver extends ResolverBase {
             // row that can point at this connection's objects is this connection's own. Guarded on
             // registration, so a workspace without the catalog migration deletes exactly as before.
             if (md.Entities.some(e => e.Name === 'MJ: Company Integration Objects')) {
+                // Both reads ignore the entities' row cap: a field left behind still references its
+                // object, so the object delete fails and the whole transaction rolls back.
                 const cioResult = await rv.RunView<BaseEntity>({
                     EntityName: 'MJ: Company Integration Objects',
                     ExtraFilter: `CompanyIntegrationID='${companyIntegrationID}'`,
                     ResultType: 'entity_object',
+                    IgnoreMaxRows: true,
                 }, sysUser);
                 const perConnectionObjects = cioResult.Success ? cioResult.Results : [];
                 if (perConnectionObjects.length > 0) {
@@ -7271,6 +7343,7 @@ export class IntegrationDiscoveryResolver extends ResolverBase {
                         EntityName: 'MJ: Company Integration Object Fields',
                         ExtraFilter: `CompanyIntegrationObjectID IN (${objectIDs})`,
                         ResultType: 'entity_object',
+                        IgnoreMaxRows: true,
                     }, sysUser);
                     for (const field of (ciofResult.Success ? ciofResult.Results : [])) {
                         field.TransactionGroup = tg;
@@ -7504,6 +7577,7 @@ export class IntegrationDiscoveryResolver extends ResolverBase {
                     existingTables.push({
                         SchemaName: entityInfo.SchemaName,
                         TableName: entityInfo.BaseTable,
+                        PrimaryKeyFields: entityInfo.PrimaryKeys.map(pk => pk.Name),
                         Columns: entityInfo.Fields.map(f => ({
                             Name: f.Name,
                             SqlType: f.SQLFullType || f.Type,
@@ -7657,44 +7731,14 @@ export class IntegrationDiscoveryResolver extends ResolverBase {
                 LogStatus(`[SchemaEvolution] IncrementalWatermarkField changed on ${watermarkFieldChanged.length} object(s) — resetting their Pull watermarks: ${watermarkFieldChanged.join(', ')}`);
             }
 
-            // ── Phase 6 — reconcile CONTINUING maps' field maps to the resolution ──
-            // Added source fields get field maps (Active on enabled maps, Disabled on disabled
-            // maps); field maps whose source field vanished from the resolution are disabled.
-            // Field maps carry no entity FK, so this is restart-safe done here, pre-RSU.
+            // Compute re-keyed continuing maps once so both field-map key-flag sync (Phase 6)
+            // and stored-row clearing (Phase 6b) operate on the exact same DecideRekeyed set.
             const iosByLowerName = new Map(activeIOs.map(io => [io.Name.toLowerCase(), io] as const));
-            for (const em of continuingMaps) {
-                const io = iosByLowerName.get((em.ExternalObjectName ?? '').toLowerCase());
-                if (!io) continue;
-                const deferredCols = deferredColsByObjectLower.get((em.ExternalObjectName ?? '').toLowerCase());
-                const fmChanges = await this.reconcileFieldMapsForEntityMap(em, io.ID, user, md, autoEnableNewColumns, scopedFields, deferredCols);
-                if ((fmChanges.Added > 0 || fmChanges.Disabled > 0) && em.ExternalObjectName && !changedObjects.includes(em.ExternalObjectName)) {
-                    changedObjects.push(em.ExternalObjectName);
-                }
-            }
-
-            // ── Phase 6b — RE-KEYED objects: the identity of every stored row just changed ──
-            //
-            // A connector upgrade can change an object's primary key (PheedLoop 1.4.6 makes
-            // Attendees `code + eventCode`, because it is fetched once per event and an attendee at
-            // two events returns twice with the same `code`). `ToExternalRecord` joins every
-            // IsPrimaryKey field with '|' in Sequence order, so changing the key — its members OR
-            // their order — re-identifies every record the source will send from now on. Nothing can
-            // match a stored row again: the RecordMap is keyed `EntityID|ExternalID`, and
-            // `MatchEngine.FindByKeyFields` queries the destination table by key fields that are
-            // NULL on rows written before the change. Left alone, the next sync inserts the entire
-            // source ALONGSIDE what is there.
-            //
-            // Compared against the key the TABLES were built with (the entity's registered fields),
-            // not against the previous catalog — the built key is what the stored rows were actually
-            // written under, and it is the only side that cannot drift from them.
-            //
-            // The catalog side reads the same field rows as the build and Phase 6. A cold
-            // per-connection object answers `[]` from the engine, and an empty key against a real
-            // built key reads as a re-key, which deletes the object's record maps and rows.
             const rekeyTargets: Array<{
                 ExternalObjectName: string; EntityMapID: string; EntityID: string;
                 SchemaName: string; BaseTable: string;
             }> = [];
+            const rekeySyncByMapID = new Map<string, FieldMapRekeySync>();
             for (const em of continuingMaps) {
                 const io = iosByLowerName.get((em.ExternalObjectName ?? '').toLowerCase());
                 if (!io || !em.EntityID) continue;
@@ -7714,12 +7758,39 @@ export class IntegrationDiscoveryResolver extends ResolverBase {
                     SchemaName: entity.SchemaName,
                     BaseTable: entity.BaseTable,
                 });
-                // A re-key is a change even when no column moved — a pure reorder alters no DDL,
-                // and without this the object would not reach the watermark reset below.
+                rekeySyncByMapID.set(em.ID, {
+                    PreviousKeyFields: builtKey,
+                    NewKeyFields: catalogKey ?? [],
+                });
                 if (em.ExternalObjectName && !changedObjects.includes(em.ExternalObjectName)) {
                     changedObjects.push(em.ExternalObjectName);
                 }
             }
+
+            // ── Phase 6 — reconcile CONTINUING maps' field maps to the resolution ──
+            // Added source fields get field maps (Active on enabled maps, Disabled on disabled
+            // maps); field maps whose source field vanished from the resolution are disabled.
+            // Field maps carry no entity FK, so this is restart-safe done here, pre-RSU.
+            for (const em of continuingMaps) {
+                const io = iosByLowerName.get((em.ExternalObjectName ?? '').toLowerCase());
+                if (!io) continue;
+                const deferredCols = deferredColsByObjectLower.get((em.ExternalObjectName ?? '').toLowerCase());
+                const fmChanges = await this.reconcileFieldMapsForEntityMap(
+                    em,
+                    io.ID,
+                    user,
+                    md,
+                    autoEnableNewColumns,
+                    scopedFields,
+                    deferredCols,
+                    rekeySyncByMapID.get(em.ID),
+                );
+                if ((fmChanges.Added > 0 || fmChanges.Disabled > 0) && em.ExternalObjectName && !changedObjects.includes(em.ExternalObjectName)) {
+                    changedObjects.push(em.ExternalObjectName);
+                }
+            }
+
+            // ── Phase 6b — RE-KEYED objects: clear stored rows whose identity changed ──
             const rekeyedObjects = await ClearRekeyedObjectData(
                 rekeyTargets, companyIntegrationID, user, provider, undefined, companyIntegration.InstanceCode
             );
@@ -7970,6 +8041,7 @@ export class IntegrationDiscoveryResolver extends ResolverBase {
         autoEnableNewColumns = false,
         scopedFields?: ScopedBuildFields | null,
         deferredColumns?: ReadonlySet<string>,
+        rekeySync?: FieldMapRekeySync,
     ): Promise<{ Added: number; Disabled: number }> {
         const result = { Added: 0, Disabled: 0 };
         const activeFields = FieldsForBuild(integrationObjectID, scopedFields, IntegrationEngineBase.Instance)
@@ -7992,9 +8064,15 @@ export class IntegrationDiscoveryResolver extends ResolverBase {
         // schema-builder and schema-engine, so it cannot be loaded in a unit test at all.
         const plan = DecideFieldMapReconcile(
             activeFields.map(f => f.Name),
-            existingRows.map(fm => ({ SourceFieldName: fm.SourceFieldName, Status: fm.Status })),
+            existingRows.map(fm => ({
+                SourceFieldName: fm.SourceFieldName,
+                DestinationFieldName: fm.DestinationFieldName,
+                Status: fm.Status,
+                IsKeyField: fm.IsKeyField,
+            })),
             mapEnabled,
             autoEnableNewColumns,
+            rekeySync,
         );
         const fieldByLower = new Map(activeFields.map(f => [f.Name.toLowerCase(), f] as const));
 
@@ -8004,6 +8082,14 @@ export class IntegrationDiscoveryResolver extends ResolverBase {
             existing.Status = 'Active';
             if (await existing.Save()) result.Added++; // counted as a change for reporting
             else LogError(`[IntegrationSchemaEvolution] Failed to re-enable field map '${name}' on ${em.ExternalObjectName}: ${existing.LatestResult?.CompleteMessage ?? 'unknown error'}`);
+        }
+
+        for (const upd of plan.UpdateKeyFlags) {
+            const existing = existingByLower.get(upd.SourceFieldName.toLowerCase());
+            if (!existing) continue;
+            existing.IsKeyField = upd.IsKeyField;
+            if (await existing.Save()) result.Added++;
+            else LogError(`[IntegrationSchemaEvolution] Failed to update IsKeyField on '${upd.SourceFieldName}' for ${em.ExternalObjectName}: ${existing.LatestResult?.CompleteMessage ?? 'unknown error'}`);
         }
 
         const targetEntity = em.EntityID ? md.EntityByID(em.EntityID) : undefined;

@@ -1,18 +1,22 @@
 import { describe, it, expect, vi, afterEach } from 'vitest';
 import { Component, EventEmitter, Input, Output } from '@angular/core';
 import { FormsModule } from '@angular/forms';
+import { TestBed } from '@angular/core/testing';
+import { MJArtifactSlideoverComponent } from './mj-artifact-slideover/mj-artifact-slideover.component';
+import { MJArtifactSlideoverService } from '../services/mj-artifact-slideover.service';
 import type { CompositeKey, IEntityDataProvider, IMetadataProvider, IRunViewProvider, RunViewParams, RunViewResult } from '@memberjunction/core';
-import { ConversationEngine, type ConversationScope, MJArtifactEntity, MJArtifactVersionEntity } from '@memberjunction/core-entities';
+import { ConversationEngine, type ConversationScope, MJArtifactEntity, MJArtifactVersionEntity, UserInfoEngine } from '@memberjunction/core-entities';
 import { MJNotificationService } from '@memberjunction/ng-notifications';
 import { ArtifactFileService } from '../services/artifact-file.service';
 import { ArtifactIconService } from '../services/artifact-icon.service';
 import { renderComponentFixture, query, queryAll, text, capture, StubEmptyStateComponent, overlayQuery, overlayQueryAll, clearOverlayContainers } from '@memberjunction/ng-test-utils';
-import { MJMenuComponent, MJMenuItemComponent, MJMenuTriggerDirective } from '@memberjunction/ng-ui-components';
+import { MJButtonDirective, MJMenuComponent, MJMenuItemComponent, MJMenuTriggerDirective } from '@memberjunction/ng-ui-components';
 import { ArtifactViewerPanelComponent } from './artifact-viewer-panel.component';
 import type { ArtifactExportOption, ArtifactNavigationAnchor, ArtifactSelectionAnchor, ArtifactViewerTab, ArtifactViewerViewMode, NavigationRequest, PreVerifiedFrozenSnapshotEntry } from './base-artifact-viewer.component';
 import type { InteractiveFormApplyResult } from '../services/interactive-form-apply.service';
 import { DocumentCollaborationService, type LivingReportScheduleSummary } from '../services/document-collaboration.service';
 import { ArtifactVersionCompareComponent } from './version-diff/artifact-version-compare.component';
+import { ArtifactTransferDialogComponent } from './office-transfer/artifact-transfer-dialog.component';
 import { OpenHtmlInSandboxedWindow, SanitizeHtmlForSandboxedFrame } from '../utils/html-sandbox.util';
 
 /**
@@ -31,10 +35,12 @@ class PluginViewerStub {
   @Input() IsHistoricalVersion = false;
   @Input() contentType = '';
   @Input() readonly = false;
+  @Input() ShowToolbar = true;
   @Input() VisibleVersionNumbers: ReadonlyArray<number> | null = null;
   @Input() PreVerifiedFrozenSnapshots: Record<string, PreVerifiedFrozenSnapshotEntry> | null = null;
   @Input('ViewMode') SyncViewMode: ArtifactViewerViewMode | null = null;
   @Input() NavigationAnchor: ArtifactNavigationAnchor | null = null;
+  @Input() CanRunGeneration: boolean | null = null;
   @Output() applyFormRequested = new EventEmitter<InteractiveFormApplyResult>();
   @Output() navigationRequest = new EventEmitter<NavigationRequest>();
   @Output() openEntityRecord = new EventEmitter<{ entityName: string; compositeKey: CompositeKey }>();
@@ -42,6 +48,8 @@ class PluginViewerStub {
   @Output() tabsChanged = new EventEmitter<ArtifactViewerTab[]>();
   @Output() ContentCommitted = new EventEmitter<string>();
   @Output() SelectionChanged = new EventEmitter<ArtifactSelectionAnchor>();
+  @Output() GenerationRequested = new EventEmitter<unknown>();
+  @Output() Published = new EventEmitter<unknown>();
 }
 @Component({ standalone: true, selector: 'mj-code-editor', template: '' })
 class CodeEditorStub { @Input() language = ''; @Input() lineWrapping = false; @Input() readonly = false; @Input() value = ''; }
@@ -52,7 +60,7 @@ function stubEntity<T extends object>(fields: Partial<T>): T {
   return Object.assign(Object.create(null) as T, fields);
 }
 
-const CHILDREN = [FormsModule, PluginViewerStub, CodeEditorStub, MarkdownStub, StubEmptyStateComponent, ArtifactVersionCompareComponent, MJMenuComponent, MJMenuItemComponent, MJMenuTriggerDirective];
+const CHILDREN = [FormsModule, PluginViewerStub, CodeEditorStub, MarkdownStub, StubEmptyStateComponent, ArtifactVersionCompareComponent, ArtifactTransferDialogComponent, MJMenuComponent, MJMenuItemComponent, MJMenuTriggerDirective];
 const ARTIFACT = stubEntity<MJArtifactEntity>({ Name: 'Q3 Report', Description: 'Quarterly numbers' });
 const VERSION = stubEntity<MJArtifactVersionEntity>({ ID: 'v1', VersionNumber: 2 });
 
@@ -93,7 +101,16 @@ const fileServiceStub = {
   dataUrlToObjectUrl: () => 'blob:stub',
 };
 
-afterEach(() => vi.restoreAllMocks());
+afterEach(() => {
+  vi.restoreAllMocks();
+  clearOverlayContainers();
+});
+
+function openMoreActions(fixture: ReturnType<typeof render>): void {
+  (query(fixture, '[data-testid="panel-more-actions-btn"]') as HTMLButtonElement).click();
+  fixture.detectChanges();
+  expect(overlayQuery('.panel-actions-menu')).not.toBeNull();
+}
 
 describe('ArtifactViewerPanelComponent (DOM) — no viewer plugin fallback', () => {
   const csvVersion = stubEntity<MJArtifactVersionEntity>({
@@ -134,6 +151,95 @@ describe('ArtifactViewerPanelComponent (DOM)', () => {
     const f = render({ isLoading: false });
     expect(query(f, '.panel-header')).not.toBeNull();
     expect(text(f, '.panel-header h3')).toContain('Q3 Report');
+  });
+
+  it('projects slideover title, history and controls onto the real panel header with no second row', () => {
+    vi.spyOn(ArtifactViewerPanelComponent.prototype, 'ngOnInit').mockResolvedValue(undefined);
+    vi.spyOn(UserInfoEngine.Instance, 'GetSetting').mockReturnValue(undefined);
+    const f = renderComponentFixture(MJArtifactSlideoverComponent, {
+      imports: [...CHILDREN, MJButtonDirective],
+      declarations: [MJArtifactSlideoverComponent, ArtifactViewerPanelComponent],
+      providers: [
+        { provide: MJNotificationService, useValue: { CreateSimpleNotification: vi.fn() } },
+        { provide: ArtifactFileService, useValue: fileServiceStub },
+      ],
+    });
+    const service = TestBed.inject(MJArtifactSlideoverService);
+    service.Open({ ArtifactID: 'brief', Title: 'Brief', CanShare: true });
+    f.detectChanges();
+    (query(f, '[data-testid="panel-more-actions-btn"]') as HTMLButtonElement).click();
+    f.detectChanges();
+    expect(overlayQuery('[data-testid="guest-share-btn"]')).not.toBeNull();
+    for (const selector of ['.save-to-collection-btn', '.share-btn', '.analyze-btn']) {
+      expect(overlayQuery(selector)).toBeNull();
+    }
+    (query(f, '[data-testid="panel-more-actions-btn"]') as HTMLButtonElement).click();
+    f.detectChanges();
+    service.NavigateToLink({ Type: 'artifact', ArtifactID: 'report', Title: 'Report' });
+    f.detectChanges();
+    expect(queryAll(f, '.mj-artifact-slideover-drawer header')).toHaveLength(1);
+    expect(text(f, '.panel-header h3')).toBe('Report');
+    expect(query(f, '.panel-header [data-testid="artifact-slideover-readonly-badge"]')).not.toBeNull();
+    expect(query(f, '.panel-header [data-testid="artifact-slideover-maximize-btn"]')).not.toBeNull();
+    expect(query(f, '.panel-header .maximize-btn')).toBeNull();
+    expect(query(f, '.panel-header .close-btn')).toBeNull();
+    const styles = Array.from(document.querySelectorAll('style'), el => el.textContent).join('');
+    expect(styles).toMatch(/\.mj-artifact-slideover-body[^{}]*\{[^}]*container-type:\s*inline-size;[^}]*container-name:\s*mj-artifact-host/);
+    (query(f, '.panel-header [data-testid="artifact-slideover-back-btn"]') as HTMLButtonElement).click();
+    f.detectChanges();
+    expect(text(f, '.panel-header h3')).toBe('Brief');
+    (query(f, '.panel-header [data-testid="artifact-slideover-close-btn"]') as HTMLButtonElement).click();
+    expect(service.IsOpen).toBe(false);
+  });
+
+  it('keeps a long title in one 48px row and preserves the full version description in Details', () => {
+    const description = 'A detailed financial narrative. '.repeat(30);
+    const version = stubEntity<MJArtifactVersionEntity>({ Name: 'Report '.repeat(60), Description: description });
+    const f = render({
+      artifact: stubEntity<MJArtifactEntity>({ Name: 'Report' }),
+      artifactVersion: version,
+      activeTab: 'details',
+    });
+    expect(queryAll(f, '.panel-header')).toHaveLength(1);
+    expect(query(f, '.header-description')).toBeNull();
+    expect(query(f, 'h3')?.getAttribute('title')).toContain(description);
+    expect(text(f, '.details-content')).toContain(description.trim());
+    expect(getComputedStyle(query(f, '.panel-header')!).height).toBe('48px');
+    expect(getComputedStyle(query(f, '.panel-title')!).textOverflow).toBe('ellipsis');
+    expect(getComputedStyle(query(f, '.tab-navigation')!).height).toBe('32px');
+    const styles = Array.from(document.querySelectorAll('style'), el => el.textContent).join('');
+    expect(styles).toMatch(/\.artifact-viewer-panel[^{}]*\{[^}]*container-type:\s*inline-size;[^}]*container-name:\s*mj-artifact-host/);
+    expect(styles).toContain('@container mj-artifact-host (max-width: 780px)');
+  });
+
+  it('groups secondary actions in the More menu and routes sharing through the existing output', () => {
+    const f = render({}, { canShare: true, HasConnectedDriveLink: true });
+    const shares = capture(f.componentInstance.ShareRequested);
+    capture(f.componentInstance.SaveToCollectionRequested);
+    capture(f.componentInstance.ConnectedDriveSyncRequested);
+    f.detectChanges();
+    expect(query(f, '.panel-header-right .share-btn')).toBeNull();
+    openMoreActions(f);
+    expect(overlayQuery('.save-to-collection-btn')).not.toBeNull();
+    expect(overlayQuery('[data-testid="connected-drive-push-btn"]')).not.toBeNull();
+    expect(overlayQuery('[data-testid="connected-drive-pull-btn"]')).not.toBeNull();
+    expect(overlayQuery('[data-testid="guest-share-btn"]')).not.toBeNull();
+    expect(overlayQuery('.analyze-btn')).toBeNull();
+    (overlayQuery('.share-btn') as HTMLElement).click();
+    f.detectChanges();
+    expect(shares).toEqual(['a1']);
+    expect(overlayQuery('.panel-actions-menu')).toBeNull();
+  });
+
+  it('keeps Export to Drive available for hosts even without plugin formats and uses the displayed version', () => {
+    const f = render({ selectedVersionNumber: 3 });
+    const versions = capture(f.componentInstance.ExportToDriveRequested);
+    f.componentRef.setInput('ShowDriveExport', true);
+    f.detectChanges();
+    (query(f, '.export-btn') as HTMLButtonElement).click();
+    f.detectChanges();
+    (overlayQuery('[data-testid="full-canvas-export-drive-btn"]') as HTMLElement).click();
+    expect(versions).toEqual([3]);
   });
 
   it('shows the selected version number in the version selector', () => {
@@ -493,7 +599,6 @@ describe('ArtifactViewerPanelComponent — collection and link rows by version I
 });
 
 describe('ArtifactViewerPanelComponent (DOM) — Export menu', () => {
-  afterEach(() => clearOverlayContainers());
   type PluginViewerLike = { GetExportOptions: () => ArtifactExportOption[]; RunExport: (key: string) => Promise<void> };
   const QUERY_OPTIONS: ArtifactExportOption[] = [
     { Key: 'excel', Label: 'Excel (.xlsx)', Icon: 'fa-solid fa-file-excel', Group: 'Results' },
@@ -751,6 +856,224 @@ describe('ArtifactViewerPanelComponent (DOM) — default read-only security (B3)
     expect(f.componentInstance.SelectedVersionNumber).toBe(6);
   });
 
+  it('serializes overlapping OnPluginContentCommitted calls with latest-wins semantics and unique ascending VersionNumbers while preserving Configuration', async () => {
+    let highestDbVersion = 5;
+    let releaseFirstSave!: () => void;
+    const firstSaveGate = new Promise<void>((resolve) => {
+      releaseFirstSave = resolve;
+    });
+    const savedRecords: Array<{ VersionNumber: number; Content: string; Configuration: string | null }> = [];
+    let saveCallIndex = 0;
+
+    const mockProvider = stubEntity<IMetadataProvider & IRunViewProvider & IEntityDataProvider>({
+      CurrentUser: stubEntity<IMetadataProvider['CurrentUser']>({ ID: 'u-1' }),
+      Entities: [],
+      Roles: [],
+      EntityByName: () => undefined,
+      RunView: async <T>(params: RunViewParams): Promise<RunViewResult<T>> => {
+        if (params.EntityName === 'MJ: Artifact Versions' && params.MaxRows === 1) {
+          return stubEntity<RunViewResult<T>>({
+            Success: true,
+            Results: [
+              Object.assign(Object.create(null), {
+                ID: `ver-db-${highestDbVersion}`,
+                VersionNumber: highestDbVersion,
+              }),
+            ],
+            RowCount: 1,
+            TotalRowCount: 1,
+          });
+        }
+        return stubEntity<RunViewResult<T>>({
+          Success: true,
+          Results: [Object.assign(Object.create(null), { ID: 'v1', VersionNumber: 2 })],
+          RowCount: 1,
+          TotalRowCount: 1,
+        });
+      },
+      GetEntityObject: async () => {
+        const callNum = ++saveCallIndex;
+        const rec: {
+          ID: string;
+          ArtifactID: string;
+          UserID: string;
+          VersionNumber: number;
+          Name: string;
+          Content: string;
+          Configuration: string | null;
+          NewRecord: () => void;
+          Save: () => Promise<boolean>;
+        } = {
+          ID: `ver-saved-${callNum}`,
+          ArtifactID: '',
+          UserID: '',
+          VersionNumber: 0,
+          Name: '',
+          Content: '',
+          Configuration: null,
+          NewRecord: () => undefined,
+          Save: async () => {
+            if (callNum === 1) {
+              await firstSaveGate;
+            }
+            highestDbVersion = Math.max(highestDbVersion, rec.VersionNumber);
+            savedRecords.push({
+              VersionNumber: rec.VersionNumber,
+              Content: rec.Content,
+              Configuration: rec.Configuration,
+            });
+            return true;
+          },
+        };
+        return rec;
+      },
+    });
+
+    const notification = { CreateSimpleNotification: vi.fn() };
+    const initialConfig = JSON.stringify({
+      suggestions: [{ SuggestionID: 'sug-keep', Status: 'Rejected' }],
+    });
+    vi.spyOn(ArtifactViewerPanelComponent.prototype, 'ngOnInit').mockResolvedValue(undefined);
+    const f = renderComponentFixture(ArtifactViewerPanelComponent, {
+      imports: CHILDREN,
+      declarations: [ArtifactViewerPanelComponent],
+      providers: [
+        { provide: MJNotificationService, useValue: notification },
+        { provide: ArtifactFileService, useValue: fileServiceStub },
+      ],
+      inputs: { artifactId: 'a1', canEdit: true, Provider: mockProvider },
+      setup: (c) => {
+        c.isLoading = false;
+        c.error = null;
+        c.artifact = stubEntity<MJArtifactEntity>({ ID: 'a1', Name: 'Q3 Report' });
+        c.allVersions = [VERSION];
+        c.selectedVersionNumber = 2;
+        c.artifactVersion = stubEntity<MJArtifactVersionEntity>({
+          ID: 'v1',
+          VersionNumber: 2,
+          Name: 'Q3 Report',
+          Configuration: initialConfig,
+        });
+        c.CurrentUser = stubEntity<NonNullable<ArtifactViewerPanelComponent['CurrentUser']>>({ ID: 'u-1' });
+      },
+    });
+
+    // Trigger three overlapping commits while the first save is paused mid-flight
+    const p1 = f.componentInstance.OnPluginContentCommitted('# Edit 1');
+    const p2 = f.componentInstance.OnPluginContentCommitted('# Edit 2 (superseded)');
+    const p3 = f.componentInstance.OnPluginContentCommitted('# Edit 3 (latest)');
+
+    releaseFirstSave();
+    await Promise.all([p1, p2, p3]);
+
+    // First save writes v6 (# Edit 1), then latest-wins drains v7 (# Edit 3) — zero duplicate VersionNumbers!
+    expect(savedRecords.map((r) => r.VersionNumber)).toEqual([6, 7]);
+    expect(savedRecords.map((r) => r.Content)).toEqual(['# Edit 1', '# Edit 3 (latest)']);
+    expect(savedRecords[0].Configuration).toContain('sug-keep');
+    expect(savedRecords[1].Configuration).toContain('sug-keep');
+    expect(f.componentInstance.SelectedVersionNumber).toBe(7);
+  });
+
+  it('F-7: reports a version conflict instead of silently discarding a user edit when a newer visible version has different content, and adopts it only on exact content match', async () => {
+    let newestDbContent = '{"agentUpdate":"v3-from-agent"}';
+    const saveSpy = vi.fn().mockResolvedValue(true);
+
+    const mockProvider = stubEntity<IMetadataProvider & IRunViewProvider & IEntityDataProvider>({
+      CurrentUser: stubEntity<IMetadataProvider['CurrentUser']>({ ID: 'u-1' }),
+      Entities: [],
+      Roles: [],
+      EntityByName: () => undefined,
+      RunView: async <T>(params: RunViewParams): Promise<RunViewResult<T>> => {
+        if (params.EntityName === 'MJ: Artifact Versions' && params.MaxRows === 1) {
+          return stubEntity<RunViewResult<T>>({
+            Success: true,
+            Results: [Object.assign(Object.create(null), { ID: 'v3-agent', VersionNumber: 3 })],
+            RowCount: 1,
+            TotalRowCount: 1,
+          });
+        }
+        return stubEntity<RunViewResult<T>>({
+          Success: true,
+          Results: [
+            Object.assign(Object.create(null), { ID: 'v3-agent', VersionNumber: 3 }),
+            Object.assign(Object.create(null), { ID: 'v1', VersionNumber: 2 }),
+          ],
+          RowCount: 2,
+          TotalRowCount: 2,
+        });
+      },
+      GetEntityObject: async () => ({
+        ID: 'v3-agent',
+        VersionNumber: 3,
+        Content: newestDbContent,
+        Configuration: null,
+        NewRecord: () => undefined,
+        Load: async (id: string) => {
+          return id === 'v3-agent';
+        },
+        Save: saveSpy,
+      }),
+    });
+
+    const notification = { CreateSimpleNotification: vi.fn() };
+    vi.spyOn(ArtifactViewerPanelComponent.prototype, 'ngOnInit').mockResolvedValue(undefined);
+    const f = renderComponentFixture(ArtifactViewerPanelComponent, {
+      imports: CHILDREN,
+      declarations: [ArtifactViewerPanelComponent],
+      providers: [
+        { provide: MJNotificationService, useValue: notification },
+        { provide: ArtifactFileService, useValue: fileServiceStub },
+      ],
+      inputs: { artifactId: 'a1', canEdit: true, Provider: mockProvider },
+      setup: (c) => {
+        c.isLoading = false;
+        c.error = null;
+        c.artifact = stubEntity<MJArtifactEntity>({ ID: 'a1', Name: 'Media Spec', Type: 'Video Production' });
+        c.allVersions = [VERSION];
+        c.selectedVersionNumber = 2;
+        c.artifactVersion = stubEntity<MJArtifactVersionEntity>({
+          ID: 'v1',
+          VersionNumber: 2,
+          Name: 'Media Spec',
+          Content: '{"initial":"v2"}',
+        });
+        c.CurrentUser = stubEntity<NonNullable<ArtifactViewerPanelComponent['CurrentUser']>>({ ID: 'u-1' });
+      },
+    });
+
+    const savedEvents = capture(f.componentInstance.VersionSaved);
+
+    // 1. User commits edit that differs from agent-created v3 -> conflict reported, NOT silently adopted
+    await f.componentInstance.OnPluginContentCommitted('{"userEdit":"local-change"}');
+    f.detectChanges();
+
+    expect(saveSpy).not.toHaveBeenCalled();
+    expect(savedEvents).toHaveLength(0);
+    expect(f.componentInstance.SelectedVersionNumber).toBe(2);
+    expect(f.componentInstance.VersionConflictMessage).toContain('v3');
+    expect(query(f, '[data-testid="panel-version-conflict-banner"]')).not.toBeNull();
+    expect(query(f, '[data-testid="panel-version-conflict-reload-btn"]')).not.toBeNull();
+    expect(notification.CreateSimpleNotification).toHaveBeenCalledWith(
+      expect.stringContaining('v3'),
+      'warning',
+      6000,
+    );
+
+    // 2. Self-saving plugin already saved exact matching content -> adopts v3 cleanly without conflict
+    newestDbContent = '{"selfSavedPluginContent":true}';
+    // Clear internal cache entry from step 1 so loadVersionContent reloads the matching content
+    (f.componentInstance as unknown as { fullVersionCache: Map<string, MJArtifactVersionEntity> })
+      .fullVersionCache.clear();
+    await f.componentInstance.OnPluginContentCommitted('{"selfSavedPluginContent":true}');
+    f.detectChanges();
+
+    expect(saveSpy).not.toHaveBeenCalled();
+    expect(f.componentInstance.VersionConflictMessage).toBeNull();
+    expect(f.componentInstance.SelectedVersionNumber).toBe(3);
+    expect(savedEvents).toHaveLength(1);
+    expect(savedEvents[0].VersionNumber).toBe(3);
+  });
+
   it('P0-19: OnPrintDisplayContent isolates DisplayMarkdown in sandbox="allow-modals allow-scripts" iframe with CSP nonce and without document.write or window.open', () => {
     const windowOpenSpy = vi.spyOn(window, 'open');
     const f = render({
@@ -880,8 +1203,9 @@ describe('ArtifactViewerPanelComponent (DOM) — default read-only security (B3)
       },
       { canEdit: false, DriverClass: 'MarkdownArtifactViewerPlugin' },
     );
-    expect(query(readOnly, '[data-testid="living-report-refresh-btn"]')).toBeNull();
-    expect(query(readOnly, '[data-testid="living-report-schedule-btn"]')).toBeNull();
+    expect(query(readOnly, '[data-testid="panel-more-actions-btn"]')).toBeNull();
+    expect(overlayQuery('[data-testid="living-report-refresh-btn"]')).toBeNull();
+    expect(overlayQuery('[data-testid="living-report-schedule-btn"]')).toBeNull();
   });
 
   it('shows Living Report refresh, badge, and schedule modal on editable Docs/Slides/Sheets', () => {
@@ -912,9 +1236,10 @@ describe('ArtifactViewerPanelComponent (DOM) — default read-only security (B3)
       },
       { canEdit: true, DriverClass: 'MarkdownArtifactViewerPlugin' },
     );
-    expect(query(editable, '[data-testid="living-report-refresh-btn"]')).not.toBeNull();
-    expect(query(editable, '[data-testid="living-report-schedule-btn"]')).not.toBeNull();
-    expect(text(editable, '[data-testid="living-report-status-badge"]')).toContain('Scheduled');
+    openMoreActions(editable);
+    expect(overlayQuery('[data-testid="living-report-refresh-btn"]')).not.toBeNull();
+    expect(overlayQuery('[data-testid="living-report-schedule-btn"]')).not.toBeNull();
+    expect(overlayQuery('[data-testid="living-report-status-badge"]')?.textContent).toContain('Scheduled');
     expect(query(editable, '[data-testid="living-report-schedule-modal"]')).not.toBeNull();
     expect(query(editable, '[data-testid="living-report-remove-btn"]')).not.toBeNull();
     expect(editable.componentInstance.LivingReportTimezoneOptions).toContain('Asia/Tokyo');
@@ -937,8 +1262,9 @@ describe('ArtifactViewerPanelComponent (DOM) — default read-only security (B3)
         PreVerifiedFrozenSnapshots: { b1: { Verified: true } },
       },
     );
-    expect(query(guestView, '[data-testid="living-report-refresh-btn"]')).toBeNull();
-    expect(query(guestView, '[data-testid="living-report-schedule-btn"]')).toBeNull();
+    expect(query(guestView, '[data-testid="panel-more-actions-btn"]')).toBeNull();
+    expect(overlayQuery('[data-testid="living-report-refresh-btn"]')).toBeNull();
+    expect(overlayQuery('[data-testid="living-report-schedule-btn"]')).toBeNull();
   });
 
   it('OnRefreshLivingArtifactNow reloads target version, advances token, and emits VersionSaved', async () => {

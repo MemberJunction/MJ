@@ -1,0 +1,352 @@
+@if (Embedded) {
+  <mj-page-header-interior
+    Title="Monitor"
+    Subtitle="Live delivery health, engagement funnel, domain verification, and provider status"
+    Role="group"
+    AriaLabel="Monitor controls">
+    <div actions><ng-container *ngTemplateOutlet="headerActions"></ng-container></div>
+    <div toolbar><ng-container *ngTemplateOutlet="headerToolbar"></ng-container></div>
+  </mj-page-header-interior>
+  <mj-page-body-interior>
+    <ng-container *ngTemplateOutlet="pageBody"></ng-container>
+  </mj-page-body-interior>
+} @else {
+  <mj-page-layout>
+    <mj-page-header
+      Title="Monitor"
+      Icon="fa-solid fa-chart-line"
+      Subtitle="Live delivery health, engagement funnel, domain verification, and provider status">
+      <div actions><ng-container *ngTemplateOutlet="headerActions"></ng-container></div>
+      <div toolbar><ng-container *ngTemplateOutlet="headerToolbar"></ng-container></div>
+    </mj-page-header>
+    <mj-page-body>
+      <ng-container *ngTemplateOutlet="pageBody"></ng-container>
+    </mj-page-body>
+  </mj-page-layout>
+}
+
+<ng-template #headerActions>
+  <mj-refresh-button [Loading]="isLoading" (Clicked)="loadData()"></mj-refresh-button>
+</ng-template>
+
+<ng-template #headerToolbar>
+  <mj-view-toggle
+    [Options]="WindowToggleOptions"
+    [ActiveKey]="'' + WindowHours"
+    (KeyChange)="OnWindowKey($event)">
+  </mj-view-toggle>
+  <label class="dry-run-toggle" title="Include dry-run simulation messages in metrics and activity">
+    <input
+      type="checkbox"
+      class="mj-checkbox"
+      [checked]="IncludeDryRun"
+      (change)="ToggleIncludeDryRun()" />
+    <i class="fa-solid fa-flask"></i>
+    <span>Include Dry-Run</span>
+  </label>
+</ng-template>
+
+<ng-template #pageBody>
+    @if (LoadError) {
+      <mj-alert Variant="error" Title="Couldn't load monitor data" [Message]="LoadError">
+        <div actions>
+          <button type="button" mjButton Variant="flat" Size="sm" (click)="loadData()">
+            <i class="fa-solid fa-rotate-right"></i> Try again
+          </button>
+        </div>
+      </mj-alert>
+    } @else if (AggregatesNotice) {
+      <mj-alert Variant="warning" Size="sm"
+        Title="Delivery statistics are unavailable"
+        [Message]="AggregatesNotice + ' Recent activity, providers and sending domains are still shown; counts, trend and funnel are empty.'">
+      </mj-alert>
+    }
+    <!-- KPI STRIP -->
+    <div class="kpi-strip">
+      <div class="kpi-card sent">
+        <div class="kpi-icon"><i class="fa-solid fa-paper-plane"></i></div>
+        <div class="kpi-body">
+          <span class="kpi-label">Live Outbound</span>
+          <span class="kpi-value">{{Stats.liveOutbound | number}}</span>
+          <div class="delivery-bar">
+            <div class="delivery-fill" [style.width.%]="AggregatesNotice ? 0 : Stats.deliveryRate"></div>
+          </div>
+          <span class="kpi-sub">{{ AggregatesNotice ? '—' : Stats.deliveryRate + '%' }} delivered &bull; {{WindowLabel}}</span>
+        </div>
+      </div>
+
+      <div class="kpi-card inbound">
+        <div class="kpi-icon"><i class="fa-solid fa-inbox"></i></div>
+        <div class="kpi-body">
+          <span class="kpi-label">Inbound Received</span>
+          <span class="kpi-value">{{Stats.inboundReceived | number}}</span>
+          <span class="kpi-delta neutral">
+            <i class="fa-solid fa-arrow-down-left"></i> {{WindowLabel}} window
+          </span>
+        </div>
+      </div>
+
+      <div class="kpi-card engagement">
+        <div class="kpi-icon"><i class="fa-solid fa-envelope-open-text"></i></div>
+        <div class="kpi-body">
+          <span class="kpi-label">Open / Click Rate</span>
+          <span class="kpi-value">{{Stats.openRate}}% <span class="kpi-value-sep">/</span> {{Stats.clickRate}}%</span>
+          <span class="kpi-sub">{{Stats.openedCount | number}} opens &bull; {{Stats.clickedCount | number}} clicks</span>
+        </div>
+      </div>
+
+      <div class="kpi-card compliance">
+        <div class="kpi-icon"><i class="fa-solid fa-shield-halved"></i></div>
+        <div class="kpi-body">
+          <span class="kpi-label">Compliance Blocked</span>
+          <span class="kpi-value">{{Stats.complianceBlocked | number}}</span>
+          <span class="kpi-delta" [class]="Stats.providerFailed > 0 ? 'down' : 'neutral'">
+            <i class="fa-solid" [class.fa-triangle-exclamation]="Stats.providerFailed > 0" [class.fa-check]="Stats.providerFailed === 0"></i>
+            {{Stats.providerFailed | number}} provider {{Stats.providerFailed === 1 ? 'failure' : 'failures'}}
+          </span>
+        </div>
+      </div>
+
+      <div class="kpi-card bounces">
+        <div class="kpi-icon"><i class="fa-solid fa-ban"></i></div>
+        <div class="kpi-body">
+          <span class="kpi-label">Bounces &amp; Spam</span>
+          <span class="kpi-value">{{Stats.bounceSpamRate}}%</span>
+          <span class="kpi-sub">
+            {{Stats.softBounces | number}} soft &bull; {{Stats.hardBounces | number}} hard &bull; {{Stats.spamComplaints | number}} spam
+          </span>
+        </div>
+      </div>
+
+      <div class="kpi-card pending">
+        <div class="kpi-icon"><i class="fa-solid fa-calendar-clock"></i></div>
+        <div class="kpi-body">
+          <span class="kpi-label">Scheduled Queue</span>
+          <span class="kpi-value">{{Stats.scheduledQueue | number}}</span>
+          <span class="kpi-delta neutral">
+            <i class="fa-solid fa-clock"></i> {{Stats.pending | number}} total pending
+          </span>
+        </div>
+      </div>
+    </div>
+
+    <!-- DELIVERY VOLUME + RECENT ACTIVITY -->
+    <div class="content-grid">
+      <div class="card">
+        <div class="card-header">
+          <h3><i class="fa-solid fa-chart-bar"></i> Delivery Volume ({{WindowLabel}})</h3>
+          <span class="card-header-meta">{{WindowHours <= 24 ? 'Hourly buckets' : 'Daily buckets'}}</span>
+        </div>
+        <div class="chart-container-inner">
+          <app-time-series-chart
+            [data]="ChartData"
+            [BucketSizeMs]="ChartBucketSizeMs"
+            [showLegend]="true"
+            [showControls]="false"
+            [config]="ChartConfig">
+          </app-time-series-chart>
+        </div>
+      </div>
+
+      <div class="card">
+        <div class="card-header">
+          <h3><i class="fa-solid fa-bolt"></i> Recent Activity</h3>
+          @if (IncludeDryRun) {
+            <span class="pill dry-run"><i class="fa-solid fa-flask"></i> Dry-Run Included</span>
+          }
+        </div>
+        <div class="card-body no-padding">
+          <div class="activity-feed">
+            @for (log of RecentLogs; track log.ID) {
+              <div class="activity-item" (click)="OpenLogRecord(log)" title="Open communication log record">
+                <div class="activity-icon" [ngClass]="GetActivityIconClass(log)">
+                  <i [class]="GetActivityIcon(log)"></i>
+                </div>
+                <div class="activity-body">
+                  <div class="activity-title-row">
+                    <span class="activity-title">{{log.RecipientAddress || log.CommunicationProviderMessageType || 'Message'}}</span>
+                    @if (log.MessageClass) {
+                      <span class="pill" [ngClass]="GetMessageClassBadgeClass(log.MessageClass)">{{log.MessageClass}}</span>
+                    }
+                    @if (log.IsDryRun) {
+                      <span class="pill dry-run">Dry-Run</span>
+                    }
+                    @if (IsComplianceBlocked(log)) {
+                      <span class="pill blocked">Blocked</span>
+                    }
+                  </div>
+                  <span class="activity-meta">
+                    @if (log.CommunicationSender) {
+                      {{log.CommunicationSender}} &bull;
+                    }
+                    {{log.CommunicationProvider || 'Provider'}} &bull; {{log.MessageDate | date:'short'}}
+                  </span>
+                </div>
+                <span class="activity-status" [ngClass]="log.Status.toLowerCase()">
+                  {{log.Status}}
+                </span>
+              </div>
+            }
+            @if (RecentLogs.length === 0) {
+              <mj-empty-state Size="compact" Icon="fa-solid fa-inbox"
+                Title="No recent activity" />
+            }
+          </div>
+        </div>
+      </div>
+    </div>
+
+    <!-- ENGAGEMENT FUNNEL + DOMAIN & DOUBLE OPT-IN ALERTS -->
+    <div class="content-grid equal">
+      <div class="card">
+        <div class="card-header">
+          <h3><i class="fa-solid fa-filter-circle-dollar"></i> Engagement &amp; Deliverability Funnel</h3>
+          <span class="card-header-meta" title="Automated mail-scanner and proxy events filtered via IsMachineEvent">
+            <i class="fa-solid fa-robot"></i>
+            @if (MachineEventCount > 0) {
+              {{MachineEventCount | number}} machine {{MachineEventCount === 1 ? 'event' : 'events'}} filtered
+            } @else {
+              Machine-event filtering active
+            }
+          </span>
+        </div>
+        <div class="card-body no-padding">
+          @if (HasActivityData) {
+            <div class="funnel-list">
+              @for (stage of FunnelStages; track stage.EventType) {
+                <div class="funnel-row">
+                  <div class="funnel-icon" [ngClass]="stage.ToneClass">
+                    <i [class]="stage.IconClass"></i>
+                  </div>
+                  <div class="funnel-label">{{stage.Label}}</div>
+                  <div class="funnel-bar-track">
+                    <div class="funnel-bar-fill" [ngClass]="stage.ToneClass" [style.width.%]="stage.Percentage"></div>
+                  </div>
+                  <div class="funnel-count">{{stage.Count | number}}</div>
+                  <div class="funnel-pct">{{stage.Percentage}}%</div>
+                </div>
+              }
+            </div>
+          } @else {
+            <mj-empty-state Size="compact" Icon="fa-solid fa-chart-simple"
+              Title="No activity events in selected window" />
+          }
+        </div>
+      </div>
+
+      <div class="card">
+        <div class="card-header">
+          <h3><i class="fa-solid fa-globe"></i> Domain, Verification &amp; Double Opt-In Alerts</h3>
+          <div class="domain-summary-chips">
+            <span class="pill verified">{{DomainAlerts.VerifiedCount}} Verified</span>
+            @if (DomainAlerts.PendingCount > 0) {
+              <span class="pill pending">{{DomainAlerts.PendingCount}} Pending</span>
+            }
+            @if (DomainAlerts.FailedCount > 0) {
+              <span class="pill blocked">{{DomainAlerts.FailedCount}} Failed</span>
+            }
+          </div>
+        </div>
+        <div class="card-body no-padding">
+          @if (DomainAlerts.PendingDoubleOptInCount > 0) {
+            <mj-alert Variant="warning" Size="sm" Icon="fa-solid fa-user-check"
+              [Title]="(DomainAlerts.PendingDoubleOptInCount | number) + ' pending double opt-in confirmations'"
+              Message="Awaiting recipient confirmation before marketing/subscribed sends">
+            </mj-alert>
+          } @else {
+            <mj-alert Variant="success" Size="sm" Icon="fa-solid fa-user-check"
+              Title="No pending double opt-in confirmations"
+              Message="All recipient opt-in requests are confirmed">
+            </mj-alert>
+          }
+
+          <div class="domain-list">
+            @for (domain of SendingDomains; track domain.ID) {
+              <div class="domain-row" (click)="OpenSendingDomainRecord(domain)" title="Open sending domain record">
+                <div class="domain-info">
+                  <div class="domain-name">{{domain.Domain}}</div>
+                  <div class="domain-meta">
+                    {{domain.CommunicationProvider || 'Provider'}}
+                    @if (domain.VerifiedAt) {
+                      &bull; Verified {{domain.VerifiedAt | date:'shortDate'}}
+                    } @else if (domain.LastVerifiedAt) {
+                      &bull; Checked {{domain.LastVerifiedAt | date:'shortDate'}}
+                    }
+                  </div>
+                </div>
+                <span class="pill" [ngClass]="GetDomainStatusClass(domain.Status)">
+                  {{domain.Status}}
+                </span>
+              </div>
+            }
+            @if (SendingDomains.length === 0) {
+              <mj-empty-state Size="compact" Icon="fa-solid fa-globe"
+                Title="No sending domains configured" />
+            }
+          </div>
+        </div>
+      </div>
+    </div>
+
+    <!-- PROVIDER HEALTH + CHANNEL BREAKDOWN -->
+    <div class="content-grid">
+      <div class="card">
+        <div class="card-header">
+          <h3><i class="fa-solid fa-heart-pulse"></i> Provider Health</h3>
+        </div>
+        <div class="card-body no-padding">
+          <div class="provider-health-list">
+            @for (provider of ProviderHealth; track provider.Name) {
+              <div class="provider-row">
+                <div class="provider-status-dot" [class.active]="provider.IsActive"></div>
+                <div class="provider-logo" [ngClass]="provider.ColorClass">
+                  <i [class]="provider.IconClass"></i>
+                </div>
+                <div class="provider-info">
+                  <div class="provider-name">{{provider.Name}}</div>
+                  <div class="provider-type">{{provider.Type}} &bull; {{provider.SentCount | number}} in {{WindowLabel}}</div>
+                </div>
+                <div class="provider-health-bar">
+                  <div class="provider-health-fill" [ngClass]="AggregatesNotice ? '' : GetHealthClass(provider.SuccessRate)" [style.width.%]="AggregatesNotice ? 0 : provider.SuccessRate"></div>
+                </div>
+                <span class="provider-rate" [ngClass]="AggregatesNotice ? '' : GetHealthClass(provider.SuccessRate)">{{ AggregatesNotice ? '—' : provider.SuccessRate + '%' }}</span>
+              </div>
+            }
+            @if (ProviderHealth.length === 0) {
+              <mj-empty-state Size="compact" Icon="fa-solid fa-server"
+                Title="No providers configured" />
+            }
+          </div>
+        </div>
+      </div>
+
+      <div class="card">
+        <div class="card-header">
+          <h3><i class="fa-solid fa-layer-group"></i> Channel Breakdown</h3>
+        </div>
+        <div class="card-body no-padding">
+          <div class="channel-breakdown">
+            @for (channel of ChannelBreakdown; track channel.Name) {
+              <div class="channel-row">
+                <div class="channel-icon" [ngClass]="channel.ColorClass">
+                  <i [class]="channel.IconClass"></i>
+                </div>
+                <div class="channel-info">
+                  <div class="channel-name">{{channel.Name}}</div>
+                  <div class="channel-count">{{channel.Count | number}} messages</div>
+                </div>
+                <div class="channel-bar-wrapper">
+                  <div class="channel-bar-fill" [ngClass]="channel.ColorClass" [style.width.%]="channel.Percentage"></div>
+                </div>
+                <span class="channel-pct">{{channel.Percentage}}%</span>
+              </div>
+            }
+            @if (ChannelBreakdown.length === 0) {
+              <mj-empty-state Size="compact" Icon="fa-solid fa-layer-group"
+                Title="No channel data available" />
+            }
+          </div>
+        </div>
+      </div>
+    </div>
+</ng-template>

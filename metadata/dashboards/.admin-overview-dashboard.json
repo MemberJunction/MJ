@@ -23,11 +23,19 @@
         },
         "primaryKey": {
           "ID": "4C1ED9BE-2FD7-4C62-84D4-B9B1D906D2D5"
+        },
+        "sync": {
+          "lastModified": "2026-12-22T19:06:22.230Z",
+          "checksum": "e61e843827ddb9e42b5b48fea8cc19c455c82ff4648e0e388f9b552cca04b854"
         }
       }
     ]
   },
   "primaryKey": {
     "ID": "7F453C7A-121C-4EF8-9E42-8DD9A69D9CCE"
+  },
+  "sync": {
+    "lastModified": "2026-12-22T19:06:22.193Z",
+    "checksum": "fea86e503a7231019dc325fb8bd56c29568de14d18a40e92947a2a6367463325"
   }
 }

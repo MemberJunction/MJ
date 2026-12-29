@@ -15,10 +15,9 @@ shift
 init_compose "$wt"
 
 names=""
-for name in "$@"; do
-    case "$name" in *,*) die "a test name cannot contain a comma: $name" ;; esac
-    names="${names:+$names,}$name"
-done
+if [ $# -gt 0 ]; then
+    names="$(node "$wt/docker/regression/scripts/lib/test-names.cjs" --encode "$@")" || die "failed to encode test names"
+fi
 
 results="$wt/docker/regression/test-results"
 mkdir -p "$results"

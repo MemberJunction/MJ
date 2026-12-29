@@ -6,9 +6,30 @@
  * and we will dynamically instantiate that sub-class from that point forward
  ******************************************************************************************************/
 
-import { AreClassesRelated, GetClassName, GetRootClass, IsRootClass } from './ClassUtils';
+import { ClassNamesAreMangled } from './BaseSingleton';
+import { AreClassesRelated, GetClassName, GetRootClass, HasStampedClassName, IsRootClass } from './ClassUtils';
 import { ClassRequiresSubclass } from './RequiresSubclass';
 import { ClassIsOptionalKeyedSpecialization } from './OptionalKeyedSpecialization';
+
+const ctorIds = new WeakMap<Function, number>();
+let nextCtorId = 1;
+
+/**
+ * Returns the index bucket key for a base or root class. Uses the class name when names are
+ * unmangled or explicitly stamped, and falls back to constructor identity when names are mangled
+ * so unrelated unstamped base classes that share a minified name never collide.
+ */
+function classBucketKey(cls: unknown): string {
+    if (typeof cls === 'function' && ClassNamesAreMangled() && !HasStampedClassName(cls)) {
+        let id = ctorIds.get(cls);
+        if (id === undefined) {
+            id = nextCtorId++;
+            ctorIds.set(cls, id);
+        }
+        return `@@ctor:${id}`;
+    }
+    return GetClassName(cls);
+}
 
 /**
  * Data structure to track the class registrations
@@ -173,10 +194,8 @@ export class ClassFactory {
     public async GetRegistrationAsync(baseClass: unknown, key?: string | null): Promise<ClassRegistration | null> {
         let reg = this.GetRegistration(baseClass, key);
         if (!reg && key && this._lazyLoaders.length > 0) {
-            const loaded = await this.tryLazyLoad(baseClass, key);
-            if (loaded) {
-                reg = this.GetRegistration(baseClass, key);
-            }
+            await this.tryLazyLoad(baseClass, key);
+            reg = this.GetRegistration(baseClass, key);
         }
         return reg;
     }
@@ -332,17 +351,17 @@ export class ClassFactory {
     }
 
     private indexRegistration(reg: ClassRegistration): void {
-        const effectiveBaseClassName = reg.BaseClass ? GetClassName(reg.BaseClass) : undefined;
-        if (effectiveBaseClassName) {
-            let baseBucket = this._byBaseClass.get(effectiveBaseClassName);
+        const effectiveBaseKey = reg.BaseClass ? classBucketKey(reg.BaseClass) : undefined;
+        if (effectiveBaseKey) {
+            let baseBucket = this._byBaseClass.get(effectiveBaseKey);
             if (!baseBucket) {
                 baseBucket = [];
-                this._byBaseClass.set(effectiveBaseClassName, baseBucket);
+                this._byBaseClass.set(effectiveBaseKey, baseBucket);
             }
             baseBucket.push(reg);
 
             if (reg.Key !== undefined && reg.Key !== null) {
-                const baseKey = `${effectiveBaseClassName}|${reg.Key.trim().toLowerCase()}`;
+                const baseKey = `${effectiveBaseKey}|${reg.Key.trim().toLowerCase()}`;
                 let keyBucket = this._byBaseAndKey.get(baseKey);
                 if (!keyBucket) {
                     keyBucket = [];
@@ -352,12 +371,12 @@ export class ClassFactory {
             }
         }
 
-        const rootClassName = reg.RootClass ? GetClassName(reg.RootClass) : undefined;
-        if (rootClassName) {
-            let rootBucket = this._byRootClass.get(rootClassName);
+        const rootClassKey = reg.RootClass ? classBucketKey(reg.RootClass) : undefined;
+        if (rootClassKey) {
+            let rootBucket = this._byRootClass.get(rootClassKey);
             if (!rootBucket) {
                 rootBucket = [];
-                this._byRootClass.set(rootClassName, rootBucket);
+                this._byRootClass.set(rootClassKey, rootBucket);
             }
             rootBucket.push(reg);
         }
@@ -657,13 +676,13 @@ export class ClassFactory {
             return [];
         }
         this.ensureIndexes();
-        const baseClassName = GetClassName(baseClass);
+        const baseKey = classBucketKey(baseClass);
         if (key === undefined || key === null) {
-            const bucket = this._byBaseClass.get(baseClassName);
+            const bucket = this._byBaseClass.get(baseKey);
             return bucket ? [...bucket] : [];
         }
         const normalizedKey = key.trim().toLowerCase();
-        const bucket = this._byBaseAndKey.get(`${baseClassName}|${normalizedKey}`);
+        const bucket = this._byBaseAndKey.get(`${baseKey}|${normalizedKey}`);
         return bucket ? [...bucket] : [];
     }
 
@@ -678,8 +697,8 @@ export class ClassFactory {
     public GetAllRegistrationsByKeyPrefix(baseClass: unknown, keyPrefix: string): ClassRegistration[] {
         if (!baseClass || keyPrefix == null) return [];
         this.ensureIndexes();
-        const baseClassName = GetClassName(baseClass);
-        const bucket = this._byBaseClass.get(baseClassName);
+        const baseKey = classBucketKey(baseClass);
+        const bucket = this._byBaseClass.get(baseKey);
         if (!bucket) return [];
         const needle = keyPrefix.trim().toLowerCase();
         return bucket.filter(r => r.Key != null && r.Key.trim().toLowerCase().startsWith(needle));
@@ -693,8 +712,8 @@ export class ClassFactory {
     public GetAllRegistrationsByKeyPattern(baseClass: unknown, pattern: RegExp): ClassRegistration[] {
         if (!baseClass || !pattern) return [];
         this.ensureIndexes();
-        const baseClassName = GetClassName(baseClass);
-        const bucket = this._byBaseClass.get(baseClassName);
+        const baseKey = classBucketKey(baseClass);
+        const bucket = this._byBaseClass.get(baseKey);
         if (!bucket) return [];
         return bucket.filter(r => r.Key != null && pattern.test(r.Key.trim()));
     }
@@ -714,8 +733,8 @@ export class ClassFactory {
     ): ClassRegistration[] {
         if (!baseClass || typeof predicate !== 'function') return [];
         this.ensureIndexes();
-        const baseClassName = GetClassName(baseClass);
-        const bucket = this._byBaseClass.get(baseClassName);
+        const baseKey = classBucketKey(baseClass);
+        const bucket = this._byBaseClass.get(baseKey);
         if (!bucket) return [];
         return bucket.filter(r => predicate(r.Metadata, r));
     }
@@ -727,8 +746,8 @@ export class ClassFactory {
         if (!baseClass) return null;
         this.ensureIndexes();
 
-        // Memoized fast path — avoids re-filtering the entire registration list on every call.
-        const cacheKey = `${GetClassName(baseClass)}|${key == null ? '' : key.trim().toLowerCase()}`;
+        // Memoized fast path with distinct keys for null/undefined vs string keys.
+        const cacheKey = `${classBucketKey(baseClass)}|${key == null ? '<null>' : `k:${key.trim().toLowerCase()}`}`;
         const cached = this._registrationCache.get(cacheKey);
         if (cached !== undefined) return cached; // includes cached `null` (no-registration) results
 
@@ -742,10 +761,10 @@ export class ClassFactory {
      * per-base/key index and returns the highest-priority (last-registered on ties).
      */
     private resolveRegistration(baseClass: unknown, key?: string | null): ClassRegistration | null {
-        const baseClassName = GetClassName(baseClass);
+        const baseKey = classBucketKey(baseClass);
         const matches = key === undefined || key === null
-            ? this._byBaseClass.get(baseClassName)
-            : this._byBaseAndKey.get(`${baseClassName}|${key.trim().toLowerCase()}`);
+            ? this._byBaseClass.get(baseKey)
+            : this._byBaseAndKey.get(`${baseKey}|${key.trim().toLowerCase()}`);
 
         if (matches && matches.length > 0) {
             let highestPriority = 0;
@@ -777,8 +796,8 @@ export class ClassFactory {
             return [];
         }
         this.ensureIndexes();
-        const rootClassName = GetClassName(rootClass);
-        const bucket = this._byRootClass.get(rootClassName);
+        const rootKey = classBucketKey(rootClass);
+        const bucket = this._byRootClass.get(rootKey);
         if (!bucket) {
             return [];
         }

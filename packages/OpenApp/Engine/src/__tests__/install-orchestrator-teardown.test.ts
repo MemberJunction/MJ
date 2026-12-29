@@ -186,6 +186,22 @@ describe('RemoveApp — migrations-model teardown (HandleTeardown)', () => {
         );
     });
 
+    it('strips trailing slashes from teardownDirectory before appending -pg on PostgreSQL', async () => {
+        const trailingSlashManifest = JSON.stringify({
+            ...JSON.parse(connectorManifest(true)),
+            migrations: { directory: 'migrations', engine: 'skyway', teardownDirectory: 'migrations-teardown/' },
+        });
+        vi.mocked(FindInstalledApp).mockResolvedValue({
+            ...(installedConnector(true) as Record<string, unknown>),
+            ManifestJSON: trailingSlashManifest,
+        } as unknown as Awaited<ReturnType<typeof FindInstalledApp>>);
+
+        await RemoveApp({ AppName: 'acme-connector' }, ctxFor('postgresql'));
+        expect(DownloadMigrations).toHaveBeenCalledWith(
+            'https://github.com/acme/mj-apps', '1.2.0', 'migrations-teardown-pg', expect.any(String), expect.anything(), 'CRM/Acme', 'acme-connector',
+        );
+    });
+
     it('no-ops when the manifest declares no teardownDirectory', async () => {
         vi.mocked(FindInstalledApp).mockResolvedValue(
             installedConnector(false) as unknown as Awaited<ReturnType<typeof FindInstalledApp>>,

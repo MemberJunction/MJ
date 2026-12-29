@@ -222,3 +222,21 @@ Chief of Staff wakes periodically via the 15-minute `RunWorkActivityAttentionPas
 - **Human-in-the-loop mutations (`R5`):** `MJ: Field Suggestions` default to pending (`Outcome = null`), gate review via target-record `Update` permission + FLS, and refuse executing agents at the action layer (`AGENT_ACCEPT_FORBIDDEN` on `AcceptFieldSuggestionAction` / `AcceptSuggestionGroupAction`) as well as on `Pending` → `'Accepted'` entity updates when `AgentUserPolicyEngine.Instance.GetActiveExecutingAgentID()` is active (even under `System`; `System` inserts or entity saves outside executing-agent ALS context are not blocked by that check), unless server-trusted confidence provenance (`RunWithTrustedSuggestionConfidence` with `confidenceVerified: true`) and user auto-apply policy explicitly permit bounded `'Auto Applied'` updates; with no production confidence producer wired yet, suggestions remain `Pending` for human review.
 - **Proactive research defaults off/propose (`G3`):** `DEFAULT_PROACTIVE_DELEGATION_POLICY` ships with `mode: 'Propose'` and strict read-only allowlist (`['Research Agent']`), while `PROACTIVE_AUTO_MODE_GATED_OFF = true` keeps autonomous dispatch gated off in runtime until F14 approval-bound rollout is authorized.
 - **Proactive compound SMS defaults off:** `DEFAULT_PROACTIVE_SMS_ESCALATION_POLICY` ships with `enabled: false` and intersects fail-closed with `UserPolicyCeilingSnapshot` (`Status === 'Active'` and `smsChannelEnabled === true`), enforcing unread-only filtering, multi-signal/multi-sender thresholds, quiet hours, daily caps, and SHA-256 deduplication.
+
+---
+
+## Related Guides & Package References
+
+- [Chief of Staff Guide](CHIEF_OF_STAFF_GUIDE.md) — End-to-end Chief of Staff architecture, permissions, and status matrix
+- [MJ Docs, Comments & Quick Notes Guide](MJ_DOCS_COMMENTS_AND_NOTES_GUIDE.md) — Docs, comments, and quick notes surfaced in Chief of Staff
+- [Docs, Slides & Sheets Architecture Guide](DOCS_SLIDES_SHEETS_ARCHITECTURE.md) — Shared artifact model for collaborative docs, slides, and sheets
+- [Anchored Conversations & Record Comments Guide](ANCHORED_CONVERSATIONS_AND_RECORD_COMMENTS_GUIDE.md) — Anchored threads, typed record comments, and field suggestions
+- [Built-In AI Agents Guide](BUILT_IN_AGENTS_GUIDE.md) — Catalog of shipped agents
+- [Building AI Agents Guide](BUILDING_AI_AGENTS_GUIDE.md) — Designing and structuring MJ agents
+- [Realtime Channels Guide](REALTIME_CHANNELS_GUIDE.md) — Realtime messaging channels and overlays
+- [Real-Time Co-Agents Guide](REALTIME_CO_AGENTS_GUIDE.md) — Live session co-agents
+- [User Routines Guide](USER_ROUTINES_GUIDE.md) — Scheduled routine dispatch and quiet-hour policies
+- [MemberJunction Meet Guide](MJ_MEET_GUIDE.md) — Meeting recording, replay, and Home Hub integration
+- [`@memberjunction/ng-conversations` README](../packages/Angular/Generic/conversations/README.md) — Conversation workspace UI components
+- [`@memberjunction/ng-realtime-channels` README](../packages/Angular/Generic/realtime-channels/README.md) — Realtime channel adapters and overlays
+- [`@memberjunction/ai-agents` README](../packages/AI/Agents/README.md) — Core agent execution runtime

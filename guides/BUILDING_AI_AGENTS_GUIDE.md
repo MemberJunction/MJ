@@ -433,16 +433,25 @@ Every built-in agent in [`metadata/agents/`](../metadata/agents/) is a live refe
 
 ---
 
-## 6. Related Guides
+## 6. Related Guides & Package References
 
 - [Built-In AI Agents Guide](BUILT_IN_AGENTS_GUIDE.md) — Catalog and architecture of MJ's shipped agents
+- [Chief of Staff Guide](CHIEF_OF_STAFF_GUIDE.md) — Personal assistant architecture, work surfaces, and governance
+- [MJ Docs, Comments & Quick Notes Guide](MJ_DOCS_COMMENTS_AND_NOTES_GUIDE.md) — Agents collaborating on documents, comments, and quick notes
+- [Docs, Slides & Sheets Architecture Guide](DOCS_SLIDES_SHEETS_ARCHITECTURE.md) — Shared artifact architecture for agent-editable docs, decks, and sheets
+- [Anchored Conversations & Record Comments Guide](ANCHORED_CONVERSATIONS_AND_RECORD_COMMENTS_GUIDE.md) — Anchored threads, typed record comments, and field suggestions
 - [Agent Builder & Extension Guide](AGENT_BUILDER_EXTENSION_GUIDE.md) — `BaseAgent` helper seams, step handlers, and extension recipes
 - [Agent Administrator Guide](AGENT_ADMINISTRATOR_GUIDE.md) — Configuration cascade, security seams, watchdog, and operational troubleshooting
 - [Agent Skills & Plan Mode Guide](AGENT_SKILLS_AND_PLAN_MODE_GUIDE.md) — AI Skills, activation scopes, and Plan Mode
 - [Agent Permissions & Inheritance Guide](AGENT_PERMISSIONS_AND_INHERITANCE_GUIDE.md) — Role permissions, prototype inheritance, and user policies
 - [Agent Prompt Caching Guide](AGENT_PROMPT_CACHING_GUIDE.md) — Prefix caching and latency/cost optimization for Loop agents
+- [AI Usage and Cost Analytics Guide](AI_USAGE_AND_COST_ANALYTICS_GUIDE.md) — Monitoring token spend, run costs, and per-agent usage metrics
+- [User Routines Guide](USER_ROUTINES_GUIDE.md) — Scheduled and event-driven recurring agent runs
+- [Always-On Agent Harness & Core Primitives Plan](ALWAYS_ON_AGENT_HARNESS_AND_CORE_PRIMITIVES_PLAN.md) — Long-running harness primitives and safety architecture
 - [Workflows and Task Graphs Guide](WORKFLOW_AND_TASK_GRAPH_GUIDE.md) — Flow agents and durable Task Graphs
 - [Agent Authoring via MCP Guide](AGENT_AUTHORING_VIA_MCP_GUIDE.md) — Authoring and testing agents from external MCP clients
 - [Agent Memory Guide](AGENT_MEMORY_GUIDE.md) — Agent notes, examples, and Memory Manager
 - [Real-Time Co-Agents Guide](REALTIME_CO_AGENTS_GUIDE.md) & [External Agent Harness Guide](AGENT_HARNESS_GUIDE.md) — Voice co-agents and CLI harness agents
 - [`@memberjunction/ai-agents` README](../packages/AI/Agents/README.md) — Core package architecture and runtime reference
+- [`@memberjunction/ai-mcp-server` README](../packages/AI/MCPServer/README.md) — Exposing agents and actions over MCP
+- [`@memberjunction/ai-a2a-server` README](../packages/AI/A2AServer/README.md) — Agent-to-Agent (A2A) server integration

@@ -14,7 +14,7 @@ from __future__ import annotations
 
 import math
 from dataclasses import dataclass
-from typing import List, Literal, Optional, Union
+from typing import List, Literal, Optional, Sequence, Union
 
 import numpy as np
 import numpy.typing as npt
@@ -24,9 +24,82 @@ from sklearn.isotonic import IsotonicRegression
 from sklearn.linear_model import LogisticRegression
 
 from .array_types import FArr
+from .trainer_schemas import validate_quantiles
 
 # A family whose holdout calibration slope lies outside this range is hidden.
 SLOPE_RANGE = (0.8, 1.2)
+COVERAGE_RANGE = (0.80, 0.95)
+QUANTILE_TOLERANCE = 1e-9  # Absolute grid tolerance shared with TaskTypeRules.
+
+
+def coverage_hides_family(coverage: float, n: int) -> bool:
+    """Hold when the 95% Wilson interval misses the accepted range or the evidence is invalid.
+
+    Keep the arithmetic identical to TrainerContract.CoverageHidesFamily in Core.
+    """
+    if not 0 <= coverage <= 1 or not math.isfinite(n) or n <= 0 or int(n) != n:
+        return True
+    z = 1.959963984540054
+    z2 = z * z
+    denominator = 1 + z2 / n
+    center = (coverage + z2 / (2 * n)) / denominator
+    half = z * math.sqrt((coverage * (1 - coverage) + z2 / (4 * n)) / n) / denominator
+    return bool(center + half < COVERAGE_RANGE[0] or center - half > COVERAGE_RANGE[1])
+
+
+def conformal_index(n: int, nominal_coverage: float) -> int:
+    """Zero-based conformal rank. With n errors the maximum can only support coverage n/(n+1)."""
+    if n < 1 or not 0 < nominal_coverage < 1:
+        raise ValueError("conformal calibration needs errors and coverage in (0, 1)")
+    return min(n, math.ceil((n + 1) * nominal_coverage)) - 1
+
+
+def conformal_quantile(errors: FArr, nominal_coverage: float) -> float:
+    """Finite-sample conformal order statistic, capped at the largest available error."""
+    if not np.all(np.isfinite(errors)):
+        raise ValueError("conformal calibration needs finite errors")
+    return float(np.sort(errors)[conformal_index(len(errors), nominal_coverage)])
+
+
+def cqr_indices(quantiles: Sequence[float], nominal_coverage: float) -> tuple[int, int]:
+    """CQR must adjust two explicitly fitted columns for the requested central band."""
+    lower, upper = (1 - nominal_coverage) / 2, (1 + nominal_coverage) / 2
+    lo = next((i for i, q in enumerate(quantiles) if abs(q - lower) <= QUANTILE_TOLERANCE), None)
+    if lo is not None:
+        for hi in range(lo + 1, len(quantiles)):
+            if abs(quantiles[hi] - upper) <= QUANTILE_TOLERANCE:
+                return lo, hi
+    raise ValueError(f"CQR at coverage {nominal_coverage:g} requires quantiles {lower:g} and {upper:g} in the task grid")
+
+
+class ConformalQuantileCalibrator(BaseEstimator):  # type: ignore[misc]
+    """Calibrate a central pair on out-of-fold predictions. Negative offsets shrink wide bands."""
+
+    def __init__(self, quantiles: Sequence[float], nominal_coverage: float = 0.80, nonneg: bool = False) -> None:
+        self.quantiles = quantiles
+        self.nominal_coverage = nominal_coverage
+        self.nonneg = nonneg
+
+    def fit(self, Q_oof: FArr, y_oof: FArr) -> "ConformalQuantileCalibrator":
+        grid = validate_quantiles(list(self.quantiles))
+        q = np.asarray(Q_oof, dtype=np.float64)
+        y = np.asarray(y_oof, dtype=np.float64)
+        if y.ndim != 1 or q.shape != (len(y), len(grid)) or not np.all(np.isfinite(q)):
+            raise ValueError("CQR needs a finite prediction matrix with one row per target and column per quantile")
+        lo, hi = cqr_indices(grid, self.nominal_coverage)
+        self.offset_ = conformal_quantile(np.maximum(q[:, lo] - y, y - q[:, hi]), self.nominal_coverage)
+        self.lo_idx_, self.hi_idx_, self.nonneg_ = lo, hi, self.nonneg
+        return self
+
+    def apply(self, Q: FArr) -> FArr:
+        q = np.array(Q, dtype=np.float64, copy=True)
+        if q.ndim != 2 or q.shape[1] != len(self.quantiles):
+            raise ValueError("CQR prediction matrix must match the calibrated quantile grid")
+        # Move any more extreme tails with the calibrated endpoints to preserve their ordering.
+        q[:, :self.lo_idx_ + 1] -= self.offset_
+        q[:, self.hi_idx_:] += self.offset_
+        q.sort(axis=1)
+        return np.maximum(q, 0.0) if self.nonneg_ else q
 
 
 def logit(p: FArr, eps: float = 1e-6) -> FArr:

@@ -18,7 +18,7 @@ import { mj_core_schema } from '../../config.js';
 
 
 
-import { MJAIActionEntity, MJAIAgentActionEntity, MJAIAgentArtifactTypeEntity, MJAIAgentCategoryEntity, MJAIAgentChannelEntity, MJAIAgentClientToolEntity, MJAIAgentCoAgentEntity, MJAIAgentConfigurationEntity, MJAIAgentContextItemEntity, MJAIAgentCredentialEntity, MJAIAgentDataSourceEntity, MJAIAgentExampleEntity, MJAIAgentHarnessEntity, MJAIAgentLearningCycleProposalSourceEntity, MJAIAgentLearningCycleProposalEntity, MJAIAgentLearningCycleEntity, MJAIAgentModalityEntity, MJAIAgentModelEntity, MJAIAgentNoteSourceEntity, MJAIAgentNoteTypeEntity, MJAIAgentNoteEntity, MJAIAgentPermissionEntity, MJAIAgentPersonaEntity, MJAIAgentPromptEntity, MJAIAgentProposalBlindReviewEntity, MJAIAgentRelationshipEntity, MJAIAgentRequestTypeEntity, MJAIAgentRequestEntity, MJAIAgentRhythmTemplateEntity, MJAIAgentRubricEntity, MJAIAgentRunMediaEntity, MJAIAgentRunStepEntity, MJAIAgentRunEntity, MJAIAgentSearchScopeEntity, MJAIAgentSessionBridgeParticipantEntity, MJAIAgentSessionBridgeEntity, MJAIAgentSessionChannelEntity, MJAIAgentSessionRecordingShardEntity, MJAIAgentSessionEntity, MJAIAgentSkillEntity, MJAIAgentStepPathEntity, MJAIAgentStepTypeEntity, MJAIAgentStepEntity, MJAIAgentSuggestionEntity, MJAIAgentTypeEntity, MJAIAgentUserPolicyEntity, MJAIAgentUserPolicyCommunicationChannelEntity, MJAIAgentEntity, MJAIArchitectureEntity, MJAIBridgeAgentIdentityEntity, MJAIBridgeProviderChannelEntity, MJAIBridgeProviderEntity, MJAIClientToolDefinitionEntity, MJAIConfigurationParamEntity, MJAIConfigurationEntity, MJAICredentialBindingEntity, MJAIModalityEntity, MJAIModelActionEntity, MJAIModelArchitectureEntity, MJAIModelCostEntity, MJAIModelModalityEntity, MJAIModelPersonaEntity, MJAIModelPriceTypeEntity, MJAIModelPriceUnitTypeEntity, MJAIModelTypeEntity, MJAIModelVendorEntity, MJAIModelEntity, MJAIPersonaVendorEntity, MJAIPersonaEntity, MJAIPromptCategoryEntity, MJAIPromptModelEntity, MJAIPromptRunMediaEntity, MJAIPromptRunEntity, MJAIPromptTypeEntity, MJAIPromptEntity, MJAIRemoteBrowserProviderEntity, MJAIResultCacheEntity, MJAISkillActionEntity, MJAISkillPermissionEntity, MJAISkillSearchScopeEntity, MJAISkillSubAgentEntity, MJAISkillEntity, MJAIUsageTypeEntity, MJAIVendorTypeDefinitionEntity, MJAIVendorTypeEntity, MJAIVendorEntity, MJAPIApplicationScopeEntity, MJAPIApplicationEntity, MJAPIKeyApplicationEntity, MJAPIKeyScopeEntity, MJAPIKeyUsageLogEntity, MJAPIKeyEntity, MJAPIScopeEntity, MJAccessControlRuleEntity, MJActionAuthorizationEntity, MJActionCategoryEntity, MJActionContextTypeEntity, MJActionContextEntity, MJActionExecutionLogEntity, MJActionFilterEntity, MJActionLibraryEntity, MJActionParamEntity, MJActionResultCodeEntity, MJActionEntity, MJAgentChannelParticipantEntity, MJAgentChannelEntity, MJAgentDecisionLogEntity, MJApplicationEntityEntity, MJApplicationRoleEntity, MJApplicationSettingEntity, MJApplicationEntity, MJArchiveConfigurationEntityEntity, MJArchiveConfigurationEntity, MJArchiveRunDetailEntity, MJArchiveRunEntity, MJArtifactGuestShareLinkEntity, MJArtifactPermissionEntity, MJArtifactTypeEntity, MJArtifactUseEntity, MJArtifactVersionAttributeEntity, MJArtifactVersionEntity, MJArtifactWorkingStateEntity, MJArtifactEntity, MJAuditLogTypeEntity, MJAuditLogEntity, MJAuthenticationProviderEntity, MJAuthorizationRoleEntity, MJAuthorizationEntity, MJBrandKitAssetEntity, MJBrandKitVersionEntity, MJBrandKitEntity, MJBrandEntity, MJCalendarEventLinkEntity, MJCalendarSyncStateEntity, MJClusterAnalysisEntity, MJClusterAnalysisClusterEntity, MJCollectionArtifactEntity, MJCollectionPermissionEntity, MJCollectionEntity, MJCommentTypeEntity, MJCommentEntity, MJCommunicationActivityEntity, MJCommunicationBaseMessageTypeEntity, MJCommunicationComplianceRegimeJurisdictionEntity, MJCommunicationComplianceRegimeRuleEntity, MJCommunicationComplianceRegimeEntity, MJCommunicationComplianceRuleTypeEntity, MJCommunicationConsentAuditLogEntity, MJCommunicationEndpointPrincipalEntity, MJCommunicationEndpointEntity, MJCommunicationLogEntity, MJCommunicationPreferenceEntity, MJCommunicationPrincipalPreferenceEntity, MJCommunicationPrincipalEntity, MJCommunicationProviderEventEntity, MJCommunicationProviderMessageTypeEntity, MJCommunicationProviderEntity, MJCommunicationRunChunkEntity, MJCommunicationRunEntity, MJCommunicationSenderPermissionEntity, MJCommunicationSenderTypeEntity, MJCommunicationSenderEntity, MJCommunicationSendingDomainEntity, MJCommunicationSubscriptionEntity, MJCommunicationSuppressionListEntity, MJCommunicationSuppressionPolicyEntity, MJCommunicationSuppressionEntity, MJCompanyEntity, MJCompanyIntegrationEntityMapEntity, MJCompanyIntegrationFieldMapEntity, MJCompanyIntegrationObjectFieldEntity, MJCompanyIntegrationObjectEntity, MJCompanyIntegrationRecordMapEntity, MJCompanyIntegrationRunAPILogEntity, MJCompanyIntegrationRunDetailEntity, MJCompanyIntegrationRunEntity, MJCompanyIntegrationSyncWatermarkEntity, MJCompanyIntegrationEntity, MJComponentDependencyEntity, MJComponentLibraryEntity, MJComponentLibraryLinkEntity, MJComponentRegistryEntity, MJComponentEntity, MJContentFileTypeEntity, MJContentItemAttributeEntity, MJContentItemChunkEntity, MJContentItemDuplicateEntity, MJContentItemTagEntity, MJContentItemEntity, MJContentProcessRunDetailEntity, MJContentProcessRunPromptRunEntity, MJContentProcessRunEntity, MJContentSourceParamEntity, MJContentSourceTypeParamEntity, MJContentSourceTypeEntity, MJContentSourceEntity, MJContentTypeAttributeEntity, MJContentTypeEntity, MJConversationArtifactPermissionEntity, MJConversationArtifactVersionEntity, MJConversationArtifactEntity, MJConversationBranchEntity, MJConversationCompactionRunEntity, MJConversationDetailArtifactEntity, MJConversationDetailAttachmentEntity, MJConversationDetailRatingEntity, MJConversationDetailSourceTypeEntity, MJConversationDetailEntity, MJConversationSkillEntity, MJConversationTypeEntity, MJConversationWidgetInstanceEntity, MJConversationEntity, MJCountryEntity, MJCredentialCategoryEntity, MJCredentialTypeEntity, MJCredentialEntity, MJDashboardCategoryEntity, MJDashboardCategoryLinkEntity, MJDashboardCategoryPermissionEntity, MJDashboardPartTypeEntity, MJDashboardPermissionEntity, MJDashboardUserPreferenceEntity, MJDashboardUserStateEntity, MJDashboardEntity, MJDataContextItemEntity, MJDataContextEntity, MJDatasetItemEntity, MJDatasetEntity, MJDiagnosticBundleEntity, MJDiagnosticSenderRegistrationEntity, MJDiagnosticSessionChunkEntity, MJDiagnosticSessionEntity, MJDocumentSequenceCounterEntity, MJDuplicateRunDetailMatchEntity, MJDuplicateRunDetailEntity, MJDuplicateRunEntity, MJEmployeeCompanyIntegrationEntity, MJEmployeeRoleEntity, MJEmployeeSkillEntity, MJEmployeeEntity, MJEncryptionAlgorithmEntity, MJEncryptionKeySourceEntity, MJEncryptionKeyEntity, MJEngagementEventEntity, MJEntityEntity, MJEntityAIActionEntity, MJEntityAccessPolicyEntity, MJEntityActionFilterEntity, MJEntityActionInvocationTypeEntity, MJEntityActionInvocationEntity, MJEntityActionParamEntity, MJEntityActionEntity, MJEntityAlternateBaseViewEntity, MJEntityCommunicationFieldEntity, MJEntityCommunicationMessageTypeEntity, MJEntityDocumentRunEntity, MJEntityDocumentSettingEntity, MJEntityDocumentTypeEntity, MJEntityDocumentEntity, MJEntityFieldPermissionEntity, MJEntityFieldValueEntity, MJEntityFieldEntity, MJEntityFormContributionEntity, MJEntityFormOverrideEntity, MJEntityIndexFieldEntity, MJEntityIndexEntity, MJEntityOrganicKeyRelatedEntityEntity, MJEntityOrganicKeyEntity, MJEntityPermissionEntity, MJEntityRecordDocumentEntity, MJEntityRelationshipDisplayComponentEntity, MJEntityRelationshipEntity, MJEntitySettingEntity, MJEntityUniqueKeyEntity, MJEnvironmentEntity, MJErrorLogEntity, MJExperimentSessionIterationEntity, MJExperimentSessionEntity, MJExperimentEntity, MJExplorerNavigationItemEntity, MJExternalDataSourceTypeEntity, MJExternalDataSourceEntity, MJFeaturePipelineRederivationLeaseEntity, MJFeaturePipelineTypeEntity, MJFeaturePipelineVersionEntity, MJFeatureValueCacheEntity, MJFeatureValueEntity, MJFieldSuggestionEntity, MJFileCategoryEntity, MJFileEntityRecordLinkEntity, MJFileStorageAccountPermissionEntity, MJFileStorageAccountEntity, MJFileStorageProviderEntity, MJFileEntity, MJFormChromeRuleEntity, MJGeneratedCodeCategoryEntity, MJGeneratedCodeEntity, MJGraphAuthorityTierEntity, MJGraphConceptTypeEntity, MJGraphConceptEntity, MJGraphContradictionSweepVerdictEntity, MJGraphDecisionClassEntity, MJGraphEdgeProviderEntity, MJGraphEdgeTypeEndpointEntity, MJGraphEdgeTypeEntity, MJGraphEdgeEntity, MJGraphExtractionEvaluationItemEntity, MJGraphExtractionEvaluationRunEntity, MJGraphLinkEntity, MJGraphMetricTriggerEventEntity, MJGraphMetricTriggerEntity, MJGraphPermissionEntity, MJGraphScorecardMeasureEntity, MJGraphScorecardRunEntity, MJGraphTypeEntity, MJGraphEntity, MJIdentityClaimTypeEntity, MJIdentityClaimEntity, MJInstanceConfigurationEntity, MJIntegrationObjectFieldEntity, MJIntegrationObjectEntity, MJIntegrationSourceTypeEntity, MJIntegrationURLFormatEntity, MJIntegrationEntity, MJInteractionEventEntity, MJInteractionLinkEntity, MJInteractionOfferEntity, MJInteractionEntity, MJJurisdictionMemberEntity, MJJurisdictionEntity, MJKnowledgeHubSavedSearchEntity, MJvwLatestFeatureValuesEntity, MJLibraryEntity, MJLibraryItemEntity, MJListCategoryEntity, MJListDetailEntity, MJListInvitationEntity, MJListShareEntity, MJListEntity, MJLiveKitRoomRegistryEntity, MJMCPServerConnectionPermissionEntity, MJMCPServerConnectionToolEntity, MJMCPServerConnectionEntity, MJMCPServerToolEntity, MJMCPServerEntity, MJMCPToolExecutionLogEntity, MJMCPToolFavoriteEntity, MJMLAlgorithmUseCaseRankingEntity, MJMLAlgorithmUseCaseEntity, MJMLAlgorithmEntity, MJMLBuildApprovalClaimEntity, MJMLEvaluationProtocolEntity, MJMLModelPublishRecordEntity, MJMLModelScoringBindingEntity, MJMLModelEntity, MJMLMonitoringResultEntity, MJMLOutputBindingEntity, MJMLPredictionUnitEntity, MJMLScoringRunEntity, MJMLSearchStrategyComparisonEntity, MJMLTrainingPipelineEntity, MJMLTrainingRunEntity, MJMLTrainingSnapshotEntity, MJMagicLinkInviteAllowedDomainEntity, MJMagicLinkInviteAllowedPathEntity, MJMagicLinkInviteApplicationEntity, MJMagicLinkInviteRoleEntity, MJMagicLinkInviteEntity, MJMagicLinkRedemptionEntity, MJMaterializedResultQueryEntity, MJMaterializedResultEntity, MJMeetingChatMessageEntity, MJMeetingParticipantEntity, MJMeetingProviderAccountEntity, MJMeetingProviderEntity, MJMeetingRecordingSegmentEntity, MJMeetingWaitingRoomEntryEntity, MJMeetingEntity, MJMessagingAppAgentEntity, MJMessagingAppUserConversationEntity, MJMessagingAppEntity, MJMetadataOverrideEntity, MJNotetakerNoteEntity, MJNotetakerRecordingShardEntity, MJNotetakerSessionParticipantEntity, MJNotetakerSessionEntity, MJNotetakerTemplateEntity, MJNotetakerTypeEntity, MJNumberPoolEntity, MJOAuthAuthServerMetadataCacheEntity, MJOAuthAuthorizationStateEntity, MJOAuthClientRegistrationEntity, MJOAuthTokenEntity, MJOpenAppDependencyEntity, MJOpenAppInstallHistoryEntity, MJOpenAppEntity, MJOutputDeliveryTypeEntity, MJOutputFormatTypeEntity, MJPageDomainEntity, MJPageVersionEntity, MJPageWidgetTypeEntity, MJPageEntity, MJPermissionDomainEntity, MJPhoneNumberEntity, MJPrincipalGroupMemberEntity, MJProcessRunDetailEntity, MJProcessRunEntity, MJProjectEntity, MJPublicEndpointEntity, MJPublicLinkEntity, MJQueryEntity, MJQueryCategoryEntity, MJQueryDependencyEntity, MJQueryEntityEntity, MJQueryFieldEntity, MJQueryParameterEntity, MJQueryPermissionEntity, MJQuerySQLEntity, MJQueueTaskEntity, MJQueueTypeEntity, MJQueueEntity, MJRSUPendingWorkEntity, MJRecommendationItemEntity, MJRecommendationProviderEntity, MJRecommendationRunEntity, MJRecommendationEntity, MJRecordAccessGrantEntity, MJRecordArtifactEntity, MJRecordChangeReplayRunEntity, MJRecordChangeEntity, MJRecordCloneLogItemEntity, MJRecordCloneLogEntity, MJRecordGeoCodeEntity, MJRecordHierarchyClosureEntity, MJRecordLinkEntity, MJRecordMergeDeletionLogEntity, MJRecordMergeLogEntity, MJRecordProcessCategoryEntity, MJRecordProcessWatermarkEntity, MJRecordProcessEntity, MJRemoteOperationCategoryEntity, MJRemoteOperationEntity, MJResourceLinkEntity, MJResourcePermissionEntity, MJResourceTypeEntity, MJRoleEntity, MJRowLevelSecurityFilterEntity, MJRubricBandEntity, MJRubricCategoryEntity, MJRubricCriterionEntity, MJRubricCriterionLevelEntity, MJRubricEvaluationScoreEntity, MJRubricEvaluationEntity, MJRubricScaleLevelEntity, MJRubricScaleEntity, MJRubricVersionEntity, MJRubricEntity, MJSQLDialectEntity, MJScheduledJobRunEntity, MJScheduledJobTypeEntity, MJScheduledJobEntity, MJSchemaInfoEntity, MJScopedNotificationConfigEntity, MJScopedNotificationTargetEntity, MJScopedPromptConfigEntity, MJScopedPromptPartEntity, MJSearchExecutionLogEntity, MJSearchProviderEntity, MJSearchScopeEntityEntity, MJSearchScopeExternalIndexEntity, MJSearchScopeGraphEntity, MJSearchScopePermissionEntity, MJSearchScopeProviderEntity, MJSearchScopeStorageAccountEntity, MJSearchScopeTestQueryEntity, MJSearchScopeEntity, MJSignatureAccountEntity, MJSignatureProviderEntity, MJSignatureRequestDocumentEntity, MJSignatureRequestLogEntity, MJSignatureRequestRecipientEntity, MJSignatureRequestEntity, MJSkillEntity, MJSplitTestAssignmentEntity, MJSplitTestGoalEntity, MJSplitTestGroupEntity, MJSplitTestSnapshotEntity, MJSplitTestVariantEntity, MJSplitTestEntity, MJStateProvinceEntity, MJTagAuditLogEntity, MJTagCoOccurrenceEntity, MJTagScopeEntity, MJTagSuggestionEntity, MJTagSynonymEntity, MJTaggedItemEntity, MJTagEntity, MJTaskDependencyEntity, MJTaskTypeEntity, MJTaskEntity, MJTelemetryAuditLogEntity, MJTelemetryConfigEntity, MJTelemetryOutboundQueueEntity, MJTelemetryWatermarkEntity, MJTemplateCategoryEntity, MJTemplateContentTypeEntity, MJTemplateContentEntity, MJTemplateParamEntity, MJTemplateEntity, MJTestRubricEntity, MJTestRunFeedbackEntity, MJTestRunOutputTypeEntity, MJTestRunOutputEntity, MJTestRunEntity, MJTestSuiteRunEntity, MJTestSuiteTestEntity, MJTestSuiteEntity, MJTestTypeEntity, MJTestEntity, MJThemeEntity, MJTranscriptSegmentEntity, MJTranscriptionRunEntity, MJTranscriptEntity, MJUserApplicationEntityEntity, MJUserApplicationEntity, MJUserConnectedAccountBindingEntity, MJUserConnectedAccountTokenEntity, MJUserConnectedAccountTypeEntity, MJUserConnectedAccountEntity, MJUserExternalIdentityEntity, MJUserFavoriteEntity, MJUserNotificationPreferenceEntity, MJUserNotificationTypeEntity, MJUserNotificationEntity, MJUserRecordLogEntity, MJUserRoleEntity, MJUserRoutineRecipientEntity, MJUserRoutineRunEntity, MJUserRoutineEntity, MJUserSettingEntity, MJUserViewCategoryEntity, MJUserViewRunDetailEntity, MJUserViewRunEntity, MJUserViewEntity, MJUserWorkSurfacePreferenceEntity, MJUserEntity, MJVectorDatabaseEntity, MJVectorIndexEntity, MJVersionInstallationEntity, MJVersionLabelItemEntity, MJVersionLabelRestoreEntity, MJVersionLabelEntity, MJVideoArchetypeEntity, MJViewTypeEntity, MJVisitorEntity, MJWebSearchProviderEntity, MJWorkActivityEntity, MJWorkQueueDeduplicationEntity, MJWorkQueueDeliveryEntity, MJWorkQueueMessageEntity, MJWorkQueueSubscriptionEntity, MJWorkQueueTopicEntity, MJWorkQueueTransportEntity, MJWorkSurfaceTypeEntity, MJWorkflowEnrollmentEntity, MJWorkspaceItemEntity, MJWorkspaceEntity } from '@memberjunction/core-entities';
+import { MJAIActionEntity, MJAIAgentActionEntity, MJAIAgentArtifactTypeEntity, MJAIAgentCategoryEntity, MJAIAgentChannelEntity, MJAIAgentClientToolEntity, MJAIAgentCoAgentEntity, MJAIAgentConfigurationEntity, MJAIAgentContextItemEntity, MJAIAgentCredentialEntity, MJAIAgentDataSourceEntity, MJAIAgentExampleEntity, MJAIAgentHarnessEntity, MJAIAgentLearningCycleProposalSourceEntity, MJAIAgentLearningCycleProposalEntity, MJAIAgentLearningCycleEntity, MJAIAgentModalityEntity, MJAIAgentModelEntity, MJAIAgentNoteSourceEntity, MJAIAgentNoteTypeEntity, MJAIAgentNoteEntity, MJAIAgentPermissionEntity, MJAIAgentPersonaEntity, MJAIAgentPromptEntity, MJAIAgentProposalBlindReviewEntity, MJAIAgentRelationshipEntity, MJAIAgentRequestTypeEntity, MJAIAgentRequestEntity, MJAIAgentRhythmTemplateEntity, MJAIAgentRubricEntity, MJAIAgentRunMediaEntity, MJAIAgentRunStepEntity, MJAIAgentRunEntity, MJAIAgentSearchScopeEntity, MJAIAgentSessionBridgeParticipantEntity, MJAIAgentSessionBridgeEntity, MJAIAgentSessionChannelEntity, MJAIAgentSessionRecordingShardEntity, MJAIAgentSessionEntity, MJAIAgentSkillEntity, MJAIAgentStepPathEntity, MJAIAgentStepTypeEntity, MJAIAgentStepEntity, MJAIAgentSuggestionEntity, MJAIAgentTypeEntity, MJAIAgentUserPolicyEntity, MJAIAgentUserPolicyCommunicationChannelEntity, MJAIAgentEntity, MJAIArchitectureEntity, MJAIBridgeAgentIdentityEntity, MJAIBridgeProviderChannelEntity, MJAIBridgeProviderEntity, MJAIClientToolDefinitionEntity, MJAIConfigurationParamEntity, MJAIConfigurationEntity, MJAICredentialBindingEntity, MJAIModalityEntity, MJAIModelActionEntity, MJAIModelArchitectureEntity, MJAIModelCostEntity, MJAIModelModalityEntity, MJAIModelPersonaEntity, MJAIModelPriceTypeEntity, MJAIModelPriceUnitTypeEntity, MJAIModelTypeEntity, MJAIModelVendorEntity, MJAIModelEntity, MJAIPersonaVendorEntity, MJAIPersonaEntity, MJAIPromptCategoryEntity, MJAIPromptModelEntity, MJAIPromptRunMediaEntity, MJAIPromptRunEntity, MJAIPromptTypeEntity, MJAIPromptEntity, MJAIRemoteBrowserProviderEntity, MJAIResultCacheEntity, MJAISkillActionEntity, MJAISkillPermissionEntity, MJAISkillSearchScopeEntity, MJAISkillSubAgentEntity, MJAISkillEntity, MJAIUsageTypeEntity, MJAIVendorTypeDefinitionEntity, MJAIVendorTypeEntity, MJAIVendorEntity, MJAPIApplicationScopeEntity, MJAPIApplicationEntity, MJAPIKeyApplicationEntity, MJAPIKeyScopeEntity, MJAPIKeyUsageLogEntity, MJAPIKeyEntity, MJAPIScopeEntity, MJAccessControlRuleEntity, MJActionAuthorizationEntity, MJActionCategoryEntity, MJActionContextTypeEntity, MJActionContextEntity, MJActionExecutionLogEntity, MJActionFilterEntity, MJActionLibraryEntity, MJActionParamEntity, MJActionResultCodeEntity, MJActionEntity, MJAgentChannelParticipantEntity, MJAgentChannelEntity, MJAgentDecisionLogEntity, MJApplicationEntityEntity, MJApplicationRoleEntity, MJApplicationSettingEntity, MJApplicationEntity, MJArchiveConfigurationEntityEntity, MJArchiveConfigurationEntity, MJArchiveRunDetailEntity, MJArchiveRunEntity, MJArtifactGuestShareLinkEntity, MJArtifactPermissionEntity, MJArtifactRenditionEntity, MJArtifactTypeEntity, MJArtifactUseEntity, MJArtifactVersionAttributeEntity, MJArtifactVersionEntity, MJArtifactWorkingStateEntity, MJArtifactEntity, MJAuditLogTypeEntity, MJAuditLogEntity, MJAuthenticationProviderEntity, MJAuthorizationRoleEntity, MJAuthorizationEntity, MJBrandKitAssetEntity, MJBrandKitVersionEntity, MJBrandKitEntity, MJBrandEntity, MJCalendarEventLinkEntity, MJCalendarSyncStateEntity, MJClusterAnalysisEntity, MJClusterAnalysisClusterEntity, MJCollectionArtifactEntity, MJCollectionPermissionEntity, MJCollectionEntity, MJCommentTypeEntity, MJCommentEntity, MJCommunicationActivityEntity, MJCommunicationBaseMessageTypeEntity, MJCommunicationComplianceRegimeJurisdictionEntity, MJCommunicationComplianceRegimeRuleEntity, MJCommunicationComplianceRegimeEntity, MJCommunicationComplianceRuleTypeEntity, MJCommunicationConsentAuditLogEntity, MJCommunicationEndpointPrincipalEntity, MJCommunicationEndpointEntity, MJCommunicationLogEntity, MJCommunicationPreferenceEntity, MJCommunicationPrincipalPreferenceEntity, MJCommunicationPrincipalEntity, MJCommunicationProviderEventEntity, MJCommunicationProviderMessageTypeEntity, MJCommunicationProviderEntity, MJCommunicationRunChunkEntity, MJCommunicationRunEntity, MJCommunicationSenderPermissionEntity, MJCommunicationSenderTypeEntity, MJCommunicationSenderEntity, MJCommunicationSendingDomainEntity, MJCommunicationSubscriptionEntity, MJCommunicationSuppressionListEntity, MJCommunicationSuppressionPolicyEntity, MJCommunicationSuppressionEntity, MJCompanyEntity, MJCompanyIntegrationEntityMapEntity, MJCompanyIntegrationFieldMapEntity, MJCompanyIntegrationObjectFieldEntity, MJCompanyIntegrationObjectEntity, MJCompanyIntegrationRecordMapEntity, MJCompanyIntegrationRunAPILogEntity, MJCompanyIntegrationRunDetailEntity, MJCompanyIntegrationRunEntity, MJCompanyIntegrationSyncWatermarkEntity, MJCompanyIntegrationEntity, MJComponentDependencyEntity, MJComponentLibraryEntity, MJComponentLibraryLinkEntity, MJComponentRegistryEntity, MJComponentEntity, MJContentFileTypeEntity, MJContentItemAttributeEntity, MJContentItemChunkEntity, MJContentItemDuplicateEntity, MJContentItemTagEntity, MJContentItemEntity, MJContentProcessRunDetailEntity, MJContentProcessRunPromptRunEntity, MJContentProcessRunEntity, MJContentSourceParamEntity, MJContentSourceTypeParamEntity, MJContentSourceTypeEntity, MJContentSourceEntity, MJContentTypeAttributeEntity, MJContentTypeEntity, MJConversationArtifactPermissionEntity, MJConversationArtifactVersionEntity, MJConversationArtifactEntity, MJConversationBranchEntity, MJConversationCompactionRunEntity, MJConversationDetailArtifactEntity, MJConversationDetailAttachmentEntity, MJConversationDetailRatingEntity, MJConversationDetailSourceTypeEntity, MJConversationDetailEntity, MJConversationSkillEntity, MJConversationTypeEntity, MJConversationWidgetInstanceEntity, MJConversationEntity, MJCountryEntity, MJCredentialCategoryEntity, MJCredentialTypeEntity, MJCredentialEntity, MJDashboardCategoryEntity, MJDashboardCategoryLinkEntity, MJDashboardCategoryPermissionEntity, MJDashboardPartTypeEntity, MJDashboardPermissionEntity, MJDashboardUserPreferenceEntity, MJDashboardUserStateEntity, MJDashboardEntity, MJDataContextItemEntity, MJDataContextEntity, MJDatasetItemEntity, MJDatasetEntity, MJDiagnosticBundleEntity, MJDiagnosticSenderRegistrationEntity, MJDiagnosticSessionChunkEntity, MJDiagnosticSessionEntity, MJDocumentSequenceCounterEntity, MJDuplicateRunDetailMatchEntity, MJDuplicateRunDetailEntity, MJDuplicateRunEntity, MJEmployeeCompanyIntegrationEntity, MJEmployeeRoleEntity, MJEmployeeSkillEntity, MJEmployeeEntity, MJEncryptionAlgorithmEntity, MJEncryptionKeySourceEntity, MJEncryptionKeyEntity, MJEngagementEventEntity, MJEntityEntity, MJEntityAIActionEntity, MJEntityAccessPolicyEntity, MJEntityActionFilterEntity, MJEntityActionInvocationTypeEntity, MJEntityActionInvocationEntity, MJEntityActionParamEntity, MJEntityActionEntity, MJEntityAlternateBaseViewEntity, MJEntityCommunicationFieldEntity, MJEntityCommunicationMessageTypeEntity, MJEntityDocumentRunEntity, MJEntityDocumentSettingEntity, MJEntityDocumentTypeEntity, MJEntityDocumentEntity, MJEntityFieldPermissionEntity, MJEntityFieldValueEntity, MJEntityFieldEntity, MJEntityFormContributionEntity, MJEntityFormOverrideEntity, MJEntityIndexFieldEntity, MJEntityIndexEntity, MJEntityOrganicKeyRelatedEntityEntity, MJEntityOrganicKeyEntity, MJEntityPermissionEntity, MJEntityRecordDocumentEntity, MJEntityRelationshipDisplayComponentEntity, MJEntityRelationshipEntity, MJEntitySettingEntity, MJEntityUniqueKeyEntity, MJEnvironmentEntity, MJErrorLogEntity, MJExperimentSessionIterationEntity, MJExperimentSessionEntity, MJExperimentEntity, MJExplorerNavigationItemEntity, MJExternalDataSourceTypeEntity, MJExternalDataSourceEntity, MJFeaturePipelineRederivationLeaseEntity, MJFeaturePipelineTypeEntity, MJFeaturePipelineVersionEntity, MJFeatureValueCacheEntity, MJFeatureValueEntity, MJFieldSuggestionEntity, MJFileCategoryEntity, MJFileEntityRecordLinkEntity, MJFileStorageAccountPermissionEntity, MJFileStorageAccountEntity, MJFileStorageProviderEntity, MJFileEntity, MJFormChromeRuleEntity, MJGeneratedCodeCategoryEntity, MJGeneratedCodeEntity, MJGraphAuthorityTierEntity, MJGraphConceptTypeEntity, MJGraphConceptEntity, MJGraphContradictionSweepVerdictEntity, MJGraphDecisionClassEntity, MJGraphEdgeProviderEntity, MJGraphEdgeTypeEndpointEntity, MJGraphEdgeTypeEntity, MJGraphEdgeEntity, MJGraphExtractionEvaluationItemEntity, MJGraphExtractionEvaluationRunEntity, MJGraphLinkEntity, MJGraphMetricTriggerEventEntity, MJGraphMetricTriggerEntity, MJGraphPermissionEntity, MJGraphScorecardMeasureEntity, MJGraphScorecardRunEntity, MJGraphTypeEntity, MJGraphEntity, MJIdentityClaimTypeEntity, MJIdentityClaimEntity, MJInboxAccountEntity, MJInboxAgentExtensionEntity, MJInboxCategoryEntity, MJInboxChannelTypeEntity, MJInboxEntityLinkEntity, MJInboxEntityResolverEntity, MJInboxGovernancePolicyEntity, MJInboxMessageEntity, MJInboxPromotionSinkEntity, MJInboxRuleEntity, MJInboxThreadEntity, MJInstanceConfigurationEntity, MJIntegrationObjectFieldEntity, MJIntegrationObjectEntity, MJIntegrationSourceTypeEntity, MJIntegrationURLFormatEntity, MJIntegrationEntity, MJInteractionEventEntity, MJInteractionLinkEntity, MJInteractionOfferEntity, MJInteractionEntity, MJJurisdictionMemberEntity, MJJurisdictionEntity, MJKnowledgeHubSavedSearchEntity, MJvwLatestFeatureValuesEntity, MJLibraryEntity, MJLibraryItemEntity, MJListCategoryEntity, MJListDetailEntity, MJListInvitationEntity, MJListShareEntity, MJListEntity, MJLiveKitRoomRegistryEntity, MJMCPServerConnectionPermissionEntity, MJMCPServerConnectionToolEntity, MJMCPServerConnectionEntity, MJMCPServerToolEntity, MJMCPServerEntity, MJMCPToolExecutionLogEntity, MJMCPToolFavoriteEntity, MJMLAlgorithmUseCaseRankingEntity, MJMLAlgorithmUseCaseEntity, MJMLAlgorithmEntity, MJMLBuildApprovalClaimEntity, MJMLEvaluationProtocolEntity, MJMLModelPublishRecordEntity, MJMLModelScoringBindingEntity, MJMLModelEntity, MJMLMonitoringResultEntity, MJMLOutputBindingEntity, MJMLPredictionUnitEntity, MJMLScoringRunEntity, MJMLSearchStrategyComparisonEntity, MJMLTrainingPipelineEntity, MJMLTrainingRunEntity, MJMLTrainingSnapshotEntity, MJMagicLinkInviteAllowedDomainEntity, MJMagicLinkInviteAllowedPathEntity, MJMagicLinkInviteApplicationEntity, MJMagicLinkInviteRoleEntity, MJMagicLinkInviteEntity, MJMagicLinkRedemptionEntity, MJMaterializedResultQueryEntity, MJMaterializedResultEntity, MJMeetingChatMessageEntity, MJMeetingParticipantEntity, MJMeetingProviderAccountEntity, MJMeetingProviderEntity, MJMeetingRecordingSegmentEntity, MJMeetingWaitingRoomEntryEntity, MJMeetingEntity, MJMessagingAppAgentEntity, MJMessagingAppUserConversationEntity, MJMessagingAppEntity, MJMetadataOverrideEntity, MJNotetakerNoteEntity, MJNotetakerRecordingShardEntity, MJNotetakerSessionParticipantEntity, MJNotetakerSessionEntity, MJNotetakerTemplateEntity, MJNotetakerTypeEntity, MJNumberPoolEntity, MJOAuthAuthServerMetadataCacheEntity, MJOAuthAuthorizationStateEntity, MJOAuthClientRegistrationEntity, MJOAuthTokenEntity, MJOpenAppDependencyEntity, MJOpenAppInstallHistoryEntity, MJOpenAppEntity, MJOutputDeliveryTypeEntity, MJOutputFormatTypeEntity, MJPageDomainEntity, MJPageVersionEntity, MJPageWidgetTypeEntity, MJPageEntity, MJPermissionDomainEntity, MJPhoneNumberEntity, MJPrincipalGroupMemberEntity, MJProcessRunDetailEntity, MJProcessRunEntity, MJProjectEntity, MJPublicEndpointEntity, MJPublicLinkEntity, MJQueryEntity, MJQueryCategoryEntity, MJQueryDependencyEntity, MJQueryEntityEntity, MJQueryFieldEntity, MJQueryParameterEntity, MJQueryPermissionEntity, MJQuerySQLEntity, MJQueueTaskEntity, MJQueueTypeEntity, MJQueueEntity, MJRSUPendingWorkEntity, MJRecommendationItemEntity, MJRecommendationProviderEntity, MJRecommendationRunEntity, MJRecommendationEntity, MJRecordAccessGrantEntity, MJRecordArtifactEntity, MJRecordChangeReplayRunEntity, MJRecordChangeEntity, MJRecordCloneLogItemEntity, MJRecordCloneLogEntity, MJRecordGeoCodeEntity, MJRecordHierarchyClosureEntity, MJRecordLinkEntity, MJRecordMergeDeletionLogEntity, MJRecordMergeLogEntity, MJRecordProcessCategoryEntity, MJRecordProcessWatermarkEntity, MJRecordProcessEntity, MJRedactionModeEntity, MJRemoteOperationCategoryEntity, MJRemoteOperationEntity, MJResourceLinkEntity, MJResourcePermissionEntity, MJResourceTypeEntity, MJRoleEntity, MJRowLevelSecurityFilterEntity, MJRubricBandEntity, MJRubricCategoryEntity, MJRubricCriterionEntity, MJRubricCriterionLevelEntity, MJRubricEvaluationScoreEntity, MJRubricEvaluationEntity, MJRubricScaleLevelEntity, MJRubricScaleEntity, MJRubricVersionEntity, MJRubricEntity, MJSQLDialectEntity, MJScheduledJobRunEntity, MJScheduledJobTypeEntity, MJScheduledJobEntity, MJSchemaInfoEntity, MJScopedNotificationConfigEntity, MJScopedNotificationTargetEntity, MJScopedPromptConfigEntity, MJScopedPromptPartEntity, MJSearchExecutionLogEntity, MJSearchProviderEntity, MJSearchScopeEntityEntity, MJSearchScopeExternalIndexEntity, MJSearchScopeGraphEntity, MJSearchScopePermissionEntity, MJSearchScopeProviderEntity, MJSearchScopeStorageAccountEntity, MJSearchScopeTestQueryEntity, MJSearchScopeEntity, MJSignatureAccountEntity, MJSignatureProviderEntity, MJSignatureRequestDocumentEntity, MJSignatureRequestLogEntity, MJSignatureRequestRecipientEntity, MJSignatureRequestEntity, MJSkillEntity, MJSplitTestAssignmentEntity, MJSplitTestGoalEntity, MJSplitTestGroupEntity, MJSplitTestRunObservationEntity, MJSplitTestRunScoreEntity, MJSplitTestSnapshotEntity, MJSplitTestVariantEntity, MJSplitTestEntity, MJStateProvinceEntity, MJTagAuditLogEntity, MJTagCoOccurrenceEntity, MJTagScopeEntity, MJTagSuggestionEntity, MJTagSynonymEntity, MJTaggedItemEntity, MJTagEntity, MJTaskDependencyEntity, MJTaskTypeEntity, MJTaskEntity, MJTelemetryAuditLogEntity, MJTelemetryConfigEntity, MJTelemetryOutboundQueueEntity, MJTelemetryWatermarkEntity, MJTemplateCategoryEntity, MJTemplateContentTypeEntity, MJTemplateContentEntity, MJTemplateParamEntity, MJTemplateEntity, MJTestRubricEntity, MJTestRunFeedbackEntity, MJTestRunOutputTypeEntity, MJTestRunOutputEntity, MJTestRunEntity, MJTestSuiteRunEntity, MJTestSuiteTestEntity, MJTestSuiteEntity, MJTestTypeEntity, MJTestEntity, MJThemeEntity, MJTourLearningPathTourLinkEntity, MJTourLearningPathEntity, MJTourOverrideEntity, MJTourPrerequisiteEntity, MJTourRunStepEntity, MJTourRunEntity, MJTourStepPathEntity, MJTourStepTypeEntity, MJTourStepEntity, MJTourSurfaceTourEntity, MJTourSurfaceEntity, MJTourTriggerEntity, MJTourVersionEntity, MJTourEntity, MJTranscriptSegmentEntity, MJTranscriptionRunEntity, MJTranscriptEntity, MJUserApplicationEntityEntity, MJUserApplicationEntity, MJUserConnectedAccountBindingEntity, MJUserConnectedAccountTokenEntity, MJUserConnectedAccountTypeEntity, MJUserConnectedAccountEntity, MJUserExternalIdentityEntity, MJUserFavoriteEntity, MJUserNotificationPreferenceEntity, MJUserNotificationTypeEntity, MJUserNotificationEntity, MJUserPushDeviceEntity, MJUserRecordLogEntity, MJUserRoleEntity, MJUserRoutineRecipientEntity, MJUserRoutineRunEntity, MJUserRoutineEntity, MJUserSettingEntity, MJUserViewCategoryEntity, MJUserViewRunDetailEntity, MJUserViewRunEntity, MJUserViewEntity, MJUserWorkSurfacePreferenceEntity, MJUserEntity, MJVectorDatabaseEntity, MJVectorIndexEntity, MJVersionInstallationEntity, MJVersionLabelItemEntity, MJVersionLabelRestoreEntity, MJVersionLabelEntity, MJVideoArchetypeEntity, MJViewTypeEntity, MJVisitorEntity, MJWebSearchProviderEntity, MJWorkActivityEntity, MJWorkQueueDeduplicationEntity, MJWorkQueueDeliveryEntity, MJWorkQueueMessageEntity, MJWorkQueueSubscriptionEntity, MJWorkQueueTopicEntity, MJWorkQueueTransportEntity, MJWorkSurfaceTypeEntity, MJWorkflowEnrollmentEntity, MJWorkspaceItemEntity, MJWorkspaceEntity } from '@memberjunction/core-entities';
     
 
 //****************************************************************************
@@ -6961,6 +6961,9 @@ export class MJAIAgentRun_ {
     @Field({nullable: true, description: "The run's bound action parameters (ExecuteAgentParams.boundActionParams) as JSON, keyed by Action ID and then parameter name. Written when the run starts, so a run resumed from a stored request applies the same bindings. Null when the run had none."}) 
     BoundActionParams?: string;
         
+    @Field(() => Int, {nullable: true, description: "Total thinking/reasoning tokens used across this agent run, summed from child prompt runs' TokensThinkingRollup and sub-agent runs' TotalThinkingTokensUsed. Subset of TotalCompletionTokensUsed — NOT added on top of TotalCompletionTokensUsed or TotalTokensUsed, and cost is unchanged. NULL if no child run reported thinking tokens separately."}) 
+    TotalThinkingTokensUsed?: number;
+        
     @Field({nullable: true}) 
     @MaxLength(255)
     Agent?: string;
@@ -7191,6 +7194,9 @@ export class CreateMJAIAgentRunInput {
     @Field({ nullable: true })
     BoundActionParams: string | null;
 
+    @Field(() => Int, { nullable: true })
+    TotalThinkingTokensUsed: number | null;
+
     @Field(() => RestoreContextInput, { nullable: true })
     RestoreContext___?: RestoreContextInput;
 }
@@ -7356,6 +7362,9 @@ export class UpdateMJAIAgentRunInput {
 
     @Field({ nullable: true })
     BoundActionParams?: string | null;
+
+    @Field(() => Int, { nullable: true })
+    TotalThinkingTokensUsed?: number | null;
 
     @Field(() => [KeyValuePairInput], { nullable: true })
     OldValues___?: KeyValuePairInput[];
@@ -10618,6 +10627,10 @@ export class MJAIAgent_ {
     @Field(() => Boolean, {nullable: true, description: "When 1, permits the agent to invoke in-flight memory search tools during a run; off by default."}) 
     AllowInFlightMemorySearch?: boolean;
         
+    @Field({nullable: true, description: "Optional foreign key to MJ: Redaction Modes enabling automatic PII scrubbing across prompts and tool outputs executed by this AI Agent when not overridden on AIPromptParams or AIPrompt. NULL inherits from AIConfiguration."}) 
+    @MaxLength(36)
+    RedactionModeID?: string;
+        
     @Field({nullable: true}) 
     @MaxLength(255)
     Parent?: string;
@@ -10669,6 +10682,10 @@ export class MJAIAgent_ {
     @Field({nullable: true}) 
     @MaxLength(255)
     BaseAgent?: string;
+        
+    @Field({nullable: true}) 
+    @MaxLength(100)
+    RedactionMode?: string;
         
     @Field({nullable: true}) 
     @MaxLength(36)
@@ -10973,6 +10990,9 @@ export class CreateMJAIAgentInput {
     @Field(() => Boolean, { nullable: true })
     AllowInFlightMemorySearch?: boolean;
 
+    @Field({ nullable: true })
+    RedactionModeID: string | null;
+
     @Field(() => RestoreContextInput, { nullable: true })
     RestoreContext___?: RestoreContextInput;
 }
@@ -11243,6 +11263,9 @@ export class UpdateMJAIAgentInput {
 
     @Field(() => Boolean, { nullable: true })
     AllowInFlightMemorySearch?: boolean;
+
+    @Field({ nullable: true })
+    RedactionModeID?: string | null;
 
     @Field(() => [KeyValuePairInput], { nullable: true })
     OldValues___?: KeyValuePairInput[];
@@ -12254,6 +12277,10 @@ export class MJAIConfiguration_ {
     @MaxLength(36)
     ParentID?: string;
         
+    @Field({nullable: true, description: "Optional organization- or configuration-wide default foreign key to MJ: Redaction Modes applied to AI prompts and agents running under this AIConfiguration when no more specific RedactionModeID is set. NULL disables automatic egress redaction by default."}) 
+    @MaxLength(36)
+    DefaultRedactionModeID?: string;
+        
     @Field({nullable: true}) 
     @MaxLength(255)
     DefaultPromptForContextCompression?: string;
@@ -12269,6 +12296,10 @@ export class MJAIConfiguration_ {
     @Field({nullable: true}) 
     @MaxLength(100)
     Parent?: string;
+        
+    @Field({nullable: true}) 
+    @MaxLength(100)
+    DefaultRedactionMode?: string;
         
     @Field({nullable: true}) 
     @MaxLength(36)
@@ -12326,6 +12357,9 @@ export class CreateMJAIConfigurationInput {
     @Field({ nullable: true })
     ParentID: string | null;
 
+    @Field({ nullable: true })
+    DefaultRedactionModeID: string | null;
+
     @Field(() => RestoreContextInput, { nullable: true })
     RestoreContext___?: RestoreContextInput;
 }
@@ -12365,6 +12399,9 @@ export class UpdateMJAIConfigurationInput {
 
     @Field({ nullable: true })
     ParentID?: string | null;
+
+    @Field({ nullable: true })
+    DefaultRedactionModeID?: string | null;
 
     @Field(() => [KeyValuePairInput], { nullable: true })
     OldValues___?: KeyValuePairInput[];
@@ -15710,6 +15747,12 @@ export class MJAIPromptRun_ {
     @MaxLength(36)
     UserID?: string;
         
+    @Field(() => Int, {nullable: true, description: "Number of completion tokens spent on internal thinking/reasoning for this prompt run, as reported by the AI provider (e.g. Gemini/Vertex thoughtsTokenCount, OpenAI/compatible reasoning_tokens, Anthropic/Bedrock usage.output_tokens_details.thinking_tokens). Subset of TokensCompletion — NOT added on top of TokensCompletion or TokensUsed, and cost is unchanged. NULL if the provider did not report thinking tokens separately."}) 
+    TokensThinking?: number;
+        
+    @Field(() => Int, {nullable: true, description: "Rollup of TokensThinking across this prompt run and all of its descendant prompt runs (e.g. individual attempts behind a parallel / multi-attempt / failover consolidation). For a leaf run this equals TokensThinking. Subset of TokensCompletionRollup. NULL if no run in the subtree reported thinking tokens separately."}) 
+    TokensThinkingRollup?: number;
+        
     @Field({nullable: true}) 
     @MaxLength(255)
     Prompt?: string;
@@ -16061,6 +16104,12 @@ export class CreateMJAIPromptRunInput {
     @Field({ nullable: true })
     UserID: string | null;
 
+    @Field(() => Int, { nullable: true })
+    TokensThinking: number | null;
+
+    @Field(() => Int, { nullable: true })
+    TokensThinkingRollup: number | null;
+
     @Field(() => RestoreContextInput, { nullable: true })
     RestoreContext___?: RestoreContextInput;
 }
@@ -16343,6 +16392,12 @@ export class UpdateMJAIPromptRunInput {
 
     @Field({ nullable: true })
     UserID?: string | null;
+
+    @Field(() => Int, { nullable: true })
+    TokensThinking?: number | null;
+
+    @Field(() => Int, { nullable: true })
+    TokensThinkingRollup?: number | null;
 
     @Field(() => [KeyValuePairInput], { nullable: true })
     OldValues___?: KeyValuePairInput[];
@@ -16687,6 +16742,10 @@ export class MJAIPrompt_ {
     @Field(() => Int, {nullable: true, description: "Wall-clock bound, in milliseconds, on each model call this prompt makes (each failover candidate, validation retry and parallel task gets its own budget). A call that runs longer is aborted and fails over like a network error. A timeoutMS passed by the caller takes precedence; the runner default applies when both are empty. NULL means this prompt sets no bound."}) 
     TimeoutMS?: number;
         
+    @Field({nullable: true, description: "Optional foreign key to MJ: Redaction Modes enabling automatic pre-LLM egress PII scrubbing (and streaming re-hydration when reversible) for executions of this AI Prompt. NULL inherits from AIAgent or AIConfiguration."}) 
+    @MaxLength(36)
+    RedactionModeID?: string;
+        
     @Field({nullable: true}) 
     @MaxLength(255)
     Template?: string;
@@ -16706,6 +16765,10 @@ export class MJAIPrompt_ {
     @Field({nullable: true}) 
     @MaxLength(255)
     ResultSelectorPrompt?: string;
+        
+    @Field({nullable: true}) 
+    @MaxLength(100)
+    RedactionMode?: string;
         
     @Field(() => [String], { nullable: true, description: `Field-level security: when non-null, the fields on this entity the calling user may read. Any other field arriving as null was withheld by the server rather than genuinely empty. Null for callers with no field restrictions.` })
     ReadableFields___?: string[];
@@ -16882,6 +16945,9 @@ export class CreateMJAIPromptInput {
     @Field(() => Int, { nullable: true })
     TimeoutMS: number | null;
 
+    @Field({ nullable: true })
+    RedactionModeID: string | null;
+
     @Field(() => RestoreContextInput, { nullable: true })
     RestoreContext___?: RestoreContextInput;
 }
@@ -17056,6 +17122,9 @@ export class UpdateMJAIPromptInput {
 
     @Field(() => Int, { nullable: true })
     TimeoutMS?: number | null;
+
+    @Field({ nullable: true })
+    RedactionModeID?: string | null;
 
     @Field(() => [KeyValuePairInput], { nullable: true })
     OldValues___?: KeyValuePairInput[];
@@ -21893,6 +21962,9 @@ export class MJAgentChannel_ {
     @Field() 
     _mj__UpdatedAt: Date;
         
+    @Field({nullable: true, description: "UTC timestamp when this agent channel was soft-deleted via MJ Core soft-delete (DeleteType = Soft). NULL for active agent channels."}) 
+    _mj__DeletedAt?: Date;
+        
     @Field({nullable: true}) 
     @MaxLength(36)
     UserID?: string;
@@ -24155,6 +24227,302 @@ export class MJArtifactPermissionResolver extends ResolverBase {
         const provider = GetReadWriteProvider(providers);
         const key = new CompositeKey([{FieldName: 'ID', Value: ID}]);
         return this.DeleteRecord('MJ: Artifact Permissions', key, options, provider, userPayload, pubSub);
+    }
+    
+}
+
+//****************************************************************************
+// ENTITY CLASS for MJ: Artifact Renditions
+//****************************************************************************
+@ObjectType({ description: "Tracks rendered or exported binary renditions derived from an ArtifactVersion (images, videos, audio briefings, documents, or other outputs). Stores direct MJ Storage file pointers via FileID (never inline base64 blobs) and optional published child ArtifactVersion links, keyed idempotently by (SourceArtifactVersionID, RecipeKey, InputDigest)." })
+export class MJArtifactRendition_ {
+    @Field() 
+    @MaxLength(36)
+    ID: string;
+        
+    @Field({nullable: true, description: "Foreign key to the source ArtifactVersion from which this rendition was produced."}) 
+    @MaxLength(36)
+    SourceArtifactVersionID?: string;
+        
+    @Field({nullable: true, description: "Stable rendition recipe identifier describing the output preset or target (for example image-16x9-png, video-16x9-final, or audio-mp3-briefing)."}) 
+    @MaxLength(128)
+    RecipeKey?: string;
+        
+    @Field({nullable: true, description: "SHA-256 hex digest of the resolved rendition inputs (spec, brand kit version, frozen data snapshot digest, speech stems, and renderer or model version) used for idempotent caching and deduplication."}) 
+    @MaxLength(64)
+    InputDigest?: string;
+        
+    @Field({nullable: true, description: "Optional foreign key to MJ: Files pointing directly to the rendered binary asset stored in MJ Storage. Sidecar files (poster PNG, captions VTT, waveform peaks JSON, masks) attach via MJ: File Entity Record Links."}) 
+    @MaxLength(36)
+    FileID?: string;
+        
+    @Field({nullable: true, description: "Optional foreign key to the published child ArtifactVersion (ContentMode = File) created when this rendition is promoted to a first-class Image, Video, Audio, or Document artifact."}) 
+    @MaxLength(36)
+    OutputArtifactVersionID?: string;
+        
+    @Field({nullable: true, description: "Lifecycle status of the rendition job: Queued, Preparing, Rendering, Reviewing, Ready, Published, Failed, Cancelled, or Superseded."}) 
+    @MaxLength(32)
+    Status?: string;
+        
+    @Field({nullable: true, description: "High-level media category of the rendered output: Image, Video, Audio, Document, or Other."}) 
+    @MaxLength(20)
+    MediaKind?: string;
+        
+    @Field({nullable: true, description: "File format or container extension of the rendered output (for example png, webp, svg, mp4, webm, mp3, or wav)."}) 
+    @MaxLength(32)
+    Format?: string;
+        
+    @Field(() => Int, {nullable: true, description: "Output frame or image width in pixels, when applicable."}) 
+    Width?: number;
+        
+    @Field(() => Int, {nullable: true, description: "Output frame or image height in pixels, when applicable."}) 
+    Height?: number;
+        
+    @Field(() => Float, {nullable: true, description: "Playback duration in seconds (millisecond precision) for video or audio renditions."}) 
+    DurationSeconds?: number;
+        
+    @Field(() => Int, {nullable: true, description: "Rendered binary file size in bytes."}) 
+    SizeBytes?: number;
+        
+    @Field({nullable: true, description: "Foreign key to MJ: Users identifying the user who requested this rendition."}) 
+    @MaxLength(36)
+    RequestedByUserID?: string;
+        
+    @Field(() => Float, {nullable: true, description: "Estimated monetary cost in USD calculated prior to rendering or generation."}) 
+    EstimatedCost?: number;
+        
+    @Field(() => Float, {nullable: true, description: "Actual accrued monetary cost in USD recorded upon completion of rendering or generation."}) 
+    ActualCost?: number;
+        
+    @Field(() => Boolean, {nullable: true, description: "Indicates whether the rendered output incorporates restricted FLS or RLS protected data. When 1, widening sharing grants on the owning or published artifact requires entitlement verification under DataPolicyJSON."}) 
+    ContainsRestrictedData?: boolean;
+        
+    @Field({nullable: true, description: "Optional JSON payload capturing restricted-data entitlement metadata, source entities/fields, allowed publisher or role policies, and audience governance rules for this rendition."}) 
+    DataPolicyJSON?: string;
+        
+    @Field({nullable: true, description: "Optional JSON payload storing render provenance, prompt run IDs, model/codec metadata, quality review scores, and sidecar manifests."}) 
+    EvidenceJSON?: string;
+        
+    @Field({nullable: true, description: "Diagnostic error message recorded when the rendition fails or is aborted."}) 
+    ErrorMessage?: string;
+        
+    @Field({nullable: true, description: "UTC timestamp when rendition execution began."}) 
+    StartedAt?: Date;
+        
+    @Field({nullable: true, description: "UTC timestamp when rendition execution reached a terminal state (Ready, Published, Failed, Cancelled, or Superseded)."}) 
+    CompletedAt?: Date;
+        
+    @Field() 
+    _mj__CreatedAt: Date;
+        
+    @Field() 
+    _mj__UpdatedAt: Date;
+        
+    @Field({nullable: true}) 
+    @MaxLength(255)
+    SourceArtifactVersion?: string;
+        
+    @Field({nullable: true}) 
+    @MaxLength(500)
+    File?: string;
+        
+    @Field({nullable: true}) 
+    @MaxLength(255)
+    OutputArtifactVersion?: string;
+        
+    @Field({nullable: true}) 
+    @MaxLength(100)
+    RequestedByUser?: string;
+        
+    @Field(() => [String], { nullable: true, description: `Field-level security: when non-null, the fields on this entity the calling user may read. Any other field arriving as null was withheld by the server rather than genuinely empty. Null for callers with no field restrictions.` })
+    ReadableFields___?: string[];
+        
+}
+
+//****************************************************************************
+// INPUT TYPE for MJ: Artifact Renditions
+//****************************************************************************
+@InputType()
+export class CreateMJArtifactRenditionInput {
+    @Field({ nullable: true })
+    ID?: string;
+
+    @Field({ nullable: true })
+    SourceArtifactVersionID?: string;
+
+    @Field({ nullable: true })
+    RecipeKey?: string;
+
+    @Field({ nullable: true })
+    InputDigest?: string;
+
+    @Field({ nullable: true })
+    FileID: string | null;
+
+    @Field({ nullable: true })
+    OutputArtifactVersionID: string | null;
+
+    @Field({ nullable: true })
+    Status?: string;
+
+    @Field({ nullable: true })
+    MediaKind?: string;
+
+    @Field({ nullable: true })
+    Format: string | null;
+
+    @Field(() => Int, { nullable: true })
+    Width: number | null;
+
+    @Field(() => Int, { nullable: true })
+    Height: number | null;
+
+    @Field(() => Float, { nullable: true })
+    DurationSeconds: number | null;
+
+    @Field(() => Int, { nullable: true })
+    SizeBytes: number | null;
+
+    @Field({ nullable: true })
+    RequestedByUserID?: string;
+
+    @Field(() => Float, { nullable: true })
+    EstimatedCost: number | null;
+
+    @Field(() => Float, { nullable: true })
+    ActualCost: number | null;
+
+    @Field(() => Boolean, { nullable: true })
+    ContainsRestrictedData?: boolean;
+
+    @Field({ nullable: true })
+    DataPolicyJSON: string | null;
+
+    @Field({ nullable: true })
+    EvidenceJSON: string | null;
+
+    @Field({ nullable: true })
+    ErrorMessage: string | null;
+
+    @Field({ nullable: true })
+    StartedAt: Date | null;
+
+    @Field({ nullable: true })
+    CompletedAt: Date | null;
+
+    @Field(() => RestoreContextInput, { nullable: true })
+    RestoreContext___?: RestoreContextInput;
+}
+    
+
+//****************************************************************************
+// INPUT TYPE for MJ: Artifact Renditions
+//****************************************************************************
+@InputType()
+export class UpdateMJArtifactRenditionInput {
+    @Field()
+    ID: string;
+
+    @Field({ nullable: true })
+    SourceArtifactVersionID?: string;
+
+    @Field({ nullable: true })
+    RecipeKey?: string;
+
+    @Field({ nullable: true })
+    InputDigest?: string;
+
+    @Field({ nullable: true })
+    FileID?: string | null;
+
+    @Field({ nullable: true })
+    OutputArtifactVersionID?: string | null;
+
+    @Field({ nullable: true })
+    Status?: string;
+
+    @Field({ nullable: true })
+    MediaKind?: string;
+
+    @Field({ nullable: true })
+    Format?: string | null;
+
+    @Field(() => Int, { nullable: true })
+    Width?: number | null;
+
+    @Field(() => Int, { nullable: true })
+    Height?: number | null;
+
+    @Field(() => Float, { nullable: true })
+    DurationSeconds?: number | null;
+
+    @Field(() => Int, { nullable: true })
+    SizeBytes?: number | null;
+
+    @Field({ nullable: true })
+    RequestedByUserID?: string;
+
+    @Field(() => Float, { nullable: true })
+    EstimatedCost?: number | null;
+
+    @Field(() => Float, { nullable: true })
+    ActualCost?: number | null;
+
+    @Field(() => Boolean, { nullable: true })
+    ContainsRestrictedData?: boolean;
+
+    @Field({ nullable: true })
+    DataPolicyJSON?: string | null;
+
+    @Field({ nullable: true })
+    EvidenceJSON?: string | null;
+
+    @Field({ nullable: true })
+    ErrorMessage?: string | null;
+
+    @Field({ nullable: true })
+    StartedAt?: Date | null;
+
+    @Field({ nullable: true })
+    CompletedAt?: Date | null;
+
+    @Field(() => [KeyValuePairInput], { nullable: true })
+    OldValues___?: KeyValuePairInput[];
+
+    @Field(() => RestoreContextInput, { nullable: true })
+    RestoreContext___?: RestoreContextInput;
+}
+    
+//****************************************************************************
+// RESOLVER for MJ: Artifact Renditions
+//****************************************************************************
+@Resolver(MJArtifactRendition_)
+export class MJArtifactRenditionResolver extends ResolverBase {
+    @Mutation(() => MJArtifactRendition_)
+    async CreateMJArtifactRendition(
+        @Arg('input', () => CreateMJArtifactRenditionInput) input: CreateMJArtifactRenditionInput,
+        @Ctx() { providers, userPayload }: AppContext,
+        @PubSub() pubSub: PubSubEngine
+    ) {
+        const provider = GetReadWriteProvider(providers);
+        return this.CreateRecord('MJ: Artifact Renditions', input, provider, userPayload, pubSub)
+    }
+        
+    @Mutation(() => MJArtifactRendition_)
+    async UpdateMJArtifactRendition(
+        @Arg('input', () => UpdateMJArtifactRenditionInput) input: UpdateMJArtifactRenditionInput,
+        @Ctx() { providers, userPayload }: AppContext,
+        @PubSub() pubSub: PubSubEngine
+    ) {
+        const provider = GetReadWriteProvider(providers);
+        return this.UpdateRecord('MJ: Artifact Renditions', input, provider, userPayload, pubSub);
+    }
+    
+    @Mutation(() => MJArtifactRendition_)
+    async DeleteMJArtifactRendition(@Arg('ID', () => String) ID: string, @Arg('options___', () => DeleteOptionsInput) options: DeleteOptionsInput, @Ctx() { providers, userPayload }: AppContext, @PubSub() pubSub: PubSubEngine) {
+        const provider = GetReadWriteProvider(providers);
+        const key = new CompositeKey([{FieldName: 'ID', Value: ID}]);
+        return this.DeleteRecord('MJ: Artifact Renditions', key, options, provider, userPayload, pubSub);
     }
     
 }
@@ -28020,6 +28388,9 @@ export class MJComment_ {
         
     @Field() 
     _mj__UpdatedAt: Date;
+        
+    @Field({nullable: true, description: "UTC timestamp when this comment was soft-deleted via MJ Core soft-delete (DeleteType = Soft). NULL for active comments."}) 
+    _mj__DeletedAt?: Date;
         
     @Field({nullable: true}) 
     @MaxLength(36)
@@ -39340,6 +39711,10 @@ export class MJContentSource_ {
     @Field({nullable: true, description: "Where an unfinished Discover or Sync walk of this source stopped, as JSON: the driver's ResumeToken, WalkStartedAt (when the walk's first part started), Mode and ItemsFound. The next walk carries on from it; cleared when a walk finishes. NULL when no walk is in progress."}) 
     DiscoverState?: string;
         
+    @Field({nullable: true, description: "Optional foreign key to MJ: Redaction Modes overriding ContentType.RedactionModeID when ContentPipeline ScrubPIIStage cleanses items ingested from this ContentSource. NULL inherits ContentType.RedactionModeID."}) 
+    @MaxLength(36)
+    RedactionModeID?: string;
+        
     @Field({nullable: true}) 
     @MaxLength(255)
     ContentType?: string;
@@ -39375,6 +39750,10 @@ export class MJContentSource_ {
     @Field({nullable: true}) 
     @MaxLength(255)
     Graph?: string;
+        
+    @Field({nullable: true}) 
+    @MaxLength(100)
+    RedactionMode?: string;
         
     @Field(() => [String], { nullable: true, description: `Field-level security: when non-null, the fields on this entity the calling user may read. Any other field arriving as null was withheld by the server rather than genuinely empty. Null for callers with no field restrictions.` })
     ReadableFields___?: string[];
@@ -39446,6 +39825,9 @@ export class CreateMJContentSourceInput {
     @Field({ nullable: true })
     DiscoverState: string | null;
 
+    @Field({ nullable: true })
+    RedactionModeID: string | null;
+
     @Field(() => RestoreContextInput, { nullable: true })
     RestoreContext___?: RestoreContextInput;
 }
@@ -39515,6 +39897,9 @@ export class UpdateMJContentSourceInput {
 
     @Field({ nullable: true })
     DiscoverState?: string | null;
+
+    @Field({ nullable: true })
+    RedactionModeID?: string | null;
 
     @Field(() => [KeyValuePairInput], { nullable: true })
     OldValues___?: KeyValuePairInput[];
@@ -39732,6 +40117,10 @@ export class MJContentType_ {
     @MaxLength(100)
     ExtractorKey?: string;
         
+    @Field({nullable: true, description: "Optional default foreign key to MJ: Redaction Modes applied by ContentPipeline ScrubPIIStage for content sources of this ContentType unless overridden on ContentSource.RedactionModeID. NULL disables redaction by default."}) 
+    @MaxLength(36)
+    RedactionModeID?: string;
+        
     @Field({nullable: true}) 
     @MaxLength(50)
     AIModel?: string;
@@ -39743,6 +40132,10 @@ export class MJContentType_ {
     @Field({nullable: true}) 
     @MaxLength(255)
     VectorIndex?: string;
+        
+    @Field({nullable: true}) 
+    @MaxLength(100)
+    RedactionMode?: string;
         
     @Field(() => [String], { nullable: true, description: `Field-level security: when non-null, the fields on this entity the calling user may read. Any other field arriving as null was withheld by the server rather than genuinely empty. Null for callers with no field restrictions.` })
     ReadableFields___?: string[];
@@ -39790,6 +40183,9 @@ export class CreateMJContentTypeInput {
     @Field({ nullable: true })
     ExtractorKey: string | null;
 
+    @Field({ nullable: true })
+    RedactionModeID: string | null;
+
     @Field(() => RestoreContextInput, { nullable: true })
     RestoreContext___?: RestoreContextInput;
 }
@@ -39835,6 +40231,9 @@ export class UpdateMJContentTypeInput {
 
     @Field({ nullable: true })
     ExtractorKey?: string | null;
+
+    @Field({ nullable: true })
+    RedactionModeID?: string | null;
 
     @Field(() => [KeyValuePairInput], { nullable: true })
     OldValues___?: KeyValuePairInput[];
@@ -42228,11 +42627,11 @@ export class MJConversation_ {
     @MaxLength(36)
     LastConversationID?: string;
         
-    @Field({nullable: true, description: "Fine-grained anchor discriminator when this conversation acts as an inline comment thread on a linked record or artifact. NULL for standard chat conversations. Allowed values: Record (whole-record comment), Field (anchored to an EntityField), Section (anchored to a CollapsiblePanel section), Group (anchored to a left-nav rail group/tab), Contribution (anchored to a related-entity grid or form contribution), DocBlock (anchored to a document block in MJ Docs), SlideRegion (anchored to a slide or element in MJ Slides), SheetRange (anchored to a cell range in MJ Sheets). Requires LinkedEntityID and LinkedRecordID when non-null."}) 
+    @Field({nullable: true, description: "Fine-grained anchor discriminator when this conversation acts as an inline comment thread on a linked record or artifact. NULL for standard chat conversations. Allowed values: Record (whole-record comment), Field (anchored to an EntityField), Section (anchored to a CollapsiblePanel section), Group (anchored to a left-nav rail group/tab), Contribution (anchored to a related-entity grid or form contribution), DocBlock (anchored to a document block in MJ Docs), SlideRegion (anchored to a slide or element in MJ Slides), SheetRange (anchored to a cell range in MJ Sheets), ImageRegion (anchored to a normalized region or pin on an Image Production variant), TimelineRange (anchored to a timecode interval on a Video or Audio Production). Requires LinkedEntityID and LinkedRecordID when non-null."}) 
     @MaxLength(30)
     AnchorType?: string;
         
-    @Field({nullable: true, description: "Identifier of the specific element within the linked record to which this conversation is anchored. For AnchorType = 'Field', stores EntityField.Name (for example 'AnnualRevenue'). For 'Section', stores the CollapsiblePanel SectionKey. For 'Group', stores the form nav GroupKey. For 'Contribution', stores the contribution or related-grid key. For 'DocBlock', 'SlideRegion', or 'SheetRange', stores the block ID, slide/region key, or A1 cell range. NULL when AnchorType is NULL or 'Record'."}) 
+    @Field({nullable: true, description: "Identifier of the specific element within the linked record to which this conversation is anchored. For AnchorType = 'Field', stores EntityField.Name (for example 'AnnualRevenue'). For 'Section', stores the CollapsiblePanel SectionKey. For 'Group', stores the form nav GroupKey. For 'Contribution', stores the contribution or related-grid key. For 'DocBlock', 'SlideRegion', 'SheetRange', 'ImageRegion', or 'TimelineRange', stores the block ID, slide/region key, A1 cell range, normalized image region key, or timeline range key. NULL when AnchorType is NULL or 'Record'."}) 
     @MaxLength(255)
     AnchorKey?: string;
         
@@ -57087,6 +57486,9 @@ export class MJFieldSuggestion_ {
     @MaxLength(36)
     UndoneByUserID?: string;
         
+    @Field({nullable: true, description: "UTC timestamp when this field suggestion was soft-deleted via MJ Core soft-delete (DeleteType = Soft). NULL for active field suggestions."}) 
+    _mj__DeletedAt?: Date;
+        
     @Field({nullable: true}) 
     @MaxLength(36)
     CommentTypeID?: string;
@@ -62181,6 +62583,2572 @@ export class MJIdentityClaimResolver extends ResolverBase {
         const provider = GetReadWriteProvider(providers);
         const key = new CompositeKey([{FieldName: 'ID', Value: ID}]);
         return this.DeleteRecord('MJ: Identity Claims', key, options, provider, userPayload, pubSub);
+    }
+    
+}
+
+//****************************************************************************
+// ENTITY CLASS for MJ: Inbox Accounts
+//****************************************************************************
+@ObjectType({ description: "User-owned, org-shared, or native virtual channel accounts bound into the Unified Inbox sync spine. Ties directly to MJ: User Connected Accounts when using delegated OAuth; never stores raw OAuth tokens." })
+export class MJInboxAccount_ {
+    @Field() 
+    @MaxLength(36)
+    ID: string;
+        
+    @Field({nullable: true}) 
+    @MaxLength(36)
+    ChannelTypeID?: string;
+        
+    @Field({nullable: true}) 
+    @MaxLength(36)
+    OwnerUserID?: string;
+        
+    @Field({nullable: true}) 
+    @MaxLength(36)
+    UserConnectedAccountID?: string;
+        
+    @Field({nullable: true}) 
+    @MaxLength(36)
+    CredentialID?: string;
+        
+    @Field({nullable: true, description: "Ownership scope of the account: Personal (owner-only), Org Shared (RBAC-governed shared mailbox/queue), or Native Virtual (native MJ Collaboration/OpenApp)."}) 
+    @MaxLength(30)
+    AccountScope?: string;
+        
+    @Field({nullable: true, description: "Human-readable label shown in the Inbox left rail and compose account selector."}) 
+    @MaxLength(200)
+    DisplayLabel?: string;
+        
+    @Field({nullable: true, description: "Email address, workspace handle, or virtual channel identifier for this account."}) 
+    @MaxLength(320)
+    AddressOrHandle?: string;
+        
+    @Field({nullable: true, description: "Provider-specific incremental delta sync cursor or watermark JSON."}) 
+    SyncCursorJSON?: string;
+        
+    @Field({nullable: true, description: "Per-account sync options JSON (read-sync clamp, folder allowlist, local fixture path/source kind, cache TTL override)."}) 
+    SyncPolicyJSON?: string;
+        
+    @Field({nullable: true, description: "Current sync health status: Healthy, Reauth Required, Throttled, or Disconnected."}) 
+    @MaxLength(30)
+    HealthStatus?: string;
+        
+    @Field({nullable: true, description: "Sanitized diagnostic error from the most recent failed sync attempt, if any."}) 
+    LastSyncError?: string;
+        
+    @Field({nullable: true, description: "Timestamp with offset of the last successful incremental sync."}) 
+    LastSyncedAt?: Date;
+        
+    @Field(() => Boolean, {nullable: true, description: "Whether this connected inbox account is active and participating in sync and stream queries."}) 
+    IsActive?: boolean;
+        
+    @Field() 
+    _mj__CreatedAt: Date;
+        
+    @Field() 
+    _mj__UpdatedAt: Date;
+        
+    @Field({nullable: true}) 
+    @MaxLength(100)
+    ChannelType?: string;
+        
+    @Field({nullable: true}) 
+    @MaxLength(100)
+    OwnerUser?: string;
+        
+    @Field({nullable: true}) 
+    @MaxLength(200)
+    Credential?: string;
+        
+    @Field(() => [String], { nullable: true, description: `Field-level security: when non-null, the fields on this entity the calling user may read. Any other field arriving as null was withheld by the server rather than genuinely empty. Null for callers with no field restrictions.` })
+    ReadableFields___?: string[];
+        
+}
+
+//****************************************************************************
+// INPUT TYPE for MJ: Inbox Accounts
+//****************************************************************************
+@InputType()
+export class CreateMJInboxAccountInput {
+    @Field({ nullable: true })
+    ID?: string;
+
+    @Field({ nullable: true })
+    ChannelTypeID?: string;
+
+    @Field({ nullable: true })
+    OwnerUserID: string | null;
+
+    @Field({ nullable: true })
+    UserConnectedAccountID: string | null;
+
+    @Field({ nullable: true })
+    CredentialID: string | null;
+
+    @Field({ nullable: true })
+    AccountScope?: string;
+
+    @Field({ nullable: true })
+    DisplayLabel?: string;
+
+    @Field({ nullable: true })
+    AddressOrHandle: string | null;
+
+    @Field({ nullable: true })
+    SyncCursorJSON: string | null;
+
+    @Field({ nullable: true })
+    SyncPolicyJSON: string | null;
+
+    @Field({ nullable: true })
+    HealthStatus?: string;
+
+    @Field({ nullable: true })
+    LastSyncError: string | null;
+
+    @Field({ nullable: true })
+    LastSyncedAt: Date | null;
+
+    @Field(() => Boolean, { nullable: true })
+    IsActive?: boolean;
+
+    @Field(() => RestoreContextInput, { nullable: true })
+    RestoreContext___?: RestoreContextInput;
+}
+    
+
+//****************************************************************************
+// INPUT TYPE for MJ: Inbox Accounts
+//****************************************************************************
+@InputType()
+export class UpdateMJInboxAccountInput {
+    @Field()
+    ID: string;
+
+    @Field({ nullable: true })
+    ChannelTypeID?: string;
+
+    @Field({ nullable: true })
+    OwnerUserID?: string | null;
+
+    @Field({ nullable: true })
+    UserConnectedAccountID?: string | null;
+
+    @Field({ nullable: true })
+    CredentialID?: string | null;
+
+    @Field({ nullable: true })
+    AccountScope?: string;
+
+    @Field({ nullable: true })
+    DisplayLabel?: string;
+
+    @Field({ nullable: true })
+    AddressOrHandle?: string | null;
+
+    @Field({ nullable: true })
+    SyncCursorJSON?: string | null;
+
+    @Field({ nullable: true })
+    SyncPolicyJSON?: string | null;
+
+    @Field({ nullable: true })
+    HealthStatus?: string;
+
+    @Field({ nullable: true })
+    LastSyncError?: string | null;
+
+    @Field({ nullable: true })
+    LastSyncedAt?: Date | null;
+
+    @Field(() => Boolean, { nullable: true })
+    IsActive?: boolean;
+
+    @Field(() => [KeyValuePairInput], { nullable: true })
+    OldValues___?: KeyValuePairInput[];
+
+    @Field(() => RestoreContextInput, { nullable: true })
+    RestoreContext___?: RestoreContextInput;
+}
+    
+//****************************************************************************
+// RESOLVER for MJ: Inbox Accounts
+//****************************************************************************
+@Resolver(MJInboxAccount_)
+export class MJInboxAccountResolver extends ResolverBase {
+    @Mutation(() => MJInboxAccount_)
+    async CreateMJInboxAccount(
+        @Arg('input', () => CreateMJInboxAccountInput) input: CreateMJInboxAccountInput,
+        @Ctx() { providers, userPayload }: AppContext,
+        @PubSub() pubSub: PubSubEngine
+    ) {
+        const provider = GetReadWriteProvider(providers);
+        return this.CreateRecord('MJ: Inbox Accounts', input, provider, userPayload, pubSub)
+    }
+        
+    @Mutation(() => MJInboxAccount_)
+    async UpdateMJInboxAccount(
+        @Arg('input', () => UpdateMJInboxAccountInput) input: UpdateMJInboxAccountInput,
+        @Ctx() { providers, userPayload }: AppContext,
+        @PubSub() pubSub: PubSubEngine
+    ) {
+        const provider = GetReadWriteProvider(providers);
+        return this.UpdateRecord('MJ: Inbox Accounts', input, provider, userPayload, pubSub);
+    }
+    
+    @Mutation(() => MJInboxAccount_)
+    async DeleteMJInboxAccount(@Arg('ID', () => String) ID: string, @Arg('options___', () => DeleteOptionsInput) options: DeleteOptionsInput, @Ctx() { providers, userPayload }: AppContext, @PubSub() pubSub: PubSubEngine) {
+        const provider = GetReadWriteProvider(providers);
+        const key = new CompositeKey([{FieldName: 'ID', Value: ID}]);
+        return this.DeleteRecord('MJ: Inbox Accounts', key, options, provider, userPayload, pubSub);
+    }
+    
+}
+
+//****************************************************************************
+// ENTITY CLASS for MJ: Inbox Agent Extensions
+//****************************************************************************
+@ObjectType({ description: "Opt-in registry of agent extensions attaching strictly above the Unified Inbox primitive via UI Contribution Slots, Principal-Scoped Tools, and Event Hooks (default disabled -> 0px AI chrome)." })
+export class MJInboxAgentExtension_ {
+    @Field() 
+    @MaxLength(36)
+    ID: string;
+        
+    @Field({nullable: true, description: "Canonical unique name of the inbox agent extension."}) 
+    @MaxLength(100)
+    Name?: string;
+        
+    @Field({nullable: true, description: "Human-facing extension title shown in the opt-in Agent Extensions menu."}) 
+    @MaxLength(150)
+    DisplayName?: string;
+        
+    @Field({nullable: true, description: "Description of what this agent extension contributes when explicitly enabled."}) 
+    Description?: string;
+        
+    @Field({nullable: true, description: "ClassFactory registration key implementing BaseInboxAgentExtension via @RegisterClass."}) 
+    @MaxLength(255)
+    DriverClass?: string;
+        
+    @Field({nullable: true}) 
+    @MaxLength(36)
+    AIAgentID?: string;
+        
+    @Field({nullable: true, description: "JSON array of UI Contribution Slots targeted by this extension (TopBannerSlot, InlineThreadSlot, RightRailSlot)."}) 
+    UISlotsJSON?: string;
+        
+    @Field({nullable: true, description: "JSON array of typed Inbox lifecycle events subscribed by this extension."}) 
+    SubscribedEventsJSON?: string;
+        
+    @Field({nullable: true, description: "JSON array of principal-scoped permission scopes requested by this extension (never permits bypassing server monotonic governance)."}) 
+    RequiredScopesJSON?: string;
+        
+    @Field(() => Int, {nullable: true, description: "Slot rendering and event dispatch priority order (lower executes first)."}) 
+    Priority?: number;
+        
+    @Field(() => Boolean, {nullable: true, description: "Opt-in enable switch (defaults to 0 so Pure Primitive renders 0px AI chrome when unused)."}) 
+    IsEnabled?: boolean;
+        
+    @Field() 
+    _mj__CreatedAt: Date;
+        
+    @Field() 
+    _mj__UpdatedAt: Date;
+        
+    @Field({nullable: true}) 
+    @MaxLength(255)
+    AIAgent?: string;
+        
+    @Field(() => [String], { nullable: true, description: `Field-level security: when non-null, the fields on this entity the calling user may read. Any other field arriving as null was withheld by the server rather than genuinely empty. Null for callers with no field restrictions.` })
+    ReadableFields___?: string[];
+        
+}
+
+//****************************************************************************
+// INPUT TYPE for MJ: Inbox Agent Extensions
+//****************************************************************************
+@InputType()
+export class CreateMJInboxAgentExtensionInput {
+    @Field({ nullable: true })
+    ID?: string;
+
+    @Field({ nullable: true })
+    Name?: string;
+
+    @Field({ nullable: true })
+    DisplayName?: string;
+
+    @Field({ nullable: true })
+    Description: string | null;
+
+    @Field({ nullable: true })
+    DriverClass?: string;
+
+    @Field({ nullable: true })
+    AIAgentID: string | null;
+
+    @Field({ nullable: true })
+    UISlotsJSON?: string;
+
+    @Field({ nullable: true })
+    SubscribedEventsJSON?: string;
+
+    @Field({ nullable: true })
+    RequiredScopesJSON?: string;
+
+    @Field(() => Int, { nullable: true })
+    Priority?: number;
+
+    @Field(() => Boolean, { nullable: true })
+    IsEnabled?: boolean;
+
+    @Field(() => RestoreContextInput, { nullable: true })
+    RestoreContext___?: RestoreContextInput;
+}
+    
+
+//****************************************************************************
+// INPUT TYPE for MJ: Inbox Agent Extensions
+//****************************************************************************
+@InputType()
+export class UpdateMJInboxAgentExtensionInput {
+    @Field()
+    ID: string;
+
+    @Field({ nullable: true })
+    Name?: string;
+
+    @Field({ nullable: true })
+    DisplayName?: string;
+
+    @Field({ nullable: true })
+    Description?: string | null;
+
+    @Field({ nullable: true })
+    DriverClass?: string;
+
+    @Field({ nullable: true })
+    AIAgentID?: string | null;
+
+    @Field({ nullable: true })
+    UISlotsJSON?: string;
+
+    @Field({ nullable: true })
+    SubscribedEventsJSON?: string;
+
+    @Field({ nullable: true })
+    RequiredScopesJSON?: string;
+
+    @Field(() => Int, { nullable: true })
+    Priority?: number;
+
+    @Field(() => Boolean, { nullable: true })
+    IsEnabled?: boolean;
+
+    @Field(() => [KeyValuePairInput], { nullable: true })
+    OldValues___?: KeyValuePairInput[];
+
+    @Field(() => RestoreContextInput, { nullable: true })
+    RestoreContext___?: RestoreContextInput;
+}
+    
+//****************************************************************************
+// RESOLVER for MJ: Inbox Agent Extensions
+//****************************************************************************
+@Resolver(MJInboxAgentExtension_)
+export class MJInboxAgentExtensionResolver extends ResolverBase {
+    @Mutation(() => MJInboxAgentExtension_)
+    async CreateMJInboxAgentExtension(
+        @Arg('input', () => CreateMJInboxAgentExtensionInput) input: CreateMJInboxAgentExtensionInput,
+        @Ctx() { providers, userPayload }: AppContext,
+        @PubSub() pubSub: PubSubEngine
+    ) {
+        const provider = GetReadWriteProvider(providers);
+        return this.CreateRecord('MJ: Inbox Agent Extensions', input, provider, userPayload, pubSub)
+    }
+        
+    @Mutation(() => MJInboxAgentExtension_)
+    async UpdateMJInboxAgentExtension(
+        @Arg('input', () => UpdateMJInboxAgentExtensionInput) input: UpdateMJInboxAgentExtensionInput,
+        @Ctx() { providers, userPayload }: AppContext,
+        @PubSub() pubSub: PubSubEngine
+    ) {
+        const provider = GetReadWriteProvider(providers);
+        return this.UpdateRecord('MJ: Inbox Agent Extensions', input, provider, userPayload, pubSub);
+    }
+    
+    @Mutation(() => MJInboxAgentExtension_)
+    async DeleteMJInboxAgentExtension(@Arg('ID', () => String) ID: string, @Arg('options___', () => DeleteOptionsInput) options: DeleteOptionsInput, @Ctx() { providers, userPayload }: AppContext, @PubSub() pubSub: PubSubEngine) {
+        const provider = GetReadWriteProvider(providers);
+        const key = new CompositeKey([{FieldName: 'ID', Value: ID}]);
+        return this.DeleteRecord('MJ: Inbox Agent Extensions', key, options, provider, userPayload, pubSub);
+    }
+    
+}
+
+//****************************************************************************
+// ENTITY CLASS for MJ: Inbox Categories
+//****************************************************************************
+@ObjectType({ description: "Hierarchical metadata table of standard org/BizApp-shipped (OwnerUserID IS NULL) and user-custom (OwnerUserID IS NOT NULL) Inbox triage categories, injected dynamically into the swappable triage AI prompt." })
+export class MJInboxCategory_ {
+    @Field() 
+    @MaxLength(36)
+    ID: string;
+        
+    @Field({nullable: true, description: "Display name of the inbox category (e.g., Action Required, Waiting On, Member Inquiry, Deal / Renewal)."}) 
+    @MaxLength(100)
+    Name?: string;
+        
+    @Field({nullable: true, description: "Classification criteria and description passed to triage rules and prompts so categorization stays crisp and consistent."}) 
+    @MaxLength(500)
+    Description?: string;
+        
+    @Field({nullable: true}) 
+    @MaxLength(36)
+    ParentID?: string;
+        
+    @Field({nullable: true, description: "FontAwesome icon class rendered beside this category in filters and badges."}) 
+    @MaxLength(100)
+    Icon?: string;
+        
+    @Field({nullable: true, description: "Semantic CSS design token name (e.g., --mj-status-warning, --mj-brand-primary) used for category accents."}) 
+    @MaxLength(50)
+    ColorToken?: string;
+        
+    @Field(() => Int, {nullable: true, description: "Display sort order within the category list (lower appears first)."}) 
+    SortOrder?: number;
+        
+    @Field({nullable: true}) 
+    @MaxLength(36)
+    OwnerUserID?: string;
+        
+    @Field() 
+    _mj__CreatedAt: Date;
+        
+    @Field() 
+    _mj__UpdatedAt: Date;
+        
+    @Field({nullable: true}) 
+    @MaxLength(100)
+    Parent?: string;
+        
+    @Field({nullable: true}) 
+    @MaxLength(100)
+    OwnerUser?: string;
+        
+    @Field(() => [String], { nullable: true, description: `Field-level security: when non-null, the fields on this entity the calling user may read. Any other field arriving as null was withheld by the server rather than genuinely empty. Null for callers with no field restrictions.` })
+    ReadableFields___?: string[];
+        
+}
+
+//****************************************************************************
+// INPUT TYPE for MJ: Inbox Categories
+//****************************************************************************
+@InputType()
+export class CreateMJInboxCategoryInput {
+    @Field({ nullable: true })
+    ID?: string;
+
+    @Field({ nullable: true })
+    Name?: string;
+
+    @Field({ nullable: true })
+    Description: string | null;
+
+    @Field({ nullable: true })
+    ParentID: string | null;
+
+    @Field({ nullable: true })
+    Icon: string | null;
+
+    @Field({ nullable: true })
+    ColorToken: string | null;
+
+    @Field(() => Int, { nullable: true })
+    SortOrder?: number;
+
+    @Field({ nullable: true })
+    OwnerUserID: string | null;
+
+    @Field(() => RestoreContextInput, { nullable: true })
+    RestoreContext___?: RestoreContextInput;
+}
+    
+
+//****************************************************************************
+// INPUT TYPE for MJ: Inbox Categories
+//****************************************************************************
+@InputType()
+export class UpdateMJInboxCategoryInput {
+    @Field()
+    ID: string;
+
+    @Field({ nullable: true })
+    Name?: string;
+
+    @Field({ nullable: true })
+    Description?: string | null;
+
+    @Field({ nullable: true })
+    ParentID?: string | null;
+
+    @Field({ nullable: true })
+    Icon?: string | null;
+
+    @Field({ nullable: true })
+    ColorToken?: string | null;
+
+    @Field(() => Int, { nullable: true })
+    SortOrder?: number;
+
+    @Field({ nullable: true })
+    OwnerUserID?: string | null;
+
+    @Field(() => [KeyValuePairInput], { nullable: true })
+    OldValues___?: KeyValuePairInput[];
+
+    @Field(() => RestoreContextInput, { nullable: true })
+    RestoreContext___?: RestoreContextInput;
+}
+    
+//****************************************************************************
+// RESOLVER for MJ: Inbox Categories
+//****************************************************************************
+@Resolver(MJInboxCategory_)
+export class MJInboxCategoryResolver extends ResolverBase {
+    @Mutation(() => MJInboxCategory_)
+    async CreateMJInboxCategory(
+        @Arg('input', () => CreateMJInboxCategoryInput) input: CreateMJInboxCategoryInput,
+        @Ctx() { providers, userPayload }: AppContext,
+        @PubSub() pubSub: PubSubEngine
+    ) {
+        const provider = GetReadWriteProvider(providers);
+        return this.CreateRecord('MJ: Inbox Categories', input, provider, userPayload, pubSub)
+    }
+        
+    @Mutation(() => MJInboxCategory_)
+    async UpdateMJInboxCategory(
+        @Arg('input', () => UpdateMJInboxCategoryInput) input: UpdateMJInboxCategoryInput,
+        @Ctx() { providers, userPayload }: AppContext,
+        @PubSub() pubSub: PubSubEngine
+    ) {
+        const provider = GetReadWriteProvider(providers);
+        return this.UpdateRecord('MJ: Inbox Categories', input, provider, userPayload, pubSub);
+    }
+    
+    @Mutation(() => MJInboxCategory_)
+    async DeleteMJInboxCategory(@Arg('ID', () => String) ID: string, @Arg('options___', () => DeleteOptionsInput) options: DeleteOptionsInput, @Ctx() { providers, userPayload }: AppContext, @PubSub() pubSub: PubSubEngine) {
+        const provider = GetReadWriteProvider(providers);
+        const key = new CompositeKey([{FieldName: 'ID', Value: ID}]);
+        return this.DeleteRecord('MJ: Inbox Categories', key, options, provider, userPayload, pubSub);
+    }
+    
+}
+
+//****************************************************************************
+// ENTITY CLASS for MJ: Inbox Channel Types
+//****************************************************************************
+@ObjectType({ description: "Metadata type table registering first-party, OpenApp, and custom Unified Inbox channel provider plugins resolved via ClassFactory(BaseInboxChannelProvider, DriverClass)." })
+export class MJInboxChannelType_ {
+    @Field() 
+    @MaxLength(36)
+    ID: string;
+        
+    @Field({nullable: true, description: "Canonical unique name of the inbox channel type (e.g., Outlook, Teams Delegated Chat, MJ Collaboration, BizApps Community Forum)."}) 
+    @MaxLength(100)
+    Name?: string;
+        
+    @Field({nullable: true, description: "Human-facing label rendered in the Inbox navigation rail and Connected Accounts registry."}) 
+    @MaxLength(150)
+    DisplayName?: string;
+        
+    @Field({nullable: true, description: "Optional administrative description of this channel plugin and its operating characteristics."}) 
+    Description?: string;
+        
+    @Field({nullable: true, description: "ClassFactory registration key implementing BaseInboxChannelProvider via @RegisterClass."}) 
+    @MaxLength(255)
+    DriverClass?: string;
+        
+    @Field({nullable: true, description: "Origin category of the channel plugin: First Party, Open App, or Custom."}) 
+    @MaxLength(30)
+    Category?: string;
+        
+    @Field({nullable: true, description: "Authentication model required by this channel: OAuth Delegated, OAuth Org Scoped, Native MJ Auth, Socket App Token, Local Fixture, or Custom."}) 
+    @MaxLength(30)
+    AuthMode?: string;
+        
+    @Field({nullable: true}) 
+    @MaxLength(36)
+    UserConnectedAccountTypeID?: string;
+        
+    @Field({nullable: true, description: "JSON capability contract declaring channel shape, read-state granularity, push transport, cache policy, deletion semantics, and external audience awareness."}) 
+    CapabilitiesJSON?: string;
+        
+    @Field({nullable: true, description: "FontAwesome icon class or semantic channel icon identifier displayed in Inbox surfaces."}) 
+    @MaxLength(100)
+    Icon?: string;
+        
+    @Field({nullable: true, description: "CSS semantic design token name (e.g., --mj-inbox-channel-outlook) for tasteful channel micro-accenting."}) 
+    @MaxLength(100)
+    BrandToken?: string;
+        
+    @Field(() => Int, {nullable: true, description: "Default encrypted body cache retention window in days (0 for native no-cache MJ channels)."}) 
+    DefaultRetentionDays?: number;
+        
+    @Field(() => Int, {nullable: true, description: "Hard ceiling on body cache retention in days enforced by provider policy or terms of service."}) 
+    MaxCacheDays?: number;
+        
+    @Field({nullable: true, description: "Documentation URL for configuring or extending this channel provider."}) 
+    @MaxLength(500)
+    ProviderDocsURL?: string;
+        
+    @Field(() => Boolean, {nullable: true, description: "Whether this channel type is active and available for account provisioning and sync."}) 
+    IsActive?: boolean;
+        
+    @Field() 
+    _mj__CreatedAt: Date;
+        
+    @Field() 
+    _mj__UpdatedAt: Date;
+        
+    @Field({nullable: true}) 
+    @MaxLength(100)
+    UserConnectedAccountType?: string;
+        
+    @Field(() => [String], { nullable: true, description: `Field-level security: when non-null, the fields on this entity the calling user may read. Any other field arriving as null was withheld by the server rather than genuinely empty. Null for callers with no field restrictions.` })
+    ReadableFields___?: string[];
+        
+}
+
+//****************************************************************************
+// INPUT TYPE for MJ: Inbox Channel Types
+//****************************************************************************
+@InputType()
+export class CreateMJInboxChannelTypeInput {
+    @Field({ nullable: true })
+    ID?: string;
+
+    @Field({ nullable: true })
+    Name?: string;
+
+    @Field({ nullable: true })
+    DisplayName?: string;
+
+    @Field({ nullable: true })
+    Description: string | null;
+
+    @Field({ nullable: true })
+    DriverClass?: string;
+
+    @Field({ nullable: true })
+    Category?: string;
+
+    @Field({ nullable: true })
+    AuthMode?: string;
+
+    @Field({ nullable: true })
+    UserConnectedAccountTypeID: string | null;
+
+    @Field({ nullable: true })
+    CapabilitiesJSON?: string;
+
+    @Field({ nullable: true })
+    Icon: string | null;
+
+    @Field({ nullable: true })
+    BrandToken: string | null;
+
+    @Field(() => Int, { nullable: true })
+    DefaultRetentionDays?: number;
+
+    @Field(() => Int, { nullable: true })
+    MaxCacheDays?: number;
+
+    @Field({ nullable: true })
+    ProviderDocsURL: string | null;
+
+    @Field(() => Boolean, { nullable: true })
+    IsActive?: boolean;
+
+    @Field(() => RestoreContextInput, { nullable: true })
+    RestoreContext___?: RestoreContextInput;
+}
+    
+
+//****************************************************************************
+// INPUT TYPE for MJ: Inbox Channel Types
+//****************************************************************************
+@InputType()
+export class UpdateMJInboxChannelTypeInput {
+    @Field()
+    ID: string;
+
+    @Field({ nullable: true })
+    Name?: string;
+
+    @Field({ nullable: true })
+    DisplayName?: string;
+
+    @Field({ nullable: true })
+    Description?: string | null;
+
+    @Field({ nullable: true })
+    DriverClass?: string;
+
+    @Field({ nullable: true })
+    Category?: string;
+
+    @Field({ nullable: true })
+    AuthMode?: string;
+
+    @Field({ nullable: true })
+    UserConnectedAccountTypeID?: string | null;
+
+    @Field({ nullable: true })
+    CapabilitiesJSON?: string;
+
+    @Field({ nullable: true })
+    Icon?: string | null;
+
+    @Field({ nullable: true })
+    BrandToken?: string | null;
+
+    @Field(() => Int, { nullable: true })
+    DefaultRetentionDays?: number;
+
+    @Field(() => Int, { nullable: true })
+    MaxCacheDays?: number;
+
+    @Field({ nullable: true })
+    ProviderDocsURL?: string | null;
+
+    @Field(() => Boolean, { nullable: true })
+    IsActive?: boolean;
+
+    @Field(() => [KeyValuePairInput], { nullable: true })
+    OldValues___?: KeyValuePairInput[];
+
+    @Field(() => RestoreContextInput, { nullable: true })
+    RestoreContext___?: RestoreContextInput;
+}
+    
+//****************************************************************************
+// RESOLVER for MJ: Inbox Channel Types
+//****************************************************************************
+@Resolver(MJInboxChannelType_)
+export class MJInboxChannelTypeResolver extends ResolverBase {
+    @Mutation(() => MJInboxChannelType_)
+    async CreateMJInboxChannelType(
+        @Arg('input', () => CreateMJInboxChannelTypeInput) input: CreateMJInboxChannelTypeInput,
+        @Ctx() { providers, userPayload }: AppContext,
+        @PubSub() pubSub: PubSubEngine
+    ) {
+        const provider = GetReadWriteProvider(providers);
+        return this.CreateRecord('MJ: Inbox Channel Types', input, provider, userPayload, pubSub)
+    }
+        
+    @Mutation(() => MJInboxChannelType_)
+    async UpdateMJInboxChannelType(
+        @Arg('input', () => UpdateMJInboxChannelTypeInput) input: UpdateMJInboxChannelTypeInput,
+        @Ctx() { providers, userPayload }: AppContext,
+        @PubSub() pubSub: PubSubEngine
+    ) {
+        const provider = GetReadWriteProvider(providers);
+        return this.UpdateRecord('MJ: Inbox Channel Types', input, provider, userPayload, pubSub);
+    }
+    
+    @Mutation(() => MJInboxChannelType_)
+    async DeleteMJInboxChannelType(@Arg('ID', () => String) ID: string, @Arg('options___', () => DeleteOptionsInput) options: DeleteOptionsInput, @Ctx() { providers, userPayload }: AppContext, @PubSub() pubSub: PubSubEngine) {
+        const provider = GetReadWriteProvider(providers);
+        const key = new CompositeKey([{FieldName: 'ID', Value: ID}]);
+        return this.DeleteRecord('MJ: Inbox Channel Types', key, options, provider, userPayload, pubSub);
+    }
+    
+}
+
+//****************************************************************************
+// ENTITY CLASS for MJ: Inbox Entity Links
+//****************************************************************************
+@ObjectType({ description: "Principal-bound inline T0 entity self-links, owner-only Private Link bindings, and team-visible click-to-redact Shared Snapshot promotions connecting Inbox threads to MJ business records." })
+export class MJInboxEntityLink_ {
+    @Field() 
+    @MaxLength(36)
+    ID: string;
+        
+    @Field({nullable: true}) 
+    @MaxLength(36)
+    ThreadID?: string;
+        
+    @Field({nullable: true}) 
+    @MaxLength(36)
+    MessageID?: string;
+        
+    @Field({nullable: true}) 
+    @MaxLength(36)
+    ResolvedForUserID?: string;
+        
+    @Field({nullable: true}) 
+    @MaxLength(36)
+    TargetEntityID?: string;
+        
+    @Field({nullable: true, description: "Polymorphic target business record primary key paired with TargetEntityID (EntityIDFieldName declared in metadata)."}) 
+    @MaxLength(450)
+    TargetRecordID?: string;
+        
+    @Field({nullable: true, description: "Cached display label of the linked target record; always re-verified under live RLS/FLS prior to rendering."}) 
+    @MaxLength(255)
+    TargetDisplayName?: string;
+        
+    @Field({nullable: true, description: "Visibility and binding tier: Inline T0 (owner overlay), Private Link (owner-only record pointer), or Shared Snapshot (immutable team record)."}) 
+    @MaxLength(30)
+    LinkKind?: string;
+        
+    @Field({nullable: true}) 
+    @MaxLength(36)
+    ResolverID?: string;
+        
+    @Field({nullable: true, description: "W3C TextQuoteAnchor JSON (Exact, Prefix, Suffix, and keyed HMAC-SHA-256 CanonicalDigest) surviving message edits via Reanchor()."}) 
+    TextQuoteAnchorJSON?: string;
+        
+    @Field(() => Float, {nullable: true, description: "Normalized match confidence between 0.0000 and 1.0000."}) 
+    Confidence?: number;
+        
+    @Field({nullable: true, description: "Link lifecycle and user feedback state: Active, Confirmed, Dismissed, Corrected, or Retracted."}) 
+    @MaxLength(20)
+    State?: string;
+        
+    @Field({nullable: true}) 
+    @MaxLength(36)
+    PromotionSinkID?: string;
+        
+    @Field({nullable: true, description: "Record identifier returned by the target BaseInboxPromotionSink upon Shared Snapshot persistence."}) 
+    @MaxLength(450)
+    SinkRecordID?: string;
+        
+    @Field({nullable: true, description: "Immutable post-redaction snapshot body written for Shared Snapshot promotions (with owner inline links stripped)."}) 
+    RedactedSnapshotText?: string;
+        
+    @Field({nullable: true, description: "JSON array of applied click-to-redact TextQuoteAnchor spans and replacement labels."}) 
+    RedactionsJSON?: string;
+        
+    @Field({nullable: true, description: "JSON array of Pre-Flight governance scan findings (Blocking/Warning) and human acknowledgments recorded at promotion time."}) 
+    PreflightWarningsJSON?: string;
+        
+    @Field({nullable: true, description: "Timestamp with offset when this link was promoted to a Shared Snapshot."}) 
+    PromotedAt?: Date;
+        
+    @Field() 
+    _mj__CreatedAt: Date;
+        
+    @Field() 
+    _mj__UpdatedAt: Date;
+        
+    @Field({nullable: true}) 
+    @MaxLength(100)
+    ResolvedForUser?: string;
+        
+    @Field({nullable: true}) 
+    @MaxLength(255)
+    TargetEntity?: string;
+        
+    @Field({nullable: true}) 
+    @MaxLength(100)
+    Resolver?: string;
+        
+    @Field({nullable: true}) 
+    @MaxLength(100)
+    PromotionSink?: string;
+        
+    @Field(() => [String], { nullable: true, description: `Field-level security: when non-null, the fields on this entity the calling user may read. Any other field arriving as null was withheld by the server rather than genuinely empty. Null for callers with no field restrictions.` })
+    ReadableFields___?: string[];
+        
+}
+
+//****************************************************************************
+// INPUT TYPE for MJ: Inbox Entity Links
+//****************************************************************************
+@InputType()
+export class CreateMJInboxEntityLinkInput {
+    @Field({ nullable: true })
+    ID?: string;
+
+    @Field({ nullable: true })
+    ThreadID?: string;
+
+    @Field({ nullable: true })
+    MessageID: string | null;
+
+    @Field({ nullable: true })
+    ResolvedForUserID?: string;
+
+    @Field({ nullable: true })
+    TargetEntityID?: string;
+
+    @Field({ nullable: true })
+    TargetRecordID?: string;
+
+    @Field({ nullable: true })
+    TargetDisplayName: string | null;
+
+    @Field({ nullable: true })
+    LinkKind?: string;
+
+    @Field({ nullable: true })
+    ResolverID?: string;
+
+    @Field({ nullable: true })
+    TextQuoteAnchorJSON: string | null;
+
+    @Field(() => Float, { nullable: true })
+    Confidence?: number;
+
+    @Field({ nullable: true })
+    State?: string;
+
+    @Field({ nullable: true })
+    PromotionSinkID: string | null;
+
+    @Field({ nullable: true })
+    SinkRecordID: string | null;
+
+    @Field({ nullable: true })
+    RedactedSnapshotText: string | null;
+
+    @Field({ nullable: true })
+    RedactionsJSON: string | null;
+
+    @Field({ nullable: true })
+    PreflightWarningsJSON: string | null;
+
+    @Field({ nullable: true })
+    PromotedAt: Date | null;
+
+    @Field(() => RestoreContextInput, { nullable: true })
+    RestoreContext___?: RestoreContextInput;
+}
+    
+
+//****************************************************************************
+// INPUT TYPE for MJ: Inbox Entity Links
+//****************************************************************************
+@InputType()
+export class UpdateMJInboxEntityLinkInput {
+    @Field()
+    ID: string;
+
+    @Field({ nullable: true })
+    ThreadID?: string;
+
+    @Field({ nullable: true })
+    MessageID?: string | null;
+
+    @Field({ nullable: true })
+    ResolvedForUserID?: string;
+
+    @Field({ nullable: true })
+    TargetEntityID?: string;
+
+    @Field({ nullable: true })
+    TargetRecordID?: string;
+
+    @Field({ nullable: true })
+    TargetDisplayName?: string | null;
+
+    @Field({ nullable: true })
+    LinkKind?: string;
+
+    @Field({ nullable: true })
+    ResolverID?: string;
+
+    @Field({ nullable: true })
+    TextQuoteAnchorJSON?: string | null;
+
+    @Field(() => Float, { nullable: true })
+    Confidence?: number;
+
+    @Field({ nullable: true })
+    State?: string;
+
+    @Field({ nullable: true })
+    PromotionSinkID?: string | null;
+
+    @Field({ nullable: true })
+    SinkRecordID?: string | null;
+
+    @Field({ nullable: true })
+    RedactedSnapshotText?: string | null;
+
+    @Field({ nullable: true })
+    RedactionsJSON?: string | null;
+
+    @Field({ nullable: true })
+    PreflightWarningsJSON?: string | null;
+
+    @Field({ nullable: true })
+    PromotedAt?: Date | null;
+
+    @Field(() => [KeyValuePairInput], { nullable: true })
+    OldValues___?: KeyValuePairInput[];
+
+    @Field(() => RestoreContextInput, { nullable: true })
+    RestoreContext___?: RestoreContextInput;
+}
+    
+//****************************************************************************
+// RESOLVER for MJ: Inbox Entity Links
+//****************************************************************************
+@Resolver(MJInboxEntityLink_)
+export class MJInboxEntityLinkResolver extends ResolverBase {
+    @Mutation(() => MJInboxEntityLink_)
+    async CreateMJInboxEntityLink(
+        @Arg('input', () => CreateMJInboxEntityLinkInput) input: CreateMJInboxEntityLinkInput,
+        @Ctx() { providers, userPayload }: AppContext,
+        @PubSub() pubSub: PubSubEngine
+    ) {
+        const provider = GetReadWriteProvider(providers);
+        return this.CreateRecord('MJ: Inbox Entity Links', input, provider, userPayload, pubSub)
+    }
+        
+    @Mutation(() => MJInboxEntityLink_)
+    async UpdateMJInboxEntityLink(
+        @Arg('input', () => UpdateMJInboxEntityLinkInput) input: UpdateMJInboxEntityLinkInput,
+        @Ctx() { providers, userPayload }: AppContext,
+        @PubSub() pubSub: PubSubEngine
+    ) {
+        const provider = GetReadWriteProvider(providers);
+        return this.UpdateRecord('MJ: Inbox Entity Links', input, provider, userPayload, pubSub);
+    }
+    
+    @Mutation(() => MJInboxEntityLink_)
+    async DeleteMJInboxEntityLink(@Arg('ID', () => String) ID: string, @Arg('options___', () => DeleteOptionsInput) options: DeleteOptionsInput, @Ctx() { providers, userPayload }: AppContext, @PubSub() pubSub: PubSubEngine) {
+        const provider = GetReadWriteProvider(providers);
+        const key = new CompositeKey([{FieldName: 'ID', Value: ID}]);
+        return this.DeleteRecord('MJ: Inbox Entity Links', key, options, provider, userPayload, pubSub);
+    }
+    
+}
+
+//****************************************************************************
+// ENTITY CLASS for MJ: Inbox Entity Resolvers
+//****************************************************************************
+@ObjectType({ description: "Metadata type table registering pluggable Inbox entity-linking resolvers resolved via ClassFactory(BaseInboxEntityResolver, DriverClass), executing strictly under principal RLS/FLS." })
+export class MJInboxEntityResolver_ {
+    @Field() 
+    @MaxLength(36)
+    ID: string;
+        
+    @Field({nullable: true, description: "Canonical unique name of the entity resolver (e.g., Deterministic T0 Resolver)."}) 
+    @MaxLength(100)
+    Name?: string;
+        
+    @Field({nullable: true, description: "Summary of matching strategy, entity scope, and cost characteristics for this resolver."}) 
+    @MaxLength(500)
+    Description?: string;
+        
+    @Field({nullable: true, description: "ClassFactory registration key implementing BaseInboxEntityResolver via @RegisterClass."}) 
+    @MaxLength(255)
+    DriverClass?: string;
+        
+    @Field(() => Int, {nullable: true, description: "Execution priority order across active resolvers (lower numbers run first)."}) 
+    Priority?: number;
+        
+    @Field(() => Boolean, {nullable: true, description: "Whether this entity resolver is enabled for message hydration and self-linking passes."}) 
+    IsEnabled?: boolean;
+        
+    @Field({nullable: true, description: "Optional JSON configuration controlling candidate entity sets, code regex patterns, or confidence thresholds."}) 
+    ConfigurationJSON?: string;
+        
+    @Field() 
+    _mj__CreatedAt: Date;
+        
+    @Field() 
+    _mj__UpdatedAt: Date;
+        
+    @Field(() => [String], { nullable: true, description: `Field-level security: when non-null, the fields on this entity the calling user may read. Any other field arriving as null was withheld by the server rather than genuinely empty. Null for callers with no field restrictions.` })
+    ReadableFields___?: string[];
+        
+}
+
+//****************************************************************************
+// INPUT TYPE for MJ: Inbox Entity Resolvers
+//****************************************************************************
+@InputType()
+export class CreateMJInboxEntityResolverInput {
+    @Field({ nullable: true })
+    ID?: string;
+
+    @Field({ nullable: true })
+    Name?: string;
+
+    @Field({ nullable: true })
+    Description: string | null;
+
+    @Field({ nullable: true })
+    DriverClass?: string;
+
+    @Field(() => Int, { nullable: true })
+    Priority?: number;
+
+    @Field(() => Boolean, { nullable: true })
+    IsEnabled?: boolean;
+
+    @Field({ nullable: true })
+    ConfigurationJSON: string | null;
+
+    @Field(() => RestoreContextInput, { nullable: true })
+    RestoreContext___?: RestoreContextInput;
+}
+    
+
+//****************************************************************************
+// INPUT TYPE for MJ: Inbox Entity Resolvers
+//****************************************************************************
+@InputType()
+export class UpdateMJInboxEntityResolverInput {
+    @Field()
+    ID: string;
+
+    @Field({ nullable: true })
+    Name?: string;
+
+    @Field({ nullable: true })
+    Description?: string | null;
+
+    @Field({ nullable: true })
+    DriverClass?: string;
+
+    @Field(() => Int, { nullable: true })
+    Priority?: number;
+
+    @Field(() => Boolean, { nullable: true })
+    IsEnabled?: boolean;
+
+    @Field({ nullable: true })
+    ConfigurationJSON?: string | null;
+
+    @Field(() => [KeyValuePairInput], { nullable: true })
+    OldValues___?: KeyValuePairInput[];
+
+    @Field(() => RestoreContextInput, { nullable: true })
+    RestoreContext___?: RestoreContextInput;
+}
+    
+//****************************************************************************
+// RESOLVER for MJ: Inbox Entity Resolvers
+//****************************************************************************
+@Resolver(MJInboxEntityResolver_)
+export class MJInboxEntityResolverResolver extends ResolverBase {
+    @Mutation(() => MJInboxEntityResolver_)
+    async CreateMJInboxEntityResolver(
+        @Arg('input', () => CreateMJInboxEntityResolverInput) input: CreateMJInboxEntityResolverInput,
+        @Ctx() { providers, userPayload }: AppContext,
+        @PubSub() pubSub: PubSubEngine
+    ) {
+        const provider = GetReadWriteProvider(providers);
+        return this.CreateRecord('MJ: Inbox Entity Resolvers', input, provider, userPayload, pubSub)
+    }
+        
+    @Mutation(() => MJInboxEntityResolver_)
+    async UpdateMJInboxEntityResolver(
+        @Arg('input', () => UpdateMJInboxEntityResolverInput) input: UpdateMJInboxEntityResolverInput,
+        @Ctx() { providers, userPayload }: AppContext,
+        @PubSub() pubSub: PubSubEngine
+    ) {
+        const provider = GetReadWriteProvider(providers);
+        return this.UpdateRecord('MJ: Inbox Entity Resolvers', input, provider, userPayload, pubSub);
+    }
+    
+    @Mutation(() => MJInboxEntityResolver_)
+    async DeleteMJInboxEntityResolver(@Arg('ID', () => String) ID: string, @Arg('options___', () => DeleteOptionsInput) options: DeleteOptionsInput, @Ctx() { providers, userPayload }: AppContext, @PubSub() pubSub: PubSubEngine) {
+        const provider = GetReadWriteProvider(providers);
+        const key = new CompositeKey([{FieldName: 'ID', Value: ID}]);
+        return this.DeleteRecord('MJ: Inbox Entity Resolvers', key, options, provider, userPayload, pubSub);
+    }
+    
+}
+
+//****************************************************************************
+// ENTITY CLASS for MJ: Inbox Governance Policies
+//****************************************************************************
+@ObjectType({ description: "3-tier monotonic governance policy and Inbox configuration (Organization -> Department/Role -> User). Lower tiers may tighten restrictions or pick preferences within upper ceilings, never weaken upper-tier prohibitions." })
+export class MJInboxGovernancePolicy_ {
+    @Field() 
+    @MaxLength(36)
+    ID: string;
+        
+    @Field({nullable: true, description: "Human-readable policy name (e.g., Organization Default Policy, Sales Department Policy, User Override)."}) 
+    @MaxLength(150)
+    Name?: string;
+        
+    @Field({nullable: true, description: "Administrative summary of the governance rules and intent captured by this policy tier."}) 
+    @MaxLength(500)
+    Description?: string;
+        
+    @Field({nullable: true, description: "Monotonic hierarchy tier: Organization (highest ceiling), Department, Role, or User (narrowest override)."}) 
+    @MaxLength(20)
+    ScopeLevel?: string;
+        
+    @Field({nullable: true}) 
+    @MaxLength(36)
+    RoleID?: string;
+        
+    @Field({nullable: true}) 
+    @MaxLength(36)
+    UserID?: string;
+        
+    @Field({nullable: true, description: "Department identifier targeted when ScopeLevel is Department (NULL for other scope levels)."}) 
+    @MaxLength(150)
+    DepartmentKey?: string;
+        
+    @Field(() => Int, {nullable: true, description: "Tie-breaking priority among peer policies within the same tier (lower executes first; monotonic intersection takes the strictest bound across all matching tiers)."}) 
+    Priority?: number;
+        
+    @Field(() => Boolean, {nullable: true, description: "Whether autonomous agents may send messages to external recipients without prior approval (monotonic AND across tiers; defaults to 0)."}) 
+    AllowExternalAutoSend?: boolean;
+        
+    @Field(() => Boolean, {nullable: true, description: "Whether autonomous agents may send messages to internal recipients (monotonic AND across tiers; defaults to 0)."}) 
+    AllowInternalAutoSend?: boolean;
+        
+    @Field(() => Boolean, {nullable: true, description: "Whether agents and the composer Draft Reply button may generate editable reply drafts (monotonic AND across tiers)."}) 
+    AllowAgentDrafting?: boolean;
+        
+    @Field(() => Boolean, {nullable: true, description: "Whether external sends initiated by agents require an explicit human approval request before dispatch (monotonic OR across tiers; defaults to 1)."}) 
+    RequireApprovalForExternal?: boolean;
+        
+    @Field(() => Int, {nullable: true, description: "Hourly cap on agent-initiated sends per user (monotonic MIN across tiers; 0 disables autonomous sends)."}) 
+    MaxAutoSendsPerHour?: number;
+        
+    @Field(() => Int, {nullable: true, description: "Minimum Server Undo Outbox grace period in seconds before outbound delivery dispatches (monotonic MAX across tiers; defaults to 10s)."}) 
+    UndoWindowSeconds?: number;
+        
+    @Field(() => Int, {nullable: true, description: "Dwell duration in milliseconds before opening a thread triggers bidirectional mark-as-read (defaults to 1500ms)."}) 
+    ReadDwellMs?: number;
+        
+    @Field(() => Int, {nullable: true, description: "Minimum unmentioned chat messages per hour in a room before busy-chat collapse activates (defaults to 5)."}) 
+    BusyChatCollapseThreshold?: number;
+        
+    @Field(() => Int, {nullable: true, description: "Maximum encrypted body cache retention days (monotonic MIN across tiers; defaults to 90 days)."}) 
+    BodyRetentionDays?: number;
+        
+    @Field({nullable: true, description: "Optional JSON array of InboxChannelType IDs permitted by this policy tier (monotonic set intersection across tiers; NULL = unrestricted at this tier)."}) 
+    AllowedChannelTypeIDsJSON?: string;
+        
+    @Field(() => Boolean, {nullable: true, description: "Whether the fast swappable MJ: AI Prompts triage pass runs after message hydration (0 = pure $0 deterministic mode; monotonic AND if Org disables AI triage)."}) 
+    EnableAITriage?: boolean;
+        
+    @Field({nullable: true}) 
+    @MaxLength(36)
+    DefaultTriagePromptID?: string;
+        
+    @Field({nullable: true}) 
+    @MaxLength(36)
+    DefaultDraftPromptID?: string;
+        
+    @Field({nullable: true}) 
+    @MaxLength(36)
+    DefaultEntityLinkPromptID?: string;
+        
+    @Field({nullable: true, description: "Additional extensible policy configuration JSON (e.g., internal domain list, custom DLP patterns, quiet hours)."}) 
+    ConfigJSON?: string;
+        
+    @Field(() => Boolean, {nullable: true, description: "Whether this governance policy record is active during effective policy resolution."}) 
+    IsActive?: boolean;
+        
+    @Field() 
+    _mj__CreatedAt: Date;
+        
+    @Field() 
+    _mj__UpdatedAt: Date;
+        
+    @Field({nullable: true}) 
+    @MaxLength(50)
+    Role?: string;
+        
+    @Field({nullable: true}) 
+    @MaxLength(100)
+    User?: string;
+        
+    @Field({nullable: true}) 
+    @MaxLength(255)
+    DefaultTriagePrompt?: string;
+        
+    @Field({nullable: true}) 
+    @MaxLength(255)
+    DefaultDraftPrompt?: string;
+        
+    @Field({nullable: true}) 
+    @MaxLength(255)
+    DefaultEntityLinkPrompt?: string;
+        
+    @Field(() => [String], { nullable: true, description: `Field-level security: when non-null, the fields on this entity the calling user may read. Any other field arriving as null was withheld by the server rather than genuinely empty. Null for callers with no field restrictions.` })
+    ReadableFields___?: string[];
+        
+}
+
+//****************************************************************************
+// INPUT TYPE for MJ: Inbox Governance Policies
+//****************************************************************************
+@InputType()
+export class CreateMJInboxGovernancePolicyInput {
+    @Field({ nullable: true })
+    ID?: string;
+
+    @Field({ nullable: true })
+    Name?: string;
+
+    @Field({ nullable: true })
+    Description: string | null;
+
+    @Field({ nullable: true })
+    ScopeLevel?: string;
+
+    @Field({ nullable: true })
+    RoleID: string | null;
+
+    @Field({ nullable: true })
+    UserID: string | null;
+
+    @Field({ nullable: true })
+    DepartmentKey: string | null;
+
+    @Field(() => Int, { nullable: true })
+    Priority?: number;
+
+    @Field(() => Boolean, { nullable: true })
+    AllowExternalAutoSend?: boolean;
+
+    @Field(() => Boolean, { nullable: true })
+    AllowInternalAutoSend?: boolean;
+
+    @Field(() => Boolean, { nullable: true })
+    AllowAgentDrafting?: boolean;
+
+    @Field(() => Boolean, { nullable: true })
+    RequireApprovalForExternal?: boolean;
+
+    @Field(() => Int, { nullable: true })
+    MaxAutoSendsPerHour?: number;
+
+    @Field(() => Int, { nullable: true })
+    UndoWindowSeconds?: number;
+
+    @Field(() => Int, { nullable: true })
+    ReadDwellMs?: number;
+
+    @Field(() => Int, { nullable: true })
+    BusyChatCollapseThreshold?: number;
+
+    @Field(() => Int, { nullable: true })
+    BodyRetentionDays?: number;
+
+    @Field({ nullable: true })
+    AllowedChannelTypeIDsJSON: string | null;
+
+    @Field(() => Boolean, { nullable: true })
+    EnableAITriage?: boolean;
+
+    @Field({ nullable: true })
+    DefaultTriagePromptID: string | null;
+
+    @Field({ nullable: true })
+    DefaultDraftPromptID: string | null;
+
+    @Field({ nullable: true })
+    DefaultEntityLinkPromptID: string | null;
+
+    @Field({ nullable: true })
+    ConfigJSON: string | null;
+
+    @Field(() => Boolean, { nullable: true })
+    IsActive?: boolean;
+
+    @Field(() => RestoreContextInput, { nullable: true })
+    RestoreContext___?: RestoreContextInput;
+}
+    
+
+//****************************************************************************
+// INPUT TYPE for MJ: Inbox Governance Policies
+//****************************************************************************
+@InputType()
+export class UpdateMJInboxGovernancePolicyInput {
+    @Field()
+    ID: string;
+
+    @Field({ nullable: true })
+    Name?: string;
+
+    @Field({ nullable: true })
+    Description?: string | null;
+
+    @Field({ nullable: true })
+    ScopeLevel?: string;
+
+    @Field({ nullable: true })
+    RoleID?: string | null;
+
+    @Field({ nullable: true })
+    UserID?: string | null;
+
+    @Field({ nullable: true })
+    DepartmentKey?: string | null;
+
+    @Field(() => Int, { nullable: true })
+    Priority?: number;
+
+    @Field(() => Boolean, { nullable: true })
+    AllowExternalAutoSend?: boolean;
+
+    @Field(() => Boolean, { nullable: true })
+    AllowInternalAutoSend?: boolean;
+
+    @Field(() => Boolean, { nullable: true })
+    AllowAgentDrafting?: boolean;
+
+    @Field(() => Boolean, { nullable: true })
+    RequireApprovalForExternal?: boolean;
+
+    @Field(() => Int, { nullable: true })
+    MaxAutoSendsPerHour?: number;
+
+    @Field(() => Int, { nullable: true })
+    UndoWindowSeconds?: number;
+
+    @Field(() => Int, { nullable: true })
+    ReadDwellMs?: number;
+
+    @Field(() => Int, { nullable: true })
+    BusyChatCollapseThreshold?: number;
+
+    @Field(() => Int, { nullable: true })
+    BodyRetentionDays?: number;
+
+    @Field({ nullable: true })
+    AllowedChannelTypeIDsJSON?: string | null;
+
+    @Field(() => Boolean, { nullable: true })
+    EnableAITriage?: boolean;
+
+    @Field({ nullable: true })
+    DefaultTriagePromptID?: string | null;
+
+    @Field({ nullable: true })
+    DefaultDraftPromptID?: string | null;
+
+    @Field({ nullable: true })
+    DefaultEntityLinkPromptID?: string | null;
+
+    @Field({ nullable: true })
+    ConfigJSON?: string | null;
+
+    @Field(() => Boolean, { nullable: true })
+    IsActive?: boolean;
+
+    @Field(() => [KeyValuePairInput], { nullable: true })
+    OldValues___?: KeyValuePairInput[];
+
+    @Field(() => RestoreContextInput, { nullable: true })
+    RestoreContext___?: RestoreContextInput;
+}
+    
+//****************************************************************************
+// RESOLVER for MJ: Inbox Governance Policies
+//****************************************************************************
+@Resolver(MJInboxGovernancePolicy_)
+export class MJInboxGovernancePolicyResolver extends ResolverBase {
+    @Mutation(() => MJInboxGovernancePolicy_)
+    async CreateMJInboxGovernancePolicy(
+        @Arg('input', () => CreateMJInboxGovernancePolicyInput) input: CreateMJInboxGovernancePolicyInput,
+        @Ctx() { providers, userPayload }: AppContext,
+        @PubSub() pubSub: PubSubEngine
+    ) {
+        const provider = GetReadWriteProvider(providers);
+        return this.CreateRecord('MJ: Inbox Governance Policies', input, provider, userPayload, pubSub)
+    }
+        
+    @Mutation(() => MJInboxGovernancePolicy_)
+    async UpdateMJInboxGovernancePolicy(
+        @Arg('input', () => UpdateMJInboxGovernancePolicyInput) input: UpdateMJInboxGovernancePolicyInput,
+        @Ctx() { providers, userPayload }: AppContext,
+        @PubSub() pubSub: PubSubEngine
+    ) {
+        const provider = GetReadWriteProvider(providers);
+        return this.UpdateRecord('MJ: Inbox Governance Policies', input, provider, userPayload, pubSub);
+    }
+    
+    @Mutation(() => MJInboxGovernancePolicy_)
+    async DeleteMJInboxGovernancePolicy(@Arg('ID', () => String) ID: string, @Arg('options___', () => DeleteOptionsInput) options: DeleteOptionsInput, @Ctx() { providers, userPayload }: AppContext, @PubSub() pubSub: PubSubEngine) {
+        const provider = GetReadWriteProvider(providers);
+        const key = new CompositeKey([{FieldName: 'ID', Value: ID}]);
+        return this.DeleteRecord('MJ: Inbox Governance Policies', key, options, provider, userPayload, pubSub);
+    }
+    
+}
+
+//****************************************************************************
+// ENTITY CLASS for MJ: Inbox Messages
+//****************************************************************************
+@ObjectType({ description: "Individual message, draft, or queued outbound reply inside an InboxThread, including keyed HMAC anchor digest, 10s Server Undo Outbox tracking, External-Audience hash, and agent governance audit trail." })
+export class MJInboxMessage_ {
+    @Field() 
+    @MaxLength(36)
+    ID: string;
+        
+    @Field({nullable: true}) 
+    @MaxLength(36)
+    ThreadID?: string;
+        
+    @Field({nullable: true}) 
+    @MaxLength(36)
+    AccountID?: string;
+        
+    @Field({nullable: true}) 
+    @MaxLength(36)
+    OwnerUserID?: string;
+        
+    @Field({nullable: true, description: "Immutable provider message identifier (e.g., Graph ImmutableId, Gmail message ID, Slack ts, or local fixture ID) scoped to AccountID."}) 
+    @MaxLength(450)
+    ProviderMessageID?: string;
+        
+    @Field({nullable: true, description: "Message traffic direction: Inbound or Outbound."}) 
+    @MaxLength(20)
+    Direction?: string;
+        
+    @Field({nullable: true, description: "Composition kind: Original (new compose), Reply, Reply All, Forward, or Draft."}) 
+    @MaxLength(20)
+    MessageKind?: string;
+        
+    @Field({nullable: true, description: "Authorship provenance for governance & DLP enforcement: Human, Agent Draft Unedited, Agent Draft Edited, Agent Auto Send, or External Sender."}) 
+    @MaxLength(30)
+    AuthoredBy?: string;
+        
+    @Field({nullable: true, description: "Normalized source modality: Email, Calendar, Slack, Teams, Collaboration, Shared Mailbox, Community, Portal, Ticket, or Other."}) 
+    @MaxLength(30)
+    SourceChannelKind?: string;
+        
+    @Field({nullable: true, description: "Display name of the message sender."}) 
+    @MaxLength(255)
+    SenderName?: string;
+        
+    @Field({nullable: true, description: "Email address, handle, or channel address of the message sender."}) 
+    @MaxLength(320)
+    SenderAddress?: string;
+        
+    @Field({nullable: true, description: "JSON object containing To, CC, and BCC recipient arrays with name, address, and external classification."}) 
+    RecipientsJSON?: string;
+        
+    @Field({nullable: true, description: "Message-level subject line."}) 
+    @MaxLength(500)
+    Subject?: string;
+        
+    @Field({nullable: true, description: "Canonical plain-text body used for deterministic T0 entity anchoring, search, and pre-flight scanning."}) 
+    BodyPlainText?: string;
+        
+    @Field({nullable: true, description: "Sanitized HTML body rendered inside a strict sandboxed container."}) 
+    BodyHTML?: string;
+        
+    @Field({nullable: true, description: "Keyed HMAC-SHA-256 digest of BodyPlainText used to verify TextQuoteAnchor integrity and trigger re-anchoring on edited messages."}) 
+    @MaxLength(128)
+    CanonicalDigest?: string;
+        
+    @Field({nullable: true, description: "JSON array of attachment metadata (opaque AttachmentKey, filename, MIME type, byte size, AV scan status)."}) 
+    AttachmentsJSON?: string;
+        
+    @Field({nullable: true, description: "Timestamp with offset when the message was sent by its author."}) 
+    SentAt?: Date;
+        
+    @Field({nullable: true, description: "Timestamp with offset when the message was received or ingested."}) 
+    ReceivedAt?: Date;
+        
+    @Field(() => Boolean, {nullable: true, description: "Per-message read flag synchronized according to the channel provider ReadState capability."}) 
+    IsRead?: boolean;
+        
+    @Field(() => Boolean, {nullable: true, description: "Whether this record represents an unsent draft (human-authored or AI-drafted)."}) 
+    IsDraft?: boolean;
+        
+    @Field({nullable: true, description: "Server Undo Outbox & approval pipeline state: None, Queued Undo, Sent, Cancelled, or Pending Approval."}) 
+    @MaxLength(20)
+    OutboxState?: string;
+        
+    @Field({nullable: true, description: "Scheduled dispatch timestamp after the configurable Server Undo Outbox grace window elapses."}) 
+    OutboxSendsAt?: Date;
+        
+    @Field({nullable: true, description: "Server-computed HMAC over the normalized recipient set verified at send time to defeat TOCTOU external-recipient changes."}) 
+    @MaxLength(128)
+    AudienceHash?: string;
+        
+    @Field(() => Boolean, {nullable: true, description: "Whether the human sender explicitly acknowledged the External-Audience Guardrail prior to queueing outbound delivery."}) 
+    ExternalAcknowledged?: boolean;
+        
+    @Field({nullable: true}) 
+    @MaxLength(36)
+    InitiatedByAgentRunID?: string;
+        
+    @Field({nullable: true}) 
+    @MaxLength(36)
+    ActionExecutionLogID?: string;
+        
+    @Field({nullable: true}) 
+    @MaxLength(36)
+    ApprovalRequestID?: string;
+        
+    @Field({nullable: true, description: "Immutable JSON snapshot of the resolved 3-tier monotonic governance policy decision recorded at draft/send time."}) 
+    GovernanceDecisionJSON?: string;
+        
+    @Field({nullable: true, description: "Provider-specific structured metadata JSON (e.g., calendar start/end/RSVP, Slack channel/ts, Teams chat ID, quoted history snippet)."}) 
+    MetadataJSON?: string;
+        
+    @Field() 
+    _mj__CreatedAt: Date;
+        
+    @Field() 
+    _mj__UpdatedAt: Date;
+        
+    @Field({nullable: true, description: "Timestamp when an InboxOutboxDispatcher worker atomically claimed this message into Sending state."}) 
+    OutboxClaimedAt?: Date;
+        
+    @Field({nullable: true, description: "Last dispatch failure or ambiguous post-dispatch persistence error recorded by the outbox dispatcher."}) 
+    OutboxError?: string;
+        
+    @Field({nullable: true, description: "User who explicitly authorized sending this message (distinct from InitiatedByAgentRunID when a human sends an agent-authored draft)."}) 
+    @MaxLength(36)
+    SendAuthorizedByUserID?: string;
+        
+    @Field({nullable: true}) 
+    @MaxLength(100)
+    OwnerUser?: string;
+        
+    @Field({nullable: true}) 
+    @MaxLength(255)
+    InitiatedByAgentRun?: string;
+        
+    @Field({nullable: true}) 
+    @MaxLength(425)
+    ActionExecutionLog?: string;
+        
+    @Field({nullable: true}) 
+    @MaxLength(100)
+    SendAuthorizedByUser?: string;
+        
+    @Field(() => [String], { nullable: true, description: `Field-level security: when non-null, the fields on this entity the calling user may read. Any other field arriving as null was withheld by the server rather than genuinely empty. Null for callers with no field restrictions.` })
+    ReadableFields___?: string[];
+        
+}
+
+//****************************************************************************
+// INPUT TYPE for MJ: Inbox Messages
+//****************************************************************************
+@InputType()
+export class CreateMJInboxMessageInput {
+    @Field({ nullable: true })
+    ID?: string;
+
+    @Field({ nullable: true })
+    ThreadID?: string;
+
+    @Field({ nullable: true })
+    AccountID?: string;
+
+    @Field({ nullable: true })
+    OwnerUserID?: string;
+
+    @Field({ nullable: true })
+    ProviderMessageID?: string;
+
+    @Field({ nullable: true })
+    Direction?: string;
+
+    @Field({ nullable: true })
+    MessageKind?: string;
+
+    @Field({ nullable: true })
+    AuthoredBy?: string;
+
+    @Field({ nullable: true })
+    SourceChannelKind?: string;
+
+    @Field({ nullable: true })
+    SenderName: string | null;
+
+    @Field({ nullable: true })
+    SenderAddress: string | null;
+
+    @Field({ nullable: true })
+    RecipientsJSON: string | null;
+
+    @Field({ nullable: true })
+    Subject: string | null;
+
+    @Field({ nullable: true })
+    BodyPlainText: string | null;
+
+    @Field({ nullable: true })
+    BodyHTML: string | null;
+
+    @Field({ nullable: true })
+    CanonicalDigest: string | null;
+
+    @Field({ nullable: true })
+    AttachmentsJSON: string | null;
+
+    @Field({ nullable: true })
+    SentAt: Date | null;
+
+    @Field({ nullable: true })
+    ReceivedAt: Date | null;
+
+    @Field(() => Boolean, { nullable: true })
+    IsRead?: boolean;
+
+    @Field(() => Boolean, { nullable: true })
+    IsDraft?: boolean;
+
+    @Field({ nullable: true })
+    OutboxState?: string;
+
+    @Field({ nullable: true })
+    OutboxSendsAt: Date | null;
+
+    @Field({ nullable: true })
+    AudienceHash: string | null;
+
+    @Field(() => Boolean, { nullable: true })
+    ExternalAcknowledged?: boolean;
+
+    @Field({ nullable: true })
+    InitiatedByAgentRunID: string | null;
+
+    @Field({ nullable: true })
+    ActionExecutionLogID: string | null;
+
+    @Field({ nullable: true })
+    ApprovalRequestID: string | null;
+
+    @Field({ nullable: true })
+    GovernanceDecisionJSON: string | null;
+
+    @Field({ nullable: true })
+    MetadataJSON: string | null;
+
+    @Field({ nullable: true })
+    OutboxClaimedAt: Date | null;
+
+    @Field({ nullable: true })
+    OutboxError: string | null;
+
+    @Field({ nullable: true })
+    SendAuthorizedByUserID: string | null;
+
+    @Field(() => RestoreContextInput, { nullable: true })
+    RestoreContext___?: RestoreContextInput;
+}
+    
+
+//****************************************************************************
+// INPUT TYPE for MJ: Inbox Messages
+//****************************************************************************
+@InputType()
+export class UpdateMJInboxMessageInput {
+    @Field()
+    ID: string;
+
+    @Field({ nullable: true })
+    ThreadID?: string;
+
+    @Field({ nullable: true })
+    AccountID?: string;
+
+    @Field({ nullable: true })
+    OwnerUserID?: string;
+
+    @Field({ nullable: true })
+    ProviderMessageID?: string;
+
+    @Field({ nullable: true })
+    Direction?: string;
+
+    @Field({ nullable: true })
+    MessageKind?: string;
+
+    @Field({ nullable: true })
+    AuthoredBy?: string;
+
+    @Field({ nullable: true })
+    SourceChannelKind?: string;
+
+    @Field({ nullable: true })
+    SenderName?: string | null;
+
+    @Field({ nullable: true })
+    SenderAddress?: string | null;
+
+    @Field({ nullable: true })
+    RecipientsJSON?: string | null;
+
+    @Field({ nullable: true })
+    Subject?: string | null;
+
+    @Field({ nullable: true })
+    BodyPlainText?: string | null;
+
+    @Field({ nullable: true })
+    BodyHTML?: string | null;
+
+    @Field({ nullable: true })
+    CanonicalDigest?: string | null;
+
+    @Field({ nullable: true })
+    AttachmentsJSON?: string | null;
+
+    @Field({ nullable: true })
+    SentAt?: Date | null;
+
+    @Field({ nullable: true })
+    ReceivedAt?: Date | null;
+
+    @Field(() => Boolean, { nullable: true })
+    IsRead?: boolean;
+
+    @Field(() => Boolean, { nullable: true })
+    IsDraft?: boolean;
+
+    @Field({ nullable: true })
+    OutboxState?: string;
+
+    @Field({ nullable: true })
+    OutboxSendsAt?: Date | null;
+
+    @Field({ nullable: true })
+    AudienceHash?: string | null;
+
+    @Field(() => Boolean, { nullable: true })
+    ExternalAcknowledged?: boolean;
+
+    @Field({ nullable: true })
+    InitiatedByAgentRunID?: string | null;
+
+    @Field({ nullable: true })
+    ActionExecutionLogID?: string | null;
+
+    @Field({ nullable: true })
+    ApprovalRequestID?: string | null;
+
+    @Field({ nullable: true })
+    GovernanceDecisionJSON?: string | null;
+
+    @Field({ nullable: true })
+    MetadataJSON?: string | null;
+
+    @Field({ nullable: true })
+    OutboxClaimedAt?: Date | null;
+
+    @Field({ nullable: true })
+    OutboxError?: string | null;
+
+    @Field({ nullable: true })
+    SendAuthorizedByUserID?: string | null;
+
+    @Field(() => [KeyValuePairInput], { nullable: true })
+    OldValues___?: KeyValuePairInput[];
+
+    @Field(() => RestoreContextInput, { nullable: true })
+    RestoreContext___?: RestoreContextInput;
+}
+    
+//****************************************************************************
+// RESOLVER for MJ: Inbox Messages
+//****************************************************************************
+@Resolver(MJInboxMessage_)
+export class MJInboxMessageResolver extends ResolverBase {
+    @Mutation(() => MJInboxMessage_)
+    async CreateMJInboxMessage(
+        @Arg('input', () => CreateMJInboxMessageInput) input: CreateMJInboxMessageInput,
+        @Ctx() { providers, userPayload }: AppContext,
+        @PubSub() pubSub: PubSubEngine
+    ) {
+        const provider = GetReadWriteProvider(providers);
+        return this.CreateRecord('MJ: Inbox Messages', input, provider, userPayload, pubSub)
+    }
+        
+    @Mutation(() => MJInboxMessage_)
+    async UpdateMJInboxMessage(
+        @Arg('input', () => UpdateMJInboxMessageInput) input: UpdateMJInboxMessageInput,
+        @Ctx() { providers, userPayload }: AppContext,
+        @PubSub() pubSub: PubSubEngine
+    ) {
+        const provider = GetReadWriteProvider(providers);
+        return this.UpdateRecord('MJ: Inbox Messages', input, provider, userPayload, pubSub);
+    }
+    
+    @Mutation(() => MJInboxMessage_)
+    async DeleteMJInboxMessage(@Arg('ID', () => String) ID: string, @Arg('options___', () => DeleteOptionsInput) options: DeleteOptionsInput, @Ctx() { providers, userPayload }: AppContext, @PubSub() pubSub: PubSubEngine) {
+        const provider = GetReadWriteProvider(providers);
+        const key = new CompositeKey([{FieldName: 'ID', Value: ID}]);
+        return this.DeleteRecord('MJ: Inbox Messages', key, options, provider, userPayload, pubSub);
+    }
+    
+}
+
+//****************************************************************************
+// ENTITY CLASS for MJ: Inbox Promotion Sinks
+//****************************************************************************
+@ObjectType({ description: "Metadata registry of pluggable Attach-to-Record promotion sinks resolved via ClassFactory(BaseInboxPromotionSink, DriverClass)." })
+export class MJInboxPromotionSink_ {
+    @Field() 
+    @MaxLength(36)
+    ID: string;
+        
+    @Field({nullable: true, description: "Canonical unique name of the promotion sink."}) 
+    @MaxLength(100)
+    Name?: string;
+        
+    @Field({nullable: true, description: "Human-facing label rendered in the Attach-to-Record sink selector."}) 
+    @MaxLength(150)
+    DisplayName?: string;
+        
+    @Field({nullable: true, description: "Description of where and how promoted immutable snapshots are persisted by this sink."}) 
+    Description?: string;
+        
+    @Field({nullable: true, description: "ClassFactory registration key implementing BaseInboxPromotionSink via @RegisterClass."}) 
+    @MaxLength(255)
+    DriverClass?: string;
+        
+    @Field({nullable: true, description: "Optional JSON allowlist of target entity names supported by this sink (NULL allows any readable entity)."}) 
+    TargetEntitiesJSON?: string;
+        
+    @Field(() => Boolean, {nullable: true, description: "Whether this sink supports click-to-redact TextQuoteAnchor redactions on promoted snapshots."}) 
+    SupportsRedaction?: boolean;
+        
+    @Field(() => Boolean, {nullable: true, description: "Whether this sink enforces write-once-read-many archival retention semantics."}) 
+    SupportsWORM?: boolean;
+        
+    @Field(() => Boolean, {nullable: true, description: "Whether this promotion sink is active and selectable during Attach-to-Record flows."}) 
+    IsActive?: boolean;
+        
+    @Field() 
+    _mj__CreatedAt: Date;
+        
+    @Field() 
+    _mj__UpdatedAt: Date;
+        
+    @Field(() => [String], { nullable: true, description: `Field-level security: when non-null, the fields on this entity the calling user may read. Any other field arriving as null was withheld by the server rather than genuinely empty. Null for callers with no field restrictions.` })
+    ReadableFields___?: string[];
+        
+}
+
+//****************************************************************************
+// INPUT TYPE for MJ: Inbox Promotion Sinks
+//****************************************************************************
+@InputType()
+export class CreateMJInboxPromotionSinkInput {
+    @Field({ nullable: true })
+    ID?: string;
+
+    @Field({ nullable: true })
+    Name?: string;
+
+    @Field({ nullable: true })
+    DisplayName?: string;
+
+    @Field({ nullable: true })
+    Description: string | null;
+
+    @Field({ nullable: true })
+    DriverClass?: string;
+
+    @Field({ nullable: true })
+    TargetEntitiesJSON: string | null;
+
+    @Field(() => Boolean, { nullable: true })
+    SupportsRedaction?: boolean;
+
+    @Field(() => Boolean, { nullable: true })
+    SupportsWORM?: boolean;
+
+    @Field(() => Boolean, { nullable: true })
+    IsActive?: boolean;
+
+    @Field(() => RestoreContextInput, { nullable: true })
+    RestoreContext___?: RestoreContextInput;
+}
+    
+
+//****************************************************************************
+// INPUT TYPE for MJ: Inbox Promotion Sinks
+//****************************************************************************
+@InputType()
+export class UpdateMJInboxPromotionSinkInput {
+    @Field()
+    ID: string;
+
+    @Field({ nullable: true })
+    Name?: string;
+
+    @Field({ nullable: true })
+    DisplayName?: string;
+
+    @Field({ nullable: true })
+    Description?: string | null;
+
+    @Field({ nullable: true })
+    DriverClass?: string;
+
+    @Field({ nullable: true })
+    TargetEntitiesJSON?: string | null;
+
+    @Field(() => Boolean, { nullable: true })
+    SupportsRedaction?: boolean;
+
+    @Field(() => Boolean, { nullable: true })
+    SupportsWORM?: boolean;
+
+    @Field(() => Boolean, { nullable: true })
+    IsActive?: boolean;
+
+    @Field(() => [KeyValuePairInput], { nullable: true })
+    OldValues___?: KeyValuePairInput[];
+
+    @Field(() => RestoreContextInput, { nullable: true })
+    RestoreContext___?: RestoreContextInput;
+}
+    
+//****************************************************************************
+// RESOLVER for MJ: Inbox Promotion Sinks
+//****************************************************************************
+@Resolver(MJInboxPromotionSink_)
+export class MJInboxPromotionSinkResolver extends ResolverBase {
+    @Mutation(() => MJInboxPromotionSink_)
+    async CreateMJInboxPromotionSink(
+        @Arg('input', () => CreateMJInboxPromotionSinkInput) input: CreateMJInboxPromotionSinkInput,
+        @Ctx() { providers, userPayload }: AppContext,
+        @PubSub() pubSub: PubSubEngine
+    ) {
+        const provider = GetReadWriteProvider(providers);
+        return this.CreateRecord('MJ: Inbox Promotion Sinks', input, provider, userPayload, pubSub)
+    }
+        
+    @Mutation(() => MJInboxPromotionSink_)
+    async UpdateMJInboxPromotionSink(
+        @Arg('input', () => UpdateMJInboxPromotionSinkInput) input: UpdateMJInboxPromotionSinkInput,
+        @Ctx() { providers, userPayload }: AppContext,
+        @PubSub() pubSub: PubSubEngine
+    ) {
+        const provider = GetReadWriteProvider(providers);
+        return this.UpdateRecord('MJ: Inbox Promotion Sinks', input, provider, userPayload, pubSub);
+    }
+    
+    @Mutation(() => MJInboxPromotionSink_)
+    async DeleteMJInboxPromotionSink(@Arg('ID', () => String) ID: string, @Arg('options___', () => DeleteOptionsInput) options: DeleteOptionsInput, @Ctx() { providers, userPayload }: AppContext, @PubSub() pubSub: PubSubEngine) {
+        const provider = GetReadWriteProvider(providers);
+        const key = new CompositeKey([{FieldName: 'ID', Value: ID}]);
+        return this.DeleteRecord('MJ: Inbox Promotion Sinks', key, options, provider, userPayload, pubSub);
+    }
+    
+}
+
+//****************************************************************************
+// ENTITY CLASS for MJ: Inbox Rules
+//****************************************************************************
+@ObjectType({ description: "Deterministic zero-AI inbox automation rules (filter -> categorize, tag via MJ: Tagged Items, prioritize, collapse, snooze, archive, or auto-link) evaluated in priority order." })
+export class MJInboxRule_ {
+    @Field() 
+    @MaxLength(36)
+    ID: string;
+        
+    @Field({nullable: true}) 
+    @MaxLength(36)
+    OwnerUserID?: string;
+        
+    @Field({nullable: true, description: "Rule governance scope: User (personal), Org Default (overridable), or Org Lock (non-overridable)."}) 
+    @MaxLength(20)
+    Scope?: string;
+        
+    @Field({nullable: true, description: "Human-readable rule title displayed in the Deterministic Inbox Rules panel."}) 
+    @MaxLength(150)
+    Name?: string;
+        
+    @Field({nullable: true, description: "Optional explanation of the rule purpose and trigger criteria."}) 
+    @MaxLength(500)
+    Description?: string;
+        
+    @Field(() => Int, {nullable: true, description: "Deterministic evaluation order (lower numbers execute first)."}) 
+    Priority?: number;
+        
+    @Field({nullable: true, description: "Structured JSON predicate specification matching sender domain, channel type, subject, headers, or mention flags."}) 
+    ConditionsJSON?: string;
+        
+    @Field({nullable: true, description: "Structured JSON action list applied deterministically when ConditionsJSON matches."}) 
+    ActionsJSON?: string;
+        
+    @Field(() => Boolean, {nullable: true, description: "Whether this deterministic rule is currently active."}) 
+    IsActive?: boolean;
+        
+    @Field() 
+    _mj__CreatedAt: Date;
+        
+    @Field() 
+    _mj__UpdatedAt: Date;
+        
+    @Field({nullable: true}) 
+    @MaxLength(100)
+    OwnerUser?: string;
+        
+    @Field(() => [String], { nullable: true, description: `Field-level security: when non-null, the fields on this entity the calling user may read. Any other field arriving as null was withheld by the server rather than genuinely empty. Null for callers with no field restrictions.` })
+    ReadableFields___?: string[];
+        
+}
+
+//****************************************************************************
+// INPUT TYPE for MJ: Inbox Rules
+//****************************************************************************
+@InputType()
+export class CreateMJInboxRuleInput {
+    @Field({ nullable: true })
+    ID?: string;
+
+    @Field({ nullable: true })
+    OwnerUserID: string | null;
+
+    @Field({ nullable: true })
+    Scope?: string;
+
+    @Field({ nullable: true })
+    Name?: string;
+
+    @Field({ nullable: true })
+    Description: string | null;
+
+    @Field(() => Int, { nullable: true })
+    Priority?: number;
+
+    @Field({ nullable: true })
+    ConditionsJSON?: string;
+
+    @Field({ nullable: true })
+    ActionsJSON?: string;
+
+    @Field(() => Boolean, { nullable: true })
+    IsActive?: boolean;
+
+    @Field(() => RestoreContextInput, { nullable: true })
+    RestoreContext___?: RestoreContextInput;
+}
+    
+
+//****************************************************************************
+// INPUT TYPE for MJ: Inbox Rules
+//****************************************************************************
+@InputType()
+export class UpdateMJInboxRuleInput {
+    @Field()
+    ID: string;
+
+    @Field({ nullable: true })
+    OwnerUserID?: string | null;
+
+    @Field({ nullable: true })
+    Scope?: string;
+
+    @Field({ nullable: true })
+    Name?: string;
+
+    @Field({ nullable: true })
+    Description?: string | null;
+
+    @Field(() => Int, { nullable: true })
+    Priority?: number;
+
+    @Field({ nullable: true })
+    ConditionsJSON?: string;
+
+    @Field({ nullable: true })
+    ActionsJSON?: string;
+
+    @Field(() => Boolean, { nullable: true })
+    IsActive?: boolean;
+
+    @Field(() => [KeyValuePairInput], { nullable: true })
+    OldValues___?: KeyValuePairInput[];
+
+    @Field(() => RestoreContextInput, { nullable: true })
+    RestoreContext___?: RestoreContextInput;
+}
+    
+//****************************************************************************
+// RESOLVER for MJ: Inbox Rules
+//****************************************************************************
+@Resolver(MJInboxRule_)
+export class MJInboxRuleResolver extends ResolverBase {
+    @Mutation(() => MJInboxRule_)
+    async CreateMJInboxRule(
+        @Arg('input', () => CreateMJInboxRuleInput) input: CreateMJInboxRuleInput,
+        @Ctx() { providers, userPayload }: AppContext,
+        @PubSub() pubSub: PubSubEngine
+    ) {
+        const provider = GetReadWriteProvider(providers);
+        return this.CreateRecord('MJ: Inbox Rules', input, provider, userPayload, pubSub)
+    }
+        
+    @Mutation(() => MJInboxRule_)
+    async UpdateMJInboxRule(
+        @Arg('input', () => UpdateMJInboxRuleInput) input: UpdateMJInboxRuleInput,
+        @Ctx() { providers, userPayload }: AppContext,
+        @PubSub() pubSub: PubSubEngine
+    ) {
+        const provider = GetReadWriteProvider(providers);
+        return this.UpdateRecord('MJ: Inbox Rules', input, provider, userPayload, pubSub);
+    }
+    
+    @Mutation(() => MJInboxRule_)
+    async DeleteMJInboxRule(@Arg('ID', () => String) ID: string, @Arg('options___', () => DeleteOptionsInput) options: DeleteOptionsInput, @Ctx() { providers, userPayload }: AppContext, @PubSub() pubSub: PubSubEngine) {
+        const provider = GetReadWriteProvider(providers);
+        const key = new CompositeKey([{FieldName: 'ID', Value: ID}]);
+        return this.DeleteRecord('MJ: Inbox Rules', key, options, provider, userPayload, pubSub);
+    }
+    
+}
+
+//****************************************************************************
+// ENTITY CLASS for MJ: Inbox Threads
+//****************************************************************************
+@ObjectType({ description: "Principal-scoped unified conversation thread spanning mail, calendar, chat, collaboration spaces, and OpenApp channels. Tagged natively via MJ: Tags and MJ: Tagged Items." })
+export class MJInboxThread_ {
+    @Field() 
+    @MaxLength(36)
+    ID: string;
+        
+    @Field({nullable: true}) 
+    @MaxLength(36)
+    AccountID?: string;
+        
+    @Field({nullable: true}) 
+    @MaxLength(36)
+    OwnerUserID?: string;
+        
+    @Field({nullable: true, description: "Immutable provider-assigned thread or conversation identifier scoped to AccountID."}) 
+    @MaxLength(450)
+    ProviderThreadID?: string;
+        
+    @Field({nullable: true, description: "Display subject or channel conversation title."}) 
+    @MaxLength(500)
+    Subject?: string;
+        
+    @Field({nullable: true, description: "Short plain-text preview snippet of the latest message in the thread."}) 
+    @MaxLength(1000)
+    Snippet?: string;
+        
+    @Field({nullable: true, description: "Timestamp with offset of the most recent message in this thread, driving stream sort order."}) 
+    LastMessageAt?: Date;
+        
+    @Field(() => Int, {nullable: true, description: "Number of unread messages currently in this thread for the owner."}) 
+    UnreadCount?: number;
+        
+    @Field(() => Int, {nullable: true, description: "Total number of messages hydrated or indexed in this thread."}) 
+    MessageCount?: number;
+        
+    @Field(() => Boolean, {nullable: true, description: "Whether all rendered messages in the thread are marked read."}) 
+    IsRead?: boolean;
+        
+    @Field(() => Boolean, {nullable: true, description: "Whether the thread has been archived out of the primary Inbox view."}) 
+    IsArchived?: boolean;
+        
+    @Field(() => Boolean, {nullable: true, description: "Whether the user starred/flagged this thread for quick recall."}) 
+    IsStarred?: boolean;
+        
+    @Field(() => Boolean, {nullable: true, description: "Whether deterministic rules or optional triage flagged this thread as awaiting a reply."}) 
+    NeedsReply?: boolean;
+        
+    @Field({nullable: true, description: "Optional timestamp until which a snoozed thread remains hidden from the active Inbox view."}) 
+    SnoozedUntil?: Date;
+        
+    @Field(() => Boolean, {nullable: true, description: "Whether one or more participants are external to the organization, activating the External-Audience Guardrail."}) 
+    IsExternalAudience?: boolean;
+        
+    @Field({nullable: true, description: "JSON array of external participant descriptors (name, email, organization) rendered in the External-Audience banner."}) 
+    ExternalParticipantsJSON?: string;
+        
+    @Field({nullable: true}) 
+    @MaxLength(36)
+    AssignedUserID?: string;
+        
+    @Field(() => Int, {nullable: true, description: "Count of low-noise messages folded under deterministic busy-chat restraint."}) 
+    CollapsedCount?: number;
+        
+    @Field({nullable: true}) 
+    @MaxLength(36)
+    TriageCategoryID?: string;
+        
+    @Field({nullable: true, description: "Optional priority classification produced by triage: Urgent, High, Normal, or Low."}) 
+    @MaxLength(20)
+    TriagePriority?: string;
+        
+    @Field({nullable: true, description: "Optional concise summary of busy threads produced by the swappable MJ: AI Prompts triage pass."}) 
+    @MaxLength(1000)
+    TriageSummary?: string;
+        
+    @Field({nullable: true}) 
+    @MaxLength(36)
+    TriagePromptRunID?: string;
+        
+    @Field({nullable: true, description: "Highest record-attachment governance state on this thread: None, Private Link, or Shared Snapshot."}) 
+    @MaxLength(30)
+    PromotionState?: string;
+        
+    @Field({nullable: true, description: "Double-confirmed source deletion lifecycle state: Active, Hidden Pending Confirm, or Purged."}) 
+    @MaxLength(30)
+    DeletionState?: string;
+        
+    @Field({nullable: true, description: "Timestamp of the first witnessed provider-not-found probe before the 24h second-confirmation purge window."}) 
+    FirstConfirmAt?: Date;
+        
+    @Field(() => Boolean, {nullable: true, description: "When set to 1, supersedes all TTL eviction, deletion sweeps, and disconnect purge paths."}) 
+    LegalHold?: boolean;
+        
+    @Field({nullable: true, description: "Operational mailbox bucket for this thread: Open, Archived, Snoozed, or Trash."}) 
+    @MaxLength(20)
+    Status?: string;
+        
+    @Field() 
+    _mj__CreatedAt: Date;
+        
+    @Field() 
+    _mj__UpdatedAt: Date;
+        
+    @Field({nullable: true}) 
+    @MaxLength(100)
+    OwnerUser?: string;
+        
+    @Field({nullable: true}) 
+    @MaxLength(100)
+    AssignedUser?: string;
+        
+    @Field({nullable: true}) 
+    @MaxLength(100)
+    TriageCategory?: string;
+        
+    @Field({nullable: true}) 
+    @MaxLength(255)
+    TriagePromptRun?: string;
+        
+    @Field(() => [String], { nullable: true, description: `Field-level security: when non-null, the fields on this entity the calling user may read. Any other field arriving as null was withheld by the server rather than genuinely empty. Null for callers with no field restrictions.` })
+    ReadableFields___?: string[];
+        
+}
+
+//****************************************************************************
+// INPUT TYPE for MJ: Inbox Threads
+//****************************************************************************
+@InputType()
+export class CreateMJInboxThreadInput {
+    @Field({ nullable: true })
+    ID?: string;
+
+    @Field({ nullable: true })
+    AccountID?: string;
+
+    @Field({ nullable: true })
+    OwnerUserID?: string;
+
+    @Field({ nullable: true })
+    ProviderThreadID?: string;
+
+    @Field({ nullable: true })
+    Subject: string | null;
+
+    @Field({ nullable: true })
+    Snippet: string | null;
+
+    @Field({ nullable: true })
+    LastMessageAt?: Date;
+
+    @Field(() => Int, { nullable: true })
+    UnreadCount?: number;
+
+    @Field(() => Int, { nullable: true })
+    MessageCount?: number;
+
+    @Field(() => Boolean, { nullable: true })
+    IsRead?: boolean;
+
+    @Field(() => Boolean, { nullable: true })
+    IsArchived?: boolean;
+
+    @Field(() => Boolean, { nullable: true })
+    IsStarred?: boolean;
+
+    @Field(() => Boolean, { nullable: true })
+    NeedsReply?: boolean;
+
+    @Field({ nullable: true })
+    SnoozedUntil: Date | null;
+
+    @Field(() => Boolean, { nullable: true })
+    IsExternalAudience?: boolean;
+
+    @Field({ nullable: true })
+    ExternalParticipantsJSON: string | null;
+
+    @Field({ nullable: true })
+    AssignedUserID: string | null;
+
+    @Field(() => Int, { nullable: true })
+    CollapsedCount?: number;
+
+    @Field({ nullable: true })
+    TriageCategoryID: string | null;
+
+    @Field({ nullable: true })
+    TriagePriority: string | null;
+
+    @Field({ nullable: true })
+    TriageSummary: string | null;
+
+    @Field({ nullable: true })
+    TriagePromptRunID: string | null;
+
+    @Field({ nullable: true })
+    PromotionState?: string;
+
+    @Field({ nullable: true })
+    DeletionState?: string;
+
+    @Field({ nullable: true })
+    FirstConfirmAt: Date | null;
+
+    @Field(() => Boolean, { nullable: true })
+    LegalHold?: boolean;
+
+    @Field({ nullable: true })
+    Status?: string;
+
+    @Field(() => RestoreContextInput, { nullable: true })
+    RestoreContext___?: RestoreContextInput;
+}
+    
+
+//****************************************************************************
+// INPUT TYPE for MJ: Inbox Threads
+//****************************************************************************
+@InputType()
+export class UpdateMJInboxThreadInput {
+    @Field()
+    ID: string;
+
+    @Field({ nullable: true })
+    AccountID?: string;
+
+    @Field({ nullable: true })
+    OwnerUserID?: string;
+
+    @Field({ nullable: true })
+    ProviderThreadID?: string;
+
+    @Field({ nullable: true })
+    Subject?: string | null;
+
+    @Field({ nullable: true })
+    Snippet?: string | null;
+
+    @Field({ nullable: true })
+    LastMessageAt?: Date;
+
+    @Field(() => Int, { nullable: true })
+    UnreadCount?: number;
+
+    @Field(() => Int, { nullable: true })
+    MessageCount?: number;
+
+    @Field(() => Boolean, { nullable: true })
+    IsRead?: boolean;
+
+    @Field(() => Boolean, { nullable: true })
+    IsArchived?: boolean;
+
+    @Field(() => Boolean, { nullable: true })
+    IsStarred?: boolean;
+
+    @Field(() => Boolean, { nullable: true })
+    NeedsReply?: boolean;
+
+    @Field({ nullable: true })
+    SnoozedUntil?: Date | null;
+
+    @Field(() => Boolean, { nullable: true })
+    IsExternalAudience?: boolean;
+
+    @Field({ nullable: true })
+    ExternalParticipantsJSON?: string | null;
+
+    @Field({ nullable: true })
+    AssignedUserID?: string | null;
+
+    @Field(() => Int, { nullable: true })
+    CollapsedCount?: number;
+
+    @Field({ nullable: true })
+    TriageCategoryID?: string | null;
+
+    @Field({ nullable: true })
+    TriagePriority?: string | null;
+
+    @Field({ nullable: true })
+    TriageSummary?: string | null;
+
+    @Field({ nullable: true })
+    TriagePromptRunID?: string | null;
+
+    @Field({ nullable: true })
+    PromotionState?: string;
+
+    @Field({ nullable: true })
+    DeletionState?: string;
+
+    @Field({ nullable: true })
+    FirstConfirmAt?: Date | null;
+
+    @Field(() => Boolean, { nullable: true })
+    LegalHold?: boolean;
+
+    @Field({ nullable: true })
+    Status?: string;
+
+    @Field(() => [KeyValuePairInput], { nullable: true })
+    OldValues___?: KeyValuePairInput[];
+
+    @Field(() => RestoreContextInput, { nullable: true })
+    RestoreContext___?: RestoreContextInput;
+}
+    
+//****************************************************************************
+// RESOLVER for MJ: Inbox Threads
+//****************************************************************************
+@Resolver(MJInboxThread_)
+export class MJInboxThreadResolver extends ResolverBase {
+    @Mutation(() => MJInboxThread_)
+    async CreateMJInboxThread(
+        @Arg('input', () => CreateMJInboxThreadInput) input: CreateMJInboxThreadInput,
+        @Ctx() { providers, userPayload }: AppContext,
+        @PubSub() pubSub: PubSubEngine
+    ) {
+        const provider = GetReadWriteProvider(providers);
+        return this.CreateRecord('MJ: Inbox Threads', input, provider, userPayload, pubSub)
+    }
+        
+    @Mutation(() => MJInboxThread_)
+    async UpdateMJInboxThread(
+        @Arg('input', () => UpdateMJInboxThreadInput) input: UpdateMJInboxThreadInput,
+        @Ctx() { providers, userPayload }: AppContext,
+        @PubSub() pubSub: PubSubEngine
+    ) {
+        const provider = GetReadWriteProvider(providers);
+        return this.UpdateRecord('MJ: Inbox Threads', input, provider, userPayload, pubSub);
+    }
+    
+    @Mutation(() => MJInboxThread_)
+    async DeleteMJInboxThread(@Arg('ID', () => String) ID: string, @Arg('options___', () => DeleteOptionsInput) options: DeleteOptionsInput, @Ctx() { providers, userPayload }: AppContext, @PubSub() pubSub: PubSubEngine) {
+        const provider = GetReadWriteProvider(providers);
+        const key = new CompositeKey([{FieldName: 'ID', Value: ID}]);
+        return this.DeleteRecord('MJ: Inbox Threads', key, options, provider, userPayload, pubSub);
     }
     
 }
@@ -80344,6 +83312,13 @@ export class MJQuery_ {
     @MaxLength(36)
     OwnerUserID?: string;
         
+    @Field({nullable: true, description: "Foreign key to the query's default / active ViewType (Grid, Cards, Timeline, Gantt, Map, Cluster, Tag Cloud, Graph, Hierarchy, ...). Mirrors UserView.ViewTypeID. NULL means the system default (Grid). The set of enabled view types and each type's configuration live in the DisplayState JSON column."}) 
+    @MaxLength(36)
+    ViewTypeID?: string;
+        
+    @Field({nullable: true, description: "JSON configuration storing canonical display settings (universalSettings, enabledViewTypeIds, and per-view-type viewTypeConfigs[]) for rendering query results across all ViewTypes. Mirrors UserView.DisplayState 1:1. Query.Configuration remains dedicated to AI, semantic, and execution policies."}) 
+    DisplayState?: string;
+        
     @Field({nullable: true}) 
     @MaxLength(50)
     Category?: string;
@@ -80367,6 +83342,10 @@ export class MJQuery_ {
     @Field({nullable: true}) 
     @MaxLength(100)
     OwnerUser?: string;
+        
+    @Field({nullable: true}) 
+    @MaxLength(100)
+    ViewType?: string;
         
     @Field(() => [String], { nullable: true, description: `Field-level security: when non-null, the fields on this entity the calling user may read. Any other field arriving as null was withheld by the server rather than genuinely empty. Null for callers with no field restrictions.` })
     ReadableFields___?: string[];
@@ -80483,6 +83462,12 @@ export class CreateMJQueryInput {
     @Field({ nullable: true })
     OwnerUserID?: string;
 
+    @Field({ nullable: true })
+    ViewTypeID: string | null;
+
+    @Field({ nullable: true })
+    DisplayState: string | null;
+
     @Field(() => RestoreContextInput, { nullable: true })
     RestoreContext___?: RestoreContextInput;
 }
@@ -80597,6 +83582,12 @@ export class UpdateMJQueryInput {
 
     @Field({ nullable: true })
     OwnerUserID?: string;
+
+    @Field({ nullable: true })
+    ViewTypeID?: string | null;
+
+    @Field({ nullable: true })
+    DisplayState?: string | null;
 
     @Field(() => [KeyValuePairInput], { nullable: true })
     OldValues___?: KeyValuePairInput[];
@@ -85173,6 +88164,10 @@ export class MJRecordProcess_ {
     @Field({nullable: true, description: "JSON IRecordProcessChallengerConfig: a shadow challenger (model or prompt) run on a sample of live invocations against the same feature snapshot. Its scores are written as Challenger feature values and never change the business record. NULL means no challenger."}) 
     ChallengerConfiguration?: string;
         
+    @Field({nullable: true, description: "Optional foreign key to MJ: Redaction Modes configuring automatic PII scrubbing for this Record Process (including Knowledge Hub Feature Pipelines). NULL leaves PII redaction off unless inherited from downstream AI prompt/agent policy."}) 
+    @MaxLength(36)
+    RedactionModeID?: string;
+        
     @Field({nullable: true}) 
     @MaxLength(255)
     Category?: string;
@@ -85200,6 +88195,10 @@ export class MJRecordProcess_ {
     @Field({nullable: true}) 
     @MaxLength(100)
     ScopeList?: string;
+        
+    @Field({nullable: true}) 
+    @MaxLength(100)
+    RedactionMode?: string;
         
     @Field(() => [String], { nullable: true, description: `Field-level security: when non-null, the fields on this entity the calling user may read. Any other field arriving as null was withheld by the server rather than genuinely empty. Null for callers with no field restrictions.` })
     ReadableFields___?: string[];
@@ -85298,6 +88297,9 @@ export class CreateMJRecordProcessInput {
     @Field({ nullable: true })
     ChallengerConfiguration: string | null;
 
+    @Field({ nullable: true })
+    RedactionModeID: string | null;
+
     @Field(() => RestoreContextInput, { nullable: true })
     RestoreContext___?: RestoreContextInput;
 }
@@ -85395,6 +88397,9 @@ export class UpdateMJRecordProcessInput {
     @Field({ nullable: true })
     ChallengerConfiguration?: string | null;
 
+    @Field({ nullable: true })
+    RedactionModeID?: string | null;
+
     @Field(() => [KeyValuePairInput], { nullable: true })
     OldValues___?: KeyValuePairInput[];
 
@@ -85432,6 +88437,164 @@ export class MJRecordProcessResolver extends ResolverBase {
         const provider = GetReadWriteProvider(providers);
         const key = new CompositeKey([{FieldName: 'ID', Value: ID}]);
         return this.DeleteRecord('MJ: Record Processes', key, options, provider, userPayload, pubSub);
+    }
+    
+}
+
+//****************************************************************************
+// ENTITY CLASS for MJ: Redaction Modes
+//****************************************************************************
+@ObjectType({ description: "Platform-wide catalog of PII redaction and transformation modes (for example Redact, Mask, Hash, Replace, Pseudonymize, and customer-defined plugins). Each row binds to a registered BasePIIRedactionMode DriverClass via ClassFactory and is selectable across Feature Pipelines, Record Processes, ContentPipeline, AI Prompts, AI Agents, AI Configurations, Actions, and OpenApps." })
+export class MJRedactionMode_ {
+    @Field({description: "Unique identifier for this redaction mode."}) 
+    @MaxLength(36)
+    ID: string;
+        
+    @Field({nullable: true, description: "Unique human-readable name of the redaction mode (for example Redact, Mask, Hash, Replace, or Pseudonymize)."}) 
+    @MaxLength(100)
+    Name?: string;
+        
+    @Field({nullable: true, description: "Human-readable explanation of what this redaction mode produces and when administrators or pipeline authors should choose it."}) 
+    Description?: string;
+        
+    @Field({nullable: true, description: "Registered ClassFactory key of the BasePIIRedactionMode subclass implementing this mode (resolved via @RegisterClass(BasePIIRedactionMode, DriverClass))."}) 
+    @MaxLength(255)
+    DriverClass?: string;
+        
+    @Field(() => Boolean, {nullable: true, description: "True when this redaction mode stores reversible placeholders in a PIIVault (such as Pseudonymize); false for irreversible transformations (such as Redact, Mask, Hash, Replace)."}) 
+    IsReversible?: boolean;
+        
+    @Field({nullable: true, description: "Optional JSON object holding default operator parameters passed to the mode driver (for example mask trailing visible character count, hash length, or replacement template)."}) 
+    DefaultConfig?: string;
+        
+    @Field({nullable: true, description: "Optional Font Awesome icon class used when displaying this redaction mode in Explorer pickers and badges."}) 
+    @MaxLength(100)
+    IconClass?: string;
+        
+    @Field(() => Int, {nullable: true, description: "Sort order used when listing active redaction modes in configuration pickers. Lower values appear first."}) 
+    DisplayOrder?: number;
+        
+    @Field({nullable: true, description: "Lifecycle status of this redaction mode. Only Active modes are offered in configuration pickers."}) 
+    @MaxLength(20)
+    Status?: string;
+        
+    @Field() 
+    _mj__CreatedAt: Date;
+        
+    @Field() 
+    _mj__UpdatedAt: Date;
+        
+    @Field(() => [String], { nullable: true, description: `Field-level security: when non-null, the fields on this entity the calling user may read. Any other field arriving as null was withheld by the server rather than genuinely empty. Null for callers with no field restrictions.` })
+    ReadableFields___?: string[];
+        
+}
+
+//****************************************************************************
+// INPUT TYPE for MJ: Redaction Modes
+//****************************************************************************
+@InputType()
+export class CreateMJRedactionModeInput {
+    @Field({ nullable: true })
+    ID?: string;
+
+    @Field({ nullable: true })
+    Name?: string;
+
+    @Field({ nullable: true })
+    Description: string | null;
+
+    @Field({ nullable: true })
+    DriverClass?: string;
+
+    @Field(() => Boolean, { nullable: true })
+    IsReversible?: boolean;
+
+    @Field({ nullable: true })
+    DefaultConfig: string | null;
+
+    @Field({ nullable: true })
+    IconClass: string | null;
+
+    @Field(() => Int, { nullable: true })
+    DisplayOrder?: number;
+
+    @Field({ nullable: true })
+    Status?: string;
+
+    @Field(() => RestoreContextInput, { nullable: true })
+    RestoreContext___?: RestoreContextInput;
+}
+    
+
+//****************************************************************************
+// INPUT TYPE for MJ: Redaction Modes
+//****************************************************************************
+@InputType()
+export class UpdateMJRedactionModeInput {
+    @Field()
+    ID: string;
+
+    @Field({ nullable: true })
+    Name?: string;
+
+    @Field({ nullable: true })
+    Description?: string | null;
+
+    @Field({ nullable: true })
+    DriverClass?: string;
+
+    @Field(() => Boolean, { nullable: true })
+    IsReversible?: boolean;
+
+    @Field({ nullable: true })
+    DefaultConfig?: string | null;
+
+    @Field({ nullable: true })
+    IconClass?: string | null;
+
+    @Field(() => Int, { nullable: true })
+    DisplayOrder?: number;
+
+    @Field({ nullable: true })
+    Status?: string;
+
+    @Field(() => [KeyValuePairInput], { nullable: true })
+    OldValues___?: KeyValuePairInput[];
+
+    @Field(() => RestoreContextInput, { nullable: true })
+    RestoreContext___?: RestoreContextInput;
+}
+    
+//****************************************************************************
+// RESOLVER for MJ: Redaction Modes
+//****************************************************************************
+@Resolver(MJRedactionMode_)
+export class MJRedactionModeResolver extends ResolverBase {
+    @Mutation(() => MJRedactionMode_)
+    async CreateMJRedactionMode(
+        @Arg('input', () => CreateMJRedactionModeInput) input: CreateMJRedactionModeInput,
+        @Ctx() { providers, userPayload }: AppContext,
+        @PubSub() pubSub: PubSubEngine
+    ) {
+        const provider = GetReadWriteProvider(providers);
+        return this.CreateRecord('MJ: Redaction Modes', input, provider, userPayload, pubSub)
+    }
+        
+    @Mutation(() => MJRedactionMode_)
+    async UpdateMJRedactionMode(
+        @Arg('input', () => UpdateMJRedactionModeInput) input: UpdateMJRedactionModeInput,
+        @Ctx() { providers, userPayload }: AppContext,
+        @PubSub() pubSub: PubSubEngine
+    ) {
+        const provider = GetReadWriteProvider(providers);
+        return this.UpdateRecord('MJ: Redaction Modes', input, provider, userPayload, pubSub);
+    }
+    
+    @Mutation(() => MJRedactionMode_)
+    async DeleteMJRedactionMode(@Arg('ID', () => String) ID: string, @Arg('options___', () => DeleteOptionsInput) options: DeleteOptionsInput, @Ctx() { providers, userPayload }: AppContext, @PubSub() pubSub: PubSubEngine) {
+        const provider = GetReadWriteProvider(providers);
+        const key = new CompositeKey([{FieldName: 'ID', Value: ID}]);
+        return this.DeleteRecord('MJ: Redaction Modes', key, options, provider, userPayload, pubSub);
     }
     
 }
@@ -89827,6 +92990,10 @@ export class MJScopedNotificationConfig_ {
     @MaxLength(20)
     Messaging?: string;
         
+    @Field({nullable: true, description: "The Push channel (mobile/web push notification): Allow, Deny, or NULL to leave it to the next row."}) 
+    @MaxLength(20)
+    Push?: string;
+        
     @Field({nullable: true}) 
     @MaxLength(100)
     NotificationType?: string;
@@ -89884,6 +93051,9 @@ export class CreateMJScopedNotificationConfigInput {
     @Field({ nullable: true })
     Messaging: string | null;
 
+    @Field({ nullable: true })
+    Push: string | null;
+
     @Field(() => RestoreContextInput, { nullable: true })
     RestoreContext___?: RestoreContextInput;
 }
@@ -89932,6 +93102,9 @@ export class UpdateMJScopedNotificationConfigInput {
 
     @Field({ nullable: true })
     Messaging?: string | null;
+
+    @Field({ nullable: true })
+    Push?: string | null;
 
     @Field(() => [KeyValuePairInput], { nullable: true })
     OldValues___?: KeyValuePairInput[];
@@ -93455,6 +96628,9 @@ export class MJSplitTestAssignment_ {
     @Field() 
     _mj__UpdatedAt: Date;
         
+    @Field({nullable: true, description: "Structured typed JSON configuration for assignment stickiness, reason, and eligibility metadata (ISplitTestAssignmentConfiguration)."}) 
+    Configuration?: string;
+        
     @Field({nullable: true}) 
     @MaxLength(200)
     SplitTest?: string;
@@ -93526,6 +96702,9 @@ export class CreateMJSplitTestAssignmentInput {
     @Field(() => Int, { nullable: true })
     ExposureCount?: number;
 
+    @Field({ nullable: true })
+    Configuration: string | null;
+
     @Field(() => RestoreContextInput, { nullable: true })
     RestoreContext___?: RestoreContextInput;
 }
@@ -93580,6 +96759,9 @@ export class UpdateMJSplitTestAssignmentInput {
 
     @Field(() => Int, { nullable: true })
     ExposureCount?: number;
+
+    @Field({ nullable: true })
+    Configuration?: string | null;
 
     @Field(() => [KeyValuePairInput], { nullable: true })
     OldValues___?: KeyValuePairInput[];
@@ -93921,6 +97103,555 @@ export class MJSplitTestGroupResolver extends ResolverBase {
 }
 
 //****************************************************************************
+// ENTITY CLASS for MJ: Split Test Run Observations
+//****************************************************************************
+@ObjectType({ description: "Per-invocation live AI canary observation linked to a split test assignment and variant. Written strictly via server-authorized operations." })
+export class MJSplitTestRunObservation_ {
+    @Field() 
+    @MaxLength(36)
+    ID: string;
+        
+    @Field({nullable: true}) 
+    @MaxLength(36)
+    SplitTestID?: string;
+        
+    @Field({nullable: true}) 
+    @MaxLength(36)
+    SplitTestAssignmentID?: string;
+        
+    @Field({nullable: true}) 
+    @MaxLength(36)
+    SplitTestVariantID?: string;
+        
+    @Field({nullable: true, description: "Unique client/server invocation identifier used for idempotent observation recording within a split test."}) 
+    @MaxLength(36)
+    InvocationID?: string;
+        
+    @Field({nullable: true}) 
+    @MaxLength(36)
+    UserID?: string;
+        
+    @Field({nullable: true}) 
+    @MaxLength(36)
+    CompanyID?: string;
+        
+    @Field({nullable: true}) 
+    @MaxLength(36)
+    ConversationID?: string;
+        
+    @Field({nullable: true}) 
+    @MaxLength(36)
+    AgentRunID?: string;
+        
+    @Field({nullable: true}) 
+    @MaxLength(36)
+    PromptRunID?: string;
+        
+    @Field({nullable: true, description: "SHA-256 hash of the effective experiment configuration snapshot evaluated for this invocation."}) 
+    @MaxLength(64)
+    ConfigurationHash?: string;
+        
+    @Field({nullable: true, description: "Structured typed JSON configuration for routing, execution, and sampling metadata (ISplitTestRunObservationConfiguration)."}) 
+    Configuration?: string;
+        
+    @Field({nullable: true, description: "Sanitized effective configuration pointers and digests applied to this invocation."}) 
+    EffectiveConfiguration?: string;
+        
+    @Field({nullable: true, description: "Sampling disposition for this observation: Full Cohort, Sampled, Not Sampled, or Excluded."}) 
+    @MaxLength(24)
+    SamplingDisposition?: string;
+        
+    @Field(() => Boolean, {nullable: true, description: "True for the first qualifying confirmed exposure representing the assignment primary subject observation."}) 
+    IsPrimarySubjectObservation?: boolean;
+        
+    @Field({nullable: true, description: "Observation lifecycle status: Reserved, Exposed, Completed, Failed, Cancelled, or Unresolved."}) 
+    @MaxLength(24)
+    Status?: string;
+        
+    @Field({nullable: true, description: "Timestamp when the split test assignment was resolved for this invocation."}) 
+    AssignedAt?: Date;
+        
+    @Field({nullable: true, description: "Timestamp when the variant exposure was confirmed. Required before marking IsPrimarySubjectObservation = 1."}) 
+    ExposedAt?: Date;
+        
+    @Field({nullable: true, description: "Timestamp when the observed execution reached a terminal state."}) 
+    CompletedAt?: Date;
+        
+    @Field(() => Int, {nullable: true, description: "Execution duration in milliseconds (non-negative)."}) 
+    DurationMS?: number;
+        
+    @Field(() => Float, {nullable: true, description: "Observed execution cost in USD (non-negative)."}) 
+    CostUSD?: number;
+        
+    @Field({nullable: true, description: "Optional sanitized error code recorded when the observed execution failed or was cancelled."}) 
+    @MaxLength(100)
+    ErrorCode?: string;
+        
+    @Field() 
+    _mj__CreatedAt: Date;
+        
+    @Field() 
+    _mj__UpdatedAt: Date;
+        
+    @Field({nullable: true}) 
+    @MaxLength(200)
+    SplitTest?: string;
+        
+    @Field({nullable: true}) 
+    @MaxLength(200)
+    SplitTestVariant?: string;
+        
+    @Field({nullable: true}) 
+    @MaxLength(100)
+    User?: string;
+        
+    @Field({nullable: true}) 
+    @MaxLength(50)
+    Company?: string;
+        
+    @Field({nullable: true}) 
+    @MaxLength(255)
+    Conversation?: string;
+        
+    @Field({nullable: true}) 
+    @MaxLength(255)
+    AgentRun?: string;
+        
+    @Field({nullable: true}) 
+    @MaxLength(255)
+    PromptRun?: string;
+        
+    @Field(() => [String], { nullable: true, description: `Field-level security: when non-null, the fields on this entity the calling user may read. Any other field arriving as null was withheld by the server rather than genuinely empty. Null for callers with no field restrictions.` })
+    ReadableFields___?: string[];
+        
+}
+
+//****************************************************************************
+// INPUT TYPE for MJ: Split Test Run Observations
+//****************************************************************************
+@InputType()
+export class CreateMJSplitTestRunObservationInput {
+    @Field({ nullable: true })
+    ID?: string;
+
+    @Field({ nullable: true })
+    SplitTestID?: string;
+
+    @Field({ nullable: true })
+    SplitTestAssignmentID?: string;
+
+    @Field({ nullable: true })
+    SplitTestVariantID?: string;
+
+    @Field({ nullable: true })
+    InvocationID?: string;
+
+    @Field({ nullable: true })
+    UserID: string | null;
+
+    @Field({ nullable: true })
+    CompanyID: string | null;
+
+    @Field({ nullable: true })
+    ConversationID: string | null;
+
+    @Field({ nullable: true })
+    AgentRunID: string | null;
+
+    @Field({ nullable: true })
+    PromptRunID: string | null;
+
+    @Field({ nullable: true })
+    ConfigurationHash?: string;
+
+    @Field({ nullable: true })
+    Configuration: string | null;
+
+    @Field({ nullable: true })
+    EffectiveConfiguration: string | null;
+
+    @Field({ nullable: true })
+    SamplingDisposition?: string;
+
+    @Field(() => Boolean, { nullable: true })
+    IsPrimarySubjectObservation?: boolean;
+
+    @Field({ nullable: true })
+    Status?: string;
+
+    @Field({ nullable: true })
+    AssignedAt?: Date;
+
+    @Field({ nullable: true })
+    ExposedAt: Date | null;
+
+    @Field({ nullable: true })
+    CompletedAt: Date | null;
+
+    @Field(() => Int, { nullable: true })
+    DurationMS: number | null;
+
+    @Field(() => Float, { nullable: true })
+    CostUSD: number | null;
+
+    @Field({ nullable: true })
+    ErrorCode: string | null;
+
+    @Field(() => RestoreContextInput, { nullable: true })
+    RestoreContext___?: RestoreContextInput;
+}
+    
+
+//****************************************************************************
+// INPUT TYPE for MJ: Split Test Run Observations
+//****************************************************************************
+@InputType()
+export class UpdateMJSplitTestRunObservationInput {
+    @Field()
+    ID: string;
+
+    @Field({ nullable: true })
+    SplitTestID?: string;
+
+    @Field({ nullable: true })
+    SplitTestAssignmentID?: string;
+
+    @Field({ nullable: true })
+    SplitTestVariantID?: string;
+
+    @Field({ nullable: true })
+    InvocationID?: string;
+
+    @Field({ nullable: true })
+    UserID?: string | null;
+
+    @Field({ nullable: true })
+    CompanyID?: string | null;
+
+    @Field({ nullable: true })
+    ConversationID?: string | null;
+
+    @Field({ nullable: true })
+    AgentRunID?: string | null;
+
+    @Field({ nullable: true })
+    PromptRunID?: string | null;
+
+    @Field({ nullable: true })
+    ConfigurationHash?: string;
+
+    @Field({ nullable: true })
+    Configuration?: string | null;
+
+    @Field({ nullable: true })
+    EffectiveConfiguration?: string | null;
+
+    @Field({ nullable: true })
+    SamplingDisposition?: string;
+
+    @Field(() => Boolean, { nullable: true })
+    IsPrimarySubjectObservation?: boolean;
+
+    @Field({ nullable: true })
+    Status?: string;
+
+    @Field({ nullable: true })
+    AssignedAt?: Date;
+
+    @Field({ nullable: true })
+    ExposedAt?: Date | null;
+
+    @Field({ nullable: true })
+    CompletedAt?: Date | null;
+
+    @Field(() => Int, { nullable: true })
+    DurationMS?: number | null;
+
+    @Field(() => Float, { nullable: true })
+    CostUSD?: number | null;
+
+    @Field({ nullable: true })
+    ErrorCode?: string | null;
+
+    @Field(() => [KeyValuePairInput], { nullable: true })
+    OldValues___?: KeyValuePairInput[];
+
+    @Field(() => RestoreContextInput, { nullable: true })
+    RestoreContext___?: RestoreContextInput;
+}
+    
+//****************************************************************************
+// RESOLVER for MJ: Split Test Run Observations
+//****************************************************************************
+@Resolver(MJSplitTestRunObservation_)
+export class MJSplitTestRunObservationResolver extends ResolverBase {
+    @Mutation(() => MJSplitTestRunObservation_)
+    async CreateMJSplitTestRunObservation(
+        @Arg('input', () => CreateMJSplitTestRunObservationInput) input: CreateMJSplitTestRunObservationInput,
+        @Ctx() { providers, userPayload }: AppContext,
+        @PubSub() pubSub: PubSubEngine
+    ) {
+        const provider = GetReadWriteProvider(providers);
+        return this.CreateRecord('MJ: Split Test Run Observations', input, provider, userPayload, pubSub)
+    }
+        
+    @Mutation(() => MJSplitTestRunObservation_)
+    async UpdateMJSplitTestRunObservation(
+        @Arg('input', () => UpdateMJSplitTestRunObservationInput) input: UpdateMJSplitTestRunObservationInput,
+        @Ctx() { providers, userPayload }: AppContext,
+        @PubSub() pubSub: PubSubEngine
+    ) {
+        const provider = GetReadWriteProvider(providers);
+        return this.UpdateRecord('MJ: Split Test Run Observations', input, provider, userPayload, pubSub);
+    }
+    
+}
+
+//****************************************************************************
+// ENTITY CLASS for MJ: Split Test Run Scores
+//****************************************************************************
+@ObjectType({ description: "Asynchronous per-goal evaluation score for a live AI canary observation, protected by fenced ClaimToken leases and ServerOperationOnly write authority." })
+export class MJSplitTestRunScore_ {
+    @Field() 
+    @MaxLength(36)
+    ID: string;
+        
+    @Field({nullable: true}) 
+    @MaxLength(36)
+    ObservationID?: string;
+        
+    @Field({nullable: true}) 
+    @MaxLength(36)
+    SplitTestGoalID?: string;
+        
+    @Field({nullable: true, description: "SHA-256 hash identifying the scorer configuration and rubric version applied."}) 
+    @MaxLength(64)
+    ScorerHash?: string;
+        
+    @Field({nullable: true, description: "Scoring job lifecycle status: Pending, Running, Scored, Failed, Unavailable, or Excluded."}) 
+    @MaxLength(24)
+    Status?: string;
+        
+    @Field({nullable: true, description: "Fencing token assigned when a worker atomically claims this score row from Pending to Running."}) 
+    @MaxLength(36)
+    ClaimToken?: string;
+        
+    @Field({nullable: true, description: "Timestamp when the current ClaimToken lease was acquired."}) 
+    ClaimedAt?: Date;
+        
+    @Field(() => Boolean, {nullable: true, description: "Boolean pass/fail outcome for binary goals when scoring completed."}) 
+    Passed?: boolean;
+        
+    @Field(() => Float, {nullable: true, description: "Normalized score in the inclusive range [0, 1]."}) 
+    Score?: number;
+        
+    @Field(() => Float, {nullable: true, description: "Unnormalized metric value (for example latency in ms or cost in USD) before normalization."}) 
+    RawValue?: number;
+        
+    @Field({nullable: true}) 
+    @MaxLength(36)
+    RubricEvaluationID?: string;
+        
+    @Field({nullable: true}) 
+    @MaxLength(36)
+    JudgePromptRunID?: string;
+        
+    @Field(() => Float, {nullable: true, description: "Cost in USD incurred by the judge/evaluator invocation (non-negative)."}) 
+    JudgeCostUSD?: number;
+        
+    @Field(() => Int, {nullable: true, description: "Number of scoring attempts performed for this observation-goal pair."}) 
+    AttemptCount?: number;
+        
+    @Field({nullable: true, description: "Timestamp when scoring finished with a terminal result."}) 
+    ScoredAt?: Date;
+        
+    @Field({nullable: true, description: "Structured typed JSON configuration for evaluator, timing, reconciliation, and evidence metadata (ISplitTestRunScoreConfiguration)."}) 
+    Configuration?: string;
+        
+    @Field({nullable: true, description: "Sanitized summary details returned by the scorer."}) 
+    Details?: string;
+        
+    @Field({nullable: true, description: "Optional sanitized error code recorded when scoring failed or became unavailable."}) 
+    @MaxLength(100)
+    ErrorCode?: string;
+        
+    @Field() 
+    _mj__CreatedAt: Date;
+        
+    @Field() 
+    _mj__UpdatedAt: Date;
+        
+    @Field({nullable: true}) 
+    @MaxLength(200)
+    SplitTestGoal?: string;
+        
+    @Field({nullable: true}) 
+    @MaxLength(255)
+    JudgePromptRun?: string;
+        
+    @Field(() => [String], { nullable: true, description: `Field-level security: when non-null, the fields on this entity the calling user may read. Any other field arriving as null was withheld by the server rather than genuinely empty. Null for callers with no field restrictions.` })
+    ReadableFields___?: string[];
+        
+}
+
+//****************************************************************************
+// INPUT TYPE for MJ: Split Test Run Scores
+//****************************************************************************
+@InputType()
+export class CreateMJSplitTestRunScoreInput {
+    @Field({ nullable: true })
+    ID?: string;
+
+    @Field({ nullable: true })
+    ObservationID?: string;
+
+    @Field({ nullable: true })
+    SplitTestGoalID?: string;
+
+    @Field({ nullable: true })
+    ScorerHash?: string;
+
+    @Field({ nullable: true })
+    Status?: string;
+
+    @Field({ nullable: true })
+    ClaimToken: string | null;
+
+    @Field({ nullable: true })
+    ClaimedAt: Date | null;
+
+    @Field(() => Boolean, { nullable: true })
+    Passed: boolean | null;
+
+    @Field(() => Float, { nullable: true })
+    Score: number | null;
+
+    @Field(() => Float, { nullable: true })
+    RawValue: number | null;
+
+    @Field({ nullable: true })
+    RubricEvaluationID: string | null;
+
+    @Field({ nullable: true })
+    JudgePromptRunID: string | null;
+
+    @Field(() => Float, { nullable: true })
+    JudgeCostUSD: number | null;
+
+    @Field(() => Int, { nullable: true })
+    AttemptCount?: number;
+
+    @Field({ nullable: true })
+    ScoredAt: Date | null;
+
+    @Field({ nullable: true })
+    Configuration: string | null;
+
+    @Field({ nullable: true })
+    Details: string | null;
+
+    @Field({ nullable: true })
+    ErrorCode: string | null;
+
+    @Field(() => RestoreContextInput, { nullable: true })
+    RestoreContext___?: RestoreContextInput;
+}
+    
+
+//****************************************************************************
+// INPUT TYPE for MJ: Split Test Run Scores
+//****************************************************************************
+@InputType()
+export class UpdateMJSplitTestRunScoreInput {
+    @Field()
+    ID: string;
+
+    @Field({ nullable: true })
+    ObservationID?: string;
+
+    @Field({ nullable: true })
+    SplitTestGoalID?: string;
+
+    @Field({ nullable: true })
+    ScorerHash?: string;
+
+    @Field({ nullable: true })
+    Status?: string;
+
+    @Field({ nullable: true })
+    ClaimToken?: string | null;
+
+    @Field({ nullable: true })
+    ClaimedAt?: Date | null;
+
+    @Field(() => Boolean, { nullable: true })
+    Passed?: boolean | null;
+
+    @Field(() => Float, { nullable: true })
+    Score?: number | null;
+
+    @Field(() => Float, { nullable: true })
+    RawValue?: number | null;
+
+    @Field({ nullable: true })
+    RubricEvaluationID?: string | null;
+
+    @Field({ nullable: true })
+    JudgePromptRunID?: string | null;
+
+    @Field(() => Float, { nullable: true })
+    JudgeCostUSD?: number | null;
+
+    @Field(() => Int, { nullable: true })
+    AttemptCount?: number;
+
+    @Field({ nullable: true })
+    ScoredAt?: Date | null;
+
+    @Field({ nullable: true })
+    Configuration?: string | null;
+
+    @Field({ nullable: true })
+    Details?: string | null;
+
+    @Field({ nullable: true })
+    ErrorCode?: string | null;
+
+    @Field(() => [KeyValuePairInput], { nullable: true })
+    OldValues___?: KeyValuePairInput[];
+
+    @Field(() => RestoreContextInput, { nullable: true })
+    RestoreContext___?: RestoreContextInput;
+}
+    
+//****************************************************************************
+// RESOLVER for MJ: Split Test Run Scores
+//****************************************************************************
+@Resolver(MJSplitTestRunScore_)
+export class MJSplitTestRunScoreResolver extends ResolverBase {
+    @Mutation(() => MJSplitTestRunScore_)
+    async CreateMJSplitTestRunScore(
+        @Arg('input', () => CreateMJSplitTestRunScoreInput) input: CreateMJSplitTestRunScoreInput,
+        @Ctx() { providers, userPayload }: AppContext,
+        @PubSub() pubSub: PubSubEngine
+    ) {
+        const provider = GetReadWriteProvider(providers);
+        return this.CreateRecord('MJ: Split Test Run Scores', input, provider, userPayload, pubSub)
+    }
+        
+    @Mutation(() => MJSplitTestRunScore_)
+    async UpdateMJSplitTestRunScore(
+        @Arg('input', () => UpdateMJSplitTestRunScoreInput) input: UpdateMJSplitTestRunScoreInput,
+        @Ctx() { providers, userPayload }: AppContext,
+        @PubSub() pubSub: PubSubEngine
+    ) {
+        const provider = GetReadWriteProvider(providers);
+        return this.UpdateRecord('MJ: Split Test Run Scores', input, provider, userPayload, pubSub);
+    }
+    
+}
+
+//****************************************************************************
 // ENTITY CLASS for MJ: Split Test Snapshots
 //****************************************************************************
 @ObjectType({ description: "Periodic pre-computed statistical metrics per (SplitTestVariant, SplitTestGoal) computed by background jobs (excluding machine/bot events) to power fast dashboards, guardrail checks, and Thompson Sampling weight updates." })
@@ -93976,6 +97707,12 @@ export class MJSplitTestSnapshot_ {
         
     @Field() 
     _mj__UpdatedAt: Date;
+        
+    @Field(() => Int, {nullable: true, description: "Optional evaluated denominator count for sampled AI canary snapshots; NULL preserves default ExposedCount/AssignedCount behavior."}) 
+    EvaluatedDenominator?: number;
+        
+    @Field({nullable: true, description: "Structured typed JSON configuration for snapshot denominator policy, SRM, and AI metrics (ISplitTestSnapshotConfiguration)."}) 
+    Configuration?: string;
         
     @Field({nullable: true}) 
     @MaxLength(200)
@@ -94041,6 +97778,12 @@ export class CreateMJSplitTestSnapshotInput {
     @Field({ nullable: true })
     SnapshotAt?: Date;
 
+    @Field(() => Int, { nullable: true })
+    EvaluatedDenominator: number | null;
+
+    @Field({ nullable: true })
+    Configuration: string | null;
+
     @Field(() => RestoreContextInput, { nullable: true })
     RestoreContext___?: RestoreContextInput;
 }
@@ -94092,6 +97835,12 @@ export class UpdateMJSplitTestSnapshotInput {
 
     @Field({ nullable: true })
     SnapshotAt?: Date;
+
+    @Field(() => Int, { nullable: true })
+    EvaluatedDenominator?: number | null;
+
+    @Field({ nullable: true })
+    Configuration?: string | null;
 
     @Field(() => [KeyValuePairInput], { nullable: true })
     OldValues___?: KeyValuePairInput[];
@@ -98201,6 +101950,9 @@ export class MJTestRunFeedback_ {
     @Field() 
     _mj__UpdatedAt: Date;
         
+    @Field({nullable: true, description: "Structured typed JSON configuration for test run feedback provenance, taxonomy, severity, and promotion links (ITestRunFeedbackConfiguration)."}) 
+    Configuration?: string;
+        
     @Field({nullable: true}) 
     @MaxLength(255)
     TestRun?: string;
@@ -98243,6 +101995,9 @@ export class CreateMJTestRunFeedbackInput {
     @Field({ nullable: true })
     ReviewedAt?: Date;
 
+    @Field({ nullable: true })
+    Configuration: string | null;
+
     @Field(() => RestoreContextInput, { nullable: true })
     RestoreContext___?: RestoreContextInput;
 }
@@ -98276,6 +102031,9 @@ export class UpdateMJTestRunFeedbackInput {
 
     @Field({ nullable: true })
     ReviewedAt?: Date;
+
+    @Field({ nullable: true })
+    Configuration?: string | null;
 
     @Field(() => [KeyValuePairInput], { nullable: true })
     OldValues___?: KeyValuePairInput[];
@@ -98477,6 +102235,9 @@ export class MJTestRunOutput_ {
     @Field() 
     _mj__UpdatedAt: Date;
         
+    @Field({nullable: true, description: "Structured typed JSON configuration for test run output artifact kind, storage, redaction, and retention metadata (ITestRunOutputConfiguration)."}) 
+    Configuration?: string;
+        
     @Field({nullable: true}) 
     @MaxLength(255)
     TestRun?: string;
@@ -98537,6 +102298,9 @@ export class CreateMJTestRunOutputInput {
     @Field({ nullable: true })
     Metadata: string | null;
 
+    @Field({ nullable: true })
+    Configuration: string | null;
+
     @Field(() => RestoreContextInput, { nullable: true })
     RestoreContext___?: RestoreContextInput;
 }
@@ -98588,6 +102352,9 @@ export class UpdateMJTestRunOutputInput {
 
     @Field({ nullable: true })
     Metadata?: string | null;
+
+    @Field({ nullable: true })
+    Configuration?: string | null;
 
     @Field(() => [KeyValuePairInput], { nullable: true })
     OldValues___?: KeyValuePairInput[];
@@ -98743,6 +102510,9 @@ export class MJTestRun_ {
     @Field({nullable: true, description: "JSON object containing the final resolved variable values used during test execution. Includes both the resolved values and the source of each value (run, suite, test, or type level). Stored for reproducibility and auditing."}) 
     ResolvedVariables?: string;
         
+    @Field({nullable: true, description: "Structured typed JSON configuration for test run trial, replay, sandbox, disagreement, and attribution metadata (ITestRunConfiguration)."}) 
+    Configuration?: string;
+        
     @Field({nullable: true}) 
     @MaxLength(255)
     Test?: string;
@@ -98859,6 +102629,9 @@ export class CreateMJTestRunInput {
     @Field({ nullable: true })
     ResolvedVariables: string | null;
 
+    @Field({ nullable: true })
+    Configuration: string | null;
+
     @Field(() => RestoreContextInput, { nullable: true })
     RestoreContext___?: RestoreContextInput;
 }
@@ -98958,6 +102731,9 @@ export class UpdateMJTestRunInput {
 
     @Field({ nullable: true })
     ResolvedVariables?: string | null;
+
+    @Field({ nullable: true })
+    Configuration?: string | null;
 
     @Field(() => [KeyValuePairInput], { nullable: true })
     OldValues___?: KeyValuePairInput[];
@@ -100247,6 +104023,2650 @@ export class MJThemeResolver extends ResolverBase {
         const provider = GetReadWriteProvider(providers);
         const key = new CompositeKey([{FieldName: 'ID', Value: ID}]);
         return this.DeleteRecord('MJ: Themes', key, options, provider, userPayload, pubSub);
+    }
+    
+}
+
+//****************************************************************************
+// ENTITY CLASS for MJ: Tour Learning Path Tour Links
+//****************************************************************************
+@ObjectType({ description: "Membership join table linking Learning Paths to ordered Guided Tours." })
+export class MJTourLearningPathTourLink_ {
+    @Field({description: "Unique identifier of the learning path membership row."}) 
+    @MaxLength(36)
+    ID: string;
+        
+    @Field({nullable: true, description: "Parent learning path."}) 
+    @MaxLength(36)
+    TourLearningPathID?: string;
+        
+    @Field({nullable: true, description: "Member tour included in the learning path."}) 
+    @MaxLength(36)
+    TourID?: string;
+        
+    @Field(() => Int, {nullable: true, description: "Display and progression order of this tour within the learning path."}) 
+    Sequence?: number;
+        
+    @Field(() => Boolean, {nullable: true, description: "When 1, this tour is mandatory and cannot be skipped in the checklist."}) 
+    IsRequired?: boolean;
+        
+    @Field() 
+    _mj__CreatedAt: Date;
+        
+    @Field() 
+    _mj__UpdatedAt: Date;
+        
+    @Field({nullable: true}) 
+    @MaxLength(255)
+    TourLearningPath?: string;
+        
+    @Field({nullable: true}) 
+    @MaxLength(255)
+    Tour?: string;
+        
+    @Field(() => [String], { nullable: true, description: `Field-level security: when non-null, the fields on this entity the calling user may read. Any other field arriving as null was withheld by the server rather than genuinely empty. Null for callers with no field restrictions.` })
+    ReadableFields___?: string[];
+        
+}
+
+//****************************************************************************
+// INPUT TYPE for MJ: Tour Learning Path Tour Links
+//****************************************************************************
+@InputType()
+export class CreateMJTourLearningPathTourLinkInput {
+    @Field({ nullable: true })
+    ID?: string;
+
+    @Field({ nullable: true })
+    TourLearningPathID?: string;
+
+    @Field({ nullable: true })
+    TourID?: string;
+
+    @Field(() => Int, { nullable: true })
+    Sequence?: number;
+
+    @Field(() => Boolean, { nullable: true })
+    IsRequired?: boolean;
+
+    @Field(() => RestoreContextInput, { nullable: true })
+    RestoreContext___?: RestoreContextInput;
+}
+    
+
+//****************************************************************************
+// INPUT TYPE for MJ: Tour Learning Path Tour Links
+//****************************************************************************
+@InputType()
+export class UpdateMJTourLearningPathTourLinkInput {
+    @Field()
+    ID: string;
+
+    @Field({ nullable: true })
+    TourLearningPathID?: string;
+
+    @Field({ nullable: true })
+    TourID?: string;
+
+    @Field(() => Int, { nullable: true })
+    Sequence?: number;
+
+    @Field(() => Boolean, { nullable: true })
+    IsRequired?: boolean;
+
+    @Field(() => [KeyValuePairInput], { nullable: true })
+    OldValues___?: KeyValuePairInput[];
+
+    @Field(() => RestoreContextInput, { nullable: true })
+    RestoreContext___?: RestoreContextInput;
+}
+    
+//****************************************************************************
+// RESOLVER for MJ: Tour Learning Path Tour Links
+//****************************************************************************
+@Resolver(MJTourLearningPathTourLink_)
+export class MJTourLearningPathTourLinkResolver extends ResolverBase {
+    @Mutation(() => MJTourLearningPathTourLink_)
+    async CreateMJTourLearningPathTourLink(
+        @Arg('input', () => CreateMJTourLearningPathTourLinkInput) input: CreateMJTourLearningPathTourLinkInput,
+        @Ctx() { providers, userPayload }: AppContext,
+        @PubSub() pubSub: PubSubEngine
+    ) {
+        const provider = GetReadWriteProvider(providers);
+        return this.CreateRecord('MJ: Tour Learning Path Tour Links', input, provider, userPayload, pubSub)
+    }
+        
+    @Mutation(() => MJTourLearningPathTourLink_)
+    async UpdateMJTourLearningPathTourLink(
+        @Arg('input', () => UpdateMJTourLearningPathTourLinkInput) input: UpdateMJTourLearningPathTourLinkInput,
+        @Ctx() { providers, userPayload }: AppContext,
+        @PubSub() pubSub: PubSubEngine
+    ) {
+        const provider = GetReadWriteProvider(providers);
+        return this.UpdateRecord('MJ: Tour Learning Path Tour Links', input, provider, userPayload, pubSub);
+    }
+    
+    @Mutation(() => MJTourLearningPathTourLink_)
+    async DeleteMJTourLearningPathTourLink(@Arg('ID', () => String) ID: string, @Arg('options___', () => DeleteOptionsInput) options: DeleteOptionsInput, @Ctx() { providers, userPayload }: AppContext, @PubSub() pubSub: PubSubEngine) {
+        const provider = GetReadWriteProvider(providers);
+        const key = new CompositeKey([{FieldName: 'ID', Value: ID}]);
+        return this.DeleteRecord('MJ: Tour Learning Path Tour Links', key, options, provider, userPayload, pubSub);
+    }
+    
+}
+
+//****************************************************************************
+// ENTITY CLASS for MJ: Tour Learning Paths
+//****************************************************************************
+@ObjectType({ description: "A curated sequence of guided tours rendered as a user onboarding checklist on Home and in the tour launcher." })
+export class MJTourLearningPath_ {
+    @Field({description: "Unique identifier of the learning path."}) 
+    @MaxLength(36)
+    ID: string;
+        
+    @Field({nullable: true, description: "Display title of the learning path."}) 
+    @MaxLength(255)
+    Name?: string;
+        
+    @Field({nullable: true, description: "Stable unique key identifying the learning path (for example mj.essentials)."}) 
+    @MaxLength(150)
+    PathKey?: string;
+        
+    @Field({nullable: true, description: "Summary of the curriculum and who it is designed for."}) 
+    Description?: string;
+        
+    @Field({nullable: true, description: "Owning MJ Application. NULL indicates a framework-wide learning path."}) 
+    @MaxLength(36)
+    ApplicationID?: string;
+        
+    @Field({nullable: true, description: "CompositeFilter JSON expression restricting which users see this learning path."}) 
+    AudienceFilter?: string;
+        
+    @Field({nullable: true, description: "Lifecycle status of the learning path: Draft, Active, or Retired."}) 
+    @MaxLength(20)
+    Status?: string;
+        
+    @Field({nullable: true, description: "JSON ILearningPathConfiguration holding localizations, icon, and checklist presentation options."}) 
+    Configuration?: string;
+        
+    @Field() 
+    _mj__CreatedAt: Date;
+        
+    @Field() 
+    _mj__UpdatedAt: Date;
+        
+    @Field({nullable: true}) 
+    @MaxLength(100)
+    Application?: string;
+        
+    @Field(() => [String], { nullable: true, description: `Field-level security: when non-null, the fields on this entity the calling user may read. Any other field arriving as null was withheld by the server rather than genuinely empty. Null for callers with no field restrictions.` })
+    ReadableFields___?: string[];
+        
+}
+
+//****************************************************************************
+// INPUT TYPE for MJ: Tour Learning Paths
+//****************************************************************************
+@InputType()
+export class CreateMJTourLearningPathInput {
+    @Field({ nullable: true })
+    ID?: string;
+
+    @Field({ nullable: true })
+    Name?: string;
+
+    @Field({ nullable: true })
+    PathKey?: string;
+
+    @Field({ nullable: true })
+    Description: string | null;
+
+    @Field({ nullable: true })
+    ApplicationID: string | null;
+
+    @Field({ nullable: true })
+    AudienceFilter: string | null;
+
+    @Field({ nullable: true })
+    Status?: string;
+
+    @Field({ nullable: true })
+    Configuration: string | null;
+
+    @Field(() => RestoreContextInput, { nullable: true })
+    RestoreContext___?: RestoreContextInput;
+}
+    
+
+//****************************************************************************
+// INPUT TYPE for MJ: Tour Learning Paths
+//****************************************************************************
+@InputType()
+export class UpdateMJTourLearningPathInput {
+    @Field()
+    ID: string;
+
+    @Field({ nullable: true })
+    Name?: string;
+
+    @Field({ nullable: true })
+    PathKey?: string;
+
+    @Field({ nullable: true })
+    Description?: string | null;
+
+    @Field({ nullable: true })
+    ApplicationID?: string | null;
+
+    @Field({ nullable: true })
+    AudienceFilter?: string | null;
+
+    @Field({ nullable: true })
+    Status?: string;
+
+    @Field({ nullable: true })
+    Configuration?: string | null;
+
+    @Field(() => [KeyValuePairInput], { nullable: true })
+    OldValues___?: KeyValuePairInput[];
+
+    @Field(() => RestoreContextInput, { nullable: true })
+    RestoreContext___?: RestoreContextInput;
+}
+    
+//****************************************************************************
+// RESOLVER for MJ: Tour Learning Paths
+//****************************************************************************
+@Resolver(MJTourLearningPath_)
+export class MJTourLearningPathResolver extends ResolverBase {
+    @Mutation(() => MJTourLearningPath_)
+    async CreateMJTourLearningPath(
+        @Arg('input', () => CreateMJTourLearningPathInput) input: CreateMJTourLearningPathInput,
+        @Ctx() { providers, userPayload }: AppContext,
+        @PubSub() pubSub: PubSubEngine
+    ) {
+        const provider = GetReadWriteProvider(providers);
+        return this.CreateRecord('MJ: Tour Learning Paths', input, provider, userPayload, pubSub)
+    }
+        
+    @Mutation(() => MJTourLearningPath_)
+    async UpdateMJTourLearningPath(
+        @Arg('input', () => UpdateMJTourLearningPathInput) input: UpdateMJTourLearningPathInput,
+        @Ctx() { providers, userPayload }: AppContext,
+        @PubSub() pubSub: PubSubEngine
+    ) {
+        const provider = GetReadWriteProvider(providers);
+        return this.UpdateRecord('MJ: Tour Learning Paths', input, provider, userPayload, pubSub);
+    }
+    
+    @Mutation(() => MJTourLearningPath_)
+    async DeleteMJTourLearningPath(@Arg('ID', () => String) ID: string, @Arg('options___', () => DeleteOptionsInput) options: DeleteOptionsInput, @Ctx() { providers, userPayload }: AppContext, @PubSub() pubSub: PubSubEngine) {
+        const provider = GetReadWriteProvider(providers);
+        const key = new CompositeKey([{FieldName: 'ID', Value: ID}]);
+        return this.DeleteRecord('MJ: Tour Learning Paths', key, options, provider, userPayload, pubSub);
+    }
+    
+}
+
+//****************************************************************************
+// ENTITY CLASS for MJ: Tour Overrides
+//****************************************************************************
+@ObjectType({ description: "Host-admin customizations layered over shipped tours at Global, Role, or User scope without modifying upgradeable tour records." })
+export class MJTourOverride_ {
+    @Field({description: "Unique identifier of the tour override."}) 
+    @MaxLength(36)
+    ID: string;
+        
+    @Field({nullable: true, description: "Tour being customized by this override."}) 
+    @MaxLength(36)
+    TourID?: string;
+        
+    @Field({nullable: true, description: "Specificity scope of the override: Global, Role, or User."}) 
+    @MaxLength(20)
+    Scope?: string;
+        
+    @Field({nullable: true, description: "Target MJ Role when Scope is Role."}) 
+    @MaxLength(36)
+    RoleID?: string;
+        
+    @Field({nullable: true, description: "Target MJ User when Scope is User."}) 
+    @MaxLength(36)
+    UserID?: string;
+        
+    @Field(() => Int, {nullable: true, description: "Tie-breaker precedence when multiple overrides apply at the same scope."}) 
+    Precedence?: number;
+        
+    @Field({nullable: true, description: "Whether this override record is Active or Disabled."}) 
+    @MaxLength(20)
+    Status?: string;
+        
+    @Field({nullable: true, description: "Optional CompositeFilter JSON overriding Tour.AudienceFilter for this scope."}) 
+    AudienceFilter?: string;
+        
+    @Field({nullable: true, description: "Optional JSON ITourLaunchPolicy overriding Tour.LaunchPolicy for this scope."}) 
+    LaunchPolicy?: string;
+        
+    @Field(() => Boolean, {nullable: true, description: "When 1, suppresses this tour completely for the targeted scope."}) 
+    IsDisabled?: boolean;
+        
+    @Field({nullable: true, description: "Optional JSON overrides for tour configuration settings at this scope."}) 
+    Configuration?: string;
+        
+    @Field() 
+    _mj__CreatedAt: Date;
+        
+    @Field() 
+    _mj__UpdatedAt: Date;
+        
+    @Field({nullable: true}) 
+    @MaxLength(255)
+    Tour?: string;
+        
+    @Field({nullable: true}) 
+    @MaxLength(50)
+    Role?: string;
+        
+    @Field({nullable: true}) 
+    @MaxLength(100)
+    User?: string;
+        
+    @Field(() => [String], { nullable: true, description: `Field-level security: when non-null, the fields on this entity the calling user may read. Any other field arriving as null was withheld by the server rather than genuinely empty. Null for callers with no field restrictions.` })
+    ReadableFields___?: string[];
+        
+}
+
+//****************************************************************************
+// INPUT TYPE for MJ: Tour Overrides
+//****************************************************************************
+@InputType()
+export class CreateMJTourOverrideInput {
+    @Field({ nullable: true })
+    ID?: string;
+
+    @Field({ nullable: true })
+    TourID?: string;
+
+    @Field({ nullable: true })
+    Scope?: string;
+
+    @Field({ nullable: true })
+    RoleID: string | null;
+
+    @Field({ nullable: true })
+    UserID: string | null;
+
+    @Field(() => Int, { nullable: true })
+    Precedence?: number;
+
+    @Field({ nullable: true })
+    Status?: string;
+
+    @Field({ nullable: true })
+    AudienceFilter: string | null;
+
+    @Field({ nullable: true })
+    LaunchPolicy: string | null;
+
+    @Field(() => Boolean, { nullable: true })
+    IsDisabled?: boolean;
+
+    @Field({ nullable: true })
+    Configuration: string | null;
+
+    @Field(() => RestoreContextInput, { nullable: true })
+    RestoreContext___?: RestoreContextInput;
+}
+    
+
+//****************************************************************************
+// INPUT TYPE for MJ: Tour Overrides
+//****************************************************************************
+@InputType()
+export class UpdateMJTourOverrideInput {
+    @Field()
+    ID: string;
+
+    @Field({ nullable: true })
+    TourID?: string;
+
+    @Field({ nullable: true })
+    Scope?: string;
+
+    @Field({ nullable: true })
+    RoleID?: string | null;
+
+    @Field({ nullable: true })
+    UserID?: string | null;
+
+    @Field(() => Int, { nullable: true })
+    Precedence?: number;
+
+    @Field({ nullable: true })
+    Status?: string;
+
+    @Field({ nullable: true })
+    AudienceFilter?: string | null;
+
+    @Field({ nullable: true })
+    LaunchPolicy?: string | null;
+
+    @Field(() => Boolean, { nullable: true })
+    IsDisabled?: boolean;
+
+    @Field({ nullable: true })
+    Configuration?: string | null;
+
+    @Field(() => [KeyValuePairInput], { nullable: true })
+    OldValues___?: KeyValuePairInput[];
+
+    @Field(() => RestoreContextInput, { nullable: true })
+    RestoreContext___?: RestoreContextInput;
+}
+    
+//****************************************************************************
+// RESOLVER for MJ: Tour Overrides
+//****************************************************************************
+@Resolver(MJTourOverride_)
+export class MJTourOverrideResolver extends ResolverBase {
+    @Mutation(() => MJTourOverride_)
+    async CreateMJTourOverride(
+        @Arg('input', () => CreateMJTourOverrideInput) input: CreateMJTourOverrideInput,
+        @Ctx() { providers, userPayload }: AppContext,
+        @PubSub() pubSub: PubSubEngine
+    ) {
+        const provider = GetReadWriteProvider(providers);
+        return this.CreateRecord('MJ: Tour Overrides', input, provider, userPayload, pubSub)
+    }
+        
+    @Mutation(() => MJTourOverride_)
+    async UpdateMJTourOverride(
+        @Arg('input', () => UpdateMJTourOverrideInput) input: UpdateMJTourOverrideInput,
+        @Ctx() { providers, userPayload }: AppContext,
+        @PubSub() pubSub: PubSubEngine
+    ) {
+        const provider = GetReadWriteProvider(providers);
+        return this.UpdateRecord('MJ: Tour Overrides', input, provider, userPayload, pubSub);
+    }
+    
+    @Mutation(() => MJTourOverride_)
+    async DeleteMJTourOverride(@Arg('ID', () => String) ID: string, @Arg('options___', () => DeleteOptionsInput) options: DeleteOptionsInput, @Ctx() { providers, userPayload }: AppContext, @PubSub() pubSub: PubSubEngine) {
+        const provider = GetReadWriteProvider(providers);
+        const key = new CompositeKey([{FieldName: 'ID', Value: ID}]);
+        return this.DeleteRecord('MJ: Tour Overrides', key, options, provider, userPayload, pubSub);
+    }
+    
+}
+
+//****************************************************************************
+// ENTITY CLASS for MJ: Tour Prerequisites
+//****************************************************************************
+@ObjectType({ description: "Prerequisite rule that must be satisfied (Required) or is suggested (Recommended) before a user takes a tour." })
+export class MJTourPrerequisite_ {
+    @Field({description: "Unique identifier of the tour prerequisite."}) 
+    @MaxLength(36)
+    ID: string;
+        
+    @Field({nullable: true, description: "Tour that declares this prerequisite."}) 
+    @MaxLength(36)
+    TourID?: string;
+        
+    @Field({nullable: true, description: "Kind of prerequisite: Tour, Role, Authorization, Application, or Data."}) 
+    @MaxLength(30)
+    PrerequisiteType?: string;
+        
+    @Field({nullable: true, description: "When PrerequisiteType is Tour, the FK to the required prior tour."}) 
+    @MaxLength(36)
+    RequiredTourID?: string;
+        
+    @Field({nullable: true, description: "JSON condition specifying the role, authorization, application, or data predicate to evaluate."}) 
+    Condition?: string;
+        
+    @Field({nullable: true, description: "Enforcement strength: Required blocks eligibility until met; Recommended prompts or summarizes the prior tour."}) 
+    @MaxLength(20)
+    Strength?: string;
+        
+    @Field(() => Int, {nullable: true, description: "Evaluation and display order among prerequisites for the tour."}) 
+    Sequence?: number;
+        
+    @Field() 
+    _mj__CreatedAt: Date;
+        
+    @Field() 
+    _mj__UpdatedAt: Date;
+        
+    @Field({nullable: true}) 
+    @MaxLength(255)
+    Tour?: string;
+        
+    @Field({nullable: true}) 
+    @MaxLength(255)
+    RequiredTour?: string;
+        
+    @Field(() => [String], { nullable: true, description: `Field-level security: when non-null, the fields on this entity the calling user may read. Any other field arriving as null was withheld by the server rather than genuinely empty. Null for callers with no field restrictions.` })
+    ReadableFields___?: string[];
+        
+}
+
+//****************************************************************************
+// INPUT TYPE for MJ: Tour Prerequisites
+//****************************************************************************
+@InputType()
+export class CreateMJTourPrerequisiteInput {
+    @Field({ nullable: true })
+    ID?: string;
+
+    @Field({ nullable: true })
+    TourID?: string;
+
+    @Field({ nullable: true })
+    PrerequisiteType?: string;
+
+    @Field({ nullable: true })
+    RequiredTourID: string | null;
+
+    @Field({ nullable: true })
+    Condition: string | null;
+
+    @Field({ nullable: true })
+    Strength?: string;
+
+    @Field(() => Int, { nullable: true })
+    Sequence?: number;
+
+    @Field(() => RestoreContextInput, { nullable: true })
+    RestoreContext___?: RestoreContextInput;
+}
+    
+
+//****************************************************************************
+// INPUT TYPE for MJ: Tour Prerequisites
+//****************************************************************************
+@InputType()
+export class UpdateMJTourPrerequisiteInput {
+    @Field()
+    ID: string;
+
+    @Field({ nullable: true })
+    TourID?: string;
+
+    @Field({ nullable: true })
+    PrerequisiteType?: string;
+
+    @Field({ nullable: true })
+    RequiredTourID?: string | null;
+
+    @Field({ nullable: true })
+    Condition?: string | null;
+
+    @Field({ nullable: true })
+    Strength?: string;
+
+    @Field(() => Int, { nullable: true })
+    Sequence?: number;
+
+    @Field(() => [KeyValuePairInput], { nullable: true })
+    OldValues___?: KeyValuePairInput[];
+
+    @Field(() => RestoreContextInput, { nullable: true })
+    RestoreContext___?: RestoreContextInput;
+}
+    
+//****************************************************************************
+// RESOLVER for MJ: Tour Prerequisites
+//****************************************************************************
+@Resolver(MJTourPrerequisite_)
+export class MJTourPrerequisiteResolver extends ResolverBase {
+    @Mutation(() => MJTourPrerequisite_)
+    async CreateMJTourPrerequisite(
+        @Arg('input', () => CreateMJTourPrerequisiteInput) input: CreateMJTourPrerequisiteInput,
+        @Ctx() { providers, userPayload }: AppContext,
+        @PubSub() pubSub: PubSubEngine
+    ) {
+        const provider = GetReadWriteProvider(providers);
+        return this.CreateRecord('MJ: Tour Prerequisites', input, provider, userPayload, pubSub)
+    }
+        
+    @Mutation(() => MJTourPrerequisite_)
+    async UpdateMJTourPrerequisite(
+        @Arg('input', () => UpdateMJTourPrerequisiteInput) input: UpdateMJTourPrerequisiteInput,
+        @Ctx() { providers, userPayload }: AppContext,
+        @PubSub() pubSub: PubSubEngine
+    ) {
+        const provider = GetReadWriteProvider(providers);
+        return this.UpdateRecord('MJ: Tour Prerequisites', input, provider, userPayload, pubSub);
+    }
+    
+    @Mutation(() => MJTourPrerequisite_)
+    async DeleteMJTourPrerequisite(@Arg('ID', () => String) ID: string, @Arg('options___', () => DeleteOptionsInput) options: DeleteOptionsInput, @Ctx() { providers, userPayload }: AppContext, @PubSub() pubSub: PubSubEngine) {
+        const provider = GetReadWriteProvider(providers);
+        const key = new CompositeKey([{FieldName: 'ID', Value: ID}]);
+        return this.DeleteRecord('MJ: Tour Prerequisites', key, options, provider, userPayload, pubSub);
+    }
+    
+}
+
+//****************************************************************************
+// ENTITY CLASS for MJ: Tour Run Steps
+//****************************************************************************
+@ObjectType({ description: "Per-step execution telemetry for a Tour Run, capturing timing, outcome, anchor-resolution rung, and agent question count." })
+export class MJTourRunStep_ {
+    @Field({description: "Unique identifier of the tour run step telemetry record."}) 
+    @MaxLength(36)
+    ID: string;
+        
+    @Field({nullable: true, description: "Parent tour run."}) 
+    @MaxLength(36)
+    TourRunID?: string;
+        
+    @Field({nullable: true, description: "StepKey from the pinned Tour Version."}) 
+    @MaxLength(100)
+    StepKey?: string;
+        
+    @Field(() => Int, {nullable: true, description: "Ordinal sequence of this step visit within the run (supports revisiting steps)."}) 
+    Sequence?: number;
+        
+    @Field({nullable: true, description: "Timestamp when the user entered this step."}) 
+    EnteredAt?: Date;
+        
+    @Field({nullable: true, description: "Timestamp when the user exited or completed this step."}) 
+    ExitedAt?: Date;
+        
+    @Field({nullable: true, description: "How the step concluded: Completed, Skipped, Already Known, Done By Agent, Anchor Missing, or Dismissed."}) 
+    @MaxLength(30)
+    Outcome?: string;
+        
+    @Field({nullable: true, description: "Which anchor ladder rung resolved the target element: Registered, Semantic, Role, Selector, None, or Failed."}) 
+    @MaxLength(20)
+    AnchorResolution?: string;
+        
+    @Field(() => Int, {nullable: true, description: "Number of off-path questions the user asked an agent while on this step."}) 
+    QuestionCount?: number;
+        
+    @Field({nullable: true, description: "Optional JSON diagnostics such as missing-anchor reason or completion evidence details."}) 
+    Details?: string;
+        
+    @Field() 
+    _mj__CreatedAt: Date;
+        
+    @Field() 
+    _mj__UpdatedAt: Date;
+        
+    @Field(() => [String], { nullable: true, description: `Field-level security: when non-null, the fields on this entity the calling user may read. Any other field arriving as null was withheld by the server rather than genuinely empty. Null for callers with no field restrictions.` })
+    ReadableFields___?: string[];
+        
+}
+
+//****************************************************************************
+// INPUT TYPE for MJ: Tour Run Steps
+//****************************************************************************
+@InputType()
+export class CreateMJTourRunStepInput {
+    @Field({ nullable: true })
+    ID?: string;
+
+    @Field({ nullable: true })
+    TourRunID?: string;
+
+    @Field({ nullable: true })
+    StepKey?: string;
+
+    @Field(() => Int, { nullable: true })
+    Sequence?: number;
+
+    @Field({ nullable: true })
+    EnteredAt?: Date;
+
+    @Field({ nullable: true })
+    ExitedAt: Date | null;
+
+    @Field({ nullable: true })
+    Outcome: string | null;
+
+    @Field({ nullable: true })
+    AnchorResolution: string | null;
+
+    @Field(() => Int, { nullable: true })
+    QuestionCount?: number;
+
+    @Field({ nullable: true })
+    Details: string | null;
+
+    @Field(() => RestoreContextInput, { nullable: true })
+    RestoreContext___?: RestoreContextInput;
+}
+    
+
+//****************************************************************************
+// INPUT TYPE for MJ: Tour Run Steps
+//****************************************************************************
+@InputType()
+export class UpdateMJTourRunStepInput {
+    @Field()
+    ID: string;
+
+    @Field({ nullable: true })
+    TourRunID?: string;
+
+    @Field({ nullable: true })
+    StepKey?: string;
+
+    @Field(() => Int, { nullable: true })
+    Sequence?: number;
+
+    @Field({ nullable: true })
+    EnteredAt?: Date;
+
+    @Field({ nullable: true })
+    ExitedAt?: Date | null;
+
+    @Field({ nullable: true })
+    Outcome?: string | null;
+
+    @Field({ nullable: true })
+    AnchorResolution?: string | null;
+
+    @Field(() => Int, { nullable: true })
+    QuestionCount?: number;
+
+    @Field({ nullable: true })
+    Details?: string | null;
+
+    @Field(() => [KeyValuePairInput], { nullable: true })
+    OldValues___?: KeyValuePairInput[];
+
+    @Field(() => RestoreContextInput, { nullable: true })
+    RestoreContext___?: RestoreContextInput;
+}
+    
+//****************************************************************************
+// RESOLVER for MJ: Tour Run Steps
+//****************************************************************************
+@Resolver(MJTourRunStep_)
+export class MJTourRunStepResolver extends ResolverBase {
+    @Mutation(() => MJTourRunStep_)
+    async CreateMJTourRunStep(
+        @Arg('input', () => CreateMJTourRunStepInput) input: CreateMJTourRunStepInput,
+        @Ctx() { providers, userPayload }: AppContext,
+        @PubSub() pubSub: PubSubEngine
+    ) {
+        const provider = GetReadWriteProvider(providers);
+        return this.CreateRecord('MJ: Tour Run Steps', input, provider, userPayload, pubSub)
+    }
+        
+    @Mutation(() => MJTourRunStep_)
+    async UpdateMJTourRunStep(
+        @Arg('input', () => UpdateMJTourRunStepInput) input: UpdateMJTourRunStepInput,
+        @Ctx() { providers, userPayload }: AppContext,
+        @PubSub() pubSub: PubSubEngine
+    ) {
+        const provider = GetReadWriteProvider(providers);
+        return this.UpdateRecord('MJ: Tour Run Steps', input, provider, userPayload, pubSub);
+    }
+    
+    @Mutation(() => MJTourRunStep_)
+    async DeleteMJTourRunStep(@Arg('ID', () => String) ID: string, @Arg('options___', () => DeleteOptionsInput) options: DeleteOptionsInput, @Ctx() { providers, userPayload }: AppContext, @PubSub() pubSub: PubSubEngine) {
+        const provider = GetReadWriteProvider(providers);
+        const key = new CompositeKey([{FieldName: 'ID', Value: ID}]);
+        return this.DeleteRecord('MJ: Tour Run Steps', key, options, provider, userPayload, pubSub);
+    }
+    
+}
+
+//****************************************************************************
+// ENTITY CLASS for MJ: Tour Runs
+//****************************************************************************
+@ObjectType({ description: "Progress ledger for one attempt of a guided tour by an authenticated MJ user or an external-surface guest visitor, pinned to a specific TourVersion." })
+export class MJTourRun_ {
+    @Field({description: "Unique identifier of the tour run."}) 
+    @MaxLength(36)
+    ID: string;
+        
+    @Field({nullable: true, description: "Authenticated MJ user taking the tour. NULL for unauthenticated guest visitors."}) 
+    @MaxLength(36)
+    UserID?: string;
+        
+    @Field({nullable: true, description: "Guest visitor identifier (or mj_sid fallback when returning-visitor memory is off) from verified surface JWT claims."}) 
+    @MaxLength(100)
+    VisitorKey?: string;
+        
+    @Field({nullable: true, description: "Optional FK to MJ: Tour Surfaces when the run occurred on an external or embed surface."}) 
+    @MaxLength(36)
+    SurfaceID?: string;
+        
+    @Field({nullable: true, description: "Tour being executed."}) 
+    @MaxLength(36)
+    TourID?: string;
+        
+    @Field({nullable: true, description: "Pinned immutable Tour Version snapshot this run executes against."}) 
+    @MaxLength(36)
+    TourVersionID?: string;
+        
+    @Field({nullable: true, description: "Current lifecycle status of the run: Pending, In Progress, Completed, Dismissed, Snoozed, Abandoned, or Failed."}) 
+    @MaxLength(20)
+    Status?: string;
+        
+    @Field({nullable: true, description: "Active guidance modality for this run: Visual, Chat, or Voice."}) 
+    @MaxLength(20)
+    GuideMode?: string;
+        
+    @Field({nullable: true, description: "ClassFactory key of the BaseTourDirector driving the session (for example Visual, Chat, Voice, Verify, Recorder)."}) 
+    @MaxLength(100)
+    DirectorType?: string;
+        
+    @Field({nullable: true, description: "StepKey of the step currently active in this run."}) 
+    @MaxLength(100)
+    CurrentStepKey?: string;
+        
+    @Field({nullable: true, description: "JSON array of ITourRunPathEntry recording the ordered steps visited and their outcomes."}) 
+    PathTaken?: string;
+        
+    @Field({nullable: true, description: "Entry point that initiated the run: Launcher, Omnibar, Agent, Trigger, Notification, Link, Learning Path, or Empty State."}) 
+    @MaxLength(30)
+    LaunchSource?: string;
+        
+    @Field({nullable: true, description: "Optional FK to MJ: AI Agent Runs when an agent initiated this tour run."}) 
+    @MaxLength(36)
+    LaunchedByAgentRunID?: string;
+        
+    @Field({nullable: true, description: "Timestamp when the user or visitor actually started the run (NULL while Pending)."}) 
+    StartedAt?: Date;
+        
+    @Field({nullable: true, description: "Timestamp when the tour run reached Completed status."}) 
+    CompletedAt?: Date;
+        
+    @Field({nullable: true, description: "Timestamp when the tour's outcome Goal was verified as met."}) 
+    GoalMetAt?: Date;
+        
+    @Field({nullable: true, description: "Timestamp until which a Snoozed run should not be re-offered."}) 
+    SnoozedUntil?: Date;
+        
+    @Field({nullable: true, description: "Optional FK to MJ: Conversations linking a Chat-guided run to its conversation thread."}) 
+    @MaxLength(36)
+    ConversationID?: string;
+        
+    @Field({nullable: true, description: "Optional FK to MJ: AI Agent Sessions linking a Voice-guided run to its realtime session."}) 
+    @MaxLength(36)
+    AgentSessionID?: string;
+        
+    @Field(() => Boolean, {nullable: true, description: "When 1, this run represents a holdout assignment (suppressed offer) for goal-lift measurement."}) 
+    IsHoldout?: boolean;
+        
+    @Field() 
+    _mj__CreatedAt: Date;
+        
+    @Field() 
+    _mj__UpdatedAt: Date;
+        
+    @Field({nullable: true}) 
+    @MaxLength(100)
+    User?: string;
+        
+    @Field({nullable: true}) 
+    @MaxLength(255)
+    Surface?: string;
+        
+    @Field({nullable: true}) 
+    @MaxLength(255)
+    Tour?: string;
+        
+    @Field({nullable: true}) 
+    @MaxLength(255)
+    LaunchedByAgentRun?: string;
+        
+    @Field({nullable: true}) 
+    @MaxLength(255)
+    Conversation?: string;
+        
+    @Field(() => [String], { nullable: true, description: `Field-level security: when non-null, the fields on this entity the calling user may read. Any other field arriving as null was withheld by the server rather than genuinely empty. Null for callers with no field restrictions.` })
+    ReadableFields___?: string[];
+        
+}
+
+//****************************************************************************
+// INPUT TYPE for MJ: Tour Runs
+//****************************************************************************
+@InputType()
+export class CreateMJTourRunInput {
+    @Field({ nullable: true })
+    ID?: string;
+
+    @Field({ nullable: true })
+    UserID: string | null;
+
+    @Field({ nullable: true })
+    VisitorKey: string | null;
+
+    @Field({ nullable: true })
+    SurfaceID: string | null;
+
+    @Field({ nullable: true })
+    TourID?: string;
+
+    @Field({ nullable: true })
+    TourVersionID?: string;
+
+    @Field({ nullable: true })
+    Status?: string;
+
+    @Field({ nullable: true })
+    GuideMode?: string;
+
+    @Field({ nullable: true })
+    DirectorType?: string;
+
+    @Field({ nullable: true })
+    CurrentStepKey: string | null;
+
+    @Field({ nullable: true })
+    PathTaken: string | null;
+
+    @Field({ nullable: true })
+    LaunchSource?: string;
+
+    @Field({ nullable: true })
+    LaunchedByAgentRunID: string | null;
+
+    @Field({ nullable: true })
+    StartedAt: Date | null;
+
+    @Field({ nullable: true })
+    CompletedAt: Date | null;
+
+    @Field({ nullable: true })
+    GoalMetAt: Date | null;
+
+    @Field({ nullable: true })
+    SnoozedUntil: Date | null;
+
+    @Field({ nullable: true })
+    ConversationID: string | null;
+
+    @Field({ nullable: true })
+    AgentSessionID: string | null;
+
+    @Field(() => Boolean, { nullable: true })
+    IsHoldout?: boolean;
+
+    @Field(() => RestoreContextInput, { nullable: true })
+    RestoreContext___?: RestoreContextInput;
+}
+    
+
+//****************************************************************************
+// INPUT TYPE for MJ: Tour Runs
+//****************************************************************************
+@InputType()
+export class UpdateMJTourRunInput {
+    @Field()
+    ID: string;
+
+    @Field({ nullable: true })
+    UserID?: string | null;
+
+    @Field({ nullable: true })
+    VisitorKey?: string | null;
+
+    @Field({ nullable: true })
+    SurfaceID?: string | null;
+
+    @Field({ nullable: true })
+    TourID?: string;
+
+    @Field({ nullable: true })
+    TourVersionID?: string;
+
+    @Field({ nullable: true })
+    Status?: string;
+
+    @Field({ nullable: true })
+    GuideMode?: string;
+
+    @Field({ nullable: true })
+    DirectorType?: string;
+
+    @Field({ nullable: true })
+    CurrentStepKey?: string | null;
+
+    @Field({ nullable: true })
+    PathTaken?: string | null;
+
+    @Field({ nullable: true })
+    LaunchSource?: string;
+
+    @Field({ nullable: true })
+    LaunchedByAgentRunID?: string | null;
+
+    @Field({ nullable: true })
+    StartedAt?: Date | null;
+
+    @Field({ nullable: true })
+    CompletedAt?: Date | null;
+
+    @Field({ nullable: true })
+    GoalMetAt?: Date | null;
+
+    @Field({ nullable: true })
+    SnoozedUntil?: Date | null;
+
+    @Field({ nullable: true })
+    ConversationID?: string | null;
+
+    @Field({ nullable: true })
+    AgentSessionID?: string | null;
+
+    @Field(() => Boolean, { nullable: true })
+    IsHoldout?: boolean;
+
+    @Field(() => [KeyValuePairInput], { nullable: true })
+    OldValues___?: KeyValuePairInput[];
+
+    @Field(() => RestoreContextInput, { nullable: true })
+    RestoreContext___?: RestoreContextInput;
+}
+    
+//****************************************************************************
+// RESOLVER for MJ: Tour Runs
+//****************************************************************************
+@Resolver(MJTourRun_)
+export class MJTourRunResolver extends ResolverBase {
+    @Mutation(() => MJTourRun_)
+    async CreateMJTourRun(
+        @Arg('input', () => CreateMJTourRunInput) input: CreateMJTourRunInput,
+        @Ctx() { providers, userPayload }: AppContext,
+        @PubSub() pubSub: PubSubEngine
+    ) {
+        const provider = GetReadWriteProvider(providers);
+        return this.CreateRecord('MJ: Tour Runs', input, provider, userPayload, pubSub)
+    }
+        
+    @Mutation(() => MJTourRun_)
+    async UpdateMJTourRun(
+        @Arg('input', () => UpdateMJTourRunInput) input: UpdateMJTourRunInput,
+        @Ctx() { providers, userPayload }: AppContext,
+        @PubSub() pubSub: PubSubEngine
+    ) {
+        const provider = GetReadWriteProvider(providers);
+        return this.UpdateRecord('MJ: Tour Runs', input, provider, userPayload, pubSub);
+    }
+    
+    @Mutation(() => MJTourRun_)
+    async DeleteMJTourRun(@Arg('ID', () => String) ID: string, @Arg('options___', () => DeleteOptionsInput) options: DeleteOptionsInput, @Ctx() { providers, userPayload }: AppContext, @PubSub() pubSub: PubSubEngine) {
+        const provider = GetReadWriteProvider(providers);
+        const key = new CompositeKey([{FieldName: 'ID', Value: ID}]);
+        return this.DeleteRecord('MJ: Tour Runs', key, options, provider, userPayload, pubSub);
+    }
+    
+}
+
+//****************************************************************************
+// ENTITY CLASS for MJ: Tour Step Paths
+//****************************************************************************
+@ObjectType({ description: "Directed branching edge between two steps in a tour. Linear tours need no path rows and advance by TourStep.Sequence." })
+export class MJTourStepPath_ {
+    @Field({description: "Unique identifier of the tour step path."}) 
+    @MaxLength(36)
+    ID: string;
+        
+    @Field({nullable: true, description: "Parent tour containing both endpoints."}) 
+    @MaxLength(36)
+    TourID?: string;
+        
+    @Field({nullable: true, description: "Source step where this edge originates."}) 
+    @MaxLength(36)
+    FromStepID?: string;
+        
+    @Field({nullable: true, description: "Target step this edge transitions to."}) 
+    @MaxLength(36)
+    ToStepID?: string;
+        
+    @Field({nullable: true, description: "CompositeFilter JSON or choice-key condition evaluated against session context to decide whether this edge is taken."}) 
+    Condition?: string;
+        
+    @Field({nullable: true, description: "Human-readable label for this branch edge in Tour Studio and Choice steps."}) 
+    @MaxLength(255)
+    Label?: string;
+        
+    @Field(() => Int, {nullable: true, description: "Evaluation priority when multiple outgoing edges match."}) 
+    Priority?: number;
+        
+    @Field(() => Int, {nullable: true, description: "Display order of this outgoing edge in editors and Choice lists."}) 
+    Sequence?: number;
+        
+    @Field(() => Boolean, {nullable: true, description: "When 1, this edge is taken when no conditional sibling edge matches."}) 
+    IsDefault?: boolean;
+        
+    @Field({nullable: true, description: "JSON ITourStepPathConfiguration holding localizations and extensible edge metadata."}) 
+    Configuration?: string;
+        
+    @Field() 
+    _mj__CreatedAt: Date;
+        
+    @Field() 
+    _mj__UpdatedAt: Date;
+        
+    @Field({nullable: true}) 
+    @MaxLength(255)
+    Tour?: string;
+        
+    @Field({nullable: true}) 
+    @MaxLength(500)
+    FromStep?: string;
+        
+    @Field({nullable: true}) 
+    @MaxLength(500)
+    ToStep?: string;
+        
+    @Field(() => [String], { nullable: true, description: `Field-level security: when non-null, the fields on this entity the calling user may read. Any other field arriving as null was withheld by the server rather than genuinely empty. Null for callers with no field restrictions.` })
+    ReadableFields___?: string[];
+        
+}
+
+//****************************************************************************
+// INPUT TYPE for MJ: Tour Step Paths
+//****************************************************************************
+@InputType()
+export class CreateMJTourStepPathInput {
+    @Field({ nullable: true })
+    ID?: string;
+
+    @Field({ nullable: true })
+    TourID?: string;
+
+    @Field({ nullable: true })
+    FromStepID?: string;
+
+    @Field({ nullable: true })
+    ToStepID?: string;
+
+    @Field({ nullable: true })
+    Condition: string | null;
+
+    @Field({ nullable: true })
+    Label: string | null;
+
+    @Field(() => Int, { nullable: true })
+    Priority?: number;
+
+    @Field(() => Int, { nullable: true })
+    Sequence?: number;
+
+    @Field(() => Boolean, { nullable: true })
+    IsDefault?: boolean;
+
+    @Field({ nullable: true })
+    Configuration: string | null;
+
+    @Field(() => RestoreContextInput, { nullable: true })
+    RestoreContext___?: RestoreContextInput;
+}
+    
+
+//****************************************************************************
+// INPUT TYPE for MJ: Tour Step Paths
+//****************************************************************************
+@InputType()
+export class UpdateMJTourStepPathInput {
+    @Field()
+    ID: string;
+
+    @Field({ nullable: true })
+    TourID?: string;
+
+    @Field({ nullable: true })
+    FromStepID?: string;
+
+    @Field({ nullable: true })
+    ToStepID?: string;
+
+    @Field({ nullable: true })
+    Condition?: string | null;
+
+    @Field({ nullable: true })
+    Label?: string | null;
+
+    @Field(() => Int, { nullable: true })
+    Priority?: number;
+
+    @Field(() => Int, { nullable: true })
+    Sequence?: number;
+
+    @Field(() => Boolean, { nullable: true })
+    IsDefault?: boolean;
+
+    @Field({ nullable: true })
+    Configuration?: string | null;
+
+    @Field(() => [KeyValuePairInput], { nullable: true })
+    OldValues___?: KeyValuePairInput[];
+
+    @Field(() => RestoreContextInput, { nullable: true })
+    RestoreContext___?: RestoreContextInput;
+}
+    
+//****************************************************************************
+// RESOLVER for MJ: Tour Step Paths
+//****************************************************************************
+@Resolver(MJTourStepPath_)
+export class MJTourStepPathResolver extends ResolverBase {
+    @Mutation(() => MJTourStepPath_)
+    async CreateMJTourStepPath(
+        @Arg('input', () => CreateMJTourStepPathInput) input: CreateMJTourStepPathInput,
+        @Ctx() { providers, userPayload }: AppContext,
+        @PubSub() pubSub: PubSubEngine
+    ) {
+        const provider = GetReadWriteProvider(providers);
+        return this.CreateRecord('MJ: Tour Step Paths', input, provider, userPayload, pubSub)
+    }
+        
+    @Mutation(() => MJTourStepPath_)
+    async UpdateMJTourStepPath(
+        @Arg('input', () => UpdateMJTourStepPathInput) input: UpdateMJTourStepPathInput,
+        @Ctx() { providers, userPayload }: AppContext,
+        @PubSub() pubSub: PubSubEngine
+    ) {
+        const provider = GetReadWriteProvider(providers);
+        return this.UpdateRecord('MJ: Tour Step Paths', input, provider, userPayload, pubSub);
+    }
+    
+    @Mutation(() => MJTourStepPath_)
+    async DeleteMJTourStepPath(@Arg('ID', () => String) ID: string, @Arg('options___', () => DeleteOptionsInput) options: DeleteOptionsInput, @Ctx() { providers, userPayload }: AppContext, @PubSub() pubSub: PubSubEngine) {
+        const provider = GetReadWriteProvider(providers);
+        const key = new CompositeKey([{FieldName: 'ID', Value: ID}]);
+        return this.DeleteRecord('MJ: Tour Step Paths', key, options, provider, userPayload, pubSub);
+    }
+    
+}
+
+//****************************************************************************
+// ENTITY CLASS for MJ: Tour Step Types
+//****************************************************************************
+@ObjectType({ description: "Registry of guided tour step types (visual primitives and app-extended step plugins). Each row names the logic DriverClass, optional Angular/host RendererClass, optional runtime ComponentID, and JSON ConfigSchema." })
+export class MJTourStepType_ {
+    @Field({description: "Unique identifier of the tour step type."}) 
+    @MaxLength(36)
+    ID: string;
+        
+    @Field({nullable: true, description: "Unique name of the step type (for example Spotlight, Action, Beacon, Modal, Banner, Choice, Media, EmbeddedComponent, AskAgent)."}) 
+    @MaxLength(100)
+    Name?: string;
+        
+    @Field({nullable: true, description: "Author-facing description of how this step type presents and behaves."}) 
+    Description?: string;
+        
+    @Field({nullable: true, description: "ClassFactory key of the BaseTourStepType logic subclass in @memberjunction/tours-runtime or an app package."}) 
+    @MaxLength(255)
+    DriverClass?: string;
+        
+    @Field({nullable: true, description: "ClassFactory key of the BaseTourStepRenderer UI subclass. When NULL, resolution falls back to the step type Name."}) 
+    @MaxLength(255)
+    RendererClass?: string;
+        
+    @Field({nullable: true, description: "Optional FK to MJ: Components enabling zero-deploy runtime ComponentSpec interactive step types."}) 
+    @MaxLength(36)
+    ComponentID?: string;
+        
+    @Field({nullable: true, description: "JSON Schema describing the Configuration object accepted by steps of this type, used by Tour Studio and server validation."}) 
+    ConfigSchema?: string;
+        
+    @Field({nullable: true, description: "Comma-separated list of supported step execution modes (Show, Guide, Do)."}) 
+    @MaxLength(100)
+    SupportedModes?: string;
+        
+    @Field(() => Boolean, {nullable: true, description: "When 1, Chat and Voice agent directors can explain or drive steps of this type."}) 
+    IsAgentCapable?: boolean;
+        
+    @Field({nullable: true, description: "Font Awesome icon class displayed for this step type in Tour Studio."}) 
+    @MaxLength(100)
+    Icon?: string;
+        
+    @Field({nullable: true, description: "Lifecycle status of the step type: Active, Deprecated, or Disabled."}) 
+    @MaxLength(20)
+    Status?: string;
+        
+    @Field() 
+    _mj__CreatedAt: Date;
+        
+    @Field() 
+    _mj__UpdatedAt: Date;
+        
+    @Field({nullable: true}) 
+    @MaxLength(500)
+    Component?: string;
+        
+    @Field(() => [String], { nullable: true, description: `Field-level security: when non-null, the fields on this entity the calling user may read. Any other field arriving as null was withheld by the server rather than genuinely empty. Null for callers with no field restrictions.` })
+    ReadableFields___?: string[];
+        
+}
+
+//****************************************************************************
+// INPUT TYPE for MJ: Tour Step Types
+//****************************************************************************
+@InputType()
+export class CreateMJTourStepTypeInput {
+    @Field({ nullable: true })
+    ID?: string;
+
+    @Field({ nullable: true })
+    Name?: string;
+
+    @Field({ nullable: true })
+    Description: string | null;
+
+    @Field({ nullable: true })
+    DriverClass?: string;
+
+    @Field({ nullable: true })
+    RendererClass: string | null;
+
+    @Field({ nullable: true })
+    ComponentID: string | null;
+
+    @Field({ nullable: true })
+    ConfigSchema: string | null;
+
+    @Field({ nullable: true })
+    SupportedModes?: string;
+
+    @Field(() => Boolean, { nullable: true })
+    IsAgentCapable?: boolean;
+
+    @Field({ nullable: true })
+    Icon: string | null;
+
+    @Field({ nullable: true })
+    Status?: string;
+
+    @Field(() => RestoreContextInput, { nullable: true })
+    RestoreContext___?: RestoreContextInput;
+}
+    
+
+//****************************************************************************
+// INPUT TYPE for MJ: Tour Step Types
+//****************************************************************************
+@InputType()
+export class UpdateMJTourStepTypeInput {
+    @Field()
+    ID: string;
+
+    @Field({ nullable: true })
+    Name?: string;
+
+    @Field({ nullable: true })
+    Description?: string | null;
+
+    @Field({ nullable: true })
+    DriverClass?: string;
+
+    @Field({ nullable: true })
+    RendererClass?: string | null;
+
+    @Field({ nullable: true })
+    ComponentID?: string | null;
+
+    @Field({ nullable: true })
+    ConfigSchema?: string | null;
+
+    @Field({ nullable: true })
+    SupportedModes?: string;
+
+    @Field(() => Boolean, { nullable: true })
+    IsAgentCapable?: boolean;
+
+    @Field({ nullable: true })
+    Icon?: string | null;
+
+    @Field({ nullable: true })
+    Status?: string;
+
+    @Field(() => [KeyValuePairInput], { nullable: true })
+    OldValues___?: KeyValuePairInput[];
+
+    @Field(() => RestoreContextInput, { nullable: true })
+    RestoreContext___?: RestoreContextInput;
+}
+    
+//****************************************************************************
+// RESOLVER for MJ: Tour Step Types
+//****************************************************************************
+@Resolver(MJTourStepType_)
+export class MJTourStepTypeResolver extends ResolverBase {
+    @Mutation(() => MJTourStepType_)
+    async CreateMJTourStepType(
+        @Arg('input', () => CreateMJTourStepTypeInput) input: CreateMJTourStepTypeInput,
+        @Ctx() { providers, userPayload }: AppContext,
+        @PubSub() pubSub: PubSubEngine
+    ) {
+        const provider = GetReadWriteProvider(providers);
+        return this.CreateRecord('MJ: Tour Step Types', input, provider, userPayload, pubSub)
+    }
+        
+    @Mutation(() => MJTourStepType_)
+    async UpdateMJTourStepType(
+        @Arg('input', () => UpdateMJTourStepTypeInput) input: UpdateMJTourStepTypeInput,
+        @Ctx() { providers, userPayload }: AppContext,
+        @PubSub() pubSub: PubSubEngine
+    ) {
+        const provider = GetReadWriteProvider(providers);
+        return this.UpdateRecord('MJ: Tour Step Types', input, provider, userPayload, pubSub);
+    }
+    
+    @Mutation(() => MJTourStepType_)
+    async DeleteMJTourStepType(@Arg('ID', () => String) ID: string, @Arg('options___', () => DeleteOptionsInput) options: DeleteOptionsInput, @Ctx() { providers, userPayload }: AppContext, @PubSub() pubSub: PubSubEngine) {
+        const provider = GetReadWriteProvider(providers);
+        const key = new CompositeKey([{FieldName: 'ID', Value: ID}]);
+        return this.DeleteRecord('MJ: Tour Step Types', key, options, provider, userPayload, pubSub);
+    }
+    
+}
+
+//****************************************************************************
+// ENTITY CLASS for MJ: Tour Steps
+//****************************************************************************
+@ObjectType({ description: "An editable draft step within a guided tour: step type, copy, anchor descriptor, prepare actions, completion checks, and agent notes." })
+export class MJTourStep_ {
+    @Field({description: "Unique identifier of the tour step."}) 
+    @MaxLength(36)
+    ID: string;
+        
+    @Field({nullable: true, description: "Parent tour this step belongs to."}) 
+    @MaxLength(36)
+    TourID?: string;
+        
+    @Field({nullable: true, description: "Stable key identifying this step within its tour (referenced by TourRun.CurrentStepKey and TourRunStep.StepKey)."}) 
+    @MaxLength(100)
+    StepKey?: string;
+        
+    @Field(() => Int, {nullable: true, description: "Default linear display order of the step when no explicit Tour Step Paths override traversal."}) 
+    Sequence?: number;
+        
+    @Field({nullable: true, description: "FK to MJ: Tour Step Types determining the visual primitive or plugin behavior."}) 
+    @MaxLength(36)
+    StepTypeID?: string;
+        
+    @Field({nullable: true, description: "Optional per-step ClassFactory key overriding the step type's DriverClass for this single step."}) 
+    @MaxLength(255)
+    DriverClass?: string;
+        
+    @Field({nullable: true, description: "Step heading displayed to the user."}) 
+    @MaxLength(500)
+    Title?: string;
+        
+    @Field({nullable: true, description: "Markdown step body supporting MJ template expressions."}) 
+    Body?: string;
+        
+    @Field({nullable: true, description: "JSON ITourStepConfiguration validated against the step type's ConfigSchema, plus localizations."}) 
+    Configuration?: string;
+        
+    @Field({nullable: true, description: "JSON ITourAnchor descriptor specifying how to locate the target UI element (registered key, semantic anchor, role, or selector fallback)."}) 
+    Anchor?: string;
+        
+    @Field({nullable: true, description: "Preferred popover placement relative to the anchor: Auto, Top, Bottom, Left, Right, or Center."}) 
+    @MaxLength(30)
+    Placement?: string;
+        
+    @Field({nullable: true, description: "Step interaction mode: Show (explain), Guide (wait for user action), or Do (agent executes with per-mutation confirmation)."}) 
+    @MaxLength(20)
+    Mode?: string;
+        
+    @Field({nullable: true, description: "JSON ITourStepPrepare describing cross-screen navigation or make-visible actions executed before the step renders."}) 
+    Prepare?: string;
+        
+    @Field({nullable: true, description: "JSON ITourCompletion defining the checks that mark this step done."}) 
+    Completion?: string;
+        
+    @Field({nullable: true, description: "JSON condition or check specification evaluated to skip the step automatically when its outcome is already satisfied."}) 
+    SkipWhen?: string;
+        
+    @Field({nullable: true, description: "Fallback behavior if the step anchor cannot be resolved: Skip, Center, Stall, or Agent Recover."}) 
+    @MaxLength(20)
+    OnMissing?: string;
+        
+    @Field(() => Boolean, {nullable: true, description: "When 1, the user or agent may skip this step without blocking tour completion."}) 
+    IsOptional?: boolean;
+        
+    @Field({nullable: true, description: "Agent-only grounding context and cautions supplied to Chat and Voice directors, not shown in visual popovers."}) 
+    GuideNotes?: string;
+        
+    @Field({nullable: true, description: "Optional concise script tailored for Voice director narration (mirrored as text for accessibility)."}) 
+    VoiceScript?: string;
+        
+    @Field() 
+    _mj__CreatedAt: Date;
+        
+    @Field() 
+    _mj__UpdatedAt: Date;
+        
+    @Field({nullable: true}) 
+    @MaxLength(255)
+    Tour?: string;
+        
+    @Field({nullable: true}) 
+    @MaxLength(100)
+    StepType?: string;
+        
+    @Field(() => [String], { nullable: true, description: `Field-level security: when non-null, the fields on this entity the calling user may read. Any other field arriving as null was withheld by the server rather than genuinely empty. Null for callers with no field restrictions.` })
+    ReadableFields___?: string[];
+        
+}
+
+//****************************************************************************
+// INPUT TYPE for MJ: Tour Steps
+//****************************************************************************
+@InputType()
+export class CreateMJTourStepInput {
+    @Field({ nullable: true })
+    ID?: string;
+
+    @Field({ nullable: true })
+    TourID?: string;
+
+    @Field({ nullable: true })
+    StepKey?: string;
+
+    @Field(() => Int, { nullable: true })
+    Sequence?: number;
+
+    @Field({ nullable: true })
+    StepTypeID?: string;
+
+    @Field({ nullable: true })
+    DriverClass: string | null;
+
+    @Field({ nullable: true })
+    Title?: string;
+
+    @Field({ nullable: true })
+    Body: string | null;
+
+    @Field({ nullable: true })
+    Configuration: string | null;
+
+    @Field({ nullable: true })
+    Anchor: string | null;
+
+    @Field({ nullable: true })
+    Placement?: string;
+
+    @Field({ nullable: true })
+    Mode?: string;
+
+    @Field({ nullable: true })
+    Prepare: string | null;
+
+    @Field({ nullable: true })
+    Completion: string | null;
+
+    @Field({ nullable: true })
+    SkipWhen: string | null;
+
+    @Field({ nullable: true })
+    OnMissing?: string;
+
+    @Field(() => Boolean, { nullable: true })
+    IsOptional?: boolean;
+
+    @Field({ nullable: true })
+    GuideNotes: string | null;
+
+    @Field({ nullable: true })
+    VoiceScript: string | null;
+
+    @Field(() => RestoreContextInput, { nullable: true })
+    RestoreContext___?: RestoreContextInput;
+}
+    
+
+//****************************************************************************
+// INPUT TYPE for MJ: Tour Steps
+//****************************************************************************
+@InputType()
+export class UpdateMJTourStepInput {
+    @Field()
+    ID: string;
+
+    @Field({ nullable: true })
+    TourID?: string;
+
+    @Field({ nullable: true })
+    StepKey?: string;
+
+    @Field(() => Int, { nullable: true })
+    Sequence?: number;
+
+    @Field({ nullable: true })
+    StepTypeID?: string;
+
+    @Field({ nullable: true })
+    DriverClass?: string | null;
+
+    @Field({ nullable: true })
+    Title?: string;
+
+    @Field({ nullable: true })
+    Body?: string | null;
+
+    @Field({ nullable: true })
+    Configuration?: string | null;
+
+    @Field({ nullable: true })
+    Anchor?: string | null;
+
+    @Field({ nullable: true })
+    Placement?: string;
+
+    @Field({ nullable: true })
+    Mode?: string;
+
+    @Field({ nullable: true })
+    Prepare?: string | null;
+
+    @Field({ nullable: true })
+    Completion?: string | null;
+
+    @Field({ nullable: true })
+    SkipWhen?: string | null;
+
+    @Field({ nullable: true })
+    OnMissing?: string;
+
+    @Field(() => Boolean, { nullable: true })
+    IsOptional?: boolean;
+
+    @Field({ nullable: true })
+    GuideNotes?: string | null;
+
+    @Field({ nullable: true })
+    VoiceScript?: string | null;
+
+    @Field(() => [KeyValuePairInput], { nullable: true })
+    OldValues___?: KeyValuePairInput[];
+
+    @Field(() => RestoreContextInput, { nullable: true })
+    RestoreContext___?: RestoreContextInput;
+}
+    
+//****************************************************************************
+// RESOLVER for MJ: Tour Steps
+//****************************************************************************
+@Resolver(MJTourStep_)
+export class MJTourStepResolver extends ResolverBase {
+    @Mutation(() => MJTourStep_)
+    async CreateMJTourStep(
+        @Arg('input', () => CreateMJTourStepInput) input: CreateMJTourStepInput,
+        @Ctx() { providers, userPayload }: AppContext,
+        @PubSub() pubSub: PubSubEngine
+    ) {
+        const provider = GetReadWriteProvider(providers);
+        return this.CreateRecord('MJ: Tour Steps', input, provider, userPayload, pubSub)
+    }
+        
+    @Mutation(() => MJTourStep_)
+    async UpdateMJTourStep(
+        @Arg('input', () => UpdateMJTourStepInput) input: UpdateMJTourStepInput,
+        @Ctx() { providers, userPayload }: AppContext,
+        @PubSub() pubSub: PubSubEngine
+    ) {
+        const provider = GetReadWriteProvider(providers);
+        return this.UpdateRecord('MJ: Tour Steps', input, provider, userPayload, pubSub);
+    }
+    
+    @Mutation(() => MJTourStep_)
+    async DeleteMJTourStep(@Arg('ID', () => String) ID: string, @Arg('options___', () => DeleteOptionsInput) options: DeleteOptionsInput, @Ctx() { providers, userPayload }: AppContext, @PubSub() pubSub: PubSubEngine) {
+        const provider = GetReadWriteProvider(providers);
+        const key = new CompositeKey([{FieldName: 'ID', Value: ID}]);
+        return this.DeleteRecord('MJ: Tour Steps', key, options, provider, userPayload, pubSub);
+    }
+    
+}
+
+//****************************************************************************
+// ENTITY CLASS for MJ: Tour Surface Tours
+//****************************************************************************
+@ObjectType({ description: "Many-to-many assignment of guided tours to external Tour Surfaces, with ordering and optional per-surface start location overrides." })
+export class MJTourSurfaceTour_ {
+    @Field({description: "Unique identifier of the surface-tour assignment."}) 
+    @MaxLength(36)
+    ID: string;
+        
+    @Field({nullable: true, description: "Target Tour Surface."}) 
+    @MaxLength(36)
+    SurfaceID?: string;
+        
+    @Field({nullable: true, description: "Tour assigned to run on the surface."}) 
+    @MaxLength(36)
+    TourID?: string;
+        
+    @Field(() => Boolean, {nullable: true, description: "When 1, this tour is the default entry tour for the surface."}) 
+    IsDefault?: boolean;
+        
+    @Field(() => Int, {nullable: true, description: "Display and evaluation order of this tour on the surface."}) 
+    Sequence?: number;
+        
+    @Field({nullable: true, description: "Optional JSON ITourStartLocation overriding Tour.StartLocation specifically for this surface."}) 
+    StartLocationOverride?: string;
+        
+    @Field() 
+    _mj__CreatedAt: Date;
+        
+    @Field() 
+    _mj__UpdatedAt: Date;
+        
+    @Field({nullable: true}) 
+    @MaxLength(255)
+    Surface?: string;
+        
+    @Field({nullable: true}) 
+    @MaxLength(255)
+    Tour?: string;
+        
+    @Field(() => [String], { nullable: true, description: `Field-level security: when non-null, the fields on this entity the calling user may read. Any other field arriving as null was withheld by the server rather than genuinely empty. Null for callers with no field restrictions.` })
+    ReadableFields___?: string[];
+        
+}
+
+//****************************************************************************
+// INPUT TYPE for MJ: Tour Surface Tours
+//****************************************************************************
+@InputType()
+export class CreateMJTourSurfaceTourInput {
+    @Field({ nullable: true })
+    ID?: string;
+
+    @Field({ nullable: true })
+    SurfaceID?: string;
+
+    @Field({ nullable: true })
+    TourID?: string;
+
+    @Field(() => Boolean, { nullable: true })
+    IsDefault?: boolean;
+
+    @Field(() => Int, { nullable: true })
+    Sequence?: number;
+
+    @Field({ nullable: true })
+    StartLocationOverride: string | null;
+
+    @Field(() => RestoreContextInput, { nullable: true })
+    RestoreContext___?: RestoreContextInput;
+}
+    
+
+//****************************************************************************
+// INPUT TYPE for MJ: Tour Surface Tours
+//****************************************************************************
+@InputType()
+export class UpdateMJTourSurfaceTourInput {
+    @Field()
+    ID: string;
+
+    @Field({ nullable: true })
+    SurfaceID?: string;
+
+    @Field({ nullable: true })
+    TourID?: string;
+
+    @Field(() => Boolean, { nullable: true })
+    IsDefault?: boolean;
+
+    @Field(() => Int, { nullable: true })
+    Sequence?: number;
+
+    @Field({ nullable: true })
+    StartLocationOverride?: string | null;
+
+    @Field(() => [KeyValuePairInput], { nullable: true })
+    OldValues___?: KeyValuePairInput[];
+
+    @Field(() => RestoreContextInput, { nullable: true })
+    RestoreContext___?: RestoreContextInput;
+}
+    
+//****************************************************************************
+// RESOLVER for MJ: Tour Surface Tours
+//****************************************************************************
+@Resolver(MJTourSurfaceTour_)
+export class MJTourSurfaceTourResolver extends ResolverBase {
+    @Mutation(() => MJTourSurfaceTour_)
+    async CreateMJTourSurfaceTour(
+        @Arg('input', () => CreateMJTourSurfaceTourInput) input: CreateMJTourSurfaceTourInput,
+        @Ctx() { providers, userPayload }: AppContext,
+        @PubSub() pubSub: PubSubEngine
+    ) {
+        const provider = GetReadWriteProvider(providers);
+        return this.CreateRecord('MJ: Tour Surface Tours', input, provider, userPayload, pubSub)
+    }
+        
+    @Mutation(() => MJTourSurfaceTour_)
+    async UpdateMJTourSurfaceTour(
+        @Arg('input', () => UpdateMJTourSurfaceTourInput) input: UpdateMJTourSurfaceTourInput,
+        @Ctx() { providers, userPayload }: AppContext,
+        @PubSub() pubSub: PubSubEngine
+    ) {
+        const provider = GetReadWriteProvider(providers);
+        return this.UpdateRecord('MJ: Tour Surface Tours', input, provider, userPayload, pubSub);
+    }
+    
+    @Mutation(() => MJTourSurfaceTour_)
+    async DeleteMJTourSurfaceTour(@Arg('ID', () => String) ID: string, @Arg('options___', () => DeleteOptionsInput) options: DeleteOptionsInput, @Ctx() { providers, userPayload }: AppContext, @PubSub() pubSub: PubSubEngine) {
+        const provider = GetReadWriteProvider(providers);
+        const key = new CompositeKey([{FieldName: 'ID', Value: ID}]);
+        return this.DeleteRecord('MJ: Tour Surface Tours', key, options, provider, userPayload, pubSub);
+    }
+    
+}
+
+//****************************************************************************
+// ENTITY CLASS for MJ: Tour Surfaces
+//****************************************************************************
+@ObjectType({ description: "External or non-Explorer host surface where guided tours run (custom Angular portal, public web page, or mobile app), with origin allowlists, guest identity, and optional widget link." })
+export class MJTourSurface_ {
+    @Field({description: "Unique identifier of the tour surface."}) 
+    @MaxLength(36)
+    ID: string;
+        
+    @Field({nullable: true, description: "Display name of the tour surface."}) 
+    @MaxLength(255)
+    Name?: string;
+        
+    @Field({nullable: true, description: "Stable unique key identifying this surface."}) 
+    @MaxLength(150)
+    SurfaceKey?: string;
+        
+    @Field({nullable: true, description: "Notes describing where this surface is mounted and what tours it hosts."}) 
+    Description?: string;
+        
+    @Field({nullable: true, description: "Host platform category: MJ Angular App, Web Page, or Mobile App."}) 
+    @MaxLength(30)
+    SurfaceType?: string;
+        
+    @Field({nullable: true, description: "Publishable key embedded in client script tags or <mj-tour-host> elements to identify this surface."}) 
+    @MaxLength(150)
+    PublicKey?: string;
+        
+    @Field({nullable: true, description: "JSON array or newline-delimited list of allowed CORS/embed origins for this surface."}) 
+    AllowedOrigins?: string;
+        
+    @Field({nullable: true, description: "Authentication strategy accepted on this surface: MJ User, Guest, or Either."}) 
+    @MaxLength(20)
+    AuthStrategy?: string;
+        
+    @Field({nullable: true, description: "Isolated MJ Role used when minting guest sessions for this surface (for example Tour Guest)."}) 
+    @MaxLength(36)
+    GuestRoleID?: string;
+        
+    @Field({nullable: true, description: "Optional FK to MJ: Conversation Widget Instances providing an embedded chat or voice guide that shares the guest session."}) 
+    @MaxLength(36)
+    ConversationWidgetInstanceID?: string;
+        
+    @Field(() => Int, {nullable: true, description: "Maximum guest session and telemetry requests permitted per minute per client."}) 
+    RateLimitPerMinute?: number;
+        
+    @Field(() => Int, {nullable: true, description: "Optional retention period in days for returning-visitor tour memory on this surface. NULL disables expiration."}) 
+    VisitorRetentionDays?: number;
+        
+    @Field({nullable: true, description: "Surface lifecycle status: Active, Disabled, or Retired."}) 
+    @MaxLength(20)
+    Status?: string;
+        
+    @Field({nullable: true, description: "Extensible JSON settings for this surface."}) 
+    Configuration?: string;
+        
+    @Field() 
+    _mj__CreatedAt: Date;
+        
+    @Field() 
+    _mj__UpdatedAt: Date;
+        
+    @Field({nullable: true}) 
+    @MaxLength(50)
+    GuestRole?: string;
+        
+    @Field({nullable: true}) 
+    @MaxLength(255)
+    ConversationWidgetInstance?: string;
+        
+    @Field(() => [String], { nullable: true, description: `Field-level security: when non-null, the fields on this entity the calling user may read. Any other field arriving as null was withheld by the server rather than genuinely empty. Null for callers with no field restrictions.` })
+    ReadableFields___?: string[];
+        
+}
+
+//****************************************************************************
+// INPUT TYPE for MJ: Tour Surfaces
+//****************************************************************************
+@InputType()
+export class CreateMJTourSurfaceInput {
+    @Field({ nullable: true })
+    ID?: string;
+
+    @Field({ nullable: true })
+    Name?: string;
+
+    @Field({ nullable: true })
+    SurfaceKey?: string;
+
+    @Field({ nullable: true })
+    Description: string | null;
+
+    @Field({ nullable: true })
+    SurfaceType?: string;
+
+    @Field({ nullable: true })
+    PublicKey?: string;
+
+    @Field({ nullable: true })
+    AllowedOrigins: string | null;
+
+    @Field({ nullable: true })
+    AuthStrategy?: string;
+
+    @Field({ nullable: true })
+    GuestRoleID: string | null;
+
+    @Field({ nullable: true })
+    ConversationWidgetInstanceID: string | null;
+
+    @Field(() => Int, { nullable: true })
+    RateLimitPerMinute?: number;
+
+    @Field(() => Int, { nullable: true })
+    VisitorRetentionDays: number | null;
+
+    @Field({ nullable: true })
+    Status?: string;
+
+    @Field({ nullable: true })
+    Configuration: string | null;
+
+    @Field(() => RestoreContextInput, { nullable: true })
+    RestoreContext___?: RestoreContextInput;
+}
+    
+
+//****************************************************************************
+// INPUT TYPE for MJ: Tour Surfaces
+//****************************************************************************
+@InputType()
+export class UpdateMJTourSurfaceInput {
+    @Field()
+    ID: string;
+
+    @Field({ nullable: true })
+    Name?: string;
+
+    @Field({ nullable: true })
+    SurfaceKey?: string;
+
+    @Field({ nullable: true })
+    Description?: string | null;
+
+    @Field({ nullable: true })
+    SurfaceType?: string;
+
+    @Field({ nullable: true })
+    PublicKey?: string;
+
+    @Field({ nullable: true })
+    AllowedOrigins?: string | null;
+
+    @Field({ nullable: true })
+    AuthStrategy?: string;
+
+    @Field({ nullable: true })
+    GuestRoleID?: string | null;
+
+    @Field({ nullable: true })
+    ConversationWidgetInstanceID?: string | null;
+
+    @Field(() => Int, { nullable: true })
+    RateLimitPerMinute?: number;
+
+    @Field(() => Int, { nullable: true })
+    VisitorRetentionDays?: number | null;
+
+    @Field({ nullable: true })
+    Status?: string;
+
+    @Field({ nullable: true })
+    Configuration?: string | null;
+
+    @Field(() => [KeyValuePairInput], { nullable: true })
+    OldValues___?: KeyValuePairInput[];
+
+    @Field(() => RestoreContextInput, { nullable: true })
+    RestoreContext___?: RestoreContextInput;
+}
+    
+//****************************************************************************
+// RESOLVER for MJ: Tour Surfaces
+//****************************************************************************
+@Resolver(MJTourSurface_)
+export class MJTourSurfaceResolver extends ResolverBase {
+    @Mutation(() => MJTourSurface_)
+    async CreateMJTourSurface(
+        @Arg('input', () => CreateMJTourSurfaceInput) input: CreateMJTourSurfaceInput,
+        @Ctx() { providers, userPayload }: AppContext,
+        @PubSub() pubSub: PubSubEngine
+    ) {
+        const provider = GetReadWriteProvider(providers);
+        return this.CreateRecord('MJ: Tour Surfaces', input, provider, userPayload, pubSub)
+    }
+        
+    @Mutation(() => MJTourSurface_)
+    async UpdateMJTourSurface(
+        @Arg('input', () => UpdateMJTourSurfaceInput) input: UpdateMJTourSurfaceInput,
+        @Ctx() { providers, userPayload }: AppContext,
+        @PubSub() pubSub: PubSubEngine
+    ) {
+        const provider = GetReadWriteProvider(providers);
+        return this.UpdateRecord('MJ: Tour Surfaces', input, provider, userPayload, pubSub);
+    }
+    
+    @Mutation(() => MJTourSurface_)
+    async DeleteMJTourSurface(@Arg('ID', () => String) ID: string, @Arg('options___', () => DeleteOptionsInput) options: DeleteOptionsInput, @Ctx() { providers, userPayload }: AppContext, @PubSub() pubSub: PubSubEngine) {
+        const provider = GetReadWriteProvider(providers);
+        const key = new CompositeKey([{FieldName: 'ID', Value: ID}]);
+        return this.DeleteRecord('MJ: Tour Surfaces', key, options, provider, userPayload, pubSub);
+    }
+    
+}
+
+//****************************************************************************
+// ENTITY CLASS for MJ: Tour Triggers
+//****************************************************************************
+@ObjectType({ description: "Trigger rule specifying when and how a tour is offered, beaconed, notified, or auto-launched." })
+export class MJTourTrigger_ {
+    @Field({description: "Unique identifier of the tour trigger."}) 
+    @MaxLength(36)
+    ID: string;
+        
+    @Field({nullable: true, description: "Tour offered when this trigger fires."}) 
+    @MaxLength(36)
+    TourID?: string;
+        
+    @Field({nullable: true, description: "Open ClassFactory key of the BaseTourTrigger plugin (for example FirstVisit, EntityFormOpened, Signal, AppUpgraded, Struggle, Schedule, AgentSuggested, or custom app triggers)."}) 
+    @MaxLength(100)
+    TriggerType?: string;
+        
+    @Field({nullable: true, description: "JSON ITourTriggerConfiguration holding trigger-specific matching criteria."}) 
+    Configuration?: string;
+        
+    @Field({nullable: true, description: "How the triggered tour is surfaced: Offer, Beacon, Notification, or Auto."}) 
+    @MaxLength(20)
+    Delivery?: string;
+        
+    @Field(() => Int, {nullable: true, description: "Minimum number of days before this trigger may fire again for the same user or visitor."}) 
+    CooldownDays?: number;
+        
+    @Field(() => Int, {nullable: true, description: "Priority used when multiple triggers fire concurrently."}) 
+    Priority?: number;
+        
+    @Field({nullable: true, description: "Operational status of the trigger: Active, Paused, or Disabled."}) 
+    @MaxLength(20)
+    Status?: string;
+        
+    @Field() 
+    _mj__CreatedAt: Date;
+        
+    @Field() 
+    _mj__UpdatedAt: Date;
+        
+    @Field({nullable: true}) 
+    @MaxLength(255)
+    Tour?: string;
+        
+    @Field(() => [String], { nullable: true, description: `Field-level security: when non-null, the fields on this entity the calling user may read. Any other field arriving as null was withheld by the server rather than genuinely empty. Null for callers with no field restrictions.` })
+    ReadableFields___?: string[];
+        
+}
+
+//****************************************************************************
+// INPUT TYPE for MJ: Tour Triggers
+//****************************************************************************
+@InputType()
+export class CreateMJTourTriggerInput {
+    @Field({ nullable: true })
+    ID?: string;
+
+    @Field({ nullable: true })
+    TourID?: string;
+
+    @Field({ nullable: true })
+    TriggerType?: string;
+
+    @Field({ nullable: true })
+    Configuration: string | null;
+
+    @Field({ nullable: true })
+    Delivery?: string;
+
+    @Field(() => Int, { nullable: true })
+    CooldownDays: number | null;
+
+    @Field(() => Int, { nullable: true })
+    Priority?: number;
+
+    @Field({ nullable: true })
+    Status?: string;
+
+    @Field(() => RestoreContextInput, { nullable: true })
+    RestoreContext___?: RestoreContextInput;
+}
+    
+
+//****************************************************************************
+// INPUT TYPE for MJ: Tour Triggers
+//****************************************************************************
+@InputType()
+export class UpdateMJTourTriggerInput {
+    @Field()
+    ID: string;
+
+    @Field({ nullable: true })
+    TourID?: string;
+
+    @Field({ nullable: true })
+    TriggerType?: string;
+
+    @Field({ nullable: true })
+    Configuration?: string | null;
+
+    @Field({ nullable: true })
+    Delivery?: string;
+
+    @Field(() => Int, { nullable: true })
+    CooldownDays?: number | null;
+
+    @Field(() => Int, { nullable: true })
+    Priority?: number;
+
+    @Field({ nullable: true })
+    Status?: string;
+
+    @Field(() => [KeyValuePairInput], { nullable: true })
+    OldValues___?: KeyValuePairInput[];
+
+    @Field(() => RestoreContextInput, { nullable: true })
+    RestoreContext___?: RestoreContextInput;
+}
+    
+//****************************************************************************
+// RESOLVER for MJ: Tour Triggers
+//****************************************************************************
+@Resolver(MJTourTrigger_)
+export class MJTourTriggerResolver extends ResolverBase {
+    @Mutation(() => MJTourTrigger_)
+    async CreateMJTourTrigger(
+        @Arg('input', () => CreateMJTourTriggerInput) input: CreateMJTourTriggerInput,
+        @Ctx() { providers, userPayload }: AppContext,
+        @PubSub() pubSub: PubSubEngine
+    ) {
+        const provider = GetReadWriteProvider(providers);
+        return this.CreateRecord('MJ: Tour Triggers', input, provider, userPayload, pubSub)
+    }
+        
+    @Mutation(() => MJTourTrigger_)
+    async UpdateMJTourTrigger(
+        @Arg('input', () => UpdateMJTourTriggerInput) input: UpdateMJTourTriggerInput,
+        @Ctx() { providers, userPayload }: AppContext,
+        @PubSub() pubSub: PubSubEngine
+    ) {
+        const provider = GetReadWriteProvider(providers);
+        return this.UpdateRecord('MJ: Tour Triggers', input, provider, userPayload, pubSub);
+    }
+    
+    @Mutation(() => MJTourTrigger_)
+    async DeleteMJTourTrigger(@Arg('ID', () => String) ID: string, @Arg('options___', () => DeleteOptionsInput) options: DeleteOptionsInput, @Ctx() { providers, userPayload }: AppContext, @PubSub() pubSub: PubSubEngine) {
+        const provider = GetReadWriteProvider(providers);
+        const key = new CompositeKey([{FieldName: 'ID', Value: ID}]);
+        return this.DeleteRecord('MJ: Tour Triggers', key, options, provider, userPayload, pubSub);
+    }
+    
+}
+
+//****************************************************************************
+// ENTITY CLASS for MJ: Tour Versions
+//****************************************************************************
+@ObjectType({ description: "Immutable published snapshot of a tour definition (steps, paths, goal, start location, configuration) pinned by Tour Runs so upgrades do not corrupt active runs." })
+export class MJTourVersion_ {
+    @Field({description: "Unique identifier of the published tour version."}) 
+    @MaxLength(36)
+    ID: string;
+        
+    @Field({nullable: true, description: "Parent tour this snapshot belongs to."}) 
+    @MaxLength(36)
+    TourID?: string;
+        
+    @Field(() => Int, {nullable: true, description: "Monotonically increasing version number per tour, starting at 1."}) 
+    VersionNumber?: number;
+        
+    @Field({nullable: true, description: "SHA-256 hash of the canonical tour definition used to avoid minting duplicate snapshots on idempotent saves."}) 
+    @MaxLength(128)
+    ContentHash?: string;
+        
+    @Field({nullable: true, description: "JSON ITourVersionDefinition containing the immutable snapshot of steps, paths, goal, start location, and configuration."}) 
+    Definition?: string;
+        
+    @Field({nullable: true, description: "Timestamp when this version snapshot was published."}) 
+    PublishedAt?: Date;
+        
+    @Field({nullable: true, description: "User who published this version snapshot, or NULL when published by automated sync."}) 
+    @MaxLength(36)
+    PublishedByUserID?: string;
+        
+    @Field({nullable: true, description: "Human-readable summary of changes in this version."}) 
+    ChangeSummary?: string;
+        
+    @Field() 
+    _mj__CreatedAt: Date;
+        
+    @Field() 
+    _mj__UpdatedAt: Date;
+        
+    @Field({nullable: true}) 
+    @MaxLength(255)
+    Tour?: string;
+        
+    @Field({nullable: true}) 
+    @MaxLength(100)
+    PublishedByUser?: string;
+        
+    @Field(() => [String], { nullable: true, description: `Field-level security: when non-null, the fields on this entity the calling user may read. Any other field arriving as null was withheld by the server rather than genuinely empty. Null for callers with no field restrictions.` })
+    ReadableFields___?: string[];
+        
+}
+
+//****************************************************************************
+// INPUT TYPE for MJ: Tour Versions
+//****************************************************************************
+@InputType()
+export class CreateMJTourVersionInput {
+    @Field({ nullable: true })
+    ID?: string;
+
+    @Field({ nullable: true })
+    TourID?: string;
+
+    @Field(() => Int, { nullable: true })
+    VersionNumber?: number;
+
+    @Field({ nullable: true })
+    ContentHash: string | null;
+
+    @Field({ nullable: true })
+    Definition?: string;
+
+    @Field({ nullable: true })
+    PublishedAt?: Date;
+
+    @Field({ nullable: true })
+    PublishedByUserID: string | null;
+
+    @Field({ nullable: true })
+    ChangeSummary: string | null;
+
+    @Field(() => RestoreContextInput, { nullable: true })
+    RestoreContext___?: RestoreContextInput;
+}
+    
+
+//****************************************************************************
+// INPUT TYPE for MJ: Tour Versions
+//****************************************************************************
+@InputType()
+export class UpdateMJTourVersionInput {
+    @Field()
+    ID: string;
+
+    @Field({ nullable: true })
+    TourID?: string;
+
+    @Field(() => Int, { nullable: true })
+    VersionNumber?: number;
+
+    @Field({ nullable: true })
+    ContentHash?: string | null;
+
+    @Field({ nullable: true })
+    Definition?: string;
+
+    @Field({ nullable: true })
+    PublishedAt?: Date;
+
+    @Field({ nullable: true })
+    PublishedByUserID?: string | null;
+
+    @Field({ nullable: true })
+    ChangeSummary?: string | null;
+
+    @Field(() => [KeyValuePairInput], { nullable: true })
+    OldValues___?: KeyValuePairInput[];
+
+    @Field(() => RestoreContextInput, { nullable: true })
+    RestoreContext___?: RestoreContextInput;
+}
+    
+//****************************************************************************
+// RESOLVER for MJ: Tour Versions
+//****************************************************************************
+@Resolver(MJTourVersion_)
+export class MJTourVersionResolver extends ResolverBase {
+    @Mutation(() => MJTourVersion_)
+    async CreateMJTourVersion(
+        @Arg('input', () => CreateMJTourVersionInput) input: CreateMJTourVersionInput,
+        @Ctx() { providers, userPayload }: AppContext,
+        @PubSub() pubSub: PubSubEngine
+    ) {
+        const provider = GetReadWriteProvider(providers);
+        return this.CreateRecord('MJ: Tour Versions', input, provider, userPayload, pubSub)
+    }
+        
+    @Mutation(() => MJTourVersion_)
+    async UpdateMJTourVersion(
+        @Arg('input', () => UpdateMJTourVersionInput) input: UpdateMJTourVersionInput,
+        @Ctx() { providers, userPayload }: AppContext,
+        @PubSub() pubSub: PubSubEngine
+    ) {
+        const provider = GetReadWriteProvider(providers);
+        return this.UpdateRecord('MJ: Tour Versions', input, provider, userPayload, pubSub);
+    }
+    
+    @Mutation(() => MJTourVersion_)
+    async DeleteMJTourVersion(@Arg('ID', () => String) ID: string, @Arg('options___', () => DeleteOptionsInput) options: DeleteOptionsInput, @Ctx() { providers, userPayload }: AppContext, @PubSub() pubSub: PubSubEngine) {
+        const provider = GetReadWriteProvider(providers);
+        const key = new CompositeKey([{FieldName: 'ID', Value: ID}]);
+        return this.DeleteRecord('MJ: Tour Versions', key, options, provider, userPayload, pubSub);
+    }
+    
+}
+
+//****************************************************************************
+// ENTITY CLASS for MJ: Tours
+//****************************************************************************
+@ObjectType({ description: "A guided tour definition: metadata, audience, launch policy, default guide mode, outcome goal, start location, and published version pointer." })
+export class MJTour_ {
+    @Field({description: "Unique identifier of the tour."}) 
+    @MaxLength(36)
+    ID: string;
+        
+    @Field({nullable: true, description: "Human-readable title of the tour shown in launchers, omnibar, and Tour Studio."}) 
+    @MaxLength(255)
+    Name?: string;
+        
+    @Field({nullable: true, description: "Stable namespaced key identifying the tour (for example core.welcome or sales.first-deal)."}) 
+    @MaxLength(150)
+    TourKey?: string;
+        
+    @Field({nullable: true, description: "Summary of what the user accomplishes by taking this tour."}) 
+    Description?: string;
+        
+    @Field({nullable: true, description: "Owning MJ Application. NULL indicates a framework core tour."}) 
+    @MaxLength(36)
+    ApplicationID?: string;
+        
+    @Field(() => Boolean, {nullable: true, description: "When 1, this tour is eligible to run in MJ-authenticated hosts (Explorer and MJ-connected apps)."}) 
+    RunInAuthenticatedHosts?: boolean;
+        
+    @Field({nullable: true, description: "Tour lifecycle status: Draft, Active, or Retired."}) 
+    @MaxLength(20)
+    Status?: string;
+        
+    @Field({nullable: true, description: "FK to the currently published immutable snapshot in MJ: Tour Versions."}) 
+    @MaxLength(36)
+    CurrentVersionID?: string;
+        
+    @Field(() => Int, {nullable: true, description: "Estimated completion time in minutes shown to users before starting."}) 
+    EstimatedMinutes?: number;
+        
+    @Field({nullable: true, description: "CompositeFilter JSON expression restricting which users or contexts are eligible for this tour."}) 
+    AudienceFilter?: string;
+        
+    @Field({nullable: true, description: "JSON ITourLaunchPolicy governing offering, auto-launch, interruption-budget bypass, and holdout percentage."}) 
+    LaunchPolicy?: string;
+        
+    @Field(() => Int, {nullable: true, description: "Relative priority used to break ties when multiple eligible tours compete for the interruption budget."}) 
+    Priority?: number;
+        
+    @Field({nullable: true, description: "Comma-separated tag-group names for per-group offer throttling."}) 
+    @MaxLength(500)
+    ThrottleTags?: string;
+        
+    @Field({nullable: true, description: "Default guidance mode when launching this tour: Visual, Chat, Voice, or User Choice."}) 
+    @MaxLength(20)
+    DefaultGuideMode?: string;
+        
+    @Field(() => Boolean, {nullable: true, description: "When 1, steps marked Mode = Do may execute confirmed agent mutations (subject to hard-banned action guards)."}) 
+    AllowAgentActions?: boolean;
+        
+    @Field({nullable: true, description: "Optional FK to MJ: AI Agents specifying the agent that guides this tour in Chat/Voice mode. NULL uses the app or instance default."}) 
+    @MaxLength(36)
+    GuideAgentID?: string;
+        
+    @Field({nullable: true, description: "Optional ClassFactory key of a BaseTourDriver subclass for tour-level logic. NULL uses the Default driver."}) 
+    @MaxLength(255)
+    DriverClass?: string;
+        
+    @Field({nullable: true, description: "Optional ClassFactory key of a BaseTourPresenter subclass (for example Overlay, SidePanel, or Embedded). NULL uses Overlay."}) 
+    @MaxLength(255)
+    PresenterClass?: string;
+        
+    @Field({nullable: true, description: "JSON ITourGoal defining the real-world outcome measured to evaluate goal conversion for this tour."}) 
+    Goal?: string;
+        
+    @Field({nullable: true, description: "JSON ITourStartLocation specifying where to navigate or which context is required when starting this tour."}) 
+    StartLocation?: string;
+        
+    @Field({nullable: true, description: "Optional Open App or release version tag used to surface What's New offers when an app upgrades."}) 
+    @MaxLength(50)
+    VersionTag?: string;
+        
+    @Field({nullable: true, description: "JSON ITourConfiguration holding localizations and extensible tour-level UI/runtime options."}) 
+    Configuration?: string;
+        
+    @Field() 
+    _mj__CreatedAt: Date;
+        
+    @Field() 
+    _mj__UpdatedAt: Date;
+        
+    @Field({nullable: true}) 
+    @MaxLength(100)
+    Application?: string;
+        
+    @Field({nullable: true}) 
+    @MaxLength(255)
+    GuideAgent?: string;
+        
+    @Field(() => [String], { nullable: true, description: `Field-level security: when non-null, the fields on this entity the calling user may read. Any other field arriving as null was withheld by the server rather than genuinely empty. Null for callers with no field restrictions.` })
+    ReadableFields___?: string[];
+        
+}
+
+//****************************************************************************
+// INPUT TYPE for MJ: Tours
+//****************************************************************************
+@InputType()
+export class CreateMJTourInput {
+    @Field({ nullable: true })
+    ID?: string;
+
+    @Field({ nullable: true })
+    Name?: string;
+
+    @Field({ nullable: true })
+    TourKey?: string;
+
+    @Field({ nullable: true })
+    Description: string | null;
+
+    @Field({ nullable: true })
+    ApplicationID: string | null;
+
+    @Field(() => Boolean, { nullable: true })
+    RunInAuthenticatedHosts?: boolean;
+
+    @Field({ nullable: true })
+    Status?: string;
+
+    @Field({ nullable: true })
+    CurrentVersionID: string | null;
+
+    @Field(() => Int, { nullable: true })
+    EstimatedMinutes: number | null;
+
+    @Field({ nullable: true })
+    AudienceFilter: string | null;
+
+    @Field({ nullable: true })
+    LaunchPolicy: string | null;
+
+    @Field(() => Int, { nullable: true })
+    Priority?: number;
+
+    @Field({ nullable: true })
+    ThrottleTags: string | null;
+
+    @Field({ nullable: true })
+    DefaultGuideMode?: string;
+
+    @Field(() => Boolean, { nullable: true })
+    AllowAgentActions?: boolean;
+
+    @Field({ nullable: true })
+    GuideAgentID: string | null;
+
+    @Field({ nullable: true })
+    DriverClass: string | null;
+
+    @Field({ nullable: true })
+    PresenterClass: string | null;
+
+    @Field({ nullable: true })
+    Goal: string | null;
+
+    @Field({ nullable: true })
+    StartLocation: string | null;
+
+    @Field({ nullable: true })
+    VersionTag: string | null;
+
+    @Field({ nullable: true })
+    Configuration: string | null;
+
+    @Field(() => RestoreContextInput, { nullable: true })
+    RestoreContext___?: RestoreContextInput;
+}
+    
+
+//****************************************************************************
+// INPUT TYPE for MJ: Tours
+//****************************************************************************
+@InputType()
+export class UpdateMJTourInput {
+    @Field()
+    ID: string;
+
+    @Field({ nullable: true })
+    Name?: string;
+
+    @Field({ nullable: true })
+    TourKey?: string;
+
+    @Field({ nullable: true })
+    Description?: string | null;
+
+    @Field({ nullable: true })
+    ApplicationID?: string | null;
+
+    @Field(() => Boolean, { nullable: true })
+    RunInAuthenticatedHosts?: boolean;
+
+    @Field({ nullable: true })
+    Status?: string;
+
+    @Field({ nullable: true })
+    CurrentVersionID?: string | null;
+
+    @Field(() => Int, { nullable: true })
+    EstimatedMinutes?: number | null;
+
+    @Field({ nullable: true })
+    AudienceFilter?: string | null;
+
+    @Field({ nullable: true })
+    LaunchPolicy?: string | null;
+
+    @Field(() => Int, { nullable: true })
+    Priority?: number;
+
+    @Field({ nullable: true })
+    ThrottleTags?: string | null;
+
+    @Field({ nullable: true })
+    DefaultGuideMode?: string;
+
+    @Field(() => Boolean, { nullable: true })
+    AllowAgentActions?: boolean;
+
+    @Field({ nullable: true })
+    GuideAgentID?: string | null;
+
+    @Field({ nullable: true })
+    DriverClass?: string | null;
+
+    @Field({ nullable: true })
+    PresenterClass?: string | null;
+
+    @Field({ nullable: true })
+    Goal?: string | null;
+
+    @Field({ nullable: true })
+    StartLocation?: string | null;
+
+    @Field({ nullable: true })
+    VersionTag?: string | null;
+
+    @Field({ nullable: true })
+    Configuration?: string | null;
+
+    @Field(() => [KeyValuePairInput], { nullable: true })
+    OldValues___?: KeyValuePairInput[];
+
+    @Field(() => RestoreContextInput, { nullable: true })
+    RestoreContext___?: RestoreContextInput;
+}
+    
+//****************************************************************************
+// RESOLVER for MJ: Tours
+//****************************************************************************
+@Resolver(MJTour_)
+export class MJTourResolver extends ResolverBase {
+    @Mutation(() => MJTour_)
+    async CreateMJTour(
+        @Arg('input', () => CreateMJTourInput) input: CreateMJTourInput,
+        @Ctx() { providers, userPayload }: AppContext,
+        @PubSub() pubSub: PubSubEngine
+    ) {
+        const provider = GetReadWriteProvider(providers);
+        return this.CreateRecord('MJ: Tours', input, provider, userPayload, pubSub)
+    }
+        
+    @Mutation(() => MJTour_)
+    async UpdateMJTour(
+        @Arg('input', () => UpdateMJTourInput) input: UpdateMJTourInput,
+        @Ctx() { providers, userPayload }: AppContext,
+        @PubSub() pubSub: PubSubEngine
+    ) {
+        const provider = GetReadWriteProvider(providers);
+        return this.UpdateRecord('MJ: Tours', input, provider, userPayload, pubSub);
+    }
+    
+    @Mutation(() => MJTour_)
+    async DeleteMJTour(@Arg('ID', () => String) ID: string, @Arg('options___', () => DeleteOptionsInput) options: DeleteOptionsInput, @Ctx() { providers, userPayload }: AppContext, @PubSub() pubSub: PubSubEngine) {
+        const provider = GetReadWriteProvider(providers);
+        const key = new CompositeKey([{FieldName: 'ID', Value: ID}]);
+        return this.DeleteRecord('MJ: Tours', key, options, provider, userPayload, pubSub);
     }
     
 }
@@ -102226,6 +108646,9 @@ export class MJUserNotificationPreference_ {
     @Field(() => Boolean, {nullable: true, description: "User preference for chat app direct messages (Messaging channel) (NULL = use default)."}) 
     MessagingEnabled?: boolean;
         
+    @Field(() => Boolean, {nullable: true, description: "User preference for mobile/web push notifications (Push channel) (NULL = use default)."}) 
+    PushEnabled?: boolean;
+        
     @Field({nullable: true}) 
     @MaxLength(100)
     User?: string;
@@ -102268,6 +108691,9 @@ export class CreateMJUserNotificationPreferenceInput {
     @Field(() => Boolean, { nullable: true })
     MessagingEnabled: boolean | null;
 
+    @Field(() => Boolean, { nullable: true })
+    PushEnabled: boolean | null;
+
     @Field(() => RestoreContextInput, { nullable: true })
     RestoreContext___?: RestoreContextInput;
 }
@@ -102301,6 +108727,9 @@ export class UpdateMJUserNotificationPreferenceInput {
 
     @Field(() => Boolean, { nullable: true })
     MessagingEnabled?: boolean | null;
+
+    @Field(() => Boolean, { nullable: true })
+    PushEnabled?: boolean | null;
 
     @Field(() => [KeyValuePairInput], { nullable: true })
     OldValues___?: KeyValuePairInput[];
@@ -102403,6 +108832,9 @@ export class MJUserNotificationType_ {
     @Field(() => Boolean, {nullable: true, description: "Whether chat app direct messages (Messaging channel, such as Microsoft Teams or Slack) are enabled by default for this type."}) 
     DefaultMessaging?: boolean;
         
+    @Field(() => Boolean, {nullable: true, description: "Whether mobile/web push notifications (Push channel) are enabled by default for this type."}) 
+    DefaultPush?: boolean;
+        
     @Field({nullable: true}) 
     @MaxLength(255)
     EmailTemplate?: string;
@@ -102463,6 +108895,9 @@ export class CreateMJUserNotificationTypeInput {
     @Field(() => Boolean, { nullable: true })
     DefaultMessaging?: boolean;
 
+    @Field(() => Boolean, { nullable: true })
+    DefaultPush?: boolean;
+
     @Field(() => RestoreContextInput, { nullable: true })
     RestoreContext___?: RestoreContextInput;
 }
@@ -102514,6 +108949,9 @@ export class UpdateMJUserNotificationTypeInput {
 
     @Field(() => Boolean, { nullable: true })
     DefaultMessaging?: boolean;
+
+    @Field(() => Boolean, { nullable: true })
+    DefaultPush?: boolean;
 
     @Field(() => [KeyValuePairInput], { nullable: true })
     OldValues___?: KeyValuePairInput[];
@@ -102732,6 +109170,207 @@ export class MJUserNotificationResolver extends ResolverBase {
         const provider = GetReadWriteProvider(providers);
         const key = new CompositeKey([{FieldName: 'ID', Value: ID}]);
         return this.DeleteRecord('MJ: User Notifications', key, options, provider, userPayload, pubSub);
+    }
+    
+}
+
+//****************************************************************************
+// ENTITY CLASS for MJ: User Push Devices
+//****************************************************************************
+@ObjectType({ description: "Registered mobile, web, or desktop push notification device endpoints owned by a MemberJunction user." })
+export class MJUserPushDevice_ {
+    @Field() 
+    @MaxLength(36)
+    ID: string;
+        
+    @Field({nullable: true}) 
+    @MaxLength(36)
+    UserID?: string;
+        
+    @Field({nullable: true, description: "Client operating system or runtime platform for this push device (iOS, Android, Web, or Desktop)."}) 
+    @MaxLength(20)
+    Platform?: string;
+        
+    @Field({nullable: true, description: "Push transport provider that accepts DeviceToken (Expo, WebPush, APNs, or FCM)."}) 
+    @MaxLength(20)
+    Provider?: string;
+        
+    @Field({nullable: true, description: "Provider-issued push destination token or subscription endpoint (for example ExponentPushToken[...])."}) 
+    @MaxLength(400)
+    DeviceToken?: string;
+        
+    @Field({nullable: true, description: "Optional JSON payload for providers requiring structured subscription credentials beyond DeviceToken (such as Web Push p256dh/auth keys)."}) 
+    SubscriptionData?: string;
+        
+    @Field({nullable: true, description: "Optional stable per-installation identifier allowing token refreshes to update the same logical device row."}) 
+    @MaxLength(255)
+    InstallationID?: string;
+        
+    @Field({nullable: true, description: "Optional human-readable device label displayed in user notification settings."}) 
+    @MaxLength(255)
+    DeviceName?: string;
+        
+    @Field({nullable: true, description: "Optional white-label application slug associating this device registration with a specific client app."}) 
+    @MaxLength(100)
+    AppSlug?: string;
+        
+    @Field(() => Boolean, {nullable: true, description: "Whether this device is eligible to receive push notifications. Automatically set to 0 when the provider reports DeviceNotRegistered."}) 
+    IsActive?: boolean;
+        
+    @Field({nullable: true, description: "UTC timestamp when this device last registered or refreshed its push token."}) 
+    LastSeenAt?: Date;
+        
+    @Field({nullable: true, description: "Most recent push delivery error reported for this device, such as DeviceNotRegistered."}) 
+    LastError?: string;
+        
+    @Field({nullable: true, description: "UTC timestamp of the most recent push delivery error recorded in LastError."}) 
+    LastErrorAt?: Date;
+        
+    @Field() 
+    _mj__CreatedAt: Date;
+        
+    @Field() 
+    _mj__UpdatedAt: Date;
+        
+    @Field({nullable: true}) 
+    @MaxLength(100)
+    User?: string;
+        
+    @Field(() => [String], { nullable: true, description: `Field-level security: when non-null, the fields on this entity the calling user may read. Any other field arriving as null was withheld by the server rather than genuinely empty. Null for callers with no field restrictions.` })
+    ReadableFields___?: string[];
+        
+}
+
+//****************************************************************************
+// INPUT TYPE for MJ: User Push Devices
+//****************************************************************************
+@InputType()
+export class CreateMJUserPushDeviceInput {
+    @Field({ nullable: true })
+    ID?: string;
+
+    @Field({ nullable: true })
+    UserID?: string;
+
+    @Field({ nullable: true })
+    Platform?: string;
+
+    @Field({ nullable: true })
+    Provider?: string;
+
+    @Field({ nullable: true })
+    DeviceToken?: string;
+
+    @Field({ nullable: true })
+    SubscriptionData: string | null;
+
+    @Field({ nullable: true })
+    InstallationID: string | null;
+
+    @Field({ nullable: true })
+    DeviceName: string | null;
+
+    @Field({ nullable: true })
+    AppSlug: string | null;
+
+    @Field(() => Boolean, { nullable: true })
+    IsActive?: boolean;
+
+    @Field({ nullable: true })
+    LastSeenAt?: Date;
+
+    @Field({ nullable: true })
+    LastError: string | null;
+
+    @Field({ nullable: true })
+    LastErrorAt: Date | null;
+
+    @Field(() => RestoreContextInput, { nullable: true })
+    RestoreContext___?: RestoreContextInput;
+}
+    
+
+//****************************************************************************
+// INPUT TYPE for MJ: User Push Devices
+//****************************************************************************
+@InputType()
+export class UpdateMJUserPushDeviceInput {
+    @Field()
+    ID: string;
+
+    @Field({ nullable: true })
+    UserID?: string;
+
+    @Field({ nullable: true })
+    Platform?: string;
+
+    @Field({ nullable: true })
+    Provider?: string;
+
+    @Field({ nullable: true })
+    DeviceToken?: string;
+
+    @Field({ nullable: true })
+    SubscriptionData?: string | null;
+
+    @Field({ nullable: true })
+    InstallationID?: string | null;
+
+    @Field({ nullable: true })
+    DeviceName?: string | null;
+
+    @Field({ nullable: true })
+    AppSlug?: string | null;
+
+    @Field(() => Boolean, { nullable: true })
+    IsActive?: boolean;
+
+    @Field({ nullable: true })
+    LastSeenAt?: Date;
+
+    @Field({ nullable: true })
+    LastError?: string | null;
+
+    @Field({ nullable: true })
+    LastErrorAt?: Date | null;
+
+    @Field(() => [KeyValuePairInput], { nullable: true })
+    OldValues___?: KeyValuePairInput[];
+
+    @Field(() => RestoreContextInput, { nullable: true })
+    RestoreContext___?: RestoreContextInput;
+}
+    
+//****************************************************************************
+// RESOLVER for MJ: User Push Devices
+//****************************************************************************
+@Resolver(MJUserPushDevice_)
+export class MJUserPushDeviceResolver extends ResolverBase {
+    @Mutation(() => MJUserPushDevice_)
+    async CreateMJUserPushDevice(
+        @Arg('input', () => CreateMJUserPushDeviceInput) input: CreateMJUserPushDeviceInput,
+        @Ctx() { providers, userPayload }: AppContext,
+        @PubSub() pubSub: PubSubEngine
+    ) {
+        const provider = GetReadWriteProvider(providers);
+        return this.CreateRecord('MJ: User Push Devices', input, provider, userPayload, pubSub)
+    }
+        
+    @Mutation(() => MJUserPushDevice_)
+    async UpdateMJUserPushDevice(
+        @Arg('input', () => UpdateMJUserPushDeviceInput) input: UpdateMJUserPushDeviceInput,
+        @Ctx() { providers, userPayload }: AppContext,
+        @PubSub() pubSub: PubSubEngine
+    ) {
+        const provider = GetReadWriteProvider(providers);
+        return this.UpdateRecord('MJ: User Push Devices', input, provider, userPayload, pubSub);
+    }
+    
+    @Mutation(() => MJUserPushDevice_)
+    async DeleteMJUserPushDevice(@Arg('ID', () => String) ID: string, @Arg('options___', () => DeleteOptionsInput) options: DeleteOptionsInput, @Ctx() { providers, userPayload }: AppContext, @PubSub() pubSub: PubSubEngine) {
+        const provider = GetReadWriteProvider(providers);
+        const key = new CompositeKey([{FieldName: 'ID', Value: ID}]);
+        return this.DeleteRecord('MJ: User Push Devices', key, options, provider, userPayload, pubSub);
     }
     
 }
@@ -104359,6 +110998,14 @@ export class MJUserView_ {
     @Field({nullable: true}) 
     @MaxLength(255)
     EntityBaseView?: string;
+        
+    @Field({nullable: true}) 
+    @MaxLength(100)
+    Category?: string;
+        
+    @Field({nullable: true}) 
+    @MaxLength(100)
+    ViewType?: string;
         
     @Field(() => [String], { nullable: true, description: `Field-level security: when non-null, the fields on this entity the calling user may read. Any other field arriving as null was withheld by the server rather than genuinely empty. Null for callers with no field restrictions.` })
     ReadableFields___?: string[];

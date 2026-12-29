@@ -31,6 +31,44 @@ const dialects: Array<[string, SQLDialect]> = [
 
 const at = (s: string[], t: string): number => s.findIndex((x) => x.includes(t));
 
+/** Splits a block body on `;\n`, ignoring separators inside string literals. */
+function splitStatements(body: string): string[] {
+  const out: string[] = [];
+  let inLiteral = false;
+  let start = 0;
+  for (let i = 0; i < body.length; i++) {
+    if (body[i] === "'") inLiteral = !inLiteral;
+    else if (!inLiteral && body.startsWith(';\n', i)) {
+      out.push(body.slice(start, i));
+      start = i + 2;
+    }
+  }
+  out.push(body.slice(start));
+  return out;
+}
+
+/** Reads `IF EXISTS (SELECT 1 FROM <table> WITH (…) WHERE <where>) EXEC(N'<body>')`, or null for a plain statement. */
+function parseBlock(sql: string): { table: string; where: string; body: string[] } | null {
+  const m = /^IF EXISTS \(SELECT 1 FROM (\S+)(?: WITH \(\w+\))? WHERE ([\s\S]*?)\) EXEC\(N'([\s\S]*)'\)$/.exec(sql);
+  return m ? { table: m[1], where: m[2], body: splitStatements(m[3].replace(/''/g, "'")) } : null;
+}
+
+/** The statements that run when every check passes, in execution order. */
+function flattenBlocks(statements: string[]): string[] {
+  return statements.flatMap((s) => {
+    const block = parseBlock(s);
+    return block ? flattenBlocks(block.body) : [s];
+  });
+}
+
+/** Every checked block, at any depth. */
+function collectBlocks(statements: string[]): Array<{ table: string; where: string; body: string[] }> {
+  return statements.flatMap((s) => {
+    const block = parseBlock(s);
+    return block ? [block, ...collectBlocks(block.body)] : [];
+  });
+}
+
 describe.each(dialects)('buildEntityTeardownPlan (pure FK-walk) [%s]', (_name, dialect) => {
   const q = (t: string): string => dialect.QuoteSchema('__mj', t);
   const col = (c: string): string => dialect.QuoteIdentifier(c);
@@ -312,6 +350,65 @@ describe.each(dialects)('buildEntityTeardownPlan (pure FK-walk) [%s]', (_name, d
     expect(olderSql).not.toContain('LastCoreChangeDetectedAt');
   });
 
+  describe('batchStatements — skips blocks that match no rows on SQL Server', () => {
+    // Entity -> EntityAction -> EntityActionParam (two levels of delete), an unlink at each level, a
+    // cycle back to EntityAction, and the audit-erase bracket: every shape the walk can emit.
+    const edges: FkEdge[] = [
+      { parentTable: 'Entity', parentRefCol: 'ID', childTable: 'EntityAction', childCol: 'EntityID', childNullable: false },
+      { parentTable: 'Entity', parentRefCol: 'ID', childTable: 'Conversation', childCol: 'LinkedEntityID', childNullable: true },
+      { parentTable: 'Entity', parentRefCol: 'ID', childTable: 'Entity', childCol: 'ParentID', childNullable: true },
+      { parentTable: 'Entity', parentRefCol: 'ID', childTable: 'CommunicationSuppression', childCol: 'EntityID', childNullable: true },
+      { parentTable: 'EntityAction', parentRefCol: 'ID', childTable: 'EntityActionParam', childCol: 'EntityActionID', childNullable: false },
+      { parentTable: 'EntityAction', parentRefCol: 'ID', childTable: 'ActionExecutionLog', childCol: 'EntityActionID', childNullable: true },
+      { parentTable: 'EntityActionParam', parentRefCol: 'ID', childTable: 'EntityAction', childCol: 'DefaultParamID', childNullable: false },
+      { parentTable: 'CommunicationSuppression', parentRefCol: 'ID', childTable: 'CommunicationConsentAuditLog', childCol: 'CommunicationSuppressionID', childNullable: true },
+    ];
+    const isSqlServer = dialect.PlatformKey === 'sqlserver';
+    const built = BuildEntityTeardownPlan(edges, dialect, '__mj', ROOT);
+
+    it('runs exactly `statements`, in the same order, once every check passes', () => {
+      expect(flattenBlocks(built.batchStatements)).toEqual(built.statements);
+      expect(built.statements.length).toBeGreaterThan(built.plan.length); // the audit-erase bracket is in there
+    });
+
+    it('checks each block with the predicate of the statement it protects, and leaves PostgreSQL unchanged', () => {
+      if (!isSqlServer) {
+        expect(built.batchStatements).toEqual(built.statements);
+        return;
+      }
+      const blocks = collectBlocks(built.batchStatements);
+      const guarded = built.plan.filter((p) => p.col !== null);
+      expect(blocks.map((b) => `${b.table} WHERE ${b.where}`).sort()).toEqual(guarded.map((p) => `${q(p.table)} WHERE ${p.where}`).sort());
+      for (const b of blocks) {
+        // The protected statement is the block's last one (the audit log's is followed by its bracket).
+        expect(b.body.some((s) => s.endsWith(` WHERE ${b.where}`))).toBe(true);
+      }
+    });
+
+    it('puts dependents behind their parent row check, so a whole subtree costs one check', () => {
+      const topLevel = built.batchStatements;
+      if (!isSqlServer) return;
+      // EntityAction, Conversation, Entity.ParentID, the two suppression halves, then Entity + SchemaInfo.
+      expect(topLevel).toHaveLength(7);
+      expect(topLevel.filter((s) => s.startsWith('IF EXISTS'))).toHaveLength(5);
+      const action = topLevel.find((s) => s.startsWith(`IF EXISTS (SELECT 1 FROM ${q('EntityAction')} `));
+      expect(action).toContain(`DELETE FROM ${q('EntityActionParam')}`);
+      expect(action).toContain(`UPDATE ${q('ActionExecutionLog')}`);
+    });
+
+    it('waits for uncommitted rows, and always deletes Entity and SchemaInfo themselves', () => {
+      if (isSqlServer) {
+        for (const s of built.batchStatements.slice(0, -2)) expect(s).toContain(' WITH (READCOMMITTEDLOCK) WHERE ');
+      }
+      expect(built.batchStatements.slice(-2)).toEqual([`DELETE FROM ${q('Entity')} WHERE ${ROOT}`, `DELETE FROM ${q('SchemaInfo')} WHERE ${ROOT}`]);
+    });
+
+    it('keeps a quote in the schema name intact at every nesting depth', () => {
+      const quoted = BuildEntityTeardownPlan(edges, dialect, '__mj', BuildRootDoomedPredicate(dialect, "a'b"));
+      expect(flattenBlocks(quoted.batchStatements)).toEqual(quoted.statements);
+    });
+  });
+
   it('RunFkGraphTeardown forwards existingTableColumns from information_schema.columns into the executed batch', async () => {
     const executedSql: string[] = [];
     const executeSQL = vi.fn(async (sql: string) => {
@@ -350,6 +447,8 @@ describe.each(dialects)('buildEntityTeardownPlan (pure FK-walk) [%s]', (_name, d
     await RunFkGraphTeardown(fakeProvider, '__mj', ROOT);
 
     const batchSql = executedSql[executedSql.length - 1];
+    // The executed batch is the one that skips empty blocks, not the plain statement list.
+    expect(batchSql.includes(`IF EXISTS (SELECT 1 FROM ${q('Conversation')}`)).toBe(dialect.PlatformKey === 'sqlserver');
     expect(batchSql).toContain(`UPDATE ${q('Conversation')} SET ${col('LinkedEntityID')} = NULL, ${col('LinkedRecordID')} = NULL`);
     expect(batchSql).not.toContain('AnchorType');
     expect(batchSql).not.toContain('AnchorKey');

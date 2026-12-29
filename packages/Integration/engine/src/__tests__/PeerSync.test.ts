@@ -3,6 +3,7 @@ import {
     BaseEntity,
     BaseEntityEvent,
     EntityInfo,
+    EntityUserPermissionInfo,
     IMetadataProvider,
     IRunViewProvider,
     RunViewResult,
@@ -2213,6 +2214,7 @@ describe('MJ Peer Sync — Phase 1–4 Suite', () => {
                 Get: () => null,
             });
 
+            const progressEvents: Array<{ EntityMapID?: string; EntityName?: string; MapCompleted?: boolean; RecordsProcessedInCurrentMap: number }> = [];
             const outcome = await connector.RunPipeline({
                 CompanyIntegration: {
                     ID: 'ci-hub',
@@ -2225,6 +2227,7 @@ describe('MJ Peer Sync — Phase 1–4 Suite', () => {
                 FieldMapsByEntityMapID: new Map(),
                 FullSync: false,
                 ContextUser: user,
+                OnProgress: (p) => progressEvents.push({ ...p }),
             }).catch((e: Error) => e);
 
             expect(outcome).not.toBeInstanceOf(Error);
@@ -2237,6 +2240,9 @@ describe('MJ Peer Sync — Phase 1–4 Suite', () => {
             const companies = result.EntityMapResults.find((m) => m.EntityName === 'Companies');
             expect(companies?.Success).toBe(true);
             expect(remote.storedRows.has('Companies::comp-one-refused-1')).toBe(true);
+            // A8: Delegated RunPipeline must report live progress per entity map
+            expect(progressEvents.some(e => e.EntityMapID === 'em-comp' && e.MapCompleted === true)).toBe(true);
+            expect(progressEvents.some(e => e.EntityMapID === 'em-cont' && e.MapCompleted === true)).toBe(true);
         });
 
         it('caches PlanPeerEntityOrder across multiple ApplyChangeBatch calls when AllowedEntityNames is empty', async () => {
@@ -2345,6 +2351,128 @@ describe('MJ Peer Sync — Phase 1–4 Suite', () => {
                 }
             }
         });
+    });
+});
+
+describe('MemberJunctionConnector.FetchChanges with RequestedSourceFields', () => {
+    it('returns the whole peer record, not only the requested fields', async () => {
+        const recordData = { ID: 'c-1', Name: 'Ada', Notes: 'not mapped' };
+        const fetchChangeBatch = vi.fn().mockResolvedValue({
+            Changes: [{
+                SourceRecordID: 'ID|c-1', EntityName: 'Contacts', Operation: 'Update',
+                RecordData: recordData, LatestChangedAt: '2026-01-01T00:00:00.000Z',
+            }],
+            HasMore: false,
+        });
+        const connector = new MemberJunctionConnector({
+            LocalInstanceID: INSTANCE_A,
+            Transport: {
+                GetManifest: vi.fn().mockResolvedValue(buildManifest(INSTANCE_B)),
+                GetSchemaFingerprint: vi.fn(),
+                PreviewSchemaPlan: vi.fn(),
+                FetchChangeBatch: fetchChangeBatch,
+                ApplyChangeBatch: vi.fn(),
+                FlushDeferredForeignKeys: vi.fn(),
+                NotifyChangeBatch: vi.fn(),
+            },
+        });
+
+        const companyIntegration: Partial<MJCompanyIntegrationEntity> = { Configuration: '{}', ExternalSystemID: '' };
+
+        const batch = await connector.FetchChanges({
+            CompanyIntegration: companyIntegration as MJCompanyIntegrationEntity,
+            ObjectName: 'Contacts',
+            WatermarkValue: null,
+            BatchSize: 10,
+            ContextUser: createContextUser(),
+            RequestedSourceFields: ['Name'],
+        });
+
+        expect(batch.Records.map(r => r.Fields)).toEqual([recordData]);
+    });
+});
+
+describe('MemberJunctionConnector.RunPipeline with field maps that only push', () => {
+    const contact = new EntityInfo({
+        ID: ENTITY_CONTACTS_ID, Name: 'Contacts', SchemaName: 'crm', BaseTable: 'Contact', BaseView: 'vwContacts',
+        Fields: [{ ID: 'c-f1', EntityID: ENTITY_CONTACTS_ID, Name: 'ID', Type: 'uniqueidentifier', IsPrimaryKey: true, Sequence: 1 }],
+    });
+    const fieldMap = (Direction: ICompanyIntegrationFieldMap['Direction']): ICompanyIntegrationFieldMap => {
+        const map: Partial<ICompanyIntegrationFieldMap> = { SourceFieldName: 'Email', DestinationFieldName: 'Email', Direction, Status: 'Active' };
+        return map as ICompanyIntegrationFieldMap;
+    };
+
+    afterEach(() => vi.restoreAllMocks());
+
+    /** Runs one Contacts map against a peer with no changes, and returns what was asked of the peer. */
+    async function runPipeline(fieldMaps: ICompanyIntegrationFieldMap[], direction: 'Pull' | 'Bidirectional' = 'Pull') {
+        const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
+        vi.spyOn(contact, 'GetUserPermisions').mockReturnValue(
+            Object.assign(new EntityUserPermissionInfo(), { CanRead: true, CanCreate: true, CanUpdate: true, CanDelete: true }));
+        vi.spyOn(contact, 'GetEffectiveRowFilterWhereClause').mockReturnValue('');
+        const metadataProvider = {
+            Entities: [contact], EntityByName: () => contact, EntityByID: () => contact,
+        } as unknown as IMetadataProvider;
+        const runView = vi.fn(async (_params: { EntityName?: string }): Promise<RunViewResult> => ({
+            Success: true, Results: [], RowCount: 0, TotalRowCount: 0, ExecutionTime: 0, ErrorMessage: '', UserViewRunID: '',
+        }));
+        const fetchChangeBatch = vi.fn().mockResolvedValue({ Changes: [], HasMore: false, NextCursor: null });
+        const connector = new MemberJunctionConnector({
+            LocalInstanceID: INSTANCE_A,
+            LocalMJCoreVersion: '5.27.0',
+            MetadataProvider: metadataProvider,
+            RunViewProvider: { RunView: runView, RunViews: vi.fn() } as unknown as IRunViewProvider,
+            Transport: {
+                GetManifest: vi.fn().mockResolvedValue(buildManifest(INSTANCE_B)),
+                GetSchemaFingerprint: vi.fn().mockResolvedValue(new SchemaPlanner().ExtractLocalSchemaFingerprints(['Contacts'], metadataProvider)),
+                PreviewSchemaPlan: vi.fn(),
+                FetchChangeBatch: fetchChangeBatch,
+                ApplyChangeBatch: vi.fn(),
+                FlushDeferredForeignKeys: vi.fn().mockResolvedValue({ updatedCount: 0, errorCount: 0, errors: [] }),
+                NotifyChangeBatch: vi.fn(),
+            },
+        });
+        const entityMap: Partial<ICompanyIntegrationEntityMap> = {
+            ID: 'em-1', CompanyIntegrationID: 'ci-1', EntityID: ENTITY_CONTACTS_ID, Entity: 'Contacts', ExternalObjectName: 'Contacts',
+            SyncDirection: direction, SyncEnabled: true, Status: 'Active', Configuration: null,
+        };
+        const companyIntegration: Partial<MJCompanyIntegrationEntity> = { ID: 'ci-1', Configuration: '{}', ExternalSystemID: '' };
+        const run: Partial<MJCompanyIntegrationRunEntity> = { ID: 'run-1' };
+
+        const result = await connector.RunPipeline({
+            CompanyIntegration: companyIntegration as MJCompanyIntegrationEntity,
+            Run: run as MJCompanyIntegrationRunEntity,
+            EntityMaps: [entityMap as ICompanyIntegrationEntityMap],
+            FieldMapsByEntityMapID: new Map([['em-1', fieldMaps]]),
+            FullSync: true,
+            ContextUser: createContextUser(),
+        });
+        const pushRead = runView.mock.calls.some(([params]) => params.EntityName === 'MJ: Record Changes');
+        return { result, fetches: fetchChangeBatch.mock.calls.length, pushRead, warnings: warn.mock.calls.flat().join('\n') };
+    }
+
+    it('does not fetch, and says why, when a pull has only DestToSource field maps', async () => {
+        const { result, fetches, warnings } = await runPipeline([fieldMap('DestToSource')]);
+
+        expect(fetches).toBe(0);
+        expect(result).toMatchObject({ Success: true, RecordsProcessed: 0, RecordsErrored: 0 });
+        expect(warnings).toContain('ENTITY_MAP_HAS_NO_PULL_FIELD_MAPS');
+    });
+
+    it('still pushes such a map when it is bidirectional', async () => {
+        const { fetches, pushRead } = await runPipeline([fieldMap('DestToSource')], 'Bidirectional');
+
+        expect({ fetches, pushRead }).toEqual({ fetches: 0, pushRead: true });
+    });
+
+    it.each([
+        ['no explicit field maps, which means the default mapping', []],
+        ['one map that pulls beside one that pushes', [fieldMap('DestToSource'), fieldMap('SourceToDest')]],
+    ])('fetches with %s', async (_name, fieldMaps) => {
+        const { fetches, warnings } = await runPipeline(fieldMaps);
+
+        expect(fetches).toBe(1);
+        expect(warnings).not.toContain('ENTITY_MAP_HAS_NO_PULL_FIELD_MAPS');
     });
 });
 

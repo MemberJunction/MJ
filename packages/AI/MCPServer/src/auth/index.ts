@@ -28,6 +28,7 @@ export * from './ProtectedResourceMetadata.js';
 // Core authentication
 export * from './TokenValidator.js';
 export * from './AuthGate.js';
+export * from './SubstrateActorJwtVerifier.js';
 
 // OAuth Proxy - JWT Issuance
 export * from './JWTIssuer.js';

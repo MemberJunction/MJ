@@ -4,7 +4,7 @@
  */
 
 import { LogError, LogStatusEx, IsVerboseLoggingEnabled, ValidationResult, UserInfo, Metadata, IMetadataProvider } from '@memberjunction/core';
-import { UUIDsEqual } from '@memberjunction/global';
+import { RequiresSubclass, UUIDsEqual } from '@memberjunction/global';
 import { MJScheduledJobEntity, MJScheduledJobRunEntity, MJScheduledJobTypeEntity } from '@memberjunction/core-entities';
 import { ScheduledJobResult, ScheduledJobConfiguration, NotificationContent } from '@memberjunction/scheduling-base-types';
 import type { Observable } from 'rxjs';
@@ -84,7 +84,11 @@ export interface ScheduledJobExecutionContext {
  *     }
  * }
  * ```
+ *
+ * `@RequiresSubclass()` because the abstract members below do not exist at runtime: without it, the
+ * ClassFactory answers an unregistered DriverClass with an instance of this class, which has no Execute.
  */
+@RequiresSubclass()
 export abstract class BaseScheduledJob {
     /**
      * Whether this driver is a BY-DESIGN high-frequency poller — a dispatcher that

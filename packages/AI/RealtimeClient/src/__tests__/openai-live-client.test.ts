@@ -12,8 +12,13 @@ import {
 import {
     IRealtimeAudioSink,
     IRealtimeDataChannel,
+    IRealtimeRtpTransceiver,
     OpenAILiveClient,
     IRealtimeLivePeerConnection,
+    PreferH264VideoCodecs,
+    SdpHasH264Video,
+    CalculateOpenAILiveCost,
+    type OpenAILiveTicketRefreshOutcome,
 } from '../drivers/openAILiveClient';
 import { FakeRtpSender } from './helpers/realtime-fakes';
 import { DescribeWebRtcMicrophoneReplacement } from './helpers/microphone-replacement';
@@ -69,12 +74,49 @@ class FakePeerConnection implements IRealtimeLivePeerConnection {
     public AddedTracks: MediaStreamTrack[] = [];
     /** The sender handed back for each added track. */
     public Senders: FakeRtpSender[] = [];
+    public Transceivers: Array<{
+        kind: 'audio' | 'video';
+        init?: RTCRtpTransceiverInit;
+        sender: FakeRtpSender;
+        currentDirection: RTCRtpTransceiverDirection | null;
+        codecPreferences?: RTCRtpCodec[];
+    }> = [];
+    public OfferCalls = 0;
+    public TransceiverBeforeOffer = false;
     public Channel = new FakeDataChannel();
     public ChannelLabel = '';
     public LocalDescription: RTCSessionDescriptionInit | null = null;
     public RemoteDescription: RTCSessionDescriptionInit | null = null;
     public Closed = false;
     public iceGatheringState: RTCIceGatheringState = 'complete';
+
+    public get localDescription(): RTCSessionDescriptionInit | null {
+        return this.LocalDescription;
+    }
+
+    public addTransceiver(kind: 'audio' | 'video', init?: RTCRtpTransceiverInit): IRealtimeRtpTransceiver {
+        if (this.OfferCalls === 0) {
+            this.TransceiverBeforeOffer = true;
+        }
+        const sender = new FakeRtpSender(null);
+        const record = {
+            kind,
+            init,
+            sender,
+            currentDirection: (init?.direction ?? 'sendrecv') as RTCRtpTransceiverDirection,
+            codecPreferences: undefined as RTCRtpCodec[] | undefined,
+        };
+        this.Transceivers.push(record);
+        return {
+            sender,
+            get currentDirection() {
+                return record.currentDirection;
+            },
+            setCodecPreferences(codecs: RTCRtpCodec[]) {
+                record.codecPreferences = codecs;
+            },
+        };
+    }
 
     public addTrack(track: MediaStreamTrack, _stream: MediaStream): FakeRtpSender {
         this.AddedTracks.push(track);
@@ -89,6 +131,7 @@ class FakePeerConnection implements IRealtimeLivePeerConnection {
     }
 
     public async createOffer(): Promise<RTCSessionDescriptionInit> {
+        this.OfferCalls += 1;
         return { type: 'offer', sdp: 'MOCK_OFFER_SDP' };
     }
 
@@ -214,7 +257,7 @@ class TestableOpenAILiveClient extends OpenAILiveClient {
     }
 }
 
-function makeConfig(): ClientRealtimeSessionConfig {
+function makeConfig(overrides: Partial<ClientRealtimeSessionConfig> = {}): ClientRealtimeSessionConfig {
     return {
         Provider: 'openai-live',
         Model: 'gpt-live-1',
@@ -224,6 +267,7 @@ function makeConfig(): ClientRealtimeSessionConfig {
             model: 'gpt-live-1',
             instructions: 'You are an AI co-agent.',
         },
+        ...overrides,
     };
 }
 
@@ -1596,3 +1640,257 @@ DescribeWebRtcMicrophoneReplacement(
     },
     () => new TestableOpenAILiveClient()
 );
+
+class FakeVideoTrack extends EventTarget implements MediaStreamTrack {
+    public contentHint = '';
+    public enabled = true;
+    public readonly id: string;
+    public readonly isolated = false;
+    public readonly kind = 'video';
+    public readonly label: string;
+    public readonly muted = false;
+    public onended: ((this: MediaStreamTrack, ev: Event) => unknown) | null = null;
+    public onmute: ((this: MediaStreamTrack, ev: Event) => unknown) | null = null;
+    public onunmute: ((this: MediaStreamTrack, ev: Event) => unknown) | null = null;
+    public readyState: MediaStreamTrackState = 'live';
+    public Stopped = false;
+
+    constructor(id = 'fake-video-id', label = 'Fake Camera') {
+        super();
+        this.id = id;
+        this.label = label;
+    }
+
+    public applyConstraints(_constraints?: MediaTrackConstraints): Promise<void> { return Promise.resolve(); }
+    public clone(): MediaStreamTrack { return new FakeVideoTrack(`${this.id}-clone`, this.label); }
+    public getCapabilities(): MediaTrackCapabilities { return {}; }
+    public getConstraints(): MediaTrackConstraints { return {}; }
+    public getSettings(): MediaTrackSettings { return {}; }
+    public stop(): void { this.Stopped = true; this.readyState = 'ended'; }
+    public TriggerEnded(): void {
+        this.readyState = 'ended';
+        this.dispatchEvent(new Event('ended'));
+    }
+}
+
+class InstantConnectTestableClient extends TestableOpenAILiveClient {
+    public InstantConnectResult: { AnswerSdp: string; TicketId?: string; ExpiresAt?: number } = {
+        AnswerSdp: 'INSTANT_ANSWER_SDP',
+        TicketId: 'conn_ticket_1',
+        ExpiresAt: 1800000000,
+    };
+    public InstantConnectError: Error | null = null;
+    public RefreshResult: OpenAILiveTicketRefreshOutcome = {
+        Status: 'kept',
+        TicketId: 'conn_ticket_1',
+        ExpiresAt: 1800003600,
+    };
+    public InstantOfferCalls = 0;
+    public RefreshCalls: string[] = [];
+    public FallbackCalls = 0;
+
+    protected override async postSdpOffer(_offerSdp: string, _config: ClientRealtimeSessionConfig): Promise<string> {
+        this.FallbackCalls += 1;
+        return 'STANDARD_FALLBACK_ANSWER_SDP';
+    }
+
+    protected override async postInstantConnectOffer(
+        _offerSdp: string,
+        _config: ClientRealtimeSessionConfig,
+        _appMetadata?: Record<string, unknown>
+    ): Promise<{ AnswerSdp: string; TicketId?: string; ExpiresAt?: number }> {
+        this.InstantOfferCalls += 1;
+        if (this.InstantConnectError) throw this.InstantConnectError;
+        return this.InstantConnectResult;
+    }
+
+    protected override async postInstantConnectRefresh(
+        ticketId: string,
+        _offerSdp: string,
+        _config: ClientRealtimeSessionConfig,
+        _appMetadata?: Record<string, unknown>
+    ): Promise<OpenAILiveTicketRefreshOutcome> {
+        this.RefreshCalls.push(ticketId);
+        return this.RefreshResult;
+    }
+}
+
+describe('OpenAILiveClient GPT-Live 1.2 video, Instant Connect, and duration billing', () => {
+    it('PreferH264VideoCodecs sorts H.264 entries ahead of VP8/VP9/AV1 while preserving order', () => {
+        const codecs: RTCRtpCodec[] = [
+            { mimeType: 'video/VP8', clockRate: 90000 },
+            { mimeType: 'video/H264', clockRate: 90000, sdpFmtpLine: 'profile-level-id=42001f' },
+            { mimeType: 'video/VP9', clockRate: 90000 },
+            { mimeType: 'video/h264', clockRate: 90000, sdpFmtpLine: 'profile-level-id=42e01f' },
+        ];
+        expect(PreferH264VideoCodecs(codecs).map((c) => `${c.mimeType}:${c.sdpFmtpLine ?? ''}`)).toEqual([
+            'video/H264:profile-level-id=42001f',
+            'video/h264:profile-level-id=42e01f',
+            'video/VP8:',
+            'video/VP9:',
+        ]);
+    });
+
+    it('SdpHasH264Video detects H.264 only inside an m=video section', () => {
+        expect(SdpHasH264Video('v=0\r\nm=audio 9 UDP/TLS/RTP/SAVPF 111\r\na=rtpmap:111 opus/48000/2\r\nm=video 9 UDP/TLS/RTP/SAVPF 96\r\na=rtpmap:96 H264/90000')).toBe(true);
+        expect(SdpHasH264Video('v=0\r\nm=video 9 UDP/TLS/RTP/SAVPF 96\r\na=rtpmap:96 VP8/90000')).toBe(false);
+        expect(SdpHasH264Video('v=0\r\nm=audio 9 UDP/TLS/RTP/SAVPF 111\r\na=rtpmap:111 H264/90000')).toBe(false);
+    });
+
+    it('negotiates sendonly H.264 video transceiver BEFORE createOffer for gpt-live-1.2, and skips it for gpt-live-1', async () => {
+        const prevSender = (globalThis as { RTCRtpSender?: unknown }).RTCRtpSender;
+        (globalThis as { RTCRtpSender?: unknown }).RTCRtpSender = {
+            getCapabilities: (kind: string) =>
+                kind === 'video'
+                    ? {
+                          codecs: [
+                              { mimeType: 'video/VP8', clockRate: 90000 },
+                              { mimeType: 'video/H264', clockRate: 90000 },
+                          ],
+                      }
+                    : null,
+        };
+        try {
+            const client12 = new TestableOpenAILiveClient();
+            await client12.Connect(makeConfig({ Model: 'gpt-live-1.2', SessionConfig: { model: 'gpt-live-1.2' } }), new FakeMediaStream([new FakeTrack()]));
+            expect(client12.IsVideoNegotiated).toBe(true);
+            expect(client12.MockPC.TransceiverBeforeOffer).toBe(true);
+            expect(client12.MockPC.Transceivers).toHaveLength(1);
+            expect(client12.MockPC.Transceivers[0].kind).toBe('video');
+            expect(client12.MockPC.Transceivers[0].init).toEqual({ direction: 'sendonly' });
+            expect(client12.MockPC.Transceivers[0].codecPreferences?.map((c) => c.mimeType)).toEqual(['video/H264', 'video/VP8']);
+
+            const client10 = new TestableOpenAILiveClient();
+            await client10.Connect(makeConfig({ Model: 'gpt-live-1', SessionConfig: { model: 'gpt-live-1' } }), new FakeMediaStream([new FakeTrack()]));
+            expect(client10.IsVideoNegotiated).toBe(false);
+            expect(client10.MockPC.Transceivers).toHaveLength(0);
+        } finally {
+            if (prevSender === undefined) {
+                delete (globalThis as { RTCRtpSender?: unknown }).RTCRtpSender;
+            } else {
+                (globalThis as { RTCRtpSender?: unknown }).RTCRtpSender = prevSender;
+            }
+        }
+    });
+
+    it('supports mid-call replaceTrack start, swap, stop, and ended-event cleanup while emitting context sync events', async () => {
+        const client = new TestableOpenAILiveClient();
+        const mic = new FakeTrack();
+        await client.Connect(makeConfig({ Model: 'gpt-live-1.2', SessionConfig: { model: 'gpt-live-1.2' } }), new FakeMediaStream([mic]));
+        client.Channel.Open();
+        client.Channel.EmitServer({ type: 'session.started', session: { id: 'live_vid_1' } });
+        expect(client.SessionId).toBe('live_vid_1');
+
+        const camTrack = new FakeVideoTrack('cam-1', 'Camera');
+        expect(await client.SetVideoTrack(camTrack, { SourceLabel: 'camera', SyncMode: 'both' })).toBe(true);
+        expect(client.IsVideoSharing).toBe(true);
+        expect(client.MockPC.Transceivers[0].sender.Track).toBe(camTrack);
+
+        const screenTrack = new FakeVideoTrack('scr-1', 'Screen');
+        expect(await client.ReplaceVideoStream(new FakeMediaStream([screenTrack]), { SourceLabel: 'screen', SyncMode: 'instructions' })).toBe(true);
+        expect(camTrack.Stopped).toBe(true);
+        expect(client.MockPC.Transceivers[0].sender.Track).toBe(screenTrack);
+
+        // Browser "Stop sharing" ends the track automatically
+        screenTrack.TriggerEnded();
+        await new Promise((r) => setTimeout(r, 0));
+        expect(client.IsVideoSharing).toBe(false);
+        expect(client.MockPC.Transceivers[0].sender.Track).toBeNull();
+        expect(mic.readyState).toBe('live');
+
+        const sent = client.Channel.SentEvents();
+        const thinking = sent.filter((e) => e.type === 'session.thinking.append');
+        const instructions = sent.filter((e) => e.type === 'session.instructions.append');
+        expect(thinking).toHaveLength(1);
+        expect(thinking[0].delegation_id).toBeNull();
+        expect(typeof thinking[0].event_id).toBe('string');
+        expect(instructions.length).toBeGreaterThanOrEqual(3);
+        expect(instructions.every((e) => e.delegation_id === null && typeof e.event_id === 'string')).toBe(true);
+        expect(String(instructions.at(-1)?.content)).toContain('Treat earlier images as history');
+    });
+
+    it('tracks standby & active video segments without double-counting video during standby, and defers video sync until session.resumed', async () => {
+        vi.useFakeTimers();
+        try {
+            vi.setSystemTime(new Date('2026-12-19T00:00:00.000Z'));
+            const client = new TestableOpenAILiveClient();
+            const usages: RealtimeClientUsage[] = [];
+            client.OnUsage((u) => usages.push(u));
+            await client.Connect(makeConfig({ Model: 'gpt-live-1.2', SessionConfig: { model: 'gpt-live-1.2' } }), new FakeMediaStream([new FakeTrack()]));
+            client.Channel.Open();
+            client.Channel.EmitServer({ type: 'session.started', session: { id: 'live_cost_1' } });
+
+            // 60s active audio-only
+            vi.advanceTimersByTime(60_000);
+            // 60s active audio + video
+            const cam = new FakeVideoTrack();
+            await client.SetVideoTrack(cam, { SourceLabel: 'camera', SyncMode: 'thinking' });
+            vi.advanceTimersByTime(60_000);
+            // Enter standby for 30s (video still attached, must NOT bill active video surcharge!)
+            client.Channel.EmitServer({ type: 'session.paused' });
+            expect(client.IsInStandby).toBe(true);
+            vi.advanceTimersByTime(30_000);
+            // Stop sharing during standby — sync should wait for session.resumed
+            const beforeStop = client.Channel.SentEvents().length;
+            await client.StopVideoSharing({ SourceLabel: 'camera', SyncMode: 'thinking' });
+            expect(client.Channel.SentEvents().length).toBe(beforeStop);
+            // Resume session — deferred sync fires now
+            client.Channel.EmitServer({ type: 'session.resumed' });
+            expect(client.IsInStandby).toBe(false);
+            expect(client.Channel.SentEvents().length).toBe(beforeStop + 1);
+
+            client.Channel.EmitServer({ type: 'session.usage.updated', usage: { seconds: 150 } });
+            const breakdown = client.GetLiveDurationBreakdown();
+            expect(breakdown).toEqual({
+                TotalSeconds: 150,
+                ActiveAudioOnlySeconds: 60,
+                ActiveVideoSeconds: 60,
+                StandbySeconds: 30,
+            });
+            // 60s * $0.05/min + 60s * $0.07/min + 30s * $0.02/min = $0.05 + $0.07 + $0.01 = $0.13
+            expect(CalculateOpenAILiveCost(breakdown)).toBe(0.13);
+            expect(usages.at(-1)?.ActiveVideoSeconds).toBe(60);
+            expect(usages.at(-1)?.StandbySeconds).toBe(30);
+        } finally {
+            vi.useRealTimers();
+        }
+    });
+
+    it('supports Instant Connect prepare, 200 kept refresh, 201 replaced refresh, activate without early pre-bill, and fallback', async () => {
+        const client = new InstantConnectTestableClient();
+        const usages: RealtimeClientUsage[] = [];
+        client.OnUsage((u) => usages.push(u));
+        const cfg = makeConfig({ Model: 'gpt-live-1.2', SessionConfig: { model: 'gpt-live-1.2' } });
+
+        const prepared = await client.PrepareInstantConnect(cfg);
+        expect(prepared).toEqual({ AnswerSdp: 'INSTANT_ANSWER_SDP', TicketId: 'conn_ticket_1', ExpiresAt: 1800000000, FallbackUsed: false });
+        expect(client.InstantOfferCalls).toBe(1);
+        expect(client.MockPC.Transceivers.map((t) => t.kind)).toEqual(['audio', 'video']);
+        expect(usages).toHaveLength(0); // No pre-bill while ticket is only prepared!
+
+        // 200 OK keep refresh
+        const kept = await client.RefreshInstantConnect(cfg);
+        expect(kept.Status).toBe('kept');
+        expect(client.RefreshCalls).toEqual(['conn_ticket_1']);
+
+        // 201 Created replacement refresh
+        client.RefreshResult = { Status: 'replaced', TicketId: 'conn_ticket_2', ExpiresAt: 1800007200, AnswerSdp: 'REPLACED_ANSWER_SDP' };
+        const replaced = await client.RefreshInstantConnect(cfg);
+        expect(replaced.Status).toBe('replaced');
+
+        // Activate attaches mic via replaceTrack and emits 15s pre-bill now
+        const mic = new FakeTrack();
+        await client.ActivateInstantConnect(new FakeMediaStream([mic]));
+        expect(client.MockPC.RemoteDescription).toEqual({ type: 'answer', sdp: 'REPLACED_ANSWER_SDP' });
+        expect(client.MockPC.Transceivers[0].sender.Track).toBe(mic);
+        expect(usages).toHaveLength(1);
+        expect(usages[0].DurationSeconds).toBe(15);
+
+        // Fallback to /v1/live/sessions when enabled and Instant Connect fails
+        const fallbackClient = new InstantConnectTestableClient();
+        fallbackClient.InstantConnectError = new Error('Instant Connect unavailable');
+        const fallbackPrepared = await fallbackClient.PrepareInstantConnect(cfg, { FallbackToSessions: true });
+        expect(fallbackPrepared).toEqual({ AnswerSdp: 'STANDARD_FALLBACK_ANSWER_SDP', FallbackUsed: true });
+        expect(fallbackClient.FallbackCalls).toBe(1);
+    });
+});

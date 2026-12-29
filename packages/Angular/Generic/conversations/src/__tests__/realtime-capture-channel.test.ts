@@ -117,10 +117,19 @@ describe('the Camera and Screen Share channels', () => {
 
   it('describe themselves as on-demand, opt-in channels that may show the agent pixels, opened with a reason', () => {
     const descriptor = camera.GetDescriptor();
-    expect(descriptor).toMatchObject({ Key: 'Camera', DisplayPolicy: 'on-demand', DefaultAvailability: 'opt-in', MaxExposure: 'pixels', Verbs: [] });
+    expect(descriptor).toMatchObject({ Key: 'Camera', DisplayPolicy: 'on-demand', DefaultAvailability: 'opt-in', MaxExposure: 'pixels' });
+    expect(descriptor.Verbs.map((v) => v.Name)).toEqual(['stop']);
     expect(descriptor.Inputs).toMatchObject({ properties: { reason: { type: 'string', maxLength: 200 } }, additionalProperties: false });
     expect(descriptor.Nouns.map((n) => n.Name)).toEqual(['status', 'reason', 'problem']);
     expect(new RealtimeScreenShareChannel().GetDescriptor().Nouns.map((n) => n.Name)).toEqual(['status', 'reason', 'problem', 'surface']);
+  });
+
+  it('lets the agent stop sharing via the stop verb and rejects unknown verbs', () => {
+    const screen = new RealtimeScreenShareChannel();
+    screen.Initialize(host.ctx);
+    expect(screen.ApplyVerb('stop', {})).toMatchObject({ Success: true, Result: { stopped: true } });
+    expect(host.stopped).toEqual(['screen']);
+    expect(screen.ApplyVerb('unknown', {})).toMatchObject({ Success: false, ErrorCode: 'unknown_verb' });
   });
 
   it("are the conversations UI's host channels, in the options it starts every call with", () => {

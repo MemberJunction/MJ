@@ -34,7 +34,8 @@
       "scoringWeights": {
         "goal-completion": 0.7,
         "url-match": 0.3
-      }
+      },
+      "ReplayScript": "@file:regression/scripts/t186-agent-relay-teams-page.json"
     },
     "Status": "Active",
     "Tags": "P2,regression,agent-relay",
@@ -49,5 +50,9 @@
   },
   "primaryKey": {
     "ID": "454916DF-7FDD-47F1-83FC-BF5F6DAA544F"
+  },
+  "sync": {
+    "lastModified": "2026-12-27T00:23:09.565Z",
+    "checksum": "5585a6891727fd6a94db820a15c16b4f68a708c909261593ef99281b78432c4b"
   }
 }

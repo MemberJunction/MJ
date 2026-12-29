@@ -1,4 +1,4 @@
-import { IMetadataProvider, LogError, RunView, UserInfo } from '@memberjunction/core';
+import { EntityInfo, IMetadataProvider, LogError, RunView, UserInfo } from '@memberjunction/core';
 import { EscapeSQLString, GetGlobalObjectStore, NormalizeUUID, UUIDsEqual } from '@memberjunction/global';
 import type { MJConversationEntity, MJUserEntity } from '../../generated/entity_subclasses';
 import {
@@ -7,9 +7,83 @@ import {
     UserCanReadLinkedRecord
 } from '../AnchoredConversationSecurity';
 import { CONVERSATIONS_RESOURCE_TYPE_ID } from '../ConversationWriteAccess';
-import { CreateShareNotification } from './shareNotification';
+import { CreateShareNotification, type ShareNotificationInput } from './shareNotification';
 
 const GLOBAL_KEY_SERVER_MENTION_READ_CHECKER = '__MJ_SERVER_CONVERSATION_MENTION_READ_CHECKER__';
+const GLOBAL_KEY_MENTION_NOTIFICATION_HANDLER = '___MJ_MENTION_NOTIFICATION_HANDLER___';
+
+/**
+ * Input to {@link CreateMentionNotification} — delivers a `@mention` notification
+ * via the registered `Comment Mention` handler when present, falling back to
+ * {@link CreateShareNotification} otherwise.
+ */
+export interface MentionNotificationInput extends ShareNotificationInput {
+    /** Display name of the user who wrote the `@mention`. */
+    AuthorName?: string;
+    /** Optional human-readable label for the anchor target (e.g., field or section name). */
+    AnchorLabel?: string | null;
+    /** Plain-text preview of the comment or message containing the mention. */
+    CommentPreview?: string | null;
+    /** Whether the mention belongs to an anchored comment thread (`AnchorType && LinkedEntityID && LinkedRecordID`). */
+    IsAnchored?: boolean;
+}
+
+/**
+ * Registerable handler that delivers `@mention` notifications through the dedicated
+ * `Comment Mention` notification type (typically backed by `NotificationEngine.SendNotification`).
+ */
+export type MentionNotificationHandler = (input: MentionNotificationInput) => Promise<boolean>;
+
+let fallbackMentionHandler: MentionNotificationHandler | null = null;
+
+/**
+ * Registers a custom `@mention` notification handler. Typically called once at server startup
+ * by `@memberjunction/notifications`. Passing `null` restores fallback to {@link CreateShareNotification}.
+ */
+export function RegisterMentionNotificationHandler(handler: MentionNotificationHandler | null): void {
+    fallbackMentionHandler = handler;
+    const store = GetGlobalObjectStore();
+    if (store) {
+        store[GLOBAL_KEY_MENTION_NOTIFICATION_HANDLER] = handler;
+    }
+}
+
+function getRegisteredMentionNotificationHandler(): MentionNotificationHandler | null {
+    const store = GetGlobalObjectStore();
+    if (store && GLOBAL_KEY_MENTION_NOTIFICATION_HANDLER in store) {
+        return (store[GLOBAL_KEY_MENTION_NOTIFICATION_HANDLER] as MentionNotificationHandler | null) ?? null;
+    }
+    return fallbackMentionHandler;
+}
+
+/**
+ * Delivers a `@mention` notification through the registered `Comment Mention` handler
+ * ({@link RegisterMentionNotificationHandler}). Falls back cleanly to {@link CreateShareNotification}
+ * when no mention handler is registered or if the handler throws.
+ */
+export async function CreateMentionNotification(input: MentionNotificationInput): Promise<boolean> {
+    if (UUIDsEqual(input.GrantorUserID, input.GranteeUserID)) {
+        return true;
+    }
+    if (!input.GranteeUserID || !input.ResourceRecordID) {
+        return true;
+    }
+
+    const handler = getRegisteredMentionNotificationHandler();
+    if (handler) {
+        try {
+            return await handler(input);
+        } catch (err) {
+            LogError(
+                `Mention notification handler threw; falling back to CreateShareNotification: ${
+                    err instanceof Error ? err.message : String(err)
+                }`
+            );
+        }
+    }
+
+    return CreateShareNotification(input);
+}
 
 /**
  * Server-side callback that evaluates whether `recipientUser` may read `conversation`
@@ -233,8 +307,22 @@ export async function DispatchConversationMentionNotifications(
         const metadata = ParseConversationAnchorMetadata(
             conversation.AnchorMetadataObject ?? conversation.AnchorMetadata
         );
+        const isAnchored = Boolean(
+            conversation.AnchorType && conversation.LinkedEntityID && conversation.LinkedRecordID
+        );
+        const linkedEntityInfo = isAnchored
+            ? resolveLinkedEntityInfo(input.Provider, conversation.LinkedEntityID)
+            : null;
+        const metaRecord = metadata as (typeof metadata & { label?: string | null }) | null;
+        const friendlyAnchorDisplayName =
+            (metadata?.anchorDisplayName ?? '').trim() || (metaRecord?.label ?? '').trim() || null;
         const preview = FormatMentionPlainTextPreview(input.Message);
-        const title = buildMentionNotificationTitle(conversation, metadata?.anchorDisplayName ?? null, authorName);
+        const title = buildMentionNotificationTitle(
+            conversation,
+            friendlyAnchorDisplayName,
+            authorName,
+            isAnchored
+        );
 
         let deliveredCount = 0;
         for (const mention of newlyMentioned) {
@@ -249,35 +337,18 @@ export async function DispatchConversationMentionNotifications(
                 continue;
             }
 
-            const isAnchored = Boolean(conversation.AnchorType && conversation.LinkedRecordID);
-            const sent = await CreateShareNotification({
-                Provider: input.Provider,
-                ContextUser: input.ContextUser,
-                GrantorUserID: input.AuthorUserID,
-                GranteeUserID: mention.ID,
-                ResourceTypeLabel: isAnchored ? 'Record Comment' : 'Conversation',
-                ResourceTypeName: isAnchored ? 'Records' : 'Conversations',
-                ResourceName:
-                    metadata?.anchorDisplayName ||
-                    conversation.AnchorKey ||
-                    conversation.Name ||
-                    'Comment thread',
-                ResourceRecordID:
-                    isAnchored && conversation.LinkedRecordID
-                        ? conversation.LinkedRecordID
-                        : conversation.ID,
-                Title: title,
-                Message: preview || `${authorName} mentioned you in a comment.`,
-                ExtraConfiguration: {
-                    Kind: 'Mention',
-                    ConversationID: conversation.ID,
-                    ConversationDetailID: input.ConversationDetailID,
-                    LinkedEntityID: conversation.LinkedEntityID ?? null,
-                    LinkedRecordID: conversation.LinkedRecordID ?? null,
-                    AnchorType: conversation.AnchorType ?? null,
-                    AnchorKey: conversation.AnchorKey ?? null
-                }
+            const payload = buildMentionNotificationPayload({
+                input,
+                conversation,
+                linkedEntityInfo,
+                granteeUserId: mention.ID,
+                authorName,
+                anchorDisplayName: friendlyAnchorDisplayName,
+                preview,
+                title,
+                isAnchored
             });
+            const sent = await CreateMentionNotification(payload);
             if (sent) {
                 deliveredCount++;
             }
@@ -294,12 +365,110 @@ export async function DispatchConversationMentionNotifications(
     }
 }
 
+interface MentionPayloadBuildContext {
+    input: ConversationMentionNotificationInput;
+    conversation: MJConversationEntity;
+    linkedEntityInfo: EntityInfo | null;
+    granteeUserId: string;
+    authorName: string;
+    anchorDisplayName: string | null;
+    preview: string;
+    title: string;
+    isAnchored: boolean;
+}
+
+function isArtifactLinkedEntityName(entityName: string | null | undefined): boolean {
+    const normalized = (entityName ?? '').trim().toLowerCase();
+    return normalized === 'mj: artifacts' || normalized === 'mj: conversation artifacts';
+}
+
+function buildMentionNotificationPayload(ctx: MentionPayloadBuildContext): MentionNotificationInput {
+    const { input, conversation, linkedEntityInfo, granteeUserId, authorName, anchorDisplayName, preview, title, isAnchored } = ctx;
+    const linkedEntityName = linkedEntityInfo?.Name ?? conversation.LinkedEntity ?? null;
+    const isArtifact = isAnchored && isArtifactLinkedEntityName(linkedEntityName);
+    const anchorLabel = isAnchored ? (anchorDisplayName || conversation.AnchorKey || null) : null;
+    const messageBody = preview || `${authorName} mentioned you in a comment.`;
+
+    const baseExtra: Record<string, string | number | boolean | null | undefined> = {
+        Kind: 'Mention',
+        ConversationID: conversation.ID,
+        ConversationDetailID: input.ConversationDetailID,
+        LinkedEntityID: conversation.LinkedEntityID ?? null,
+        LinkedRecordID: conversation.LinkedRecordID ?? null,
+        AnchorType: conversation.AnchorType ?? null,
+        AnchorKey: conversation.AnchorKey ?? null
+    };
+
+    if (isAnchored && conversation.LinkedRecordID) {
+        return {
+            Provider: input.Provider,
+            ContextUser: input.ContextUser,
+            GrantorUserID: input.AuthorUserID,
+            GranteeUserID: granteeUserId,
+            AuthorName: authorName,
+            AnchorLabel: anchorLabel,
+            CommentPreview: preview || null,
+            IsAnchored: true,
+            ResourceTypeLabel: isArtifact ? 'Artifact Comment' : 'Record Comment',
+            ResourceTypeName: isArtifact ? 'Artifacts' : 'Records',
+            ResourceName: anchorLabel || conversation.Name || 'Comment thread',
+            ResourceRecordID: conversation.LinkedRecordID,
+            Title: title,
+            Message: messageBody,
+            ExtraConfiguration: {
+                ...baseExtra,
+                ...(linkedEntityName ? { Entity: linkedEntityName } : {})
+            }
+        };
+    }
+
+    return {
+        Provider: input.Provider,
+        ContextUser: input.ContextUser,
+        GrantorUserID: input.AuthorUserID,
+        GranteeUserID: granteeUserId,
+        AuthorName: authorName,
+        AnchorLabel: null,
+        CommentPreview: preview || null,
+        IsAnchored: false,
+        ResourceTypeLabel: 'Conversation',
+        ResourceTypeName: 'Conversations',
+        ResourceName: (conversation.Name ?? '').trim() || 'a conversation',
+        ResourceRecordID: conversation.ID,
+        Title: title,
+        Message: messageBody,
+        ExtraConfiguration: {
+            type: 'conversation',
+            conversationId: conversation.ID,
+            messageId: input.ConversationDetailID,
+            ...baseExtra
+        }
+    };
+}
+
+function resolveLinkedEntityInfo(
+    provider: IMetadataProvider,
+    linkedEntityId: string | null | undefined
+): EntityInfo | null {
+    if (!linkedEntityId) {
+        return null;
+    }
+    return (
+        (typeof provider?.EntityByID === 'function'
+            ? provider.EntityByID(linkedEntityId)
+            : undefined) ??
+        provider?.Entities?.find((e) => UUIDsEqual(e.ID, linkedEntityId)) ??
+        null
+    );
+}
+
 function buildMentionNotificationTitle(
     conversation: MJConversationEntity,
     anchorDisplayName: string | null,
-    authorName: string
+    authorName: string,
+    isAnchored: boolean
 ): string {
-    if (conversation.AnchorType) {
+    if (isAnchored) {
         const targetLabel =
             anchorDisplayName ||
             conversation.AnchorKey ||
@@ -373,12 +542,7 @@ async function canRecipientAccessConversation(
         );
     }
 
-    const entityInfo =
-        (typeof provider?.EntityByID === 'function'
-            ? provider.EntityByID(conversation.LinkedEntityID!)
-            : undefined) ??
-        provider?.Entities?.find((e) => UUIDsEqual(e.ID, conversation.LinkedEntityID!)) ??
-        null;
+    const entityInfo = resolveLinkedEntityInfo(provider, conversation.LinkedEntityID);
     if (!entityInfo) {
         return false;
     }

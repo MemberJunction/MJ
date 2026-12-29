@@ -8,6 +8,7 @@ import { EntityRecordDetailPanelComponent } from '../lib/entity-record-detail-pa
 import { EntityDataGridComponent } from '../lib/entity-data-grid/entity-data-grid.component';
 import { ViewConfigPanelComponent } from '../lib/view-config-panel/view-config-panel.component';
 import { ExportColumnTypeForSQLType } from '@memberjunction/viewing-core';
+import { FieldFormatterEngine } from '@memberjunction/display-core';
 
 /**
  * A DATE-ONLY COLUMN IS A CALENDAR DAY, NOT AN INSTANT (MJ#4210).
@@ -58,12 +59,16 @@ const elementRef = { nativeElement: { querySelector: () => null } } as unknown a
 const ngZone = { run: (fn: () => void) => fn(), runOutsideAngular: (fn: () => void) => fn() } as unknown as NgZone;
 const provider = { CurrentUser: null, Entities: [] } as unknown as IMetadataProvider;
 
-describe('EntityCardsComponent.getDateValue', () => {
-    it('renders a date column as its stored day west of Greenwich', () => {
+describe('EntityCardsComponent date-only schema + L0 FieldFormatterEngine delegation', () => {
+    it('marks a date column as date-only in DatasetSchema and renders its stored day west of Greenwich', () => {
         AT('America/New_York', () => {
-            const cards = new EntityCardsComponent(elementRef, cdr);
+            const cards = new EntityCardsComponent(cdr);
             cards.entity = makeEntity();
-            const shown = cards.getDateValue({ IntakeDate: STORED_DAY }, 'IntakeDate');
+            cards.records = [{ ID: '1', Name: 'A', IntakeDate: STORED_DAY, LaunchAt: INSTANT }];
+            cards.ngOnInit();
+            const intakeField = cards.DatasetSchema?.Fields.find(f => f.Name === 'IntakeDate');
+            expect(intakeField?.DataType).toBe('date');
+            const shown = FieldFormatterEngine.FormatDefaultDate(STORED_DAY, intakeField?.DataType === "date", true);
             expect(shown, `got ${shown}`).toContain('20');
             expect(shown).not.toContain('19');
         });
@@ -71,9 +76,13 @@ describe('EntityCardsComponent.getDateValue', () => {
 
     it('keeps a timestamp column in local time', () => {
         AT('America/New_York', () => {
-            const cards = new EntityCardsComponent(elementRef, cdr);
+            const cards = new EntityCardsComponent(cdr);
             cards.entity = makeEntity();
-            expect(cards.getDateValue({ LaunchAt: INSTANT }, 'LaunchAt')).toContain('19');
+            cards.records = [{ ID: '1', Name: 'A', IntakeDate: STORED_DAY, LaunchAt: INSTANT }];
+            cards.ngOnInit();
+            const launchField = cards.DatasetSchema?.Fields.find(f => f.Name === 'LaunchAt');
+            expect(launchField?.DataType).toBe('datetime');
+            expect(FieldFormatterEngine.FormatDefaultDate(INSTANT, launchField?.DataType === "date", true)).toContain('19');
         });
     });
 });

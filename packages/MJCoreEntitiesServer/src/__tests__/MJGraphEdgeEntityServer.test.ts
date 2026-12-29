@@ -400,6 +400,7 @@ function makeProvider(options: ProviderStubOptions = {}): ProviderStub {
         { ID: ENTITY_CONTENT_SOURCES_ID, Name: 'MJ: Content Sources', FirstPrimaryKey: { Name: 'ID' } },
         { ID: ENTITY_CONTENT_ITEMS_ID, Name: 'MJ: Content Items', FirstPrimaryKey: { Name: 'ID' } },
         { ID: ENTITY_PROPOSALS_ID, Name: 'MJ: AI Agent Learning Cycle Proposals', FirstPrimaryKey: { Name: 'ID' } },
+        { ID: 'e-mj-graphs-test', Name: 'MJ: Graphs', FirstPrimaryKey: { Name: 'ID' } },
     ] as unknown as EntityInfo[];
     const stub: ProviderStub = {
         Entities: entities,
@@ -410,6 +411,11 @@ function makeProvider(options: ProviderStubOptions = {}): ProviderStub {
         RunView: async (p) => {
             if (p.EntityName === options.FailEntity) {
                 return { Success: false, ErrorMessage: 'boom', Results: [], RowCount: 0, TotalRowCount: 0, ExecutionTime: 0, UserViewRunID: '' } as RunViewResult;
+            }
+            if (p.EntityName === 'MJ: Graphs') {
+                const match = /ID\s*=\s*'([^']+)'/i.exec(p.ExtraFilter ?? '');
+                const graphRow = { ID: match ? match[1] : 'graph-shared-test', Name: 'Shared Test Graph', ScopeEntityID: null, ScopeRecordID: null, Status: 'Active' };
+                return { Success: true, ErrorMessage: '', Results: [graphRow], RowCount: 1, TotalRowCount: 1, ExecutionTime: 0, UserViewRunID: '' } as RunViewResult;
             }
             if (p.EntityName === 'MJ: AI Agent Learning Cycle Proposals') {
                 return { Success: true, ErrorMessage: '', Results: [], RowCount: 0, TotalRowCount: 0, ExecutionTime: 0, UserViewRunID: '' } as RunViewResult;
@@ -970,10 +976,17 @@ describe('MJGraphEdgeEntityServer.ValidateAsync', () => {
         const auths = makeApproveAuthorizations();
         const provider = makeProvider({ Authorizations: auths }) as unknown as Record<string, unknown>;
         provider['EntityByName'] = (name: string) =>
-            name === 'MJ: Graph Concepts' ? { ID: ENTITY_CONCEPTS_ID, Name: name } : undefined;
+            name === 'MJ: Graph Concepts'
+                ? { ID: ENTITY_CONCEPTS_ID, Name: name }
+                : name === 'MJ: Graphs'
+                  ? { ID: 'e-mj-graphs-test', Name: name }
+                  : undefined;
         const conceptRowA = { ID: conceptAId, Name: 'Policy A', ConceptType: 'Policy', Synonyms: null, Description: '21-day quarantine', Specification: null, AuthorityTier: 'Board Policy' };
         const conceptRowB = { ID: conceptBId, Name: 'SOP B', ConceptType: 'Process', Synonyms: '["fast-release"]', Description: '14-day release', Specification: null, AuthorityTier: 'Executive SOP' };
         provider['RunView'] = async (params: { EntityName?: string }) => {
+            if (params.EntityName === 'MJ: Graphs') {
+                return { Success: true, Results: [{ ID: GRAPH_ID, ScopeEntityID: null, ScopeRecordID: null, Status: 'Active' }], RowCount: 1, TotalRowCount: 1 };
+            }
             if (params.EntityName === 'MJ: Graph Concepts') {
                 return {
                     Success: true,
@@ -1082,8 +1095,17 @@ describe('MJGraphEdgeEntityServer.ValidateAsync', () => {
         try {
             const failProvider = makeProvider({ Authorizations: auths }) as unknown as Record<string, unknown>;
             failProvider['EntityByName'] = (name: string) =>
-                name === 'MJ: Graph Concepts' ? { ID: ENTITY_CONCEPTS_ID, Name: name } : undefined;
-            failProvider['RunView'] = async () => ({ Success: false, ErrorMessage: 'simulated DB error', Results: [], RowCount: 0, TotalRowCount: 0 });
+                name === 'MJ: Graph Concepts'
+                    ? { ID: ENTITY_CONCEPTS_ID, Name: name }
+                    : name === 'MJ: Graphs'
+                      ? { ID: 'e-mj-graphs-test', Name: name }
+                      : undefined;
+            failProvider['RunView'] = async (params: { EntityName?: string }) => {
+                if (params.EntityName === 'MJ: Graphs') {
+                    return { Success: true, Results: [{ ID: GRAPH_ID, ScopeEntityID: null, ScopeRecordID: null, Status: 'Active' }], RowCount: 1, TotalRowCount: 1 };
+                }
+                return { Success: false, ErrorMessage: 'simulated DB error', Results: [], RowCount: 0, TotalRowCount: 0 };
+            };
 
             const failEdge = makeEdge(
                 { EdgeTypeID: contradictsTypeId, SourceEntityID: ENTITY_CONCEPTS_ID, SourceRecordID: conceptAId, TargetEntityID: ENTITY_CONCEPTS_ID, TargetRecordID: conceptBId, Status: 'Rejected', IsSaved: true },
@@ -1099,13 +1121,22 @@ describe('MJGraphEdgeEntityServer.ValidateAsync', () => {
             // 2. Decision A71 (Finding 1250): deleted endpoint concept -> rejection SUCCEEDS, skips fingerprint stamp
             const missingProvider = makeProvider({ Authorizations: auths }) as unknown as Record<string, unknown>;
             missingProvider['EntityByName'] = (name: string) =>
-                name === 'MJ: Graph Concepts' ? { ID: ENTITY_CONCEPTS_ID, Name: name } : undefined;
-            missingProvider['RunView'] = async () => ({
-                Success: true,
-                Results: [{ ID: conceptAId, Name: 'Only A', ConceptType: 'Policy', Synonyms: null, Description: null, Specification: null, AuthorityTier: null }],
-                RowCount: 1,
-                TotalRowCount: 1,
-            });
+                name === 'MJ: Graph Concepts'
+                    ? { ID: ENTITY_CONCEPTS_ID, Name: name }
+                    : name === 'MJ: Graphs'
+                      ? { ID: 'e-mj-graphs-test', Name: name }
+                      : undefined;
+            missingProvider['RunView'] = async (params: { EntityName?: string }) => {
+                if (params.EntityName === 'MJ: Graphs') {
+                    return { Success: true, Results: [{ ID: GRAPH_ID, ScopeEntityID: null, ScopeRecordID: null, Status: 'Active' }], RowCount: 1, TotalRowCount: 1 };
+                }
+                return {
+                    Success: true,
+                    Results: [{ ID: conceptAId, Name: 'Only A', ConceptType: 'Policy', Synonyms: null, Description: null, Specification: null, AuthorityTier: null }],
+                    RowCount: 1,
+                    TotalRowCount: 1,
+                };
+            };
 
             const missingEdge = makeEdge(
                 { EdgeTypeID: contradictsTypeId, SourceEntityID: ENTITY_CONCEPTS_ID, SourceRecordID: conceptAId, TargetEntityID: ENTITY_CONCEPTS_ID, TargetRecordID: conceptBId, Status: 'Rejected', IsSaved: true },
@@ -1127,7 +1158,11 @@ describe('MJGraphEdgeEntityServer.ValidateAsync', () => {
         try {
             const noSysProvider = makeProvider({ Authorizations: auths }) as unknown as Record<string, unknown>;
             noSysProvider['EntityByName'] = (name: string) =>
-                name === 'MJ: Graph Concepts' ? { ID: ENTITY_CONCEPTS_ID, Name: name } : undefined;
+                name === 'MJ: Graph Concepts'
+                    ? { ID: ENTITY_CONCEPTS_ID, Name: name }
+                    : name === 'MJ: Graphs'
+                      ? { ID: 'e-mj-graphs-test', Name: name }
+                      : undefined;
             const noSysEdge = makeEdge(
                 { EdgeTypeID: contradictsTypeId, SourceEntityID: ENTITY_CONCEPTS_ID, SourceRecordID: conceptAId, TargetEntityID: ENTITY_CONCEPTS_ID, TargetRecordID: conceptBId, Status: 'Rejected', IsSaved: true },
                 curator,
@@ -1152,6 +1187,9 @@ describe('MJGraphEdgeEntityServer.ValidateAsync', () => {
         const provider = makeProvider({ Authorizations: auths }) as unknown as Record<string, unknown>;
         provider['EntityByName'] = (name: string) => ({ ID: `e-${name}`, Name: name });
         provider['RunView'] = async (params: { EntityName?: string }) => {
+            if (params.EntityName === 'MJ: Graphs') {
+                return { Success: true, Results: [{ ID: GRAPH_ID, ScopeEntityID: null, ScopeRecordID: null, Status: 'Active' }], RowCount: 1, TotalRowCount: 1 };
+            }
             if (params.EntityName === 'MJ: AI Agent Learning Cycle Proposals') {
                 return { Success: true, Results: [{ ID: 'prop-edge-tax-1', ApprovalRequestID: null, UserID: staff.ID }], RowCount: 1, TotalRowCount: 1 };
             }

@@ -8,10 +8,18 @@ import { ComputerUseAuthConfig } from './auth.js';
 import { BrowserConfig } from './browser.js';
 import type { BrowserAction, ContextSeed } from './browser.js';
 import { ComputerUseTool } from './tools.js';
-import type { AIAPIKeyResolver } from '@memberjunction/ai';
+import type { AIAPIKeyResolver, BaseLLM } from '@memberjunction/ai';
+import type { LogprobElementSelectorOptions } from '../grounding/LogprobElementSelector.js';
+import type { VetoOnlySafetyOptions } from '../grounding/VetoOnlySafetyGate.js';
 import type { JudgeFrequency } from './judge.js';
 import type { AppProfile } from './app-profile.js';
 import { GoalPostcondition } from './trace.js';
+import type {
+    GoalRequirement,
+    GuardedStepObserver,
+    ObservationPolicyMode,
+} from '../contracts/index.js';
+import type { SanitizedTrajectoryWriter } from '../diagnostics/SanitizedTrajectoryWriter.js';
 
 /** Model selection for the controller and judge LLMs. */
 export class ModelConfig {
@@ -47,16 +55,43 @@ export class RunPrelude {
 }
 
 /**
- * One section of a multi-section "tour" test. A checkpoint is **met** when all
- * its {@link Assertions} and {@link VisualCriteria} pass. See
- * `plans/regression-testing/checkpoint-tours-design.md`.
+ * Opt-in configuration for single-token logprob + shuffled-list order-invariance
+ * replay self-healing.
  */
+export interface LogprobHealConfig {
+    /** Logprob-capable LLM instance (e.g. `LlamaCppLLM`, `OllamaLLM`, `OpenAILLM`). */
+    LLM: BaseLLM;
+    /** Model identifier passed to {@link LLM}. */
+    Model: string;
+    /** Optional confidence, margin, and order-invariance settings. */
+    Options?: LogprobElementSelectorOptions;
+    /** Optional callback invoked with provider-reported USD cost so cloud spend rolls into `TotalCost`. */
+    OnUsageCost?: (cost: number) => void;
+}
+
+/**
+ * Opt-in configuration for {@link VetoOnlySafetyGate}.
+ * When enabled, interactive/mutating browser actions are screened before execution
+ * and may only be downgraded from allow -> block (strict veto-only asymmetry).
+ */
+export interface VetoSafetyGateConfig {
+    /** Enable the veto-only safety gate before browser actions execute. */
+    Enabled: boolean;
+    /** Optional local LLM + log-odds threshold options for second-opinion scoring. */
+    Options?: VetoOnlySafetyOptions;
+}
+
 /**
  * How far a diverged replay step may be repaired. See
  * {@link RunComputerUseParams.ReplayHeal}.
  */
 export type ReplayHealPolicy = 'llm' | 'deterministic' | 'off';
 
+/**
+ * One section of a multi-section "tour" test. A checkpoint is **met** when all
+ * its {@link Assertions} and {@link VisualCriteria} pass. See
+ * `plans/regression-testing/checkpoint-tours-design.md`.
+ */
 export class RunCheckpoint {
     /** Stable label for the section, e.g. "agents-list". */
     public Name: string = '';
@@ -205,6 +240,29 @@ export class RunComputerUseParams {
     public ElementGrounding?: boolean;
 
     /**
+     * Observation policy selected from host capabilities and grant (G19).
+     * - 'structured_only': zero pixel captures; uses scoped DOM/AX elements & URL only.
+     * - 'structured_first': enables ElementGrounding by default alongside visual frames.
+     * - 'vision_allowed': legacy visual loop (default).
+     */
+    public ObservationMode?: ObservationPolicyMode;
+
+    /**
+     * Enables strict NOCA guarded step admission, rejects mixed tool+action responses,
+     * and attaches versioned CompletionEvidence & SafeProjection to ComputerUseResult.
+     */
+    public StrictControlPolicy?: boolean;
+
+    /** Optional GoalRequirements preserved across replans for deterministic completion evidence. */
+    public Requirements?: readonly GoalRequirement[];
+
+    /** Optional Core Reuse Gate instrumentation hooks invoked at admission, receipt, and assessment. */
+    public GuardedStepObserver?: GuardedStepObserver;
+
+    /** Optional sanitized traj.jsonl diagnostic sink (zero secrets/frames). */
+    public TrajectoryWriter?: SanitizedTrajectoryWriter;
+
+    /**
      * How far a diverged replay step may be repaired before the run gives up.
      *
      * - `llm` (default) — deterministic role+name re-resolution, escalating an
@@ -218,6 +276,30 @@ export class RunComputerUseParams {
      * that can only pass by executing exactly what was recorded.
      */
     public ReplayHeal?: ReplayHealPolicy;
+
+    /**
+     * Enable deterministic grounding & replay self-heal enhancements:
+     * UI control synonyms (`AreControlNamesSynonymous`), geometric row-proximity
+     * twin disambiguation (`SettleTwinByRowProximity`), and task-ranked
+     * `SerializeInteractiveElements` on dense pages. Defaults to `true` (ON);
+     * set `false` to compare against legacy baseline behavior.
+     */
+    public DeterministicGrounding?: boolean;
+
+    /**
+     * Optional single-token logprob + shuffled-list consistency heal strategy.
+     * When configured and `ReplayHeal` is `'llm'`, ambiguous or missing targets
+     * are disambiguated via calibrated logprob softmax scoring with order-invariance
+     * verification instead of falling through to uncalibrated JSON healing.
+     */
+    public LogprobHeal?: LogprobHealConfig;
+
+    /**
+     * Opt-in {@link VetoOnlySafetyGate}. When enabled, pending interactive browser
+     * actions pass through {@link EvaluateVetoOnlySafety} before execution.
+     * Strictly veto-only (never overrides an existing block). Default: disabled.
+     */
+    public VetoSafetyGate?: VetoSafetyGateConfig;
 
     /**
      * Max browser actions executed per step before the batch stops (default 4).

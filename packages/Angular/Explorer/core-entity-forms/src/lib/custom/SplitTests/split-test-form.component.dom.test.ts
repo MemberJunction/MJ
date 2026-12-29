@@ -32,9 +32,23 @@ const DETAIL_FIELDS = [
     'StratifyByFields', 'AllocationMode', 'HoldoutPct', 'HoldoutCount', 'HoldoutListID', 'AttributionWindowHours', 'MinSampleSizePerVariant',
     'ConfidenceThreshold', 'Configuration', 'Status', 'WinnerVariantID', 'KillReason', 'StartedAt', 'EndedAt', '__mj_CreatedAt', '__mj_UpdatedAt',
 ];
-const RELATED_SECTIONS = ['mJPages', 'mJSplitTestVariants', 'mJSplitTestGoals', 'mJSplitTestSnapshots', 'mJSplitTestAssignments', 'mJEngagementEvents'];
+const RELATED_SECTIONS = ['mJPages', 'mJSplitTestVariants', 'mJSplitTestGoals', 'mJSplitTestSnapshots', 'mJSplitTestAssignments', 'mJEngagementEvents', 'mJSplitTestRunObservations'];
 const NUMERIC = new Set(['HoldoutPct', 'HoldoutCount', 'AttributionWindowHours', 'MinSampleSizePerVariant', 'ConfidenceThreshold']);
 const DATES = new Set(['StartedAt', 'EndedAt', '__mj_CreatedAt', '__mj_UpdatedAt']);
+
+const RUN_OBS_ENTITY_INFO = new EntityInfo({
+    ID: 'E0000000-0000-4000-8000-0000000000RO',
+    Name: 'MJ: Split Test Run Observations',
+    BaseView: 'vwSplitTestRunObservations',
+    Fields: ['ID', 'SplitTestID', 'SplitTestVariantID', 'Status', 'SamplingDisposition'].map((Name) => ({
+        Name,
+        Type: Name.endsWith('ID') ? 'uniqueidentifier' : 'nvarchar',
+        IsPrimaryKey: Name === 'ID',
+        AllowsNull: Name !== 'ID',
+        AllowUpdateAPI: Name !== 'ID',
+    })),
+    UserPermissions: { CanRead: true, CanCreate: false, CanUpdate: false, CanDelete: false },
+});
 
 const SPLIT_TEST_ENTITY_INFO = new EntityInfo({
     ID: 'E0000000-0000-4000-8000-0000000000ST',
@@ -46,6 +60,15 @@ const SPLIT_TEST_ENTITY_INFO = new EntityInfo({
         AllowUpdateAPI: Name !== 'ID',
         AllowsNull: Name !== 'ID' && Name !== 'Name',
     })),
+    RelatedEntities: [
+        {
+            EntityID: 'E0000000-0000-4000-8000-0000000000ST',
+            RelatedEntityID: 'E0000000-0000-4000-8000-0000000000RO',
+            RelatedEntity: 'MJ: Split Test Run Observations',
+            RelatedEntityJoinField: 'SplitTestID',
+            Type: 'One To Many',
+        },
+    ],
     UserPermissions: { CanRead: true, CanCreate: true, CanUpdate: true, CanDelete: false },
 });
 
@@ -85,9 +108,13 @@ function createProvider(seen: RunViewParams[]): IMetadataProvider {
     return Object.assign(
         CreateFakeProvider<object>({
             currentUser: { ID: 'user-1', Name: 'Ada Lovelace', Email: 'ada@example.com', UserRoles: [] },
-            entities: [SPLIT_TEST_ENTITY_INFO],
+            entities: [SPLIT_TEST_ENTITY_INFO, RUN_OBS_ENTITY_INFO],
             roles: [],
-            entityByName: (name: string) => (name === 'MJ: Split Tests' ? SPLIT_TEST_ENTITY_INFO : undefined),
+            entityByName: (name: string) => {
+                if (name === 'MJ: Split Tests') return SPLIT_TEST_ENTITY_INFO;
+                if (name === 'MJ: Split Test Run Observations') return RUN_OBS_ENTITY_INFO;
+                return undefined;
+            },
             runViewResults: (params: RunViewParams) => {
                 seen.push(params);
                 const forTest = typeof params.ExtraFilter === 'string' && params.ExtraFilter.includes(TEST_ID);
@@ -135,10 +162,11 @@ async function settle(fixture: ComponentFixture<MJSplitTestFormComponentExtended
     fixture.detectChanges();
 }
 
-async function render(saved = true): Promise<{ host: HTMLElement; seen: RunViewParams[]; fixture: ComponentFixture<MJSplitTestFormComponentExtended> }> {
+async function render(saved = true): Promise<{ host: HTMLElement; seen: RunViewParams[]; fixture: ComponentFixture<MJSplitTestFormComponentExtended>; globalProvider: IMetadataProvider; localProvider: IMetadataProvider }> {
     const seen: RunViewParams[] = [];
-    const provider = createProvider(seen);
-    vi.spyOn(Metadata, 'Provider', 'get').mockReturnValue(provider);
+    const localProvider = createProvider(seen);
+    const globalProvider = createProvider([]);
+    vi.spyOn(Metadata, 'Provider', 'get').mockReturnValue(globalProvider);
     await TestBed.configureTestingModule({
         imports: [NoopAnimationsModule, MemberJunctionCoreEntityFormsModule],
         providers: [
@@ -153,9 +181,9 @@ async function render(saved = true): Promise<{ host: HTMLElement; seen: RunViewP
     const fixture = TestBed.createComponent(MJSplitTestFormComponentExtended);
     fixture.componentInstance.record = await makeTest(saved);
     fixture.componentInstance.EditMode = false;
-    Object.defineProperty(fixture.componentInstance, 'ProviderToUse', { value: provider, configurable: true });
+    Object.defineProperty(fixture.componentInstance, 'ProviderToUse', { value: localProvider, configurable: true });
     await settle(fixture);
-    return { host: fixture.nativeElement as HTMLElement, seen, fixture };
+    return { host: fixture.nativeElement as HTMLElement, seen, fixture, globalProvider, localProvider };
 }
 
 function seriesOf(host: HTMLElement, selector: string): string[] {
@@ -218,7 +246,7 @@ describe('MJSplitTestFormComponentExtended (DOM)', () => {
         expect(entities).toEqual(expect.arrayContaining(['MJ: Split Test Variants', 'MJ: Split Test Goals', 'MJ: Split Test Snapshots', 'MJ: Split Test Assignments', 'MJ: Engagement Events']));
     });
 
-    it('keeps all 25 Details fields, the 6 related sections and the panel slots', async () => {
+    it('keeps all 25 Details fields, the 7 related sections and the panel slots', async () => {
         const { host } = await render();
         const fieldNames = Array.from(host.querySelectorAll('mj-collapsible-panel[SectionKey="details"] mj-form-field, mj-collapsible-panel[sectionkey="details"] mj-form-field'))
             .map((f) => f.getAttribute('FieldName') ?? f.getAttribute('fieldname'));
@@ -231,6 +259,26 @@ describe('MJSplitTestFormComponentExtended (DOM)', () => {
         const formSlots = ['before-fields', 'after-fields', 'after-related'];
         const slots = Array.from(host.querySelectorAll('mj-form-panel-slot')).map((s) => s.getAttribute('Slot') ?? s.getAttribute('slot')).filter((s) => formSlots.includes(s ?? ''));
         expect(slots).toEqual(formSlots);
+        const obsPanel = host.querySelector('mj-collapsible-panel[SectionKey="mJSplitTestRunObservations"], mj-collapsible-panel[sectionkey="mJSplitTestRunObservations"]');
+        const obsGridEl = obsPanel?.querySelector('mj-explorer-entity-data-grid');
+        expect(obsGridEl).not.toBeNull();
+        expect(obsPanel?.querySelector('[data-testid="st-form-run-observations"]')).not.toBeNull();
+    });
+
+    it('forwards the local ProviderToUse (distinct from global) and SplitTestID filter to the read-only Run Observations grid', async () => {
+        const { fixture, globalProvider, localProvider } = await render();
+        expect(localProvider).not.toBe(globalProvider);
+        const obsDe = fixture.debugElement.query((de) => de.nativeElement.matches?.('[data-testid="st-form-run-observations"] mj-explorer-entity-data-grid'));
+        expect(obsDe).not.toBeNull();
+        const instance = obsDe.componentInstance as ExplorerEntityDataGridComponent;
+        expect(instance.Provider).toBe(localProvider);
+        expect(instance.Provider).not.toBe(globalProvider);
+        expect(instance.Params?.EntityName).toBe('MJ: Split Test Run Observations');
+        expect(instance.Params?.ExtraFilter).toContain(TEST_ID);
+        expect(instance.ShowNewButton).toBe(false);
+        expect(instance.ShowDeleteButton).toBe(false);
+        expect(instance.ShowMergeButton).toBe(false);
+        expect(instance.ShowDuplicateSearchButton).toBe(false);
     });
 
     it('shows an empty state for an unsaved test and never loads analytics rows', async () => {

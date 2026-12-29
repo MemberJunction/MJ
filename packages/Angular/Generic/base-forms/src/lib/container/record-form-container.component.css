@@ -67,6 +67,13 @@ mj-record-form-container {
   min-height: 0;
 }
 
+@media (min-width: 1024px) {
+  .mj-forms-scroll-area--comments-open {
+    padding-right: var(--mj-comments-drawer-offset, 400px);
+    box-sizing: border-box;
+  }
+}
+
 /* ============================================
    PANELS CONTAINER (centered content within scroll area)
    ============================================ */

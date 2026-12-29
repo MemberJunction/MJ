@@ -11,8 +11,9 @@ mj-flow-node {
 
 .mj-flow-node-body {
   position: relative;
-  min-width: 200px;
-  max-width: 280px;
+  width: 240px;
+  min-width: 224px;
+  max-width: 252px;
   background: var(--mj-bg-surface);
   border: 1px solid var(--mj-border-default);
   border-radius: var(--mj-radius-lg);
@@ -177,8 +178,8 @@ mj-flow-node {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  padding: 10px 12px 6px;
-  gap: 8px;
+  padding: 12px 14px 8px;
+  gap: 10px;
 }
 
 .mj-flow-node-header-left {
@@ -227,13 +228,15 @@ mj-flow-node {
 }
 
 .mj-flow-node-label {
-  font-size: var(--mj-text-xs);
+  font-size: 13px;
   font-weight: var(--mj-font-semibold);
   color: var(--mj-text-primary);
-  white-space: nowrap;
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
   overflow: hidden;
-  text-overflow: ellipsis;
-  line-height: 1.3;
+  white-space: normal;
+  line-height: 1.32;
 }
 
 .mj-flow-node-start-badge {
@@ -263,7 +266,7 @@ mj-flow-node {
 
 /* Subtitle line */
 .mj-flow-node-subtitle {
-  padding: 0 12px 6px;
+  padding: 0 14px 10px;
   font-size: 11px;
   color: var(--mj-text-secondary);
   white-space: nowrap;
@@ -341,8 +344,9 @@ mj-flow-node {
    ============================================================ */
 
 .mj-flow-node-body--loop {
-  min-width: 230px;
-  max-width: 300px;
+  width: 272px;
+  min-width: 256px;
+  max-width: 288px;
   border-width: 2px;
   border-style: solid;
   border-image: none;

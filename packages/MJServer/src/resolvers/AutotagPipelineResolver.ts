@@ -6,7 +6,8 @@ import { MJContentProcessRunEntity } from '@memberjunction/core-entities';
 import { ResolverBase } from '../generic/ResolverBase.js';
 import { ActionEngineServer } from '@memberjunction/actions';
 import { PubSubManager } from '../generic/PubSubManager.js';
-import { PipelineProgressNotification } from './PipelineProgressResolver.js';
+import { ClearPipelineRunOwner, RegisterPipelineRunOwner } from './pipelineRunOwnerRegistry.js';
+import type { PipelineProgressTopicPayload } from './PipelineProgressResolver.js';
 import { v4 as uuidv4 } from 'uuid';
 import { GetReadWriteProvider } from '../util.js';
 import { RefuseImpersonationSessions, RefuseScopeLimitedPrincipals } from '../auth/scopeLimitedAccess.js';
@@ -76,6 +77,7 @@ export class AutotagPipelineResolver extends ResolverBase {
             }
 
             LogStatus(`RunAutotagPipeline: starting pipeline ${pipelineRunID}`);
+            RegisterPipelineRunOwner(pipelineRunID, currentUser.ID, { ServerGenerated: clientPipelineRunID == null });
 
             // Fire-and-forget: start the pipeline in the background and return immediately
             this.runPipelineInBackground(pipelineRunID, currentUser, provider, contentSourceIDs, forceReprocess);
@@ -111,7 +113,7 @@ export class AutotagPipelineResolver extends ResolverBase {
         const processRun = await this.createProcessRun(pipelineRunID, currentUser, provider, contentSourceIDs);
 
         try {
-            this.publishProgress(pipelineRunID, 'autotag', 0, 0, startTime, 'Initializing pipeline...');
+            this.publishProgress(pipelineRunID, currentUser.ID, 'autotag', 0, 0, startTime, 'Initializing pipeline...');
 
             await ActionEngineServer.Instance.Config(false, currentUser);
             const action = ActionEngineServer.Instance.Actions.find(
@@ -120,14 +122,14 @@ export class AutotagPipelineResolver extends ResolverBase {
 
             if (!action) {
                 LogError(`RunAutotagPipeline: Action 'Autotag and Vectorize Content' not found`);
-                this.publishProgress(pipelineRunID, 'error', 0, 0, startTime, 'Autotag action not found');
+                this.publishProgress(pipelineRunID, currentUser.ID, 'error', 0, 0, startTime, 'Autotag action not found');
                 await this.completeProcessRun(processRun, 'Failed', 'Autotag action not found', currentUser);
                 return;
             }
 
             // Stage: autotagging — provide a progress callback that publishes per-item updates
             // and keeps the process run record in sync
-            this.publishProgress(pipelineRunID, 'autotag', 0, 0, startTime, 'Running autotaggers...');
+            this.publishProgress(pipelineRunID, currentUser.ID, 'autotag', 0, 0, startTime, 'Running autotaggers...');
 
             let lastTotal = 0;
             let lastProcessed = 0;
@@ -141,7 +143,7 @@ export class AutotagPipelineResolver extends ResolverBase {
                 } else if (total > 0) {
                     lastLabel = `${processed}/${total} items`;
                 }
-                this.publishProgress(pipelineRunID, 'autotag', total, processed, startTime, lastLabel);
+                this.publishProgress(pipelineRunID, currentUser.ID, 'autotag', total, processed, startTime, lastLabel);
                 this.updateProcessRunProgress(processRun, processed, total);
             };
 
@@ -160,7 +162,7 @@ export class AutotagPipelineResolver extends ResolverBase {
             }
 
             const heartbeatTimer = setInterval(() => {
-                this.publishProgress(pipelineRunID, 'autotag', lastTotal, lastProcessed, startTime, lastLabel);
+                this.publishProgress(pipelineRunID, currentUser.ID, 'autotag', lastTotal, lastProcessed, startTime, lastLabel);
             }, 3000);
 
             let result;
@@ -176,22 +178,24 @@ export class AutotagPipelineResolver extends ResolverBase {
             }
 
             // Stage: vectorize complete
-            this.publishProgress(pipelineRunID, 'vectorize', 100, 90, startTime, 'Vectorizing content...');
+            this.publishProgress(pipelineRunID, currentUser.ID, 'vectorize', 100, 90, startTime, 'Vectorizing content...');
 
             if (result.Success) {
                 LogStatus(`RunAutotagPipeline: pipeline ${pipelineRunID} completed successfully`);
-                this.publishProgress(pipelineRunID, 'complete', 100, 100, startTime);
+                this.publishProgress(pipelineRunID, currentUser.ID, 'complete', 100, 100, startTime);
                 await this.completeProcessRun(processRun, 'Completed', undefined, currentUser);
             } else {
                 LogError(`RunAutotagPipeline: pipeline ${pipelineRunID} failed: ${result.Message}`);
-                this.publishProgress(pipelineRunID, 'error', 0, 0, startTime, String(result.Message));
+                this.publishProgress(pipelineRunID, currentUser.ID, 'error', 0, 0, startTime, String(result.Message));
                 await this.completeProcessRun(processRun, 'Failed', String(result.Message), currentUser);
             }
         } catch (error) {
             const msg = error instanceof Error ? error.message : String(error);
             LogError(`RunAutotagPipeline pipeline ${pipelineRunID} failed: ${msg}`);
-            this.publishProgress(pipelineRunID, 'error', 0, 0, startTime, msg);
+            this.publishProgress(pipelineRunID, currentUser.ID, 'error', 0, 0, startTime, msg);
             await this.completeProcessRun(processRun, 'Failed', msg, currentUser);
+        } finally {
+            ClearPipelineRunOwner(pipelineRunID);
         }
     }
 
@@ -360,13 +364,30 @@ export class AutotagPipelineResolver extends ResolverBase {
                 return { Success: false, Status: 'Error', ErrorMessage: `Run is not paused (Status: ${run.Status})` };
             }
 
+            // Register the owner BEFORE transitioning status to Running so capacity or validation
+            // failures return cleanly instead of leaving the process run stuck in 'Running'.
+            const pipelineRunID = uuidv4();
+            RegisterPipelineRunOwner(pipelineRunID, currentUser.ID, { ServerGenerated: true });
+
             // Reset cancellation flag and set status back to Running
             run.CancellationRequested = false;
             run.Status = 'Running';
-            await run.Save();
+            try {
+                const saved = await run.Save();
+                if (!saved) {
+                    ClearPipelineRunOwner(pipelineRunID);
+                    return {
+                        Success: false,
+                        Status: 'Error',
+                        ErrorMessage: run.LatestResult?.CompleteMessage ?? 'Failed to update pipeline run status',
+                    };
+                }
+            } catch (saveError) {
+                ClearPipelineRunOwner(pipelineRunID);
+                throw saveError;
+            }
 
             // Fire-and-forget: resume pipeline in background from the last offset
-            const pipelineRunID = uuidv4();
             LogStatus(`ResumeClassificationPipeline: Resuming run ${processRunID} from offset ${run.LastProcessedOffset}`);
 
             this.runPipelineInBackground(pipelineRunID, currentUser, md as unknown as IMetadataProvider, undefined, undefined);
@@ -383,6 +404,7 @@ export class AutotagPipelineResolver extends ResolverBase {
      */
     private publishProgress(
         pipelineRunID: string,
+        ownerUserID: string,
         stage: string,
         totalItems: number,
         processedItems: number,
@@ -392,8 +414,9 @@ export class AutotagPipelineResolver extends ResolverBase {
         const elapsedMs = Date.now() - startTime;
         const percentComplete = totalItems > 0 ? Math.round((processedItems / totalItems) * 100) : 0;
 
-        const notification: PipelineProgressNotification = {
+        const notification: PipelineProgressTopicPayload = {
             PipelineRunID: pipelineRunID,
+            OwnerUserID: ownerUserID,
             Stage: stage,
             TotalItems: totalItems,
             ProcessedItems: processedItems,

@@ -665,3 +665,5 @@ export async function SeedNorthstarSummit(contextUser: UserInfo, provider: IMeta
 - [Video Studio Guide](./VIDEO_STUDIO_GUIDE.md) — TTS `Voice`, reference assets and `NeverInvent` in productions.
 - [Theming](./THEMING.md) — Explorer theme seeds, tokens and overlays.
 - [Caching & Pub/Sub](./CACHING_AND_PUBSUB_GUIDE.md) — how `BaseEngine` caches stay fresh.
+- [App Color Architecture](./APP_COLOR_ARCHITECTURE.md) — how `--mj-*` tokens map to Explorer and public surfaces.
+- [`packages/ThemeEngine/README.md`](../packages/ThemeEngine/README.md) — theme engine architecture and token compilation.

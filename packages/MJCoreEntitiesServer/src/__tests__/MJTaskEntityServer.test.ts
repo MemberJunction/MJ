@@ -16,6 +16,10 @@ vi.mock('@memberjunction/global', async (importOriginal) => {
     return { ...actual, RegisterClass: () => (target: unknown) => target };
 });
 
+type StubFieldState = { Dirty: boolean; OldValue: unknown; Value: unknown };
+/** The `EntityField` members a transaction group and the guard use. */
+type StubField = StubFieldState & { Name: string; GetState(): StubFieldState; RestoreState(state: StubFieldState): void };
+
 vi.mock('@memberjunction/core-entities', async (importOriginal) => {
     class MockMJTaskEntity {
         public ID = '00000000-0000-4000-8000-000000000001';
@@ -66,7 +70,20 @@ vi.mock('@memberjunction/core-entities', async (importOriginal) => {
             record[name] = value;
             this.dirtyFields.add(name);
         }
-        public GetFieldByName(name: string): { Dirty: boolean; OldValue?: unknown; Value?: unknown } | undefined {
+        public GetFieldByName(name: string): StubField {
+            const state = this.fieldState(name);
+            return { ...state, Name: name, GetState: () => state, RestoreState: (before) => this.restoreField(name, before) };
+        }
+        private restoreField(name: string, state: StubFieldState): void {
+            (this as unknown as Record<string, unknown>)[name] = state.Value;
+            if (name === 'SecurityEnvelope') {
+                this.envelopeDirty = state.Dirty;
+            } else if (!state.Dirty) {
+                this.dirtyFields.delete(name);
+                this.storedFieldValues.delete(name);
+            }
+        }
+        private fieldState(name: string): StubFieldState {
             if (name === 'SecurityEnvelope') return { Dirty: this.envelopeDirty, OldValue: this.SecurityEnvelope, Value: this.SecurityEnvelope };
             if (name === 'Configuration') return { Dirty: this.Configuration !== this.storedConfiguration, OldValue: this.storedConfiguration, Value: this.Configuration };
             if (name === 'Status') return { Dirty: this.Status !== this.storedStatus, OldValue: this.storedStatus, Value: this.Status };

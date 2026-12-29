@@ -607,6 +607,9 @@ export class GeminiSpeechToText extends BaseSpeechToText {
         if (promptTokens + completionTokens + cached > 0) {
             const usage = new ModelUsage(promptTokens, completionTokens);
             usage.cacheReadTokens = cached;
+            if (typeof metadata?.thoughtsTokenCount === 'number') {
+                usage.thinkingTokens = Math.max(0, metadata.thoughtsTokenCount);
+            }
             return usage;
         }
         // Gemini STT models are billed by tokens (Per 1M Tokens). Leave usage undefined rather than

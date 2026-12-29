@@ -55,7 +55,8 @@ describe('IntegrationGetActiveOperations', () => {
 
   it('marks only the sync cancellable', () => {
     const b = body();
-    const syncBlock = b.slice(b.indexOf("Kind: 'sync'"), b.indexOf("Kind: 'sync'") + 700);
+    const syncStart = b.indexOf("Kind: 'sync'");
+    const syncBlock = b.slice(syncStart, b.indexOf('});', syncStart));
     expect(syncBlock).toMatch(/Cancellable: true/);
     const rsuBlock = b.slice(b.indexOf("Scope: 'workspace'"));
     expect(rsuBlock).toMatch(/Cancellable: false/);
@@ -64,5 +65,25 @@ describe('IntegrationGetActiveOperations', () => {
   it('surfaces the maintenance lock reason, so a refusal can say why', () => {
     expect(body()).toMatch(/GetMaintenanceLock\(/);
     expect(body()).toMatch(/MaintenanceLockReason/);
+  });
+
+  it('forwards RunID, RecordsDeleted, and read-only provider for live syncs (A7)', () => {
+    const b = body();
+    expect(b).toMatch(/GetReadOnlyProvider\(/);
+    expect(b).toMatch(/GetSyncProgressAsync\(companyIntegrationID,\s*user,\s*provider\)/);
+    expect(b).toMatch(/RunID:\s*syncProgress\.RunID/);
+    expect(b).toMatch(/RecordsDeleted:\s*syncProgress\.RecordsDeleted/);
+  });
+});
+
+describe('IntegrationGetSyncProgress', () => {
+  const body = () => methodBody('IntegrationGetSyncProgress');
+
+  it('surfaces RunID, RecordsDeleted, Status, and per-map Maps breakdown (A7)', () => {
+    const b = body();
+    expect(b).toMatch(/RunID:\s*syncProgress\.RunID/);
+    expect(b).toMatch(/RecordsDeleted:\s*syncProgress\.RecordsDeleted/);
+    expect(b).toMatch(/Status:\s*syncProgress\.Status/);
+    expect(b).toMatch(/Maps:/);
   });
 });

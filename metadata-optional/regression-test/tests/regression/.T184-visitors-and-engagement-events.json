@@ -34,7 +34,8 @@
       "scoringWeights": {
         "goal-completion": 0.6,
         "step-count": 0.4
-      }
+      },
+      "ReplayScript": "@file:regression/scripts/t184-visitors-and-engagement-events.json"
     },
     "Status": "Active",
     "Tags": "P2,regression,data-explorer,marketing,engagement",
@@ -49,5 +50,9 @@
   },
   "primaryKey": {
     "ID": "379A0E8B-B295-4925-AEC8-357703F63CDC"
+  },
+  "sync": {
+    "lastModified": "2026-12-27T00:23:09.459Z",
+    "checksum": "fd5c15bb45e114561aa977e67cad642e5c21cba22bb3cbe2790d356b197512ac"
   }
 }

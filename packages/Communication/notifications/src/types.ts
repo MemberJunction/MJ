@@ -26,6 +26,18 @@ export interface DeliveryChannels {
    * Omitted means off.
    */
   messaging?: boolean;
+
+  /**
+   * Whether mobile/web push notifications (via `MJ: User Push Devices` and configured push provider)
+   * are enabled. Omitted means off.
+   */
+  push?: boolean;
+
+  /**
+   * Whether desktop/browser OS-level notifications are enabled (hook consumed by Slice 1B).
+   * Omitted means off.
+   */
+  desktopOS?: boolean;
 }
 
 /** A notification delivered to a messaging app (direct message or channel post). */
@@ -72,6 +84,63 @@ export interface NotificationMessagingSender {
 
   /** Sends the notification to a channel or group chat destination. */
   SendChannelNotification?(target: ChannelNotificationTarget, notification: MessagingNotification): Promise<boolean>;
+}
+
+/**
+ * Payload passed to registered desktop/browser OS notification dispatchers
+ * (consumed by Slice 1B real-time OS notification bridge).
+ */
+export interface DesktopOSNotification {
+  /** Short notification heading. */
+  Title: string;
+  /** Notification body text. */
+  Message: string;
+  /** Name of the notification type, for example 'Agent Completion'. */
+  TypeName: string;
+  /** Optional ID of the created in-app notification row when in-app also ran. */
+  InAppNotificationID?: string;
+  /** Optional deduplication tag. */
+  Tag?: string;
+  /** Optional source entity name for deep linking. */
+  ResourceEntityName?: string;
+  /** Optional resource type ID for deep linking. */
+  ResourceTypeID?: string;
+  /** Optional source record ID for deep linking. */
+  ResourceRecordID?: string;
+  /** Optional structured navigation context. */
+  ResourceConfiguration?: Record<string, unknown>;
+}
+
+/**
+ * Server-side hook for delivering notifications on the `desktopOS` channel
+ * (e.g. forwarding to connected Desktop/Browser clients over WebSocket).
+ * Register via `NotificationEngine.Instance.RegisterDesktopOSDispatcher`.
+ */
+export interface NotificationDesktopOSDispatcher {
+  /** Unique dispatcher name (e.g. 'WebSocketPushBridge'). */
+  readonly Name: string;
+
+  /**
+   * Dispatches an OS-level notification for the recipient user.
+   * @returns `true` when accepted for delivery.
+   */
+  Dispatch(userId: string, notification: DesktopOSNotification, contextUser: UserInfo): Promise<boolean>;
+}
+
+/**
+ * Outcome summary returned by {@link NotificationEngine.DispatchPushNotifications}.
+ */
+export interface PushDispatchResult {
+  /** Number of push device deliveries attempted. */
+  Attempted: number;
+  /** Number of push device deliveries accepted by the provider. */
+  Succeeded: number;
+  /** Number of push devices marked inactive (`IsActive = false`) after `DeviceNotRegistered`. */
+  Deactivated: number;
+  /** Number of legacy `MJ: User Settings` (`mobile.pushDeviceToken`) fallback tokens attempted. */
+  LegacyFallbackAttempted: number;
+  /** Non-fatal error messages captured during push delivery. */
+  Errors: string[];
 }
 
 /**
@@ -188,6 +257,16 @@ export interface NotificationResult {
    * Whether the notification was dispatched to at least one matching `MJ: Scoped Notification Targets` destination
    */
   channelNotificationsSent?: boolean;
+
+  /**
+   * Whether mobile/web push delivery was initiated
+   */
+  pushSent?: boolean;
+
+  /**
+   * Whether desktop/browser OS notification dispatch was initiated via registered dispatchers
+   */
+  desktopOSSent?: boolean;
 
   /**
    * Actual delivery channels used (after resolving preferences)

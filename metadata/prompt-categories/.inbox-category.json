@@ -1,0 +1,12 @@
+[
+  {
+    "fields": {
+      "Name": "Inbox",
+      "ParentID": "@lookup:MJ: AI Prompt Categories.Name=MJ: System",
+      "Description": "Swappable fast AI prompts for Unified Inbox v3 categorization, prioritization, and human-reviewed draft reply generation."
+    },
+    "primaryKey": {
+      "ID": "F761E745-79A6-4435-A58B-E08F5FA30F2A"
+    }
+  }
+]

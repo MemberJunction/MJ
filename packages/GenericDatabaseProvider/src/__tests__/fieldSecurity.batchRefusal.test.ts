@@ -16,7 +16,7 @@ vi.mock('@memberjunction/encryption', () => ({
 }));
 
 import { GenericDatabaseProvider } from '../GenericDatabaseProvider';
-import { FieldSecurityError, type RunViewParams, type RunViewResult } from '@memberjunction/core';
+import { FieldSecurityError, IsClientSafeRefusal, type RunViewParams, type RunViewResult } from '@memberjunction/core';
 
 const REFUSED = 'REFUSE';
 
@@ -58,6 +58,8 @@ function expectOnlyTheRefusedItemFailed(results: RunViewResult[]): void {
     expect(results[1].Success).toBe(false);
     expect(results[1].Results).toEqual([]);
     expect(results[1].ErrorMessage).toBe(new FieldSecurityError('Salary', 'Employees').message);
+    expect(IsClientSafeRefusal(results[1])).toBe(true);
+    expect(IsClientSafeRefusal(results[0])).toBe(false);
 }
 
 describe('InternalRunViews: a field-security refusal fails only its own item', () => {

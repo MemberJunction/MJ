@@ -7,7 +7,10 @@ import { RunView, WellKnownUserSource, type IMetadataProvider, type RunViewParam
 import { CANON_NEAR_DUPLICATE_SETTING_KEYS } from '@memberjunction/clustering-engine';
 import { GraphEngine, type MJGraphEntity } from '@memberjunction/core-entities';
 import { RunCanonScorecardForGraph } from '../custom/data/canon-scorecard.service';
-import { LoadLatestFrozenVisibilityTestResult } from '../custom/data/canon-scorecard.sources';
+import {
+    LoadGraphContextItemMetrics,
+    LoadLatestFrozenVisibilityTestResult,
+} from '../custom/data/canon-scorecard.sources';
 import {
     ComputeCanonFleetScorecardSummary,
     RunCanonWorkflowHealthCheck,
@@ -394,5 +397,76 @@ describe('CanonScorecardService & WorkflowHealth (Wave 7 Slice 7.1)', () => {
             expect(capturedRunFilter).toContain("'Timeout'");
             expect(result).toBeNull();
         }
+    });
+
+    it('LoadGraphContextItemMetrics deduplicates and batches > 200 concept IDs via a single RunViews call', async () => {
+        const user = { ID: 'u-batch', Name: 'Scorecard Runner', Type: 'User' } as unknown as UserInfo;
+        const provider = {
+            EntityByName: (name: string) => ({ ID: `ent-${name}`, Name: name }),
+        } as unknown as IMetadataProvider;
+
+        // 205 unique concept IDs plus mixed-case duplicates and blank/whitespace entries.
+        const uniqueIds = Array.from({ length: 205 }, (_v, idx) =>
+            `00000000-0000-4000-8000-${String(idx + 1).padStart(12, '0')}`,
+        );
+        const inputIds = [
+            uniqueIds[0],
+            uniqueIds[0].toUpperCase(),
+            '   ',
+            '',
+            ...uniqueIds.slice(1),
+            uniqueIds[204].toUpperCase(),
+        ];
+
+        const runViewSpy = vi.fn();
+        const runViewsSpy = vi.fn().mockImplementation(async (paramsList: RunViewParams[]) => {
+            expect(paramsList).toHaveLength(2);
+            // First batch has 200 unique IDs, second batch has the remaining 5 unique IDs.
+            const firstMatches = paramsList[0].ExtraFilter?.match(/'00000000-0000-4000-8000-[0-9]{12}'/g) ?? [];
+            const secondMatches = paramsList[1].ExtraFilter?.match(/'00000000-0000-4000-8000-[0-9]{12}'/g) ?? [];
+            expect(firstMatches).toHaveLength(200);
+            expect(secondMatches).toHaveLength(5);
+
+            return [
+                {
+                    Success: true,
+                    Results: [
+                        { GraphConceptID: uniqueIds[0], EventType: 'Injected' },
+                        { GraphConceptID: uniqueIds[0], EventType: 'Cited' },
+                        { GraphConceptID: uniqueIds[199], EventType: 'Injected' },
+                    ],
+                },
+                {
+                    Success: true,
+                    Results: [
+                        { GraphConceptID: uniqueIds[204].toUpperCase(), EventType: 'Injected' },
+                        { GraphConceptID: uniqueIds[204], EventType: 'Cited' },
+                    ],
+                },
+            ];
+        });
+
+        vi.spyOn(RunView, 'FromMetadataProvider').mockReturnValue({
+            RunView: runViewSpy,
+            RunViews: runViewsSpy,
+        } as unknown as RunView);
+
+        const metrics = await LoadGraphContextItemMetrics(inputIds, '2026-11-18T00:00:00.000Z', user, provider);
+        expect(runViewSpy).not.toHaveBeenCalled();
+        expect(runViewsSpy).toHaveBeenCalledTimes(1);
+        // 3 distinct concepts used (uniqueIds[0], uniqueIds[199], uniqueIds[204]) out of 205 unique approved concepts.
+        expect(metrics.UnusedMemberCount).toBe(202);
+        // 3 Injected + 2 Cited => sample size 5 (injected + cited), citation share 2 / 5 = 0.4.
+        expect(metrics.CitationSampleSize).toBe(5);
+        expect(metrics.CitationShare).toBeCloseTo(2 / 5, 5);
+
+        // Fails loudly if any batch in RunViews fails.
+        runViewsSpy.mockResolvedValueOnce([
+            { Success: true, Results: [] },
+            { Success: false, ErrorMessage: 'simulated batch failure', Results: [] },
+        ]);
+        await expect(
+            LoadGraphContextItemMetrics(inputIds, '2026-11-18T00:00:00.000Z', user, provider),
+        ).rejects.toThrow('simulated batch failure');
     });
 });

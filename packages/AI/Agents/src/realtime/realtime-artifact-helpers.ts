@@ -4,6 +4,7 @@ import { ActionParam } from '@memberjunction/actions-base';
 import { ExecuteAgentResult } from '@memberjunction/ai-core-plus';
 import { NormalizeUUID } from '@memberjunction/global';
 import type { DelegatedRunArtifact } from './realtime-tool-broker';
+import { ResolveArtifactWorkspaceDefaultDriverClass } from './artifact-workspace-channel-server';
 
 /**
  * Normalized action names whose successful execution can create or mutate a visible governed artifact
@@ -26,7 +27,11 @@ function resolveDriverClass(typeName?: string, explicitDriverClass?: string): st
     if (!typeName) {
         return undefined;
     }
-    return ArtifactMetadataEngine.Instance.FindArtifactType(typeName)?.DriverClass ?? undefined;
+    return (
+        ArtifactMetadataEngine.Instance.FindArtifactType(typeName)?.DriverClass ??
+        ResolveArtifactWorkspaceDefaultDriverClass(typeName) ??
+        undefined
+    );
 }
 
 /**

@@ -1,5 +1,6 @@
 import { UserInfo } from '@memberjunction/core';
 import type { MJCommunicationSenderEntity } from '@memberjunction/core-entities';
+import { RequiresSubclass } from '@memberjunction/global';
 import type {
   ComplianceEvalContext,
   ComplianceRuleOutcome,
@@ -50,7 +51,12 @@ export interface PrincipalMessageContext {
 /**
  * Base class for principal entity adapters registered via @RegisterClass(BaseCommunicationPrincipal, driverClass).
  * All resolution and hook methods are batch-shaped (arrays in, Maps out) to avoid per-message DB round trips.
+ *
+ * `@RequiresSubclass()` because a principal whose driver this process does not have must fail by name.
+ * Without it the ClassFactory returns an instance of this class, whose resolution methods do not exist
+ * at runtime and whose hooks silently do nothing.
  */
+@RequiresSubclass()
 export abstract class BaseCommunicationPrincipal {
   /**
    * Returns the endpoints each record can be reached at on the given channel, keyed by `<EntityID

@@ -1301,3 +1301,4 @@ Erasing visitor data does not touch communication records. Pair it with
 - [Workflows and Task Graphs](WORKFLOW_AND_TASK_GRAPH_GUIDE.md) — enrollment and goal exits
 - [Field-Level Security Guide](FIELD_LEVEL_SECURITY_GUIDE.md) — before exposing visitor or event data onward
 - [UUID Comparison Guide](UUID_COMPARISON_GUIDE.md) — why principal IDs are compared with `UUIDsEqual`
+- [`packages/MJAPI/CLAUDE.md`](../packages/MJAPI/CLAUDE.md) — `ApiRoute()` rules for public beacon and `/forget` endpoints

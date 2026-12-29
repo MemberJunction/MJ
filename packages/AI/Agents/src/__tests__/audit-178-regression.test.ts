@@ -439,18 +439,20 @@ describe('Audit 178 & Live Voice Bug Regressions', () => {
                         { Name: 'ArtifactID', Type: 'Input', ValueType: 'Scalar', IsArray: false, IsRequired: true, Description: 'Artifact UUID' },
                         { Name: 'Operations', Type: 'Input', ValueType: 'Simple Object', IsArray: true, IsRequired: false, Description: 'Operations list' },
                         { Name: 'Tags', Type: 'Input', ValueType: 'Scalar', IsArray: true, IsRequired: false, Description: 'String tags' },
+                        { Name: 'Note', Type: 'Input', ValueType: 'Scalar', IsArray: false, IsRequired: false, Description: '   ' },
                     ],
                 },
             } as never;
 
             const def = svc.ExposeMapActionToToolDefinition(fakeAction);
-            const props = def.ParametersSchema.properties as Record<string, { type?: string; items?: Record<string, object | string | string[]> }>;
+            const props = def.ParametersSchema.properties as Record<string, { type?: string; description?: string; items?: Record<string, object | string | string[]> }>;
             expect(props['Operations'].type).toBe('array');
             expect(props['Operations'].items).toBeDefined();
             expect(props['Operations'].items?.type).toBe('object');
             expect(props['Operations'].items?.required).toEqual(['tool']);
             expect(props['Tags'].type).toBe('array');
             expect(props['Tags'].items).toEqual({ type: 'string' });
+            expect(props['Note'].description).toBeUndefined();
 
             // Version monotonicity guard in RecordSessionArtifacts
             svc.RecordSessionArtifacts('session-voice-1', [

@@ -98,9 +98,7 @@ export interface PrepareClarifiedTermsPlanInput {
 }
 
 /** Input to {@link ResolveSemanticTermsWithClarifications}. */
-export interface ResolveSemanticTermsWithClarificationsInput extends PrepareClarifiedTermsPlanInput {
-    readonly UsableGraphNames: readonly string[];
-}
+export type ResolveSemanticTermsWithClarificationsInput = PrepareClarifiedTermsPlanInput;
 
 /** Combined output of Phase A exact clarifications, semantic lookup, and Phase B clause/sticky clarifications. */
 export interface SemanticClarifiedResolutionResult {
@@ -203,7 +201,10 @@ export async function PrepareClarifiedTermsPlan(input: PrepareClarifiedTermsPlan
 
     const principals = [input.ContextUser, ...(input.AudienceReaders ?? [])];
     const canReadName = IsFieldReadableByAll(conceptEntity, 'Name', principals);
-    const conceptById = GraphEngine.Instance.ConceptsByID;
+    const conceptById =
+        typeof GraphEngine.Instance.GetConceptsByIDForProvider === 'function'
+            ? GraphEngine.Instance.GetConceptsByIDForProvider(input.Provider)
+            : GraphEngine.Instance.ConceptsByID;
 
     const filterRefs: GraphNodeRef[] = [];
     const seenFilterIds = new UUIDSet();
@@ -403,11 +404,16 @@ function isCompetingMeaningForClarified(
     match: ConceptMatch,
     clarifiedList: readonly VerifiedClarifiedConcept[],
     clarifiedIds: UUIDSet,
+    provider?: IMetadataProvider,
 ): boolean {
     if (clarifiedIds.Has(match.Node.RecordID)) {
         return false;
     }
-    const cached = GraphEngine.Instance.ConceptsByID.Get(match.Node.RecordID);
+    const conceptsById =
+        typeof GraphEngine.Instance.GetConceptsByIDForProvider === 'function'
+            ? GraphEngine.Instance.GetConceptsByIDForProvider(provider)
+            : GraphEngine.Instance.ConceptsByID;
+    const cached = conceptsById.Get(match.Node.RecordID);
     const labelNorm = NormalizeClarifiedTermKey(match.Node.Label);
     const nameNorm = cached ? NormalizeClarifiedTermKey(cached.Name) : '';
     const synonymList = parseConceptSynonyms(cached?.Synonyms);
@@ -461,8 +467,13 @@ function toResolvedTermFromMatch(
     term: string,
     match: ConceptMatch,
     usableGraphsById: UUIDMap<MJGraphEntity>,
+    provider?: IMetadataProvider,
 ): CanonResolvedTerm {
-    const topConcept = GraphEngine.Instance.ConceptsByID.Get(match.Node.RecordID);
+    const conceptsById =
+        typeof GraphEngine.Instance.GetConceptsByIDForProvider === 'function'
+            ? GraphEngine.Instance.GetConceptsByIDForProvider(provider)
+            : GraphEngine.Instance.ConceptsByID;
+    const topConcept = conceptsById.Get(match.Node.RecordID);
     const owningGraph = match.GraphID
         ? usableGraphsById.Get(match.GraphID)
         : topConcept
@@ -511,12 +522,13 @@ export async function ResolveSemanticTermsWithClarifications(
     for (let i = 0; i < input.Terms.length; i++) {
         if (!plan.ExactByTermIndex.has(i)) semanticTermIndices.push(i);
     }
+    const usableGraphIdList = Array.from(input.UsableGraphsById.Values(), (g) => g.ID);
     const semanticResultsList = await Promise.all(
         semanticTermIndices.map((idx) => {
             const term = input.Terms[idx];
             const termKey = term.trim().toLowerCase();
             return CanonGraphEngine.Instance.ResolveConceptsSemantic(term, input.ContextUser, input.Provider, {
-                GraphNames: [...input.UsableGraphNames],
+                GraphNames: usableGraphIdList,
                 AudienceReaders: input.AudienceReaders ? [...input.AudienceReaders] : undefined,
                 IncludeProposed: input.IncludeProposed,
                 AsOfDate: input.EffectiveAsOf,
@@ -559,10 +571,10 @@ export async function ResolveSemanticTermsWithClarifications(
         if (res.Status === 'Matched' && res.Matches.length > 0) {
             const filteredMatches =
                 clauseClarified.length > 0
-                    ? res.Matches.filter((m) => !isCompetingMeaningForClarified(m, clauseClarified, clauseClarifiedIds))
+                    ? res.Matches.filter((m) => !isCompetingMeaningForClarified(m, clauseClarified, clauseClarifiedIds, input.Provider))
                     : res.Matches;
             const topWasCompeting =
-                clauseClarified.length > 0 && isCompetingMeaningForClarified(res.Matches[0], clauseClarified, clauseClarifiedIds);
+                clauseClarified.length > 0 && isCompetingMeaningForClarified(res.Matches[0], clauseClarified, clauseClarifiedIds, input.Provider);
 
             if (filteredMatches.length === 0 && clauseClarified.length > 0) {
                 for (let cIdx = 0; cIdx < clauseClarified.length; cIdx++) {
@@ -581,7 +593,7 @@ export async function ResolveSemanticTermsWithClarifications(
                     resolvedTerms.push(built.ResolvedTerm);
                 } else {
                     termResolutions.push(res);
-                    resolvedTerms.push(toResolvedTermFromMatch(term, top, input.UsableGraphsById));
+                    resolvedTerms.push(toResolvedTermFromMatch(term, top, input.UsableGraphsById, input.Provider));
                     if (topWasCompeting && clauseClarified.length > 0) {
                         for (const verified of clauseClarified) {
                             const resolvedLabel = SanitizeClarifiedTerm(verified.Entry.Term) ?? verified.View.Label;
@@ -605,7 +617,7 @@ export async function ResolveSemanticTermsWithClarifications(
             } else {
                 const remainingCandidates =
                     clauseClarified.length > 0
-                        ? res.Candidates.filter((c) => !isCompetingMeaningForClarified(c, clauseClarified, clauseClarifiedIds))
+                        ? res.Candidates.filter((c) => !isCompetingMeaningForClarified(c, clauseClarified, clauseClarifiedIds, input.Provider))
                         : res.Candidates;
                 const competingDropped = remainingCandidates.length < res.Candidates.length;
 

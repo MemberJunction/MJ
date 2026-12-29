@@ -166,4 +166,77 @@ describe('CreateServiceBusFunctionHandler', () => {
         });
         await expect(missing([], { getRemainingTimeInMillis: () => 60_000 })).rejects.toThrow('MJ_WQ_SUBSCRIPTION');
     });
+
+    it('does not report batch failures or throw in single-message mode when delayed retry schedules a copy', async () => {
+        setup(false);
+        const r = TestAzureResources(false);
+
+        // Single-message mode with delayed retry (delaySeconds > 0)
+        const [singleMsg] = await batchEvent(false, [{ index: 20 }]);
+        script.set(TestMessage(20).MessageID, Outcome.Retry('downstream busy', 30));
+        const singleRes = await createHandler(true)(singleMsg, { getRemainingTimeInMillis: () => 60_000 });
+        expect(singleRes).toEqual({ batchItemFailures: [] });
+
+        // Original is completed; only the scheduled delayed copy remains pending for t + 30s
+        expect(await fake.Receive({
+            TopicName: r.ServiceBusTopicName,
+            SubscriptionName: r.SubscriptionName,
+            RequiresSession: false,
+            MaxMessages: 10,
+            MaxWaitTimeMs: 0,
+        })).toEqual([]);
+        fake.Advance(31);
+        const redelivered = await fake.Receive({
+            TopicName: r.ServiceBusTopicName,
+            SubscriptionName: r.SubscriptionName,
+            RequiresSession: false,
+            MaxMessages: 10,
+            MaxWaitTimeMs: 0,
+        });
+        expect(redelivered).toHaveLength(1);
+        expect(redelivered[0].MessageId).toBe(TestMessage(20).MessageID);
+        await fake.Complete({
+            TopicName: r.ServiceBusTopicName,
+            SubscriptionName: r.SubscriptionName,
+            RequiresSession: false,
+            LockToken: redelivered[0].LockToken,
+            SessionId: null,
+        });
+
+        // Batch mode with delayed retry
+        const batch = await batchEvent(false, [{ index: 21 }]);
+        script.set(TestMessage(21).MessageID, Outcome.Retry('downstream busy', 15));
+        const batchRes = await createHandler(true)(batch, { getRemainingTimeInMillis: () => 60_000 });
+        expect(batchRes).toEqual({ batchItemFailures: [] });
+    });
+
+    it('fails loudly instead of silently completing dead-lettered messages when TriggerContextGateway lacks deadLetterMessage action', async () => {
+        setup(false);
+        const payload = TestMessage(30);
+        script.set(payload.MessageID, Outcome.DeadLetter('poison payload'));
+
+        const standalone = CreateServiceBusFunctionHandler(() => new ScriptedHandler(), {
+            Binding: binding,
+            Env: {},
+            EmitMetrics: (line) => metrics.push(line),
+            ThrowOnSingleMessageFailure: true,
+        });
+
+        // Single-message mode without context.actions.deadLetterMessage must throw instead of silently completing
+        await expect(standalone(payload, {
+            invocationId: 'inv-dlq-1',
+            triggerMetadata: { messageId: payload.MessageID, lockToken: 'lt-dlq-1', deliveryCount: 1 },
+            getRemainingTimeInMillis: () => 60_000,
+        })).rejects.toThrow(/deadLetterMessage|Dead-letter/i);
+
+        // Batch mode with explicit DeadLetter and poison envelope must report both in batchItemFailures
+        const batchRes = await standalone(
+            [
+                { messageId: payload.MessageID, lockToken: 'lt-dlq-2', deliveryCount: 1, body: JSON.stringify(payload) },
+                { messageId: 'poison-raw-1', lockToken: 'lt-dlq-3', deliveryCount: 1, body: 'not-valid-json' },
+            ],
+            { getRemainingTimeInMillis: () => 60_000 },
+        );
+        expect(batchRes.batchItemFailures.map((f) => f.itemIdentifier)).toEqual([payload.MessageID, 'poison-raw-1']);
+    });
 });

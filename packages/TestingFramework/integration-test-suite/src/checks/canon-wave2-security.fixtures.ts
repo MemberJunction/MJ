@@ -26,7 +26,12 @@ export type SecurityCleanupFn = () => Promise<void>;
 
 interface SqlExecProvider {
     PlatformKey?: string;
-    ExecuteSQL?<T>(query: string): Promise<T[]>;
+    ExecuteSQL?<T>(
+        query: string,
+        parameters?: unknown,
+        options?: { description?: string; ignoreLogging?: boolean; isMutation?: boolean },
+        contextUser?: UserInfo,
+    ): Promise<T[]>;
 }
 
 function getSqlProvider(ctx: IntegrationCheckContext): IntegrationCheckContext['Provider'] & SqlExecProvider {
@@ -52,7 +57,7 @@ export async function ExecDialectSQL<T = Record<string, unknown>>(
 ): Promise<T[]> {
     const p = getSqlProvider(ctx);
     Assert(typeof p.ExecuteSQL === 'function', 'Integration provider must support ExecuteSQL');
-    return p.ExecuteSQL!<T>(sql);
+    return p.ExecuteSQL!<T>(sql, undefined, { description: 'integration-test:ExecDialectSQL' }, ctx.User);
 }
 
 interface DeletableEntity {

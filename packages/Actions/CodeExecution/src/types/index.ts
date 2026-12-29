@@ -36,9 +36,25 @@ export interface CodeExecutionParams {
     code: string;
 
     /**
-     * Programming language (currently only 'javascript' supported)
+     * Programming language (`'javascript'` runs on isolated-vm by default; `'python'` or
+     * stateful sessions route through `SubstrateCodeExecutionBackend`).
      */
-    language: 'javascript';
+    language: 'javascript' | 'python';
+
+    /**
+     * Optional durable session identifier. When provided, routes execution to a stateful
+     * Agent Substrate Actor.
+     *
+     * Persistence guarantee by effective snapshot fidelity:
+     * - Day-1 `DISK`/`ROOTFS` baseline: `/workspace` files persist across suspend/resume, while
+     *   in-memory kernel variables persist across turns while the actor remains warm and reset on
+     *   cold restart after disk-only suspend.
+     * - `MEMORY` fidelity is a best-effort preference: per upstream Agent Substrate snapshot
+     *   semantics (`ateapi.proto`), the cluster may downgrade a `MEMORY` request to disk-only
+     *   fidelity when live RAM snapshots are unavailable, so in-memory kernel state is only
+     *   guaranteed across suspend/resume when the cluster actually achieves `MEMORY` fidelity.
+     */
+    statefulSessionId?: string;
 
     /**
      * Input data available to the code via 'input' variable
@@ -130,6 +146,13 @@ export interface CodeExecutionResult {
      * Execution time in milliseconds
      */
     executionTimeMs?: number;
+
+    /**
+     * True when a remote stateful kernel had to be terminated and restarted
+     * (for example after a server-side timeout, cancellation, or OOM) and prior
+     * in-memory variables were cleared.
+     */
+    kernelReset?: boolean;
 }
 
 /**

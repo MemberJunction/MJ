@@ -572,6 +572,7 @@ cd packages/TestingFramework/integration-test-suite && npm run test
 | `DB_HOST` / `DB_PORT` / `DB_USERNAME` / `DB_PASSWORD` / `DB_DATABASE` | server bootstrap | SQL connection (`mj.config.cjs` `databaseSettings` takes precedence) |
 | `DB_PLATFORM` | server bootstrap | `sqlserver` (default) or `postgresql` |
 | `MJ_TEST_USER_EMAIL` | server bootstrap | Context-user override (default: Owner-type user, else first user) |
+| `MJ_TEST_REQUEST_TIMEOUT` | testing CLI, server bootstrap | How long one SQL Server statement may run, in milliseconds (default `120000`, `0` = no limit). A pool that a check opens itself does not use it |
 | `RUN_MUTATION_TESTS=1` | tier gate | Enables the mutation tier / `RequiresMutation` checks |
 | `RUN_AGENT_TESTS` | tier gate | Live-model tier / `RequiresLiveModel` checks. **Default-ON** — `IsTierEnabled` returns `RUN_AGENT_TESTS !== '0'`, so `=1` is a no-op kept for back-compat and only `=0` disables. Note `RUN_MUTATION_TESTS` is the opposite: strictly `=== '1'` |
 | `PS_INTEGRATION=1` | `ps-*` rigs | Enables the Predictive Studio flow rigs |
@@ -964,3 +965,12 @@ sidecar-dependent scripts (`cross-server-invalidation-tests.ts`, `agent-memory-t
   [`packages/TestingFramework/README.md`](../packages/TestingFramework/README.md) — the
   `TestType` / `Test` / `TestSuite` / `TestRun` model shared by every test type (agent evals,
   computer use, integration).
+- **Related CI, Release & Operations Guides:**
+  [Release Engineering Runbook](RELEASE_ENGINEERING_RUNBOOK.md) ·
+  [Open App CI/CD & GitHub Rulesets Guide](OPEN_APP_CI_CD_AND_RULESETS_GUIDE.md) ·
+  [Turbo Remote Cache Guide](TURBO_REMOTE_CACHE_GUIDE.md) ·
+  [Dependency Security Guide](DEPENDENCY_SECURITY_GUIDE.md).
+- **Related AI & Agent Guides:**
+  [Building AI Agents Guide](BUILDING_AI_AGENTS_GUIDE.md) ·
+  [Agent Authoring via MCP Guide](AGENT_AUTHORING_VIA_MCP_GUIDE.md) ·
+  [Predictive Studio Guide](PREDICTIVE_STUDIO_GUIDE.md).

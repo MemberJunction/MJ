@@ -20,6 +20,7 @@ import {
 } from '../resolver/form-resolver.service';
 import { FormVariantChoices } from '../resolver/form-variants';
 import { EntityFormConfig } from '../types/entity-form-config';
+import type { RecordCommentDeepLink } from '../comments/form-record-comments-coordinator.service';
 import { FormNavigationEvent } from '../types/navigation-events';
 import {
   FormNotificationEvent, RecordSavedEvent, RecordDeletedEvent,
@@ -164,6 +165,17 @@ export class MjEntityFormHostComponent extends BaseAngularComponent implements A
 
   /** Offer the standard-form strip when a custom form hides the generated one. Set false to suppress it. */
   @Input() ShowFormModeSwitch = true;
+
+  private _commentDeepLink: RecordCommentDeepLink | null = null;
+  /** Optional deep-link forwarded to the mounted form's `<mj-record-form-container>` to open and focus a comment thread. */
+  @Input()
+  set CommentDeepLink(value: RecordCommentDeepLink | null) {
+    this._commentDeepLink = value ?? null;
+    this.forwardCommentDeepLinkToForm();
+  }
+  get CommentDeepLink(): RecordCommentDeepLink | null {
+    return this._commentDeepLink;
+  }
 
   // ── Outputs ─────────────────────────────────────────────────────────────
 
@@ -509,13 +521,17 @@ export class MjEntityFormHostComponent extends BaseAngularComponent implements A
       this._formComponentRef = componentRef;
       this._currentRecord = record;
 
-      const instance = componentRef.instance as BaseFormComponent & { userPermissions?: unknown };
+      const instance = componentRef.instance as BaseFormComponent & {
+        userPermissions?: unknown;
+        CommentDeepLink?: RecordCommentDeepLink | null;
+      };
       // Forward the host's bound provider so the form's ProviderToUse (and every child it threads
       // `[Provider]` to) talks to the same server as the host, not the global Metadata.Provider.
       instance.Provider = this.Provider;
       instance.record = record;
       instance.userPermissions = permissions;
       instance.Config = this.effectiveConfigFor(record);
+      instance.CommentDeepLink = this._commentDeepLink;
       instance.EditMode = this._editMode ?? this.Config?.StartInEditMode ?? !record.IsSaved;
 
       this.applyVariants(instance, resolution, entityName);
@@ -551,6 +567,24 @@ export class MjEntityFormHostComponent extends BaseAngularComponent implements A
     this.Loading = false;
     this.cdr.detectChanges();
     this.restoreModeSwitchFocus();
+    this.forwardCommentDeepLinkToForm();
+  }
+
+  private forwardCommentDeepLinkToForm(): void {
+    const ref = this._formComponentRef;
+    if (!ref) {
+      return;
+    }
+    const instance = ref.instance as BaseFormComponent & { CommentDeepLink?: RecordCommentDeepLink | null };
+    instance.CommentDeepLink = this._commentDeepLink;
+    if (!this._commentDeepLink) {
+      return;
+    }
+    const hostEl = ref.location?.nativeElement as HTMLElement | null;
+    const containerEl = hostEl?.querySelector('mj-record-form-container') as HTMLElement | null;
+    if (containerEl && typeof CustomEvent === 'function') {
+      containerEl.dispatchEvent(new CustomEvent<RecordCommentDeepLink>('mj-comment-deep-link', { detail: this._commentDeepLink }));
+    }
   }
 
   /** After a strip-initiated switch, hand focus to the re-rendered switch button (if the strip is back). */

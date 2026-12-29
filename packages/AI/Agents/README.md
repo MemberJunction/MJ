@@ -158,7 +158,7 @@ An agent can ask a fast decision model typed questions in seven places on its ow
 | Memory Manager note gate | on by default; a run turns it off with `data.enableDecisionGate: false` |
 | Memory Manager dedupe and contradiction decisions | run `data.memoryDecisionMode`: `'Shadow'` by default, `'Prompt'` or `'Decision'` |
 
-The Memory Manager ships with `decisionsEnabled: true`, and Sage with `decisionsEnabled: true` and `decisionDiscovery: true` (`metadata/agents`). The Memory Manager's decisions ask its `decisionPromptName` on the run's execution scope.
+The Memory Manager ships with `decisionsEnabled: true`, and Sage with `decisionsEnabled: true` and `decisionDiscovery: true` (`metadata/agents`). Decision discovery and the note gate act on a fitted calibration, so they ask the prompt named by `calibratedDecisionPromptName` (default `Calibrated Decision`: Jev, then LLM Decision). The other uses, the Memory Manager's dedupe and contradiction decisions included, ask `decisionPromptName` (default `Default Decision`: Gemini Decision 2, then Jev, then LLM Decision). All run on the run's execution scope.
 
 Set it in an agent's `AgentTypePromptParams` (`{"decisionsEnabled": true, "finishIfMode": "shadow"}`) or for one run in `data.__agentTypePromptParams`. Uses someone placed explicitly do not read it: a Flow or task-graph Decision step, the Run Decision action, and other direct callers of `AgentDecisionService`. See the [Decision Models guide](./docs/loop-agent-decisions.md).
 
@@ -691,6 +691,16 @@ A success clears both counters. A blocked call returns a `CircuitBreakerActionRe
 
 ## Root-Tree Cumulative Budget Guards (`AgentTreeBudget`)
 
+### Long-running work with verified progress
+
+`MaxTimePerRun` on an agent is an explicit duration in **seconds**. A value of 32,400 sets a nine-hour budget even though the default per-run budget is two hours. The limits resolver treats an agent setting as metadata. A caller requesting nine hours via a run override can still be clamped to the two-hour fallback. The separate default liveness watchdog monitors 15 minutes of inactivity and has a 72-hour outer ceiling.
+
+Trusted hosts can register specific agents and Custom actions for work whose duration depends on the approved scope. In the API and every dispatcher worker, call `RegisterObjectiveProgressAgent(agentId, policy)` from `@memberjunction/ai-agents` and `RegisterObjectiveProgressAction(actionId, policy)` from `@memberjunction/actions`. Supply `{ InactivityTimeoutMs }` from trusted server policy. A registered agent replaces only fallback wall limits with an inactivity window that stays active while waiting for an action. Explicit action and agent durations, caller and workflow deadlines, policy ceilings, spending limits and cancellation remain binding.
+
+In the registered class action, call `this.ReportObjectiveProgress(params, stableReceiptKey)` **after** confirming a durable change, such as integration of an approved slice. Repeat reports, retries, streaming output, log messages and heartbeats must not advance that clock. The engine deduplicates receipt keys within the active invocation and its enclosing agent guard. On resume, the application must verify the transition against its durable journal before reporting a new receipt. A replay of stored results is not a new transition.
+
+For a per-run policy use `RunWithObjectiveProgressPolicy(policy, work)` from `@memberjunction/actions`. Async scopes do not cross processes. A worker can enter this scope once after verifying a pinned launch policy during action initialization, before reporting progress. Elapsed startup time still counts. The graph dispatcher matches the hydrated agent to the parent task's agent ID on each worker. Parked graphs use durable checkpoints and existing wait/approval rules, with active work timed by its executing action or agent. Hosts without registration retain standard limits.
+
 Per-agent entity guardrails (`MaxIterationsPerRun`, `MaxTokensPerRun`, `MaxCostPerRun`, `MaxTimePerRun`) bound each `AIAgentRun` in isolation, which cannot stop multiplicative fan-out when a parent agent delegates to sequential or parallel sub-agents (for example, a depth-3 tree where each agent stays under a 10-step limit can still execute hundreds of steps across the tree).
 
 `BaseAgent` enforces **root-tree cumulative budget guards** via a single shared `AgentTreeBudget` instance initialized at the root run and passed by object reference (`params.treeBudget`) to every child, related, parallel, and realtime-delegated sub-agent run:
@@ -874,3 +884,34 @@ Full architecture & diagrams: [Agent Permissions & Inheritance Guide](../../../g
 - **Strict `(UserID, CompanyID)` Boundaries**: Consolidation clusters and contradiction pairs group notes within strict nullable `UserID` and `CompanyID` equality buckets and short-circuit singleton buckets prior to vector similarity calls.
 - **Pending Note Routing & Expiration**: Tainted `Pending` notes (excluded from `AIEngine.AgentNotes`) are queried from storage directly to archive expired entries and idempotently route unreviewed entries to `MJ: AI Agent Requests` without auto-promoting them.
 - **Concurrent Extraction Guard & Rating Reconciliation**: `createNoteRecords` serializes writes under an in-process async lock with intra-batch/cache dedupe, and `loadConversationsWithNewActivity` reconciles direct `ConversationDetail.UserRating` / `UserFeedback` values alongside `ConversationDetailRating`.
+- **Canon & Agent Learning Cycle Coordination**: `MemoryManagerAgent` preserves Canon-approved notes (`IsCanonicalApprovedNote`, `ExcludeCanonicalApprovedNotes`, `RetireAgentNoteAsync`), shares `IsAgentMemoryEligible` (`SafeResolveEffectiveAgentProperties`) with C2, and coordinates with Step 0 (`Agent Learning: Sync Agent Memory`) of `Agent Learning: Canon Cycle Workflow` (scheduled at `04:07` UTC, `MaxRuntimeMinutes: 60`) via Owner/System-User execution, in-process single-flight coalescing, bounded wait on fresh external `'Running'` runs, and a 10-minute cooldown window.
+
+## Org-Pluggable Core Flow Workflows (`ResolveConfiguredWorkflow`)
+
+[`ConfiguredWorkflowResolver.ts`](./src/ConfiguredWorkflowResolver.ts) provides a uniform org-pluggable workflow resolution pattern across MJ Core subsystems (`ApplicationSettingEngine` app-scoped → global `MJ: Application Settings` by Agent UUID or Name → canonical Flow agent name fallback, with explicit `'disabled'`/`'none'`/`'off'` opt-out, optional `RequiredAgentTypeName: 'Flow'` enforcement, and fail-closed reporting on misconfigured settings or read failures):
+
+- **Pilot 1 (`Inbox.TriageWorkflow` → `'Inbox: Message Triage Workflow'`)**: 6-step Flow workflow orchestrated by `@memberjunction/inbox-server` implementing MJ's Smart 3-Tier Intelligence Stack (`Load Context → Tier 1 Hard Policies (MJ: Inbox Rules) → Tier 2 Fast Smart Decision Model (AIDecisionRunner / Default Decision, governed by FastDecisionMode) ⇄ Tier 3 Smart General LLM Escalation → Apply Outcomes → Conditional Urgent/VIP Escalation`), with deterministic `$0` Flow convergence judge, server-only `ScopeState` keeping raw email text out of `MJ: AI Agent Runs`, `Run Steps`, and `Action Execution Logs` (`MJ: AI Prompt Runs.Messages` retains sanitized model inputs under standard prompt auditing), `inbox.%` RLS write protection, overrideable `@RegisterClass(BaseAction, ..., 2)` steps, and `#8324` Entity-Layer Agent Inbox Binding Guard enforcement.
+- **Catalog Item 2 (`AgentLearning.CycleWorkflow` → `'Agent Learning: Canon Cycle Workflow'`)**: 6-step Flow workflow orchestrated by `DefaultCanonLearningCycleWorkflowRunner` ([`CanonLearningCycleWorkflowRunner.ts`](./src/learning/CanonLearningCycleWorkflowRunner.ts)) and `'Run Agent Learning Cycle'` (`@memberjunction/core-actions`): `Sync Agent Memory (with durable SQL cross-worker locking) → Smart-ON Dreaming (SHA-256 content-fingerprint & per-note semantic content-hash `$0` guard + fair least-recently-dreamed rotation + V4 durable creation/mutation watermarks with sub-ms keyset safety & chunked batched D61 pre-screening) → Verify & Review Proposals (Canon-graph only, credentialed reviewer selection, fenced claim leases, keyset pagination, shared host USD budget cap with 75%/25% soft pre-call target allowing an already-started Dreaming call to consume remaining reserve, plus replay budget enforcement) → Process Provisional Expiry ($0 deterministic) → Finalize Cycle ($0 deterministic) → Conditional Steward Notification Hook (allowlisted channel slugs & sanitized outputs)`. All compiled safety boundaries (`CanonGovernanceError`, immutable caller `DryRun` & Decision A64 scope bounds, D33/D34 model separation, D41/A50 blind-sample zero-leakage, D61 note-source pre-check, scope-aware non-graph `ClaimHash` with atomic DB serialization, two-step in-tx falsifier verification, `Pending` `'Create Note'`/`'Supersede Notes'` settlement & withdrawal archival, `canon.%`/`agentlearning.%`/`inbox.%` RLS, correlation-ID error sanitization, deterministic `$0` convergence judge, and cooperative `AbortSignal` propagation into prompts and pre-save checks) remain enforced in TypeScript even inside custom org Flows. See [Canon & Semantic Graphs Guide](../../../guides/CANON_AND_SEMANTIC_GRAPHS_GUIDE.md) and [Agent Memory Guide](../../../guides/AGENT_MEMORY_GUIDE.md).
+
+## Artifact Comment Threads, Server-Authored AI Replies & Progress Persistence
+
+- **`SaveCommentReplyDetail` (`src/artifact-tools/artifact-comment-reply-writer.ts`)**: Persists human or AI replies onto `MJ: Conversation Details` for anchored artifact threads, calling `MarkServerAuthoredReply()` (A19) before `Save()` whenever `IsAgentReply` is `true`.
+- **Anchored Suggestion Helpers (`src/artifact-tools/artifact-comment-suggestion-helper.ts`)**: Shared helpers for `DocumentToolLibrary`, `SpreadsheetToolLibrary`, and `SlideDeckToolLibrary` covering `ArtifactSuggestionAnchor`, `ArtifactSuggestionRecord` (`Pending` | `Accepted` | `Rejected`), and embedded-artifact access validation.
+- **Progress Persistence (`AgentRunner.ts`)**: Supports `persistProgressToDetail` so long-running agent invocations (such as fire-and-forget `InvokeAgentInCommentThread` runs from `MJServer`) can stream live status updates into the thread's conversation detail record.
+
+## Related Guides
+
+- [Building AI Agents Guide](../../../guides/BUILDING_AI_AGENTS_GUIDE.md)
+- [Agent Harness Guide](../../../guides/AGENT_HARNESS_GUIDE.md)
+- [Agent Builder & Extension Guide](../../../guides/AGENT_BUILDER_EXTENSION_GUIDE.md)
+- [Anchored Conversations & Record Comments Guide](../../../guides/ANCHORED_CONVERSATIONS_AND_RECORD_COMMENTS_GUIDE.md)
+- [MJ Docs, Comments & Notes Guide](../../../guides/MJ_DOCS_COMMENTS_AND_NOTES_GUIDE.md)
+- [Docs, Slides & Sheets Architecture](../../../guides/DOCS_SLIDES_SHEETS_ARCHITECTURE.md)
+
+## Pluggable Actionable Commands & `request:binding` Protocol
+
+Agents opt into `request:binding` via `LoopAgentTypePromptParams.enableBindingRequests` (default `false`; enabled on Chief of Staff — inherited by derived personal agents such as Pepper — and Sage).
+
+Server-side command plugins extend `BaseServerActionableCommandHandler` and register via `@RegisterClass(BaseServerActionableCommandHandler, '<commandType>')` to provide `Sanitize()`, `GetPromptInstructions()`, and `HandleHeadless()`. The built-in `RequestBindingCommandHandler` enforces anti-spoofing principal verification, cross-principal warning stamping, fail-closed scope filtering, and deduplication, while `RecordDeterministicBindingRequestFromAction()` automatically upgrades remediable connected-account action errors into `request:binding` cards.
+
+See [`guides/ACTIONABLE_COMMANDS_PLUGIN_GUIDE.md`](../../../guides/ACTIONABLE_COMMANDS_PLUGIN_GUIDE.md) for details.

@@ -1,4 +1,5 @@
-import { RegisterClass } from '@memberjunction/global';
+import { IsValidUUID, RegisterClass, UUIDMap, UUIDSet } from '@memberjunction/global';
+import { LogError, UserInfo } from '@memberjunction/core';
 import { BusinessCentralBaseAction } from '../business-central-base.action';
 import { ActionParam, ActionResultSimple, RunActionParams } from '@memberjunction/actions-base';
 import { BaseAction } from '@memberjunction/actions';
@@ -34,13 +35,72 @@ export interface BCDimensionSetLine {
     valueDisplayName: string;
 }
 
+interface BCRawDimensionSetLine {
+    id: string;
+    code: string;
+    displayName?: string;
+    valueId: string;
+    valueCode: string;
+    valueDisplayName?: string;
+}
+
+interface BCRawGeneralLedgerEntry {
+    id: string;
+    entryNumber: number;
+    postingDate: string;
+    documentNumber?: string;
+    documentType?: string;
+    accountId?: string;
+    accountNumber: string;
+    accountName?: string;
+    description?: string;
+    debitAmount?: number;
+    creditAmount?: number;
+    lastModifiedDateTime: string;
+    dimensionSetLines?: BCRawDimensionSetLine[];
+}
+
+interface BCAccountNameRecord {
+    id?: string;
+    displayName?: string;
+}
+
+interface BCGeneralLedgerEntrySummary {
+    totalEntries: number;
+    totalDebits: number;
+    totalCredits: number;
+    netAmount: number;
+    earliestDate: Date | null;
+    latestDate: Date | null;
+    entriesByType: Record<string, number>;
+    entriesByAccount: Record<string, { count: number; debit: number; credit: number }>;
+    isBalanced: boolean;
+}
+
 /**
  * Action to retrieve General Ledger Entries from Microsoft Dynamics 365 Business Central
  */
 @RegisterClass(BaseAction, ErpPluginKey(ACCOUNTING_VERBS.GetGLEntries, ERP_INTEGRATION.BusinessCentral))
 @RegisterClass(BaseAction, 'GetBusinessCentralGeneralLedgerEntriesAction')
 export class GetBusinessCentralGeneralLedgerEntriesAction extends BusinessCentralBaseAction {
-    
+    // ProtocolLimit: Business Central OData v4 filter AST limit is 100 nodes (4n - 1 for n clauses) and URLs cap around 2 KB; 20 keeps each batch at 79 nodes
+    private static readonly ACCOUNT_LOOKUP_BATCH_SIZE = 20;
+    // Default Business Central generalLedgerEntries page size when caller omits MaxResults
+    private static readonly DEFAULT_MAX_RESULTS = 500;
+    private static readonly GL_ENTRY_SELECT_FIELDS: string[] = [
+        'id',
+        'entryNumber',
+        'postingDate',
+        'documentNumber',
+        'documentType',
+        'accountId',
+        'accountNumber',
+        'description',
+        'debitAmount',
+        'creditAmount',
+        'lastModifiedDateTime'
+    ];
+
     /**
      * Description of the action
      */
@@ -65,127 +125,28 @@ export class GetBusinessCentralGeneralLedgerEntriesAction extends BusinessCentra
             // Store params for base class methods
             this.params = params.Params;
 
-            // Build filters based on parameters
-            const filters: string[] = [];
-            
-            // Date range filters
-            const startDate = this.getParamValue(params.Params, 'StartDate');
-            if (startDate) {
-                filters.push(`postingDate ge ${this.formatBCDate(new Date(startDate))}`);
-            }
-
-            const endDate = this.getParamValue(params.Params, 'EndDate');
-            if (endDate) {
-                filters.push(`postingDate le ${this.formatBCDate(new Date(endDate))}`);
-            }
-
-            // Account filter
-            const accountNumber = this.getParamValue(params.Params, 'AccountNumber');
-            if (accountNumber) {
-                filters.push(`accountNumber eq '${EscapeODataString(String(accountNumber))}'`);
-            }
-
-            // Document number filter
-            const documentNumber = this.getParamValue(params.Params, 'DocumentNumber');
-            if (documentNumber) {
-                filters.push(`documentNumber eq '${EscapeODataString(String(documentNumber))}'`);
-            }
-
-            // Document type filter
-            const documentType = this.getParamValue(params.Params, 'DocumentType');
-            if (documentType) {
-                filters.push(`documentType eq '${EscapeODataString(String(documentType))}'`);
-            }
-
             // Business Central's generalLedgerEntry has no `amount` property, so MinAmount / MaxAmount
             // are applied after the read to the computed amount (debitAmount - creditAmount).
-            const minAmount = this.getOptionalNumberParam(params.Params, 'MinAmount');
-            const maxAmount = this.getOptionalNumberParam(params.Params, 'MaxAmount');
+            const minAmount = this.GetOptionalNumberParam(params.Params, 'MinAmount');
+            const maxAmount = this.GetOptionalNumberParam(params.Params, 'MaxAmount');
+            // Code-only opt-out for programmatic callers (forwarded unchanged by GetGLEntriesAction);
+            // declaring ResolveAccountNames in metadata/actions/.bizapps-actions.json is tracked as a follow-up.
+            const resolveAccountNames = this.getOptionalBooleanParam(params.Params, 'ResolveAccountNames', true);
 
-            // Select fields to retrieve
-            const select = [
-                'id',
-                'entryNumber',
-                'postingDate',
-                'documentNumber',
-                'documentType',
-                'accountId',
-                'accountNumber',
-                'description',
-                'debitAmount',
-                'creditAmount',
-                'lastModifiedDateTime'
-            ];
-
-            // Expand dimensions if requested
-            const expand = [];
-            const includeDimensions = this.getParamValue(params.Params, 'IncludeDimensions');
-            if (includeDimensions) {
-                expand.push('dimensionSetLines');
-            }
-
-            // Order by
-            const orderBy = 'postingDate desc,entryNumber desc';
-
-            // Max results
-            const maxResults = this.getParamValue(params.Params, 'MaxResults') || 500;
-
-            // Execute the query
-            const response = await this.queryBC<{ value: any[] }>(
-                'generalLedgerEntries',
-                filters,
-                select,
-                expand,
-                orderBy,
-                maxResults,
-                contextUser
+            const bcEntries = await this.queryGeneralLedgerEntries(params.Params, contextUser);
+            const filteredEntries = bcEntries.filter(entry =>
+                this.isAmountInRange(this.computeEntryAmount(entry), minAmount, maxAmount)
             );
-
-            const bcEntries = response.value || [];
-            const glEntries: BCGeneralLedgerEntry[] = [];
-
-            // Map entries and get account names
-            for (const entry of bcEntries) {
-                if (!this.isAmountInRange(this.computeEntryAmount(entry), minAmount, maxAmount)) {
-                    continue;
-                }
-                const mappedEntry = await this.mapBCEntryToGLEntry(entry, contextUser);
-                glEntries.push(mappedEntry);
-            }
+            const accountNamesById = resolveAccountNames
+                ? await this.resolveAccountNames(filteredEntries, contextUser)
+                : new UUIDMap<string>();
+            const glEntries = filteredEntries.map(entry =>
+                this.mapBCEntryToGLEntry(entry, accountNamesById, resolveAccountNames)
+            );
 
             // Calculate summary
             const summary = this.calculateEntrySummary(glEntries);
-
-            // Create output parameters
-            if (!params.Params.find(p => p.Name === 'GLEntries')) {
-                params.Params.push({
-                    Name: 'GLEntries',
-                    Type: 'Output',
-                    Value: glEntries
-                });
-            } else {
-                params.Params.find(p => p.Name === 'GLEntries')!.Value = glEntries;
-            }
-
-            if (!params.Params.find(p => p.Name === 'TotalCount')) {
-                params.Params.push({
-                    Name: 'TotalCount',
-                    Type: 'Output',
-                    Value: glEntries.length
-                });
-            } else {
-                params.Params.find(p => p.Name === 'TotalCount')!.Value = glEntries.length;
-            }
-
-            if (!params.Params.find(p => p.Name === 'Summary')) {
-                params.Params.push({
-                    Name: 'Summary',
-                    Type: 'Output',
-                    Value: summary
-                });
-            } else {
-                params.Params.find(p => p.Name === 'Summary')!.Value = summary;
-            }
+            this.writeOutputParams(params.Params, glEntries, summary);
 
             return {
                 Success: true,
@@ -204,25 +165,160 @@ export class GetBusinessCentralGeneralLedgerEntriesAction extends BusinessCentra
     }
 
     /**
-     * Maps a Business Central GL entry to our standard interface
+     * Queries generalLedgerEntries from Business Central using the configured filters and options.
      */
-    private async mapBCEntryToGLEntry(bcEntry: any, contextUser: any): Promise<BCGeneralLedgerEntry> {
-        // Get account name if not included
-        let accountName = bcEntry.accountName || '';
-        if (!accountName && bcEntry.accountId) {
-            try {
-                const accountResponse = await this.makeBCRequest<any>(
-                    `generalLedgerAccounts(${bcEntry.accountId})`,
-                    'GET',
-                    undefined,
-                    contextUser
-                );
-                accountName = accountResponse.displayName || '';
-            } catch (error) {
-                // If we can't get the account name, just use the number
-                accountName = bcEntry.accountNumber;
+    private async queryGeneralLedgerEntries(
+        params: ActionParam[],
+        contextUser: UserInfo
+    ): Promise<BCRawGeneralLedgerEntry[]> {
+        const filters = this.buildEntryFilters(params);
+        const includeDimensions = this.getOptionalBooleanParam(params, 'IncludeDimensions', false);
+        const maxResults = this.ResolveMaxResults(params, GetBusinessCentralGeneralLedgerEntriesAction.DEFAULT_MAX_RESULTS);
+
+        const response = await this.queryBC<{ value?: BCRawGeneralLedgerEntry[] }>(
+            'generalLedgerEntries',
+            filters,
+            GetBusinessCentralGeneralLedgerEntriesAction.GL_ENTRY_SELECT_FIELDS,
+            includeDimensions ? ['dimensionSetLines'] : [],
+            'postingDate desc,entryNumber desc',
+            maxResults,
+            contextUser
+        );
+        return response?.value ?? [];
+    }
+
+    /**
+     * Builds the OData filter clauses for the generalLedgerEntries query.
+     */
+    private buildEntryFilters(params: ActionParam[]): string[] {
+        const filters: string[] = [];
+
+        const startDate = this.getOptionalDateParam(params, 'StartDate');
+        if (startDate) {
+            filters.push(`postingDate ge ${this.formatBCDate(startDate)}`);
+        }
+
+        const endDate = this.getOptionalDateParam(params, 'EndDate');
+        if (endDate) {
+            filters.push(`postingDate le ${this.formatBCDate(endDate)}`);
+        }
+
+        const accountNumber = this.getOptionalStringParam(params, 'AccountNumber');
+        if (accountNumber) {
+            filters.push(`accountNumber eq '${EscapeODataString(accountNumber)}'`);
+        }
+
+        const documentNumber = this.getOptionalStringParam(params, 'DocumentNumber');
+        if (documentNumber) {
+            filters.push(`documentNumber eq '${EscapeODataString(documentNumber)}'`);
+        }
+
+        const documentType = this.getOptionalStringParam(params, 'DocumentType');
+        if (documentType) {
+            filters.push(`documentType eq '${EscapeODataString(documentType)}'`);
+        }
+
+        return filters;
+    }
+
+    /**
+     * Resolves display names for all distinct accountIds missing an accountName using
+     * chunked OData `$filter` batch queries against Business Central API v2.0 `accounts`.
+     */
+    private async resolveAccountNames(
+        entries: BCRawGeneralLedgerEntry[],
+        contextUser: UserInfo
+    ): Promise<UUIDMap<string>> {
+        const accountNames = new UUIDMap<string>();
+        const distinctIds = this.collectAccountIdsToResolve(entries);
+        if (distinctIds.length === 0) {
+            return accountNames;
+        }
+
+        const batchSize = GetBusinessCentralGeneralLedgerEntriesAction.ACCOUNT_LOOKUP_BATCH_SIZE;
+        for (let i = 0; i < distinctIds.length; i += batchSize) {
+            const batch = distinctIds.slice(i, i + batchSize);
+            await this.fetchAccountNameBatch(batch, accountNames, contextUser);
+        }
+
+        return accountNames;
+    }
+
+    /**
+     * Collects case-insensitively deduplicated accountIds from entries that do not already carry an accountName.
+     */
+    private collectAccountIdsToResolve(entries: BCRawGeneralLedgerEntry[]): string[] {
+        const seen = new UUIDSet();
+        const distinctIds: string[] = [];
+
+        for (const entry of entries) {
+            if (entry.accountName?.trim() || !entry.accountId) {
+                continue;
+            }
+            const trimmedId = entry.accountId.trim();
+            if (!trimmedId) {
+                continue;
+            }
+            if (!seen.Has(trimmedId)) {
+                seen.Add(trimmedId);
+                distinctIds.push(trimmedId);
             }
         }
+
+        return distinctIds;
+    }
+
+    /**
+     * Queries a single batch of account IDs from Business Central API v2.0 `accounts`
+     * and records their displayNames. Logs and swallows errors so entries fall back to accountNumber.
+     */
+    private async fetchAccountNameBatch(
+        accountIds: string[],
+        accountNames: UUIDMap<string>,
+        contextUser: UserInfo
+    ): Promise<void> {
+        const filter = accountIds.map(id => this.buildAccountIdFilterClause(id)).join(' or ');
+        try {
+            const response = await this.queryBC<{ value?: BCAccountNameRecord[] }>(
+                'accounts',
+                [filter],
+                ['id', 'displayName'],
+                undefined,
+                undefined,
+                undefined,
+                contextUser
+            );
+            for (const account of response?.value ?? []) {
+                if (account.id && account.displayName?.trim()) {
+                    accountNames.Set(account.id, account.displayName);
+                }
+            }
+        } catch (error) {
+            const errorMessage = error instanceof Error ? error.message : String(error);
+            LogError(`GetBusinessCentralGeneralLedgerEntriesAction: failed to resolve account names for ${accountIds.length} account(s): ${errorMessage}`);
+        }
+    }
+
+    /**
+     * Formats an `id eq ...` OData filter clause. Business Central API v2.0 `accounts.id`
+     * is `Edm.Guid` (unquoted literal in OData v4); non-UUID values are escaped as strings.
+     */
+    private buildAccountIdFilterClause(accountId: string): string {
+        if (IsValidUUID(accountId)) {
+            return `id eq ${accountId}`;
+        }
+        return `id eq '${EscapeODataString(accountId)}'`;
+    }
+
+    /**
+     * Maps a Business Central GL entry to our standard interface using pre-resolved account names.
+     */
+    private mapBCEntryToGLEntry(
+        bcEntry: BCRawGeneralLedgerEntry,
+        accountNames: UUIDMap<string>,
+        resolveAccountNames: boolean = true
+    ): BCGeneralLedgerEntry {
+        const accountName = this.resolveEntryAccountName(bcEntry, accountNames, resolveAccountNames);
 
         return {
             id: bcEntry.id,
@@ -230,9 +326,9 @@ export class GetBusinessCentralGeneralLedgerEntriesAction extends BusinessCentra
             postingDate: this.parseBCDate(bcEntry.postingDate),
             documentNumber: bcEntry.documentNumber || '',
             documentType: bcEntry.documentType || '',
-            accountId: bcEntry.accountId,
+            accountId: bcEntry.accountId || '',
             accountNumber: bcEntry.accountNumber,
-            accountName: accountName,
+            accountName,
             description: bcEntry.description || '',
             debitAmount: bcEntry.debitAmount || 0,
             creditAmount: bcEntry.creditAmount || 0,
@@ -240,6 +336,55 @@ export class GetBusinessCentralGeneralLedgerEntriesAction extends BusinessCentra
             lastModifiedDateTime: this.parseBCDate(bcEntry.lastModifiedDateTime),
             dimensionSetLines: bcEntry.dimensionSetLines ? this.mapDimensionSetLines(bcEntry.dimensionSetLines) : undefined
         };
+    }
+
+    /**
+     * Picks the entry's accountName from the entry itself, the pre-resolved lookup map,
+     * or falls back to accountNumber when resolution was attempted and the lookup missed or failed.
+     */
+    private resolveEntryAccountName(
+        bcEntry: BCRawGeneralLedgerEntry,
+        accountNames: UUIDMap<string>,
+        resolveAccountNames: boolean
+    ): string {
+        if (bcEntry.accountName?.trim()) {
+            return bcEntry.accountName;
+        }
+        if (!resolveAccountNames || !bcEntry.accountId) {
+            return '';
+        }
+        const trimmedId = bcEntry.accountId.trim();
+        if (!trimmedId) {
+            return '';
+        }
+        const resolved = accountNames.Get(trimmedId);
+        return resolved || bcEntry.accountNumber || '';
+    }
+
+    /**
+     * Writes GLEntries, TotalCount, and Summary output parameters onto the action's Params array.
+     */
+    private writeOutputParams(
+        params: ActionParam[],
+        glEntries: BCGeneralLedgerEntry[],
+        summary: BCGeneralLedgerEntrySummary
+    ): void {
+        this.setOutputParam(params, 'GLEntries', glEntries);
+        this.setOutputParam(params, 'TotalCount', glEntries.length);
+        this.setOutputParam(params, 'Summary', summary);
+    }
+
+    private setOutputParam(
+        params: ActionParam[],
+        name: string,
+        value: BCGeneralLedgerEntry[] | number | BCGeneralLedgerEntrySummary
+    ): void {
+        const existing = params.find(p => p.Name === name);
+        if (existing) {
+            existing.Value = value;
+            return;
+        }
+        params.push({ Name: name, Type: 'Output', Value: value });
     }
 
     /**
@@ -262,21 +407,48 @@ export class GetBusinessCentralGeneralLedgerEntriesAction extends BusinessCentra
     }
 
     /**
-     * A param's value as a finite number, or `undefined` when it is absent, blank or not numeric.
+     * A param's value as a Date, or `undefined` when it is absent or blank.
      */
-    private getOptionalNumberParam(params: ActionParam[], name: string): number | undefined {
-        const text = this.getOptionalStringParam(params, name);
-        if (text === undefined) {
+    private getOptionalDateParam(params: ActionParam[], name: string): Date | undefined {
+        const param = params.find(p => p.Name === name);
+        if (!param || param.Value === null || param.Value === undefined || param.Value === '') {
             return undefined;
         }
-        const value = Number(text);
-        return Number.isFinite(value) ? value : undefined;
+        if (param.Value instanceof Date) {
+            return param.Value;
+        }
+        if (typeof param.Value === 'number') {
+            return Number.isFinite(param.Value) ? new Date(param.Value) : undefined;
+        }
+        const text = String(param.Value).trim();
+        return text.length > 0 ? new Date(text) : undefined;
+    }
+
+    /**
+     * A param's value as a boolean, or `defaultValue` when absent, blank, or unrecognized.
+     */
+    private getOptionalBooleanParam(params: ActionParam[], name: string, defaultValue: boolean): boolean {
+        const param = params.find(p => p.Name === name);
+        if (!param || param.Value === null || param.Value === undefined) {
+            return defaultValue;
+        }
+        if (typeof param.Value === 'boolean') {
+            return param.Value;
+        }
+        const normalized = String(param.Value).trim().toLowerCase();
+        if (normalized === 'true' || normalized === '1' || normalized === 'yes') {
+            return true;
+        }
+        if (normalized === 'false' || normalized === '0' || normalized === 'no') {
+            return false;
+        }
+        return defaultValue;
     }
 
     /**
      * Map dimension set lines
      */
-    private mapDimensionSetLines(dimensions: any[]): BCDimensionSetLine[] {
+    private mapDimensionSetLines(dimensions: BCRawDimensionSetLine[]): BCDimensionSetLine[] {
         return dimensions.map(dim => ({
             id: dim.id,
             code: dim.code,
@@ -290,16 +462,16 @@ export class GetBusinessCentralGeneralLedgerEntriesAction extends BusinessCentra
     /**
      * Calculate entry summary statistics
      */
-    private calculateEntrySummary(entries: BCGeneralLedgerEntry[]): any {
-        const summary = {
+    private calculateEntrySummary(entries: BCGeneralLedgerEntry[]): BCGeneralLedgerEntrySummary {
+        const summary: BCGeneralLedgerEntrySummary = {
             totalEntries: entries.length,
             totalDebits: 0,
             totalCredits: 0,
             netAmount: 0,
-            earliestDate: null as Date | null,
-            latestDate: null as Date | null,
-            entriesByType: {} as Record<string, number>,
-            entriesByAccount: {} as Record<string, { count: number; debit: number; credit: number }>,
+            earliestDate: null,
+            latestDate: null,
+            entriesByType: {},
+            entriesByAccount: {},
             isBalanced: true
         };
 
@@ -342,7 +514,7 @@ export class GetBusinessCentralGeneralLedgerEntriesAction extends BusinessCentra
      */
     public get Params(): ActionParam[] {
         const baseParams = this.getCommonAccountingParams();
-        
+
         const specificParams: ActionParam[] = [
             {
                 Name: 'StartDate',
@@ -385,9 +557,16 @@ export class GetBusinessCentralGeneralLedgerEntriesAction extends BusinessCentra
                 Value: false
             },
             {
+                // Code-only opt-out for programmatic callers (forwarded by GetGLEntriesAction);
+                // adding to metadata/actions/.bizapps-actions.json (MJ: Action Params) is tracked as a follow-up.
+                Name: 'ResolveAccountNames',
+                Type: 'Input',
+                Value: true
+            },
+            {
                 Name: 'MaxResults',
                 Type: 'Input',
-                Value: 500
+                Value: GetBusinessCentralGeneralLedgerEntriesAction.DEFAULT_MAX_RESULTS
             }
         ];
 

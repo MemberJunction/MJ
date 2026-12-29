@@ -69,6 +69,13 @@ describe('ScreenshotFolder', () => {
     it('is the test name with each space as an underscore', () => {
         expect(ScreenshotFolder('T025 - Discard Unsaved Edit')).toBe('T025_-_Discard_Unsaved_Edit');
     });
+
+    it('replaces commas, colons, and slashes with underscores to match extract-screenshots.cjs', () => {
+        expect(ScreenshotFolder('T171 - MJ Meet Diagnostics Drawer, E2EE Banner, and Keyboard Shortcuts'))
+            .toBe('T171_-_MJ_Meet_Diagnostics_Drawer__E2EE_Banner__and_Keyboard_Shortcuts');
+        expect(ScreenshotFolder('T175 - MJ Meet Instant Meet Now, External Guest /meet/:code, Waiting Room and Moderation'))
+            .toBe('T175_-_MJ_Meet_Instant_Meet_Now__External_Guest__meet__code__Waiting_Room_and_Moderation');
+    });
 });
 
 describe('StepsMarkdown', () => {

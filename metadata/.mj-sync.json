@@ -13,6 +13,7 @@
     "encryption-key-sources",
     "encryption-algorithms",
     "encryption-keys",
+    "redaction-modes",
     "api-scopes",
     "api-applications",
     "api-application-scopes",
@@ -24,6 +25,7 @@
     "authentication-providers",
     "identity-claim-types",
     "resource-types",
+    "view-types",
     "search-providers",
     "search-scopes",
     "content-source-types",
@@ -89,7 +91,12 @@
     "applications",
     "application-roles",
     "application-settings",
+    "tour-step-types",
+    "tours",
+    "tour-publications",
+    "learning-paths",
     "dashboard-part-types",
+    "user-views",
     "dashboards",
     "test-types",
     "tests",
@@ -124,7 +131,8 @@
     "communication-compliance-rule-types",
     "communication-compliance-regimes",
     "communication-suppression-policies",
-    "work-queue-subscriptions"
+    "work-queue-subscriptions",
+    "resource-permissions"
   ],
   "sqlLogging": {
     "enabled": true,

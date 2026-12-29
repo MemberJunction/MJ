@@ -51,13 +51,16 @@ const POSTGRESQL_CALLER_SQL_FORBIDDEN_FUNCTIONS: readonly string[] = [
 
 /**
  * PostgreSQL grammar facts: `LIMIT … OFFSET` and `FETCH FIRST` row caps, ORDER BY allowed in
- * CTEs and derived tables, nested WITH, `WITH RECURSIVE`, no hint clause, `LATERAL`.
+ * CTEs and derived tables, nested WITH, `WITH RECURSIVE`, `[NOT] MATERIALIZED` CTEs, no hint
+ * clause, `LATERAL`.
  */
 export const POSTGRESQL_GRAMMAR: DialectGrammar = Object.freeze({
     ...ANSI_GRAMMAR,
     ParserGrammar: 'PostgresQL',
     DefaultSchema: 'public',
     RowCapForms: Object.freeze<RowCapForm[]>(['limit-offset', 'offset-fetch']),
+    InlineCTEKeyword: 'NOT MATERIALIZED',
+    MaterializeCTEKeyword: 'MATERIALIZED',
     WriteStatementKeywords: Object.freeze([
         ...ANSI_WRITE_STATEMENT_KEYWORDS,
         'COPY', 'DO', 'VACUUM', 'REINDEX', 'CLUSTER', 'REFRESH', 'LOCK', 'COMMENT', 'IMPORT', 'SECURITY',
@@ -266,5 +269,13 @@ export class PostgreSQLDialect extends SQLDialect {
 
     get DDL(): DialectSchemaDDL {
         return this.ddl;
+    }
+
+    /**
+     * PostgreSQL `TIMESTAMPTZ` columns must compare against `NOW()` (or `CURRENT_TIMESTAMP`),
+     * not `(NOW() AT TIME ZONE 'UTC')` which strips timezone and shifts under non-UTC session timezones.
+     */
+    override CurrentTimestampInstant(): string {
+        return 'NOW()';
     }
 }

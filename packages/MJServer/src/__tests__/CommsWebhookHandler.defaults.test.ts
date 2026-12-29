@@ -155,7 +155,8 @@ import { ComputeOpenPixelSignature } from '@memberjunction/communication-engine'
 type LogRow = Pick<
   MJCommunicationLogEntity,
   'ID' | 'UnsubscribeToken' | 'TrackingToken' | 'EntityID' | 'RecordID' | 'CommunicationEndpointID' | 'CommunicationSenderID'
->;
+> &
+  Partial<Pick<MJCommunicationLogEntity, 'CorrelationData'>>;
 type SenderRow = Pick<MJCommunicationSenderEntity, 'ID' | 'Name' | 'PreferenceCenterURL' | 'TemplateContext'>;
 type EndpointPrincipalRow = Pick<MJCommunicationEndpointPrincipalEntity, 'ID' | 'CommunicationEndpointID' | 'EntityID' | 'RecordID'>;
 type PreferenceRow = Pick<
@@ -1245,6 +1246,18 @@ describe('GET /preferences/:token with the default resolver', () => {
     });
   });
 
+  it('does not show a real message as a test-send preview because its correlation data carries a TestSend key', async () => {
+    // CorrelationData is caller data: a hook or a copied payload can put any key in it.
+    seedSentMessage({ CorrelationData: JSON.stringify({ TestSend: true, Campaign: 'spring' }) });
+
+    await withDefaults(async (baseUrl) => {
+      const { status, data } = await read(baseUrl);
+
+      expect(status).toBe(200);
+      expect(data.PreviewMode).toBeUndefined();
+    });
+  });
+
   it("exposes only the whitelisted string keys of the sender's TemplateContext", async () => {
     seedSentMessage();
     db.Senders[0].TemplateContext = JSON.stringify({
@@ -1429,6 +1442,78 @@ describe('GET /preferences/:token with the default resolver', () => {
 
 // ─── Preference center: save ─────────────────────────────────────────────────
 
+describe('GET /preferences/preview with the default preview resolver', () => {
+  const PREVIEW_SENDER_ID = '5f0c2a6e-3b1d-4c8e-9a7f-2d4b6c8e0a12';
+  const SAMPLE_IDS = ['preview-pref-product-updates', 'preview-pref-newsletter', 'preview-pref-events'];
+  const read = async (baseUrl: string, token: string): Promise<{ status: number; data: PreferenceCenterData }> => {
+    const res = await getJson(`${baseUrl}/preferences/${token}`);
+    return { status: res.status, data: (await res.json()) as PreferenceCenterData };
+  };
+
+  beforeEach(() => {
+    // Real topics exist for this sender; a preview must not read or return them.
+    seedSentMessage();
+    db.Senders.push({
+      ID: PREVIEW_SENDER_ID,
+      Name: 'Acme Marketing',
+      PreferenceCenterURL: 'https://prefs.acme.example/manage',
+      TemplateContext: JSON.stringify({ BrandName: 'Acme Brand', PrimaryColor: '#123456', InternalNote: 'not public' }),
+    });
+    db.Preferences.push({ ...NEWSLETTER, ID: 'pref-real', Name: 'Real topic', CommunicationSenderID: PREVIEW_SENDER_ID });
+  });
+
+  it("returns the sender's name and allowlisted branding with the sample topics, and neither its ID nor its real topics", async () => {
+    await withDefaults(async (baseUrl) => {
+      const { status, data } = await read(baseUrl, `preview-${PREVIEW_SENDER_ID}`);
+
+      expect(status).toBe(200);
+      expect(data.PreviewMode).toBe(true);
+      expect(data.Token).toBe(`preview-${PREVIEW_SENDER_ID}`);
+      expect(data.Sender).toEqual({ ID: '', Name: 'Acme Marketing', TemplateContext: { BrandName: 'Acme Brand', PrimaryColor: '#123456' } });
+      expect(data.Preferences.map((p) => p.ID)).toEqual(SAMPLE_IDS);
+      expect(JSON.stringify(data)).not.toContain('prefs.acme.example');
+      expect(views.Calls).toHaveLength(0);
+    });
+  });
+
+  it('falls back to the generic sender for a sender ID that does not load', async () => {
+    await withDefaults(async (baseUrl) => {
+      const { status, data } = await read(baseUrl, 'preview-0b9d1c2e-4f3a-4b5c-8d6e-7f8091a2b3c4');
+
+      expect(status).toBe(200);
+      expect(data.Sender).toEqual({ ID: '', Name: 'Communications', TemplateContext: {} });
+      expect(data.Preferences.map((p) => p.ID)).toEqual(SAMPLE_IDS);
+      expect(views.Calls).toHaveLength(0);
+    });
+  });
+
+  it('reads nothing from the database for the bare preview token', async () => {
+    await withDefaults(async (baseUrl) => {
+      const { status, data } = await read(baseUrl, 'preview');
+
+      expect(status).toBe(200);
+      expect(data.PreviewMode).toBe(true);
+      expect(data.Preferences.map((p) => p.ID)).toEqual(SAMPLE_IDS);
+      expect(views.Calls).toHaveLength(0);
+      expect(provider.Requests).toHaveLength(0);
+    });
+  });
+
+  it('simulates a save on the sample topics and writes nothing', async () => {
+    await withDefaults(async (baseUrl) => {
+      const res = await postJson(`${baseUrl}/preferences/preview-${PREVIEW_SENDER_ID}`, { UnsubscribeAll: true });
+      const result = (await res.json()) as SavePreferenceChoicesResult;
+
+      expect(res.status).toBe(200);
+      expect(result).toMatchObject({ Found: true, Success: true, PreviewMode: true, UnsubscribedAll: true });
+      expect(result.Preferences.map((p) => p.State)).toEqual(['Opted Out', 'Opted Out', 'Opted Out']);
+      expect(db.Suppressions).toHaveLength(0);
+      expect(db.PrincipalPreferences).toHaveLength(0);
+      expect(db.AuditLogs).toHaveLength(0);
+    });
+  });
+});
+
 describe('POST /preferences/:token with the default save', () => {
   const save = async (baseUrl: string, body: object, token = UNSUB_TOKEN): Promise<{ status: number; result: SavePreferenceChoicesResult }> => {
     const res = await postJson(`${baseUrl}/preferences/${token}`, body);
@@ -1472,6 +1557,36 @@ describe('POST /preferences/:token with the default save', () => {
       });
       // Public route: every entity is created as the system user.
       expect(provider.Requests.every((r) => r.User === SYSTEM_USER)).toBe(true);
+    });
+  });
+
+  describe('for a real message whose correlation data carries a TestSend key', () => {
+    // CorrelationData is caller data: a hook or a copied payload can put any key in it, so it
+    // cannot decide that a recipient's choice is only simulated.
+    beforeEach(() => {
+      db.Logs[0].CorrelationData = JSON.stringify({ TestSend: true, Campaign: 'spring' });
+    });
+
+    it("records the recipient's opt-out", async () => {
+      await withDefaults(async (baseUrl) => {
+        const { status, result } = await save(baseUrl, { Preferences: [choice('pref-news', 'Opted Out')] });
+
+        expect(status).toBe(200);
+        expect(result.PreviewMode).toBeUndefined();
+        expect(db.PrincipalPreferences.map((p) => [p.CommunicationPreferenceID, p.State])).toEqual([['pref-news', 'Opted Out']]);
+        expect(db.AuditLogs).toHaveLength(1);
+      });
+    });
+
+    it('records Unsubscribe All as a suppression', async () => {
+      await withDefaults(async (baseUrl) => {
+        const { status, result } = await save(baseUrl, { UnsubscribeAll: true });
+
+        expect(status).toBe(200);
+        expect(result.PreviewMode).toBeUndefined();
+        expect(db.Suppressions).toHaveLength(1);
+        expect(db.Suppressions[0]).toMatchObject({ Reason: 'User Unsubscribe', Status: 'Active', CommunicationLogID: 'log-1' });
+      });
     });
   });
 

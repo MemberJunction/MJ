@@ -1058,4 +1058,23 @@ Realtime providers enforce transport connection ceilings that can be much shorte
 - **Timing on the mint and refresh results**: `StartRealtimeClientSession` and `RefreshRealtimeClientSessionToken` return `ConnectionMaxSeconds`, `SessionMaxSeconds`, `ReconnectBufferSeconds` and `TrustNativeResumption` as fields of their own and keep them out of `SessionConfigJson`. A refresh that only extends a relay lease returns none, and the client keeps what it has. A host that mints through its own launcher or proxy must pass them on in `StartRealtimeClientSessionResult`, or the client driver uses its built-in limits.
 - **Page close**: on `pagehide` a host calls `RealtimeSessionRuntime.SendPageHideSignals({ Persisted })` (`RealtimeSessionService` does). It sends the recording terminal and, when the page is not entering the back/forward cache, a `keepalive` `CloseAgentSession`, because an ordinary close is cancelled on unload. A host that closes the session on `pagehide` itself sets `ClosesSessionOnPageHide = false`, as `<mj-realtime-widget>` does.
 
+---
+
+## Related Guides & Package References
+
+- [Realtime Bridges Guide](REALTIME_BRIDGES_GUIDE.md) — Bridge providers, media tracks, and session relay architecture
+- [Realtime Channels Guide](REALTIME_CHANNELS_GUIDE.md) — Channel adapters, overlays, and embedding
+- [Realtime Session Capture & Recording Guide](REALTIME_SESSION_CAPTURE_GUIDE.md) — Session recording lifecycle and replay
+- [MemberJunction Meet Guide](MJ_MEET_GUIDE.md) — Meeting recording, replay, and Home Hub integration
+- [MJ Docs, Comments & Quick Notes Guide](MJ_DOCS_COMMENTS_AND_NOTES_GUIDE.md) — Live agent collaboration on documents, comments, and quick notes
+- [Docs, Slides & Sheets Architecture Guide](DOCS_SLIDES_SHEETS_ARCHITECTURE.md) — Shared artifact architecture for co-edited docs, decks, and sheets
+- [Anchored Conversations & Record Comments Guide](ANCHORED_CONVERSATIONS_AND_RECORD_COMMENTS_GUIDE.md) — Anchored threads, typed record comments, and field suggestions
+- [Building AI Agents Guide](BUILDING_AI_AGENTS_GUIDE.md) — Designing and structuring MJ agents
+- [Always-On Agent Harness & Core Primitives Plan](ALWAYS_ON_AGENT_HARNESS_AND_CORE_PRIMITIVES_PLAN.md) — Always-on harness primitives and steering inbox
+- [Chief of Staff Primary Thread & Work Surfaces Guide](CHIEF_OF_STAFF_WORK_SURFACES_AND_HOME_THREAD_GUIDE.md) — Co-agent integration with Chief of Staff work surfaces
+- [`@memberjunction/ai-realtime-bridge-server` README](../packages/AI/RealtimeBridge/Server/README.md) — Server-side bridge runtime
+- [`@memberjunction/ai-realtime-client` README](../packages/AI/RealtimeClient/README.md) — Client-side realtime session driver
+- [`@memberjunction/ng-mj-livekit-room` README](../packages/Angular/Generic/mj-livekit-room/README.md) — MJ LiveKit room integration component
+- [`@memberjunction/ai-agents` README](../packages/AI/Agents/README.md) — Core agent execution runtime
+
 
