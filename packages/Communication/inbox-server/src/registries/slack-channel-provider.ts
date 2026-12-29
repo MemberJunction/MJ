@@ -152,6 +152,7 @@ export class SlackInboxProvider extends AudienceAwareChannelProviderBase {
     SupportsDraftSync: false,
     SupportsAttachments: true,
     SupportsOutboundAttachments: false,
+    SupportsNewConversation: false,
     SupportsCalendar: false,
     SupportsSharedMailbox: false,
     EditableMessages: true,

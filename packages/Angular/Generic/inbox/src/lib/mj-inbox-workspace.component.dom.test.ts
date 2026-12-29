@@ -263,24 +263,27 @@ describe('MJInboxWorkspaceComponent (L1A Angular wrapper)', () => {
           },
           {
             ID: 'ch-chat',
-            Name: 'Slack',
-            DisplayName: 'Slack Workspace',
-            DriverClass: 'SlackChannel',
+            Name: 'MJ Collaboration',
+            DisplayName: 'MJ Collaboration',
+            DriverClass: 'MJCollaboration',
             Category: 'FirstParty',
-            AuthMode: 'OAuthDelegated',
-            Icon: 'fa-brands fa-slack',
+            AuthMode: 'Native',
+            Icon: 'fa-solid fa-comments',
             IsActive: true,
             Capabilities: {
-              Shape: 'Chat',
+              Shape: 'Conversation',
+              ConversationModel: 'chat-stream',
+              SupportedReplyModes: ['reply'],
+              SupportsRecipientEditing: false,
+              SupportsSubjectEditing: false,
               SupportsRichHtml: false,
               SupportsThreads: true,
               SupportsAttachments: true,
               SupportsOutboundAttachments: false,
-              ReadStateMode: 'InboundOnly',
+              SupportsNewConversation: true,
+              ReadStateMode: 'Bidirectional',
               CachePolicy: 'EncryptedBodyCache',
               ExternalAudienceAware: false,
-              InteractionMode: 'chat-stream',
-              SupportsSubjectEditing: false,
             },
           },
         ],
@@ -316,6 +319,8 @@ describe('MJInboxWorkspaceComponent (L1A Angular wrapper)', () => {
 
       const root = fixture.nativeElement as HTMLElement;
       root.querySelector<HTMLButtonElement>('[data-testid="inbox-compose-btn"]')!.click();
+      expect(root.querySelector('[data-testid="inbox-compose-provider-mode"]')?.textContent).toBe('Email');
+      expect(root.querySelector('[data-testid="inbox-compose-cc-bcc-row"]')).not.toBeNull();
       expect(root.querySelector('[data-testid="inbox-compose-attach-btn"]')).not.toBeNull();
       expect(root.querySelector('[data-testid="inbox-compose-subject"]')).not.toBeNull();
 
@@ -330,6 +335,8 @@ describe('MJInboxWorkspaceComponent (L1A Angular wrapper)', () => {
       const select = root.querySelector<HTMLSelectElement>('[data-testid="inbox-compose-account-select"]')!;
       select.value = 'acc-slack';
       select.dispatchEvent(new Event('change'));
+      expect(root.querySelector('[data-testid="inbox-compose-provider-mode"]')?.textContent).toBe('Chat');
+      expect(root.querySelector('[data-testid="inbox-compose-cc-bcc-row"]')).toBeNull();
       expect(root.querySelector('[data-testid="inbox-compose-subject"]')).toBeNull();
       expect(root.querySelector('[data-testid="inbox-compose-attach-btn"]')).toBeNull();
     } finally {

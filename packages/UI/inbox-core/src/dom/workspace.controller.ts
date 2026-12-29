@@ -1451,7 +1451,9 @@ export class MJInboxWorkspaceController {
         this.openMessageContextMenu(thread, message, event),
       BusyChatCollapseThreshold: this.streamState.BusyChatCollapseThreshold,
       HiddenUndoneMessageIDs: [...this.restoredUndoneMessageIds],
-      OnCancelQueuedMessage: (messageID) => this.handleCancelQueuedMessageById(messageID),
+      OnCancelQueuedMessage: this.callbacks.OnCancelUndoOutbox
+        ? (messageID) => this.handleCancelQueuedMessageById(messageID)
+        : undefined,
       CancellingOutboxMessageIDs: [...this.cancellingOutboxIds],
       MessageActionOffers: activeMessageActionOffers,
       IsLoadingMessageActions: this.isLoadingMessageActions,
@@ -4031,9 +4033,17 @@ export class MJInboxWorkspaceController {
     this.activeOutboxTicket = ticket;
 
     // Inline Queued message card inside the thread stream already displays the countdown + [Undo] button;
-    // optimistically ensure the inline Queued card is present immediately and track the settlement
-    // window cleanly without pushing a duplicate floating Queued toast.
-    this.ensureQueuedMessagePresent(ticket, subject, capturedDraft);
+    // optimistically ensure the inline Queued card is present (including creating/selecting a newly
+    // composed thread so Compose Undo is immediately clickable!) without pushing a duplicate toast.
+    const inlineCardVisible = this.ensureQueuedMessagePresent(ticket, subject, capturedDraft);
+    if (!inlineCardVisible && this.callbacks.OnCancelUndoOutbox) {
+      // Fallback ONLY when a synthetic response had no ThreadID to anchor an inline card.
+      this.pushToast(
+        `Queued "${subject}" (${windowSecs}s Server Undo)`,
+        'info',
+        ticket,
+      );
+    }
 
     const timer = setTimeout(() => {
       this.outboxWindowTimers.delete(msgKey);
@@ -4071,20 +4081,16 @@ export class MJInboxWorkspaceController {
     ticket: InboxOutboxTicketModel,
     subject: string,
     captured: InboxComposerDraftState | null,
-  ): void {
+  ): boolean {
     const targetThreadId = ticket.ThreadID ?? captured?.ThreadID ?? null;
-    if (!targetThreadId) return;
-    const thread = this.data.Threads.find((t) => InboxIdsEqual(t.ID, targetThreadId));
-    if (!thread) return;
-    if (thread.Messages.some((m) => InboxIdsEqual(m.ID, ticket.MessageID))) {
-      return;
-    }
+    if (!targetThreadId) return false;
+
     const recipients = captured
       ? [...captured.To, ...captured.CC, ...captured.BCC]
       : [];
-    const queuedMsg: InboxMessageModel = {
+    const buildQueuedMsg = (threadId: string, fallbackSubject: string): InboxMessageModel => ({
       ID: ticket.MessageID,
-      ThreadID: thread.ID,
+      ThreadID: threadId,
       MessageKind:
         captured?.Mode === 'replyAll'
           ? 'Reply All'
@@ -4097,7 +4103,7 @@ export class MJInboxWorkspaceController {
       SenderName: this.currentUserAddress || 'Me',
       SenderAddress: this.currentUserAddress || '',
       Recipients: recipients,
-      Subject: captured?.Subject || subject || thread.Subject,
+      Subject: captured?.Subject || subject || fallbackSubject,
       BodyPlainText: captured?.BodyPlainText ?? '',
       BodyHTML: captured?.BodyHTML ?? null,
       Attachments: captured?.Attachments.map((a) => ({ ...a })) ?? [],
@@ -4106,13 +4112,70 @@ export class MJInboxWorkspaceController {
       IsDraft: false,
       OutboxState: 'Queued',
       OutboxSendsAt: new Date(ticket.SendsAtMs).toISOString(),
+    });
+
+    const existingThread = this.data.Threads.find((t) => InboxIdsEqual(t.ID, targetThreadId));
+    if (existingThread) {
+      if (!existingThread.Messages.some((m) => InboxIdsEqual(m.ID, ticket.MessageID))) {
+        const queuedMsg = buildQueuedMsg(existingThread.ID, existingThread.Subject);
+        this.data.Threads = this.data.Threads.map((t) =>
+          InboxIdsEqual(t.ID, existingThread.ID)
+            ? { ...t, Messages: [...t.Messages, queuedMsg] }
+            : t,
+        );
+      }
+      const selectionChanged =
+        captured?.Mode === 'compose' && !InboxIdsEqual(this.streamState.SelectedThreadID, existingThread.ID);
+      if (selectionChanged) {
+        this.streamState.SelectedThreadID = existingThread.ID;
+      }
+      this.syncView(selectionChanged);
+      return InboxIdsEqual(this.streamState.SelectedThreadID, existingThread.ID);
+    }
+
+    // Brand-new Compose message with a newly assigned ThreadID: synthesize & select the thread
+    // immediately so the inline Queued message card + [Undo] button is visible right away.
+    const account = captured?.AccountID
+      ? this.data.Accounts.find((a) => InboxIdsEqual(a.ID, captured.AccountID)) ?? null
+      : this.data.Accounts[0] ?? null;
+    const channelType = account
+      ? this.data.ChannelTypes.find((c) => InboxIdsEqual(c.ID, account.ChannelTypeID)) ?? null
+      : this.data.ChannelTypes[0] ?? null;
+    const queuedMsg = buildQueuedMsg(targetThreadId, subject || '(no subject)');
+    const optimisticThread: InboxThreadModel = {
+      ID: targetThreadId,
+      AccountID: account?.ID ?? captured?.AccountID ?? '',
+      ChannelTypeID: channelType?.ID ?? account?.ChannelTypeID ?? '',
+      ChannelDisplayName: channelType?.DisplayName ?? account?.ChannelTypeName ?? 'Mail',
+      ChannelDriverClass: channelType?.DriverClass ?? account?.DriverClass ?? 'OutlookGraph',
+      ChannelCategory: channelType?.Category ?? account?.Category ?? 'FirstParty',
+      ChannelShape: channelType?.Capabilities?.Shape ?? 'Mail',
+      Capabilities: channelType?.Capabilities,
+      Subject: captured?.Subject || subject || '(no subject)',
+      Snippet: (captured?.BodyPlainText ?? '').trim().slice(0, 140),
+      SenderName: this.currentUserAddress || account?.DisplayLabel || 'Me',
+      SenderAddress: account?.AddressOrHandle || this.currentUserAddress || '',
+      Participants: recipients,
+      LastActivityAt: new Date(ticket.QueuedAtMs).toISOString(),
+      Status: 'Open',
+      IsRead: true,
+      IsStarred: false,
+      NeedsReply: false,
+      IsExternalAudience: recipients.some((r) => r.IsExternal),
+      HasSentMessage: true,
+      MessageCount: 1,
+      MessagesPerHour: 1,
+      MentionsCurrentUser: false,
+      IsHydrated: true,
+      AttachmentCount: queuedMsg.Attachments?.length ?? 0,
+      Tags: [],
+      EntityLinks: [],
+      Messages: [queuedMsg],
     };
-    this.data.Threads = this.data.Threads.map((t) =>
-      InboxIdsEqual(t.ID, thread.ID)
-        ? { ...t, Messages: [...t.Messages, queuedMsg] }
-        : t,
-    );
-    this.syncView(false);
+    this.data.Threads = [optimisticThread, ...this.data.Threads];
+    this.streamState.SelectedThreadID = optimisticThread.ID;
+    this.syncView(true);
+    return true;
   }
 
   private clearOutboxWindowTimer(messageID: string): void {
@@ -4366,6 +4429,9 @@ export class MJInboxWorkspaceController {
 
   private async handleCancelOutbox(messageID: string, toastID: string): Promise<void> {
     if (this.cancellingOutboxIds.has(messageID)) return;
+    if (!this.callbacks.OnCancelUndoOutbox) {
+      return;
+    }
     const before = new BeforeCancelUndoOutboxEventArgs(messageID);
     this.callbacks.OnBeforeCancelUndoOutbox?.(before);
     if (before.Cancel) return;
@@ -4374,9 +4440,9 @@ export class MJInboxWorkspaceController {
       ? (this.toasts.find((t) => InboxIdsEqual(t.ID, toastID)) ?? null)
       : (this.toasts.find((t) => t.OutboxTicket && InboxIdsEqual(t.OutboxTicket.MessageID, messageID)) ?? null);
     const capturedKey = messageID.toLowerCase();
+    const existingTicket = this.outboxTicketsByMessageId.get(capturedKey) ?? matchingToast?.OutboxTicket ?? null;
     const ticketThreadId =
-      this.outboxTicketsByMessageId.get(capturedKey)?.ThreadID ??
-      matchingToast?.OutboxTicket?.ThreadID ??
+      existingTicket?.ThreadID ??
       this.streamState.SelectedThreadID ??
       null;
     const capturedDraft = this.pendingUndoDraftsByMessageId.get(capturedKey) ?? null;
@@ -4387,9 +4453,7 @@ export class MJInboxWorkspaceController {
 
     let ok = false;
     try {
-      ok = this.callbacks.OnCancelUndoOutbox
-        ? await this.callbacks.OnCancelUndoOutbox(messageID)
-        : true;
+      ok = Boolean(await this.callbacks.OnCancelUndoOutbox(messageID));
     } catch {
       ok = false;
     } finally {
@@ -4397,23 +4461,37 @@ export class MJInboxWorkspaceController {
     }
     this.callbacks.OnAfterCancelUndoOutbox?.(new AfterCancelUndoOutboxEventArgs(messageID, ok));
 
-    const effectiveToastId = matchingToast?.ID ?? toastID;
-    if (effectiveToastId) {
-      this.clearToastTimer(effectiveToastId);
-      this.toasts = this.toasts.filter((t) => !InboxIdsEqual(t.ID, effectiveToastId));
-    }
-    this.clearOutboxWindowTimer(messageID);
-    this.clearOutboxSettlement(messageID);
-    if (this.activeOutboxTicket?.MessageID === messageID) {
-      this.activeOutboxTicket = null;
-    }
-    this.pendingUndoDraftsByMessageId.delete(capturedKey);
-    this.renderToasts();
-    this.threadDetailCtrl?.Update({ CancellingOutboxMessageIDs: [...this.cancellingOutboxIds] });
-
     if (ok) {
+      const effectiveToastId = matchingToast?.ID ?? toastID;
+      if (effectiveToastId) {
+        this.clearToastTimer(effectiveToastId);
+        this.toasts = this.toasts.filter((t) => !InboxIdsEqual(t.ID, effectiveToastId));
+      }
+      this.clearOutboxWindowTimer(messageID);
+      this.clearOutboxSettlement(messageID);
+      if (this.activeOutboxTicket?.MessageID === messageID) {
+        this.activeOutboxTicket = null;
+      }
+      this.pendingUndoDraftsByMessageId.delete(capturedKey);
+      this.renderToasts();
+      this.threadDetailCtrl?.Update({ CancellingOutboxMessageIDs: [...this.cancellingOutboxIds] });
       this.applyUndoRestore(messageID, capturedDraft, ticketThreadId);
     } else {
+      // Preserve deadline timer, captured draft, and settlement tracking on failed cancel!
+      // If the undo window already elapsed while cancel was in flight, transition & settle now.
+      if (existingTicket && Date.now() >= existingTicket.SendsAtMs) {
+        this.clearOutboxWindowTimer(messageID);
+        if (this.activeOutboxTicket?.MessageID === messageID) {
+          this.activeOutboxTicket = null;
+        }
+        this.pendingUndoDraftsByMessageId.delete(capturedKey);
+        this.markLocalMessageElapsedToSending(messageID);
+        this.syncView(false);
+        this.startOutboxSettlementCheck(existingTicket);
+      } else {
+        this.renderToasts();
+        this.threadDetailCtrl?.Update({ CancellingOutboxMessageIDs: [...this.cancellingOutboxIds] });
+      }
       this.pushToast('Could not cancel — the message may already have been sent.', 'error');
     }
   }

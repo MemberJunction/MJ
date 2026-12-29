@@ -1434,7 +1434,10 @@ describe('L1 Vanilla DOM Inbox Controllers (All 8)', () => {
     const ctrl = new MJInboxWorkspaceController({
       Data: data,
       LayoutPrefs: { AlwaysShowEmailComposer: true },
-      Callbacks: { OnSendReply: sendReplySpy },
+      Callbacks: {
+        OnSendReply: sendReplySpy,
+        OnCancelUndoOutbox: vi.fn(async () => true),
+      },
     });
     ctrl.Mount(host);
 
@@ -4265,7 +4268,8 @@ describe('L1 Vanilla DOM Inbox Controllers (All 8)', () => {
       expect(sendMessageSpy).toHaveBeenCalledTimes(1);
       expect(discardSpy).toHaveBeenCalledWith('msg-superseded-compose-1');
       expect(host.querySelector('[data-testid="inbox-thread-row-thread-superseded-compose"]')).toBeNull();
-      expect(ws.GetStreamState().SelectedThreadID).toBe(baseData.Threads[0]!.ID);
+      // Selection moves to the newly queued Compose thread so its inline [Undo] card is immediately accessible
+      expect(ws.GetStreamState().SelectedThreadID).toBe('thread-new-acct-send');
     } finally {
       ws.Destroy();
       host.remove();

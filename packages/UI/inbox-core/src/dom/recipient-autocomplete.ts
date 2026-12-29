@@ -22,6 +22,8 @@ export interface RecipientAutocompleteState {
   ActiveIndex: number;
   VisibleMatches: InboxRecipientCandidate[];
   IsDismissed: boolean;
+  /** True only after the user explicitly navigated suggestions via ArrowDown/ArrowUp. */
+  HasExplicitSelection: boolean;
 }
 
 /** Create a clean initial {@link RecipientAutocompleteState}. */
@@ -30,7 +32,27 @@ export function CreateRecipientAutocompleteState(): RecipientAutocompleteState {
     ActiveIndex: -1,
     VisibleMatches: [],
     IsDismissed: false,
+    HasExplicitSelection: false,
   };
+}
+
+/** Reset autocomplete state and input ARIA attributes when hiding or clearing the dropdown. */
+export function ResetRecipientAutocompleteState(
+  state: RecipientAutocompleteState,
+  inputEl?: HTMLInputElement | null,
+  listboxId?: string,
+  markDismissed = false,
+): void {
+  state.VisibleMatches = [];
+  state.ActiveIndex = -1;
+  state.IsDismissed = markDismissed;
+  state.HasExplicitSelection = false;
+  if (inputEl && listboxId) {
+    updateInputAria(inputEl, false, listboxId, null);
+  } else if (inputEl) {
+    inputEl.setAttribute('aria-expanded', 'false');
+    inputEl.removeAttribute('aria-activedescendant');
+  }
 }
 
 /** Configuration for rendering a smart recipient autocomplete dropdown. */
@@ -59,18 +81,18 @@ export function RenderRecipientAutocompleteList(
   ClearEl(Host);
 
   if (State.IsDismissed || Matches.length === 0) {
-    State.VisibleMatches = [];
-    State.ActiveIndex = -1;
-    updateInputAria(InputEl, false, options.ListboxId, null);
+    ResetRecipientAutocompleteState(State, InputEl, options.ListboxId, State.IsDismissed);
     return;
   }
 
   State.VisibleMatches = [...Matches];
   if (State.ActiveIndex >= Matches.length) {
     State.ActiveIndex = 0;
+    State.HasExplicitSelection = false;
   }
   if (State.ActiveIndex < 0) {
     State.ActiveIndex = 0;
+    State.HasExplicitSelection = false;
   }
 
   const list = CreateEl(doc, 'div', 'mj-inbox-recipient-suggestions');
@@ -129,38 +151,54 @@ export function HandleRecipientAutocompleteKeyDown(
     return false;
   }
   const listEl = host?.querySelector<HTMLElement>('[role="listbox"]') ?? null;
+  if (!listEl || listEl.children.length === 0) {
+    ResetRecipientAutocompleteState(state, inputEl, listboxId, false);
+    return false;
+  }
 
   if (keyEvt.key === 'ArrowDown') {
     keyEvt.preventDefault();
     state.ActiveIndex = state.ActiveIndex < 0 ? 0 : (state.ActiveIndex + 1) % count;
-    if (listEl) syncActiveOptionHighlight(listEl, inputEl, state.ActiveIndex, listboxId);
+    state.HasExplicitSelection = true;
+    syncActiveOptionHighlight(listEl, inputEl, state.ActiveIndex, listboxId, true);
     return true;
   }
   if (keyEvt.key === 'ArrowUp') {
     keyEvt.preventDefault();
     state.ActiveIndex = state.ActiveIndex <= 0 ? count - 1 : state.ActiveIndex - 1;
-    if (listEl) syncActiveOptionHighlight(listEl, inputEl, state.ActiveIndex, listboxId);
+    state.HasExplicitSelection = true;
+    syncActiveOptionHighlight(listEl, inputEl, state.ActiveIndex, listboxId, true);
     return true;
   }
   if (keyEvt.key === 'Escape') {
     keyEvt.preventDefault();
     keyEvt.stopPropagation();
-    state.IsDismissed = true;
-    state.VisibleMatches = [];
-    state.ActiveIndex = -1;
-    updateInputAria(inputEl, false, listboxId, null);
+    ResetRecipientAutocompleteState(state, inputEl, listboxId, true);
     callbacks.OnDismiss();
     return true;
   }
   if (keyEvt.key === 'Enter' || keyEvt.key === 'Tab') {
     const activeIdx = state.ActiveIndex >= 0 && state.ActiveIndex < count ? state.ActiveIndex : 0;
     const activeCandidate = state.VisibleMatches[activeIdx];
-    const typed = (inputEl?.value ?? '').trim();
-    // If user typed a comma/semicolon multi-address string or an explicit exact email not matching
-    // the active candidate's address, allow freeform commit on Enter (while Tab still accepts suggestion).
-    const looksLikeExplicitEmail = typed.includes('@') && typed.includes('.') && !typed.includes(' ');
-    const exactMatch = activeCandidate && activeCandidate.Address.trim().toLowerCase() === typed.toLowerCase();
-    if (activeCandidate && (keyEvt.key === 'Tab' || !looksLikeExplicitEmail || exactMatch)) {
+    const rawValue = inputEl?.value ?? '';
+    const lastToken = (rawValue.split(/[;,]/).pop() ?? '').trim();
+    if (!lastToken) {
+      ResetRecipientAutocompleteState(state, inputEl, listboxId, false);
+      return false;
+    }
+    const atIdx = lastToken.indexOf('@');
+    const dotAfterAt = atIdx > 0 ? lastToken.indexOf('.', atIdx + 2) : -1;
+    const looksLikeExplicitEmail =
+      atIdx > 0 && dotAfterAt > atIdx + 1 && dotAfterAt < lastToken.length - 1 && !lastToken.includes(' ');
+    const exactMatch =
+      Boolean(activeCandidate) &&
+      activeCandidate!.Address.trim().toLowerCase() === lastToken.toLowerCase();
+    // Preserve complete explicitly typed addresses on BOTH Enter and Tab unless the user
+    // explicitly navigated to a suggestion via Arrow keys or typed an exact address match.
+    if (
+      activeCandidate &&
+      (state.HasExplicitSelection || !looksLikeExplicitEmail || exactMatch)
+    ) {
       keyEvt.preventDefault();
       callbacks.OnSelect(activeCandidate);
       return true;
@@ -227,6 +265,7 @@ function syncActiveOptionHighlight(
   inputEl: HTMLInputElement | null,
   activeIndex: number,
   listboxId: string,
+  scrollIntoView = false,
 ): void {
   const options = listEl.querySelectorAll<HTMLElement>('[role="option"]');
   for (let i = 0; i < options.length; i++) {
@@ -235,6 +274,9 @@ function syncActiveOptionHighlight(
     el.setAttribute('aria-selected', String(active));
     if (active) {
       el.dataset['active'] = 'true';
+      if (scrollIntoView && typeof el.scrollIntoView === 'function') {
+        el.scrollIntoView({ block: 'nearest' });
+      }
     } else {
       delete el.dataset['active'];
     }

@@ -38,6 +38,7 @@ export interface ResolvedInboxChannelCapabilities {
   SupportsOutboundAttachments: boolean;
   MaxAttachmentSizeBytes: number;
   MaxAttachmentCount: number;
+  SupportsNewConversation: boolean;
   ExternalAudienceAware: boolean;
   ReactionCapabilities: InboxReactionCapabilities;
 }
@@ -178,6 +179,8 @@ export function ResolveChannelCapabilities(
     caps.MaxAttachmentCount > 0
       ? Math.floor(caps.MaxAttachmentCount)
       : DEFAULT_MAX_OUTBOUND_ATTACHMENT_COUNT;
+  const supportsNewConversation =
+    typeof caps?.SupportsNewConversation === 'boolean' ? caps.SupportsNewConversation : true;
 
   return {
     ConversationModel: conversationModel,
@@ -194,6 +197,7 @@ export function ResolveChannelCapabilities(
     SupportsOutboundAttachments: supportsOutboundAttachments,
     MaxAttachmentSizeBytes: maxAttachmentSizeBytes,
     MaxAttachmentCount: maxAttachmentCount,
+    SupportsNewConversation: supportsNewConversation,
     ExternalAudienceAware: caps?.ExternalAudienceAware ?? true,
     ReactionCapabilities: effectiveReactionCapabilities,
   };
@@ -318,25 +322,29 @@ export function ResolveDefaultComposeAccount(
   if (active.length === 0) {
     return null;
   }
+  const composeCapable = active.filter(
+    (a) => ResolveAccountCapabilities(a, channelTypes).SupportsNewConversation,
+  );
+  const pool = composeCapable.length > 0 ? composeCapable : active;
   const preferredId = options?.PreferredAccountID?.trim().toLowerCase();
   if (preferredId) {
-    const exact = active.find((a) => a.ID.trim().toLowerCase() === preferredId);
+    const exact = pool.find((a) => a.ID.trim().toLowerCase() === preferredId);
     if (exact) return exact;
   }
   const activeChannelId = options?.ActiveChannelTypeID?.trim().toLowerCase();
   if (activeChannelId) {
-    const matchingChannel = active.find(
+    const matchingChannel = pool.find(
       (a) => a.ChannelTypeID.trim().toLowerCase() === activeChannelId,
     );
     if (matchingChannel) return matchingChannel;
   }
   const isEmailAccount = (acct: InboxAccountModel): boolean =>
     ResolveAccountCapabilities(acct, channelTypes).ConversationModel === 'email-threaded';
-  const healthyPersonalEmail = active.find(
+  const healthyPersonalEmail = pool.find(
     (a) => a.HealthStatus === 'Healthy' && a.AccountScope === 'Personal' && isEmailAccount(a),
   );
   if (healthyPersonalEmail) return healthyPersonalEmail;
-  const anyEmail = active.find(isEmailAccount);
+  const anyEmail = pool.find(isEmailAccount);
   if (anyEmail) return anyEmail;
-  return active[0] ?? null;
+  return pool[0] ?? null;
 }

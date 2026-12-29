@@ -9,8 +9,16 @@ import {
   type ResolvedInboxChannelCapabilities,
 } from './channel-capabilities.engine.js';
 import { NormalizeOutboundInboxHtml } from './message-format.engine.js';
+import {
+  DEFAULT_MAX_OUTBOUND_ATTACHMENT_BYTES,
+  DEFAULT_MAX_OUTBOUND_ATTACHMENT_COUNT,
+  FormatAttachmentFileSize,
+  DEFAULT_MAX_OUTBOUND_TOTAL_ATTACHMENT_BYTES,
+  ValidateClientOutboundAttachment,
+} from './outbound-attachments.engine.js';
 import type {
   InboxAttachmentModel,
+  InboxChannelTypeModel,
   InboxComposeMode,
   InboxComposeSubmission,
   InboxEffectiveGovernanceState,
@@ -150,15 +158,30 @@ const GENERIC_CHAT_LABEL_RE = /(?:teams|slack|sms|\bchat\b|whatsapp|telegram|ime
 export function IsChatChannelThread(
   thread:
     | (Pick<InboxThreadModel, 'ChannelShape' | 'ChannelDriverClass' | 'SourceChannelKind'> & {
+        ChannelTypeID?: string | null;
         ChannelDisplayName?: string | null;
         Capabilities?: InboxThreadModel['Capabilities'];
       })
     | null
     | undefined,
+  channelTypes?: ReadonlyArray<InboxChannelTypeModel>,
+  resolvedCaps?: Pick<ResolvedInboxChannelCapabilities, 'ConversationModel'> | null,
 ): boolean {
   if (!thread) return false;
+  if (resolvedCaps) {
+    return IsChatConversationModel(resolvedCaps);
+  }
   if (thread.Capabilities?.ConversationModel) {
-    return IsChatConversationModel(ResolveThreadCapabilities(thread));
+    return IsChatConversationModel(ResolveThreadCapabilities(thread, channelTypes));
+  }
+  const matchedChannel =
+    channelTypes && thread.ChannelTypeID
+      ? channelTypes.find(
+          (c) => c.ID.trim().toLowerCase() === thread.ChannelTypeID!.trim().toLowerCase(),
+        )
+      : undefined;
+  if (matchedChannel?.Capabilities?.ConversationModel) {
+    return IsChatConversationModel(ResolveThreadCapabilities(thread, channelTypes));
   }
   if (thread.ChannelShape === 'Conversation') return true;
   if (
@@ -496,8 +519,9 @@ export function CreateThreadReplyDraft(
   mode: 'reply' | 'replyAll' | 'forward',
   currentUserAddress?: string | null,
   accountAddress?: string | null,
+  channelTypes?: ReadonlyArray<InboxChannelTypeModel>,
 ): InboxComposerDraftState {
-  if (IsChatChannelThread(thread)) {
+  if (IsChatChannelThread(thread, channelTypes)) {
     const hasAuthoritativeAudience =
       Array.isArray(thread.AudienceRecipients) && thread.AudienceRecipients.length > 0;
     if (hasAuthoritativeAudience) {
@@ -807,9 +831,67 @@ export interface InboxComposerValidationOptions {
   Capabilities?: Partial<
     Pick<
       ResolvedInboxChannelCapabilities,
-      'ConversationModel' | 'SupportsSubjectEditing' | 'SupportsOutboundAttachments'
+      | 'ConversationModel'
+      | 'SupportsSubjectEditing'
+      | 'SupportsOutboundAttachments'
+      | 'MaxAttachmentSizeBytes'
+      | 'MaxAttachmentCount'
+      | 'SupportsNewConversation'
     >
   > | null;
+}
+
+function validateStagedAttachmentsAgainstCapabilities(
+  attachments: ReadonlyArray<InboxAttachmentModel>,
+  caps: InboxComposerValidationOptions['Capabilities'],
+): string | null {
+  if (attachments.length === 0) {
+    return null;
+  }
+  const supportsOutbound = caps?.SupportsOutboundAttachments ?? true;
+  if (!supportsOutbound) {
+    return 'The selected account does not support outbound file attachments. Remove attached files or switch to an attachment-capable account.';
+  }
+  const maxCount =
+    typeof caps?.MaxAttachmentCount === 'number' &&
+    Number.isFinite(caps.MaxAttachmentCount) &&
+    caps.MaxAttachmentCount > 0
+      ? Math.floor(caps.MaxAttachmentCount)
+      : DEFAULT_MAX_OUTBOUND_ATTACHMENT_COUNT;
+  if (attachments.length > maxCount) {
+    return `Too many attachments (${attachments.length}). This account allows up to ${maxCount} attachment${maxCount === 1 ? '' : 's'} per message — remove ${attachments.length - maxCount} file${attachments.length - maxCount === 1 ? '' : 's'} before sending.`;
+  }
+  const maxFileBytes =
+    typeof caps?.MaxAttachmentSizeBytes === 'number' &&
+    Number.isFinite(caps.MaxAttachmentSizeBytes) &&
+    caps.MaxAttachmentSizeBytes > 0
+      ? Math.floor(caps.MaxAttachmentSizeBytes)
+      : DEFAULT_MAX_OUTBOUND_ATTACHMENT_BYTES;
+  let runningBytes = 0;
+  for (let i = 0; i < attachments.length; i++) {
+    const att = attachments[i]!;
+    const check = ValidateClientOutboundAttachment(
+      {
+        FileName: att.FileName,
+        ContentType: att.ContentType,
+        SizeBytes: att.SizeBytes,
+      },
+      attachments.slice(0, i),
+      {
+        MaxAttachmentSizeBytes: maxFileBytes,
+        MaxAttachmentCount: maxCount,
+        MaxTotalAttachmentBytes: DEFAULT_MAX_OUTBOUND_TOTAL_ATTACHMENT_BYTES,
+      },
+    );
+    if (check.Valid === false) {
+      return check.ErrorMessage;
+    }
+    runningBytes += att.SizeBytes;
+    if (runningBytes > DEFAULT_MAX_OUTBOUND_TOTAL_ATTACHMENT_BYTES) {
+      return `Total attachment size exceeds the ${FormatAttachmentFileSize(DEFAULT_MAX_OUTBOUND_TOTAL_ATTACHMENT_BYTES)} limit.`;
+    }
+  }
+  return null;
 }
 
 /** Evaluate send readiness, external-audience guardrail, and AI drafting eligibility. */
@@ -850,11 +932,20 @@ export function ValidateComposerDraft(
   const unbackedAttachment = FindUnbackedAttachments(draft)[0] ?? null;
 
   const supportsSubject = options?.Capabilities?.SupportsSubjectEditing ?? true;
-  const supportsOutboundAttachments = options?.Capabilities?.SupportsOutboundAttachments ?? true;
+  const supportsNewConversation = options?.Capabilities?.SupportsNewConversation ?? true;
+  const attachmentLimitError = validateStagedAttachmentsAgainstCapabilities(
+    draft.Attachments,
+    options?.Capabilities,
+  );
 
   let blockingReason: string | null = null;
   if (!draft.AccountID.trim()) {
     blockingReason = 'Select a connected account before sending.';
+  } else if (draft.Mode === 'compose' && !supportsNewConversation) {
+    blockingReason =
+      'The selected account only supports replying inside existing conversations. Choose another account to start a new message.';
+  } else if (attachmentLimitError) {
+    blockingReason = attachmentLimitError;
   } else if (!isChatReply && allRecipients.length === 0) {
     blockingReason = 'Add at least one recipient before sending.';
   } else if (invalidRecipient) {
@@ -865,9 +956,6 @@ export function ValidateComposerDraft(
     blockingReason = 'Enter a subject before sending.';
   } else if (!draft.BodyPlainText.trim()) {
     blockingReason = 'Write a message before sending.';
-  } else if (!supportsOutboundAttachments && draft.Attachments.length > 0) {
-    blockingReason =
-      'The selected account does not support outbound file attachments. Remove attached files or switch to an attachment-capable account.';
   } else if (unbackedAttachment) {
     const isCrossAccountStored =
       draft.Mode === 'compose' &&

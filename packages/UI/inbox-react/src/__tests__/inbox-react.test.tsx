@@ -419,34 +419,37 @@ describe('@memberjunction/inbox-react (L1R wrappers over @memberjunction/inbox-c
       MaxAttachmentCount: 5,
     };
     data.ChannelTypes.push({
-      ID: 'ch-teams',
-      Name: 'Teams',
-      DisplayName: 'Microsoft Teams',
-      DriverClass: 'TeamsDelegatedChat',
+      ID: 'ch-collab',
+      Name: 'MJ Collaboration',
+      DisplayName: 'MJ Collaboration',
+      DriverClass: 'MJCollaboration',
       Category: 'FirstParty',
-      AuthMode: 'OAuthDelegated',
+      AuthMode: 'Native',
       Icon: 'fa-solid fa-comments',
       IsActive: true,
       Capabilities: {
-        Shape: 'Chat',
+        Shape: 'Conversation',
+        ConversationModel: 'chat-stream',
+        SupportedReplyModes: ['reply'],
+        SupportsRecipientEditing: false,
+        SupportsSubjectEditing: false,
         SupportsRichHtml: false,
         SupportsThreads: true,
         SupportsAttachments: true,
         SupportsOutboundAttachments: false,
-        ReadStateMode: 'InboundOnly',
+        SupportsNewConversation: true,
+        ReadStateMode: 'Bidirectional',
         CachePolicy: 'EncryptedBodyCache',
         ExternalAudienceAware: false,
-        InteractionMode: 'chat-stream',
-        SupportsSubjectEditing: false,
       },
     });
     data.Accounts.push({
-      ID: 'acct-teams',
-      ChannelTypeID: 'ch-teams',
-      ChannelTypeName: 'Teams',
-      DriverClass: 'TeamsDelegatedChat',
+      ID: 'acct-collab',
+      ChannelTypeID: 'ch-collab',
+      ChannelTypeName: 'MJ Collaboration',
+      DriverClass: 'MJCollaboration',
       Category: 'FirstParty',
-      DisplayLabel: 'ICF Teams Chat',
+      DisplayLabel: 'ICF Collaboration Chat',
       AddressOrHandle: 'claire@icf.example',
       AccountScope: 'Personal',
       HealthStatus: 'Healthy',
@@ -472,6 +475,8 @@ describe('@memberjunction/inbox-react (L1R wrappers over @memberjunction/inbox-c
       OutboxSendsAt: new Date(Date.now() + 10_000).toISOString(),
     }));
 
+    const cancelSpy = vi.fn(async () => true);
+
     const { container, getByTestId } = render(
       <MJInboxWorkspace
         Data={data}
@@ -479,6 +484,7 @@ describe('@memberjunction/inbox-react (L1R wrappers over @memberjunction/inbox-c
         Callbacks={{
           OnSearchRecipients: searchSpy,
           OnSendReply: sendReplySpy,
+          OnCancelUndoOutbox: cancelSpy,
         }}
       />,
     );
@@ -487,6 +493,8 @@ describe('@memberjunction/inbox-react (L1R wrappers over @memberjunction/inbox-c
     fireEvent.click(getByTestId('inbox-compose-btn'));
     expect(container.querySelector('[data-testid="inbox-compose-attach-btn"]')).not.toBeNull();
     expect(container.querySelector('[data-testid="inbox-compose-subject"]')).not.toBeNull();
+    expect(container.querySelector('[data-testid="inbox-compose-cc-bcc-row"]')).not.toBeNull();
+    expect(container.querySelector('[data-testid="inbox-compose-provider-mode"]')?.textContent).toBe('Email');
 
     // Smart autocomplete with Recent pill + Enter selection
     const toInput = getByTestId('inbox-compose-to-input') as HTMLInputElement;
@@ -498,9 +506,11 @@ describe('@memberjunction/inbox-react (L1R wrappers over @memberjunction/inbox-c
     fireEvent.keyDown(toInput, { key: 'Enter' });
     expect(container.querySelector('[data-testid="inbox-compose-chip-to-henri.delacroix@icf.example"]')).not.toBeNull();
 
-    // Switching From selector to Teams hides Subject, Cc/Bcc, and Attach button
+    // Switching From selector to chat-stream account hides Cc/Bcc, Subject, Attach button, and updates mode pill to Chat
     const acctSelect = getByTestId('inbox-compose-account-select') as HTMLSelectElement;
-    fireEvent.change(acctSelect, { target: { value: 'acct-teams' } });
+    fireEvent.change(acctSelect, { target: { value: 'acct-collab' } });
+    expect(container.querySelector('[data-testid="inbox-compose-provider-mode"]')?.textContent).toBe('Chat');
+    expect(container.querySelector('[data-testid="inbox-compose-cc-bcc-row"]')).toBeNull();
     expect(container.querySelector('[data-testid="inbox-compose-subject"]')).toBeNull();
     expect(container.querySelector('[data-testid="inbox-compose-attach-btn"]')).toBeNull();
     fireEvent.click(getByTestId('inbox-compose-cancel-btn'));

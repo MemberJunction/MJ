@@ -85,6 +85,7 @@ import {
   CreateRecipientAutocompleteState,
   HandleRecipientAutocompleteKeyDown,
   RenderRecipientAutocompleteList,
+  ResetRecipientAutocompleteState,
   type RecipientAutocompleteState,
 } from './recipient-autocomplete.js';
 
@@ -209,6 +210,7 @@ function computeThreadReplySourceKey(
   thread: InboxThreadModel,
   currentUserAddress?: string | null,
   accountAddress?: string | null,
+  channelTypes?: ReadonlyArray<InboxChannelTypeModel>,
 ): string {
   const nonDraftMessages = thread.Messages.filter(IsEligibleReplyAnchorMessage);
   const latestInbound = [...nonDraftMessages].reverse().find((m) => m.Direction === 'Inbound');
@@ -227,7 +229,7 @@ function computeThreadReplySourceKey(
     thread.ChannelShape,
     thread.ChannelDriverClass,
     thread.SourceChannelKind ?? '',
-    IsChatChannelThread(thread) ? '1' : '0',
+    IsChatChannelThread(thread, channelTypes) ? '1' : '0',
     (currentUserAddress ?? '').trim().toLowerCase(),
     (accountAddress ?? '').trim().toLowerCase(),
     (thread.SenderAddress ?? '').trim().toLowerCase(),
@@ -258,6 +260,7 @@ export class MJInboxComposerController {
   private statusNoticeKind: 'general' | 'audience' = 'general';
   private readonly sendingThreadKeys = new Set<string>();
   private readonly pendingAttachmentReadsByThread = new Map<string, number>();
+  private readonly draftGenByThread = new Map<string, number>();
   private readonly attachmentErrorByThread = new Map<string, string>();
   private readonly draftRequestSeqByThread = new Map<string, number>();
   private readonly previewSeqByThread = new Map<string, number>();
@@ -274,6 +277,9 @@ export class MJInboxComposerController {
     CC: [],
   };
   private readonly recipientSearchSeq: Record<'To' | 'CC', number> = { To: 0, CC: 0 };
+  private activeRecipientInputs: Record<'To' | 'CC', HTMLInputElement | null> = { To: null, CC: null };
+  private activeSuggestionHosts: Record<'To' | 'CC', HTMLElement | null> = { To: null, CC: null };
+  private renderGen = 0;
   private isPreviewingAudience = false;
   private editorHandle: InboxRichEditorHandle | null = null;
   private isDestroyed = false;
@@ -307,6 +313,7 @@ export class MJInboxComposerController {
         'replyAll',
         this.options.CurrentUserAddress,
         this.options.AccountAddress,
+        this.options.ChannelTypes,
       );
       if (replyAllDraft.To.length + replyAllDraft.CC.length > 1) {
         return 'replyAll';
@@ -372,6 +379,7 @@ export class MJInboxComposerController {
       }
       this.pendingToInputValue = '';
       this.pendingCcInputValue = '';
+      this.resetAllRecipientAutocompleteState();
       this.chatToolbarOpen = false;
       const syncOutcome = this.syncThread(
         nextThread,
@@ -460,6 +468,7 @@ export class MJInboxComposerController {
     this.invalidatePendingPreviews();
     this.pendingToInputValue = '';
     this.pendingCcInputValue = '';
+    this.resetAllRecipientAutocompleteState();
     this.userEditedRecipientsByThread.delete(activeKey);
     this.pendingRefusalRefreshByThread.delete(activeKey);
     this.draftRequestSeqByThread.set(
@@ -658,6 +667,7 @@ export class MJInboxComposerController {
       targetKey,
       (this.draftRequestSeqByThread.get(targetKey) ?? 0) + 1,
     );
+    this.bumpDraftGen(targetKey);
     this.staleRecipientsByThread.delete(targetKey);
     // R4-H14: Preserve explicit recipient intent on restored non-chat drafts (especially BCC-only
     // or customized drafts) so unrelated thread updates (e.g. starring) never overwrite or add recipients.
@@ -677,6 +687,7 @@ export class MJInboxComposerController {
             defMode,
             this.options.CurrentUserAddress,
             this.options.AccountAddress,
+            this.options.ChannelTypes,
           );
           return !(
             areRecipientListsEqual(restoredDraft.To, def.To) &&
@@ -713,6 +724,9 @@ export class MJInboxComposerController {
 
     if (isActive) {
       this.draft = restoredDraft;
+      this.pendingToInputValue = '';
+      this.pendingCcInputValue = '';
+      this.resetAllRecipientAutocompleteState();
       this.setStatusNotice(
         options?.Notice !== undefined ? options.Notice : 'Send cancelled — draft restored.',
         'general',
@@ -763,6 +777,7 @@ export class MJInboxComposerController {
 
   public Render(): void {
     if (!this.container) return;
+    this.renderGen++;
     const doc = this.container.ownerDocument;
     const hadFocus = Boolean(this.editorHandle?.HasFocus());
 
@@ -770,6 +785,8 @@ export class MJInboxComposerController {
     this.listeners.Clear();
     this.autocompleteListeners.To.Clear();
     this.autocompleteListeners.CC.Clear();
+    this.activeRecipientInputs = { To: null, CC: null };
+    this.activeSuggestionHosts = { To: null, CC: null };
     ClearEl(this.container);
 
     if (!this.options.Thread || !this.draft) {
@@ -1063,6 +1080,31 @@ export class MJInboxComposerController {
     const readingAtts = this.isActiveThreadReadingAttachments();
     const undoSec = this.getEffectiveUndoSeconds();
 
+    const sendBtn = CreateBtn(
+      doc,
+      'mj-inbox-btn-primary mj-inbox-chat-send-btn',
+      '',
+      'inbox-composer-send-btn',
+    );
+    const sendIcon = CreateEl(doc, 'i', 'fa-solid fa-paper-plane');
+    sendIcon.setAttribute('aria-hidden', 'true');
+    const sendLabel = sending
+      ? undoSec > 0
+        ? 'Queueing...'
+        : 'Sending...'
+      : undoSec > 0
+        ? `Send (${undoSec}s)`
+        : 'Send';
+    sendBtn.append(sendIcon, CreateEl(doc, 'span', 'mj-inbox-chat-send-label', sendLabel));
+    sendBtn.title = 'Send message (Enter)';
+    sendBtn.disabled = sending || readingAtts || !validation.CanSend;
+    this.listeners.Add(sendBtn, 'click', () => {
+      void this.handleSend();
+    });
+
+    // MJ Convention: Primary action button ALWAYS leftmost
+    actions.appendChild(sendBtn);
+
     if (caps.SupportsOutboundAttachments) {
       const attachCtrl = BuildAttachFileControl(doc, this.listeners, {
         ButtonTestId: 'inbox-composer-attach-btn',
@@ -1125,28 +1167,6 @@ export class MJInboxComposerController {
       void this.handleDraftReply();
     });
 
-    const sendBtn = CreateBtn(
-      doc,
-      'mj-inbox-btn-primary mj-inbox-chat-send-btn',
-      '',
-      'inbox-composer-send-btn',
-    );
-    const sendIcon = CreateEl(doc, 'i', 'fa-solid fa-paper-plane');
-    sendIcon.setAttribute('aria-hidden', 'true');
-    const sendLabel = sending
-      ? undoSec > 0
-        ? 'Queueing...'
-        : 'Sending...'
-      : undoSec > 0
-        ? `Send (${undoSec}s)`
-        : 'Send';
-    sendBtn.append(sendIcon, CreateEl(doc, 'span', 'mj-inbox-chat-send-label', sendLabel));
-    sendBtn.title = 'Send message (Enter)';
-    sendBtn.disabled = sending || readingAtts || !validation.CanSend;
-    this.listeners.Add(sendBtn, 'click', () => {
-      void this.handleSend();
-    });
-
     actions.append(draftBtn);
     if (this.options.OnToggleExpanded) {
       const expandBtn = CreateInboxIconButton(
@@ -1164,7 +1184,6 @@ export class MJInboxComposerController {
       });
       actions.appendChild(expandBtn);
     }
-    actions.append(sendBtn);
     return actions;
   }
 
@@ -1202,6 +1221,39 @@ export class MJInboxComposerController {
     );
   }
 
+  private getDraftGen(threadKey: string): number {
+    return this.draftGenByThread.get(threadKey) ?? 0;
+  }
+
+  private bumpDraftGen(threadKey: string): number {
+    const next = this.getDraftGen(threadKey) + 1;
+    this.draftGenByThread.set(threadKey, next);
+    return next;
+  }
+
+  private resetAllRecipientAutocompleteState(): void {
+    this.recipientSearchSeq.To++;
+    this.recipientSearchSeq.CC++;
+    this.remoteSuggestions.To = [];
+    this.remoteSuggestions.CC = [];
+    ResetRecipientAutocompleteState(
+      this.autocompleteState.To,
+      this.activeRecipientInputs.To,
+      'mj-inbox-composer-listbox-to',
+      false,
+    );
+    ResetRecipientAutocompleteState(
+      this.autocompleteState.CC,
+      this.activeRecipientInputs.CC,
+      'mj-inbox-composer-listbox-cc',
+      false,
+    );
+    this.autocompleteListeners.To.Clear();
+    this.autocompleteListeners.CC.Clear();
+    if (this.activeSuggestionHosts.To) ClearEl(this.activeSuggestionHosts.To);
+    if (this.activeSuggestionHosts.CC) ClearEl(this.activeSuggestionHosts.CC);
+  }
+
   private getActiveAttachmentError(): string | null {
     return this.lastThreadId ? (this.attachmentErrorByThread.get(this.lastThreadId.toLowerCase()) ?? null) : null;
   }
@@ -1222,6 +1274,7 @@ export class MJInboxComposerController {
       'forward',
       this.options.CurrentUserAddress,
       this.options.AccountAddress,
+      this.options.ChannelTypes,
     ).BodyPlainText.trim();
   }
 
@@ -1230,6 +1283,9 @@ export class MJInboxComposerController {
     existingDraft: InboxComposerDraftState | null,
     referenceThread?: InboxThreadModel | null,
   ): boolean {
+    if ((this.pendingAttachmentReadsByThread.get(threadKey) ?? 0) > 0) {
+      return true;
+    }
     const defaultForwardBody = this.getDefaultForwardBody(
       existingDraft?.ThreadID ?? referenceThread?.ID ?? threadKey,
       referenceThread,
@@ -1355,6 +1411,7 @@ export class MJInboxComposerController {
     }
     if (files.length === 0) return;
 
+    const originDraftGen = this.getDraftGen(targetKey);
     this.attachmentErrorByThread.delete(targetKey);
     this.pendingAttachmentReadsByThread.set(
       targetKey,
@@ -1365,7 +1422,11 @@ export class MJInboxComposerController {
     try {
       for (let i = 0; i < files.length; i++) {
         const file = files[i]!;
-        if (this.isDestroyed || this.sendingThreadKeys.has(targetKey)) {
+        if (
+          this.isDestroyed ||
+          this.sendingThreadKeys.has(targetKey) ||
+          originDraftGen !== this.getDraftGen(targetKey)
+        ) {
           return;
         }
         const liveDraft = this.isThreadActive(targetThreadId)
@@ -1396,7 +1457,11 @@ export class MJInboxComposerController {
 
         try {
           const base64 = await ReadFileToBase64(file);
-          if (this.isDestroyed || this.sendingThreadKeys.has(targetKey)) {
+          if (
+            this.isDestroyed ||
+            this.sendingThreadKeys.has(targetKey) ||
+            originDraftGen !== this.getDraftGen(targetKey)
+          ) {
             return;
           }
           const latestDraft = this.isThreadActive(targetThreadId)
@@ -1483,6 +1548,7 @@ export class MJInboxComposerController {
       mode,
       this.options.CurrentUserAddress,
       this.options.AccountAddress,
+      this.options.ChannelTypes,
     );
     if (mode === 'forward') {
       const savedForward = memory.ForwardState;
@@ -1580,6 +1646,7 @@ export class MJInboxComposerController {
       mode,
       this.options.CurrentUserAddress,
       this.options.AccountAddress,
+      this.options.ChannelTypes,
     );
     this.staleRecipientsByThread.delete(threadKey);
     this.userEditedRecipientsByThread.delete(threadKey);
@@ -1590,6 +1657,7 @@ export class MJInboxComposerController {
         thread,
         this.options.CurrentUserAddress,
         this.options.AccountAddress,
+        this.options.ChannelTypes,
       ),
     );
     this.saveActiveDraft();
@@ -1601,7 +1669,7 @@ export class MJInboxComposerController {
     draft: InboxComposerDraftState,
   ): DraftReconcileOutcome {
     const threadKey = thread.ID.toLowerCase();
-    const isThreadChat = IsChatChannelThread(thread);
+    const isThreadChat = IsChatChannelThread(thread, this.options.ChannelTypes);
     // R6-11: If thread hydration failed/revoked (HydrationError or scrubbed unhydrated thread),
     // immediately scrub any cached verified hash/participants even when user has an unsent body!
     const isRevokedOrScrubbed =
@@ -1660,6 +1728,7 @@ export class MJInboxComposerController {
         'reply',
         this.options.CurrentUserAddress,
         this.options.AccountAddress,
+        this.options.ChannelTypes,
       );
       this.draftSourceKeyByThread.set(
         threadKey,
@@ -1716,6 +1785,7 @@ export class MJInboxComposerController {
       mode,
       this.options.CurrentUserAddress,
       this.options.AccountAddress,
+      this.options.ChannelTypes,
     );
     const sameRecipients =
       areRecipientListsEqual(draft.To, fresh.To) &&
@@ -1841,6 +1911,7 @@ export class MJInboxComposerController {
       mode,
       this.options.CurrentUserAddress,
       this.options.AccountAddress,
+      this.options.ChannelTypes,
     );
     const activeKey = this.options.Thread.ID.toLowerCase();
     this.invalidatePendingPreviews();
@@ -2376,12 +2447,15 @@ export class MJInboxComposerController {
         void this.refreshAudiencePreview();
       };
 
+      this.activeRecipientInputs.To = input;
+      this.activeSuggestionHosts.To = suggestionsHost;
       this.listeners.Add(input, 'input', () => {
         this.pendingToInputValue = input.value;
         this.autocompleteState.To.IsDismissed = false;
         this.autocompleteState.To.ActiveIndex = 0;
+        this.autocompleteState.To.HasExplicitSelection = false;
         this.renderReplySuggestions(doc, 'To', input, suggestionsHost);
-        this.triggerReplyRecipientSearch(doc, 'To', input, suggestionsHost);
+        this.triggerReplyRecipientSearch(doc, 'To');
       });
       this.listeners.Add(input, 'keydown', (evt) => {
         const keyEvt = evt as KeyboardEvent;
@@ -2426,7 +2500,12 @@ export class MJInboxComposerController {
         if (focusEvt.relatedTarget instanceof Node && suggestionsHost.contains(focusEvt.relatedTarget)) {
           return;
         }
-        this.autocompleteState.To.IsDismissed = true;
+        ResetRecipientAutocompleteState(
+          this.autocompleteState.To,
+          input,
+          'mj-inbox-composer-listbox-to',
+          true,
+        );
         this.autocompleteListeners.To.Clear();
         ClearEl(suggestionsHost);
       });
@@ -2448,31 +2527,58 @@ export class MJInboxComposerController {
     input.value = draft.To.map((r) => r.Address).join(', ');
     input.disabled = sending;
     const fwdSuggestionsHost = CreateEl(doc, 'div', 'mj-inbox-composer-suggestions-host');
+    this.activeRecipientInputs.To = input;
+    this.activeSuggestionHosts.To = fwdSuggestionsHost;
 
     const applyForwardAutocomplete = (candidate: InboxRecipientCandidate): void => {
       if (!this.draft) return;
-      const existingAddrs = this.draft.To.map((r) => r.Address.trim().toLowerCase());
-      if (!existingAddrs.includes(candidate.Address.trim().toLowerCase())) {
-        this.markActiveRecipientsEdited();
-        this.draft = {
-          ...this.draft,
-          To: [
-            ...this.draft.To,
-            {
-              Name: candidate.Name,
-              Address: candidate.Address,
-              Role: 'To',
-              IsExternal: candidate.IsExternal,
-            },
-          ],
-          ExternalAcknowledged: false,
-          ServerAudienceHash: null,
-          ServerRequiresExternalConfirmation: false,
-        };
-        this.saveActiveDraft();
+      const rawSegments = input.value.split(/[;,]/);
+      const prefixSegments = rawSegments.slice(0, -1).map((s) => s.trim()).filter(Boolean);
+      const prefixParsed = prefixSegments.length > 0
+        ? ParseRecipientInput(
+            prefixSegments.join(', '),
+            'To',
+            this.options.Governance.EffectivePolicy.InternalDomains,
+            this.draft.AccountAddress ?? this.options.AccountAddress,
+          )
+        : [];
+      const merged: InboxParticipantModel[] = [];
+      const seen = new Set<string>();
+      for (const p of prefixParsed) {
+        const key = p.Address.trim().toLowerCase();
+        if (key && !seen.has(key)) {
+          seen.add(key);
+          merged.push(p);
+        }
       }
-      this.autocompleteState.To = CreateRecipientAutocompleteState();
+      const candKey = candidate.Address.trim().toLowerCase();
+      if (candKey && !seen.has(candKey)) {
+        seen.add(candKey);
+        merged.push({
+          Name: candidate.Name,
+          Address: candidate.Address,
+          Role: 'To',
+          IsExternal: candidate.IsExternal,
+        });
+      }
+      this.markActiveRecipientsEdited();
+      this.draft = {
+        ...this.draft,
+        To: merged,
+        ExternalAcknowledged: false,
+        ServerAudienceHash: null,
+        ServerRequiresExternalConfirmation: false,
+      };
+      this.saveActiveDraft();
+      this.pendingToInputValue = '';
+      this.recipientSearchSeq.To++;
       this.remoteSuggestions.To = [];
+      ResetRecipientAutocompleteState(
+        this.autocompleteState.To,
+        input,
+        'mj-inbox-composer-listbox-to',
+        false,
+      );
       this.Render();
       void this.refreshAudiencePreview();
     };
@@ -2483,8 +2589,9 @@ export class MJInboxComposerController {
       this.pendingToInputValue = lastToken;
       this.autocompleteState.To.IsDismissed = false;
       this.autocompleteState.To.ActiveIndex = 0;
+      this.autocompleteState.To.HasExplicitSelection = false;
       this.renderReplySuggestions(doc, 'To', input, fwdSuggestionsHost, applyForwardAutocomplete);
-      this.triggerReplyRecipientSearch(doc, 'To', input, fwdSuggestionsHost, applyForwardAutocomplete);
+      this.triggerReplyRecipientSearch(doc, 'To', applyForwardAutocomplete);
     });
     this.listeners.Add(input, 'keydown', (evt) => {
       const keyEvt = evt as KeyboardEvent;
@@ -2584,10 +2691,20 @@ export class MJInboxComposerController {
     input.value = this.pendingCcInputValue;
     input.disabled = sending;
     const ccSuggestionsHost = CreateEl(doc, 'div', 'mj-inbox-composer-suggestions-host');
+    this.activeRecipientInputs.CC = input;
+    this.activeSuggestionHosts.CC = ccSuggestionsHost;
 
     const commitCcInput = (restoreFocus: boolean): void => {
       const raw = input.value.trim();
       this.pendingCcInputValue = '';
+      this.recipientSearchSeq.CC++;
+      this.remoteSuggestions.CC = [];
+      ResetRecipientAutocompleteState(
+        this.autocompleteState.CC,
+        input,
+        'mj-inbox-composer-listbox-cc',
+        false,
+      );
       this.autocompleteListeners.CC.Clear();
       ClearEl(ccSuggestionsHost);
       if (!raw || !this.draft) return;
@@ -2635,8 +2752,9 @@ export class MJInboxComposerController {
       this.pendingCcInputValue = input.value;
       this.autocompleteState.CC.IsDismissed = false;
       this.autocompleteState.CC.ActiveIndex = 0;
+      this.autocompleteState.CC.HasExplicitSelection = false;
       this.renderReplySuggestions(doc, 'CC', input, ccSuggestionsHost);
-      this.triggerReplyRecipientSearch(doc, 'CC', input, ccSuggestionsHost);
+      this.triggerReplyRecipientSearch(doc, 'CC');
     });
     this.listeners.Add(input, 'keydown', (evt) => {
       const keyEvt = evt as KeyboardEvent;
@@ -2685,6 +2803,12 @@ export class MJInboxComposerController {
         return;
       }
       this.autocompleteState.CC.IsDismissed = true;
+      ResetRecipientAutocompleteState(
+        this.autocompleteState.CC,
+        input,
+        'mj-inbox-composer-listbox-cc',
+        true,
+      );
       this.autocompleteListeners.CC.Clear();
       ClearEl(ccSuggestionsHost);
     });
@@ -2698,14 +2822,14 @@ export class MJInboxComposerController {
   private triggerReplyRecipientSearch(
     doc: Document,
     role: 'To' | 'CC',
-    input: HTMLInputElement,
-    suggestionsHost: HTMLElement,
     onSelectOverride?: (candidate: InboxRecipientCandidate) => void,
   ): void {
     if (!this.options.OnSearchRecipients || !this.draft) return;
     const rawQuery = role === 'To' ? this.pendingToInputValue : this.pendingCcInputValue;
     const trimmed = rawQuery.trim();
     const seq = ++this.recipientSearchSeq[role];
+    const originRenderGen = this.renderGen;
+    const originThreadId = this.lastThreadId;
     const accountId = this.draft.AccountID || null;
     if (trimmed.length < 2) {
       this.remoteSuggestions[role] = [];
@@ -2715,8 +2839,16 @@ export class MJInboxComposerController {
       .OnSearchRecipients(trimmed, accountId)
       .then((results) => {
         if (this.isDestroyed || seq !== this.recipientSearchSeq[role]) return;
+        if (originRenderGen !== this.renderGen) return;
+        if (!this.draft || !InboxIdsEqual(this.lastThreadId, originThreadId)) return;
+        if (accountId && !InboxIdsEqual(this.draft.AccountID, accountId)) return;
+        const currentQuery = (role === 'To' ? this.pendingToInputValue : this.pendingCcInputValue).trim();
+        if (currentQuery !== trimmed) return;
+        const liveInput = this.activeRecipientInputs[role];
+        const liveHost = this.activeSuggestionHosts[role];
+        if (!liveInput || !liveHost || !liveHost.isConnected) return;
         this.remoteSuggestions[role] = results;
-        this.renderReplySuggestions(doc, role, input, suggestionsHost, onSelectOverride);
+        this.renderReplySuggestions(doc, role, liveInput, liveHost, onSelectOverride);
       })
       .catch(() => {
         // Non-fatal autocomplete error falls back to local candidates.
@@ -2739,7 +2871,15 @@ export class MJInboxComposerController {
       ClearEl(suggestionsHost);
       return;
     }
-    const exclude = [...this.draft.To, ...this.draft.CC, ...this.draft.BCC].map((r) => r.Address);
+    const exclude =
+      this.draft.Mode === 'forward' && role === 'To'
+        ? input.value
+            .split(/[;,]/)
+            .slice(0, -1)
+            .map((seg) => seg.trim())
+            .filter(Boolean)
+            .concat([...this.draft.CC, ...this.draft.BCC].map((r) => r.Address))
+        : [...this.draft.To, ...this.draft.CC, ...this.draft.BCC].map((r) => r.Address);
     const matches = RankAndMergeRecipientCandidates(
       this.options.RecipientCandidates ?? [],
       this.remoteSuggestions[role],
@@ -3217,7 +3357,7 @@ export class MJInboxComposerController {
       Attachments: [...this.draft.Attachments],
     };
 
-    const isChat = IsChatChannelThread(this.options.Thread);
+    const isChat = IsChatChannelThread(this.options.Thread, this.options.ChannelTypes);
     const shouldRestoreFocusAfterSend = Boolean(this.editorHandle?.HasFocus()) || isChat;
 
     let validation = this.validateDraft(capturedDraft);
@@ -3665,7 +3805,9 @@ export class MJInboxComposerController {
           'reply',
           this.options.CurrentUserAddress,
           this.options.AccountAddress,
+          this.options.ChannelTypes,
         );
+        this.bumpDraftGen(targetKey);
         const threadUnchangedSinceSend =
           capturedThreadSourceKey !== null && currentSourceKey === capturedThreadSourceKey;
         const shouldCarryChatAudience =

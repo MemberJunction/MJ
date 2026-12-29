@@ -74,6 +74,7 @@ import {
   CreateRecipientAutocompleteState,
   HandleRecipientAutocompleteKeyDown,
   RenderRecipientAutocompleteList,
+  ResetRecipientAutocompleteState,
   type RecipientAutocompleteState,
 } from './recipient-autocomplete.js';
 
@@ -161,6 +162,7 @@ export class MJInboxComposeModalController {
     BCC: CreateRecipientAutocompleteState(),
   };
   private searchSeq: Record<RecipientRoleKey, number> = { To: 0, CC: 0, BCC: 0 };
+  private renderGen = 0;
   private previewSeq = 0;
   private sendSessionSeq = 0;
   private sendingSessionSeq: number | null = null;
@@ -183,7 +185,10 @@ export class MJInboxComposeModalController {
 
   private getSendCapableAccounts(): InboxAccountModel[] {
     const active = this.options.Accounts.filter((a) => a.IsActive);
-    return active.length > 0 ? active : this.options.Accounts;
+    const base = active.length > 0 ? active : this.options.Accounts;
+    return base.filter(
+      (a) => ResolveAccountCapabilities(a, this.options.ChannelTypes).SupportsNewConversation,
+    );
   }
 
   private getSelectedAccount(): InboxAccountModel | null {
@@ -191,8 +196,15 @@ export class MJInboxComposeModalController {
     if (this.draft?.AccountID) {
       const match = candidates.find((a) => InboxIdsEqual(a.ID, this.draft.AccountID));
       if (match) return match;
+      const anyMatch = this.options.Accounts.find((a) => InboxIdsEqual(a.ID, this.draft.AccountID));
+      if (anyMatch) return anyMatch;
     }
     return candidates[0] ?? null;
+  }
+
+  private getActiveRecipientRoles(caps?: ResolvedInboxChannelCapabilities): ReadonlyArray<RecipientRoleKey> {
+    const effectiveCaps = caps ?? this.getSelectedAccountCapabilities();
+    return IsChatConversationModel(effectiveCaps) ? ['To'] : ['To', 'CC', 'BCC'];
   }
 
   private getSelectedAccountCapabilities(): ResolvedInboxChannelCapabilities {
@@ -363,7 +375,14 @@ export class MJInboxComposeModalController {
     this.sourceDraftAccountId = resolvedSourceAccountId;
     this.queries = { To: '', CC: '', BCC: '' };
     this.remoteSuggestions = { To: [], CC: [], BCC: [] };
+    this.autocompleteState = {
+      To: CreateRecipientAutocompleteState(),
+      CC: CreateRecipientAutocompleteState(),
+      BCC: CreateRecipientAutocompleteState(),
+    };
+    this.attachmentErrorMessage = null;
     this.errorMessage = null;
+    this.syncAttachmentValidationErrors();
     this.options.IsOpen = true;
     this.Render();
     if (
@@ -398,6 +417,7 @@ export class MJInboxComposeModalController {
 
   public Render(): void {
     if (!this.container) return;
+    this.renderGen++;
     this.clearDynamicHosts();
     ClearEl(this.container);
 
@@ -679,12 +699,24 @@ export class MJInboxComposeModalController {
 
     const iconBadge = CreateEl(doc, 'span', 'mj-inbox-from-provider-badge');
     iconBadge.setAttribute('aria-hidden', 'true');
-    const vendorKind = ResolveVendorIconKind({
-      DriverClass: selectedAcct?.DriverClass,
-      DisplayName: selectedAcct?.ChannelTypeName,
-      SourceChannelKind: caps.ConversationModel === 'email-threaded' ? 'Email' : null,
-    });
-    iconBadge.appendChild(CreateVendorChannelIcon(doc, vendorKind, 15));
+    const matchedChannel =
+      selectedAcct && this.options.ChannelTypes
+        ? this.options.ChannelTypes.find((c) => InboxIdsEqual(c.ID, selectedAcct.ChannelTypeID))
+        : undefined;
+    const rawChannelIcon = matchedChannel?.Icon?.trim() ?? '';
+    if (rawChannelIcon) {
+      const faIcon = CreateEl(doc, 'i', rawChannelIcon);
+      faIcon.setAttribute('aria-hidden', 'true');
+      iconBadge.appendChild(faIcon);
+    } else {
+      const fallbackIcon = CreateEl(
+        doc,
+        'i',
+        IsChatConversationModel(caps) ? 'fa-solid fa-comments' : 'fa-solid fa-envelope',
+      );
+      fallbackIcon.setAttribute('aria-hidden', 'true');
+      iconBadge.appendChild(fallbackIcon);
+    }
 
     const select = doc.createElement('select');
     select.className = 'mj-inbox-select mj-inbox-from-select';
@@ -757,6 +789,10 @@ export class MJInboxComposeModalController {
     const nextAccount = this.getSendCapableAccounts().find((a) => InboxIdsEqual(a.ID, select.value)) ?? null;
     const nextCaps = ResolveAccountCapabilities(nextAccount, this.options.ChannelTypes);
     const isNextChat = IsChatConversationModel(nextCaps);
+    if (isNextChat) {
+      this.queries.CC = '';
+      this.queries.BCC = '';
+    }
     this.draft = {
       ...this.draft,
       AccountID: select.value,
@@ -769,20 +805,32 @@ export class MJInboxComposeModalController {
       ServerRequiresExternalConfirmation: false,
     };
     this.attachmentErrorMessage = null;
-    const unbacked = FindUnbackedAttachments(this.draft);
-    if (!nextCaps.SupportsOutboundAttachments && this.draft.Attachments.length > 0) {
-      const msg =
-        'The selected account does not support outbound file attachments. Remove staged attachments or choose an email account.';
-      this.attachmentErrorMessage = msg;
-      this.errorMessage = msg;
-    } else if (unbacked.length > 0) {
-      this.errorMessage = this.validateDraft(this.draft).BlockingReason;
-    } else {
-      this.errorMessage = null;
-    }
+    this.errorMessage = null;
+    this.syncAttachmentValidationErrors();
     // Always re-render so provider icon, dynamic CC/BCC/Subject fields, and attachment controls adapt immediately!
     this.Render();
     void this.refreshAudiencePreview();
+  }
+
+  private syncAttachmentValidationErrors(): void {
+    const nextCaps = this.getSelectedAccountCapabilities();
+    if (this.draft.Attachments.length === 0) {
+      this.attachmentErrorMessage = null;
+      return;
+    }
+    const check = this.validateDraft(this.draft);
+    const unbacked = FindUnbackedAttachments(this.draft);
+    if (
+      !nextCaps.SupportsOutboundAttachments ||
+      this.draft.Attachments.length > nextCaps.MaxAttachmentCount ||
+      this.draft.Attachments.some((a) => a.SizeBytes > nextCaps.MaxAttachmentSizeBytes)
+    ) {
+      this.attachmentErrorMessage = check.BlockingReason;
+      this.errorMessage = check.BlockingReason;
+    } else if (unbacked.length > 0) {
+      this.attachmentErrorMessage = check.BlockingReason;
+      this.errorMessage = check.BlockingReason;
+    }
   }
 
   private renderErrorInPlace(doc: Document): void {
@@ -855,9 +903,8 @@ export class MJInboxComposeModalController {
               Attachments: this.draft.Attachments.filter((a) => !InboxIdsEqual(a.ID, att.ID)),
             };
             this.attachmentErrorMessage = null;
-            if (FindUnbackedAttachments(this.draft).length === 0) {
-              this.errorMessage = null;
-            }
+            this.errorMessage = null;
+            this.syncAttachmentValidationErrors();
             this.Render();
           },
         });
@@ -992,12 +1039,13 @@ export class MJInboxComposeModalController {
       this.queries[role] = input.value;
       this.autocompleteState[role].IsDismissed = false;
       this.autocompleteState[role].ActiveIndex = 0;
+      this.autocompleteState[role].HasExplicitSelection = false;
       if (this.errorMessage) {
         this.errorMessage = null;
         this.renderErrorInPlace(doc);
       }
       this.renderSuggestionsList(doc, role, suggestionsHost);
-      this.triggerRemoteRecipientSearch(doc, role, input.value, suggestionsHost);
+      this.triggerRemoteRecipientSearch(doc, role, input.value);
       this.updateSubmitButton();
     });
 
@@ -1037,7 +1085,12 @@ export class MJInboxComposeModalController {
       if (input.value.trim()) {
         this.commitTypedRecipients(doc, role, true);
       } else {
-        this.autocompleteState[role].IsDismissed = true;
+        ResetRecipientAutocompleteState(
+          this.autocompleteState[role],
+          input,
+          `mj-inbox-compose-listbox-${roleLower}`,
+          true,
+        );
         this.recipientSuggestionListeners[role].Clear();
         ClearEl(suggestionsHost);
       }
@@ -1112,6 +1165,12 @@ export class MJInboxComposeModalController {
     this.searchSeq[role]++;
     this.queries[role] = '';
     this.remoteSuggestions[role] = [];
+    ResetRecipientAutocompleteState(
+      this.autocompleteState[role],
+      inputEl,
+      `mj-inbox-compose-listbox-${role.toLowerCase()}`,
+      false,
+    );
     if (inputEl) {
       inputEl.value = '';
     }
@@ -1128,11 +1187,11 @@ export class MJInboxComposeModalController {
     doc: Document,
     role: RecipientRoleKey,
     rawQuery: string,
-    suggestionsHost: HTMLElement,
   ): void {
     if (!this.options.OnSearchRecipients) return;
     const trimmed = rawQuery.trim();
     const seq = ++this.searchSeq[role];
+    const originRenderGen = this.renderGen;
     const targetAccountId = this.draft.AccountID || null;
     if (trimmed.length < 2) {
       this.remoteSuggestions[role] = [];
@@ -1141,10 +1200,14 @@ export class MJInboxComposeModalController {
     void this.options
       .OnSearchRecipients(trimmed, targetAccountId)
       .then((results) => {
-        if (seq !== this.searchSeq[role]) return;
+        if (this.isDestroyed || !this.options.IsOpen) return;
+        if (seq !== this.searchSeq[role] || originRenderGen !== this.renderGen) return;
         if (targetAccountId && !InboxIdsEqual(this.draft.AccountID, targetAccountId)) return;
+        if (this.queries[role].trim() !== trimmed) return;
+        const liveHost = this.recipientSuggestionHosts[role];
+        if (!liveHost || !liveHost.isConnected) return;
         this.remoteSuggestions[role] = results;
-        this.renderSuggestionsList(doc, role, suggestionsHost);
+        this.renderSuggestionsList(doc, role, liveHost);
       })
       .catch(() => {
         // Non-fatal autocomplete search failure falls back to local candidates.
@@ -1526,7 +1589,7 @@ export class MJInboxComposeModalController {
   }
 
   private hasUncommittedRecipientText(): boolean {
-    const roles: ReadonlyArray<RecipientRoleKey> = ['To', 'CC', 'BCC'];
+    const roles = this.getActiveRecipientRoles();
     for (const role of roles) {
       const inputEl = this.recipientInputs[role];
       const raw = (inputEl ? inputEl.value : this.queries[role]).trim();
@@ -1539,10 +1602,14 @@ export class MJInboxComposeModalController {
     if (this.isSending || this.hasPendingAttachmentReads) return false;
     if (validation.CanSend) return true;
     const caps = this.getSelectedAccountCapabilities();
+    if (!caps.SupportsNewConversation) return false;
     const subjectOk = !caps.SupportsSubjectEditing || this.draft.Subject.trim().length > 0;
-    const attachmentsOk = caps.SupportsOutboundAttachments || this.draft.Attachments.length === 0;
-    const hasCommittedRecipients =
-      this.draft.To.length + this.draft.CC.length + this.draft.BCC.length > 0;
+    const attachmentsOk =
+      (caps.SupportsOutboundAttachments || this.draft.Attachments.length === 0) &&
+      this.draft.Attachments.length <= caps.MaxAttachmentCount &&
+      this.draft.Attachments.every((a) => a.SizeBytes <= caps.MaxAttachmentSizeBytes);
+    const activeRoles = this.getActiveRecipientRoles(caps);
+    const hasCommittedRecipients = activeRoles.some((role) => this.draft[role].length > 0);
     return (
       !hasCommittedRecipients &&
       this.hasUncommittedRecipientText() &&
@@ -1581,7 +1648,7 @@ export class MJInboxComposeModalController {
     UncommittedError: string | null;
   } {
     const doc = this.container?.ownerDocument ?? null;
-    const roles: ReadonlyArray<RecipientRoleKey> = ['To', 'CC', 'BCC'];
+    const roles = this.getActiveRecipientRoles();
     let committedAny = false;
     const uncommitted: Array<{ Role: RecipientRoleKey; Value: string }> = [];
 

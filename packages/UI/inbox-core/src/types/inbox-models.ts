@@ -102,6 +102,8 @@ export interface InboxChannelCapabilitiesModel {
   MaxAttachmentSizeBytes?: number;
   /** Maximum number of attachments permitted per outbound message by this provider. */
   MaxAttachmentCount?: number;
+  /** Whether the provider can start brand-new conversations from `+ Compose` without an existing thread/channel target (defaults to true). */
+  SupportsNewConversation?: boolean;
   /** Whether the channel supports calendar/meeting invite cards and RSVP actions. */
   SupportsCalendar?: boolean;
   /** Whether the channel supports quoting an individual message into the reply composer. */

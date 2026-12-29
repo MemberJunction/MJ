@@ -508,7 +508,11 @@ describe('Outbound Attachments, Compose Provider Selector & Smart Recipient Auto
       expect(sendReplySpy.mock.calls[0]![0].Attachments).toHaveLength(1);
       expect(sendReplySpy.mock.calls[0]![0].Attachments[0].FileName).toBe('scores.csv');
 
-      // Verify ZERO duplicate floating Queued toast, and inline Undo restores the exact attachment!
+      // Verify ZERO duplicate floating Queued toast, inline Undo restores the exact attachment bytes,
+      // and resending transmits identical ContentBase64 (L4)!
+      const originalBytes = sendReplySpy.mock.calls[0]![0].Attachments[0].ContentBase64;
+      expect(typeof originalBytes).toBe('string');
+      expect(originalBytes.length).toBeGreaterThan(0);
       expect(host.querySelector('[data-testid="inbox-outbox-toast"]')).toBeNull();
       const inlineUndoBtn = host.querySelector<HTMLButtonElement>('[data-testid="inbox-queued-undo-msg-reply-att-1"]')!;
       expect(inlineUndoBtn).not.toBeNull();
@@ -517,6 +521,11 @@ describe('Outbound Attachments, Compose Provider Selector & Smart Recipient Auto
         expect(cancelSpy).toHaveBeenCalledWith('msg-reply-att-1');
         expect(host.querySelector('[data-testid="inbox-composer-attachments"]')?.textContent).toContain('scores.csv');
       });
+      host.querySelector<HTMLButtonElement>('[data-testid="inbox-composer-send-btn"]')!.click();
+      await vi.waitFor(() => {
+        expect(sendReplySpy).toHaveBeenCalledTimes(2);
+      });
+      expect(sendReplySpy.mock.calls[1]![0].Attachments[0].ContentBase64).toBe(originalBytes);
     } finally {
       ws.Destroy();
       host.remove();
@@ -553,5 +562,465 @@ describe('Outbound Attachments, Compose Provider Selector & Smart Recipient Auto
       ctrl.Destroy();
       host.remove();
     }
+  });
+
+  it('Round 1 Astra regressions: Forward autocomplete (H1), Tab exact email (H3), Scroll-into-view (L5), H8 capability purity, L1 icon branding, L2 chat send leftmost', async () => {
+    const host = document.createElement('div');
+    document.body.appendChild(host);
+    const channelTypes = makeChannelTypes();
+    const accounts = makeAccounts();
+    const thread = makeEmailThread();
+
+    // H1: Forward autocomplete replaces active token while preserving prior comma-separated recipients AND drops replaced addresses
+    const bob: InboxRecipientCandidate = {
+      ID: 'cand-bob',
+      Name: 'Bob Affineur',
+      Address: 'bob@cheese-federation.org',
+      IsExternal: false,
+      Source: 'Recent',
+    };
+    const joann: InboxRecipientCandidate = {
+      ID: 'cand-joann',
+      Name: 'Joann Comté',
+      Address: 'joann@cheese-federation.org',
+      IsExternal: false,
+      Source: 'Directory',
+    };
+    const fwdCtrl = new MJInboxComposerController({
+      Thread: thread,
+      Governance: makeGovernance(),
+      ChannelTypes: channelTypes,
+      AlwaysShowEmailComposer: true,
+      InitialMode: 'forward',
+      RecipientCandidates: [bob, joann],
+      CurrentUserAddress: 'claire.dubois@cheese-federation.org',
+    });
+    fwdCtrl.Mount(host);
+    const fwdInput = host.querySelector<HTMLInputElement>('[data-testid="inbox-forward-to-input"]')!;
+    fwdInput.value = 'alice@cheese-federation.org, bo';
+    fwdInput.dispatchEvent(new Event('input', { bubbles: true }));
+    fwdInput.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true }));
+    expect(fwdCtrl.GetDraftSnapshot()?.To.map((p) => p.Address)).toEqual([
+      'alice@cheese-federation.org',
+      'bob@cheese-federation.org',
+    ]);
+    // Replacing alice with 'bo' keeps only Bob
+    const fwdInput2 = host.querySelector<HTMLInputElement>('[data-testid="inbox-forward-to-input"]')!;
+    fwdInput2.value = 'bo';
+    fwdInput2.dispatchEvent(new Event('input', { bubbles: true }));
+    fwdInput2.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true }));
+    expect(fwdCtrl.GetDraftSnapshot()?.To.map((p) => p.Address)).toEqual(['bob@cheese-federation.org']);
+    fwdCtrl.Destroy();
+
+    // H3 + L5: Tab does NOT hijack an explicitly typed complete email (`ann@cheese-federation.org`) with `joann@...`,
+    // and ArrowDown scrolls active option into view
+    const scrollSpy = vi.fn();
+    const origScrollIntoView = Element.prototype.scrollIntoView;
+    Element.prototype.scrollIntoView = scrollSpy;
+    try {
+      const composeCtrl = new MJInboxComposeModalController({
+        IsOpen: true,
+        Accounts: accounts,
+        ChannelTypes: channelTypes,
+        RecipientCandidates: [joann, bob],
+        Governance: makeGovernance(),
+      });
+      composeCtrl.Mount(host);
+      const toInput = host.querySelector<HTMLInputElement>('[data-testid="inbox-compose-to-input"]')!;
+      toInput.value = 'ann@cheese-federation.org';
+      toInput.dispatchEvent(new Event('input', { bubbles: true }));
+      toInput.dispatchEvent(new KeyboardEvent('keydown', { key: 'Tab', bubbles: true, cancelable: true }));
+      expect(composeCtrl.GetDraftSnapshot().To.map((r) => r.Address)).not.toContain('joann@cheese-federation.org');
+
+      // ArrowDown triggers scrollIntoView on highlighted option (L5)
+      toInput.value = 'cheese';
+      toInput.dispatchEvent(new Event('input', { bubbles: true }));
+      toInput.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowDown', bubbles: true, cancelable: true }));
+      expect(scrollSpy).toHaveBeenCalledWith({ block: 'nearest' });
+      composeCtrl.Destroy();
+    } finally {
+      Element.prototype.scrollIntoView = origScrollIntoView;
+    }
+
+    // H8: Email channel with driver name containing "Slack" (`SlackMailBridge`) honors channel email capabilities and submits recipients
+    const submitSpy = vi.fn().mockResolvedValue({ Success: true, OutboxState: 'Sent' as const });
+    const bridgeThread: InboxThreadModel = {
+      ...thread,
+      Capabilities: undefined,
+      ChannelDriverClass: 'SlackMailBridge',
+    };
+    const h8Ctrl = new MJInboxComposerController({
+      Thread: bridgeThread,
+      Governance: makeGovernance(),
+      ChannelTypes: channelTypes,
+      AlwaysShowEmailComposer: true,
+      CurrentUserAddress: 'claire.dubois@cheese-federation.org',
+      OnSendReply: submitSpy,
+    });
+    h8Ctrl.Mount(host);
+    const bodyEl = host.querySelector<HTMLTextAreaElement>('[data-testid="inbox-composer-textarea"]')!;
+    bodyEl.value = 'Honoring email capabilities!';
+    bodyEl.dispatchEvent(new Event('input'));
+    host.querySelector<HTMLButtonElement>('[data-testid="inbox-composer-send-btn"]')!.click();
+    await vi.waitFor(() => expect(submitSpy).toHaveBeenCalledTimes(1));
+    expect(submitSpy.mock.calls[0]![0].Recipients.length).toBeGreaterThan(0);
+    h8Ctrl.Destroy();
+
+    // L1: Gmail account in Compose From selector does NOT receive Outlook branding
+    const gmailChannel: InboxChannelTypeModel = {
+      ...channelTypes[0]!,
+      ID: 'ch-gmail',
+      Name: 'Gmail',
+      DisplayName: 'Gmail',
+      DriverClass: 'GmailOAuth',
+      Icon: 'fa-solid fa-envelope',
+    };
+    const gmailAcct: InboxAccountModel = {
+      ...accounts[1]!,
+      ID: 'acct-gmail',
+      ChannelTypeID: 'ch-gmail',
+      ChannelTypeName: 'Gmail',
+      DriverClass: 'GmailOAuth',
+      DisplayLabel: 'Claire Gmail',
+    };
+    const l1Ctrl = new MJInboxComposeModalController({
+      IsOpen: true,
+      Accounts: [gmailAcct],
+      ChannelTypes: [gmailChannel],
+      RecipientCandidates: [],
+      Governance: makeGovernance(),
+    });
+    l1Ctrl.Mount(host);
+    const badgeHtml = host.querySelector('.mj-inbox-from-provider-badge')?.innerHTML ?? '';
+    expect(badgeHtml.toLowerCase()).not.toContain('outlook');
+    l1Ctrl.Destroy();
+
+    // L2: Compact chat composer puts primary Send button LEFTMOST
+    const chatThread: InboxThreadModel = {
+      ...thread,
+      ID: 'thr-chat-l2',
+      AccountID: 'acct-teams',
+      ChannelTypeID: 'ch-teams',
+      ChannelShape: 'Conversation',
+      ChannelDriverClass: 'TeamsDelegatedChat',
+      Capabilities: { ...channelTypes[1]!.Capabilities, SupportsOutboundAttachments: true },
+    };
+    const l2Ctrl = new MJInboxComposerController({
+      Thread: chatThread,
+      Governance: makeGovernance(),
+      ChannelTypes: channelTypes,
+      OnToggleExpanded: vi.fn(),
+    });
+    l2Ctrl.Mount(host);
+    const chatActionBtns = host.querySelectorAll('.mj-inbox-chat-composer-actions button');
+    expect(chatActionBtns.length).toBeGreaterThanOrEqual(2);
+    expect(chatActionBtns[0]!.getAttribute('data-testid')).toBe('inbox-composer-send-btn');
+    l2Ctrl.Destroy();
+    host.remove();
+  });
+
+  it('Round 1 Astra regressions: M1 SupportsNewConversation, M3 hidden Cc query cleared, M4 attachment limits revalidated, H2/M2 stale search races, H7 draft-gen reads, H4/H5/H6 Undo lifecycle', async () => {
+    const host = document.createElement('div');
+    document.body.appendChild(host);
+    const channelTypes = makeChannelTypes();
+    const strictEmailCh: InboxChannelTypeModel = {
+      ...channelTypes[0]!,
+      ID: 'ch-strict',
+      DisplayName: 'Strict Mail',
+      Capabilities: {
+        ...channelTypes[0]!.Capabilities,
+        MaxAttachmentCount: 1,
+      },
+    };
+    const replyOnlyTeamsCh: InboxChannelTypeModel = {
+      ...channelTypes[1]!,
+      Capabilities: {
+        ...channelTypes[1]!.Capabilities,
+        SupportsNewConversation: false,
+      },
+    };
+    const collabChatCh: InboxChannelTypeModel = {
+      ...channelTypes[1]!,
+      ID: 'ch-collab',
+      Name: 'MJ Collaboration',
+      DisplayName: 'MJ Collaboration',
+      DriverClass: 'MJCollaboration',
+      Capabilities: {
+        ...channelTypes[1]!.Capabilities,
+        SupportsNewConversation: true,
+      },
+    };
+    const accounts: InboxAccountModel[] = [
+      { ...makeAccounts()[0]!, ID: 'acct-teams-ro', ChannelTypeID: 'ch-teams' },
+      { ...makeAccounts()[1]!, ID: 'acct-outlook-3', ChannelTypeID: 'ch-outlook' },
+      { ...makeAccounts()[1]!, ID: 'acct-strict-1', ChannelTypeID: 'ch-strict', DisplayLabel: 'Strict Mail (max 1)' },
+      { ...makeAccounts()[0]!, ID: 'acct-collab', ChannelTypeID: 'ch-collab', DisplayLabel: 'ICF Collab' },
+    ];
+
+    // H2: Delayed remote search finishing after modal re-render MUST NOT desync keyboard state from visible DOM!
+    let resolveDelayedSearch!: (rows: InboxRecipientCandidate[]) => void;
+    const delayedSearchPromise = new Promise<InboxRecipientCandidate[]>((r) => {
+      resolveDelayedSearch = r;
+    });
+    const sendSpy = vi.fn().mockResolvedValue({ Success: true, OutboxState: 'Sent' as const });
+    const composeCtrl = new MJInboxComposeModalController({
+      IsOpen: true,
+      Accounts: accounts,
+      ChannelTypes: [channelTypes[0]!, replyOnlyTeamsCh, strictEmailCh, collabChatCh],
+      RecipientCandidates: [
+        { ID: 'c-bob', Name: 'Bob Affineur', Address: 'bob@cheese-federation.org', IsExternal: false },
+      ],
+      Governance: makeGovernance(),
+      OnSearchRecipients: () => delayedSearchPromise,
+      OnSendMessage: sendSpy,
+    });
+    composeCtrl.Mount(host);
+
+    // M1: reply-only Teams account is excluded from Compose From selector
+    const options = Array.from(
+      host.querySelectorAll<HTMLOptionElement>('[data-testid="inbox-compose-account-select"] option'),
+    ).map((o) => o.value);
+    expect(options).not.toContain('acct-teams-ro');
+    expect(options).toContain('acct-outlook-3');
+    expect(options).toContain('acct-collab');
+
+    // Trigger search, then attach 2 files (which re-renders modal!), then resolve stale search -> Enter MUST pick Bob (visible), NOT Bobby (stale)!
+    const toIn = host.querySelector<HTMLInputElement>('[data-testid="inbox-compose-to-input"]')!;
+    toIn.value = 'bo';
+    toIn.dispatchEvent(new Event('input', { bubbles: true }));
+    const fileInput = host.querySelector<HTMLInputElement>('[data-testid="inbox-compose-attachment-input"]')!;
+    Object.defineProperty(fileInput, 'files', {
+      value: createFakeFileList([
+        new File(['a'], 'a.txt', { type: 'text/plain' }),
+        new File(['b'], 'b.txt', { type: 'text/plain' }),
+      ]),
+    });
+    fileInput.dispatchEvent(new Event('change'));
+    await vi.waitFor(() => {
+      expect(host.querySelectorAll('[data-testid^="inbox-compose-remove-att-"]').length).toBe(2);
+    });
+    resolveDelayedSearch([
+      { ID: 'c-bobby', Name: 'Bobby Stale', Address: 'bobby@cheese-federation.org', IsExternal: false, Source: 'Recent', Frequency: 99 },
+    ]);
+    await Promise.resolve();
+    await Promise.resolve();
+    const toInLive = host.querySelector<HTMLInputElement>('[data-testid="inbox-compose-to-input"]')!;
+    toInLive.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true }));
+    expect(composeCtrl.GetDraftSnapshot().To.map((r) => r.Address)).toEqual(['bob@cheese-federation.org']);
+
+    // M4: switch from 3-max account to 1-max account with 2 files -> Send disabled & error shown!
+    host.querySelector<HTMLInputElement>('[data-testid="inbox-compose-subject"]')!.value = 'Subject';
+    host.querySelector<HTMLInputElement>('[data-testid="inbox-compose-subject"]')!.dispatchEvent(new Event('input'));
+    host.querySelector<HTMLTextAreaElement>('[data-testid="inbox-compose-body"]')!.value = 'Body';
+    host.querySelector<HTMLTextAreaElement>('[data-testid="inbox-compose-body"]')!.dispatchEvent(new Event('input'));
+
+    const selectEl = host.querySelector<HTMLSelectElement>('[data-testid="inbox-compose-account-select"]')!;
+    selectEl.value = 'acct-strict-1';
+    selectEl.dispatchEvent(new Event('change'));
+    expect(host.querySelector<HTMLButtonElement>('[data-testid="inbox-compose-send-btn"]')!.disabled).toBe(true);
+    expect(host.querySelector('[data-testid="inbox-compose-attachment-error"]')?.textContent).toContain('allows up to 1');
+
+    // M3: type incomplete Cc text, remove attachments, switch to chat account -> hidden Cc text MUST NOT block Send!
+    host.querySelector<HTMLInputElement>('[data-testid="inbox-compose-cc"]')!.value = 'incomplete-cc';
+    host.querySelector<HTMLInputElement>('[data-testid="inbox-compose-cc"]')!.dispatchEvent(new Event('input'));
+    let rmBtn: HTMLButtonElement | null;
+    while ((rmBtn = host.querySelector<HTMLButtonElement>('[data-testid^="inbox-compose-remove-att-"]'))) {
+      rmBtn.click();
+    }
+    const selectEl2 = host.querySelector<HTMLSelectElement>('[data-testid="inbox-compose-account-select"]')!;
+    selectEl2.value = 'acct-collab';
+    selectEl2.dispatchEvent(new Event('change'));
+    host.querySelector<HTMLButtonElement>('[data-testid="inbox-compose-send-btn"]')!.click();
+    await vi.waitFor(() => expect(sendSpy).toHaveBeenCalledTimes(1));
+    composeCtrl.Destroy();
+
+    // M2: Reply search results from Thread A MUST NOT bleed into Thread B after switching threads
+    const threadA = makeEmailThread();
+    const threadB: InboxThreadModel = {
+      ...threadA,
+      ID: 'thr-email-b',
+      AccountID: 'acct-strict-1',
+      Subject: 'Thread B',
+    };
+    let resolveThreadASearch!: (rows: InboxRecipientCandidate[]) => void;
+    const replySearchSpy = vi.fn().mockImplementation((_q: string, acctId?: string | null) => {
+      if (acctId === threadA.AccountID) {
+        return new Promise<InboxRecipientCandidate[]>((r) => {
+          resolveThreadASearch = r;
+        });
+      }
+      return new Promise<InboxRecipientCandidate[]>(() => undefined);
+    });
+    const m2Ctrl = new MJInboxComposerController({
+      Thread: threadA,
+      Governance: makeGovernance(),
+      ChannelTypes: channelTypes,
+      AlwaysShowEmailComposer: true,
+      OnSearchRecipients: replySearchSpy,
+    });
+    m2Ctrl.Mount(host);
+    const rToA = host.querySelector<HTMLInputElement>('[data-testid="inbox-composer-to-input"]')!;
+    rToA.value = 'he';
+    rToA.dispatchEvent(new Event('input', { bubbles: true }));
+    m2Ctrl.Update({ Thread: threadB });
+    resolveThreadASearch([
+      { ID: 'c-leak', Name: 'Leaked From A', Address: 'leak@cheese-federation.org', IsExternal: false },
+    ]);
+    await Promise.resolve();
+    const rToB = host.querySelector<HTMLInputElement>('[data-testid="inbox-composer-to-input"]')!;
+    rToB.value = 'he';
+    rToB.dispatchEvent(new Event('input', { bubbles: true }));
+    expect(host.querySelector('[data-testid="inbox-composer-suggest-to-c-leak"]')).toBeNull();
+    m2Ctrl.Destroy();
+
+    // H7: Pending attachment read counts as authored content (Force:false returns skipped-dirty)
+    // and when Force:true restores an earlier draft, the stale file read MUST NOT mutate it!
+    const origFileReader = globalThis.FileReader;
+    let triggerDelayedReadLoad!: () => void;
+    class DelayedMockFileReader {
+      public result: string | ArrayBuffer | null = null;
+      public error: DOMException | null = null;
+      public onload: ((this: FileReader, ev: ProgressEvent<FileReader>) => unknown) | null = null;
+      public onerror: ((this: FileReader, ev: ProgressEvent<FileReader>) => unknown) | null = null;
+      public readAsDataURL(): void {
+        triggerDelayedReadLoad = () => {
+          this.result = 'data:text/plain;base64,bGF0ZS1maWxl';
+          this.onload?.call(this as unknown as FileReader, {} as ProgressEvent<FileReader>);
+        };
+      }
+    }
+    globalThis.FileReader = DelayedMockFileReader as unknown as typeof FileReader;
+    try {
+      const h7Ctrl = new MJInboxComposerController({
+        Thread: threadA,
+        Governance: makeGovernance(),
+        ChannelTypes: channelTypes,
+        AlwaysShowEmailComposer: true,
+        CurrentUserAddress: 'claire.dubois@cheese-federation.org',
+      });
+      h7Ctrl.Mount(host);
+      const rFileIn = host.querySelector<HTMLInputElement>('[data-testid="inbox-composer-attachment-input"]')!;
+      Object.defineProperty(rFileIn, 'files', {
+        value: createFakeFileList([new File(['late'], 'late.txt', { type: 'text/plain' })]),
+      });
+      rFileIn.dispatchEvent(new Event('change'));
+      // While read is pending, non-forced RestoreDraft must NOT clobber!
+      const restoredDraft = {
+        ...h7Ctrl.GetDraftSnapshot()!,
+        BodyPlainText: 'Earlier undone reply body',
+        Attachments: [],
+      };
+      expect(h7Ctrl.RestoreDraft(restoredDraft, { Force: false })).toBe('skipped-dirty');
+      // Forced restore bumps draft generation so when delayed FileReader finishes, late.txt is discarded!
+      expect(h7Ctrl.RestoreDraft(restoredDraft, { Force: true })).toBe('restored');
+      triggerDelayedReadLoad();
+      await Promise.resolve();
+      await Promise.resolve();
+      expect(h7Ctrl.GetDraftSnapshot()?.BodyPlainText).toBe('Earlier undone reply body');
+      expect(h7Ctrl.GetDraftSnapshot()?.Attachments).toHaveLength(0);
+      h7Ctrl.Destroy();
+    } finally {
+      globalThis.FileReader = origFileReader;
+    }
+
+    // H4: Without OnCancelUndoOutbox, inline Undo button is NOT rendered
+    const wsNoCancel = new MJInboxWorkspaceController({
+      Data: {
+        Threads: [
+          {
+            ...threadA,
+            Messages: [
+              ...threadA.Messages,
+              {
+                ...threadA.Messages[0]!,
+                ID: 'm-queued-nocancel',
+                Direction: 'Outbound',
+                OutboxState: 'Queued',
+                OutboxSendsAt: new Date(Date.now() + 10_000).toISOString(),
+              },
+            ],
+          },
+        ],
+        TotalThreadCount: 1,
+        ChannelTypes: channelTypes,
+        Accounts: makeAccounts(),
+        Rules: [],
+        Governance: makeGovernance(),
+        PromotionSinks: [],
+        PromotionTargets: [],
+        RecipientCandidates: [],
+        TriagePromptOptions: [],
+        DraftPromptOptions: [],
+        SlotContributions: [],
+      },
+      CurrentUserAddress: 'claire.dubois@cheese-federation.org',
+    });
+    wsNoCancel.Mount(host);
+    expect(host.querySelector('[data-testid="inbox-queued-undo-m-queued-nocancel"]')).toBeNull();
+    wsNoCancel.Destroy();
+
+    // H5 + H6: Brand-new Compose message with new ThreadID immediately displays inline [Undo],
+    // and failed Undo keeps deadline timer alive so OnOutboxWindowElapsed still executes!
+    vi.useFakeTimers();
+    try {
+      const elapsedSpy = vi.fn().mockResolvedValue(null);
+      const wsCompose = new MJInboxWorkspaceController({
+        Data: {
+          Threads: [threadA],
+          TotalThreadCount: 1,
+          ChannelTypes: channelTypes,
+          Accounts: makeAccounts(),
+          Rules: [],
+          Governance: makeGovernance({ UndoWindowSeconds: 5 }),
+          PromotionSinks: [],
+          PromotionTargets: [],
+          RecipientCandidates: [],
+          TriagePromptOptions: [],
+          DraftPromptOptions: [],
+          SlotContributions: [],
+        },
+        CurrentUserAddress: 'claire.dubois@cheese-federation.org',
+        Callbacks: {
+          OnSendMessage: vi.fn().mockResolvedValue({
+            Success: true,
+            ThreadID: 'thr-brand-new-compose-1',
+            MessageID: 'msg-brand-new-compose-1',
+            OutboxState: 'Queued',
+            OutboxSendsAt: new Date(Date.now() + 5_000).toISOString(),
+          }),
+          OnCancelUndoOutbox: vi.fn().mockResolvedValue(false),
+          OnOutboxWindowElapsed: elapsedSpy,
+        },
+      });
+      wsCompose.Mount(host);
+      host.querySelector<HTMLButtonElement>('[data-testid="inbox-compose-btn"]')!.click();
+      const cTo = host.querySelector<HTMLInputElement>('[data-testid="inbox-compose-to-input"]')!;
+      cTo.value = 'henri@cheese-federation.org';
+      cTo.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }));
+      const cSubj = host.querySelector<HTMLInputElement>('[data-testid="inbox-compose-subject"]')!;
+      cSubj.value = 'New ICF Directive';
+      cSubj.dispatchEvent(new Event('input'));
+      const cBody = host.querySelector<HTMLTextAreaElement>('[data-testid="inbox-compose-body"]')!;
+      cBody.value = 'Please review before Friday.';
+      cBody.dispatchEvent(new Event('input'));
+      host.querySelector<HTMLButtonElement>('[data-testid="inbox-compose-send-btn"]')!.click();
+      await vi.advanceTimersByTimeAsync(10);
+
+      // H6: Newly queued Compose thread is immediately selected with visible inline [Undo] button!
+      const newUndoBtn = host.querySelector<HTMLButtonElement>('[data-testid="inbox-queued-undo-msg-brand-new-compose-1"]');
+      expect(newUndoBtn).not.toBeNull();
+      expect(host.querySelector('[data-testid="inbox-outbox-toast"]')).toBeNull();
+
+      // H5: Failed Undo keeps deadline timer alive and fires OnOutboxWindowElapsed when window expires!
+      newUndoBtn!.click();
+      await vi.advanceTimersByTimeAsync(10);
+      expect(elapsedSpy).toHaveBeenCalledTimes(0);
+      await vi.advanceTimersByTimeAsync(5_500);
+      expect(elapsedSpy).toHaveBeenCalledTimes(1);
+      wsCompose.Destroy();
+    } finally {
+      vi.useRealTimers();
+    }
+    host.remove();
   });
 });

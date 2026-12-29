@@ -2055,6 +2055,9 @@ export class MJInboxConnectedWorkspaceComponent
           if (res.MessageID && affectedThreadId) {
             this.outboxThreadByMessageId.Set(res.MessageID, affectedThreadId);
           }
+          if (res.OutboxState === 'Queued' && affectedThreadId) {
+            this.activeSelectedThreadID = affectedThreadId;
+          }
           void this.refreshAfterOutboundMutation(affectedThreadId);
         }
         return res;

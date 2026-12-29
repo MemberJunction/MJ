@@ -443,6 +443,7 @@ interface ParsedCapabilities {
   SupportsOutboundAttachments?: boolean;
   MaxAttachmentSizeBytes?: number;
   MaxAttachmentCount?: number;
+  SupportsNewConversation?: boolean;
   ReadStateMode?: string;
   CachePolicy?: string;
   ExternalAudienceAware?: boolean;
@@ -4459,6 +4460,9 @@ export class InboxRemoteDataAdapter {
           : {}),
         ...(typeof caps.MaxAttachmentCount === 'number' && caps.MaxAttachmentCount > 0
           ? { MaxAttachmentCount: caps.MaxAttachmentCount }
+          : {}),
+        ...(typeof caps.SupportsNewConversation === 'boolean'
+          ? { SupportsNewConversation: caps.SupportsNewConversation }
           : {}),
         ReadStateMode: readStateMode,
         CachePolicy: caps.CachePolicy === 'NoCache' ? 'NoCache' : 'EncryptedBodyCache',

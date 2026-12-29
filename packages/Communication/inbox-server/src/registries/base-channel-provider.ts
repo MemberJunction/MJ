@@ -885,6 +885,8 @@ export interface InboxChannelCapabilities {
   MaxAttachmentSizeBytes?: number;
   /** Maximum number of outbound attachments permitted per message by this provider. */
   MaxAttachmentCount?: number;
+  /** Whether this provider can initiate brand-new conversations from `+ Compose` without an existing thread/channel target. */
+  SupportsNewConversation?: boolean;
   SupportsCalendar: boolean;
   SupportsSharedMailbox: boolean;
   EditableMessages: boolean;
@@ -7937,6 +7939,7 @@ export class TeamsDelegatedChatInboxProvider extends AudienceAwareChannelProvide
     SupportsDraftSync: false,
     SupportsAttachments: false,
     SupportsOutboundAttachments: false,
+    SupportsNewConversation: false,
     SupportsCalendar: false,
     SupportsSharedMailbox: false,
     EditableMessages: true,
