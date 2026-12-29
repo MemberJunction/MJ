@@ -832,4 +832,122 @@ describe('PR1-S16: Formats registry, safe SVG reconstruction, and Node vs browse
         expect(SanitizeExportFileStem('Report v2.1.txt', 'diagram')).toBe('Report v2.1.txt');
         expect(SanitizeExportFileStem('Budget.json', 'diagram', false)).toBe('Budget.json');
     });
+
+    it('Cycle 9 F-2: refuses Strict export across all five foreign formats when GridSize, Metadata, Preset, Theme, node Type, or element Data would be dropped', () => {
+        const archive = createSpyZipPort().Port;
+        const baseDoc: DiagramDocument = {
+            SchemaVersion: DIAGRAM_SCHEMA_VERSION,
+            ID: 'icf-authored-metadata',
+            Title: 'ICF Authored Metadata',
+            Direction: 'horizontal',
+            Pages: [{ ID: 'p1', Name: 'P1', Order: 0 }],
+            Layers: [{ ID: 'l1', PageID: 'p1', Name: 'L1', Order: 0, Visible: true, Locked: false }],
+            Groups: [],
+            Nodes: [
+                { ID: 'n1', PageID: 'p1', LayerID: 'l1', Kind: 'process', Label: 'Review', Position: { X: 40, Y: 40 }, Size: { Width: 140, Height: 60 }, Ports: [] },
+                { ID: 'n2', PageID: 'p1', LayerID: 'l1', Kind: 'process', Label: 'Approve', Position: { X: 260, Y: 40 }, Size: { Width: 140, Height: 60 }, Ports: [] },
+            ],
+            Edges: [
+                { ID: 'e1', PageID: 'p1', LayerID: 'l1', SourceNodeID: 'n1', TargetNodeID: 'n2', EndMarker: 'arrow' },
+            ],
+        };
+
+        // Baseline clean doc exports cleanly under Strict:true in all five foreign formats
+        const foreignFormats = ['vsdx', 'drawio', 'lucid', 'svg', 'mermaid'] as const;
+        for (const fmt of foreignFormats) {
+            expect(ExportDiagram(baseDoc, { Format: fmt, Archive: archive, Strict: true }).Losses).toHaveLength(0);
+        }
+
+        const lossCases: ReadonlyArray<{ Field: string; ExpectedToken: string; Doc: DiagramDocument }> = [
+            { Field: 'GridSize', ExpectedToken: 'GridSize', Doc: { ...baseDoc, GridSize: 33 } },
+            { Field: 'Metadata', ExpectedToken: 'Metadata', Doc: { ...baseDoc, Metadata: { Owner: 'Claire Dubois' } } },
+            { Field: 'Preset', ExpectedToken: 'Preset', Doc: { ...baseDoc, Preset: 'workflow' } },
+            { Field: 'Theme', ExpectedToken: 'Theme', Doc: { ...baseDoc, Theme: { Appearance: 'dark', Tokens: { Accent: '#1264ab' } } } },
+            {
+                Field: 'Node.Type',
+                ExpectedToken: 'Type',
+                Doc: { ...baseDoc, Nodes: [{ ...baseDoc.Nodes[0]!, Type: 'risk-node' }, baseDoc.Nodes[1]!] },
+            },
+            {
+                Field: 'Node.Data',
+                ExpectedToken: 'Data',
+                Doc: { ...baseDoc, Nodes: [{ ...baseDoc.Nodes[0]!, Data: { Risk: 'High' } }, baseDoc.Nodes[1]!] },
+            },
+            {
+                Field: 'Edge.Data',
+                ExpectedToken: 'Data',
+                Doc: { ...baseDoc, Edges: [{ ...baseDoc.Edges[0]!, Data: { Weight: 3 } }] },
+            },
+            {
+                Field: 'Group.Data',
+                ExpectedToken: 'Data',
+                Doc: {
+                    ...baseDoc,
+                    Groups: [{
+                        ID: 'g1', PageID: 'p1', LayerID: 'l1', Kind: 'group', Label: 'Zone',
+                        Position: { X: 16, Y: -8 }, Size: { Width: 408, Height: 132 }, Data: { Tier: 'Gold' },
+                    }],
+                    Nodes: [
+                        { ...baseDoc.Nodes[0]!, GroupID: 'g1' },
+                        { ...baseDoc.Nodes[1]!, GroupID: 'g1' },
+                    ],
+                },
+            },
+        ];
+
+        for (const testCase of lossCases) {
+            for (const fmt of foreignFormats) {
+                const nonStrict = ExportDiagram(testCase.Doc, { Format: fmt, Archive: archive });
+                expect(
+                    nonStrict.Losses.some((l) => l.Code.endsWith('_METADATA_LOST') && l.Message.includes(testCase.ExpectedToken)),
+                    `${fmt} should report ${testCase.Field} loss`,
+                ).toBe(true);
+                expect(
+                    () => ExportDiagram(testCase.Doc, { Format: fmt, Archive: archive, Strict: true }),
+                    `${fmt} Strict export should refuse ${testCase.Field} loss`,
+                ).toThrow(/STRICT_EXPORT_LOSS/);
+            }
+        }
+
+        // Swimlane Group.Data in Lucid also triggers LUCID_GROUP_METADATA_LOST under Strict:true
+        const swimlaneDataDoc: DiagramDocument = {
+            ...baseDoc,
+            Groups: [{
+                ID: 'lane1', PageID: 'p1', LayerID: 'l1', Kind: 'swimlane', Label: 'ICF Jury',
+                Position: { X: 0, Y: 0 }, Size: { Width: 500, Height: 200 }, Data: { Track: 'Artisan' },
+            }],
+            Nodes: [{ ...baseDoc.Nodes[0]!, GroupID: 'lane1' }, { ...baseDoc.Nodes[1]!, GroupID: 'lane1' }],
+        };
+        expect(ExportDiagram(swimlaneDataDoc, { Format: 'lucid' }).Losses.some((l) => l.Code === 'LUCID_GROUP_METADATA_LOST' && l.Message.includes('Data'))).toBe(true);
+        expect(() => ExportDiagram(swimlaneDataDoc, { Format: 'lucid', Strict: true })).toThrow(/STRICT_EXPORT_LOSS/);
+
+        // JSON format preserves all authored fields losslessly under Strict:true
+        const fullRichDoc: DiagramDocument = {
+            ...baseDoc,
+            GridSize: 33,
+            Metadata: { Owner: 'Claire Dubois' },
+            Preset: 'workflow',
+            Theme: { Appearance: 'dark', Tokens: { Accent: '#1264ab' } },
+            Groups: [{
+                ID: 'g1', PageID: 'p1', LayerID: 'l1', Kind: 'group', Label: 'Zone',
+                Position: { X: 16, Y: -8 }, Size: { Width: 408, Height: 132 }, Data: { Tier: 'Gold' },
+            }],
+            Nodes: [
+                { ...baseDoc.Nodes[0]!, GroupID: 'g1', Type: 'risk-node', Data: { Risk: 'High' } },
+                { ...baseDoc.Nodes[1]!, GroupID: 'g1' },
+            ],
+            Edges: [{ ...baseDoc.Edges[0]!, Data: { Weight: 3 } }],
+        };
+        const jsonStrict = ExportDiagram(fullRichDoc, { Format: 'json', Strict: true });
+        expect(jsonStrict.Losses).toHaveLength(0);
+        const reJson = ImportDiagram(jsonStrict.Bytes, { Format: 'json' }).Document;
+        expect(reJson.GridSize).toBe(33);
+        expect(reJson.Metadata).toEqual({ Owner: 'Claire Dubois' });
+        expect(reJson.Preset).toBe('workflow');
+        expect(reJson.Theme).toEqual({ Appearance: 'dark', Tokens: { Accent: '#1264ab' } });
+        expect(reJson.Nodes.find((n) => n.ID === 'n1')?.Type).toBe('risk-node');
+        expect(reJson.Nodes.find((n) => n.ID === 'n1')?.Data).toEqual({ Risk: 'High' });
+        expect(reJson.Edges[0]?.Data).toEqual({ Weight: 3 });
+        expect(reJson.Groups[0]?.Data).toEqual({ Tier: 'Gold' });
+    });
 });

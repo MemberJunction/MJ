@@ -561,12 +561,58 @@ const KIND_PATTERNS: ReadonlyArray<[RegExp, DiagramShapeKind]> = [
     [/\b(?:group|container|phase)\b/, 'group'],
 ];
 
+const PLAIN_PROCESS_STENCIL_RE = /\b(?:process|rectangle|rect|square|box|sheet)\b/;
+const RECT_VERTEX_EPSILON = 1e-4; // Tolerance matching closed polygon endpoints and axis-aligned corners
+
+export interface ClassifiedDrawingShapeKind {
+    Kind: DiagramShapeKind;
+    Unsupported: boolean;
+    SourceStencil?: string;
+}
+
 /** Classifies a shape stencil from its master name first, falling back to NameU only when unmastered (never label-derived Name). */
-export function ClassifyDrawingShapeKind(shape: ParsedDrawingShape, masterName: string): DiagramShapeKind {
+export function ClassifyDrawingShapeKind(shape: ParsedDrawingShape, masterName: string): ClassifiedDrawingShapeKind {
     const primary = masterName.trim();
-    const token = (primary || shape.NameU.trim()).toLowerCase();
-    if (!token) return 'process';
-    return KIND_PATTERNS.find(([re]) => re.test(token))?.[1] ?? 'process';
+    const source = primary || shape.NameU.trim();
+    if (!source) {
+        if (hasNonRectangularGeometry(shape.GeometryRows)) {
+            return { Kind: 'process', Unsupported: true, SourceStencil: shape.Name || 'unnamed' };
+        }
+        return { Kind: 'process', Unsupported: false };
+    }
+    const token = source.toLowerCase();
+    const matched = KIND_PATTERNS.find(([re]) => re.test(token));
+    if (matched) return { Kind: matched[1], Unsupported: false };
+    if (PLAIN_PROCESS_STENCIL_RE.test(token)) return { Kind: 'process', Unsupported: false };
+    return { Kind: 'process', Unsupported: true, SourceStencil: source };
+}
+
+function hasNonRectangularGeometry(rows: readonly DrawingGeometryRow[]): boolean {
+    if (rows.length === 0) return false;
+    const primarySection = rows[0]!.SectionIx ?? '0';
+    const points: Array<{ X: number; Y: number }> = [];
+    for (const row of rows) {
+        if ((row.SectionIx ?? '0') !== primarySection) continue;
+        if (row.X === undefined || row.Y === undefined) continue;
+        const prev = points[points.length - 1];
+        if (prev && Math.abs(prev.X - row.X) <= RECT_VERTEX_EPSILON && Math.abs(prev.Y - row.Y) <= RECT_VERTEX_EPSILON) continue;
+        points.push({ X: row.X, Y: row.Y });
+    }
+    if (points.length > 1) {
+        const first = points[0]!, last = points[points.length - 1]!;
+        if (Math.abs(first.X - last.X) <= RECT_VERTEX_EPSILON && Math.abs(first.Y - last.Y) <= RECT_VERTEX_EPSILON) {
+            points.pop();
+        }
+    }
+    if (points.length < 3) return false;
+    if (points.length !== 4) return true;
+    const xs: number[] = [];
+    const ys: number[] = [];
+    for (const pt of points) {
+        if (!xs.some((v) => Math.abs(v - pt.X) <= RECT_VERTEX_EPSILON)) xs.push(pt.X);
+        if (!ys.some((v) => Math.abs(v - pt.Y) <= RECT_VERTEX_EPSILON)) ys.push(pt.Y);
+    }
+    return xs.length !== 2 || ys.length !== 2;
 }
 
 export function ReadSafeDrawingColor(cells: ReadonlyMap<string, string>, cellName: string): string | undefined {

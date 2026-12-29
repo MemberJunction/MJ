@@ -24,6 +24,11 @@ export interface StrictXmlElement {
     Location: DiagramFormatLocation;
 }
 
+export interface StrictXmlEventBudget {
+    Consumed: number;
+    Max: number;
+}
+
 export interface StrictXmlOptions {
     FileName?: string;
     Limits?: Partial<DiagramFormatLimits>;
@@ -32,6 +37,7 @@ export interface StrictXmlOptions {
     AllowUnqualified?: boolean;
     ForeignNamespacePolicy?: 'reject' | 'skip';
     Signal?: DiagramAbortSignalLike;
+    PackageEventBudget?: StrictXmlEventBudget;
 }
 
 export interface StrictXmlHandlers {
@@ -54,7 +60,12 @@ export function StreamStrictXml(xml: string, handlers: StrictXmlHandlers, option
     let fatalError: DiagramFormatError | null = null;
     const loc = (): DiagramFormatLocation => ({ File: options.FileName, Line: parser.line, Column: parser.column, Offset: parser.position });
     const fail = (code: string, message: string): never => { const err = new DiagramFormatError(code, message, loc()); fatalError = err; throw err; };
-    const bumpEvent = (): void => { if (++events > limits.XmlMaxEvents) fail('XML_EVENT_LIMIT_EXCEEDED', `XML event count exceeded limit (${limits.XmlMaxEvents}).`); };
+    const bumpEvent = (): void => {
+        if (++events > limits.XmlMaxEvents) fail('XML_EVENT_LIMIT_EXCEEDED', `XML event count exceeded limit (${limits.XmlMaxEvents}).`);
+        if (options.PackageEventBudget && ++options.PackageEventBudget.Consumed > options.PackageEventBudget.Max) {
+            fail('XML_PACKAGE_EVENT_LIMIT_EXCEEDED', `Cumulative XML event count exceeded package limit (${options.PackageEventBudget.Max}).`);
+        }
+    };
     const handleText = (text: string): void => {
         bumpEvent();
         if (skipDepth > 0) return;

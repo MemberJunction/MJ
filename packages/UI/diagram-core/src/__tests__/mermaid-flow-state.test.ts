@@ -906,4 +906,162 @@ describe('PR1-S14: ReDoS-safe Mermaid lexer, flowchart, and state dialects', () 
         expect(performance.now() - tLong).toBeLessThan(300);
         expect(hugeLinkRes.Document.Edges).toHaveLength(1);
     });
+
+    it('Cycle 9 F-3 & F-4: promotes visible state children of hidden/other-page composites with parent-lost diagnostic and flags cross-scope nested pseudostates under Strict', async () => {
+        const mermaid = await loadRealMermaidParser();
+
+        // F-3 case 1: visible state under composite on a hidden layer emits at root and records MERMAID_STATE_PARENT_LOST
+        const hiddenParentDoc: DiagramDocument = {
+            SchemaVersion: DIAGRAM_SCHEMA_VERSION,
+            ID: 'icf-state-hidden-parent',
+            Direction: 'vertical',
+            Pages: [{ ID: 'p1', Name: 'P1', Order: 0 }],
+            Layers: [
+                { ID: 'l-vis', PageID: 'p1', Name: 'Visible', Order: 0, Visible: true, Locked: false },
+                { ID: 'l-hid', PageID: 'p1', Name: 'Hidden', Order: 1, Visible: false, Locked: false },
+            ],
+            Groups: [],
+            Nodes: [
+                { ID: 'comp', PageID: 'p1', LayerID: 'l-hid', Kind: 'process', Label: 'Hidden Composite', Position: { X: 0, Y: 0 }, Size: { Width: 240, Height: 140 }, Ports: [] },
+                { ID: 'child', PageID: 'p1', LayerID: 'l-vis', Kind: 'process', Label: 'Visible Child', Position: { X: 20, Y: 20 }, Size: { Width: 180, Height: 60 }, Ports: [] },
+            ],
+            Edges: [],
+            SemanticModel: {
+                Kind: 'state',
+                States: {
+                    comp: { Kind: 'composite' },
+                    child: { Kind: 'state', ParentID: 'comp' },
+                },
+                Transitions: [],
+            },
+        };
+        const hidOut = ExportMermaidStateDiagram(hiddenParentDoc, { Format: 'mermaid' });
+        const hidText = DecodeDiagramUtf8(hidOut.Bytes);
+        expect(hidText).toContain('Visible Child');
+        await expect(mermaid.parse(hidText)).resolves.toBeTruthy();
+        expect(ImportMermaidStateDiagram(hidText).Document.Nodes.some((n) => n.Label === 'Visible Child')).toBe(true);
+        expect(hidOut.Losses.some((l) => l.Code === 'MERMAID_HIDDEN_LAYER_OMITTED')).toBe(true);
+        expect(hidOut.Losses.some((l) => l.Code === 'MERMAID_STATE_PARENT_LOST' && l.ElementID === 'child')).toBe(true);
+        expect(() => ExportMermaidStateDiagram(hiddenParentDoc, { Format: 'mermaid', Strict: true })).toThrow(/STRICT_EXPORT_LOSS/);
+
+        // F-3 case 2: visible state on Page 1 under composite on Page 2 emits at root and records MERMAID_STATE_PARENT_LOST
+        const crossPageParentDoc: DiagramDocument = {
+            SchemaVersion: DIAGRAM_SCHEMA_VERSION,
+            ID: 'icf-state-other-page-parent',
+            Direction: 'vertical',
+            Pages: [
+                { ID: 'p1', Name: 'Page 1', Order: 0 },
+                { ID: 'p2', Name: 'Page 2', Order: 1 },
+            ],
+            Layers: [
+                { ID: 'l1', PageID: 'p1', Name: 'L1', Order: 0, Visible: true, Locked: false },
+                { ID: 'l2', PageID: 'p2', Name: 'L2', Order: 0, Visible: true, Locked: false },
+            ],
+            Groups: [],
+            Nodes: [
+                { ID: 'comp2', PageID: 'p2', LayerID: 'l2', Kind: 'process', Label: 'Other Page Composite', Position: { X: 0, Y: 0 }, Size: { Width: 240, Height: 140 }, Ports: [] },
+                { ID: 'child1', PageID: 'p1', LayerID: 'l1', Kind: 'process', Label: 'Visible Child', Position: { X: 20, Y: 20 }, Size: { Width: 180, Height: 60 }, Ports: [] },
+            ],
+            Edges: [],
+            SemanticModel: {
+                Kind: 'state',
+                States: {
+                    comp2: { Kind: 'composite' },
+                    child1: { Kind: 'state', ParentID: 'comp2' },
+                },
+                Transitions: [],
+            },
+        };
+        const pageOut = ExportMermaidStateDiagram(crossPageParentDoc, { Format: 'mermaid', PageID: 'p1' });
+        const pageText = DecodeDiagramUtf8(pageOut.Bytes);
+        expect(pageText).toContain('Visible Child');
+        await expect(mermaid.parse(pageText)).resolves.toBeTruthy();
+        expect(ImportMermaidStateDiagram(pageText).Document.Nodes.some((n) => n.Label === 'Visible Child')).toBe(true);
+        expect(pageOut.Losses.some((l) => l.Code === 'MERMAID_PAGE_OMITTED')).toBe(true);
+        expect(pageOut.Losses.some((l) => l.Code === 'MERMAID_STATE_PARENT_LOST' && l.ElementID === 'child1')).toBe(true);
+        expect(() => ExportMermaidStateDiagram(crossPageParentDoc, { Format: 'mermaid', PageID: 'p1', Strict: true })).toThrow(/STRICT_EXPORT_LOSS/);
+
+        // F-4 exact repro: start 's' in composite 'a' transitioning to 'x' in composite 'b' records MERMAID_PSEUDOSTATE_SCOPE_LOST and fails Strict:true
+        const crossScopePseudoDoc: DiagramDocument = {
+            SchemaVersion: DIAGRAM_SCHEMA_VERSION,
+            ID: 'icf-state-cross-pseudo',
+            Direction: 'vertical',
+            Pages: [{ ID: 'p1', Name: 'P1', Order: 0 }],
+            Layers: [{ ID: 'l1', PageID: 'p1', Name: 'L1', Order: 0, Visible: true, Locked: false }],
+            Groups: [],
+            Nodes: [
+                { ID: 'a', PageID: 'p1', LayerID: 'l1', Kind: 'process', Label: 'a', Position: { X: 0, Y: 0 }, Size: { Width: 220, Height: 120 }, Ports: [] },
+                { ID: 's', PageID: 'p1', LayerID: 'l1', Kind: 'start-end', Label: 'Start', Position: { X: 20, Y: 20 }, Size: { Width: 44, Height: 44 }, Ports: [] },
+                { ID: 'b', PageID: 'p1', LayerID: 'l1', Kind: 'process', Label: 'b', Position: { X: 300, Y: 0 }, Size: { Width: 220, Height: 120 }, Ports: [] },
+                { ID: 'x', PageID: 'p1', LayerID: 'l1', Kind: 'process', Label: 'x', Position: { X: 320, Y: 20 }, Size: { Width: 160, Height: 60 }, Ports: [] },
+            ],
+            Edges: [
+                { ID: 't1', PageID: 'p1', LayerID: 'l1', SourceNodeID: 's', TargetNodeID: 'x', EndMarker: 'arrow' },
+            ],
+            SemanticModel: {
+                Kind: 'state',
+                States: {
+                    a: { Kind: 'composite' },
+                    s: { Kind: 'start', ParentID: 'a' },
+                    b: { Kind: 'composite' },
+                    x: { Kind: 'state', ParentID: 'b' },
+                },
+                Transitions: ['t1'],
+            },
+        };
+        const crossPseudoOut = ExportMermaidStateDiagram(crossScopePseudoDoc, { Format: 'mermaid' });
+        expect(crossPseudoOut.Losses.some((l) => l.Code === 'MERMAID_PSEUDOSTATE_SCOPE_LOST' && l.ElementID === 's')).toBe(true);
+        expect(() => ExportMermaidStateDiagram(crossScopePseudoDoc, { Format: 'mermaid', Strict: true })).toThrow(/STRICT_EXPORT_LOSS/);
+
+        // Same check for nested end pseudostate targeted across scopes
+        const crossEndDoc: DiagramDocument = {
+            ...crossScopePseudoDoc,
+            Nodes: [
+                crossScopePseudoDoc.Nodes[0]!,
+                { ID: 'y', PageID: 'p1', LayerID: 'l1', Kind: 'process', Label: 'y', Position: { X: 20, Y: 20 }, Size: { Width: 160, Height: 60 }, Ports: [] },
+                crossScopePseudoDoc.Nodes[2]!,
+                { ID: 'e', PageID: 'p1', LayerID: 'l1', Kind: 'start-end', Label: 'End', Position: { X: 320, Y: 20 }, Size: { Width: 44, Height: 44 }, Ports: [] },
+            ],
+            Edges: [{ ID: 't1', PageID: 'p1', LayerID: 'l1', SourceNodeID: 'y', TargetNodeID: 'e', EndMarker: 'arrow' }],
+            SemanticModel: {
+                Kind: 'state',
+                States: {
+                    a: { Kind: 'composite' },
+                    y: { Kind: 'state', ParentID: 'a' },
+                    b: { Kind: 'composite' },
+                    e: { Kind: 'end', ParentID: 'b' },
+                },
+                Transitions: ['t1'],
+            },
+        };
+        expect(ExportMermaidStateDiagram(crossEndDoc, { Format: 'mermaid' }).Losses.some((l) => l.Code === 'MERMAID_PSEUDOSTATE_SCOPE_LOST' && l.ElementID === 'e')).toBe(true);
+        expect(() => ExportMermaidStateDiagram(crossEndDoc, { Format: 'mermaid', Strict: true })).toThrow(/STRICT_EXPORT_LOSS/);
+
+        // In-scope nested start transitioning inside its own composite passes Strict:true cleanly
+        const inScopeDoc: DiagramDocument = {
+            ...crossScopePseudoDoc,
+            Nodes: [
+                crossScopePseudoDoc.Nodes[0]!,
+                crossScopePseudoDoc.Nodes[1]!,
+                { ID: 'c', PageID: 'p1', LayerID: 'l1', Kind: 'process', Label: 'c', Position: { X: 100, Y: 20 }, Size: { Width: 160, Height: 60 }, Ports: [] },
+            ],
+            Edges: [{ ID: 't1', PageID: 'p1', LayerID: 'l1', SourceNodeID: 's', TargetNodeID: 'c', EndMarker: 'arrow' }],
+            SemanticModel: {
+                Kind: 'state',
+                States: {
+                    a: { Kind: 'composite' },
+                    s: { Kind: 'start', ParentID: 'a' },
+                    c: { Kind: 'state', ParentID: 'a' },
+                },
+                Transitions: ['t1'],
+            },
+        };
+        const inScopeOut = ExportMermaidStateDiagram(inScopeDoc, { Format: 'mermaid', Strict: true });
+        expect(inScopeOut.Losses).toHaveLength(0);
+        const reInScope = ImportMermaidStateDiagram(DecodeDiagramUtf8(inScopeOut.Bytes));
+        if (reInScope.Document.SemanticModel?.Kind === 'state') {
+            const startEntry = Object.values(reInScope.Document.SemanticModel.States).find((st) => st.Kind === 'start');
+            expect(startEntry?.ParentID).toBe('a');
+        }
+    });
 });

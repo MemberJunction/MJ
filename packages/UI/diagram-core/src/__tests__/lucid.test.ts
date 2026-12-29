@@ -4,6 +4,7 @@ import { DIAGRAM_SCHEMA_VERSION, type DiagramDocument, type DiagramShapeKind } f
 import {
     DecodeDiagramBase64Strict,
     DecodeDiagramUtf8,
+    DiagramFormatError,
     EncodeDiagramBase64,
     EncodeDiagramUtf8,
     ExportLucidDiagram,
@@ -1141,5 +1142,146 @@ describe('PR1-S13: Standard Import (.lucid) codec and budgets', () => {
         expect(reOuter.Size).toEqual({ Width: 256, Height: 204 });
         expect(reInner.Position).toEqual({ X: 126, Y: 102 });
         expect(reInner.Size).toEqual({ Width: 208, Height: 132 });
+    });
+
+    it('Cycle 9 F-6, F-9 & F-10: flags centered port identity loss under Strict, preserves literal swimlane titles with angle brackets/entities, and rejects duplicate Lucid IDs', () => {
+        // F-6 exact repro: centered authored port (OffsetRatio: 0.5 or omitted) reports LUCID_PORT_IDENTITY_LOST and fails Strict:true
+        const centeredPortDoc: DiagramDocument = {
+            SchemaVersion: DIAGRAM_SCHEMA_VERSION,
+            ID: 'icf-lucid-center-port',
+            Title: 'ICF Centered Port',
+            Pages: [{ ID: 'p1', Name: 'P1', Order: 0 }],
+            Layers: [{ ID: 'l1', PageID: 'p1', Name: 'L1', Order: 0, Visible: true, Locked: false }],
+            Groups: [],
+            Nodes: [
+                {
+                    ID: 'a', PageID: 'p1', LayerID: 'l1', Kind: 'process', Label: 'From',
+                    Position: { X: 40, Y: 40 }, Size: { Width: 140, Height: 60 },
+                    Ports: [{ ID: 'p-center', Direction: 'both', Side: 'right', OffsetRatio: 0.5 }],
+                },
+                {
+                    ID: 'b', PageID: 'p1', LayerID: 'l1', Kind: 'process', Label: 'To',
+                    Position: { X: 260, Y: 40 }, Size: { Width: 140, Height: 60 },
+                    Ports: [],
+                },
+            ],
+            Edges: [{ ID: 'e1', PageID: 'p1', LayerID: 'l1', SourceNodeID: 'a', SourcePortID: 'p-center', TargetNodeID: 'b' }],
+        };
+        const centerOut = ExportLucidDiagram(centeredPortDoc, { Format: 'lucid' });
+        expect(centerOut.Losses.some((l) => l.Code === 'LUCID_PORT_IDENTITY_LOST' && l.ElementID === 'a')).toBe(true);
+        expect(() => ExportLucidDiagram(centeredPortDoc, { Format: 'lucid', Strict: true })).toThrow(/STRICT_EXPORT_LOSS/);
+
+        const omittedOffsetDoc: DiagramDocument = {
+            ...centeredPortDoc,
+            Nodes: [
+                { ...centeredPortDoc.Nodes[0]!, Ports: [{ ID: 'p-center', Direction: 'both', Side: 'right' }] },
+                centeredPortDoc.Nodes[1]!,
+            ],
+        };
+        expect(() => ExportLucidDiagram(omittedOffsetDoc, { Format: 'lucid', Strict: true })).toThrow(/STRICT_EXPORT_LOSS/);
+
+        // Off-center port passes Strict:true and preserves port on re-import
+        const offCenterDoc: DiagramDocument = {
+            ...centeredPortDoc,
+            Nodes: [
+                { ...centeredPortDoc.Nodes[0]!, Ports: [{ ID: 'p-off', Direction: 'both', Side: 'right', OffsetRatio: 0.25 }] },
+                centeredPortDoc.Nodes[1]!,
+            ],
+            Edges: [{ ID: 'e1', PageID: 'p1', LayerID: 'l1', SourceNodeID: 'a', SourcePortID: 'p-off', TargetNodeID: 'b' }],
+        };
+        const offOut = ExportLucidDiagram(offCenterDoc, { Format: 'lucid', Strict: true });
+        expect(offOut.Losses).toHaveLength(0);
+        const reOff = ImportLucidDiagram(offOut.Bytes);
+        expect(reOff.Document.Nodes.find((n) => n.Label === 'From')?.Ports).toHaveLength(1);
+
+        // F-9 exact repro: swimlane titles containing angle brackets and entities round-trip identically under Strict:true
+        const specialTitle = 'Review <draft> A &amp; B';
+        const swimlaneDoc: DiagramDocument = {
+            SchemaVersion: DIAGRAM_SCHEMA_VERSION,
+            ID: 'icf-lucid-swimlane-title',
+            Title: 'ICF Swimlane Escaping',
+            Pages: [{ ID: 'p1', Name: 'P1', Order: 0 }],
+            Layers: [{ ID: 'l1', PageID: 'p1', Name: 'L1', Order: 0, Visible: true, Locked: false }],
+            Groups: [
+                {
+                    ID: 'lane-1', PageID: 'p1', LayerID: 'l1', Kind: 'swimlane', Label: specialTitle,
+                    Position: { X: 40, Y: 40 }, Size: { Width: 600, Height: 200 },
+                },
+            ],
+            Nodes: [],
+            Edges: [],
+        };
+        const laneOut = ExportLucidDiagram(swimlaneDoc, { Format: 'lucid', Strict: true });
+        expect(laneOut.Losses).toHaveLength(0);
+        const laneRe = ImportLucidDiagram(laneOut.Bytes);
+        expect(laneRe.Document.Groups[0]?.Label).toBe(specialTitle);
+
+        // Multi-lane swimLanes shape also treats lane titles as plain text without stripping angle brackets or decoding entities
+        const multiLaneRaw = JSON.stringify({
+            version: 1,
+            title: 'Multi Lane Raw',
+            pages: [{
+                id: 'p1',
+                title: 'P1',
+                shapes: [{
+                    id: 'sl1',
+                    type: 'swimLanes',
+                    boundingBox: { x: 0, y: 0, w: 600, h: 300 },
+                    vertical: false,
+                    lanes: [
+                        { title: 'Phase <1> &amp; 2', width: 150 },
+                        { title: 'Phase <3> &lt;final&gt;', width: 150 },
+                    ],
+                }],
+            }],
+        });
+        const multiLaneRe = ImportLucidDiagram(multiLaneRaw);
+        expect(multiLaneRe.Document.Groups.map((g) => g.Label)).toEqual(['Phase <1> &amp; 2', 'Phase <3> &lt;final&gt;']);
+
+        // F-10 exact repro: duplicate Lucid shape IDs reject with located DiagramFormatError
+        const dupShapeRaw = JSON.stringify({
+            version: 1,
+            title: 'Dup Shape',
+            pages: [{
+                id: 'p1',
+                title: 'P1',
+                shapes: [
+                    { id: 's1', type: 'process', boundingBox: { x: 0, y: 0, w: 120, h: 60 }, text: 'First' },
+                    { id: 's1', type: 'process', boundingBox: { x: 200, y: 0, w: 120, h: 60 }, text: 'Second' },
+                    { id: 's2', type: 'process', boundingBox: { x: 400, y: 0, w: 120, h: 60 }, text: 'Target' },
+                ],
+                lines: [{
+                    id: 'l1',
+                    endpoint1: { type: 'shapeEndpoint', shapeId: 's1' },
+                    endpoint2: { type: 'shapeEndpoint', shapeId: 's2' },
+                }],
+            }],
+        });
+        let dupShapeErr: unknown;
+        try { ImportLucidDiagram(dupShapeRaw); } catch (e) { dupShapeErr = e; }
+        expect(dupShapeErr).toBeInstanceOf(DiagramFormatError);
+        expect((dupShapeErr as DiagramFormatError).Code).toBe('LUCID_DUPLICATE_SHAPE_ID');
+        expect((dupShapeErr as DiagramFormatError).Format).toBe('lucid');
+        expect((dupShapeErr as DiagramFormatError).Location?.File).toBe('document.json');
+
+        // Duplicate group ID and duplicate page ID also reject with located DiagramFormatError
+        const dupGroupRaw = JSON.stringify({
+            version: 1,
+            pages: [{
+                id: 'p1',
+                shapes: [{ id: 's1', type: 'process', boundingBox: { x: 0, y: 0, w: 120, h: 60 }, text: 'A' }],
+                groups: [{ id: 'g1', items: ['s1'] }, { id: 'g1', items: [] }],
+            }],
+        });
+        expect(() => ImportLucidDiagram(dupGroupRaw)).toThrow(/LUCID_DUPLICATE_GROUP_ID/);
+
+        const dupPageRaw = JSON.stringify({
+            version: 1,
+            pages: [
+                { id: 'p1', shapes: [] },
+                { id: 'p1', shapes: [] },
+            ],
+        });
+        expect(() => ImportLucidDiagram(dupPageRaw)).toThrow(/LUCID_DUPLICATE_PAGE_ID/);
     });
 });

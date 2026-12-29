@@ -281,19 +281,31 @@ export function ExportMermaidStateDiagram(doc: DiagramDocument, options: Diagram
         incomingCount.Set(e.TargetNodeID, (incomingCount.Get(e.TargetNodeID) ?? 0) + 1);
     }
 
+    const visibleNodeIds = new DiagramIdSet(pageNodes.map((n) => n.ID));
     pageNodes.forEach((node, i) => {
         const sem = stateSem?.States[CanonicalDiagramKey(node.ID)];
         const inferredPseudo: StateKind = (incomingCount.Get(node.ID) ?? 0) > 0 && (outgoingCount.Get(node.ID) ?? 0) === 0 ? 'end' : 'start';
         const kind: StateKind = sem?.Kind ?? (node.Kind === 'decision' ? 'choice' : node.Kind === 'start-end' ? inferredPseudo : 'state');
         kindById.Set(node.ID, kind);
         if (kind !== 'start' && kind !== 'end') symbols.Allocate(node.ID, 's', i);
-        if (sem?.ParentID) {
+    });
+    for (const node of pageNodes) {
+        const sem = stateSem?.States[CanonicalDiagramKey(node.ID)];
+        if (!sem?.ParentID) continue;
+        if (visibleNodeIds.Has(sem.ParentID) && kindById.Get(sem.ParentID) === 'composite') {
             parentById.Set(node.ID, sem.ParentID);
             const list = childrenByParent.Get(sem.ParentID) ?? [];
             list.push(node);
             childrenByParent.Set(sem.ParentID, list);
+        } else {
+            losses.push({
+                Code: 'MERMAID_STATE_PARENT_LOST',
+                Message: `State '${node.ID}' lost composite parent '${sem.ParentID}' (not in exported scope) and was emitted at root.`,
+                PageID: scope.PageID,
+                ElementID: node.ID,
+            });
         }
-    });
+    }
 
     const connectedNodeIds = new DiagramIdSet();
     for (const e of pageEdges) {
@@ -426,8 +438,26 @@ export function ExportMermaidStateDiagram(doc: DiagramDocument, options: Diagram
         }
     };
     emitScope(undefined, '    ');
+    const reportedPseudoScopeLost = new DiagramIdSet();
+    const recordCrossScopePseudoLoss = (nodeId: string, edgeId: string): void => {
+        const k = kindById.Get(nodeId);
+        const parentId = parentById.Get(nodeId);
+        if ((k === 'start' || k === 'end') && parentId && !reportedPseudoScopeLost.Has(nodeId)) {
+            reportedPseudoScopeLost.Add(nodeId);
+            losses.push({
+                Code: 'MERMAID_PSEUDOSTATE_SCOPE_LOST',
+                Message: `Nested ${k} pseudostate '${nodeId}' (in composite '${parentId}') is referenced by cross-scope transition '${edgeId}' emitted at root, losing its composite scope.`,
+                PageID: scope.PageID,
+                ElementID: nodeId,
+            });
+        }
+    };
     for (const e of pageEdges) {
-        if (!emittedEdges.has(e.ID)) lines.push(`    ${ref(e.SourceNodeID)} --> ${ref(e.TargetNodeID)}${e.Label?.trim() ? ` : ${EscapeMermaidLabel(e.Label.trim()).replace(/:/g, '#58;')}` : ''}`);
+        if (!emittedEdges.has(e.ID)) {
+            recordCrossScopePseudoLoss(e.SourceNodeID, e.ID);
+            recordCrossScopePseudoLoss(e.TargetNodeID, e.ID);
+            lines.push(`    ${ref(e.SourceNodeID)} --> ${ref(e.TargetNodeID)}${e.Label?.trim() ? ` : ${EscapeMermaidLabel(e.Label.trim()).replace(/:/g, '#58;')}` : ''}`);
+        }
     }
     const fileName = `${ResolveExportFileStem(options.FileName, normalized.Title, 'state')}.mmd`;
     AssertGeneratedMermaidSafe(lines, fileName);

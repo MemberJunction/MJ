@@ -35,6 +35,8 @@ export interface DiagramFormatLimits {
     XmlMaxDepth: number;
     /** Maximum XML streaming parser events per document. */
     XmlMaxEvents: number;
+    /** Maximum cumulative XML streaming parser events across all parts of one OPC package. */
+    XmlMaxPackageEvents: number;
     /** Maximum attribute count on any single XML element. */
     XmlMaxAttributesPerElement: number;
     /** Maximum JSON container nesting depth. */
@@ -61,6 +63,10 @@ export interface DiagramFormatLimits {
     MaxExpandedGeometryRows: number;
     /** Maximum master inheritance hop depth for OPC drawing packages. */
     MaxMasterInheritanceDepth: number;
+    /** Maximum `<Master>` index entries allowed in a single `.vsdx` package. */
+    MaxVsdxMasters: number;
+    /** Maximum `<Page>` index entries allowed in a single `.vsdx` package. */
+    MaxVsdxPages: number;
     /** Maximum nodes allowed for synchronous Dagre hierarchical layout during Mermaid import. */
     MermaidMaxHierarchicalLayoutNodes: number;
     /** Maximum edges allowed for synchronous Dagre hierarchical layout during Mermaid import. */
@@ -87,6 +93,7 @@ export const DEFAULT_DIAGRAM_FORMAT_LIMITS: Readonly<DiagramFormatLimits> = Obje
     CompressedPageMaxAggregateBytes: 64 * 1024 * 1024, // 64 MiB multi-page aggregate inflated mxGraph ceiling
     XmlMaxDepth: 128, // 128-level XML element depth limit bounding recursion and stack usage
     XmlMaxEvents: 200_000, // 200,000 XML streaming events per part bounding CPU time
+    XmlMaxPackageEvents: 600_000, // 600,000 cumulative XML events per OPC package (3x per-part ceiling) bounding multi-part CPU time
     XmlMaxAttributesPerElement: 128, // 128 attributes per XML element preventing attribute-flooding DoS
     JsonMaxDepth: 128, // 128-level JSON container nesting ceiling matching native wire reader
     JsonMaxTokens: 320_000, // 320,000 JSON tokens bounding object allocation before materialization
@@ -100,6 +107,8 @@ export const DEFAULT_DIAGRAM_FORMAT_LIMITS: Readonly<DiagramFormatLimits> = Obje
     MaxExpandedCells: 250_000, // 250,000 aggregate expanded shape cells bounding master cell replication heap
     MaxExpandedGeometryRows: 100_000, // 100,000 aggregate expanded geometry rows bounding master geometry heap
     MaxMasterInheritanceDepth: 16, // 16-hop master inheritance limit preventing cyclic/deep expansion
+    MaxVsdxMasters: 1024, // 1,024 <Master> index entries aligned with ZipMaxEntries preventing master-index amplification
+    MaxVsdxPages: 1024, // 1,024 <Page> index entries aligned with ZipMaxEntries preventing page-index amplification
     MermaidMaxHierarchicalLayoutNodes: 250, // 250-node Dagre ceiling keeping call-stack depth safe and layout responsive
     MermaidMaxHierarchicalLayoutEdges: 400, // 400-edge Dagre ceiling preventing super-linear crossing-minimization stalls
     MermaidMaxHierarchicalLayoutComplexity: 65_000, // 65,000 node*edge Dagre complexity budget before O(V+E) fallback

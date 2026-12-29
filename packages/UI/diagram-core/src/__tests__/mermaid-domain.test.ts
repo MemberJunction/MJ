@@ -1137,4 +1137,56 @@ describe('PR1-S15: Mermaid sequence, class, and ER dialects', () => {
         expect(erBt.Document.Direction).toBe('vertical');
         expect(erBt.Losses.some((l) => l.Code === 'MERMAID_DIRECTION_FLATTENED' && l.Location?.Line === 2)).toBe(true);
     });
+
+    it('Cycle 9 F-5: diagnoses disagreement between sequence event kind (call/return) and explicit LineStyle (dashed/solid) under Strict', () => {
+        const makeSeqDoc = (kind: 'call' | 'return', lineStyle?: 'solid' | 'dashed'): DiagramDocument => ({
+            SchemaVersion: DIAGRAM_SCHEMA_VERSION,
+            ID: `icf-seq-${kind}-${lineStyle ?? 'default'}`,
+            Pages: [{ ID: 'p1', Name: 'P1', Order: 0 }],
+            Layers: [{ ID: 'l1', PageID: 'p1', Name: 'L1', Order: 0, Visible: true, Locked: false }],
+            Groups: [],
+            Nodes: [
+                { ID: 'claire', PageID: 'p1', LayerID: 'l1', Kind: 'lifeline', Label: 'Claire', Position: { X: 40, Y: 40 }, Size: { Width: 140, Height: 220 }, Ports: [] },
+                { ID: 'jury', PageID: 'p1', LayerID: 'l1', Kind: 'lifeline', Label: 'Jury', Position: { X: 280, Y: 40 }, Size: { Width: 140, Height: 220 }, Ports: [] },
+            ],
+            Edges: [
+                {
+                    ID: 'm1', PageID: 'p1', LayerID: 'l1', SourceNodeID: 'claire', TargetNodeID: 'jury',
+                    Label: 'Decision', Routing: 'straight', ...(lineStyle ? { LineStyle: lineStyle } : {}), EndMarker: 'arrow',
+                },
+            ],
+            SemanticModel: {
+                Kind: 'sequence',
+                Participants: ['claire', 'jury'],
+                Events: [{ Kind: kind, EdgeID: 'm1' }],
+            },
+        });
+
+        // Disagreement 1: 'return' event on explicit 'solid' edge -> MERMAID_RELATION_FLATTENED & Strict refuses
+        const solidReturn = ExportMermaidSequenceDiagram(makeSeqDoc('return', 'solid'), { Format: 'mermaid' });
+        expect(solidReturn.Losses.some((l) => l.Code === 'MERMAID_RELATION_FLATTENED' && l.ElementID === 'm1')).toBe(true);
+        expect(() => ExportMermaidSequenceDiagram(makeSeqDoc('return', 'solid'), { Format: 'mermaid', Strict: true })).toThrow(/STRICT_EXPORT_LOSS/);
+
+        // Disagreement 2: 'call' event on explicit 'dashed' edge -> MERMAID_RELATION_FLATTENED & Strict refuses
+        const dashedCall = ExportMermaidSequenceDiagram(makeSeqDoc('call', 'dashed'), { Format: 'mermaid' });
+        expect(dashedCall.Losses.some((l) => l.Code === 'MERMAID_RELATION_FLATTENED' && l.ElementID === 'm1')).toBe(true);
+        expect(() => ExportMermaidSequenceDiagram(makeSeqDoc('call', 'dashed'), { Format: 'mermaid', Strict: true })).toThrow(/STRICT_EXPORT_LOSS/);
+
+        // Matching styles succeed under Strict:true with zero losses and preserve Kind + LineStyle on re-import
+        const okCall = ExportMermaidSequenceDiagram(makeSeqDoc('call', 'solid'), { Format: 'mermaid', Strict: true });
+        expect(okCall.Losses).toHaveLength(0);
+        const reCall = ImportMermaidSequenceDiagram(DecodeDiagramUtf8(okCall.Bytes));
+        expect(reCall.Document.Edges[0]?.LineStyle).toBe('solid');
+        if (reCall.Document.SemanticModel?.Kind === 'sequence') {
+            expect(reCall.Document.SemanticModel.Events[0]).toMatchObject({ Kind: 'call' });
+        }
+
+        const okReturn = ExportMermaidSequenceDiagram(makeSeqDoc('return', 'dashed'), { Format: 'mermaid', Strict: true });
+        expect(okReturn.Losses).toHaveLength(0);
+        const reReturn = ImportMermaidSequenceDiagram(DecodeDiagramUtf8(okReturn.Bytes));
+        expect(reReturn.Document.Edges[0]?.LineStyle).toBe('dashed');
+        if (reReturn.Document.SemanticModel?.Kind === 'sequence') {
+            expect(reReturn.Document.SemanticModel.Events[0]).toMatchObject({ Kind: 'return' });
+        }
+    });
 });

@@ -582,6 +582,10 @@ function decodeBasicEntities(text: string, signal?: DiagramAbortSignalLike): str
     return outParts.join('');
 }
 
+function hasNonEmptyRecord(record: Record<string, unknown> | undefined): boolean {
+    return Boolean(record && Object.keys(record).length > 0);
+}
+
 /** Records honest loss diagnostics for document-level and page-level fields omitted by detached foreign writers. */
 export function CollectUnemittedDocumentAndPageFieldLosses(
     doc: DiagramDocument,
@@ -593,6 +597,10 @@ export function CollectUnemittedDocumentAndPageFieldLosses(
     const droppedDoc: string[] = [];
     if (!options.SupportsDescription && doc.Description?.trim()) droppedDoc.push('Description');
     if (!options.SupportsDirection && doc.Direction === 'vertical') droppedDoc.push('Direction');
+    if (doc.GridSize !== undefined) droppedDoc.push('GridSize');
+    if (doc.Preset !== undefined) droppedDoc.push('Preset');
+    if (doc.Theme !== undefined) droppedDoc.push('Theme');
+    if (hasNonEmptyRecord(doc.Metadata)) droppedDoc.push('Metadata');
     if (droppedDoc.length > 0) {
         losses.push({
             Code: `${codePrefix}_DOCUMENT_METADATA_LOST`,
@@ -651,6 +659,7 @@ export function CollectUnemittedNodeFieldLosses(
     options: { IncludeTargetPage?: boolean; IncludeAccentColor?: boolean; ExcludeSubtitle?: boolean } = {},
 ): void {
     const dropped: string[] = [];
+    if (node.Type !== undefined && node.Type.length > 0) dropped.push('Type');
     if (!options.ExcludeSubtitle && node.Subtitle?.trim()) dropped.push('Subtitle');
     if (node.Description?.trim()) dropped.push('Description');
     if (node.Status && node.Status !== 'default') dropped.push('Status');
@@ -660,6 +669,7 @@ export function CollectUnemittedNodeFieldLosses(
     if (options.IncludeAccentColor && node.AccentColor?.trim()) dropped.push('AccentColor');
     if (node.Locked === true) dropped.push('Locked');
     if (node.Collapsed === true) dropped.push('Collapsed');
+    if (hasNonEmptyRecord(node.Data)) dropped.push('Data');
     if (dropped.length > 0) {
         losses.push({
             Code: `${codePrefix}_NODE_METADATA_LOST`,
@@ -684,16 +694,17 @@ export function CollectUnemittedGroupFieldLosses(
     pageId: string,
     codePrefix: string,
     losses: DiagramFormatDiagnostic[],
-    options: { IncludeAccentColor?: boolean } = {},
+    options: { IncludeAccentColor?: boolean; SupportsVerticalOrientation?: boolean } = {},
 ): void {
     const dropped: string[] = [];
     if (group.Subtitle?.trim()) dropped.push('Subtitle');
     if (group.Locked === true) dropped.push('Locked');
     if (group.Collapsed === true) dropped.push('Collapsed');
-    if (group.Orientation) dropped.push('Orientation');
+    if (group.Orientation && !(options.SupportsVerticalOrientation && group.Orientation === 'vertical')) dropped.push('Orientation');
     if (options.IncludeAccentColor && group.AccentColor?.trim()) dropped.push('AccentColor');
     if (group.Padding !== undefined) dropped.push('Padding');
     if (group.HeaderHeight !== undefined) dropped.push('HeaderHeight');
+    if (hasNonEmptyRecord(group.Data)) dropped.push('Data');
     if (dropped.length > 0) {
         losses.push({
             Code: `${codePrefix}_GROUP_METADATA_LOST`,
@@ -708,6 +719,7 @@ export function CollectUnemittedEdgeFieldLosses(edge: DiagramEdge, pageId: strin
     const dropped: string[] = [];
     if (edge.LabelDetail?.trim()) dropped.push('LabelDetail');
     if (edge.Animated === true) dropped.push('Animated');
+    if (hasNonEmptyRecord(edge.Data)) dropped.push('Data');
     if (dropped.length > 0) {
         losses.push({
             Code: `${codePrefix}_EDGE_METADATA_LOST`,

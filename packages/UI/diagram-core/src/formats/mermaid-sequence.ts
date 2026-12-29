@@ -482,6 +482,8 @@ export function ExportMermaidSequenceDiagram(doc: DiagramDocument, options: Diag
         emittedEdges.Add(e.ID);
         if (
             e.LineStyle === 'dotted' ||
+            (kind === 'return' && e.LineStyle === 'solid') ||
+            (kind === 'call' && e.LineStyle === 'dashed') ||
             e.SourceCardinality || e.TargetCardinality ||
             (e.StartMarker && e.StartMarker !== 'none') ||
             (e.EndMarker && e.EndMarker !== 'arrow' && e.EndMarker !== 'open-arrow')

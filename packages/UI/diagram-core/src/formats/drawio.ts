@@ -251,9 +251,10 @@ function extractMxGraphModel(
             losses.push({ Code: 'DRAWIO_CELL_VISIBILITY_LOST', Message: `Hidden mxGraph group cell '${c.RawID || c.ID}' imported as visible because visibility is per-layer.`, PageID: pageId, ElementID: gid, Location: c.Location });
         }
         collectMxStyleDiagnostics(c, pageId, gid, warnings, losses);
+        const groupSize = resolvePositiveMxSize(c.Width, c.Height, 40, 40, pageId, gid, c.Location, warnings);
         const group: DiagramGroup = {
             ID: gid, PageID: pageId, LayerID: resolveLayer(c), Kind: c.Style.Swimlane ? 'swimlane' : 'group', Label: c.Value,
-            Position: resolveAbs(c), Size: { Width: Math.max(40, RoundFormatPx(c.Width)), Height: Math.max(40, RoundFormatPx(c.Height)) },
+            Position: resolveAbs(c), Size: groupSize,
             ...(parentGid ? { ParentGroupID: parentGid } : {}), ...(c.Style.StrokeColor ? { AccentColor: c.Style.StrokeColor } : {}),
         };
         groupsOut.push(group);
@@ -279,9 +280,10 @@ function extractMxGraphModel(
                 });
             }
             collectMxStyleDiagnostics(c, pageId, aid, warnings, losses);
+            const noteSize = resolvePositiveMxSize(c.Width, c.Height, 20, 20, pageId, aid, c.Location, warnings);
             const note: DiagramAnnotation = {
                 ID: aid, PageID: pageId, LayerID: layerId, Kind: 'label', Text: c.Value, Position: abs,
-                Size: { Width: Math.max(20, RoundFormatPx(c.Width)), Height: Math.max(20, RoundFormatPx(c.Height)) },
+                Size: noteSize,
                 ...(parentGid ? { Anchor: { Kind: 'group', PageID: pageId, ElementID: parentGid } } : {}),
             };
             notesOut.push(note);
@@ -309,9 +311,10 @@ function extractMxGraphModel(
             kind = 'process';
             losses.push({ Code: 'DRAWIO_UNLINKED_PAGE_REFERENCE', Message: `Off-page shape '${c.RawID || c.ID}' had no valid cross-page target and was imported as 'process'.`, PageID: pageId, ElementID: nid });
         }
+        const nodeSize = resolvePositiveMxSize(c.Width, c.Height, 20, 20, pageId, nid, c.Location, warnings);
         const node: DiagramNode = {
             ID: nid, PageID: pageId, LayerID: layerId, Kind: kind, Label: c.Value,
-            Position: abs, Size: { Width: Math.max(20, RoundFormatPx(c.Width)), Height: Math.max(20, RoundFormatPx(c.Height)) }, Ports: [],
+            Position: abs, Size: nodeSize, Ports: [],
             ...(parentGid ? { GroupID: parentGid } : {}), ...(accent ? { AccentColor: accent } : {}),
         };
         nodesOut.push(node);
@@ -366,6 +369,32 @@ function extractMxGraphModel(
     for (let z = 0; z < emittedInSourceOrder.length; z++) {
         emittedInSourceOrder[z]!.Item.ZIndex = z;
     }
+}
+
+function resolvePositiveMxSize(
+    rawWidth: number,
+    rawHeight: number,
+    fallbackWidth: number,
+    fallbackHeight: number,
+    pageId: string,
+    elementId: string,
+    location: DiagramFormatLocation | undefined,
+    warnings: DiagramFormatDiagnostic[],
+): { Width: number; Height: number } {
+    const roundedW = RoundFormatPx(rawWidth);
+    const roundedH = RoundFormatPx(rawHeight);
+    const width = roundedW > 0 ? roundedW : fallbackWidth;
+    const height = roundedH > 0 ? roundedH : fallbackHeight;
+    if (width !== roundedW || height !== roundedH) {
+        warnings.push({
+            Code: 'DRAWIO_SIZE_ADJUSTED',
+            Message: `Non-positive mxGeometry size (${rawWidth}x${rawHeight}) on '${elementId}' was adjusted to ${width}x${height}.`,
+            PageID: pageId,
+            ElementID: elementId,
+            ...(location ? { Location: location } : {}),
+        });
+    }
+    return { Width: width, Height: height };
 }
 
 function collectMxStyleDiagnostics(
@@ -639,6 +668,15 @@ function renderMxGraphModelXml(
                     ElementID: n.ID,
                 });
             } else {
+                const roundedOffset = RoundFormatPx(Math.max(0, Math.min(1, p.OffsetRatio ?? 0.5)));
+                if (p.Side !== 'auto' && Math.abs(roundedOffset - 0.5) <= CENTER_OFFSET_EPSILON) {
+                    losses.push({
+                        Code: 'DRAWIO_PORT_IDENTITY_LOST',
+                        Message: `Centered port '${p.ID}' on node '${n.ID}' (side '${p.Side}', offset ${roundedOffset}) exports as a plain side attachment and loses port identity on re-import.`,
+                        PageID: page.ID,
+                        ElementID: n.ID,
+                    });
+                }
                 CollectUnemittedPortFieldLosses(n.ID, p, page.ID, 'DRAWIO', losses, { SupportsLabel: false });
             }
         }

@@ -913,4 +913,97 @@ describe('PR1-S12: Compressed and plain mxGraph (.drawio) codec', () => {
         expect(laneNote?.Anchor?.Kind).toBe('group');
         expect(res.Warnings.some((w) => w.Code === 'DRAWIO_GROUP_TEXT_ANCHORED' && w.ElementID === laneNote?.ID)).toBe(true);
     });
+
+    it('Cycle 9 F-6 & F-11: flags centered port identity loss under Strict and preserves small positive shape sizes without silent enlargement', () => {
+        // F-6 exact repro: centered authored port (OffsetRatio: 0.5 or omitted) reports DRAWIO_PORT_IDENTITY_LOST and fails Strict:true
+        const centeredPortDoc: DiagramDocument = {
+            SchemaVersion: DIAGRAM_SCHEMA_VERSION,
+            ID: 'icf-drawio-center-port',
+            Title: 'ICF Centered Port',
+            Pages: [{ ID: 'p1', Name: 'P1', Order: 0 }],
+            Layers: [{ ID: 'l1', PageID: 'p1', Name: 'L1', Order: 0, Visible: true, Locked: false }],
+            Groups: [],
+            Nodes: [
+                {
+                    ID: 'a', PageID: 'p1', LayerID: 'l1', Kind: 'process', Label: 'From',
+                    Position: { X: 40, Y: 40 }, Size: { Width: 140, Height: 60 },
+                    Ports: [{ ID: 'p-center', Direction: 'both', Side: 'right', OffsetRatio: 0.5 }],
+                },
+                {
+                    ID: 'b', PageID: 'p1', LayerID: 'l1', Kind: 'process', Label: 'To',
+                    Position: { X: 260, Y: 40 }, Size: { Width: 140, Height: 60 },
+                    Ports: [],
+                },
+            ],
+            Edges: [{ ID: 'e1', PageID: 'p1', LayerID: 'l1', SourceNodeID: 'a', SourcePortID: 'p-center', TargetNodeID: 'b' }],
+        };
+        const centerOut = ExportDrawioDiagram(centeredPortDoc, { Format: 'drawio' });
+        expect(centerOut.Losses.some((l) => l.Code === 'DRAWIO_PORT_IDENTITY_LOST' && l.ElementID === 'a')).toBe(true);
+        expect(() => ExportDrawioDiagram(centeredPortDoc, { Format: 'drawio', Strict: true })).toThrow(/STRICT_EXPORT_LOSS/);
+
+        // Omitted OffsetRatio defaults to 0.5 and is also flagged
+        const omittedOffsetDoc: DiagramDocument = {
+            ...centeredPortDoc,
+            Nodes: [
+                { ...centeredPortDoc.Nodes[0]!, Ports: [{ ID: 'p-center', Direction: 'both', Side: 'right' }] },
+                centeredPortDoc.Nodes[1]!,
+            ],
+        };
+        expect(() => ExportDrawioDiagram(omittedOffsetDoc, { Format: 'drawio', Strict: true })).toThrow(/STRICT_EXPORT_LOSS/);
+
+        // Off-center port passes Strict:true and round-trips with a port
+        const offCenterDoc: DiagramDocument = {
+            ...centeredPortDoc,
+            Nodes: [
+                { ...centeredPortDoc.Nodes[0]!, Ports: [{ ID: 'p-off', Direction: 'both', Side: 'right', OffsetRatio: 0.25 }] },
+                centeredPortDoc.Nodes[1]!,
+            ],
+            Edges: [{ ID: 'e1', PageID: 'p1', LayerID: 'l1', SourceNodeID: 'a', SourcePortID: 'p-off', TargetNodeID: 'b' }],
+        };
+        const offOut = ExportDrawioDiagram(offCenterDoc, { Format: 'drawio', Strict: true });
+        expect(offOut.Losses).toHaveLength(0);
+        const reOff = ImportDrawioDiagram(offOut.Bytes);
+        expect(reOff.Document.Nodes.find((n) => n.Label === 'From')?.Ports).toHaveLength(1);
+
+        // F-11 exact repro: small positive 10x10 node, 10x10 group, and 10x10 label annotation preserve exact authored sizes
+        const smallDoc: DiagramDocument = {
+            SchemaVersion: DIAGRAM_SCHEMA_VERSION,
+            ID: 'icf-drawio-small-shapes',
+            Title: 'ICF Small Shapes',
+            Pages: [{ ID: 'p1', Name: 'P1', Order: 0 }],
+            Layers: [{ ID: 'l1', PageID: 'p1', Name: 'L1', Order: 0, Visible: true, Locked: false }],
+            Groups: [
+                { ID: 'g-small', PageID: 'p1', LayerID: 'l1', Kind: 'group', Label: 'Mini Group', Position: { X: 10, Y: 10 }, Size: { Width: 10, Height: 10 } },
+            ],
+            Nodes: [
+                { ID: 'n-small', PageID: 'p1', LayerID: 'l1', Kind: 'process', Label: 'Pin', Position: { X: 40, Y: 40 }, Size: { Width: 10, Height: 10 }, Ports: [] },
+            ],
+            Edges: [],
+            Annotations: [
+                { ID: 'a-small', PageID: 'p1', LayerID: 'l1', Kind: 'label', Text: 'Tag', Position: { X: 80, Y: 40 }, Size: { Width: 10, Height: 10 } },
+            ],
+        };
+        const smallOut = ExportDrawioDiagram(smallDoc, { Format: 'drawio', Strict: true });
+        expect(smallOut.Losses).toHaveLength(0);
+        const smallRe = ImportDrawioDiagram(smallOut.Bytes);
+        expect(smallRe.Warnings).toHaveLength(0);
+        expect(smallRe.Losses).toHaveLength(0);
+        expect(smallRe.Document.Nodes[0]?.Size).toEqual({ Width: 10, Height: 10 });
+        expect(smallRe.Document.Groups[0]?.Size).toEqual({ Width: 10, Height: 10 });
+        expect(smallRe.Document.Annotations?.[0]?.Size).toEqual({ Width: 10, Height: 10 });
+
+        // Non-positive raw mxGeometry emits DRAWIO_SIZE_ADJUSTED warning when raised to a positive fallback
+        const zeroSizeXml = `<?xml version="1.0" encoding="UTF-8"?>
+<mxfile host="MemberJunction" name="Zero Size">
+  <diagram id="p1" name="Page 1">
+    <mxGraphModel><root>
+      <mxCell id="0"/><mxCell id="1" parent="0"/>
+      <mxCell id="n1" value="Zero" style="rounded=1;" vertex="1" parent="1"><mxGeometry x="10" y="10" width="0" height="-5" as="geometry"/></mxCell>
+    </root></mxGraphModel>
+  </diagram>
+</mxfile>`;
+        const zeroRe = ImportDrawioDiagram(zeroSizeXml);
+        expect(zeroRe.Document.Nodes[0]?.Size).toEqual({ Width: 20, Height: 20 });
+        expect(zeroRe.Warnings.some((w) => w.Code === 'DRAWIO_SIZE_ADJUSTED')).toBe(true);
+    });
 });

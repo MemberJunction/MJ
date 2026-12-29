@@ -2,6 +2,7 @@ import { deflateRawSync, inflateRawSync } from 'node:zlib';
 import { describe, expect, it } from 'vitest';
 import {
     CreateDrawingExpansionBudget,
+    DEFAULT_DIAGRAM_FORMAT_LIMITS,
     DecodeDiagramBase64Strict,
     DecodeDiagramUtf8,
     DiagramFormatError,
@@ -9,6 +10,7 @@ import {
     EncodeDiagramUtf8,
     ImportVsdxDiagram,
     NormalizeDiagramArchivePath,
+    OpcPackageReader,
     ResolveShapeWithMaster,
     type DiagramArchiveEntry,
     type DiagramArchiveLimits,
@@ -1079,5 +1081,249 @@ describe('PR1-S10: OPC .vsdx drawing reader', () => {
         expect(res.Losses.some((l) => l.Code === 'VSDX_MULTI_LAYER_MEMBERSHIP_LOST' && l.ElementID === mixedNode.ID)).toBe(true);
         expect(res.Losses.some((l) => l.Code === 'VSDX_MULTI_LAYER_MEMBERSHIP_LOST' && l.ElementID === allHiddenNode.ID)).toBe(true);
         expect(res.Losses.some((l) => l.Code === 'VSDX_MULTI_LAYER_MEMBERSHIP_LOST' && l.ElementID === connEdge.ID)).toBe(true);
+    });
+
+    it('Cycle 9 F-1: caches shared master parts, rejects duplicate page parts, enforces master/page counts, and bounds cumulative package XML events', () => {
+        const archive = createTestArchivePort();
+        const NS = 'http://schemas.microsoft.com/office/visio/2012/main';
+        const R = 'http://schemas.openxmlformats.org/officeDocument/2006/relationships';
+        const CT = 'http://schemas.openxmlformats.org/package/2006/content-types';
+        const RELS = 'http://schemas.openxmlformats.org/package/2006/relationships';
+        const baseParts = [
+            { Name: '[Content_Types].xml', Data: EncodeDiagramUtf8(`<Types xmlns="${CT}"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Default Extension="xml" ContentType="application/xml"/></Types>`) },
+            { Name: '_rels/.rels', Data: EncodeDiagramUtf8(`<Relationships xmlns="${RELS}"><Relationship Id="rId1" Type="http://schemas.microsoft.com/visio/2010/relationships/document" Target="visio/document.xml"/></Relationships>`) },
+            { Name: 'visio/document.xml', Data: EncodeDiagramUtf8(`<VisioDocument xmlns="${NS}"/>`) },
+            {
+                Name: 'visio/_rels/document.xml.rels',
+                Data: EncodeDiagramUtf8(`<Relationships xmlns="${RELS}">
+                    <Relationship Id="rId1" Type="http://schemas.microsoft.com/visio/2010/relationships/pages" Target="pages/pages.xml"/>
+                    <Relationship Id="rId2" Type="http://schemas.microsoft.com/visio/2010/relationships/masters" Target="masters/masters.xml"/>
+                </Relationships>`),
+            },
+        ];
+
+        // 1. 120 <Master> entries sharing one heavy master part parse the part ONCE (fast, bounded memory, shared object)
+        const manyMasterEntries = Array.from({ length: 120 }, (_, i) =>
+            `<Master ID="${i + 1}" Name="Process" NameU="Process"><Rel r:id="rId1"/></Master>`).join('');
+        const heavyCells = Array.from({ length: 5_000 }, (_, i) => `<Cell N="Prop_${i}" V="1"/>`).join('');
+        const sharedMasterZip = archive.WriteZip([
+            ...baseParts,
+            { Name: 'visio/masters/masters.xml', Data: EncodeDiagramUtf8(`<Masters xmlns="${NS}" xmlns:r="${R}">${manyMasterEntries}</Masters>`) },
+            { Name: 'visio/masters/_rels/masters.xml.rels', Data: EncodeDiagramUtf8(`<Relationships xmlns="${RELS}"><Relationship Id="rId1" Type="http://schemas.microsoft.com/visio/2010/relationships/master" Target="master1.xml"/></Relationships>`) },
+            { Name: 'visio/masters/master1.xml', Data: EncodeDiagramUtf8(`<MasterContents xmlns="${NS}"><Shapes><Shape ID="1" NameU="Process" Type="Shape">${heavyCells}</Shape></Shapes></MasterContents>`) },
+            { Name: 'visio/pages/pages.xml', Data: EncodeDiagramUtf8(`<Pages xmlns="${NS}" xmlns:r="${R}"><Page ID="0" Name="P1"><Rel r:id="rId1"/></Page></Pages>`) },
+            { Name: 'visio/pages/_rels/pages.xml.rels', Data: EncodeDiagramUtf8(`<Relationships xmlns="${RELS}"><Relationship Id="rId1" Type="http://schemas.microsoft.com/visio/2010/relationships/page" Target="page1.xml"/></Relationships>`) },
+            { Name: 'visio/pages/page1.xml', Data: EncodeDiagramUtf8(`<PageContents xmlns="${NS}"><Shapes><Shape ID="1" Master="1" Type="Shape"><Cell N="PinX" V="2"/><Cell N="PinY" V="4"/><Cell N="Width" V="2"/><Cell N="Height" V="1"/><Text>Step 1</Text></Shape></Shapes></PageContents>`) },
+        ]);
+        const t0 = performance.now();
+        const sharedMasterRes = ImportVsdxDiagram(sharedMasterZip, { Archive: archive });
+        expect(performance.now() - t0).toBeLessThan(1500);
+        expect(sharedMasterRes.Document.Nodes).toHaveLength(1);
+        expect(sharedMasterRes.Document.Nodes[0]?.Label).toBe('Step 1');
+
+        // 2. Exceeding MaxVsdxMasters throws typed DiagramFormatError
+        let masterCapErr: unknown;
+        try { ImportVsdxDiagram(sharedMasterZip, { Archive: archive, Limits: { MaxVsdxMasters: 50 } }); } catch (e) { masterCapErr = e; }
+        expect(masterCapErr).toBeInstanceOf(DiagramFormatError);
+        expect((masterCapErr as DiagramFormatError).Code).toBe('VSDX_MASTER_LIMIT_EXCEEDED');
+        expect((masterCapErr as DiagramFormatError).Format).toBe('vsdx');
+
+        // 3. Multiple <Page> entries targeting the same page part (same r:id or aliased r:id) fail with VSDX_DUPLICATE_PAGE_PART
+        const duplicatePageZip = archive.WriteZip([
+            ...baseParts,
+            { Name: 'visio/masters/masters.xml', Data: EncodeDiagramUtf8(`<Masters xmlns="${NS}" xmlns:r="${R}"/>`) },
+            {
+                Name: 'visio/pages/pages.xml',
+                Data: EncodeDiagramUtf8(`<Pages xmlns="${NS}" xmlns:r="${R}">
+                    <Page ID="0" Name="P1"><Rel r:id="rId1"/></Page>
+                    <Page ID="1" Name="P2"><Rel r:id="rId1"/></Page>
+                </Pages>`),
+            },
+            { Name: 'visio/pages/_rels/pages.xml.rels', Data: EncodeDiagramUtf8(`<Relationships xmlns="${RELS}"><Relationship Id="rId1" Type="http://schemas.microsoft.com/visio/2010/relationships/page" Target="page1.xml"/></Relationships>`) },
+            { Name: 'visio/pages/page1.xml', Data: EncodeDiagramUtf8(`<PageContents xmlns="${NS}"><Shapes/></PageContents>`) },
+        ]);
+        let dupPageErr: unknown;
+        try { ImportVsdxDiagram(duplicatePageZip, { Archive: archive }); } catch (e) { dupPageErr = e; }
+        expect(dupPageErr).toBeInstanceOf(DiagramFormatError);
+        expect((dupPageErr as DiagramFormatError).Code).toBe('VSDX_DUPLICATE_PAGE_PART');
+        expect((dupPageErr as DiagramFormatError).Format).toBe('vsdx');
+
+        // Distinct r:ids resolving to the same canonical part (case/./ alias) are also rejected
+        const aliasPageZip = archive.WriteZip([
+            ...baseParts,
+            { Name: 'visio/masters/masters.xml', Data: EncodeDiagramUtf8(`<Masters xmlns="${NS}" xmlns:r="${R}"/>`) },
+            {
+                Name: 'visio/pages/pages.xml',
+                Data: EncodeDiagramUtf8(`<Pages xmlns="${NS}" xmlns:r="${R}">
+                    <Page ID="0" Name="P1"><Rel r:id="rId1"/></Page>
+                    <Page ID="1" Name="P2"><Rel r:id="rId2"/></Page>
+                </Pages>`),
+            },
+            {
+                Name: 'visio/pages/_rels/pages.xml.rels',
+                Data: EncodeDiagramUtf8(`<Relationships xmlns="${RELS}">
+                    <Relationship Id="rId1" Type="http://schemas.microsoft.com/visio/2010/relationships/page" Target="page1.xml"/>
+                    <Relationship Id="rId2" Type="http://schemas.microsoft.com/visio/2010/relationships/page" Target="./PAGE1.XML"/>
+                </Relationships>`),
+            },
+            { Name: 'visio/pages/page1.xml', Data: EncodeDiagramUtf8(`<PageContents xmlns="${NS}"><Shapes/></PageContents>`) },
+        ]);
+        expect(() => ImportVsdxDiagram(aliasPageZip, { Archive: archive })).toThrow(/VSDX_DUPLICATE_PAGE_PART/);
+
+        // 4. Exceeding MaxVsdxPages throws typed VSDX_PAGE_LIMIT_EXCEEDED
+        const threePagesZip = archive.WriteZip([
+            ...baseParts,
+            { Name: 'visio/masters/masters.xml', Data: EncodeDiagramUtf8(`<Masters xmlns="${NS}" xmlns:r="${R}"/>`) },
+            {
+                Name: 'visio/pages/pages.xml',
+                Data: EncodeDiagramUtf8(`<Pages xmlns="${NS}" xmlns:r="${R}">
+                    <Page ID="0" Name="P1"><Rel r:id="rId1"/></Page>
+                    <Page ID="1" Name="P2"><Rel r:id="rId2"/></Page>
+                    <Page ID="2" Name="P3"><Rel r:id="rId3"/></Page>
+                </Pages>`),
+            },
+            {
+                Name: 'visio/pages/_rels/pages.xml.rels',
+                Data: EncodeDiagramUtf8(`<Relationships xmlns="${RELS}">
+                    <Relationship Id="rId1" Type="http://schemas.microsoft.com/visio/2010/relationships/page" Target="page1.xml"/>
+                    <Relationship Id="rId2" Type="http://schemas.microsoft.com/visio/2010/relationships/page" Target="page2.xml"/>
+                    <Relationship Id="rId3" Type="http://schemas.microsoft.com/visio/2010/relationships/page" Target="page3.xml"/>
+                </Relationships>`),
+            },
+            { Name: 'visio/pages/page1.xml', Data: EncodeDiagramUtf8(`<PageContents xmlns="${NS}"><Shapes>${Array.from({ length: 40 }, (_, i) => `<Shape ID="${i + 1}" NameU="Process" Type="Shape"><Cell N="PinX" V="1"/><Cell N="PinY" V="1"/><Text>S${i}</Text></Shape>`).join('')}</Shapes></PageContents>`) },
+            { Name: 'visio/pages/page2.xml', Data: EncodeDiagramUtf8(`<PageContents xmlns="${NS}"><Shapes>${Array.from({ length: 40 }, (_, i) => `<Shape ID="${i + 1}" NameU="Process" Type="Shape"><Cell N="PinX" V="1"/><Cell N="PinY" V="1"/><Text>S${i}</Text></Shape>`).join('')}</Shapes></PageContents>`) },
+            { Name: 'visio/pages/page3.xml', Data: EncodeDiagramUtf8(`<PageContents xmlns="${NS}"><Shapes>${Array.from({ length: 40 }, (_, i) => `<Shape ID="${i + 1}" NameU="Process" Type="Shape"><Cell N="PinX" V="1"/><Cell N="PinY" V="1"/><Text>S${i}</Text></Shape>`).join('')}</Shapes></PageContents>`) },
+        ]);
+        expect(() => ImportVsdxDiagram(threePagesZip, { Archive: archive, Limits: { MaxVsdxPages: 2 } })).toThrow(/VSDX_PAGE_LIMIT_EXCEEDED/);
+
+        // 5. Cumulative package XML event budget rejects multi-part packages even when each part is below XmlMaxEvents
+        let pkgBudgetErr: unknown;
+        try {
+            ImportVsdxDiagram(threePagesZip, { Archive: archive, Limits: { XmlMaxEvents: 600, XmlMaxPackageEvents: 900 } });
+        } catch (e) { pkgBudgetErr = e; }
+        expect(pkgBudgetErr).toBeInstanceOf(DiagramFormatError);
+        expect((pkgBudgetErr as DiagramFormatError).Code).toBe('XML_PACKAGE_EVENT_LIMIT_EXCEEDED');
+        expect((pkgBudgetErr as DiagramFormatError).Format).toBe('vsdx');
+
+        // Verify OpcPackageReader tracks TotalXmlEvents and XmlPartsParsed
+        const reader = new OpcPackageReader(threePagesZip, archive, DEFAULT_DIAGRAM_FORMAT_LIMITS);
+        expect(reader.XmlPartsParsed).toBe(1);
+        expect(reader.TotalXmlEvents).toBeGreaterThan(0);
+    });
+
+    it('Cycle 9 F-7 & F-8: treats absent EndArrow as none, diagnoses unmapped BeginArrow/EndArrow values, and reports unknown stencils', () => {
+        const archive = createTestArchivePort();
+        const NS = 'http://schemas.microsoft.com/office/visio/2012/main';
+        const R = 'http://schemas.openxmlformats.org/officeDocument/2006/relationships';
+        const CT = 'http://schemas.openxmlformats.org/package/2006/content-types';
+        const RELS = 'http://schemas.openxmlformats.org/package/2006/relationships';
+
+        const zip = archive.WriteZip([
+            { Name: '[Content_Types].xml', Data: EncodeDiagramUtf8(`<Types xmlns="${CT}"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Default Extension="xml" ContentType="application/xml"/></Types>`) },
+            { Name: '_rels/.rels', Data: EncodeDiagramUtf8(`<Relationships xmlns="${RELS}"><Relationship Id="rId1" Type="http://schemas.microsoft.com/visio/2010/relationships/document" Target="visio/document.xml"/></Relationships>`) },
+            { Name: 'visio/document.xml', Data: EncodeDiagramUtf8(`<VisioDocument xmlns="${NS}"/>`) },
+            {
+                Name: 'visio/_rels/document.xml.rels',
+                Data: EncodeDiagramUtf8(`<Relationships xmlns="${RELS}">
+                    <Relationship Id="rId1" Type="http://schemas.microsoft.com/visio/2010/relationships/pages" Target="pages/pages.xml"/>
+                    <Relationship Id="rId2" Type="http://schemas.microsoft.com/visio/2010/relationships/masters" Target="masters/masters.xml"/>
+                </Relationships>`),
+            },
+            {
+                Name: 'visio/masters/masters.xml',
+                Data: EncodeDiagramUtf8(`<Masters xmlns="${NS}" xmlns:r="${R}">
+                    <Master ID="1" Name="Core Router" NameU="Core Router"><Rel r:id="rId1"/></Master>
+                    <Master ID="2" Name="Process" NameU="Process"><Rel r:id="rId2"/></Master>
+                    <Master ID="3" Name="Dynamic Connector" NameU="Dynamic Connector"><Rel r:id="rId3"/></Master>
+                </Masters>`),
+            },
+            {
+                Name: 'visio/masters/_rels/masters.xml.rels',
+                Data: EncodeDiagramUtf8(`<Relationships xmlns="${RELS}">
+                    <Relationship Id="rId1" Type="http://schemas.microsoft.com/visio/2010/relationships/master" Target="master1.xml"/>
+                    <Relationship Id="rId2" Type="http://schemas.microsoft.com/visio/2010/relationships/master" Target="master2.xml"/>
+                    <Relationship Id="rId3" Type="http://schemas.microsoft.com/visio/2010/relationships/master" Target="master3.xml"/>
+                </Relationships>`),
+            },
+            {
+                Name: 'visio/masters/master1.xml',
+                Data: EncodeDiagramUtf8(`<MasterContents xmlns="${NS}"><Shapes><Shape ID="1" NameU="Core Router" Type="Shape">
+                    <Cell N="Width" V="1.5"/><Cell N="Height" V="1"/>
+                    <Section N="Geometry" IX="0">
+                        <Row T="MoveTo" IX="1"><Cell N="X" V="0"/><Cell N="Y" V="0"/></Row>
+                        <Row T="LineTo" IX="2"><Cell N="X" V="1.5"/><Cell N="Y" V="0"/></Row>
+                        <Row T="LineTo" IX="3"><Cell N="X" V="0.75"/><Cell N="Y" V="1"/></Row>
+                        <Row T="LineTo" IX="4"><Cell N="X" V="0"/><Cell N="Y" V="0"/></Row>
+                    </Section>
+                </Shape></Shapes></MasterContents>`),
+            },
+            { Name: 'visio/masters/master2.xml', Data: EncodeDiagramUtf8(`<MasterContents xmlns="${NS}"><Shapes><Shape ID="1" NameU="Process" Type="Shape"><Cell N="Width" V="1.5"/><Cell N="Height" V="0.75"/></Shape></Shapes></MasterContents>`) },
+            { Name: 'visio/masters/master3.xml', Data: EncodeDiagramUtf8(`<MasterContents xmlns="${NS}"><Shapes><Shape ID="1" NameU="Dynamic Connector" Type="Shape"><Cell N="ObjType" V="2"/><Cell N="EndArrow" V="4"/></Shape></Shapes></MasterContents>`) },
+            { Name: 'visio/pages/pages.xml', Data: EncodeDiagramUtf8(`<Pages xmlns="${NS}" xmlns:r="${R}"><Page ID="0" Name="Network"><PageSheet><Cell N="PageWidth" V="10"/><Cell N="PageHeight" V="8"/></PageSheet><Rel r:id="rId1"/></Page></Pages>`) },
+            { Name: 'visio/pages/_rels/pages.xml.rels', Data: EncodeDiagramUtf8(`<Relationships xmlns="${RELS}"><Relationship Id="rId1" Type="http://schemas.microsoft.com/visio/2010/relationships/page" Target="page1.xml"/></Relationships>`) },
+            {
+                Name: 'visio/pages/page1.xml',
+                Data: EncodeDiagramUtf8(`<PageContents xmlns="${NS}"><Shapes>
+                    <Shape ID="1" Master="1" Type="Shape"><Cell N="PinX" V="2"/><Cell N="PinY" V="6"/><Text>Router A</Text></Shape>
+                    <Shape ID="2" Master="2" Type="Shape"><Cell N="PinX" V="6"/><Cell N="PinY" V="6"/><Text>Step B</Text></Shape>
+                    <Shape ID="10" NameU="Dynamic Connector" Type="Shape">
+                        <Cell N="ObjType" V="2"/><Cell N="BeginX" V="3"/><Cell N="BeginY" V="6"/><Cell N="EndX" V="5"/><Cell N="EndY" V="6"/>
+                        <Cell N="BeginArrow" V="39"/>
+                        <Text>UnmappedBeginNoEnd</Text>
+                    </Shape>
+                    <Shape ID="11" NameU="Dynamic Connector" Type="Shape">
+                        <Cell N="ObjType" V="2"/><Cell N="BeginX" V="3"/><Cell N="BeginY" V="5"/><Cell N="EndX" V="5"/><Cell N="EndY" V="5"/>
+                        <Text>PlainUndirected</Text>
+                    </Shape>
+                    <Shape ID="12" Master="3" Type="Shape">
+                        <Cell N="ObjType" V="2"/><Cell N="BeginX" V="3"/><Cell N="BeginY" V="4"/><Cell N="EndX" V="5"/><Cell N="EndY" V="4"/>
+                        <Text>InheritedDirected</Text>
+                    </Shape>
+                    <Shape ID="13" NameU="Dynamic Connector" Type="Shape">
+                        <Cell N="ObjType" V="2"/><Cell N="BeginX" V="3"/><Cell N="BeginY" V="3"/><Cell N="EndX" V="5"/><Cell N="EndY" V="3"/>
+                        <Cell N="EndArrow" V="42"/>
+                        <Text>UnmappedEnd</Text>
+                    </Shape>
+                </Shapes><Connects>
+                    <Connect FromSheet="10" FromCell="BeginX" ToSheet="1" ToCell="PinX"/>
+                    <Connect FromSheet="10" FromCell="EndX" ToSheet="2" ToCell="PinX"/>
+                    <Connect FromSheet="11" FromCell="BeginX" ToSheet="1" ToCell="PinX"/>
+                    <Connect FromSheet="11" FromCell="EndX" ToSheet="2" ToCell="PinX"/>
+                    <Connect FromSheet="12" FromCell="BeginX" ToSheet="1" ToCell="PinX"/>
+                    <Connect FromSheet="12" FromCell="EndX" ToSheet="2" ToCell="PinX"/>
+                    <Connect FromSheet="13" FromCell="BeginX" ToSheet="1" ToCell="PinX"/>
+                    <Connect FromSheet="13" FromCell="EndX" ToSheet="2" ToCell="PinX"/>
+                </Connects></PageContents>`),
+            },
+        ]);
+
+        const res = ImportVsdxDiagram(zip, { Archive: archive });
+
+        // F-8: 'Core Router' falls back to 'process' AND records VSDX_UNSUPPORTED_SHAPE naming the stencil
+        const router = res.Document.Nodes.find((n) => n.Label === 'Router A')!;
+        const stepB = res.Document.Nodes.find((n) => n.Label === 'Step B')!;
+        expect(router.Kind).toBe('process');
+        expect(res.Losses.some((l) => l.Code === 'VSDX_UNSUPPORTED_SHAPE' && l.ElementID === router.ID && l.Message.includes('Core Router'))).toBe(true);
+        expect(res.Losses.some((l) => l.Code === 'VSDX_UNSUPPORTED_SHAPE' && l.ElementID === stepB.ID)).toBe(false);
+
+        // F-7: missing EndArrow imports as 'none', unmapped BeginArrow=39 / EndArrow=42 record VSDX_UNSUPPORTED_ARROW, inherited EndArrow=4 stays 'arrow'
+        const e10 = res.Document.Edges.find((e) => e.Label === 'UnmappedBeginNoEnd')!;
+        const e11 = res.Document.Edges.find((e) => e.Label === 'PlainUndirected')!;
+        const e12 = res.Document.Edges.find((e) => e.Label === 'InheritedDirected')!;
+        const e13 = res.Document.Edges.find((e) => e.Label === 'UnmappedEnd')!;
+
+        expect(e10.EndMarker).toBe('none');
+        expect(e10.StartMarker).toBe('arrow');
+        expect(res.Losses.some((l) => l.Code === 'VSDX_UNSUPPORTED_ARROW' && l.ElementID === e10.ID && l.Message.includes('BeginArrow') && l.Message.includes('39'))).toBe(true);
+
+        expect(e11.EndMarker).toBe('none');
+        expect(e11.StartMarker).toBeUndefined();
+        expect(res.Losses.some((l) => l.Code === 'VSDX_UNSUPPORTED_ARROW' && l.ElementID === e11.ID)).toBe(false);
+
+        expect(e12.EndMarker).toBe('arrow');
+        expect(res.Losses.some((l) => l.Code === 'VSDX_UNSUPPORTED_ARROW' && l.ElementID === e12.ID)).toBe(false);
+
+        expect(e13.EndMarker).toBe('arrow');
+        expect(res.Losses.some((l) => l.Code === 'VSDX_UNSUPPORTED_ARROW' && l.ElementID === e13.ID && l.Message.includes('EndArrow') && l.Message.includes('42'))).toBe(true);
     });
 });

@@ -19,7 +19,9 @@ import {
     OPC_CONTENT_TYPES_NAMESPACE,
     OPC_RELS_NAMESPACE,
 } from './opc-parts.js';
-import { StreamStrictXml } from './xml-reader.js';
+import { StreamStrictXml, type StrictXmlEventBudget } from './xml-reader.js';
+
+const PACKAGE_XML_EVENT_MULTIPLIER = 3; // Cumulative OPC package XML event cap scales at most 3x caller-lowered XmlMaxEvents
 
 const VSDX_EXPORT_NAMESPACES: ReadonlySet<string> = new Set([
     OPC_CONTENT_TYPES_NAMESPACE,
@@ -90,6 +92,10 @@ export class OpcPackageBuilder {
                 FailFormat('ZIP_ENTRY_LIMIT_EXCEEDED', `Exported .vsdx archive has ${entries.length} entries, exceeding limit (${limits.ZipMaxEntries}).`, 'vsdx');
             }
             let totalUncompressed = 0;
+            const packageEventBudget: StrictXmlEventBudget = {
+                Consumed: 0,
+                Max: Math.min(limits.XmlMaxPackageEvents, limits.XmlMaxEvents * PACKAGE_XML_EVENT_MULTIPLIER),
+            };
             for (const entry of entries) {
                 if (entry.Data.byteLength > limits.ZipMaxSingleEntryBytes) {
                     FailFormat('ZIP_ENTRY_SIZE_LIMIT_EXCEEDED', `Exported part '${entry.Name}' (${entry.Data.byteLength} bytes) exceeds single-entry limit (${limits.ZipMaxSingleEntryBytes} bytes).`, 'vsdx', { File: entry.Name });
@@ -106,6 +112,7 @@ export class OpcPackageBuilder {
                         AllowedNamespaces: VSDX_EXPORT_NAMESPACES,
                         AllowUnqualified: false,
                         ForeignNamespacePolicy: 'reject',
+                        PackageEventBudget: packageEventBudget,
                     });
                 } catch (err) {
                     throw EnsureDiagramFormatError(err, 'vsdx', entry.Name);

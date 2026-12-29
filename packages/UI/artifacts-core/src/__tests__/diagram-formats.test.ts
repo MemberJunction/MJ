@@ -1,6 +1,8 @@
 import { describe, expect, it } from 'vitest';
 import { DIAGRAM_SCHEMA_VERSION, type DiagramDocument } from '@memberjunction/diagram-core';
 import {
+    DiagramFormatError,
+    EncodeDiagramUtf8,
     ExportDiagram,
     ImportDiagram,
     type DiagramArchivePort,
@@ -95,5 +97,56 @@ describe('PR1-S16: Cross-package formats integration with ArtifactsDiagramArchiv
         expect(typeof ArtifactsDiagramArchiveAdapter).toBe('function');
         const adapter = CreateDiagramArchiveAdapter();
         expect(adapter).toBeInstanceOf(ArtifactsDiagramArchiveAdapter);
+    });
+
+    it('Cycle 9 F-1: bounds shared-master parsing and rejects shared-page aliasing with real ArtifactsDiagramArchiveAdapter under default limits', () => {
+        const archive = CreateDiagramArchiveAdapter();
+        const NS = 'http://schemas.microsoft.com/office/visio/2012/main';
+        const R = 'http://schemas.openxmlformats.org/officeDocument/2006/relationships';
+        const CT = 'http://schemas.openxmlformats.org/package/2006/content-types';
+        const RELS = 'http://schemas.openxmlformats.org/package/2006/relationships';
+
+        const baseEntries = [
+            { Name: '[Content_Types].xml', Data: EncodeDiagramUtf8(`<Types xmlns="${CT}"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Default Extension="xml" ContentType="application/xml"/></Types>`) },
+            { Name: '_rels/.rels', Data: EncodeDiagramUtf8(`<Relationships xmlns="${RELS}"><Relationship Id="rId1" Type="http://schemas.microsoft.com/visio/2010/relationships/document" Target="visio/document.xml"/></Relationships>`) },
+            { Name: 'visio/document.xml', Data: EncodeDiagramUtf8(`<VisioDocument xmlns="${NS}"/>`) },
+            {
+                Name: 'visio/_rels/document.xml.rels',
+                Data: EncodeDiagramUtf8(`<Relationships xmlns="${RELS}">
+                    <Relationship Id="rId1" Type="http://schemas.microsoft.com/visio/2010/relationships/pages" Target="pages/pages.xml"/>
+                    <Relationship Id="rId2" Type="http://schemas.microsoft.com/visio/2010/relationships/masters" Target="masters/masters.xml"/>
+                </Relationships>`),
+            },
+        ];
+
+        // 80 <Master> entries sharing one r:id with 10,000 cells parses once in < 1.5s
+        const mastersXml = `<Masters xmlns="${NS}" xmlns:r="${R}">${Array.from({ length: 80 }, (_, i) => `<Master ID="${i + 1}" Name="Process" NameU="Process"><Rel r:id="rId1"/></Master>`).join('')}</Masters>`;
+        const heavyMasterCells = Array.from({ length: 10_000 }, (_, i) => `<Cell N="Cell_${i}" V="1"/>`).join('');
+        const sharedMasterZip = archive.WriteZip([
+            ...baseEntries,
+            { Name: 'visio/masters/masters.xml', Data: EncodeDiagramUtf8(mastersXml) },
+            { Name: 'visio/masters/_rels/masters.xml.rels', Data: EncodeDiagramUtf8(`<Relationships xmlns="${RELS}"><Relationship Id="rId1" Type="http://schemas.microsoft.com/visio/2010/relationships/master" Target="master1.xml"/></Relationships>`) },
+            { Name: 'visio/masters/master1.xml', Data: EncodeDiagramUtf8(`<MasterContents xmlns="${NS}"><Shapes><Shape ID="1" NameU="Process" Type="Shape">${heavyMasterCells}</Shape></Shapes></MasterContents>`) },
+            { Name: 'visio/pages/pages.xml', Data: EncodeDiagramUtf8(`<Pages xmlns="${NS}" xmlns:r="${R}"><Page ID="0" Name="P1"><Rel r:id="rId1"/></Page></Pages>`) },
+            { Name: 'visio/pages/_rels/pages.xml.rels', Data: EncodeDiagramUtf8(`<Relationships xmlns="${RELS}"><Relationship Id="rId1" Type="http://schemas.microsoft.com/visio/2010/relationships/page" Target="page1.xml"/></Relationships>`) },
+            { Name: 'visio/pages/page1.xml', Data: EncodeDiagramUtf8(`<PageContents xmlns="${NS}"><Shapes><Shape ID="1" Master="1" Type="Shape"><Cell N="PinX" V="2"/><Cell N="PinY" V="4"/><Cell N="Width" V="2"/><Cell N="Height" V="1"/><Text>ICF Step</Text></Shape></Shapes></PageContents>`) },
+        ]);
+        const t0 = performance.now();
+        const res = ImportDiagram(sharedMasterZip, { Archive: archive });
+        expect(performance.now() - t0).toBeLessThan(2000);
+        expect(res.Document.Nodes).toHaveLength(1);
+
+        // 20 <Page> entries sharing one r:id fail immediately with VSDX_DUPLICATE_PAGE_PART
+        const sharedPageZip = archive.WriteZip([
+            ...baseEntries,
+            { Name: 'visio/masters/masters.xml', Data: EncodeDiagramUtf8(`<Masters xmlns="${NS}" xmlns:r="${R}"/>`) },
+            { Name: 'visio/pages/pages.xml', Data: EncodeDiagramUtf8(`<Pages xmlns="${NS}" xmlns:r="${R}">${Array.from({ length: 20 }, (_, i) => `<Page ID="${i}" Name="P${i}"><Rel r:id="rId1"/></Page>`).join('')}</Pages>`) },
+            { Name: 'visio/pages/_rels/pages.xml.rels', Data: EncodeDiagramUtf8(`<Relationships xmlns="${RELS}"><Relationship Id="rId1" Type="http://schemas.microsoft.com/visio/2010/relationships/page" Target="page1.xml"/></Relationships>`) },
+            { Name: 'visio/pages/page1.xml', Data: EncodeDiagramUtf8(`<PageContents xmlns="${NS}"><Shapes/></PageContents>`) },
+        ]);
+        let pageErr: unknown;
+        try { ImportDiagram(sharedPageZip, { Archive: archive }); } catch (e) { pageErr = e; }
+        expect(pageErr).toBeInstanceOf(DiagramFormatError);
+        expect((pageErr as DiagramFormatError).Code).toBe('VSDX_DUPLICATE_PAGE_PART');
     });
 });

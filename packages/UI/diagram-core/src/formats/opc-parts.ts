@@ -9,9 +9,9 @@ import {
     ToDiagramArchiveLimits,
     type DiagramArchivePort,
 } from './archive-port.js';
-import { AssertFormatNotAborted, DecodeDiagramUtf8, FailFormat, type DiagramAbortSignalLike } from './contract.js';
+import { AssertFormatNotAborted, DecodeDiagramUtf8, EnsureDiagramFormatError, FailFormat, type DiagramAbortSignalLike } from './contract.js';
 import type { DiagramFormatLimits } from './limits.js';
-import { FindXmlChildren, GetXmlAttribute, ParseStrictXmlTree, type StrictXmlElement } from './xml-reader.js';
+import { FindXmlChildren, GetXmlAttribute, ParseStrictXmlTree, type StrictXmlElement, type StrictXmlEventBudget } from './xml-reader.js';
 
 export const OPC_RELS_NAMESPACE = 'http://schemas.openxmlformats.org/package/2006/relationships';
 export const OPC_CONTENT_TYPES_NAMESPACE = 'http://schemas.openxmlformats.org/package/2006/content-types';
@@ -37,6 +37,7 @@ export const DRAWING_CONTENT_TYPES = Object.freeze({
 
 const RELS_NS: ReadonlySet<string> = new Set([OPC_RELS_NAMESPACE]);
 const CT_NS: ReadonlySet<string> = new Set([OPC_CONTENT_TYPES_NAMESPACE]);
+const PACKAGE_XML_EVENT_MULTIPLIER = 3; // Cumulative OPC package XML event cap scales at most 3x caller-lowered XmlMaxEvents
 
 export interface OpcRelationship { Id: string; Type: string; TargetPart: string; }
 
@@ -45,6 +46,8 @@ export class OpcPackageReader {
     private readonly relsCache = new Map<string, ReadonlyArray<OpcRelationship>>();
     private readonly ctOverrides = new Map<string, string>();
     private readonly ctDefaults = new Map<string, string>();
+    private readonly xmlEventBudget: StrictXmlEventBudget;
+    private xmlPartsParsed = 0;
 
     public constructor(
         zipBytes: Uint8Array,
@@ -53,6 +56,10 @@ export class OpcPackageReader {
         private readonly signal?: DiagramAbortSignalLike,
     ) {
         AssertFormatNotAborted(signal, 'vsdx');
+        this.xmlEventBudget = {
+            Consumed: 0,
+            Max: Math.min(limits.XmlMaxPackageEvents, limits.XmlMaxEvents * PACKAGE_XML_EVENT_MULTIPLIER),
+        };
         let rawParts: Map<string, Uint8Array>;
         try { rawParts = archive.ReadZip(zipBytes, ToDiagramArchiveLimits(limits, true)); }
         catch (err) { FailFormat('OPC_ARCHIVE_INVALID', err instanceof Error ? err.message : 'Failed to extract OPC archive.', 'vsdx'); }
@@ -64,6 +71,12 @@ export class OpcPackageReader {
         }
         this.loadContentTypes();
     }
+
+    /** Total cumulative XML streaming events consumed across all parts parsed from this package. */
+    public get TotalXmlEvents(): number { return this.xmlEventBudget.Consumed; }
+
+    /** Total number of XML part parses executed by this package reader. */
+    public get XmlPartsParsed(): number { return this.xmlPartsParsed; }
 
     public HasPart(partPath: string): boolean { return this.partsByKey.has(CanonicalOpcPartKey(partPath)); }
 
@@ -85,10 +98,16 @@ export class OpcPackageReader {
         AssertFormatNotAborted(this.signal, 'vsdx');
         const bytes = this.GetPartBytes(partPath);
         const xmlText = DecodeDiagramUtf8(bytes, this.limits.ZipMaxSingleEntryBytes, partPath);
-        return ParseStrictXmlTree(xmlText, {
-            FileName: partPath, Limits: this.limits, MaxTextBytes: bytes.byteLength,
-            AllowedNamespaces: allowedNamespaces, AllowUnqualified: allowUnqualified, ForeignNamespacePolicy: foreignPolicy, Signal: this.signal,
-        });
+        this.xmlPartsParsed++;
+        try {
+            return ParseStrictXmlTree(xmlText, {
+                FileName: partPath, Limits: this.limits, MaxTextBytes: bytes.byteLength,
+                AllowedNamespaces: allowedNamespaces, AllowUnqualified: allowUnqualified, ForeignNamespacePolicy: foreignPolicy,
+                Signal: this.signal, PackageEventBudget: this.xmlEventBudget,
+            });
+        } catch (err) {
+            throw EnsureDiagramFormatError(err, 'vsdx', partPath);
+        }
     }
 
     public ReadRelationships(sourcePartPath: string): ReadonlyArray<OpcRelationship> {

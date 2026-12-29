@@ -16,6 +16,7 @@ import {
     type DiagramPage,
     type DiagramPoint,
 } from '../types.js';
+import { CanonicalOpcPartKey } from './archive-port.js';
 import {
     AssertFormatNotAborted,
     BumpImportedElements,
@@ -84,23 +85,28 @@ export function ImportVsdxDiagram(bytes: Uint8Array, options: DiagramImportOptio
     if (!documentPart) FailFormat('VSDX_MISSING_DOCUMENT', 'Package _rels/.rels does not contain a drawing document relationship.', 'vsdx', { File: '_rels/.rels' });
     const docXml = pkg.ReadPartXml(documentPart, DRAWING_NS, false, 'skip');
     const title = extractDocumentTitle(docXml, options.FileName);
-    const masters = loadMasters(pkg, documentPart, limits);
+    const masters = loadMasters(pkg, documentPart, limits, options.Signal);
 
     const pagesPart = pkg.ResolveTargetByType(documentPart, DRAWING_REL_TYPES.Pages);
     if (!pagesPart) FailFormat('VSDX_MISSING_PAGES', 'Drawing document relationships do not reference a pages index part.', 'vsdx', { File: documentPart });
     const pagesXml = pkg.ReadPartXml(pagesPart, DRAWING_NS, false, 'skip');
     const pageEls = FindXmlChildren(pagesXml, 'Page', DRAWING_XML_NAMESPACE);
     if (pageEls.length === 0) FailFormat('VSDX_EMPTY_PAGES', 'Drawing pages part contains no <Page> definitions.', 'vsdx', { File: pagesPart });
+    if (pageEls.length > limits.MaxVsdxPages) {
+        FailFormat('VSDX_PAGE_LIMIT_EXCEEDED', `Drawing pages index contains ${pageEls.length} entries, exceeding limit (${limits.MaxVsdxPages}).`, 'vsdx', { File: pagesPart });
+    }
 
     const pages: DiagramPage[] = [], layers: DiagramLayer[] = [], allNodes: DiagramNode[] = [], allGroups: DiagramGroup[] = [], allEdges: DiagramEdge[] = [];
     const warnings: DiagramFormatDiagnostic[] = [], losses: DiagramFormatDiagnostic[] = [];
     const totalElements = { Count: 0 };
     const expansionBudget = CreateDrawingExpansionBudget(limits);
     const idAlloc = new FormatIdAllocator();
+    const seenPageParts = new Set<string>();
 
     for (let idx = 0; idx < pageEls.length; idx++) {
         AssertFormatNotAborted(options.Signal, 'vsdx');
         const pageEl = pageEls[idx]!;
+        BumpImportedElements(totalElements, limits, 'vsdx', pageEl.Location);
         const pageId = idAlloc.Allocate(`page-${GetXmlAttribute(pageEl, 'ID')?.trim() || String(idx + 1)}`, `page-${idx + 1}`);
         const pageName = GetXmlAttribute(pageEl, 'Name')?.trim() || GetXmlAttribute(pageEl, 'NameU')?.trim() || `Page ${idx + 1}`;
         const pageSheet = FindXmlChild(pageEl, 'PageSheet', DRAWING_XML_NAMESPACE);
@@ -118,6 +124,16 @@ export function ImportVsdxDiagram(bytes: Uint8Array, options: DiagramImportOptio
             warnings.push({ Code: 'VSDX_PAGE_PART_MISSING', Message: `Page '${pageName}' has no resolvable content relationship.`, PageID: pageId });
             continue;
         }
+        const pagePartKey = CanonicalOpcPartKey(pagePartPath);
+        if (seenPageParts.has(pagePartKey)) {
+            FailFormat(
+                'VSDX_DUPLICATE_PAGE_PART',
+                `Multiple <Page> entries reference the same page content part '${pagePartPath}'.`,
+                'vsdx',
+                pageEl.Location,
+            );
+        }
+        seenPageParts.add(pagePartKey);
         const pageContentXml = pkg.ReadPartXml(pagePartPath, DRAWING_NS, false, 'skip');
         const state: PageState = {
             PageID: pageId, PageHeightInches: pageH, LayerByIx: pageLayerRes.LayerByIx, DefaultLayerID: pageLayerRes.DefaultLayerID,
@@ -148,27 +164,45 @@ function extractDocumentTitle(docXml: StrictXmlElement, fileName?: string): stri
     return baseName ? SanitizeExportFileStem(baseName, 'Imported Drawing') : 'Imported Drawing';
 }
 
-function loadMasters(pkg: OpcPackageReader, docPart: string, limits: Readonly<DiagramFormatLimits>): Map<string, DrawingMasterDefinition> {
+function loadMasters(
+    pkg: OpcPackageReader,
+    docPart: string,
+    limits: Readonly<DiagramFormatLimits>,
+    signal?: DiagramAbortSignalLike,
+): Map<string, DrawingMasterDefinition> {
     const masters = new Map<string, DrawingMasterDefinition>();
     const mastersPart = pkg.ResolveTargetByType(docPart, DRAWING_REL_TYPES.Masters);
     if (!mastersPart || !pkg.HasPart(mastersPart)) return masters;
     const mastersXml = pkg.ReadPartXml(mastersPart, DRAWING_NS, false, 'skip');
-    for (const mEl of FindXmlChildren(mastersXml, 'Master', DRAWING_XML_NAMESPACE)) {
+    const masterEls = FindXmlChildren(mastersXml, 'Master', DRAWING_XML_NAMESPACE);
+    if (masterEls.length > limits.MaxVsdxMasters) {
+        FailFormat('VSDX_MASTER_LIMIT_EXCEEDED', `Drawing masters index contains ${masterEls.length} entries, exceeding limit (${limits.MaxVsdxMasters}).`, 'vsdx', { File: mastersPart });
+    }
+    const parsedPartCache = new Map<string, { RootShapes: ParsedDrawingShape[]; ShapesByID: Map<string, ParsedDrawingShape> }>();
+    for (const mEl of masterEls) {
+        AssertFormatNotAborted(signal, 'vsdx');
         const id = GetXmlAttribute(mEl, 'ID')?.trim();
         if (!id) continue;
-        const relId = FindXmlChild(mEl, 'Rel', DRAWING_XML_NAMESPACE) ? GetXmlAttribute(FindXmlChild(mEl, 'Rel', DRAWING_XML_NAMESPACE)!, 'id', OFFICE_DOC_RELS_NAMESPACE)?.trim() : undefined;
+        const relEl = FindXmlChild(mEl, 'Rel', DRAWING_XML_NAMESPACE);
+        const relId = relEl ? GetXmlAttribute(relEl, 'id', OFFICE_DOC_RELS_NAMESPACE)?.trim() : undefined;
         const partPath = relId ? pkg.ResolveTargetById(mastersPart, relId) : undefined;
         if (!partPath || !pkg.HasPart(partPath)) continue;
-        const shapesEl = FindXmlChild(pkg.ReadPartXml(partPath, DRAWING_NS, false, 'skip'), 'Shapes', DRAWING_XML_NAMESPACE);
-        const rootShapes = shapesEl
-            ? FindXmlChildren(shapesEl, 'Shape', DRAWING_XML_NAMESPACE).map((s) =>
-                ParseDrawingShapeElement(s, limits.MaxPathCommands, 0, limits.XmlMaxDepth, limits.MaxConnectionPointsPerShape))
-            : [];
+        const partKey = CanonicalOpcPartKey(partPath);
+        let parsed = parsedPartCache.get(partKey);
+        if (!parsed) {
+            const shapesEl = FindXmlChild(pkg.ReadPartXml(partPath, DRAWING_NS, false, 'skip'), 'Shapes', DRAWING_XML_NAMESPACE);
+            const rootShapes = shapesEl
+                ? FindXmlChildren(shapesEl, 'Shape', DRAWING_XML_NAMESPACE).map((s) =>
+                    ParseDrawingShapeElement(s, limits.MaxPathCommands, 0, limits.XmlMaxDepth, limits.MaxConnectionPointsPerShape))
+                : [];
+            parsed = { RootShapes: rootShapes, ShapesByID: IndexMasterShapes(rootShapes) };
+            parsedPartCache.set(partKey, parsed);
+        }
         const name = GetXmlAttribute(mEl, 'Name')?.trim() ?? '';
         masters.set(id, {
             ID: id, Name: name, NameU: GetXmlAttribute(mEl, 'NameU')?.trim() ?? name,
             BaseMasterID: GetXmlAttribute(mEl, 'BaseID')?.trim() || undefined,
-            RootShapes: rootShapes, ShapesByID: IndexMasterShapes(rootShapes),
+            RootShapes: parsed.RootShapes, ShapesByID: parsed.ShapesByID,
         });
     }
     return masters;
@@ -255,7 +289,8 @@ function processShape(
         return;
     }
     const { LayerID: layerId, MultiLayerIndices: multiLayerIndices } = resolveShapeLayerMembership(shape, parentLayerId, state);
-    const classifiedKind = ClassifyDrawingShapeKind(shape, masterName);
+    const classified = ClassifyDrawingShapeKind(shape, masterName);
+    const classifiedKind = classified.Kind;
     const isGroupShape = shape.Type === 'Group' && (shape.Children.length > 0 || classifiedKind === 'group' || classifiedKind === 'swimlane');
     const isConn = !isGroupShape && (connectedFrom.has(shape.ID) || shape.Cells.get('ObjType') === '2' || (shape.Cells.has('BeginX') && shape.Cells.has('EndX')));
     BumpImportedElements(state.TotalElements, state.Limits, 'vsdx');
@@ -319,6 +354,14 @@ function processShape(
     }
 
     let kind = classifiedKind;
+    if (classified.Unsupported) {
+        state.Losses.push({
+            Code: 'VSDX_UNSUPPORTED_SHAPE',
+            Message: `Unsupported drawing stencil '${classified.SourceStencil ?? 'unknown'}' on shape '${elementId}' fell back to 'process'.`,
+            PageID: state.PageID,
+            ElementID: elementId,
+        });
+    }
     if (kind === 'page-reference') {
         kind = 'process';
         state.Losses.push({ Code: 'VSDX_UNLINKED_PAGE_REFERENCE', Message: `Off-page shape '${elementId}' had no valid cross-page target and was imported as 'process'.`, PageID: state.PageID, ElementID: elementId });
@@ -428,15 +471,31 @@ function buildConnectors(connects: readonly ConnectRecord[], state: PageState): 
         const routing: DiagramEdgeRouting | undefined = shape.Cells.get('ShapeRouteStyle')?.trim() === '16' ? 'straight' : undefined;
         const startArrow = mapDrawingArrow(shape.Cells.get('BeginArrow'));
         const endArrow = mapDrawingArrow(shape.Cells.get('EndArrow'));
+        if (startArrow.Unmapped) {
+            state.Losses.push({
+                Code: 'VSDX_UNSUPPORTED_ARROW',
+                Message: `Connector '${edgeId}' BeginArrow value '${startArrow.RawValue}' is unsupported and was approximated as '${startArrow.Marker}'.`,
+                PageID: state.PageID,
+                ElementID: edgeId,
+            });
+        }
+        if (endArrow.Unmapped) {
+            state.Losses.push({
+                Code: 'VSDX_UNSUPPORTED_ARROW',
+                Message: `Connector '${edgeId}' EndArrow value '${endArrow.RawValue}' is unsupported and was approximated as '${endArrow.Marker}'.`,
+                PageID: state.PageID,
+                ElementID: edgeId,
+            });
+        }
         state.Edges.push({
             ID: edgeId, PageID: state.PageID, LayerID: item.LayerID, ZIndex: item.ZIndex, SourceNodeID: src.ID, TargetNodeID: tgt.ID,
             ...(sourcePortId ? { SourcePortID: sourcePortId } : {}), ...(targetPortId ? { TargetPortID: targetPortId } : {}),
             ...(shape.Text ? { Label: shape.Text } : {}), ...(routing ? { Routing: routing } : {}),
             ...(lineStyle ? { LineStyle: lineStyle } : {}), ...(strokeWidth ? { StrokeWidth: strokeWidth } : {}),
-            ...(color ? { Color: color } : {}), ...(startArrow ? { StartMarker: startArrow.Marker } : {}),
-            EndMarker: endArrow?.Marker ?? 'arrow',
-            ...(startArrow?.Cardinality ? { SourceCardinality: startArrow.Cardinality } : {}),
-            ...(endArrow?.Cardinality ? { TargetCardinality: endArrow.Cardinality } : {}),
+            ...(color ? { Color: color } : {}), ...(startArrow.Present ? { StartMarker: startArrow.Marker } : {}),
+            EndMarker: endArrow.Marker,
+            ...(startArrow.Cardinality ? { SourceCardinality: startArrow.Cardinality } : {}),
+            ...(endArrow.Cardinality ? { TargetCardinality: endArrow.Cardinality } : {}),
             ...(waypoints.length > 0 ? { Waypoints: waypoints } : {}),
         });
     }
@@ -481,25 +540,49 @@ function mapDrawingLinePattern(raw: string | undefined): DiagramEdgeLineStyle | 
     return v === '2' || v === '4' || v === '9' ? 'dashed' : v === '3' || v === '10' ? 'dotted' : v === '1' ? 'solid' : undefined;
 }
 
-function mapDrawingArrow(raw: string | undefined): { Marker: DiagramMarkerKind; Cardinality?: DiagramCardinality } | undefined {
-    const map: Record<string, { Marker: DiagramMarkerKind; Cardinality?: DiagramCardinality }> = {
-        '0': { Marker: 'none' },
-        '1': { Marker: 'arrow' },
-        '2': { Marker: 'arrow' },
-        '3': { Marker: 'open-arrow' },
-        '4': { Marker: 'arrow' },
-        '5': { Marker: 'triangle' },
-        '10': { Marker: 'circle' },
-        '11': { Marker: 'diamond' },
-        '12': { Marker: 'open-arrow' },
-        '13': { Marker: 'triangle' },
-        '16': { Marker: 'open-triangle' },
-        '22': { Marker: 'open-diamond' },
-        '24': { Marker: 'one', Cardinality: 'one' },
-        '25': { Marker: 'zero-or-one', Cardinality: 'zero-or-one' },
-        '27': { Marker: 'crow-foot' },
-        '28': { Marker: 'one-or-many', Cardinality: 'one-or-many' },
-        '29': { Marker: 'zero-or-many', Cardinality: 'zero-or-many' },
-    };
-    return raw ? map[raw.trim()] : undefined;
+const DRAWING_ARROW_MAP: Record<string, { Marker: DiagramMarkerKind; Cardinality?: DiagramCardinality }> = {
+    '0': { Marker: 'none' },
+    '1': { Marker: 'arrow' },
+    '2': { Marker: 'arrow' },
+    '3': { Marker: 'open-arrow' },
+    '4': { Marker: 'arrow' },
+    '5': { Marker: 'triangle' },
+    '10': { Marker: 'circle' },
+    '11': { Marker: 'diamond' },
+    '12': { Marker: 'open-arrow' },
+    '13': { Marker: 'triangle' },
+    '16': { Marker: 'open-triangle' },
+    '22': { Marker: 'open-diamond' },
+    '24': { Marker: 'one', Cardinality: 'one' },
+    '25': { Marker: 'zero-or-one', Cardinality: 'zero-or-one' },
+    '27': { Marker: 'crow-foot' },
+    '28': { Marker: 'one-or-many', Cardinality: 'one-or-many' },
+    '29': { Marker: 'zero-or-many', Cardinality: 'zero-or-many' },
+};
+
+interface MappedDrawingArrow {
+    Marker: DiagramMarkerKind;
+    Cardinality?: DiagramCardinality;
+    Present: boolean;
+    Unmapped: boolean;
+    RawValue?: string;
+}
+
+function mapDrawingArrow(raw: string | undefined): MappedDrawingArrow {
+    const trimmed = raw?.trim();
+    if (!trimmed) return { Marker: 'none', Present: false, Unmapped: false };
+    if (Object.hasOwn(DRAWING_ARROW_MAP, trimmed)) {
+        const entry = DRAWING_ARROW_MAP[trimmed]!;
+        return {
+            Marker: entry.Marker,
+            ...(entry.Cardinality ? { Cardinality: entry.Cardinality } : {}),
+            Present: true,
+            Unmapped: false,
+        };
+    }
+    const numeric = Number(trimmed);
+    if (Number.isFinite(numeric) && numeric === 0) {
+        return { Marker: 'none', Present: true, Unmapped: false };
+    }
+    return { Marker: 'arrow', Present: true, Unmapped: true, RawValue: trimmed };
 }
