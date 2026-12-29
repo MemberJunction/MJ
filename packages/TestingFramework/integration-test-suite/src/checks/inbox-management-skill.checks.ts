@@ -46,7 +46,7 @@
  *     an `MJ: User Connected Account Bindings` row is granted for `Chief of Staff`.
  */
 import { randomUUID } from 'node:crypto';
-import { CompositeKey, RLSSessionContext, RunView, type UserInfo } from '@memberjunction/core';
+import { CompositeKey, RLSSessionContext, RunView, WellKnownUserSource, type UserInfo } from '@memberjunction/core';
 import {
     type MJAIAgentEntity,
     type MJAIAgentRequestEntity,
@@ -190,6 +190,10 @@ async function runInboxAction(
     return await ActionEngineServer.Instance.RunAction(runParams);
 }
 
+async function resolveInboxAdminUser(ctx: IntegrationCheckContext): Promise<UserInfo> {
+    return (await WellKnownUserSource.Instance.GetSystemUser(ctx.Provider)) ?? ctx.User;
+}
+
 async function createSeededInboxThreadAndMessage(
     ctx: IntegrationCheckContext,
     owner: UserInfo,
@@ -208,8 +212,9 @@ async function createSeededInboxThreadAndMessage(
         TriagePriority?: MJInboxThreadEntity['TriagePriority'];
     },
 ): Promise<{ ThreadID: string; MessageID: string }> {
+    const sysUser = await resolveInboxAdminUser(ctx);
     return await RunInInboxServerWriteScope(owner.ID, ['MJ: Inbox Threads', 'MJ: Inbox Messages'], async () => {
-        const thread = await ctx.Provider.GetEntityObject<MJInboxThreadEntity>('MJ: Inbox Threads', ctx.User);
+        const thread = await ctx.Provider.GetEntityObject<MJInboxThreadEntity>('MJ: Inbox Threads', sysUser);
         thread.NewRecord();
         thread.AccountID = opts.AccountID;
         thread.OwnerUserID = owner.ID;
@@ -230,7 +235,7 @@ async function createSeededInboxThreadAndMessage(
         }
         Assert(await thread.Save(), `Failed saving seeded thread '${opts.Subject}': ${thread.LatestResult?.CompleteMessage ?? ''}`);
 
-        const msg = await ctx.Provider.GetEntityObject<MJInboxMessageEntity>('MJ: Inbox Messages', ctx.User);
+        const msg = await ctx.Provider.GetEntityObject<MJInboxMessageEntity>('MJ: Inbox Messages', sysUser);
         msg.NewRecord();
         msg.ThreadID = thread.ID;
         msg.AccountID = opts.AccountID;
@@ -279,6 +284,7 @@ async function deleteInboxDataForAccount(
     ownerId: string,
 ): Promise<void> {
     const rv = RunView.FromMetadataProvider(ctx.Provider);
+    const sysUser = await resolveInboxAdminUser(ctx);
     await RunInInboxServerWriteScope(
         ownerId,
         ['MJ: Inbox Entity Links', 'MJ: Inbox Messages', 'MJ: Inbox Threads'],
@@ -290,7 +296,7 @@ async function deleteInboxDataForAccount(
                     ResultType: 'entity_object',
                     BypassCache: true,
                 },
-                ctx.User,
+                sysUser,
             );
             const threadsEntity = ctx.Provider.EntityByName('MJ: Inbox Threads');
             for (const thr of threadsRes.Success ? threadsRes.Results : []) {
@@ -303,7 +309,7 @@ async function deleteInboxDataForAccount(
                             ResultType: 'entity_object',
                             BypassCache: true,
                         },
-                        ctx.User,
+                        sysUser,
                     );
                     for (const ti of taggedRes.Success ? taggedRes.Results : []) {
                         await ti.Delete();
@@ -317,7 +323,7 @@ async function deleteInboxDataForAccount(
                         ResultType: 'entity_object',
                         BypassCache: true,
                     },
-                    ctx.User,
+                    sysUser,
                 );
                 for (const link of linksRes.Success ? linksRes.Results : []) {
                     await link.Delete();
@@ -330,7 +336,7 @@ async function deleteInboxDataForAccount(
                         ResultType: 'entity_object',
                         BypassCache: true,
                     },
-                    ctx.User,
+                    sysUser,
                 );
                 for (const m of msgsRes.Success ? msgsRes.Results : []) {
                     await deleteInboxMessageAndApproval(ctx, m);
@@ -346,13 +352,13 @@ async function deleteInboxDataForAccount(
                     ResultType: 'entity_object',
                     BypassCache: true,
                 },
-                ctx.User,
+                sysUser,
             );
             for (const m of directMsgsRes.Success ? directMsgsRes.Results : []) {
                 await deleteInboxMessageAndApproval(ctx, m);
             }
 
-            const acct = await ctx.Provider.GetEntityObject<MJInboxAccountEntity>('MJ: Inbox Accounts', ctx.User);
+            const acct = await ctx.Provider.GetEntityObject<MJInboxAccountEntity>('MJ: Inbox Accounts', sysUser);
             if (await acct.InnerLoad(CompositeKey.FromID(accountId))) {
                 await acct.Delete();
             }
@@ -520,7 +526,7 @@ export const InboxManagementSkillChecks: NamedCheck[] = [
             );
             Assert(catRes.Success, `Categorize & Tag Inbox Thread failed: ${catRes.Message}`);
 
-            const reloaded = await ctx.Provider.GetEntityObject<MJInboxThreadEntity>('MJ: Inbox Threads', ctx.User);
+            const reloaded = await ctx.Provider.GetEntityObject<MJInboxThreadEntity>('MJ: Inbox Threads', fx.UserA);
             Assert(await reloaded.InnerLoad(CompositeKey.FromID(fx.EmailThreadAId)), 'Reload categorized thread');
             AssertEqual(reloaded.TriagePriority, 'Urgent', 'Priority normalized to Urgent');
             Assert(Boolean(reloaded.TriageCategoryID), 'TriageCategoryID persisted for Action Required');
@@ -606,7 +612,7 @@ export const InboxManagementSkillChecks: NamedCheck[] = [
             const draftId = getActionOutput<string>(draftRes, 'DraftMessageID');
             Assert(Boolean(draftId), 'Draft Inbox Reply must return DraftMessageID');
 
-            const draftRow = await ctx.Provider.GetEntityObject<MJInboxMessageEntity>('MJ: Inbox Messages', ctx.User);
+            const draftRow = await ctx.Provider.GetEntityObject<MJInboxMessageEntity>('MJ: Inbox Messages', fx.UserA);
             Assert(await draftRow.InnerLoad(CompositeKey.FromID(draftId!)), 'Load persisted draft row');
             AssertEqual(draftRow.IsDraft, true, 'Draft row must have IsDraft=true');
             AssertEqual(draftRow.OutboxState, 'None', 'Draft row must have OutboxState=None (never dispatched)');
@@ -702,7 +708,7 @@ export const InboxManagementSkillChecks: NamedCheck[] = [
                 Assert(Boolean(messageId), 'Send Inbox Message must return MessageID');
                 Assert(Boolean(approvalId), 'Send Inbox Message must return ApprovalRequestID');
 
-                const msgRow = await ctx.Provider.GetEntityObject<MJInboxMessageEntity>('MJ: Inbox Messages', ctx.User);
+                const msgRow = await ctx.Provider.GetEntityObject<MJInboxMessageEntity>('MJ: Inbox Messages', fx.UserA);
                 Assert(await msgRow.InnerLoad(CompositeKey.FromID(messageId!)), 'Load pending-approval message');
                 AssertEqual(msgRow.OutboxState, 'Pending Approval', 'Message OutboxState must be Pending Approval');
                 AssertEqual(msgRow.SentAt, null, 'Pending approval message must NEVER have SentAt set');
@@ -736,7 +742,7 @@ export const InboxManagementSkillChecks: NamedCheck[] = [
                 AssertEqual(replyRes.ResultCode, 'PENDING_APPROVAL', 'External reply must also defer to PENDING_APPROVAL');
                 const replyMessageId = getActionOutput<string>(replyRes, 'MessageID');
                 Assert(Boolean(replyMessageId), 'Reply must return persisted pending-approval MessageID');
-                const replyMsgRow = await ctx.Provider.GetEntityObject<MJInboxMessageEntity>('MJ: Inbox Messages', ctx.User);
+                const replyMsgRow = await ctx.Provider.GetEntityObject<MJInboxMessageEntity>('MJ: Inbox Messages', fx.UserA);
                 Assert(await replyMsgRow.InnerLoad(CompositeKey.FromID(replyMessageId!)), 'Load pending-approval reply message');
                 Assert(
                     /^Re:\s+/i.test(replyMsgRow.Subject ?? '') && /keynote/i.test(replyMsgRow.Subject ?? ''),
@@ -789,7 +795,7 @@ export const InboxManagementSkillChecks: NamedCheck[] = [
                 );
                 const intMsgId = getActionOutput<string>(internalSendRes, 'MessageID');
                 Assert(Boolean(intMsgId), 'Internal send deferred under DraftOnly must return MessageID');
-                const intMsg = await ctx.Provider.GetEntityObject<MJInboxMessageEntity>('MJ: Inbox Messages', ctx.User);
+                const intMsg = await ctx.Provider.GetEntityObject<MJInboxMessageEntity>('MJ: Inbox Messages', fx.UserA);
                 Assert(await intMsg.InnerLoad(CompositeKey.FromID(intMsgId!)), 'Load internal deferred message');
                 AssertEqual(intMsg.OutboxState, 'Pending Approval', 'Internal message must stay Pending Approval');
                 AssertEqual(intMsg.SentAt, null, 'Internal message under DraftOnly must NEVER be sent');
@@ -860,7 +866,7 @@ export const InboxManagementSkillChecks: NamedCheck[] = [
                     { AgentID: fx.CosAgentID },
                 );
                 Assert(res.Success, `Snooze or Archive (${op}) failed: ${res.Message}`);
-                const t = await ctx.Provider.GetEntityObject<MJInboxThreadEntity>('MJ: Inbox Threads', ctx.User);
+                const t = await ctx.Provider.GetEntityObject<MJInboxThreadEntity>('MJ: Inbox Threads', fx.UserA);
                 Assert(await t.InnerLoad(CompositeKey.FromID(fx.TeamsThreadAId)), `Reload Teams thread after ${op}`);
                 check(t);
             }
@@ -1008,7 +1014,7 @@ export const InboxManagementSkillChecks: NamedCheck[] = [
             const fx = requireFixture();
 
             // Part A: Cross-user RLS isolation — UserB MUST NOT read or mutate UserA's threads!
-            const aThreadBefore = await ctx.Provider.GetEntityObject<MJInboxThreadEntity>('MJ: Inbox Threads', ctx.User);
+            const aThreadBefore = await ctx.Provider.GetEntityObject<MJInboxThreadEntity>('MJ: Inbox Threads', fx.UserA);
             Assert(await aThreadBefore.InnerLoad(CompositeKey.FromID(fx.EmailThreadAId)), 'Load UserA thread before UserB attempts');
             const beforeStatus = aThreadBefore.Status;
             const beforePriority = aThreadBefore.TriagePriority;
@@ -1034,7 +1040,7 @@ export const InboxManagementSkillChecks: NamedCheck[] = [
             Assert(!(await runInboxAction(ctx, 'Execute Inbox Provider Action', fx.UserB, { ThreadID: fx.LocalThreadAId, SemanticAlias: 'FlagForFollowUp' }, { AgentID: fx.CosAgentID })).Success, 'UserB Execute Provider Action on UserA thread must fail');
 
             // Verify UserA's thread was NOT mutated by any UserB attempt (zero run-order dependence)
-            const aThread = await ctx.Provider.GetEntityObject<MJInboxThreadEntity>('MJ: Inbox Threads', ctx.User);
+            const aThread = await ctx.Provider.GetEntityObject<MJInboxThreadEntity>('MJ: Inbox Threads', fx.UserA);
             Assert(await aThread.InnerLoad(CompositeKey.FromID(fx.EmailThreadAId)), 'Reload UserA thread after UserB attempts');
             AssertEqual(aThread.Status, beforeStatus, 'UserA thread Status unchanged');
             AssertEqual(aThread.TriagePriority, beforePriority, 'UserA thread Priority unchanged');
@@ -1074,7 +1080,8 @@ export const InboxManagementSkillChecks: NamedCheck[] = [
                 uca.DisplayName = `IT252 Connected OAuth ${fx.Marker}`;
                 Assert(await uca.Save(), `Failed saving disposable UserConnectedAccount: ${uca.LatestResult?.CompleteMessage ?? ''}`);
                 ucaId = uca.ID;
-                const oauthAcct = await ctx.Provider.GetEntityObject<MJInboxAccountEntity>('MJ: Inbox Accounts', ctx.User);
+                const sysUser = await resolveInboxAdminUser(ctx);
+                const oauthAcct = await ctx.Provider.GetEntityObject<MJInboxAccountEntity>('MJ: Inbox Accounts', sysUser);
                 oauthAcct.NewRecord();
                 oauthAcct.ChannelTypeID = fx.OutlookChannelTypeID;
                 oauthAcct.OwnerUserID = fx.UserB.ID;
@@ -1266,6 +1273,7 @@ IntegrationCheckRegistry.Instance.RegisterLifecycle(INBOX_MANAGEMENT_SKILL_BUNDL
             },
             ctx.User,
         );
+        const sysUser = await resolveInboxAdminUser(ctx);
         for (const staleCt of staleCtRes.Success ? staleCtRes.Results : []) {
             const staleAccts = await rv.RunView<MJInboxAccountEntity>(
                 {
@@ -1274,10 +1282,10 @@ IntegrationCheckRegistry.Instance.RegisterLifecycle(INBOX_MANAGEMENT_SKILL_BUNDL
                     ResultType: 'entity_object',
                     BypassCache: true,
                 },
-                ctx.User,
+                sysUser,
             );
             for (const sa of staleAccts.Success ? staleAccts.Results : []) {
-                await deleteInboxDataForAccount(ctx, sa.ID, sa.OwnerUserID ?? ctx.User.ID);
+                await deleteInboxDataForAccount(ctx, sa.ID, sa.OwnerUserID ?? sysUser.ID);
             }
             await staleCt.Delete();
         }
@@ -1311,7 +1319,7 @@ IntegrationCheckRegistry.Instance.RegisterLifecycle(INBOX_MANAGEMENT_SKILL_BUNDL
             localCtId = localCt.ID;
 
             const makeAcct = async (channelTypeId: string, label: string): Promise<MJInboxAccountEntity> => {
-                const acc = await ctx.Provider.GetEntityObject<MJInboxAccountEntity>('MJ: Inbox Accounts', ctx.User);
+                const acc = await ctx.Provider.GetEntityObject<MJInboxAccountEntity>('MJ: Inbox Accounts', sysUser);
                 acc.NewRecord();
                 acc.ChannelTypeID = channelTypeId;
                 acc.OwnerUserID = userA.ID;

@@ -2046,6 +2046,35 @@ export class MJInboxConnectedWorkspaceComponent
         }
         return res;
       },
+      OnRespondToMeetingInvite: async (request) => {
+        const res = await getAdapter().RespondToMeetingInvite(
+          request.MessageID,
+          request.Response,
+          request.Comment,
+        );
+        if ((res.Success || res.PropagatedToSource) && res.MeetingInvite) {
+          const targetMsgIds = new UUIDSet([request.MessageID]);
+          const updatedInvite = res.MeetingInvite;
+          this.WorkspaceData = {
+            ...this.WorkspaceData,
+            Threads: this.WorkspaceData.Threads.map((t) => {
+              if (!t.Messages.some((m) => targetMsgIds.Has(m.ID))) return t;
+              const nextMessages = t.Messages.map((m) =>
+                targetMsgIds.Has(m.ID) ? { ...m, MeetingInvite: updatedInvite } : m,
+              );
+              const latestInvite =
+                [...nextMessages].reverse().find((m) => m.MeetingInvite)?.MeetingInvite ?? null;
+              return {
+                ...t,
+                MeetingInvite: latestInvite,
+                Messages: nextMessages,
+              };
+            }),
+          };
+          this.cdr.markForCheck();
+        }
+        return res;
+      },
       OnResolveParticipantAvatar: (accountID, userIdentifier) =>
         getAdapter().GetParticipantAvatar(accountID, userIdentifier),
       OnSaveTriageSteering: (steering) => this.saveTriageSteeringToUserSettings(steering),
