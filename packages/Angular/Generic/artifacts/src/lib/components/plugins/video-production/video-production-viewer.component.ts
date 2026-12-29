@@ -6,11 +6,13 @@ import { MediaTrack } from '@memberjunction/ng-media-player';
 import {
   DescribeGeneratedAssets,
   FormatAsOfCardText,
+  MediaProjectSpecToVideoGenerationSpec,
   type VideoCompositionSource,
   type VideoFormat,
   type VideoGenerationSpec,
   type VideoRenderedFormatOutput,
 } from '@memberjunction/video-studio-core';
+import type { VideoMediaProjectSpec } from '@memberjunction/artifacts-core';
 import { IArtifactPreviewComponent } from '../../../interfaces/artifact-viewer-plugin.interface';
 import {
   ArtifactViewerTab,
@@ -463,15 +465,29 @@ export class VideoProductionViewerComponent
       return;
     }
 
-    const parsed = this.parseJsonContent<VideoGenerationSpec>();
-    if (
-      !parsed ||
-      typeof parsed !== 'object' ||
-      Array.isArray(parsed) ||
-      !parsed.Film ||
-      typeof parsed.Film !== 'object' ||
-      !parsed.Status
+    const rawParsed = this.parseJsonContent<VideoGenerationSpec | VideoMediaProjectSpec>();
+    if (!rawParsed || typeof rawParsed !== 'object' || Array.isArray(rawParsed)) {
+      return;
+    }
+
+    let parsed: VideoGenerationSpec | null = null;
+    if ('MediaKind' in rawParsed && rawParsed.MediaKind === 'video' && 'Video' in rawParsed) {
+      try {
+        parsed = MediaProjectSpecToVideoGenerationSpec(rawParsed as VideoMediaProjectSpec);
+      } catch {
+        parsed = null;
+      }
+    } else if (
+      'Film' in rawParsed &&
+      rawParsed.Film &&
+      typeof rawParsed.Film === 'object' &&
+      'Status' in rawParsed &&
+      Boolean(rawParsed.Status)
     ) {
+      parsed = rawParsed as VideoGenerationSpec;
+    }
+
+    if (!parsed) {
       return;
     }
 

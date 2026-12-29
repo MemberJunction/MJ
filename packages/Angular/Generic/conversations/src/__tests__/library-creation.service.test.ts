@@ -416,4 +416,62 @@ describe('LibraryCreationService — Connected Drive ACL pre-checks and >100 ite
 
     expect(uploadSpy).not.toHaveBeenCalled();
   });
+
+  it('resolves artifact types and builds valid MediaProjectSpec starter content for Image, Video, and Audio Productions', () => {
+    const service = createCreationService();
+    const mediaTypes: MJArtifactTypeEntity[] = [
+      {
+        ID: '9C9A7647-DD70-401C-B323-A761DCEA99AF',
+        Name: 'Image Production',
+        ContentType: 'application/vnd.mj.image-production+json',
+        DriverClass: 'MediaStudioViewerPlugin',
+        IsEnabled: true,
+      } as MJArtifactTypeEntity,
+      {
+        ID: '2E23F219-E790-4A77-9C86-CB19C711B71E',
+        Name: 'Video Production',
+        ContentType: 'application/vnd.mj.video-production+json',
+        DriverClass: 'VideoProductionViewerPlugin',
+        IsEnabled: true,
+      } as MJArtifactTypeEntity,
+      {
+        ID: 'F7D4983B-D947-47AE-AB1C-68E8A5D94D47',
+        Name: 'Audio Production',
+        ContentType: 'application/vnd.mj.audio-production+json',
+        DriverClass: 'MediaStudioViewerPlugin',
+        IsEnabled: true,
+      } as MJArtifactTypeEntity,
+    ];
+
+    expect(service.FindStarterArtifactType('image_production', mediaTypes)?.Name).toBe('Image Production');
+    expect(service.FindStarterArtifactType('video_production', mediaTypes)?.Name).toBe('Video Production');
+    expect(service.FindStarterArtifactType('audio_production', mediaTypes)?.Name).toBe('Audio Production');
+
+    const imgSpec = JSON.parse(service.BuildStarterContent('image_production', 'Launch Hero')) as {
+      MediaKind: string;
+      Title: string;
+      Image: { CreativeBrief: { StylePreset: string } };
+    };
+    expect(imgSpec.MediaKind).toBe('image');
+    expect(imgSpec.Title).toBe('Launch Hero');
+    expect(imgSpec.Image.CreativeBrief.StylePreset).toBe('editorial');
+
+    const vidSpec = JSON.parse(service.BuildStarterContent('video_production', 'Board Film')) as {
+      MediaKind: string;
+      Title: string;
+      Video: { Brief: { Formats: string[] } };
+    };
+    expect(vidSpec.MediaKind).toBe('video');
+    expect(vidSpec.Title).toBe('Board Film');
+    expect(vidSpec.Video.Brief.Formats).toContain('16:9');
+
+    const audSpec = JSON.parse(service.BuildStarterContent('audio_production', 'Weekly Brief')) as {
+      MediaKind: string;
+      Title: string;
+      Audio: { Brief: { FormatStyle: string } };
+    };
+    expect(audSpec.MediaKind).toBe('audio');
+    expect(audSpec.Title).toBe('Weekly Brief');
+    expect(audSpec.Audio.Brief.FormatStyle).toBe('briefing');
+  });
 });

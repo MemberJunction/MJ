@@ -9,7 +9,12 @@ import { NavigationService } from '@memberjunction/ng-shared';
 import { query, renderComponentFixture } from '@memberjunction/ng-test-utils';
 import { VSCopilotPanelComponent } from '../components/vs-copilot-panel.component';
 import { VSStudioSlideInStateService } from '../services/vs-studio-slide-in-state.service';
-import { VideoStudioProductionsResourceComponent } from './video-studio-productions-resource.component';
+import {
+  AUDIO_PRODUCTION_ARTIFACT_TYPE_ID,
+  IMAGE_PRODUCTION_ARTIFACT_TYPE_ID,
+  VIDEO_PRODUCTION_ARTIFACT_TYPE_ID,
+  VideoStudioProductionsResourceComponent,
+} from './video-studio-productions-resource.component';
 import { ExpectConsoleLines } from '@memberjunction/ng-test-utils';
 
 /** The lines these tests log on purpose: reads against doubles with no attribute rows, no recent-access entity, no tab id and no GraphQL server (which is also why the artifact viewer's relation-graph check fails). Any other line fails its test. */
@@ -1278,6 +1283,169 @@ describe('VideoStudioProductionsResourceComponent DOM', () => {
     expect(instance.VersionLoadError).toBeNull();
     expect(query(fixture, '[data-testid="production-overview-error"]')).toBeNull();
     expect(query(fixture, '[data-testid="production-overview-viewer"]')).not.toBeNull();
+
+    fixture.destroy();
+    vi.restoreAllMocks();
+  });
+
+  it('lists and filters Video, Audio, and Image Productions with subtype badges and opens them in shared <mj-media-studio>', async () => {
+    const navStub = createNavigationServiceStub();
+    const customProvider = createGraphQLProviderStub('user-1');
+    (customProvider as unknown as { GetEntityObject: ReturnType<typeof vi.fn> }).GetEntityObject = vi
+      .fn()
+      .mockImplementation(async (entityName: string) => {
+        if (entityName === 'MJ: Artifact Versions') {
+          return {
+            ID: 'ver-img-1',
+            ArtifactID: 'prod-img-1',
+            VersionNumber: 1,
+            Name: 'Hero Visual v1',
+            Content: JSON.stringify({
+              SpecVersion: '1.0',
+              ProjectID: 'prod-img-1',
+              MediaKind: 'image',
+              Title: 'Hero Visual',
+              TimebaseTicksPerSecond: 1000,
+              SourcesById: {},
+              DataBindingsById: {},
+              RenditionsById: {},
+              Image: {
+                CreativeBrief: {
+                  Objective: 'Launch hero visual',
+                  Audience: 'Leadership',
+                  Subject: 'Data studio skyline',
+                  StylePreset: 'editorial',
+                  AspectRatio: '16:9',
+                  OutputFormat: 'png',
+                },
+                IterationsById: {},
+                VariantsById: {},
+                RegionAnnotations: {},
+              },
+            }),
+            Load: vi.fn().mockResolvedValue(true),
+          };
+        }
+        return { Load: vi.fn().mockResolvedValue(true) };
+      });
+
+    const permStub = {
+      Provider: null,
+      GetReadableArtifactsFilter: vi.fn().mockResolvedValue("UserID = 'user-1'"),
+      GetUserPermissions: vi.fn().mockResolvedValue({
+        canRead: true,
+        canEdit: true,
+        canShare: true,
+      }),
+    };
+
+    vi.spyOn(BrandKitEngine, 'GetProviderInstance').mockReturnValue({
+      Config: vi.fn().mockResolvedValue(undefined),
+      BrandKits: [],
+    } as unknown as BrandKitEngine);
+
+    vi.spyOn(RunView, 'FromMetadataProvider').mockReturnValue({
+      RunView: vi.fn().mockImplementation(async (params: { EntityName: string }) => {
+        if (params.EntityName === 'MJ: Artifacts') {
+          return {
+            Success: true,
+            Results: [
+              {
+                ID: 'prod-vid-1',
+                Name: 'Q4 Keynote Video',
+                TypeID: VIDEO_PRODUCTION_ARTIFACT_TYPE_ID,
+                Type: 'Video Production',
+                __mj_UpdatedAt: new Date('2026-04-16T12:00:00Z'),
+              },
+              {
+                ID: 'prod-aud-1',
+                Name: 'Weekly Executive Audio Briefing',
+                TypeID: AUDIO_PRODUCTION_ARTIFACT_TYPE_ID,
+                Type: 'Audio Production',
+                __mj_UpdatedAt: new Date('2026-04-15T12:00:00Z'),
+              },
+              {
+                ID: 'prod-img-1',
+                Name: 'Q4 Launch Hero Image',
+                TypeID: IMAGE_PRODUCTION_ARTIFACT_TYPE_ID,
+                Type: 'Image Production',
+                __mj_UpdatedAt: new Date('2026-04-14T12:00:00Z'),
+              },
+            ],
+          };
+        }
+        if (params.EntityName === 'MJ: Artifact Versions') {
+          return {
+            Success: true,
+            Results: [
+              { ID: 'ver-vid-1', ArtifactID: 'prod-vid-1', VersionNumber: 1 },
+              { ID: 'ver-aud-1', ArtifactID: 'prod-aud-1', VersionNumber: 1 },
+              { ID: 'ver-img-1', ArtifactID: 'prod-img-1', VersionNumber: 1 },
+            ],
+          };
+        }
+        return { Success: true, Results: [] };
+      }),
+      RunViews: vi.fn().mockResolvedValue([
+        { Success: true, Results: [] },
+        { Success: true, Results: [] },
+      ]),
+    } as unknown as RunView);
+
+    const fixture = renderComponentFixture(VideoStudioProductionsResourceComponent, {
+      inputs: { Provider: customProvider },
+      providers: [
+        { provide: NavigationService, useValue: navStub },
+        { provide: ArtifactPermissionService, useValue: permStub },
+      ],
+    });
+
+    await flushAsync();
+    fixture.detectChanges();
+
+    const instance = fixture.componentInstance;
+    expect(instance.AllProductions.map((p) => p.MediaKind)).toEqual(['video', 'audio', 'image']);
+
+    // Verify subtype badges render on each card
+    expect(
+      query(fixture, '[data-testid="production-card-prod-vid-1"] [data-testid="production-media-kind-badge"]')?.textContent?.trim(),
+    ).toBe('Video');
+    expect(
+      query(fixture, '[data-testid="production-card-prod-aud-1"] [data-testid="production-media-kind-badge"]')?.textContent?.trim(),
+    ).toBe('Audio');
+    expect(
+      query(fixture, '[data-testid="production-card-prod-img-1"] [data-testid="production-media-kind-badge"]')?.textContent?.trim(),
+    ).toBe('Image');
+
+    // Filter by Audio Production
+    instance.OnFilterValuesChange({
+      mediaKind: 'audio',
+      archetype: null,
+      status: null,
+      brandKitId: null,
+      companyId: null,
+    });
+    fixture.detectChanges();
+    expect(instance.FilteredProductions.map((p) => p.ID)).toEqual(['prod-aud-1']);
+
+    // Filter by Image Production and open in shared <mj-media-studio>
+    instance.OnFilterValuesChange({
+      mediaKind: 'image',
+      archetype: null,
+      status: null,
+      brandKitId: null,
+      companyId: null,
+    });
+    fixture.detectChanges();
+    expect(instance.FilteredProductions.map((p) => p.ID)).toEqual(['prod-img-1']);
+
+    await instance.SelectProduction(instance.FilteredProductions[0]);
+    await flushAsync();
+    fixture.detectChanges();
+
+    const studioEl = query(fixture, 'mj-media-studio[data-testid="production-overview-viewer"]');
+    expect(studioEl).not.toBeNull();
+    expect(query(fixture, '[data-testid="media-studio-image-view"]')).not.toBeNull();
 
     fixture.destroy();
     vi.restoreAllMocks();

@@ -25,6 +25,8 @@ import {
 import {
   FormatVideoTime,
   GetVideoStatusBadgeVariant,
+  MEDIA_STUDIO_ARTIFACT_TYPE_IDS,
+  type MediaStudioPublishResult,
   type VideoBadgeVariant,
 } from '@memberjunction/ng-artifacts';
 import { ArtifactPermissionService } from '@memberjunction/ng-conversations';
@@ -45,15 +47,25 @@ import {
   ProductionCardSnapshot,
   ProductionCardStatus,
   ProductionFilterState,
+  ProductionMediaKind,
   ResolveVideoStudioItem,
   StudioBriefClientToolDefinition,
 } from '../video-studio-agent-context';
 
 /**
- * Primary key for the `MJ: Video Production` artifact type
- * (`metadata/artifact-types/.video-production-artifact-type.json`).
+ * Primary keys for the unified `Media` artifact family:
+ * `Media`, `Video Production`, `Audio Production`, and `Image Production`.
  */
-export const VIDEO_PRODUCTION_ARTIFACT_TYPE_ID = '2E23F219-E790-4A77-9C86-CB19C711B71E';
+export const VIDEO_PRODUCTION_ARTIFACT_TYPE_ID = MEDIA_STUDIO_ARTIFACT_TYPE_IDS.VideoProduction;
+export const MEDIA_PRODUCTION_ARTIFACT_TYPE_ID = MEDIA_STUDIO_ARTIFACT_TYPE_IDS.Media;
+export const IMAGE_PRODUCTION_ARTIFACT_TYPE_ID = MEDIA_STUDIO_ARTIFACT_TYPE_IDS.ImageProduction;
+export const AUDIO_PRODUCTION_ARTIFACT_TYPE_ID = MEDIA_STUDIO_ARTIFACT_TYPE_IDS.AudioProduction;
+export const ALL_MEDIA_PRODUCTION_ARTIFACT_TYPE_IDS: readonly string[] = [
+  MEDIA_PRODUCTION_ARTIFACT_TYPE_ID,
+  VIDEO_PRODUCTION_ARTIFACT_TYPE_ID,
+  AUDIO_PRODUCTION_ARTIFACT_TYPE_ID,
+  IMAGE_PRODUCTION_ARTIFACT_TYPE_ID,
+];
 
 export type VideoProductionCardItem = ProductionCardSnapshot;
 
@@ -118,6 +130,7 @@ export class VideoStudioProductionsResourceComponent
   public SelectedProduction: ProductionCardSnapshot | null = null;
 
   public SearchText = '';
+  public MediaKindFilter = '';
   public ArchetypeFilter = '';
   public StatusFilter = '';
   public BrandKitFilter = '';
@@ -147,6 +160,7 @@ export class VideoStudioProductionsResourceComponent
 
   public FilterFields: FilterFieldConfig[] = [];
   public FilterValues: Record<string, unknown> = {
+    mediaKind: null,
     archetype: null,
     status: null,
     brandKitId: null,
@@ -260,9 +274,12 @@ export class VideoStudioProductionsResourceComponent
       }
 
       const rv = RunView.FromMetadataProvider(this.ProviderToUse);
+      const quotedTypeIds = ALL_MEDIA_PRODUCTION_ARTIFACT_TYPE_IDS
+        .map((id) => `'${EscapeSQLString(id)}'`)
+        .join(', ');
       const artifactsResult = await rv.RunView<MJArtifactEntity>({
         EntityName: 'MJ: Artifacts',
-        ExtraFilter: `TypeID = '${VIDEO_PRODUCTION_ARTIFACT_TYPE_ID}' AND ${readableFilter}`,
+        ExtraFilter: `TypeID IN (${quotedTypeIds}) AND ${readableFilter}`,
         OrderBy: '__mj_UpdatedAt DESC',
         ResultType: 'entity_object',
       });
@@ -405,6 +422,7 @@ export class VideoStudioProductionsResourceComponent
 
   public OnFilterValuesChange(values: Record<string, unknown>): void {
     this.FilterValues = { ...values };
+    this.MediaKindFilter = typeof values['mediaKind'] === 'string' ? values['mediaKind'] : '';
     this.ArchetypeFilter = typeof values['archetype'] === 'string' ? values['archetype'] : '';
     this.StatusFilter = typeof values['status'] === 'string' ? values['status'] : '';
     this.BrandKitFilter = typeof values['brandKitId'] === 'string' ? values['brandKitId'] : '';
@@ -464,6 +482,7 @@ export class VideoStudioProductionsResourceComponent
   }
 
   public ClearAllFilters(): void {
+    this.MediaKindFilter = '';
     this.ArchetypeFilter = '';
     this.StatusFilter = '';
     this.BrandKitFilter = '';
@@ -471,6 +490,7 @@ export class VideoStudioProductionsResourceComponent
     this.DateFrom = '';
     this.DateTo = '';
     this.FilterValues = {
+      mediaKind: null,
       archetype: null,
       status: null,
       brandKitId: null,
@@ -1013,6 +1033,62 @@ export class VideoStudioProductionsResourceComponent
     return GetVideoStatusBadgeVariant(status);
   }
 
+  public MediaKindLabel(kind: ProductionMediaKind | undefined): string {
+    if (kind === 'image') {
+      return 'Image';
+    }
+    if (kind === 'audio') {
+      return 'Audio';
+    }
+    return 'Video';
+  }
+
+  public MediaKindIcon(kind: ProductionMediaKind | undefined): string {
+    if (kind === 'image') {
+      return 'fa-solid fa-wand-magic-sparkles';
+    }
+    if (kind === 'audio') {
+      return 'fa-solid fa-microphone-lines';
+    }
+    return 'fa-solid fa-clapperboard';
+  }
+
+  public async OnStudioContentCommitted(serializedContent: string): Promise<void> {
+    if (!this.SelectedProduction || !this.CanEditSelected || !this.ProviderToUse?.CurrentUser) {
+      return;
+    }
+    try {
+      const nextVersion = await this.ProviderToUse.GetEntityObject<MJArtifactVersionEntity>(
+        'MJ: Artifact Versions',
+        this.ProviderToUse.CurrentUser,
+      );
+      nextVersion.NewRecord();
+      nextVersion.ArtifactID = this.SelectedProduction.ID;
+      nextVersion.VersionNumber = (this.SelectedProduction.VersionNumber || 0) + 1;
+      nextVersion.Name = this.SelectedProduction.Name;
+      nextVersion.UserID = this.ProviderToUse.CurrentUser.ID;
+      nextVersion.ContentMode = 'Text';
+      nextVersion.Content = serializedContent;
+      const saved = await nextVersion.Save();
+      if (saved) {
+        this.SelectedProduction.VersionID = nextVersion.ID;
+        this.SelectedProduction.VersionNumber = nextVersion.VersionNumber;
+        this.SelectedVersionEntity = nextVersion;
+        this.cdr.markForCheck();
+      } else {
+        LogError(nextVersion.LatestResult?.CompleteMessage || 'Failed to save Media Studio edit.');
+      }
+    } catch (err: unknown) {
+      LogError(err instanceof Error ? err.message : String(err));
+    }
+  }
+
+  public async OnStudioPublished(result: MediaStudioPublishResult): Promise<void> {
+    if (result.Success) {
+      await this.Refresh();
+    }
+  }
+
   protected override OnQueryParamsChanged(
     params: Record<string, string>,
     _source: 'popstate' | 'deeplink',
@@ -1067,10 +1143,11 @@ export class VideoStudioProductionsResourceComponent
       {
         Name: 'FilterProductions',
         Description:
-          'Filter video productions by archetype, brandKitId, companyId, status, fromDate (YYYY-MM-DD), or toDate (YYYY-MM-DD). Read-only filter operation.',
+          'Filter media productions by mediaKind (video, audio, image), archetype, brandKitId, companyId, status, fromDate (YYYY-MM-DD), or toDate (YYYY-MM-DD). Read-only filter operation.',
         ParameterSchema: {
           type: 'object',
           properties: {
+            mediaKind: { type: 'string' },
             archetype: { type: 'string' },
             brandKitId: { type: 'string' },
             companyId: { type: 'string' },
@@ -1081,6 +1158,10 @@ export class VideoStudioProductionsResourceComponent
         },
         Handler: async (params: Record<string, unknown>) => {
           // SAFETY BOUNDARY: Only updates local filter state; never mutates artifacts.
+          if (typeof params?.['mediaKind'] === 'string') {
+            this.MediaKindFilter = params['mediaKind'] === 'all' ? '' : params['mediaKind'];
+            this.FilterValues['mediaKind'] = this.MediaKindFilter || null;
+          }
           if (typeof params?.['archetype'] === 'string') {
             this.ArchetypeFilter = params['archetype'] === 'all' ? '' : params['archetype'];
             this.FilterValues['archetype'] = this.ArchetypeFilter || null;
@@ -1208,10 +1289,14 @@ export class VideoStudioProductionsResourceComponent
             ? new Date(rawUpdated)
             : new Date(0);
 
+      const resolvedMedia = this.resolveCardMediaKind(artifact, attrMap);
+
       return {
         ID: artifact.ID,
         Name: extractedTitle || artifact.Name || 'Untitled Production',
         Description: artifact.Description ?? '',
+        MediaKind: resolvedMedia.MediaKind,
+        ArtifactTypeName: resolvedMedia.ArtifactTypeName,
         VersionID: versionRow?.ID ?? null,
         VersionNumber: typeof versionRow?.VersionNumber === 'number' ? versionRow.VersionNumber : 0,
         PosterFileID: posterFileId,
@@ -1228,6 +1313,36 @@ export class VideoStudioProductionsResourceComponent
         UpdatedAt: updatedDate,
       };
     });
+  }
+
+  private resolveCardMediaKind(
+    artifact: MJArtifactEntity,
+    attrMap: Map<string, string>,
+  ): { MediaKind: ProductionMediaKind; ArtifactTypeName: string } {
+    if (artifact.TypeID && UUIDsEqual(artifact.TypeID, IMAGE_PRODUCTION_ARTIFACT_TYPE_ID)) {
+      return { MediaKind: 'image', ArtifactTypeName: 'Image Production' };
+    }
+    if (artifact.TypeID && UUIDsEqual(artifact.TypeID, AUDIO_PRODUCTION_ARTIFACT_TYPE_ID)) {
+      return { MediaKind: 'audio', ArtifactTypeName: 'Audio Production' };
+    }
+    const typeLower = (artifact.Type ?? '').trim().toLowerCase();
+    if (typeLower === 'image production') {
+      return { MediaKind: 'image', ArtifactTypeName: 'Image Production' };
+    }
+    if (typeLower === 'audio production') {
+      return { MediaKind: 'audio', ArtifactTypeName: 'Audio Production' };
+    }
+    const attrKind = (this.cleanAttributeValue(attrMap.get('mediaKind')) ?? '').toLowerCase();
+    if (attrKind === 'image') {
+      return { MediaKind: 'image', ArtifactTypeName: 'Image Production' };
+    }
+    if (attrKind === 'audio') {
+      return { MediaKind: 'audio', ArtifactTypeName: 'Audio Production' };
+    }
+    return {
+      MediaKind: 'video',
+      ArtifactTypeName: artifact.Type?.trim() || 'Video Production',
+    };
   }
 
   private cleanAttributeValue(raw: string | undefined): string | null {
@@ -1347,6 +1462,16 @@ export class VideoStudioProductionsResourceComponent
 
     this.FilterFields = [
       {
+        key: 'mediaKind',
+        label: 'Media Type',
+        type: 'dropdown',
+        options: [
+          { value: 'video', text: 'Video Production' },
+          { value: 'audio', text: 'Audio Production' },
+          { value: 'image', text: 'Image Production' },
+        ],
+      },
+      {
         key: 'archetype',
         label: 'Archetype',
         type: 'dropdown',
@@ -1384,6 +1509,7 @@ export class VideoStudioProductionsResourceComponent
   private currentFilterState(): ProductionFilterState {
     return {
       SearchQuery: this.SearchText,
+      MediaKind: this.MediaKindFilter,
       Archetype: this.ArchetypeFilter,
       Status: this.StatusFilter,
       BrandKitID: this.BrandKitFilter,
@@ -1399,6 +1525,7 @@ export class VideoStudioProductionsResourceComponent
       this.currentFilterState(),
     );
     WriteUserJsonSettingDebounced(VideoStudioProductionsResourceComponent.PREFS_SETTING, {
+      MediaKindFilter: this.MediaKindFilter,
       ArchetypeFilter: this.ArchetypeFilter,
       StatusFilter: this.StatusFilter,
       BrandKitFilter: this.BrandKitFilter,
@@ -1410,6 +1537,7 @@ export class VideoStudioProductionsResourceComponent
 
   private loadPreferences(): void {
     const prefs = ReadUserJsonSetting<{
+      MediaKindFilter?: string;
       ArchetypeFilter?: string;
       StatusFilter?: string;
       BrandKitFilter?: string;
@@ -1419,6 +1547,7 @@ export class VideoStudioProductionsResourceComponent
       {},
       (obj) => {
         return {
+          ...(typeof obj['MediaKindFilter'] === 'string' ? { MediaKindFilter: obj['MediaKindFilter'] } : {}),
           ...(typeof obj['ArchetypeFilter'] === 'string' ? { ArchetypeFilter: obj['ArchetypeFilter'] } : {}),
           ...(typeof obj['StatusFilter'] === 'string' ? { StatusFilter: obj['StatusFilter'] } : {}),
           ...(typeof obj['BrandKitFilter'] === 'string' ? { BrandKitFilter: obj['BrandKitFilter'] } : {}),
@@ -1426,6 +1555,10 @@ export class VideoStudioProductionsResourceComponent
         };
       },
     );
+    if (prefs.MediaKindFilter) {
+      this.MediaKindFilter = prefs.MediaKindFilter;
+      this.FilterValues['mediaKind'] = prefs.MediaKindFilter;
+    }
     if (prefs.ArchetypeFilter) {
       this.ArchetypeFilter = prefs.ArchetypeFilter;
       this.FilterValues['archetype'] = prefs.ArchetypeFilter;

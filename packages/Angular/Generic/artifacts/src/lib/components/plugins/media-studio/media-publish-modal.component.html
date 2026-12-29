@@ -1,0 +1,140 @@
+@if (Visible && Metadata; as meta) {
+  <mj-dialog
+    [Title]="DialogTitle"
+    [Visible]="true"
+    [Width]="580"
+    [MinWidth]="360"
+    (Close)="OnCancel()"
+  >
+    <div class="mpub-modal" data-testid="media-publish-modal">
+      @if (AllowAudioCutToggle) {
+        <div class="mpub-kind-toggle" role="group" aria-label="Publish output format">
+          <button
+            type="button"
+            mjButton
+            size="sm"
+            [variant]="meta.TargetKind === 'Video' ? 'primary' : 'outline'"
+            data-testid="publish-target-video"
+            (click)="OnSelectTargetKind('Video')"
+          >
+            <i class="fa-solid fa-video" aria-hidden="true"></i>
+            Video Cut
+          </button>
+          <button
+            type="button"
+            mjButton
+            size="sm"
+            [variant]="meta.TargetKind === 'Audio' ? 'primary' : 'outline'"
+            data-testid="publish-target-audio"
+            (click)="OnSelectTargetKind('Audio')"
+          >
+            <i class="fa-solid fa-volume-high" aria-hidden="true"></i>
+            Audio Cut
+          </button>
+        </div>
+      }
+
+      <div class="mpub-field">
+        <label class="mpub-label" for="mpub-title-input">Published Artifact Title</label>
+        <input
+          id="mpub-title-input"
+          type="text"
+          class="mpub-input"
+          [(ngModel)]="DraftTitle"
+          placeholder="Enter a title for the published artifact..."
+          data-testid="publish-title-input"
+        />
+      </div>
+
+      <div class="mpub-field">
+        <label class="mpub-label" for="mpub-desc-input">Release Notes (optional)</label>
+        <input
+          id="mpub-desc-input"
+          type="text"
+          class="mpub-input"
+          [(ngModel)]="DraftDescription"
+          placeholder="Summary for downstream Docs, Slides, and Library consumers..."
+          data-testid="publish-description-input"
+        />
+      </div>
+
+      <dl class="mpub-governance" data-testid="publish-governance-summary">
+        <div class="mpub-governance__row">
+          <dt>Output Type</dt>
+          <dd>{{ meta.TargetKind }} (MJ Storage File · {{ meta.Format.toUpperCase() }})</dd>
+        </div>
+        <div class="mpub-governance__row">
+          <dt>Audience</dt>
+          <dd data-testid="publish-audience">{{ meta.Audience }}</dd>
+        </div>
+        <div class="mpub-governance__row">
+          <dt>Sources</dt>
+          <dd data-testid="publish-sources">
+            @if (meta.Sources.length > 0) {
+              {{ meta.Sources.join(', ') }}
+            } @else {
+              No external sources linked
+            }
+          </dd>
+        </div>
+        <div class="mpub-governance__row">
+          <dt>As-Of Date</dt>
+          <dd data-testid="publish-as-of">{{ meta.AsOfDate || 'N/A (static brief)' }}</dd>
+        </div>
+        <div class="mpub-governance__row">
+          <dt>Estimated Cost</dt>
+          <dd data-testid="publish-estimated-cost">{{ FormattedEstimatedCost }}</dd>
+        </div>
+      </dl>
+
+      @if (meta.ContainsRestrictedData) {
+        <mj-alert Variant="warning" data-testid="publish-restricted-data-disclosure">
+          <strong>Restricted-Data Governance:</strong> {{ meta.RestrictedDataSummary }}
+        </mj-alert>
+      } @else {
+        <mj-alert Variant="info" data-testid="publish-open-data-disclosure">
+          {{ meta.RestrictedDataSummary }}
+        </mj-alert>
+      }
+
+      @if (!meta.SourceFileID) {
+        <mj-alert Variant="warning" data-testid="publish-missing-file-warning">
+          No rendered file is attached to this output yet. Render or select a storage-backed variant before publishing.
+        </mj-alert>
+      }
+
+      @if (ErrorMessage) {
+        <mj-alert Variant="error" data-testid="publish-error-alert">{{ ErrorMessage }}</mj-alert>
+      }
+    </div>
+
+    <mj-dialog-actions>
+      <button
+        type="button"
+        mjButton
+        variant="primary"
+        [disabled]="!CanConfirm"
+        data-testid="publish-confirm-btn"
+        (click)="OnConfirm()"
+      >
+        @if (IsPublishing) {
+          <i class="fa-solid fa-spinner fa-spin" aria-hidden="true"></i>
+          Publishing…
+        } @else {
+          <i class="fa-solid fa-cloud-arrow-up" aria-hidden="true"></i>
+          {{ PrimaryActionLabel }}
+        }
+      </button>
+      <button
+        type="button"
+        mjButton
+        variant="secondary"
+        [disabled]="IsPublishing"
+        data-testid="publish-cancel-btn"
+        (click)="OnCancel()"
+      >
+        Cancel
+      </button>
+    </mj-dialog-actions>
+  </mj-dialog>
+}

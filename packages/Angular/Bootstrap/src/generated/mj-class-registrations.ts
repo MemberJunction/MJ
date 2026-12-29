@@ -857,7 +857,7 @@ import {
     RichRecordInspectorDrawerComponent,
 } from '@memberjunction/ng-base-forms';
 
-// @memberjunction/ng-artifacts (18 classes)
+// @memberjunction/ng-artifacts (19 classes)
 import {
     AudioArtifactViewerComponent,
     CodeArtifactViewerComponent,
@@ -870,6 +870,7 @@ import {
     JsonArtifactViewerComponent,
     MLExperimentResultsViewerComponent,
     MarkdownArtifactViewerComponent,
+    MediaStudioViewerComponent,
     PdfArtifactViewerComponent,
     SlideDeckArtifactViewerComponent,
     SpreadsheetArtifactViewerComponent,
@@ -2066,6 +2067,7 @@ const CLASS_REGISTRATIONS_3: any[] = [
     JsonArtifactViewerComponent,
     MLExperimentResultsViewerComponent,
     MarkdownArtifactViewerComponent,
+    MediaStudioViewerComponent,
     PdfArtifactViewerComponent,
     SlideDeckArtifactViewerComponent,
     SpreadsheetArtifactViewerComponent,
@@ -2430,7 +2432,7 @@ export const CLASS_REGISTRATIONS: any[] = [
 export const CLASS_REGISTRATIONS_MANIFEST_LOADED = true;
 
 /** Total @RegisterClass decorated classes discovered in dependency tree */
-export const CLASS_REGISTRATIONS_COUNT = 1128;
+export const CLASS_REGISTRATIONS_COUNT = 1130;
 
 /** Packages imported by this manifest */
 export const CLASS_REGISTRATIONS_PACKAGES = [

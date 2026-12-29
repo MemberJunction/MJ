@@ -1,0 +1,102 @@
+.mbk-modal {
+  display: flex;
+  flex-direction: column;
+  gap: var(--mj-space-3-5);
+  padding: var(--mj-space-2) 0;
+}
+
+.mbk-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(240px, 1fr));
+  gap: var(--mj-space-3);
+}
+
+.mbk-card,
+.mbk-fallback-card {
+  display: flex;
+  flex-direction: column;
+  gap: var(--mj-space-2);
+  padding: var(--mj-space-3-5);
+  text-align: left;
+  border-radius: var(--mj-radius-md);
+  border: 1.5px solid var(--mj-border-default);
+  background: var(--mj-bg-surface-card);
+  color: var(--mj-text-primary);
+  cursor: pointer;
+  transition: var(--mj-transition-fast);
+}
+
+.mbk-fallback-card {
+  cursor: default;
+}
+
+.mbk-card:hover {
+  border-color: var(--mj-border-strong);
+  background: var(--mj-bg-surface-hover);
+}
+
+.mbk-card:focus-visible {
+  outline: none;
+  box-shadow: var(--mj-focus-ring);
+}
+
+.mbk-card--selected {
+  border-color: var(--mj-brand-primary);
+  background: color-mix(in srgb, var(--mj-brand-primary) 8%, var(--mj-bg-surface));
+}
+
+.mbk-card__header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--mj-space-2);
+}
+
+.mbk-card__title {
+  font-size: var(--mj-text-sm);
+  font-weight: var(--mj-font-semibold);
+  color: var(--mj-text-primary);
+}
+
+.mbk-wcag-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--mj-space-1);
+  padding: var(--mj-space-0-5) var(--mj-space-2);
+  border-radius: var(--mj-radius-full);
+  font-size: var(--mj-text-xs);
+  font-weight: var(--mj-font-medium);
+  background: var(--mj-status-success-bg);
+  color: var(--mj-status-success-text);
+  border: 1px solid var(--mj-status-success-border);
+}
+
+.mbk-card__desc {
+  margin: 0;
+  font-size: var(--mj-text-xs);
+  color: var(--mj-text-secondary);
+  line-height: 1.4;
+}
+
+.mbk-swatches {
+  display: flex;
+  align-items: center;
+  gap: var(--mj-space-1-5);
+}
+
+.mbk-swatch {
+  width: 22px;
+  height: 22px;
+  border-radius: var(--mj-radius-full);
+  border: 1px solid var(--mj-border-strong);
+  flex-shrink: 0;
+}
+
+.mbk-card__fonts {
+  display: flex;
+  align-items: center;
+  gap: var(--mj-space-1-5);
+  margin: 0;
+  font-size: var(--mj-text-xs);
+  color: var(--mj-text-muted);
+}

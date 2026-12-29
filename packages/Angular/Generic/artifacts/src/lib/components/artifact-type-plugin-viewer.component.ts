@@ -897,6 +897,13 @@ export class ArtifactTypePluginViewerComponent extends BaseAngularComponent impl
       'Workflow': 'WorkflowArtifactViewerPlugin',
       'Presentation': 'SlideDeckArtifactViewerPlugin',
       'Excel Spreadsheet': 'SpreadsheetArtifactViewerPlugin',
+      'Media': 'MediaStudioViewerPlugin',
+      'Image Production': 'MediaStudioViewerPlugin',
+      'Audio Production': 'MediaStudioViewerPlugin',
+      'Video Production': 'VideoProductionViewerPlugin',
+      'Image': 'ImageArtifactViewerPlugin',
+      'Video': 'VideoArtifactViewerPlugin',
+      'Audio': 'AudioArtifactViewerPlugin',
     };
     return builtinMap[typeName] ?? null;
   }
