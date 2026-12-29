@@ -21,6 +21,7 @@ import {
 } from '@memberjunction/core-entities';
 import { EscapeSQLString, UUIDsEqual } from '@memberjunction/global';
 import { GraphQLFileStorageClient } from '@memberjunction/graphql-dataprovider';
+import type { MediaTTSSettings } from '@memberjunction/artifacts-core';
 import type { StarterMediaBriefOptions } from '@memberjunction/ng-artifacts';
 import { MJNotificationService } from '@memberjunction/ng-notifications';
 import {
@@ -419,6 +420,21 @@ const STARTER_TILES: ReadonlyArray<StarterTileOption> = [
                     </div>
                   </div>
                 }
+                @if (SelectedKind === 'video_production' || SelectedKind === 'audio_production') {
+                  <div class="media-tts-create-section" data-testid="library-create-tts-section">
+                    <div class="media-tts-create-header">
+                      <i class="fa-solid fa-microphone-lines" aria-hidden="true"></i>
+                      <span>Voice &amp; TTS Model (Optional)</span>
+                    </div>
+                    <mj-media-tts-settings
+                      [Provider]="ProviderToUse"
+                      [Value]="MediaNarrationSettings"
+                      [Compact]="true"
+                      [HideTitle]="true"
+                      (ValueChange)="MediaNarrationSettings = $event"
+                    ></mj-media-tts-settings>
+                  </div>
+                }
               </div>
             }
           }
@@ -751,6 +767,23 @@ const STARTER_TILES: ReadonlyArray<StarterTileOption> = [
         font-size: var(--mj-text-sm);
         font-weight: 600;
         color: var(--mj-brand-primary);
+      }
+
+      .media-tts-create-section {
+        display: flex;
+        flex-direction: column;
+        gap: var(--mj-space-2);
+        padding-top: var(--mj-space-2);
+        border-top: 1px solid var(--mj-border-subtle);
+      }
+
+      .media-tts-create-header {
+        display: flex;
+        align-items: center;
+        gap: var(--mj-space-2);
+        font-size: var(--mj-text-xs);
+        font-weight: 600;
+        color: var(--mj-text-secondary);
       }
 
       .field-textarea-prose {
@@ -1207,6 +1240,7 @@ export class LibraryCreateDialogComponent extends BaseAngularComponent {
   public MediaImageStylePreset: NonNullable<StarterMediaBriefOptions['ImageStylePreset']> = 'editorial';
   public MediaImageAspectRatio: NonNullable<StarterMediaBriefOptions['ImageAspectRatio']> = '16:9';
   public MediaImageOutputFormat: NonNullable<StarterMediaBriefOptions['ImageOutputFormat']> = 'png';
+  public MediaNarrationSettings: MediaTTSSettings | null = null;
   public AvailableBrandKits: MJBrandKitEntity[] = [];
   public AvailableVideoArchetypes: MJVideoArchetypeEntity[] = [];
 
@@ -1240,6 +1274,7 @@ export class LibraryCreateDialogComponent extends BaseAngularComponent {
       this.MediaImageStylePreset = 'editorial';
       this.MediaImageAspectRatio = '16:9';
       this.MediaImageOutputFormat = 'png';
+      this.MediaNarrationSettings = null;
       this.SelectedFile = null;
       this.ConvertToEditable = true;
       this.CustomContent = '';
@@ -1538,6 +1573,7 @@ export class LibraryCreateDialogComponent extends BaseAngularComponent {
       ImageStylePreset: this.MediaImageStylePreset,
       ImageAspectRatio: this.MediaImageAspectRatio,
       ImageOutputFormat: this.MediaImageOutputFormat,
+      ...(this.MediaNarrationSettings ? { NarrationSettings: structuredClone(this.MediaNarrationSettings) } : {}),
     };
   }
 
