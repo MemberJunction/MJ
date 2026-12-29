@@ -43,6 +43,7 @@ import { BuildPipelineToolDocsAsync, type PipelineExecutionResult, type Pipeline
 import { ApplyScopedPromptConfig, ScopedPromptConfigResolver } from '../../scoped-prompt-config-resolver';
 import { DeliverPipelineResult } from '../actions/NativeStepToolAnswer';
 import type { AgentRunContext } from '../AgentRunContext';
+import { BuildPayloadGuardrailFailureStep, EvaluateContextPayloadGuardrail } from '../limits/PayloadGuardrailHelper';
 import { AgentMessagingHelper } from '../messaging/AgentMessagingHelper';
 import { AgentPayloadHelper } from '../payload/AgentPayloadHelper';
 import { AgentNativeToolsAndPrefixCacheHelper } from './AgentNativeToolsAndPrefixCacheHelper';
@@ -875,29 +876,10 @@ export class AgentPromptExecutionHelper {
                     }),
             };
 
-            const promptPayloadGuard = ctx.BudgetTracker.EvaluatePayloadGuardrail(
-                params,
-                ctx.Hooks.EnsureTreeBudget(params),
-                finalPayload,
-                undefined,
-                Date.now(),
-                {
-                    SourceScope: 'AgentTree',
-                    AgentName: params.agent?.Name,
-                    RunID: ctx.AgentRun?.ID,
-                }
-            );
-            if (promptPayloadGuard.Exceeded) {
-                const reason = promptPayloadGuard.Reason ?? 'Maximum payload size limit exceeded';
-                await ctx.Hooks.FinalizeStepEntity(stepEntity, false, reason, outputData);
-                return {
-                    ...updatedNextStep,
-                    step: 'Failed',
-                    terminate: true,
-                    newPayload: undefined,
-                    message: reason,
-                    errorMessage: reason,
-                };
+            const pGuard = EvaluateContextPayloadGuardrail(ctx, params, finalPayload);
+            if (pGuard.Exceeded) {
+                await ctx.Hooks.FinalizeStepEntity(stepEntity, false, pGuard.Reason ?? 'Maximum payload size limit exceeded', outputData);
+                return BuildPayloadGuardrailFailureStep(updatedNextStep, pGuard.Reason);
             }
 
             if (stepEntity && finalPayload) {

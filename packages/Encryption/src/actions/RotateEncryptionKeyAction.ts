@@ -280,16 +280,26 @@ export class RotateEncryptionKeyAction {
                         error: `Entity not found during key rotation: ${entityName}`
                     };
                 }
+                const fieldMeta = Array.isArray(entityInfo.Fields)
+                    ? entityInfo.Fields.find(f => f.Name === fieldName)
+                    : undefined;
                 if (
                     !SAFE_SQL_IDENTIFIER_RE.test(fieldName) ||
-                    (Array.isArray(entityInfo.Fields) && entityInfo.Fields.length > 0 &&
-                        !entityInfo.Fields.some(f => f.Name === fieldName))
+                    (Array.isArray(entityInfo.Fields) && entityInfo.Fields.length > 0 && !fieldMeta)
                 ) {
                     return {
                         success: false,
                         recordsProcessed: 0,
                         fieldsProcessed: [],
                         error: `Invalid field name: ${fieldName}`
+                    };
+                }
+                if (fieldMeta?.ReadOnly) {
+                    return {
+                        success: false,
+                        recordsProcessed: 0,
+                        fieldsProcessed: [],
+                        error: `Cannot rotate read-only field ${fullFieldName}.`
                     };
                 }
                 validatedFields.push({
@@ -302,11 +312,40 @@ export class RotateEncryptionKeyAction {
 
             LogStatus(`Found ${validatedFields.length} encrypted fields to rotate`);
 
-            // Step 4: Inventory registered out-of-band encrypted stores and verify historical key
-            // reachability in preflight whenever a store has no rotation callback.
+            // Step 4: Inventory registered out-of-band encrypted stores and verify atomicity &
+            // historical decryption invariants BEFORE mutating any data.
             const registeredStores = engine.GetRegisteredEncryptedStores(encryptionKeyId);
             const storesWithoutRotation = registeredStores.filter(s => !s.rotate);
+            const storesWithRotation = registeredStores.filter(s => typeof s.rotate === 'function');
+
+            // C2: Every participating store must either share the provider transaction or supply
+            // a compensating rollback callback so a later failure cannot leave mixed committed state.
+            const nonAtomicStores = storesWithRotation.filter(
+                s => s.participatesInProviderTransaction !== true && typeof s.rollback !== 'function'
+            );
+            if (nonAtomicStores.length > 0) {
+                const names = nonAtomicStores.map(s => s.storeName).join(', ');
+                return {
+                    success: false,
+                    recordsProcessed: 0,
+                    fieldsProcessed: [],
+                    error: `Cannot rotate key ${encryptionKeyId}: registered store(s) [${names}] supply a rotate callback without declaring participatesInProviderTransaction: true or a rollback handler.`
+                };
+            }
+
+            // C3 & H5: Skipped stores require (a) an authenticated (AEAD) algorithm so unversioned
+            // legacy values can safely fall back, and (b) verified historical key material identity.
             if (storesWithoutRotation.length > 0) {
+                const isAEAD = await engine.IsKeyAlgorithmAEAD(encryptionKeyId, contextUser);
+                if (!isAEAD) {
+                    const names = storesWithoutRotation.map(s => s.storeName).join(', ');
+                    return {
+                        success: false,
+                        recordsProcessed: 0,
+                        fieldsProcessed: [],
+                        error: `Cannot skip registered encrypted store(s) [${names}] when rotating non-AEAD encryption key ${encryptionKeyId}: unversioned non-AEAD ciphertexts cannot safely use historical fallback.`
+                    };
+                }
                 await engine.ValidateHistoricalKeyAccess(
                     encryptionKeyId,
                     newKeyLookupValue,
@@ -316,6 +355,11 @@ export class RotateEncryptionKeyAction {
             }
 
             // === PHASE 2: SINGLE OUTER TRANSACTION (status + all fields + stores + metadata) ===
+            const completedCompensatableStores: Array<{
+                storeName: string;
+                rollback: (context: import('../interfaces').EncryptedStoreRotationContext) => Promise<void>;
+                context: import('../interfaces').EncryptedStoreRotationContext;
+            }> = [];
             await provider.BeginTransaction();
             try {
                 // Mark key status Rotating inside the transaction so rollback restores original state atomically.
@@ -392,10 +436,25 @@ export class RotateEncryptionKeyAction {
                                 newVersion
                             );
 
+                            if (reEncrypted === rawValue) {
+                                throw new Error(
+                                    `Re-encryption produced unchanged ciphertext for ${fullFieldName}; aborting rotation.`
+                                );
+                            }
                             record.Set(fieldName, reEncrypted);
+                            if (record.Get(fieldName) !== reEncrypted) {
+                                throw new Error(
+                                    `Failed to stage re-encrypted ciphertext on field ${fullFieldName} (field did not accept updated value).`
+                                );
+                            }
                             if (!(await record.Save())) {
                                 throw new Error(
                                     `Failed to save re-encrypted record in ${fullFieldName}: ${record.LatestResult?.CompleteMessage ?? 'unknown error'}`
+                                );
+                            }
+                            if (record.Get(fieldName) !== reEncrypted) {
+                                throw new Error(
+                                    `Post-save verification failed for ${fullFieldName}: persisted value does not match re-encrypted ciphertext.`
                                 );
                             }
                             totalRecordsProcessed++;
@@ -420,7 +479,7 @@ export class RotateEncryptionKeyAction {
                     }
 
                     LogStatus(`Processing registered encrypted store: ${store.storeName}`);
-                    const rotatedInStore = await store.rotate({
+                    const storeContext: import('../interfaces').EncryptedStoreRotationContext = {
                         encryptionKeyId,
                         newKeyLookupValue,
                         newKeyVersion: newVersion,
@@ -441,7 +500,6 @@ export class RotateEncryptionKeyAction {
                             }
                             const parsed = engine.ParseEncryptedValue(ciphertext, keyMarker);
                             if (parsed && !UUIDsEqual(parsed.keyId, encryptionKeyId)) {
-                                // Mixed-key store: preserve ciphertexts belonging to other encryption keys.
                                 return ciphertext;
                             }
                             const decrypted = await engine.Decrypt(ciphertext, contextUser, keyMarker);
@@ -453,7 +511,15 @@ export class RotateEncryptionKeyAction {
                                 newVersion
                             );
                         },
-                    });
+                    };
+                    const rotatedInStore = await store.rotate(storeContext);
+                    if (store.rollback) {
+                        completedCompensatableStores.push({
+                            storeName: store.storeName,
+                            rollback: store.rollback,
+                            context: storeContext,
+                        });
+                    }
                     totalRecordsProcessed += rotatedInStore;
                     fieldsProcessed.push(store.storeName);
                     LogStatus(`Completed registered encrypted store: ${store.storeName} (${rotatedInStore} record(s))`);
@@ -474,12 +540,27 @@ export class RotateEncryptionKeyAction {
                 encryptionKey.Status = originalStatus;
                 encryptionKey.KeyLookupValue = originalLookupValue;
                 encryptionKey.KeyVersion = originalVersion;
+                const rollbackErrors: string[] = [];
+                for (let i = completedCompensatableStores.length - 1; i >= 0; i--) {
+                    const entry = completedCompensatableStores[i];
+                    try {
+                        await entry.rollback(entry.context);
+                    } catch (storeRbErr) {
+                        const msg = storeRbErr instanceof Error ? storeRbErr.message : String(storeRbErr);
+                        rollbackErrors.push(`${entry.storeName}: ${msg}`);
+                    }
+                }
                 try {
                     await provider.RollbackTransaction();
                 } catch (rollbackError) {
                     const rbMsg = rollbackError instanceof Error ? rollbackError.message : String(rollbackError);
                     LogError(`Key rotation rollback failed for ${encryptionKeyId}: ${rbMsg}`);
                     throw new Error(`${txMsg} (transaction rollback also failed: ${rbMsg})`);
+                }
+                if (rollbackErrors.length > 0) {
+                    const combined = `${txMsg} (compensating store rollback failed: ${rollbackErrors.join('; ')})`;
+                    LogError(`Key rotation rollback had compensating store failures for ${encryptionKeyId}: ${combined}`);
+                    throw new Error(combined);
                 }
                 LogError(`Key rotation transaction rolled back for ${encryptionKeyId}: ${txMsg}`);
                 throw txError;

@@ -248,6 +248,20 @@ export interface EncryptedStoreRegistration {
      * records `storeName` in `RotateKeyResult.skippedStores`.
      */
     rotate?: (context: EncryptedStoreRotationContext) => Promise<number>;
+    /**
+     * Set to `true` when `rotate` performs all writes through `context.provider` inside the
+     * active database transaction started by `RotateEncryptionKeyAction`, guaranteeing atomic
+     * rollback if any subsequent step fails.
+     *
+     * Stores that write outside the provider transaction MUST supply a {@link rollback}
+     * handler or they will be rejected in rotation preflight.
+     */
+    participatesInProviderTransaction?: boolean;
+    /**
+     * Compensating rollback handler invoked in reverse order if a later step in key rotation
+     * fails after this store's `rotate` callback completed outside the database transaction.
+     */
+    rollback?: (context: EncryptedStoreRotationContext) => Promise<void>;
 }
 
 /**
@@ -286,12 +300,13 @@ export interface RotateKeyResult {
 
 /**
  * Controls when {@link EncryptionEngine} emits versioned `<keyId>:<keyVersion>` envelopes:
- * - `'on-rotation'` (default, reader-first): emits legacy-compatible `<keyId>` for version `1`
- *   so rolling upgrades from pre-versioned releases remain compatible, and always emits
- *   `<keyId>:<keyVersion>` once a key is rotated (`keyVersion !== '1'`).
- * - `'always'`: emits `<keyId>:<keyVersion>` for all key versions including version `1`.
+ * - `'legacy'` (default, reader-first): readers parse both versioned and unversioned envelopes,
+ *   while writers continue emitting legacy-compatible `<keyId>` envelopes for all versions
+ *   (including pre-existing version 2+ deployments) so rolling upgrades never break older pods.
+ * - `'always'`: emits self-describing `<keyId>:<keyVersion>` envelopes for every positive-integer
+ *   key version. Enable via `MJ_ENCRYPTION_VERSIONED_ENVELOPES=always` once all readers are upgraded.
  */
-export type VersionedEnvelopeWriteMode = 'on-rotation' | 'always';
+export type VersionedEnvelopeWriteMode = 'legacy' | 'always';
 
 /**
  * Parameters for key rotation operations.

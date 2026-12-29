@@ -64,6 +64,7 @@ import type {
 } from '../base-agent-types';
 import { AgentCheckpointAndPauseHelper } from './AgentCheckpointAndPauseHelper';
 import { BaseAgentLimitsHelper } from './BaseAgentLimitsHelper';
+import { BuildPayloadGuardrailFailureStep, EvaluateContextPayloadGuardrail } from './PayloadGuardrailHelper';
 
 /**
  * Default code-only implementation of {@link BaseAgentLimitsHelper}.
@@ -408,49 +409,26 @@ export class AgentLimitsHelper extends BaseAgentLimitsHelper {
     }
 
     public override async CheckExecutionGuardrails<P>(
-        ctx: AgentRunContext,
-        params: ExecuteAgentParams,
-        nextStep: BaseAgentNextStep<P>,
-        currentPayload: P,
-        agentRun: MJAIAgentRunEntityExtended,
-        currentStep: MJAIAgentRunStepEntityExtended
+        ctx: AgentRunContext, params: ExecuteAgentParams, nextStep: BaseAgentNextStep<P>,
+        currentPayload: P, agentRun: MJAIAgentRunEntityExtended, currentStep: MJAIAgentRunStepEntityExtended
     ): Promise<BaseAgentNextStep<P>> {
         if (nextStep.step === 'Failed') {
             return nextStep;
         }
 
         if (nextStep.step === 'Chat' || nextStep.step === 'Success') {
-            const candidatePayload = nextStep.newPayload !== undefined ? nextStep.newPayload : currentPayload;
-            const payloadGuard = this.CheckPayloadSizeGuardrail(ctx, params, candidatePayload);
-            if (payloadGuard.exceeded) {
-                ctx.Hooks.LogStatus(`⛔ Execution guardrail exceeded: ${payloadGuard.reason}`, false, params);
-                return {
-                    ...nextStep,
-                    step: 'Failed',
-                    terminate: true,
-                    newPayload: undefined,
-                    message: payloadGuard.reason,
-                    errorMessage: payloadGuard.reason,
-                };
+            const pGuard = this.CheckPayloadSizeGuardrail(ctx, params, nextStep.newPayload !== undefined ? nextStep.newPayload : currentPayload);
+            if (pGuard.exceeded) {
+                ctx.Hooks.LogStatus(`⛔ Execution guardrail exceeded: ${pGuard.reason}`, false, params);
+                return BuildPayloadGuardrailFailureStep(nextStep, pGuard.reason);
             }
-            if (nextStep.step === 'Chat') {
-                return nextStep;
+            if (nextStep.step === 'Chat') return nextStep;
+            const wf = this.HasExplicitWorkflowBudgetCaps(ctx, params) ? ctx.Hooks.CheckTreeBudgetLimit(params) : null;
+            if (wf?.exceeded) {
+                ctx.Hooks.LogStatus(`⛔ Workflow budget exceeded: ${wf.reason}`, false, params);
+                return BuildPayloadGuardrailFailureStep(nextStep, wf.reason);
             }
-            if (this.HasExplicitWorkflowBudgetCaps(ctx, params)) {
-                const wfBudgetCheck = ctx.Hooks.CheckTreeBudgetLimit(params);
-                if (wfBudgetCheck.exceeded) {
-                    ctx.Hooks.LogStatus(`⛔ Workflow budget exceeded: ${wfBudgetCheck.reason}`, false, params);
-                    return {
-                        ...nextStep,
-                        step: 'Failed',
-                        terminate: true,
-                        message: wfBudgetCheck.reason,
-                        errorMessage: wfBudgetCheck.reason,
-                    };
-                }
-            }
-            const checked = await this.ApplySelfCheck(ctx, params, nextStep, agentRun, currentPayload);
-            return checked ?? nextStep;
+            return (await this.ApplySelfCheck(ctx, params, nextStep, agentRun, currentPayload)) ?? nextStep;
         }
 
         const effectivePayload = nextStep.newPayload !== undefined ? nextStep.newPayload : currentPayload;
@@ -530,33 +508,12 @@ export class AgentLimitsHelper extends BaseAgentLimitsHelper {
         );
     }
 
-    public override CheckPayloadSizeGuardrail(
-        ctx: AgentRunContext,
-        params: ExecuteAgentParams,
-        currentPayload?: unknown
-    ): GuardrailVerdict {
-        const budget = ctx.Hooks.EnsureTreeBudget(params);
-        ctx.TreeBudget = budget;
-        const result = ctx.BudgetTracker.EvaluatePayloadGuardrail(
-            params,
-            budget,
-            currentPayload,
-            undefined,
-            Date.now(),
-            {
-                SourceScope: 'AgentTree',
-                AgentName: params.agent?.Name,
-                RunID: ctx.AgentRun?.ID,
-            }
-        );
-        return ctx.BudgetTracker.ToLegacyGuardrailVerdict(result);
+    public override CheckPayloadSizeGuardrail(ctx: AgentRunContext, params: ExecuteAgentParams, currentPayload?: unknown): GuardrailVerdict {
+        return ctx.BudgetTracker.ToLegacyGuardrailVerdict(EvaluateContextPayloadGuardrail(ctx, params, currentPayload));
     }
 
     public override async HasExceededAgentRunGuardrails(
-        ctx: AgentRunContext,
-        params: ExecuteAgentParams,
-        agentRun: MJAIAgentRunEntityExtended,
-        currentPayload?: unknown
+        ctx: AgentRunContext, params: ExecuteAgentParams, agentRun: MJAIAgentRunEntityExtended, currentPayload?: unknown
     ): Promise<GuardrailVerdict> {
         if (ctx.AgentRun === agentRun) {
             ctx.Hooks.ApplyTokenStatsToRun(agentRun, ctx.Hooks.CalculateTokenStats());

@@ -293,9 +293,11 @@ describe('Encryption envelope versioning & out-of-band store governance', () => 
             let outOfBandSecret = await engine.Encrypt('webhook-hmac-secret-v1', TEST_KEY_ID);
             const unrotatedVaultSecret = await engine.Encrypt('historical-vault-secret-v1', TEST_KEY_ID);
 
+            engine.SetVersionedEnvelopeWriteMode('always');
             engine.RegisterEncryptedStore({
                 storeName: 'WebhookSigningSecrets',
                 encryptionKeyId: TEST_KEY_ID,
+                participatesInProviderTransaction: true,
                 rotate: async (ctx) => {
                     outOfBandSecret = await ctx.reEncrypt(outOfBandSecret);
                     return 1;
@@ -362,9 +364,8 @@ describe('Encryption envelope versioning & out-of-band store governance', () => 
             expect(engine.ParseEncryptedValue(outOfBandSecret).keyVersion).toBe('2');
             expect(await engine.Decrypt(outOfBandSecret)).toBe('webhook-hmac-secret-v1');
 
-            // Under default reader-first 'on-rotation' mode, v1 writes unversioned envelopes
-            // for rolling-upgrade compatibility, while rotated v2 writes ALWAYS carry :2 — AND
-            // skipped store's historical AEAD v1 ciphertext STILL decrypts cleanly after rotation!
+            // Verify skipped store's historical v1 ciphertext STILL decrypts cleanly after rotation!
+            expect(await engine.Decrypt(unrotatedVaultSecret)).toBe('historical-vault-secret-v1');
             expect(engine.ParseEncryptedValue(unrotatedVaultSecret).keyVersion).toBeUndefined();
             expect(await engine.Decrypt(unrotatedVaultSecret)).toBe('historical-vault-secret-v1');
         });
@@ -449,7 +450,7 @@ describe('Encryption envelope versioning & out-of-band store governance', () => 
     });
 
     describe('Security & compatibility regression suite (C2, C3, H5, H6, H7, M1, M2)', () => {
-        it('H7: defaults to reader-first on-rotation mode (v1 unversioned, v2+ versioned) and supports always mode', async () => {
+        it('H7 & M2: defaults to reader-first legacy mode for ALL versions (including v2+ and non-numeric), and emits versioned envelopes in always mode', async () => {
             let currentVersion = '1';
             let currentLookup = 'MJ_ROTATION_TEST_KEY';
             const envSource = new EnvVarKeySource();
@@ -461,7 +462,7 @@ describe('Encryption envelope versioning & out-of-band store governance', () => 
             }));
             (engine as unknown as { _keySourceCache: Map<string, EnvVarKeySource> })._keySourceCache.set('EnvVarKeySource', envSource);
 
-            expect(engine.GetVersionedEnvelopeWriteMode()).toBe('on-rotation');
+            expect(engine.GetVersionedEnvelopeWriteMode()).toBe('legacy');
             const v1Default = await engine.Encrypt('rolling-safe', TEST_KEY_ID);
             expect(engine.ParseEncryptedValue(v1Default).keyVersion).toBeUndefined();
             expect(v1Default.startsWith(`$ENC$${TEST_KEY_ID}$`)).toBe(true);
@@ -475,11 +476,26 @@ describe('Encryption envelope versioning & out-of-band store governance', () => 
             currentVersion = '2';
             currentLookup = 'MJ_ROTATION_TEST_KEY_V2';
             engine.ClearCaches();
-            const v2Default = await engine.Encrypt('rotated-v2', TEST_KEY_ID);
-            expect(engine.ParseEncryptedValue(v2Default).keyVersion).toBe('2');
-            expect(await engine.Decrypt(v2Default)).toBe('rotated-v2');
+            // In default legacy mode, even v2 emits legacy-compatible envelopes for rolling upgrades
+            const v2Legacy = await engine.Encrypt('rotated-v2', TEST_KEY_ID);
+            expect(engine.ParseEncryptedValue(v2Legacy).keyVersion).toBeUndefined();
+            expect(await engine.Decrypt(v2Legacy)).toBe('rotated-v2');
+
+            // In always mode, v2 emits :2 and non-numeric KeyVersion still stays safely unversioned (M2)
+            engine.SetVersionedEnvelopeWriteMode('always');
+            const v2Versioned = await engine.Encrypt('rotated-v2-ver', TEST_KEY_ID);
+            expect(engine.ParseEncryptedValue(v2Versioned).keyVersion).toBe('2');
+            expect(await engine.Decrypt(v2Versioned)).toBe('rotated-v2-ver');
             expect(await engine.Decrypt(v1Default)).toBe('rolling-safe');
             expect(await engine.Decrypt(v1Always)).toBe('explicit-v1');
+
+            // M2: non-numeric KeyVersion never produces unreadable ciphertext even in always mode
+            currentVersion = 'blue';
+            process.env.MJ_ROTATION_TEST_KEY_V2_Vblue = KEY_V2_BYTES.toString('base64');
+            engine.ClearCaches();
+            const blueEnc = await engine.Encrypt('blue-val', TEST_KEY_ID);
+            expect(engine.ParseEncryptedValue(blueEnc).keyVersion).toBeUndefined();
+            expect(await engine.Decrypt(blueEnc)).toBe('blue-val');
         });
 
         it('C3: does NOT blindly guess historical keys for non-AEAD AES-256-CBC unversioned envelopes', async () => {
@@ -592,6 +608,8 @@ describe('Encryption envelope versioning & out-of-band store governance', () => 
             let preservedOther = '';
             let rotatedTarget = '';
 
+            let rolledBackMixedStore = false;
+            engine.SetVersionedEnvelopeWriteMode('always');
             engine.RegisterEncryptedStore({
                 storeName: 'MixedKeyStore',
                 rotate: async (ctx) => {
@@ -599,10 +617,14 @@ describe('Encryption envelope versioning & out-of-band store governance', () => 
                     rotatedTarget = await ctx.reEncrypt(targetKeyCiphertext);
                     return 1;
                 },
+                rollback: async () => {
+                    rolledBackMixedStore = true;
+                },
             });
             engine.RegisterEncryptedStore({
                 storeName: 'FailingStore',
                 encryptionKeyId: TEST_KEY_ID,
+                participatesInProviderTransaction: true,
                 rotate: async () => {
                     throw new Error('downstream store write failed');
                 },
@@ -625,10 +647,90 @@ describe('Encryption envelope versioning & out-of-band store governance', () => 
             expect(preservedOther).toBe(otherKeyCiphertext);
             expect(engine.ParseEncryptedValue(rotatedTarget).keyVersion).toBe('2');
             expect(providerBase.BeginTransaction).toHaveBeenCalledTimes(1);
+            expect(rolledBackMixedStore).toBe(true);
             expect(providerBase.RollbackTransaction).toHaveBeenCalledTimes(1);
             expect(providerBase.CommitTransaction).not.toHaveBeenCalled();
             expect(activeKey.Status).toBe('Active');
             expect(activeKey.KeyVersion).toBe('1');
+        });
+
+        it('C2, C3, H5: rejects non-atomic stores, rejects skipped non-AEAD CBC stores, rejects mismatched historical key material, and preserves pre-existing _V2_V2 lookup', async () => {
+            const envSource = new EnvVarKeySource();
+            // H5 backward compat: existing TEST_MJ_V2 at v2 with TEST_MJ_V2_V2 set resolves TEST_MJ_V2_V2
+            const legacyDoubleSuffix = crypto.randomBytes(32);
+            const singleSuffix = crypto.randomBytes(32);
+            process.env.TEST_MJ_V2 = singleSuffix.toString('base64');
+            process.env.TEST_MJ_V2_V2 = legacyDoubleSuffix.toString('base64');
+            expect((await envSource.GetKey('TEST_MJ_V2', '2')).equals(legacyDoubleSuffix)).toBe(true);
+            delete process.env.TEST_MJ_V2_V2;
+            expect((await envSource.GetKey('TEST_MJ_V2', '2')).equals(singleSuffix)).toBe(true);
+
+            // H5: unrelated historical key material (TEST_OTHER != MJ_ROTATION_TEST_KEY) fails ValidateHistoricalKeyAccess
+            process.env.TEST_OTHER = crypto.randomBytes(32).toString('base64');
+            process.env.TEST_OTHER_V2 = KEY_V2_BYTES.toString('base64');
+            let isAEAD = true;
+            vi.spyOn(engine, 'Loaded', 'get').mockReturnValue(true);
+            vi.spyOn(engine, 'Config').mockResolvedValue(undefined);
+            vi.spyOn(engine, 'GetKeyConfiguration').mockImplementation(() => ({
+                key: { ID: TEST_KEY_ID, Name: 'K', KeyVersion: '1', Marker: '$ENC$', KeyLookupValue: 'MJ_ROTATION_TEST_KEY', Status: 'Active', IsActive: true } as never,
+                algorithm: { ID: 'a1', Name: isAEAD ? 'AES-256-GCM' : 'AES-256-CBC', NodeCryptoName: isAEAD ? 'aes-256-gcm' : 'aes-256-cbc', KeyLengthBits: 256, IVLengthBytes: isAEAD ? 12 : 16, IsAEAD: isAEAD, IsActive: true } as never,
+                source: { ID: 's1', Name: 'Env', DriverClass: 'EnvVarKeySource', IsActive: true } as never,
+            }));
+            (engine as unknown as { _keySourceCache: Map<string, EnvVarKeySource> })._keySourceCache.set('EnvVarKeySource', envSource);
+
+            await expect(
+                engine.ValidateHistoricalKeyAccess(TEST_KEY_ID, 'TEST_OTHER_V2', '1')
+            ).rejects.toThrow(/does not match the active key material/);
+
+            const action = new RotateEncryptionKeyAction();
+            const keyStub = { ID: TEST_KEY_ID, KeyVersion: '1', KeyLookupValue: 'MJ_ROTATION_TEST_KEY', Status: 'Active', Save: vi.fn().mockResolvedValue(true) };
+            const mockProv = {
+                Entities: [],
+                EntityByName: () => undefined,
+                BeginTransaction: vi.fn().mockResolvedValue(undefined),
+                CommitTransaction: vi.fn().mockResolvedValue(undefined),
+                RollbackTransaction: vi.fn().mockResolvedValue(undefined),
+                RunView: vi.fn().mockImplementation(async (params: { EntityName: string }) => {
+                    if (params.EntityName === 'MJ: Encryption Keys') return { Success: true, Results: [keyStub] };
+                    return { Success: true, Results: [] };
+                }),
+            };
+
+            // C2: non-atomic store without participatesInProviderTransaction or rollback rejected in preflight
+            engine.RegisterEncryptedStore({
+                storeName: 'UnsafeExternalStore',
+                encryptionKeyId: TEST_KEY_ID,
+                rotate: async () => 1,
+            });
+            const nonAtomicRes = await action.Run({
+                Params: [
+                    { Name: 'EncryptionKeyID', Value: TEST_KEY_ID, Type: 'Input' as const },
+                    { Name: 'NewKeyLookupValue', Value: 'MJ_ROTATION_TEST_KEY_V2', Type: 'Input' as const },
+                ],
+                Provider: mockProv as never,
+            } as never);
+            expect(nonAtomicRes.Success).toBe(false);
+            expect(nonAtomicRes.Message).toContain('participatesInProviderTransaction');
+            expect(mockProv.BeginTransaction).not.toHaveBeenCalled();
+
+            // C3: skipped store on non-AEAD CBC key rejected in preflight
+            engine.ClearRegisteredEncryptedStores();
+            isAEAD = false;
+            engine.ClearCaches();
+            engine.RegisterEncryptedStore({
+                storeName: 'LegacyCBCStore',
+                encryptionKeyId: TEST_KEY_ID,
+            });
+            const cbcRes = await action.Run({
+                Params: [
+                    { Name: 'EncryptionKeyID', Value: TEST_KEY_ID, Type: 'Input' as const },
+                    { Name: 'NewKeyLookupValue', Value: 'MJ_ROTATION_TEST_KEY_V2', Type: 'Input' as const },
+                ],
+                Provider: mockProv as never,
+            } as never);
+            expect(cbcRes.Success).toBe(false);
+            expect(cbcRes.Message).toContain('non-AEAD');
+            expect(mockProv.BeginTransaction).not.toHaveBeenCalled();
         });
     });
 });

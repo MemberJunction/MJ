@@ -697,7 +697,7 @@ export class EncryptionEngine extends BaseSingleton<EncryptionEngine> {
             return this._versionedEnvelopeWriteMode;
         }
         const envMode = process.env.MJ_ENCRYPTION_VERSIONED_ENVELOPES?.trim().toLowerCase();
-        return envMode === 'always' ? 'always' : 'on-rotation';
+        return envMode === 'always' || envMode === 'true' ? 'always' : 'legacy';
     }
 
     /**
@@ -713,6 +713,20 @@ export class EncryptionEngine extends BaseSingleton<EncryptionEngine> {
      * resolvable from `newKeyLookupValue` through the key's configured source.
      *
      * Key material is validated for expected length and zeroed immediately after the check.
+     */
+    /**
+     * Returns whether the encryption key's configured algorithm is authenticated (AEAD, e.g. AES-256-GCM).
+     */
+    public async IsKeyAlgorithmAEAD(encryptionKeyId: string, contextUser?: UserInfo): Promise<boolean> {
+        await this.ensureConfigured(contextUser);
+        const keyConfig = this.buildKeyConfiguration(encryptionKeyId);
+        return Boolean(keyConfig.algorithm.isAEAD);
+    }
+
+    /**
+     * Verifies during rotation preflight that key material for `targetHistoricalVersion` remains
+     * resolvable from `newKeyLookupValue` AND matches the active key's current bytes via
+     * constant-time comparison (prevents unrelated key collisions from passing preflight).
      */
     public async ValidateHistoricalKeyAccess(
         encryptionKeyId: string,
@@ -730,11 +744,22 @@ export class EncryptionEngine extends BaseSingleton<EncryptionEngine> {
         await this.ensureConfigured(contextUser);
         const keyConfig = this.buildKeyConfiguration(encryptionKeyId);
         const source = await this.getOrCreateKeySource(keyConfig.source.driverClass);
-        const keyMaterial = await source.GetHistoricalKey(newKeyLookupValue, targetHistoricalVersion);
+        const currentMaterial = await this.getKeyMaterial(keyConfig);
+        const historicalMaterial = await source.GetHistoricalKey(newKeyLookupValue, targetHistoricalVersion);
         try {
-            this.validateKeyLength(keyMaterial, keyConfig);
+            this.validateKeyLength(historicalMaterial, keyConfig);
+            const matchesCurrent =
+                historicalMaterial.length === currentMaterial.length &&
+                crypto.timingSafeEqual(Uint8Array.from(historicalMaterial), Uint8Array.from(currentMaterial));
+            if (!matchesCurrent) {
+                throw new Error(
+                    `Historical key material resolved from "${newKeyLookupValue}" for version ${targetHistoricalVersion} ` +
+                    `does not match the active key material for encryption key ${encryptionKeyId}. ` +
+                    `Keep the same naming stem (e.g. <BASE>_V${Number.parseInt(targetHistoricalVersion, 10) + 1}) so historical values remain decryptable.`
+                );
+            }
         } finally {
-            this.zeroBuffer(keyMaterial);
+            this.zeroBuffer(historicalMaterial);
         }
     }
 
@@ -966,10 +991,12 @@ export class EncryptionEngine extends BaseSingleton<EncryptionEngine> {
             cipher.final()
         ] as unknown as Uint8Array[]);
 
-        // Reader-first envelope emission: embed <keyId>:<keyVersion> whenever a key is rotated
-        // beyond version 1, or for all versions when versioned envelope write mode is 'always'.
+        // Reader-first envelope emission (H7) + strict version grammar check (M2):
+        // Embed <keyId>:<keyVersion> only when explicitly enabled ('always') AND the configured
+        // keyVersion is a valid positive integer string that ParseEncryptedValue accepts.
         const writeMode = this.GetVersionedEnvelopeWriteMode();
-        const includeVersion = Boolean(keyConfig.keyVersion) && (writeMode === 'always' || keyConfig.keyVersion !== '1');
+        const isNumericVersion = typeof keyConfig.keyVersion === 'string' && /^[1-9]\d*$/.test(keyConfig.keyVersion);
+        const includeVersion = writeMode === 'always' && isNumericVersion;
         const keySegment = includeVersion
             ? `${keyConfig.keyId}:${keyConfig.keyVersion}`
             : keyConfig.keyId;

@@ -67,10 +67,22 @@ export interface PayloadMeasurement {
 type TraversalFrame =
     | { readonly Kind: 'value'; readonly Value: unknown; readonly TopLevel: boolean; readonly Depth: number }
     | { readonly Kind: 'array'; readonly Value: readonly unknown[]; Index: number; readonly Depth: number }
-    | { readonly Kind: 'object'; readonly Value: Record<string, unknown>; readonly Keys: readonly string[]; Index: number; HasWritten: boolean; readonly Depth: number }
+    | { readonly Kind: 'object'; readonly Value: Record<string, unknown>; readonly KeyIterator: Generator<string, void, unknown>; HasWritten: boolean; readonly Depth: number }
     | { readonly Kind: 'map'; readonly Iterator: IterableIterator<[unknown, unknown]>; HasWritten: boolean; readonly Depth: number }
     | { readonly Kind: 'set'; readonly Iterator: IterableIterator<unknown>; HasWritten: boolean; readonly Depth: number }
     | { readonly Kind: 'leave'; readonly Value: object };
+
+/**
+ * Lazily yields own enumerable string keys one at a time without materializing
+ * an eager `Object.keys()` array for huge objects.
+ */
+function* ownEnumerableKeys(obj: object): Generator<string, void, unknown> {
+    for (const key in obj) {
+        if (Object.prototype.hasOwnProperty.call(obj, key)) {
+            yield key;
+        }
+    }
+}
 
 function validateLimitBytes(limitBytes: number): void {
     if (typeof limitBytes !== 'number' || !Number.isFinite(limitBytes) || limitBytes < 0) {
@@ -362,22 +374,13 @@ export class PayloadSizeGuard {
                     continue;
                 }
 
-                let keys: string[];
-                try {
-                    keys = Object.keys(obj);
-                } catch (err) {
-                    const msg = err instanceof Error ? err.message : String(err);
-                    return failClosed(`failed to enumerate object keys: ${msg}`);
-                }
-
                 bytes += 2;
                 active.add(obj);
                 stack.push({ Kind: 'leave', Value: obj });
                 stack.push({
                     Kind: 'object',
                     Value: obj as Record<string, unknown>,
-                    Keys: keys,
-                    Index: 0,
+                    KeyIterator: ownEnumerableKeys(obj),
                     HasWritten: false,
                     Depth: nextDepth,
                 });
@@ -389,6 +392,10 @@ export class PayloadSizeGuard {
                 if (frame.Index >= arr.length) {
                     stack.pop();
                     continue;
+                }
+                visitedNodes++;
+                if (visitedNodes > MAX_TRAVERSAL_NODES) {
+                    return failClosed(`payload exceeded maximum traversal work limit (${MAX_TRAVERSAL_NODES})`);
                 }
                 const idx = frame.Index++;
                 if (idx > 0) {
@@ -417,11 +424,22 @@ export class PayloadSizeGuard {
             }
 
             if (frame.Kind === 'object') {
-                if (frame.Index >= frame.Keys.length) {
-                    stack.pop();
-                    continue;
+                let key: string;
+                try {
+                    const nextKey = frame.KeyIterator.next();
+                    if (nextKey.done === true) {
+                        stack.pop();
+                        continue;
+                    }
+                    key = nextKey.value as string;
+                } catch (err) {
+                    const msg = err instanceof Error ? err.message : String(err);
+                    return failClosed(`failed to enumerate object keys: ${msg}`);
                 }
-                const key = frame.Keys[frame.Index++];
+                visitedNodes++;
+                if (visitedNodes > MAX_TRAVERSAL_NODES) {
+                    return failClosed(`payload exceeded maximum traversal work limit (${MAX_TRAVERSAL_NODES})`);
+                }
                 let desc: PropertyDescriptor | undefined;
                 try {
                     desc = Object.getOwnPropertyDescriptor(frame.Value, key);

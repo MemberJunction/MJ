@@ -18,6 +18,7 @@ const mocks = vi.hoisted(() => ({
         EncryptWithLookup: vi.fn(),
         ParseEncryptedValue: vi.fn(),
         GetRegisteredEncryptedStores: vi.fn(),
+        IsKeyAlgorithmAEAD: vi.fn(),
         ValidateHistoricalKeyAccess: vi.fn(),
         ClearCaches: vi.fn(),
         ClearAllCaches: vi.fn(),
@@ -187,6 +188,7 @@ describe('RotateEncryptionKeyAction', () => {
             authTag: 'dGFn',
         });
         mocks.engine.GetRegisteredEncryptedStores.mockReturnValue([]);
+        mocks.engine.IsKeyAlgorithmAEAD.mockResolvedValue(true);
         mocks.engine.ValidateHistoricalKeyAccess.mockResolvedValue(undefined);
         mocks.engine.ClearCaches.mockResolvedValue(undefined);
         mocks.engine.ClearAllCaches.mockResolvedValue(undefined);

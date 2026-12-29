@@ -22,6 +22,7 @@ import { CanonContextResolver } from '../../canon/CanonContextResolver';
 import { GovernedArtifactService, MergeTouchedArtifactSummary } from '../../GovernedArtifactService';
 import { AttachTaintProvenanceToRunData } from '../../memory-manager-hardening';
 import type { AgentRunContext } from '../AgentRunContext';
+import { EvaluateContextPayloadGuardrail } from '../limits/PayloadGuardrailHelper';
 import { DrainQueuedCommands } from '../actions/NativeStepToolAnswer';
 import { SanitizeActionableCommandsWithPlugins } from '../../actionable-commands/base-actionable-command-server-handler';
 import { LoadRequestBindingCommandHandler } from '../../actionable-commands/request-binding-command-handler';
@@ -324,9 +325,17 @@ export class AgentRunFinalizationHelper {
         _contextUser?: UserInfo
     ): Promise<ExecuteAgentResult<P>> {
         const isRootAgent = ctx.Depth === 0;
-        const resolvedPayload = (
+        let resolvedPayload = (
             payload && isRootAgent ? ctx.Hooks.ResolveMediaPlaceholdersInPayload(payload) : payload
         ) as P | undefined;
+        if (resolvedPayload !== undefined && ctx.ExecuteParams) {
+            const finalPayloadGuard = EvaluateContextPayloadGuardrail(ctx, ctx.ExecuteParams, resolvedPayload);
+            if (finalPayloadGuard.Exceeded) {
+                const reason = finalPayloadGuard.Reason ?? 'Maximum payload size limit exceeded';
+                resolvedPayload = undefined;
+                finalStep = { ...finalStep, step: 'Failed', terminate: true, message: reason, errorMessage: reason };
+            }
+        }
 
         LoadRequestBindingCommandHandler();
         const mergedCommands = DrainQueuedCommands(ctx, finalStep);

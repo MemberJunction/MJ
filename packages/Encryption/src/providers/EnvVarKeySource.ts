@@ -323,6 +323,12 @@ export class EnvVarKeySource extends EncryptionKeySourceBase {
      * @private
      */
     private buildEnvVarName(baseName: string, keyVersion?: string): string {
+        if (keyVersion && keyVersion !== '1') {
+            const appended = `${baseName}_V${keyVersion}`;
+            if (process.env[appended] !== undefined) {
+                return appended;
+            }
+        }
         return ResolveCurrentVersionKeyName(baseName, keyVersion, '_V');
     }
 

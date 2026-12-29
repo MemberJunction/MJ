@@ -132,6 +132,22 @@ describe('PayloadSizeGuard & BaseAgent byte-ceiling containment', () => {
             expect(PayloadSizeGuard.Evaluate(deep, 1024).exceeded).toBe(true);
         });
 
+        it('charges skipped undefined/function properties against the traversal work cap (H2)', () => {
+            const sparseProps: Record<string, unknown> = {};
+            for (let i = 0; i < 600; i++) {
+                sparseProps[`u_${i}`] = undefined;
+            }
+            const dag: Record<string, unknown> = {};
+            for (let i = 0; i < 1000; i++) {
+                dag[`ref_${i}`] = sparseProps;
+            }
+            // 600,000+ property inspections must trip MAX_TRAVERSAL_NODES (500,000) and fail closed
+            const verdict = PayloadSizeGuard.Evaluate(dag, 1024 * 1024);
+            expect(verdict.exceeded).toBe(true);
+            expect(verdict.unmeasurable).toBe(true);
+            expect(verdict.currentBytes).toBe(Number.POSITIVE_INFINITY);
+        });
+
         it('counts shared DAG references in separate branches without falsely flagging a cycle', () => {
             const shared = { text: 'hello' };
             const dag = { a: shared, b: shared };

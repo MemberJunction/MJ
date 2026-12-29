@@ -433,7 +433,7 @@ engine.ClearCaches();
 
 ### Reader-First Versioned Envelope Rollout
 
-By default (`on-rotation` mode), keys at version `1` emit rolling-upgrade-compatible envelopes (`$ENC$<keyId>$...`) while keys rotated to version `2+` always emit self-describing `$ENC$<keyId>:<keyVersion>$...` envelopes. Once all readers are upgraded, set `MJ_ENCRYPTION_VERSIONED_ENVELOPES=always` (or call `EncryptionEngine.Instance.SetVersionedEnvelopeWriteMode('always')`) to embed `:1` on version `1` writes as well.
+By default (`legacy` write mode), readers parse both versioned (`<keyId>:<keyVersion>`, `$v<n>$`) and unversioned envelopes while writers emit rolling-upgrade-compatible envelopes for all existing versions. Once all readers are upgraded, set `MJ_ENCRYPTION_VERSIONED_ENVELOPES=always` (or call `EncryptionEngine.Instance.SetVersionedEnvelopeWriteMode('always')`) to emit self-describing `$ENC$<keyId>:<keyVersion>$...` envelopes on every positive-integer version.
 
 ## Key Rotation
 

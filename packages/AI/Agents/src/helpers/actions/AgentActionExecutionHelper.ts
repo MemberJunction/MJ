@@ -39,6 +39,7 @@ import type { AgentToolContext, AgentToolDefinition, AgentToolResult } from '../
 import { BuildToolResultTurn, type NativeToolResult } from '../../native-tools/tool-result-turns';
 import { SafeResolveEffectiveAgentProperties } from '../AgentHelperResolver';
 import type { AgentRunContext } from '../AgentRunContext';
+import { BuildPayloadGuardrailFailureStep, EvaluateContextPayloadGuardrail } from '../limits/PayloadGuardrailHelper';
 import {
     CircuitBreakerActionResult,
     type ActionResultSummary,
@@ -564,23 +565,11 @@ export class AgentActionExecutionHelper {
                         verbose: params.verbose === true || IsVerboseLoggingEnabled(),
                     });
 
-                    const candidateActionPayload = changeResult.result;
-                    const actionPayloadGuard = ctx.BudgetTracker.EvaluatePayloadGuardrail(
-                        params,
-                        ctx.Hooks.EnsureTreeBudget(params),
-                        candidateActionPayload,
-                        undefined,
-                        Date.now(),
-                        {
-                            SourceScope: 'AgentTree',
-                            AgentName: params.agent?.Name,
-                            RunID: ctx.AgentRun?.ID,
-                        }
-                    );
-                    if (actionPayloadGuard.Exceeded) {
-                        throw new Error(actionPayloadGuard.Reason ?? 'Maximum payload size limit exceeded');
+                    const candidateGuard = EvaluateContextPayloadGuardrail(ctx, params, changeResult.result);
+                    if (candidateGuard.Exceeded) {
+                        return BuildPayloadGuardrailFailureStep(previousDecision, candidateGuard.Reason);
                     }
-                    finalPayload = candidateActionPayload;
+                    finalPayload = changeResult.result;
                     if (lastStep) {
                         const serializedEnd = ctx.Hooks.SerializePayloadAtEnd(finalPayload);
                         const endSource = ctx.Hooks.FindPayloadAtEndSource(serializedEnd, lastStep) ?? undefined;

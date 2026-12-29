@@ -413,6 +413,12 @@ export class ConfigFileKeySource extends EncryptionKeySourceBase {
      * @private
      */
     private buildKeyName(baseName: string, keyVersion?: string): string {
+        if (keyVersion && keyVersion !== '1') {
+            const appended = `${baseName}_v${keyVersion}`;
+            if (this._loadedConfig?.[appended] !== undefined) {
+                return appended;
+            }
+        }
         return ResolveCurrentVersionKeyName(baseName, keyVersion, '_v');
     }
 
