@@ -1,9 +1,13 @@
 import { afterEach, describe, expect, it } from 'vitest';
 import { GetGlobalObjectStore } from '@memberjunction/global';
 import { ExtendConnectionPoolWithQuery, RegisterPoolQueryExecutor } from '../util.js';
-import type sql from 'mssql';
+import sql from 'mssql';
 
 const POOL_QUERY_EXECUTOR_STORE_KEY = '___MJ_SQLSERVER_EXECUTE_WITH_POOL___';
+
+function makeTestPool(): sql.ConnectionPool {
+  return new sql.ConnectionPool({ server: 'localhost', database: 'x', user: 'u', password: 'p', options: { trustServerCertificate: true } });
+}
 
 describe('ExtendConnectionPoolWithQuery', () => {
   const store = GetGlobalObjectStore();
@@ -18,7 +22,7 @@ describe('ExtendConnectionPoolWithQuery', () => {
   });
 
   it('delegates to the registered pool query executor instead of raw sql.Request()', async () => {
-    const fakePool = {} as unknown as sql.ConnectionPool;
+    const fakePool = makeTestPool();
     const calls: Array<{ pool: sql.ConnectionPool; query: string; params: unknown[] | undefined }> = [];
     RegisterPoolQueryExecutor(async (pool, query, params) => {
       calls.push({ pool, query, params });
@@ -33,7 +37,7 @@ describe('ExtendConnectionPoolWithQuery', () => {
 
   it('throws a clear error when nothing has registered an executor (no SQL Server provider loaded)', async () => {
     delete store[POOL_QUERY_EXECUTOR_STORE_KEY];
-    const wrapped = ExtendConnectionPoolWithQuery({} as unknown as sql.ConnectionPool);
+    const wrapped = ExtendConnectionPoolWithQuery(makeTestPool());
     await expect(wrapped.query('SELECT 1')).rejects.toThrow(
       /ExtendConnectionPoolWithQuery requires SQLServerDataProvider\.Config\(\), serve\(\), or RegisterPoolQueryExecutor\(\)/
     );
