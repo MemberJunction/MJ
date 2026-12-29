@@ -19,6 +19,7 @@ import {
 } from './RestrictedRenditionAudienceLoader';
 import {
     EvaluateRestrictedFileIdReuse,
+    EvaluateRestrictedRenditionForAnonymousRelease,
     EvaluateRestrictedRenditionCreationAgainstExistingAudience,
     EvaluateRestrictedRenditionEntitlement,
     EvaluateRestrictedRenditionWideningForAudience,
@@ -410,6 +411,28 @@ export function ConsumeFileEntityRecordLinkActingUser(entity: object): UserInfo 
     const user = map.get(entity) ?? null;
     map.delete(entity);
     return user;
+}
+
+/** Inspect every source, output and linked-file restriction using internal discovery and the actual publisher. */
+export async function CheckRestrictedRenditionsForAnonymousRelease(
+    provider: IMetadataProvider, artifactIds: readonly string[], actor: UserInfo | null, audienceReason: string
+): Promise<RestrictedDataEntitlementResult> {
+    if (actor?.IsActive !== true || !artifactIds.length || artifactIds.some(id => typeof id !== 'string' || !IsValidUUID(id))) {
+        return { Allowed: false, Reason: 'Anonymous release requires an active publisher and valid artifact IDs.' };
+    }
+    try {
+        const systemUser = await resolveSystemUser(provider);
+        if (!systemUser?.IsActive) return { Allowed: false, Indeterminate: true, Reason: 'The system user is unavailable for policy discovery.' };
+        const rows = await LoadRestrictedRenditionsForArtifactIds(provider, artifactIds, systemUser);
+        if (rows === null) return { Allowed: false, Indeterminate: true, Reason: 'Cannot inspect restricted renditions for anonymous release.' };
+        for (const row of rows) {
+            const decision = EvaluateRestrictedRenditionForAnonymousRelease(row.DataPolicyJSON, actor, provider, audienceReason);
+            if (!decision.Allowed) return decision;
+        }
+        return { Allowed: true };
+    } catch {
+        return { Allowed: false, Indeterminate: true, Reason: 'Unable to verify restricted rendition policies for anonymous release.' };
+    }
 }
 
 async function resolveSystemUser(provider: IMetadataProvider): Promise<UserInfo | null> {

@@ -4,6 +4,8 @@
  * sanitization, and deterministic SSR rendering.
  * @module @memberjunction/public-pages-core
  */
+import { SanitizeArtifactEmbedProps, ValidateArtifactEmbedProps, type ArtifactRenderModel } from './artifact-policy.js';
+import type { RenderedArtifact } from './artifact-renderer.js';
 import { EscapeAttribute, EscapeHtml, SanitizeUrl, StripHtmlTags } from './escape.js';
 import { GetDefaultBlockRegistry } from './core-blocks.js';
 import { SanitizeRichTextHtml } from './html-sanitizer.js';
@@ -54,6 +56,10 @@ export type BlockCategory = 'layout' | 'content' | 'conversion' | 'embed' | 'nav
 
 /** Context handed to {@link IBlockDefinition.Render}. Props are already sanitized. */
 export interface BlockRenderContext {
+    ArtifactModels?: Readonly<Record<string, ArtifactRenderModel>>;
+    ExplorerBaseUrl?: string | null;
+    /** Reports only content actually rendered, to scope the document CSP. */
+    ReportArtifact?(artifact: RenderedArtifact): void;
     Block: IPageBlock;
     Props: PageJsonObject;
     /** Renders this block's visible children (already sanitized) in order. */
@@ -208,7 +214,7 @@ function aliasKey(name: string): string {
 /** Extensible registry of page block definitions. */
 export class BlockRegistry {
     /**
-     * Process-wide default registry pre-loaded with the 12 core blocks. Open Apps register plugins
+     * Process-wide default registry pre-loaded with the 13 core blocks. Open Apps register plugins
      * here so SSR and the editor both see them. Equivalent to {@link GetDefaultBlockRegistry}.
      */
     public static get Default(): BlockRegistry {
@@ -363,12 +369,18 @@ export class BlockRegistry {
         if (!definition) {
             return [{ Severity: 'error', Code: 'BLOCK_TYPE_UNKNOWN', Path: path, Message: `Block type '${typeOrAlias}' is not registered.` }];
         }
-        return validatePropsAgainstSchema(definition.Props, props, `${path}.Props`, partial);
+        const results = validatePropsAgainstSchema(definition.Props, props, `${path}.Props`, partial);
+        if (definition.Type === 'artifact-embed') {
+            if (partial) results.push({ Severity: 'error', Code: 'ARTIFACT_EMBED_OVERRIDE_FORBIDDEN', Path: path, Message: 'Replace the entire artifact block.' });
+            else results.push(...ValidateArtifactEmbedProps(props, `${path}.Props`));
+        }
+        return results;
     }
 
     /** Returns sanitized props: unknown props dropped, every value coerced/cleaned per its schema. */
     public SanitizeProps(typeOrAlias: string, props: PageJsonObject): PageJsonObject {
         const definition = this.Get(typeOrAlias);
+        if (definition?.Type === 'artifact-embed') return SanitizeArtifactEmbedProps(props) ?? {};
         return definition ? sanitizePropsAgainstSchema(definition.Props, props) : {};
     }
 }

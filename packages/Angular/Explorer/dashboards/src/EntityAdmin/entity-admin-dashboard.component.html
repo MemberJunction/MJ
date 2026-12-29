@@ -17,6 +17,15 @@
       <div actions>
         <button
           mjButton
+          variant="primary"
+          size="sm"
+          [disabled]="IsSavingEditableDiagram"
+          (click)="OpenSaveAsEditableDiagram()"
+          title="Save current ERD as an independent Editable Diagram in Library">
+          <i class="fa-solid fa-pen-to-square"></i> <span class="action-btn-label">Save as Editable Diagram</span>
+        </button>
+        <button
+          mjButton
           [variant]="filterPanelVisible ? 'primary' : 'secondary'"
           size="sm"
           (click)="toggleFilterPanel()"
@@ -53,6 +62,8 @@
             (stateChange)="onStateChange($event)"
             (userStateChange)="onUserStateChange($event)"
             (entityOpened)="onEntityOpened($event)"
+            [ShowSaveAsEditableDiagram]="false"
+            (SaveAsEditableDiagramRequested)="OnSaveAsEditableDiagram($event)"
             (openRecord)="onOpenRecord($event)"
             >
           </mj-erd-composite>

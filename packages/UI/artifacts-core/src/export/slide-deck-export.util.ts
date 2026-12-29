@@ -1,3 +1,4 @@
+import { StripTransientMediaUrlsFromExport } from '../media/prepared-media-playback.js';
 import { ReadSlideRaster } from '../slides/slide-raster.js';
 import { IsSupportedPptxImageDataUri } from '../slides/slide-deck-pptx-engine.js';
 import { IndexSlideBlockOccurrences, SlideBlockOccurrenceKey, SlideBlockResult } from '../slides/slide-block-occurrences.js';
@@ -693,7 +694,7 @@ export function BuildPrintableSlideDeckParts(
   originallyLiveBlockIds: ReadonlySet<string> = new Set(),
   hooks?: SlideDeckPrintableRenderHooks,
 ): SlideDeckPrintableParts {
-  frozenDeck = ExpandSlidesForOverflowSafeOutput(frozenDeck, hooks);
+  frozenDeck = ExpandSlidesForOverflowSafeOutput(StripTransientMediaUrlsFromExport(frozenDeck), hooks);
   const { Width: width, Height: height } = GetSlideLogicalPage(frozenDeck.AspectRatio);
   const size = frozenDeck.AspectRatio === '4:3' ? '720pt 540pt' : '960pt 540pt';
   const sections = frozenDeck.Slides.filter(slide => !slide.Hidden).map(slide => {

@@ -4,7 +4,7 @@
  * ════════════════════════════════════════════════════════════════════════════
  *
  * WHAT THIS COVERS (VS-UX-1 — first half of Video Studio e2e suite):
- *   • Navigating to the Video Studio application (`/app/video-studio`).
+ *   • Navigating to the Media Studio application (`/app/media-studio`).
  *   • Productions tab (`VideoStudioProductionsResource`) — renders page header,
  *     search + filter popover controls, and either the productions grid or
  *     empty state without runtime errors.
@@ -29,7 +29,7 @@
 import { test, expect } from '../fixtures';
 import type { Page } from '@playwright/test';
 
-const APP_PATH = '/app/video-studio';
+const APP_PATH = '/app/media-studio';
 
 const ONE_BY_ONE_PNG = Buffer.from(
   'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==',

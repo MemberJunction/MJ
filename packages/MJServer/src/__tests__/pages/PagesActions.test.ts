@@ -872,7 +872,7 @@ describe('R3 #3: independent publishers converge on exactly one Published versio
         let winner: ActionResultLike | null = null;
         world.Provider.Options.Interleave = async (operation) => {
             if (phase === 'waiting' && operation === 'Save:MJ: Pages') phase = 'armed';
-            else if (phase === 'armed' && operation === 'Load:MJ: Pages') {
+            else if (phase === 'armed' && operation === 'RunView:MJ: Pages') {
                 phase = 'running'; // the loser saved its pointer; the other process now publishes start to finish
                 winner = await new OtherProcessPublishPageAction().Run(makeParams(world.Provider, { PageVersionID: v3 }));
                 phase = 'done';

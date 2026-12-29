@@ -4,8 +4,10 @@
  * `Metadata.Provider`.
  * @module @memberjunction/server/pages
  */
+import type { SnapshotRow } from '../artifactHosting/ArtifactSnapshotSigner.js';
+import { NormalizeUUID, IsValidUUID } from '@memberjunction/global';
 import { randomUUID } from 'node:crypto';
-import { LogError, RunView, type EntityTransactionScope, type IMetadataProvider, type IRunViewProvider, type UserInfo } from '@memberjunction/core';
+import { LogError, RunView, WellKnownUserSource, type EntityTransactionScope, type IMetadataProvider, type IRunViewProvider, type UserInfo } from '@memberjunction/core';
 import type {
     MJEngagementEventEntity,
     MJPageDomainEntity,
@@ -24,6 +26,15 @@ import type { PublicEndpointRowProjection } from '../publicEdge/PublicEndpointRe
 import { InvalidateDirectSqlEntityCaches } from '../visitors/CoreVisitorService.js';
 import { EmitDirectEngagementEventCreated } from '../visitors/EngagementEventService.js';
 import { ClampEngagementColumn } from './pagesRequest.js';
+
+interface WidgetLookupOptions {
+    BypassCache?: boolean;
+    CacheTtlMs?: number;
+    Now?: Date;
+    IncludeDeprecated?: boolean;
+    /** Authorization sweeps must distinguish a failed registry load from an empty registry. */
+    RequireFresh?: boolean;
+}
 
 /** Optional entity-transaction capability (present on SQL Server / PostgreSQL providers). */
 export interface PagesDirectSqlCapability {
@@ -164,6 +175,7 @@ export class PagesDataAccess {
         const result = await this.runView.RunView<MJPageDomainEntity>(
             {
                 EntityName: 'MJ: Page Domains',
+                BypassCache: true,
                 ExtraFilter: `Hostname='${EscapeSQLString(hostname)}' AND Status IN (${statuses})`,
                 ResultType: 'entity_object',
                 MaxRows: 1,
@@ -179,6 +191,7 @@ export class PagesDataAccess {
         const result = await this.runView.RunView<MJPageEntity>(
             {
                 EntityName: 'MJ: Pages',
+                BypassCache: true,
                 ExtraFilter: `Slug='${EscapeSQLString(slug)}' AND ${domainFilter}`,
                 ResultType: 'entity_object',
                 MaxRows: 1,
@@ -190,8 +203,29 @@ export class PagesDataAccess {
 
     /** A page by ID, or null. */
     public async LoadPage(pageID: string): Promise<MJPageEntity | null> {
-        const page = await this.Provider.GetEntityObject<MJPageEntity>('MJ: Pages', this.ContextUser);
-        return (await page.Load(pageID)) ? page : null;
+        return this.loadCurrent<MJPageEntity>('MJ: Pages', pageID);
+    }
+
+    private async loadCurrent<T extends MJPageEntity | MJPageVersionEntity>(name: 'MJ: Pages' | 'MJ: Page Versions', id: string): Promise<T | null> {
+        const result = await this.runView.RunView<T>({
+            EntityName: name, ExtraFilter: "ID='" + EscapeSQLString(id) + "'", BypassCache: true, ResultType: 'entity_object', MaxRows: 1 // pk-filter-ok: MJ Pages and Page Versions both have ID keys
+        }, this.ContextUser);
+        return this.firstOrNull(result.Success, result.Results, result.ErrorMessage, name);
+    }
+
+    public async LoadPageEmbedRenditions(pageVersionID: string): Promise<SnapshotRow[]> {
+        if (!IsValidUUID(pageVersionID)) return [];
+        const prefix = 'page-embed:' + NormalizeUUID(pageVersionID) + ':';
+        const system = await WellKnownUserSource.Instance.GetSystemUser(this.Provider);
+        if (!system?.IsActive) throw new Error('Snapshot storage is unavailable.');
+        // fls-guard: Internal Page evidence only. VerifiedPageModels checks the signature, version, audience and freshness before rendering.
+        const result = await this.runView.RunView<SnapshotRow>({
+            EntityName: 'MJ: Artifact Renditions', ExtraFilter: "RecipeKey LIKE '" + EscapeSQLString(prefix) + "%'",
+            Fields: ['ID', 'RecipeKey', 'Status', 'SourceArtifactVersionID', 'InputDigest', 'EvidenceJSON'],
+            ResultType: 'simple', BypassCache: true
+        }, system);
+        if (!result.Success) throw new Error('Unable to load page approvals.');
+        return result.Results.filter(row => row.RecipeKey?.startsWith(prefix));
     }
 
     /** Every version of a page, newest first. */
@@ -199,6 +233,7 @@ export class PagesDataAccess {
         const result = await this.runView.RunView<MJPageVersionEntity>(
             {
                 EntityName: 'MJ: Page Versions',
+                BypassCache: true,
                 ExtraFilter: `PageID='${EscapeSQLString(pageID)}'`,
                 OrderBy: 'VersionNumber DESC',
                 ResultType: 'entity_object',
@@ -213,8 +248,7 @@ export class PagesDataAccess {
 
     /** A page version by ID, or null. */
     public async LoadVersion(versionID: string): Promise<MJPageVersionEntity | null> {
-        const version = await this.Provider.GetEntityObject<MJPageVersionEntity>('MJ: Page Versions', this.ContextUser);
-        return (await version.Load(versionID)) ? version : null;
+        return this.loadCurrent<MJPageVersionEntity>('MJ: Page Versions', versionID);
     }
 
     /**
@@ -261,7 +295,7 @@ export class PagesDataAccess {
      * exists for the same provider and cache generation, it is retained.
      */
     public async LoadActiveWidgetTypes(
-        options: { BypassCache?: boolean; CacheTtlMs?: number; Now?: Date; IncludeDeprecated?: boolean } = {},
+        options: WidgetLookupOptions = {},
     ): Promise<PageWidgetTypeDefinition[]> {
         const ttlMs = options.CacheTtlMs ?? PagesDataAccess.DEFAULT_WIDGET_TYPES_CACHE_TTL_MS;
         const nowMs = (options.Now ?? new Date()).getTime();
@@ -272,7 +306,8 @@ export class PagesDataAccess {
         const startGen = providerCache.Generation;
         const existing = providerCache[slotKey];
 
-        if (!options.BypassCache && ttlMs > 0 && existing && existing.Epoch === startEpoch && existing.ProviderGeneration === startGen && nowMs < existing.ExpiresAt) {
+        const bypass = options.RequireFresh || options.BypassCache;
+        if (!bypass && ttlMs > 0 && existing && existing.Epoch === startEpoch && existing.ProviderGeneration === startGen && nowMs < existing.ExpiresAt) {
             return cloneWidgetDefinitions(existing.Widgets);
         }
 
@@ -285,11 +320,12 @@ export class PagesDataAccess {
                     OrderBy: 'DisplayName ASC',
                     Fields: [...PAGE_WIDGET_TYPE_FIELDS],
                     ResultType: 'simple',
-                    ...(options.BypassCache ? { BypassCache: true } : {}),
+                    ...(bypass ? { BypassCache: true } : {}),
                 },
                 this.ContextUser,
             );
             if (!result.Success) {
+                if (options.RequireFresh) throw new Error('Page widget registry unavailable.');
                 LogError(`[Pages] MJ: Page Widget Types lookup failed: ${result.ErrorMessage ?? 'unknown error'}`);
                 return existing && existing.Epoch === startEpoch && existing.ProviderGeneration === startGen
                     ? cloneWidgetDefinitions(existing.Widgets)
@@ -327,6 +363,7 @@ export class PagesDataAccess {
             }
             return cloneWidgetDefinitions(frozenSnapshot);
         } catch (error) {
+            if (options.RequireFresh) throw error;
             LogError(`[Pages] MJ: Page Widget Types lookup threw: ${error instanceof Error ? error.message : String(error)}`);
             return existing && existing.Epoch === startEpoch && existing.ProviderGeneration === startGen
                 ? cloneWidgetDefinitions(existing.Widgets)
@@ -337,7 +374,7 @@ export class PagesDataAccess {
     /** Builds a {@link BlockRegistry} hydrated with registered `MJ: Page Widget Types` rows. */
     public async BuildHydratedBlockRegistry(
         baseRegistry: BlockRegistry = BlockRegistry.Default,
-        options: { BypassCache?: boolean; CacheTtlMs?: number; Now?: Date; IncludeDeprecated?: boolean } = {},
+        options: WidgetLookupOptions = {},
     ): Promise<BlockRegistry> {
         const widgets = await this.LoadActiveWidgetTypes(options);
         return widgets.length > 0

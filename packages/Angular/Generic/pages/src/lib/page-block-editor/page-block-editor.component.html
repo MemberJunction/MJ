@@ -51,6 +51,10 @@
                 [disabled]="Readonly || last" data-testid="pbe-block-down" (click)="MoveBlock(block.ID, 1)">
                 <i class="fa-solid fa-arrow-down" aria-hidden="true"></i>
               </button>
+              <button type="button" mjButton Variant="icon" Size="sm" AriaLabel="Duplicate block"
+                [disabled]="Readonly" data-testid="pbe-block-duplicate" (click)="DuplicateBlock(block.ID)">
+                <i class="fa-solid fa-copy" aria-hidden="true"></i>
+              </button>
               <button type="button" mjButton Variant="icon" Size="sm" AriaLabel="Remove block"
                 [disabled]="Readonly" data-testid="pbe-block-remove" (click)="RemoveBlock(block.ID)">
                 <i class="fa-solid fa-trash" aria-hidden="true"></i>
@@ -68,7 +72,10 @@
         <div class="pbe-widget-config-host" [hidden]="!HasCustomConfigDriver" data-testid="pbe-widget-config-host">
           <ng-container #widgetConfigHost></ng-container>
         </div>
-        @if (!HasCustomConfigDriver) {
+        @if (SelectedDefinition?.Type === 'artifact-embed') {
+          <mj-artifact-block-config [Provider]="Provider" [Block]="block" [Readonly]="Readonly"
+            (PropsChange)="OnArtifactPropsChange(block.ID, $event)" />
+        } @else if (!HasCustomConfigDriver) {
         @if (!SelectedDefinition) {
           <p class="pbe-muted">Block type "{{ block.Type }}" is not registered, so its props cannot be edited.</p>
         }
@@ -257,15 +264,17 @@
                 Hide "{{ block.ID }}" in variant {{ SelectedVariantKey }}
               </label>
             </div>
-            <div class="pbe-field">
-              <label class="pbe-label" for="pbe-variant-overrides">Prop overrides for "{{ block.ID }}" (JSON object)</label>
-              <textarea id="pbe-variant-overrides" class="mj-textarea pbe-code" rows="3" #vo
-                [value]="VariantOverrideJson(block.ID)" [disabled]="Readonly"
-                data-testid="pbe-variant-overrides" (change)="OnVariantOverrideJsonChange(block.ID, vo.value)"></textarea>
-              @if (JsonErrorFor('variant.' + SelectedVariantKey + '.' + block.ID); as overrideError) {
-                <p class="pbe-error-text" role="alert">{{ overrideError }}</p>
-              }
-            </div>
+            @if (SelectedDefinition?.Type !== 'artifact-embed') {
+              <div class="pbe-field">
+                <label class="pbe-label" for="pbe-variant-overrides">Prop overrides for "{{ block.ID }}" (JSON object)</label>
+                <textarea id="pbe-variant-overrides" class="mj-textarea pbe-code" rows="3" #vo
+                  [value]="VariantOverrideJson(block.ID)" [disabled]="Readonly"
+                  data-testid="pbe-variant-overrides" (change)="OnVariantOverrideJsonChange(block.ID, vo.value)"></textarea>
+                @if (JsonErrorFor('variant.' + SelectedVariantKey + '.' + block.ID); as overrideError) {
+                  <p class="pbe-error-text" role="alert">{{ overrideError }}</p>
+                }
+              </div>
+            }
           } @else {
             <p class="pbe-muted">Select a block to hide it or override its props in this variant.</p>
           }

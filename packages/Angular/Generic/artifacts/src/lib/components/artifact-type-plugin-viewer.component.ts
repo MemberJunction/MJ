@@ -957,6 +957,8 @@ export class ArtifactTypePluginViewerComponent extends BaseAngularComponent impl
       'Image': 'ImageArtifactViewerPlugin',
       'Video': 'VideoArtifactViewerPlugin',
       'Audio': 'AudioArtifactViewerPlugin',
+      'Diagram': 'DiagramArtifactViewerPlugin',
+      'ERD': 'DiagramArtifactViewerPlugin',
     };
     return builtinMap[typeName] ?? null;
   }

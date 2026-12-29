@@ -116,6 +116,10 @@
                               title="External Guest Share Links (Frozen Snapshot Only)"
                               (Triggered)="OpenGuestShareModal()">Guest Share Links</mj-menu-item>
               }
+              @if (CanPublishToPage) {
+                <mj-menu-item Icon="fa-solid fa-cloud-arrow-up" data-testid="publish-to-page"
+                              (Triggered)="OpenPagePublisher()">Publish to Page</mj-menu-item>
+              }
               @if (ShowLivingReportControls) {
                 <mj-menu-item class="living-report-btn" data-testid="living-report-refresh-btn" [Disabled]="LivingReportRefreshing"
                               [Icon]="LivingReportRefreshing ? 'fa-solid fa-arrows-rotate fa-spin' : 'fa-solid fa-arrows-rotate'"
@@ -505,6 +509,10 @@
     }
   </div>
 
+  @if (PageSource && CanPublishToPage) {
+    <mj-publish-artifact-to-page-dialog [Provider]="ProviderToUse" [User]="CurrentUser" [Source]="PageSource"
+      (Closed)="PageSource = null" />
+  }
   @if (ShowGuestShareModal) {
     <div class="guest-share-backdrop" (click)="CloseGuestShareModal()">
       <div

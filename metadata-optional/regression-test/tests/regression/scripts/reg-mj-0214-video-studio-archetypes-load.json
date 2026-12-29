@@ -12,7 +12,7 @@
   "Steps": [
     {
       "Instruction": "We are already in Video Studio. There is a 'Welcome to MemberJunction' tour modal covering the page. I will click 'Not now' to dismiss it and then click the 'Archetypes' tab in the top bar.",
-      "UrlBefore": "http://localhost:4200/app/video-studio/Productions",
+      "UrlBefore": "http://localhost:4200/app/media-studio/Productions",
       "Action": {
         "Method": "click",
         "Button": "left",
@@ -33,12 +33,12 @@
       "Precondition": {
         "WaitForTarget": true,
         "ReadyBeacon": false,
-        "UrlPattern": "http://localhost:4200/app/video-studio/Productions"
+        "UrlPattern": "http://localhost:4200/app/media-studio/Productions"
       }
     },
     {
       "Instruction": "We are already in Video Studio. There is a 'Welcome to MemberJunction' tour modal covering the page. I will click 'Not now' to dismiss it and then click the 'Archetypes' tab in the top bar.",
-      "UrlBefore": "http://localhost:4200/app/video-studio/Productions",
+      "UrlBefore": "http://localhost:4200/app/media-studio/Productions",
       "Action": {
         "Method": "click",
         "Button": "left",
@@ -60,14 +60,14 @@
         "ReadyBeacon": false
       },
       "Postcondition": {
-        "UrlPattern": "http://localhost:4200/app/video-studio/Archetypes"
+        "UrlPattern": "http://localhost:4200/app/media-studio/Archetypes"
       }
     }
   ],
   "GoalPostconditions": [
     {
       "Kind": "url",
-      "UrlPattern": "http://localhost:4200/app/video-studio/Archetypes",
+      "UrlPattern": "http://localhost:4200/app/media-studio/Archetypes",
       "Description": "final URL of the passing run"
     }
   ]
