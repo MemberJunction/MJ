@@ -10,6 +10,7 @@ import {
   EntityInfo,
   EntityPermissionType,
   EntitySaveOptions,
+  HidesEncryptedFieldsFromAPI,
   IMetadataProvider,
   IRunViewProvider,
   LogDebug,
@@ -730,6 +731,34 @@ export class ResolverBase {
     return results;
   }
 
+  /**
+   * What an entity event may carry to a CloudEvents sink or a log line: the whole row, or only the
+   * primary key for an entity with an encrypted field the API may not decrypt (its own or inherited).
+   * The sink has no reader to mask the row for, and the object holds that field decrypted.
+   */
+  protected EntityEventPayload(baseEntity: BaseEntity): Record<string, unknown> {
+    const entityInfo = baseEntity.EntityInfo;
+    if (!HidesEncryptedFieldsFromAPI(entityInfo)) {
+      return baseEntity.GetAll();
+    }
+    return { PrimaryKey: entityInfo.PrimaryKeys.map((pk) => ({ FieldName: pk.Name, Value: baseEntity.Get(pk.Name) })) };
+  }
+
+  /**
+   * The status message relayed for an entity event. The event's payload (a delete's is the whole
+   * deleted row) is left out for an entity with an encrypted field the API may not decrypt.
+   */
+  protected EntityStatusMessage(event: BaseEntityEvent): string {
+    const entityInfo = event.baseEntity.EntityInfo;
+    return JSON.stringify({
+      status: 'OK',
+      type: 'EntityObjectStatusMessage',
+      entityName: entityInfo.Name,
+      primaryKey: event.baseEntity.PrimaryKey,
+      message: HidesEncryptedFieldsFromAPI(entityInfo) ? undefined : event.payload,
+    });
+  }
+
   private static _priorEmittedData: {Entity: string, PKey: CompositeKey}[] = [];
   protected async EmitCloudEvent({ component, event, eventCode, args }: MJEvent) {
     if (ResolverBase._emit && event === MJEventType.ComponentEvent && eventCode === BaseEntity.BaseEventCode) {
@@ -737,7 +766,7 @@ export class ResolverBase {
       const type = `MemberJunction.${event}${extendedType}`;
       const source = `${process.env.CLOUDEVENTS_SOURCE ?? 'MemberJunction'}`;
       const subject = args instanceof BaseEntityEvent ? args.baseEntity.EntityInfo.CodeName : undefined;
-      const data = args?.baseEntity?.GetAll() ?? {};
+      const data = args?.baseEntity ? this.EntityEventPayload(args.baseEntity) : {};
 
       const cloudEvent = new CloudEvent({ type, source, subject, data });
 
@@ -1452,7 +1481,7 @@ export class ResolverBase {
       timestamp: new Date(),
       originSessionId: userPayload?.sessionId || null,
       recordData:
-        action === 'save' && MayBroadcastRecordData(entityName)
+        action === 'save' && MayBroadcastRecordData(entityName, entityObject.EntityInfo)
           ? JSON.stringify(entityObject.GetAll())
           : undefined,
     });
@@ -1493,23 +1522,16 @@ export class ResolverBase {
             return;
           }
 
-          const baseEntityValues = baseEntity ? baseEntity.GetAll() : null;
+          const baseEntityValues = this.EntityEventPayload(baseEntity);
           const eventToLog = { entityName: entityObject.EntityInfo.Name, baseEntity: baseEntityValues, event: event.event, eventCode: event.eventCode };
           LogDebug(`ResolverBase.ListenForEntityMessages: Received Event from within MJGlobal.Instance.GetEventListener() callback. Will call EmitCloudEvent() next\nEvent data:\n${JSON.stringify(eventToLog)}`);
           await this.EmitCloudEvent(event);
           LogDebug(`ResolverBase.ListenForEntityMessages: EmitCloudEvent() completed successfully`);  
 
           if (event.args && event.args instanceof BaseEntityEvent) {
-            const baseEntityEvent = event.args as BaseEntityEvent;
             // message from our entity object, relay it to the client
             LogDebug('ResolverBase.ListenForEntityMessages: About to publish PUSH_STATUS_UPDATES_TOPIC');
-            this.PublishStatusUpdate(pubSub, userPayload.sessionId, JSON.stringify({
-              status: 'OK',
-              type: 'EntityObjectStatusMessage',
-              entityName: baseEntityEvent.baseEntity.EntityInfo.Name,
-              primaryKey: baseEntityEvent.baseEntity.PrimaryKey,
-              message: event.args.payload,
-            }), userPayload);
+            this.PublishStatusUpdate(pubSub, userPayload.sessionId, this.EntityStatusMessage(event.args), userPayload);
           }
         }
       });

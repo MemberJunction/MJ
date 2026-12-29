@@ -111,12 +111,6 @@ export abstract class BaseRecordMutationAction extends BaseAction {
         return ProjectEntityValuesForUser(params.Provider ?? new Metadata(), entity.EntityInfo, values, params.ContextUser) ?? values;
     }
 
-    /** True when an API caller may not see this encrypted field's plaintext. */
-    protected isEncryptedFromCaller(entityInfo: EntityInfo, fieldName: string): boolean {
-        const normalized = fieldName.trim().toLowerCase();
-        return entityInfo.Fields?.some(f => f.Encrypt && !f.AllowDecryptInAPI && f.Name.trim().toLowerCase() === normalized) ?? false;
-    }
-
     /**
      * Load an existing record using primary key
      */
