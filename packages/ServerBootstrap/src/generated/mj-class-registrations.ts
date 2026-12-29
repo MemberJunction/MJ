@@ -1490,12 +1490,14 @@ import {
     RunAllActiveArchivesAction,
 } from '@memberjunction/archiving-action';
 
-// @memberjunction/meeting-providers (7 classes)
+// @memberjunction/meeting-providers (9 classes)
 import {
     AttachedFileTranscriptSource,
     GoogleMeetTranscriptSource,
     MJMeetProvider,
     MJMeetTranscriptSource,
+    NotetakerEdgeProvider,
+    NotetakerGraphContributor,
     TeamsTranscriptSource,
     ZoomMeetingProvider,
     ZoomTranscriptSource,
@@ -2496,7 +2498,7 @@ import {
     SweepCanonContradictionsAction,
 } from '@memberjunction/actions-content-autotag';
 
-// @memberjunction/inbox-server (83 classes)
+// @memberjunction/inbox-server (84 classes)
 import {
     ApplyInboxTriagePlanAction,
     AttachInboxMessageToRecordAction,
@@ -2532,6 +2534,7 @@ import {
     InboxGetFrontDoorContextServerOperation,
     InboxGetParticipantAvatarServerOperation,
     InboxGetThreadServerOperation,
+    InboxGraphContributor,
     InboxHandleUrgentEscalationAction,
     InboxListAccountFoldersServerOperation,
     InboxListChannelsServerOperation,
@@ -2601,7 +2604,7 @@ import {
     WorkQueueValidateBindingsServerOperation,
 } from '@memberjunction/work-queue-engine';
 
-// @memberjunction/server (52 classes)
+// @memberjunction/server (56 classes)
 import {
     AIExperimentScoringWorkHandler,
     AWSIoTCoreBroadcastProvider,
@@ -2636,6 +2639,10 @@ import {
     EntityBulkUpdateFieldServerOperation,
     GCPPubSubBroadcastProvider,
     GetPageMetricsAction,
+    GraphConfirmRelatedContextServerOperation,
+    GraphDismissRelatedContextServerOperation,
+    GraphGetRelatedContextServerOperation,
+    GraphRecordContextServerOperation,
     LibraryExportCollectionServerOperation,
     LibraryImportFolderServerOperation,
     MJEntityPermissionEntityServer,
@@ -3793,6 +3800,8 @@ const CLASS_REGISTRATIONS_5: any[] = [
     GoogleMeetTranscriptSource,
     MJMeetProvider,
     MJMeetTranscriptSource,
+    NotetakerEdgeProvider,
+    NotetakerGraphContributor,
     TeamsTranscriptSource,
     ZoomMeetingProvider,
     ZoomTranscriptSource,
@@ -3912,12 +3921,12 @@ const CLASS_REGISTRATIONS_5: any[] = [
     IdentityVerificationChannelServer,
     InteractiveComponentChannelServer,
     JSONToolLibrary,
-    LimitsGetDiagnosticsServerOperation,
-    LimitsPauseRunServerOperation,
 ];
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 const CLASS_REGISTRATIONS_6: any[] = [
+    LimitsGetDiagnosticsServerOperation,
+    LimitsPauseRunServerOperation,
     LimitsResumePausedRunServerOperation,
     LoopAgentType,
     MJAIAgentRequestEntityServer,
@@ -4116,12 +4125,12 @@ const CLASS_REGISTRATIONS_6: any[] = [
     MJAIAgentRelationshipEntityServer,
     MJAIAgentSessionBridgeEntityServer,
     MJAIAgentSessionBridgeParticipantEntityServer,
-    MJAIAgentSessionEntityServer,
-    MJAIAgentSkillEntityServer,
 ];
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 const CLASS_REGISTRATIONS_7: any[] = [
+    MJAIAgentSessionEntityServer,
+    MJAIAgentSkillEntityServer,
     MJAIAgentStepTypeEntityServer,
     MJAIAgentTypeEntityServer,
     MJAIAgentUserPolicyCommunicationChannelEntityServer,
@@ -4320,12 +4329,12 @@ const CLASS_REGISTRATIONS_7: any[] = [
     PredictiveStudioRunModelMonitoringServerOperation,
     PredictiveStudioScheduleModelScoringAction,
     PredictiveStudioScoreRecordSetAction,
-    PredictiveStudioScoreRecordSetServerOperation,
-    PredictiveStudioSignOffModelServerOperation,
 ];
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 const CLASS_REGISTRATIONS_8: any[] = [
+    PredictiveStudioScoreRecordSetServerOperation,
+    PredictiveStudioSignOffModelServerOperation,
     PredictiveStudioStartExperimentSessionServerOperation,
     PredictiveStudioTrainModelAction,
     PredictiveStudioTrainModelServerOperation,
@@ -4524,12 +4533,12 @@ const CLASS_REGISTRATIONS_8: any[] = [
     InspectGovernedArtifactAction,
     IntegrationActionExecutor,
     InviteToListAction,
-    JSONTransformAction,
-    ListAvailableRhythmsAction,
 ];
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 const CLASS_REGISTRATIONS_9: any[] = [
+    JSONTransformAction,
+    ListAvailableRhythmsAction,
     ListConnectedChatChannelsAction,
     ListDashboardsAction,
     ListMCPToolsAction,
@@ -4693,6 +4702,7 @@ const CLASS_REGISTRATIONS_9: any[] = [
     InboxGetFrontDoorContextServerOperation,
     InboxGetParticipantAvatarServerOperation,
     InboxGetThreadServerOperation,
+    InboxGraphContributor,
     InboxHandleUrgentEscalationAction,
     InboxListAccountFoldersServerOperation,
     InboxListChannelsServerOperation,
@@ -4727,13 +4737,13 @@ const CLASS_REGISTRATIONS_9: any[] = [
     InboxUpdateAccountSyncPolicyServerOperation,
     InboxUpdateDraftServerOperation,
     LocalJsonMultiSourceInboxProvider,
-    MJCollaborationInboxProvider,
-    MJInboxAccountEntityServer,
-    MJInboxEntityLinkEntityServer,
 ];
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 const CLASS_REGISTRATIONS_10: any[] = [
+    MJCollaborationInboxProvider,
+    MJInboxAccountEntityServer,
+    MJInboxEntityLinkEntityServer,
     MJInboxMessageEntityServer,
     MJInboxRuleEntityServer,
     MJInboxThreadEntityServer,
@@ -4793,6 +4803,10 @@ const CLASS_REGISTRATIONS_10: any[] = [
     EntityBulkUpdateFieldServerOperation,
     GCPPubSubBroadcastProvider,
     GetPageMetricsAction,
+    GraphConfirmRelatedContextServerOperation,
+    GraphDismissRelatedContextServerOperation,
+    GraphGetRelatedContextServerOperation,
+    GraphRecordContextServerOperation,
     LibraryExportCollectionServerOperation,
     LibraryImportFolderServerOperation,
     MJEntityPermissionEntityServer,
@@ -4849,7 +4863,7 @@ export const CLASS_REGISTRATIONS: any[] = [
 export const CLASS_REGISTRATIONS_MANIFEST_LOADED = true;
 
 /** Total @RegisterClass decorated classes discovered in dependency tree */
-export const CLASS_REGISTRATIONS_COUNT = 2094;
+export const CLASS_REGISTRATIONS_COUNT = 2101;
 
 /** Packages imported by this manifest */
 export const CLASS_REGISTRATIONS_PACKAGES = [

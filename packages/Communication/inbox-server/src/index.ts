@@ -39,9 +39,11 @@ export * from './diagnostics/inbox-deployment-preflight.js';
 export * from './operations/inbox-remote-operations.js';
 export * from './actions/inbox-actions.js';
 export * from './actions/triage-workflow-actions.js';
+export * from './graph/inbox-graph-contributor.js';
 
 import { RegisterInboxZeroBypassRlsGuard } from '@memberjunction/core-entities-server';
 import { RegisterInboxAgentBindingEntityGuard } from './entities/inbox-agent-binding-entity-guard.js';
+import { InboxGraphContributor, RegisterInboxGraphContributor } from './graph/inbox-graph-contributor.js';
 import {
   InboxAIClassifyThreadAction,
   InboxApplyTriageOutcomesAction,
@@ -56,11 +58,14 @@ import {
 // enforce per-user bindings and strict owner isolation unconditionally on every server runtime.
 RegisterInboxAgentBindingEntityGuard();
 RegisterInboxZeroBypassRlsGuard();
+RegisterInboxGraphContributor();
 
 /** Tree-shaking anchor called by ServerBootstrap / manifests to register all Inbox classes. */
 export function LoadInboxServer(): void {
   RegisterInboxAgentBindingEntityGuard();
   RegisterInboxZeroBypassRlsGuard();
+  RegisterInboxGraphContributor();
+  void InboxGraphContributor;
   void InboxLoadTriageContextAction;
   void InboxEvaluateDeterministicRulesAction;
   void InboxFastDecisionTriageAction;
