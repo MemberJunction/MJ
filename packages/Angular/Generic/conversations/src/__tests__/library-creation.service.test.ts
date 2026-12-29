@@ -474,4 +474,87 @@ describe('LibraryCreationService — Connected Drive ACL pre-checks and >100 ite
     expect(audSpec.Title).toBe('Weekly Brief');
     expect(audSpec.Audio.Brief.FormatStyle).toBe('briefing');
   });
+
+  it('seeds Video, Audio, and Image MediaProjectSpec starter content with custom creative brief, Brand Kit, format, and duration', () => {
+    const service = createCreationService();
+    const kitId = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa';
+
+    const videoSpec = JSON.parse(
+      service.BuildStarterContent('video_production', 'Q4 Member Highlights', {
+        Prompt: 'Create a 45-second energetic recap of Q4 coaching milestones with KPI callouts',
+        Audience: 'ICF Board of Directors',
+        BrandKitID: kitId,
+        ArchetypeID: 'arch-1',
+        ArchetypeName: 'KPI Showcase',
+        VideoFormat: '9:16',
+        VideoDurationSeconds: 45,
+      }),
+    ) as {
+      BrandKitID: string;
+      Video: {
+        Archetype?: { ArchetypeID?: string; Name: string };
+        Brief: {
+          OneSentence: string;
+          Audience: string;
+          Purpose: string;
+          TargetDurationTicks: number;
+          Formats: string[];
+        };
+      };
+    };
+    expect(videoSpec.BrandKitID).toBe(kitId);
+    expect(videoSpec.Video.Brief.OneSentence).toContain('45-second energetic recap');
+    expect(videoSpec.Video.Brief.Audience).toBe('ICF Board of Directors');
+    expect(videoSpec.Video.Brief.TargetDurationTicks).toBe(45_000);
+    expect(videoSpec.Video.Brief.Formats).toEqual(['9:16']);
+    expect(videoSpec.Video.Archetype).toEqual({ ArchetypeID: 'arch-1', Name: 'KPI Showcase' });
+
+    const audioSpec = JSON.parse(
+      service.BuildStarterContent('audio_production', 'Chapter Briefing', {
+        Prompt: 'Summarize renewal trends and upcoming certification cohorts',
+        Audience: 'Regional Leaders',
+        BrandKitID: kitId,
+        AudioFormatStyle: 'podcast',
+        AudioOutputFormat: 'wav',
+      }),
+    ) as {
+      BrandKitID: string;
+      Audio: {
+        OutputFormat: string;
+        Brief: { Objective: string; Audience: string; FormatStyle: string };
+      };
+    };
+    expect(audioSpec.BrandKitID).toBe(kitId);
+    expect(audioSpec.Audio.Brief.Objective).toContain('renewal trends');
+    expect(audioSpec.Audio.Brief.FormatStyle).toBe('podcast');
+    expect(audioSpec.Audio.OutputFormat).toBe('wav');
+
+    const imgSpec = JSON.parse(
+      service.BuildStarterContent('image_production', 'Summit Hero', {
+        Prompt: 'Editorial sunlit atrium banner for the global coaching summit',
+        Audience: 'Conference Attendees',
+        BrandKitID: kitId,
+        ImageStylePreset: 'photorealistic',
+        ImageAspectRatio: '4:5',
+        ImageOutputFormat: 'webp',
+      }),
+    ) as {
+      BrandKitID: string;
+      Image: {
+        CreativeBrief: {
+          Objective: string;
+          Subject: string;
+          Audience: string;
+          StylePreset: string;
+          AspectRatio: string;
+          OutputFormat: string;
+        };
+      };
+    };
+    expect(imgSpec.BrandKitID).toBe(kitId);
+    expect(imgSpec.Image.CreativeBrief.Objective).toContain('sunlit atrium');
+    expect(imgSpec.Image.CreativeBrief.StylePreset).toBe('photorealistic');
+    expect(imgSpec.Image.CreativeBrief.AspectRatio).toBe('4:5');
+    expect(imgSpec.Image.CreativeBrief.OutputFormat).toBe('webp');
+  });
 });

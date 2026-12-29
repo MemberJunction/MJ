@@ -27,6 +27,7 @@ import {
   FormatVideoTime,
   GetVideoStatusBadgeVariant,
   MEDIA_STUDIO_ARTIFACT_TYPE_IDS,
+  ParseMediaStudioSpec,
   type MediaStudioGenerationRequestEvent,
   type MediaStudioPublishResult,
   type VideoBadgeVariant,
@@ -45,6 +46,7 @@ import {
   BuildProductionsAgentContext,
   CountActiveProductionPopoverFilters,
   FilterProductionCards,
+  MapBrandKitToCard,
   ParseArchetypeDefaultFormats,
   ProductionCardSnapshot,
   ProductionCardStatus,
@@ -177,6 +179,8 @@ export class VideoStudioProductionsResourceComponent
   private artifactsById = new Map<string, MJArtifactEntity>();
   private brandKitsById = new Map<string, MJBrandKitEntity>();
   private companiesById = new Map<string, string>();
+  private pendingProductionIdFromRoute: string | null = null;
+  private pendingOpenProduceCopilot = false;
 
   public readonly SlideInState = inject(VSStudioSlideInStateService);
   private readonly cdr = inject(ChangeDetectorRef);
@@ -944,6 +948,105 @@ export class VideoStudioProductionsResourceComponent
     this.cdr.markForCheck();
   }
 
+  /**
+   * Opens the Video Studio AI copilot slide-in for the currently selected production:
+   * - If the production already has a linked conversation, opens it in Iterate mode.
+   * - If the production was created outside a conversation (e.g., from Library), pre-populates
+   *   the brief form and composer draft from the production's saved MediaProjectSpec so the user
+   *   can immediately produce or iterate with the Video Studio agent.
+   */
+  public OpenProduceOrIterateCopilot(): void {
+    if (!this.SelectedProduction) {
+      return;
+    }
+    if (this.SelectedProductionConversationId) {
+      this.StartIterate();
+      return;
+    }
+
+    const production = this.SelectedProduction;
+    const parsed = ParseMediaStudioSpec(this.SelectedVersionEntity?.Content, {
+      ArtifactID: production.ID,
+      Title: production.Name,
+      ArtifactTypeName: production.ArtifactTypeName,
+    });
+
+    this.ShowGridInFocusMode = false;
+    this.SlideInState.OpenNewProduction();
+
+    const briefSummary = this.applySpecBriefToSlideIn(production, parsed?.Spec ?? null);
+    const versionNum = this.SelectedVersionEntity?.VersionNumber ?? production.VersionNumber ?? 1;
+    const draftLines = [
+      `Produce and iterate on "${production.Name}" (ArtifactID ${production.ID}, Version ${versionNum}).`,
+    ];
+    if (briefSummary) {
+      draftLines.push(`Creative Brief: ${briefSummary}`);
+    }
+    if (production.BrandKitName) {
+      draftLines.push(`Brand Kit: ${production.BrandKitName}`);
+    }
+    const draftPrompt = draftLines.join('\n');
+
+    if (this.StudioSlideIn) {
+      this.StudioSlideIn.DispatchGenerationPrompt(draftPrompt);
+    } else {
+      this.SlideInState.QueueGenerationPrompt(draftPrompt);
+    }
+    this.CopilotAppContext = this.buildCopilotAppContext();
+    this.syncAgentContext();
+    this.cdr.markForCheck();
+  }
+
+  private applySpecBriefToSlideIn(
+    production: ProductionCardSnapshot,
+    spec: ReturnType<typeof ParseMediaStudioSpec> extends infer R
+      ? R extends { Spec: infer S }
+        ? S | null
+        : never
+      : never,
+  ): string {
+    const brandKitId = spec?.BrandKitID ?? production.BrandKitID ?? null;
+    const matchedKit = this.findBrandKit(brandKitId);
+    if (matchedKit) {
+      this.SlideInState.BriefSelectedBrandKit = MapBrandKitToCard(matchedKit);
+      this.SlideInState.BriefSelectedBrandKitExplicitNone = false;
+    }
+
+    if (spec?.MediaKind === 'video') {
+      const brief = spec.Video.Brief;
+      const summary = brief.OneSentence?.trim() || brief.Purpose?.trim() || production.Description || production.Name;
+      this.SlideInState.BriefTopic = summary;
+      if (Array.isArray(brief.Formats) && brief.Formats.length > 0) {
+        this.SlideInState.BriefSelectedFormats = [...brief.Formats];
+      }
+      const tps = spec.TimebaseTicksPerSecond || 1000;
+      if (typeof brief.TargetDurationTicks === 'number' && brief.TargetDurationTicks > 0) {
+        this.SlideInState.BriefDurationSeconds = Math.max(5, Math.round(brief.TargetDurationTicks / tps));
+      }
+      return summary;
+    }
+
+    if (spec?.MediaKind === 'audio') {
+      const summary = spec.Audio.Brief.Objective?.trim() || production.Description || production.Name;
+      this.SlideInState.BriefTopic = summary;
+      return summary;
+    }
+
+    if (spec?.MediaKind === 'image') {
+      const summary =
+        spec.Image.CreativeBrief.Objective?.trim() ||
+        spec.Image.CreativeBrief.Subject?.trim() ||
+        production.Description ||
+        production.Name;
+      this.SlideInState.BriefTopic = summary;
+      return summary;
+    }
+
+    const fallback = production.Description?.trim() || production.Name;
+    this.SlideInState.BriefTopic = fallback;
+    return fallback;
+  }
+
   private async resolveProductionConversationId(
     artifactId: string,
   ): Promise<string | null> {
@@ -1406,7 +1509,10 @@ export class VideoStudioProductionsResourceComponent
     _source: 'popstate' | 'deeplink',
   ): void {
     const targetId = params['production'] ?? null;
+    const wantProduce = params['produce'] === '1' || params['produce'] === 'true';
     if (!targetId) {
+      this.pendingProductionIdFromRoute = null;
+      this.pendingOpenProduceCopilot = false;
       if (this.SelectedProduction) {
         void this.SelectProduction(null, false);
       }
@@ -1414,11 +1520,31 @@ export class VideoStudioProductionsResourceComponent
     }
 
     const resolution = ResolveVideoStudioItem(targetId, this.AllProductions, 'production');
-    if (
-      resolution.Ok &&
-      (!this.SelectedProduction || !UUIDsEqual(this.SelectedProduction.ID, resolution.Item.ID))
-    ) {
-      void this.SelectProduction(resolution.Item, false);
+    if (resolution.Ok) {
+      this.pendingProductionIdFromRoute = null;
+      this.pendingOpenProduceCopilot = false;
+      void this.selectResolvedProductionFromRoute(resolution.Item, wantProduce);
+      return;
+    }
+
+    // Target production isn't in AllProductions yet (either initial load is in flight or
+    // this cached tab hasn't seen a newly created production from Library). Refresh and open it.
+    this.pendingProductionIdFromRoute = targetId;
+    this.pendingOpenProduceCopilot = wantProduce;
+    if (!this.IsLoading) {
+      void this.LoadProductions(true);
+    }
+  }
+
+  private async selectResolvedProductionFromRoute(
+    item: ProductionCardSnapshot,
+    wantProduce: boolean,
+  ): Promise<void> {
+    if (!this.SelectedProduction || !UUIDsEqual(this.SelectedProduction.ID, item.ID)) {
+      await this.SelectProduction(item, false);
+    }
+    if (wantProduce && this.SelectedProduction && UUIDsEqual(this.SelectedProduction.ID, item.ID)) {
+      this.OpenProduceOrIterateCopilot();
     }
   }
 
@@ -1549,13 +1675,20 @@ export class VideoStudioProductionsResourceComponent
 
   private async restoreSelectionFromQueryParams(): Promise<void> {
     const params = this.GetQueryParams();
-    const targetId = params['production'];
+    const targetId = this.pendingProductionIdFromRoute ?? params['production'] ?? null;
+    const wantProduce =
+      this.pendingOpenProduceCopilot ||
+      params['produce'] === '1' ||
+      params['produce'] === 'true';
+    this.pendingProductionIdFromRoute = null;
+    this.pendingOpenProduceCopilot = false;
+
     if (!targetId) {
       return;
     }
     const resolution = ResolveVideoStudioItem(targetId, this.AllProductions, 'production');
     if (resolution.Ok) {
-      await this.SelectProduction(resolution.Item, false);
+      await this.selectResolvedProductionFromRoute(resolution.Item, wantProduce);
     }
   }
 

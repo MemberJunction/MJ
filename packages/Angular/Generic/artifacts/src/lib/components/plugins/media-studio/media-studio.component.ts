@@ -35,6 +35,7 @@ import {
   ValidateMediaImageRegionAnchor,
   ValidateMediaTimelineRangeAnchor,
   type AudioMediaProjectSpec,
+  type AudioProductionBrief,
   type ImageAspectRatio,
   type ImageEditMode,
   type ImageIterationSpec,
@@ -350,6 +351,7 @@ export class MediaStudioComponent extends BaseAngularComponent implements OnInit
   ];
 
   // Video Production state
+  public readonly VideoBriefFormats: readonly MediaVideoFormat[] = ['16:9', '9:16', '1:1'];
   public AvailableVideoFormats: MediaVideoFormat[] = [];
   public SelectedVideoFormat: MediaVideoFormat = '16:9';
   public BeatStripItems: VideoBeatStripItem[] = [];
@@ -358,6 +360,17 @@ export class MediaStudioComponent extends BaseAngularComponent implements OnInit
   public InlineVideoTracks: MediaTrack[] = [];
 
   // Audio Production state
+  public readonly AudioFormatStyles: ReadonlyArray<{
+    Value: NonNullable<AudioProductionBrief['FormatStyle']>;
+    Label: string;
+  }> = [
+    { Value: 'briefing', Label: 'Executive Briefing' },
+    { Value: 'executive-summary', Label: 'Executive Summary' },
+    { Value: 'podcast', Label: 'Podcast' },
+    { Value: 'narration', Label: 'Narration' },
+    { Value: 'custom', Label: 'Custom' },
+  ];
+  public readonly AudioOutputFormats: readonly ('mp3' | 'wav')[] = ['mp3', 'wav'];
   public AudioFileID: string | null = null;
   public NewSpeakerName = '';
   public NewSpeakerVoiceID = '';
@@ -913,15 +926,17 @@ export class MediaStudioComponent extends BaseAngularComponent implements OnInit
     this.cdr.markForCheck();
   }
 
-  public RequestOpenInVideoStudio(): void {
+  public RequestOpenInVideoStudio(openCopilot = false): void {
     if (!this.Spec) {
       return;
     }
+    this.FlushPendingSpecCommit();
     this.OpenInVideoStudio.emit({
       ArtifactID: this._artifactVersion?.ArtifactID || this.Spec.ProjectID,
       ArtifactVersionID: this._artifactVersion?.ID || undefined,
       MediaKind: this.Spec.MediaKind,
       Title: this.Spec.Title || this._artifactVersion?.Name || this.KindLabel,
+      ...(openCopilot ? { OpenCopilot: true } : {}),
     });
   }
 
@@ -1415,6 +1430,86 @@ export class MediaStudioComponent extends BaseAngularComponent implements OnInit
       return;
     }
     this.commitCurrentSpec();
+  }
+
+  public OnImageBriefFieldDraftChange(): void {
+    if (!this.ImageSpec || this._readonly) {
+      return;
+    }
+    this.scheduleDebouncedSpecCommit();
+    this.cdr.markForCheck();
+  }
+
+  public get VideoBriefDurationSeconds(): number {
+    const ticks = this.VideoSpec?.Video.Brief.TargetDurationTicks ?? 30 * MEDIA_TICKS_PER_SECOND;
+    const tps = this.VideoSpec?.TimebaseTicksPerSecond || MEDIA_TICKS_PER_SECOND;
+    return Math.max(5, Math.round(ticks / tps));
+  }
+
+  public IsVideoBriefFormatSelected(format: MediaVideoFormat): boolean {
+    return Boolean(this.VideoSpec?.Video.Brief.Formats?.includes(format));
+  }
+
+  public ToggleVideoBriefFormat(format: MediaVideoFormat): void {
+    const vidSpec = this.VideoSpec;
+    if (!vidSpec || this._readonly) {
+      return;
+    }
+    const current = Array.isArray(vidSpec.Video.Brief.Formats) ? [...vidSpec.Video.Brief.Formats] : [];
+    if (current.includes(format)) {
+      if (current.length <= 1) {
+        return;
+      }
+      vidSpec.Video.Brief.Formats = current.filter((f) => f !== format);
+    } else {
+      vidSpec.Video.Brief.Formats = [...current, format];
+    }
+    if (vidSpec.Video.Deliverables) {
+      vidSpec.Video.Deliverables.Formats = [...vidSpec.Video.Brief.Formats];
+    }
+    this.StatusNotice = `Updated target formats (${vidSpec.Video.Brief.Formats.join(', ')}).`;
+    this.commitCurrentSpec();
+    this.cdr.markForCheck();
+  }
+
+  public OnVideoBriefDurationChange(rawValue: string | number | null): void {
+    const vidSpec = this.VideoSpec;
+    if (!vidSpec || this._readonly) {
+      return;
+    }
+    const numeric = typeof rawValue === 'number' ? rawValue : Number(rawValue);
+    if (!Number.isFinite(numeric)) {
+      return;
+    }
+    const clampedSeconds = Math.max(5, Math.min(300, Math.round(numeric)));
+    const tps = vidSpec.TimebaseTicksPerSecond || MEDIA_TICKS_PER_SECOND;
+    vidSpec.Video.Brief.TargetDurationTicks = clampedSeconds * tps;
+    this.scheduleDebouncedSpecCommit();
+    this.cdr.markForCheck();
+  }
+
+  public OnVideoBriefFieldDraftChange(): void {
+    if (!this.VideoSpec || this._readonly) {
+      return;
+    }
+    this.scheduleDebouncedSpecCommit();
+    this.cdr.markForCheck();
+  }
+
+  public OnAudioBriefFieldDraftChange(): void {
+    if (!this.AudioSpec || this._readonly) {
+      return;
+    }
+    this.scheduleDebouncedSpecCommit();
+    this.cdr.markForCheck();
+  }
+
+  public CommitAudioBriefChange(): void {
+    if (!this.AudioSpec || this._readonly) {
+      return;
+    }
+    this.commitCurrentSpec();
+    this.cdr.markForCheck();
   }
 
   private submitImageIterationInternal(): void {
