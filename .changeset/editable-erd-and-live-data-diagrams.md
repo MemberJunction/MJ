@@ -4,6 +4,7 @@
 "@memberjunction/core-entities": minor
 "@memberjunction/diagram-core": minor
 "@memberjunction/diagram-react": minor
+"@memberjunction/integration-test-suite": minor
 "@memberjunction/ng-artifacts": minor
 "@memberjunction/ng-bootstrap": minor
 "@memberjunction/ng-bootstrap-lite": minor

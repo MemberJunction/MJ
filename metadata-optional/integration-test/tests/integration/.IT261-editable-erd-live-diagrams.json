@@ -1,0 +1,24 @@
+{
+  "fields": {
+    "TypeID": "@lookup:MJ: Test Types.Name=Integration Test",
+    "Name": "IT261 - Editable Custom ERDs & Live Data-Bound Diagrams Suite (CRDT, Frozen Snapshots, GraphQL RLS/FLS)",
+    "Description": "Exercises Editable Custom ERDs and Live Data-Bound Diagrams end-to-end in memory with fictional ICF fixtures: Yjs CRDT smuggling guards, concurrent same-record pin+badge convergence, frozen DiagramScene selector verification, and ResolveDiagramLiveBinding + ResolveDiagramErdMetadata auth-negative and viewer-scoped RLS/FLS happy-path checks.",
+    "InputDefinition": {},
+    "ExpectedOutcomes": {
+      "summary": "Both deterministic Editable ERD & Live Diagrams checks (ELD1-ELD2, including ResolveDiagramLiveBinding and ResolveDiagramErdMetadata auth-negative & happy-path) pass without database writes or live model calls."
+    },
+    "Configuration": {
+      "tier": "deterministic",
+      "transport": "server",
+      "checks": [
+        {
+          "type": "editable-erd-live-diagrams"
+        }
+      ]
+    },
+    "Status": "Active"
+  },
+  "primaryKey": {
+    "ID": "5D2F8A19-6C3E-4B17-9A82-3F4E1C7B2D01"
+  }
+}
