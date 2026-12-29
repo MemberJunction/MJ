@@ -14,6 +14,7 @@ import {
     type DiagramHierarchicalLayoutOptions,
 } from './layout.js';
 import { EditableDiagramLayers, NormalizeDiagramDocument } from './model-validation.js';
+import { ComputeDiagramRevision } from './operations.js';
 import {
     BuildDiagramObstacleRects,
     ComputeDiagramEdgeRoute,
@@ -89,6 +90,8 @@ export interface DiagramLayoutJobRequest {
     JobID: string;
     Revision: number;
     DocumentID: string;
+    /** Canonical document content revision hash captured when the job request was built. */
+    DocumentRevision?: string;
     PageID?: string;
     LayerID?: string;
     Kind: DiagramLayoutJobKind;
@@ -130,6 +133,8 @@ export interface DiagramLayoutJobResult {
     JobID: string;
     Revision: number;
     DocumentID: string;
+    /** Canonical document content revision hash copied from the originating request for stale-apply detection. */
+    DocumentRevision?: string;
     PageID?: string;
     LayerID?: string;
     Kind?: DiagramLayoutJobKind;
@@ -140,6 +145,30 @@ export interface DiagramLayoutJobResult {
     GroupBounds: Readonly<Record<string, DiagramRect>>;
     Routes: Readonly<Record<string, DiagramLayoutJobRouteResult>>;
     Metrics: DiagramLayoutJobMetrics;
+}
+
+/** Typed error raised when applying a layout job result whose document or revision no longer matches. */
+export class DiagramLayoutJobStaleError extends Error {
+    public readonly Code = 'STALE_REVISION' as const;
+    public constructor(
+        public readonly JobID: string,
+        public readonly ResultRevision: number,
+        public readonly ExpectedRevision: number | undefined,
+        public readonly ResultDocumentRevision: string | undefined,
+        public readonly CurrentDocumentRevision: string | undefined,
+        message: string,
+    ) {
+        super(message);
+        this.name = 'DiagramLayoutJobStaleError';
+    }
+}
+
+/** Options controlling staleness verification in `ApplyDiagramLayoutJobResult`. */
+export interface ApplyDiagramLayoutJobOptions {
+    /** Current monotonic job revision held by the caller; rejects when `result.Revision !== ExpectedRevision`. */
+    ExpectedRevision?: number;
+    /** Explicit canonical document revision hash to verify against `result.DocumentRevision`. */
+    ExpectedDocumentRevision?: string;
 }
 
 /** Structured-clone-safe error payload returned from a worker. */
@@ -273,6 +302,7 @@ export function BuildDiagramLayoutJobRequest(
         JobID: options.JobID,
         Revision: options.Revision,
         DocumentID: normalized.ID,
+        DocumentRevision: ComputeDiagramRevision(normalized),
         PageID: targetPageID,
         LayerID: options.LayerID,
         Kind: options.Kind,
@@ -294,6 +324,9 @@ export function ValidateDiagramLayoutJobRequest(raw: unknown): DiagramLayoutJobR
     const req = raw as Partial<DiagramLayoutJobRequest>;
     if (typeof req.JobID !== 'string' || !req.JobID.trim()) throw new Error('Layout job requires a non-empty JobID');
     if (typeof req.DocumentID !== 'string' || !req.DocumentID.trim()) throw new Error('Layout job requires a DocumentID');
+    if (req.DocumentRevision !== undefined && (typeof req.DocumentRevision !== 'string' || !req.DocumentRevision.trim())) {
+        throw new Error('Layout job DocumentRevision must be a non-empty string when provided');
+    }
     if (!Number.isInteger(req.Revision) || (req.Revision as number) < 0) {
         throw new Error('Layout job Revision must be a non-negative integer');
     }
@@ -513,6 +546,7 @@ export function ExecuteDiagramLayoutJob(
         JobID: request.JobID,
         Revision: request.Revision,
         DocumentID: request.DocumentID,
+        ...(request.DocumentRevision !== undefined ? { DocumentRevision: request.DocumentRevision } : {}),
         PageID: request.PageID,
         ...(request.LayerID !== undefined ? { LayerID: request.LayerID } : {}),
         Kind: request.Kind,
@@ -616,14 +650,55 @@ export function ExecuteDiagramRouteBatch(
  * Applies a completed `DiagramLayoutJobResult` onto a cloned `DiagramDocument`,
  * strictly respecting node/group locks, collapsed groups, locked layers, page/layer scope,
  * layout direction, port normalization, and edge-side updates.
+ *
+ * Rejects stale results with `DiagramLayoutJobStaleError` (`Code: 'STALE_REVISION'`) whenever:
+ * - `options.ExpectedRevision` is provided and does not match `result.Revision`, or
+ * - `result.DocumentRevision` (automatically stamped by `BuildDiagramLayoutJobRequest`) no longer
+ *   matches the current document's canonical revision (or `options.ExpectedDocumentRevision`),
+ *   preventing an in-flight job from silently overwriting concurrent drags or edits.
  */
 export function ApplyDiagramLayoutJobResult(
     doc: DiagramDocument,
     result: DiagramLayoutJobResult,
+    options?: ApplyDiagramLayoutJobOptions,
 ): DiagramDocument {
     const normalized = NormalizeDiagramDocument(doc, { wire: true });
     if (!DiagramIdsEqual(normalized.ID, result.DocumentID)) {
         throw new Error(`Layout job result DocumentID "${result.DocumentID}" does not match "${normalized.ID}"`);
+    }
+    if (options?.ExpectedRevision !== undefined && result.Revision !== options.ExpectedRevision) {
+        throw new DiagramLayoutJobStaleError(
+            result.JobID,
+            result.Revision,
+            options.ExpectedRevision,
+            result.DocumentRevision,
+            undefined,
+            `Layout job "${result.JobID}" revision ${result.Revision} is stale (expected revision ${options.ExpectedRevision}).`,
+        );
+    }
+    if (options?.ExpectedDocumentRevision !== undefined) {
+        if (result.DocumentRevision !== options.ExpectedDocumentRevision) {
+            throw new DiagramLayoutJobStaleError(
+                result.JobID,
+                result.Revision,
+                options.ExpectedRevision,
+                result.DocumentRevision,
+                options.ExpectedDocumentRevision,
+                `Layout job "${result.JobID}" document revision "${result.DocumentRevision ?? 'none'}" does not match expected "${options.ExpectedDocumentRevision}".`,
+            );
+        }
+    } else if (result.DocumentRevision !== undefined) {
+        const currentDocRevision = ComputeDiagramRevision(normalized);
+        if (currentDocRevision !== result.DocumentRevision) {
+            throw new DiagramLayoutJobStaleError(
+                result.JobID,
+                result.Revision,
+                options?.ExpectedRevision,
+                result.DocumentRevision,
+                currentDocRevision,
+                `Layout job "${result.JobID}" is stale because the document changed while the job was in flight.`,
+            );
+        }
     }
     if (result.Kind === 'route') {
         return CloneDiagramValue(normalized);

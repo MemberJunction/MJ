@@ -7,9 +7,23 @@
  * card source identifiers, parameters, or opaque host payloads into the DOM.
  */
 import { CanonicalDiagramKey, DiagramIdSet } from '../ids.js';
+import { CompareDiagramOrder, DiagramPaintComparator } from '../model-validation.js';
 import { RESTRICTED_CARD_PLACEHOLDER_LABEL } from '../scene.js';
-import { BuildDiagramShapePaths, type DiagramScenePath } from '../scene-geometry.js';
-import type { DiagramAnnotation, DiagramBadge, DiagramCard, DiagramNode, DiagramShapeKind } from '../types.js';
+import {
+    BuildDiagramShapePaths,
+    ComputeShapeContentBoxes,
+    ComputeTableBodyBox,
+    type DiagramScenePath,
+} from '../scene-geometry.js';
+import type {
+    DiagramAnnotation,
+    DiagramBadge,
+    DiagramCard,
+    DiagramLayer,
+    DiagramNode,
+    DiagramRect,
+    DiagramShapeKind,
+} from '../types.js';
 import { CreateHtmlElement, CreateSvgElement } from './dom-helpers.js';
 
 /** Default fallback shape width (px) for miniature stencil rendering. */
@@ -51,8 +65,45 @@ export type DiagramCardSlotRenderer = (slotContainer: HTMLElement, context: Diag
 export interface DiagramAnnotationRenderOptions {
     SelectedAnnotationIDs: DiagramIdSet;
     LockedLayerIDs?: DiagramIdSet;
+    Layers?: readonly DiagramLayer[];
     ReadOnly: boolean;
     RenderCardSlot?: DiagramCardSlotRenderer;
+}
+
+/**
+ * Sorts elements in canonical `DiagramPaintComparator` order and derives CSS `z-index`
+ * values that strictly honor layer order first and per-layer `ZIndex` second.
+ * On single-layer pages with integer `ZIndex` values, preserves integer `ZIndex` while
+ * enforcing `DiagramPaintComparator` DOM order; across multiple layers or non-integer
+ * `ZIndex` values, emits strictly increasing 1-based paint ranks.
+ */
+export function OrderDiagramDomElementsForPaint<T extends { ID: string; LayerID?: string; ZIndex?: number }>(
+    items: readonly T[],
+    kindRank: number,
+    layers?: readonly DiagramLayer[],
+): Array<{ Item: T; ZIndex: number | undefined }> {
+    if (items.length === 0) return [];
+    const orderedLayers = layers && layers.length > 0 ? [...layers].sort(CompareDiagramOrder) : [];
+    const sorted =
+        orderedLayers.length > 0
+            ? [...items].sort((a, b) =>
+                  DiagramPaintComparator(orderedLayers)({ item: a, rank: kindRank }, { item: b, rank: kindRank }),
+              )
+            : [...items];
+    const hasNonIntegerZ = sorted.some((item) => item.ZIndex !== undefined && !Number.isInteger(item.ZIndex));
+    const useDerivedRank = orderedLayers.length > 1 || hasNonIntegerZ;
+    return sorted.map((item, idx) => ({
+        Item: item,
+        ZIndex: useDerivedRank ? idx + 1 : item.ZIndex,
+    }));
+}
+
+/** Positions a DOM content or body container onto an L0 `ComputeShapeContentBoxes` rectangle. */
+export function ApplySceneBoxStyle(el: HTMLElement, box: DiagramRect): void {
+    el.style.left = `${box.X}px`;
+    el.style.top = `${box.Y}px`;
+    el.style.width = `${box.Width}px`;
+    el.style.height = `${box.Height}px`;
 }
 
 /** Returns true when `kind` uses the extended scene-path stencil body renderer. */
@@ -93,8 +144,14 @@ export function CreateSceneBackedSvg(
 }
 
 function createSvgPathFromScene(doc: Document, path: DiagramScenePath, kind: DiagramShapeKind): SVGPathElement {
+    const roleClass =
+        path.StrokeWidth <= 0
+            ? `mj-diagram-stencil-shape-header mj-diagram-stencil-shape-header--${kind}`
+            : path.Fill === 'none'
+              ? `mj-diagram-stencil-shape-stroke mj-diagram-stencil-shape-stroke--${kind}`
+              : `mj-diagram-stencil-shape-fill mj-diagram-stencil-shape-fill--${kind}`;
     const attrs: Record<string, string | number> = {
-        class: `mj-diagram-stencil-shape-fill mj-diagram-stencil-shape-fill--${kind}`,
+        class: roleClass,
         d: path.PathD,
         fill: path.Fill,
         stroke: path.StrokeWidth > 0 ? path.Stroke : 'none',
@@ -198,24 +255,33 @@ export function RenderDiagramNodeBadges(
 }
 
 /**
- * Renders any extended stencil shape (`subprocess`, `data`, `document`, `actor`,
- * `manual-operation`, `sticky`, `callout`, `page-reference`, `lifeline`, `table`, `card`)
- * using shared L0 `BuildDiagramShapePaths` vector geometry.
+ * Renders any SVG-backed stencil shape (`decision`, `database`, `note`, `subprocess`,
+ * `data`, `document`, `actor`, `manual-operation`, `sticky`, `callout`, `page-reference`,
+ * `lifeline`, `table`, `card`) using shared L0 `BuildDiagramShapePaths` vector geometry
+ * and `ComputeShapeContentBoxes` text/card placement for exact parity with `BuildDiagramScene`.
  */
-export function RenderRichStencilBody(
+export function RenderSceneBackedStencilBody(
     doc: Document,
     node: DiagramNode,
-    renderCardSlot?: DiagramCardSlotRenderer,
+    options?: {
+        FillToken?: string;
+        BorderToken?: string;
+        RenderCardSlot?: DiagramCardSlotRenderer;
+    },
 ): HTMLElement {
     const wrap = CreateHtmlElement(doc, 'div', `mj-diagram-stencil-svg-wrap mj-diagram-stencil-svg-wrap--${node.Kind}`);
-    const fillToken =
-        node.Kind === 'sticky'
-            ? 'var(--mj-status-warning-bg)'
-            : node.Kind === 'callout'
-              ? 'var(--mj-bg-surface-card)'
-              : 'var(--mj-bg-surface)';
-    const svg = CreateSceneBackedSvg(doc, node.Kind, node.Size.Width, node.Size.Height, { FillToken: fillToken });
-    const content = CreateHtmlElement(doc, 'div', `mj-diagram-stencil-content mj-diagram-stencil-content--${node.Kind}`);
+    const svg = CreateSceneBackedSvg(doc, node.Kind, node.Size.Width, node.Size.Height, {
+        FillToken: options?.FillToken,
+        BorderToken: options?.BorderToken,
+    });
+    const localRect: DiagramRect = { X: 0, Y: 0, Width: node.Size.Width, Height: node.Size.Height };
+    const { TextBox, CardSlotBox } = ComputeShapeContentBoxes(node.Kind, localRect, Boolean(node.Card));
+    const content = CreateHtmlElement(
+        doc,
+        'div',
+        `mj-diagram-stencil-content mj-diagram-stencil-content--positioned mj-diagram-stencil-content--${node.Kind}`,
+    );
+    ApplySceneBoxStyle(content, TextBox);
     content.appendChild(CreateHtmlElement(doc, 'div', 'mj-diagram-node-title', node.Label));
     if (node.Subtitle) {
         content.appendChild(CreateHtmlElement(doc, 'div', 'mj-diagram-node-subtitle', node.Subtitle));
@@ -225,15 +291,55 @@ export function RenderRichStencilBody(
         badge.dataset['targetPageId'] = node.TargetPageID;
         content.appendChild(badge);
     }
+
     const badgesRow = RenderDiagramNodeBadges(doc, node.Badges);
+    const bodyBox =
+        CardSlotBox ??
+        (node.Kind === 'table' && badgesRow ? ComputeTableBodyBox(localRect) : undefined);
+
+    if (bodyBox && (node.Card || badgesRow)) {
+        const body = CreateHtmlElement(doc, 'div', `mj-diagram-stencil-body mj-diagram-stencil-body--${node.Kind}`);
+        ApplySceneBoxStyle(body, bodyBox);
+        if (node.Card) {
+            body.appendChild(RenderDiagramCardSlot(doc, node.ID, 'node', node.Card, options?.RenderCardSlot));
+        }
+        if (badgesRow) {
+            body.appendChild(badgesRow);
+        }
+        wrap.append(svg, content, body);
+        return wrap;
+    }
+
     if (badgesRow) {
         content.appendChild(badgesRow);
     }
     if (node.Card) {
-        content.appendChild(RenderDiagramCardSlot(doc, node.ID, 'node', node.Card, renderCardSlot));
+        content.appendChild(RenderDiagramCardSlot(doc, node.ID, 'node', node.Card, options?.RenderCardSlot));
     }
     wrap.append(svg, content);
     return wrap;
+}
+
+/**
+ * Renders any extended stencil shape (`subprocess`, `data`, `document`, `actor`,
+ * `manual-operation`, `sticky`, `callout`, `page-reference`, `lifeline`, `table`, `card`)
+ * using shared L0 `BuildDiagramShapePaths` vector geometry.
+ */
+export function RenderRichStencilBody(
+    doc: Document,
+    node: DiagramNode,
+    renderCardSlot?: DiagramCardSlotRenderer,
+): HTMLElement {
+    const fillToken =
+        node.Kind === 'sticky'
+            ? 'var(--mj-status-warning-bg)'
+            : node.Kind === 'callout'
+              ? 'var(--mj-bg-surface-card)'
+              : 'var(--mj-bg-surface)';
+    return RenderSceneBackedStencilBody(doc, node, {
+        FillToken: fillToken,
+        RenderCardSlot: renderCardSlot,
+    });
 }
 
 /**
@@ -253,18 +359,19 @@ export function RenderDiagramAnnotations(
         if (id) existingByKey.set(CanonicalDiagramKey(id), el);
     }
 
+    const paintOrdered = OrderDiagramDomElementsForPaint(annotations, 3, options.Layers);
     const activeKeys = new Set<string>();
     const ordered: HTMLElement[] = [];
-    for (const ann of annotations) {
+    for (const { Item: ann, ZIndex: paintZIndex } of paintOrdered) {
         const key = CanonicalDiagramKey(ann.ID);
         activeKeys.add(key);
         const existing = existingByKey.get(key);
         if (existing) {
-            updateAnnotationElement(doc, existing, ann, options);
+            updateAnnotationElement(doc, existing, ann, paintZIndex, options);
             ordered.push(existing);
         } else {
             const created = CreateHtmlElement(doc, 'div', 'mj-diagram-annotation');
-            updateAnnotationElement(doc, created, ann, options);
+            updateAnnotationElement(doc, created, ann, paintZIndex, options);
             ordered.push(created);
         }
     }
@@ -283,6 +390,7 @@ function updateAnnotationElement(
     doc: Document,
     el: HTMLElement,
     ann: DiagramAnnotation,
+    paintZIndex: number | undefined,
     options: DiagramAnnotationRenderOptions,
 ): void {
     const selected = options.SelectedAnnotationIDs.Has(ann.ID);
@@ -307,7 +415,7 @@ function updateAnnotationElement(
     el.style.top = `${ann.Position.Y}px`;
     el.style.width = `${ann.Size.Width}px`;
     el.style.height = `${ann.Size.Height}px`;
-    if (ann.ZIndex !== undefined) el.style.zIndex = String(ann.ZIndex);
+    if (paintZIndex !== undefined) el.style.zIndex = String(paintZIndex);
     else el.style.removeProperty('z-index');
 
     const sig = JSON.stringify([
@@ -341,8 +449,23 @@ function buildAnnotationBody(
             }),
         );
     }
-    const content = CreateHtmlElement(doc, 'div', 'mj-diagram-annotation-content');
+    const localRect: DiagramRect = { X: 0, Y: 0, Width: ann.Size.Width, Height: ann.Size.Height };
+    const shapeKind: DiagramShapeKind = ann.Kind === 'label' ? 'custom' : ann.Kind;
+    const { TextBox, CardSlotBox } = ComputeShapeContentBoxes(shapeKind, localRect, Boolean(ann.Card));
+    const content = CreateHtmlElement(
+        doc,
+        'div',
+        'mj-diagram-annotation-content mj-diagram-annotation-content--positioned',
+    );
+    ApplySceneBoxStyle(content, TextBox);
     content.appendChild(CreateHtmlElement(doc, 'div', 'mj-diagram-annotation-text', ann.Text));
+    if (ann.Card && CardSlotBox) {
+        const body = CreateHtmlElement(doc, 'div', 'mj-diagram-stencil-body mj-diagram-stencil-body--annotation');
+        ApplySceneBoxStyle(body, CardSlotBox);
+        body.appendChild(RenderDiagramCardSlot(doc, ann.ID, 'annotation', ann.Card, renderCardSlot));
+        wrap.append(content, body);
+        return wrap;
+    }
     if (ann.Card) {
         content.appendChild(RenderDiagramCardSlot(doc, ann.ID, 'annotation', ann.Card, renderCardSlot));
     }

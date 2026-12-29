@@ -16,6 +16,7 @@ import {
     EstimateDiagramEdgeLabelSize,
 } from '../layout.js';
 import {
+    CompareDiagramOrder,
     DiagramPaintComparator,
     EditableDiagramLayers,
     NormalizeDiagramDocument,
@@ -482,7 +483,27 @@ export class MJDiagramCanvasController {
             Reason: reason,
             Source: this,
         });
+        if (this.destroyed || this.options.ReadOnly) {
+            return {
+                Success: false,
+                Code: 'permission-denied',
+                Message: this.destroyed
+                    ? 'Canvas controller was destroyed by host listener'
+                    : 'Diagram canvas became read-only during host listener',
+                FailedIndex: 0,
+                Revision: rev,
+            };
+        }
         if (this.options.Controlled) return candidate;
+        if (this.documentVersion !== versionBefore) {
+            return {
+                Success: false,
+                Code: 'permission-denied',
+                Message: 'Operation was superseded by host listener',
+                FailedIndex: 0,
+                Revision: rev,
+            };
+        }
 
         const prevPageID = this.activePageID;
         this.store.ApplyPreparedDocument(candidate.Document, reason);
@@ -492,6 +513,7 @@ export class MJDiagramCanvasController {
         const pageChanged = !DiagramIdsEqual(nextPageID, prevPageID);
         this.activePageID = nextPageID;
         if (pageChanged) this.store.ClearSelection();
+        else this.pruneSelectionToVisiblePage();
         this.refreshDocumentDerivedSettings();
         this.routeCache.InvalidateAll();
         this.syncRouteObstacles();
@@ -514,23 +536,28 @@ export class MJDiagramCanvasController {
             [{ Type: 'update_group', GroupID: group.ID, Changes: { Collapsed: collapsing } }],
             'toggle-group-collapse',
         );
-        if (res.Success && collapsing) {
-            this.pruneSelectionToVisiblePage();
-        }
         return res.Success;
     }
 
     private pruneSelectionToVisiblePage(): void {
+        const sel = this.store.Selection;
+        const curAnns = sel.AnnotationIDs ?? [];
+        if (
+            sel.NodeIDs.length === 0 &&
+            sel.EdgeIDs.length === 0 &&
+            sel.GroupIDs.length === 0 &&
+            curAnns.length === 0
+        ) {
+            return;
+        }
         const visible = this.getVisiblePageDocument(this.store.Document);
         const visNodes = new DiagramIdSet(visible.Nodes.map((n) => n.ID));
         const visEdges = new DiagramIdSet(visible.Edges.map((e) => e.ID));
         const visGroups = new DiagramIdSet(visible.Groups.map((g) => g.ID));
         const visAnns = new DiagramIdSet((visible.Annotations ?? []).map((a) => a.ID));
-        const sel = this.store.Selection;
         const nextNodes = sel.NodeIDs.filter((id) => visNodes.Has(id));
         const nextEdges = sel.EdgeIDs.filter((id) => visEdges.Has(id));
         const nextGroups = sel.GroupIDs.filter((id) => visGroups.Has(id));
-        const curAnns = sel.AnnotationIDs ?? [];
         const nextAnns = curAnns.filter((id) => visAnns.Has(id));
         if (
             nextNodes.length !== sel.NodeIDs.length ||
@@ -538,11 +565,11 @@ export class MJDiagramCanvasController {
             nextGroups.length !== sel.GroupIDs.length ||
             nextAnns.length !== curAnns.length
         ) {
-            this.Select({
+            this.store.Select({
                 NodeIDs: nextNodes,
                 EdgeIDs: nextEdges,
                 GroupIDs: nextGroups,
-                AnnotationIDs: nextAnns,
+                ...(sel.AnnotationIDs !== undefined ? { AnnotationIDs: nextAnns } : {}),
             });
         }
     }
@@ -670,6 +697,8 @@ export class MJDiagramCanvasController {
         const pageChanged = !DiagramIdsEqual(this.activePageID, prevPageID);
         if (pageChanged) {
             this.store.ClearSelection();
+        } else {
+            this.pruneSelectionToVisiblePage();
         }
 
         const versionAtRender = this.documentVersion;
@@ -833,6 +862,7 @@ export class MJDiagramCanvasController {
         if (before.Cancel || this.destroyed || this.documentVersion !== versionBefore) return false;
 
         this.store.Select(normalized);
+        this.pruneSelectionToVisiblePage();
         this.Render();
         this.emit('AfterSelectionChange', new AfterDiagramSelectionChangeEventArgs(this, this.store.Selection, prev));
         return true;
@@ -1060,6 +1090,7 @@ export class MJDiagramCanvasController {
         const pageChanged = !DiagramIdsEqual(nextPageID, prevPageID);
         this.activePageID = nextPageID;
         if (pageChanged) this.store.ClearSelection();
+        else this.pruneSelectionToVisiblePage();
         this.refreshDocumentDerivedSettings();
         this.routeCache.InvalidateAll();
         this.syncRouteObstacles();
@@ -1120,6 +1151,7 @@ export class MJDiagramCanvasController {
         const pageChanged = !DiagramIdsEqual(nextPageID, prevPageID);
         this.activePageID = nextPageID;
         if (pageChanged) this.store.ClearSelection();
+        else this.pruneSelectionToVisiblePage();
         this.refreshDocumentDerivedSettings();
         this.routeCache.InvalidateAll();
         this.syncRouteObstacles();
@@ -1213,10 +1245,15 @@ export class MJDiagramCanvasController {
         this.stageEl.classList.toggle('mj-diagram-stage--grid', this.options.ShowGrid);
         this.stageEl.classList.toggle('mj-diagram-stage--pan', this.panMode);
 
+        const activePageLayers = (doc.Layers ?? [])
+            .filter((l) => DiagramIdsEqual(l.PageID, this.activePageID))
+            .sort(CompareDiagramOrder);
+
         RenderDiagramGroups(this.ownerDoc, this.groupsLayerEl, slice.Groups, {
             SelectedNodeIDs: selectedNodes,
             SelectedGroupIDs: selectedGroups,
             LockedLayerIDs: lockedLayers,
+            Layers: activePageLayers,
             ReadOnly: this.options.ReadOnly,
             LayoutDirection: this.options.LayoutDirection,
         });
@@ -1224,6 +1261,7 @@ export class MJDiagramCanvasController {
             SelectedNodeIDs: selectedNodes,
             SelectedGroupIDs: selectedGroups,
             LockedLayerIDs: lockedLayers,
+            Layers: activePageLayers,
             ConnectSourceNodeID: this.keyboardConnectSourceID,
             ReadOnly: this.options.ReadOnly,
             LayoutDirection: this.options.LayoutDirection,
@@ -1233,6 +1271,7 @@ export class MJDiagramCanvasController {
         RenderDiagramAnnotations(this.ownerDoc, this.annotationsLayerEl, slice.Annotations, {
             SelectedAnnotationIDs: selectedAnnotations,
             LockedLayerIDs: lockedLayers,
+            Layers: activePageLayers,
             ReadOnly: this.options.ReadOnly,
             RenderCardSlot: this.options.RenderCardSlot,
         });
@@ -2464,12 +2503,21 @@ function collectVisibleDomPageSlice(doc: DiagramDocument, pageID: string): Visib
         else nodes.push(n);
     }
 
+    const orderedPageLayers = layers
+        .filter((l) => DiagramIdsEqual(l.PageID, pageID))
+        .sort(CompareDiagramOrder);
+    const rawEdges = collectEffectiveDomPageEdges(doc.Edges, isVisible, layerNodeIDs, collapsedOwnerByNodeID);
+    const paintCmp = orderedPageLayers.length > 0 ? DiagramPaintComparator(orderedPageLayers) : null;
+    const sortedEdges = paintCmp
+        ? [...rawEdges].sort((a, b) => paintCmp({ item: a.Edge, rank: 1 }, { item: b.Edge, rank: 1 }))
+        : rawEdges;
+
     return {
         Groups: groups,
         CollapsedGroupProxies: collapsedGroupProxies,
         CollapsedGroupHeightMap: collapsedGroupHeightMap,
         Nodes: nodes,
-        Edges: collectEffectiveDomPageEdges(doc.Edges, isVisible, layerNodeIDs, collapsedOwnerByNodeID),
+        Edges: sortedEdges,
         Annotations: (doc.Annotations ?? []).filter(isVisible),
         LockedLayers: lockedLayers,
     };

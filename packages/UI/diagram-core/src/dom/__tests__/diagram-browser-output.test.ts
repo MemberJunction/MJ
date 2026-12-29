@@ -13,6 +13,7 @@ import {
 import {
     ApplyDiagramLayoutJobResult,
     BuildDiagramLayoutJobRequest,
+    DiagramLayoutJobStaleError,
     ExecuteDiagramLayoutJob,
     type DiagramLayoutWorkerMessage,
     type DiagramLayoutWorkerResponse,
@@ -668,6 +669,70 @@ describe('PR1-S08: pure L0 layout-job, browser-only Canvas 2D PNG, and cancellab
             const id = `pe-${i}`;
             expect(progressive.Routes[id], `route ${id} diverged across batch boundary`).toEqual(singlePass.Routes[id]);
         }
+        client.Dispose();
+    });
+
+    it('F-6: rejects stale layout/route results with DiagramLayoutJobStaleError when the document is edited while a job is in flight', async () => {
+        const originalDoc = createIcfSampleDoc(4);
+        const mockWorker = new MockLayoutWorker();
+        const client = new DiagramLayoutWorkerClient({ WorkerFactory: () => mockWorker, IdleTerminateMs: 0 });
+
+        // 1. Submit layout-and-route job at revision 1
+        const req = BuildDiagramLayoutJobRequest(originalDoc, {
+            JobID: 'inflight-drag-1',
+            Revision: 1,
+            Kind: 'layout-and-route',
+            PageID: 'p1',
+        });
+        expect(req.DocumentRevision).toBeTruthy();
+        const jobPromise = client.RunJob(req);
+
+        // 2. While the worker job is in flight, the user drags node icf-n-0 (no newer job submitted, no CancelAll called)
+        const draggedDoc: DiagramDocument = {
+            ...originalDoc,
+            Nodes: originalDoc.Nodes.map((n) =>
+                n.ID === 'icf-n-0' ? { ...n, Position: { X: 512, Y: 284 } } : n,
+            ),
+        };
+
+        // 3. Worker finishes and returns result for the pre-drag snapshot
+        const computed = ExecuteDiagramLayoutJob(req, 'worker');
+        mockWorker.EmitMessage({ Type: 'result', Result: computed });
+        const finished = await jobPromise;
+
+        // Applying the stale result to draggedDoc MUST throw DiagramLayoutJobStaleError instead of overwriting the drag
+        let caught: unknown;
+        try {
+            ApplyDiagramLayoutJobResult(draggedDoc, finished);
+        } catch (err) {
+            caught = err;
+        }
+        expect(caught).toBeInstanceOf(DiagramLayoutJobStaleError);
+        expect((caught as DiagramLayoutJobStaleError).Code).toBe('STALE_REVISION');
+        expect((caught as DiagramLayoutJobStaleError).JobID).toBe('inflight-drag-1');
+        expect(draggedDoc.Nodes[0]!.Position).toEqual({ X: 512, Y: 284 });
+
+        // 4. Explicit ExpectedRevision mismatch also throws DiagramLayoutJobStaleError even without DocumentRevision
+        const withoutDocRev = { ...finished };
+        delete withoutDocRev.DocumentRevision;
+        expect(() => ApplyDiagramLayoutJobResult(originalDoc, withoutDocRev, { ExpectedRevision: 2 })).toThrow(
+            DiagramLayoutJobStaleError,
+        );
+
+        // 5. Route-only stale result is also rejected when the document changed in flight
+        const routeReq = BuildDiagramLayoutJobRequest(originalDoc, {
+            JobID: 'inflight-route-2',
+            Revision: 2,
+            Kind: 'route',
+            PageID: 'p1',
+        });
+        const routeResult = ExecuteDiagramLayoutJob(routeReq, 'worker');
+        expect(() => ApplyDiagramLayoutJobResult(draggedDoc, routeResult)).toThrow(DiagramLayoutJobStaleError);
+
+        // 6. Matching unchanged document & ExpectedRevision applies cleanly
+        const applied = ApplyDiagramLayoutJobResult(originalDoc, finished, { ExpectedRevision: 1 });
+        expect(applied.ID).toBe(originalDoc.ID);
+
         client.Dispose();
     });
 });

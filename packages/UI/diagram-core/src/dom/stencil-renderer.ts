@@ -5,15 +5,16 @@
  */
 import { CanonicalDiagramKey, DiagramIdMap, DiagramIdSet } from '../ids.js';
 import { ComputeDiagramPortPlacements } from '../routing.js';
-import type { DiagramGroup, DiagramLayoutDirection, DiagramNode } from '../types.js';
+import type { DiagramGroup, DiagramLayer, DiagramLayoutDirection, DiagramNode } from '../types.js';
 import { CreateHtmlElement } from './dom-helpers.js';
 import {
     ComputeDiagramCardSignature,
-    CreateSceneBackedSvg,
     IsRichStencilKind,
+    OrderDiagramDomElementsForPaint,
     RenderDiagramCardSlot,
     RenderDiagramNodeBadges,
     RenderRichStencilBody,
+    RenderSceneBackedStencilBody,
     type DiagramCardSlotRenderer,
 } from './rich-stencils.js';
 
@@ -52,6 +53,7 @@ export interface DiagramStencilRenderOptions {
     SelectedNodeIDs: DiagramIdSet;
     SelectedGroupIDs: DiagramIdSet;
     LockedLayerIDs?: DiagramIdSet;
+    Layers?: readonly DiagramLayer[];
     ConnectSourceNodeID?: string | null;
     ReadOnly: boolean;
     LayoutDirection?: DiagramLayoutDirection;
@@ -79,19 +81,20 @@ export function RenderDiagramGroups(
     const groupById = new DiagramIdMap<DiagramGroup>();
     for (const g of groups) groupById.Set(g.ID, g);
 
+    const paintOrdered = OrderDiagramDomElementsForPaint(groups, 0, options.Layers);
     const activeKeys = new Set<string>();
     const ordered: HTMLElement[] = [];
-    for (const group of groups) {
+    for (const { Item: group, ZIndex: paintZIndex } of paintOrdered) {
         const key = CanonicalDiagramKey(group.ID);
         activeKeys.add(key);
         const depth = computeGroupNestingDepth(group, groupById);
         const existing = existingByKey.get(key);
         if (existing) {
-            updateGroupElement(doc, existing, group, depth, options);
+            updateGroupElement(doc, existing, group, depth, paintZIndex, options);
             ordered.push(existing);
         } else {
             const el = CreateHtmlElement(doc, 'div', 'mj-diagram-group');
-            updateGroupElement(doc, el, group, depth, options);
+            updateGroupElement(doc, el, group, depth, paintZIndex, options);
             ordered.push(el);
         }
     }
@@ -127,6 +130,7 @@ function updateGroupElement(
     el: HTMLElement,
     group: DiagramGroup,
     depth: number,
+    paintZIndex: number | undefined,
     options: DiagramStencilRenderOptions,
 ): void {
     const selected = options.SelectedGroupIDs.Has(group.ID);
@@ -160,7 +164,7 @@ function updateGroupElement(
     el.style.top = `${group.Position.Y}px`;
     el.style.width = `${group.Size.Width}px`;
     el.style.height = `${collapsed ? headerHeight : group.Size.Height}px`;
-    if (group.ZIndex !== undefined) el.style.zIndex = String(group.ZIndex);
+    if (paintZIndex !== undefined) el.style.zIndex = String(paintZIndex);
     else el.style.removeProperty('z-index');
     if (group.AccentColor) el.style.setProperty('--mj-diagram-group-accent', group.AccentColor);
     else el.style.removeProperty('--mj-diagram-group-accent');
@@ -209,17 +213,18 @@ export function RenderDiagramNodes(
         if (id) existingByKey.set(CanonicalDiagramKey(id), el);
     }
 
+    const paintOrdered = OrderDiagramDomElementsForPaint(nodes, 2, options.Layers);
     const activeKeys = new Set<string>();
     const ordered: HTMLElement[] = [];
-    for (const node of nodes) {
+    for (const { Item: node, ZIndex: paintZIndex } of paintOrdered) {
         const key = CanonicalDiagramKey(node.ID);
         activeKeys.add(key);
         const existing = existingByKey.get(key);
         if (existing) {
-            updateNodeElement(doc, existing, node, options);
+            updateNodeElement(doc, existing, node, paintZIndex, options);
             ordered.push(existing);
         } else {
-            ordered.push(createNodeElement(doc, node, options));
+            ordered.push(createNodeElement(doc, node, paintZIndex, options));
         }
     }
 
@@ -236,9 +241,14 @@ export function RenderDiagramNodes(
     }
 }
 
-function createNodeElement(doc: Document, node: DiagramNode, options: DiagramStencilRenderOptions): HTMLElement {
+function createNodeElement(
+    doc: Document,
+    node: DiagramNode,
+    paintZIndex: number | undefined,
+    options: DiagramStencilRenderOptions,
+): HTMLElement {
     const el = CreateHtmlElement(doc, 'div', 'mj-diagram-node');
-    updateNodeElement(doc, el, node, options);
+    updateNodeElement(doc, el, node, paintZIndex, options);
     return el;
 }
 
@@ -246,6 +256,7 @@ function updateNodeElement(
     doc: Document,
     el: HTMLElement,
     node: DiagramNode,
+    paintZIndex: number | undefined,
     options: DiagramStencilRenderOptions,
 ): void {
     const selected = options.SelectedNodeIDs.Has(node.ID);
@@ -275,7 +286,7 @@ function updateNodeElement(
     el.style.top = `${node.Position.Y}px`;
     el.style.width = `${node.Size.Width}px`;
     el.style.height = `${node.Size.Height}px`;
-    if (node.ZIndex !== undefined) el.style.zIndex = String(node.ZIndex);
+    if (paintZIndex !== undefined) el.style.zIndex = String(paintZIndex);
     else el.style.removeProperty('z-index');
     if (node.AccentColor) el.style.setProperty('--mj-diagram-accent', node.AccentColor);
     else el.style.removeProperty('--mj-diagram-accent');
@@ -379,33 +390,11 @@ function renderSvgBackedStencil(
     node: DiagramNode,
     renderCardSlot?: DiagramCardSlotRenderer,
 ): HTMLElement {
-    const wrap = CreateHtmlElement(doc, 'div', 'mj-diagram-stencil-svg-wrap');
-    const svg = CreateSceneBackedSvg(doc, node.Kind, node.Size.Width, node.Size.Height, {
+    return RenderSceneBackedStencilBody(doc, node, {
         FillToken: node.Kind === 'note' ? 'var(--mj-status-warning-bg)' : 'var(--mj-bg-surface)',
         BorderToken: node.Kind === 'note' ? 'var(--mj-status-warning-border)' : 'var(--mj-border-strong)',
+        RenderCardSlot: renderCardSlot,
     });
-
-    const contentClass =
-        node.Kind === 'database'
-            ? 'mj-diagram-stencil-content mj-diagram-stencil-content--database'
-            : node.Kind === 'note'
-              ? 'mj-diagram-stencil-content mj-diagram-stencil-content--note'
-              : 'mj-diagram-stencil-content';
-    const content = CreateHtmlElement(doc, 'div', contentClass);
-    content.appendChild(CreateHtmlElement(doc, 'div', 'mj-diagram-node-title', node.Label));
-    if (node.Subtitle) {
-        content.appendChild(CreateHtmlElement(doc, 'div', 'mj-diagram-node-subtitle', node.Subtitle));
-    }
-    const badgesRow = RenderDiagramNodeBadges(doc, node.Badges);
-    if (badgesRow) {
-        content.appendChild(badgesRow);
-    }
-    if (node.Card) {
-        content.appendChild(RenderDiagramCardSlot(doc, node.ID, 'node', node.Card, renderCardSlot));
-    }
-
-    wrap.append(svg, content);
-    return wrap;
 }
 
 function reconcilePortHandles(

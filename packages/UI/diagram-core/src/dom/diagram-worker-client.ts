@@ -121,6 +121,11 @@ interface PendingWorkerJob {
 /**
  * Manages cancellable layout and routing jobs over an injected Web Worker with
  * strict revision ordering, stale-response disposal, and honest deterministic fallback.
+ *
+ * Host controllers should call `CancelAll()` on every document edit and page switch to
+ * abort superseded background work immediately, and apply results via
+ * `ApplyDiagramLayoutJobResult(currentDoc, result, { ExpectedRevision })` so concurrent
+ * edits while a job is in flight are rejected with `DiagramLayoutJobStaleError`.
  */
 export class DiagramLayoutWorkerClient {
     private readonly maxSyncFallbackNodes: number;
@@ -432,6 +437,7 @@ export class DiagramLayoutWorkerClient {
                 JobID: request.JobID,
                 Revision: request.Revision,
                 DocumentID: request.DocumentID,
+                ...(request.DocumentRevision !== undefined ? { DocumentRevision: request.DocumentRevision } : {}),
                 PageID: request.PageID,
                 ...(request.LayerID !== undefined ? { LayerID: request.LayerID } : {}),
                 Kind: request.Kind,

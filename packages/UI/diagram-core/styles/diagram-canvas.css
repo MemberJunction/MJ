@@ -238,6 +238,7 @@
     top: 0;
     left: 0;
     pointer-events: none;
+    z-index: 2;
 }
 
 .mj-diagram-group {
@@ -544,8 +545,34 @@
     filter: drop-shadow(0 1px 2px rgba(0, 0, 0, 0.06));
 }
 
+.mj-diagram-stencil-shape-header {
+    fill: color-mix(in srgb, var(--mj-diagram-accent, var(--mj-brand-primary)) 12%, var(--mj-bg-surface-card));
+    stroke: none;
+}
+
+.mj-diagram-stencil-shape-stroke {
+    fill: none;
+    stroke: var(--mj-diagram-accent, var(--mj-border-strong));
+}
+
+.mj-diagram-stencil-shape-stroke--actor {
+    stroke: var(--mj-diagram-accent, var(--mj-brand-primary));
+}
+
+.mj-diagram-stencil-shape-fill--table,
+.mj-diagram-stencil-shape-fill--card,
+.mj-diagram-stencil-shape-stroke--table,
+.mj-diagram-stencil-shape-stroke--card {
+    stroke: var(--mj-border-strong);
+}
+
 .mj-diagram-stencil-shape-fill--note {
     fill: color-mix(in srgb, var(--mj-status-warning) 10%, var(--mj-bg-surface));
+    stroke: var(--mj-status-warning-border);
+}
+
+.mj-diagram-stencil-shape-stroke--note,
+.mj-diagram-stencil-shape-stroke--sticky {
     stroke: var(--mj-status-warning-border);
 }
 
@@ -559,8 +586,16 @@
     stroke: var(--mj-border-strong);
 }
 
+.mj-diagram-annotation--tone-neutral .mj-diagram-stencil-shape-stroke {
+    stroke: var(--mj-border-strong);
+}
+
 .mj-diagram-annotation--tone-brand .mj-diagram-stencil-shape-fill {
     fill: color-mix(in srgb, var(--mj-brand-primary) 12%, var(--mj-bg-surface));
+    stroke: var(--mj-brand-primary);
+}
+
+.mj-diagram-annotation--tone-brand .mj-diagram-stencil-shape-stroke {
     stroke: var(--mj-brand-primary);
 }
 
@@ -569,8 +604,16 @@
     stroke: var(--mj-status-info-border);
 }
 
+.mj-diagram-annotation--tone-info .mj-diagram-stencil-shape-stroke {
+    stroke: var(--mj-status-info-border);
+}
+
 .mj-diagram-annotation--tone-success .mj-diagram-stencil-shape-fill {
     fill: var(--mj-status-success-bg);
+    stroke: var(--mj-status-success-border);
+}
+
+.mj-diagram-annotation--tone-success .mj-diagram-stencil-shape-stroke {
     stroke: var(--mj-status-success-border);
 }
 
@@ -579,14 +622,26 @@
     stroke: var(--mj-status-warning-border);
 }
 
+.mj-diagram-annotation--tone-warning .mj-diagram-stencil-shape-stroke {
+    stroke: var(--mj-status-warning-border);
+}
+
 .mj-diagram-annotation--tone-error .mj-diagram-stencil-shape-fill {
     fill: var(--mj-status-error-bg);
+    stroke: var(--mj-status-error-border);
+}
+
+.mj-diagram-annotation--tone-error .mj-diagram-stencil-shape-stroke {
     stroke: var(--mj-status-error-border);
 }
 
 .mj-diagram-node--selected .mj-diagram-stencil-shape-fill {
     stroke: var(--mj-brand-primary);
     stroke-width: 2.5;
+}
+
+.mj-diagram-node--selected .mj-diagram-stencil-shape-stroke {
+    stroke: var(--mj-brand-primary);
 }
 
 .mj-diagram-stencil-content {
@@ -606,7 +661,8 @@
     padding-top: 22px;
 }
 
-.mj-diagram-stencil-content--note {
+.mj-diagram-stencil-content--note,
+.mj-diagram-stencil-content--sticky {
     align-items: flex-start;
     text-align: left;
     width: 100%;
@@ -614,6 +670,8 @@
 }
 
 .mj-diagram-stencil-content--actor {
+    width: 100%;
+    height: 100%;
     justify-content: flex-end;
     padding-bottom: 6px;
 }
@@ -621,10 +679,50 @@
 .mj-diagram-stencil-content--table,
 .mj-diagram-stencil-content--lifeline,
 .mj-diagram-stencil-content--card {
-    justify-content: flex-start;
     width: 100%;
+    height: 100%;
+    justify-content: flex-start;
     padding: 8px 12px;
     gap: 4px;
+}
+
+.mj-diagram-stencil-content--positioned {
+    position: absolute;
+    padding: 0;
+    max-width: none;
+    justify-content: center;
+    gap: 2px;
+}
+
+.mj-diagram-stencil-content--positioned .mj-diagram-node-badges {
+    margin-top: 2px;
+}
+
+.mj-diagram-stencil-body {
+    position: absolute;
+    z-index: 1;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: flex-start;
+    gap: 4px;
+    pointer-events: none;
+    overflow: hidden;
+}
+
+.mj-diagram-stencil-body .mj-diagram-card-slot {
+    flex: 1 1 auto;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    margin-top: 0;
+    min-height: 0;
+}
+
+.mj-diagram-stencil-body .mj-diagram-node-badges {
+    margin-top: 0;
+    flex-shrink: 0;
+    justify-content: center;
 }
 
 .mj-diagram-card-slot {
@@ -677,6 +775,10 @@
     stroke-width: 2.4;
 }
 
+.mj-diagram-annotation--selected .mj-diagram-stencil-shape-stroke {
+    stroke: var(--mj-brand-primary);
+}
+
 .mj-diagram-annotation--selected.mj-diagram-annotation--label {
     outline: 1.5px dashed var(--mj-brand-primary);
     border-radius: var(--mj-radius-sm);
@@ -700,6 +802,19 @@
     flex-direction: column;
     gap: 4px;
     pointer-events: none;
+}
+
+.mj-diagram-annotation-content--positioned {
+    position: absolute;
+    padding: 0;
+    justify-content: center;
+    align-items: flex-start;
+    text-align: left;
+}
+
+.mj-diagram-annotation--label .mj-diagram-annotation-content--positioned {
+    align-items: center;
+    text-align: center;
 }
 
 .mj-diagram-annotation-text {
@@ -793,7 +908,8 @@
     justify-content: center;
 }
 
-.mj-diagram-stencil-content--note .mj-diagram-node-badges {
+.mj-diagram-stencil-content--note .mj-diagram-node-badges,
+.mj-diagram-stencil-content--sticky .mj-diagram-node-badges {
     justify-content: flex-start;
 }
 
