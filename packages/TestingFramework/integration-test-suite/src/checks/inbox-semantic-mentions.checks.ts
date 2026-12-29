@@ -1,11 +1,13 @@
 /** IT254. Substitute only synthetic search hits and closed-set decisions. Authorization,
  * persistence, grant revocation and personal graph writes run against the integration DB. */
 import { randomUUID } from 'node:crypto';
-import { RunView, WellKnownUserSource, type BaseEntity, type UserInfo } from '@memberjunction/core';
+import { FlushPendingVisibilityAuditWrites, RunView, UserInfo, UserRoleInfo, WellKnownUserSource, type BaseEntity } from '@memberjunction/core';
 import type {
-    MJArtifactEntity, MJFileEntity, MJGraphEdgeEntity, MJInboxAccountEntity, MJInboxEntityLinkEntity, RelatedContextTargetKind,
+    MJArtifactEntity, MJArtifactVersionEntity, MJFileEntity, MJGraphEdgeEntity, MJInboxAccountEntity, MJInboxEntityLinkEntity,
+    MJUserEntity, MJUserRoleEntity, RelatedContextTargetKind,
 } from '@memberjunction/core-entities';
 import { UserScopedGraphService } from '@memberjunction/core-entities-server';
+import { UserCache } from '@memberjunction/generic-database-provider';
 import { EscapeSQLString, UUIDsEqual } from '@memberjunction/global';
 import {
     CreatePrincipalContext, SEMANTIC_SPAN_RESOLVER_ID, InboxService, LoadInboxServer, PersistSemanticLinks,
@@ -19,6 +21,9 @@ import {
     CleanupWave5Fixtures, CreateWave5Concept, CreateWave5Graph, CreateWave5TeardownTracker, CreateWave5User,
     GrantWave5GraphPermission, ResolveWave5Lookups, type Wave5TeardownTracker,
 } from './canon-wave5-promotion.fixtures.js';
+import {
+    DeleteRecordChangesForEntityRecord, DeleteRecordChangesForUser, ExecDialectSQL, QuoteIdent, QuoteTable,
+} from './canon-wave2-security.fixtures.js';
 import { CreateSeededInboxThreadAndMessage, DeleteInboxDataForAccount } from './inbox-management-skill.checks.js';
 import { AddStorageFixturePermission, type AccountFixture } from './storage.checks.js';
 import { UseMemoryStorage } from './video-studio-fakes.js';
@@ -51,14 +56,64 @@ async function requireID(ctx: IntegrationCheckContext, entity: string, filter: s
 async function cleanupGraph(ctx: IntegrationCheckContext, owner: UserInfo): Promise<void> {
     const graph = await UserScopedGraphService.Instance.ResolveUserGraphForUser(ctx.Provider, owner);
     if (!graph) return;
+    const admin = await WellKnownUserSource.Instance.GetSystemUser(ctx.Provider) ?? ctx.User;
     for (const entity of ['MJ: Graph Edges', 'MJ: Graph Concepts', 'MJ: Graph Edge Providers']) {
+        // UI role intentionally has CanDelete = false on MJ: Graph Edge Providers; clean those as admin.
+        const actor = entity === 'MJ: Graph Edge Providers' ? admin : owner;
         const rows = await RunView.FromMetadataProvider(ctx.Provider).RunView<BaseEntity>({
             EntityName: entity, ExtraFilter: `GraphID = '${EscapeSQLString(graph.ID)}'`, BypassCache: true, ResultType: 'entity_object',
-        }, owner);
+        }, actor);
         Assert(rows.Success, 'Failed loading disposable graph rows for ' + entity);
         for (const row of rows.Results) Assert(await row.Delete(), row.LatestResult?.CompleteMessage ?? 'Graph fixture cleanup');
     }
     Assert(await graph.Delete(), graph.LatestResult?.CompleteMessage ?? 'Personal graph cleanup');
+}
+
+async function resolveNonSystemOwner(ctx: IntegrationCheckContext, tracker: Wave5TeardownTracker): Promise<UserInfo> {
+    const existing = (UserCache.Instance.Users ?? []).find(
+        u => u.IsActive && u.IsOwner && !WellKnownUserSource.Instance.IsSystemUser(u),
+    );
+    if (existing) return existing;
+    const roleID = await requireID(ctx, 'MJ: Roles', "Name = 'Developer'");
+    const suffix = 'it254-' + randomUUID().slice(0, 8);
+    const userEntity = await ctx.Provider.GetEntityObject<MJUserEntity>('MJ: Users', ctx.User);
+    userEntity.NewRecord();
+    userEntity.Name = `Owner ${suffix}`;
+    userEntity.FirstName = 'Owner';
+    userEntity.LastName = suffix;
+    userEntity.Email = `owner-${suffix}@canon-w5p.test`;
+    userEntity.Type = 'Owner';
+    userEntity.IsActive = true;
+    Assert(await userEntity.Save(), `Failed creating disposable Owner user: ${userEntity.LatestResult?.CompleteMessage ?? ''}`);
+    tracker.UserIDs.push(userEntity.ID);
+    tracker.Cleanups.push(async () => {
+        await FlushPendingVisibilityAuditWrites();
+        await ExecDialectSQL(
+            ctx,
+            `DELETE FROM ${QuoteTable(ctx, 'ActionExecutionLog')} WHERE ${QuoteIdent(ctx, 'UserID')} = '${EscapeSQLString(userEntity.ID)}'`,
+        );
+        await ExecDialectSQL(
+            ctx,
+            `DELETE FROM ${QuoteTable(ctx, 'AuditLog')} WHERE ${QuoteIdent(ctx, 'UserID')} = '${EscapeSQLString(userEntity.ID)}'`,
+        );
+        await DeleteRecordChangesForUser(ctx, userEntity.ID);
+        await DeleteRecordChangesForEntityRecord(ctx, 'MJ: Users', userEntity.ID);
+        await userEntity.Delete();
+    });
+    const userRole = await ctx.Provider.GetEntityObject<MJUserRoleEntity>('MJ: User Roles', ctx.User);
+    userRole.NewRecord();
+    userRole.UserID = userEntity.ID;
+    userRole.RoleID = roleID;
+    Assert(await userRole.Save(), `Failed assigning Developer role to disposable Owner: ${userRole.LatestResult?.CompleteMessage ?? ''}`);
+    tracker.Cleanups.push(async () => {
+        await DeleteRecordChangesForEntityRecord(ctx, 'MJ: User Roles', userRole.ID);
+        await userRole.Delete();
+    });
+    return new UserInfo(ctx.Provider, {
+        ID: userEntity.ID, Name: userEntity.Name, Email: userEntity.Email,
+        FirstName: userEntity.FirstName, LastName: userEntity.LastName, Type: 'Owner', IsActive: true,
+        UserRoles: [new UserRoleInfo({ UserID: userEntity.ID, RoleID: roleID, Role: 'Developer' })],
+    });
 }
 
 async function withMailbox(ctx: IntegrationCheckContext, check: (fx: Fixture) => Promise<void>): Promise<void> {
@@ -178,11 +233,13 @@ async function persist(fx: Fixture, text: string, hits: Map<string, SearchResult
 async function checkPrivacy(fx: Fixture, context: InboxEntityResolutionContext, link: MJInboxEntityLinkEntity): Promise<void> {
     const { ctx, tracker, source } = fx;
     for (const role of ['Owner', 'Developer', 'Integration']) {
-        const other = role === 'Owner' ? ctx.User : await CreateWave5User(
-            ctx, await requireID(ctx, 'MJ: Roles', `Name = '${EscapeSQLString(role)}'`), role,
-            'Jamie', 'it254-' + randomUUID().slice(0, 8), tracker,
-        );
-        if (role === 'Owner') Assert(other.IsOwner && !WellKnownUserSource.Instance.IsSystemUser(other), 'IT254 requires an Owner harness user');
+        const other = role === 'Owner'
+            ? await resolveNonSystemOwner(ctx, tracker)
+            : await CreateWave5User(
+                ctx, await requireID(ctx, 'MJ: Roles', `Name = '${EscapeSQLString(role)}'`), role,
+                'Jamie', 'it254-' + randomUUID().slice(0, 8), tracker,
+            );
+        if (role === 'Owner') Assert(other.IsOwner && !WellKnownUserSource.Instance.IsSystemUser(other), 'IT254 requires a non-system Owner principal');
         const copy = await ctx.Provider.GetEntityObject<MJInboxEntityLinkEntity>('MJ: Inbox Entity Links', other);
         Assert(!(await copy.Load(link.ID)), role + ' bypassed direct link load');
         AssertEqual((await linksFor(fx, other, context)).length, 0, role + ' bypassed owner-only link query');
@@ -292,6 +349,27 @@ async function checkStorage(fx: Fixture): Promise<void> {
     await storage.Driver.PutObject(manifest.ProviderKey, Buffer.from('IT254 tracked document'), manifest.ContentType);
     Assert(await manifest.Save(), manifest.LatestResult?.CompleteMessage ?? 'Save tracked document');
     fx.tracker.Cleanups.push(async () => { Assert(await manifest.Delete(), 'Failed to remove tracked document'); });
+    // Role 'UI' reads MJ: Files through the `UI: Accessible Files` RLS filter; attach `manifest`
+    // via an owner-owned ArtifactVersion so `owner` can read the tracked file under live RLS.
+    const manifestArtifact = await ctx.Provider.GetEntityObject<MJArtifactEntity>('MJ: Artifacts', owner);
+    manifestArtifact.NewRecord();
+    manifestArtifact.TypeID = await requireID(ctx, 'MJ: Artifact Types', "Name = 'Markdown Document'");
+    manifestArtifact.Name = 'IT254 ' + manifest.Name;
+    manifestArtifact.UserID = owner.ID;
+    manifestArtifact.Visibility = 'Always';
+    Assert(await manifestArtifact.Save(), manifestArtifact.LatestResult?.CompleteMessage ?? 'Save tracked manifest artifact');
+    fx.tracker.Cleanups.push(async () => { Assert(await manifestArtifact.Delete(), 'Failed to remove tracked manifest artifact'); });
+    const manifestVersion = await ctx.Provider.GetEntityObject<MJArtifactVersionEntity>('MJ: Artifact Versions', ctx.User);
+    manifestVersion.NewRecord();
+    manifestVersion.ArtifactID = manifestArtifact.ID;
+    manifestVersion.VersionNumber = 1;
+    manifestVersion.UserID = owner.ID;
+    manifestVersion.ContentMode = 'File';
+    manifestVersion.FileID = manifest.ID;
+    manifestVersion.FileName = 'manifest.pdf';
+    manifestVersion.MimeType = manifest.ContentType;
+    Assert(await manifestVersion.Save(), manifestVersion.LatestResult?.CompleteMessage ?? 'Save tracked manifest artifact version');
+    fx.tracker.Cleanups.push(async () => { Assert(await manifestVersion.Delete(), 'Failed to remove tracked manifest artifact version'); });
     const { context, links } = await persist(fx, `Please open the “${fileTitle}” and “${manifest.Name}”.`, new Map([
         [fileTitle, file], [manifest.Name, hit('MJ: Files', manifest.ID, manifest.Name)],
     ]));

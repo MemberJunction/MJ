@@ -1,6 +1,7 @@
 ---
 "@memberjunction/core": minor
 "@memberjunction/core-entities": minor
+"@memberjunction/core-entities-server": minor
 "@memberjunction/ai-prompts": minor
 "@memberjunction/inbox-server": minor
 "@memberjunction/search-engine": minor

@@ -88,12 +88,23 @@ function offerDocumentTitles(message: string, add: OfferPhrase): void {
     const start = titleStart(message, file.index);
     add(message.slice(start, file.index + file[0].length), start, 'Document');
   }
-  for (const cue of message.matchAll(/\b(?:Policy|Standard|Regulation|Procedure|Protocol|Guidelines?)(?:[ \t]+\([^()\n█]*?\d+(?:\.\d+)*\))?/gu)) {
+  for (const cue of message.matchAll(/\b(?:Policy|Standard|Regulation|Procedure|Protocol|Guidelines?)\b/gu)) {
     const start = titleStart(message, cue.index);
     if (start === cue.index) continue;
-    const title = message.slice(start, cue.index + cue[0].length);
-    add(title, start, 'Policy');
-    if (title.includes('(')) add(title.slice(0, title.indexOf('(')).trimEnd(), start, 'Policy');
+    const baseEnd = cue.index + cue[0].length;
+    const baseTitle = message.slice(start, baseEnd);
+    let fullEnd = baseEnd;
+    let cursor = baseEnd;
+    while (cursor < message.length && (message[cursor] === ' ' || message[cursor] === '\t')) cursor++;
+    if (cursor > baseEnd && message[cursor] === '(') {
+      const close = message.indexOf(')', cursor + 1);
+      if (close > cursor && close - start <= maxPhraseLength) {
+        const inner = message.slice(cursor + 1, close);
+        if (!/[(\n█]/u.test(inner) && /\d/.test(inner)) fullEnd = close + 1;
+      }
+    }
+    if (fullEnd > baseEnd) add(message.slice(start, fullEnd), start, 'Policy');
+    add(baseTitle, start, 'Policy');
   }
 }
 
@@ -124,7 +135,7 @@ function generateCandidates(message: string, budget: number): SemanticPhrase[] {
       Confidence: 1, // Local candidates are exact. Model selection replaces this with its measured confidence.
     });
   };
-  for (const hit of message.matchAll(/["“«]([^"”»\n█]+)["”»]/gu)) add(hit[1], hit.index + 1);
+  for (const hit of message.matchAll(/["“«]([^"“”«»\n█]+)["”»]/gu)) add(hit[1], hit.index + 1);
   offerDocumentTitles(message, add);
   offerContextualReferences(message, add);
   for (const hit of message.matchAll(/(?<![\p{L}\p{M}\p{N}_])[\p{L}]+(?:[-:][\p{L}\p{N}]+)+|(?<![\p{L}\p{M}\p{N}_])[A-Z]{2,}\d+/gu)) {
