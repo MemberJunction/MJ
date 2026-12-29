@@ -186,7 +186,7 @@ describe('ERDDiagramComponent Diagram-Core Adoption & Exports (PR2-S04)', () => 
         expect(Object.keys(states[states.length - 1]!.nodePositions)).toHaveLength(3);
     });
 
-    it('emits snap guides and cancelable NodeDragStart/NodeDragEnd during card dragging', () => {
+    it('emits snap guides and cancelable NodeDragStart/NodeDragEnd during card dragging', async () => {
         const fixture = renderErd();
         const comp = fixture.componentInstance;
         fixture.detectChanges(false);
@@ -219,6 +219,16 @@ describe('ERDDiagramComponent Diagram-Core Adoption & Exports (PR2-S04)', () => 
         expect(comp.SnapGuides).toEqual([]);
         expect(dragEnds).toHaveLength(1);
         expect(dragEnds[0]!.currentPosition.y).toBe(entry.y);
+
+        // Post-drag click swallower must auto-release on the next turn so subsequent UI clicks work
+        await new Promise((r) => setTimeout(r, 10));
+        const nextClickSpy = vi.fn();
+        const probeBtn = document.createElement('button');
+        probeBtn.addEventListener('click', nextClickSpy);
+        document.body.appendChild(probeBtn);
+        probeBtn.dispatchEvent(new MouseEvent('click', { bubbles: true }));
+        expect(nextClickSpy).toHaveBeenCalledTimes(1);
+        probeBtn.remove();
     });
 
     it('exports .vsdx, .drawio, Mermaid erDiagram, standalone SVG, PNG, and JSON while omitting forbidden fields', async () => {

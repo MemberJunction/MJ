@@ -338,7 +338,17 @@ export class ERDDiagramComponent implements AfterViewInit, OnDestroy, OnChanges 
     // ─── VIEW CHILDREN ────────────────────────────────────────────────────
 
     @ViewChild('canvasRef', { static: false }) private canvasRef?: ElementRef<SVGSVGElement>;
-    @ViewChild('minimapRef', { static: false }) private minimapRef?: ElementRef<HTMLDivElement>;
+    private minimapEl?: ElementRef<HTMLDivElement>;
+    @ViewChild('minimapRef', { static: false })
+    private set minimapRef(value: ElementRef<HTMLDivElement> | undefined) {
+        this.minimapEl = value;
+        if (value && this.ShowMinimap) {
+            this.renderMinimap();
+        }
+    }
+    private get minimapRef(): ElementRef<HTMLDivElement> | undefined {
+        return this.minimapEl;
+    }
 
     // ─── STATE ────────────────────────────────────────────────────────────
 
@@ -1527,8 +1537,8 @@ export class ERDDiagramComponent implements AfterViewInit, OnDestroy, OnChanges 
     public ToggleMinimap(): void {
         this.ShowMinimap = !this.ShowMinimap;
         this.cdr.markForCheck();
-        if (this.ShowMinimap) {
-            queueMicrotask(() => this.renderMinimap());
+        if (this.ShowMinimap && this.minimapRef) {
+            this.renderMinimap();
         }
     }
 
@@ -2081,6 +2091,10 @@ export class ERDDiagramComponent implements AfterViewInit, OnDestroy, OnChanges 
             ev.preventDefault();
         };
         window.addEventListener('click', swallow, { capture: true, once: true });
+        // Only suppress the browser's immediate post-mouseup synthetic click; never eat a future user click
+        setTimeout(() => {
+            window.removeEventListener('click', swallow, { capture: true });
+        }, 0);
     }
 
     // ─── TRACK-BYs ───────────────────────────────────────────────────────

@@ -20,13 +20,14 @@
 
 .erd-chrome {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
-  gap: 16px;
-  padding: 14px 24px;
+  gap: 10px 14px;
+  padding: 10px 16px;
   border-bottom: 1px solid var(--mj-border-default);
   background: var(--mj-bg-surface);
   flex-shrink: 0;
-  min-height: 64px;
+  min-height: 56px;
 }
 
 .erd-title-group {
@@ -66,12 +67,13 @@
 .erd-dot { color: var(--mj-text-muted); }
 
 .erd-search {
-  flex: 1;
-  max-width: 440px;
+  flex: 1 1 180px;
+  min-width: 150px;
+  max-width: 380px;
   display: flex;
   align-items: center;
   gap: 8px;
-  padding: 8px 12px;
+  padding: 7px 10px;
   border: 1px solid var(--mj-border-default);
   border-radius: 8px;
   background: var(--mj-bg-surface-card);
@@ -116,8 +118,9 @@
 
 .erd-chrome-right {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
-  gap: 10px;
+  gap: 8px;
   margin-left: auto;
 }
 

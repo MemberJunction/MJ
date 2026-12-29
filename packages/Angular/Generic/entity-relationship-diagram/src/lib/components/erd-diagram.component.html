@@ -245,34 +245,6 @@
         }
       </g>
 
-      <!-- Edge labels -->
-      @if (ShowEdgeLabels) {
-        <g class="erd-edge-labels">
-          @for (edge of Layout.edges; track TrackByEdge($index, edge)) {
-            @let pos = EdgeLabelPosition(edge);
-            @if (pos) {
-              <g
-                class="erd-edge-label"
-                [class.erd-edge-label-active]="IsEdgeActive(edge)"
-                [class.erd-edge-label-dimmed]="IsEdgeDimmed(edge)">
-                <rect
-                  [attr.x]="pos.x - pos.w / 2 - 4"
-                  [attr.y]="pos.y - 8"
-                  [attr.width]="pos.w + 8"
-                  height="16"
-                  rx="3"
-                  class="erd-edge-label-bg" />
-                <text
-                  [attr.x]="pos.x"
-                  [attr.y]="pos.y + 4"
-                  text-anchor="middle"
-                  class="erd-edge-label-text">{{ edge.sourceField.name }}</text>
-              </g>
-            }
-          }
-        </g>
-      }
-
       <!-- Nodes (rich table-field cards with PK/FK badges, types, expand/collapse) -->
       <g class="erd-nodes">
         @for (node of Layout.nodes; track TrackByNode($index, node)) {
@@ -362,6 +334,34 @@
           </g>
         }
       </g>
+
+      <!-- Edge labels (rendered above cards so long FK names never clip behind card frames) -->
+      @if (ShowEdgeLabels) {
+        <g class="erd-edge-labels">
+          @for (edge of Layout.edges; track TrackByEdge($index, edge)) {
+            @let pos = EdgeLabelPosition(edge);
+            @if (pos) {
+              <g
+                class="erd-edge-label"
+                [class.erd-edge-label-active]="IsEdgeActive(edge)"
+                [class.erd-edge-label-dimmed]="IsEdgeDimmed(edge)">
+                <rect
+                  [attr.x]="pos.x - pos.w / 2 - 4"
+                  [attr.y]="pos.y - 8"
+                  [attr.width]="pos.w + 8"
+                  height="16"
+                  rx="3"
+                  class="erd-edge-label-bg" />
+                <text
+                  [attr.x]="pos.x"
+                  [attr.y]="pos.y + 4"
+                  text-anchor="middle"
+                  class="erd-edge-label-text">{{ edge.sourceField.name }}</text>
+              </g>
+            }
+          }
+        </g>
+      }
 
       <!-- Magnetic alignment snap guides -->
       @if (SnapGuides.length > 0) {
