@@ -739,6 +739,15 @@ Similar to install, but:
 - Updates the existing `MJ: Open Apps` record
 - Runs `postUpgrade` hook instead of `postInstall`
 
+Like `mj app install`, `mj app upgrade` supports `--packages-only` and `--database-only` for Docker workflows:
+
+| Flag | Engine call | Changes |
+|------|-------------|---------|
+| `--packages-only` | `UpgradeAppPackages(options, context)` (or `UpgradeApp` with `PackagesOnly: true`) | `package.json` files, the lockfile, `mj.config.cjs`, `angular.json` for the app and any new dependencies. Opens **no** database connection; pass the app's repository URL or local folder (or `--source <url|folder>` alongside the app name). |
+| `--database-only` | `UpgradeApp` with `DatabaseOnly: true` | Migrations, `MJ: Open Apps` record and dependency records, post-upgrade hooks, and upgrade history for the app and any new dependencies. Changes **no** file and runs no package install. |
+
+The two flags cannot be used together; with neither, `mj app upgrade` runs every step.
+
 ### Remove Flow (`mj app remove`)
 
 1. Check for dependent apps (fails unless `--force`)
@@ -765,6 +774,10 @@ mj app install https://github.com/acme/mj-crm --version 1.2.0 --database-only
 # Upgrade an installed app
 mj app upgrade acme-crm
 mj app upgrade acme-crm --version 2.0.0
+
+# Two-step upgrade: packages in a Docker build, database at container start
+mj app upgrade https://github.com/acme/mj-crm --version 2.0.0 --packages-only
+mj app upgrade acme-crm --version 2.0.0 --database-only --non-interactive
 
 # Development only: check installed apps against their default branches
 mj app install https://github.com/acme/mj-crm --dependencies-from-head mj-common
