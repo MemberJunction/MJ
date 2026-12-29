@@ -6,6 +6,7 @@ import {
   HasInboxRichFormattingOrLineBreaks,
   NormalizePlainTextBody,
   RenderInboxMarkdownToSafeHtml,
+  UNSUPPORTED_REACTION_CAPABILITIES,
 } from '@memberjunction/inbox-core';
 import type { MJInboxAccountEntity } from '@memberjunction/core-entities';
 import { type InboxRecipient } from '../crypto/inbox-crypto.js';
@@ -945,6 +946,8 @@ export class GmailOAuthInboxProvider extends AudienceAwareChannelProviderBase {
     DeletionSemantics: 'ProbeConfirmed',
     ExternalAudienceAware: true,
     SupportsProviderSearch: true,
+    SupportsReactions: false,
+    ReactionCapabilities: { ...UNSUPPORTED_REACTION_CAPABILITIES },
     SupportsSourceTags: true,
     SupportsSourceCorrelationMetadata: false,
   };
