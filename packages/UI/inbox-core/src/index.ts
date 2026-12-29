@@ -22,3 +22,4 @@ export * from './engines/email-quote.engine.js';
 export * from './engines/email-html.engine.js';
 export * from './engines/reactions.engine.js';
 export * from './engines/chat-stream.engine.js';
+export * from './engines/user-view-smart-filter.engine.js';
