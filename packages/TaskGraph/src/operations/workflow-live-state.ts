@@ -82,7 +82,13 @@ export class WorkflowReader {
 
     public IsAdmin(): boolean {
         const roles = ['administrator', 'system administrator', 'admin', 'administration', 'agent administrator'];
-        if (this.User.Type?.toLowerCase() === 'owner' || this.User.UserRoles?.some((role) => roles.includes(role.Role?.toLowerCase())))
+        if (
+            this.User.IsOwner ||
+            this.User.UserRoles?.some((role) => {
+                const roleName = role.Role?.trim().toLowerCase();
+                return !!roleName && roles.includes(roleName);
+            })
+        )
             return true;
         const all = this.Provider.Authorizations ?? [];
         const auth = all.find((a) => a.Name === 'AI: Agent Administration');
@@ -262,22 +268,54 @@ export class WorkflowCatalog {
         private readonly prompts: MJAIPromptEntity[]
     ) {}
 
-    public Agent(id: string, mode: 'Edit' | 'Instantiate' | 'Preview'): MJAIAgentEntity {
+    public AgentAccess(id: string): {
+        Agent: MJAIAgentEntity;
+        CanView: boolean;
+        CanEdit: boolean;
+        CanPreview: boolean;
+        CanInstantiate: boolean;
+    } {
         const agent = this.agents.find((row) => UUIDsEqual(row.ID, id));
-        if (!agent || !UUIDsEqual(agent.TypeID, FLOW_AGENT_TYPE_ID)) throw new RemoteOperationError('FORBIDDEN', 'Forbidden. A readable Flow agent is required.');
+        if (!agent || !UUIDsEqual(agent.TypeID, FLOW_AGENT_TYPE_ID))
+            throw new RemoteOperationError('FORBIDDEN', 'Forbidden. A readable Flow agent is required.');
+        if (this.reader.IsAdmin()) {
+            return { Agent: agent, CanView: true, CanEdit: true, CanPreview: true, CanInstantiate: true };
+        }
         const access = AIAgentPermissionHelper.ComputeEffectivePermissionsSync(agent, this.agents, this.permissions, this.reader.User);
+        return {
+            Agent: agent,
+            CanView: access.canView,
+            CanEdit: access.canView && access.canEdit,
+            CanPreview: access.canView && access.canRun,
+            CanInstantiate: access.canRun && access.canInstantiate,
+        };
+    }
+
+    public CanInstantiateTemplate(baseAgentID?: string | null): boolean {
+        try {
+            this.Base(baseAgentID);
+            return true;
+        } catch {
+            return false;
+        }
+    }
+
+    public Agent(id: string, mode: 'View' | 'Edit' | 'Instantiate' | 'Preview'): MJAIAgentEntity {
+        const access = this.AgentAccess(id);
         const admin = this.reader.IsAdmin();
         const allowed =
-            mode === 'Edit'
-                ? access.canView && access.canEdit
-                : mode === 'Preview'
-                  ? access.canRun && access.canView
-                  : access.canRun && access.canInstantiate;
-        if (!allowed && !admin) throw new RemoteOperationError('FORBIDDEN', 'Insufficient workflow permissions for ' + mode + '.');
-        if (mode === 'Instantiate' && (agent.Status !== 'Active' || (!admin && agent.InstantiationMode === 'None'))) {
+            mode === 'View'
+                ? access.CanView
+                : mode === 'Edit'
+                  ? access.CanEdit
+                  : mode === 'Preview'
+                    ? access.CanPreview
+                    : access.CanInstantiate;
+        if (!allowed) throw new RemoteOperationError('FORBIDDEN', 'Insufficient workflow permissions for ' + mode + '.');
+        if (mode === 'Instantiate' && (access.Agent.Status !== 'Active' || (!admin && access.Agent.InstantiationMode === 'None'))) {
             throw new Error('Flow template is not available for instantiation.');
         }
-        return agent;
+        return access.Agent;
     }
 
     public Base(id?: string | null): string | undefined {

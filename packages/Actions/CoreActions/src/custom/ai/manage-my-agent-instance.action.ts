@@ -140,7 +140,7 @@ export class ManageMyAgentInstanceAction extends BaseAction {
             };
         }
 
-        const isOwner = contextUser.Type === 'Owner';
+        const isOwner = contextUser.IsOwner;
         if (baseAgent.InstantiationMode === 'None' && !isOwner) {
             return {
                 Success: false,
@@ -755,7 +755,7 @@ export class ManageMyAgentInstanceAction extends BaseAction {
             };
         }
 
-        if (!UUIDsEqual(candidate.OwnerUserID, contextUser.ID) && contextUser.Type !== 'Owner') {
+        if (!UUIDsEqual(candidate.OwnerUserID, contextUser.ID) && !contextUser.IsOwner) {
             return {
                 errorResult: {
                     Success: false,
@@ -914,7 +914,7 @@ export class ManageMyAgentInstanceAction extends BaseAction {
             if (!loaded) {
                 return false;
             }
-            if (conv.UserID && !UUIDsEqual(conv.UserID, contextUser.ID) && contextUser.Type !== 'Owner') {
+            if (conv.UserID && !UUIDsEqual(conv.UserID, contextUser.ID) && !contextUser.IsOwner) {
                 return false;
             }
             conv.DefaultAgentID = newAgentId;
