@@ -1396,6 +1396,13 @@ export class MJInboxConnectedWorkspaceComponent
     const viewSeq = this.viewQuerySeq;
     const revEpoch = this.hydrationRevocationEpoch;
 
+    // Only flag LoadingThreadID when the thread has no hydrated messages yet (0ms cached hits skip this path).
+    const showLoadingState = !existing || (!existing.IsHydrated && existing.Messages.length === 0);
+    if (showLoadingState) {
+      this.WorkspaceData = { ...this.WorkspaceData, LoadingThreadID: threadID };
+      this.cdr.markForCheck();
+    }
+
     const run = this.executeThreadHydration(provider, threadID, existing ?? null, seq, viewSeq, revEpoch);
     this.activeHydrations.Set(threadID, run);
     try {
@@ -1403,6 +1410,14 @@ export class MJInboxConnectedWorkspaceComponent
     } finally {
       if (this.activeHydrations.Get(threadID) === run) {
         this.activeHydrations.Delete(threadID);
+      }
+      if (
+        !this.isDestroyed &&
+        this.WorkspaceData.LoadingThreadID &&
+        UUIDsEqual(this.WorkspaceData.LoadingThreadID, threadID)
+      ) {
+        this.WorkspaceData = { ...this.WorkspaceData, LoadingThreadID: null };
+        this.cdr.markForCheck();
       }
     }
   }

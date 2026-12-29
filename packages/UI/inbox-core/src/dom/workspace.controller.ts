@@ -1410,8 +1410,18 @@ export class MJInboxWorkspaceController {
     }
 
     const availableTags = this.collectAvailableWorkspaceTags();
+    const isLoadingSelectedThread = Boolean(
+      selectedThread &&
+        !selectedThread.HydrationError &&
+        selectedThread.IsHydrated !== true &&
+        selectedThread.Messages.length === 0 &&
+        (selectedThread.IsHydrated === false ||
+          (this.data.LoadingThreadID != null &&
+            InboxIdsEqual(this.data.LoadingThreadID, selectedThread.ID))),
+    );
     this.threadDetailCtrl?.Update({
       Thread: selectedThread,
+      LoadingThread: isLoadingSelectedThread,
       CurrentUserAddress: this.currentUserAddress,
       AccountAddress: selectedAccountAddress,
       ChannelTypes: this.data.ChannelTypes,

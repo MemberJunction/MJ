@@ -8,10 +8,12 @@ import {
   ParseMarkdownDocument,
   RenderMarkdownDocumentToSafeHtml,
   SANDBOXED_HTML_PREVIEW_CSP,
+  type InboxThreadModel,
   type InboxWorkspaceData,
 } from '../../index.js';
 import { MJInboxAttachmentPreviewModalController } from '../attachment-preview-modal.controller.js';
 import { MJInboxChannelRegistryController } from '../channel-registry.controller.js';
+import { MJInboxThreadDetailController } from '../thread-detail.controller.js';
 import { MJInboxWorkspaceController } from '../workspace.controller.js';
 
 function toBase64(text: string): string {
@@ -320,6 +322,141 @@ describe('Deliverable 2 — In-Inbox + Connect Account triggers (Channel Registr
     expect(railConnectBtn).not.toBeNull();
     railConnectBtn.click();
     expect(onConnect).toHaveBeenCalledTimes(2);
+
+    ctrl.Destroy();
+  });
+});
+
+describe('Thread Reading Pane Optimistic Loading Skeleton (uncached vs cached)', () => {
+  function makeIcfThread(overrides: Partial<InboxThreadModel> = {}): InboxThreadModel {
+    return {
+      ID: '11111111-aaaa-4bbb-8ccc-111111111111',
+      AccountID: 'acct-icf-1',
+      ChannelTypeID: 'ct-outlook',
+      ChannelDisplayName: 'Outlook Email',
+      ChannelDriverClass: 'OutlookGraph',
+      ChannelCategory: 'FirstParty',
+      ChannelShape: 'Mail',
+      Subject: 'ICF Alpine Cave #4 Telemetry Summary',
+      Snippet: 'Backup chiller stabilized cave temperature within 19 minutes.',
+      SenderName: 'Henrik Lindqvist',
+      SenderAddress: 'henrik@alpine-caves.icf-cheese.org',
+      Participants: [
+        { Name: 'Henrik Lindqvist', Address: 'henrik@alpine-caves.icf-cheese.org', Role: 'From', IsExternal: false },
+        { Name: 'Claire Beaumont', Address: 'claire@icf-cheese.org', Role: 'To', IsExternal: false },
+      ],
+      LastActivityAt: '2026-12-29T16:45:00.000Z',
+      Status: 'Open',
+      IsRead: false,
+      IsStarred: false,
+      NeedsReply: false,
+      IsExternalAudience: false,
+      HasSentMessage: false,
+      MessageCount: 3,
+      MessagesPerHour: 1,
+      MentionsCurrentUser: false,
+      EntityLinks: [],
+      Messages: [],
+      IsHydrated: false,
+      ...overrides,
+    };
+  }
+
+  it('shows optimistic header + shimmer skeleton for uncached email threads and replaces cleanly once hydrated (never flashing on cached hits)', () => {
+    const host = document.createElement('div');
+    document.body.appendChild(host);
+
+    const uncached = makeIcfThread({ IsHydrated: false, Messages: [] });
+    const ctrl = new MJInboxThreadDetailController({
+      Thread: uncached,
+      LoadingThread: true,
+    });
+    ctrl.Mount(host);
+
+    // Optimistic header displays subject & channel immediately
+    expect(host.querySelector('.mj-inbox-reader-subject')?.textContent).toBe('ICF Alpine Cave #4 Telemetry Summary');
+    expect(host.textContent).toContain('Outlook');
+
+    // Loading skeleton displays status, participants, and 3 message cards
+    const skeleton = host.querySelector<HTMLElement>('[data-testid="inbox-thread-loading-skeleton"]');
+    expect(skeleton).not.toBeNull();
+    expect(skeleton?.getAttribute('role')).toBe('status');
+    expect(skeleton?.getAttribute('aria-busy')).toBe('true');
+    expect(skeleton?.dataset['mode']).toBe('email');
+    expect(skeleton?.querySelector('[data-testid="inbox-thread-skeleton-participants"]')?.textContent).toContain('Henrik Lindqvist');
+    expect(skeleton?.querySelectorAll('.mj-inbox-msg-skeleton-card')).toHaveLength(3);
+
+    // Once hydrated (or on a cached 0ms hit), skeleton disappears completely and real messages render
+    const hydrated = makeIcfThread({
+      IsHydrated: true,
+      Messages: [
+        {
+          ID: 'msg-icf-1',
+          ThreadID: uncached.ID,
+          MessageKind: 'Inbound',
+          Direction: 'Inbound',
+          SenderName: 'Henrik Lindqvist',
+          SenderAddress: 'henrik@alpine-caves.icf-cheese.org',
+          Recipients: [{ Name: 'Claire Beaumont', Address: 'claire@icf-cheese.org', Role: 'To', IsExternal: false }],
+          Subject: uncached.Subject,
+          BodyPlainText: 'All 148 wheels passed QA inspection.',
+          SentOrReceivedAt: '2026-12-29T16:45:00.000Z',
+          IsExternalAudience: false,
+        },
+      ],
+    });
+    ctrl.Update({ Thread: hydrated, LoadingThread: false });
+    expect(host.querySelector('[data-testid="inbox-thread-loading-skeleton"]')).toBeNull();
+    expect(host.textContent).toContain('All 148 wheels passed QA inspection.');
+
+    // Even if a host mistakenly leaves LoadingThread=true on a cached hydrated thread, skeleton NEVER flashes
+    ctrl.Update({ Thread: hydrated, LoadingThread: true });
+    expect(host.querySelector('[data-testid="inbox-thread-loading-skeleton"]')).toBeNull();
+
+    ctrl.Destroy();
+  });
+
+  it('renders chat bubble skeletons for uncached Teams threads and shows error banner (not skeleton) on HydrationError', () => {
+    const host = document.createElement('div');
+    document.body.appendChild(host);
+
+    const chatThread = makeIcfThread({
+      ChannelTypeID: 'ct-teams',
+      ChannelDisplayName: 'Microsoft Teams',
+      ChannelDriverClass: 'TeamsDelegatedChat',
+      ChannelShape: 'Conversation',
+      Subject: 'Affinage Ops — Jura Maintenance',
+      IsHydrated: false,
+      Messages: [],
+    });
+    const ctrl = new MJInboxThreadDetailController({
+      Thread: chatThread,
+      ChannelTypes: [
+        {
+          ID: 'ct-teams',
+          Name: 'TeamsDelegatedChat',
+          DisplayName: 'Microsoft Teams',
+          DriverClass: 'TeamsDelegatedChat',
+          Category: 'FirstParty',
+          ChannelShape: 'Conversation',
+          IsActive: true,
+        },
+      ],
+    });
+    ctrl.Mount(host);
+
+    const skeleton = host.querySelector<HTMLElement>('[data-testid="inbox-thread-loading-skeleton"]');
+    expect(skeleton).not.toBeNull();
+    expect(skeleton?.dataset['mode']).toBe('chat');
+    expect(skeleton?.querySelectorAll('.mj-inbox-chat-skeleton-row')).toHaveLength(3);
+
+    // On HydrationError, show error banner instead of loading skeleton
+    ctrl.Update({
+      Thread: { ...chatThread, HydrationError: 'Temporary Microsoft Graph timeout.' },
+      LoadingThread: false,
+    });
+    expect(host.querySelector('[data-testid="inbox-thread-loading-skeleton"]')).toBeNull();
+    expect(host.querySelector('[data-testid="inbox-hydration-error"]')?.textContent).toContain('Temporary Microsoft Graph timeout.');
 
     ctrl.Destroy();
   });

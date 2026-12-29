@@ -1792,6 +1792,166 @@
     100% { background-position: -200% 0; }
   }
 
+  /* Thread reading pane optimistic loading skeleton (Email + Chat, Dark + Light tokens) */
+  .mj-inbox-thread-skeleton {
+    display: flex;
+    flex-direction: column;
+    gap: 14px;
+    padding: 4px 0 18px;
+  }
+
+  .mj-inbox-thread-skeleton-status {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    flex-wrap: wrap;
+    padding: 8px 12px;
+    border-radius: var(--mj-inbox-radius-sm);
+    background: var(--mj-bg-surface-sunken);
+    border: 1px solid var(--mj-border-subtle);
+    color: var(--mj-text-muted);
+    font-size: 12px;
+  }
+
+  .mj-inbox-thread-skeleton-spinner {
+    color: var(--mj-brand-primary);
+    font-size: 12px;
+  }
+
+  .mj-inbox-thread-skeleton-label {
+    font-weight: 500;
+    color: var(--mj-text-secondary);
+  }
+
+  .mj-inbox-thread-skeleton-participants {
+    margin-left: auto;
+    font-size: 11.5px;
+    color: var(--mj-text-muted);
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    max-width: 60%;
+  }
+
+  .mj-inbox-msg-skeleton-card {
+    display: flex;
+    flex-direction: column;
+    gap: 14px;
+    padding: 16px 18px;
+    border-radius: var(--mj-inbox-radius-md);
+    border: 1px solid var(--mj-border-subtle);
+    background: var(--mj-bg-surface-card);
+  }
+
+  .mj-inbox-msg-skeleton-head {
+    display: flex;
+    align-items: center;
+    gap: 12px;
+  }
+
+  .mj-inbox-msg-skeleton-head-text {
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+    flex: 1;
+    min-width: 0;
+  }
+
+  .mj-inbox-msg-skeleton-body {
+    display: flex;
+    flex-direction: column;
+    gap: 9px;
+    padding-left: 44px;
+  }
+
+  .mj-inbox-chat-skeleton-row {
+    display: flex;
+    align-items: flex-start;
+    gap: 10px;
+    max-width: 78%;
+  }
+
+  .mj-inbox-chat-skeleton-row--self {
+    margin-left: auto;
+    justify-content: flex-end;
+  }
+
+  .mj-inbox-chat-skeleton-bubble {
+    flex: 1;
+    min-width: 220px;
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+    padding: 12px 14px;
+    border-radius: var(--mj-inbox-radius-md);
+    border: 1px solid var(--mj-border-subtle);
+    background: var(--mj-bg-surface-card);
+  }
+
+  .mj-inbox-skeleton-shimmer {
+    display: block;
+    background: linear-gradient(
+      90deg,
+      var(--mj-bg-surface-sunken) 25%,
+      var(--mj-bg-surface-hover) 50%,
+      var(--mj-bg-surface-sunken) 75%
+    );
+    background-size: 200% 100%;
+    animation: mj-inbox-att-shimmer 1.4s ease-in-out infinite;
+  }
+
+  .mj-inbox-skeleton-avatar {
+    width: 32px;
+    height: 32px;
+    border-radius: 999px;
+    flex-shrink: 0;
+  }
+
+  .mj-inbox-skeleton-bar {
+    height: 11px;
+    border-radius: 6px;
+  }
+
+  .mj-inbox-skeleton-bar--sender {
+    width: 140px;
+    height: 12px;
+  }
+
+  .mj-inbox-skeleton-bar--meta {
+    width: 104px;
+    height: 9px;
+  }
+
+  .mj-inbox-skeleton-bar--time {
+    width: 52px;
+    height: 10px;
+    flex-shrink: 0;
+  }
+
+  .mj-inbox-skeleton-bar--full {
+    width: 100%;
+  }
+
+  .mj-inbox-skeleton-bar--long {
+    width: 88%;
+  }
+
+  .mj-inbox-skeleton-bar--med {
+    width: 68%;
+  }
+
+  .mj-inbox-skeleton-bar--short {
+    width: 48%;
+  }
+
+  @media (prefers-reduced-motion: reduce) {
+    .mj-inbox-skeleton-shimmer,
+    .mj-inbox-att-card-skeleton,
+    .mj-inbox-thread-skeleton-spinner {
+      animation: none;
+    }
+  }
+
   .mj-inbox-att-card-sheet {
     display: flex;
     flex-direction: column;

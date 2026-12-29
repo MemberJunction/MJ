@@ -384,4 +384,29 @@ describe('@memberjunction/inbox-react (L1R wrappers over @memberjunction/inbox-c
     expect(container.querySelector('[data-testid="inbox-thread-row-t-no-att"]')).toBeNull();
     expect(getByTestId('inbox-view-inbox').querySelector('.mj-inbox-rail-count')?.textContent).toBe('18');
   });
+
+  it('renders optimistic subject + shimmer skeleton in MJInboxThreadDetail for uncached threads and hides it immediately when hydrated', () => {
+    const data = makeData();
+    const uncached = {
+      ...data.Threads[0]!,
+      ID: 't-uncached-react',
+      Subject: 'ICF Cold-Chain Audit Briefing',
+      Messages: [],
+      IsHydrated: false,
+    };
+    const { container, rerender } = render(
+      <MJInboxThreadDetail Thread={uncached} LoadingThread={true} />,
+    );
+    expect(container.querySelector('.mj-inbox-reader-subject')?.textContent).toBe('ICF Cold-Chain Audit Briefing');
+    expect(container.querySelector('[data-testid="inbox-thread-loading-skeleton"]')).not.toBeNull();
+
+    const hydrated = {
+      ...data.Threads[0]!,
+      ID: 't-uncached-react',
+      Subject: 'ICF Cold-Chain Audit Briefing',
+      IsHydrated: true,
+    };
+    rerender(<MJInboxThreadDetail Thread={hydrated} LoadingThread={false} />);
+    expect(container.querySelector('[data-testid="inbox-thread-loading-skeleton"]')).toBeNull();
+  });
 });
