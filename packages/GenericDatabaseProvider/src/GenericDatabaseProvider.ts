@@ -227,6 +227,14 @@ import {
 } from './rlsStampingTemplate.js';
 import { AutoParameterizeLiteralUUIDs } from './uuidFilterParameterizer.js';
 import {
+    BuildRLSViewGraph,
+    NormalizeCatalogObjectKey,
+    RLSViewGraph,
+    type RLSViewGraphDiagnostics,
+    type RLSViewGraphRawData,
+} from './rlsViewGraph.js';
+import { ComputeRLSCachePosture } from './rlsCachePosture.js';
+import {
     BuildProtectedRLSBaseTableSet,
     BuildRLSFilterCatalogFromMetadata,
     CompileRLSEntityEnforcementRules,
@@ -978,6 +986,8 @@ export abstract class GenericDatabaseProvider extends DatabaseProviderBase imple
         this._lastRLSEnforcementHealthReport = null;
         this._verifiedNativeReadEntities = new Set<string>();
         this._verifiedNativeReadEntitiesRef = null;
+        this._verifiedViewReadEntities = new Set<string>();
+        this._verifiedViewReadEntitiesRef = null;
         this._verifiedNativeOpsByEntity = new Map<string, ReadonlySet<RLSOperationType>>();
         this._verifiedNativeOpsByEntityRef = null;
         this._rlsDriftEntities = new Map<string, string>();
@@ -995,6 +1005,9 @@ export abstract class GenericDatabaseProvider extends DatabaseProviderBase imple
         this._lastRLSEnforcementHealthReport = source._lastRLSEnforcementHealthReport;
         this._verifiedNativeReadEntities = new Set<string>(source._verifiedNativeReadEntities);
         this._verifiedNativeReadEntitiesRef = source._verifiedNativeReadEntitiesRef;
+        this._verifiedViewReadEntities = new Set<string>(source._verifiedViewReadEntities);
+        this._verifiedViewReadEntitiesRef = source._verifiedViewReadEntitiesRef;
+        this._rlsViewGraph = source._rlsViewGraph;
         const clonedOps = new Map<string, ReadonlySet<RLSOperationType>>();
         for (const [entityName, ops] of source._verifiedNativeOpsByEntity.entries()) {
             clonedOps.set(entityName, new Set<RLSOperationType>(ops));
@@ -1338,6 +1351,9 @@ export abstract class GenericDatabaseProvider extends DatabaseProviderBase imple
     private _verifiedNativeReadEntitiesRef: readonly EntityInfo[] | null = null;
     private _verifiedNativeOpsByEntity: Map<string, ReadonlySet<RLSOperationType>> = new Map<string, ReadonlySet<RLSOperationType>>();
     private _verifiedNativeOpsByEntityRef: readonly EntityInfo[] | null = null;
+    private _verifiedViewReadEntities: Set<string> = new Set<string>();
+    private _verifiedViewReadEntitiesRef: readonly EntityInfo[] | null = null;
+    private _rlsViewGraph: RLSViewGraph | null = null;
 
     /** Returns the most recent runtime RLS health check report, if one has run. */
     public get LastRLSEnforcementHealthReport(): RLSEnforcementHealthReport | null {
@@ -1615,6 +1631,7 @@ export abstract class GenericDatabaseProvider extends DatabaseProviderBase imple
         }
         this._rlsDriftEntities.set(entityName, reason);
         this._verifiedNativeReadEntities?.delete(entityName);
+        this._verifiedViewReadEntities?.delete(entityName);
         this._verifiedNativeOpsByEntity?.delete(entityName);
         LogError(
             `[RLS Drift Warning] Entity '${entityName}' requires database RLS policy reconciliation (${reason}). ` +
@@ -1855,6 +1872,7 @@ export abstract class GenericDatabaseProvider extends DatabaseProviderBase imple
 
         // 2. Compare configured entities against live DB policies + rule hashes (W1 & W5).
         const verifiedNativeReadEntities = new Set<string>();
+        const verifiedViewReadEntities = new Set<string>();
         const verifiedNativeOpsByEntity = new Map<string, ReadonlySet<RLSOperationType>>();
 
         for (const spec of expectedEntitySpecs) {
@@ -1919,6 +1937,15 @@ export abstract class GenericDatabaseProvider extends DatabaseProviderBase imple
                         if (nativeOps.has('Read')) {
                             verifiedNativeReadEntities.add(entity.Name);
                         }
+                    }
+                    if (
+                        combinedViolations.length === 0 &&
+                        needsView &&
+                        hasView &&
+                        liveViewHash === expectedHash &&
+                        !driftedEntities.has(entity.Name)
+                    ) {
+                        verifiedViewReadEntities.add(entity.Name);
                     }
                 }
             }
@@ -2126,11 +2153,15 @@ export abstract class GenericDatabaseProvider extends DatabaseProviderBase imple
         ) {
             this._verifiedNativeReadEntities = verifiedNativeReadEntities;
             this._verifiedNativeReadEntitiesRef = entities;
+            this._verifiedViewReadEntities = verifiedViewReadEntities;
+            this._verifiedViewReadEntitiesRef = entities;
             this._verifiedNativeOpsByEntity = verifiedNativeOpsByEntity;
             this._verifiedNativeOpsByEntityRef = entities;
         } else {
             this._verifiedNativeReadEntities = new Set<string>();
             this._verifiedNativeReadEntitiesRef = null;
+            this._verifiedViewReadEntities = new Set<string>();
+            this._verifiedViewReadEntitiesRef = null;
             this._verifiedNativeOpsByEntity = new Map<string, ReadonlySet<RLSOperationType>>();
             this._verifiedNativeOpsByEntityRef = null;
         }
@@ -2339,10 +2370,107 @@ export abstract class GenericDatabaseProvider extends DatabaseProviderBase imple
         if (configured && !providerToUse) {
             GenericDatabaseProvider.RegisterMJDeclaredQueryRelations(this.MJCoreSchemaName);
             await this.RefreshDeclaredQueryRelationReferences();
+            await this.RefreshRLSViewGraph();
             this.validateRLSEnforcementRolloutIfChanged();
+            if (this.EnableRLSSessionStamping && this._verifiedNativeOpsByEntityRef !== null && this._verifiedNativeOpsByEntityRef !== this.Entities) {
+                try {
+                    await this.VerifyRLSEnforcementRuntimeHealth();
+                } catch (err) {
+                    LogStatusEx({
+                        message: `RLS live verification on metadata refresh failed (${err instanceof Error ? err.message : String(err)}) — verified maps cleared until next check.`,
+                        verboseOnly: true,
+                    });
+                }
+            }
             this.LogUnscopedProtectedEntityQueriesAtStartup();
         }
         return configured;
+    }
+
+    /**
+     * Checks metadata staleness and, when metadata did not reload, also checks whether the live
+     * database view/policy catalog stamp changed so hotfix `ALTER VIEW` / policy edits refresh the
+     * RLS view graph on the existing refresh timer.
+     */
+    public override async RefreshIfNeeded(providerToUse?: IMetadataProvider, bypassMinCheckInterval?: boolean): Promise<boolean> {
+        const refreshed = await super.RefreshIfNeeded(providerToUse, bypassMinCheckInterval);
+        if (!refreshed && !providerToUse && this._rlsViewGraph !== null) {
+            await this.RefreshRLSViewGraphIfCatalogChanged();
+        }
+        return refreshed;
+    }
+
+    /** Returns the currently loaded live-catalog RLS view graph, or null when unavailable. */
+    public GetRLSViewGraph(): RLSViewGraph | null {
+        return this._rlsViewGraph;
+    }
+
+    /** Returns a JSON-serializable diagnostics summary of the loaded RLS view graph. */
+    public GetRLSViewGraphDiagnostics(): RLSViewGraphDiagnostics | null {
+        return this._rlsViewGraph ? this._rlsViewGraph.GetDiagnostics() : null;
+    }
+
+    /**
+     * Reloads the live-catalog RLS view dependency and policy graph from the database.
+     * Never throws: on failure, clears the cached graph so callers fail closed to per-user keys.
+     */
+    public async RefreshRLSViewGraph(): Promise<RLSViewGraph | null> {
+        try {
+            const raw = await this.LoadRLSViewGraph();
+            if (!raw) {
+                this._rlsViewGraph = null;
+                return null;
+            }
+            this._rlsViewGraph = BuildRLSViewGraph(raw, this.Entities ?? []);
+            return this._rlsViewGraph;
+        } catch (err) {
+            this._rlsViewGraph = null;
+            LogStatusEx({
+                message: `RefreshRLSViewGraph: catalog load failed (${err instanceof Error ? err.message : String(err)}) — falling back to per-user query cache keys.`,
+                verboseOnly: true,
+            });
+            return null;
+        }
+    }
+
+    /**
+     * Probes the cheap catalog stamp and reloads the view graph if it differs from the loaded
+     * snapshot. Returns true when a reload occurred.
+     */
+    public async RefreshRLSViewGraphIfCatalogChanged(): Promise<boolean> {
+        try {
+            const stamp = await this.LoadRLSCatalogStamp();
+            if (stamp === null) {
+                return false;
+            }
+            if (!this._rlsViewGraph || this._rlsViewGraph.CatalogStamp !== stamp) {
+                await this.RefreshRLSViewGraph();
+                return true;
+            }
+            return false;
+        } catch (err) {
+            LogStatusEx({
+                message: `RefreshRLSViewGraphIfCatalogChanged: stamp probe failed (${err instanceof Error ? err.message : String(err)}).`,
+                verboseOnly: true,
+            });
+            return false;
+        }
+    }
+
+    /**
+     * Platform hook returning raw live-catalog view edges, active security policies, and
+     * definition flags in a single pass. Base returns null; concrete providers override.
+     */
+    protected async LoadRLSViewGraph(): Promise<RLSViewGraphRawData | null> {
+        return null;
+    }
+
+    /**
+     * Platform hook returning a cheap catalog stamp over views and security policies.
+     * Base returns null; concrete providers override.
+     */
+    protected async LoadRLSCatalogStamp(): Promise<string | null> {
+        return null;
     }
 
     /**
@@ -9472,7 +9600,7 @@ export abstract class GenericDatabaseProvider extends DatabaseProviderBase imple
             && !this.clientSlotDefinitionDiffers(item.cacheStatus, definition)
             && !!GenericDatabaseProvider.validationSQLOf(query);
         if (mayAnswerWithoutRunning) {
-            return this.authorizeQueryRun(query, item.params.Parameters, user);
+            return this.authorizeQueryRun(query, item.params.Parameters, user, true, item.params);
         }
         const result = query.UserCanRun(user);
         if (!result.canRun) {
@@ -9511,13 +9639,19 @@ export abstract class GenericDatabaseProvider extends DatabaseProviderBase imple
             }
             // Pre-cache probe: a denial here falls through to execution, which logs at its own
             // gate, so this probe does not log (no duplicate refusal lines on cached runs).
-            const run = user ? this.authorizeQueryRun(query, params.Parameters, user, false) : null;
+            const run = user ? this.authorizeQueryRun(query, params.Parameters, user, false, params) : null;
+            const skipCache = this.queryTouchesRecordChanges(query, run?.renderedSQL, false);
+            const rlsPostureKey = this.computeQueryRLSPostureKey(query, run?.renderedSQL, user);
+            const defaultCacheTTLMs = GenericDatabaseProvider.readQueryCacheTTLMs(query);
             return {
                 resolvable: true,
                 authorized: !run || run.canRun,
                 // A run that drops denied columns returns rows shaped by the user's denials, so its
                 // slot is the user's field-security segment's alone.
                 fieldSecurityKey: user && run?.needsColumnFiltering ? FieldSecuritySQLGate.CatalogDenialProfileKey(this.Entities, user) : undefined,
+                skipCache: skipCache || undefined,
+                rlsPostureKey,
+                defaultCacheTTLMs,
                 categoryPath: query.CategoryPath,
                 queryName: query.Name,
                 contextTokens: this.queryContextTokens(query),
@@ -9528,6 +9662,70 @@ export abstract class GenericDatabaseProvider extends DatabaseProviderBase imple
             LogStatusEx({ message: `ResolveQueryCacheAuthorization: resolution failed (${e instanceof Error ? e.message : String(e)}) — treating as unresolvable.`, verboseOnly: true });
             return { resolvable: false, authorized: false };
         }
+    }
+
+    protected override IsQueryCacheEnabledByMetadata(params: RunQueryParams): boolean {
+        try {
+            const query = this.resolveQuery(params);
+            return !!query && query.CacheEnabled === true;
+        } catch {
+            return false;
+        }
+    }
+
+    private static readQueryCacheTTLMs(query: MJQueryEntityExtended): number | undefined {
+        try {
+            const minutes = query.CacheTTLMinutes;
+            return typeof minutes === 'number' && minutes > 0 ? minutes * 60_000 : undefined;
+        } catch {
+            return undefined;
+        }
+    }
+
+    private static readonly EMPTY_STRING_SET: ReadonlySet<string> = new Set<string>();
+
+    /**
+     * Computes the shared RLS posture key for a saved query when native RLS session stamping is
+     * enabled and rendered SQL is available. Returns undefined to fall back to the per-user key
+     * whenever the query is unrendered, touches an unresolvable/unverified relation, or is unsafe
+     * to share across callers.
+     */
+    private computeQueryRLSPostureKey(
+        query: MJQueryEntityExtended,
+        renderedSQL: string | undefined,
+        user: UserInfo | undefined
+    ): string | undefined {
+        if (!this.EnableRLSSessionStamping || query.ExternalDataSourceID || !user || !renderedSQL) {
+            return undefined;
+        }
+        const declaredRoots = this.declaredQueryEntities(query)
+            .filter(e => e.SchemaName && e.BaseView)
+            .map(e => NormalizeCatalogObjectKey(e.SchemaName, e.BaseView));
+        const verifiedNative = this._verifiedNativeReadEntitiesRef === this.Entities
+            ? this._verifiedNativeReadEntities
+            : GenericDatabaseProvider.EMPTY_STRING_SET;
+        const verifiedView = this._verifiedViewReadEntitiesRef === this.Entities
+            ? this._verifiedViewReadEntities
+            : GenericDatabaseProvider.EMPTY_STRING_SET;
+        const driftEntities = this._rlsDriftEntities && this._rlsDriftEntities.size > 0
+            ? new Set(this._rlsDriftEntities.keys())
+            : GenericDatabaseProvider.EMPTY_STRING_SET;
+        const posture = ComputeRLSCachePosture({
+            Platform: this.PlatformKey as DatabasePlatform,
+            Dialect: this.Dialect,
+            Entities: this.Entities,
+            User: user,
+            ViewGraph: this._rlsViewGraph,
+            VerifiedNativeReadEntities: verifiedNative,
+            VerifiedViewReadEntities: verifiedView,
+            DriftEntities: driftEntities,
+            RenderedSQL: renderedSQL,
+            RootRelations: declaredRoots,
+            DeclaredRelationReferences: (schema, obj) => GenericDatabaseProvider.GetDeclaredQueryRelationReferences(schema, obj),
+            IsCallerNarrowed: this.isCallerNarrowedForRLSCache(user),
+            DefaultSchema: this.MJCoreSchemaName,
+        });
+        return posture.Kind === 'per-user' ? undefined : posture.PostureKey;
     }
 
     /**
@@ -10554,7 +10752,8 @@ export abstract class GenericDatabaseProvider extends DatabaseProviderBase imple
         parameters: Record<string, string> | undefined,
         user: UserInfo,
         logRefusal = true,
-    ): { canRun: boolean; deniedEntities: string[]; renderError?: string; needsColumnFiltering?: boolean } {
+        serverSet?: Pick<RunQueryParams, 'ServerParameters' | 'TimeZone'>,
+    ): { canRun: boolean; deniedEntities: string[]; renderError?: string; needsColumnFiltering?: boolean; renderedSQL?: string } {
         if (GenericDatabaseProvider.isMagicLinkRestrictedArtifactQuery(query, user)) {
             const refusal = { canRun: false, deniedEntities: ['MJ: Artifacts', 'MJ: Conversations'] };
             if (logRefusal) {
@@ -10591,7 +10790,7 @@ export abstract class GenericDatabaseProvider extends DatabaseProviderBase imple
             let sqlToCheck = rawSQL;
             if (rawSQL.includes('{{') || rawSQL.includes('{%')) {
                 try {
-                    sqlToCheck = this.processQueryParameters(query, parameters, user).finalSQL;
+                    sqlToCheck = this.processQueryParameters(query, parameters, user, serverSet, this.Dialect?.Key).finalSQL;
                 } catch (e) {
                     return { canRun: false, deniedEntities: [], renderError: ResolvePublicOperationError({ Operation: 'Query', Error: e instanceof Error ? e : undefined }).Message };
                 }
@@ -10625,16 +10824,17 @@ export abstract class GenericDatabaseProvider extends DatabaseProviderBase imple
                     }
                     return refusal;
                 }
+                return { ...base, renderedSQL: sqlToCheck };
             }
             return base;
         }
         let renderedSQL: string;
         try {
-            renderedSQL = this.processQueryParameters(query, parameters, user).finalSQL;
+            renderedSQL = this.processQueryParameters(query, parameters, user, serverSet, this.Dialect?.Key).finalSQL;
         } catch (e) {
             return { canRun: false, deniedEntities: [], renderError: ResolvePublicOperationError({ Operation: 'Query', Error: e instanceof Error ? e : undefined }).Message };
         }
-        return this.checkRenderedQuery(query, renderedSQL, user, logRefusal);
+        return { ...this.checkRenderedQuery(query, renderedSQL, user, logRefusal), renderedSQL };
     }
 
     /**
@@ -11569,7 +11769,11 @@ export abstract class GenericDatabaseProvider extends DatabaseProviderBase imple
             columns = described.Columns;
             GenericDatabaseProvider.describedStatementMemo.Set(key, columns);
         }
-        const read = FieldSecuritySQLGate.RelationEntities(renderedSQL, this.Entities, this.PlatformKey, { IncludeDeclaredRelations: true }) ?? [];
+        const read = FieldSecuritySQLGate.RelationEntities(renderedSQL, this.Entities, this.PlatformKey, { IncludeDeclaredRelations: true });
+        if (read === null) {
+            LogStatusEx({ message: `RunQuery: query '${query.Name}' refused for user '${user.Email}': its relations could not be resolved for field-level security.`, verboseOnly: true });
+            throw new Error(this.queryRunRefusalMessage(requestedLabel));
+        }
         const readEntities = [...read, ...this.declaredQueryEntities(query)];
         return { Key: key, Columns: columns, Withheld: WithheldColumnNames(columns, this.Entities, readEntities, user) };
     }
@@ -12298,6 +12502,19 @@ export abstract class GenericDatabaseProvider extends DatabaseProviderBase imple
             // A scoring/enrichment failure must never break the query — return the original rows.
             return rows;
         }
+    }
+
+    protected override AuditCachedQueryHit(
+        params: RunQueryParams,
+        _auth: QueryCacheAuthorization,
+        result: RunQueryResult,
+        contextUser?: UserInfo,
+    ): void {
+        const query = this.resolveQuery(params);
+        if (!query) {
+            return;
+        }
+        this.auditQueryExecution(query, params, '', result.RowCount, result.TotalRowCount, 0, contextUser);
     }
 
     /**

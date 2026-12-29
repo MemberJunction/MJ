@@ -1,0 +1,429 @@
+import type { DatabasePlatform, EntityInfo } from '@memberjunction/core';
+
+/**
+ * One direct dependency edge returned by a platform's live-catalog view graph query.
+ */
+export interface RLSViewGraphEdgeRow {
+    SrcSchema: string;
+    SrcObject: string;
+    SrcType?: string | null;
+    RefServer?: string | null;
+    RefDatabase?: string | null;
+    RefSchema?: string | null;
+    RefObject?: string | null;
+    RefType?: string | null;
+    IsUnresolvable?: boolean | number | null;
+}
+
+/**
+ * One active database security policy returned by a platform's live-catalog query.
+ */
+export interface RLSViewGraphPolicyRow {
+    TableSchema: string;
+    TableName: string;
+    PolicyName: string;
+    IsMJPolicy: boolean | number;
+}
+
+/**
+ * Per-object definition flags returned by a platform's live-catalog query.
+ */
+export interface RLSViewGraphAnnotationRow {
+    SchemaName: string;
+    ObjectName: string;
+    IsRLSWrapper: boolean | number;
+    HasSessionOrVolatileFn: boolean | number;
+}
+
+/**
+ * Raw payload returned by a platform provider's `LoadRLSViewGraph` override.
+ */
+export interface RLSViewGraphRawData {
+    Platform: DatabasePlatform;
+    CatalogStamp: string;
+    Edges: readonly RLSViewGraphEdgeRow[];
+    Policies: readonly RLSViewGraphPolicyRow[];
+    Annotations: readonly RLSViewGraphAnnotationRow[];
+}
+
+/**
+ * Result of walking the live-catalog view graph from one or more root relations.
+ */
+export interface RLSViewGraphResolution {
+    /** Lowercased `schema.table` keys reached transitively from the root relations. */
+    ReachableTables: ReadonlySet<string>;
+    /** Lowercased `schema.view` keys of MJ RLS wrapper views reached (e.g. `__mj.vwagentchannelparticipants`). */
+    ReachableRLSWrapperViews: ReadonlySet<string>;
+    /** True when any reached view/function could not be resolved cleanly. */
+    HasUnresolvable: boolean;
+    /** Lowercased `schema.object` names that caused `HasUnresolvable`. */
+    UnresolvableNodes: readonly string[];
+    /** True when any non-wrapper view or function uses session-context or time/role-volatile functions. */
+    UsesSessionOrVolatileFunction: boolean;
+    /** Lowercased `schema.object` names that caused `UsesSessionOrVolatileFunction`. */
+    SessionOrVolatileNodes: readonly string[];
+    /** True when any reached table has an enabled security policy not created by MemberJunction. */
+    HasCustomPolicy: boolean;
+    /** Lowercased `schema.table` names that caused `HasCustomPolicy`. */
+    CustomPolicyTables: readonly string[];
+}
+
+/**
+ * JSON-serializable diagnostics summary of the loaded live-catalog view graph.
+ */
+export interface RLSViewGraphDiagnostics {
+    Platform: DatabasePlatform;
+    CatalogStamp: string;
+    LoadedAt: string;
+    KnownObjectCount: number;
+    EdgeCount: number;
+    UnresolvableCount: number;
+    UnresolvableObjects: readonly string[];
+    RLSWrapperViews: readonly string[];
+    SessionOrVolatileObjects: readonly string[];
+    TablesWithCustomPolicy: readonly string[];
+    TablesWithAnyPolicyCount: number;
+}
+
+const PG_HIERARCHY_FN_PREFIX = 'fn_';
+const PG_HIERARCHY_FN_SUFFIX = '_get_hierarchy_meta';
+
+const SESSION_OR_VOLATILE_FN_PATTERN =
+    /\b(?:session_context|current_setting|getdate|getutcdate|sysutcdatetime|now|is_member|pg_has_role)\s*\(|\bcurrent_timestamp\b/i;
+
+/** Normalizes `schema` and `object` into a canonical lowercased `schema.object` key. */
+export function NormalizeCatalogObjectKey(schema: string, objectName: string): string {
+    return `${schema.trim().toLowerCase()}.${objectName.trim().toLowerCase()}`;
+}
+
+/**
+ * Strips SQL comments and single-quoted string literals so function-name checks do not
+ * false-positive on text inside literals or comments.
+ */
+function stripSQLStringsAndComments(sql: string): string {
+    let result = '';
+    let i = 0;
+    while (i < sql.length) {
+        const ch = sql[i];
+        const next = sql[i + 1];
+        if (ch === '-' && next === '-') {
+            i += 2;
+            while (i < sql.length && sql[i] !== '\n') i++;
+            result += ' ';
+        } else if (ch === '/' && next === '*') {
+            i += 2;
+            while (i < sql.length && !(sql[i] === '*' && sql[i + 1] === '/')) i++;
+            i += 2;
+            result += ' ';
+        } else if (ch === "'") {
+            i++;
+            while (i < sql.length) {
+                if (sql[i] === "'" && sql[i + 1] === "'") {
+                    i += 2;
+                } else if (sql[i] === "'") {
+                    i++;
+                    break;
+                } else {
+                    i++;
+                }
+            }
+            result += "''";
+        } else {
+            result += ch;
+            i++;
+        }
+    }
+    return result;
+}
+
+/**
+ * Returns true when SQL text (a rendered query, view body, or RLS filter) calls a session-context
+ * or time/login-volatile function that makes cross-caller cache sharing unsafe.
+ */
+export function ContainsSessionOrVolatileFunction(sql: string | null | undefined): boolean {
+    if (!sql || sql.trim().length === 0) {
+        return false;
+    }
+    return SESSION_OR_VOLATILE_FN_PATTERN.test(stripSQLStringsAndComments(sql));
+}
+
+/**
+ * Converts a PascalCase/camelCase identifier into PostgreSQL snake_case matching MJ CodeGen
+ * (e.g. `AIAgentCategory` → `ai_agent_category`, `APIScope` → `api_scope`, `Task` → `task`).
+ */
+export function ToSnakeCaseIdentifier(name: string): string {
+    return name
+        .replace(/([A-Z]+)([A-Z][a-z])/g, '$1_$2')
+        .replace(/([a-z0-9])([A-Z])/g, '$1_$2')
+        .toLowerCase();
+}
+
+/**
+ * Matches a CodeGen-generated PostgreSQL hierarchy function (`fn_<table>_<field>_get_hierarchy_meta`)
+ * to its target entity's lowercased `schema.table` key. Returns `null` for any other function.
+ */
+export function MatchPostgreSQLHierarchyFunction(
+    schemaName: string,
+    funcName: string,
+    entities: readonly EntityInfo[]
+): string | null {
+    const lowerFunc = funcName.trim().toLowerCase();
+    if (!lowerFunc.startsWith(PG_HIERARCHY_FN_PREFIX) || !lowerFunc.endsWith(PG_HIERARCHY_FN_SUFFIX)) {
+        return null;
+    }
+    const middle = lowerFunc.slice(PG_HIERARCHY_FN_PREFIX.length, lowerFunc.length - PG_HIERARCHY_FN_SUFFIX.length);
+    if (middle.length === 0) {
+        return null;
+    }
+    const schemaLower = schemaName.trim().toLowerCase();
+    let bestMatch: { tableKey: string; snakeLen: number } | null = null;
+    for (const entity of entities) {
+        if (!entity.BaseTable || entity.SchemaName.trim().toLowerCase() !== schemaLower) {
+            continue;
+        }
+        const tableSnake = ToSnakeCaseIdentifier(entity.BaseTable);
+        if (middle.startsWith(`${tableSnake}_`) && (!bestMatch || tableSnake.length > bestMatch.snakeLen)) {
+            bestMatch = {
+                tableKey: NormalizeCatalogObjectKey(entity.SchemaName, entity.BaseTable),
+                snakeLen: tableSnake.length,
+            };
+        }
+    }
+    return bestMatch?.tableKey ?? null;
+}
+
+/**
+ * Immutable snapshot of the live database view-dependency and security-policy graph.
+ * Designed for reuse by both `RunQuery` and `RunView` cache posture resolution.
+ */
+export class RLSViewGraph {
+    public readonly Platform: DatabasePlatform;
+    public readonly CatalogStamp: string;
+    public readonly LoadedAt: string;
+    public readonly KnownObjects: ReadonlySet<string>;
+    public readonly DirectEdges: ReadonlyMap<string, ReadonlySet<string>>;
+    public readonly UnresolvableObjects: ReadonlySet<string>;
+    public readonly SessionOrVolatileObjects: ReadonlySet<string>;
+    public readonly RLSWrapperViews: ReadonlySet<string>;
+    public readonly TablesWithCustomPolicy: ReadonlySet<string>;
+    public readonly TablesWithAnyPolicy: ReadonlySet<string>;
+
+    constructor(init: {
+        Platform: DatabasePlatform;
+        CatalogStamp: string;
+        LoadedAt: string;
+        KnownObjects: ReadonlySet<string>;
+        DirectEdges: ReadonlyMap<string, ReadonlySet<string>>;
+        UnresolvableObjects: ReadonlySet<string>;
+        SessionOrVolatileObjects: ReadonlySet<string>;
+        RLSWrapperViews: ReadonlySet<string>;
+        TablesWithCustomPolicy: ReadonlySet<string>;
+        TablesWithAnyPolicy: ReadonlySet<string>;
+    }) {
+        this.Platform = init.Platform;
+        this.CatalogStamp = init.CatalogStamp;
+        this.LoadedAt = init.LoadedAt;
+        this.KnownObjects = init.KnownObjects;
+        this.DirectEdges = init.DirectEdges;
+        this.UnresolvableObjects = init.UnresolvableObjects;
+        this.SessionOrVolatileObjects = init.SessionOrVolatileObjects;
+        this.RLSWrapperViews = init.RLSWrapperViews;
+        this.TablesWithCustomPolicy = init.TablesWithCustomPolicy;
+        this.TablesWithAnyPolicy = init.TablesWithAnyPolicy;
+    }
+
+    /**
+     * Transitively resolves every base table, RLS wrapper view, and fail-closed condition reachable
+     * from `roots` (each a lowercased `schema.object` key).
+     */
+    public ResolveReachable(
+        roots: readonly string[],
+        knownBaseTables?: ReadonlySet<string>
+    ): RLSViewGraphResolution {
+        const reachableTables = new Set<string>();
+        const reachableRLSWrapperViews = new Set<string>();
+        const unresolvableNodes: string[] = [];
+        const sessionOrVolatileNodes: string[] = [];
+        const customPolicyTables: string[] = [];
+        const visited = new Set<string>();
+        const queue: string[] = [];
+
+        for (const root of roots) {
+            const key = root.trim().toLowerCase();
+            if (key.length > 0 && !visited.has(key)) {
+                visited.add(key);
+                queue.push(key);
+            }
+        }
+
+        while (queue.length > 0) {
+            const current = queue.shift()!;
+            if (this.UnresolvableObjects.has(current)) {
+                unresolvableNodes.push(current);
+            }
+            const isWrapper = this.RLSWrapperViews.has(current);
+            if (isWrapper) {
+                reachableRLSWrapperViews.add(current);
+            } else if (this.SessionOrVolatileObjects.has(current)) {
+                sessionOrVolatileNodes.push(current);
+            }
+            if (this.TablesWithCustomPolicy.has(current)) {
+                customPolicyTables.push(current);
+            }
+
+            const edges = this.DirectEdges.get(current);
+            if (edges && edges.size > 0) {
+                for (const target of edges) {
+                    if (!visited.has(target)) {
+                        visited.add(target);
+                        queue.push(target);
+                    }
+                }
+            } else if (this.KnownObjects.has(current)) {
+                // Known view/TVF with no edges (e.g. constant SELECT 1) — nothing further to walk.
+            } else if (knownBaseTables && !knownBaseTables.has(current) && !this.TablesWithAnyPolicy.has(current)) {
+                // Object is neither a known view in the catalog graph nor a known entity base table.
+                unresolvableNodes.push(current);
+            } else {
+                reachableTables.add(current);
+            }
+        }
+
+        return {
+            ReachableTables: reachableTables,
+            ReachableRLSWrapperViews: reachableRLSWrapperViews,
+            HasUnresolvable: unresolvableNodes.length > 0,
+            UnresolvableNodes: unresolvableNodes,
+            UsesSessionOrVolatileFunction: sessionOrVolatileNodes.length > 0,
+            SessionOrVolatileNodes: sessionOrVolatileNodes,
+            HasCustomPolicy: customPolicyTables.length > 0,
+            CustomPolicyTables: customPolicyTables,
+        };
+    }
+
+    /** Returns a JSON-serializable diagnostics summary for operator inspection. */
+    public GetDiagnostics(): RLSViewGraphDiagnostics {
+        let edgeCount = 0;
+        for (const targets of this.DirectEdges.values()) {
+            edgeCount += targets.size;
+        }
+        return {
+            Platform: this.Platform,
+            CatalogStamp: this.CatalogStamp,
+            LoadedAt: this.LoadedAt,
+            KnownObjectCount: this.KnownObjects.size,
+            EdgeCount: edgeCount,
+            UnresolvableCount: this.UnresolvableObjects.size,
+            UnresolvableObjects: Array.from(this.UnresolvableObjects).sort(),
+            RLSWrapperViews: Array.from(this.RLSWrapperViews).sort(),
+            SessionOrVolatileObjects: Array.from(this.SessionOrVolatileObjects).sort(),
+            TablesWithCustomPolicy: Array.from(this.TablesWithCustomPolicy).sort(),
+            TablesWithAnyPolicyCount: this.TablesWithAnyPolicy.size,
+        };
+    }
+}
+
+function isTruthyFlag(value: boolean | number | null | undefined): boolean {
+    return value === true || value === 1;
+}
+
+function isUnresolvableEdgeTarget(
+    platform: DatabasePlatform,
+    row: RLSViewGraphEdgeRow,
+    entities: readonly EntityInfo[]
+): { unresolvable: boolean; targetKey: string | null } {
+    if (isTruthyFlag(row.IsUnresolvable)) {
+        return { unresolvable: true, targetKey: null };
+    }
+    if (row.RefServer || row.RefDatabase) {
+        return { unresolvable: true, targetKey: null };
+    }
+    if (!row.RefObject || row.RefObject.trim().length === 0) {
+        return { unresolvable: false, targetKey: null };
+    }
+    const refSchema = (row.RefSchema && row.RefSchema.trim().length > 0) ? row.RefSchema : row.SrcSchema;
+    const refType = (row.RefType ?? '').trim().toUpperCase();
+
+    if (platform === 'postgresql' && refType === 'F') {
+        const matchedTable = MatchPostgreSQLHierarchyFunction(refSchema, row.RefObject, entities);
+        if (matchedTable) {
+            return { unresolvable: false, targetKey: matchedTable };
+        }
+        return { unresolvable: true, targetKey: null };
+    }
+
+    if (platform === 'sqlserver' && refType !== '' && refType !== 'U' && refType !== 'V' && refType !== 'IF') {
+        return { unresolvable: true, targetKey: null };
+    }
+    if (platform === 'postgresql' && refType !== '' && refType !== 'R' && refType !== 'P' && refType !== 'V') {
+        return { unresolvable: true, targetKey: null };
+    }
+
+    return { unresolvable: false, targetKey: NormalizeCatalogObjectKey(refSchema, row.RefObject) };
+}
+
+/**
+ * Builds an immutable {@link RLSViewGraph} from raw platform catalog rows and entity metadata.
+ */
+export function BuildRLSViewGraph(
+    raw: RLSViewGraphRawData,
+    entities: readonly EntityInfo[],
+    loadedAt: string = new Date().toISOString()
+): RLSViewGraph {
+    const knownObjects = new Set<string>();
+    const directEdges = new Map<string, Set<string>>();
+    const unresolvableObjects = new Set<string>();
+    const rlsWrapperViews = new Set<string>();
+    const sessionOrVolatileObjects = new Set<string>();
+    const tablesWithCustomPolicy = new Set<string>();
+    const tablesWithAnyPolicy = new Set<string>();
+
+    for (const row of raw.Edges) {
+        const srcKey = NormalizeCatalogObjectKey(row.SrcSchema, row.SrcObject);
+        knownObjects.add(srcKey);
+        const evaluated = isUnresolvableEdgeTarget(raw.Platform, row, entities);
+        if (evaluated.unresolvable) {
+            unresolvableObjects.add(srcKey);
+            continue;
+        }
+        if (evaluated.targetKey && evaluated.targetKey !== srcKey) {
+            let targets = directEdges.get(srcKey);
+            if (!targets) {
+                targets = new Set<string>();
+                directEdges.set(srcKey, targets);
+            }
+            targets.add(evaluated.targetKey);
+        }
+    }
+
+    for (const ann of raw.Annotations) {
+        const key = NormalizeCatalogObjectKey(ann.SchemaName, ann.ObjectName);
+        knownObjects.add(key);
+        if (isTruthyFlag(ann.IsRLSWrapper)) {
+            rlsWrapperViews.add(key);
+        } else if (isTruthyFlag(ann.HasSessionOrVolatileFn)) {
+            sessionOrVolatileObjects.add(key);
+        }
+    }
+
+    for (const pol of raw.Policies) {
+        const tableKey = NormalizeCatalogObjectKey(pol.TableSchema, pol.TableName);
+        tablesWithAnyPolicy.add(tableKey);
+        if (!isTruthyFlag(pol.IsMJPolicy)) {
+            tablesWithCustomPolicy.add(tableKey);
+        }
+    }
+
+    return new RLSViewGraph({
+        Platform: raw.Platform,
+        CatalogStamp: raw.CatalogStamp,
+        LoadedAt: loadedAt,
+        KnownObjects: knownObjects,
+        DirectEdges: directEdges,
+        UnresolvableObjects: unresolvableObjects,
+        SessionOrVolatileObjects: sessionOrVolatileObjects,
+        RLSWrapperViews: rlsWrapperViews,
+        TablesWithCustomPolicy: tablesWithCustomPolicy,
+        TablesWithAnyPolicy: tablesWithAnyPolicy,
+    });
+}
