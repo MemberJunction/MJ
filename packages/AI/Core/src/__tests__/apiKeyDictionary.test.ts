@@ -1,5 +1,5 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
-import { AIAPIKeys, AICredentialScope, CredentialScopeAllows, GetAIAPIKey, GetAIAPIKeyGlobal, MakeAIAPIKeyResolver } from '../generic/apiKeyDictionary';
+import { AIAPIKeys, AICredentialScope, CredentialScopeAllows, FormatCredentialValuesForAIDriver, GetAIAPIKey, GetAIAPIKeyGlobal, MakeAIAPIKeyResolver } from '../generic/apiKeyDictionary';
 import { MJGlobal } from '@memberjunction/global';
 
 describe('AIAPIKeys', () => {
@@ -255,5 +255,46 @@ describe('MakeAIAPIKeyResolver', () => {
         // Callers branch on falsiness to skip a vendor; '' and undefined must not diverge.
         delete process.env['AI_VENDOR_API_KEY__NOSUCHDRIVER'];
         expect(MakeAIAPIKeyResolver([])('NoSuchDriver')).toBeUndefined();
+    });
+});
+
+describe('FormatCredentialValuesForAIDriver', () => {
+    it('unwraps a single-field API Key credential to the bare trimmed key string', () => {
+        expect(FormatCredentialValuesForAIDriver({ apiKey: 'AIza-test-key' })).toBe('AIza-test-key');
+        expect(FormatCredentialValuesForAIDriver({ apiKey: '  sk-trimmed  ' })).toBe('sk-trimmed');
+    });
+
+    it('unwraps apiKey when optional companion fields are blank', () => {
+        expect(FormatCredentialValuesForAIDriver({ apiKey: 'sk-only', endpoint: '' })).toBe('sk-only');
+        expect(FormatCredentialValuesForAIDriver({ apiKey: 'sk-only', endpoint: '   ' })).toBe('sk-only');
+    });
+
+    it('preserves JSON serialization for multi-field credentials', () => {
+        const apiKeyWithEndpoint = { apiKey: 'sk-1', endpoint: 'https://api.example.com/v1' };
+        expect(FormatCredentialValuesForAIDriver(apiKeyWithEndpoint)).toBe(JSON.stringify(apiKeyWithEndpoint));
+
+        const gcp = { project: 'my-proj', location: 'us-central1', serviceAccountJson: '{"type":"service_account"}' };
+        expect(FormatCredentialValuesForAIDriver(gcp)).toBe(JSON.stringify(gcp));
+
+        const aws = { accessKeyId: 'AKIA...', secretAccessKey: 'secret', region: 'us-east-1' };
+        expect(FormatCredentialValuesForAIDriver(aws)).toBe(JSON.stringify(aws));
+
+        const cloudflare = { apiKey: 'tok', accountId: 'acct-123' };
+        expect(FormatCredentialValuesForAIDriver(cloudflare)).toBe(JSON.stringify(cloudflare));
+    });
+
+    it('returns an empty string when no non-empty values are present or input is an array', () => {
+        expect(FormatCredentialValuesForAIDriver({})).toBe('');
+        expect(FormatCredentialValuesForAIDriver({ apiKey: '' })).toBe('');
+        expect(FormatCredentialValuesForAIDriver({ apiKey: '   ' })).toBe('');
+        expect(FormatCredentialValuesForAIDriver(['sk-1'] as unknown as Record<string, string>)).toBe('');
+    });
+
+    it('preserves the JSON envelope when a single apiKey value starts with "{"', () => {
+        const jsonLike = { apiKey: '{"foo":"bar"}' };
+        expect(FormatCredentialValuesForAIDriver(jsonLike)).toBe(JSON.stringify(jsonLike));
+
+        const malformedBrace = { apiKey: '{not-json' };
+        expect(FormatCredentialValuesForAIDriver(malformedBrace)).toBe(JSON.stringify(malformedBrace));
     });
 });

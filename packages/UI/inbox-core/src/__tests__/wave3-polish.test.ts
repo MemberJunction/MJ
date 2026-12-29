@@ -609,6 +609,7 @@ describe('Inbox Wave 3 Pre-Build Polish & Architecture (L0 + L1)', () => {
         Snoozed: 2,
         Archive: 120,
         Sent: 33,
+        Attachments: 9,
       },
     };
     const host = document.createElement('div');

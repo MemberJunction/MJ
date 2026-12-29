@@ -265,6 +265,10 @@ describe('Inbox Wave 3 Server Deliverables (OneDrive Shares, Capabilities, ViewC
       svc as unknown as { findSentThreadIds: () => Promise<string[]> },
       'findSentThreadIds',
     ).mockResolvedValue(['aaaaaaaa-1111-4111-8111-111111111111']);
+    vi.spyOn(
+      svc as unknown as { findAttachmentThreadIds: () => Promise<string[]> },
+      'findAttachmentThreadIds',
+    ).mockResolvedValue(['bbbbbbbb-2222-4222-8222-222222222222']);
 
     const { RunView } = await import('@memberjunction/core');
     const runViewsSpy = vi.fn(async (specs: Array<{ ExtraFilter?: string; ResultType?: string }>) =>
@@ -275,7 +279,8 @@ describe('Inbox Wave 3 Server Deliverables (OneDrive Shares, Capabilities, ViewC
         if (f.includes('IsStarred = 1')) return { Success: true, Results: [], TotalRowCount: 4 };
         if (f.includes("Status = 'Archived'")) return { Success: true, Results: [], TotalRowCount: 120 };
         if (f.includes("Status = 'Snoozed' AND (SnoozedUntil IS NULL")) return { Success: true, Results: [], TotalRowCount: 2 };
-        if (f.includes("Status <> 'Trash' AND ID IN")) return { Success: true, Results: [], TotalRowCount: 33 };
+        if (f.includes('aaaaaaaa-1111-4111-8111-111111111111')) return { Success: true, Results: [], TotalRowCount: 33 };
+        if (f.includes('bbbbbbbb-2222-4222-8222-222222222222')) return { Success: true, Results: [], TotalRowCount: 9 };
         return { Success: true, Results: [], TotalRowCount: 50 };
       }),
     );
@@ -290,6 +295,7 @@ describe('Inbox Wave 3 Server Deliverables (OneDrive Shares, Capabilities, ViewC
       Snoozed: 2,
       Archive: 120,
       Sent: 33,
+      Attachments: 9,
     });
     expect(runViewsSpy).toHaveBeenCalledTimes(1);
   });

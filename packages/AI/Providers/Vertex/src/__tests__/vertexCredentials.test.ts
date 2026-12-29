@@ -1,4 +1,5 @@
 import { afterEach, describe, it, expect, vi } from 'vitest';
+import { FormatCredentialValuesForAIDriver } from '@memberjunction/ai';
 import {
     AssertVertexKeyFileAllowed,
     AssertVertexLiveHostAllowed,
@@ -327,6 +328,41 @@ describe('a Google Cloud API key (apiKey)', () => {
                 expect(String(error)).not.toContain('blanks');
                 expect(String(error)).not.toContain('xxxx');
             }
+        }
+    });
+
+    it('accepts a bare Google Cloud API key string, including the output of FormatCredentialValuesForAIDriver', () => {
+        const fromCredential = FormatCredentialValuesForAIDriver({ apiKey: API_KEY });
+        expect(fromCredential).toBe(API_KEY);
+        const creds = ParseVertexAICredentials(fromCredential);
+        expect(creds).toEqual({ project: '', apiKey: API_KEY });
+
+        const padded = ParseVertexAICredentials(`  ${API_KEY}  `);
+        expect(padded).toEqual({ project: '', apiKey: API_KEY });
+    });
+
+    it('rejects JSON primitive literals and arrays as invalid-json rather than treating them as bare API keys', () => {
+        for (const bad of ['null', 'true', 'false', '123', '-4.5', '[]', '"quoted"', '{oops', '']) {
+            expect(problemOf(bad), bad).toBe('invalid-json');
+        }
+    });
+
+    it('never leaks raw secret prefixes in invalid-json or invalid-service-account-json error messages', () => {
+        const secretToken = 'AIzaSuperSecretPrefix987654';
+        try {
+            ParseVertexAICredentials(`{${secretToken}`);
+        } catch (error: unknown) {
+            expect(error).toBeInstanceOf(VertexCredentialsError);
+            expect((error as VertexCredentialsError).Problem).toBe('invalid-json');
+            expect(String(error)).not.toContain('AIzaSuper');
+        }
+
+        try {
+            ParseVertexAICredentials(JSON.stringify({ project: 'p1', serviceAccountJson: `{${secretToken}` }));
+        } catch (error: unknown) {
+            expect(error).toBeInstanceOf(VertexCredentialsError);
+            expect((error as VertexCredentialsError).Problem).toBe('invalid-service-account-json');
+            expect(String(error)).not.toContain('AIzaSuper');
         }
     });
 });
