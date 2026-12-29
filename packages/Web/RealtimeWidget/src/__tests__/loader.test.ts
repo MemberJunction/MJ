@@ -1,4 +1,22 @@
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
+import type { INotificationAdapter } from '@memberjunction/conversations-runtime';
+
+const runtime = vi.hoisted(() => ({ adapters: [] as INotificationAdapter[] }));
+
+// MountWidget imports the conversations runtime in the background and does not wait for it. The real
+// module pulls in most of MJ, so on a slow runner this file could finish while it was still loading,
+// and vitest then failed the run with "Closing rpc while "fetch" was pending". Nothing here needs the
+// real runtime, only the adapter the widget registers with it, so it is mocked. Importing the mock
+// below also finishes loading it before the first test starts.
+vi.mock('@memberjunction/conversations-runtime', () => ({
+    ConversationsRuntime: {
+        Instance: {
+            UseNotificationAdapter: (adapter: INotificationAdapter) => runtime.adapters.push(adapter),
+        },
+    },
+}));
+
+import '@memberjunction/conversations-runtime';
 import { MountWidget, BootstrapFromDocument, StartEmbeddedWidget } from '../loader.js';
 import { WidgetSessionClient, type FetchLike } from '../session/widget-session-client.js';
 import { MockWidgetTransport } from '../transport/mock-widget-transport.js';
@@ -215,6 +233,20 @@ describe('mountWidget', () => {
         callbacks[2]();
         await vi.waitFor(() => expect(calls).toHaveLength(4));
         expect((calls[3].init?.headers as Record<string, string>).authorization).toBe('Bearer jwt-refreshed');
+    });
+
+    it('shows errors and warnings from the conversations runtime in the widget, but not info or success', async () => {
+        runtime.adapters.length = 0;
+        const el = await MountWidget({ widgetKey: 'pk', apiUrl: 'https://api.test' }, deps(new MockWidgetTransport(), []));
+        await vi.waitFor(() => expect(runtime.adapters).toHaveLength(1));
+
+        runtime.adapters[0].Notify('info', 'an info');
+        runtime.adapters[0].Notify('success', 'a success');
+        runtime.adapters[0].Notify('warning', 'a warning');
+        runtime.adapters[0].Notify('error', 'an error');
+
+        const shown = [...el.ShadowRootRef.querySelectorAll('.mj-widget-msg.system')].map((m) => m.textContent);
+        expect(shown).toEqual(['a warning', 'an error']);
     });
 
     it('falls back to <body> when no mount target is given', async () => {
