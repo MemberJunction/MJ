@@ -18,6 +18,7 @@ import type {
 } from '@memberjunction/inbox-core';
 import {
   MJInboxAttachModalController,
+  MJInboxAttachmentPreviewModalController,
   MJInboxChannelRegistryController,
   MJInboxComposeModalController,
   MJInboxComposerController,
@@ -26,6 +27,10 @@ import {
   MJInboxThreadListController,
   MJInboxWorkspaceController,
   type InboxAttachModalControllerOptions,
+  type InboxAttachmentContentFetcher,
+  type InboxAttachmentContentViewMode,
+  type InboxAttachmentPreviewItem,
+  type InboxAttachmentPreviewModalControllerOptions,
   type InboxChannelRegistryControllerOptions,
   type InboxComposeModalControllerOptions,
   type InboxComposerControllerOptions,
@@ -367,6 +372,66 @@ export function MJInboxChannelRegistryModal(props: MJInboxChannelRegistryModalPr
     />
   );
 }
+
+/** Imperative handle exposed by {@link MJInboxAttachmentPreviewModal}. */
+export interface MJInboxAttachmentPreviewModalHandle {
+  OpenPreview: (item: InboxAttachmentPreviewItem, fetcher?: InboxAttachmentContentFetcher) => void;
+  Close: () => void;
+  GetContentViewMode: () => InboxAttachmentContentViewMode;
+  SetContentViewMode: (mode: InboxAttachmentContentViewMode) => void;
+}
+
+/** Props for {@link MJInboxAttachmentPreviewModal}. */
+export type MJInboxAttachmentPreviewModalProps = InboxAttachmentPreviewModalControllerOptions &
+  CommonInboxReactProps;
+
+/** Thin L1R React wrapper mounting {@link MJInboxAttachmentPreviewModalController}. */
+export const MJInboxAttachmentPreviewModal = forwardRef<
+  MJInboxAttachmentPreviewModalHandle,
+  MJInboxAttachmentPreviewModalProps
+>(function MJInboxAttachmentPreviewModal(props, ref) {
+  const hostRef = useRef<HTMLDivElement | null>(null);
+  const ctrlRef = useRef<MJInboxAttachmentPreviewModalController | null>(null);
+
+  useEffect(() => {
+    const host = hostRef.current;
+    if (!host) return;
+    const ctrl = new MJInboxAttachmentPreviewModalController(props);
+    ctrl.Mount(host);
+    ctrlRef.current = ctrl;
+    return () => {
+      ctrl.Destroy();
+      ctrlRef.current = null;
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
+  useEffect(() => {
+    ctrlRef.current?.Update(props);
+  }, [props]);
+
+  useImperativeHandle(
+    ref,
+    () => ({
+      OpenPreview: (item, fetcher) => ctrlRef.current?.OpenPreview(item, fetcher),
+      Close: () => ctrlRef.current?.Close(),
+      GetContentViewMode: () => ctrlRef.current?.GetContentViewMode() ?? 'preview',
+      SetContentViewMode: (mode) => ctrlRef.current?.SetContentViewMode(mode),
+    }),
+    [],
+  );
+
+  return (
+    <div
+      ref={hostRef}
+      className={props.ClassName}
+      style={props.Style}
+      data-mj-ui-layer="L1R"
+      data-mj-ui-name="MJInboxAttachmentPreviewModal"
+      data-testid={props.TestId ?? 'mj-inbox-react-attachment-preview-modal'}
+    />
+  );
+});
 
 /** Props for {@link MJInboxRulesModal}. */
 export type MJInboxRulesModalProps = InboxRulesControllerOptions & CommonInboxReactProps;

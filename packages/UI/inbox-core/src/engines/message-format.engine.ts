@@ -82,8 +82,9 @@ const TEAMS_HOSTED_IMG_SRC_RE =
   /\bsrc\s*=\s*(?:"https:\/\/graph\.microsoft\.com\/(?:v1\.0|beta)\/chats\/[^/"\s]+\/messages\/[^/"\s]+\/hostedContents\/[^/"\s?]+\/\$value"|'https:\/\/graph\.microsoft\.com\/(?:v1\.0|beta)\/chats\/[^/'\s]+\/messages\/[^/'\s]+\/hostedContents\/[^/'\s?]+\/\$value')/i;
 const SAFE_INLINE_IMG_SRC_RE =
   /\bsrc\s*=\s*(?:"(?:data:|blob:)|'(?:data:|blob:)|(?:data:|blob:))/i;
-const INLINE_EVENT_ATTR_RE = /\s+on[a-z]+\s*=\s*(?:"[^"]*"|'[^']*'|[^\s>]+)/gi;
+const INLINE_EVENT_ATTR_RE = /(?:[\s/]+|(?<=["']))on[a-z]+\s*=\s*(?:"[^"]*"|'[^']*'|[^\s>]+)/gi;
 const META_REFRESH_ATTR_RE = /\bhttp-equiv\s*=\s*["']?refresh["']?/i;
+const META_ANY_HTTP_EQUIV_RE = /\bhttp-equiv\b/i;
 const TAG_NAME_START_RE = /^([a-z][a-z0-9-]*)/i;
 
 function parseHtmlTagName(rawTag: string): { TagName: string; IsClosing: boolean; IsSelfClosing: boolean } {
@@ -120,6 +121,7 @@ export function StripDisallowedHtmlLinear(
     BlockTags: ReadonlySet<string>;
     VoidOrSingleTags: ReadonlySet<string>;
     StripMetaRefresh?: boolean;
+    StripAllMetaHttpEquiv?: boolean;
   },
 ): string {
   if (!html) return '';
@@ -171,7 +173,11 @@ export function StripDisallowedHtmlLinear(
             i = closeIdx + 1;
             continue;
           }
-          if (options.StripMetaRefresh && parsed.TagName === 'meta' && META_REFRESH_ATTR_RE.test(rawTag)) {
+          if (
+            parsed.TagName === 'meta' &&
+            ((options.StripAllMetaHttpEquiv && META_ANY_HTTP_EQUIV_RE.test(rawTag)) ||
+              (options.StripMetaRefresh && META_REFRESH_ATTR_RE.test(rawTag)))
+          ) {
             i = closeIdx + 1;
             continue;
           }

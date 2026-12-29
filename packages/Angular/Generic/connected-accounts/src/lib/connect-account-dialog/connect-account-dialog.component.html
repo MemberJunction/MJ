@@ -1,0 +1,569 @@
+<mj-dialog
+    [Visible]="Visible"
+    [Title]="DialogTitle"
+    [Width]="660"
+    [Closeable]="true"
+    (Close)="HandleClose()">
+
+    <!-- Wizard Step Indicator -->
+    <div class="ca-wizard-steps" aria-label="Connection steps">
+        <div
+            class="ca-wizard-step"
+            [class.ca-wizard-step--active]="Step === 'select-type'"
+            [class.ca-wizard-step--done]="Step !== 'select-type'">
+            <span class="ca-wizard-step__num">
+                @if (Step === 'select-type') { 1 } @else { <i class="fa-solid fa-check" aria-hidden="true"></i> }
+            </span>
+            <span>Choose Type</span>
+        </div>
+        <div class="ca-wizard-step__divider" aria-hidden="true"></div>
+        <div
+            class="ca-wizard-step"
+            [class.ca-wizard-step--active]="Step === 'configure'"
+            [class.ca-wizard-step--done]="Step === 'bind-agents'">
+            <span class="ca-wizard-step__num">
+                @if (Step === 'bind-agents') { <i class="fa-solid fa-check" aria-hidden="true"></i> } @else { 2 }
+            </span>
+            <span>Connect &amp; Label</span>
+        </div>
+        <div class="ca-wizard-step__divider" aria-hidden="true"></div>
+        <div
+            class="ca-wizard-step"
+            [class.ca-wizard-step--active]="Step === 'bind-agents'">
+            <span class="ca-wizard-step__num">3</span>
+            <span>Grant Access</span>
+        </div>
+    </div>
+
+    @if (DisplayErrorMessage) {
+        <div class="ca-alert ca-alert--error" role="alert">
+            <i class="fa-solid fa-triangle-exclamation" aria-hidden="true"></i>
+            <span>{{ DisplayErrorMessage }}</span>
+        </div>
+    }
+
+    <!-- Step 1: Select Account Type (org-enabled & ready only) -->
+    @if (Step === 'select-type') {
+        @if (IsLoadingCatalog) {
+            <div class="ca-wizard-empty" data-testid="ca-wizard-loading">
+                <i class="fa-solid fa-circle-notch fa-spin ca-wizard-empty__icon" aria-hidden="true"></i>
+                <p class="ca-wizard-empty__title">Loading available connectors...</p>
+            </div>
+        } @else {
+            @let catalog = WizardCatalog;
+            <div class="ca-wizard-body">
+                <div class="ca-field">
+                    <input
+                        type="search"
+                        class="ca-input"
+                        data-autofocus
+                        placeholder="Search available connectors (Microsoft 365, Google, Slack...)"
+                        aria-label="Search available connectors"
+                        [(ngModel)]="TypeSearchText" />
+                </div>
+
+                @if (catalog.Options.length === 0) {
+                    <div class="ca-wizard-empty">
+                        @if (TypeSearchText.trim()) {
+                            <i class="fa-solid fa-magnifying-glass ca-wizard-empty__icon" aria-hidden="true"></i>
+                            <p class="ca-wizard-empty__title">No connectors match "{{ TypeSearchText.trim() }}"</p>
+                            <button mjButton variant="flat" size="sm" type="button" (click)="ClearTypeSearch()">
+                                Clear search
+                            </button>
+                        } @else if (CanManageOrgConnectors) {
+                            <i class="fa-solid fa-building-shield ca-wizard-empty__icon" aria-hidden="true"></i>
+                            <p class="ca-wizard-empty__title">No connectors are ready for your organization yet</p>
+                            <p class="ca-wizard-empty__desc">
+                                Enable and configure at least one connector in Organization Connectors so users can connect accounts.
+                            </p>
+                            <button mjButton variant="primary" size="sm" type="button" (click)="OnGoToAdminConnectorsClick()">
+                                <i class="fa-solid fa-building-shield" aria-hidden="true"></i>
+                                Go to Organization Connectors
+                            </button>
+                        } @else {
+                            <i class="fa-solid fa-plug-circle-exclamation ca-wizard-empty__icon" aria-hidden="true"></i>
+                            <p class="ca-wizard-empty__title">No connectors available yet</p>
+                            <p class="ca-wizard-empty__desc">
+                                Your organization administrator has not enabled any external account connectors yet.
+                            </p>
+                        }
+                    </div>
+                } @else {
+                    <div class="ca-wizard-type-list" role="list">
+                        @for (option of catalog.Options; track option.Type.TypeId) {
+                            <button
+                                type="button"
+                                class="ca-wizard-type-item"
+                                [attr.data-testid]="'ca-wizard-type-' + option.Type.Code"
+                                (click)="OnTypeClicked(option)">
+                                <div class="ca-card__emblem" aria-hidden="true">
+                                    @if (option.Type.LogoURL) {
+                                        <img [src]="option.Type.LogoURL" [alt]="option.Type.Name" referrerpolicy="no-referrer" />
+                                    } @else {
+                                        <i [class]="option.Type.IconClass || 'fa-solid fa-plug'"></i>
+                                    }
+                                </div>
+                                <div class="ca-wizard-type-item__content">
+                                    <div class="ca-wizard-type-item__top">
+                                        <span class="ca-wizard-type-item__name">{{ option.Type.Name }}</span>
+                                        <div class="ca-wizard-type-item__badges">
+                                            <span class="ca-pill">{{ option.Type.Category }}</span>
+                                            <span class="ca-pill">{{ option.Type.AuthFlow }}</span>
+                                            @if (option.AlreadyConnectedSingleAccount) {
+                                                <span class="ca-pill ca-pill--info">Already connected — Reconnect</span>
+                                            } @else if (option.Type.AllowMultiplePerUser) {
+                                                <span class="ca-pill ca-pill--muted">Multi-account</span>
+                                            }
+                                        </div>
+                                    </div>
+                                    @if (option.Type.Description) {
+                                        <p class="ca-wizard-type-item__desc">{{ option.Type.Description }}</p>
+                                    }
+                                </div>
+                                <i class="fa-solid fa-chevron-right ca-wizard-type-item__chevron" aria-hidden="true"></i>
+                            </button>
+                        }
+                    </div>
+                }
+
+                @if (CanManageOrgConnectors && catalog.HiddenTypesCount > 0) {
+                    <div class="ca-wizard-admin-note">
+                        <span>
+                            {{ catalog.HiddenTypesCount }} additional connector{{ catalog.HiddenTypesCount === 1 ? ' is' : 's are' }}
+                            disabled or missing OAuth credentials.
+                        </span>
+                        <button mjButton variant="flat" size="sm" type="button" (click)="OnGoToAdminConnectorsClick()">
+                            Manage in Organization Connectors
+                        </button>
+                    </div>
+                }
+            </div>
+        }
+    }
+
+    <!-- Step 2: Connect & Optional Label -->
+    @if (Step === 'configure' && SelectedType) {
+        <div class="ca-wizard-body">
+            <div class="ca-wizard-selected-banner">
+                <div class="ca-card__emblem" aria-hidden="true">
+                    @if (SelectedType.LogoURL) {
+                        <img [src]="SelectedType.LogoURL" [alt]="SelectedType.Name" referrerpolicy="no-referrer" />
+                    } @else {
+                        <i [class]="SelectedType.IconClass || 'fa-solid fa-plug'"></i>
+                    }
+                </div>
+                <div class="ca-wizard-selected-banner__info">
+                    <div class="ca-wizard-selected-banner__title">{{ SelectedType.Name }}</div>
+                    <div class="ca-card__badges">
+                        <span class="ca-pill">{{ SelectedType.Category }}</span>
+                        <span class="ca-pill">{{ SelectedType.AuthFlow }}</span>
+                        @if (ExistingAccount) {
+                            <span class="ca-pill ca-pill--info">Reconnecting existing account</span>
+                        }
+                    </div>
+                </div>
+                @if (CanChangeType && !EffectiveIsBusy) {
+                    <button mjButton variant="flat" size="sm" type="button" (click)="OnBackClick()">
+                        Change type
+                    </button>
+                }
+            </div>
+
+            <div class="ca-field">
+                <label class="ca-field__label" for="ca-wizard-label">Account Label (optional)</label>
+                <input
+                    id="ca-wizard-label"
+                    name="wizardAccountLabel"
+                    type="text"
+                    class="ca-input"
+                    maxlength="100"
+                    placeholder="e.g. Work Email, Personal Account, Sandbox"
+                    [disabled]="EffectiveIsBusy"
+                    [(ngModel)]="LabelInput" />
+                <span class="ca-field__help">
+                    Helps identify this connection when enabling applications and AI agents.
+                </span>
+            </div>
+
+            @if (IsOAuthFlowSelected) {
+                <div class="ca-wizard-oauth-box">
+                    <div class="ca-wizard-oauth-box__heading">
+                        <i class="fa-solid fa-shield-check" aria-hidden="true"></i>
+                        <span>Secure OAuth Consent</span>
+                    </div>
+                    <p class="ca-form__intro">
+                        A secure sign-in popup will open with {{ SelectedType.Name }}. Access tokens are encrypted
+                        server-side in your private vault.
+                    </p>
+                    @if (SelectedType.AvailableScopes.length > 0) {
+                        <div class="ca-wizard-scopes">
+                            <div class="ca-wizard-scopes__header">
+                                <span class="ca-wizard-scopes__label">
+                                    Permissions to request ({{ SelectedOAuthScopeCount }} of {{ SelectedType.AvailableScopes.length }} selected)
+                                </span>
+                                <div class="ca-wizard-scopes__actions">
+                                    @if (!AllOAuthScopesSelected) {
+                                        <button
+                                            mjButton
+                                            variant="flat"
+                                            size="sm"
+                                            type="button"
+                                            [disabled]="EffectiveIsBusy"
+                                            (click)="SelectAllOAuthScopes()">
+                                            Select all
+                                        </button>
+                                    }
+                                    <button
+                                        mjButton
+                                        variant="flat"
+                                        size="sm"
+                                        type="button"
+                                        [disabled]="EffectiveIsBusy"
+                                        (click)="ResetOAuthScopesToDefaults()">
+                                        Defaults
+                                    </button>
+                                </div>
+                            </div>
+                            <div class="ca-wizard-scope-list" role="group" aria-label="OAuth permissions">
+                                @for (opt of SelectedType.AvailableScopes; track opt.scope) {
+                                    @let isSelected = IsOAuthScopeSelected(opt.scope);
+                                    @let isCurrentlyGranted = !!ExistingAccount && IsOAuthScopeCurrentlyGranted(opt.scope);
+                                    <label
+                                        class="ca-wizard-scope-item"
+                                        [class.ca-wizard-scope-item--selected]="isSelected">
+                                        <input
+                                            type="checkbox"
+                                            class="ca-wizard-scope-item__checkbox"
+                                            [checked]="isSelected"
+                                            [disabled]="EffectiveIsBusy"
+                                            (change)="ToggleOAuthScope(opt.scope)" />
+                                        <div class="ca-wizard-scope-item__content">
+                                            <div class="ca-wizard-scope-item__top">
+                                                <span class="ca-wizard-scope-item__title">{{ opt.label }}</span>
+                                                @if (isCurrentlyGranted) {
+                                                    <span class="ca-pill ca-pill--success">Granted</span>
+                                                }
+                                                <code class="ca-wizard-scope-item__code">{{ opt.scope }}</code>
+                                            </div>
+                                            @if (opt.description) {
+                                                <span class="ca-wizard-scope-item__desc">{{ opt.description }}</span>
+                                            }
+                                        </div>
+                                    </label>
+                                }
+                            </div>
+                        </div>
+                    }
+                </div>
+            }
+
+            @if (IsSecretFlowSelected) {
+                <form id="ca-wizard-secret-form" class="ca-form" (ngSubmit)="OnSubmitSecret()">
+                    <p class="ca-form__intro">
+                        Credentials are encrypted immediately in your private server-side vault and are never displayed again after saving.
+                    </p>
+
+                    @for (field of SelectedType.FieldSchema?.fields || []; track field.name) {
+                        <div class="ca-field">
+                            <label class="ca-field__label" [for]="'ca-wizard-field-' + field.name">
+                                {{ field.label || field.name }}
+                                @if (field.required) {
+                                    <span class="ca-field__required" aria-hidden="true">*</span>
+                                }
+                            </label>
+                            <input
+                                [id]="'ca-wizard-field-' + field.name"
+                                [name]="'wizard_field_' + field.name"
+                                [type]="field.type === 'password' ? 'password' : field.type === 'email' ? 'email' : field.type === 'url' ? 'url' : 'text'"
+                                class="ca-input"
+                                [placeholder]="field.placeholder || ''"
+                                [required]="!!field.required"
+                                [disabled]="EffectiveIsBusy"
+                                [attr.autocomplete]="field.type === 'password' ? 'new-password' : 'off'"
+                                spellcheck="false"
+                                autocapitalize="off"
+                                [(ngModel)]="SecretFieldValues[field.name]" />
+                            @if (field.helpText) {
+                                <span class="ca-field__help">{{ field.helpText }}</span>
+                            }
+                        </div>
+                    }
+                    <button type="submit" hidden tabindex="-1" aria-hidden="true" [disabled]="EffectiveIsBusy"></button>
+                </form>
+            }
+        </div>
+    }
+
+    <!-- Step 3: Post-Connect Binding — BOTH Applications AND AI Agents -->
+    @if (Step === 'bind-agents' && NewlyConnectedAccount) {
+        <div class="ca-wizard-body ca-wizard-body--post-connect">
+            <div class="ca-alert ca-alert--success" role="status">
+                <i class="fa-solid fa-circle-check" aria-hidden="true"></i>
+                <span>
+                    {{ SelectedType?.Name || NewlyConnectedAccount.Type || 'Account' }} connected
+                    @if (NewlyConnectedAccount.Label) {
+                        — {{ NewlyConnectedAccount.Label }}
+                    }
+                    @if (NewlyConnectedAccount.ExternalEmail) {
+                        ({{ NewlyConnectedAccount.ExternalEmail }})
+                    }
+                </span>
+            </div>
+
+            <!-- Section 1: Applications -->
+            <section class="ca-post-connect-section" data-testid="ca-post-connect-applications">
+                <div class="ca-wizard-bind-header">
+                    <div>
+                        <h3 class="ca-drawer-section__title">
+                            <i class="fa-solid fa-grid-2" aria-hidden="true"></i>
+                            Applications
+                        </h3>
+                        <p class="ca-field__help">
+                            Choose which MemberJunction applications and channels should use this account ({{ EnabledApplicationsCount }} enabled).
+                        </p>
+                    </div>
+                </div>
+
+                @if (ApplicationItems.length === 0) {
+                    <p class="ca-card__hint">No compatible applications found for this account type.</p>
+                } @else {
+                    <div class="ca-wizard-bind-list ca-wizard-bind-list--apps">
+                        @for (app of ApplicationItems; track app.Key) {
+                            @if (app.Kind === 'unified-inbox') {
+                                @let activeChannelCount = GetEnabledChannelCountForApp(app);
+                                <div
+                                    class="ca-app-card"
+                                    [class.ca-app-card--active]="activeChannelCount > 0"
+                                    data-testid="ca-app-card-unified-inbox">
+                                    <div class="ca-app-card__head">
+                                        <span class="ca-binding-row__icon ca-binding-row__icon--app" aria-hidden="true">
+                                            <i [class]="app.IconClass"></i>
+                                        </span>
+                                        <div class="ca-app-card__meta">
+                                            <div class="ca-app-card__title-row">
+                                                <span class="ca-binding-row__name">{{ app.Name }}</span>
+                                                <span
+                                                    class="ca-pill"
+                                                    [class.ca-pill--success]="activeChannelCount > 0"
+                                                    [class.ca-pill--muted]="activeChannelCount === 0">
+                                                    {{ activeChannelCount }} of {{ app.InboxChannels.length }} channels
+                                                </span>
+                                            </div>
+                                            <div class="ca-binding-row__sub">{{ app.Subtitle }}</div>
+                                        </div>
+                                    </div>
+
+                                    <div class="ca-app-channel-list" role="group" aria-label="Unified Inbox channels">
+                                        @for (ch of app.InboxChannels; track ch.ChannelTypeId) {
+                                            @let checked = IsInboxChannelSelected(ch);
+                                            <label
+                                                class="ca-app-channel-item"
+                                                [class.ca-app-channel-item--checked]="checked">
+                                                <input
+                                                    type="checkbox"
+                                                    class="ca-app-channel-item__checkbox"
+                                                    [attr.data-testid]="'ca-inbox-channel-checkbox-' + ch.DriverClass"
+                                                    [checked]="checked"
+                                                    [disabled]="EffectiveIsBusy"
+                                                    (change)="OnInboxChannelToggle(ch)" />
+                                                <span class="ca-app-channel-item__icon" aria-hidden="true">
+                                                    <i [class]="ch.IconClass"></i>
+                                                </span>
+                                                <div class="ca-app-channel-item__info">
+                                                    <div class="ca-app-channel-item__top">
+                                                        <span class="ca-app-channel-item__name">{{ ch.DisplayName }}</span>
+                                                        @if (checked && ch.ExistingInboxAccountId) {
+                                                            <span class="ca-pill ca-pill--success">Enabled</span>
+                                                        } @else if (checked) {
+                                                            <span class="ca-pill ca-pill--info">Will enable</span>
+                                                        } @else {
+                                                            <span class="ca-pill ca-pill--muted">Off</span>
+                                                        }
+                                                    </div>
+                                                    <span class="ca-app-channel-item__desc">{{ ch.Description }}</span>
+                                                </div>
+                                            </label>
+                                        }
+                                    </div>
+                                </div>
+                            } @else {
+                                @let isAppBound = IsApplicationSelected(app);
+                                <label
+                                    class="ca-binding-row ca-binding-row--interactive"
+                                    [class.ca-binding-row--bound]="isAppBound"
+                                    [attr.data-testid]="'ca-app-binding-row-' + app.ApplicationId">
+                                    <div class="ca-binding-row__main">
+                                        <div class="ca-binding-row__info">
+                                            <input
+                                                type="checkbox"
+                                                class="ca-app-channel-item__checkbox"
+                                                [attr.data-testid]="'ca-app-binding-checkbox-' + app.ApplicationId"
+                                                [checked]="isAppBound"
+                                                [disabled]="EffectiveIsBusy"
+                                                (change)="OnApplicationToggle(app)" />
+                                            <span class="ca-binding-row__icon ca-binding-row__icon--app" aria-hidden="true">
+                                                <i [class]="app.IconClass"></i>
+                                            </span>
+                                            <div>
+                                                <div class="ca-binding-row__name">{{ app.Name }}</div>
+                                                @if (app.Subtitle) {
+                                                    <div class="ca-binding-row__sub">{{ app.Subtitle }}</div>
+                                                }
+                                            </div>
+                                        </div>
+                                        <span
+                                            class="ca-pill"
+                                            [class.ca-pill--success]="isAppBound"
+                                            [class.ca-pill--muted]="!isAppBound">
+                                            {{ isAppBound ? 'Enabled' : 'Off' }}
+                                        </span>
+                                    </div>
+                                </label>
+                            }
+                        }
+                    </div>
+                }
+            </section>
+
+            <!-- Section 2: AI Agents -->
+            <section class="ca-post-connect-section" data-testid="ca-post-connect-agents">
+                <div class="ca-wizard-bind-header">
+                    <div>
+                        <h3 class="ca-drawer-section__title">
+                            <i class="fa-solid fa-robot" aria-hidden="true"></i>
+                            AI Agents
+                        </h3>
+                        <p class="ca-field__help">
+                            Agents have no access until you toggle permission below ({{ GrantedQuickBindCount }} granted).
+                        </p>
+                    </div>
+                </div>
+
+                @if (AgentTargets.length === 0) {
+                    <p class="ca-card__hint">No active AI agents found to bind right now.</p>
+                } @else {
+                    <div class="ca-wizard-bind-list ca-wizard-bind-list--agents">
+                        @for (target of AgentTargets; track target.RecordID) {
+                            @let isBound = IsAgentBound(target);
+                            <div
+                                class="ca-binding-row"
+                                [class.ca-binding-row--bound]="isBound"
+                                [attr.data-testid]="'ca-agent-binding-row-' + target.RecordID">
+                                <div class="ca-binding-row__main">
+                                    <div class="ca-binding-row__info">
+                                        <span class="ca-binding-row__icon" aria-hidden="true">
+                                            <i [class]="target.IconClass"></i>
+                                        </span>
+                                        <div>
+                                            <div class="ca-binding-row__name">{{ target.Name }}</div>
+                                            @if (target.Subtitle) {
+                                                <div class="ca-binding-row__sub">{{ target.Subtitle }}</div>
+                                            }
+                                        </div>
+                                    </div>
+                                    <div class="ca-binding-row__controls">
+                                        <mj-switch
+                                            [AriaLabel]="'Grant ' + target.Name + ' access to this connected account'"
+                                            [ngModel]="isBound"
+                                            (ngModelChange)="OnAgentToggle(target)"
+                                            OnLabel="Granted"
+                                            OffLabel="Off"
+                                            [Disabled]="EffectiveIsBusy || BusyBindingRecordIds.has(target.RecordID)">
+                                        </mj-switch>
+                                    </div>
+                                </div>
+                            </div>
+                        }
+                    </div>
+                }
+            </section>
+        </div>
+    }
+
+    <!-- MJ Convention: Primary Action Button ALWAYS Leftmost, Skip/Cancel RIGHT -->
+    <mj-dialog-actions>
+        @if (Step === 'select-type') {
+            <button mjButton variant="outline" type="button" (click)="HandleClose()">
+                Cancel
+            </button>
+        } @else if (Step === 'configure' && SelectedType) {
+            @if (IsOAuthFlowSelected) {
+                <button
+                    mjButton
+                    variant="primary"
+                    type="button"
+                    [disabled]="EffectiveIsBusy"
+                    (click)="OnContinueOAuth()">
+                    <i [class]="SelectedType.IconClass || 'fa-solid fa-plug'" aria-hidden="true"></i>
+                    @if (EffectiveIsBusy) {
+                        Waiting for {{ SelectedType.Name }}...
+                    } @else if (ExistingAccount) {
+                        Reconnect &amp; Authorize
+                    } @else {
+                        Continue with {{ SelectedType.Name }}
+                    }
+                </button>
+            } @else if (IsSecretFlowSelected) {
+                <button
+                    mjButton
+                    variant="primary"
+                    type="button"
+                    [disabled]="EffectiveIsBusy"
+                    (click)="OnSubmitSecret()">
+                    <i class="fa-solid fa-lock" aria-hidden="true"></i>
+                    @if (EffectiveIsBusy) {
+                        Encrypting &amp; Connecting...
+                    } @else if (ExistingAccount) {
+                        Update {{ SelectedType.Name }} Credentials
+                    } @else {
+                        Connect {{ SelectedType.Name }}
+                    }
+                </button>
+            }
+            @if (CanChangeType) {
+                <button mjButton variant="outline" type="button" [disabled]="EffectiveIsBusy" (click)="OnBackClick()">
+                    Back
+                </button>
+            }
+            <button mjButton variant="flat" type="button" [disabled]="EffectiveIsBusy" (click)="HandleClose()">
+                Cancel
+            </button>
+        } @else if (Step === 'bind-agents') {
+            <button
+                mjButton
+                variant="primary"
+                type="button"
+                data-testid="ca-wizard-save-enable-btn"
+                [disabled]="EffectiveIsBusy"
+                (click)="OnSaveAndEnable()">
+                <i class="fa-solid fa-check" aria-hidden="true"></i>
+                @if (EffectiveIsBusy) {
+                    Saving...
+                } @else {
+                    Save &amp; Enable
+                }
+            </button>
+            @if (ShowOpenFullBindings && SelectedType && NewlyConnectedAccount) {
+                <button
+                    mjButton
+                    variant="outline"
+                    type="button"
+                    data-testid="ca-wizard-open-full-bindings-btn"
+                    [disabled]="EffectiveIsBusy"
+                    (click)="OnOpenFullBindingsClick()">
+                    <i class="fa-solid fa-sliders" aria-hidden="true"></i>
+                    Open Full Bindings &amp; Scopes
+                </button>
+            }
+            <button
+                mjButton
+                variant="flat"
+                type="button"
+                data-testid="ca-wizard-skip-close-btn"
+                [disabled]="EffectiveIsBusy"
+                (click)="HandleClose()">
+                Skip / Close
+            </button>
+        }
+    </mj-dialog-actions>
+</mj-dialog>

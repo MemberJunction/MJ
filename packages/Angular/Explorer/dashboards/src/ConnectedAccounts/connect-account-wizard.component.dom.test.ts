@@ -6,6 +6,7 @@ import type {
     MJUserConnectedAccountBindingEntity,
     MJUserConnectedAccountEntity,
 } from '@memberjunction/core-entities';
+import { MJConnectAccountDialogComponent } from '@memberjunction/ng-connected-accounts';
 import {
     MJButtonDirective,
     MJDialogActionsComponent,
@@ -53,7 +54,7 @@ describe('ConnectAccountWizardComponent (DOM)', () => {
         ];
 
         const fixture = RenderComponentFixture(ConnectAccountWizardComponent, {
-            imports: [CommonModule, FormsModule, MJDialogComponent, MJDialogActionsComponent, MJSwitchComponent, MJButtonDirective],
+            imports: [CommonModule, FormsModule, MJConnectAccountDialogComponent, MJDialogComponent, MJDialogActionsComponent, MJSwitchComponent, MJButtonDirective],
             declarations: [ConnectAccountWizardComponent],
             inputs: {
                 Visible: true,
@@ -95,7 +96,7 @@ describe('ConnectAccountWizardComponent (DOM)', () => {
         });
 
         const fixture = RenderComponentFixture(ConnectAccountWizardComponent, {
-            imports: [CommonModule, FormsModule, MJDialogComponent, MJDialogActionsComponent, MJSwitchComponent, MJButtonDirective],
+            imports: [CommonModule, FormsModule, MJConnectAccountDialogComponent, MJDialogComponent, MJDialogActionsComponent, MJSwitchComponent, MJButtonDirective],
             declarations: [ConnectAccountWizardComponent],
             inputs: {
                 Visible: true,
@@ -129,28 +130,28 @@ describe('ConnectAccountWizardComponent (DOM)', () => {
         });
     });
 
-    it('Step 3 renders agent <mj-switch> quick-binds and emits ToggleQuickBindAgent, OpenFullBindings, and Closed', () => {
+    it('Step 3 renders BOTH Applications (Unified Inbox channels) and AI Agents with [Save & Enable] leftmost and [Skip / Close] right', () => {
         const m365Type = makeType({});
         const newAccount = {
             ID: 'acct-new-1',
             TypeID: M365_TYPE_ID,
             Type: 'Microsoft 365',
-            Label: 'Work',
-            ExternalEmail: 'amith@bluecypress.io',
+            Label: 'ICF Work',
+            ExternalEmail: 'claire@icf-cheese.org',
             Status: 'Connected',
         } as MJUserConnectedAccountEntity;
         const juanAgent: ConnectedAccountBindingTargetOption = {
             EntityName: 'MJ: AI Agents',
             EntityID: 'ent-agents',
-            RecordID: 'agent-juan-1',
-            Name: 'Juan',
-            Subtitle: 'Personal agent',
+            RecordID: 'agent-cos-1',
+            Name: 'Chief of Staff',
+            Subtitle: 'Executive coordination agent',
             IconClass: 'fa-solid fa-robot',
         };
         const bindings: MJUserConnectedAccountBindingEntity[] = [];
 
         const fixture = RenderComponentFixture(ConnectAccountWizardComponent, {
-            imports: [CommonModule, FormsModule, MJDialogComponent, MJDialogActionsComponent, MJSwitchComponent, MJButtonDirective],
+            imports: [CommonModule, FormsModule, MJConnectAccountDialogComponent, MJDialogComponent, MJDialogActionsComponent, MJSwitchComponent, MJButtonDirective],
             declarations: [ConnectAccountWizardComponent],
             inputs: {
                 Visible: true,
@@ -158,29 +159,73 @@ describe('ConnectAccountWizardComponent (DOM)', () => {
                 SelectedType: m365Type,
                 NewlyConnectedAccount: newAccount,
                 AgentTargets: [juanAgent],
+                ApplicationTargets: [
+                    {
+                        EntityName: 'MJ: Applications',
+                        EntityID: 'ent-apps',
+                        RecordID: 'app-inbox',
+                        Name: 'Inbox',
+                        Subtitle: 'Unified Inbox',
+                        IconClass: 'fa-solid fa-envelope',
+                    },
+                ],
+                InboxChannelTypes: [
+                    {
+                        ID: '2DBE890C-D677-4B0A-932A-80651EA6A669',
+                        Name: 'OutlookGraph',
+                        DisplayName: 'Outlook',
+                        DriverClass: 'OutlookGraph',
+                        Icon: 'fa-solid fa-envelope',
+                        UserConnectedAccountTypeID: M365_TYPE_ID,
+                        IsActive: true,
+                    },
+                    {
+                        ID: '3719E1D3-EAC8-4D2A-8CB9-39402A31A119',
+                        Name: 'TeamsDelegatedChat',
+                        DisplayName: 'Teams',
+                        DriverClass: 'TeamsDelegatedChat',
+                        Icon: 'fa-solid fa-comments',
+                        UserConnectedAccountTypeID: M365_TYPE_ID,
+                        IsActive: true,
+                    },
+                ],
+                InboxAccounts: [],
                 AccountBindings: bindings,
             },
         });
 
         const quickToggles = Capture(fixture.componentInstance.ToggleQuickBindAgent);
+        const saveSubmissions = Capture(fixture.componentInstance.SavePostConnectBindings);
         const fullBindings = Capture(fixture.componentInstance.OpenFullBindings);
         const closed = Capture(fixture.componentInstance.Closed);
 
         expect(Text(fixture, '.ca-alert--success')).toContain('Microsoft 365 connected');
-        expect(fixture.nativeElement.textContent).toContain('Juan');
+        expect(Query(fixture, '[data-testid="ca-post-connect-applications"]')?.textContent).toContain('Unified Inbox');
+        expect(Query(fixture, '[data-testid="ca-post-connect-applications"]')?.textContent).toContain('Outlook Email');
+        expect(Query(fixture, '[data-testid="ca-post-connect-applications"]')?.textContent).toContain('Microsoft Teams');
+        expect(Query(fixture, '[data-testid="ca-post-connect-agents"]')?.textContent).toContain('Chief of Staff');
 
+        const outlookCb = Query(fixture, '[data-testid="ca-inbox-channel-checkbox-OutlookGraph"]') as HTMLInputElement;
+        outlookCb.click();
         fixture.componentInstance.OnAgentToggle(juanAgent);
         fixture.detectChanges(false);
         expect(quickToggles).toEqual([{ Account: newAccount, Target: juanAgent }]);
 
         const actionButtons = QueryAll(fixture, 'mj-dialog-actions button[mjButton]');
+        expect(actionButtons[0]?.dataset['testid']).toBe('ca-wizard-save-enable-btn');
+        expect(actionButtons[0]?.textContent).toContain('Save & Enable');
         const openFullBtn = actionButtons.find((b) => b.textContent?.includes('Open Full Bindings'));
-        const doneBtn = actionButtons.find((b) => b.textContent?.trim() === 'Done');
+        const skipCloseBtn = actionButtons.find((b) => b.textContent?.includes('Skip / Close'));
         expect(openFullBtn).toBeDefined();
-        expect(doneBtn).toBeDefined();
+        expect(skipCloseBtn).toBeDefined();
+
+        (actionButtons[0] as HTMLElement).click();
+        expect(saveSubmissions).toHaveLength(1);
+        expect(saveSubmissions[0]!.Submission.InboxChannelSelections[0]!.Enabled).toBe(true);
+        expect(saveSubmissions[0]!.Submission.SelectedAgentIds).toEqual(['agent-cos-1']);
 
         (openFullBtn as HTMLElement).click();
-        (doneBtn as HTMLElement).click();
+        (skipCloseBtn as HTMLElement).click();
         expect(fullBindings).toEqual([{ Type: m365Type, Account: newAccount }]);
         expect(closed).toHaveLength(1);
     });
@@ -216,7 +261,7 @@ describe('ConnectAccountWizardComponent (DOM)', () => {
         } as MJUserConnectedAccountEntity;
 
         const fixture = RenderComponentFixture(ConnectAccountWizardComponent, {
-            imports: [CommonModule, FormsModule, MJDialogComponent, MJDialogActionsComponent, MJSwitchComponent, MJButtonDirective],
+            imports: [CommonModule, FormsModule, MJConnectAccountDialogComponent, MJDialogComponent, MJDialogActionsComponent, MJSwitchComponent, MJButtonDirective],
             declarations: [ConnectAccountWizardComponent],
             inputs: {
                 Visible: true,
@@ -277,7 +322,7 @@ describe('ConnectAccountWizardComponent (DOM)', () => {
         });
 
         const fixture = RenderComponentFixture(ConnectAccountWizardComponent, {
-            imports: [CommonModule, FormsModule, MJDialogComponent, MJDialogActionsComponent, MJSwitchComponent, MJButtonDirective],
+            imports: [CommonModule, FormsModule, MJConnectAccountDialogComponent, MJDialogComponent, MJDialogActionsComponent, MJSwitchComponent, MJButtonDirective],
             declarations: [ConnectAccountWizardComponent],
             inputs: {
                 Visible: true,

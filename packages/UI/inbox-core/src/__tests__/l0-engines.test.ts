@@ -1150,10 +1150,14 @@ describe('L0 Attachment Preview Engine (classification, safe decoding, SVG URL g
       IsJson: true,
       KindLabel: 'JSON',
     });
-    // Untrusted HTML MUST route to safe plain-text source preview (zero live DOM execution)
+    // HTML attachments route to strictly sandboxed 'html' preview (with Preview | Source toggle)
     expect(ClassifyAttachmentForPreview('payload.html', 'text/html')).toMatchObject({
-      Kind: 'text',
-      KindLabel: 'HTML Source',
+      Kind: 'html',
+      KindLabel: 'HTML Document',
+    });
+    expect(ClassifyAttachmentForPreview('brief.md', 'text/markdown')).toMatchObject({
+      Kind: 'markdown',
+      KindLabel: 'Markdown',
     });
     expect(
       ClassifyAttachmentForPreview(

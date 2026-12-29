@@ -5,11 +5,12 @@ import { BindingRequestCardComponent } from './binding-request-card.component';
 import { LoadBindingRequestCommandRenderer } from './binding-request-command-renderer';
 import { BindingRequestDialogComponent } from './binding-request-dialog.component';
 import { BindingRequestDrawerComponent } from './binding-request-drawer.component';
+import { MJConnectAccountDialogComponent } from './connect-account-dialog/connect-account-dialog.component';
 
 /**
  * Generic L2 Angular module exporting all Connected Accounts Binding Request widgets
- * (`<mj-binding-request-card>`, `<mj-binding-request-dialog>`, `<mj-binding-request-drawer>`)
- * and registering the `'request:binding'` inline actionable command plugin renderer.
+ * (`<mj-binding-request-card>`, `<mj-binding-request-dialog>`, `<mj-binding-request-drawer>`,
+ * and `<mj-connect-account-dialog>`) and registering the `'request:binding'` inline actionable command plugin renderer.
  */
 @NgModule({
     declarations: [
@@ -17,11 +18,12 @@ import { BindingRequestDrawerComponent } from './binding-request-drawer.componen
         BindingRequestDialogComponent,
         BindingRequestDrawerComponent,
     ],
-    imports: [CommonModule, MJDialogComponent],
+    imports: [CommonModule, MJDialogComponent, MJConnectAccountDialogComponent],
     exports: [
         BindingRequestCardComponent,
         BindingRequestDialogComponent,
         BindingRequestDrawerComponent,
+        MJConnectAccountDialogComponent,
     ],
 })
 export class ConnectedAccountsWidgetsModule {

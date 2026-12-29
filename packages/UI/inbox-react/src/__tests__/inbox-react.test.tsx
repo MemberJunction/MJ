@@ -1,11 +1,14 @@
+import { createRef } from 'react';
 import { render, fireEvent, within } from '@testing-library/react';
 import { describe, expect, it, vi } from 'vitest';
 import {
   CreateFailClosedGovernancePolicy,
+  SANDBOXED_HTML_PREVIEW_CSP,
   type InboxWorkspaceData,
 } from '@memberjunction/inbox-core';
 import {
   MJInboxAttachModal,
+  MJInboxAttachmentPreviewModal,
   MJInboxChannelRegistryModal,
   MJInboxComposeModal,
   MJInboxComposer,
@@ -13,6 +16,7 @@ import {
   MJInboxThreadDetail,
   MJInboxThreadList,
   MJInboxWorkspace,
+  type MJInboxAttachmentPreviewModalHandle,
 } from '../index.js';
 
 function makeData(): InboxWorkspaceData {
@@ -288,5 +292,44 @@ describe('@memberjunction/inbox-react (L1R wrappers over @memberjunction/inbox-c
     fireEvent.keyDown(document, { key: 'Escape' });
     expect(container.querySelector<HTMLElement>('.mj-inbox-att-preview-host')?.dataset['expanded']).toBe('false');
     expect(container.querySelector<HTMLElement>('.mj-inbox-reader-pane')?.hidden).toBe(false);
+  });
+
+  it('supports L1R React parity for sandboxed HTML & Markdown previews with Preview | Source toggle', () => {
+    const modalRef = createRef<MJInboxAttachmentPreviewModalHandle>();
+    const { container } = render(
+      <MJInboxAttachmentPreviewModal ref={modalRef} IsOpen={false} Presentation="pane" />,
+    );
+
+    const htmlReport = '<!doctype html><html><head><style>h1{color:#1d4ed8;}</style></head><body><h1>ICF Audit Summary</h1><script>alert(1)</script></body></html>';
+    modalRef.current!.OpenPreview({
+      FileName: 'ICF Audit Summary.html',
+      ContentType: 'text/html',
+      SizeBytes: htmlReport.length,
+      ContentBase64: Buffer.from(htmlReport, 'utf8').toString('base64'),
+    });
+
+    const frame = container.querySelector<HTMLIFrameElement>('[data-testid="inbox-att-preview-html-frame"]');
+    expect(frame).not.toBeNull();
+    expect(frame?.getAttribute('sandbox')).toBe('');
+    expect(frame?.srcdoc).toContain(SANDBOXED_HTML_PREVIEW_CSP);
+    expect(frame?.srcdoc.toLowerCase()).not.toContain('<script');
+
+    fireEvent.click(container.querySelector<HTMLButtonElement>('[data-testid="inbox-att-preview-mode-source"]')!);
+    expect(container.querySelector('[data-testid="inbox-att-preview-text"]')?.textContent).toBe(htmlReport);
+
+    const mdReport = '# ICF Tasting Notes\n\n| Region | Score |\n| --- | ---: |\n| Savoie | 96 |';
+    modalRef.current!.OpenPreview({
+      FileName: 'ICF-Tasting-Notes.md',
+      ContentType: 'text/markdown',
+      SizeBytes: mdReport.length,
+      ContentBase64: Buffer.from(mdReport, 'utf8').toString('base64'),
+    });
+
+    const mdArticle = container.querySelector<HTMLElement>('[data-testid="inbox-att-preview-markdown"]');
+    expect(mdArticle?.querySelector('h1')?.textContent).toBe('ICF Tasting Notes');
+    expect(mdArticle?.querySelector('table tbody td')?.textContent).toBe('Savoie');
+
+    fireEvent.click(container.querySelector<HTMLButtonElement>('[data-testid="inbox-att-preview-mode-source"]')!);
+    expect(container.querySelector('[data-testid="inbox-att-preview-text"]')?.textContent).toBe(mdReport);
   });
 });
