@@ -31,7 +31,7 @@ vi.mock('@memberjunction/core', async (importOriginal) => {
 });
 
 import { AgentDataPreloader } from '../AgentDataPreloader';
-import type { UserInfo } from '@memberjunction/core';
+import { Metadata, type IMetadataProvider, type UserInfo } from '@memberjunction/core';
 
 const AGENT_ID = 'agent-cache-isolation';
 const USER_A = { ID: 'USER-A', Name: 'Alice' } as UserInfo;
@@ -57,6 +57,7 @@ describe('AgentDataPreloader PerAgent cache', () => {
     beforeEach(() => {
         AgentDataPreloader.Instance.ClearAgentCache();
         runViewCalls.length = 0;
+        Metadata.Provider = { Entities: [] } as Partial<IMetadataProvider> as IMetadataProvider;
         addPerAgentSource();
     });
 

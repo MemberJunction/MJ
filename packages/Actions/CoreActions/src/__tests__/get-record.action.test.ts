@@ -10,7 +10,8 @@
 
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 
-vi.mock('@memberjunction/global', () => ({
+vi.mock('@memberjunction/global', async (importOriginal) => ({
+    ...(await importOriginal<typeof import('@memberjunction/global')>()),
     RegisterClass: () => (target: unknown) => target,
 }));
 
@@ -28,7 +29,8 @@ const { logErrorSpy, globalMetadataStub } = vi.hoisted(() => ({
     },
 }));
 
-vi.mock('@memberjunction/core', () => {
+vi.mock('@memberjunction/core', async (importOriginal) => {
+    const actual = await importOriginal<typeof import('@memberjunction/core')>();
     class CompositeKeyMock {
         public KeyValuePairs: Array<{ FieldName: string; Value: unknown }> = [];
         public static FromObject(obj: Record<string, unknown>): CompositeKeyMock {
@@ -38,13 +40,13 @@ vi.mock('@memberjunction/core', () => {
         }
     }
     return {
+        ...actual,
         LogError: logErrorSpy,
         Metadata: class Metadata {
             public EntityByName = globalMetadataStub.EntityByName;
             public GetEntityObject = globalMetadataStub.GetEntityObject;
         },
         CompositeKey: CompositeKeyMock,
-        BaseEntity: class BaseEntity {},
     };
 });
 

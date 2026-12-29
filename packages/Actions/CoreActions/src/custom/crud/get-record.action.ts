@@ -85,7 +85,7 @@ export class GetRecordAction extends BaseRecordMutationAction {
 
             // Get all field values
             // fls-guard: loaded as params.ContextUser; width follows its user
-            const recordData = entity!.GetAll();
+            const recordData = this.projectForCaller(entity!.GetAll(), entityInfo!, params);
 
             // Add output parameter with the record data
             params.Params.push({
