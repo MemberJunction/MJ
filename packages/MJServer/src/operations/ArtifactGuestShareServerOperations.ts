@@ -43,6 +43,7 @@ import { EscapeSQLString, GetGlobalObjectStore, IsValidUUID, NormalizeUUID, Regi
 import { IsMagicLinkRedirectUrlAllowed, MagicLinkService, RegisterMagicLinkAuthProvider } from '../auth/magicLink/index.js';
 import { IsMagicLinkLocalDevEnvironment, MagicLinkKeyManager } from '../auth/magicLink/MagicLinkKeys.js';
 import { configInfo } from '../config.js';
+import { VerifyProtectedFrozenBlockSpec, type SelectorAwareDocumentBlockSpec } from '../resolvers/diagram-review.js';
 import type { UserPayload } from '../types.js';
 import { WriteArtifactComplianceAudit } from './ArtifactComplianceAuditHelper.js';
 
@@ -367,6 +368,21 @@ function validateFrozenBlockSpec(
     if (!validation.Valid || !spec.FrozenSnapshot) {
         return `${contextLabel} ('${spec.Title ?? spec.BlockID ?? 'block'}') failed frozen snapshot verification: ${validation.ErrorMessage ?? 'invalid snapshot'}.`;
     }
+    if (spec.FrozenSnapshot?.ArtifactContentSnapshot) {
+        const rawNested = detectRawProtectedDiagramOrWorkflowJson(spec.FrozenSnapshot.ArtifactContentSnapshot);
+        if (rawNested) {
+            return `${contextLabel} ('${spec.Title ?? spec.BlockID ?? 'block'}') contains raw unprojected ${rawNested} content that cannot be shared via external guest links.`;
+        }
+    }
+    if (hostArtifactId && spec.FrozenSnapshot) {
+        const protectedCheck = VerifyProtectedFrozenBlockSpec({
+            Spec: spec as SelectorAwareDocumentBlockSpec,
+            HostArtifactID: hostArtifactId,
+        });
+        if (protectedCheck.IsProtectedScene && (!protectedCheck.Valid || !protectedCheck.SnapshotVerified)) {
+            return `${contextLabel} ('${spec.Title ?? spec.BlockID ?? 'block'}') failed protected Diagram/Workflow scene verification: ${protectedCheck.ErrorMessage ?? 'invalid protected scene'}.`;
+        }
+    }
     if (provenanceOut) {
         const blockId = spec.BlockID ?? '';
         const targetId = overrideExtra?.SlideID && overrideExtra.RegionID && blockId
@@ -606,6 +622,33 @@ function inspectFrozenGuestShareContentInternal(
                             if (!snapValidation.Valid) {
                                 return `Spreadsheet '${sheetName}' embedded artifact '${emb.Title ?? emb.EmbedID ?? 'embed'}' failed frozen snapshot verification: ${snapValidation.ErrorMessage ?? 'invalid snapshot'}.`;
                             }
+                            if (emb.FrozenSnapshot.ArtifactContentSnapshot) {
+                                const rawNested = detectRawProtectedDiagramOrWorkflowJson(emb.FrozenSnapshot.ArtifactContentSnapshot);
+                                if (rawNested) {
+                                    return `Spreadsheet '${sheetName}' embedded artifact '${emb.Title ?? emb.EmbedID ?? 'embed'}' contains raw unprojected ${rawNested} content that cannot be shared via external guest links.`;
+                                }
+                            }
+                            if (hostArtifactId) {
+                                const embSelectors = emb as { VersionID?: string; PageID?: string };
+                                const protectedEmbCheck = VerifyProtectedFrozenBlockSpec({
+                                    Spec: {
+                                        BlockID: emb.EmbedID ?? emb.ArtifactID ?? 'embed',
+                                        Kind: 'Artifact',
+                                        Mode: 'Frozen',
+                                        ArtifactID: emb.ArtifactID,
+                                        VersionID: embSelectors.VersionID,
+                                        PageID: embSelectors.PageID,
+                                        FrozenSnapshot: emb.FrozenSnapshot,
+                                    },
+                                    HostArtifactID: hostArtifactId,
+                                });
+                                if (
+                                    protectedEmbCheck.IsProtectedScene &&
+                                    (!protectedEmbCheck.Valid || !protectedEmbCheck.SnapshotVerified)
+                                ) {
+                                    return `Spreadsheet '${sheetName}' embedded artifact '${emb.Title ?? emb.EmbedID ?? 'embed'}' failed protected Diagram/Workflow scene verification: ${protectedEmbCheck.ErrorMessage ?? 'invalid protected scene'}.`;
+                                }
+                            }
                             const embedId = emb.EmbedID ?? emb.ArtifactID ?? emb.Title ?? 'embed';
                             provenanceOut.push(
                                 buildVerifiedProvenanceEntry(
@@ -618,6 +661,10 @@ function inspectFrozenGuestShareContentInternal(
                             );
                         }
                         if (emb.InlineContentJSON) {
+                            const rawNestedProtected = detectRawProtectedDiagramOrWorkflowJson(emb.InlineContentJSON);
+                            if (rawNestedProtected) {
+                                return `Spreadsheet '${sheetName}' embedded artifact '${emb.Title ?? emb.EmbedID ?? 'embed'}' contains raw unprojected ${rawNestedProtected} content that cannot be shared via external guest links.`;
+                            }
                             const nestedErr = inspectFrozenGuestShareContentInternal(
                                 emb.InlineContentJSON,
                                 null,
@@ -788,11 +835,36 @@ export function IsGuestShareSupportedArtifactType(
     if (normalizedType === 'component') {
         return "Artifact type 'Component' executes client code and cannot be shared via external guest links.";
     }
+    if (normalizedType === 'diagram' || normalizedType === 'workflow') {
+        return `Artifact type '${artifactTypeName?.trim() || normalizedType}' is closed to external guest sharing.`;
+    }
     const trimmedDriver = driverClass?.trim() ?? '';
     if (!trimmedDriver || !SAFE_GUEST_SHARE_DRIVER_CLASSES.has(trimmedDriver)) {
         return `Artifact viewer '${trimmedDriver || artifactTypeName || 'Unknown'}' is not allowlisted for external Frozen guest sharing.`;
     }
     return null;
+}
+
+function detectRawProtectedDiagramOrWorkflowJson(raw: string): 'Diagram' | 'Workflow' | null {
+    const trimmed = raw.trim();
+    if (!trimmed.startsWith('{')) {
+        return null;
+    }
+    try {
+        const parsed = JSON.parse(trimmed) as Record<string, unknown>;
+        if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+            return null;
+        }
+        if ('StepsByID' in parsed || 'PathsByID' in parsed || parsed['Kind'] === 'Flow') {
+            return 'Workflow';
+        }
+        if (Array.isArray(parsed['Nodes']) && Array.isArray(parsed['Edges']) && !('SceneSchema' in parsed)) {
+            return 'Diagram';
+        }
+        return null;
+    } catch {
+        return null;
+    }
 }
 
 async function resolveArtifactTypeDetails(

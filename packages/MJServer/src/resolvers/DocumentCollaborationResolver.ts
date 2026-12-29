@@ -48,6 +48,24 @@ import {
     CollaborationSecretUnconfiguredError
 } from '../collaboration/ArtifactCollaborationServer.js';
 import {
+    BuildRoomCapabilities,
+    ResolveArtifactRoomKind,
+    type ArtifactRoomKind,
+    type CollaborationRoomCapabilities
+} from '../collaboration/artifact-room-kind.js';
+import { ComputeCanonicalRevisionHash } from '../collaboration/diagram-room-compaction.js';
+import {
+    AuthorizeVisualReviewAction,
+    BuildSafeVisualMentionContext,
+    BuildVisualSuggestionRecord,
+    DecodeAndVerifyDiagramDocBlockAnchor,
+    MAX_FROZEN_SPEC_UTF8_BYTES,
+    ValidateWorkflowVisualOnlySuggestion,
+    VerifyProtectedFrozenBlockSpec,
+    type SelectorAwareDocumentBlockSpec,
+    type VisualReviewAnchor
+} from './diagram-review.js';
+import {
     ACTION_SCHEDULED_JOB_TYPE_ID,
     BuildLivingReportJobConfiguration,
     LIVING_REPORT_ACTION_DRIVER_CLASS,
@@ -85,6 +103,12 @@ export class CollaborationTicketResult {
 
     @Field()
     CanEdit: boolean;
+
+    @Field(() => String, { nullable: true })
+    RoomKind?: string;
+
+    @Field(() => String, { nullable: true })
+    CapabilitiesJson?: string;
 
     @Field({ nullable: true })
     ErrorMessage?: string;
@@ -160,6 +184,27 @@ export class CreateInlineDelegatedArtifactResultOutput {
 
     @Field({ nullable: true })
     VersionID?: string;
+}
+
+@ObjectType()
+export class ReviewArtifactSuggestionOutput {
+    @Field()
+    Success: boolean;
+
+    @Field({ nullable: true })
+    Status?: string;
+
+    @Field({ nullable: true })
+    ErrorCode?: string;
+
+    @Field({ nullable: true })
+    ErrorMessage?: string;
+
+    @Field({ nullable: true })
+    VersionID?: string;
+
+    @Field(() => Int, { nullable: true })
+    VersionNumber?: number;
 }
 
 @ObjectType()
@@ -256,14 +301,61 @@ export class DocumentCollaborationResolver extends ResolverBase {
             }
         }
 
-        let issued: { Ticket: string; ExpiresAt: string };
+        let resolvedRoomKind: ArtifactRoomKind | undefined;
+        let resolvedCapabilities: CollaborationRoomCapabilities | undefined;
+        try {
+            const rv = RunView.FromMetadataProvider(provider);
+            const lookupUser = UserCache.Instance.GetSystemUser() ?? user;
+            const artMetaRes = await rv.RunView<{ ID: string; Type?: string | null; TypeID?: string | null }>(
+                {
+                    EntityName: 'MJ: Artifacts',
+                    ExtraFilter: `ID='${EscapeSQLString(normalizedArtifactId)}'`,
+                    Fields: ['ID', 'Type', 'TypeID'],
+                    MaxRows: 1,
+                    SkipTotalRowCount: true,
+                    ResultType: 'simple'
+                },
+                lookupUser
+            );
+            const artRow = artMetaRes?.Success ? artMetaRes.Results?.[0] : undefined;
+            if (artRow && (artRow.TypeID || artRow.Type)) {
+                const kindRes = await ResolveArtifactRoomKind({
+                    TypeID: artRow.TypeID,
+                    TypeName: artRow.Type,
+                    Provider: provider,
+                    ContextUser: lookupUser,
+                    ReloadOnMiss: true
+                });
+                if (!kindRes.Ok || !kindRes.RoomKind) {
+                    return {
+                        Success: false,
+                        CanRead: true,
+                        CanEdit: false,
+                        ErrorMessage: kindRes.Reason ?? 'Artifact type metadata could not be resolved for collaboration.'
+                    };
+                }
+                resolvedRoomKind = kindRes.RoomKind;
+                resolvedCapabilities = BuildRoomCapabilities(kindRes.RoomKind);
+            }
+        } catch {
+            // Non-metadata provider mocks proceed without explicit room-kind binding
+        }
+
+        let issued: {
+            Ticket: string;
+            ExpiresAt: string;
+            RoomKind?: ArtifactRoomKind;
+            Capabilities?: CollaborationRoomCapabilities;
+        };
         try {
             issued = ArtifactCollaborationServer.Instance.IssueTicket({
                 ArtifactID: normalizedArtifactId,
                 User: user,
                 ApiKeyHash: context.userPayload.apiKeyHash,
                 TokenExpiresAtMs: context.userPayload.tokenExpiresAtMs,
-                Provider: provider
+                Provider: provider,
+                RoomKind: resolvedRoomKind,
+                Capabilities: resolvedCapabilities
             });
         } catch (err) {
             const message = err instanceof Error ? err.message : 'Live collaboration is unavailable on this server.';
@@ -299,7 +391,9 @@ export class DocumentCollaborationResolver extends ResolverBase {
             WsUrl: wsUrl,
             ExpiresAt: issued.ExpiresAt,
             CanRead: true,
-            CanEdit: effectiveCanEdit
+            CanEdit: effectiveCanEdit,
+            ...(issued.RoomKind ? { RoomKind: issued.RoomKind } : {}),
+            ...(issued.Capabilities ? { CapabilitiesJson: JSON.stringify(issued.Capabilities) } : {})
         };
     }
 
@@ -358,7 +452,11 @@ export class DocumentCollaborationResolver extends ResolverBase {
                 ErrorMessage: 'A valid hostArtifactId UUID is required to verify a frozen snapshot.'
             };
         }
-        if (typeof specJson !== 'string' || specJson.length > MAX_FROZEN_SPEC_JSON_CHARS) {
+        if (
+            typeof specJson !== 'string' ||
+            specJson.length > MAX_FROZEN_SPEC_JSON_CHARS ||
+            Buffer.byteLength(specJson, 'utf8') > MAX_FROZEN_SPEC_UTF8_BYTES
+        ) {
             return {
                 Valid: false,
                 SnapshotVerified: false,
@@ -381,20 +479,12 @@ export class DocumentCollaborationResolver extends ResolverBase {
                     };
                 }
             }
-            const spec = JSON.parse(specJson) as DocumentBlockSpec;
-            if (!spec || spec.Mode !== 'Frozen' || !spec.FrozenSnapshot) {
-                return {
-                    Valid: false,
-                    SnapshotVerified: false,
-                    ErrorMessage: 'Block is not a frozen snapshot.'
-                };
-            }
-            const expectedBinding = BuildBlockIdentityBinding(spec, normalizedHostId);
-            const validation = ValidateFrozenBlockSnapshot(
-                spec.FrozenSnapshot,
-                undefined,
-                expectedBinding
-            );
+            const spec = JSON.parse(specJson) as SelectorAwareDocumentBlockSpec;
+            const validation = VerifyProtectedFrozenBlockSpec({
+                Spec: spec,
+                RawSpecJson: specJson,
+                HostArtifactID: normalizedHostId
+            });
             return {
                 Valid: validation.Valid,
                 SnapshotVerified: validation.SnapshotVerified,
@@ -454,7 +544,34 @@ export class DocumentCollaborationResolver extends ResolverBase {
                 };
             }
 
-            const spec = JSON.parse(specJson) as DocumentBlockSpec;
+            if (
+                typeof specJson !== 'string' ||
+                specJson.length > MAX_FROZEN_SPEC_JSON_CHARS ||
+                Buffer.byteLength(specJson, 'utf8') > MAX_FROZEN_SPEC_UTF8_BYTES
+            ) {
+                return {
+                    Success: false,
+                    AccessDenied: false,
+                    ErrorMessage: 'Block specification exceeds maximum allowed size.',
+                    ResultJSON: '{}'
+                };
+            }
+            const spec = JSON.parse(specJson) as SelectorAwareDocumentBlockSpec;
+            if (spec?.Mode === 'Frozen') {
+                const verifyRes = VerifyProtectedFrozenBlockSpec({
+                    Spec: spec,
+                    RawSpecJson: specJson,
+                    HostArtifactID: normalizedHostId
+                });
+                if (!verifyRes.Valid || !verifyRes.SnapshotVerified) {
+                    return {
+                        Success: false,
+                        AccessDenied: true,
+                        ErrorMessage: verifyRes.ErrorMessage || 'Frozen block snapshot verification failed.',
+                        ResultJSON: '{}'
+                    };
+                }
+            }
             const execResult = await DocumentLiveBlockEngine.Instance.ExecuteBlock(spec, user, provider);
             return {
                 Success: execResult.Success,
@@ -512,6 +629,16 @@ export class DocumentCollaborationResolver extends ResolverBase {
                 };
             }
 
+            if (
+                typeof specJson !== 'string' ||
+                specJson.length > MAX_FROZEN_SPEC_JSON_CHARS ||
+                Buffer.byteLength(specJson, 'utf8') > MAX_FROZEN_SPEC_UTF8_BYTES
+            ) {
+                return {
+                    Success: false,
+                    ErrorMessage: 'Block specification exceeds maximum allowed size.'
+                };
+            }
             const spec = JSON.parse(specJson) as DocumentBlockSpec;
             const res = await DocumentLiveBlockEngine.Instance.FreezeBlock(
                 spec,
@@ -521,6 +648,32 @@ export class DocumentCollaborationResolver extends ResolverBase {
                 undefined,
                 normalizedHostId
             );
+            const serializedUpdated = res.UpdatedSpec ? JSON.stringify(res.UpdatedSpec) : undefined;
+            if (
+                serializedUpdated &&
+                (serializedUpdated.length > MAX_FROZEN_SPEC_JSON_CHARS ||
+                    Buffer.byteLength(serializedUpdated, 'utf8') > MAX_FROZEN_SPEC_UTF8_BYTES)
+            ) {
+                return {
+                    Success: false,
+                    ErrorMessage: 'Frozen block snapshot exceeds maximum allowed size (512 KiB).'
+                };
+            }
+            if (res.Success && res.UpdatedSpec?.FrozenSnapshot) {
+                const postFreezeVerify = VerifyProtectedFrozenBlockSpec({
+                    Spec: res.UpdatedSpec as SelectorAwareDocumentBlockSpec,
+                    RawSpecJson: serializedUpdated,
+                    HostArtifactID: normalizedHostId
+                });
+                if (postFreezeVerify.IsProtectedScene && (!postFreezeVerify.Valid || !postFreezeVerify.SnapshotVerified)) {
+                    return {
+                        Success: false,
+                        ErrorMessage:
+                            postFreezeVerify.ErrorMessage ||
+                            'Protected Diagram/Workflow frozen snapshot failed scene projection verification.'
+                    };
+                }
+            }
             if (res.Success) {
                 void WriteArtifactComplianceAudit(provider, user, {
                     AuditLogTypeName: 'Artifact Block Frozen',
@@ -536,7 +689,7 @@ export class DocumentCollaborationResolver extends ResolverBase {
             return {
                 Success: res.Success,
                 ErrorMessage: res.ErrorMessage,
-                UpdatedSpecJSON: res.UpdatedSpec ? JSON.stringify(res.UpdatedSpec) : undefined
+                UpdatedSpecJSON: serializedUpdated
             };
         } catch (err) {
             return {
@@ -912,12 +1065,36 @@ export class DocumentCollaborationResolver extends ResolverBase {
                   message?: string;
               }
             | string;
+        let mentionContentForAgent = currentContent;
+        const resolvedMentionDomain = await this.resolveSuggestionDomain(
+            provider,
+            user,
+            normalizedArtifactId,
+            matchedAnchorMetadataRaw
+        );
+        if (resolvedMentionDomain === 'diagram' || resolvedMentionDomain === 'workflow') {
+            const parsedVisualAnchor = this.parseVisualReviewAnchor(
+                resolvedMentionDomain,
+                matchedAnchorMetadataRaw,
+                trimmedQuote
+            );
+            const safeContext = BuildSafeVisualMentionContext({
+                RoomKind: resolvedMentionDomain,
+                CurrentContent: currentContent,
+                Anchor: parsedVisualAnchor,
+                AnchorQuote: trimmedQuote
+            });
+            if (safeContext) {
+                mentionContentForAgent = safeContext;
+            }
+        }
+
         let agentResult: ExecuteAgentResult<MentionExecutionPayload>;
         try {
             const agentRunner = new AgentRunner(provider);
             const conversationMessages = this.buildAnchoredMentionMessages(
                 normalizedMode,
-                currentContent,
+                mentionContentForAgent,
                 trimmedQuote,
                 trimmedInstruction || (commentBody ?? '').trim()
             );
@@ -1145,7 +1322,11 @@ export class DocumentCollaborationResolver extends ResolverBase {
                 };
             }
             const finalReply = replyBody || `Suggested revision for "${trimmedQuote || 'anchored block'}".`;
-            if (proposedReplacement && trimmedQuote && perms.CanEdit) {
+            const allowServerProposal =
+                perms.CanEdit ||
+                resolvedMentionDomain === 'diagram' ||
+                resolvedMentionDomain === 'workflow';
+            if (proposedReplacement && trimmedQuote && allowServerProposal) {
                 await this.persistStructuredSuggestion(provider, user, {
                     artifactId: normalizedArtifactId,
                     currentContent,
@@ -1582,6 +1763,14 @@ export class DocumentCollaborationResolver extends ResolverBase {
                         detail.LatestResult?.CompleteMessage ?? 'Save() returned false'
                     }`
                 );
+            } else {
+                ArtifactCollaborationServer.Instance.PublishCommentInvalidationSignal(
+                    artifactId,
+                    targetConversationId,
+                    Date.now(),
+                    provider,
+                    user
+                );
             }
         } catch (err) {
             LogError(
@@ -1607,6 +1796,15 @@ export class DocumentCollaborationResolver extends ResolverBase {
     ): Promise<void> {
         try {
             const domain = await this.resolveSuggestionDomain(provider, user, params.artifactId, params.rawAnchorMetadata);
+            if (domain === 'workflow' && params.proposedReplacement.trim().startsWith('{')) {
+                const wfCheck = ValidateWorkflowVisualOnlySuggestion(params.currentContent, params.proposedReplacement);
+                if (!wfCheck.Valid) {
+                    LogError(
+                        `DocumentCollaborationResolver.persistStructuredSuggestion rejected non-visual Workflow suggestion for '${params.artifactId}': ${wfCheck.Reason}`
+                    );
+                    return;
+                }
+            }
             const record = this.buildStructuredSuggestionRecord(domain, user, params);
             const existing = await this.loadExistingSuggestions(provider, user, params.artifactId);
             const nextSuggestions = [...existing.filter((item) => item.SuggestionID !== record.SuggestionID), record];
@@ -1684,13 +1882,67 @@ export class DocumentCollaborationResolver extends ResolverBase {
         };
     }
 
+    private parseVisualReviewAnchor(
+        domain: 'diagram' | 'workflow',
+        rawAnchorMetadata?: string | null,
+        quote?: string
+    ): VisualReviewAnchor | null {
+        if (!rawAnchorMetadata || !rawAnchorMetadata.trim()) {
+            return null;
+        }
+        try {
+            const parsed = JSON.parse(rawAnchorMetadata) as Record<string, unknown>;
+            if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+                const anchorKey = typeof parsed['AnchorKey'] === 'string' ? parsed['AnchorKey'] : null;
+                if (anchorKey) {
+                    const verified = DecodeAndVerifyDiagramDocBlockAnchor(anchorKey, rawAnchorMetadata);
+                    if (verified) return verified;
+                }
+                const pageId =
+                    typeof parsed['PageID'] === 'string'
+                        ? parsed['PageID']
+                        : typeof parsed['pageId'] === 'string'
+                          ? parsed['pageId']
+                          : domain === 'workflow'
+                            ? 'flow'
+                            : 'page';
+                const rawKind = typeof parsed['Kind'] === 'string' ? parsed['Kind'] : typeof parsed['kind'] === 'string' ? parsed['kind'] : 'node';
+                const kind =
+                    rawKind === 'edge' || rawKind === 'group' || rawKind === 'annotation' || rawKind === 'canvas'
+                        ? rawKind
+                        : 'node';
+                const elementId =
+                    typeof parsed['ElementID'] === 'string'
+                        ? parsed['ElementID']
+                        : typeof parsed['elementId'] === 'string'
+                          ? parsed['elementId']
+                          : undefined;
+                if (kind === 'canvas') {
+                    const pt = (parsed['Point'] ?? parsed['point']) as { X?: number; Y?: number } | undefined;
+                    if (pt && typeof pt.X === 'number' && typeof pt.Y === 'number') {
+                        return { Domain: domain, PageID: pageId, Kind: 'canvas', Point: { X: pt.X, Y: pt.Y }, ...(quote ? { Quote: quote } : {}) };
+                    }
+                } else if (elementId) {
+                    return { Domain: domain, PageID: pageId, Kind: kind, ElementID: elementId, ...(quote ? { Quote: quote } : {}) };
+                }
+            }
+        } catch {
+            // Fall through to tuple check
+        }
+        return DecodeAndVerifyDiagramDocBlockAnchor(rawAnchorMetadata, null);
+    }
+
     private async resolveSuggestionDomain(
         provider: IMetadataProvider,
         user: UserInfo,
         artifactId: string,
         rawAnchorMetadata?: string | null
-    ): Promise<'document' | 'spreadsheet' | 'slides'> {
+    ): Promise<'document' | 'spreadsheet' | 'slides' | 'diagram' | 'workflow'> {
         if (rawAnchorMetadata) {
+            const decodedVisual = DecodeAndVerifyDiagramDocBlockAnchor(rawAnchorMetadata, null);
+            if (decodedVisual) {
+                return decodedVisual.Domain;
+            }
             const parsedAnchor = this.parseSuggestionAnchorFields(rawAnchorMetadata);
             if (parsedAnchor.SheetID || parsedAnchor.Range) {
                 return 'spreadsheet';
@@ -1698,24 +1950,34 @@ export class DocumentCollaborationResolver extends ResolverBase {
             if (parsedAnchor.SlideID || parsedAnchor.RegionID) {
                 return 'slides';
             }
-            if (parsedAnchor.BlockID) {
-                return 'document';
-            }
         }
         try {
             const rv = RunView.FromMetadataProvider(provider);
-            const artRes = await rv.RunView<{ Type?: string | null }>(
+            const artRes = await rv.RunView<{ Type?: string | null; TypeID?: string | null }>(
                 {
                     EntityName: 'MJ: Artifacts',
                     ExtraFilter: `ID='${EscapeSQLString(artifactId)}'`,
-                    Fields: ['ID', 'Type'],
+                    Fields: ['ID', 'Type', 'TypeID'],
                     MaxRows: 1,
                     SkipTotalRowCount: true,
                     ResultType: 'simple'
                 },
                 user
             );
-            const resolved = ResolvePresenceDomain(artRes.Results?.[0]?.Type ?? undefined);
+            const artRow = artRes.Results?.[0];
+            if (artRow?.TypeID || artRow?.Type) {
+                const kindRes = await ResolveArtifactRoomKind({
+                    TypeID: artRow.TypeID,
+                    TypeName: artRow.Type,
+                    Provider: provider,
+                    ContextUser: user,
+                    ReloadOnMiss: false
+                });
+                if (kindRes.Ok && (kindRes.RoomKind === 'diagram' || kindRes.RoomKind === 'workflow')) {
+                    return kindRes.RoomKind;
+                }
+            }
+            const resolved = ResolvePresenceDomain(artRow?.Type ?? undefined);
             if (resolved === 'spreadsheet' || resolved === 'slides' || resolved === 'document') {
                 return resolved;
             }
@@ -1726,10 +1988,11 @@ export class DocumentCollaborationResolver extends ResolverBase {
     }
 
     private buildStructuredSuggestionRecord(
-        domain: 'document' | 'spreadsheet' | 'slides',
+        domain: 'document' | 'spreadsheet' | 'slides' | 'diagram' | 'workflow',
         user: UserInfo,
         params: {
             artifactId: string;
+            currentContent?: string;
             anchorQuote: string;
             proposedReplacement: string;
             rationale: string;
@@ -1737,6 +2000,30 @@ export class DocumentCollaborationResolver extends ResolverBase {
             rawAnchorMetadata?: string | null;
         }
     ): Record<string, ArtifactJsonValue> {
+        if (domain === 'diagram' || domain === 'workflow') {
+            const anchor: VisualReviewAnchor = this.parseVisualReviewAnchor(
+                domain,
+                params.rawAnchorMetadata,
+                params.anchorQuote
+            ) ?? {
+                Domain: domain,
+                PageID: domain === 'workflow' ? 'flow' : 'page',
+                Kind: 'node',
+                ElementID: 'root',
+                Quote: params.anchorQuote
+            };
+            return BuildVisualSuggestionRecord({
+                Domain: domain,
+                ArtifactID: params.artifactId,
+                Anchor: anchor,
+                OriginalSlice: params.anchorQuote,
+                ProposedReplacement: params.proposedReplacement,
+                Rationale: params.rationale,
+                AuthorName: params.agentName,
+                AuthorUserID: user.ID,
+                ...(params.currentContent ? { ExpectedRevisionHash: ComputeCanonicalRevisionHash(domain, params.currentContent) } : {})
+            });
+        }
         const parsedAnchor = this.parseSuggestionAnchorFields(params.rawAnchorMetadata);
         const blockId = parsedAnchor.BlockID;
         const sheetId = parsedAnchor.SheetID;
@@ -1906,6 +2193,91 @@ export class DocumentCollaborationResolver extends ResolverBase {
         return {
             ID: latestVersion.ID,
             VersionNumber: latestVersion.VersionNumber
+        };
+    }
+
+    /**
+     * Atomically accepts or rejects a pending artifact suggestion via `ArtifactCollaborationServer`
+     * inside the room's serialized mutation lock (§2.6). Rejects revoked users, Magic Link guests,
+     * stale revisions, replay attempts, and non-visual Workflow mutations.
+     */
+    public async ReviewArtifactSuggestion(
+        artifactId: string,
+        suggestionId: string,
+        decision: 'accept' | 'reject',
+        context: AppContext,
+        expectedRevisionHash?: string,
+        proposedContent?: string,
+        reviewComment?: string
+    ): Promise<ReviewArtifactSuggestionOutput> {
+        const user = this.GetUserFromPayload(context.userPayload) ?? context.userPayload?.userRecord;
+        const provider = this.resolveProvider(context);
+        const normalizedArtifactId = (artifactId ?? '').trim();
+        const normalizedSuggestionId = (suggestionId ?? '').trim();
+        const normalizedDecision = decision === 'accept' ? 'accept' : decision === 'reject' ? 'reject' : null;
+
+        if (!normalizedArtifactId || !normalizedSuggestionId || !normalizedDecision) {
+            return {
+                Success: false,
+                ErrorCode: 'INVALID_CONTENT',
+                ErrorMessage: 'artifactId, suggestionId, and decision ("accept" | "reject") are required.'
+            };
+        }
+
+        await this.CheckAPIKeyScopeAuthorization('artifact:edit', normalizedArtifactId, context.userPayload);
+
+        const auth = await AuthorizeVisualReviewAction({
+            Provider: provider,
+            User: user,
+            ArtifactID: normalizedArtifactId,
+            Action: 'review-suggestion'
+        });
+        if (!auth.Allowed || !user) {
+            return {
+                Success: false,
+                ErrorCode: 'LOCK_VIOLATION',
+                ErrorMessage: auth.Reason || 'Permission denied.'
+            };
+        }
+
+        if (normalizedDecision === 'accept' && typeof proposedContent === 'string') {
+            const domain = await this.resolveSuggestionDomain(provider, user, normalizedArtifactId);
+            if (domain === 'workflow') {
+                const currentContent = await ArtifactCollaborationServer.Instance.GetRoomContent(
+                    normalizedArtifactId,
+                    user,
+                    provider
+                );
+                const visualOnlyCheck = ValidateWorkflowVisualOnlySuggestion(currentContent, proposedContent);
+                if (!visualOnlyCheck.Valid) {
+                    return {
+                        Success: false,
+                        ErrorCode: 'INVALID_CONTENT',
+                        ErrorMessage: visualOnlyCheck.Reason
+                    };
+                }
+            }
+        }
+
+        const result = await ArtifactCollaborationServer.Instance.ApplyServerReviewTransaction({
+            ArtifactID: normalizedArtifactId,
+            SuggestionID: normalizedSuggestionId,
+            Decision: normalizedDecision,
+            User: user,
+            ExpectedRevisionHash: expectedRevisionHash,
+            ProposedContent: proposedContent,
+            ReviewComment: reviewComment,
+            SaveVersion: true,
+            Provider: provider
+        });
+
+        return {
+            Success: result.Success,
+            Status: result.Status,
+            ErrorCode: result.ErrorCode,
+            ErrorMessage: result.ErrorMessage,
+            VersionID: result.VersionID,
+            VersionNumber: result.VersionNumber
         };
     }
 

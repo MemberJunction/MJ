@@ -62,10 +62,36 @@ import {
     type ArtifactAgentPresenceEvent,
     type ArtifactLiveRoomSnapshot,
 } from '@memberjunction/ai-agents';
+import { ImportDiagramFromJson } from '@memberjunction/diagram-core';
 import {
     AreWorkflowDraftContentsEqual, ParseWorkflowDraftContent, ReadWorkflowDraftMap, WORKFLOW_DRAFT_MAP, WriteWorkflowDraftMap,
     type ArtifactJsonValue, type ArtifactToolArgs, type WorkflowMapValue
 } from '@memberjunction/ai-core-plus';
+import {
+    BuildRoomCapabilities,
+    ResolveArtifactRoomKind,
+    ValidateIncomingRoomUpdate,
+    ValidateRoomDocStateForKind,
+    type ArtifactRoomKind,
+    type CollaborationRoomCapabilities,
+} from './artifact-room-kind.js';
+import {
+    AreDiagramDocumentsCanonicallyEqual,
+    DiagramHasActiveLocks,
+    HasDiagramCrdtContent,
+    PopulateDiagramCrdt,
+    ReconstructDiagramJsonFromCrdt,
+    ValidateDiagramMutationAgainstLocks,
+    type DiagramCrdtOperation,
+} from './diagram-room-state.js';
+import {
+    ApplyDiagramCompactionCleanup,
+    ExecuteServerReviewTransactionOnDoc,
+    HydrateDiagramWorkingState,
+    SeedDiagramDoc,
+    WriteServerCommentInvalidation,
+    type ServerReviewTransactionResult,
+} from './diagram-room-compaction.js';
 
 function readWorkflow(doc: Y.Doc): string | null {
     return ReadWorkflowDraftMap(doc.getMap<WorkflowMapValue>(WORKFLOW_DRAFT_MAP));
@@ -75,17 +101,28 @@ function writeWorkflow(doc: Y.Doc, content: string): boolean {
     return WriteWorkflowDraftMap(doc.getMap<WorkflowMapValue>(WORKFLOW_DRAFT_MAP), content, () => new Y.Map<WorkflowMapValue>());
 }
 
-/** Compare workflow values for version decisions. Relay and snapshot hashes still verify the original bytes. */
+/** Compare structured room values canonically for version decisions. Relay and snapshot hashes still verify original bytes. */
 function sameRoomContent(room: CollaborationRoom, left: string | null | undefined, right: string): boolean {
-    return left === right || (room.IsWorkflow === true && typeof left === 'string' && AreWorkflowDraftContentsEqual(left, right));
+    if (left === right) {
+        return true;
+    }
+    if (typeof left !== 'string') {
+        return false;
+    }
+    if (room.RoomKind === 'workflow') {
+        return AreWorkflowDraftContentsEqual(left, right);
+    }
+    if (room.RoomKind === 'diagram') {
+        return AreDiagramDocumentsCanonicallyEqual(left, right);
+    }
+    return false;
 }
 
-/** Check the trusted room type even when a client deletes the entire shared map or inserts legacy Y.Text. */
-function validWorkflowState(room: CollaborationRoom, doc: Y.Doc, content: string): boolean {
-    if (!room.IsWorkflow) return doc.getMap(WORKFLOW_DRAFT_MAP).size === 0;
-    return doc.getText('content').length === 0 && doc.getMap(WORKFLOW_DRAFT_MAP).size > 0 &&
-        doc.getMap('slidesById').size === 0 && doc.getMap('worksheetsById').size === 0 &&
-        ParseWorkflowDraftContent(content) !== null;
+/** Validate the Yjs room state strictly against the room's trusted leaf {@link ArtifactRoomKind}. */
+function validRoomState(room: CollaborationRoom, doc: Y.Doc, content: string): boolean {
+    return ValidateRoomDocStateForKind(room.RoomKind, doc, content, {
+        AllowLegacyContentMirror: room.RoomKind === 'deck' || room.RoomKind === 'workbook',
+    }).Valid;
 }
 
 /** Canonical WebSocket upgrade path for Yjs artifact collaboration rooms (relative to `MJAPI_BASE_PATH`). */
@@ -313,6 +350,10 @@ export interface IssueCollaborationTicketParams {
     Provider?: IMetadataProvider;
     /** Optional upstream token expiry (epoch ms) propagated onto the WebSocket connection. */
     TokenExpiresAtMs?: number;
+    /** Trusted leaf collaboration room kind resolved server-side from artifact metadata. */
+    RoomKind?: ArtifactRoomKind;
+    /** Negotiated room capabilities bound into the ticket payload. */
+    Capabilities?: CollaborationRoomCapabilities;
 }
 
 /**
@@ -321,6 +362,8 @@ export interface IssueCollaborationTicketParams {
 export interface IssuedCollaborationTicket {
     Ticket: string;
     ExpiresAt: string;
+    RoomKind?: ArtifactRoomKind;
+    Capabilities?: CollaborationRoomCapabilities;
 }
 
 interface StoredCollaborationTicket {
@@ -333,6 +376,8 @@ interface StoredCollaborationTicket {
     IssuedAtMs: number;
     ExpiresAtMs: number;
     TokenExpiresAtMs?: number;
+    RoomKind?: ArtifactRoomKind;
+    Capabilities?: CollaborationRoomCapabilities;
 }
 
 /**
@@ -385,9 +430,11 @@ export interface CollaborationRoom {
     DelegateEntityID: string | null;
     /** Optional delegating record ID (`MJ: Artifacts.DelegateRecordID`) if this artifact inherits permissions. */
     DelegateRecordID: string | null;
-    /** Server-owned artifact type flag. Clients must not be able to disable schema validation. */
-    IsWorkflow?: boolean;
-    /** Shared Yjs document. Workflows use nested maps exclusively. */
+    /** Server-owned trusted leaf room kind. Clients must never be able to disable schema validation. */
+    RoomKind: ArtifactRoomKind;
+    /** Negotiated server-owned capability profile for this room kind. */
+    Capabilities: CollaborationRoomCapabilities;
+    /** Shared Yjs document. Structured room kinds use explicit typed roots exclusively. */
     Doc: Y.Doc;
     /** Shared Yjs Awareness state for connected cursors, selections, and user presence badges. */
     Awareness: awarenessProtocol.Awareness;
@@ -501,6 +548,8 @@ interface AuthenticatedUpgradeResult {
     TokenExpiresAtMs?: number;
     ProviderKey?: string;
     Provider?: IMetadataProvider | null;
+    RoomKind?: ArtifactRoomKind;
+    Capabilities?: CollaborationRoomCapabilities;
 }
 
 interface ServerPersistedWatermark {
@@ -610,6 +659,7 @@ interface PendingSyncWaiterEntry {
 interface ArtifactDelegateProjection {
     ID: string;
     Type?: string | null;
+    TypeID?: string | null;
     UserID?: string | null;
     DelegateEntityID?: string | null;
     DelegateRecordID?: string | null;
@@ -1233,6 +1283,9 @@ export class ArtifactCollaborationServer extends BaseSingleton<ArtifactCollabora
         const expiresAtMs = issuedAtMs + ttlSeconds * 1000;
         const nonce = randomBytes(18).toString('base64url');
         const hasApiKeyHash = typeof params.ApiKeyHash === 'string' && params.ApiKeyHash.trim().length > 0;
+        const ticketRoomKind = params.RoomKind;
+        const ticketCapabilities =
+            params.Capabilities ?? (ticketRoomKind ? BuildRoomCapabilities(ticketRoomKind) : undefined);
         const payloadJson = JSON.stringify({
             n: nonce,
             a: artifactId,
@@ -1243,7 +1296,9 @@ export class ArtifactCollaborationServer extends BaseSingleton<ArtifactCollabora
             ...(hasApiKeyHash ? { ak: true } : {}),
             ...(typeof params.TokenExpiresAtMs === 'number' && Number.isFinite(params.TokenExpiresAtMs)
                 ? { te: params.TokenExpiresAtMs }
-                : {})
+                : {}),
+            ...(ticketRoomKind ? { rk: ticketRoomKind } : {}),
+            ...(ticketCapabilities ? { cap: ticketCapabilities } : {})
         });
         const payloadB64 = Buffer.from(payloadJson, 'utf8').toString('base64url');
         const sigB64 = createHmac('sha256', secret)
@@ -1285,12 +1340,16 @@ export class ArtifactCollaborationServer extends BaseSingleton<ArtifactCollabora
             ApiKeyHash: params.ApiKeyHash,
             IssuedAtMs: issuedAtMs,
             ExpiresAtMs: expiresAtMs,
-            TokenExpiresAtMs: params.TokenExpiresAtMs
+            TokenExpiresAtMs: params.TokenExpiresAtMs,
+            RoomKind: ticketRoomKind,
+            Capabilities: ticketCapabilities
         });
 
         return {
             Ticket: ticket,
-            ExpiresAt: new Date(expiresAtMs).toISOString()
+            ExpiresAt: new Date(expiresAtMs).toISOString(),
+            ...(ticketRoomKind ? { RoomKind: ticketRoomKind } : {}),
+            ...(ticketCapabilities ? { Capabilities: ticketCapabilities } : {})
         };
     }
 
@@ -1345,6 +1404,8 @@ export class ArtifactCollaborationServer extends BaseSingleton<ArtifactCollabora
                 e?: number;
                 te?: number;
                 ak?: boolean;
+                rk?: ArtifactRoomKind;
+                cap?: CollaborationRoomCapabilities;
             };
             if (
                 !parsed ||
@@ -1446,7 +1507,9 @@ export class ArtifactCollaborationServer extends BaseSingleton<ArtifactCollabora
                 ApiKeyHash: apiKeyHash,
                 TokenExpiresAtMs: tokenExpiresAtMs,
                 ProviderKey: ticketProviderKey ?? currentProviderKey,
-                Provider: resolvedTicketProvider
+                Provider: resolvedTicketProvider,
+                RoomKind: entry?.RoomKind ?? parsed.rk,
+                Capabilities: entry?.Capabilities ?? parsed.cap
             };
         } catch {
             return null;
@@ -1746,7 +1809,9 @@ export class ArtifactCollaborationServer extends BaseSingleton<ArtifactCollabora
             }
 
             try {
-                if (room.IsWorkflow && !validWorkflowState(room, room.Doc, readWorkflow(room.Doc) ?? '')) return false;
+                if (!validRoomState(room, room.Doc, this.extractRoomSerializedContent(room.Doc))) {
+                    return false;
+                }
                 // Encode Y.Doc state inside the serialized queue task so we always persist the latest state
                 let stateBytes = Y.encodeStateAsUpdate(room.Doc);
                 let stateBase64 = BytesToBase64(stateBytes);
@@ -2040,13 +2105,23 @@ export class ArtifactCollaborationServer extends BaseSingleton<ArtifactCollabora
                 });
             }
 
-            // Only the compaction lease holder reconciles the legacy presentation mirror.
-            // Read and write synchronously so a newly received slide cannot race the projection.
+            // Only the compaction lease holder reconciles the legacy presentation mirror and
+            // applies canonical Diagram CRDT repair cleanup after verifying unchanged state vector (§2.4.2).
+            if (room.RoomKind === 'diagram') {
+                const preRepairSv = Y.encodeStateVector(room.Doc);
+                const cleanup = ApplyDiagramCompactionCleanup(room.Doc, preRepairSv);
+                if (cleanup.StateVectorChanged) {
+                    continue;
+                }
+                if (cleanup.Cleaned) {
+                    room.DirtyWorkingState = true;
+                }
+            }
             const slidesPresent = SlideDeckEngine.Instance.HasStructuredDeck(room.Doc);
             const currentContent = slidesPresent
                 ? this.extractRoomSerializedContent(room.Doc)
                 : await this.extractRoomSerializedContentIsolated(room.Doc);
-            if (!validWorkflowState(room, room.Doc, currentContent)) return { Saved: false };
+            if (!validRoomState(room, room.Doc, currentContent)) return { Saved: false };
             if (slidesPresent) {
                 const mirror = room.Doc.getText('content');
                 const previous = mirror.toString();
@@ -2371,6 +2446,7 @@ export class ArtifactCollaborationServer extends BaseSingleton<ArtifactCollabora
             const tempDoc = new Y.Doc();
             try {
                 const liveRoom = this.findRoomForArtifact(artifactId, provider, user);
+                let resolvedDryRunKind: ArtifactRoomKind | undefined = liveRoom?.RoomKind;
                 if (liveRoom) {
                     Y.applyUpdate(tempDoc, Y.encodeStateAsUpdate(liveRoom.Doc));
                 } else {
@@ -2378,22 +2454,68 @@ export class ArtifactCollaborationServer extends BaseSingleton<ArtifactCollabora
                     if (hasWorking) {
                         const hydratedRoom = await this.GetOrCreateRoom(artifactId, user, provider);
                         if (hydratedRoom) {
+                            resolvedDryRunKind = hydratedRoom.RoomKind;
                             Y.applyUpdate(tempDoc, Y.encodeStateAsUpdate(hydratedRoom.Doc));
+                        }
+                    }
+                    if (!resolvedDryRunKind) {
+                        const lookupUser = UserCache.Instance.GetSystemUser() ?? user;
+                        const artRes = await RunView.FromMetadataProvider(provider).RunView<Pick<ArtifactDelegateProjection, 'ID' | 'Type' | 'TypeID'>>(
+                            {
+                                EntityName: 'MJ: Artifacts',
+                                ExtraFilter: `ID='${EscapeSQLString(artifactId)}'`,
+                                Fields: ['ID', 'Type', 'TypeID'],
+                                MaxRows: 1,
+                                SkipTotalRowCount: true,
+                                ResultType: 'simple'
+                            },
+                            lookupUser
+                        );
+                        const row = artRes?.Success ? artRes.Results?.[0] : undefined;
+                        if (row && (row.TypeID || row.Type)) {
+                            const kindRes = await ResolveArtifactRoomKind({
+                                TypeID: row.TypeID,
+                                TypeName: row.Type,
+                                Provider: provider,
+                                ContextUser: lookupUser,
+                                ReloadOnMiss: true
+                            });
+                            if (!kindRes.Ok || !kindRes.RoomKind) {
+                                return {
+                                    Success: false,
+                                    ErrorMessage: kindRes.Reason ?? 'Unable to resolve trusted room kind for dry-run mutation.'
+                                };
+                            }
+                            resolvedDryRunKind = kindRes.RoomKind;
                         }
                     }
                 }
 
                 const existingTempContent = this.extractRoomSerializedContent(tempDoc);
-                if ((liveRoom?.IsWorkflow || tempDoc.getMap(WORKFLOW_DRAFT_MAP).size) && !ParseWorkflowDraftContent(newContent)) {
+                const dryRunKind: ArtifactRoomKind = resolvedDryRunKind ?? 'text';
+                if (dryRunKind === 'workflow' && !ParseWorkflowDraftContent(newContent)) {
                     return { Success: false, ErrorMessage: 'Invalid Workflow draft content.' };
                 }
+                if (dryRunKind === 'diagram') {
+                    try {
+                        ImportDiagramFromJson(newContent);
+                    } catch (err) {
+                        return {
+                            Success: false,
+                            ErrorMessage: err instanceof Error ? err.message : 'Invalid Diagram content.'
+                        };
+                    }
+                }
                 if (options?.isRestore !== true) {
-                    const lockValidation = this.validateContentMutationAgainstLocks(
-                        existingTempContent,
-                        newContent,
-                        user.ID,
-                        isOwner
-                    );
+                    const lockValidation =
+                        dryRunKind === 'diagram'
+                            ? ValidateDiagramMutationAgainstLocks(existingTempContent, newContent, user.ID, isOwner)
+                            : this.validateContentMutationAgainstLocks(
+                                  existingTempContent,
+                                  newContent,
+                                  user.ID,
+                                  isOwner
+                              );
                     if (!lockValidation.Allowed) {
                         return {
                             Success: false,
@@ -2413,11 +2535,20 @@ export class ArtifactCollaborationServer extends BaseSingleton<ArtifactCollabora
                         : undefined;
 
                 tempDoc.transact(() => {
-                    if (options?.isRestore === true) {
+                    if (dryRunKind === 'diagram') {
                         if (tempYText.length > 0) {
                             tempYText.delete(0, tempYText.length);
                         }
-                        if (newContent.length > 0 && !writeWorkflow(tempDoc, newContent)) {
+                        PopulateDiagramCrdt(tempDoc, newContent, {
+                            preserveConcurrentAdditions: options?.isRestore !== true,
+                            baselineDocument: previousContent ?? liveRoom?.BaseVersionText
+                        });
+                        isStructuredSlideOrSheet = true;
+                    } else if (options?.isRestore === true) {
+                        if (tempYText.length > 0) {
+                            tempYText.delete(0, tempYText.length);
+                        }
+                        if (newContent.length > 0 && !(dryRunKind === 'workflow' && writeWorkflow(tempDoc, newContent))) {
                             tempYText.insert(0, newContent);
                         }
                         this.syncSlideDeckStructuresIfPresent(tempDoc, newContent);
@@ -2430,7 +2561,7 @@ export class ArtifactCollaborationServer extends BaseSingleton<ArtifactCollabora
                             tempYText,
                             tempYText.toString(),
                             newContent,
-                            previousContent ?? (liveRoom?.IsWorkflow ? liveRoom.BaseVersionText : undefined)
+                            previousContent ?? (dryRunKind === 'workflow' ? liveRoom?.BaseVersionText : undefined)
                         );
                         this.syncSlideDeckStructuresIfPresent(tempDoc, newContent, {
                             preserveConcurrentAdditions: true,
@@ -2483,8 +2614,18 @@ export class ArtifactCollaborationServer extends BaseSingleton<ArtifactCollabora
             return { Success: false };
         }
 
-        if (room.IsWorkflow && !ParseWorkflowDraftContent(newContent)) {
+        if (room.RoomKind === 'workflow' && !ParseWorkflowDraftContent(newContent)) {
             return { Success: false, ErrorMessage: 'Invalid Workflow draft content.' };
+        }
+        if (room.RoomKind === 'diagram') {
+            try {
+                ImportDiagramFromJson(newContent);
+            } catch (err) {
+                return {
+                    Success: false,
+                    ErrorMessage: err instanceof Error ? err.message : 'Invalid Diagram content.'
+                };
+            }
         }
         const isRestore = options?.isRestore === true;
         const preparedLiveMutationWb = await this.preparePreparsedWorkbookIfXlsxIsolated(newContent, null);
@@ -2535,13 +2676,16 @@ export class ArtifactCollaborationServer extends BaseSingleton<ArtifactCollabora
             }
             const authoritativeExisting = this.extractRoomSerializedContent(room.Doc);
             if (!isRestore) {
-                const lockValidation = ValidateArtifactContentMutationAgainstLocks(
-                    authoritativeExisting,
-                    newContent,
-                    user.ID,
-                    isOwner,
-                    preParsedMap.size > 0 ? { preParsedWorkbooks: preParsedMap } : undefined
-                );
+                const lockValidation =
+                    room.RoomKind === 'diagram'
+                        ? ValidateDiagramMutationAgainstLocks(authoritativeExisting, newContent, user.ID, isOwner)
+                        : ValidateArtifactContentMutationAgainstLocks(
+                              authoritativeExisting,
+                              newContent,
+                              user.ID,
+                              isOwner,
+                              preParsedMap.size > 0 ? { preParsedWorkbooks: preParsedMap } : undefined
+                          );
                 if (!lockValidation.Allowed) {
                     lockFailureReason = lockValidation.Reason;
                     return;
@@ -2578,15 +2722,31 @@ export class ArtifactCollaborationServer extends BaseSingleton<ArtifactCollabora
                         restoreVerId,
                         restoreVerNum,
                         newContent,
-                        'server-restore'
+                        'server-restore',
+                        room.RoomKind
                     );
+                    if (room.RoomKind !== 'diagram' && room.RoomKind !== 'workflow') {
+                        room.Doc.transact(() => {
+                            this.syncSlideDeckStructuresIfPresent(room.Doc, newContent);
+                            this.syncSpreadsheetStructuresIfPresent(room.Doc, newContent, null, {
+                                preparsedWorkbook: preparedLiveMutationWb.workbook,
+                                xlsxHandled: preparedLiveMutationWb.xlsxHandled
+                            });
+                        }, 'server-restore');
+                    }
+                } else if (room.RoomKind === 'diagram') {
                     room.Doc.transact(() => {
-                        this.syncSlideDeckStructuresIfPresent(room.Doc, newContent);
-                        this.syncSpreadsheetStructuresIfPresent(room.Doc, newContent, null, {
-                            preparsedWorkbook: preparedLiveMutationWb.workbook,
-                            xlsxHandled: preparedLiveMutationWb.xlsxHandled
+                        const meta = room.Doc.getMap('meta');
+                        meta.set('roomEpoch', nextEpoch);
+                        if (yText.length > 0) {
+                            yText.delete(0, yText.length);
+                        }
+                        PopulateDiagramCrdt(room.Doc, newContent, {
+                            preserveConcurrentAdditions: true,
+                            baselineDocument: previousContent ?? room.BaseVersionText
                         });
-                    }, 'server-restore');
+                    }, 'server-agent');
+                    isStructuredSlideOrSheet = true;
                 } else {
                     room.Doc.transact(() => {
                         const meta = room.Doc.getMap('meta');
@@ -2597,7 +2757,7 @@ export class ArtifactCollaborationServer extends BaseSingleton<ArtifactCollabora
                             newContent,
                             // CommitArtifactInlineEdit supplies no previous content. A concurrent
                             // room edit may have landed since the browser took its save snapshot.
-                            previousContent ?? (room.IsWorkflow ? room.BaseVersionText : undefined)
+                            previousContent ?? (room.RoomKind === 'workflow' ? room.BaseVersionText : undefined)
                         );
                         this.syncSlideDeckStructuresIfPresent(room.Doc, newContent, {
                             preserveConcurrentAdditions: true,
@@ -2804,6 +2964,128 @@ export class ArtifactCollaborationServer extends BaseSingleton<ArtifactCollabora
      * Authoritatively restores an artifact room or persisted working state to a previously saved version (`R9-2`).
      * Hydrates the room if active or persisted, applies the restore snapshot, flushes working state immediately,
      * and broadcasts a version-saved relay message with `isRestore: true` to peer replica nodes.
+    /**
+     * Executes an atomic server-side suggestion review transaction (`accept` or `reject`) inside
+     * the target room's serialized mutation lock (§2.4.1, §2.6). Ensures stale revisions, replays,
+     * and simultaneous reviewer races are handled deterministically without client write access
+     * to protected `suggestions` or content roots.
+     */
+    public async ApplyServerReviewTransaction(params: {
+        ArtifactID: string;
+        SuggestionID: string;
+        Decision: 'accept' | 'reject';
+        User: UserInfo;
+        ReviewComment?: string;
+        ExpectedRevisionHash?: string;
+        ProposedContent?: string;
+        DiagramOperations?: readonly DiagramCrdtOperation[];
+        SaveVersion?: boolean;
+        Provider?: IMetadataProvider | null;
+    }): Promise<ServerReviewTransactionResult & { VersionID?: string; VersionNumber?: number }> {
+        this.ensureShutdownRegistered();
+        const provider = params.Provider ?? this._providerOverride ?? this.activeProvider();
+        if (!provider || !params.User) {
+            return {
+                Success: false,
+                ErrorCode: 'INVALID_CONTENT',
+                ErrorMessage: 'Authenticated user and metadata provider are required.'
+            };
+        }
+        const perms = await ArtifactPermissionEngine.Instance.ResolvePermissions(
+            provider,
+            params.ArtifactID,
+            params.User
+        );
+        if (!perms.CanEdit) {
+            return {
+                Success: false,
+                ErrorCode: 'LOCK_VIOLATION',
+                ErrorMessage: perms.Reason || 'Permission denied: CanEdit permission is required to review suggestions.'
+            };
+        }
+        const isOwner = perms.Source === 'Owner';
+        const room = await this.GetOrCreateRoom(params.ArtifactID, params.User, provider);
+        if (!room) {
+            return {
+                Success: false,
+                ErrorCode: 'NOT_FOUND',
+                ErrorMessage: 'Unable to open collaboration room for artifact.'
+            };
+        }
+
+        let reviewResult: ServerReviewTransactionResult = {
+            Success: false,
+            ErrorCode: 'INVALID_CONTENT',
+            ErrorMessage: 'Review transaction did not execute.'
+        };
+        await this.enqueueRoomReconcile(room, async () => {
+            const currentContent = this.extractRoomSerializedContent(room.Doc);
+            const fallbackSuggestions = this.readSuggestionsFromVersionConfiguration(room.BaseConfiguration).filter(
+                (entry): entry is Record<string, ArtifactJsonValue> =>
+                    Boolean(entry) && typeof entry === 'object' && !Array.isArray(entry)
+            );
+            reviewResult = ExecuteServerReviewTransactionOnDoc(room.Doc, {
+                RoomKind: room.RoomKind,
+                SuggestionID: params.SuggestionID,
+                Decision: params.Decision,
+                ReviewerUserID: params.User.ID,
+                IsOwner: isOwner,
+                ReviewComment: params.ReviewComment,
+                ExpectedRevisionHash: params.ExpectedRevisionHash,
+                ProposedContent: params.ProposedContent,
+                DiagramOperations: params.DiagramOperations,
+                CurrentContent: currentContent,
+                FallbackSuggestions: fallbackSuggestions
+            });
+            if (reviewResult.Success) {
+                room.LastModifiedByUser = params.User;
+                room.DirtyWorkingState = true;
+                room.DirtyVersion = true;
+                room.HasActiveLocks = this.computeContentHasActiveLocks(this.extractRoomSerializedContent(room.Doc));
+            }
+        });
+
+        if (!reviewResult.Success) {
+            return reviewResult;
+        }
+
+        await this.FlushWorkingState(params.ArtifactID, params.User, { provider: room.Provider });
+        if (params.SaveVersion !== false) {
+            const compacted = await this.CompactRoomToArtifactVersion(params.ArtifactID, params.User, {
+                Provider: room.Provider
+            });
+            return {
+                ...reviewResult,
+                VersionID: compacted.VersionID,
+                VersionNumber: compacted.VersionNumber
+            };
+        }
+        return reviewResult;
+    }
+
+    /**
+     * Writes an opaque server-side thread invalidation token (thread key + revision only) into
+     * `Y.Map('comments')` on a live room so clients refresh anchored comment badges without ever
+     * persisting message bodies in Yjs (§2.4.1, §2.6).
+     */
+    public PublishCommentInvalidationSignal(
+        artifactId: string,
+        threadKey: string,
+        revision: string | number,
+        provider?: IMetadataProvider | null,
+        contextUser?: UserInfo | null
+    ): boolean {
+        const room = this.findRoomForArtifact(artifactId, provider ?? null, contextUser ?? undefined);
+        if (!room) {
+            return false;
+        }
+        WriteServerCommentInvalidation(room.Doc, threadKey, revision);
+        room.DirtyWorkingState = true;
+        return true;
+    }
+
+    /**
+     * Authoritatively restores a saved version into an active collaboration room.
      */
     public async RestoreToSavedVersion(
         artifactId: string,
@@ -5135,14 +5417,17 @@ export class ArtifactCollaborationServer extends BaseSingleton<ArtifactCollabora
                 version.ID,
                 version.VersionNumber,
                 targetText,
-                'server-restore'
+                'server-restore',
+                room.RoomKind
             );
             room.Doc.transact(() => {
-                this.syncSlideDeckStructuresIfPresent(room.Doc, targetText);
-                this.syncSpreadsheetStructuresIfPresent(room.Doc, targetText, version.Configuration ?? null, {
-                    preparsedWorkbook: pre?.targetPre.workbook,
-                    xlsxHandled: pre?.targetPre.xlsxHandled
-                });
+                if (room.RoomKind !== 'diagram' && room.RoomKind !== 'workflow') {
+                    this.syncSlideDeckStructuresIfPresent(room.Doc, targetText);
+                    this.syncSpreadsheetStructuresIfPresent(room.Doc, targetText, version.Configuration ?? null, {
+                        preparsedWorkbook: pre?.targetPre.workbook,
+                        xlsxHandled: pre?.targetPre.xlsxHandled
+                    });
+                }
                 const restoreSuggestions = this.readSuggestionsFromVersionConfiguration(version.Configuration);
                 if (restoreSuggestions.length > 0 || room.Doc.getMap('suggestions').size > 0) {
                     this.syncSuggestionsIntoDoc(
@@ -5264,17 +5549,21 @@ export class ArtifactCollaborationServer extends BaseSingleton<ArtifactCollabora
         } else if (sameRoomContent(room, liveText, baselineText)) {
             room.PreOutOfBandDocState = Y.encodeStateAsUpdate(room.Doc);
             room.Doc.transact(() => {
-                this.applyMinimalTextDiff(yText, yText.toString(), targetText);
-                this.syncSlideDeckStructuresIfPresent(room.Doc, targetText);
-                this.syncSpreadsheetStructuresIfPresent(
-                    room.Doc,
-                    version.Content ?? '',
-                    version.Configuration ?? null,
-                    {
-                        preparsedWorkbook: pre?.contentTargetPre.workbook,
-                        xlsxHandled: pre?.contentTargetPre.xlsxHandled
-                    }
-                );
+                if (room.RoomKind === 'diagram') {
+                    PopulateDiagramCrdt(room.Doc, targetText);
+                } else {
+                    this.applyMinimalTextDiff(yText, yText.toString(), targetText);
+                    this.syncSlideDeckStructuresIfPresent(room.Doc, targetText);
+                    this.syncSpreadsheetStructuresIfPresent(
+                        room.Doc,
+                        version.Content ?? '',
+                        version.Configuration ?? null,
+                        {
+                            preparsedWorkbook: pre?.contentTargetPre.workbook,
+                            xlsxHandled: pre?.contentTargetPre.xlsxHandled
+                        }
+                    );
+                }
                 setBaseMeta();
             }, 'server-oob-version');
             room.DirtyVersion = false;
@@ -5282,39 +5571,49 @@ export class ArtifactCollaborationServer extends BaseSingleton<ArtifactCollabora
         } else if (!sameRoomContent(room, baselineText, targetText)) {
             room.PreOutOfBandDocState = Y.encodeStateAsUpdate(room.Doc);
             room.Doc.transact(() => {
-                oobMergeResult = this.applyMinimalTextDiff(
-                    yText,
-                    yText.toString(),
-                    targetText,
-                    baselineText
-                );
-                this.syncSlideDeckStructuresIfPresent(room.Doc, targetText, {
-                    preserveConcurrentAdditions: true,
-                    baselineContent: baselineText
-                });
-                this.syncSpreadsheetStructuresIfPresent(
-                    room.Doc,
-                    version.Content ?? '',
-                    version.Configuration ?? null,
-                    {
+                if (room.RoomKind === 'diagram') {
+                    PopulateDiagramCrdt(room.Doc, targetText, {
                         preserveConcurrentAdditions: true,
-                        baselineContent: baselineText,
-                        preparsedWorkbook: pre?.contentTargetPre.workbook,
-                        xlsxHandled: pre?.contentTargetPre.xlsxHandled,
-                        preparsedBaselineWorkbook: pre?.baselinePre?.workbook,
-                        baselineXlsxHandled: pre?.baselinePre?.xlsxHandled
-                    }
-                );
+                        baselineDocument: baselineText
+                    });
+                    isStructuredSlideOrSheet = true;
+                } else {
+                    oobMergeResult = this.applyMinimalTextDiff(
+                        yText,
+                        yText.toString(),
+                        targetText,
+                        baselineText
+                    );
+                    this.syncSlideDeckStructuresIfPresent(room.Doc, targetText, {
+                        preserveConcurrentAdditions: true,
+                        baselineContent: baselineText
+                    });
+                    this.syncSpreadsheetStructuresIfPresent(
+                        room.Doc,
+                        version.Content ?? '',
+                        version.Configuration ?? null,
+                        {
+                            preserveConcurrentAdditions: true,
+                            baselineContent: baselineText,
+                            preparsedWorkbook: pre?.contentTargetPre.workbook,
+                            xlsxHandled: pre?.contentTargetPre.xlsxHandled,
+                            preparsedBaselineWorkbook: pre?.baselinePre?.workbook,
+                            baselineXlsxHandled: pre?.baselinePre?.xlsxHandled
+                        }
+                    );
+                }
                 const oobSuggestions = this.readSuggestionsFromVersionConfiguration(version.Configuration);
                 if (oobSuggestions.length > 0) {
                     this.syncSuggestionsIntoDoc(room.Doc, this.parseSuggestionArray(oobSuggestions));
                 }
-                isStructuredSlideOrSheet =
-                    SlideDeckEngine.Instance.HasStructuredDeck(room.Doc) ||
-                    room.Doc.getMap('worksheetsById').size > 0;
-                if (isStructuredSlideOrSheet) {
-                    const mergedSerialized = this.extractRoomSerializedContent(room.Doc);
-                    this.applyMinimalTextDiff(yText, yText.toString(), mergedSerialized);
+                if (room.RoomKind !== 'diagram') {
+                    isStructuredSlideOrSheet =
+                        SlideDeckEngine.Instance.HasStructuredDeck(room.Doc) ||
+                        room.Doc.getMap('worksheetsById').size > 0;
+                    if (isStructuredSlideOrSheet) {
+                        const mergedSerialized = this.extractRoomSerializedContent(room.Doc);
+                        this.applyMinimalTextDiff(yText, yText.toString(), mergedSerialized);
+                    }
                 }
                 setBaseMeta();
             }, 'server-oob-version');
@@ -5342,31 +5641,38 @@ export class ArtifactCollaborationServer extends BaseSingleton<ArtifactCollabora
                     room.ArtifactOwnerUserID &&
                     UUIDsEqual(oobActorId, room.ArtifactOwnerUserID)
                 );
-                const oobLockCheck = ValidateArtifactContentMutationAgainstLocks(
-                    liveText,
-                    candidateText,
-                    oobActorId,
-                    isOobOwner,
-                    {
-                        currentConfiguration: room.BaseConfiguration ?? null,
-                        nextConfiguration: version.Configuration ?? null,
-                        ...(pre?.preParsedWorkbooks ? { preParsedWorkbooks: pre.preParsedWorkbooks } : {})
-                    }
-                );
+                const oobLockCheck =
+                    room.RoomKind === 'diagram'
+                        ? ValidateDiagramMutationAgainstLocks(liveText, candidateText, oobActorId, isOobOwner)
+                        : ValidateArtifactContentMutationAgainstLocks(
+                              liveText,
+                              candidateText,
+                              oobActorId,
+                              isOobOwner,
+                              {
+                                  currentConfiguration: room.BaseConfiguration ?? null,
+                                  nextConfiguration: version.Configuration ?? null,
+                                  ...(pre?.preParsedWorkbooks ? { preParsedWorkbooks: pre.preParsedWorkbooks } : {})
+                              }
+                          );
                 if (!oobLockCheck.Allowed) {
                     oobLockConflict = true;
                     room.Doc.transact(() => {
-                        this.applyMinimalTextDiff(yText, yText.toString(), liveText);
-                        this.syncSlideDeckStructuresIfPresent(room.Doc, liveText);
-                        this.syncSpreadsheetStructuresIfPresent(
-                            room.Doc,
-                            liveText,
-                            room.BaseConfiguration ?? null,
-                            {
-                                preparsedWorkbook: pre?.rollbackPre.workbook,
-                                xlsxHandled: pre?.rollbackPre.xlsxHandled
-                            }
-                        );
+                        if (room.RoomKind === 'diagram') {
+                            PopulateDiagramCrdt(room.Doc, liveText);
+                        } else {
+                            this.applyMinimalTextDiff(yText, yText.toString(), liveText);
+                            this.syncSlideDeckStructuresIfPresent(room.Doc, liveText);
+                            this.syncSpreadsheetStructuresIfPresent(
+                                room.Doc,
+                                liveText,
+                                room.BaseConfiguration ?? null,
+                                {
+                                    preparsedWorkbook: pre?.rollbackPre.workbook,
+                                    xlsxHandled: pre?.rollbackPre.xlsxHandled
+                                }
+                            );
+                        }
                     }, 'server-oob-version');
                     room.DirtyVersion = true;
                     room.LastCompactedStateVector = null;
@@ -5847,6 +6153,19 @@ export class ArtifactCollaborationServer extends BaseSingleton<ArtifactCollabora
                     return;
                 }
 
+                // Enforce ticket room-kind parity and workflow visual capability gating (§2.4.1, §2.4.3).
+                if (auth.RoomKind && auth.RoomKind !== room.RoomKind) {
+                    this.rejectRawUpgrade(socket, 409, 'Conflict: collaboration ticket room kind does not match artifact');
+                    return;
+                }
+                if (
+                    room.RoomKind === 'workflow' &&
+                    auth.Capabilities &&
+                    auth.Capabilities.WorkflowVisualsWritable === false
+                ) {
+                    effectiveCanEdit = false;
+                }
+
                 if (room.IdleDisposeTimer) {
                     clearTimeout(room.IdleDisposeTimer);
                     room.IdleDisposeTimer = null;
@@ -5924,7 +6243,8 @@ export class ArtifactCollaborationServer extends BaseSingleton<ArtifactCollabora
         versionId: string | undefined,
         versionNumber: number | undefined,
         targetText: string,
-        origin: string = 'server-restore'
+        origin: string = 'server-restore',
+        roomKind?: ArtifactRoomKind
     ): number {
         const yText = doc.getText('content');
         if (yText.length > 0) {
@@ -5937,7 +6257,13 @@ export class ArtifactCollaborationServer extends BaseSingleton<ArtifactCollabora
             versionNumber,
             targetText
         );
-        if (doc.getMap(WORKFLOW_DRAFT_MAP).size) {
+        if (roomKind === 'diagram' || HasDiagramCrdtContent(doc)) {
+            if (!SeedDiagramDoc(doc, targetText, origin)) {
+                throw new Error('Invalid Diagram restore payload.');
+            }
+            return candidateClientId;
+        }
+        if (roomKind === 'workflow' || doc.getMap(WORKFLOW_DRAFT_MAP).size) {
             doc.transact(() => writeWorkflow(doc, targetText), origin);
             return candidateClientId;
         }
@@ -6014,6 +6340,8 @@ export class ArtifactCollaborationServer extends BaseSingleton<ArtifactCollabora
             RoomKey: key,
             ProviderKey: providerKey,
             Provider: resolvedProvider ?? null,
+            RoomKind: 'text',
+            Capabilities: BuildRoomCapabilities('text'),
             HasActiveLocks: false,
             DelegateEntityID: null,
             DelegateRecordID: null,
@@ -6192,7 +6520,7 @@ export class ArtifactCollaborationServer extends BaseSingleton<ArtifactCollabora
                     {
                         EntityName: 'MJ: Artifacts',
                         ExtraFilter: `ID='${safeId}'`,
-                        Fields: ['ID', 'Type', 'UserID', 'DelegateEntityID', 'DelegateRecordID'],
+                        Fields: ['ID', 'Type', 'TypeID', 'UserID', 'DelegateEntityID', 'DelegateRecordID'],
                         MaxRows: 1,
                         SkipTotalRowCount: true,
                         ResultType: 'simple'
@@ -6208,18 +6536,47 @@ export class ArtifactCollaborationServer extends BaseSingleton<ArtifactCollabora
                 throw new Error(versionRes.ErrorMessage || 'Failed to query MJ: Artifact Versions');
             }
 
-            if (artifactRes?.Success && artifactRes.Results && artifactRes.Results.length > 0) {
-                const artRow = artifactRes.Results[0] as ArtifactDelegateProjection;
-                if (artRow.Type) room.IsWorkflow = artRow.Type.trim().toLowerCase() === 'workflow';
+            const artRow =
+                artifactRes?.Success && artifactRes.Results && artifactRes.Results.length > 0
+                    ? (artifactRes.Results[0] as ArtifactDelegateProjection)
+                    : undefined;
+            let hasTrustedTypeMetadata = false;
+            if (artRow) {
                 room.ArtifactOwnerUserID = artRow.UserID ?? null;
                 room.DelegateEntityID = artRow.DelegateEntityID ?? null;
                 room.DelegateRecordID = artRow.DelegateRecordID ?? null;
+                const hasExplicitTypeMetadata = Boolean(
+                    (typeof artRow.TypeID === 'string' && artRow.TypeID.trim().length > 0) ||
+                        (typeof artRow.Type === 'string' && artRow.Type.trim().length > 0)
+                );
+                if (hasExplicitTypeMetadata) {
+                    hasTrustedTypeMetadata = true;
+                    const resolvedKind = await ResolveArtifactRoomKind({
+                        TypeID: artRow.TypeID,
+                        TypeName: artRow.Type,
+                        Provider: provider,
+                        ContextUser: queryUser,
+                        ReloadOnMiss: true
+                    });
+                    if (!resolvedKind.Ok || !resolvedKind.RoomKind) {
+                        throw new Error(
+                            resolvedKind.Reason ?? 'Unable to resolve trusted collaboration room kind.'
+                        );
+                    }
+                    room.RoomKind = resolvedKind.RoomKind;
+                    room.Capabilities = BuildRoomCapabilities(resolvedKind.RoomKind);
+                } else if (
+                    provider.ProviderType === 'Database' &&
+                    (Object.prototype.hasOwnProperty.call(artRow, 'TypeID') ||
+                        Object.prototype.hasOwnProperty.call(artRow, 'Type'))
+                ) {
+                    throw new Error('Artifact type metadata is missing; refusing to open collaboration room.');
+                }
             }
 
             const workingRow = workingRes.Results?.[0] as WorkingStateProjection | undefined;
             const versionRow = versionRes.Results?.[0] as VersionRowProjection | undefined;
             const versionTargetText = versionRow?.Content || versionRow?.Configuration || '';
-            room.IsWorkflow ??= ParseWorkflowDraftContent(versionTargetText) !== null;
 
             let appliedWorkingState = false;
             let sanitizedLegacyMeta = false;
@@ -6228,14 +6585,39 @@ export class ArtifactCollaborationServer extends BaseSingleton<ArtifactCollabora
                 if (stateBytes.byteLength > 0) {
                     // Always apply the persisted Yjs working state first so CRDT item IDs (`clientID, clock`)
                     // are preserved across room disposals and client reconnections (`Blocker 1` & `Blocker 2`).
-                    if (room.IsWorkflow) {
+                    if (room.RoomKind === 'workflow') {
                         const migrated = this.hydrateWorkflowState(room.Doc, stateBytes, versionRow?.ID ?? room.ArtifactID);
+                        appliedWorkingState = migrated.applied;
+                        sanitizedLegacyMeta = migrated.changed;
+                    } else if (room.RoomKind === 'diagram') {
+                        const migrated = HydrateDiagramWorkingState(
+                            room.Doc,
+                            stateBytes,
+                            (seedStr) => this.deterministicClientIdFromSeed(seedStr),
+                            versionRow?.ID ?? room.ArtifactID
+                        );
                         appliedWorkingState = migrated.applied;
                         sanitizedLegacyMeta = migrated.changed;
                     } else {
                         Y.applyUpdate(room.Doc, stateBytes, 'hydrate');
                         room.Doc.transact(() => {
-                            sanitizedLegacyMeta = SlideDeckEngine.Instance.InitializeCollaborativeDeck(room.Doc);
+                            if (room.RoomKind === 'deck') {
+                                sanitizedLegacyMeta = SlideDeckEngine.Instance.InitializeCollaborativeDeck(room.Doc);
+                            } else if (room.RoomKind === 'workbook') {
+                                const legacyText = room.Doc.getText('content').toString();
+                                if (room.Doc.getMap('worksheetsById').size === 0 && legacyText.trim().length > 0) {
+                                    this.syncSpreadsheetStructuresIfPresent(
+                                        room.Doc,
+                                        legacyText,
+                                        versionRow?.Configuration ?? null
+                                    );
+                                    if (room.Doc.getMap('worksheetsById').size > 0) {
+                                        sanitizedLegacyMeta = true;
+                                    }
+                                }
+                            } else if (!hasTrustedTypeMetadata) {
+                                sanitizedLegacyMeta = SlideDeckEngine.Instance.InitializeCollaborativeDeck(room.Doc);
+                            }
                         }, 'hydrate');
                         appliedWorkingState = true;
                     }
@@ -6314,21 +6696,35 @@ export class ArtifactCollaborationServer extends BaseSingleton<ArtifactCollabora
                     const nextEpoch = `epoch-${versionRow?.ID ?? room.ArtifactID}`;
                     room.RoomEpoch = nextEpoch;
                     seedDoc.transact(() => {
-                        if (room.IsWorkflow) {
+                        if (room.RoomKind === 'workflow') {
                             if (!writeWorkflow(seedDoc, versionTargetText)) throw new Error('Invalid saved Workflow draft.');
-                        } else if (versionTargetText) {
-                            seedDoc.getText('content').insert(0, versionTargetText);
-                        }
-                        this.syncSlideDeckStructuresIfPresent(seedDoc, versionTargetText);
-                        this.syncSpreadsheetStructuresIfPresent(
-                            seedDoc,
-                            versionRow?.Content ?? '',
-                            versionRow?.Configuration ?? null,
-                            {
-                                preparsedWorkbook: preparedHydrateSeedWb.workbook,
-                                xlsxHandled: preparedHydrateSeedWb.xlsxHandled
+                        } else if (room.RoomKind === 'diagram') {
+                            if (versionTargetText && !PopulateDiagramCrdt(seedDoc, versionTargetText)) {
+                                throw new Error('Invalid saved Diagram document.');
                             }
-                        );
+                        } else if (room.RoomKind === 'deck') {
+                            if (versionTargetText) {
+                                seedDoc.getText('content').insert(0, versionTargetText);
+                            }
+                            this.syncSlideDeckStructuresIfPresent(seedDoc, versionTargetText);
+                        } else if (room.RoomKind === 'workbook') {
+                            if (versionTargetText) {
+                                seedDoc.getText('content').insert(0, versionTargetText);
+                            }
+                            this.syncSpreadsheetStructuresIfPresent(
+                                seedDoc,
+                                versionRow?.Content ?? '',
+                                versionRow?.Configuration ?? null,
+                                {
+                                    preparsedWorkbook: preparedHydrateSeedWb.workbook,
+                                    xlsxHandled: preparedHydrateSeedWb.xlsxHandled
+                                }
+                            );
+                        } else {
+                            if (versionTargetText) {
+                                seedDoc.getText('content').insert(0, versionTargetText);
+                            }
+                        }
                         if (versionSuggestions.length > 0) {
                             this.syncSuggestionsIntoDoc(
                                 seedDoc,
@@ -6464,19 +6860,22 @@ export class ArtifactCollaborationServer extends BaseSingleton<ArtifactCollabora
                         versionRow.ID,
                         versionRow.VersionNumber,
                         versionTargetText,
-                        'hydrate'
+                        'hydrate',
+                        room.RoomKind
                     );
                     room.Doc.transact(() => {
-                        this.syncSlideDeckStructuresIfPresent(room.Doc, versionTargetText);
-                        this.syncSpreadsheetStructuresIfPresent(
-                            room.Doc,
-                            versionTargetText,
-                            versionRow.Configuration ?? null,
-                            {
-                                preparsedWorkbook: preparedHydrateRestoreWb.workbook,
-                                xlsxHandled: preparedHydrateRestoreWb.xlsxHandled
-                            }
-                        );
+                        if (room.RoomKind !== 'diagram' && room.RoomKind !== 'workflow') {
+                            this.syncSlideDeckStructuresIfPresent(room.Doc, versionTargetText);
+                            this.syncSpreadsheetStructuresIfPresent(
+                                room.Doc,
+                                versionTargetText,
+                                versionRow.Configuration ?? null,
+                                {
+                                    preparsedWorkbook: preparedHydrateRestoreWb.workbook,
+                                    xlsxHandled: preparedHydrateRestoreWb.xlsxHandled
+                                }
+                            );
+                        }
                         if (versionSuggestions.length > 0 || room.Doc.getMap('suggestions').size > 0) {
                             this.syncSuggestionsIntoDoc(
                                 room.Doc,
@@ -6505,39 +6904,47 @@ export class ArtifactCollaborationServer extends BaseSingleton<ArtifactCollabora
                         const meta = room.Doc.getMap('meta');
                         meta.set('roomEpoch', nextEpoch);
                         if (!alreadyContainsVersionOps && !sameRoomContent(room, freshHydrateSerialized, versionTargetText)) {
-                            hydrateMergeResult = this.applyMinimalTextDiff(
-                                yText,
-                                yText.toString(),
-                                versionTargetText,
-                                baseVersionText
-                            );
-                            const mergeOpts =
-                                baseVersionText !== undefined
-                                    ? {
-                                          preserveConcurrentAdditions: true,
-                                          baselineContent: baseVersionText,
-                                          preparsedWorkbook: preparedHydrateMergeWb?.workbook,
-                                          xlsxHandled: preparedHydrateMergeWb?.xlsxHandled,
-                                          preparsedBaselineWorkbook: preparedHydrateBaselineWb?.workbook,
-                                          baselineXlsxHandled: preparedHydrateBaselineWb?.xlsxHandled
-                                      }
-                                    : {
-                                          preparsedWorkbook: preparedHydrateMergeWb?.workbook,
-                                          xlsxHandled: preparedHydrateMergeWb?.xlsxHandled
-                                      };
-                            this.syncSlideDeckStructuresIfPresent(room.Doc, versionTargetText, mergeOpts);
-                            this.syncSpreadsheetStructuresIfPresent(
-                                room.Doc,
-                                versionRow.Content ?? '',
-                                versionRow.Configuration ?? null,
-                                mergeOpts
-                            );
-                            isStructuredSlideOrSheet =
-                                SlideDeckEngine.Instance.HasStructuredDeck(room.Doc) ||
-                                room.Doc.getMap('worksheetsById').size > 0;
-                            if (baseVersionText !== undefined && isStructuredSlideOrSheet) {
-                                const mergedSerialized = this.extractRoomSerializedContent(room.Doc);
-                                this.applyMinimalTextDiff(yText, yText.toString(), mergedSerialized);
+                            if (room.RoomKind === 'diagram') {
+                                PopulateDiagramCrdt(room.Doc, versionTargetText, {
+                                    preserveConcurrentAdditions: baseVersionText !== undefined,
+                                    baselineDocument: baseVersionText
+                                });
+                                isStructuredSlideOrSheet = true;
+                            } else {
+                                hydrateMergeResult = this.applyMinimalTextDiff(
+                                    yText,
+                                    yText.toString(),
+                                    versionTargetText,
+                                    baseVersionText
+                                );
+                                const mergeOpts =
+                                    baseVersionText !== undefined
+                                        ? {
+                                              preserveConcurrentAdditions: true,
+                                              baselineContent: baseVersionText,
+                                              preparsedWorkbook: preparedHydrateMergeWb?.workbook,
+                                              xlsxHandled: preparedHydrateMergeWb?.xlsxHandled,
+                                              preparsedBaselineWorkbook: preparedHydrateBaselineWb?.workbook,
+                                              baselineXlsxHandled: preparedHydrateBaselineWb?.xlsxHandled
+                                          }
+                                        : {
+                                              preparsedWorkbook: preparedHydrateMergeWb?.workbook,
+                                              xlsxHandled: preparedHydrateMergeWb?.xlsxHandled
+                                          };
+                                this.syncSlideDeckStructuresIfPresent(room.Doc, versionTargetText, mergeOpts);
+                                this.syncSpreadsheetStructuresIfPresent(
+                                    room.Doc,
+                                    versionRow.Content ?? '',
+                                    versionRow.Configuration ?? null,
+                                    mergeOpts
+                                );
+                                isStructuredSlideOrSheet =
+                                    SlideDeckEngine.Instance.HasStructuredDeck(room.Doc) ||
+                                    room.Doc.getMap('worksheetsById').size > 0;
+                                if (baseVersionText !== undefined && isStructuredSlideOrSheet) {
+                                    const mergedSerialized = this.extractRoomSerializedContent(room.Doc);
+                                    this.applyMinimalTextDiff(yText, yText.toString(), mergedSerialized);
+                                }
                             }
                         }
                         if (versionSuggestions.length > 0) {
@@ -6844,6 +7251,9 @@ export class ArtifactCollaborationServer extends BaseSingleton<ArtifactCollabora
                         (ws) => Array.isArray(ws?.ProtectedRanges) && ws.ProtectedRanges.length > 0
                     );
                 }
+                if (DiagramHasActiveLocks(content)) {
+                    return true;
+                }
             } catch {
                 // Fall back to lock parser / fail-safe detection below
                 return true;
@@ -6877,142 +7287,18 @@ export class ArtifactCollaborationServer extends BaseSingleton<ArtifactCollabora
         conn: Pick<CollaborationClientConnection, 'User' | 'IsOwner'>,
         incomingUpdateBytes: Uint8Array
     ): { Allowed: boolean; Reason?: string } {
-        if (incomingUpdateBytes.byteLength === 0) {
-            return { Allowed: true };
-        }
-
         const currentContent = this.extractRoomSerializedContent(room.Doc);
-        const beforeMetaJson = JSON.stringify(room.Doc.getMap('meta').toJSON());
-        const probeDoc = new Y.Doc();
-        try {
-            const decodedUpdate = Y.decodeUpdate(incomingUpdateBytes);
-            const serverStateVector = Y.decodeStateVector(Y.encodeStateVector(room.Doc));
-            const readStructParent = (item: Y.Item): object | string | null => item.parent;
-            const touchesMetaMap = decodedUpdate.structs.some((struct) => {
-                if (!(struct instanceof Y.Item) || readStructParent(struct) !== 'meta') {
-                    return false;
-                }
-                const knownClock = serverStateVector.get(struct.id.client) ?? 0;
-                return struct.id.clock >= knownClock;
-            });
-            if (touchesMetaMap) {
-                return {
-                    Allowed: false,
-                    Reason: 'Forbidden: clients cannot mutate server collaboration metadata.'
-                };
-            }
-
-            // S9b / R3 O(update) fast path: ONLY when an unlocked plain-text/Markdown document
-            // receives an in-order update targeting `yText('content')` with NO delete-set entries
-            // (`ds.clients.size === 0`) and NO `mj-lock` / HTML / JSON structural markers.
-            // Any update containing deletes (`ds.clients.size > 0`) MUST go through the slow path (`R3`).
-            // Note (`L2`): Yjs omits `item.parent` on normal delta items that specify an `origin`, so
-            // `readStructParent(struct) !== 'content'` conservatively routes those to the slow path as well.
-            if (!room.IsWorkflow && decodedUpdate.ds.clients.size === 0 && !room.HasActiveLocks && !currentContent.trimStart().startsWith('{')) {
-                const expectedNextClockByClient = new Map<number, number>(serverStateVector);
-                let safeFastPath = true;
-                for (const struct of decodedUpdate.structs) {
-                    if (!(struct instanceof Y.Item)) {
-                        safeFastPath = false;
-                        break;
-                    }
-                    if (readStructParent(struct) !== 'content') {
-                        safeFastPath = false;
-                        break;
-                    }
-                    if (struct.content instanceof Y.ContentString && /[<>{}]|mj-lock|--/i.test(struct.content.str)) {
-                        safeFastPath = false;
-                        break;
-                    }
-                    const expectedClock = expectedNextClockByClient.get(struct.id.client) ?? 0;
-                    if (struct.id.clock > expectedClock) {
-                        safeFastPath = false;
-                        break;
-                    }
-                    if (struct.id.clock + struct.length > expectedClock) {
-                        expectedNextClockByClient.set(struct.id.client, struct.id.clock + struct.length);
-                    }
-                }
-                if (safeFastPath) {
-                    return { Allowed: true };
-                }
-            }
-
-            Y.applyUpdate(probeDoc, Y.encodeStateAsUpdate(room.Doc));
-            const probeStore = probeDoc.store as {
-                pendingStructs: { missing: Map<number, number>; update: Uint8Array } | null;
-                pendingDs: Uint8Array | null;
-            };
-            const beforePendingLen = probeStore.pendingStructs?.update?.byteLength ?? 0;
-            const beforePendingDsLen = probeStore.pendingDs?.byteLength ?? 0;
-            const beforeMissing = new Map<number, number>(probeStore.pendingStructs?.missing ?? []);
-
-            Y.applyUpdate(probeDoc, incomingUpdateBytes);
-
-            // N5: Only reject if `incomingUpdateBytes` itself introduced NEW pending out-of-order
-            // structs or delete sets — never fail because `room.Doc` already held pre-existing relay gaps.
-            const afterPendingLen = probeStore.pendingStructs?.update?.byteLength ?? 0;
-            const afterPendingDsLen = probeStore.pendingDs?.byteLength ?? 0;
-            const afterMissing = probeStore.pendingStructs?.missing;
-            let introducedNewMissing = false;
-            if (afterMissing) {
-                for (const [clientId, missingClock] of afterMissing.entries()) {
-                    if (beforeMissing.get(clientId) !== missingClock) {
-                        introducedNewMissing = true;
-                        break;
-                    }
-                }
-            }
-            if (
-                afterPendingLen > beforePendingLen ||
-                afterPendingDsLen > beforePendingDsLen ||
-                introducedNewMissing
-            ) {
-                return {
-                    Allowed: false,
-                    Reason: 'Write rejected: incomplete out-of-order Yjs update cannot be lock-verified.'
-                };
-            }
-            const afterMetaJson = JSON.stringify(probeDoc.getMap('meta').toJSON());
-            if (afterMetaJson !== beforeMetaJson) {
-                return {
-                    Allowed: false,
-                    Reason: 'Forbidden: clients cannot mutate server collaboration metadata.'
-                };
-            }
-            const clientSheetCount = probeDoc.getMap('worksheetsById').size;
-            if (clientSheetCount > MAX_IMPORT_SHEETS) {
-                return {
-                    Allowed: false,
-                    Reason: `Spreadsheet rejected: workbook exceeds maximum sheet limit (${MAX_IMPORT_SHEETS}).`
-                };
-            }
-            const clientCellCount = probeDoc.getMap('sheetCellsByCoord').size;
-            if (clientCellCount > MAX_IMPORT_WORKBOOK_CELLS) {
-                return {
-                    Allowed: false,
-                    Reason: `Spreadsheet rejected: workbook exceeds maximum cell limit (${MAX_IMPORT_WORKBOOK_CELLS}).`
-                };
-            }
-            const nextContent = this.extractRoomSerializedContent(probeDoc);
-            if (!validWorkflowState(room, probeDoc, nextContent)) {
-                return { Allowed: false, Reason: 'Write rejected: invalid Workflow draft.' };
-            }
-            return this.validateContentMutationAgainstLocks(
-                currentContent,
-                nextContent,
-                conn.User?.ID,
-                conn.IsOwner === true
-            );
-        } catch {
-            // Fail closed when lock validation cannot parse/apply the update cleanly (`P0-12`).
-            return {
-                Allowed: false,
-                Reason: 'Write rejected: unable to verify protected-region lock permissions.'
-            };
-        } finally {
-            probeDoc.destroy();
-        }
+        return ValidateIncomingRoomUpdate({
+            RoomKind: room.RoomKind,
+            RoomDoc: room.Doc,
+            HasActiveLocks: room.HasActiveLocks,
+            CurrentContent: currentContent,
+            IncomingUpdateBytes: incomingUpdateBytes,
+            ActorUserID: conn.User?.ID,
+            IsOwner: conn.IsOwner === true,
+            ExtractContent: (doc) => this.extractRoomSerializedContent(doc),
+            AllowLegacyContentMirror: room.RoomKind === 'deck' || room.RoomKind === 'workbook'
+        });
     }
 
     /**
@@ -10594,6 +10880,13 @@ export class ArtifactCollaborationServer extends BaseSingleton<ArtifactCollabora
      *   the merged {@link SlideDeckSpec} JSON (`§ 5.1`).
      */
     private extractRoomSerializedContent(doc: Y.Doc, options?: { skipEvaluate?: boolean }): string {
+        if (HasDiagramCrdtContent(doc)) {
+            const reconstructedDiagram = ReconstructDiagramJsonFromCrdt(doc);
+            if (reconstructedDiagram === null) {
+                throw new Error('Failed to extract collaborative diagram content (fail-closed).');
+            }
+            return reconstructedDiagram;
+        }
         const workflow = readWorkflow(doc);
         if (workflow !== null) return workflow;
         const worksheetsById = doc.getMap<string>('worksheetsById');
