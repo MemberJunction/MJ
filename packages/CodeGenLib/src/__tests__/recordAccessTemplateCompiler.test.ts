@@ -1436,6 +1436,91 @@ describe('recordAccessTemplateCompiler', () => {
         expect(cutoverBlocked.UncoveredTemplates[0].MissingLegacyEntityNames).toContain('Caliber Deals');
     });
 
+    describe('AlternateSingleJoins', () => {
+        const OTHER_ENTITY_ID = 'eeeeeeee-1111-4111-8111-1111111111f1';
+        const PG_OTHER_ENTITY_ID = 'eeeeeeee-1111-4111-8111-1111111111f2';
+        const versionJoin = { SchemaName: '__mj', TableName: 'ArtifactVersion', Alias: 'av_f', OuterFKColumn: 'FileID', TargetFKColumn: 'ArtifactID' };
+        const linkJoin = {
+            SchemaName: '__mj',
+            TableName: 'FileEntityRecordLink',
+            Alias: 'ferl_f',
+            OuterFKColumn: 'FileID',
+            TargetFKColumn: 'RecordUUID',
+            FilterColumn: 'EntityID',
+            FilterUUID: OTHER_ENTITY_ID,
+            PostgresFilterUUID: PG_OTHER_ENTITY_ID,
+        };
+        const linkTable = {
+            LinkTableSchema: '__mj',
+            LinkTableName: 'ArtifactLink',
+            LinkFKColumn: 'ArtifactID',
+            TargetEntityIDColumn: 'EntityID',
+            TargetRecordIDColumn: 'RecordID',
+            TargetRecordUUIDColumn: 'RecordUUID',
+        };
+        type NestedBranch = Extract<NonNullable<PolymorphicAttachmentFilterSpec['ExtraAccessBranches']>[number], { Kind: 'NestedAttachmentTarget' }>;
+        const fileSpec = (overrides: Partial<NestedBranch>): PolymorphicAttachmentFilterSpec => ({
+            ...linkTable,
+            AnchorEntityID: 'eeeeeeee-1111-4111-8111-1111111111f3',
+            AnchorTableName: 'File',
+            LinkTableName: 'FileEntityRecordLink',
+            LinkFKColumn: 'FileID',
+            ExtraAccessBranches: [
+                {
+                    Kind: 'NestedAttachmentTarget',
+                    OuterMatchColumn: 'ID',
+                    TargetSchema: '__mj',
+                    TargetTable: 'Artifact',
+                    TargetAlias: 'a_f',
+                    TargetPKColumn: 'ID',
+                    ViaSingleJoin: versionJoin,
+                    AlternateSingleJoins: [linkJoin],
+                    TargetSpec: { ...linkTable, AnchorEntityID: OTHER_ENTITY_ID },
+                    ...overrides,
+                },
+            ],
+        });
+
+        it('combines the links and writes the target rule once on both platforms', () => {
+            const combined = GeneratePolymorphicAttachmentFilter(fileSpec({}));
+            const single = GeneratePolymorphicAttachmentFilter(fileSpec({ AlternateSingleJoins: undefined }));
+
+            expect(combined.SqlServerFilterText).toContain(
+                `SELECT [av_f].[FileID] AS [OuterID], [av_f].[ArtifactID] AS [TargetID] FROM [__mj].[ArtifactVersion] AS [av_f] WHERE [av_f].[FileID] IS NOT NULL` +
+                    ` UNION ALL SELECT [ferl_f].[FileID] AS [OuterID], [ferl_f].[RecordUUID] AS [TargetID] FROM [__mj].[FileEntityRecordLink] AS [ferl_f]` +
+                    ` WHERE [ferl_f].[FileID] IS NOT NULL AND [ferl_f].[EntityID] = '${OTHER_ENTITY_ID.toUpperCase()}') AS [a_f_link]` +
+                    ` INNER JOIN [__mj].[Artifact] AS [a_f] ON [a_f].[ID] = [a_f_link].[TargetID]`
+            );
+            expect(combined.PostgresFilterText).toContain(`ferl_f."EntityID" = '${PG_OTHER_ENTITY_ID.toUpperCase()}') AS a_f_link`);
+            for (const key of ['SqlServerFilterText', 'PostgresFilterText'] as const) {
+                const grants = (sql: string): number => sql.split('RecordAccessGrant').length;
+                expect(grants(combined[key])).toBe(grants(single[key]));
+            }
+        });
+
+        it('keeps the alternate links when a stored template is read back', () => {
+            const generated = GeneratePolymorphicAttachmentFilter(fileSpec({}));
+            const filter = new RowLevelSecurityFilterInfo({
+                ID: '4a10f2e1-6c11-4a10-9f11-1111111100f4',
+                Name: 'Alternate links',
+                FilterText: generated.SqlServerFilterText,
+                PlatformVariants: generated.PlatformVariantsJSON,
+            });
+            expect(CheckPolymorphicAttachmentTemplates([filter]).Healthy).toBe(true);
+        });
+
+        it('refuses alternate links it cannot combine or that are not safe identifiers', () => {
+            expect(() => GeneratePolymorphicAttachmentFilter(fileSpec({ ViaSingleJoin: null }))).toThrow(/AlternateSingleJoins requires ViaSingleJoin/);
+            expect(() => GeneratePolymorphicAttachmentFilter(fileSpec({ DirectMatchColumns: ['FileID'] }))).toThrow(/cannot be combined/);
+            expect(() =>
+                GeneratePolymorphicAttachmentFilter(fileSpec({ AlternateSingleJoins: [{ ...linkJoin, FilterUUID: 'nope' }] }))
+            ).toThrow(/AlternateSingleJoins\[0\]\.FilterUUID/);
+            expect(() =>
+                GeneratePolymorphicAttachmentFilter(fileSpec({ AlternateSingleJoins: [{ ...linkJoin, TableName: 'x]; DROP' }] }))
+            ).toThrow();
+        });
+    });
+
     it('supports Operation Update/Delete/Share (omitting DeferDelegate on non-Read), Mode=CreateOwnOrEditableDelegate, multi-FK CatalogReadCheck, and stable Read hashes', () => {
         const allEntities = buildCatalogEntities();
         const extraEntities: EntityInfo[] = [

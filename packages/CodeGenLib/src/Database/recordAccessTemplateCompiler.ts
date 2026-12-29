@@ -173,6 +173,19 @@ export interface PolymorphicRequiredTargetSpec {
     readonly TargetSpec: PolymorphicAttachmentFilterSpec;
 }
 
+/** One table that links the outer row to the nested target (e.g. `ArtifactVersion.FileID` -> `ArtifactVersion.ArtifactID`). */
+export interface PolymorphicSingleJoin {
+    readonly SchemaName: string;
+    readonly TableName: string;
+    readonly Alias: string;
+    readonly OuterFKColumn: string;
+    readonly TargetFKColumn: string;
+    /** Optional exact UUID discriminator filter on the join table (e.g. `FileEntityRecordLink.EntityID = '<ArtifactEntityID>'`). */
+    readonly FilterColumn?: string | null;
+    readonly FilterUUID?: string | null;
+    readonly PostgresFilterUUID?: string | null;
+}
+
 /** Nested attachment target branch inside {@link PolymorphicExtraAccessBranchSpec} (e.g. `File` via `ArtifactVersion -> Artifact` or `Conversation`). */
 export interface PolymorphicExtraNestedAttachmentBranch {
     readonly Kind: 'NestedAttachmentTarget';
@@ -183,17 +196,13 @@ export interface PolymorphicExtraNestedAttachmentBranch {
     readonly TargetPKColumn: string;
     readonly SoftDeleteColumn?: string | null;
     readonly DirectMatchColumns?: readonly string[];
-    readonly ViaSingleJoin?: {
-        readonly SchemaName: string;
-        readonly TableName: string;
-        readonly Alias: string;
-        readonly OuterFKColumn: string;
-        readonly TargetFKColumn: string;
-        /** Optional exact UUID discriminator filter on the join table (e.g. `FileEntityRecordLink.EntityID = '<ArtifactEntityID>'`). */
-        readonly FilterColumn?: string | null;
-        readonly FilterUUID?: string | null;
-        readonly PostgresFilterUUID?: string | null;
-    } | null;
+    readonly ViaSingleJoin?: PolymorphicSingleJoin | null;
+    /**
+     * Further tables that link the same outer row to the same target. The target rule is written once
+     * for all of them; a second branch would repeat it in full. Requires `ViaSingleJoin`, and cannot be
+     * combined with `DirectMatchColumns` or `ViaTwoHopJoin`.
+     */
+    readonly AlternateSingleJoins?: readonly PolymorphicSingleJoin[] | null;
     readonly ViaTwoHopJoin?: {
         readonly LeafSchema: string;
         readonly LeafTable: string;
@@ -754,23 +763,14 @@ function validatePolymorphicAttachmentSpec(spec: PolymorphicAttachmentFilterSpec
                 ValidateSqlIdentifierOrThrow(c, `${prefix}.DirectMatchColumns`);
             }
             if (b.ViaSingleJoin) {
-                ValidateSqlIdentifierOrThrow(b.ViaSingleJoin.SchemaName, `${prefix}.ViaSingleJoin.SchemaName`);
-                ValidateSqlIdentifierOrThrow(b.ViaSingleJoin.TableName, `${prefix}.ViaSingleJoin.TableName`);
-                ValidateSqlAliasOrThrow(b.ViaSingleJoin.Alias, `${prefix}.ViaSingleJoin.Alias`);
-                ValidateSqlIdentifierOrThrow(b.ViaSingleJoin.OuterFKColumn, `${prefix}.ViaSingleJoin.OuterFKColumn`);
-                ValidateSqlIdentifierOrThrow(b.ViaSingleJoin.TargetFKColumn, `${prefix}.ViaSingleJoin.TargetFKColumn`);
-                if (b.ViaSingleJoin.FilterColumn || b.ViaSingleJoin.FilterUUID) {
-                    if (!b.ViaSingleJoin.FilterColumn?.trim() || !b.ViaSingleJoin.FilterUUID?.trim()) {
-                        throw new Error(`GeneratePolymorphicAttachmentFilter: ${prefix}.ViaSingleJoin FilterColumn and FilterUUID must both be set.`);
-                    }
-                    ValidateSqlIdentifierOrThrow(b.ViaSingleJoin.FilterColumn, `${prefix}.ViaSingleJoin.FilterColumn`);
-                    if (!IsValidUUID(b.ViaSingleJoin.FilterUUID)) {
-                        throw new Error(`GeneratePolymorphicAttachmentFilter: invalid ${prefix}.ViaSingleJoin.FilterUUID '${String(b.ViaSingleJoin.FilterUUID)}'.`);
-                    }
-                    if (b.ViaSingleJoin.PostgresFilterUUID && !IsValidUUID(b.ViaSingleJoin.PostgresFilterUUID)) {
-                        throw new Error(`GeneratePolymorphicAttachmentFilter: invalid ${prefix}.ViaSingleJoin.PostgresFilterUUID '${String(b.ViaSingleJoin.PostgresFilterUUID)}'.`);
-                    }
-                }
+                validateSingleJoin(b.ViaSingleJoin, `${prefix}.ViaSingleJoin`);
+            }
+            const alternateJoins = b.AlternateSingleJoins ?? [];
+            alternateJoins.forEach((sj, sjIdx) => validateSingleJoin(sj, `${prefix}.AlternateSingleJoins[${sjIdx}]`));
+            if (alternateJoins.length > 0 && (!b.ViaSingleJoin || b.DirectMatchColumns?.length || b.ViaTwoHopJoin)) {
+                throw new Error(
+                    `GeneratePolymorphicAttachmentFilter: ${prefix}.AlternateSingleJoins requires ViaSingleJoin and cannot be combined with DirectMatchColumns or ViaTwoHopJoin.`
+                );
             }
             if (b.ViaTwoHopJoin) {
                 const th = b.ViaTwoHopJoin;
@@ -1104,6 +1104,45 @@ export function ExtractRLSTemplateHash(source: string | null | undefined): strin
     return null;
 }
 
+function validateSingleJoin(join: PolymorphicSingleJoin, prefix: string): void {
+    ValidateSqlIdentifierOrThrow(join.SchemaName, `${prefix}.SchemaName`);
+    ValidateSqlIdentifierOrThrow(join.TableName, `${prefix}.TableName`);
+    ValidateSqlAliasOrThrow(join.Alias, `${prefix}.Alias`);
+    ValidateSqlIdentifierOrThrow(join.OuterFKColumn, `${prefix}.OuterFKColumn`);
+    ValidateSqlIdentifierOrThrow(join.TargetFKColumn, `${prefix}.TargetFKColumn`);
+    if (join.FilterColumn || join.FilterUUID) {
+        if (!join.FilterColumn?.trim() || !join.FilterUUID?.trim()) {
+            throw new Error(`GeneratePolymorphicAttachmentFilter: ${prefix} FilterColumn and FilterUUID must both be set.`);
+        }
+        ValidateSqlIdentifierOrThrow(join.FilterColumn, `${prefix}.FilterColumn`);
+        if (!IsValidUUID(join.FilterUUID)) {
+            throw new Error(`GeneratePolymorphicAttachmentFilter: invalid ${prefix}.FilterUUID '${String(join.FilterUUID)}'.`);
+        }
+        if (join.PostgresFilterUUID && !IsValidUUID(join.PostgresFilterUUID)) {
+            throw new Error(`GeneratePolymorphicAttachmentFilter: invalid ${prefix}.PostgresFilterUUID '${String(join.PostgresFilterUUID)}'.`);
+        }
+    }
+}
+
+function normalizeSingleJoin(join: PolymorphicSingleJoin): PolymorphicSingleJoin {
+    return {
+        SchemaName: join.SchemaName,
+        TableName: join.TableName,
+        Alias: join.Alias,
+        OuterFKColumn: join.OuterFKColumn,
+        TargetFKColumn: join.TargetFKColumn,
+        ...(join.FilterColumn && join.FilterUUID
+            ? {
+                  FilterColumn: join.FilterColumn,
+                  FilterUUID: join.FilterUUID.toUpperCase(),
+                  ...(join.PostgresFilterUUID && !UUIDsEqual(join.PostgresFilterUUID, join.FilterUUID)
+                      ? { PostgresFilterUUID: join.PostgresFilterUUID.toUpperCase() }
+                      : {}),
+              }
+            : {}),
+    };
+}
+
 function normalizeExtraAccessBranch(branch: PolymorphicExtraAccessBranchSpec): PolymorphicExtraAccessBranchSpec {
     if (branch.Kind === 'NestedAttachmentTarget') {
         return {
@@ -1117,26 +1156,9 @@ function normalizeExtraAccessBranch(branch: PolymorphicExtraAccessBranchSpec): P
             ...(branch.DirectMatchColumns && branch.DirectMatchColumns.length > 0
                 ? { DirectMatchColumns: [...branch.DirectMatchColumns] }
                 : {}),
-            ...(branch.ViaSingleJoin
-                ? {
-                      ViaSingleJoin: {
-                          SchemaName: branch.ViaSingleJoin.SchemaName,
-                          TableName: branch.ViaSingleJoin.TableName,
-                          Alias: branch.ViaSingleJoin.Alias,
-                          OuterFKColumn: branch.ViaSingleJoin.OuterFKColumn,
-                          TargetFKColumn: branch.ViaSingleJoin.TargetFKColumn,
-                          ...(branch.ViaSingleJoin.FilterColumn && branch.ViaSingleJoin.FilterUUID
-                              ? {
-                                    FilterColumn: branch.ViaSingleJoin.FilterColumn,
-                                    FilterUUID: branch.ViaSingleJoin.FilterUUID.toUpperCase(),
-                                    ...(branch.ViaSingleJoin.PostgresFilterUUID &&
-                                    !UUIDsEqual(branch.ViaSingleJoin.PostgresFilterUUID, branch.ViaSingleJoin.FilterUUID)
-                                        ? { PostgresFilterUUID: branch.ViaSingleJoin.PostgresFilterUUID.toUpperCase() }
-                                        : {}),
-                                }
-                              : {}),
-                      },
-                  }
+            ...(branch.ViaSingleJoin ? { ViaSingleJoin: normalizeSingleJoin(branch.ViaSingleJoin) } : {}),
+            ...(branch.AlternateSingleJoins && branch.AlternateSingleJoins.length > 0
+                ? { AlternateSingleJoins: branch.AlternateSingleJoins.map(normalizeSingleJoin) }
                 : {}),
             ...(branch.ViaTwoHopJoin ? { ViaTwoHopJoin: { ...branch.ViaTwoHopJoin } } : {}),
             TargetSpec: normalizePolymorphicAttachmentSpec({
@@ -1612,6 +1634,26 @@ function buildPolymorphicPredicateForPlatform(
     return `(\n${indentLines(orBody, 4)}\n    AND ${indentLines(requiredExists, 4).trimStart()}\n)`;
 }
 
+/** The entity ID a join table is narrowed to on this platform, or null when the join has no filter. */
+function singleJoinFilterUUID(join: PolymorphicSingleJoin, platform: DatabasePlatform): string | null {
+    if (!join.FilterColumn || !join.FilterUUID) {
+        return null;
+    }
+    return (platform === 'postgresql' ? join.PostgresFilterUUID ?? join.FilterUUID : join.FilterUUID).toUpperCase();
+}
+
+/** `SELECT <outer key> AS OuterID, <target key> AS TargetID` over one link table. */
+function buildLinkSelect(join: PolymorphicSingleJoin, platform: DatabasePlatform): string {
+    const col = (c: string): string => qCol(platform, join.Alias, c.trim());
+    const filterUuid = singleJoinFilterUUID(join, platform);
+    return (
+        `SELECT ${col(join.OuterFKColumn)} AS ${qIdent(platform, 'OuterID')}, ${col(join.TargetFKColumn)} AS ${qIdent(platform, 'TargetID')}\n` +
+        `FROM ${qTbl(platform, join.SchemaName, join.TableName, join.Alias)}\n` +
+        `WHERE ${col(join.OuterFKColumn)} IS NOT NULL` +
+        (join.FilterColumn && filterUuid ? ` AND ${col(join.FilterColumn)} = '${filterUuid}'` : '')
+    );
+}
+
 function buildExtraAccessBranch(
     branch: PolymorphicExtraAccessBranchSpec,
     platform: DatabasePlatform,
@@ -1628,14 +1670,30 @@ function buildExtraAccessBranch(
             platform
         );
 
+        // Several link tables to one target: combine the links so the target rule is written once.
+        if (branch.ViaSingleJoin && branch.AlternateSingleJoins?.length) {
+            const linkAlias = `${branch.TargetAlias}_link`;
+            const link = (c: string): string => qCol(platform, linkAlias, c);
+            const linkSelects = [branch.ViaSingleJoin, ...branch.AlternateSingleJoins].map((sj) => buildLinkSelect(sj, platform));
+            return (
+                `${outerMatchExpr} IN (\n` +
+                `    SELECT ${link('OuterID')}\n` +
+                `    FROM (\n` +
+                `        ${indentLines(linkSelects.join('\nUNION ALL\n'), 8).trimStart()}\n` +
+                `    ) AS ${platform === 'postgresql' ? linkAlias : `[${linkAlias}]`}\n` +
+                `    INNER JOIN ${qTbl(platform, branch.TargetSchema, branch.TargetTable, branch.TargetAlias)}\n` +
+                `        ON ${tgt(branch.TargetPKColumn.trim())} = ${link('TargetID')}\n` +
+                `    WHERE ${indentLines(innerTargetPred, 4).trimStart()}\n` +
+                (branch.SoftDeleteColumn?.trim() ? `      AND ${tgt(branch.SoftDeleteColumn.trim())} IS NULL\n` : '') +
+                `)`
+            );
+        }
+
         // Clean single-hop join (`IN (SELECT ...)`) avoids outer-PK qualification completely
         if (branch.ViaSingleJoin && !branch.DirectMatchColumns?.length && !branch.ViaTwoHopJoin) {
             const sj = branch.ViaSingleJoin;
             const sjCol = (c: string): string => qCol(platform, sj.Alias, c);
-            const sjFilterUuid =
-                sj.FilterColumn && sj.FilterUUID
-                    ? (platform === 'postgresql' ? sj.PostgresFilterUUID ?? sj.FilterUUID : sj.FilterUUID).toUpperCase()
-                    : null;
+            const sjFilterUuid = singleJoinFilterUUID(sj, platform);
             return (
                 `${outerMatchExpr} IN (\n` +
                 `    SELECT ${sjCol(sj.OuterFKColumn.trim())}\n` +
@@ -1664,10 +1722,7 @@ function buildExtraAccessBranch(
         if (branch.ViaSingleJoin) {
             const sj = branch.ViaSingleJoin;
             const sjCol = (c: string): string => qCol(platform, sj.Alias, c);
-            const sjFilterUuid =
-                sj.FilterColumn && sj.FilterUUID
-                    ? (platform === 'postgresql' ? sj.PostgresFilterUUID ?? sj.FilterUUID : sj.FilterUUID).toUpperCase()
-                    : null;
+            const sjFilterUuid = singleJoinFilterUUID(sj, platform);
             matchParts.push(
                 `EXISTS (\n` +
                     `    SELECT 1\n` +
@@ -2809,6 +2864,36 @@ function parseRequiredTargetSpec(raw: unknown): PolymorphicRequiredTargetSpec | 
     };
 }
 
+function parseSingleJoin(raw: unknown): PolymorphicSingleJoin | null {
+    if (!raw || typeof raw !== 'object' || Array.isArray(raw)) {
+        return null;
+    }
+    const obj = raw as Record<string, unknown>;
+    if (
+        typeof obj.SchemaName !== 'string' ||
+        typeof obj.TableName !== 'string' ||
+        typeof obj.Alias !== 'string' ||
+        typeof obj.OuterFKColumn !== 'string' ||
+        typeof obj.TargetFKColumn !== 'string'
+    ) {
+        return null;
+    }
+    return {
+        SchemaName: obj.SchemaName,
+        TableName: obj.TableName,
+        Alias: obj.Alias,
+        OuterFKColumn: obj.OuterFKColumn,
+        TargetFKColumn: obj.TargetFKColumn,
+        ...(typeof obj.FilterColumn === 'string' && typeof obj.FilterUUID === 'string'
+            ? {
+                  FilterColumn: obj.FilterColumn,
+                  FilterUUID: obj.FilterUUID,
+                  ...(typeof obj.PostgresFilterUUID === 'string' ? { PostgresFilterUUID: obj.PostgresFilterUUID } : {}),
+              }
+            : {}),
+    };
+}
+
 function parseExtraAccessBranches(raw: unknown): PolymorphicExtraAccessBranchSpec[] | undefined {
     if (!Array.isArray(raw)) {
         return undefined;
@@ -2829,9 +2914,6 @@ function parseExtraAccessBranches(raw: unknown): PolymorphicExtraAccessBranchSpe
             ) {
                 continue;
             }
-            const vsj = obj.ViaSingleJoin && typeof obj.ViaSingleJoin === 'object' && !Array.isArray(obj.ViaSingleJoin)
-                ? (obj.ViaSingleJoin as Record<string, unknown>)
-                : null;
             const thj = obj.ViaTwoHopJoin && typeof obj.ViaTwoHopJoin === 'object' && !Array.isArray(obj.ViaTwoHopJoin)
                 ? (obj.ViaTwoHopJoin as Record<string, unknown>)
                 : null;
@@ -2846,30 +2928,10 @@ function parseExtraAccessBranches(raw: unknown): PolymorphicExtraAccessBranchSpe
                 DirectMatchColumns: Array.isArray(obj.DirectMatchColumns)
                     ? obj.DirectMatchColumns.filter((v): v is string => typeof v === 'string')
                     : undefined,
-                ViaSingleJoin:
-                    vsj &&
-                    typeof vsj.SchemaName === 'string' &&
-                    typeof vsj.TableName === 'string' &&
-                    typeof vsj.Alias === 'string' &&
-                    typeof vsj.OuterFKColumn === 'string' &&
-                    typeof vsj.TargetFKColumn === 'string'
-                        ? {
-                              SchemaName: vsj.SchemaName,
-                              TableName: vsj.TableName,
-                              Alias: vsj.Alias,
-                              OuterFKColumn: vsj.OuterFKColumn,
-                              TargetFKColumn: vsj.TargetFKColumn,
-                              ...(typeof vsj.FilterColumn === 'string' && typeof vsj.FilterUUID === 'string'
-                                  ? {
-                                        FilterColumn: vsj.FilterColumn,
-                                        FilterUUID: vsj.FilterUUID,
-                                        ...(typeof vsj.PostgresFilterUUID === 'string'
-                                            ? { PostgresFilterUUID: vsj.PostgresFilterUUID }
-                                            : {}),
-                                    }
-                                  : {}),
-                          }
-                        : null,
+                ViaSingleJoin: parseSingleJoin(obj.ViaSingleJoin),
+                AlternateSingleJoins: Array.isArray(obj.AlternateSingleJoins)
+                    ? obj.AlternateSingleJoins.map(parseSingleJoin).filter((sj): sj is PolymorphicSingleJoin => sj !== null)
+                    : undefined,
                 ViaTwoHopJoin:
                     thj &&
                     typeof thj.LeafSchema === 'string' &&

@@ -555,24 +555,18 @@ export async function BuildSlice4CoreFilterOutputs() {
           OuterFKColumn: 'FileID',
           TargetFKColumn: 'ArtifactID',
         },
-        TargetSpec: makeArtifactSpec({ omitLegacyTargets: true }),
-      },
-      {
-        Kind: 'NestedAttachmentTarget',
-        OuterMatchColumn: 'ID',
-        TargetSchema: '__mj',
-        TargetTable: 'Artifact',
-        TargetAlias: 'a_fl',
-        TargetPKColumn: 'ID',
-        ViaSingleJoin: {
-          SchemaName: '__mj',
-          TableName: 'FileEntityRecordLink',
-          Alias: 'ferl_f',
-          OuterFKColumn: 'FileID',
-          TargetFKColumn: 'RecordUUID',
-          FilterColumn: 'EntityID',
-          FilterUUID: ART_ID,
-        },
+        // One branch for both links, so the artifact rule is not repeated in full.
+        AlternateSingleJoins: [
+          {
+            SchemaName: '__mj',
+            TableName: 'FileEntityRecordLink',
+            Alias: 'ferl_f',
+            OuterFKColumn: 'FileID',
+            TargetFKColumn: 'RecordUUID',
+            FilterColumn: 'EntityID',
+            FilterUUID: ART_ID,
+          },
+        ],
         TargetSpec: makeArtifactSpec({ omitLegacyTargets: true }),
       },
       {
