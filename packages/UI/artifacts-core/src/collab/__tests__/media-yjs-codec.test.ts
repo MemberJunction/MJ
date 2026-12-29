@@ -7,6 +7,7 @@ import {
   CreateImageMediaProjectSpec,
   DeriveActiveBlockIdFromAgentLocation,
   EvaluateMediaYDocRecovery,
+  FilterMediaSuggestionsForYDoc,
   GenerateOrderKeyBetween,
   GenerateOrderKeySequence,
   HasYDocStructuredContent,
@@ -22,6 +23,7 @@ import {
   UpsertImageVariantInYDoc,
   UpsertMediaBeatInYDoc,
   UpsertMediaNarrationLineMetaInYDoc,
+  ValidateMediaSuggestionEntry,
   ValidateMediaYDocState,
   WriteMediaProjectToYDoc,
   WriteMediaProjectToYDocDetailed,
@@ -604,6 +606,92 @@ describe('media-yjs-codec (Pure L0 Yjs CRDT)', () => {
       renameDoc.destroy();
     } finally {
       overDoc.destroy();
+    }
+  });
+
+  it('filters SVG, WordTimings, base64, and over-512-KiB suggestions on a probe doc without mutating the source Y.Doc', () => {
+    const doc = new Y.Doc();
+    try {
+      expect(WriteMediaProjectToYDoc(doc, makeAudioFixture())).toBe(true);
+      const beforeBytes = Y.encodeStateAsUpdate(doc);
+
+      const svgJson = JSON.stringify({
+        SuggestionID: 'sug-svg',
+        ProposedValue: '<svg viewBox="0 0 1 1"><path d="M0 0"/></svg>',
+      });
+      const wordTimingsJson = JSON.stringify({
+        SuggestionID: 'sug-wt',
+        ProposedValue: 'Tighten ICF intro',
+        WordTimings: [{ word: 'Tighten', start: 0, end: 0.3 }],
+      });
+      const validAJson = JSON.stringify({
+        SuggestionID: 'sug-valid-a',
+        ProposedValue: 'Tighten ICF Q3 civic mobility opener.',
+      });
+      const validBJson = JSON.stringify({
+        SuggestionID: 'sug-valid-b',
+        ProposedValue: 'Emphasize regional bus rapid transit gains.',
+      });
+
+      expect(ValidateMediaSuggestionEntry('sug-svg', svgJson).length).toBeGreaterThan(0);
+      expect(ValidateMediaSuggestionEntry('sug-wt', wordTimingsJson).length).toBeGreaterThan(0);
+      expect(ValidateMediaSuggestionEntry('sug-valid-a', validAJson)).toEqual([]);
+
+      const mixedResult = FilterMediaSuggestionsForYDoc(
+        doc,
+        [
+          { SuggestionID: 'sug-valid-a', SerializedJson: validAJson },
+          { SuggestionID: 'sug-svg', SerializedJson: svgJson },
+          { SuggestionID: 'sug-wt', SerializedJson: wordTimingsJson },
+          { SuggestionID: 'sug-valid-b', SerializedJson: validBJson },
+        ],
+        { Replace: true },
+      );
+
+      expect(mixedResult.AcceptedEntries.map((e) => e.SuggestionID)).toEqual(['sug-valid-a', 'sug-valid-b']);
+      expect(mixedResult.RejectedSuggestions.map((r) => r.SuggestionID)).toEqual(['sug-svg', 'sug-wt']);
+      expect(mixedResult.Validation.Valid).toBe(true);
+      // Source Y.Doc must remain completely untouched by probing
+      expect(doc.getMap(MEDIA_YJS_MAP_NAMES.Suggestions).size).toBe(0);
+      expect(Y.encodeStateAsUpdate(doc)).toEqual(beforeBytes);
+
+      // 60 x ~10 KB suggestions (~609 KB) exceed MEDIA_YJS_MAX_BYTES: drop only overflow entries
+      const tenKbBody = 'ICF regional transit insight. '.repeat(335); // ~10,050 bytes
+      const sixtyEntries = Array.from({ length: 60 }, (_, idx) => ({
+        SuggestionID: `sug-cap-${String(idx + 1).padStart(2, '0')}`,
+        SerializedJson: JSON.stringify({
+          SuggestionID: `sug-cap-${String(idx + 1).padStart(2, '0')}`,
+          ProposedValue: tenKbBody,
+        }),
+      }));
+
+      const capResult = FilterMediaSuggestionsForYDoc(doc, sixtyEntries, { Replace: true });
+      expect(capResult.AcceptedEntries.length).toBeGreaterThan(45);
+      expect(capResult.AcceptedEntries.length).toBeLessThan(60);
+      expect(capResult.RejectedSuggestions.length).toBe(60 - capResult.AcceptedEntries.length);
+      expect(capResult.Validation.Valid).toBe(true);
+      expect(capResult.Validation.StateByteLength).toBeLessThanOrEqual(MEDIA_YJS_MAX_BYTES);
+
+      // Empty-Content Media doc accepts valid suggestions while still rejecting SVG / WordTimings
+      const emptyDoc = new Y.Doc();
+      try {
+        const emptyRes = FilterMediaSuggestionsForYDoc(
+          emptyDoc,
+          [
+            { SuggestionID: 'sug-valid-a', SerializedJson: validAJson },
+            { SuggestionID: 'sug-svg', SerializedJson: svgJson },
+            { SuggestionID: 'sug-wt', SerializedJson: wordTimingsJson },
+          ],
+          { Replace: true },
+        );
+        expect(emptyRes.AcceptedEntries.map((e) => e.SuggestionID)).toEqual(['sug-valid-a']);
+        expect(emptyRes.RejectedSuggestions.map((r) => r.SuggestionID)).toEqual(['sug-svg', 'sug-wt']);
+        expect(emptyRes.Validation.Valid).toBe(true);
+      } finally {
+        emptyDoc.destroy();
+      }
+    } finally {
+      doc.destroy();
     }
   });
 });

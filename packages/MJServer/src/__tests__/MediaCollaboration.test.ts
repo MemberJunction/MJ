@@ -33,12 +33,15 @@ import {
   WriteMediaProjectToYDoc,
   type AudioMediaProjectSpec,
   type ImageMediaProjectSpec,
+  type RejectedMediaSuggestion,
   type VideoMediaProjectSpec,
 } from '@memberjunction/artifacts-core';
-import { BytesToBase64 } from '@memberjunction/global';
+import { BytesToBase64, GetGlobalObjectStore } from '@memberjunction/global';
 import {
+  ARTIFACT_LIVE_MUTATION_HOOK_KEY,
   ArtifactCollaborationServer,
   YJS_MESSAGE_CONTROL,
+  type ArtifactLiveMutationHookResult,
   type CollaborationControlFrame,
   type CollaborationRoom,
 } from '../collaboration/ArtifactCollaborationServer.js';
@@ -64,8 +67,8 @@ class MediaRoomServer extends ArtifactCollaborationServer {
     room: CollaborationRoom,
     version: { ID: string; VersionNumber: number; Content?: string | null; Configuration?: string | null; UserID?: string },
     options?: { isRestore?: boolean; actorUserId?: string; previousContent?: string },
-  ): Promise<void> {
-    await this.reconcileOutOfBandVersionIntoRoom(room, version, options);
+  ): Promise<{ RejectedSuggestions: RejectedMediaSuggestion[] }> {
+    return await this.reconcileOutOfBandVersionIntoRoom(room, version, options);
   }
 }
 
@@ -1769,5 +1772,478 @@ describe('ArtifactCollaborationServer native Media rooms', () => {
     expect(HasStructuredMediaProject(envMediaRollback.room.Doc)).toBe(true);
     expect(envMediaRollback.room.Doc.getText('content').length).toBe(0);
     expect(ReadMediaProjectFromYDoc(envMediaRollback.room.Doc)).toEqual(mediaBase);
+  });
+
+  describe('Media suggestion probe validation across live hook, OOB reconcile, and hydrate (F-1)', () => {
+    type LiveMutationHookFn = (evt: {
+      artifactId: string;
+      alphaId: string;
+      versionId?: string;
+      versionNumber?: number;
+      previousContent?: string;
+      updatedContent: string;
+      configurationPatch?: { suggestions?: Array<Record<string, unknown>> };
+      tool: string;
+      contextUser?: UserInfo;
+      deferCommit?: boolean;
+    }) => Promise<ArtifactLiveMutationHookResult | void>;
+
+    function getRegisteredLiveHook(): LiveMutationHookFn {
+      const store = GetGlobalObjectStore();
+      const hook = store?.[ARTIFACT_LIVE_MUTATION_HOOK_KEY] as LiveMutationHookFn | undefined;
+      if (typeof hook !== 'function') {
+        throw new Error('Expected ArtifactCollaborationServer live mutation hook to be registered.');
+      }
+      return hook;
+    }
+
+    function makeValidSuggestion(id = 'sug-valid-icf'): Record<string, unknown> {
+      return {
+        SuggestionID: id,
+        Domain: 'audio',
+        BlockID: 'beat-1',
+        ProposedValue: 'Tighten ICF regional mobility opener for Q3 directors.',
+        Status: 'Pending',
+        AuthorID: CLAIRE.ID,
+      };
+    }
+
+    function makeSvgSuggestion(id = 'sug-svg'): Record<string, unknown> {
+      return {
+        SuggestionID: id,
+        Domain: 'audio',
+        BlockID: 'beat-1',
+        ProposedValue: '<svg viewBox="0 0 1 1"><path d="M0 0"/></svg>',
+        Status: 'Pending',
+        AuthorID: CLAIRE.ID,
+      };
+    }
+
+    function makeWordTimingsSuggestion(id = 'sug-word-timings'): Record<string, unknown> {
+      return {
+        SuggestionID: id,
+        Domain: 'audio',
+        BlockID: 'beat-1',
+        ProposedValue: 'Refine Q3 transit headline pacing.',
+        WordTimings: [
+          { word: 'Refine', start: 0, end: 0.25 },
+          { word: 'Q3', start: 0.25, end: 0.5 },
+        ],
+        Status: 'Pending',
+        AuthorID: CLAIRE.ID,
+      };
+    }
+
+    function makeOverCapSuggestions(): Array<Record<string, unknown>> {
+      const tenKbBody = 'ICF regional transit benchmark summary. '.repeat(252); // ~10,080 bytes each -> ~609 KB total
+      return Array.from({ length: 60 }, (_, idx) => ({
+        SuggestionID: `sug-cap-${String(idx + 1).padStart(2, '0')}`,
+        Domain: 'audio',
+        BlockID: 'beat-1',
+        ProposedValue: tenKbBody,
+        Status: 'Pending',
+        AuthorID: CLAIRE.ID,
+      }));
+    }
+
+    async function assertClientEditAndFlushSucceed(room: CollaborationRoom, nextLineText: string): Promise<void> {
+      expect(ValidateMediaYDocState(room.Doc).Valid).toBe(true);
+      const editDelta = buildClientDelta(room, (doc) => {
+        UpdateMediaNarrationLineTextInYDoc(doc, 'line-1', nextLineText);
+      });
+      const check = server.CheckIncomingUpdate(room, CLAIRE, editDelta);
+      expect(check.Allowed).toBe(true);
+      Y.applyUpdate(room.Doc, editDelta, 'human');
+      expect(ReadMediaProjectFromYDoc(room.Doc)?.MediaKind).toBe('audio');
+      const spec = ReadMediaProjectFromYDoc(room.Doc) as AudioMediaProjectSpec;
+      expect(spec.Audio.NarrationLinesById['line-1']).toBe(nextLineText);
+      expect(ValidateMediaYDocState(room.Doc).Valid).toBe(true);
+      expect(await server.FlushWorkingState(ARTIFACT_ID, CLAIRE)).toBe(true);
+    }
+
+    it.each([
+      {
+        label: 'SVG payload',
+        makeSuggestions: () => [makeValidSuggestion(), makeSvgSuggestion()],
+        expectedRejectedIds: ['sug-svg'],
+        expectedKeptId: 'sug-valid-icf',
+      },
+      {
+        label: 'WordTimings array',
+        makeSuggestions: () => [makeValidSuggestion(), makeWordTimingsSuggestion()],
+        expectedRejectedIds: ['sug-word-timings'],
+        expectedKeptId: 'sug-valid-icf',
+      },
+      {
+        label: '60 x 10 KB over-512-KiB batch',
+        makeSuggestions: () => makeOverCapSuggestions(),
+        expectedRejectedIds: null,
+        expectedKeptId: 'sug-cap-01',
+      },
+    ])(
+      'drops offending $label via non-deferred live hook, logs reason, reports rejections, and keeps room editable & flushable',
+      async ({ makeSuggestions, expectedRejectedIds, expectedKeptId }) => {
+        const logErrorSpy = vi.spyOn(mjCore, 'LogError').mockImplementation(() => {});
+        const base = buildAudioBase();
+        const baseJson = JSON.stringify(base);
+        const { room } = await openRoom('Audio Production', baseJson);
+        const liveHook = getRegisteredLiveHook();
+
+        const suggestions = makeSuggestions();
+        const hookRes = await liveHook({
+          artifactId: ARTIFACT_ID,
+          alphaId: 'A',
+          previousContent: baseJson,
+          updatedContent: baseJson,
+          configurationPatch: { suggestions },
+          tool: 'propose_suggestion',
+          contextUser: CLAIRE,
+          deferCommit: false,
+        });
+
+        expect(hookRes).toBeTruthy();
+        expect(hookRes?.rejectedSuggestionsCount).toBeGreaterThan(0);
+        expect(hookRes?.rejectedSuggestions?.length).toBe(hookRes?.rejectedSuggestionsCount);
+        if (expectedRejectedIds) {
+          expect(hookRes?.rejectedSuggestions?.map((r) => r.SuggestionID)).toEqual(expectedRejectedIds);
+          for (const badId of expectedRejectedIds) {
+            expect(room.Doc.getMap(MEDIA_YJS_MAP_NAMES.Suggestions).has(badId)).toBe(false);
+          }
+        } else {
+          expect(room.Doc.getMap(MEDIA_YJS_MAP_NAMES.Suggestions).size).toBeLessThan(60);
+          expect(room.Doc.getMap(MEDIA_YJS_MAP_NAMES.Suggestions).size).toBeGreaterThan(45);
+        }
+        expect(room.Doc.getMap(MEDIA_YJS_MAP_NAMES.Suggestions).has(expectedKeptId)).toBe(true);
+        expect(logErrorSpy).toHaveBeenCalled();
+
+        await assertClientEditAndFlushSucceed(room, 'Claire Dubois verified post-live-hook narration edit.');
+      },
+    );
+
+    it('reports applied=false on non-deferred and deferred live hooks when a pure suggestion mutation contains only invalid Media suggestions', async () => {
+      const logErrorSpy = vi.spyOn(mjCore, 'LogError').mockImplementation(() => {});
+      const base = buildAudioBase();
+      const baseJson = JSON.stringify(base);
+      const { room } = await openRoom('Audio Production', baseJson);
+      const liveHook = getRegisteredLiveHook();
+
+      const nonDeferred = await liveHook({
+        artifactId: ARTIFACT_ID,
+        alphaId: 'A',
+        previousContent: baseJson,
+        updatedContent: baseJson,
+        configurationPatch: { suggestions: [makeSvgSuggestion()] },
+        tool: 'propose_suggestion',
+        contextUser: CLAIRE,
+        deferCommit: false,
+      });
+      expect(nonDeferred?.applied).toBe(false);
+      expect(nonDeferred?.rejectedSuggestionsCount).toBe(1);
+      expect(room.Doc.getMap(MEDIA_YJS_MAP_NAMES.Suggestions).size).toBe(0);
+
+      const deferredPreview = await liveHook({
+        artifactId: ARTIFACT_ID,
+        alphaId: 'A',
+        previousContent: baseJson,
+        updatedContent: baseJson,
+        configurationPatch: { suggestions: [makeWordTimingsSuggestion()] },
+        tool: 'propose_suggestion',
+        contextUser: CLAIRE,
+        deferCommit: true,
+      });
+      expect(deferredPreview?.rejectedSuggestionsCount).toBe(1);
+      const deferredCommit = await deferredPreview?.commit?.({ versionId: 'ver-2-wt', versionNumber: 2 });
+      expect(deferredCommit?.applied).toBe(false);
+      expect(deferredCommit?.rejectedSuggestionsCount).toBe(1);
+      expect(room.Doc.getMap(MEDIA_YJS_MAP_NAMES.Suggestions).size).toBe(0);
+      expect(logErrorSpy).toHaveBeenCalled();
+
+      await assertClientEditAndFlushSucceed(room, 'Claire Dubois verified pure-rejection room edit.');
+    });
+
+    it.each([
+      {
+        label: 'SVG payload',
+        makeSuggestions: () => [makeValidSuggestion(), makeSvgSuggestion()],
+        expectedRejectedIds: ['sug-svg'],
+        expectedKeptId: 'sug-valid-icf',
+      },
+      {
+        label: 'WordTimings array',
+        makeSuggestions: () => [makeValidSuggestion(), makeWordTimingsSuggestion()],
+        expectedRejectedIds: ['sug-word-timings'],
+        expectedKeptId: 'sug-valid-icf',
+      },
+      {
+        label: '60 x 10 KB over-512-KiB batch',
+        makeSuggestions: () => makeOverCapSuggestions(),
+        expectedRejectedIds: null,
+        expectedKeptId: 'sug-cap-01',
+      },
+    ])(
+      'drops offending $label via deferred live hook preview + commit and keeps room editable & flushable',
+      async ({ makeSuggestions, expectedRejectedIds, expectedKeptId }) => {
+        const logErrorSpy = vi.spyOn(mjCore, 'LogError').mockImplementation(() => {});
+        const base = buildAudioBase();
+        const baseJson = JSON.stringify(base);
+        const { room } = await openRoom('Audio Production', baseJson);
+        const liveHook = getRegisteredLiveHook();
+
+        const suggestions = makeSuggestions();
+        const preview = await liveHook({
+          artifactId: ARTIFACT_ID,
+          alphaId: 'A',
+          previousContent: baseJson,
+          updatedContent: baseJson,
+          configurationPatch: { suggestions },
+          tool: 'propose_suggestion',
+          contextUser: CLAIRE,
+          deferCommit: true,
+        });
+        expect(preview?.rejectedSuggestionsCount).toBeGreaterThan(0);
+        // Preview must never mutate the live room before commit
+        expect(room.Doc.getMap(MEDIA_YJS_MAP_NAMES.Suggestions).size).toBe(0);
+
+        const commitRes = await preview?.commit?.({ versionId: 'ver-2-deferred', versionNumber: 2 });
+        expect(commitRes?.applied).toBe(true);
+        expect(commitRes?.rejectedSuggestionsCount).toBeGreaterThan(0);
+        if (expectedRejectedIds) {
+          expect(commitRes?.rejectedSuggestions?.map((r) => r.SuggestionID)).toEqual(expectedRejectedIds);
+          for (const badId of expectedRejectedIds) {
+            expect(room.Doc.getMap(MEDIA_YJS_MAP_NAMES.Suggestions).has(badId)).toBe(false);
+          }
+        } else {
+          expect(room.Doc.getMap(MEDIA_YJS_MAP_NAMES.Suggestions).size).toBeLessThan(60);
+          expect(room.Doc.getMap(MEDIA_YJS_MAP_NAMES.Suggestions).size).toBeGreaterThan(45);
+        }
+        expect(room.Doc.getMap(MEDIA_YJS_MAP_NAMES.Suggestions).has(expectedKeptId)).toBe(true);
+        expect(logErrorSpy).toHaveBeenCalled();
+
+        await assertClientEditAndFlushSucceed(room, 'Claire Dubois verified post-deferred-commit narration edit.');
+      },
+    );
+
+    it('validates Media suggestions on deferred commit fast-path when room already matches persisted BaseVersionID', async () => {
+      const logErrorSpy = vi.spyOn(mjCore, 'LogError').mockImplementation(() => {});
+      const base = buildAudioBase();
+      const baseJson = JSON.stringify(base);
+      const { room } = await openRoom('Audio Production', baseJson);
+      const liveHook = getRegisteredLiveHook();
+
+      const preview = await liveHook({
+        artifactId: ARTIFACT_ID,
+        alphaId: 'A',
+        previousContent: baseJson,
+        updatedContent: baseJson,
+        configurationPatch: { suggestions: [makeValidSuggestion(), makeSvgSuggestion(), makeWordTimingsSuggestion()] },
+        tool: 'propose_suggestion',
+        contextUser: CLAIRE,
+        deferCommit: true,
+      });
+      expect(preview?.rejectedSuggestionsCount).toBe(2);
+
+      // Commit with room.BaseVersionID triggers the fast-path branch in commit()
+      const commitRes = await preview?.commit?.({
+        versionId: room.BaseVersionID ?? 'v1',
+        versionNumber: room.BaseVersionNumber,
+      });
+      expect(commitRes?.applied).toBe(true);
+      expect(commitRes?.rejectedSuggestionsCount).toBe(2);
+      expect(commitRes?.rejectedSuggestions?.map((r) => r.SuggestionID)).toEqual(['sug-svg', 'sug-word-timings']);
+      expect(room.Doc.getMap(MEDIA_YJS_MAP_NAMES.Suggestions).has('sug-valid-icf')).toBe(true);
+      expect(room.Doc.getMap(MEDIA_YJS_MAP_NAMES.Suggestions).has('sug-svg')).toBe(false);
+      expect(room.Doc.getMap(MEDIA_YJS_MAP_NAMES.Suggestions).has('sug-word-timings')).toBe(false);
+      expect(logErrorSpy).toHaveBeenCalled();
+
+      await assertClientEditAndFlushSucceed(room, 'Claire Dubois verified post-fast-path-commit edit.');
+    });
+
+    it.each([
+      {
+        label: 'SVG payload',
+        makeSuggestions: () => [makeValidSuggestion(), makeSvgSuggestion()],
+        expectedRejectedIds: ['sug-svg'],
+        expectedKeptId: 'sug-valid-icf',
+      },
+      {
+        label: 'WordTimings array',
+        makeSuggestions: () => [makeValidSuggestion(), makeWordTimingsSuggestion()],
+        expectedRejectedIds: ['sug-word-timings'],
+        expectedKeptId: 'sug-valid-icf',
+      },
+      {
+        label: '60 x 10 KB over-512-KiB batch',
+        makeSuggestions: () => makeOverCapSuggestions(),
+        expectedRejectedIds: null,
+        expectedKeptId: 'sug-cap-01',
+      },
+    ])(
+      'drops offending $label via out-of-band reconcile (3-way merge and restore) and keeps room editable & flushable',
+      async ({ makeSuggestions, expectedRejectedIds, expectedKeptId }) => {
+        const logErrorSpy = vi.spyOn(mjCore, 'LogError').mockImplementation(() => {});
+        const base = buildAudioBase();
+        const baseJson = JSON.stringify(base);
+        const suggestions = makeSuggestions();
+
+        // 1. Out-of-band 3-way merge (dirty live room + incoming OOB version 2 with suggestions)
+        const mergeEnv = await openRoom('Audio Production', baseJson);
+        const liveEditDelta = buildClientDelta(mergeEnv.room, (doc) => {
+          UpdateMediaNarrationLineTextInYDoc(doc, 'line-1', 'Live collaborator beat-1 edit.');
+        });
+        expect(server.CheckIncomingUpdate(mergeEnv.room, CLAIRE, liveEditDelta).Allowed).toBe(true);
+        Y.applyUpdate(mergeEnv.room.Doc, liveEditDelta, 'human');
+
+        const incomingMergeSpec = structuredClone(base);
+        incomingMergeSpec.Audio.NarrationLinesById['line-2'] = 'OOB version 2 update to beat-2.';
+        const mergeRes = await server.ReconcileOobVersion(mergeEnv.room, {
+          ID: 'ver-2-oob-merge',
+          VersionNumber: 2,
+          Content: JSON.stringify(incomingMergeSpec),
+          Configuration: JSON.stringify({ suggestions }),
+          UserID: CLAIRE.ID,
+        });
+        expect(mergeRes.RejectedSuggestions.length).toBeGreaterThan(0);
+        if (expectedRejectedIds) {
+          expect(mergeRes.RejectedSuggestions.map((r) => r.SuggestionID)).toEqual(expectedRejectedIds);
+          for (const badId of expectedRejectedIds) {
+            expect(mergeEnv.room.Doc.getMap(MEDIA_YJS_MAP_NAMES.Suggestions).has(badId)).toBe(false);
+          }
+        } else {
+          expect(mergeEnv.room.Doc.getMap(MEDIA_YJS_MAP_NAMES.Suggestions).size).toBeLessThan(60);
+          expect(mergeEnv.room.Doc.getMap(MEDIA_YJS_MAP_NAMES.Suggestions).size).toBeGreaterThan(45);
+        }
+        expect(mergeEnv.room.Doc.getMap(MEDIA_YJS_MAP_NAMES.Suggestions).has(expectedKeptId)).toBe(true);
+        expect(logErrorSpy).toHaveBeenCalled();
+        await assertClientEditAndFlushSucceed(mergeEnv.room, 'Claire Dubois verified post-OOB-merge edit.');
+
+        // 2. Out-of-band restore (isRestore: true with Configuration.suggestions)
+        await server.Shutdown();
+        server = new MediaRoomServer();
+        logErrorSpy.mockClear();
+        const restoreEnv = await openRoom('Audio Production', baseJson);
+        const restoreRes = await server.ReconcileOobVersion(
+          restoreEnv.room,
+          {
+            ID: 'ver-2-oob-restore',
+            VersionNumber: 2,
+            Content: baseJson,
+            Configuration: JSON.stringify({ suggestions }),
+            UserID: CLAIRE.ID,
+          },
+          { isRestore: true, actorUserId: CLAIRE.ID },
+        );
+        expect(restoreRes.RejectedSuggestions.length).toBeGreaterThan(0);
+        if (expectedRejectedIds) {
+          expect(restoreRes.RejectedSuggestions.map((r) => r.SuggestionID)).toEqual(expectedRejectedIds);
+          for (const badId of expectedRejectedIds) {
+            expect(restoreEnv.room.Doc.getMap(MEDIA_YJS_MAP_NAMES.Suggestions).has(badId)).toBe(false);
+          }
+        } else {
+          expect(restoreEnv.room.Doc.getMap(MEDIA_YJS_MAP_NAMES.Suggestions).size).toBeLessThan(60);
+          expect(restoreEnv.room.Doc.getMap(MEDIA_YJS_MAP_NAMES.Suggestions).size).toBeGreaterThan(45);
+        }
+        expect(restoreEnv.room.Doc.getMap(MEDIA_YJS_MAP_NAMES.Suggestions).has(expectedKeptId)).toBe(true);
+        expect(logErrorSpy).toHaveBeenCalled();
+        await assertClientEditAndFlushSucceed(restoreEnv.room, 'Claire Dubois verified post-OOB-restore edit.');
+      },
+    );
+
+    it.each([
+      {
+        label: 'SVG payload',
+        makeSuggestions: () => [makeValidSuggestion(), makeSvgSuggestion()],
+        expectedRejectedIds: ['sug-svg'],
+        expectedKeptId: 'sug-valid-icf',
+      },
+      {
+        label: 'WordTimings array',
+        makeSuggestions: () => [makeValidSuggestion(), makeWordTimingsSuggestion()],
+        expectedRejectedIds: ['sug-word-timings'],
+        expectedKeptId: 'sug-valid-icf',
+      },
+      {
+        label: '60 x 10 KB over-512-KiB batch',
+        makeSuggestions: () => makeOverCapSuggestions(),
+        expectedRejectedIds: null,
+        expectedKeptId: 'sug-cap-01',
+      },
+    ])(
+      'drops offending $label during hydrate (cold seedDoc, working-state merge, and same-version sync) and keeps room editable & flushable',
+      async ({ makeSuggestions, expectedRejectedIds, expectedKeptId }) => {
+        const logErrorSpy = vi.spyOn(mjCore, 'LogError').mockImplementation(() => {});
+        const base = buildAudioBase();
+        const baseJson = JSON.stringify(base);
+        const suggestions = makeSuggestions();
+
+        // 1. Cold-open hydrate seedDoc (no persisted working state)
+        const coldEnv = await openRoom('Audio Production', baseJson, undefined, {
+          Configuration: JSON.stringify({ suggestions }),
+        });
+        if (expectedRejectedIds) {
+          for (const badId of expectedRejectedIds) {
+            expect(coldEnv.room.Doc.getMap(MEDIA_YJS_MAP_NAMES.Suggestions).has(badId)).toBe(false);
+          }
+        } else {
+          expect(coldEnv.room.Doc.getMap(MEDIA_YJS_MAP_NAMES.Suggestions).size).toBeLessThan(60);
+          expect(coldEnv.room.Doc.getMap(MEDIA_YJS_MAP_NAMES.Suggestions).size).toBeGreaterThan(45);
+        }
+        expect(coldEnv.room.Doc.getMap(MEDIA_YJS_MAP_NAMES.Suggestions).has(expectedKeptId)).toBe(true);
+        expect(logErrorSpy).toHaveBeenCalled();
+        await assertClientEditAndFlushSucceed(coldEnv.room, 'Claire Dubois verified post-cold-hydrate edit.');
+
+        // 2. Working-state hydrate with newer DB version carrying offending suggestions
+        const checkpointDoc = new Y.Doc();
+        expect(WriteMediaProjectToYDoc(checkpointDoc, base)).toBe(true);
+        const checkpointB64 = BytesToBase64(Y.encodeStateAsUpdate(checkpointDoc));
+        checkpointDoc.destroy();
+
+        const newerSpec = structuredClone(base);
+        newerSpec.Audio.NarrationLinesById['line-2'] = 'Newer version 2 narration saved before hydrate.';
+        await server.Shutdown();
+        server = new MediaRoomServer();
+        logErrorSpy.mockClear();
+        const mergeHydrateEnv = await openRoom('Audio Production', JSON.stringify(newerSpec), checkpointB64, {
+          VersionID: 'ver-2-hydrate-merge',
+          VersionNumber: 2,
+          WorkingUpdatedAt: '2026-10-10T09:05:00.000Z',
+          VersionCreatedAt: '2026-10-10T09:10:00.000Z',
+          Configuration: JSON.stringify({ suggestions }),
+        });
+        if (expectedRejectedIds) {
+          for (const badId of expectedRejectedIds) {
+            expect(mergeHydrateEnv.room.Doc.getMap(MEDIA_YJS_MAP_NAMES.Suggestions).has(badId)).toBe(false);
+          }
+        } else {
+          expect(mergeHydrateEnv.room.Doc.getMap(MEDIA_YJS_MAP_NAMES.Suggestions).size).toBeLessThan(60);
+          expect(mergeHydrateEnv.room.Doc.getMap(MEDIA_YJS_MAP_NAMES.Suggestions).size).toBeGreaterThan(45);
+        }
+        expect(mergeHydrateEnv.room.Doc.getMap(MEDIA_YJS_MAP_NAMES.Suggestions).has(expectedKeptId)).toBe(true);
+        expect(logErrorSpy).toHaveBeenCalled();
+        await assertClientEditAndFlushSucceed(mergeHydrateEnv.room, 'Claire Dubois verified post-hydrate-merge edit.');
+
+        // 3. Working-state hydrate at same version (empty suggestions map syncing from DB Configuration)
+        await server.Shutdown();
+        server = new MediaRoomServer();
+        logErrorSpy.mockClear();
+        const syncHydrateEnv = await openRoom('Audio Production', baseJson, checkpointB64, {
+          VersionID: 'v1',
+          VersionNumber: 1,
+          WorkingUpdatedAt: '2026-10-10T09:15:00.000Z',
+          VersionCreatedAt: '2026-10-10T09:00:00.000Z',
+          Configuration: JSON.stringify({ suggestions }),
+        });
+        if (expectedRejectedIds) {
+          for (const badId of expectedRejectedIds) {
+            expect(syncHydrateEnv.room.Doc.getMap(MEDIA_YJS_MAP_NAMES.Suggestions).has(badId)).toBe(false);
+          }
+        } else {
+          expect(syncHydrateEnv.room.Doc.getMap(MEDIA_YJS_MAP_NAMES.Suggestions).size).toBeLessThan(60);
+          expect(syncHydrateEnv.room.Doc.getMap(MEDIA_YJS_MAP_NAMES.Suggestions).size).toBeGreaterThan(45);
+        }
+        expect(syncHydrateEnv.room.Doc.getMap(MEDIA_YJS_MAP_NAMES.Suggestions).has(expectedKeptId)).toBe(true);
+        expect(logErrorSpy).toHaveBeenCalled();
+        await assertClientEditAndFlushSucceed(syncHydrateEnv.room, 'Claire Dubois verified post-hydrate-sync edit.');
+      },
+    );
   });
 });

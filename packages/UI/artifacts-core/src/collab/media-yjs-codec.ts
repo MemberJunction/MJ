@@ -52,6 +52,7 @@ import {
   ContainsProhibitedMediaDataUri,
   ContainsProhibitedRawBase64Blob,
   ContainsProhibitedRawHtmlBlob,
+  MeasureUtf8ByteLength,
   ScanValueForProhibitedMediaContent,
   ValidateMediaProjectSpec,
 } from '../media/media-validator.js';
@@ -89,6 +90,44 @@ const MEDIA_STRING_MAP_NAMES: ReadonlyArray<string> = [
 const REGION_ANNOTATION_PREFIX = 'regionAnnotation::';
 const RENDITION_PREFIX = 'rendition::';
 const SLOTTED_MODULE_PREFIX = 'slottedModule::';
+
+/** Options controlling {@link ValidateMediaYDocState}. */
+export interface ValidateMediaYDocOptions {
+  /**
+   * When `true`, allows a `Y.Doc` that has no `MediaProjectSpec` maps yet (e.g. a newly opened
+   * empty-Content Media room) while still enforcing the 512 KiB Yjs state cap, root-type allowlist,
+   * and zero binary/base64/HTML/word-timing invariants across `meta` and `suggestions`.
+   */
+  AllowEmptySpec?: boolean;
+}
+
+/** Normalized suggestion candidate supplied to {@link FilterMediaSuggestionsForYDoc}. */
+export interface MediaSuggestionEntry {
+  SuggestionID: string;
+  SerializedJson: string;
+}
+
+/** Single suggestion rejected during Media probe validation. */
+export interface RejectedMediaSuggestion {
+  SuggestionID: string;
+  Reason: string;
+}
+
+/** Options controlling {@link FilterMediaSuggestionsForYDoc}. */
+export interface FilterMediaSuggestionsOptions {
+  /** When `true`, existing suggestion keys omitted from `entries` are deleted on the probe before validating. */
+  Replace?: boolean;
+  /** Optional byte headroom reserved below `MEDIA_YJS_MAX_BYTES` (e.g. for subsequent server `meta` writes). */
+  ReservedHeadroomBytes?: number;
+}
+
+/** Outcome returned by {@link FilterMediaSuggestionsForYDoc}. */
+export interface FilterMediaSuggestionsResult {
+  AcceptedEntries: MediaSuggestionEntry[];
+  DeleteKeys: string[];
+  RejectedSuggestions: RejectedMediaSuggestion[];
+  Validation: MediaYDocValidationResult;
+}
 
 /** Validation report returned by {@link ValidateMediaYDocState}. */
 export interface MediaYDocValidationResult {
@@ -991,6 +1030,39 @@ function scanNarrationYTextEntry(key: string, value: Y.Text, errors: string[]): 
   }
 }
 
+/**
+ * Validates a single serialized `Y.Map('suggestions')` entry against all Media prohibited-content
+ * rules (valid UTF-8 JSON, zero inline base64 data URIs, zero raw base64 binary blobs, zero
+ * raw HTML/SVG source blobs, and zero `WordTimings` arrays or prohibited binary keys).
+ */
+export function ValidateMediaSuggestionEntry(suggestionId: string, rawJson: string): string[] {
+  const errors: string[] = [];
+  if (ContainsProhibitedMediaDataUri(rawJson)) {
+    errors.push(`Y.Map('suggestions') entry "${suggestionId}" contains a prohibited inline base64 media data URI.`);
+  } else if (ContainsProhibitedRawBase64Blob(rawJson)) {
+    errors.push(`Y.Map('suggestions') entry "${suggestionId}" contains a prohibited raw base64 binary payload.`);
+  }
+  if (ContainsProhibitedRawHtmlBlob(rawJson)) {
+    errors.push(`Y.Map('suggestions') entry "${suggestionId}" contains a prohibited raw HTML/SVG source blob.`);
+  }
+  scanDecodedJsonValue(rawJson, `suggestions.${suggestionId}`, true, errors);
+  return errors;
+}
+
+function scanSuggestionsYMapEntries(doc: Y.Doc, errors: string[]): void {
+  const suggestionsMap = doc.getMap<unknown>(MEDIA_YJS_MAP_NAMES.Suggestions);
+  suggestionsMap.forEach((value, key) => {
+    if (typeof value !== 'string') {
+      errors.push(`Y.Map('suggestions') entry "${key}" must be a UTF-8 string (binary or non-string values are forbidden).`);
+      return;
+    }
+    const entryErrors = ValidateMediaSuggestionEntry(key, value);
+    for (const err of entryErrors) {
+      errors.push(err);
+    }
+  });
+}
+
 function scanRawYMapEntries(doc: Y.Doc, errors: string[]): void {
   for (const [rootName, shared] of doc.share.entries()) {
     if (!ALLOWED_MEDIA_ROOT_SHARED_TYPES.has(rootName)) {
@@ -1029,22 +1101,7 @@ function scanRawYMapEntries(doc: Y.Doc, errors: string[]): void {
     });
   }
 
-  const suggestionsMap = doc.getMap<unknown>(MEDIA_YJS_MAP_NAMES.Suggestions);
-  suggestionsMap.forEach((value, key) => {
-    if (typeof value !== 'string') {
-      errors.push(`Y.Map('suggestions') entry "${key}" must be a UTF-8 string (binary or non-string values are forbidden).`);
-      return;
-    }
-    if (ContainsProhibitedMediaDataUri(value)) {
-      errors.push(`Y.Map('suggestions') entry "${key}" contains a prohibited inline base64 media data URI.`);
-    } else if (ContainsProhibitedRawBase64Blob(value)) {
-      errors.push(`Y.Map('suggestions') entry "${key}" contains a prohibited raw base64 binary payload.`);
-    }
-    if (ContainsProhibitedRawHtmlBlob(value)) {
-      errors.push(`Y.Map('suggestions') entry "${key}" contains a prohibited raw HTML/SVG source blob.`);
-    }
-    scanDecodedJsonValue(value, `suggestions.${key}`, true, errors);
-  });
+  scanSuggestionsYMapEntries(doc, errors);
 
   const linesMap = doc.getMap<unknown>(MEDIA_YJS_MAP_NAMES.NarrationLinesById);
   linesMap.forEach((value, key) => {
@@ -1063,7 +1120,10 @@ function scanRawYMapEntries(doc: Y.Doc, errors: string[]): void {
  * - All map values must be strictly typed (strings / `Y.Text`), with zero binary or base64 payloads
  * - Reconstructed `MediaProjectSpec` must pass `ValidateMediaProjectSpec`
  */
-export function ValidateMediaYDocState(doc: Y.Doc): MediaYDocValidationResult {
+export function ValidateMediaYDocState(
+  doc: Y.Doc,
+  options?: ValidateMediaYDocOptions,
+): MediaYDocValidationResult {
   const stateBytes = Y.encodeStateAsUpdate(doc);
   const stateByteLength = stateBytes.byteLength;
 
@@ -1094,6 +1154,15 @@ export function ValidateMediaYDocState(doc: Y.Doc): MediaYDocValidationResult {
 
   scanRawYMapEntries(doc, errors);
 
+  if (options?.AllowEmptySpec === true && !HasStructuredMediaProject(doc)) {
+    return {
+      Valid: errors.length === 0,
+      Errors: errors,
+      StateByteLength: stateByteLength,
+      SpecByteLength: 0,
+    };
+  }
+
   const spec = ReadMediaProjectFromYDoc(doc);
   if (!spec) {
     errors.push('Y.Doc does not reconstruct into a valid MediaProjectSpec.');
@@ -1116,6 +1185,380 @@ export function ValidateMediaYDocState(doc: Y.Doc): MediaYDocValidationResult {
     StateByteLength: stateByteLength,
     SpecByteLength: specResult.SerializedByteLength,
   };
+}
+
+function cloneMediaYDocForProbe(sourceDoc: Y.Doc): Y.Doc {
+  const probe = new Y.Doc();
+  const state = Y.encodeStateAsUpdate(sourceDoc);
+  if (state.byteLength > 0) {
+    Y.applyUpdate(probe, state, 'media-suggestion-probe');
+  }
+  return probe;
+}
+
+function validateProbeDocWithBudget(
+  probe: Y.Doc,
+  allowEmptySpec: boolean,
+  maxAllowedBytes: number,
+): MediaYDocValidationResult {
+  const check = ValidateMediaYDocState(probe, allowEmptySpec ? { AllowEmptySpec: true } : undefined);
+  if (!check.Valid) {
+    return check;
+  }
+  if (check.StateByteLength > maxAllowedBytes) {
+    return {
+      Valid: false,
+      Errors: [
+        `Yjs Media state (${check.StateByteLength} bytes) exceeds the ${maxAllowedBytes}-byte Media suggestion budget (${MEDIA_YJS_MAX_BYTES}-byte 512 KiB cap).`,
+      ],
+      StateByteLength: check.StateByteLength,
+      SpecByteLength: check.SpecByteLength,
+    };
+  }
+  return check;
+}
+
+function probeSuggestionBatch(
+  sourceDoc: Y.Doc,
+  entries: ReadonlyArray<MediaSuggestionEntry>,
+  deleteKeys: ReadonlyArray<string>,
+  allowEmptySpec: boolean,
+  maxAllowedBytes: number,
+): { Validation: MediaYDocValidationResult; IsRecovery: boolean } {
+  const probe = cloneMediaYDocForProbe(sourceDoc);
+  try {
+    const map = probe.getMap<string>(MEDIA_YJS_MAP_NAMES.Suggestions);
+    for (const key of deleteKeys) {
+      map.delete(key);
+    }
+    for (const entry of entries) {
+      if (map.get(entry.SuggestionID) !== entry.SerializedJson) {
+        map.set(entry.SuggestionID, entry.SerializedJson);
+      }
+    }
+    const validation = validateProbeDocWithBudget(probe, allowEmptySpec, maxAllowedBytes);
+    const isRecovery = !validation.Valid && EvaluateMediaYDocRecovery(sourceDoc, probe).IsRecovery;
+    return { Validation: validation, IsRecovery: isRecovery };
+  } finally {
+    probe.destroy();
+  }
+}
+
+function normalizeMediaSuggestionEntries(
+  entries: ReadonlyArray<MediaSuggestionEntry>,
+): MediaSuggestionEntry[] {
+  const deduped = new Map<string, string>();
+  for (const entry of entries) {
+    const id = entry.SuggestionID.trim();
+    if (id.length > 0) {
+      deduped.set(id, entry.SerializedJson);
+    }
+  }
+  return Array.from(deduped.entries()).map(([SuggestionID, SerializedJson]) => ({
+    SuggestionID,
+    SerializedJson,
+  }));
+}
+
+function buildOrderedRejections(
+  orderedEntries: ReadonlyArray<MediaSuggestionEntry>,
+  rejectedById: ReadonlyMap<string, string>,
+): RejectedMediaSuggestion[] {
+  const out: RejectedMediaSuggestion[] = [];
+  for (const entry of orderedEntries) {
+    const reason = rejectedById.get(entry.SuggestionID);
+    if (reason !== undefined) {
+      out.push({ SuggestionID: entry.SuggestionID, Reason: reason });
+    }
+  }
+  return out;
+}
+
+function findLargestValidSuggestionPrefix(
+  baseProbe: Y.Doc,
+  additions: ReadonlyArray<MediaSuggestionEntry>,
+  allowEmptySpec: boolean,
+  maxAllowedBytes: number,
+): number {
+  let lo = 0;
+  let hi = additions.length;
+  while (lo < hi) {
+    const mid = Math.ceil((lo + hi) / 2);
+    const res = probeSuggestionBatch(
+      baseProbe,
+      additions.slice(0, mid),
+      [],
+      allowEmptySpec,
+      maxAllowedBytes,
+    );
+    if (res.Validation.Valid) {
+      lo = mid;
+    } else {
+      hi = mid - 1;
+    }
+  }
+  return lo;
+}
+
+function testSingleSuggestionOnProbe(
+  workingProbe: Y.Doc,
+  entry: MediaSuggestionEntry,
+  allowEmptySpec: boolean,
+  maxAllowedBytes: number,
+  allowRecoveryOnly: boolean,
+): { Accepted: boolean; Validation: MediaYDocValidationResult } {
+  const candidate = cloneMediaYDocForProbe(workingProbe);
+  try {
+    candidate.getMap<string>(MEDIA_YJS_MAP_NAMES.Suggestions).set(entry.SuggestionID, entry.SerializedJson);
+    const check = validateProbeDocWithBudget(candidate, allowEmptySpec, maxAllowedBytes);
+    const accepted = check.Valid || (allowRecoveryOnly && EvaluateMediaYDocRecovery(workingProbe, candidate).IsRecovery);
+    return { Accepted: accepted, Validation: check };
+  } finally {
+    candidate.destroy();
+  }
+}
+
+function filterSuggestionsOnInvalidBase(
+  workingProbe: Y.Doc,
+  contentClean: ReadonlyArray<MediaSuggestionEntry>,
+  acceptedIds: Set<string>,
+  rejectedById: Map<string, string>,
+  allowEmptySpec: boolean,
+  maxAllowedBytes: number,
+  initialValidation: MediaYDocValidationResult,
+): MediaYDocValidationResult {
+  const workingMap = workingProbe.getMap<string>(MEDIA_YJS_MAP_NAMES.Suggestions);
+  let lastValidation = initialValidation;
+  for (const entry of contentClean) {
+    const res = testSingleSuggestionOnProbe(workingProbe, entry, allowEmptySpec, maxAllowedBytes, true);
+    if (res.Accepted) {
+      workingMap.set(entry.SuggestionID, entry.SerializedJson);
+      acceptedIds.add(entry.SuggestionID);
+      lastValidation = res.Validation;
+    } else {
+      rejectedById.set(entry.SuggestionID, res.Validation.Errors[0] ?? 'Media suggestion validation failed.');
+    }
+  }
+  return lastValidation;
+}
+
+function filterExistingSuggestionUpdates(
+  workingProbe: Y.Doc,
+  existingUpdates: ReadonlyArray<MediaSuggestionEntry>,
+  acceptedIds: Set<string>,
+  rejectedById: Map<string, string>,
+  allowEmptySpec: boolean,
+  maxAllowedBytes: number,
+  initialValidation: MediaYDocValidationResult,
+): MediaYDocValidationResult {
+  const workingMap = workingProbe.getMap<string>(MEDIA_YJS_MAP_NAMES.Suggestions);
+  let lastValidation = initialValidation;
+  for (const entry of existingUpdates) {
+    if (workingMap.get(entry.SuggestionID) === entry.SerializedJson) {
+      acceptedIds.add(entry.SuggestionID);
+      continue;
+    }
+    const res = testSingleSuggestionOnProbe(workingProbe, entry, allowEmptySpec, maxAllowedBytes, false);
+    if (res.Accepted) {
+      workingMap.set(entry.SuggestionID, entry.SerializedJson);
+      acceptedIds.add(entry.SuggestionID);
+      lastValidation = res.Validation;
+    } else {
+      rejectedById.set(entry.SuggestionID, res.Validation.Errors[0] ?? 'Media suggestion validation failed.');
+    }
+  }
+  return lastValidation;
+}
+
+function filterNewSuggestionAdditions(
+  workingProbe: Y.Doc,
+  newAdditions: ReadonlyArray<MediaSuggestionEntry>,
+  acceptedIds: Set<string>,
+  rejectedById: Map<string, string>,
+  allowEmptySpec: boolean,
+  maxAllowedBytes: number,
+  initialValidation: MediaYDocValidationResult,
+): MediaYDocValidationResult {
+  const workingMap = workingProbe.getMap<string>(MEDIA_YJS_MAP_NAMES.Suggestions);
+  let lastValidation = initialValidation;
+  const prefixLen = findLargestValidSuggestionPrefix(workingProbe, newAdditions, allowEmptySpec, maxAllowedBytes);
+  for (let i = 0; i < prefixLen; i++) {
+    const entry = newAdditions[i];
+    workingMap.set(entry.SuggestionID, entry.SerializedJson);
+    acceptedIds.add(entry.SuggestionID);
+  }
+  if (prefixLen > 0) {
+    lastValidation = validateProbeDocWithBudget(workingProbe, allowEmptySpec, maxAllowedBytes);
+  }
+  for (let i = prefixLen; i < newAdditions.length; i++) {
+    const entry = newAdditions[i];
+    const estimatedBytes = lastValidation.StateByteLength + MeasureUtf8ByteLength(entry.SerializedJson);
+    if (i > prefixLen && estimatedBytes > maxAllowedBytes) {
+      rejectedById.set(
+        entry.SuggestionID,
+        `Yjs Media state (${estimatedBytes}+ bytes) would exceed the ${maxAllowedBytes}-byte (${MEDIA_YJS_MAX_BYTES}-byte / 512 KiB) cap.`,
+      );
+      continue;
+    }
+    const res = testSingleSuggestionOnProbe(workingProbe, entry, allowEmptySpec, maxAllowedBytes, false);
+    if (res.Accepted) {
+      workingMap.set(entry.SuggestionID, entry.SerializedJson);
+      acceptedIds.add(entry.SuggestionID);
+      lastValidation = res.Validation;
+    } else {
+      rejectedById.set(entry.SuggestionID, res.Validation.Errors[0] ?? 'Media suggestion validation failed.');
+    }
+  }
+  return lastValidation;
+}
+
+function filterSuggestionsIncrementally(
+  sourceDoc: Y.Doc,
+  orderedEntries: ReadonlyArray<MediaSuggestionEntry>,
+  contentClean: ReadonlyArray<MediaSuggestionEntry>,
+  deleteKeys: ReadonlyArray<string>,
+  rejectedById: Map<string, string>,
+  allowEmptySpec: boolean,
+  maxAllowedBytes: number,
+): FilterMediaSuggestionsResult {
+  const workingProbe = cloneMediaYDocForProbe(sourceDoc);
+  const acceptedIds = new Set<string>();
+  try {
+    const workingMap = workingProbe.getMap<string>(MEDIA_YJS_MAP_NAMES.Suggestions);
+    for (const key of deleteKeys) {
+      workingMap.delete(key);
+    }
+    let lastValidation = validateProbeDocWithBudget(workingProbe, allowEmptySpec, maxAllowedBytes);
+    const baseValid = lastValidation.Valid;
+    const effectiveDeleteKeys =
+      baseValid || (deleteKeys.length > 0 && EvaluateMediaYDocRecovery(sourceDoc, workingProbe).IsRecovery)
+        ? [...deleteKeys]
+        : [];
+
+    if (!baseValid) {
+      lastValidation = filterSuggestionsOnInvalidBase(
+        workingProbe,
+        contentClean,
+        acceptedIds,
+        rejectedById,
+        allowEmptySpec,
+        maxAllowedBytes,
+        lastValidation,
+      );
+    } else {
+      const existingUpdates = contentClean.filter((entry) => workingMap.has(entry.SuggestionID));
+      const newAdditions = contentClean.filter((entry) => !workingMap.has(entry.SuggestionID));
+      lastValidation = filterExistingSuggestionUpdates(
+        workingProbe,
+        existingUpdates,
+        acceptedIds,
+        rejectedById,
+        allowEmptySpec,
+        maxAllowedBytes,
+        lastValidation,
+      );
+      if (newAdditions.length > 0) {
+        lastValidation = filterNewSuggestionAdditions(
+          workingProbe,
+          newAdditions,
+          acceptedIds,
+          rejectedById,
+          allowEmptySpec,
+          maxAllowedBytes,
+          lastValidation,
+        );
+      }
+    }
+
+    return {
+      AcceptedEntries: orderedEntries.filter((entry) => acceptedIds.has(entry.SuggestionID)),
+      DeleteKeys: effectiveDeleteKeys,
+      RejectedSuggestions: buildOrderedRejections(orderedEntries, rejectedById),
+      Validation: lastValidation,
+    };
+  } finally {
+    workingProbe.destroy();
+  }
+}
+
+/**
+ * Probes incoming suggestions against a cloned copy of `doc` using {@link ValidateMediaYDocState}
+ * without mutating `doc`. Returns only the suggestions that keep the Media Y.Doc valid and within
+ * the 512 KiB `MEDIA_YJS_MAX_BYTES` ceiling, along with per-suggestion rejection reasons for every
+ * offending entry (HTML/SVG, `WordTimings`, base64/binary, malformed JSON, or cap overflow).
+ */
+export function FilterMediaSuggestionsForYDoc(
+  doc: Y.Doc,
+  entries: ReadonlyArray<MediaSuggestionEntry>,
+  options?: FilterMediaSuggestionsOptions,
+): FilterMediaSuggestionsResult {
+  const orderedEntries = normalizeMediaSuggestionEntries(entries);
+  const existingMap = doc.getMap<string>(MEDIA_YJS_MAP_NAMES.Suggestions);
+  const incomingIds = new Set(orderedEntries.map((entry) => entry.SuggestionID));
+  const deleteKeys =
+    options?.Replace === true ? Array.from(existingMap.keys()).filter((key) => !incomingIds.has(key)) : [];
+  const allowEmptySpec = !HasStructuredMediaProject(doc) && doc.getText('content').length === 0;
+  const maxAllowedBytes = Math.max(0, MEDIA_YJS_MAX_BYTES - Math.max(0, options?.ReservedHeadroomBytes ?? 0));
+
+  const fastProbe = probeSuggestionBatch(doc, orderedEntries, deleteKeys, allowEmptySpec, maxAllowedBytes);
+  if (fastProbe.Validation.Valid) {
+    return {
+      AcceptedEntries: orderedEntries,
+      DeleteKeys: deleteKeys,
+      RejectedSuggestions: [],
+      Validation: fastProbe.Validation,
+    };
+  }
+
+  if (orderedEntries.length === 0) {
+    return {
+      AcceptedEntries: [],
+      DeleteKeys: fastProbe.IsRecovery ? deleteKeys : [],
+      RejectedSuggestions: [],
+      Validation: fastProbe.Validation,
+    };
+  }
+
+  const contentClean: MediaSuggestionEntry[] = [];
+  const rejectedById = new Map<string, string>();
+  for (const entry of orderedEntries) {
+    const entryErrors = ValidateMediaSuggestionEntry(entry.SuggestionID, entry.SerializedJson);
+    if (entryErrors.length > 0) {
+      rejectedById.set(entry.SuggestionID, entryErrors[0]);
+    } else {
+      contentClean.push(entry);
+    }
+  }
+
+  if (rejectedById.size > 0) {
+    const cleanProbe = probeSuggestionBatch(doc, contentClean, deleteKeys, allowEmptySpec, maxAllowedBytes);
+    if (cleanProbe.Validation.Valid) {
+      return {
+        AcceptedEntries: contentClean,
+        DeleteKeys: deleteKeys,
+        RejectedSuggestions: buildOrderedRejections(orderedEntries, rejectedById),
+        Validation: cleanProbe.Validation,
+      };
+    }
+    if (contentClean.length === 0) {
+      return {
+        AcceptedEntries: [],
+        DeleteKeys: cleanProbe.IsRecovery ? deleteKeys : [],
+        RejectedSuggestions: buildOrderedRejections(orderedEntries, rejectedById),
+        Validation: cleanProbe.Validation,
+      };
+    }
+  }
+
+  return filterSuggestionsIncrementally(
+    doc,
+    orderedEntries,
+    contentClean,
+    deleteKeys,
+    rejectedById,
+    allowEmptySpec,
+    maxAllowedBytes,
+  );
 }
 
 /** Diagnostic snapshot used to determine whether a client edit reduces an existing post-merge Media violation. */

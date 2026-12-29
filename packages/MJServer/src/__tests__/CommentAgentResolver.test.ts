@@ -55,6 +55,11 @@ import {
     type ArtifactAgentPresenceEvent,
     type ArtifactLiveMutationEvent
 } from '@memberjunction/ai-agents';
+import {
+    CreateAudioMediaProjectSpec,
+    GenerateOrderKeySequence,
+    MEDIA_YJS_MAX_BYTES
+} from '@memberjunction/artifacts-core';
 import { AIEngineBase } from '@memberjunction/ai-engine-base';
 import { EntityInfo, RunView, UserInfo, type IMetadataProvider } from '@memberjunction/core';
 import { ArtifactPermissionEngine, type ResolvedArtifactPermissions } from '@memberjunction/core-entities';
@@ -703,5 +708,216 @@ describe('DocumentCollaborationResolver A19 & structured suggestions', () => {
         expect(mutationEvents).toHaveLength(1);
         expect(mutationEvents[0].tool).toBe('propose_suggestion');
         expect(Array.isArray(mutationEvents[0].configurationPatch?.suggestions)).toBe(true);
+    });
+
+    it('rejects SVG and over-512-KiB Media suggestions in persistStructuredSuggestion before saving Configuration (F-1)', async () => {
+        const audioSpec = CreateAudioMediaProjectSpec(
+            'icf-audio-mention',
+            'ICF Q3 Civic Mobility Briefing',
+            {
+                Objective: 'Executive mobility briefing',
+                Audience: 'ICF Directors',
+                FormatStyle: 'briefing',
+                Language: 'en-US'
+            },
+            { CreatedAt: '2026-10-10T09:00:00.000Z' }
+        );
+        const [beatKey] = GenerateOrderKeySequence(1);
+        const [lineKey] = GenerateOrderKeySequence(1);
+        audioSpec.Audio.BeatsById['beat-1'] = { BeatID: 'beat-1', OrderKey: beatKey, Label: 'Opening', DurationTicks: 10_000 };
+        audioSpec.Audio.NarrationLinesById['line-1'] = 'Welcome to the ICF briefing.';
+        audioSpec.Audio.LineMetaById['line-1'] = { LineID: 'line-1', BeatID: 'beat-1', OrderKey: lineKey, DurationTicks: 8_000 };
+        const audioJson = JSON.stringify(audioSpec);
+
+        const resolver = new DocumentCollaborationResolver();
+        const user = makeUser({ Name: 'Claire Dubois', Email: 'claire.dubois@icf.example' });
+
+        // 1. SVG proposedReplacement must be rejected BEFORE saving Configuration or invoking liveMutationHook
+        const svgSavedDetails: SavedDetailRecord[] = [];
+        const svgSavedVersions: Array<{ ID: string; Configuration: string | null }> = [];
+        const svgMutationEvents: ArtifactLiveMutationEvent[] = [];
+        SetArtifactLiveMutationHook((evt) => {
+            svgMutationEvents.push(evt);
+        });
+        SetArtifactLiveContentReaderHook(async () => ({
+            Content: audioJson,
+            VersionNumber: 1,
+            VersionID: VERSION_ID
+        }));
+        vi.spyOn(ArtifactCollaborationServer.Instance, 'GetRoomContent').mockResolvedValue(audioJson);
+        vi.spyOn(AgentRunner.prototype, 'RunAgent').mockResolvedValue({
+            success: true,
+            payload: {
+                reply: 'Added SVG diagram badge.',
+                replacement: '<svg viewBox="0 0 1 1"><path d="M0 0"/></svg>'
+            },
+            agentRun: { ID: 'run-media-svg', Status: 'Completed' }
+        } as never);
+
+        const svgProvider = createMockProvider({
+            entities: [makeArtifactEntityInfo()],
+            artifacts: [{ ID: ARTIFACT_ID, Name: 'ICF Audio Briefing', Type: 'Audio Production' }],
+            conversations: [
+                {
+                    ID: CONVERSATION_ID,
+                    LinkedEntityID: ARTIFACT_ENTITY_ID,
+                    LinkedRecordID: ARTIFACT_ID,
+                    AnchorType: 'TimelineRange',
+                    AnchorMetadata: JSON.stringify({ BeatID: 'beat-1', quote: 'Welcome to the ICF briefing.' })
+                }
+            ],
+            versions: [{ ID: VERSION_ID, VersionNumber: 1, Content: audioJson, Configuration: null }],
+            savedDetails: svgSavedDetails,
+            savedVersions: svgSavedVersions
+        });
+
+        const svgRes = await resolver.ExecuteAnchoredCommentAgentMention(
+            ARTIFACT_ID,
+            'EditorAgent',
+            'suggest',
+            '@EditorAgent add visual',
+            'Welcome to the ICF briefing.',
+            makeContext(user, svgProvider),
+            CONVERSATION_ID
+        );
+        expect(svgRes.Success).toBe(false);
+        expect(svgRes.ErrorMessage).toMatch(/Media suggestion rejected/i);
+        expect(svgSavedVersions).toHaveLength(0);
+        expect(svgMutationEvents).toHaveLength(0);
+
+        // 2. Over-512-KiB suggestion (existing 51 x 10 KB + new 10 KB replacement) must be rejected BEFORE saving Configuration
+        const existingFiftyOne = Array.from({ length: 51 }, (_, idx) => ({
+            SuggestionID: `sug-existing-${String(idx + 1).padStart(2, '0')}`,
+            Domain: 'audio',
+            ProposedValue: 'ICF regional transit benchmark summary. '.repeat(255),
+            Status: 'Pending'
+        }));
+        const capSavedDetails: SavedDetailRecord[] = [];
+        const capSavedVersions: Array<{ ID: string; Configuration: string | null }> = [];
+        const capMutationEvents: ArtifactLiveMutationEvent[] = [];
+        SetArtifactLiveMutationHook((evt) => {
+            capMutationEvents.push(evt);
+        });
+        SetArtifactLiveContentReaderHook(async () => ({
+            Content: audioJson,
+            Configuration: JSON.stringify({ suggestions: existingFiftyOne }),
+            VersionNumber: 1,
+            VersionID: VERSION_ID
+        }));
+        vi.spyOn(AgentRunner.prototype, 'RunAgent').mockResolvedValue({
+            success: true,
+            payload: {
+                reply: 'Expanded Q3 mobility analysis.',
+                replacement: 'ICF regional transit benchmark summary. '.repeat(260)
+            },
+            agentRun: { ID: 'run-media-cap', Status: 'Completed' }
+        } as never);
+
+        const capProvider = createMockProvider({
+            entities: [makeArtifactEntityInfo()],
+            artifacts: [{ ID: ARTIFACT_ID, Name: 'ICF Audio Briefing', Type: 'Audio Production' }],
+            conversations: [
+                {
+                    ID: CONVERSATION_ID,
+                    LinkedEntityID: ARTIFACT_ENTITY_ID,
+                    LinkedRecordID: ARTIFACT_ID,
+                    AnchorType: 'TimelineRange',
+                    AnchorMetadata: JSON.stringify({ BeatID: 'beat-1', quote: 'Welcome to the ICF briefing.' })
+                }
+            ],
+            versions: [
+                {
+                    ID: VERSION_ID,
+                    VersionNumber: 1,
+                    Content: audioJson,
+                    Configuration: JSON.stringify({ suggestions: existingFiftyOne })
+                }
+            ],
+            savedDetails: capSavedDetails,
+            savedVersions: capSavedVersions
+        });
+
+        const capRes = await resolver.ExecuteAnchoredCommentAgentMention(
+            ARTIFACT_ID,
+            'EditorAgent',
+            'suggest',
+            '@EditorAgent expand briefing',
+            'Welcome to the ICF briefing.',
+            makeContext(user, capProvider),
+            CONVERSATION_ID
+        );
+        expect(capRes.Success).toBe(false);
+        expect(capRes.ErrorMessage).toMatch(/Media suggestion rejected/i);
+        expect(capSavedVersions).toHaveLength(0);
+        expect(capMutationEvents).toHaveLength(0);
+
+        // 3. Valid Media suggestion alongside a pre-existing poisoned WordTimings entry strips ONLY the WordTimings entry and saves the clean suggestion
+        const validSavedDetails: SavedDetailRecord[] = [];
+        const validSavedVersions: Array<{ ID: string; Configuration: string | null }> = [];
+        const validMutationEvents: ArtifactLiveMutationEvent[] = [];
+        SetArtifactLiveMutationHook((evt) => {
+            validMutationEvents.push(evt);
+        });
+        SetArtifactLiveContentReaderHook(async () => ({
+            Content: audioJson,
+            Configuration: JSON.stringify({
+                suggestions: [
+                    {
+                        SuggestionID: 'sug-poison-wt',
+                        Domain: 'audio',
+                        ProposedValue: 'Old suggestion',
+                        WordTimings: [{ word: 'Old', start: 0, end: 0.2 }],
+                        Status: 'Pending'
+                    }
+                ]
+            }),
+            VersionNumber: 1,
+            VersionID: VERSION_ID
+        }));
+        vi.spyOn(AgentRunner.prototype, 'RunAgent').mockResolvedValue({
+            success: true,
+            payload: {
+                reply: 'Tightened opening phrase.',
+                replacement: 'Welcome to the Q3 ICF regional mobility briefing.'
+            },
+            agentRun: { ID: 'run-media-valid', Status: 'Completed' }
+        } as never);
+
+        const validProvider = createMockProvider({
+            entities: [makeArtifactEntityInfo()],
+            artifacts: [{ ID: ARTIFACT_ID, Name: 'ICF Audio Briefing', Type: 'Audio Production' }],
+            conversations: [
+                {
+                    ID: CONVERSATION_ID,
+                    LinkedEntityID: ARTIFACT_ENTITY_ID,
+                    LinkedRecordID: ARTIFACT_ID,
+                    AnchorType: 'TimelineRange',
+                    AnchorMetadata: JSON.stringify({ BeatID: 'beat-1', quote: 'Welcome to the ICF briefing.' })
+                }
+            ],
+            versions: [{ ID: VERSION_ID, VersionNumber: 1, Content: audioJson, Configuration: null }],
+            savedDetails: validSavedDetails,
+            savedVersions: validSavedVersions
+        });
+
+        const validRes = await resolver.ExecuteAnchoredCommentAgentMention(
+            ARTIFACT_ID,
+            'EditorAgent',
+            'suggest',
+            '@EditorAgent tighten opener',
+            'Welcome to the ICF briefing.',
+            makeContext(user, validProvider),
+            CONVERSATION_ID
+        );
+        expect(validRes.Success).toBe(true);
+        expect(validSavedVersions).toHaveLength(1);
+        const savedCfg = JSON.parse(validSavedVersions[0].Configuration ?? '{}') as {
+            suggestions?: Array<Record<string, unknown>>;
+        };
+        expect(savedCfg.suggestions).toHaveLength(1);
+        expect(savedCfg.suggestions?.[0]?.['SuggestionID']).not.toBe('sug-poison-wt');
+        expect(savedCfg.suggestions?.[0]?.['ProposedReplacement']).toBe('Welcome to the Q3 ICF regional mobility briefing.');
+        expect(Buffer.byteLength(validSavedVersions[0].Configuration ?? '', 'utf8')).toBeLessThan(MEDIA_YJS_MAX_BYTES);
+        expect(validMutationEvents).toHaveLength(1);
     });
 });

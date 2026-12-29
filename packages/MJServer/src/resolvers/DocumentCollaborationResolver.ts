@@ -9,6 +9,7 @@ import {
     GovernedArtifactService,
     ResolvePresenceDomain
 } from '@memberjunction/ai-agents';
+import { IsMediaArtifactTypeName, ParseMediaProjectContent } from '@memberjunction/artifacts-core';
 import type { ArtifactJsonValue, ExecuteAgentResult, MJAIAgentEntityExtended } from '@memberjunction/ai-core-plus';
 import { AIEngineBase } from '@memberjunction/ai-engine-base';
 import { IMetadataProvider, IsUniqueViolation, LogError, Metadata, RunView, UserInfo } from '@memberjunction/core';
@@ -1146,7 +1147,7 @@ export class DocumentCollaborationResolver extends ResolverBase {
             }
             const finalReply = replyBody || `Suggested revision for "${trimmedQuote || 'anchored block'}".`;
             if (proposedReplacement && trimmedQuote && perms.CanEdit) {
-                await this.persistStructuredSuggestion(provider, user, {
+                const persistResult = await this.persistStructuredSuggestion(provider, user, {
                     artifactId: normalizedArtifactId,
                     currentContent,
                     anchorQuote: trimmedQuote,
@@ -1155,6 +1156,14 @@ export class DocumentCollaborationResolver extends ResolverBase {
                     agentName: agent.Name ?? normalizedHandle,
                     rawAnchorMetadata: matchedAnchorMetadataRaw
                 });
+                if (!persistResult.Persisted && persistResult.RejectedReason) {
+                    return {
+                        Success: false,
+                        AgentHandle: normalizedHandle,
+                        AgentMode: normalizedMode,
+                        ErrorMessage: `Media suggestion rejected: ${persistResult.RejectedReason}`
+                    };
+                }
             }
             await this.persistAnchoredAgentReplyIfThreadExists(
                 provider,
@@ -1592,6 +1601,43 @@ export class DocumentCollaborationResolver extends ResolverBase {
         }
     }
 
+    private validateMediaSuggestionsBeforePersist(
+        provider: IMetadataProvider,
+        user: UserInfo,
+        artifactId: string,
+        currentContent: string,
+        recordId: string,
+        candidates: Array<Record<string, ArtifactJsonValue>>
+    ): { Allowed: boolean; AcceptedSuggestions: Array<Record<string, ArtifactJsonValue>>; RejectedReason?: string } {
+        const validation = ArtifactCollaborationServer.Instance.ValidateMediaSuggestionsForArtifact(
+            artifactId,
+            candidates,
+            {
+                fallbackContent: currentContent,
+                replace: true,
+                provider,
+                contextUser: user
+            }
+        );
+        const rejectedCurrent = validation.RejectedSuggestions.find((entry) => entry.SuggestionID === recordId);
+        if (rejectedCurrent) {
+            LogError(
+                `DocumentCollaborationResolver.persistStructuredSuggestion rejected invalid Media suggestion '${recordId}' for artifact '${artifactId}': ${rejectedCurrent.Reason}`
+            );
+            return { Allowed: false, AcceptedSuggestions: [], RejectedReason: rejectedCurrent.Reason };
+        }
+        if (validation.RejectedSuggestions.length > 0) {
+            LogError(
+                `DocumentCollaborationResolver.persistStructuredSuggestion dropped ${validation.RejectedSuggestions.length} invalid existing Media suggestion(s) on artifact '${artifactId}' before saving Configuration.`
+            );
+        }
+        const accepted = validation.AcceptedSuggestions.filter(
+            (item): item is Record<string, ArtifactJsonValue> =>
+                Boolean(item) && typeof item === 'object' && !Array.isArray(item)
+        );
+        return { Allowed: true, AcceptedSuggestions: accepted };
+    }
+
     private async persistStructuredSuggestion(
         provider: IMetadataProvider,
         user: UserInfo,
@@ -1604,12 +1650,36 @@ export class DocumentCollaborationResolver extends ResolverBase {
             agentName: string;
             rawAnchorMetadata?: string | null;
         }
-    ): Promise<void> {
+    ): Promise<{ Persisted: boolean; RejectedReason?: string }> {
         try {
-            const domain = await this.resolveSuggestionDomain(provider, user, params.artifactId, params.rawAnchorMetadata);
+            const artifactTypeName = await this.lookupArtifactTypeName(provider, user, params.artifactId);
+            const isMediaArtifact =
+                IsMediaArtifactTypeName(artifactTypeName) ||
+                ParseMediaProjectContent(params.currentContent) !== null;
+            const domain = this.resolveSuggestionDomainFromMetadata(artifactTypeName, params.rawAnchorMetadata);
             const record = this.buildStructuredSuggestionRecord(domain, user, params);
             const existing = await this.loadExistingSuggestions(provider, user, params.artifactId);
-            const nextSuggestions = [...existing.filter((item) => item.SuggestionID !== record.SuggestionID), record];
+            let nextSuggestions: Array<Record<string, ArtifactJsonValue>> = [
+                ...existing.filter((item) => item.SuggestionID !== record.SuggestionID),
+                record
+            ];
+
+            if (isMediaArtifact) {
+                const recordId = typeof record.SuggestionID === 'string' ? record.SuggestionID : '';
+                const check = this.validateMediaSuggestionsBeforePersist(
+                    provider,
+                    user,
+                    params.artifactId,
+                    params.currentContent,
+                    recordId,
+                    nextSuggestions
+                );
+                if (!check.Allowed) {
+                    return { Persisted: false, RejectedReason: check.RejectedReason };
+                }
+                nextSuggestions = check.AcceptedSuggestions;
+            }
+
             const savedVersion = await this.saveSuggestionsToLatestVersion(provider, user, params.artifactId, nextSuggestions);
 
             const liveMutationHook = GetArtifactLiveMutationHook();
@@ -1627,12 +1697,14 @@ export class DocumentCollaborationResolver extends ResolverBase {
                     agentName: params.agentName
                 });
             }
+            return { Persisted: savedVersion !== null };
         } catch (err) {
             LogError(
                 `DocumentCollaborationResolver.persistStructuredSuggestion error for artifact '${params.artifactId}': ${
                     err instanceof Error ? err.message : String(err)
                 }`
             );
+            return { Persisted: false };
         }
     }
 
@@ -1684,24 +1756,11 @@ export class DocumentCollaborationResolver extends ResolverBase {
         };
     }
 
-    private async resolveSuggestionDomain(
+    private async lookupArtifactTypeName(
         provider: IMetadataProvider,
         user: UserInfo,
-        artifactId: string,
-        rawAnchorMetadata?: string | null
-    ): Promise<'document' | 'spreadsheet' | 'slides'> {
-        if (rawAnchorMetadata) {
-            const parsedAnchor = this.parseSuggestionAnchorFields(rawAnchorMetadata);
-            if (parsedAnchor.SheetID || parsedAnchor.Range) {
-                return 'spreadsheet';
-            }
-            if (parsedAnchor.SlideID || parsedAnchor.RegionID) {
-                return 'slides';
-            }
-            if (parsedAnchor.BlockID) {
-                return 'document';
-            }
-        }
+        artifactId: string
+    ): Promise<string | undefined> {
         try {
             const rv = RunView.FromMetadataProvider(provider);
             const artRes = await rv.RunView<{ Type?: string | null }>(
@@ -1715,12 +1774,32 @@ export class DocumentCollaborationResolver extends ResolverBase {
                 },
                 user
             );
-            const resolved = ResolvePresenceDomain(artRes.Results?.[0]?.Type ?? undefined);
-            if (resolved === 'spreadsheet' || resolved === 'slides' || resolved === 'document') {
-                return resolved;
-            }
+            const rawType = artRes.Results?.[0]?.Type;
+            return typeof rawType === 'string' && rawType.trim().length > 0 ? rawType.trim() : undefined;
         } catch {
-            // Default to document domain when artifact type lookup is unavailable.
+            return undefined;
+        }
+    }
+
+    private resolveSuggestionDomainFromMetadata(
+        artifactTypeName?: string,
+        rawAnchorMetadata?: string | null
+    ): 'document' | 'spreadsheet' | 'slides' {
+        if (rawAnchorMetadata) {
+            const parsedAnchor = this.parseSuggestionAnchorFields(rawAnchorMetadata);
+            if (parsedAnchor.SheetID || parsedAnchor.Range) {
+                return 'spreadsheet';
+            }
+            if (parsedAnchor.SlideID || parsedAnchor.RegionID) {
+                return 'slides';
+            }
+            if (parsedAnchor.BlockID) {
+                return 'document';
+            }
+        }
+        const resolved = ResolvePresenceDomain(artifactTypeName);
+        if (resolved === 'spreadsheet' || resolved === 'slides' || resolved === 'document') {
+            return resolved;
         }
         return 'document';
     }
