@@ -3,8 +3,9 @@ import type { UserInfo } from '@memberjunction/core';
 
 /**
  * MJ-125: `VerifyUserRecord` resolves cached users through `UserCache.Instance.UsersByEmail`
- * instead of scanning `UserCache.Instance.Users`, logs `BlankEmailUserIDs`, and preserves the
- * lowest-ID tie-break for duplicate emails (`UsersByEmail` is ID-sorted on `next`).
+ * instead of scanning `UserCache.Instance.Users` and logs `BlankEmailUserIDs`. Duplicate emails are
+ * refused rather than resolved by the lowest ID (#6107: an email alone cannot say which record a
+ * login belongs to).
  */
 const A = '11111111-1111-4111-8111-111111111111';
 const B = '22222222-2222-4222-8222-222222222222';
@@ -122,16 +123,18 @@ describe('MJServer VerifyUserRecord (MJ-125)', () => {
         expect(mockFindUser).not.toHaveBeenCalled();
     });
 
-    it('two users with one address: resolves to the first ID-sorted match and logs AMBIGUOUS LOGIN', async () => {
+    it('two users with one address: refuses the login instead of picking one, and logs AMBIGUOUS LOGIN REFUSED', async () => {
         const userA = makeUser(A, 'SHARED@example.org');
         const userD = makeUser(D, 'shared@example.org');
-        // UsersByEmail returns ID-sorted results on next
         mockByEmail.mockReturnValue([userA, userD]);
 
         const resolved = await VerifyUserRecord('shared@example.org', 'S', 'U', 'example.org', undefined, false);
 
-        expect(resolved?.ID).toBe(A);
-        expect(mockLogError).toHaveBeenCalledWith(expect.stringContaining('AMBIGUOUS LOGIN'));
+        expect(resolved).toBeUndefined();
+        expect(mockFindUser).not.toHaveBeenCalled();
+        expect(mockLogError).toHaveBeenCalledWith(expect.stringContaining('AMBIGUOUS LOGIN REFUSED'));
+        expect(mockLogError).toHaveBeenCalledWith(expect.stringContaining(A));
+        expect(mockLogError).toHaveBeenCalledWith(expect.stringContaining(D));
     });
 
     it('logs SYSTEM METADATA ISSUE for each ID in BlankEmailUserIDs', async () => {

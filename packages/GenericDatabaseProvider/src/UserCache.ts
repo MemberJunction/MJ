@@ -776,6 +776,15 @@ export class UserCache extends BaseSingleton<UserCache> {
         }
         // Keep the array instance: callers (MJServer auth) hold and push to it.
         this.AddOrUpdateUser(user);
+        // Cache every other row the query returned too, not only the first: an email can match
+        // several User records, and the login path counts the cached matches to refuse an
+        // ambiguous login instead of taking one. Each row is claimed on its own, so a newer read
+        // of that user still wins.
+        for (const row of loaded ?? []) {
+          if (row !== user && this._readOrder.Claim(row.ID, readSeq)) {
+            this.AddOrUpdateUser(row);
+          }
+        }
         LogStatusEx({ message: `UserCache: loaded user ${user.ID} on demand — it was created after this process last refreshed`, verboseOnly: true });
         return user;
       } catch (e) {
@@ -785,6 +794,42 @@ export class UserCache extends BaseSingleton<UserCache> {
         }
         return undefined;
       }
+    }
+
+    /**
+     * Counts User records matching `email` (case-insensitively, trimmed). Queries the database when
+     * a provider is attached so duplicates created on another server since the last cache refresh
+     * are still detected; falls back to the cached count when no provider is available or the query
+     * fails.
+     */
+    public async CountUsersByEmail(email: string): Promise<number> {
+      const normalized = email?.trim().toLowerCase();
+      if (!normalized) {
+        return 0;
+      }
+      const cachedCount = this.UsersByEmail(normalized).length;
+      if (!this._provider) {
+        return cachedCount;
+      }
+      const provider = this._provider;
+      const systemUser = await this.resolveSystemUserForCacheLoad(provider);
+      return RLSSessionContext.Instance.RunWithUser(systemUser, async () => {
+        try {
+          const countCol = provider.QuoteIdentifier('RowCount');
+          const emailCol = provider.QuoteIdentifier('Email');
+          const rows = await provider.ExecuteSQL<{ RowCount: number }>(
+            `SELECT COUNT(*) AS ${countCol} FROM ${this.viewFor(provider, USERS_ENTITY, 'vwUsers')} WHERE LOWER(${emailCol}) = '${EscapeSQLString(normalized)}'`,
+            undefined,
+            { description: 'UserCache.CountUsersByEmail', ignoreLogging: true },
+            systemUser
+          );
+          const dbCount = Number(rows?.[0]?.RowCount ?? 0);
+          return Math.max(dbCount, cachedCount);
+        } catch (e) {
+          LogError(`UserCache.CountUsersByEmail failed: ${e instanceof Error ? e.message : String(e)}`);
+          return cachedCount;
+        }
+      });
     }
 
     /**
