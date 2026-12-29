@@ -35,6 +35,7 @@ export * from "./generic/entityRecordNameCache";
 export * from "./generic/recordChangeFieldSecurity";
 export * from "./generic/recordReadability";
 export * from "./generic/entityValueFieldSecurity";
+export * from "./generic/protectedEncryptedFields";
 export * from "./generic/indexRestrictedFields";
 export * from "./generic/constraintErrorRedaction";
 export * from "./generic/constraintViolationMessages";

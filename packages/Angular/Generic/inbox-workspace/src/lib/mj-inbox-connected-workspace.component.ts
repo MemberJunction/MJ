@@ -2055,6 +2055,9 @@ export class MJInboxConnectedWorkspaceComponent
           if (res.MessageID && affectedThreadId) {
             this.outboxThreadByMessageId.Set(res.MessageID, affectedThreadId);
           }
+          if (res.OutboxState === 'Queued' && affectedThreadId) {
+            this.activeSelectedThreadID = affectedThreadId;
+          }
           void this.refreshAfterOutboundMutation(affectedThreadId);
         }
         return res;
@@ -2163,10 +2166,11 @@ export class MJInboxConnectedWorkspaceComponent
         return res;
       },
       OnSearchPromotionTargets: (query) => getAdapter().SearchPromotionTargets(query),
-      OnSearchRecipients: (query) =>
+      OnSearchRecipients: (query, accountID) =>
         getAdapter().SearchRecipientCandidates(
           query,
           this.WorkspaceData.Governance.EffectivePolicy.InternalDomains,
+          accountID,
         ),
       OnSaveRule: async (rule) => {
         const res = await getAdapter().SaveRule(rule);
