@@ -98,7 +98,8 @@ export interface DiagramRepairDiagnostic {
         | 'default-page-synthesized'
         | 'default-layer-synthesized'
         | 'incomplete-row-repaired'
-        | 'semantic-model-pruned';
+        | 'semantic-model-pruned'
+        | 'card-kind-repaired';
     ElementID: string;
     Message: string;
 }
@@ -758,6 +759,14 @@ export function MaterializeDiagram(raw: RawDiagramCrdtSnapshot): MaterializedDia
             }
         }
         repairNodePageReference(n, pageSet, diagnostics);
+        if (n.Kind === 'card' && !n.Card) {
+            diagnostics.push({
+                Code: 'card-kind-repaired',
+                ElementID: n.ID,
+                Message: `Downgraded card node '${n.ID}' to 'process' because Card payload was removed.`,
+            });
+            n.Kind = 'process';
+        }
         nodeById.Set(n.ID, n);
     }
     const nodeEffectivePorts = buildEffectiveNodePortIndex(nodes);
@@ -789,6 +798,14 @@ export function MaterializeDiagram(raw: RawDiagramCrdtSnapshot): MaterializedDia
         if (ann.Anchor && !isAnchorResolvable(ann.Anchor, ann.PageID, pageSet, nodeById, edgeById, groupById, annById, ann.ID)) {
             diagnostics.push({ Code: 'anchor-detached', ElementID: ann.ID, Message: `Detached dangling or cross-page anchor on '${ann.ID}'.` });
             delete ann.Anchor;
+        }
+        if (ann.Kind !== 'callout' && ann.Card !== undefined) {
+            diagnostics.push({
+                Code: 'card-kind-repaired',
+                ElementID: ann.ID,
+                Message: `Dropped Card payload from '${ann.Kind}' annotation '${ann.ID}' (Card is only valid on callout annotations).`,
+            });
+            delete ann.Card;
         }
     }
 

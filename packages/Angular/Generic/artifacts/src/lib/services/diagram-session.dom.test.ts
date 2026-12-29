@@ -681,8 +681,7 @@ describe('PR1-S27: Diagram browser session, ticket negotiation, selective undo, 
         Y.applyUpdate(corruptPeer, Y.encodeStateAsUpdate(session.YDoc));
         corruptPeer.transact(() => {
             const target = corruptPeer.getMap<Y.Map<unknown>>('nodes').get('n-jury')!;
-            target.set('Kind', 'card');
-            target.delete('Card');
+            target.set('Kind', 'invalid-corrupt-kind');
         }, 'local');
         const corruptDelta = Y.encodeStateAsUpdate(corruptPeer, Y.encodeStateVector(session.YDoc));
 
@@ -749,8 +748,7 @@ describe('PR1-S27: Diagram browser session, ticket negotiation, selective undo, 
             rawSession.YDoc.transact(() => {
                 const row = rawSession.YDoc.getMap<Y.Map<unknown>>('nodes').get('n-intake')!;
                 row.set('Label', 'Unsent Raw Draft Label');
-                row.set('Kind', 'card');
-                row.delete('Card');
+                row.set('Kind', 'invalid-corrupt-kind');
             }, 'local');
         }).not.toThrow();
         expect(ReconstructDiagramJsonFromCrdt(rawSession.YDoc)).toBeNull();

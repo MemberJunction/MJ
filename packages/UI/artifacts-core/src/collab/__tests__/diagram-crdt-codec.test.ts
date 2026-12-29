@@ -1803,4 +1803,145 @@ describe('diagram-crdt-codec (shared L0 single source of truth in @memberjunctio
             cleanup();
         }
     });
+
+    it("repairs concurrent Card/Kind conflicts on nodes and annotations in both merge orders and under selective undo", () => {
+        const cardPayload = { Kind: "EntityView" as const, ViewID: "v-icf-1", EntityName: "ICF Entries", ValueField: "Score", Display: "kpi" as const };
+
+        // 1. Callout annotation: A changes Kind -> sticky while B adds Card (both merge orders)
+        for (const order of ["AB", "BA"] as const) {
+            const base: DiagramDocument = {
+                SchemaVersion: 2,
+                ID: "doc-card-kind-ann",
+                Title: "Card/Kind Annotation Conflict",
+                Pages: [{ ID: "page-1", Name: "Main", Order: 0 }],
+                Layers: [{ ID: "layer-1", PageID: "page-1", Name: "Default", Visible: true, Locked: false, Order: 0 }],
+                Groups: [],
+                Nodes: [{ ID: "n-1", Kind: "process", Label: "Intake", Position: { X: 40, Y: 40 }, Size: { Width: 180, Height: 60 }, PageID: "page-1", LayerID: "layer-1" }],
+                Edges: [],
+                Annotations: [{ ID: "ann-1", Kind: "callout", Text: "Audit note", Position: { X: 260, Y: 40 }, Size: { Width: 200, Height: 80 }, PageID: "page-1", LayerID: "layer-1" }],
+            };
+            const docA = new Y.Doc();
+            const docB = new Y.Doc();
+            PopulateDiagramCrdt(docA, base, { Origin: "seed" });
+            Y.applyUpdate(docB, Y.encodeStateAsUpdate(docA));
+
+            docA.transact(() => {
+                docA.getMap<Y.Map<unknown>>(DIAGRAM_ANNOTATIONS_MAP).get("ann-1")!.set("Kind", "sticky");
+            }, "local");
+            docB.transact(() => {
+                docB.getMap<Y.Map<unknown>>(DIAGRAM_ANNOTATIONS_MAP).get("ann-1")!.set("Card", cardPayload);
+            }, "local");
+
+            const uA = Y.encodeStateAsUpdate(docA);
+            const uB = Y.encodeStateAsUpdate(docB);
+            if (order === "AB") {
+                Y.applyUpdate(docA, uB);
+                Y.applyUpdate(docB, uA);
+            } else {
+                Y.applyUpdate(docB, uA);
+                Y.applyUpdate(docA, uB);
+            }
+            for (const replica of [docA, docB]) {
+                const json = ReconstructDiagramJsonFromCrdt(replica);
+                expect(json).not.toBeNull();
+                const mat = ReadDiagramFromCrdt(replica)!;
+                expect(mat.Document.Annotations?.[0]?.Kind).toBe("sticky");
+                expect(mat.Document.Annotations?.[0]?.Card).toBeUndefined();
+                expect(mat.Diagnostics.some((d) => d.Code === "card-kind-repaired" && d.ElementID === "ann-1")).toBe(true);
+            }
+            docA.destroy();
+            docB.destroy();
+        }
+
+        // 2. Process node with Card: A changes Kind -> card while B deletes Card (both merge orders)
+        for (const order of ["AB", "BA"] as const) {
+            const base: DiagramDocument = {
+                SchemaVersion: 2,
+                ID: "doc-card-kind-node",
+                Title: "Card/Kind Node Conflict",
+                Pages: [{ ID: "page-1", Name: "Main", Order: 0 }],
+                Layers: [{ ID: "layer-1", PageID: "page-1", Name: "Default", Visible: true, Locked: false, Order: 0 }],
+                Groups: [],
+                Nodes: [{ ID: "n-card", Kind: "process", Label: "KPI Node", Position: { X: 40, Y: 40 }, Size: { Width: 180, Height: 80 }, PageID: "page-1", LayerID: "layer-1", Card: cardPayload }],
+                Edges: [],
+                Annotations: [],
+            };
+            const docA = new Y.Doc();
+            const docB = new Y.Doc();
+            PopulateDiagramCrdt(docA, base, { Origin: "seed" });
+            Y.applyUpdate(docB, Y.encodeStateAsUpdate(docA));
+
+            docA.transact(() => {
+                docA.getMap<Y.Map<unknown>>(DIAGRAM_NODES_MAP).get("n-card")!.set("Kind", "card");
+            }, "local");
+            docB.transact(() => {
+                docB.getMap<Y.Map<unknown>>(DIAGRAM_NODES_MAP).get("n-card")!.delete("Card");
+            }, "local");
+
+            const uA = Y.encodeStateAsUpdate(docA);
+            const uB = Y.encodeStateAsUpdate(docB);
+            if (order === "AB") {
+                Y.applyUpdate(docA, uB);
+                Y.applyUpdate(docB, uA);
+            } else {
+                Y.applyUpdate(docB, uA);
+                Y.applyUpdate(docA, uB);
+            }
+            for (const replica of [docA, docB]) {
+                const json = ReconstructDiagramJsonFromCrdt(replica);
+                expect(json).not.toBeNull();
+                const mat = ReadDiagramFromCrdt(replica)!;
+                expect(mat.Document.Nodes[0]?.Kind).toBe("process");
+                expect(mat.Document.Nodes[0]?.Card).toBeUndefined();
+                expect(mat.Diagnostics.some((d) => d.Code === "card-kind-repaired" && d.ElementID === "n-card")).toBe(true);
+            }
+            docA.destroy();
+            docB.destroy();
+        }
+
+        // 3. Selective undo: A changes sticky -> callout, B adds Card, A undoes -> valid repaired sticky
+        {
+            const base: DiagramDocument = {
+                SchemaVersion: 2,
+                ID: "doc-card-kind-undo",
+                Title: "Card/Kind Selective Undo",
+                Pages: [{ ID: "page-1", Name: "Main", Order: 0 }],
+                Layers: [{ ID: "layer-1", PageID: "page-1", Name: "Default", Visible: true, Locked: false, Order: 0 }],
+                Groups: [],
+                Nodes: [{ ID: "n-1", Kind: "process", Label: "Intake", Position: { X: 40, Y: 40 }, Size: { Width: 180, Height: 60 }, PageID: "page-1", LayerID: "layer-1" }],
+                Edges: [],
+                Annotations: [{ ID: "ann-1", Kind: "sticky", Text: "Claire note", Position: { X: 260, Y: 40 }, Size: { Width: 200, Height: 80 }, PageID: "page-1", LayerID: "layer-1" }],
+            };
+            const docA = new Y.Doc();
+            const docB = new Y.Doc();
+            PopulateDiagramCrdt(docA, base, { Origin: "seed" });
+            Y.applyUpdate(docB, Y.encodeStateAsUpdate(docA));
+            const undoA = new Y.UndoManager([docA.getMap(DIAGRAM_ANNOTATIONS_MAP)], { trackedOrigins: new Set(["local"]) });
+            const cleanup = AttachDiagramUndoRowGuard(docA, undoA);
+
+            docA.transact(() => {
+                docA.getMap<Y.Map<unknown>>(DIAGRAM_ANNOTATIONS_MAP).get("ann-1")!.set("Kind", "callout");
+            }, "local");
+            Y.applyUpdate(docB, Y.encodeStateAsUpdate(docA));
+
+            docB.transact(() => {
+                docB.getMap<Y.Map<unknown>>(DIAGRAM_ANNOTATIONS_MAP).get("ann-1")!.set("Card", cardPayload);
+            }, "local");
+            Y.applyUpdate(docA, Y.encodeStateAsUpdate(docB));
+
+            expect(undoA.undo()).not.toBeNull();
+            Y.applyUpdate(docB, Y.encodeStateAsUpdate(docA));
+
+            for (const replica of [docA, docB]) {
+                expect(ReconstructDiagramJsonFromCrdt(replica)).not.toBeNull();
+                const mat = ReadDiagramFromCrdt(replica)!;
+                expect(mat.Document.Annotations?.[0]?.Kind).toBe("sticky");
+                expect(mat.Document.Annotations?.[0]?.Card).toBeUndefined();
+                expect(mat.Diagnostics.some((d) => d.Code === "card-kind-repaired" && d.ElementID === "ann-1")).toBe(true);
+            }
+            cleanup();
+            docA.destroy();
+            docB.destroy();
+        }
+    });
 });

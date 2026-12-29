@@ -520,4 +520,155 @@ describe('PR1-S26: Two-server Diagram relay, 262,144-byte hydration threshold, p
         clientA.destroy();
         clientB.destroy();
     });
+
+    it("accepts and compacts concurrent callout Kind/Card edits across two pods without leaving the room stuck", async () => {
+        const cardPayload = {
+            Kind: "EntityView" as const,
+            ViewID: "v-icf-relay",
+            EntityName: "ICF Entries",
+            ValueField: "Score",
+            Display: "kpi" as const,
+        };
+        const baseDoc: DiagramDocument = {
+            SchemaVersion: 2,
+            ID: "icf-two-pod-card-kind-repair",
+            Title: "ICF Two-Pod Card Kind Repair",
+            Direction: "vertical",
+            Pages: [{ ID: "page-1", Name: "Judging Floor", Order: 0 }],
+            Layers: [{ ID: "layer-1", PageID: "page-1", Name: "Layer 1", Order: 0, Visible: true, Locked: false }],
+            Groups: [],
+            Nodes: [
+                {
+                    ID: "n-relay-card",
+                    Kind: "process",
+                    Label: "ICF Intake",
+                    Position: { X: 80, Y: 40 },
+                    Size: { Width: 180, Height: 60 },
+                    Ports: [],
+                    PageID: "page-1",
+                    LayerID: "layer-1",
+                    Card: cardPayload,
+                },
+            ],
+            Edges: [],
+            Annotations: [
+                {
+                    ID: "ann-relay-card",
+                    Kind: "callout",
+                    Text: "ICF Audit Note",
+                    Position: { X: 300, Y: 40 },
+                    Size: { Width: 200, Height: 80 },
+                    PageID: "page-1",
+                    LayerID: "layer-1",
+                },
+            ],
+        };
+
+        const db = createSharedDb(ExportDiagramToJson(baseDoc, false));
+        const sharedProvider = db.makeProvider("icf-tenant-two-pod-card-kind");
+        podA.SetMetadataProviderOverride(sharedProvider);
+        podB.SetMetadataProviderOverride(sharedProvider);
+
+        const roomA = await podA.GetOrCreateRoom(SHARED_DIAGRAM_ID, userA, sharedProvider);
+        const roomB = await podB.GetOrCreateRoom(SHARED_DIAGRAM_ID, userB, sharedProvider);
+
+        const queuedRelayMsgs: YjsRelayMessage[] = [];
+        const origPublish = bus.Publish.bind(bus);
+        const publishSpy = vi.spyOn(bus, "Publish").mockImplementation(async (msg) => {
+            queuedRelayMsgs.push(msg);
+        });
+
+        const clientA = new Y.Doc();
+        const clientB = new Y.Doc();
+        Y.applyUpdate(clientA, Y.encodeStateAsUpdate(roomA!.Doc));
+        Y.applyUpdate(clientB, Y.encodeStateAsUpdate(roomB!.Doc));
+
+        // Pod A accepts annotation Kind -> sticky and node Kind -> card
+        clientA.transact(() => {
+            clientA.getMap<Y.Map<unknown>>(DIAGRAM_ANNOTATIONS_MAP).get("ann-relay-card")!.set("Kind", "sticky");
+            clientA.getMap<Y.Map<unknown>>(DIAGRAM_NODES_MAP).get("n-relay-card")!.set("Kind", "card");
+        }, "local");
+        const deltaA = Y.encodeStateAsUpdate(clientA, Y.encodeStateVector(roomA!.Doc));
+        const valA = ValidateIncomingRoomUpdate({
+            RoomKind: "diagram",
+            RoomDoc: roomA!.Doc,
+            HasActiveLocks: false,
+            CurrentContent: ReconstructDiagramJsonFromCrdt(roomA!.Doc)!,
+            IncomingUpdateBytes: deltaA,
+            ActorUserID: userA.ID,
+            IsOwner: true,
+            ExtractContent: (d) => ReconstructDiagramJsonFromCrdt(d) ?? "",
+        });
+        expect(valA.Allowed, valA.Reason).toBe(true);
+        Y.applyUpdate(roomA!.Doc, deltaA, "human-a");
+
+        // Pod B concurrently adds Card to annotation and deletes Card from node
+        clientB.transact(() => {
+            clientB.getMap<Y.Map<unknown>>(DIAGRAM_ANNOTATIONS_MAP).get("ann-relay-card")!.set("Card", cardPayload);
+            clientB.getMap<Y.Map<unknown>>(DIAGRAM_NODES_MAP).get("n-relay-card")!.delete("Card");
+        }, "local");
+        const deltaB = Y.encodeStateAsUpdate(clientB, Y.encodeStateVector(roomB!.Doc));
+        const valB = ValidateIncomingRoomUpdate({
+            RoomKind: "diagram",
+            RoomDoc: roomB!.Doc,
+            HasActiveLocks: false,
+            CurrentContent: ReconstructDiagramJsonFromCrdt(roomB!.Doc)!,
+            IncomingUpdateBytes: deltaB,
+            ActorUserID: userB.ID,
+            IsOwner: false,
+            ExtractContent: (d) => ReconstructDiagramJsonFromCrdt(d) ?? "",
+        });
+        expect(valB.Allowed, valB.Reason).toBe(true);
+        Y.applyUpdate(roomB!.Doc, deltaB, "human-b");
+
+        // Relay updates across both pods
+        publishSpy.mockRestore();
+        for (const msg of queuedRelayMsgs) {
+            await origPublish(msg);
+        }
+        await vi.waitFor(() => {
+            expect(roomA!.Doc.getMap<Y.Map<unknown>>(DIAGRAM_ANNOTATIONS_MAP).get("ann-relay-card")!.has("Card")).toBe(true);
+            expect(roomB!.Doc.getMap<Y.Map<unknown>>(DIAGRAM_ANNOTATIONS_MAP).get("ann-relay-card")!.get("Kind")).toBe("sticky");
+        });
+
+        const mergedJsonA = ReconstructDiagramJsonFromCrdt(roomA!.Doc);
+        const mergedJsonB = ReconstructDiagramJsonFromCrdt(roomB!.Doc);
+        expect(mergedJsonA).not.toBeNull();
+        expect(mergedJsonA).toBe(mergedJsonB);
+        const mergedDoc = ImportDiagramFromJson(mergedJsonA!);
+        expect(mergedDoc.Annotations?.[0]?.Kind).toBe("sticky");
+        expect(mergedDoc.Annotations?.[0]?.Card).toBeUndefined();
+        expect(mergedDoc.Nodes[0]?.Kind).toBe("process");
+        expect(mergedDoc.Nodes[0]?.Card).toBeUndefined();
+
+        // Subsequent write, flush, and compaction succeed on the converged room
+        const laterClient = new Y.Doc();
+        Y.applyUpdate(laterClient, Y.encodeStateAsUpdate(roomA!.Doc));
+        laterClient.transact(() => {
+            laterClient.getMap<Y.Map<unknown>>(DIAGRAM_ANNOTATIONS_MAP).get("ann-relay-card")!.set("Text", "ICF Post-Merge Note");
+        }, "local");
+        const laterDelta = Y.encodeStateAsUpdate(laterClient, Y.encodeStateVector(roomA!.Doc));
+        const laterVal = ValidateIncomingRoomUpdate({
+            RoomKind: "diagram",
+            RoomDoc: roomA!.Doc,
+            HasActiveLocks: false,
+            CurrentContent: mergedJsonA!,
+            IncomingUpdateBytes: laterDelta,
+            ActorUserID: userA.ID,
+            IsOwner: true,
+            ExtractContent: (d) => ReconstructDiagramJsonFromCrdt(d) ?? "",
+        });
+        expect(laterVal.Allowed, laterVal.Reason).toBe(true);
+        Y.applyUpdate(roomA!.Doc, laterDelta, "human-a");
+
+        roomA!.DirtyVersion = true;
+        roomA!.DirtyWorkingState = true;
+        const compactRes = await podA.CompactRoomToArtifactVersion(SHARED_DIAGRAM_ID, userA, { Provider: sharedProvider });
+        expect(compactRes.Saved).toBe(true);
+        expect(ImportDiagramFromJson(db.versions[db.versions.length - 1]!.Content).Annotations?.[0]?.Text).toBe("ICF Post-Merge Note");
+
+        laterClient.destroy();
+        clientA.destroy();
+        clientB.destroy();
+    });
 });
