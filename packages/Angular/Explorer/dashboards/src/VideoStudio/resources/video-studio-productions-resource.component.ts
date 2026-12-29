@@ -90,7 +90,8 @@ interface SimpleCompanyRow {
   Name: string;
 }
 
-const VALID_PRODUCTION_STATUSES: ReadonlySet<VideoProductionStatus> = new Set<VideoProductionStatus>([
+const VALID_PRODUCTION_STATUSES: ReadonlySet<ProductionCardStatus> = new Set<ProductionCardStatus>([
+  'Draft',
   'Briefing',
   'Styled',
   'Storyboarded',
@@ -99,6 +100,9 @@ const VALID_PRODUCTION_STATUSES: ReadonlySet<VideoProductionStatus> = new Set<Vi
   'Composed',
   'RoughCut',
   'Reviewed',
+  'Rendered',
+  'Ready',
+  'Published',
   'Delivered',
   'Blocked',
 ]);
@@ -1456,20 +1460,7 @@ export class VideoStudioProductionsResourceComponent
 
     const savedVersionNumber =
       this.SelectedVersionEntity?.VersionNumber ?? this.SelectedProduction.VersionNumber;
-    const promptParts = [
-      `Run ${event.EditMode} image generation for "${production.Name}" (ArtifactID ${production.ID}, Version ${savedVersionNumber}, Iteration ${event.IterationID}):`,
-      event.Prompt,
-    ];
-    if (event.NegativePrompt) {
-      promptParts.push(`Avoid: ${event.NegativePrompt}`);
-    }
-    if (event.SourceVariantID) {
-      promptParts.push(`Source Variant: ${event.SourceVariantID}`);
-    }
-    if (event.BrandKitID) {
-      promptParts.push(`Brand Kit ID: ${event.BrandKitID}`);
-    }
-    const agentPrompt = promptParts.join('\n');
+    const agentPrompt = this.buildStudioGenerationPrompt(production, savedVersionNumber, event);
 
     this.ShowGridInFocusMode = false;
     if (this.SelectedProductionConversationId) {
@@ -1481,17 +1472,53 @@ export class VideoStudioProductionsResourceComponent
       this.suppressDuplicateSlideInArtifactPanel();
     } else {
       this.SlideInState.OpenNewProduction();
-      this.SlideInState.BriefTopic = event.Prompt;
+      if (event.MediaKind === 'video' || event.MediaKind === 'audio') {
+        const parsed = ParseMediaStudioSpec(this.SelectedVersionEntity?.Content, {
+          ArtifactID: production.ID,
+          Title: production.Name,
+          ArtifactTypeName: production.ArtifactTypeName,
+        });
+        this.applySpecBriefToSlideIn(production, parsed?.Spec ?? null);
+      } else {
+        this.SlideInState.BriefTopic = event.Prompt;
+      }
     }
 
     const dispatched = this.StudioSlideIn
       ? this.StudioSlideIn.DispatchGenerationPrompt(agentPrompt)
       : this.SlideInState.QueueGenerationPrompt(agentPrompt);
     if (!dispatched) {
-      this.StudioSaveError = 'Could not dispatch image generation prompt to the Video Studio panel.';
+      this.StudioSaveError = 'Could not dispatch media generation prompt to the Media Studio panel.';
     }
     this.syncAgentContext();
     this.cdr.markForCheck();
+  }
+
+  private buildStudioGenerationPrompt(
+    production: ProductionCardSnapshot,
+    savedVersionNumber: number,
+    event: MediaStudioGenerationRequestEvent,
+  ): string {
+    const promptParts: string[] =
+      event.MediaKind === 'image'
+        ? [
+            `Run ${event.EditMode} image generation for "${production.Name}" (ArtifactID ${production.ID}, Version ${savedVersionNumber}, Iteration ${event.IterationID}):`,
+            event.Prompt,
+          ]
+        : [
+            `Render ${event.MediaKind} cut for "${production.Name}" (ArtifactID ${production.ID}, Version ${savedVersionNumber}, Request ${event.IterationID}):`,
+            event.Prompt,
+          ];
+    if (event.NegativePrompt) {
+      promptParts.push(`Avoid: ${event.NegativePrompt}`);
+    }
+    if (event.SourceVariantID) {
+      promptParts.push(`Source Variant: ${event.SourceVariantID}`);
+    }
+    if (event.BrandKitID) {
+      promptParts.push(`Brand Kit ID: ${event.BrandKitID}`);
+    }
+    return promptParts.join('\n');
   }
 
   public async OnStudioPublished(result: MediaStudioPublishResult): Promise<void> {
@@ -1705,8 +1732,8 @@ export class VideoStudioProductionsResourceComponent
 
       const statusAttr = this.cleanAttributeValue(attrMap.get('status'));
       const status: ProductionCardStatus =
-        statusAttr && VALID_PRODUCTION_STATUSES.has(statusAttr as VideoProductionStatus)
-          ? (statusAttr as VideoProductionStatus)
+        statusAttr && VALID_PRODUCTION_STATUSES.has(statusAttr as ProductionCardStatus)
+          ? (statusAttr as ProductionCardStatus)
           : 'Unknown';
       const archetype = this.cleanAttributeValue(attrMap.get('archetype')) || '';
       const rawPosterFileId = this.cleanAttributeValue(attrMap.get('posterFileID'));

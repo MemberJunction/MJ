@@ -37,32 +37,29 @@
       </div>
 
       <div class="ms-header__actions">
-        <button
-          type="button"
-          mjButton
-          size="sm"
-          [variant]="IsSuggestingMode ? 'primary' : 'outline'"
-          data-testid="media-studio-suggest-toggle"
-          (click)="ToggleSuggestingMode()"
-        >
-          <i class="fa-solid fa-code-compare" aria-hidden="true"></i>
-          <span>Suggesting</span>
-          @if (PendingSuggestions.length > 0) {
-            <span class="ms-count-badge" data-testid="media-studio-suggestions-count">{{ PendingSuggestions.length }}</span>
-          }
-        </button>
-
-        @if (!Readonly) {
+        @if (!Readonly && !HasPlayableMedia && CanRequestDirectRender) {
           <button
             type="button"
             mjButton
             size="sm"
-            variant="outline"
-            data-testid="media-studio-pull-source-btn"
-            (click)="OpenSourcePicker()"
+            variant="primary"
+            data-testid="media-studio-header-render-btn"
+            (click)="RequestRender()"
           >
-            <i class="fa-solid fa-link" aria-hidden="true"></i>
-            <span>Pull Source</span>
+            <i [class]="RenderActionIcon" aria-hidden="true"></i>
+            <span>{{ RenderActionLabel }}</span>
+          </button>
+        } @else if (!Readonly && !HasPlayableMedia && CanJumpToRenderInStudio) {
+          <button
+            type="button"
+            mjButton
+            size="sm"
+            variant="primary"
+            data-testid="media-studio-header-render-in-studio-btn"
+            (click)="RequestOpenInVideoStudio(true)"
+          >
+            <i class="fa-solid fa-play" aria-hidden="true"></i>
+            <span>Render in Media Studio</span>
           </button>
         }
 
@@ -71,7 +68,7 @@
             type="button"
             mjButton
             size="sm"
-            variant="primary"
+            [variant]="HasPlayableMedia ? 'primary' : 'outline'"
             data-testid="media-studio-publish-btn"
             (click)="OpenPublishModal()"
           >
@@ -88,6 +85,49 @@
           </button>
         }
 
+        @if (!Readonly && HasPlayableMedia && CanRequestDirectRender) {
+          <button
+            type="button"
+            mjButton
+            size="sm"
+            variant="outline"
+            data-testid="media-studio-header-render-btn"
+            (click)="RequestRender()"
+          >
+            <i [class]="RenderActionIcon" aria-hidden="true"></i>
+            <span>{{ RenderActionLabel }}</span>
+          </button>
+        }
+
+        @if (!Readonly) {
+          <button
+            type="button"
+            mjButton
+            size="sm"
+            variant="outline"
+            data-testid="media-studio-pull-source-btn"
+            (click)="OpenSourcePicker()"
+          >
+            <i class="fa-solid fa-link" aria-hidden="true"></i>
+            <span>Pull Source</span>
+          </button>
+        }
+
+        <button
+          type="button"
+          mjButton
+          size="sm"
+          [variant]="IsSuggestingMode ? 'primary' : 'outline'"
+          data-testid="media-studio-suggest-toggle"
+          (click)="ToggleSuggestingMode()"
+        >
+          <i class="fa-solid fa-code-compare" aria-hidden="true"></i>
+          <span>Suggesting</span>
+          @if (PendingSuggestions.length > 0) {
+            <span class="ms-count-badge" data-testid="media-studio-suggestions-count">{{ PendingSuggestions.length }}</span>
+          }
+        </button>
+
         @if (ShowOpenInStudioButton) {
           <button
             type="button"
@@ -98,7 +138,7 @@
             (click)="RequestOpenInVideoStudio()"
           >
             <i class="fa-solid fa-arrow-up-right-from-square" aria-hidden="true"></i>
-            <span>Open in Video Studio</span>
+            <span>Open in Media Studio</span>
           </button>
         }
       </div>
@@ -286,6 +326,35 @@
                     <div class="ms-hero-placeholder">
                       <i class="fa-solid fa-wand-magic-sparkles" aria-hidden="true"></i>
                       <span>{{ hero.Variant.Label || hero.Variant.VariantID }} · {{ hero.Variant.Width }}×{{ hero.Variant.Height }} {{ hero.Variant.Format.toUpperCase() }}</span>
+                      @if (CanRequestDirectRender || CanJumpToRenderInStudio) {
+                        <div class="ms-stage-cta-row">
+                          @if (CanRequestDirectRender) {
+                            <button
+                              type="button"
+                              mjButton
+                              size="sm"
+                              variant="primary"
+                              data-testid="image-stage-render-btn"
+                              (click)="$event.stopPropagation(); RequestRender()"
+                            >
+                              <i class="fa-solid fa-wand-magic-sparkles" aria-hidden="true"></i>
+                              <span>{{ RenderActionLabel }}</span>
+                            </button>
+                          } @else if (CanJumpToRenderInStudio) {
+                            <button
+                              type="button"
+                              mjButton
+                              size="sm"
+                              variant="primary"
+                              data-testid="image-stage-render-in-studio-btn"
+                              (click)="$event.stopPropagation(); RequestOpenInVideoStudio(true)"
+                            >
+                              <i class="fa-solid fa-wand-magic-sparkles" aria-hidden="true"></i>
+                              <span>Render in Media Studio</span>
+                            </button>
+                          }
+                        </div>
+                      }
                     </div>
                   }
 
@@ -339,8 +408,34 @@
               <mj-empty-state
                 Icon="fa-solid fa-wand-magic-sparkles"
                 Title="No image variants yet"
-                Message="Write a creative prompt below to generate your first brand-aligned variant."
-              ></mj-empty-state>
+                Message="Write a creative prompt below or generate your first brand-aligned variant."
+              >
+                @if (CanRequestDirectRender) {
+                  <button
+                    actions
+                    type="button"
+                    mjButton
+                    variant="primary"
+                    data-testid="image-stage-render-btn"
+                    (click)="RequestRender()"
+                  >
+                    <i class="fa-solid fa-wand-magic-sparkles" aria-hidden="true"></i>
+                    <span>{{ RenderActionLabel }}</span>
+                  </button>
+                } @else if (CanJumpToRenderInStudio) {
+                  <button
+                    actions
+                    type="button"
+                    mjButton
+                    variant="primary"
+                    data-testid="image-stage-render-in-studio-btn"
+                    (click)="RequestOpenInVideoStudio(true)"
+                  >
+                    <i class="fa-solid fa-wand-magic-sparkles" aria-hidden="true"></i>
+                    <span>Render in Media Studio</span>
+                  </button>
+                }
+              </mj-empty-state>
             }
           </section>
 
@@ -553,7 +648,7 @@
               @if (!Readonly) {
                 @if (!IsGenerationAvailable) {
                   <mj-alert Variant="info" data-testid="image-generation-unavailable-notice">
-                    Image generation requires an active Media Studio agent host. Open in Video Studio or mention &#64;Agent in a pinned comment to generate new variants.
+                    Image generation requires an active Media Studio agent host. Open in Media Studio or mention &#64;Agent in a pinned comment to generate new variants.
                   </mj-alert>
                 }
                 <div class="ms-composer-actions">
@@ -567,7 +662,7 @@
                       (click)="RequestOpenInVideoStudio(true)"
                     >
                       <i class="fa-solid fa-clapperboard" aria-hidden="true"></i>
-                      <span>Produce / Iterate in Video Studio</span>
+                      <span>Produce / Iterate in Media Studio</span>
                     </button>
                   }
                   <button
@@ -650,7 +745,33 @@
                   Icon="fa-solid fa-clapperboard"
                   Title="Not rendered yet"
                   Message="Edit beat slots below or render a cut to preview video playback with synced captions."
-                ></mj-empty-state>
+                >
+                  @if (CanRequestDirectRender) {
+                    <button
+                      actions
+                      type="button"
+                      mjButton
+                      variant="primary"
+                      data-testid="video-stage-render-btn"
+                      (click)="RequestRender()"
+                    >
+                      <i class="fa-solid fa-play" aria-hidden="true"></i>
+                      <span>{{ RenderActionLabel }}</span>
+                    </button>
+                  } @else if (CanJumpToRenderInStudio) {
+                    <button
+                      actions
+                      type="button"
+                      mjButton
+                      variant="primary"
+                      data-testid="video-stage-render-in-studio-btn"
+                      (click)="RequestOpenInVideoStudio(true)"
+                    >
+                      <i class="fa-solid fa-play" aria-hidden="true"></i>
+                      <span>Render in Media Studio</span>
+                    </button>
+                  }
+                </mj-empty-state>
               }
             </div>
 
@@ -694,7 +815,7 @@
                   rows="3"
                   [(ngModel)]="vidSpec.Video.Brief.OneSentence"
                   [disabled]="Readonly"
-                  placeholder="Describe the story, key message, visuals, or metrics you want the Video Studio agent to produce..."
+                  placeholder="Describe the story, key message, visuals, or metrics you want the Media Studio agent to produce..."
                   data-testid="video-brief-prompt-input"
                   (ngModelChange)="OnVideoBriefFieldDraftChange()"
                   (blur)="FlushPendingSpecCommit()"
@@ -778,10 +899,10 @@
                   (click)="RequestOpenInVideoStudio(true)"
                 >
                   <i class="fa-solid fa-wand-magic-sparkles" aria-hidden="true"></i>
-                  <span>Produce / Iterate in Video Studio</span>
+                  <span>Produce / Iterate in Media Studio</span>
                 </button>
                 <span class="ms-muted-text">
-                  Opens this production in Video Studio with your brief ready for the AI producer.
+                  Opens this production in Media Studio with your brief ready for the AI producer.
                 </span>
               </div>
             }
@@ -953,7 +1074,33 @@
                 Icon="fa-solid fa-microphone-lines"
                 Title="Audio cut not rendered yet"
                 Message="Edit chapters, speakers, and narration script below, then render an FFmpeg audio cut."
-              ></mj-empty-state>
+              >
+                @if (CanRequestDirectRender) {
+                  <button
+                    actions
+                    type="button"
+                    mjButton
+                    variant="primary"
+                    data-testid="audio-stage-render-btn"
+                    (click)="RequestRender()"
+                  >
+                    <i class="fa-solid fa-play" aria-hidden="true"></i>
+                    <span>{{ RenderActionLabel }}</span>
+                  </button>
+                } @else if (CanJumpToRenderInStudio) {
+                  <button
+                    actions
+                    type="button"
+                    mjButton
+                    variant="primary"
+                    data-testid="audio-stage-render-in-studio-btn"
+                    (click)="RequestOpenInVideoStudio(true)"
+                  >
+                    <i class="fa-solid fa-play" aria-hidden="true"></i>
+                    <span>Render in Media Studio</span>
+                  </button>
+                }
+              </mj-empty-state>
             }
 
             @if (BeatStripItems.length > 0) {
@@ -1051,7 +1198,7 @@
                   (click)="RequestOpenInVideoStudio(true)"
                 >
                   <i class="fa-solid fa-wand-magic-sparkles" aria-hidden="true"></i>
-                  <span>Produce / Iterate in Video Studio</span>
+                  <span>Produce / Iterate in Media Studio</span>
                 </button>
               </div>
             }

@@ -148,7 +148,7 @@ export class LibraryResource extends BaseResourceComponent implements OnInit, On
 
   /**
    * Handles cross-app and artifact navigation requests bubbled from embedded artifact viewer plugins
-   * inside Library (e.g., "Open in Video Studio" / "Produce / Iterate in Video Studio").
+   * inside Library (e.g., "Open in Media Studio" / "Produce / Iterate in Media Studio").
    *
    * When targeting another application, routes through `NavigationService.SwitchToApp` so the shell
    * activates the destination app and applies query params synchronously before any cached resource
