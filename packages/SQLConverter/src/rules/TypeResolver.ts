@@ -74,15 +74,21 @@ export interface ParsedType {
 export function ParseTypeString(typeStr: string): ParsedType {
   const trimmed = typeStr.trim();
 
-  // Match TYPE(args)
-  const m = trimmed.match(/^(\w+)\s*\(\s*(.+?)\s*\)$/i);
-  if (!m) {
-    // Plain type name, no parentheses
+  // Linear-time parse for TYPE(args) — avoids polynomial backtracking on
+  // unmatched parentheses / long whitespace runs (issue #6479).
+  const openIdx = trimmed.indexOf('(');
+  if (openIdx === -1 || !trimmed.endsWith(')')) {
     return { BaseName: trimmed.toUpperCase() };
   }
 
-  const baseName = m[1].toUpperCase();
-  const args = m[2].toUpperCase();
+  const rawBase = trimmed.slice(0, openIdx).trimEnd();
+  const rawArgs = trimmed.slice(openIdx + 1, -1);
+  if (!/^\w+$/.test(rawBase) || rawArgs.length === 0) {
+    return { BaseName: trimmed.toUpperCase() };
+  }
+
+  const baseName = rawBase.toUpperCase();
+  const args = rawArgs.trim().toUpperCase();
 
   // Handle MAX keyword
   if (args === 'MAX') {
@@ -90,13 +96,17 @@ export function ParseTypeString(typeStr: string): ParsedType {
   }
 
   // Handle precision,scale (e.g., DECIMAL(18,2))
-  const psMatch = args.match(/^(\d+)\s*,\s*(\d+)$/);
-  if (psMatch) {
-    return {
-      BaseName: baseName,
-      Precision: parseInt(psMatch[1], 10),
-      Scale: parseInt(psMatch[2], 10),
-    };
+  const commaIdx = args.indexOf(',');
+  if (commaIdx !== -1) {
+    const left = args.slice(0, commaIdx).trim();
+    const right = args.slice(commaIdx + 1).trim();
+    if (/^\d+$/.test(left) && /^\d+$/.test(right)) {
+      return {
+        BaseName: baseName,
+        Precision: parseInt(left, 10),
+        Scale: parseInt(right, 10),
+      };
+    }
   }
 
   // Single numeric argument — could be length or precision depending on type

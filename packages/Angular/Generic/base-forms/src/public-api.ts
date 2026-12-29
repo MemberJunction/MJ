@@ -97,6 +97,7 @@ export * from './lib/preview-popover/record-preview-popover.service';
 // Dynamic slot-injection extension point for form panels.
 // See packages/Angular/Generic/base-forms/PANELS.md for the architecture +
 // authoring guide.
+export * from './lib/panel-slot/form-panel-host.interface';
 export * from './lib/panel-slot/base-form-panel';
 export * from './lib/panel-slot/form-panel-slot.component';
 export * from './lib/panel-slot/form-field-panel-slot.component';
@@ -161,3 +162,5 @@ export type {
 export * from './lib/panel-manager/form-panel-admin.service';
 export * from './lib/panel-manager/panel-manager.component';
 export * from './lib/record-inspector-drawer/rich-record-inspector-drawer.component';
+export * from './lib/detail-contribution/embedded-form-panel-host-adapter';
+export * from './lib/detail-contribution/angular-form-detail-contribution.driver';

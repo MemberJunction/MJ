@@ -22,7 +22,7 @@ import {
     type MJTourVersionEntity_ITourVersionStepPathSnapshot,
     type MJTourVersionEntity_ITourVersionStepSnapshot,
 } from '@memberjunction/core-entities';
-import { BaseSingleton, EscapeSQLString, UUIDMap, UUIDsEqual } from '@memberjunction/global';
+import { BaseSingleton, EscapeSQLString, NormalizeUUID, UUIDMap, UUIDsEqual } from '@memberjunction/global';
 import {
     ValidateTourGraph,
     type TourDefinition,
@@ -30,6 +30,10 @@ import {
     type TourStepPathDefinition,
     type TourStepPlacement,
 } from '@memberjunction/tours-runtime';
+import { v5 as uuidv5 } from 'uuid';
+
+/** Namespace of the name-based IDs of tour versions. */
+const TOUR_VERSION_ID_NAMESPACE = 'bc76535b-685d-47fe-9b54-e5428709ce99';
 
 export interface TourSnapshotOptions {
     ChangeSummary?: string;
@@ -119,6 +123,14 @@ function toRuntimePlacement(placement: MJTourStepEntity['Placement']): TourStepP
 }
 
 /**
+ * The ID of a tour version, computed from the tour and the version number. Every database gives the
+ * same version the same ID, so a release migration finds a version that this database already has.
+ */
+export function ComputeTourVersionID(tourId: string, versionNumber: number): string {
+    return uuidv5(`${NormalizeUUID(tourId)}|${versionNumber}`, TOUR_VERSION_ID_NAMESPACE);
+}
+
+/**
  * Canonical projection hashed to detect meaningful tour content edits.
  * Omits volatile DB timestamps/IDs where appropriate while capturing every semantic
  * step, path, goal, start location, and configuration field.
@@ -144,7 +156,8 @@ export function ComputeCanonicalTourContentHash(definition: MJTourVersionEntity_
                 StepTypeName: s.StepTypeName,
                 StepTypeDriverClass: s.StepTypeDriverClass,
                 StepTypeRendererClass: s.StepTypeRendererClass ?? null,
-                StepTypeComponentID: s.StepTypeComponentID ?? null,
+                // SQL Server returns IDs in upper case, PostgreSQL in lower case.
+                StepTypeComponentID: s.StepTypeComponentID?.toUpperCase() ?? null,
                 DriverClass: s.DriverClass ?? null,
                 Title: s.Title,
                 Body: s.Body ?? null,
@@ -505,6 +518,7 @@ export class TourPublisherService extends BaseSingleton<TourPublisherService> {
                 'MJ: Tour Versions',
                 contextUser,
             );
+            newVersion.ID = ComputeTourVersionID(tour.ID, nextVersionNumber);
             newVersion.TourID = tour.ID;
             newVersion.VersionNumber = nextVersionNumber;
             newVersion.ContentHash = contentHash;

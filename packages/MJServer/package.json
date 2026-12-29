@@ -56,9 +56,33 @@
       "types": "./dist/generic/DeleteOptionsInput.d.ts",
       "default": "./dist/generic/DeleteOptionsInput.js"
     },
+    "./resolver-base": {
+      "types": "./dist/generic/ResolverBase.d.ts",
+      "default": "./dist/generic/ResolverBase.js"
+    },
     "./messaging-app-operations": {
       "types": "./dist/operations/MessagingAppOperations.d.ts",
       "default": "./dist/operations/MessagingAppOperations.js"
+    },
+    "./canary-operations": {
+      "types": "./dist/operations/CanaryOperations.d.ts",
+      "default": "./dist/operations/CanaryOperations.js"
+    },
+    "./get-canary-report-operation": {
+      "types": "./dist/operations/GetCanaryReportOperation.d.ts",
+      "default": "./dist/operations/GetCanaryReportOperation.js"
+    },
+    "./get-benchmark-leaderboard-operation": {
+      "types": "./dist/operations/GetBenchmarkLeaderboardOperation.d.ts",
+      "default": "./dist/operations/GetBenchmarkLeaderboardOperation.js"
+    },
+    "./ai-experiment-scoring-service": {
+      "types": "./dist/services/AIExperimentScoringService.d.ts",
+      "default": "./dist/services/AIExperimentScoringService.js"
+    },
+    "./ai-experiment-interceptor": {
+      "types": "./dist/experiments/AIExperimentInterceptor.d.ts",
+      "default": "./dist/experiments/AIExperimentInterceptor.js"
     },
     "./realtime-sessions": {
       "types": "./dist/realtimeSessions/core.d.ts",
@@ -109,6 +133,7 @@
     "@memberjunction/ai-vectors-pinecone": "6.3.0-edge.7",
     "@memberjunction/aiengine": "6.3.0-edge.7",
     "@memberjunction/api-keys": "6.3.0-edge.7",
+    "@memberjunction/artifacts-core": "6.3.0-edge.7",
     "@memberjunction/auth-providers": "6.3.0-edge.7",
     "@memberjunction/clustering-engine": "6.3.0-edge.7",
     "@memberjunction/codegen-lib": "6.3.0-edge.7",
@@ -150,11 +175,15 @@
     "@memberjunction/network-utils": "6.3.0-edge.7",
     "@memberjunction/ng-communications": "6.3.0-edge.7",
     "@memberjunction/notifications": "6.3.0-edge.7",
+    "@memberjunction/inbox-server": "6.3.0-edge.7",
+    "@memberjunction/pii-protection": "6.3.0-edge.7",
     "@memberjunction/postgresql-dataprovider": "6.3.0-edge.7",
     "@memberjunction/public-pages-core": "6.3.0-edge.7",
     "@memberjunction/queue": "6.3.0-edge.7",
     "@memberjunction/record-cloning": "6.3.0-edge.7",
     "@memberjunction/record-comparison": "6.3.0-edge.7",
+    "@memberjunction/record-set-processor": "6.3.0-edge.7",
+    "@memberjunction/record-set-processor-base": "6.3.0-edge.7",
     "@memberjunction/redis-provider": "6.3.0-edge.7",
     "@memberjunction/remote-browser-base": "6.3.0-edge.7",
     "@memberjunction/remote-browser-cdp": "6.3.0-edge.7",
@@ -183,6 +212,7 @@
     "@memberjunction/tours-server": "6.3.0-edge.7",
     "@memberjunction/version-history": "6.3.0-edge.7",
     "@memberjunction/viewing-core": "6.3.0-edge.7",
+    "@memberjunction/whiteboard-core": "6.3.0-edge.7",
     "@memberjunction/work-queue-core": "6.3.0-edge.7",
     "@memberjunction/work-queue-engine": "6.3.0-edge.7",
     "@octokit/auth-app": "^7.1.5",
@@ -196,7 +226,7 @@
     "body-parser": "^2.4.0",
     "class-validator": "^0.14.3",
     "cloudevents": "^10.0.0",
-    "compression": "^1.8.1",
+    "compression": "^1.8.2",
     "cors": "^2.8.6",
     "cosmiconfig": "9.0.0",
     "dotenv": "^17.2.4",

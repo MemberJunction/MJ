@@ -10,6 +10,7 @@ import path from 'path';
 import { LoadMJConfig, type MJConfig } from '../utils/config-loader';
 import { DiscoverMJConfig, EffectiveProcessId, LoadDynamicPackages, StderrDynamicPackagesLogger } from '@memberjunction/dynamic-packages';
 import { LoadMJComputerUse } from '@memberjunction/computer-use-engine';
+import { LoadTestRequestTimeout } from '@memberjunction/testing-integration/registry';
 
 // Load environment variables from .env file.
 // `override` is deliberately FALSE so an explicitly-set variable wins over `.env`
@@ -135,6 +136,7 @@ For security, use environment variables:
         database: dbName,
         user: dbUsername,
         password: dbPassword,
+        requestTimeout: LoadTestRequestTimeout(),
         options: {
           encrypt: true,
           trustServerCertificate: true,

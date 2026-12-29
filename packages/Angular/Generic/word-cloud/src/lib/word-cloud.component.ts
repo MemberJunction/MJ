@@ -1,269 +1,595 @@
 import {
-  Component,
-  Input,
-  Output,
-  EventEmitter,
-  OnChanges,
-  SimpleChanges,
+  AfterViewInit,
   ChangeDetectionStrategy,
+  ChangeDetectorRef,
+  Component,
+  ElementRef,
+  EventEmitter,
+  Input,
+  OnDestroy,
+  Output,
+  ViewChild,
+  inject,
 } from '@angular/core';
-import { WordCloudItem, WordCloudItemEvent, WordCloudLayoutItem } from './word-cloud.types';
-import { ComputeWordCloudLayout, WordCloudLayoutConfig } from './word-cloud.layout';
+import type { DisplayRecord, TagCloudColorScheme } from '@memberjunction/display-core';
+import {
+  MJWordCloudController,
+  type WordCloudControllerConfig,
+  type WordCloudLayoutPoint,
+} from '@memberjunction/display-core/dom';
+import {
+  BeforeWordCloudLayoutEventArgs,
+  BeforeWordHoverEventArgs,
+  BeforeWordSelectEventArgs,
+  WordCloudItem,
+  WordCloudItemEvent,
+  WordCloudLayoutItem,
+  WordCloudLayoutRecomputedEventArgs,
+  WordCloudViewState,
+  WordHoverEventArgs,
+  WordSelectedEventArgs,
+} from './word-cloud.types';
 
-/** Fixed palette for categorical color mode, using MJ design-token-friendly CSS values. */
-const CATEGORICAL_PALETTE: string[] = [
-  'var(--mj-brand-primary)',
-  'var(--mj-status-success)',
-  'var(--mj-status-warning)',
-  'var(--mj-status-error)',
-  'var(--mj-status-info)',
-  'var(--mj-brand-primary-hover)',
-  'var(--mj-status-success-text)',
-  'var(--mj-status-warning-text)',
-];
+const DEFAULT_MIN_FONT_SIZE_PX = 12; // Lower font-size bound for lowest-weighted cloud items
+const DEFAULT_MAX_FONT_SIZE_PX = 48; // Upper font-size bound for highest-weighted cloud items
+const DEFAULT_MAX_ITEMS = 100; // Default maximum number of words displayed in the cloud
+const FALLBACK_VIEWBOX = '0 0 100 100'; // Initial placeholder viewBox before L1 SVG renders
 
 /**
- * A reusable, SVG-based word cloud component.
- *
- * Renders weighted text items in a spiral or rectangular layout with
- * collision detection. Supports multiple color modes using MJ design tokens,
- * optional entry animation, and click/hover interaction.
- *
- * @example
- * ```html
- * <mj-word-cloud
- *   [Items]="words"
- *   [MaxFontSize]="56"
- *   ColorMode="categorical"
- *   (ItemClick)="onWordClick($event)">
- * </mj-word-cloud>
- * ```
+ * Pure L1A Angular thin containment shell over {@link MJWordCloudController}
+ * (`@memberjunction/display-core/dom`). Zero recreated SVG rendering or widget CSS.
  */
 @Component({
   selector: 'mj-word-cloud',
+  host: { 'data-mj-ui-layer': 'L1A', 'data-mj-ui-name': 'mj-word-cloud' },
   standalone: true,
   changeDetection: ChangeDetectionStrategy.OnPush,
-  template: `
-    <svg
-      [attr.viewBox]="ViewBox"
-      class="mj-word-cloud"
-      [class.mj-word-cloud-animated]="Animate"
-      preserveAspectRatio="xMidYMid meet">
-      @for (item of LayoutItems; track item.Text) {
-        <text
-          [attr.x]="item.X"
-          [attr.y]="item.Y"
-          [attr.font-size]="item.FontSize + 'px'"
-          [attr.transform]="'rotate(' + item.Rotation + ' ' + item.X + ' ' + item.Y + ')'"
-          [style.fill]="item.Color"
-          [style.opacity]="item.Opacity"
-          [style.animation-delay]="Animate ? (item.Index * 30) + 'ms' : '0ms'"
-          class="mj-word-cloud-item"
-          [class.mj-word-cloud-interactive]="Interactive"
-          text-anchor="middle"
-          dominant-baseline="central"
-          (click)="OnItemClick(item, $event)"
-          (mouseenter)="OnItemHover(item, $event)"
-          (mouseleave)="OnItemLeave(item, $event)">
-          {{ item.Text }}
-        </text>
-      }
-    </svg>
-  `,
+  template: `<div #l1Host class="mj-ng-l1-host"></div>`,
   styles: [`
     :host {
-      display: block;
+      display: flex;
+      flex-direction: column;
       width: 100%;
       height: 100%;
+      min-width: 0;
+      min-height: 0;
     }
 
-    .mj-word-cloud {
+    .mj-ng-l1-host {
+      display: flex;
+      flex-direction: column;
+      flex: 1 1 auto;
       width: 100%;
       height: 100%;
-    }
-
-    .mj-word-cloud-item {
-      font-family: var(--mj-font-family, inherit);
-      transition: opacity 0.2s ease, filter 0.2s ease;
-      user-select: none;
-    }
-
-    .mj-word-cloud-interactive {
-      cursor: pointer;
-    }
-
-    .mj-word-cloud-interactive:hover {
-      opacity: 0.8 !important;
-      filter: brightness(1.2);
-    }
-
-    .mj-word-cloud-animated .mj-word-cloud-item {
-      animation: mj-word-cloud-fade-in 0.4s ease-out both;
-    }
-
-    @keyframes mj-word-cloud-fade-in {
-      from {
-        opacity: 0;
-      }
-      to {
-        opacity: 1;
-      }
+      min-width: 0;
+      min-height: 0;
     }
   `],
 })
-export class MJWordCloudComponent implements OnChanges {
-  // --------------- Inputs ---------------
+export class MJWordCloudComponent implements AfterViewInit, OnDestroy {
+  private readonly cdr = inject(ChangeDetectorRef);
+  private static nextInstanceId = 0;
+
+  @ViewChild('l1Host', { static: true })
+  private l1HostRef!: ElementRef<HTMLDivElement>;
+
+  private controller: MJWordCloudController | null = null;
+  private itemByLowerText = new Map<string, WordCloudItem>();
+  private lastDomEvent: MouseEvent | KeyboardEvent | null = null;
+  private hoveredTag: string | null = null;
+  private readonly hostCleanups: Array<() => void> = [];
+
+  private items: WordCloudItem[] = [];
+  private minFontSize = DEFAULT_MIN_FONT_SIZE_PX;
+  private maxFontSize = DEFAULT_MAX_FONT_SIZE_PX;
+  private layout: 'spiral' | 'rectangular' = 'spiral';
+  private colorMode: 'brand' | 'categorical' | 'weight-gradient' = 'brand';
+  private interactive = true;
+  private maxItems = DEFAULT_MAX_ITEMS;
+  private animate = true;
+  private ariaLabel = 'Word cloud';
+  private keyboardNavigation = true;
+  private configOverride: Partial<WordCloudControllerConfig> | null = null;
+  private showHeader = false;
+
+  // --------------- Inputs (setter pattern) ---------------
 
   /** Data items to display in the cloud. */
-  @Input() Items: WordCloudItem[] = [];
+  @Input()
+  public get Items(): WordCloudItem[] {
+    return this.items;
+  }
+  public set Items(value: WordCloudItem[]) {
+    this.items = Array.isArray(value) ? value : [];
+    this.scheduleSync();
+  }
 
   /** Minimum font size in pixels for the lowest-weighted item. */
-  @Input() MinFontSize = 12;
+  @Input()
+  public get MinFontSize(): number {
+    return this.minFontSize;
+  }
+  public set MinFontSize(value: number) {
+    this.minFontSize = value;
+    this.scheduleSync();
+  }
 
   /** Maximum font size in pixels for the highest-weighted item. */
-  @Input() MaxFontSize = 48;
+  @Input()
+  public get MaxFontSize(): number {
+    return this.maxFontSize;
+  }
+  public set MaxFontSize(value: number) {
+    this.maxFontSize = value;
+    this.scheduleSync();
+  }
 
   /** Layout algorithm used for word placement. */
-  @Input() Layout: 'spiral' | 'rectangular' = 'spiral';
+  @Input()
+  public get Layout(): 'spiral' | 'rectangular' {
+    return this.layout;
+  }
+  public set Layout(value: 'spiral' | 'rectangular') {
+    this.layout = value;
+    this.scheduleSync();
+  }
 
-  /**
-   * How colors are assigned to words.
-   * - `brand`: all words use --mj-brand-primary with opacity based on weight.
-   * - `categorical`: distinct colors from a fixed palette, assigned by Category.
-   * - `weight-gradient`: interpolates from muted to brand-primary based on weight.
-   */
-  @Input() ColorMode: 'brand' | 'categorical' | 'weight-gradient' = 'brand';
+  /** How colors are assigned to words. */
+  @Input()
+  public get ColorMode(): 'brand' | 'categorical' | 'weight-gradient' {
+    return this.colorMode;
+  }
+  public set ColorMode(value: 'brand' | 'categorical' | 'weight-gradient') {
+    this.colorMode = value;
+    this.scheduleSync();
+  }
 
   /** Whether words are clickable / hoverable. */
-  @Input() Interactive = true;
+  @Input()
+  public get Interactive(): boolean {
+    return this.interactive;
+  }
+  public set Interactive(value: boolean) {
+    this.interactive = value;
+    this.scheduleSync();
+  }
 
   /** Maximum number of items to display (heaviest are kept). */
-  @Input() MaxItems = 100;
+  @Input()
+  public get MaxItems(): number {
+    return this.maxItems;
+  }
+  public set MaxItems(value: number) {
+    this.maxItems = value;
+    this.scheduleSync();
+  }
 
-  /** Whether to animate words in with a staggered fade. */
-  @Input() Animate = true;
+  /** Whether to animate words in. */
+  @Input()
+  public get Animate(): boolean {
+    return this.animate;
+  }
+  public set Animate(value: boolean) {
+    this.animate = value;
+    this.scheduleSync();
+  }
+
+  /** Accessible label for the word cloud region and fallback table caption. */
+  
+  private _ariaLabelledBy?: string;
+  private _summary?: string;
+  private _hideTableToggle = false;
+
+  @Input()
+  public get AriaLabelledBy(): string | undefined {
+    return this._ariaLabelledBy;
+  }
+  public set AriaLabelledBy(value: string | undefined) {
+    this._ariaLabelledBy = value;
+    this.syncController();
+  }
+
+  @Input()
+  public get Summary(): string | undefined {
+    return this._summary;
+  }
+  public set Summary(value: string | undefined) {
+    this._summary = value;
+    this.syncController();
+  }
+
+  @Input()
+  public get HideTableToggle(): boolean {
+    return this._hideTableToggle;
+  }
+  public set HideTableToggle(value: boolean) {
+    this._hideTableToggle = Boolean(value);
+    this.syncController();
+  }
+
+  @Input()
+  public get AriaLabel(): string {
+    return this.ariaLabel;
+  }
+  public set AriaLabel(value: string) {
+    this.ariaLabel = value;
+    this.scheduleSync();
+  }
+
+  /** Enables keyboard focus traversal and selection on words. */
+  @Input()
+  public get KeyboardNavigation(): boolean {
+    return this.keyboardNavigation;
+  }
+  public set KeyboardNavigation(value: boolean) {
+    this.keyboardNavigation = value;
+    this.scheduleSync();
+  }
+
+  /** Optional L1 controller configuration override. */
+  @Input()
+  public get Config(): Partial<WordCloudControllerConfig> | null {
+    return this.configOverride;
+  }
+  public set Config(value: Partial<WordCloudControllerConfig> | null) {
+    this.configOverride = value;
+    this.scheduleSync();
+  }
+
+  /** Whether to show the L1 summary header bar above the cloud. */
+  @Input()
+  public get ShowHeader(): boolean {
+    return this.showHeader;
+  }
+  public set ShowHeader(value: boolean) {
+    this.showHeader = value;
+    this.scheduleSync();
+  }
 
   // --------------- Outputs ---------------
 
-  /** Emitted when a word is clicked. */
+  @Output() BeforeWordSelect = new EventEmitter<BeforeWordSelectEventArgs<MJWordCloudComponent>>();
+  @Output() AfterWordSelect = new EventEmitter<WordSelectedEventArgs<MJWordCloudComponent>>();
+  @Output() BeforeWordHover = new EventEmitter<BeforeWordHoverEventArgs<MJWordCloudComponent>>();
+  @Output() AfterWordHover = new EventEmitter<WordHoverEventArgs<MJWordCloudComponent>>();
+  @Output() BeforeLayoutRecompute = new EventEmitter<BeforeWordCloudLayoutEventArgs<MJWordCloudComponent>>();
+  @Output() AfterLayoutRecompute = new EventEmitter<WordCloudLayoutRecomputedEventArgs<MJWordCloudComponent>>();
   @Output() ItemClick = new EventEmitter<WordCloudItemEvent>();
-
-  /** Emitted when the pointer enters a word. */
   @Output() ItemHover = new EventEmitter<WordCloudItemEvent>();
-
-  /** Emitted when the pointer leaves a word. */
   @Output() ItemLeave = new EventEmitter<WordCloudItemEvent>();
 
-  // --------------- Public computed state ---------------
+  // --------------- Public state mirrored from L1 ---------------
 
-  /** Positioned items ready for rendering. */
-  LayoutItems: WordCloudLayoutItem[] = [];
+  public LayoutItems: WordCloudLayoutItem[] = [];
+  public ViewBox = FALLBACK_VIEWBOX;
+  public SelectedItem: WordCloudItem | null = null;
+  public ActiveCategoryFilter: string | null = null;
+  public LiveAnnouncement = '';
+  public readonly KeyboardHelpId = `mj-word-cloud-help-${++MJWordCloudComponent.nextInstanceId}`;
 
-  /** SVG viewBox attribute value. */
-  ViewBox = '0 0 100 100';
+  /** Underlying L1 vanilla DOM controller instance (available after view init). */
+  public get Controller(): MJWordCloudController | null {
+    return this.controller;
+  }
 
   // --------------- Lifecycle ---------------
 
-  ngOnChanges(_changes: SimpleChanges): void {
-    this.recomputeLayout();
+  public ngAfterViewInit(): void {
+    const hostEl = this.l1HostRef.nativeElement;
+    this.controller = new MJWordCloudController({
+      AriaLabel: this.ariaLabel,
+      AriaLabelledBy: this._ariaLabelledBy,
+      Summary: this._summary,
+      HideTableToggle: this._hideTableToggle,
+      KeyboardNavigation: this.keyboardNavigation,
+      Config: this.buildControllerConfig(),
+    });
+
+    this.controller.On('BeforeTagSelect', (args) => {
+      if (!this.interactive) {
+        args.Cancel = true;
+        return;
+      }
+      const item = this.findItemByText(args.Tag);
+      if (!item) return;
+      const before = new BeforeWordSelectEventArgs(item, this.SelectedItem, this.lastDomEvent, this);
+      this.BeforeWordSelect.emit(before);
+      if (before.Cancel) {
+        args.Cancel = true;
+        args.CancelReason = before.CancelReason;
+      }
+    });
+
+    this.controller.On('AfterTagSelect', (args) => {
+      const item = this.findItemByText(args.Tag);
+      if (!item) return;
+      const prev = this.SelectedItem;
+      this.SelectedItem = item;
+      this.LiveAnnouncement = `Selected ${item.Text}, weight ${item.Weight}.`;
+      this.AfterWordSelect.emit(new WordSelectedEventArgs(item, prev, this.lastDomEvent, this));
+      if (this.lastDomEvent) {
+        this.ItemClick.emit({ Item: item, Event: this.lastDomEvent });
+      }
+      this.cdr.markForCheck();
+    });
+
+    this.attachHostListeners(hostEl);
+    this.controller.Mount(hostEl);
+    this.syncController();
   }
 
-  // --------------- Event handlers ---------------
-
-  OnItemClick(item: WordCloudLayoutItem, event: MouseEvent): void {
-    if (this.Interactive) {
-      this.ItemClick.emit({ Item: item, Event: event });
+  public ngOnDestroy(): void {
+    for (const cleanup of this.hostCleanups) {
+      cleanup();
     }
+    this.hostCleanups.length = 0;
+    this.controller?.Destroy();
+    this.controller = null;
   }
 
-  OnItemHover(item: WordCloudLayoutItem, event: MouseEvent): void {
-    if (this.Interactive) {
-      this.ItemHover.emit({ Item: item, Event: event });
-    }
+  // --------------- Imperative API ---------------
+
+  /** Recomputes word cloud layout immediately. */
+  public Refresh(): void {
+    this.syncController();
+    this.cdr.markForCheck();
   }
 
-  OnItemLeave(item: WordCloudLayoutItem, event: MouseEvent): void {
-    if (this.Interactive) {
-      this.ItemLeave.emit({ Item: item, Event: event });
+  /** Programmatically selects a word by exact (case-insensitive) text. */
+  public SelectItem(text: string): boolean {
+    const found = this.findItemByText(text);
+    if (!found || !this.controller) {
+      return false;
     }
+    this.lastDomEvent = null;
+    return this.controller.SelectTag(found.Text, found.Weight, 1);
+  }
+
+  /** Clears the active word selection. */
+  public ClearSelection(): void {
+    this.SelectedItem = null;
+    this.controller?.ClearTagSelection();
+    this.LiveAnnouncement = 'Word selection cleared.';
+    this.cdr.markForCheck();
+  }
+
+  /** Moves DOM focus to the word matching `text`. */
+  public FocusItem(text: string): boolean {
+    const hostEl = this.l1HostRef?.nativeElement;
+    if (!hostEl) return false;
+    const needle = text.trim().toLowerCase();
+    const candidates = hostEl.querySelectorAll<SVGElement>('[data-tag]');
+    for (const el of Array.from(candidates)) {
+      if ((el.getAttribute('data-tag') ?? '').trim().toLowerCase() === needle) {
+        el.focus();
+        return true;
+      }
+    }
+    return false;
+  }
+
+  /** Filters displayed words to a single category (or `null` to show all). */
+  public FilterByCategory(category: string | null): void {
+    this.ActiveCategoryFilter = category;
+    this.syncController();
+    this.LiveAnnouncement = category
+      ? `Filtered word cloud to category ${category}.`
+      : 'Word cloud category filter cleared.';
+    this.cdr.markForCheck();
+  }
+
+  /** Resets any category filter and clears selection. */
+  public ResetFilter(): void {
+    this.ActiveCategoryFilter = null;
+    this.SelectedItem = null;
+    this.controller?.ClearTagSelection();
+    this.syncController();
+    this.LiveAnnouncement = 'Word cloud reset.';
+    this.cdr.markForCheck();
+  }
+
+  /** Captures serializable word cloud state. */
+  public GetState(): WordCloudViewState {
+    return {
+      SelectedText: this.SelectedItem?.Text ?? null,
+      ActiveCategoryFilter: this.ActiveCategoryFilter,
+      Layout: this.layout,
+      ColorMode: this.colorMode,
+    };
+  }
+
+  /** Restores serializable word cloud state. */
+  public ApplyState(state: Partial<WordCloudViewState>): void {
+    if (state.Layout !== undefined) this.layout = state.Layout;
+    if (state.ColorMode !== undefined) this.colorMode = state.ColorMode;
+    if (state.ActiveCategoryFilter !== undefined) this.ActiveCategoryFilter = state.ActiveCategoryFilter;
+    this.syncController();
+    if (state.SelectedText) {
+      this.SelectedItem = this.findItemByText(state.SelectedText);
+    } else if (state.SelectedText === null) {
+      this.SelectedItem = null;
+      this.controller?.ClearTagSelection();
+    }
+    this.cdr.markForCheck();
+  }
+
+  /** Exports visible words as formula-neutralized CSV. */
+  public ExportCsv(): string {
+    const esc = (v: string): string => {
+      const safe = /^[=+\-@\t\r]/.test(v) ? `'${v}` : v;
+      return `"${safe.replace(/"/g, '""')}"`;
+    };
+    const rows = ['Text,Weight,Category'];
+    for (const item of this.LayoutItems) {
+      rows.push([esc(item.Text), String(item.Weight), esc(item.Category ?? '')].join(','));
+    }
+    return rows.join('\n');
+  }
+
+  public IsItemSelected(text: string): boolean {
+    return this.SelectedItem?.Text.toLowerCase() === text.trim().toLowerCase();
+  }
+
+  public BuildWordAriaLabel(item: WordCloudLayoutItem): string {
+    const cat = item.Category ? `, category ${item.Category}` : '';
+    return `${item.Text}, weight ${item.Weight}${cat}`;
   }
 
   // --------------- Private helpers ---------------
 
-  private recomputeLayout(): void {
-    const config: WordCloudLayoutConfig = {
-      MinFontSize: this.MinFontSize,
-      MaxFontSize: this.MaxFontSize,
-      Layout: this.Layout,
-      MaxItems: this.MaxItems,
-    };
-
-    const result = ComputeWordCloudLayout(this.Items, config);
-    this.ViewBox = result.ViewBox;
-    this.LayoutItems = this.applyColors(result.Items);
-  }
-
-  /**
-   * Applies color and opacity to each layout item based on the current ColorMode.
-   */
-  private applyColors(items: WordCloudLayoutItem[]): WordCloudLayoutItem[] {
-    switch (this.ColorMode) {
-      case 'brand':
-        return this.applyBrandColors(items);
-      case 'categorical':
-        return this.applyCategoricalColors(items);
-      case 'weight-gradient':
-        return this.applyWeightGradientColors(items);
-      default:
-        return items;
+  private scheduleSync(): void {
+    if (this.controller) {
+      this.syncController();
     }
   }
 
-  /**
-   * Brand mode: all words use --mj-brand-primary; opacity varies with weight.
-   */
-  private applyBrandColors(items: WordCloudLayoutItem[]): WordCloudLayoutItem[] {
-    return items.map(item => ({
-      ...item,
-      Color: 'var(--mj-brand-primary)',
-      Opacity: 0.4 + item.Weight * 0.6, // range 0.4 - 1.0
-    }));
+  private syncController(): void {
+    if (!this.controller) return;
+    const catFilter = this.ActiveCategoryFilter?.trim().toLowerCase() ?? null;
+    const sourceItems = catFilter
+      ? this.items.filter((item) => (item.Category ?? '').trim().toLowerCase() === catFilter)
+      : this.items;
+
+    const before = new BeforeWordCloudLayoutEventArgs(sourceItems.length, this.layout, this);
+    this.BeforeLayoutRecompute.emit(before);
+    if (before.Cancel) {
+      return;
+    }
+
+    this.itemByLowerText.clear();
+    const records: DisplayRecord[] = [];
+    for (let i = 0; i < sourceItems.length; i++) {
+      const item = sourceItems[i]!;
+      const text = item.Text?.trim();
+      if (!text) continue;
+      this.itemByLowerText.set(text.toLowerCase(), item);
+      records.push({
+        ID: `wc-${i}`,
+        Tag: text,
+        Weight: item.Weight,
+        Category: item.Category ?? '',
+      });
+    }
+
+    this.controller.Update({
+      Records: records,
+      Config: this.buildControllerConfig(),
+      AriaLabel: this.ariaLabel,
+      AriaLabelledBy: this._ariaLabelledBy,
+      Summary: this._summary,
+      HideTableToggle: this._hideTableToggle,
+      KeyboardNavigation: this.keyboardNavigation,
+    });
+
+    this.mirrorControllerLayout();
+    this.AfterLayoutRecompute.emit(
+      new WordCloudLayoutRecomputedEventArgs(this.LayoutItems.length, this.layout, this),
+    );
   }
 
-  /**
-   * Categorical mode: words with the same Category share a color from the palette.
-   */
-  private applyCategoricalColors(items: WordCloudLayoutItem[]): WordCloudLayoutItem[] {
-    const categoryIndex = new Map<string, number>();
-    let nextIndex = 0;
+  private buildControllerConfig(): WordCloudControllerConfig {
+    return {
+      sourceMode: 'field',
+      fieldName: 'Tag',
+      weightField: 'Weight',
+      weightOp: 'avg',
+      maxTags: this.maxItems,
+      minFrequency: 1,
+      splitDelimiters: '',
+      colorScheme: this.mapColorScheme(this.colorMode),
+      layout: this.layout,
+      minFontSize: this.minFontSize,
+      maxFontSize: this.maxFontSize,
+      allowRotation: false,
+      showHeader: this.showHeader,
+      ...(this.configOverride ?? {}),
+    };
+  }
 
-    return items.map(item => {
-      const key = item.Category ?? item.Text;
-      if (!categoryIndex.has(key)) {
-        categoryIndex.set(key, nextIndex);
-        nextIndex++;
+  private mapColorScheme(mode: 'brand' | 'categorical' | 'weight-gradient'): TagCloudColorScheme {
+    if (mode === 'categorical') return 'categorical';
+    if (mode === 'weight-gradient') return 'sequential';
+    return 'brand';
+  }
+
+  private mirrorControllerLayout(): void {
+    if (!this.controller) return;
+    const points: readonly WordCloudLayoutPoint[] = this.controller.LayoutPoints;
+    this.LayoutItems = points.map((pt, index) => {
+      const original = this.findItemByText(pt.Tag);
+      return {
+        Text: pt.Tag,
+        Weight: original?.Weight ?? pt.Weight,
+        Category: original?.Category,
+        Metadata: original?.Metadata,
+        FontSize: pt.FontSize,
+        X: pt.X,
+        Y: pt.Y,
+        Rotation: pt.Rotation,
+        Color: pt.Color,
+        Opacity: pt.Opacity,
+        Index: index,
+      };
+    });
+
+    const svg = this.l1HostRef?.nativeElement.querySelector('svg.mj-wc-svg');
+    this.ViewBox = svg?.getAttribute('viewBox') ?? FALLBACK_VIEWBOX;
+  }
+
+  private findItemByText(text: string): WordCloudItem | null {
+    return this.itemByLowerText.get(text.trim().toLowerCase()) ?? null;
+  }
+
+  private attachHostListeners(hostEl: HTMLElement): void {
+    const capturePointerOrKey = (ev: Event): void => {
+      if (ev instanceof MouseEvent || ev instanceof KeyboardEvent) {
+        this.lastDomEvent = ev;
       }
-      const colorIdx = categoryIndex.get(key)! % CATEGORICAL_PALETTE.length;
-      return {
-        ...item,
-        Color: CATEGORICAL_PALETTE[colorIdx],
-        Opacity: 1,
-      };
-    });
-  }
+    };
+    const onKeyDown = (ev: Event): void => {
+      if (ev instanceof KeyboardEvent) {
+        this.lastDomEvent = ev;
+        if (this.keyboardNavigation && ev.key === 'Escape' && this.SelectedItem) {
+          this.ClearSelection();
+        }
+      }
+    };
+    const onMouseOver = (ev: Event): void => {
+      if (!this.interactive || !(ev instanceof MouseEvent)) return;
+      const target = (ev.target as Element | null)?.closest<Element>('[data-tag]');
+      const tag = target?.getAttribute('data-tag') ?? null;
+      if (!tag || tag === this.hoveredTag) return;
+      this.hoveredTag = tag;
+      const item = this.findItemByText(tag);
+      if (!item) return;
+      const before = new BeforeWordHoverEventArgs(item, ev, this);
+      this.BeforeWordHover.emit(before);
+      if (before.Cancel) return;
+      this.AfterWordHover.emit(new WordHoverEventArgs(item, ev, this));
+      this.ItemHover.emit({ Item: item, Event: ev });
+    };
+    const onMouseOut = (ev: Event): void => {
+      if (!this.interactive || !(ev instanceof MouseEvent) || !this.hoveredTag) return;
+      const related = (ev.relatedTarget as Element | null)?.closest<Element>('[data-tag]');
+      if (related?.getAttribute('data-tag') === this.hoveredTag) return;
+      const prevTag = this.hoveredTag;
+      this.hoveredTag = null;
+      const item = this.findItemByText(prevTag);
+      if (item) {
+        this.ItemLeave.emit({ Item: item, Event: ev });
+      }
+    };
 
-  /**
-   * Weight-gradient mode: low-weight words use --mj-text-muted, high-weight
-   * words use --mj-brand-primary, interpolated via color-mix().
-   */
-  private applyWeightGradientColors(items: WordCloudLayoutItem[]): WordCloudLayoutItem[] {
-    return items.map(item => {
-      const pct = Math.round(item.Weight * 100);
-      return {
-        ...item,
-        Color: `color-mix(in srgb, var(--mj-brand-primary) ${pct}%, var(--mj-text-muted))`,
-        Opacity: 1,
-      };
-    });
+    hostEl.addEventListener('click', capturePointerOrKey, true);
+    hostEl.addEventListener('keydown', onKeyDown, true);
+    hostEl.addEventListener('mouseover', onMouseOver);
+    hostEl.addEventListener('mouseout', onMouseOut);
+
+    this.hostCleanups.push(
+      () => hostEl.removeEventListener('click', capturePointerOrKey, true),
+      () => hostEl.removeEventListener('keydown', onKeyDown, true),
+      () => hostEl.removeEventListener('mouseover', onMouseOver),
+      () => hostEl.removeEventListener('mouseout', onMouseOut),
+    );
   }
 }

@@ -20,9 +20,18 @@ import {
     StripHtmlTagsLinear,
     WrapUntrustedExternalData,
 } from '@memberjunction/ai-agents';
-import { EscapeSQLString, SafeJSONParse, UUIDMap } from '@memberjunction/global';
+import { type ActionableCommand } from '@memberjunction/ai-core-plus';
+import { AIEngine } from '@memberjunction/aiengine';
+import { EscapeSQLString, SafeJSONParse, UUIDMap, UUIDsEqual } from '@memberjunction/global';
+import {
+    BuildInvokeOAuthConsentCommand,
+    BuildOpenConnectedAccountsCommand,
+} from '../ai/communication-structured-error.helper';
 import {
     DefaultUserDelegatedOAuthTokenResolver,
+    FormatAgentNotBoundMessage,
+    FormatInvalidBindingScopesMessage,
+    FormatScopeDeniedMessage,
     InspectDelegatedAccountScopes,
     RedactOAuthSecrets,
     type DelegatedOAuthResolutionDecision,
@@ -73,6 +82,7 @@ export interface ListConnectedChatChannelsResult {
     Channels: ConnectedChatChannel[];
     ConnectedProviders: ConnectedChatProvider[];
     Warnings: string[];
+    ActionableCommand?: ActionableCommand | null;
 }
 
 /** Result returned by `ConnectedChatService.ReadMessages`. */
@@ -92,12 +102,14 @@ export interface ReadConnectedChatMessagesResult {
     ChannelID: string | null;
     Messages: ConnectedChatMessage[];
     UntrustedContentEnvelope: string | null;
+    ActionableCommand?: ActionableCommand | null;
 }
 
 /** Caller authorization and scoping context for `ConnectedChatService`. */
 export interface ConnectedChatCallContext {
     ContextUser: UserInfo;
     AgentId?: string | null;
+    AgentName?: string | null;
     ApplicationId?: string | null;
     MetadataProvider?: IMetadataProvider;
 }
@@ -610,6 +622,10 @@ export class ConnectedChatService {
         const connectedProviders: ConnectedChatProvider[] = [];
         const warnings: string[] = [];
         let firstSingleFailure: ListConnectedChatChannelsResult | null = null;
+        let firstDeniedFailure: {
+            ResultCode: 'NOT_AUTHORIZED' | 'INSUFFICIENT_SCOPES';
+            ActionableCommand: ActionableCommand | null;
+        } | null = null;
 
         for (const provider of requestedProviders) {
             const spec = PROVIDER_SPECS[provider];
@@ -623,10 +639,17 @@ export class ConnectedChatService {
                         Channels: [],
                         ConnectedProviders: [],
                         Warnings: [],
+                        ActionableCommand: tokenCheck.ActionableCommand ?? null,
                     };
                     break;
                 }
                 if (tokenCheck.ResultCode !== 'NOT_CONNECTED') {
+                    if (!firstDeniedFailure) {
+                        firstDeniedFailure = {
+                            ResultCode: tokenCheck.ResultCode,
+                            ActionableCommand: tokenCheck.ActionableCommand ?? null,
+                        };
+                    }
                     warnings.push(`${spec.DisplayName}: ${tokenCheck.Message}`);
                 }
                 continue;
@@ -671,7 +694,7 @@ export class ConnectedChatService {
         if (connectedProviders.length === 0) {
             return {
                 Success: false,
-                ResultCode: 'NOT_CONNECTED',
+                ResultCode: firstDeniedFailure?.ResultCode ?? 'NOT_CONNECTED',
                 Message:
                     warnings.length > 0
                         ? warnings.join(' ')
@@ -679,6 +702,13 @@ export class ConnectedChatService {
                 Channels: [],
                 ConnectedProviders: [],
                 Warnings: warnings,
+                ActionableCommand:
+                    firstDeniedFailure?.ActionableCommand ??
+                    BuildOpenConnectedAccountsCommand({
+                        AgentId: callCtx.AgentId,
+                        AgentName: this.resolveAgentName(callCtx),
+                        Purpose: 'manage',
+                    }),
             };
         }
 
@@ -764,7 +794,13 @@ export class ConnectedChatService {
 
         const tokenCheck = await this.resolveAuthorizedToken(spec, spec.ReadRequiredScopes, callCtx);
         if ('ResultCode' in tokenCheck) {
-            return this.buildReadFailure(tokenCheck.ResultCode, tokenCheck.Message, provider, channelId);
+            return this.buildReadFailure(
+                tokenCheck.ResultCode,
+                tokenCheck.Message,
+                provider,
+                channelId,
+                tokenCheck.ActionableCommand ?? null
+            );
         }
 
         try {
@@ -817,13 +853,34 @@ export class ConnectedChatService {
         return normalized ? [normalized] : null;
     }
 
+    private resolveAgentName(callCtx: ConnectedChatCallContext): string | null {
+        const explicit = callCtx.AgentName?.trim();
+        if (explicit) {
+            return explicit;
+        }
+        const agentId = callCtx.AgentId?.trim();
+        if (!agentId) {
+            return null;
+        }
+        const agents = AIEngine.Instance?.Agents;
+        if (!Array.isArray(agents)) {
+            return null;
+        }
+        return agents.find((a) => UUIDsEqual(a.ID, agentId))?.Name?.trim() || null;
+    }
+
     private async resolveAuthorizedToken(
         spec: ProviderSpec,
         requiredScopes: readonly string[],
         callCtx: ConnectedChatCallContext
     ): Promise<
         | { Ok: true; Token: UserDelegatedOAuthToken }
-        | { Ok: false; ResultCode: 'NOT_AUTHORIZED' | 'NOT_CONNECTED' | 'INSUFFICIENT_SCOPES'; Message: string }
+        | {
+              Ok: false;
+              ResultCode: 'NOT_AUTHORIZED' | 'NOT_CONNECTED' | 'INSUFFICIENT_SCOPES';
+              Message: string;
+              ActionableCommand?: ActionableCommand | null;
+          }
     > {
         const agentId = callCtx.AgentId?.trim() || null;
         const appId = callCtx.ApplicationId?.trim() || null;
@@ -836,6 +893,7 @@ export class ConnectedChatService {
             };
         }
 
+        const agentName = this.resolveAgentName(callCtx);
         const decision = await this.tokenResolver.ResolveTokenDecisionForAccountType(
             spec.AccountTypeCode,
             callCtx.ContextUser,
@@ -855,21 +913,19 @@ export class ConnectedChatService {
                 Ok: false,
                 ResultCode: 'NOT_CONNECTED',
                 Message: `No connected ${spec.DisplayName} account found for your user. Connect it in My Connected Accounts.`,
+                ActionableCommand: BuildInvokeOAuthConsentCommand({
+                    Code: 'ACCOUNT_NOT_CONNECTED',
+                    Message: `No connected ${spec.DisplayName} account found.`,
+                    UserActionMessage: `Connect your ${spec.DisplayName} account to continue.`,
+                    ProviderSlug: spec.AccountTypeCode,
+                    AccountTypeCode: spec.AccountTypeCode,
+                    MissingScopes: [...requiredScopes],
+                    RemediationKind: 'connect_account',
+                }),
             };
         }
         if (decision.Status === 'denied') {
-            if (decision.Reason === 'scope_denied') {
-                return {
-                    Ok: false,
-                    ResultCode: 'INSUFFICIENT_SCOPES',
-                    Message: `Your ${spec.DisplayName} connected account binding does not permit required scope(s): ${requiredScopes.join(', ')}.`,
-                };
-            }
-            return {
-                Ok: false,
-                ResultCode: 'NOT_AUTHORIZED',
-                Message: `Access to your ${spec.DisplayName} connected account was denied (${decision.Reason}).`,
-            };
+            return this.buildDeniedTokenResult(spec, decision, requiredScopes, agentId, agentName);
         }
 
         const token = decision.Token;
@@ -880,11 +936,97 @@ export class ConnectedChatService {
                     Ok: false,
                     ResultCode: 'INSUFFICIENT_SCOPES',
                     Message: `Your ${spec.DisplayName} connected account is missing required OAuth scope(s): ${scopeCheck.MissingScopes.join(', ')}.`,
+                    ActionableCommand: BuildInvokeOAuthConsentCommand({
+                        Code: 'INSUFFICIENT_PROVIDER_SCOPES',
+                        Message: `Missing ${spec.DisplayName} scopes: ${scopeCheck.MissingScopes.join(', ')}.`,
+                        UserActionMessage: `Grant additional ${spec.DisplayName} permissions (${scopeCheck.MissingScopes.join(', ')}) to continue.`,
+                        ProviderSlug: spec.AccountTypeCode,
+                        AccountTypeCode: spec.AccountTypeCode,
+                        MissingScopes: scopeCheck.MissingScopes,
+                        RemediationKind: 'oauth_incremental_consent',
+                    }),
                 };
             }
         }
 
         return { Ok: true, Token: token };
+    }
+
+    private buildDeniedTokenResult(
+        spec: ProviderSpec,
+        decision: Extract<DelegatedOAuthResolutionDecision, { readonly Status: 'denied' }>,
+        requiredScopes: readonly string[],
+        agentId: string | null,
+        agentName: string | null
+    ): {
+        Ok: false;
+        ResultCode: 'NOT_AUTHORIZED' | 'INSUFFICIENT_SCOPES';
+        Message: string;
+        ActionableCommand?: ActionableCommand | null;
+    } {
+        if (decision.Reason === 'scope_denied') {
+            const missing =
+                decision.MissingScopes && decision.MissingScopes.length > 0
+                    ? decision.MissingScopes
+                    : requiredScopes;
+            return {
+                Ok: false,
+                ResultCode: 'INSUFFICIENT_SCOPES',
+                Message: FormatScopeDeniedMessage(spec.DisplayName, missing, agentName),
+                ActionableCommand: BuildOpenConnectedAccountsCommand({
+                    AgentId: agentId,
+                    AgentName: agentName,
+                    ProviderDisplayName: spec.DisplayName,
+                    Purpose: 'update_scopes',
+                }),
+            };
+        }
+        if (decision.Reason === 'not_bound_or_disabled' || decision.Reason === 'binding_required') {
+            return {
+                Ok: false,
+                ResultCode: 'NOT_AUTHORIZED',
+                Message: FormatAgentNotBoundMessage(spec.DisplayName, agentName),
+                ActionableCommand: BuildOpenConnectedAccountsCommand({
+                    AgentId: agentId,
+                    AgentName: agentName,
+                    ProviderDisplayName: spec.DisplayName,
+                    Purpose: 'grant_access',
+                }),
+            };
+        }
+        if (decision.Reason === 'invalid_binding_scopes') {
+            return {
+                Ok: false,
+                ResultCode: 'NOT_AUTHORIZED',
+                Message: FormatInvalidBindingScopesMessage(spec.DisplayName, agentName),
+                ActionableCommand: BuildOpenConnectedAccountsCommand({
+                    AgentId: agentId,
+                    AgentName: agentName,
+                    ProviderDisplayName: spec.DisplayName,
+                    Purpose: 'update_scopes',
+                }),
+            };
+        }
+        if (/^(expired|revoked|error|token_unavailable_or_expired)$/i.test(decision.Reason)) {
+            return {
+                Ok: false,
+                ResultCode: 'NOT_AUTHORIZED',
+                Message: `Your ${spec.DisplayName} connected account needs re-authentication (${decision.Reason}). Reconnect it in My Connected Accounts.`,
+                ActionableCommand: BuildInvokeOAuthConsentCommand({
+                    Code: 'TOKEN_EXPIRED_REAUTH_REQUIRED',
+                    Message: `Your ${spec.DisplayName} connected account needs re-authentication.`,
+                    UserActionMessage: `Reconnect your ${spec.DisplayName} account to continue.`,
+                    ProviderSlug: spec.AccountTypeCode,
+                    AccountTypeCode: spec.AccountTypeCode,
+                    RemediationKind: 'reauthenticate_account',
+                }),
+            };
+        }
+        return {
+            Ok: false,
+            ResultCode: 'NOT_AUTHORIZED',
+            Message: `Access to your ${spec.DisplayName} connected account was denied (${decision.Reason}).`,
+        };
     }
 
     private async fetchProviderChannels(
@@ -1490,7 +1632,8 @@ export class ConnectedChatService {
         resultCode: ReadConnectedChatMessagesResult['ResultCode'],
         message: string,
         provider: ConnectedChatProvider | null,
-        channelId: string | null
+        channelId: string | null,
+        actionableCommand: ActionableCommand | null = null
     ): ReadConnectedChatMessagesResult {
         return {
             Success: false,
@@ -1500,6 +1643,7 @@ export class ConnectedChatService {
             ChannelID: channelId,
             Messages: [],
             UntrustedContentEnvelope: null,
+            ...(actionableCommand ? { ActionableCommand: actionableCommand } : {}),
         };
     }
 }

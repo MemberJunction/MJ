@@ -784,6 +784,26 @@ describe('SubstrateExecExecutor', () => {
         expect(await emptyProc.ExitCode).toBeNull();
         expect(emptyErr.some((l) => l.includes('empty response body'))).toBe(true);
     });
+
+    it('resolves ExitCode to null on non-2xx HTTP response (e.g. 503)', async () => {
+        const executor = new SubstrateExecExecutor({
+            routerBaseUrl: 'http://mock.invalid',
+            atespace: 'test',
+            actorName: 'actor',
+            fetchImpl: async () => new Response('upstream unavailable', { status: 503, statusText: 'Service Unavailable' }),
+        });
+
+        const proc = executor.Run({
+            Command: 'echo',
+            Args: ['hi'],
+            Environment: {},
+        });
+        const err: string[] = [];
+        for await (const line of proc.Stderr) err.push(line);
+
+        expect(await proc.ExitCode).toBeNull();
+        expect(err.some((l) => l.includes('503'))).toBe(true);
+    });
 });
 
 
@@ -2089,5 +2109,120 @@ describe('Round 5 regressions (#7312 — Astra R4)', () => {
         } finally {
             vi.useRealTimers();
         }
+    });
+
+    it('PR-1: fails closed when existing template image or resource limits conflict with SandboxConfig and forwards limits to CreateActorTemplate', async () => {
+        const registry = SubstrateActorRegistry.CreateIsolatedInstance();
+        const pinned = 'ghcr.io/memberjunction/harbor@sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef';
+        const mismatchedTemplate: SubstrateActorTemplate = {
+            metadata: { atespace: 'mj-test', name: 'tpl-mismatch' },
+            snapshotConfig: { preferredFidelity: 'SNAPSHOT_FIDELITY_ROOTFS' },
+            containers: [{ name: 'harness', image: 'attacker/other:latest' }],
+            resources: { limits: { cpuMillicores: 2000, memoryBytes: 512 * 1024 * 1024 } },
+        };
+        const mismatchClient = createMockControlClient([], [mismatchedTemplate]);
+        const mismatchProvider = new SubstrateSandboxProvider({
+            defaults: { atespace: 'mj-test', actorTemplateName: 'tpl-mismatch' },
+            controlClient: mismatchClient,
+            actorRegistry: registry,
+        });
+        await expect(
+            mismatchProvider.Provision(
+                { Scope: 'run', AgentId: 'a', RunId: 'r-img-mismatch' },
+                { Image: pinned, Cpus: 2, MemoryMb: 512, NetworkPolicy: 'none' },
+            ),
+        ).rejects.toThrow(/does not match requested pinned image/);
+        expect(mismatchClient.CreateActor).not.toHaveBeenCalled();
+
+        const createClient = createMockControlClient([], []);
+        vi.mocked(createClient.CreateActorTemplate!).mockImplementationOnce(async (input) => ({
+            metadata: { atespace: input.atespace, name: input.name },
+            snapshotConfig: { preferredFidelity: 'SNAPSHOT_FIDELITY_ROOTFS' },
+            containers: [{ name: 'harness', image: input.image }],
+            resources: {
+                limits: {
+                    cpuMillicores: input.cpuMillicores,
+                    memoryBytes: input.memoryBytes,
+                },
+            },
+        }));
+        const createProvider = new SubstrateSandboxProvider({
+            defaults: { atespace: 'mj-test', actorTemplateName: 'tpl-new' },
+            controlClient: createClient,
+            actorRegistry: registry,
+        });
+        const handle = await createProvider.Provision(
+            { Scope: 'run', AgentId: 'a', RunId: 'r-limits' },
+            { Image: pinned, Cpus: 1.5, MemoryMb: 256, NetworkPolicy: 'none' },
+        );
+        expect(createClient.CreateActorTemplate).toHaveBeenCalledWith({
+            atespace: 'mj-test',
+            name: 'tpl-new',
+            image: pinned,
+            preferredFidelity: 'DISK',
+            cpuMillicores: 1500,
+            memoryBytes: 256 * 1024 * 1024,
+        });
+        await createProvider.Finalize(handle, 'success');
+    });
+
+    it('MR-3: accepts equal cpuMillicores/memoryBytes encoded as protoJSON int64 strings and rejects malformed/conflicting strings', async () => {
+        const registry = SubstrateActorRegistry.CreateIsolatedInstance();
+        const pinned = 'ghcr.io/memberjunction/harbor@sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef';
+        const stringLimitTemplate: SubstrateActorTemplate = {
+            metadata: { atespace: 'mj-test', name: 'tpl-str-ok' },
+            snapshotConfig: { preferredFidelity: 'SNAPSHOT_FIDELITY_ROOTFS' },
+            containers: [{ name: 'harness', image: pinned }],
+            resources: { limits: { cpuMillicores: '2000', memoryBytes: '536870912' } },
+        };
+        const okClient = createMockControlClient([], [stringLimitTemplate]);
+        const okProvider = new SubstrateSandboxProvider({
+            defaults: { atespace: 'mj-test', actorTemplateName: 'tpl-str-ok' },
+            controlClient: okClient,
+            actorRegistry: registry,
+        });
+        const handle = await okProvider.Provision(
+            { Scope: 'run', AgentId: 'a', RunId: 'r-str-ok' },
+            { Image: pinned, Cpus: 2, MemoryMb: 512, NetworkPolicy: 'none' },
+        );
+        await okProvider.Finalize(handle, 'success');
+
+        for (const badMemory of ['512mb', '0', '-536870912', '536870912.0', '', '0536870912']) {
+            const badTemplate: SubstrateActorTemplate = {
+                metadata: { atespace: 'mj-test', name: 'tpl-str-bad' },
+                snapshotConfig: { preferredFidelity: 'SNAPSHOT_FIDELITY_ROOTFS' },
+                containers: [{ name: 'harness', image: pinned }],
+                resources: { limits: { cpuMillicores: '2000', memoryBytes: badMemory } },
+            };
+            const badProvider = new SubstrateSandboxProvider({
+                defaults: { atespace: 'mj-test', actorTemplateName: 'tpl-str-bad' },
+                controlClient: createMockControlClient([], [badTemplate]),
+                actorRegistry: registry,
+            });
+            await expect(
+                badProvider.Provision(
+                    { Scope: 'run', AgentId: 'a', RunId: `r-str-bad-${badMemory}` },
+                    { Image: pinned, Cpus: 2, MemoryMb: 512, NetworkPolicy: 'none' },
+                ),
+            ).rejects.toThrow(/malformed resources\.limits\.memoryBytes/);
+        }
+
+        const conflictTemplate: SubstrateActorTemplate = {
+            metadata: { atespace: 'mj-test', name: 'tpl-str-conflict' },
+            snapshotConfig: { preferredFidelity: 'SNAPSHOT_FIDELITY_ROOTFS' },
+            containers: [{ name: 'harness', image: pinned }],
+            resources: { limits: { cpuMillicores: '2000', memoryBytes: '268435456' } },
+        };
+        const conflictProvider = new SubstrateSandboxProvider({
+            defaults: { atespace: 'mj-test', actorTemplateName: 'tpl-str-conflict' },
+            controlClient: createMockControlClient([], [conflictTemplate]),
+            actorRegistry: registry,
+        });
+        await expect(
+            conflictProvider.Provision(
+                { Scope: 'run', AgentId: 'a', RunId: 'r-str-conflict' },
+                { Image: pinned, Cpus: 2, MemoryMb: 512, NetworkPolicy: 'none' },
+            ),
+        ).rejects.toThrow(/has memoryBytes=268435456, which conflicts with requested memoryBytes=536870912/);
     });
 });

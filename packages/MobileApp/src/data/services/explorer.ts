@@ -25,6 +25,7 @@ import {
     type MobileDashboardLayoutMode,
     type MobileDashboardPartKind,
 } from '@/dashboards/dashboard-config';
+import { IsDesktopOnlyDashboardPart } from '@/dashboards/part-state';
 import { ParseInteractiveSpec } from '@/data/services/interactive-components';
 
 /** Default page size for paginated Data Explorer entity record loading via ViewerQueryPlanner. */
@@ -640,7 +641,7 @@ export async function LoadDashboard(dashboardId: string, contextUser?: UserInfo)
         description: dashboard.Description,
         updatedAt: updatedAtRaw ? new Date(updatedAtRaw) : null,
         Parts: parts,
-        DesktopOnlyCount: parts.filter((p) => p.kind === 'unknown' || p.kind === 'weburl' || p.kind === 'view').length,
+        DesktopOnlyCount: parts.filter((p) => IsDesktopOnlyDashboardPart(p)).length,
         LayoutMode: parsedConfig.LayoutMode,
         CardGridColumns: parsedConfig.CardGridColumns,
         CardGridGapPx: parsedConfig.CardGridGapPx,

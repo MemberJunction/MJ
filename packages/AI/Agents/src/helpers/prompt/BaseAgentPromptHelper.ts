@@ -36,6 +36,7 @@ import type {
 import type { ActionResult, MJActionEntityExtended } from '@memberjunction/actions-base';
 import type { ChatMessage, ChatToolChoice, DecisionQuestion } from '@memberjunction/ai';
 import type { AIEngine } from '@memberjunction/aiengine';
+import type { AgentBaseCatalogEngine } from '../../learning/CanonLearningPromptUtils';
 import type { AIDecisionRunResult } from '@memberjunction/ai-prompts';
 import type { UserInfo } from '@memberjunction/core';
 import type {
@@ -178,7 +179,7 @@ export class BaseAgentPromptHelper {
         throw new Error('BaseAgentPromptHelper.RunDecisionDiscovery must be implemented by a registered subclass.');
     }
 
-    public async BoundDecisionDiscovery(_ctx: AgentRunContext, _discover: (signal: AbortSignal) => Promise<DecisionDiscoveryOutcome>, _step?: MJAIAgentRunStepEntityExtended): Promise<DecisionDiscoveryOutcome> {
+    public async BoundDecisionDiscovery(_ctx: AgentRunContext, _discover: (signal: AbortSignal) => Promise<DecisionDiscoveryOutcome>, _step?: MJAIAgentRunStepEntityExtended, _timeoutMS?: number): Promise<DecisionDiscoveryOutcome> {
         throw new Error('BaseAgentPromptHelper.BoundDecisionDiscovery must be implemented by a registered subclass.');
     }
 
@@ -190,7 +191,7 @@ export class BaseAgentPromptHelper {
         throw new Error('BaseAgentPromptHelper.DecisionDiscoveryOptionSet must be implemented by a registered subclass.');
     }
 
-    public async StartDecisionDiscoveryStep(_ctx: AgentRunContext, _contextUser: UserInfo, _promptName: string): Promise<MJAIAgentRunStepEntityExtended | undefined> {
+    public async StartDecisionDiscoveryStep(_ctx: AgentRunContext, _contextUser: UserInfo, _promptName: string, _timeoutMS?: number): Promise<MJAIAgentRunStepEntityExtended | undefined> {
         throw new Error('BaseAgentPromptHelper.StartDecisionDiscoveryStep must be implemented by a registered subclass.');
     }
 
@@ -398,11 +399,11 @@ export class BaseAgentPromptHelper {
         throw new Error('BaseAgentPromptHelper.NarrowedCatalogSection must be implemented by a registered subclass.');
     }
 
-    public BuildAgentBaseCatalog(_ctx: AgentRunContext, _agent: MJAIAgentEntityExtended, _engine: AIEngine): AgentBaseCatalog {
+    public BuildAgentBaseCatalog(_ctx: AgentRunContext, _agent: MJAIAgentEntityExtended, _engine: AgentBaseCatalogEngine): AgentBaseCatalog {
         throw new Error('BaseAgentPromptHelper.BuildAgentBaseCatalog must be implemented by a registered subclass.');
     }
 
-    public ApplySubAgentChanges(_ctx: AgentRunContext, _baseSubAgents: MJAIAgentEntityExtended[], _subAgentChanges: SubAgentChange[], _agentId: string, _isRoot: boolean, _engine: AIEngine): MJAIAgentEntityExtended[] {
+    public ApplySubAgentChanges(_ctx: AgentRunContext, _baseSubAgents: MJAIAgentEntityExtended[], _subAgentChanges: SubAgentChange[], _agentId: string, _isRoot: boolean, _engine: AgentBaseCatalogEngine): MJAIAgentEntityExtended[] {
         throw new Error('BaseAgentPromptHelper.ApplySubAgentChanges must be implemented by a registered subclass.');
     }
 

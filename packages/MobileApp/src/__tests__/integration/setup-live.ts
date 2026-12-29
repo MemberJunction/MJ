@@ -10,18 +10,23 @@
  * returns the same token — long-lived enough for a test run; there is no OAuth
  * round-trip here.
  *
- * The whole integration suite is GATED on this token: when `MJ_TEST_JWT` is unset
- * (or the backend is unreachable) tests skip rather than fail, so CI stays green
- * with no backend present. See the README in this directory.
+ * The suite is gated on `MJ_TEST_JWT`:
+ * - When `MJ_TEST_JWT` is unset and `MJ_TEST_REQUIRE_LIVE` is not set, tests skip
+ *   cleanly so local/CI runs without a backend stay green.
+ * - When `MJ_TEST_JWT` is unset and `MJ_TEST_REQUIRE_LIVE=1`, `globalSetup` fails fast
+ *   with a clear diagnostic naming the missing variable.
+ * - When `MJ_TEST_JWT` is set and MJAPI is unreachable, `CheckLiveApiReachable` fails
+ *   fast (<=5s) with the attempted GraphQL URL and troubleshooting guidance.
  */
 
 import { Metadata } from '@memberjunction/core';
 import { GraphQLProviderConfigData, setupGraphQLClient } from '@memberjunction/graphql-dataprovider';
 import { Env } from '@/config/env';
+import { CheckLiveApiReachable, HasLiveTestToken } from './preflight';
 
 /** True when a test JWT is present in the environment. Used to gate `describe.skipIf`. */
 export function hasToken(): boolean {
-    return !!process.env.MJ_TEST_JWT && process.env.MJ_TEST_JWT.trim().length > 0;
+    return HasLiveTestToken(process.env);
 }
 
 /** The email of the user the test JWT is expected to authenticate as. */
@@ -47,6 +52,8 @@ export async function initLiveProvider(): Promise<boolean> {
 
     bootPromise = (async () => {
         const token = process.env.MJ_TEST_JWT as string;
+        await CheckLiveApiReachable(Env.graphqlUrl, { Token: token });
+
         const config = new GraphQLProviderConfigData(
             token,
             Env.graphqlUrl,
@@ -55,7 +62,14 @@ export async function initLiveProvider(): Promise<boolean> {
             async () => token,
         );
 
-        await setupGraphQLClient(config);
+        try {
+            await setupGraphQLClient(config);
+        } catch (err) {
+            const message = err instanceof Error ? err.message : String(err);
+            throw new Error(
+                `[mobile-integration] Failed to boot GraphQLDataProvider against ${Env.graphqlUrl}: ${message}`,
+            );
+        }
 
         // Metadata shares the provider SetProvider() established inside
         // setupGraphQLClient. Confirm it's wired before any test proceeds.

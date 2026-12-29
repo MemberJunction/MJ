@@ -745,7 +745,7 @@ describe('D69 JudgedPrecisionAuditRequest (MJ: AI Agent Requests)', () => {
         expect(blindItems[0].DocumentPassage).toBe(judgedSnapshot.Verdicts[0].SourcePassage);
         expect(blindItems[1].DocumentPassage).toBe(twoSectionEdge.Passage);
         const { RequestText, ResponseSchema } = BuildJudgedPrecisionAuditFormAndRequest(
-            { ...judgedSnapshot, HumanAuditSampleIndices: [0, 1] },
+            { ...judgedSnapshot, EvaluatedAtIso: '2026-11-30T23:00:00.000Z', HumanAuditSampleIndices: [0, 1] },
             blindItems,
         );
         const serialized = `${RequestText}\n${JSON.stringify(ResponseSchema)}`;

@@ -684,6 +684,36 @@ export interface TourPreferences {
     Pace?: 'slow' | 'normal' | 'fast';
     ShowBeacons: boolean;
     Locale?: string;
+    /** Tour keys permanently dismissed by the user across sessions. */
+    DismissedTourKeys?: string[];
+}
+
+/**
+ * Trims, validates, and case-insensitively deduplicates a list of dismissed tour keys,
+ * preserving the original casing of the first occurrence of each key.
+ */
+export function NormalizeDismissedTourKeys(keys: readonly unknown[] | undefined): string[] {
+    if (!Array.isArray(keys) || keys.length === 0) {
+        return [];
+    }
+    const seen = new Set<string>();
+    const normalized: string[] = [];
+    for (const entry of keys) {
+        if (typeof entry !== 'string') {
+            continue;
+        }
+        const trimmed = entry.trim();
+        if (trimmed.length === 0) {
+            continue;
+        }
+        const canonical = trimmed.toLowerCase();
+        if (seen.has(canonical)) {
+            continue;
+        }
+        seen.add(canonical);
+        normalized.push(trimmed);
+    }
+    return normalized;
 }
 
 // ============================================================================

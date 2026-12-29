@@ -533,8 +533,8 @@ export class BrowserConfig {
     public ViewportHeight: number = 720;
     /** Custom user agent string */
     public UserAgent?: string;
-    /** Navigation timeout in milliseconds */
-    public NavigationTimeoutMs: number = 30000;
+    /** Allow a minute for cold application loads when parallel workers compete for the same server. */
+    public NavigationTimeoutMs: number = 60_000;
     /** Action execution timeout in milliseconds */
     public ActionTimeoutMs: number = 10000;
     /** Slow down actions by this many milliseconds (useful for debugging) */

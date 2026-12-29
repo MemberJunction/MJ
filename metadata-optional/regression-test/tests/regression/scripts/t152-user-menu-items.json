@@ -3,19 +3,42 @@
   "AppBuildHash": "",
   "AppVersion": "",
   "GoalHash": "57b63249",
-  "RecordedAt": "2026-11-22T21:30:29.282Z",
+  "RecordedAt": "2026-12-26T23:48:32.507Z",
   "Viewport": {
     "Width": 1280,
     "Height": 720
   },
-  "Variables": [
-    "authUsername",
-    "authPassword"
-  ],
+  "Variables": [],
   "Steps": [
     {
-      "Instruction": "Click the user avatar button in the top-right corner (Index 6) to open the user menu.",
-      "UrlBefore": "http://localhost:4200/",
+      "Instruction": "A Welcome to MemberJunction tour modal is open and blocking interaction with the header. I will click 'Not now' to dismiss it so I can access the user avatar menu.",
+      "UrlBefore": "http://localhost:4200/app/home/Home",
+      "Action": {
+        "Method": "click",
+        "Button": "left",
+        "ClickCount": 1,
+        "Target": {
+          "Role": "button",
+          "Name": "Not now",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/mj-tour-host[1]/mj-tour-overlay-presenter[1]/div[2]/div[1]/mj-tour-modal-step[1]/div[1]/div[2]/div[2]/button[2]",
+          "Scope": "dialog:Welcome to MemberJunction",
+          "BoundingBox": {
+            "XMin": 604,
+            "YMin": 461,
+            "XMax": 692,
+            "YMax": 505
+          }
+        }
+      },
+      "Precondition": {
+        "WaitForTarget": true,
+        "ReadyBeacon": false,
+        "UrlPattern": "http://localhost:4200/app/home/Home"
+      }
+    },
+    {
+      "Instruction": "The welcome modal is dismissed. I will click the user avatar button ('Account: Computer Use', index 8) in the top-right corner to open the user menu.",
+      "UrlBefore": "http://localhost:4200/app/home/Home",
       "Action": {
         "Method": "click",
         "Button": "left",
@@ -23,7 +46,7 @@
         "Target": {
           "Role": "button",
           "Name": "Account: Computer Use",
-          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/header[1]/div[3]/div[3]/button[1]",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/header[1]/div[2]/div[4]/button[1]",
           "BoundingBox": {
             "XMin": 1228,
             "YMin": 12,
@@ -35,14 +58,11 @@
       "Precondition": {
         "WaitForTarget": true,
         "ReadyBeacon": false,
-        "UrlPattern": "http://localhost:4200/"
-      },
-      "Postcondition": {
         "UrlPattern": "http://localhost:4200/app/home/Home"
       }
     },
     {
-      "Instruction": "The user menu is open. Sub-action (1) requires finding the theme toggle row (Light, Dark, System) and flipping it to dark (or light) so the app re-skins, then flipping back. Index 64 corresponds to 'D",
+      "Instruction": "The user menu is open and shows the theme options: Light (40), Dark (41), and System (42, currently checked). I will click 'Dark' (index 41) to switch the application to the dark theme.",
       "UrlBefore": "http://localhost:4200/app/home/Home",
       "Action": {
         "Method": "click",
@@ -51,12 +71,12 @@
         "Target": {
           "Role": "div",
           "Name": "Default dark theme",
-          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/header[1]/div[3]/div[3]/div[1]/div[8]",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/header[1]/div[2]/div[4]/div[1]/div[9]",
           "BoundingBox": {
-            "XMin": 1083,
-            "YMin": 312,
+            "XMin": 1081,
+            "YMin": 362,
             "XMax": 1263,
-            "YMax": 353
+            "YMax": 404
           }
         }
       },
@@ -67,32 +87,7 @@
       }
     },
     {
-      "Instruction": "The application is now visibly in Dark mode! Now I need to flip it back (e.g., to Light or System) to satisfy checkpoint 'theme-toggle'. Let's open the user avatar menu again.",
-      "UrlBefore": "http://localhost:4200/app/home/Home",
-      "Action": {
-        "Method": "click",
-        "Button": "left",
-        "ClickCount": 1,
-        "Target": {
-          "Role": "button",
-          "Name": "Account: Computer Use",
-          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/header[1]/div[3]/div[3]/button[1]",
-          "BoundingBox": {
-            "XMin": 1228,
-            "YMin": 12,
-            "XMax": 1264,
-            "YMax": 48
-          }
-        }
-      },
-      "Precondition": {
-        "WaitForTarget": true,
-        "ReadyBeacon": false,
-        "UrlPattern": "http://localhost:4200/app/home/Home"
-      }
-    },
-    {
-      "Instruction": "The user menu is open and shows the theme toggle options (Light, Dark, System) with Dark checked. I will click 'Light' (or System) to flip back, completing checkpoint 'theme-toggle'. Index 63 is 'Defa",
+      "Instruction": "The application successfully switched to the Dark theme (confirmed by the dark background, light text, and checkmark next to Dark). Now I will click 'Light' (index 43) to flip the theme back to Light ",
       "UrlBefore": "http://localhost:4200/app/home/Home",
       "Action": {
         "Method": "click",
@@ -101,12 +96,12 @@
         "Target": {
           "Role": "div",
           "Name": "Default light theme",
-          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/header[1]/div[3]/div[3]/div[1]/div[7]",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/header[1]/div[2]/div[4]/div[1]/div[8]",
           "BoundingBox": {
-            "XMin": 1083,
-            "YMin": 273,
+            "XMin": 1081,
+            "YMin": 320,
             "XMax": 1263,
-            "YMax": 314
+            "YMax": 362
           }
         }
       },
@@ -117,32 +112,7 @@
       }
     },
     {
-      "Instruction": "The application has switched back to Light theme. The 'theme-toggle' checkpoint is complete. Next, I need to open the user menu again and click 'About MemberJunction' for the 'about-dialog' sub-action",
-      "UrlBefore": "http://localhost:4200/app/home/Home",
-      "Action": {
-        "Method": "click",
-        "Button": "left",
-        "ClickCount": 1,
-        "Target": {
-          "Role": "button",
-          "Name": "Account: Computer Use",
-          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/header[1]/div[3]/div[3]/button[1]",
-          "BoundingBox": {
-            "XMin": 1228,
-            "YMin": 12,
-            "XMax": 1264,
-            "YMax": 48
-          }
-        }
-      },
-      "Precondition": {
-        "WaitForTarget": true,
-        "ReadyBeacon": false,
-        "UrlPattern": "http://localhost:4200/app/home/Home"
-      }
-    },
-    {
-      "Instruction": "The user menu is open. I need to click 'About MemberJunction' (Index 68) to open the About dialog, which will complete the 'about-dialog' checkpoint.",
+      "Instruction": "The application has successfully flipped back to the Light theme (confirmed by the light background, dark text, and checkmark next to Light). Now I will click 'About MemberJunction' (index 48) in the ",
       "UrlBefore": "http://localhost:4200/app/home/Home",
       "Action": {
         "Method": "click",
@@ -151,12 +121,12 @@
         "Target": {
           "Role": "div",
           "Name": "Version, diagnostics, and links",
-          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/header[1]/div[3]/div[3]/div[1]/div[12]",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/header[1]/div[2]/div[4]/div[1]/div[13]",
           "BoundingBox": {
-            "XMin": 1083,
-            "YMin": 478,
+            "XMin": 1081,
+            "YMin": 548,
             "XMax": 1263,
-            "YMax": 536
+            "YMax": 608
           }
         }
       },
@@ -164,10 +134,13 @@
         "WaitForTarget": true,
         "ReadyBeacon": false,
         "UrlPattern": "http://localhost:4200/app/home/Home"
-      }
+      },
+      "CheckpointsSeen": [
+        "theme-toggle"
+      ]
     },
     {
-      "Instruction": "The About dialog is now open, showing MemberJunction version information (Version 6.2.2) and user email. This fulfills sub-action (2) about-dialog. I will now close the dialog by clicking the Close bu",
+      "Instruction": "The About MemberJunction dialog is now open and displays Version 6.3.0-edge.7, connection info, user details (cu-t152@regression.test), and links. I will record the 'about-dialog' checkpoint and click",
       "UrlBefore": "http://localhost:4200/app/home/Home",
       "Action": {
         "Method": "click",
@@ -189,13 +162,10 @@
         "WaitForTarget": true,
         "ReadyBeacon": false,
         "UrlPattern": "http://localhost:4200/app/home/Home"
-      },
-      "CheckpointsSeen": [
-        "about-dialog"
-      ]
+      }
     },
     {
-      "Instruction": "The About dialog is closed. Now I need to open the user menu by clicking the avatar in the top-right corner, and click 'Sign Out'.",
+      "Instruction": "The About MemberJunction dialog is closed. I will dismiss the guided tour popup by clicking 'Not now' (index 38) and then click the user avatar button ('Account: Computer Use', index 8) to reopen the ",
       "UrlBefore": "http://localhost:4200/app/home/Home",
       "Action": {
         "Method": "click",
@@ -203,13 +173,14 @@
         "ClickCount": 1,
         "Target": {
           "Role": "button",
-          "Name": "Account: Computer Use",
-          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/header[1]/div[3]/div[3]/button[1]",
+          "Name": "Not now",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/mj-tour-host[1]/aside[1]/div[2]/button[2]",
+          "Scope": "region:Suggested guided tour",
           "BoundingBox": {
-            "XMin": 1228,
-            "YMin": 12,
-            "XMax": 1264,
-            "YMax": 48
+            "XMin": 572,
+            "YMin": 648,
+            "XMax": 656,
+            "YMax": 681
           }
         }
       },
@@ -220,7 +191,31 @@
       }
     },
     {
-      "Instruction": "The user menu is open, displaying 'Sign Out' at the bottom. Clicking 'Sign Out' will log out the user, completing the final checkpoint 'sign-out'.",
+      "Instruction": "The About MemberJunction dialog is closed. I will dismiss the guided tour popup by clicking 'Not now' (index 38) and then click the user avatar button ('Account: Computer Use', index 8) to reopen the ",
+      "UrlBefore": "http://localhost:4200/app/home/Home",
+      "Action": {
+        "Method": "click",
+        "Button": "left",
+        "ClickCount": 1,
+        "Target": {
+          "Role": "button",
+          "Name": "Account: Computer Use",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/header[1]/div[2]/div[4]/button[1]",
+          "BoundingBox": {
+            "XMin": 1228,
+            "YMin": 12,
+            "XMax": 1264,
+            "YMax": 48
+          }
+        }
+      },
+      "Precondition": {
+        "WaitForTarget": true,
+        "ReadyBeacon": false
+      }
+    },
+    {
+      "Instruction": "The user menu is open and the 'Sign Out' item (index 47) is visible at the bottom. I will click 'Sign Out' to end the session and return to the login screen.",
       "UrlBefore": "http://localhost:4200/app/home/Home",
       "Action": {
         "Method": "click",
@@ -229,12 +224,12 @@
         "Target": {
           "Role": "div",
           "Name": "Sign Out",
-          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/header[1]/div[3]/div[3]/div[1]/div[14]",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/header[1]/div[2]/div[4]/div[1]/div[15]",
           "BoundingBox": {
-            "XMin": 1083,
-            "YMin": 545,
+            "XMin": 1081,
+            "YMin": 617,
             "XMax": 1263,
-            "YMax": 586
+            "YMax": 659
           }
         }
       },
@@ -254,6 +249,6 @@
   ],
   "EndCheckpoints": [
     "sign-out",
-    "theme-toggle"
+    "about-dialog"
   ]
 }

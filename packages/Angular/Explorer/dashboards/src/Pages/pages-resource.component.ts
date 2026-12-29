@@ -214,7 +214,7 @@ export class PagesResourceComponent extends BaseResourceComponent implements Aft
         const origin: PublishOrigin = { PageID: args.PageID, VersionID: args.PageVersionID, VersionNumber: args.VersionNumber, Generation: ++this.publishGeneration };
         this.setPublishing(args.PageVersionID);
         try {
-            const outcome = await this.runPublishSafely(args.PageID, args.PageVersionID);
+            const outcome = await this.runPublishSafely(args);
             this.notifyPublishOutcome(origin, outcome);
             await this.applyPublishOutcome(origin, outcome);
         } catch (err) {
@@ -227,9 +227,9 @@ export class PagesResourceComponent extends BaseResourceComponent implements Aft
     }
 
     /** Runs the publish; a thrown error becomes a failed outcome (its effect on the server is then re-read, never assumed). */
-    private async runPublishSafely(pageID: string, pageVersionID: string): Promise<PagePublishResult> {
+    private async runPublishSafely(args: PagePublishedEventArgs): Promise<PagePublishResult> {
         try {
-            return await this.runPublish(pageID, pageVersionID);
+            return await this.runPublish(args);
         } catch (err) {
             const message = err instanceof Error ? err.message : String(err);
             LogError(`PagesResource: publish failed: ${message}`);
@@ -367,7 +367,8 @@ export class PagesResourceComponent extends BaseResourceComponent implements Aft
      * to the direct publish through `ProviderToUse`; a failed lookup, or an installed action this
      * provider cannot run, fails without writing anything (never silently switching implementations).
      */
-    private async runPublish(pageID: string, pageVersionID: string): Promise<PagePublishResult> {
+    private async runPublish(args: PagePublishedEventArgs): Promise<PagePublishResult> {
+        const { PageID: pageID, PageVersionID: pageVersionID, ArtifactCapture: capture } = args;
         const provider = this.ProviderToUse;
         const lookup = await this.resolveActionID(provider, PAGES_PUBLISH_ACTION_NAME);
         switch (lookup.Status) {
@@ -377,9 +378,9 @@ export class PagesResourceComponent extends BaseResourceComponent implements Aft
                 if (!isGraphQLProvider(provider)) {
                     return publishRefusal(`The '${PAGES_PUBLISH_ACTION_NAME}' action is installed, but this data provider cannot run actions. Nothing was published.`);
                 }
-                return this.runPublishAction(provider, lookup.ActionID, pageID, pageVersionID);
+                return this.runPublishAction(provider, lookup.ActionID, pageVersionID, capture?.ExpectedSpecDigest);
             case 'absent':
-                return PublishPageVersionDirect(provider, provider.CurrentUser, pageID, pageVersionID, { Registry: this.workspace?.EffectiveRegistry });
+                return PublishPageVersionDirect(provider, provider.CurrentUser, pageID, pageVersionID, { Registry: this.workspace?.EffectiveRegistry, ArtifactCapture: capture });
         }
     }
 
@@ -388,8 +389,9 @@ export class PagesResourceComponent extends BaseResourceComponent implements Aft
      * (the GraphQL client drops the top-level code), falling back to a top-level `ResultCode`. On a
      * reconciliation-required failure `PublishedVersionID` names the version left Published.
      */
-    private async runPublishAction(provider: GraphQLDataProvider, actionID: string, pageID: string, pageVersionID: string): Promise<PagePublishResult> {
+    private async runPublishAction(provider: GraphQLDataProvider, actionID: string, pageVersionID: string, expectedSpecDigest?: string): Promise<PagePublishResult> {
         const params: ActionParam[] = [{ Name: 'PageVersionID', Value: pageVersionID, Type: 'Input' }];
+        if (expectedSpecDigest) params.push({ Name: 'ExpectedSpecDigest', Value: expectedSpecDigest, Type: 'Input' });
         const result = await new GraphQLActionClient(provider).RunAction(actionID, params);
         const data = ParsePageJson(JSON.stringify(result.Result ?? null));
         const value: PageJsonValue | undefined = data.Ok ? data.Value : undefined;

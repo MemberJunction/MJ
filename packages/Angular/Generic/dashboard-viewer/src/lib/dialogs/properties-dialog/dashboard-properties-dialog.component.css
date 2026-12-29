@@ -16,3 +16,5 @@
 .dpd__wire select { flex: 1 1 120px; min-width: 110px; }
 .dpd__arrow { color: var(--mj-text-muted); }
 .dpd__problems { margin: 0; padding-left: 18px; font-size: 13px; color: var(--mj-status-error-text); }
+
+.dpd__row--stretch { align-self: stretch; }

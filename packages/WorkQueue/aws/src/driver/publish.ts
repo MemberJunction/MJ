@@ -108,13 +108,17 @@ export async function PublishToSns(gateway: SnsGateway, topic: TopicBinding, mes
     const results = new Map<string, PublishResult>();
     const ids = new Map<string, string>();
     const sendable: SnsPublishEntry[] = [];
+    const precheckFailedGroups = new Set<string>();
     messages.forEach((message, index) => {
         const entry = BuildPublishEntry(message, index, topic.IsFifo);
+        ids.set(entry.Id, message.MessageID);
         const failure = precheck(message, entry, topic);
         if (failure) {
             results.set(entry.Id, failure);
-        } else {
-            ids.set(entry.Id, message.MessageID);
+            if (entry.MessageGroupId !== undefined) {
+                precheckFailedGroups.add(entry.MessageGroupId);
+            }
+        } else if (!holdBack(entry, precheckFailedGroups, ids, results)) {
             sendable.push(entry);
         }
     });

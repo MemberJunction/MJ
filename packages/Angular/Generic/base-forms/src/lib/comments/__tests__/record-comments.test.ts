@@ -974,3 +974,271 @@ describe('MjRecordCommentsComponent', () => {
         expect(comp.FormatAuthorInitials(humanMsg)).toBe('SC');
     });
 });
+
+describe('FormRecordCommentsCoordinatorService async record-switch safety', () => {
+    const user = { ID: 'U0000000-0000-0000-0000-000000000001', Name: 'Alice' } as unknown as UserInfo;
+    const provider = { CurrentUser: user } as unknown as IMetadataProvider;
+
+    function makeRecordWithId(entityInfo: EntityInfo, id: string, isSaved = true): BaseEntity {
+        return {
+            EntityInfo: entityInfo,
+            IsSaved: isSaved,
+            Dirty: false,
+            PrimaryKey: {
+                Values: () => [id],
+                ToURLSegment: () => `ID|${id}`,
+                ToConcatenatedString: () => id,
+                KeyValuePairs: [{ FieldName: 'ID', Value: id }]
+            },
+            Fields: [
+                { Name: 'ID', Value: id },
+                { Name: 'Email', Value: 'alice@example.com' }
+            ]
+        } as unknown as BaseEntity;
+    }
+
+    it('resets IsLoading and invalidates stale in-flight load when BindRecord switches to another record', async () => {
+        const entityInfo = makeEntityInfo();
+        const recordA = makeRecordWithId(entityInfo, 'R0000000-0000-0000-0000-00000000000A', true);
+        const recordB = makeRecordWithId(entityInfo, 'R0000000-0000-0000-0000-00000000000B', true);
+        const convA = makeConv({
+            ID: 'CA000000-0000-0000-0000-000000000001',
+            LinkedRecordID: 'R0000000-0000-0000-0000-00000000000A',
+            AnchorKey: 'Email'
+        });
+        const convB = makeConv({
+            ID: 'CB000000-0000-0000-0000-000000000001',
+            LinkedRecordID: 'R0000000-0000-0000-0000-00000000000B',
+            AnchorKey: 'Email'
+        });
+
+        let resolveLoadA!: (convs: MJConversationEntity[]) => void;
+        const loadConvSpy = vi
+            .spyOn(ConversationEngine.Instance, 'LoadAnchoredConversations')
+            .mockImplementationOnce(
+                () =>
+                    new Promise<MJConversationEntity[]>((resolve) => {
+                        resolveLoadA = resolve;
+                    })
+            )
+            .mockResolvedValueOnce([convB]);
+
+        const loadDetailsSpy = vi
+            .spyOn(ConversationEngine.Instance, 'LoadAnchoredConversationDetails')
+            .mockResolvedValue(new Map<string, MJConversationDetailEntity[]>());
+        const loadSubtypesSpy = vi
+            .spyOn(ConversationEngine.Instance, 'LoadAnchoredCommentsAndSuggestions')
+            .mockResolvedValue({
+                CommentsByConversationId: new Map<string, MJCommentEntity>(),
+                SuggestionsByConversationId: new Map<string, MJFieldSuggestionEntity>(),
+                CommentTypeCodeByConversationId: new Map<string, string>()
+            });
+
+        try {
+            const service = new FormRecordCommentsCoordinatorService();
+            const loadA = service.LoadForRecord(recordA, provider);
+            expect(service.IsLoading).toBe(true);
+
+            // Switch to Record B while Record A's load is still in flight
+            service.BindRecord(recordB, provider);
+            expect(service.IsLoading).toBe(false);
+            expect(service.IsLoaded).toBe(false);
+
+            // Opening popover on Record B must NOT be blocked by stale _isLoading=true
+            service.OpenPopoverForTarget({ AnchorType: 'Field', AnchorKey: 'Email', Label: 'Email' });
+            expect(loadConvSpy).toHaveBeenCalledTimes(2);
+
+            // Wait for Record B's load to finish
+            await Promise.resolve();
+            await Promise.resolve();
+            await Promise.resolve();
+
+            // Now stale Record A resolves — must NOT overwrite Record B's state
+            resolveLoadA([convA]);
+            await loadA;
+
+            expect(service.Conversations.map((c) => c.ID)).toEqual([convB.ID]);
+            expect(service.IsLoading).toBe(false);
+        } finally {
+            loadConvSpy.mockRestore();
+            loadDetailsSpy.mockRestore();
+            loadSubtypesSpy.mockRestore();
+        }
+    });
+
+    it('invalidates stale in-flight load when LoadForRecord short-circuits on an unsaved record', async () => {
+        const entityInfo = makeEntityInfo();
+        const recordA = makeRecordWithId(entityInfo, 'R0000000-0000-0000-0000-00000000000A', true);
+        const unsaved = makeRecordWithId(entityInfo, '', false);
+        const convA = makeConv({
+            ID: 'CA000000-0000-0000-0000-000000000002',
+            LinkedRecordID: 'R0000000-0000-0000-0000-00000000000A'
+        });
+
+        let resolveLoadA!: (convs: MJConversationEntity[]) => void;
+        const loadConvSpy = vi
+            .spyOn(ConversationEngine.Instance, 'LoadAnchoredConversations')
+            .mockImplementationOnce(
+                () =>
+                    new Promise<MJConversationEntity[]>((resolve) => {
+                        resolveLoadA = resolve;
+                    })
+            );
+        const loadDetailsSpy = vi
+            .spyOn(ConversationEngine.Instance, 'LoadAnchoredConversationDetails')
+            .mockResolvedValue(new Map<string, MJConversationDetailEntity[]>());
+        const loadSubtypesSpy = vi
+            .spyOn(ConversationEngine.Instance, 'LoadAnchoredCommentsAndSuggestions')
+            .mockResolvedValue({
+                CommentsByConversationId: new Map<string, MJCommentEntity>(),
+                SuggestionsByConversationId: new Map<string, MJFieldSuggestionEntity>(),
+                CommentTypeCodeByConversationId: new Map<string, string>()
+            });
+
+        try {
+            const service = new FormRecordCommentsCoordinatorService();
+            const loadA = service.LoadForRecord(recordA, provider);
+            expect(service.IsLoading).toBe(true);
+
+            // Short-circuit on unsaved record
+            await service.LoadForRecord(unsaved, provider);
+            expect(service.IsLoading).toBe(false);
+            expect(service.Conversations).toHaveLength(0);
+
+            // Stale Record A resolves — must NOT leak onto unsaved record
+            resolveLoadA([convA]);
+            await loadA;
+
+            expect(service.Conversations).toHaveLength(0);
+            expect(service.IsLoaded).toBe(false);
+            expect(service.IsLoading).toBe(false);
+        } finally {
+            loadConvSpy.mockRestore();
+            loadDetailsSpy.mockRestore();
+            loadSubtypesSpy.mockRestore();
+        }
+    });
+
+    it('does not mutate coordinator state when bound record changes during StartAnchoredThread, PostReply, ToggleResolved, or suggestion actions', async () => {
+        const entityInfo = makeEntityInfo();
+        const recordA = makeRecordWithId(entityInfo, 'R0000000-0000-0000-0000-00000000000A', true);
+        const recordB = makeRecordWithId(entityInfo, 'R0000000-0000-0000-0000-00000000000B', true);
+        const convA = makeConv({
+            ID: 'CA000000-0000-0000-0000-000000000003',
+            LinkedRecordID: 'R0000000-0000-0000-0000-00000000000A'
+        });
+
+        let resolveCreate!: (val: { Conversation: MJConversationEntity; InitialDetail: MJConversationDetailEntity | null }) => void;
+        const createSpy = vi
+            .spyOn(ConversationEngine.Instance, 'CreateAnchoredConversation')
+            .mockImplementationOnce(
+                () =>
+                    new Promise((resolve) => {
+                        resolveCreate = resolve;
+                    })
+            );
+
+        try {
+            const service = new FormRecordCommentsCoordinatorService();
+            service.BindRecord(recordA, provider);
+
+            const createPromise = service.StartAnchoredThread({
+                AnchorType: 'Field',
+                AnchorKey: 'Email',
+                Message: 'Thread on A'
+            });
+
+            // Switch to Record B before CreateAnchoredConversation resolves
+            service.BindRecord(recordB, provider);
+
+            resolveCreate({
+                Conversation: convA,
+                InitialDetail: { ID: 'D1', ConversationID: convA.ID, Message: 'Thread on A' } as unknown as MJConversationDetailEntity
+            });
+            await createPromise;
+
+            // Record A's newly created thread MUST NOT leak into Record B's conversations
+            expect(service.Conversations).toHaveLength(0);
+            expect(service.GetDetailsForConversation(convA.ID)).toHaveLength(0);
+
+            // Also verify PostReply, ToggleResolved, AcceptFieldSuggestion, RejectFieldSuggestion, and UndoFieldSuggestion
+            let resolveSaveReply!: (ok: boolean) => void;
+            const replyProvider = {
+                CurrentUser: user,
+                GetEntityObject: vi.fn().mockResolvedValue({
+                    NewRecord: vi.fn(),
+                    Save: vi.fn(() => new Promise<boolean>((resolve) => { resolveSaveReply = resolve; }))
+                })
+            } as unknown as IMetadataProvider;
+            service.BindRecord(recordA, replyProvider);
+            const replyPromise = service.PostReply(convA.ID, 'Reply on A');
+            await Promise.resolve();
+            service.BindRecord(recordB, replyProvider);
+            resolveSaveReply(true);
+            await replyPromise;
+            expect(service.GetDetailsForConversation(convA.ID)).toHaveLength(0);
+
+            let resolveToggle!: (c: MJConversationEntity) => void;
+            const toggleSpy = vi
+                .spyOn(ConversationEngine.Instance, 'SetConversationResolved')
+                .mockImplementationOnce(() => new Promise((resolve) => { resolveToggle = resolve; }));
+            service.BindRecord(recordA, provider);
+            const togglePromise = service.ToggleResolved(convA.ID, true);
+            service.BindRecord(recordB, provider);
+            resolveToggle(makeConv({ ID: convA.ID, IsResolved: true }));
+            await togglePromise;
+            expect(service.Conversations).toHaveLength(0);
+            toggleSpy.mockRestore();
+
+            let resolveAccept!: (s: MJFieldSuggestionEntity) => void;
+            const acceptSpy = vi
+                .spyOn(ConversationEngine.Instance, 'AcceptFieldSuggestion')
+                .mockImplementationOnce(() => new Promise((resolve) => { resolveAccept = resolve; }));
+            service.BindRecord(recordA, provider);
+            const acceptPromise = service.AcceptFieldSuggestion('SA000000-0000-0000-0000-000000000001');
+            service.BindRecord(recordB, provider);
+            resolveAccept({
+                ID: 'SA000000-0000-0000-0000-000000000001',
+                AnchorKey: 'Email',
+                Outcome: 'Accepted'
+            } as unknown as MJFieldSuggestionEntity);
+            await acceptPromise;
+            expect(service.GetSuggestionForConversation('SA000000-0000-0000-0000-000000000001')).toBeNull();
+            acceptSpy.mockRestore();
+
+            let resolveReject!: (s: MJFieldSuggestionEntity) => void;
+            const rejectSpy = vi
+                .spyOn(ConversationEngine.Instance, 'RejectFieldSuggestion')
+                .mockImplementationOnce(() => new Promise((resolve) => { resolveReject = resolve; }));
+            service.BindRecord(recordA, provider);
+            const rejectPromise = service.RejectFieldSuggestion('SR000000-0000-0000-0000-000000000001');
+            service.BindRecord(recordB, provider);
+            resolveReject({
+                ID: 'SR000000-0000-0000-0000-000000000001',
+                AnchorKey: 'Email',
+                Outcome: 'Rejected'
+            } as unknown as MJFieldSuggestionEntity);
+            await rejectPromise;
+            expect(service.GetSuggestionForConversation('SR000000-0000-0000-0000-000000000001')).toBeNull();
+            rejectSpy.mockRestore();
+
+            let resolveUndo!: (s: MJFieldSuggestionEntity) => void;
+            const undoSpy = vi
+                .spyOn(ConversationEngine.Instance, 'UndoFieldSuggestion')
+                .mockImplementationOnce(() => new Promise((resolve) => { resolveUndo = resolve; }));
+            service.BindRecord(recordA, provider);
+            const undoPromise = service.UndoFieldSuggestion('SU000000-0000-0000-0000-000000000001');
+            service.BindRecord(recordB, provider);
+            resolveUndo({
+                ID: 'SU000000-0000-0000-0000-000000000001',
+                AnchorKey: 'Email',
+                Outcome: 'Undone'
+            } as unknown as MJFieldSuggestionEntity);
+            await undoPromise;
+            expect(service.GetSuggestionForConversation('SU000000-0000-0000-0000-000000000001')).toBeNull();
+            undoSpy.mockRestore();
+        } finally {
+            createSpy.mockRestore();
+        }
+    });
+});

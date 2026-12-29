@@ -1,0 +1,186 @@
+[
+  {
+    "_comments": [
+      "Operational Unified Inbox table: disable TrackRecordChanges and AllowCaching so owner RLS and live sync state are always evaluated fresh. Keep AllowUserSearchAPI enabled with zero-bypass owner RLS so callers can search only their own accounts."
+    ],
+    "fields": {
+      "Name": "MJ: Inbox Accounts",
+      "TrackRecordChanges": false,
+      "AllowCaching": false,
+      "AllowUserSearchAPI": true,
+      "AutoUpdateAllowUserSearchAPI": false
+    },
+    "relatedEntities": {
+      "MJ: Entity Fields": [
+        {
+          "fields": {
+            "IncludeInUserSearchAPI": true
+          },
+          "primaryKey": {
+            "ID": "@lookup:MJ: Entity Fields.EntityID=@lookup:MJ: Entities.Name=MJ: Inbox Accounts&Name=DisplayLabel"
+          }
+        },
+        {
+          "fields": {
+            "IncludeInUserSearchAPI": true
+          },
+          "primaryKey": {
+            "ID": "@lookup:MJ: Entity Fields.EntityID=@lookup:MJ: Entities.Name=MJ: Inbox Accounts&Name=AddressOrHandle"
+          }
+        }
+      ]
+    },
+    "primaryKey": {
+      "ID": "@lookup:MJ: Entities.Name=MJ: Inbox Accounts"
+    }
+  },
+  {
+    "_comments": [
+      "Operational Unified Inbox table: disable TrackRecordChanges and AllowCaching for principal-scoped thread headers. Keep AllowUserSearchAPI enabled with zero-bypass owner RLS so users search their own Inbox threads inside Universal Search."
+    ],
+    "fields": {
+      "Name": "MJ: Inbox Threads",
+      "TrackRecordChanges": false,
+      "AllowCaching": false,
+      "AllowUserSearchAPI": true,
+      "AutoUpdateAllowUserSearchAPI": false
+    },
+    "relatedEntities": {
+      "MJ: Entity Fields": [
+        {
+          "fields": {
+            "IncludeInUserSearchAPI": true
+          },
+          "primaryKey": {
+            "ID": "@lookup:MJ: Entity Fields.EntityID=@lookup:MJ: Entities.Name=MJ: Inbox Threads&Name=Subject"
+          }
+        },
+        {
+          "fields": {
+            "IncludeInUserSearchAPI": true
+          },
+          "primaryKey": {
+            "ID": "@lookup:MJ: Entity Fields.EntityID=@lookup:MJ: Entities.Name=MJ: Inbox Threads&Name=Snippet"
+          }
+        },
+        {
+          "fields": {
+            "IncludeInUserSearchAPI": true
+          },
+          "primaryKey": {
+            "ID": "@lookup:MJ: Entity Fields.EntityID=@lookup:MJ: Entities.Name=MJ: Inbox Threads&Name=TriageSummary"
+          }
+        }
+      ]
+    },
+    "primaryKey": {
+      "ID": "@lookup:MJ: Entities.Name=MJ: Inbox Threads"
+    }
+  },
+  {
+    "_comments": [
+      "Operational Unified Inbox table: disable TrackRecordChanges and AllowCaching for message bodies, drafts, outbox, and governance audit fields. Keep AllowUserSearchAPI enabled with zero-bypass owner RLS so users search their own Inbox messages inside Universal Search."
+    ],
+    "fields": {
+      "Name": "MJ: Inbox Messages",
+      "TrackRecordChanges": false,
+      "AllowCaching": false,
+      "TrustServerCacheCompletely": false,
+      "AllowDirectSQLUpdate": true,
+      "AllowUserSearchAPI": true,
+      "AutoUpdateAllowUserSearchAPI": false
+    },
+    "relatedEntities": {
+      "MJ: Entity Fields": [
+        {
+          "fields": {
+            "IncludeInUserSearchAPI": true
+          },
+          "primaryKey": {
+            "ID": "@lookup:MJ: Entity Fields.EntityID=@lookup:MJ: Entities.Name=MJ: Inbox Messages&Name=Subject"
+          }
+        },
+        {
+          "fields": {
+            "IncludeInUserSearchAPI": true
+          },
+          "primaryKey": {
+            "ID": "@lookup:MJ: Entity Fields.EntityID=@lookup:MJ: Entities.Name=MJ: Inbox Messages&Name=BodyPlainText"
+          }
+        },
+        {
+          "fields": {
+            "IncludeInUserSearchAPI": true
+          },
+          "primaryKey": {
+            "ID": "@lookup:MJ: Entity Fields.EntityID=@lookup:MJ: Entities.Name=MJ: Inbox Messages&Name=SenderName"
+          }
+        },
+        {
+          "fields": {
+            "IncludeInUserSearchAPI": true
+          },
+          "primaryKey": {
+            "ID": "@lookup:MJ: Entity Fields.EntityID=@lookup:MJ: Entities.Name=MJ: Inbox Messages&Name=SenderAddress"
+          }
+        }
+      ]
+    },
+    "primaryKey": {
+      "ID": "@lookup:MJ: Entities.Name=MJ: Inbox Messages"
+    }
+  },
+  {
+    "_comments": [
+      "Operational Unified Inbox table: disable TrackRecordChanges and AllowCaching for principal-bound entity links and promoted snapshots. Keep AllowUserSearchAPI enabled with zero-bypass owner RLS."
+    ],
+    "fields": {
+      "Name": "MJ: Inbox Entity Links",
+      "TrackRecordChanges": false,
+      "AllowCaching": false,
+      "AllowUserSearchAPI": true,
+      "AutoUpdateAllowUserSearchAPI": false
+    },
+    "relatedEntities": {
+      "MJ: Entity Fields": [
+        {
+          "fields": {
+            "IncludeInUserSearchAPI": true
+          },
+          "primaryKey": {
+            "ID": "@lookup:MJ: Entity Fields.EntityID=@lookup:MJ: Entities.Name=MJ: Inbox Entity Links&Name=TargetDisplayName"
+          }
+        }
+      ]
+    },
+    "primaryKey": {
+      "ID": "@lookup:MJ: Entities.Name=MJ: Inbox Entity Links"
+    }
+  },
+  {
+    "_comments": [
+      "Operational Unified Inbox table: disable TrackRecordChanges and AllowCaching for deterministic inbox rules."
+    ],
+    "fields": {
+      "Name": "MJ: Inbox Rules",
+      "TrackRecordChanges": false,
+      "AllowCaching": false
+    },
+    "primaryKey": {
+      "ID": "@lookup:MJ: Entities.Name=MJ: Inbox Rules"
+    }
+  },
+  {
+    "_comments": [
+      "Operational Unified Inbox table: disable TrackRecordChanges and AllowCaching so 3-tier monotonic governance policy resolution always reads authoritative live rows."
+    ],
+    "fields": {
+      "Name": "MJ: Inbox Governance Policies",
+      "TrackRecordChanges": false,
+      "AllowCaching": false
+    },
+    "primaryKey": {
+      "ID": "@lookup:MJ: Entities.Name=MJ: Inbox Governance Policies"
+    }
+  }
+]

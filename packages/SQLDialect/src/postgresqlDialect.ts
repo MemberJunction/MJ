@@ -270,4 +270,12 @@ export class PostgreSQLDialect extends SQLDialect {
     get DDL(): DialectSchemaDDL {
         return this.ddl;
     }
+
+    /**
+     * PostgreSQL `TIMESTAMPTZ` columns must compare against `NOW()` (or `CURRENT_TIMESTAMP`),
+     * not `(NOW() AT TIME ZONE 'UTC')` which strips timezone and shifts under non-UTC session timezones.
+     */
+    override CurrentTimestampInstant(): string {
+        return 'NOW()';
+    }
 }

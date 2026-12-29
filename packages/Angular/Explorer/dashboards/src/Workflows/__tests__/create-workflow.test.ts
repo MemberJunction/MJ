@@ -11,6 +11,7 @@
  *    option data the same way behaviour is.
  */
 import { describe, it, expect } from 'vitest';
+import { BoundWorkflowAgents } from '../workflow-triggers';
 import * as fs from 'node:fs';
 import * as path from 'node:path';
 import {
@@ -64,6 +65,8 @@ describe('D18 vocabulary — end users see "Workflow", never the substrate', () 
         { word: 'DAG', re: /\bDAGs?\b/ },
         { word: 'node', re: /\bnodes?\b/i },
         { word: 'flow agent', re: /\bflow agents?\b/i },
+        { word: 'Mad-Libs', re: /\bmad-?libs?\b/i },
+        { word: 'Recipes', re: /\brecipes?\b/i },
     ];
 
     for (const file of [TEMPLATE, DASHBOARD_TEMPLATE]) {
@@ -138,5 +141,22 @@ describe('promotable runs', () => {
         const text = fs.readFileSync(TEMPLATE, 'utf-8');
         expect(text).toContain('run.IsSettled ? 0 : -1');
         expect(text).toContain('aria-disabled');
+    });
+});
+
+describe('Workflow Studio bindings', () => {
+    it('refreshes the catalog on draft publication', () => {
+        expect(fs.readFileSync(DASHBOARD_TEMPLATE, 'utf8')).toContain('(DraftPublished)="OnPublished($event)"');
+        expect(fs.readFileSync(DASHBOARD_TEMPLATE, 'utf8')).not.toContain('<mj-flow-agent-editor');
+    });
+
+    it('requires the Execute Agent binding and invocation on the same parameter owner', () => {
+        const bindings = BoundWorkflowAgents([{ ID: 'AB' }, { ID: 'CD' }], [{ EntityActionID: 'ab' }, { EntityActionID: 'ef' }], [
+            { EntityActionID: 'Ab', Value: 'A1' },
+            { EntityActionID: 'CD', Value: 'A2' },
+            { EntityActionID: 'EF', Value: 'A3' },
+        ]);
+        expect(bindings.Size).toBe(1);
+        expect(bindings.Has('a1')).toBe(true);
     });
 });

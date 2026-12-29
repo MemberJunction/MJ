@@ -192,6 +192,125 @@ describe('LiveKitRtcNodeRoomClient — connect + audio', () => {
         await client.disconnect();
         expect(Object.keys(client.GetTelemetry().inboundGaps)).toHaveLength(0);
     });
+
+    it('aborts connect() without creating a room or RoomVideoWatcher when disconnect() runs during loadRtc()', async () => {
+        const { module } = makeFakeRtc();
+        let resolveLoad!: (mod: RtcNodeModule) => void;
+        const loadPromise = new Promise<RtcNodeModule>((resolve) => {
+            resolveLoad = resolve;
+        });
+        const client = new LiveKitRtcNodeRoomClient(24000, 24000, 1, () => loadPromise, {
+            Video: { Streams: 1, Rate: 1, Cameras: true, Screens: true },
+        });
+        const connectP = client.connect(connectArgs);
+        await client.disconnect();
+        resolveLoad(module);
+
+        await expect(connectP).rejects.toThrow();
+        expect(client.GetTelemetry().video).toBeUndefined();
+    });
+
+    it('disconnects the room and stops RoomVideoWatcher when disconnect() runs during room.connect()', async () => {
+        const fake = makeFakeRtc();
+        let resolveRoomConnect!: () => void;
+        const origRoom = fake.module.Room;
+        let roomConnectStarted = false;
+        let disconnectCalls = 0;
+        const moduleWithSlowConnect: RtcNodeModule = {
+            ...fake.module,
+            Room: class extends origRoom {
+                public override connect(): Promise<void> {
+                    roomConnectStarted = true;
+                    return new Promise<void>((resolve) => {
+                        resolveRoomConnect = resolve;
+                    });
+                }
+                public override async disconnect(): Promise<void> {
+                    disconnectCalls++;
+                    await super.disconnect();
+                }
+            },
+        };
+        const client = new LiveKitRtcNodeRoomClient(24000, 24000, 1, async () => moduleWithSlowConnect, {
+            Video: { Streams: 1, Rate: 1, Cameras: true, Screens: true },
+        });
+        const connectP = client.connect(connectArgs);
+        await flush();
+        expect(roomConnectStarted).toBe(true);
+
+        await client.disconnect();
+        resolveRoomConnect();
+
+        await expect(connectP).rejects.toThrow();
+        expect(fake.cap.disconnected).toBe(true);
+        expect(disconnectCalls).toBeGreaterThanOrEqual(1);
+        expect(fake.cap.publishes).toHaveLength(0);
+        expect(client.GetTelemetry().video).toBeUndefined();
+    });
+
+    it('disconnects the room and stops RoomVideoWatcher when disconnect() runs during publishTrack()', async () => {
+        const fake = makeFakeRtc();
+        let resolvePublish!: (pub: { sid?: string }) => void;
+        let publishStarted = false;
+        const origRoom = fake.module.Room;
+        const moduleWithSlowPublish: RtcNodeModule = {
+            ...fake.module,
+            Room: class extends origRoom {
+                public override get localParticipant() {
+                    const lp = super.localParticipant;
+                    return {
+                        ...lp,
+                        publishTrack: () => {
+                            publishStarted = true;
+                            return new Promise<{ sid?: string }>((resolve) => {
+                                resolvePublish = resolve;
+                            });
+                        },
+                    };
+                }
+            },
+        };
+        const client = new LiveKitRtcNodeRoomClient(24000, 24000, 1, async () => moduleWithSlowPublish, {
+            Video: { Streams: 1, Rate: 1, Cameras: true, Screens: true },
+        });
+        const connectP = client.connect(connectArgs);
+        await flush();
+        expect(publishStarted).toBe(true);
+
+        await client.disconnect();
+        resolvePublish({ sid: 'TR_1' });
+
+        await expect(connectP).rejects.toThrow();
+        expect(fake.cap.disconnected).toBe(true);
+        expect(client.GetTelemetry().video).toBeUndefined();
+        expect(await client.getParticipants()).toEqual([]);
+    });
+
+    it('disconnects the room and stops RoomVideoWatcher if publishTrack() throws', async () => {
+        const fake = makeFakeRtc();
+        const origRoom = fake.module.Room;
+        const moduleWithFailingPublish: RtcNodeModule = {
+            ...fake.module,
+            Room: class extends origRoom {
+                public override get localParticipant() {
+                    const lp = super.localParticipant;
+                    return {
+                        ...lp,
+                        publishTrack: async () => {
+                            throw new Error('publish denied');
+                        },
+                    };
+                }
+            },
+        };
+        const client = new LiveKitRtcNodeRoomClient(24000, 24000, 1, async () => moduleWithFailingPublish, {
+            Video: { Streams: 1, Rate: 1, Cameras: true, Screens: true },
+        });
+
+        await expect(client.connect(connectArgs)).rejects.toThrow('publish denied');
+        expect(fake.cap.disconnected).toBe(true);
+        expect(client.GetTelemetry().video).toBeUndefined();
+    });
 });
 
 // ── What the bot hears ──────────────────────────────────────────────────────────

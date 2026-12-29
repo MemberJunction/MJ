@@ -95,6 +95,7 @@ export interface FlowNode {
   Selected?: boolean;
   Locked?: boolean;
   IsStartNode?: boolean;
+  AgentPresent?: boolean;
   /** Breakpoint armed on this step (solid red for single-run, hollow ring for remembered). */
   Breakpoint?: FlowNodeBreakpointKind | null;
   /** Live runner progress message (from `NodeProgress` frames). */
@@ -123,6 +124,9 @@ export interface FlowNode {
 
 /** Visual style for a connection line */
 export type FlowConnectionStyle = 'solid' | 'dashed' | 'dotted';
+
+/** Edge routing style: Visio-style obstacle-avoiding right-angle arrows or smooth Bézier curves. */
+export type FlowRoutingStyle = 'orthogonal' | 'curved';
 
 /** A connection (edge) between two nodes */
 export interface FlowConnection {

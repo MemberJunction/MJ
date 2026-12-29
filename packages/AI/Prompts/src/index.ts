@@ -35,3 +35,16 @@ export * from './decision/decision-questions';
 export * from './decision/decision-limits';
 export * from './decision/shadow-decision';
 export * from './decision/decision-use';
+export * from './PIIEgressInterceptor.js';
+export { ScrubOutboundChatMessages } from './PIIPromptMessages.js';
+export {
+  ApplySecondaryTemplateParamDefaults,
+  BuildSecondaryTemplatePolicyEntity,
+  EnsureSecondaryTemplateNunjucksReady,
+  IsSecondaryProviderRelativeToEngine,
+  LoadAndExpandSecondaryProviderTemplate,
+  LoadRawSecondaryProviderTemplateText,
+  type ExpandedSecondaryProviderTemplate,
+  type LoadedSecondaryProviderTemplate,
+  type SecondaryTemplateParamRow,
+} from './SecondaryProviderTemplateHelper';

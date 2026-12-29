@@ -3878,3 +3878,11 @@
   gap: 12px;
   min-width: 0;
 }
+
+.rail-badge-new {
+  background: var(--mj-brand-primary);
+  color: var(--mj-brand-on-primary, var(--mj-text-inverse));
+  font-size: 10px;
+  font-weight: 700;
+  letter-spacing: 0.04em;
+}

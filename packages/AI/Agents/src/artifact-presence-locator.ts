@@ -83,6 +83,20 @@ export const MUTATING_ARTIFACT_TOOL_NAMES: ReadonlySet<string> = new Set([
     'release_lock',
     'propose_suggestion',
     'review_suggestion',
+    // WorkflowToolLibrary
+    'add_step', 'update_step', 'remove_step', 'connect_steps', 'update_path', 'remove_path',
+    'set_trigger', 'remove_trigger', 'set_mapping', 'set_fixture', 'set_agent_fields',
+    // MediaToolLibrary
+    'set_brief',
+    'upsert_beat',
+    'update_beat_slots',
+    'set_narration_line',
+    'set_speaker',
+    'propose_image_iteration',
+    'select_image_variant',
+    'set_brand_kit',
+    'add_region_annotation',
+    'request_rendition',
     // WhiteboardToolLibrary
     'upsert_nodes',
     'UpsertNodes',
@@ -167,7 +181,18 @@ export type ArtifactAgentPresencePhase = 'enter' | 'working' | 'settled' | 'exit
  */
 export interface ArtifactAgentTargetLocation {
     /** Viewer domain for deterministic coordinate mapping. */
-    Domain: 'spreadsheet' | 'document' | 'slides' | 'whiteboard' | 'generic';
+    Domain: 'spreadsheet' | 'document' | 'slides' | 'whiteboard' | 'workflow' | 'media' | 'generic';
+    StepID?: string;
+    PathID?: string;
+    Field?: string;
+    /** Media target beat/chapter ID (`MediaBeatSpec.BeatID`). */
+    BeatID?: string;
+    /** Media target narration line ID (`MediaNarrationLineMeta.LineID`). */
+    LineID?: string;
+    /** Media target Image Production variant ID (`ImageVariantSpec.VariantID`). */
+    VariantID?: string;
+    /** Media target Image Production iteration ID (`ImageIterationSpec.IterationID`). */
+    IterationID?: string;
     /** Spreadsheet target worksheet ID. */
     SheetID?: string;
     /** Spreadsheet target worksheet display name. */
@@ -277,6 +302,15 @@ export function ResolvePresenceDomain(artifactTypeName: string | undefined): Art
     if (normalized === 'presentation' || normalized === 'slides' || normalized === 'slide deck') {
         return 'slides';
     }
+    if (normalized === 'workflow') return 'workflow';
+    if (
+        normalized === 'media' ||
+        normalized === 'image production' ||
+        normalized === 'video production' ||
+        normalized === 'audio production'
+    ) {
+        return 'media';
+    }
     if (normalized === 'whiteboard' || normalized === 'whiteboard diagram') {
         return 'whiteboard';
     }
@@ -304,6 +338,22 @@ export function ExtractAgentTargetLocation(
             return extractSlideDeckLocation(input, contentStr, toolData);
         case 'document':
             return extractDocumentLocation(toolName, input, contentStr, toolData);
+        case 'workflow': {
+            const text = (v: ArtifactJsonValue | undefined) => typeof v === 'string' ? v : undefined;
+            const changed = input.Changes && typeof input.Changes === 'object' ? Object.keys(input.Changes)[0] : undefined;
+            return { Domain: 'workflow', StepID: text(input.StepID ?? input.stepId), PathID: text(input.PathID ?? input.pathId),
+                Field: text(input.Field ?? input.field) ?? changed };
+        }
+        case 'media': {
+            const text = (v: ArtifactJsonValue | undefined) => (typeof v === 'string' && v.trim() ? v.trim() : undefined);
+            return {
+                Domain: 'media',
+                BeatID: text(input.beatId ?? input.BeatID ?? toolData?.beatId),
+                LineID: text(input.lineId ?? input.LineID ?? toolData?.lineId),
+                VariantID: text(input.variantId ?? input.VariantID ?? toolData?.selectedVariantId),
+                IterationID: text(input.iterationId ?? input.IterationID),
+            };
+        }
         case 'whiteboard':
             return { Domain: 'whiteboard' };
         default:
@@ -365,6 +415,18 @@ export function FormatAgentActionSummary(
         apply_theme: 'Applying deck theme',
         update_deck_metadata: 'Updating deck metadata',
         generate_deck_from_markdown: 'Building presentation',
+        get_media_project: 'Inspecting media project',
+        set_brief: 'Updating media brief',
+        upsert_beat: 'Updating timeline beat',
+        update_beat_slots: 'Updating beat slots',
+        set_narration_line: 'Updating narration line',
+        set_speaker: 'Configuring media speaker',
+        propose_image_iteration: 'Proposing image iteration',
+        select_image_variant: 'Selecting image variant',
+        set_brand_kit: 'Setting Brand Kit',
+        add_region_annotation: 'Pinning image region annotation',
+        request_rendition: 'Requesting media rendition',
+        validate_media_project: 'Validating media project',
     };
 
     const baseVerb = verbMap[tool] ?? tool.replace(/[_-]+/g, ' ').replace(/\b\w/g, (c) => c.toUpperCase());
@@ -392,6 +454,12 @@ function formatLocationSuffix(loc?: ArtifactAgentTargetLocation): string {
         if (loc.SectionHeading) return `"${loc.SectionHeading}"`;
         if (loc.BlockID) return loc.BlockID;
         if (typeof loc.StartLine === 'number') return `Line ${loc.StartLine}`;
+    }
+    if (loc.Domain === 'media') {
+        if (loc.BeatID) return `Beat ${loc.BeatID}`;
+        if (loc.VariantID) return `Variant ${loc.VariantID}`;
+        if (loc.IterationID) return `Iteration ${loc.IterationID}`;
+        if (loc.LineID) return `Line ${loc.LineID}`;
     }
     return '';
 }

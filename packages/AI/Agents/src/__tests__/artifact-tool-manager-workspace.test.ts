@@ -4,6 +4,7 @@ import { IMetadataProvider, RunViewParams, UserInfo } from '@memberjunction/core
 import {
     ArtifactMetadataEngine,
     ArtifactPermissionEngine,
+    DocumentLiveBlockEngine,
     SpreadsheetEngine,
 } from '@memberjunction/core-entities';
 import { MJGlobal } from '@memberjunction/global';
@@ -203,28 +204,16 @@ describe('Always-on ArtifactToolManager workspace, GovernedArtifactService & liv
         const provider = {} as IMetadataProvider;
         const sheetLib = new SpreadsheetToolLibrary();
 
-        const liveSpy = vi
-            .spyOn(SpreadsheetEngine.Instance, 'RefreshLiveTables')
-            .mockImplementation(async (wb) => {
-                const tableId = wb.Worksheets[0]?.LiveTables[0]?.TableID ?? 'tbl-rev';
-                return {
-                    [tableId]: {
-                        BlockID: tableId,
-                        Kind: 'SavedQuery',
-                        Title: 'Sales Live',
-                        Success: true,
-                        ExecutedAt: '2026-11-14T18:00:00Z',
-                        Columns: [
-                            { Name: 'Region', Type: 'string' },
-                            { Name: 'Revenue', Type: 'number' },
-                        ],
-                        Rows: [{ Region: 'North', Revenue: 100 }],
-                        TotalRowCount: 1,
-                        Truncated: false,
-                        AccessDenied: false,
-                    },
-                };
-            });
+        // Exercise real table staging and projection. Only the provider's query response is simulated.
+        const liveSpy = vi.spyOn(DocumentLiveBlockEngine.Instance, 'ExecuteBlock').mockImplementation(async block => ({
+            BlockID: block.BlockID, Kind: block.Kind, Mode: 'Live', Success: true,
+            Columns: [
+                { Name: 'Region', DisplayName: 'Region', Type: 'string' },
+                { Name: 'Revenue', DisplayName: 'Revenue', Type: 'number' },
+            ],
+            Rows: [{ Region: 'North', Revenue: 100 }],
+            TotalRowCount: 1,
+        }));
         const evalSpy = vi.spyOn(SpreadsheetEngine.Instance, 'EvaluateMjCustomFunctions').mockResolvedValue({
             EvaluatedCount: 1,
             AccessDeniedCount: 0,
@@ -259,6 +248,9 @@ describe('Always-on ArtifactToolManager workspace, GovernedArtifactService & liv
         expect(upsertData.headers).toEqual(['Region', 'Revenue']);
         expect(upsertData.rowCount).toBe(1);
         expect(liveSpy).toHaveBeenCalledTimes(1);
+        expect(liveSpy.mock.calls[0][1]).toBe(user);
+        expect(liveSpy.mock.calls[0][2]).toBe(provider);
+        expect(upsertData.updatedContent).not.toContain('North');
 
         const formulaRes = await sheetLib.InvokeTool(
             'write_cells',

@@ -11,7 +11,49 @@
       "QualityRank": 9,
       "ExecutionCostRank": 3,
       "UsesTemplate": true,
-      "IsMaterialized": false
+      "IsMaterialized": false,
+      "ViewTypeID": "@lookup:MJ: View Types.Name=Pivot",
+      "DisplayState": {
+        "viewTypeConfigs": [
+          {
+            "viewTypeId": "@lookup:MJ: View Types.Name=Pivot",
+            "config": {
+              "rowFields": [
+                "PrimaryScopeEntityID"
+              ],
+              "columnFields": [
+                "CostCurrency"
+              ],
+              "values": [
+                {
+                  "field": "OwnCost",
+                  "op": "sum",
+                  "label": "Total Cost",
+                  "format": "currency",
+                  "currencyCode": "USD",
+                  "decimals": 2
+                },
+                {
+                  "field": "Runs",
+                  "op": "sum",
+                  "label": "Runs",
+                  "format": "integer"
+                },
+                {
+                  "field": "LatencyP95",
+                  "op": "avg",
+                  "label": "Avg P95 (ms)",
+                  "format": "number",
+                  "decimals": 0
+                }
+              ],
+              "showGrandTotals": true,
+              "showSubtotals": false,
+              "cellVisualization": "heatmap"
+            }
+          }
+        ]
+      }
     },
     "relatedEntities": {
       "MJ: Query SQLs": [

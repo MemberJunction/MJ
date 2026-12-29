@@ -17,16 +17,22 @@
  * @module @memberjunction/server
  */
 import { UserInfo } from '@memberjunction/core';
+import { ShutdownRegistry } from '@memberjunction/global';
 import {
     CombineTaskGraphObservers,
     LoadTaskGraphOperations,
+    type ProviderFactory,
     TaskGraphDispatcher,
     WorkflowEnrollmentTaskGraphObserver,
 } from '@memberjunction/task-graph';
 import { TaskGraphPromptRunner } from './TaskGraphPromptRunner.js';
 import sql from 'mssql';
 import { DurableEntityActionRegistry } from '@memberjunction/actions-base';
-import { CreateTaskGraphProviderFactory } from './TaskGraphProviderFactory.js';
+import {
+    CreateTaskGraphProviderFactory,
+    IsSQLServerConnectionPool,
+    type IndependentInstanceProvider,
+} from './TaskGraphProviderFactory.js';
 import { TaskGraphActionRunner } from './TaskGraphActionRunner.js';
 import { TaskGraphAgentRunner } from './TaskGraphAgentRunner.js';
 import { randomBytes } from 'node:crypto';
@@ -61,15 +67,29 @@ function defaultInstanceID(): string {
     return `${host}-${process.pid}-${entropy}`;
 }
 
+function isProviderFactory(
+    source: sql.ConnectionPool | IndependentInstanceProvider | ProviderFactory,
+): source is ProviderFactory {
+    return (
+        !IsSQLServerConnectionPool(source) &&
+        typeof source === 'object' &&
+        source !== null &&
+        'CreateProvider' in source &&
+        typeof source.CreateProvider === 'function'
+    );
+}
+
 export async function StartTaskGraphDispatcher(
-    pool: sql.ConnectionPool,
+    poolOrSource: sql.ConnectionPool | IndependentInstanceProvider | ProviderFactory,
     contextUser: UserInfo,
     instanceID?: string,
     settings: TaskGraphDispatcherSettings = {},
 ): Promise<TaskGraphDispatcher> {
     LoadTaskGraphOperations();
 
-    const providerFactory = CreateTaskGraphProviderFactory(pool);
+    const providerFactory = isProviderFactory(poolOrSource)
+        ? poolOrSource
+        : CreateTaskGraphProviderFactory(poolOrSource);
     const pubSub = PubSubManager.Instance.PubSubEngine;
     const dispatcher = new TaskGraphDispatcher(
         providerFactory,
@@ -108,13 +128,57 @@ export async function StartTaskGraphDispatcher(
         // Flow Agent could not run at all before this seam existed.
         new TaskGraphPromptRunner(),
     );
-    await dispatcher.Start();
+    // Tie background notification recovery directly to dispatcher shutdown BEFORE `dispatcher.Start()`
+    // registers the dispatcher with `ShutdownRegistry`, so `ShutdownAll()`'s snapshot always drains
+    // recovery even if shutdown starts while startup or recovery is in flight.
+    let resolveRecoveryDone!: () => void;
+    const recoveryDonePromise = new Promise<void>((resolve) => {
+        resolveRecoveryDone = resolve;
+    });
+    const unregisterRecoveryParticipant = dispatcher.RegisterShutdownParticipant(() => recoveryDonePromise);
+
+    if (ShutdownRegistry.Instance.IsShuttingDown) {
+        unregisterRecoveryParticipant();
+        resolveRecoveryDone();
+        return dispatcher;
+    }
+
+    try {
+        await dispatcher.Start();
+    } catch (err) {
+        unregisterRecoveryParticipant();
+        resolveRecoveryDone();
+        throw err;
+    }
+    // If Stop() or ShutdownAll() landed during Start(), do not launch background notification
+    // recovery or register a durable submitter against a stopped/shutting-down dispatcher.
+    if (!dispatcher.IsRunning || ShutdownRegistry.Instance.IsShuttingDown) {
+        unregisterRecoveryParticipant();
+        resolveRecoveryDone();
+        return dispatcher;
+    }
     // Idempotent. Also registered on EVERY node by StartWorkflowEnrollmentLifecycle (server startup),
     // together with the EngagementEvent goal-exit listener — API-only and PostgreSQL hosts accept
     // enrollments and save engagement events too, so neither may depend on this dispatcher booting.
     RegisterTaskGraphWorkQueueBridge();
-    void RecoverQueuedGraphCallerNotifications(await providerFactory.CreateProvider(), contextUser).catch((err) => {
+    void (async () => {
+        if (!dispatcher.IsRunning || ShutdownRegistry.Instance.IsShuttingDown) return;
+        const recoveryProvider = await providerFactory.CreateProvider();
+        try {
+            if (!dispatcher.IsRunning || ShutdownRegistry.Instance.IsShuttingDown) return;
+            await RecoverQueuedGraphCallerNotifications(recoveryProvider, contextUser);
+        } finally {
+            try {
+                await providerFactory.ReleaseProvider?.(recoveryProvider);
+            } catch {
+                // Best-effort cleanup
+            }
+        }
+    })().catch((err) => {
         console.warn(`[TaskGraphWorkQueue] Notification recovery skipped: ${err instanceof Error ? err.message : String(err)}`);
+    }).finally(() => {
+        unregisterRecoveryParticipant();
+        resolveRecoveryDone();
     });
 
     // Registered only AFTER the dispatcher is running, and only here. A submitter without a

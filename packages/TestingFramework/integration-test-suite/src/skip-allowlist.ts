@@ -34,6 +34,17 @@ import { IntegrationCheckRegistry, type AllowedSkip } from '@memberjunction/test
 
 export const SKIP_ALLOWLIST: readonly AllowedSkip[] = [
     {
+        CheckId: 'docs-slides-sheets-library-client.DSLC16',
+        Gate: 'fixture',
+        Transport: 'client',
+        Reason: 'The stock test database has no streaming storage account or dedicated published output for MJ_IT_GUEST_MEDIA_VERSION_ID.'
+    },
+    {
+        CheckId: 'graphql-fls-sqli-xss-pen-it.FS5',
+        Gate: 'credentials',
+        Reason: 'Needs a read-only database login: the MJAPI read-only connection (DB_READ_ONLY_USERNAME / DB_READ_ONLY_PASSWORD) is not configured on the deterministic lane.'
+    },
+    {
         CheckId: 'runquery-rendering-client.RRC3',
         Gate: 'credentials',
         Reason: 'Needs a read-only database login: the MJAPI read-only connection (DB_READ_ONLY_USERNAME / DB_READ_ONLY_PASSWORD) is not configured on the deterministic lane.'
@@ -147,6 +158,11 @@ export const SKIP_ALLOWLIST: readonly AllowedSkip[] = [
         CheckId: 'calendar-event-links.CL1',
         Gate: 'credentials',
         Reason: 'Connects a UI reader over the wire: needs MJ_API_KEY for a running MJAPI.'
+    },
+    {
+        CheckId: 'inbox-semantic-mentions.SM2',
+        Gate: 'credentials',
+        Reason: 'Memory storage accounts require a fixture credential and an encryption key when none is seeded.'
     },
     {
         CheckId: 'storage.ST8',
@@ -334,6 +350,41 @@ export const SKIP_ALLOWLIST: readonly AllowedSkip[] = [
     // The checks below are `RequiresMutation`, so a PR run skips them at the tier gate and the driver
     // allows that without an entry. The nightly arms the tier, the check runs, and it then skips for
     // a reason of its own — which is what these entries cover. See the asymmetry note in the header.
+    {
+        CheckId: 'content-vectorization.CV9',
+        Gate: 'not-applicable',
+        Reason: 'Skips only on PostgreSQL: needs SQL Server ctx.Pool to insert a content source outside the engine cache and verify routing for a newly created source.'
+    },
+    {
+        CheckId: 'content-vectorization.CV10',
+        Gate: 'not-applicable',
+        Reason: 'Skips only on PostgreSQL: needs SQL Server ctx.Pool to insert a row outside the engine cache so FieldPathResolver must query it.'
+    },
+    {
+        CheckId: 'transaction-groups-batched.TGB1',
+        Gate: 'not-applicable',
+        Reason: 'Skips only on PostgreSQL: reads SQL Server plan-cache DMVs to verify that a batched TransactionGroup submit executes as one statement.'
+    },
+    {
+        CheckId: 'transaction-groups-batched.TGB2',
+        Gate: 'not-applicable',
+        Reason: 'Skips only on PostgreSQL: verifies that SQL Server maps each result of a batched TransactionGroup submit to the correct entity.'
+    },
+    {
+        CheckId: 'transaction-groups-batched.TGB3',
+        Gate: 'not-applicable',
+        Reason: 'Skips only on PostgreSQL: verifies SQL Server parameter renumbering and binding during a batched TransactionGroup submit.'
+    },
+    {
+        CheckId: 'transaction-groups-batched.TGB4',
+        Gate: 'not-applicable',
+        Reason: 'Skips only on PostgreSQL: verifies that SQL Server rolls back the entire batched TransactionGroup submit when one item fails.'
+    },
+    {
+        CheckId: 'transaction-groups-batched.TGB5',
+        Gate: 'not-applicable',
+        Reason: 'Skips only on PostgreSQL: compares batched and sequential TransactionGroup submits on SQL Server.'
+    },
     {
         CheckId: 'credential-usage-stamps.CUS1',
         Gate: 'credentials',

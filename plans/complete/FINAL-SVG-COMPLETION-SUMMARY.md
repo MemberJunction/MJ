@@ -302,7 +302,7 @@ All original requirements from user:
 
 1. **Run mj-sync** to push metadata to database:
    ```bash
-   cd /Users/amith/Dropbox/develop/Mac/MJ
+   cd <repo-root>
    npx mj-sync push
    ```
 

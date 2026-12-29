@@ -546,12 +546,23 @@ export class RealtimeConversationMemory {
         let pinnedEnd = 0;
         let pinnedChars = 0;
         if (this.gapSlotIndex !== null) {
-            pinnedEnd = Math.min(this.gapSlotIndex, this.slots.length);
-            for (let i = 0; i < pinnedEnd; i++) {
+            const limit = Math.min(this.gapSlotIndex, this.slots.length);
+            let candidateChars = 0;
+            let candidateEnd = 0;
+            let hasSpokenTurn = false;
+            for (let i = 0; i < limit; i++) {
                 const entry = this.slots[i].Entry;
-                if (entry !== null) {
-                    pinnedChars += entryChars(entry);
+                const size = entry === null ? 0 : entryChars(entry);
+                if (candidateChars + size > this.maxPinnedHeadChars) break;
+                candidateChars += size;
+                candidateEnd = i + 1;
+                if (entry?.Kind === 'user' || entry?.Kind === 'assistant') {
+                    hasSpokenTurn = true;
                 }
+            }
+            if (hasSpokenTurn) {
+                pinnedEnd = candidateEnd;
+                pinnedChars = candidateChars;
             }
         } else if (this.maxPinnedHeadChars > 0) {
             let candidateChars = 0;
@@ -573,11 +584,12 @@ export class RealtimeConversationMemory {
             }
         }
 
+        const tailMinIndex = this.gapSlotIndex !== null ? Math.min(this.gapSlotIndex, this.slots.length) : pinnedEnd;
         const tailBudget = Math.max(0, this.maxSeedChars - pinnedChars);
         let tailChars = 0;
         let tailStart = this.slots.length;
-        // Newest to oldest down to `pinnedEnd`: stop at the first entry that overflows, so the tail stays contiguous.
-        for (let i = this.slots.length - 1; i >= pinnedEnd; i--) {
+        // Newest to oldest down to `tailMinIndex`: stop at the first entry that overflows, so the tail stays contiguous.
+        for (let i = this.slots.length - 1; i >= tailMinIndex; i--) {
             const entry = this.slots[i].Entry;
             const size = entry === null ? 0 : entryChars(entry);
             if (tailChars + size > tailBudget) break;
@@ -595,6 +607,9 @@ export class RealtimeConversationMemory {
             if (PinnedEnd > 0) {
                 this.gapSlotIndex = PinnedEnd;
                 this.middleDroppedCount += evictedCount;
+            } else {
+                this.gapSlotIndex = null;
+                this.middleDroppedCount = 0;
             }
             this.slots.splice(PinnedEnd, TailStart - PinnedEnd);
         }

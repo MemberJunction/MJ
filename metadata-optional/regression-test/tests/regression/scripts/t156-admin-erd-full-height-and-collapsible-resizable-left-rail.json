@@ -3,18 +3,41 @@
   "AppBuildHash": "",
   "AppVersion": "",
   "GoalHash": "1e83c680",
-  "RecordedAt": "2026-12-21T09:50:14.120Z",
+  "RecordedAt": "2026-12-27T03:19:30.803Z",
   "Viewport": {
     "Width": 1280,
     "Height": 720
   },
-  "Variables": [
-    "authUsername",
-    "authPassword"
-  ],
+  "Variables": [],
   "Steps": [
     {
-      "Instruction": "Click the application switcher dropdown to switch from Admin to Data Explorer.",
+      "Instruction": "A 'Welcome to MemberJunction' tour modal is open and blocking the UI. I will click 'Not now' to dismiss it so I can use the application switcher to go to Data Explorer.",
+      "UrlBefore": "http://localhost:4200/app/admin/Overview",
+      "Action": {
+        "Method": "click",
+        "Button": "left",
+        "ClickCount": 1,
+        "Target": {
+          "Role": "button",
+          "Name": "Not now",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/mj-tour-host[1]/mj-tour-overlay-presenter[1]/div[2]/div[1]/mj-tour-modal-step[1]/div[1]/div[2]/div[2]/button[2]",
+          "Scope": "dialog:Welcome to MemberJunction",
+          "BoundingBox": {
+            "XMin": 604,
+            "YMin": 461,
+            "XMax": 692,
+            "YMax": 505
+          }
+        }
+      },
+      "Precondition": {
+        "WaitForTarget": true,
+        "ReadyBeacon": false,
+        "UrlPattern": "http://localhost:4200/app/admin/Overview"
+      }
+    },
+    {
+      "Instruction": "The welcome modal is dismissed. Next, I will click the application switcher dropdown ('Admin') to switch to the Data Explorer application.",
       "UrlBefore": "http://localhost:4200/app/admin/Overview",
       "Action": {
         "Method": "click",
@@ -39,21 +62,22 @@
       }
     },
     {
-      "Instruction": "The application switcher modal is open and 'Data Explorer' is visible at index 12. Clicking it to switch to Data Explorer.",
+      "Instruction": "The application switcher modal is open and 'Data Explorer' is visible at index 13. I will click it to switch to the Data Explorer application.",
       "UrlBefore": "http://localhost:4200/app/admin/Overview",
       "Action": {
         "Method": "click",
         "Button": "left",
         "ClickCount": 1,
         "Target": {
-          "Role": "button",
-          "Name": "All Views (0)",
-          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[1]/div[1]/mj-data-explorer-resource[1]/div[1]/mj-data-explorer-dashboard[1]/div[1]/mj-split-pane[1]/div[1]/as-split[1]/as-split-area[2]/div[1]/div[1]/div[3]/button[1]",
+          "Role": "link",
+          "Name": "Data Explorer",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/header[1]/mj-app-switcher[1]/div[1]/dialog[1]/div[2]/div[2]/div[7]",
+          "Scope": "group:All applications",
           "BoundingBox": {
-            "XMin": 1053,
-            "YMin": 72,
-            "XMax": 1186,
-            "YMax": 106
+            "XMin": 217,
+            "YMin": 379,
+            "XMax": 492,
+            "YMax": 458
           }
         }
       },
@@ -67,7 +91,33 @@
       }
     },
     {
-      "Instruction": "We are now in Data Explorer. To open the 'ERD' tab, let's click the 'More navigation items' button (index 6) in the top bar.",
+      "Instruction": "Data Explorer has finished loading. I will dismiss the guided tour popup by clicking 'Not now' and then click 'More navigation items' in the top bar to locate the 'ERD' tab.",
+      "UrlBefore": "http://localhost:4200/app/data-explorer/Data",
+      "Action": {
+        "Method": "click",
+        "Button": "left",
+        "ClickCount": 1,
+        "Target": {
+          "Role": "button",
+          "Name": "Not now",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/mj-tour-host[1]/aside[1]/div[2]/button[2]",
+          "Scope": "region:Suggested guided tour",
+          "BoundingBox": {
+            "XMin": 572,
+            "YMin": 648,
+            "XMax": 656,
+            "YMax": 681
+          }
+        }
+      },
+      "Precondition": {
+        "WaitForTarget": true,
+        "ReadyBeacon": false,
+        "UrlPattern": "http://localhost:4200/app/data-explorer/Data"
+      }
+    },
+    {
+      "Instruction": "Data Explorer has finished loading. I will dismiss the guided tour popup by clicking 'Not now' and then click 'More navigation items' in the top bar to locate the 'ERD' tab.",
       "UrlBefore": "http://localhost:4200/app/data-explorer/Data",
       "Action": {
         "Method": "click",
@@ -87,26 +137,25 @@
       },
       "Precondition": {
         "WaitForTarget": true,
-        "ReadyBeacon": false,
-        "UrlPattern": "http://localhost:4200/app/data-explorer/Data"
+        "ReadyBeacon": false
       }
     },
     {
-      "Instruction": "The 'More' dropdown is open and 'ERD' is visible at index 8. Clicking it to open the ERD tab in Data Explorer.",
+      "Instruction": "The 'More' navigation dropdown is open and shows the 'ERD' link at index 9. I will click it to open the ERD tab and verify the height of the Entity Filters panel and the Entity Relationship Diagram ca",
       "UrlBefore": "http://localhost:4200/app/data-explorer/Data",
       "Action": {
         "Method": "click",
         "Button": "left",
         "ClickCount": 1,
         "Target": {
-          "Role": "button",
-          "Name": "Notifications",
-          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/header[1]/div[4]/div[2]/button[1]",
+          "Role": "link",
+          "Name": "ERD",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/header[1]/mj-app-nav[1]/div[1]/div[2]",
           "BoundingBox": {
-            "XMin": 1080,
-            "YMin": 10,
-            "XMax": 1120,
-            "YMax": 50
+            "XMin": 573,
+            "YMin": 98,
+            "XMax": 771,
+            "YMax": 136
           }
         }
       },
@@ -120,7 +169,7 @@
       }
     },
     {
-      "Instruction": "The ERD tab is open in Data Explorer. The Entity Filters panel and the ERD canvas appear to extend to the bottom of the viewport (the diagram continues past the bottom edge at y=720, and the filter pa",
+      "Instruction": "The ERD tab is loaded and both the Entity Filters panel and the Entity Relationship Diagram canvas extend all the way down to the bottom of the workspace viewport without cutting off. Now I will click",
       "UrlBefore": "http://localhost:4200/app/data-explorer/ERD",
       "Action": {
         "Method": "click",
@@ -145,15 +194,27 @@
       }
     },
     {
-      "Instruction": "The application switcher modal is open. 'Admin' is listed at index 34. Clicking it will switch to the Admin application.",
+      "Instruction": "The application switcher modal is open and 'Admin' is listed at index 35. I will click it to switch to the Admin application.",
       "UrlBefore": "http://localhost:4200/app/data-explorer/ERD",
       "Action": {
         "Method": "click",
         "Button": "left",
-        "ClickCount": 1
+        "ClickCount": 1,
+        "Target": {
+          "Role": "link",
+          "Name": "Admin",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/header[1]/mj-app-switcher[1]/div[1]/dialog[1]/div[2]/div[4]/div[28]",
+          "Scope": "group:All applications",
+          "BoundingBox": {
+            "XMin": 217,
+            "YMin": 1112,
+            "XMax": 492,
+            "YMax": 1191
+          }
+        }
       },
       "Precondition": {
-        "WaitForTarget": false,
+        "WaitForTarget": true,
         "ReadyBeacon": false,
         "UrlPattern": "http://localhost:4200/app/data-explorer/ERD"
       },
@@ -162,7 +223,7 @@
       }
     },
     {
-      "Instruction": "We are in the Admin application. To open 'System & Dev', let's click the 'More navigation items' button (index 5) in the top bar.",
+      "Instruction": "We are in the Admin application. I will click 'More navigation items' in the top bar to locate and open 'System & Dev'.",
       "UrlBefore": "http://localhost:4200/app/admin/Overview",
       "Action": {
         "Method": "click",
@@ -187,21 +248,21 @@
       }
     },
     {
-      "Instruction": "The 'More' dropdown is open and 'System & Dev' is visible at index 7. Clicking it to open System & Dev.",
+      "Instruction": "The 'More' navigation dropdown is open and shows 'System & Dev' at index 8. I will click it to navigate to Admin > System & Dev.",
       "UrlBefore": "http://localhost:4200/app/admin/Overview",
       "Action": {
         "Method": "click",
         "Button": "left",
         "ClickCount": 1,
         "Target": {
-          "Role": "button",
-          "Name": "Notifications",
-          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/header[1]/div[4]/div[2]/button[1]",
+          "Role": "link",
+          "Name": "System & Dev",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/header[1]/mj-app-nav[1]/div[1]/div[2]",
           "BoundingBox": {
-            "XMin": 1080,
-            "YMin": 10,
-            "XMax": 1120,
-            "YMax": 50
+            "XMin": 561,
+            "YMin": 98,
+            "XMax": 759,
+            "YMax": 136
           }
         }
       },
@@ -211,36 +272,11 @@
         "UrlPattern": "http://localhost:4200/app/admin/Overview"
       },
       "Postcondition": {
-        "UrlPattern": "http://localhost:4200/app/admin/System%20&%20Dev"
-      }
-    },
-    {
-      "Instruction": "System & Dev is now open. Next, click the 'Collapse navigation' button (index 11) at the top of the left navigation rail to collapse it to a slim icon-only strip.",
-      "UrlBefore": "http://localhost:4200/app/admin/System%20&%20Dev?section=observatory",
-      "Action": {
-        "Method": "click",
-        "Button": "left",
-        "ClickCount": 1,
-        "Target": {
-          "Role": "button",
-          "Name": "Expand navigation",
-          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[1]/div[1]/mj-admin-system-dev[1]/mj-page-layout[1]/mj-page-body[1]/mj-left-nav[1]/aside[1]/button[1]",
-          "BoundingBox": {
-            "XMin": 11,
-            "YMin": 149,
-            "XMax": 49,
-            "YMax": 177
-          }
-        }
-      },
-      "Precondition": {
-        "WaitForTarget": true,
-        "ReadyBeacon": false,
         "UrlPattern": "http://localhost:4200/app/admin/System%20&%20Dev?section=observatory"
       }
     },
     {
-      "Instruction": "The left navigation rail is currently collapsed to an icon-only strip. I will click 'Expand navigation' (index 11) to restore the full left rail.",
+      "Instruction": "We are on Admin > System & Dev. Next, I will click the 'Collapse navigation' button (index 12) at the top of the left navigation rail to verify it collapses to a slim icon-only strip.",
       "UrlBefore": "http://localhost:4200/app/admin/System%20&%20Dev?section=observatory",
       "Action": {
         "Method": "click",
@@ -265,7 +301,32 @@
       }
     },
     {
-      "Instruction": "The left rail is now fully expanded with labels visible (Health & Probes, etc.). The rail's right-edge separator 'Resize navigation rail' is at index 23, located around x=240, y=430 in screenshot pixe",
+      "Instruction": "The left navigation rail has collapsed to a slim icon-only strip and the workspace expanded horizontally. Now I will click the 'Expand navigation' button (index 12) to restore the full left rail.",
+      "UrlBefore": "http://localhost:4200/app/admin/System%20&%20Dev?section=observatory",
+      "Action": {
+        "Method": "click",
+        "Button": "left",
+        "ClickCount": 1,
+        "Target": {
+          "Role": "button",
+          "Name": "Expand navigation",
+          "Selector": "xpath=/html/body[1]/app-root[1]/mj-explorer-app[1]/div[1]/mj-shell[1]/div[1]/mj-tab-container[1]/div[1]/div[1]/div[1]/mj-admin-system-dev[1]/mj-page-layout[1]/mj-page-body[1]/mj-left-nav[1]/aside[1]/button[1]",
+          "BoundingBox": {
+            "XMin": 11,
+            "YMin": 149,
+            "XMax": 49,
+            "YMax": 177
+          }
+        }
+      },
+      "Precondition": {
+        "WaitForTarget": true,
+        "ReadyBeacon": false,
+        "UrlPattern": "http://localhost:4200/app/admin/System%20&%20Dev?section=observatory"
+      }
+    },
+    {
+      "Instruction": "The left navigation rail is restored to its full width. Now I will click the vertical separator resize handle (index 25, 'Resize navigation rail') to focus it, press Shift+ArrowRight 3 times to widen ",
       "UrlBefore": "http://localhost:4200/app/admin/System%20&%20Dev?section=observatory",
       "Action": {
         "Method": "click",
@@ -290,20 +351,7 @@
       }
     },
     {
-      "Instruction": "The separator 'Resize navigation rail' is now focused (visible blue indicator). I will press Shift+ArrowRight 3 times to widen the left rail, then wait 2 seconds for user preferences to save.",
-      "UrlBefore": "http://localhost:4200/app/admin/System%20&%20Dev?section=observatory",
-      "Action": {
-        "Method": "keypress",
-        "Key": "Shift+ArrowRight"
-      },
-      "Precondition": {
-        "WaitForTarget": false,
-        "ReadyBeacon": false,
-        "UrlPattern": "http://localhost:4200/app/admin/System%20&%20Dev?section=observatory"
-      }
-    },
-    {
-      "Instruction": "The separator 'Resize navigation rail' is now focused (visible blue indicator). I will press Shift+ArrowRight 3 times to widen the left rail, then wait 2 seconds for user preferences to save.",
+      "Instruction": "The left navigation rail is restored to its full width. Now I will click the vertical separator resize handle (index 25, 'Resize navigation rail') to focus it, press Shift+ArrowRight 3 times to widen ",
       "UrlBefore": "http://localhost:4200/app/admin/System%20&%20Dev?section=observatory",
       "Action": {
         "Method": "keypress",
@@ -315,7 +363,7 @@
       }
     },
     {
-      "Instruction": "The separator 'Resize navigation rail' is now focused (visible blue indicator). I will press Shift+ArrowRight 3 times to widen the left rail, then wait 2 seconds for user preferences to save.",
+      "Instruction": "The left navigation rail is restored to its full width. Now I will click the vertical separator resize handle (index 25, 'Resize navigation rail') to focus it, press Shift+ArrowRight 3 times to widen ",
       "UrlBefore": "http://localhost:4200/app/admin/System%20&%20Dev?section=observatory",
       "Action": {
         "Method": "keypress",
@@ -327,7 +375,19 @@
       }
     },
     {
-      "Instruction": "We pressed Shift+ArrowRight 3 times and waited 2 seconds. Now reload the page to verify whether the resized left rail width persists across the reload.",
+      "Instruction": "The left navigation rail is restored to its full width. Now I will click the vertical separator resize handle (index 25, 'Resize navigation rail') to focus it, press Shift+ArrowRight 3 times to widen ",
+      "UrlBefore": "http://localhost:4200/app/admin/System%20&%20Dev?section=observatory",
+      "Action": {
+        "Method": "keypress",
+        "Key": "Shift+ArrowRight"
+      },
+      "Precondition": {
+        "WaitForTarget": false,
+        "ReadyBeacon": false
+      }
+    },
+    {
+      "Instruction": "The ClickElement and 3 Shift+ArrowRight keypresses on the resize handle succeeded, widening the left rail. The Wait action was not executed due to max-actions. I will now wait 2 seconds for user prefe",
       "UrlBefore": "http://localhost:4200/app/admin/System%20&%20Dev?section=observatory",
       "Action": {
         "Method": "refresh"

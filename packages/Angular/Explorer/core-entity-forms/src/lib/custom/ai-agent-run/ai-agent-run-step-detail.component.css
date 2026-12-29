@@ -137,6 +137,8 @@
   background: var(--mj-bg-surface-sunken);
   border-bottom: 1px solid var(--mj-border-default);
   padding: 0 16px;
+  overflow-x: auto;
+  flex-shrink: 0;
 }
 
 .detail-tab {
@@ -419,13 +421,23 @@
    Skills tab — skill-invocation observability cards
    ============================================================ */
 .skills-content {
+  flex: 1;
+  min-height: 0;
+  min-width: 0;
+  overflow-y: auto;
+  overflow-x: hidden;
   display: flex;
   flex-direction: column;
   gap: 12px;
-  padding: 12px;
+  padding: 14px 16px;
+  box-sizing: border-box;
 }
 
 .skill-invocation-card {
+  min-width: 0;
+  max-width: 100%;
+  box-sizing: border-box;
+  overflow: hidden;
   border: 1px solid var(--mj-border-default);
   border-radius: 8px;
   padding: 12px 14px;
@@ -441,29 +453,84 @@
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 8px;
+  flex-wrap: wrap;
+  gap: 8px 10px;
+  min-width: 0;
 }
 
-.skill-invocation-name {
+.skill-invocation-name-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  min-width: 0;
+  max-width: 100%;
+  padding: 2px 6px 2px 0;
+  border: none;
+  border-radius: 6px;
+  background: transparent;
+  font-family: inherit;
   font-weight: 600;
   font-size: 14px;
   color: var(--mj-text-primary);
-  display: inline-flex;
-  align-items: center;
-  gap: 8px;
+  cursor: pointer;
+  text-align: left;
+  transition: color 0.15s ease;
 }
 
-.skill-invocation-name i {
+.skill-invocation-name-btn:hover {
+  color: var(--mj-text-link);
+}
+
+.skill-invocation-name-btn:hover .skill-invocation-title {
+  text-decoration: underline;
+  text-underline-offset: 2px;
+}
+
+.skill-invocation-name-btn:focus-visible {
+  outline: 2px solid var(--mj-border-focus);
+  outline-offset: 2px;
+}
+
+.skill-invocation-icon {
   color: var(--mj-brand-primary);
+  flex-shrink: 0;
+}
+
+.skill-invocation-title {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.skill-invocation-open-icon {
+  font-size: 11px;
+  color: var(--mj-text-link);
+  opacity: 0.72;
+  flex-shrink: 0;
+  transition: opacity 0.15s ease, transform 0.15s ease;
+}
+
+.skill-invocation-name-btn:hover .skill-invocation-open-icon {
+  opacity: 1;
+  transform: translate(1px, -1px);
+}
+
+.skill-invocation-header-actions {
+  display: inline-flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+  max-width: 100%;
 }
 
 .skill-invocation-type {
-  font-size: 11px;
+  font-size: 10.5px;
   font-weight: 600;
   text-transform: uppercase;
-  letter-spacing: 0.5px;
-  padding: 2px 10px;
+  letter-spacing: 0.4px;
+  padding: 2px 9px;
   border-radius: 10px;
+  white-space: nowrap;
+  max-width: 100%;
   background: color-mix(in srgb, var(--mj-brand-primary) 12%, var(--mj-bg-surface));
   color: var(--mj-brand-primary);
 }
@@ -471,6 +538,37 @@
 .skill-invocation-type[data-activation="auto"] {
   background: color-mix(in srgb, var(--mj-status-warning) 12%, var(--mj-bg-surface));
   color: var(--mj-status-warning-text);
+}
+
+.skill-open-link {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 3px 8px;
+  border-radius: 6px;
+  border: 1px solid color-mix(in srgb, var(--mj-brand-primary) 28%, var(--mj-border-default));
+  background: color-mix(in srgb, var(--mj-brand-primary) 8%, var(--mj-bg-surface));
+  color: var(--mj-text-link);
+  font-family: inherit;
+  font-size: 11px;
+  font-weight: 600;
+  cursor: pointer;
+  white-space: nowrap;
+  transition: background 0.15s ease, border-color 0.15s ease;
+}
+
+.skill-open-link:hover {
+  background: color-mix(in srgb, var(--mj-brand-primary) 16%, var(--mj-bg-surface));
+  border-color: var(--mj-brand-primary);
+}
+
+.skill-open-link:focus-visible {
+  outline: 2px solid var(--mj-border-focus);
+  outline-offset: 2px;
+}
+
+.skill-open-link i {
+  font-size: 10px;
 }
 
 .skill-invocation-reason {
@@ -481,17 +579,21 @@
   display: flex;
   gap: 8px;
   align-items: baseline;
+  min-width: 0;
+  overflow-wrap: anywhere;
 }
 
 .skill-invocation-reason i {
   color: var(--mj-text-muted);
   font-size: 10px;
+  flex-shrink: 0;
 }
 
 .skill-invocation-provenance {
   margin-top: 10px;
   padding-top: 10px;
   border-top: 1px solid var(--mj-border-subtle);
+  min-width: 0;
 }
 
 .provenance-title {
@@ -500,30 +602,37 @@
   text-transform: uppercase;
   letter-spacing: 0.5px;
   color: var(--mj-text-muted);
-  margin-bottom: 6px;
+  margin-bottom: 8px;
 }
 
 .provenance-row {
-  display: flex;
-  justify-content: space-between;
-  gap: 12px;
+  display: grid;
+  grid-template-columns: minmax(110px, max-content) minmax(0, 1fr);
+  align-items: baseline;
+  gap: 4px 12px;
   font-size: 12px;
-  padding: 2px 0;
+  padding: 3px 0;
+  min-width: 0;
 }
 
 .provenance-label {
   color: var(--mj-text-secondary);
+  white-space: nowrap;
 }
 
 .provenance-value {
   color: var(--mj-text-primary);
   font-weight: 500;
+  text-align: right;
+  min-width: 0;
+  overflow-wrap: anywhere;
 }
 
 .provenance-id {
   font-family: monospace;
   font-size: 11px;
   color: var(--mj-text-muted);
+  word-break: break-all;
 }
 
 /* Workflow tab — the recorded task graph, read-only, with the Save as Workflow action. */

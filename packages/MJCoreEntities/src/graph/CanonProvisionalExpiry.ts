@@ -11,11 +11,12 @@
  * @module @memberjunction/core-entities
  */
 
-import { DatabaseProviderBase, LogError, RunView, ServerOperationScopeManager, type IMetadataProvider, type UserInfo } from '@memberjunction/core';
-import { EscapeSQLString, NormalizeUUID, UUIDMap, UUIDSet } from '@memberjunction/global';
+import { CompositeKey, DatabaseProviderBase, LogError, RunView, ServerOperationScopeManager, type IMetadataProvider, type UserInfo } from '@memberjunction/core';
+import { EscapeSQLString, NormalizeUUID, UUIDMap, UUIDSet, UUIDsEqual } from '@memberjunction/global';
 import type {
     MJAIAgentLearningCycleProposalEntity,
     MJAIAgentLearningCycleProposalSourceEntity,
+    MJAIAgentNoteEntity,
     MJApplicationEntity,
     MJApplicationSettingEntity,
     MJGraphConceptEntity,
@@ -24,6 +25,8 @@ import type {
     MJUserRoleEntity,
 } from '../generated/entity_subclasses';
 import {
+    AcquireCanonResourceLockInTx,
+    BuildProvisionalTargetLockKey,
     FormatNeutralProposalReviewRequestText,
     GRAPH_PROPOSAL_PROVISIONAL_EXPIRY_OPERATION,
     LEARNING_CYCLE_PROPOSAL_REQUEST_TYPE_NAME,
@@ -45,6 +48,7 @@ const KNOWLEDGE_HUB_APP_NAME = 'Knowledge Hub';
 const GRAPHS_ENTITY = 'MJ: Graphs';
 const CONCEPTS_ENTITY = 'MJ: Graph Concepts';
 const EDGES_ENTITY = 'MJ: Graph Edges';
+const NOTES_ENTITY = 'MJ: AI Agent Notes';
 const USER_ROLES_ENTITY = 'MJ: User Roles';
 const USERS_ENTITY = 'MJ: Users';
 const USER_ROLE_PAGE_SIZE = 50; // Page size when scanning MJ: User Roles for an active approver (Finding 790)
@@ -82,6 +86,8 @@ export interface ExpiredProvisionalProcessingResult {
     readonly NextStartRow?: number;
     /** Effective per-entity scan cap applied on this run (Finding 742). */
     readonly MaxRowsCap: number;
+    /** Non-fatal per-item failures isolated so one bad item never aborts the graph sweep (Opus R12-L2). */
+    readonly FailedItemErrors?: ReadonlyArray<{ readonly TargetID: string; readonly Error: string }>;
 }
 
 /** Options controlling {@link ProcessExpiredProvisionalProposals}. */
@@ -90,6 +96,8 @@ export interface ProcessExpiredProvisionalOptions {
     readonly MaxRows?: number;
     /** Optional 0-based page offset into still-Provisional targets (Finding 742). */
     readonly StartRow?: number;
+    /** Optional cooperative cancellation signal checked before each target and write (Astra R15-M13). */
+    readonly AbortSignal?: AbortSignal;
 }
 
 async function readPositiveIntKnowledgeHubSetting(
@@ -256,13 +264,134 @@ export function ValidateProvisionalReviewByDate(
     return new Date(parsedMs);
 }
 
+type ProvisionalTargetKind = 'Concept' | 'Edge' | 'Note';
+
 interface ProposalExpiryCandidate {
     readonly ID: string;
+    readonly RootOriginProposalID?: string | null;
     readonly Title: string;
     readonly Claim: string;
     readonly ReviewByDate: Date;
+    readonly TargetKind: ProvisionalTargetKind;
     readonly IsConcept: boolean;
     readonly TargetID: string;
+    readonly TargetAgentID?: string | null;
+    readonly CompanyID?: string | null;
+    readonly UserID?: string | null;
+}
+
+/** Sentinel graph label returned in {@link ExpiredProvisionalProcessingResult.GraphID} for graphless Provisional note sweeps. */
+export const PROVISIONAL_NOTES_SWEEP_SCOPE_ID = 'notes';
+
+/**
+ * D28 expired-Provisional scanner for non-graph-scoped Provisional `MJ: AI Agent Notes`
+ * (e.g., `Supersede Notes` and `Create Note` proposals capped at `Provisional` by the
+ * monotonic trust ceiling — Opus R12-M9).
+ */
+export async function ProcessExpiredProvisionalNoteProposals(
+    contextUser: UserInfo,
+    provider: IMetadataProvider,
+    options?: ProcessExpiredProvisionalOptions,
+): Promise<ExpiredProvisionalProcessingResult> {
+    if (!provider.EntityByName?.(NOTES_ENTITY)) {
+        return {
+            GraphID: PROVISIONAL_NOTES_SWEEP_SCOPE_ID,
+            CheckedCount: 0,
+            ExpiredCount: 0,
+            RaisedProposalIDs: [],
+            RaisedApprovalRequestIDs: [],
+            SkippedAlreadyOpenCount: 0,
+            HasMore: false,
+            NextStartRow: 0,
+            MaxRowsCap: DEFAULT_MAX_EXPIRED_SCAN_ROWS,
+        };
+    }
+    const now = options?.Now ?? new Date();
+    const configuredCap = await ReadProvisionalMaxExpiredScanRows(contextUser, provider);
+    const maxRows =
+        typeof options?.MaxRows === 'number' && Number.isFinite(options.MaxRows) && options.MaxRows > 0
+            ? Math.min(1000, Math.floor(options.MaxRows))
+            : configuredCap;
+    const startRow =
+        typeof options?.StartRow === 'number' && Number.isFinite(options.StartRow) && options.StartRow > 0
+            ? Math.floor(options.StartRow)
+            : 0;
+
+    const graphsEntityId = provider.EntityByName?.(GRAPHS_ENTITY)?.ID ?? null;
+    const openProblemKeys = await loadOpenExpiryProblemKeys(null, graphsEntityId, contextUser, provider);
+    const scan = await collectExpiredProvisionalCandidates({
+        GraphID: null,
+        GraphsEntityID: graphsEntityId,
+        Now: now,
+        StartRow: startRow,
+        MaxRows: maxRows,
+        OpenProblemKeys: openProblemKeys,
+        ContextUser: contextUser,
+        Provider: provider,
+    });
+    if (scan.Candidates.length === 0) {
+        return {
+            GraphID: PROVISIONAL_NOTES_SWEEP_SCOPE_ID,
+            CheckedCount: scan.CheckedCount,
+            ExpiredCount: scan.SkippedAlreadyOpenCount,
+            RaisedProposalIDs: [],
+            RaisedApprovalRequestIDs: [],
+            SkippedAlreadyOpenCount: scan.SkippedAlreadyOpenCount,
+            HasMore: scan.HasMore,
+            NextStartRow: scan.NextStartRow,
+            MaxRowsCap: maxRows,
+        };
+    }
+    const sourcesByProposalId = await loadOriginalProposalSources(
+        scan.Candidates.map((c) => c.ID),
+        contextUser,
+        provider,
+    );
+    const raisedProposalIDs: string[] = [];
+    const raisedApprovalRequestIDs: string[] = [];
+    const failedItemErrors: Array<{ readonly TargetID: string; readonly Error: string }> = [];
+    let skippedAlreadyOpenCount = scan.SkippedAlreadyOpenCount;
+    for (const item of scan.Candidates) {
+        if (options?.AbortSignal?.aborted) {
+            throw new Error('ProcessExpiredProvisionalNoteProposals: cancelled while processing expired Provisional notes.');
+        }
+        try {
+            const raised = await raiseRatificationProposalForExpiredItem(
+                item,
+                null,
+                graphsEntityId,
+                sourcesByProposalId.Get(item.ID) ?? [],
+                now,
+                contextUser,
+                provider,
+                options?.AbortSignal,
+            );
+            if (raised.SkippedConcurrentOrStale) {
+                if (raised.AlreadyOpen) skippedAlreadyOpenCount++;
+                continue;
+            }
+            raisedProposalIDs.push(raised.ProposalID!);
+            if (raised.ApprovalRequestID) {
+                raisedApprovalRequestIDs.push(raised.ApprovalRequestID);
+            }
+        } catch (itemErr: unknown) {
+            const detail = itemErr instanceof Error ? itemErr.message : String(itemErr);
+            LogError(`ProcessExpiredProvisionalNoteProposals: failed raising ratification for Note '${item.TargetID}': ${detail}`);
+            failedItemErrors.push({ TargetID: item.TargetID, Error: detail });
+        }
+    }
+    return {
+        GraphID: PROVISIONAL_NOTES_SWEEP_SCOPE_ID,
+        CheckedCount: scan.CheckedCount,
+        ExpiredCount: raisedProposalIDs.length + skippedAlreadyOpenCount,
+        RaisedProposalIDs: raisedProposalIDs,
+        RaisedApprovalRequestIDs: raisedApprovalRequestIDs,
+        SkippedAlreadyOpenCount: skippedAlreadyOpenCount,
+        HasMore: scan.HasMore,
+        NextStartRow: scan.NextStartRow,
+        MaxRowsCap: maxRows,
+        ...(failedItemErrors.length > 0 ? { FailedItemErrors: failedItemErrors } : {}),
+    };
 }
 
 /**
@@ -339,30 +468,52 @@ export async function ProcessExpiredProvisionalProposals(
 
     const raisedProposalIDs: string[] = [];
     const raisedApprovalRequestIDs: string[] = [];
+    const failedItemErrors: Array<{ readonly TargetID: string; readonly Error: string }> = [];
+    let skippedAlreadyOpenCount = scan.SkippedAlreadyOpenCount;
     for (const item of scan.Candidates) {
-        const raised = await raiseRatificationProposalForExpiredItem(
-            item,
-            trimmedGraphId,
-            sourcesByProposalId.Get(item.ID) ?? [],
-            contextUser,
-            provider,
-        );
-        raisedProposalIDs.push(raised.ProposalID);
-        if (raised.ApprovalRequestID) {
-            raisedApprovalRequestIDs.push(raised.ApprovalRequestID);
+        if (options?.AbortSignal?.aborted) {
+            throw new Error('ProcessExpiredProvisionalProposals: cancelled while processing expired Provisional proposals.');
+        }
+        try {
+            const raised = await raiseRatificationProposalForExpiredItem(
+                item,
+                trimmedGraphId,
+                graphsEntityId,
+                sourcesByProposalId.Get(item.ID) ?? [],
+                now,
+                contextUser,
+                provider,
+                options?.AbortSignal,
+            );
+            if (raised.SkippedConcurrentOrStale) {
+                if (raised.AlreadyOpen) {
+                    skippedAlreadyOpenCount++;
+                }
+                continue;
+            }
+            raisedProposalIDs.push(raised.ProposalID!);
+            if (raised.ApprovalRequestID) {
+                raisedApprovalRequestIDs.push(raised.ApprovalRequestID);
+            }
+        } catch (itemErr: unknown) {
+            // Opus R12-L2: Isolate unexpected per-item failures so one bad target never aborts the graph sweep.
+            const detail = itemErr instanceof Error ? itemErr.message : String(itemErr);
+            LogError(`ProcessExpiredProvisionalProposals: failed raising ratification for ${item.TargetKind} '${item.TargetID}': ${detail}`);
+            failedItemErrors.push({ TargetID: item.TargetID, Error: detail });
         }
     }
 
     return {
         GraphID: trimmedGraphId,
         CheckedCount: scan.CheckedCount,
-        ExpiredCount: scan.Candidates.length + scan.SkippedAlreadyOpenCount,
+        ExpiredCount: raisedProposalIDs.length + skippedAlreadyOpenCount,
         RaisedProposalIDs: raisedProposalIDs,
         RaisedApprovalRequestIDs: raisedApprovalRequestIDs,
-        SkippedAlreadyOpenCount: scan.SkippedAlreadyOpenCount,
+        SkippedAlreadyOpenCount: skippedAlreadyOpenCount,
         HasMore: scan.HasMore,
         NextStartRow: scan.NextStartRow,
         MaxRowsCap: maxRows,
+        ...(failedItemErrors.length > 0 ? { FailedItemErrors: failedItemErrors } : {}),
     };
 }
 
@@ -371,7 +522,7 @@ export async function ProcessExpiredProvisionalProposals(
  * `[ReviewByDate] <= '<now>'` directly into SQL (Findings 783 & 784).
  */
 async function collectExpiredProvisionalCandidates(input: {
-    readonly GraphID: string;
+    readonly GraphID: string | null;
     readonly GraphsEntityID: string | null;
     readonly Now: Date;
     readonly StartRow: number;
@@ -433,8 +584,9 @@ async function collectExpiredProvisionalCandidates(input: {
             if (!cand) {
                 continue;
             }
-            const key = `${cand.IsConcept ? 'c' : 'e'}:${NormalizeUUID(cand.TargetID)}`;
-            const problemKey = `canon:provisional-expiry:${cand.IsConcept ? 'concept' : 'edge'}:${NormalizeUUID(cand.TargetID)}`;
+            const kindSlug = cand.TargetKind === 'Concept' ? 'concept' : cand.TargetKind === 'Edge' ? 'edge' : 'note';
+            const key = `${kindSlug[0]}:${NormalizeUUID(cand.TargetID)}`;
+            const problemKey = `canon:provisional-expiry:${kindSlug}:${NormalizeUUID(cand.TargetID)}`;
             if (input.OpenProblemKeys.has(problemKey)) {
                 if (!seenOpenSkipKeys.has(key)) {
                     seenOpenSkipKeys.add(key);
@@ -468,14 +620,26 @@ async function collectExpiredProvisionalCandidates(input: {
     };
 }
 
+const STALE_PROVISIONAL_TARGET_SENTINEL = '__PROVISIONAL_TARGET_NO_LONGER_EXPIRED__';
+const OPEN_PROVISIONAL_RATIFICATION_SENTINEL = '__PROVISIONAL_RATIFICATION_ALREADY_OPEN__';
+
 async function raiseRatificationProposalForExpiredItem(
     item: ProposalExpiryCandidate,
-    graphId: string,
+    graphId: string | null,
+    graphsEntityId: string | null,
     copiedSources: CanonProposalSourceInput[],
+    now: Date,
     contextUser: UserInfo,
     provider: IMetadataProvider,
-): Promise<{ readonly ProposalID: string; readonly ApprovalRequestID: string | null }> {
-    const problemKey = `canon:provisional-expiry:${item.IsConcept ? 'concept' : 'edge'}:${NormalizeUUID(item.TargetID)}`;
+    abortSignal?: AbortSignal,
+): Promise<{
+    readonly ProposalID: string | null;
+    readonly ApprovalRequestID: string | null;
+    readonly SkippedConcurrentOrStale?: boolean;
+    readonly AlreadyOpen?: boolean;
+}> {
+    const kindSlug = item.TargetKind === 'Concept' ? 'concept' : item.TargetKind === 'Edge' ? 'edge' : 'note';
+    const problemKey = `canon:provisional-expiry:${kindSlug}:${NormalizeUUID(item.TargetID)}`;
     const reviewByIso = item.ReviewByDate.toISOString();
     const approver = await resolveD61SourceApproverForOriginProposal(
         item,
@@ -492,60 +656,206 @@ async function raiseRatificationProposalForExpiredItem(
 
     const baseRequestText = FormatNeutralProposalReviewRequestText({
         ProposalType: RATIFY_PROVISIONAL_ITEM_PROPOSAL_TYPE,
-        GraphID: graphId,
-        ...(item.IsConcept ? { ConceptID: item.TargetID } : { EdgeID: item.TargetID }),
+        ...(graphId ? { GraphID: graphId } : {}),
+        ...(item.TargetKind === 'Concept'
+            ? { ConceptID: item.TargetID }
+            : item.TargetKind === 'Edge'
+              ? { EdgeID: item.TargetID }
+              : {}),
     });
+    const retireDesc =
+        item.TargetKind === 'Concept'
+            ? 'concept becomes Deprecated'
+            : item.TargetKind === 'Edge'
+              ? 'edge becomes Rejected'
+              : 'provisional note becomes Archived';
+    const approveDesc =
+        item.TargetKind === 'Note'
+            ? 'Approving ratifies this note from Provisional to Active (and retires any superseded originals).'
+            : `Approving ratifies this ${kindSlug} from Provisional to Approved.`;
     const ratificationRequestText =
         `${baseRequestText}\n\n` +
         `Provisional review window expired on ${reviewByIso}.\n` +
-        `- Approving ratifies this ${item.IsConcept ? 'concept' : 'edge'} from Provisional to Approved.\n` +
-        `- Rejecting this request will retire the provisional item (${item.IsConcept ? 'concept becomes Deprecated' : 'edge becomes Rejected'}).\n` +
+        `- ${approveDesc}\n` +
+        `- Rejecting this request will retire the provisional item (${retireDesc}).\n` +
         `- Choosing Provisional extends the review window and requires a written reason (extensionReason).` +
         (approver.SourceApproverRoleID ? `\n- Designated D61 approver role ID: ${approver.SourceApproverRoleID}.` : '');
 
-    const recorded = await ServerOperationScopeManager.Instance.RunWithAuthority(
-        {
-            operationKey: GRAPH_PROPOSAL_PROVISIONAL_EXPIRY_OPERATION,
-            source: 'ServerEngine',
-            allowedEntities: [PROPOSAL_LEDGER_ENTITY],
-            userId: contextUser.ID,
-        },
-        () =>
-            RecordCanonProposal(
-                {
-                    ProposalType: RATIFY_PROVISIONAL_ITEM_PROPOSAL_TYPE,
-                    SamplerStrategy: PROVISIONAL_EXPIRY_SAMPLER_STRATEGY,
-                    GraphID: graphId,
-                    Title: `Ratify expired Provisional item (${item.Title})`.slice(0, 255),
-                    Claim: `Provisional review window expired on ${reviewByIso}; steward ratification or retirement required (D28). Original claim: ${item.Claim}`,
-                    Rationale: `D28 Provisional ReviewByDate (${reviewByIso}) passed while target remained Provisional. Approving ratifies to Approved; rejecting retires the Provisional target; extending Provisional requires a written reason.`,
-                    ProblemKey: problemKey,
-                    AppliedGraphConceptID: item.IsConcept ? item.TargetID : null,
-                    AppliedGraphEdgeID: item.IsConcept ? null : item.TargetID,
-                    ProposedPayload: {
-                        proposalKind: PROVISIONAL_EXPIRY_RATIFICATION_PROPOSAL_KIND,
-                        graphId: graphId,
-                        ...(item.IsConcept ? { conceptId: item.TargetID } : { edgeId: item.TargetID }),
-                        originProposalId: item.ID,
-                        expiredReviewByDate: reviewByIso,
-                        ...(approver.SourceApproverUserID ? { sourceApproverUserId: approver.SourceApproverUserID } : {}),
-                        ...(approver.SourceApproverRoleID ? { sourceApproverRoleId: approver.SourceApproverRoleID } : {}),
+    try {
+        const recorded = await ServerOperationScopeManager.Instance.RunWithAuthority(
+            {
+                operationKey: GRAPH_PROPOSAL_PROVISIONAL_EXPIRY_OPERATION,
+                source: 'ServerEngine',
+                allowedEntities: [PROPOSAL_LEDGER_ENTITY],
+                userId: contextUser.ID,
+            },
+            () =>
+                RecordCanonProposal(
+                    {
+                        ProposalType: RATIFY_PROVISIONAL_ITEM_PROPOSAL_TYPE,
+                        SamplerStrategy: PROVISIONAL_EXPIRY_SAMPLER_STRATEGY,
+                        GraphID: graphId,
+                        ...(item.TargetAgentID ? { TargetAgentID: item.TargetAgentID } : {}),
+                        ...(item.CompanyID ? { CompanyID: item.CompanyID } : {}),
+                        ...(item.UserID ? { UserID: item.UserID } : {}),
+                        Title: `Ratify expired Provisional item (${item.Title})`.slice(0, 255),
+                        Claim: `Provisional review window expired on ${reviewByIso}; steward ratification or retirement required (D28). Original claim: ${item.Claim}`,
+                        Rationale: `D28 Provisional ReviewByDate (${reviewByIso}) passed while target remained Provisional. Approving ratifies; rejecting retires the Provisional target; extending Provisional requires a written reason.`,
+                        ProblemKey: problemKey,
+                        AppliedGraphConceptID: item.TargetKind === 'Concept' ? item.TargetID : null,
+                        AppliedGraphEdgeID: item.TargetKind === 'Edge' ? item.TargetID : null,
+                        AppliedNoteID: item.TargetKind === 'Note' ? item.TargetID : null,
+                        ProposedPayload: {
+                            proposalKind: PROVISIONAL_EXPIRY_RATIFICATION_PROPOSAL_KIND,
+                            ...(graphId ? { graphId: graphId } : {}),
+                            ...(item.TargetKind === 'Concept'
+                                ? { conceptId: item.TargetID }
+                                : item.TargetKind === 'Edge'
+                                  ? { edgeId: item.TargetID }
+                                  : { noteId: item.TargetID }),
+                            // Opus R16-H2: For Notes keep root originProposalId (matching Note.OriginProposalID),
+                            // while for Concepts/Edges record immediate originProposalId AND rootOriginProposalId
+                            // so ratification walks every extension AND pins the original creating proposal!
+                            originProposalId: item.TargetKind === 'Note' ? (item.RootOriginProposalID ?? item.ID) : item.ID,
+                            ...(item.RootOriginProposalID && !UUIDsEqual(item.RootOriginProposalID, item.ID)
+                                ? { rootOriginProposalId: item.RootOriginProposalID }
+                                : {}),
+                            expiredReviewByDate: reviewByIso,
+                            ...(approver.SourceApproverUserID ? { sourceApproverUserId: approver.SourceApproverUserID } : {}),
+                            ...(approver.SourceApproverRoleID ? { sourceApproverRoleId: approver.SourceApproverRoleID } : {}),
+                        },
+                        Sources: copiedSources,
+                        // Astra R11-M9 / R12-M9 / Opus R12-L2: Serialize concurrent expiry sweeps via
+                        // atomic ClaimHash lock & revalidate BOTH target status AND applied ledger
+                        // ReviewByDate extensions inside the transaction!
+                        RejectOpenDuplicate: true,
+                        BeforeCreateProposalInTx: async () => {
+                            if (abortSignal?.aborted) {
+                                throw new Error('ProcessExpiredProvisionalProposals: cancelled before creating ratification proposal.');
+                            }
+                            // Astra R13-M8: Acquire the shared target lock also taken by extension &
+                            // ratification settlement so an extension committed concurrently cannot
+                            // race past our final ledger check.
+                            await AcquireCanonResourceLockInTx(
+                                BuildProvisionalTargetLockKey(item.TargetKind, item.TargetID),
+                                contextUser,
+                                provider,
+                                'ProcessExpiredProvisionalProposals',
+                            );
+                            if (abortSignal?.aborted) {
+                                throw new Error('ProcessExpiredProvisionalProposals: cancelled after acquiring provisional target lock.');
+                            }
+                            const targetEntityName =
+                                item.TargetKind === 'Concept'
+                                    ? CONCEPTS_ENTITY
+                                    : item.TargetKind === 'Edge'
+                                      ? EDGES_ENTITY
+                                      : NOTES_ENTITY;
+                            if (
+                                typeof provider.GetEntityObject === 'function' &&
+                                provider.EntityByName?.(targetEntityName)
+                            ) {
+                                const targetRow = await provider.GetEntityObject<
+                                    MJGraphConceptEntity | MJGraphEdgeEntity | MJAIAgentNoteEntity
+                                >(targetEntityName, contextUser);
+                                const loaded = await targetRow.InnerLoad(CompositeKey.FromID(item.TargetID)); // first-pk-ok: Graph Concepts/Edges/Agent Notes single PK ID
+                                if (!loaded || targetRow.Status !== 'Provisional') {
+                                    throw new Error(STALE_PROVISIONAL_TARGET_SENTINEL);
+                                }
+                            }
+                            // Astra R12-M9 / R15-M10 / Opus R12-L2: Under the held target lock, recheck BOTH
+                            // (a) any applied future ReviewByDate extension AND (b) any already-open ratification
+                            // proposal for the same target/ProblemKey so concurrent sweeps with different
+                            // expiredReviewByDate values never open duplicate ratifications.
+                            const proposalCol =
+                                item.TargetKind === 'Concept'
+                                    ? 'AppliedGraphConceptID'
+                                    : item.TargetKind === 'Edge'
+                                      ? 'AppliedGraphEdgeID'
+                                      : 'AppliedNoteID';
+                            const scopePrefix = graphId
+                                ? `${graphsEntityId ? `[PrimaryScopeEntityID] = '${EscapeSQLString(graphsEntityId)}' AND ` : ''}[PrimaryScopeRecordID] = '${EscapeSQLString(graphId)}' AND `
+                                : '';
+                            const [extRes, openRatifyRes] = await Promise.all([
+                                RunView.FromMetadataProvider(provider).RunView<
+                                    Pick<MJAIAgentLearningCycleProposalEntity, 'ID' | 'ReviewByDate'>
+                                >(
+                                    {
+                                        EntityName: PROPOSAL_LEDGER_ENTITY,
+                                        Fields: ['ID', 'ReviewByDate'],
+                                        ExtraFilter:
+                                            `${scopePrefix}[Status] = 'Applied' ` +
+                                            `AND [ReviewByDate] > '${EscapeSQLString(now.toISOString())}' AND [${proposalCol}] = '${EscapeSQLString(item.TargetID)}'`,
+                                        MaxRows: 1,
+                                        ResultType: 'simple',
+                                        BypassCache: true,
+                                    },
+                                    contextUser,
+                                ),
+                                RunView.FromMetadataProvider(provider).RunView<
+                                    Pick<MJAIAgentLearningCycleProposalEntity, 'ID'>
+                                >(
+                                    {
+                                        EntityName: PROPOSAL_LEDGER_ENTITY,
+                                        Fields: ['ID'],
+                                        ExtraFilter:
+                                            `${scopePrefix}[Status] IN ('Draft', 'Awaiting Approval') ` +
+                                            `AND ([ProblemKey] = '${EscapeSQLString(problemKey)}' ` +
+                                            `OR ([ProposalType] = '${EscapeSQLString(RATIFY_PROVISIONAL_ITEM_PROPOSAL_TYPE)}' AND [${proposalCol}] = '${EscapeSQLString(item.TargetID)}'))`,
+                                        MaxRows: 1,
+                                        ResultType: 'simple',
+                                        BypassCache: true,
+                                    },
+                                    contextUser,
+                                ),
+                            ]);
+                            if (!extRes.Success) {
+                                throw new Error(
+                                    `ProcessExpiredProvisionalProposals failed rechecking applied ReviewByDate extensions in tx: ${extRes.ErrorMessage ?? 'unknown error'}`,
+                                );
+                            }
+                            if (!openRatifyRes.Success) {
+                                throw new Error(
+                                    `ProcessExpiredProvisionalProposals failed rechecking open ratifications in tx: ${openRatifyRes.ErrorMessage ?? 'unknown error'}`,
+                                );
+                            }
+                            if ((openRatifyRes.Results ?? []).length > 0) {
+                                throw new Error(OPEN_PROVISIONAL_RATIFICATION_SENTINEL);
+                            }
+                            const hasFutureExtension = (extRes.Results ?? []).some((row) => {
+                                if (!row.ReviewByDate) return true;
+                                const ms = new Date(row.ReviewByDate).getTime();
+                                return !Number.isFinite(ms) || ms > now.getTime();
+                            });
+                            if (hasFutureExtension) {
+                                throw new Error(STALE_PROVISIONAL_TARGET_SENTINEL);
+                            }
+                            return undefined;
+                        },
+                        ReviewRequest: {
+                            RequestTypeName: LEARNING_CYCLE_PROPOSAL_REQUEST_TYPE_NAME,
+                            RequestText: ratificationRequestText,
+                            RequestForUserID: requestForUserID,
+                        },
                     },
-                    Sources: copiedSources,
-                    ReviewRequest: {
-                        RequestTypeName: LEARNING_CYCLE_PROPOSAL_REQUEST_TYPE_NAME,
-                        RequestText: ratificationRequestText,
-                        RequestForUserID: requestForUserID,
-                    },
-                },
-                contextUser,
-                provider,
-            ),
-    );
-    return {
-        ProposalID: recorded.ProposalID,
-        ApprovalRequestID: recorded.ApprovalRequestID ?? null,
-    };
+                    contextUser,
+                    provider,
+                ),
+        );
+        return {
+            ProposalID: recorded.ProposalID,
+            ApprovalRequestID: recorded.ApprovalRequestID ?? null,
+        };
+    } catch (err: unknown) {
+        const msg = err instanceof Error ? err.message : String(err);
+        if (msg.includes('Duplicate ClaimHash suppression:') || msg.includes(OPEN_PROVISIONAL_RATIFICATION_SENTINEL)) {
+            return { ProposalID: null, ApprovalRequestID: null, SkippedConcurrentOrStale: true, AlreadyOpen: true };
+        }
+        if (msg.includes(STALE_PROVISIONAL_TARGET_SENTINEL)) {
+            return { ProposalID: null, ApprovalRequestID: null, SkippedConcurrentOrStale: true, AlreadyOpen: false };
+        }
+        throw err;
+    }
 }
 
 /**
@@ -621,7 +931,7 @@ async function resolveActiveUserForRole(
 
 async function resolveD61SourceApproverForOriginProposal(
     item: ProposalExpiryCandidate,
-    graphId: string,
+    graphId: string | null,
     proposalType: MJAIAgentLearningCycleProposalEntity['ProposalType'],
     contextUser: UserInfo,
     provider: IMetadataProvider,
@@ -631,8 +941,8 @@ async function resolveD61SourceApproverForOriginProposal(
             ProposalID: item.ID,
             ProposalType: proposalType,
             GraphID: graphId,
-            AppliedGraphConceptID: item.IsConcept ? item.TargetID : null,
-            AppliedGraphEdgeID: item.IsConcept ? null : item.TargetID,
+            AppliedGraphConceptID: item.TargetKind === 'Concept' ? item.TargetID : null,
+            AppliedGraphEdgeID: item.TargetKind === 'Edge' ? item.TargetID : null,
             ProposerUserID: contextUser.ID,
         },
         provider,
@@ -645,15 +955,25 @@ async function resolveD61SourceApproverForOriginProposal(
 
 type DueProposalRow = Pick<
     MJAIAgentLearningCycleProposalEntity,
-    'ID' | 'Title' | 'Claim' | 'ReviewByDate' | 'AppliedGraphConceptID' | 'AppliedGraphEdgeID'
+    | 'ID'
+    | 'Title'
+    | 'Claim'
+    | 'ReviewByDate'
+    | 'AppliedGraphConceptID'
+    | 'AppliedGraphEdgeID'
+    | 'AppliedNoteID'
+    | 'TargetAgentID'
+    | 'CompanyID'
+    | 'UserID'
 >;
 
 /**
  * Queries `MJ: AI Agent Learning Cycle Proposals` with `[ReviewByDate] <= '<now>'` pushed directly
- * into SQL so non-expired Provisional items are never scanned (Finding 783).
+ * into SQL so non-expired Provisional items are never scanned (Finding 783; Opus R12-M9 adds
+ * `AppliedNoteID` Provisional notes alongside concepts and edges, including graphless note scopes).
  */
 async function loadDueAppliedProvisionalProposalsPage(
-    graphId: string,
+    graphId: string | null,
     graphsEntityId: string | null,
     now: Date,
     startRow: number,
@@ -662,39 +982,82 @@ async function loadDueAppliedProvisionalProposalsPage(
     provider: IMetadataProvider,
 ): Promise<{ readonly rows: DueProposalRow[]; readonly hasMore: boolean }> {
     const rv = RunView.FromMetadataProvider(provider);
-    const scopeClause = graphsEntityId ? `[PrimaryScopeEntityID] = '${EscapeSQLString(graphsEntityId)}' AND ` : '';
-    const escapedGraph = EscapeSQLString(graphId);
     const escapedNow = EscapeSQLString(now.toISOString());
 
-    // Finding 843: on SQL database providers, push target Status = 'Provisional' into the due query
-    // so already-ratified or retired Applied proposals are not rescanned on every batch run.
-    let targetStillProvisionalClause = `([AppliedGraphConceptID] IS NOT NULL OR [AppliedGraphEdgeID] IS NOT NULL)`;
-    if (provider instanceof DatabaseProviderBase) {
-        const conceptEnt = provider.EntityByName(CONCEPTS_ENTITY);
-        const edgeEnt = provider.EntityByName(EDGES_ENTITY);
-        if (conceptEnt?.BaseView && conceptEnt.SchemaName && edgeEnt?.BaseView && edgeEnt.SchemaName) {
-            const cView = provider.QuoteSchemaAndView(conceptEnt.SchemaName, conceptEnt.BaseView);
-            const eView = provider.QuoteSchemaAndView(edgeEnt.SchemaName, edgeEnt.BaseView);
-            const qId = provider.QuoteIdentifier('ID');
-            const qGraphId = provider.QuoteIdentifier('GraphID');
-            const qStatus = provider.QuoteIdentifier('Status');
-            const qConceptId = provider.QuoteIdentifier('AppliedGraphConceptID');
-            const qEdgeId = provider.QuoteIdentifier('AppliedGraphEdgeID');
-            targetStillProvisionalClause =
-                `((${qConceptId} IS NOT NULL AND EXISTS (SELECT 1 FROM ${cView} gc WHERE gc.${qId} = ${qConceptId} AND gc.${qGraphId} = '${escapedGraph}' AND gc.${qStatus} = 'Provisional')) ` +
-                `OR (${qEdgeId} IS NOT NULL AND EXISTS (SELECT 1 FROM ${eView} ge WHERE ge.${qId} = ${qEdgeId} AND ge.${qGraphId} = '${escapedGraph}' AND ge.${qStatus} = 'Provisional')))`;
+    let extraFilter: string;
+    if (graphId === null) {
+        const nonGraphClause = graphsEntityId
+            ? `([PrimaryScopeEntityID] IS NULL OR [PrimaryScopeRecordID] IS NULL OR [PrimaryScopeEntityID] <> '${EscapeSQLString(graphsEntityId)}')`
+            : `[PrimaryScopeRecordID] IS NULL`;
+        let noteStillProvisionalClause = `[AppliedNoteID] IS NOT NULL`;
+        if (provider instanceof DatabaseProviderBase) {
+            const noteEnt = provider.EntityByName(NOTES_ENTITY);
+            if (noteEnt?.BaseView && noteEnt.SchemaName) {
+                const nView = provider.QuoteSchemaAndView(noteEnt.SchemaName, noteEnt.BaseView);
+                const qId = provider.QuoteIdentifier('ID');
+                const qStatus = provider.QuoteIdentifier('Status');
+                const qNoteId = provider.QuoteIdentifier('AppliedNoteID');
+                noteStillProvisionalClause = `(${qNoteId} IS NOT NULL AND EXISTS (SELECT 1 FROM ${nView} gn WHERE gn.${qId} = ${qNoteId} AND gn.${qStatus} = 'Provisional'))`;
+            }
         }
+        extraFilter =
+            `${nonGraphClause} AND [Status] = 'Applied' AND [ReviewByDate] IS NOT NULL ` +
+            `AND [ReviewByDate] <= '${escapedNow}' AND ${noteStillProvisionalClause}`;
+    } else {
+        const scopeClause = graphsEntityId ? `[PrimaryScopeEntityID] = '${EscapeSQLString(graphsEntityId)}' AND ` : '';
+        const escapedGraph = EscapeSQLString(graphId);
+        const hasNotesEntity = Boolean(provider.EntityByName?.(NOTES_ENTITY));
+
+        // Finding 843 + Opus R12-M9: on SQL database providers, push target Status = 'Provisional' into
+        // the due query so already-ratified or retired Applied proposals are not rescanned on every batch.
+        let targetStillProvisionalClause = hasNotesEntity
+            ? `([AppliedGraphConceptID] IS NOT NULL OR [AppliedGraphEdgeID] IS NOT NULL OR [AppliedNoteID] IS NOT NULL)`
+            : `([AppliedGraphConceptID] IS NOT NULL OR [AppliedGraphEdgeID] IS NOT NULL)`;
+        if (provider instanceof DatabaseProviderBase) {
+            const conceptEnt = provider.EntityByName(CONCEPTS_ENTITY);
+            const edgeEnt = provider.EntityByName(EDGES_ENTITY);
+            const noteEnt = provider.EntityByName(NOTES_ENTITY);
+            if (conceptEnt?.BaseView && conceptEnt.SchemaName && edgeEnt?.BaseView && edgeEnt.SchemaName) {
+                const cView = provider.QuoteSchemaAndView(conceptEnt.SchemaName, conceptEnt.BaseView);
+                const eView = provider.QuoteSchemaAndView(edgeEnt.SchemaName, edgeEnt.BaseView);
+                const qId = provider.QuoteIdentifier('ID');
+                const qGraphId = provider.QuoteIdentifier('GraphID');
+                const qStatus = provider.QuoteIdentifier('Status');
+                const qConceptId = provider.QuoteIdentifier('AppliedGraphConceptID');
+                const qEdgeId = provider.QuoteIdentifier('AppliedGraphEdgeID');
+                const qNoteId = provider.QuoteIdentifier('AppliedNoteID');
+                const noteExistsClause =
+                    noteEnt?.BaseView && noteEnt.SchemaName
+                        ? ` OR (${qNoteId} IS NOT NULL AND EXISTS (SELECT 1 FROM ${provider.QuoteSchemaAndView(noteEnt.SchemaName, noteEnt.BaseView)} gn WHERE gn.${qId} = ${qNoteId} AND gn.${qStatus} = 'Provisional'))`
+                        : '';
+                targetStillProvisionalClause =
+                    `((${qConceptId} IS NOT NULL AND EXISTS (SELECT 1 FROM ${cView} gc WHERE gc.${qId} = ${qConceptId} AND gc.${qGraphId} = '${escapedGraph}' AND gc.${qStatus} = 'Provisional')) ` +
+                    `OR (${qEdgeId} IS NOT NULL AND EXISTS (SELECT 1 FROM ${eView} ge WHERE ge.${qId} = ${qEdgeId} AND ge.${qGraphId} = '${escapedGraph}' AND ge.${qStatus} = 'Provisional'))${noteExistsClause})`;
+            }
+        }
+        extraFilter =
+            `${scopeClause}[PrimaryScopeRecordID] = '${escapedGraph}' AND [Status] = 'Applied' ` +
+            `AND [ReviewByDate] IS NOT NULL AND [ReviewByDate] <= '${escapedNow}' ` +
+            `AND ${targetStillProvisionalClause}`;
     }
 
     const res = await rv.RunView<DueProposalRow>(
         {
             EntityName: PROPOSAL_LEDGER_ENTITY,
-            Fields: ['ID', 'Title', 'Claim', 'ReviewByDate', 'AppliedGraphConceptID', 'AppliedGraphEdgeID'],
-            ExtraFilter:
-                `${scopeClause}[PrimaryScopeRecordID] = '${escapedGraph}' AND [Status] = 'Applied' ` +
-                `AND [ReviewByDate] IS NOT NULL AND [ReviewByDate] <= '${escapedNow}' ` +
-                `AND ${targetStillProvisionalClause}`,
-            OrderBy: 'ReviewByDate ASC, ID ASC',
+            Fields: [
+                'ID',
+                'Title',
+                'Claim',
+                'ReviewByDate',
+                'AppliedGraphConceptID',
+                'AppliedGraphEdgeID',
+                'AppliedNoteID',
+                'TargetAgentID',
+                'CompanyID',
+                'UserID',
+            ],
+            ExtraFilter: extraFilter,
+            OrderBy: 'ReviewByDate DESC, ID ASC',
             StartRow: startRow,
             MaxRows: maxRows + 1,
             ResultType: 'simple',
@@ -719,7 +1082,7 @@ async function loadDueAppliedProvisionalProposalsPage(
  * AND has no newer `Applied` proposal extending its `ReviewByDate > now` (Finding 783).
  */
 async function filterTargetsStillProvisionalAndUnextended(
-    graphId: string,
+    graphId: string | null,
     graphsEntityId: string | null,
     dueRows: readonly DueProposalRow[],
     now: Date,
@@ -729,16 +1092,33 @@ async function filterTargetsStillProvisionalAndUnextended(
     const latestDueByTarget = new Map<string, ProposalExpiryCandidate>();
     const conceptIds = new UUIDSet();
     const edgeIds = new UUIDSet();
+    const noteIds = new UUIDSet();
 
     for (const p of dueRows) {
-        const isConcept = Boolean(p.AppliedGraphConceptID);
-        const targetId = isConcept ? p.AppliedGraphConceptID : p.AppliedGraphEdgeID;
-        if (!targetId || !p.ReviewByDate) continue;
+        const targetKind: ProvisionalTargetKind | null =
+            graphId === null
+                ? p.AppliedNoteID
+                    ? 'Note'
+                    : null
+                : p.AppliedGraphConceptID
+                  ? 'Concept'
+                  : p.AppliedGraphEdgeID
+                    ? 'Edge'
+                    : p.AppliedNoteID
+                      ? 'Note'
+                      : null;
+        const targetId =
+            targetKind === 'Note'
+                ? p.AppliedNoteID
+                : (p.AppliedGraphConceptID ?? p.AppliedGraphEdgeID ?? p.AppliedNoteID);
+        if (!targetKind || !targetId || !p.ReviewByDate) continue;
         const reviewMs = p.ReviewByDate instanceof Date ? p.ReviewByDate.getTime() : Date.parse(String(p.ReviewByDate));
         if (!Number.isFinite(reviewMs) || reviewMs > now.getTime()) continue;
-        if (isConcept) conceptIds.Add(targetId);
-        else edgeIds.Add(targetId);
-        const key = `${isConcept ? 'c' : 'e'}:${NormalizeUUID(targetId)}`;
+        if (targetKind === 'Concept') conceptIds.Add(targetId);
+        else if (targetKind === 'Edge') edgeIds.Add(targetId);
+        else noteIds.Add(targetId);
+        const keyPrefix = targetKind === 'Concept' ? 'c' : targetKind === 'Edge' ? 'e' : 'n';
+        const key = `${keyPrefix}:${NormalizeUUID(targetId)}`;
         const existing = latestDueByTarget.get(key);
         if (!existing || reviewMs > existing.ReviewByDate.getTime()) {
             latestDueByTarget.set(key, {
@@ -746,49 +1126,84 @@ async function filterTargetsStillProvisionalAndUnextended(
                 Title: p.Title,
                 Claim: p.Claim,
                 ReviewByDate: new Date(reviewMs),
-                IsConcept: isConcept,
+                TargetKind: targetKind,
+                IsConcept: targetKind === 'Concept',
                 TargetID: targetId,
+                TargetAgentID: p.TargetAgentID ?? null,
+                CompanyID: p.CompanyID ?? null,
+                // Astra R15-M9 / Opus R15-M13: Never copy the origin proposal's proposer UserID into
+                // the ratification target scope; note target scope is hydrated from MJ: AI Agent Notes below.
+                UserID: null,
             });
         }
     }
 
     const rv = RunView.FromMetadataProvider(provider);
-    const escapedGraph = EscapeSQLString(graphId);
+    const escapedGraph = graphId ? EscapeSQLString(graphId) : '';
     const escapedNow = EscapeSQLString(now.toISOString());
-    const scopeClause = graphsEntityId ? `[PrimaryScopeEntityID] = '${EscapeSQLString(graphsEntityId)}' AND ` : '';
+    const scopePrefix = graphId
+        ? `${graphsEntityId ? `[PrimaryScopeEntityID] = '${EscapeSQLString(graphsEntityId)}' AND ` : ''}[PrimaryScopeRecordID] = '${escapedGraph}' AND `
+        : '';
     const stillProvisionalConcepts = new UUIDSet();
     const stillProvisionalEdges = new UUIDSet();
+    const stillProvisionalNotes = new UUIDSet();
     const extendedConcepts = new UUIDSet();
     const extendedEdges = new UUIDSet();
+    const extendedNotes = new UUIDSet();
+    const noteOriginProposalById = new UUIDMap<string>();
+    const conceptOriginProposalById = new UUIDMap<string>();
+    const edgeOriginProposalById = new UUIDMap<string>();
+    const noteScopeById = new UUIDMap<{ readonly UserID: string | null; readonly AgentID: string | null; readonly CompanyID: string | null }>();
 
     const checkTargetChunk = async (
         ids: readonly string[],
-        entityName: typeof CONCEPTS_ENTITY | typeof EDGES_ENTITY,
-        proposalCol: 'AppliedGraphConceptID' | 'AppliedGraphEdgeID',
+        entityName: typeof CONCEPTS_ENTITY | typeof EDGES_ENTITY | typeof NOTES_ENTITY,
+        proposalCol: 'AppliedGraphConceptID' | 'AppliedGraphEdgeID' | 'AppliedNoteID',
         provisionalOut: UUIDSet,
         extendedOut: UUIDSet,
     ): Promise<void> => {
+        if (ids.length === 0) return;
+        const graphScopePrefix = entityName === NOTES_ENTITY || !graphId ? '' : `[GraphID] = '${escapedGraph}' AND `;
+        const fields = entityName === NOTES_ENTITY ? ['ID', 'OriginProposalID', 'UserID', 'AgentID', 'CompanyID'] : ['ID']; // pk-filter-ok: entityName is strictly single PK ID
         for (let offset = 0; offset < ids.length; offset += SQL_IN_CHUNK_SIZE) {
             const chunk = ids.slice(offset, offset + SQL_IN_CHUNK_SIZE);
             const inList = chunk.map((id) => `'${EscapeSQLString(id)}'`).join(',');
-            const [targetRes, futureRes] = await Promise.all([
-                rv.RunView<Pick<MJGraphConceptEntity | MJGraphEdgeEntity, 'ID'>>(
+            const rootOriginPromise =
+                entityName === CONCEPTS_ENTITY || entityName === EDGES_ENTITY
+                    ? rv.RunView<Pick<MJAIAgentLearningCycleProposalEntity, 'ID' | 'AppliedGraphConceptID' | 'AppliedGraphEdgeID'>>(
+                          {
+                              EntityName: PROPOSAL_LEDGER_ENTITY,
+                              Fields: ['ID', proposalCol],
+                              ExtraFilter:
+                                  `${scopePrefix}[Status] = 'Applied' ` +
+                                  `AND [ProposalType] <> '${EscapeSQLString(RATIFY_PROVISIONAL_ITEM_PROPOSAL_TYPE)}' ` +
+                                  `AND [${proposalCol}] IN (${inList})`,
+                              OrderBy: '[__mj_CreatedAt] ASC, [ID] ASC',
+                              ResultType: 'simple',
+                              IgnoreMaxRows: true,
+                              BypassCache: true,
+                          },
+                          contextUser,
+                      )
+                    : Promise.resolve(null);
+            const [targetRes, futureRes, rootOriginRes] = await Promise.all([
+                rv.RunView<{ ID: string; OriginProposalID?: string | null; UserID?: string | null; AgentID?: string | null; CompanyID?: string | null }>(
                     {
                         EntityName: entityName,
-                        Fields: ['ID'], // pk-filter-ok: entityName is strictly MJ: Graph Concepts or MJ: Graph Edges (single PK ID)
-                        ExtraFilter: `[GraphID] = '${escapedGraph}' AND [Status] = 'Provisional' AND [ID] IN (${inList})`, // pk-filter-ok: entityName is strictly MJ: Graph Concepts or MJ: Graph Edges (single PK ID)
+                        Fields: fields,
+                        ExtraFilter: `${graphScopePrefix}[Status] = 'Provisional' AND [ID] IN (${inList})`, // pk-filter-ok: entityName is strictly single PK ID
                         ResultType: 'simple',
                         MaxRows: chunk.length,
                         BypassCache: true,
                     },
                     contextUser,
                 ),
-                rv.RunView<Pick<MJAIAgentLearningCycleProposalEntity, 'AppliedGraphConceptID' | 'AppliedGraphEdgeID'>>(
+                rv.RunView<Pick<MJAIAgentLearningCycleProposalEntity, 'AppliedGraphConceptID' | 'AppliedGraphEdgeID' | 'AppliedNoteID'>>(
                     {
                         EntityName: PROPOSAL_LEDGER_ENTITY,
                         Fields: [proposalCol],
                         ExtraFilter:
-                            `${scopeClause}[PrimaryScopeRecordID] = '${escapedGraph}' AND [Status] = 'Applied' ` +
+                            `${scopePrefix}[Status] = 'Applied' ` +
                             `AND [ReviewByDate] > '${escapedNow}' AND [${proposalCol}] IN (${inList})`,
                         ResultType: 'simple',
                         IgnoreMaxRows: true,
@@ -796,7 +1211,22 @@ async function filterTargetsStillProvisionalAndUnextended(
                     },
                     contextUser,
                 ),
+                rootOriginPromise,
             ]);
+            if (rootOriginRes && !rootOriginRes.Success) {
+                throw new Error(
+                    `ProcessExpiredProvisionalProposals failed resolving root creating proposal for ${proposalCol}: ${rootOriginRes.ErrorMessage ?? 'unknown error'}`,
+                );
+            }
+            if (rootOriginRes?.Success) {
+                const originMap = entityName === CONCEPTS_ENTITY ? conceptOriginProposalById : edgeOriginProposalById;
+                for (const row of rootOriginRes.Results ?? []) {
+                    const tId = entityName === CONCEPTS_ENTITY ? row.AppliedGraphConceptID : row.AppliedGraphEdgeID;
+                    if (tId && row.ID && !originMap.Has(tId)) {
+                        originMap.Set(tId, row.ID);
+                    }
+                }
+            }
             if (!targetRes.Success) {
                 throw new Error(
                     `ProcessExpiredProvisionalProposals failed verifying Provisional status in '${entityName}': ${targetRes.ErrorMessage ?? 'unknown error'}`,
@@ -808,10 +1238,27 @@ async function filterTargetsStillProvisionalAndUnextended(
                 );
             }
             for (const r of targetRes.Results ?? []) {
-                if (r.ID) provisionalOut.Add(r.ID);
+                if (r.ID) {
+                    provisionalOut.Add(r.ID);
+                    if (entityName === NOTES_ENTITY) {
+                        if (typeof r.OriginProposalID === 'string' && r.OriginProposalID.trim().length > 0) {
+                            noteOriginProposalById.Set(r.ID, r.OriginProposalID.trim());
+                        }
+                        noteScopeById.Set(r.ID, {
+                            UserID: typeof r.UserID === 'string' && r.UserID.trim().length > 0 ? r.UserID.trim() : null,
+                            AgentID: typeof r.AgentID === 'string' && r.AgentID.trim().length > 0 ? r.AgentID.trim() : null,
+                            CompanyID: typeof r.CompanyID === 'string' && r.CompanyID.trim().length > 0 ? r.CompanyID.trim() : null,
+                        });
+                    }
+                }
             }
             for (const f of futureRes.Results ?? []) {
-                const extId = proposalCol === 'AppliedGraphConceptID' ? f.AppliedGraphConceptID : f.AppliedGraphEdgeID;
+                const extId =
+                    proposalCol === 'AppliedGraphConceptID'
+                        ? f.AppliedGraphConceptID
+                        : proposalCol === 'AppliedGraphEdgeID'
+                          ? f.AppliedGraphEdgeID
+                          : f.AppliedNoteID;
                 if (extId) extendedOut.Add(extId);
             }
         }
@@ -819,27 +1266,58 @@ async function filterTargetsStillProvisionalAndUnextended(
 
     await checkTargetChunk(Array.from(conceptIds), CONCEPTS_ENTITY, 'AppliedGraphConceptID', stillProvisionalConcepts, extendedConcepts);
     await checkTargetChunk(Array.from(edgeIds), EDGES_ENTITY, 'AppliedGraphEdgeID', stillProvisionalEdges, extendedEdges);
+    if (noteIds.Size > 0 && provider.EntityByName?.(NOTES_ENTITY)) {
+        await checkTargetChunk(Array.from(noteIds), NOTES_ENTITY, 'AppliedNoteID', stillProvisionalNotes, extendedNotes);
+    }
 
-    return Array.from(latestDueByTarget.values()).filter((c) =>
-        c.IsConcept
-            ? stillProvisionalConcepts.Has(c.TargetID) && !extendedConcepts.Has(c.TargetID)
-            : stillProvisionalEdges.Has(c.TargetID) && !extendedEdges.Has(c.TargetID),
-    );
+    return Array.from(latestDueByTarget.values())
+        .filter((c) =>
+            c.TargetKind === 'Concept'
+                ? stillProvisionalConcepts.Has(c.TargetID) && !extendedConcepts.Has(c.TargetID)
+                : c.TargetKind === 'Edge'
+                  ? stillProvisionalEdges.Has(c.TargetID) && !extendedEdges.Has(c.TargetID)
+                  : stillProvisionalNotes.Has(c.TargetID) && !extendedNotes.Has(c.TargetID),
+        )
+        .map((c) => {
+            if (c.TargetKind === 'Concept') {
+                return {
+                    ...c,
+                    RootOriginProposalID: conceptOriginProposalById.Get(c.TargetID) ?? null,
+                };
+            }
+            if (c.TargetKind === 'Edge') {
+                return {
+                    ...c,
+                    RootOriginProposalID: edgeOriginProposalById.Get(c.TargetID) ?? null,
+                };
+            }
+            const noteScope = noteScopeById.Get(c.TargetID);
+            return {
+                ...c,
+                RootOriginProposalID: noteOriginProposalById.Get(c.TargetID) ?? null,
+                UserID: noteScope?.UserID ?? null,
+                TargetAgentID: noteScope?.AgentID ?? c.TargetAgentID ?? null,
+                CompanyID: noteScope?.CompanyID ?? c.CompanyID ?? null,
+            };
+        });
 }
 
 async function loadOpenExpiryProblemKeys(
-    graphId: string,
+    graphId: string | null,
     graphsEntityId: string | null,
     contextUser: UserInfo,
     provider: IMetadataProvider,
 ): Promise<Set<string>> {
     const rv = RunView.FromMetadataProvider(provider);
-    const scopeClause = graphsEntityId ? `[PrimaryScopeEntityID] = '${EscapeSQLString(graphsEntityId)}' AND ` : '';
+    const scopePrefix = graphId
+        ? `${graphsEntityId ? `[PrimaryScopeEntityID] = '${EscapeSQLString(graphsEntityId)}' AND ` : ''}[PrimaryScopeRecordID] = '${EscapeSQLString(graphId)}' AND `
+        : '';
+    const problemKeyPattern = graphId ? 'canon:provisional-expiry:%' : 'canon:provisional-expiry:note:%';
     const res = await rv.RunView<Pick<MJAIAgentLearningCycleProposalEntity, 'ProblemKey'>>(
         {
             EntityName: PROPOSAL_LEDGER_ENTITY,
             Fields: ['ProblemKey'],
-            ExtraFilter: `${scopeClause}[PrimaryScopeRecordID] = '${EscapeSQLString(graphId)}' AND [Status] IN ('Draft', 'Awaiting Approval') AND [ProblemKey] LIKE 'canon:provisional-expiry:%'`,
+            ExtraFilter: `${scopePrefix}[Status] IN ('Draft', 'Awaiting Approval') AND [ProblemKey] LIKE '${problemKeyPattern}'`,
             IgnoreMaxRows: true,
             ResultType: 'simple',
             BypassCache: true,

@@ -8,6 +8,7 @@ const { shared, calls, setResponse, mockGraphApi, mockInitWithMiddleware, mockCl
             path: string;
             method?: string;
             body?: unknown;
+            headers: Record<string, string>;
         }> = [];
         const state: { response: unknown } = { response: { value: [] } };
         const setResponse = (response: unknown) => {
@@ -15,10 +16,16 @@ const { shared, calls, setResponse, mockGraphApi, mockInitWithMiddleware, mockCl
         };
 
         const mockGraphApi = vi.fn().mockImplementation((path: string) => {
-            const call: { path: string; method?: string; body?: unknown } = { path };
+            const call: { path: string; method?: string; body?: unknown; headers: Record<string, string> } = {
+                path,
+                headers: {},
+            };
             calls.push(call);
             const chain = {
-                header: () => chain,
+                header: (name: string, value: string) => {
+                    call.headers[name] = value;
+                    return chain;
+                },
                 query: () => chain,
                 orderby: () => chain,
                 filter: () => chain,
@@ -465,5 +472,375 @@ describe('MSGraphProvider Per-User Delegated Access Token (/me)', () => {
         );
         expect(traversalRes.Success).toBe(false);
         expect(calls).toHaveLength(0);
+    });
+
+    it('sends Prefer: IdType="ImmutableId" on GetMessages, ReplyToMessage, and ForwardMessage only when ContextData.UseImmutableId is true', async () => {
+        const creds = {
+            delegatedAccessToken: 'alice-delegated-token',
+            allowDelegatedSend: true,
+            disableEnvironmentFallback: true,
+        };
+        const replyMsg = {
+            From: 'alice@contoso.com',
+            To: 'bob@contoso.com',
+            Subject: 'Re: Status',
+            ProcessedSubject: 'Re: Status',
+            ProcessedBody: 'Thanks!',
+            ProcessedHTMLBody: '',
+        } as unknown as ProcessedMessage;
+
+        // Default (UseImmutableId omitted): no Prefer header so existing callers are unaffected.
+        setResponse({ value: [] });
+        await provider.GetMessages({ NumMessages: 5, ContextData: { Email: 'alice@contoso.com' } }, creds);
+        expect(calls[0].headers['Prefer']).toBeUndefined();
+
+        calls.length = 0;
+        await provider.ReplyToMessage(
+            { MessageID: 'msg-default', Message: replyMsg, ContextData: { Email: 'alice@contoso.com' } },
+            creds
+        );
+        expect(calls[0].headers['Prefer']).toBeUndefined();
+
+        calls.length = 0;
+        await provider.ForwardMessage(
+            {
+                MessageID: 'msg-default',
+                Message: 'FYI',
+                ToRecipients: ['carol@contoso.com'],
+                ContextData: { Email: 'alice@contoso.com' },
+            },
+            creds
+        );
+        expect(calls[0].headers['Prefer']).toBeUndefined();
+
+        // Opt-in (UseImmutableId: true): sends Prefer: IdType="ImmutableId" on GetMessages, ReplyToMessage, ForwardMessage.
+        calls.length = 0;
+        setResponse({ value: [] });
+        await provider.GetMessages(
+            { NumMessages: 5, ContextData: { Email: 'alice@contoso.com', UseImmutableId: true } },
+            creds
+        );
+        expect(calls[0].headers['Prefer']).toBe('IdType="ImmutableId"');
+
+        calls.length = 0;
+        await provider.ReplyToMessage(
+            {
+                MessageID: 'msg-imm-1',
+                Message: replyMsg,
+                ContextData: { Email: 'alice@contoso.com', UseImmutableId: true },
+            },
+            creds
+        );
+        expect(calls[0].headers['Prefer']).toBe('IdType="ImmutableId"');
+
+        calls.length = 0;
+        await provider.ForwardMessage(
+            {
+                MessageID: 'msg-imm-1',
+                Message: 'FYI',
+                ToRecipients: ['carol@contoso.com'],
+                ContextData: { Email: 'alice@contoso.com', UseImmutableId: true },
+            },
+            creds
+        );
+        expect(calls[0].headers['Prefer']).toBe('IdType="ImmutableId"');
+    });
+
+    it('supports opt-in ContextData.UseDraftSend on ReplyToMessage, ForwardMessage, and SendSingleMessage with ImmutableId, edited subject, and draft cleanup on PATCH failure', async () => {
+        const creds = {
+            delegatedAccessToken: 'alice-delegated-token',
+            allowDelegatedSend: true,
+            disableEnvironmentFallback: true,
+        };
+        const queue: Array<unknown | Error> = [];
+        const origImpl = mockGraphApi.getMockImplementation();
+        mockGraphApi.mockImplementation((path: string) => {
+            const call: { path: string; method?: string; body?: unknown; headers: Record<string, string> } = {
+                path,
+                headers: {},
+            };
+            calls.push(call);
+            const next = () => {
+                const item = queue.shift();
+                if (item instanceof Error) throw item;
+                return item;
+            };
+            const chain = {
+                header: (name: string, value: string) => {
+                    call.headers[name] = value;
+                    return chain;
+                },
+                query: () => chain,
+                orderby: () => chain,
+                filter: () => chain,
+                expand: () => chain,
+                select: () => chain,
+                search: () => chain,
+                top: () => chain,
+                get: async () => {
+                    call.method = 'GET';
+                    return next();
+                },
+                post: async (body?: unknown) => {
+                    call.method = 'POST';
+                    call.body = body;
+                    return next();
+                },
+                patch: async (body?: unknown) => {
+                    call.method = 'PATCH';
+                    call.body = body;
+                    return next();
+                },
+                delete: async () => {
+                    call.method = 'DELETE';
+                    return next();
+                },
+                update: async (body?: unknown) => {
+                    call.method = 'PATCH';
+                    call.body = body;
+                    return next();
+                },
+            };
+            return chain;
+        });
+
+        try {
+            // 1. ReplyAll with UseDraftSend + UseImmutableId + edited subject
+            calls.length = 0;
+            queue.push(
+                {
+                    id: 'AAkDraftReplyAll=',
+                    conversationId: 'AAQkConv1=',
+                    internetMessageId: '<reply-all-1@contoso.com>',
+                    body: { contentType: 'html', content: '<p>Original quoted text</p>' },
+                },
+                {
+                    id: 'AAkDraftReplyAll=',
+                    conversationId: 'AAQkConv1=',
+                    internetMessageId: '<reply-all-1@contoso.com>',
+                },
+                undefined
+            );
+            const replyMsg = {
+                From: 'alice@contoso.com',
+                To: 'bob@contoso.com',
+                ToRecipients: ['bob@contoso.com'],
+                CCRecipients: ['carol@contoso.com'],
+                BCCRecipients: [],
+                Subject: 'Edited Reply Subject',
+                ProcessedSubject: 'Edited Reply Subject',
+                ProcessedBody: 'Sounds great!',
+                ProcessedHTMLBody: '',
+            } as unknown as ProcessedMessage;
+            const replyRes = await provider.ReplyToMessage(
+                {
+                    MessageID: 'AAkOrig1=',
+                    Message: replyMsg,
+                    ContextData: {
+                        Email: 'alice@contoso.com',
+                        UseImmutableId: true,
+                        UseDraftSend: true,
+                        ReplyAll: true,
+                    },
+                },
+                creds
+            );
+            expect(replyRes.Success).toBe(true);
+            expect(replyRes.Result).toEqual({
+                MessageID: 'AAkDraftReplyAll=',
+                ThreadID: 'AAQkConv1=',
+                InternetMessageID: '<reply-all-1@contoso.com>',
+            });
+            expect(calls.map((c) => `${c.method} ${c.path}`)).toEqual([
+                'POST https://graph.microsoft.com/v1.0/me/messages/AAkOrig1%3D/createReplyAll',
+                'PATCH https://graph.microsoft.com/v1.0/me/messages/AAkDraftReplyAll%3D',
+                'POST https://graph.microsoft.com/v1.0/me/messages/AAkDraftReplyAll%3D/send',
+            ]);
+            for (const c of calls) {
+                expect(c.headers['Prefer']).toBe('IdType="ImmutableId"');
+            }
+            const replyPatch = calls[1].body as {
+                subject?: string;
+                body?: { contentType?: string; content?: string };
+                toRecipients?: Array<{ emailAddress: { address: string } }>;
+                ccRecipients?: Array<{ emailAddress: { address: string } }>;
+            };
+            expect(replyPatch.subject).toBe('Edited Reply Subject');
+            expect(replyPatch.body?.contentType).toBe('HTML');
+            expect(replyPatch.body?.content).toContain('Sounds great!');
+            expect(replyPatch.body?.content).toContain('<p>Original quoted text</p>');
+            expect(replyPatch.toRecipients?.map((r) => r.emailAddress.address)).toEqual(['bob@contoso.com']);
+            expect(replyPatch.ccRecipients?.map((r) => r.emailAddress.address)).toEqual(['carol@contoso.com']);
+
+            // 2. Forward with UseDraftSend + UseImmutableId + explicit Subject
+            calls.length = 0;
+            queue.push(
+                {
+                    id: 'AAkDraftFwd=',
+                    conversationId: 'AAQkConv1=',
+                    internetMessageId: '<fwd-1@contoso.com>',
+                    body: { contentType: 'text', content: '--- Original ---' },
+                },
+                {
+                    id: 'AAkDraftFwd=',
+                    conversationId: 'AAQkConv1=',
+                    internetMessageId: '<fwd-1@contoso.com>',
+                },
+                undefined
+            );
+            const fwdRes = await provider.ForwardMessage(
+                {
+                    MessageID: 'AAkOrig1=',
+                    Message: 'Looping you in.',
+                    Subject: 'Custom Forward Subject',
+                    ToRecipients: ['dave@contoso.com'],
+                    ContextData: {
+                        Email: 'alice@contoso.com',
+                        UseImmutableId: true,
+                        UseDraftSend: true,
+                    },
+                },
+                creds
+            );
+            expect(fwdRes.Success).toBe(true);
+            expect(fwdRes.Result).toEqual({
+                MessageID: 'AAkDraftFwd=',
+                ThreadID: 'AAQkConv1=',
+                InternetMessageID: '<fwd-1@contoso.com>',
+            });
+            expect(calls.map((c) => `${c.method} ${c.path}`)).toEqual([
+                'POST https://graph.microsoft.com/v1.0/me/messages/AAkOrig1%3D/createForward',
+                'PATCH https://graph.microsoft.com/v1.0/me/messages/AAkDraftFwd%3D',
+                'POST https://graph.microsoft.com/v1.0/me/messages/AAkDraftFwd%3D/send',
+            ]);
+            const fwdPatch = calls[1].body as { subject?: string; body?: { content?: string } };
+            expect(fwdPatch.subject).toBe('Custom Forward Subject');
+            expect(fwdPatch.body?.content).toContain('Looping you in.');
+            expect(fwdPatch.body?.content).toContain('--- Original ---');
+
+            // 3. Compose (SendSingleMessage) with UseDraftSend + UseImmutableId captures immutable id + internetMessageId
+            calls.length = 0;
+            queue.push(
+                {
+                    id: 'AAkDraftCompose=',
+                    conversationId: 'AAQkConvNew=',
+                    internetMessageId: '<compose-1@contoso.com>',
+                },
+                undefined
+            );
+            const composeMsg = {
+                From: 'alice@contoso.com',
+                To: 'bob@contoso.com',
+                ToRecipients: ['bob@contoso.com'],
+                Subject: 'New Proposal',
+                ProcessedSubject: 'New Proposal',
+                ProcessedBody: 'See details.',
+                ProcessedHTMLBody: '',
+                ContextData: { Email: 'alice@contoso.com', UseImmutableId: true, UseDraftSend: true },
+            } as unknown as ProcessedMessage;
+            const composeRes = await provider.SendSingleMessage(composeMsg, creds);
+            expect(composeRes.Success).toBe(true);
+            expect(composeRes.ProviderMessageID).toBe('AAkDraftCompose=');
+            expect(composeRes.ProviderThreadID).toBe('AAQkConvNew=');
+            expect(composeRes.InternetMessageID).toBe('<compose-1@contoso.com>');
+            expect(calls.map((c) => `${c.method} ${c.path}`)).toEqual([
+                'POST https://graph.microsoft.com/v1.0/me/messages',
+                'POST https://graph.microsoft.com/v1.0/me/messages/AAkDraftCompose%3D/send',
+            ]);
+
+            // 4. PATCH failure cleans up the unsent draft and never invokes /send
+            calls.length = 0;
+            queue.push(
+                { id: 'AAkDraftFail=', conversationId: 'AAQkConv1=' },
+                new Error('400 Invalid recipient'),
+                undefined
+            );
+            const failedFwd = await provider.ForwardMessage(
+                {
+                    MessageID: 'AAkOrig1=',
+                    Message: 'Bad recipient',
+                    ToRecipients: ['invalid'],
+                    ContextData: { Email: 'alice@contoso.com', UseImmutableId: true, UseDraftSend: true },
+                },
+                creds
+            );
+            expect(failedFwd.Success).toBe(false);
+            expect(calls.map((c) => `${c.method} ${c.path}`)).toEqual([
+                'POST https://graph.microsoft.com/v1.0/me/messages/AAkOrig1%3D/createForward',
+                'PATCH https://graph.microsoft.com/v1.0/me/messages/AAkDraftFail%3D',
+                'DELETE https://graph.microsoft.com/v1.0/me/messages/AAkDraftFail%3D',
+            ]);
+        } finally {
+            if (origImpl) mockGraphApi.mockImplementation(origImpl);
+        }
+    });
+
+    it('ListAttachments and DownloadAttachment pass Prefer: IdType="ImmutableId" when UseImmutableId is enabled', async () => {
+        const provider = new MSGraphProvider();
+        const creds = {
+            accessToken: 'delegated-token-att-1',
+            useDelegatedMeEndpoint: true,
+            disableEnvironmentFallback: true,
+            accountEmail: 'claire@cheese-federation.org',
+        };
+        const recordedHeaders: Array<{ path: string; headers: Record<string, string> }> = [];
+        const origImpl = mockGraphApi.getMockImplementation();
+        try {
+            mockGraphApi.mockImplementation((path: string) => {
+                const headers: Record<string, string> = {};
+                const chain = {
+                    header: vi.fn((k: string, v: string) => {
+                        headers[k] = v;
+                        return chain;
+                    }),
+                    get: vi.fn(async () => {
+                        recordedHeaders.push({ path, headers });
+                        if (path.endsWith('/attachments')) {
+                            return {
+                                value: [
+                                    {
+                                        id: 'att-pdf-1',
+                                        name: 'Q3-Cheese-Audit.pdf',
+                                        contentType: 'application/pdf',
+                                        size: 902144,
+                                        isInline: false,
+                                    },
+                                ],
+                            };
+                        }
+                        return {
+                            id: 'att-pdf-1',
+                            name: 'Q3-Cheese-Audit.pdf',
+                            contentType: 'application/pdf',
+                            contentBytes: Buffer.from('%PDF-1.4').toString('base64'),
+                        };
+                    }),
+                };
+                return chain as unknown as ReturnType<typeof mockGraphApi>;
+            });
+
+            const listRes = await provider.ListAttachments(
+                { MessageID: 'AAkImmMsg1=', ContextData: { Email: 'claire@cheese-federation.org', UseImmutableId: true } },
+                creds,
+            );
+            expect(listRes.Success).toBe(true);
+            expect(listRes.Attachments).toHaveLength(1);
+            expect(listRes.Attachments![0]!.Filename).toBe('Q3-Cheese-Audit.pdf');
+            expect(recordedHeaders[0]!.headers['Prefer']).toBe('IdType="ImmutableId"');
+
+            const dlRes = await provider.DownloadAttachment(
+                {
+                    MessageID: 'AAkImmMsg1=',
+                    AttachmentID: 'att-pdf-1',
+                    ContextData: { Email: 'claire@cheese-federation.org', UseImmutableId: true },
+                },
+                creds,
+            );
+            expect(dlRes.Success).toBe(true);
+            expect(dlRes.Filename).toBe('Q3-Cheese-Audit.pdf');
+            expect(recordedHeaders[1]!.headers['Prefer']).toBe('IdType="ImmutableId"');
+        } finally {
+            if (origImpl) mockGraphApi.mockImplementation(origImpl);
+        }
     });
 });

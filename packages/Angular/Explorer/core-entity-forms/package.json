@@ -37,6 +37,7 @@
     "@memberjunction/ai-engine-base": "6.3.0-edge.7",
     "@memberjunction/core": "6.3.0-edge.7",
     "@memberjunction/core-entities": "6.3.0-edge.7",
+    "@memberjunction/display-core": "6.3.0-edge.7",
     "@memberjunction/feature-pipelines": "6.3.0-edge.7",
     "@memberjunction/global": "6.3.0-edge.7",
     "@memberjunction/graphql-dataprovider": "6.3.0-edge.7",
@@ -44,13 +45,14 @@
     "@memberjunction/ng-action-gallery": "6.3.0-edge.7",
     "@memberjunction/ng-actions": "6.3.0-edge.7",
     "@memberjunction/ng-agents": "6.3.0-edge.7",
-    "@memberjunction/ng-artifacts": "6.3.0-edge.7",
     "@memberjunction/ng-ai-test-harness": "6.3.0-edge.7",
+    "@memberjunction/ng-artifacts": "6.3.0-edge.7",
     "@memberjunction/ng-base-application": "6.3.0-edge.7",
     "@memberjunction/ng-base-forms": "6.3.0-edge.7",
     "@memberjunction/ng-base-types": "6.3.0-edge.7",
     "@memberjunction/ng-brand-kits": "6.3.0-edge.7",
     "@memberjunction/ng-code-editor": "6.3.0-edge.7",
+    "@memberjunction/ng-data-viewer": "6.3.0-edge.7",
     "@memberjunction/ng-deep-diff": "6.3.0-edge.7",
     "@memberjunction/ng-entity-relationship-diagram": "6.3.0-edge.7",
     "@memberjunction/ng-entity-viewer": "6.3.0-edge.7",
@@ -60,13 +62,14 @@
     "@memberjunction/ng-link-directives": "6.3.0-edge.7",
     "@memberjunction/ng-list-management": "6.3.0-edge.7",
     "@memberjunction/ng-markdown": "6.3.0-edge.7",
+    "@memberjunction/ng-messaging-apps": "6.3.0-edge.7",
     "@memberjunction/ng-notifications": "6.3.0-edge.7",
     "@memberjunction/ng-pages": "6.3.0-edge.7",
     "@memberjunction/ng-query-viewer": "6.3.0-edge.7",
     "@memberjunction/ng-record-clone": "6.3.0-edge.7",
     "@memberjunction/ng-record-process-studio": "6.3.0-edge.7",
-    "@memberjunction/ng-rubrics": "6.3.0-edge.7",
     "@memberjunction/ng-resource-permissions": "6.3.0-edge.7",
+    "@memberjunction/ng-rubrics": "6.3.0-edge.7",
     "@memberjunction/ng-search": "6.3.0-edge.7",
     "@memberjunction/ng-shared": "6.3.0-edge.7",
     "@memberjunction/ng-shared-generic": "6.3.0-edge.7",
@@ -82,6 +85,7 @@
     "@memberjunction/rubrics-base": "6.3.0-edge.7",
     "@memberjunction/templates-base-types": "6.3.0-edge.7",
     "@memberjunction/ui-primitives-core": "6.3.0-edge.7",
+    "@memberjunction/viewing-core": "6.3.0-edge.7",
     "@types/d3": "^7.4.3",
     "ag-grid-angular": "^35.0.1",
     "ag-grid-community": "^35.0.1",
@@ -93,13 +97,12 @@
     "rete-render-utils": "^2.0.3",
     "rxjs": "~7.8.2",
     "tslib": "^2.8.1",
-    "zod": "^3.25.0",
-    "@memberjunction/ng-messaging-apps": "6.3.0-edge.7"
+    "zod": "^3.25.0"
   },
   "sideEffects": true,
   "repository": {
     "type": "git",
     "url": "https://github.com/MemberJunction/MJ"
   },
-  "mjUILayer": "surface"
+  "mjUILayer": "L4A"
 }

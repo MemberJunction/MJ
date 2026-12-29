@@ -84,6 +84,16 @@ describe('ValidationService — folder overrides', () => {
     return { draft, activate };
   }
 
+  it('reports a conflict between two entries whose lookup keys differ only in ?create (#8322)', async () => {
+    const { draft, activate } = await twoPass();
+    for (const [file, id] of [[draft, '@lookup:Test: Widgets.Name=W?create'], [activate, '@lookup:Test: Widgets.Name=W']]) {
+      const [record] = await fs.readJson(file);
+      await fs.writeJson(file, [{ ...record, primaryKey: { ID: id } }]);
+    }
+
+    expect(conflicts(await validate())).toHaveLength(1);
+  });
+
   it('reports a field a later folder changes without declaring it, and names overrides as a fix', async () => {
     const { draft, activate } = await twoPass();
 

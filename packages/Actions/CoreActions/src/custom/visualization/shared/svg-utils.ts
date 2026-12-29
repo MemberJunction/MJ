@@ -255,6 +255,83 @@ export class SVGUtils {
     }
 
     /**
+     * Fits an SVG's `viewBox`, `width`, and `height` to the laid-out content bounds with padding
+     * and optional top title headroom so nodes and labels are never clipped or overlapped.
+     */
+    static FitViewBox(
+        svg: SVGElement,
+        bounds: { minX: number; minY: number; maxX: number; maxY: number },
+        options?: {
+            padding?: number;
+            title?: string;
+            font?: { family: string; size: number };
+            titleColor?: string;
+            minWidth?: number;
+            minHeight?: number;
+        }
+    ): { x: number; y: number; width: number; height: number } {
+        const pad = options?.padding ?? 36;
+        const title = options?.title?.trim() || '';
+        const titleHeadroom = title ? 40 : 0;
+
+        const hasFiniteBounds =
+            Number.isFinite(bounds.minX) &&
+            Number.isFinite(bounds.minY) &&
+            Number.isFinite(bounds.maxX) &&
+            Number.isFinite(bounds.maxY) &&
+            bounds.maxX >= bounds.minX &&
+            bounds.maxY >= bounds.minY;
+
+        let x = hasFiniteBounds ? Math.floor(bounds.minX - pad) : 0;
+        let y = hasFiniteBounds ? Math.floor(bounds.minY - pad - titleHeadroom) : 0;
+        let width = hasFiniteBounds ? Math.ceil(bounds.maxX - bounds.minX + pad * 2) : (options?.minWidth ?? 400);
+        let height = hasFiniteBounds
+            ? Math.ceil(bounds.maxY - bounds.minY + pad * 2 + titleHeadroom)
+            : (options?.minHeight ?? 300);
+
+        if (options?.minWidth && width < options.minWidth) {
+            const extra = (options.minWidth - width) / 2;
+            x = Math.floor(x - extra);
+            width = options.minWidth;
+        }
+        if (options?.minHeight && height < options.minHeight) {
+            const extra = (options.minHeight - height) / 2;
+            y = Math.floor(y - extra);
+            height = options.minHeight;
+        }
+
+        width = Math.max(100, width);
+        height = Math.max(100, height);
+
+        if (!svg.getAttribute('width')) {
+            svg.setAttribute('width', String(width));
+        }
+        if (!svg.getAttribute('height')) {
+            svg.setAttribute('height', String(height));
+        }
+        svg.setAttribute('viewBox', `${x} ${y} ${width} ${height}`);
+
+        if (title) {
+            const doc = svg.ownerDocument;
+            const ns = svg.namespaceURI!;
+            const text = doc.createElementNS(ns, 'text');
+            text.setAttribute('x', String(x + width / 2));
+            text.setAttribute('y', String(y + 26));
+            text.setAttribute('text-anchor', 'middle');
+            text.setAttribute('font-family', options?.font?.family || 'Inter, -apple-system, BlinkMacSystemFont, Segoe UI, Roboto, Arial, sans-serif');
+            text.setAttribute('font-size', String((options?.font?.size ?? 14) + 4));
+            text.setAttribute('font-weight', 'bold');
+            if (options?.titleColor) {
+                text.setAttribute('fill', options.titleColor);
+            }
+            text.textContent = title;
+            svg.appendChild(text);
+        }
+
+        return { x, y, width, height };
+    }
+
+    /**
      * Creates a <defs> element if it doesn't exist in SVG
      *
      * @param svg - SVG element

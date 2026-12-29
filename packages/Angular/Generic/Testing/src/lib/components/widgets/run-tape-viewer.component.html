@@ -5,7 +5,9 @@
       <span>Loading redacted Run Tape evidence&hellip;</span>
     </div>
   } @else if (ErrorMessage) {
-    <mj-alert Variant="error" Title="Unable to load Run Tape" [Message]="ErrorMessage"></mj-alert>
+    <div [attr.title]="ErrorDetail || null">
+      <mj-alert [Variant]="ErrorVariant" [Title]="ErrorTitle" [Message]="ErrorMessage"></mj-alert>
+    </div>
   } @else if (!ActiveTape) {
     <mj-empty-state
       Icon="fa-solid fa-film"

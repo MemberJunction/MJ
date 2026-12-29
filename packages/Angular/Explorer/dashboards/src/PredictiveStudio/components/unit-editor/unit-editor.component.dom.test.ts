@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest';
 import { TestBed, type ComponentFixture } from '@angular/core/testing';
 import type { PredictionUnitSpec } from '@memberjunction/predictive-studio-core';
 import { PSUnitEditorComponent, type UnitSaveRequest } from './unit-editor.component';
+import { PSUnitSummaryComponent } from '../unit-summary/unit-summary.component';
 import { PSDomQueries } from '../ps-dom-queries.test-support';
 
 const v1: PredictionUnitSpec = {
@@ -31,6 +32,23 @@ function saveButton(fixture: ComponentFixture<PSUnitEditorComponent>): HTMLButto
 }
 
 describe('PSUnitEditorComponent (DOM)', () => {
+  it('shows a quantile grid and carries it unchanged into the next version', async () => {
+    const outcome = { kind: 'quantile', quantiles: [0.05, 0.1, 0.5, 0.9, 0.95] } as const;
+    const unit = { ...v1, label: { ...v1.label, outcome } };
+    expect(PSUnitSummaryComponent.UnitSummaryRows(unit)).toContainEqual({
+      Label: 'Task', Value: 'Quantile (P5, P10, P50, P90, P95)',
+    });
+    const fixture = await render(unit);
+    const task = PSDomQueries.QueryElement(host(fixture), '[data-testid="ps-unit-task"]', HTMLSelectElement);
+    expect(task.value).toBe('quantile');
+    expect(task.disabled).toBe(true);
+    const saved: UnitSaveRequest[] = [];
+    fixture.componentInstance.SaveRequested.subscribe((r) => saved.push(r));
+    saveButton(fixture).click();
+    expect(saved[0]?.Draft.TaskType).toEqual(outcome);
+    expect(saved[0]?.LabelVersion).toBe(1);
+  });
+
   it('saves version 1 with label version 1 once the form names the rows, the outcome and the classes', async () => {
     const fixture = await render(null);
     expect(host(fixture).querySelector('[data-testid="ps-unit-error"]')?.textContent).toContain('The unit needs a name.');

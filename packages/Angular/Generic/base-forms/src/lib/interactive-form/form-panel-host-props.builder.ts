@@ -1,7 +1,7 @@
 import { EntityInfo, type BaseEntity, type CompositeKey, type PlatformSQL } from '@memberjunction/core';
 import { SimpleEntityFieldInfo } from '@memberjunction/interactive-component-types';
 import type { FormContributionSlot, FormPanelHostProps } from '@memberjunction/interactive-component-types/forms';
-import type { BaseFormComponent } from '../base-form-component';
+import type { IFormPanelHost } from '../panel-slot/form-panel-host.interface';
 import type { FormPanelSlot } from '../panel-slot/base-form-panel';
 import type { FormContributionRegistration } from '../panel-slot/form-contribution';
 import { StripJoinFieldBrackets } from '../panel-slot/form-contribution';
@@ -17,7 +17,7 @@ export interface BuildFormPanelHostPropsInput {
      * Null when previewing outside a form (artifact viewer). Permissions then read false; a
      * related claim still gets its view params, which come from the record.
      */
-    FormComponent: BaseFormComponent | null;
+    FormComponent: IFormPanelHost | null;
     Contribution: FormContributionRegistration;
     SectionKey: string;
     Layout: 'accordion' | 'left-nav';

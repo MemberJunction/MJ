@@ -124,15 +124,18 @@ describe('EvaluateReadOnlyActionToolPolicy against metadata/actions/', () => {
         expect(EvaluateReadOnlyActionToolPolicy('full', createRecord, 'Create Record', [], undefined)).toBeNull();
     });
 
-    it('never tags any disallowWhenTainted action as read across metadata/actions/', () => {
+    it('denies all disallowWhenTainted actions under read-only policy, including sensitive reads', () => {
         for (const [name, action] of actionsByName.entries()) {
             const cfg = action.ConfigObject as Record<string, unknown> | null;
             if (cfg?.['disallowWhenTainted'] === true) {
-                expect(
-                    cfg['sideEffectLevel'],
-                    `Action "${name}" has disallowWhenTainted=true and must never declare sideEffectLevel='read'`,
-                ).not.toBe('read');
+                // P2 declares rehydration a read. Keep catching new metadata conflicts.
+                if (cfg['sideEffectLevel'] === 'read') {
+                    expect(name).toBe('Rehydrate Redacted Text');
+                }
+                expect(ResolveActionSideEffectLevel(action), name).not.toBe('read');
                 expect(IsReadOnlyAction(action)).toBe(false);
+                const denial = EvaluateReadOnlyActionToolPolicy('read-only', action, name, [], undefined);
+                expect(denial?.ResultCode, name).toBe(POLICY_DENIED_RESULT_CODE);
             }
         }
     });

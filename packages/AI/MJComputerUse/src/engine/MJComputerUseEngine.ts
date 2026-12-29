@@ -14,7 +14,7 @@
  * - **Agent run linkage** links all prompt runs to a parent agent run
  */
 
-import { LogError, LogStatus, Metadata, RunView, UserInfo, IMetadataProvider } from '@memberjunction/core';
+import { LogError, LogStatus, LogWarning, Metadata, RunView, UserInfo, IMetadataProvider } from '@memberjunction/core';
 import { UUIDsEqual } from '@memberjunction/global';
 import { AIPromptRunner } from '@memberjunction/ai-prompts';
 import { AIPromptParams, MJAIPromptEntityExtended, MJAIModelEntityExtended } from '@memberjunction/ai-core-plus';
@@ -50,8 +50,14 @@ import {
 } from '@memberjunction/computer-use';
 import type { JsonSchemaType, AuthMethod, ComputerUseTrace } from '@memberjunction/computer-use';
 
-import { MJRunComputerUseParams, MJDomainAuthBinding, ActionRef, PromptEntityRef } from '../types/mj-params.js';
+import { MJRunComputerUseParams, MJDomainAuthBinding, ActionRef, PromptEntityRef, type PromptGeneration, type PromptModelOverride } from '../types/mj-params.js';
 import { AgentRunStepTracker } from './agent-run-step-tracker.js';
+import { FindActiveMJModelByName, ResolveLogprobLLM, type ResolvedLogprobLLM } from './logprob-llm-resolver.js';
+
+interface PromptSettings {
+    generation?: PromptGeneration;
+    override?: AIPromptParams['override'];
+}
 
 /**
  * Default stored-prompt name the goal loop's controller uses when the caller pins neither a prompt nor a
@@ -153,6 +159,7 @@ export class MJComputerUseEngine extends ComputerUseEngine {
     private lastJudgePromptRunId: string | undefined;
     /** Prompt runs executed during the active Run()/Replay() invocation, for total cost aggregation. */
     private executedPromptRuns: PromptRunCostEntry[] = [];
+    private pendingMediaSaves: Promise<void>[] = [];
     private _provider: IMetadataProvider | null = null;
 
     /**
@@ -178,9 +185,9 @@ export class MJComputerUseEngine extends ComputerUseEngine {
     private judgePromptEntity: MJAIPromptEntityExtended | undefined;
     private healPromptEntity: MJAIPromptEntityExtended | undefined;
 
-    /** Per-test controller generation overrides, populated in Run(). */
-    private controllerGeneration?: { temperature?: number; effortLevel?: number };
-    private judgeGeneration?: { temperature?: number; effortLevel?: number };
+    private controllerSettings: PromptSettings = {};
+    private judgeSettings: PromptSettings = {};
+    private healSettings: PromptSettings = {};
 
     constructor() {
         super();
@@ -205,25 +212,61 @@ export class MJComputerUseEngine extends ComputerUseEngine {
      * Run()'s controller/tools setup is deliberately skipped — replay never
      * invokes the controller.
      */
-    public override async Replay(trace: ComputerUseTrace, params: MJRunComputerUseParams): Promise<ComputerUseResult> {
+    private async beginInvocation(params: MJRunComputerUseParams): Promise<PromptRunCostEntry[]> {
+        const runCostBucket: PromptRunCostEntry[] = [];
+        this.activePrivateMode = params.PrivateMode === true;
+        this.activeOmitRunLog = params.OmitResultAndMessagesInRunLog === true || this.activePrivateMode;
+        if (this.activePrivateMode) {
+            params.PersistStepMedia = false;
+        }
         this.contextUser = params.ContextUser;
         this.agentRunId = params.AgentRunId;
-        this.executedPromptRuns = [];
+        this.executedPromptRuns = runCostBucket;
+        this.pendingMediaSaves = [];
         this.CaptureRunCredentials(params);
-        // Resolve the heal-disambiguation prompt (non-throwing; absent ⇒ deterministic-only heal).
-        if (!this.healPromptEntity) {
-            this.healPromptEntity = await this.resolveDefaultPromptByName(DEFAULT_HEAL_PROMPT_NAME);
+        await this.configurePrompts(params);
+        this.lastPromptRunId = undefined;
+        this.lastJudgePromptRunId = undefined;
+
+        // When linked to a parent agent-run step, nest a child Prompt step per prompt under it.
+        this.stepTracker = undefined;
+        if (params.AgentRunId && params.AgentRunStepID) {
+            const tracker = new AgentRunStepTracker(this.Provider, this.contextUser, params.AgentRunId, params.AgentRunStepID);
+            await tracker.Init();
+            this.stepTracker = tracker;
         }
-        // Resolve the judge prompt exactly as Run() does — the base replay loop now
-        // judges the end-state, and without a judge prompt (nor a JudgeModel) the
-        // goal-completion oracle has no verdict and every replayed test auto-fails.
-        this.judgePromptEntity = await this.resolvePromptRef(params.JudgePromptRef);
-        if (!this.judgePromptEntity && !params.JudgeModel) {
-            this.judgePromptEntity = await this.resolveDefaultPromptByName(DEFAULT_JUDGE_PROMPT_NAME);
+        return runCostBucket;
+    }
+
+    private async endInvocation(): Promise<void> {
+        await Promise.allSettled(this.pendingMediaSaves);
+        this.pendingMediaSaves = [];
+        await this.stepTracker?.Flush();
+    }
+
+    public override async Replay(trace: ComputerUseTrace, params: MJRunComputerUseParams): Promise<ComputerUseResult> {
+        // Clone params at entry so Replay() never mutates caller-owned or frozen parameter objects (M13).
+        const runParams = Object.assign(new MJRunComputerUseParams(), params);
+        const runCostBucket = await this.beginInvocation(runParams);
+        try {
+            // Resolve the heal-disambiguation prompt (non-throwing; absent ⇒ deterministic-only heal).
+            if (!this.healPromptEntity) {
+                this.healPromptEntity = await this.resolveDefaultPromptByName(DEFAULT_HEAL_PROMPT_NAME);
+            }
+            // Resolve the judge prompt exactly as Run() does — the base replay loop now
+            // judges the end-state, and without a judge prompt (nor a JudgeModel) the
+            // goal-completion oracle has no verdict and every replayed test auto-fails.
+            this.judgePromptEntity = await this.resolvePromptRef(runParams.JudgePromptRef);
+            if (!this.judgePromptEntity && !runParams.JudgeModel) {
+                this.judgePromptEntity = await this.resolveDefaultPromptByName(DEFAULT_JUDGE_PROMPT_NAME);
+            }
+            const effectiveParams = await this.applyGroundingRuntimeConfig(runParams, runCostBucket);
+            const result = await super.Replay(trace, effectiveParams);
+            result.TotalCost = await this.collectAccumulatedCost(runCostBucket);
+            return result;
+        } finally {
+            await this.endInvocation();
         }
-        const result = await super.Replay(trace, params);
-        result.TotalCost = await this.collectAccumulatedCost();
-        return result;
     }
 
     /**
@@ -237,91 +280,75 @@ export class MJComputerUseEngine extends ComputerUseEngine {
      * Then delegates to super.Run() which handles the full execution loop.
      */
     public override async Run(params: MJRunComputerUseParams): Promise<ComputerUseResult> {
-        this.activePrivateMode = params.PrivateMode === true;
-        this.activeOmitRunLog = params.OmitResultAndMessagesInRunLog === true || this.activePrivateMode;
-        if (this.activePrivateMode) {
-            params.PersistStepMedia = false;
-        }
-        this.contextUser = params.ContextUser;
-        this.agentRunId = params.AgentRunId;
-        this.executedPromptRuns = [];
-        this.CaptureRunCredentials(params);
-        this.controllerGeneration = params.ControllerGeneration;   // per-test determinism knobs
-        this.judgeGeneration = params.JudgeGeneration;
-        this.lastPromptRunId = undefined;
-        this.lastJudgePromptRunId = undefined;
-
-        // When linked to a parent agent-run step, nest a child Prompt step per prompt under it.
-        this.stepTracker = undefined;
-        if (params.AgentRunId && params.AgentRunStepID) {
-            const tracker = new AgentRunStepTracker(this.Provider, this.contextUser, params.AgentRunId, params.AgentRunStepID);
-            await tracker.Init();
-            this.stepTracker = tracker;
-        }
-
-        // Resolve prompt entity refs → full MJAIPromptEntityExtended (explicit caller override first).
-        this.controllerPromptEntity = await this.resolvePromptRef(params.ControllerPromptRef);
-        this.judgePromptEntity = await this.resolvePromptRef(params.JudgePromptRef);
-
-        // FLIP THE DEFAULT: when the caller pinned neither a prompt nor a model, default the controller +
-        // judge to the stored "Computer Use - Controller"/"- Judge" metadata prompts — the golden source of
-        // BOTH the prompt text AND model selection (Gemini 3.1 Flash-Lite → Haiku 4.5 → GPT 5.5 by priority).
-        // This routes the goal loop through AIPromptRunner with the prompt's configured models + prompt-run
-        // logging, instead of the legacy "auto-select a vision model + built-in code prompt" path. Resolution
-        // is non-throwing — if the stored prompt is absent from metadata we fall through to that legacy path,
-        // so the engine never hard-fails (and standalone/no-metadata callers are unaffected).
-        if (!this.controllerPromptEntity && !params.ControllerModel) {
-            this.controllerPromptEntity = await this.resolveDefaultPromptByName(DEFAULT_CONTROLLER_PROMPT_NAME);
-        }
-        if (!this.judgePromptEntity && !params.JudgeModel) {
-            this.judgePromptEntity = await this.resolveDefaultPromptByName(DEFAULT_JUDGE_PROMPT_NAME);
-        }
-        // Self-heal disambiguation prompt — resolved like controller/judge.
-        // Absent is fine: healTargetViaLLM then keeps the base confidence-0 behavior
-        // (deterministic heal only). Non-throwing.
-        if (!this.healPromptEntity) {
-            this.healPromptEntity = await this.resolveDefaultPromptByName(DEFAULT_HEAL_PROMPT_NAME);
-        }
-
-        // If STILL no controller prompt or model (the stored default is missing too), auto-select the best
-        // vision-capable LLM from MJ metadata. The base engine already has a DEFAULT_CONTROLLER_PROMPT, so
-        // all we need is a model to send it to.
-        if (!this.controllerPromptEntity && !params.ControllerModel) {
-            const autoModel = await this.autoSelectControllerModel();
-            if (!autoModel) {
-                const result = new ComputerUseResult();
-                result.Status = 'Error';
-                result.Success = false;
-                result.Error = new ComputerUseError(
-                    'LLMError',
-                    'No controller configured and no vision-capable AI model found in metadata. ' +
-                    'Either set ControllerPromptRef, set ControllerModel, or ensure at least one ' +
-                    'active LLM with Image input modality exists in the AI Models entity.'
-                );
-                LogError(result.Error.Message);
-                return result;
-            }
-            params.ControllerModel = autoModel;
-        }
-
-        // Resolve MJ credential-backed auth bindings
-        if (params.Auth?.Bindings) {
-            params.Auth.Bindings = await this.resolveAuthBindings(params.Auth.Bindings);
-        }
-
-        // Wrap MJ Actions as tools for the controller LLM
-        if (params.Actions && params.Actions.length > 0) {
-            const actionTools = await this.wrapActionsAsTools(params.Actions);
-            params.Tools = [...(params.Tools ?? []), ...actionTools];
-        }
-
+        // Clone params at entry so Run() never mutates caller-owned or frozen parameter objects (M13).
+        const runParams = Object.assign(new MJRunComputerUseParams(), params);
+        const runCostBucket = await this.beginInvocation(runParams);
         try {
-            const result = await super.Run(params);
-            result.TotalCost = await this.collectAccumulatedCost();
+            // Resolve prompt entity refs → full MJAIPromptEntityExtended (explicit caller override first).
+            this.controllerPromptEntity = await this.resolvePromptRef(runParams.ControllerPromptRef);
+            this.judgePromptEntity = await this.resolvePromptRef(runParams.JudgePromptRef);
+
+            // FLIP THE DEFAULT: when the caller pinned neither a prompt nor a model, default the controller +
+            // judge to the stored "Computer Use - Controller"/"- Judge" metadata prompts — the golden source of
+            // BOTH the prompt text AND model selection (Gemini 3.1 Flash-Lite → Haiku 4.5 → GPT 5.5 by priority).
+            // This routes the goal loop through AIPromptRunner with the prompt's configured models + prompt-run
+            // logging, instead of the legacy "auto-select a vision model + built-in code prompt" path. Resolution
+            // is non-throwing — if the stored prompt is absent from metadata we fall through to that legacy path,
+            // so the engine never hard-fails (and standalone/no-metadata callers are unaffected).
+            if (!this.controllerPromptEntity && !runParams.ControllerModel) {
+                this.controllerPromptEntity = await this.resolveDefaultPromptByName(DEFAULT_CONTROLLER_PROMPT_NAME);
+            }
+            if (!this.judgePromptEntity && !runParams.JudgeModel) {
+                this.judgePromptEntity = await this.resolveDefaultPromptByName(DEFAULT_JUDGE_PROMPT_NAME);
+            }
+            // Self-heal disambiguation prompt — resolved like controller/judge.
+            // Absent is fine: healTargetViaLLM then keeps the base confidence-0 behavior
+            // (deterministic heal only). Non-throwing.
+            if (!this.healPromptEntity) {
+                this.healPromptEntity = await this.resolveDefaultPromptByName(DEFAULT_HEAL_PROMPT_NAME);
+            }
+
+            // If STILL no controller prompt or model (the stored default is missing too), auto-select the best
+            // vision-capable LLM from MJ metadata. The base engine already has a DEFAULT_CONTROLLER_PROMPT, so
+            // all we need is a model to send it to.
+            if (!this.controllerPromptEntity && !runParams.ControllerModel) {
+                const autoModel = await this.autoSelectControllerModel();
+                if (!autoModel) {
+                    const result = new ComputerUseResult();
+                    result.Status = 'Error';
+                    result.Success = false;
+                    result.Error = new ComputerUseError(
+                        'LLMError',
+                        'No controller configured and no vision-capable AI model found in metadata. ' +
+                        'Either set ControllerPromptRef, set ControllerModel, or ensure at least one ' +
+                        'active LLM with Image input modality exists in the AI Models entity.'
+                    );
+                    LogError(result.Error.Message);
+                    return result;
+                }
+                runParams.ControllerModel = autoModel;
+            }
+
+            // Resolve MJ credential-backed auth bindings (without mutating caller's Auth object)
+            if (runParams.Auth?.Bindings) {
+                const clonedAuth = Object.assign(Object.create(Object.getPrototypeOf(runParams.Auth)), runParams.Auth);
+                clonedAuth.Bindings = await this.resolveAuthBindings(runParams.Auth.Bindings);
+                runParams.Auth = clonedAuth;
+            }
+
+            // Wrap MJ Actions as tools for the controller LLM
+            if (runParams.Actions && runParams.Actions.length > 0) {
+                const actionTools = await this.wrapActionsAsTools(runParams.Actions);
+                runParams.Tools = [...(runParams.Tools ?? []), ...actionTools];
+            }
+
+            const effectiveParams = await this.applyGroundingRuntimeConfig(runParams, runCostBucket);
+
+            const result = await super.Run(effectiveParams);
+            result.TotalCost = await this.collectAccumulatedCost(runCostBucket);
             return result;
         } finally {
-            // Flush the fire-and-forget child step saves now that the goal is done (no-op when untracked).
-            await this.stepTracker?.Flush();
+            await this.endInvocation();
         }
     }
 
@@ -340,6 +367,7 @@ export class MJComputerUseEngine extends ComputerUseEngine {
     protected override async executeControllerPrompt(
         request: ControllerPromptRequest
     ): Promise<ControllerPromptResponse> {
+        this.lastPromptRunId = undefined;
         if (!this.controllerPromptEntity) {
             this.log('No ControllerPromptRef set — falling back to base LLM call');
             return super.executeControllerPrompt(request);
@@ -369,7 +397,7 @@ export class MJComputerUseEngine extends ComputerUseEngine {
                 previousStepSummary: request.PreviousStepSummary,
                 applicationContext: request.ApplicationContext,
                 checkpoints: request.Checkpoints,
-            }, request.Signal, this.controllerGeneration);
+            }, request.Signal, this.controllerSettings);
 
             if (!result.success) {
                 this.logError(`AIPromptRunner failed: ${result.errorMessage ?? 'unknown error'}`);
@@ -407,6 +435,7 @@ export class MJComputerUseEngine extends ComputerUseEngine {
     protected override async executeJudgePrompt(
         request: JudgePromptRequest
     ): Promise<JudgePromptResponse> {
+        this.lastJudgePromptRunId = undefined;
         if (!this.judgePromptEntity) {
             return super.executeJudgePrompt(request);
         }
@@ -424,7 +453,7 @@ export class MJComputerUseEngine extends ComputerUseEngine {
                 diagnostics: request.Diagnostics,
                 validationCriteria: request.ValidationCriteria,
                 applicationContext: request.ApplicationContext,
-            }, request.Signal, this.judgeGeneration);
+            }, request.Signal, this.judgeSettings);
 
             if (!result.success) {
                 const response = new JudgePromptResponse();
@@ -473,8 +502,9 @@ export class MJComputerUseEngine extends ComputerUseEngine {
         goal: string;
         elements: InteractiveElement[];
         recorded: TraceTarget;
+        signal?: AbortSignal;
     }): Promise<{ index?: number; confidence: number }> {
-        if (!this.healPromptEntity) {
+        if (!this.healPromptEntity || request.signal?.aborted) {
             return { confidence: 0 };
         }
         try {
@@ -492,7 +522,7 @@ export class MJComputerUseEngine extends ComputerUseEngine {
                     name: e.Name,
                     selector: e.Selector,
                 })),
-            });
+            }, request.signal, this.healSettings);
             if (!result.success) {
                 this.logError(`Heal prompt failed: ${result.errorMessage ?? 'unknown error'}`);
                 return { confidence: 0 };
@@ -537,24 +567,24 @@ export class MJComputerUseEngine extends ComputerUseEngine {
      * persistence errors are logged but don't fail the run.
      */
     protected override onStepComplete(step: StepRecord, params: MJRunComputerUseParams): void {
-        // Correlate the step with the LLM prompt runs it produced, so
-        // tokens/cost/serving-model can be joined from AIPromptRun. The controller
-        // runs every step; the judge only when this step was judged.
-        step.ControllerPromptRunId = this.lastPromptRunId;
+        const promptRunId = this.lastPromptRunId;
+        step.ControllerPromptRunId = promptRunId;
         if (step.JudgeVerdict) {
             step.JudgePromptRunId = this.lastJudgePromptRunId;
         }
 
-        // Persist the step screenshot as AIPromptRunMedia. Opt-OUT via
-        // PersistStepMedia=false: the regression suite disables this so
-        // it stops writing tens of GB of base64 PNGs, mid-run and unthrottled,
-        // into the very SQL Server serving the app under test (a direct
-        // contributor to second-half render degradation). Default preserves the
-        // prior always-persist behavior for other consumers.
-        if (params.PersistStepMedia !== false && !params.PrivateMode && step.Screenshot && this.lastPromptRunId && this.contextUser) {
-            this.persistStepMedia(step, params.BrowserConfig?.ViewportHeight, params.BrowserConfig?.ViewportWidth).catch(err => {
+        const contextUser = this.contextUser;
+        if (params.PersistStepMedia !== false && !this.activePrivateMode && !params.PrivateMode && step.Screenshot && promptRunId && contextUser) {
+            const savePromise = this.persistStepMedia(
+                step,
+                promptRunId,
+                contextUser,
+                params.BrowserConfig?.ViewportHeight,
+                params.BrowserConfig?.ViewportWidth
+            ).catch(err => {
                 LogError(`Failed to persist step ${step.StepNumber} media: ${err instanceof Error ? err.message : String(err)}`);
             });
+            this.pendingMediaSaves.push(savePromise);
         }
     }
 
@@ -570,6 +600,60 @@ export class MJComputerUseEngine extends ComputerUseEngine {
     // ═══════════════════════════════════════════════════════════
     // PROMPT RESOLUTION
     // ═══════════════════════════════════════════════════════════
+
+    /** Replace all settings on each invocation so a replay cannot inherit a previous run's overrides. */
+    private async configurePrompts(params: MJRunComputerUseParams): Promise<void> {
+        this.controllerSettings = { generation: params.ControllerGeneration };
+        this.judgeSettings = { generation: params.JudgeGeneration };
+        this.healSettings = {};
+        if (!params.ControllerPromptModelOverride && !params.JudgePromptModelOverride && !params.HealPromptModelOverride) {
+            return;
+        }
+
+        const warn = (message: string) => params.LogCallback ? params.LogCallback('warn', message) : LogWarning(message);
+        try {
+            await AIEngine.Instance.Config(false, this.contextUser);
+            // Resolve all three before applying any so a catalog error cannot leave partial overrides.
+            const controller = this.resolveModelOverride(params.ControllerPromptModelOverride, warn);
+            const judge = this.resolveModelOverride(params.JudgePromptModelOverride, warn);
+            const heal = this.resolveModelOverride(params.HealPromptModelOverride, warn);
+            this.controllerSettings.override = controller;
+            this.judgeSettings.override = judge;
+            this.healSettings.override = heal;
+        } catch (error) {
+            const message = error instanceof Error ? error.message : String(error);
+            warn(`Could not resolve computer use model overrides. Using stored prompt defaults. ${message}`);
+        }
+    }
+
+    private resolveModelOverride(request: PromptModelOverride | undefined, warn: (message: string) => void): AIPromptParams['override'] {
+        if (!request) {
+            return undefined;
+        }
+        const engine = AIEngine.Instance;
+        const model = FindActiveMJModelByName(engine.Models, request.Model);
+        if (!model) {
+            warn(`Active AI model "${request.Model}" not found. Using the prompt default.`);
+            return undefined;
+        }
+        const vendor = request.Vendor?.trim().toLowerCase();
+        if (!vendor) {
+            return { modelId: model.ID };
+        }
+        const activeLinks = engine.ModelVendors.filter(mv => mv.Status === 'Active' && UUIDsEqual(mv.ModelID, model.ID));
+        let match = activeLinks.find(mv => mv.Vendor?.trim().toLowerCase() === vendor);
+        if (!match) {
+            const namedVendor = engine.Vendors.find(v => v.Name.trim().toLowerCase() === vendor);
+            if (namedVendor) {
+                match = activeLinks.find(mv => UUIDsEqual(mv.VendorID, namedVendor.ID));
+            }
+        }
+        if (!match) {
+            warn(`AI vendor "${request.Vendor}" has no active link to "${model.Name}". Using default vendor selection.`);
+            return { modelId: model.ID };
+        }
+        return { modelId: model.ID, vendorId: match.VendorID };
+    }
 
     /**
      * Resolve a PromptEntityRef to a full MJAIPromptEntityExtended.
@@ -620,12 +704,23 @@ export class MJComputerUseEngine extends ComputerUseEngine {
      * @returns The prompt entity, or `undefined` when not present in metadata.
      */
     private async resolveDefaultPromptByName(name: string): Promise<MJAIPromptEntityExtended | undefined> {
-        await AIEngine.Instance.Config(false, this.contextUser);
+        if (!await this.tryLoadDefaultCatalog()) return undefined;
         const prompt = AIEngine.Instance.Prompts.find(p => p.Name === name && p.Status === 'Active');
         if (!prompt) {
             this.log(`Default stored prompt "${name}" not found/active in metadata — falling back to auto-selection.`);
         }
         return prompt;
+    }
+
+    /** A persistent catalog outage can also affect the default lookups after an override failed. */
+    private async tryLoadDefaultCatalog(): Promise<boolean> {
+        try {
+            await AIEngine.Instance.Config(false, this.contextUser);
+            return true;
+        } catch (error) {
+            LogWarning(`Could not load computer use prompt defaults. ${error instanceof Error ? error.message : String(error)}`);
+            return false;
+        }
     }
 
     /**
@@ -637,8 +732,7 @@ export class MJComputerUseEngine extends ComputerUseEngine {
      * Returns undefined if no active LLM exists at all.
      */
     private async autoSelectControllerModel(): Promise<ModelConfig | undefined> {
-        // Make sure model metadata is warm (cheap no-op when already loaded).
-        await AIEngine.Instance.Config(false, this.contextUser);
+        if (!await this.tryLoadDefaultCatalog()) return undefined;
 
         // The controller drives the browser from SCREENSHOTS, so it MUST accept image input. Prefer the
         // highest-power LLM that explicitly advertises Image *input* modality; fall back to the plain
@@ -681,6 +775,125 @@ export class MJComputerUseEngine extends ComputerUseEngine {
     // ═══════════════════════════════════════════════════════════
 
     /**
+     * Resolve declarative logprob-heal / veto-safety targets into concrete
+     * `BaseLLM` instances on a shallow-cloned params object (never mutating the
+     * caller's input params). Fail-soft: any resolution issue logs a warning and
+     * degrades to the standard deterministic/JSON path.
+     */
+    private async applyGroundingRuntimeConfig(
+        params: MJRunComputerUseParams,
+        costBucket: PromptRunCostEntry[] = this.executedPromptRuns
+    ): Promise<MJRunComputerUseParams> {
+        const needsLogprob = Boolean(params.LogprobHealTarget && !params.LogprobHeal);
+        const needsVeto = Boolean(params.VetoSafetyEnabled && !params.VetoSafetyGate);
+        const hasPrebuiltLogprob = Boolean(params.LogprobHeal);
+        const hasPrebuiltVeto = Boolean(params.VetoSafetyGate?.Enabled);
+        if (!needsLogprob && !needsVeto && !hasPrebuiltLogprob && !hasPrebuiltVeto) {
+            return params;
+        }
+
+        const effective = Object.assign(new MJRunComputerUseParams(), params);
+        let sharedResolved: ResolvedLogprobLLM | undefined;
+
+        const emitLog = (level: 'info' | 'warn', message: string): void => {
+            if (params.LogCallback) {
+                params.LogCallback(level, message);
+            }
+        };
+
+        const recordCost = (cost: number): void => {
+            if (Number.isFinite(cost) && cost > 0) {
+                costBucket.push({ FallbackCost: cost });
+            }
+        };
+
+        const composeCostCallback = (
+            existing: ((cost: number) => void) | undefined
+        ): ((cost: number) => void) => (cost: number): void => {
+            recordCost(cost);
+            existing?.(cost);
+        };
+
+        if (hasPrebuiltLogprob && params.LogprobHeal) {
+            effective.LogprobHeal = {
+                ...params.LogprobHeal,
+                OnUsageCost: composeCostCallback(params.LogprobHeal.OnUsageCost),
+            };
+        }
+
+        if (hasPrebuiltVeto && params.VetoSafetyGate) {
+            effective.VetoSafetyGate = {
+                ...params.VetoSafetyGate,
+                Options: {
+                    ...params.VetoSafetyGate.Options,
+                    OnUsageCost: composeCostCallback(params.VetoSafetyGate.Options?.OnUsageCost),
+                },
+            };
+        }
+
+        if (needsLogprob && params.LogprobHealTarget) {
+            const outcome = await ResolveLogprobLLM(params.LogprobHealTarget, {
+                ContextUser: this.contextUser,
+                APIKeyResolver: this.apiKeyResolver,
+            });
+            if (outcome.Resolved) {
+                sharedResolved = outcome.Resolved;
+                effective.LogprobHeal = {
+                    LLM: outcome.Resolved.LLM,
+                    Model: outcome.Resolved.Model,
+                    Options: params.LogprobHealTarget.Options,
+                    OnUsageCost: recordCost,
+                };
+                emitLog('info', `[LogprobHeal] Single-token logprob self-heal enabled via ${outcome.Resolved.Description}`);
+            } else if (outcome.Warning) {
+                emitLog('warn', outcome.Warning);
+            }
+        }
+
+        if (needsVeto) {
+            const safetyModelConfigured = Boolean(params.SafetyModelTarget || (needsLogprob && params.LogprobHealTarget));
+            let safetyResolved = sharedResolved;
+            if (!safetyResolved && params.SafetyModelTarget) {
+                const outcome = await ResolveLogprobLLM(params.SafetyModelTarget, {
+                    ContextUser: this.contextUser,
+                    APIKeyResolver: this.apiKeyResolver,
+                });
+                if (outcome.Resolved) {
+                    safetyResolved = outcome.Resolved;
+                } else if (outcome.Warning) {
+                    emitLog('warn', outcome.Warning);
+                }
+            }
+            const prebuiltLogprob = !safetyResolved && !params.SafetyModelTarget ? params.LogprobHeal : undefined;
+            const safetyLLM = safetyResolved?.LLM ?? prebuiltLogprob?.LLM;
+            const safetyModel = safetyResolved?.Model ?? prebuiltLogprob?.Model;
+            const llmRequired = safetyModelConfigured && !safetyLLM;
+            effective.VetoSafetyGate = {
+                Enabled: true,
+                Options: {
+                    LLM: safetyLLM,
+                    Model: safetyModel,
+                    LogOddsThreshold: params.VetoLogOddsThreshold,
+                    FailClosedOnLLMError: params.VetoFailClosedOnLLMError,
+                    LLMRequired: llmRequired,
+                    OnUsageCost: recordCost,
+                },
+            };
+            const safetyDescription = safetyResolved?.Description ?? (prebuiltLogprob ? `prebuilt(${prebuiltLogprob.Model})` : undefined);
+            emitLog(
+                llmRequired ? 'warn' : 'info',
+                safetyDescription
+                    ? `[VetoSafety] Veto-only safety gate enabled (deterministic + ${safetyDescription})`
+                    : llmRequired
+                        ? `[VetoSafety] Configured safety model could not be resolved (${params.VetoFailClosedOnLLMError ? 'fail-closed: actions will be vetoed' : 'fail-open: deterministic rules only'})`
+                        : '[VetoSafety] Veto-only safety gate enabled (deterministic rules only)'
+            );
+        }
+
+        return effective;
+    }
+
+    /**
      * Stashes the calling run's key resolver and credential scope for the prompts this run executes.
      * Called at the start of {@link Run} and {@link Replay}, so one engine instance reused across runs
      * never carries one run's keys into the next.
@@ -708,7 +921,7 @@ export class MJComputerUseEngine extends ComputerUseEngine {
 
     /**
      * Execute a prompt via AIPromptRunner with standard MJ integration.
-     * Shared by both controller and judge prompt execution paths.
+     * Shared by controller, judge and self-heal prompts.
      *
      * Screenshots are extracted from the data object and sent as image
      * content blocks in conversationMessages (not as template variables),
@@ -718,8 +931,8 @@ export class MJComputerUseEngine extends ComputerUseEngine {
     private async executePromptViaRunner(
         promptEntity: MJAIPromptEntityExtended,
         data: Record<string, unknown>,
-        signal?: AbortSignal,
-        generation?: { temperature?: number; effortLevel?: number }
+        signal: AbortSignal | undefined,
+        { generation, override }: PromptSettings
     ) {
         // Extract screenshot fields — these go as image messages, not template data
         const currentScreenshot = data.currentScreenshot as string | undefined;
@@ -734,6 +947,9 @@ export class MJComputerUseEngine extends ComputerUseEngine {
         const conversationMessages = this.buildScreenshotMessages(currentScreenshot, screenshotHistory);
 
         const params = this.BuildPromptParams(promptEntity, templateData);
+        if (override) {
+            params.override = override;
+        }
         if (this.activeOmitRunLog) {
             params.OmitResultAndMessagesInRunLog = true;
         }
@@ -756,12 +972,16 @@ export class MJComputerUseEngine extends ComputerUseEngine {
             params.conversationMessages = conversationMessages;
         }
 
+        // Capture the originating invocation's cost bucket BEFORE awaiting so an abandoned
+        // prompt call on a reused engine can never charge a subsequent run (H1).
+        const costBucket = this.executedPromptRuns;
+
         // Nest a child `Prompt` step under the goal's parent step (no-op when step-tracking is inactive),
         // finalizing it with the produced prompt-run id whether the prompt succeeds, fails, or throws.
         const step = this.stepTracker ? await this.stepTracker.BeginPromptStep(promptEntity) : null;
         try {
             const result = await this.promptRunner.ExecutePrompt(params);
-            this.executedPromptRuns.push({
+            costBucket.push({
                 PromptRun: result.promptRun,
                 FallbackCost: result.chatResult?.data?.usage?.cost,
             });
@@ -788,8 +1008,8 @@ export class MJComputerUseEngine extends ComputerUseEngine {
      * `TotalCost`/`Cost` values are populated, then return the summed USD cost
      * across all controller, judge, and heal prompt runs in this invocation.
      */
-    private async collectAccumulatedCost(): Promise<number> {
-        if (this.executedPromptRuns.length === 0) {
+    private async collectAccumulatedCost(entries: readonly PromptRunCostEntry[] = this.executedPromptRuns): Promise<number> {
+        if (entries.length === 0) {
             return 0;
         }
         try {
@@ -797,7 +1017,7 @@ export class MJComputerUseEngine extends ComputerUseEngine {
         } catch {
             // Best-effort — fall back to whatever cost fields are already populated in memory.
         }
-        return SumPromptRunCosts(this.executedPromptRuns);
+        return SumPromptRunCosts(entries);
     }
 
     /**
@@ -1202,9 +1422,13 @@ export class MJComputerUseEngine extends ComputerUseEngine {
      * call in this step). Uses InlineData for base64 storage.
      * Sets ModalityID by looking up the "Image" modality from AIEngine.
      */
-    private async persistStepMedia(step: StepRecord, height: number | undefined, width: number | undefined): Promise<void> {
-        if (!this.lastPromptRunId || !this.contextUser) return;
-
+    private async persistStepMedia(
+        step: StepRecord,
+        promptRunId: string,
+        contextUser: UserInfo,
+        height: number | undefined,
+        width: number | undefined
+    ): Promise<void> {
         const imageModality = AIEngine.Instance.GetModalityByName('Image');
         if (!imageModality) {
             LogError(`Cannot persist step ${step.StepNumber} media: "Image" modality not found in AIEngine`);
@@ -1214,10 +1438,10 @@ export class MJComputerUseEngine extends ComputerUseEngine {
         const md = this.Provider;
         const mediaEntity = await md.GetEntityObject<MJAIPromptRunMediaEntity>(
             'MJ: AI Prompt Run Medias',
-            this.contextUser
+            contextUser
         );
 
-        mediaEntity.PromptRunID = this.lastPromptRunId;
+        mediaEntity.PromptRunID = promptRunId;
         mediaEntity.ModalityID = imageModality.ID;
         mediaEntity.MimeType = 'image/png';
         mediaEntity.InlineData = step.Screenshot;

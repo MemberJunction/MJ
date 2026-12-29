@@ -1,0 +1,116 @@
+<mj-collapsible-panel
+    [SectionKey]="SectionKey"
+    [Order]="DisplayOrder"
+    SectionName="Linked Actions"
+    Icon="fa-solid fa-bolt"
+    Variant="related-entity"
+    [BadgeCount]="Actions.length"
+    [Form]="FormComponent"
+    [FormContext]="FormContext"
+    [DefaultExpanded]="true">
+
+    @if (!Record?.IsSaved) {
+        <mj-empty-state
+            Size="compact"
+            Icon="fa-solid fa-bolt"
+            Title="Save this skill to link actions"
+            Message="Once saved, you can bind actions that become available to agents when this skill activates." />
+    } @else {
+        <div class="sk-rel-panel">
+            <div class="sk-rel-toolbar">
+                <div class="sk-rel-summary">
+                    <span class="sk-rel-count">{{ Actions.length }} {{ Actions.length === 1 ? 'action' : 'actions' }} granted on activation</span>
+                </div>
+                <div class="sk-view-toggle" role="tablist" aria-label="Linked actions view mode">
+                    <button
+                        type="button"
+                        role="tab"
+                        class="sk-toggle-btn"
+                        [class.active]="ViewMode === 'cards'"
+                        [attr.aria-selected]="ViewMode === 'cards'"
+                        (click)="SetViewMode('cards')">
+                        <i class="fa-solid fa-grip" aria-hidden="true"></i>
+                        Cards
+                    </button>
+                    <button
+                        type="button"
+                        role="tab"
+                        class="sk-toggle-btn"
+                        [class.active]="ViewMode === 'grid'"
+                        [attr.aria-selected]="ViewMode === 'grid'"
+                        (click)="SetViewMode('grid')">
+                        <i class="fa-solid fa-table" aria-hidden="true"></i>
+                        Manage Grid
+                    </button>
+                </div>
+            </div>
+
+            @if (ViewMode === 'cards') {
+                @if (IsLoading) {
+                    <div class="sk-rel-loading">
+                        <i class="fa-solid fa-spinner fa-spin" aria-hidden="true"></i>
+                        Loading linked actions…
+                    </div>
+                } @else if (Actions.length > 0) {
+                    <div class="sk-card-grid">
+                        @for (action of Actions; track action.LinkID) {
+                            <button
+                                type="button"
+                                class="sk-entity-card"
+                                mjRecordLink
+                                [EntityName]="'MJ: Actions'"
+                                [RecordID]="action.ActionID"
+                                [DisplayName]="action.Name"
+                                [Provider]="FormComponent.ProviderToUse"
+                                [HandleClick]="false"
+                                (click)="OpenAction(action.ActionID)"
+                                (Navigate)="OnLinkNavigate($event)">
+                                <div class="sk-entity-card-head">
+                                    <span class="sk-entity-icon">
+                                        <i [class]="action.IconClass" aria-hidden="true"></i>
+                                    </span>
+                                    <div class="sk-entity-title-wrap">
+                                        <span class="sk-entity-name">{{ action.Name }}</span>
+                                        @if (action.Category) {
+                                            <span class="sk-entity-cat">{{ action.Category }}</span>
+                                        }
+                                    </div>
+                                    @if (action.Status) {
+                                        <span class="sk-status-chip"
+                                            [class.sk-status-chip--active]="action.Status === 'Active'">
+                                            {{ action.Status }}
+                                        </span>
+                                    }
+                                </div>
+                                @if (action.Description) {
+                                    <p class="sk-entity-desc">{{ action.Description }}</p>
+                                }
+                                <div class="sk-entity-card-foot">
+                                    <span>Open Action</span>
+                                    <i class="fa-solid fa-arrow-up-right-from-square" aria-hidden="true"></i>
+                                </div>
+                            </button>
+                        }
+                    </div>
+                } @else {
+                    <mj-empty-state
+                        Size="compact"
+                        Icon="fa-solid fa-bolt"
+                        Title="No linked actions yet"
+                        Message="Switch to Manage Grid to attach actions that activate alongside this skill." />
+                }
+            } @else {
+                <div class="sk-grid-wrap">
+                    <mj-explorer-entity-data-grid
+                        [Params]="FormComponent.BuildRelationshipViewParamsByEntityName('MJ: AI Skill Actions', 'SkillID')"
+                        [NewRecordValues]="FormComponent.NewRecordValues('MJ: AI Skill Actions', 'SkillID')"
+                        [AllowLoad]="true"
+                        [ShowToolbar]="true"
+                        (Navigate)="FormComponent.OnFormNavigate($event)"
+                        (AfterDataLoad)="OnGridDataLoaded($event.totalRowCount)">
+                    </mj-explorer-entity-data-grid>
+                </div>
+            }
+        </div>
+    }
+</mj-collapsible-panel>

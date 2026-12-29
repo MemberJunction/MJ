@@ -12,7 +12,7 @@ graph TD
         B --> D["Database & Code: migrate, codegen, baseline, sql-convert, translate-sql, sql-audit"]
         B --> E["Metadata & Queries: sync, query, querygen, dbdoc, cache, artifacts, user"]
         B --> F["Apps & Quality: app, standards, doctor, diag, explorer, plugin"]
-        B --> G["AI, Testing & Ops: ai, agent, harness, rubric, test, queue, usage"]
+        B --> G["AI, Testing & Ops: ai, agent, harness, rubric, test, harbor, queue, usage"]
 
         A --> M[Hooks]
         M --> N[init]
@@ -168,10 +168,12 @@ Uses [cosmiconfig](https://github.com/davidtheclark/cosmiconfig) to find configu
 
 These can also be set in `mj.config.cjs` as `dbHost`, `dbPort`, `dbDatabase`, `codeGenLogin`, `codeGenPassword`, `dbEncrypt`, and `dbTrustServerCertificate`.
 
+`mj queue` commands use the runtime login, `DB_USERNAME` (or `DB_USER`) and `DB_PASSWORD`. When neither is set, they use the CodeGen login above. If only one of the two is set, the command stops and names the missing one.
+
 ### Open App packages and `--no-app-packages`
 
 Every heavy command (anything that is not `version`, `help`, `migrate`, `clean`, `bump`, `install`,
-`dbdoc *`, `harness *`, `diag *`, `dev *`, or `* usage`) imports, before it opens a database,
+`dbdoc *`, `harbor *`, `harness *`, `diag *`, `dev *`, or `* usage`) imports, before it opens a database,
 the host's generated packages and the installed Open Apps' server packages named in `mj.config.cjs`
 — so `mj sync push`, `mj app …`, `mj test` and `mj ai` construct an app's real entity subclasses
 rather than a generic `BaseEntity`. The command's process ID is `cli:<command>` (`cli:sync:push`),
@@ -872,6 +874,43 @@ Flags: `--dir <path>` (required), `-q, --quiet`.
 
 ---
 
+### mj harbor
+
+Inertly validate, import, export, and parse rewards for Harbor task bundles (`mj harbor` prints domain help). Validation, import parsing, and reward parsing are read-only; `mj harbor import --out <file>` writes a mapping JSON, and `mj harbor export --out <dir>` writes to a new or empty directory (it refuses non-empty directories and never deletes pre-existing files). All operations execute zero untrusted code, spawn zero shells or containers, and require no database bootstrap.
+
+> **Note on export completeness:** Exporting from an imported mapping JSON reconstructs `task.toml` and `instruction.md` metadata only — it does **not** carry the original bundle's files (such as verifier scripts or environment assets). `mj harbor export` warns when a declared verifier entrypoint is missing from the exported files or when the exported bundle digest does not match the source `Configuration.harbor.taskDigestSha256`.
+
+#### Subcommands & examples
+
+```bash
+# Validate a Harbor bundle directory, .tar, or .tar.gz archive
+mj harbor validate ./my-harbor-task
+mj harbor validate ./task.tar.gz --require-pinned-image --require-air-gapped
+mj harbor validate ./my-harbor-task --json
+
+# Import a validated Harbor bundle into an MJ: Tests Configuration mapping JSON
+mj harbor import ./my-harbor-task
+mj harbor import ./task.tar.gz --out ./mj-test-mapping.json
+mj harbor import ./my-harbor-task --include-previews --json
+
+# Export an MJ: Tests Harbor mapping JSON back into a deterministic bundle directory
+mj harbor export ./mj-test-mapping.json --out ./exported-bundle
+mj harbor export ./mj-test-mapping.json --out ./exported-bundle --network-policy none
+
+# Safely parse a Harbor reward.json or reward.txt file
+mj harbor reward ./logs/verifier/reward.json
+mj harbor reward ./logs/verifier/reward.txt --threshold 0.8 --json
+```
+
+| Subcommand | Args & Key Flags |
+|------------|------------------|
+| `mj harbor validate <path>` | `--require-pinned-image`, `--require-air-gapped`, `--json` |
+| `mj harbor import <path>` | `-o, --out <file>`, `--include-previews`, `--require-pinned-image`, `--require-air-gapped`, `--json` |
+| `mj harbor export <input>` | `-o, --out <dir>` (required), `--network-policy <none\|restricted\|allow>` |
+| `mj harbor reward <file>` | `--threshold <number>`, `--json` |
+
+---
+
 ### mj harness
 
 Manage external agent harness CLI subscription account pools, `1 + N` multi-account auto-balancing, interactive logins, and quota cooldown controls (`mj harness` and `mj harness account` print domain/topic help). Works across **Claude Code** (`claude`), **Antigravity** (`agy`), **OpenAI Codex** (`codex`), and **Gemini CLI** (`gemini`) with zero server bootstrap. See [`guides/AGENT_HARNESS_GUIDE.md`](../../guides/AGENT_HARNESS_GUIDE.md).
@@ -1026,6 +1065,14 @@ mj migrate --schema __my_app --tag v1.0.0 --skip-cache-clear
 | `--skip-cache-clear` | | Skip automatic Redis cache clear after applying migrations (`MJ_SKIP_SHARED_CACHE_CLEAR=1`) |
 
 Request timeout defaults to 30 minutes per batch; override with `MJ_MIGRATION_REQUEST_TIMEOUT` (ms) or `dbRequestTimeout` in `mj.config.cjs`.
+
+When a pending migration creates a tour version that the database already has with another ID, `mj migrate` first gives the existing row the ID from the migration and moves the tour and its runs to it.
+
+After a successful run, also when nothing was pending, `mj migrate` rebuilds the field-level security rows and the native RLS policies that depend on entity permissions. It never drops a policy, and compiles none when `rlsEnforcement.mode` is `'off'`.
+
+- If a policy or a permission row cannot be rebuilt, the command exits non-zero. The migrations stay applied.
+- If the migration login is not in the RLS bypass role, the command prints a warning and exits zero. This is normal for the first migration of a SQL Server database: it creates `mj_rls_bypass` but adds no login to it. Add the login to the role, then run `mj migrate` again or `mj rls reconcile`.
+- If the migrations stop at an older version than the CLI (for example with `--tag`), the command rebuilds nothing, prints a warning and exits zero.
 
 #### mj migrate create
 
@@ -1201,6 +1248,9 @@ Reconcile database-level Row-Level Security enforcement policies (`sp_rls_*` on 
 # (Update mj.config.cjs to `rlsEnforcement: { mode: 'sensitive' }` first before enabling)
 mj rls reconcile
 
+# Run the RLS check that MJAPI runs at startup, without starting MJAPI (read-only)
+mj rls check
+
 # Explicitly drop all MJ-managed database RLS policies cleanly (allowed as a recovery tool)
 mj rls reconcile --mode off
 
@@ -1219,6 +1269,7 @@ mj rls reconcile --rebuild-grants --entity "MJ: Collections" --commit-model
 
 | Subcommand | Key Flags / Args |
 |------------|------------------|
+| `mj rls check` | None. Connects with the MJAPI login (`DB_USERNAME` / `DB_PASSWORD`), because MJAPI also refuses a login that can bypass the policies. Exits non-zero, with the MJAPI startup message, when MJAPI would refuse to start |
 | `mj rls reconcile` | `--mode <off\|sensitive\|all>` (must match `mj.config.cjs` except `--mode off` recovery), `--bypass-role <name>`, `--check-grants`, `--check-rls-templates`, `--verify-anchor-cutover`, `--rebuild-grants`, `--entity <name>`, `--commit-model` |
 
 ---
@@ -1407,6 +1458,13 @@ mj test benchmark --suite="Performance Benchmarks" --compare --baseline-file=./b
 mj test benchmark --suite="Performance Benchmarks" --update-baseline --history-file=./benchmark-logs/history.jsonl
 mj test benchmark --test="Workspace Read Path" --artifacts-dir=./benchmark-logs --format=json
 
+# Plan or execute layered OpenApp estate certification (world seeding, no-teardown IT, tiered bench, SHA-bound receipt)
+mj test estate-certify --ref=HEAD --tier=edge --dry-run
+mj test estate-certify --ref=v6.3.0-edge.7 --tier=lts --dialects=mssql,postgres --bench --manifest-out=./world-manifest.json --receipt-out=./release-cert-receipt.json --dry-run
+mj test estate-certify --ref=HEAD --apps=core-mj,bizapps-common --dag-config=./estate-dag.json --dry-run
+# Verify publish targets against an untampered, passed estate certification receipt and immutable release-manifest.json
+mj test estate-certify verify-publish --manifest=./release-manifest.json --receipt=./release-cert-receipt.json --targets=./publish-targets.json
+
 # Print per-criterion rubric breakdown for a test run
 mj test report <run-id>
 
@@ -1422,6 +1480,33 @@ mj test scripts
 mj test scripts --test "T042 - Filter Grid" --promote
 mj test scripts --test "T042 - Filter Grid" --discard
 mj test scripts --promote --yes --format=md --output=drift.md
+```
+
+#### mj test bench
+
+Cross-configuration, Model Family, and Single-Model **MJ Bench** evaluation suite (`mj test bench` prints the subcommand overview). Run matrix benchmarks across `MJ: AI Configurations`, opt-in Model Family presets (`--family`), or zero-boilerplate single-model runtime pins (`--model` / `--models`), calibrate empirical variance (`mj test bench calibrate`), export database runs into `mj-bench/runs/<mj-version>/`, regenerate Pareto-ranked leaderboards, and enforce release regression gates with `inconclusive` (exit `2`) classification and `--advisory` shadow mode.
+
+```bash
+# Run matrix across AI configurations, Model Families, and single-model runtime pins
+mj test bench run --configs "Fast,Standard,High Power" --k 3
+mj test bench run --model "Gemini 2.5 Pro" --model "GPT 5.4" --k 3
+mj test bench run --models "Gemini 2.5 Pro,GPT 5.4" --family "Anthropic Claude" --k 1 --dry-run
+
+# Calibrate empirical variance across N repeated runs (or offline run JSON artifacts)
+mj test bench calibrate --config Standard --runs 8 --k 1
+mj test bench calibrate --model "Gemini 2.5 Pro" --runs 8 --dry-run
+mj test bench calibrate --from-dir mj-bench/runs/6.3.0 --config-slug standard --format json
+
+# Export existing database benchmark suite runs into mj-bench/runs/<mj-version>/
+mj test bench export --mj-version 6.3.0
+
+# Regenerate mj-bench/leaderboard/{latest,history}.json and display leaderboard
+mj test bench leaderboard --format table
+mj test bench leaderboard --include-partial --include-inconclusive
+
+# Compare candidate run against baseline (exit 0=pass/advisory, 1=confirmed regression, 2=inconclusive)
+mj test bench compare --baseline mj-bench/leaderboard/latest.json --candidate mj-bench/runs/6.3.0/run.json
+mj test bench compare --baseline mj-bench/leaderboard/latest.json --candidate mj-bench/runs/6.3.0/run.json --advisory
 ```
 
 #### mj test regression

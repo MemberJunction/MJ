@@ -345,6 +345,7 @@ export async function PersistProposedContradiction(params: {
     readonly Pair: CandidateContradictionPair;
     readonly Verdict: ValidatedCanonContradictionVerdict;
     readonly ProposingModelID?: string | null;
+    readonly ProposingPromptRunID?: string | null;
     readonly RequestForUserID: string | null;
     readonly ContextUser: UserInfo;
     readonly Provider: IMetadataProvider;
@@ -417,6 +418,9 @@ export async function PersistProposedContradiction(params: {
                 ProblemKey: `canon:contradiction-sweep:${NormalizeUUID(params.GraphID)}:${NormalizeUUID(endpoints.SourceRecordID)}:${NormalizeUUID(endpoints.TargetRecordID)}${revisionSuffix}`,
                 SourceTrustCeiling: 'Approved Canon',
                 ProposingModelID: proposingModelId,
+                ...(params.ProposingPromptRunID?.trim()
+                    ? { GeneratorMetadata: { proposingPromptRunId: params.ProposingPromptRunID.trim() } }
+                    : {}),
                 AppliedGraphEdgeID: edge.ID,
                 ProposedPayload: {
                     proposalKind: 'ResolveGraphContradiction',

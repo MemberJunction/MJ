@@ -23,7 +23,7 @@ const providerState = vi.hoisted(() => ({
     calls: [] as RunViewParams[],
     recordMaps: [] as Array<{ ID?: string; EntityRecordID?: string; ExternalSystemRecordID: string }>,
     recordMapsFail: false,
-    fieldMaps: [] as Array<{ SourceFieldName: string; DestinationFieldName: string; Direction: string }>,
+    fieldMaps: [] as Array<{ SourceFieldName: string; DestinationFieldName: string; Direction: string; Status?: string }>,
 }));
 
 vi.mock('@memberjunction/core', async () => {
@@ -258,7 +258,7 @@ describe('IntegrationEngine.processPushSync — multi-pass end-to-end incrementa
     const REC_B = '7f1c2a90-0000-4000-8000-000000000020';
     const REC_UNMAPPED = '7f1c2a90-0000-4000-8000-000000000099';
 
-    function makeStatefulPushHarness(opts: { supportsDelete: boolean }) {
+    function makeStatefulPushHarness(opts: { supportsDelete: boolean; vendorRecord?: Record<string, unknown> }) {
         let watermark: string | null = null;
         const mjRows = new Map<string, Record<string, unknown>>();
         const vendorOps: Array<{ op: 'create' | 'update' | 'delete'; externalID?: string; attrs?: Record<string, unknown> }> = [];
@@ -314,7 +314,8 @@ describe('IntegrationEngine.processPushSync — multi-pass end-to-end incrementa
             SupportsCreate: true,
             SupportsUpdate: true,
             SupportsDelete: opts.supportsDelete,
-            SupportsGet: false,
+            SupportsGet: opts.vendorRecord !== undefined,
+            GetRecord: async (ctx: { ExternalID: string }) => ({ ExternalID: ctx.ExternalID, ObjectType: 'contacts', Fields: { ...opts.vendorRecord } }),
             CreateRecord: async (ctx: { Attributes: Record<string, unknown> }) => {
                 if (failRecordID && ctx.Attributes['email'] === 'fail@example.test') {
                     return { Success: false, StatusCode: 500, ErrorMessage: 'Simulated vendor 500' };
@@ -334,7 +335,7 @@ describe('IntegrationEngine.processPushSync — multi-pass end-to-end incrementa
             },
         };
 
-        const map = { ID: 'em-contacts', Entity: 'Contacts', EntityID: 'ent-contacts', ExternalObjectName: 'contacts' };
+        const map = { ID: 'em-contacts', Entity: 'Contacts', EntityID: 'ent-contacts', ExternalObjectName: 'contacts', ConflictResolution: 'SourceWins' };
         const runSync = () => host.processPushSync({ connector, companyIntegration: { ID: 'ci-1' }, fullSync: false }, map, { ID: 'run-1' }, contextUser, 0, 1);
 
         return {
@@ -345,6 +346,98 @@ describe('IntegrationEngine.processPushSync — multi-pass end-to-end incrementa
             setFailOnEmail: (flag: boolean) => { failRecordID = flag ? REC_B : null; },
         };
     }
+
+    describe('after a pull whose snapshot has no push-only fields', () => {
+        /** One local edit of Tier, Silver at the vendor and (by default) Gold here, pushed under SourceWins. */
+        async function pushTierEdit(
+            fieldMaps: typeof providerState.fieldMaps,
+            snapshot: Record<string, unknown> | null,
+            options: { Local?: Record<string, unknown>; CanGet?: boolean; IsMapped?: boolean } = {},
+        ) {
+            const vendorRecord = options.CanGet === false ? undefined : { email: 'ada@example.test', tier: 'Silver' };
+            const h = makeStatefulPushHarness({ supportsDelete: true, vendorRecord });
+            providerState.fieldMaps = fieldMaps;
+            providerState.recordMaps = options.IsMapped === false ? [] : [{ EntityRecordID: REC_A, ExternalSystemRecordID: '5001' }];
+            h.mjRows.set(REC_A, {
+                ID: REC_A, Email: 'ada@example.test', Tier: 'Gold', ...options.Local,
+                __mj_integration_LastSyncedSnapshot: snapshot && JSON.stringify(snapshot),
+            });
+            providerState.rows = [{ RecordID: `ID|${REC_A}`, Type: 'Update', ChangedAt: '2026-11-17T07:10:52.266Z' }];
+            return { result: await h.runSync(), vendorOps: h.vendorOps };
+        }
+        const email = { SourceFieldName: 'email', DestinationFieldName: 'Email', Direction: 'Both', Status: 'Active' };
+        const tier = { SourceFieldName: 'tier', DestinationFieldName: 'Tier', Status: 'Active' };
+
+        it('sends a local edit of a push-only field to the vendor', async () => {
+            const { result, vendorOps } = await pushTierEdit([email, { ...tier, Direction: 'DestToSource' }], { Email: 'ada@example.test' });
+
+            expect(vendorOps).toEqual([{ op: 'update', externalID: '5001', attrs: { tier: 'Gold' } }]);
+            expect(result.RecordsUpdated).toBe(1);
+        });
+
+        it('still applies SourceWins to a two-way field written as one pull map and one push map', async () => {
+            const { result, vendorOps } = await pushTierEdit(
+                [email, { ...tier, Direction: 'SourceToDest' }, { ...tier, Direction: 'DestToSource' }],
+                { Email: 'ada@example.test', Tier: 'Bronze' },
+            );
+
+            expect(vendorOps).toEqual([]);
+            expect(result.RecordsSkipped).toBe(1);
+        });
+
+        it.each(['Tier', 'tier'])('respects SourceWins for the same MJ destination, the row spelling it %s', async column => {
+            const { vendorOps } = await pushTierEdit(
+                [{ ...tier, DestinationFieldName: 'tier', Direction: 'SourceToDest' }, { ...tier, Direction: 'DestToSource' }],
+                { tier: 'Bronze' },
+                { Local: { Tier: undefined, [column]: 'Gold' } },
+            );
+
+            expect(vendorOps).toEqual([]);
+        });
+
+        describe('blank local values', () => {
+            const pushOnlyTier = { ...tier, Direction: 'DestToSource' };
+            const twoWayTier = { ...tier, Direction: 'Both' };
+
+            it.each(['', null])('does not erase a push-only vendor value with a local %o that was never filled in', async blank => {
+                const { vendorOps } = await pushTierEdit([email, pushOnlyTier], { Email: 'ada@example.test' }, { Local: { Tier: blank } });
+                expect(vendorOps).toEqual([]);
+            });
+
+            it.each([
+                ['no snapshot', null, true],
+                ['a connector that cannot read the record back', { Email: 'ada@example.test' }, false],
+            ])('does not erase it when no merge runs either: %s', async (_name, snapshot, CanGet) => {
+                const { vendorOps } = await pushTierEdit([email, pushOnlyTier], snapshot, { Local: { Tier: '' }, CanGet });
+                expect(vendorOps).toEqual([{ op: 'update', externalID: '5001', attrs: { email: 'ada@example.test' } }]);
+            });
+
+            it.each([
+                ['merged', twoWayTier, true],
+                ['without a merge', twoWayTier, false],
+                ['push-only, merged', pushOnlyTier, true],
+                ['push-only, without a merge', pushOnlyTier, false],
+            ])('sends the clear of the last populated field of a mapped record: %s', async (_name, fieldMap, CanGet) => {
+                const { result, vendorOps } = await pushTierEdit([fieldMap], { Tier: 'Silver' }, { Local: { Tier: null }, CanGet });
+
+                expect(vendorOps).toEqual([{ op: 'update', externalID: '5001', attrs: { tier: null } }]);
+                expect(result.RecordsUpdated).toBe(1);
+            });
+
+            it('sends nothing for a mapped field the MJ row does not have', async () => {
+                const { result, vendorOps } = await pushTierEdit([twoWayTier], { Tier: 'Silver' }, { Local: { Tier: undefined } });
+                expect(vendorOps).toEqual([]);
+                expect(result.RecordsSkipped).toBe(1);
+            });
+
+            it('skips a new record with nothing to send instead of creating an empty one', async () => {
+                const { result, vendorOps } = await pushTierEdit([twoWayTier], null, { Local: { Tier: null }, IsMapped: false });
+
+                expect(vendorOps).toEqual([]);
+                expect(result).toMatchObject({ RecordsSkipped: 1, RecordsCreated: 0, RecordsErrored: 0 });
+            });
+        });
+    });
 
     it('REST full-CRUD connector (HubSpot/Salesforce shape): create -> idempotent no-op -> update -> mapped delete + unmapped delete skip -> error clamp', async () => {
         const h = makeStatefulPushHarness({ supportsDelete: true });

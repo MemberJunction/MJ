@@ -39,6 +39,13 @@ describe('ValidateLoopStep — the happy paths', () => {
         expect(ValidateLoopStep(step(), 0)).toEqual([]);
     });
 
+    it('recognizes multi-action and enqueue bodies without a single ActionID', () => {
+        const bounds = { collectionPath:'payload.cups', itemVariable:'cup' };
+        expect(ValidateLoopStep(step({ ActionID:undefined, Configuration:{ ...bounds, steps:[{ name:'ICF' }] } }), 0)).toEqual([]);
+        expect(ValidateLoopStep(step({ ActionID:undefined, LoopBodyType:null,
+            Configuration:{ ...bounds, enqueue:{ topic:'ICF' } } }), 0)).toEqual([]);
+    });
+
     it('accepts a well-formed While', () => {
         const s = step({
             StepType: 'While',

@@ -2,13 +2,15 @@ import { describe, it, expect, vi, beforeEach } from 'vitest';
 
 /** Every transcription request the mocked SDK received. */
 const transcribe = vi.hoisted(() => vi.fn());
+/** Every TTS request the mocked SDK received. */
+const speechCreate = vi.hoisted(() => vi.fn());
 
 /** What `toFile` was handed, so tests can assert on the bytes and the file name. */
 const toFileCalls = vi.hoisted(() => [] as Array<{ bytes: Buffer; name: string }>);
 
 const MockOpenAI = vi.hoisted(() =>
     vi.fn().mockImplementation(function (this: Record<string, unknown>) {
-        this.audio = { transcriptions: { create: transcribe }, speech: { create: vi.fn() } };
+        this.audio = { transcriptions: { create: transcribe }, speech: { create: speechCreate } };
     }),
 );
 
@@ -60,6 +62,8 @@ let errorSpy: ReturnType<typeof vi.spyOn>;
 beforeEach(() => {
     transcribe.mockReset();
     transcribe.mockResolvedValue({ text: 'hello world', duration: 12 });
+    speechCreate.mockReset();
+    speechCreate.mockResolvedValue({ arrayBuffer: async () => Buffer.from('FAKE-MP3').buffer });
     toFileCalls.length = 0;
     errorSpy = vi.spyOn(console, 'error').mockImplementation(() => undefined);
 });
@@ -244,5 +248,24 @@ describe('OpenAIAudioGenerator — capability reporting', () => {
     it('keeps the TTS model first, since CreateSpeech defaults to GetModels()[0]', async () => {
         const models = await makeGenerator().GetModels();
         expect(models[0].supportsTextToSpeech).toBe(true);
+    });
+
+    it('forwards voice_settings.speed to OpenAI audio.speech.create when finite and positive (F-10)', async () => {
+        const res = await makeGenerator().CreateSpeech({
+            text: 'Speaking faster now.',
+            voice: 'alloy',
+            model_id: 'tts-1',
+            voice_settings: { speed: 1.25 },
+        });
+        expect(res.success).toBe(true);
+        expect(speechCreate).toHaveBeenCalledWith(
+            expect.objectContaining({
+                model: 'tts-1',
+                voice: 'alloy',
+                input: 'Speaking faster now.',
+                speed: 1.25,
+            }),
+            expect.anything(),
+        );
     });
 });

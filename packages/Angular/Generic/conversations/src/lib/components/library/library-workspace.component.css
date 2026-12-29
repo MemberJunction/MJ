@@ -36,52 +36,11 @@
   background: var(--mj-bg-surface);
 }
 
+/* Host navigation shares the panel's 48px row with the title and viewer actions. */
 .full-canvas-topbar {
   display: flex;
   align-items: center;
-  justify-content: space-between;
-  gap: var(--mj-space-3);
-  padding: 10px var(--mj-space-5);
-  background: var(--mj-bg-surface-card);
-  border-bottom: 1px solid var(--mj-border-default);
-  flex-shrink: 0;
-}
-
-.full-canvas-left {
-  display: flex;
-  align-items: center;
-  gap: var(--mj-space-3);
-  min-width: 0;
-}
-
-.full-canvas-identity {
-  display: flex;
-  align-items: center;
-  gap: var(--mj-space-2);
-  min-width: 0;
-  flex-wrap: wrap;
-}
-
-.full-canvas-icon {
-  font-size: 16px;
-  color: var(--mj-brand-primary);
-}
-
-.full-canvas-title {
-  font-size: var(--mj-text-base);
-  font-weight: 700;
-  color: var(--mj-text-primary);
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-  max-width: 380px;
-}
-
-.full-canvas-actions {
-  display: flex;
-  align-items: center;
-  gap: var(--mj-space-2);
-  flex-shrink: 0;
+  height: 46px;
 }
 
 .full-canvas-stage {
@@ -238,6 +197,11 @@
 .starter-glyph.tone-query {
   color: var(--mj-text-violet);
   background: color-mix(in srgb, var(--mj-text-violet) 12%, var(--mj-bg-surface));
+}
+
+.starter-glyph.tone-media {
+  color: var(--mj-brand-primary);
+  background: color-mix(in srgb, var(--mj-brand-primary) 14%, var(--mj-bg-surface));
 }
 
 .starter-glyph.tone-upload {
@@ -1276,26 +1240,9 @@
   border-left: 1px solid var(--mj-border-default);
 }
 
-.split-studio-utility-bar {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  padding: 6px var(--mj-space-3);
-  background: var(--mj-bg-surface-card);
-  border-bottom: 1px solid var(--mj-border-subtle);
-  flex-shrink: 0;
-}
-
-.split-studio-badge {
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-  font-size: 11.5px;
-  font-weight: 600;
-  color: var(--mj-text-secondary);
-}
-
 .split-studio-viewer-host {
+  container-type: inline-size;
+  container-name: mj-artifact-host;
   display: flex;
   flex-direction: column;
   flex: 1;

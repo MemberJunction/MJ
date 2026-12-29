@@ -129,28 +129,27 @@ describe('Metro stub & barrel top-level import safety guard', () => {
         expect(crashes).toEqual([]);
     });
 
-    it('ensures @memberjunction/ai-realtime-client barrel exposes every Load*RealtimeClient called by RealtimeSessionRuntime', () => {
-        const realtimeClientDir = ResolvePackageDir(MOBILE_APP_ROOT, '@memberjunction/ai-realtime-client');
-        expect(realtimeClientDir).not.toBeNull();
-        if (!realtimeClientDir) return;
-        const barrelPath = join(realtimeClientDir, 'dist', 'index.js');
-        expect(existsSync(barrelPath)).toBe(true);
+    it('ensures @memberjunction/mj-livekit-core and @memberjunction/livekit-room-core barrels expose every LiveKit symbol MobileApp calls', () => {
+        const mjLiveKitDir = ResolvePackageDir(MOBILE_APP_ROOT, '@memberjunction/mj-livekit-core');
+        expect(mjLiveKitDir).not.toBeNull();
+        if (mjLiveKitDir) {
+            const barrelPath = join(mjLiveKitDir, 'dist', 'index.js');
+            expect(existsSync(barrelPath)).toBe(true);
+            const summary = CollectEffectiveExports(barrelPath);
+            for (const sym of ['MJLiveKitSessionBinding', 'IsAgentParticipantIdentity', 'MergeAgentsInRoom']) {
+                expect(summary.Direct.has(sym), `Missing ${sym} in @memberjunction/mj-livekit-core exports`).toBe(true);
+            }
+        }
 
-        const summary = CollectEffectiveExports(barrelPath);
-        const requiredLoaders = [
-            'LoadOpenAIRealtimeClient',
-            'LoadGeminiRealtimeClient',
-            'LoadGeminiEnterpriseRealtimeClient',
-            'LoadElevenLabsRealtimeClient',
-            'LoadAssemblyAIRealtimeClient',
-            'LoadAssemblyAIVoiceRealtimeClient',
-            'LoadxAIRealtimeClient',
-            'LoadElevenRealtimeClient',
-            'LoadHuggingFaceRealtimeClient',
-        ];
-
-        for (const loader of requiredLoaders) {
-            expect(summary.Direct.has(loader), `Missing ${loader} in effective @memberjunction/ai-realtime-client exports`).toBe(true);
+        const roomCoreDir = ResolvePackageDir(MOBILE_APP_ROOT, '@memberjunction/livekit-room-core');
+        expect(roomCoreDir).not.toBeNull();
+        if (roomCoreDir) {
+            const barrelPath = join(roomCoreDir, 'dist', 'index.js');
+            expect(existsSync(barrelPath)).toBe(true);
+            const summary = CollectEffectiveExports(barrelPath);
+            for (const sym of ['LiveKitRoomController', 'ReadAgentStateAttribute']) {
+                expect(summary.Direct.has(sym), `Missing ${sym} in @memberjunction/livekit-room-core exports`).toBe(true);
+            }
         }
     });
 
